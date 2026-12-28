@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { execFileSync, execSync } from 'node:child_process';
+import { execFileSync, execSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,6 +50,7 @@ import {
 } from './ci/package-lib.mjs';
 import { PLUGIN_PAGE_MANUAL_SKILL_PATH } from '../src/shared/pluginPageManual.mjs';
 import { applyMacSigningConfigToEnv, applyReleaseCdnBaseUrlToEnv } from './ci/release-regions.mjs';
+import { startupSupport } from './ci/startup-host.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -361,6 +362,28 @@ async function finishDarwinBuildStage({ artifactDir, baseName, appName, arch, we
   };
 }
 
+function assertStartupPossible(platform, archs) {
+  for (const arch of archs) {
+    const support = startupSupport({ platform, arch });
+    if (support.ok) continue;
+    console.error(`ERROR: 打包前检查没通过:${platform}-${arch} 打好后无法在本机做启动检查。`);
+    console.error(`       ${support.reason}`);
+    if (platform === 'darwin') {
+      console.error('       也可以加 --stage build 分步打包,签名后在能启动它的 Mac 上执行 release:verify-startup。');
+    }
+    process.exit(1);
+  }
+}
+
+function verifyStartup(buildInfoPath) {
+  const result = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/verify-startup.mts', '--build-info', buildInfoPath], {
+    cwd: DESKTOP_ROOT,
+    stdio: 'inherit',
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error('最终包没有通过启动检查,已删除本次产物。');
+}
+
 async function finishLinux({ artifactDir, baseName, arch }) {
   const makeBaseDir = path.join(DESKTOP_ROOT, 'out', 'make');
   const debPath = findInstallerArtifact(makeBaseDir, 'deb');
@@ -388,6 +411,7 @@ async function main() {
     loadDotenv(undefined, { refreshReleaseConfig: false });
   }
   const buildStage = args.stage === 'build';
+  const mustStart = versionSpec !== null && !ciArtifact && !buildStage;
   process.env.CINDY_AUTH_REGION = region;
   if (platform === 'darwin' && !noSign && !buildStage) applyMacSigningConfigToEnv(region);
 
@@ -395,6 +419,8 @@ async function main() {
     console.error(`ERROR: 不支持交叉打包(当前 ${process.platform},目标 ${platform});请在目标平台机器上执行。`);
     process.exit(1);
   }
+
+  if (mustStart) assertStartupPossible(platform, archs);
 
   const { version, versionless } = await resolvePackageVersion(versionSpec, () =>
     fetchCdnBaselineVersion(platform === 'darwin' ? 'darwin-arm64' : `${platform}-${archs[0]}`, region),
@@ -502,7 +528,7 @@ async function main() {
       ciArtifact,
       noSign,
       webAuthnAppleTeamId,
-      deferMacSigning: skipSmoke && Boolean(macSigningIdentity),
+      deferMacSigning: Boolean(macSigningIdentity) || buildStage || arch === 'x64',
     });
 
     verifyPackagedSourceMetadata({
@@ -523,6 +549,10 @@ async function main() {
 
     if (skipSmoke) {
       console.log('==> Skipping packaged smoke test (--skip-smoke)');
+    } else if (!versionless) {
+      console.log(buildStage
+        ? '==> 启动检查在签名后进行:release:sign 完成后执行 release:verify-startup'
+        : '==> 启动检查将在签名和生成安装包之后,用最终包进行');
     } else if (platform === 'darwin' && arch === 'arm64' && !isPhysicalArm64Mac()) {
       verifyMacBinaryArch(appName, arch);
       console.log('==> Skipping smoke: arm64 artifact not runnable on Intel host (binary arch verified)');
@@ -559,10 +589,12 @@ async function main() {
         signing,
         mcpAppsManual,
         vendors,
+        awaitingStartup: mustStart,
       });
       if (ciArtifact) buildInfo.purpose = 'ci-functional';
       const buildInfoPath = path.join(artifactDir, 'build-info.json');
       fs.writeFileSync(buildInfoPath, JSON.stringify(buildInfo, null, 2) + '\n');
+      if (mustStart) verifyStartup(buildInfoPath);
       return { files, buildInfoPath };
     });
 
