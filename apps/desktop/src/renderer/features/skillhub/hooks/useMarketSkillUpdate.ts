@@ -25,10 +25,12 @@ export function useMarketSkillUpdate() {
     setUpdatingNames(new Set(running.current));
     try {
       if (target) {
+        const selected = target.state.skills.find((entry) => entry.absolutePath === skill.installedAbsolutePath);
         const locals = await target.refresh();
-        if (!target.current()) return;
-        const local = marketLocalCopies(locals, skill).find((entry) => entry.id === target.state.skills.find((entry) => entry.absolutePath === skill.installedAbsolutePath)?.id);
-        if (!local) return;
+        if (!target.current() || !selected) return;
+        const local = marketLocalCopies(locals, skill).find((entry) => entry.id === selected.id);
+        const installedVersion = local?.registryEntry?.version;
+        if (!local || !installedVersion || semverCompare(skill.latestVersion, installedVersion) <= 0) return;
         const result = await target.mutate('update', local, skill);
         if (target.current() && result.phase === 'failed') toast.error(t('skillhub.marketCard.updateFailed'));
         else if (target.current() && result.phase === 'succeeded') toast.success(t('skillhub.detail.updatedToast', { name: skill.name, version: skill.latestVersion }));

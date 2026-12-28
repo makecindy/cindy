@@ -4,6 +4,9 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import type { RemoteActionInvokeRequest } from '@cindy/device-link';
+import { RemoteSkillsManagement, type RemoteSkillsDeps } from '../../../../main/skillhub/remoteManagement';
+import type { RemoteSkillReceipt } from '../../../../shared/remoteSkills';
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -530,6 +533,202 @@ describe('full Skill Hub bound to the selected computer', () => {
     expect(requests('catalog')).toHaveLength(0);
     expect(mocks.localScan).not.toHaveBeenCalled();
     expect(mocks.localInstall).not.toHaveBeenCalled();
+  });
+});
+
+describe('remote market update retries', () => {
+  const updateButton = () => screen.getByRole('button', { name: 'skillhub.marketCard.updateAvailable' });
+  const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+  async function setup() {
+    const state = {
+      version: '1.0.0',
+      latest: '2.0.0',
+      revision: 'r1',
+      readSnapshot: async () => {},
+      loseQueries: false,
+    };
+    const finish = Promise.withResolvers<void>();
+    const apply = vi.fn<RemoteSkillsDeps<string>['mutate']>(async (_kind, _record, item) => {
+      if (apply.mock.calls.length === 1) await finish.promise;
+      state.version = item!.version;
+      state.revision = 'r' + (apply.mock.calls.length + 1);
+    });
+    const original = mocks.invoke.getMockImplementation()!;
+    const manager = new RemoteSkillsManagement<string>({
+      capture: () => ({ current: () => true, visible: () => true }),
+      scan: async () => [{
+        target: 'fixture',
+        view: {
+          ...snapshot('B').items[0],
+          kind: 'skill',
+          scope: 'global',
+          market: { name: 'public-skill', catalogScope: 'market' },
+          version: state.version,
+          revision: state.revision,
+        },
+      }],
+      market: async () => ({ items: [], nextCursor: null }),
+      latest: async (name, catalogScope) => ({
+        name, catalogScope, version: state.latest, displayName: name, description: '',
+      }),
+      detail: async () => '# Target local content',
+      mutate: apply,
+    }).provider();
+    const invoke = (device: string, request: RemoteActionInvokeRequest) =>
+      manager.invoke!({ controllerDeviceId: device }, request);
+    mocks.invoke.mockImplementation(async (device, channel, args) => {
+      const request: RemoteActionInvokeRequest = args[0];
+      if (request.actionId === 'management:snapshot') await state.readSnapshot();
+      if (request.actionId === 'management:operation' && state.loseQueries)
+        throw new Error('[DEVICE_LINK_TIMEOUT] Response lost');
+      if (request.actionId === 'management:catalog') {
+        const response = await original(device, channel, args);
+        if (request.input?.method === 'info')
+          response.result.info.latestVersion = state.latest;
+        return response;
+      }
+      if (['management:snapshot', 'management:begin', 'management:operation', 'management:cancel'].includes(request.actionId))
+        return JSON.parse(JSON.stringify(await invoke(device, request)));
+      return original(device, channel, args);
+    });
+    mocks.confirm.mockImplementation(async (device, operationId) => {
+      const begin = requests('begin').find((call) => call[2][0].input.operationId === operationId);
+      const request = begin![2][0] as RemoteActionInvokeRequest;
+      const answer = (action: string, input: Record<string, unknown>) =>
+        invoke(device, { ...request, actionId: 'management:' + action, input });
+      const receipt = (await answer('operation', { operationId })).result as RemoteSkillReceipt;
+      return (await answer('answer', {
+        operationId, requestId: receipt.confirmation!.requestId, accepted: true,
+      })).result;
+    });
+
+    const ui = render(page());
+    fireEvent.click(await screen.findByText('Public skill'));
+    await screen.findByRole('button', { name: 'skillhub.marketCard.updateAvailable' });
+    vi.useFakeTimers();
+    fireEvent.click(updateButton());
+    await advance(0);
+    expect(requests('begin')).toHaveLength(1);
+    const firstBegin = mocks.invoke.mock.calls.indexOf(requests('begin')[0]);
+    await expect(mocks.invoke.mock.results[firstBegin].value).resolves.toMatchObject({ result: { phase: 'confirmation' } });
+    await advance(0);
+    expect(mocks.confirm).toHaveBeenCalledTimes(1);
+    expect(apply).toHaveBeenCalledTimes(1);
+    return { state, finish, apply, ui };
+  }
+
+  const unreadable = async () => { throw new Error('[DEVICE_LINK_TIMEOUT] Cannot read installed skills'); };
+
+  it.each(['late', 'normal'])(
+    'does not repeat a %s successful update when the retry refresh recovers',
+    async (completion) => {
+      const { state, finish, apply } = await setup();
+      if (completion === 'late') {
+        state.loseQueries = true;
+        await advance(160_000);
+        expect(screen.getByText('skillhub.remote.unconfirmed')).toBeTruthy();
+      }
+      state.readSnapshot = unreadable;
+      state.loseQueries = false;
+      finish.resolve();
+      await advance(completion === 'late' ? 16_000 : 4_000);
+      expect(state.version).toBe('2.0.0');
+      expect(screen.getByText('skillhub.remote.readFailed')).toBeTruthy();
+      expect(toast.success).toHaveBeenCalledTimes(1);
+
+      state.readSnapshot = async () => {};
+      fireEvent.click(updateButton());
+      await advance(0);
+      expect(screen.queryByText('skillhub.remote.readFailed')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'skillhub.marketCard.updateAvailable' })).toBeNull();
+      expect({
+        begins: requests('begin').length,
+        confirmations: mocks.confirm.mock.calls.length,
+        installs: apply.mock.calls.length,
+      }).toEqual({ begins: 1, confirmations: 1, installs: 1 });
+      expect(toast.success).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  async function settleWhileUnreadable(state: Awaited<ReturnType<typeof setup>>['state'], finish: Awaited<ReturnType<typeof setup>>['finish']) {
+    state.loseQueries = true;
+    await advance(160_000);
+    state.readSnapshot = unreadable;
+    state.loseQueries = false;
+    finish.resolve();
+    await advance(16_000);
+    expect(screen.getByText('skillhub.remote.readFailed')).toBeTruthy();
+  }
+
+  async function reopenMarketDetail() {
+    fireEvent.click(screen.getByRole('button', { name: 'skillhub.detail.backToSkillhub' }));
+    await advance(0);
+    fireEvent.click(screen.getByText('Public skill'));
+    await advance(0);
+  }
+
+  it('sends the newer market version instead of reconciling it as the earlier update', async () => {
+    const { state, finish, apply } = await setup();
+    await settleWhileUnreadable(state, finish);
+    state.latest = '3.0.0';
+    await reopenMarketDetail();
+    state.readSnapshot = async () => {};
+    fireEvent.click(updateButton());
+    await advance(0);
+    expect(requests('begin')).toHaveLength(2);
+    expect(requests('begin').at(-1)?.[2][0].input).toMatchObject({ version: '3.0.0', expectedRevision: 'r2' });
+    expect(mocks.confirm).toHaveBeenCalledTimes(2);
+    expect(apply).toHaveBeenCalledTimes(2);
+    expect(state.version).toBe('3.0.0');
+  });
+
+  it('allows updating again after the reconciled copy is rolled back', async () => {
+    const { state, finish, apply } = await setup();
+    await settleWhileUnreadable(state, finish);
+    state.readSnapshot = async () => {};
+    await advance(16_000);
+    expect(screen.queryByRole('button', { name: 'skillhub.marketCard.updateAvailable' })).toBeNull();
+
+    state.version = '1.0.0';
+    state.revision = 'rolled-back';
+    fireEvent(window, new Event('focus'));
+    await advance(0);
+    fireEvent.click(updateButton());
+    await advance(0);
+    expect(requests('begin')).toHaveLength(2);
+    expect(requests('begin').at(-1)?.[2][0].input).toMatchObject({ version: '2.0.0', expectedRevision: 'rolled-back' });
+    expect(mocks.confirm).toHaveBeenCalledTimes(2);
+    expect(apply).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['account', 'device'])('updates the new %s without reusing the previous completion', async (boundary) => {
+    const { state, finish, apply, ui } = await setup();
+    await settleWhileUnreadable(state, finish);
+    const oldRead = Promise.withResolvers<void>();
+    state.readSnapshot = () => oldRead.promise;
+    fireEvent.click(updateButton());
+    await advance(0);
+
+    state.readSnapshot = async () => {};
+    state.version = '1.0.0';
+    state.revision = 'new-target';
+    if (boundary === 'account') await act(async () => setDataOwnerGeneration('other'));
+    else ui.rerender(page('C'));
+    await advance(0);
+    fireEvent.click(screen.getByText('Public skill'));
+    await advance(0);
+    oldRead.resolve();
+    await advance(0);
+    expect(requests('begin')).toHaveLength(1);
+
+    fireEvent.click(updateButton());
+    await advance(0);
+    expect(requests('begin')).toHaveLength(2);
+    expect(requests('begin').at(-1)?.[0]).toBe(boundary === 'account' ? 'B' : 'C');
+    expect(requests('begin').at(-1)?.[2][0].input.expectedRevision).toBe('new-target');
+    expect(mocks.confirm).toHaveBeenCalledTimes(2);
+    expect(apply).toHaveBeenCalledTimes(2);
   });
 });
 
