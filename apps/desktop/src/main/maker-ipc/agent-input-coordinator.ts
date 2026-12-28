@@ -189,6 +189,7 @@ import {
   normalizeAgentInputClearBoundaryMs,
   parseAgentInputToolLoopDetails,
   projectionRetryText,
+  isPriorHeldInput,
   queueRowAtFront,
   rewriteQueuedMessageText,
   sanitizeQueuedMessageForPersistence,
@@ -372,6 +373,7 @@ export interface AgentInputSendOpts {
   readonly [TELEGRAM_QUESTION_ORIGIN]?: import('@cindy/maker-core').SendOrigin;
   readonly [HOST_WAKE_ROUTE]?: HostWakeRoute;
   onUndispatchedRetry?: () => void;
+  skipArchivedRestore?: boolean;
   reconnectRecovery?: {
     liveQuota?: CapturedLiveQuotaRecovery;
     retryLiveQuota?<T>(rejection: SharedLiveQuotaRejection, signal: AbortSignal, retry: () => Promise<T>): Promise<T>;
@@ -2350,17 +2352,16 @@ export class AgentInputCoordinator {
       this.scheduleDrain(sessionId, 'queue-snapshot-restored');
   }
 
-  shouldQueueNewTurn(sessionId: string, orcaReport = false): boolean {
-    return this.hasExternalInputBlock(sessionId, orcaReport) || this.isDispatchBoundaryBusy(sessionId, this.getState(sessionId));
+  shouldQueueNewTurn(sessionId: string, orcaReport = false, priorHeld?: ReadonlySet<string>): boolean {
+    return this.hasExternalInputBlock(sessionId, orcaReport, priorHeld) || this.isDispatchBoundaryBusy(sessionId, this.getState(sessionId));
   }
 
-  hasExternalInputBlock(sessionId: string, orcaReport = false): boolean {
+  hasExternalInputBlock(sessionId: string, orcaReport = false, priorHeld?: ReadonlySet<string>): boolean {
     if (this.deps.loadQueueSnapshot && !this.restoredQueueSessions.has(sessionId)) return true;
     const state = this.getState(sessionId);
     return (
       (orcaReport && state.orcaReportsStopped === true) ||
-      state.pendingQueue.length > 0 ||
-      state.pendingCompacts.length > 0 ||
+      this.hasPendingQueuedWork(sessionId, priorHeld) ||
       state.queuePaused ||
       state.queueInteractionLocks.length > 0 ||
       (state.queueEditLocks.size > 0 || state.pendingEdits.size > 0) ||
@@ -2374,9 +2375,51 @@ export class AgentInputCoordinator {
     return !!state && (this.isDispatchBoundaryBusy(sessionId, state) || state.pendingCompacts.length > 0);
   }
 
-  hasPendingQueuedWork(sessionId: string): boolean {
+  hasPendingQueuedWork(sessionId: string, priorHeld?: ReadonlySet<string>): boolean {
     const state = this.getState(sessionId);
-    return state.pendingQueue.length > 0 || state.pendingCompacts.length > 0;
+    return state.pendingCompacts.length > 0 || (priorHeld
+      ? state.pendingQueue.some(item => !isPriorHeldInput(item, priorHeld))
+      : state.pendingQueue.length > 0);
+  }
+
+  hasActiveTurn(sessionId: string): boolean {
+    return this.states.get(sessionId)?.activeTurn != null;
+  }
+
+  onSessionArchived(sessionId: string): void {
+    const state = this.states.get(sessionId);
+    if (!state) return;
+    for (const item of state.pendingQueue) {
+      const capabilityWait = this.botCapabilityRefreshWaits.get(item);
+      if (capabilityWait?.timer) clearTimeout(capabilityWait.timer);
+      this.botCapabilityRefreshWaits.delete(item);
+      if (this.acceptsQueueHold(state, item.clientId)) {
+        item.held = true;
+        this.pauseBypassInputs.delete(item);
+      }
+    }
+    this.cancelPreparedAutoResume(sessionId, state);
+    state.autoResumePending = null;
+    this.clearSessionRunningRetry(state);
+    this.clearCredentialSwitchWait(state);
+    this.cancelRemoteStartupLease(state, { clearProjection: true });
+    this.cancelLiveQuotaRecovery(sessionId);
+    this.releaseRemoteAutoBridgeWait(sessionId);
+    state.usageLimitWait = null;
+    state.networkRecoveryWait = null;
+    state.providerGroupSwitchHold = null;
+    if (state.recovery?.kind === 'queue-head') {
+      const recovery = state.recovery;
+      const clearWaitError = this.queueHeadWaits.get(recovery) === null;
+      this.queueHeadWaits.delete(recovery);
+      state.recovery = null;
+      if (clearWaitError) {
+        state.error = null;
+        clearErrorProjectionSignals(state);
+      }
+    }
+    this.cancelScheduledDrain(state);
+    this.emit(sessionId);
   }
 
   *listSessionsPreparingHandoffFirstInput(): Iterable<string> {
@@ -2759,10 +2802,21 @@ export class AgentInputCoordinator {
         this.deps.onOwnerMessage?.(sessionId, item);
       }
     }
-    if (opts?.resumeRestorePausedQueue && state.queuePaused && state.queuePausedByRestore) {
+    if (
+      state.queuePaused
+      && state.queuePausedByRestore
+      && (
+        opts?.resumeRestorePausedQueue
+        || (
+          !item.orcaReportDelivery?.recoveryBlocked
+          && state.pendingQueue.length > 0
+          && state.pendingQueue.every((queued) => queued.held === true)
+        )
+      )
+    ) {
       state.queuePaused = false;
       state.queuePausedByRestore = false;
-      log.info('crash-restored paused queue released by explicit user input', {
+      log.info('crash recovery queue pause lifted on new input', {
         sessionId,
         clientId: item.clientId,
       });
@@ -9085,7 +9139,7 @@ export class AgentInputCoordinator {
 
   private resumeQueueHeadWait(sessionId: string, recovery: NonNullable<AgentInputRecovery>, reason = 'account-recheck'): void {
     const state = this.states.get(sessionId);
-    if (state?.recovery !== recovery || recovery.kind !== 'queue-head') return;
+    if (state?.recovery !== recovery || recovery.kind !== 'queue-head' || !this.queueHeadWaits.has(recovery)) return;
     if (!this.drainRowAtFront(sessionId, state, recovery.clientId)) {
       if (this.clearDisplacedQueueHeadWait(state, sessionId)) {
         this.scheduleDrain(sessionId, 'account-wait-head-moved');

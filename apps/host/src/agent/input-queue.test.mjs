@@ -4,6 +4,7 @@ import { registerMakerSessionSendHandler } from '../../../desktop/src/main/maker
 import { tryBeginSessionWrite } from '../../../desktop/src/main/maker-ipc/clearSessionBoundary.ts';
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../../desktop/src/main/maker-host/session-storage.ts';
 import { bindHostProfileServices } from './profile-services.ts';
+import { createHostTaskBusy } from './session-close.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createTurnNotificationRegistry } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
 import { profileReleaseFixture } from '../test-support/profile-release-fixture.mjs';
@@ -8257,12 +8258,18 @@ test('ordinary remote input after an IM query uses the promoted checkout on a co
 
 test('a send restores the task through the send transaction before the turn is dispatched', async () => {
   const restores = [];
+  let status = 'archived';
   let h;
-  h = createHarness({ restoreArchivedSessionForSend: async id => {
-    restores.push([id, h.maker.getSession(id)?.sent.length ?? 0]);
-  } });
+  h = createHarness({
+    readSession: async id => ({ id, status, agentKind: 'claude-code', model: 'm', workingDir: os.tmpdir(), providerId: 'xd' }),
+    restoreArchivedSessionForSend: async id => {
+      restores.push([id, h.maker.getSession(id)?.sent.length ?? 0]);
+      status = 'active';
+    },
+  });
   try {
-    await enqueue(h, 'archived-task', { clientId: 'resumes', text: 'continue' });
+    await h.queue.enqueue('archived-task', { clientId: 'resumes', text: 'continue' }, undefined, {});
+    await waitFor(() => h.maker.getSession('archived-task')?.sent.length === 1);
     assert.deepEqual(restores, [['archived-task', 0]]);
     assert.equal(h.maker.getSession('archived-task').sent.length, 1);
   } finally {
@@ -12038,7 +12045,7 @@ for (const held of [true, false]) {
     let sends = 0;
     const id = 'replay-archived-task';
     r = await modelChangeRuntime(t, { queue: { restoreArchivedSessionForSend: async sessionId => {
-      if (++sends === 2) r.db.db.prepare('UPDATE sessions SET status = ? WHERE id = ?').run('archived', id);
+      if (++sends === 1) r.db.db.prepare('UPDATE sessions SET status = ? WHERE id = ?').run('archived', id);
       await restore.restoreArchivedSessionForSend(sessionId);
     } } });
     restore = createHostTaskRestore({ getOwner: getCurrentDbClientSnapshot, publish: event => r.h.events.push(event),
@@ -12051,11 +12058,58 @@ for (const held of [true, false]) {
     await settleUntil(() => r.db.errorRows(id).length > 0 ||
       (r.h.maker.getSession(id) !== first && r.h.maker.getSession(id)?.sent.length > 0),
     'replay reached a terminal failure or the replacement engine');
-    assert.equal(sends, 2);
+    assert.equal(sends, 1);
     assert.equal(r.row(id).status, held ? 'archived' : 'active');
     assert.equal(Boolean(r.h.maker.getSession(id)?.sent.length), !held);
   });
 }
+
+test('overflow replay: real archive entry is rejected as busy throughout the recovery replay window', async t => {
+  const enteredReplay = Promise.withResolvers();
+  const releaseReplay = Promise.withResolvers();
+  const id = 'replay-real-archive-busy';
+  let restore;
+  const r = await modelChangeRuntime(t, { queue: { restoreArchivedSessionForSend: async sessionId => {
+    enteredReplay.resolve();
+    await releaseReplay.promise;
+    await restore.restoreArchivedSessionForSend(sessionId);
+  } } });
+  restore = createHostTaskRestore({ getOwner: getCurrentDbClientSnapshot, publish: event => r.h.events.push(event),
+    isHeldForDesktop: () => r.h.queue.isHeldForDesktop() });
+  const busy = createHostTaskBusy({
+    maker: () => r.h.maker,
+    queue: r.h.queue,
+    isProvisional: () => false,
+    hasPendingInteraction: () => false,
+    hasBackgroundActivity: () => false,
+  });
+  const update = createHostSessionUpdate({
+    isBusyForArchive: busy.forArchive,
+    restoreTaskToActive: restore.restoreTaskToActive,
+    persistSessionFields: (...args) => r.selection.persistSessionFields(...args),
+    publish: event => r.h.events.push(event),
+    onPinned: () => {},
+    setModel: (...args) => r.selection.setModel(...args),
+    move: async () => { throw new Error('Unexpected move'); },
+  });
+  await r.createTask(id);
+  await enqueue(r.h, id, { clientId: 'original', text: 'work' });
+  const first = r.h.maker.getSession(id);
+  first.emit({ type: 'error', data: OVERFLOW, sessionTurnGeneration: first.generation, sessionInstanceId: first.instanceId });
+  await enteredReplay.promise;
+
+  assert.equal(r.h.queue.isTurnRecovering(id), true);
+  assert.equal(busy.forArchive(id), true);
+  const pendingArchive = update(id, { status: 'archived' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(r.row(id).status, 'active');
+
+  releaseReplay.resolve();
+  await assert.rejects(pendingArchive, { code: 'PRECONDITION_FAILED' });
+  await settleUntil(() => r.h.maker.getSession(id) !== first && r.h.maker.getSession(id)?.sent.length > 0,
+    'replacement engine received replay after busy archive refusal');
+  assert.equal(r.row(id).status, 'active');
+});
 
 const taskListUpdate = r => {
   const taskRestore = createHostTaskRestore({ getOwner: () => getDbClient(), publish: event => r.h.events.push(event) });

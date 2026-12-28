@@ -54,6 +54,13 @@ export function deviceLocalizer(locale) {
     formatDate: date => date.toLocaleDateString(locale),
   };
 }
+export function taskErrorTitle(locale, reason) {
+  if (reason === 'codex_compaction_not_converging') return managementText(locale, 'taskDetail.codexCompactionNotConverging');
+  if (reason === 'codex_compaction_not_converging_model_switch') {
+    return managementText(locale, 'taskDetail.codexCompactionNotConvergingModelSwitch');
+  }
+  return managementText(locale, 'taskDetail.replyFailed');
+}
 export class HomeManagement {
   constructor(app) {
     this.app = app;

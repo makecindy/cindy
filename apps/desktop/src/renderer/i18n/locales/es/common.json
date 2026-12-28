@@ -11519,8 +11519,8 @@
         "includesHighRisk": "Riesgo alto",
         "heroDownloads": "Descargas totales",
         "heroUsage": "Usos totales",
-        "heroWeeklyUsage": "Usos en los últimos 7 días",
-        "heroWeeklyUsageExplanation": "Llamadas a herramientas de todas las versiones en los últimos 7 días dentro del ámbito compartido actual.",
+        "heroWeeklyUsage": "Llamadas en 7 días",
+        "heroWeeklyUsageExplanation": "Llamadas a funciones del complemento registradas por Cindy en todas las versiones durante los últimos 7 días, incluidas las automáticas y fallidas.",
         "heroInstalledVersion": "Versión instalada",
         "heroListedVersion": "Versión publicada",
         "heroLatestUpdate": "Última actualización",
@@ -21245,6 +21245,7 @@
       "loading": "Cargando archivo…",
       "oversizeTitle": "El archivo es demasiado grande para mostrar una vista previa",
       "oversizeBody": "Este archivo ocupa {{size}} y supera el límite de {{limit}}MB para la vista previa. Ábrelo con la aplicación predeterminada del sistema.",
+      "oversizeDownloadBody": "Este archivo ocupa {{size}} y supera el límite de {{limit}}MB para la vista previa. Descárgalo para verlo.",
       "openInSystem": "Abrir con el sistema",
       "closeHint": "o haz clic en el fondo para cerrar"
     },
@@ -23800,6 +23801,7 @@
         "remoteNotSupported": "Este archivo está en el equipo remoto y aún no se puede obtener una vista previa",
         "remoteOversize": "El archivo es demasiado grande para obtener una vista previa en una tarea remota",
         "cachedLocally": "Descargado en este dispositivo; ábrelo con una aplicación local",
+        "cachedProgram": "Descargado en este dispositivo. Los programas y scripts de tareas remotas no se abren directamente",
         "openInSystem": "Abrir con el sistema",
         "revealFolder": "Mostrar en carpeta"
       },
