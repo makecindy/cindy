@@ -9,7 +9,15 @@ import path from 'node:path';
 
 import Database from 'better-sqlite3';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { parseToolResultCompactionMarker } from '@cindy/maker-shared/tool-result-compaction';
+import {
+  extractPayloadToolCardIds,
+  extractPayloadToolResultMedia,
+  extractPayloadTurnEndCardIds,
+} from '@cindy/maker-shared/payload-summary';
+import {
+  extractToolResultDiagnostics,
+  parseToolResultCompactionMarker,
+} from '@cindy/maker-shared/tool-result-compaction';
 
 import { SESSION_SOURCES } from '../../../../shared/sessionSource.js';
 import { buildDbWorkerBundle } from '../../__tests__/dbWorkerTestUtils.js';
@@ -622,13 +630,20 @@ describe('db worker tx handlers', () => {
           );
           await client.exec('UPDATE sessions SET status = ? WHERE id = ?', [status, 's1']);
           const [expected] = await client.query<{ compactedRows: number; originalBytes: number }>(
-            `SELECT COUNT(*) AS compactedRows,
-                    SUM(length(CAST(content AS BLOB))) AS originalBytes
-               FROM messages
-              WHERE session_id = 's1'
-                AND role = 'tool_result'`,
+            status === 'deleted'
+              ? `SELECT COUNT(*) AS compactedRows,
+                        SUM(length(CAST(content AS BLOB))) AS originalBytes
+                   FROM messages
+                  WHERE session_id = 's1'
+                    AND role = 'tool_result'`
+              : `SELECT COUNT(*) AS compactedRows,
+                        SUM(length(CAST(content AS BLOB))) AS originalBytes
+                   FROM messages
+                  WHERE session_id = 's1'
+                    AND role = 'tool_result'
+                    AND id NOT IN ('structured-text', 'media-text')`,
           );
-          expect(expected.compactedRows).toBe(9);
+          expect(expected.compactedRows).toBe(status === 'deleted' ? 9 : 7);
 
           const result = await client.tx('toolResults.compactSession', {
             sessionId: 's1',
@@ -654,7 +669,15 @@ describe('db worker tx handlers', () => {
           });
           expect(
             rows.filter((row) => row.id !== 'historical-large' && row.content.includes('tool_result_compacted')),
-          ).toHaveLength(9);
+          ).toHaveLength(status === 'deleted' ? 9 : 7);
+          if (status === 'archived') {
+            expect(rows.find((row) => row.id === 'structured-text')?.content).toBe(
+              JSON.stringify(JSON.stringify({ xdt_image_urls: ['x'.repeat(70 * 1024)] })),
+            );
+            expect(rows.find((row) => row.id === 'media-text')?.content).toBe(
+              `![image](cindy-media://blobs/${'a'.repeat(64)}.png)\n${'x'.repeat(70 * 1024)}`,
+            );
+          }
           expect(rows.find((row) => row.id === 'historical-large')?.content).toBe(largeText);
         },
         { useInlineWorker },
@@ -719,7 +742,7 @@ describe('db worker tx handlers', () => {
           ],
         );
 
-        await client.exec("UPDATE sessions SET status = 'archived' WHERE id = 's1'");
+        await client.exec("UPDATE sessions SET status = 'deleted' WHERE id = 's1'");
         await expect(
           client.tx('toolResults.compactSession', {
             sessionId: 's1',
@@ -789,7 +812,6 @@ describe('db worker tx handlers', () => {
 
   it.each([false, true])('retains bounded diagnostics across truncation and archive (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
-      await seedSession(client, 'diagnostics');
       const cases = [
         { id: 'unknown', text: JSON.stringify({ ok: true, tool: 'click',
           data: { effect: 'unverifiable', delivery: { mode: 'background' }, text: 'PRIVATE'.repeat(4000) },
@@ -828,25 +850,255 @@ describe('db worker tx handlers', () => {
         { id: 'plain', text: 'PRIVATE session has ended', expected: undefined },
         { id: 'secret-code', text: JSON.stringify({ ok: false, errorCode: 'PRIVATE_KEY_VALUE', password: 'PRIVATE' }), expected: { ok: false } },
       ];
-      await client.tx('sessionImport.execute', { action: 'messages', sessionId: 'diagnostics',
-        clientIdPrefix: 'diagnostics:', idPrefix: 'diagnostics-',
-        rows: cases.map((item, index) => ({ key: String(index), role: 'tool_result',
-          content: JSON.stringify(item.text), toolUseId: item.id, agentMeta: null, agentKind: null, createdAt: index + 1 })) });
-      await client.exec("UPDATE sessions SET status='archived' WHERE id='diagnostics'");
-      await client.tx('toolResults.compactSession', { sessionId: 'diagnostics', now: 500 });
-      const rows = await client.query<{ id: string; content: string }>("SELECT tool_use_id AS id,content FROM messages WHERE session_id='diagnostics'");
-      for (const item of cases) {
-        const stored = rows.find(row => row.id === item.id)!.content;
-        expect(parseToolResultCompactionMarker(stored)).toMatchObject({ type: 'tool_result_compacted', version: 1 });
-        expect((parseToolResultCompactionMarker(stored) as { diagnostics?: unknown })?.diagnostics).toEqual(item.expected);
-        expect(stored).not.toContain('PRIVATE');
-        expect(Buffer.byteLength(stored)).toBeLessThan(512);
+      for (const [sessionId, status] of [
+        ['diagnostics-archived', 'archived'],
+        ['diagnostics-deleted', 'deleted'],
+      ] as const) {
+        await seedSession(client, sessionId);
+        await client.tx('sessionImport.execute', { action: 'messages', sessionId,
+          clientIdPrefix: `${sessionId}:`, idPrefix: `${sessionId}-`,
+          rows: cases.map((item, index) => ({ key: String(index), role: 'tool_result',
+            content: JSON.stringify(item.text), toolUseId: item.id, agentMeta: null, agentKind: null, createdAt: index + 1 })) });
+        await client.exec('UPDATE sessions SET status=? WHERE id=?', [status, sessionId]);
+        await client.tx('toolResults.compactSession', { sessionId, now: 500 });
+        const rows = await client.query<{ id: string; content: string }>(
+          'SELECT tool_use_id AS id,content FROM messages WHERE session_id=?',
+          [sessionId],
+        );
+        for (const item of cases) {
+          const stored = rows.find(row => row.id === item.id)!.content;
+          if (status === 'archived' && item.id === 'browser-card') {
+            expect(stored).toContain('test-card');
+            expect(extractToolResultDiagnostics(stored)).toEqual(item.expected);
+            continue;
+          }
+          expect(parseToolResultCompactionMarker(stored)).toMatchObject({ type: 'tool_result_compacted', version: 1 });
+          expect((parseToolResultCompactionMarker(stored) as { diagnostics?: unknown })?.diagnostics).toEqual(item.expected);
+          expect(stored).not.toContain('PRIVATE');
+          expect(Buffer.byteLength(stored)).toBeLessThan(512);
+        }
+        await expect(client.tx('toolResults.compactSession', { sessionId, now: 600 }))
+          .resolves.toEqual({ compactedRows: 0, originalBytes: 0 });
+        expect(await client.query(
+          'SELECT tool_use_id AS id,content FROM messages WHERE session_id=?',
+          [sessionId],
+        )).toEqual(rows);
       }
-      await expect(client.tx('toolResults.compactSession', { sessionId: 'diagnostics', now: 600 }))
-        .resolves.toEqual({ compactedRows: 0, originalBytes: 0 });
-      expect(await client.query("SELECT tool_use_id AS id,content FROM messages WHERE session_id='diagnostics'")).toEqual(rows);
     }, { useInlineWorker });
   });
+
+  it.each([false, true])(
+    'preserves visible image, video, audio, and plugin card payloads across archive, restore, and chunked slimming while compacting deleted tasks fully (inline=%s)',
+    async (useInlineWorker) => {
+      await withClient(async (client) => {
+        const padding = '图'.repeat(3000);
+        const imageUrl = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+        const videoUrl = `cindy-media://blobs/${'b'.repeat(64)}.mp4`;
+        const audioUrl = `cindy-media://blobs/${'c'.repeat(64)}.mp3`;
+        const trackUrl = `cindy-media://blobs/${'d'.repeat(64)}.mp3`;
+        const imagePayload = JSON.stringify({ ok: true, xdt_image_urls: [imageUrl], output: padding });
+        const videoPayload = JSON.stringify({ ok: true, xdt_video_urls: [videoUrl], output: padding });
+        const audioPayload = JSON.stringify({ ok: true, xdt_audio_urls: [audioUrl], output: padding });
+        const audioTrackPayload = JSON.stringify({
+          ok: true,
+          xdt_audio_tracks: [
+            {
+              kind: 'music',
+              xdt_audio_url: trackUrl,
+              title: 'Archive Track',
+              tags: 'ambient',
+              lyrics: '',
+              duration_seconds: 12,
+            },
+          ],
+          output: padding,
+        });
+        const cardPayload = JSON.stringify({
+          ok: true,
+          xdt_card_id: 'plugin-card-1',
+          xdt_anchor_card_id: 'anchor-card-1',
+          xdt_card_turn_end: true,
+          output: padding,
+        });
+        const smallCardPayload = JSON.stringify({ ok: true, xdt_card_id: 'small-card-1' });
+        const ordinaryPayload = JSON.stringify({ ok: true, output: 'x'.repeat(9 * 1024) });
+
+        const seedPresentationSession = async (sessionId: string) => {
+          await seedSession(client, sessionId);
+          const rows = [
+            ['user', 'user', '"show outputs"', null, 1],
+            ['img', 'tool_result', imagePayload, 'tu-img', 2],
+            ['vid', 'tool_result', videoPayload, 'tu-vid', 3],
+            ['aud', 'tool_result', audioPayload, 'tu-aud', 4],
+            ['trk', 'tool_result', audioTrackPayload, 'tu-trk', 5],
+            ['crd', 'tool_result', cardPayload, 'tu-crd', 6],
+            ['sm-crd', 'tool_result', smallCardPayload, 'tu-sm-crd', 7],
+            ['ord', 'tool_result', ordinaryPayload, 'tu-ord', 8],
+            ['reply', 'assistant', '"done"', null, 9],
+          ] as const;
+          for (const [key, role, content, toolUseId, createdAt] of rows) {
+            await client.exec(
+              `INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`,
+              [`${sessionId}-${key}`, `${sessionId}-${key}`, sessionId, role, content, toolUseId, createdAt],
+            );
+          }
+        };
+
+        const assertPresentationIntact = async (sessionId: string) => {
+          const rows = await client.query<{ id: string; content: string }>(
+            "SELECT id, content FROM messages WHERE session_id = ? AND role = 'tool_result'",
+            [sessionId],
+          );
+          const byKey = new Map(rows.map((row) => [row.id.slice(sessionId.length + 1), row.content]));
+          const img = byKey.get('img')!;
+          const vid = byKey.get('vid')!;
+          const aud = byKey.get('aud')!;
+          const trk = byKey.get('trk')!;
+          const crd = byKey.get('crd')!;
+          const smCrd = byKey.get('sm-crd')!;
+          const ord = byKey.get('ord')!;
+
+          expect(extractPayloadToolResultMedia(img)).toMatchObject([{ kind: 'image', url: imageUrl }]);
+          expect(JSON.parse(img)).toMatchObject({ ok: true, truncated: true, xdt_image_urls: [imageUrl] });
+          expect(Buffer.byteLength(img, 'utf8')).toBeLessThan(Buffer.byteLength(imagePayload, 'utf8'));
+
+          expect(extractPayloadToolResultMedia(vid)).toMatchObject([{ kind: 'video', url: videoUrl }]);
+          expect(JSON.parse(vid)).toMatchObject({ ok: true, truncated: true, xdt_video_urls: [videoUrl] });
+          expect(Buffer.byteLength(vid, 'utf8')).toBeLessThan(Buffer.byteLength(videoPayload, 'utf8'));
+
+          expect(extractPayloadToolResultMedia(aud)).toMatchObject([{ kind: 'audio', url: audioUrl }]);
+          expect(JSON.parse(aud)).toMatchObject({ ok: true, truncated: true, xdt_audio_urls: [audioUrl] });
+          expect(Buffer.byteLength(aud, 'utf8')).toBeLessThan(Buffer.byteLength(audioPayload, 'utf8'));
+
+          expect(extractPayloadToolResultMedia(trk)).toMatchObject([{ kind: 'audio', url: trackUrl, title: 'Archive Track' }]);
+          expect(JSON.parse(trk)).toMatchObject({
+            ok: true,
+            truncated: true,
+            xdt_audio_tracks: [expect.objectContaining({ xdt_audio_url: trackUrl, title: 'Archive Track' })],
+          });
+          expect(Buffer.byteLength(trk, 'utf8')).toBeLessThan(Buffer.byteLength(audioTrackPayload, 'utf8'));
+
+          expect(extractPayloadToolCardIds(crd)).toEqual(['plugin-card-1', 'anchor-card-1']);
+          expect(extractPayloadTurnEndCardIds(crd)).toEqual(['plugin-card-1']);
+          expect(JSON.parse(crd)).toMatchObject({
+            ok: true,
+            truncated: true,
+            xdt_card_id: 'plugin-card-1',
+            xdt_anchor_card_id: 'anchor-card-1',
+            xdt_card_turn_end: true,
+          });
+          expect(Buffer.byteLength(crd, 'utf8')).toBeLessThan(Buffer.byteLength(cardPayload, 'utf8'));
+
+          expect(smCrd).toBe(smallCardPayload);
+          expect(extractPayloadToolCardIds(smCrd)).toEqual(['small-card-1']);
+
+          expect(parseToolResultCompactionMarker(ord)).toMatchObject({
+            type: 'tool_result_compacted',
+            version: 1,
+            originalBytes: Buffer.byteLength(ordinaryPayload, 'utf8'),
+            diagnostics: { ok: true },
+          });
+        };
+
+        await seedPresentationSession('arch-simple');
+        await client.exec("UPDATE sessions SET status = 'archived' WHERE id = 'arch-simple'");
+        const simpleResult = await client.tx('toolResults.compactSession', {
+          sessionId: 'arch-simple',
+          now: 500,
+        });
+        expect(simpleResult.compactedRows).toBe(6);
+        await assertPresentationIntact('arch-simple');
+
+        await expect(
+          client.tx('toolResults.compactSession', { sessionId: 'arch-simple', now: 600 }),
+        ).resolves.toEqual({ compactedRows: 0, originalBytes: 0 });
+        await assertPresentationIntact('arch-simple');
+
+        const afterSimpleChunked = await client.tx('toolResults.compactSession', {
+          sessionId: 'arch-simple',
+          now: 700,
+          allowActive: false,
+          afterCreatedAt: -1,
+          afterRowid: 0,
+          maxScanRows: 500,
+          maxCompactRows: 100,
+          pruneSubagentTranscripts: true,
+          maxDeleteTranscriptRows: 200,
+        });
+        expect(afterSimpleChunked.compactedRows).toBe(0);
+        await assertPresentationIntact('arch-simple');
+
+        await client.exec("UPDATE sessions SET status = 'active' WHERE id = 'arch-simple'");
+        await assertPresentationIntact('arch-simple');
+
+        await seedPresentationSession('arch-chunked');
+        await client.exec("UPDATE sessions SET status = 'archived' WHERE id = 'arch-chunked'");
+        const chunkedResult = await client.tx('toolResults.compactSession', {
+          sessionId: 'arch-chunked',
+          now: 800,
+          allowActive: false,
+          afterCreatedAt: -1,
+          afterRowid: 0,
+          maxScanRows: 500,
+          maxCompactRows: 100,
+          pruneSubagentTranscripts: true,
+          maxDeleteTranscriptRows: 200,
+        });
+        expect(chunkedResult.compactedRows).toBe(6);
+        await assertPresentationIntact('arch-chunked');
+
+        const chunkedSecond = await client.tx('toolResults.compactSession', {
+          sessionId: 'arch-chunked',
+          now: 900,
+          allowActive: false,
+          afterCreatedAt: -1,
+          afterRowid: 0,
+          maxScanRows: 500,
+          maxCompactRows: 100,
+          pruneSubagentTranscripts: true,
+          maxDeleteTranscriptRows: 200,
+        });
+        expect(chunkedSecond.compactedRows).toBe(0);
+        await assertPresentationIntact('arch-chunked');
+
+        for (const [sessionId, extended] of [
+          ['del-simple', false],
+          ['del-chunked', true],
+        ] as const) {
+          await seedPresentationSession(sessionId);
+          await client.exec("UPDATE sessions SET status = 'deleted' WHERE id = ?", [sessionId]);
+          const deletedResult = await client.tx('toolResults.compactSession', {
+            sessionId,
+            now: 1000,
+            ...(extended
+              ? {
+                  allowActive: false,
+                  afterCreatedAt: -1,
+                  afterRowid: 0,
+                  maxScanRows: 500,
+                  maxCompactRows: 100,
+                  pruneSubagentTranscripts: true,
+                  maxDeleteTranscriptRows: 200,
+                }
+              : {}),
+          });
+          expect(deletedResult.compactedRows).toBe(7);
+          const deletedRows = await client.query<{ id: string; content: string }>(
+            "SELECT id, content FROM messages WHERE session_id = ? AND role = 'tool_result'",
+            [sessionId],
+          );
+          expect(deletedRows).toHaveLength(7);
+          for (const row of deletedRows) {
+            expect(parseToolResultCompactionMarker(row.content)).toMatchObject({
+              type: 'tool_result_compacted',
+              version: 1,
+            });
+          }
+        }
+      }, { useInlineWorker });
+    },
+  );
 
   it.each([false, true])(
     'compacts SSH sessions and every local source while skipping restored sessions (inline=%s)',

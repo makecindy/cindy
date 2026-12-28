@@ -175,6 +175,7 @@ export function runCompactSessionToolResultsExtended(
   };
 
   return db.transaction((): CompactSessionToolResultsResult => {
+    let preservePresentation = input.allowActive;
     if (input.allowActive) {
       if (
         input.beforeCreatedAt === undefined
@@ -203,11 +204,12 @@ export function runCompactSessionToolResultsExtended(
       }
     } else {
       const session = db.prepare(
-        "SELECT id FROM sessions WHERE id = ? AND status IN ('archived', 'deleted') LIMIT 1",
-      ).get(input.sessionId) as { id: string } | undefined;
+        "SELECT id, status FROM sessions WHERE id = ? AND status IN ('archived', 'deleted') LIMIT 1",
+      ).get(input.sessionId) as { id: string; status: string } | undefined;
       if (!session) {
         return { compactedRows: 0, originalBytes: 0, deletedSubagentTranscriptRows: 0, hasMore: false };
       }
+      preservePresentation = session.status === 'archived';
     }
 
     const scanRows = (
@@ -265,7 +267,7 @@ export function runCompactSessionToolResultsExtended(
       const rowBytes = Buffer.byteLength(row.content, 'utf8');
       if (effectiveMinBytes > 0 && rowBytes < effectiveMinBytes) continue;
       const nextContent = compactStoredToolResult(
-        row.content, rowBytes, input.now, extractDiagnostics, input.allowActive, compactCardResult,
+        row.content, rowBytes, input.now, extractDiagnostics, preservePresentation, compactCardResult,
       );
       if (nextContent === null) continue;
       updateMessage.run(nextContent, row.rowid);

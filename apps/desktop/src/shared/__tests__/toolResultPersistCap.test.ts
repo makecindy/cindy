@@ -153,4 +153,15 @@ describe('capImportedToolResultContent', () => {
     expect(compactToolCardResult(withProcessMedia, TOOL_RESULT_PERSIST_CONTENT_LIMIT, undefined, true)).toBeNull();
     expect(compactToolCardResult(withFileLink, TOOL_RESULT_PERSIST_CONTENT_LIMIT, undefined, true)).toBeNull();
   });
+
+  it('does not re-compact an already truncated presentation payload with multi-byte preview text', () => {
+    const input = JSON.stringify({
+      ok: true,
+      xdt_image_urls: ['cindy-media://blobs/' + 'a'.repeat(64) + '.png'],
+      output: '图'.repeat(3000),
+    });
+    const first = compactToolCardResult(input, TOOL_RESULT_PERSIST_CONTENT_LIMIT, { ok: true }, true);
+    expect(first).not.toBeNull();
+    expect(compactToolCardResult(first!, TOOL_RESULT_PERSIST_CONTENT_LIMIT, { ok: true }, true)).toBeNull();
+  });
 });

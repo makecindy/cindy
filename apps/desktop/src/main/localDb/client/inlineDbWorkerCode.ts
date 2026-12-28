@@ -1688,10 +1688,8 @@ function compactSessionToolResults(readyDb, args) {
   });
 
   const selectSession = readyDb.prepare(
-    "SELECT id FROM sessions WHERE id = ? AND status IN ('archived', 'deleted') LIMIT 1",
+    "SELECT id, status FROM sessions WHERE id = ? AND status IN ('archived', 'deleted') LIMIT 1",
   );
-  // Keep this aggregate + bulk update path in sync with worker/opHandlers/tx.ts.
-  // Only prefix-shaped rows pay for JSON validation.
   const uncompactedContentPredicate = [
     'CASE',
     "WHEN content NOT GLOB '{\\\"type\\\":\\\"tool_result_compacted\\\",\\\"version\\\":1,*' THEN 1",
@@ -1705,6 +1703,10 @@ function compactSessionToolResults(readyDb, args) {
     "AND json_extract(content, '$.compactedAt') >= 0 THEN 0",
     'ELSE 1 END',
   ].join(' ');
+  const selectArchivedBatch = readyDb.prepare(
+    "SELECT rowid, content FROM messages WHERE session_id = ? AND role = 'tool_result' AND rowid > ? AND (" + uncompactedContentPredicate + ') = 1 ORDER BY rowid ASC LIMIT 100',
+  );
+  const updateArchivedMessage = readyDb.prepare('UPDATE messages SET content = ? WHERE rowid = ?');
   const summarizeCandidates = readyDb.prepare(
     "SELECT COALESCE(SUM(octet_length(content)), 0) AS originalBytes FROM messages WHERE session_id = ? AND role = 'tool_result' AND (" + uncompactedContentPredicate + ') = 1',
   );
@@ -1716,6 +1718,28 @@ function compactSessionToolResults(readyDb, args) {
     const session = selectSession.get(sessionId);
     if (!session) {
       return { compactedRows: 0, originalBytes: 0 };
+    }
+    if (session.status === 'archived') {
+      let compactedRows = 0;
+      let originalBytes = 0;
+      let afterRowid = 0;
+      for (;;) {
+        const batch = selectArchivedBatch.all(session.id, afterRowid);
+        if (batch.length === 0) break;
+        for (const row of batch) {
+          afterRowid = row.rowid;
+          const rowBytes = Buffer.byteLength(row.content, 'utf8');
+          const nextContent = compactStoredToolResult(
+            row.content, rowBytes, now, extractToolResultDiagnostics, true, compactToolCardResult,
+          );
+          if (nextContent === null) continue;
+          updateArchivedMessage.run(nextContent, row.rowid);
+          compactedRows += 1;
+          originalBytes += rowBytes;
+        }
+        if (batch.length < 100) break;
+      }
+      return { compactedRows, originalBytes };
     }
     const summary = summarizeCandidates.get(session.id);
     const compactedRows = compactMessages.run(now, session.id).changes;
