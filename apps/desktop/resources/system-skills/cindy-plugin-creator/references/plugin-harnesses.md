@@ -426,6 +426,18 @@ button.addEventListener('click', async () => {
 Cindy 会把它显示为用户消息，并标明来自此插件。分段发送时用同一个 `messageId`，不同消息换新的 `messageId`。
 Cindy 自己发出的 `session/prompt` 或插话被原样回显时不会重复显示。这类消息只用于显示和历史，不作为用户授权。
 
+### 让用户打开引擎已有的会话
+
+用户可在「设置 → 任务导入」展开你的引擎，列出并打开它自己保存的会话。全部使用标准 ACP，不需要额外声明：
+
+- 在 `initialize` 声明 `sessionCapabilities.list` 后，Cindy 才会调用 `session/list`。只在用户展开或刷新时启动一次入口，
+  可能带 `cwd` 过滤，并按 `nextCursor` 翻页。没有 `sessionId` 或 `cwd` 的条目会被忽略。
+- 用户首次打开时，声明了 `loadSession` 就调用 `session/load`，即使同时声明 `resume`。返回响应前按原顺序发完全部历史，
+  用户消息用 `user_message_chunk`；响应之后才到的历史不会显示。没有历史也可以继续，Cindy 会提示历史不可见。
+- 只声明 `sessionCapabilities.resume` 时调用 `session/resume`；两者都没有时只展示列表。
+- 这次连接的 `mcpServers` 为空，读完历史就退出，不发 `session/prompt`。之后用户发消息时，Cindy 按平常的方式恢复同一个 `sessionId`。
+- 会话不存在或无法恢复时返回错误，不要改为新建会话。
+
 ### 子代理对话
 
 Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引擎可在父会话发
