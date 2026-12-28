@@ -4,6 +4,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { Session } from '@/lib/ccAgent.types';
+import type { AttachedFile } from '@/lib/fileTypes';
 import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 vi.mock('@/lib/messageService', () => ({
@@ -75,6 +76,14 @@ let reads: number, sequence: number;
 let second: ReturnType<typeof Promise.withResolvers<unknown>> | undefined;
 const host: AgentInputQueuedMessage[] = [];
 const requests: string[] = [];
+const logged: string[] = [];
+let enqueueForeignPathLogCounts: number[] = [];
+const foreignPathLogs = () => logged.filter((message) => message.startsWith('attachment path from another device'));
+const foreignFile: AttachedFile = {
+  id: 'pdf', name: 'private-name.pdf', path: '/stored-on-b/private-name.pdf', ext: '.pdf', size: 512,
+  category: 'pdf', mimeType: 'application/pdf', remoteTargetDeviceId: 'computer-b',
+  remoteStagedPath: '/stored-on-b/private-name.pdf', remoteMaterializedSourcePath: '/stored-on-b/private-name.pdf',
+};
 function projection(): AgentInputProjection {
   return {
     sessionId,
@@ -109,6 +118,7 @@ async function invoke(target: string, channel: string, args: unknown[]) {
     if (!reachable()) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
     if (channel === 'maker:input:stop' && stopReply) return stopReply.promise;
     if (channel === 'maker:input:enqueue') {
+      enqueueForeignPathLogCounts.push(foreignPathLogs().length);
       host.push(args[1] as AgentInputQueuedMessage);
       if (releaseOnEnqueue) paused = false;
     }
@@ -131,11 +141,14 @@ beforeEach(async () => {
   second = persisting = stopReply = undefined;
   held = releaseOnEnqueue = false;
   host.length = requests.length = 0;
+  logged.length = 0;
+  enqueueForeignPathLogCounts = [];
   online = available = true;
   direct = false;
   paused = false;
   const off = () => () => {};
   vi.stubGlobal('electronAPI', {
+    logToMain: (_level: string, _scope: string, message: string) => { logged.push(message); },
     remoteOutbox: {
       list: async () => [],
       upsert: async (entry: { state: string }) => {
@@ -206,10 +219,10 @@ async function peer(up: boolean, deviceId = device) {
   await advance(100);
 }
 
-async function queueTwo() {
+async function queueTwo(files?: AttachedFile[]) {
   for (const text of ['one', 'two']) {
     await act(async () => {
-      await makerChatStore.sendMessage(sessionId, text, 'claude', '', 'default', '/synthetic');
+      await makerChatStore.sendMessage(sessionId, text, 'claude', '', 'default', '/synthetic', text === 'one' ? files : undefined);
     });
     await advance(20);
   }
@@ -325,6 +338,40 @@ it.each(['paused', 'lost again', 'real timeout'] as const)(
       return;
     }
     await expectDelivered();
+  },
+);
+
+it.each(['paused before recovery', 'paused while saving the dispatch'] as const)(
+  'records an attachment path from another computer only when a held recovered message is really enqueued (%s)',
+  async (mode) => {
+    await link(false);
+    await queueTwo([foreignFile]);
+    await link(true);
+    let gate: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+    if (mode === 'paused before recovery') {
+      paused = true;
+    } else {
+      gate = Promise.withResolvers<void>();
+      persisting = gate;
+    }
+    first.reject(timeout());
+    await advance(5000);
+    if (gate) {
+      expect(held).toBe(true);
+      paused = true;
+      act(() => makerChatStore.__applyInputProjectionForTest(projection()));
+      gate.resolve();
+    }
+    await advance(60_000);
+    expect(requests).toEqual([]);
+    expect(foreignPathLogs()).toEqual([]);
+    paused = false;
+    act(() => makerChatStore.__applyInputProjectionForTest(projection()));
+    await expectDelivered();
+    const logs = foreignPathLogs();
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatch(/^attachment path from another device \{"entry":"(send|queue)","count":1\}$/);
+    expect(enqueueForeignPathLogCounts).toEqual([1, 1]);
   },
 );
 

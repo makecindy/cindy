@@ -33,6 +33,7 @@ import {
   isAcpUnreadableMediaRejectionMessage,
 } from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities, type ManualCompactReading, type ManualCompactResult } from '../../types/capabilities.js';
+import type { MessageSourcePlugin } from '@cindy/maker-shared/message-source';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
 import type { ContextUsageData } from '../../types/context-usage.js';
 import type { AgentEvent, InteractionRequest, InteractionResolver, UsageSnapshot } from '../../types/events.js';
@@ -347,6 +348,7 @@ export interface OpenAcpSessionOptions {
   captureSessionId?: string;
   cindySessionId?: string;
   providerId?: string | null;
+  pluginId?: string;
   deviceHostedWorkingDir?: string;
   reviewAutoPermissionAction?: AgentDeps['reviewAutoPermissionAction'];
   getMcpToolApprovalPolicy?: AgentDeps['getMcpToolApprovalPolicy'];
@@ -1162,6 +1164,7 @@ export class AcpSession {
   private openToolCapTimer: ReturnType<typeof setTimeout> | null = null;
   private backgroundSegmentTimer: ReturnType<typeof setTimeout> | null = null;
   private inTurnTextIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  private userMessageTimer: ReturnType<typeof setTimeout> | null = null;
   private currentAutoReviewIntent: AutoReviewUserIntent = '';
   private autoReviewIntentInitialized = false;
   private currentAutoReviewAuthority: TurnPermissionPolicy['autoReviewContext'] | null | undefined = undefined;
@@ -1282,13 +1285,17 @@ export class AcpSession {
       const trimmed = name.trim().replace(/^\/+/, '').toLowerCase();
       if (trimmed) this.commandNames.add(trimmed);
     }
-    const createTranslator = (blockIdPrefix: string) => new AcpUpdateTranslator({
+    const createTranslator = (blockIdPrefix: string, userMessageSource?: MessageSourcePlugin) => new AcpUpdateTranslator({
       blockIdPrefix,
+      ...(userMessageSource ? { userMessageSource } : {}),
       ...(init.options.takeMcpToolResult ? { takeMcpToolResult: init.options.takeMcpToolResult } : {}),
       mcpServerNames: init.acceptedMcpServers,
     });
-    this.translator = createTranslator(`acp-${init.sessionId}`);
-    this.subagents = new AcpSubagents(events => this.emit(events), createTranslator);
+    const agentName = init.init.agentInfo?.title ?? init.init.agentInfo?.name;
+    this.translator = createTranslator(`acp-${init.sessionId}`, init.options.pluginId
+      ? { pluginId: init.options.pluginId, ...(agentName ? { name: agentName } : {}) }
+      : undefined);
+    this.subagents = new AcpSubagents(events => this.emit(events), prefix => createTranslator(prefix));
     const emitAutoReviewRuntimeNotice = (message: string): void => this.emitDiagnosticNotice(message);
     this.autoReviewUnavailableNotice = createAutoReviewUnavailableNotice(emitAutoReviewRuntimeNotice);
     this.autoReviewConfirmUndeliveredNotice = createAutoReviewConfirmUndeliveredNotice(emitAutoReviewRuntimeNotice);
@@ -1575,7 +1582,10 @@ export class AcpSession {
       isAutoReviewNewUserInput(opts),
     );
     const appliedIntent = this.currentAutoReviewIntent;
+    this.emit(this.translator.flushPendingUserMessage());
+    const steerEcho = this.translator.noteSteer(prompt);
     const rollbackSteerIntent = (): void => {
+      steerEcho.turnsLeft = 0;
       if (this.currentAutoReviewIntent !== appliedIntent) return;
       this.currentAutoReviewIntent = prevIntent;
       this.autoReviewIntentInitialized = prevInitialized;
@@ -1587,6 +1597,7 @@ export class AcpSession {
       result = await this.connection.request(ACP_STEERING_METHOD, params, {
         onResult: (reply) => {
           if (reply.outcome === 'injected' && this.turn === turn) {
+            steerEcho.turnsLeft = 1;
             this.clearInTurnTextIdleClose();
             const wasAwaitingOpenTools = this.clearAwaitingOpenTools(turn);
             this.generationTiming.noteSteerInjected(this.now());
@@ -2233,7 +2244,9 @@ export class AcpSession {
               awaitingStatusChanged = this.clearAwaitingOpenTools(this.turn);
             }
           }
-          if (update.sessionUpdate === 'agent_message_chunk') {
+          if (update.sessionUpdate === 'user_message_chunk') {
+            this.armUserMessageFlush();
+          } else if (update.sessionUpdate === 'agent_message_chunk') {
             const block = asRecord(update.content);
             if (!replay && block.type === 'text' && typeof block.text === 'string' && block.text.trim()
               && translatedEvents.some(event => event.type === 'text')) {
@@ -2282,6 +2295,20 @@ export class AcpSession {
     if (!this.backgroundSegmentTimer) return;
     clearTimeout(this.backgroundSegmentTimer);
     this.backgroundSegmentTimer = null;
+  }
+
+  private clearUserMessageFlush(): void {
+    if (this.userMessageTimer) clearTimeout(this.userMessageTimer);
+    this.userMessageTimer = null;
+  }
+
+  private armUserMessageFlush(): void {
+    this.clearUserMessageFlush();
+    this.userMessageTimer = setTimeout(() => {
+      this.userMessageTimer = null;
+      if (!this.ended) this.emit(this.translator.flushPendingUserMessage());
+    }, ACP_BACKGROUND_SEGMENT_IDLE_MS);
+    this.userMessageTimer.unref?.();
   }
 
   private armInTurnTextIdleClose(turn: ActiveTurn): void {
@@ -2645,7 +2672,7 @@ export class AcpSession {
 
   private runPrompt(turn: ActiveTurn, params: AcpRecord, allowRecovery: boolean, onSent?: () => void): void {
     turn.contextSnapshot = undefined;
-    this.translator.beginPrompt(this.providerId);
+    this.translator.beginPrompt(this.providerId, Array.isArray(params.prompt) ? params.prompt : []);
     const usageModel = this.model;
     const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
     const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
@@ -2747,6 +2774,7 @@ export class AcpSession {
     if (!turn || turn.token !== token || turn.settled) return;
     turn.settled = true;
     this.clearInTurnTextIdleClose();
+    this.clearUserMessageFlush();
     turn.verification?.abort();
     if (turn.cancelTimer) clearTimeout(turn.cancelTimer);
     this.cancelPermissions();
@@ -3803,6 +3831,7 @@ export class AcpSession {
       ...(toolCall.title ? { title: toolCall.title } : {}),
       displayName: acpToolDisplayName(toolCall),
       metadata: {
+        permissionScope: 'once',
         ...(toolCall.kind ? { acpToolKind: toolCall.kind } : {}),
         ...(policyToolName ? { acpPolicyToolName: policyToolName } : {}),
         ...(toolCall.name ? { acpReportedToolName: toolCall.name } : {}),

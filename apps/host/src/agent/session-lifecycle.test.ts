@@ -374,3 +374,39 @@ test('the child insert verifies the original token inside its SQLite transaction
   assert.deepEqual(await f.db.query("SELECT source,parent_session_id,permission_mode FROM sessions WHERE id='child'"),
     [{ source: 'review', parent_session_id: f.input.id, permission_mode: 'ask' }]);
 });
+
+test('Host create places a task on another computer or a shared model, and keeps that place when the create is repeated', async t => {
+  for (const agentDeviceId of ['device-b', 'share:abc']) {
+    const f = await fixture(t);
+    const events: string[] = [];
+    let access = true;
+    f.ports.prepareDeviceAgentAccess = async id => {
+      events.push('prepare:' + id);
+      return () => { events.push('check'); if (!access) throw new Error('[PERMISSION_DENIED] access revoked'); };
+    };
+    f.ports.admitLocalRoute = async () => { events.push('local-route'); };
+    f.ports.assertProviderExecutionSupported = () => { events.push('local-provider'); };
+    const request = { agentKind: 'codex', providerId: 'remote-provider', agentDeviceId, deferRuntimeStart: true };
+    access = false;
+    await assert.rejects(f.create(request), /access revoked/);
+    assert.equal((await f.db.drizzle.select().from(sessions)).length, 0, agentDeviceId);
+    access = true;
+    events.length = 0;
+    await f.create(request);
+    const [row] = await f.db.drizzle.select().from(sessions);
+    assert.deepEqual([row.agentDeviceId, row.providerId, row.agentKind], [agentDeviceId, 'remote-provider', 'codex']);
+    await f.create(request);
+    assert.equal((await f.db.drizzle.select().from(sessions)).length, 1);
+    assert.deepEqual([...new Set(events)], ['prepare:' + agentDeviceId, 'check']);
+    await assert.rejects(f.create({ ...request, agentDeviceId: 'device-c' }), /different task/);
+  }
+});
+
+test('Host create refuses plugin engines and SSH on a remote target before any task is written', async t => {
+  const f = await fixture(t);
+  f.ports.prepareDeviceAgentAccess = async () => assert.fail('no access is prepared for an unsupported target');
+  await assert.rejects(f.create({ agentKind: 'acp', providerId: 'acp-plugin:sample:sample', agentDeviceId: 'device-b' }), /Remote target unavailable \(device\)/);
+  await assert.rejects(f.create({ agentKind: 'codex', remoteHostId: 'ssh' }), /Remote target unavailable \(ssh\)/);
+  assert.equal((await f.db.drizzle.select().from(sessions)).length, 0);
+  assert.equal(f.state.starts, 0);
+});
