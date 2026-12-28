@@ -40,7 +40,7 @@ export function RowActionContextMenu({
           <Button
             label={action.label}
             systemImage={action.image}
-            modifiers={[tint(colors.textPrimary), disabled(action.disabled === true)]}
+            modifiers={[tint(action.disabled ? colors.textPlaceholder : colors.textPrimary), disabled(action.disabled === true)]}
             onPress={action.onPress}
           />
         </ContextMenu.Items>
