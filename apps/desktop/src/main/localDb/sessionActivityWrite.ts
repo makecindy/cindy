@@ -9,6 +9,7 @@ export async function writeSessionListActivity(
   id: string,
   atMs: number,
   skipActiveGoal: boolean,
+  cause?: 'automatic-input',
 ) {
   const db = dbClient.drizzle;
   return db.update(sessions)
@@ -18,6 +19,7 @@ export async function writeSessionListActivity(
     })
     .where(and(
       eq(sessions.id, id),
+      cause === 'automatic-input' ? sql`${sessions.source} IS NOT 'scheduler'` : undefined,
       sql`COALESCE(${sessions.lastActivityAt}, 0) < ${atMs}`,
       skipActiveGoal
         ? sql`NOT EXISTS (SELECT 1 FROM session_goals WHERE session_id = ${id} AND status = 'active')`

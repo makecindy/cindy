@@ -15630,7 +15630,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function noteDirectInputDispatched(sessionId: string, interruptedAckAt: number): Promise<void> {
     await Promise.all([
-      touchSessionActivityInDb(sessionId),
+      touchSessionActivityInDb(sessionId, undefined, false, 'automatic-input'),
       ackSessionTurnEndedDurable(sessionId, interruptedAckAt),
     ]);
   }
@@ -26925,7 +26925,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     supersedeRetriedUserTurn,
     getLastAssistantTranscriptUuid,
     onSteerAccepted: async (sessionId, item) => {
-      if (shouldTouchInputActivity(item, true)) void touchSessionActivityInDb(sessionId);
+      if (shouldTouchInputActivity(item, true)) {
+        void touchSessionActivityInDb(sessionId, undefined, false, isAutomaticInputOriginKind(item.origin?.kind) ? 'automatic-input' : undefined);
+      }
       void settleTaskActionInput(item).catch(() => undefined);
       orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
     },
@@ -26996,7 +26998,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt, queueHeadAttemptToken): Promise<void> => {
       commitSessionTurnInboxPolicyReset(sessionId, item.clientId);
       if (shouldTouchInputActivity(item, true)) {
-        void touchSessionActivityInDb(sessionId, preVendorDispatchAt);
+        void touchSessionActivityInDb(sessionId, preVendorDispatchAt, false, isAutomaticInputOriginKind(item.origin?.kind) ? 'automatic-input' : undefined);
       }
       void settleTaskActionInput(item).catch(() => undefined);
       if (item.autoResume === true && item.autoResumeInfo?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON) {

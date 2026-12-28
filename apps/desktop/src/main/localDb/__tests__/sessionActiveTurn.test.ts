@@ -606,7 +606,7 @@ describe('sessionActiveTurn', () => {
     expect(await section()).toBe('inbox');
   });
 
-  it('retains a teammate scheduler manual delivery across a later silent scheduled turn until handled', async () => {
+  it.each(['scheduler', 'orca', 'session', 'goal'])('retains a teammate scheduler manual delivery across a later silent %s turn until handled', async kind => {
     const { recordSessionTurnInboxPolicy, setOnSessionTurnEndedPersisted } =
       await import('../sessionActiveTurn.js');
     const { isTeammateInboxTask, parseTurnInboxPolicy, taskInboxSection } =
@@ -625,8 +625,12 @@ describe('sessionActiveTurn', () => {
     await client.exec(
       `INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
        VALUES ('u-silent', 'u-silent', 's-teammate', 'user', 'scheduled check', ?, 3000)`,
-      [JSON.stringify({ origin: { kind: 'scheduler' } })],
+      [JSON.stringify({ origin: { kind } })],
     );
+    const { writeSessionListActivity } = await import('../sessionActivityWrite.js');
+    if (kind !== 'scheduler') {
+      expect(await writeSessionListActivity(client, 's-teammate', 3100, false, 'automatic-input')).toEqual([]);
+    }
     const patches: unknown[] = [];
     setOnSessionTurnEndedPersisted((_sid, patch) => patches.push(patch));
 
@@ -653,12 +657,18 @@ describe('sessionActiveTurn', () => {
     expect(patches.at(-1)).toEqual({ lastTurnInboxPolicy: null, lastUserMessageOrigin: 'desktop' });
     expect(isTeammateInboxTask({ ...session, lastUserMessageOrigin: 'desktop' })).toBe(false);
 
-    const { writeSessionListActivity } = await import('../sessionActivityWrite.js');
+    const { sessions } = await import('../schema.js');
+    const { lastUserMessageOriginSql } = await import('../sessionLastUserMessageOrigin.js');
+    const fresh = await client.drizzle.select({
+      lastActivityAt: sessions.lastActivityAt, origin: lastUserMessageOriginSql,
+    }).from(sessions);
+    expect(fresh).toEqual([{ lastActivityAt: 2000, origin: 'desktop' }]);
+
     const delivered = await writeSessionListActivity(client, 's-teammate', 4000, false);
     expect(delivered).toEqual([expect.objectContaining({
       lastActivityAt: 4000,
       source: 'scheduler',
-      lastUserMessageOrigin: 'scheduler',
+      lastUserMessageOrigin: kind,
     })]);
     expect(isTeammateInboxTask({ ...session, lastUserMessageOrigin: delivered[0]!.lastUserMessageOrigin })).toBe(true);
   });

@@ -820,11 +820,12 @@ export async function touchSessionActivityInDb(
   id: string,
   atMs = Date.now(),
   skipActiveGoal = false,
+  cause?: 'automatic-input',
 ): Promise<void> {
   if (isEndedWriteSuppressed()) return;
   const ownerScope = captureOwnerScope();
   try {
-    const updated = await writeSessionListActivity(getDbClient(), id, atMs, skipActiveGoal);
+    const updated = await writeSessionListActivity(getDbClient(), id, atMs, skipActiveGoal, cause);
     if (updated[0]?.lastActivityAt != null && isOwnerScopeCurrent(ownerScope)) {
       broadcastSessionPatched(id, {
         lastActivityAt: new Date(updated[0].lastActivityAt).toISOString(),

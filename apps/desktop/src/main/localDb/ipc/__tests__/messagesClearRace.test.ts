@@ -67,6 +67,7 @@ function createDb(): Database.Database {
       list_preview_role TEXT,
       list_message_count INTEGER,
       cleared_at INTEGER,
+      source TEXT NOT NULL DEFAULT 'desktop',
       last_activity_at INTEGER,
       last_turn_inbox_policy TEXT,
       status TEXT NOT NULL DEFAULT 'active'
@@ -125,6 +126,18 @@ describe('message persistence clear boundary', () => {
     h.clearBoundariesOnInsert = [];
     h.userOnInsert = false;
     sqlite = createDb();
+  });
+
+  it('keeps the manual delivery origin when direct Orca input arrives before a scheduler task settles', async () => {
+    sqlite.prepare("UPDATE sessions SET source = 'scheduler', last_activity_at = 2000 WHERE id = 's1'").run();
+    sqlite.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES ('m', 'm', 's1', 'user', 'continue', ?, 1000)",
+    ).run(JSON.stringify({ origin: { kind: 'desktop' } }));
+    await createMessage('s1', {
+      clientId: 'report', role: 'user', content: 'report',
+      agentMeta: { origin: { kind: 'orca', senderLabel: 'worker', displayText: 'report' } },
+    });
+    await expectOriginPatch('desktop');
   });
 
   it('publishes the persisted origin for direct Orca delivery and restores the manual origin on rewind', async () => {

@@ -5,7 +5,7 @@ import { AcceptedCallbackDispatchCancelled } from '../../../desktop/src/main/mak
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { discardPeerInboxQueuedInput } from '../../../desktop/src/main/peer-inbox/peerInboxTurn.js';
-import { shouldTouchInputActivity, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
+import { isAutomaticInputOriginKind, shouldTouchInputActivity, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hydrateQueuedAgentReferences } from '../../../desktop/src/main/maker-ipc/agentInputReferences.ts';
 import {
@@ -111,7 +111,7 @@ export interface HostCoordinatorQueueDeps {
   getPersistedClientIds?: Deps['getPersistedClientIds'];
   resolveSessionReferences?: Deps['resolveSessionReferences'];
   supersedeRetriedUserTurn?: Deps['supersedeRetriedUserTurn'];
-  touchSessionActivity?: (sessionId: string, atMs?: number) => Promise<void>;
+  touchSessionActivity?: (sessionId: string, atMs?: number, skipActiveGoal?: boolean, cause?: 'automatic-input') => Promise<void>;
   readModelGroupAutoSwitchMode?: (
     sessionId: string,
     createOpts: { agentKind?: string | null; providerId?: string | null; model?: string | null },
@@ -488,7 +488,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     },
     onDispatchedUserTurn: (id, item, preVendorDispatchAt, queueHeadAttemptToken) => {
       commitSessionTurnInboxPolicyReset(id, item.clientId);
-      if (shouldTouchInputActivity(item, !!deps.touchUserSend)) void deps.touchSessionActivity?.(id, preVendorDispatchAt);
+      if (shouldTouchInputActivity(item, !!deps.touchUserSend)) {
+        void deps.touchSessionActivity?.(id, preVendorDispatchAt, false, isAutomaticInputOriginKind(item.origin?.kind) ? 'automatic-input' : undefined);
+      }
       void settleTaskActionInput(item).catch(() => undefined);
       const attemptToken = ctx.autoResume.autoResumeAttemptToken(item);
       if (attemptToken !== null) ctx.autoResume.autoResumeBookkeeping.discardSuppressedError(id, attemptToken);
@@ -499,7 +501,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       }
     },
     onSteerAccepted: (id, item) => {
-      if (shouldTouchInputActivity(item, !!deps.touchUserSend)) void deps.touchSessionActivity?.(id);
+      if (shouldTouchInputActivity(item, !!deps.touchUserSend)) {
+        void deps.touchSessionActivity?.(id, undefined, false, isAutomaticInputOriginKind(item.origin?.kind) ? 'automatic-input' : undefined);
+      }
       void settleTaskActionInput(item).catch(() => undefined);
       deps.getOrca?.()?.dispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
     },

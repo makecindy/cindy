@@ -88,7 +88,7 @@ export function createSchedulerDispatchRecoveryHarness(touchSessionActivityInDb?
   const pending = new Map<string, { runId: string; attemptToken: number; retryClientId?: string; usageLimitToken?: number; networkRecoveryToken?: number }>();
   const bindings = {
     pendingSchedulerAutoResumeRunBySession: pending,
-    touchSessionActivityInDb, shouldTouchInputActivity,
+    touchSessionActivityInDb, shouldTouchInputActivity, isAutomaticInputOriginKind,
     orcaInterAgentDispatcher: { discardQueuedOrcaInterAgentAcceptedCallback() {} },
     schedulerFailureDetail: (message: string) => message,
     settleTaskActionInput: async () => {}, welcomeDispatchReceipts: { settle() {} },

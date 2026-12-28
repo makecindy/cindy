@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 
 const OUTER_SESSION_ID_SQL = sql`${sql.identifier('sessions')}.${sql.identifier('id')}`;
 const OUTER_LAST_ACTIVITY_AT_SQL = sql`${sql.identifier('sessions')}.${sql.identifier('last_activity_at')}`;
+const OUTER_SOURCE_SQL = sql`${sql.identifier('sessions')}.${sql.identifier('source')}`;
 const OUTER_LAST_TURN_INBOX_POLICY_SQL = sql`${sql.identifier('sessions')}.${sql.identifier('last_turn_inbox_policy')}`;
 
 export const lastUserMessageOriginSql = sql<string | null>`(
@@ -25,7 +26,7 @@ export const lastUserMessageOriginSql = sql<string | null>`(
           json_extract(tail.agent_meta, '$.origin.kind') IS 'scheduler'
           OR COALESCE(json_extract(tail.agent_meta, '$.silentInput'), 0) = 1
           OR (
-            ${OUTER_LAST_TURN_INBOX_POLICY_SQL} IS 'silent'
+            (${OUTER_SOURCE_SQL} IS 'scheduler' OR ${OUTER_LAST_TURN_INBOX_POLICY_SQL} IS 'silent')
             AND COALESCE(json_extract(tail.agent_meta, '$.origin.kind'), '') IN ('goal', 'orca', 'session')
           )
         )
