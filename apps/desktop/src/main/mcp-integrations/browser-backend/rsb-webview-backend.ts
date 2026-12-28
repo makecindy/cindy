@@ -815,13 +815,21 @@ export class RsbWebviewBackend implements BrowserBackend {
     }
     const tabId = this.extractTargetId(req);
     if (!tabId) return actionFailed(req.action, 'targetId required');
-    this.releaseControlForTab(tabId);
+    const ownedBySession =
+      this.opts.registry.listBySession(sessionId).some((r) => r.tabId === tabId)
+      || (
+        !this.opts.registry.getWebContentsByTabId(tabId)
+        && !this.isTabOwnedByOtherSession(tabId, sessionId)
+      );
     const result = await dispatchTabOp(
       { op: 'close', sessionId, tabId },
       this.opts.bridge,
       () => this.assertActive(),
     );
     if (!result.ok) return actionFailed(req.action, result.error);
+    if (ownedBySession) {
+      this.releaseControlForTab(tabId);
+    }
     this.automation.forgetTab(tabId);
     this.recipeSessions.endMatching((scope) => {
       try {
@@ -1056,7 +1064,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       });
     }
 
-    return this.withControlledTabPin(req, tabId, async (retainTabPin, isControlActive) => {
+    return this.withControlledTabPin(req, tabId, async (retainTabPin, isControlActive, retainControl) => {
       await this.tryObserveNetwork(wc, tabId);
       const opening = await this.tryWatchPageDialog(wc, tabId);
       const pendingDialog = opening ? this.dialogs.pending(wc) : undefined;
@@ -1149,9 +1157,14 @@ export class RsbWebviewBackend implements BrowserBackend {
           });
         });
         const releaseRetainedPin = retainTabPin();
+        const releaseRetainedControl = retainControl();
+        const releaseDeferred = () => {
+          releaseRetainedControl();
+          releaseRetainedPin();
+        };
         void actionPromise.then(
-          releaseRetainedPin,
-          releaseRetainedPin,
+          releaseDeferred,
+          releaseDeferred,
         );
         return {
           tabId,
@@ -1511,14 +1524,41 @@ export class RsbWebviewBackend implements BrowserBackend {
   private async withControlledTabPin<T>(
     req: BackendRequest,
     tabId: string,
-    body: (retainTabPin: () => (() => void), isControlActive: () => boolean) => Promise<T>,
+    body: (
+      retainTabPin: () => (() => void),
+      isControlActive: () => boolean,
+      retainControl: () => (() => void),
+    ) => Promise<T>,
   ): Promise<T> {
     const control = this.claimTabControl(this.resolveSessionId(req), tabId, true, req);
+    let controlRetained = false;
     try {
-      return await this.withTabPin(tabId, (retainTabPin) => body(retainTabPin, control.isActive));
+      return await this.withTabPin(tabId, (retainTabPin) =>
+        body(
+          retainTabPin,
+          control.isActive,
+          () => {
+            controlRetained = true;
+            return control.release;
+          },
+        ),
+      );
     } finally {
-      control.release();
+      if (!controlRetained) control.release();
     }
+  }
+
+  private isTabOwnedByOtherSession(tabId: string, sessionId: string): boolean {
+    for (const [ownerSessionId, claimedTabId] of this.controlledTabBySession.entries()) {
+      if (claimedTabId === tabId && ownerSessionId !== sessionId) return true;
+    }
+    const claims = this.inFlightControlByTab.get(tabId);
+    if (claims) {
+      for (const claim of claims) {
+        if (claim.sessionId && claim.sessionId !== sessionId) return true;
+      }
+    }
+    return false;
   }
 
   private isTabClaimedByAnySession(tabId: string): boolean {

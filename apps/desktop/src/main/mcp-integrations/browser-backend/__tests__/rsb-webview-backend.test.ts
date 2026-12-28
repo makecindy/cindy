@@ -3803,4 +3803,173 @@ describe('RsbWebviewBackend — automation visual feedback lifecycle', () => {
 
     await backend.dispose();
   });
+
+  it('retains feedback claim across deferred dialog barrier so pressed release is delivered', async () => {
+    let attached = false;
+    const dbgListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+    const wc = withDestroyedLifecycle(fakeWc({ url: 'https://dialog-cursor.test' }));
+    Object.assign(wc, {
+      id: 306,
+      debugger: {
+        isAttached: () => attached,
+        attach: vi.fn(() => { attached = true; }),
+        detach: vi.fn(() => { attached = false; }),
+        sendCommand: vi.fn(async () => ({})),
+        on: (event: string, listener: (...args: unknown[]) => void) => {
+          const group = dbgListeners.get(event) ?? new Set();
+          group.add(listener);
+          dbgListeners.set(event, group);
+        },
+        removeListener: (event: string, listener: (...args: unknown[]) => void) => {
+          dbgListeners.get(event)?.delete(listener);
+        },
+      },
+    });
+    const emitDebuggerMessage = (method: string, params: Record<string, unknown>) => {
+      for (const listener of dbgListeners.get('message') ?? []) {
+        listener({}, method, params);
+      }
+    };
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => (id === 306 ? (wc as unknown as WebContents) : null),
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't-dialog', webContentsId: 306 });
+
+    const events: Array<{ kind: string; tabId: string; cursor?: Record<string, unknown> }> = [];
+    realRegistry.onAutomationFeedback((event) => {
+      events.push(event as { kind: string; tabId: string; cursor?: Record<string, unknown> });
+    });
+
+    const backend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    const automation = (backend as unknown as {
+      automation: {
+        act: (
+          tabId: string,
+          targetWc: WebContents,
+          request: Record<string, unknown>,
+          options?: { onCursor?: (signal: { x: number; y: number; action: string; pressed?: boolean }) => void },
+        ) => Promise<Record<string, unknown>>;
+      };
+    }).automation;
+
+    let markActStarted!: () => void;
+    const actStarted = new Promise<void>((resolve) => { markActStarted = resolve; });
+    let finishAct!: () => void;
+    vi.spyOn(automation, 'act').mockImplementation(
+      (_tabId, _wc, _req, options) => {
+        options?.onCursor?.({ x: 88, y: 99, action: 'click', pressed: true });
+        markActStarted();
+        return new Promise((resolve) => {
+          finishAct = () => {
+            options?.onCursor?.({ x: 88, y: 99, action: 'click', pressed: false });
+            resolve({ tabId: 't-dialog', kind: 'click' });
+          };
+        });
+      },
+    );
+
+    const pendingAct = backend.call({
+      action: 'act',
+      __mcpSessionId: 's1',
+      targetId: 't-dialog',
+      request: { kind: 'click', ref: 'e1' },
+    } as never);
+    await actStarted;
+
+    emitDebuggerMessage('Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Proceed?',
+    });
+    const barrierRes = await pendingAct;
+    expect(barrierRes.ok).toBe(true);
+    expect(barrierRes.data).toMatchObject({
+      tabId: 't-dialog',
+      barrier: { kind: 'page-dialog', dialog: { type: 'confirm', message: 'Proceed?' } },
+    });
+
+    finishAct();
+    await Promise.resolve();
+
+    const cursors = events
+      .filter((event) => event.kind === 'cursor')
+      .map((event) => ({
+        x: event.cursor?.x,
+        y: event.cursor?.y,
+        action: event.cursor?.action,
+        pressed: event.cursor?.pressed,
+      }));
+    expect(cursors).toEqual([
+      { x: 88, y: 99, action: 'click', pressed: true },
+      { x: 88, y: 99, action: 'click', pressed: false },
+    ]);
+
+    await backend.dispose();
+  });
+
+  it('does not release another session tab control when a foreign session calls close', async () => {
+    let markLoadStarted!: () => void;
+    const loadStarted = new Promise<void>((resolve) => { markLoadStarted = resolve; });
+    let resolveLoad!: () => void;
+    const wc = withDestroyedLifecycle(fakeWc({ url: 'https://owner.test' }));
+    Object.assign(wc, {
+      id: 307,
+      loadURL: vi.fn(() => {
+        markLoadStarted();
+        return new Promise<void>((resolve) => { resolveLoad = resolve; });
+      }),
+    });
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => (id === 307 ? (wc as unknown as WebContents) : null),
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't-owned', webContentsId: 307 });
+
+    const backend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    const pendingNav = backend.call({
+      action: 'navigate',
+      __mcpSessionId: 's1',
+      targetId: 't-owned',
+      url: 'https://owner-next.test',
+    } as never);
+    await loadStarted;
+    expect(realRegistry.isAutomationControlled('t-owned')).toBe(true);
+
+    dispatchTabOpSpy.mockResolvedValueOnce({ reqId: 'foreign-close', ok: true, tabId: 't-owned' });
+    await backend.call({
+      action: 'close',
+      __mcpSessionId: 's2',
+      targetId: 't-owned',
+    } as never);
+    expect(realRegistry.isAutomationControlled('t-owned')).toBe(true);
+
+    resolveLoad();
+    const navRes = await pendingNav;
+    expect(navRes.ok).toBe(true);
+    expect(realRegistry.isAutomationControlled('t-owned')).toBe(true);
+
+    dispatchTabOpSpy.mockResolvedValueOnce({ reqId: 'owner-close', ok: true, tabId: 't-owned' });
+    await backend.call({
+      action: 'close',
+      __mcpSessionId: 's1',
+      targetId: 't-owned',
+    } as never);
+    expect(realRegistry.isAutomationControlled('t-owned')).toBe(false);
+
+    await backend.dispose();
+  });
 });
