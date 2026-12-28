@@ -101,6 +101,14 @@ const press = () => act(async () => header().click());
 const partsOf = (...turnIds: string[]) => turnIds.flatMap(id => [`${id}-letter`, `${id}-work`, `${id}-reply`]);
 
 describe('the folded row', () => {
+  it('counts every tap that lands before the row has drawn again', async () => {
+    await show(fold(['one']));
+    await act(async () => { header().click(); header().click(); });
+    expect(header().getAttribute('aria-expanded')).toBe('false');
+    await act(async () => { for (let tap = 0; tap < 3; tap += 1) header().click(); });
+    expect(header().getAttribute('aria-expanded')).toBe('true');
+  });
+
   it('starts closed as one line and opens to every original message in order', async () => {
     await show(fold(['one', 'two']));
     expect(header().getAttribute('role')).toBe('button');

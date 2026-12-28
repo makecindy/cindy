@@ -88,9 +88,10 @@ export function SilentTurns({ item, gate, revealKey, hostDeviceId, headerStyle, 
   const followRef = useRef<((shownHeight: number) => void) | null>(null);
   const shownHeight = () => segments.reduce((total, { key }) => total + (segmentHeights.get(key) ?? 0), 0);
   const toggle = () => {
-    inspectViewport?.(open ? shownHeight() : 0);
-    followRef.current = open ? null : followOpening?.(headerRef.current) ?? null;
-    setFoldableBlocksExpanded(blockIds, !open);
+    const opened = readExpanded() || revealing;
+    inspectViewport?.(opened ? shownHeight() : 0);
+    followRef.current = opened ? null : followOpening?.(headerRef.current) ?? null;
+    setFoldableBlocksExpanded(blockIds, !opened);
   };
 
   const tasks = useMemo(() => silentTurnTasks(item), [item]);
