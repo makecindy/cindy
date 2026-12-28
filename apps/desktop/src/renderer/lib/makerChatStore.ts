@@ -693,6 +693,7 @@ export interface ChatMessage {
   files?: Array<{ name: string; path: string }>;
   retryFiles?: AttachedFile[];
   retryMentions?: MentionedResource[];
+  retryPlanMode?: boolean;
   thinkingDurationMs?: number;
   thinkingStartedAt?: number;
   thinkingRedacted?: boolean;
@@ -989,6 +990,7 @@ interface RemoteOptimisticSendRecord {
   recoveryFiles?: readonly AttachedFile[];
   attachmentUrls: string[];
   onMaterializationReady?: (queued: QueuedMessage) => void;
+  onPlanModeRestore?: () => void;
   composerResolvedOptimistically: boolean;
 }
 
@@ -2973,6 +2975,49 @@ function isLocalSentUserMessage(sessionId: string, clientId: string): boolean {
   return localSentUserMessageIds.get(sessionId)?.has(clientId) ?? false;
 }
 
+const sentMessagePlanModeBySession = new Map<string, Map<string, boolean>>();
+
+function rememberSentMessagePlanMode(
+  sessionId: string,
+  clientId: string,
+  planMode: boolean,
+): void {
+  let modes = sentMessagePlanModeBySession.get(sessionId);
+  if (!modes) {
+    modes = new Map();
+    sentMessagePlanModeBySession.set(sessionId, modes);
+  }
+  if (!modes.has(clientId) && modes.size >= LOCAL_SENT_IDS_CAP) {
+    const oldest = modes.keys().next().value;
+    if (oldest !== undefined) modes.delete(oldest);
+  }
+  modes.set(clientId, planMode);
+}
+
+function getSentMessagePlanMode(sessionId: string, clientId: string): boolean | undefined {
+  return sentMessagePlanModeBySession.get(sessionId)?.get(clientId);
+}
+
+function resolveMessageRetryPlanMode(
+  sessionId: string,
+  message?: Pick<ChatMessage, 'clientId' | 'retryPlanMode'>,
+  recovery?: AgentInputRecovery | null,
+): boolean | undefined {
+  if (typeof message?.retryPlanMode === 'boolean') return message.retryPlanMode;
+  if (message?.clientId) {
+    const remembered = getSentMessagePlanMode(sessionId, message.clientId);
+    if (typeof remembered === 'boolean') return remembered;
+  }
+  if (
+    recovery?.kind === 'active-turn' &&
+    (!message?.clientId || recovery.item.clientId === message.clientId) &&
+    typeof recovery.item.createOpts?.planMode === 'boolean'
+  ) {
+    return recovery.item.createOpts.planMode;
+  }
+  return undefined;
+}
+
 const pendingLocalRetryIntents = new Map<string, { queueIds: Set<string> }>();
 
 function claimLocalRetryProductFromProjection(projection: AgentInputProjection): void {
@@ -3646,6 +3691,7 @@ function _purgeSession(
   syncAskUserDraftAttachmentUrls();
   _locallyEngagedSessions.delete(sessionId);
   localSentUserMessageIds.delete(sessionId);
+  sentMessagePlanModeBySession.delete(sessionId);
   pendingLocalRetryIntents.delete(sessionId);
   _stopTransitions.delete(sessionId);
   markStatusSnapshotDirty();
@@ -5391,8 +5437,21 @@ function applyInputProjection(
   const projectedQueue = projection.pendingQueue as QueuedMessage[];
   const projectedIds = new Set(projectedQueue.map((item) => item.clientId));
   for (const queued of projectedQueue) {
+    if (typeof queued.createOpts?.planMode === 'boolean') {
+      rememberSentMessagePlanMode(projection.sessionId, queued.clientId, queued.createOpts.planMode);
+    }
     markRemoteOptimisticSendAccepted(projection.sessionId, queued.clientId, queued);
     cancelRemoteOptimisticSettlingRetirement(projection.sessionId, queued.clientId);
+  }
+  if (
+    projection.recovery?.kind === 'active-turn' &&
+    typeof projection.recovery.item.createOpts?.planMode === 'boolean'
+  ) {
+    rememberSentMessagePlanMode(
+      projection.sessionId,
+      projection.recovery.item.clientId,
+      projection.recovery.item.createOpts.planMode,
+    );
   }
   if (optimisticRecords) {
     for (const record of optimisticRecords.values()) {
@@ -5973,6 +6032,9 @@ function hydratePersistedMessage(
     ...persisted,
     ...(existing.retryFiles ? { retryFiles: existing.retryFiles } : {}),
     ...(existing.retryMentions ? { retryMentions: existing.retryMentions } : {}),
+    ...(typeof existing.retryPlanMode === 'boolean'
+      ? { retryPlanMode: existing.retryPlanMode }
+      : {}),
   };
   for (const field of [
     'automationOrigin', 'sourceDevice', 'sourcePlugin', 'sourceGroup', 'dispatchRoute',
@@ -9261,6 +9323,11 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
             Parameters<typeof sendMessage>[6] | undefined;
           const retryMentions = (lastUser as { retryMentions?: unknown[] } | undefined)
             ?.retryMentions as Parameters<typeof sendMessage>[7] | undefined;
+          const retryPlanMode = resolveMessageRetryPlanMode(
+            sessionId,
+            lastUser,
+            preSnap.inputRecovery,
+          );
           const hasRetryPayload = !!(
             retryText ||
             (retryFiles && retryFiles.length > 0) ||
@@ -9329,9 +9396,12 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
                     retryFiles,
                     retryMentions,
                     {
+                      ...(lastUser?.quotesEncoded === true ? { quotesEncoded: true } : {}),
                       agentReferences: lastUser?.agentReferences,
                       pastedTextRanges: lastUser?.pastedTextRanges,
                       slashCommandRanges: lastUser?.slashCommandRanges,
+                      ...(lastUser?.replyQuote ? { replyQuote: lastUser.replyQuote } : {}),
+                      ...(typeof retryPlanMode === 'boolean' ? { planMode: retryPlanMode } : {}),
                       authRetryPersistOnProjectionError: {
                         data: event.data as Record<string, unknown> | null,
                         agentMeta: event.agentMeta ?? null,
@@ -10004,7 +10074,21 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
             isFirstMessage: mapped.role === 'user' ? false : s.isFirstMessage,
           };
         }
-        const merged = mergeMessages([mapped], s.messages, hydrateOptions);
+        const queuedForMapped =
+          mapped.role === 'user'
+            ? s.pendingQueue.find((item) => item.clientId === mapped.clientId)
+            : undefined;
+        const mappedPlanMode =
+          mapped.role === 'user' && typeof mapped.retryPlanMode !== 'boolean'
+            ? typeof queuedForMapped?.createOpts.planMode === 'boolean'
+              ? queuedForMapped.createOpts.planMode
+              : getSentMessagePlanMode(sessionId, mapped.clientId)
+            : undefined;
+        const mappedWithRetryMeta =
+          typeof mappedPlanMode === 'boolean'
+            ? { ...mapped, retryPlanMode: mappedPlanMode }
+            : mapped;
+        const merged = mergeMessages([mappedWithRetryMeta], s.messages, hydrateOptions);
         const nextMessages = userAwaitsHistoryView
           ? reserveEchoedLocalUser(sessionId, s, merged, mapped.clientId)
           : merged;
@@ -10669,12 +10753,25 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         reason: p.reason ?? '',
       };
       setState(p.sessionId, (s) => {
+        const queuedItem = s.pendingQueue.find((item) => item.clientId === p.clientId);
+        const queuedPlanMode =
+          typeof queuedItem?.createOpts.planMode === 'boolean'
+            ? queuedItem.createOpts.planMode
+            : getSentMessagePlanMode(p.sessionId!, p.clientId!);
         if (s.messages.some((m) => m.clientId === p.clientId)) {
           return {
             ...s,
             messages: s.messages.map((m) =>
               m.clientId === p.clientId
-                ? { ...m, blockedByGhost: blocked, isPendingPersist: false }
+                ? {
+                    ...m,
+                    blockedByGhost: blocked,
+                    isPendingPersist: false,
+                    ...(typeof m.retryPlanMode !== 'boolean' &&
+                    typeof queuedPlanMode === 'boolean'
+                      ? { retryPlanMode: queuedPlanMode }
+                      : {}),
+                  }
                 : m,
             ),
           };
@@ -10686,6 +10783,13 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           isStreaming: false,
           createdAt: new Date().toISOString(),
           blockedByGhost: blocked,
+          ...(queuedItem?.chatMessage.retryFiles
+            ? { retryFiles: queuedItem.chatMessage.retryFiles }
+            : {}),
+          ...(queuedItem?.chatMessage.retryMentions
+            ? { retryMentions: queuedItem.chatMessage.retryMentions }
+            : {}),
+          ...(typeof queuedPlanMode === 'boolean' ? { retryPlanMode: queuedPlanMode } : {}),
         };
         return { ...s, messages: [...s.messages, appended] };
       });
@@ -12992,6 +13096,11 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
       || isAnnotationBurnInError(error)
       || maintenanceInputRefused(error))) {
     record.onRemoteInputRejected();
+  }
+  if (record && !record.accepted && !record.needsDeliveryProof && isDataOwnerGenerationCurrent(record.dataOwner)) {
+    const restorePlanMode = record.onPlanModeRestore;
+    record.onPlanModeRestore = undefined;
+    restorePlanMode?.();
   }
   if (record?.composerResolvedOptimistically && isDataOwnerGenerationCurrent(record.dataOwner)) {
     try {
@@ -15536,6 +15645,7 @@ function buildQueuedMessage(
     ...(fileAttachments && fileAttachments.length > 0 && { files: fileAttachments }),
     ...(files && files.length > 0 && { retryFiles: files }),
     ...(mentions && mentions.length > 0 && { retryMentions: mentions }),
+    ...(typeof createOpts.planMode === 'boolean' && { retryPlanMode: createOpts.planMode }),
   };
 
   const persistedContent = stringifyUserContent(
@@ -15590,6 +15700,9 @@ function completeRemoteOptimisticMaterialization(
   const previousQueued = record.queued;
   const queued = buildMaterializedQueued();
   queued.createOpts = previousQueued.createOpts;
+  if (typeof previousQueued.createOpts.planMode === 'boolean') {
+    queued.chatMessage.retryPlanMode = previousQueued.createOpts.planMode;
+  }
   if (previousQueued.userName === undefined) delete queued.userName;
   else queued.userName = previousQueued.userName;
 
@@ -16411,6 +16524,7 @@ type SendMessageOpts = {
   };
   bypassGhostHooks?: boolean;
   replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
+  planMode?: boolean;
   beforeEnqueue?: () => Promise<boolean>;
   onInputCreated?: (clientId: string) => void;
   onLocalInputRejected?: () => void;
@@ -16669,6 +16783,9 @@ async function sendMessageCore(
   );
   opts?.onInputCreated?.(queued.clientId);
   markLocalSentUserMessage(sessionId, queued.clientId);
+  if (typeof queued.createOpts.planMode === 'boolean') {
+    rememberSentMessagePlanMode(sessionId, queued.clientId, queued.createOpts.planMode);
+  }
 
   const deviceLinkRemote = remoteScopeAtStart !== null;
   const remoteRecord = remoteScopeAtStart
@@ -16753,19 +16870,45 @@ async function sendMessageCore(
 
   _disposedLiveErrorIntents.delete(sessionId);
 
-  const planModeRevAtSend =
-    queued.createOpts.planMode === true ? getOrCreateState(sessionId).planModeRev : undefined;
+  const consumedOneShotPlanMode =
+    opts?.planMode === undefined && queued.createOpts.planMode === true;
+  const planModeRevAtSend = consumedOneShotPlanMode
+    ? getOrCreateState(sessionId).planModeRev
+    : undefined;
+  let clearedPlanModeRev: number | undefined;
   const clearOneShotPlanMode = () => {
-    if (queued.createOpts.planMode !== true) return;
+    if (!consumedOneShotPlanMode) return;
+    const currentPlanState = getOrCreateState(sessionId);
+    if (!currentPlanState.planModeEnabled) return;
     if (
       planModeRevAtSend !== undefined &&
-      getOrCreateState(sessionId).planModeRev !== planModeRevAtSend
+      currentPlanState.planModeRev !== planModeRevAtSend
     ) {
       return;
     }
     void setPlanMode(sessionId, false).catch(() => {
     });
+    clearedPlanModeRev = getOrCreateState(sessionId).planModeRev;
   };
+  const restoreOneShotPlanMode = () => {
+    if (clearedPlanModeRev === undefined) return;
+    const expectedRev = clearedPlanModeRev;
+    clearedPlanModeRev = undefined;
+    if (!isDataOwnerGenerationCurrent(starPromptOwner)) return;
+    const currentPlanState = sessions.get(sessionId);
+    if (
+      !currentPlanState ||
+      currentPlanState.planModeEnabled ||
+      currentPlanState.planModeRev !== expectedRev
+    ) {
+      return;
+    }
+    void setPlanMode(sessionId, true).catch(() => {
+    });
+  };
+  if (remoteRecord && consumedOneShotPlanMode) {
+    remoteRecord.onPlanModeRestore = restoreOneShotPlanMode;
+  }
   if (!(materializationPending && remoteRecord)) {
     clearOneShotPlanMode();
   }
@@ -16836,6 +16979,7 @@ async function sendMessageCore(
       return true;
     })
     .catch((err) => {
+      restoreOneShotPlanMode();
       const imageUnsupported = isModelImageInputUnsupportedError(err);
       if (imageUnsupported) {
         unmarkLocalSentUserMessage(sessionId, queued.clientId);
@@ -17120,6 +17264,9 @@ async function steerMessageCore(
   );
   opts?.onInputCreated?.(queued.clientId);
   markLocalSentUserMessage(sessionId, queued.clientId);
+  if (typeof queued.createOpts.planMode === 'boolean') {
+    rememberSentMessagePlanMode(sessionId, queued.clientId, queued.createOpts.planMode);
+  }
   const deviceLinkRemote = remoteScopeAtStart !== null;
   const remoteDeviceId = remoteScopeAtStart?.deviceId;
   const remoteRecord = remoteScopeAtStart
@@ -17280,6 +17427,16 @@ async function resendBlockedMessage(
       messages: s.messages.filter((m) => m.clientId !== clientId),
     }));
     try {
+      const retryPlanMode = resolveMessageRetryPlanMode(sessionId, msg);
+      const sendOpts: SendMessageOpts = {
+        ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+        ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
+        ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
+        ...(opts?.slashCommandRanges !== undefined
+          ? { slashCommandRanges: opts.slashCommandRanges }
+          : {}),
+        ...(typeof retryPlanMode === 'boolean' ? { planMode: retryPlanMode } : {}),
+      };
       const dispatched = await sendMessage(
         sessionId,
         newText,
@@ -17289,21 +17446,7 @@ async function resendBlockedMessage(
         row.workingDir,
         msg.retryFiles,
         msg.retryMentions,
-        opts?.quotesEncoded ||
-          opts?.agentReferences?.length ||
-          opts?.pastedTextRanges?.length ||
-          opts?.slashCommandRanges !== undefined
-          ? {
-              ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
-              ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
-              ...(opts?.pastedTextRanges?.length
-                ? { pastedTextRanges: opts.pastedTextRanges }
-                : {}),
-              ...(opts?.slashCommandRanges !== undefined
-                ? { slashCommandRanges: opts.slashCommandRanges }
-                : {}),
-            }
-          : undefined,
+        Object.keys(sendOpts).length > 0 ? sendOpts : undefined,
       );
       if (!dispatched) throw new Error('resendBlockedMessage: enqueue failed');
     } catch (err) {

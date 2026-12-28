@@ -1,0 +1,666 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  toastError: vi.fn(),
+  sessionGet: vi.fn(),
+  remoteInvoke: vi.fn(),
+}));
+
+vi.mock('@/lib/toast', () => ({
+  toast: {
+    error: mocks.toastError,
+    warning: vi.fn(),
+    info: vi.fn(),
+  },
+}));
+
+vi.mock('@/lib/messageService', () => ({
+  list: vi.fn(async () => []),
+  create: vi.fn(async () => ({}) as unknown),
+  updateContent: vi.fn(async () => ({}) as unknown),
+  dismissError: vi.fn(async () => true),
+}));
+
+vi.mock('@/lib/sessionService', () => ({
+  get: mocks.sessionGet,
+  update: vi.fn(async () => ({})),
+  touchUserSend: vi.fn(async () => ({})),
+}));
+
+vi.mock('@/lib/sessionsBus', () => ({
+  emitPatch: vi.fn(),
+  emitAutoTitlePreview: vi.fn(),
+  emitAutoTitlePreviewCleared: vi.fn(),
+}));
+
+vi.mock('@/lib/userPromptStore', () => ({
+  getUserPrompt: () => '',
+}));
+
+vi.mock('@/lib/memorySettingsStore', () => ({
+  getMakerMemoryEnabled: () => true,
+}));
+
+vi.mock('@/lib/logger', () => ({
+  createLogger: () => ({
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  }),
+}));
+
+vi.mock('@/lib/imageRef', () => ({
+  parseUserContent: vi.fn((c: string) => ({ text: c, images: [], files: [] })),
+  stringifyUserContent: vi.fn((text: string, images = [], files = []) =>
+    JSON.stringify({ text, images, files }),
+  ),
+}));
+
+vi.mock('@/lib/composerDraftStore', () => ({
+  saveDraft: vi.fn(),
+  flushDraft: vi.fn(),
+  restoreRemoteOptimisticDraft: vi.fn(),
+  setRemoteOptimisticAttachmentUrls: vi.fn(),
+  plainTextToTiptapDoc: (s: string) => ({
+    type: 'doc',
+    content: [{ type: 'paragraph', content: [{ type: 'text', text: s }] }],
+  }),
+}));
+
+import type { AgentInputProjection } from '../../shared/agentInputQueue';
+import { createModelImageInputUnsupportedError } from '../../shared/inputError';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import type { AttachedFile } from '@/lib/fileTypes';
+import { makerChatStore, type QueuedMessage } from '@/lib/makerChatStore';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+
+const SESSION_ID = 'plan-mode-resend-session';
+const REMOTE_SESSION_ID = 'plan-mode-resend-remote-session';
+const MODEL = 'claude-sonnet-4-5';
+const EFFORT = 'high';
+const PERM = 'acceptEdits';
+const WD = '/workspace/project';
+
+function emptyProjection(
+  sessionId: string,
+  patch: Partial<AgentInputProjection> = {},
+): AgentInputProjection {
+  return {
+    sessionId,
+    pendingQueue: [],
+    steeringQueueClientIds: [],
+    queuePaused: false,
+    queueExpanded: false,
+    queueInteractionLocks: [],
+    queueEditLocks: [],
+    queueAbortPending: false,
+    error: null,
+    recovery: null,
+    errorRetryText: null,
+    credentialSwitchWait: null,
+    ...patch,
+  } as AgentInputProjection;
+}
+
+function makeImageFile(): AttachedFile {
+  return {
+    id: 'img-1',
+    name: 'screenshot.png',
+    path: '/tmp/screenshot.png',
+    ext: '.png',
+    size: 128,
+    category: 'image',
+    mimeType: 'image/png',
+  };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 8; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+let onEvent: ((data: unknown) => void) | undefined;
+let onDbMessageCreated: ((data: unknown) => void) | undefined;
+let onUserMessageBlocked: ((data: unknown) => void) | undefined;
+let enqueueMock: ReturnType<typeof vi.fn>;
+let setPlanModeMock: ReturnType<typeof vi.fn>;
+let closeSessionMock: ReturnType<typeof vi.fn>;
+
+function installElectronBridge(): void {
+  onEvent = undefined;
+  onDbMessageCreated = undefined;
+  onUserMessageBlocked = undefined;
+  enqueueMock = vi.fn(async (sessionId: string) => emptyProjection(sessionId));
+  setPlanModeMock = vi.fn(async () => {});
+  closeSessionMock = vi.fn(async () => {});
+
+  const w = globalThis as unknown as { window: Record<string, unknown> };
+  w.window = {
+    electronAPI: {
+      safeStorageRead: vi.fn(async () => 'fake-api-key'),
+      maker: {
+        input: {
+          getProjection: vi.fn(async (sessionId: string) => emptyProjection(sessionId)),
+          enqueue: enqueueMock,
+          persistTurnErrorDeferred: vi.fn(async () => {}),
+        },
+        onInputProjection: vi.fn(() => vi.fn()),
+        onEvent: (cb: (data: unknown) => void) => {
+          onEvent = cb;
+          return vi.fn();
+        },
+        onStatusChanged: vi.fn(() => vi.fn()),
+        onInteractionRequest: vi.fn(() => vi.fn()),
+        onInteractionDismissed: vi.fn(() => vi.fn()),
+        send: vi.fn(async () => ({ accepted: true })),
+        generateTitle: vi.fn(async () => ({ title: 't' })),
+        autoTitle: vi.fn(async () => ({ applied: true, done: true })),
+        getPendingInteractions: vi.fn(async () => []),
+        setPlanMode: setPlanModeMock,
+        resolveInteraction: vi.fn(async () => ({ accepted: true })),
+        abortSession: vi.fn(async () => {}),
+        closeSession: closeSessionMock,
+        listActive: vi.fn(async () => []),
+      },
+      ghosts: {
+        onUserMessageBlocked: (cb: (data: unknown) => void) => {
+          onUserMessageBlocked = cb;
+          return vi.fn();
+        },
+      },
+      localDb: {
+        messages: {
+          onCreated: (cb: (data: unknown) => void) => {
+            onDbMessageCreated = cb;
+            return vi.fn();
+          },
+        },
+      },
+      deviceLink: {
+        invoke: mocks.remoteInvoke,
+      },
+      remoteOutbox: {
+        list: vi.fn(async () => []),
+        upsert: vi.fn(async () => {}),
+        remove: vi.fn(async () => {}),
+        removeSession: vi.fn(async () => {}),
+      },
+    },
+  };
+}
+
+describe('makerChatStore plan mode preservation across failures and resends', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setDataOwnerGeneration('owner-plan-resend');
+    mocks.sessionGet.mockResolvedValue({
+      agentKind: 'codex',
+      remoteHostId: null,
+      sdkSessionId: null,
+      fastMode: false,
+      planModeEnabled: false,
+      contextTokens: 0,
+      contextWindow: 0,
+      totalCostUsd: 0,
+      workingDir: WD,
+      model: MODEL,
+      effort: EFFORT,
+      permissionMode: PERM,
+    });
+    mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:input:getProjection') {
+        return emptyProjection(String(args[0]));
+      }
+      return undefined;
+    });
+    installElectronBridge();
+    makerChatStore.__teardownGlobalListeners();
+    makerChatStore.purgeSession(SESSION_ID);
+    makerChatStore.purgeSession(REMOTE_SESSION_ID);
+    makerChatStore.initGlobalListeners();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    makerChatStore.__teardownGlobalListeners();
+    makerChatStore.purgeSession(SESSION_ID);
+    makerChatStore.purgeSession(REMOTE_SESSION_ID);
+    remoteProjectsStore.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it('restores one-shot plan mode after image rejection so removing the image and resending stays in plan mode', async () => {
+    makerChatStore.setSessionRuntime(SESSION_ID, { agentKind: 'codex', planModeEnabled: true });
+    const reason = createModelImageInputUnsupportedError().message;
+    enqueueMock.mockRejectedValueOnce(
+      new Error(`Error invoking remote method 'maker:input:enqueue': Error: [PRECONDITION_FAILED] ${reason}`),
+    );
+
+    const firstAccepted = await makerChatStore.sendMessage(
+      SESSION_ID,
+      'plan this change',
+      'gpt-5.4-text',
+      EFFORT,
+      PERM,
+      WD,
+      [makeImageFile()],
+    );
+    await flushMicrotasks();
+
+    expect(firstAccepted).toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(true);
+    expect(setPlanModeMock).toHaveBeenLastCalledWith(SESSION_ID, true);
+
+    enqueueMock.mockResolvedValueOnce(emptyProjection(SESSION_ID));
+    const secondAccepted = await makerChatStore.sendMessage(
+      SESSION_ID,
+      'plan this change',
+      'gpt-5.4-text',
+      EFFORT,
+      PERM,
+      WD,
+    );
+    await flushMicrotasks();
+
+    expect(secondAccepted).toBe(true);
+    const secondQueued = enqueueMock.mock.calls[1]?.[1] as QueuedMessage;
+    expect(secondQueued.createOpts.planMode).toBe(true);
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
+  });
+
+  it('restores one-shot plan mode on generic enqueue failure', async () => {
+    makerChatStore.setSessionRuntime(SESSION_ID, { agentKind: 'claude-code', planModeEnabled: true });
+    enqueueMock.mockRejectedValueOnce(new Error('[INVALID_PARAMS] invalid argument'));
+
+    const accepted = await makerChatStore.sendMessage(
+      SESSION_ID,
+      'draft a plan',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+    );
+    await flushMicrotasks();
+
+    expect(accepted).toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(true);
+  });
+
+  it('does not overwrite manual plan mode toggle made while a failing send is in flight', async () => {
+    makerChatStore.setSessionRuntime(SESSION_ID, { agentKind: 'codex', planModeEnabled: true });
+    const pendingEnqueue = Promise.withResolvers<AgentInputProjection>();
+    enqueueMock.mockReturnValueOnce(pendingEnqueue.promise);
+
+    const sendPromise = makerChatStore.sendMessage(
+      SESSION_ID,
+      'plan this change',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+      [makeImageFile()],
+    );
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
+
+    await makerChatStore.setPlanMode(SESSION_ID, true);
+    await makerChatStore.setPlanMode(SESSION_ID, false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
+
+    pendingEnqueue.reject(new Error('[INVALID_PARAMS] rejected'));
+    await expect(sendPromise).resolves.toBe(false);
+    await flushMicrotasks();
+
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
+  });
+
+  it('still clears one-shot plan mode synchronously on successful send so a rapid follow-up uses normal mode', async () => {
+    makerChatStore.setSessionRuntime(SESSION_ID, { agentKind: 'codex', planModeEnabled: true });
+
+    const firstPromise = makerChatStore.sendMessage(SESSION_ID, 'first plan', MODEL, EFFORT, PERM, WD);
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
+
+    const secondPromise = makerChatStore.sendMessage(SESSION_ID, 'second normal', MODEL, EFFORT, PERM, WD);
+    await Promise.all([firstPromise, secondPromise]);
+
+    const firstQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    const secondQueued = enqueueMock.mock.calls[1]?.[1] as QueuedMessage;
+    expect(firstQueued.createOpts.planMode).toBe(true);
+    expect(secondQueued.createOpts.planMode).toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
+  });
+
+  it('preserves original plan mode during SSH Claude 401 automatic resend without consuming composer toggle', async () => {
+    vi.useFakeTimers();
+    mocks.sessionGet.mockResolvedValue({
+      agentKind: 'cc',
+      remoteHostId: 'ssh-host-1',
+      sdkSessionId: null,
+      fastMode: false,
+      planModeEnabled: false,
+      contextTokens: 0,
+      contextWindow: 0,
+      totalCostUsd: 0,
+      workingDir: WD,
+      model: MODEL,
+      effort: EFFORT,
+      permissionMode: PERM,
+    });
+    makerChatStore.setSessionRuntime(SESSION_ID, {
+      agentKind: 'claude-code',
+      remoteHostId: 'ssh-host-1',
+      planModeEnabled: true,
+    });
+
+    await makerChatStore.sendMessage(SESSION_ID, 'inspect before editing', MODEL, EFFORT, PERM, WD);
+    const initialQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    expect(initialQueued.createOpts.planMode).toBe(true);
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
+
+    onDbMessageCreated?.({
+      sessionId: SESSION_ID,
+      message: {
+        id: 'row-user-1',
+        clientId: initialQueued.clientId,
+        role: 'user',
+        content: 'inspect before editing',
+        createdAt: '2026-12-28T00:00:01.000Z',
+      },
+    });
+    enqueueMock.mockClear();
+
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'error',
+        source: 'claude-code',
+        data: { sdkError: 'authentication_failed', errorStatus: 401, message: '401 expired' },
+      },
+    });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(1500);
+    await flushMicrotasks();
+
+    expect(closeSessionMock).toHaveBeenCalledWith(SESSION_ID, { preserveWorkspace: true });
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
+    const retriedQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    expect(retriedQueued.createOpts.planMode).toBe(true);
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
+  });
+
+  it('does not extinguish user composer plan mode toggle when 401 auto-retry resends an earlier normal message', async () => {
+    vi.useFakeTimers();
+    mocks.sessionGet.mockResolvedValue({
+      agentKind: 'cc',
+      remoteHostId: 'ssh-host-1',
+      sdkSessionId: null,
+      fastMode: false,
+      planModeEnabled: false,
+      contextTokens: 0,
+      contextWindow: 0,
+      totalCostUsd: 0,
+      workingDir: WD,
+      model: MODEL,
+      effort: EFFORT,
+      permissionMode: PERM,
+    });
+    makerChatStore.setSessionRuntime(SESSION_ID, {
+      agentKind: 'claude-code',
+      remoteHostId: 'ssh-host-1',
+      planModeEnabled: false,
+    });
+
+    await makerChatStore.sendMessage(SESSION_ID, 'normal message', MODEL, EFFORT, PERM, WD);
+    await makerChatStore.setPlanMode(SESSION_ID, true);
+    enqueueMock.mockClear();
+
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'error',
+        source: 'claude-code',
+        data: { sdkError: 'authentication_failed', errorStatus: 401, message: '401 expired' },
+      },
+    });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(1500);
+    await flushMicrotasks();
+
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
+    const retriedQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    expect(retriedQueued.createOpts.planMode).toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(true);
+  });
+
+  it('preserves plan mode when resending a plugin-blocked message including repeated blocks', async () => {
+    makerChatStore.setSessionRuntime(SESSION_ID, { agentKind: 'claude-code', planModeEnabled: true });
+
+    await makerChatStore.sendMessage(SESSION_ID, 'secret token plan', MODEL, EFFORT, PERM, WD);
+    const firstQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    expect(firstQueued.createOpts.planMode).toBe(true);
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
+
+    onUserMessageBlocked?.({
+      sessionId: SESSION_ID,
+      clientId: firstQueued.clientId,
+      ghostId: 'dlp-guard',
+      ghostName: 'DLP Guard',
+      reason: 'Contains secret',
+      text: 'secret token plan',
+    });
+
+    enqueueMock.mockClear();
+    await makerChatStore.resendBlockedMessage(SESSION_ID, firstQueued.clientId, 'redacted plan');
+    const secondQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    expect(secondQueued.createOpts.planMode).toBe(true);
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
+
+    onUserMessageBlocked?.({
+      sessionId: SESSION_ID,
+      clientId: secondQueued.clientId,
+      ghostId: 'dlp-guard',
+      ghostName: 'DLP Guard',
+      reason: 'Still blocked',
+      text: 'redacted plan',
+    });
+
+    enqueueMock.mockClear();
+    await makerChatStore.resendBlockedMessage(SESSION_ID, secondQueued.clientId, 'clean plan');
+    const thirdQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    expect(thirdQueued.createOpts.planMode).toBe(true);
+  });
+
+  it('preserves plan mode when a queued message is blocked by a plugin hook after draining', async () => {
+    makerChatStore.setSessionRuntime(SESSION_ID, { agentKind: 'claude-code', planModeEnabled: true });
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: { type: 'text_delta', source: 'claude-code', data: { text: 'running turn' } },
+    });
+
+    await makerChatStore.sendMessage(SESSION_ID, 'queued secret plan', MODEL, EFFORT, PERM, WD);
+    const queuedItem = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    expect(queuedItem.createOpts.planMode).toBe(true);
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
+
+    makerChatStore.__applyInputProjectionForTest(emptyProjection(SESSION_ID, { pendingQueue: [] }));
+
+    onUserMessageBlocked?.({
+      sessionId: SESSION_ID,
+      clientId: queuedItem.clientId,
+      ghostId: 'dlp-guard',
+      ghostName: 'DLP Guard',
+      reason: 'Contains secret',
+      text: 'queued secret plan',
+    });
+
+    enqueueMock.mockClear();
+    await makerChatStore.resendBlockedMessage(SESSION_ID, queuedItem.clientId, 'queued clean plan');
+    const resentQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    expect(resentQueued.createOpts.planMode).toBe(true);
+  });
+
+  it('restores one-shot plan mode when a remote optimistic send is terminally rejected', async () => {
+    remoteProjectsStore.pinSessionOrigin('mac-mini', REMOTE_SESSION_ID);
+    makerChatStore.setSessionRuntime(REMOTE_SESSION_ID, { agentKind: 'codex', planModeEnabled: true });
+    mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:input:enqueue') {
+        throw new Error('[DEVICE_LINK_MEDIA_ACCESS_DENIED] media rejected');
+      }
+      if (channel === 'maker:setPlanMode') {
+        return undefined;
+      }
+      if (channel === 'maker:input:getProjection') {
+        return emptyProjection(REMOTE_SESSION_ID);
+      }
+      return undefined;
+    });
+
+    const accepted = await makerChatStore.sendMessage(
+      REMOTE_SESSION_ID,
+      'remote plan',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+    );
+    expect(accepted).toBe(true);
+
+    await vi.waitFor(() => {
+      expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).planModeEnabled).toBe(true);
+    });
+  });
+
+  it('does not consume composer plan mode toggle when resending a plugin-blocked message', async () => {
+    makerChatStore.setSessionRuntime(SESSION_ID, { agentKind: 'claude-code', planModeEnabled: false });
+
+    await makerChatStore.sendMessage(SESSION_ID, 'blocked normal', MODEL, EFFORT, PERM, WD);
+    const normalQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    onUserMessageBlocked?.({
+      sessionId: SESSION_ID,
+      clientId: normalQueued.clientId,
+      ghostId: 'dlp-guard',
+      ghostName: 'DLP Guard',
+      reason: 'Blocked',
+      text: 'blocked normal',
+    });
+
+    await makerChatStore.setPlanMode(SESSION_ID, true);
+    enqueueMock.mockClear();
+    await makerChatStore.resendBlockedMessage(SESSION_ID, normalQueued.clientId, 'fixed normal');
+    const resentNormal = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    expect(resentNormal.createOpts.planMode).toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(true);
+
+    await makerChatStore.sendMessage(SESSION_ID, 'blocked plan', MODEL, EFFORT, PERM, WD);
+    const planQueued = enqueueMock.mock.calls[1]?.[1] as QueuedMessage;
+    expect(planQueued.createOpts.planMode).toBe(true);
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
+
+    onUserMessageBlocked?.({
+      sessionId: SESSION_ID,
+      clientId: planQueued.clientId,
+      ghostId: 'dlp-guard',
+      ghostName: 'DLP Guard',
+      reason: 'Blocked',
+      text: 'blocked plan',
+    });
+
+    await makerChatStore.setPlanMode(SESSION_ID, true);
+    enqueueMock.mockClear();
+    await makerChatStore.resendBlockedMessage(SESSION_ID, planQueued.clientId, 'fixed plan');
+    const resentPlan = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    expect(resentPlan.createOpts.planMode).toBe(true);
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(true);
+  });
+
+  it('preserves quotesEncoded during SSH Claude 401 automatic resend', async () => {
+    vi.useFakeTimers();
+    mocks.sessionGet.mockResolvedValue({
+      agentKind: 'cc',
+      remoteHostId: 'ssh-host-1',
+      sdkSessionId: null,
+      fastMode: false,
+      planModeEnabled: false,
+      contextTokens: 0,
+      contextWindow: 0,
+      totalCostUsd: 0,
+      workingDir: WD,
+      model: MODEL,
+      effort: EFFORT,
+      permissionMode: PERM,
+    });
+    makerChatStore.setSessionRuntime(SESSION_ID, {
+      agentKind: 'claude-code',
+      remoteHostId: 'ssh-host-1',
+      planModeEnabled: true,
+    });
+
+    await makerChatStore.sendMessage(
+      SESSION_ID,
+      '> quoted\nplan this',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+      undefined,
+      undefined,
+      { quotesEncoded: true },
+    );
+    enqueueMock.mockClear();
+
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'error',
+        source: 'claude-code',
+        data: { sdkError: 'authentication_failed', errorStatus: 401, message: '401 expired' },
+      },
+    });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(1500);
+    await flushMicrotasks();
+
+    const retriedQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    expect(retriedQueued.createOpts.planMode).toBe(true);
+    expect(retriedQueued.chatMessage.quotesEncoded).toBe(true);
+  });
+
+  it('does not overwrite manual plan mode toggle when a remote optimistic send is terminally rejected', async () => {
+    remoteProjectsStore.pinSessionOrigin('mac-mini', REMOTE_SESSION_ID);
+    makerChatStore.setSessionRuntime(REMOTE_SESSION_ID, { agentKind: 'codex', planModeEnabled: true });
+    const pendingRemoteEnqueue = Promise.withResolvers<AgentInputProjection>();
+    mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:input:enqueue') {
+        return pendingRemoteEnqueue.promise;
+      }
+      if (channel === 'maker:setPlanMode') {
+        return undefined;
+      }
+      if (channel === 'maker:input:getProjection') {
+        return emptyProjection(REMOTE_SESSION_ID);
+      }
+      return undefined;
+    });
+
+    const accepted = await makerChatStore.sendMessage(
+      REMOTE_SESSION_ID,
+      'remote plan',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+    );
+    expect(accepted).toBe(true);
+    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).planModeEnabled).toBe(false);
+
+    await makerChatStore.setPlanMode(REMOTE_SESSION_ID, true);
+    await makerChatStore.setPlanMode(REMOTE_SESSION_ID, false);
+    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).planModeEnabled).toBe(false);
+
+    pendingRemoteEnqueue.reject(new Error('[DEVICE_LINK_MEDIA_ACCESS_DENIED] media rejected'));
+    await flushMicrotasks();
+
+    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).planModeEnabled).toBe(false);
+  });
+});
