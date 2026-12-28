@@ -8231,6 +8231,10 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       if (result !== true && (!result || !result.allowed || result.source !== 'filesystem')) {
         throw new Error('[PERMISSION_DENIED] Worker project must be an allowed local directory');
       }
+      if (result !== true && result && result.allowed && result.source === 'filesystem' &&
+          result.workingDir !== undefined && result.workingDir !== directory) {
+        throw new Error('[PERMISSION_DENIED] Worker project must be an allowed local directory');
+      }
     } : undefined;
     const guardedField = PATH_GUARDED_CHANNELS.get(payload.channel);
     if (ownedWorkerLink && typeof args[0] === 'object' && args[0] !== null &&

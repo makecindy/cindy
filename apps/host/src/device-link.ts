@@ -169,7 +169,8 @@ import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from '../
 import { createInteractionProjection, projectInteractionDismissedForRemote } from '../../desktop/src/main/cindy-brain/interactionProjection.js';
 import { isValidGhostGrantConfirmDecision } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
 import { RECOVERY_CHECKPOINT_MARKER } from '../../desktop/src/main/maker-ipc/recoveryMarker.js';
-import { checkRemoteWorkingDir, remoteWorkingDirRejectionToIpcError } from '../../desktop/src/main/device-link/remote-workdir-guard.js';
+import { remoteWorkingDirRejectionToIpcError } from '../../desktop/src/main/device-link/remote-workdir-guard.js';
+import { createHostRemoteWorkingDirGuard } from './agent/orca-remote-worker.js';
 import { desktopTransferCodec } from '../../desktop/src/main/device-link/transferCodec.js';
 import { clearControllerPlatforms, clearControllerPlatformsExcept, isDesktopPlatform, setControllerPlatform, supportsRemoteGhostGrantPlatform } from '../../desktop/src/main/device-link/controllerPlatform.js';
 import { createHostWebSocketAgent } from './outbound.mjs';
@@ -2757,10 +2758,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }, sessionId);
   });
   botBoundary.setRemoteBotSessionLookup(readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch);
-  dispatch.setRemoteWorkingDirGuard((dir, context) => {
-    if (context?.remoteHostId) return { allowed: false, reason: 'unavailable' };
-    return checkRemoteWorkingDir(dir);
-  });
+  dispatch.setRemoteWorkingDirGuard(createHostRemoteWorkingDirGuard());
   const lookup = createDnsFallbackLookup({ log });
   let deviceInfo: DeviceInfo | undefined;
   let deviceInfoReady: Promise<void> | undefined;

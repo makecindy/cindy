@@ -312,7 +312,9 @@ function requiredString(value: unknown, field: string, max = MAX_TEXT): string {
 export function normalizeOrcaRemoteWorkerWorkingDir(value: string): string {
   const trimmed = value.trim();
   if (!value.startsWith('/')) return trimmed;
-  const trailingSpaces = / +$/.exec(value)?.[0] ?? '';
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0x20) end--;
+  const trailingSpaces = value.slice(end);
   return trailingSpaces ? trimmed + trailingSpaces : trimmed;
 }
 

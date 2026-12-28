@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL } from '@cindy/device-link';
 
 const { owner, openSessionMock, statMock, realpathMock } = vi.hoisted(() => ({
   owner: {},
@@ -38,6 +39,13 @@ type HostModule = {
     ports: unknown,
     request: unknown,
   ): { open(raw: unknown): Promise<{ workingDir: string }> };
+  createHostRemoteWorkingDirGuard?: (probeOptions?: {
+    stat?: (dir: string) => Promise<{ isDirectory(): boolean }>;
+    pathApi?: typeof path.posix;
+  }) => (
+    dir: string,
+    context?: { channel?: string; remoteHostId?: unknown },
+  ) => Promise<{ allowed: boolean; reason?: string; workingDir?: string; source?: string }>;
 };
 async function loadHostModule(): Promise<HostModule> {
   return await import(/* @vite-ignore */ hostModulePath) as HostModule;
@@ -129,5 +137,54 @@ describe('Host remote Worker open with a validated trailing-space directory', ()
       expect.objectContaining({ body: expect.objectContaining({ workingDir: linkedTarget }) }),
       expect.any(Function),
     );
+  });
+
+  it('Host 前置目录守卫在 open 通道选择修剪后的目录，并保留原有拒绝（线上 f1a33c3dc66c 无回退会失败）', async () => {
+    const guard = hostModule.createHostRemoteWorkingDirGuard!({ stat: statMock, pathApi: path.posix });
+    const raw = '/work/Interview ';
+    const plain = '/work/Interview';
+    statMock.mockImplementation(async (target: string) => {
+      if (target === plain) return { isDirectory: () => true };
+      throw fsError('ENOENT');
+    });
+    await expect(guard(raw, { channel: ORCA_REMOTE_WORKER_OPEN_CHANNEL })).resolves.toEqual({
+      allowed: true,
+      source: 'filesystem',
+      workingDir: plain,
+    });
+    expect(statMock.mock.calls.map(([target]) => target)).toEqual([raw, plain]);
+
+    statMock.mockClear();
+    await expect(guard(raw, { channel: ORCA_REMOTE_WORKER_WORKTREE_CHANNEL })).resolves.toEqual({
+      allowed: true,
+      source: 'filesystem',
+      workingDir: plain,
+    });
+    expect(statMock.mock.calls.map(([target]) => target)).toEqual([raw, plain]);
+
+    statMock.mockClear();
+    await expect(guard(raw, { channel: 'maker:create-session' })).resolves.toEqual({
+      allowed: false,
+      reason: 'not-found',
+    });
+    expect(statMock.mock.calls.map(([target]) => target)).toEqual([raw]);
+
+    statMock.mockClear();
+    expect(await guard(raw, { channel: ORCA_REMOTE_WORKER_OPEN_CHANNEL, remoteHostId: 'other-host' })).toEqual({
+      allowed: false,
+      reason: 'unavailable',
+    });
+    expect(statMock).not.toHaveBeenCalled();
+
+    statMock.mockClear();
+    statMock.mockImplementation(async (target: string) => {
+      if (target === raw) throw fsError('EACCES');
+      return { isDirectory: () => true };
+    });
+    await expect(guard(raw, { channel: ORCA_REMOTE_WORKER_OPEN_CHANNEL })).resolves.toEqual({
+      allowed: false,
+      reason: 'unavailable',
+    });
+    expect(statMock.mock.calls.map(([target]) => target)).toEqual([raw]);
   });
 });

@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL } from '@cindy/device-link';
 
 const h = vi.hoisted(() => {
   let statImpl: (p: string) => Promise<{ isDirectory(): boolean }> = async () => {
@@ -219,6 +220,156 @@ describe('isRemoteWorkingDirAllowed', () => {
       return { isDirectory: () => true };
     });
     await expect(checkRemoteWorkingDir(input, options)).resolves.toEqual({ allowed: false, reason: 'not-found' });
+  });
+
+  const createOpenGuard = (timeoutMs = 5_000) => createRemoteWorkingDirGuard(
+    { findSshHosts: vi.fn(async () => []), probeSshWorkingDirectory: vi.fn() },
+    { stat: h.statSpy, homeDir: '/Users/alice', pathApi: path.posix, timeoutMs },
+  );
+
+  it('open 通道在末尾空格路径 ENOENT 时回退到修剪后的目录并回传选中路径（线上 f1a33c3dc66c 会被守卫拒绝）', async () => {
+    const raw = '/work/Interview ';
+    const plain = '/work/Interview';
+    h.setStat(async (dir) => {
+      if (dir === plain) return { isDirectory: () => true };
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    });
+    await expect(createOpenGuard()(raw, { channel: ORCA_REMOTE_WORKER_OPEN_CHANNEL })).resolves.toEqual({
+      allowed: true,
+      source: 'filesystem',
+      workingDir: plain,
+    });
+    expect(h.statSpy.mock.calls.map(([dir]) => dir)).toEqual([raw, plain]);
+  });
+
+  it('worktree open 通道也使用同一套回退目录选择（线上 f1a33c3dc66c 会被守卫拒绝）', async () => {
+    const raw = '/work/Interview ';
+    const plain = '/work/Interview';
+    h.setStat(async (dir) => {
+      if (dir === plain) return { isDirectory: () => true };
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    });
+    await expect(createOpenGuard()(raw, { channel: ORCA_REMOTE_WORKER_WORKTREE_CHANNEL })).resolves.toEqual({
+      allowed: true,
+      source: 'filesystem',
+      workingDir: plain,
+    });
+    expect(h.statSpy.mock.calls.map(([dir]) => dir)).toEqual([raw, plain]);
+  });
+
+  it.each([
+    { channel: ORCA_REMOTE_WORKER_OPEN_CHANNEL, name: 'open', suffix: '\t ', label: 'Tab+空格' },
+    { channel: ORCA_REMOTE_WORKER_OPEN_CHANNEL, name: 'open', suffix: '\u00A0 ', label: 'NBSP+空格' },
+    { channel: ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, name: 'worktree open', suffix: '\t ', label: 'Tab+空格' },
+    { channel: ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, name: 'worktree open', suffix: '\u00A0 ', label: 'NBSP+空格' },
+  ])('$name 通道末尾为 $label 的目录回退后经请求规范化会改变路径时拒绝（r2 会错误放行）', async ({ channel, suffix }) => {
+    const raw = `/work/Interview${suffix}`;
+    const stripped = `/work/Interview${suffix.slice(0, -1)}`;
+    h.setStat(async (dir) => {
+      if (dir === stripped) return { isDirectory: () => true };
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    });
+    await expect(createOpenGuard()(raw, { channel })).resolves.toEqual({ allowed: false, reason: 'not-found' });
+    expect(h.statSpy.mock.calls.map(([dir]) => dir)).toEqual([raw]);
+  });
+
+  it.each([
+    { channel: ORCA_REMOTE_WORKER_OPEN_CHANNEL, name: 'open', ws: '\t', label: 'Tab' },
+    { channel: ORCA_REMOTE_WORKER_OPEN_CHANNEL, name: 'open', ws: '\u00A0', label: 'NBSP' },
+    { channel: ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, name: 'worktree open', ws: '\t', label: 'Tab' },
+    { channel: ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, name: 'worktree open', ws: '\u00A0', label: 'NBSP' },
+  ])('$name 通道 ~ 展开折叠 /. 后才露出的 $label 空白拒绝（r3 会错误放行）', async ({ channel, ws }) => {
+    const raw = `~/Interview${ws}/. `;
+    const firstProbed = `/Users/alice/Interview${ws}/. `;
+    const collapsed = `/Users/alice/Interview${ws}`;
+    h.setStat(async (dir) => {
+      if (dir === collapsed) return { isDirectory: () => true };
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    });
+    await expect(createOpenGuard()(raw, { channel })).resolves.toEqual({ allowed: false, reason: 'not-found' });
+    expect(h.statSpy.mock.calls.map(([dir]) => dir)).toEqual([firstProbed]);
+  });
+
+  it.each([
+    { channel: ORCA_REMOTE_WORKER_OPEN_CHANNEL, name: 'open', label: '.. 折叠', raw: '~/Interview\t/x/.. ', firstProbed: '/Users/alice/Interview\t/x/.. ', collapsed: '/Users/alice/Interview\t' },
+    { channel: ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, name: 'worktree open', label: '重复斜杠折叠', raw: '~/Interview\u00A0// ', firstProbed: '/Users/alice/Interview\u00A0/ ', collapsed: '/Users/alice/Interview\u00A0' },
+  ])('$name 通道 $label 后露出 Tab 空白时拒绝（r3 会错误放行）', async ({ channel, raw, firstProbed, collapsed }) => {
+    h.setStat(async (dir) => {
+      if (dir === collapsed) return { isDirectory: () => true };
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    });
+    await expect(createOpenGuard()(raw, { channel })).resolves.toEqual({ allowed: false, reason: 'not-found' });
+    expect(h.statSpy.mock.calls.map(([dir]) => dir)).toEqual([firstProbed]);
+  });
+
+  it('open 通道回退保留 ~ 展开后的 workingDir，create-session 仍不回退（线上 f1a33c3dc66c 的回退缺失会失败）', async () => {
+    const plain = '/Users/alice/Interview';
+    h.setStat(async (dir) => {
+      if (dir === plain) return { isDirectory: () => true };
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    });
+    await expect(createOpenGuard()('~/Interview ', { channel: ORCA_REMOTE_WORKER_OPEN_CHANNEL })).resolves.toEqual({
+      allowed: true,
+      source: 'filesystem',
+      workingDir: plain,
+    });
+    h.statSpy.mockClear();
+    await expect(createOpenGuard()('/work/Interview ', { channel: 'maker:create-session' }))
+      .resolves.toEqual({ allowed: false, reason: 'not-found' });
+    expect(h.statSpy.mock.calls.map(([dir]) => dir)).toEqual(['/work/Interview ']);
+  });
+
+  it.each([
+    { label: '权限错误', code: 'EACCES', expected: 'unavailable' },
+    { label: '读盘错误', code: 'EIO', expected: 'unavailable' },
+    { label: '原路径是文件', file: true, expected: 'not-directory' },
+  ])('open 通道 $label 时仍拒绝，绝不回退到修剪后的目录（线上也拒绝，修复后必须保持）', async ({ code, file, expected }) => {
+    const raw = '/work/Interview ';
+    const plain = '/work/Interview';
+    h.setStat(async (dir) => {
+      if (dir === raw) {
+        if (file) return { isDirectory: () => false };
+        throw Object.assign(new Error(code), { code });
+      }
+      if (dir === plain) return { isDirectory: () => true };
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    });
+    await expect(createOpenGuard()(raw, { channel: ORCA_REMOTE_WORKER_OPEN_CHANNEL }))
+      .resolves.toEqual({ allowed: false, reason: expected });
+    expect(h.statSpy.mock.calls.map(([dir]) => dir)).toEqual([raw]);
+  });
+
+  it('open 通道探测超时仍拒绝，不回退到存在的修剪目录（线上也拒绝，修复后必须保持）', async () => {
+    const raw = '/work/Interview ';
+    const plain = '/work/Interview';
+    h.setStat((dir) => {
+      if (dir === raw) return new Promise(() => undefined);
+      return Promise.resolve({ isDirectory: () => true });
+    });
+    await expect(createOpenGuard(20)(raw, { channel: ORCA_REMOTE_WORKER_OPEN_CHANNEL }))
+      .resolves.toEqual({ allowed: false, reason: 'timeout' });
+    expect(h.statSpy.mock.calls.map(([dir]) => dir)).toEqual([raw]);
+  });
+
+  it('open 通道回退目标仍是文件或两者都不存在时拒绝（线上 f1a33c3dc66c 会直接返回 not-found 而失败）', async () => {
+    const raw = '/work/Interview ';
+    const plain = '/work/Interview';
+    h.setStat(async (dir) => {
+      if (dir === raw) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      if (dir === plain) return { isDirectory: () => false };
+      throw Object.assign(new Error('unexpected'), { code: 'EIO' });
+    });
+    await expect(createOpenGuard()(raw, { channel: ORCA_REMOTE_WORKER_OPEN_CHANNEL }))
+      .resolves.toEqual({ allowed: false, reason: 'not-directory' });
+    expect(h.statSpy.mock.calls.map(([dir]) => dir)).toEqual([raw, plain]);
+
+    h.statSpy.mockClear();
+    h.setStat(async () => {
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    });
+    await expect(createOpenGuard()(raw, { channel: ORCA_REMOTE_WORKER_OPEN_CHANNEL }))
+      .resolves.toEqual({ allowed: false, reason: 'not-found' });
+    expect(h.statSpy.mock.calls.map(([dir]) => dir)).toEqual([raw, plain]);
   });
 
   it('createRemoteWorkingDirGuard 隐式端点用展开后绝对路径反查 SSH 归属防歧义，显式 SSH 仍保留原始 ~', async () => {

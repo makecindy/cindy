@@ -301,6 +301,26 @@ describe('runInvoke 双层校验', () => {
     });
     expect(r).toMatchObject({ ok: true });
   });
+
+  it('open 远端队友时把守卫回退选中的目录传给 handler（线上 f1a33c3dc66c 会返回 not-found）', async () => {
+    const handler = vi.fn(() => ({ ok: true }));
+    registry.register(ORCA_REMOTE_WORKER_OPEN_CHANNEL, handler as never);
+    const stat = vi.fn(async (dir: string) => {
+      if (dir === '/work/Interview') return { isDirectory: () => true };
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    });
+    setRemoteWorkingDirGuard(createRemoteWorkingDirGuard({
+      findSshHosts: vi.fn(async () => []),
+      probeSshWorkingDirectory: vi.fn(),
+    }, { stat, homeDir: '/Users/alice', pathApi: { sep: '/', resolve: (base: string, rest?: string) => rest ? `${base}/${rest}` : base } as never }));
+    const result = await runInvoke('ctrl', {
+      channel: ORCA_REMOTE_WORKER_OPEN_CHANNEL,
+      args: [{ workingDir: '/work/Interview ' }],
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ workingDir: '/work/Interview' }));
+  });
 });
 
 describe('runInvoke media:fetch 拦截(入方向媒体)', () => {
@@ -540,6 +560,8 @@ import {
   PROVIDER_GROUP_REMOTE_CHANNEL,
   TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT,
   SESSION_ACTIVITY_CHANNEL,
+  ORCA_REMOTE_WORKER_OPEN_CHANNEL,
+  ORCA_REMOTE_WORKER_WORKTREE_CHANNEL,
   parseTransportPayload,
   type Envelope,
 } from '@cindy/device-link';
@@ -547,6 +569,7 @@ import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/dev
 import { MAKER_PUSH } from '../maker-ipc/channels';
 import { SESSION_INVOKE_REPLAY } from '@cindy/agent-net';
 import { createGroupContinuityExecutor } from '../provider-group/continuityExecutor';
+import { createRemoteWorkingDirGuard } from '../device-link/remote-workdir-guard';
 import { deviceAccessGeneration, isControllerAccessAllowed, remoteControlAccessGeneration,
   syncRemoteControlAccessGeneration } from '../device-link/remoteControlAccess';
 
@@ -636,6 +659,43 @@ describe('被控端控制链路生命周期', () => {
     expect(calls.closed).toEqual([{ dst: 'ctrl-a', reason: 'user' }]);
     expect(getActiveControllers()).toHaveLength(0);
     expect(hasBroadcastTapListener()).toBe(false);
+  });
+
+  it('worktree 项目复查在原目录消失、去空格目录存在时拒绝（r2 会用去空格目录通过复查）', async () => {
+    remoteControlEnabled = true;
+    const { client, calls, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+    feed({ v: 1, kind: 'link-open', id: 'open-owned', src: 'ctrl-owned', payload: { controllerName: 'Controller', protocolVersion: 1, appVersion: '1.0.0' } });
+    const stat = vi.fn(async (dir: string) => {
+      if (dir === '/valid/project' || dir === '/work/Interview') return { isDirectory: () => true };
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    });
+    setRemoteWorkingDirGuard(createRemoteWorkingDirGuard({
+      findSshHosts: vi.fn(async () => []),
+      probeSshWorkingDirectory: vi.fn(),
+    }, { stat, homeDir: '/Users/alice', pathApi: { sep: '/', resolve: (base: string, rest?: string) => rest ? `${base}/${rest}` : base } as never }));
+    const projectCheckPassed = vi.fn();
+    registry.register(ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, async () => {
+      await getDeviceLinkInvokeContext()?.assertOwnedWorkerProject?.('/work/Interview ');
+      projectCheckPassed();
+      return { ok: true };
+    });
+    feed({
+      v: 1,
+      kind: 'invoke',
+      id: 'owned-worker-project',
+      src: 'ctrl-owned',
+      payload: { channel: ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, args: [{ action: 'open', workingDir: '/valid/project' }] },
+    });
+    await vi.waitFor(() => expect(calls.invokeResult).toHaveLength(1));
+    expect(calls.invokeResult[0]).toMatchObject({
+      requestId: 'owned-worker-project',
+      payload: {
+        ok: false,
+        error: { code: 'IPC_ERROR', message: expect.stringContaining('Worker project must be an allowed local directory') },
+      },
+    });
+    expect(projectCheckPassed).not.toHaveBeenCalled();
   });
 
   it('只断开一台控制端时，其他控制端保持连接', () => {

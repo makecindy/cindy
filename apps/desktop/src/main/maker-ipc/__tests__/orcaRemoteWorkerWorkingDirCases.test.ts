@@ -109,6 +109,21 @@ describe('remote Worker trailing-space directory selection', () => {
     );
   });
 
+  it.each([
+    { label: '.. 折叠', raw: '/work/Interview\t/x/.. ', stripped: '/work/Interview\t/x/..', collapsed: '/work/Interview\t' },
+    { label: '重复斜杠折叠', raw: '/work/Interview\t// ', stripped: '/work/Interview\t//', collapsed: '/work/Interview\t' },
+  ])('refuses fallback when $label exposes trailing Tab whitespace (r3 会错误放行)', async ({ raw, stripped, collapsed }) => {
+    statMock.mockImplementation(async (target: string) => {
+      if (target === raw) throw fsError('ENOENT');
+      if (target === stripped || target === collapsed) return { isDirectory: () => true };
+      throw fsError('ENOENT');
+    });
+    await expect(createOpener()({ ...request, workingDir: raw }, lead))
+      .rejects.toThrow(/INVALID_PARAMS.*不存在或不可访问/);
+    expect(statMock.mock.calls.map(([target]) => target)).toEqual([raw]);
+    expect(openSessionMock).not.toHaveBeenCalled();
+  });
+
   it('refuses a permission error without falling back', async () => {
     statMock.mockRejectedValue(fsError('EACCES'));
     const opener = createOpener();

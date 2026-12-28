@@ -2,6 +2,11 @@ import { releaseOrcaWorkerRuntime } from '../../../desktop/src/main/maker-ipc/or
 import { eq } from 'drizzle-orm';
 
 import { runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import {
+  checkRemoteWorkingDirForChannel,
+  type RemoteDirectoryProbeOptions,
+  type RemoteWorkingDirGuard,
+} from '../../../desktop/src/main/device-link/remote-workdir-guard.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { openSession } from '../../../desktop/src/main/localDb/sessionOpening.js';
@@ -36,6 +41,12 @@ interface HostRemoteWorkerPorts {
   admitLocalRoute: ReturnType<typeof createHostRuntimeSelection>['admitLocalRoute'];
   assertProviderExecutionSupported(sessionId: string, providerId?: string | null): void;
   publish(event: { type: 'session_changed'; sessionId: string; action?: 'create'; patch?: unknown }): void;
+}
+
+export function createHostRemoteWorkingDirGuard(probeOptions?: RemoteDirectoryProbeOptions): RemoteWorkingDirGuard {
+  return (dir, context) => context?.remoteHostId
+    ? { allowed: false, reason: 'unavailable' }
+    : checkRemoteWorkingDirForChannel(dir, context?.channel, probeOptions);
 }
 
 export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: HostRemoteWorkerRequest) {

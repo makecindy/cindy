@@ -1,5 +1,6 @@
 import * as os from 'node:os';
 import path from 'node:path';
+import { normalizeOrcaRemoteWorkerWorkingDir, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL } from '@cindy/device-link';
 
 import { isIpcError, type IpcErrorCode } from '../../shared/ipc-errors';
 
@@ -69,6 +70,29 @@ export type RemoteWorkingDirGuard = (
   context?: RemoteWorkingDirGuardContext,
 ) => RemoteWorkingDirGuardValue | Promise<RemoteWorkingDirGuardValue>;
 
+export async function selectTrailingSpaceWorkingDir(
+  rawDir: string, probe: (dir: string) => Promise<RemoteWorkingDirCheckResult>, resolveTarget: (dir: string) => string,
+): Promise<RemoteWorkingDirCheckResult> {
+  const first = await probe(rawDir);
+  if (first.allowed || first.reason !== 'not-found') return first;
+  let end = rawDir.length;
+  while (end > 0 && rawDir.charCodeAt(end - 1) === 0x20) end--;
+  const stripped = rawDir.slice(0, end);
+  if (!stripped || stripped === rawDir) return first;
+  const target = resolveTarget(stripped);
+  if (normalizeOrcaRemoteWorkerWorkingDir(target) !== target) return first;
+  const second = await probe(stripped);
+  return second.allowed && !second.workingDir ? { ...second, workingDir: stripped } : second;
+}
+
+export function checkRemoteWorkingDirForChannel(
+  dir: string, channel: string | undefined, probeOptions?: RemoteDirectoryProbeOptions,
+): Promise<RemoteWorkingDirCheckResult> {
+  return (channel === ORCA_REMOTE_WORKER_OPEN_CHANNEL || channel === ORCA_REMOTE_WORKER_WORKTREE_CHANNEL) && dir.endsWith(' ')
+    ? selectTrailingSpaceWorkingDir(dir, candidate => checkRemoteWorkingDir(candidate, probeOptions), candidate => (probeOptions?.pathApi ?? path).resolve(expandLocalHomeWorkingDir(candidate, probeOptions)))
+    : checkRemoteWorkingDir(dir, probeOptions);
+}
+
 export function createRemoteWorkingDirGuard(
   deps: {
     findSshHosts(dir: string): Promise<readonly string[]>;
@@ -77,7 +101,7 @@ export function createRemoteWorkingDirGuard(
   probeOptions: RemoteDirectoryProbeOptions = {},
 ): RemoteWorkingDirGuard {
   return async (dir, context) => {
-    if (context?.channel !== 'maker:create-session' && context?.channel !== 'maker:session:create-and-enqueue') return checkRemoteWorkingDir(dir, probeOptions);
+    if (context?.channel !== 'maker:create-session' && context?.channel !== 'maker:session:create-and-enqueue') return checkRemoteWorkingDirForChannel(dir, context?.channel, probeOptions);
     const normalized = normalizeWorkingDirForStorage(dir);
     if (!normalized) return { allowed: false, reason: 'invalid' };
     const explicitHost = context.remoteHostId;
