@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { useSyncExternalStore, type ReactNode } from 'react';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   local: new Set<(payload: unknown, stamp?: unknown) => void>(),
   remote: new Set<(payload: unknown, stamp?: unknown) => void>(),
   status: new Set<(payload: { status: string }) => void>(),
+  rootMessage: 'Original question',
   t: (key: string) => key,
   threadList: { threads: new Map(), unavailable: false, reload: () => undefined, readVersion: 0 },
 }));
@@ -31,7 +32,7 @@ vi.mock('react-router-dom', () => ({
 vi.mock('@/lib/toast', () => ({ toast: { error: h.toastError, warning: vi.fn(), success: vi.fn() } }));
 vi.mock('@/lib/makerTransport', () => ({ regenerateSessionTitleFor: vi.fn() }));
 vi.mock('@/lib/makerChatStore', () => ({
-  makerChatStore: { getSnapshot: () => ({ messages: [{ clientId: 'root-a', role: 'user', content: 'Original question' }] }) },
+  makerChatStore: { getSnapshot: () => ({ messages: [{ clientId: 'root-a', role: 'user', content: h.rootMessage }] }) },
 }));
 vi.mock('@/features/right-sidebar/lib/openTopicTab', () => ({ openDmThreadTab: h.openTab }));
 vi.mock('../botStore', () => ({ useBotProfiles: () => h.profiles, hasLoadedBotProfiles: () => true }));
@@ -48,11 +49,14 @@ import { RightSidebarHostProvider } from '@/features/right-sidebar/lib/rightSide
 import { getTabKind } from '@/features/right-sidebar/registry';
 import '@/features/right-sidebar/plugins/dm-thread';
 import { DmThreadTabBody } from '@/features/right-sidebar/plugins/dm-thread/DmThreadTabBody';
+import { _resetStore, ensureHydrated, getBucket, patchTabState, subscribe as subscribeTabs } from '@/features/right-sidebar/store';
 import type { Session } from '@/lib/ccAgent.types';
 import { BotDmThreadHost } from '../BotDmThreadHost';
 import { useBotDmThreads } from '../botDmThreadsContext';
 import { BotDmTopicRow } from '../BotDmTopicRow';
 import type { DmThreadTabState } from '../botGroupSidebarSession';
+import { getConfirmedDmTopicTitle, renameDmTopic } from '../dmTopicTitle';
+import { SessionRenameDialog } from '../SessionRenameDialog';
 
 const RENAME = 'ccAgent.sidebar.sessionMenu.rename';
 let owner = 0;
@@ -86,8 +90,18 @@ const localTab: DmThreadTabState = {
   botId: 'bot', rootSessionId: 'chat', rootClientId: 'root-a', threadSessionId: 'topic', title: 'Original question',
 };
 
+const LONG_NAME = '长'.repeat(20_000);
+const tabCtx = (patchState: (patch: unknown) => void) => ({ sessionId: 'chat', tabId: 'tab', workdir: '', remoteHostId: null, patchState,
+  onVisibilityChange: () => undefined, setCloseInterceptor: () => undefined }) as never;
+const settle = () => act(async () => { for (let turn = 0; turn < 40; turn += 1) await Promise.resolve(); });
+function reconnect() {
+  act(() => h.status.forEach((listener) => listener({ status: 'connecting' })));
+  act(() => h.status.forEach((listener) => listener({ status: 'online' })));
+}
+
 beforeEach(() => {
   owner += 1;
+  h.rootMessage = 'Original question';
   setDataOwnerGeneration(`topic-owner-${owner}`);
   remoteProjectsStore.clear();
   for (const mock of [h.toastError, h.openTab, h.patchState]) mock.mockReset();
@@ -198,6 +212,89 @@ describe('renaming a companion topic from its row', () => {
   });
 });
 
+describe('several renames in a row', () => {
+  async function renameTwice() {
+    const writes = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
+    let sent = 0;
+    h.invoke.mockImplementation(async (_device: string, channel: string, [id]: [string]) =>
+      channel === 'local-db:sessions:patch-meta' ? writes[sent++]!.promise : { id, title: 'Old name' });
+    connect('home');
+    render(<Row deviceId="home" />);
+    for (const [from, to] of [['Old name', 'First try'], ['First try', 'Second try']] as const) {
+      fireEvent.change(await openRename(from), { target: { value: to } });
+      fireEvent.click(screen.getByRole('button', { name: 'bots.save' }));
+      await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
+    }
+    return { writes, sent: () => sent };
+  }
+
+  it('sends them one at a time and falls back to the last saved name', async () => {
+    const { writes, sent } = await renameTwice();
+    expect(sent()).toBe(1);
+    expect(screen.getByText('Second try')).toBeTruthy();
+    await act(async () => writes[0]!.resolve({ id: 'topic', title: 'First try' }));
+    await waitFor(() => expect(sent()).toBe(2));
+    expect(screen.getByText('Second try')).toBeTruthy();
+    await act(async () => writes[1]!.reject(new Error('offline')));
+    expect(await screen.findByText('First try')).toBeTruthy();
+  });
+
+  it('never falls back to a name that was not saved', async () => {
+    const { writes, sent } = await renameTwice();
+    await act(async () => writes[0]!.reject(new Error('offline')));
+    await waitFor(() => expect(sent()).toBe(2));
+    await act(async () => writes[1]!.reject(new Error('offline')));
+    expect(await screen.findByText('Old name')).toBeTruthy();
+  });
+});
+
+describe('long names', () => {
+  it('limits typing for a topic and leaves other tasks alone', async () => {
+    render(<Row />);
+    expect((await openRename('Old name')).maxLength).toBe(128);
+    cleanup();
+    render(<SessionRenameDialog open sessionId="task" title="Task" onClose={() => undefined} onRename={() => undefined} returnFocus={() => undefined} />);
+    expect(screen.getByRole<HTMLInputElement>('textbox').maxLength).toBe(-1);
+  });
+
+  it('keeps a long existing name out of the saved tab', async () => {
+    h.get.mockResolvedValue({ id: 'topic', title: LONG_NAME });
+    render(<DmThreadTabBody state={localTab} ctx={tabCtx(h.patchState)} active={false} />);
+    await waitFor(() => expect(h.patchState).toHaveBeenCalledWith({ title: '长'.repeat(128) }));
+  });
+});
+
+describe('remembered names', () => {
+  it('ignores ordinary tasks', () => {
+    render(<Pill state={localTab} />);
+    patched('ordinary-task', 'Some task');
+    expect(getConfirmedDmTopicTitle('ordinary-task')).toBeUndefined();
+  });
+
+  it('forgets the oldest closed topics', async () => {
+    h.get.mockImplementation(async (id: string) => ({ id, title: `Name ${id}` }));
+    for (let index = 0; index < 40; index += 1) {
+      const view = render(<Pill state={{ ...localTab, threadSessionId: `topic-${index}` }} />);
+      await waitFor(() => expect(pillTitle()).toBe(`Name topic-${index}`));
+      view.unmount();
+    }
+    expect(getConfirmedDmTopicTitle('topic-0')).toBeUndefined();
+    expect(getConfirmedDmTopicTitle('topic-39')).toBe('Name topic-39');
+  });
+
+  it('leaves rows to the list refresh after reconnecting', async () => {
+    connect('home');
+    const view = render(<><Row deviceId="home" /><Pill state={{ ...localTab, threadSessionId: 'opened', deviceId: 'home' }} /></>);
+    await waitFor(() => expect(pillTitle()).toBe('Old name'));
+    h.invoke.mockClear();
+    reconnect();
+    await settle();
+    expect(h.invoke.mock.calls.map(([, , args]) => args)).toEqual([['opened']]);
+    view.rerender(<><Row deviceId="home" title="From the list" /><span /></>);
+    expect(screen.getByText('From the list')).toBeTruthy();
+  });
+});
+
 describe('an opened topic title', () => {
   it('uses the topic name over the original message and follows later renames', async () => {
     render(<Pill state={localTab} />);
@@ -236,8 +333,7 @@ describe('an opened topic title', () => {
     remotePatched('home', 'topic', 'Renamed at home');
     expect(pillTitle()).toBe('Renamed at home');
     h.invoke.mockResolvedValue({ id: 'topic', title: 'Renamed while away' });
-    act(() => h.status.forEach((listener) => listener({ status: 'connecting' })));
-    act(() => h.status.forEach((listener) => listener({ status: 'online' })));
+    reconnect();
     await waitFor(() => expect(pillTitle()).toBe('Renamed while away'));
   });
 
@@ -250,12 +346,51 @@ describe('an opened topic title', () => {
   });
 
   it('saves the current name with the tab so a restart does not show the old one', async () => {
-    const ctx = { sessionId: 'chat', tabId: 'tab', workdir: '', remoteHostId: null, patchState: h.patchState,
-      onVisibilityChange: () => undefined, setCloseInterceptor: () => undefined };
-    render(<DmThreadTabBody state={localTab} ctx={ctx as never} active={false} />);
+    render(<DmThreadTabBody state={localTab} ctx={tabCtx(h.patchState)} active={false} />);
     await waitFor(() => expect(h.patchState).toHaveBeenCalledWith({ title: 'Old name' }));
     patched('topic', 'Renamed');
     expect(h.patchState).toHaveBeenLastCalledWith({ title: 'Renamed' });
+  });
+
+  it('saves a name with the tab only once it is confirmed', async () => {
+    const write = Promise.withResolvers<unknown>();
+    h.update.mockReturnValue(write.promise);
+    render(<><Pill state={localTab} /><DmThreadTabBody state={localTab} ctx={tabCtx(h.patchState)} active={false} /></>);
+    await waitFor(() => expect(h.patchState).toHaveBeenCalledWith({ title: 'Old name' }));
+    let renaming!: Promise<void>;
+    act(() => { renaming = renameDmTopic({ sessionId: 'topic', title: 'Not saved yet' }); });
+    expect(pillTitle()).toBe('Not saved yet');
+    expect(h.patchState).not.toHaveBeenCalledWith({ title: 'Not saved yet' });
+    await act(async () => { write.resolve({ id: 'topic', title: 'Not saved yet' }); await renaming; });
+    expect(h.patchState).toHaveBeenLastCalledWith({ title: 'Not saved yet' });
+  });
+
+  it('does not keep saving when the tab cannot be stored', async () => {
+    _resetStore();
+    let attempts = 0;
+    const upsert = vi.fn(async () => {
+      attempts += 1;
+      await (attempts > 5 ? new Promise(() => undefined) : Promise.resolve());
+      throw new Error('disk full');
+    });
+    Object.assign(window.electronAPI.localDb, { rightSidebarTabs: { upsert,
+      list: async () => ({ tabs: [{ id: 'tab', kind: 'dm-thread', state: localTab }], activeTabId: 'tab', persistable: true }) } });
+    await ensureHydrated('chat');
+    const ctx = tabCtx((patch) => {
+      void patchTabState('chat', 'tab', (current) => ({ ...(current as object), ...(patch as object) })).catch(() => undefined);
+    });
+    function StoredTab() {
+      const state = useSyncExternalStore(subscribeTabs, () => getBucket('chat').tabs[0]!.state) as DmThreadTabState;
+      return <DmThreadTabBody state={state} ctx={ctx} active={false} />;
+    }
+    render(<StoredTab />);
+    await waitFor(() => expect(upsert).toHaveBeenCalled());
+    await settle();
+    expect(upsert).toHaveBeenCalledTimes(1);
+    patched('topic', 'Renamed');
+    await settle();
+    expect(upsert).toHaveBeenCalledTimes(2);
+    _resetStore();
   });
 });
 
@@ -263,7 +398,9 @@ describe('the topic list', () => {
   const topic = (id: string, title: string, updatedAt: number) => ({ id, title, role: 'thread', status: 'active', updatedAt,
     threadRoot: { rootSessionId: 'chat', rootClientId: `root-${id}` } });
   function Toggle({ children }: { children?: ReactNode }) {
-    return <button onClick={useBotDmThreads()?.toggleIndex}>Topics{children}</button>;
+    const threads = useBotDmThreads();
+    return <><button onClick={threads?.toggleIndex}>Topics{children}</button>
+      <button onClick={() => threads?.openThread('root-a')}>Open from message</button></>;
   }
   function list() {
     return <RightSidebarHostProvider value={{ isCollapsed: () => true, setAvailable: vi.fn(), setSessionId: vi.fn(), setWorkdir: vi.fn() }}>
@@ -304,5 +441,50 @@ describe('the topic list', () => {
     view.rerender(list());
     expect(screen.getByRole<HTMLInputElement>('textbox').value).toBe('Half typed');
     expect(rowTitles()).toEqual(['Third', 'Changed on phone', 'First']);
+  });
+
+  it('keeps a rename that arrives while the list is still loading', async () => {
+    const read = Promise.withResolvers<unknown>();
+    h.getProfile.mockReturnValue(read.promise);
+    render(list());
+    fireEvent.click(screen.getByText('Topics'));
+    patched('b', 'Changed on phone');
+    await act(async () => read.resolve({ id: 'bot', sessions: [topic('b', 'Second', 2000), topic('a', 'First', 1000)] }));
+    expect(rowTitles()).toEqual(['Changed on phone', 'First']);
+  });
+
+  it('drops topics that ended elsewhere, clears the list when reading fails, and reads again on retry', async () => {
+    const view = render(list());
+    fireEvent.click(screen.getByText('Topics'));
+    const input = await screen.findByText('First').then(() => openRename('First'));
+    fireEvent.change(input, { target: { value: 'Half typed' } });
+    const read = Promise.withResolvers<unknown>();
+    h.getProfile.mockReturnValue(read.promise);
+    h.profiles = [{ id: 'bot', sessions: [topic('a', 'First', 1000), { ...topic('b', 'Second', 2000), status: 'archived' }] }];
+    view.rerender(list());
+    expect(rowTitles()).toEqual(['Third', 'First']);
+    expect(screen.getByRole<HTMLInputElement>('textbox').value).toBe('Half typed');
+    await act(async () => read.reject(new Error('read failed')));
+    expect(rowTitles()).toEqual([]);
+    expect(screen.queryByRole('textbox')).toBeNull();
+    h.getProfile.mockResolvedValue({ id: 'bot', sessions: [topic('a', 'First', 1000)] });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.retry' }));
+    await waitFor(() => expect(rowTitles()).toEqual(['First']));
+  });
+
+  it('opens a topic with a very long name', async () => {
+    h.getProfile.mockResolvedValue({ id: 'bot', sessions: [topic('a', LONG_NAME, 1000)] });
+    render(list());
+    fireEvent.click(screen.getByText('Topics'));
+    fireEvent.click(await screen.findByText(LONG_NAME));
+    expect(h.openTab).toHaveBeenCalledWith(expect.objectContaining({ threadSessionId: 'a', title: '长'.repeat(128) }));
+  });
+
+  it('opens a new topic under the name it will be given', () => {
+    h.rootMessage = '**Compare**  the three hotels near the station and tell me which one to book';
+    h.profiles = [{ id: 'bot', sessions: [] }];
+    render(list());
+    fireEvent.click(screen.getByText('Open from message'));
+    expect(h.openTab).toHaveBeenCalledWith(expect.objectContaining({ title: '**Compare** the three hotels near the st' }));
   });
 });

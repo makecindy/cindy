@@ -11,19 +11,20 @@ import {
 } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { openDmThreadTab } from '@/features/right-sidebar/lib/openTopicTab';
 import { getBucket as getSidebarTabBucket, subscribe as subscribeSidebarTabs } from '@/features/right-sidebar/store';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { BotChatIdentity } from './BotSessionContentHeader';
 import type { BotDmThreadPanelState } from './BotDmThreadViews';
 import { useBotDmThreadList } from './botDmThreads';
 import { BotDmThreadsProvider, type BotDmThreadsValue } from './botDmThreadsContext';
-import { formatTopicTabTitle, hydrateDmThreadTabState } from './botGroupSidebarSession';
+import { hydrateDmThreadTabState } from './botGroupSidebarSession';
 import {
   commitRemoteBotDmThreadSession,
   resolveRemoteBotDmThreadSession,
   useRemoteBotDmThreadProfile,
 } from './remoteBotDmThreads';
-import { getDmTopicTitle, namedTopicTitle } from './dmTopicTitle';
+import { getConfirmedDmTopicTitle, newTopicTitle, topicTabTitle } from './dmTopicTitle';
 import { useThreadPanelResize } from './useThreadPanelResize';
 
 const BotDmThreadPanel = lazy(() => import('./BotDmThreadViews').then((module) => ({ default: module.BotDmThreadPanel })));
@@ -130,7 +131,9 @@ export function RemoteBotDmThreadHost({
         rootSessionId,
         rootClientId,
         threadSessionId: knownSessionId,
-        title: namedTopicTitle(getDmTopicTitle(knownSessionId, deviceId) ?? existingProjection?.title) ?? formatTopicTabTitle(root?.content),
+        title: topicTabTitle(getConfirmedDmTopicTitle(knownSessionId, deviceId)
+          ?? remoteProjectsStore.getDeviceSessions(deviceId).find((session) => session.id === knownSessionId)?.title)
+          ?? newTopicTitle(root?.content),
         deviceId,
         ...(deviceName ? { deviceName } : {}),
         botName: bot.name,

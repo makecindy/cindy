@@ -12,7 +12,7 @@ import { MENU_ITEM_CLASS } from '@/features/cc-agent/sidebar/menuStyles';
 import { useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
-import { renameDmTopic, useDmTopicTitle } from './dmTopicTitle';
+import { DM_TOPIC_TITLE_MAX_CHARS, renameDmTopic, useListedDmTopicTitle } from './dmTopicTitle';
 import { SessionRenameDialog } from './SessionRenameDialog';
 import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
 
@@ -33,7 +33,7 @@ export function BotDmTopicRow({ sessionId, deviceId, title: listedTitle, updated
   onOpen: () => void;
 }) {
   const { t } = useTranslation();
-  const title = useDmTopicTitle(sessionId, deviceId, { read: false }) ?? listedTitle;
+  const title = useListedDmTopicTitle(sessionId, deviceId, listedTitle);
   const writeBlocked = useTopicWriteBlocked(deviceId);
   const rowRef = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; open: boolean } | null>(null);
@@ -48,7 +48,7 @@ export function BotDmTopicRow({ sessionId, deviceId, title: listedTitle, updated
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
-    void renameDmTopic({ sessionId, deviceId, previousTitle: title, title: next }).catch((error) => {
+    void renameDmTopic({ sessionId, deviceId, title: next }).catch((error) => {
       log.error('[topic rename]', error);
       toast.error(t('ccAgent.sidebar.renameFailed'));
     });
@@ -85,6 +85,7 @@ export function BotDmTopicRow({ sessionId, deviceId, title: listedTitle, updated
         sessionId={sessionId}
         title={title}
         allowAiRename={false}
+        maxLength={DM_TOPIC_TITLE_MAX_CHARS}
         onClose={() => setRenaming(false)}
         onRename={rename}
         returnFocus={returnFocus}

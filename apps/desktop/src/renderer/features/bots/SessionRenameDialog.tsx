@@ -9,11 +9,12 @@ interface SessionRenameDialogProps {
   sessionId: string;
   title: string;
   allowAiRename?: boolean;
+  maxLength?: number;
   onClose: () => void;
   onRename: (title: string) => void;
 }
 
-function SessionRenameForm({ open, sessionId, title, allowAiRename, onClose, onRename }: SessionRenameDialogProps) {
+function SessionRenameForm({ open, sessionId, title, allowAiRename, maxLength, onClose, onRename }: SessionRenameDialogProps) {
   const { t } = useTranslation();
   const [original] = useState(title);
   const [value, setValue] = useState(title);
@@ -33,6 +34,7 @@ function SessionRenameForm({ open, sessionId, title, allowAiRename, onClose, onR
         onCommit={commit}
         commitOnOutsideInteraction={false}
         allowAiRename={allowAiRename}
+        maxLength={maxLength}
         inputClassName="w-full"
       />
       <div className="mt-4 flex justify-end gap-2">

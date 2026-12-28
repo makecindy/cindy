@@ -24,11 +24,8 @@ import {
   BotDmThreadPanel,
   type BotDmThreadPanelState,
 } from '@/features/bots/BotDmThreadViews';
-import {
-  formatTopicTabTitle,
-  type DmThreadTabState,
-} from '@/features/bots/botGroupSidebarSession';
-import { namedTopicTitle, useDmTopicTitle } from '@/features/bots/dmTopicTitle';
+import type { DmThreadTabState } from '@/features/bots/botGroupSidebarSession';
+import { newTopicTitle, topicTabTitle, useConfirmedDmTopicTitle } from '@/features/bots/dmTopicTitle';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
 import {
   commitRemoteBotDmThreadSession,
@@ -47,10 +44,15 @@ function dmEnsureTitle(text: string | undefined): string {
 
 export function DmThreadTabBody(props: TabKindBodyProps<DmThreadTabState>) {
   const { state, ctx } = props;
-  const sessionTitle = namedTopicTitle(useDmTopicTitle(state.threadSessionId, state.deviceId));
+  const sessionTitle = topicTabTitle(useConfirmedDmTopicTitle(state.threadSessionId, state.deviceId));
+  const lastSave = useRef<string | null>(null);
   useEffect(() => {
-    if (sessionTitle && sessionTitle !== state.title) ctx.patchState({ title: sessionTitle });
-  }, [ctx, sessionTitle, state.title]);
+    if (!sessionTitle || sessionTitle === state.title) return;
+    const save = JSON.stringify([ctx.sessionId, ctx.tabId, state.deviceId, state.threadSessionId, sessionTitle]);
+    if (lastSave.current === save) return;
+    lastSave.current = save;
+    ctx.patchState({ title: sessionTitle });
+  }, [ctx, sessionTitle, state.deviceId, state.threadSessionId, state.title]);
   return props.state.deviceId
     ? <RemoteDmThreadTabBody key={`${props.state.deviceId}:${props.state.rootSessionId}:${props.state.rootClientId}`} {...props} />
     : <LocalDmThreadTabBody {...props} />;
@@ -132,7 +134,7 @@ function RemoteDmThreadTabBody({
     const rootMessage = makerChatStore
       .getSnapshot(rootSessionId)
       .messages.find((message) => message.clientId === state.rootClientId);
-    const derivedTitle = formatTopicTabTitle(rootMessage?.content);
+    const derivedTitle = newTopicTitle(rootMessage?.content);
     if (derivedTitle && !titleRef.current) {
       titleRef.current = derivedTitle;
       ctx.patchState({ title: derivedTitle });
@@ -350,7 +352,7 @@ function LocalDmThreadTabBody({
     const rootMessage = makerChatStore
       .getSnapshot(rootSessionId)
       .messages.find((message) => message.clientId === state.rootClientId);
-    const derivedTitle = formatTopicTabTitle(rootMessage?.content);
+    const derivedTitle = newTopicTitle(rootMessage?.content);
     if (derivedTitle && !titleRef.current) {
       titleRef.current = derivedTitle;
       ctx.patchState({ title: derivedTitle });

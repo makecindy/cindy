@@ -37,6 +37,7 @@ interface SessionRenameInputProps {
   activeForeground?: boolean;
   commitOnOutsideInteraction?: boolean;
   allowAiRename?: boolean;
+  maxLength?: number;
 }
 
 export function SessionRenameInput({
@@ -50,6 +51,7 @@ export function SessionRenameInput({
   activeForeground = false,
   commitOnOutsideInteraction = true,
   allowAiRename = true,
+  maxLength,
 }: SessionRenameInputProps) {
   const { t } = useTranslation(['common', 'aiRename']);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -128,6 +130,7 @@ export function SessionRenameInput({
       <input
         ref={inputRef}
         value={value}
+        maxLength={maxLength}
         onChange={(e) => onValueChange(e.target.value)}
         onFocus={() => {
           if (applyingInitialFocusRef.current) return;

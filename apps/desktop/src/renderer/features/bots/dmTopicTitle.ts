@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
-import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
+import { isDefaultDraftSessionTitle, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 
 import {
   getDataOwnerGeneration,
@@ -11,6 +11,10 @@ import type { Session } from '@/lib/ccAgent.types';
 import { readLocalSessionInFlight } from '@/lib/localSessionReadFlight';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { patchMeta } from '@/lib/sessionService';
+import { stripBotGroupAttachmentLinks } from '../../../shared/botGroupChat';
+
+export const DM_TOPIC_TITLE_MAX_CHARS = 128;
+const MAX_IDLE_TITLES = 32;
 
 interface TopicTitleEntry {
   sessionId: string;
@@ -18,11 +22,16 @@ interface TopicTitleEntry {
   title?: string;
   pending?: { title: string };
   revision: number;
+  readers: number;
   reading?: Promise<void>;
+  writing?: Promise<void>;
   listeners: Set<() => void>;
 }
 
+type TopicTitleFollower = (sessionId: string, title: string, deviceId?: string) => void;
+
 const entries = new Map<string, TopicTitleEntry>();
+const followers = new Set<TopicTitleFollower>();
 let boundApi: unknown = null;
 let unbind: (() => void) | null = null;
 let ownerBound = false;
@@ -35,7 +44,7 @@ function entryFor(sessionId: string, deviceId?: string): TopicTitleEntry {
   const key = entryKey(sessionId, deviceId);
   let entry = entries.get(key);
   if (!entry) {
-    entry = { sessionId, deviceId, revision: 0, listeners: new Set() };
+    entry = { sessionId, deviceId, revision: 0, readers: 0, listeners: new Set() };
     entries.set(key, entry);
   }
   return entry;
@@ -43,6 +52,20 @@ function entryFor(sessionId: string, deviceId?: string): TopicTitleEntry {
 
 function notify(entry: TopicTitleEntry): void {
   for (const listener of entry.listeners) listener();
+}
+
+function isIdle(entry: TopicTitleEntry): boolean {
+  return entry.listeners.size === 0 && !entry.pending;
+}
+
+function releaseEntry(entry: TopicTitleEntry): void {
+  const key = entryKey(entry.sessionId, entry.deviceId);
+  if (!isIdle(entry) || entries.get(key) !== entry) return;
+  entries.delete(key);
+  if (entry.title === undefined) return;
+  entries.set(key, entry);
+  const idle = [...entries].filter(([, candidate]) => isIdle(candidate));
+  for (const [idleKey] of idle.slice(0, -MAX_IDLE_TITLES)) entries.delete(idleKey);
 }
 
 function applyTitle(entry: TopicTitleEntry, title: string): void {
@@ -54,7 +77,9 @@ function applyTitle(entry: TopicTitleEntry, title: string): void {
 function applyPatched(payload: unknown, deviceId?: string): void {
   const { sessionId, patch } = (payload ?? {}) as { sessionId?: unknown; patch?: Partial<Session> };
   if (typeof sessionId !== 'string' || typeof patch?.title !== 'string') return;
-  applyTitle(entryFor(sessionId, deviceId), patch.title);
+  const entry = entries.get(entryKey(sessionId, deviceId));
+  if (entry) applyTitle(entry, patch.title);
+  for (const follower of followers) follower(sessionId, patch.title, deviceId);
 }
 
 function readTitle(entry: TopicTitleEntry, force = false): Promise<void> {
@@ -78,8 +103,8 @@ function readTitle(entry: TopicTitleEntry, force = false): Promise<void> {
 function recoverRemoteTitles(deviceId?: string): void {
   for (const [key, entry] of entries) {
     if (!entry.deviceId || (deviceId && entry.deviceId !== deviceId)) continue;
-    if (entry.listeners.size > 0) void readTitle(entry, true);
-    else if (!entry.pending) entries.delete(key);
+    if (entry.readers > 0) void readTitle(entry, true);
+    else if (isIdle(entry)) entries.delete(key);
   }
 }
 
@@ -88,6 +113,7 @@ function resetTitles(): void {
     entry.title = undefined;
     entry.pending = undefined;
     entry.reading = undefined;
+    entry.writing = undefined;
     entry.revision += 1;
     if (entry.listeners.size > 0) notify(entry);
     else entries.delete(key);
@@ -132,21 +158,39 @@ export function startDmTopicTitleSync(): void {
   unbind = () => stops.forEach((stop) => stop?.());
 }
 
+export function followDmTopicTitles(follower: TopicTitleFollower): () => void {
+  startDmTopicTitleSync();
+  followers.add(follower);
+  return () => { followers.delete(follower); };
+}
+
 export function namedTopicTitle(title: string | null | undefined): string | undefined {
   return title && !isDefaultDraftSessionTitle(title) ? title : undefined;
 }
 
-export function getDmTopicTitle(sessionId: string | null | undefined, deviceId?: string): string | undefined {
+export function topicTabTitle(title: string | null | undefined): string | undefined {
+  const named = namedTopicTitle(title);
+  return named && Array.from(named).slice(0, DM_TOPIC_TITLE_MAX_CHARS).join('');
+}
+
+export function newTopicTitle(rootContent: string | undefined): string | undefined {
+  return normalizeAutoTitle(stripBotGroupAttachmentLinks(rootContent ?? '')) || undefined;
+}
+
+export function getConfirmedDmTopicTitle(sessionId: string | null | undefined, deviceId?: string): string | undefined {
+  return sessionId ? entries.get(entryKey(sessionId, deviceId))?.title : undefined;
+}
+
+function getShownTitle(sessionId: string | null | undefined, deviceId?: string): string | undefined {
   const entry = sessionId ? entries.get(entryKey(sessionId, deviceId)) : undefined;
   return entry?.pending?.title ?? entry?.title;
 }
 
-export function useDmTopicTitle(
+function useTitleStore(
+  select: typeof getShownTitle,
   sessionId: string | null | undefined,
   deviceId?: string,
-  { read = true }: { read?: boolean } = {},
 ): string | undefined {
-  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const subscribe = useCallback((listener: () => void) => {
     if (!sessionId) return () => {};
     startDmTopicTitleSync();
@@ -154,44 +198,74 @@ export function useDmTopicTitle(
     entry.listeners.add(listener);
     return () => {
       entry.listeners.delete(listener);
-      if (entry.listeners.size === 0 && entry.title === undefined && !entry.pending
-        && entries.get(entryKey(sessionId, deviceId)) === entry) entries.delete(entryKey(sessionId, deviceId));
+      releaseEntry(entry);
     };
   }, [deviceId, sessionId]);
-  const title = useSyncExternalStore(subscribe, () => getDmTopicTitle(sessionId, deviceId));
+  return useSyncExternalStore(subscribe, () => select(sessionId, deviceId));
+}
+
+function useTitleReader(sessionId: string | null | undefined, deviceId?: string): void {
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   useEffect(() => {
-    if (sessionId && read) void readTitle(entryFor(sessionId, deviceId));
-  }, [deviceId, owner, read, sessionId]);
+    if (!sessionId) return;
+    const entry = entryFor(sessionId, deviceId);
+    entry.readers += 1;
+    void readTitle(entry);
+    return () => { entry.readers -= 1; };
+  }, [deviceId, owner, sessionId]);
+}
+
+export function useDmTopicTitle(sessionId: string | null | undefined, deviceId?: string): string | undefined {
+  const title = useTitleStore(getShownTitle, sessionId, deviceId);
+  useTitleReader(sessionId, deviceId);
   return title;
 }
 
-export async function renameDmTopic(input: {
+export function useConfirmedDmTopicTitle(sessionId: string | null | undefined, deviceId?: string): string | undefined {
+  const title = useTitleStore(getConfirmedDmTopicTitle, sessionId, deviceId);
+  useTitleReader(sessionId, deviceId);
+  return title;
+}
+
+export function useListedDmTopicTitle(sessionId: string, deviceId: string | undefined, listedTitle: string): string {
+  const title = useTitleStore(getShownTitle, sessionId, deviceId);
+  useEffect(() => {
+    const entry = entryFor(sessionId, deviceId);
+    if (entry.title !== listedTitle) applyTitle(entry, listedTitle);
+  }, [deviceId, listedTitle, sessionId]);
+  return title ?? listedTitle;
+}
+
+export async function renameDmTopic({ sessionId, deviceId, title }: {
   sessionId: string;
   deviceId?: string;
-  previousTitle: string;
   title: string;
 }): Promise<void> {
   startDmTopicTitleSync();
   const owner = getDataOwnerGeneration();
-  const entry = entryFor(input.sessionId, input.deviceId);
-  entry.title ??= input.previousTitle;
-  const pending = { title: input.title };
-  const revision = entry.revision;
+  const entry = entryFor(sessionId, deviceId);
+  const pending = { title };
   entry.pending = pending;
   notify(entry);
-  try {
-    await patchMeta(
-      input.sessionId,
-      { title: input.title },
-      input.deviceId ? { kind: 'device-link', deviceId: input.deviceId } : { kind: 'local' },
-    );
-    if (!isDataOwnerGenerationCurrent(owner) || entry.title === input.title) return;
-    if (entry.revision === revision) applyTitle(entry, input.title);
+  const write = async (): Promise<void> => {
+    if (entry.pending !== pending || !isDataOwnerGenerationCurrent(owner)) return;
+    const revision = entry.revision;
+    await patchMeta(sessionId, { title }, deviceId ? { kind: 'device-link', deviceId } : { kind: 'local' });
+    if (!isDataOwnerGenerationCurrent(owner) || entry.title === title) return;
+    if (entry.revision === revision) applyTitle(entry, title);
     else await readTitle(entry, true);
+  };
+  const writing = entry.writing ? entry.writing.then(write) : write();
+  const settled = writing.catch(() => undefined);
+  entry.writing = settled;
+  try {
+    await writing;
   } finally {
+    if (entry.writing === settled) entry.writing = undefined;
     if (entry.pending === pending) {
       entry.pending = undefined;
       notify(entry);
+      releaseEntry(entry);
     }
   }
 }
