@@ -99,9 +99,11 @@ describe.skipIf(!canLink)('findLinkedReads — 本机解析', () => {
     link('credential.txt', work, 'chain.txt');
     link('../../documents/diary.txt', work, 'memo.txt');
     link('../../documents/diary.txt', work, 'a b');
-    link('../../documents/diary.txt', work, 'a\nb');
     link('../../documents/diary.txt', work, 'c d');
-    link('../../documents/diary.txt', work, 'e\nf');
+    if (process.platform !== 'win32') {
+      link('../../documents/diary.txt', work, 'a\nb');
+      link('../../documents/diary.txt', work, 'e\nf');
+    }
     link('../../documents', work, 'docs');
     link('../../documents', work, 'my docs');
     link('../../missing/file.txt', work, 'dangling.txt');
@@ -144,7 +146,7 @@ describe.skipIf(!canLink)('findLinkedReads — 本机解析', () => {
     }
   });
 
-  it('保留解码后文件名中的真实换行', () => {
+  it.skipIf(process.platform === 'win32')('保留解码后文件名中的真实换行', () => {
     expect(command("cat $'a\\nb'", { root: work })).toEqual([outside]);
     expect(command("cat $'a\\x20b'", { root: work })).toEqual([]);
     expect(command("cat $'c\\nd'", { root: work })).toEqual([]);

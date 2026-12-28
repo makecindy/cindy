@@ -254,6 +254,21 @@ describe('shell quoted text', () => {
     expect(deleteReason(command)).toBe('unreadable-text');
   });
 
+  it('does not treat an unreadable cd target as a deletion', () => {
+    expect(deleteReason(S`cd $'c\\x20d'`)).toBeUndefined();
+    expect(deleteReason(S`cd $'c\\x20d' && pwd`)).toBeUndefined();
+    expect(classifyShellCommand(S`cd $'c\\x20d' && pwd`, roots)).toBe('prompt');
+    for (const command of [
+      S`cd $'c\\x20d' && rm -rf *`,
+      S`cd $'c\\x20d'; rm -rf *`,
+      S`cd $'c\\x20d'
+rm -rf *`,
+      S`(cd $'c\\x20d'; rm -rf *)`,
+    ]) {
+      expect(classifyShellCommand(command, roots)).toBe('prompt-each-time');
+    }
+  });
+
   it.each([
     S`grep $'\t' a.txt`,
     S`grep "a\"b" a.txt`,

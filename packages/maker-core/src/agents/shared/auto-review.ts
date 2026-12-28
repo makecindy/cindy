@@ -6094,7 +6094,6 @@ const UNREADABLE_DELETE: CatastrophicDeleteMatch = { target: "$'…'", resolvedP
 
 const DELETE_COMMANDS: ReadonlySet<string> = new Set([
   ...SHELL_EXECUTORS, 'rm', 'remove-item', 'ri', 'rd', 'rmdir', 'del', 'erase', 'find', 'xargs', 'parallel',
-  'cd', 'chdir', 'pushd',
 ]);
 
 function deleteCouldBeUnreadable(tokens: readonly string[]): boolean {
