@@ -2356,3 +2356,193 @@ test('1.08-N-crash: Host persists in-flight peer steer correlation before engine
     await steerPromise;
   });
 });
+
+test('1.08-N-stop-crash: Host preserves in-flight direct and queued peer steers across stop and exit before ack without regressing legacy stop', async () => {
+  await withPeerCollabFlag(true, async () => {
+    const sid = 'host-pr1-108-stop-direct';
+    const h1 = await createHostHarness(sid);
+    const live1 = await startActiveTurn(h1, sid);
+    const coord1 = h1.coordinator();
+    await coord1.ensureQueueRestored(sid);
+    const initialGen = live1.getTurnGeneration();
+
+    coord1.enqueue(sid, makeItem('h-normal-drop', 'normal queued item dropped by stop'));
+    await awaitAgentInputQueueSnapshotPersistence(sid);
+
+    let releaseSteer;
+    const steerGate = new Promise((resolve) => { releaseSteer = resolve; });
+    let steerEntered;
+    const steerEnteredPromise = new Promise((resolve) => { steerEntered = resolve; });
+    let capturedUuid;
+    let steerCalls = 0;
+
+    live1.steer = async (_payload, opts) => {
+      steerCalls += 1;
+      capturedUuid = opts?.messageUuid;
+      steerEntered();
+      await steerGate;
+    };
+
+    const peerItem = makePeerItem('h-peer-stop-direct', 'host direct peer steer stopped before ack');
+    const steerPromise = coord1.steerControlInputWithOutcome(
+      sid,
+      { item: peerItem },
+      { session: live1, turnGeneration: initialGen },
+    );
+    await steerEnteredPromise;
+    assert.ok(capturedUuid);
+
+    coord1.stop(sid, { keepQueue: false });
+    await awaitAgentInputQueueSnapshotPersistence(sid);
+
+    const snapshotAfterStop = await loadAgentInputQueueSnapshotState(sid);
+    assert.deepEqual(snapshotAfterStop.items.map((item) => item.clientId), ['h-peer-stop-direct']);
+    assert.deepEqual(snapshotAfterStop.items[0].origin, peerItem.origin);
+    assert.deepEqual(snapshotAfterStop.items[0].orcaPeerDelivery, {
+      peerRole: 'peer',
+      steerState: 'uncertain',
+      steerMessageUuid: capturedUuid,
+      steerSessionInstanceId: live1.instanceId,
+      steerTurnGeneration: initialGen,
+    });
+
+    coord1.deps.persistQueueSnapshot = async () => {};
+    coord1.deps.awaitQueuePersistence = async () => {};
+
+    const h2 = await createHostHarness(sid);
+    const coord2 = h2.coordinator();
+    await coord2.ensureQueueRestored(sid);
+    assert.equal(coord2.hasUncertainPeerSteerItem(sid, 'h-peer-stop-direct'), true);
+    assert.equal(coord2.isQueuePaused(sid), false);
+    assert.equal(steerCalls, 1);
+
+    coord2.enqueue(sid, makeItem('h-after-stop-normal', 'normal work after host stop crash'));
+    await settleUntil(() => (h2.maker.getSession(sid)?.sent.length ?? 0) === 1, 'host-stop-direct:normal-turn');
+    assert.deepEqual(h2.maker.getSession(sid).sent, ['normal work after host stop crash']);
+    assert.equal(steerCalls, 1);
+
+    assert.deepEqual(await coord2.reconcileUncertainPeerSteer(sid, {
+      clientId: 'h-peer-stop-direct',
+      messageUuid: capturedUuid,
+      sessionInstanceId: live1.instanceId,
+      turnGeneration: initialGen,
+      outcome: 'confirmed',
+    }), { applied: true, clientId: 'h-peer-stop-direct', status: 'confirmed' });
+    assert.equal(coord2.hasUncertainPeerSteerItem(sid, 'h-peer-stop-direct'), false);
+    assert.deepEqual(await readInputDeliveryReceipts(sid, ['h-peer-stop-direct']), [
+      { clientId: 'h-peer-stop-direct', state: 'accepted' },
+    ]);
+
+    releaseSteer();
+    await steerPromise;
+  });
+
+  await withPeerCollabFlag(true, async () => {
+    const sid = 'host-pr1-108-stop-queued-keep';
+    const h1 = await createHostHarness(sid);
+    const live1 = await startActiveTurn(h1, sid);
+    const coord1 = h1.coordinator();
+    await coord1.ensureQueueRestored(sid);
+    const initialGen = live1.getTurnGeneration();
+
+    const queuedPeer = makePeerItem('h-peer-stop-queued', 'host queued peer steer stopped before ack');
+    coord1.enqueue(sid, queuedPeer);
+    coord1.enqueue(sid, makeItem('h-sibling-keep', 'host sibling kept paused'));
+    await awaitAgentInputQueueSnapshotPersistence(sid);
+
+    let releaseSteer;
+    const steerGate = new Promise((resolve) => { releaseSteer = resolve; });
+    let steerEntered;
+    const steerEnteredPromise = new Promise((resolve) => { steerEntered = resolve; });
+    let capturedUuid;
+    let steerCalls = 0;
+
+    live1.steer = async (_payload, opts) => {
+      steerCalls += 1;
+      capturedUuid = opts?.messageUuid;
+      steerEntered();
+      await steerGate;
+    };
+
+    const steerPromise = coord1.steerControlInputWithOutcome(
+      sid,
+      { queuedClientId: 'h-peer-stop-queued' },
+      { session: live1, turnGeneration: initialGen },
+    );
+    await steerEnteredPromise;
+    assert.ok(capturedUuid);
+
+    coord1.stop(sid, { keepQueue: true, pauseQueue: true });
+    await awaitAgentInputQueueSnapshotPersistence(sid);
+
+    const snapshotAfterStop = await loadAgentInputQueueSnapshotState(sid);
+    assert.deepEqual(snapshotAfterStop.items.map((item) => item.clientId), ['h-peer-stop-queued', 'h-sibling-keep']);
+    assert.deepEqual(snapshotAfterStop.items[0].origin, queuedPeer.origin);
+    assert.deepEqual(snapshotAfterStop.items[0].orcaPeerDelivery, {
+      peerRole: 'peer',
+      steerState: 'uncertain',
+      steerMessageUuid: capturedUuid,
+      steerSessionInstanceId: live1.instanceId,
+      steerTurnGeneration: initialGen,
+    });
+
+    coord1.deps.persistQueueSnapshot = async () => {};
+    coord1.deps.awaitQueuePersistence = async () => {};
+
+    const h2 = await createHostHarness(sid);
+    const coord2 = h2.coordinator();
+    await coord2.ensureQueueRestored(sid);
+    assert.equal(coord2.hasUncertainPeerSteerItem(sid, 'h-peer-stop-queued'), true);
+    assert.equal(coord2.isQueuePaused(sid), true);
+    coord2.resume(sid);
+    await settleUntil(() => (h2.maker.getSession(sid)?.sent.length ?? 0) === 1, 'host-stop-queued:sibling-resumed');
+    assert.deepEqual(h2.maker.getSession(sid).sent, ['host sibling kept paused']);
+    assert.equal(steerCalls, 1);
+    assert.equal(coord2.hasUncertainPeerSteerItem(sid, 'h-peer-stop-queued'), true);
+
+    assert.deepEqual(await coord2.reconcileUncertainPeerSteer(sid, {
+      clientId: 'h-peer-stop-queued',
+      messageUuid: capturedUuid,
+      sessionInstanceId: live1.instanceId,
+      turnGeneration: initialGen,
+      outcome: 'confirmed',
+    }), { applied: true, clientId: 'h-peer-stop-queued', status: 'confirmed' });
+
+    releaseSteer();
+    await steerPromise;
+  });
+
+  await withPeerCollabFlag(false, async () => {
+    const sid = 'host-pr1-108-stop-legacy-off';
+    const h1 = await createHostHarness(sid);
+    const live1 = await startActiveTurn(h1, sid);
+    const coord1 = h1.coordinator();
+    await coord1.ensureQueueRestored(sid);
+
+    coord1.enqueue(sid, makeItem('h-legacy-drop', 'legacy queued dropped on stop'));
+    await awaitAgentInputQueueSnapshotPersistence(sid);
+
+    let releaseSteer;
+    const steerGate = new Promise((resolve) => { releaseSteer = resolve; });
+    let steerEntered;
+    const steerEnteredPromise = new Promise((resolve) => { steerEntered = resolve; });
+    live1.steer = async () => {
+      steerEntered();
+      await steerGate;
+    };
+
+    const userSteerPromise = coord1.steer(sid, makeItem('h-legacy-user-steer', 'legacy user steer'), {
+      fallbackToTurn: false,
+    });
+    await steerEnteredPromise;
+
+    coord1.stop(sid, { keepQueue: false });
+    await awaitAgentInputQueueSnapshotPersistence(sid);
+    const legacySnapshot = await loadAgentInputQueueSnapshotState(sid);
+    assert.deepEqual(legacySnapshot.items, []);
+    assert.equal(coord1.hasUncertainPeerSteerItem(sid), false);
+
+    releaseSteer();
+    await userSteerPromise;
+  });
+});

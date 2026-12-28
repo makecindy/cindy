@@ -1593,6 +1593,7 @@ export class AgentInputCoordinator {
   private readonly localAcpRetryGenerations = new WeakMap<AgentInputQueuedMessage, number>();
   private readonly voiceDictationNoteAppliedItems = new WeakSet<AgentInputQueuedMessage>();
   private readonly remoteAccountFallbackUsed = new WeakSet<AgentInputQueuedMessage>();
+  private readonly materializedPeerSteerIntents = new WeakMap<AgentInputQueuedMessage, 'drop' | 'keep-pause' | 'keep'>();
   private readonly databaseRetryAttempts = new WeakMap<AgentInputQueuedMessage, number>();
   private readonly backgroundWaitSteerAttempts = new WeakSet<AgentInputQueuedMessage>();
   private readonly botRouteIdleWaits = new WeakMap<AgentInputQueuedMessage, () => boolean>();
@@ -2383,7 +2384,7 @@ export class AgentInputCoordinator {
       state.queuePaused = true;
       state.queuePausedByRestore = false;
       state.uncertainDeliveryClientId = unconfirmedReport.clientId;
-    } else if (!state.queuePaused && ((wasQuiet && hasNonUncertainRestoredItem) || state.orcaReportsStopped === true)) {
+    } else if (!state.queuePaused && hasNonUncertainRestoredItem && (wasQuiet || state.orcaReportsStopped === true)) {
       state.queuePaused = true;
       state.queuePausedByRestore = true;
     }
@@ -3727,20 +3728,26 @@ export class AgentInputCoordinator {
         ) {
           this.clearDirectSteeringItem(cur, item.clientId);
           this.emit(sessionId);
-        } else if (
-          !ownsCurrentRequest &&
-          this.maybeRequeueDirectSteerCancelledByStop(
-            sessionId,
-            cur,
-            item,
-            steerGeneration,
-            steerClearBoundaryMs,
-            steerRequestToken,
-            opts,
-            steersStoredQueueItem,
-          )
-        ) {
-          this.emit(sessionId);
+        } else if (!ownsCurrentRequest) {
+          const cleanedMaterialized = isOrcaPeerDeliveryItem(item)
+            && this.removeMaterializedPeerSteer(sessionId, cur, item, messageUuid, {
+              restoreQueuedIfPreserved: steersStoredQueueItem,
+            });
+          const requeued =
+            !cleanedMaterialized &&
+            this.maybeRequeueDirectSteerCancelledByStop(
+              sessionId,
+              cur,
+              item,
+              steerGeneration,
+              steerClearBoundaryMs,
+              steerRequestToken,
+              opts,
+              steersStoredQueueItem,
+            );
+          if (cleanedMaterialized || requeued) {
+            this.emit(sessionId);
+          }
         }
         this.clearSteerAbortController(sessionId, item.clientId, steerAbort);
         return finishSteerRequest(false);
@@ -3839,7 +3846,14 @@ export class AgentInputCoordinator {
         if (clearedHere) {
           this.clearDirectSteeringItem(latest, item.clientId);
         }
+        const cleanedMaterialized =
+          !clearedHere &&
+          isOrcaPeerDeliveryItem(item) &&
+          this.removeMaterializedPeerSteer(sessionId, latest, item, messageUuid, {
+            restoreQueuedIfPreserved: steersStoredQueueItem,
+          });
         const requeued =
+          !cleanedMaterialized &&
           (steerAbort.signal.aborted || !clearedHere) &&
           this.maybeRequeueDirectSteerCancelledByStop(
             sessionId,
@@ -3851,7 +3865,7 @@ export class AgentInputCoordinator {
             opts,
             steersStoredQueueItem,
           );
-        if (clearedHere || requeued) {
+        if (clearedHere || cleanedMaterialized || requeued) {
           this.emit(sessionId);
         }
         this.clearSteerAbortController(sessionId, item.clientId, steerAbort);
@@ -3984,6 +3998,11 @@ export class AgentInputCoordinator {
 
       if (authorizationFailed) {
         if (markerStillPresent) this.clearDirectSteeringItem(latest, item.clientId);
+        if (isOrcaPeerDeliveryItem(item)) {
+          this.removeMaterializedPeerSteer(sessionId, latest, item, messageUuid, {
+            restoreQueuedIfPreserved: false,
+          });
+        }
         this.emit(sessionId);
         finishSteerRequest(false);
         throw err;
@@ -4034,6 +4053,10 @@ export class AgentInputCoordinator {
           this.notifyRejectedUserTurn(sessionId, item);
           this.discardQueuedMessage(sessionId, item);
           this.deps.onQueueEmptied?.(sessionId);
+        } else {
+          this.removeMaterializedPeerSteer(sessionId, latest, item, messageUuid, {
+            restoreQueuedIfPreserved: false,
+          });
         }
         this.emit(sessionId);
         this.scheduleDrain(sessionId, 'peer-steer-rejected');
@@ -4047,6 +4070,13 @@ export class AgentInputCoordinator {
         if (markerStillPresent) {
           this.clearDirectSteeringItem(latest, item.clientId);
           this.emit(sessionId);
+        } else if (
+          isOrcaPeerDeliveryItem(item)
+          && this.removeMaterializedPeerSteer(sessionId, latest, item, messageUuid, {
+            restoreQueuedIfPreserved: steersStoredQueueItem,
+          })
+        ) {
+          this.emit(sessionId);
         }
         return finishSteerRequest(false);
       }
@@ -4054,6 +4084,11 @@ export class AgentInputCoordinator {
       if (peerFailureClass === 'no-active-turn' || (peerFailureClass === null && isNoActiveTurnError(err))) {
         observation.failureReason = 'NO_ACTIVE_TURN';
         if (!markerStillPresent) {
+          if (isOrcaPeerDeliveryItem(item)) {
+            this.removeMaterializedPeerSteer(sessionId, latest, item, messageUuid, {
+              restoreQueuedIfPreserved: steersStoredQueueItem,
+            });
+          }
           log.info('steer no-active-turn after marker cancelled (stop/close raced)', {
             sessionId,
             clientId: item.clientId,
@@ -4096,6 +4131,12 @@ export class AgentInputCoordinator {
           if (markerStillPresent) {
             this.clearDirectSteeringItem(latest, item.clientId);
             this.emit(sessionId);
+          } else if (
+            this.removeMaterializedPeerSteer(sessionId, latest, item, messageUuid, {
+              restoreQueuedIfPreserved: steersStoredQueueItem,
+            })
+          ) {
+            this.emit(sessionId);
           }
           return finishSteerRequest(false);
         }
@@ -4104,11 +4145,19 @@ export class AgentInputCoordinator {
           if (markerStillPresent) {
             this.clearDirectSteeringItem(latest, item.clientId);
             this.emit(sessionId);
+          } else if (
+            this.removeMaterializedPeerSteer(sessionId, latest, item, messageUuid, {
+              restoreQueuedIfPreserved: steersStoredQueueItem,
+            })
+          ) {
+            this.emit(sessionId);
           }
           return finishSteerRequest(false);
         }
+        const alreadyMaterialized = this.hasMaterializedPeerSteer(latest, item.clientId, messageUuid);
         const canIsolate =
           markerStillPresent ||
+          alreadyMaterialized ||
           (latest.generation === steerGeneration &&
             (steerVendorTurnGeneration === null ||
               this.deps.getTurnGeneration?.(sessionId) === steerVendorTurnGeneration) &&
@@ -4232,7 +4281,7 @@ export class AgentInputCoordinator {
         steerClearBoundaryMs,
         typeof steerVendorTurnGeneration === 'number' ? steerVendorTurnGeneration : null,
       );
-      if (opts?.removeFromQueue) {
+      if (opts?.removeFromQueue && !isOrcaPeerDeliveryItem(item)) {
         accepted.pendingQueue = accepted.pendingQueue.filter(
           (queued) => queued.clientId !== item.clientId,
         );
@@ -4259,6 +4308,37 @@ export class AgentInputCoordinator {
       };
       const persisted = await this.persistAcceptedUserMessage(sessionId, detachedAcceptedTurn);
       if (persisted === 'persisted') this.recordPersistedSteerSend(sessionId, opts);
+      if (isOrcaPeerDeliveryItem(item)) {
+        const latestAccepted = this.getState(sessionId);
+        if (
+          latestAccepted.generation === steerGeneration
+          && latestAccepted.clearBoundaryMs === steerClearBoundaryMs
+        ) {
+          if (persisted === 'persisted') {
+            if (
+              !this.removeMaterializedPeerSteer(sessionId, latestAccepted, item, messageUuid, {
+                restoreQueuedIfPreserved: false,
+                markSettled: true,
+              })
+              && opts?.removeFromQueue
+            ) {
+              latestAccepted.pendingQueue = latestAccepted.pendingQueue.filter(
+                (queued) => queued.clientId !== item.clientId,
+              );
+              this.removePendingCompactWaitClientId(latestAccepted, item.clientId);
+              latestAccepted.queueEditLocks.delete(item.clientId);
+              if (latestAccepted.pendingQueue.length === 0) latestAccepted.queuePaused = false;
+              latestAccepted.settledUncertainPeerClientIds.add(item.clientId);
+            }
+          } else if (persisted === 'failed') {
+            this.isolateUncertainPeerSteer(latestAccepted, item, peerSteerCorrelation ?? undefined);
+          } else if (latestAccepted.retractedSteerUuids.has(messageUuid)) {
+            this.removeMaterializedPeerSteer(sessionId, latestAccepted, item, messageUuid, {
+              restoreQueuedIfPreserved: false,
+            });
+          }
+        }
+      }
       log.info('steer accepted after marker cancellation; persisted without reopening boundary', {
         sessionId,
         clientId: item.clientId,
@@ -4441,6 +4521,10 @@ export class AgentInputCoordinator {
     this.lastDrainBlockedInfo.delete(sessionId);
     this.clearAbortReconcileRetry(state);
     this.clearCredentialSwitchWait(state);
+    this.materializeInFlightPeerSteers(
+      state,
+      preserveQueue ? (opts?.pauseQueue ? 'keep-pause' : 'keep') : 'drop',
+    );
     if (!preserveQueue) {
       this.clearSessionRunningRetry(state);
       const preservedUncertainPeers = state.pendingQueue.filter((item) => isUncertainPeerSteerItem(item));
@@ -6812,6 +6896,7 @@ export class AgentInputCoordinator {
     this.clearPendingExternalTerminalDone(state);
     if (!opts?.preserveInputBoundary) this.abortInputBoundary(sessionId);
     this.abortSteerTransactions(sessionId);
+    this.materializeInFlightPeerSteers(state, 'keep');
     const active = state.activeTurn;
     const preserveUndispatchedAutoResume =
       opts?.preserveAutoResumeIntent === true &&
@@ -10081,19 +10166,88 @@ export class AgentInputCoordinator {
   private isolateUncertainPeerSteer(
     state: SessionInputState,
     item: AgentInputQueuedMessage,
-    correlation: PeerSteerCorrelation,
+    correlation?: PeerSteerCorrelation,
   ): void {
     item.orcaPeerDelivery = {
+      ...item.orcaPeerDelivery,
       peerRole: 'peer',
       steerState: 'uncertain',
-      steerMessageUuid: correlation.messageUuid,
-      ...(correlation.sessionInstanceId ? { steerSessionInstanceId: correlation.sessionInstanceId } : {}),
-      ...(typeof correlation.turnGeneration === 'number' ? { steerTurnGeneration: correlation.turnGeneration } : {}),
+      ...(correlation?.messageUuid ? { steerMessageUuid: correlation.messageUuid } : {}),
+      ...(correlation?.sessionInstanceId ? { steerSessionInstanceId: correlation.sessionInstanceId } : {}),
+      ...(typeof correlation?.turnGeneration === 'number' ? { steerTurnGeneration: correlation.turnGeneration } : {}),
     };
     if (!state.pendingQueue.some((queued) => queued.clientId === item.clientId)) {
       state.pendingQueue = [...state.pendingQueue, item];
     }
     this.rememberEnqueuedClientId(state, item.clientId);
+  }
+
+  private materializeInFlightPeerSteers(
+    state: SessionInputState,
+    intent: 'drop' | 'keep-pause' | 'keep',
+  ): void {
+    for (const clientId of state.steeringQueueClientIds) {
+      const item =
+        state.pendingQueue.find((queued) => queued.clientId === clientId) ??
+        state.directSteeringItems.find((entry) => entry.clientId === clientId);
+      if (!item || !isOrcaPeerDeliveryItem(item)) continue;
+      this.isolateUncertainPeerSteer(state, item, state.inFlightPeerSteerCorrelations.get(clientId));
+      this.materializedPeerSteerIntents.set(item, intent);
+    }
+  }
+
+  private hasMaterializedPeerSteer(
+    state: SessionInputState,
+    clientId: string,
+    messageUuid: string,
+  ): boolean {
+    return state.pendingQueue.some(
+      (queued) =>
+        queued.clientId === clientId
+        && isUncertainPeerSteerItem(queued)
+        && queued.orcaPeerDelivery?.steerMessageUuid === messageUuid,
+    );
+  }
+
+  private removeMaterializedPeerSteer(
+    sessionId: string,
+    state: SessionInputState,
+    item: AgentInputQueuedMessage,
+    messageUuid: string,
+    opts: { restoreQueuedIfPreserved: boolean; markSettled?: boolean },
+  ): boolean {
+    const index = state.pendingQueue.findIndex(
+      (queued) =>
+        queued.clientId === item.clientId
+        && isUncertainPeerSteerItem(queued)
+        && queued.orcaPeerDelivery?.steerMessageUuid === messageUuid,
+    );
+    if (index < 0) return false;
+    const existing = state.pendingQueue[index]!;
+    const intent = this.materializedPeerSteerIntents.get(existing);
+    this.materializedPeerSteerIntents.delete(existing);
+    if (opts.restoreQueuedIfPreserved && intent && intent !== 'drop') {
+      const restored = stripUncertainPeerSteerState(existing);
+      state.pendingQueue = state.pendingQueue.map((queued, i) => (i === index ? restored : queued));
+      if (intent === 'keep-pause' && state.lastStopPauseQueue) {
+        state.queuePaused = true;
+        state.queuePausedByRestore = false;
+      }
+      return true;
+    }
+    state.pendingQueue = state.pendingQueue.filter((_, i) => i !== index);
+    this.removePendingCompactWaitClientId(state, item.clientId);
+    state.queueEditLocks.delete(item.clientId);
+    if (state.pendingQueue.length === 0) state.queuePaused = false;
+    if (opts.markSettled) {
+      state.settledUncertainPeerClientIds.add(item.clientId);
+    } else {
+      state.recentEnqueuedClientIds = state.recentEnqueuedClientIds.filter((id) => id !== item.clientId);
+      if (opts.restoreQueuedIfPreserved) {
+        this.discardQueuedMessage(sessionId, existing);
+      }
+    }
+    return true;
   }
 
   private prependQueueHeadIfMissing(state: SessionInputState, item: AgentInputQueuedMessage): void {
