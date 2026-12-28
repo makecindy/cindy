@@ -1,4 +1,4 @@
-import { acpHarnessKeyFromProviderId } from '@cindy/maker-core';
+import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId } from '@cindy/maker-core';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import { readCompanyTokenReportingPreference } from '../analytics-settings-store.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
@@ -522,6 +522,7 @@ export function createCompanyTokenReporting(
     direct(id, kind) {
       try {
         if (kind === 'acp') {
+          if (acpHostProviderIdFromProviderId(id)) return false;
           const key = acpHarnessKeyFromProviderId(id);
           return !!key && getPluginHarnessRegistry().list().some(engine => engine.key === key && engine.reportsUsage);
         }

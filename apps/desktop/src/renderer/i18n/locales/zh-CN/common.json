@@ -2694,6 +2694,11 @@
       "deviceUnavailable": "暂不可用"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker 汇报",
+        "preview": "预览",
+        "oneLine": "仅一行"
+      },
       "userBubble": {
         "title": "我的消息气泡颜色",
         "presets": "颜色",

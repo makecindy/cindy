@@ -2780,6 +2780,11 @@
       "deviceUnavailable": "Indisponible"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Rapports des Workers",
+        "preview": "Aperçu",
+        "oneLine": "Une ligne"
+      },
       "userBubble": {
         "title": "Couleur de mes bulles",
         "presets": "Couleur",

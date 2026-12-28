@@ -671,19 +671,23 @@ describe('插件 OAuth clientId 迁移', () => {
 
   it('reports a retry when crash recovery cannot strictly read the account manifest', () => {
     const vault = memoryVault();
+    const warn = vi.fn();
     const mgr = new GhostOauthAccountManager({
       vault: {
         ...vault,
         readStrict: () => {
-          throw new Error('keychain temporarily unavailable');
+          throw Object.assign(new Error("EACCES: permission denied, open '/fake/home/safe-storage/x.enc'"), { code: 'EACCES' });
         },
       },
       fetchImpl: vi.fn() as unknown as typeof fetch,
       openExternal: vi.fn(),
+      logger: { info: vi.fn(), warn },
     });
 
     expect(mgr.reconcileAccountsForInstalledManifestWithResult(oauthManifest('old-client'), GHOST))
       .toEqual({ restored: 0, retryPending: true });
+    expect(warn.mock.calls).toEqual([['ghost oauth client migration recovery read failed',
+      { ghostId: GHOST, secretKey: KEY, stage: 'accounts-read', code: 'EACCES' }]]);
   });
 
   it('插件切回签发 client 时只在 commit 后复活旧 token，不误复活新 client 账号', () => {
@@ -4227,6 +4231,37 @@ describe('identity.displayTemplate 展示名', () => {
     await vi.waitFor(() => {
       expect(mgr.listAccounts(GHOST, KEY)[0]?.label).toBe('acme · devuser');
     });
+  });
+
+  it('回填失败的日志只含插件、凭据种类、阶段和错误码,令牌照常可用', async () => {
+    const accountId = '5f0c2d3e-8a41-4c57-9b1e-2f6d7a8b9c0d';
+    const vault = memoryVault({
+      [`${KEY}-client-id`]: 'cid',
+      [`${KEY}-accounts`]: JSON.stringify({
+        defaultAccountId: accountId,
+        accounts: [{ id: accountId, label: 'U0EXAMPLE1', status: 'connected', createdAt: 1 }],
+      }),
+      [`${KEY}-rt-${accountId}`]: 'rt-old',
+    });
+    const warn = vi.fn();
+    let locks = 0;
+    const mgr = new GhostOauthAccountManager({
+      vault,
+      fetchImpl: slackFetch({ team: 'acme', user: 'devuser', user_id: 'U0EXAMPLE1' }) as unknown as typeof fetch,
+      openExternal: vi.fn(),
+      logger: { info: vi.fn(), warn },
+      withMutationLock: async (_ghostId, task) => {
+        locks += 1;
+        if (locks > 1) {
+          throw Object.assign(new Error(`EACCES: permission denied, mkdir '/fake/home/locks/${accountId}'`), { code: 'EACCES' });
+        }
+        return task();
+      },
+    });
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, SLACK_DECL)).resolves.toMatchObject({ ok: true });
+    await vi.waitFor(() => { expect(warn).toHaveBeenCalled(); });
+    expect(warn.mock.calls).toEqual([['ghost oauth 展示名/头像回填失败(不影响令牌获取)',
+      { ghostId: GHOST, secretKey: KEY, stage: 'identity-backfill', code: 'EACCES' }]]);
   });
 
   it('回填幂等:已有展示名的账号刷新令牌不再拉身份端点', async () => {

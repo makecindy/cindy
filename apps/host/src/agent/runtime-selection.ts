@@ -442,6 +442,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   });
   const updateScheduledPreference = createUpdateScheduledPreference(explicitPorts<Parameters<typeof createUpdateScheduledPreference>[0]>({
     broadcastSessionRuntimeProjection,
+    releaseRemovedAccount: scheduledAccounts.releaseRemoved,
     onBaselineCleared,
   }));
   const retireScheduledBaseline = createRetireScheduledBaseline(explicitPorts<Parameters<typeof createRetireScheduledBaseline>[0]>({

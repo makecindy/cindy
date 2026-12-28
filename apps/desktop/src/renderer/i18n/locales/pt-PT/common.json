@@ -2780,6 +2780,11 @@
       "deviceUnavailable": "Indisponível"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Relatórios dos Workers",
+        "preview": "Pré-visualização",
+        "oneLine": "Uma linha"
+      },
       "userBubble": {
         "title": "Cor do meu balão de mensagem",
         "presets": "Cor",
