@@ -354,9 +354,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
             },
           } : {}),
           async acquirePendingAgentSwitch(sessionId, signal, selection, scheduledModelOverride, assertModelCurrent) {
-            if (selection) {
-              throw new Error('Bound scheduled model selection must be rejected before saving');
-            }
             assertFireWritable();
             const release = await acquireSendToSessionLock(sessionId, undefined, () => 'scheduler:bound-send', signal);
             try {
