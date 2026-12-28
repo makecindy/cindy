@@ -446,7 +446,14 @@ export function argumentsBeforeInputs(bin: string, args: readonly string[]): num
   const marker = args.indexOf('--');
   if (marker < 0) return null;
   const before = args.slice(0, marker);
-  if (bin === 'sed') return before.every((arg) => !looksLikeOption(arg) || /^-[nEr]+$/.test(arg)) ? marker + 1 : null;
+  if (bin === 'sed') {
+    let hasScript = false;
+    for (const arg of before) {
+      if (!arg.startsWith('-')) hasScript = true;
+      else if (!/^-[nEr]+$/.test(arg)) return null;
+    }
+    return marker + (hasScript ? 1 : 2);
+  }
   const spec = INPUT_ONLY_AFTER_OPTIONS.has(bin) ? READONLY_COMMAND_OPTIONS.get(bin) : undefined;
   if (!spec || (bin === 'base64' && before.some((arg) => /^-\w*i/.test(arg)))) return null;
   const endsOptions = scanArguments(spec, [...before, '--', UNKNOWN_OPTION]) !== null;

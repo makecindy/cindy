@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { classifyShellCommand, isReadOnlyShellInspectionCommand } from './auto-review.js';
+import { argumentsBeforeInputs } from './readonly-command-options.js';
 
 const roots = ['/repo'];
 const opts = { cwd: '/repo', platform: 'darwin' as const };
@@ -215,6 +216,18 @@ describe('选项结束之后的参数', () => {
     for (const command of ['sort -- $(sudo id)', 'sort -- `sudo id`', "awk '{print}' $(sudo id)"]) {
       expect(classifyShellCommand(command, roots, opts), command).toBe('prompt-each-time');
     }
+  });
+
+  it.each(['sed -n -- $p in.txt', 'sed -- $p in.txt', 'sed -n -- 1,$p in.txt'])('%s 的脚本参数仍需审核', (command) => {
+    expect(classifyShellCommand(command, roots, opts)).toBe('prompt');
+    expect(isReadOnlyShellInspectionCommand(command, roots, opts)).toBe(false);
+    const args = command.split(' ').slice(1);
+    expect(argumentsBeforeInputs('sed', args)).toBe(args.indexOf('in.txt'));
+  });
+
+  it.each(['sed -n 1p -- $f', 'sed -n -- 1p $f'])('%s 只展开输入文件时保持放行', (command) => {
+    expect(classifyShellCommand(command, roots, opts)).toBe('auto-approve');
+    expect(isReadOnlyShellInspectionCommand(command, roots, opts)).toBe(true);
   });
 
   it('awk 的脚本之后不再解析选项', () => {
