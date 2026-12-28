@@ -650,6 +650,13 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
       throwIpcError('INTERNAL', `failed to read existing ${agent} provider headers`);
     }
   };
+  const legacyRuntimeHeaders = (
+    previous: CustomProviderConfig | null | undefined,
+    agent: AgentKind,
+  ): Record<string, string> | undefined => {
+    const raw = previous?.runtimes[agent]?.headers;
+    return raw && Object.keys(raw).length > 0 ? { ...raw } : undefined;
+  };
   const resolveUpdateHeaders = (
     config: CustomProviderConfig,
     headers: CustomProviderHeaderSecrets,
@@ -676,8 +683,11 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           `existing ${agent} provider headers cannot be decrypted; enter new headers to replace them first`,
         );
       }
-      if (existing && Object.keys(existing).length > 0) {
-        resolved[agent] = mergeHeadersCaseInsensitive(existing, incoming);
+      const baseHeaders = existing && Object.keys(existing).length > 0
+        ? existing
+        : legacyRuntimeHeaders(previous, agent);
+      if (baseHeaders && Object.keys(baseHeaders).length > 0) {
+        resolved[agent] = mergeHeadersCaseInsensitive(baseHeaders, incoming);
       }
     }
     return resolved;
@@ -713,6 +723,23 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
         mutations.push({ agent, replacement });
       } else if (endpointChangedForAgent(config, previous, agent)) {
         mutations.push({ agent, replacement: null });
+      } else {
+        const legacy = legacyRuntimeHeaders(previous, agent);
+        if (legacy) {
+          const existing = readExistingHeadersForMutation(config.id, agent, 'diff-existing-headers');
+          if (typeof existing === 'symbol') {
+            if (deps.logUnrecoverableHeaderRead) {
+              warnHeaderReadFailure('diff-existing-headers', agent, 'CREDENTIAL_UNRECOVERABLE');
+            }
+            throwIpcError(
+              'INTERNAL',
+              `existing ${agent} provider headers cannot be decrypted; enter new headers to replace them first`,
+            );
+          }
+          if (!existing || Object.keys(existing).length === 0) {
+            mutations.push({ agent, replacement: legacy });
+          }
+        }
       }
     }
     return mutations;
@@ -1187,10 +1214,14 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
         assertProviderMutationOwner(ownerAtIngress);
         const keysAfterCommit: KeyMutation[] = [];
         const headersAfterCommit: HeaderMutation[] = [];
+        const legacyHeaderAgents = new Set(
+          CUSTOM_PROVIDER_RUNTIME_AGENTS.filter((agent) => Boolean(legacyRuntimeHeaders(previous, agent))),
+        );
         const clearedFirst = <M extends KeyMutation | HeaderMutation>(mutations: readonly M[], replacements: M[], kind: 'key' | 'headers'): M[] =>
           !env.holdStopsWrites ? [...mutations] : mutations.flatMap((mutation) => {
             const { agent, replacement } = mutation;
             if (replacement === null) return [mutation];
+            if (kind === 'headers' && legacyHeaderAgents.has(agent)) return [mutation];
             replacements.push(mutation);
             const now = kind === 'key'
               ? deps.readCustomProviderKeyForMutation(config.id, agent)

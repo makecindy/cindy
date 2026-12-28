@@ -96,6 +96,7 @@ describe('collectSetupSnapshot', () => {
         readMcpServers: async (): Promise<SourceMcpFact[]> => [
           { id: 'docs', name: 'Docs', transport: 'http', url: 'https://mcp.example.com', headers: {}, hasToken: true },
           { id: 'keyed', name: 'Keyed', transport: 'http', url: 'https://mcp.example.com/k', headers: { Authorization: 'Bearer secret' }, hasToken: false },
+          { id: 'unreadable', name: 'Unreadable', transport: 'http', url: 'https://mcp.example.com/u', headers: {}, hasToken: false, headersUnreadable: true },
           { id: 'userinfo', name: 'U', transport: 'sse', url: 'https://me:secret@mcp.example.com/sse?api_key=secret#secret', headers: {}, hasToken: false },
           { id: 'plain', name: 'Plain', transport: 'http', url: 'https://mcp.example.com/p', headers: {}, hasToken: false },
         ],

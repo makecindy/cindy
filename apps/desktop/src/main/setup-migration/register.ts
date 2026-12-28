@@ -834,10 +834,12 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
           enabled: skill.cindyEnabled !== false,
         })),
       readMcpServers: async () =>
-        (await listCustomMcpServers()).map((server) => ({
-          ...server,
-          hasToken: readCustomMcpToken(server.id) !== null,
-        })),
+        (await listCustomMcpServers())
+          .filter((server) => !server.headersUnreadable)
+          .map((server) => ({
+            ...server,
+            hasToken: readCustomMcpToken(server.id) !== null,
+          })),
       readProviders: async () =>
         (await listCustomProviders()).map((config) => ({ ...config }) as SourceProviderFact),
       isUserProvider,

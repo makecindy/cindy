@@ -418,6 +418,10 @@ export function buildPiNativeProvidersFromConfigs(
       onSkip?.(cfg.id, 'pi protocol not configured for provider default');
       continue;
     }
+    if (rt.headersState === 'unknown') {
+      onSkip?.(cfg.id, 'custom headers are unreadable');
+      continue;
+    }
     const headers =
       rt.headers && Object.keys(rt.headers).length > 0
         ? Object.fromEntries(

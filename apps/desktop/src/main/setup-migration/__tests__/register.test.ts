@@ -45,6 +45,7 @@ const h = vi.hoisted(() => {
     marketListSources: vi.fn<() => Promise<Array<{ name: string }>>>(async () => []),
     builtinToolsList: vi.fn<() => Promise<Array<{ id: string; effectiveEnabled: boolean }>>>(async () => []),
     customProviders: vi.fn<() => Promise<Array<Record<string, unknown>>>>(async () => []),
+    customMcpServers: vi.fn<() => Promise<Array<{ id: string; name: string; transport: 'http' | 'sse'; url: string; headers: Record<string, string>; headersUnreadable?: boolean }>>>(async () => []),
     desktopProviders: vi.fn<() => Promise<Array<{ id: string; name: string; source: 'builtin' | 'custom'; auth?: { method: string }; connected: boolean }>>>(async () => []),
     marketSnapshot: vi.fn<() => Promise<{ items: Array<{ ghostId: string; defaultInstall?: boolean }>; unavailableReason: string | null }>>(async () => ({ items: [], unavailableReason: null })),
     activeCatalog: vi.fn(() => ({ providers: [] })),
@@ -134,7 +135,7 @@ vi.mock('../../hook-control/ipc.js', () => ({ readConfiguredOfficialImChannelsFo
 vi.mock('../../im/ownerScopedStorage.js', () => ({ ownerScopedImSecrets: { readResult: h.imSecretsReadResult } }));
 vi.mock('../../im/shared/botImConnectionStore.js', () => ({ listBotImConnections: h.botImConnections }));
 vi.mock('../../maker-host/active-catalog.js', () => ({ getActiveCatalog: h.activeCatalog }));
-vi.mock('../../maker-host/custom-mcp-store.desktop.js', () => ({ listCustomMcpNamesForSetup: h.blocked, listCustomMcpServers: async () => [] }));
+vi.mock('../../maker-host/custom-mcp-store.desktop.js', () => ({ listCustomMcpNamesForSetup: h.blocked, listCustomMcpServers: () => h.customMcpServers() }));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
   getDesktopProviderService: () => ({ listProviders: h.desktopProviders }),
 }));
@@ -1079,6 +1080,16 @@ describe('setup migration Skill scans', () => {
     ).resolves.toBe(true);
     expect(h.scanAllSkills).toHaveBeenCalledTimes(2);
   });
+});
+
+it('filters custom MCP servers with unreadable headers out of migration snapshots', async () => {
+  h.customMcpServers.mockResolvedValueOnce([
+    { id: 'healthy', name: 'Healthy', transport: 'http', url: 'https://mcp.example.com/ok', headers: {} },
+    { id: 'broken', name: 'Broken', transport: 'http', url: 'https://mcp.example.com/broken', headers: {}, headersUnreadable: true },
+  ]);
+  await expect(deps().source.readMcpServers()).resolves.toEqual([
+    { id: 'healthy', name: 'Healthy', transport: 'http', url: 'https://mcp.example.com/ok', headers: {}, hasToken: true },
+  ]);
 });
 
 it('sends a client configuration import to the Host with the selected installation approval', async () => {
