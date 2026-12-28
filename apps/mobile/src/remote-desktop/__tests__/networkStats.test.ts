@@ -99,6 +99,23 @@ describe("remote desktop receive statistics", () => {
     noPath.delete("transport");
     expect(measure(noPath, previous)).toMatchObject({ decodedFps: null, packetLossPercent: null });
   });
+  it("accumulates small low-traffic loss intervals to suppress single-packet spikes without hiding sustained loss", () => {
+    const video = (time: number, packetsReceived: number, packetsLost: number) => {
+      const stats = report(1000, time, "host", "pair");
+      Object.assign(stats.get("video")!, { framesDecoded: 10, packetsReceived, packetsLost });
+      return stats;
+    };
+    const base = measure(video(1000, 3000, 0)).sample;
+    const reordered = measure(video(2000, 3009, 1), base);
+    expect(reordered.packetLossPercent).toBeNull();
+    const resolved = measure(video(3000, 3020, 0), reordered.sample);
+    expect(resolved.packetLossPercent).toBe(0);
+
+    const firstLoss = measure(video(4000, 3028, 2), resolved.sample);
+    expect(firstLoss.packetLossPercent).toBeNull();
+    const sustained = measure(video(5000, 3036, 4), firstLoss.sample);
+    expect(sustained.packetLossPercent).toBe(20);
+  });
   it("rejects unavailable statistics and formats compact byte units", () => {
     const invalid = report(NaN);
     invalid.get("pair")!.currentRoundTripTime = -1;
