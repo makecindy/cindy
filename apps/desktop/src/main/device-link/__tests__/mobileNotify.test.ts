@@ -283,6 +283,28 @@ describe('buildPermissionAlert', () => {
     expect(buildPermissionAlert(input, question)).toBeUndefined();
   });
 
+  it('多文件改动放得下就全部写出,放不下就不带操作内容', () => {
+    const changes = (diff: string) => [
+      { path: 'README.md', kind: { type: 'update' }, diff },
+      { path: 'backup.sql', kind: { type: 'delete' } },
+    ];
+    expect(buildPermissionAlert(request('file_change', { changes: changes('+1') }), question)?.body)
+      .toBe('Q:file-write\nupdate README.md\n+1\ndelete backup.sql');
+    expect(buildPermissionAlert(request('file_change', { changes: changes('+1'.repeat(NOTIFY_BODY_MAX_LENGTH)) }), question))
+      .toBeUndefined();
+  });
+
+  it.each([
+    ['apply_patch', { path: 'a.ts' }, 'a.ts'],
+    ['patch', { path: 'a.ts' }, 'a.ts'],
+    ['apply_patch', { changes: [{ path: 'a.ts', kind: 'update' }] }, 'update a.ts'],
+  ])('%s %j 的补丁正文放得下就全部写出,放不下就不能在通知里批准', (toolName, target, shown) => {
+    const head = `Q:file-write\n${shown}\n`;
+    const fits = '+'.repeat(NOTIFY_BODY_MAX_LENGTH - head.length);
+    expect(buildPermissionAlert(request(toolName, { ...target, patch: fits }), question)?.body).toBe(`${head}${fits}`);
+    expect(buildPermissionAlert(request(toolName, { ...target, patch: `${fits}+` }), question)).toBeUndefined();
+  });
+
   it('正文恰好占满通知上限时仍可批准,多一个字符就不行', () => {
     const fits = 'x'.repeat(NOTIFY_BODY_MAX_LENGTH - 'Q:command\n'.length);
     expect(buildPermissionAlert(request('Bash', { command: fits }), question)?.body).toHaveLength(NOTIFY_BODY_MAX_LENGTH);

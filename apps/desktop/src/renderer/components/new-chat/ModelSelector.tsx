@@ -175,7 +175,7 @@ import {
   useDeviceProviders,
 } from '@/hooks/useDeviceProviders';
 import { requestRemoteDeviceProviderModelsAutoRefresh } from '@/lib/remoteProviderModelAutoRefresh';
-import { isCatalogAuthorizationPending, isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
+import { isCatalogAuthorizationPending, isCatalogQueueBusy, isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
 import { modelCatalogKey, parseModelCatalogKey, type ControlledModelFavoriteSource } from '../../../shared/controlledModelCatalog';
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
@@ -991,6 +991,7 @@ function remoteCatalogFailureMessage(t: Translate, share: boolean, errors: Array
   if (codes.includes('REMOTE_AGENT_SHARE_UNAVAILABLE')) return t('chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE');
   if (codes.includes('DEVICE_LINK_DEVICE_OFFLINE')) return t(share ? 'providerShare.received.offlineNote' : 'remoteDesktop.shortcut.offline');
   if (errors.some(isCatalogAuthorizationPending)) return t('chat.remoteError.MODEL_CATALOG_UNCONFIRMED');
+  if (errors.some(isCatalogQueueBusy)) return t('newChat.modelSelector.remoteBusy');
   if (share && codes.includes('DEVICE_LINK_CHANNEL_NOT_ALLOWED')) return t('providerShare.picker.hostOutdated');
   return undefined;
 }
@@ -1927,8 +1928,7 @@ function ModelSelectorContentView({
           usage: provider ? { provider, scope: { deviceId: homeDeviceId ?? null } } : null,
         };
       }
-      const deviceName =
-        remoteAgentDevices?.find((device) => device.deviceId === location)?.name || location;
+      const deviceName = deviceDisplayName(location, remoteAgentDevices?.find((device) => device.deviceId === location)?.name);
       if (isProviderShareAgentDeviceId(location)) return { kind: 'running', deviceName, usage: null };
       const provider = remoteDeviceCatalogs
         .get(location)

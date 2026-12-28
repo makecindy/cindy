@@ -711,6 +711,7 @@ const MEDIA_CAPABILITIES = new Set<CindyMediaCapability>([
   "image.edit",
   "video.generate",
   "video.image_to_video",
+  "video.draft_to_video",
   "audio.generate",
 ]);
 
@@ -1602,6 +1603,7 @@ const MEDIA_INPUT_SCHEMA = z.object({
       "image.edit",
       "video.generate",
       "video.image_to_video",
+      "video.draft_to_video",
       "audio.generate",
     ])
     .optional()

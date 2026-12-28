@@ -64,6 +64,7 @@ import { SelectionQuoteButton } from './SelectionQuoteButton';
 import { copyChatSelection } from './chatSelectionClipboard';
 import {
   groupWorkRuns,
+  isAssistantAnswerCandidate,
   isCompletedAssistantMessage,
   messageTs,
   renderItemStartMs,
@@ -85,11 +86,13 @@ import {
 import { selectLatestTurnReplySpanFromRenderItems } from './turnTopAnchorDesktop';
 import { useTranslation } from 'react-i18next';
 import { richAnswerMediaSources } from '@cindy/maker-shared/rich-answer';
+import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import {
   findMessageTodoInsertions,
   getLatestMessageTodoState,
   isAgentPlanToolName,
   isPlanUserBoundary,
+  isSteerUserRow,
   isSubagentInternalMessage,
 } from '@cindy/maker-shared/message-render';
 import {
@@ -373,6 +376,7 @@ import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
 import { MemoryEntryInspectorProvider } from '@/components/memory/MemoryEntryInspectorDialog';
 import { originDeviceId, toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { rewriteToRemoteMediaOrigin, type RemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
+import { isLoadableImageSource } from '@/../shared/imageSourcePolicy';
 import { isGhostCallToolName, isGhostStartupToolCallName, isTurnEndGhostCardHtml } from '@/../shared/ghost';
 import { ChatVideoView } from './ChatVideoView';
 import { ChatAudioCard } from './ChatAudioCard';
@@ -912,6 +916,30 @@ export function collectTurnFinalAssistantClientIds(messages: readonly ChatMessag
   return out;
 }
 
+function collectProgressIds(items: readonly RenderItem[], running: boolean): Set<string> {
+  const ids = new Set<string>();
+  let activeTurn = running;
+  let hasFollowingWork = false;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.type === 'message' && item.message.role === 'user' && !isSteerUserRow(item.message)) {
+      if (item.pending || isContinuationMessage(item.message)) continue;
+      activeTurn = false;
+      hasFollowingWork = false;
+    } else if (activeTurn && (item.type === 'work_group' || item.type === 'tool_segment' || item.type === 'agent_task')) {
+      hasFollowingWork = true;
+    } else if (isAssistantAnswerCandidate(item)) {
+      const msg = item.message;
+      if (hasFollowingWork && !isCompletedAssistantMessage(msg) && !msg.explicitDelivery &&
+        msg.assistantPhase !== 'final_answer' && !msg.images?.length && !msg.files?.length && !msg.botStarterOptions?.length) {
+        ids.add(msg.clientId);
+      }
+      hasFollowingWork = true;
+    }
+  }
+  return ids;
+}
+
 function deferredWorkContainsClientId(
   item: Extract<RenderItem, { type: 'work_group' }>,
   clientId: string,
@@ -1232,8 +1260,10 @@ export function collectSessionImageSrcs(
   isSessionStreaming = false,
   precomputedGhostCardSpawnIndex?: GhostCardSpawnIndex,
 ): GalleryImage[] {
-  const push = (url: string, meta?: Omit<GalleryImage, 'src'>): void =>
-    void out.push({ src: rewriteToRemoteMediaOrigin(url, mediaOrigin), ...meta });
+  const push = (url: string, meta?: Omit<GalleryImage, 'src'>): void => {
+    const src = rewriteToRemoteMediaOrigin(url, mediaOrigin);
+    if (isLoadableImageSource(src)) out.push({ src, ...meta });
+  };
   const out: GalleryImage[] = [];
   let ghostCardSpawnIndex = precomputedGhostCardSpawnIndex;
   const ensureGhostCardSpawnIndex = (): GhostCardSpawnIndex => {
@@ -3750,6 +3780,10 @@ export function MessageStream({
     botTailReplyIds,
   ]);
   const renderMetadataItems = renderMetadataProjection(allRenderItems);
+  const progressIds = useMemo(
+    () => simplifiedBotConversation ? EMPTY_STRING_SET : collectProgressIds(renderMetadataItems, isSessionStreaming),
+    [renderMetadataItems, isSessionStreaming, simplifiedBotConversation],
+  );
   const { onGeneratedFilesVisibilityChange } = useBotGeneratedFileDeliveries(
     renderMetadataItems,
     sessionFileValue,
@@ -7903,6 +7937,9 @@ export function MessageStream({
                           assistantsWithFollowingUserBoundary,
                         )}
                         assistantIsTurnFinal={turnFinalAssistantClientIds.has(msg.clientId)}
+                        progressDisclosure={!shareSelectionActive && progressIds.has(msg.clientId)
+                          ? (pendingFocusRequestKey && focusMessageClientId === msg.clientId ? 'reveal' : 'available')
+                          : undefined}
                         userTurnUsageDetails={userTurnUsageDetailsByAssistantId.get(msg.clientId)}
                         isFirstUserMessage={msg.clientId === firstUserMessageClientId}
                         isLastUserMessage={msg.clientId === lastUserMessageClientId}
@@ -8118,6 +8155,7 @@ export const MessageItem = memo(function MessageItem({
   sessionRunning,
   assistantForkBlocked,
   assistantIsTurnFinal,
+  progressDisclosure,
   userTurnUsageDetails,
   isFirstUserMessage,
   isLastUserMessage,
@@ -8157,6 +8195,7 @@ export const MessageItem = memo(function MessageItem({
   sessionRunning?: boolean;
   assistantForkBlocked?: boolean;
   assistantIsTurnFinal?: boolean;
+  progressDisclosure?: 'available' | 'reveal';
   userTurnUsageDetails?: TurnUsageDetails;
   isFirstUserMessage?: boolean;
   isLastUserMessage?: boolean;
@@ -8319,6 +8358,7 @@ export const MessageItem = memo(function MessageItem({
             forkBlocked={assistantForkBlocked}
             cloudOnly={isCloudOnly}
             sessionRunning={sessionRunning}
+            progressDisclosure={progressDisclosure}
             showActionBar={Boolean(assistantIsTurnFinal) && !assistantForkBlocked}
             turnMoney={message.turnMoney}
             turnCostUsd={message.turnCostUsd}

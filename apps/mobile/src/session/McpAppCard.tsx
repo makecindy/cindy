@@ -131,11 +131,14 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
   const isPlugin = !!plugin || pageSession === true;
   const open = host?.open;
   const hasHost = !!host;
+  const rememberedHeights = getLoadedMobileHeights();
+  const inactive = !surfaceActive || (hasHost && !foreground);
+  const placeholderHeights = inactive ? rememberedHeights : null;
   useEffect(() => {
     const measuredWidth = frame.current?.getBoundingClientRect?.().width ?? width.current;
     setView(undefined);
-    if (!surfaceActive || (hasHost && !foreground)) {
-      const remembered = deviceId ? getMobileHeights().get(JSON.stringify([deviceId, sessionId, clientId]), measuredWidth) : undefined;
+    if (inactive) {
+      const remembered = deviceId ? (placeholderHeights ?? getMobileHeights()).get(JSON.stringify([deviceId, sessionId, clientId]), measuredWidth) : undefined;
       setState((previous) => ({ ...previous, height: remembered ?? previous.height ?? declaredHeight, loading: false,
         ...(remembered !== undefined ? { unmeasured: undefined } : {}),
         error: quotaOffscreen ? 'mcpApps.viewLimit' : undefined }));
@@ -165,9 +168,8 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
       unsubscribe();
       void current.close();
     };
-  }, [open, hasHost, foreground, deviceId, sessionId, clientId, attempt, surfaceActive, quotaOffscreen, isPlugin, declaredHeight, pageSession]);
+  }, [open, inactive, placeholderHeights, deviceId, sessionId, clientId, attempt, quotaOffscreen, isPlugin, declaredHeight, pageSession]);
   useEffect(() => { if (!view?.closing) void view?.controller.context(context).catch(() => {}); }, [view, context]);
-  const rememberedHeights = getLoadedMobileHeights();
   useEffect(() => {
     if (rememberedHeights) view?.adoptRememberedHeight();
   }, [view, rememberedHeights]);

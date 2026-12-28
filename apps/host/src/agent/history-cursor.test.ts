@@ -9,6 +9,7 @@ import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { saveGroupRunDelivery } from '../../../desktop/src/main/scheduler-host/cindyGroupDeliveryStore.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { readMessagesAroundClientId, readMessagesList } from './history.js';
@@ -92,4 +93,44 @@ test('history cursors read only the requested window of a long task', { timeout:
       }
     }
   }
+});
+
+test('readMessagesList omits only confirmed silent group finals and refills both directions', { timeout: 60_000 }, async t => {
+  const cleanup = lifoCleanup(t);
+  const profileDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'host-history-silent-')));
+  cleanup.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  configureUserDataDir(profileDir);
+  configureAppDataDir(path.join(profileDir, 'app'));
+  const layout = hostRuntimeLayout();
+  const { db, drizzle: opened } = await openOwnerDatabase({ userDataDir: profileDir, ownerId: 'silent-owner', isPackaged: false,
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  const client = createDbClientForHandle({ db, drizzle: opened });
+  setCurrentDbClient(client, 'silent-owner');
+  cleanup.after(() => {
+    clearCurrentDbClient(getCurrentDbClientSnapshot()?.client);
+    db.close();
+  });
+  await saveGroupRunDelivery('quiet', { text: 'SILENT' }, () => {});
+
+  db.prepare("INSERT INTO sessions (id, title, status, source, agent_kind, created_at, updated_at) VALUES ('task', 'task', 'active', 'desktop', 'cc', 1, 1)").run();
+  const insert = db.prepare("INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, 'task', ?, ?, ?, 1)");
+  const meta = (runId: string, extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'automation', runId }, ...extra });
+
+  insert.run('input', 'input', 'user', '"NO_REPLY"', meta('quiet'));
+  insert.run('code', 'code', 'assistant', '"`NO_REPLY`"', meta('quiet'));
+  insert.run('ordinary', 'ordinary', 'assistant', '"NO_REPLY"', meta('ordinary'));
+  insert.run('commentary', 'commentary', 'assistant', '"NO_REPLY"', meta('quiet', { assistantPhase: 'commentary' }));
+  insert.run('failed-attempt', 'failed-attempt', 'assistant', '"NO_REPLY"', meta('quiet', { failedSamplingAttempt: true }));
+  insert.run('subagent', 'subagent', 'assistant', '"NO_REPLY"', meta('quiet', { parentUuid: 'tool-1' }));
+  for (let i = 0; i < 60; i++) {
+    insert.run(`silent-${i}`, `silent-${i}`, 'assistant', ' NO_REPLY ', meta('quiet'));
+  }
+  insert.run('progress', 'progress', 'assistant', '"CI passed"', null);
+  insert.run('final', 'final', 'assistant', '"NO_REPLY"', meta('quiet'));
+
+  assert.deepEqual((await readMessagesList('task', { limit: 2 })).map(row => row.id), ['progress', 'subagent']);
+  assert.deepEqual((await readMessagesList('task', { limit: 3, before: 'progress' })).map(row => row.id),
+    ['subagent', 'failed-attempt', 'commentary']);
+  assert.deepEqual((await readMessagesList('task', { limit: 2, after: 'subagent' })).map(row => row.id), ['progress']);
 });

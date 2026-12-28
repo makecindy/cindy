@@ -741,13 +741,14 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
         : (row.summary || (isSilentGroupRun(row.scheduledPreviewRun) ? '' : row.listPreview) || '').trim().slice(0, 120) || undefined;
       const inProcessedSection = section === 'archived';
       const sortAt = inProcessedSection
-        ? Math.max(
-            (isArchived ? row.archivedAt : row.inboxHandledAt) ?? 0,
-            row.lastActivityAt ?? 0,
-            row.userSendAt ?? 0,
-            isArchived ? row.updatedAt ?? 0 : 0,
-            row.createdAt ?? 0,
-          )
+        ? isArchived
+          ? row.archivedAt ?? row.lastActivityAt ?? row.userSendAt ?? row.updatedAt ?? row.createdAt ?? 0
+          : Math.max(
+              row.inboxHandledAt ?? 0,
+              row.lastActivityAt ?? 0,
+              row.userSendAt ?? 0,
+              row.createdAt ?? 0,
+            )
         : Math.max(
             activity?.lastActivityAtMs ?? 0,
             row.lastActivityAt ?? 0,

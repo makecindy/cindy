@@ -5584,6 +5584,27 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getMessages('s2')[0].agentMeta?.modelMismatch).toBeUndefined();
   });
 
+  it('reports every queue update of a task to its watcher, even inside one batch', () => {
+    const seen: string[][] = [];
+    const stop = remoteSessionStore.subscribeInputProjection('s1', projection => {
+      seen.push(projection.pendingQueue.map(item => item.clientId));
+    });
+    const push = (sessionId: string, ids: string[]) => {
+      const next = projection(sessionId);
+      const pendingQueue = ids.map(clientId => ({ ...next.pendingQueue[0]!, clientId }));
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:input:projection', { ...next, pendingQueue });
+    };
+    remoteSessionStore.batch(() => {
+      push('s1', ['q-1', 'q-2']);
+      push('s2', ['other']);
+      push('s1', ['q-2']);
+    });
+    expect(seen).toEqual([['q-1', 'q-2'], ['q-2']]);
+    stop();
+    push('s1', []);
+    expect(seen).toHaveLength(2);
+  });
+
   it('applies input projection push and exposes an empty stable fallback', () => {
     expect(remoteSessionStore.getInputProjection('missing')).toBe(
       remoteSessionStore.getInputProjection('missing'),

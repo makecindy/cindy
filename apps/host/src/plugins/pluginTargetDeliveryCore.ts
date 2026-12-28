@@ -97,7 +97,8 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
   const running = new Map<string, { taskId: string; execution: SessionExecutionIdentity }>();
   const ended = new Map<string, PluginTargetTerminal>();
   const settling = new Set<Promise<unknown>>();
-  const heldCuts = new Map<string, { taskId: string; terminal: PluginTargetTerminal }>();
+  const heldTerminals = new Map<string, { taskId: string; terminal: PluginTargetTerminal }>();
+  let held = false;
   let epoch = 0;
   let boundary = 0;
   let settledReadFailing = false;
@@ -133,7 +134,7 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
         current().guard();
         return invocations.prepareInvocation(pluginId, id, parentId, operation, sessionId);
       },
-      acceptInvocation: (pluginId: string, id: string) => invocations.acceptInvocation(pluginId, id),
+      acceptInvocation: (pluginId: string, id: string, operationId?: string) => invocations.acceptInvocation(pluginId, id, operationId),
     } : {}),
     store: () => ports.store(current().guard),
     approvalRevision: pluginId => ports.approvalRevision(pluginId),
@@ -249,7 +250,7 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
         guard();
       } catch (error) {
         if (generation !== epoch && boundary <= generation)
-          heldCuts.set(item.clientId, { taskId: sessionId, terminal: { ...execution, outcome: 'failed' } });
+          heldTerminals.set(item.clientId, { taskId: sessionId, terminal: { ...execution, outcome: 'failed' } });
         throw error;
       }
       track(item.clientId, sessionId, execution);
@@ -263,7 +264,8 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
       for (const [clientId, entry] of running) {
         if (entry.taskId !== sessionId || !isSameSessionExecution(entry.execution, execution)) continue;
         running.delete(clientId);
-        saveTerminal(clientId, sessionId, terminal);
+        if (held) heldTerminals.set(clientId, { taskId: sessionId, terminal });
+        else saveTerminal(clientId, sessionId, terminal);
       }
     },
     flush() {
@@ -272,20 +274,22 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
     reset() {
       epoch += 1;
       boundary = epoch;
+      held = false;
       running.clear();
       ended.clear();
-      heldCuts.clear();
+      heldTerminals.clear();
     },
     hold() {
       epoch += 1;
-      running.clear();
+      held = true;
       ended.clear();
     },
     resume() {
-      const cuts = [...heldCuts];
-      heldCuts.clear();
-      for (const [clientId, cut] of cuts)
-        saveTerminal(clientId, cut.taskId, cut.terminal, () => { heldCuts.set(clientId, cut); });
+      held = false;
+      const pending = [...heldTerminals];
+      heldTerminals.clear();
+      for (const [clientId, entry] of pending)
+        saveTerminal(clientId, entry.taskId, entry.terminal, () => { heldTerminals.set(clientId, entry); });
     },
     delegationExecution: () => slot.supportsDelegationExecution(),
     review: {

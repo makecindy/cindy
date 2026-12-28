@@ -27,16 +27,18 @@ function setup(
   };
   const write = vi.fn((_id, value: PluginTaskConfig) => (config = value));
   const providers = vi.fn(async () => [provider]);
+  const readEngines = vi.fn(async () => pluginEngines as never);
   const service = new MobileTaskSettings({
     read: () => config,
     write,
     validate,
     providers,
     agents: async () => ['codex'],
-    pluginEngines: () => pluginEngines as never,
+    pluginEngines: readEngines,
   });
   return {
     service,
+    readEngines,
     write,
     providers,
     change: () => {
@@ -218,6 +220,7 @@ describe('native mobile task preferences', () => {
     };
     const saved = await h.service.update('plugin', 'installed-1',
       { expectedRevision: before.revision, model: acp }, () => {});
+    expect(h.readEngines).toHaveBeenCalledWith(acp.providerId, acp.model);
     expect(saved.config).toEqual({ ...acp, permissionMode: 'plan' });
     expect(h.providers).not.toHaveBeenCalled();
     const grouped = await h.service.update('plugin', 'installed-1',
