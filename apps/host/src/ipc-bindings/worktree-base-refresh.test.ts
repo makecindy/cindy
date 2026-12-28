@@ -53,6 +53,7 @@ test('worktree:base-status and worktree:refresh-base validate against Host IPC c
     profileHoldGeneration: () => 1,
     isOwnerCurrent: () => true,
     isOwnerBoundaryPending: () => false,
+    isWorktreeTurnRunning: () => false,
     onWorktreeChanged: (id) => changedCalls.push(id),
     getWorktree: () => ({
       getForSession: async (id) => (id === 'sess-1' ? {

@@ -1,4 +1,5 @@
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import type { HostAssemblyContext, HostFamilyAssembly } from '../assembly/context.js';
 import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies, assembledResultFields } from '../assembly/manifest.js';
@@ -132,8 +133,13 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps, assembly?
     deps = {
       ...deps,
       cachedServerIcon: assembly.captureCachedServerIconOperation,
-      isWorktreeTurnRunning: deps.isWorktreeTurnRunning ?? ((sessionId, worktreePath) =>
-        assembly.worktreeWrites.isWorktreePathBusy?.(sessionId, worktreePath) ?? false),
+      isWorktreeTurnRunning: deps.isWorktreeTurnRunning ?? ((sessionId, worktreePath) => {
+        const check = assembly.worktreeWrites.isWorktreePathBusy;
+        if (!check) {
+          throwIpcError('UNSUPPORTED_CAPABILITY', 'Worktree turn busy check is not available');
+        }
+        return check(sessionId, worktreePath);
+      }),
       onWorktreeChanged: deps.onWorktreeChanged ?? ((sessionId, owner) =>
         assembly.worktreeWrites.publishWorktreeChanged?.(sessionId, owner)),
     };

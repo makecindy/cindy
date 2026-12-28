@@ -25,6 +25,7 @@ const log = createLogger('worktree:base-refresh');
 
 const LOCAL_GIT_OPTS = { timeoutMs: 5_000, extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' } };
 const WRITE_GIT_OPTS = { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' } };
+const MERGE_WRITE_TIMEOUT_MS = 60_000;
 const UNMERGED_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
 const GIT_IN_PROGRESS_MARKERS = [
   'MERGE_HEAD',
@@ -48,10 +49,12 @@ export interface RefreshWorktreeBasePorts {
     },
   ) => Promise<void>;
   captureOwnerStamp?: () => DataOwnerPushStamp;
-  assertWriteAllowed?: () => void;
-  isTurnRunning?: (sessionId: string, worktreePath: string) => boolean | Promise<boolean>;
+  assertWriteAllowed: () => void;
+  isTurnRunning: (sessionId: string, worktreePath: string) => boolean | Promise<boolean>;
   onWorktreeChanged?: (sessionId: string) => void;
   fetchBudgetMs?: number;
+  mergeTimeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 interface ResolvedRemoteTarget {
@@ -102,7 +105,7 @@ function describeSafeErrorChain(err: unknown): {
   return { codes, causeChain };
 }
 
-function classifyMergeDiagnosticCode(err: unknown): string {
+function classifyGitDiagnosticCode(err: unknown, fallback: string): string {
   if (err instanceof GitExecError) {
     if (err.timedOut) return 'git-timeout';
     if (err.aborted) return 'git-aborted';
@@ -112,7 +115,7 @@ function classifyMergeDiagnosticCode(err: unknown): string {
   }
   const code = (err as { code?: unknown } | null)?.code;
   if (typeof code === 'string' && code.trim()) return code.trim();
-  return 'merge-refused';
+  return fallback;
 }
 
 async function tryGit(args: readonly string[], cwd: string): Promise<string | null> {
@@ -139,6 +142,7 @@ async function hasGitOperationInProgress(worktreePath: string): Promise<boolean>
 
 async function inspectStrictCleanState(
   worktreePath: string,
+  sessionId: string,
 ): Promise<'clean' | 'dirty' | 'unmerged' | 'status-check-failed'> {
   try {
     const { stdout } = await gitExec(
@@ -158,7 +162,13 @@ async function inspectStrictCleanState(
       }
     }
     return 'dirty';
-  } catch {
+  } catch (err) {
+    log.warn('[baseRefresh] worktree status check failed', {
+      sessionId,
+      operation: 'worktree:refresh-base',
+      stage: 'status-check',
+      diagnosticCode: classifyGitDiagnosticCode(err, 'status-check-failed'),
+    });
     return 'status-check-failed';
   }
 }
@@ -312,9 +322,9 @@ export function getWorktreeBaseStatusForSession(
 
 export async function refreshWorktreeBaseForSession(
   sessionId: string,
-  ports: RefreshWorktreeBasePorts = {},
+  ports: RefreshWorktreeBasePorts,
 ): Promise<WorktreeBaseRefreshResult> {
-  const getMeta = ports.getMeta ?? ((id: string) => worktreeStore.get(id));
+  const getMeta = ports.getMeta ?? ((id: string) => worktreeStore.getForRead(id));
   const captureOwner = ports.captureOwnerStamp ?? (() => worktreeStore.captureOwnerStamp());
   const saveMeta =
     ports.saveMeta ??
@@ -337,7 +347,7 @@ export async function refreshWorktreeBaseForSession(
       });
     });
 
-  ports.assertWriteAllowed?.();
+  ports.assertWriteAllowed();
   const initialMeta = getMeta(sessionId);
   if (!initialMeta || initialMeta.quarantinePath) {
     return blocked('no-worktree');
@@ -348,13 +358,13 @@ export async function refreshWorktreeBaseForSession(
   if (initialMeta.backgroundCheckoutPending) {
     return blocked('background-checkout', { targetRef: initialMeta.baseStale?.targetRef });
   }
-  if (await ports.isTurnRunning?.(sessionId, initialMeta.path)) {
+  if (await ports.isTurnRunning(sessionId, initialMeta.path)) {
     return blocked('busy', { targetRef: initialMeta.baseStale?.targetRef });
   }
 
   const owner = captureOwner();
   const runLocked = async (): Promise<WorktreeBaseRefreshResult> => {
-    ports.assertWriteAllowed?.();
+    ports.assertWriteAllowed();
     const meta = getMeta(sessionId);
     if (!meta || meta.quarantinePath || meta.path !== initialMeta.path) {
       return blocked('no-worktree');
@@ -365,13 +375,13 @@ export async function refreshWorktreeBaseForSession(
     if (meta.backgroundCheckoutPending) {
       return blocked('background-checkout', { targetRef: meta.baseStale?.targetRef });
     }
-    if (await ports.isTurnRunning?.(sessionId, meta.path)) {
+    if (await ports.isTurnRunning(sessionId, meta.path)) {
       return blocked('busy', { targetRef: meta.baseStale?.targetRef });
     }
 
     const budgetMs = ports.fetchBudgetMs ?? NET_TOTAL_BUDGET_MS;
     const persistStale = async (nextStale: WorktreeBaseStaleInfo) => {
-      ports.assertWriteAllowed?.();
+      ports.assertWriteAllowed();
       const updated: WorktreeMeta = { ...meta, baseStale: nextStale };
       try {
         await saveMeta(sessionId, updated, {
@@ -381,7 +391,7 @@ export async function refreshWorktreeBaseForSession(
         });
         ports.onWorktreeChanged?.(sessionId);
       } catch (err) {
-        ports.assertWriteAllowed?.();
+        ports.assertWriteAllowed();
         log.warn('[baseRefresh] failed to persist updated stale base', {
           sessionId,
           operation: 'worktree:refresh-base',
@@ -392,7 +402,7 @@ export async function refreshWorktreeBaseForSession(
     };
     const clearStale = async () => {
       if (!meta.baseStale) return;
-      ports.assertWriteAllowed?.();
+      ports.assertWriteAllowed();
       const { baseStale: _cleared, ...nextMeta } = meta;
       await saveMeta(sessionId, nextMeta, {
         owner,
@@ -495,7 +505,7 @@ export async function refreshWorktreeBaseForSession(
       });
     }
 
-    const cleanState = await inspectStrictCleanState(meta.path);
+    const cleanState = await inspectStrictCleanState(meta.path, sessionId);
     if (cleanState !== 'clean') {
       return blocked(cleanState, {
         targetRef: target.targetRef,
@@ -550,8 +560,8 @@ export async function refreshWorktreeBaseForSession(
     }
 
     return withWorktreeBaseRefreshFence(meta.path, sessionId, async () => {
-      ports.assertWriteAllowed?.();
-      if (await ports.isTurnRunning?.(sessionId, meta.path)) {
+      ports.assertWriteAllowed();
+      if (await ports.isTurnRunning(sessionId, meta.path)) {
         return blocked('busy', {
           targetRef: target.targetRef,
           remoteCommit,
@@ -559,21 +569,36 @@ export async function refreshWorktreeBaseForSession(
           behindCommits: counts?.behind,
         });
       }
-      ports.assertWriteAllowed?.();
+      ports.assertWriteAllowed();
 
       try {
         await gitExec(
-          ['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', remoteCommit],
+          [
+            '-c',
+            `branch.${meta.branch}.mergeOptions=`,
+            'merge',
+            '--ff-only',
+            '--no-squash',
+            '--no-autostash',
+            '--no-overwrite-ignore',
+            remoteCommit,
+          ],
           meta.path,
-          WRITE_GIT_OPTS,
+          {
+            ...WRITE_GIT_OPTS,
+            timeoutMs: ports.mergeTimeoutMs ?? MERGE_WRITE_TIMEOUT_MS,
+            ...(ports.signal ? { signal: ports.signal } : {}),
+          },
         );
       } catch (err) {
-        const afterClean = await inspectStrictCleanState(meta.path);
+        ports.assertWriteAllowed();
+        if (ports.signal?.aborted) throw err;
+        const afterClean = await inspectStrictCleanState(meta.path, sessionId);
         log.warn('[baseRefresh] git merge --ff-only refused', {
           sessionId,
           operation: 'worktree:refresh-base',
           stage: 'merge-ff-only',
-          diagnosticCode: classifyMergeDiagnosticCode(err),
+          diagnosticCode: classifyGitDiagnosticCode(err, 'merge-refused'),
           afterClean,
         });
         return blocked(afterClean === 'clean' ? 'not-fast-forward' : afterClean, {
@@ -585,7 +610,23 @@ export async function refreshWorktreeBaseForSession(
         });
       }
 
-      const updatedCommit = (await tryGit(['rev-parse', '--verify', 'HEAD^{commit}'], meta.path)) ?? remoteCommit;
+      const updatedCommit = await tryGit(['rev-parse', '--verify', 'HEAD^{commit}'], meta.path);
+      if (updatedCommit !== remoteCommit) {
+        log.warn('[baseRefresh] worktree HEAD did not reach target after merge', {
+          sessionId,
+          operation: 'worktree:refresh-base',
+          stage: 'verify-head-after-merge',
+          diagnosticCode: 'head-unchanged',
+        });
+        const afterClean = await inspectStrictCleanState(meta.path, sessionId);
+        return blocked(afterClean === 'clean' ? 'not-fast-forward' : afterClean, {
+          targetRef: target.targetRef,
+          remoteCommit,
+          currentCommit: updatedCommit ?? headCommit,
+          behindCommits: counts?.behind,
+          aheadCommits: counts?.ahead,
+        });
+      }
       await clearStale();
       return {
         ok: true,
@@ -597,7 +638,7 @@ export async function refreshWorktreeBaseForSession(
       };
     });
   };
-  const execute = () =>
-    withWorktreeResourceLock(initialMeta.path, runLocked, undefined, ports.assertWriteAllowed);
-  return ports.assertWriteAllowed ? withWorktreeGitAdmission(ports.assertWriteAllowed, execute) : execute();
+  return withWorktreeGitAdmission(ports.assertWriteAllowed, () =>
+    withWorktreeResourceLock(initialMeta.path, runLocked, ports.signal, ports.assertWriteAllowed),
+  );
 }

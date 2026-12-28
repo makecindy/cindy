@@ -186,9 +186,10 @@ export function createHostWorktreeLifecycle(profileDir: string) {
       sessionId: string,
       ownerId: string,
       assertCurrent: () => void,
-      opts?: {
-        isTurnRunning?: (id: string, worktreePath: string) => boolean | Promise<boolean>;
+      opts: {
+        isTurnRunning: (id: string, worktreePath: string) => boolean | Promise<boolean>;
         onWorktreeChanged?: (id: string) => void;
+        signal?: AbortSignal;
       },
     ) =>
       withStableOwnerBoundaryMutation(ownerId, async () => {
@@ -197,8 +198,9 @@ export function createHostWorktreeLifecycle(profileDir: string) {
         return withWorktreeGitAdmission(assertCurrent, () =>
           refreshWorktreeBaseForSession(sessionId, {
             assertWriteAllowed: assertCurrent,
-            isTurnRunning: opts?.isTurnRunning,
-            onWorktreeChanged: opts?.onWorktreeChanged,
+            isTurnRunning: opts.isTurnRunning,
+            onWorktreeChanged: opts.onWorktreeChanged,
+            signal: opts.signal,
           }),
         );
       }),

@@ -92,6 +92,8 @@ async function createWorktreeFixture() {
       if (id === 'sess-1') stored = next;
     },
     captureOwnerStamp: () => ({ dataOwnerId: 'owner-1', ownerGeneration: 1 }),
+    assertWriteAllowed: () => {},
+    isTurnRunning: () => false,
     onWorktreeChanged,
   };
 
@@ -364,6 +366,7 @@ describe('baseRefreshCore git integration', () => {
 
     let leadReady = false;
     let workerReady = false;
+    let acpWorkerReady = false;
     let leadSawHead = '';
     let leadSawStale: unknown = 'unset';
     const leadTurn = ensureLocalTurnCheckoutReady({
@@ -386,6 +389,15 @@ describe('baseRefreshCore git integration', () => {
     }).then(() => {
       workerReady = true;
     });
+    const acpWorkerTurn = ensureLocalTurnCheckoutReady({
+      id: 'acp-worker-1',
+      agentKind: 'acp',
+      workDir: path.join(f.wtDir, 'nested'),
+      agentDeviceId: null,
+      remoteHostId: null,
+    }).then(() => {
+      acpWorkerReady = true;
+    });
 
     const abortController = new AbortController();
     const cancelledTurn = ensureLocalTurnCheckoutReady(
@@ -403,17 +415,37 @@ describe('baseRefreshCore git integration', () => {
     await Promise.resolve();
     expect(leadReady).toBe(false);
     expect(workerReady).toBe(false);
+    expect(acpWorkerReady).toBe(false);
 
     const cancelReason = new Error('turn cancelled');
     abortController.abort(cancelReason);
     await expect(cancelledTurn).rejects.toBe(cancelReason);
 
     allowContinue();
-    const [refreshResult] = await Promise.all([refreshPromise, leadTurn, workerTurn]);
+    const [refreshResult] = await Promise.all([refreshPromise, leadTurn, workerTurn, acpWorkerTurn]);
     expect(refreshResult).toMatchObject({ ok: true, status: 'updated', currentCommit: v2Commit });
     expect(leadReady).toBe(true);
     expect(workerReady).toBe(true);
+    expect(acpWorkerReady).toBe(true);
     expect(leadSawStale).toBeUndefined();
     expect(leadSawHead).toBe(v2Commit);
+  });
+
+  it('clears branch-level squash mergeOptions and verifies HEAD reaches remote commit', async () => {
+    const f = await createWorktreeFixture();
+    const v2Commit = await f.advanceRemote('README.md', 'v2\n', 'remote update');
+    await runGit(f.wtDir, ['config', 'branch.cindy/calm-otter.mergeOptions', '--squash']);
+
+    const result = await refreshWorktreeBaseForSession('sess-1', f.ports);
+    expect(result).toMatchObject({
+      ok: true,
+      status: 'updated',
+      previousCommit: f.v1Commit,
+      currentCommit: v2Commit,
+      updatedCommits: 1,
+    });
+    expect(await runGit(f.wtDir, ['rev-parse', 'HEAD'])).toBe(v2Commit);
+    expect(await runGit(f.wtDir, ['status', '--porcelain'])).toBe('');
+    expect(f.getStored()?.baseStale).toBeUndefined();
   });
 });

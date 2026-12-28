@@ -894,7 +894,7 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       const generation = deps.profileHoldGeneration();
       const sessionId = requireSessionId(args[0]);
       const worktree = deps.getWorktree();
-      if (!worktree.refreshBase) {
+      if (!worktree.refreshBase || !deps.isWorktreeTurnRunning) {
         throwIpcError('UNSUPPORTED_CAPABILITY', 'Worktree base refresh is not available');
       }
       const assertCurrentWrite = () => {
@@ -912,6 +912,7 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       return worktree.refreshBase(sessionId, admission.owner.dataOwnerId!, assertCurrentWrite, {
         isTurnRunning: deps.isWorktreeTurnRunning,
         onWorktreeChanged: id => deps.onWorktreeChanged?.(id, admission.owner),
+        signal: ctx.signal,
       });
     }),
     'worktree:restore-for-session': (args, ctx) => read(ctx, async admission => {
