@@ -114,7 +114,7 @@ function RemoteBotSessionGate() {
       ? deviceId
       : null
   ));
-  const [readInFlight, setReadInFlight] = useState(false);
+  const [readInFlight, setReadInFlight] = useState(!!bot?.online);
   const readInFlightRef = useRef(false);
   const homeUnreachable = !!cloudActor && !!bot?.online && !!deviceId && unreachableDeviceId === deviceId;
   const homeUnavailable = !!cloudActor && (homeUnresponsive || homeUnreachable);
@@ -389,8 +389,11 @@ function RemoteBotSessionGate() {
     || (homeAway && !connecting && (homeOffline || controlOff) && (!liveChat || homeAwayLong)));
   const readOnly = !bot?.online || validatedSessionId !== bot.sessionId || failed
     || (!!cloudActor && homeUnavailable);
-  useBotPluginFocusedSession(liveChat && !readOnly && !redirectToTask && !redirectToLocal && !showOffline
-    ? ready.sessionId : null);
+  const onCompanionRoute = !redirectToTask && !redirectToLocal && !showOffline;
+  const writable = onCompanionRoute && liveChat && !readOnly;
+  const verifying = onCompanionRoute && !writable && !!bot?.online && readInFlight
+    && !homeUnavailable && !recoveringLocalLoad && !failed;
+  useBotPluginFocusedSession(writable ? ready.sessionId : null, verifying);
 
   if (redirectToTask) {
     const query = new URLSearchParams(location.search);
