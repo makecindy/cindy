@@ -746,6 +746,7 @@ interface SchemaDriftWarningPayload {
 interface OrcaTeamRecord {
   id: string;
   leadSessionId: string;
+  localWorkerCleanupConfirmed?: true;
   status: 'active' | 'completed' | 'cancelled' | 'failed';
   workerPermissionMode: 'auto' | 'bypassPermissions';
   completedAt: string | null;

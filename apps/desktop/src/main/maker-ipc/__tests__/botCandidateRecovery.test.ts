@@ -29,7 +29,7 @@ import {
 } from '../interruptedTurnAutoResumeHooks';
 import { isLocalSleepExecution } from '../../sleepAware.js';
 import { noteAutoResumeProgress, settleAutoResumeAttemptOnTerminalError } from '../sessionEventAutoResumeSteps';
-import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
+import { readTerminalTurnErrorSignals, recoveryStopForError } from '../terminalTurnErrorSignals.js';
 
 const malformedToolMarkup = {
   reason: 'malformed-tool-markup',
@@ -1033,6 +1033,27 @@ describe('model group failure handling', () => {
     }]);
   });
 
+  it('releases only the final route evaluation after two ACP retries', async () => {
+    const h = groupHarness();
+    const quota = { reason: 'acp-usage-limit', message: 'ACP session/prompt failed (-32003): Quota exceeded: 429 个人额度已耗尽' };
+    const transient = { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): Internal error: OpenCode Go is active. Switch to an OpenCode Go model to keep going.' };
+    h.fallback.mockResolvedValueOnce({ session: null, outcome: 'switched' });
+    const first = await h.fail(quota);
+    for (const attempt of [1, 2]) {
+      expect(await h.fail(transient, true)).toMatchObject({ progress: { recoveryAction: 'retry-source', attempt } });
+    }
+    expect(h.finalize).not.toHaveBeenCalled();
+    const modelGroupRecoveryStop = {
+      stop: 'candidates-exhausted', candidates: [{ modelName: 'one', reason: 'limited' }, { modelName: 'two', reason: 'retryLimit' }],
+    };
+    h.fallback.mockResolvedValueOnce({ session: null, outcome: 'exhausted', modelGroupRecoveryStop });
+    const last = await h.fail(transient, true);
+    expect(h.finalize).toHaveBeenCalledExactlyOnceWith('s', 4, { surfaceBanner: true, modelGroupRecoveryStop });
+    expect(first?.recovery).toMatchObject({ failureReason: 'limited', accountUnavailable: false });
+    expect(last?.recovery).toMatchObject({ failureReason: 'retryLimit', accountUnavailable: false });
+    expect(h.resume).toHaveBeenCalledTimes(3);
+  });
+
   it('records budget exhaustion before trying another model-group candidate', async () => {
     const h = groupHarness();
     const quota = { reason: 'acp-usage-limit', message: 'Quota exceeded: 429 个人额度已耗尽' };
@@ -1043,6 +1064,7 @@ describe('model group failure handling', () => {
     }
     expect(await h.fail(quota)).toBeNull();
     expect(h.fallback).toHaveBeenCalledTimes(budget);
+    expect(recoveryStopForError(quota)).toEqual({ stop: 'recovery-budget-exhausted', budget: 'episode' });
     expect(h.log.debug).toHaveBeenCalledWith('interrupted-turn auto-resume not granted',
       expect.objectContaining({ stop: 'recovery-budget-exhausted', budget: 'episode' }));
   });

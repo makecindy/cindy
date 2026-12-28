@@ -1189,6 +1189,14 @@ export class GoalController {
     if (updated) this.emit(updated, state.status);
   }
 
+  async whenGoalSettled(sessionId: string): Promise<void> {
+    let turn: TurnAccumulator | undefined;
+    do {
+      turn = this.turns.get(sessionId);
+      await this.awaitPendingLifecycle(turn);
+    } while (this.turns.get(sessionId) !== turn);
+  }
+
   async resumeGoal(sessionId: string, opts?: { auto?: boolean }): Promise<void> {
     if (this.disposed || this.disposing) return;
     let existingBoundary = this.turns.get(sessionId);

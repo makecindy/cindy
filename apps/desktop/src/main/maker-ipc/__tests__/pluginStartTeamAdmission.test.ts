@@ -299,6 +299,7 @@ describe('plugin team activation uses the native lifecycle compensation', () => 
       return structuredClone(task);
     }), completeOperation: async <T>(fn: () => Promise<T>) => fn() };
     const deps: OrcaLifecycleDeps = {
+      getTeamByLeadSession: vi.fn(),
       getActiveTeamByLead: vi.fn(async () => { changeAt('lookup'); return existing ? { id: 'team', leadSessionId: 'task' } : null; }),
       createActiveTeam: vi.fn(async () => { teamActive = true; changeAt('create'); return { id: 'team', leadSessionId: 'task' }; }),
       isOrphanedTeamInit: vi.fn(async () => false), getWorkerPermissionMode: () => workerPreference,

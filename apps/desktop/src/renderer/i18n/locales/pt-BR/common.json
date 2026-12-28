@@ -914,7 +914,7 @@
       "detailNote": "O Agent é executado no computador de {{name}} ou em outro computador providenciado por {{name}}, usando o login e a cota dessa pessoa. O conteúdo da conversa e os arquivos lidos pelo Agent passam pelo computador de {{name}} e são salvos no computador que executa a tarefa. Para usar, selecione-o na lista de modelos ao iniciar uma tarefa.",
       "credentialConsent": {
         "label": "Confiar em {{name}}",
-        "description": "Quando ativado, as tarefas que usam este compartilhamento não pedem mais confirmação antes de ler chaves ou outras informações confidenciais, assim como seus próprios provedores. Aplica-se apenas a este computador.",
+        "description": "Quando ativado, as tarefas que usam este compartilhamento não pedem mais confirmação antes de ler chaves ou outras informações confidenciais, e projetos comuns podem usar a memória local do projeto (sem memórias pessoais ou de outros projetos). Aplica-se apenas a este computador.",
         "ariaLabel": "Confiar em {{name}} ({{provider}})",
         "writeFailed": "Não foi possível salvar a configuração de confiança"
       },
@@ -2809,6 +2809,11 @@
         "wide": "Amplo",
         "width": "Largura do conteúdo",
         "hint": "Usa o espaço entre as margens do chat. Painéis estreitos se ajustam automaticamente."
+      },
+      "draftInputPosition": {
+        "label": "Posição do campo de entrada em novas conversas",
+        "center": "Centro",
+        "bottom": "Embaixo"
       },
       "selectionMenuPlacement": {
         "label": "Posição do menu de seleção de texto",
@@ -11863,6 +11868,8 @@
         "managingDeviceCaption": "Gerenciando remotamente",
         "managingCloudCaption": "Gerenciando o Cloud Cindy",
         "managingDescription": "As alterações são salvas neste computador.",
+        "accountReconnect": "Talvez seja necessário reconectar a conta em {{device}}",
+        "accountReconnectInSource": "Talvez seja necessário reconectar a conta em {{device}}, no plugin que a fornece",
         "viewingTarget": "Instalado em {{device}}",
         "unsupported": "A versão do Cindy em {{device}} ainda não oferece suporte ao gerenciamento remoto. Você pode ver os plugins instalados aqui. Para instalar, atualizar, desinstalar, ativar, desativar ou configurar plugins e gerenciar configurações de projetos, atualize o Cindy nesse computador.",
         "refresh": "Atualizar plugins",
@@ -15976,6 +15983,7 @@
         "failed": "Não enviado",
         "edit": "Editar",
         "editBlocked": "Envie ou limpe o conteúdo do campo de entrada antes de editar esta mensagem.",
+        "awaitingConfirmation": "A entrega ainda não foi confirmada. Não reenvie a mensagem.",
         "waitingForFailed": "Não foi possível enviar uma mensagem anterior. Esta mensagem está aguardando."
       },
       "quote": {
@@ -16400,6 +16408,8 @@
         "readersFailed": "Não foi possível carregar quem leu",
         "readersHeading": "Lida",
         "readersOfTotal": "Lida {{read}}/{{total}}",
+        "readersUnreadHeading": "Não lida",
+        "readersRelevantNote": "Exibindo menções, participantes e admins",
         "readerUnknown": "Membro desconhecido",
         "invite": "Convidar para o grupo",
         "groupCreated": "Conversa em grupo criada",
@@ -19949,7 +19959,7 @@
       "sessionApprovalHint": "Dispensa novas confirmações de credenciais nesta tarefa. Alterar o modo de permissão, o modo de planejamento ou sair do Cindy exige confirmação novamente.",
       "trustHint": "Confiar em {{name}} para não perguntar sempre",
       "trustHintWithProvider": "Confiar em {{name}} ({{provider}}) para não perguntar sempre",
-      "trustScope": "Aplica-se apenas a este compartilhamento neste computador. Você pode desativar em Configurações → Provedores.",
+      "trustScope": "Também permite usar a memória local do projeto em projetos comuns (memórias pessoais continuam isoladas). Aplica-se apenas a este compartilhamento neste computador; você pode desativar em Configurações → Provedores.",
       "trustAction": "Confiar e permitir"
     },
     "mediaDownload": {
@@ -20208,7 +20218,8 @@
       "unavailable": "Indisponível",
       "engineMissing": "O plugin que fornece este mecanismo está desativado ou foi desinstalado.",
       "worktreeUnsupported": "Os mecanismos de plugins ainda não conseguem iniciar tarefas em uma Worktree. Desative a Worktree para enviar.",
-      "modelChangeFailed": "Não foi possível trocar o modelo"
+      "modelChangeFailed": "Não foi possível trocar o modelo",
+      "speedChangeFailed": "Não foi possível alterar a velocidade"
     },
     "workspaceCapsule": {
       "popoverTitle": "Espaço da tarefa",
@@ -20846,6 +20857,7 @@
       "byokModelRelayRevoked": "A autorização para usar os modelos BYOK da empresa não é mais válida. Verifique se você ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este mecanismo de plugin para o modelo. Escolha outro modelo para continuar.",
       "acpModelNotOffered": "O mecanismo do plugin não oferecia o modelo selecionado na inicialização.",
+      "acpSpeedUnavailable": "O mecanismo do plugin não consegue executar este modelo na velocidade selecionada. Escolha outra velocidade e tente novamente.",
       "targetModelWindowUnverified": "Não foi possível verificar a janela de contexto do modelo de destino. Escolha o modelo anterior ou um com janela de contexto verificada e tente enviar novamente.",
       "remoteModelCatalogStale": "O catálogo remoto de modelos está desatualizado. Escolha o modelo anterior ou aguarde a atualização do catálogo e tente enviar novamente.",
       "remoteModelCatalogUnchecked": "Não foi possível consultar o catálogo remoto de modelos. Escolha o modelo anterior ou um com janela de contexto verificada e tente enviar novamente.",
@@ -23834,6 +23846,7 @@
         "menuSave": "Salvar",
         "menuInsertTable": "Inserir tabela",
         "externalChangeBlocked": "O arquivo foi alterado no disco. O salvamento automático foi pausado; salve manualmente para sobrescrever.",
+        "accessAcl": "Não foi possível manter as permissões do arquivo. Copie o rascunho, verifique as permissões e as ferramentas de ACL e tente novamente.",
         "targetChanged": "O arquivo agora aponta para outro local. Seu rascunho continua no editor. Copie-o antes de reabrir o arquivo.",
         "notUtf8": "O arquivo não está codificado em UTF-8, por isso não foi salvo para evitar danificar o conteúdo. Copie apenas o texto que você adicionou e edite o arquivo em um editor compatível com a codificação dele.",
         "tableMenu": {
@@ -25554,6 +25567,7 @@
       "descriptionOutsideWorkdir": "O caminho abaixo está fora do diretório de trabalho desta tarefa. Se você permitir, a ferramenta atual poderá ler ou gravar nele.",
       "descriptionOutsideRead": "O caminho abaixo está fora do diretório de trabalho desta tarefa. Se você permitir, a ferramenta atual poderá ler nele.",
       "descriptionOutsideWrite": "O caminho abaixo está fora do diretório de trabalho desta tarefa. Se você permitir, a ferramenta atual poderá gravar nele.",
+      "sshLocalFiles": "Esta é uma tarefa SSH. Estes caminhos estão no computador que executa o Cindy, não no host remoto.",
       "dirMeta": "{{count}} arquivos · {{size}}",
       "directory": "Diretório",
       "allowDirs": "Permitir também suas pastas (arquivos de mídia nas mesmas pastas não pedirão autorização novamente nesta tarefa)",
@@ -30308,6 +30322,16 @@
       "routeSettings": "Configurar rota",
       "customEffort": "Personalizado",
       "restoreCustomEffort": "Voltar ao personalizado"
+    },
+    "recovery": {
+      "exhausted": "Nenhum modelo deste grupo pode assumir a tarefa. Tente outro modelo.",
+      "budget": "A recuperação automática atingiu o limite de tentativas e parou de trocar de modelo. Você pode tentar de novo manualmente.",
+      "retryLimit": "Limite de tentativas atingido para esta fonte",
+      "visited": "Já foi testado neste turno",
+      "failed": "Falha na solicitação",
+      "auth": "Entre novamente",
+      "refused": "O modelo recusou a solicitação",
+      "location": "Esta tarefa não pode usar este local"
     },
     "why": {
       "expiringQuota": "Restam {{left}}% da cota, que é redefinida {{reset}}, por isso vai primeiro",

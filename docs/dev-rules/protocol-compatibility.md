@@ -175,6 +175,14 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 仅当前企业目录明确绑定的 Anthropic Messages 模型使用目录思考档位。ACP `session/new`、`session/load`、`session/resume`、`session/prompt` 可附带 `_meta.cindy.byokModelEffort: { efforts, effort }`，其中 `efforts` 是目录声明的有效档位，`effort` 是当前任务档位，未指定时为 `null`。未声明有效档位时省略此扩展。插件可以忽略它，宿主不要求回执，也不为这条路径调用 `session/set_config_option`。本机转发向缺少 `output_config.effort` 的请求补入当前档位，保留插件提交的字段；其他 ACP 任务和非绑定转发沿用原来的请求和配置协商。
 
+### 插件引擎的速度档位
+
+`PUT /harnesses` 的模型可选字段 `speeds` 取 `standard`、`fast`、`ultrafast` 的子集，宿主按此顺序去重；仅有标准速度时省略。旧宿主忽略该字段，未声明的旧插件只有标准速度。跨设备引擎目录原样携带规范化后的 `speeds`，旧控制端忽略，旧执行端不返回，因此不会显示速度开关。
+
+会话中的档位以 ACP `category: "speed"` 的配置项为准，缺少分类时按 `id: "speed"` 识别。任务、草稿、自动化和协作成员沿用既有 `fastMode` / `fast` 字段，不新增通道。用户显式选择模型不支持的档位时返回 `INVALID_PARAMS`，消息带 `[ACP_SPEED_UNAVAILABLE]`；沿用旧偏好时收敛到该模型的合法档位。插件发起任务的路由配置仍要求标准速度，兼容旧手机的校验。
+
+调用方默认带上的 `fastMode: false` 不算显式选择标准速度：模型没有标准档时收敛到它提供的档位。只有直接切换速度或运行时指令明确要求标准速度时才报错。`maker:set-model` 带 `taskChoice` 且模型未变时，`false` 保留任务已有速度，因此旧手机只改思考档位不会关掉加速。跨设备启动插件引擎时 `fastMode` 可为 `ultrafast`，旧执行端忽略该值并以默认速度启动。会话准入用 `fastMode` 表示用户直接指定的速度，用 `carriedFastMode` 表示继承、已保存或自动选路带来的速度；后者以及 `configStaged` 的切换一律收敛。模型声明只有 `standard` 时覆盖此前从会话学到的加速档。远程创建协作成员时，请求可带 `fastModeCarried: true`，表示 `fastMode` 只是偏好；旧执行端忽略该标记，仍按显式速度处理。手机创建插件引擎成员时用 `carriedFast` 传递角色里保存的速度，旧宿主忽略该字段并以标准速度创建。供应商分享的访客看不到 `speeds`，执行端固定用标准速度启动，并拒绝访客切换到加速档位。
+
 ### 手机控制任务所在电脑时的企业 BYOK 选模
 
 手机在现有 `maker:provider:list` 的 `capabilities` 和控制链路已有的能力列表声明 `mobile-bound-byok-picker-v1`。同账号 Desktop 在该目录响应附上 `mobileBoundByok: { version: 1, routes }`。每条路线包含供应商 ID、模型 ID 和名称、带供应商后缀的 ACP 路线 ID、引擎名称、管理员开放的思考档位、默认档位、权限选项及插件是否自行管理登录。空路线列表表示已支持但当前没有可选绑定。无确认位、未知版本、旧手机、共享任务访客、供应商分享或 Node Host 沿用原目录。
@@ -217,6 +225,10 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - `send_to_session` 结果追加可选 `reply_access`（`remote_control_off`、`controller_revoked`）、`reply_access_prompt` 和 `reply_access_note`，失败结果在 `data` 里附 `target_device_id`。桌面端据此在这条回复下提示允许；同一任务对同一目标电脑的成功发送只提示一次，未发出时每次提示。手机端忽略这些字段。
 
 - 发起端按目标电脑隔离续约请求；单台电脑迟迟不回包不影响本机复核或给其他电脑续约。已送出的续约还在等待时，可以单独发撤销。接收端也会记录先于原请求到达的撤销，避免延迟请求重新获得租约；租约簿满时暂停新租约接纳，既有租约仍可续约和撤销。租约模式下修改排队消息时，发起端显式传 `sender.replyUnavailable` 的当前布尔值；接收端据此更新消息来源。旧发起端省略该字段时保留原来源。
+
+## 插件账号可能需要重新连接
+
+- 插件详情 `plugin-capabilities` 的 `usage` 和 `management:snapshot` 的每个插件追加可选 `accountReconnect: 'here' | 'source'`，表示默认账号可能需要重新连接：`here` 在本插件操作，`source` 在提供该账号的插件操作。被控端不发送来源插件的名称或标识。旧控制端忽略该字段；旧被控端不发送时不显示提示；无法识别的值按缺失处理，不影响其余内容。
 
 ## 跨电脑 Agent 插件卸载
 
@@ -381,6 +393,12 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - 同账号 Device Link 与本机 Host IPC 新增只读通道 `worktree:list-sparse-profiles`（入参 `{ baseRepo }`，返回 `{ profiles: Array<{ id, label?, summary?, pathCount }>, defaultProfile? }`），用于读取仓库根目录 `.cindy/worktree-profiles.json`（支持内联 `profiles` 或仓内相对路径 `profiles_file` 委托，严格校验路径不出仓）声明的 cone 模式稀疏检出档位；仓库无配置文件时返回空数组。
 - `worktree:create` 请求追加可选字段 `sparseProfile?: string`（匹配 `/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/`），`WorktreeMeta` 追加可选字段 `sparseProfile?: string`。选中档位时，被控端跳过 Multibox 整仓克隆，改用 `git worktree add --no-checkout` 加工作树级 `config.worktree`（`lfs.fetchinclude`、`lfs.fetchexclude` 与 `git sparse-checkout set --cone`）完成轻量检出，不影响主仓库与其他工作树。
 - 旧被控端未注册 `worktree:list-sparse-profiles` 时，新控制端静默降级为空列表、不展示档位选择器、也不在 `worktree:create` 上附带 `sparseProfile`；旧控制端不发送 `sparseProfile` 时，新宿主照旧执行完整检出。自建中转（`@cindy/device-link-relay`）经原通道透传，无需修改中转帧格式。
+
+## 超大群消息已读名单（关键相关人）
+
+- `GET /conversations/:room/messages/:messageId/readers` 对主群消息、话题模式首帖、话题（Thread）首帖与话题回复统一生效：在 `listed: false`（超过大群人数上限）时追加可选 append-only 字段 `relevant?: { readers: Array<{ actorId: string; readAt: string | null }>; unread: Array<{ actorId: string }>; truncated?: boolean }`。服务端按消息所属读位（主群与首帖按 `thread_key = 'main'`，话题回复按 `thread_key = threadRootId.toLowerCase()`）结合消息显式 `@` 对象（不含 `@所有人` / `@所有伙伴`）、参与对象（引用原作者、话题首帖作者与近期话题发言者）及群管理（群主 / 管理员）取并集去重（排除消息作者本人与无读资格成员）并返回已读与未读分组；小群（`listed: true`）行为不变，外层 `othersRead` 与单/双勾回执逻辑不变。
+- 滚动兼容：`listed: false`、`readers: []`、`readCount`、`eligibleCount` 保持原样，Host IPC `maker:chat-server:readers` 响应同步声明可选 `relevant` 字段。旧客户端的 Zod schema 忽略未知字段，继续展示「已读 N/总人数 + 群成员太多」；新客户端连接未返回 `relevant` 的旧服务端（或 `409 GROUP_TOO_LARGE`）时自动回退至同一提示，不增加额外 HTTP 请求或中转帧。
+
 
 ## Agent-Net 供应商分享按账号查成员身份
 

@@ -904,7 +904,7 @@
       "detailNote": "Agent berjalan di komputer {{name}} atau komputer lain yang {{name}} atur, memakai login dan kuota orang itu. Isi obrolan dan berkas yang dibaca Agent melewati komputer {{name}}, lalu disimpan di komputer yang benar-benar menjalankan tugas itu. Untuk memakainya, pilih model itu di daftar model ketika membuat tugas baru.",
       "credentialConsent": {
         "label": "Percayai {{name}}",
-        "description": "Saat aktif, tugas yang memakai berbagi ini tidak lagi menampilkan konfirmasi sebelum membaca kunci atau informasi sensitif lain, sama seperti penyedia milikmu sendiri. Hanya berlaku di komputer ini.",
+        "description": "Saat aktif, tugas yang memakai berbagi ini tidak lagi menampilkan konfirmasi sebelum membaca kunci atau informasi sensitif lain, dan proyek biasa dapat memakai memori proyek lokal (tanpa memori pribadi atau lintas proyek). Hanya berlaku di komputer ini.",
         "ariaLabel": "Percayai {{name}} ({{provider}})",
         "writeFailed": "Gagal menyimpan pengaturan kepercayaan"
       },
@@ -2758,6 +2758,11 @@
         "wide": "Lebar",
         "width": "Lebar konten",
         "hint": "Bagian dari ruang di antara margin obrolan. Panel sempit menyesuaikan otomatis."
+      },
+      "draftInputPosition": {
+        "label": "Posisi kolom input di obrolan baru",
+        "center": "Tengah",
+        "bottom": "Bawah"
       },
       "selectionMenuPlacement": {
         "label": "Posisi menu pemilihan teks",
@@ -11739,6 +11744,8 @@
         "managingDeviceCaption": "Mengelola dari jarak jauh",
         "managingCloudCaption": "Mengelola Cindy cloud",
         "managingDescription": "Perubahan disimpan di komputer ini.",
+        "accountReconnect": "Akun mungkin perlu dihubungkan ulang di {{device}}",
+        "accountReconnectInSource": "Akun mungkin perlu dihubungkan ulang di {{device}}, melalui Plugin yang menyediakannya",
         "viewingTarget": "Plugin terpasang di “{{device}}”",
         "unsupported": "Versi Cindy di {{device}} belum mendukung pengelolaan dari jarak jauh. Di sini kamu bisa melihat Plugin yang terpasang di sana. Untuk memasang, memperbarui, menghapus, mengaktifkan, menonaktifkan, atau mengonfigurasi Plugin serta mengelola pengaturan proyek, perbarui Cindy di komputer tersebut.",
         "refresh": "Muat ulang Plugin",
@@ -15761,6 +15768,7 @@
         "failed": "Tidak terkirim",
         "edit": "Ubah",
         "editBlocked": "Masih ada isi di kotak input. Kirim atau kosongkan dulu, lalu ubah pesan ini.",
+        "awaitingConfirmation": "Pengiriman belum dikonfirmasi. Jangan kirim ulang.",
         "waitingForFailed": "Pesan sebelumnya tidak dapat dikirim. Pesan ini sedang menunggu."
       },
       "quote": {
@@ -16172,6 +16180,8 @@
         "readersFailed": "Gagal memuat daftar pembaca",
         "readersHeading": "Dibaca",
         "readersOfTotal": "Dibaca {{read}}/{{total}}",
+        "readersUnreadHeading": "Belum dibaca",
+        "readersRelevantNote": "Menampilkan sebutan, peserta, dan admin",
         "readerUnknown": "Anggota tidak dikenal",
         "invite": "Undang ke obrolan grup",
         "groupCreated": "Obrolan grup dibuat",
@@ -19685,7 +19695,7 @@
       "sessionApprovalHint": "Melewati konfirmasi kredensial berikutnya di tugas ini. Mengganti mode izin, mode Rencana, atau keluar dari Cindy akan meminta konfirmasi lagi.",
       "trustHint": "Percayai {{name}} agar tidak ditanya setiap kali",
       "trustHintWithProvider": "Percayai {{name}} ({{provider}}) agar tidak ditanya setiap kali",
-      "trustScope": "Hanya berlaku untuk berbagi ini di komputer ini. Bisa dimatikan kapan saja di Pengaturan → Penyedia model.",
+      "trustScope": "Juga mengizinkan memori proyek lokal untuk proyek biasa (memori pribadi tetap terisolasi). Hanya berlaku untuk berbagi ini di komputer ini; bisa dimatikan kapan saja di Pengaturan → Penyedia model.",
       "trustAction": "Percayai & izinkan"
     },
     "mediaDownload": {
@@ -19935,7 +19945,8 @@
       "unavailable": "Tidak tersedia",
       "engineMissing": "Plugin yang menyediakan mesin ini dinonaktifkan atau dilepas.",
       "worktreeUnsupported": "Mesin plugin belum bisa memulai tugas di worktree. Nonaktifkan worktree untuk mengirim.",
-      "modelChangeFailed": "Tidak dapat mengganti model"
+      "modelChangeFailed": "Tidak dapat mengganti model",
+      "speedChangeFailed": "Tidak dapat mengubah kecepatan"
     },
     "workspaceCapsule": {
       "popoverTitle": "Ruang kerja tugas",
@@ -20596,6 +20607,7 @@
       "byokModelRelayRevoked": "Izin untuk menggunakan model BYOK perusahaan tidak lagi berlaku. Pastikan kamu masih memiliki akses, lalu coba lagi.",
       "byokPluginBindingRemoved": "Administrator menonaktifkan mesin plugin ini untuk model tersebut. Pilih model lain untuk melanjutkan.",
       "acpModelNotOffered": "Mesin plugin tidak menyediakan model yang dipilih saat dimulai.",
+      "acpSpeedUnavailable": "Mesin plugin tidak dapat menjalankan model ini pada kecepatan yang dipilih. Pilih kecepatan lain, lalu coba lagi.",
       "targetModelWindowUnverified": "Jendela konteks model tujuan tidak dapat diverifikasi. Pilih model sebelumnya atau model dengan jendela konteks yang sudah diverifikasi, lalu coba kirim lagi.",
       "remoteModelCatalogStale": "Katalog model jarak jauh sudah kedaluwarsa. Pilih model sebelumnya atau tunggu hingga katalog diperbarui, lalu coba kirim lagi.",
       "remoteModelCatalogUnchecked": "Katalog model jarak jauh tidak dapat diperiksa. Pilih model sebelumnya atau model dengan jendela konteks yang sudah diverifikasi, lalu coba kirim lagi.",
@@ -23455,6 +23467,7 @@
         "menuSave": "Simpan",
         "menuInsertTable": "Sisipkan tabel",
         "externalChangeBlocked": "Berkas diubah dari luar, simpan otomatis dijeda. Setelah dikonfirmasi, simpan manual untuk menimpa.",
+        "accessAcl": "Izin berkas tidak dapat dipertahankan. Salin draf, periksa izin berkas dan alat ACL, lalu coba lagi.",
         "targetChanged": "Lokasi berkas sudah berubah; draf saat ini tetap tersimpan di editor. Salin draf dulu, lalu buka ulang berkasnya",
         "notUtf8": "Berkas ini tidak berenkode UTF-8, jadi tidak disimpan agar isinya tidak rusak. Salin hanya teks yang Anda tambahkan, lalu edit berkas dengan editor yang mendukung enkodenya",
         "tableMenu": {
@@ -25171,6 +25184,7 @@
       "descriptionOutsideWorkdir": "Path berikut berada di luar direktori kerja tugas ini. Jika diizinkan, alat saat ini bisa membaca atau menulis di sana.",
       "descriptionOutsideRead": "Path berikut berada di luar direktori kerja tugas ini. Jika diizinkan, alat saat ini bisa membaca di sana.",
       "descriptionOutsideWrite": "Path berikut berada di luar direktori kerja tugas ini. Jika diizinkan, alat saat ini bisa menulis di sana.",
+      "sshLocalFiles": "Ini tugas SSH. Path berikut ada di komputer yang menjalankan Cindy, bukan di host jarak jauh.",
       "dirMeta": "{{count}} berkas · {{size}}",
       "directory": "Direktori",
       "allowDirs": "Sekaligus izinkan folder berkas tersebut (berkas media di folder yang sama tidak akan ditanya lagi dalam tugas ini)",
@@ -29830,6 +29844,16 @@
       "routeSettings": "Pengaturan rute",
       "customEffort": "Kustom",
       "restoreCustomEffort": "Kembali ke kustom"
+    },
+    "recovery": {
+      "exhausted": "Tidak ada model dalam grup ini yang bisa melanjutkan tugas. Coba model lain.",
+      "budget": "Pemulihan otomatis mencapai batas percobaan dan berhenti mengganti model. Anda bisa mencoba lagi secara manual.",
+      "retryLimit": "Batas percobaan ulang untuk sumber ini tercapai",
+      "visited": "Sudah dicoba pada giliran ini",
+      "failed": "Permintaan gagal",
+      "auth": "Masuk kembali",
+      "refused": "Model menolak permintaan",
+      "location": "Lokasi ini tidak tersedia untuk tugas ini"
     },
     "why": {
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",

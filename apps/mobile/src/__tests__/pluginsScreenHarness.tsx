@@ -24,6 +24,7 @@ const fixture = vi.hoisted(() => ({
   realManagement: false,
   realConfirmation: false,
   accountGeneration: 0,
+  connectionEpoch: 1,
   wire: vi.fn(),
   subscribe: vi.fn(async () => {}),
   unsubscribe: vi.fn(async () => {}),
@@ -189,6 +190,7 @@ vi.mock("expo-router", async () => {
 });
 vi.mock("@/utils/backGuard", () => ({ goBackGuarded: vi.fn() }));
 vi.mock("react-i18next", () => ({
+  initReactI18next: { type: "3rdParty", init: () => {} },
   useTranslation: () => ({
     t: (key: string, options?: { device?: string }) =>
       key === "plugins.updateComputer" && options?.device ? `${key}: ${options.device}` : key,
@@ -233,7 +235,7 @@ export function resourceListener(listener: (device: string, payload: any) => voi
   return () => { fixture.resourceListeners.delete(listener); };
 }
 vi.mock("@/device-link/DeviceLinkContext", () => ({
-  useDeviceLink: () => ({ invoke: fixture.wire, subscribe: fixture.subscribe, unsubscribe: fixture.unsubscribe,
+  useDeviceLink: () => ({ connectionEpoch: fixture.connectionEpoch, invoke: fixture.wire, subscribe: fixture.subscribe, unsubscribe: fixture.unsubscribe,
     onRemoteResourceChanged: resourceListener,
   }),
 }));
@@ -374,6 +376,7 @@ beforeEach(() => {
   fixture.realConfirmation = false;
   fixture.promptReads = null;
   fixture.accountGeneration = 0;
+  fixture.connectionEpoch = 1;
   fixture.wire.mockReset();
   fixture.management = { state: null, controller: null };
   fixture.marketManagement = { state: null, controller: null };
