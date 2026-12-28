@@ -66,7 +66,8 @@ describe('turns that are already marked when the chat opens', () => {
   it('stay unfolded and without a control where folding is off', () => {
     const list = items(['one', true]);
     render({ items: list, enabled: false });
-    expect(result).toEqual({ items: list, control: undefined });
+    expect(result.items).toBe(list);
+    expect(result.control).toBeUndefined();
   });
 });
 
@@ -124,6 +125,26 @@ describe('a turn that finishes in the background', () => {
     render({ items: items(['one', true]) });
     expect(folded()).toEqual([['one']]);
   });
+});
+
+it('folds a turn of the user once the list of topics confirms its entry, and keeps it through a refresh', () => {
+  const at = (second: number) => new Date(BASE + second * 1000).toISOString();
+  const base = { sessionId: 'companion', agentMeta: null, createdAt: at(0) };
+  const list = companionProcessItems(buildMobileMessageRenderItems([
+    { ...base, id: 'person', clientId: 'person', role: 'user', content: 'Sort the notes', toolUseId: null, agentMeta: { turnSilenced: true } },
+    { ...base, id: 'send', clientId: 'send', role: 'tool_use', content: { toolName: 'send_to_session', input: {} }, toolUseId: 'send', createdAt: at(1) },
+    { ...base, id: 'sent', clientId: 'sent', role: 'tool_result', toolUseId: 'send', createdAt: at(2),
+      content: { ok: true, target_session_id: 'topic', target_title: 'Notes', wake_kind: 'resumed' } },
+  ]), false);
+  render({ items: list, onScreen: false });
+  expect(folded()).toEqual([]);
+  act(() => result.noteTopics(new Map([['person', { sessionId: 'topic' }]])));
+  expect(folded()).toEqual([['person']]);
+  const before = result.items;
+  act(() => result.noteTopics(new Map([['person', { sessionId: 'topic' }]])));
+  expect(result.items).toBe(before);
+  act(() => result.noteTopics(undefined));
+  expect(folded()).toEqual([]);
 });
 
 it('starts over for another conversation', () => {

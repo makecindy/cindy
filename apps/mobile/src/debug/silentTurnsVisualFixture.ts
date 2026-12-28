@@ -1,7 +1,10 @@
+import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
 import type { RemoteMessage } from '@/session/types';
 
 export const VISUAL_SILENT_TURNS_SESSION_ID = 'visual-teammate-silent-turns';
 export const VISUAL_SILENT_TURNS_LIVE_SESSION_ID = 'visual-teammate-silent-turns-live';
+export const VISUAL_SILENT_TURNS_TOPIC_SESSION_ID = 'visual-teammate-silent-turns-topic';
+export const VISUAL_SILENT_TURNS_TOPIC_BOT_ID = 'visual-bot-silent-topic';
 export const VISUAL_SILENT_TURNS_PAGE_TURNS = 12;
 
 const TURN_COUNT = 50;
@@ -24,7 +27,8 @@ export function silentTurnSceneAt(turn: number): SilentTurnScene {
 }
 
 export function isVisualSilentTurnsSession(sessionId: string): boolean {
-  return sessionId === VISUAL_SILENT_TURNS_SESSION_ID || sessionId === VISUAL_SILENT_TURNS_LIVE_SESSION_ID;
+  return sessionId === VISUAL_SILENT_TURNS_SESSION_ID || sessionId === VISUAL_SILENT_TURNS_LIVE_SESSION_ID
+    || sessionId === VISUAL_SILENT_TURNS_TOPIC_SESSION_ID;
 }
 
 type Append = (id: string, role: RemoteMessage['role'], content: unknown, patch?: Partial<RemoteMessage>) => void;
@@ -57,7 +61,7 @@ function appendTurn(append: Append, turn: number): void {
     const toolUseId = `${prefix}-handoff`;
     append(toolUseId, 'tool_use', { toolName: 'send_to_session', toolUseId, input: {} });
     append(`${toolUseId}-result`, 'tool_result',
-      { ok: true, target_session_id: PEER_SESSION_ID, target_title: PEER_TITLE, wake_kind: 'created' }, { toolUseId });
+      { ok: true, target_session_id: PEER_SESSION_ID, target_title: PEER_TITLE, wake_kind: 'resumed' }, { toolUseId });
   }
   if (scene === 'no-closing') return;
   if (scene === 'question') {
@@ -121,6 +125,47 @@ export function silentTurnsLiveVisualMessages(openedAt: number, stage: number): 
       if (!finished) return;
       append(`${prefix}-reply`, 'assistant', `第 ${turn + 1} 批反馈已归档，分类和数量都已核对。`, closing);
     }
+  });
+}
+
+const TOPICS = [
+  { rootClientId: 'topic-ask', sessionId: 'visual-silent-topic-notes', title: '整理试玩反馈', replyCount: 2 },
+  { rootClientId: `${BOT_DM_THREAD_ANCHOR_PREFIX}visual`, sessionId: 'visual-silent-topic-plan', title: '下周试玩安排', replyCount: 3 },
+] as const;
+
+export function silentTurnsTopicSummaries(now: number) {
+  return TOPICS.map(({ rootClientId, sessionId, replyCount }) => ({ rootClientId, sessionId, replyCount,
+    rootSessionId: VISUAL_SILENT_TURNS_TOPIC_SESSION_ID, lastReplyAt: now - 60_000, lastAssistantAt: now - 60_000, createdAt: now - TURN_MS }));
+}
+
+export function silentTurnsTopicVisualMessages(now: number): RemoteMessage[] {
+  const silenced = { agentMeta: { turnSilenced: true } };
+  return collect(VISUAL_SILENT_TURNS_TOPIC_SESSION_ID, (append, startTurn) => {
+    const send = (prefix: string, target: string, title: string) => {
+      append(`${prefix}-send`, 'tool_use', { toolName: 'send_to_session', toolUseId: `${prefix}-send`, input: {} });
+      append(`${prefix}-send-result`, 'tool_result',
+        { ok: true, target_session_id: target, target_title: title, wake_kind: 'resumed' }, { toolUseId: `${prefix}-send` });
+    };
+    const [asked, opened] = TOPICS;
+    startTurn(now - 5 * TURN_MS);
+    append('topic-hello', 'user', '今天先看反馈，再排下周的试玩。');
+    append('topic-hello-reply', 'assistant', '好的，长一点的内容我会放到话题里。', closing);
+    startTurn(now - 4 * TURN_MS);
+    append(asked.rootClientId, 'user', '把这批试玩反馈整理一下。', silenced);
+    appendSteps(append, 'topic-ask', 4);
+    send('topic-ask', asked.sessionId, asked.title);
+    startTurn(now - 3 * TURN_MS);
+    append('topic-plan', 'user', '再排一下下周的试玩。', silenced);
+    append(opened.rootClientId, 'assistant', '下周试玩安排');
+    appendSteps(append, 'topic-plan', 3);
+    send('topic-plan', opened.sessionId, opened.title);
+    startTurn(now - 2 * TURN_MS);
+    append('topic-relay', 'user', '试玩名单已更新，共 12 人。', { agentMeta: letterMeta(true) });
+    appendSteps(append, 'topic-relay', 2);
+    send('topic-relay', PEER_SESSION_ID, PEER_TITLE);
+    startTurn(now - TURN_MS);
+    append('topic-question', 'user', '一共多少人报名？');
+    append('topic-question-reply', 'assistant', '目前 12 人，名额还剩 3 个。', closing);
   });
 }
 

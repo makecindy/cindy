@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useSyncExternalStore, type ComponentProps } from 'react';
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ComponentProps } from 'react';
 import { useCompanionThreads, type CompanionThreads } from './CompanionThreads';
 import { MessageRenderer } from './MessageRenderer';
 import { useMessageHistoryActive } from './messageHistoryActivity';
@@ -47,14 +47,17 @@ function CompanionThreadsObserver({
   return null;
 }
 
-export function SessionMessageHistory({ companionThreadOptions, ...props }: Omit<ComponentProps<typeof MessageRenderer>, 'companionThreads'> & {
+export function SessionMessageHistory({ companionThreadOptions, onCompanionTopics, ...props }: Omit<ComponentProps<typeof MessageRenderer>, 'companionThreads'> & {
   companionThreadOptions: Parameters<typeof useCompanionThreads>[0];
+  onCompanionTopics?: (topics: CompanionThreads['threads'] | undefined) => void;
 }) {
   const active = useMessageHistoryActive();
   const storeRef = useRef<CompanionThreadsStore | null>(null);
   if (!storeRef.current) storeRef.current = createCompanionThreadsStore();
   const store = storeRef.current;
   const companionThreads = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  const topics = companionThreadOptions.enabled ? companionThreads?.threads : undefined;
+  useEffect(() => { if (active) onCompanionTopics?.(topics); }, [active, topics, onCompanionTopics]);
   return (
     <>
       {companionThreadOptions.enabled ? (

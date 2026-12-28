@@ -20,7 +20,7 @@ const process = (id: string, children: RenderItem[] = [], isStreaming = false): 
   type: 'work_group', teammateJournal: true, key: `work-journal-${id}`, isStreaming, children: children as never,
 });
 const tasks = (id: string, extra = {}): RenderItem => ({
-  type: 'bot_started_tasks', key: `started-${id}`, tasks: [{ sessionId: id, title: id, created: true }], ...extra,
+  type: 'bot_started_tasks', key: `started-${id}`, tasks: [{ sessionId: id, title: id, created: false }], ...extra,
 });
 const fold = (items: RenderItem[], gate = createSilentTurnGate(), hidden: string[] = []) =>
   projectSilentTurns(items, new Set(hidden), gate);
@@ -63,6 +63,10 @@ describe('folding silenced companion turns on desktop', () => {
   it.each<[string, RenderItem[]]>([
     ['an unmarked letter', [letter('a', { turnSilenced: undefined }), reply('b')]],
     ['a user message', [message('a', 'user', { turnSilenced: true }), reply('b')]],
+    ['a letter that started a new task', [letter('a'), process('a'),
+      tasks('b', { tasks: [{ sessionId: 'b', title: 'b', created: true }] })]],
+    ['a reply that started a new task', [letter('a'),
+      reply('b', { botStartedTasks: [{ sessionId: 'b', title: 'b', created: true }] })]],
     ['a scheduled run', [letter('a', { automationOrigin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'S' } as never }), reply('b')]],
     ['a group request', [letter('a', { automationOrigin: { kind: 'session', groupRequest: {} } as never }), reply('b')]],
     ['a plugin message', [letter('a', { sourcePlugin: { pluginId: 'p', name: 'P' } as never }), reply('b')]],

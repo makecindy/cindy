@@ -6,6 +6,7 @@ import { shareSelectionStore } from '@/components/chat/shareSelectionStore';
 import { MessageStream } from '@/components/chat/MessageStream';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
+import { BotDmThreadsProvider } from '@/features/bots/botDmThreadsContext';
 import { __test_internals as memory } from '@/hooks/useExpandedBlockMemory';
 import type { ChatMessage } from '@/lib/makerChatStore';
 
@@ -31,6 +32,30 @@ function stream(messages: ChatMessage[], props: Partial<React.ComponentProps<typ
       historyLoaded isSessionStreaming={false} isPlanTurnWorking={false} simplifiedBotConversation foldsSilentTurns {...props} />
   </ConfirmDialogProvider></Tooltip.Provider></MemoryRouter>;
 }
+
+const at = (second: number) => new Date(Date.UTC(2026, 11, 1, 10, 0, second)).toISOString();
+const person = (extra: Partial<ChatMessage> = {}): ChatMessage =>
+  ({ clientId: 'person', role: 'user', content: 'Sort the demo notes', createdAt: at(0), turnSilenced: true, ...extra });
+const said = (clientId: string, content: string, second: number, extra: Partial<ChatMessage> = {}): ChatMessage =>
+  ({ clientId, role: 'assistant', content, createdAt: at(second), ...extra });
+const call = (id: string, name: string, result: unknown, second: number): ChatMessage[] => [
+  { clientId: id, role: 'tool_use', content: '', toolUseId: id, toolName: 'mcp__cindy_helper__call_tool', toolInput: { name, args: {} }, createdAt: at(second) },
+  { clientId: `${id}-result`, role: 'tool_result', toolUseId: id, content: JSON.stringify(result), createdAt: at(second + 1) },
+];
+const sentTo = (target: string, wake = 'resumed', id = `send-${target}`) =>
+  call(id, 'send_to_session', { ok: true, target_session_id: target, target_title: target, wake_kind: wake }, 6);
+const silence = call('silence', 'silence_current_turn', { ok: true }, 12);
+const ANCHOR = 'bot-topic-anchor:demo';
+
+function streamWithTopics(messages: ChatMessage[], topics: Record<string, string>) {
+  const threads = new Map(Object.entries(topics).map(([rootClientId, sessionId]) => [rootClientId,
+    { sessionId, rootSessionId: 'silent', rootClientId, replyCount: 1, lastReplyAt: null, lastAssistantAt: null, createdAt: 0 }]));
+  return <BotDmThreadsProvider value={{ botId: 'demo', botName: 'Demo', bot: { name: 'Demo' } as never, rootSessionId: 'silent',
+    threads, openRootClientId: null, isUnread: () => false, openThread: () => undefined }}>{stream(messages)}</BotDmThreadsProvider>;
+}
+const topicEntry = (id: string) => document.querySelector(`[data-dm-thread-preview="${id}"]`);
+const taskCards = () => document.querySelectorAll('[data-testid="bot-started-tasks"]').length;
+const processRows = () => document.querySelectorAll('[data-render-item-key^="work-"]').length;
 
 const row = (id: string) => document.querySelector<HTMLElement>(`[data-message-client-id="${id}"]`);
 const bars = () => [...document.querySelectorAll<HTMLButtonElement>('[data-silent-turns] button[data-scroll-disclosure-header]')];
@@ -117,6 +142,60 @@ describe('silenced background turns in the companion main chat', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('leaves only the user message and its topic when the companion answered in the topic', () => {
+    render(streamWithTopics([...ask, person(), ...sentTo('topic'), ...silence], { person: 'topic' }));
+    expect(row('person')!.textContent).toContain('Sort the demo notes');
+    expect(topicEntry('person')).toBeTruthy();
+    expect(taskCards()).toBe(0);
+    expect(processRows()).toBe(0);
+    expect(bars()).toHaveLength(1);
+    fireEvent.click(bars()[0]!);
+    expect(taskCards()).toBe(1);
+    expect(processRows()).toBe(1);
+  });
+
+  it('keeps the entry of a topic the companion opened itself', () => {
+    render(streamWithTopics([...ask, person(), said(ANCHOR, 'Demo notes', 3), ...sentTo('topic'), ...silence], { [ANCHOR]: 'topic' }));
+    expect(row('person')).toBeTruthy();
+    expect(row(ANCHOR)!.textContent).toContain('Demo notes');
+    expect(topicEntry(ANCHOR)).toBeTruthy();
+    expect(taskCards()).toBe(0);
+    expect(processRows()).toBe(0);
+    expect(bars()).toHaveLength(1);
+  });
+
+  it.each<[string, ChatMessage[], Record<string, string>]>([
+    ['an answer before the silence', [person(), ...sentTo('topic'), said('text', 'It is on Friday.', 9), ...silence], { person: 'topic' }],
+    ['a finished answer', [person(), ...sentTo('topic'), ...silence, said('text', 'It is on Friday.', 15, { turnCompleted: true })], { person: 'topic' }],
+    ['a real task', [person(), ...sentTo('topic'), ...sentTo('other', 'created'), ...silence], { person: 'topic' }],
+    ['a topic whose entry is missing', [person(), ...sentTo('topic'), ...silence], {}],
+    ['a topic of an earlier message', [person(), ...sentTo('topic'), ...silence], { ask: 'topic' }],
+    ['an error', [person(), ...sentTo('topic'), { clientId: 'text', role: 'error', content: 'Connection lost', createdAt: at(15) }], { person: 'topic' }],
+  ])('shows a turn of the user in full with %s', (_name, messages, topics) => {
+    render(streamWithTopics([...ask, ...messages], topics));
+    expect(bars()).toHaveLength(0);
+    expect(row('person')).toBeTruthy();
+    if (messages.some(message => message.clientId === 'text')) {
+      expect(document.body.textContent).toMatch(/It is on Friday|errorBanner/);
+    } else expect(taskCards()).toBe(1);
+  });
+
+  it.each([
+    ['passing a letter on', sentTo('existing'), 1],
+    ['starting a new task', sentTo('fresh', 'created'), 0],
+  ])('treats a silenced background turn %s', (_name, sent, expected) => {
+    render(stream([...ask, turn('one')[0]!, ...sent, ...silence]));
+    expect(bars()).toHaveLength(expected);
+    expect(taskCards()).toBe(1 - expected);
+  });
+
+  it('keeps a topic entry that a background turn posted', () => {
+    render(streamWithTopics([...ask, turn('one')[0]!, said(ANCHOR, 'Demo notes', 3), ...sentTo('topic'), ...silence], { [ANCHOR]: 'topic' }));
+    expect(topicEntry(ANCHOR)).toBeTruthy();
+    expect(bars()).toHaveLength(1);
+    expect(taskCards()).toBe(0);
   });
 
   it.each([

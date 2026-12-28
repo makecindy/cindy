@@ -1,5 +1,14 @@
 import { isSteerUserRow } from '@cindy/maker-shared/message-render';
-import { foldSilentTurns, isFoldableSilentReply, type SilentTurnGate, type SilentTurnRow } from '@cindy/maker-shared/silent-turn-fold';
+import {
+  foldSilentTurns,
+  isFoldableSilentReply,
+  NO_SILENT_TURN_TOPICS,
+  silentTurnTopicEntry,
+  type SilentTurnGate,
+  type SilentTurnRow,
+  type SilentTurnTopics,
+} from '@cindy/maker-shared/silent-turn-fold';
+import { parseOrcaCommunicationContent } from '@/components/chat/userMessageDisplayText';
 import type { BotStartedTask } from '@/components/chat/BotStartedTasks';
 import {
   agentTaskStatusOf,
@@ -24,12 +33,23 @@ function isInternalLetter(message: ChatMessage): boolean {
     && !message.sourcePlugin && !message.hookSource && !hasAttachments(message);
 }
 
-function describeUserRow(message: ChatMessage): SilentTurnRow {
+function isWrittenByUser(message: ChatMessage): boolean {
+  return !message.automationOrigin && !message.sourcePlugin && !message.sourceGroup && !message.hookSource
+    && !message.isSyntheticTrigger && !message.blockedByGhost && !message.isPendingPersist
+    && !parseOrcaCommunicationContent(message.content);
+}
+
+function describeUserRow(message: ChatMessage, topics: SilentTurnTopics): SilentTurnRow {
   if (message.systemCardType) return VISIBLE;
   const internal = isInternalLetter(message);
-  const quiet = internal && !message.problemReport;
+  const topicSessionId = topics.get(message.clientId)?.sessionId;
+  const quiet = internal && !message.problemReport && !topicSessionId;
   if (isSteerUserRow(message)) return quiet ? STEP : VISIBLE;
-  if (!internal) return BOUNDARY;
+  if (!internal) {
+    return isWrittenByUser(message)
+      ? { kind: 'prompt', turnId: message.clientId, silenced: message.turnSilenced === true, ...(topicSessionId ? { topicSessionId } : {}) }
+      : BOUNDARY;
+  }
   if (message.queuedBatchHeadClientId && message.queuedBatchHeadClientId !== message.clientId) return quiet ? STEP : VISIBLE;
   return { kind: 'trigger', turnId: message.clientId, silenced: quiet && message.turnSilenced === true };
 }
@@ -51,24 +71,39 @@ function hasRunningStep(item: RenderItem): boolean {
   return isRunningAgentTask(item);
 }
 
-function describeReply(message: ChatMessage): SilentTurnRow {
+function describeReply(message: ChatMessage, topics: SilentTurnTopics): SilentTurnRow {
   if (message.isStreaming) return { kind: 'process', running: true };
   const plain = !message.systemCardType && !hasAttachments(message) && !message.sourceGroup
     && !message.explicitDelivery && !message.failedSamplingAttempt && !message.replyAccess
     && !message.botTaskResults?.length && !message.botStarterOptions?.length;
-  return plain ? { kind: 'reply', text: message.content, completed: message.turnCompleted === true } : VISIBLE;
+  if (!plain) return VISIBLE;
+  const tasks = message.botStartedTasks ?? [];
+  return silentTurnTopicEntry(message.clientId, topics, tasks)
+    ?? { kind: 'reply', text: message.content, completed: message.turnCompleted === true, tasks };
 }
 
-export function describeSilentTurnRow(item: RenderItem): SilentTurnRow {
+export function describeSilentTurnRow(item: RenderItem, topics: SilentTurnTopics = NO_SILENT_TURN_TOPICS): SilentTurnRow {
   if (item.type === 'fork_origin') return BOUNDARY;
-  if (item.type === 'bot_started_tasks') return item.replyAccess ? VISIBLE : { kind: 'handoff' };
+  if (item.type === 'bot_started_tasks') return item.replyAccess ? VISIBLE : { kind: 'handoff', tasks: item.tasks };
   if (item.type === 'work_group') {
     return isQuietStep(item) ? { kind: 'process', running: hasRunningStep(item) } : VISIBLE;
   }
   if (item.type !== 'message') return VISIBLE;
   if (item.pending) return BOUNDARY;
-  if (item.message.role === 'user') return describeUserRow(item.message);
-  return item.message.role === 'assistant' ? describeReply(item.message) : VISIBLE;
+  if (item.message.role === 'user') return describeUserRow(item.message, topics);
+  return item.message.role === 'assistant' ? describeReply(item.message, topics) : VISIBLE;
+}
+
+const entriesWithoutTasks = new WeakMap<RenderItem, RenderItem>();
+
+function withoutTasks(item: RenderItem): RenderItem {
+  if (item.type !== 'message' || !item.message.botStartedTasks) return item;
+  const known = entriesWithoutTasks.get(item);
+  if (known) return known;
+  const { botStartedTasks: _tasks, ...message } = item.message;
+  const entry: RenderItem = { ...item, message };
+  entriesWithoutTasks.set(item, entry);
+  return entry;
 }
 
 export interface SilentTurnProjection {
@@ -81,10 +116,12 @@ export function projectSilentTurns(
   items: RenderItem[],
   hiddenTurnStarts: ReadonlySet<string>,
   gate: SilentTurnGate,
+  topics: SilentTurnTopics = NO_SILENT_TURN_TOPICS,
 ): SilentTurnProjection {
   const held = new Set<string>();
   const folded = foldSilentTurns<RenderItem>(items, {
-    describe: describeSilentTurnRow,
+    describe: item => describeSilentTurnRow(item, topics),
+    withoutTasks,
     startsHiddenTurn: item => hiddenTurnStarts.has(item.key),
     keepOpen: turnId => {
       if (!gate.keepOpen(turnId)) return false;
@@ -93,16 +130,17 @@ export function projectSilentTurns(
     },
     create: ({ key, turns, preview }) => ({ type: 'silent_turns', key, turns, preview }),
   });
+  const foldedIds = new Set(folded.flatMap(item => item.type === 'silent_turns' ? item.turns.map(turn => turn.turnId) : []));
   const shownTurnIds: string[] = [];
   const heldTurns: SilentTurnsRenderItem['turns'] = [];
   let open: SilentTurnsRenderItem['turns'][number] | null = null;
   for (const item of folded) {
-    const row = describeSilentTurnRow(item);
-    if (row.kind === 'trigger') {
+    const row = describeSilentTurnRow(item, topics);
+    if ((row.kind === 'trigger' || row.kind === 'prompt') && !foldedIds.has(row.turnId)) {
       shownTurnIds.push(row.turnId);
       open = held.has(row.turnId) ? { turnId: row.turnId, items: [] } : null;
       if (open) heldTurns.push(open);
-    } else if (item.type === 'silent_turns' || row.kind === 'boundary' || hiddenTurnStarts.has(item.key)) open = null;
+    } else if (item.type === 'silent_turns' || row.kind === 'boundary' || row.kind === 'prompt' || hiddenTurnStarts.has(item.key)) open = null;
     open?.items.push(item);
   }
   return { items: folded.some(item => item.type === 'silent_turns') ? folded : items, shownTurnIds, heldTurns };

@@ -1,3 +1,4 @@
+import { silentTurnsTopicSummaries, VISUAL_SILENT_TURNS_TOPIC_BOT_ID, VISUAL_SILENT_TURNS_TOPIC_SESSION_ID } from '@/debug/silentTurnsVisualFixture';
 import {
   REMOTE_RESOURCE_LIST_CHANNEL,
   REMOTE_RESOURCE_GET_CHANNEL,
@@ -101,6 +102,18 @@ export function teammateVisualFixture(channel: string, args: unknown[], now = FI
   if (channel === 'local-db:bots:get' && args[0] === 'visual-bot-b2b') return {
     id: 'visual-bot-b2b', canonicalSessionId: 'visual-teammate-b2b',
     sessions: [{ id: 'visual-teammate-b2b', role: 'canonical', status: 'active' }],
+  };
+  if (channel === 'local-db:bots:get' && args[0] === VISUAL_SILENT_TURNS_TOPIC_BOT_ID) return {
+    id: args[0], canonicalSessionId: VISUAL_SILENT_TURNS_TOPIC_SESSION_ID, dmThreadsSupported: true,
+    sessions: [{ id: VISUAL_SILENT_TURNS_TOPIC_SESSION_ID, role: 'canonical', status: 'active' }],
+  };
+  if (channel === 'local-db:bots:dm-thread:list'
+    && (args[0] as { botId?: string })?.botId === VISUAL_SILENT_TURNS_TOPIC_BOT_ID) return silentTurnsTopicSummaries(now);
+  if (channel === REMOTE_RESOURCE_GET_CHANNEL
+    && (args[0] as { ref?: { id?: string } })?.ref?.id === VISUAL_SILENT_TURNS_TOPIC_BOT_ID) return {
+    ref: { collectionId: TEAMMATES, kind: 'bot', id: VISUAL_SILENT_TURNS_TOPIC_BOT_ID }, revision: 'silent-topic-1',
+    display: { title: 'Cindy', avatar: teammates[0]!.avatar }, actions: [], blocks: [],
+    links: [{ rel: 'conversation', target: { kind: 'session', sessionId: VISUAL_SILENT_TURNS_TOPIC_SESSION_ID } }],
   };
   if (channel === REMOTE_RESOURCE_GET_CHANNEL
     && (args[0] as { ref?: { id?: string } })?.ref?.id === 'visual-bot-b2b') return {

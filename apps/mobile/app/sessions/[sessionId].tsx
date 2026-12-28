@@ -7512,7 +7512,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     () => detachedReading ? timelineWithTurnChanges : mergePendingSendItems(timelineWithTurnChanges, pendingSendItems, optimisticClientIds, confirmedViewUserClientIds),
     [detachedReading, timelineWithTurnChanges, pendingSendItems, optimisticClientIds, confirmedViewUserClientIds],
   );
-  const { items: messageHistoryItems, control: silentTurnsControl } = useCompanionSilentTurns({
+  const { items: messageHistoryItems, control: silentTurnsControl, noteTopics: noteSilentTurnTopics } = useCompanionSilentTurns({
     items: messageListItems,
     hiddenTurnStarts: companionHiddenTurnStarts,
     enabled: foldsCompanionSilentTurns({
@@ -15183,6 +15183,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     hasPendingInteraction={!detachedReading && Boolean(companionInlineInteraction && !shareSelectionActive)}
                     items={messageHistoryItems}
                     silentTurns={silentTurnsControl}
+                    onCompanionTopics={noteSilentTurnTopics}
                     itemsStructureKey={messageListStructureKey}
                     readingTail={renderWindow.readingTail}
                     historyReceipt={detachedReading || historyView.snapshot.stale ? undefined : historyView.snapshot.readReceipt}

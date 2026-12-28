@@ -312,7 +312,8 @@ function hasNestedScrollableAncestorThatCanScrollDown(
 import { UserMessage } from './UserMessage';
 import { AssistantMessage, assistantDisplayContent } from './AssistantMessage';
 import { MessageSourceLabels } from './MessageSourceLabels';
-import { createSilentTurnGate, SILENT_TURNS_KEY_PREFIX } from '@cindy/maker-shared/silent-turn-fold';
+import { createSilentTurnGate, NO_SILENT_TURN_TOPICS, reuseSilentTurnTopics, SILENT_TURNS_KEY_PREFIX } from '@cindy/maker-shared/silent-turn-fold';
+import { useBotDmThreads } from '@/features/bots/botDmThreadsContext';
 import { projectSilentTurns, silentTurnIsOpened, silentTurnTimeGroups, unfoldSilentTurns } from '@/features/bots/silentTurnPresentation';
 import { subscribeExpandedBlocks } from '@/hooks/useExpandedBlockMemory';
 import { SilentTurnsBlock } from './SilentTurnsBlock';
@@ -3801,9 +3802,14 @@ export function MessageStream({
   const silentTurnsFold = foldsSilentTurns && simplifiedBotConversation && !sharedGuest && !shareSelectionActive;
   const silentTurnGate = useMemo(createSilentTurnGate, [sessionId]);
   const [silentTurnRelease, setSilentTurnRelease] = useState(0);
+  const dmThreads = useBotDmThreads();
+  const silentTurnTopicsRef = useRef(NO_SILENT_TURN_TOPICS);
+  const silentTurnTopics = reuseSilentTurnTopics(silentTurnTopicsRef.current,
+    dmThreads?.rootSessionId === sessionId ? dmThreads.threads : undefined);
+  silentTurnTopicsRef.current = silentTurnTopics;
   const silentTurnProjection = useMemo(
-    () => (silentTurnsFold ? projectSilentTurns(unfoldedRenderItems, hiddenTurnStarts, silentTurnGate) : null),
-    [silentTurnsFold, unfoldedRenderItems, hiddenTurnStarts, silentTurnGate, silentTurnRelease],
+    () => (silentTurnsFold ? projectSilentTurns(unfoldedRenderItems, hiddenTurnStarts, silentTurnGate, silentTurnTopics) : null),
+    [silentTurnsFold, unfoldedRenderItems, hiddenTurnStarts, silentTurnGate, silentTurnTopics, silentTurnRelease],
   );
   const allRenderItems = silentTurnProjection?.items ?? unfoldedRenderItems;
   const progressIds = useMemo(

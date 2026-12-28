@@ -4,6 +4,8 @@ import {
   silentTurnSceneAt,
   silentTurnsLiveStages,
   silentTurnsLiveVisualMessages,
+  silentTurnsTopicSummaries,
+  silentTurnsTopicVisualMessages,
   silentTurnsVisualMessages,
 } from '@/debug/silentTurnsVisualFixture';
 import { projectCompanionSilentTurns, unfoldSilentTurns } from '@/session/companionSilentTurns';
@@ -36,6 +38,16 @@ it('offers a long companion conversation whose silent turns fold around every vi
   expect(folded).toEqual(expected);
   expect(items.filter(item => item.type === 'silent_turns')).toHaveLength(10);
   expect(unfoldSilentTurns(items)).toEqual(unfolded);
+});
+
+it('offers a conversation where answers live in topics', () => {
+  const topics = new Map(silentTurnsTopicSummaries(NOW).map(topic => [topic.rootClientId as string, topic]));
+  const unfolded = companionProcessItems(
+    buildMobileMessageRenderItems(silentTurnsTopicVisualMessages(NOW), { retainSyntheticTriggers: true, keepHiddenTurnBoundaries: true }), false);
+  const { items } = projectCompanionSilentTurns(unfolded, createSilentTurnGate(), new Set(), topics);
+  expect(items.map(item => item.type === 'message' ? item.message.source.clientId : item.type)).toEqual([
+    'topic-hello', 'topic-hello-reply', 'topic-ask', 'silent_turns', 'topic-plan', 'bot-topic-anchor:visual', 'silent_turns',
+    'topic-question', 'topic-question-reply']);
 });
 
 it('marks a live turn as silent only once its closing text exists', () => {

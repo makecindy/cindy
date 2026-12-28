@@ -1,5 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createSilentTurnGate, type SilentTurnGate } from '@cindy/maker-shared/silent-turn-fold';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import {
+  createSilentTurnGate,
+  NO_SILENT_TURN_TOPICS,
+  reuseSilentTurnTopics,
+  type SilentTurnGate,
+  type SilentTurnTopics,
+} from '@cindy/maker-shared/silent-turn-fold';
 import {
   projectCompanionSilentTurns,
   reuseSilentTurns,
@@ -27,15 +33,17 @@ export function useCompanionSilentTurns({ items, hiddenTurnStarts, enabled, scop
   current: false | (() => boolean);
   accountGeneration: number;
   deviceId?: string;
-}): { items: readonly MobileMessageRenderItem[]; control: CompanionSilentTurnsControl | undefined } {
+}): { items: readonly MobileMessageRenderItem[]; control: CompanionSilentTurnsControl | undefined;
+  noteTopics(topics: SilentTurnTopics | undefined): void } {
+  const [topics, noteTopics] = useReducer(reuseSilentTurnTopics, NO_SILENT_TURN_TOPICS);
   const gate = useMemo(createSilentTurnGate, [scope]);
   const [releases, setReleases] = useState(0);
   const committedRef = useRef(NO_ITEMS);
   const projection = useMemo((): CompanionSilentTurnProjection | null => {
     if (!enabled) return null;
-    const next = projectCompanionSilentTurns(items, gate, hiddenTurnStarts);
+    const next = projectCompanionSilentTurns(items, gate, hiddenTurnStarts, topics);
     return { ...next, items: reuseSilentTurns(committedRef.current, next.items) };
-  }, [enabled, items, hiddenTurnStarts, gate, releases]);
+  }, [enabled, items, hiddenTurnStarts, topics, gate, releases]);
   const heldRef = useRef(NO_TURNS);
   useLayoutEffect(() => {
     committedRef.current = projection?.items ?? NO_ITEMS;
@@ -75,5 +83,5 @@ export function useCompanionSilentTurns({ items, hiddenTurnStarts, enabled, scop
 
   const held = Boolean(projection?.heldTurns.length);
   const control = useMemo(() => enabled ? { gate, held, release } : undefined, [enabled, gate, held, release]);
-  return { items: projection?.items ?? items, control };
+  return { items: projection?.items ?? items, control, noteTopics };
 }

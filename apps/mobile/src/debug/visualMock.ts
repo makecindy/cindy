@@ -109,10 +109,13 @@ import {
   isVisualSilentTurnsSession,
   silentTurnsLiveStages,
   silentTurnsLiveVisualMessages,
+  silentTurnsTopicVisualMessages,
   silentTurnsVisualMessages,
   VISUAL_SILENT_TURNS_LIVE_SESSION_ID,
   VISUAL_SILENT_TURNS_PAGE_TURNS,
   VISUAL_SILENT_TURNS_SESSION_ID,
+  VISUAL_SILENT_TURNS_TOPIC_BOT_ID,
+  VISUAL_SILENT_TURNS_TOPIC_SESSION_ID,
 } from '@/debug/silentTurnsVisualFixture';
 import { teammateVisualFixture, teammateVisualReplyAt, VISUAL_TEAMMATE_SESSION_ID, VISUAL_TEAMMATE_THREAD_ROOT_ID, visualTeammateThreads } from '@/debug/teammateVisualFixture';
 import { markdownPreviewFixture } from '@/debug/markdownPreviewFixture';
@@ -2362,7 +2365,8 @@ function visualMockSession(id: string): RemoteSession {
     title: id === pluginInstallCardSession ? 'Agent 安装插件确认' : 'Agent 安装插件确认（缺来源）', _count: { messages: 1 } };
   if (id === 'visual-teammate-b2b') return { ...visualMockSession('ui-mock-rich-answer'), id, source: 'bot', title: 'Cindy · 内部通讯',
     companion: { id: 'visual-bot-b2b', role: 'canonical' } };
-  if (id === 'visual-teammate-process' || id === 'visual-teammate-handoff' || isVisualSilentTurnsSession(id)) return { ...visualMockSession('ui-mock-rich-answer'), id, source: 'bot', title: 'Cindy', companion: { id: 'cindy-default', role: 'canonical' } };
+  if (id === 'visual-teammate-process' || id === 'visual-teammate-handoff' || isVisualSilentTurnsSession(id)) return { ...visualMockSession('ui-mock-rich-answer'), id, source: 'bot', title: 'Cindy',
+    companion: { id: id === VISUAL_SILENT_TURNS_TOPIC_SESSION_ID ? VISUAL_SILENT_TURNS_TOPIC_BOT_ID : 'cindy-default', role: 'canonical' } };
   if (id === VISUAL_MAIL_DRAFT_SESSION_ID) return { ...visualMockSession('ui-mock-rich-answer'), id, title: '回复试玩反馈' };
   if (id === VISUAL_TEAMMATE_SESSION_ID || id.startsWith(`${VISUAL_TEAMMATE_SESSION_ID}:`)
     || [...visualTeammateThreads.values()].some(
@@ -2412,6 +2416,7 @@ function visualMockMessages(sessionId: string): RemoteMessage[] {
   const forked = visualForkedSessions.get(sessionId);
   if (forked) return forked.messages;
   if (sessionId === VISUAL_SILENT_TURNS_SESSION_ID) return silentTurnsVisualMessages(NOW);
+  if (sessionId === VISUAL_SILENT_TURNS_TOPIC_SESSION_ID) return silentTurnsTopicVisualMessages(NOW);
   if (sessionId === VISUAL_SILENT_TURNS_LIVE_SESSION_ID) {
     return silentTurnsLiveVisualMessages(silentTurnsLive?.openedAt ?? NOW, silentTurnsLive?.stage ?? 0);
   }

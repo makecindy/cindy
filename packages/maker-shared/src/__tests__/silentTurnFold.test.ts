@@ -5,6 +5,7 @@ import {
   foldSilentTurns,
   isFoldableSilentReply,
   isInternalTurnOrigin,
+  reuseSilentTurnTopics,
   silentReplyPreview,
   type SilentTurnFold,
   type SilentTurnRow,
@@ -17,13 +18,19 @@ function row(key: string, value: SilentTurnRow, hidden = false): Row {
 }
 const letter = (id: string, silenced = true) => row(id, { kind: 'trigger', turnId: id, silenced });
 const work = (key: string, running = false) => row(key, { kind: 'process', running });
-const reply = (key: string, text = 'Filed it.', completed = true) => row(key, { kind: 'reply', text, completed });
-const handoff = (key: string) => row(key, { kind: 'handoff' });
+const reply = (key: string, text = 'Filed it.', completed = true) => row(key, { kind: 'reply', text, completed, tasks: [] });
+const task = (sessionId: string, created = false) => ({ sessionId, created });
+const handoff = (key: string, ...tasks: ReturnType<typeof task>[]) => row(key, { kind: 'handoff', tasks });
+const ask = (id: string, topicSessionId?: string, silenced = true) =>
+  row(id, { kind: 'prompt', turnId: id, silenced, ...(topicSessionId ? { topicSessionId } : {}) });
+const entry = (key: string, topicSessionId?: string, opened: 'by-companion' | 'later' = 'by-companion', tasks = [] as ReturnType<typeof task>[]) =>
+  row(key, { kind: 'topicEntry', opened, tasks, ...(topicSessionId ? { topicSessionId } : {}) });
 const user = (key: string) => row(key, { kind: 'boundary' });
 const card = (key: string) => row(key, { kind: 'visible' });
 
 const fold = (rows: readonly Row[], keepOpen?: (turnId: string) => boolean) => foldSilentTurns(rows, {
   describe: item => item.row,
+  withoutTasks: item => ({ ...item, key: `${item.key}-plain` }),
   startsHiddenTurn: item => item.hidden === true,
   keepOpen,
   create: (value): Row => ({ key: value.key, row: { kind: 'visible' }, fold: value }),
@@ -84,6 +91,57 @@ describe('foldSilentTurns', () => {
     expect(keys(fold(items))).toEqual(['[l1 w1 r1]']);
     expect(keys(fold([...items, card('late-error')]))).toEqual(['l1', 'w1', 'r1', 'late-error']);
   });
+});
+
+describe('a turn the user started and the companion answered in a topic', () => {
+  it('keeps the user message with its topic entry and folds only what follows', () => {
+    const items = [ask('u', 'topic'), work('w'), handoff('h', task('topic', true)), letter('l'), reply('r')];
+    expect(keys(fold(items))).toEqual(['u', '[w h l r]']);
+  });
+
+  it('keeps the entry the companion posted, without its duplicate task card', () => {
+    expect(keys(fold([ask('u'), work('w'), entry('e', 'topic', 'by-companion', [task('topic')]), work('w2')])))
+      .toEqual(['u', 'e-plain', '[w w2]']);
+  });
+
+  it('folds after two messages sent together, whichever one holds the topic', () => {
+    expect(keys(fold([ask('u1', 'topic'), ask('u2'), work('w'), handoff('h', task('topic'))]))).toEqual(['u1', 'u2', '[w h]']);
+  });
+
+  it.each<[string, Row[]]>([
+    ['the turn was not silenced', [ask('u', 'topic', false), work('w'), handoff('h', task('topic'))]],
+    ['the companion also answered here', [ask('u', 'topic'), work('w'), handoff('h', task('topic')), reply('r')]],
+    ['nothing was handed off', [ask('u', 'topic'), work('w')]],
+    ['the topic entry is not on screen', [ask('u'), work('w'), handoff('h', task('topic'))]],
+    ['the topic entry is not known yet', [ask('u'), entry('e'), handoff('h', task('topic'))]],
+    ['the topic belongs to an earlier message', [ask('u0', 'topic'), reply('r0'), ask('u'), work('w'), handoff('h', task('topic'))]],
+    ['a task was handed off as well', [ask('u', 'topic'), handoff('h', task('topic'), task('other'))]],
+    ['the user opened the topic on an answer', [ask('u', 'topic'), entry('e', 'topic2', 'later'), handoff('h', task('topic'))]],
+    ['something failed', [ask('u', 'topic'), work('w'), handoff('h', task('topic')), card('error')]],
+    ['it still runs', [ask('u', 'topic'), work('w', true), handoff('h', task('topic'))]],
+  ])('changes nothing when %s', (_name, items) => {
+    expect(fold(items)).toEqual(items);
+  });
+});
+
+describe('entries inside a silenced background turn', () => {
+  it('keeps every topic entry on screen and folds the rest behind it', () => {
+    const items = [letter('l1'), reply('r1'), letter('l2'), work('w2'), entry('e2', 'topic', 'later'), letter('l3'), reply('r3')];
+    expect(keys(fold(items))).toEqual(['[l1 r1]', 'e2-plain', '[l2 w2 l3 r3]']);
+  });
+
+  it('shows the turn when it started a new task, but not when it only passed a message on', () => {
+    const started = [letter('l'), work('w'), handoff('h', task('new', true))];
+    expect(fold(started)).toEqual(started);
+    expect(keys(fold([letter('l'), work('w'), handoff('h', task('existing'))]))).toEqual(['[l w h]']);
+  });
+});
+
+it('reuses the known topics until a message gains or loses one', () => {
+  const known = new Map([['u', { sessionId: 'topic', replyCount: 1 }]]);
+  expect(reuseSilentTurnTopics(known, new Map([['u', { sessionId: 'topic', replyCount: 2 }]]))).toBe(known);
+  expect(reuseSilentTurnTopics(known, new Map([['u', { sessionId: 'other', replyCount: 2 }]]))).not.toBe(known);
+  expect(reuseSilentTurnTopics(known, undefined).size).toBe(0);
 });
 
 it('accepts only teammate and worker origins as internal triggers', () => {

@@ -48,12 +48,14 @@ function silentTurn(id: string, text?: string): RemoteMessage[] {
   return [letter(id), row(`${id}-note`, 'assistant', `Checking ${id}`, { assistantPhase: 'commentary' }), reply(`${id}-reply`, text)];
 }
 
-function project(messages: RemoteMessage[], options: { gate?: ReturnType<typeof createSilentTurnGate>; streaming?: boolean } = {}) {
+function project(messages: RemoteMessage[], options: { gate?: ReturnType<typeof createSilentTurnGate>; streaming?: boolean;
+  topics?: Record<string, string> } = {}) {
+  const topics = new Map(Object.entries(options.topics ?? {}).map(([id, sessionId]) => [id, { sessionId }]));
   const hidden = new Set<string>();
   const items = companionProcessItems(
     buildMobileMessageRenderItems(messages, { isSessionStreaming: options.streaming === true, retainSyntheticTriggers: true, keepHiddenTurnBoundaries: true }),
     options.streaming === true, first => hidden.add(first.key));
-  return { unfolded: items, ...projectCompanionSilentTurns(items, options.gate ?? createSilentTurnGate(), hidden) };
+  return { unfolded: items, ...projectCompanionSilentTurns(items, options.gate ?? createSilentTurnGate(), hidden, topics) };
 }
 
 const folds = (items: readonly MobileMessageRenderItem[]) =>
@@ -141,7 +143,7 @@ describe('which companion rows fold', () => {
   ])('shows a reply with %s', (_name, patch) => {
     const item = project([reply('plain')]).items[0]!;
     if (item.type !== 'message') throw new Error('expected a reply');
-    expect(describeCompanionRow(item)).toEqual({ kind: 'reply', text: 'Done plain', completed: true });
+    expect(describeCompanionRow(item)).toEqual({ kind: 'reply', text: 'Done plain', completed: true, tasks: [] });
     expect(describeCompanionRow({ ...item, message: { ...item.message, ...patch } as typeof item.message }).kind).toBe('visible');
   });
 
@@ -186,6 +188,71 @@ describe('which companion rows fold', () => {
     const card = (systemCardType: string) => ({ key: 'c', type: 'message', message: { kind: 'system', systemCardType, source: {} } });
     expect(journal([card('context-rebuild')]).kind).toBe('process');
     expect(journal([card('auto-resume')]).kind).toBe('visible');
+  });
+});
+
+const call = (id: string, name: string, result: unknown): RemoteMessage[] => [
+  row(id, 'tool_use', { toolName: name, toolUseId: id, input: {} }),
+  row(`${id}-result`, 'tool_result', result, null, { toolUseId: id }),
+];
+const sentTo = (target: string, wake = 'resumed') =>
+  call(`send-${target}`, 'send_to_session', { ok: true, target_session_id: target, target_title: target, wake_kind: wake });
+const person = (meta: Record<string, unknown> = { turnSilenced: true }) => row('person', 'user', 'Sort the demo notes', meta);
+const silence = () => call('silence', 'silence_current_turn', { ok: true });
+const ANCHOR = 'bot-topic-anchor:demo';
+const names = (items: readonly MobileMessageRenderItem[]) => items.map(item => item.type === 'message' ? item.message.source.clientId : item.type);
+
+describe('a turn the user started and the companion answered in a topic', () => {
+  it('leaves the user message on screen and folds the empty process and the task card', () => {
+    const { items, unfolded } = project([row('u', 'user', 'Hi'), reply('a'), person(), ...sentTo('topic'), ...silence()], { topics: { person: 'topic' } });
+    expect(names(items)).toEqual(['u', 'a', 'person', 'silent_turns']);
+    expect(folds(items)[0]!.turns[0]!.items.map(item => item.type)).toEqual(['work_group', 'bot_started_tasks']);
+    expect(unfoldSilentTurns(items)).toEqual(unfolded);
+  });
+
+  it('keeps the entry the companion posted, without the duplicate task link', () => {
+    const { items } = project([person(), row(ANCHOR, 'assistant', 'Demo notes'), ...sentTo('topic'), ...silence()], { topics: { [ANCHOR]: 'topic' } });
+    expect(names(items)).toEqual(['person', ANCHOR, 'silent_turns']);
+    const entry = items[1]!;
+    if (entry.type !== 'message') throw new Error('expected the topic entry');
+    expect(entry.message.body).toBe('Demo notes');
+    expect(entry.message.botStartedTasks).toBeUndefined();
+  });
+
+  it.each<[string, () => RemoteMessage[], Record<string, string>]>([
+    ['without the silenced mark', () => [person({}), ...sentTo('topic')], { person: 'topic' }],
+    ['with an answer before the silence', () => [person(), ...sentTo('topic'), row('text', 'assistant', 'It is on Friday.'), ...silence()], { person: 'topic' }],
+    ['with a finished answer', () => [person(), ...sentTo('topic'), ...silence(), reply('text')], { person: 'topic' }],
+    ['that also handed off a real task', () => [person(), ...sentTo('topic'), ...sentTo('other', 'created')], { person: 'topic' }],
+    ['whose topic entry is not shown', () => [person(), ...sentTo('topic')], {}],
+    ['whose topic belongs to another message', () => [person(), ...sentTo('topic')], { earlier: 'topic' }],
+    ['that failed', () => [person(), ...sentTo('topic'), row('err', 'error', 'Failed')], { person: 'topic' }],
+    ['the user steered', () => [person(), ...sentTo('topic'), row('steer', 'user', 'Wait', { delivery: 'steer' })], { person: 'topic' }],
+    ['with no task at all', () => [person(), ...silence()], { person: 'topic' }],
+  ])('shows a turn %s in full', (_name, messages, topics) => {
+    const { items, unfolded } = project(messages(), { topics });
+    expect(items).toBe(unfolded);
+  });
+
+  it('holds what is on screen until it is released and never holds a folded turn again', () => {
+    const gate = createSilentTurnGate();
+    const topics = { person: 'topic' };
+    const rows = (meta?: Record<string, unknown>) => [person(meta), ...sentTo('topic')];
+    gate.noteShown(project(rows({}), { gate, topics }).shownTurnIds);
+    expect(project(rows(), { gate, topics }).heldTurns.map(turn => turn.turnId)).toEqual(['person']);
+    gate.release(['person'], true);
+    const released = project(rows(), { gate, topics });
+    expect(names(released.items)).toEqual(['person', 'silent_turns']);
+    expect(released.shownTurnIds).toEqual([]);
+  });
+});
+
+describe('what a silenced background turn never hides', () => {
+  it('keeps topic entries and shows a turn that started a new task', () => {
+    expect(names(project([letter('l'), row(ANCHOR, 'assistant', 'Demo notes'), ...sentTo('topic')], { topics: { [ANCHOR]: 'topic' } }).items))
+      .toEqual([ANCHOR, 'silent_turns']);
+    expect(foldedIds([letter('l'), ...sentTo('existing'), ...silence()])).toEqual([['l']]);
+    expect(foldedIds([letter('l'), ...sentTo('fresh', 'created'), ...silence()])).toEqual([]);
   });
 });
 
