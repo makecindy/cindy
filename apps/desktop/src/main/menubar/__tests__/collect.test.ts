@@ -2201,9 +2201,20 @@ it('adds actual gateway ACP costs to paid usage without inventing an estimate', 
       apiMoney: zero, subscriptionEstimateMoney: estimateMoney, acpHasEstimate: true, acpMissingPrice: false },
   ] } as unknown as UsageHistoryPayload;
   const scope = usageScope(payload, ['2026-10-11'], []);
-  expect(scope.daily[0].paid).toBeCloseTo(0.25);
+  expect(scope.daily[0]).toMatchObject({ paid: 0.25, acpPaid: 0.25, acpMissingPrice: false });
   expect(scope.daily[0].acpEstimate).toBeCloseTo(0.5);
-  expect(scope.daily[0].acpMissingPrice).toBe(false);
+});
+
+it('preserves a flat-priced actual ACP day in mobile and widget totals', () => {
+  const paid = { amount: 0.25, currency: 'USD', approximate: false, kind: 'actual-cost' } as const;
+  const payload = { modelDaily: [
+    { day: '2026-10-11', agentKind: 'acp', model: 'gateway', tokens: 300, money: paid,
+      apiMoney: paid, subscriptionEstimateMoney: { ...paid, amount: 0 }, acpHasEstimate: false, acpMissingPrice: false },
+  ] } as unknown as UsageHistoryPayload;
+  const scope = usageScope(payload, ['2026-10-11'], []);
+  expect(scope.daily[0]).toMatchObject({ paid: 0.25, acpPaid: 0.25, acpMissingPrice: false });
+  expect(scope.daily[0].money).toEqual([0, 0, 0]);
+  expect(scope.daily[0].acpEstimate).toBeUndefined();
 });
 
 it('keeps missing-price warnings while booking partially priced actual ACP costs', () => {
@@ -2224,7 +2235,7 @@ it('keeps fully discounted priced-zero ACP usage priced in the menubar scope', (
       apiMoney: zeroActual, subscriptionEstimateMoney: zeroActual, acpHasEstimate: false, acpMissingPrice: false },
   ] } as unknown as UsageHistoryPayload;
   const scope = usageScope(payload, ['2026-10-11'], []);
-  expect(scope.daily[0]).toMatchObject({ paid: 0, acpMissingPrice: false });
+  expect(scope.daily[0]).toMatchObject({ paid: 0, acpPaid: 0, acpMissingPrice: false });
   expect(scope.daily[0].acpEstimate).toBeUndefined();
 });
 

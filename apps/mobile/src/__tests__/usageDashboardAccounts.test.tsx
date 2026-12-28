@@ -110,13 +110,16 @@ describe('daily ACP reference values', () => {
     { acpEstimate: 0, acpMissingPrice: false, expected: '¥0.00' },
     { acpEstimate: 0, acpMissingPrice: true, expected: '¥0.00 · session.menu.usage.partialEstimate' },
     { acpEstimate: undefined, acpMissingPrice: undefined, expected: 'session.menu.usage.estimateUnavailable' },
-  ])('shows $expected independently of the paid amount', ({ acpEstimate, acpMissingPrice, expected }) => {
+    { acpPaid: 0.25, acpMissingPrice: false, expected: '¥0.25' },
+    { acpPaid: 0.25, acpMissingPrice: true, expected: '¥0.25 · session.menu.usage.partialEstimate' },
+    { acpPaid: 0, acpMissingPrice: true, expected: '¥0.00 · session.menu.usage.partialEstimate' },
+  ])('shows $expected independently of the paid amount', ({ acpEstimate, acpPaid, acpMissingPrice, expected }) => {
     const snapshot = snapshotOf([], {
       moneySymbol: '¥',
       usage: {
         scope: 'local',
         days: ['2026-12-11'],
-        daily: [{ tokens: [0, 0, 0, 0, 300000], money: [0, 0, 0], paid: 0, acpEstimate, acpMissingPrice }],
+        daily: [{ tokens: [0, 0, 0, 0, 300000], money: [0, 0, 0], paid: 0, acpEstimate, acpPaid, acpMissingPrice }],
       },
     });
     const html = renderToStaticMarkup(<UsageDashboard snapshot={snapshot} />);

@@ -124,9 +124,11 @@ struct WidgetDay: Decodable {
   var modelTokens: [Double]? = nil
 
   var acpEstimate: Double? = nil
+  var acpPaid: Double? = nil
   var acpMissingPrice: Bool? = nil
-  var hasMissingEstimate: Bool { acpMissingPrice ?? (acpEstimate == nil && tokens.count > 4 && tokens[4] > 0) }
-  var total: Double { money.reduce(0, +) + (acpEstimate ?? 0) }
+  var hasAcpValue: Bool { acpEstimate != nil || acpPaid != nil }
+  var hasMissingEstimate: Bool { acpMissingPrice ?? (!hasAcpValue && tokens.count > 4 && tokens[4] > 0) }
+  var total: Double { money.reduce(0, +) + (acpEstimate ?? 0) + (acpPaid ?? 0) }
   var totalTokens: Double { tokens.reduce(0, +) }
 }
 

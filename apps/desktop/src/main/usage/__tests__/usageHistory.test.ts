@@ -631,8 +631,11 @@ describe('readUsageHistoryWith', () => {
       estimatedMoney: null,
     });
     const scope = usageScope(result, [TODAY], []);
-    expect(scope.daily[0]).toMatchObject({ paid: 0.25, acpMissingPrice: false });
+    expect(scope.daily[0]).toMatchObject({ paid: 0.25, acpPaid: 0.25, acpMissingPrice: false });
     expect(scope.daily[0].acpEstimate).toBeUndefined();
+    expect(buildUsageWidgetSnapshot(usageView(result), Date.now(), () => null)?.usage.daily[0]).toMatchObject({
+      paid: 0.25, acpPaid: 0.25, acpMissingPrice: false,
+    });
   });
 
   it('keeps a fully discounted priced-zero ACP turn as actual cost', async () => {
@@ -652,7 +655,7 @@ describe('readUsageHistoryWith', () => {
       apiMoney: expect.objectContaining({ amount: 0, currency: 'USD', kind: 'actual-cost' }),
     });
     const scope = usageScope(result, [TODAY], []);
-    expect(scope.daily[0]).toMatchObject({ paid: 0, acpMissingPrice: false });
+    expect(scope.daily[0]).toMatchObject({ paid: 0, acpPaid: 0, acpMissingPrice: false });
     expect(scope.daily[0].acpEstimate).toBeUndefined();
   });
 

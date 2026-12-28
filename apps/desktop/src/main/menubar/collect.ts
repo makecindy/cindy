@@ -968,7 +968,11 @@ export function usageScope(
         (money > 0 || row.acpMissingPrice === false);
       const hasPricedUsage = row.acpHasEstimate === true || hasActualCost;
       if (row.acpHasEstimate) daily.acpEstimate = (daily.acpEstimate ?? 0) + money;
-      if (hasActualCost) daily.paid += finite(row.apiMoney?.amount ?? money);
+      if (hasActualCost) {
+        const actual = finite(row.apiMoney?.amount ?? money);
+        daily.paid += actual;
+        daily.acpPaid = (daily.acpPaid ?? 0) + actual;
+      }
       if (row.acpMissingPrice || !hasPricedUsage) daily.acpMissingPrice = true;
       else if (hasActualCost && !row.acpHasEstimate) daily.acpMissingPrice ??= false;
       daily.tokens[3] ??= 0;

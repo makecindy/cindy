@@ -629,7 +629,7 @@ object WidgetRenderer {
       val isCurrent = f.isToday(lastDay)
       val todayLabel = if (isCurrent) f.s("today") else f.monthDay(lastDay)
       val averageLabel = "${f.s("dailyAverage")} ${f.tokens(average)} ${f.s("tokenUnit")}"
-      val estimate = f.referenceValue(today.total, today.hasMissingEstimate, today.acpEstimate != null)
+      val estimate = f.referenceValue(today.total, today.hasMissingEstimate, today.hasAcpValue)
       val todayValue = if (today.hasMissingEstimate) estimate else "${f.text("valueBasis")} $estimate"
       val small = sys(11f, pal.ink3)
       when (family) {
@@ -717,7 +717,7 @@ object WidgetRenderer {
           val unit = f.s("tokenUnit")
           p.textAt(unit, sx, baseline, small)
           sx += p.textWidth(unit, small) + 4f
-          val periodValue = f.referenceValue(total, periodMissing, daily.any { it.acpEstimate != null })
+          val periodValue = f.referenceValue(total, periodMissing, daily.any { it.hasAcpValue })
           val paidText = "${f.text("valueBasis")} $periodValue · ${f.s("paid")} ${f.money(paid)}"
           if (periodMissing) {
             p.fitText(paidText, left, by + figureHeight, small, width, minScale = 0.8f)

@@ -241,10 +241,12 @@ function dailyEstimateLabel(
   t: (key: string) => string,
 ) {
   const quote = day.acpEstimate;
+  const actual = day.acpPaid;
   const hasQuote = typeof quote === 'number' && Number.isFinite(quote) && quote >= 0;
-  const value = sum(day.money) + (hasQuote ? quote : 0);
-  const missing = day.acpMissingPrice ?? (!hasQuote && (day.tokens[4] ?? 0) > 0);
-  if (missing && !hasQuote && value === 0) return t('session.menu.usage.estimateUnavailable');
+  const hasActual = typeof actual === 'number' && Number.isFinite(actual) && actual >= 0;
+  const value = sum(day.money) + (hasQuote ? quote : 0) + (hasActual ? actual : 0);
+  const missing = day.acpMissingPrice ?? (!(hasQuote || hasActual) && (day.tokens[4] ?? 0) > 0);
+  if (missing && !(hasQuote || hasActual) && value === 0) return t('session.menu.usage.estimateUnavailable');
   const formatted = value > 0 && value < 0.01 ? '<' + money(0.01) : money(value);
   return missing ? formatted + ' · ' + t('session.menu.usage.partialEstimate') : formatted;
 }
