@@ -29704,6 +29704,16 @@
       "customEffort": "自訂",
       "restoreCustomEffort": "恢復自訂"
     },
+    "recovery": {
+      "exhausted": "群組內沒有可接手的模型。可以換個模型再試。",
+      "budget": "自動復原次數已達上限，已停止切換。可以手動重試。",
+      "retryLimit": "此來源已達重試上限",
+      "visited": "本輪已試過",
+      "failed": "請求失敗",
+      "auth": "需要重新登入",
+      "refused": "模型拒絕了請求",
+      "location": "目前的任務無法使用此位置"
+    },
     "why": {
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",
       "expiring": "按配額排在最前",
