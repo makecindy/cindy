@@ -333,6 +333,13 @@ describe('conversationSearch.pure', () => {
       .toMatchObject({ keywordMatchedVisibleText: true });
     expect(normalizeConversationContentPreview('assistant', 'check ALİ profile', 'ali', 80).snippet)
       .toContain('ALİ');
+
+    expect(normalizeConversationContentPreview('assistant', 'check ΟΣΑ prefix', 'ΟΣ', 80))
+      .toMatchObject({ keywordMatchedVisibleText: true });
+    expect(normalizeConversationContentPreview('assistant', 'follow οδος route', 'ΟΔΟΣ', 80))
+      .toMatchObject({ keywordMatchedVisibleText: true });
+    expect(normalizeConversationContentPreview('assistant', 'follow ΟΔΟΣ route', 'οδοσ', 80))
+      .toMatchObject({ keywordMatchedVisibleText: true });
   });
 
   it('promotes an existing content-only session when a later hit in that session scores higher', () => {

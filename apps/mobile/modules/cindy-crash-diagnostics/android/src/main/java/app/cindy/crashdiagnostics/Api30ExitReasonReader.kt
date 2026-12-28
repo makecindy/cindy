@@ -11,7 +11,7 @@ import androidx.annotation.RequiresApi
 internal object Api30ExitReasonReader {
   private const val TAG = "CindyCrashDiag"
   private const val MAX_EXIT_REASONS = CrashDiagnosticsLogic.MAX_STORED_RECORDS
-  private const val MAX_ANR_TRACE_BYTES = 192 * 1024
+  private const val MAX_ANR_SCAN_BYTES = 1024 * 1024
 
   fun publishScene(context: Context, value: String?) {
     try {
@@ -20,7 +20,11 @@ internal object Api30ExitReasonReader {
     }
   }
 
-  fun readSnapshots(context: Context, previous: CrashHistoryState): List<HistoricalExitSnapshot> {
+  fun readSnapshots(
+    context: Context,
+    previous: CrashHistoryState,
+    nowMs: Long = System.currentTimeMillis(),
+  ): List<HistoricalExitSnapshot> {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
     val manager = try {
       context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -34,18 +38,49 @@ internal object Api30ExitReasonReader {
       Log.w(TAG, "stage=historical-exit-reasons error=${error.javaClass.simpleName}")
       emptyList()
     }
-    val cutoff = maxOf(previous.clearedBeforeMs, System.currentTimeMillis() - CrashDiagnosticsLogic.RETENTION_MS)
+    val cutoff = maxOf(previous.clearedBeforeMs, nowMs - CrashDiagnosticsLogic.RETENTION_MS)
     val snapshots = ArrayList<HistoricalExitSnapshot>()
+    var retries = 0
     for (info in reasons) {
-      if (CrashDiagnosticsLogic.classifyExitReason(info.reason) == null) continue
+      val reasonName = CrashDiagnosticsLogic.classifyExitReason(info.reason) ?: continue
       if (info.timestamp < cutoff) continue
       val cached = previous.records.firstOrNull {
         it.source == "exit_info" && it.timestampMs == info.timestamp && it.pid == info.pid
       }
-      if (cached != null) continue
+      if (cached != null) {
+        if (retries >= CrashDiagnosticsLogic.MAX_RETRIES_PER_REFRESH ||
+          !CrashDiagnosticsLogic.shouldRetryMissingTrace(cached, nowMs) ||
+          !NativeTombstone.shouldRead(info.reason, info.status)) {
+          continue
+        }
+        retries++
+        val expected = 11.takeIf { cached.reason == "signaled" || info.reason == ApplicationExitInfo.REASON_SIGNALED }
+        val summary = NativeTombstone.read(info.pid, expected) { info.traceInputStream }
+        val process = try { info.processName } catch (_: RuntimeException) { null }
+        val processClass = CrashDiagnosticsLogic.sanitizeProcessClass(
+          CrashDiagnosticsLogic.processClass(process, context.packageName),
+          reasonName,
+        )
+        snapshots.add(
+          HistoricalExitSnapshot(
+            timestampMs = info.timestamp,
+            pid = info.pid,
+            reasonCode = info.reason,
+            status = info.status,
+            importance = info.importance,
+            pssKb = info.pss,
+            rssKb = info.rss,
+            traceSummary = summary,
+            processClass = processClass,
+            traceRetry = true,
+          ),
+        )
+        continue
+      }
       val description = try { info.description } catch (_: RuntimeException) { null }
+      val process = try { info.processName } catch (_: RuntimeException) { null }
       val anr = if (info.reason == ApplicationExitInfo.REASON_ANR) {
-        AnrReader.extract(AnrReader.read(MAX_ANR_TRACE_BYTES) { info.traceInputStream }, description, info.pid)
+        AnrReader.readAndExtract(MAX_ANR_SCAN_BYTES, description, info.pid) { info.traceInputStream }
       } else null
       val summary = when {
         anr != null -> anr.trace
@@ -56,9 +91,12 @@ internal object Api30ExitReasonReader {
         else -> CrashDiagnosticsLogic.extractExitTraceSummary(null, description, info.reason)
       }
       val resource = if (info.reason == ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE) {
-        val process = try { info.processName } catch (_: RuntimeException) { null }
         CrashDiagnosticsLogic.summarizeExcessiveResource(description, process, context.packageName)
       } else null
+      val processClass = CrashDiagnosticsLogic.sanitizeProcessClass(
+        CrashDiagnosticsLogic.processClass(process, context.packageName),
+        reasonName,
+      )
       val scene = try {
         CrashScene.decode(info.processStateSummary?.let { String(it, Charsets.US_ASCII) }, info.timestamp)
       } catch (_: RuntimeException) {
@@ -79,6 +117,7 @@ internal object Api30ExitReasonReader {
           work = scene?.work,
           anr = anr?.summary,
           resource = resource,
+          processClass = processClass,
         ),
       )
     }

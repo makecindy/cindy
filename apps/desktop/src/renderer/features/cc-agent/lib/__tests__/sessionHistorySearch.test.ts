@@ -285,3 +285,40 @@ it('keeps original server page boundaries, newest-first order and hit counts acr
     clock.mockRestore();
   }
 });
+
+it('ignores hidden goal reasons while keeping the same words in user messages', async () => {
+  const verdict = '{"goal_status":"continue","reason":"仍在上传"}';
+  vi.mocked(listMessagesFor).mockResolvedValueOnce([
+    message(2, 'assistant', '已收到。\n' + verdict),
+    message(1, 'user', '仍在上传'),
+  ]);
+  const hits = [];
+  for await (const page of searchSessionHistory('s', '仍在上传', new AbortController().signal))
+    hits.push(...page);
+  expect(hits.map((hit) => hit.messageClientId)).toEqual(['client-1']);
+});
+
+it('omits verdict-only replies and hidden setup data from date previews', async () => {
+  vi.mocked(listMessagesFor).mockResolvedValueOnce([
+    message(2, 'assistant', '{"goal_status":"complete","reason":"done"}'),
+    message(1, 'assistant', 'Ready.\n\n```json\n{"goal_setup":"ready"}\n```'),
+  ]);
+  const hits = [];
+  for await (const page of searchSessionHistory('s', '', new AbortController().signal, {
+    fromMsInclusive: 0,
+  }))
+    hits.push(...page);
+  expect(hits.map((hit) => hit.preview)).toEqual(['Ready.']);
+});
+
+it('shows only visible Markdown after fetching a truncated remote goal reply', async () => {
+  const full = message(3, 'assistant', '**Done**.\n{"goal_status":"complete","reason":"ok"}');
+  vi.mocked(listMessagesFor).mockResolvedValueOnce([
+    { ...full, content: '…', agentMeta: { remoteContentTruncated: true } },
+  ]);
+  vi.mocked(aroundMessagesFor).mockResolvedValueOnce([full]);
+  const hits = [];
+  for await (const page of searchSessionHistory('s', 'done', new AbortController().signal))
+    hits.push(...page);
+  expect(hits.map((hit) => [hit.messageClientId, hit.preview])).toEqual([['client-3', 'Done.']]);
+});

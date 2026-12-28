@@ -27,18 +27,22 @@ export interface HistoryRemoteDeps {
   ): Promise<Record<string, unknown>>;
 }
 
-export const historyDeviceShape = {
+export const historyDeviceShape = (history: Pick<XdtHelperHistoryDeps, "remote">) => ({
   device: z
     .string()
     .min(1)
     .max(256)
     .default("local")
     .describe(
-      "local (default), all (local + online authorized computers), or exact deviceId from list_history_devices. Cross-device results are grouped by device; limit applies per device. Continue each group with its deviceId and nextCursor.",
+      !history.remote
+        ? "Omit or pass local. This host does not support cross-device history queries as an initiator yet."
+        : "local (default), all (local + online authorized computers), or exact deviceId from list_history_devices. Cross-device results are grouped by device; limit applies per device. Continue each group with its deviceId and nextCursor.",
     ),
-};
-export const HISTORY_DEVICE_DESCRIPTION =
-  'Use device="all" to discover/query local and online authorized computers, or list_history_devices then device=<exact id>. Results are grouped per device, with independent nextCursor values; paginate each device separately. Unavailable devices and partial coverage are explicit. Remote session IDs can be passed directly to get_chat_history. Local-only remains the default.';
+});
+export const historyDeviceDescription = (history: Pick<XdtHelperHistoryDeps, "remote">): string =>
+  !history.remote
+    ? "Queries this computer only. This host does not support cross-device history queries as an initiator yet; reconnecting or updating other computers does not help."
+    : 'Use device="all" to discover/query local and online authorized computers, or list_history_devices then device=<exact id>. Results are grouped per device, with independent nextCursor values; paginate each device separately. Unavailable devices and partial coverage are explicit. Remote session IDs can be passed directly to get_chat_history. Local-only remains the default.';
 
 export function historyPayload(
   result: XdtHelperToolResult,
@@ -137,7 +141,9 @@ export function registerHistoryDevicesTool(
     name: "list_history_devices",
     category: "history",
     description:
-      "Discover computers for history queries. Returns exact device IDs, names, availability and reasons for unavailable devices. Does not enable remote access or read offline caches. Ownership-scoped callers cannot expand their history access.",
+      deps.history.remote
+        ? "Discover computers for history queries. Returns exact device IDs, names, availability and reasons for unavailable devices. Does not enable remote access or read offline caches. Ownership-scoped callers cannot expand their history access."
+        : "Discover computers for history queries. This host does not support cross-device history discovery as an initiator yet; calls return REMOTE_UNSUPPORTED, and reconnecting or updating other computers does not help. Ownership-scoped callers cannot expand their history access.",
     inputShape: {},
     handler: async () => {
       const assertCurrent = deps.history.remote?.captureAccess();
@@ -156,7 +162,7 @@ export function registerHistoryDevicesTool(
       if (!deps.history.remote)
         return errorPayload(
           "REMOTE_UNSUPPORTED",
-          "当前宿主不支持跨设备历史发现。",
+          "当前宿主尚不支持作为发起端跨设备发现历史设备（其它电脑在线也一样）；重连或升级其它电脑均无效。",
         );
       try {
         const devices = await deps.history.remote.listDevices();
@@ -196,7 +202,7 @@ export async function queryHistoryDevices(
       "当前伙伴只能查询自己的本机历史。",
     );
   if (!deps.history.remote)
-    return errorPayload("REMOTE_UNSUPPORTED", "当前宿主不支持跨设备历史查询。");
+    return errorPayload("REMOTE_UNSUPPORTED", "当前宿主尚不支持作为发起端跨设备查询历史（其它电脑在线也一样）；重连或升级其它电脑均无效。");
   if (args.device === "all" && args.cursor)
     return errorPayload(
       "INVALID_ARGS",

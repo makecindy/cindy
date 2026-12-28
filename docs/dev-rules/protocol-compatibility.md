@@ -8,6 +8,12 @@
 - **自建中转同步维护（硬性要求）**：任何影响 `packages/device-link-relay` 的改动须在同一次改动完成适配并运行 `pnpm --filter @cindy/device-link-relay run interop`。
 - **绑定飞书对话的自动化**：官方通道发送前复核用户授权、计划定义和当前对话。文字沿用 `im.send_message`；双方都声明 `feishu-cards-v1` 和 `feishu-bound-card-v1` 时才用 `feishu.create_bound_card` 新建卡片。外层请求标识关联本次调用，内层 `bound:<UUID>` 随同一张卡及其提交保存，结果未知时按原标识重放。旧服务端仍可接收文字。运行记录分别显示文字和卡片结果，静默结束记为“静默，未发送”。个人飞书仍由原转发器发送文字、失败原因和附件，定时卡片沿用同一目标，无需另行确认。
 
+## 伙伴会话活动通知
+
+`maker:remote-resources:changed` 可附带 `activity`。桌面端仅在单个伙伴主会话新增消息时发送 `{ kind: 'message', sessionId }`，仅更新已读位置时发送 `{ kind: 'read-position' }`。与其他变更合并时省略该字段。旧手机忽略新字段，旧电脑与仅发集合通知的 Host 沿用通用失效流程。中转无需升级。
+
+手机仅对单个匹配的 `teammates/bot` 主会话保留已经核验的停止能力，消息还须匹配当前会话 ID。活动通知不能证明绑定有效，发送与已读仍等刷新完成。其他变更立即使原核验失效，即使同一批次已排定刷新也要处理。
+
 ## 远程桌面文件传输
 
 仅在被控端声明 `desktopFiles: true` 且获得完整桌面控制权后使用[文件清单、分块与取消协议](protocol-compatibility/remote-desktop-files.md)。旧端继续原有图文剪贴板流程。
@@ -87,6 +93,12 @@ try {
 - 只接受同账号控制端。来源须开启远程调用并通过远程模型范围，否则返回 `REMOTE_AGENT_PROVIDER_NOT_ALLOWED`；分享来宾和供应商组任务返回 `REMOTE_AGENT_UNSUPPORTED`。Host 仍不声明 `guestRelay`、`directGuestExecution`、`runtimeSelectionReceipt` 和 `nativeHistoryTransfer`。
 - 同账号控制端不变，照旧直接发起 `open`：旧 Host 仍以 `REMOTE_AGENT_UNSUPPORTED` 拒绝，新 Host 正常启动。
 
+## 云机保留数据重装后的模型来源
+
+- 同账号电脑上的普通本地任务保留原模型、供应商和引擎。若旧设备已不可达，桌面端可用机主的 `GET /personal/cloud-computer/requests` 回执判断模型所在云机是否已更换设备。可选的 `modelSourceHashes` 最多包含同一备份链上 16 个旧设备的 SHA-256 摘要（UTF-8 的 `cindy/cloud-model-route/v1`、一个零字节、设备 ID，结果用小写十六进制）。旧服务端缺少此字段时仍使用原路径。
+- 新增仅本机可信界面可用的只读通道 `device-link:cloud-computer-restored-model`。传入原设备 ID，主进程在本地匹配唯一已绑定的新设备，返回 `{ deviceId: string | null }`。不改变列表通道。旧客户端无需调用，旧 Host 不支持时沿用原路径。发送前的模型检查和实际启动分别复核。原设备 ID 不随查询上传，摘要不传给界面。设备名、地区、在线状态均不能单独证明继承关系。
+- 新设备要在线、有当前控制权限并实时提供原模型。先将设备变更、旧原生会话编号清空和上下文交接记录写入同一事务，随后用任务自己的可用历史在新设备上建立新会话。沿用现有上下文预算，不重发已经提交的指令。换号不迁移授权，跨账号分享、模型组、固定原生历史、远程运行中的任务不走此路径。
+
 ## 远程任务的替身目录名
 
 - `maker:remote-agent:v1` 的 `open` 载荷追加可选 `acceptsWorkspaceNames: true`，由项目所在电脑声明。执行端只对带此声明的全新原生会话使用新目录名，并按原生会话编号记录；旧执行端忽略该字段，旧控制端不发送，两种组合都沿用 24 层 `p`。
@@ -125,6 +137,17 @@ try {
 
 任务错误照旧携带回退 `message`，新增 `reason: "acp-action-required"` 和可选 `actionRequired: { userMessages?, action? }`。原任务事件、消息内容和输入投影均可传递该对象，旧客户端可忽略它并使用 `message`。不新增通道或能力位，中转继续透传现有载荷。宿主日志只记录分类、已识别动作和是否提供翻译。
 
+## 远程桌面跨设备会话管控与独立锁屏
+
+- `RemoteDesktopCapabilities` 追加可选能力位 `sessionControl?: boolean` 与 `standaloneLock?: boolean`；`REMOTE_DESKTOP_CHANNEL` 追加同账号请求 `op: "sessions"`（标记为 background 调用，不抢占前台队列）、`op: "forceStop"`（可选 `peerDeviceId` 与 `lockScreen?: boolean`）及 `op: "lockScreen"`。
+- `sessions` 返回 `{ sessions: RemoteDesktopActiveSession[] }`，按 `(peerDeviceId, kind)` 聚合当前活跃桌面/交接/屏幕观察会话，不暴露租约密钥、窗口标题或屏幕内容。`forceStop` 终止匹配租约并标记为强制停止（避免被踢端静默重连），开启 `lockScreen: true` 时在终止后立即锁屏（无活跃会话时亦可执行锁屏）；`lockScreen` 在无活跃租约时直接锁定被控端系统屏幕。
+- 滚动兼容：新版控制端向未实现的旧被控端发送 `sessions` / `forceStop` / `lockScreen` 收到 `INVALID_REQUEST` / `INVALID_LEASE`（旧版解析器对未知无租约 op 先校验 `lease` 而返回 `INVALID_LEASE`）/ `CHANNEL_NOT_ALLOWED` / `DESKTOP_LOCK_UNAVAILABLE` 时，按设备与版本缓存降级状态并静默隐藏或置灰跨设备管控入口、提示升级，不再重复探测，不影响原有远程桌面连接；桌面端在启用 Standby 守护进程时同时汇合本机与守护进程会话，并兼容不识别新 op 的旧版守护进程。无新增中转帧、服务端接口或数据库迁移。
+
+## 远程电源控制扩展（关机与动作能力协商）
+
+- `WOL_WAKE_CHANNEL`（`device-link:wol:wake:v1`）的 `op: "power"` 将动作集合从 `sleep | restart` 扩展为 `sleep | restart | shutdown`，沿用同账号授权及本机「允许远程电源控制」显式开关。
+- `profile` 与 `probe` 响应追加可选字段 `supportedPowerActions?: ('sleep' | 'restart' | 'shutdown')[]`。新版控制端在 `remotePowerEnabled === true` 且未收到 `supportedPowerActions` 时按旧端回退为 `['sleep', 'restart']`，不展示关机入口；旧控制端忽略新增字段，继续按原有 `remotePowerEnabled` 逻辑工作。不新增中转帧或数据库迁移。
+
 ## 企业与个人媒体模型
 
 Desktop 在 BYOK v3 目录请求头中声明 `byok_media_passthrough`，只接收服务端回显能力的直通模型。目录把完整别名、模态和接口系列单独存进 `mediaModels`，允许只有媒体的供应商。旧版加载失败时重拉目录。
@@ -151,6 +174,14 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 
 仅当前企业目录明确绑定的 Anthropic Messages 模型使用目录思考档位。ACP `session/new`、`session/load`、`session/resume`、`session/prompt` 可附带 `_meta.cindy.byokModelEffort: { efforts, effort }`，其中 `efforts` 是目录声明的有效档位，`effort` 是当前任务档位，未指定时为 `null`。未声明有效档位时省略此扩展。插件可以忽略它，宿主不要求回执，也不为这条路径调用 `session/set_config_option`。本机转发向缺少 `output_config.effort` 的请求补入当前档位，保留插件提交的字段；其他 ACP 任务和非绑定转发沿用原来的请求和配置协商。
+
+### 插件引擎的速度档位
+
+`PUT /harnesses` 的模型可选字段 `speeds` 取 `standard`、`fast`、`ultrafast` 的子集，宿主按此顺序去重；仅有标准速度时省略。旧宿主忽略该字段，未声明的旧插件只有标准速度。跨设备引擎目录原样携带规范化后的 `speeds`，旧控制端忽略，旧执行端不返回，因此不会显示速度开关。
+
+会话中的档位以 ACP `category: "speed"` 的配置项为准，缺少分类时按 `id: "speed"` 识别。任务、草稿、自动化和协作成员沿用既有 `fastMode` / `fast` 字段，不新增通道。用户显式选择模型不支持的档位时返回 `INVALID_PARAMS`，消息带 `[ACP_SPEED_UNAVAILABLE]`；沿用旧偏好时收敛到该模型的合法档位。插件发起任务的路由配置仍要求标准速度，兼容旧手机的校验。
+
+调用方默认带上的 `fastMode: false` 不算显式选择标准速度：模型没有标准档时收敛到它提供的档位。只有直接切换速度或运行时指令明确要求标准速度时才报错。`maker:set-model` 带 `taskChoice` 且模型未变时，`false` 保留任务已有速度，因此旧手机只改思考档位不会关掉加速。跨设备启动插件引擎时 `fastMode` 可为 `ultrafast`，旧执行端忽略该值并以默认速度启动。会话准入用 `fastMode` 表示用户直接指定的速度，用 `carriedFastMode` 表示继承、已保存或自动选路带来的速度；后者以及 `configStaged` 的切换一律收敛。模型声明只有 `standard` 时覆盖此前从会话学到的加速档。远程创建协作成员时，请求可带 `fastModeCarried: true`，表示 `fastMode` 只是偏好；旧执行端忽略该标记，仍按显式速度处理。手机创建插件引擎成员时用 `carriedFast` 传递角色里保存的速度，旧宿主忽略该字段并以标准速度创建。供应商分享的访客看不到 `speeds`，执行端固定用标准速度启动，并拒绝访客切换到加速档位。
 
 ### 手机控制任务所在电脑时的企业 BYOK 选模
 
@@ -232,10 +263,16 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - 同账号普通 device-link 通道开放 `maker:worker:project-context`，请求与本机相同（`leadSessionId`，可选 `directory`）；首读返回项目上下文，选目录返回该目录的探测结果。主机按当前 owner 验证 Lead、拒绝 SSH 与共享访客；跨账号 scoped peer 不进入普通 allowlist。`maker:worker:project-label` 仍只供本机。远控全局最近列表最多取 50 条，Worker 项目历史最多 10 条；分支/目录浏览沿用现有通道。
 - `maker:worker:create` 和 `maker:session:enable-orca` 沿用 `workingDir`、`projectPath`、`worktree` 字段。无 `executionDeviceId` 且带项目字段时，写入前必须再次确认上述能力，与已有模型组/开启协同的能力复核合并；缺位、读取失败或非真值均拒绝，不能删字段后在默认目录建 Worker。#6588 之前的旧宿主可能静默忽略字段、#6588 后至本功能前会拒绝远端项目字段；新控制端对这两种旧端均不显示项目选择、不发送项目字段。旧控制端连接新宿主仍沿用旧默认行为。指定另一台运行设备的 `workingDir` 仍按既有执行设备语义处理。项目与 worktree 由 Lead 所在电脑校验和创建，失败补偿由其现有生命周期负责，不依赖控制端连接；结果未知不自动重发。
 
+## 插件引擎用量窗口超过上限
+
+插件引擎上报的 `windows` 超过 24 条时，本机只保留前 24 条并标记 `windowsTruncated: true`，仅供本机显示，不用于选择、限制或停用账号。旧版本会忽略这个标记并按残缺的列表调度，因此 `maker:get-plugin-engine-usage` 与 `maker:subscription-accounts` 的跨设备响应、供应商分享额度和本机保存的用量快照都不带这些窗口，只保留余额。控制端除余额外看到的结果与旧版整份拒绝时一致。Desktop 与 Node Host 共用同一处响应投影，不新增通道、字段协商或往返。
+
 ## 跨账号供应商分享插件配额窗口的模型范围
 
 - `provider-share:insights:v1` 的 `quota.accounts[].windows[]` 追加可选 append-only 字段 `models?: string[]`（最多 200 项、每项 1–256 字符、去重清洗；缺省表示不限模型，空数组表示不匹配任何模型），供多配额池插件引擎（如 Antigravity）在跨账号分享时保留各窗口所属模型 ID。
 - 旧接收端的 Zod 校验（非 `.strict()`）自动忽略未知字段，正常解析其余额度；新接收端智能路由优先按显式 `models` 匹配，不以窗口的周期分类决定模型范围；缺省时仍按整账号限额，仅对已知 Antigravity 的旧版模型分组标签（`labelHasModelScope` / `scopedLabelAppliesToModel`）隔离模型池，避免单一子池耗尽误判其他模型池为 `limited`。不新增通道或往返，自建中转按原通道透传。
+- Claude / OpenAI 分享额度的 `quota.accounts[]` 追加可选 `capacityTier?: string`（`[a-z0-9-]`，1–32 字符），值为 `normalizeCapacityPlanTier` 的档位键（如 `max-5x`、`team`、`pro-lite`），只用于合并余量时的容量加权；仅在原额度阅读授权下发送，不附带套餐原文、账号标识或身份。供应组成员电脑经 `quota-account` 返回的同名字段按同一格式校验后透传。旧接收端忽略字段；旧分享端缺省或格式不符时，新接收端按同供应商账号的容量估算，不影响额度展示。
+- 同账号手机的被动选路预览（`model-groups:resolve`，`passiveQuota: true`）返回的 `sharedQuotaAccounts` 由仅含 OpenAI 分享扩展为同时包含 Claude 分享，并追加同名 `capacityTier`。旧手机忽略档位，按已有匿名账号窗口汇总；新手机连接旧电脑收不到 Claude 分享的账号时，沿用原代表读数。
 - Antigravity 好友分享额度的 `quota.accounts[]` 追加可选 `routing: { models: string[], coolingScopes: Record<string, number> }`，仅在原额度阅读授权下发送。模型限于同次已披露额度窗口的模型 ID（最多 200 项），并经宿主账号准入及模型目录校验；冷却只保留账号级及这些模型对应的作用域和截止时刻（最多 64 项）。不附带账号标识、身份或错误详情。旧接收端忽略字段并保留额度展示；新接收端在任一可读账号缺失或无法解析该信息、或仍含旧版仅标签分池窗时，沿用原代表账号选路。默认模型及没有目标模型额度证据时仍沿用原处理。无需新通道、往返或存量插件迁移。
 
 ## Lead 所在电脑的独立 Worker 对话目录
@@ -319,6 +356,13 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - Desktop 查看端只在开关开启且建链回执声明 `view-package-v1` 时协商代码包。校验完整包后按执行设备、安装版本、入口及摘要复用内存缓存，并为每个 View 单独请求挂载许可。每个 View 沿用独立来源和既有帧校验；关闭、断链或宿主拒绝后不再提供该 View 的文件。原有单文件请求和未协商时的提示沿用旧行为。
 - 手机查看端仅在实验开关开启、现有原生文件清单接口可用并且链路协商成功时声明代码包支持。包块、校验与每个 View 的挂载复核沿用电脑端流程。手机在私有缓存为每个 View 生成独立文件清单，保留原路径，关闭或链路失效后停止服务。旧原生端不协商代码包，插件视图提示在电脑上打开。
 
+## 交互视图页面复用
+
+- 沿用 `maker:mcp-apps:v1`，不新增 channel 或建链能力。查看端打开卡片时，可在 `open` 请求追加 `htmlCacheHashes`，列出本次运行中从同一执行设备收到的页面 HTML 的 SHA-256（小写十六进制，最多 8 个）。`open-session` 为严格校验，不追加该字段。
+- 执行端仍先完成授权、来源和 CSP 校验并读取当前页面。摘要命中时返回 `htmlRef` 且 `html` 为空，未命中时返回完整 `html`。CSP、权限、View 身份和 SDK 每次都按当前状态返回，不随页面复用。本机打开和代码包文档不使用该字段。
+- 查看端自行计算收到内容的摘要，按账号和执行设备隔离，只在内存中保留，最多 8 个页面、合计 4 Mi 字符，短于 16 Ki 字符的页面不保留。引用无法对应时关闭该 View，不带摘要重新打开一次；仍无法对应则报 `MCP_APP_INVALID_DOCUMENT`。
+- 旧执行端的 `open` 校验会丢弃未知字段并返回完整页面；旧查看端不发送该字段，行为不变。两端都更新后才减少重复传输。
+
 ## 插件交互视图远程文件
 
 - 沿用 `maker:mcp-apps:v1`，不新增 channel 或建链能力。同账号查看端仅在插件卡片的 `open` 请求追加 `files: 1`；旧执行端的 `open` 校验会丢弃未知字段，按原样返回 `MCP_APP_FILES_LOCAL_ONLY`。`open-session` 为严格校验，不追加该字段。
@@ -387,6 +431,7 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 ## 手机端原子新建任务与快速入队回执
 
 - 新增同账号 Device Link 交互通道 `maker:session:create-and-enqueue`（`CREATE_SESSION_AND_ENQUEUE_CHANNEL`），沿用 `maker:create-session` 同等的 `workingDir` 路径守卫与 SSH 目录解析；Desktop 与 Node Host 共用零 Electron 核心 `sessionCreateAndEnqueueCore.ts`，按 `(id, firstMessage.clientId)` 幂等在电脑本地一次完成会话检查、模型组解析、供应商登录态校验、worktree 异步准备（`handoffProvisioningHolder` 后台建库与落盘不阻塞回包）、建库与首条消息持久化入队，并返回 `{ status: 'accepted' | 'archived' | 'deleted', sessionId, workDir, agentKind, session, projection }`。
+- 回执里 `session` 的时间字段与 `local-db:sessions:get` 一样是 ISO 字符串，不得直接返回数据库行。旧电脑端在立即启动运行时和重试命中已有任务时会返回数据库行：没有 `createdAt` / `updatedAt`，`userSendAt` 等是毫秒数。手机端写入列表前用 `withIsoSessionTimes` 转换，缺失的时间沿用本地乐观行；旧手机端连新电脑端时直接收到 ISO 时间。
 - 旧被控端对该通道返回 `CHANNEL_NOT_ALLOWED` / `UNKNOWN_CHANNEL` / `UNSUPPORTED_CAPABILITY` 时，手机端按 `(deviceId, connectionEpoch)` 记录不支持并立即回退至既有分步新建流程，无感知降级；旧控制端不调用该通道，行为不变。
 - 既有通道 `maker:input:enqueue` 在远控调用路径追加可选返回字段 `inputDeliveryVersion: 1` 与 `accepted: true`（仅增量扩展，旧控制端忽略未知字段）；对带 `durableDelivery: true` 的远控入队，电脑端在幂等落库后立即返回回执，将远端 OSS 附件二次物化、auto-title 资格预检与 Agent 唤醒后移至异步阶段。无 relay 帧变更或数据库迁移。
 
@@ -411,6 +456,11 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - `REMOTE_INVOKE_ALLOWLIST` 与 `BACKGROUND_INVOKE_CHANNELS` 追加既有通道 `maker:provider:models-auto-refresh`；不进入分享访客白名单（`SHARE_LIGHTWEIGHT_INVOKE_CHANNELS`、`sharedTaskDispatch`、`providerShareDispatch`），且桌面 `providerHandlers` 仅对同账号 owner 控制端（`isDeviceLinkInvoke() && readDeviceLinkModelSelectionOrigin() === 'owner'`）放行，并由 `providerModelRefreshCore` 限定仅接受 `'model-selector-open'`，异步触发受 30 分钟冷却与 ETag 条件请求保护的刷新后立即返回 `{ ok: true }`，目录或供应商模型实际变化时经既有 `maker:provider:changed` 推送同步给控制端。
 - 旧被控端或未挂载该通道的 Node Host 返回 `CHANNEL_NOT_ALLOWED` / `DEVICE_LINK_CHANNEL_NOT_ALLOWED` 时，手机端与远控桌面端按连接/设备静默缓存不支持状态并降级为既有只读拉取，不重试刷屏也不报错；旧控制端不调用该通道，行为不变。无新通道名、relay 帧或数据库迁移。
 
+## 文件读取的编码标记（`notUtf8`）
+
+- `file-browser:remote-op` 与 SSH 文件服务的 `readFile` 结果追加可选布尔字段 `notUtf8`，表示正文无法按 UTF-8 无损解码。编辑器据此只读打开；截断读取时，末尾不完整的字符不算。
+- 旧控制端忽略该字段，保存时仍由被控端返回 `FILE_NOT_UTF8` 拒绝。旧被控端不返回该字段，新控制端在正文含 U+FFFD 时按只读处理，因此原本就含有该字符的文件此时也只读。SSH 主机随文件服务打包版本更新。
+
 ## 移动端视频兼容转码（`videoCompat`）与流式上传复用（`reusable`）
 
 - `device-link:file-peer` 的 `open`、`device-link:media:fetch` 及 `file-browser:remote-op` 的 `exportFileStart` 均追加可选 append-only 字段 `videoCompat?: 'mp4'`；`device-link:media:fetch` 与 `exportFileStart` 另追加可选布尔字段 `reusable?: boolean`（`exportFileStart` 还接受可选 `skipCache?: boolean`，`exportFileStatus` 在完成态追加可选 `mimeType?: string`）。非 `'mp4'` 的 `videoCompat` 静默忽略并回退原文件，不拒绝请求。
@@ -432,11 +482,15 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 同账号 Agent-Net 手机预览在 `device-link:media:fetch` 的 `prepareOnly: true, metadataOnly: true` 请求上可追加 `mediaStart: 'image' | 'video'`。仅在显式请求时，电脑可随元数据带回不超过 512 KiB 的完整图片，或在 `transferRequired: true` 的视频上带回 `playbackOffset: 0` 和 `playbackBase64`（开头最多 128 KiB）。缓存复核、缩略图、普通文件导出与共享任务沿用原路径。仅收到元数据的手机继续用原文件通道。未发送新字段的旧手机行为不变。
 
+视频封面沿用 `device-link:media:fetch` 的 `{ url, prepareOnly: true, metadataOnly: true, thumbnail: true }`，不加新字段。目标是电脑本机的视频时，电脑随响应带回 `mimeType: 'image/jpeg'` 的 `inlineBase64` 小图；取不到画面、SSH 文件或旧电脑只返回元数据，不传视频内容，控制端显示文件图标。控制端只认 JPEG 封面，不为封面下载原片。
+
 同账号手机在中继上点开原图时可额外传 `inlineOriginal: true`。电脑仍要求 `mediaStart: 'image'`，此时图片上限为 768 KiB，对应手机已支持的 1 MiB Base64 上限。请求走后台数据通道。旧电脑忽略字段，旧手机及其他路径保留原上限。
 
 iOS 消息内播放可在 `mediaStart: 'video'` 时请求 `playbackPreview`，值为 `mobile` 或 `compact`。仅同账号、非共享、非兼容转码的 MP4 可用。Mac 对 4–128 MiB、3–150 秒且原码率较高的片段按需生成预览。用授权句柄复制，在私有临时目录里转换，结束时清理。转换失败、预览过大、繁忙或不支持时返回原画。桌面仅在实际返回预览时回传档位，使用独立的版本和长度。缓存按账号、对端、授权代次、源版本和档位隔离，限制为四项、每项 16 MiB，空闲十分钟过期。原画按钮与下载重新请求原文件。
 
-只有收到预览标记的播放流才在后续分块附上相同档位。每次都重新校验权限与文件。若缓存过期、换代或返回档位不同，不得将原片字节拼到预览中。预览播放报错时可重新打开原画。中继按近期四个连续完整块的有效速度选择下一段视频的档位。无样本时往返至少 200 ms 才请求预览，直连及未知路径保留原画。换网和退出账号时清除样本。
+只有收到预览标记的播放流才在后续分块附上相同档位。每次都重新校验权限与文件。若缓存过期、换代或返回档位不同，不得将原片字节拼到预览中。预览播放报错时可重新打开原画。中继按近期四个连续完整块的有效速度选择下一段视频的档位。无样本时往返至少 200 ms 才请求预览，直连及未知路径先播原画。换网和退出账号时清除样本。
+
+iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度估算剩余下载时间。已连续收到至少 2 秒内容，且留 15% 余量仍能在播完前下完，就短暂取消系统等待并开播。全屏仅在用户点过播放后生效。开头 2.5 秒后若估计原画等待明显长于电脑转换时间，手机在后台用同一 `mediaStart: 'video'` 请求附带 `playbackPreview`，不区分直连和中继，每个原画流最多一次。原画照常下载。预览就绪时仍未开播且估计还要等 8 秒以上才切换，否则关闭预览流。用户选过原画后不再自动切换。此行为只在手机端决定，不增加字段，旧电脑或不支持转换的电脑返回原画时忽略。
 
 视频首块验证通过后，后续读在同一通道、相同准备标志之上使用 `playbackRange: { start, end, version }`（闭区间，每次最多 256 KiB）。每次重新授权和检查文件版本，响应的 `size` 是完整文件大小，`playbackOffset` 是此次起点。缺失能力且版本一致时切回旧分块，版本、大小、偏移或内容长度不匹配时终止。视频分块沿用文件并发限额且不重放缓存结果。仅同账号手机主动标记的中继当前块走普通通道，预读继续走后台。手机保留最近验证的最多十二块和首段，复用最多两个已经发出的短试读。关闭播放时释放。
 
@@ -469,3 +523,16 @@ iOS 消息内播放可在 `mediaStart: 'video'` 时请求 `playbackPreview`，�
 
 - `RemoteDesktopCapabilities` 追加可选 append-only 字段 `extendedKeys?: boolean` 与 `switchInputSource?: boolean`；`DESKTOP_KEY_CODES` 追加 `DESKTOP_EXTENDED_KEY_CODES`（`CapsLock`、`ShiftRight`、`ControlRight`、`AltRight`、`MetaRight`）；`RemoteDesktopRequest` 与 `REMOTE_DESKTOP_CHANNEL_OPS` 追加 `{ op: "switchInputSource", lease }`（归入既有 `device-link:remote-desktop:v1` 通道与数据通道，不进入原始 `DesktopInput` 事件联合类型，不新增 relay 帧）。`handoffWindowCapabilities` 透传两项能力，`liveScreenCapabilities` 不声明这两项。
 - 新控制端连接旧被控端（未声明 `extendedKeys: true`）时：桌面物理键直通仅发送原有基础键位，仍将 `*Right` 折叠为 `*Left` 且不发送 `CapsLock`；未声明 `switchInputSource: true` 时，「切换远端输入法」动作按被控端平台回退发送标准快捷键（Windows 为 `MetaLeft+Space`，macOS/Linux 为 `ControlLeft+Space`），不发新 op。旧控制端安全忽略新增能力字段，行为不变。
+
+## 代输入实时画面的输入框识别
+
+- 代输入单窗口画面复用既有 `editableClick` 能力位与 `{ op: "editableClick" }` 请求，字段、返回结构与通道不变：`handoffWindowCapabilities` 透传该能力，被控端在代输入会话中放行该 op，坐标只按被交出的窗口换算，点不属于该窗口、窗口已换进程或屏幕已锁定时一律返回非输入框。设备画面（`liveScreen`）仍不声明也不放行。
+- 新控制端连接旧被控端时，旧端在代输入会话中拒绝该 op，控制端忽略这次失败，仍可用工具栏键盘按钮；旧控制端不会在代输入画面里发送该 op，行为不变。
+
+## 记忆整理运行记录（`maker:memory:tidy-status:v2`）
+
+本机 Host 通道按合同指纹精确匹配，`maker:memory:tidy-status` 与 `maker:memory:tidy-set-cadence` 的 v1 返回结构不变。v2 只追加可选 `recentRuns`，最多 20 条，每条只含触发方式、起止时间、结果和固定的原因分类。Desktop 仅在 Host 声明的 v2 指纹一致时改用 v2，否则回到 v1，整理设置照常可用，只是不显示运行记录。旧 Desktop 继续读取 v1，Host 在 v1 返回前去掉 `recentRuns`。
+
+## 让另一台电脑等到空闲再安装更新
+
+- 沿用 `device-link:peer-app-update:v1`，只追加可选字段与 `cancel-idle-install` 动作；仅当对方在 `status` 声明 `idleInstallSupported: true` 时使用，旧端仍按原 `install` 立即安装。约定见[等到空闲再安装更新](protocol-compatibility/peer-app-update-when-idle.md)。

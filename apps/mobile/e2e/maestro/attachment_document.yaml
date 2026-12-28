@@ -1,0 +1,25 @@
+appId: ${APP_ID}
+---
+- assertVisible:
+    id: "${CHIP_ID}"
+- tapOn:
+    id: "${CHIP_ID}"
+- extendedWaitUntil:
+    visible:
+      id: "preview.documentPage"
+    timeout: 10000
+- assertVisible:
+    id: "message.imageLightbox"
+- assertVisible:
+    id: "preview.header"
+- assertVisible:
+    id: "preview.title"
+    text: '^${DOCUMENT_NAME}$'
+- tapOn:
+    id: "preview.close"
+- extendedWaitUntil:
+    notVisible:
+      id: "message.imageLightbox"
+    timeout: 10000
+- assertVisible:
+    id: "${CHIP_ID}"

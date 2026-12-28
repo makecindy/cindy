@@ -13,8 +13,11 @@ import {
   modelGroupResolveResultFromRemote,
   type ModelGroupResolveResult,
 } from '../../shared/modelGroups.js';
+import { PLUGIN_ENGINES_INVOKE, pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { buildModelGroupRouteNote } from '../../shared/modelGroupRouteNoteText.js';
+import type { SupportedLocale } from '../../shared/locale.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { readClaimedUiLanguage } from './uiLanguageErrorNote.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { workingDirEquals } from '../../shared/workingDir.js';
 import { createLogger } from '../logger.js';
@@ -33,7 +36,7 @@ export interface SessionCreateAndEnqueueExistingRow {
   fastMode?: boolean | 'ultrafast' | null;
   agentDeviceId?: string | null;
   remoteHostId?: string | null;
-  userSendAt?: number | null;
+  userSendAt?: string | null;
   workingDir?: string | null;
   worktreePath?: string | null;
   projectDir?: string | null;
@@ -120,7 +123,7 @@ export interface SessionCreateAndEnqueuePorts {
     resolved: ResolvedModelRouteResult,
     options?: { skipBind?: boolean },
   ): Promise<void>;
-  writeModelGroupRouteNote(sessionId: string, resolved: ResolvedModelRouteResult): Promise<void>;
+  writeModelGroupRouteNote(sessionId: string, resolved: ResolvedModelRouteResult, locale?: SupportedLocale): Promise<void>;
   checkProviderAuth?(
     agentKind: CreateSessionAndEnqueueRequest['agentKind'],
     draft: CreateSessionAndEnqueueRequest,
@@ -751,6 +754,12 @@ export async function runSessionCreateAndEnqueue(
                         baseRepo: plan.baseRepo,
                         workingDir: existingRequest.worktree.workingDir,
                         ...(plan.sourceBranch ? { sourceRef: plan.sourceBranch } : {}),
+                        ...(existingRequest.worktree.sparseProfile ? { sparseProfile: existingRequest.worktree.sparseProfile } : {}),
+                        ...onDemandWorktreeRequest(
+                          existingRequest.worktree.onDemand === true && !existingRequest.orcaEnable,
+                          existingRequest.agentKind,
+                          existingRequest.agentDeviceId,
+                        ),
                         fastWaitMs: 0,
                         assertCurrent: ports.assertOwnerCurrent,
                         reconcileExistingRegistration: true,
@@ -1027,7 +1036,7 @@ export async function runSessionCreateAndEnqueue(
     ports.assertOwnerCurrent();
 
     if (routedModelGroup && resolvedModelRoute) {
-      void writeAcceptedRouteNote(ports, sessionId, resolvedModelRoute);
+      void writeAcceptedRouteNote(ports, sessionId, resolvedModelRoute, readClaimedUiLanguage(request.firstMessage) ?? undefined);
     }
 
     return {
@@ -1096,9 +1105,10 @@ async function writeAcceptedRouteNote(
   ports: SessionCreateAndEnqueuePorts,
   sessionId: string,
   resolved: ResolvedModelRouteResult,
+  locale?: SupportedLocale,
 ): Promise<void> {
   try {
-    await ports.writeModelGroupRouteNote(sessionId, resolved);
+    await ports.writeModelGroupRouteNote(sessionId, resolved, locale);
   } catch (error) {
     const code = modelGroupSettlementFailureCode(error);
     if (code) log.warn('session create model group route note failed %j', { code });
@@ -1108,9 +1118,9 @@ async function writeAcceptedRouteNote(
 export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
   assertOwnerCurrent(): void;
   modelGroupNoteText: {
-    t(key: string): string;
-    locale(): string;
-    locationName(agentDeviceId: string): string;
+    t(key: string, locale?: SupportedLocale): string;
+    locale(): SupportedLocale;
+    locationName(agentDeviceId: string, locale?: SupportedLocale): string;
   };
   getExistingSession(sessionId: string): Promise<SessionCreateAndEnqueueExistingRow | null>;
   dispatchLocal(channel: string, args: unknown[]): Promise<unknown>;
@@ -1318,20 +1328,36 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
         });
       }
     },
-    async writeModelGroupRouteNote(sessionId, resolved) {
+    async writeModelGroupRouteNote(sessionId, resolved, requestedLocale) {
       if (
         resolved.outcome !== 'routed' || !asRecord(resolved.route) ||
         !asNonEmptyString(resolved.groupName) || !asNonEmptyString(resolved.modelName) ||
         !asNonEmptyString(resolved.sourceName) || !asNonEmptyString(resolved.why)
       ) return;
       const { t, locale, locationName } = deps.modelGroupNoteText;
+      const noteLocale = requestedLocale ?? locale();
       const result = modelGroupResolveResultFromRemote(resolved as ModelGroupResolveResult);
+      let harnessName: string | undefined;
+      if (result.outcome === 'routed' && result.route.agentKind === 'acp' && !result.route.agentDeviceId
+        && pluginEngineHostProviderIdFromProviderId(result.route.providerId)) {
+        const key = pluginEngineKeyFromProviderId(result.route.providerId);
+        const engines = await deps.dispatchLocal(PLUGIN_ENGINES_INVOKE.LIST, []).catch((error: unknown) => {
+          const code = modelGroupSettlementFailureCode(error);
+          if (code) log.warn('session create model group harness lookup failed %j', { code });
+          return null;
+        });
+        deps.assertOwnerCurrent();
+        if (key && Array.isArray(engines)) {
+          harnessName = asNonEmptyString(asRecord(engines.find(engine => asRecord(engine)?.key === key))?.name);
+        }
+      }
       const note = buildModelGroupRouteNote(
         result,
         '',
-        (key, values) => t(key).replace(/\{\{(\w+)\}\}/g, (match, name: string) => String(values?.[name] ?? match)),
-        locale(),
-        locationName,
+        (key, values) => t(key, noteLocale).replace(/\{\{(\w+)\}\}/g, (match, name: string) => String(values?.[name] ?? match)),
+        noteLocale,
+        id => locationName(id, noteLocale),
+        () => harnessName,
       );
       if (note) await deps.dispatchLocal(MODEL_GROUPS_IPC.ROUTE_NOTE, [{ sessionId, note }]);
     },

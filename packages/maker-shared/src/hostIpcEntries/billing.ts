@@ -36,6 +36,7 @@ export const BILLING_IPC: readonly HostIpcEntry[] = [
   { ...mainWindowWrite, channel: 'billing:create-subscription', params: [request({ request: request(purchase), idempotencyKey: id })] },
   { ...mainWindowWrite, channel: 'billing:create-tax-invoice', params: [request({
     ...source, titleType: text, title: text, deliveryEmail: text, taxId: optionalText, contactName: optionalText, contactPhone: optionalText,
+    extra: { ...request({ companyAddress: text }), optional: true },
   })] },
   { ...mainWindowWrite, channel: 'billing:create-topup', params: [request({ request: request({ ...purchase, amount }), idempotencyKey: id })] },
   { ...mainWindowRead, channel: 'billing:get-balance', params: [], result: json },

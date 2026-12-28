@@ -1,3 +1,5 @@
+import type { ComputerToolErrorCode } from '@cindy/maker-shared/tool-result-compaction';
+
 export function isUnavailableDesktopObservation(data: unknown): boolean {
   if (!data || typeof data !== 'object') return true;
   const state = data as Record<string, unknown>;
@@ -39,7 +41,7 @@ export function computerResultOutcome(
   data: unknown,
 ): {
   ok: boolean;
-  errorCode?: string;
+  errorCode?: ComputerToolErrorCode;
   outcome?: {
     status: 'confirmed' | 'unknown' | 'failed';
     next_step: 'verify_state' | 'fresh_state' | 'done';
@@ -59,7 +61,7 @@ export function computerResultOutcome(
   if (failure) {
     return {
       ok: false,
-      errorCode: typeof result.code === 'string' ? result.code : 'COMPUTER_DRIVER_ERROR',
+      errorCode: typeof result.code === 'string' ? result.code as ComputerToolErrorCode : 'COMPUTER_DRIVER_ERROR',
       outcome: { status: 'failed', next_step: 'fresh_state' },
     };
   }
@@ -128,7 +130,7 @@ export function normalizePointerAdvice(name: string, data: unknown): unknown {
   };
 }
 
-const DRIVER_BATCH_NUDGE = 'Send known next actions in one run_steps call';
+const DRIVER_BATCH_NUDGE = /Send known next actions in one run_steps call|Batch known actions with run_steps/;
 
 export function normalizeBatchAdvice(
   data: unknown,
@@ -138,7 +140,7 @@ export function normalizeBatchAdvice(
   const result = data as Record<string, unknown>;
   const hint = result.hint;
   if (typeof hint !== 'string') return data;
-  const at = hint.indexOf(DRIVER_BATCH_NUDGE);
+  const at = hint.search(DRIVER_BATCH_NUDGE);
   if (at < 0) return data;
   const before = hint.slice(0, at).trimEnd();
   let advice = '';
@@ -165,6 +167,9 @@ export function refusalAdvice(
     : typeof args.element_index === 'number' ? `element_index:${args.element_index}` : 'element_token:"…"';
   if (code === 'select_menu_would_raise_window') {
     return `Opening this dropdown in the background would raise the window. Choose the option without opening it: set_value({pid:${String(args.pid)},window_id:${String(args.window_id ?? '…')},${target},value:"<exact option text>"}). If the option texts are unknown, read them with get_window_state first. Do not click the dropdown again.`;
+  }
+  if (code === 'SYSTEM_DIALOG_REQUIRES_PERSON') {
+    return 'This is a system permission or security prompt that only the person may answer. Tell them which prompt is waiting and what it asks, then stop until they have answered it. Do not try another tool, delivery mode or the shell.';
   }
   if (name === 'zoom' && code === 'screenshot_context_missing') {
     return 'Read this window with get_window_state and include_screenshot:true before zooming. If a fresh screenshot still fails, use the full screenshot or element tokens instead of repeating zoom.';

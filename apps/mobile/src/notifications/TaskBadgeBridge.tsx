@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import { isSharedTaskPeer, type Topic } from '@cindy/device-link';
-import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import { taskInboxWakeAt } from '@cindy/maker-shared/live-task-priority';
 import type { ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { useAuth } from '@/auth/AuthContext';
@@ -16,6 +16,7 @@ import { projectOrcaQuestionRows } from '@/session/orcaQuestionRows';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { homeNavigationOwner } from '@/session/useHomeMode';
 import {
+  createMobileLiveActivityScopeMatcher,
   projectTaskBadgeCounts,
   type MobileLiveActivityFilterScope,
   type TaskBadgeCounts,
@@ -102,10 +103,23 @@ function readFilteredBadgeCounts(
   });
   if (readyPeers.size === 0 && online.length === 0 && link.status !== 'online') return undefined;
   const onlineRows = new Set(online);
+  const homeMetadata = readHomeTaskFilterMetadata(accountId);
+  const matchesScope = createMobileLiveActivityScopeMatcher(filterScope, {
+    nowMs,
+    cloudTeammateIds,
+    cindyTeammateIds,
+    homeMetadata,
+    scheduleIndex: homeMetadata?.scheduleIndex,
+    readActivity: (session) => remoteSessionStore.getSessionLiveActivity(session.id, session.deviceLinkDeviceId),
+    pendingInteractionCount: (session) =>
+      remoteSessionStore.getPendingInteractions(session.id, session.deviceLinkDeviceId).length,
+  });
   const { pendingCounts, visibleWorkers } = projectOrcaQuestionRows(
     sessions,
     remoteSessionStore,
     (session) => onlineRows.has(session) && !session.cacheSeeded && !session.pendingLocalCreation,
+    true,
+    (lead) => matchesScope(lead),
   );
   return projectTaskBadgeCounts(
     online,
@@ -120,7 +134,7 @@ function readFilteredBadgeCounts(
       inboxCompletePreviewIds: remoteSessionStore.getInboxCompletePreviewIds(),
       cloudTeammateIds,
       cindyTeammateIds,
-      homeMetadata: readHomeTaskFilterMetadata(accountId),
+      homeMetadata,
     },
   );
 }
@@ -285,12 +299,12 @@ export function TaskBadgeBridge() {
       const inbox = taskListMode === 'inbox';
       const range = filters.lastActivityFilter;
       if ((!inbox && statusFilter === 'archived') || (!inbox && range === 'all')) return;
+      const autoRuns = readHomeTaskFilterMetadata(accountId)?.autoRuns;
       let earliest = Number.POSITIVE_INFINITY;
       for (const session of remoteSessionStore.getHomeSessions()) {
         if (session.status !== 'active') continue;
         if (inbox) {
-          const until = taskSnoozeUntil(session);
-          if (until > nowMs) earliest = Math.min(earliest, until);
+          earliest = Math.min(earliest, taskInboxWakeAt(session, autoRuns?.(session), nowMs));
         }
         if (range !== 'all') {
           const activityAt = activityMsFromIso(getSessionListActivityAt(session) ?? session.createdAt);

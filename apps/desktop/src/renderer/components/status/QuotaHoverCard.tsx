@@ -3,6 +3,7 @@ import type { TFunction } from 'i18next';
 import { ArrowRightLeft, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { remainingPercentLabel } from '@/lib/quotaHeadline';
 import { computeQuotaPace, type QuotaPace } from '@/lib/quotaPace';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
@@ -52,6 +53,7 @@ export interface QuotaHoverCardTurnUsage {
 }
 
 export interface QuotaHoverCardSessionUsage {
+  cacheHitRateText?: string | null;
   costText?: string | null;
   tokensText?: string | null;
   costIsEstimate?: boolean;
@@ -151,9 +153,8 @@ function WindowBlock({
 }) {
   const titleId = React.useId();
   const usedPercent = clampPercent(window.utilization);
-  const percentText = t(showRemaining ? 'quotaCard.remainingPercent' : 'quotaCard.usedPercent', {
-    percent: Math.round(showRemaining ? 100 - usedPercent : usedPercent),
-  });
+  const percent = showRemaining ? remainingPercentLabel(100 - usedPercent) : Math.round(usedPercent);
+  const percentText = t(showRemaining ? 'quotaCard.remainingPercent' : 'quotaCard.usedPercent', { percent });
   const severity = effectiveQuotaSeverity(window);
   const severityAnnouncement =
     severity === 'crit'
@@ -221,10 +222,8 @@ function WindowBlock({
   );
 
   if (compact) {
-    const percentValue = new Intl.NumberFormat(locale, {
-      style: 'percent',
-      maximumFractionDigits: 0,
-    }).format(Math.round(showRemaining ? 100 - usedPercent : usedPercent) / 100);
+    const formatter = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 });
+    const percentValue = percent === '<1' ? `<${formatter.format(0.01)}` : formatter.format(percent / 100);
     const resetDuration = formatQuotaResetDuration(window.resetsAt, nowMs, t);
     return (
       <section
@@ -507,6 +506,11 @@ function SessionUsageSection({
   consumptionSummary: QuotaHoverCardConsumptionSummary | null;
   t: TFunction;
 }) {
+  const cacheLine = sessionUsage?.cacheHitRateText ? (
+    <div className="mt-1 text-12 text-[var(--text-secondary)]">
+      {t('usageHistory.byModel.col.hitRate')} {sessionUsage.cacheHitRateText}
+    </div>
+  ) : null;
   if (consumptionSummary && consumptionSummary.segments.length > 0) {
     const activeBarSegments = consumptionSummary.segments.filter(
       (segment) => typeof segment.sharePercent === 'number' && segment.sharePercent > 0,
@@ -555,6 +559,7 @@ function SessionUsageSection({
           </span>
         </div>
 
+        {cacheLine}
         {showSplitBar ? (
           <div
             data-testid="quota-consumption-bar"
@@ -706,6 +711,7 @@ function SessionUsageSection({
           {t('todaySpend.codex.sessionTokensLine', { tokens: sessionUsage.tokensText })}
         </div>
       ) : null}
+      {cacheLine}
       {hasMixedBreakdown ? (
         <div className="mt-1 space-y-0.5 text-12 text-[var(--text-secondary)]">
           <div>{t('todaySpend.tooltip.sessionUsed', { cost: sessionUsage.actualCostText })}</div>

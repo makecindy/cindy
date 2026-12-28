@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { execFileSync, execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -55,7 +55,7 @@ describe('buildMacOSUpdateScript structure', () => {
   });
 
   it('clear-out matches the whole bundle, verification only the main binary', () => {
-    const clearOut = script.slice(0, script.indexOf('Removing old app'));
+    const clearOut = script.slice(0, script.indexOf('Setting old app aside'));
     const verify = script.slice(script.indexOf('VERIFIED=0'));
     expect(clearOut).toContain('pgrep -f "/Applications/xdt-maker\\.app/"');
     expect(clearOut).not.toContain('pgrep -f "/Applications/xdt-maker\\.app/Contents/MacOS/"');
@@ -75,10 +75,18 @@ describe('buildMacOSUpdateScript structure', () => {
 
   it('final SIGKILL sweep sits directly before the swap with no sleep between', () => {
     const sweepIdx = script.indexOf('SIGKILL stragglers just before swap');
-    const rmIdx = script.indexOf('rm -rf "/Applications/xdt-maker.app"');
+    const setAsideIdx = script.indexOf('! mv "/Applications/xdt-maker.app" ');
     expect(sweepIdx).toBeGreaterThan(-1);
-    expect(rmIdx).toBeGreaterThan(sweepIdx);
-    expect(script.slice(sweepIdx, rmIdx)).not.toContain('sleep');
+    expect(setAsideIdx).toBeGreaterThan(sweepIdx);
+    expect(script.slice(sweepIdx, setAsideIdx)).not.toContain('sleep');
+  });
+
+  it('puts the complete new app beside the installed one before touching it', () => {
+    const stagedIdx = script.indexOf('mv "$NEW_APP" "/Applications/.xdt-maker.app.cindy-update-$$-incoming"');
+    expect(stagedIdx).toBeGreaterThan(-1);
+    expect(script.indexOf('! mv "/Applications/xdt-maker.app" ')).toBeGreaterThan(stagedIdx);
+    expect(script.slice(0, script.indexOf('SWAP FAILED — restoring the previous app')))
+      .not.toContain('rm -rf "/Applications/xdt-maker.app"');
   });
 
   it('gates the open retry on the first open having failed', () => {
@@ -93,7 +101,7 @@ describe('buildMacOSUpdateScript structure', () => {
 
   it('marks update-launched candidates so the app can recover presentation after unlock', () => {
     const openLines = script.split('\n').filter((line) => /^\s*open /.test(line));
-    expect(openLines).toHaveLength(2);
+    expect(openLines).toHaveLength(3);
     for (const line of openLines) {
       expect(line).toContain(`--args "${MACOS_UPDATE_RELAUNCH_ARG}"`);
     }
@@ -265,11 +273,12 @@ describe.runIf(isDarwin)('generated script behavior (darwin)', () => {
       expect(hung.signalCode).toBe('SIGKILL');
       expect(log).toMatch(/terminating before swap|SIGKILL stragglers just before swap/);
       expect(helper.signalCode).not.toBeNull();
-      expect(log.indexOf('terminating before swap')).toBeLessThan(log.indexOf('Removing old app'));
+      expect(log.indexOf('terminating before swap')).toBeLessThan(log.indexOf('Setting old app aside'));
       expect(fs.readFileSync(path.join(sb.appPath, 'Contents', 'version.txt'), 'utf8')).toBe('new');
       expect(log).toContain('PROCESS VERIFIED');
       expect(fs.existsSync(sb.params.lockFilePath)).toBe(false);
       expect(fs.existsSync(sb.params.zipPath)).toBe(false);
+      expect(fs.readdirSync(path.dirname(sb.appPath))).toEqual([path.basename(sb.appPath)]);
     });
   }, 60_000);
 
@@ -294,9 +303,114 @@ describe.runIf(isDarwin)('generated script behavior (darwin)', () => {
       const log = fs.readFileSync(sb.logPath, 'utf8');
 
       expect(log).toContain(`FATAL: no .app found in ${sb.params.extractDir}`);
-      expect(log).not.toContain('Removing old app');
+      expect(log).not.toContain('Setting old app aside');
       expect(fs.readFileSync(path.join(sb.appPath, 'Contents', 'version.txt'), 'utf8')).toBe('old');
       expect(fs.existsSync(sb.params.lockFilePath)).toBe(false);
     }, false);
+  }, 60_000);
+
+  it.each([
+    ['installs an update signed by the same developer', 'TEAMAAAAAA', 'TEAMAAAAAA', 'new', 'signature verified for team TEAMAAAAAA'],
+    ['rejects an update signed by another developer', 'TEAMAAAAAA', 'TEAMBBBBBB', 'old', 'SIGNATURE REJECTED'],
+    ['rejects an unsigned update', 'TEAMAAAAAA', '', 'old', 'SIGNATURE REJECTED'],
+    ['still updates an installed app without a developer team', 'not set', '', 'new', 'signature check skipped'],
+  ] as const)('%s', async (_name, installedTeam, updateTeam, version, message) => {
+    await withSandbox('launch', async (sb) => {
+      sb.params.pid = requirePid(startFakeProcess(sb, 'sleep', ['1']));
+      fs.writeFileSync(path.join(sb.binDir, 'codesign'), shellScript([
+        `if [ "$1" = -dv ]; then echo 'TeamIdentifier=${installedTeam}' >&2; exit 0; fi`,
+        `case "$*" in *'leaf[subject.OU] = "${updateTeam}"'*) exit 0 ;; esac`,
+        'exit 3',
+      ].join('\n')), { mode: 0o755 });
+
+      await runScript(sb);
+      const log = fs.readFileSync(sb.logPath, 'utf8');
+
+      expect(log).toContain(message);
+      expect(fs.readFileSync(path.join(sb.appPath, 'Contents', 'version.txt'), 'utf8')).toBe(version);
+      expect(fs.readFileSync(sb.launchRequest, 'utf8')).toBe(`${sb.appPath}\n`);
+      expect(fs.existsSync(sb.params.lockFilePath)).toBe(false);
+      expect(fs.existsSync(sb.params.zipPath)).toBe(false);
+      if (version === 'old') expect(log).not.toContain('Staging new app');
+    });
+  }, 60_000);
+
+  it('rejects a modified bundle and a different team with the system codesign', () => {
+    const script = buildMacOSUpdateScript(makeParams());
+    const requirement = script.split('\n').find((line) => line.includes('SIGNED_BY='))!.trim();
+    const verify = (team: string, target: string) => spawnSync('bash', ['-c',
+      `TEAM_ID=${team}; ${requirement}; codesign --verify --strict -R "$SIGNED_BY" "$1"`, 'verify', target]);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-upd-sign-'));
+    try {
+      const binary = path.join(root, 'tool');
+      fs.copyFileSync('/bin/ls', binary);
+      execFileSync('codesign', ['--force', '--sign', '-', binary], { stdio: 'ignore' });
+      const result = verify('TEAMAAAAAA', binary);
+      expect(result.status).toBe(3);
+      expect(result.stderr.toString()).toContain('failed to satisfy specified code requirement');
+      fs.appendFileSync(binary, 'changed');
+      expect(verify('TEAMAAAAAA', binary).status).toBe(1);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['staging the new app', '*cindy-update-*-incoming', 'STAGING FAILED'],
+    ['setting the old app aside', '*cindy-update-*-previous', 'could not set the installed app aside'],
+    ['moving the new app into place', '*/Installed/fake\\ \\(2\\).app', 'SWAP FAILED — restoring the previous app'],
+  ] as const)('keeps the old app installed and reopens it when %s fails', async (_step, failingTarget, message) => {
+    await withSandbox('launch', async (sb) => {
+      sb.params.pid = requirePid(startFakeProcess(sb, 'sleep', ['1']));
+      const failOnce = path.join(sb.binDir, 'mv-failed');
+      fs.writeFileSync(path.join(sb.binDir, 'mv'), shellScript([
+        `case "$2" in ${failingTarget}) [ -e "${failOnce}" ] || { : > "${failOnce}"; exit 1; } ;; esac`,
+        'exec /bin/mv "$@"',
+      ].join('\n')), { mode: 0o755 });
+
+      await runScript(sb);
+      const log = fs.readFileSync(sb.logPath, 'utf8');
+
+      expect(fs.existsSync(failOnce)).toBe(true);
+      expect(log).toContain(message);
+      expect(log).toContain('UPDATE NOT APPLIED — reopening the installed version');
+      expect(fs.readFileSync(path.join(sb.appPath, 'Contents', 'version.txt'), 'utf8')).toBe('old');
+      expect(fs.readFileSync(sb.launchRequest, 'utf8')).toBe(`${sb.appPath}\n`);
+      expect(fs.readdirSync(path.dirname(sb.appPath))).toEqual([path.basename(sb.appPath)]);
+      expect(fs.existsSync(sb.params.lockFilePath)).toBe(false);
+      expect(fs.existsSync(sb.params.zipPath)).toBe(true);
+    });
+  }, 60_000);
+
+  it('leaves the old app untouched when its folder is not writable', async () => {
+    await withSandbox('launch', async (sb) => {
+      sb.params.pid = requirePid(startFakeProcess(sb, 'sleep', ['1']));
+      const folder = path.dirname(sb.appPath);
+      fs.chmodSync(folder, 0o555);
+      try {
+        await runScript(sb);
+      } finally {
+        fs.chmodSync(folder, 0o755);
+      }
+
+      expect(fs.readFileSync(sb.logPath, 'utf8')).toContain('STAGING FAILED');
+      expect(fs.readFileSync(path.join(sb.appPath, 'Contents', 'version.txt'), 'utf8')).toBe('old');
+      expect(fs.existsSync(path.join(sb.appPath, 'Contents', 'MacOS', 'fakemain'))).toBe(true);
+    });
+  }, 60_000);
+
+  it('clears leftovers from an interrupted update', async () => {
+    await withSandbox('launch', async (sb) => {
+      sb.params.pid = requirePid(startFakeProcess(sb, 'sleep', ['1']));
+      const folder = path.dirname(sb.appPath);
+      for (const kind of ['incoming', 'previous']) {
+        fs.mkdirSync(path.join(folder, `.${path.basename(sb.appPath)}.cindy-update-1-${kind}`, 'Contents'), { recursive: true });
+      }
+
+      await runScript(sb);
+
+      expect(fs.readFileSync(path.join(sb.appPath, 'Contents', 'version.txt'), 'utf8')).toBe('new');
+      expect(fs.readdirSync(folder)).toEqual([path.basename(sb.appPath)]);
+    });
   }, 60_000);
 });

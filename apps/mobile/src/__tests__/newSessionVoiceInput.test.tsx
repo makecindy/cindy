@@ -3,6 +3,7 @@ import { act, createElement, createRef, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { TextInputProps, TextStyle } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ComposerVoiceShortcutEvent } from '@/session/composerKeyboardVoice';
 import { MobileComposerInputRow } from '@/session/MobileComposerInputRow';
 import {
   changeNewSessionVoiceSelection, changeNewSessionVoiceText, finishNewSessionVoiceRecording,
@@ -16,6 +17,17 @@ const native = vi.hoisted(() => ({
   platform: 'android',
   mode: 'light' as 'light' | 'dark',
   props: {} as TextInputProps,
+  shortcut: undefined as undefined | ((event: { nativeEvent: ComposerVoiceShortcutEvent }) => void),
+}));
+vi.mock('expo', () => ({
+  requireOptionalNativeModule: () => ({}),
+  requireNativeView: () => ({ children, onVoiceShortcut }: {
+    children: ReactNode;
+    onVoiceShortcut: typeof native.shortcut;
+  }) => {
+    native.shortcut = onVoiceShortcut;
+    return createElement('div', null, children);
+  },
 }));
 vi.mock('react-native', () => ({
   Platform: { get OS() { return native.platform; } },
@@ -277,7 +289,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 afterEach(() => { act(() => root?.unmount()); root = undefined; });
 
-function mountInput() {
+function mountInput(onKeyboardVoice?: (event: ComposerVoiceShortcutEvent) => void) {
   const container = document.createElement('div');
   const ref = createRef<HTMLTextAreaElement>();
   const finishVoiceRecording = vi.fn();
@@ -285,6 +297,7 @@ function mountInput() {
   function render(listening: boolean, draft: string, selection = { start: draft.length, end: draft.length }) {
     const colors = palettes[native.mode];
     act(() => root!.render(createElement(MobileComposerInputRow, {
+      onKeyboardVoice, keyboardVoiceEnabled: true,
       accessibilityLabel: 'Draft', inputTestID: 'draft', inputRef: ref,
       placeholderTextColor: colors.textTertiary,
       onChangeText: vi.fn(), onPasteImages: vi.fn(),
@@ -302,6 +315,18 @@ function mountInput() {
   };
   return { container, ref, render, inputStyle, finishVoiceRecording };
 }
+
+it('routes external keyboard releases while retaining the focused input during recording', () => {
+  const onKeyboardVoice = vi.fn();
+  const input = mountInput(onKeyboardVoice);
+  input.render(false, 'draft');
+  const original = input.ref.current;
+  native.shortcut!({ nativeEvent: { phase: 'down' } });
+  input.render(true, 'draft');
+  native.shortcut!({ nativeEvent: { phase: 'up', duration: 450 } });
+  expect(input.ref.current).toBe(original);
+  expect(onKeyboardVoice.mock.calls).toEqual([[{ phase: 'down' }], [{ phase: 'up', duration: 450 }]]);
+});
 
 describe.each(['light', 'dark'] as const)('new-session dictation input (%s)', (mode) => {
   it('hides Android native drawing while keeping streamed drafts and the same mounted input', () => {

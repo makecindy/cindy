@@ -1560,6 +1560,12 @@ export function RemoteDesktopViewerWindow() {
           >
             {preference('privacyScreen')}
             {preference('lockOnExit')}
+            {state?.ready && state.caps && !state.caps.clipboardSync && !showClipboardPanel && (
+              <div className="remote-viewer-preference">
+                <span className="remote-viewer-toggle-row">{t('remoteDesktop.clipboardSync')}</span>
+                <p>{t('remoteDesktop.settingUnsupported')}</p>
+              </div>
+            )}
             {!state?.caps?.hostIdle && (
               <FormField
                 label={t('remoteDesktop.idleLock')}
@@ -1739,33 +1745,34 @@ export function RemoteDesktopViewerWindow() {
             state.error ||
             state.status === 'reconnecting') && (
             <div className="remote-viewer-connection" data-privacy-failed={privacyFailed || undefined} role="status">
-              {stopped && state.error !== 'disconnected' && (
-                <span>{t('remoteDesktop.disconnected')}</span>
+              {stopped && (
+                <span className="remote-viewer-connection-status">
+                  {t('remoteDesktop.disconnected')}
+                </span>
               )}
               <span>
-                {state?.error
-                  ? t(
-                      state.error === 'connectionBusy' && state.caps?.connectionTakeover
-                        ? 'remoteDesktop.connectionBusyTakeover'
-                        : privacyStartUnsupported
-                          ? 'remoteDesktop.privacyStartUnsupported'
-                          : `remoteDesktop.${state.error}`,
-                    )
-                  : t(
-                      state?.controlPending && state.status !== 'reconnecting'
-                        ? 'remoteDesktop.viewer.controlPending'
-                        : connectionLabel,
-                    )}
+                {stopped && state.error === 'disconnected'
+                  ? t('settings.devices.toast.remoteSessionEnded')
+                  : state?.error
+                    ? t(
+                        state.error === 'connectionBusy' && state.caps?.connectionTakeover
+                          ? 'remoteDesktop.connectionBusyTakeover'
+                          : privacyStartUnsupported
+                            ? 'remoteDesktop.privacyStartUnsupported'
+                            : `remoteDesktop.${state.error}`,
+                      )
+                    : t(
+                        state?.controlPending && state.status !== 'reconnecting'
+                          ? 'remoteDesktop.viewer.controlPending'
+                          : connectionLabel,
+                      )}
               </span>
               {privacyFailed && (
                 <span className="remote-viewer-connection-hint">
                   {t('remoteDesktop.privacyConnectWithoutHint')}
                 </span>
               )}
-              {stopped && state.error === 'disconnected' && (
-                <span>{t('settings.devices.toast.remoteSessionEnded')}</span>
-              )}
-              {state?.error && !stopped && (
+              {state?.error && state.error !== 'handoffEnded' && (
                 <Button
                   variant="secondary"
                   className={action}
@@ -1774,7 +1781,9 @@ export function RemoteDesktopViewerWindow() {
                   {t(
                     state.error === 'connectionBusy' && state.caps?.connectionTakeover
                       ? 'remoteDesktop.takeoverConnection'
-                      : 'remoteDesktop.connect',
+                      : stopped
+                        ? 'remoteDesktop.reconnect'
+                        : 'remoteDesktop.connect',
                   )}
                 </Button>
               )}

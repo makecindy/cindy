@@ -182,6 +182,77 @@ describe('AuxiliaryModelSectionView', () => {
     expect(props.setDrafting).not.toHaveBeenCalled();
   });
 
+  it('explains a single custom fallback without raising an alert and follows the draft', () => {
+    const hint = 'settings.auxiliaryModels.singleCandidateHint';
+    const { props } = renderView({ models: [AUTO_AUXILIARY_MODEL_CHAIN[0]] });
+    expect(screen.getByText(hint)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByLabelText('settings.auxiliaryModels.fallback1.ariaLabel:pick'));
+    expect(screen.queryByText(hint)).toBeNull();
+    expect(props.persistModels).not.toHaveBeenCalled();
+    cleanup();
+    renderView();
+    expect(screen.queryByText(hint)).toBeNull();
+  });
+
+  it.each(['route', 'merged'] as const)('counts members for a single %s selection and updates the draft hint', kind => {
+    const hint = 'settings.auxiliaryModels.singleCandidateHint';
+    const group = option('route:r1', 'sroute:mine', 'My group');
+    const withMembers = (members: number): AuxiliaryModelOption => ({
+      ...group, route: { kind, name: group.group, members },
+    });
+    const { props, view } = renderView({ models: [group.id], options: [withMembers(3)] });
+    expect(screen.queryByText(hint)).toBeNull();
+    view.rerender(<AuxiliaryModelSectionView {...props} options={[withMembers(1)]} />);
+    expect(screen.getByText(hint)).toBeTruthy();
+    view.rerender(<AuxiliaryModelSectionView {...props} options={[withMembers(0), ...OPTIONS]} />);
+    expect(screen.queryByText(hint)).toBeNull();
+    fireEvent.click(screen.getByLabelText('settings.auxiliaryModels.fallback1.ariaLabel:pick'));
+    expect(screen.getByText(hint)).toBeTruthy();
+  });
+
+  it('does not assume a single candidate when the host omits route metadata', () => {
+    const group = option('route:r1', '', 'My group');
+    renderView({ models: [group.id], options: [group] });
+    expect(screen.queryByText('settings.auxiliaryModels.singleCandidateHint')).toBeNull();
+  });
+
+  it('explains Auto-review billing priority and disabling Cindy AI in both modes', () => {
+    renderView({ models: [PICKED_PIN] });
+
+    expect(screen.getByText('settings.auxiliaryModels.autoReviewBillingHint')).toBeTruthy();
+    expect(screen.getByText('settings.auxiliaryModels.autoReviewDisableCindyHint')).toBeTruthy();
+    cleanup();
+
+    renderView();
+
+    expect(screen.getByText('settings.auxiliaryModels.autoReviewBillingHint')).toBeTruthy();
+    expect(screen.getByText('settings.auxiliaryModels.autoReviewDisableCindyHint')).toBeTruthy();
+  });
+
+  it('localizes the Auto-review billing and disabling-provider explanations for every desktop language', () => {
+    const root = join(__dirname, '../../../i18n/locales');
+    const languages = readdirSync(root);
+    expect(languages.length).toBeGreaterThan(10);
+    const english = JSON.parse(readFileSync(join(root, 'en', 'common.json'), 'utf8')).settings.auxiliaryModels;
+    expect(english.autoReviewBillingHint).toMatch(/balance/);
+    expect(english.autoReviewBillingHint).toMatch(/OpenAI subscription/);
+    expect(english.autoReviewDisableCindyHint).toMatch(/global/);
+    const zhCN = JSON.parse(readFileSync(join(root, 'zh-CN', 'common.json'), 'utf8')).settings.auxiliaryModels;
+    expect(zhCN.autoReviewBillingHint).toMatch(/余额/);
+    expect(zhCN.autoReviewBillingHint).toMatch(/OpenAI 订阅/);
+    expect(zhCN.autoReviewDisableCindyHint).toMatch(/全局/);
+    for (const language of languages) {
+      const copy = JSON.parse(readFileSync(join(root, language, 'common.json'), 'utf8')).settings.auxiliaryModels;
+      expect(copy.autoReviewBillingHint, language).toBeTruthy();
+      expect(copy.autoReviewDisableCindyHint, language).toBeTruthy();
+      expect(copy.autoReviewBillingHint, language).not.toMatch(/{{/);
+      expect(copy.autoReviewDisableCindyHint, language).not.toMatch(/{{/);
+      if (language !== 'en') expect([copy.autoReviewBillingHint, copy.autoReviewDisableCindyHint], language)
+        .not.toEqual([english.autoReviewBillingHint, english.autoReviewDisableCindyHint]);
+    }
+  });
+
   it('shows the sign-in hint and does not seed Cindy AI defaults when signInHint is set', () => {
     renderView({ drafting: true, signInHint: true });
 

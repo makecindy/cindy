@@ -153,6 +153,47 @@ describe('native realtime calls', () => {
     expect(f.controller.getSnapshot().phase).toBe('idle');
   });
 
+  it('tracks the server-confirmed realtime model through start, switch, reconnect, missing ack, and end', async () => {
+    const f = fixture();
+    f.api.start.mockResolvedValueOnce({
+      callId: 'call-1',
+      serverModel: 'gpt-realtime-2-2026-09-01',
+    });
+    await f.controller.start({
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime',
+      voice: 'marin',
+    });
+    expect(f.controller.getSnapshot().serverModel).toBe('gpt-realtime-2-2026-09-01');
+    f.emit({ type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-01' }, 'call-1');
+    expect(f.controller.getSnapshot().serverModel).toBe('gpt-realtime-2-2026-10-01');
+    f.emit({ type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 }, 'call-1');
+    expect(f.controller.getSnapshot().serverModel).toBeUndefined();
+    f.emit({ type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-02' }, 'call-1');
+    f.emit({ type: 'realtime-reconnected' }, 'call-1');
+    expect(f.controller.getSnapshot().serverModel).toBe('gpt-realtime-2-2026-10-02');
+    f.emit({ type: 'realtime-model' }, 'call-1');
+    expect(f.controller.getSnapshot().serverModel).toBeUndefined();
+    f.emit({ type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-03' }, 'call-1');
+    f.controller.end();
+    expect(f.controller.getSnapshot().serverModel).toBeUndefined();
+  });
+
+  it('does not present the configured realtime alias as the server model when no ack model is present', async () => {
+    const f = fixture();
+    await f.controller.start({
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime',
+      voice: 'marin',
+    });
+    expect(f.controller.getSnapshot().serverModel).toBeUndefined();
+    f.controller.end();
+  });
+
   it('plays native audio directly, reports the heard duration, and does not synthesize call transcripts', async () => {
     const f = fixture();
     f.player.play.mockImplementation(async (read, _rate, onStarted) => { await read(); onStarted?.(); await new Promise(() => {}); });

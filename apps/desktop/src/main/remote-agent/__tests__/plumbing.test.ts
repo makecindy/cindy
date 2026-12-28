@@ -23,7 +23,7 @@ import {
   sharedTaskGuestForceConfirmToolCall,
 } from '../../im/shared/channelToolPolicy';
 import { mapClaudeHostedEvent } from '../controller/eventMap';
-import { execServerActions, execServerCommand } from '../controller/execServerRelay';
+import { execServerActions } from '../controller/execServerRelay';
 import { collectProjectInstructionFiles } from '../controller/projectFiles';
 import { approvalActionsFor, createRemoteAgentHandle, innerShellScript, parseStartedInfo } from '../controller/proxyHandle';
 import type { RemoteAgentRunClient } from '../controller/runClient';
@@ -61,6 +61,12 @@ it('roundtrips the project memory locator without requiring it from older sender
   expect(decodeStartOptions({ model: 'm', makerMemoryProjectDir: 7 }).makerMemoryProjectDir).toBeUndefined();
 });
 
+it('carries an Ultrafast plugin engine start to the engine computer', () => {
+  const options = { model: 'm', fastMode: 'ultrafast' } as Parameters<typeof encodeStartOptions>[0];
+  expect(decodeStartOptions(encodeStartOptions(options, 'acp')).fastMode).toBe('ultrafast');
+  expect(encodeStartOptions(options, 'codex')).not.toHaveProperty('fastMode');
+});
+
 it('only enables strict native resume for an explicit request with an original session', () => {
   const base = { model: 'm', workingDir: '/repo', resumeSessionId: 'native-1' };
   const vendorOptions = { _cindyRequireNativeResume: true, unrelated: 'private' };
@@ -93,6 +99,10 @@ it('settles a hosted task budget against this computer\'s route', () => {
   expect(hostedContextWindowBudget({ model: 'm', contextWindowBudget: 1_000_000 }, 'claude-code', 'sub', resolve))
     .toEqual({ contextWindowBudget: 800_000 });
   expect(resolve).toHaveBeenCalledWith('claude-code', 'sub', 'm', 1_000_000);
+  resolve.mockClear();
+  expect(hostedContextWindowBudget({ model: 'm', contextWindowBudget: 1_000_000 }, 'claude-code', 'sub', resolve, { guest: true }))
+    .toEqual({ contextWindowBudget: 800_000 });
+  expect(resolve).toHaveBeenCalledWith('claude-code', 'sub', 'm', 1_000_000, { guest: true });
   expect(hostedContextWindowBudget({ model: 'm', contextWindowBudget: 1_000_000 }, 'codex', null, () => null)).toEqual({});
   resolve.mockClear();
   expect(hostedContextWindowBudget({ model: 'm' }, 'pi', 'sub', resolve)).toEqual({});
@@ -837,10 +847,12 @@ describe('confirmations raised on this computer', () => {
 
 describe('exec-server relay gate', () => {
   it('maps exec-server requests to the actions checked on this computer', () => {
-    expect(execServerCommand(['/bin/zsh', '-lc', 'echo hi'])).toBe('echo hi');
-    expect(execServerCommand(['git', 'status'])).toBe('git status');
-    expect(execServerActions('process/start', { argv: ['/bin/bash', '-c', 'rm -rf /x'], cwd: `file://${root}` }, '/w'))
-      .toEqual([{ kind: 'exec', command: 'rm -rf /x', cwd: root }]);
+    const start = (argv: string[]) => execServerActions('process/start', { argv, cwd: pathToFileURL(root).href }, '/w');
+    expect(start(['git', 'status'])).toEqual([expect.objectContaining({ kind: 'exec', command: 'git status', cwd: root })]);
+    if (process.platform !== 'win32') {
+      expect(start(['/bin/zsh', '-lc', 'echo hi'])).toEqual([{ kind: 'exec', command: 'echo hi', cwd: root }]);
+      expect(start(['/bin/bash', '-c', 'rm -rf /x'])).toEqual([{ kind: 'exec', command: 'rm -rf /x', cwd: root }]);
+    }
     expect(execServerActions('fs/writeFile', { path: `file://${root}/a.txt`, dataBase64: '' }, '/w'))
       .toEqual([{ kind: 'write', path: path.join(root, 'a.txt') }]);
     expect(execServerActions('fs/readFile', { path: `file://${root}/.env` }, '/w'))
@@ -857,6 +869,32 @@ describe('exec-server relay gate', () => {
     expect(execServerActions('fs/canonicalize', { path: pathToFileURL(skills).href }, '/w')).toEqual([]);
     expect(execServerActions('fs/futureMethod', { path: pathToFileURL(skills).href }, '/w'))
       .toEqual([{ kind: 'write', path: skills }]);
+  });
+
+  it('checks a start by its program, its arguments and the command it contains', () => {
+    const gate = (mode: 'full' | 'normal' | 'plan') => new ExecutorGate(new ExecutorWorkspace({ workingDir: root }), mode, Date.now, {
+      confirmCredentials: true, homeDir: path.join(path.parse(root).root, 'Users', 'someone'),
+    });
+    const allowed = (mode: 'full' | 'normal' | 'plan', argv: string[]) =>
+      execServerActions('process/start', { argv, cwd: pathToFileURL(root).href }, root).map((action) => gate(mode).authorize(action).ok);
+    for (const start of [['cmd.exe', '/d', '/c'], ['powershell.exe', '-NoProfile', '-Command'], [path.join(root, 'bash'), '-c']]) {
+      expect(allowed('full', [...start, 'echo hi'])).toEqual([true]);
+      expect(allowed('normal', [...start, 'echo hi'])).toEqual([false]);
+      expect(allowed('plan', [...start, 'echo hi'])).toEqual([false]);
+      expect(allowed('full', [...start, 'cat .env'])).toEqual([false]);
+    }
+    const users = path.join(path.parse(root).root, 'Users');
+    for (const shell of [['bash', '--noprofile', '-c'], [path.join(root, 'bash'), '-c'], ['bash', '-e', '-c', '-u']]) {
+      expect(allowed('full', [...shell, "echo 'hi'"])).toEqual([true]);
+      expect(allowed('full', [...shell, `rm -rf '${users}'`])).toEqual([false]);
+      expect(allowed('full', [...shell, "cat '.env'"])).toEqual([false]);
+      expect(allowed('full', [...shell, "git show HEAD:a.txt; cat '.env'"])).toEqual([false]);
+    }
+    expect(allowed('plan', ['./link/../../usr/bin/ls'])).toEqual([false]);
+    expect(allowed('full', ['cmd.exe', '/c', 'rd /s /q', users])).toEqual([false]);
+    expect(allowed('normal', [path.join(root, 'tool'), 'x'])).toEqual([true]);
+    expect(allowed('plan', [path.join(root, 'tool'), 'x'])).toEqual([false]);
+    expect(allowed('plan', ['ls', '-la'])).toEqual([true]);
   });
 
   it('lets read-only exec-server operations follow the read rules (#5764)', () => {

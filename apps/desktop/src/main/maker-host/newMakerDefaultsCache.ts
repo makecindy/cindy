@@ -131,6 +131,7 @@ export function syncNewMakerDraftCache(
       providerId: route.providerId,
       modelId: route.model,
       ...(isPluginEngineEffort(route.effort) ? { effort: route.effort } : {}),
+      ...(route.fastMode ? { fastMode: route.fastMode } : {}),
       ...(route.agentDeviceId ? { deviceId: route.agentDeviceId } : {}),
     } : undefined),
     selectedRoute: route && route.harness !== 'acp' && (!appDefaultRoute || !route.agentDeviceId) ? route : undefined,
@@ -310,6 +311,7 @@ export function sanitizeRemoteSelectedPluginEngine(
     modelId,
     ...(permissionMode ? { permissionMode } : {}),
     ...(effort ? { effort } : {}),
+    ...(candidate.fastMode === true || candidate.fastMode === 'ultrafast' ? { fastMode: candidate.fastMode } : {}),
     ...(deviceId ? { deviceId } : {}),
   };
 }
@@ -422,13 +424,17 @@ export function getSelectedAppDefaultRoute(ownerScope: string): CompanionModelRo
   if (plugin && typeof plugin.providerId === 'string' && pluginEngineKeyFromProviderId(plugin.providerId)
     && typeof plugin.modelId === 'string' && plugin.modelId.trim()) {
     const deviceId = typeof plugin.deviceId === 'string' && plugin.deviceId.trim() ? plugin.deviceId.trim() : undefined;
+    const modelGroup = cache.selectedModelGroup?.type === 'route' && !cache.selectedModelGroup.deviceId
+      ? cache.selectedModelGroup.id
+      : undefined;
     return {
       harness: 'acp',
       providerId: plugin.providerId,
       model: plugin.modelId.trim(),
       effort: isPluginEngineEffort(plugin.effort) ? plugin.effort : '',
-      fastMode: false,
+      fastMode: plugin.fastMode === 'ultrafast' ? 'ultrafast' : plugin.fastMode === true,
       ...(deviceId ? { agentDeviceId: deviceId } : {}),
+      ...(modelGroup ? { modelGroup } : {}),
     };
   }
   return cache.selectedRoute;
@@ -482,6 +488,7 @@ export function getGroupAssistantPluginSelection(ownerScope: string) {
     providerId: route.providerId,
     modelId: route.model,
     effort: route.effort,
+    fastMode: route.fastMode,
     permissionMode: getSelectedNewMakerPermissionMode(ownerScope),
     deviceId: route.agentDeviceId ?? undefined,
   } : undefined);
@@ -494,6 +501,7 @@ export function getGroupAssistantPluginSelection(ownerScope: string) {
   if (selection.deviceId !== undefined && !agentDeviceId) throw new Error('Invalid plugin engine device selection');
   return { providerId: selection.providerId, model: selection.modelId,
     effort: typeof selection.effort === 'string' ? selection.effort : '',
+    fastMode: selection.fastMode === 'ultrafast' ? 'ultrafast' as const : selection.fastMode === true,
     permissionMode: isPluginEnginePermissionModeId(selection.permissionMode) ? selection.permissionMode : undefined,
     ...(agentDeviceId ? { agentDeviceId } : {}) };
 }

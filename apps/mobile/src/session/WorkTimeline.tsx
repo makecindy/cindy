@@ -1,14 +1,17 @@
-import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Animated, Easing, StyleSheet, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import type { WorkTimelineNode } from '@cindy/maker-shared/work-activity-projection';
 import { Text } from '@/components/AppText';
+import { LoopClock, LoopMotion } from '@/components/LoopMotion';
+import { SPIN_TRACKS, type LoopTrack } from '@/components/loopMotionTracks';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { fontWeight, iconSize, lineHeight, motionDuration, motionEasing, radius, spacing, typeScale, useTheme } from '@/theme';
 import { MessageListItemViewableContext } from './messageListVisibility';
 
 const styles = StyleSheet.create({
   glyph: { width: iconSize.md, height: iconSize.md, alignItems: 'center', justifyContent: 'center' },
-  ring: { position: 'absolute', width: 12, height: 12, borderRadius: radius.pill, borderWidth: 1.5 },
+  ringFrame: { position: 'absolute', width: 12, height: 12 },
+  ring: { width: 12, height: 12, borderRadius: radius.pill, borderWidth: 1.5 },
   dot: { width: 6, height: 6, borderRadius: radius.pill },
   titleBox: { minWidth: 0, flexShrink: 1 },
   title: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular },
@@ -32,21 +35,13 @@ function useWorkMotion() {
   return useLoopingAnimation(useContext(MessageListItemViewableContext) !== false);
 }
 
-function useNativeCycle(enabled: boolean, duration: number) {
-  const [progress] = useState(() => new Animated.Value(0));
-  useEffect(() => {
-    if (!enabled) return;
-    const loop = Animated.loop(Animated.timing(progress, {
-      toValue: 1, duration, easing: Easing.linear, useNativeDriver: true, isInteraction: false,
-    }));
-    loop.start();
-    return () => { loop.stop(); progress.setValue(0); };
-  }, [enabled, duration, progress]);
-  return progress;
-}
-
 const SWEEP_BANDS = [{ share: 0.42, opacity: 0.4 }, { share: 0.28, opacity: 0.5 }, { share: 0.14, opacity: 1 }] as const;
-const SWEEP_INPUT = [0, 0.6, 1];
+const SWEEP_TIMES = [0, 0.6, 1];
+
+function SweepTrack({ from, to, style, children }: { from: number; to: number; style: StyleProp<ViewStyle>; children: ReactNode }) {
+  const tracks = useMemo<LoopTrack[]>(() => [{ property: 'translateX', values: [from, to, to], times: SWEEP_TIMES }], [from, to]);
+  return <LoopMotion playing duration={motionDuration.workStepSweep} tracks={tracks} style={style}>{children}</LoopMotion>;
+}
 
 export function WorkStepText({ live, style, numberOfLines, boxStyle, children }: {
   live: boolean;
@@ -60,7 +55,6 @@ export function WorkStepText({ live, style, numberOfLines, boxStyle, children }:
   const [width, setWidth] = useState(0);
   const tone = live && motion;
   const animate = live && motion && width > 0;
-  const progress = useNativeCycle(animate, motionDuration.workStepSweep);
   const color = live ? (tone ? colors.textSecondary : colors.textPrimary) : undefined;
   const lead = width * SWEEP_BANDS[0].share / 2;
   return (
@@ -69,22 +63,20 @@ export function WorkStepText({ live, style, numberOfLines, boxStyle, children }:
       {animate && (
         <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
           style={StyleSheet.absoluteFill}>
-          {SWEEP_BANDS.map(({ share, opacity }) => {
-            const band = width * share;
-            const from = -lead - band / 2;
-            const to = width + lead - band / 2;
-            return (
-              <Animated.View key={share} style={[styles.sweepWindow, { width: band, opacity, transform: [
-                { translateX: progress.interpolate({ inputRange: SWEEP_INPUT, outputRange: [from, to, to] }) },
-              ] }]}>
-                <Animated.View style={{ width, transform: [
-                  { translateX: progress.interpolate({ inputRange: SWEEP_INPUT, outputRange: [-from, -to, -to] }) },
-                ] }}>
-                  <Text numberOfLines={numberOfLines} style={[style, { color: colors.textPrimary }]}>{children}</Text>
-                </Animated.View>
-              </Animated.View>
-            );
-          })}
+          <LoopClock playing duration={motionDuration.workStepSweep}>
+            {SWEEP_BANDS.map(({ share, opacity }) => {
+              const band = width * share;
+              const from = -lead - band / 2;
+              const to = width + lead - band / 2;
+              return (
+                <SweepTrack key={share} from={from} to={to} style={[styles.sweepWindow, { width: band, opacity }]}>
+                  <SweepTrack from={-from} to={-to} style={{ width }}>
+                    <Text numberOfLines={numberOfLines} style={[style, { color: colors.textPrimary }]}>{children}</Text>
+                  </SweepTrack>
+                </SweepTrack>
+              );
+            })}
+          </LoopClock>
         </View>
       )}
     </View>
@@ -138,7 +130,6 @@ export function WorkTimelineHeading({ title, running, elapsed }: { title: string
 function MovingHeading({ running, onRest, label }: { running: boolean; onRest(): void; label: ReactNode }) {
   const { colors } = useTheme();
   const animate = useWorkMotion();
-  const spin = useNativeCycle(animate && running, motionDuration.workGroupOrbit);
   const [settle] = useState(() => new Animated.Value(0));
   const sawOrbit = useRef(false);
   useLayoutEffect(() => {
@@ -156,15 +147,15 @@ function MovingHeading({ running, onRest, label }: { running: boolean; onRest():
   const range = [0, 1];
   return <>
     <View style={styles.glyph}>
-      <Animated.View style={[styles.ring, {
-        borderColor: running ? colors.chatCodeBorder : colors.textTertiary,
-        borderTopColor: colors.textTertiary,
+      <Animated.View style={[styles.ringFrame, {
         opacity: settle.interpolate({ inputRange: range, outputRange: [1, 0] }),
-        transform: [
-          { rotate: spin.interpolate({ inputRange: range, outputRange: ['0deg', '360deg'] }) },
-          { scale: settle.interpolate({ inputRange: range, outputRange: [1, 1.6] }) },
-        ],
-      }]} />
+        transform: [{ scale: settle.interpolate({ inputRange: range, outputRange: [1, 1.6] }) }],
+      }]}>
+        <LoopMotion duration={motionDuration.workGroupOrbit} playing={animate && running} tracks={SPIN_TRACKS} style={[styles.ring, {
+          borderColor: running ? colors.chatCodeBorder : colors.textTertiary,
+          borderTopColor: colors.textTertiary,
+        }]} />
+      </Animated.View>
       <Animated.View style={[styles.dot, {
         backgroundColor: colors.textTertiary, opacity: settle,
         transform: [{ scale: settle.interpolate({ inputRange: range, outputRange: [0.6, 1] }) }],

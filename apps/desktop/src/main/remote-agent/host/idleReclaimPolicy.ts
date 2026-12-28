@@ -185,12 +185,12 @@ export function memoryDangerThresholds(
   return { enterBytes, exitBytes };
 }
 
-type V8PressureSnapshot = Pick<
+export type V8PressureSnapshot = Pick<
   HostMemorySnapshot,
   'v8HeapUsedBytes' | 'v8HeapLimitBytes' | 'v8CodeCommittedBytes' | 'v8CodeLimitBytes'
 >;
 
-function v8PressureRatio(snapshot: V8PressureSnapshot): number | undefined {
+function v8PressureRatios(snapshot: V8PressureSnapshot) {
   const heapRatio = snapshot.v8HeapUsedBytes !== undefined
     && snapshot.v8HeapLimitBytes !== undefined
     && snapshot.v8HeapLimitBytes > 0
@@ -201,9 +201,33 @@ function v8PressureRatio(snapshot: V8PressureSnapshot): number | undefined {
     && snapshot.v8CodeLimitBytes > 0
     ? snapshot.v8CodeCommittedBytes / snapshot.v8CodeLimitBytes
     : undefined;
+  return { heapRatio, codeRatio };
+}
+
+function v8PressureRatio(snapshot: V8PressureSnapshot): number | undefined {
+  const { heapRatio, codeRatio } = v8PressureRatios(snapshot);
   if (heapRatio === undefined) return codeRatio;
   if (codeRatio === undefined) return heapRatio;
   return Math.max(heapRatio, codeRatio);
+}
+
+export function pressureLogFields(
+  snapshot: V8PressureSnapshot,
+  policy: Pick<IdleResidentReclaimPolicy, 'v8HeapDangerEnterRatio'>,
+  systemSources: readonly string[] = [],
+) {
+  const { heapRatio, codeRatio } = v8PressureRatios(snapshot);
+  const enter = policy.v8HeapDangerEnterRatio;
+  const pressureSources = [...systemSources];
+  if (enter > 0 && heapRatio !== undefined && heapRatio >= enter) pressureSources.push('v8-heap');
+  if (enter > 0 && codeRatio !== undefined && codeRatio >= enter) pressureSources.push('v8-code');
+  if (!pressureSources.length) pressureSources.push('hysteresis');
+  const { v8HeapUsedBytes, v8HeapLimitBytes, v8CodeCommittedBytes, v8CodeLimitBytes } = snapshot;
+  return {
+    pressureSources,
+    ...(heapRatio !== undefined ? { v8HeapUsedBytes, v8HeapLimitBytes } : {}),
+    ...(codeRatio !== undefined ? { v8CodeCommittedBytes, v8CodeLimitBytes } : {}),
+  };
 }
 
 export function evaluateV8HeapPressure(
@@ -234,6 +258,15 @@ export function readProcessV8HeapSnapshot(): V8PressureSnapshot | null {
   };
 }
 
+export function readValidProcessV8Pressure(): V8PressureSnapshot | null {
+  try {
+    const sample = readProcessV8HeapSnapshot();
+    return sample && Object.values(sample).every(value => Number.isFinite(value) && value >= 0) ? sample : null;
+  } catch {
+    return null;
+  }
+}
+
 export function evaluateMemoryPressure(
   snapshot: HostMemorySnapshot,
   currentlyActive: boolean,
@@ -246,7 +279,7 @@ export function evaluateMemoryPressure(
     | 'memoryCompressedEnterRatio'
     | 'memoryCompressedExitRatio'
   > & Partial<Pick<IdleResidentReclaimPolicy, 'v8HeapDangerEnterRatio' | 'v8HeapDangerExitRatio'>>,
-): { active: boolean; enterBytes: number; exitBytes: number } {
+): { active: boolean; enterBytes: number; exitBytes: number; systemSources: string[] } {
   const { enterBytes, exitBytes } = memoryDangerThresholds(snapshot.totalBytes, policy);
   const compressedEnabled = policy.memoryCompressedEnterRatio > 0 && snapshot.compressedBytes !== undefined;
   const compressedEnterBytes = Math.round(snapshot.totalBytes * policy.memoryCompressedEnterRatio);
@@ -257,17 +290,18 @@ export function evaluateMemoryPressure(
   const v8Ratio = v8PressureRatio(snapshot);
   const v8HeapEnabled = v8EnterRatio > 0 && v8Ratio !== undefined;
   const v8HeapRatio = v8Ratio ?? 0;
-  const entering = snapshot.availableBytes < enterBytes
-    || snapshot.pressureLevel === 'warn'
-    || snapshot.pressureLevel === 'critical'
-    || (compressedEnabled && snapshot.compressedBytes! >= compressedEnterBytes)
-    || (v8HeapEnabled && v8HeapRatio >= v8EnterRatio);
-  if (entering) return { active: true, enterBytes, exitBytes };
+  const systemSources: string[] = [];
+  if (snapshot.availableBytes < enterBytes) systemSources.push('available');
+  if (snapshot.pressureLevel === 'warn' || snapshot.pressureLevel === 'critical') systemSources.push('system');
+  if (compressedEnabled && snapshot.compressedBytes! >= compressedEnterBytes) systemSources.push('compressed');
+  if (systemSources.length || (v8HeapEnabled && v8HeapRatio >= v8EnterRatio)) {
+    return { active: true, enterBytes, exitBytes, systemSources };
+  }
   const recovered = snapshot.availableBytes >= exitBytes
     && (snapshot.pressureLevel === undefined || snapshot.pressureLevel === 'normal')
     && (!compressedEnabled || snapshot.compressedBytes! <= compressedExitBytes)
     && (!v8HeapEnabled || v8HeapRatio <= v8ExitRatio);
-  return { active: recovered ? false : (currentlyActive || v8HeapActive), enterBytes, exitBytes };
+  return { active: recovered ? false : (currentlyActive || v8HeapActive), enterBytes, exitBytes, systemSources };
 }
 
 export function normalizeMemorySnapshot(sample: HostMemorySnapshot | null | undefined): HostMemorySnapshot | null {

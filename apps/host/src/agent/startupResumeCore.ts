@@ -371,6 +371,7 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
         if (continued || b.unknown.has(sessionId)) markers.noteDispatched(sessionId);
         else markers.release(sessionId);
       },
+      now: () => Date.now(),
       setTimer: (fn, delayMs) => ports.setTimer(fn, delayMs),
       clearTimer: handle => ports.clearTimer(handle),
       log: (message, fields) => ports.log(message, fields),

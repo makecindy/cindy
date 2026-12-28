@@ -26,9 +26,10 @@ import { captureProviderManagementScope } from '../provider-group/managementScop
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { readProviderGroup } from '../provider-group/store.js';
 import { groupFastPolicyStore } from '../provider-group/fastPolicyStore.js';
-import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
+import { isProviderShareInvocationAllowed, isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
 import { getProviderShareUsageStore } from './providerShareUsageStore.js';
 import { remoteModelAccess } from './remoteModelAccess.js';
+import { legacyProviderShareSource } from './agentNetSharing.js';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
 import { isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, providerShareOwnerKey } from './providerShareApi.js';
 import { applyProviderShareDelegation, delegatedProviderShareLeases, invalidateProviderShareDelegation } from './providerShareDelegatedAccess.js';
@@ -62,7 +63,7 @@ const publishOwnedShareAvailability = createShareAvailabilityPublisher({
   deviceId: () => getDeviceId(),
   readGroup: (providerId) => readProviderGroup(providerId),
   settings: () => readDeviceLinkSettings(),
-  remoteInvocationAllowed: (providerId) => isRemoteProviderInvocationAllowed(providerId),
+  remoteInvocationAllowed: (providerId) => isProviderShareInvocationAllowed(providerId, () => legacyProviderShareSource()),
   request: (shareId, action, body, options) => shareAvailabilityRequest(shareId, action, body, false, options),
   disable: (shareId) => disableShareAvailability(shareId),
   listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),

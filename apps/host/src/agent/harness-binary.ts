@@ -20,6 +20,44 @@ function isExecutableFile(candidate: string): boolean {
   }
 }
 
+async function isExecutableFileAsync(candidate: string): Promise<boolean> {
+  try {
+    await fs.promises.access(candidate, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function pathExistsAsync(candidate: string): Promise<boolean> {
+  try {
+    await fs.promises.access(candidate);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function isBinaryReadyAsync(kind: AgentBinaryKind, userDataDir: string, harnessRoot: string): Promise<boolean> {
+  const devCandidate = path.resolve(bundledHarnessBinary(kind, harnessRoot));
+  if (await isExecutableFileAsync(devCandidate)) return true;
+  const layout = AGENT_BINARY_LAYOUT[kind];
+  const installRoot = path.join(userDataDir, layout.installSubdir);
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(installRoot, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const binary = path.join(installRoot, entry.name, layout.binaryName);
+    const verified = path.join(installRoot, entry.name, '.verified');
+    if (await pathExistsAsync(binary) && await pathExistsAsync(verified)) return true;
+  }
+  return false;
+}
+
 export async function resolveHarnessBinaryPath(
   kind: AgentBinaryKind,
   options: { userDataDir: string; bundledCandidates: readonly string[] },
@@ -56,6 +94,7 @@ export interface HostHarnessBinaries {
   resolve(): Promise<Record<AgentBinaryKind, string | null>>;
   selectedPath(kind: AgentBinaryKind): string | null;
   status(): Record<AgentBinaryKind, boolean>;
+  readStatus(): Promise<Record<AgentBinaryKind, boolean>>;
   isPiSelectionInvalid(): boolean;
 }
 
@@ -65,6 +104,7 @@ export function createHostHarnessBinaries(ports: {
   onUnavailable: (kind: AgentBinaryKind, error: 'pi_selection_invalid') => void;
 }): HostHarnessBinaries {
   let chosen: Record<AgentBinaryKind, HarnessBinary> | null = null;
+  let pendingUnchosenStatus: Promise<Record<AgentBinaryKind, boolean>> | null = null;
   return {
     selectedPath: kind => chosen?.[kind].binaryPath ?? null,
     async resolve() {
@@ -77,6 +117,7 @@ export function createHostHarnessBinaries(ports: {
         return [kind, resolved] as const;
       }));
       chosen = Object.fromEntries(entries) as Record<AgentBinaryKind, HarnessBinary>;
+      pendingUnchosenStatus = null;
       return Object.fromEntries(entries.map(([kind, binary]) => [kind, binary.binaryPath])) as Record<AgentBinaryKind, string | null>;
     },
     isPiSelectionInvalid: () => chosen?.pi.error === 'pi_selection_invalid',
@@ -95,6 +136,34 @@ export function createHostHarnessBinaries(ports: {
         });
         return [kind, status.binaryReady];
       })) as Record<AgentBinaryKind, boolean>;
+    },
+    async readStatus() {
+      while (true) {
+        const current = chosen;
+        if (current) {
+          const entries = await Promise.all(HOST_HARNESS_KINDS.map(async (kind) => {
+            const binary = current[kind].binaryPath;
+            return [kind, binary !== null && await isExecutableFileAsync(binary)] as const;
+          }));
+          if (chosen === current) {
+            return Object.fromEntries(entries) as Record<AgentBinaryKind, boolean>;
+          }
+          continue;
+        }
+        if (!pendingUnchosenStatus) {
+          const userDataDir = ports.userDataDir();
+          const harnessRoot = ports.harnessRoot();
+          const inFlight = Promise.all(
+            HOST_HARNESS_KINDS.map(async (kind) => [kind, await isBinaryReadyAsync(kind, userDataDir, harnessRoot)] as const),
+          ).then((entries) => Object.fromEntries(entries) as Record<AgentBinaryKind, boolean>)
+            .finally(() => {
+              if (pendingUnchosenStatus === inFlight) pendingUnchosenStatus = null;
+            });
+          pendingUnchosenStatus = inFlight;
+        }
+        const scanned = await pendingUnchosenStatus;
+        if (chosen === null) return scanned;
+      }
     },
   };
 }

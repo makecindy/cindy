@@ -5,11 +5,12 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import type { ExecutionStorage } from '../agent/wave4/providerGroup/executionCore.js';
 import {
-  createProviderGroupDeviceDispatch, type GroupDeviceLink, type GroupRouteRow,
+  createProviderGroupDeviceDispatch, type GroupDeviceAccess, type GroupDeviceLink, type GroupRouteRow,
 } from '../agent/wave4/providerGroup/deviceDispatchCore.js';
 
 export interface HostProviderGroupDeviceDispatchDeps {
   link(): GroupDeviceLink | null;
+  shareAccess?(shareId: string): GroupDeviceAccess | null;
   held(): boolean;
   holdGeneration(): number;
   storage: ExecutionStorage;
@@ -25,6 +26,7 @@ export function createHostProviderGroupDeviceDispatch(deps: HostProviderGroupDev
     held: deps.held,
     holdGeneration: deps.holdGeneration,
     link: deps.link,
+    ...(deps.shareAccess ? { shareAccess: deps.shareAccess } : {}),
     readGroup: providerId => deps.storage.groups.readProviderGroup(providerId),
     readBinding: sessionId => deps.storage.bindings.readProviderGroupBinding(sessionId),
     async writeRoute(sessionId, next, expected, beforeWrite) {

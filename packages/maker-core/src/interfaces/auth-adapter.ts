@@ -13,6 +13,7 @@ export interface AuthAdapterOptions {
   credentialMode?: AgentCredentialMode;
   providerId?: string | null;
   model?: string;
+  retrySharedLink?: boolean;
 }
 
 export interface CodexAccountReadRetryIdentity {
@@ -41,6 +42,8 @@ export const NATIVE_SUBSCRIPTION_ACCOUNT = Symbol('native-subscription-account')
 
 export interface AuthAdapter {
   getState(options?: AuthAdapterOptions): Promise<AuthState>;
+
+  peekState?(options?: AuthAdapterOptions): Promise<AuthState>;
 
   triggerLogin(opts?: AuthLoginOptions): Promise<AuthState>;
 

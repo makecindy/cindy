@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAKER_EVENT_BATCH_CHANNEL, SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import { clampLiveRowCreatedAt, listMessagesWithPayloadRetry } from '@/session/messagePaging';
 import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
-import { MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
+import { buildMobileToolInputDetail, MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
 import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
 import { countRemoteSessionStoreSubscribers, remoteSessionStore, resolveSessionWriteDevices, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
 import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
@@ -14,6 +14,8 @@ import type { InputProjection, PendingInteraction, RemoteMessage, RemoteSession 
 import { setJankMetricsEnabled, takeJankMetrics } from '@/debug/jankMetrics';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { readRemoteCollectionCache, writeRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
+
+vi.mock('@/platform/appForegroundState', () => ({ getEffectiveAppState: () => 'active', subscribeAppForegroundState: vi.fn() }));
 
 function session(id: string, patch: Partial<RemoteSession> = {}): RemoteSession {
   return {
@@ -280,8 +282,103 @@ it('coalesces running step pushes and still notifies interaction phases immediat
   }
 });
 
+it('sends running step text to the row that shows it without refreshing the whole task list', () => {
+  vi.useFakeTimers();
+  try {
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('s1'), session('s2')]);
+    const push = (activity: Record<string, unknown>) => {
+      remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:activity', { sessionId: 's1', phase: 'running', ...activity });
+      vi.advanceTimersByTime(200);
+    };
+    push({ compactDetail: 'Reading a', workingPhase: 'thinking' });
+    const listVersion = remoteSessionStore.getHomeStatusVersion();
+    const list = vi.fn();
+    const row = vi.fn();
+    const otherRow = vi.fn();
+    const everyone = vi.fn();
+    const offs = [
+      remoteSessionStore.subscribeHomeStatus(list),
+      remoteSessionStore.subscribeSessionMessagePreview('s1', row),
+      remoteSessionStore.subscribeSessionMessagePreview('s2', otherRow),
+      remoteSessionStore.subscribe(everyone),
+    ];
+    push({ compactDetail: 'Editing b', workingPhase: 'tool' });
+    expect(remoteSessionStore.getSessionLiveActivity('s1')).toMatchObject({ compactDetail: 'Editing b', workingPhase: 'tool' });
+    expect(row).toHaveBeenCalledTimes(1);
+    expect(everyone).toHaveBeenCalledTimes(1);
+    expect(otherRow).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+    expect(remoteSessionStore.getHomeStatusVersion()).toBe(listVersion);
+
+    push({ compactDetail: 'Editing b', workingPhase: 'tool', attention: true });
+    expect(list).toHaveBeenCalledTimes(1);
+    push({ phase: 'completed', attention: true, compactDetail: 'Done' });
+    expect(list).toHaveBeenCalledTimes(2);
+    offs.forEach(off => off());
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('merges a burst of task updates into one follow-up notification and archives at once', () => {
+  vi.useFakeTimers();
+  try {
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('s1'), session('s2'), session('s3')]);
+    vi.advanceTimersByTime(1_000);
+    const notify = vi.fn();
+    const off = remoteSessionStore.subscribe(notify);
+    const patch = (sessionId: string, value: Record<string, unknown>) =>
+      remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:patched', { sessionId, patch: value });
+    patch('s1', { preview: 'one' });
+    expect(notify).toHaveBeenCalledTimes(1);
+    patch('s1', { preview: 'two' });
+    patch('s2', { runtimeBaselineRecoveryPending: true });
+    patch('s1', { preview: 'three' });
+    expect(remoteSessionStore.getHomeSessions().find(row => row.id === 's1')?.preview).toBe('three');
+    expect(notify).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(100);
+    expect(notify).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(1_000);
+    expect(notify).toHaveBeenCalledTimes(2);
+
+    patch('s2', { preview: 'four' });
+    expect(notify).toHaveBeenCalledTimes(3);
+    patch('s3', { status: 'archived' });
+    expect(notify).toHaveBeenCalledTimes(4);
+    expect(remoteSessionStore.getHomeSessions().map(row => row.id)).toEqual(['s1', 's2']);
+    off();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe('remoteSessionStore', () => {
   beforeEach(() => remoteSessionStore.clear());
+
+  it('keeps untouched rows when a task update needs a full merge and still resolves duplicates by latest activity', () => {
+    const at = (day: number) => `2026-01-0${day}T00:00:00.000Z`;
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('shared', { title: 'Older copy', updatedAt: at(2) }), session('a', { updatedAt: at(1) }),
+    ]);
+    remoteSessionStore.setDeviceSessions('dev-2', 'PC', [
+      session('shared', { title: 'Newer copy', updatedAt: at(3) }), session('b', { updatedAt: at(1) }),
+    ]);
+    const before = new Map(remoteSessionStore.getSessions().map(row => [row.id, row]));
+    expect(before.get('shared')?.title).toBe('Newer copy');
+
+    remoteSessionStore.applySessionPatch('dev-1', 'a', { pinnedAt: at(4) });
+    const pinned = new Map(remoteSessionStore.getSessions().map(row => [row.id, row]));
+    expect(pinned.get('a')).toMatchObject({ pinnedAt: at(4), canonicalDeviceId: 'dev-1' });
+    expect(pinned.get('shared')).toBe(before.get('shared'));
+    expect(pinned.get('b')).toBe(before.get('b'));
+
+    remoteSessionStore.applySessionPatch('dev-1', 'shared', { pinnedAt: at(5), updatedAt: at(6) });
+    expect(remoteSessionStore.getSessions().find(row => row.id === 'shared')).toMatchObject({
+      title: 'Older copy', pinnedAt: at(5), deviceLinkDeviceId: 'dev-1',
+    });
+  });
 
   it('lists independent teammate lanes, excludes canonical chat and retains attribution after legacy detail reads', () => {
     const taskTeammate = { id: 'cindy-default', name: 'Cindy' };
@@ -452,6 +549,26 @@ describe('remoteSessionStore', () => {
       },
     });
   });
+
+  it.each(['setMessages', 'setLatestMessageWindow', 'mergeMessages'] as const)(
+    'keeps large completed inputs compact when %s receives the same source rows again', (write) => {
+      const full = { payload: 'x'.repeat(MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES + 1) };
+      const rows: RemoteMessage[] = [
+        { ...message('use', 's1'), role: 'tool_use', toolUseId: 'tool-1',
+          content: { toolName: 'WebFetch', toolUseId: 'tool-1', input: full } },
+        { ...message('result', 's1'), role: 'tool_result', toolUseId: 'tool-1', content: 'finished',
+          createdAt: '2026-01-01T00:00:01.000Z' },
+      ];
+      for (let i = 0; i < 2; i += 1) {
+        remoteSessionStore[write]('s1', rows);
+        const stored = remoteSessionStore.getMessages('s1')[0];
+        expect(stored.mobileToolInputProjection?.toolUseMessageId).toBe('use');
+        expect(stored.content).toMatchObject({ input: null, mobilePayloadProjected: true });
+        expect(buildMobileToolInputDetail(rows, stored.mobileToolInputProjection!)?.body)
+          .toBe(JSON.stringify(full, null, 2));
+      }
+    },
+  );
 
   it('normalizes same-timestamp messages by host rowid', () => {
     const createdAt = '2026-01-01T00:00:00.000Z';
@@ -2890,9 +3007,176 @@ describe('remoteSessionStore', () => {
     });
     expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
       isRunning: true,
-      status: 'Compacting context…',
+      status: 'Thinking...',
+      tokenUsage: 80,
     });
     expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(true);
+  });
+
+  it('clears stuck Compacting status on compact_boundary and foreground output events', () => {
+    vi.useFakeTimers();
+    try {
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'status',
+        data: { isRunning: true, status: 'Compacting...' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'compact_boundary',
+        data: { boundaryId: 'clear-mobile-1', trigger: 'auto', preTokens: 320_000, postTokens: 80_000 },
+      });
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Thinking...');
+
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'status',
+        data: { isRunning: true, status: 'Compacting...' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'text',
+        data: { text: 'resumed', isFinal: false },
+      });
+      vi.advanceTimersByTime(100);
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Generating...');
+
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'status',
+        data: { isRunning: true, status: 'Compacting...' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'thinking',
+        data: { stage: 'start', blockId: 'think-mobile-1', startedAt: Date.now() },
+      });
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Thinking...');
+
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'status',
+        data: { isRunning: true, status: 'Compacting...' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'tool_use',
+        data: { toolUseId: 'tool-mobile-1', toolName: 'Read', input: {} },
+      });
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Working...');
+
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'status',
+        data: { isRunning: true, status: 'Compacting...' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'text',
+        data: { text: 'subagent output', isFinal: false },
+        agentMeta: { parentUuid: 'toolu_parent_1' },
+      });
+      vi.advanceTimersByTime(100);
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'thinking',
+        data: { stage: 'start', blockId: 'subagent-think-mobile', startedAt: Date.now() },
+        agentMeta: { parentUuid: 'toolu_parent_1' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'tool_use',
+        data: { toolUseId: 'subagent-tool-mobile', toolName: 'Read', input: {} },
+        agentMeta: { parentUuid: 'toolu_parent_1' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'thinking',
+        data: { stage: 'final', blockId: 'empty-think-mobile', text: '   ', durationMs: 0 },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'compact_boundary',
+        turnScope: 'background',
+        data: { boundaryId: 'clear-mobile-1', trigger: 'auto', preTokens: 320_000, postTokens: 80_000 },
+      });
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Compacting...');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps Compacting status when a retired transport replays text or progress events', () => {
+    vi.useFakeTimers();
+    try {
+      remoteSessionStore.setDeviceIdentity([{ deviceId: 'current-mac', name: 'Mac' }]);
+      remoteSessionStore.setDeviceSessions('current-mac', 'Mac', [session('s1')]);
+      remoteSessionStore.applyRemotePush('current-mac', 'maker:event', {
+        sessionId: 's1',
+        persistId: 'live-assistant-1',
+        event: {
+          type: 'text',
+          data: { text: 'Current reply', isFinal: true },
+        },
+      });
+      remoteSessionStore.applyRemotePush('current-mac', 'maker:event', {
+        sessionId: 's1',
+        event: {
+          type: 'status',
+          data: { isRunning: true, status: 'Compacting...' },
+        },
+      });
+
+      remoteSessionStore.applyRemotePush('stale-mac', 'maker:event', {
+        sessionId: 's1',
+        persistId: 'stale-assistant-1',
+        event: {
+          type: 'text',
+          data: { text: 'Stale delta', isFinal: false },
+        },
+      });
+      vi.advanceTimersByTime(100);
+      remoteSessionStore.applyRemotePush('stale-mac', 'maker:event', {
+        sessionId: 's1',
+        persistId: 'stale-assistant-2',
+        event: {
+          type: 'text',
+          data: { text: 'Stale final', isFinal: true },
+        },
+      });
+      remoteSessionStore.applyRemotePush('stale-mac', 'maker:event', {
+        sessionId: 's1',
+        event: {
+          type: 'thinking',
+          data: { stage: 'start', blockId: 'stale-think', startedAt: Date.now() },
+        },
+      });
+      remoteSessionStore.applyRemotePush('stale-mac', 'maker:event', {
+        sessionId: 's1',
+        event: {
+          type: 'tool_use',
+          data: { toolUseId: 'stale-tool', toolName: 'Read', input: {} },
+        },
+      });
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Compacting...');
+
+      remoteSessionStore.applyRemotePush('current-mac', 'maker:event', {
+        sessionId: 's1',
+        persistId: 'live-assistant-2',
+        event: {
+          type: 'text',
+          data: { text: 'Authoritative delta', isFinal: false },
+        },
+      });
+      vi.advanceTimersByTime(100);
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Generating...');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears Compacting status when the first accepted foreground output is a final text event', () => {
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'status',
+      data: { isRunning: true, status: 'Compacting...' },
+    });
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'text',
+      data: { text: 'Final reply', isFinal: true },
+    }, 'final-only-reply');
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      status: 'Generating...',
+      isRunning: true,
+    });
+    expect(remoteSessionStore.getMessages('s1')).toContainEqual(expect.objectContaining({
+      content: 'Final reply',
+    }));
   });
 
   it('increments message version when searchable message windows change', () => {
@@ -3835,6 +4119,109 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toEqual({
       attempt: 2,
       maxAttempts: 5,
+    });
+  });
+
+  it.each([
+    { type: 'done', data: { status: 'completed' } },
+    { type: 'error', data: { isTerminal: true, message: 'Provider refused' } },
+    { type: 'text', data: { text: 'Recovered', isFinal: true } },
+  ])('shows Pi region guidance with retry progress until $type', endEvent => {
+    const guidance = "This Go model requires Global regions. Select Global in your workspace's Privacy settings to use it.";
+    const push = (type: string, data: Record<string, unknown>) =>
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:event', { sessionId: 's1', event: { source: 'pi', type, data } });
+    push('status', { isRunning: true });
+    push('error', {
+      message: JSON.stringify({ message: guidance }), errorStatus: 400, isTerminal: false,
+      willRetry: true, retryAttempt: 1, maxRetries: 6,
+    });
+    push('status', { isRunning: true });
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: true, reconnectAttempt: { kind: 'retry', attempt: 1, maxAttempts: 6, providerGuidance: guidance },
+    });
+    push(endEvent.type, endEvent.data);
+    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toBeNull();
+    expect(remoteSessionStore.isSessionRunning('s1')).toBe(endEvent.type === 'text');
+  });
+
+  it('preserves Pi region guidance across active-session snapshot hydration and clears it on new turn, interaction, end, or device switch', () => {
+    const guidance = "This Go model requires Global regions. Select Global in your workspace's Privacy settings to use it.";
+    const expected = { kind: 'retry', attempt: 1, maxAttempts: 6, providerGuidance: guidance };
+    const push = (type: string, data: Record<string, unknown>, seq: number) =>
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+        sessionId: 's1',
+        event: { source: 'pi', type, data, hostTurn: { runtime: 'pi-1', seq } },
+      });
+    const armGuidance = (seq: number) => {
+      push('status', { isRunning: true }, seq);
+      push('error', {
+        message: JSON.stringify({ message: guidance }), errorStatus: 400, isTerminal: false,
+        willRetry: true, retryAttempt: 1, maxRetries: 6,
+      }, seq);
+    };
+
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1'), session('s2')]);
+    armGuidance(1);
+
+    const hydrationEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots(
+      'dev-1',
+      {
+        format: 'active-sessions-v2',
+        sessions: [{ sessionId: 's1', isTurnRunning: true, activityPhase: 'running', activityAttention: false }],
+      },
+      hydrationEpoch,
+    );
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: true,
+      reconnectAttempt: expected,
+    });
+    expect(remoteSessionStore.getSessionRunStatus('s2').reconnectAttempt).toBeNull();
+
+    push('status', { isRunning: true }, 2);
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: true,
+      reconnectAttempt: null,
+    });
+
+    armGuidance(3);
+    const interactionEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots(
+      'dev-1',
+      [{ sessionId: 's1', isTurnRunning: true, activityPhase: 'needs-interaction', activityAttention: true }],
+      interactionEpoch,
+    );
+    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toBeNull();
+
+    armGuidance(4);
+    const endedEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots(
+      'dev-1',
+      [{ sessionId: 's1', isTurnRunning: false }],
+      endedEpoch,
+    );
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: false,
+      reconnectAttempt: null,
+    });
+
+    armGuidance(5);
+    const missingEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots(
+      'dev-1',
+      { format: 'active-sessions-v2', sessions: [] },
+      missingEpoch,
+    );
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: false,
+      reconnectAttempt: null,
+    });
+
+    armGuidance(6);
+    remoteSessionStore.removeDevice('dev-1');
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: false,
+      reconnectAttempt: null,
     });
   });
 
@@ -5195,6 +5582,27 @@ describe('remoteSessionStore', () => {
       modelMismatch: { selected: 'claude-fable-5' },
     });
     expect(remoteSessionStore.getMessages('s2')[0].agentMeta?.modelMismatch).toBeUndefined();
+  });
+
+  it('reports every queue update of a task to its watcher, even inside one batch', () => {
+    const seen: string[][] = [];
+    const stop = remoteSessionStore.subscribeInputProjection('s1', projection => {
+      seen.push(projection.pendingQueue.map(item => item.clientId));
+    });
+    const push = (sessionId: string, ids: string[]) => {
+      const next = projection(sessionId);
+      const pendingQueue = ids.map(clientId => ({ ...next.pendingQueue[0]!, clientId }));
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:input:projection', { ...next, pendingQueue });
+    };
+    remoteSessionStore.batch(() => {
+      push('s1', ['q-1', 'q-2']);
+      push('s2', ['other']);
+      push('s1', ['q-2']);
+    });
+    expect(seen).toEqual([['q-1', 'q-2'], ['q-2']]);
+    stop();
+    push('s1', []);
+    expect(seen).toHaveLength(2);
   });
 
   it('applies input projection push and exposes an empty stable fallback', () => {

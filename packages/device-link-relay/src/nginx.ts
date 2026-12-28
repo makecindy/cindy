@@ -264,12 +264,92 @@ function redirectsPlainHttp(node: Directive, files: Map<string, string>, main: s
   );
 }
 
-function isDirectRegexReturn(node: Directive): boolean {
-  if (node.name !== 'location' || node.children?.length !== 1) return false;
-  const [modifier] = node.args;
-  const regex = node.args.length === 1 ? modifier.startsWith('~') : node.args.length === 2 && ['~', '~*'].includes(modifier);
+function usesOwnCaptures(node: Directive): boolean {
+  const direct = (args: string[]) => args.every((arg) => !/\$(?![1-9])/.test(arg));
+  if (node.name === 'rewrite') return direct(node.args.slice(1));
+  if (node.children?.length !== 1) return false;
   const [handler] = node.children;
-  return regex && handler.name === 'return' && !handler.children && handler.args.every((arg) => !/\$(?![1-9])/.test(arg));
+  if (handler.children || !direct(handler.args)) return false;
+  if (node.name === 'if') {
+    return handler.name === 'return' && /^\(\s*\$\w+\s+~\*?\s+/.test(node.args.join(' '));
+  }
+  if (node.name !== 'location' || !['return', 'alias'].includes(handler.name)) return false;
+  const [modifier] = node.args;
+  return node.args.length === 1 ? modifier.startsWith('~') : node.args.length === 2 && ['~', '~*'].includes(modifier);
+}
+
+function readsPriorCaptures(
+  directives: Directive[],
+  redirect: Directive,
+  http: Directive[],
+  files: Map<string, string>,
+  main: string,
+): boolean {
+  const references = new Set<string>();
+  const reads = (arg: string): boolean => {
+    for (const [, name] of arg.matchAll(/\$\{?(\w+)/g)) {
+      if (/^[1-9]/.test(name)) return true;
+      references.add(name.toLowerCase());
+    }
+    return false;
+  };
+  const limitKeys = new Map<string, string>();
+  const logFormats = new Map<string, string[]>();
+  const producers = new Map<string, Directive>();
+  for (const node of http) {
+    if (node.name === 'log_format' && node.args.length > 1) {
+      logFormats.set(node.args[0].toLowerCase(), node.args.slice(1));
+    }
+    if (node.name === 'limit_req_zone' || node.name === 'limit_conn_zone') {
+      const zone = node.args.slice(1).find((arg) => arg.startsWith('zone='))?.match(/^zone=(.+):[^:]+$/)?.[1];
+      if (zone) limitKeys.set(zone, node.args[0]);
+    }
+    if ((node.name === 'map' || node.name === 'split_clients') && node.args.length === 2) {
+      producers.set(node.args[1].replace(/^\$\{?|\}$/g, '').toLowerCase(), node);
+    }
+  }
+  const scan = (node: Directive, seen: string[] = []): boolean => {
+    const scoped = !seen.length && usesOwnCaptures(node);
+    if (scoped && node.name === 'rewrite') return false;
+    if (node.name === 'limit_req' || node.name === 'limit_conn') {
+      const zone = node.name === 'limit_conn' ? node.args[0] : node.args.find((arg) => arg.startsWith('zone='))?.slice(5);
+      if (zone && reads(limitKeys.get(zone) ?? '')) return true;
+    }
+    if (node.name === 'access_log' && node.args[0] !== 'off') {
+      const format = node.args[1]?.toLowerCase();
+      if (format && logFormats.get(format)?.some(reads)) return true;
+    }
+    if (node.args.some(reads)) return true;
+    if (scoped || !node.children) return false;
+    const ancestors = [...seen, node.file];
+    return children(node.children, files, main, ancestors).some((child) => scan(child, ancestors));
+  };
+  for (const node of directives) {
+    if (node.start < redirect.start && ['if', 'set', 'rewrite', 'return', 'break'].includes(node.name)) continue;
+    if (scan(node)) return true;
+  }
+  const headerMode = directives.find((node) => node.name === 'add_header_inherit')?.args[0]
+    ?? http.find((node) => node.name === 'add_header_inherit')?.args[0];
+  const inheritHeaders = headerMode === 'merge' || (headerMode !== 'off' && !directives.some((node) => node.name === 'add_header'));
+  const local = new Set(directives.map((node) => node.name));
+  for (const node of http) {
+    if (node.children || ['log_format', 'limit_req_zone', 'limit_conn_zone'].includes(node.name)) continue;
+    if (node.name === 'add_header' && !inheritHeaders) continue;
+    if (['root', 'limit_req', 'limit_conn', 'access_log', 'proxy_set_header'].includes(node.name) && local.has(node.name)) continue;
+    if (scan(node)) return true;
+  }
+  for (const name of references) {
+    const source = producers.get(name);
+    if (!source?.children) continue;
+    if (reads(source.args[0])) return true;
+    if (source.name !== 'map') continue;
+    for (const entry of children(source.children, files, main)) {
+      const prefix = files.get(entry.file)?.slice(entry.start, entry.start + 2) ?? '';
+      if (entry.name.startsWith('~') && !/^["']?\\/.test(prefix)) continue;
+      if (entry.args.some(reads)) return true;
+    }
+  }
+  return false;
 }
 
 function location(port: number, tls: boolean): string {
@@ -318,7 +398,8 @@ export function planNginx(options: {
   if (!/^[a-zA-Z0-9.:-]+$/.test(address)) throw new Error('Invalid relay address');
   const http = parse(main, files.get(main) ?? '').find((d) => d.name === 'http' && d.children);
   if (!http) throw new Error('Nginx HTTP configuration not found');
-  const servers = children(http.children!, files, main).filter((d) => d.name === 'server' && d.children);
+  const httpDirectives = children(http.children!, files, main);
+  const servers = httpDirectives.filter((d) => d.name === 'server' && d.children);
   const addresses = options.resolvedAddresses ?? (isIP(address) ? [address] : ['0.0.0.0']);
   if (!addresses.length || addresses.some((ip) => !isIP(ip))) throw new Error('Relay address did not resolve to an IP');
   const httpSockets = destinations(servers, 80, addresses, files, main);
@@ -363,13 +444,6 @@ export function planNginx(options: {
       after,
     });
   };
-  const usesNumberedCapture = (node: Directive, seen: string[] = []): boolean => {
-    if (node.args.some((arg) => /\$[1-9]/.test(arg))) return true;
-    if (!node.children) return false;
-    if (!seen.length && isDirectRegexReturn(node)) return false;
-    const ancestors = [...seen, node.file];
-    return children(node.children, files, main, ancestors).some((child) => usesNumberedCapture(child, ancestors));
-  };
   const exemptRedirect = (body: string, directives: Directive[], d: Directive, pattern: string): string => {
     const replace = (rule: string) => body.slice(0, d.start) + rule + body.slice(d.end);
     if (d.name === 'return') return replace(`if ($uri !~ "${pattern}") { ${body.slice(d.start, d.end)} }`);
@@ -377,10 +451,7 @@ export function planNginx(options: {
     const redirect = d.children?.find((child) => child.name === 'return' && child.args[0] === '301');
     if (!redirect) return body;
     const proto = '$cindy_relay_forwarded_proto';
-    const captureAtRisk = directives.some((node) => {
-      const earlierRewrite = node.start < d.start && ['if', 'set', 'rewrite', 'return', 'break'].includes(node.name);
-      return !earlierRewrite && usesNumberedCapture(node);
-    });
+    const captureAtRisk = readsPriorCaptures(directives, d, httpDirectives, files, main);
     const variableConflict = [...files.values()].some((text) => /\$\{?cindy_relay_forwarded_proto\b/i.test(text));
     if (d.children?.length !== 1 || captureAtRisk || variableConflict) {
       throw new Error('Cannot safely preserve the Nginx conditional redirect');
@@ -468,7 +539,7 @@ if (${proto} != https) { ${body.slice(redirect.start, redirect.end)} }`);
     };
     const certificateNames = (server: Directive) => {
       let certificates = children(server.children ?? [], files, main).filter((d) => d.name === 'ssl_certificate');
-      if (!certificates.length) certificates = children(http.children!, files, main).filter((d) => d.name === 'ssl_certificate');
+      if (!certificates.length) certificates = httpDirectives.filter((d) => d.name === 'ssl_certificate');
       return options.certificateNames(certificates.map((d) => path.posix.resolve(path.posix.dirname(main), d.args[0])));
     };
 

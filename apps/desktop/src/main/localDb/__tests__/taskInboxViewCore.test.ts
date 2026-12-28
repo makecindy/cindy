@@ -239,9 +239,13 @@ describe('projectTaskInboxView', () => {
     expect(topIds.slice(2)).toEqual(['canonical-unread', 'running-task']);
   });
 
-  it('keeps a quiet in-flight turn working and excludes a settled silent turn', async () => {
+  it('keeps a quiet in-flight turn working and preserves only prior deliveries on silent completion', async () => {
     const res = await projectTaskInboxView(
-      [makeRow('quiet-in-flight'), makeRow('silent-turn')],
+      [
+        makeRow('quiet-in-flight'),
+        makeRow('silent-turn', { userSendAt: null, lastActivityAt: null }),
+        makeRow('silent-after-delivery', { lastTurnEndedAt: NOW }),
+      ],
       { view: 'all' },
       {
         now: () => NOW,
@@ -253,14 +257,16 @@ describe('projectTaskInboxView', () => {
     const sections = new Map(res.tasks.map((task) => [task.id, task.section]));
     expect(sections.get('quiet-in-flight')).toBe('working');
     expect(sections.get('silent-turn')).toBeNull();
-    expect(res.counts).toMatchObject({ inbox: 0, working: 1 });
+    expect(sections.get('silent-after-delivery')).toBe('inbox');
+    expect(res.counts).toMatchObject({ inbox: 1, working: 1 });
   });
 
   it('keeps a settled silent turn out of Pending from the persisted policy after live activity is lost', async () => {
     const res = await projectTaskInboxView(
       [
-        makeRow('silent-after-restart', { lastTurnInboxPolicy: 'silent' }),
-        makeRow('silent-then-notify', { lastTurnInboxPolicy: 'silent' }),
+        makeRow('silent-after-restart', { lastTurnInboxPolicy: 'silent', userSendAt: null, lastActivityAt: null }),
+        makeRow('delivery-after-restart', { lastTurnInboxPolicy: 'silent', lastTurnEndedAt: NOW }),
+        makeRow('silent-then-notify', { lastTurnInboxPolicy: 'silent', userSendAt: null, lastActivityAt: null }),
         makeRow('ordinary', { lastTurnInboxPolicy: null }),
       ],
       { view: 'all' },
@@ -273,6 +279,7 @@ describe('projectTaskInboxView', () => {
     );
     const sections = new Map(res.tasks.map((task) => [task.id, task.section]));
     expect(sections.get('silent-after-restart')).toBeNull();
+    expect(sections.get('delivery-after-restart')).toBe('inbox');
     expect(sections.get('silent-then-notify')).toBe('inbox');
     expect(sections.get('ordinary')).toBe('inbox');
   });
@@ -549,6 +556,16 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
     expect(byId.has('remote-worker-active')).toBe(false);
     expect(globalAll.counts.archived).toBe(1);
 
+    insertSession.run('older', 'Renamed', 'archived', 'desktop', 'project', '/repo/app', '/repo/app', H1, H2, H2, H2, NOW, null);
+    const archivedView = (filters: { activeWithinMinutes?: number; idleAtLeastMinutes?: number } = {}) =>
+      readTaskInboxViewFromDb(db, { view: 'archived', ...filters }, {
+        now: () => NOW,
+        createActivityReader: () => async id => idleActivity(id),
+      });
+    expect.soft((await archivedView()).tasks.map(task => task.id)).toEqual(['archived-1', 'older']);
+    expect.soft((await archivedView({ activeWithinMinutes: 5 })).tasks.map(task => task.id)).toEqual(['archived-1']);
+    expect.soft((await archivedView({ idleAtLeastMinutes: 60 })).tasks.map(task => task.id)).toEqual(['older']);
+
     const remoteView = (filters: { teammateId?: string; originSessionId?: string } = {}) =>
       readTaskInboxViewFromDb(db, { view: 'all', remoteVisibleOnly: true, ...filters }, {
         now: () => NOW,
@@ -580,4 +597,23 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
     expect(remoteById.get('collab-1')).not.toHaveProperty('companion');
     expect(remoteById.get('dispatched-1')).not.toHaveProperty('ownerBotId');
   });
+});
+
+it('holds an unread result in Working until its next automatic run and releases failures at once', async () => {
+  const delivered = Date.parse('2026-12-23T03:00:00.000Z');
+  const rows = ['soon', 'tomorrow', 'failed'].map((id) => makeRow(id, {
+    lastActivityAt: delivered, inboxHandledAt: null, ...(id === 'failed' ? { terminalErrorAt: delivered } : {}),
+  }));
+  const soon = [{ nextFireAt: delivered + 300_000 }];
+  const sections = async (now: number) => {
+    const res = await projectTaskInboxView(rows, { view: 'all' }, {
+      now: () => now,
+      readActivity: async (id) => idleActivity(id, id === 'failed' ? {} : { phase: 'completed', attention: true }),
+      followingSessionIds: new Set(rows.map((row) => row.id)),
+      autoRunTimings: new Map([['soon', soon], ['failed', soon], ['tomorrow', [{ nextFireAt: delivered + 86_400_000 }]]]),
+    });
+    return Object.fromEntries(res.tasks.map((task) => [task.id, task.section]));
+  };
+  expect(await sections(delivered)).toEqual({ soon: 'working', tomorrow: 'inbox', failed: 'inbox' });
+  expect(await sections(delivered + 360_000)).toEqual({ soon: 'inbox', tomorrow: 'inbox', failed: 'inbox' });
 });

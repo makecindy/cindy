@@ -57,6 +57,14 @@ fn service(manager: &ServiceHandle, name: &str, access: u32) -> Result<ServiceHa
 pub fn pid(name: &str) -> Result<u32> {
     let manager = manager(SC_MANAGER_CONNECT)?;
     let service = service(&manager, name, SERVICE_QUERY_STATUS)?;
+    let status = query_status(&service)?;
+    if status.dwCurrentState != SERVICE_RUNNING || status.dwProcessId == 0 {
+        return denied();
+    }
+    Ok(status.dwProcessId)
+}
+
+fn query_status(service: &ServiceHandle) -> Result<SERVICE_STATUS_PROCESS> {
     let mut status: SERVICE_STATUS_PROCESS = unsafe { mem::zeroed() };
     let mut size = 0;
     if unsafe {
@@ -68,13 +76,45 @@ pub fn pid(name: &str) -> Result<u32> {
             &mut size,
         )
     } == 0
-        || status.dwCurrentState != SERVICE_RUNNING
-        || status.dwProcessId == 0
     {
-        return denied();
+        return Err(error());
     }
-    Ok(status.dwProcessId)
+    Ok(status)
 }
+
+pub fn registration(installation: &Installation) -> Result<&'static str> {
+    let manager = manager(SC_MANAGER_CONNECT)?;
+    let open = |name: &str| match service(&manager, name, SERVICE_QUERY_STATUS) {
+        Ok(handle) => Ok(Some(handle)),
+        Err(e) if e.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => Ok(None),
+        Err(e) => Err(e),
+    };
+    let Some(handle) = open(&installation.service())? else {
+        return Ok(if open(&crate::legacy_service_name()?)?.is_some() {
+            "mismatch"
+        } else {
+            "missing"
+        });
+    };
+    let status = query_status(&handle)?;
+    let bundled = std::env::current_exe()?;
+    for name in [crate::naming::HOST_EXE, crate::naming::INPUT_EXE] {
+        if !crate::security::same_contents(
+            &bundled.with_file_name(name),
+            &installation.staged.join(name),
+        )? {
+            return Ok("mismatch");
+        }
+    }
+    if status.dwCurrentState == SERVICE_STOPPED {
+        return Ok("stopped");
+    }
+    if status.dwCurrentState != SERVICE_RUNNING || status.dwProcessId == 0 {
+        return Ok("unavailable");
+    }
+    Ok("ready")
+}
+
 pub fn install(installation: &Installation) -> Staged<()> {
     let staged = crate::staging::stage(installation)?;
     install_registered(installation, staged)

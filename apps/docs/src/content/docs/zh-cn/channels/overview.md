@@ -7,6 +7,7 @@ sources:
   - "apps/desktop/src/renderer/components/settings/ImBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/HookConnectionsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/FeishuReplySettings.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuCardSetupLinks.tsx"
   - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
@@ -32,9 +33,19 @@ verifiedRevision: 50b6f4c3becea4a4747593f637c2879fe0544ad2
 
 保存后在目标平台私聊机器人，发送「回复：已连接」。收到回复再测试群聊。在群里使用时，将机器人加入目标群并按设置中的唤起方式发送消息。
 
+## 在飞书私聊中分开讨论多个问题
+
+在飞书 / Lark 连接的回复设置中打开「私聊话题」。在私聊主界面分别发送两个问题，机器人会在各自的话题下回复。要继续追问，请在对应话题里回复。此开关默认关闭，不影响群聊。
+
 ## 给自建飞书 / Lark 机器人开通卡片
 
 在设置的连接卡或伙伴的渠道页展开「权限配置指南」，复制权限 JSON。打开「权限管理」，选择「批量导入/导出权限」→「导入」，粘贴 JSON 并申请所需权限。读群历史需单独申请。要使用卡片按钮，打开「配置卡片回调」，选择长连接并添加 `card.action.trigger`。按后台提示在「管理版本」发布新版本。
+
+## 在飞书群话题里怎么让机器人收到引用的视频？
+
+在「设置」→「IM 机器人」→「飞书 / Lark」→「你自己的机器人」选择「开新任务」，在「群聊和私聊」展开目标群，勾选「接收话题中引用的视频」。默认关闭，关闭时仍按原来的近期消息范围处理话题附件。
+
+在同一话题内直接回复视频并 @ 机器人。开启后，Cindy 会按引用优先获取这条视频或以文件发送的视频，单个不超过 30 MiB，计入本轮的文件数量上限。仍需有提问和读取资源的权限。单独发视频不会启动任务，普通群聊引用不受此开关影响。视频作为附件提供，能否分析画面取决于所选模型和工具。
 
 ## 如何在飞书、Slack 或 Discord 一次发多份附件？
 
@@ -50,7 +61,9 @@ verifiedRevision: 50b6f4c3becea4a4747593f637c2879fe0544ad2
 
 ## Telegram 群里提示引擎无法确认权限怎么办？
 
-群消息可能包含其他成员的发言和附件。需要逐条确认权限时，Cindy 会在发送前检查引擎能力。开启智能路由的自动切换后，Cindy 会尝试使用同组的其他可用引擎，保留原消息和权限要求。
+群消息可能包含其他成员的发言和附件。在飞书 / Lark 群里，当前消息和被回复消息的附件会直接交给 Cindy；更早的附件只列出名称和来源消息，Cindy 需要时再读取。想让 Cindy 直接看图或听音频，请回复那条消息再提问。
+
+需要逐条确认权限时，Cindy 会在发送前检查引擎能力。开启智能路由的自动切换后，Cindy 会尝试使用同组的其他可用引擎，保留原消息和权限要求。
 
 如果仍然提示不支持，请在 Cindy 桌面端打开对应任务，点击最新错误卡上的「换个模型」，选择其他引擎（例如 Codex），然后回到原群重发消息。仅切换同一引擎下的模型可能无法解决问题。
 

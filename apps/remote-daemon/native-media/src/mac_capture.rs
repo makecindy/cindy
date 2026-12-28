@@ -4,6 +4,16 @@ use std::time::{Duration, Instant};
 
 use crate::protocol::VideoSettings;
 
+pub const CAPTURE_USER_STOPPED_EXIT_CODE: i32 = 6;
+
+pub fn capture_exit_failure_reason(exit_code: Option<i32>) -> &'static str {
+    if exit_code == Some(CAPTURE_USER_STOPPED_EXIT_CODE) {
+        "capture-user-stopped"
+    } else {
+        "capture-helper-exited"
+    }
+}
+
 pub fn clear_unlock_delay(args: &mut Vec<String>) {
     if let Some(index) = args
         .windows(2)
@@ -207,5 +217,16 @@ mod tests {
             assert_eq!(c.update(false, true, false).unwrap(), "v800000,30,0\n");
             assert_eq!(c.update(true, true, false).unwrap(), "v800000,15,0\n");
         }
+    }
+
+    #[test]
+    fn capture_exit_failure_reason_distinguishes_user_stopped_from_other_exits() {
+        assert_eq!(
+            capture_exit_failure_reason(Some(CAPTURE_USER_STOPPED_EXIT_CODE)),
+            "capture-user-stopped"
+        );
+        assert_eq!(capture_exit_failure_reason(Some(5)), "capture-helper-exited");
+        assert_eq!(capture_exit_failure_reason(Some(0)), "capture-helper-exited");
+        assert_eq!(capture_exit_failure_reason(None), "capture-helper-exited");
     }
 }

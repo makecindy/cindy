@@ -198,6 +198,11 @@ export default {
         const alignment = ((row.top + row.bottom) / 2 - viewport.top) / viewport.height;
         return Math.abs(alignment - 0.35) < 0.06;
       }, undefined, { timeout: 2_000 });
+      const searchBox = await search.boundingBox();
+      const listBox = await scroller.boundingBox();
+      assert.ok(searchBox && listBox && searchBox.y >= 0 && searchBox.y + searchBox.height <= listBox.y,
+        'Search must stay visible above the list after scrolling to the selected model');
+      await ui.capture('selected-model');
       const openAI = page.getByRole('button', { name: 'OpenAI', exact: true });
       await openAI.click();
       const focusedInList = () => list.evaluate(el => el.contains(document.activeElement));
@@ -239,10 +244,10 @@ export default {
       await row(78).waitFor();
       assert.equal(await list.locator('[data-unified-anchor]').count(), 1);
       await assertFocused(search);
-      await page.keyboard.press('Home');
-      await assertFocused(search);
       await page.keyboard.press('ArrowLeft');
       assert.equal(await search.evaluate(el => el.selectionStart), 3, 'ArrowLeft left the search field instead of moving its caret');
+      await assertFocused(search);
+      await page.keyboard.press('Home');
       await assertFocused(search);
       await page.keyboard.press('Escape');
       await list.waitFor({ state: 'detached' });
