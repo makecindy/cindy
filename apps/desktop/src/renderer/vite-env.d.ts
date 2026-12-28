@@ -2296,7 +2296,7 @@ interface ElectronAPI {
      */
     consumeShortcutRecoveryFailure: () => Promise<{ failed: boolean }>;
     onGlobalShortcutTrigger: (
-      callback: (payload?: { id?: string; phase?: 'start' | 'tap' | 'end' }) => void,
+      callback: (payload?: { id?: string; phase?: 'start' | 'tap' | 'end' | 'cancel' }) => void,
     ) => () => void;
     claimGlobalShortcutTrigger: (id: string) => void;
     onGlobalOverlayCommand: (

@@ -110,7 +110,7 @@ const mocks = vi.hoisted(() => {
   };
   const listenerOptions: {
     onKeys?: (keys: string[]) => void;
-    onTrigger?: (phase: 'tap' | 'start' | 'end') => void;
+    onTrigger?: (phase: 'tap' | 'start' | 'end' | 'cancel') => void;
     onRestartLimitReached?: () => void;
   } = {};
   const windowsListenerOptions: {
@@ -424,7 +424,7 @@ vi.mock('../MacModifierShortcutListener.js', () => ({
     .mockImplementation(
       (options: {
         onKeys?: (keys: string[]) => void;
-        onTrigger?: (phase: 'tap' | 'start' | 'end') => void;
+        onTrigger?: (phase: 'tap' | 'start' | 'end' | 'cancel') => void;
       }) => {
         if (options?.onKeys) mocks.listenerOptions.onKeys = options.onKeys;
         mocks.listenerOptions.onTrigger = options?.onTrigger;
@@ -3851,6 +3851,159 @@ describe('voice input global shortcut registration', () => {
       } finally {
         vi.useRealTimers();
         vi.unstubAllEnvs();
+      }
+    });
+  });
+
+  describe('single-modifier shortcut chord cancel', () => {
+    it('cancels an active global overlay start instead of submitting, and drops pending overlay starts', async () => {
+      setPlatform('darwin');
+      vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
+      const { BrowserWindow } = await import('electron');
+      const getFocusedWindow = vi.mocked(BrowserWindow.getFocusedWindow);
+      const previousFocus = getFocusedWindow.getMockImplementation();
+      try {
+        const { registerGlobalVoiceInputIpc } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        getFocusedWindow.mockReturnValue(null);
+
+        mocks.listenerOptions.onTrigger?.('start');
+        await vi.waitFor(() => expect(mocks.createdOverlayWindows).toHaveLength(1));
+        const overlay = mocks.createdOverlayWindows[0] as {
+          isVisible: ReturnType<typeof vi.fn>;
+          webContents: { send: ReturnType<typeof vi.fn> };
+        };
+
+        mocks.listenerOptions.onTrigger?.('cancel');
+        mocks.onHandlers.get('voice-input:global-overlay-ready')?.({ sender: overlay.webContents });
+        expect(overlay.webContents.send).not.toHaveBeenCalledWith(
+          'voice-input:global-overlay-command',
+          { type: 'start' },
+        );
+
+        overlay.webContents.send.mockClear();
+        mocks.listenerOptions.onTrigger?.('start');
+        expect(overlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', {
+          type: 'start',
+        });
+
+        overlay.webContents.send.mockClear();
+        mocks.listenerOptions.onTrigger?.('cancel');
+        expect(overlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', {
+          type: 'cancel',
+        });
+        expect(overlay.webContents.send).not.toHaveBeenCalledWith(
+          'voice-input:global-overlay-command',
+          { type: 'submit' },
+        );
+      } finally {
+        if (previousFocus) getFocusedWindow.mockImplementation(previousFocus);
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('keeps hands-free overlay submission intact when the second modifier press turns into a chord cancel', async () => {
+      setPlatform('darwin');
+      vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
+      const { BrowserWindow } = await import('electron');
+      const getFocusedWindow = vi.mocked(BrowserWindow.getFocusedWindow);
+      const previousFocus = getFocusedWindow.getMockImplementation();
+      try {
+        const { registerGlobalVoiceInputIpc } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        getFocusedWindow.mockReturnValue(null);
+
+        mocks.listenerOptions.onTrigger?.('start');
+        await vi.waitFor(() => expect(mocks.createdOverlayWindows).toHaveLength(1));
+        const overlay = mocks.createdOverlayWindows[0] as {
+          isVisible: ReturnType<typeof vi.fn>;
+          webContents: { send: ReturnType<typeof vi.fn> };
+        };
+        mocks.onHandlers.get('voice-input:global-overlay-ready')?.({ sender: overlay.webContents });
+        overlay.isVisible.mockReturnValue(true);
+        mocks.listenerOptions.onTrigger?.('tap');
+
+        overlay.webContents.send.mockClear();
+        mocks.listenerOptions.onTrigger?.('start');
+        expect(overlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', {
+          type: 'submit',
+        });
+
+        overlay.webContents.send.mockClear();
+        mocks.listenerOptions.onTrigger?.('cancel');
+        expect(overlay.webContents.send).not.toHaveBeenCalled();
+
+        overlay.isVisible.mockReturnValue(false);
+        await mocks.handlers.get('voice-input:global-overlay-close')?.({}, {});
+        overlay.webContents.send.mockClear();
+
+        mocks.listenerOptions.onTrigger?.('start');
+        expect(overlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', {
+          type: 'start',
+        });
+        overlay.webContents.send.mockClear();
+        mocks.listenerOptions.onTrigger?.('end');
+        expect(overlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', {
+          type: 'submit',
+        });
+      } finally {
+        if (previousFocus) getFocusedWindow.mockImplementation(previousFocus);
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('cancels a pending focused-window claim without opening the overlay', async () => {
+      setPlatform('darwin');
+      vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
+      vi.useFakeTimers();
+      try {
+        const { registerGlobalVoiceInputIpc } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+
+        mocks.listenerOptions.onTrigger?.('start');
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.objectContaining({ id: expect.any(String), phase: 'start' }),
+        );
+
+        mocks.focusedWindow.webContents.send.mockClear();
+        mocks.listenerOptions.onTrigger?.('cancel');
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          { phase: 'cancel' },
+        );
+
+        await vi.advanceTimersByTimeAsync(250);
+        expect(mocks.createdOverlayWindows).toHaveLength(0);
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('forwards cancel to an active inline voice input without restoring window focus', async () => {
+      setPlatform('darwin');
+      const { BrowserWindow } = await import('electron');
+      const getFocusedWindow = vi.mocked(BrowserWindow.getFocusedWindow);
+      const previousFocus = getFocusedWindow.getMockImplementation();
+      try {
+        const { registerGlobalVoiceInputIpc, registerActiveInlineVoiceInputWebContents } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        registerActiveInlineVoiceInputWebContents(
+          mocks.focusedWindow.webContents as unknown as Parameters<typeof registerActiveInlineVoiceInputWebContents>[0],
+        );
+
+        mocks.listenerOptions.onTrigger?.('start');
+        mocks.focusedWindow.webContents.send.mockClear();
+
+        getFocusedWindow.mockReturnValue(null);
+        mocks.listenerOptions.onTrigger?.('cancel');
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          { phase: 'cancel' },
+        );
+      } finally {
+        if (previousFocus) getFocusedWindow.mockImplementation(previousFocus);
       }
     });
   });

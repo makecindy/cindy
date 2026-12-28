@@ -124,7 +124,7 @@ import {
 
 const log = createLogger('voice-input-global');
 const DISABLE_GLOBAL_SHORTCUTS = process.env.XDT_DISABLE_GLOBAL_SHORTCUTS === '1';
-type GlobalVoiceInputShortcutPhase = 'start' | 'tap' | 'end';
+type GlobalVoiceInputShortcutPhase = 'start' | 'tap' | 'end' | 'cancel';
 
 const modifierShortcutRecordingWebContentsIds = new Set<number>();
 const modifierShortcutRecordingCleanupWebContentsIds = new Set<number>();
@@ -163,6 +163,8 @@ function handleNativeGlobalShortcutPhase(
     handleGlobalVoiceInputShortcutTap();
   } else if (phase === 'start') {
     handleGlobalVoiceInputShortcut('start');
+  } else if (phase === 'cancel') {
+    handleGlobalVoiceInputShortcutCancel();
   } else {
     handleGlobalVoiceInputShortcutSubmit();
   }
@@ -1983,6 +1985,48 @@ function handleGlobalVoiceInputShortcutSubmit(): void {
   }
 }
 
+function handleGlobalVoiceInputShortcutCancel(): void {
+  if (pendingModifierOverlaySuppressNextRelease) {
+    pendingModifierOverlaySuppressNextRelease = false;
+    pendingModifierOverlaySuppressNextTap = false;
+    return;
+  }
+  pendingModifierOverlaySuppressNextTap = false;
+  pendingModifierOverlaySubmit = false;
+  if (pendingFocusedWindowShortcutClaim) {
+    const pending = pendingFocusedWindowShortcutClaim;
+    clearTimeout(pending.timer);
+    pendingFocusedWindowShortcutClaim = null;
+    const targetWindow = BrowserWindow.getAllWindows()
+      .find((candidate) => !candidate.isDestroyed() && candidate.webContents.id === pending.webContentsId)
+      ?? BrowserWindow.getFocusedWindow();
+    if (
+      targetWindow &&
+      !targetWindow.isDestroyed() &&
+      !targetWindow.webContents.isDestroyed() &&
+      targetWindow.webContents.id === pending.webContentsId
+    ) {
+      targetWindow.webContents.send('voice-input:global-shortcut-trigger', { phase: 'cancel' });
+    }
+    return;
+  }
+  if (sendShortcutToActiveInlineVoiceInput('cancel')) return;
+  const overlay = getOverlayWindow();
+  if (overlay && overlayPresentationActive) {
+    overlay.webContents.send('voice-input:global-overlay-command', { type: 'cancel' });
+    return;
+  }
+  if (pendingOverlayStart) {
+    pendingOverlayStart = null;
+    return;
+  }
+
+  const focusedWindow = BrowserWindow.getFocusedWindow();
+  if (focusedWindow) {
+    focusedWindow.webContents.send('voice-input:global-shortcut-trigger', { phase: 'cancel' });
+  }
+}
+
 function sendShortcutToFocusedWindowOrFallback(
   focusedWindow: BrowserWindow,
   invokedAt: number,
@@ -2029,7 +2073,8 @@ function sendShortcutToActiveInlineVoiceInput(phase?: GlobalVoiceInputShortcutPh
       webContentsId,
       phase,
     });
-    const shouldRestoreFocus = BrowserWindow.getFocusedWindow()?.webContents.id !== webContentsId;
+    const shouldRestoreFocus =
+      phase !== 'cancel' && BrowserWindow.getFocusedWindow()?.webContents.id !== webContentsId;
     window.webContents.send('voice-input:global-shortcut-trigger', { phase });
     if (shouldRestoreFocus) {
       focusActiveInlineVoiceInputWindow(window);
