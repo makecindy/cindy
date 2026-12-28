@@ -227,10 +227,14 @@ export function resolveWechatWorkingDir(botId: string, rootPath?: string): strin
   return dir;
 }
 
-function managedWorkingDirName(botId: string): string {
+export function wechatManagedWorkingDirName(botId: string): string {
   if (/^[A-Za-z0-9_-]{1,128}$/.test(botId)) return `wechat-${botId}`;
   const digest = createHash('sha256').update(botId).digest('hex').slice(0, 24);
   return `wechat-external-${digest}`;
+}
+
+function managedWorkingDirName(botId: string): string {
+  return wechatManagedWorkingDirName(botId);
 }
 
 function normalizeSelectedDirectory(selectedPath: string): string {

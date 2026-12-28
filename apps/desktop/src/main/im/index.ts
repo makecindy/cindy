@@ -4,10 +4,7 @@ import * as bots from './host';
 import { createBotImTransport, removeWechatCompanionBinding, DINGTALK_CONFIG, WECOM_CONFIG } from './shared/botImTransportFactoryCore.js';
 import { configureCloudWechatManagement } from '../host-settings/managementBots.js';
 
-import path from 'node:path';
-
 import { ipcMain, BrowserWindow, dialog, shell, type IpcMainEvent } from 'electron';
-import { and, eq, ne } from 'drizzle-orm';
 
 import { isHostClientMode } from '../host-client-mode.js';
 import { readClientImBindings, routePersonalImCall } from './clientImControl.js';
@@ -16,7 +13,6 @@ import {
   captureSessionRuntimeControlOwnerEpoch,
   sessionRuntimeControlOwnerEpochMatches,
 } from '../maker-ipc/sessionRuntimeControl.js';
-import { sessions } from '../localDb/schema';
 import { getGhostManager, isGhostAvailableForActiveSession } from '../cindy-brain/index.js';
 import { hasPluginTargetApproval } from '../cindy-brain/taskCapability.js';
 import { sendToCurrentGhostLogic } from '../cindy-brain/runtime/electronSandboxAdapter.js';
@@ -38,6 +34,10 @@ import { wireFeishuOrchestrator } from './feishu';
 import { FEISHU_ORCHESTRATOR_CONFIG } from './shared/feishuOrchestratorConfig';
 import { desktopFeishuAdapterPorts } from './feishu/adapter';
 import { backfillPersonalFeishuSessions } from './feishu/legacySessionBackfill';
+import {
+  backfillDiscordDialogueWorkspaceKinds,
+  reconcileOwnerScopedImWorkingDirsCore,
+} from './startupSessionReconcileCore';
 import { wireDiscordOrchestrator } from './discord/index.desktop';
 import { DISCORD_ORCHESTRATOR_CONFIG } from './discord';
 import { wireTelegramOrchestrator } from './telegram/index.desktop.js';
@@ -589,15 +589,7 @@ async function initializeImConnection(): Promise<void> {
     log.error(`bindingStore.preload failed (non-fatal): ${msg}`);
   }
   await backfillPersonalFeishuSessions(getDbClient().drizzle, log);
-  try {
-    await getDbClient()
-      .drizzle.update(sessions)
-      .set({ workspaceKind: 'dialogue' })
-      .where(and(eq(sessions.source, 'discord'), ne(sessions.workspaceKind, 'dialogue')));
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    log.warn(`discord sessions workspaceKind backfill failed (non-fatal): ${msg}`);
-  }
+  await backfillDiscordDialogueWorkspaceKinds(getDbClient().drizzle, log);
   activateImAccountBoundary();
   await Promise.all([localIm()?.init(), regionalClientGate.startLocal(), startLocalTeammates()]);
 }
@@ -642,100 +634,22 @@ export function enableRegionalClientHandoff(
 }
 
 async function reconcileOwnerScopedImWorkingDirs(): Promise<void> {
-  const db = getDbClient().drizzle;
   const feishuAdapter = getImOrchestrator('feishu')?.adapter;
   const discordAdapter = getImOrchestrator('discord')?.adapter;
   const telegramAdapter = getImOrchestrator('telegram')?.adapter;
   const wechatAdapter = getImOrchestrator('wechat')?.adapter;
-
-  try {
-    if (feishuAdapter) {
-      const rows = await db
-        .select({
-          id: sessions.id,
-          workingDir: sessions.workingDir,
-          botContextId: sessions.feishuBotAppId,
-        })
-        .from(sessions)
-        .where(eq(sessions.source, 'feishu'));
-      for (const row of rows) {
-        if (!row.botContextId) continue;
-        if (
-          row.workingDir &&
-          !row.workingDir.replace(/\\/g, '/').endsWith(`/im-working-dir/${row.botContextId}`)
-        ) {
-          continue;
-        }
-        const scoped = feishuAdapter.sessions.ensureWorkingDir(row.botContextId);
-        if (row.workingDir === scoped) continue;
-        await db.update(sessions).set({ workingDir: scoped }).where(eq(sessions.id, row.id));
-      }
-    }
-
-    if (discordAdapter) {
-      const rows = await db
-        .select({
-          id: sessions.id,
-          workingDir: sessions.workingDir,
-          botContextId: sessions.imBotContextId,
-          imUserId: sessions.imUserId,
-        })
-        .from(sessions)
-        .where(eq(sessions.source, 'discord'));
-      for (const row of rows) {
-        if (!row.botContextId) continue;
-        const scoped = discordAdapter.sessions.ensureWorkingDir(row.botContextId, row.imUserId ?? undefined);
-        if (row.workingDir === scoped) continue;
-        await db.update(sessions).set({ workingDir: scoped }).where(eq(sessions.id, row.id));
-      }
-    }
-
-    if (telegramAdapter) {
-      const rows = await db
-        .select({
-          id: sessions.id,
-          workingDir: sessions.workingDir,
-          botContextId: sessions.imBotContextId,
-        })
-        .from(sessions)
-        .where(eq(sessions.source, 'telegram'));
-      for (const row of rows) {
-        if (!row.botContextId) continue;
-        const managedTail = path.join('im-working-dir', `telegram-${row.botContextId}`);
-        if (
-          row.workingDir &&
-          !row.workingDir.endsWith(`${path.sep}${managedTail}`) &&
-          !row.workingDir.endsWith(`/${managedTail}`)
-        ) {
-          continue;
-        }
-        const scoped = telegramAdapter.sessions.ensureWorkingDir(row.botContextId);
-        if (row.workingDir === scoped) continue;
-        await db.update(sessions).set({ workingDir: scoped }).where(eq(sessions.id, row.id));
-      }
-    }
-
-    if (wechatAdapter) {
-      const rows = await db
-        .select({
-          id: sessions.id,
-          workingDir: sessions.workingDir,
-          botContextId: sessions.imBotContextId,
-        })
-        .from(sessions)
-        .where(eq(sessions.source, 'wechat'));
-      for (const row of rows) {
-        if (!row.botContextId) continue;
-        const scoped = wechatAdapter.sessions.ensureWorkingDir(row.botContextId);
-        if (row.workingDir === scoped) continue;
-        await db.update(sessions).set({ workingDir: scoped }).where(eq(sessions.id, row.id));
-      }
-    }
-  } catch (err) {
-    log.warn('IM owner-scoped working-dir reconciliation failed (non-fatal)', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
+  await reconcileOwnerScopedImWorkingDirsCore(
+    getDbClient().drizzle,
+    {
+      ...(feishuAdapter ? { feishu: (botId) => feishuAdapter.sessions.ensureWorkingDir(botId) } : {}),
+      ...(discordAdapter
+        ? { discord: (botId, userId) => discordAdapter.sessions.ensureWorkingDir(botId, userId) }
+        : {}),
+      ...(telegramAdapter ? { telegram: (botId) => telegramAdapter.sessions.ensureWorkingDir(botId) } : {}),
+      ...(wechatAdapter ? { wechat: (botId) => wechatAdapter.sessions.ensureWorkingDir(botId) } : {}),
+    },
+    log,
+  );
 }
 
 let desktopWechatLifetime = new AbortController();
