@@ -749,6 +749,16 @@ describe('命令参数不丢结构(#27779 review)', () => {
     expect(latexToUnicodeApproximation(source)).toBe(expected);
   });
 
+  it.each([
+    ['textcolor 参数里的符号不与后面的字母粘连', '\\textcolor{red}{\\alpha}x', 'αx'],
+    ['color 参数里的符号不与后面的字母粘连', '\\color{red}{\\pi}r^2', 'πr²'],
+    ['多字符上标注解不被拆到基线上', '\\overset{def}{=}', '=^(def)'],
+    ['多字符下标注解不被拆到基线上', '\\underset{n\\to\\infty}{\\lim}', 'lim_(n→∞)'],
+  ])('%s', (_label, source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
   it('畸形输入不会把分享预览卡住', () => {
     const malformed = `${'\\boxed'.repeat(24)}{x}`;
     expect(latexToUnicodeApproximation(malformed)).toContain('x');

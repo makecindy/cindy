@@ -775,6 +775,17 @@ function readScriptArg(source: string, from: number): [string, number] {
     }
     return [source.slice(from + 1), source.length - from];
   }
+  if (source[from] === '(') {
+    let depth = 0;
+    for (let i = from; i < source.length; i++) {
+      if (source[i] === '(') depth += 1;
+      else if (source[i] === ')') {
+        depth -= 1;
+        if (depth === 0) return [source.slice(from + 1, i), i - from + 1];
+      }
+    }
+    return [source.slice(from + 1), source.length - from];
+  }
   if (source[from] === '\\') {
     const cmd = source.slice(from).match(/^\\[a-zA-Z]+/);
     if (cmd) return [cmd[0], cmd[0].length];
@@ -851,7 +862,7 @@ function replaceLatexStructures(source: string, depth: number): string {
       for (let index = 0; index < renderer.arity; index += 1) {
         const arg = readArg(cursor, nesting);
         if (!arg) break;
-        if (!scanOnly) args.push(replaceLatexStructures(arg.text, nesting + 1));
+        if (!scanOnly) args.push(flattenLatex(replaceLatexStructures(arg.text, nesting + 1), true));
         cursor = arg.end;
       }
       if (scanOnly) return remember({ text: source.slice(start, cursor), end: cursor });
@@ -1396,7 +1407,7 @@ export function tokenizeInlineMath(latex: string): InlineMathSegment[] {
   return segments;
 }
 
-function flattenLatex(latex: string): string {
+function flattenLatex(latex: string, keepEscaped = false): string {
   let s = latex;
 
   s = s.replace(/\\(?:left|right|[bB]igg?[lr]?(?![a-zA-Z])|displaystyle|textstyle|scriptstyle|scriptscriptstyle|limits|nolimits|nonumber|notag)\s*/g, '');
@@ -1431,7 +1442,7 @@ function flattenLatex(latex: string): string {
         i += 1;
         continue;
       }
-      const mapped = mapAllChars(stripLatexGrouping(arg), map);
+      const mapped = mapAllChars(stripLatexGrouping(arg, keepEscaped), map);
       if (mapped != null) out += mapped;
       else out += arg.length === 1 ? `${marker}${arg}` : `${marker}(${arg})`;
       i += 1 + consumed;
@@ -1441,11 +1452,14 @@ function flattenLatex(latex: string): string {
   s = applyScripts(s, '^', SUPERSCRIPT_MAP);
   s = applyScripts(s, '_', SUBSCRIPT_MAP);
 
-  s = stripLatexGrouping(s);
+  s = stripLatexGrouping(s, keepEscaped);
 
   return s.replace(/[ \t]+/g, ' ').trim();
 }
 
-function stripLatexGrouping(text: string): string {
-  return text.replace(/\\([{}$%&#_^])|[{}]/g, (_m, literal: string | undefined) => literal ?? '');
+function stripLatexGrouping(text: string, keepEscaped = false): string {
+  return text.replace(/\\([{}$%&#_^])|[{}]/g, (_m, literal: string | undefined) => {
+    if (literal === undefined) return '';
+    return keepEscaped ? `\\${literal}` : literal;
+  });
 }
