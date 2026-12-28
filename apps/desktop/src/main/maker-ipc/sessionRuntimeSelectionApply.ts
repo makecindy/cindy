@@ -155,7 +155,7 @@ export interface SessionRuntimeSelectionPorts {
   agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps;
   resolvePendingRuntimeAxisPatch: (sessionId: string, patch: SessionRuntimeAxisPatch) => Promise<SessionRuntimeAxisPatch>;
   rehydrateColdPiRuntimeForWindowVerification: ReturnType<typeof createColdPiRehydrationForWindowVerification>;
-  updateScheduledPreference: (sessionId: string, patch: ScheduledModelPreferencePatch | null, expectedBaseline?: string | null) => Promise<unknown>;
+  updateScheduledPreference: (sessionId: string, patch: ScheduledModelPreferencePatch | null, expectedBaseline?: string | null, repicked?: boolean) => Promise<unknown>;
   updateRouteEffort?: (sessionId: string, effort: string, assertCurrent: () => void) => Promise<boolean>;
   reconcileBotModelRoute: Pick<ReturnType<typeof createBotModelRouteReconciler>, 'acceptTaskChoice'>;
   log: Logger;
@@ -2084,7 +2084,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         }
         if (result.status === 'deferred' && internalOptions.modelChoiceCommit) return response;
         const appliedToolModelChoice = result.status === 'applied' && internalOptions.source === 'agent' &&
-          routeExplicit && runtimeAgentKind === 'claude-code' && !runtimeStatus.remoteHostId &&
+          routeExplicit && (runtimeAgentKind === 'claude-code' || runtimeAgentKind === 'codex') &&
+          !runtimeStatus.remoteHostId &&
           currentProviderId === targetRouteProviderId && runtimeStatus.model !== model &&
           isExplicitAgentSwitchIntent({
             runtimeSource: internalOptions.source,

@@ -5805,6 +5805,98 @@ it('opens at the cached NEW divider and keeps the reading position after refresh
   } finally { height.mockRestore(); rect.mockRestore(); mocks.cachedGroup = null; }
 });
 
+it('restores a partially visible message only in the same group and history, then forgets it at the bottom', async () => {
+  const messages = ['old', 'unread', 'reading', 'latest'].map((id, index) =>
+    msg({ id, sequence: index + 1, content: id, authorKind: 'bot' }));
+  const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(2000);
+  const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400);
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.dataset.testid === 'bot-group-timeline') return new DOMRect(0, 100, 500, 400);
+    const top = this.dataset.testid === 'bot-group-new-messages' ? 500 : this.dataset.botGroupMessageId === 'reading' ? 850 : 0;
+    const scroller = this.closest<HTMLElement>('[data-testid="bot-group-timeline"]');
+    return new DOMRect(0, 100 + top - (scroller?.scrollTop ?? 0), 500, 80);
+  });
+  const open = async (id = 'g1', historyRevision = 'rev-a') => {
+    mocks.groupId = id;
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ id, historyRevision, messages, serverBacked: true, readSequence: '1' }) });
+    const view = renderView();
+    const scroller = await screen.findByTestId('bot-group-timeline');
+    return { scroller, leave: view.unmount };
+  };
+  try {
+    const first = await open();
+    expect(first.scroller.scrollTop).toBe(500);
+    first.scroller.scrollTop = 873;
+    fireEvent.scroll(first.scroller);
+    first.leave();
+    const other = await open('g2');
+    expect(other.scroller.scrollTop).toBe(500);
+    other.leave();
+    const owner = mocks.ownerGeneration;
+    mocks.ownerGeneration = { dataOwnerId: 'account-b', generation: owner.generation + 1 };
+    const otherAccount = await open();
+    expect(otherAccount.scroller.scrollTop).toBe(500);
+    otherAccount.leave();
+    mocks.ownerGeneration = owner;
+    messages.push(msg({ id: 'arrival', sequence: 5, content: 'Arrived while away', authorKind: 'bot' }));
+    const resumed = await open();
+    expect(resumed.scroller.scrollTop).toBe(873);
+    resumed.scroller.scrollTop = 1600;
+    fireEvent.scroll(resumed.scroller);
+    resumed.leave();
+    const cleared = await open();
+    expect(cleared.scroller.scrollTop).toBe(500);
+    cleared.scroller.scrollTop = 873;
+    fireEvent.scroll(cleared.scroller);
+    cleared.leave();
+    const changed = await open('g1', 'rev-b');
+    expect(changed.scroller.scrollTop).toBe(500);
+  } finally {
+    mocks.groupId = 'g1';
+    height.mockRestore();
+    client.mockRestore();
+    rect.mockRestore();
+  }
+});
+
+it.each(['history', 'latest'])('does not move NEW to the reply after my saved message in a partial %s page', async source => {
+  const row = (sequence: number, isSelf = false) => msg({
+    id: 'm' + sequence, sequence, isSelf, authorKind: isSelf ? 'user' : 'bot', content: 'Message ' + sequence,
+  });
+  const group = (messages: BotGroupMessageView[], more = true) => detail({
+    serverBacked: true, readSequence: '200', hasMoreBefore: more, pageOldestSequence: messages[0]?.sequence, messages,
+  });
+  const saved = [row(289, true), row(290)];
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: group([row(200), row(201), ...saved], false) });
+  const first = renderView();
+  const timeline = await screen.findByTestId('bot-group-timeline');
+  Object.defineProperties(timeline, { scrollHeight: { value: 2000 }, clientHeight: { value: 400 } });
+  timeline.getBoundingClientRect = () => new DOMRect(0, 0, 500, 400);
+  timeline.querySelector<HTMLElement>('[data-bot-group-message-id="m289"]')!.getBoundingClientRect = () => new DOMRect(0, -20, 500, 80);
+  timeline.scrollTop = 900;
+  fireEvent.scroll(timeline);
+  first.unmount();
+  clearBotGroupDetails();
+
+  mocks.getBotGroup.mockImplementation(async (_id, options) => {
+    if (options?.beforeSequence === 289) return { ok: true, group: group([row(239, true), row(240)]) };
+    if (options?.beforeSequence === 239) return { ok: true, group: group([row(200), row(201)], false) };
+    if (options?.afterSequence === '288') return { ok: true, group: { ...group(saved), forwardCursor: '290' } };
+    return { ok: true, group: group(source === 'latest' ? saved : [row(1101)]) };
+  });
+  renderView();
+  await screen.findByText('Message 290');
+  expect(screen.queryByTestId('bot-group-new-messages')).toBeNull();
+  const earlier = () => fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' }));
+  earlier();
+  await screen.findByText('Message 240');
+  expect(screen.queryByTestId('bot-group-new-messages')).toBeNull();
+  earlier();
+  await screen.findByText('Message 201');
+  const divider = screen.getByTestId('bot-group-new-messages');
+  expect(divider.nextElementSibling?.getAttribute('data-bot-group-message-id')).toBe('m201');
+});
+
 it('shows the NEW unread divider on the main timeline for local groups, keeps it after read acknowledgement, and breaks author continuation', async () => {
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   resetBotReadStateForTests();

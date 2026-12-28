@@ -80,6 +80,13 @@ export interface SessionWire {
   onDrain?(handler: () => void): void;
 }
 export const DRAIN_LOW_WATER_BYTES = 128 * 1024;
+export const DEFAULT_DIAL_TIMEOUT_MS = 3_000;
+export const MAX_DIAL_TIMEOUT_MS = 30_000;
+export function dialTimeoutMs(requested: unknown): number {
+  return typeof requested === 'number' && Number.isFinite(requested) && requested > 0
+    ? Math.min(MAX_DIAL_TIMEOUT_MS, Math.max(100, Math.round(requested)))
+    : DEFAULT_DIAL_TIMEOUT_MS;
+}
 export interface RelayRoute {
   via: 'udp' | 'websocket';
   rttMs: number | null;

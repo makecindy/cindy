@@ -82,12 +82,15 @@ export type CallHierarchyPrepareResult = CallHierarchyItem[] | null;
 export type CallHierarchyIncomingResult = CallHierarchyIncomingCall[] | null;
 export type CallHierarchyOutgoingResult = CallHierarchyOutgoingCall[] | null;
 
+const DEFAULT_SHUTDOWN_REQUEST_TIMEOUT_MS = 2_000;
+
 export interface LspServerProcessOptions {
   command: string;
   args: string[];
   cwd: string;
   env?: NodeJS.ProcessEnv;
   logger: LiziMcpLogger;
+  shutdownTimeoutMs?: number;
 }
 
 interface SourceState {
@@ -171,7 +174,10 @@ export class LspServerProcess {
     this.initialized = true;
   }
 
-  ensureFileOpen(absPath: string): Promise<string> {
+  async ensureFileOpen(absPath: string): Promise<string> {
+    if (!this.rpc.isUsable()) {
+      throw new Error('LSP textDocument/didOpen: language server unavailable');
+    }
     const opened = this.syncQueue.then(async () => {
       await this.syncOpenDocuments();
       return this.openDocument(path.resolve(absPath));
@@ -185,6 +191,9 @@ export class LspServerProcess {
     if (this.documents.has(uri)) return uri;
 
     const { text, ...source } = await readSource(file);
+    if (!this.rpc.isUsable()) {
+      throw new Error('LSP textDocument/didOpen: language server unavailable');
+    }
     this.rpc.notify('textDocument/didOpen', {
       textDocument: {
         uri,
@@ -193,7 +202,9 @@ export class LspServerProcess {
         text,
       },
     });
-    this.documents.set(uri, { file, version: 1, ...source });
+    if (this.rpc.isUsable()) {
+      this.documents.set(uri, { file, version: 1, ...source });
+    }
     return uri;
   }
 
@@ -268,18 +279,22 @@ export class LspServerProcess {
   }
 
   async shutdown(): Promise<void> {
-    if (this.initialized) {
+    if (this.initialized && this.rpc.isUsable()) {
       try {
-        await this.rpc.request('shutdown', null);
+        await this.rpc.request(
+          'shutdown',
+          null,
+          this.opts.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_REQUEST_TIMEOUT_MS,
+        );
       } catch (err) {
         this.opts.logger.warn('LSP shutdown request failed', {
           message: err instanceof Error ? err.message : String(err),
         });
       }
       this.rpc.notify('exit');
-      this.initialized = false;
-      this.documents.clear();
     }
+    this.initialized = false;
+    this.documents.clear();
     await this.rpc.close('LspServerProcess.shutdown()');
   }
 }

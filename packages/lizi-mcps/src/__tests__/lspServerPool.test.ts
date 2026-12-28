@@ -37,6 +37,10 @@ function handle({ id, method, params }) {
     send({ id, error: { code: -32603, message: 'Unsupported workspace' } });
     return;
   }
+  if (method === 'initialize' && has('delay-initialize')) {
+    setTimeout(() => send({ id, result: {} }), 80);
+    return;
+  }
   if (params?.query === 'crash') {
     fs.writeSync(2, 'fixture ran out of memory\\n');
     process.exit(3);
@@ -47,6 +51,11 @@ function handle({ id, method, params }) {
   }
   if (params?.query === 'stop-reading') {
     fs.closeSync(0);
+    setInterval(() => {}, 60_000);
+    return;
+  }
+  if (params?.query === 'stop-stdout') {
+    fs.closeSync(1);
     setInterval(() => {}, 60_000);
     return;
   }
@@ -187,6 +196,22 @@ describe('LspServerPool', () => {
     await pool.shutdown();
     await expect(query()).rejects.toMatchObject({ code: 'LSP_NOT_READY' });
     expect(startedPids()).toHaveLength(1);
+  });
+
+  it.skipIf(process.platform === 'win32')('replaces a server that closes stdout while keeping the process alive', async () => {
+    await expect((await query()).workspaceSymbol('stop-stdout')).rejects.toThrow('stdout closed unexpectedly');
+    await expect((await query()).workspaceSymbol('')).resolves.toBeNull();
+    await vi.waitFor(() => expect(startedPids().map(isRunning)).toEqual([false, true]));
+  });
+
+  it('rejects an in-flight startup with LSP_NOT_READY and stops the child when shutdown races initialize', async () => {
+    fs.writeFileSync(path.join(workdir, 'delay-initialize'), '');
+    const pending = query();
+    await vi.waitFor(() => expect(fs.existsSync(path.join(workdir, 'starts'))).toBe(true));
+    const shuttingDown = pool.shutdown();
+    await expect(pending).rejects.toMatchObject({ code: 'LSP_NOT_READY' });
+    await shuttingDown;
+    await vi.waitFor(() => expect(startedPids().filter(isRunning)).toEqual([]));
   });
 });
 

@@ -47,6 +47,7 @@ export const imBotSettings = defineSettings({
       'settings.tina.prefs.worktreeModeOnDemandHint',
       'settings.tina.prefs.worktreeModeDirect',
       'settings.tina.prefs.worktreeModeDirectHint',
+      'settings.remoteControl.hook.removeProject.removedTitle',
     ],
     aliases: ['Git worktree', 'worktree', 'direct'],
   },

@@ -7,7 +7,9 @@ import {
   filterGuestReviewDiffs,
   filterGuestReviewFileDiff,
   filterGuestReviewStatus,
+  guestReviewReply,
   openGuestReviewVisibility,
+  throwGuestReviewError,
   type DeviceReviewAuthority,
   type GuestReviewVisibility,
 } from '../agent/deviceGitReviewCore.js';
@@ -421,7 +423,7 @@ export function assembleDeviceGitReviewReads(
     const captured = captureReviewController(authority, ctx.controllerDeviceId, args, origin?.sharedTask ?? null);
     captured.assertInvocation();
     const checkDevice = captured.assertCurrent;
-    return admit(ctx, async admission => {
+    const reply = admit(ctx, async admission => {
       const assertAuthorized = () => {
         admission.assertCurrent();
         checkDevice();
@@ -476,5 +478,6 @@ export function assembleDeviceGitReviewReads(
       checkDelivery();
       return result;
     });
+    return origin?.sharedTask ? reply.then(guestReviewReply, error => throwGuestReviewError(error, ctx.signal)) : reply;
   };
 }

@@ -174,7 +174,7 @@ export interface McpAppsHostDeps {
     files?: AgentInputSerializedFile[],
   ): Promise<void>;
   downloadFile?(input: Omit<Parameters<typeof saveAppDownload>[0], 'showSaveDialog'> & { caller: string }): Promise<{ isError?: boolean }>;
-  composerDrag?: (sessionId: string) => boolean | Promise<boolean>;
+  composerDrag?: (sessionId: string, caller: string) => boolean | Promise<boolean>;
   composerCaller?: (caller: string) => boolean;
   hasComposerAttachment?(input: { caller: string; sessionId: string; viewId: string; resourceKey: string;
     signal: AbortSignal; assertCurrent(): Promise<void> }): Promise<boolean>;
@@ -662,9 +662,9 @@ export class McpAppsHost {
         config.plugin.assertCurrent(sessionId ?? undefined);
       }
       const canWriteToConversation = sessionId !== null && !resourceBinding?.messageDisplay && !resourceBinding?.remoteDeviceId;
-      const composerAttachment = caller.startsWith('renderer:') && canWriteToConversation &&
+      const composerAttachment = isLocalCaller(caller) && canWriteToConversation &&
         !!this.deps.sendComposerAttachment && (this.deps.composerCaller?.(caller) ?? true);
-      const allowComposerDrag = composerAttachment && sessionId !== null && await this.deps.composerDrag?.(sessionId);
+      const allowComposerDrag = composerAttachment && sessionId !== null && await this.deps.composerDrag?.(sessionId, caller);
       await resourceBinding?.assertCurrent();
       assertOpeningSource();
       if (this.callerAtViewLimit(caller))
@@ -1462,7 +1462,7 @@ export class McpAppsHost {
   }
 
   async redeemComposerAttachmentDrag(caller: string, sessionId: string, ticket: string): Promise<void> {
-    if (!this.deps.composerDrag || !caller.startsWith('renderer:') || !/^[a-f0-9]{48}$/.test(ticket)) throw invalidDragTicket();
+    if (!this.deps.composerDrag || !isLocalCaller(caller) || !/^[a-f0-9]{48}$/.test(ticket)) throw invalidDragTicket();
     for (const view of this.views.values()) {
       const add = view.composerDrag?.take(ticket);
       if (!add) continue;

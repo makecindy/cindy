@@ -61,7 +61,7 @@ const hook = {
   result: { hook: required },
   'result.hook': {
     enabled: required, companionBotId: optional, lifecycleAnnouncement: required, url: required,
-    workspaces: required, status: required, lastError: required, binding: required, bindings: required,
+    workspaces: required, removedProjects: optional, status: required, lastError: required, binding: required, bindings: required,
     pendingBind: required, serverMultiTeam: required, serverSlackCommunications: optional,
     telegram: required, x: required, feishu: required, discord: required, wecom: required, dingtalk: required,
   } satisfies ResultFields<SlackHookView>,
