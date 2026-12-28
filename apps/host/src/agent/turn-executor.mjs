@@ -1412,6 +1412,15 @@ export function createTurnExecutor(deps) {
       }) : undefined,
     readTaskSource: async id => (await readExecutionSession(id)).source ?? null,
     restoreArchivedSessionForSend: deps.restoreArchivedSessionForSend,
+    assertSessionActiveForSend: async id => {
+      const row = await deps.readSession(id);
+      if (row?.status === 'deleted') {
+        throwIpcError('NOT_FOUND', 'Session does not exist');
+      }
+      if (row?.status && row.status !== 'active') {
+        throwIpcError('PRECONDITION_FAILED', 'Task is archived and cannot execute');
+      }
+    },
     promoteProjectQuery: deps.promoteProjectQuery,
     beforeDispatchDirectUserTurn: startGitBaseline,
     onUndispatchedDirectUserTurn: id => { const turn = turns.get(id); if (turn) settleGitBaseline(id, turn, 'abort'); },
@@ -1752,6 +1761,14 @@ export function createTurnExecutor(deps) {
       check();
       setSendToSessionLockStage(sessionId, 'host-read-execution-session');
       const { row: stored, group } = await readSelectedExecutionSession(sessionId);
+      if (stored.status === 'active') {
+        turn.sendOpts = { ...turn.sendOpts, sessionActiveVerified: true };
+      } else if (stored.status && sendOpts.skipArchivedRestore === true) {
+        throwIpcError(
+          stored.status === 'deleted' ? 'NOT_FOUND' : 'PRECONDITION_FAILED',
+          stored.status === 'deleted' ? 'Session does not exist' : 'Task is archived and cannot execute',
+        );
+      }
       turn.group = group;
       const queuedPlan = createOpts.planMode;
       setSendToSessionLockStage(sessionId, 'host-reconcile-create-opts');

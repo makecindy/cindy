@@ -270,6 +270,7 @@ export interface HostRuntimeSelectionDeps {
     cancelUsageLimitWait(sessionId: string): void;
     cancelDeferredQuietArchive(sessionId: string): void;
     discardWorkingDirectoryRecovery(sessionId: string): void;
+    onSessionArchived?(sessionId: string): void;
     startPorts(): HostRuntimeStartPorts;
   };
   readProviderGroupBinding: Parameters<typeof createSubscriptionFastPolicies>[0]['readProviderGroupBinding'];
@@ -292,7 +293,7 @@ export interface HostRuntimeSelectionDeps {
 
 export const HOST_RUNTIME_SELECTION_QUEUE_MEMBERS = [
   'contextRecoveryRollover', 'sessionDbAgentKind', 'isTurnRunning', 'wakeSession', 'refreshQueuedRoute',
-  'cancelUsageLimitWait', 'cancelDeferredQuietArchive', 'discardWorkingDirectoryRecovery', 'startPorts', 'recordRuntimeControlError', 'canSettleTurnControls', 'retryTurnSettlement', 'isHeldForDesktop',
+  'cancelUsageLimitWait', 'cancelDeferredQuietArchive', 'discardWorkingDirectoryRecovery', 'onSessionArchived', 'startPorts', 'recordRuntimeControlError', 'canSettleTurnControls', 'retryTurnSettlement', 'isHeldForDesktop',
   'profileRouteStartupSignal', 'accountSelectionReplay', 'scheduledQuotaOrigin',
 ] as const satisfies readonly (keyof HostRuntimeSelectionDeps['inputQueue'])[];
 type UnlistedQueueMembers = Exclude<keyof HostRuntimeSelectionDeps['inputQueue'], typeof HOST_RUNTIME_SELECTION_QUEUE_MEMBERS[number]>;
@@ -429,6 +430,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     cancelPendingRemoteStart: () => {},
     cancelWorktreeProvisioning: sessionId => deps.cancelWorktreeProvisioning?.(sessionId),
     discardWorkingDirectoryRecovery: sessionId => deps.inputQueue.discardWorkingDirectoryRecovery(sessionId),
+    onSessionArchived: sessionId => deps.inputQueue.onSessionArchived?.(sessionId),
     broadcastSessionRuntimeProjection,
     log: deps.log,
   }));

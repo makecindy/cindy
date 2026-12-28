@@ -2777,6 +2777,11 @@ export function createInputQueue(deps) {
       getHistoryToolName: (id, toolUseId) => executor.getHistoryToolName?.(id, toolUseId) ?? '',
       hasPendingQueuedWork: id => coordinator.hasPendingQueuedWork(id),
       hasQueuedItems: id => coordinator.hasQueuedItemWhere(id, () => true, { includeRecovery: true }),
+      hasActiveTurn: id => coordinator.hasActiveTurn(id),
+      onSessionArchived: id => {
+        autoResume.resetForExplicitStop(id);
+        coordinator.onSessionArchived(id);
+      },
       resetAutoResumeForExplicitStop: id => autoResume.resetForExplicitStop(id),
       pauseGoalForExplicitStop: pauseGoalForStop,
       async disposeSession(id, options) {

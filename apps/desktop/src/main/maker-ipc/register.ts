@@ -9484,6 +9484,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     cancelWorktreeProvisioning: (sessionId) => handoffProvisioningHolder?.cancelProvisioning(sessionId),
     discardWorkingDirectoryRecovery: (sessionId) => workingDirectoryRecovery.discard(sessionId),
+    onSessionArchived: (sessionId) => {
+      agentInputCoordinatorHolder?.onSessionArchived(sessionId);
+      usageLimitAutoResume.clear(sessionId);
+      networkRecoveryAutoResume.clear(sessionId);
+      autoResumeBookkeeping.cancelSchedule(sessionId);
+    },
     broadcastSessionRuntimeProjection,
     log,
   }), sessionId => {
@@ -22197,7 +22203,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       || pendingCredentialSwitchHolder?.has(id) === true,
     busy: id => isSessionInTurn(id) || Boolean(maker.getSession(id)?.isTurnRunning())
       || (maker.getSession(id)?.listBackgroundTasks().length ?? 0) > 0
-      || isSessionTurnPendingCompletion(id) || Boolean(getClaudeSessionBackgroundActivity(id)),
+      || isSessionTurnPendingCompletion(id) || Boolean(getClaudeSessionBackgroundActivity(id))
+      || inputCoordinator.hasActiveTurn(id),
   });
 
   codexIdleReleaseWatcher?.stop();
@@ -24957,6 +24964,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     beforeProviderStart: (sessionId) => assertBotDmThreadInputAllowed(sessionId),
     restoreArchivedSessionForSend,
+    assertSessionActiveForSend: async (sessionId) => {
+      const row = await getSessionRowSnapshot(sessionId);
+      if (row?.status === 'deleted') {
+        throwIpcError('NOT_FOUND', 'Session does not exist');
+      }
+      if (row?.status && row.status !== 'active') {
+        throwIpcError('PRECONDITION_FAILED', 'Task is archived and cannot execute');
+      }
+    },
     promoteProjectQuery: (id, signal, requestedDir) => promoteProjectQuery(id, signal, {
       requestedDir, maker, pending: agentHandoffPending,
       worktree: assertWriteAllowed => ({
@@ -25406,6 +25422,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       setLockStage('read-session-bot-config');
       const [botInput] = await getDbClient()
         .drizzle.select({
+          status: sessions.status,
           agentKind: sessions.agentKind, providerId: sessions.providerId, model: sessions.model,
           scheduledModelBaseline: sessions.scheduledModelBaseline,
           orcaRole: sessions.orcaRole,
@@ -25464,6 +25481,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (inputCoordinator.isExecutionPaused(sessionId)) {
         throwIpcError('PRECONDITION_FAILED', 'Task is paused; resume it before continuing');
       }
+      const skipArchivedRestore = (args[3] as AgentInputSendOpts | undefined)?.skipArchivedRestore === true;
+      if (skipArchivedRestore && botInput?.status && botInput.status !== 'active') {
+        throwIpcError(
+          botInput.status === 'deleted' ? 'NOT_FOUND' : 'PRECONDITION_FAILED',
+          botInput.status === 'deleted' ? 'Session does not exist' : 'Task is archived and cannot execute',
+        );
+      }
       const queuedClientId = (args[3] as { persistUserMessage?: { clientId?: string } } | undefined)
         ?.persistUserMessage?.clientId;
       if (
@@ -25503,6 +25527,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         setLockStage('shared-channel-note');
         await noteSharedChannelSession(sessionId);
         args[3] = { ...input, toolsDisabled: true };
+      }
+      if (botInput?.status === 'active') {
+        args[3] = { ...(args[3] as AgentInputSendOpts | undefined), sessionActiveVerified: true };
       }
       setLockStage('send-to-agent');
       const runSend = () =>
@@ -26581,6 +26608,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         const send = () => remoteRunResume.run(pin, () => sendToAgentAccepted(sessionId, message, createOpts, {
           ...sendOpts,
+          skipArchivedRestore: true,
           onRuntimePreparation: () => { runtimePreparationStarted = true; },
         }));
         const noRuntimePlugins = () => !Object.values(readTaskRuntimePluginSettings(sessionId) ?? {})
@@ -27812,8 +27840,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const retryPendingInputClearBoundary = async (
     sid: string,
     remote: boolean,
-    row: { clearedAt?: unknown } | null,
-  ): Promise<{ clearedAt?: unknown } | null> => {
+    row: SessionRowSnapshot | null,
+  ): Promise<SessionRowSnapshot | null> => {
     const inMemory = inputCoordinator.getClearBoundaryMs(sid);
     const persisted = normalizeAgentInputClearBoundaryMs(row?.clearedAt);
     if (typeof inMemory !== 'number' || (typeof persisted === 'number' && persisted >= inMemory)) {
@@ -27835,10 +27863,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
   };
 
-  const observeLocalInputClearBoundary = async (sid: string): Promise<void> => {
+  const observeLocalInputClearBoundary = async (sid: string) => {
     const row = await getSessionRowSnapshot(sid);
     const durableRow = await retryPendingInputClearBoundary(sid, false, row);
     inputCoordinator.observeClearBoundary(sid, durableRow?.clearedAt);
+    return durableRow;
   };
 
   const remoteInputClientIdWasPersisted = async (
@@ -27963,7 +27992,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (parsed.durableDelivery) await awaitAgentInputQueueSnapshotPersistence(sid);
       assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
       const clearBoundaryPrecondition = readRemoteInputClearBoundaryPrecondition(opts);
-      if (!deviceLinkInvoke) await observeLocalInputClearBoundary(sid);
+      const localInputSessionRow = deviceLinkInvoke ? undefined : await observeLocalInputClearBoundary(sid);
       const inputGeneration = inputCoordinator.getGeneration(sid);
       const isCurrentInputGeneration = () =>
         inputCoordinator.isGenerationCurrent(sid, inputGeneration);
@@ -27974,7 +28003,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           'REMOTE_OPTIMISTIC_INPUT_SUPERSEDED: input preparation was superseded',
         );
       };
-      let inputSessionRow = deviceLinkInvoke ? await getInputSessionRow(sid) : undefined;
+      let inputSessionRow = deviceLinkInvoke ? await getInputSessionRow(sid) : localInputSessionRow ?? undefined;
       if (isPluginInput) assertPluginEngineInput(inputSessionRow);
       if (deviceLinkInvoke) {
         inputCoordinator.observeClearBoundary(sid, inputSessionRow?.clearedAt);
@@ -28144,7 +28173,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertCurrentInputGeneration();
           if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
           assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
-          return inputCoordinator.enqueue(sid, input, {
+          const doEnqueue = () => inputCoordinator.enqueue(sid, input, {
             ...(opts && typeof opts === 'object' ? (opts as { sendAtMs?: number }) : undefined),
             resumeRestorePausedQueue: !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind)),
             manualUiSend: !isAutomaticInputOriginKind(parsed.origin?.kind),
@@ -28153,6 +28182,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               duplicate = true;
             },
           });
+          if (userInput && inputSessionRow?.status === 'archived') {
+            return withSendToSessionLock(sid, async () => {
+              assertCurrentInputGeneration();
+              if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
+              assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
+              await restoreArchivedSessionForSend(sid, { routeLockHeld: true });
+              assertCurrentInputGeneration();
+              if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
+              assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
+              return doEnqueue();
+            });
+          }
+          return doEnqueue();
         };
         let projection: Awaited<ReturnType<typeof enqueueInput>> | undefined;
         if (!isPluginInput && queued.text === CONTINUE_AFTER_APP_EXIT_PROMPT
