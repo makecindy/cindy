@@ -26443,6 +26443,11 @@
     "noEvents": "Aucun événement pour l'instant. Créez une tâche et envoyez un message pour voir le flux."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "Aucune demande de votre part ne couvre cette étape.",
+      "guestNoRequest": "Quelqu'un d'autre a lancé cette action, et son message ne dit pas quoi faire.",
+      "guestMemory": "Quelqu'un d'autre veut lire ou modifier votre mémoire enregistrée."
+    },
     "toasts": {
       "googleConnected": "Google connecté",
       "codexConnected": "Compte ChatGPT connecté",

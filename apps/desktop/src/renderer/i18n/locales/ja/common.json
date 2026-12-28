@@ -25937,6 +25937,11 @@
     "noEvents": "イベントがありません。タスクを作成してメッセージを送信すると、ストリームが表示されます。"
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "この手順について、あなたからの依頼が見つかりません。",
+      "guestNoRequest": "依頼したのはあなたではなく、メッセージにも何をするのか書かれていません。",
+      "guestMemory": "ほかの人が、あなたの保存済みメモリを読み取りまたは変更しようとしています。"
+    },
     "toasts": {
       "googleConnected": "Google に接続しました",
       "codexConnected": "ChatGPT アカウントに接続しました",

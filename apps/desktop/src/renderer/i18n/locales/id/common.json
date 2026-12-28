@@ -26039,6 +26039,11 @@
     "noEvents": "Belum ada peristiwa. Buat tugas dan kirim pesan untuk melihat alirannya."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "Tidak ada permintaan darimu yang mencakup langkah ini.",
+      "guestNoRequest": "Orang lain memulai ini, dan pesannya tidak menyebutkan apa yang harus dilakukan.",
+      "guestMemory": "Orang lain ingin membaca atau mengubah memori tersimpanmu."
+    },
     "toasts": {
       "googleConnected": "Google tersambung",
       "codexConnected": "Akun ChatGPT tersambung",

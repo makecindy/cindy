@@ -25937,6 +25937,11 @@
     "noEvents": "尚無事件。建立任務並傳送訊息以檢視流。"
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "沒找到你對這一步的明確要求。",
+      "guestNoRequest": "發起人不是你，訊息裡也沒說要做什麼。",
+      "guestMemory": "其他人想讀取或修改你儲存的記憶。"
+    },
     "toasts": {
       "googleConnected": "Google 已連線",
       "codexConnected": "ChatGPT 帳號已連線",

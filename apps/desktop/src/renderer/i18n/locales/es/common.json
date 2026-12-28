@@ -26443,6 +26443,11 @@
     "noEvents": "Aún no hay eventos. Crea una tarea y envía un mensaje para ver el flujo."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "No hay ninguna solicitud tuya que cubra este paso.",
+      "guestNoRequest": "Lo inició otra persona y su mensaje no dice qué hacer.",
+      "guestMemory": "Otra persona quiere leer o cambiar tu memoria guardada."
+    },
     "toasts": {
       "googleConnected": "Google conectado",
       "codexConnected": "Cuenta de ChatGPT conectada",

@@ -26116,6 +26116,11 @@
     "noEvents": "Noch keine Ereignisse. Erstelle eine Aufgabe und sende eine Nachricht, um den Stream zu sehen."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "Für diesen Schritt liegt keine Anfrage von dir vor.",
+      "guestNoRequest": "Jemand anderes hat das gestartet, und in der Nachricht steht nicht, was zu tun ist.",
+      "guestMemory": "Jemand anderes möchte deine gespeicherten Erinnerungen lesen oder ändern."
+    },
     "toasts": {
       "googleConnected": "Google verbunden",
       "codexConnected": "ChatGPT-Konto verbunden",

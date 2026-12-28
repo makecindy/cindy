@@ -469,7 +469,7 @@ describe('createAutoPermissionReviewer', () => {
       .resolves.toMatchObject({
         verdict: 'ask',
         hostReason: true,
-        reason: 'No verified user request authorizes this action; confirm to proceed.',
+        reason: 'No request from you covers this step.',
       });
     expect(requestText).not.toHaveBeenCalled();
     await expect(reviewer(request({ userIntent: '', action: { kind: 'read', path: '/repo/README.md' } })))
@@ -767,7 +767,7 @@ describe('createAutoPermissionReviewer', () => {
       ).resolves.toMatchObject({
         verdict: 'ask',
         hostReason: true,
-        reason: 'No verified user request authorizes this action; confirm to proceed.',
+        reason: 'No request from you covers this step.',
       });
     }
     expect(requestText).not.toHaveBeenCalled();
@@ -1032,6 +1032,37 @@ describe('createAutoPermissionReviewer · guest memory calls', () => {
 
     expect(decision?.verdict).toBe('ask');
     expect(requestText).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ requesterAuthority: 'guest', source: 'group' }, 'guestNoRequest'],
+    [{ requesterAuthority: 'unknown', source: 'group' }, 'guestNoRequest'],
+    [{ requesterAuthority: 'owner', source: 'group' }, 'noRequest'],
+    [undefined, 'noRequest'],
+  ] as const)('explains an empty request by who sent it (%j)', async (authorizationContext, ask) => {
+    const requestText = allowing();
+    const reviewer = createAutoPermissionReviewer({
+      requestText,
+      hostAskText: (key) => `ask:${key}`,
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    const action = memoryAction('mcp__cindy_browser__call_tool', { name: 'browser_click', args: { ref: 'e1' } });
+
+    await expect(reviewer(request({ userIntent: '', authorizationContext, action })))
+      .resolves.toEqual({ verdict: 'ask', reason: `ask:${ask}`, hostReason: true });
+    expect(requestText).not.toHaveBeenCalled();
+  });
+
+  it('hands a guest request with words to the model, marked as a guest', async () => {
+    const requestText = vi.fn(async (_request: unknown, _prompt: string) => '{"verdict":"allow"}');
+    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    const action = memoryAction('mcp__cindy_browser__call_tool', { name: 'browser_click', args: { ref: 'e1' } });
+
+    await reviewer(request({ userIntent: 'open the page', authorizationContext: { requesterAuthority: 'guest', source: 'group' }, action }));
+
+    expect(requestText).toHaveBeenCalledOnce();
+    expect(requestText.mock.calls[0]?.[1]).toContain('open the page');
+    expect(requestText.mock.calls[0]?.[1]).toContain('"requesterAuthority":"guest"');
   });
 
   it('covers the Codex call shape too', async () => {
