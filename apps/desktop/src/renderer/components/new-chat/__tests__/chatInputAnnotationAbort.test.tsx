@@ -702,23 +702,26 @@ it('moves an attachment-only draft when the device changes as the first editor e
   const onSend = vi.fn<ComponentProps<typeof ChatInput>['onSend']>().mockResolvedValue(true);
   vi.useFakeTimers();
   try {
-    render(<DeviceDraftComposer onSend={onSend} switchTo="device-b" shown={shown} />, { wrapper: expireFirstEditor(expired) });
+    const view = render(<DeviceDraftComposer onSend={onSend} switchTo="device-b" shown={shown} />, { wrapper: expireFirstEditor(expired) });
     expect(expired).toHaveLength(1);
-  } finally {
-    vi.useRealTimers();
-  }
-  try {
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(h.editor!.isInitialized).toBe(true);
     const moved = ['target-file', 'local-shot'];
     expect(h.editor!.getText()).toBe('Earlier note');
     expect(shown.mock.lastCall![0].map(file => file.id)).toEqual(moved);
     expect(getDraft(target)?.attachments.map(file => file.id)).toEqual(moved);
     expect(getDraft(source)?.attachments.map(file => file.id)).toEqual(['from-phone']);
-    fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' }));
-    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(onSend).toHaveBeenCalledOnce();
     const sent = onSend.mock.calls[0]!;
     expect(sent[0]).toBe('Earlier note');
     expect(sent[4]?.map(file => file.id)).toEqual(moved);
+    view.unmount();
   } finally {
+    vi.useRealTimers();
     clearDraft(target);
   }
 });
@@ -750,10 +753,11 @@ it('keeps both device drafts intact when the device changes as the first editor 
     expectBothIntact();
 
     patchDraft({ deviceLinkDeviceId: 'device-a', deviceLinkDeviceName: 'device-a' });
-    render(<DeviceDraftComposer onSend={onSend} shown={shown} />);
+    const reopened = render(<DeviceDraftComposer onSend={onSend} shown={shown} />);
     expect(h.editor!.getText()).toBe('unsent on A');
     expect(shown.mock.lastCall![0].map(file => file.id)).toEqual(['source-file']);
     expectBothIntact();
+    reopened.unmount();
   } finally {
     vi.useRealTimers();
     clearDraft(target);
