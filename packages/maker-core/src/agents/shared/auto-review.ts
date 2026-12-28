@@ -6096,10 +6096,20 @@ const DELETE_COMMANDS: ReadonlySet<string> = new Set([
   ...SHELL_EXECUTORS, 'rm', 'remove-item', 'ri', 'rd', 'rmdir', 'del', 'erase', 'find', 'xargs', 'parallel',
 ]);
 
+const FIND_PATTERN_FLAGS: ReadonlySet<string> = new Set([
+  '-name', '-iname', '-path', '-ipath', '-wholename', '-iwholename', '-regex', '-iregex',
+]);
+
 function deleteCouldBeUnreadable(tokens: readonly string[]): boolean {
   const program = tokens[0] ?? '';
-  return hasUndecodedText(program)
-    || (DELETE_COMMANDS.has(programName(program)) && tokens.some(hasUndecodedText));
+  if (hasUndecodedText(program)) return true;
+  if (!DELETE_COMMANDS.has(programName(program))) return false;
+  if (programName(program) !== 'find') return tokens.some(hasUndecodedText);
+  for (let index = 1; index < tokens.length; index += 1) {
+    if (hasUndecodedText(tokens[index] ?? '')
+      && !FIND_PATTERN_FLAGS.has((tokens[index - 1] ?? '').toLowerCase())) return true;
+  }
+  return false;
 }
 
 function checkCatastrophicDeleteTarget(

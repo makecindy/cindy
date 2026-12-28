@@ -255,18 +255,26 @@ describe('shell quoted text', () => {
   });
 
   it('does not treat an unreadable cd target as a deletion', () => {
-    expect(deleteReason(S`cd $'c\\x20d'`)).toBeUndefined();
-    expect(deleteReason(S`cd $'c\\x20d' && pwd`)).toBeUndefined();
-    expect(classifyShellCommand(S`cd $'c\\x20d' && pwd`, roots)).toBe('prompt');
+    expect(deleteReason(S`cd $'c\x20d'`)).toBeUndefined();
+    expect(deleteReason(S`cd $'c\x20d' && pwd`)).toBeUndefined();
+    expect(classifyShellCommand(S`cd $'c\x20d' && pwd`, roots)).toBe('prompt');
     for (const command of [
-      S`cd $'c\\x20d' && rm -rf *`,
-      S`cd $'c\\x20d'; rm -rf *`,
-      S`cd $'c\\x20d'
+      S`cd $'c\x20d' && rm -rf *`,
+      S`cd $'c\x20d'; rm -rf *`,
+      S`cd $'c\x20d'
 rm -rf *`,
-      S`(cd $'c\\x20d'; rm -rf *)`,
+      S`(cd $'c\x20d'; rm -rf *)`,
     ]) {
       expect(classifyShellCommand(command, roots)).toBe('prompt-each-time');
     }
+  });
+
+  it.each([
+    S`find . -name $'file\x2a'`,
+    S`find . -iname $'file\x2a'`,
+    S`find . -path $'*/file\x2a'`,
+  ])('does not treat an unreadable find pattern as a deletion: %s', (command) => {
+    expect(deleteReason(command)).toBeUndefined();
   });
 
   it.each([
