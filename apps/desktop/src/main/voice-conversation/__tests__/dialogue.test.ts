@@ -1563,3 +1563,411 @@ it('gates sync cursors on delivery receipts, preserves state on read timeout, tr
     call.nativeReconnectContext().callResumeTurns?.map((t) => t.content),
   ).toContain('重连后的下一句');
 });
+
+function insertBulkMessages(
+  rows: ReadonlyArray<{
+    id: string;
+    clientId: string;
+    role: string;
+    content: string;
+    agentMeta?: Record<string, unknown> | null;
+    rewindAt?: number | null;
+  }>,
+): void {
+  const stmt = h.sqlite!.prepare(
+    'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  );
+  const baseTime = Date.now();
+  const tx = h.sqlite!.transaction((items: typeof rows) => {
+    items.forEach((item, index) => {
+      stmt.run(
+        item.id,
+        item.clientId,
+        'main',
+        item.role,
+        item.content,
+        item.agentMeta ? JSON.stringify(item.agentMeta) : null,
+        baseTime + index,
+        item.rewindAt ?? null,
+      );
+    });
+  });
+  tx(rows);
+}
+
+it.each([
+  { mode: 'speech' as const, toolMessageCount: 220 },
+  { mode: 'speech' as const, toolMessageCount: 600 },
+  { mode: 'realtime' as const, toolMessageCount: 220 },
+  { mode: 'realtime' as const, toolMessageCount: 600 },
+])(
+  'delivers final handoff reply in $mode mode after $toolMessageCount tool messages',
+  async ({ mode, toolMessageCount }) => {
+    const delivered: Array<[string, string]> = [];
+    const call = new CompanionCallDialogue({
+      callId: `call-${mode}-${toolMessageCount}`,
+      botId: 'bot',
+      sessionId: 'main',
+      mode,
+      emit: h.emit,
+      ...(mode === 'realtime'
+        ? { nativeResult: (taskId: string, text: string) => delivered.push([taskId, text]) }
+        : {}),
+    });
+    calls.push(call);
+    await call.start();
+
+    let taskId = '';
+    if (mode === 'speech') {
+      await call.submit('input', '整理所有模块并给出总结。', true);
+      taskId = h.dispatch.mock.calls[0][0].clientId;
+    } else {
+      call.nativeTurn('u1', 'user', '整理所有模块并给出总结。', true);
+      expect(await call.nativeHandoff('u1', '整理模块')).toBe(true);
+      taskId = h.dispatch.mock.calls[0][0].clientId;
+    }
+
+    await messageStore.createMessage('main', {
+      clientId: taskId,
+      role: 'user',
+      content: '整理所有模块并给出总结。',
+    });
+
+    const pairCount = Math.floor(toolMessageCount / 2);
+    const bulk: Array<{
+      id: string;
+      clientId: string;
+      role: string;
+      content: string;
+      agentMeta: Record<string, unknown>;
+      rewindAt?: number | null;
+    }> = [];
+    for (let i = 0; i < pairCount; i += 1) {
+      bulk.push({
+        id: `tu-${mode}-${toolMessageCount}-${i}`,
+        clientId: `tu-${mode}-${toolMessageCount}-${i}`,
+        role: 'tool_use',
+        content: JSON.stringify({ toolName: 'Read', input: { file_path: `file-${i}.ts` } }),
+        agentMeta: { replyToClientId: taskId },
+      });
+      bulk.push({
+        id: `tr-${mode}-${toolMessageCount}-${i}`,
+        clientId: `tr-${mode}-${toolMessageCount}-${i}`,
+        role: 'tool_result',
+        content: `content-${i}`,
+        agentMeta: { replyToClientId: taskId },
+      });
+    }
+    bulk.push({
+      id: `rewound-final-${mode}-${toolMessageCount}`,
+      clientId: `rewound-final-${mode}-${toolMessageCount}`,
+      role: 'assistant',
+      content: '已撤回的旧结论',
+      agentMeta: { replyToClientId: taskId, assistantPhase: 'final_answer', turnCompleted: true },
+      rewindAt: Date.now(),
+    });
+    insertBulkMessages(bulk);
+
+    const finalText = `已完成全部 ${pairCount} 次检查并输出结论。`;
+    h.generate.mockResolvedValue({ ok: true, text: JSON.stringify({ say: finalText }) });
+    await messageStore.createMessage('main', {
+      clientId: `final-${mode}-${toolMessageCount}`,
+      role: 'assistant',
+      content: finalText,
+      agentMeta: { replyToClientId: taskId, assistantPhase: 'final_answer', turnCompleted: true },
+    });
+
+    await vi.advanceTimersByTimeAsync(700);
+
+    if (mode === 'realtime') {
+      expect(delivered).toEqual([[taskId, finalText]]);
+    } else {
+      const row = h.sqlite!
+        .prepare('SELECT agent_meta FROM messages WHERE client_id = ?')
+        .get(`voice-call:call-${mode}-${toolMessageCount}`) as { agent_meta: string } | undefined;
+      expect(row && JSON.parse(row.agent_meta).voiceCall.handoffs).toEqual([
+        expect.objectContaining({ id: taskId, state: 'completed', result: finalText }),
+      ]);
+      expect(h.generate).toHaveBeenCalledOnce();
+    }
+  },
+);
+
+it('delivers error termination and latest progress hints beyond 200 tool messages', async () => {
+  let clock = 10_000;
+  const progressEvents: Array<{ taskId: string; elapsedSec: number; summary: string }> = [];
+  const delivered: Array<[string, string]> = [];
+  const call = new CompanionCallDialogue({
+    callId: 'call-long-progress-error',
+    botId: 'bot',
+    sessionId: 'main',
+    mode: 'realtime',
+    emit: h.emit,
+    getLocale: () => 'zh-CN',
+    now: () => clock,
+    nativeProgress: (taskId, progress) => {
+      progressEvents.push({ taskId, ...progress });
+      return true;
+    },
+    nativeResult: (taskId, text) => delivered.push([taskId, text]),
+  });
+  calls.push(call);
+  await call.start();
+
+  call.nativeTurn('u1', 'user', '把整个仓库查一遍再跑测试', true);
+  expect(await call.nativeHandoff('u1', '排查并运行测试')).toBe(true);
+  const taskId = h.dispatch.mock.calls[0][0].clientId;
+  await messageStore.createMessage('main', {
+    clientId: taskId,
+    role: 'user',
+    content: '把整个仓库查一遍再跑测试',
+  });
+
+  const bulk: Array<{
+    id: string;
+    clientId: string;
+    role: string;
+    content: string;
+    agentMeta: Record<string, unknown>;
+  }> = [];
+  for (let i = 0; i < 119; i += 1) {
+    bulk.push({
+      id: `prog-tu-${i}`,
+      clientId: `prog-tu-${i}`,
+      role: 'tool_use',
+      content: JSON.stringify({ toolName: 'Read', input: { file_path: `src/f-${i}.ts` } }),
+      agentMeta: { replyToClientId: taskId },
+    });
+    bulk.push({
+      id: `prog-tr-${i}`,
+      clientId: `prog-tr-${i}`,
+      role: 'tool_result',
+      content: `ok-${i}`,
+      agentMeta: { replyToClientId: taskId },
+    });
+  }
+  bulk.push({
+    id: 'prog-tu-latest',
+    clientId: 'prog-tu-latest',
+    role: 'tool_use',
+    content: JSON.stringify({ toolName: 'Bash', input: { command: 'pnpm vitest run' } }),
+    agentMeta: { replyToClientId: taskId },
+  });
+  bulk.push({
+    id: 'prog-tr-latest',
+    clientId: 'prog-tr-latest',
+    role: 'tool_result',
+    content: 'running',
+    agentMeta: { replyToClientId: taskId },
+  });
+  insertBulkMessages(bulk);
+
+  clock = 35_000;
+  await vi.advanceTimersByTimeAsync(700);
+  expect(progressEvents).toEqual([
+    { taskId, elapsedSec: 25, summary: '正在运行测试验证改动' },
+  ]);
+  expect(delivered).toEqual([]);
+
+  await messageStore.createMessage('main', {
+    clientId: 'err-after-240-tools',
+    role: 'error',
+    content: JSON.stringify({ status: 429, message: 'Too many requests' }),
+    agentMeta: { replyToClientId: taskId },
+  });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(delivered).toHaveLength(1);
+  expect(delivered[0]![0]).toBe(taskId);
+  expect(JSON.parse(delivered[0]![1])).toMatchObject({
+    status: 'failed',
+    errorKind: 'rate_limited',
+    retryable: true,
+  });
+});
+
+it('paginates beyond 200 outcome rows, respects autoResume superseding, and handles missing anchors', async () => {
+  const delivered: Array<[string, string]> = [];
+  const call = new CompanionCallDialogue({
+    callId: 'call-paginated-outcomes',
+    botId: 'bot',
+    sessionId: 'main',
+    mode: 'realtime',
+    emit: h.emit,
+    nativeResult: (taskId, text) => delivered.push([taskId, text]),
+  });
+  calls.push(call);
+  await call.start();
+
+  call.nativeTurn('u-missing', 'user', '先排队等待落库的任务', true);
+  expect(await call.nativeHandoff('u-missing', '排队任务')).toBe(true);
+  const missingTaskId = h.dispatch.mock.calls[0][0].clientId;
+  await vi.advanceTimersByTimeAsync(650);
+  expect(delivered).toEqual([]);
+
+  call.nativeTurn('u-main', 'user', '长任务继续跑', true);
+  expect(await call.nativeHandoff('u-main', '长任务')).toBe(true);
+  const taskId = h.dispatch.mock.calls[1][0].clientId;
+  await messageStore.createMessage('main', {
+    clientId: taskId,
+    role: 'user',
+    content: '长任务继续跑',
+  });
+
+  const bulk: Array<{
+    id: string;
+    clientId: string;
+    role: string;
+    content: string;
+    agentMeta?: Record<string, unknown> | null;
+  }> = [
+    {
+      id: 'superseded-err',
+      clientId: 'superseded-err',
+      role: 'error',
+      content: 'upstream reset',
+      agentMeta: { replyToClientId: taskId },
+    },
+  ];
+  for (let i = 0; i < 110; i += 1) {
+    bulk.push({
+      id: `other-u-${i}`,
+      clientId: `other-u-${i}`,
+      role: 'user',
+      content: `无关消息 ${i}`,
+    });
+    bulk.push({
+      id: `other-a-${i}`,
+      clientId: `other-a-${i}`,
+      role: 'assistant',
+      content: `无关回复 ${i}`,
+      agentMeta: { replyToClientId: `other-u-${i}`, turnCompleted: true },
+    });
+  }
+  bulk.push({
+    id: 'linked-resume',
+    clientId: 'linked-resume',
+    role: 'user',
+    content: '[UI_ACTION_TRIGGER] continue',
+    agentMeta: {
+      autoResume: true,
+      recoveryCheckpoint: {
+        version: 1,
+        source: 'automatic',
+        mode: 'fast',
+        attempt: 1,
+        failedUserClientId: taskId,
+        rootUserClientId: taskId,
+        contextTokens: 0,
+        contextWindow: 128_000,
+        contextRatio: null,
+        progressCount: 0,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        recentProgress: [],
+      },
+    },
+  });
+  insertBulkMessages(bulk);
+
+  await vi.advanceTimersByTimeAsync(700);
+  expect(delivered).toEqual([]);
+
+  await messageStore.createMessage('main', {
+    clientId: 'final-after-pagination',
+    role: 'assistant',
+    content: '跨越 220 条其他消息后依然成功送达。',
+    agentMeta: {
+      replyToClientId: 'linked-resume',
+      assistantPhase: 'final_answer',
+      turnCompleted: true,
+    },
+  });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(delivered).toEqual([[taskId, '跨越 220 条其他消息后依然成功送达。']]);
+  expect(missingTaskId).not.toBe(taskId);
+});
+
+it('handles untagged fallback progress and in-place turnCompleted updates beyond 200 tool messages', async () => {
+  let clock = 10_000;
+  const progressEvents: Array<{ taskId: string; elapsedSec: number; summary: string }> = [];
+  const delivered: Array<[string, string]> = [];
+  const call = new CompanionCallDialogue({
+    callId: 'call-fallback-inplace',
+    botId: 'bot',
+    sessionId: 'main',
+    mode: 'realtime',
+    emit: h.emit,
+    getLocale: () => 'zh-CN',
+    now: () => clock,
+    nativeProgress: (taskId, progress) => {
+      progressEvents.push({ taskId, ...progress });
+      return true;
+    },
+    nativeResult: (taskId, text) => delivered.push([taskId, text]),
+  });
+  calls.push(call);
+  await call.start();
+
+  call.nativeTurn('u1', 'user', '构建并检查结果', true);
+  expect(await call.nativeHandoff('u1', '构建检查')).toBe(true);
+  const taskId = h.dispatch.mock.calls[0][0].clientId;
+  await messageStore.createMessage('main', {
+    clientId: taskId,
+    role: 'user',
+    content: '构建并检查结果',
+  });
+
+  const bulk: Array<{
+    id: string;
+    clientId: string;
+    role: string;
+    content: string;
+    agentMeta?: Record<string, unknown> | null;
+  }> = [];
+  for (let i = 0; i < 109; i += 1) {
+    bulk.push({
+      id: `fb-tu-${i}`,
+      clientId: `fb-tu-${i}`,
+      role: 'tool_use',
+      content: JSON.stringify({ toolName: 'Read', input: { file_path: `a-${i}.ts` } }),
+    });
+    bulk.push({
+      id: `fb-tr-${i}`,
+      clientId: `fb-tr-${i}`,
+      role: 'tool_result',
+      content: `r-${i}`,
+    });
+  }
+  bulk.push({
+    id: 'fb-tu-build',
+    clientId: 'fb-tu-build',
+    role: 'tool_use',
+    content: JSON.stringify({ toolName: 'Bash', input: { command: 'pnpm build' } }),
+  });
+  bulk.push({
+    id: 'fb-tr-build',
+    clientId: 'fb-tr-build',
+    role: 'tool_result',
+    content: 'building',
+  });
+  bulk.push({
+    id: 'fb-streaming-final',
+    clientId: 'fb-streaming-final',
+    role: 'assistant',
+    content: '构建完成，全部检查通过。',
+    agentMeta: { assistantPhase: 'final_answer', turnCompleted: false },
+  });
+  insertBulkMessages(bulk);
+
+  clock = 35_000;
+  await vi.advanceTimersByTimeAsync(700);
+  expect(progressEvents).toEqual([
+    { taskId, elapsedSec: 25, summary: '构建完成，全部检查通过。（正在执行类型检查和构建）' },
+  ]);
+  expect(delivered).toEqual([]);
+
+  h.sqlite!
+    .prepare(`UPDATE messages SET agent_meta = ? WHERE session_id = 'main' AND client_id = 'fb-streaming-final'`)
+    .run(JSON.stringify({ assistantPhase: 'final_answer', turnCompleted: true }));
+  await vi.advanceTimersByTimeAsync(700);
+  expect(delivered).toEqual([[taskId, '构建完成，全部检查通过。']]);
+});

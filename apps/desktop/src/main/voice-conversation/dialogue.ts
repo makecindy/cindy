@@ -77,6 +77,53 @@ const ACTIVE_TASKS_SYNC_MIN_INTERVAL_MS = 5_000;
 const PROGRESS_INITIAL_DELAY_MS = 18_000;
 const PROGRESS_MIN_INTERVAL_MS = 60_000;
 const PROGRESS_MAX_UPDATES = 4;
+const POLL_OUTCOME_PAGE_SIZE = 200;
+const POLL_PROGRESS_LIMIT = 60;
+const POLL_PROGRESS_MAX_LINKED_IDS = 50;
+
+type PollMessageRow = {
+  rowid: number;
+  clientId: string | null;
+  role: string;
+  content: string;
+  meta: string | null;
+};
+
+type ParsedPollRow = {
+  row: PollMessageRow;
+  meta: Record<string, unknown> | null;
+};
+
+function parsePollMessageMeta(raw: string | null): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(raw ?? '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function isDeliverableAssistantRow(
+  row: { role: string; content: string },
+  meta: Record<string, unknown> | null,
+): boolean {
+  if (row.role !== 'assistant' || !meta) return false;
+  if (meta.turnCompleted !== true || meta.voiceCall || meta.assistantPhase === 'commentary') {
+    return false;
+  }
+  return extractStoredMessageText(row.content, row.role).trim().length > 0;
+}
+
+function pickEarliestCandidate(
+  firstAssistant: ParsedPollRow | null,
+  firstError: ParsedPollRow | null,
+): ParsedPollRow | null {
+  if (!firstAssistant) return firstError;
+  if (!firstError) return firstAssistant;
+  return firstAssistant.row.rowid <= firstError.row.rowid ? firstAssistant : firstError;
+}
 
 const READ_TIMEOUT_SENTINEL = Symbol('voice-read-timeout');
 
@@ -1940,52 +1987,62 @@ export class CompanionCallDialogue {
     return true;
   }
 
-  private async poll(): Promise<void> {
-    this.polling = true;
-    try {
-      if (!this.current() || this.ended || !this.context || !this.db) return;
-      const progressCandidates: Array<{
-        taskId: string;
-        rows: Array<{ row: { role: string; content: string; meta: string | null }; meta: Record<string, unknown> | null }>;
-      }> = [];
-      for (const task of this.context.record.handoffs.filter((item) => item.state === 'accepted')) {
-        if (task.state !== 'accepted') continue;
-        const rows = await this.db.client.query<{
-          rowid: number;
-          clientId: string | null;
-          role: string;
-          content: string;
-          meta: string | null;
-        }>(
-          `SELECT m.rowid, m.client_id AS clientId, m.role, m.content, m.agent_meta AS meta FROM messages m
-            WHERE m.session_id = ? AND m.rewind_at IS NULL AND m.rowid >
-              (SELECT rowid FROM messages WHERE session_id = ? AND client_id = ?)
-            ORDER BY m.rowid LIMIT 200`,
-          [this.input.sessionId, this.input.sessionId, task.id],
-        );
-        if (!this.current() || this.ended) return;
-        const parsed = rows.map((row) => {
-          let meta: Record<string, unknown> | null = null;
-          try {
-            meta = JSON.parse(row.meta ?? '{}') as Record<string, unknown>;
-          } catch {
-            meta = null;
-          }
-          return { row, meta };
-        });
+  private async scanTaskOutcome(
+    taskId: string,
+    anchorRowId: number,
+  ): Promise<{
+    candidate: ParsedPollRow | null;
+    linkedClientIds: Set<string>;
+    firstUnrelatedUserRowId: number | null;
+  } | null> {
+    if (!this.db) return null;
+    const linkedClientIds = this.handoffTurnClientIds(taskId);
+    let seenUnrelatedUser = false;
+    let fallbackStopped = false;
+    let firstUnrelatedUserRowId: number | null = null;
+    let firstMatchedAssistant: ParsedPollRow | null = null;
+    let firstMatchedError: ParsedPollRow | null = null;
+    let firstFallbackAssistant: ParsedPollRow | null = null;
+    let firstFallbackError: ParsedPollRow | null = null;
 
-        const linkedClientIds = this.handoffTurnClientIds(task.id);
-        let latestLinkedResumeIndex = -1;
-        let seenUnrelatedUser = false;
-        for (let i = 0; i < parsed.length; i += 1) {
-          const item = parsed[i]!;
-          if (item.row.role !== 'user') continue;
-          if (item.meta?.autoResume === true) {
+    let cursorRowId = anchorRowId;
+    while (true) {
+      const page = await this.db.client.query<PollMessageRow>(
+        `SELECT m.rowid, m.client_id AS clientId, m.role, m.content, m.agent_meta AS meta
+          FROM messages m
+          WHERE m.session_id = ?
+            AND m.rewind_at IS NULL
+            AND m.rowid > ?
+            AND (
+              m.role IN ('user', 'error')
+              OR (
+                m.role = 'assistant'
+                AND CASE WHEN json_valid(m.agent_meta)
+                  THEN json_extract(m.agent_meta, '$.turnCompleted') = 1
+                    AND COALESCE(json_extract(m.agent_meta, '$.assistantPhase'), '') != 'commentary'
+                    AND (
+                      json_extract(m.agent_meta, '$.voiceCall') IS NULL
+                      OR json_extract(m.agent_meta, '$.voiceCall') IN (0, '')
+                    )
+                  END
+              )
+            )
+          ORDER BY m.rowid
+          LIMIT ?`,
+        [this.input.sessionId, cursorRowId, POLL_OUTCOME_PAGE_SIZE],
+      );
+      if (!this.current() || this.ended) return null;
+      if (page.length === 0) break;
+
+      for (const row of page) {
+        const meta = parsePollMessageMeta(row.meta);
+        if (row.role === 'user') {
+          if (meta?.autoResume === true) {
             const checkpoint =
-              item.meta.recoveryCheckpoint &&
-              typeof item.meta.recoveryCheckpoint === 'object' &&
-              !Array.isArray(item.meta.recoveryCheckpoint)
-                ? (item.meta.recoveryCheckpoint as Record<string, unknown>)
+              meta.recoveryCheckpoint &&
+              typeof meta.recoveryCheckpoint === 'object' &&
+              !Array.isArray(meta.recoveryCheckpoint)
+                ? (meta.recoveryCheckpoint as Record<string, unknown>)
                 : null;
             const rootId =
               typeof checkpoint?.rootUserClientId === 'string' ? checkpoint.rootUserClientId : '';
@@ -1998,61 +2055,195 @@ export class CompanionCallDialogue {
                 ? linkedClientIds.has(rootId) || linkedClientIds.has(failedId)
                 : !seenUnrelatedUser;
             if (linked) {
-              if (typeof item.row.clientId === 'string' && item.row.clientId) {
-                linkedClientIds.add(item.row.clientId);
+              if (typeof row.clientId === 'string' && row.clientId) {
+                linkedClientIds.add(row.clientId);
+              } else {
+                fallbackStopped = true;
               }
-              latestLinkedResumeIndex = i;
+              firstMatchedError = null;
+              firstFallbackError = null;
               continue;
             }
           }
-          if (item.row.clientId && linkedClientIds.has(item.row.clientId)) continue;
+          if (row.clientId && linkedClientIds.has(row.clientId)) continue;
           seenUnrelatedUser = true;
-        }
-
-        let delivered = false;
-        const matchedReplyRows: Array<{
-          row: { role: string; content: string; meta: string | null };
-          meta: Record<string, unknown> | null;
-        }> = [];
-        for (let i = 0; i < parsed.length; i += 1) {
-          const item = parsed[i]!;
-          const replyTo = item.meta?.replyToClientId;
-          if (typeof replyTo !== 'string' || !linkedClientIds.has(replyTo)) continue;
-          matchedReplyRows.push(item);
-          if (item.row.role === 'error' && i < latestLinkedResumeIndex) continue;
-          if (this.tryDeliverCandidateRow(task.id, item.row, item.meta)) {
-            delivered = true;
-            break;
+          fallbackStopped = true;
+          if (firstUnrelatedUserRowId === null) {
+            firstUnrelatedUserRowId = row.rowid;
           }
-        }
-        if (delivered) {
-          this.progressStates.delete(task.id);
           continue;
         }
 
-        const fallbackRows: Array<{
-          row: { role: string; content: string; meta: string | null };
-          meta: Record<string, unknown> | null;
-        }> = [];
-        for (let i = 0; i < parsed.length; i += 1) {
-          const item = parsed[i]!;
-          if (item.row.role === 'user') {
-            if (item.row.clientId && linkedClientIds.has(item.row.clientId)) continue;
-            break;
-          }
-          if (
-            typeof item.meta?.replyToClientId === 'string' &&
-            !linkedClientIds.has(item.meta.replyToClientId)
-          )
-            continue;
-          fallbackRows.push(item);
-          if (item.row.role === 'error' && i < latestLinkedResumeIndex) continue;
-          if (this.tryDeliverCandidateRow(task.id, item.row, item.meta)) {
-            delivered = true;
-            break;
+        const replyTo = meta?.replyToClientId;
+        if (typeof replyTo === 'string' && linkedClientIds.has(replyTo)) {
+          if (row.role === 'error') {
+            if (!firstMatchedError) firstMatchedError = { row, meta };
+          } else if (!firstMatchedAssistant && isDeliverableAssistantRow(row, meta)) {
+            firstMatchedAssistant = { row, meta };
           }
         }
-        if (delivered) {
+
+        if (!fallbackStopped) {
+          if (typeof replyTo === 'string' && !linkedClientIds.has(replyTo)) {
+            continue;
+          }
+          if (row.role === 'error') {
+            if (!firstFallbackError) firstFallbackError = { row, meta };
+          } else if (!firstFallbackAssistant && isDeliverableAssistantRow(row, meta)) {
+            firstFallbackAssistant = { row, meta };
+          }
+        }
+      }
+
+      cursorRowId = page.at(-1)!.rowid;
+      if (page.length < POLL_OUTCOME_PAGE_SIZE) break;
+    }
+
+    const candidate =
+      pickEarliestCandidate(firstMatchedAssistant, firstMatchedError) ??
+      pickEarliestCandidate(firstFallbackAssistant, firstFallbackError);
+    return {
+      candidate,
+      linkedClientIds,
+      firstUnrelatedUserRowId,
+    };
+  }
+
+  private canEmitTaskProgress(taskId: string): boolean {
+    if (!this.input.nativeProgress) return false;
+    const now = (this.input.now ?? Date.now)();
+    let state = this.progressStates.get(taskId);
+    if (!state) {
+      state = { acceptedAt: now, lastSentAt: 0, lastKey: '', sentCount: 0 };
+      this.progressStates.set(taskId, state);
+    }
+    const elapsedMs = now - state.acceptedAt;
+    if (elapsedMs < PROGRESS_INITIAL_DELAY_MS) return false;
+    if (state.sentCount >= PROGRESS_MAX_UPDATES) return false;
+    if (state.lastSentAt > 0 && now - state.lastSentAt < PROGRESS_MIN_INTERVAL_MS) return false;
+    return true;
+  }
+
+  private async loadTaskProgressRows(
+    anchorRowId: number,
+    linkedClientIds: ReadonlySet<string>,
+    firstUnrelatedUserRowId: number | null,
+  ): Promise<ParsedPollRow[]> {
+    if (!this.db) return [];
+    const linkedIds = [...linkedClientIds].slice(-POLL_PROGRESS_MAX_LINKED_IDS);
+    if (linkedIds.length > 0) {
+      const placeholders = linkedIds.map(() => '?').join(', ');
+      const matched = await this.db.client.query<PollMessageRow>(
+        `SELECT m.rowid, m.client_id AS clientId, m.role, m.content, m.agent_meta AS meta
+          FROM messages m
+          WHERE m.session_id = ?
+            AND m.rewind_at IS NULL
+            AND m.rowid > ?
+            AND (
+              m.role = 'tool_use'
+              OR (
+                m.role = 'assistant'
+                AND COALESCE(json_extract(m.agent_meta, '$.turnCompleted'), 0) != 1
+                AND (
+                  json_extract(m.agent_meta, '$.voiceCall') IS NULL
+                  OR json_extract(m.agent_meta, '$.voiceCall') IN (0, '')
+                )
+              )
+            )
+            AND json_valid(m.agent_meta)
+            AND json_extract(m.agent_meta, '$.replyToClientId') IN (${placeholders})
+          ORDER BY m.rowid DESC
+          LIMIT ?`,
+        [this.input.sessionId, anchorRowId, ...linkedIds, POLL_PROGRESS_LIMIT],
+      );
+      if (!this.current() || this.ended) return [];
+      if (matched.length > 0) {
+        return matched.reverse().map((row) => ({ row, meta: parsePollMessageMeta(row.meta) }));
+      }
+    }
+
+    const fallback = await this.db.client.query<PollMessageRow>(
+      `SELECT m.rowid, m.client_id AS clientId, m.role, m.content, m.agent_meta AS meta
+        FROM messages m
+        WHERE m.session_id = ?
+          AND m.rewind_at IS NULL
+          AND m.rowid > ?
+          AND (? IS NULL OR m.rowid < ?)
+          AND (
+            m.role = 'tool_use'
+            OR (
+              m.role = 'assistant'
+              AND (
+                m.agent_meta IS NULL
+                OR NOT json_valid(m.agent_meta)
+                OR (
+                  COALESCE(json_extract(m.agent_meta, '$.turnCompleted'), 0) != 1
+                  AND (
+                    json_extract(m.agent_meta, '$.voiceCall') IS NULL
+                    OR json_extract(m.agent_meta, '$.voiceCall') IN (0, '')
+                  )
+                )
+              )
+            )
+          )
+          AND (
+            m.agent_meta IS NULL
+            OR NOT json_valid(m.agent_meta)
+            OR json_type(m.agent_meta, '$.replyToClientId') IS NOT 'text'
+          )
+        ORDER BY m.rowid DESC
+        LIMIT ?`,
+      [
+        this.input.sessionId,
+        anchorRowId,
+        firstUnrelatedUserRowId,
+        firstUnrelatedUserRowId,
+        POLL_PROGRESS_LIMIT,
+      ],
+    );
+    if (!this.current() || this.ended) return [];
+    return fallback.reverse().map((row) => ({ row, meta: parsePollMessageMeta(row.meta) }));
+  }
+
+  private async poll(): Promise<void> {
+    this.polling = true;
+    try {
+      if (!this.current() || this.ended || !this.context || !this.db) return;
+      const progressCandidates: Array<{
+        taskId: string;
+        anchorRowId: number | null;
+        linkedClientIds: ReadonlySet<string>;
+        firstUnrelatedUserRowId: number | null;
+      }> = [];
+      for (const task of this.context.record.handoffs.filter((item) => item.state === 'accepted')) {
+        if (task.state !== 'accepted') continue;
+        const anchor = await this.db.client.queryOne<{ rowid: number }>(
+          `SELECT rowid FROM messages WHERE session_id = ? AND client_id = ? AND rewind_at IS NULL`,
+          [this.input.sessionId, task.id],
+        );
+        if (!this.current() || this.ended) return;
+        if (task.state !== 'accepted') continue;
+        if (!anchor || typeof anchor.rowid !== 'number') {
+          const siblings = this.acceptedTurnSiblings(this.handoffTurnRoot(task.id));
+          if (siblings.at(-1)?.id === task.id) {
+            progressCandidates.push({
+              taskId: task.id,
+              anchorRowId: null,
+              linkedClientIds: this.handoffTurnClientIds(task.id),
+              firstUnrelatedUserRowId: null,
+            });
+          }
+          continue;
+        }
+
+        const outcome = await this.scanTaskOutcome(task.id, anchor.rowid);
+        if (!outcome || !this.current() || this.ended) return;
+        if (task.state !== 'accepted') continue;
+
+        if (
+          outcome.candidate &&
+          this.tryDeliverCandidateRow(task.id, outcome.candidate.row, outcome.candidate.meta)
+        ) {
           this.progressStates.delete(task.id);
           continue;
         }
@@ -2061,7 +2252,9 @@ export class CompanionCallDialogue {
         if (siblings.at(-1)?.id === task.id) {
           progressCandidates.push({
             taskId: task.id,
-            rows: matchedReplyRows.length > 0 ? matchedReplyRows : fallbackRows,
+            anchorRowId: anchor.rowid,
+            linkedClientIds: outcome.linkedClientIds,
+            firstUnrelatedUserRowId: outcome.firstUnrelatedUserRowId,
           });
         }
       }
@@ -2069,8 +2262,24 @@ export class CompanionCallDialogue {
         await this.refreshLiveState();
         if (this.ended || !this.current()) return;
         if (!this.maybeEmitWaitingInteractionProgress(progressCandidates.at(-1)!.taskId)) {
-          for (const { taskId, rows } of progressCandidates) {
-            this.maybeEmitTaskProgress(taskId, rows);
+          for (const candidate of progressCandidates) {
+            if (candidate.anchorRowId === null || !this.canEmitTaskProgress(candidate.taskId)) {
+              continue;
+            }
+            const rows = await this.loadTaskProgressRows(
+              candidate.anchorRowId,
+              candidate.linkedClientIds,
+              candidate.firstUnrelatedUserRowId,
+            );
+            if (this.ended || !this.current()) return;
+            if (
+              !this.context?.record.handoffs.some(
+                (item) => item.id === candidate.taskId && item.state === 'accepted',
+              )
+            ) {
+              continue;
+            }
+            this.maybeEmitTaskProgress(candidate.taskId, rows);
           }
         }
       }
