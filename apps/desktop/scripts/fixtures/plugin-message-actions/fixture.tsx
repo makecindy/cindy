@@ -13,7 +13,7 @@ const contribution: GhostHostUiContribution = {
   id: 'notes', title: '术语注解', tool: 'notes', position: 'message.actions', icon: 'languages', iconOnly: true, messageAccess: 'append',
 };
 const transform: GhostHostUiContribution = { ...contribution, id: 'translate', title: '翻译', tool: 'translate',
-  messageAccess: 'transform' };
+  messageAccess: 'transform', visible: false };
 function fixtureGhost(action: GhostHostUiContribution): InstalledGhost {
   const host = { contributions: [action] };
   const tool = action.tool!;
@@ -59,7 +59,15 @@ void mountPage({
       getCapabilities: async () => ({ availableModels: [], effortLevels: [], permissionModes: [], fork: { supported: true } }),
       onPluginUiState: subscription('pluginUiState'),
       mcpApps: async (_session: string, request: { op: string; entries: PluginUiInterest[]; epoch: string; input: PluginActionMessage }) => {
-        if (request.op === 'native-interest') { epoch = request.epoch; interests = request.entries; return { updates: [] }; }
+        if (request.op === 'native-interest') {
+          epoch = request.epoch; interests = request.entries;
+          const reply = ctx.case === 'transform' && interests.find(item => item.id === transform.id && item.clientId === 'reply');
+          if (reply && revision <= 1) {
+            revision = 1;
+            return { updates: [{ key: pluginUiInterestKey(reply), revision, state: { visible: true } }] };
+          }
+          return { updates: [] };
+        }
         const { clientId, blocks, version } = request.input;
         const interest = interests.find(item => item.clientId === clientId && item.sessionId === session &&
           item.id === (ctx.case === 'transform' ? transform.id : contribution.id));
@@ -67,7 +75,7 @@ void mountPage({
         const runtime = (window as unknown as { __uiPage: UiPageRuntime }).__uiPage;
         if (ctx.case === 'transform') {
           runtime.emit?.('pluginUiState', { epoch, updates: [{ key: pluginUiInterestKey(interest), revision: ++revision, state: {
-            title: '正在翻译', disabled: true, message: { version, busy: true,
+            title: '正在翻译', disabled: true, visible: true, message: { version, busy: true,
               items: [{ block: blocks[0].id, text: '草稿已准备好，可以审查。', position: 'replace' }] },
           } }] });
           return new Promise(resolve => window.addEventListener('finish-transform', () => resolve({}), { once: true }));

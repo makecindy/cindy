@@ -443,6 +443,64 @@ it.each(['resolve', 'reject', 'first call pending'] as const)('keeps a restored 
   }
 });
 
+it('keeps a default-hidden reply transform available after restore and follows later control visibility', async () => {
+  vi.stubGlobal('crypto', webcrypto);
+  setDataOwnerGeneration('owner');
+  const contributions: GhostHostUiContribution[] = [{ id: 'inspect', title: 'Translate', icon: 'languages',
+    iconOnly: true, tool: 'inspect', position: 'message.actions', messageAccess: 'transform', visible: false }];
+  const ghost: InstalledGhost = { enabled: true, dir: '/fixture', approvedMessageActions: messageActionApproval({ contributions }),
+    approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'transform', name: 'Transform',
+      kind: 'chip', entry: 'main.js', version: '1', tools: [{ name: 'inspect', description: 'Inspect' }], mcpApps: {
+        ui: { resources: [], tools: { inspect: { visibility: ['app'] } } }, host: { contributions },
+      } } };
+  installed.ghosts = [ghost];
+  const target = { sessionId: 'restore-visibility', clientId: 'reply' };
+  const surface = new PluginMessageSurface(target.sessionId, target.clientId, 'Original',
+    () => [{ id: '0.0', text: 'Original', kind: 'paragraph' }], true);
+  render(<PluginUiProvider><MessageActionContext.Provider value={surface}>
+    <PluginMessageBody surface={surface}><RestoreScenarioReply /></PluginMessageBody>
+    <PluginUiSlot position="message.actions" role="assistant" {...target} />
+  </MessageActionContext.Provider></PluginUiProvider>);
+
+  const instanceId = installedGhostStoragePart(ghost);
+  const calls = () => invoke.mock.calls.filter(([, input]) => input.op === 'plugin-action').map(([, input]) =>
+    input.input as { clientId: string; version: string });
+  const publish = async (state: PluginUiControlState) => act(async () => {
+    expect(host.publish(instanceId, 'inspect', target, () => state)).toBe(true);
+  });
+  const button = () => screen.queryByRole<HTMLButtonElement>('button', { name: 'Translate' });
+  expect(button()).toBeNull();
+  await waitFor(() => expect(host.consumers(instanceId)).toEqual([expect.objectContaining(target)]));
+  await publish({ visible: true });
+  fireEvent.click(screen.getByRole('button', { name: 'Translate' }));
+  await waitFor(() => expect(calls()).toHaveLength(1));
+  const [{ version }] = calls();
+  const message = { version, items: [{ block: '0.0', position: 'replace' as const, text: 'Old translation' }] };
+  await publish({ visible: true, title: 'Old title', disabled: true, message });
+  expect(screen.getByText('Old translation')).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Old title' }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'pluginUi.restoreOriginal' }));
+
+  const restored = screen.getByRole<HTMLButtonElement>('button', { name: 'Translate' });
+  expect({ disabled: restored.disabled, busy: restored.getAttribute('aria-busy') }).toEqual({ disabled: false, busy: 'false' });
+  expect(screen.getByText('Original')).toBeTruthy();
+  expect(screen.queryByText('Old translation')).toBeNull();
+  await publish({ visible: false });
+  expect(button()).toBeNull();
+  await publish({ visible: true, title: 'Late title', disabled: true, message });
+  expect(screen.queryByRole('button', { name: 'Late title' })).toBeNull();
+  expect(button()).toBeNull();
+  expect(screen.getByText('Original')).toBeTruthy();
+  await publish({ visible: true });
+  await publish({ visible: false, title: 'Late title', message });
+  expect(button()?.disabled).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Translate' }));
+  await waitFor(() => expect(calls()).toHaveLength(2));
+  expect(calls()[1]).toMatchObject({ clientId: target.clientId, version });
+  expect(screen.getByText('Original')).toBeTruthy();
+  expect(screen.queryByText('Old translation')).toBeNull();
+});
+
 function RestoreScenarioReply() {
   const layout = useContext(MessageLayoutContext);
   const replaced = layout?.get('0.0')?.has('replace');

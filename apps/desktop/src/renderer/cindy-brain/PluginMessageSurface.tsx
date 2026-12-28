@@ -9,8 +9,13 @@ import type { PluginActionMessage, PluginMessageBlock, PluginMessageDisplay, Plu
 import type { PluginUiEntry } from './PluginUiContributions';
 
 const PluginUiView = lazy(() => import('./PluginUiView').then(module => ({ default: module.PluginUiView })));
-type Layer = { entry: PluginUiEntry; display: PluginMessageDisplay };
-type Restoration = { awaitingClick: boolean; blockedThrough: number };
+type Layer = { entry: PluginUiEntry; display: PluginMessageDisplay; visible?: boolean };
+type Restoration = {
+  awaitingClick: boolean;
+  restoredThrough: number;
+  blockedThrough: number;
+  control: PluginUiControlState;
+};
 type Addition = { entry: PluginUiEntry; item: PluginMessageItem };
 const identity = (entry: PluginUiEntry) => JSON.stringify([entry.instanceId, entry.contribution.id, ghostInstallApprovalToken(entry.ghost.approval)]);
 const storageKey = 'cindy.message-display.v1';
@@ -99,25 +104,30 @@ export class PluginMessageSurface {
     if (revision > (this.observedRevisions.get(key) ?? -1)) this.observedRevisions.set(key, revision);
   }
 
-  acceptsObservation(entry: PluginUiEntry, revision?: number) {
+  acceptsObservation(entry: PluginUiEntry, hasDisplay: boolean, revision?: number) {
     const restoration = this.restoration(entry);
-    return !restoration || !restoration.awaitingClick && (revision === undefined || revision > restoration.blockedThrough);
+    if (!restoration) return true;
+    if (hasDisplay && restoration.awaitingClick) return false;
+    const blockedThrough = hasDisplay ? restoration.blockedThrough : restoration.restoredThrough;
+    return revision === undefined || revision > blockedThrough;
   }
 
   restore(entry: PluginUiEntry) {
     const key = identity(entry);
-    if (!this.layers.has(key)) return;
-    this.restorations.set(key, { awaitingClick: true, blockedThrough: this.observedRevisions.get(key) ?? -1 });
+    const layer = this.layers.get(key);
+    if (!layer) return;
+    const restoredThrough = this.observedRevisions.get(key) ?? -1;
+    this.restorations.set(key, { awaitingClick: true, restoredThrough, blockedThrough: restoredThrough, control: { visible: layer.visible } });
     this.remove(entry);
   }
 
-  async publish(entry: PluginUiEntry, display: PluginMessageDisplay, signal: AbortSignal, visible = true) {
+  async publish(entry: PluginUiEntry, display: PluginMessageDisplay, signal: AbortSignal, visible?: boolean) {
     if (entry.contribution.messageAccess !== 'append' && entry.contribution.messageAccess !== 'transform') return;
     const key = identity(entry);
     const restoration = this.restorations.get(key);
     if (restoration?.awaitingClick || await this.version(entry) !== display.version ||
       restoration !== this.restorations.get(key) || signal.aborted || this.owner !== getDataOwnerGeneration()) return;
-    if (!visible) { this.remove(entry); return true; }
+    if (visible === false) { this.remove(entry); return true; }
     const replacesOriginal = display.items.some(item => item.position === 'replace');
     if (replacesOriginal) {
       if (!this.canReplace || entry.contribution.messageAccess !== 'transform' || !this.preparedTransforms.has(key)) return;
@@ -126,7 +136,7 @@ export class PluginMessageSurface {
         this.preparedTransforms.delete(prepared);
       }
     }
-    this.set(key, display.items.length ? { entry, display } : undefined, replacesOriginal);
+    this.set(key, display.items.length ? { entry, display, visible } : undefined, replacesOriginal);
     return true;
   }
 }
@@ -153,9 +163,15 @@ export function useMessageAction(entry: PluginUiEntry, sessionId: string | null,
     if (!surface || !active || !observed) return;
     if (transformSurface) {
       if (revision !== undefined) transformSurface.recordObservation(entry, revision);
-      if (!transformSurface.acceptsObservation(entry, revision)) return;
+      if (!transformSurface.acceptsObservation(entry, !!display, revision)) return;
     }
-    if (!display) { surface.remove(entry); setAccepted(undefined); return; }
+    if (!display) {
+      const restored = transformSurface?.restoration(entry);
+      if (restored) restored.control = observed;
+      surface.remove(entry);
+      setAccepted(undefined);
+      return;
+    }
     const request = new AbortController();
     const publicationRestoration = surface.restoration(entry);
     const isCurrent = () => !request.signal.aborted && surface.restoration(entry) === publicationRestoration;
@@ -179,8 +195,9 @@ export function useMessageAction(entry: PluginUiEntry, sessionId: string | null,
     if (surface !== current.current || restoration !== surface.restoration(entry)) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
     return input;
   });
-  const state = !display ? (transformSurface?.acceptsObservation(entry, revision) === false ? undefined : observed)
-    : accepted?.surface === surface && accepted.entry === entry && accepted.restoration === restoration ? accepted.state : undefined;
+  const state = !display
+    ? (transformSurface?.acceptsObservation(entry, false, revision) === false ? undefined : observed) ?? restoration?.control
+    : accepted?.surface === surface && accepted.entry === entry && accepted.restoration === restoration ? accepted.state : restoration?.control;
   return { prepare, state, restoration };
 }
 
