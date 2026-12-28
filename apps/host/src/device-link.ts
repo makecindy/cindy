@@ -88,6 +88,7 @@ import { createInboundDispatch, type InboundDispatchPorts } from '../../desktop/
 import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { registerDeviceFileBrowser } from './assembly/device-file-browser.js';
 import { registerDeviceGitReview } from './assembly/device-git-review.js';
+import { assembleDeviceMedia } from './assembly/device-media.js';
 import { liveDevicePublication } from './assembly/wave4-contribution-live.js';
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
 import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
@@ -108,6 +109,7 @@ import {
   type ReceivedCatalogOutboundOptions,
   type ReceivedShareReadKind,
 } from './device-link/receivedCatalogTransportCore.ts';
+import { companionImportResource } from './assembly/companion-imports.js';
 import { assembleCompanionLiveReader, type CompanionLiveMount } from './assembly/companion-live.js';
 import { catalogSendGuard } from './device-link/receivedCatalogDeliveryCore.js';
 import { createSharePeerPushRouter, type SharePeerPushSource } from './device-link/sharePeerPushCore.ts';
@@ -327,7 +329,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   assertSharedTaskInvoke: 'read',
   sharedTaskMetadataTopic: 'read',
   sharedTaskAccessFailure: 'read',
-  fetchLocalMediaToOss: 'unbound',
+  fetchLocalMediaToOss: 'read',
   MAX_SHARED_TASK_TOPICS: 'read',
   refreshSharedTaskPeer: 'read',
   releaseSharedTaskWatchesOnWorkdirChange: 'read',
@@ -1553,8 +1555,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return result;
     },
   });
-  if (deps.piKernel) {
-    const provider = deps.piKernel;
+  for (const provider of [deps.piKernel, companionImportResource]) {
+    if (!provider) continue;
     resources.register({
       collection: provider.collection,
       async list(context, request) {
@@ -2257,6 +2259,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     refreshSharedTaskPeer: sharedTasks.refreshSharedTaskPeer,
     releaseSharedTaskWatchesOnWorkdirChange: sharedTasks.releaseSharedTaskWatchesOnWorkdirChange,
     admitSharedTaskFsWatchTopics,
+    fetchLocalMediaToOss: assembleDeviceMedia({
+      access, profileDir: deps.profileDir, hostWriteRefusal: deps.businessWriteHold, inspectDeviceLinkSettings: settings.inspectDeviceLinkSettings,
+    }),
     setBroadcastTapListener: broadcastTap.setBroadcastTapListener,
     broadcastTap,
     requestPluginOauth: async (peer: string, raw: unknown) => {

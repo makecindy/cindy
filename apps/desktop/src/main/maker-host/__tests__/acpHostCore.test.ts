@@ -5,7 +5,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { AcpAgentDeps, StartSessionOptions } from '@cindy/maker-core';
+import { AcpSpeedUnavailableError, type AcpAgentDeps, type Capabilities, type StartSessionOptions } from '@cindy/maker-core';
 
 import {
   getPluginHarnessRegistry,
@@ -28,7 +28,9 @@ import {
 import type { PluginHarnessModelProxyHandle } from '../pluginHarnessModelProxy.js';
 import { createPluginEngineRemoteUse } from '../pluginEngineRemoteUseCore.js';
 import {
+  getCachedPluginHarnessModels,
   getPluginEngineResumeSupport,
+  rememberPluginHarnessModels,
   resetPluginHarnessModelCacheForTests,
 } from '../pluginEngineModelCache.js';
 
@@ -41,7 +43,7 @@ const fakeSessions = vi.hoisted((): Array<{
   running: boolean;
   backgroundActive: boolean;
 }> => []);
-const startGate = vi.hoisted((): { wait: Promise<void> | null } => ({ wait: null }));
+const startGate = vi.hoisted((): { wait: Promise<void> | null; failure?: Error } => ({ wait: null }));
 const suspendedEngineKeys = vi.hoisted(() => new Set<string>());
 
 vi.mock('../plugin-engine-prefs-store.js', async (importOriginal) => {
@@ -60,6 +62,7 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
     }
     async startSession(_options: StartSessionOptions) {
       if (startGate.wait) await startGate.wait;
+      if (startGate.failure) throw startGate.failure;
       const session = {
         running: true,
         backgroundActive: false,
@@ -658,6 +661,26 @@ describe('plugin engine turn tracking', () => {
       onChangeSpy.mockRestore();
       spawnSpy.mockRestore();
     }
+  });
+
+  it('drops a withdrawn speed after it stops a start, so the next start can settle', async () => {
+    resetPluginHarnessModelCacheForTests();
+    const key = '_root__engine-plugin:agy';
+    rememberPluginHarnessModels(key, [{ id: 'm', displayName: 'M', speeds: ['standard', 'fast'] }]);
+    const agent = buildAcpAgentCore({
+      logger: { child: () => ({}) } as never, appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never, spawnHarness: vi.fn() as never,
+    });
+    const cause = new AcpSpeedUnavailableError(true, 'not-offered');
+    cause.startCapabilities = { availableModels: [{ id: 'm', displayName: 'M' }] } as unknown as Capabilities;
+    startGate.failure = new Error('start failed', { cause });
+    try {
+      await expect(agent.startSession({ providerId: `acp-plugin:${key}` } as StartSessionOptions)).rejects.toThrow('start failed');
+    } finally {
+      startGate.failure = undefined;
+    }
+    expect(getCachedPluginHarnessModels(key)).toEqual([{ id: 'm', displayName: 'M' }]);
+    resetPluginHarnessModelCacheForTests();
   });
 
   it('wires observeResumeSupport into buildAcpAgentCore so ACP resume capability is cached', () => {

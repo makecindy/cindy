@@ -231,7 +231,9 @@ import { createHostServiceToolExecutor } from '../cindy-brain/hostServiceCatalog
 import { createDesktopTaskActionAuthorizer } from '../maker-ipc/taskActionHost.js';
 import { forkTaskAtMessage } from '../maker-ipc/fork.js';
 import { commitTaskRewind } from '../maker-ipc/rewind.js';
-import { authorizeGroupTool, readGroupToolSource, reportGroupTaskCreated } from '../maker-ipc/botGroupToolAuthorization.js';
+import { parseBlobUrl, readFile as readAvatarBlob } from '../cindy-media/blobStore.desktop.js';
+import { sessionCanRead } from '../cindy-media/ledger.js';
+import { authorizeGroupAvatar, authorizeGroupTool, readGroupToolSource, reportGroupTaskCreated } from '../maker-ipc/botGroupToolAuthorization.js';
 import { parseSessionCreatedBy, resolveDispatchGroupOrigin } from '../../shared/sessionOrigin.js';
 import { createGroupChatToolCallbacks } from './groupChatToolCallbacks.js';
 import { groupReplyFollowPort } from '../maker-ipc/groupReplyFollows.desktop.js';
@@ -1576,6 +1578,16 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         authorizeGroupLane: (sessionId, botId) => authorizeGroupTool(sessionId, botId, 'owner-action'),
         readLiveGroupSource: sessionId => readGroupToolSource(sessionId),
         replyFollows: groupReplyFollowPort,
+        avatar: {
+          getSession: getTaskActionSession, t,
+          async authorize(id) {
+            const input = getSessionInputProvenance(id).input;
+            if (!input || !isActiveInputAccountScoped(id)) throw new Error('GROUP_AUTHORIZATION_REQUIRED');
+            return authorizeGroupAvatar(id, input.retrySourceClientId ?? input.clientId);
+          },
+          media: { parseBlobUrl, readFile: readAvatarBlob },
+          canRead: (id, hash) => sessionCanRead(hash, id, getDbClient().drizzle),
+        },
       }),
       authorizeSkillLearning: async (request, context) => {
         if (!isCindyLearnSkillEnabled()) {
@@ -2272,9 +2284,6 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
                 errorCode: 'INVALID_ARGS',
                 message: 'agent_kind "acp" requires provider_id (acp-plugin:...) from list_available_models plugin_engines',
               };
-            }
-            if (fast) {
-              return { ok: false, errorCode: 'INVALID_ARGS', message: 'fast mode is not supported by plugin engine (acp)' };
             }
           }
           if (!remoteSessionHandoff || !dispatcherSessionId)

@@ -55,3 +55,9 @@ export function isValidPluginEngineKey(key: unknown): key is string {
     && ref.hostProviderId === undefined
     && (ref.suffix === null ? key === ref.engineKey : key === `${ref.engineKey}~${ref.suffix}`);
 }
+
+export function isSamePluginEngine(left: unknown, right: unknown): boolean {
+  const a = parsePluginEngineProviderId(left);
+  const b = parsePluginEngineProviderId(right);
+  return !!a && !!b && a.engineKey === b.engineKey && a.hostProviderId === b.hostProviderId;
+}

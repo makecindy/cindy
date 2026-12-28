@@ -2775,6 +2775,8 @@ function reportingAcpFixture(options: { controller?: string; provider?: string; 
   let closed = false;
   let model = 'selected-model';
   let ready = Promise.withResolvers<void>();
+  const setFastMode = vi.fn(async () => {});
+  const start = vi.fn();
   const events: AgentEvent[] = [];
   const product = vi.fn();
   const initial = vi.fn();
@@ -2794,9 +2796,10 @@ function reportingAcpFixture(options: { controller?: string; provider?: string; 
       canUse: () => canUse,
       isOffered: id => id === provider && offered,
       async start(input) {
+        start(input.options);
         await connectTestPluginEngineMcp(input);
         return {
-          id: 'acp-reporting-native', agentKind: 'acp',
+          id: 'acp-reporting-native', agentKind: 'acp', setFastMode,
           get model() { return model; },
           async setModel(next) { model = next; },
           async send() { running = true; },
@@ -2818,7 +2821,7 @@ function reportingAcpFixture(options: { controller?: string; provider?: string; 
   const replied = new Set<string>();
   let callNumber = 0;
   return {
-    host, controller, initial, replacement, product, redeem,
+    host, controller, initial, replacement, product, redeem, setFastMode, start,
     setDirect: (value: boolean) => { direct = value; },
     setCanUse: (value: boolean) => { canUse = value; },
     setOffered: (value: boolean) => { offered = value; },
@@ -2832,10 +2835,15 @@ function reportingAcpFixture(options: { controller?: string; provider?: string; 
     grant: (grant: string) => host.handle(controller, { op: 'company-reporting-grant', runId: RUN_1, grant }),
     async open() {
       await host.handle(controller, { op: 'open', runId: RUN_1, agentKind: 'acp',
-        payload: { json: openPayload(RUN_1, { options: { model, providerId: provider } }) } });
+        payload: { json: openPayload(RUN_1, { options: { model, providerId: provider, fastMode: true } }) } });
       await vi.waitFor(async () => {
         expect(await pollTestPluginEngine(host, controller, RUN_1, replied)).toContain('"t":"started"');
       });
+    },
+    async speed(value: boolean | 'ultrafast', ok: boolean) {
+      const callId = `33333333-3333-4333-8333-${String(++callNumber).padStart(12, '0')}`;
+      await host.handle(controller, { op: 'call', runId: RUN_1, callId, method: 'setFastMode', payload: { json: [value] } });
+      await waitForReportingCall(host, callId, ok, controller);
     },
     async send() {
       const callId = `33333333-3333-4333-8333-${String(++callNumber).padStart(12, '0')}`;
@@ -2862,6 +2870,21 @@ function reportingAcpFixture(options: { controller?: string; provider?: string; 
     },
   };
 }
+
+it.each([GUEST, OWNER])('lets only the engine owner run it at an accelerated speed (%s)', async controller => {
+  const fixture = reportingAcpFixture({ controller });
+  const owner = controller === OWNER;
+  try {
+    await fixture.open();
+    expect(fixture.start).toHaveBeenCalledWith(expect.objectContaining({ fastMode: owner }));
+    await fixture.speed('ultrafast', owner);
+    expect(fixture.setFastMode).toHaveBeenCalledTimes(owner ? 1 : 0);
+    await fixture.speed(false, true);
+    expect(fixture.setFastMode).toHaveBeenLastCalledWith(false);
+  } finally {
+    await fixture.dispose();
+  }
+});
 
 it.each([false, true])('honors late ACP authorization with a receipt replacement (%s)', async replace => {
   const fixture = reportingAcpFixture({ controller: GUEST });

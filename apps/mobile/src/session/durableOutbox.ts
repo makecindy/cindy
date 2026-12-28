@@ -289,6 +289,7 @@ export interface DurableOutboxRecord {
   chat?: {
     roomId: string;
     input: import('../chat/chatServerClient').ChatSendInput;
+    attachmentRejected?: true;
     body?: import('../chat/chatServerClient').ChatSendBody;
     messageId?: string;
     shareToMain?: {

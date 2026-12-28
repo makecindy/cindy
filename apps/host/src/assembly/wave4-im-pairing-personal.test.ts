@@ -16,6 +16,7 @@ import { createOwnerScopedImSecretStore } from '../../../desktop/src/main/im/own
 import type { BotImTransportInstance } from '../../../desktop/src/main/im/shared/botImConnectionCore.js';
 import { claimIMessageGroup, readBotImConnection, secretKeyPrefixFor } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
 import { cancelFeishuConnectionRegistration } from '../../../desktop/src/main/im/shared/botImFeishuRegistration.js';
+import { withBotProfileLocks } from '../../../desktop/src/main/maker-ipc/botProfileLock.js';
 import { setTelegramGroupActivation } from '../../../desktop/src/main/im/telegram/behaviorStore.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -25,6 +26,7 @@ import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { BotImConnectionRecord } from '../../../desktop/src/shared/botImConnection.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { createCompanionImCleanup } from '../agent/companionImCleanupCore.js';
 import { admitHostProfile } from '../agent/handover-admission.js';
 import { createHostWriteAdmission, createProfileHoldNotifier } from '../agent/profile-hold.js';
 import {
@@ -741,6 +743,34 @@ test('iMessage config updates held listeners, rolls back failed updates, and rec
   assert.equal(f.transports.length, 2);
   assert.equal(f.transports[1]!.inited, 1);
 });
+
+for (const change of ['choosing who replies on a personal bot', 'saving iMessage settings'] as const) {
+  test('deleting a companion while ' + change + ' never waits forever for that change', async t => {
+    const f = await createFixture(t);
+    const win = await f.openWindow();
+    const config = { serverUrl: 'http://192.168.1.2:1234', ownerAddress: 'owner@example.com', chatGuids: ['iMessage;-;+15550100'],
+      listenHost: '127.0.0.1', listenPort: 4321 };
+    const { connection } = await win.ok<{ connection: { id: string } }>('botImConnection:add', [{ botId: BOT_ID, channel: 'imessage', password: 'secret-password', ...config }]);
+    const cleanup = createCompanionImCleanup({ profileDir: f.profile, ownerId: () => 'unused', ownerRoot: () => f.ownerRoot,
+      credentials: { encrypt: value => value, decrypt: value => value }, archiveLanes: async () => [], purgeSecrets() {}, log: { warn() {} } });
+    let changing!: Promise<Response>;
+    await withBotProfileLocks([BOT_ID], async () => {
+      changing = change === 'saving iMessage settings'
+        ? win.call('botImConnection:update-imessage-config', [{ id: connection.id, config: { ...config, listenPort: 4322 } }])
+        : win.call('imPersonalChannel:set-companion', [{ channel: 'telegram', companionBotId: BOT_ID }]);
+      // real-wait: give the settings change time to reach the lock this delete is holding
+      await new Promise(resolve => setTimeout(resolve, 500));
+      await Promise.race([cleanup.cleanupForBot(BOT_ID, () => {}),
+        // real-wait: a blocked delete must fail here instead of hanging the whole file
+        new Promise((_, reject) => { setTimeout(reject, 5_000, new Error('the delete is stuck behind the settings change')).unref(); })]);
+      assert.equal(readBotImConnection(connection.id), null);
+    });
+    const response = await changing;
+    if (change === 'saving iMessage settings') assert.match(JSON.stringify(await response.json()), /CONNECTION_NOT_FOUND/);
+    else assert.equal(response.status, 200, 'the companion still exists here, so the choice is saved after the cleanup');
+    assert.equal(readBotImConnection(connection.id), null);
+  });
+}
 
 test('iMessage connections recover their held listener and config updates after session retirement', async t => {
   const driver: TransportDriver = {};
