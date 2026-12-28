@@ -1,4 +1,5 @@
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.ts';
+import { invalidateShownCards } from '../../../desktop/src/main/git-context/shownCards.ts';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
 import { applyMonotonicSessionClearBoundary, captureSessionClearCommit } from './session-clear-boundary.js';
 import { resolveClearSessionBoundary, tryBeginSessionWrite } from '../../../desktop/src/main/maker-ipc/clearSessionBoundary.js';
@@ -59,6 +60,7 @@ import { isSessionErrorSuppressed } from '../../../desktop/src/main/maker-ipc/se
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hasInputDeliveryCancellation, inheritSnapshotLoadedDbClient, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { botGroupRuntimeFailureCode, isReadOnlyEngineUnsupportedError } from '../../../desktop/src/main/maker-ipc/botGroupRuntimeFailure.ts';
 import { readUnsentInputMutation } from '@cindy/device-link';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
@@ -709,10 +711,12 @@ export function createInputQueue(deps) {
         return run ? withGroupInput(id, run, send) : send();
       },
       onGroupDispatchRejected(id, item, error, queueHead) {
-        const unsupported = item.toolsDisabled && isAcpToolFreeTurnUnsupportedError(error);
+        const failure = error ?? coordinator.getProjection(id).error;
+        const unsupported = item.toolsDisabled && isAcpToolFreeTurnUnsupportedError(failure);
         if (queueHead && (!unsupported || !getGroupRun(id, item.clientId) || !coordinator.discardRejectedInput(id, item))) return;
         finishGroupInput({ sessionId: id, activeInputClientId: item.clientId, outcome: 'error',
-          resultText: '', failureCode: 'RUNTIME_ERROR', undispatched: true,
+          resultText: '', failureCode: botGroupRuntimeFailureCode(failure), undispatched: true,
+          readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(failure),
           ...(unsupported ? { capabilityNotice: 'CHAT_ONLY_ENGINE_UNSUPPORTED' } : {}) });
       },
       mayStartQueuedDispatch,
@@ -1615,6 +1619,7 @@ export function createInputQueue(deps) {
       readErrorBinding: (id, instance) => isCurrent() && !states.get(id)?.persistenceError
         ? executor.readErrorBinding(id, instance) : undefined,
       accountSelectionReplay: (id, clientId) => coordinator.accountSelectionReplay(id, clientId),
+      scheduledQuotaOrigin: (id, clientId) => coordinator.scheduledQuotaOrigin(id, clientId),
       projection: id => project(coordinator.getProjection(id)),
       async getProjection(id) {
         if (closing && profileHold && !ownerStopping && states.has(id)) {
@@ -3044,6 +3049,8 @@ export function createInputQueue(deps) {
       drainingHold = null;
     }
     if (!sameHold()) return false;
+    const database = getCurrentDbClientSnapshot();
+    if (database) invalidateShownCards(database.client);
     deps.beforeProfileReopen?.();
     profileHold = null;
     runtime = createRuntime();
