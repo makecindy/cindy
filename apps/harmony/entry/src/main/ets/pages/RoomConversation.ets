@@ -281,9 +281,10 @@ export struct RoomConversation {
   private shareImage(row: Item): Promise<void> {
     const generated = isGeneratedRoomReply(row, !!this.buddy.group);
     if (this.buddy.group && generated) {
-      return shareMessageImage(this.getUIContext(), 'room-content-' + row.id, this.sharedGroupReply.bind(this, row));
+      return shareMessageImage(this.getUIContext(), 'room-content-' + row.id, this.sharedRoomImage.bind(this, row));
     }
-    return shareMessageImage(this.getUIContext(), 'room-body-' + row.id, generated ? generatedReplyImage.bind(this) : undefined);
+    return shareMessageImage(this.getUIContext(), 'room-body-' + row.id,
+      generated ? generatedReplyImage.bind(this) : this.sharedRoomImage.bind(this, undefined));
   }
   @Builder
   groupAuthor(row: Item, sharing: boolean) {
@@ -302,9 +303,9 @@ export struct RoomConversation {
     }.constraintSize({ minHeight: 28 })
   }
   @Builder
-  sharedGroupReply(row: Item, pixels: image.PixelMap, width: number, height: number) {
+  sharedRoomImage(groupReply: Item | undefined, pixels: image.PixelMap, width: number, height: number) {
     Column({ space: 6 }) {
-      this.groupAuthor(row, true)
+      if (groupReply) { this.groupAuthor(groupReply, true) }
       Image(pixels).width(width).height(height)
     }.width(width).alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.canvas'))
   }
@@ -317,7 +318,6 @@ export struct RoomConversation {
       this.messageContent(row)
     }.margin({ bottom: this.buddy.group && row.interactive ? 4 : 0 })
       .id('room-body-' + row.id).width('100%').alignItems(row.role === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
-      .backgroundColor($r('app.color.canvas'))
   }
   @Builder
   messageContent(row: Item) {
@@ -344,7 +344,7 @@ export struct RoomConversation {
             }.alignItems(HorizontalAlign.Start).padding(12).backgroundColor($r('app.color.chip')).borderRadius(12)
           }
         }.alignItems(HorizontalAlign.Start).padding(this.bubblePadding(row))
-          .backgroundColor(row.role === 'user' ? (this.bubbleFill || $r('app.color.panel')) : $r('app.color.canvas'))
+          .backgroundColor(row.role === 'user' ? (this.bubbleFill || $r('app.color.panel')) : Color.Transparent)
           .borderWidth(row.role === 'user' ? (this.buddy.group ? '1px' : this.bubbleBorder ? 0.5 : 0) : 0).borderColor(this.bubbleBorder || $r('app.color.line')).borderRadius(12)
       }
     }.id('room-content-' + row.id).width('100%').alignItems(row.role === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
