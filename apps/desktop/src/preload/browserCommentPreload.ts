@@ -316,10 +316,15 @@ function revertStyleRecords(records: AppliedStyleRecord[]): void {
   for (let i = records.length - 1; i >= 0; i--) {
     if (targetedElements.has(records[i].el)) revertStyleRecord(records[i]);
   }
+  const restoredShorthands = new Set<StyleEntry>();
   for (let i = records.length - 1; i >= 0; i--) {
-    if (targetedElements.has(records[i].el)) {
-      restoreParentShorthand(records[i].el, records[i].property);
-    }
+    const { el, property } = records[i];
+    if (!targetedElements.has(el)) continue;
+    const parent = DESIGN_PROP_PARENT_SHORTHAND[property] ?? '';
+    const entry = originalParentShorthands.get(el)?.get(parent);
+    if (!entry || restoredShorthands.has(entry)) continue;
+    restoredShorthands.add(entry);
+    restoreParentShorthand(el, property);
   }
   for (const el of targetedElements) syncExpectedInlineStyle(el);
 }
@@ -338,10 +343,11 @@ function revertPendingDesign(): void {
 }
 
 function revertAllDesign(): void {
-  revertPendingDesign();
-  const toRevert = committedStyleRecords;
+  const toRevert = [...committedStyleRecords, ...pendingStyleRecords];
   committedStyleRecords = [];
+  pendingStyleRecords = [];
   revertStyleRecords(toRevert);
+  revertPendingDesign();
   originalParentShorthands.clear();
   originalInlineStyles.clear();
   for (let i = committedTextRecords.length - 1; i >= 0; i--) {

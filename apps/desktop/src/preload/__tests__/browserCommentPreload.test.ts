@@ -1530,4 +1530,56 @@ describe('browserCommentPreload command protocol', () => {
       expect(target.style.getPropertyValue(sibling)).not.toBe(pageValue);
     },
   );
+
+  it.each(
+    [
+      { parent: 'font', first: { 'font-size': '20px' }, second: { 'font-size': '24px', 'font-weight': '700' } },
+      { parent: 'background', first: { 'background-color': 'rgb(0, 0, 255)' }, second: { 'background-color': 'rgb(0, 255, 0)' } },
+    ].flatMap((style) =>
+      [BROWSER_COMMENT_CANCEL_PENDING_CHANNEL, BROWSER_COMMENT_EXIT_MODE_CHANNEL].flatMap((undo) =>
+        ['var(--page)', ''].map((pageValue) => ({ ...style, undo, pageValue })),
+      ),
+    ),
+  )(
+    'keeps the page $parent "$pageValue" written while the shorthand is restored during $undo',
+    async ({ parent, first, second, undo, pageValue }) => {
+      const target = document.createElement('div');
+      target.setAttribute('style', `${parent}: var(--saved);`);
+      document.body.appendChild(target);
+      Object.defineProperty(document, 'elementsFromPoint', {
+        configurable: true,
+        value: () => [target],
+      });
+      dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+        requestId: 'enter-restore-once',
+        payload: { markerNumber: 1 },
+      });
+      await expectCommandResult('enter-restore-once', true);
+      const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+      blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+      dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, { styles: first, text: null });
+      dispatchCommand(BROWSER_COMMENT_COMMIT_PENDING_CHANNEL, {
+        requestId: 'commit-restore-once',
+        payload: { nextMarkerNumber: 2 },
+      });
+      await expectCommandResult('commit-restore-once', true);
+      blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+      dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, { styles: second, text: null });
+      target.style.setProperty('opacity', '0.5');
+
+      const setProperty = target.style.setProperty.bind(target.style);
+      let pageWrote = false;
+      vi.spyOn(target.style, 'setProperty').mockImplementation((name, value, priority) => {
+        setProperty(name, value, priority);
+        if (pageWrote || name !== parent) return;
+        pageWrote = true;
+        if (pageValue) setProperty(parent, pageValue);
+        else target.style.removeProperty(parent);
+      });
+      dispatchCommand(undo, { requestId: 'undo-restore-once' });
+      await expectCommandResult('undo-restore-once', true);
+      expect(pageWrote).toBe(true);
+      expect(target.style.getPropertyValue(parent)).toBe(pageValue);
+    },
+  );
 });
