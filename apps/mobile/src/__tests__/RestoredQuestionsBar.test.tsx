@@ -244,6 +244,34 @@ describe('questions from before restart on the phone', () => {
     expect(cardNotice()).toBeNull();
   });
 
+  it('numbers the turned-away failure by the latest card list while the shorter list is still loading, and stays quiet once the card is gone', async () => {
+    const { calls, render } = mount();
+    const fail = pendingFailure(calls);
+    await render();
+    await press(label(i18n.t('interaction.panel.restoredPrevious')));
+    expect(host.textContent).toContain('Question 2?');
+    await press(findButton('Answer 2'));
+    await press(byTestId('message.askUserCard.followUpSubmit'));
+    await press(label(i18n.t('interaction.panel.restoredNext')));
+    expect(host.textContent).toContain('Question 0?');
+    calls.load.mockImplementation(() => new Promise(() => {}));
+    await render({ clientIds: ['card-1', 'card-2'] });
+    await fail('unconfirmed');
+    expect(calls.onNotice).toHaveBeenCalledExactlyOnceWith(`${i18n.t('interaction.panel.restoredPage', { index: 2, total: 2 })} · ${unconfirmedText()}`);
+
+    const gone = mount();
+    const failGone = pendingFailure(gone.calls);
+    await gone.render();
+    await press(label(i18n.t('interaction.panel.restoredPrevious')));
+    await press(findButton('Answer 2'));
+    await press(byTestId('message.askUserCard.followUpSubmit'));
+    await press(label(i18n.t('interaction.panel.restoredNext')));
+    gone.calls.load.mockImplementation(() => new Promise(() => {}));
+    await gone.render({ clientIds: ['card-0', 'card-1'] });
+    await failGone('unconfirmed');
+    expect(gone.calls.onNotice).not.toHaveBeenCalled();
+  });
+
   it('shows each card its own failure when two cards fail one after the other', async () => {
     const { calls, render } = mount();
     calls.onFollowUp

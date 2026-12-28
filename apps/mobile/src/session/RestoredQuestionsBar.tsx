@@ -116,8 +116,6 @@ export function RestoredQuestionsBar({
   }, [key]);
   const clientIdsRef = useRef(clientIds);
   clientIdsRef.current = clientIds;
-  const cardsRef = useRef(cards);
-  cardsRef.current = cards;
   const shownRef = useRef<string | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
@@ -167,9 +165,9 @@ export function RestoredQuestionsBar({
       if (!clientIdsRef.current.includes(entry.clientId)) return;
       const message = t(failure === 'refused' ? 'interaction.panel.restoredSendFailed' : 'interaction.panel.restoredSendUnconfirmed');
       setCardNotice(entry.clientId, message);
-      const position = cardsRef.current.findIndex((item) => item.clientId === entry.clientId);
+      const position = clientIdsRef.current.indexOf(entry.clientId);
       if (shownRef.current === entry.clientId || position < 0) return;
-      onNotice(`${t('interaction.panel.restoredPage', { index: position + 1, total: cardsRef.current.length })} · ${message}`);
+      onNotice(`${t('interaction.panel.restoredPage', { index: position + 1, total: clientIdsRef.current.length })} · ${message}`);
     });
     if (accepted && next) setSelected(next.clientId);
     return accepted;
