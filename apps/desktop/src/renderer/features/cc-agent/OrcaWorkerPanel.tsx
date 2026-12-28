@@ -114,6 +114,8 @@ function useViewedWorkerSessionAttention(
   }, [deviceId, localAttentionKind, remoteActivity, sessionId, visible]);
 }
 
+import { viewWorker } from './lib/workerAttentionStore';
+
 export function OrcaWorkerPanel({
   leadSessionId,
   leadTaskTitle,
@@ -149,6 +151,8 @@ export function OrcaWorkerPanel({
     hardLimit,
     refreshCreationState,
     selectedWorkerRecord,
+    acknowledgeDoneWorker,
+    refresh,
     selectedWorkerId,
     focusSync,
     workerSessionId,
@@ -184,6 +188,26 @@ export function OrcaWorkerPanel({
     if (pinned) return pinned;
     return workers.find((w) => w.workerId !== shownWorker.workerId) ?? null;
   }, [shownWorker, splitWorkerId, workers]);
+  const primaryId = shownWorker?.workerId;
+  const secondaryId = secondaryWorker?.workerId;
+  useLayoutEffect(() => {
+    if (!workerConversationVisible || focusSync || !primaryId) return;
+    return viewWorker(primaryId);
+  }, [workerConversationVisible, focusSync, primaryId]);
+  useLayoutEffect(() => {
+    if (!workerConversationVisible || !secondaryId) return;
+    return viewWorker(secondaryId);
+  }, [workerConversationVisible, secondaryId]);
+  useEffect(() => {
+    if (!workerConversationVisible || !secondaryId || secondaryWorker?.status !== 'done' || secondaryWorker.executionDevice) return;
+    let current = true;
+    void acknowledgeDoneWorker(secondaryId).then(ok => {
+      if (current && ok) return refresh();
+    }).catch(() => {
+      if (current) console.warn('Worker acknowledgement failed');
+    });
+    return () => { current = false; };
+  }, [acknowledgeDoneWorker, refresh, secondaryId, secondaryWorker?.executionDevice, secondaryWorker?.status, workerConversationVisible]);
   const shownWorkerName = secondaryWorker && shownWorker ? getWorkerDisplayIdentity(shownWorker, workers, t).name : null;
   const secondaryWorkerName = secondaryWorker ? getWorkerDisplayIdentity(secondaryWorker, workers, t).name : null;
   const handlePanelSwitchFocus = useCallback((workerId: string) => {

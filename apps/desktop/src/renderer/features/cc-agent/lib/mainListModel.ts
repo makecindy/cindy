@@ -48,6 +48,7 @@ export type MainListEntry =
   | SidebarSessionEntry;
 
 export interface MainListPriorityContext {
+  directWorkerUnread?: ReadonlySet<string>;
   runningSessionIds: ReadonlySet<string>;
   runningActivityAtByRow?: ReadonlyMap<string, number>;
   remoteRunningRows?: ReadonlySet<string>;

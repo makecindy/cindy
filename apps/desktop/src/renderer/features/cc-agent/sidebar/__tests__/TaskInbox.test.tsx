@@ -346,6 +346,26 @@ it('commits explicit moves before another restore while hovering another task’
   expect(screen.getAllByTestId('row').map(row => row.textContent)).toEqual(['b', 'a']);
 });
 
+it('returns one silent lead to Pending until its last direct result is read', () => {
+  const lead = { id: 'lead', status: 'active', orcaRole: 'lead', lastTurnInboxPolicy: 'silent',
+    lastActivityAt: new Date(1).toISOString(), inboxHandledAt: new Date(2).toISOString() } as Session;
+  const props: Parameters<typeof TaskInbox>[0] = {
+    sessions: [lead], priorityContext: { runningSessionIds: new Set(), attentionSessionIds: new Set() },
+    runningSessionIds: new Set(), attachedSessionIds: new Set(), notifications: new Set(),
+    onSessionClick: vi.fn(), onAction: vi.fn(), onRename: vi.fn(), onTogglePin: vi.fn(), onScheduleAction: vi.fn(),
+  };
+  const view = render(<TaskInbox {...props} />);
+  expect(screen.queryByTestId('row')).toBeNull();
+  const attention = new Set(['lead']);
+  const direct = { ...props.priorityContext, attentionSessionIds: attention, directWorkerUnread: attention };
+  view.rerender(<TaskInbox {...props} priorityContext={direct} />);
+  expect(view.container.querySelector('section')?.contains(screen.getByTestId('row'))).toBe(true);
+  const hook = renderHook(() => useInboxUnread([lead], direct, () => false));
+  expect(hook.result.current.hasUnread).toBe(true);
+  view.rerender(<TaskInbox {...props} />);
+  expect(screen.queryByTestId('row')).toBeNull();
+});
+
 it('updates over a row, holds over Done, and catches up on returning to the row', () => {
   const a = { id: 'a', status: 'active', title: 'A' } as Session;
   const props: Parameters<typeof TaskInbox>[0] = {

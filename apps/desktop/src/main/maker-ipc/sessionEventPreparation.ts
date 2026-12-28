@@ -502,6 +502,10 @@ export function prepareSessionEvent(
     botTaskResultInputIds,
     pluginTargetInputIds,
     activeInputId,
+    directWorkerInput: provenance?.originKind !== 'orca' && Boolean(activeInputId && (
+      activeInputId.startsWith('worker-direct:') ||
+      (provenance?.clientId === activeInputId && provenance.retrySourceClientId?.startsWith('worker-direct:'))
+    )),
     groupLaneInputClientId,
     broadcastEvent,
     eventAgentMeta,

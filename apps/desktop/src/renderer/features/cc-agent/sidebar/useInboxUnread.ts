@@ -1,3 +1,5 @@
+import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
+import { useAllProjectInfo } from '../hooks/useProjectInfo';
 import { useEffect, useMemo, useState } from 'react';
 import { LIVE_TASK_PRIORITY, taskInboxSection, taskInboxWakeAt } from '@cindy/maker-shared/live-task-priority';
 import type { Session } from '@/lib/ccAgent.types';
@@ -32,6 +34,7 @@ export function useInboxUnread(
   isTeammateTask: (session: Session) => boolean,
   autoRunsFor?: InboxAutoRunReader,
 ) {
+  const { local, remote } = useAllProjectInfo();
   const runningScheduleRows = useRemoteRunningScheduleRows();
   const remoteWorkerLinks = useRemoteActiveWorkerLinks();
   const remoteRevision = useRemoteSessionActivityRevision('phase');
@@ -46,6 +49,8 @@ export function useInboxUnread(
         : sessionNaturalPriorityRank(session, priority);
       const unread = rank === LIVE_TASK_PRIORITY.unread;
       return unread && taskInboxSection(session, {
+        projectMuted: isSessionProjectNotificationsMuted(session, remote, { localSnapshot: local }),
+        directWorkerUnread: !session.deviceLinkDeviceId && priority.directWorkerUnread?.has(session.id),
         unread, waiting: false, running: false, teammate: isTeammateTask(session),
         turnInboxPolicy: session.deviceLinkDeviceId
           ? getRemoteTurnInboxPolicy(session.id, session.deviceLinkDeviceId)
@@ -54,6 +59,6 @@ export function useInboxUnread(
       }, now) === 'inbox';
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteRevision tracks the activity read above.
-  }, [sessions, priority, isTeammateTask, autoRunsFor, localInboxPolicies, now, remoteRevision, runningScheduleRows, remoteWorkerLinks]);
+  }, [local, remote, sessions, priority, isTeammateTask, autoRunsFor, localInboxPolicies, now, remoteRevision, runningScheduleRows, remoteWorkerLinks]);
   return { hasUnread, now };
 }

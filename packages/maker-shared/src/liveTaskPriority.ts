@@ -122,6 +122,7 @@ export function isTeammateOwnInboxTask(session: {
 
 export interface TaskInboxSignals extends Pick<LiveTaskPrioritySignals, 'waiting' | 'running'> {
   unread?: boolean;
+  directWorkerUnread?: boolean;
   following?: boolean;
   quietRun?: boolean;
   teammate?: boolean;
@@ -141,6 +142,7 @@ export function taskInboxSection(
   if (signals.running) return 'working';
   if (signals.teammate) return null;
   const turnInboxPolicy = signals.turnInboxPolicy ?? parseTurnInboxPolicy(task.lastTurnInboxPolicy);
+  if (signals.directWorkerUnread) return signals.projectMuted && turnInboxPolicy !== 'notify' ? null : 'inbox';
   if (turnInboxPolicy === 'silent' && !signals.following && isHandledWorktreeTask(task)) return 'archived';
   const held = turnInboxPolicy !== 'notify' && autoRunHoldUntil(task, signals.autoRuns) > nowMs;
   if (turnInboxPolicy === 'silent') {

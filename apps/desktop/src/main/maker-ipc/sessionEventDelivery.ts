@@ -98,6 +98,7 @@ export function deliverSessionEvent(
     !isContinuationBoundary && (event.type === 'done' || isTerminalTurnErrorEvent(event))
       ? deps.orcaTeamServiceForEvents?.captureWorkerTerminalTurn(session.id)
       : undefined;
+  if (workerTerminalCapture && prepared.directWorkerInput) workerTerminalCapture.directWorkerInput = true;
   const autoResumeWouldSuppressPersist = isSessionErrorSuppressed(
     deps.agentInputCoordinatorHolder,
     session.id,

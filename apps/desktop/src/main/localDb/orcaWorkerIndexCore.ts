@@ -1,3 +1,4 @@
+import { withWorkerCompletion } from './workerCompletionEvidence.js';
 import type { OrcaWorkerRecord } from './orcaTeamStore.js';
 
 export function createOrcaWorkerIndex(listWorkersByLeads: (
@@ -13,7 +14,7 @@ export function createOrcaWorkerIndex(listWorkersByLeads: (
 
     const batchRequest = listWorkersByLeads(missingLeadSessionIds);
     for (const leadSessionId of missingLeadSessionIds) {
-      const promise = batchRequest.then((grouped) => grouped[leadSessionId] ?? []);
+      const promise = batchRequest.then((grouped) => (grouped[leadSessionId] ?? []).map(withWorkerCompletion));
       listWorkersByLeadInflight.set(leadSessionId, promise);
       void promise
         .finally(() => {

@@ -5607,6 +5607,7 @@ function CCAgentSessionContent({
       const replyQuote = botChatIdentity && !opts?.independent ? getPendingBotReplyQuote(sessionId) : null;
       const callerBeforeEnqueue = opts?.beforeEnqueue;
       const sendOptions = {
+        directWorker: navigationMode === 'sidebar-embedded' && session.orcaRole === 'worker' && !remoteDeviceId,
         ...(replyQuote ? { replyQuote } : {}),
         ...(opts?.onRemoteAccepted ? { onRemoteAccepted: opts.onRemoteAccepted } : {}),
         ...(opts?.onRemoteCleared ? { onRemoteCleared: opts.onRemoteCleared } : {}),

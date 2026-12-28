@@ -226,6 +226,7 @@ describe('a result with another automatic run within ten minutes', () => {
 
   it('goes to Pending at once when it needs the user, failed, or explicitly notifies', () => {
     const autoRuns = next(minute);
+    expect(section({ autoRuns, directWorkerUnread: true }, 0)).toBe('inbox');
     expect(section({ autoRuns, waiting: true }, 0)).toBe('inbox');
     expect(section({ autoRuns, waiting: true, running: true }, 0)).toBe('inbox');
     expect(section({ autoRuns, turnInboxPolicy: 'notify' }, 0)).toBe('inbox');
@@ -334,4 +335,27 @@ describe('automatic runs on a task with an earlier result', () => {
     expect(section(true, { ...task, snoozedUntil: at(120 * minute), snoozedAt: at(minute) })).toBe('snoozed');
     expect(section(true, { ...task, status: 'archived' })).toBe('archived');
   });
+});
+
+it('only lifts dormant local tasks while a direct result remains unread', () => {
+  const direct = { running: false, waiting: false, directWorkerUnread: true };
+  const handled = { lastActivityAt: new Date(1).toISOString(), inboxHandledAt: new Date(2).toISOString() };
+  for (const task of [
+    { ...handled, pinnedAt: new Date(1).toISOString() },
+    { ...handled, imInboxBound: true },
+    { ...handled, lastTurnInboxPolicy: 'silent' },
+    { ...handled, lastTurnInboxPolicy: 'silent', worktreePath: '/repo/.cindy-worktrees/a' },
+    handled,
+  ] as const) {
+    const signals = { ...direct, following: task === handled };
+    expect(taskInboxSection(task, signals, 3)).toBe('inbox');
+    expect(taskInboxSection(task, { ...signals, directWorkerUnread: false }, 3))
+      .toBe(taskInboxSection(task, { running: false, waiting: false, following: signals.following }, 3));
+  }
+  expect(taskInboxSection({ status: 'archived' }, direct, 3)).toBe('archived');
+  expect(taskInboxSection({ snoozedUntil: new Date(7).toISOString() }, direct, 3)).toBe('snoozed');
+  expect(taskInboxSection(handled, { ...direct, teammate: true }, 3)).toBeNull();
+  expect(taskInboxSection(handled, { ...direct, projectMuted: true }, 3)).toBeNull();
+  expect(taskInboxSection(handled, { ...direct, running: true }, 3)).toBe('working');
+  expect(taskInboxSection(handled, { ...direct, running: true, waiting: true }, 3)).toBe('inbox');
 });

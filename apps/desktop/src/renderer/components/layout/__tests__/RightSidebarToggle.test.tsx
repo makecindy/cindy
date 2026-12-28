@@ -31,6 +31,7 @@ vi.mock('@/features/cc-agent/lib/orcaWorkerTaskAttention', () => ({
 import {
   clearWorkerAttention,
   markWorkerAttention,
+  reconcileWorkerResults,
 } from '@/features/cc-agent/lib/workerAttentionStore';
 import { RightSidebarToggle } from '../RightSidebarToggle';
 import { RightSidebarToggleWithOrcaAttention } from '../RightSidebarToggleWithOrcaAttention';
@@ -161,6 +162,18 @@ describe('RightSidebarToggle', () => {
     );
     rerender(toggle(true));
     expect(document.activeElement).toBe(button);
+  });
+
+  it('shows direct completion below pending interaction on the collapsed button', () => {
+    state.status = 'done';
+    reconcileWorkerResults('lead-1', [{ workerId: 'worker-1', sessionId: 'worker-session', status: 'done', directCompletedAt: 123 }]);
+    const toggle = () => <RightSidebarToggleWithOrcaAttention collapsed sessionId="lead-1" onToggle={vi.fn()} />;
+    const { rerender } = render(toggle());
+    expect(screen.getByRole('img', { name: 'orca.rolePill.unread' })).toBeTruthy();
+    state.localTaskKind = 'awaiting';
+    rerender(toggle());
+    expect(screen.getByRole('img', { name: 'orca.rolePill.awaitingBadgeAria' })).toBeTruthy();
+    act(() => reconcileWorkerResults('lead-1', []));
   });
 
   it('omits green done badge on collapsed toggle while showing error for local and remote workers', () => {

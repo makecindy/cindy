@@ -15249,11 +15249,12 @@ function buildQueuedMessage(
     bypassGhostHooks?: boolean;
     replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
     planMode?: boolean;
+    directWorker?: boolean;
   },
   identity?: { clientId: string; createdAt: string },
   companionImageDeviceId?: string,
 ): QueuedMessage {
-  const clientId = identity?.clientId ?? crypto.randomUUID();
+  const clientId = identity?.clientId ?? (opts?.directWorker ? `worker-direct:${crypto.randomUUID()}` : crypto.randomUUID());
   const targetRemoteDeviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
   const attachmentPayload = buildUserMessageAttachmentPayload(files, targetRemoteDeviceId, companionImageDeviceId);
   const { serializedFiles, imageAttachments, fileAttachments, persistImageRefs, persistFileRefs } =

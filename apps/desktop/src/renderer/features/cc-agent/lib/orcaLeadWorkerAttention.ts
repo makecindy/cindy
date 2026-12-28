@@ -26,7 +26,26 @@ import {
   subscribeAllWorkerProjections,
 } from '../hooks/workerProjectionStore';
 
-export type OrcaLeadWorkerAttentionKind = 'error' | 'awaiting';
+import { getWorkerAttentionSnapshot, directResultFor, subscribe as subscribeWorkers } from './workerAttentionStore';
+
+export type OrcaLeadWorkerAttentionKind = AttentionKind;
+
+let cachedWorkers: ReadonlySet<string> | undefined;
+
+export function latestDirectWorker(leadId: string): string | undefined {
+  let latest: ReturnType<typeof directResultFor>;
+  for (const [id, snapshot] of listRetainedWorkerProjections()) {
+    if (id !== leadId || snapshot.leadDeviceId) continue;
+    const local = localOrcaWorkerSessionIds(snapshot.workers, id);
+    for (const worker of snapshot.workers) {
+      const row = directResultFor(worker.workerId);
+      if (row?.leadSessionId === id && row.sessionId === worker.sessionId && local.includes(row.sessionId) &&
+        (!latest || row.completedAt > latest.completedAt)) latest = row;
+    }
+    break;
+  }
+  return latest?.sessionId;
+}
 
 type LeadWorkerSessions = readonly [leadSessionId: string, workerSessionIds: readonly string[]];
 
@@ -141,6 +160,7 @@ function refreshCache(): void {
   const remoteSessions = remoteProjectsStore.getVisibleMergedRemoteSessions();
   const remoteRevision = getRemoteSessionActivityRevision();
   if (
+    cachedWorkers === getWorkerAttentionSnapshot() &&
     localSessions === cachedLocalSessions &&
     remoteSessions === cachedRemoteSessions &&
     remoteRevision === cachedRemoteRevision &&
@@ -150,12 +170,17 @@ function refreshCache(): void {
   ) {
     return;
   }
+  const directLeads = new Set<string>();
   const leads: LeadWorkerSessions[] = [];
   const targets = new Map<string, { workerSessionId: string; chatSessionId: string }>();
   const remoteQuestionLeadRows = new Set<string>();
   for (const [leadId, snapshot] of listRetainedWorkerProjections()) {
     const localIds = localOrcaWorkerSessionIds(snapshot.workers, leadId);
     leads.push([leadId, localIds]);
+    if (!snapshot.leadDeviceId && snapshot.workers.some(worker => {
+      const result = directResultFor(worker.workerId);
+      return result?.leadSessionId === leadId && result.sessionId === worker.sessionId && localIds.includes(worker.sessionId);
+    })) directLeads.add(leadId);
     const worker = snapshot.workers.find(worker => {
       if (!worker.executionDevice && !localIds.includes(worker.sessionId)) return false;
       const chatId = worker.executionDevice?.remoteSessionId ?? worker.sessionId;
@@ -191,12 +216,14 @@ function refreshCache(): void {
     [...remoteQuestionLeadRows].some(row => !cachedRemoteQuestionLeadRows.has(row))) {
     cachedRemoteQuestionLeadRows = remoteQuestionLeadRows;
   }
+  cachedWorkers = getWorkerAttentionSnapshot();
   cachedLocalSessions = localSessions;
   cachedRemoteSessions = remoteSessions;
   cachedRemoteRevision = remoteRevision;
   cachedQuestionTargets = targets;
   const next = deriveOrcaLeadWorkerAttention(leads, attentionKinds, statuses);
   for (const id of targets.keys()) if (!next.has(id)) next.set(id, 'awaiting');
+  for (const lead of directLeads) if (!next.has(lead)) next.set(lead, 'done');
   const leadAttention = sameLeadAttention(next, cachedLeadAttention) ? cachedLeadAttention : next;
   if (leadAttention !== cachedLeadAttention || attentionKinds !== cachedAttentionKinds) {
     cachedMergedKinds = mergeOrcaLeadAttentionKinds(attentionKinds, leadAttention);
@@ -239,6 +266,7 @@ function onUpstreamChange(): void {
 function subscribeDerived(listeners: Set<() => void>, listener: () => void): () => void {
   if (!unsubscribeUpstream) {
     refreshCache();
+    const unsubscribeWorkers = subscribeWorkers(onUpstreamChange);
     const unsubscribeLocal = sessionsStore.subscribe(onUpstreamChange);
     const unsubscribeRemote = remoteProjectsStore.subscribe(onUpstreamChange);
     const unsubscribeActivity = subscribeRemoteSessionActivity(onUpstreamChange);
@@ -252,6 +280,7 @@ function subscribeDerived(listeners: Set<() => void>, listener: () => void): () 
       onUpstreamChange,
     );
     unsubscribeUpstream = () => {
+      unsubscribeWorkers();
       unsubscribeLocal();
       unsubscribeRemote();
       unsubscribeActivity();

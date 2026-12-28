@@ -196,6 +196,7 @@ export function TaskInbox({
               : sessionPriorityRank(session, inboxContext),
             sessionNaturalPriorityRank(session, inboxContext),
           ),
+          directWorkerUnread: !session.deviceLinkDeviceId && inboxContext.directWorkerUnread?.has(session.id),
           following: followingSessions.has(session),
           quietRun: !session.deviceLinkDeviceId && inflightSilencedSessions.has(session.id),
           teammate: isTeammateTask?.(session) === true,

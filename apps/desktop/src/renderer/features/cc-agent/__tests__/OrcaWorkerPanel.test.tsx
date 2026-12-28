@@ -239,6 +239,23 @@ describe('OrcaWorkerPanel New Maker shortcut', () => {
     }
   });
 
+  it('acknowledges the second completed worker only when its split pane opens', async () => {
+    const primary = { workerId: 'a', sessionId: 'session-a', role: 'Primary', focused: true };
+    const secondary = { workerId: 'b', sessionId: 'session-b', role: 'Secondary', focused: false, status: 'done' };
+    const acknowledgeDoneWorker = vi.fn(async () => true);
+    const refresh = vi.fn();
+    mocks.selection = {
+      workers: [primary, secondary], focusedWorker: primary, selectedWorkerRecord: primary,
+      selectedWorkerId: 'a', workerSessionId: 'session-a', acknowledgeDoneWorker, refresh,
+    };
+    const view = render(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible />);
+    expect(acknowledgeDoneWorker).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(view.getByRole('button', { name: 'orca.split.expandSplitWorkers' })); });
+    expect(acknowledgeDoneWorker).toHaveBeenCalledExactlyOnceWith('b');
+    expect(refresh).toHaveBeenCalledOnce();
+    mocks.selection = {};
+  });
+
   it('keeps the old primary in the secondary pane when focusing the secondary among three Workers', () => {
     const primary = { workerId: 'a', sessionId: 'session-a', role: 'Primary', focused: true };
     const secondary = { workerId: 'b', sessionId: 'session-b', role: 'Secondary', focused: false };

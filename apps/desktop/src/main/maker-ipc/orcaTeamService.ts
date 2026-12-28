@@ -1,3 +1,4 @@
+import { noteWorkerCompletion } from '../localDb/workerCompletionEvidence.js';
 import type { WorkerLifecycleWriter } from '../localDb/orcaTeamStore.js';
 import type { DataOwnerBroadcastScope } from '../device-link/broadcastTapCore.js';
 import { publishMemberChange } from '../device-link/invoke-context.js';
@@ -313,6 +314,7 @@ export interface OrcaManualInterruptSnapshot {
 }
 
 export interface WorkerTerminalTurnCapture {
+  directWorkerInput?: boolean;
   sessionId: string;
   manualInterrupt: OrcaManualInterruptSnapshot | null;
   autoBridgeIdentity: object | null;
@@ -651,6 +653,7 @@ export function findFocusTargetWorker<
 }
 
 export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamService {
+  const localReports = new Map<string, { accepted: boolean; pending: Set<Promise<void>> }>();
   const autoBridge = new Map<string, AutoBridgeState>();
   const queueControl = createSessionQueueControlService({
     getSnapshot: deps.getSessionQueueSnapshot,
@@ -2337,7 +2340,18 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     },
     captureLocalWorkerReport(sessionId) {
       const state = autoBridge.get(sessionId);
-      if (!state) return async () => {};
+      if (!state) {
+        const report = localReports.get(sessionId) ?? { accepted: false, pending: new Set<Promise<void>>() };
+        localReports.set(sessionId, report);
+        let finish!: () => void;
+        const pending = new Promise<void>(resolve => { finish = resolve; });
+        report.pending.add(pending);
+        return async accepted => {
+          if (!report.pending.delete(pending)) return;
+          report.accepted ||= accepted;
+          finish();
+        };
+      }
       const runtime = deps.getLiveSession(sessionId);
       const generation = runtime?.getTurnGeneration?.();
       if (state.productTerminal && (
@@ -2411,6 +2425,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     noteWorkerProductTerminal,
 
     async handleWorkerTurnStarted(sessionId) {
+      localReports.delete(sessionId);
       const link = await deps.getWorkerLinkBySessionId(sessionId);
       if (!link) return;
 
@@ -2419,6 +2434,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         const worker = workers.find((item) => item.id === link.workerId);
         if (!worker || worker.status === 'running') return;
 
+        noteWorkerCompletion(sessionId, false);
         await deps.updateWorkerStatus(link.workerId, 'running');
         deps.broadcastOrcaWorkerChanged(link.leadSessionId);
       });
@@ -2474,6 +2490,9 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           ? params.capture
           : captureWorkerTerminalTurn(params.sessionId);
       noteWorkerProductTerminal(capture);
+      const report = localReports.get(params.sessionId);
+      localReports.delete(params.sessionId);
+      if (capture.directWorkerInput && report) await Promise.all(report.pending);
       let manualInterruptOwnership = capture.manualInterrupt;
       const autoBridgeAtEntry = capture.autoBridgeIdentity;
       const ownsRuntime = () => {
@@ -2566,6 +2585,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           }
 
           await deps.updateWorkerStatus(link.workerId, params.status);
+          noteWorkerCompletion(params.sessionId, params.status === 'done' && !state && !!capture.directWorkerInput && !report?.accepted);
           if (state) state.terminalObserved = true;
           deps.broadcastOrcaWorkerChanged(link.leadSessionId);
           if (state && !state.pending) clearRuntimeState(params.sessionId);

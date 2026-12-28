@@ -6,7 +6,7 @@ import {
   useWorkerProjection,
   type WorkerInfo,
 } from '@/features/cc-agent/hooks/workerProjectionStore';
-import { useWorkerAttentionSnapshot } from '@/features/cc-agent/lib/workerAttentionStore';
+import { directResultFor, useWorkerAttentionSnapshot } from '@/features/cc-agent/lib/workerAttentionStore';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import {
   isLocalOrcaWorkerTask,
@@ -52,9 +52,13 @@ function useOrcaWorkersUrgentKind(
 
 export function useOrcaWorkersUrgentAttentionTone(
   sessionId: string | null,
-): 'error' | 'awaiting' | null {
+): AttentionKind | null {
   const projection = useWorkerProjection(sessionId ?? '');
-  return useOrcaWorkersUrgentKind(sessionId, projection.workers) ?? null;
+  const attention = useWorkerAttentionSnapshot();
+  const urgent = useOrcaWorkersUrgentKind(sessionId, projection.workers);
+  return urgent ?? (sessionId && projection.workers.some(worker =>
+    isLocalOrcaWorkerTask(worker, sessionId) && attention.has(worker.workerId) && directResultFor(worker.workerId)?.leadSessionId === sessionId
+  ) ? 'done' : null);
 }
 
 export function useOrcaWorkersAttentionTone(
