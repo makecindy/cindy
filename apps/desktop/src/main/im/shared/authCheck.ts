@@ -72,6 +72,12 @@ async function checkImRouteAuthWithResolution(
 ): Promise<ImAuthCheckResult> {
   if (resolution.kind === 'provider') {
     const routing = resolution.provider.routing[row.agentKind];
+    if (routing?.headerOverrideState === 'unknown') {
+      return {
+        ok: false,
+        missing: routing.authStrategy === 'api-key-header' ? 'provider-key' : 'provider-disconnected',
+      };
+    }
     if (routing?.authStrategy === 'gateway-key') {
       return deps.readXdGatewayApiKey()
         ? { ok: true, missing: null }
@@ -163,6 +169,7 @@ export function hasCustomProviderAuth(
   deps: ImAuthCheckDeps,
 ): boolean {
   const routing = provider.routing[agentKind];
+  if (routing?.headerOverrideState === 'unknown') return false;
   return (
     deps.hasCustomProviderKey(provider.id, agentKind) ||
     hasAuthHeaderOverride(routing?.headerOverride)

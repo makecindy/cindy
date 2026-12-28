@@ -32,6 +32,8 @@ import {
   getProviderRouteCredentialRevision,
   getSessionRoutingDescriptor,
   needsClaudeMidConversationSystemFallback,
+  resolveProviderRouteById,
+  resolveProviderRouteDecision,
   resolveSessionRoute,
   resolveCodexLocalAuthPolicy,
   captureCodexLocalAuthPolicy,
@@ -2145,4 +2147,78 @@ it('dispatches a newly delivered model through all three existing HTTP interface
     upstream.closeAllConnections();
     await new Promise<void>((resolve, reject) => upstream.close(error => error ? reject(error) : resolve()));
   }
+});
+
+describe('unreadable custom provider headers routing isolation', () => {
+  it('blocks route decisions and model inference when headerOverrideState is unknown while keeping healthy peers routable', async () => {
+    const broken = buildUserProvider({
+      id: 'broken-headers-provider',
+      name: 'Broken Headers',
+      runtimes: {
+        'claude-code': {
+          baseUrl: 'https://broken.example.invalid/v1',
+          wireProtocol: 'anthropic-messages',
+          headersState: 'unknown',
+          models: [{ id: 'shared-model', name: 'Shared Model' }],
+        },
+        codex: {
+          baseUrl: 'https://broken.example.invalid/v1',
+          wireProtocol: 'openai-chat',
+          headersState: 'unknown',
+          models: [{ id: 'shared-codex-model', name: 'Shared Codex Model' }],
+        },
+      },
+    });
+    const healthy = buildUserProvider({
+      id: 'healthy-headers-provider',
+      name: 'Healthy Headers',
+      runtimes: {
+        'claude-code': {
+          baseUrl: 'https://healthy.example.invalid/v1',
+          wireProtocol: 'anthropic-messages',
+          headers: { 'X-Tenant': 'acme' },
+          headersState: 'configured',
+          models: [{ id: 'shared-model', name: 'Shared Model' }],
+        },
+        codex: {
+          baseUrl: 'https://healthy.example.invalid/v1',
+          wireProtocol: 'openai-chat',
+          headers: { 'X-Tenant': 'acme' },
+          headersState: 'configured',
+          models: [{ id: 'shared-codex-model', name: 'Shared Codex Model' }],
+        },
+      },
+    });
+    setCustomProviders([broken, healthy]);
+    setCustomProviderKeyReader(() => 'invalid-readable-key');
+    setSessionProvider('session-broken-headers', broken.id);
+    try {
+      expect(buildRouteDecision(broken.routing['claude-code']!, null, 'claude-code', 'invalid-readable-key')).toBeNull();
+      expect(
+        buildRouteDecision(
+          { upstream: 'https://broken.example.invalid/v1', authStrategy: 'none', headerOverrideState: 'unknown' },
+          null,
+          'claude-code',
+          null,
+        ),
+      ).toBeNull();
+
+      const brokenDecision = await resolveProviderRouteDecision(broken.id, 'claude-code', null, 'shared-model');
+      expect(brokenDecision?.decision ?? null).toBeNull();
+      expect(await resolveSessionRouteDecision('session-broken-headers', 'claude-code', null, 'shared-model')).toBeNull();
+      expect(await resolveProviderRouteById(broken.id, 'codex', 'shared-codex-model')).toBeNull();
+      expect(await resolveSessionRoute('session-broken-headers', 'codex', 'shared-codex-model')).toBeNull();
+
+      expect(inferProviderIdForModel('shared-model', 'claude-code')).toBe(healthy.id);
+      const healthyDecision = await resolveProviderRouteDecision(healthy.id, 'claude-code', null, 'shared-model');
+      expect(healthyDecision?.decision?.headerOverride).toMatchObject({
+        'x-api-key': 'invalid-readable-key',
+        'X-Tenant': 'acme',
+      });
+    } finally {
+      clearSessionProvider('session-broken-headers');
+      setCustomProviders([]);
+      setCustomProviderKeyReader(() => null);
+    }
+  });
 });

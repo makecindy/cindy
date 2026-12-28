@@ -386,6 +386,7 @@ function buildRouteDecisionBase(
   oauthToken?: string | null,
 ): RoutingDecision | null {
   if (routing.disabled) return disabledProviderRouteDecision();
+  if (routing.headerOverrideState === 'unknown') return null;
   switch (routing.authStrategy) {
     case 'none': {
       const headerOverride = withoutClientAuthHeaders(routing.headerOverride);
@@ -691,7 +692,7 @@ export async function resolveProviderRouteById(
   if (isProviderRouteMutationInProgress(providerId)) return null;
   const provider = getActiveCatalog().providers.find((candidate) => candidate.id === providerId);
   const routing = provider ? providerRoutingForModel(provider, agent, wireModel) : null;
-  if (!provider || !routing || !routingServesWireModel(routing, wireModel)) return null;
+  if (!provider || !routing || routing.headerOverrideState === 'unknown' || !routingServesWireModel(routing, wireModel)) return null;
   const revision = getProviderRouteCredentialRevision(providerId);
   const { apiKey, oauthToken } = await readProviderRouteCredentials(provider, routing, agent);
   if (isProviderRouteMutationInProgress(providerId)
@@ -717,7 +718,7 @@ export async function resolveSessionRoute(
   if (isProviderRouteMutationInProgress(providerId)) return null;
   const provider = getActiveCatalog().providers.find(p => p.id === providerId);
   const routing = provider ? sessionProviderRoutingForModel(sessionId, provider, agent, wireModel) : null;
-  if (!provider || !routing || !routingServesWireModel(routing, wireModel)) return null;
+  if (!provider || !routing || routing.headerOverrideState === 'unknown' || !routingServesWireModel(routing, wireModel)) return null;
   const revision = getProviderRouteCredentialRevision(providerId);
   const credentials = await readProviderRouteCredentials(provider, routing, agent);
   if (isProviderRouteMutationInProgress(providerId)
@@ -889,7 +890,9 @@ export async function resolveFrozenProviderRouteDecision(
   }
   const hasCustomHeaders = Boolean(customHeaders && Object.keys(customHeaders).length > 0);
   if (routing.headerOverrideState && !hasCustomHeaders) return null;
-  const requestRouting = hasCustomHeaders ? { ...routing, headerOverride: customHeaders! } : routing;
+  const requestRouting = hasCustomHeaders
+    ? { ...routing, headerOverride: customHeaders!, headerOverrideState: 'configured' as const }
+    : routing;
   const decision = buildRouteDecision(requestRouting, gatewayKey, agent, apiKey, oauthToken);
   if (decision && forwardLifecycle) decision.forwardLifecycle = forwardLifecycle;
   const dispatchGenerationValid = (): boolean => {
@@ -960,7 +963,11 @@ function providersForModel(modelId: string, agent: AgentKind) {
       !isProviderRouteMutationInProgress(provider.id) &&
       (provider.id !== 'xd' || getAppCapabilities().canUseCindyGateway) &&
       provider.agents.includes(agent) &&
-      Boolean(provider.routing[agent] && !provider.routing[agent]?.disabled) &&
+      Boolean(
+        provider.routing[agent] &&
+        !provider.routing[agent]?.disabled &&
+        provider.routing[agent]?.headerOverrideState !== 'unknown',
+      ) &&
       (provider.models[agent] ?? []).some((model) => model.id === modelId),
   );
 }

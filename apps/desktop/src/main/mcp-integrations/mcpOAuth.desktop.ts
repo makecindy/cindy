@@ -31,8 +31,15 @@ export function forgetMcpOAuth(id: string, next?: CustomMcpConfig) {
   const owner = getCurrentDbClientSnapshot();
   if (!owner) return;
   if (next) {
-    const raw = storage(id).read();
-    const previous = sessions.get(owner)?.get(id)?.binding ?? storedBinding(raw);
+    let previous = sessions.get(owner)?.get(id)?.binding;
+    if (!previous) {
+      try {
+        previous = storedBinding(storage(id).read());
+      } catch {
+        sessions.get(owner)?.delete(id);
+        return;
+      }
+    }
     if (!previous || previous === JSON.stringify([next.url, next.transport])) {
       if (next.headersUnreadable || hasAuthorizationHeader(next.headers) || readCustomMcpToken(id)) sessions.get(owner)?.delete(id);
       return;
@@ -58,19 +65,29 @@ export function desktopMcpOAuth(config: CustomMcpConfig): DesktopMcpOAuth | unde
     if (owner !== getCurrentDbClientSnapshot() || entries.get(id) !== ports || readCustomMcpToken(id))
       throw new Error('MCP_OAUTH_CHANGED');
   };
-  const readRecord = (): StoredOAuth | undefined => {
+  const readRecord = (): StoredOAuth | 'unreadable' | undefined => {
     assertCurrent();
-    const raw = store.read();
+    let raw: string;
+    try {
+      raw = store.read();
+    } catch (error) {
+      if (error instanceof Error && error.message === 'MCP_OAUTH_OWNER_CHANGED') throw error;
+      return 'unreadable';
+    }
     if (!raw) return undefined;
-    const record = JSON.parse(raw) as StoredOAuth;
-    return record.binding === binding ? record : undefined;
+    try {
+      const record = JSON.parse(raw) as StoredOAuth;
+      return record.binding === binding ? record : undefined;
+    } catch {
+      return 'unreadable';
+    }
   };
   const ports: DesktopMcpOAuth = {
     binding,
     login, fetch: authorizedFetch, now: Date.now,
     read() {
       const record = readRecord();
-      return typeof record?.value === 'string' ? record.value : '';
+      return record && record !== 'unreadable' && typeof record.value === 'string' ? record.value : '';
     },
     write(value) {
       assertCurrent();
@@ -78,6 +95,7 @@ export function desktopMcpOAuth(config: CustomMcpConfig): DesktopMcpOAuth | unde
     },
     state() {
       const record = readRecord();
+      if (record === 'unreadable') return 'needs_relogin';
       if (record?.value) return 'connected';
       return record?.needsRelogin ? 'needs_relogin' : 'available';
     },

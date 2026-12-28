@@ -581,6 +581,9 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
     const routing = provider.routing[agent];
     if (!routing) throw new Error(`provider '${providerId}' has no runtime for '${agent}'`);
     if (routing.disabled) throw new Error(`provider '${providerId}' runtime '${agent}' is disabled`);
+    if (routing.headerOverrideState === 'unknown') {
+      throw new Error(`provider '${providerId}' runtime '${agent}' has unreadable custom headers`);
+    }
     const candidates = provider.models[agent] ?? [];
     const selectable = (m: (typeof candidates)[number]): boolean =>
       isAgentSelectableModel(m, { userProvider: provider.source === 'user' });
