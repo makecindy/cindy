@@ -1,6 +1,8 @@
 import { createHostPluginEvents } from './pluginEventsCore.js';
 import { createPluginTaskOrigins } from './pluginTaskOriginCore.js';
 import { createCardDelivery } from '../agent/wave4/plugin43/cardDelivery.js';
+import { getHostWorkspacePrefsStore } from '../../../desktop/src/main/hook-control/workspacePrefsStore.js';
+import { getImProjectPorts } from '../../../desktop/src/main/im/shared/imProjectPorts.js';
 import { bindPluginRuntimeWindowPrompts, type HostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import type { HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
 import { createMarketDeferredInstalls, MarketEngineBusy } from './market-deferred-install.js';
@@ -854,6 +856,14 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     execution: () => taskExecution,
     taskControls: () => options.taskControls,
     taskWindow: () => options.pluginWindowPrompts?.taskFocus,
+    imProjects: {
+      projects: () => (getHostWorkspacePrefsStore().inspect().status === 'ready' ? getImProjectPorts() : null),
+      t: authorization.i18n.t,
+      confirm: (id, dialog, isCurrent) => {
+        const ghost = getGhost(id);
+        return ghost ? options.pluginWindowPrompts?.confirmInMainWindow(ghost, dialog, isCurrent) ?? Promise.resolve(null) : Promise.resolve(null);
+      },
+    },
     ...(options.deviceLink ? { remoteDevices: { link: options.deviceLink, canUseDeviceLink: () => getAppCapabilities().canUseDeviceLink } } : {}),
     modelRouteSources: options.modelRouteSources,
     ownerId: options.ownerId,
