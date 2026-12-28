@@ -511,6 +511,7 @@ async function codexOrPiBoundaryFixture(
     failedReplayAgentMeta?: Record<string, unknown>;
     hiddenTurnAfterBoundary?: 'completed' | 'incomplete' | 'accepted-pi-no-output';
     targetAgentMeta?: Record<string, unknown>;
+    targetAssistantAgentMeta?: Record<string, unknown>;
     activeBranchUserEntryIds?: string[];
     activeNativeTurns?: ActiveNativeTurn[];
     sessionTree?: SessionTreeSnapshot;
@@ -661,7 +662,16 @@ async function codexOrPiBoundaryFixture(
     null,
     opts.targetAgentMeta ? JSON.stringify(opts.targetAgentMeta) : null,
   );
-  insert.run('a1', 'a1', 'source', 'assistant', JSON.stringify('边界后首条回复'), 5000, null, null);
+  insert.run(
+    'a1',
+    'a1',
+    'source',
+    'assistant',
+    JSON.stringify('边界后首条回复'),
+    5000,
+    null,
+    opts.targetAssistantAgentMeta ? JSON.stringify(opts.targetAssistantAgentMeta) : null,
+  );
   if (opts.secondTurn) {
     insert.run('q2', 'q2', 'source', 'user', JSON.stringify({ text: '边界后第二条消息' }), 6000, null, null);
     insert.run('a2', 'a2', 'source', 'assistant', JSON.stringify('边界后第二条回复'), 7000, null, null);
@@ -1246,6 +1256,15 @@ for (const withConversation of [true, false] as const) {
       },
       replayedAssistantAfterBoundary: false,
       failedReplayAgentMeta: { failedSamplingAttempt: true },
+      targetAssistantAgentMeta: {
+        turnCompleted: true,
+        nativeForkAnchor: {
+          agentKind: 'codex',
+          kind: 'turn',
+          sdkSessionId: 'source-native',
+          id: 'turn-q1',
+        },
+      },
       activeNativeTurns: [
         { id: 'turn-replay-failed', startedAt: 3 },
         { id: 'turn-q1', startedAt: 4 },
@@ -1291,8 +1310,8 @@ for (const withConversation of [true, false] as const) {
       replayedAssistantAfterBoundary: false,
       activeNativeTurns: [
         { id: 'turn-replay-failed', startedAt: 3 },
-        { id: 'turn-q1-failed', startedAt: 4 },
-        { id: 'turn-q1-retry', startedAt: 5 },
+        { id: 'turn-q1-failed', startedAt: 5 },
+        { id: 'turn-q1-retry', startedAt: 6 },
       ],
     });
     await f.run('q1');
@@ -1332,6 +1351,38 @@ for (const withConversation of [true, false] as const) {
       assert.equal(f.sdk(), 'source-native');
       assert.equal(f.markers().length, 1);
     }
+  });
+
+  test(`codex host rewind aborts without dropping a same-second hidden turn when an older replay anchor also exists (withConversation=${withConversation})`, async t => {
+    const f = await codexOrPiBoundaryFixture(t, 'codex', 'context_rebuild', {
+      withConversation,
+      rebuildContent: {
+        reason: 'context-overflow',
+        sourceUserClientId: 'q0',
+        handoff: 'overflow summary',
+        consumed: true,
+      },
+      replayedAssistantAfterBoundary: false,
+      targetAssistantAgentMeta: {
+        turnCompleted: true,
+        nativeForkAnchor: {
+          agentKind: 'codex',
+          kind: 'turn',
+          sdkSessionId: 'source-native',
+          id: 'turn-q1',
+        },
+      },
+      activeNativeTurns: [
+        { id: 'turn-replay', startedAt: 3 },
+        { id: 'turn-hidden', startedAt: 4 },
+        { id: 'turn-q1', startedAt: 4 },
+      ],
+    });
+    await assert.rejects(f.run('q1'), { code: 'REWIND_UNSUPPORTED_HISTORY' });
+    assert.equal(f.nativeCalls.length, 0);
+    assert.equal(f.closes(), 0);
+    assert.equal(f.sdk(), 'source-native');
+    assert.equal(f.markers().length, 1);
   });
 }
 

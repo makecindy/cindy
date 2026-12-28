@@ -338,11 +338,16 @@ export function resolveRetainedCodexTurnBeforeTarget(
   let lastStrictlyBeforeIndex = -1;
   let hasAmbiguousTargetSecond = false;
   let hasAmbiguousBoundarySecond = false;
+  let prevStartedAt: number | undefined;
   for (let i = 0; i < candidates.length; i += 1) {
     const startedAt = candidates[i]!.startedAt;
     if (typeof startedAt !== 'number' || !Number.isFinite(startedAt)) {
       return { status: 'ambiguous' };
     }
+    if (prevStartedAt !== undefined && startedAt < prevStartedAt) {
+      return { status: 'ambiguous' };
+    }
+    prevStartedAt = startedAt;
     if (startedAt < targetSecond) {
       if (minSec === undefined) {
         lastStrictlyBeforeIndex = i;
@@ -355,6 +360,9 @@ export function resolveRetainedCodexTurnBeforeTarget(
       hasAmbiguousTargetSecond = true;
     }
   }
+  if (hasAmbiguousTargetSecond) {
+    return { status: 'ambiguous' };
+  }
   if (lastStrictlyBeforeIndex >= 0) {
     const nativeTailTurnsToDrop = nativeTurns.length - (lastStrictlyBeforeIndex + 1);
     if (nativeTailTurnsToDrop <= 0) {
@@ -366,7 +374,7 @@ export function resolveRetainedCodexTurnBeforeTarget(
       tailTurnsToDrop: nativeTailTurnsToDrop,
     };
   }
-  if (hasAmbiguousTargetSecond || hasAmbiguousBoundarySecond) {
+  if (hasAmbiguousBoundarySecond) {
     return { status: 'ambiguous' };
   }
   return { status: 'none' };

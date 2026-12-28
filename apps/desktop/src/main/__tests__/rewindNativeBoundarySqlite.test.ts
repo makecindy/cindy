@@ -2353,7 +2353,21 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
       agentMeta: JSON.stringify({ failedSamplingAttempt: true }),
     });
     insertMessage({ id: 'u3', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '后续可见消息' }) });
-    insertMessage({ id: 'a3', role: 'assistant', createdAt: 6000, content: JSON.stringify('后续可见回复') });
+    insertMessage({
+      id: 'a3',
+      role: 'assistant',
+      createdAt: 6000,
+      content: JSON.stringify('后续可见回复'),
+      agentMeta: JSON.stringify({
+        turnCompleted: true,
+        nativeForkAnchor: {
+          agentKind: 'codex',
+          kind: 'turn',
+          sdkSessionId: fakeSession.sdkSessionId,
+          id: 'turn-u3',
+        },
+      }),
+    });
 
     await commitRewindAtMessage('sess-1', 'u3', { requireLatestUser: true, allowFileRestore: false });
 
@@ -2414,8 +2428,8 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
     fakeSession.agentKind = 'codex';
     fakeSession.getActiveNativeTurns = vi.fn(async (): Promise<ActiveNativeTurn[]> => [
       { id: 'turn-replay-failed', startedAt: 3 },
-      { id: 'turn-u3-failed', startedAt: 5 },
-      { id: 'turn-u3-retry', startedAt: 6 },
+      { id: 'turn-u3-failed', startedAt: 6 },
+      { id: 'turn-u3-retry', startedAt: 7 },
     ]);
     insertSession({ agentKind: 'codex' });
     txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
@@ -2522,6 +2536,69 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
     });
     insertMessage({ id: 'u3', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '同秒歧义目标消息' }) });
     insertMessage({ id: 'a3', role: 'assistant', createdAt: 6500, content: JSON.stringify('回复') });
+
+    await expect(
+      commitRewindAtMessage('sess-1', 'u3', { requireLatestUser: true, allowFileRestore: false }),
+    ).rejects.toMatchObject({ code: 'REWIND_UNSUPPORTED_HISTORY' });
+
+    expect(closeSessionMock).not.toHaveBeenCalled();
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(await findPendingAgentHandoff('sess-1')).toBeNull();
+  });
+
+  it('codex: aborts without dropping a same-second hidden turn when an older replay anchor also exists', async () => {
+    fakeSession.agentKind = 'codex';
+    fakeSession.getActiveNativeTurns = vi.fn(async (): Promise<ActiveNativeTurn[]> => [
+      { id: 'turn-replay', startedAt: 3 },
+      { id: 'turn-hidden', startedAt: 5 },
+      { id: 'turn-u3', startedAt: 5 },
+    ]);
+    insertSession({ agentKind: 'codex' });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+    insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '溢出前背景' }) });
+    insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('溢出前回复') });
+    insertMessage({
+      id: 'u2',
+      role: 'user',
+      createdAt: 3000,
+      content: JSON.stringify({ text: '带图溢出源消息', images: [{ path: '/tmp/codex-overflow.png' }], files: [] }),
+    });
+    insertMessage({
+      id: 'rebuild-overflow',
+      role: 'context_rebuild',
+      createdAt: 3500,
+      rewindAt: 3500,
+      content: JSON.stringify({
+        reason: 'context-overflow',
+        sourceUserClientId: 'u2',
+        handoff: 'overflow summary',
+        consumed: true,
+      }),
+    });
+    insertMessage({
+      id: 'u-hidden',
+      role: 'user',
+      createdAt: 5100,
+      content: JSON.stringify({ text: '隐藏续跑', images: [{ path: '/tmp/hidden.png' }], files: [] }),
+      agentMeta: JSON.stringify({ autoResume: true }),
+    });
+    insertMessage({ id: 'u3', role: 'user', createdAt: 5500, content: JSON.stringify({ text: '同秒可见目标消息' }) });
+    insertMessage({
+      id: 'a3',
+      role: 'assistant',
+      createdAt: 6000,
+      content: JSON.stringify('目标回复'),
+      agentMeta: JSON.stringify({
+        turnCompleted: true,
+        nativeForkAnchor: {
+          agentKind: 'codex',
+          kind: 'turn',
+          sdkSessionId: fakeSession.sdkSessionId,
+          id: 'turn-u3',
+        },
+      }),
+    });
 
     await expect(
       commitRewindAtMessage('sess-1', 'u3', { requireLatestUser: true, allowFileRestore: false }),
