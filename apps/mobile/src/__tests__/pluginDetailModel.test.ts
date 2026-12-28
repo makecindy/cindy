@@ -40,6 +40,24 @@ const resource = (value: PluginUsageSummary): RemoteResource => ({
   ],
 });
 describe("minimal plugin detail state", () => {
+  it.each(["ready", "required", "unknown"] as const)("suggests reconnecting while setup is %s without changing what can be used", (state) => {
+    const setup = { state, missing: [], expired: [] };
+    const plain = pluginDetailModel(row(), resource(usage({ setup })), true, false, false);
+    expect(pluginDetailModel(row(), resource(usage({ setup, accountReconnect: "source" })), true, false, false))
+      .toEqual({ ...plain, accountReconnect: "source" });
+    expect(plain.accountReconnect).toBeUndefined();
+  });
+  it.each([
+    ["offline", true, {}, false, false, false],
+    ["loadFailed", true, {}, true, false, true],
+    ["loading", true, {}, true, true, false],
+    ["disabled", false, {}, true, false, false],
+    ["retired", true, { retired: true }, true, false, false],
+    ["approvalRequired", true, { approvalRequired: true }, true, false, false],
+  ] as const)("does not suggest reconnecting while %s", (status, enabled, patch, online, loading, failed) => {
+    expect(pluginDetailModel(row(enabled), resource(usage({ ...patch, accountReconnect: "here" })), online, loading, failed))
+      .toMatchObject({ status, accountReconnect: undefined });
+  });
   it("keeps the switch available to recover a fuse without advertising task usage", () => {
     expect(
       pluginDetailModel(

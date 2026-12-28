@@ -132,7 +132,7 @@ describe('BotGlanceButton', () => {
   });
 
   it('lists Cindy on each computer: this one first, online ones selectable, offline ones folded', async () => {
-    const cindy = { id: 'cindy-default', name: 'Cindy', templateId: 'cindy', status: 'active', sessionId: 's1' };
+    const cindy = { id: 'cindy-default', name: 'Cindy', templateId: 'cindy', status: 'active', sessionId: 's1', sessions: [] };
     h.local = [cindy];
     h.remote = [
       { id: 'cindy-default', name: 'Cindy', deviceId: 'mini', deviceName: 'Mac-mini', online: true, sessionId: 'r1' },

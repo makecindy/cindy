@@ -106,6 +106,7 @@ const voiceIpcReasons = new Set([
 ]);
 
 function voiceIpcFailureReason(error: unknown): string {
+  if (error instanceof CompanionSpeechUnsupportedError) return 'call_model_unavailable';
   if (error instanceof SpeechError || isIpcError(error)) return error.code;
   return error instanceof Error && voiceIpcReasons.has(error.message) ? error.message : 'unknown';
 }
@@ -504,7 +505,7 @@ export function registerVoiceConversationIpc(deps: {
         if (error instanceof Error && error.message === 'busy')
           throwIpcError('VOICE_CONVERSATION_BUSY', 'Another voice session is using the microphone.');
         if (error instanceof CompanionSpeechUnsupportedError)
-          throwIpcError('VOICE_MODEL_UNAVAILABLE', 'This companion does not support speech synthesis calls.');
+          throwIpcError('VOICE_MODEL_UNAVAILABLE', error.message);
         if (error instanceof Error && error.message === 'remote_model_unavailable')
           throwIpcError('VOICE_MODEL_UNAVAILABLE', 'Voice conversation model is not configured on the host.');
         if (error instanceof Error && error.message === 'remote_unsupported_host')

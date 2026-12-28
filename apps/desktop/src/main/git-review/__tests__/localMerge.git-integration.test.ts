@@ -3,8 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { listBranchBaseCandidates } from '../branchReader';
+import { commitStagedChanges } from '../commitOps';
 import { runGit } from '../gitRunner';
 import { localMerge } from '../localMerge';
+import { readStatus } from '../statusReader';
 import type { ReviewScope } from '../types';
 
 vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
@@ -144,4 +146,61 @@ echo background; touch .git/post-merge-finished) &
   }
   await vi.waitFor(() => access(finished), { timeout: 5_000 });
   expect(await git(main, 'rev-parse', 'HEAD')).toBe(tip);
+});
+
+it('allows review status writes and local merge after a completed conflicting rebase leaves orphan REBASE_HEAD', async () => {
+  await edit(main, 'main-conflict');
+  await git(main, 'commit', '-am', 'main conflict');
+
+  await expect(git(task, 'rebase', 'main')).rejects.toThrow();
+
+  const reviewScope: ReviewScope = {
+    sessionId: 'session',
+    workdir: task,
+    worktreePath: task,
+    workingDir: main,
+    repoRoot: task,
+    branch: 'task',
+    headOid: null,
+    isDetached: false,
+    isUnborn: false,
+    source: 'worktree',
+    aheadBehind: { ahead: 0, behind: 0, upstream: null, stale: true },
+    disabledReason: null,
+    disabledMessage: null,
+    resolutionChain: [],
+  };
+
+  const duringRebase = await readStatus(reviewScope);
+  expect(duringRebase.inProgress).toEqual([
+    expect.objectContaining({ kind: 'rebase', marker: 'rebase-merge' }),
+  ]);
+  expect(duringRebase.writeDisabledReasons).toContain('in-progress');
+  expect((await localMerge(deps, 'session', 'main')).kind).toBe('blocked');
+
+  await edit(task, 'resolved-after-rebase');
+  await git(task, 'add', 'file');
+  await git(task, '-c', 'core.editor=true', 'rebase', '--continue');
+
+  const taskGitDir = await git(task, 'rev-parse', '--path-format=absolute', '--git-dir');
+  await expect(access(join(taskGitDir, 'rebase-merge'))).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(access(join(taskGitDir, 'REBASE_HEAD'))).resolves.toBeUndefined();
+
+  await edit(task, 'follow-up-after-rebase');
+  await git(task, 'add', 'file');
+  const afterRebase = await readStatus(reviewScope);
+  expect(afterRebase.inProgress).toEqual([]);
+  expect(afterRebase.writeDisabledReasons).not.toContain('in-progress');
+
+  const committed = await commitStagedChanges(reviewScope, afterRebase, 'follow up after rebase');
+  expect(committed.commitOid).toBe(await git(task, 'rev-parse', 'HEAD'));
+
+  await mkdir(join(main, '.git', 'rebase-apply'));
+  expect((await localMerge(deps, 'session', 'main')).kind).toBe('operation');
+  await rm(join(main, '.git', 'rebase-apply'), { recursive: true, force: true });
+  await writeFile(join(main, '.git', 'REBASE_HEAD'), `${base}\n`);
+
+  const p = await preview();
+  expect((await localMerge(deps, 'session', 'main', p.lease)).kind).toBe('merged');
+  expect(await git(main, 'rev-parse', 'HEAD')).toBe(committed.commitOid);
 });

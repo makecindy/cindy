@@ -542,6 +542,9 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     if (readiness.failureReason === 'codex-realtime-unsupported') {
       return t('settings.voiceInput.serviceSource.credentialError.codexRealtimeUnsupported');
     }
+    if (readiness.failureReason === 'local-asr-model-unavailable') {
+      return t('voiceInputOverlay.localModelUnavailable');
+    }
     if (readiness.auth === 'codex') return t('settings.voiceInput.serviceSource.credentialError.codexMissing');
     if (readiness.provider.startsWith('elevenlabs')) {
       return t('settings.voiceInput.serviceSource.credentialError.elevenlabsMissing');

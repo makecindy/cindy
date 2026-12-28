@@ -904,6 +904,113 @@ describe('chat interaction controls', () => {
     expect(within(maskRow).getByTestId('read-receipt').getAttribute('data-read')).toBe('true');
   });
 
+  it('shows unified large-group relevant read and unread sections for both thread root and thread replies', async () => {
+    const room: BotGroupDetail = {
+      ...group,
+      id: 'thread-large-group-readers',
+      supportsMessageReaders: true,
+      members: [
+        ...group.members,
+        { botId: 'me', actorId: 'me', name: 'Chris', displayName: 'Chris', avatar: '', avatarColor: '', isSelf: true, status: 'active' },
+        { botId: 'u-ada', actorId: 'u-ada', name: 'Ada', displayName: 'Ada', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-kai', actorId: 'u-kai', name: 'Kai', displayName: 'Kai', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-leo', actorId: 'u-leo', name: 'Leo', displayName: 'Leo', avatar: '', avatarColor: '', status: 'active' },
+      ],
+    };
+    mocks.thread.mockResolvedValue({
+      ok: true,
+      root: {
+        ...message,
+        id: 'root-lg',
+        authorKind: 'user',
+        isSelf: true,
+        authorBotId: null,
+        authorName: '',
+        content: '@Ada @Kai 请确认这个话题结论',
+        readByOthers: true,
+      },
+      replies: [
+        {
+          ...message,
+          id: 'r-peer',
+          sequence: 2,
+          threadRootId: 'root-lg',
+          authorKind: 'user',
+          isSelf: false,
+          authorBotId: 'u-ada',
+          authorName: 'Ada',
+          content: '我这边已确认。',
+        },
+        {
+          ...message,
+          id: 'r-self-lg',
+          sequence: 3,
+          threadRootId: 'root-lg',
+          authorKind: 'user',
+          isSelf: true,
+          authorBotId: null,
+          authorName: '',
+          content: '@Kai 补充一份变更清单，群管理也帮忙看下。',
+          readByOthers: true,
+        },
+      ],
+      hasMore: false,
+    });
+    mocks.readers.mockImplementation(async ({ messageId }: { messageId: string }) => ({
+      ok: true,
+      readers: messageId === 'root-lg'
+        ? {
+            messageId,
+            eligibleCount: 180,
+            readCount: 37,
+            listed: false,
+            readers: [],
+            relevant: {
+              readers: [{ actorId: 'u-ada', name: 'Ada', readAt: 1, formerMember: false }],
+              unread: [{ actorId: 'u-kai', name: 'Kai', readAt: null, formerMember: false }],
+            },
+          }
+        : {
+            messageId,
+            eligibleCount: 180,
+            readCount: 19,
+            listed: false,
+            readers: [],
+            relevant: {
+              readers: [{ actorId: 'u-ada', name: 'Ada', readAt: 2, formerMember: false }],
+              unread: [
+                { actorId: 'u-kai', name: 'Kai', readAt: null, formerMember: false },
+                { actorId: 'u-leo', name: 'Leo', readAt: null, formerMember: false },
+              ],
+            },
+          },
+    }));
+    render(<ChatThreadPanel group={room} rootId="root-lg" onClose={vi.fn()} />);
+    await screen.findByText('@Kai 补充一份变更清单，群管理也帮忙看下。');
+
+    const rootRow = document.querySelector('[data-bot-group-message-id="root-lg"]') as HTMLElement;
+    fireEvent.click(within(rootRow).getByTestId('read-receipt'));
+    await waitFor(() => expect(mocks.readers).toHaveBeenCalledWith({ groupId: room.id, messageId: 'root-lg' }));
+    const rootDialog = await screen.findByRole('dialog');
+    expect(within(rootDialog).getByText(k('readersOfTotal'))).toBeTruthy();
+    expect(within(rootDialog).getByText(k('readersRelevantNote'))).toBeTruthy();
+    expect(within(rootDialog).getByText(k('readersHeading'))).toBeTruthy();
+    expect(within(rootDialog).getByText(k('readersUnreadHeading'))).toBeTruthy();
+    expect(within(rootDialog).getByText('Ada')).toBeTruthy();
+    expect(within(rootDialog).getByText('Kai')).toBeTruthy();
+    fireEvent.keyDown(rootDialog, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    const replyRow = document.querySelector('[data-bot-group-message-id="r-self-lg"]') as HTMLElement;
+    fireEvent.click(within(replyRow).getByTestId('read-receipt'));
+    await waitFor(() => expect(mocks.readers).toHaveBeenCalledWith({ groupId: room.id, messageId: 'r-self-lg' }));
+    const replyDialog = await screen.findByRole('dialog');
+    expect(within(replyDialog).getByText(k('readersRelevantNote'))).toBeTruthy();
+    expect(within(replyDialog).getByText('Ada')).toBeTruthy();
+    expect(within(replyDialog).getByText('Kai')).toBeTruthy();
+    expect(within(replyDialog).getByText('Leo')).toBeTruthy();
+  });
+
   it('still sends the last follow click when an earlier save failed but may have been kept', async () => {
     mocks.thread.mockResolvedValue({ ok: true, root: message, replies: [], hasMore: false, following: false });
     let failFirst: (error: Error) => void = () => {};

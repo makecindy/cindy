@@ -36,9 +36,21 @@ export interface LocalFileOpPorts {
   rgPath(): string;
   logger: SearcherLogger;
   assertWritable?(): void;
+  preserveAccessAcl?: boolean;
   searchExclude?: readonly string[];
   accepts?(relPath: string): boolean;
   projectRootOnly?: boolean;
+}
+
+export async function admitGuestFileOp(
+  scope: { readonly exclude: readonly string[]; accepts(relPath: string): boolean; assertReachable(relPaths: readonly string[], write: boolean): Promise<void> },
+  args: Pick<RemoteOpArgs, 'op' | 'relPath' | 'fromRel' | 'toRel'>,
+  write: boolean,
+): Promise<Pick<LocalFileOpPorts, 'searchExclude' | 'accepts'>> {
+  const wholeFolder = args.op === 'listAllFiles' || args.op === 'searchCollect';
+  const relPaths = args.op === 'renameEntry' ? [args.fromRel ?? '', args.toRel ?? ''] : [wholeFolder ? '' : args.relPath ?? ''];
+  await scope.assertReachable(relPaths, write);
+  return { searchExclude: scope.exclude, accepts: scope.accepts };
 }
 
 const DEVICE_READ_MAX_JSON_BYTES = 1_800_000;
@@ -311,6 +323,7 @@ export async function runLocalFileOp(
           writeContent ?? '',
           args.expectedResolvedPath,
           ports.assertWritable,
+          { preserveAccessAcl: ports.preserveAccessAcl },
         );
         return { ok: true as const, ...r };
       } catch (err) {

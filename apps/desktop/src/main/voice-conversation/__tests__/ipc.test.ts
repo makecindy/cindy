@@ -194,7 +194,7 @@ const startInput = () => ({
 });
 const start = () => call('start', startInput());
 
-it('only reports a valid local realtime-only binding as incompatible with speech at startup', async () => {
+it('only reports a valid realtime-only binding as incompatible with speech at startup', async () => {
   const actual = await vi.importActual<typeof import('../dialogue.js')>('../dialogue.js');
   const binding = {
     role: 'canonical', source: 'bot', hiddenAt: null, archivedAt: null, botStatus: 'active',
@@ -205,13 +205,19 @@ it('only reports a valid local realtime-only binding as incompatible with speech
     [{ ...binding, remoteHostId: 'other' }, 'PRECONDITION_FAILED'],
     [{ ...binding, providerId: ' ' }, 'PRECONDITION_FAILED'],
     [{ ...binding, role: 'task' }, 'PRECONDITION_FAILED'],
-    [{ ...binding, agentDeviceId: 'other' }, 'PRECONDITION_FAILED'],
+    [{ ...binding, agentDeviceId: 'other' }, 'VOICE_MODEL_UNAVAILABLE'],
+    [{ ...binding, agentDeviceId: 'share:other' }, 'PRECONDITION_FAILED'],
     [{ ...binding, agentKind: 'codex', model: '' }, 'PRECONDITION_FAILED'],
     [null, 'PRECONDITION_FAILED'],
   ] as const) {
     vi.mocked(CompanionCallDialogue).mockImplementationOnce(input => new actual.CompanionCallDialogue(input));
     h.queryOne.mockResolvedValueOnce(row);
     await expect(start()).rejects.toThrow(`[${code}]`);
+    if (code === 'VOICE_MODEL_UNAVAILABLE') {
+      expect(h.warn).toHaveBeenLastCalledWith('IPC operation failed', {
+        operation: 'start', reason: 'call_model_unavailable',
+      });
+    }
     expect(hasVoiceConversationLease()).toBe(false);
   }
   vi.mocked(CompanionCallDialogue).mockImplementationOnce(input => new actual.CompanionCallDialogue(input));

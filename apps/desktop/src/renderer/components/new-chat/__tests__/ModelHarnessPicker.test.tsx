@@ -301,6 +301,7 @@ describe('model harness choices', () => {
       providerId: 'acp-plugin:_root__grok-acp:grok@xai',
       model: 'grok-4.6',
       effort: 'high',
+      fastMode: false,
     });
     expect(resolveActivePluginEngine([grokEngine], {
       providerId: 'acp-plugin:_root__grok-acp:grok@xai',

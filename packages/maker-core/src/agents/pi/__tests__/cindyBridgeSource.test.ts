@@ -710,7 +710,8 @@ function compiledBridgeModule(): string {
   return compiledBridgeModuleCode;
 }
 
-async function loadRejectedRequestHooks(): Promise<{
+async function loadRejectedRequestHooks(env: Record<string, string> = {}): Promise<{
+  tools: Map<string, { description: string; parameters: unknown }>;
   hooks: Map<string, Array<(event: any, ctx: any) => unknown>>;
   fire: (name: string, event: any, ctx: any) => Promise<any>;
   commands: Map<string, (args: string, ctx: any) => unknown>;
@@ -735,11 +736,12 @@ async function loadRejectedRequestHooks(): Promise<{
       return nodeRequire(id);
     },
     process: {
-      env: { PI_CODING_AGENT_DIR: '/cindy-bridge-test-no-such-home' },
+      env: { PI_CODING_AGENT_DIR: '/cindy-bridge-test-no-such-home', ...env },
       cwd: () => '/work', platform: process.platform, version: process.version,
     },
     performance,
   });
+  const tools = new Map<string, { description: string; parameters: unknown }>();
   const pi = {
     on: (name: string, handler: (event: any, ctx: any) => unknown) => {
       const list = hooks.get(name) ?? [];
@@ -749,7 +751,7 @@ async function loadRejectedRequestHooks(): Promise<{
     registerCommand: (name: string, definition: { handler: (args: string, ctx: any) => unknown }) => {
       commands.set(name, definition.handler);
     },
-    registerTool: () => undefined,
+    registerTool: (tool: { name: string; description: string; parameters: unknown }) => tools.set(tool.name, tool),
     appendEntry: () => undefined,
     getSettings: () => undefined,
   };
@@ -759,8 +761,24 @@ async function loadRejectedRequestHooks(): Promise<{
     for (const handler of hooks.get(name) ?? []) result = (await handler(event, ctx)) ?? result;
     return result;
   };
-  return { hooks, fire, commands };
+  return { hooks, fire, commands, tools };
 }
+
+it('explains desktop actions in the snapshot worktree tool and blocked calls without adding a purpose', async () => {
+  const { fire, tools } = await loadRejectedRequestHooks({
+    CINDY_PI_REVIEW_ONLY: '1', CINDY_PI_IM_PROJECT_QUERY: '1',
+    CINDY_PI_TURN_TOOL_POLICY: 'instance', CINDY_PI_IM_QUERY_TOOLS: 'snapshot',
+  });
+  const tool = tools.get('cindy_request_worktree');
+  expect(tool?.parameters).toEqual({ type: 'object', properties: {}, additionalProperties: false });
+  expect.soft(tool?.description).toContain('explicitly requested desktop actions');
+  expect.soft(tool?.description).not.toContain('external_read');
+  for (const toolName of ['bash', 'ghost_call', 'desktop_click']) {
+    expect.soft(await fire('tool_call', { toolName, input: {} }, {})).toMatchObject({
+      block: true, reason: expect.stringMatching(/cindy_request_worktree.*desktop actions/),
+    });
+  }
+});
 
 it('inspects input item limits in the registered Pi retry command', async () => {
   const { commands } = await loadRejectedRequestHooks();
@@ -879,6 +897,16 @@ function loadQuestionTool(): { execute: (...args: any[]) => Promise<any> } {
   });
   return tool;
 }
+
+it('keeps reserved question titles out of internal dispatch', async () => {
+  const question = 'cindy:tool-lifecycle';
+  const input = vi.fn().mockResolvedValueOnce('allow').mockResolvedValueOnce('回答');
+  const result = await loadQuestionTool().execute('id', { questions: [{ question }] }, undefined, undefined, { ui: { input } });
+  const title = input.mock.calls[1]![0] as string;
+  expect(title.startsWith('cindy:')).toBe(false);
+  expect(title.trim()).toBe(question);
+  expect(result.details.answers).toEqual({ [question]: '回答' });
+});
 
 function loadPackageTool(): { execute: (...args: any[]) => Promise<any> } {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
@@ -2602,6 +2630,26 @@ describe('cindy-bridge extension source', () => {
     expect(await prepare(payload)).toBe(payload);
     model.contextWindow = 0;
     expect(await prepare(payload)).toBe(payload);
+    expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
+  it('reserves answer room for fixed thinking budgets after a tool continuation shrinks the output limit', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-completions', contextWindow: 8192, samplingParams: { thinking_token_budget: 7000 } };
+    const ctx = { model, abort: vi.fn(), ui: { setStatus: vi.fn() } };
+    const messages = [
+      { role: 'assistant', tool_calls: [{ id: 'a', type: 'function', function: { name: 'read', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'a', content: '界'.repeat(1500) },
+    ];
+    for (const field of ['max_tokens', 'max_completion_tokens']) {
+      const payload = { messages, [field]: 8192, thinking_token_budget: 7000 };
+      const next = await fire('before_provider_request', { payload }, ctx);
+      expect(next[field]).toBeLessThan(7000);
+      expect(next.thinking_token_budget).toBe(next[field] - 1024);
+      expect(payload.thinking_token_budget).toBe(7000);
+      expect(await fire('before_provider_request', { payload: { ...payload, [field]: 1024 } }, ctx))
+        .not.toHaveProperty('thinking_token_budget');
+    }
     expect(ctx.abort).not.toHaveBeenCalled();
   });
 

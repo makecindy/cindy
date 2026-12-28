@@ -275,11 +275,12 @@ export function useBalancePools(hostDeviceId: string, targets: readonly BalanceP
     const forceInitial = pendingReconnectRef.current;
     pendingReconnectRef.current = false;
     let pending = false;
-    let queued = false;
+    let queued: 'initial' | 'refresh' | null = forceInitial ? 'refresh' : 'initial';
     const entries = key.split('\u0001');
-    const read = (force = false) => {
-      if (AppState.currentState !== 'active') return;
-      if (pending) { queued = true; return; }
+    const read = () => {
+      if (!queued || pending || AppState.currentState !== 'active') return;
+      const force = queued === 'refresh';
+      queued = null;
       const now = Date.now();
       const toFetch: string[] = [];
       const reused = new Map<string, BalancePool>();
@@ -311,6 +312,10 @@ export function useBalancePools(hostDeviceId: string, targets: readonly BalanceP
           || !isMobileAuthOwnerCurrent(owner)
           || getSelfHostedRelayRouteGeneration() !== capturedRelayGeneration
         ) return;
+        if (queued) {
+          read();
+          return;
+        }
         const completedAt = Date.now();
         const nextPools = new Map(reused);
         for (const item of results) {
@@ -326,18 +331,21 @@ export function useBalancePools(hostDeviceId: string, targets: readonly BalanceP
           if (fallback) nextPools.set(entry, fallback.pool);
         }
         setState({ binding: displayBinding, pools: nextPools });
-        if (queued) { queued = false; read(true); }
       });
     };
-    read(forceInitial);
+    read();
+    const app = AppState.addEventListener('change', (next) => {
+      if (next === 'active') read();
+    });
     const devices = new Set(entries.map((entry) => entry.split('\u0000')[0] || hostDeviceId));
     const unsubscribe = subscribeRemoteSubscriptionAccountsChanged((changed) => {
       if (devices.has(changed)) {
         invalidateModelQuotaCacheForDevice(changed);
-        read(true);
+        queued = 'refresh';
+        read();
       }
     });
-    return () => { active = false; unsubscribe(); };
+    return () => { active = false; app.remove(); unsubscribe(); };
   }, [displayBinding, hostDeviceId, key, visible, status, connectionEpoch, invoke]);
   const cachedResult = useMemo(() => {
     void cacheRevision;
