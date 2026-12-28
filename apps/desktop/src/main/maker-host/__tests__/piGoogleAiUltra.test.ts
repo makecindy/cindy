@@ -74,7 +74,6 @@ vi.mock('../../terminal/ptyFactory.js', async (importOriginal) => {
         raw._isReady = config.isReady ?? true;
         raw._deferreds = config.deferreds ?? [];
         raw._agent = {
-          _useConpty: true,
           _useConptyDll: Boolean(options.useConptyDll),
           inSocket: { destroy: config.inSocketDestroy ?? vi.fn(), destroyed: false },
           outSocket: { destroy: config.outSocketDestroy ?? vi.fn(), destroyed: false, listenerCount: () => 0, on: vi.fn(), once: vi.fn() },
@@ -416,6 +415,89 @@ describe('Pi Google AI Ultra', () => {
     );
     expect(optionalThinkingNative.models[0]).not.toHaveProperty('thinkingLevelMap');
     expect(optionalThinkingNative.models[0]).not.toHaveProperty('requiredThinkingDefault');
+  });
+
+  it('does not mistake a synthesized fallback or previous bundled projection for a server catalog when re-projected', () => {
+    const fallbackProjected = withPiGoogleAiUltra({ version: 'fixture', providers: [] });
+    const olderPiModels = [
+      {
+        id: 'gemini-4-hydrogen',
+        name: 'Gemini 4 Hydrogen',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'] as Array<'text' | 'image'>,
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+      {
+        id: 'gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'] as Array<'text' | 'image'>,
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+    ];
+    expect(
+      withPiGoogleAiUltra(fallbackProjected, olderPiModels).providers[0]!.models.pi?.map(m => m.id),
+    ).toEqual(['gemini-4-hydrogen', 'gemini-4-neon']);
+    expect(
+      buildPiGoogleAiUltraProvider(
+        { file: '/fixture/auth.json', assertCurrent: () => undefined },
+        olderPiModels,
+        fallbackProjected,
+      ).models.map(m => m.id),
+    ).toEqual(['gemini-4-hydrogen', 'gemini-4-neon']);
+
+    const newerPiModels = [
+      {
+        id: 'gemini-5-preview',
+        name: 'Gemini 5 Preview',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'] as Array<'text' | 'image'>,
+        contextWindow: 2_000_000,
+        maxTokens: 131_072,
+      },
+    ];
+    expect(
+      withPiGoogleAiUltra(fallbackProjected, newerPiModels).providers[0]!.models.pi?.map(m => m.id),
+    ).toEqual(['gemini-5-preview']);
+
+    const serverCatalog = {
+      version: 'server-v1',
+      providers: [
+        {
+          id: 'google-ai-ultra',
+          name: 'Google AI Ultra (Pi)',
+          source: 'builtin' as const,
+          agents: ['pi'] as Array<'pi'>,
+          auth: { method: 'oauth' as const },
+          routing: { pi: { upstream: 'https://generativelanguage.googleapis.com/v1beta', authStrategy: 'oauth-passthrough' as const } },
+          models: {
+            pi: [
+              {
+                id: 'gemini-5-server',
+                name: 'Gemini 5 Server',
+                contextWindow: 2_000_000,
+                maxOutput: 131_072,
+                efforts: ['low', 'medium', 'high'] as Array<'low' | 'medium' | 'high'>,
+                defaultEffort: 'medium' as const,
+                reasoning: true,
+                defaultEnabled: true,
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const firstMerged = withPiGoogleAiUltra(serverCatalog, olderPiModels);
+    const secondMerged = withPiGoogleAiUltra(firstMerged, newerPiModels);
+    expect(secondMerged.providers[0]!.models.pi?.map(m => m.id)).toEqual([
+      'gemini-5-preview',
+      'gemini-5-server',
+    ]);
   });
 
   it('merges server-published google-ai-ultra catalog with Pi bundled models without leaking or resurrecting retired entries', () => {
@@ -835,6 +917,59 @@ describe('Pi Google AI Ultra', () => {
       fixture.rpcRequests = [];
       await handle.setThinkingEnabled!(true);
       expect(fixture.rpcRequests).toEqual([{ type: 'set_thinking_level', level: 'minimal' }]);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('starts local Review sessions with the Google AI Ultra credential', async () => {
+    const authFile = path.join(fixture.root, 'ultra-auth.json');
+    const agentHome = path.join(fixture.root, 'pi-agent-home');
+    const workingDir = path.join(fixture.root, 'workspace');
+    fs.mkdirSync(workingDir, { recursive: true });
+    fs.writeFileSync(authFile, JSON.stringify({ 'google-ai-ultra': ultraCredential }), { mode: 0o600 });
+    const logger: Logger = {
+      trace() {},
+      debug() {},
+      info() {},
+      warn() {},
+      error() {},
+      fatal() {},
+      child: () => logger,
+    };
+    const native = buildPiGoogleAiUltraProvider({
+      file: authFile,
+      assertCurrent: () => undefined,
+      persistSessionAuth: () => undefined,
+    });
+    const handle = await new PiAgent({
+      binaryPath: '/fixture/pi',
+      logger,
+      runtimeConfig: { endpoint: 'http://127.0.0.1:0' },
+      auth: {
+        getState: async () => ({ authenticated: true, authSource: 'oauth', identity: 'Google AI Ultra (Pi)' }),
+        getAuthEnv: async () => ({}),
+        triggerLogin: async () => ({ authenticated: true }),
+        logout: async () => undefined,
+      },
+      resolvePiAgentHome: () => agentHome,
+      resolvePiGlobalContextHome: () => fixture.root,
+      resolvePiNativeProviders: async () => ({ providers: [native], env: {} }),
+    }).startSession({
+      sessionId: 'google-ai-ultra-review',
+      workingDir,
+      providerId: 'google-ai-ultra',
+      model: 'gemini-4-neon',
+      effort: 'medium',
+      reviewMode: true,
+    });
+
+    try {
+      const configHome = fixture.rpcEnv.PI_CODING_AGENT_DIR;
+      expect(configHome).toBeTruthy();
+      expect(JSON.parse(fs.readFileSync(path.join(configHome!, 'auth.json'), 'utf8'))).toEqual({
+        'google-ai-ultra': ultraCredential,
+      });
     } finally {
       await handle.close();
     }

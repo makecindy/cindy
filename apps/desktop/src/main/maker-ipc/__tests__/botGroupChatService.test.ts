@@ -492,6 +492,26 @@ describe('botGroupChatService', () => {
     expect(harness.dispatches[0]!.prompt).toContain('NO_REPLY');
   });
 
+  it.each([true, false])('group steering handles a late local acknowledgement (%s)', async accepted => {
+    const harness = createHarness((_bot, _prompt, index) => index === 0 ? null : 'NO_REPLY');
+    const groupId = await createGroup(harness);
+    await harness.service.sendMessage({ groupId, text: '继续', mentions: { all: false, botIds: [] }, clientId: 'source' });
+    await vi.waitFor(() => expect(harness.dispatches).toHaveLength(3));
+    const { sessionId, clientId } = harness.dispatches[0]!;
+    const ack = Promise.withResolvers<boolean>();
+    const ended = { sessionId, activeInputClientId: clientId, activeInputClientIds: ['earlier'],
+      outcome: 'done' as const, resultText: '已完成', pendingSteerAcceptance: ack.promise };
+    await harness.service.settleLaneTurn(ended);
+    expect((await harness.service.getGroup(groupId))).toMatchObject({ group: { round: { status: 'running' } } });
+    ack.resolve(accepted);
+    await Promise.resolve();
+    if (!accepted) expect(await harness.service.settleLaneTurn({
+      sessionId, activeInputClientId: clientId, outcome: 'done', resultText: '下一轮',
+    })).toBe(true);
+    const group = await waitForIdle(harness, groupId);
+    expect(group.messages.filter(m => m.authorKind === 'bot').map(m => m.content)).toEqual([accepted ? '已完成' : '下一轮']);
+  });
+
   it('a broadcast thinks in parallel first, then members answer each other in turn', async () => {
     const replies: Record<string, string[]> = {
       mimi: ['咪咪的看法', 'NO_REPLY'],
@@ -512,7 +532,7 @@ describe('botGroupChatService', () => {
     for (const call of [...harness.dispatches]) {
       await harness.service.settleLaneTurn({
         sessionId: call.sessionId,
-        activeInputClientId: call.clientId,
+        activeInputClientId: 'steer', activeInputClientIds: [call.clientId, 'steer'],
         outcome: 'done',
         resultText: replies[call.botId]!.shift()!,
       });
@@ -2027,6 +2047,17 @@ describe('local group room port', () => {
       topic: { channel: '群聊', participant: '咪咪', text: 'hello' },
     });
     expect(harness.lanes[0]!.title).not.toBe(groupTaskName('周末出游', '咪咪', 'hello').title);
+  });
+
+  it('names member lanes from the words the user typed when the message carries a quoted fragment', async () => {
+    const taskName = hostNaming();
+    const harness = createHarness(() => '好', { taskName });
+    const groupId = await createGroup(harness, ['mimi', 'abu']);
+    const text = formatBotGroupSelectionQuotes([{ authorName: '咪咪', text: '@咪咪 和 @所有人 看下，抄送 @' }], '就这班');
+    await harness.service.sendMessage({ groupId, text, mentions: { all: false, botIds: ['mimi'] }, clientId: 'c-quote' });
+    await waitForIdle(harness, groupId);
+    expect(taskName).toHaveBeenCalledWith('周末出游', '咪咪', '就这班');
+    expect(harness.lanes[0]?.title).toBe('群聊·咪咪 · 就这班');
   });
 
   it('names plan step lanes with the injected host naming', async () => {

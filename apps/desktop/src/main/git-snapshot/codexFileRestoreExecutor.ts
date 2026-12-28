@@ -21,6 +21,7 @@ import {
   type ShadowSavepointResult,
 } from './gitSnapshotService';
 import { isolatedGitExec } from './isolatedGitExec';
+import { isSameOrInside, isStrictlyInside } from './pathContainment';
 import {
   assertSafeMaterializedCheckout,
   type SnapshotCheckoutCommitTarget,
@@ -438,7 +439,7 @@ async function nearestExistingAncestorEscapes(
   for (;;) {
     const real = await fs.realpath(dir).catch(() => null);
     if (real) {
-      return real !== repoReal && !real.startsWith(repoReal + path.sep);
+      return !isSameOrInside(repoReal, real);
     }
     const parent = path.dirname(dir);
     if (parent === dir) return true;
@@ -481,22 +482,25 @@ async function resolveRealPathInsideRepo(
 ): Promise<RealPathResolution> {
   const parentReal = await fs.realpath(path.dirname(absPath)).catch(() => null);
   if (!parentReal) return { kind: 'missing' };
-  if (parentReal !== repoReal && !parentReal.startsWith(repoReal + path.sep)) {
+  if (!isSameOrInside(repoReal, parentReal)) {
     return { kind: 'escaped' };
   }
   return { kind: 'ok', realAbs: path.join(parentReal, path.basename(absPath)) };
 }
 
 async function pruneEmptyParents(repoReal: string, realFilePath: string, beforeWrite?: () => void): Promise<void> {
-  let dir = path.dirname(realFilePath);
-  while (dir !== repoReal && dir.startsWith(repoReal + path.sep)) {
+  const repoRoot = path.resolve(repoReal);
+  let dir = path.resolve(path.dirname(realFilePath));
+  while (isStrictlyInside(repoRoot, dir)) {
     beforeWrite?.();
     try {
       await fs.rmdir(dir);
     } catch {
       return;
     }
-    dir = path.dirname(dir);
+    const parent = path.resolve(path.dirname(dir));
+    if (parent === dir) return;
+    dir = parent;
   }
 }
 

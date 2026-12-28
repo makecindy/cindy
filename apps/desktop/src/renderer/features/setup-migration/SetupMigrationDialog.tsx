@@ -1240,11 +1240,13 @@ export function buildReviewGroups(
     meta:
       item.state === 'unavailable'
         ? reasonMeta(item.reason)
-        : item.localTransfer
-          ? t('setupMigration.review.skillLocalTransfer', { name: sourceDisplayName })
-          : item.catalogScope === 'team'
-            ? t('setupMigration.review.skillTeam')
-            : undefined,
+        : item.state === 'kept'
+          ? t('setupMigration.failure.SKILL_CONFLICT_USER_OWNED')
+          : item.localTransfer
+            ? t('setupMigration.review.skillLocalTransfer', { name: sourceDisplayName })
+            : item.catalogScope === 'team'
+              ? t('setupMigration.review.skillTeam')
+              : undefined,
   }));
   const settings: ReviewRow[] = [
     ...plan.settings.map((item) => ({

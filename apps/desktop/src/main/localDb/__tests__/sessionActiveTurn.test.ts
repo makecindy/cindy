@@ -18,6 +18,9 @@ import { createDrizzleProxy } from '../client/drizzleProxy.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../client/current.js';
 import * as schema from '../schema.js';
 import { listErrorTailPendingRows } from '../sessionActiveTurn.js';
+import { createMessagePersistence } from '../../messagePersistBroadcaster.js';
+import { AutoResumeBookkeeping } from '../../maker-ipc/autoResumeBookkeeping.js';
+import { latestMessageText } from '../latestMessageText.js';
 
 type SilentStopTestPorts = Parameters<typeof handleDesktopSilentStopTurnEnd>[4];
 
@@ -59,6 +62,8 @@ describe('sessionActiveTurn', () => {
         active_turn_pid INTEGER,
         last_turn_ended_at INTEGER,
         last_turn_inbox_policy TEXT,
+        last_activity_at INTEGER,
+        inbox_handled_at INTEGER,
         list_preview TEXT,
         list_preview_role TEXT,
         list_message_count INTEGER,
@@ -568,6 +573,40 @@ describe('sessionActiveTurn', () => {
     expect((await client.queryOne<{ p: string | null }>(
       'SELECT last_turn_inbox_policy AS p FROM sessions WHERE id = ?', ['s-policy'],
     ))?.p).toBeNull();
+  });
+
+  it('marks a reply already delivered elsewhere as handled so it stays out of Pending until new activity', async () => {
+    const { recordSessionTurnDeliveredElsewhere, recordSessionTurnInboxPolicy, setOnSessionTurnEndedPersisted } =
+      await import('../sessionActiveTurn.js');
+    const { parseTurnInboxPolicy, taskInboxSection } = await import('@cindy/maker-shared/live-task-priority');
+    const client = createTestDbClient();
+    await seedSession(client, 's-group-reply');
+    const deliveredAt = Date.now() - 1_000;
+    const section = async () => {
+      const row = await client.queryOne<{ p: string | null; h: number | null; a: number | null }>(
+        'SELECT last_turn_inbox_policy AS p, inbox_handled_at AS h, last_activity_at AS a FROM sessions WHERE id = ?',
+        ['s-group-reply'],
+      );
+      const iso = (at: number | null) => (at === null ? null : new Date(at).toISOString());
+      return taskInboxSection({
+        status: 'active', inboxHandledAt: iso(row!.h), lastActivityAt: iso(row!.a),
+        lastTurnInboxPolicy: parseTurnInboxPolicy(row!.p),
+      }, { running: false, waiting: false }, Date.now());
+    };
+    await client.exec('UPDATE sessions SET last_activity_at = ? WHERE id = ?', [deliveredAt, 's-group-reply']);
+    const patches: unknown[] = [];
+    setOnSessionTurnEndedPersisted((_sid, patch) => patches.push(patch));
+
+    await recordSessionTurnInboxPolicy('s-group-reply', 'silent');
+    expect(await section()).toBe('inbox');
+    await recordSessionTurnDeliveredElsewhere('s-group-reply', deliveredAt + 1);
+    expect(await section()).toBeNull();
+    expect(patches.at(-1)).toEqual({
+      lastTurnInboxPolicy: 'silent', inboxHandledAt: new Date(deliveredAt + 1).toISOString(),
+    });
+
+    await client.exec('UPDATE sessions SET last_activity_at = ? WHERE id = ?', [deliveredAt + 2, 's-group-reply']);
+    expect(await section()).toBe('inbox');
   });
 
   it('freezes the notify context before an async barrier settles', async () => {
@@ -1439,6 +1478,45 @@ describe('sessionActiveTurn', () => {
     }
     await client.exec("UPDATE sessions SET status = 'active' WHERE id = ?", ['archived']);
     expect(await listInterruptedPendingRows({ sessionId: 'archived' })).toEqual([{ sessionId: 'archived', startedAt }]);
+  });
+
+  it.each([false, true])('keeps a model-group stop out of the recovery snapshot (partial reply %s)', async partial => {
+    const { hasAssistantProgressAfterMessage, getRecoveryContextSnapshot } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    const id = 's-group-stop';
+    await seedSession(client, id);
+    const insert = (key: string, role: string, content: unknown, at: number) => client.exec(
+      'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      [key, key, id, role, JSON.stringify(content), at],
+    );
+    await insert('previous', 'assistant', 'previous reply', 100);
+    await insert('next', 'user', 'summarize this request', 200);
+    if (partial) await insert('partial', 'assistant', 'partial findings', 250);
+    const writes = vi.fn(async (_sessionId: string, row: { clientId: string; role: string; content: unknown }) => {
+      await insert(row.clientId, row.role, row.content, 310);
+    });
+    const persistence = createMessagePersistence({
+      broadcastTap: {}, createDbMessage: writes, onErrorPersisted: vi.fn(),
+    } as never);
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: persistence.onTurnErrorEvent, markOutcome: vi.fn(),
+      rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    const error = { reason: 'acp-usage-limit', message: 'Quota exceeded: 429 个人额度已耗尽' };
+    const modelGroupRecoveryStop = { stop: 'candidates-exhausted', candidates: [{ modelName: 'Model', reason: 'limited' }] } as const;
+    book.beginAttempt(id, 1);
+    book.stashSuppressedError(id, error, 1);
+    await insert('later', 'user', 'another request', 310);
+    book.finalizeSuppressedError(id, 1, { surfaceBanner: true, modelGroupRecoveryStop });
+    await persistence.drainPersistQueue();
+    expect(await hasAssistantProgressAfterMessage(id, 'next')).toBe(partial);
+    expect(await getRecoveryContextSnapshot(id, 'next')).toMatchObject({
+      progressCount: partial ? 1 : 0, recentProgress: partial ? [{ role: 'assistant', summary: 'partial findings' }] : [],
+    });
+    expect(await hasAssistantProgressAfterMessage(id, 'later')).toBe(false);
+    expect(await latestMessageText(id, 'assistant')).toBe(partial ? 'partial findings' : 'previous reply');
+    expect(writes).toHaveBeenCalledOnce();
+    expect(writes.mock.calls[0][1]).toMatchObject({ role: 'error', content: { ...error, modelGroupRecoveryStop } });
   });
 
   it('hasAssistantProgressAfterMessage detects agent output after the user row', async () => {

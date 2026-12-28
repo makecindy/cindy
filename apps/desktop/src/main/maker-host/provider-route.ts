@@ -27,6 +27,8 @@ import { sessionModelInterface, assertModelInterfaceAvailable } from './session-
 import { routeLookupModelId } from './claude-model-id.js';
 import { anthropicCatalogModelIds, isAnthropicWireModel } from './claude-gateway-config.js';
 import { getSessionProvider } from './session-provider-store.js';
+import type { OAuthCredentialTiming } from './generic-oauth.js';
+import { desktopMakerLogger } from './logger-adapter.js';
 
 type CustomProviderKeyReader = (providerId: string, agent: AgentKind) => string | null;
 let customProviderKeyReader: CustomProviderKeyReader = () => null;
@@ -93,11 +95,28 @@ export function isProviderRouteMutationInProgress(providerId: string): boolean {
   return providerRouteMutationCounts.has(runtimeCustomProviderId(providerId));
 }
 
-type OAuthTokenReader = (providerId: string) => string | null | Promise<string | null>;
+export type OAuthTokenReader = (
+  providerId: string,
+  captureTiming?: (timing: OAuthCredentialTiming) => void,
+) => string | null | Promise<string | null>;
 let oauthTokenReader: OAuthTokenReader = () => null;
 
 export function setOAuthTokenReader(reader: OAuthTokenReader): void {
   oauthTokenReader = reader;
+}
+
+async function readRoutedOAuthCredential(
+  providerId: string,
+  agent: AgentKind,
+): Promise<{ token: string | null; forwardLifecycle?: RoutingDecision['forwardLifecycle'] }> {
+  if (agent !== 'pi') return { token: await oauthTokenReader(providerId) };
+  let timing: OAuthCredentialTiming = { providerId, obtainedAt: null, expiresAt: null, expiresInProvided: null };
+  const token = await oauthTokenReader(providerId, captured => { timing = captured; });
+  const diagnostic = { ...timing, placeholder: !token };
+  const onComplete = (status?: number): void => {
+    if (status === 401) desktopMakerLogger.warn('generic oauth 代理认证失败', { ...diagnostic, status });
+  };
+  return { token, forwardLifecycle: { onComplete, onFailure: (_failure, status) => onComplete(status) } };
 }
 
 export function hasCustomProviderKey(providerId: string, agent: AgentKind): boolean {
@@ -288,6 +307,52 @@ function hasHeader(headers: Record<string, string> | undefined, expectedName: st
   return Object.keys(headers ?? {}).some((name) => name.toLowerCase() === expectedName);
 }
 
+function hasNonEmptyHeader(
+  headers: Readonly<Record<string, string>> | undefined,
+  expectedName: string,
+): boolean {
+  let matched: string | undefined;
+  for (const [name, value] of Object.entries(headers ?? {})) {
+    if (name.toLowerCase() === expectedName) matched = value;
+  }
+  return typeof matched === 'string' && matched.trim().length > 0;
+}
+
+function setHeaderCaseInsensitive(
+  headers: Record<string, string>,
+  name: string,
+  value: string,
+): void {
+  const lower = name.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === lower) delete headers[key];
+  }
+  headers[name] = value;
+}
+
+function mergeHeadersCaseInsensitive(
+  base: Readonly<Record<string, string>>,
+  overrides: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const merged: Record<string, string> = { ...base };
+  for (const [name, value] of Object.entries(overrides)) {
+    setHeaderCaseInsensitive(merged, name, value);
+  }
+  return merged;
+}
+
+function addUnoverriddenCodexAccountHeaderDeletes(
+  headerDelete: Set<string>,
+  headers: Readonly<Record<string, string>> | undefined,
+  options?: { preserveOriginator?: boolean },
+): void {
+  for (const name of CODEX_ACCOUNT_HEADERS) {
+    if (name === 'originator' && options?.preserveOriginator) continue;
+    if (hasNonEmptyHeader(headers, name)) continue;
+    headerDelete.add(name);
+  }
+}
+
 export function buildRouteDecision(...args: Parameters<typeof buildRouteDecisionBase>): RoutingDecision | null {
   const decision = buildRouteDecisionBase(...args);
   if (decision && !decision.localHandler) {
@@ -323,12 +388,14 @@ function buildRouteDecisionBase(
   if (routing.disabled) return disabledProviderRouteDecision();
   switch (routing.authStrategy) {
     case 'none': {
+      const headerOverride = withoutClientAuthHeaders(routing.headerOverride);
       const headerDelete = new Set([
         ...(routing.headerDelete ?? []),
         ...CLIENT_AUTH_HEADERS,
-        ...(agent === 'codex' ? CODEX_ACCOUNT_HEADERS : []),
       ]);
-      const headerOverride = withoutClientAuthHeaders(routing.headerOverride);
+      if (agent === 'codex') {
+        addUnoverriddenCodexAccountHeaderDeletes(headerDelete, headerOverride);
+      }
       return {
         upstreamOverride: routing.upstream,
         ...(Object.keys(headerOverride).length > 0 ? { headerOverride } : {}),
@@ -348,7 +415,7 @@ function buildRouteDecisionBase(
       }
       const del = new Set(routing.headerDelete ?? []);
       if (agent === 'claude-code' || agent === 'pi') del.add('x-api-key');
-      if (agent === 'codex') for (const h of CODEX_ACCOUNT_HEADERS) del.add(h);
+      if (agent === 'codex') addUnoverriddenCodexAccountHeaderDeletes(del, headerOverride);
       if (del.size > 0) decision.headerDelete = [...del];
       return decision;
     }
@@ -404,14 +471,17 @@ function buildRouteDecisionBase(
         }
       }
       const forceCindyOriginator = agent === 'codex' && routing.forceCindyCodexOriginator === true;
-      if (forceCindyOriginator) headerOverride.originator = CINDY_CODEX_ORIGINATOR;
+      if (forceCindyOriginator) {
+        setHeaderCaseInsensitive(headerOverride, 'originator', CINDY_CODEX_ORIGINATOR);
+      }
       const decision: RoutingDecision = {};
       if (Object.keys(headerOverride).length > 0) decision.headerOverride = headerOverride;
       if (routing.upstream) decision.upstreamOverride = routing.upstream;
       const headerDelete = new Set(routing.headerDelete ?? []);
-      if (agent === 'codex') for (const name of CODEX_ACCOUNT_HEADERS) {
-        if (name === 'originator' && forceCindyOriginator) continue;
-        headerDelete.add(name);
+      if (agent === 'codex') {
+        addUnoverriddenCodexAccountHeaderDeletes(headerDelete, headerOverride, {
+          preserveOriginator: forceCindyOriginator,
+        });
       }
       if (headerDelete.size > 0) decision.headerDelete = [...headerDelete];
       return decision.headerOverride || decision.upstreamOverride || decision.headerDelete
@@ -670,9 +740,18 @@ export function buildLocalHandlerHeaders(
     route.routing.authStrategy === 'api-key-header' ||
     route.routing.authStrategy === 'oauth-token' ||
     route.routing.authStrategy === 'provider-oauth-header';
-  const headers: Record<string, string> = withProviderAppAttribution(route.routing.upstream, hostManagedAuth
-    ? withoutClientAuthHeaders(route.routing.headerOverride)
-    : { ...(route.routing.headerOverride ?? {}) }, {}, route.routing.headerDelete);
+  const initialHeaders = mergeHeadersCaseInsensitive(
+    {},
+    hostManagedAuth
+      ? withoutClientAuthHeaders(route.routing.headerOverride)
+      : (route.routing.headerOverride ?? {}),
+  );
+  let headers: Record<string, string> = withProviderAppAttribution(
+    route.routing.upstream,
+    initialHeaders,
+    {},
+    route.routing.headerDelete,
+  );
   const headerDelete = new Set(route.routing.headerDelete ?? []);
   switch (route.routing.authStrategy) {
     case 'none':
@@ -681,19 +760,25 @@ export function buildLocalHandlerHeaders(
     case 'api-key-header':
       {
         const decision = buildRouteDecision(route.routing, null, agent, route.apiKey);
-        Object.assign(headers, decision?.headerOverride ?? {});
+        headers = mergeHeadersCaseInsensitive(headers, decision?.headerOverride ?? {});
         for (const name of decision?.headerDelete ?? []) headerDelete.add(name);
       }
       break;
     case 'oauth-token':
     case 'provider-oauth-header':
-      headers.authorization = `Bearer ${route.oauthToken || MISSING_PROVIDER_OAUTH_TOKEN}`;
+      setHeaderCaseInsensitive(headers, 'authorization', `Bearer ${route.oauthToken || MISSING_PROVIDER_OAUTH_TOKEN}`);
       break;
     case 'gateway-key':
     case 'oauth-passthrough':
       break;
   }
-  if (agent === 'codex') for (const name of CODEX_ACCOUNT_HEADERS) headerDelete.add(name);
+  if (agent === 'codex') {
+    addUnoverriddenCodexAccountHeaderDeletes(headerDelete, headers, {
+      preserveOriginator:
+        route.routing.authStrategy === 'api-key-header'
+        && route.routing.forceCindyCodexOriginator === true,
+    });
+  }
   const normalizedDelete = new Set([...headerDelete].map((name) => name.toLowerCase()));
   for (const name of Object.keys(headers)) {
     if (normalizedDelete.has(name.toLowerCase())) delete headers[name];
@@ -706,18 +791,25 @@ export interface ResolvedProviderRouteDecision {
   decision: RoutingDecision | null;
 }
 
+interface ProviderRouteCredentials {
+  apiKey: string | null;
+  oauthToken: string | null;
+  forwardLifecycle?: RoutingDecision['forwardLifecycle'];
+}
+
 async function readProviderRouteCredentials(
   provider: Pick<Provider, 'id' | 'source'>,
   routing: RoutingDescriptor,
   agent: AgentKind,
-): Promise<{ apiKey: string | null; oauthToken: string | null }> {
+): Promise<ProviderRouteCredentials> {
   const credentialProviderId =
     isCustomRoutedProvider(provider) ? storedCustomProviderId(provider.id) : provider.id;
   const apiKey =
     isCustomRoutedProvider(provider) ? customProviderKeyReader(credentialProviderId, agent) : null;
   let oauthToken: string | null = null;
   if (routing.authStrategy === 'oauth-token') {
-    oauthToken = await oauthTokenReader(credentialProviderId);
+    const { token, forwardLifecycle } = await readRoutedOAuthCredential(credentialProviderId, agent);
+    return { apiKey, oauthToken: token, forwardLifecycle };
   } else if (routing.authStrategy === 'provider-oauth-header') {
     try {
       oauthToken = await providerOAuthTokenReader(provider.id, agent);
@@ -743,7 +835,7 @@ export async function resolveProviderRouteDecision(
   const routing = provider ? (sessionId ? sessionProviderRoutingForModel(sessionId, provider, agent, wireModel) : providerRoutingForModel(provider, agent, wireModel)) : null;
   if (!provider || !routing || !routingServesWireModel(routing, wireModel)) return null;
   const revision = getProviderRouteCredentialRevision(id);
-  let credentials: { apiKey: string | null; oauthToken: string | null };
+  let credentials: ProviderRouteCredentials;
   try {
     credentials = await readProviderRouteCredentials(provider, routing, agent);
   } catch {
@@ -752,8 +844,9 @@ export async function resolveProviderRouteDecision(
   if (isProviderRouteMutationInProgress(id) || getProviderRouteCredentialRevision(id) !== revision) {
     return { providerId: id, routing, decision: updatingProviderRouteDecision(id) };
   }
-  const { apiKey, oauthToken } = credentials;
+  const { apiKey, oauthToken, forwardLifecycle } = credentials;
   const decision = buildRouteDecision(routing, gatewayKey, agent, apiKey, oauthToken);
+  if (decision && forwardLifecycle) decision.forwardLifecycle = forwardLifecycle;
   return {
     providerId: id,
     routing,
@@ -778,13 +871,13 @@ export async function resolveFrozenProviderRouteDecision(
   if (!provider || !isCustomRoutedProvider(provider) || !provider.agents.includes(agent)) return null;
   if (!routingServesWireModel(routing, wireModel)) return null;
   if (routing.modelInterface && wireModel) assertModelInterfaceAvailable(routing.modelInterface, wireModel, getActiveCatalog().modelRegistry);
-  let credentials: { apiKey: string | null; oauthToken: string | null };
+  let credentials: ProviderRouteCredentials;
   try {
     credentials = await readProviderRouteCredentials(provider, routing, agent);
   } catch {
     return { providerId: id, routing, decision: oauthRefreshFailedDecision() };
   }
-  const { apiKey, oauthToken } = credentials;
+  const { apiKey, oauthToken, forwardLifecycle } = credentials;
   const customHeaders = provider.source === 'user'
     ? customProviderHeaderReader(storedCustomProviderId(provider.id), agent)
     : null;
@@ -798,6 +891,7 @@ export async function resolveFrozenProviderRouteDecision(
   if (routing.headerOverrideState && !hasCustomHeaders) return null;
   const requestRouting = hasCustomHeaders ? { ...routing, headerOverride: customHeaders! } : routing;
   const decision = buildRouteDecision(requestRouting, gatewayKey, agent, apiKey, oauthToken);
+  if (decision && forwardLifecycle) decision.forwardLifecycle = forwardLifecycle;
   const dispatchGenerationValid = (): boolean => {
     if (isProviderRouteMutationInProgress(id)) return false;
     if (getProviderRouteCredentialRevision(id) !== credentialRevision) return false;
@@ -845,9 +939,10 @@ export function resolveSessionRouteDecision(
     const stillCurrent = () => !isProviderRouteMutationInProgress(providerId)
       && getProviderRouteCredentialRevision(providerId) === revision
       && getSessionProvider(sessionId) === providerId;
-    return Promise.resolve().then(() => oauthTokenReader(credentialProviderId)).then(token => {
+    return Promise.resolve().then(() => readRoutedOAuthCredential(credentialProviderId, agent)).then(({ token, forwardLifecycle }) => {
       if (!stillCurrent()) return updatingProviderRouteDecision(providerId);
       const decision = withRequestPath(buildRouteDecision(routing, gatewayKey, agent, apiKey, token));
+      if (decision && forwardLifecycle) decision.forwardLifecycle = forwardLifecycle;
       return decision ? { ...decision, dispatchGenerationValid: stillCurrent } : decision;
     }).catch(() => oauthRefreshFailedDecision());
   }

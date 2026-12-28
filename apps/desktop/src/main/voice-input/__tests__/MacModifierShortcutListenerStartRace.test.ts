@@ -92,6 +92,25 @@ describe('MacModifierShortcutListener start race', () => {
     expect(result).toMatchObject({ ok: false });
   });
 
+  it('announces release of a registered hotkey when its helper exits after stop', async () => {
+    const onReleased = vi.fn();
+    const listener = new MacModifierShortcutListener({
+      registeredHotKey: true, onTrigger: vi.fn(), onRegisteredHotKeyReleased: onReleased,
+    });
+    const starting = listener.setShortcut({
+      code: 'KeyU', key: 'u', modifiers: { ctrl: true, alt: true, shift: false, meta: false, fn: false },
+    });
+    await flush();
+    mocks.pendingCompilations[0]();
+    await flush();
+    mocks.stdoutDataHandlers[0]('{"type":"ready"}\n');
+    await expect(starting).resolves.toMatchObject({ ok: true });
+    listener.stop();
+    expect(onReleased).not.toHaveBeenCalled();
+    mocks.spawnedChildren[0].get('exit')?.(null, 'SIGTERM');
+    expect(onReleased).toHaveBeenCalledOnce();
+  });
+
   it('only spawns for the latest start when two starts overlap', async () => {
     const listener = new MacModifierShortcutListener({ onTrigger: vi.fn() });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });

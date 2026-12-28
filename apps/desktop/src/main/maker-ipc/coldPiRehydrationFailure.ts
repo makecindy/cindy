@@ -1,4 +1,4 @@
-import { isByokProviderId } from '@cindy/model-providers';
+import { isByokProviderId, LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID, storedCustomProviderId } from '@cindy/model-providers';
 import { AgentStartupStoppedError, PiByomRouteAbsentError } from '@cindy/maker-core';
 import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 
@@ -49,17 +49,22 @@ export async function isMissingSavedCustomProvider(input: {
   providerExists: (id: string) => Promise<boolean>;
 }): Promise<boolean> {
   const { providerId } = input;
+  const isLegacyXaiCustom = providerId === LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID;
   if (
     !providerId ||
-    !CUSTOM_PROVIDER_ID_RE.test(providerId) ||
-    SPLIT_SUBSCRIPTION_PROVIDER_ID_RE.test(providerId) ||
-    RESERVED_BUILTIN_PROVIDER_IDS.has(providerId) ||
-    isByokProviderId(providerId) ||
+    (!isLegacyXaiCustom && (
+      !CUSTOM_PROVIDER_ID_RE.test(providerId) ||
+      SPLIT_SUBSCRIPTION_PROVIDER_ID_RE.test(providerId) ||
+      RESERVED_BUILTIN_PROVIDER_IDS.has(providerId) ||
+      isByokProviderId(providerId)
+    )) ||
     input.providers.some(provider => provider.id === providerId)
   ) {
     return false;
   }
-  const exists = await input.providerExists(providerId).catch(() => undefined);
+  const exists = await input.providerExists(
+    isLegacyXaiCustom ? storedCustomProviderId(providerId) : providerId,
+  ).catch(() => undefined);
   return exists === false;
 }
 

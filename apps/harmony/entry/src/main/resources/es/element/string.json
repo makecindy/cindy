@@ -2344,6 +2344,9 @@
       "name": "feedback_duplicate_picture",
       "value": "El borrador ya contiene esa imagen"
     },
+    {"name": "feedback_resume_neutral", "value": "Reconectar"},
+    {"name": "feedback_resume_succeeded", "value": "Reconectado"},
+    {"name": "feedback_resume_failed", "value": "Error al volver a conectar"},
     {
       "name": "feedback_action_unavailable",
       "value": "Acción no disponible para este equipo o tarea"

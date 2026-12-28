@@ -86,7 +86,7 @@ async function until(predicate, label) {
   throw new Error(`Did not observe ${label}`);
 }
 
-async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0,
+async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0, privateGroup = false,
   loopback = false, roomKind = 'group', upload, decidePlan, beforeRequest, native, dropEditReceipt = false, teammateMentions = false } = {}) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-g2-host-'));
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -115,7 +115,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   const peer = { id: peerActor, kind: 'bot', externalId: peerId, name: 'Desktop buddy', homeDeviceId: deskId };
   const cindy = { id: assistantId, kind: 'bot', externalId: 'group-assistant', name: 'Cindy' };
   const guest = { id: guestId, kind: 'human', externalId: 'other-account', name: 'Guest' };
-  const actors = [human, actor, peer, cindy, guest];
+  const actors = privateGroup ? [human, actor, peer, cindy] : [human, actor, peer, cindy, guest];
   const members = actors.map(a => ({ ...a, state: 'joined', role: a.id === humanId ? 'owner' : 'member',
     ownerActorId: a.id === guestId ? guestId : a.id === assistantId ? null : humanId,
     ...(a.kind === 'bot' ? { guestAccess: 'chat', accessRevision: 1 } : {}) }));
@@ -187,7 +187,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       lose('identity');
       return { actor: human, deviceId: hostId, capabilities: legacy ? {} : sendCaps, groupAssistantActorId: assistantId };
     }
-    if (route === '/actors') { lose('directory'); return structuredClone(actors); }
+    if (route === '/actors') { lose('directory'); return structuredClone(privateGroup ? [human, actor, peer] : actors); }
     if (route === '/conversations?limit=100') return rooms;
     if (route === '/executions/availability') {
       assert.equal(actorId, undefined, 'availability uses the signed-in account, not a delegated bot');
@@ -1454,6 +1454,23 @@ test('denies revoked group tools and keeps failures and continue in the same gro
   assert.equal([...f.executions.values()].at(-1).source_message_id, row.source_message_id);
 });
 
+test('reports cloud-group on denied assistant handoffs to a companion in an owner lane', async t => {
+  const f = await fixture(t, { privateGroup: true });
+  const assistant = f.actors.find(actor => actor.id === f.assistantId);
+  const message = f.say(assistant, '@Cloud buddy review the proposal', {
+    origin: 'bot', actingFor: { actorId: f.human.id, name: f.human.name },
+  });
+  f.enqueue(message, { requester_id: f.human.id, access_mode: 'owner' });
+  await f.advance();
+  const source = await until(() => f.maker().listActiveSessions().find(routeActor), 'the companion handoff');
+  for (const target of [{ title: 'Review' }, { target_session_id: randomUUID() }]) {
+    const result = await f.sendToSession(source.id, { ...target, message: 'Review the proposal' });
+    assert.equal(result.errorCode, 'TASK_ACTION_AUTHORIZATION_REQUIRED', JSON.stringify(result));
+    assert.match(result.data.hint, /External surface "cloud-group"/);
+  }
+  done(source);
+});
+
 async function startDetachedReview(t, f) {
   const row = f.enqueue(f.say(f.human, 'Make a separate task for the review'));
   await f.advance();
@@ -1502,6 +1519,12 @@ test('runs an authorized group handoff and retries task card updates after the l
   await f.advance(15_000);
   assert.equal(f.profileGenerationReads(), emptyProfileReads, 'a confirmed empty card store does not start a timer');
   const target = await startDetachedReview(t, f);
+  const createdByRow = f.sqlite.prepare('SELECT created_by_session FROM sessions WHERE id = ?').get(target.id);
+  assert.equal(typeof createdByRow?.created_by_session, 'string', 'the new group task persists its creator provenance');
+  const createdBySession = JSON.parse(createdByRow.created_by_session);
+  assert.equal(createdBySession.botId, 'cloud-buddy');
+  assert.equal(createdBySession.groupName, f.scope.name);
+  assert.equal(Object.hasOwn(createdBySession, 'groupId'), false);
   const posts = () => f.requests.filter(req => req.body?.operationId?.startsWith('task-reply:'));
   const edits = () => f.requests.filter(req => req.method === 'PATCH' && req.body?.operationId?.startsWith('task-card:'));
   await f.advance(1_000);
@@ -1788,6 +1811,25 @@ test('keeps a live group receipt and chat-only permissions across a context rebu
   done(second, 'Answered with the rebuilt context');
   await until(() => row.status === 'succeeded', 'the original group lease receiving its reply');
   assert.deepEqual(f.requests.flatMap(request => ['fail', 'complete'].includes(request.body?.action) ? [request.body.action] : []), ['complete']);
+});
+
+test('settles an unsupported ACP guest turn with a chat-only notice and clears the queue', async t => {
+  const f = await fixture(t);
+  const maker = f.maker();
+  const createSession = maker.createSession.bind(maker);
+  let session;
+  t.mock.method(maker, 'createSession', async options => {
+    session = await createSession({ ...options, agentKind: 'acp' });
+    return session;
+  });
+  const row = f.enqueue(f.say(f.guest, 'Explain this in the group'));
+  await f.advance();
+  await until(() => session && (f.queue().projection(session.id).error || row.status !== 'running' || session.sent.length), 'the guest dispatch result');
+  assert.equal(session.agentKind, 'acp');
+  assert.equal(session.sent.length, 0);
+  await until(() => row.status === 'succeeded', 'completion after the capability rejection');
+  assert.equal(f.requests.filter(r => r.body?.operationId === `capability:${row.id}:${row.epoch}:CHAT_ONLY_ENGINE_UNSUPPORTED`).length, 1);
+  assert.equal(f.queue().projection(session.id).pendingQueue.length, 0);
 });
 
 test('joins a new cloud buddy to an existing lane room and keeps guest requests chat-only', async t => {
@@ -2191,6 +2233,11 @@ test('native group dispatches all fourteen room, plan and thread actions with or
   await run('chat-server:reply', { groupId, rootId: root.id, text: 'Reply', clientId: randomUUID(), mentions: { all: false, botIds: [] } });
   const reply = f.messages.find(m => m.threadRootId === root.id);
   assert.equal(reply.content[0].text, 'Reply');
+  const botRoot = f.say(f.actor, 'Bot topic');
+  await run('chat-server:reply', { groupId, rootId: botRoot.id, text: 'Plain reply', clientId: randomUUID(), mentions: { all: false, botIds: [] } });
+  assert.deepEqual(writes().at(-1).body.mentions, [f.botActor]);
+  await run('chat-server:reply', { groupId, rootId: botRoot.id, text: 'Rich reply', clientId: randomUUID(), mentions: { all: false, botIds: [] }, skipRootAuthorInference: true });
+  assert.deepEqual(writes().at(-1).body.mentions, []);
   const quoted = await run('chat-server:reply', { groupId, rootId: root.id, text: 'Quoted', clientId: randomUUID(),
     quote: { messageId: reply.id }, mentions: { all: false, botIds: [] } });
   assert.equal(f.messages.find(m => m.id === quoted.messageId).content[0].type, 'card');

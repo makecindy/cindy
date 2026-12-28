@@ -51,6 +51,7 @@ export function isDeviceLinkDrainedForHandoff(target: DeviceLinkClient, dst: str
 
 export interface RouteSessionPeersOptions {
   isHandoffBlocked?: (dst: string) => boolean;
+  legacyForHandoff?: () => DeviceLinkClient | null;
   canRecoverPendingOpen?: (dst: string) => boolean;
   onSessionHandoff?: (dst: string) => void;
 }
@@ -60,8 +61,6 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
   target.onPresenceChanged((snapshot) => links.notePresence(snapshot));
   const outboundBySession = (dst: string) => routeOptions?.isHandoffBlocked?.(dst)
     ? links.ownsOutbound(dst) : outboundOnSession(target, links, dst);
-  const canCancelInvokeBeforeWrite = (dst: string) =>
-    !outboundBySession(dst) && target.isLinkReady(dst) && !target.needsLinkRecovery(dst);
   const routed = <R>(dst: string, choose: (useSession: boolean) => Promise<R>): Promise<R> => {
     if (links.ownsOutbound(dst) || links.available(dst) || !deviceLinkIdle(target, dst)) return choose(outboundBySession(dst));
     const wait = links.sessionWait(dst);
@@ -93,6 +92,15 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     ? target.prepareCatalogHandoff?.(dst) : undefined;
   const canHandoffOpenLink = (dst: string): boolean =>
     !routeOptions?.isHandoffBlocked?.(dst) && (isDeviceLinkDrainedForHandoff(target, dst) || !!catalogHandoff(dst));
+  const needsLegacyHandoff = (dst: string): boolean => {
+    if (!routeOptions?.legacyForHandoff || isScopedPeer(dst) || targetOutboundPeers.get(dst)?.pending || !links.available(dst)) return false;
+    const legacy = routeOptions.legacyForHandoff();
+    return !!legacy && target.connectionFor(dst) === legacy && legacy.isLinkReady(dst)
+      && legacy.hasActiveOutboundLink(dst) && !legacy.isOutboundExplicitlyClosed(dst)
+      && routeOptions.canRecoverPendingOpen?.(dst) !== false && canHandoffOpenLink(dst);
+  };
+  const canCancelInvokeBeforeWrite = (dst: string) =>
+    !outboundBySession(dst) && target.isLinkReady(dst) && !target.needsLinkRecovery(dst) && !needsLegacyHandoff(dst);
   const pendingRetire = new Set<string>();
   const tryRetireSupersededTarget = (dst: string): void => {
     if (!pendingRetire.has(dst)) return;
@@ -328,7 +336,8 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     isLinkReady: (dst) => (links.ownsOutbound(dst) ? links.isLinkReady(dst) : target.isLinkReady(dst)),
     hasActiveOutboundLink: (dst) => links.ownsOutbound(dst) || links.needsLinkRecovery(dst) || links.hasPendingRequestsTo(dst)
       || (target.hasActiveOutboundLink?.(dst) ?? false),
-    needsLinkRecovery: (dst) => (links.knowsOutbound(dst) ? links.needsLinkRecovery(dst) : target.needsLinkRecovery(dst)),
+    needsLinkRecovery: (dst) => links.knowsOutbound(dst) ? links.needsLinkRecovery(dst)
+      : target.needsLinkRecovery(dst) || needsLegacyHandoff(dst),
     hasPendingRequestsTo: (dst) => links.hasPendingRequestsTo(dst) || target.hasPendingRequestsTo(dst),
     isOutboundExplicitlyClosed: (dst) => (links.knowsOutbound(dst) ? links.isOutboundExplicitlyClosed(dst) : target.isOutboundExplicitlyClosed(dst)),
     getPeerLinkGeneration: (dst) => (links.ownsGeneration(dst) ? links.getPeerLinkGeneration(dst) : target.getPeerLinkGeneration(dst)),

@@ -106,13 +106,36 @@ function balanceEmphasis(md: string, delim: '**' | '*'): string {
 }
 
 function repairTrailingImage(md: string): string {
-  return md
-    .replace(/!\[([^\]\n]*)\]\([^)\n]*$/, '$1')
-    .replace(/!\[([^\]\n]*)$/, '$1');
+  const lastNewline = md.lastIndexOf('\n');
+  const lineStart = lastNewline + 1;
+  let line = md.slice(lineStart);
+  let changed = false;
+  const closeParen = line.lastIndexOf('](');
+  if (closeParen >= 0 && line.indexOf(')', closeParen + 2) === -1) {
+    const imgOpen = line.lastIndexOf('![', closeParen);
+    if (imgOpen >= 0 && line.indexOf(']', imgOpen + 2) === closeParen) {
+      line = line.slice(0, imgOpen) + line.slice(imgOpen + 2, closeParen);
+      changed = true;
+    }
+  }
+  const open = line.lastIndexOf('![');
+  if (open >= 0 && line.indexOf(']', open + 2) === -1) {
+    line = line.slice(0, open) + line.slice(open + 2);
+    changed = true;
+  }
+  return changed ? md.slice(0, lineStart) + line : md;
 }
 
 function repairTrailingLink(md: string): string {
-  return md.replace(/(^|[^!\\])\[([^\]\n]*)\]\([^)\n]*$/, '$1$2');
+  const lastNewline = md.lastIndexOf('\n');
+  const lineStart = lastNewline + 1;
+  const line = md.slice(lineStart);
+  const closeParen = line.lastIndexOf('](');
+  if (closeParen < 0 || line.indexOf(')', closeParen + 2) !== -1) return md;
+  const open = line.lastIndexOf('[', closeParen);
+  if (open < 0 || line.indexOf(']', open + 1) !== closeParen) return md;
+  if (open > 0 && (line[open - 1] === '!' || line[open - 1] === '\\')) return md;
+  return md.slice(0, lineStart + open) + line.slice(open + 1, closeParen);
 }
 
 export function repairStreamingMarkdown(md: string): string {

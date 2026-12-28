@@ -27,7 +27,7 @@ function isTransientPredictionFailure(result: UtilityTextFailure): boolean {
   const failures = result.attempts.filter((attempt) => attempt.status === 'failed');
   return failures.length > 0 && failures.every((attempt) => (
     attempt.reason === 'timeout' ||
-    attempt.reason === 'request_failed' ||
+    (attempt.reason === 'request_failed' && !attempt.outputRejected) ||
     attempt.reason === 'empty_response' ||
     (attempt.reason === 'http_error' && (attempt.httpStatus === 429 || attempt.httpStatus >= 500))
   ));
@@ -180,6 +180,8 @@ function sessionStillEligibleForPrediction(
   return true;
 }
 
+export class PredictionMaterialChangedError extends Error {}
+
 export interface PromptPredictionParams {
   sessionId: string;
   agentKind: AgentKind | 'acp';
@@ -247,6 +249,8 @@ export async function generatePromptPredictionCore(
 
   const modelsSnapshot = JSON.stringify(ports.models());
 
+  const validatePrediction = (text: string) => validateTitleOutput(text, 512);
+  let materialChanged = false;
   const requestOptions: UtilityTextRequestOptions = {
     source: 'prompt-prediction', sessionId: params.sessionId,
     maxTokens: 96,
@@ -256,6 +260,7 @@ export async function generatePromptPredictionCore(
     systemPrompt,
     responseInstructions:
       'Output only the predicted next user message — no quotes, markdown, or commentary.',
+    validateResponse: (text) => validatePrediction(text) !== null,
     beforeDispatch: async () => {
       try {
         if (isAppSessionBoundaryPending() || ports.ownerScope() !== requestOwnerScopeKey) {
@@ -282,7 +287,10 @@ export async function generatePromptPredictionCore(
         if (
           beforeDispatchDrainUpdatedAt
           && finalRow.updatedAt !== beforeDispatchDrainUpdatedAt
-        ) return false;
+        ) {
+          materialChanged = true;
+          return false;
+        }
         return !isAppSessionBoundaryPending()
           && ports.current() && !ports.stopped(params.sessionId) && !isCancelled()
           && ports.ownerScope() === requestOwnerScopeKey
@@ -294,7 +302,7 @@ export async function generatePromptPredictionCore(
   };
 
   let result = await ports.request(truncated, requestOptions);
-  if (!result.ok && isTransientPredictionFailure(result)) {
+  if (!result.ok && !materialChanged && isTransientPredictionFailure(result)) {
     await new Promise<void>((resolve) => setTimeout(resolve, PREDICTION_RETRY_DELAY_MS));
     if (!isCancelled() && ports.current() && !ports.stopped(params.sessionId)) {
       result = await ports.request(truncated, requestOptions);
@@ -307,7 +315,12 @@ export async function generatePromptPredictionCore(
     isAppSessionBoundaryPending() ||
     ports.ownerScope() !== requestOwnerScopeKey
   ) return null;
-  if (!result.ok) return null;
-  const normalized = validateTitleOutput(result.text, 512);
+  if (!result.ok) {
+    if (materialChanged && JSON.stringify(ports.models()) === modelsSnapshot) {
+      throw new PredictionMaterialChangedError();
+    }
+    return null;
+  }
+  const normalized = validatePrediction(result.text);
   return normalized ? Array.from(normalized).slice(0, 140).join('') : null;
 }

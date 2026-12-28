@@ -3,6 +3,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import type { ProviderShareCommand, ProviderShareLinkCreated } from '../../shared/providerShare.js';
 import { normalizeProviderShareMemberNote, PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH } from '../../shared/providerShareMemberNote.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { supportsRemoteProviderInvocation } from '../../shared/piGoogleAiUltra.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { ProviderShareMemberCommit } from './providerShareListAuthority.js';
 import { requiredText } from './providerShareManagementRuntimeCore.js';
@@ -75,6 +76,9 @@ export async function createProviderShareLink(
   assertCurrent();
   ports.requireRunning();
   if (!ports.remoteControlEnabled()) throwIpcError('PRECONDITION_FAILED', 'Remote control is off');
+  if (!supportsRemoteProviderInvocation(providerId)) {
+    throwIpcError('PRECONDITION_FAILED', 'This provider cannot be shared remotely');
+  }
   if (!ports.remoteInvocationAllowed(providerId)) throwIpcError('PRECONDITION_FAILED', 'Remote invocation is off for this provider');
   let providerLabel: string;
   if (pluginEngineKeyFromProviderId(providerId)) {

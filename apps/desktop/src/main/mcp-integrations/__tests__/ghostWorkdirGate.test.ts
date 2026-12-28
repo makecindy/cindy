@@ -20,6 +20,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { resolveGhostFsSessionSnapshot } from '../../maker-ipc/ghostFsSessionSnapshot';
 import { createIpcError } from '../../../shared/ipc-errors';
+import { registerPendingUpdateReader } from '../../plugin-market/pendingUpdateCore.js';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { CindyGhostsHostDeps } from '../ghost.desktop';
 import type { startPluginPublish } from '../../plugin-publisher/host.js';
@@ -2138,6 +2139,116 @@ describe('花名册 / ghost_list 过滤', () => {
     expect(listDescription.slice(listDescription.indexOf(marker))).toBe(systemPrompt);
   });
 
+  it('仅在 systemGhostRosterPrompt 与当前花名册等价时省略副本，覆盖来源后缀、变更反例、visibleAtStartup 释放与 startupTools', async () => {
+    const publicArt = chipGhost('art', ['draw'], { name: 'Art', whenToUse: '画图与修图' }) as InstalledGhost;
+    publicArt.manifest.tools = [{ name: 'draw', description: 'Draw picture', exposure: 'startup' }];
+    publicArt.publishingSource = { kind: 'public-market', pluginId: 'art' };
+    publicArt.approval = { state: 'approved', revision: 'rev-1' };
+    const localOther = chipGhost('other', ['run'], { name: 'Other', whenToUse: '运行辅助任务' }) as InstalledGhost;
+    localOther.namespace = 'local';
+    localOther.namespaceState = 'confirmed';
+    localOther.approval = { state: 'approved', revision: 'rev-1' };
+    listMock.mockReturnValue([publicArt, localOther]);
+
+    const desktopSystemPrompt = appendPluginMarketDiscoveryPolicy(getGhostRosterPrompt({ workingDir: WORKDIR }));
+    expect(desktopSystemPrompt).toContain('Art (');
+    expect(desktopSystemPrompt).toContain('Other (');
+
+    listMock.mockClear();
+    const provenCtx = {
+      agentKind: 'claude-code' as const,
+      workingDir: WORKDIR,
+      sessionId: 's-dedup',
+      sessionInstanceId: 's-dedup-instance',
+      vendorOptions: { [STARTUP_GHOST_TOOLS_OWNER_KEY]: 'cloud:member-1:7' },
+      systemGhostRosterPrompt: desktopSystemPrompt,
+    };
+    const provenDeps = getCindyGhostsMcpDeps(provenCtx, {
+      isStartupToolSessionCurrent: () => true,
+    });
+    expect(provenDeps.startupTools?.map((tool) => tool.tool)).toEqual(['draw']);
+    const provenServer = createCindyGhostsMcpServer(provenDeps) as unknown as {
+      _registeredTools: Record<string, { description?: string } | undefined>;
+    };
+    expect(listMock).toHaveBeenCalledTimes(1);
+    expect(provenServer._registeredTools[provenDeps.startupTools![0]!.name]).toBeDefined();
+    const provenDesc = provenServer._registeredTools.ghost_list?.description ?? '';
+    expect(provenDesc).not.toContain('<ghost-roster>');
+    expect(provenDesc).not.toContain('"id":"art"');
+    expect(provenDesc).toContain('直接用 ghost_info 精准查询');
+    expect(provenDesc).toContain('不要为省事改用本机命令行或其他直连方式另起一套');
+
+    const freshGhost = chipGhost('fresh', ['sync'], { name: 'Fresh', whenToUse: '同步数据' });
+    listMock.mockReturnValue([publicArt, localOther, freshGhost]);
+    expect(provenDeps.getRosterItems?.().map((item) => item.id)).toEqual(['art', 'other', 'fresh']);
+    await expect(provenDeps.listAwakeGhosts()).resolves.toMatchObject([{ id: 'art' }, { id: 'other' }, { id: 'fresh' }]);
+
+    const driftedServer = createCindyGhostsMcpServer(
+      getCindyGhostsMcpDeps({ ...provenCtx, vendorOptions: {} }),
+    ) as unknown as {
+      _registeredTools: Record<string, { description?: string } | undefined>;
+    };
+    expect(driftedServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+    expect(driftedServer._registeredTools.ghost_list?.description).toContain('"id":"fresh"');
+
+    const acmeArt = chipGhost('art', ['draw'], { name: 'Art', whenToUse: '画图与修图' }) as InstalledGhost;
+    acmeArt.namespace = 'acme';
+    acmeArt.namespaceState = 'confirmed';
+    listMock.mockReturnValue([acmeArt, localOther]);
+    const namespaceChangedServer = createCindyGhostsMcpServer(
+      getCindyGhostsMcpDeps({ ...provenCtx, vendorOptions: {} }),
+    ) as unknown as {
+      _registeredTools: Record<string, { description?: string } | undefined>;
+    };
+    expect(namespaceChangedServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+
+    const changedRecallArt = chipGhost('art', ['draw'], { name: 'Art', whenToUse: '新的召回描述' }) as InstalledGhost;
+    changedRecallArt.publishingSource = { kind: 'public-market', pluginId: 'art' };
+    listMock.mockReturnValue([changedRecallArt, localOther]);
+    const recallChangedServer = createCindyGhostsMcpServer(
+      getCindyGhostsMcpDeps({ ...provenCtx, vendorOptions: {} }),
+    ) as unknown as {
+      _registeredTools: Record<string, { description?: string } | undefined>;
+    };
+    expect(recallChangedServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+
+    listMock.mockReturnValue([publicArt, localOther]);
+    const emptyTagServer = createCindyGhostsMcpServer(
+      getCindyGhostsMcpDeps({ ...provenCtx, vendorOptions: {}, systemGhostRosterPrompt: '<ghost-roster></ghost-roster>' }),
+    ) as unknown as {
+      _registeredTools: Record<string, { description?: string } | undefined>;
+    };
+    expect(emptyTagServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+
+    const makeOrgGhosts = (count: number, recallBody: string) =>
+      Array.from({ length: count }, (_, idx) => {
+        const num = String(idx + 1).padStart(2, '0');
+        const ghost = chipGhost(`org-${num}`, ['run'], { name: `Plugin ${num}`, command: `cmd-${num}`, whenToUse: `场景 ${num}：${recallBody}` }) as InstalledGhost;
+        ghost.namespace = 'acme-enterprise-corp';
+        ghost.namespaceState = 'confirmed';
+        ghost.approval = { state: 'approved', revision: 'rev-1' };
+        return ghost;
+      });
+
+    listMock.mockReturnValue(makeOrgGhosts(50, '用于企业业务场景的完整插件召回说明：处理工单、同步客户档案、查询审批状态并回写审计日志，避免使用裸命令行绕行。'));
+    const omittedSystemPrompt = appendPluginMarketDiscoveryPolicy(getGhostRosterPrompt({ workingDir: WORKDIR }));
+    expect(omittedSystemPrompt).toContain('个插件未列出');
+    const omittedFallbackServer = createCindyGhostsMcpServer(
+      getCindyGhostsMcpDeps({ ...provenCtx, vendorOptions: {}, systemGhostRosterPrompt: omittedSystemPrompt }),
+    ) as unknown as { _registeredTools: Record<string, { description?: string } | undefined> };
+    expect(omittedFallbackServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+    expect(omittedFallbackServer._registeredTools.ghost_list?.description).toContain('"id":"org-50"');
+
+    listMock.mockReturnValue(makeOrgGhosts(22, '处理企业业务流程与数据同步任务。'.repeat(20)));
+    const degradedSystemPrompt = appendPluginMarketDiscoveryPolicy(getGhostRosterPrompt({ workingDir: WORKDIR }));
+    expect(degradedSystemPrompt).not.toContain('个插件未列出');
+    const degradedFallbackServer = createCindyGhostsMcpServer(
+      getCindyGhostsMcpDeps({ ...provenCtx, vendorOptions: {}, systemGhostRosterPrompt: degradedSystemPrompt }),
+    ) as unknown as { _registeredTools: Record<string, { description?: string } | undefined> };
+    expect(degradedFallbackServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+    expect(degradedFallbackServer._registeredTools.ghost_list?.description).toContain('"id":"org-15"');
+  });
+
   it('ghost_list 召回线索优先 whenToUse，缺省回落 description', async () => {
     listMock.mockReturnValue([
       chipGhost('when', ['tool'], {
@@ -2392,7 +2503,17 @@ describe('Manual-only Ghost discovery and read gates', () => {
         manual: [{ name: 'workflow-guide', description: 'Build workflow' }],
         setup: { state: 'ready', revision: 0, groups: [] },
       });
-      await expect(deps.getAwakeGhost('workflow-guide')).resolves.toEqual({ ok: true, ghost: ghosts[0] });
+      const unregister = registerPendingUpdateReader((id, approval) =>
+        id === 'workflow-guide' && approval === 'approved:00000000-0000-4000-8000-000000000001'
+          ? { update: { pluginId: 'private-id', releaseId: 'private-release', version: '1.1.0' }, busy: true } : undefined);
+      try {
+        await expect(deps.getAwakeGhost('workflow-guide')).resolves.toEqual({
+          ok: true, ghost: { ...ghosts[0], version: '1.0.0', pendingUpdate: { version: '1.1.0', reason: 'plugin-busy' } },
+        });
+      } finally {
+        unregister();
+      }
+      await expect(deps.getAwakeGhost('workflow-guide')).resolves.toEqual({ ok: true, ghost: { ...ghosts[0], version: '1.0.0' } });
       const prompt = getGhostRosterPrompt({ workingDir: WORKDIR });
       const server = createCindyGhostsMcpServer(deps) as unknown as {
         _registeredTools: Record<string, { description?: string }>;
@@ -4705,6 +4826,41 @@ describe('plugin page audience and shared tool execution', () => {
     expect(listInstalledAsyncMock).not.toHaveBeenCalled();
     expect(listInstalledMock).not.toHaveBeenCalled();
   });
+  function callRemotePage(ghost = pageGhost()) {
+    ghost.manifest.sessionContext = true;
+    ghost.instanceKey = '_root__art';
+    ghost.namespace = null;
+    listMock.mockReturnValue([ghost]);
+    const grant = { instance: installedGhostStoragePart(ghost), revision: 'approved-ui',
+      sessionId: 'remote-session', deviceId: 'device-b', clientId: 'card', tool: 'run', assertCurrent: async () => {} };
+    sessionSnapshotMock.mockClear();
+    return withPluginPageTicket(grant, ticket => consumePluginPageTicket(ticket,
+      grant.instance, grant.revision, grant.tool, pageCall =>
+        getCindyGhostsMcpDeps({ sessionId: 'remote-session', deviceId: 'device-b', agentKind: '', workingDir: '' }, {}, pageCall)
+          .callGhostTool({ ghostId: grant.instance, tool: grant.tool, args: {} })));
+  }
+  it('keeps viewer plugin setup out of the remote conversation', async () => {
+    ensureReadyMock.mockResolvedValueOnce({ ok: false, errorCode: 'SETUP_REQUIRED', message: 'Setup required' });
+    expect(await callRemotePage()).toMatchObject({ ok: false, errorCode: 'SETUP_REQUIRED' });
+    expect(ensureReadyMock).toHaveBeenCalledWith(expect.objectContaining({ sessionId: null }));
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+  it('injects the remote Device Link session and device identity without reading local session state', async () => {
+    const ghost = pageGhost();
+    const result = await callRemotePage(ghost);
+    expect(result).toMatchObject({ ok: true, result: 'done' });
+    expect(sessionSnapshotMock).not.toHaveBeenCalled();
+    expect(dispatchMock).toHaveBeenCalledWith(expect.objectContaining({
+      ghostId: installedGhostStoragePart(ghost), tool: 'run', agentCall: false,
+      args: expect.objectContaining({ session_context: {
+        session_id: 'remote-session',
+        device_id: 'device-b',
+        workdir: null,
+        workdir_is_local: false,
+        workdir_is_read_only: true,
+      } }),
+    }));
+  });
   function legacyPageCopies(): [InstalledGhost, InstalledGhost] {
     const bound: InstalledGhost = { ...pageGhost(), instanceKey: 'art', namespace: null };
     const other: InstalledGhost = { ...bound, instanceKey: '_ns__acme__art', namespace: 'acme',
@@ -5452,4 +5608,100 @@ it('appends the host plugin market discovery policy outside the untrusted ghost-
   const combined = appendPluginMarketDiscoveryPolicy(roster);
   expect(combined.startsWith(roster)).toBe(true);
   expect(combined.indexOf(PLUGIN_MARKET_DISCOVERY_POLICY)).toBeGreaterThan(combined.indexOf('</ghost-roster>'));
+});
+
+describe('SSH task plugin file handoff', async () => {
+  const { classifyLocalAttachmentPath } =
+    await vi.importActual<typeof import('../../cindy-brain/ghostLocalPathGrant')>('../../cindy-brain/ghostLocalPathGrant');
+  const { isPathInsideDir, DirDepositVault, SaveDepositVault } =
+    await vi.importActual<typeof import('../../cindy-brain/dirDeposit')>('../../cindy-brain/dirDeposit');
+  let workdir: string;
+  let image: string;
+  const depsFor = (remoteHostId: string | null) => {
+    alsSessionContextMock.mockReturnValue({ agentKind: 'pi', sessionId: 'ssh-task', sessionInstanceId: 'ssh-task-instance',
+      workingDir: workdir, vendorOptions: {}, ...(remoteHostId ? { remoteHostId } : {}) });
+    return getCindyGhostsMcpDeps(undefined, { getAppVersion: appVersionMock, getLiveSessionGrantState: liveGrantStateMock });
+  };
+  const handoffs = [
+    ['attachments', () => ({ attachments: [image] })],
+    ['grant_only', () => ({ attachments: [image], grantOnly: true })],
+    ['dir', () => ({ dir: workdir })],
+    ['save_dir', () => ({ saveDir: workdir })],
+  ] as const;
+  const call = (remoteHostId: string | null, input: object) =>
+    depsFor(remoteHostId).callGhostTool({ ghostId: 'art', tool: 'run', args: {}, ...input });
+
+  beforeEach(() => {
+    workdir = fs.realpathSync.native(fs.mkdtempSync(path.join(tmpUserData, 'ssh-workdir-')));
+    image = path.join(workdir, 'photo.png');
+    fs.writeFileSync(image, 'controller-bytes');
+    classifyLocalAttachmentPathMock.mockImplementation(classifyLocalAttachmentPath);
+    isPathInsideDirMock.mockImplementation(isPathInsideDir);
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'ask', remoteHostId: 'ssh-1', isCurrent: () => true });
+  });
+  afterEach(() => {
+    isPathInsideDirMock.mockReset();
+    isPathInsideDirMock.mockImplementation(() => false);
+    dirDepositMock.mockReset();
+    dirDepositMock.mockImplementation(() => ({ ok: true, receipt: { token: 'dir-ticket' } }));
+    saveDepositMock.mockReset();
+    saveDepositMock.mockImplementation(() => ({ ok: true, receipt: { token: 'save-ticket' } }));
+  });
+
+  it.each(handoffs)('does not hand over %s when the user denies the controller path', async (_lane, input) => {
+    confirmRequestMock.mockResolvedValue({ confirmed: false, allowDirs: false, reason: 'cancelled' });
+    expect(await call('ssh-1', input())).toMatchObject({ ok: false });
+    expect(confirmRequestMock).toHaveBeenCalledOnce();
+    expect(ledgerRefs).toEqual([]);
+    expect(dirDepositMock).not.toHaveBeenCalled();
+    expect(saveDepositMock).not.toHaveBeenCalled();
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(handoffs)('hands over %s once the user allows the controller path', async (_lane, input) => {
+    expect(await call('ssh-1', input())).toMatchObject({ ok: true });
+    expect(confirmRequestMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(handoffs)('keeps %s inside a local task workdir free of confirmation', async (_lane, input) => {
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'ask', remoteHostId: null, isCurrent: () => true });
+    expect(await call(null, input())).toMatchObject({ ok: true });
+    expect(confirmRequestMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['bypassPermissions', 'auto'] as const)('still asks the user under %s', async (permissionMode) => {
+    const reviewAction = vi.fn(async () => ({ verdict: 'allow' as const }));
+    liveGrantStateMock.mockReturnValue({ permissionMode, remoteHostId: 'ssh-1', isCurrent: () => true,
+      autoReviewOwner: 'native', reviewAction });
+    confirmRequestMock.mockResolvedValue({ confirmed: false, allowDirs: false, reason: 'cancelled' });
+    for (const [, input] of handoffs) expect(await call('ssh-1', input())).toMatchObject({ ok: false });
+    expect(confirmRequestMock).toHaveBeenCalledTimes(handoffs.length);
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it('asks before handing over a non-media conversation file', async () => {
+    const { GhostHandoffStore } = await import('../../cindy-brain/handoffStore');
+    const store = new GhostHandoffStore({ root: () => path.join(tmpUserData, 'ssh-handoff') });
+    handoffHolder.store = store;
+    listMock.mockReturnValue([chipGhost('art', ['tool'], { tools: [{ name: 'run', description: 'd',
+      parameters: { type: 'object', properties: { cindy_handoff_files: { type: 'array' } } } }] })]);
+    const report = path.join(workdir, 'report.csv');
+    fs.writeFileSync(report, 'a,b');
+    confirmRequestMock.mockResolvedValueOnce({ confirmed: false, allowDirs: false, reason: 'cancelled' });
+    expect(await call('ssh-1', { attachments: [report] })).toMatchObject({ ok: false });
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(await call('ssh-1', { attachments: [report] })).toMatchObject({ ok: true });
+    expect(confirmRequestMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['dir', 'saveDir'] as const)('explains that a missing %s must be on the controller', async (field) => {
+    dirDepositMock.mockImplementation(((params: Parameters<InstanceType<typeof DirDepositVault>['deposit']>[0]) =>
+      new DirDepositVault().deposit(params)) as never);
+    saveDepositMock.mockImplementation(((params: Parameters<InstanceType<typeof SaveDepositVault>['deposit']>[0]) =>
+      new SaveDepositVault().deposit(params)) as never);
+    expect(await call('ssh-1', { [field]: path.join(workdir, 'only-on-host') })).toMatchObject({
+      ok: false, errorCode: 'DIR_INVALID', message: expect.stringContaining('远程主机') });
+    expect(confirmRequestMock).not.toHaveBeenCalled();
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
 });

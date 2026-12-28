@@ -1,6 +1,7 @@
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import ts from 'typescript';
-import { buildMobileHomeFilterIndex, buildMobileHomePresentation } from '@/session/mobileHome';
+import * as mobileHome from '@/session/mobileHome';
+const { buildMobileHomeFilterIndex, buildMobileHomePresentation } = mobileHome;
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -607,6 +608,58 @@ describe('task info and retained Home behavior', () => {
       contentFilters: { ...NO_FILTERS, lastActivity: '1d' } };
     expect(surfaceValue('filteredHome', { ...scope, filterTick: NOW }).chats).toHaveLength(1);
     expect(surfaceValue('filteredHome', { ...scope, filterTick: NOW + DAY }).chats).toHaveLength(0);
+  });
+
+  it('keeps new-task primary device current when devices change while Home is hidden', () => {
+    const held = new Map<string, { value: unknown; deps: readonly unknown[] }>();
+    const useVisibleMemo = (visible: boolean, create: () => unknown, deps: readonly unknown[]) => {
+      const prev = held.get('listDeviceModels');
+      const same = prev && prev.deps.length === deps.length && prev.deps.every((v, i) => Object.is(v, deps[i]));
+      if (!prev || (visible && !same)) {
+        const next = { value: create(), deps };
+        held.set('listDeviceModels', next);
+        return next.value;
+      }
+      return prev.value;
+    };
+    const render = (
+      listVisible: boolean,
+      deviceModels: Array<{ deviceId: string; name: string; canOpen: boolean; state: string }>,
+      selectedDeviceId: string | null = null,
+    ) => {
+      const listDeviceModels = surfaceValue('listDeviceModels', { listVisible, useVisibleMemo, deviceModels });
+      const home = buildMobileHomePresentation({ devices: listDeviceModels, sessions: [], selectedDeviceId });
+      const newSessionDeviceOptions = surfaceValue('newSessionDeviceOptions', { useMemo, deviceModels });
+      const ref = surfaceValue('newSessionTargetRef', {
+        useRef: (current: unknown) => ({ current }),
+        home,
+        listVisible,
+        deviceModels,
+        homeSessions: [],
+        newSessionDeviceOptions,
+        selectedDeviceId,
+        resolveMobileHomePrimaryDevice: mobileHome.resolveMobileHomePrimaryDevice,
+      });
+      return ref.current as { primaryDevice: { deviceId: string | null } | null; newSessionDeviceOptions: Array<{ deviceId: string }> };
+    };
+    const initial = render(true, [
+      { deviceId: 'mac-a', name: 'Mac A', canOpen: true, state: 'online' },
+      { deviceId: 'mac-b', name: 'Mac B', canOpen: false, state: 'offline' },
+    ]);
+    expect(initial.primaryDevice?.deviceId).toBe('mac-a');
+    const hiddenUpdated = render(false, [
+      { deviceId: 'mac-a', name: 'Mac A', canOpen: false, state: 'offline' },
+      { deviceId: 'mac-b', name: 'Mac B', canOpen: true, state: 'online' },
+    ]);
+    expect(hiddenUpdated.newSessionDeviceOptions.map((d) => d.deviceId)).toEqual(['mac-b']);
+    expect(hiddenUpdated.primaryDevice?.deviceId).toBe('mac-b');
+    expect(render(false, [
+      { deviceId: 'mac-a', name: 'Mac A', canOpen: false, state: 'offline' },
+      { deviceId: 'mac-b', name: 'Mac B', canOpen: true, state: 'online' },
+    ], 'mac-a').primaryDevice).toBeNull();
+    held.clear();
+    expect(render(true, [{ deviceId: 'mac-b', name: 'Mac B', canOpen: false, state: 'offline' }]).primaryDevice).toBeNull();
+    expect(render(false, [{ deviceId: 'mac-b', name: 'Mac B', canOpen: true, state: 'online' }]).primaryDevice?.deviceId).toBe('mac-b');
   });
 
   it('pauses PR polling under another page and refreshes on resume, with cleanup', () => {

@@ -21,6 +21,7 @@ import {
   snapshotNoHooksArgs,
 } from './isolatedGitExec';
 import { gitPathOutput } from '../worktree/gitPathOutput';
+import { isSameOrInside } from './pathContainment';
 import {
   buildSnapshotFilePlan,
   checkSnapshotCaptureDeadline,
@@ -470,7 +471,7 @@ export async function createShadowSavepoint(
       continue;
     }
     const parentReal = await fs.realpath(path.dirname(abs)).catch(() => null);
-    if (!parentReal || (parentReal !== repoReal && !parentReal.startsWith(repoReal + path.sep))) {
+    if (!parentReal || !isSameOrInside(repoReal, parentReal)) {
       missingPaths.push(file.path);
       continue;
     }
@@ -830,7 +831,7 @@ export async function writeWorktreeTreeForPaths<T>(
         continue;
       }
       const parentReal = await fs.realpath(path.dirname(abs)).catch(() => null);
-      if (!parentReal || (parentReal !== repoReal && !parentReal.startsWith(repoReal + path.sep))) {
+      if (!parentReal || !isSameOrInside(repoReal, parentReal)) {
         absent.push(rawPath);
         continue;
       }

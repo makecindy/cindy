@@ -439,10 +439,9 @@ export async function materializeCompanion(input: {
     ...(log ? { log } : {}),
   });
   const inserted = imported.inserted;
-  const [latest] = await host.latestRows(sessionId, 1, { excludeClientIdPrefix: COMPANION_HISTORY_CLIENT_PREFIX });
+  const keepCursor = known?.actorId === actor.id && known.mirror?.sessionId === sessionId;
+  const [latest] = keepCursor ? [] : await host.latestRows(sessionId, 1, { excludeClientIdPrefix: COMPANION_HISTORY_CLIENT_PREFIX });
   const cursor: CompanionMirrorCursor = latest ? { createdAt: latest.createdAt, id: latest.id } : { createdAt: 0, id: '' };
-  const keepCursor = known?.actorId === actor.id && known.mirror?.sessionId === sessionId
-    && (known.mirror.createdAt > cursor.createdAt || (known.mirror.createdAt === cursor.createdAt && known.mirror.id >= cursor.id));
   const needsRebuild = appliedClear || inserted > 0 || state.bot(botId)?.pendingRebuild === true;
   fence.assertCurrent();
   state.update(botId, actor.id, entry => {
@@ -492,12 +491,15 @@ export interface CloudHistoryImportInput {
   sinceCreatedAt?: number;
   minClearedAtMs?: number | null;
   now?: number;
+  collectSeenIds?: boolean;
+  exactIds?: ReadonlySet<string>;
 }
 
 export interface CloudHistoryImportOutcome {
   inserted: number;
   hasMoreOlder: boolean;
   maxInsertedCreatedAt: number | null;
+  seenIds?: ReadonlySet<string>;
 }
 
 function historyRoomId(clientId: string): string | null {
@@ -536,6 +538,153 @@ export function removedCloudHistoryIds(
   return removedIds;
 }
 
+type CloudHistoryMessageItem = {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  createdAt: number;
+  attachments?: Array<{ mediaId: string; name: string }>;
+};
+
+function resolveClearFloor(minClearedAtMs: number | null | undefined): number | null {
+  return typeof minClearedAtMs === 'number' && Number.isSafeInteger(minClearedAtMs) && minClearedAtMs > 0
+    ? minClearedAtMs
+    : null;
+}
+
+function mergeClearBoundary(dbBoundary: number | null, clearFloor: number | null): number | null {
+  if (dbBoundary === null) return clearFloor;
+  return clearFloor === null ? dbBoundary : Math.max(dbBoundary, clearFloor);
+}
+
+export async function hasLocalCloudMessage(
+  host: Pick<CompanionMaterializeHost, 'localMessageTimes'>,
+  sessionId: string,
+  messageId: string,
+): Promise<boolean> {
+  const local = await host.localMessageTimes(sessionId, 0);
+  return local.some(row => historyRoomId(row.clientId) === messageId);
+}
+
+async function writeCloudHistoryMessages(input: {
+  host: Pick<CompanionMaterializeHost, 'localMessageTimes' | 'insertHistory' | 'sessionClearedAt'>;
+  sessionId: string;
+  roomId: string;
+  messages: ReadonlyArray<CloudHistoryMessageItem>;
+  local: Awaited<ReturnType<CompanionMaterializeHost['localMessageTimes']>>;
+  initialClearBoundary: number | null;
+  clearFloor: number | null;
+  incompleteTimes: ReadonlySet<number>;
+  exactIds?: ReadonlySet<string>;
+  fence: CompanionWriteFence;
+  download?: CompanionRoomDownload;
+  log?: CompanionLog;
+}): Promise<{ inserted: number; maxInsertedCreatedAt: number | null }> {
+  const readClearBoundary = () => input.host.sessionClearedAt?.(input.sessionId) ?? Promise.resolve(null);
+  let dbClearedAt = input.initialClearBoundary;
+  let clearedAt = mergeClearBoundary(dbClearedAt, input.clearFloor);
+  const isCleared = (createdAt: number) => clearedAt !== null && createdAt <= clearedAt;
+  const known = new Set(input.local.flatMap(row => historyRoomId(row.clientId) ?? []));
+  const present = new Set(input.local.flatMap(row => row.removed || historyRoomId(row.clientId) ? [] : [`${row.role}:${row.createdAt}`]));
+  const explicitRemoved = new Set(input.local.flatMap(row => row.removed ? (historyRoomId(row.clientId) ?? []) : []));
+  const removed = removedCloudHistoryIds(input.local, input.messages, input.incompleteTimes);
+  let inserted = 0;
+  let maxInsertedCreatedAt: number | null = null;
+  for (const message of input.messages) {
+    const exact = input.exactIds?.has(message.id) === true;
+    if (isCleared(message.createdAt) || known.has(message.id)
+      || (exact ? explicitRemoved.has(message.id) : (removed.has(message.id) || present.has(`${message.role}:${message.createdAt}`)))) continue;
+    input.fence.assertCurrent();
+    const attachments: CompanionHistoryAttachment[] = [];
+    const missing: string[] = [];
+    for (const file of message.attachments ?? []) {
+      try {
+        if (!input.download) throw new Error('DOWNLOAD_UNAVAILABLE');
+        attachments.push(await input.download(input.roomId, file.mediaId));
+      } catch (error) {
+        if (isTransientAttachmentFailure(error)) throw error;
+        missing.push(file.name);
+        const rawCode = errorCode(error);
+        const code = structuredErrorCode(error)
+          ?? (/^[A-Z][A-Z0-9_]{0,79}$/.test(rawCode) ? rawCode : 'ATTACHMENT_DOWNLOAD_FAILED');
+        input.log?.warn('Companion history attachment not brought over', { code });
+      }
+      input.fence.assertCurrent();
+    }
+    if (message.attachments?.length && input.host.sessionClearedAt) {
+      dbClearedAt = await readClearBoundary();
+      clearedAt = mergeClearBoundary(dbClearedAt, input.clearFloor);
+      input.fence.assertCurrent();
+      if (isCleared(message.createdAt)) continue;
+    }
+    const text = [message.text, ...missing.map(name => `[附件: ${name}]`)].filter(Boolean).join('\n');
+    let skipCleared = false;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await input.host.insertHistory(input.sessionId, { clientId: `${COMPANION_HISTORY_CLIENT_PREFIX}${message.id}`,
+          role: message.role, text, createdAt: message.createdAt, ...(attachments.length ? { attachments } : {}),
+          ...(input.host.sessionClearedAt ? { expectedClearBoundaryMs: dbClearedAt } : {}) }, input.fence);
+        break;
+      } catch (error) {
+        if (structuredErrorCode(error) !== 'REMOTE_OPTIMISTIC_INPUT_CLEARED') throw error;
+        const previousClearedAt = dbClearedAt;
+        dbClearedAt = await readClearBoundary();
+        clearedAt = mergeClearBoundary(dbClearedAt, input.clearFloor);
+        input.fence.assertCurrent();
+        if (isCleared(message.createdAt)) {
+          skipCleared = true;
+          break;
+        }
+        if (attempt >= 2 || dbClearedAt === previousClearedAt) throw error;
+      }
+    }
+    if (skipCleared) continue;
+    inserted += 1;
+    maxInsertedCreatedAt = maxInsertedCreatedAt === null
+      ? message.createdAt
+      : Math.max(maxInsertedCreatedAt, message.createdAt);
+  }
+  input.fence.assertCurrent();
+  return { inserted, maxInsertedCreatedAt };
+}
+
+export async function importCloudHistoryMessages(input: {
+  host: Pick<CompanionMaterializeHost, 'localMessageTimes' | 'insertHistory' | 'sessionClearedAt'>;
+  sessionId: string;
+  roomId: string;
+  messages: ReadonlyArray<CloudHistoryMessageItem>;
+  fence?: CompanionWriteFence;
+  download?: CompanionRoomDownload;
+  log?: CompanionLog;
+  minClearedAtMs?: number | null;
+  incompleteTimes?: ReadonlySet<number>;
+  exactIds?: ReadonlySet<string>;
+}): Promise<number> {
+  const fence = input.fence ?? noFence;
+  if (!input.messages.length) return 0;
+  const minCreatedAt = input.messages.reduce((min, message) => Math.min(min, message.createdAt), input.messages[0]!.createdAt);
+  const [local, initialClearBoundary] = await Promise.all([
+    input.host.localMessageTimes(input.sessionId, minCreatedAt),
+    input.host.sessionClearedAt?.(input.sessionId) ?? Promise.resolve(null),
+  ]);
+  fence.assertCurrent();
+  const { inserted } = await writeCloudHistoryMessages({
+    host: input.host,
+    sessionId: input.sessionId,
+    roomId: input.roomId,
+    messages: input.messages,
+    local,
+    initialClearBoundary,
+    clearFloor: resolveClearFloor(input.minClearedAtMs),
+    incompleteTimes: input.incompleteTimes ?? new Set(input.messages.map(message => message.createdAt)),
+    ...(input.exactIds ? { exactIds: input.exactIds } : {}),
+    fence,
+    ...(input.download ? { download: input.download } : {}),
+    ...(input.log ? { log: input.log } : {}),
+  });
+  return inserted;
+}
+
 export async function importCloudHistoryDetailed(input: CloudHistoryImportInput): Promise<CloudHistoryImportOutcome> {
   const fence = input.fence ?? noFence;
   const mode = input.mode ?? 'hot-window';
@@ -556,27 +705,22 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
   } else {
     const now = input.now ?? Date.now();
     const minCreatedAt = now - (input.maxAgeMs ?? CLOUD_HISTORY_HOT_WINDOW_AGE_MS);
-    const recent = await readRecentRoomMessages(input.api, input.roomId, input.botActorId, {
-      maxMessages: input.maxMessages ?? CLOUD_HISTORY_HOT_WINDOW_MESSAGES,
-      minCreatedAt,
-      maxPages: input.maxPages ?? CLOUD_HISTORY_HOT_WINDOW_MAX_PAGES,
-    });
-    messages = recent.messages;
-    hasMoreOlder = recent.hasMoreOlder;
-    if (recent.truncated) gapBefore = messages[0]?.createdAt ?? minCreatedAt;
+    const maxMessages = Math.max(1, input.maxMessages ?? CLOUD_HISTORY_HOT_WINDOW_MESSAGES);
+    const maxWindow = Math.max(1, input.maxPages ?? CLOUD_HISTORY_HOT_WINDOW_MAX_PAGES) * 100;
+    const all = await readAllRoomMessages(input.api, input.roomId, input.botActorId, { complete: true });
+    const firstRecent = all.findIndex(message => message.createdAt >= minCreatedAt);
+    const start = Math.max(Math.min(firstRecent < 0 ? all.length : firstRecent, all.length - maxMessages), all.length - maxWindow, 0);
+    messages = all.slice(start);
+    hasMoreOlder = start > 0;
+    if (hasMoreOlder) gapBefore = messages[0]?.createdAt;
   }
   const readClearBoundary = () => input.host.sessionClearedAt?.(input.sessionId) ?? Promise.resolve(null);
-  const clearFloor = typeof input.minClearedAtMs === 'number' && Number.isSafeInteger(input.minClearedAtMs) && input.minClearedAtMs > 0
-    ? input.minClearedAtMs : null;
-  const mergeClearBoundary = (dbBoundary: number | null): number | null => {
-    if (dbBoundary === null) return clearFloor;
-    return clearFloor === null ? dbBoundary : Math.max(dbBoundary, clearFloor);
-  };
+  const clearFloor = resolveClearFloor(input.minClearedAtMs);
   if (!messages.length) {
     const initialClearBoundary = await readClearBoundary();
     fence.assertCurrent();
-    const effectiveClear = mergeClearBoundary(initialClearBoundary);
-    if (effectiveClear !== null && gapBefore !== undefined && gapBefore <= effectiveClear) {
+    const effectiveClear = mergeClearBoundary(initialClearBoundary, clearFloor);
+    if (effectiveClear !== null && mode !== 'incremental' && gapBefore !== undefined && gapBefore <= effectiveClear) {
       hasMoreOlder = false;
       gapBefore = undefined;
     }
@@ -587,16 +731,20 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
         entry.localPrunedBefore = Math.max(entry.localPrunedBefore ?? boundary, boundary);
       }, { required: true });
     }
-    return { inserted: 0, hasMoreOlder, maxInsertedCreatedAt: null };
+    return {
+      inserted: 0,
+      hasMoreOlder,
+      maxInsertedCreatedAt: null,
+      ...(input.collectSeenIds ? { seenIds: new Set<string>() } : {}),
+    };
   }
   const [local, initialClearBoundary] = await Promise.all([
     input.host.localMessageTimes(input.sessionId, messages[0]!.createdAt),
     readClearBoundary(),
   ]);
   fence.assertCurrent();
-  let dbClearedAt = initialClearBoundary;
-  let clearedAt = mergeClearBoundary(dbClearedAt);
-  if (clearedAt !== null && messages[0]!.createdAt <= clearedAt) {
+  const clearedAt = mergeClearBoundary(initialClearBoundary, clearFloor);
+  if (clearedAt !== null && mode !== 'incremental' && messages[0]!.createdAt <= clearedAt) {
     hasMoreOlder = false;
     if (gapBefore !== undefined && gapBefore <= clearedAt) gapBefore = undefined;
   }
@@ -607,64 +755,26 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
       entry.localPrunedBefore = Math.max(entry.localPrunedBefore ?? boundary, boundary);
     }, { required: true });
   }
-  const isCleared = (createdAt: number) => clearedAt !== null && createdAt <= clearedAt;
-  const known = new Set(local.flatMap(row => historyRoomId(row.clientId) ?? []));
-  const present = new Set(local.flatMap(row => row.removed || historyRoomId(row.clientId) ? [] : [`${row.role}:${row.createdAt}`]));
-  const removed = removedCloudHistoryIds(local, messages, new Set(hasMoreOlder ? [messages[0]!.createdAt] : []));
-  let inserted = 0;
-  let maxInsertedCreatedAt: number | null = null;
-  for (const message of messages) {
-    if (isCleared(message.createdAt) || removed.has(message.id)
-      || known.has(message.id) || present.has(`${message.role}:${message.createdAt}`)) continue;
-    fence.assertCurrent();
-    const attachments: CompanionHistoryAttachment[] = [];
-    const missing: string[] = [];
-    for (const file of message.attachments ?? []) {
-      try {
-        if (!input.download) throw new Error('DOWNLOAD_UNAVAILABLE');
-        attachments.push(await input.download(input.roomId, file.mediaId));
-      } catch (error) {
-        if (isTransientAttachmentFailure(error)) throw error;
-        missing.push(file.name);
-        input.log?.warn('Companion history attachment not brought over', { code: errorCode(error) });
-      }
-      fence.assertCurrent();
-    }
-    if (message.attachments?.length && input.host.sessionClearedAt) {
-      dbClearedAt = await readClearBoundary();
-      clearedAt = mergeClearBoundary(dbClearedAt);
-      fence.assertCurrent();
-      if (isCleared(message.createdAt)) continue;
-    }
-    const text = [message.text, ...missing.map(name => `[附件: ${name}]`)].filter(Boolean).join('\n');
-    let skipCleared = false;
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        await input.host.insertHistory(input.sessionId, { clientId: `${COMPANION_HISTORY_CLIENT_PREFIX}${message.id}`,
-          role: message.role, text, createdAt: message.createdAt, ...(attachments.length ? { attachments } : {}),
-          ...(input.host.sessionClearedAt ? { expectedClearBoundaryMs: dbClearedAt } : {}) }, fence);
-        break;
-      } catch (error) {
-        if (structuredErrorCode(error) !== 'REMOTE_OPTIMISTIC_INPUT_CLEARED') throw error;
-        const previousClearedAt = dbClearedAt;
-        dbClearedAt = await readClearBoundary();
-        clearedAt = mergeClearBoundary(dbClearedAt);
-        fence.assertCurrent();
-        if (isCleared(message.createdAt)) {
-          skipCleared = true;
-          break;
-        }
-        if (attempt >= 2 || dbClearedAt === previousClearedAt) throw error;
-      }
-    }
-    if (skipCleared) continue;
-    inserted += 1;
-    maxInsertedCreatedAt = maxInsertedCreatedAt === null
-      ? message.createdAt
-      : Math.max(maxInsertedCreatedAt, message.createdAt);
-  }
-  fence.assertCurrent();
-  return { inserted, hasMoreOlder, maxInsertedCreatedAt };
+  const { inserted, maxInsertedCreatedAt } = await writeCloudHistoryMessages({
+    host: input.host,
+    sessionId: input.sessionId,
+    roomId: input.roomId,
+    messages,
+    local,
+    initialClearBoundary,
+    clearFloor,
+    incompleteTimes: new Set(hasMoreOlder ? [messages[0]!.createdAt] : []),
+    ...(input.exactIds ? { exactIds: input.exactIds } : {}),
+    fence,
+    ...(input.download ? { download: input.download } : {}),
+    ...(input.log ? { log: input.log } : {}),
+  });
+  return {
+    inserted,
+    hasMoreOlder,
+    maxInsertedCreatedAt,
+    ...(input.collectSeenIds ? { seenIds: new Set(messages.map(message => message.id)) } : {}),
+  };
 }
 
 export async function importCloudHistory(input: CloudHistoryImportInput): Promise<number> {

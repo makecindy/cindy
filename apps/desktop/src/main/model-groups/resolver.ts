@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { classifyVisionCapability, isByokProviderId, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 
+import { offersFastMode } from '@cindy/maker-shared/agent-capabilities';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   hasResolvedPluginWindowModels,
@@ -56,6 +57,8 @@ import {
   type ModelGroupCandidateFacts,
   type ModelGroupCandidateFactsOptions,
   type ModelGroupInnerQuota,
+  type ModelGroupQuotaLimit,
+  type ModelGroupRemoteUnavailableReason,
 } from './pick.js';
 import { routeQualityPenalty } from './routeQuality.js';
 import { routeSourceCooldownUntil } from './sourceCooldown.js';
@@ -65,6 +68,7 @@ import type { ModelGroupStatefulPick, ModelGroupStatefulPickInput } from './turn
 
 export interface ModelGroupLocalAccountFact {
   available: boolean;
+  quotaLimit?: ModelGroupQuotaLimit;
   label: string;
   running?: number;
   payAsYouGo?: boolean;
@@ -111,7 +115,7 @@ export interface ModelGroupResolverDeps {
   config(): ModelGroupsConfig;
   views(): Promise<ProviderView[]>;
   pluginEngines?(): readonly PluginEngineView[];
-  refreshPluginEngineModels?(providerId: string): Promise<void> | undefined;
+  refreshPluginEngineModels?(providerId: string, model: string): Promise<void> | undefined;
   remotePluginEngines?(agentDeviceId: string): Promise<readonly PluginEngineView[]>;
   remoteInvocable?(providerId: string, model?: string): boolean;
   agents(): readonly string[];
@@ -161,6 +165,7 @@ export interface ModelGroupResolverDeps {
   remoteWaitMs?: number;
   scope(): string;
   recordDecision?(selection: ModelGroupResolveRequest['selection'], result: ModelGroupResolveResult): void;
+  reportUnavailableRemoteSources?(reasons: readonly ModelGroupRemoteUnavailableReason[]): void;
   now(): number;
   sshFilter?(sshHostId: string, candidate: ModelGroupCandidate, view: ProviderView | undefined): Promise<boolean> | boolean;
   sshCodexViews?(sshHostId: string): Promise<ProviderView[] | null>;
@@ -549,6 +554,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       const sshAllowed = !sshHostId
         ? true
         : !agentDeviceId && (!deps.sshFilter || await Promise.resolve(deps.sshFilter(sshHostId, candidate, view)).catch(() => false));
+      const remoteHarnessReady = !agentDeviceId
+        || (await remoteSource?.harness.get(remoteHarnessKey(agentDeviceId, agent))) !== false;
       const baseAvailable = sshAllowed
         && (inner?.providerGroupMemberAvailable || !view || !!agentDeviceId || useSshCodex || !!candidate.accountId || deps.localCandidateAvailable?.(view, agent, candidate.model) !== false)
         && (poolFact === null || poolFact.available)
@@ -558,7 +565,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             localAgents: () => agents,
             locations: async () => resolvedLocations,
             remoteViews: async () => remoteViews,
-          }) && (await remoteSource?.harness.get(remoteHarnessKey(agentDeviceId, agent))) !== false
+          }) && remoteHarnessReady
         : useSshCodex
           ? !!sshCodex && isPluginModelPickerRouteAvailable(exact, sshCodex, ['codex'])
           : installed.get(agent) === true && isPluginModelPickerRouteAvailable(exact, views, agents));
@@ -581,6 +588,16 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         ? await deps.localSubscriptionQuota?.(view, quotaAccountId, now, quota, candidate.model, reservePercent)
         : null;
       const available = structurallyAvailable && subscriptionQuota?.available !== false;
+      const quotaLimit = !available && remoteAllowed && !mergedAlias && baseAvailable && candidate.accountId
+        ? accountFact?.quotaLimit : undefined;
+      const remoteUnavailableReason: ModelGroupRemoteUnavailableReason | undefined = !agentDeviceId || available || candidate.off
+        ? undefined
+        : !resolvedLocations ? 'locations-unread'
+          : !resolvedLocations.locations.some((item) => item.agentDeviceId === agentDeviceId) ? 'not-listed'
+            : !remoteViews ? 'catalog-unread'
+              : poolFact?.available === false ? 'accounts-unavailable'
+                : !remoteHarnessReady ? 'engine-not-ready'
+                  : 'model-not-selectable';
       const ownRemoteSubscription = isSameAccountRemoteOpenAiSubscription(agentDeviceId, view);
       const credits = !payAsYouGo && (ownRemoteSubscription
         ? (view?.subscriptionAccountKeys?.length ?? 0) < 2 && poolFact?.credits === true
@@ -588,6 +605,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       const effectiveWindows = subscriptionQuota?.windows ?? (poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null));
       return {
         available,
+        ...(quotaLimit ? { quotaLimit } : {}),
+        ...(remoteUnavailableReason ? { remoteUnavailableReason } : {}),
         ...(() => {
           const supportedEfforts = available
             ? (model?.efforts ?? []).filter((value) =>
@@ -814,6 +833,9 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           && engineAvailable;
         const baseEligible = sourceEligible && modelAllowed;
         const supportedEfforts = (modelEntry?.efforts ?? []).filter(isPluginEngineEffort);
+        const wantedFast = route.parent || route.strategy === 'expiring' || candidate.via?.strategy === 'expiring'
+          ? context?.fastMode : undefined;
+        const fastMode = wantedFast && offersFastMode(modelEntry?.speeds, wantedFast) ? wantedFast : undefined;
         const detail = engine?.reportedModelDetails?.find((item) => item.modelId === candidate.model);
         const acceptsImage = acpCandidateAcceptsImage(detail, candidate.model);
         const buildFact = (probeAvailable: boolean): ModelGroupCandidateFacts => {
@@ -837,7 +859,10 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             : undefined;
           return {
             available,
+            ...(!available && baseEligible && effectiveAccountFact?.quotaLimit
+              ? { quotaLimit: effectiveAccountFact.quotaLimit } : {}),
             ...(effort ? { effort } : {}),
+            ...(available && fastMode ? { fastMode } : {}),
             modelName,
             sourceName: finalSourceName,
             windows: poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null),
@@ -850,7 +875,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           };
         };
         const refresh = sourceEligible && !agentDeviceId && !refreshed && engine?.accounts
-          ? deps.refreshPluginEngineModels?.(candidate.providerId) : undefined;
+          ? deps.refreshPluginEngineModels?.(candidate.providerId, candidate.model) : undefined;
         if (refresh) {
           const unavailable = { ...buildFact(false), available: false };
           const ready = refresh.then(() => true, () => false);
@@ -1080,6 +1105,10 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     ];
     if (scope !== deps.scope()) return { outcome: 'unavailable', groupName, trace: [] };
     if (picked.index === null) {
+      if (request.dryRun !== true && request.passiveQuota !== true) {
+        const reasons = facts.flatMap((fact) => fact.remoteUnavailableReason ?? []);
+        if (reasons.length > 0) deps.reportUnavailableRemoteSources?.(reasons);
+      }
       const creditsExcludedSources = picked.creditsExcludedIndices?.map(index => {
         const { providerId, accountId } = route.candidates[index];
         return {

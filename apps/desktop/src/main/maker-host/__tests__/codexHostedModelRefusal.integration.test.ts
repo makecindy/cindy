@@ -212,7 +212,7 @@ it('authorizes hosted Guardian reviews only through the registered main model', 
   }
 }, 15_000);
 
-it('routes authorized hosted native OpenAI image requests without granting conversation or other provider access', async () => {
+it.each(['openai', 'openai-secondary'])('routes authorized hosted native OpenAI image requests for %s only within its image grant', async providerId => {
   const forwarded: Array<{ path: string; model: string }> = [];
   const api = createServer(async (req, res) => {
     const parts: Buffer[] = [];
@@ -230,12 +230,14 @@ it('routes authorized hosted native OpenAI image requests without granting conve
   fixture.upstream = 'http://127.0.0.1:' + (api.address() as AddressInfo).port;
   const openai = BUNDLED_CATALOG.providers.find(provider => provider.id === 'openai')!;
   const text = { ...openai.models.codex![0], id: 'synthetic-text', name: 'Synthetic text', contextWindow: 272000, efforts: [], defaultEffort: null };
-  const image = { id: 'openai/gpt-image-2', name: 'GPT Image Gen', mode: 'image_generation' as const,
+  const image = { id: providerId + '/gpt-image-2', name: 'GPT Image Gen', mode: 'image_generation' as const,
     modalities: { input: ['text', 'image'], output: ['image'] } };
-  const builtin = { ...openai, models: { codex: [text] }, imageModels: [image],
+  const subscription = { ...openai, id: providerId,
+    ...(providerId === 'openai' ? {} : { source: 'user' as const, auth: { method: 'oauth' as const, native: 'codex' as const } }),
+    models: { codex: [text] }, imageModels: [image],
     routing: { codex: { ...openai.routing.codex!, upstream: fixture.upstream } } };
-  const other = { ...builtin, id: 'synthetic-other', imageModels: [{ ...image, id: 'synthetic-other/gpt-image-2' }] };
-  fixture.catalog = { ...BUNDLED_CATALOG, modelRegistry: undefined, providers: [builtin, other] };
+  const other = { ...subscription, auth: openai.auth, id: 'synthetic-other', imageModels: [{ ...image, id: 'synthetic-other/gpt-image-2' }] };
+  fixture.catalog = { ...BUNDLED_CATALOG, modelRegistry: undefined, providers: [subscription, other] };
   const { configureOwnerContext } = await import('../../ownerContext.js');
   configureOwnerContext({ read: () => ({ dataOwnerId: 'synthetic-image-owner', generation: 1, boundaryPending: false }), fallbackBaseDir: tmpdir });
   const { setModelsDisabled } = await import('../model-disable-store.js');
@@ -244,9 +246,9 @@ it('routes authorized hosted native OpenAI image requests without granting conve
   const authorized = new Set([text.id, image.id]);
   const checked: string[] = [];
   let revokeBeforeDispatch = false;
-  const binding = sessions.bindHostedSessionProvider('image-session', 'openai', (provider, model) => {
+  const binding = sessions.bindHostedSessionProvider('image-session', providerId, (provider, model) => {
     checked.push(model);
-    const allowed = provider === 'openai' && authorized.has(model);
+    const allowed = provider === providerId && authorized.has(model);
     if (revokeBeforeDispatch && model === image.id && allowed) {
       revokeBeforeDispatch = false;
       queueMicrotask(() => authorized.delete(image.id));
@@ -296,15 +298,21 @@ it('routes authorized hosted native OpenAI image requests without granting conve
     await denied('/responses', image.id);
     await denied('/responses', 'gpt-image-2');
     await denied('/images/generations', 'unknown-image');
-    await denied('/images/edits', 'other/gpt-image-2');
+    await denied('/images/edits', providerId === 'openai' ? 'openai-secondary/gpt-image-2' : 'openai/gpt-image-2');
     await denied('/images/generations', text.id);
     await denied('/images/generations', 'gpt-image-2', 'other-thread');
-    fixture.catalog = { ...fixture.catalog, providers: [{ ...builtin, imageModels: [{ ...image, disabled: true }] }, other] };
+    if (providerId !== 'openai') {
+      fixture.catalog = { ...fixture.catalog, providers: [{ ...subscription, subscriptionPool: 'openai' }, other] };
+      await denied('/images/generations', 'gpt-image-2');
+      fixture.catalog = { ...fixture.catalog, providers: [{ ...subscription, auth: openai.auth }, other] };
+      await denied('/images/edits', image.id);
+    }
+    fixture.catalog = { ...fixture.catalog, providers: [{ ...subscription, imageModels: [{ ...image, disabled: true }] }, other] };
     await denied('/images/generations', 'gpt-image-2');
-    fixture.catalog = { ...fixture.catalog, providers: [builtin, other] };
-    setModelsDisabled('openai', [image.id], true);
+    fixture.catalog = { ...fixture.catalog, providers: [subscription, other] };
+    setModelsDisabled(providerId, [image.id], true);
     await denied('/images/edits', image.id);
-    setModelsDisabled('openai', [image.id], false);
+    setModelsDisabled(providerId, [image.id], false);
     authorized.delete(image.id);
     await denied('/images/generations', 'gpt-image-2');
     await denied('/images/edits', image.id);
@@ -319,7 +327,7 @@ it('routes authorized hosted native OpenAI image requests without granting conve
     binding.release();
     await denied('/images/generations', 'gpt-image-2');
   } finally {
-    setModelsDisabled('openai', [image.id], false);
+    setModelsDisabled(providerId, [image.id], false);
     await proxy.disposeCodexProxy();
     proxy.unregister('image-session');
     proxy.unregister('other-session');

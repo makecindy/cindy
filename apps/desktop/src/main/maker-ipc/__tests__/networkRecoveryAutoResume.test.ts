@@ -1142,6 +1142,162 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(h.service.waitingCount).toBe(0);
     expect(h.activeTimers()).toHaveLength(0);
   });
+
+  it('does not resurrect attempt budget or schedule probes when invalidated during capacity-wait continueSession', async () => {
+    let releaseContinue!: (outcome: 'capacity-wait' | 'resumed') => void;
+    const h = createHarness({
+      probeConnectivity: vi.fn(async () => true),
+      continueSession: vi.fn(
+        () => new Promise<'capacity-wait' | 'resumed'>((resolve) => { releaseContinue = resolve; }),
+      ),
+    });
+
+    const tok = h.nextToken();
+    expect(
+      h.service.restore('budget-session', tok, {
+        reason: 'network',
+        firstFailedAt: 1_000_000,
+        expiresAt: 1_000_000 + NETWORK_RECOVERY_MAX_WAIT_MS,
+        onlineAttempts: NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS - 1,
+      }),
+    ).toBe(true);
+
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(1);
+
+    h.service.noteUserAction('budget-session');
+    expect(h.service.getRecoveryBudget('budget-session')).toBeNull();
+
+    releaseContinue('capacity-wait');
+    await h.flushMicrotasks();
+
+    expect(h.service.getRecoveryBudget('budget-session')).toBeNull();
+    expect(h.service.hasWaitingSession('budget-session')).toBe(false);
+    expect(h.activeTimers()).toHaveLength(0);
+
+    const h2 = createHarness({
+      probeConnectivity: vi.fn(async () => true),
+      continueSession: vi.fn(
+        () => new Promise<'capacity-wait' | 'resumed'>((resolve) => { releaseContinue = resolve; }),
+      ),
+    });
+    const tok2 = h2.nextToken();
+    expect(
+      h2.service.restore('suspend-session', tok2, {
+        reason: 'network',
+        firstFailedAt: 1_000_000,
+        expiresAt: 1_000_000 + NETWORK_RECOVERY_MAX_WAIT_MS,
+        onlineAttempts: NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS - 1,
+      }),
+    ).toBe(true);
+    await h2.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    h2.service.suspend();
+    releaseContinue('capacity-wait');
+    await h2.flushMicrotasks();
+
+    expect(h2.service.getRecoveryBudget('suspend-session')).toBeNull();
+    expect(h2.service.hasWaitingSession('suspend-session')).toBe(false);
+    expect(h2.activeTimers()).toHaveLength(0);
+  });
+
+  it('drops stale offline connectivity probes without clobbering newer recovery or re-arming after user action or suspend', async () => {
+    let releaseProbe!: (online: boolean) => void;
+    const h = createHarness({
+      probeConnectivity: vi.fn(() => new Promise<boolean>((resolve) => { releaseProbe = resolve; })),
+    });
+    const tok1 = h.nextToken();
+    const pending1 = h.service.onRecoverableError('s1', { code: 'LAZY_CREATE_FAILED', message: 'failed' }, tok1);
+    await h.flushMicrotasks();
+    h.service.noteUserAction('s1');
+    releaseProbe(false);
+    await expect(pending1).resolves.toBe(false);
+    expect(h.deps.arm).not.toHaveBeenCalled();
+    expect(h.service.hasWaitingSession('s1')).toBe(false);
+
+    const h2 = createHarness({
+      probeConnectivity: vi.fn(() => new Promise<boolean>((resolve) => { releaseProbe = resolve; })),
+    });
+    const tok2 = h2.nextToken();
+    const pending2 = h2.service.onRecoverableError('brand-new', { code: 'LAZY_CREATE_FAILED', message: 'failed' }, tok2);
+    await h2.flushMicrotasks();
+    h2.service.suspend();
+    releaseProbe(false);
+    await expect(pending2).resolves.toBe(false);
+    expect(h2.deps.arm).not.toHaveBeenCalled();
+    expect(h2.deps.cancel).not.toHaveBeenCalled();
+
+    let releaseSave!: (saved: boolean) => void;
+    const h3 = createHarness({
+      probeConnectivity: vi.fn(() => new Promise<boolean>((resolve) => { releaseProbe = resolve; })),
+      saveWait: vi.fn(() => new Promise<boolean>((resolve) => { releaseSave = resolve; })),
+    });
+    const staleTok = h3.nextToken();
+    const freshTok = h3.nextToken();
+    const stalePending = h3.service.onRecoverableError('s3', { code: 'LAZY_CREATE_FAILED', message: 'failed' }, staleTok);
+    await h3.flushMicrotasks();
+    const freshPending = h3.service.onRecoverableError('s3', { message: 'ECONNREFUSED' }, freshTok);
+    await h3.flushMicrotasks();
+
+    releaseProbe(false);
+    await expect(stalePending).resolves.toBe(false);
+    releaseSave(true);
+    await expect(freshPending).resolves.toBe(true);
+    expect(h3.service.hasWaitingSession('s3')).toBe(true);
+    expect(h3.deps.arm).toHaveBeenCalledExactlyOnceWith('s3', freshTok, expect.any(Number), 'network');
+  });
+
+  it('keeps the newer connectivity-probed recovery when an older overlapping probe completes first', async () => {
+    const releases: Array<(online: boolean) => void> = [];
+    let currentToken = 0;
+    const h = createHarness({
+      probeConnectivity: vi.fn(() => new Promise<boolean>((resolve) => { releases.push(resolve); })),
+      arm: vi.fn((_id, token) => token === currentToken),
+      isCurrent: vi.fn((_id, token) => token === currentToken),
+    });
+
+    const olderTok = h.nextToken();
+    currentToken = olderTok;
+    const olderPending = h.service.onRecoverableError('s1', { code: 'LAZY_CREATE_FAILED', message: 'failed' }, olderTok);
+    await h.flushMicrotasks();
+
+    const newerTok = h.nextToken();
+    currentToken = newerTok;
+    const newerPending = h.service.onRecoverableError('s1', { code: 'REHYDRATE_FAILED', message: 'failed' }, newerTok);
+    await h.flushMicrotasks();
+    expect(releases).toHaveLength(2);
+
+    releases[0](false);
+    await expect(olderPending).resolves.toBe(false);
+    expect(h.deps.arm).not.toHaveBeenCalled();
+
+    releases[1](false);
+    await expect(newerPending).resolves.toBe(true);
+    expect(h.deps.arm).toHaveBeenCalledExactlyOnceWith('s1', newerTok, expect.any(Number), 'network');
+    expect(h.deps.cancel).toHaveBeenCalledExactlyOnceWith('s1', olderTok);
+    expect(h.service.hasWaitingSession('s1')).toBe(true);
+    expect(h.activeTimers()).toHaveLength(1);
+  });
+
+  it('does not cancel a suspended wait when in-flight isEligible returns false', async () => {
+    let releaseEligible!: (eligible: boolean) => void;
+    let deferEligible = false;
+    const h = createHarness({
+      probeConnectivity: vi.fn(async () => true),
+      isEligible: vi.fn(async () => {
+        if (!deferEligible) return true;
+        return new Promise<boolean>((resolve) => { releaseEligible = resolve; });
+      }),
+    });
+    const tok = h.nextToken();
+    await h.service.onRecoverableError('s1', { message: 'ECONNREFUSED' }, tok);
+    deferEligible = true;
+    await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
+
+    h.service.suspend();
+    releaseEligible(false);
+    await h.flushMicrotasks();
+    expect(h.deps.cancel).not.toHaveBeenCalled();
+  });
 });
 
 describe('createNetworkRecoveryStore', () => {
@@ -2277,6 +2433,8 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     'authority remote provider queued input Continue',
     'authority remote provider queued input replay',
     'authority remote provider queued input image',
+    'authority before enqueue queued input image',
+    'authority before enqueue queued input failed image',
     'authority capture failure',
     'local shared-provider reachable',
     'local shared-provider unreachable',
@@ -2343,7 +2501,9 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     const inputWakeup = placement.endsWith('input wakeup');
     const inputContinue = placement.endsWith('input Continue');
     const inputReplay = placement.endsWith('input replay');
-    const inputImage = placement.endsWith('input image');
+    const failedImage = placement.endsWith('input failed image');
+    const inputImage = failedImage || placement.endsWith('input image');
+    const admission = Promise.withResolvers<void>();
     const initialGate = Promise.withResolvers<void>();
     const initialGateReached = Promise.withResolvers<void>();
     const blockBatch = async () => {
@@ -2376,7 +2536,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     let leadPlan = false;
     let autoResumeEnabled = !updateMarkerOnly;
     let assertWorkerCurrent: (() => Promise<void>) | undefined;
-    const dispatchWorkerTask = vi.fn(async (params: { hostContinuation: (item: AgentInputQueuedMessage) => boolean }, assertCurrent: () => Promise<void>) => {
+    const dispatchWorkerTask = vi.fn(async (params: { hostContinuation: (item: AgentInputQueuedMessage) => boolean | Promise<boolean> }, assertCurrent: () => Promise<void>) => {
       assertWorkerCurrent = assertCurrent;
       if (changesLeadPermission) leadPermission = 'bypassPermissions';
       if (changesLeadPlan) leadPlan = true;
@@ -2399,10 +2559,12 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       }
       if (beforeEnqueue) await blockBatch();
       if (disabledBeforeEnqueue) autoResumeEnabled = false;
-      const queued = params.hostContinuation({
+      const decision = params.hostContinuation({
         ...makeQueuedItem('startup-continue', CONTINUE_AFTER_APP_EXIT_PROMPT),
         origin: { ...leadOrigin, displayText: CONTINUE_AFTER_APP_EXIT_PROMPT },
       });
+      admission.resolve();
+      const queued = await decision;
       if (afterEnqueue) await blockBatch();
       return { dispatched: false, queued, queueHeld: placement === 'held after enqueue' };
     });
@@ -2555,6 +2717,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
             }];
           }
           const enqueueCalls = inputImage ? vi.spyOn(coordinator, 'enqueue') : undefined;
+          const startupEnqueue = inputImage ? vi.spyOn(coordinator, 'enqueueStartupInterruptedContinuation') : undefined;
           const prepare = async () => {
             preparing.resolve();
             await ready.promise;
@@ -2574,6 +2737,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
               ? { model: { id: 'fixture-model' }, row: { orcaRole: 'worker' }, beforeRead: prepare }
               : undefined,
             wasPersisted: (_id, clientId) => inputReplay && clientId === newInput.clientId,
+            holdStartupImageCheck: entry.holdStartupImageCheck,
             noteStartupUserInput: entry.noteStartupUserInput,
             prepareAutoTitle: async () => { if (!inputImage) await prepare(); return () => {}; },
             assertBotDmThreadInputAllowed: async () => {
@@ -2602,8 +2766,9 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
           else await preparing.promise;
           if (noCandidates) expect(readSession).toHaveBeenCalledTimes(readsBeforeSend);
           if (inputImage) {
-            expect(runner.isCovering(sessionId)).toBe(false);
+            expect(runner.isCovering(sessionId)).toBe(true);
             expect(enqueueCalls).not.toHaveBeenCalled();
+            expect(dispatched).not.toHaveBeenCalled();
           }
 
           online = true;
@@ -2618,6 +2783,22 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
             if (timers.size > 0) tick();
           }
 
+          if (beforeEnqueue && inputImage) {
+            await admission.promise;
+            expect(startupEnqueue).not.toHaveBeenCalled();
+            expect(runner.isCovering(sessionId)).toBe(true);
+            expect(coordinator.hasActiveDispatchedTurn(sessionId)).toBe(false);
+            expect(coordinator.getProjection(sessionId).pendingQueue).toHaveLength(0);
+            if (failedImage) {
+              ready.reject(new Error('route unavailable'));
+              await expect(result).resolves.toMatchObject({ error: expect.objectContaining({ message: 'route unavailable' }) });
+              await expect(settled.promise).resolves.toBe(true);
+              await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
+              expect(dispatched.mock.calls[0]?.[0].content).toContain(CONTINUE_AFTER_APP_EXIT_PROMPT);
+              runner.cancel();
+              return;
+            }
+          }
           const preservesStartup = inputAutomatic || inputDenied || inputReplay || inputScheduler || inputWakeup
             || inputContinue || ordinaryInput || afterEnqueue;
           if (preservesStartup) {
@@ -2630,7 +2811,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
             expect(dispatched.mock.calls[0]?.[0].content).toContain(CONTINUE_AFTER_APP_EXIT_PROMPT);
             entry.noteStartupUserInput(sessionId, 'input after startup enqueue', 'later-input');
             expect(runner.isCovering(sessionId)).toBe(true);
-          } else if (!noCandidates) {
+          } else if (!noCandidates && !inputImage) {
             expect(runner.isCovering(sessionId)).toBe(false);
             if (!atCandidate && !atClassifiedCandidate) await expect(settled.promise).resolves.toBe(false);
             expect(dispatchWorkerTask).toHaveBeenCalledTimes(beforeEnqueue ? 1 : 0);
@@ -2645,6 +2826,14 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
             await expect(result).resolves.toMatchObject({ error: expect.objectContaining({ message: 'provider preparation failed' }) });
           } else if (!inputDenied) {
             await expect(result).resolves.toHaveProperty('value');
+          }
+          if (inputImage) {
+            await expect(settled.promise).resolves.toBe(false);
+            expect(runner.isCovering(sessionId)).toBe(false);
+            expect(dispatchWorkerTask).toHaveBeenCalledTimes(beforeEnqueue ? 1 : 0);
+            expect(broadcastPatch).toHaveBeenLastCalledWith(sessionId, {
+              interruptedTurnStartedAt: row.activeTurnStartedAt, autoContinuePending: false,
+            });
           }
           if (ordinaryInput || afterEnqueue) {
             await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sessionId)).toBe(true));
@@ -3880,4 +4069,119 @@ describe('resolveQuitSnapshotBudget', () => {
       ),
     ).toBeNull();
   });
+});
+
+it('projects only settled startup interruptions, with Worker turns grouped under an actionable Lead', async () => {
+  const ids = ['worker1', 'worker2', 'lead', 'provider-wait', 'parked', 'accepted', 'stopped',
+    'sent', 'archived', 'question', 'reported', 'missing-lead', 'invisible'];
+  const rows = ids.map((sessionId, index) => ({ sessionId, startedAt: index + 1 }));
+  const waiting = new Set(['provider-wait']);
+  const parked = new Set(['parked']);
+  const accepted = new Set(['accepted']);
+  let decided = false;
+  const rowsById = new Map(rows.map(({ sessionId, startedAt }) => [sessionId, {
+    status: sessionId === 'archived' ? 'archived' : 'active',
+    title: sessionId,
+    source: 'desktop',
+    workingDir: '/project',
+    activeTurnStartedAt: startedAt,
+    userSendAt: sessionId === 'sent' ? 100 : startedAt,
+    orcaRole: /^(worker|reported|missing-lead|invisible)/.test(sessionId) ? 'worker' : null,
+  }]));
+  const getSessionRowSnapshotStrict = vi.fn(async (id: string) => rowsById.get(id));
+  const database = {};
+  const entry = loadStartupInterruptedEntry({
+    activeOwnerScopeKey: () => 'owner',
+    getCurrentDbClientSnapshot: () => database,
+    isAppSessionBoundaryPending: () => false,
+    startupAutoResumeState: { scope: 'owner', get decided() { return decided; } },
+    listInterruptedPendingRows: async () => rows,
+    findInterruptedAwaitingAnswerCards: async () => new Map([['question', 'request']]),
+    hasPendingAgentInteractionForSession: () => false,
+    isSessionSharedTaskActive: () => false,
+    hasStartupAutoResumeStopped: async (id: string) => id === 'stopped',
+    startupAutoContinuePending: { hasResponsibility: (id: string) => accepted.has(id) },
+    activeStartupAutoResumeRunner: { isWaitingForNetwork: (id: string) => waiting.has(id) },
+    hasSavedOrActiveNetworkRecoveryWait: (id: string) => parked.has(id),
+    hasSavedOrActiveUsageLimitWait: () => false,
+    goalStartupResumeObserver: null,
+    agentInputCoordinatorHolder: null,
+    getSessionRowSnapshotStrict,
+    getSessionInterruptionBootAt: () => 50,
+    sessionTurnActivityTracker: { isSessionInTurn: () => false },
+    getWorkerLink: async ({ workerSessionId }: { workerSessionId: string }) => ({
+      leadSessionId: ['missing-lead', 'invisible'].includes(workerSessionId) ? 'unavailable' : 'lead',
+    }),
+    listWorkersByLead: async () => ids.map(sessionId => ({
+      sessionId, status: sessionId === 'reported' ? 'done' : 'running',
+    })),
+    readRemoteBotSessionAccess: async (id: string) => id === 'invisible' ? 'hidden' : 'ordinary',
+  });
+  expect(await entry.readActivity()).toEqual({ waiting: true, unresolved: null, tasks: [] });
+  expect(getSessionRowSnapshotStrict).not.toHaveBeenCalled();
+  decided = true;
+  const initial = await entry.readActivity();
+  expect(initial.waiting).toBe(true);
+  expect(initial.tasks.map(task => [task.sessionId, task.interruptions.length])).toEqual([
+    ['lead', 3], ['missing-lead', 1],
+  ]);
+  waiting.clear();
+  parked.clear();
+  accepted.clear();
+  const settled = await entry.readActivity();
+  expect(settled.waiting).toBe(false);
+  expect(settled.tasks.map(task => task.sessionId)).toEqual(['accepted', 'parked', 'provider-wait', 'lead', 'missing-lead']);
+  rowsById.delete('worker2');
+  expect((await entry.readActivity()).tasks.find(task => task.sessionId === 'lead')?.interruptions).toHaveLength(2);
+});
+
+it('lists tasks stopped on a startup question for the phone without adding them to interruption notices', async () => {
+  const ids = ['broken', 'asked', 'worker-q', 'archived-q', 'hidden-q', 'shared-q', 'waiting-q'];
+  let rows = ids.map((sessionId, index) => ({ sessionId, startedAt: index + 1 }));
+  const rowsById = new Map([...rows, { sessionId: 'lead-q', startedAt: 0 }].map(({ sessionId, startedAt }) => [sessionId, {
+    status: sessionId === 'archived-q' ? 'archived' : 'active',
+    title: sessionId,
+    source: 'desktop',
+    workingDir: '/project',
+    activeTurnStartedAt: startedAt,
+    userSendAt: startedAt,
+    orcaRole: sessionId === 'worker-q' ? 'worker' : null,
+  }]));
+  const entry = loadStartupInterruptedEntry({
+    activeOwnerScopeKey: () => 'owner',
+    getCurrentDbClientSnapshot: () => rowsById,
+    isAppSessionBoundaryPending: () => false,
+    startupAutoResumeState: { scope: 'owner', decided: true },
+    listInterruptedPendingRows: async () => rows,
+    findInterruptedAwaitingAnswerCards: async () => new Map(ids.filter(id => id !== 'broken').map(id => [id, `${id}-card`])),
+    hasPendingAgentInteractionForSession: () => false,
+    isSessionSharedTaskActive: (id: string) => id === 'shared-q',
+    hasStartupAutoResumeStopped: async () => false,
+    startupAutoContinuePending: { hasResponsibility: () => false },
+    activeStartupAutoResumeRunner: { isWaitingForNetwork: () => false },
+    hasSavedOrActiveNetworkRecoveryWait: (id: string) => id === 'waiting-q',
+    hasSavedOrActiveUsageLimitWait: () => false,
+    goalStartupResumeObserver: null,
+    agentInputCoordinatorHolder: null,
+    getSessionRowSnapshotStrict: async (id: string) => rowsById.get(id),
+    getSessionInterruptionBootAt: () => 50,
+    sessionTurnActivityTracker: { isSessionInTurn: () => false },
+    getWorkerLink: async () => ({ leadSessionId: 'lead-q' }),
+    listWorkersByLead: async () => [{ sessionId: 'worker-q', status: 'running' }],
+    readRemoteBotSessionAccess: async (id: string) => id === 'hidden-q' ? 'hidden' : 'ordinary',
+  });
+  const activity = await entry.readActivity();
+  expect(activity.waiting).toBe(false);
+  expect(activity.tasks.map(task => task.sessionId)).toEqual(['broken']);
+  expect(activity.awaitingAnswer?.map(task => [task.sessionId, task.title, task.interruptions])).toEqual([
+    ['waiting-q', 'waiting-q', [['waiting-q', 7]]],
+    ['asked', 'asked', [['asked', 2]]],
+    ['lead-q', 'lead-q', [['worker-q', 3]]],
+  ]);
+  expect((await entry.readActivity()).awaitingAnswer?.map(task => task.sessionId)).toEqual(['waiting-q', 'asked', 'lead-q']);
+  rowsById.get('asked')!.userSendAt = 100;
+  rowsById.get('worker-q')!.userSendAt = 100;
+  expect((await entry.readActivity()).awaitingAnswer?.map(task => task.sessionId)).toEqual(['waiting-q']);
+  rows = [];
+  expect(await entry.readActivity()).toMatchObject({ tasks: [], awaitingAnswer: [], exhausted: true });
 });

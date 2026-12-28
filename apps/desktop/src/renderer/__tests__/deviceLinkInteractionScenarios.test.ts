@@ -236,6 +236,24 @@ afterEach(() => {
 });
 
 describe('device-link 远程交互往返 — permission', () => {
+  it('重连后逐条答复同一被控任务的并发审批，不向本机发送决定', async () => {
+    const s = openRemoteSession();
+    for (const requestId of ['first', 'second']) {
+      host.seedPending(s, { kind: 'permission', requestId, toolName: 'Read', input: {} });
+    }
+    await makerChatStore.reconcilePendingInteractions(s);
+    expect(makerChatStore.getLightSnapshot(s).pendingPermission?.requestId).toBe('second');
+    makerChatStore.respondToPermission(s, { behavior: 'deny' });
+    await flush();
+    expect(makerChatStore.getLightSnapshot(s).pendingPermission?.requestId).toBe('first');
+    makerChatStore.respondToPermission(s, { behavior: 'allow' });
+    await flush();
+    expect(host.resolved.map(call => call.requestId)).toEqual(['second', 'first']);
+    expect(makerChatStore.getLightSnapshot(s).pendingPermission).toBeNull();
+    expect(local.localResolveInteraction).not.toHaveBeenCalled();
+    expect(local.localGetPendingInteractions).not.toHaveBeenCalled();
+  });
+
   it('远程确认失败只重查当前请求，不影响同一被控端的另一条确认', async () => {
     const failedSession = sid();
     const healthySession = sid();

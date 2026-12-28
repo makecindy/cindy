@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { TurnPermissionPolicyUnsupportedError, type Session } from '@cindy/maker-core';
+import { ATTACHED_TURN_POLICY_MODE_CAP, type LoweredPermissionModeCap } from '@cindy/maker-shared/execution-policy';
 
 interface ImPermissionAttempt {
   session: Session;
@@ -36,10 +37,10 @@ export async function beginTemporaryImPermission(
   session: Session,
   setCleanup: (cleanup: () => void) => void,
   warn: (error: unknown) => void,
-  limit?: { mode?: 'ask' | 'auto'; enforceTurnPolicy: boolean; isCurrent(): boolean },
+  limit?: { mode?: LoweredPermissionModeCap; enforceTurnPolicy: boolean; isCurrent(): boolean },
 ): Promise<void> {
   const previous = session.stablePermissionModeState;
-  const mode = limit ? limit.mode : 'auto';
+  const mode = limit ? limit.mode : ATTACHED_TURN_POLICY_MODE_CAP;
   if (limit && !limit.isCurrent()) throw new Error('IM group permissions changed before dispatch');
   if (previous?.mode && (!mode || previous.mode === mode || previous.mode === 'ask' ||
       (mode === 'auto' && previous.mode !== 'bypassPermissions'))) {

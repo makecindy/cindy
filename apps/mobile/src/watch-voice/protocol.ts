@@ -1567,9 +1567,13 @@ export function parsePhoneToWatchEvent(raw: unknown): PhoneToWatchEvent | null {
     case 'voice_settings': {
       if (!isPlainRecord(raw.settings)) return null;
       const s = raw.settings;
-      const companionId = boundedString(s.companionId, 128);
-      const deviceId = boundedString(s.deviceId, 128);
-      if (!companionId || !deviceId || !Array.isArray(s.models)) return null;
+      const error =
+        s.error === 'unsupported_host' || s.error === 'offline' || s.error === 'failed'
+          ? s.error
+          : undefined;
+      const companionId = boundedString(s.companionId, 128) ?? (error && s.companionId === '' ? '' : null);
+      const deviceId = boundedString(s.deviceId, 128) ?? (error && s.deviceId === '' ? '' : null);
+      if (companionId === null || deviceId === null || !Array.isArray(s.models)) return null;
       const models: WatchVoiceSettingModelOption[] = [];
       for (const entry of s.models.slice(0, WATCH_VOICE_MAX_SETTINGS_MODELS)) {
         if (!isPlainRecord(entry)) continue;
@@ -1610,10 +1614,6 @@ export function parsePhoneToWatchEvent(raw: unknown): PhoneToWatchEvent | null {
         s.resolvedDefault === null || s.resolvedDefault === undefined
           ? null
           : parseWatchVoiceSelection(s.resolvedDefault);
-      const error =
-        s.error === 'unsupported_host' || s.error === 'offline' || s.error === 'failed'
-          ? s.error
-          : undefined;
       return {
         type: 'voice_settings',
         settings: {

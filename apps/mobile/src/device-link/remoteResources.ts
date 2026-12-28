@@ -1,6 +1,7 @@
 import { isRemoteResourcesUnsupported } from './remoteResourcesUnsupported';
 export { isRemoteResourcesUnsupported } from './remoteResourcesUnsupported';
 import { deviceDisplayName } from '@/device-link/deviceName';
+import { normalizeUnreadCount } from './unreadCount';
 import { REMOTE_MANIFEST_REUSE_MS } from './remoteResourceAvailability';
 import {
   REMOTE_RESOURCE_GET_CHANNEL,
@@ -26,7 +27,7 @@ import {
   type RemoteActionDescriptor,
   type RemoteResourceBlock,
 } from '@cindy/device-link';
-import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, type BotGroupMemberView } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, type BotGroupMemberView, type ChatGroupNotificationMode } from '@cindy/maker-shared/botGroupChat';
 
 import { normalizeRemoteActions, normalizeRemoteBlocks } from './remoteResourceContent';
 import type { RemoteInvoke } from './mobileMakerTransport';
@@ -219,6 +220,10 @@ function normalizeRemoteDisplay(value: unknown): RemoteResourceDisplay | null {
   const subtitle = normalizeRemoteText(record.subtitle, 4_096);
   const preview = normalizeRemoteText(record.preview, 4_096);
   const timestamp = normalizeRemoteTimestamp(record.timestamp);
+  const unreadCount = normalizeUnreadCount(record.unreadCount);
+  const topicUnreadCount = normalizeUnreadCount(record.topicUnreadCount);
+  const topicPreview = normalizeRemoteText(record.topicPreview, 4_096);
+  const topicTimestamp = normalizeRemoteTimestamp(record.topicTimestamp);
   const avatar = normalizeRemoteAvatar(record.avatar);
   const status = normalizeRemoteStatus(record.status);
   const generation = recordOf(record.generation);
@@ -238,6 +243,10 @@ function normalizeRemoteDisplay(value: unknown): RemoteResourceDisplay | null {
     ...(timestamp !== undefined ? { timestamp } : {}),
     ...(normalizeRemoteTimestamp(record.lastReplyAt) !== undefined ? { lastReplyAt: record.lastReplyAt as number } : {}),
     ...(normalizeRemoteTimestamp(record.lastReadAt) !== undefined ? { lastReadAt: record.lastReadAt as number } : {}),
+    ...(unreadCount !== undefined ? { unreadCount } : {}),
+    ...(topicUnreadCount !== undefined ? { topicUnreadCount } : {}),
+    ...(topicPreview ? { topicPreview } : {}),
+    ...(topicTimestamp !== undefined ? { topicTimestamp } : {}),
     ...(inboxSnooze ? { inboxSnooze } : {}),
     ...(pinned !== undefined ? { pinned } : {}),
     ...(pinnedAt !== undefined ? { pinnedAt } : {}),
@@ -559,6 +568,7 @@ export interface HostedRemoteCollectionItem {
   lastReplySequence?: string;
   failureAt?: number;
   chatUnread?: { count: number; mentioned: boolean; threadCount: number; threadMentioned: boolean };
+  notificationMode?: ChatGroupNotificationMode;
   chatPreview?: ChatRowPreviewDescriptor;
   groupMembers?: readonly Pick<BotGroupMemberView, 'botId' | 'name' | 'avatar' | 'avatarUrl' | 'avatarColor'>[];
 }

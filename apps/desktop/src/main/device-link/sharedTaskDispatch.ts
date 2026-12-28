@@ -1,9 +1,11 @@
 import { FILE_BROWSER_EVENT_CHANNEL, FILE_BROWSER_REMOTE_OP_CHANNEL, fsWatchTopic, isSharedTaskPeer, parseFsWatchTopic, parseSharedTaskPeer, isSharedTaskAttachment, type InvokePayload, type InvokeResultPayload, type SharedTaskQueueItem } from '@cindy/device-link';
 import { MCP_APPS_INVOKE } from '@cindy/maker-shared/mcp-apps';
+import { editRuleFolder, isFileEditToolName } from '@cindy/maker-shared/permission-suggestion-scope';
 import { mcpAppOperationSchema } from '../mcp-apps/operations.js';
 import { GIT_REVIEW_REMOTE_OP_CHANNEL } from '@cindy/device-link';
 import type { SharedTaskHost } from './sharedTaskHost.js';
 import * as subscriptions from './subscriptions.js';
+import { sharedTaskWatchAccepts } from './sharedTaskPathScope.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES } from '../agent-app-update/constants.js';
 import { isCindyMemoryToolCall } from '../im/shared/channelToolPolicy.js';
@@ -126,7 +128,9 @@ function isSafeSessionPermissionUpdate(value: unknown, toolName: string): boolea
       !Array.isArray(update.rules) || update.rules.length === 0) return false;
   return update.rules.every((rawRule) => {
     const rule = record(rawRule);
-    return !!rule && typeof rule.toolName === 'string' && rule.toolName === toolName &&
+    return !!rule && typeof rule.toolName === 'string' &&
+      (rule.toolName === toolName ||
+        (rule.toolName === 'Edit' && isFileEditToolName(toolName) && editRuleFolder(rule.ruleContent) !== null)) &&
       Object.keys(rule).every((key) => key === 'toolName' || key === 'ruleContent') &&
       (rule.ruleContent === undefined || typeof rule.ruleContent === 'string');
   });
@@ -328,7 +332,8 @@ export function captureSharedTaskPush(source: string, channel: string, payload: 
   if (channel === FILE_BROWSER_EVENT_CHANNEL) {
     const workdir = row?.workdir;
     if (typeof workdir !== 'string' || !capture.authorize('file.read') ||
-        !subscriptions.controllerHasTopic(source, fsWatchTopic(workdir))) return null;
+        !subscriptions.controllerHasTopic(source, fsWatchTopic(workdir)) ||
+        !sharedTaskWatchAccepts(sessionId, workdir, row?.relPath)) return null;
     return () => capture.isCurrent() && capture.authorize('file.read');
   }
   if (row?.sessionId !== sessionId) return null;

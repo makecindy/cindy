@@ -1,3 +1,4 @@
+import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import { describe, expect, it, vi } from 'vitest';
 import { createTaskArchiveEngine } from '../engine.js';
 import { mergeRemoteArchiveProtection } from '../remoteProtectionCore.js';
@@ -5,6 +6,7 @@ import * as subscriptions from '../../device-link/subscriptions.js';
 import {
   isHandoffTakenOverByMessages,
   safeArchiveSkipReason,
+  taskArchiveKeepReason,
   type ArchiveCandidateRow,
   type ArchiveProtection,
 } from '../eligibility.js';
@@ -32,6 +34,9 @@ function fixture() {
       updatedAt: DAY,
       lastActivityAt: DAY,
       pinnedAt: null,
+      snoozedUntil: null,
+      snoozedAt: null,
+      userSendAt: null,
       hiddenAt: null,
       source: 'desktop',
       worktreePath: null,
@@ -168,6 +173,79 @@ describe('idle archive lifecycle', () => {
     expect(preview).toEqual({ candidateCount: 1, keptCount: 13, lastCheckAt: null });
     await f.engine.check();
     expect(f.ports.archive.mock.calls.map(([id]) => id)).toEqual(['eligible']);
+  });
+
+  it('keeps active indefinite and timed snoozed tasks while archiving expired or message-interrupted snoozes', async () => {
+    const f = fixture();
+    const indefiniteUntil = Date.parse(INDEFINITE_SNOOZE_UNTIL);
+    const now = f.ports.now();
+    const keepOptions = {
+      now,
+      days: f.settings.days,
+      protection: f.protection,
+      busy: false,
+      waiting: false,
+    };
+
+    const indefinite = f.add('snooze-indefinite', {
+      snoozedUntil: indefiniteUntil,
+      snoozedAt: 10 * DAY,
+      userSendAt: 5 * DAY,
+    });
+    const activeTimed = f.add('snooze-active-timed', {
+      snoozedUntil: now + DAY,
+      snoozedAt: 10 * DAY,
+      userSendAt: 10 * DAY,
+    });
+    const activeMissingSnoozedAt = f.add('snooze-active-no-at', {
+      snoozedUntil: now + DAY,
+      snoozedAt: null,
+      userSendAt: 15 * DAY,
+    });
+    const expiredTimed = f.add('snooze-expired', {
+      snoozedUntil: now - 1,
+      snoozedAt: 10 * DAY,
+      userSendAt: 5 * DAY,
+    });
+    const expiredExact = f.add('snooze-expired-exact', {
+      snoozedUntil: now,
+      snoozedAt: 10 * DAY,
+      userSendAt: 5 * DAY,
+    });
+    const interruptedTimed = f.add('snooze-interrupted-timed', {
+      snoozedUntil: now + DAY,
+      snoozedAt: 10 * DAY,
+      userSendAt: 11 * DAY,
+    });
+    const interruptedIndefinite = f.add('snooze-interrupted-indefinite', {
+      snoozedUntil: indefiniteUntil,
+      snoozedAt: 10 * DAY,
+      userSendAt: 11 * DAY,
+    });
+
+    expect(taskArchiveKeepReason(indefinite, keepOptions)).toBe('snoozed');
+    expect(taskArchiveKeepReason(activeTimed, keepOptions)).toBe('snoozed');
+    expect(taskArchiveKeepReason(activeMissingSnoozedAt, keepOptions)).toBe('snoozed');
+    expect(taskArchiveKeepReason(expiredTimed, keepOptions)).toBeNull();
+    expect(taskArchiveKeepReason(expiredExact, keepOptions)).toBeNull();
+    expect(taskArchiveKeepReason(interruptedTimed, keepOptions)).toBeNull();
+    expect(taskArchiveKeepReason(interruptedIndefinite, keepOptions)).toBeNull();
+
+    expect(await f.engine.preview()).toEqual({
+      candidateCount: 4,
+      keptCount: 3,
+      lastCheckAt: null,
+    });
+    await f.engine.check(true);
+    expect(f.ports.archive.mock.calls.map(([id]) => id).sort()).toEqual([
+      'snooze-expired',
+      'snooze-expired-exact',
+      'snooze-interrupted-indefinite',
+      'snooze-interrupted-timed',
+    ]);
+    expect(f.rows.get('snooze-indefinite')?.status).toBe('active');
+    expect(f.rows.get('snooze-active-timed')?.status).toBe('active');
+    expect(f.rows.get('snooze-active-no-at')?.status).toBe('active');
   });
 
   it('does not archive until all viewing and draft states can be confirmed', async () => {
