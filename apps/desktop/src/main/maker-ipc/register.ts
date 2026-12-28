@@ -8245,7 +8245,8 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
     void settleClosedBotGroupTurn(botGroupChatServiceHolder, session.id, groupInputId,
       context.preserveAutoResumeIntent || rehydrateCloseSuppression.isSuppressed(session.id) ||
       isRuntimeRefresh ||
-      hasPendingProviderGroupContinuation(session.id)).catch(() =>
+      hasPendingProviderGroupContinuation(session.id),
+      agentInputCoordinatorHolder?.getActiveInputClientIds(session.id)).catch(() =>
       log.warn('Bot group closed lane settlement failed', { sessionId: session.id }));
     runSessionCloseCleanup(context.preserveAutoResumeIntent, {
       cleanupInteractions: () => cleanupPendingInteractionsForSession(session.id, 'session_closed'),

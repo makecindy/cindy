@@ -127,7 +127,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
   readonly agentInputCoordinatorHolder: Pick<
     AgentInputCoordinator,
     'onTurnEvent' | 'noteSuppressedTerminalError' | 'getActiveInputClientId' | 'getActiveInputClientIds' | 'getAcceptedInputProvenance' | 'isActiveTaskCoordination'
-  > & Partial<Pick<AgentInputCoordinator, 'isActiveInputOwnerAuthored' | 'reclaimDiscardedSteers' | 'noteDirectAcpLeadToolEvent' | 'getActiveTurnDeliveredInputs'>> | null;
+  > & Partial<Pick<AgentInputCoordinator, 'getPendingSteerAcceptance' | 'isActiveInputOwnerAuthored' | 'reclaimDiscardedSteers' | 'noteDirectAcpLeadToolEvent' | 'getActiveTurnDeliveredInputs'>> | null;
   readonly handleSilentStopTurnEnd: (
     session: Session,
     doneAt: number,
@@ -198,6 +198,9 @@ export function prepareSessionEvent(
     ? terminalInputIds?.filter(id => taskResultClientIdForInput(id) !== null) ?? [] : [];
   const activeInputId = event.turnScope === 'background' ? null
     : deps.agentInputCoordinatorHolder?.getActiveInputClientId(session.id, event.sessionTurnGeneration);
+  const pendingSteerAcceptance = activeInputId && terminalInputIds && !terminalInputIds.includes(activeInputId)
+    ? deps.agentInputCoordinatorHolder?.getPendingSteerAcceptance?.(session.id, activeInputId, event.sessionTurnGeneration)
+    : undefined;
   const provenance = deps.agentInputCoordinatorHolder?.getAcceptedInputProvenance(session.id);
   const groupLaneInputClientId = activeInputId && provenance?.clientId === activeInputId && provenance.autoResume
     ? provenance.retrySourceClientId ?? activeInputId : activeInputId ?? null;
@@ -511,6 +514,8 @@ export function prepareSessionEvent(
     activeInputId,
     terminalDeliveredTurn,
     groupLaneInputClientId,
+    pendingSteerAcceptance,
+    groupLaneInputClientIds: activeInputId ? terminalInputIds : undefined,
     broadcastEvent,
     eventAgentMeta,
     pendingContextSnapshot,

@@ -203,8 +203,8 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   onClosed?(): void;
   onModalDismissed?(): void;
   onColumnReady?(): void;
-  onSelectSession?(item: RemoteSessionListItem): void;
-  runNavigation(action: () => void): void;
+  onSelectSession?(item: RemoteSessionListItem): boolean | void;
+  runNavigation(action: () => boolean | void): boolean | void;
   newSessionActionRef?: MutableRefObject<(() => void) | null>;
   sessionRemovalBridgeRef?: MutableRefObject<SidebarSessionRemovalBridge>;
   open: boolean;
@@ -597,7 +597,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   const homeHost = useRef({ onSelectSession, runNavigation });
   homeHost.current = { onSelectSession, runNavigation };
   const selectHomeSession = useCallback((item: RemoteSessionListItem) => homeHost.current.onSelectSession?.(item), []);
-  const runHomeNavigation = useCallback((action: () => void) => homeHost.current.runNavigation(action), []);
+  const runHomeNavigation = useCallback((action: () => boolean | void) => homeHost.current.runNavigation(action), []);
   const selectsSession = !!onSelectSession;
   const highlightSidebarSelection = persistent && Platform.OS === 'ios' && Platform.isPad === true;
   const homeContent = useMemo(() => <PaneEdgeInsetProvider value={rowSwipeInset}><MobileHome newSessionActionRef={newSessionActionRef} sessionRemovalBridgeRef={sessionRemovalBridgeRef} width={shownWidth} currentSessionId={currentSessionId} currentDeviceId={currentDeviceId} currentBotId={currentBotId} currentGroupId={currentGroupId}

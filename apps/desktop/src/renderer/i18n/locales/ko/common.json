@@ -1401,6 +1401,9 @@
     "windowsmismatch": "등록된 서비스가 현재 Cindy 버전과 일치하지 않습니다.",
     "windowsrefused": "서비스가 실행 중이지만 연결을 수락하지 않았습니다.",
     "windowsinstallRequired": "잠금 화면 제어 구성 요소를 준비해야 합니다.",
+    "windowsRegistered": "원격 데스크톱이 꺼져 있습니다. 잠금 화면 제어 서비스는 계속 설치되어 있습니다.",
+    "windowsPersistentHint": "관리자가 승인하면 Windows 시작 시 서비스가 실행됩니다. 다시 시작하거나 Cindy를 정기 업데이트해도 이 Windows 사용자의 승인은 유지됩니다. 언제든지 서비스를 제거할 수 있습니다.",
+    "windowsPersistentReady": "다시 시작하거나 정기 업데이트를 해도 이 Windows 사용자의 승인은 유지됩니다. 서비스를 제거하면 승인이 취소됩니다.",
     "windowsSessionHint": "관리자 승인은 이번 실행에만 유효합니다. Cindy를 다시 시작하거나 업데이트하면 다시 승인하세요.",
     "windowsunavailable": "잠금 화면 제어 상태를 확인할 수 없습니다. 다시 확인하세요.",
     "windowsEnable": "승인 후 활성화",
@@ -1542,6 +1545,8 @@
       "routeRelay": "중계",
       "connectionRouteHint": "자동은 네트워크 상태에 따라 경로를 선택합니다. 지역 간 직접 연결이 느릴 때 중계로 전환하세요.",
       "connectionRouteRelayUnavailable": "이 네트워크에 중계가 구성되어 있지 않아 직접 연결로 전환했습니다.",
+      "floatingWindow": "플로팅 창",
+      "restoreWindow": "창 복원",
       "fullscreen": "전체 화면",
       "exitFullscreen": "전체 화면 종료",
       "fps": "프레임 속도",
@@ -11772,7 +11777,17 @@
         "anonymousAuthor": "익명 사용자",
         "noReviews": "아직 리뷰가 없습니다",
         "publicName": "{{name}} 이름으로 공개됩니다",
-        "signIn": "로그인하면 이 플러그인을 평가할 수 있습니다."
+        "signIn": "로그인하면 이 플러그인을 평가할 수 있습니다.",
+        "mood1": "아쉬워요",
+        "mood2": "개선이 필요해요",
+        "mood3": "무난해요",
+        "mood4": "꽤 괜찮아요",
+        "mood5": "최고예요",
+        "prompt1": "어디에서 막혔거나 불편했나요? 구체적으로 알려주세요…",
+        "prompt2": "어떤 점이 아쉽거나 개선되면 좋을까요?",
+        "prompt3": "전반적으로 무난한데, 더 나아질 부분이 있나요?",
+        "prompt4": "어떤 점이 마음에 들었고, 더 바라는 점이 있나요?",
+        "prompt5": "가장 마음에 든 활용법을 다른 사람에게도 추천해 보세요"
       },
       "usage": {
         "downloadExplanation": "누적 다운로드 URL 요청 수입니다. 패키지 URL 발급 성공마다 1회로 집계하며 업데이트, 재설치, 새 URL을 요청하는 재시도도 포함합니다. 설치 완료 횟수가 아닙니다.",
@@ -20769,6 +20784,54 @@
         "unknown": "알 수 없는 오류"
       },
       "dismissTitle": "나중에"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "네트워크 오류로 최신 기준 브랜치 “{{target}}”을(를) 가져오지 못해 로컬 사본을 사용 중입니다.",
+        "auth": "Git 인증 실패로 최신 기준 브랜치 “{{target}}”을(를) 가져오지 못해 로컬 사본을 사용 중입니다.",
+        "timeout": "최신 기준 브랜치 “{{target}}” 가져오기가 시간 초과되어 로컬 사본을 사용 중입니다.",
+        "notOnRemote": "원격에 기준 브랜치 “{{target}}”이(가) 없거나 삭제되어 로컬 사본을 사용 중입니다.",
+        "localAhead": "로컬 브랜치가 “{{target}}”보다 앞서 있어 푸시되지 않은 커밋을 보존하도록 로컬 브랜치에서 생성했습니다.",
+        "noDefaultBranch": "원격 기본 브랜치를 확인하지 못해 로컬 브랜치를 사용 중입니다.",
+        "unknown": "최신 기준 브랜치 “{{target}}”을(를) 가져오지 못해 로컬 사본을 사용 중입니다."
+      },
+      "hints": {
+        "network": "네트워크, 프록시 또는 VPN 연결을 확인한 뒤 다시 시도하세요.",
+        "auth": "이 저장소의 Git 자격 증명이나 SSH 키를 갱신한 뒤 다시 시도하세요.",
+        "timeout": "원격 응답이 지연되었습니다. 연결이 안정된 후 다시 시도하세요.",
+        "notOnRemote": "원격 브랜치가 삭제되었거나 이름이 바뀌었는지 확인하거나 다른 기준 브랜치를 선택하세요.",
+        "localAhead": "현재 로컬 커밋으로 계속 작업할 수 있으며, 원격이 동기화된 뒤 다시 시도해 fast-forward를 확인할 수 있습니다.",
+        "noDefaultBranch": "원격 연결과 기본 브랜치 설정을 확인한 뒤 다시 시도하세요.",
+        "unknown": "민감 정보가 제거된 Git 오류 요약을 확인한 뒤 다시 시도하세요."
+      },
+      "fetchedNotFastForwardedTitle": "“{{target}}”을(를) 가져왔지만 자동으로 fast-forward하지 않았습니다.",
+      "blocked": {
+        "dirty": "커밋되지 않은 변경 사항이나 추적되지 않은 파일이 있어 덮어쓰기를 방지하고자 그대로 두었습니다.",
+        "unmerged": "해결되지 않은 병합 충돌이 있어 그대로 두었습니다.",
+        "gitOperationInProgress": "병합, 리베이스 또는 체리픽 작업이 진행 중이라 그대로 두었습니다.",
+        "localCommits": "이 worktree 브랜치에 이미 로컬 커밋이 있어 자동으로 fast-forward하지 않았습니다.",
+        "diverged": "이 worktree 브랜치가 원격 기준과 분기되어 자동으로 fast-forward하지 않았습니다.",
+        "detachedHead": "worktree가 detached HEAD 상태라 자동으로 fast-forward하지 않았습니다.",
+        "branchChanged": "worktree가 원래 브랜치에서 변경되어 자동으로 fast-forward하지 않았습니다.",
+        "pendingCheckout": "이 worktree는 아직 체크아웃 대기 중입니다. 먼저 체크아웃하세요.",
+        "backgroundCheckout": "백그라운드 체크아웃이 진행 중입니다. 완료 후 다시 시도하세요.",
+        "busy": "현재 작업이 실행 중입니다. 이 턴이 끝난 뒤 다시 시도하세요.",
+        "noRemote": "이 worktree에 대응하는 원격 기준 브랜치를 찾을 수 없습니다.",
+        "notFastForward": "현재 브랜치를 원격 기준으로 fast-forward할 수 없습니다.",
+        "noWorktree": "이 작업에 업데이트할 수 있는 관리형 worktree가 없습니다.",
+        "statusCheckFailed": "작업 트리 상태를 확인하지 못해 안전을 위해 그대로 두었습니다."
+      },
+      "retryAction": "다시 시도",
+      "retrying": "다시 시도 중…",
+      "retryTitle": "원격 기준을 다시 가져오고, 작업 트리가 깨끗하며 로컬 커밋이 없으면 fast-forward합니다",
+      "retryDisabledBusy": "현재 턴이 끝날 때까지 기다린 뒤 다시 시도하세요",
+      "retryInvokeFailed": "기준 브랜치 다시 가져오기에 실패했습니다.",
+      "updated": "최신 “{{target}}”(으)로 fast-forward했습니다.",
+      "updatedWithCount": "최신 “{{target}}”(으)로 fast-forward했습니다(+{{count}}개 커밋).",
+      "upToDate": "기준 브랜치 “{{target}}”이(가) 이미 최신 상태입니다.",
+      "showDetails": "Git 오류 보기",
+      "hideDetails": "Git 오류 숨기기",
+      "dismissTitle": "알림 닫기"
     },
     "media": {
       "clickToZoom": "클릭하여 확대",
