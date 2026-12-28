@@ -122,7 +122,7 @@ fn ensure_no_other_updater(args: &CliArgs, sys: &System) -> Result<(), String> {
                 current_exe.as_deref(),
             )
     });
-    if args.lock.exists() || another_updater {
+    if (args.lock.exists() && !holds_update_lock(args)) || another_updater {
         Err("updater_busy".into())
     } else {
         Ok(())
@@ -238,13 +238,17 @@ fn write_update_lock(args: &CliArgs, attempt: &mut AttemptState) -> io::Result<(
     if let Some(parent) = args.lock.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    write_lock_holder(&args.lock, std::process::id())?;
+    fs::write(&args.lock, lock_holder(std::process::id()))?;
     attempt.lock_written = true;
     Ok(())
 }
 
-fn write_lock_holder(lock: &Path, pid: u32) -> io::Result<()> {
-    fs::write(lock, format!("updating {pid}"))
+fn lock_holder(pid: u32) -> String {
+    format!("updating {pid}")
+}
+
+fn holds_update_lock(args: &CliArgs) -> bool {
+    fs::read_to_string(&args.lock).is_ok_and(|holder| holder == lock_holder(std::process::id()))
 }
 
 fn hand_lock_to_elevated_copy(
@@ -253,17 +257,13 @@ fn hand_lock_to_elevated_copy(
     elevate: impl FnOnce(&CliArgs) -> Result<Option<u32>, ElevateError>,
 ) -> Result<(), ElevateError> {
     let elevated_pid = elevate(args)?;
-    if let (true, Some(pid)) = (attempt.lock_written, elevated_pid) {
-        if let Err(error) = write_lock_holder(&args.lock, pid) {
-            logger::warn(format!("[elevate] update lock not handed over: {error}"));
+    if attempt.lock_written {
+        let handed_over =
+            elevated_pid.is_some_and(|pid| fs::write(&args.lock, lock_holder(pid)).is_ok());
+        if !handed_over {
+            logger::warn("[elevate] update lock not handed over");
+            let _ = fs::remove_file(&args.lock);
         }
-    }
-    Ok(())
-}
-
-fn take_over_update_lock(args: &CliArgs, attempt: &mut AttemptState) -> io::Result<()> {
-    if args.elevated && args.zip != retry_archive(args) && args.lock.exists() {
-        write_update_lock(args, attempt)?;
     }
     Ok(())
 }
@@ -335,7 +335,6 @@ fn run_inner<F: FnMut(InstallerEvent)>(
         args.pid
     ));
 
-    take_over_update_lock(args, attempt)?;
     emit(InstallerEvent::Phase(
         Phase::Waiting,
         format!("等待 PID {} 退出…", args.pid),
@@ -348,6 +347,7 @@ fn run_inner<F: FnMut(InstallerEvent)>(
     attempt.app_stopped = true;
     std::thread::sleep(FS_SETTLE_DELAY);
 
+    attempt.lock_written = holds_update_lock(args);
     if is_retry {
         if let Err(error) = ensure_retry_processes_closed(args) {
             attempt.app_stopped = false;

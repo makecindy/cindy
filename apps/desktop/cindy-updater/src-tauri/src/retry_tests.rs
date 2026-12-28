@@ -530,27 +530,21 @@ fn missing_archive_and_existing_retry_are_not_silently_reused() {
 }
 
 #[test]
-fn the_update_lock_stays_held_while_the_elevated_copy_takes_over() {
+fn the_update_lock_stays_held_until_it_names_the_elevated_copy() {
     let fixture = Fixture::new();
     let mut attempt = AttemptState::default();
     write_update_lock(&fixture.args, &mut attempt).unwrap();
-    let holder = |pid: u32| format!("updating {pid}");
     let current = || fs::read_to_string(&fixture.args.lock).unwrap();
     hand_lock_to_elevated_copy(&fixture.args, &attempt, |_| {
-        assert_eq!(current(), holder(std::process::id()));
+        assert_eq!(current(), lock_holder(std::process::id()));
         Ok(Some(4242))
     })
     .unwrap();
-    assert_eq!(current(), holder(4242));
+    assert_eq!(current(), lock_holder(4242));
+    assert!(!holds_update_lock(&fixture.args));
 
-    let elevated = CliArgs {
-        elevated: true,
-        ..fixture.args.clone()
-    };
-    let mut elevated_attempt = AttemptState::default();
-    take_over_update_lock(&elevated, &mut elevated_attempt).unwrap();
-    assert_eq!(current(), holder(std::process::id()));
-    assert!(elevated_attempt.lock_written);
+    hand_lock_to_elevated_copy(&fixture.args, &attempt, |_| Ok(None)).unwrap();
+    assert!(!fixture.args.lock.exists());
 }
 
 #[test]
@@ -570,20 +564,38 @@ fn a_refused_elevation_leaves_the_lock_to_the_updater_that_wrote_it() {
 }
 
 #[test]
-fn elevation_without_a_stopped_host_and_retries_leave_the_lock_alone() {
+fn elevation_without_a_stopped_host_writes_no_lock() {
     let fixture = Fixture::new();
-    let mut attempt = AttemptState::default();
+    let attempt = AttemptState::default();
     hand_lock_to_elevated_copy(&fixture.args, &attempt, |_| Ok(Some(4242))).unwrap();
-    let elevated = CliArgs {
-        elevated: true,
-        ..fixture.args.clone()
-    };
-    take_over_update_lock(&elevated, &mut attempt).unwrap();
     assert!(!fixture.args.lock.exists());
+}
 
-    fs::write(&fixture.args.lock, b"updating 4242").unwrap();
-    take_over_update_lock(&fixture.args, &mut attempt).unwrap();
-    take_over_update_lock(&retry_args(&elevated), &mut attempt).unwrap();
-    assert_eq!(fs::read(&fixture.args.lock).unwrap(), b"updating 4242");
-    assert!(!attempt.lock_written);
+#[test]
+fn a_retry_that_needs_elevation_continues_with_the_lock_it_was_given() {
+    let fixture = Fixture::new();
+    let elevated_retry = CliArgs {
+        elevated: true,
+        ..retry_args(&fixture.args)
+    };
+    fs::rename(&fixture.args.zip, &elevated_retry.zip).unwrap();
+    let mut attempt = AttemptState::default();
+    write_update_lock(&fixture.args, &mut attempt).unwrap();
+    hand_lock_to_elevated_copy(&fixture.args, &attempt, |_| Ok(Some(std::process::id()))).unwrap();
+
+    let mut replaced = false;
+    let mut failure = None;
+    run(elevated_retry.clone(), |event| match event {
+        InstallerEvent::Phase(Phase::Launching, _) => replaced = true,
+        InstallerEvent::Failed {
+            error, can_retry, ..
+        } => failure = Some((error, can_retry)),
+        _ => {}
+    });
+    let (error, can_retry) = failure.unwrap();
+    assert!(replaced, "{error}");
+    assert!(can_retry);
+    assert!(!fixture.args.lock.exists());
+    assert_eq!(ensure_retry_processes_closed(&elevated_retry), Ok(()));
+    fixture.assert_old_app();
 }
