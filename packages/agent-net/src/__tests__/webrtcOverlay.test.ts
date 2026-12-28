@@ -4142,6 +4142,7 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       try {
         let clock = 1_000;
         let pingDelayMs = 5;
+        let relayAvailable = true;
         let initEvents!: AgentNetRtcSessionEvents;
         const offers: string[] = [];
         const logs: string[] = [];
@@ -4192,6 +4193,7 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
             },
             deliverDatagram: () => {},
             relayRttMs: () => 10,
+            isRelayAvailable: () => relayAvailable,
           });
           initiator.onControl('peer-route-reset', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
           await vi.advanceTimersByTimeAsync(20);
@@ -4212,6 +4214,15 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
           expect(initiator.isActive('peer-route-reset')).toBe(true);
 
           pingDelayMs = 120;
+          relayAvailable = false;
+          clock += 1_000;
+          await vi.advanceTimersByTimeAsync(1_200);
+          expect(initiator.isActive('peer-route-reset')).toBe(true);
+          clock += 1_000;
+          await vi.advanceTimersByTimeAsync(1_200);
+          expect(initiator.isActive('peer-route-reset')).toBe(true);
+
+          relayAvailable = true;
           clock += 1_000;
           await vi.advanceTimersByTimeAsync(1_200);
           expect(initiator.isActive('peer-route-reset')).toBe(true);

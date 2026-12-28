@@ -101,6 +101,7 @@ export interface AgentNetRtcPeerPort {
   sendControl(message: Record<string, unknown>): void;
   deliverDatagram(datagram: Uint8Array): void;
   relayRttMs(): number | null;
+  isRelayAvailable?(): boolean;
   isDirectUdp?(): boolean;
   isRelayPreferred?(): boolean;
   isDirectPreferred?(): boolean;
@@ -1431,7 +1432,7 @@ export class AgentNetWebRtcOverlay {
         ) {
           attempt.recheckRouteMinSeq = null;
           const baseline = attempt.baselineRelayRttMs;
-          if (baseline !== null && rttMs > baseline + this.rttHysteresisMs) {
+          if (baseline !== null && rttMs > baseline + this.rttHysteresisMs && peer.port.isRelayAvailable?.() !== false) {
             this.options.onLog?.(
               'info',
               `agent-net webrtc(${attempt.route}) downgraded to relay after route change peer=${peer.deviceId.slice(0, 8)} rtcRtt=${rttMs}ms relayBaseline=${Math.round(baseline)}ms`,
@@ -1455,7 +1456,7 @@ export class AgentNetWebRtcOverlay {
           const degradedLimit = baseline === null
             ? Infinity
             : baseline + Math.max(this.degradedRttMarginMs, this.rttHysteresisMs);
-          if (baseline !== null && rttMs > degradedLimit) {
+          if (baseline !== null && rttMs > degradedLimit && peer.port.isRelayAvailable?.() !== false) {
             attempt.consecutiveSlowPongs += 1;
             if (attempt.consecutiveSlowPongs >= DEGRADED_RTT_CONSECUTIVE_PONGS) {
               this.options.onLog?.(

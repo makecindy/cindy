@@ -688,6 +688,7 @@ export class NativeTransport implements Transport {
     this.wokeAt = now();
     this.drive();
   }
+  isRelayAvailable(): boolean { return this.options.relay?.isAvailable?.() !== false; }
   admissionChanged(): void { this.wake(); }
   private drive(read = false): void {
     if (read) this.mustRead = true;
@@ -1214,6 +1215,7 @@ class NativeChannel implements PeerChannel {
       },
       deliverDatagram: (datagram) => this.owner.deliverLinkDatagram(deviceId, datagram),
       relayRttMs: () => (this.state?.rttUs ?? 0) > 0 ? this.state!.rttUs / 1000 : null,
+      isRelayAvailable: () => this.owner.isRelayAvailable(),
       isDirectUdp: () => Boolean(this.state?.path && !('link' in this.state.path)),
       isRelayPreferred: () => this.router?.effectivePreferRelay() === true,
       isDirectPreferred: () => this.router?.effectivePreferDirect() === true,

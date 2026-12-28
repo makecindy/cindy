@@ -215,7 +215,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     }
     try {
       socket.transport = await options.bindings.createTransport({
-        relay: { deviceId: options.client.identity.deviceId, uplink: {
+        relay: { deviceId: options.client.identity.deviceId, isAvailable: () => socket.uplink !== null, uplink: {
           kind: 'agent-net', send: (id, data) => { if (socket.authorized(id)) socket.uplink?.send(id, data); },
           onDatagram: (receive) => { socket.receiveDatagram = receive; }, close: () => undefined,
         }, udpCredentials: () => socket.uplink?.udp ?? null },
