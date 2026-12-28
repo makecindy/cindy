@@ -382,6 +382,86 @@ it('keeps an ignored file when the remote starts tracking its path', async () =>
   expect(fs.readFileSync(path.join(f.repo, 'config.json'), 'utf8')).toBe('private local config');
 });
 
+function checkoutBeforeRemoteChange(scenario: string, name: string) {
+  const upstream = path.join(root, 'upstream-' + scenario);
+  const repo = path.join(root, 'checkout-' + scenario);
+  fs.mkdirSync(upstream);
+  git(upstream, 'init', '-b', 'main');
+  commit(upstream, name, 'sample');
+  git(root, 'clone', upstream, repo);
+  git(repo, 'config', 'user.name', 'Cindy Test');
+  git(repo, 'config', 'user.email', 'test@example.invalid');
+  commit(upstream, 'README.md', 'unrelated change');
+  git(repo, 'fetch', 'origin');
+  return repo;
+}
+
+it.each(['untrack', 'rename', 'leading-space', 'no-copy'] as const)(
+  'checks locally removed files still tracked upstream before automatic rebase: %s',
+  async scenario => {
+    const name = scenario === 'leading-space' ? ' settings.json' : 'settings.json';
+    const repo = checkoutBeforeRemoteChange(scenario, name);
+    if (scenario === 'rename') git(repo, 'mv', name, 'settings.sample.json');
+    else if (scenario !== 'no-copy') git(repo, 'rm', '--cached', name);
+    else git(repo, 'rm', name);
+    commit(repo, '.gitignore', name + '\n');
+    const local = path.join(repo, name);
+    if (scenario !== 'no-copy') fs.writeFileSync(local, 'private configuration');
+    const req = { baseRepo: repo, branch: 'main' };
+    const original = git(repo, 'rev-parse', 'HEAD');
+    const status = await readBranchSyncStatus(req, { readOnly: true });
+    expect(status).toMatchObject({ blocked: 'diverged', ahead: 1, behind: 1, dirtyFiles: 0 });
+    const result = await syncBranch({ ...req, strategy: 'rebase' });
+    if (scenario === 'no-copy') {
+      expect(status.divergedConflict).toBe(false);
+      expect(result).toMatchObject({ updated: 1, syncedMode: 'rebase' });
+      expect(fs.existsSync(local)).toBe(false);
+    } else {
+      expect.soft(status.divergedConflict).toBe(true);
+      expect.soft(result).toMatchObject({ updated: 0, status: { blocked: 'diverged', divergedConflict: true } });
+      expect.soft(git(repo, 'rev-parse', 'HEAD')).toBe(original);
+      expect(fs.existsSync(local) && fs.readFileSync(local, 'utf8')).toBe('private configuration');
+    }
+  },
+  30_000,
+);
+
+it.each(['tracked-only', 'ignored-child', 'literal-directory'] as const)(
+  'checks directory replacements before automatic rebase: %s',
+  async scenario => {
+    const name = scenario === 'literal-directory' ? 'settings[1].json' : 'settings.json';
+    const repo = checkoutBeforeRemoteChange(scenario, name);
+    git(repo, 'rm', '--', name);
+    fs.mkdirSync(path.join(repo, name));
+    const tracked = path.join(name, 'public.txt');
+    const hidden = scenario === 'ignored-child' ? path.join(name, 'hidden.txt') : 'settings1.json';
+    if (scenario !== 'tracked-only') {
+      fs.writeFileSync(path.join(repo, '.gitignore'), hidden.split(path.sep).join('/') + '\n');
+      git(repo, 'add', '.gitignore');
+      fs.writeFileSync(path.join(repo, hidden), 'private local');
+    }
+    commit(repo, tracked, 'tracked local');
+    const req = { baseRepo: repo, branch: 'main' };
+    const original = git(repo, 'rev-parse', 'HEAD');
+    const blocked = scenario === 'ignored-child';
+    for (const readOnly of [true, false]) {
+      expect.soft(await readBranchSyncStatus(req, { readOnly })).toMatchObject({
+        blocked: 'diverged', ahead: 1, behind: 1, dirtyFiles: 0, divergedConflict: blocked,
+      });
+    }
+    const result = await syncBranch({ ...req, strategy: 'rebase' });
+    if (blocked) {
+      expect.soft(result).toMatchObject({ updated: 0, status: { blocked: 'diverged', divergedConflict: true } });
+      expect.soft(git(repo, 'rev-parse', 'HEAD')).toBe(original);
+    } else {
+      expect.soft(result).toMatchObject({ updated: 1, syncedMode: 'rebase' });
+    }
+    expect(fs.readFileSync(path.join(repo, tracked), 'utf8')).toBe('tracked local');
+    if (scenario !== 'tracked-only') expect(fs.readFileSync(path.join(repo, hidden), 'utf8')).toBe('private local');
+  },
+  30_000,
+);
+
 it('refuses automatic rebase of local merge commits', async () => {
   const f = fixture();
   git(f.repo, 'checkout', '-b', 'side');
@@ -433,6 +513,112 @@ it('auto fast-forwards clean default branch after merge and skips dirty or ahead
   expect(git(repo, 'rev-parse', 'HEAD')).toBe(aheadSha);
 });
 
+it('protects an ignored file with a case-only upstream name difference', async ({ skip }) => {
+  const probe = path.join(root, 'case-probe');
+  fs.writeFileSync(probe, '');
+  if (!fs.existsSync(path.join(root, 'CASE-PROBE'))) skip();
+  const { repo, req, advance } = fixture();
+  const head = commit(repo, '.gitignore', 'config.json\n');
+  const local = path.join(repo, 'config.json');
+  fs.writeFileSync(local, 'local settings');
+  advance('Config.json');
+  const result = await syncBranch({ ...req, strategy: 'rebase' });
+  expect.soft(result).toMatchObject({ updated: 0, status: { blocked: 'diverged', divergedConflict: true } });
+  expect.soft(git(repo, 'rev-parse', 'HEAD')).toBe(head);
+  expect(fs.readFileSync(local, 'utf8')).toBe('local settings');
+});
+
+it.each(['move 201 files', 'ignored ancestor file'] as const)(
+  'checks paths below a locally removed directory: %s',
+  async scenario => {
+    const moving = scenario === 'move 201 files';
+    const upstream = path.join(root, 'source-' + scenario);
+    const repo = path.join(root, 'local-' + scenario);
+    fs.mkdirSync(path.join(upstream, 'old'), { recursive: true });
+    git(upstream, 'init', '-b', 'main');
+    const files = Array.from({ length: moving ? 201 : 1 }, (_, i) => 'file-' + i);
+    for (const file of files) fs.writeFileSync(path.join(upstream, 'old', file), file);
+    git(upstream, 'add', 'old');
+    git(upstream, 'commit', '-m', 'initial directory');
+    git(root, 'clone', upstream, repo);
+    git(repo, 'config', 'user.name', 'Cindy Test');
+    git(repo, 'config', 'user.email', 'test@example.invalid');
+    if (moving) {
+      git(repo, 'mv', 'old', 'new');
+      git(repo, 'commit', '-m', 'move directory');
+    } else {
+      git(repo, 'rm', '-r', 'old');
+      commit(repo, '.gitignore', '/old\n');
+      fs.writeFileSync(path.join(repo, 'old'), 'local settings');
+    }
+    const head = git(repo, 'rev-parse', 'HEAD');
+    commit(upstream, 'README.md', 'remote change');
+    const result = await syncBranch({ baseRepo: repo, branch: 'main', strategy: 'rebase' });
+    if (moving) {
+      expect.soft(result).toMatchObject({ updated: 1, syncedMode: 'rebase' });
+      expect(files.map(file => fs.readFileSync(path.join(repo, 'new', file), 'utf8'))).toEqual(files);
+      expect(fs.readFileSync(path.join(repo, 'README.md'), 'utf8')).toBe('remote change');
+    } else {
+      expect.soft(result).toMatchObject({ updated: 0, status: { blocked: 'diverged', divergedConflict: true } });
+      expect.soft(git(repo, 'rev-parse', 'HEAD')).toBe(head);
+      const local = path.join(repo, 'old');
+      expect(fs.existsSync(local) && fs.readFileSync(local, 'utf8')).toBe('local settings');
+    }
+  },
+);
+
+it.for(['ignored', 'outside', 'nested', 'tracked', 'directory'] as const)(
+  'checks ancestors of incoming files before automatic rebase: %s',
+  async (scenario, { skip }) => {
+    const { repo, req, advance } = fixture();
+    const parent = scenario === 'nested' ? 'profiles/work/config' : 'config';
+    const child = scenario === 'nested' ? 'settings/app.json' : 'app.json';
+    const file = path.join(parent, child);
+    const entry = path.join(repo, parent);
+    const tracked = scenario === 'tracked';
+    const directory = scenario === 'directory';
+    fs.mkdirSync(path.dirname(path.join(seed, file)), { recursive: true });
+    advance(file);
+    if (tracked) {
+      git(repo, 'pull', '--ff-only');
+      git(repo, 'rm', '-r', parent);
+      advance('remote-change');
+    }
+    const target = scenario === 'ignored' ? path.join(repo, 'private') : path.join(root, req.branch + '-private');
+    fs.mkdirSync(path.dirname(path.join(target, child)), { recursive: true });
+    fs.writeFileSync(path.join(target, child), 'local');
+    fs.mkdirSync(path.dirname(entry), { recursive: true });
+    if (directory) {
+      fs.mkdirSync(entry);
+    } else {
+      try {
+        fs.symlinkSync(target, entry, 'dir');
+      } catch (error) {
+        if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') skip();
+        throw error;
+      }
+      git(repo, 'config', 'core.symlinks', 'true');
+    }
+    if (tracked) git(repo, 'add', parent);
+    const head = commit(repo, '.gitignore', '/private\n/' + parent + '\n');
+    git(repo, 'fetch', 'origin');
+    const blocked = !tracked && !directory;
+    expect.soft(await readBranchSyncStatus(req, { readOnly: true })).toMatchObject({
+      blocked: 'diverged', dirtyFiles: 0, divergedConflict: blocked,
+    });
+    const result = await syncBranch({ ...req, strategy: 'rebase' });
+    if (blocked) {
+      expect.soft(result.updated).toBe(0);
+      expect.soft(git(repo, 'rev-parse', 'HEAD')).toBe(head);
+    } else {
+      expect(result).toMatchObject({ updated: 1, syncedMode: 'rebase' });
+    }
+    if (directory) expect(fs.readFileSync(path.join(repo, file), 'utf8')).toBe('remote-' + req.branch);
+    else expect(fs.readlinkSync(entry)).toBe(target);
+    expect(fs.readFileSync(path.join(target, child), 'utf8')).toBe('local');
+  },
+);
+
 it('returns original conflict names with Unicode and spaces on diverged branches', async () => {
   const repo = path.join(root, 'conflict-names');
   fs.mkdirSync(repo);
@@ -461,4 +647,210 @@ it('preserves quotes and newlines, drops duplicates and limits the conflict prev
   expect(parseMergeTreeConflictFiles(['a'.repeat(40), ...paths, ''].join('\0')))
     .toEqual(['a"b', 'line\nbreak', 'trailing ', '4', '5', '6']);
   expect(parseMergeTreeConflictFiles('a'.repeat(64) + '\0')).toEqual([]);
+});
+
+it.for([
+  { stop: 'the hidden file itself conflicts', incoming: 'private.conf', local: 'private.conf' },
+  { stop: 'another file conflicts', incoming: 'shared.txt', local: 'shared.txt' },
+  { stop: 'commit signing fails', incoming: 'remote.txt', local: 'local.txt', signing: true },
+  { stop: 'commit signing fails after its directory became a file', incoming: 'remote.txt', local: 'local.txt', signing: true, hidden: 'conf/private.conf' },
+  { stop: 'commit signing fails after a binary gained a carriage return', incoming: 'remote.txt', local: 'local.txt', signing: true, attributes: 'private.conf -text\n', content: '\x11\n"\0', edit: '\x11\r\n"\0' },
+  { stop: 'commit signing fails after a file became a link to the same bytes', incoming: 'remote.txt', local: 'local.txt', signing: true, content: 'shared', edit: 'shared', link: 'disk' },
+  { stop: 'commit signing fails after a link became a file with the same bytes', incoming: 'remote.txt', local: 'local.txt', signing: true, content: 'shared', edit: 'shared', link: 'index' },
+])('keeps an assume-unchanged edit when replay would stop because $stop', async ({ incoming, local, signing, hidden = 'private.conf', attributes = '', content = 'base', edit = 'private', link }, { skip }) => {
+  const write = (file: string, text: string, asLink: boolean) => {
+    if (!asLink) return fs.writeFileSync(file, text);
+    try {
+      fs.symlinkSync(text, file, 'file');
+    } catch (error) {
+      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') skip('requires permission to create symlinks');
+      throw error;
+    }
+  };
+  const f = fixture();
+  const edited = path.join(f.repo, hidden.split('/')[0]!);
+  fs.writeFileSync(path.join(f.repo, '.gitignore'), 'private.conf\nconf\n');
+  fs.mkdirSync(path.dirname(path.join(f.repo, hidden)), { recursive: true });
+  fs.writeFileSync(path.join(f.repo, '.gitattributes'), attributes);
+  write(path.join(f.repo, hidden), content, link === 'index');
+  git(f.repo, 'add', '-f', '.gitignore', '.gitattributes', hidden);
+  git(f.repo, 'commit', '-m', 'tracked config');
+  git(f.repo, 'push');
+  git(seed, 'pull', '--ff-only', 'origin', f.branch);
+  const change = (cwd: string, file: string, content: string) => {
+    fs.writeFileSync(path.join(cwd, file), content);
+    git(cwd, 'add', '-f', '--', file);
+    git(cwd, 'commit', '-m', content);
+  };
+  change(seed, incoming, 'final');
+  git(seed, 'push', 'origin', f.branch);
+  change(f.repo, local, 'early');
+  change(f.repo, local, 'final');
+  if (signing) {
+    git(f.repo, 'config', 'commit.gpgSign', 'true');
+    git(f.repo, 'config', 'gpg.program', 'false');
+  }
+  git(f.repo, 'update-index', '--assume-unchanged', hidden);
+  fs.rmSync(edited, { recursive: true });
+  write(edited, edit, link === 'disk');
+  git(f.repo, 'fetch', 'origin');
+  const head = git(f.repo, 'rev-parse', 'HEAD');
+  git(f.repo, 'merge-tree', '--write-tree', 'HEAD', `origin/${f.branch}`);
+
+  const result = await syncBranch({ ...f.req, strategy: 'rebase' });
+
+  const kept = fs.lstatSync(edited);
+  expect(kept.isSymbolicLink()).toBe(link === 'disk');
+  expect(kept.isSymbolicLink() ? fs.readlinkSync(edited) : kept.isFile() && fs.readFileSync(edited, 'utf8')).toBe(edit);
+  expect(result.status).toMatchObject({ blocked: 'diverged', divergedConflict: true });
+  expect(result.updated).toBe(0);
+  expect(git(f.repo, 'rev-parse', 'HEAD')).toBe(head);
+});
+
+it.for([
+  { name: 'a file that local commits removed and restored', mode: '100644', early: null },
+  { name: 'a link replaced by a file', mode: '120000', early: 'early' },
+  { name: 'a link pointing somewhere else', mode: '120000', early: 'early', link: true },
+])('keeps a skip-worktree edit to $name when replay would conflict', async ({ mode, early, link }, { skip }) => {
+  const f = fixture();
+  const edited = path.join(f.repo, 'private.conf');
+  const record = (cwd: string, content: string | null) => {
+    if (content === null) {
+      git(cwd, 'rm', '--cached', 'private.conf');
+    } else {
+      fs.writeFileSync(path.join(root, 'blob'), content);
+      const blob = git(cwd, 'hash-object', '-w', '--no-filters', path.join(root, 'blob'));
+      git(cwd, 'update-index', '--add', '--cacheinfo', `${mode},${blob},private.conf`);
+    }
+    git(cwd, 'commit', '-m', content ?? 'remove');
+    git(cwd, 'reset', '--hard');
+  };
+  record(f.repo, 'base');
+  git(f.repo, 'push');
+  git(seed, 'pull', '--ff-only', 'origin', f.branch);
+  record(seed, 'final');
+  git(seed, 'push', 'origin', f.branch);
+  record(f.repo, early);
+  record(f.repo, 'final');
+  git(f.repo, 'update-index', '--skip-worktree', 'private.conf');
+  fs.unlinkSync(edited);
+  if (link) {
+    try {
+      fs.symlinkSync('private', edited, 'file');
+    } catch (error) {
+      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') skip('requires permission to create symlinks');
+      throw error;
+    }
+  } else {
+    fs.writeFileSync(edited, 'private');
+  }
+  git(f.repo, 'fetch', 'origin');
+  const head = git(f.repo, 'rev-parse', 'HEAD');
+  git(f.repo, 'merge-tree', '--write-tree', 'HEAD', `origin/${f.branch}`);
+
+  const result = await syncBranch({ ...f.req, strategy: 'rebase' });
+
+  expect(link ? fs.readlinkSync(edited) : fs.lstatSync(edited).isFile() && fs.readFileSync(edited, 'utf8')).toBe('private');
+  expect(result.status).toMatchObject({ blocked: 'diverged', divergedConflict: true });
+  expect(result.updated).toBe(0);
+  expect(git(f.repo, 'rev-parse', 'HEAD')).toBe(head);
+});
+
+it.each(['same timestamp', 'present outside sparse patterns', 'absent outside sparse patterns'])(
+  'checks skip-worktree paths changed upstream: %s',
+  async scenario => {
+    const f = fixture();
+    const file = path.join(f.repo, 'private.conf');
+    commit(f.repo, 'private.conf', 'shared\n');
+    git(f.repo, 'push');
+    git(seed, 'pull', '--ff-only', 'origin', f.branch);
+    const head = commit(f.repo, 'local.txt', 'local\n');
+    const absent = scenario === 'absent outside sparse patterns';
+    if (absent) {
+      f.advance('private.conf');
+    } else {
+      git(seed, 'rm', 'private.conf');
+      f.advance('other.txt');
+      git(f.repo, 'config', 'commit.gpgSign', 'true');
+      git(f.repo, 'config', 'gpg.program', 'false');
+    }
+    if (scenario === 'same timestamp') {
+      git(f.repo, 'update-index', '--skip-worktree', 'private.conf');
+      const { atime, mtime } = fs.statSync(file);
+      fs.writeFileSync(file, 'sharee\n');
+      fs.utimesSync(file, atime, mtime);
+    } else {
+      git(f.repo, 'config', 'core.sparseCheckout', 'true');
+      fs.writeFileSync(path.join(f.repo, '.git/info/sparse-checkout'), '/*\n!/private.conf\n');
+      git(f.repo, 'read-tree', '-mu', 'HEAD');
+      expect(fs.existsSync(file)).toBe(false);
+      if (!absent) {
+        git(f.repo, 'config', 'sparse.expectFilesOutsideOfPatterns', 'true');
+        fs.writeFileSync(file, 'private\n');
+      }
+    }
+    expect(git(f.repo, 'ls-files', '-v', 'private.conf')).toMatch(/^S private\.conf$/i);
+
+    const result = await syncBranch({ ...f.req, strategy: 'rebase' });
+
+    if (absent) {
+      expect(result.updated).toBe(1);
+      expect(git(f.repo, 'rev-parse', 'HEAD^')).toBe(git(seed, 'rev-parse', 'HEAD'));
+      expect(fs.existsSync(file)).toBe(false);
+    } else {
+      expect(result.status).toMatchObject({ blocked: 'diverged', divergedConflict: true });
+      expect(result.updated).toBe(0);
+      expect(git(f.repo, 'rev-parse', 'HEAD')).toBe(head);
+      expect(fs.readFileSync(file, 'utf8')).toBe(scenario === 'same timestamp' ? 'sharee\n' : 'private\n');
+    }
+  },
+);
+
+it('rebases when all 201 files changed upstream are absent from a sparse checkout', async () => {
+  const f = fixture();
+  const files = Array.from({ length: 201 }, (_, i) => 'excluded-' + i);
+  for (const file of files) fs.writeFileSync(path.join(f.repo, file), 'base');
+  git(f.repo, 'add', '.');
+  git(f.repo, 'commit', '-m', 'before sparse checkout');
+  git(f.repo, 'push');
+  git(seed, 'pull', '--ff-only', 'origin', f.branch);
+  git(f.repo, 'config', 'core.sparseCheckout', 'true');
+  fs.writeFileSync(path.join(f.repo, '.git/info/sparse-checkout'), '/*\n!/excluded-*\n');
+  git(f.repo, 'read-tree', '-mu', 'HEAD');
+  commit(f.repo, 'local.txt', 'local');
+  for (const file of files) fs.writeFileSync(path.join(seed, file), 'changed');
+  git(seed, 'commit', '-am', 'change excluded files');
+  git(seed, 'push', 'origin', f.branch);
+  expect(git(f.repo, 'ls-files', '-v').match(/^S excluded-/gm)).toHaveLength(201);
+  expect(files.every(file => !fs.existsSync(path.join(f.repo, file)))).toBe(true);
+
+  const result = await syncBranch({ ...f.req, strategy: 'rebase' });
+
+  expect(result).toMatchObject({ updated: 1, syncedMode: 'rebase' });
+  expect(git(f.repo, 'rev-parse', 'HEAD^')).toBe(git(seed, 'rev-parse', 'HEAD'));
+  expect(files.every(file => !fs.existsSync(path.join(f.repo, file)))).toBe(true);
+});
+
+it('keeps an ignored private.env added and untracked by successive local commits', async () => {
+  const f = fixture();
+  const config = path.join(f.repo, 'private.env');
+  commit(f.repo, '.gitignore', 'private.env\n');
+  git(f.repo, 'push');
+  git(seed, 'pull', '--ff-only', 'origin', f.branch);
+  fs.writeFileSync(config, 'committed\n');
+  git(f.repo, 'add', '-f', 'private.env');
+  git(f.repo, 'commit', '-m', 'track private config');
+  git(f.repo, 'rm', '--cached', 'private.env');
+  git(f.repo, 'commit', '-m', 'stop tracking private config');
+  const head = git(f.repo, 'rev-parse', 'HEAD');
+  fs.writeFileSync(config, 'private\n');
+  expect(git(f.repo, 'status', '--porcelain')).toBe('');
+  f.advance('other.txt');
+
+  const result = await syncBranch({ ...f.req, strategy: 'rebase' });
+
+  expect.soft(result.updated).toBe(0);
+  expect.soft(git(f.repo, 'rev-parse', 'HEAD')).toBe(head);
+  expect(fs.readFileSync(config, 'utf8')).toBe('private\n');
+  expect(result.status).toMatchObject({ blocked: 'diverged', divergedConflict: true });
 });
