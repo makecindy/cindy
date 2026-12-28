@@ -48,7 +48,7 @@ export function botGroupRuntimeFailureCode(error: unknown): BotGroupRuntimeFailu
   if (isImageInputUnsupportedError(error)) return 'IMAGE_INPUT_UNSUPPORTED';
   const data = error && typeof error === 'object' ? error as {
     code?: unknown; reason?: unknown; message?: unknown; sdkError?: unknown;
-    errorStatus?: unknown; usageLimit?: unknown; modelAccessDenied?: unknown; codexErrorInfo?: unknown;
+    errorStatus?: unknown; status?: unknown; usageLimit?: unknown; modelAccessDenied?: unknown; codexErrorInfo?: unknown;
   } : null;
   const values = [data?.code, data?.reason, data?.sdkError, data?.message, error instanceof Error ? error.message : error];
   for (const value of values) {
@@ -77,8 +77,10 @@ export function botGroupRuntimeFailureCode(error: unknown): BotGroupRuntimeFailu
   const explicitStatus = /\b(?:HTTP(?:\/\d(?:\.\d)?)?(?:\s+status)?|(?:unexpected|last)\s+status(?:\s+code)?)\s*:?\s*(\d{3})\b/i.exec(text);
   const status = typeof data?.errorStatus === 'number'
     ? data.errorStatus
-    : extractNonSecretErrorSignals(text).errorStatus
-      ?? (explicitStatus ? Number(explicitStatus[1]) : undefined);
+    : typeof data?.status === 'number' && Number.isFinite(data.status)
+      ? data.status
+      : extractNonSecretErrorSignals(text).errorStatus
+        ?? (explicitStatus ? Number(explicitStatus[1]) : undefined);
   if (data?.modelAccessDenied === true || /\b(?:NO_MODEL|MODEL_NOT_FOUND|MODEL_UNAVAILABLE|NO_AVAILABLE_MODEL|BOT_MODEL_REQUIRED|MODEL_REQUIRED|user_model_access_denied)\b/i.test(text)) return 'MODEL_UNAVAILABLE';
   const message = typeof data?.message === 'string'
     ? data.message
