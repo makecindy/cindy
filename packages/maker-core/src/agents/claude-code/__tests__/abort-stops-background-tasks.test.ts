@@ -3671,7 +3671,7 @@ describe('completed Bash runtime retention', () => {
     let taskSeen = false;
     session.onEvent(e => {
       if (e.type === 'done') done.push(e.data);
-      if (e.type === 'task_started' || JSON.stringify(e.data ?? null).includes('task-1')) taskSeen = true;
+      if (JSON.stringify(e.data ?? null).includes('task-1')) taskSeen = true;
     });
     const stopTask = createDeferred<void>();
     try {
