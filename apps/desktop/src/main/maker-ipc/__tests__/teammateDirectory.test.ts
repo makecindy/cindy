@@ -16,7 +16,8 @@ describe('teammate directory', () => {
       result: { items: [resource('bot-1', deviceId === 'a' ? 'a-main' : undefined)] } }));
     const directory = createTeammateDirectory({ invoke,
       listDevices: async () => ({ devices: [peer('a'), peer('b'), peer('offline', { online: false }),
-        peer('disabled', { controlEnabled: false }), peer('self', { isSelf: true })] }) });
+        peer('disabled', { controlEnabled: false }), peer('harmony', { platform: 'harmonyos', remoteControlEnabled: false }),
+        peer('self', { isSelf: true })] }) });
     const result = await directory.list();
     expect(result.agents).toEqual([
       { id: 'a::bot-1', name: 'Same name', deviceId: 'a', deviceName: 'a', sessionId: 'a-main' },

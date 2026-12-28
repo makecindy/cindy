@@ -297,6 +297,15 @@ export function observePluginHarnessModels(key: string) {
   };
 }
 
+export function observePluginHarnessCapabilities(key: string) {
+  const owner = getDataOwnerLifetime();
+  const observeModels = observePluginHarnessModels(key);
+  return (capabilities: { availableModels: unknown; availableModelsOmitted?: boolean }): void => {
+    if (owner !== getDataOwnerLifetime() || capabilities.availableModelsOmitted === true) return;
+    observeModels(capabilities.availableModels);
+  };
+}
+
 export function rememberPluginHarnessModels(key: string, offered: unknown): void {
   load();
   const previous = harnessModels.get(key);

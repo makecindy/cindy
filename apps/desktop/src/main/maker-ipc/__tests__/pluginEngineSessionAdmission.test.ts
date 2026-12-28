@@ -142,8 +142,14 @@ describe('opening a task on a plugin engine', () => {
         .toThrow('不支持绑定');
     }
     const union = { ...local, hostModelRouting: { ...routing, providers: ['byok', 'xai'] } };
-    const xaiInput = { ...input, providerId: `acp-plugin:${local.key}@xai` };
-    expect(admitPluginEngineSession(xaiInput, [union])).toMatchObject({ providerId: xaiInput.providerId });
+    const xaiInput = { ...input, providerId: `acp-plugin:${local.key}@xai`, model: 'grok-4' };
+    expect(() => admitPluginEngineSession(xaiInput, [union])).toThrow('不支持绑定');
+    const dualProtocol = {
+      ...union,
+      hostModelRouting: { ...union.hostModelRouting, protocols: ['anthropic-messages' as const, 'openai-responses' as const] },
+    };
+    expect(admitPluginEngineSession(xaiInput, [dualProtocol])).toMatchObject({ providerId: xaiInput.providerId });
+    expect(admitPluginEngineSession(input, [dualProtocol])).toMatchObject({ providerId: input.providerId });
     expect(admitPluginEngineSession(input, [local])).toMatchObject({
       providerId: input.providerId, model: input.model,
     });
@@ -263,6 +269,8 @@ describe('switching an existing task onto a plugin engine', () => {
       }),
     );
     expect(() => admit(empty)).toThrow('[MODEL_CATALOG_UNCONFIRMED]');
+    expect(() => admit(empty)).not.toThrow('重新选择模型');
+    expect(admit({ ...empty, models: [models[0]!], disabledModels: [models[1]!] })).toMatchObject({ model: 'deepseek-v4' });
     expect(() => admit(empty, 'no-levels')).toThrow('已在「设置 → 模型供应商」中关闭');
     expect(() => admit(empty, 'default')).toThrow('没有开放');
     expect(() => admit({ ...empty, models: [{ id: 'different', displayName: 'Different' }] })).toThrow('没有开放');

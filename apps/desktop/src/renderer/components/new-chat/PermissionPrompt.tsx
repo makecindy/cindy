@@ -3,10 +3,16 @@ import { ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   describePermissionAction,
+  formatPermissionPreview,
   hasPluginInstallAlwaysAllowForge,
+  permissionActionShownWhole,
+  permissionHiddenNotice,
   permissionTitle,
   PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE,
+  type PermissionPreview,
 } from '@cindy/maker-shared/interaction';
+
+import type { PresentationLocalizer } from '@cindy/maker-shared/presentation-localization';
 
 import { BotAvatar } from '@/features/bots/BotAvatar';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
@@ -19,7 +25,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { Kbd } from '@/components/ui/kbd';
 import { Button } from '@/components/ui/button';
 import type { PendingPermission } from '@/lib/makerChatStore';
-import { describeSessionPermissionScope } from '@/lib/permissionSuggestionScope';
+import { describeSessionPermissionScope } from '@cindy/maker-shared/permission-suggestion-scope';
 import { GHOST_INSTALL_CONSENT_TOOL_NAME } from '../../../shared/ghostInstallConsent';
 import {
   PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
@@ -35,14 +41,61 @@ interface PermissionPromptProps {
   onRespond: (result: CCAgentPermissionResult) => void;
 }
 
-export function formatToolInput(toolName: string, input: Record<string, unknown>): string {
-  if (toolName.toLowerCase() === 'cindy.media.download' && typeof input.source === 'string') return input.source;
-  if ((toolName === 'mcp__cindy_orca__start_team' || toolName === 'mcp__cindy_orca__create_workers') &&
-      typeof input.saved_team_id === 'string' && Array.isArray(input.workers)) return JSON.stringify(input, null, 2);
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function unwrapOrcaSavedTeamBatchInput(toolName: string, input: Record<string, unknown>): Record<string, unknown> | null {
+  if (toolName === 'mcp__cindy_orca__start_team' || toolName === 'mcp__cindy_orca__create_workers') {
+    return typeof input.saved_team_id === 'string' && Array.isArray(input.workers) ? input : null;
+  }
+  const unwrapEnvelope = (envelope: unknown): Record<string, unknown> | null => {
+    if (!isPlainObject(envelope)) return null;
+    if (!Object.keys(envelope).every((key) => key === 'name' || key === 'args')) return null;
+    if (envelope.name !== 'start_team' && envelope.name !== 'create_workers') return null;
+    if (!isPlainObject(envelope.args)) return null;
+    return typeof envelope.args.saved_team_id === 'string' && Array.isArray(envelope.args.workers)
+      ? envelope.args
+      : null;
+  };
+  if (toolName === 'mcp__cindy_orca__call_tool' || toolName === 'mcp:cindy_orca:call_tool') {
+    return unwrapEnvelope(input);
+  }
+  if (toolName === 'mcp:cindy_orca') {
+    if ('serverName' in input && input.serverName !== 'cindy_orca') return null;
+    if (input.toolName !== undefined && input.toolName !== 'call_tool') return null;
+    return unwrapEnvelope(input.toolParams);
+  }
+  return null;
+}
+
+const COLLAPSED_PREVIEW_MAX = 500;
+
+export function previewToolInput(
+  toolName: string,
+  input: Record<string, unknown>,
+  options: { showAll?: boolean; localizer?: PresentationLocalizer } = {},
+): PermissionPreview {
+  const whole = (text: string) => ({ text, hiddenCharacters: 0, hiddenFiles: 0 });
+  if (toolName.toLowerCase() === 'cindy.media.download' && typeof input.source === 'string') return whole(input.source);
+  const savedTeamBatch = unwrapOrcaSavedTeamBatchInput(toolName, input);
+  if (savedTeamBatch) return whole(JSON.stringify(savedTeamBatch, null, 2));
   const action = describePermissionAction(toolName, input);
-  if (action.kind !== 'tool') return action.preview;
-  const text = JSON.stringify(input, null, 2);
-  return text.length > 500 ? text.slice(0, 500) + '...' : text;
+  return formatPermissionPreview(
+    action.kind === 'tool' ? { preview: JSON.stringify(input, null, 2) } : action,
+    {
+      maxLength: options.showAll || permissionActionShownWhole(action) ? Number.POSITIVE_INFINITY : COLLAPSED_PREVIEW_MAX,
+      listAllFiles: true,
+      localizer: options.localizer,
+    },
+  );
+}
+
+export function formatToolInput(toolName: string, input: Record<string, unknown>): string {
+  const { text, hiddenCharacters } = previewToolInput(toolName, input);
+  return hiddenCharacters ? `${text}...` : text;
 }
 
 function filterSessionScopedSuggestions(suggestions?: unknown[]): unknown[] {
@@ -62,6 +115,8 @@ const secondaryActionClass = cn(
 );
 const allowActionClass = cn(actionClass, '[--button-face-border:var(--chat-input-border)]');
 
+const initialInteraction = { pointerId: null as number | null, spaceDown: false, reviewed: false, showAll: false, linkOpenFailed: false };
+
 export function PermissionPrompt({
   permission,
   onRespond,
@@ -74,18 +129,43 @@ export function PermissionPrompt({
   const paneFocused = useSplitPaneFocus();
   const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
   const cardRef = useRef<HTMLDivElement>(null);
+  const { requestId } = permission;
+  const [interaction, setInteraction] = useState({ ...initialInteraction, requestId, generation: 0 });
+  const { pointerId, spaceDown, showAll, linkOpenFailed } = interaction;
+  const pressing = pointerId !== null || spaceDown;
+  if (interaction.requestId !== requestId) {
+    setInteraction({ ...initialInteraction, requestId, generation: interaction.generation + (pressing ? 1 : 0) });
+  }
+  const updateInteraction = useCallback((change: Partial<typeof initialInteraction>) => {
+    setInteraction((current) => current.requestId === requestId ? { ...current, ...change } : current);
+  }, [requestId]);
+  useEffect(() => {
+    if (!pressing) return;
+    const releasePointer = (event: PointerEvent) => {
+      if (event.pointerId === pointerId) updateInteraction({ pointerId: null });
+    };
+    const releaseSpace = (event: KeyboardEvent) => {
+      if (event.key === ' ') updateInteraction({ spaceDown: false });
+    };
+    window.addEventListener('pointerup', releasePointer, true);
+    window.addEventListener('pointercancel', releasePointer, true);
+    window.addEventListener('keyup', releaseSpace, true);
+    return () => {
+      window.removeEventListener('pointerup', releasePointer, true);
+      window.removeEventListener('pointercancel', releasePointer, true);
+      window.removeEventListener('keyup', releaseSpace, true);
+    };
+  }, [pointerId, pressing, updateInteraction]);
   const { toolName, input, description, suggestions, autoReviewUnavailable,
     autoReviewReason, submitting, submissionFailed } = permission;
   const isMcpUrl = toolName === 'mcp_url' && typeof input.url === 'string' && /^https?:\/\//i.test(input.url);
-  const [linkOpenFailed, setLinkOpenFailed] = useState(false);
   const isMediaDownload = toolName === 'cindy.media.download';
   const isPluginInstallConsent = toolName === GHOST_INSTALL_CONSENT_TOOL_NAME;
   const isFirstInstall = isPluginInstallConsent && input.operation === 'install';
   const [consentHead, ...consentBody] = isPluginInstallConsent
     ? (description ?? '').split('\n')
     : [];
-  const [reviewedRequest, setReviewedRequest] = useState<string | null>(null);
-  const showInstallSummary = isPluginInstallConsent && reviewedRequest !== permission.requestId;
+  const showInstallSummary = isPluginInstallConsent && !interaction.reviewed;
   const promptDescription = autoReviewUnavailable
     ? t(permission.autoReviewQuotaExhausted
       ? 'chat.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA' : 'newChat.permissionPrompt.autoReviewUnavailable')
@@ -99,9 +179,16 @@ export function PermissionPrompt({
       ? t('agentIsland.native.permissionPromptTitleWithTool', { toolName: values?.tool })
       : t(key.replace('interaction.presentation.permission.', 'newChat.permissionPrompt.'), { defaultValue: fallback, ...values }),
   });
-  const codeContent = isPluginInstallConsent
-    ? consentBody.join('\n')
-    : formatToolInput(toolName, input);
+  const { codeContent, hiddenNotice } = useMemo(() => {
+    const localizer: PresentationLocalizer = {
+      translate: (key, fallback, values) =>
+        t(key.replace('interaction.presentation.permission.', 'newChat.permissionPrompt.'), { defaultValue: fallback, ...values }),
+    };
+    const collapsed = previewToolInput(toolName, input, { localizer });
+    const notice = permissionHiddenNotice(collapsed, localizer);
+    const shown = notice && showAll ? previewToolInput(toolName, input, { showAll, localizer }) : collapsed;
+    return { codeContent: notice && !showAll ? `${shown.text}…` : shown.text, hiddenNotice: notice };
+  }, [toolName, input, showAll, t]);
   const sessionSuggestions = useMemo(() => filterSessionScopedSuggestions(suggestions), [suggestions]);
   const canAlwaysAllowForSession = !isPluginInstallConsent && sessionSuggestions.length > 0;
   const canAlwaysAllowForgePlugin =
@@ -115,19 +202,22 @@ export function PermissionPrompt({
       ? permission.sharedProviderTrust
       : null;
   const scopeLabels = useMemo(
-    () => describeSessionPermissionScope(sessionSuggestions),
-    [sessionSuggestions],
+    () => describeSessionPermissionScope(sessionSuggestions, {
+      editFolder: (path) => t('newChat.permissionPrompt.scopeEditFolder', { path }),
+      accessFolder: (path) => t('newChat.permissionPrompt.scopeAccessFolder', { path }),
+    }),
+    [sessionSuggestions, t],
   );
   const allowScope = scopeLabels?.join(t('newChat.permissionPrompt.ruleSeparator')) ?? null;
 
   const handleAllowOnce = useCallback(() => {
     if (submitting) return;
     if (showInstallSummary && !isFirstInstall) {
-      setReviewedRequest(permission.requestId);
+      updateInteraction({ reviewed: true });
       return;
     }
     onRespond({ behavior: 'allow' });
-  }, [onRespond, permission.requestId, showInstallSummary, isFirstInstall, submitting]);
+  }, [onRespond, updateInteraction, showInstallSummary, isFirstInstall, submitting]);
 
   const handleAlwaysAllow = useCallback(() => {
     if (submitting) return;
@@ -171,8 +261,11 @@ export function PermissionPrompt({
   useEffect(() => {
     if (!keyboardShortcutsEnabled) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.repeat && isPluginInstallConsent) return;
       if (e.key !== 'Enter' && e.key !== 'Escape') return;
+      if (e.repeat) {
+        if (e.target instanceof Element && cardRef.current?.contains(e.target)) e.preventDefault();
+        return;
+      }
       const shortcutKind =
         e.key === 'Escape' ? 'dismiss' : e.ctrlKey || e.metaKey ? 'modifiedActivate' : 'activate';
       if (shouldCardShortcutYield(e, shortcutKind, cardRef.current)) return;
@@ -190,11 +283,18 @@ export function PermissionPrompt({
 
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [keyboardShortcutsEnabled, handleAllowOnce, handleAlwaysAllow, handleDeny, isPluginInstallConsent]);
+  }, [keyboardShortcutsEnabled, handleAllowOnce, handleAlwaysAllow, handleDeny]);
 
   return (
     <div
+      key={interaction.generation}
       ref={cardRef}
+      onPointerDownCapture={(event) => {
+        if (event.isPrimary && event.button === 0) updateInteraction({ pointerId: event.pointerId });
+      }}
+      onKeyDownCapture={(event) => {
+        if (event.key === ' ' && !event.repeat) updateInteraction({ spaceDown: true });
+      }}
       className={cn(
         'w-full max-w-[914px] rounded-xl border p-4',
         'border-[var(--chat-input-border)] bg-[var(--chat-input-bg)]',
@@ -234,23 +334,32 @@ export function PermissionPrompt({
           'border-[var(--perm-code-border)] bg-[var(--perm-code-bg)]',
           isPluginInstallConsent
             ? 'max-h-[240px] text-13 leading-relaxed text-[var(--chat-input-text)]'
-            : 'max-h-[120px] font-mono text-[length:calc(var(--app-code-font-size)_-_1px)] leading-relaxed text-[var(--chat-input-text)]',
+            : cn(showAll ? 'max-h-[360px]' : 'max-h-[120px]', 'font-mono text-[length:calc(var(--app-code-font-size)_-_1px)] leading-relaxed text-[var(--chat-input-text)]'),
         )}
       >
         {isMcpUrl ? (
           <a href={String(input.url)} className="break-all underline" onClick={(event) => {
             event.preventDefault();
-            setLinkOpenFailed(false);
+            updateInteraction({ linkOpenFailed: false });
             void window.electronAPI.openExternal(String(input.url)).then((result) => {
-              setLinkOpenFailed(!result.success);
-            }).catch(() => setLinkOpenFailed(true));
+              updateInteraction({ linkOpenFailed: !result.success });
+            }).catch(() => updateInteraction({ linkOpenFailed: true }));
           }}>{String(input.url)}</a>
         ) : isPluginInstallConsent ? (
-          <p className="whitespace-pre-wrap break-words">{codeContent}</p>
+          <p className="whitespace-pre-wrap break-words">{consentBody.join('\n')}</p>
         ) : (
           <pre className="whitespace-pre-wrap break-all">{codeContent}</pre>
         )}
       </div>}
+      {hiddenNotice && !isPluginInstallConsent && !isMcpUrl && (
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-12 text-[var(--status-bar-meta)]">
+          <span>{showAll ? null : hiddenNotice}</span>
+          <button type="button" className="min-h-6 underline" aria-expanded={showAll}
+            onClick={() => updateInteraction({ showAll: !showAll })}>
+            {t(showAll ? 'newChat.permissionPrompt.showLess' : 'newChat.permissionPrompt.viewAll')}
+          </button>
+        </div>
+      )}
 
       {sharedProviderTrust && (
         <div
@@ -304,7 +413,7 @@ export function PermissionPrompt({
         {isFirstInstall && (
           <button type="button" className="mr-auto min-h-9 text-13 text-[var(--status-bar-meta)] underline"
             aria-expanded={!showInstallSummary} disabled={submitting}
-            onClick={() => setReviewedRequest(showInstallSummary ? permission.requestId : null)}>
+            onClick={() => updateInteraction({ reviewed: showInstallSummary })}>
             {t('settings.ghosts.contribution.viewDetails')}
           </button>
         )}

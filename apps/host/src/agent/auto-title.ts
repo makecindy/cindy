@@ -103,6 +103,7 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
     expectedTitle: string = DEFAULT_DRAFT_SESSION_TITLE,
     owner: ReturnType<typeof getCurrentDbClientSnapshot>,
     stillCurrent: () => boolean,
+    titleRepeatsInput: boolean,
   ): Promise<boolean> {
     if (!owner || !stillCurrent()) return false;
     const cleanTitle = normalizeAutoTitle(title);
@@ -117,7 +118,7 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
       .where(and(eq(sessionTable.id, sessionId), eq(sessionTable.title, expectedTitle)));
     if (!stillCurrent()) return false;
     if (update.run().changes !== 1) return false;
-    deps.publish({ type: 'session_changed', sessionId, patch: { title: cleanTitle } });
+    deps.publish({ type: 'session_changed', sessionId, patch: { title: cleanTitle }, ...(titleRepeatsInput && { titleRepeatsInput }) });
     return true;
   }
 
@@ -150,8 +151,8 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
       },
       generateTitle: (message, agentKind, sessionId) => stillCurrent()
         ? generateMakerSessionTitle(message, agentKind, sessionId, startGen) : Promise.resolve(null),
-      persistTitle: (sessionId, title, expectedTitle) =>
-        persistTitle(sessionId, title, expectedTitle, owner, stillCurrent),
+      persistTitle: (sessionId, title, expectedTitle, repeatsInput = false) =>
+        persistTitle(sessionId, title, expectedTitle, owner, stillCurrent, repeatsInput),
     };
   }
 

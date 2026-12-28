@@ -1,5 +1,6 @@
 import type { NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 import type { AgentEvent, Session } from '@cindy/maker-core';
+import { commandImageItems } from '../cindy-media/commandImagePaths.js';
 import { persistSubagentTaskUpdate } from '../localDb/subagentRuns.js';
 import type { broadcastSubagentRunsChanged } from '../localDb/ipc/subagentRuns.js';
 import {
@@ -56,6 +57,7 @@ export function persistSessionStreamEventCore(
   const deferredProgressEngine = event.source === 'claude-code' || session.agentKind === 'acp';
   let persistId: string | undefined;
   let resolvedContent: string | undefined;
+  let toolResultIsError: boolean | undefined;
   let persistedOnly = false;
   if (event.type === 'error' && event.source === 'pi' && event.turnScope !== 'background'
       && isTerminalTurnErrorEvent(event)) {
@@ -156,6 +158,7 @@ export function persistSessionStreamEventCore(
     );
     persistId = r?.persistId;
     resolvedContent = r?.content;
+    toolResultIsError = r?.toolResultIsError;
   } else if (event.type === 'tool_result_full') {
     const r = onToolResultFullEvent(
       session.id,
@@ -165,8 +168,13 @@ export function persistSessionStreamEventCore(
     );
     persistId = r?.persistId;
     resolvedContent = r?.content;
-    const processMedia = (event.data as { processMedia?: NativeToolMedia[] }).processMedia;
-    if (r && Array.isArray(processMedia) && processMedia.length) {
+    toolResultIsError = r?.toolResultIsError;
+    const nativeMedia = (event.data as { processMedia?: NativeToolMedia[] }).processMedia;
+    const processMedia = [
+      ...(Array.isArray(nativeMedia) ? nativeMedia : []),
+      ...(r?.commandImages && !session.remoteHostId ? commandImageItems(r.commandImages, session.workDir) : []),
+    ];
+    if (r && processMedia.length) {
       persistToolProcessMedia(
         session.id,
         r.persistId,
@@ -231,7 +239,12 @@ export function persistSessionStreamEventCore(
         });
       });
   }
-  return { persistId, resolvedContent, ...(persistedOnly ? { persistedOnly: true } : {}) };
+  return {
+    persistId,
+    resolvedContent,
+    ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
+    ...(persistedOnly ? { persistedOnly: true } : {}),
+  };
 }
 
 export type SessionStreamResult = ReturnType<typeof persistSessionStreamEventCore>;

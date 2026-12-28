@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import matter from 'gray-matter';
-import { parseFilename } from '@cindy/maker-core';
+import { findCoreHeading, parseFilename } from '@cindy/maker-core';
 import type { BotLearningReceipt } from '@cindy/maker-shared/bot-learning';
 import { readTeammateMemories, teammateProjectMemoryDir } from './botProjectMemory.js';
 
@@ -22,7 +22,7 @@ function titleForMemoryFile(filename: string, raw: string): string | null {
       body = trimmed;
     }
   }
-  const heading = /^#\s+(.+?)\s*$/m.exec(body)?.[1]?.trim();
+  const heading = findCoreHeading(body)?.title;
   if (heading) return heading.slice(0, 100);
   return filename.replace(/\.md$/i, '').replace(/[_-]+/g, ' ').trim().slice(0, 100) || filename;
 }

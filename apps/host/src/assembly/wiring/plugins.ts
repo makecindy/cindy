@@ -20,6 +20,8 @@ import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registr
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { PluginNativeUiDocument } from '../../plugins/pluginNativeUiCore.js';
+import type { createHostPluginGateway } from '../../plugins/gateway.js';
+import { throwMcpAppFailure } from '../../../../desktop/src/main/mcp-apps/ipcFailure.js';
 
 type PluginTransferRole = 'publisher' | 'contribution';
 const pluginTransferSlots = new WeakMap<object, Map<PluginTransferRole, PluginTransferReader>>();
@@ -63,15 +65,18 @@ function missingTransferOwner(): never {
   throw new Error('No plugin transfer executor owns this method');
 }
 
+type PluginGateway = ReturnType<typeof createHostPluginGateway>;
+
 export interface PluginsServices extends Pick<SharedWiringServices,
   'account' | 'accountUser' | 'agentGraph' | 'currentGateway'
   | 'inputQueue' | 'insertSessionMessage' | 'listProviders'
-  | 'hostLog' | 'runtime' | 'serverApi' | 'taskWriteAdmission' | 'captureWave4' | 'captureDocument' | 'targetedConfirmations'
+  | 'hostLog' | 'hostWriteRefusal' | 'runtime' | 'serverApi' | 'taskWriteAdmission' | 'captureWave4' | 'captureDocument' | 'targetedConfirmations'
 >, Pick<WorktreesServices, 'plugins'> {
   readonly canPublishSkillhub: () => boolean;
   readonly ghostsIpcService: ReturnType<typeof createHostGhostsIpcService>;
   readonly layout: ReturnType<typeof hostRuntimeLayout>;
   readonly pendingHandoff: ReturnType<typeof createHostAgentHandoffPending>;
+  readonly pluginGateway?: Pick<PluginGateway, 'customMcp' | 'windowApps'> | null;
   readonly recoverSkillInstalls: NonNullable<HostAssemblySources['learn']>['recoverInstalls'] | undefined;
   readonly sessionDraftPorts: NonNullable<HostAssemblySources['learn']>['sessions'];
   readonly skillhubMarketFetch: ReturnType<typeof createSkillhubMarketFetcher>;
@@ -92,34 +97,56 @@ export function pluginLifecycleEnvironment(ports: Pick<PluginsServices, 'plugins
   };
 }
 
-export type PluginUiServices = Pick<SharedWiringServices, 'captureDocument' | 'targetedConfirmations'> & Pick<WorktreesServices, 'plugins'>;
+export type PluginUiServices = { readonly pluginGateway?: Pick<PluginGateway, 'windowApps'> | null } & Pick<SharedWiringServices, 'captureDocument' | 'targetedConfirmations' | 'hostWriteRefusal'> & Pick<WorktreesServices, 'plugins'>;
 
-function pluginUiUnavailable(): never {
-  return throwIpcError('PRECONDITION_FAILED', 'MCP_APP_VIEW_UNAVAILABLE');
+function pluginUiUnavailable(code = 'MCP_APP_VIEW_UNAVAILABLE'): never {
+  return throwIpcError('PRECONDITION_FAILED', code);
+}
+
+function capturePluginUiWindow(s: PluginUiServices, request: HostIpcHandlerContext, sideWindow = false) {
+  if (request.caller !== 'local' || !request.nativeHostInstance || !request.callerDocument ||
+      !request.registerReplyCheck || getDeviceLinkInvokeContext()) pluginUiUnavailable();
+  const runtime = s.plugins;
+  const broker = s.targetedConfirmations;
+  if (!runtime?.current() || !broker?.sendPluginUiToDocument) pluginUiUnavailable();
+  const scope = s.captureDocument(request) ?? pluginUiUnavailable();
+  const { registration } = scope;
+  const accepted = () => broker.acceptsPluginUi(registration) || (sideWindow && broker.documentConnectionId(registration) !== null);
+  if (registration.document !== request.callerDocument || !accepted()) pluginUiUnavailable();
+  const assertCurrent = () => {
+    if (registration.signal.aborted || s.plugins !== runtime || !runtime.current() || s.targetedConfirmations !== broker ||
+        !accepted()) pluginUiUnavailable();
+  };
+  scope.assertCurrent();
+  assertCurrent();
+  return { runtime, broker, registration, assertCurrent };
 }
 
 export function createPluginUiSubscriber(s: PluginUiServices) {
   return function subscribePluginUi(args: readonly unknown[], request: HostIpcHandlerContext) {
-    if (request.caller !== 'local' || !request.nativeHostInstance || !request.callerDocument ||
-        !request.registerReplyCheck || getDeviceLinkInvokeContext()) pluginUiUnavailable();
-    const runtime = s.plugins;
-    const broker = s.targetedConfirmations;
-    if (!runtime?.current() || !broker?.sendPluginUiToDocument) pluginUiUnavailable();
-    const scope = s.captureDocument(request) ?? pluginUiUnavailable();
-    const { registration } = scope;
-    if (registration.document !== request.callerDocument || !broker.acceptsPluginUi(registration)) pluginUiUnavailable();
+    const { runtime, broker, registration, assertCurrent } = capturePluginUiWindow(s, request);
     const document: PluginNativeUiDocument = {
-      key: registration, owner: registration.owner, signal: registration.signal,
-      assertCurrent() {
-        if (registration.signal.aborted || s.plugins !== runtime || !runtime.current() || s.targetedConfirmations !== broker ||
-            !broker.acceptsPluginUi(registration)) pluginUiUnavailable();
-      },
+      key: registration, owner: registration.owner, signal: registration.signal, assertCurrent,
       send: (epoch, updates) => broker.sendPluginUiToDocument(registration, { epoch, updates }),
     };
-    scope.assertCurrent();
-    document.assertCurrent();
     const body = args[0] as { epoch?: unknown; entries?: unknown } | null;
     return runtime.nativeUi.subscribe(document, body?.epoch, body?.entries);
+  };
+}
+
+export function createPluginUiAppInvoker(s: PluginUiServices) {
+  return async function invokePluginUiApp(args: readonly unknown[], request: HostIpcHandlerContext): Promise<unknown> {
+    if (s.hostWriteRefusal()) pluginUiUnavailable('MCP_APP_HOST_BUSY');
+    const { action, sideWindow } = args[0] as { action: string; sideWindow: boolean };
+    const { broker, registration, assertCurrent } = capturePluginUiWindow(s, request, sideWindow);
+    const apps = s.pluginGateway?.windowApps ?? pluginUiUnavailable();
+    try {
+      return await apps.invoke({ key: registration, signal: registration.signal, assertCurrent,
+        send: (channel, payload) => broker.sendPromptToDocument(registration, channel, payload) }, args[0]);
+    } catch (error) {
+      if (action === 'poll' && s.hostWriteRefusal()) pluginUiUnavailable('MCP_APP_HOST_BUSY');
+      throwMcpAppFailure(error);
+    }
   };
 }
 
@@ -159,5 +186,6 @@ export function wirePlugins(ports: PluginsServices) {
     },
     getGhostsIpcService: () => ports.ghostsIpcService,
     subscribePluginUi: createPluginUiSubscriber(ports),
+    invokePluginUiApp: createPluginUiAppInvoker(ports),
   } satisfies Partial<HostAssemblySources>;
 }

@@ -8,6 +8,7 @@ import {
   MAX_AUTO_REVIEW_ACTION_TEXT_CHARS,
   MAX_AUTO_REVIEW_STATIC_TEXT_CHARS,
   reviewAction,
+  type LinkedRead,
   type ReviewableAction,
   type ReviewVerdict,
 } from './auto-review.js';
@@ -145,6 +146,14 @@ export const SYSTEM_PERMISSION_DENIAL_REASONS: ReadonlySet<string> = new Set([
   'wechat_interaction_send_failed',
   'wechat_binding_stopped',
   'wechat_user_stopped',
+  'dingtalk_interaction_timeout_or_cancelled',
+  'desktop_confirmation_not_installed',
+  'imessage_owner_not_connected',
+  'interaction_unavailable',
+  'host_interaction_unavailable',
+  'overload_retry',
+  'maintenance_claim_expired',
+  'user_stop',
   'turn_idle_reconcile',
   'orca_disable',
   'session_running_race',
@@ -253,6 +262,28 @@ export function annotatePermissionRequestForAutoReview<
   return { ...req, metadata: { ...req.metadata, [AUTO_REVIEW_REASON_METADATA_KEY]: reason } };
 }
 
+export function describeLinkedReads<
+  T extends {
+    kind: 'permission';
+    description?: string;
+    metadata?: Record<string, unknown>;
+  },
+>(req: T, linkedReads: readonly LinkedRead[]): T {
+  if (linkedReads.length === 0) return req;
+  const locations = linkedReads
+    .map(({ path, resolvedPath }) => [path, resolvedPath]
+      .filter((value) => value !== undefined)
+      .map((value) => value.replaceAll('\r', '\\r').replaceAll('\n', '\\n')).join(' \u2192 '))
+    .join('\n');
+  return isAutoReviewUnavailableMetadata(req.metadata)
+    ? {
+        ...req,
+        description: [locations, req.description].filter(Boolean).join('\n\n'),
+        metadata: { ...req.metadata, imSourceDescription: locations },
+      }
+    : { ...req, description: [req.description, locations].filter(Boolean).join('\n') };
+}
+
 export interface AutoReviewRequest {
   sessionId?: string;
   agentKind: EngineKind;
@@ -290,8 +321,16 @@ export interface AutoReviewRequest {
   platform: NodeJS.Platform;
 }
 
+export interface AutoReviewDirectAsk {
+  cause: 'action_too_large' | 'lead_authorization_revoked' | 'review_timeout' | 'review_failed' | 'authorization_check_failed';
+  stage?: 'prepare' | 'evaluate' | 'recheck';
+  error?: unknown;
+}
+
 export type AutoReviewDelegate = ((request: AutoReviewRequest) => Promise<AutoReviewDecision | null>) & {
   prepareRequest?: (request: AutoReviewRequest) => Promise<AutoReviewRequest>;
+  reportDirectAsk?: (request: AutoReviewRequest, ask: AutoReviewDirectAsk) => void;
+  hasQueuedWorkerUserInput?: (sessionId: string) => boolean;
 };
 
 export async function withAutoReviewContext(
@@ -300,13 +339,16 @@ export async function withAutoReviewContext(
   evaluate: (prepared: AutoReviewRequest) => Promise<AutoReviewDecision>,
   finalize: (decision: AutoReviewDecision) => AutoReviewDecision = decision => decision,
 ): Promise<AutoReviewDecision> {
+  let stage: NonNullable<AutoReviewDirectAsk['stage']> = 'prepare';
   try {
     const prepared = delegate?.prepareRequest ? await delegate.prepareRequest(request) : request;
     if (prepared.authorizationError) {
       return { verdict: 'block', reason: prepared.authorizationError, policyReason: true };
     }
     const fingerprint = JSON.stringify(prepared);
+    stage = 'evaluate';
     const decision = await evaluate(prepared);
+    stage = 'recheck';
     if (delegate?.prepareRequest) {
       const current = await delegate.prepareRequest(request);
       if (current.authorizationError || JSON.stringify(current) !== fingerprint) {
@@ -317,8 +359,14 @@ export async function withAutoReviewContext(
         };
       }
     }
+    if (decision.verdict === 'allow' && request.sessionId
+      && request.action.kind !== 'read' && request.action.kind !== 'session-state'
+      && delegate?.hasQueuedWorkerUserInput?.(request.sessionId)) {
+      return finalize({ verdict: 'ask' });
+    }
     return finalize(decision);
-  } catch {
+  } catch (error) {
+    delegate?.reportDirectAsk?.(request, { cause: 'authorization_check_failed', stage, error });
     return {
       verdict: 'ask',
       unavailable: true,
@@ -382,12 +430,16 @@ export function getAutoReviewDelegateHardCeilingMs(): number {
 }
 const AUTO_REVIEW_TIMEOUT = Symbol('auto-review-timeout');
 
+function linkedReadsTextLength(linkedReads: readonly LinkedRead[] | undefined): number {
+  return linkedReads?.reduce((total, read) => total + (read.path?.length ?? 0) + read.resolvedPath.length, 0) ?? 0;
+}
+
 export function getAutoReviewActionTextLength(action: ReviewableAction): number {
   switch (action.kind) {
     case 'exec':
-      return action.command.length + (action.cwd?.length ?? 0);
+      return action.command.length + (action.cwd?.length ?? 0) + linkedReadsTextLength(action.linkedReads);
     case 'read':
-      return action.path?.length ?? 0;
+      return (action.path?.length ?? 0) + linkedReadsTextLength(action.linkedReads);
     case 'file-write':
       return (action.path?.length ?? 0) + (action.resolvedPath?.length ?? 0)
         + (action.resolvedWritableRoots?.reduce((total, root) => total + root.length, 0) ?? 0);
@@ -485,6 +537,7 @@ export async function resolveAutoReviewDecision(
   if (hostShortcutOnly) return { verdict: 'ask' };
   const oversizedEvidenceReason = oversizedReviewEvidence(request.action);
   if (oversizedEvidenceReason) {
+    delegate?.reportDirectAsk?.(request, { cause: 'action_too_large' });
     return { verdict: 'ask', reason: oversizedEvidenceReason, policyReason: true };
   }
   const localTier = classifyLocalAutoReviewTier(request);
@@ -497,7 +550,10 @@ export async function resolveAutoReviewDecision(
       policyReason: true,
     };
   }
-  if (leadAuthorizationRevoked) return { verdict: 'ask' };
+  if (leadAuthorizationRevoked) {
+    delegate?.reportDirectAsk?.(request, { cause: 'lead_authorization_revoked' });
+    return { verdict: 'ask' };
+  }
   if (!delegate) {
     return {
       verdict: 'ask',
@@ -517,6 +573,7 @@ export async function resolveAutoReviewDecision(
         );
       }),
     ]);
+    if (decision === AUTO_REVIEW_TIMEOUT) delegate.reportDirectAsk?.(request, { cause: 'review_timeout' });
     if (
       decision !== AUTO_REVIEW_TIMEOUT
       && (
@@ -543,7 +600,8 @@ export async function resolveAutoReviewDecision(
         ...(hostAuthored ? { policyReason: true } : {}),
       };
     }
-  } catch {
+  } catch (error) {
+    delegate.reportDirectAsk?.(request, { cause: 'review_failed', error });
   } finally {
     if (timeout) clearTimeout(timeout);
   }
@@ -584,25 +642,37 @@ export function normalizeAutoReviewUserIntent(intent: AutoReviewUserIntent): Aut
   };
 }
 
+function withCurrentAttachments(
+  intent: AutoReviewUserIntent,
+  content: UserMessage['content'],
+): AutoReviewUserIntent {
+  if (typeof content === 'string' || intent === '' || leadAuthorizationRevoked(intent)) return intent;
+  const { references } = intentProjection.splitReferences(intent);
+  if (references?.attachments) return intent;
+  const images = content.filter((block) => block.type === 'image').length;
+  const files = content.filter((block) => block.type === 'file').length;
+  return images + files > 0
+    ? intentProjection.withReferences(intent, { ...references, attachments: { images, files } })
+    : intent;
+}
+
 export function appendAutoReviewUserIntent(previous: AutoReviewUserIntent | undefined, content: UserMessage['content'], sendOpts?: SendOptions): AutoReviewUserIntent {
   const restored = sendOpts?.[AUTO_REVIEW_USER_INTENT];
   if (sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]) {
     if (leadAuthorizationRevoked(restored)) return restored;
     if (previous !== undefined) return leadAuthorizationRevoked(previous) ? previous : normalizeAutoReviewUserIntent(previous);
   }
-  if (restored !== undefined) {
-    return intentProjection.withReferences(
-      normalizeAutoReviewUserIntent(restored),
-      sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences,
-    );
-  }
+  const channelReferences = sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences;
   const sourceContent = sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT] ?? content;
+  const attachReferences = (intent: AutoReviewUserIntent): AutoReviewUserIntent => channelReferences
+    ? intentProjection.withReferences(intent, channelReferences)
+    : withCurrentAttachments(intent, typeof content === 'string' ? sourceContent : content);
+  if (restored !== undefined) return attachReferences(normalizeAutoReviewUserIntent(restored));
   const latest = userIntentText(sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.rawChannelText ?? sourceContent);
-  const hasAttachments = Array.isArray(sourceContent) && sourceContent.some((block) => block.type !== 'text');
-  return intentProjection.withReferences(
-    intentProjection.append(hasAttachments ? '' : previous, latest),
-    sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences,
-  );
+  const hasAttachments = channelReferences
+    ? channelReferences.attachments !== undefined
+    : Array.isArray(sourceContent) && sourceContent.some((block) => block.type === 'image' || block.type === 'file');
+  return attachReferences(intentProjection.append(previous, latest, hasAttachments));
 }
 
 export function isAutoReviewNewUserInput(sendOpts?: SendOptions): boolean {

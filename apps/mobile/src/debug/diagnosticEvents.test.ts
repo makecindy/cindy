@@ -85,6 +85,7 @@ describe("local diagnostic privacy boundary", () => {
         {
           kind: "render",
           name: "TypeError",
+          stage: "runtime",
           component: "session-messages",
           reason: "react_error_310",
           source: "ota:9a73f4be6e2a44a8a749e812c96a6770",
@@ -104,6 +105,7 @@ describe("local diagnostic privacy boundary", () => {
       fields: {
         kind: "render",
         name: "TypeError",
+        stage: "runtime",
         component: "session-messages",
         reason: "react_error_310",
         source: "ota:9a73f4be6e2a44a8a749e812c96a6770",
@@ -120,6 +122,7 @@ describe("local diagnostic privacy boundary", () => {
           {
             kind: "elsewhere",
             name: "SecretError",
+            stage: "private-stage",
             component: "PrivateChatScreen",
             reason: "secret user message",
             source: "ota:not-a-valid-hex",
@@ -208,6 +211,31 @@ describe("local diagnostic privacy boundary", () => {
       },
     });
     expect(restoreDiagnosticEvents([projected])).toEqual([projected]);
+    expect(
+      projectDiagnostic(
+        [
+          "native crash",
+          {
+            source: "exit_info",
+            reason: "low_memory",
+            status: 9,
+            foreground: false,
+            processClass: "webview",
+          },
+        ],
+        42,
+      ),
+    ).toEqual({
+      at: 42,
+      event: "native crash",
+      fields: {
+        source: "exit_info",
+        reason: "low_memory",
+        status: 9,
+        foreground: "false",
+        processClass: "webview",
+      },
+    });
     expect(
       projectDiagnostic(
         [

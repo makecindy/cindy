@@ -1,4 +1,5 @@
 import { isScopedPeer } from '@cindy/device-link';
+import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { parseAgentCapabilities, type AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import type { Session } from '@/lib/ccAgent.types';
 import { getSessionOnDevice, makerApiForDevice } from '@/lib/makerTransport';
@@ -218,10 +219,12 @@ export function pendingWorkerRoute(read: WorkerRuntimeRead | undefined, groups: 
   if (!read?.pending?.group || !binding?.pendingSwitch
     || !sameWorkerModelGroup(read.pending.group, binding.selection)) return undefined;
   const route = groups && findModelGroupRoute(groups, binding.selection);
-  const candidates = route?.candidates.filter(candidate => !candidate.off && candidate.agentKind !== 'acp') ?? [];
-  if (binding.isSourceRoute) return { binding, model: candidates.length ? route?.parent?.model : undefined };
-  const models = new Set(candidates.map(candidate => candidate.model));
-  return { binding, model: models.size === 1 ? [...models][0] : undefined };
+  const candidates = route?.candidates.filter(candidate => !candidate.off) ?? [];
+  const builtin = candidates.find(candidate => candidate.agentKind !== 'acp');
+  if (!builtin) return { binding, model: undefined };
+  if (binding.isSourceRoute) return { binding, model: route?.parent?.model };
+  const sameModel = candidates.every(candidate => candidate.model === builtin.model);
+  return { binding, model: sameModel ? builtin.model : undefined };
 }
 
 export function sameWorkerModelLocation(a: WorkerRuntimeSelection, b: WorkerRuntimeSelection): boolean {
@@ -396,7 +399,7 @@ export async function saveWorkerRuntime(
       ...(normalized.fastMode ? { fastMode: normalized.fastMode } : {}) };
     const options = { existingSession: true as const, throwOnError: true as const };
     const result = deviceId
-      ? await resolveDeviceModelGroup(deviceId, group, context, undefined, { ...options, remoteInvocableOnly: true })
+      ? await resolveDeviceModelGroup(deviceId, group, context, undefined, options)
       : await resolveModelGroup(group, context, undefined, options);
     if (result?.outcome !== 'routed') throw new Error('[PRECONDITION_FAILED]');
     next = {
@@ -418,7 +421,15 @@ export async function saveWorkerRuntime(
       : window.electronAPI.modelGroups.bindSession(request);
     const changesSource = next.agentKind !== 'acp'
       && (next.model !== read.effective.model || next.providerId !== read.effective.providerId);
-    if (result.supportsDeferredSessionSelection && (read.pending || changesSource || !sameWorkerModelLocation(next, read.effective))) {
+    const changesAcpAccount = result.route.agentKind === 'acp' && !isSameAcpModelRoute({
+      agentKind: read.effective.agentKind, providerId: read.effective.providerId,
+      agentDeviceId: read.effective.agentDeviceId,
+      accountId: read.binding?.currentAccountId
+        ?? read.session.modelGroupCurrentBinding?.currentAccountId
+        ?? read.session.modelGroupBinding?.currentAccountId,
+    }, result.route);
+    if (result.supportsDeferredSessionSelection
+      && (read.pending || changesSource || !sameWorkerModelLocation(next, read.effective) || changesAcpAccount)) {
       await check();
       const staged = await writeBinding({ sessionId, selection, deferSelection: context });
       if (!staged?.deferred) throw new Error('[PRECONDITION_FAILED]');

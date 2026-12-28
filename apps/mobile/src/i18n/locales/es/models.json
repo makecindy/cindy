@@ -108,6 +108,7 @@
     "harness": "Harness",
     "restoreRecommended": "Restaurar valores recomendados",
     "saveFailed": "No se pudo guardar. Inténtalo de nuevo.",
+    "computerUnresponsive": "«{{device}}» no respondió, así que no se cambió nada. Comprueba que esté en línea e inténtalo de nuevo.",
     "configure": "Configurar",
     "syncFailed": "No se pudieron sincronizar los favoritos. Vuelve a abrir el selector para reintentarlo; es posible que la computadora remota necesite una actualización.",
     "timeUnit": {
@@ -180,6 +181,7 @@
       "off": "Desactivada en esta ruta",
       "unavailable": "Sin conexión, o este modelo no se puede elegir ahora",
       "limited": "Cuota agotada",
+      "limitedUntil": "Cuota agotada hasta el {{reset}}",
       "belowReserve": "Se alcanzó la reserva mínima de cuota",
       "belowReservePercent": "Se alcanzó la reserva mínima de cuota del {{percent}}%",
       "tight": "Su cuota de 5 horas está casi llena, así que se omite por ahora",

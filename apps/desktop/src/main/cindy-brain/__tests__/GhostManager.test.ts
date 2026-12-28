@@ -5629,7 +5629,7 @@ describe('GhostManager · list', () => {
     const notePluginRosterInstallation = vi.fn();
     manager = listingManager(ledger, owner, broadcast);
     const log = { warn: vi.fn() };
-    const gate = new PluginRetirement({ identity: id => {
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: id => {
       const ghost = manager.list().find(item => installedGhostStoragePart(item) === id);
       return ghost?.approval.state === 'approved' ? { owner, revision: ghost.approval.revision } : null;
     }, invalidate() {}, revoke: async () => {} });

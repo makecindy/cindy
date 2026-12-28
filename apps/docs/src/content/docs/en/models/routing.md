@@ -22,8 +22,8 @@ sources:
   - "apps/mobile/src/widgets/usageWidgetSync.ts"
   - "apps/mobile/plugins/usage-widgets/ComputerIntent.swift"
   - "apps/mobile/plugins/usage-widgets/UsageWidgetModel.swift"
-verified: 2026-12-18
-verifiedRevision: 6a2a51f2eceb5716561431759e8922a69b1bc391
+verified: 2026-12-26
+verifiedRevision: 587b12856a46a1751a43aa2e54ccada397d88290
 ---
 
 Connect your providers in Settings and confirm at least one model is available on each connection.
@@ -32,7 +32,11 @@ Connect your providers in Settings and confirm at least one model is available o
 2. Add candidate models or sources. Check the account, device and model for each member and choose the routing mode offered in the form.
 3. Select the group in a new task and send a short message. To use a specific model, select that model directly in the task.
 
+If smart routing changed elsewhere, your changes were not saved. Review the refreshed settings and submit your entry again. For a switch or menu, select the option again.
+
 If the desktop app cannot confirm smart routing, open the session and check the current model and group. If your message already appears in the conversation, you do not need to resend it. If detaching fails, the picker keeps the original group visible. Check that the computer is online and try again.
+
+If a pending model switch is blocked because Cindy cannot verify context usage, select **Keep current model** below the message queue. Your queued messages and draft stay in place. Select **Retry** when you want to send the queued message.
 
 If every member is unavailable, check the connections, remaining allowance and whether the computers hosting them are online.
 
@@ -44,14 +48,22 @@ Within a tier, routing considers remaining quota, concurrent sessions and recent
 
 To use a subscription before a metered connection, set the subscription to **Primary** and the metered connection to **Fallback**.
 
+When a plugin model runs out of quota during a turn, other models on the same connection can still take over. If the connection itself is unavailable, automatic switching skips its models.
+
 If a turn hits an account limit after an automatic switch to a plugin source, the notice names the source used for the failed turn. When Cindy cannot confirm the source, the notice still shows the reset time if known.
 
 If a computer disconnects while running a task you sent from a chat app and that run is gone after reconnecting, a model group with automatic switching moves to another source, reviews the progress and continues. Cindy stops and waits for you if shared access has ended, the task is paused or you have sent a new message.
 
+## Keep quota visible on Windows
+
+Hover over the Cindy system tray icon and click **Pin card** at the bottom. Drag the header to move the card. Quota and task updates stay visible when you switch apps. Click **Unpin card** to restore automatic hiding, or press Esc while the card has focus to close it.
+
 ## Check a model group's remaining quota on your phone
 
-Open the sidebar and tap **Usage overview**. Cindy automatically selects one computer. If the **Smart routing** tab appears, tap it to see each group's remaining quota. Tap a group with an arrow to explore its models and accounts. A label such as **×6** means the reading combines six accounts.
+Open the sidebar and tap **Usage overview**. Cindy automatically selects the computer you used most over the last 7 days. If that computer can't be reached, Cindy shows data from another one until it is back. If the **Smart routing** tab appears, tap it to see each group's remaining quota. Tap a group with an arrow to explore its models and accounts. A label such as **×6** means the reading combines six accounts.
+
+If you connect the official DeepSeek API on a computer and allow remote access to that provider, the overview shows the total balance for each currency when the query succeeds. **All computers** labels each balance with the computer name.
 
 If you have multiple computers, tap the computer name at the top to switch computers, view **All computers**, or return to **Automatic**. This choice leaves your widget's automatic selection unchanged. **All devices** on the token chart describes the usage data the selected computer reports.
 
-Widgets normally follow the quota tab selected in the computer's menu bar or system tray, and several accounts from the same provider share one column. When you edit a phone widget, **Accounts first** and **Hidden accounts** list these combined entries, with the accounts each one includes shown underneath; desktop widgets on a computer still list individual accounts. On an iPhone Home Screen, tap a combined column to see each account, then tap the back button in the top-left corner to return.
+Widgets normally follow the quota tab selected in the computer's menu bar or system tray, and several accounts from the same provider share one column. When you edit a phone widget, **Accounts first** and **Hidden accounts** list these combined entries, with the accounts each one includes shown underneath; desktop widgets on a computer still list individual accounts. On an iPhone Home Screen, tap a combined column to see each account, then tap the back button in the top-left corner to return. In the phone’s usage card, switch between **Summary** and **All subscriptions** to see the combined entries or every subscription. The subscription quota widget on iPhone and Android also has an **All subscriptions** switch in its settings; turn it off to return to the combined summary.

@@ -8619,20 +8619,25 @@ describe('Agent catalog discovery and install boundary', () => {
 });
 
 describe('PluginMarketService install consent', () => {
-  function upgradeFixture(options: { defaultInstall?: boolean; nextCapabilities?: readonly ('notify' | 'fs')[] }) {
+  function upgradeFixture(options: {
+    defaultInstall?: boolean;
+    nextCapabilities?: readonly ('notify' | 'fs')[];
+    oldFields?: Record<string, unknown>;
+    nextFields?: Record<string, unknown>;
+  }) {
     const item = summary({
       scope: 'organization',
       organizationId: 'org-1',
       defaultInstall: options.defaultInstall ?? false,
       currentRelease: { ...summary().currentRelease, id: 'release-2', version: '2.0.0' },
     });
-    const oldManifest = manifest(item.ghostId, '1.0.0');
+    const oldManifest = { ...manifest(item.ghostId, '1.0.0'), ...options.oldFields };
     const installDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-market-consent-'));
     roots.push(installDir);
     fs.writeFileSync(path.join(installDir, 'ghost.json'), JSON.stringify(oldManifest));
     runtime.ghosts = [{ manifest: oldManifest, dir: installDir, enabled: true }];
     const h = harness([item]);
-    const nextManifest = manifest(item.ghostId, '2.0.0', options.nextCapabilities ?? ['notify']);
+    const nextManifest = { ...manifest(item.ghostId, '2.0.0', options.nextCapabilities ?? ['notify']), ...options.nextFields };
     h.api.detail.mockImplementation(async () => {
       runtime.inspectedManifest = nextManifest;
       return { ...item, currentRelease: { ...item.currentRelease, manifest: nextManifest } };
@@ -9112,6 +9117,34 @@ describe('PluginMarketService install consent', () => {
     expect(runtime.install).not.toHaveBeenCalled();
     expect(h.api.download).toHaveBeenCalledTimes(1);
     expect(h.ledger.installationForGhost('cindy-test')).toMatchObject({ releaseId: 'release-1' });
+  });
+
+  it('waits for the user when an update turns off the task settings card', async () => {
+    const { item, h } = upgradeFixture({
+      oldFields: { agent: { tasks: true } },
+      nextFields: { agent: { tasks: true }, showTaskPreferences: false },
+    });
+    const old = runtime.ghosts[0];
+    const prompt = vi.fn<PluginMarketInstallContext['consent']['prompt']>(async () => false);
+    const update = () => h.service.install(item.id, {
+      expectedReleaseId: item.currentRelease.id,
+      expectedInstalledApproval: APPROVED_INSTALL_TOKEN,
+    }, { consent: { prompt, initiator: 'user' } });
+
+    const held = await h.service.snapshot();
+    expect(held.items[0]).toMatchObject({ installState: 'update-available', updateRequiresConsent: true });
+    await expect(update()).rejects.toMatchObject({ code: 'MUTATION_CANCELLED' });
+    expect(runtime.install).not.toHaveBeenCalled();
+    expect(runtime.ghosts).toEqual([old]);
+    expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({ releaseId: 'release-1' });
+
+    prompt.mockResolvedValue(true);
+    await update();
+    expect(prompt.mock.lastCall?.[0]).toMatchObject({
+      origin: 'market',
+      facts: { kind: 'update', added: [{ key: 'agent:tasks' }], risks: [{ consequence: 'unrestrictedTasks' }] },
+    });
+    expect(runtime.install).toHaveBeenCalledOnce();
   });
 
   it.each([undefined, true])('withdraws sidebar default policy from %s even while the newer release awaits consent', async previous => {

@@ -21,6 +21,7 @@ const bridge = vi.hoisted(() => ({
   detach: vi.fn(async (_registration: string) => {}),
   listeners: new Set<(event: { registration: string; action: string; text: string }) => void>(),
 }));
+const platform = vi.hoisted(() => ({ OS: 'android' }));
 const list = vi.hoisted(() => ({
   report: (_row: { key: string; size: number; sizeVisible: number; scrollSize: number }) => {},
 }));
@@ -28,7 +29,7 @@ vi.mock('@legendapp/list/react-native', () => ({
   useViewabilityAmount: (callback: typeof list.report) => { list.report = callback; },
 }));
 vi.mock('react-native', () => ({
-  Platform: { OS: 'android' },
+  Platform: platform,
   findNodeHandle: (node: HTMLElement) => node.textContent === 'last' ? 43 : 42,
 }));
 vi.mock('expo-modules-core', () => ({
@@ -42,8 +43,11 @@ vi.mock('expo-modules-core', () => ({
   }),
 }));
 vi.mock('@/components/AppText', () => ({
-  Text: ({ ref, onLayout, children }: { ref: React.Ref<HTMLSpanElement>; onLayout: (event: unknown) => void; children: string }) =>
-    createElement('span', { ref, onClick: () => onLayout({ nativeEvent: { target: 42 } }) }, children),
+  Text: ({ ref, onLayout, selectable, children }: {
+    ref: React.Ref<HTMLSpanElement>; onLayout: (event: unknown) => void; selectable?: boolean; children: React.ReactNode;
+  }) => createElement('span', {
+    ref, 'data-selectable': String(selectable), onClick: () => onLayout({ nativeEvent: { target: 42 } }),
+  }, children),
 }));
 
 describe('sliceRenderedSelection', () => {
@@ -126,6 +130,7 @@ describe('SelectionMenuText', () => {
   afterEach(() => {
     act(() => roots.splice(0).forEach(root => root.unmount()));
     vi.useRealTimers();
+    platform.OS = 'android';
     document.body.replaceChildren();
     bridge.attach.mockClear();
     bridge.detach.mockClear();
@@ -275,6 +280,57 @@ describe('SelectionMenuText', () => {
     render('other');
     report(24000, 800);
     expect(bridge.listeners.size).toBe(0);
+  });
+
+  function mountHistory(selectable: boolean | undefined, ctx: React.ContextType<typeof SelectionQuoteContext> = { commitQuote: vi.fn() }) {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const paragraphRender = vi.fn();
+    const Paragraph = ({ index }: { index: number }) => { paragraphRender(); return `paragraph ${index}`; };
+    const message = createElement(SelectionQuoteContext.Provider, { value: ctx },
+      createElement(SelectionMenuText, { selectable },
+        Array.from({ length: 200 }, (_, index) => createElement(Paragraph, { key: index, index }))));
+    const show = (active: boolean) => act(() => root.render(
+      createElement(MessageHistoryActive.Provider, { value: active }, message)));
+    show(true);
+    const text = container.querySelector('span')!;
+    act(() => text.click());
+    return { container, paragraphRender, show, text };
+  }
+
+  it.each(['writable', 'read-only'] as const)(
+    'stops Android selection while a %s history is hidden and restores it on return',
+    (host) => {
+      const { container, paragraphRender, show, text } = mountHistory(true, host === 'read-only' ? null : { commitQuote: vi.fn() });
+      expect(text.dataset.selectable).toBe('true');
+      for (let visit = 0; visit < 3; visit += 1) {
+        show(false);
+        expect(text.dataset.selectable).toBe('false');
+        expect(bridge.listeners.size).toBe(0);
+        show(true);
+        expect(text.dataset.selectable).toBe('true');
+        expect(bridge.listeners.size).toBe(host === 'read-only' ? 0 : 1);
+      }
+      expect(container.querySelector('span')).toBe(text);
+      expect(paragraphRender).toHaveBeenCalledTimes(200);
+    },
+  );
+
+  it('keeps streaming text unselectable when its history returns', () => {
+    const { show, text } = mountHistory(false);
+    show(false);
+    show(true);
+    expect(text.dataset.selectable).toBe('false');
+  });
+
+  it('leaves iOS text selectable while its history is hidden', () => {
+    platform.OS = 'ios';
+    const { show, text } = mountHistory(true);
+    show(false);
+    expect(text.dataset.selectable).toBe('true');
   });
 
   it('shares one native listener across multiple blocks and detaches when hidden or offscreen', () => {

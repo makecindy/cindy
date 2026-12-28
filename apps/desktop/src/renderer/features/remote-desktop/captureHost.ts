@@ -114,6 +114,7 @@ import {
   desktopVideoFramerate,
   desktopVideoProfile,
   withDesktopBitrateHints,
+  withOpusStereoHints,
 } from '../../../shared/remoteDesktopQuality';
 import { nativeCaptureStream } from './nativeCaptureStream';
 import { PortalCaptureStream } from './portalCaptureStream';
@@ -580,9 +581,15 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           if (current === generation) void applyEncoder?.();
         };
         const captureFps = Math.max(60, fps);
+        const displayAudio: MediaTrackConstraints = {
+          channelCount: { ideal: 2 },
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        };
         const capture = (withAudio = command.settings?.audio === true && !command.nativeAudio) =>
           navigator.mediaDevices.getDisplayMedia({
-            audio: withAudio,
+            audio: withAudio ? displayAudio : false,
             video: {
               frameRate: { ideal: captureFps, max: captureFps },
             },
@@ -1709,7 +1716,9 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             })();
           };
         }
-        await rtc.setLocalDescription(await rtc.createAnswer());
+        const answer = await rtc.createAnswer();
+        const answerSdp = typeof answer.sdp === 'string' ? withOpusStereoHints(answer.sdp) : undefined;
+        await rtc.setLocalDescription(answerSdp !== undefined && answerSdp !== answer.sdp ? { type: answer.type, sdp: answerSdp } : answer);
         if (current !== generation) throw new Error('DESKTOP_VIDEO_STOPPED');
         if (preferred) {
           await updateVideoSenders((parameters) => {

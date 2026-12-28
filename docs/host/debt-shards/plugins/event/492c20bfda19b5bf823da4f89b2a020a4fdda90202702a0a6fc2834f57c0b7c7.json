@@ -1,0 +1,6 @@
+{
+  "kind": "event",
+  "channel": "ghosts:unread",
+  "row": "| `ghosts:unread` | event | contract | — | 1 | `cindy-brain/index.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

@@ -2,7 +2,7 @@
 
 Cindy 自动化任务支持 **script 执行模式**:触发时不起 agent、零 token,宿主直接
 spawn 你的脚本;脚本通过 stdin/stdout 的 JSONL 协议(`cindy-script/1`)回调
-宿主的受限能力(Jira / 飞书 / 会话派发),能力按任务级白名单授予、默认全拒。
+宿主的受限能力(GitHub / Jira / 飞书 / 会话派发 / 分享设置与用量读取),能力按任务级白名单授予、默认全拒。
 
 本目录与 Desktop 定时器的 `scheduler-host` 共置，是 Python 协议客户端的
 **权威副本**，同时包含一份可执行的接入验收脚本：
@@ -34,6 +34,46 @@ spawn 你的脚本;脚本通过 stdin/stdout 的 JSONL 协议(`cindy-script/1`)�
 | `jira.comment` | `jira_issue_add_comment(key, body_text=…, body_adf=…)` | 写 Jira 评论(同上);`body_text` 纯文本与 `body_adf`(ADF 文档对象,支持真实 @mention)恰好二选一 |
 | `feishu.read` | `feishu_recent_chats(count≤50)` / `feishu_recent_messages(chat_id, count≤50, start_time?)` | 按活跃倒序列最近会话;拉指定会话最近消息(新→旧,含 sender_name,`start_time` 做增量游标)。走应用内飞书登录态,token 不下发脚本 |
 | `sessions.dispatch` | `sessions_dispatch(message, title?, target_session_id?, silent?)` | 创建或唤醒 Cindy 会话并投递消息;新会话配置继承任务本身(agent/model/目录),脚本无法伪造;`silent=True` 时本轮静默(正常完成不通知、不进收件箱「待处理」) |
+| `github.read` | `call_rpc("github.get_pr_status" / "github.get_pr_changes" / "github.get_pr_details", params)` | 读取 GitHub PR；不关联任务 |
+| `settings.read` | `call_rpc("settings.list_provider_share_members" / "settings.get_provider_share_model_access", params)` | 读取自己分享的成员与模型范围；不修改 |
+| `usage.read` | `call_rpc("usage.get_subscription_usage" / "usage.get_provider_usage_history" / "usage.get_provider_group", params)` | 读取订阅额度、用量记录与电脑组状态；不修改 |
+
+## GitHub、分享设置与用量读取
+
+这三类能力没有专用封装，用 `maker_client.call_rpc(method, params)` 调用，`params` 是字典。以下说明仅适用于 Desktop，不代表 Host 可用。先查 `host_capabilities()` 返回的 `granted`。方法的 `available` 不保证连接、账号或服务就绪，调用仍可能失败。
+
+```python
+pr = {"repo": "example-org/example-repo", "number": 1}  # 或 {"url": "https://github.com/example-org/example-repo/pull/1"}
+maker_client.call_rpc("github.get_pr_status", {"pr": pr})
+maker_client.call_rpc("github.get_pr_changes", {"pr": pr})
+maker_client.call_rpc("github.get_pr_details", {"pr": pr, "kind": "checks", "limit": 50})
+
+maker_client.call_rpc("settings.list_provider_share_members", {})
+maker_client.call_rpc("settings.get_provider_share_model_access", {"providerId": provider_id, "memberId": member_id})
+
+maker_client.call_rpc("usage.get_subscription_usage", {})
+maker_client.call_rpc("usage.get_provider_usage_history", {"providerId": provider_id})
+maker_client.call_rpc("usage.get_provider_group", {"providerId": provider_id})
+```
+
+GitHub 参数与返回：
+
+- `freshness` 可为 `cached_or_refresh` 或 `refresh`。脚本只能在执行电脑上读取，`device` 省略或传 `local`。
+- `get_pr_details` 必须传 `kind`：`checks`、`threads`、`comments`、`reviews` 或 `rules`；`limit` 为 1–100，默认 50。
+- `get_pr_changes` 首次调用只建立基线，`events` 为空。下次把返回的 `next_cursor` 传给 `after`。`get_pr_details` 翻页也用这两个字段，`has_more` 为真表示还有下一页。
+- 先检查返回的 `ok`；`ok` 为 `False` 时看 `errorCode`。`partial` 为真表示数据不完整（`get_pr_changes` 的在 `snapshot` 内）。
+
+分享设置与用量参数：
+
+- 上述方法可加 `device` 指定同账号已授权电脑的 ID；省略表示本机。不接受额外参数。
+- `providerId` 在 `get_subscription_usage` 和 `list_provider_share_members` 中可省略，传入时只筛选该供应商。订阅额度的 `providerId` 限 1–40 个小写字母、数字、`_` 或 `-`。
+- `get_provider_usage_history` 和 `get_provider_group` 必须传 `providerId`；`get_provider_share_model_access` 必须传 `providerId` 和 `memberId`。
+- 成员列表的每项只有 `shareId`、`providerId`、`memberId`、`name`、`status`。模型范围返回 `models`、`providerModels`、`availableModels` 及读取位置；`models` 为 `null` 表示跟随供应商范围，`[]` 表示全部禁止。
+- 订阅额度的账号项含本地账号标识、供应商、连接状态、套餐、额度窗口、更新时间和数据状态，不含登录邮箱、账号目录或凭证。
+- 用量记录包含按天、模型的 token 与估算费用，可能含其他电脑的 ID 与名称、分享成员的 `shareId` 和 `memberId`，结果不是匿名数据。`coverageStart` 非空表示回包有裁剪；缺失不能当作零。
+- 电脑组返回配置与成员状态、已知额度，含成员和设备标识及名称；`providerName` 仅在形如 `Claude · …` 或 `OpenAI · …` 时去掉后半部分；自定义名称、`label` 和其他名称原样返回，结果不是匿名数据。缺少额度表示未知。
+
+这些方法不提供任务聊天正文。GitHub 详情中的评论和评审是 PR 内容。
 
 ## 查询同一自动化的投递记录
 

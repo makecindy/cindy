@@ -262,8 +262,8 @@ const { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } =
   await import("../../desktop/src/main/localDb/client/current.ts");
 const { OwnerSessionStorage } =
   await import("../../desktop/src/main/localDb/sessionStorageAdapter.ts");
-const { createAvailabilityPolicy } =
-  await import("../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.ts");
+const { createHostGroupStorage } =
+  await import("../src/assembly/provider-group-storage.ts");
 const { createCustomProvider } =
   await import("../../desktop/src/main/maker-host/custom-provider-store.ts");
 const { setSessionProvider, clearSessionProvider } =
@@ -602,9 +602,7 @@ try {
       config,
       modelAccess,
       mcp,
-      availabilityPolicy: createAvailabilityPolicy(async () => {
-        throw new Error("Unexpected share mutation");
-      }),
+      groupStorage: createHostGroupStorage(() => null),
       publish: () => {},
     });
   if (process.env.CINDY_TEST_BROWSER === '1') browserFixture = await browserContinuity(profile);

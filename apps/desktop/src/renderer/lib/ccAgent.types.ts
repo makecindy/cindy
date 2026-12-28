@@ -111,8 +111,10 @@ export interface CcMeta {
   totalCostUsd?: number;
   fastModeState?: string;
   agentTaskStatus?: AgentTaskTerminalStatus;
+  backgroundBashResult?: { taskId: string; summary?: string };
   observedThinking?: string | null;
   piToolResultUnconfirmed?: true;
+  toolResultIsError?: boolean;
 
   delivery?: 'turn' | 'steer';
   queuedBatchHeadClientId?: string;

@@ -264,7 +264,7 @@ export interface ProviderMediaModel extends Pick<
 }
 
 export interface Provider {
-  byokMediaModels?: import("./byok.js").ByokMediaModel[];
+  byokMediaModels?: (import("./byok.js").ByokMediaModel & { disabled?: boolean })[];
   byokPluginEngine?: import("./byok.js").ByokPluginEngineBinding;
   byokPluginModels?: CatalogModel[];
   byokPluginBindingInvalid?: true;

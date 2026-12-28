@@ -313,17 +313,19 @@ export function TabStrip({
   useEffect(() => {
     const el = tabsScrollRef.current;
     if (!el) return;
-    updateEdgeFade();
+    const frame = requestAnimationFrame(updateEdgeFade);
     el.addEventListener('scroll', updateEdgeFade, { passive: true });
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateEdgeFade) : null;
     ro?.observe(el);
     return () => {
+      cancelAnimationFrame(frame);
       el.removeEventListener('scroll', updateEdgeFade);
       ro?.disconnect();
     };
   }, [updateEdgeFade]);
   useEffect(() => {
-    updateEdgeFade();
+    const frame = requestAnimationFrame(updateEdgeFade);
+    return () => cancelAnimationFrame(frame);
   }, [tabs, updateEdgeFade]);
   const fadeMaskImage =
     edgeFade.left || edgeFade.right

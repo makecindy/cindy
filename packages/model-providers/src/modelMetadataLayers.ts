@@ -237,6 +237,9 @@ export function resolveModelMetadata(
           .map((route) => ({ entry, route })),
       ) ?? [],
   )[0];
+  const catalogDefaults = matched && registry
+    ? registryEntryDefaults(registry, matched.entry, matched.route, agent)
+    : findBaseModel(registry, modelId)?.defaults;
   const defaults =
     matched && registry
       ? registryEntryDefaults(
@@ -247,7 +250,7 @@ export function resolveModelMetadata(
           providerDefaults,
         )
       : mergeModelMetadata(
-          findBaseModel(registry, modelId)?.defaults,
+          catalogDefaults,
           providerDefaults,
         );
   const familyDefaults = generationDefaults ?? mergeModelMetadata(
@@ -261,7 +264,14 @@ export function resolveModelMetadata(
       .map(({ entry, route }) => generationCapabilities(registryEntryDefaults(registry!, entry, route, agent))),
   );
   const inheritedLiveWindow = live?.[inheritedContextWindow] === true;
-  const currentLive = inheritedLiveWindow ? { ...live, contextWindow: undefined } : live;
+  const useCatalogEfforts = !!catalogDefaults?.efforts?.length &&
+    live?.reasoningOffEffort === "none" && live.efforts?.length === 0 &&
+    live.supportsReasoning === undefined;
+  const currentLive = inheritedLiveWindow || useCatalogEfforts ? {
+    ...live,
+    ...(inheritedLiveWindow ? { contextWindow: undefined } : {}),
+    ...(useCatalogEfforts ? { efforts: undefined, defaultEffort: undefined, reasoningOffEffort: undefined } : {}),
+  } : live;
   const result: ResolvedModelMetadata = mergeModelMetadata(
     familyDefaults,
     inheritedLiveWindow ? { contextWindow: live?.contextWindow } : undefined,

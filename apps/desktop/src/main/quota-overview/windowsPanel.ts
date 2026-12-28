@@ -37,6 +37,7 @@ export class WindowsQuotaPanel {
   private window: BrowserWindow | null = null;
   private active = false;
   private preview = false;
+  private pinned = false;
   private pendingHover?: NodeJS.Timeout;
   private hoverWatch?: NodeJS.Timeout;
   private anchor?: Rectangle;
@@ -52,7 +53,10 @@ export class WindowsQuotaPanel {
     resolveNativeTitle: () => 'Cindy',
     prewarmWork: false,
     onOpenWindowInvalidated: win => {
-      if (this.window === win) this.window = null;
+      if (this.window === win) {
+        this.pinned = false;
+        this.window = null;
+      }
     },
     onBeforeShow: win => this.position(win),
     showWindow: win => withoutWindowAnimation(() => {
@@ -150,12 +154,15 @@ export class WindowsQuotaPanel {
   private showHover(anchor: Rectangle): void {
     this.preview = true;
     this.present(anchor);
-    if (!this.preview) return;
+    if (this.preview) this.watchHover(anchor);
+  }
+
+  private watchHover(anchor?: Rectangle): void {
     let outsideSince = 0;
     this.hoverWatch = setInterval(() => {
       const cursor = screen.getCursorScreenPoint();
       const win = this.window;
-      if (this.contains(anchor, cursor) || (win?.isVisible() && this.contains(win.getBounds(), cursor))) {
+      if ((anchor && this.contains(anchor, cursor)) || (win?.isVisible() && this.contains(win.getBounds(), cursor))) {
         outsideSince = 0;
       } else if (!outsideSince) outsideSince = Date.now();
       else if (Date.now() - outsideSince >= 350) this.dismiss();
@@ -215,7 +222,7 @@ export class WindowsQuotaPanel {
   private send(view: MenubarView | null): void {
     if (this.window && isTrustedAppRendererWindow(this.window)) {
       this.position(this.window);
-      this.window.webContents.send(TRAY_VIEW, view);
+      this.window.webContents.send(TRAY_VIEW, view, process.platform === 'win32' ? this.pinned : undefined);
     }
   }
 
@@ -231,7 +238,12 @@ export class WindowsQuotaPanel {
       this.contentHeight = Math.max(160, Math.min(Math.ceil(id), 5000));
       this.position(win);
     } else if (win.isVisible()) {
-      if (action === 'open-app') {
+      if (action === 'set-pinned' && process.platform === 'win32' && typeof id === 'boolean' && id !== this.pinned) {
+        this.clearHover();
+        this.pinned = id;
+        if (!id) this.watchHover(this.openAnchor);
+        win.webContents.send(TRAY_VIEW, this.panel.view, this.pinned);
+      } else if (action === 'open-app') {
         this.controller.hideWithOwner();
         this.panel.handle({ type: 'open-app' });
       } else if (action === 'refresh') {
@@ -270,15 +282,17 @@ export class WindowsQuotaPanel {
     win.on('focus', () => this.clearHover());
     win.on('hide', () => {
       if (win !== this.window) return;
+      this.pinned = false;
       this.openAnchor = undefined;
       this.controller.resetPresentation();
     });
     win.on('blur', () => {
-      if (win.isVisible() && !win.isFocused()) this.controller.hideWithOwner();
+      if (!this.pinned && win.isVisible() && !win.isFocused()) this.controller.hideWithOwner();
     });
     win.on('closed', () => {
       if (this.window === win) {
         this.window = null;
+        this.pinned = false;
         this.clearHover();
         this.openAnchor = undefined;
         this.active = false;
@@ -294,8 +308,8 @@ export class WindowsQuotaPanel {
   }
 
   private position(win: BrowserWindow): void {
-    const anchor =
-      this.openAnchor ??
+    const current = win.getBounds();
+    const anchor = this.pinned ? current : this.openAnchor ??
       (this.anchor?.width && this.anchor.height
         ? this.anchor
         : { ...screen.getCursorScreenPoint(), width: 0, height: 0 });
@@ -303,8 +317,11 @@ export class WindowsQuotaPanel {
     const zoom = win.webContents.getZoomFactor();
     const width = Math.min(Math.ceil(quotaPanelWidth(widestQuotaPanelTubes(this.panel.view)) * zoom), area.width);
     const height = Math.min(Math.ceil(this.contentHeight * zoom), Math.floor(area.height * QUOTA_PANEL_DESIGN.metrics.heightShare));
-    const next = placeTrayCard({ anchor, area, width, height });
-    const current = win.getBounds();
+    const next = this.pinned ? {
+      x: Math.max(area.x, Math.min(current.x, area.x + area.width - width)),
+      y: Math.max(area.y, Math.min(current.y, area.y + area.height - height)),
+      width, height,
+    } : placeTrayCard({ anchor, area, width, height });
     if (current.x !== next.x || current.y !== next.y || current.width !== width || current.height !== height) {
       win.setBounds(next);
     }

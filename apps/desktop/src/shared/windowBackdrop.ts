@@ -11,7 +11,6 @@ export const CINDY_ACRYLIC_WINDOW_BACKING = {
 
 export const WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL =
   'window-backdrop-material:changed';
-export const SOFTWARE_COMPOSITING_CHANGED = 'software-compositing:changed';
 
 const WINDOW_BACKDROP_MATERIAL_ARGUMENT = '--cindy-window-backdrop-material=';
 const ATTACHED_THEME_MODE_ARGUMENT = '--cindy-attached-theme-mode=';
