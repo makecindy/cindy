@@ -19,7 +19,7 @@ import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { createHostDeviceLink } from '../device-link.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
-import { createHostRemotePluginUi } from './remotePluginUiCore.js';
+import { createHostRemotePluginUi, createRemotePluginDirectTargetTracker } from './remotePluginUiCore.js';
 
 const OWNER = 'remote-plugin-ui-fixture-owner';
 
@@ -231,4 +231,30 @@ test('daemon-delegated Host routes remote viewer session checks through daemon o
   host.setDaemonEdgeStatus({ connected: false, issue: 'relay-disconnected' });
   assert.equal(host.isRemotePluginTargetAvailable('daemon-peer'), false);
   assert.throws(() => remoteUi.assertTarget('daemon-peer'), /MCP_APP_SESSION_UNAVAILABLE/);
+});
+
+test('offline direct target tracker retains last eligible peer across relay loss and clears on direct loss, control disable, or account switch', () => {
+  const tracker = createRemotePluginDirectTargetTracker();
+
+  tracker.notePresence({ deviceId: 'peer-direct', online: true, platform: 'darwin', app: 'cindy', remoteControlEnabled: true }, true);
+  tracker.noteRelayOffline(id => id === 'peer-direct');
+  tracker.noteOffline('peer-direct', true);
+  assert.deepEqual(tracker.read('peer-direct', true), { platform: 'darwin', app: 'cindy', remoteControlEnabled: true });
+
+  tracker.notePresence({ deviceId: 'peer-direct', online: false, platform: 'darwin', app: 'cindy', remoteControlEnabled: false }, true);
+  assert.equal(tracker.read('peer-direct', true), undefined);
+
+  tracker.notePresence({ deviceId: 'peer-direct', online: true, platform: 'darwin', app: 'cindy', remoteControlEnabled: true }, true);
+  tracker.noteRelayOffline(id => id === 'peer-direct');
+  assert.ok(tracker.read('peer-direct', true));
+  assert.equal(tracker.read('peer-direct', false), undefined);
+  assert.equal(tracker.read('peer-direct', true), undefined);
+
+  tracker.notePresence({ deviceId: 'peer-direct', online: true, platform: 'darwin', app: 'cindy', remoteControlEnabled: true }, true);
+  tracker.forget('peer-direct');
+  assert.equal(tracker.read('peer-direct', true), undefined);
+
+  tracker.notePresence({ deviceId: 'peer-direct', online: true, platform: 'darwin', app: 'cindy', remoteControlEnabled: true }, true);
+  tracker.clear();
+  assert.equal(tracker.read('peer-direct', true), undefined);
 });
