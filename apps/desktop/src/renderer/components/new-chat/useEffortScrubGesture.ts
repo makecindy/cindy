@@ -71,6 +71,7 @@ interface ScrubGesture {
   downY: number;
   lastX: number;
   active: boolean;
+  onScrubEnd?: UseEffortScrubGestureOptions['onScrubEnd'];
   moved: boolean;
   anchorX: number;
   startIndex: number;
@@ -212,10 +213,13 @@ export function useEffortScrubGesture({
 
   useEffect(() => {
     if (disabled || orderedEfforts.length < 2) {
-      const wasActive = endGesture();
-      if (wasActive) latestRef.current.onScrubEnd?.('cancelled');
+      const finish = gestureRef.current?.onScrubEnd;
+      if (endGesture()) {
+        armClickSuppression();
+        finish?.('cancelled');
+      }
     }
-  }, [disabled, endGesture, orderedEfforts.length]);
+  }, [armClickSuppression, disabled, endGesture, orderedEfforts.length]);
 
   useEffect(
     () => () => {
@@ -294,6 +298,7 @@ export function useEffortScrubGesture({
           gesture.timer = null;
         }
         gesture.active = true;
+        gesture.onScrubEnd = latestRef.current.onScrubEnd;
         gesture.moved = moved;
         gesture.anchorX = anchorX;
         gesture.currentPos = gesture.startIndex;

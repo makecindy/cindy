@@ -365,7 +365,7 @@ async function fixture(t: TestContext, crossRegion = false) {
     invitationApp: () => 'cindy',
     listProviders: async () => [view(CLAUDE, 'claude'), view(CODEX, 'codex'), view('xai', 'xai'), view(XAI_EXTRA, 'xai')],
     catalog: () => ({ providers: [{ id: CLAUDE, models: { chat: [{ id: 'opus' }] } }] }),
-    pluginEngines: { list: () => [], remoteUse: { isPluginEngineOfferedToGuests: () => false },
+    pluginEngines: { list: () => [], listForAdmission: async () => [], remoteUse: { isPluginEngineOfferedToGuests: () => false },
       remoteModelAccess: createRemoteModelAccessStore({ filePath: scoped.access, scopeKey: activeOwnerScopeKey,
         async withMutation(_id, work) { await state.beforeSave(); return work(); } }) },
     remoteInvocationAllowed: () => true, pricing: { getGatewayModelPricing: async () => null }, usageService: () => usageService,

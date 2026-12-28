@@ -36,6 +36,7 @@ import { getProviderRouteCredentialRevision } from '../maker-host/provider-route
 import type { ProviderListOptions } from '../maker-host/provider-service.js';
 import type { pruneProviderGroupBindings } from '../provider-group/bindings.desktop.js';
 import type { writeProviderGroup } from '../provider-group/store.js';
+import type { detachRemovedProviders } from '../subscription-accounts/placement.js';
 import type { UnrecoverableProviderCredential } from '../secrets/providerSecretStore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
@@ -171,6 +172,7 @@ export interface ProviderMutationEnvironment {
   setProviderPresentation: typeof ProviderPresentationStore.setProviderPresentation;
   writeProviderGroup: typeof writeProviderGroup;
   pruneProviderGroupBindings: typeof pruneProviderGroupBindings;
+  detachRemovedProviders: typeof detachRemovedProviders;
   holdStopsWrites?: { refusedAfterWrite(error: unknown): boolean };
   withDeletionPrecondition?<T>(providerId: string, run: () => Promise<T>): Promise<T>;
 }
@@ -236,6 +238,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     setProviderPresentation,
     writeProviderGroup,
     pruneProviderGroupBindings,
+    detachRemovedProviders,
   } = env;
 
   const modelSourceConfigGenerations = new Map<string, symbol>();
@@ -1210,6 +1213,8 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
                 if (!restoreOAuthCredentials) {
                   throwIpcError('INTERNAL', 'failed to remove existing OAuth credentials');
                 }
+                await detachRemovedProviders(id => id === runtimeProviderId, () => assertProviderMutationOwner(ownerAtIngress));
+                assertProviderMutationOwner(ownerAtIngress);
                 await store.deleteCustomProvider(providerId);
                 restoreOrder = null;
                 if (providerId === MANAGED_OLLAMA_PROVIDER_ID) notifyManagedOllamaRemoved();
