@@ -7979,6 +7979,7 @@ function CCAgentSessionContent({
                     pending={pendingGhostGrantConfirm}
                     onRespond={respondToGhostGrantConfirm}
                     readOnly={readOnly}
+                    sshTask={isRemoteSession}
                     shortcutsEnabled={!readOnly && viewVisible && ownsHardwareTaskActions}
                   />
                 ) : pendingInputHandoff && sessionId && !isSharedTaskPeer(remoteDeviceId ?? '') ? (

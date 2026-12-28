@@ -25224,6 +25224,7 @@
       "descriptionOutsideWorkdir": "The path below is outside this session's working directory. If you allow, the current tool can read or write there.",
       "descriptionOutsideRead": "The path below is outside this session's working directory. If you allow, the current tool can read there.",
       "descriptionOutsideWrite": "The path below is outside this session's working directory. If you allow, the current tool can write there.",
+      "sshLocalFiles": "This is an SSH session. These paths are on the computer running Cindy, not on the remote host.",
       "dirMeta": "{{count}} files · {{size}}",
       "directory": "Directory",
       "allowDirs": "Also allow their folders (media files in the same folders won't ask again this session)",

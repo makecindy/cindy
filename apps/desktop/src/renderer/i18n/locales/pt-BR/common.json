@@ -25530,6 +25530,7 @@
       "descriptionOutsideWorkdir": "O caminho abaixo está fora do diretório de trabalho desta tarefa. Se você permitir, a ferramenta atual poderá ler ou gravar nele.",
       "descriptionOutsideRead": "O caminho abaixo está fora do diretório de trabalho desta tarefa. Se você permitir, a ferramenta atual poderá ler nele.",
       "descriptionOutsideWrite": "O caminho abaixo está fora do diretório de trabalho desta tarefa. Se você permitir, a ferramenta atual poderá gravar nele.",
+      "sshLocalFiles": "Esta é uma tarefa SSH. Estes caminhos estão no computador que executa o Cindy, não no host remoto.",
       "dirMeta": "{{count}} arquivos · {{size}}",
       "directory": "Diretório",
       "allowDirs": "Permitir também suas pastas (arquivos de mídia nas mesmas pastas não pedirão autorização novamente nesta tarefa)",
