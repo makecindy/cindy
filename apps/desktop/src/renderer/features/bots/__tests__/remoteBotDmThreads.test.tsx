@@ -369,6 +369,27 @@ describe('remote companion private topics', () => {
     expect(h.localEnsure).not.toHaveBeenCalled();
   });
 
+  it('opens only the last remote topic when two are clicked before the first is ready', async () => {
+    render(
+      <RightSidebarHostProvider value={{
+        isCollapsed: () => false,
+        setAvailable: vi.fn(),
+        setSessionId: vi.fn(),
+        setWorkdir: vi.fn(),
+      }}>
+        <RemoteBotSessionView />
+      </RightSidebarHostProvider>,
+    );
+    const first = await screen.findByRole('button', { name: 'user-start-topic' });
+    const last = screen.getByRole('button', { name: 'assistant-start-topic' });
+    await act(async () => {
+      first.click();
+      last.click();
+      await vi.dynamicImportSettled();
+    });
+    expect(h.openTab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ rootClientId: 'assistant-root' }));
+  });
+
   it('keeps each device topic list and opening target isolated when the route switches devices', async () => {
     let resolveOther!: (value: unknown) => void;
     const otherProfile = new Promise(resolve => { resolveOther = resolve; });

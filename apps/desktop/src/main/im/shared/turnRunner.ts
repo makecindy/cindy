@@ -2,9 +2,10 @@ import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction'
 import {
   adaptImBotToExecutionSubject,
   type ImBotAdapterChannel,
+  type ImBotAdapterInput,
 } from '@cindy/maker-shared/execution-policy';
 import { AcpActionRequiredError, AgentStartupStoppedError, AgentStartupCleanupPendingError } from '@cindy/maker-core';
-import { shouldHardDenyChannelDestructive } from '../../policy/executionPolicyBridgeCore.js';
+import { evaluateImBotTurn, shouldHardDenyChannelDestructive } from '../../policy/executionPolicyBridgeCore.js';
 import { readTopicBindingCreatedAt } from '../feishu/topicBinding.js';
 import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
 
@@ -2022,6 +2023,16 @@ export function createTurnRunner(
     };
   }
 
+  function imBotPolicyInput(item: QueuedSend, isOwner: boolean): ImBotAdapterInput {
+    return {
+      channel: channel as ImBotAdapterChannel,
+      isOwner,
+      chatKind: item.channelToolScope?.chatKind ?? 'group',
+      companion: adapter.isCompanionBot?.() === true,
+      guestCapped: item.guestCapped === true,
+    };
+  }
+
   function companionGroupPermission(
     userId: string,
     item: QueuedSend,
@@ -2034,8 +2045,10 @@ export function createTurnRunner(
     const companionSettingsBotId = imCompanionChatSettingsBotId(groupChannel, botId);
     const groupMode = () => {
       const configured = readImChatSettings(groupChannel, companionSettingsBotId, chatId)?.permissionMode;
-      if (configured === 'ask' || configured === 'auto') return configured;
-      return item.guestCapped ? 'auto' : undefined;
+      return evaluateImBotTurn({
+        ...imBotPolicyInput(item, resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)),
+        configuredPermissionMode: configured === 'ask' || configured === 'auto' ? configured : undefined,
+      }).permissionModeCap;
     };
     const mode = groupMode();
     return {
@@ -2055,15 +2068,14 @@ export function createTurnRunner(
   async function resolveEffectiveTurnPolicy(
     item: QueuedSend,
   ): Promise<TurnPermissionPolicy | undefined> {
-    if (!item.turnPermissionPolicy || !adapter.turnPolicyOptionalForMode || item.guestCapped === true) {
+    const keepsPolicyIn = (taskPermissionMode: string) =>
+      evaluateImBotTurn({ ...imBotPolicyInput(item, false), taskPermissionMode }).attachTurnPolicy;
+    if (!item.turnPermissionPolicy || keepsPolicyIn('bypassPermissions')) {
       return item.turnPermissionPolicy;
     }
     try {
       const row = await repo.peekSessionById(item.rowId);
-      if (
-        row &&
-        adapter.turnPolicyOptionalForMode(row.permissionMode, item.turnPermissionPolicy)
-      ) {
+      if (row && !keepsPolicyIn(row.permissionMode)) {
         log.info(
           `turn policy skipped by channel (mode=${row.permissionMode}) session=${item.rowId.slice(-8)}`,
         );
@@ -2495,13 +2507,7 @@ export function createTurnRunner(
           const liveRequesterIsOwner = resolveLiveTurnRequesterIsOwner(item);
           const shouldHardDenyDestructive = () =>
             shouldHardDenyChannelDestructive(
-              adaptImBotToExecutionSubject({
-                channel: channel as ImBotAdapterChannel,
-                isOwner: resolveLiveTurnRequesterIsOwner(item),
-                chatKind: item.channelToolScope?.chatKind ?? 'group',
-                companion: Boolean(item.companionGroup),
-                guestCapped: item.guestCapped === true,
-              }),
+              adaptImBotToExecutionSubject(imBotPolicyInput(item, resolveLiveTurnRequesterIsOwner(item))),
             );
           const interactionStateChange =
             item.onInteractionStateChange ?? effectiveTurnPolicy?.onInteractionStateChange;
@@ -5691,13 +5697,7 @@ export function createTurnRunner(
           const retryLiveRequesterIsOwner = resolveLiveTurnRequesterIsOwner(item);
           const shouldRetryHardDenyDestructive = () =>
             shouldHardDenyChannelDestructive(
-              adaptImBotToExecutionSubject({
-                channel: channel as ImBotAdapterChannel,
-                isOwner: resolveLiveTurnRequesterIsOwner(item),
-                chatKind: item.channelToolScope?.chatKind ?? 'group',
-                companion: Boolean(item.companionGroup),
-                guestCapped: item.guestCapped === true,
-              }),
+              adaptImBotToExecutionSubject(imBotPolicyInput(item, resolveLiveTurnRequesterIsOwner(item))),
             );
           const retryInteractionStateChange =
             item.onInteractionStateChange ?? effectiveTurnPolicy?.onInteractionStateChange;

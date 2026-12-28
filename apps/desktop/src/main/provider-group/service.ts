@@ -772,7 +772,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       if (reservePercent > 0 && (usage?.limited || (usage?.minWindowLeft != null && usage.minWindowLeft <= reservePercent))) {
         return { reason: 'below-reserve' };
       }
-      const cooling = router.coolingUntil(providerId, memberKey, model) !== null || usage?.limited === true;
+      const cooling = router.coolingUntil(providerId, memberKey, model, state) !== null || usage?.limited === true;
       if (state.state === 'ok' && !cooling) return false;
       return { reason: cooling ? 'cooling' : state.state };
     },
@@ -1802,6 +1802,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     row: ProviderGroupSessionRow,
     agentKind: AgentKind,
     model: string,
+    unpersistedStart?: ProviderGroupSessionRow,
   ): Promise<ProviderGroupStartContext | null> {
     const ownerDeviceId = row.agentDeviceId;
     if (!deps.remote || !ownerDeviceId || isProviderShareAgentDeviceId(ownerDeviceId)) return null;
@@ -1860,8 +1861,9 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         config,
       };
     }
-    const pick = await source.pick({ sessionId, providerId: groupProviderId, config, agentKind, model, exclude: new Set(),
-      allowOffline: true })
+    const choose = (allowOffline: boolean) => source.pick({ sessionId, providerId: groupProviderId, config, agentKind, model,
+      exclude: new Set(), allowOffline });
+    let pick = await choose(true)
       .catch(async (error): Promise<SourcePick> => {
         if (isProviderGroupLocalCapacityError(error)) {
           deps.log.warn('provider group: local routing capacity is exhausted', { sessionId });
@@ -1873,6 +1875,16 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         }
         return { kind: 'none' };
       });
+    if (pick.kind === 'unavailable' && pick.cooling?.model === model && agentKind === 'claude-code'
+      && config.members.some(member => member.kind === 'share' && !member.paused)) {
+      await sleep(2_000);
+      const current = (await deps.readSessionRow(sessionId)) ?? unpersistedStart;
+      if (!current || current.remoteHostId || current.agentDeviceId !== ownerDeviceId || current.model !== row.model
+        || current.agentKind !== row.agentKind || current.sdkSessionId || await deps.hasAssistantHistory(sessionId)
+        || await remoteProviderId({ ...current, agentKind, model }) !== groupProviderId) throw providerGroupUnavailableError(pick);
+      const retry = await choose(false).catch(() => null);
+      if (retry && retry.kind !== 'none') pick = retry;
+    }
     if (pick.kind === 'none') return null;
     if (pick.kind === 'unavailable') {
       deps.log.warn('provider group: no computer available for a new task', { sessionId, groupProviderId, remote: true });
@@ -1899,7 +1911,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
 
   return {
     async assignBeforeStart({ sessionId, agentKind, model, startRow }) {
-      const row = (await deps.readSessionRow(sessionId)) ?? startRow ?? null;
+      const persistedRow = await deps.readSessionRow(sessionId);
+      const row = persistedRow ?? startRow;
       if (!row || row.remoteHostId) return null;
       const existingBinding = deps.readBinding(sessionId);
       if (existingBinding) {
@@ -1967,7 +1980,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           ...(hasRun ? {} : { offlineRouting: true }),
         };
       }
-      if (row.agentDeviceId) return assignFromRemoteGroup(sessionId, row, agentKind, model);
+      if (row.agentDeviceId) return assignFromRemoteGroup(sessionId, row, agentKind, model, persistedRow ? undefined : startRow);
       const groupProviderId = row.providerId ?? (await deps.resolveImplicitProvider(agentKind, model));
       const config = groupProviderId ? await localSource.readGroup(groupProviderId) : null;
       if (!groupProviderId || !config) return null;
