@@ -262,6 +262,8 @@ export class Workspace {
   previewUrl(path: string, preferInline?: boolean): Promise<string>;
   removeFile(id: string): Promise<void>;
   cancelTransfer(): void;
+  startHeldVoice(): boolean;
+  finishHeldVoice(autoSend: boolean, submit: () => Promise<void>): Promise<void>;
   startVoice(start?: number, end?: number): void;
   finishVoice(): Promise<boolean | undefined>;
   finishVoiceForSend(): Promise<boolean>;
