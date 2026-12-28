@@ -2889,7 +2889,7 @@ describe('Chat Server result delivery and refresh', () => {
   });
 
   it('cancels a task-page stop at once and starts the next message without waiting for the orphan grace', async () => {
-    const register = await realReplyFs.readFile(new URL('../register.ts', import.meta.url), 'utf8');
+    const register = (await realReplyFs.readFile(new URL('../register.ts', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
     const handler = register.match(/onStoppedTurnRelease: (\(sessionId\) => \{[\s\S]*?\n    \}),\n/)?.[1];
     if (!handler) throw new Error('Stop release handler not found');
     let running = false;
