@@ -86,7 +86,6 @@ import {
 import { selectLatestTurnReplySpanFromRenderItems } from './turnTopAnchorDesktop';
 import { useTranslation } from 'react-i18next';
 import { richAnswerMediaSources } from '@cindy/maker-shared/rich-answer';
-import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import {
   findMessageTodoInsertions,
   getLatestMessageTodoState,

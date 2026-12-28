@@ -11356,6 +11356,7 @@
         "heroUsage": "累計使用",
         "heroWeeklyUsage": "近 7 天呼叫次數",
         "heroWeeklyUsageExplanation": "Cindy 近 7 天記錄的各版本插件功能呼叫次數，包含自動呼叫及執行後失敗的呼叫。",
+        "pendingUpdate": "新版本 {{value}} 已下載。插件正在使用中，為避免中斷運作，將在閒置時自動更新。",
         "heroInstalledVersion": "已安裝版本",
         "heroListedVersion": "已上架版本",
         "heroLatestUpdate": "最近更新",
@@ -20767,6 +20768,54 @@
         "unknown": "未知錯誤"
       },
       "dismissTitle": "暫不恢復"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "網路異常，未能拉取最新基線「{{target}}」，目前沿用本機副本。",
+        "auth": "Git 驗證或憑證失效，未能拉取最新基線「{{target}}」，目前沿用本機副本。",
+        "timeout": "拉取最新基線「{{target}}」逾時，目前沿用本機副本。",
+        "notOnRemote": "遠端分支「{{target}}」不存在或已刪除，目前沿用本機副本。",
+        "localAhead": "本機分支領先遠端「{{target}}」，已依本機分支建立以保留未推送提交。",
+        "noDefaultBranch": "未能解析遠端預設分支，目前沿用本機分支。",
+        "unknown": "未能拉取最新基線「{{target}}」，目前沿用本機副本。"
+      },
+      "hints": {
+        "network": "請檢查網路連線、Proxy 或 VPN 後點擊重試。",
+        "auth": "請檢查或更新此儲存庫的 Git 憑證與 SSH 金鑰後點擊重試。",
+        "timeout": "遠端回應較慢，可在連線穩定後點擊重試。",
+        "notOnRemote": "請確認遠端分支是否已刪除或改名，或改選其他基線分支。",
+        "localAhead": "可直接基於目前本機提交繼續工作；待遠端同步後再重試即可檢查快進。",
+        "noDefaultBranch": "請確認遠端儲存庫連線與預設分支設定後重試。",
+        "unknown": "可展開查看去敏後的 Git 錯誤摘要，排查後點擊重試。"
+      },
+      "fetchedNotFastForwardedTitle": "遠端基線「{{target}}」已拉取更新，未自動快進。",
+      "blocked": {
+        "dirty": "目前工作區有未提交變更或未追蹤檔案，為避免覆蓋內容已保持原樣。",
+        "unmerged": "目前工作區有未解決的合併衝突，已保持原樣。",
+        "gitOperationInProgress": "目前 worktree 正在進行合併、變基或揀選操作，已保持原樣。",
+        "localCommits": "目前分支已有本機新提交，為避免改寫歷史未自動快進。",
+        "diverged": "目前分支與遠端基線已分叉，未自動快進。",
+        "detachedHead": "目前 worktree 處於游離 HEAD 狀態，未自動快進。",
+        "branchChanged": "目前 worktree 已切換至其他分支，未自動快進。",
+        "pendingCheckout": "此 worktree 尚未檢出，請先檢出後再同步基線。",
+        "backgroundCheckout": "此 worktree 仍在背景檢出，請等待檢出完成後重試。",
+        "busy": "目前任務正在執行中，請等待本輪結束後再重試。",
+        "noRemote": "找不到此 worktree 對應的遠端基線分支。",
+        "notFastForward": "目前分支無法以快進方式更新至遠端基線。",
+        "noWorktree": "此任務目前沒有可更新的受管 worktree。",
+        "statusCheckFailed": "無法確認工作區是否乾淨，為安全起見未自動快進。"
+      },
+      "retryAction": "重試",
+      "retrying": "重試中…",
+      "retryTitle": "重新拉取遠端基線；worktree 乾淨且無本機新提交時自動快進更新",
+      "retryDisabledBusy": "任務執行中，請等待本輪結束後再重試",
+      "retryInvokeFailed": "重試拉取基線失敗。",
+      "updated": "已拉取並快進至最新「{{target}}」。",
+      "updatedWithCount": "已拉取並快進至最新「{{target}}」（更新 {{count}} 個提交）。",
+      "upToDate": "基線「{{target}}」已是最新。",
+      "showDetails": "查看 Git 錯誤",
+      "hideDetails": "收起 Git 錯誤",
+      "dismissTitle": "關閉提示"
     },
     "media": {
       "clickToZoom": "點選放大",
