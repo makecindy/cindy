@@ -2138,8 +2138,6 @@ export class Session {
     this.externalPermissionModeChangesInFlight += 1;
     const operation = this.externalPermissionModeChangeChain.catch(() => undefined).then(async () => {
       await this.setPermissionModeTracked(mode, assertCurrent && (() => {
-        // Only the synchronous idle check may discount this write's reservation.
-        // Keep the counters intact for sends and restore busy state before the SDK call.
         this.checkingExternalPermissionChange = true;
         try {
           assertCurrent();
