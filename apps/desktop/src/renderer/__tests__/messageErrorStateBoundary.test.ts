@@ -7,6 +7,7 @@ vi.mock('@/lib/messageService', () => ({
   list: vi.fn(async () => []),
   create: vi.fn(async () => ({}) as unknown),
   updateContent: vi.fn(async () => ({}) as unknown),
+  aroundClientId: vi.fn(async () => []),
   dismissError: (...args: unknown[]) => dismissErrorMock(...args),
 }));
 
