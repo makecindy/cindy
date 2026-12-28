@@ -118,14 +118,16 @@ export function createBotCommitRuntime(ports: BotCommitPorts) {
         if (id !== botId || (next !== enabled && !(enabled === false && next === true))) throwIpcError('PRECONDITION_FAILED', 'Unexpected sync target');
         write();
         const before = syncState(id);
+        let committedVersion: number | undefined;
         try {
-          await commit(id, next, at, () => { assertCurrent(); write(); });
+          await commit(id, next, at, () => { assertCurrent(); write(); }, version => { committedVersion = version; });
           committed = true;
         } catch (error) {
           deliver();
-          if (before && before.off === next && hold !== ports.authority.profileHoldGeneration()) {
+          if (before && before.off === next && committedVersion !== undefined && committedVersion > before.version
+            && hold !== ports.authority.profileHoldGeneration()) {
             const after = syncState(id);
-            committed = after?.version === before.version + 1 && after.off !== next &&
+            committed = after?.version === committedVersion && after.off !== next &&
               (next ? after.since === at : after.since === before.since);
           }
           throw error;

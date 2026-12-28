@@ -130,7 +130,7 @@ export interface RestoredBotOrigin {
   avatarFallback?: boolean;
   replacesUnfinishedMeeting?: true;
   allowSameName?: true;
-  cloudSync?: { enabled: boolean; at: number | undefined };
+  cloudSync?: { enabled: boolean; at: number | undefined; onCommitted?: (version: number) => void };
   assertCurrent?: () => void;
   onMissingDefaultModel?: () => void;
 }
@@ -496,7 +496,7 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     const commitProfile = async () => {
       await ports.coordinateBotModelSelection(modelFollowers.map((link) => link.sessionId), async () => {
         owner.assertCurrent();
-        await client.tx('bots.updateProfile', {
+        const result = await client.tx<{ currentVersion: number }>('bots.updateProfile', {
           id,
           ...(acceptsModelSelection ? { clearScheduledModelBaseline: true } : {}),
           ...(changesPermissions ? { canonicalPermissionMode: botSessionPermissionMode(normalizedNextConfig) } : {}),
@@ -520,6 +520,7 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
             !isManagedBotAvatarUrl(patch.avatar),
           now,
         }, undefined, owner.assertCurrent);
+        restored?.cloudSync?.onCommitted?.(result.currentVersion);
       });
       owner.assertCurrent();
       if (changesPermissions) {

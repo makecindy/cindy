@@ -93,7 +93,8 @@ export interface CompanionCloudHost {
   installationId?: () => string;
   shadows?: { read: () => string[]; write: (ids: string[]) => void };
   readCloudSync?: () => Promise<Map<string, CompanionCloudSyncSetting>>;
-  writeCloudSync?: (botId: string, enabled: boolean, at: number | undefined, assertCurrent: () => void) => Promise<void>;
+  writeCloudSync?: (botId: string, enabled: boolean, at: number | undefined, assertCurrent: () => void,
+    onCommitted?: (version: number) => void) => Promise<void>;
 }
 
 export interface CompanionCloudBot { botId: string; actorId: string; name: string }

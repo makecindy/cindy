@@ -458,9 +458,9 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
       }
       return settings;
     },
-    async writeCloudSync(botId, enabled, at, assertCurrent) {
+    async writeCloudSync(botId, enabled, at, assertCurrent, onCommitted) {
       assertCurrent();
-      await input.updateProfile({ id: botId }, undefined, undefined, { cloudSync: { enabled, at }, assertCurrent });
+      await input.updateProfile({ id: botId }, undefined, undefined, { cloudSync: { enabled, at, onCommitted }, assertCurrent });
       assertCurrent();
       input.onProfileChanged(botId);
     },

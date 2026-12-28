@@ -170,6 +170,23 @@ test('cloud command fences the original SQLite transaction and rejects an uncomm
   assert.equal(f.version(), 1);
 });
 
+test('cloud receipt survives a hold after reconciling a lagging profile from version 1 to 4', async t => {
+  const f = await fixture(t);
+  await f.start();
+  f.state.db.prepare("INSERT INTO bot_profile_versions(id,bot_id,version,capabilities_json,created_at) VALUES (?,?,3,'{}',3)").run('v3', f.botId);
+  const tx = f.state.client.tx;
+  t.mock.method(f.state.client, 'tx', async (...args: Parameters<typeof tx>) => {
+    const result = await tx(...args);
+    if (args[0] === 'bots.updateProfile') { f.state.hold(); f.assembly.hold(); }
+    return result;
+  });
+  const doc = f.request();
+  const result = await f.runtime.forDocument(doc.caller).setSync(f.botId, false);
+  assert.equal(f.version(), 4);
+  assert.deepEqual(result, { ok: true });
+  assert.ok(doc.valid());
+});
+
 test('a committed cloud setting survives a pause at SQL return, but never a replacement binding', async t => {
   const f = await fixture(t);
   await f.start();
