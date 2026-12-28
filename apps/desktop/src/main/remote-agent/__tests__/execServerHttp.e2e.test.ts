@@ -4,6 +4,7 @@ import { createServer, type IncomingHttpHeaders, type Server, type ServerRespons
 import os from 'node:os';
 import path from 'node:path';
 
+import type { StartSessionOptions } from '@cindy/maker-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { httpServersForTask } from '../controller/execServerHttpServers';
@@ -16,7 +17,7 @@ import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
 
 const REPO = path.resolve(__dirname, '../../../../../..');
 const CODEX = path.join(REPO, 'apps', 'codex-package-bin', `${process.platform}-${process.arch}`, 'bin', process.platform === 'win32' ? 'codex.exe' : 'codex');
-const MODES = ['normal', 'plan', 'readonly', 'full'] as const;
+const MODES = ['normal', 'plan', 'full'] as const;
 const BEARER = { name: 'authorization', value: 'Bearer ', valueEnvVar: 'FIXTURE_DOCS_KEY' };
 
 interface Message {
@@ -69,7 +70,7 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
           if (req.method === 'GET') res.writeHead(200, { 'content-type': 'text/event-stream' }).write('data: first\n\n');
           return;
         }
-        res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'fixture-session' }).end('{"ok":true}');
+        res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'fixture-session', 'set-cookie': 'fixture=1', 'x-fixture': '1' }).end('{"ok":true}');
       });
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -94,7 +95,7 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
     let parts = '';
     const relay = new ExecServerRelay({
       codexPath: CODEX, cwd: project, workspace,
-      httpServers: await httpServersForTask(randomUUID(), { codexPath: CODEX, cwd: project }),
+      httpServers: await httpServersForTask({ sessionId: randomUUID() }, { codexPath: CODEX, cwd: project }),
       authorize: (action) => executor.check(action),
       confirm: (...args) => executor.confirm(...args),
       push: async (frames) => {
@@ -130,6 +131,7 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
     const { http, messages, confirm } = await connect(mode);
     const reply = await http(`${origin}/mcp`);
     expect(reply.result).toMatchObject({ status: 200, bodyBase64: Buffer.from('{"ok":true}').toString('base64') });
+    expect(reply.result?.headers.map(({ name }) => name.toLowerCase()).sort()).toEqual(['content-type', 'mcp-session-id']);
     expect((await http(`${origin}/keyed`, { headers: [BEARER] })).result?.status).toBe(200);
     expect(seen.map((item) => [item.method, item.url, item.headers.authorization])).toEqual([
       ['POST', '/mcp', undefined], ['POST', '/keyed', 'Bearer fixture-bearer'],
@@ -188,7 +190,7 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
     expect((await http(`${origin}/mcp`)).result?.status).toBe(200);
   });
 
-  async function runTask(sessionId: string, work: (peer: Awaited<ReturnType<typeof connectPeer>>['peer']) => Promise<void>) {
+  async function runTask(sessionId: string, work: (peer: Awaited<ReturnType<typeof connectPeer>>['peer']) => Promise<void>, options: Partial<StartSessionOptions> = {}) {
     const finished = new Error('fixture finished');
     let outcome: unknown;
     const host = createRemoteAgentHost({
@@ -210,7 +212,7 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
       runsRoot: path.join(base, `host-${randomUUID()}`),
     });
     try {
-      await expect(startRemoteAgentSession('codex', { sessionId, workingDir: project, model: 'm1', permissionMode: 'bypassPermissions' }, {
+      await expect(startRemoteAgentSession('codex', { sessionId, workingDir: project, model: 'm1', permissionMode: 'bypassPermissions', ...options }, {
         invoke: async (args) => JSON.parse(JSON.stringify(await host.handle('controller-1', JSON.parse(JSON.stringify(args[0]))) ?? null)),
         rgPath: 'unused', codexPath: () => CODEX, newId: randomUUID,
         prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
@@ -253,6 +255,17 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
     };
     return { peer, close: () => socket?.close() };
   }
+
+  it('forwards nothing for a read-only project query', { timeout: 60_000 }, async () => {
+    const work = (expected: object) => async (peer: Parameters<Parameters<typeof runTask>[1]>[0]) => {
+      await peer.open();
+      expect(await peer.http(`${origin}/mcp`)).toMatchObject(expected);
+    };
+    const sessionId = randomUUID();
+    await runTask(sessionId, work({ error: { code: -32001 } }), { readOnlyTools: true, imProjectQuery: { requested: false, imLazyWorktree: true } });
+    expect(seen).toEqual([]);
+    await runTask(sessionId, work({ result: { status: 200 } }));
+  });
 
   it.skipIf(process.platform === 'win32')('keeps the servers configured before the task could run commands', { timeout: 60_000 }, async () => {
     const next = path.join(base, 'next.toml');

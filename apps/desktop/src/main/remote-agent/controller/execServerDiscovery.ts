@@ -178,6 +178,7 @@ function configResult(value: unknown): JsonRecord {
 }
 
 export interface ConfiguredHttpServer {
+  name: string;
   url: string;
   tokenVariable?: string;
 }
@@ -202,7 +203,7 @@ export function configuredHttpServers(value: unknown): ConfiguredHttpServer[] {
     const permitted = requirements.length === 0
       || (required.length > 0 && required.every((layer) => meetsRequirement(layer[name], url)));
     if (server.enabled === false || !permitted) return [];
-    return [{ url, ...(server.bearer_token_env_var === undefined ? {} : { tokenVariable: textOf(server.bearer_token_env_var) }) }];
+    return [{ name, url, ...(server.bearer_token_env_var === undefined ? {} : { tokenVariable: textOf(server.bearer_token_env_var) }) }];
   });
 }
 

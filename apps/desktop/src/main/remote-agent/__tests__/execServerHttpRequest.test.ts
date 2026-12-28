@@ -85,7 +85,7 @@ describe('MCP servers available to requests', () => {
     expect(configuredHttpServers(config([
       [server('docs', 'url="https://old.example/mcp"', 'bearer_token_env_var="DOCS_KEY"'), server('off', `url="${URL_DOCS}"`)].join('\n'),
       [server('docs', `url="${URL_DOCS}"`), server('off', 'enabled=false')].join('\n'),
-    ]))).toEqual([{ url: URL_DOCS, tokenVariable: 'DOCS_KEY' }]);
+    ]))).toEqual([{ name: 'docs', url: URL_DOCS, tokenVariable: 'DOCS_KEY' }]);
   });
 
   it('leaves out servers with other settings', () => {

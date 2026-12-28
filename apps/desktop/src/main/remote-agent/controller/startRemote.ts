@@ -700,7 +700,7 @@ async function prepareAndStartRemoteAgentSession(
   };
   const codexPath = kind === 'codex' && !hostToolsOnly ? deps.codexPath?.() : undefined;
   const readingHttpServers = codexPath
-    ? httpServersForTask(opts.sessionId!, { codexPath, cwd: workspace.workingDir, log: deps.log }) : undefined;
+    ? httpServersForTask(opts, { codexPath, cwd: workspace.workingDir, log: deps.log }) : undefined;
   let mcp: PreparedRemoteMcp;
   let httpServers: ConfiguredHttpServer[] | undefined;
   try {

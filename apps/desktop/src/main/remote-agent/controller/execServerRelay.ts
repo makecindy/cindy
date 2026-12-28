@@ -25,7 +25,7 @@ import {
   type ConfiguredHttpServer,
   type DiscoveryRequest,
 } from './execServerDiscovery';
-import { configuredHttpRequest, HTTP_REQUEST_METHOD } from './execServerHttpRequest';
+import { configuredHttpRequest, HTTP_REQUEST_METHOD, withForwardedHeaders } from './execServerHttpRequest';
 import { httpServersRequest } from './execServerHttpServers';
 import { resolveExecutorShell } from '../executor/shell';
 import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
@@ -493,6 +493,7 @@ export class ExecServerRelay {
   private maxPushTiming?: ReturnType<PushTiming['snapshot']>;
   private closed = false;
   private readonly unsupportedMethods = new Set<string>();
+  private configReadFailure?: 'unreadable' | 'error-reply';
   private readonly counts = { requests: 0, rejected: 0, pushes: 0, pushTotalMs: 0, pushMaxMs: 0, slowPushes: 0 };
 
   constructor(private readonly deps: ExecServerRelayDeps) {}
@@ -744,9 +745,15 @@ export class ExecServerRelay {
     });
     if (!reply) return null;
     try {
-      return configuredHttpServers(reply.result);
+      const servers = configuredHttpServers(reply.result);
+      this.configReadFailure = undefined;
+      return servers;
     } catch {
-      this.deps.log?.warn('remote agent: exec-server MCP configuration could not be read');
+      const code = reply.error === undefined ? 'unreadable' : 'error-reply';
+      if (this.configReadFailure !== code) {
+        this.configReadFailure = code;
+        this.deps.log?.warn('remote agent: exec-server MCP configuration could not be read', { stage: 'read-config', code });
+      }
       return [];
     }
   }
@@ -972,7 +979,9 @@ export class ExecServerRelay {
       error.message += '. Check sandbox support and the Codex version on the executing computer before retrying with the requested restrictions.';
     }
     const discovery = reply && reply.method === undefined ? connection.discoveries.get(JSON.stringify(reply.id)) : undefined;
+    const result = reply?.method === undefined ? asJsonRecord(reply?.result) : undefined;
     if (discovery) value = this.limitDiscovery(discovery, reply!);
+    else if (result) value = { ...reply, result: withForwardedHeaders(result) };
     const projected = await mapExecServerResult(value, this.deps.workspace);
     const key = reply && reply.method === undefined && reply.id !== undefined ? JSON.stringify(reply.id) : undefined;
     let outbound = projected;

@@ -1,6 +1,7 @@
 import type { ConfiguredHttpServer } from './execServerDiscovery';
 
 export const HTTP_REQUEST_METHOD = 'http/request';
+export const FORWARD_RESPONSE_HEADERS: ReadonlySet<string> = new Set(['content-type', 'mcp-session-id', 'mcp-protocol-version']);
 
 const HTTP_METHODS: ReadonlySet<unknown> = new Set(['GET', 'POST', 'DELETE']);
 const HEADER_NAMES = new Set([
@@ -39,6 +40,14 @@ function requestAddress(requested: unknown, configured: string): string | undefi
   if (typeof requested !== 'string' || !URL.canParse(requested)) return undefined;
   const addresses = [configured, ...(configured === OPENAI_DOCS_URL ? [`${OPENAI_DOCS_URL}?source=codex`] : [])];
   return addresses.map((address) => new URL(address).href).find((address) => address === new URL(requested).href);
+}
+
+export function withForwardedHeaders(result: Record<string, unknown>): Record<string, unknown> {
+  if (typeof result.status !== 'number' || !Array.isArray(result.headers)) return result;
+  const headers = result.headers.filter((header: { name?: unknown } | null) => (
+    typeof header?.name === 'string' && FORWARD_RESPONSE_HEADERS.has(header.name.toLowerCase())
+  ));
+  return { ...result, headers };
 }
 
 export function configuredHttpRequest(

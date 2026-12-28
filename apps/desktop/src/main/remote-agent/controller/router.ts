@@ -8,6 +8,7 @@ import { ExecutorRequestError, type RemoteExecutor } from '../executor/executor'
 import { resolveExecutorShell } from '../executor/shell';
 import { pathTextContext } from '../executor/workspace';
 import { localText } from './eventProjection';
+import { FORWARD_RESPONSE_HEADERS } from './execServerHttpRequest';
 
 export interface LocalMcpTarget {
   url: string;
@@ -25,7 +26,6 @@ export interface ReverseHttpRouterDeps {
 }
 
 const FORWARD_REQUEST_HEADERS = new Set(['content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id']);
-const FORWARD_RESPONSE_HEADERS = new Set(['content-type', 'mcp-session-id', 'mcp-protocol-version']);
 
 const PATH_ARGUMENTS = new Set([
   'path', 'paths', 'filepath', 'filepaths', 'directory', 'directories', 'dir', 'dirs',
