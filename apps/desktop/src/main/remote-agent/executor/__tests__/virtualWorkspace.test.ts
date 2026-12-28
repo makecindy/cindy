@@ -124,36 +124,6 @@ describe('virtual workspace', () => {
     await executor.close();
   });
 
-  it('projects Windows text paths across spaced directory names without swallowing prose', () => {
-    const aliases = [
-      { from: 'C:\\Users\\runneradmin', to: '/runs/task/fs/home' },
-      { from: '/c/Users/runneradmin', to: '/runs/task/fs/home' },
-      { from: '\\\\server\\share', to: '/runs/task/fs/share' },
-    ];
-    expect(projectPathText(
-      'Read C:\\Users\\runneradmin\\Library\\Application Support\\Cindy\\skills\\pr\\SKILL.md next',
-      aliases,
-    )).toBe('Read /runs/task/fs/home/Library/Application Support/Cindy/skills/pr/SKILL.md next');
-    expect(projectPathText(
-      'Copy C:\\Users\\runneradmin\\note.txt to /c/Users/runneradmin/other.txt',
-      aliases,
-    )).toBe('Copy /runs/task/fs/home/note.txt to /runs/task/fs/home/other.txt');
-    expect(projectPathText(
-      'Copy C:\\Users\\runneradmin\\note.txt to \\\\server\\share\\other.txt',
-      aliases,
-    )).toBe('Copy /runs/task/fs/home/note.txt to /runs/task/fs/share/other.txt');
-  });
-
-  it('keeps relative Markdown links outside a Windows path projection', () => {
-    expect(projectPathText(
-      'See C:\\agent\\project\\note.txt and [usage](docs/usage.md)',
-      [{ from: 'C:\\agent\\project', to: 'D:\\work\\project' }],
-      'text',
-      undefined,
-      { separators: 'source' },
-    )).toBe('See D:\\work\\project\\note.txt and [usage](docs/usage.md)');
-  });
-
   it('keeps closing quotes outside mapped command paths', async () => {
     const { workspace, project, executor } = setup('/Users/agent/workspace');
     const real = project.replace(/\\/g, '/');

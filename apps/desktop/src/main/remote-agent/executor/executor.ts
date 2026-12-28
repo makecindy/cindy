@@ -390,7 +390,7 @@ export class RemoteExecutor {
 
   private resolvePath(input: string, baseDir?: string): string {
     try {
-      return this.workspace.resolve(input, baseDir || undefined);
+      return this.workspace.resolve(input, baseDir ? this.workspace.resolve(baseDir) : undefined);
     } catch (error) {
       if (error instanceof ExecutorPathError) throw new ExecutorRequestError('INVALID', error.message);
       throw error;
