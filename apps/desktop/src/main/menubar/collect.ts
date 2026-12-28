@@ -1,3 +1,4 @@
+import { sharesSubscriptionIdentity, sameSubscriptionAccount } from './subscriptionIdentity.js';
 import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { claudeAccountUsageLimit } from '../../shared/accountUsageLimit.js';
 import { currentCopilotUsage } from '../../shared/copilotUsage.js';
@@ -392,53 +393,13 @@ function balanceSource(balance: MenubarBalanceReading): MenubarBalanceInput {
   };
 }
 
-const SAME_RESET_TOLERANCE_MS = 2 * 60_000;
-const SAME_USAGE_TOLERANCE = 3;
-
-function keyKind(key: string): string {
-  return key.split(':', 2).join(':');
-}
-
-function sameWindows(a: MenubarSubscriptionInput, b: MenubarSubscriptionInput): boolean {
-  const limits = (source: MenubarSubscriptionInput) => source.windows.filter((window) => window.kind !== 'scoped');
-  const left = limits(a);
-  const right = limits(b);
-  if (left.length === 0 || left.length !== right.length) return false;
-  return left.every((window) =>
-    right.some(
-      (other) =>
-        other.kind === window.kind &&
-        window.resetsAtMs !== null &&
-        other.resetsAtMs !== null &&
-        Math.abs(other.resetsAtMs - window.resetsAtMs) <= SAME_RESET_TOLERANCE_MS &&
-        Math.abs(other.usedPercent - window.usedPercent) <= SAME_USAGE_TOLERANCE,
-    ),
-  );
-}
-
-export function sameSubscriptionAccount(a: MenubarSubscriptionInput, b: MenubarSubscriptionInput): boolean {
-  if (a.family !== b.family) return false;
-  const left = a.accountKeys ?? [];
-  const right = b.accountKeys ?? [];
-  const valuesByKind = new Map<string, Set<string>>();
-  for (const key of right) {
-    const kind = keyKind(key);
-    valuesByKind.set(kind, (valuesByKind.get(kind) ?? new Set()).add(key));
-  }
-  if (left.some((key) => valuesByKind.has(keyKind(key)) && !valuesByKind.get(keyKind(key))!.has(key))) return false;
-  if (a.family === 'codex' && (a.pooled || b.pooled) &&
-      !left.some(key => (key.startsWith('codex:id:') || key.startsWith('codex:verified:')) && right.includes(key))) return false;
-  if (left.some((key) => right.includes(key))) return true;
-  if (a.pooled || b.pooled) return false;
-  return sameWindows(a, b);
-}
+export { sameSubscriptionAccount };
 
 function distinctLocalSubscriptions(sources: MenubarSourceInput[]): MenubarSourceInput[] {
   const kept: MenubarSourceInput[] = [];
   for (const source of sources) {
     const duplicate = source.kind === 'subscription' && kept.find((other): other is MenubarSubscriptionInput =>
-      other.kind === 'subscription' && !!source.accountKeys?.some(key => other.accountKeys?.includes(key)) &&
-      sameSubscriptionAccount(source, other));
+      other.kind === 'subscription' && sharesSubscriptionIdentity(source, other));
     if (!duplicate) kept.push(source);
     else {
       if (source.consuming) duplicate.consuming = true;

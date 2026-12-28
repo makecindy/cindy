@@ -3438,3 +3438,46 @@ describe('buildMenubarView All models tab', () => {
     expect(cell?.cycleFill).toBeUndefined();
   });
 });
+
+describe('custom route account identity', () => {
+  const workspace = 'codex:id:team';
+  const peer = (id: string, accountKeys: string[]) => codex('remote:' + id + ':openai', 20, {
+    providerId: 'openai', device: { id, name: id }, accountKeys,
+  });
+  const peers = {
+    a: peer('a', [workspace, 'codex:identity:a@example.test']),
+    b: peer('b', [workspace]),
+    c: peer('c', [workspace, 'codex:identity:c@example.test']),
+  };
+  const orders = ['abc', 'acb', 'bac', 'bca', 'cab', 'cba'] as const;
+  const route = (rows: MenubarSubscriptionInput[][]) => buildMenubarView({
+    ...input(rows.flat()),
+    routes: [{
+      kind: 'custom', id: 'identity', name: 'Identity',
+      sources: rows.map((sources, index) => ({
+        model: { id: 'gpt-' + index, name: 'GPT' }, name: 'Codex', logoSvg: '',
+        members: sources.map(source => ({
+          providerId: source.providerId, name: 'Codex', logoSvg: '', agentDeviceId: source.device!.id,
+        })),
+      })),
+    }],
+  }).routing!.nodes;
+
+  it('counts complementary identity keys separately even when usage windows match', () => {
+    const byWorkspace = peer('workspace', ['codex:id:other-team']);
+    const byIdentity = peer('identity', ['codex:identity:other@example.test']);
+    expect(route([[byWorkspace, byIdentity]])['r:identity']!.cell.accountCount).toBe(2);
+  });
+
+  it.each(orders)('counts both known users with source order %s', order => {
+    const sources = Array.from(order, key => peers[key as keyof typeof peers]);
+    expect(route([sources])['r:identity']!.cell.accountCount).toBe(2);
+  });
+
+  it.each(orders)('counts both known users across model rows with source order %s', order => {
+    const sources = Array.from(order, key => peers[key as keyof typeof peers]);
+    const nodes = route([sources.slice(0, 2), sources.slice(2)]);
+    expect(nodes['r:identity/c:0']!.cell.accountCount).toBe(order.endsWith('b') ? 2 : undefined);
+    expect(nodes['r:identity']!.cell.accountCount).toBe(2);
+  });
+});

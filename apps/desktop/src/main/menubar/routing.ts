@@ -34,6 +34,7 @@ import {
 } from '../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../shared/pluginEngines.js';
 import { formatModelShort } from '../../shared/usageModelLabel.js';
+import { countSubscriptionAccounts } from './subscriptionIdentity.js';
 import { knownLogoForKind, monogramLogo, providerLogo } from './logos.js';
 import type { MenubarSourceInput, MenubarSubscriptionInput, MenubarTranslate } from './snapshot.js';
 
@@ -333,7 +334,7 @@ interface Built {
   value: number | null;
   backed: boolean;
   shortWindowBlocked?: boolean;
-  accountIds: ReadonlySet<string>;
+  accountIds: ReadonlySet<string | MenubarSubscriptionInput>;
   poolMembers: readonly QuotaPoolMemberInput[];
   ownPoolMembers: readonly QuotaPoolMemberInput[];
   expiring: readonly ExpiringLeaf[];
@@ -531,8 +532,8 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       detailId: source.id,
       ...(nodeDetailGroupId ? { detailGroupId: nodeDetailGroupId } : {}),
     };
-    const accountIds = new Set<string>(sharedPoolMembers?.map(member => member.id)
-      ?? (value !== null && source.kind === 'subscription' ? [accountKeyOf(source)] : []));
+    const accountIds = new Set<string | MenubarSubscriptionInput>(sharedPoolMembers?.map(member => member.id)
+      ?? (value !== null && source.kind === 'subscription' ? [source] : []));
     const poolMembers = sharedPoolMembers ?? (poolMember ? [poolMember] : []);
     const ownPoolMembers = poolMember && !isShared ? [poolMember] : [];
     return keep({ node, value, backed, ...(shortWindowBlocked ? { shortWindowBlocked: true } : {}), accountIds, poolMembers, ownPoolMembers, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER, source });
@@ -564,9 +565,10 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const value = pool?.usableNowPercent ?? averageRemainingPercent(children.map((child) => child.value));
     const shortThrottled = pool?.shortThrottled === true;
     const backed = children.some((child) => child.backed);
-    const accountIds = new Set<string>();
-    for (const child of children) for (const accountId of child.accountIds) accountIds.add(accountId);
-    const accountCount = accountIds.size > 1 ? accountIds.size : undefined;
+    const accountIds = new Set(children.flatMap(child => [...child.accountIds]));
+    const subscriptions = [...accountIds].filter(account => typeof account !== 'string');
+    const distinctAccounts = accountIds.size - subscriptions.length + countSubscriptionAccounts(subscriptions);
+    const accountCount = distinctAccounts > 1 ? distinctAccounts : undefined;
     const expiringBuckets = children.flatMap((child) => child.expiring);
     const uniqueExpiring = invitationsOf(expiringBuckets);
     const expiringPercent = summarizePoolExpiring(uniqueExpiring, pool)?.poolPercent ?? null;

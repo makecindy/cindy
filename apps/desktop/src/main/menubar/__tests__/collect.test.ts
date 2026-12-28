@@ -3029,3 +3029,47 @@ describe('plugin engine quota collection', () => {
     });
   });
 });
+
+describe('merged Codex routes count accounts across devices', () => {
+  const workspace = 'codex:id:team';
+  const alice = [workspace, 'codex:identity:alice@example.com'];
+  it.each([
+    { name: 'different users in one workspace', keys: [workspace, 'codex:identity:bob@example.com'], count: 2 },
+    { name: 'the same user on both devices', keys: alice, count: undefined },
+    { name: 'only the workspace is known on the peer', keys: [workspace], count: undefined },
+  ])('$name', ({ keys, count }) => {
+    const local: MenubarSubscriptionInput = {
+      ...codexSource(provider({ id: 'openai' }), null, NOW), accountKeys: alice,
+      windows: [{ kind: 'week', usedPercent: 40, resetsAtMs: NOW + 86_400_000, windowMinutes: 10_080 }],
+    };
+    const peer = { ...local, id: 'remote:peer:openai', device: { id: 'peer', name: 'Peer' }, accountKeys: keys };
+    const member = { providerId: 'openai', name: 'Codex', logoSvg: '' };
+    const raw = (key: string) => rawMainString(key, 'en');
+    const t = createMenubarTranslate('en', raw);
+    const days = dayKeysEndingAt('2026-10-11', 90);
+    const scope = usageScope(null, days, []);
+    const view = buildMenubarView({
+      sources: [local, ...distinctRemoteSubscriptions([local], [peer])],
+      routing: { subscriptions: [peer], pools: [] },
+      routes: [
+        { kind: 'merged', id: 'team', name: 'Team', members: [member, { ...member, agentDeviceId: 'peer' }] },
+        { kind: 'custom', id: 'custom', name: 'Custom', sources: [{
+          model: { id: 'gpt', name: 'GPT' }, name: 'Codex', logoSvg: '',
+          members: [member, { ...member, agentDeviceId: 'peer' }],
+        }] },
+      ],
+      tasks: [], updatedAtMs: NOW, usage: { days, scopes: { all: scope, local: scope } },
+      nowMs: NOW, locale: 'en', moneySymbol: '$', settings: DEFAULT_MENUBAR_SETTINGS, t,
+      harnessLogos: MENUBAR_HARNESS_LOGOS, uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+    });
+    const nodes = view.routing!.nodes;
+    expect(nodes['r:custom/c:0']!.childIds).toHaveLength(2);
+    expect(nodes['r:custom']!.cell.accountCount).toBe(count);
+    const twoAccounts = t('routing.accounts', { count: 2, n: 2 });
+    expect(nodes['r:custom']!.cell.accessibilityLabel.includes(twoAccounts)).toBe(count === 2);
+    if (count === 2) {
+      expect(nodes['m:team']!.cell.accountCount).toBe(2);
+      expect(nodes['m:team']!.cell.accessibilityLabel).toContain(twoAccounts);
+    }
+  });
+});
