@@ -17557,7 +17557,8 @@
       "you": "You",
       "rootNotLoaded": "The original message is not in the loaded history",
       "rootUnavailable": "The original message is no longer in this chat, so a thread can’t start here",
-      "openFailed": "The thread didn’t open. Try again."
+      "openFailed": "The thread didn’t open. Try again.",
+      "empty": "No threads yet"
     },
     "projects": {
       "title": "Linked Projects",

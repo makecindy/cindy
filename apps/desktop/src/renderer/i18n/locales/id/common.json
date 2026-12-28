@@ -17504,7 +17504,8 @@
       "you": "Kamu",
       "rootNotLoaded": "Pesan asli tidak ada di riwayat yang dimuat",
       "rootUnavailable": "Pesan asli sudah tidak ada di obrolan ini, jadi topik tidak bisa dibuka",
-      "openFailed": "Topik tidak terbuka. Coba lagi."
+      "openFailed": "Topik tidak terbuka. Coba lagi.",
+      "empty": "Belum ada topik"
     },
     "projects": {
       "title": "Proyek tertaut",

@@ -17450,7 +17450,8 @@
       "you": "你",
       "rootNotLoaded": "原消息不在已加载的记录里",
       "rootUnavailable": "原消息已不在私聊里，不能开话题",
-      "openFailed": "话题没打开，请重试"
+      "openFailed": "话题没打开，请重试",
+      "empty": "还没有话题"
     },
     "projects": {
       "title": "关联项目",
