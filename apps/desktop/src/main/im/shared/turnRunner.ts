@@ -349,6 +349,7 @@ interface TurnState extends MediaCollection {
 
 interface QueuedSend {
   independentMember?: string;
+  memberContinuation?: string;
   groupPermissionMode?: PermissionMode;
   groupParent?: SessionState;
   hasGroupParent?: boolean;
@@ -413,10 +414,14 @@ function readLocalSignInEngineForSession(state: SessionState, session = state.ma
 
 type BuiltinMakerSession = MakerSession;
 
+type GroupAnswers = GuestQuestionOwner & {
+  parentId: string; botId: string; userId: string; account: number | null;
+};
+
 interface SessionState {
   memberDispatch?: QueuedSend;
   memberQuestions?: Map<QuestionControls, MakerSession>;
-  memberAnswers?: GuestQuestionOwner;
+  memberAnswers?: GroupAnswers;
   preserveSessionConfig: boolean;
   waitingForAuthRetry?: boolean;
   disposalIntent?: 'runtime' | 'observation';
@@ -724,6 +729,21 @@ export function createTurnRunner(
   const log = createLogger(`im:${channel}:turn`);
 
   const sessionStates = new Map<string , SessionState>();
+  const retiringAnswers = new Set<GroupAnswers>();
+
+  function retireAnswers(owner: GroupAnswers) {
+    const pending = owner.retire();
+    if (!pending) {
+      retiringAnswers.delete(owner);
+      return;
+    }
+    retiringAnswers.add(owner);
+    return pending.then(() => { retiringAnswers.delete(owner); });
+  }
+
+  function stopRetiredAnswers(matches: (owner: GroupAnswers) => boolean) {
+    return [...retiringAnswers].filter(matches).map(retireAnswers).filter(p => p !== undefined);
+  }
   const wiringInFlight = new Map<string, Promise<SessionState>>();
   const preWireTurns = new Set<{ sessionId: string; userId: string; scopeKey?: string; attached: boolean; cancelled: boolean }>();
   const runtimePreparations = new Map<string, Promise<void>>();
@@ -3142,7 +3162,11 @@ export function createTurnRunner(
     }
     if (!turnRequesterIsOwner) {
       const parent = item.groupParent;
-      const owner = parent ? parent.memberAnswers ??= new GuestQuestionOwner(() => advanceMemberAnswers(parent)) : undefined;
+      const owner = parent && item.channelToolScope?.channel === 'feishu'
+        ? parent.memberAnswers ??= Object.assign(new GuestQuestionOwner(() => advanceMemberAnswers(parent)), {
+          parentId: parent.makerSession.id, botId: item.channelToolScope.botId, userId: parent.userId,
+          account: captureImAccountGeneration(),
+        }) : undefined;
       return guestImQuestionOrigin(policy ? { session: state.makerSession, policy } : undefined, owner, item.independentMember) as { kind: 'user'; surface: 'im' };
     }
     return { kind: 'user', surface: 'im' };
@@ -3253,25 +3277,24 @@ export function createTurnRunner(
     return !!(item.hasGroupParent || member) && !!state.memberAnswers?.has(item.hasGroupParent ? undefined : member);
   }
 
-  function tryDispatchGroupMember(state: SessionState, active: TurnState): void {
-    const pending = active.pendingGroupPermissions;
-    if (!pending?.size || state.memberDispatch || !repo.forFeishuGroupMember || active.stopRequested
-      || active.done || active.overloadRetryItem?.groupParent || state.attached || state.botLane) return;
-    const next = state.sendQueue.find((item, index, queue) => item.independentMember
+  function tryDispatchGroupMember(state: SessionState, active?: TurnState): void {
+    const allowed = () => !active || (!active.stopRequested && !active.done && !active.overloadRetryItem?.groupParent
+      && !!active.pendingGroupPermissions?.size && [...active.pendingGroupPermissions].some(permission => !permission.decision));
+    if (!allowed() || state.memberDispatch || !repo.forFeishuGroupMember || state.attached || state.botLane) return;
+    const next = !active ? state.sendQueue[0] : state.sendQueue.find((item, index, queue) => item.independentMember
       && item.independentMember !== active.questionRespondentId && !item.claim && !item.turn.overloadRetryItem && !item.groupParent
       && !queue.slice(0, index).some(earlier => earlier.turn.questionRespondentId === item.independentMember));
     const scope = next?.channelToolScope;
-    if (!next?.independentMember || scope?.channel !== 'feishu') return;
+    if (!next?.independentMember || scope?.channel !== 'feishu' || (!active && !next.memberContinuation)) return;
     if (state.memberAnswers?.has()) return armDispatchRetry(state, state.userId);
     const parent = state.makerSession;
-    const origin = active.overloadRetryItem?.channelToolScope;
-    if (origin?.channel !== 'feishu' || origin.botId !== scope.botId || origin.im !== scope.im
-      || origin.laneUserId !== scope.laneUserId || origin.triggerMessageId === scope.triggerMessageId) return;
+    const origin = active?.overloadRetryItem?.channelToolScope;
+    if (active && (origin?.channel !== 'feishu' || origin.botId !== scope.botId || origin.im !== scope.im
+      || origin.laneUserId !== scope.laneUserId || origin.triggerMessageId === scope.triggerMessageId)) return;
     const account = next.queuedFor ? next.queuedFor.account : captureImAccountGeneration();
     const current = () => account !== null && isImAccountGenerationCurrent(account)
       && sessionStates.get(parent.id) === state && state.makerSession === parent && !state.disposalIntent
-      && state.queue[0] === active && !active.stopRequested && !active.done
-      && [...pending].some(permission => !permission.decision) && state.sendQueue.includes(next)
+      && state.queue[0] === active && allowed() && state.sendQueue.includes(next)
       && !next.claim && (!next.queuedFor || next.queuedFor.session === parent)
       && !companionBotIdFor(scope.botId, scope.laneUserId);
     if (!current()) return;
@@ -3279,19 +3302,26 @@ export function createTurnRunner(
     const release = () => {
       if (state.memberDispatch !== next) return;
       state.memberDispatch = undefined;
+      const follow = next.groupParent && state.sendQueue.find(item => item.turn.questionRespondentId === memberId);
+      const route = follow?.channelToolScope;
+      if (follow?.independentMember === memberId && !follow.claim && route?.channel === 'feishu'
+        && route.botId === scope.botId && route.im === scope.im && route.laneUserId === scope.laneUserId
+        && route.triggerMessageId !== scope.triggerMessageId) {
+        follow.memberContinuation = next.rowId;
+      }
       if (sessionStates.get(parent.id) === state && !state.disposalIntent) maybeDispatchNextQueued(state, state.userId);
     };
     const memberId = next.independentMember;
     let stage = 'connection';
     const prepare = async () => {
-      origin.assertCurrent?.();
+      origin?.assertCurrent?.();
       scope.assertCurrent?.();
       const { botId, laneUserId } = scope;
       stage = 'lookup';
       const memberRepo = repo.forFeishuGroupMember?.(parent.id, memberId);
       if (!memberRepo) return;
       let row = await memberRepo.findActiveSession(botId, laneUserId);
-      if (!current()) return;
+      if (!current() || (next.memberContinuation && row?.id !== next.memberContinuation)) return;
       if (!row) {
         stage = 'defaults';
         const defaults = await memberRepo.prepareNewSession(botId, laneUserId);
@@ -3322,12 +3352,13 @@ export function createTurnRunner(
         || member.disposalIntent || member.userId !== laneUserId || member.queue.length || member.sendQueue.length
         || member.makerSession.isTurnRunning() || member.scheduledTranspond || member.pendingTranspondFinals) return;
       stage = 'connection';
-      origin.assertCurrent?.();
+      origin?.assertCurrent?.();
       scope.assertCurrent?.();
       stage = 'transfer';
       state.sendQueue.splice(state.sendQueue.indexOf(next), 1);
       if (files) Object.assign(next, files);
       next.memberAttachments = undefined;
+      next.memberContinuation = undefined;
       next.rowId = row.id;
       next.groupParent = state;
       next.turn.authenticatedRoute = routeOfRow(effectiveRuntimeAuthRow(row));
@@ -3341,7 +3372,10 @@ export function createTurnRunner(
       log.warn('Feishu member queue preparation failed', { stage, reason: normalizeSendError(err).reason });
     }).finally(() => {
       if (next.groupParent) return;
-      next.independentMember = undefined;
+      if (!next.memberContinuation || !active || (state.queue[0] === active && allowed())) {
+        next.independentMember = undefined;
+        next.memberContinuation = undefined;
+      }
       release();
     });
   }
@@ -3363,6 +3397,12 @@ export function createTurnRunner(
       return;
     }
     const next = state.sendQueue[0];
+    if (next.memberContinuation) {
+      if (state.memberDispatch) return;
+      if (state.memberAnswers?.has()) return armDispatchRetry(state, userId);
+      tryDispatchGroupMember(state);
+      if (state.memberDispatch) return;
+    }
     if (runtime.claimQueuedInput) {
       const current = runtime.claimQueuedInput();
       if (!current) { armDispatchRetry(state, userId); return; }
@@ -3667,6 +3707,20 @@ export function createTurnRunner(
     return state;
   }
 
+  async function sendPermissionNotice(
+    req: InteractionRequest, userId: string, scopeKey: string | undefined, turn?: TurnState,
+  ): Promise<void> {
+    const notice = adapter.ui.cards.permission.dmRoutedNotice;
+    if (req.kind !== 'permission' || !userId.startsWith('g/') || !notice || turn?.done || turn?.stopRequested) return;
+    try {
+      await im.sendText(userId, typeof notice === 'function' ? notice(req.toolName) : notice, {
+        threadTs: scopeKey, ...(turn?.groupTrigger ? { replyToMessageId: turn.groupTrigger } : {}),
+      });
+    } catch {
+      log.warn('permission source notice failed');
+    }
+  }
+
   async function publishMigratedInteraction(
     entry: {
       sharedPermission?: SharedPermission;
@@ -3727,31 +3781,14 @@ export function createTurnRunner(
       return;
     }
 
-    const migratedSourceMessageId =
-      sessionStates.get(localSessionId)?.queue[0]?.userMessageId ?? undefined;
+    const migratedTurn = sessionStates.get(localSessionId)?.queue[0];
+    const migratedSourceMessageId = migratedTurn?.userMessageId ?? undefined;
     await publishMigratedCard(req.requestId, req.kind, resolve,
       () => richIm.sendInteractiveCard(userId, spec, { threadTs: scopeKey,
         ...(req.kind === 'permission' ? groupApprovalOwnerDmOptions(migratedSourceMessageId) : {}) }),
       { owner: pendingOwner, ...(req.kind === 'permission'
         ? { permissionRequest: req, permissionCard: { title: spec.title ?? '', body: spec.body } } : askMultiExtras(req)) },
-      message => log.error(message), async () => {
-        if (
-          req.kind === 'permission' &&
-          userId.startsWith('g/') &&
-          adapter.ui.cards.permission.dmRoutedNotice
-        ) {
-          try {
-            const notice = adapter.ui.cards.permission.dmRoutedNotice;
-            const text = typeof notice === 'function' ? notice(req.toolName) : notice;
-            await im.sendText(userId, text, {
-              threadTs: scopeKey,
-            });
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            log.warn(`dm routed notice send failed (non-fatal): ${msg}`);
-          }
-        }
-      });
+      message => log.error(message), () => sendPermissionNotice(req, userId, scopeKey, migratedTurn));
   }
 
   async function composeOrGenerateTitle(
@@ -6513,11 +6550,7 @@ export function createTurnRunner(
               threadTs: scopeKey,
               ...groupApprovalOwnerDmOptions(ownerDmSourceMessageId),
             });
-            if (!sharedPermission.decision && userId.startsWith('g/') && permissionUi.dmRoutedNotice) {
-              const notice = permissionUi.dmRoutedNotice;
-              void im.sendText(userId, typeof notice === 'function' ? notice(req.toolName) : notice, { threadTs: scopeKey })
-                .catch(() => log.warn('shared permission source notice failed'));
-            }
+            if (!sharedPermission.decision) void sendPermissionNotice(req, userId, scopeKey, activeTurn);
             return sent;
           },
           resolved: (decision) => cards.buildResolvedPermissionCard(
@@ -6563,22 +6596,7 @@ export function createTurnRunner(
         }
 
         try {
-          if (
-            req.kind === 'permission' &&
-            userId.startsWith('g/') &&
-            adapter.ui.cards.permission.dmRoutedNotice
-          ) {
-            try {
-              const notice = adapter.ui.cards.permission.dmRoutedNotice;
-              const text = typeof notice === 'function' ? notice(req.toolName) : notice;
-              await im.sendText(userId, text, {
-                threadTs: scopeKey,
-              });
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
-              log.warn(`dm routed notice send failed (non-fatal): ${msg}`);
-            }
-          }
+          await sendPermissionNotice(req, userId, scopeKey, activeTurn);
           const decision = await registerPending(
             req.requestId,
             req.kind as InteractionDecision['kind'],
@@ -6791,7 +6809,7 @@ export function createTurnRunner(
 
   function disposeAllSessions(): Promise<void> {
     for (const turn of preWireTurns) turn.cancelled = true;
-    const aborts: Promise<void>[] = [];
+    const aborts = stopRetiredAnswers(() => true);
     for (const [, state] of sessionStates) {
       const hasImTurnInFlight = state.queue.length > 0;
       state.disposalIntent = 'observation';
@@ -6919,6 +6937,15 @@ export function createTurnRunner(
     scopeKey?: string;
   }): Promise<{ stopped: boolean; droppedQueued: number }> {
     const { botContextId, userId, scopeKey } = args;
+    const retired = args.notificationSessionId || scopeKey ? [] : stopRetiredAnswers(owner =>
+      owner.botId === botContextId && owner.userId === userId &&
+      owner.account !== null && isImAccountGenerationCurrent(owner.account));
+    const [result] = await Promise.all([stopCurrentTurn(args), ...retired] as const);
+    return { ...result, stopped: result.stopped || retired.length > 0 };
+  }
+
+  async function stopCurrentTurn(args: Parameters<ImTurnRunner['stopActiveTurn']>[0]) {
+    const { botContextId, userId, scopeKey } = args;
     const target = args.notificationSessionId
       ? await resolveNotificationTarget(args.notificationSessionId, scopeKey)
       : await resolveExistingRouteTarget(botContextId, userId, scopeKey);
@@ -6958,7 +6985,8 @@ export function createTurnRunner(
 
   function cancelMemberWork(state: SessionState, action: 'stop' | 'dispose') {
     const dispatch = cancelMemberDispatch(state, action);
-    const answers = action === 'stop' ? state.memberAnswers?.stopLive() : state.memberAnswers?.retire();
+    const answers = action === 'stop' ? state.memberAnswers?.stopLive()
+      : state.memberAnswers && retireAnswers(state.memberAnswers);
     if (!dispatch && !answers) return;
     return {
       pending: Promise.all([dispatch?.pending, answers]).then(() => undefined),
@@ -7009,8 +7037,9 @@ export function createTurnRunner(
     for (const turn of preWireTurns) {
       if (turn.sessionId === sessionId) turn.cancelled = true;
     }
+    const retired = stopRetiredAnswers(owner => owner.parentId === sessionId);
     const state = sessionStates.get(sessionId);
-    if (!state) return;
+    if (!state) { await Promise.all(retired); return; }
     state.disposalIntent = 'runtime';
     sessionStates.delete(sessionId);
     const memberClose = cleanupSessionState(state);
@@ -7022,7 +7051,7 @@ export function createTurnRunner(
         log.warn('disposeOneSession close failed (non-fatal)', normalizeSendError(err).error);
       }
     };
-    await Promise.all([close(), memberClose]);
+    await Promise.all([close(), memberClose, ...retired]);
   }
 
   function forgetIfClosedAndIdle(state: SessionState, reason: string): boolean {

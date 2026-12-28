@@ -10397,8 +10397,56 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       primary.emit({ type: 'done', data: {} });
     });
 
-    it('holds the second member slot until completion and never runs a second writer on either session', async () => {
-      const { primary, member, send, permission, decisions, forMember, scope } = groupQueueHarness();
+    it.each(['group', 'session', 'all'])('can stop a failed answer after parent rotation (%s)', async retry => {
+      const { primary, member, local, send, permission, decisions, scope } = groupQueueHarness();
+      await send('ou_a', 'om_a');
+      const waiting = permission(primary, 'a');
+      await waitForAssertion(() => expect(decisions.has('a')).toBe(true));
+      await send('ou_b', 'om_b');
+      await waitForAssertion(() => expect(scope(member)).toMatchObject({ respondent: 'ou_b' }));
+      const owner = questionAnswerOwner(member.send.mock.calls[0][1]?.origin)!;
+      member.emit({ type: 'done', data: {} });
+      await waitForAssertion(() => expect(scope(member)).toBeNull());
+      const stop = vi.fn(async () => {}).mockRejectedValueOnce(new Error('flush failed'));
+      owner.track({ live: () => true, stop });
+      await expect(local.disposeOneSession(primary.session.id)).rejects.toThrow('IM_ANSWER_STOP_FAILED');
+      await waiting;
+      expect(owner.retired).toBe(true);
+      mocks.findActiveSession.mockResolvedValue(null);
+      const halt = (botContextId = 'bot', userId = 'g/oc_group') => local.stopActiveTurn({ botContextId, userId });
+      await halt('other');
+      await halt('bot', 'g/oc_other');
+      expect(stop).toHaveBeenCalledOnce();
+      if (retry === 'group') expect((await halt()).stopped).toBe(true);
+      if (retry === 'session') await local.disposeOneSession(primary.session.id);
+      if (retry === 'all') await local.disposeAllSessions();
+      expect(stop).toHaveBeenCalledTimes(2);
+      expect((await halt()).stopped).toBe(false);
+      await local.disposeOneSession(primary.session.id);
+      expect(stop).toHaveBeenCalledTimes(2);
+    });
+
+    it('pins reversed approval notices to the initiating turns', async () => {
+      const { primary, member, send, permission, decisions, scope, groupIm } = groupQueueHarness();
+      const card = deferred<{ messageId: string }>();
+      vi.mocked(groupIm.sendInteractiveCard).mockReturnValueOnce(card.promise);
+      await send('ou_a', 'om_a');
+      const a = permission(primary, 'a');
+      await waitForAssertion(() => expect(groupIm.sendInteractiveCard).toHaveBeenCalledOnce());
+      await send('ou_b', 'om_b');
+      await waitForAssertion(() => expect(scope(member)).toMatchObject({ respondent: 'ou_b' }));
+      const b = permission(member, 'b');
+      await waitForAssertion(() => expect(groupIm.sendText).toHaveBeenCalledOnce());
+      card.resolve({ messageId: 'card-a' });
+      await waitForAssertion(() => expect(groupIm.sendText).toHaveBeenCalledTimes(2));
+      for (const id of ['a', 'b']) decisions.get(id)!({ kind: 'permission', behavior: 'deny' });
+      await Promise.all([a, b]);
+      for (const h of [primary, member]) h.emit({ type: 'done', data: {} });
+      expect(mocks.feishuIm.sendText.mock.calls.map(call => call[2]?.replyToMessageId)).toEqual(['om_b', 'om_a']);
+    });
+
+    it.each(['primary', 'member', 'during lookup'])('keeps the queued follow-up on its own member thread (%s)', async firstDone => {
+      const { primary, member, send, permission, decisions, forMember, findMember, scope } = groupQueueHarness();
       await send('ou_a', 'om_a');
       const first = permission(primary, 'one');
       const second = permission(primary, 'two');
@@ -10409,16 +10457,33 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await waitForAssertion(() => expect(member.send).toHaveBeenCalledOnce());
       await send('ou_b', 'om_b_follow');
       expect(forMember).toHaveBeenCalledOnce();
-      decisions.get('two')!({ kind: 'permission', behavior: 'deny' });
-      await second;
-      primary.emit({ type: 'done', data: {} });
-      await flushMicrotasks();
+      const finishPrimary = async () => {
+        decisions.get('two')!({ kind: 'permission', behavior: 'deny' });
+        await second;
+        primary.emit({ type: 'done', data: {} });
+        await waitForAssertion(() => expect(scope(primary)).toBeNull());
+      };
+      const lookup = deferred<void>();
+      if (firstDone === 'primary') await finishPrimary();
+      if (firstDone === 'during lookup') {
+        const row = await findMember();
+        findMember.mockImplementationOnce(async () => { await lookup.promise; return row; });
+      }
+      expect(member.send).toHaveBeenCalledOnce();
+      member.emit({ type: 'text', data: { text: 'first option, second option', isFinal: true } });
+      member.emit({ type: 'done', data: {} });
+      if (firstDone === 'during lookup') {
+        await waitForAssertion(() => expect(forMember).toHaveBeenCalledTimes(2));
+        await finishPrimary();
+        lookup.resolve();
+      }
+      await waitForAssertion(() => expect(member.send).toHaveBeenCalledTimes(2));
+      expect(forMember).toHaveBeenLastCalledWith(primary.session.id, 'ou_b');
+      expect(scope(member)).toMatchObject({ triggerMessageId: 'om_b_follow', respondent: 'ou_b' });
+      expect(getActiveInteractionRoute(member.session)?.origin).toMatchObject({ taskId: 'om_b_follow' });
       expect(primary.send).toHaveBeenCalledOnce();
       member.emit({ type: 'done', data: {} });
-      await waitForAssertion(() => expect(primary.send).toHaveBeenCalledTimes(2));
-      expect(scope(primary)).toMatchObject({ triggerMessageId: 'om_b_follow' });
-      expect(member.send).toHaveBeenCalledOnce();
-      primary.emit({ type: 'done', data: {} });
+      if (firstDone === 'member') await finishPrimary();
     });
 
     it('keeps the original queue when a saved member session has different permissions', async () => {

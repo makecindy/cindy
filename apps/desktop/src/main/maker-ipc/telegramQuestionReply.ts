@@ -14,7 +14,7 @@ export class GuestQuestionOwner {
   retired = false;
   private readonly inputs = new Map<MemberAnswer, Promise<void> | undefined>();
 
-  constructor(private readonly schedule?: () => void) {}
+  constructor(private schedule?: () => void) {}
 
   prepare(sessionId: string, origin: SendOrigin, signal: AbortSignal) {
     const controller = new AbortController();
@@ -105,6 +105,7 @@ export class GuestQuestionOwner {
 
   retire() {
     this.retired = true;
+    this.schedule = undefined;
     return this.stopLive();
   }
 }
