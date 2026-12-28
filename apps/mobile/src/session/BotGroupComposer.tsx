@@ -213,6 +213,7 @@ export function BotGroupComposer({
   const draftOwnerRef = useRef(getMobileAuthOwner());
   const mountedRef = useRef(true);
   const composerDirtyRef = useRef(false);
+  const hasAttachmentsRef = useRef(false);
   const hasReplyQuoteProp = replyQuote !== undefined;
   const replyQuoteRef = useRef<BotGroupQuoteView | null>(replyQuote ?? null);
   replyQuoteRef.current = replyQuote ?? null;
@@ -487,16 +488,19 @@ export function BotGroupComposer({
       }
       if (
         !restored
-        || composerDirtyRef.current
         || sendingRef.current
         || textRef.current.length > 0
         || titleRef.current.length > 0
         || selectionQuotesRef.current.length > 0
         || Boolean(pluginRef.current)
+        || alsoSendToMainRef.current
+        || hasAttachmentsRef.current
+        || (Boolean(replyQuoteRef.current) && replyQuoteRef.current?.messageId !== restored.replyTo?.messageId)
       ) {
         return;
       }
       applyRestoredComposerDraft(restored);
+      composerDirtyRef.current = false;
     });
   }, [draftScope, draftScopeKey]);
   useEffect(() => {
@@ -520,6 +524,9 @@ export function BotGroupComposer({
     upload: uploadAttachment,
     onPicked: () => { setSheetOpen(false); focusInput(); },
   });
+  hasAttachmentsRef.current = tray.attachmentsRef.current.length > 0
+    || tray.pendingUploads.length > 0
+    || tray.pastePlaceholderCount > 0;
   const mediaSelection = useContextSheetMediaSelection({
     open: sheetOpen,
     getRemainingSlots: tray.getRemainingSlots,
@@ -837,6 +844,8 @@ export function BotGroupComposer({
       }
     }
     const sentAlsoSendToMain = topic && allowAlsoSend && alsoSendToMainRef.current;
+    const priorAttempt = attemptRef.current;
+    attemptRef.current = null;
     const submittedDraftPatch: BotGroupComposerDraftPatch = {
       text: draft,
       title: showTopicTitleControls ? draftTitle : undefined,
@@ -844,6 +853,7 @@ export function BotGroupComposer({
       selectionQuotes: draftQuotes,
       plugin: sentPlugin,
       alsoSendToMain: sentAlsoSendToMain,
+      ...(priorAttempt ? { sendAttempt: priorAttempt } : {}),
     };
     inFlightPluginRef.current = sentPlugin;
     inFlightAlsoSendRef.current = sentAlsoSendToMain;
@@ -852,8 +862,6 @@ export function BotGroupComposer({
       setFocused(false);
       Keyboard.dismiss();
     }
-    const priorAttempt = attemptRef.current;
-    attemptRef.current = null;
     updateText('');
     updateSelectionQuotes([], false);
     updateTitle('', false);

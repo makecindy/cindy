@@ -400,8 +400,9 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (!draftScope) return;
     const owner = replyDraftOwnerRef.current;
     return subscribeBotGroupDraft(draftScope, (restored) => {
-      if (replyDraftDirtyRef.current || replyToRef.current || !isMobileAuthOwnerCurrent(owner)) return;
+      if (replyToRef.current || !isMobileAuthOwnerCurrent(owner)) return;
       if (restored?.replyTo) {
+        replyDraftDirtyRef.current = false;
         replyToRef.current = restored.replyTo;
         setReplyTo(restored.replyTo);
       }

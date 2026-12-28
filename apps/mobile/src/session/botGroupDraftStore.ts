@@ -91,6 +91,7 @@ const pendingReplyQuotePatches = new Map<string, BotGroupQuoteView | null>();
 const pendingDraftTransforms = new Map<string, PendingDraftTransform[]>();
 const hydratedKeys = new Set<string>();
 const failedReadKeys = new Set<string>();
+const failedWriteKeys = new Set<string>();
 const inFlightReads = new Map<string, Promise<BotGroupDraft | undefined>>();
 const scopeListeners = new Map<string, Set<(draft: BotGroupDraft | undefined) => void>>();
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -205,6 +206,7 @@ function trimMemoryCache(protectedKey?: string): void {
     if (
       key === protectedKey
       || persistTimers.has(key)
+      || failedWriteKeys.has(key)
       || activePendingSubmissions.has(key)
       || recoveredSubmissions.has(key)
     ) {
@@ -649,6 +651,9 @@ function flushEntryToStorage(
         && (!validRecovered || validRecovered.length === 0)
       ) {
         await AsyncStorage.removeItem(sKey);
+        if (storeResetEpoch === expectedResetEpoch && readEntryMutationEpoch(cKey) === expectedEpoch) {
+          failedWriteKeys.delete(cKey);
+        }
         await trackKeyInOwnerIndex(accountKey, deviceId, groupId, topicId, false);
         return;
       }
@@ -659,8 +664,14 @@ function flushEntryToStorage(
         ...(validRecovered && validRecovered.length > 0 ? { recoveredSubmissions: validRecovered } : {}),
       };
       await AsyncStorage.setItem(sKey, JSON.stringify(record));
+      if (storeResetEpoch === expectedResetEpoch && readEntryMutationEpoch(cKey) === expectedEpoch) {
+        failedWriteKeys.delete(cKey);
+      }
       await trackKeyInOwnerIndex(accountKey, deviceId, groupId, topicId, true);
     } catch {
+      if (storeResetEpoch === expectedResetEpoch && readEntryMutationEpoch(cKey) === expectedEpoch) {
+        failedWriteKeys.add(cKey);
+      }
       logDraftStorageDiagnostic('flushEntryToStorage', 'storage_write', 'DRAFT_WRITE_FAILED');
     }
   });
@@ -701,11 +712,15 @@ function flushLatestEntryToStorage(
         await AsyncStorage.setItem(sKey, JSON.stringify(record));
       }
     } catch {
+      if (storeResetEpoch === expectedResetEpoch) {
+        failedWriteKeys.add(cKey);
+      }
       logDraftStorageDiagnostic('attachBotGroupPendingSubmissionAttempt', 'storage_write', 'DRAFT_ATTEMPT_PERSIST_FAILED');
       throw new BotGroupDraftStorageError('DRAFT_ATTEMPT_PERSIST_FAILED');
     }
     await trackKeyInOwnerIndex(accountKey, deviceId, groupId, topicId, !isEmpty);
-    if (readEntryMutationEpoch(cKey) === snapshotEpoch) {
+    if (storeResetEpoch === expectedResetEpoch && readEntryMutationEpoch(cKey) === snapshotEpoch) {
+      failedWriteKeys.delete(cKey);
       const timer = persistTimers.get(cKey);
       if (timer) {
         clearTimeout(timer);
@@ -799,6 +814,7 @@ function resetMemoryState(): void {
   pendingDraftTransforms.clear();
   hydratedKeys.clear();
   failedReadKeys.clear();
+  failedWriteKeys.clear();
   inFlightReads.clear();
   entryMutationEpochs.clear();
   composerMutationEpochs.clear();
@@ -1396,9 +1412,13 @@ export async function flushBotGroupDraftWrites(): Promise<void> {
   }
   const resetEpoch = storeResetEpoch;
   const flushes: Promise<void>[] = [];
-  for (const [cKey, timer] of [...persistTimers.entries()]) {
-    clearTimeout(timer);
-    persistTimers.delete(cKey);
+  const keysToFlush = new Set<string>([...persistTimers.keys(), ...failedWriteKeys]);
+  for (const cKey of keysToFlush) {
+    const timer = persistTimers.get(cKey);
+    if (timer) {
+      clearTimeout(timer);
+      persistTimers.delete(cKey);
+    }
     const first = cKey.indexOf('\u0000');
     const second = cKey.indexOf('\u0000', first + 1);
     const third = cKey.indexOf('\u0000', second + 1);
@@ -1485,6 +1505,9 @@ export async function clearPersistedBotGroupDrafts(accountKey?: string): Promise
   }
   for (const cKey of [...failedReadKeys]) {
     if (cKey.startsWith(cachePrefix)) failedReadKeys.delete(cKey);
+  }
+  for (const cKey of [...failedWriteKeys]) {
+    if (cKey.startsWith(cachePrefix)) failedWriteKeys.delete(cKey);
   }
   for (const cKey of [...inFlightReads.keys()]) {
     if (cKey.startsWith(cachePrefix)) inFlightReads.delete(cKey);

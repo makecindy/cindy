@@ -555,4 +555,56 @@ describe('botGroupDraftStore', () => {
       vi.mocked(AsyncStorage.setItem).mockImplementation(defaultSetItem);
     }
   });
+
+  it('retains failed debounced writes and failed removals so the next flushBotGroupDraftWrites persists them after storage recovers', async () => {
+    vi.useFakeTimers();
+    const scope = { deviceId: 'mac-1', groupId: 'g-retry-failed-write', topicId: '' };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const defaultSetItem = vi.mocked(AsyncStorage.setItem).getMockImplementation()!;
+    const defaultRemoveItem = vi.mocked(AsyncStorage.removeItem).getMockImplementation()!;
+    let failWrite = false;
+    let failRemove = false;
+    vi.mocked(AsyncStorage.setItem).mockImplementation(async (key, value) => {
+      if (failWrite && key.includes('g-retry-failed-write')) {
+        throw new Error('transient disk full');
+      }
+      return defaultSetItem(key, value);
+    });
+    vi.mocked(AsyncStorage.removeItem).mockImplementation(async (key) => {
+      if (failRemove && key.includes('g-retry-failed-write')) {
+        throw new Error('transient remove error');
+      }
+      return defaultRemoveItem(key);
+    });
+    try {
+      saveBotGroupComposerDraft(scope, { text: '初始已落盘草稿' }, { immediate: true });
+      await flushBotGroupDraftWrites();
+
+      failWrite = true;
+      saveBotGroupComposerDraft(scope, { text: '防抖写入失败后的最新编辑' });
+      await vi.advanceTimersByTimeAsync(250);
+      await flushBotGroupDraftWrites();
+
+      failWrite = false;
+      await flushBotGroupDraftWrites();
+
+      resetBotGroupDraftStoreForTest();
+      expect((await readBotGroupDraft(scope))?.text).toBe('防抖写入失败后的最新编辑');
+
+      failRemove = true;
+      saveBotGroupComposerDraft(scope, { text: '' });
+      await flushBotGroupDraftWrites();
+
+      failRemove = false;
+      await flushBotGroupDraftWrites();
+
+      resetBotGroupDraftStoreForTest();
+      expect(await readBotGroupDraft(scope)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      warnSpy.mockRestore();
+      vi.mocked(AsyncStorage.setItem).mockImplementation(defaultSetItem);
+      vi.mocked(AsyncStorage.removeItem).mockImplementation(defaultRemoveItem);
+    }
+  });
 });

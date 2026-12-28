@@ -109,6 +109,7 @@ import {
   clearPersistedBotGroupDrafts,
   flushBotGroupDraftWrites,
   isBotGroupDraftHydrated,
+  readBotGroupDraft,
   resetBotGroupDraftStoreForTest,
   saveBotGroupComposerDraft,
 } from '@/session/botGroupDraftStore';
@@ -12565,5 +12566,124 @@ describe('group composer draft persistence', () => {
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
       text: '关键幂等消息',
     }));
+  });
+
+  it('applies a promoted failed submission even when the reopened composer was dirtied and cleared back to empty', async () => {
+    const hosted = group({
+      id: 'g-dirty-empty-promotion',
+      serverBacked: true,
+      openPlan: null,
+      messages: [message('m1', 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '你好' })],
+    });
+    let rejectSendA!: (error: Error) => void;
+    h.chat.act = vi.fn(() => new Promise<never>((_, reject) => { rejectSendA = reject; }));
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-dirty-empty-promotion');
+    await act(async () => {
+      h.row.onChangeText('待恢复提交 A');
+    });
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await remount();
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-dirty-empty-promotion');
+    await act(async () => {
+      h.row.onChangeText('临时输入');
+    });
+    await act(async () => {
+      h.row.onChangeText('');
+    });
+    await flushBotGroupDraftWrites();
+    expect(h.row.value).toBe('');
+
+    await act(async () => {
+      rejectSendA(new Error('network timeout'));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(h.row.value).toBe('待恢复提交 A');
+
+    await remount();
+    await flushBotGroupDraftWrites();
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-dirty-empty-promotion');
+    await act(async () => { await Promise.resolve(); });
+    expect(h.row.value).toBe('待恢复提交 A');
+  });
+
+  it('preserves the recovered sendAttempt clientId in the initial pending submission snapshot before the attach barrier finishes', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const hosted = group({
+      id: 'g-preserve-prior-attempt',
+      serverBacked: true,
+      openPlan: null,
+      messages: [message('m1', 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '你好' })],
+    });
+    const scope = { deviceId: 'mac-1', groupId: 'g-preserve-prior-attempt', topicId: '' };
+
+    saveBotGroupComposerDraft(
+      scope,
+      {
+        text: '已接受待重发消息',
+        sendAttempt: {
+          text: '已接受待重发消息',
+          division: false,
+          attachmentIds: [],
+          clientId: 'cid-original-accepted',
+        },
+      },
+      { immediate: true },
+    );
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+
+    let releaseSecondWrite!: () => void;
+    const secondWriteGate = new Promise<void>((resolve) => { releaseSecondWrite = resolve; });
+    const realSetItem = vi.mocked(AsyncStorage.setItem).getMockImplementation()!;
+    let pendingWriteCount = 0;
+    vi.mocked(AsyncStorage.setItem).mockImplementation(async (key: string, value: string) => {
+      if (key.includes('g-preserve-prior-attempt') && value.includes('"pendingSubmissions"')) {
+        pendingWriteCount += 1;
+        if (pendingWriteCount === 2) {
+          await secondWriteGate;
+        }
+      }
+      h.storage.set(key, value);
+    });
+    onTestFinished(() => {
+      releaseSecondWrite?.();
+      vi.mocked(AsyncStorage.setItem).mockImplementation(realSetItem);
+    });
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-preserve-prior-attempt');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(h.row.value).toBe('已接受待重发消息');
+
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(pendingWriteCount).toBeGreaterThanOrEqual(1);
+
+    resetBotGroupDraftStoreForTest();
+    const recovered = await readBotGroupDraft(scope);
+    expect(recovered).toMatchObject({
+      text: '已接受待重发消息',
+      sendAttempt: { clientId: 'cid-original-accepted' },
+    });
+
+    releaseSecondWrite();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
   });
 });
