@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { PluginWebPreview } from '@/plugins/PluginWebPreview';
 
 const retry = vi.fn();
-const served = vi.hoisted(() => ({ enabled: false, progress: undefined as undefined | { loaded: number; total: number; bytesPerSecond: number | null }, url: 'http://127.0.0.1:9988/__cindy/' + '1'.repeat(48) }));
+const served = vi.hoisted(() => ({ enabled: false, progress: undefined as undefined | { loaded: number; total: number; bytesPerSecond: number | null; download?: { received: number; total: number; active: number } }, url: 'http://127.0.0.1:9988/__cindy/' + '1'.repeat(48) }));
 const surface = vi.hoisted(() => ({ available: true, inject: vi.fn(), mounts: vi.fn() }));
 vi.mock('react-native-webview', async () => {
   const { useEffect } = await import('react');
@@ -150,6 +150,19 @@ it('hands the controls to the App only after startup and returns to the original
   expect(retry).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByText('close'));
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+it('hands the download figures to the game page once it is on screen', async () => {
+  serveShell();
+  served.progress = { loaded: 1, total: 0, bytesPerSecond: 81920, download: { received: 4096, total: 8192, active: 2 } };
+  openPreview();
+  const ready = await screen.findByText('ready');
+  expect(surface.inject).not.toHaveBeenCalled();
+  fireEvent.click(ready);
+  const progress = vi.fn();
+  new Function('window', surface.inject.mock.calls.at(-1)![0])({ xdLocalEdition: { remoteFiles: { progress } } });
+  expect(progress).toHaveBeenCalledExactlyOnceWith({ received: 4096, total: 8192, active: 2, bytesPerSecond: 81920 });
+  expect(() => new Function('window', surface.inject.mock.calls.at(-1)![0])({})).not.toThrow();
 });
 
 function minimizable() {

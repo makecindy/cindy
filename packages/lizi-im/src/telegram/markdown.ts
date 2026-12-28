@@ -65,9 +65,12 @@ function splitByCodeFence(text: string): Segment[] {
 function renderFence(fence: string): string {
   const m = fence.match(/^```([^`\n]*)\n?([\s\S]*?)(?:```)?$/);
   const lang = (m?.[1] ?? '').trim();
-  const body = m?.[2] ?? '';
+  return renderCodeBlock((m?.[2] ?? '').replace(/\n$/, ''), lang);
+}
+
+export function renderCodeBlock(code: string, lang: string): string {
   const langAttr = /^[\w+#.-]{1,32}$/.test(lang) ? ` class="language-${lang}"` : '';
-  return `<pre><code${langAttr}>${escapeHtml(body.replace(/\n$/, ''))}</code></pre>`;
+  return `<pre><code${langAttr}>${escapeHtml(code)}</code></pre>`;
 }
 
 function splitTableCells(line: string): string[] {

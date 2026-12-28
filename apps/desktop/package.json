@@ -21,6 +21,7 @@
     "package:native-abi": "node --import tsx scripts/package-native-abi.mts",
     "release:package": "node scripts/package-desktop.mjs",
     "release:sign": "node scripts/sign-desktop.mjs",
+    "release:verify-startup": "node --import tsx scripts/verify-startup.mts",
     "install:android-platform-tools": "node scripts/ensure-android-platform-tools.mjs",
     "build": "node scripts/forge-cli.mjs make",
     "db:check": "drizzle-kit check",

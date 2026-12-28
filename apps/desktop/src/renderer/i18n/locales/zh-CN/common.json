@@ -537,7 +537,7 @@
     "tabOwned": "我发起的",
     "startIntro": "邀请伙伴查看这个任务的全部内容，一起与同一个 Agent 协作。",
     "runsOnThisDevice": "运行在这台电脑",
-    "inviteNotice": "持有邀请链接的用户登录后即可加入，拥有与房主相同的 Agent 使用权限。 即使只共享子目录，访客也能查看整个 Git 仓库当前的改动。",
+    "inviteNotice": "持有邀请链接的用户登录后即可加入。访客的消息沿用房主为任务选择的权限设置，包括完全访问。访客的消息不能触发 Agent 向 Worker 派活。如需派活，请让房主发送指令。 即使只共享子目录，访客也能查看整个 Git 仓库当前的改动。",
     "offlineAutoClose": "房主电脑持续离线后，共享会自动结束。",
     "inviteBoxHint": "将链接发送给伙伴，对方点击即可加入，也可在 Cindy 中点「加入共享任务」粘贴链接。",
     "invitationMessage": "邀请你加入「{{title}}」\n{{link}}\n点击链接加入；如果没能打开 Cindy，可在 Cindy 中点「加入共享任务」并粘贴这条链接。",
@@ -900,7 +900,7 @@
       "detailNote": "Agent 在 {{name}} 的电脑或 {{name}} 安排的其他电脑上运行，用的是对方的登录和配额。对话内容和 Agent 读取的文件内容会经过 {{name}} 的电脑，并保存在实际运行任务的那台电脑上。新建任务时在模型列表里选择它就能用。",
       "credentialConsent": {
         "label": "信任 {{name}}",
-        "description": "开启后，用这个分享的任务读取密钥等敏感信息时不再弹窗确认，和用自己的供应商一样。只对这台电脑生效。",
+        "description": "开启后，用这个分享的任务读取密钥等敏感信息时不再弹窗确认，并允许普通项目使用本机项目记忆（不含个人与其他项目记忆）。只对这台电脑生效。",
         "ariaLabel": "信任 {{name}}（{{provider}}）",
         "writeFailed": "未能保存信任设置"
       },
@@ -1401,6 +1401,9 @@
     "windowsmismatch": "已注册的服务与当前版本不匹配。",
     "windowsrefused": "服务正在运行，但未接受本次连接。",
     "windowsinstallRequired": "需要先准备锁屏控制组件。",
+    "windowsRegistered": "远程桌面已关闭，锁屏控制服务仍已安装。",
+    "windowsPersistentHint": "管理员确认后，服务会随 Windows 启动。此 Windows 用户的授权在重启和常规更新后仍有效，随时可以移除服务。",
+    "windowsPersistentReady": "此 Windows 用户已获授权，重启和常规更新后仍有效。移除服务即可撤销授权。",
     "windowsSessionHint": "管理员授权仅在本次运行期间有效，重启或更新 Cindy 后需重新授权。",
     "windowsunavailable": "暂时无法确认锁屏控制状态，请重新检测。",
     "windowsEnable": "授权开启",
@@ -1415,7 +1418,7 @@
     "screenRecording": "屏幕录制",
     "accessibility": "键鼠控制",
     "screenRecordingHelp": "在「屏幕录制」或「录屏与系统录音」中，允许正在运行的 {{app}} 录屏。如果 macOS 提示，请重新打开 {{app}}。",
-    "accessibilityHelp": "在「隐私与安全性」选择系统提示的应用。若看到「System & App Protection Override」，选择允许它控制的 App；较早版本在「辅助功能」中开启。",
+    "accessibilityHelp": "在「隐私与安全性」选择系统提示的应用。若看到「系统与App保护覆盖」，选择允许它控制的 App；较早版本在「辅助功能」中开启。",
     "permissionChecking": "检测中…",
     "permissionGranted": "已授权",
     "permissionUnknown": "未确认",
@@ -1431,9 +1434,11 @@
     "title": "远程桌面",
     "allow": "允许远程桌面",
     "allowHint": "允许已登录的同账号设备查看和操作这台电脑的所有应用。需同时开启上方的设备控制。",
-    "permissionHint": "请在电脑的系统设置中允许屏幕录制和辅助功能，然后重新连接。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。",
+    "permissionHint": "请在电脑的系统设置中允许屏幕录制和辅助功能，然后重新连接。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「系统与App保护覆盖」，旧版选「辅助功能」。",
     "inputUnsupported": "Cindy 暂不支持这台电脑当前桌面环境的远程键鼠控制。",
     "controlUnavailable": "远程键鼠控制暂时不可用，请重新连接。",
+    "standbyHint": "开启后，退出 Cindy 仍可在后台待命。断开只结束本次连接，关闭此开关才会停止待命。",
+    "windowsStandbyHint": "开启后，后台服务可在你登录 Windows 时自动启动，退出 Cindy 后仍可待命。断开只结束本次连接，关闭此开关才会停止待命。",
     "backgroundService": "退出 Cindy 后，远程桌面服务仍会在后台运行。关闭此开关即可停止服务。",
     "beingControlled": "桌面正在被远程控制",
     "beingViewed": "桌面正在被远程查看",
@@ -1540,6 +1545,8 @@
       "routeRelay": "中转",
       "connectionRouteHint": "自动按网络情况选路；跨境直连卡顿时可切换至中转。",
       "connectionRouteRelayUnavailable": "当前网络未配置中转，已自动回退为直连。",
+      "floatingWindow": "悬浮小窗",
+      "restoreWindow": "还原窗口",
       "fullscreen": "全屏",
       "exitFullscreen": "退出全屏",
       "fps": "帧率",
@@ -1657,7 +1664,7 @@
     "credentialSigningRequired": "Mac 上的开发版缺少签名配置。请在 Mac 上配置签名并重新启动 Cindy，然后重试。",
     "credentialPasswordRejected": "Mac 登录密码验证失败，请重新输入。",
     "credentialIdentityChanged": "无法确认电脑身份，不会向未经验证的设备发送密码。",
-    "credentialAccessibilityRequired": "在被控 Mac 上，检查远程桌面引导中显示的 App 是否有键鼠控制权限，然后重新连接。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。",
+    "credentialAccessibilityRequired": "在被控 Mac 上，检查远程桌面引导中显示的 App 是否有键鼠控制权限，然后重新连接。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「系统与App保护覆盖」，旧版选「辅助功能」。",
     "credentialUnlockUnavailable": "暂时无法安全解锁这台 Mac。请在锁屏界面选中你的账户后重连；若仍失败，请在电脑上手动解锁。",
     "disconnecting": "正在断开…",
     "loadingDisplayModes": "正在读取分辨率…",
@@ -2721,6 +2728,11 @@
         "wide": "宽屏",
         "width": "内容宽度",
         "hint": "按对话区扣除两侧留白后的宽度计算。窄栏会自动调整。"
+      },
+      "draftInputPosition": {
+        "label": "新建对话输入框位置",
+        "center": "居中",
+        "bottom": "底部"
       },
       "selectionMenuPlacement": {
         "label": "选中文字时的菜单位置",
@@ -3983,7 +3995,7 @@
         },
         "accessibility": {
           "label": "自动输入",
-          "tooltip": "允许 Cindy 向选定的 App 输入语音结果、读取光标附近文字并识别修改。在 Mac 显示的「辅助功能」或「System & App Protection Override」中授权。"
+          "tooltip": "允许 Cindy 向选定的 App 输入语音结果、读取光标附近文字并识别修改。在 Mac 显示的「辅助功能」或「系统与App保护覆盖」中授权。"
         }
       },
       "interactionSound": {
@@ -4944,6 +4956,7 @@
         "deleteConfirm": {
           "title": "删除供应商？",
           "description": "删除后，Cindy 将无法再使用「{{name}}」。历史消息会保留，之后可以重新添加。",
+          "sharedDescription": "删除后，Cindy 将无法再使用「{{name}}」。历史消息会保留，之后可以重新添加。你分享给别人的使用权限也会一并停止，重新添加后需要再次分享。",
           "confirm": "删除",
           "cancel": "取消"
         },
@@ -5624,6 +5637,7 @@
         "deleteFromCindy": "从 Cindy 移除",
         "deleteConfirmTitle": "从 Cindy 移除 Ollama？",
         "deleteConfirmBody": "只会移除 Cindy 中的连接。Ollama 里已下载的模型仍在磁盘上，服务也不会停止。",
+        "deleteConfirmSharedBody": "只会移除 Cindy 中的连接。Ollama 里已下载的模型仍在磁盘上，服务也不会停止。你分享给别人的使用权限也会一并停止，重新添加后需要再次分享。",
         "deleteModel": "删除此模型",
         "deleteModelConfirmTitle": "删除 {{name}}？",
         "deleteModelConfirmBody": "会从这台电脑删除已下载的模型文件，Cindy 里也会一并移除。需要时可以重新下载。",
@@ -6628,6 +6642,7 @@
       },
       "emptySlot": "未选择",
       "customHint": "所选模型按顺序尝试；内置审核模型不可用时，也用于自动审核兜底。所选供应商会收到审核上下文，包括消息与引用内容、Agent 的公开文字（仅作参考）、任务与操作详情及拦截记录、身份与权限、文件路径和操作系统。",
+      "singleCandidateHint": "只选了 1 个辅助候选。若内置审核模型和这个候选都无法判断，这次操作就需要你确认。可添加备选模型。",
       "autoReviewBillingHint": "Cindy 应用的自动审核会先使用内置审核模型，再用辅助模型：先是付费的 Cindy AI 审核模型，其次是可用的内置 OpenAI 订阅审核模型。因此，只更换辅助模型并不能避免审核消耗 Cindy AI 余额。自定义辅助链只会在这些内置候选都不可用后才被尝试。引擎自身的原生审核与这里的应用自动审核是两回事。",
       "autoReviewDisableCindyHint": "如果完全不用 Cindy AI，请在模型供应商中停用 Cindy AI 供应商，并在自定义中选择其他供应商的模型。停用供应商是全局的：该供应商的模型在所有地方都不可用，不只是自动审核和辅助功能，自动推荐也无法使用。即便如此，可用的 OpenAI 订阅审核模型仍会先于你的自定义兜底被尝试。",
       "compatibilityHint": "这里只列出兼容的文本模型。仅生图来源和暂不支持的协议（包括 Google 原生协议）不会出现。使用 Gemini 文本模型时，添加采用 OpenAI Chat 的 Google Gemini API 连接。",
@@ -7375,7 +7390,7 @@
         "permissionIntro": {
           "title": "启用自动操作电脑",
           "description": "{{appName}} 将在本机安装或启动 Cua Driver，用于读取屏幕并执行点击、输入等操作。请仅在你主动发起自动操作电脑任务时启用。",
-          "macosDescription": "{{appName}} 将在本机安装或启动 Cua Driver，用于读取屏幕并执行点击、输入等操作。请仅在你主动发起自动操作电脑任务时启用。为 CuaDriver 开启屏幕录制。在「System & App Protection Override」选择允许它控制的 App；较早版本的 macOS 在「辅助功能」中开启。",
+          "macosDescription": "{{appName}} 将在本机安装或启动 Cua Driver，用于读取屏幕并执行点击、输入等操作。请仅在你主动发起自动操作电脑任务时启用。为 CuaDriver 开启屏幕录制。在「系统与App保护覆盖」选择允许它控制的 App；较早版本的 macOS 在「辅助功能」中开启。",
           "confirm": "继续",
           "cancel": "稍后再说"
         },
@@ -7396,7 +7411,7 @@
         },
         "permissions": {
           "title": "系统授权",
-          "macosHint": "为 CuaDriver 开启屏幕录制。在「System & App Protection Override」选择允许它控制的 App；较早版本在「辅助功能」中开启。",
+          "macosHint": "为 CuaDriver 开启屏幕录制。在「系统与App保护覆盖」选择允许它控制的 App；较早版本在「辅助功能」中开启。",
           "accessibilityLabel": "键鼠控制",
           "screenRecordingLabel": "屏幕录制",
           "grant": "去授权",
@@ -7786,7 +7801,8 @@
           "failed": {
             "deploy": "部署未完成",
             "upgrade": "升级未完成",
-            "uninstall": "移除未完成"
+            "uninstall": "移除未完成",
+            "update": "更新未完成"
           },
           "elapsed": "用时 {{time}}",
           "logs": "部署日志",
@@ -7812,7 +7828,9 @@
             "verify": "从这台电脑检查能否连上",
             "finish": "完成",
             "remove": "停止服务并删除文件"
-          }
+          },
+          "updateIncompleteHint": "上次更新未完成，服务器上的中转配置可能已改动，建议重试更新。",
+          "retryUpdate": "重试更新"
         },
         "server": {
           "inUse": "正在使用",
@@ -11344,8 +11362,9 @@
         "includesHighRisk": "含高风险",
         "heroDownloads": "累计下载",
         "heroUsage": "累计使用",
-        "heroWeeklyUsage": "近 7 天使用",
-        "heroWeeklyUsageExplanation": "当前共享范围内各版本近 7 天的工具调用次数。",
+        "heroWeeklyUsage": "近 7 天调用量",
+        "heroWeeklyUsageExplanation": "Cindy 近 7 天记录的各版本插件功能调用次数，含自动调用和执行后失败的调用。",
+        "pendingUpdate": "新版本 {{value}} 已下载。插件当前正在使用中，为避免中断正常运行，将在空闲时自动更新。",
         "heroInstalledVersion": "已装版本",
         "heroListedVersion": "已上架版本",
         "heroLatestUpdate": "最近更新",
@@ -11686,6 +11705,8 @@
         "managingDeviceCaption": "正在远程管理",
         "managingCloudCaption": "正在管理云端 Cindy",
         "managingDescription": "更改将保存在这台电脑上。",
+        "accountReconnect": "账号可能需要在「{{device}}」上重新连接",
+        "accountReconnectInSource": "账号可能需要重新连接，请在「{{device}}」上提供该账号的插件中操作",
         "viewingTarget": "「{{device}}」的已装插件",
         "unsupported": "「{{device}}」的 Cindy 版本尚不支持远程管理。当前可查看它的已装插件；如需安装、升级、卸载、启停、配置或项目管理，请先在该电脑更新 Cindy。",
         "refresh": "刷新插件",
@@ -11759,7 +11780,17 @@
         "anonymousAuthor": "匿名用户",
         "noReviews": "暂无评价",
         "publicName": "将以 {{name}} 公开",
-        "signIn": "登录后即可评价此插件。"
+        "signIn": "登录后即可评价此插件。",
+        "mood1": "不太好用",
+        "mood2": "有待改进",
+        "mood3": "中规中矩",
+        "mood4": "挺顺手的",
+        "mood5": "超好用",
+        "prompt1": "哪里卡住或踩坑了？说说具体问题…",
+        "prompt2": "哪里不太顺手？说说希望改进的地方…",
+        "prompt3": "整体还行，有哪些地方可以做得更好？",
+        "prompt4": "喜欢它的哪一点？还有什么期待？",
+        "prompt5": "最惊艳你的用法是什么？安利给其他人吧"
       },
       "usage": {
         "downloadExplanation": "累计下载请求次数：成功获取安装包下载地址后计一次，包括更新、重装及重新获取地址的重试；不代表成功安装次数。",
@@ -15681,6 +15712,16 @@
         "addTopicTitle": "添加话题标题",
         "removeTopicTitle": "移除话题标题",
         "topicPostManagersOnly": "仅群主和管理员可发布新话题，点进已有话题即可参与讨论。",
+        "sendPlugin": "发送插件",
+        "searchPlugins": "搜索公开插件",
+        "noPlugins": "没有找到匹配的插件",
+        "morePlugins": "更多插件",
+        "publicPlugins": "公开插件",
+        "organizationPlugins": "企业插件",
+        "searchOrganizationPlugins": "搜索企业插件",
+        "organizationPluginDenied": "企业插件，无权访问",
+        "pluginDetails": "查看详情",
+        "removePlugin": "移除插件",
         "newTopic": "新建话题",
         "closeNewTopic": "收起发帖框",
         "slowmodeActive": "慢速模式：每 {{duration}} 1 条",
@@ -15693,6 +15734,7 @@
         "failed": "没发出去",
         "edit": "编辑",
         "editBlocked": "输入框里还有内容，先发出或清空，再编辑这条消息",
+        "awaitingConfirmation": "尚未确认送达，请勿重复发送。",
         "waitingForFailed": "前面的消息未能发出，这条消息正在等待。"
       },
       "quote": {
@@ -16104,6 +16146,8 @@
         "readersFailed": "无法加载已读名单",
         "readersHeading": "已读",
         "readersOfTotal": "已读 {{read}}/{{total}}",
+        "readersUnreadHeading": "未读",
+        "readersRelevantNote": "仅显示提及、参与及群管理",
         "readerUnknown": "未知成员",
         "invite": "邀请加入群聊",
         "groupCreated": "群聊已创建",
@@ -16753,7 +16797,6 @@
       "permissionDenied": "没有权限读取或保存此项，修复权限后可重试。",
       "setupDeferred": "可在伙伴对话中继续登录与验证。",
       "automationInvalid": "自动化定义无法转换，尚未创建。",
-      "backgroundServiceUnsupported": "后台服务模式下暂不支持从其他应用导入伙伴",
       "itemFailed": "此项未完成，可重试或查看导入详情。",
       "chatPartial": "伙伴已创建，但部分资料未完整保存。以下项目仍需处理；其他内容和对话可以正常使用。",
       "imBotOwnerMissing": "没找到绑定用户的 ID，请到伙伴的「消息平台」页把这个机器人连上。",
@@ -17938,8 +17981,8 @@
         "retry": {
           "autoReviewQuotaExhausted": "自动审批模型的配额已耗尽。在运行 Agent 的电脑上检查用量或计费，或在设置中自定义辅助模型。需要审批的操作仍需由你确认。",
           "autoReviewNoAvailableModel": "没有可用的自动审批模型。请在运行 Agent 的电脑上，前往「模型供应商」启用并连接审批供应商，或在设置中自定义「辅助模型」。需要审批的操作仍由你确认。",
-          "autoReviewUnavailable": "自动审批暂时无法给出判断，需要审批的操作已改为由你确认。想少被打断，可以把任务切到「完全访问」，但风险更高。",
-          "autoReviewUnavailableWechat": "当前无法自动审批，需要审批的操作改为由你确认。个人微信任务不一定支持「完全访问」。如有待处理的请求，请直接确认是否允许该操作。",
+          "autoReviewUnavailable": "自动审批暂时无法给出判断，这次操作需要由你确认。想少被打断，可以把任务切到「完全访问」，但风险更高。",
+          "autoReviewUnavailableWechat": "当前无法自动审批，这次操作需要由你确认。个人微信任务不一定支持「完全访问」。如有待处理的请求，请直接确认是否允许该操作。",
           "autoReviewConfirmUndelivered": "自动审批没完成，确认也没有送到或没有被点。这次拒绝不是你点的。",
           "rateLimitRetrying": "请求受到限流，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "模型服务繁忙，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
@@ -18090,6 +18133,7 @@
           "allowOnce": "允许一次",
           "alwaysAllowForSession": "本任务总是允许",
           "deny": "拒绝",
+          "permissionIncomplete": "这里没有完整显示这次操作的内容，请在 Cindy 中查看完整内容并处理。",
           "permissionTimeout": "等待授权超时，已拒绝该权限请求"
         },
         "run": {
@@ -19600,7 +19644,7 @@
       "sessionApprovalHint": "本任务后续凭证操作不再额外确认；切换权限模式、计划模式或退出 Cindy 后需再次确认。",
       "trustHint": "信任 {{name}} 后不再每次弹窗",
       "trustHintWithProvider": "信任 {{name}}（{{provider}}）后不再每次弹窗",
-      "trustScope": "只对这台电脑的这个分享生效，可在「设置 → 模型供应商」随时关闭。",
+      "trustScope": "同时允许普通项目使用本机项目记忆（不含个人记忆）。只对这台电脑的这个分享生效，可在「设置 → 模型供应商」随时关闭。",
       "trustAction": "信任并允许"
     },
     "mediaDownload": {
@@ -19841,7 +19885,8 @@
       "unavailable": "暂不可用",
       "engineMissing": "提供这个引擎的插件已停用或卸载",
       "worktreeUnsupported": "插件引擎暂不支持在 worktree 中新建任务，请取消勾选 worktree 后再发送",
-      "modelChangeFailed": "未能切换模型"
+      "modelChangeFailed": "未能切换模型",
+      "speedChangeFailed": "未能更改速度"
     },
     "workspaceCapsule": {
       "popoverTitle": "任务工作区",
@@ -20076,6 +20121,7 @@
   "voiceInputOverlay": {
     "useOriginal": "采用原文",
     "rateLimited": "语音请求过于频繁，请稍后重试。",
+    "localModelUnavailable": "本机识别模型不可用，请在语音设置中重新下载，或关闭“始终用本机识别”。",
     "status": {
       "listening": "语音输入中",
       "submitting": "正在确认",
@@ -20096,7 +20142,7 @@
       "unavailable": "当前应用无法自动输入。你可以复制文本后手动输入。",
       "unconfirmed": "无法确认是否已经自动输入。你可以复制文本后手动输入。",
       "permission": "需要开启辅助功能权限，才能自动把语音输入到当前应用。授权后可再次尝试。",
-      "appNotAllowed": "{{app}} 未获准控制当前 App，没能自动输入。可在「System & App Protection Override」里为 {{app}} 添加这个 App，或复制文本后手动粘贴。",
+      "appNotAllowed": "{{app}} 未获准控制当前 App，没能自动输入。可在「系统与App保护覆盖」里为 {{app}} 添加这个 App，或复制文本后手动粘贴。",
       "failed": "未能自动输入。你可以复制文本后手动输入。",
       "copiedToClipboard": "请按 Ctrl+V 粘贴到当前应用。",
       "clipboardUnconfirmed": "未能确认系统剪贴板是否已更新。请点击复制按钮手动复制后粘贴。"
@@ -20276,7 +20322,21 @@
       "jumpToSourceContext": "定位原位置",
       "followedUpBelow": "已在下方补答",
       "followUpSending": "补答发送中…",
-      "addFollowUp": "继续补充"
+      "addFollowUp": "继续补充",
+      "restoredTitle": "重启前的问题 · {{count}}",
+      "restoredAskedAt": "提问于 {{time}}",
+      "restoredStale": "这个问题已处理或已失效",
+      "restoredVerifyFailed": "暂时没核对成功，请重试",
+      "restoredDismiss": "不再提醒",
+      "restoredDismissHint": "不会给任务发消息，卡片仍在对话记录里",
+      "restoredFollowUpDisclaimer": "重启前的问题，提交后由任务判断是否还适用。",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "上一张",
+      "restoredNext": "下一张",
+      "restoredExpand": "展开重启前的问题",
+      "restoredCollapse": "收起重启前的问题",
+      "restoredLoadFailed": "暂时读不到这个问题",
+      "restoredRetry": "重试"
     },
     "planReviewBubble": {
       "title": "计划审阅",
@@ -20495,6 +20555,7 @@
       "byokModelRelayRevoked": "企业 BYOK 模型的使用授权已失效。请确认仍有使用权限后重试。",
       "byokPluginBindingRemoved": "管理员已停用此模型的插件引擎。请选择其他模型继续。",
       "acpModelNotOffered": "上次启动时，插件引擎未提供所选模型。",
+      "acpSpeedUnavailable": "插件引擎无法以所选速度运行此模型。请选择其他速度后重试。",
       "targetModelWindowUnverified": "无法核实目标型号的窗口大小。请选回原型号，或选择窗口大小已核实的型号，再重试发送。",
       "remoteModelCatalogStale": "远程模型目录已过期。请选回原型号，或等目录刷新后再重试发送。",
       "remoteModelCatalogUnchecked": "无法检查远程模型目录。请选回原型号，或选择窗口大小已核实的型号，再重试发送。",
@@ -20515,6 +20576,9 @@
       "networkRecoveryAutoContinue": "网络恢复后自动继续",
       "networkRecoveryRemoteDeviceAutoContinue": "设备重新连上后自动继续",
       "networkRecoveryAutoContinueTitle": "网络恢复后，如果你还没处理，这个任务会自动继续",
+      "remoteRunWaiting": "运行已中断，正在等待运行所在的电脑恢复，之后会接着原对话继续。",
+      "remoteRunEnded": "运行已中断。如果没有自动继续，可以手动接着原对话继续。",
+      "remoteRunManual": "运行已中断，不会自动继续。请先检查已有结果，再手动接着原对话继续。",
       "usageLimitReached": "模型账号已达到用量上限",
       "usageLimitReachedWithReset": "模型账号已达到用量上限，预计于 {{resetAt}} 恢复。",
       "usageLimitReachedNoReset": "模型账号已达到用量上限。请等待用量上限重置，或切换其他模型后再重试。",
@@ -20751,6 +20815,54 @@
       },
       "dismissTitle": "暂不恢复"
     },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "网络异常，未能拉取最新基线「{{target}}」，当前沿用本地副本。",
+        "auth": "Git 认证或凭据失效，未能拉取最新基线「{{target}}」，当前沿用本地副本。",
+        "timeout": "拉取最新基线「{{target}}」超时，当前沿用本地副本。",
+        "notOnRemote": "远端分支「{{target}}」不存在或已删除，当前沿用本地副本。",
+        "localAhead": "本地分支领先于远端「{{target}}」，已按本地分支创建以保留未推送提交。",
+        "noDefaultBranch": "未能解析远端默认分支，当前沿用本地分支。",
+        "unknown": "未能拉取最新基线「{{target}}」，当前沿用本地副本。"
+      },
+      "hints": {
+        "network": "请检查网络连接、Proxy 或 VPN 后点击重试。",
+        "auth": "请检查或更新该仓库的 Git 凭据与 SSH 密钥后点击重试。",
+        "timeout": "远端响应较慢，可在网络恢复稳定后点击重试。",
+        "notOnRemote": "请确认远端分支是否已删除或改名，或改选其他基线分支。",
+        "localAhead": "可直接基于当前本地提交继续工作；待远端同步后再重试即可检查快进。",
+        "noDefaultBranch": "请确认远端仓库连接和默认分支配置后重试。",
+        "unknown": "可展开查看脱敏后的 Git 报错摘要，排查后点击重试。"
+      },
+      "fetchedNotFastForwardedTitle": "远端基线「{{target}}」已拉取更新，未自动快进。",
+      "blocked": {
+        "dirty": "当前工作区存在未提交改动或未跟踪文件，为避免覆盖内容已保持原样。",
+        "unmerged": "当前工作区存在未解决的合并冲突，已保持原样。",
+        "gitOperationInProgress": "当前 worktree 正在进行合并、变基或拣选操作，已保持原样。",
+        "localCommits": "当前分支已有本地新提交，为避免改写历史未自动快进。",
+        "diverged": "当前分支与远端基线已分叉，未自动快进。",
+        "detachedHead": "当前 worktree 处于游离 HEAD 状态，未自动快进。",
+        "branchChanged": "当前 worktree 已切换至其他分支，未自动快进。",
+        "pendingCheckout": "该 worktree 尚未检出，请先检出后再同步基线。",
+        "backgroundCheckout": "该 worktree 仍在后台检出，请等待检出完成后重试。",
+        "busy": "当前任务正在运行中，请等待本轮结束后再重试。",
+        "noRemote": "未找到该 worktree 对应的远端基线分支。",
+        "notFastForward": "当前分支无法以快进方式更新到远端基线。",
+        "noWorktree": "该任务当前没有可更新的受管 worktree。",
+        "statusCheckFailed": "无法确认工作区是否干净，为安全起见未自动快进。"
+      },
+      "retryAction": "重试",
+      "retrying": "重试中…",
+      "retryTitle": "重新拉取远端基线；worktree 干净且无本地新提交时自动快进更新",
+      "retryDisabledBusy": "任务运行中，请等待本轮结束后再重试",
+      "retryInvokeFailed": "重试拉取基线失败。",
+      "updated": "已拉取并快进到最新「{{target}}」。",
+      "updatedWithCount": "已拉取并快进到最新「{{target}}」（更新 {{count}} 个提交）。",
+      "upToDate": "基线「{{target}}」已是最新。",
+      "showDetails": "查看 Git 报错",
+      "hideDetails": "收起 Git 报错",
+      "dismissTitle": "关闭提示"
+    },
     "media": {
       "clickToZoom": "点击放大",
       "audioProgress": "播放进度",
@@ -20896,6 +21008,7 @@
       "loading": "正在加载文件…",
       "oversizeTitle": "文件过大，无法预览",
       "oversizeBody": "该文件大小为 {{size}}，超过 {{limit}}MB 预览上限。请使用系统默认应用打开。",
+      "oversizeDownloadBody": "该文件大小为 {{size}}，超过 {{limit}}MB 预览上限。请下载到本地后查看。",
       "openInSystem": "用系统应用打开",
       "closeHint": "或点击背景关闭"
     },
@@ -21521,8 +21634,8 @@
       "REMOTE_LOCAL_ATTACHMENT_UNSUPPORTED": "远端任务无法访问本地文件/图片附件。请直接粘贴内容。",
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "自动审批模型的配额已耗尽。在运行 Agent 的电脑上检查用量或计费，或在设置中自定义辅助模型。需要审批的操作仍需由你确认。",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "没有可用的自动审批模型。请在运行 Agent 的电脑上，前往「模型供应商」启用并连接审批供应商，或在设置中自定义「辅助模型」。需要审批的操作仍由你确认。",
-      "AUTO_REVIEW_UNAVAILABLE": "自动审批暂时无法给出判断，需要审批的操作已改为由你确认。想少被打断，可以把任务切到「完全访问」，但风险更高。",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "当前无法自动审批，需要审批的操作改为由你确认。个人微信任务不一定支持「完全访问」。如有待处理的请求，请直接确认是否允许该操作。",
+      "AUTO_REVIEW_UNAVAILABLE": "自动审批暂时无法给出判断，这次操作需要由你确认。想少被打断，可以把任务切到「完全访问」，但风险更高。",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "当前无法自动审批，这次操作需要由你确认。个人微信任务不一定支持「完全访问」。如有待处理的请求，请直接确认是否允许该操作。",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "自动审批不可用，确认请求也未完成。这不是你手动拒绝的。",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "远端任务不能使用本机兼容通道。请改用 Cindy AI，或在本机任务里继续。",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI 凭据尚未就绪（登录后由服务端自动下发）。请稍候重试；若持续出现，请到「设置 → 模型供应商」检查 Cindy AI 连接状态。",
@@ -21716,6 +21829,8 @@
       "mailRemoveAttachment": "移除 {{name}}",
       "mailUpdated": "草稿已更新（只读）",
       "mailLegacy": "历史草稿（只读）",
+      "mailBodyTooLong": "正文超出长度上限，请删减后再发送。",
+      "mailBodyInvalidCharacter": "正文包含不支持的控制字符，请移除后再发送。",
       "taskAutoArchived": "已归档「{{title}}」",
       "taskAutoArchivedUndo": "撤销",
       "taskAutoArchivePending": "离开此任务后将自动归档",
@@ -22444,6 +22559,11 @@
         "tokens": "累计 Token",
         "cost": "累计费用"
       },
+      "unmergedChanges": {
+        "label": "未合入",
+        "uncommitted": "有未提交的改动",
+        "unmerged": "已提交，还没有合入目标主分支"
+      },
       "dateGroup": {
         "today": "今天",
         "yesterday": "昨天",
@@ -22926,6 +23046,7 @@
           "automationMultiMissingPluginTitle_other": "{{count}} 项自动化缺少所需插件",
           "automationMultiPrCheckAuthTitle_other": "{{count}} 项自动化因 GitHub 登录失效受阻",
           "automationMultiPrecheckTitle_other": "{{count}} 项自动化启动前检查未通过",
+          "automationMultiModelAccessDeniedTitle_other": "{{count}} 项自动化无权访问所选模型",
           "automationMultiModelUnavailableTitle_other": "{{count}} 项自动化所选模型暂不可用",
           "automationMultiSessionRebuildTitle_other": "{{count}} 项自动化需要重建任务",
           "automationMultiPluginEngineTitle_other": "{{count}} 项自动化无法在插件引擎上运行",
@@ -22936,6 +23057,7 @@
             "missingPlugin_other": "缺少插件 {{count}} 项",
             "prCheckAuth_other": "GitHub 鉴权失效 {{count}} 项",
             "precheck_other": "前置检查未通过 {{count}} 项",
+            "modelAccessDenied_other": "无权访问模型 {{count}} 项",
             "modelUnavailable_other": "模型不可用 {{count}} 项",
             "sessionRebuild_other": "{{count}} 项任务重建",
             "pluginEngine_other": "{{count}} 项插件引擎限制",
@@ -23315,6 +23437,7 @@
         "remoteNotSupported": "远程任务的文件在远端机器上，此类型暂不支持预览",
         "remoteOversize": "文件过大，远程任务暂不支持预览",
         "cachedLocally": "已取回到本地，可用系统应用打开",
+        "cachedProgram": "已取回到本地。远程任务里的程序和脚本不会直接打开",
         "openInSystem": "在系统中打开",
         "revealFolder": "显示所在文件夹"
       },
@@ -23335,6 +23458,8 @@
         "menuSave": "保存",
         "menuInsertTable": "插入表格",
         "externalChangeBlocked": "文件已被外部修改，已暂停自动保存。确认后可手动保存覆盖。",
+        "externalChangeManualBlocked": "文件已被外部修改。再次保存将覆盖外部改动，或重新打开文件加载最新内容。",
+        "accessAcl": "无法保留原文件的访问权限。请复制草稿，检查文件权限和 ACL 工具后重试。",
         "targetChanged": "文件指向已变化，当前草稿仍保留在编辑器中。请先复制草稿，再重新打开文件",
         "notUtf8": "文件不是 UTF-8 编码，保存会损坏原内容，因此未写入。请只复制新增的内容，再用支持原编码的编辑器修改",
         "tableMenu": {
@@ -24974,6 +25099,7 @@
   },
   "issueAgent": {
     "command": {
+      "description": "向 {{appName}} 团队反馈问题或建议。{{appName}} 会先帮你整理内容，等你确认后再提交到 GitHub。\n\n用法：/issue [简要描述]",
       "instruction": "我想给 {{appName}} 提交一条反馈。请协助我整理成一个清晰的 GitHub issue：先弄清这是缺陷还是建议，缺什么问什么，不要套固定问卷。普通建议不必按缺陷清单追问，和环境无关不必追问 Harness、模型或推理强度。整理时默认概括或泛化用户提供的原话和示例，不要直接复制可识别个人、对话或业务的信息。对话里的图不会传到 GitHub，不要写「已提供截图」，用文字描述图上内容即可；用户同意后再纳入脱敏诊断摘要，禁止提交密码、令牌、邮箱、个人路径或无关文件内容。功能建议写用户能看见的场景和诉求，不要写仓库路径、实现方案或验收清单，除非我要求。信息足够后用 cindy_helper 的 call_tool 调用 submit_github_issue 工具提交（category=feedback，可先 list_tools 查看参数要求；提交前系统会弹确认卡片给我看）。这不需要安装或配置 GitHub 插件：默认由 Cindy 官方 Bot 提交；若当前有可用的 GitHub 账号，确认卡会额外提供本人账号选项。创建成功后告诉我 issue 编号和链接，并说明 Cindy 是开源软件，询问我是否希望通过源码一起复现、修复 Bug、开发功能或准备 PR。如果提交失败，如实告诉我原因。{{details}}",
       "detailsPrefix": "\n我的初始描述：{{details}}"
     },
@@ -25049,6 +25175,7 @@
       "descriptionOutsideWorkdir": "以下路径在当前任务的工作目录之外。允许后，当前工具可以读取或写入该位置。",
       "descriptionOutsideRead": "以下路径在当前任务的工作目录之外。允许后，当前工具可以读取该位置。",
       "descriptionOutsideWrite": "以下路径在当前任务的工作目录之外。允许后，当前工具可以写入该位置。",
+      "sshLocalFiles": "这是 SSH 任务。以下路径在运行 Cindy 的电脑上，不在远程主机上。",
       "dirMeta": "{{count}} 个文件 · {{size}}",
       "directory": "目录",
       "allowDirs": "同时允许这些文件所在目录（本任务内同目录的媒体文件不再询问）",
@@ -25080,7 +25207,7 @@
       "expired": "等待时间过长，代输入已结束。"
     },
     "failure": {
-      "permission": "Cindy 无法读取这台 Mac 的界面。请检查正在运行的这份 Cindy 的控制权限。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。若只允许 Cindy 控制部分 App，请把这个 App 也加进去。",
+      "permission": "Cindy 无法读取这台 Mac 的界面。请检查正在运行的这份 Cindy 的控制权限。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「系统与App保护覆盖」，旧版选「辅助功能」。若只允许 Cindy 控制部分 App，请把这个 App 也加进去。",
       "target_gone": "目标窗口已关闭。",
       "unreadable": "无法读取这个界面。可以在宿主电脑上直接完成，然后交还给 Agent。",
       "action_failed": "刚才的操作没有生效，请检查界面后重试。",
@@ -25931,6 +26058,11 @@
     "noEvents": "尚无事件。创建任务并发送消息以查看流。"
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "没找到你对这一步的明确要求。",
+      "guestNoRequest": "发起人不是你，消息里也没说要做什么。",
+      "guestMemory": "其他人想读取或修改你保存的记忆。"
+    },
     "toasts": {
       "googleConnected": "Google 已连接",
       "codexConnected": "ChatGPT 账号已连接",
@@ -26644,7 +26776,8 @@
       "starting": "创建中…",
       "cancel": "取消",
       "failed": "新建目标失败",
-      "busy": "已有创建正在进行，请稍候再试"
+      "busy": "已有创建正在进行，请稍候再试",
+      "attachmentsNotIncluded": "当前输入框中的附件、图片和网页批注不会自动带入目标，创建后会保留在输入框中。"
     },
     "usageLimitedUntil": "{{time}} 恢复",
     "capacityRetryAt": "{{time}} 重试",
@@ -29692,6 +29825,16 @@
       "customEffort": "自定义",
       "restoreCustomEffort": "恢复自定义"
     },
+    "recovery": {
+      "exhausted": "组内没有可接手的模型。可以换个模型后重试。",
+      "budget": "自动恢复次数已达上限，已停止切换。可以手动重试。",
+      "retryLimit": "此来源已达重试上限",
+      "visited": "本轮已尝试",
+      "failed": "请求失败",
+      "auth": "需要重新登录",
+      "refused": "模型拒绝了请求",
+      "location": "当前任务无法使用此位置"
+    },
     "why": {
       "expiringQuota": "还剩 {{left}}% 配额，{{reset}} 重置，先用它",
       "expiring": "按配额排在最前",
@@ -30208,11 +30351,11 @@
     }
   },
   "macControlPermission": {
-    "pane": "System & App Protection Override",
-    "selectApp": "在「System & App Protection Override」里找到 {{app}}，点右侧 ⓘ。找不到时可点「＋」，按路径添加。",
+    "pane": "系统与App保护覆盖",
+    "selectApp": "在「系统与App保护覆盖」里找到 {{app}}，点右侧 ⓘ。找不到时可点「＋」，按路径添加。",
     "review": "$t(macControlPermission.selectApp)\n系统若提供「选择 App」，可限定控制范围。整机控制允许访问所有应用和数据。如果同意，请逐项阅读并点「OK」确认，再点窗口底部的允许按钮。",
-    "reviewWholeMac": "$t(macControlPermission.selectApp)\n远程键盘和鼠标会操作整台 Mac：用「＋」添加时选「Override System Protections」；已在列表中的，在 ⓘ 里打开「Control Your Entire Mac and All Apps」。只允许部分 App 时，macOS 会拦下全部远程键鼠操作。允许前请逐项阅读系统列出的访问范围。",
-    "chosenAppsOnly": "{{app}} 目前只能控制你选定的 App，macOS 会拦下全部远程键盘和鼠标操作。如需远程控制，在「System & App Protection Override」里点 {{app}} 右侧的 ⓘ，打开「Control Your Entire Mac and All Apps」。"
+    "reviewWholeMac": "$t(macControlPermission.selectApp)\n远程键盘和鼠标会操作整台 Mac：用「＋」添加时选「覆盖系统保护」；已在列表中的，在 ⓘ 里打开「控制整台Mac和所有App」。只允许部分 App 时，macOS 会拦下全部远程键鼠操作。允许前请逐项阅读系统列出的访问范围。",
+    "chosenAppsOnly": "{{app}} 目前只能控制你选定的 App，macOS 会拦下全部远程键盘和鼠标操作。如需远程控制，在「系统与App保护覆盖」里点 {{app}} 右侧的 ⓘ，打开「控制整台Mac和所有App」。"
   },
   "shortcuts": {
     "palette": {

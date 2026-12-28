@@ -17,6 +17,23 @@ subscription('systemGrant')((permission) => {
 
 void mountPage({
   host: (ctx) => {
+    if (ctx.data.windows) {
+      let windowsSupport = ctx.data.windows;
+      return {
+        platform: 'win32',
+        remoteDesktop: {
+          state: async () => ({
+            enabled: ctx.data.enabled !== false,
+            ...(ctx.data.enabled === false
+              ? { windowsRegistration: windowsSupport }
+              : { windowsSupport, windowsPersistentApproval: true }),
+          }),
+          windowsSupport: async (install: boolean) => {
+            windowsSupport = install ? 'ready' : 'missing';
+          },
+        },
+      };
+    }
     const localized =
       ctx.locale === 'zh-CN'
         ? 'Cindy 远程桌面'
