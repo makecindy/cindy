@@ -36,6 +36,7 @@ vi.mock('../../../maker-host/model-route-guard-live', () => ({
 }));
 vi.mock('../../index', () => ({ getDesktopCcPrefs: mocks.getDesktopCcPrefs }));
 vi.mock('../controlProjects', () => ({
+  isControlProjectRemoved: vi.fn(async () => false),
   listProjectsForControl: vi.fn(async () => []),
   listSessionsForWorkspace: vi.fn(async () => []),
   readSessionTitle: vi.fn(async () => null),

@@ -31,6 +31,7 @@ import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
 } from "@/auth/authOwnerGeneration";
+import { getSelfHostedRelayRouteGeneration } from "@/device-link/selfHostedRelayRouting";
 import {
   buildAgentCapabilitiesCacheKey,
   getCachedAgentCapabilities,
@@ -72,6 +73,17 @@ const SCHEDULE_REFUSAL_KEYS = {
   'desktop-notifications': 'plugins.automationDesktopNotificationUnsupported',
   'bound-model-selection': 'plugins.automationBoundModelSelectionUnsupported',
 } as const satisfies Record<ScheduleUnsupportedReason, string>;
+
+const isAgentNotRegisteredError = (error: unknown) =>
+  /Agent '[^']+' is not registered/i.test(error instanceof Error ? error.message : String(error ?? ''));
+
+const readCachedScheduleCapabilities = (deviceId: string): MobileAgentCapabilities | null => {
+  for (const agent of ALL_PLUGIN_PICKER_AGENTS) {
+    const cached = getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, agent));
+    if (cached) return cached;
+  }
+  return null;
+};
 
 function isSameValueRecord(a: object, b: object): boolean {
   const left = a as Record<string, unknown>,
@@ -148,21 +160,35 @@ export function PluginScheduleDraft({
   }));
   useEffect(() => {
     let cancelled = false;
-    const cached = getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, "claude-code"));
+    const probeOwner = getMobileAuthOwner();
+    const relayGen = getSelfHostedRelayRouteGeneration();
+    const isProbeCurrent = () =>
+      !cancelled && isMobileAuthOwnerCurrent(probeOwner) && getSelfHostedRelayRouteGeneration() === relayGen;
+    const cached = readCachedScheduleCapabilities(deviceId);
     setCapabilities(cached ?? undefined);
-    void loadMobileAgentCapabilities({
-      deviceId,
-      agentKind: "claude-code",
-      openLink: link.openLink,
-      getCapabilities: () => maker.getCapabilities("claude-code"),
-      isCurrent: () => !cancelled,
-    })
-      .then((value) => {
-        if (!cancelled) setCapabilities(value);
-      })
-      .catch(() => {
-        if (!cancelled) setCapabilities(cached ?? null);
-      });
+    void (async () => {
+      for (const agent of ALL_PLUGIN_PICKER_AGENTS) {
+        if (!isProbeCurrent()) return;
+        try {
+          const value = await loadMobileAgentCapabilities({
+            deviceId,
+            agentKind: agent,
+            openLink: link.openLink,
+            getCapabilities: () => maker.getCapabilities(agent),
+            isCurrent: isProbeCurrent,
+          });
+          if (isProbeCurrent()) setCapabilities(value);
+          return;
+        } catch (error) {
+          if (!isProbeCurrent()) return;
+          if (!isAgentNotRegisteredError(error)) {
+            setCapabilities(readCachedScheduleCapabilities(deviceId));
+            return;
+          }
+        }
+      }
+      if (isProbeCurrent()) setCapabilities(readCachedScheduleCapabilities(deviceId));
+    })();
     return () => {
       cancelled = true;
     };

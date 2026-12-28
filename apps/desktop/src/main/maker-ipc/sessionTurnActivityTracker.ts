@@ -258,7 +258,7 @@ export function isTerminalTurnErrorEvent(event: AgentEvent): boolean {
 
 const NON_SUCCESS_CODEX_RAW_STATUSES = new Set(['failed', 'cancelled', 'interrupted']);
 
-export function resolveWorkerTerminalOutcome(event: AgentEvent): {
+export function resolveProductTerminalOutcome(event: AgentEvent): {
   status: 'done' | 'error';
   finalText: string;
   diagnostic?: string;
@@ -302,4 +302,13 @@ export function resolveWorkerTerminalOutcome(event: AgentEvent): {
     statusLabel ? `Turn ended with status: ${statusLabel}` : undefined,
   ].find((value): value is string => typeof value === 'string' && value.trim().length > 0);
   return { status: 'error', finalText, diagnostic };
+}
+
+export function resolveWorkerTerminalOutcome(event: AgentEvent, product = resolveProductTerminalOutcome(event)) {
+  const data = event.data as { type?: unknown; stopReason?: unknown } | null | undefined;
+  if (product.status === 'done' && event.type === 'done' && data?.type === 'acp/prompt_end' &&
+      (data.stopReason === 'max_tokens' || data.stopReason === 'max_turn_requests')) {
+    return { status: 'error' as const, finalText: product.finalText, diagnostic: `Turn ended with status: ${data.stopReason}` };
+  }
+  return product;
 }

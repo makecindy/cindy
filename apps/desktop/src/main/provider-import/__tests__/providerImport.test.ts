@@ -7,12 +7,16 @@ import {
   beginProviderImportConfirm,
   cancelProviderImport,
   clearProviderImportDraftsForTest,
+  createLocalProviderImport,
   createProviderImportDraftFromRest,
   createProviderImportDraftFromFile,
   createProviderImportDraftsFromFile,
+  editLocalProviderImport,
   finishProviderImportConfirm,
+  localProviderImportDraft,
   previewProviderImport,
 } from '../providerImport.js';
+import type { LocalSourceEntry } from '../local/sources.js';
 
 import { validateCustomProviderConfig } from '../../maker-host/custom-provider-store.js';
 import { applyRuntimeFillFields, type RuntimeFillDraft } from '../../../renderer/lib/customProviderRuntimeFill.js';
@@ -900,6 +904,43 @@ it('accepts a discovered catalog larger than the inline-link limit', () => {
     ({ id: `model-${index}`, name: `Model ${index}` })))).not.toThrow();
 });
 
+it.each(['pi', 'claude-code'])('rejects Codex-only reasoning levels for an import targeting only %s', (agent) => {
+  const payload = customPayload({ endpoints: [{
+    protocol: 'openai-responses', baseUrl: 'https://relay.example/v1', targets: [agent],
+    models: [{ id: 'new-model', reasoning: true, reasoningEfforts: ['ultra', 'persistent'] }],
+  }] });
+  expect(createProviderImportDraftFromRest(importRest(payload))).toBeNull();
+});
+
+it.each(['ultra', 'persistent'] as const)('keeps an explicit %s default only on Codex during import and fill', (effort) => {
+  const efforts = ['minimal', 'high', 'ultra', 'persistent'];
+  const importId = createDraft(customPayload({ endpoints: [{
+    protocol: 'openai-responses', baseUrl: 'https://relay.example/v1', targets: ['claude-code', 'codex', 'pi'],
+    models: [{ id: 'new-model', reasoning: true, reasoningEfforts: efforts, reasoningDefaultEffort: effort }],
+  }] }));
+  previewProviderImport(importId, SCOPE, []);
+  const { draft } = beginProviderImportConfirm(importId, SCOPE, []);
+  if (draft.kind !== 'custom') throw new Error('wrong import kind');
+  expect(validateCustomProviderConfig(draft.config)).toEqual({ ok: true });
+  const codex = draft.config.runtimes.codex!;
+  expect(codex.models[0].reasoningEfforts).toEqual(['high', 'ultra', 'persistent']);
+  expect(codex.models[0].reasoningDefaultEffort).toBe(effort);
+  const source: RuntimeFillDraft = {
+    baseUrl: codex.baseUrl, wireProtocol: 'openai-responses', requestPath: '', apiKey: '',
+    headers: [], modelsUrl: '', models: codex.models,
+  };
+  for (const targetAgent of ['codex', 'claude-code', 'pi'] as const) {
+    const imported = draft.config.runtimes[targetAgent]!.models[0];
+    const filled = applyRuntimeFillFields({ ...source, models: [] }, source, ['models'], {
+      sourceAgent: 'codex', targetAgent,
+    }).models[0];
+    expect(filled.reasoningEfforts).toEqual(targetAgent === 'codex' ? ['high', 'ultra', 'persistent'] : ['high']);
+    expect(filled.reasoningDefaultEffort).toBe(targetAgent === 'codex' ? effort : undefined);
+    expect(imported.reasoningEfforts).toEqual(targetAgent === 'pi' ? ['minimal', 'high'] : filled.reasoningEfforts);
+    expect(imported.reasoningDefaultEffort).toBe(filled.reasoningDefaultEffort);
+  }
+});
+
 it.each([
   [['minimal', 'low', 'high'], 'minimal', ['low', 'high'], undefined],
   [['minimal', 'low', 'high'], 'high', ['low', 'high'], 'high'],
@@ -924,11 +965,11 @@ it.each([
 
 
 it.each([
-  { efforts: ['minimal', 'low', 'ultra', 'max'], defaultEffort: 'ultra', fixed: ['low', 'max'], fixedDefault: undefined },
+  { efforts: ['minimal', 'low', 'ultra', 'max'], defaultEffort: 'ultra', fixed: ['low', 'max'], fixedDefault: undefined, codex: ['low', 'ultra', 'max'] },
   { efforts: ['minimal', 'high'], defaultEffort: 'high', fixed: ['high'], fixedDefault: 'high' },
   { efforts: [], defaultEffort: null, fixed: [], fixedDefault: null },
   { defaultEffort: 'minimal', fixedDefault: undefined },
-])('filters canonical imported efforts at both metadata layers: %j', ({ fixed, fixedDefault, ...metadata }) => {
+])('filters canonical imported efforts at both metadata layers: %j', ({ fixed, fixedDefault, codex, ...metadata }) => {
   const importId = createDraft(customPayload({ endpoints: [{ protocol: 'openai-responses',
     baseUrl: 'https://relay.example/v1', targets: ['claude-code', 'codex', 'pi'],
     models: [{ id: 'new-model', ...metadata, discoveredMetadata: metadata }],
@@ -940,13 +981,14 @@ it.each([
   for (const agent of ['claude-code', 'codex', 'pi'] as const) {
     const model = draft.config.runtimes[agent]!.models[0];
     for (const layer of [model, model.discoveredMetadata!]) {
-      expect(layer.efforts).toEqual(agent === 'pi' ? metadata.efforts : fixed);
-      expect(layer.defaultEffort).toBe(agent === 'pi' ? metadata.defaultEffort : fixedDefault);
+      const keepCodex = agent === 'codex' && codex;
+      expect(layer.efforts).toEqual(agent === 'pi' ? metadata.efforts : keepCodex || fixed);
+      expect(layer.defaultEffort).toBe(agent === 'pi' || keepCodex ? metadata.defaultEffort : fixedDefault);
     }
     if (agent !== 'pi') {
       const projected = buildUserProvider(draft.config).models[agent]![0];
       expect(projected.efforts).not.toContain('minimal');
-      expect(projected.efforts).not.toContain('ultra');
+      expect(projected.efforts.includes('ultra')).toBe(agent === 'codex' && !!codex);
     }
   }
 });
@@ -971,10 +1013,11 @@ it.each(['claude-code', 'codex'] as const)('saves Pi models filled into %s with 
   } } };
   expect(validateCustomProviderConfig(config)).toEqual({ ok: true });
   expect(filled.models.map(model => model.id)).toEqual(['future', 'empty', 'sparse']);
-  expect(filled.models[0]).toMatchObject({ reasoningEfforts: ['high'], efforts: ['high'], discoveredMetadata: { efforts: ['high'] } });
+  const canonical = agent === 'codex' ? ['high', 'ultra'] : ['high'];
+  expect(filled.models[0]).toMatchObject({ reasoningEfforts: ['high'], efforts: canonical, discoveredMetadata: { efforts: canonical } });
   expect(filled.models[0].reasoningDefaultEffort).toBeUndefined();
-  expect(filled.models[0].defaultEffort).toBeUndefined();
-  expect(filled.models[0].discoveredMetadata!.defaultEffort).toBeUndefined();
+  expect(filled.models[0].defaultEffort).toBe(agent === 'codex' ? 'ultra' : undefined);
+  expect(filled.models[0].discoveredMetadata!.defaultEffort).toBe(agent === 'codex' ? 'ultra' : undefined);
   expect(filled.models[1]).toMatchObject({ reasoningEfforts: [], efforts: [], defaultEffort: null,
     discoveredMetadata: { efforts: [], defaultEffort: null } });
   expect(filled.models[2]).toMatchObject({ reasoningEfforts: ['low'], efforts: ['low'], defaultEnabled: true });
@@ -983,4 +1026,87 @@ it.each(['claude-code', 'codex'] as const)('saves Pi models filled into %s with 
   expect(buildUserProvider(config).models[agent]?.some(model => model.efforts.some(effort => effort === 'minimal' || effort === 'ultra'))).toBe(false);
   expect({ source, target }).toEqual(before);
   expect(applyRuntimeFillFields({ ...target, models: [] }, source, ['models'], { sourceAgent: 'pi', targetAgent: 'pi' }).models).toEqual(source.models);
+});
+
+describe('local provider import with reserved display names', () => {
+  afterEach(() => {
+    clearProviderImportDraftsForTest();
+  });
+
+  function localEntry(name: string): LocalSourceEntry {
+    return {
+      ref: `codex:${name}`,
+      name,
+      endpoints: [
+        {
+          agent: 'codex',
+          protocol: 'openai-responses',
+          baseUrl: 'https://relay.example.test/v1',
+          apiKey: 'sk-local-secret',
+          models: [{ id: 'gpt-5', name: 'gpt-5', defaultEnabled: true }],
+        },
+      ],
+    };
+  }
+
+  it.each(['OpenAI', 'Anthropic', 'Gemini', 'xAI', 'Cindy', 'LM Studio', '我的供应商'])(
+    'creates a valid local draft for display name %s while preserving its generated local id',
+    (displayName) => {
+      const entry = localEntry(displayName);
+      const item = createLocalProviderImport('codex', entry, SCOPE, async () => entry);
+      expect(item.issue).toBeUndefined();
+      expect(item.name).toBe(displayName);
+
+      const draft = localProviderImportDraft(item.importId, SCOPE);
+      expect(draft.kind).toBe('custom');
+      if (draft.kind !== 'custom') throw new Error('wrong import kind');
+      expect(draft.config.id).toMatch(/^local-[0-9a-f]{32}$/);
+      expect(draft.config.name).toBe(displayName);
+    },
+  );
+
+  it('keeps local draft valid and preserves its id when edited to a reserved display name', () => {
+    const entry = localEntry('Custom Relay');
+    const created = createLocalProviderImport('codex', entry, SCOPE, async () => entry);
+    expect(created.issue).toBeUndefined();
+    const initialDraft = localProviderImportDraft(created.importId, SCOPE);
+    if (initialDraft.kind !== 'custom') throw new Error('wrong import kind');
+    const initialId = initialDraft.config.id;
+
+    const updated = editLocalProviderImport(
+      created.importId,
+      {
+        name: 'OpenAI',
+        endpoints: [
+          {
+            baseUrl: 'https://relay.example.test/v1',
+            protocol: 'openai-responses',
+            apiKey: 'sk-local-secret',
+          },
+        ],
+      },
+      SCOPE,
+    );
+    expect(updated.issue).toBeUndefined();
+    expect(updated.name).toBe('OpenAI');
+
+    const updatedDraft = localProviderImportDraft(created.importId, SCOPE);
+    if (updatedDraft.kind !== 'custom') throw new Error('wrong import kind');
+    expect(updatedDraft.config.id).toBe(initialId);
+    expect(updatedDraft.config.name).toBe('OpenAI');
+  });
+
+  it('still rejects explicit reserved data.id while allowing a valid id with display name OpenAI', () => {
+    const reservedFile = Buffer.from(
+      JSON.stringify(customPayload({ id: 'openai', name: 'OpenAI' })),
+      'utf8',
+    );
+    expect(() => createProviderImportDraftFromFile(reservedFile, SCOPE)).toThrow(/data\.id is reserved/);
+    expect(createProviderImportDraftFromRest(importRest(customPayload({ id: 'openai', name: 'OpenAI' })))).toBeNull();
+
+    const importId = createDraft(customPayload({ id: 'custom-openai', name: 'OpenAI' }));
+    const preview = previewProviderImport(importId, SCOPE, []);
+    expect(preview.providerId).toMatch(/^custom-openai-/);
+    expect(preview.name).toBe('OpenAI');
+  });
 });

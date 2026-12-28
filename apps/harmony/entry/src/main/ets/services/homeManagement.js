@@ -6,6 +6,7 @@ import {
   isSharedTaskPeer,
   normalizeScheduleList,
   normalizeScheduleRuns,
+  remoteRunInterruptionKey,
   resolveRemoteText,
   REMOTE_RESOURCE_PROTOCOL_VERSION,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -36,7 +37,7 @@ export const offlinePreviewCount = DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT;
 
 function directoryLanguage(locale = '') {
   const tag = locale.replace(/_/g, '-');
-  if (/lzh/i.test(tag)) return 'zh-Hans-x-lzh';
+  if (/lzh/i.test(tag)) return /hant/i.test(tag) ? 'zh-Hant-x-lzh' : 'zh-Hans-x-lzh';
   if (/^zh/i.test(tag)) return /hant|tw|hk|mo/i.test(tag) ? 'zh-TW' : 'zh-CN';
   if (/^pt/i.test(tag)) return /br/i.test(tag) ? 'pt-BR' : 'pt-PT';
   return tag.split('-')[0].toLowerCase();
@@ -47,6 +48,15 @@ export function managementText(locale, key, values = {}) {
   const lookup = (messages) => path.reduce((value, part) => value?.[part], messages);
   const template = lookup(managementMessages[directoryLanguage(locale)]) ?? lookup(managementMessages.en);
   return typeof template === 'string' ? template.replace(/\{\{(\w+)\}\}/g, (match, name) => String(values[name] ?? match)) : '';
+}
+export function taskErrorTitle(locale, reason, rawError = '', waitingForComputer = false) {
+  const remoteRunKey = remoteRunInterruptionKey(reason, rawError, waitingForComputer ? { reason: 'remote-device' } : null);
+  if (remoteRunKey) return managementText(locale, 'taskDetail.' + remoteRunKey);
+  if (reason === 'codex_compaction_not_converging') return managementText(locale, 'taskDetail.codexCompactionNotConverging');
+  if (reason === 'codex_compaction_not_converging_model_switch') {
+    return managementText(locale, 'taskDetail.codexCompactionNotConvergingModelSwitch');
+  }
+  return managementText(locale, 'taskDetail.replyFailed');
 }
 export class HomeManagement {
   constructor(app) {
@@ -102,9 +112,10 @@ class ManagementView {
   }
   async readDirectory() {
     this.guard();
-    const token = await this.app.token();
+    const relays = this.app.settings.relays;
+    const token = relays.route ? null : await this.app.token();
     this.guard();
-    const raw = await request(directoryUrl, null, token);
+    const raw = relays.route ? await relays.directory() : await request(directoryUrl, null, token);
     this.guard();
     if (!Array.isArray(raw?.devices)) fail();
     this.rows = new Map(raw.devices.filter((d) => typeof d?.deviceId === 'string' && d.deviceId)
@@ -112,7 +123,7 @@ class ManagementView {
     return [...this.rows.values()];
   }
   deviceActions(device) {
-    return device ? device.isSelf ? ['rename'] : ['rename', 'remove'] : [];
+    return device ? device.isSelf || this.app.settings.relays.route ? ['rename'] : ['rename', 'remove'] : [];
   }
   async directory() {
     const roster = await this.readDirectory();
@@ -148,7 +159,8 @@ class ManagementView {
   async device(action, id, value) {
     await this.readDirectory();
     if (!this.deviceActions(this.rows.get(id)).includes(action)) fail();
-    const token = await this.app.token();
+    const relays = this.app.settings.relays;
+    const token = relays.route ? null : await this.app.token();
     this.guard();
     let receipt;
     if (action === 'rename') {
@@ -158,7 +170,7 @@ class ManagementView {
         await this.app.renameSelf(value);
         return;
       }
-      receipt = await patchSelfName(id, value, token);
+      receipt = relays.route ? await relays.directory('PATCH', id, value) : await patchSelfName(id, value, token);
       this.guard();
       if (receipt?.deviceId !== id || !receipt?.name) fail();
     } else {

@@ -144,7 +144,7 @@ async function joint(t: TestContext, enabled = true, pollMs = 60_000) {
     const access = state.access;
     return () => access === state.access;
   };
-  const inbound = createProviderGroupInbound({
+  const inbound = createProviderGroupInbound({ readLocalReservePercent: () => 0, 
     lifetime: lifetime.signal, localDeviceId: () => device, sameAccount, captureController,
     readOwner: getActiveDataOwnerPushStamp, ownerKey: () => owner, isBoundaryPending: () => false,
     isProfileHeld: () => state.held, holdGeneration: () => state.hold, assertWritable: () => command.authority.capture().check(),

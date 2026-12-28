@@ -1,5 +1,6 @@
 import { protocol, type CustomScheme } from 'electron';
 import * as videoCacheStore from './videoCacheStore';
+import { buildRangedFileResponse } from './cindy-media/rangeResponse';
 
 import { createLogger } from './logger';
 
@@ -49,40 +50,15 @@ export function parseRangeHeader(
 export function registerVideoProtocolHandler(): void {
   protocol.handle(SCHEME, async (request) => {
     try {
-      const { buffer, mimeType } = await videoCacheStore.readFile(request.url);
-      const totalSize = buffer.byteLength;
-      const range = parseRangeHeader(request.headers.get('range'), totalSize);
-
-      if (range) {
-        const slice = buffer.slice(range.start, range.end + 1);
-        const body = slice.buffer.slice(
-          slice.byteOffset,
-          slice.byteOffset + slice.byteLength,
-        ) as ArrayBuffer;
-        return new Response(body, {
-          status: 206,
-          headers: {
-            'Content-Type': mimeType,
-            'Content-Length': String(slice.byteLength),
-            'Content-Range': `bytes ${range.start}-${range.end}/${totalSize}`,
-            'Accept-Ranges': 'bytes',
-            'Cache-Control': 'no-cache',
-          },
-        });
-      }
-
-      const body = buffer.buffer.slice(
-        buffer.byteOffset,
-        buffer.byteOffset + buffer.byteLength,
-      ) as ArrayBuffer;
-      return new Response(body, {
-        status: 200,
-        headers: {
-          'Content-Type': mimeType,
-          'Content-Length': String(totalSize),
-          'Accept-Ranges': 'bytes',
-          'Cache-Control': 'no-cache',
-        },
+      const rangeHeader = request.headers.get('range');
+      const signal = request.signal;
+      const opened = await videoCacheStore.openVideoFile(request.url);
+      return await buildRangedFileResponse({
+        ...opened,
+        rangeHeader,
+        cacheControl: 'no-cache',
+        signal,
+        headOnly: request.method === 'HEAD',
       });
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;

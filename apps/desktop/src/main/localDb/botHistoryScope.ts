@@ -68,10 +68,12 @@ export async function listBotRecallSessionIds(
   callerSessionId: string,
   limit: number,
   client: DbClient = getDbClient(),
+  assertCurrent?: () => void,
 ): Promise<BotRecallSessionIds> {
   const scope = await resolveBotHistoryScope(callerSessionId, undefined, client);
   if (scope.kind !== 'bot' || limit <= 0) return { sessionIds: [], chatsTruncated: false };
   const db = client;
+  assertCurrent?.();
   const chats = await db.query<{ sessionId: string }>(
     `SELECT l.session_id AS sessionId FROM bot_session_links l
       WHERE l.bot_id = ? AND l.role IN ('canonical', 'history')
@@ -87,6 +89,7 @@ export async function listBotRecallSessionIds(
   const ids = new Set(chats.slice(0, limit).map((row) => row.sessionId));
   const remaining = limit - ids.size;
   if (remaining > 0) {
+    assertCurrent?.();
     const tasks = await db.query<{ sessionId: string }>(
       `SELECT child_session_id AS sessionId FROM bot_delegations
         WHERE requesting_bot_id = ? AND child_session_id IS NOT NULL

@@ -24,6 +24,8 @@ import type { HostDelegationConfig } from '../host-delegation.js';
 import { getAuthState } from '../authManager.js';
 import { getActiveAppSession, activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getComputerMcpDeps, cleanupComputerDriverSession, hasActiveComputerDriverOperations } from '../mcp-integrations/computer.desktop.js';
+import { renderHtmlToPdf } from '../doc-tools/htmlPdfRenderer.js';
+import type { DocsPdfPageSize } from '@cindy/mcps';
 import { isComputerPermissionGuideActive } from '../computer-permission-guide/window.js';
 import { createDesktopEmbeddedBackend } from '../mcp-integrations/browser.desktop.js';
 import { pauseDesktopInputForClientUpgrade } from '../remote-desktop/inputOwnership.js';
@@ -97,7 +99,7 @@ export function connectHostPlatformClient(
         ownerId = op.ownerId; ownerScope = activeOwnerScopeKey();
         retryMs = 250;
         const registrationId = registeredDesktopClientId();
-        return { protocol: 1, mediaChannel: media.channel, id, pid: process.pid, frozen: pause !== null, imTaskDefaults: Boolean(imTaskDefaults), pluginTransferStatus: true, pluginPickDialog: Boolean(pluginPickDialog),
+        return { protocol: 1, mediaChannel: media.channel, id, pid: process.pid, frozen: pause !== null, imTaskDefaults: Boolean(imTaskDefaults), pluginTransferStatus: true, pluginPickDialog: Boolean(pluginPickDialog), docsRenderPdf: true,
           pluginWorkspace: Boolean(pluginPickDialog && pluginTaskFocus),
           ...(registrationId && { sshWindowRegistrationId: registrationId }),
         };
@@ -254,6 +256,42 @@ export function connectHostPlatformClient(
           return true;
         case 'browser.probe':
           await browser.probeControl(op.probe); return true;
+        case 'docs.renderPdf': {
+          const validPageSizes: readonly DocsPdfPageSize[] = ['A3', 'A4', 'A5', 'Legal', 'Letter', 'Tabloid'];
+          const hasHtml = typeof op.html === 'string' && op.html.length > 0;
+          const hasHtmlBase64 = typeof op.htmlBase64 === 'string' && op.htmlBase64.length > 0;
+          if (hasHtml === hasHtmlBase64) throw Error('PLATFORM_OPERATION_INVALID');
+          if (!validPageSizes.includes(op.pageSize) || typeof op.landscape !== 'boolean' || typeof op.printBackground !== 'boolean') {
+            throw Error('PLATFORM_OPERATION_INVALID');
+          }
+          const m = op.margins;
+          if (
+            !m || typeof m !== 'object' ||
+            typeof m.top !== 'number' || !Number.isFinite(m.top) || m.top < 0 || m.top > 5 ||
+            typeof m.bottom !== 'number' || !Number.isFinite(m.bottom) || m.bottom < 0 || m.bottom > 5 ||
+            typeof m.left !== 'number' || !Number.isFinite(m.left) || m.left < 0 || m.left > 5 ||
+            typeof m.right !== 'number' || !Number.isFinite(m.right) || m.right < 0 || m.right > 5 ||
+            typeof op.timeoutMs !== 'number' || !Number.isFinite(op.timeoutMs) || op.timeoutMs < 1_000 || op.timeoutMs > 120_000 ||
+            typeof op.fontTimeoutMs !== 'number' || !Number.isFinite(op.fontTimeoutMs) || op.fontTimeoutMs < 0 || op.fontTimeoutMs > 30_000
+          ) {
+            throw Error('PLATFORM_OPERATION_INVALID');
+          }
+          const htmlBytes = hasHtmlBase64 ? Buffer.from(op.htmlBase64, 'base64') : undefined;
+          const byteLen = htmlBytes ? htmlBytes.byteLength : Buffer.byteLength(op.html, 'utf8');
+          if (byteLen <= 0 || byteLen > 16 * 1024 * 1024) throw Error('PLATFORM_OPERATION_INVALID');
+          const rendered = await renderHtmlToPdf({
+            ...(htmlBytes ? { htmlBytes } : { html: op.html }),
+            pageSize: op.pageSize,
+            landscape: op.landscape,
+            printBackground: op.printBackground,
+            margins: { top: m.top, bottom: m.bottom, left: m.left, right: m.right },
+            timeoutMs: op.timeoutMs,
+            fontTimeoutMs: op.fontTimeoutMs,
+          });
+          check();
+          signal.throwIfAborted();
+          return { pdfBase64: rendered.buffer.toString('base64'), fontsReady: rendered.fontsReady };
+        }
         default: throw Error('PLATFORM_OPERATION_INVALID');
       }
     };
