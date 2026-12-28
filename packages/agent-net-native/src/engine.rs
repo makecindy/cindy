@@ -57,6 +57,7 @@ pub struct NativeEngine {
     relay_tags: BTreeMap<u32, [u8; 8]>,
     relay_links: BTreeMap<[u8; 8], u32>,
     rtc_links: BTreeSet<u32>,
+    rtc_requested_links: BTreeSet<u32>,
     rtc_overlay_connections: BTreeSet<u32>,
     rtc_capped_connections: BTreeSet<u32>,
     relay_udp: Option<RelayUdp>,
@@ -110,7 +111,7 @@ impl NativeEngine {
             Some(Udp::with_sockets(socket, socket_v6, [0, 0]))
         } else { None };
         let wait_slot = Arc::new(RwLock::new(WaitSlot::from_udp(udp.as_ref())));
-        Ok(Self { crypto, device_id, enhanced_transport, endpoint, admitted, relay_tags: BTreeMap::new(), relay_links: BTreeMap::new(), rtc_links: BTreeSet::new(), rtc_overlay_connections: BTreeSet::new(), rtc_capped_connections: BTreeSet::new(), relay_udp: None,
+        Ok(Self { crypto, device_id, enhanced_transport, endpoint, admitted, relay_tags: BTreeMap::new(), relay_links: BTreeMap::new(), rtc_links: BTreeSet::new(), rtc_requested_links: BTreeSet::new(), rtc_overlay_connections: BTreeSet::new(), rtc_capped_connections: BTreeSet::new(), relay_udp: None,
             stun: None, local_streams: BTreeMap::new(), udp, clock: Instant::now(), now: 0,
             streams: BTreeMap::new(), finishing: BTreeMap::new(), poisoned: false, outbox: Vec::new(), stash: None, blobs: Vec::new(),
             reported: String::new(), reported_hash: 0, media: Default::default(), media_http: None, wait_slot,
@@ -335,7 +336,7 @@ impl NativeEngine {
         *self.admitted.borrow_mut() = next;
         self.relay_tags = tags;
         self.relay_links = tagged;
-        self.rtc_links = rtc_links;
+        self.rtc_requested_links = rtc_links;
         for id in removed {
             self.endpoint.close(id);
             self.streams.remove(&id);
@@ -356,7 +357,7 @@ impl NativeEngine {
         for id in ids {
             match self.endpoint.peer_addr(id) {
                 Some(Address::Link(link)) => {
-                    let on_rtc = self.rtc_links.contains(&link);
+                    let on_rtc = self.rtc_requested_links.contains(&link);
                     let was_on_rtc = self.rtc_overlay_connections.contains(&id);
                     let Some(conn) = self.endpoint.connection_mut(id) else { continue; };
                     if on_rtc {
@@ -375,9 +376,7 @@ impl NativeEngine {
                             self.rtc_overlay_connections.remove(&id);
                             conn.on_overlay_path_change(now);
                         }
-                        if self.rtc_capped_connections.contains(&id)
-                            && conn.try_set_send_packet_size(restore_size)
-                        {
+                        if was_on_rtc && conn.try_set_send_packet_size(restore_size) {
                             self.rtc_capped_connections.remove(&id);
                         }
                     }
@@ -388,6 +387,11 @@ impl NativeEngine {
                 },
             }
         }
+        self.rtc_links = self.rtc_requested_links.iter().copied().filter(|link| {
+            self.endpoint.ids().filter(|id| self.endpoint.peer_addr(*id) == Some(Address::Link(*link)))
+                .all(|id| self.rtc_capped_connections.contains(&id)
+                    && self.endpoint.connection(id).is_some_and(|conn| conn.active_send_packet_size() <= WEBRTC_SEND_PACKET_SIZE))
+        }).collect();
     }
     fn udp_port(&self) -> Option<u16> {
         self.udp.as_ref().and_then(|s| s.socket().local_addr().ok()).map(|a| a.port())

@@ -1481,8 +1481,9 @@ fn overlay_mtu_cap_defers_while_oversized_inflight_and_path_reset_preserves_data
     let mut buffer = [0u8; 2048];
     assert_eq!(pair.initiator.active_send_packet_size(), 1326);
 
-    let first_payload: Vec<u8> = (0..16_000).map(|i| (i % 251) as u8).collect();
-    assert_eq!(pair.initiator.send(pair.now, &first_payload), first_payload.len());
+    let first_payload: Vec<u8> = (0..4 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+    let mut queued = pair.initiator.send(pair.now, &first_payload);
+    assert!(queued > 0 && queued < first_payload.len());
 
     let mut held_packets = Vec::new();
     for _ in 0..4 {
@@ -1495,34 +1496,50 @@ fn overlay_mtu_cap_defers_while_oversized_inflight_and_path_reset_preserves_data
     assert!(!pair.initiator.try_set_send_packet_size(1100));
     assert_eq!(pair.initiator.active_send_packet_size(), 1326);
 
-    pair.now += 50_000;
+    pair.now += 3_000_000;
+    assert!(pair.initiator.send_progress(pair.now).stalled_us >= 2_500_000);
     pair.initiator.on_overlay_path_change(pair.now);
     assert_eq!(pair.initiator.stats().srtt_us, 0);
+    assert_eq!(pair.initiator.send_progress(pair.now).stalled_us, 0);
 
     let mut received = Vec::new();
     let mut recv_buf = [0u8; 4096];
+    for packet in &held_packets {
+        let _ = pair.responder.as_mut().expect("responder").on_packet(pair.now, packet);
+    }
     let mut drained = false;
-    for _ in 0..400 {
+    let mut oversized_after_switch = 0usize;
+    for _ in 0..2_000 {
         pair.now += 5_000;
         pair.initiator.tick(pair.now);
         pair.responder.as_mut().expect("responder").tick(pair.now);
         while let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+            if size > 1100 {
+                oversized_after_switch += 1;
+            }
             let _ = pair.responder.as_mut().expect("responder").on_packet(pair.now, &buffer[..size]);
         }
         while let Some(size) = pair.responder.as_mut().expect("responder").poll_transmit(pair.now, &mut buffer) {
             let _ = pair.initiator.on_packet(pair.now, &buffer[..size]);
+        }
+        if queued < first_payload.len() {
+            queued += pair.initiator.send(pair.now, &first_payload[queued..]);
         }
         loop {
             let n = pair.responder.as_mut().expect("responder").recv(pair.now, &mut recv_buf);
             if n == 0 { break; }
             received.extend_from_slice(&recv_buf[..n]);
         }
-        if pair.initiator.try_set_send_packet_size(1100) && received.len() == first_payload.len() {
+        if pair.initiator.try_set_send_packet_size(1100) && queued == first_payload.len()
+            && received.len() == first_payload.len() && !pair.initiator.connection().has_unacked_data()
+        {
             drained = true;
             break;
         }
     }
     assert!(drained);
+    assert!(oversized_after_switch <= held_packets.len() * 4,
+        "only bounded retransmits of already queued relay packets may exceed the RTC cap, got {oversized_after_switch}");
     assert_eq!(received, first_payload);
     assert_eq!(pair.initiator.active_send_packet_size(), 1100);
 

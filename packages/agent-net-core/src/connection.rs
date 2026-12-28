@@ -1002,6 +1002,12 @@ impl Connection {
 
     pub(crate) fn on_path_change(&mut self, now_us: u64) {
         self.requeue_in_flight();
+        self.progress_at = now_us;
+        for state in self.send_streams.values_mut() {
+            if state.waiting() {
+                state.progress_at = now_us;
+            }
+        }
         self.lost.clear();
         self.rtt = RttEstimator::new(self.config.initial_rto_us, self.config.min_rto_us, self.config.max_rto_us, self.config.ack_delay_us);
         self.congestion.restart();
@@ -1213,6 +1219,9 @@ impl Connection {
         }
         let new_max_segment = target - self.overhead - wire::PACKET_HEADER_LEN - wire::PARITY_HEADER_LEN;
         if target < self.send_packet_size && self.segments.iter().any(|segment| segment.data.len() > new_max_segment) {
+            self.max_segment = new_max_segment;
+            self.parity_pending = 0;
+            self.parity_target = 0;
             return false;
         }
         if target < self.send_packet_size && self.parity_pending > 0 {
