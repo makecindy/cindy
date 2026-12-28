@@ -23,6 +23,15 @@ function setup(revoke = async (_id: string) => {}) {
 afterEach(() => vi.useRealTimers());
 
 describe('instance retirement', () => {
+  it('protects outstanding operations only for their own instance', () => {
+    const { gate } = setup();
+    const operation = gate.begin('art');
+    expect(gate.hasOperations('art')).toBe(true);
+    expect(gate.hasOperations('other')).toBe(false);
+    operation.release();
+    expect(gate.hasOperations('art')).toBe(false);
+  });
+
   it.each(['updated', 'removed', 'owner-changed', 'exit-failed'] as const)(
     'retires captured Host operations across Desktop handover: %s', async scenario => {
     const exit = deferred();

@@ -11332,6 +11332,7 @@
         "heroUsage": "总用次",
         "heroWeeklyUsage": "近七日用次",
         "heroWeeklyUsageExplanation": "今所共享之各版本，近七日调用工具之次数。",
+        "pendingUpdate": "新版 {{value}} 已备。法器方用，俟闲自更，以免中断。",
         "heroInstalledVersion": "已装版本",
         "heroListedVersion": "已刊版本",
         "heroLatestUpdate": "最近更新",

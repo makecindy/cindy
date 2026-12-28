@@ -117,6 +117,7 @@ export class GhostPipeDispatcher {
   }
 
   hasPendingCallsFor(ghostId: string): boolean {
+    if (this.deps.runtimeStateOf(ghostId) === 'starting') return true;
     for (const entry of this.pending.values()) {
       if (entry.ghostId === ghostId) return true;
     }

@@ -11409,6 +11409,7 @@
         "heroUsage": "Total uses",
         "heroWeeklyUsage": "Uses in the last 7 days",
         "heroWeeklyUsageExplanation": "Tool calls in the past 7 days across all releases in the authorized audience.",
+        "pendingUpdate": "Version {{value}} has downloaded. This plugin is in use and will update automatically when idle to avoid interruptions.",
         "heroInstalledVersion": "Installed version",
         "heroListedVersion": "Published version",
         "heroLatestUpdate": "Last updated",

@@ -11346,6 +11346,7 @@
         "heroUsage": "累计使用",
         "heroWeeklyUsage": "近 7 天使用",
         "heroWeeklyUsageExplanation": "当前共享范围内各版本近 7 天的工具调用次数。",
+        "pendingUpdate": "新版本 {{value}} 已下载。插件当前正在使用中，为避免中断正常运行，将在空闲时自动更新。",
         "heroInstalledVersion": "已装版本",
         "heroListedVersion": "已上架版本",
         "heroLatestUpdate": "最近更新",

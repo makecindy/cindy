@@ -11394,6 +11394,7 @@
         "heroUsage": "Total pemakaian",
         "heroWeeklyUsage": "Pemakaian 7 hari terakhir",
         "heroWeeklyUsageExplanation": "Panggilan alat dalam 7 hari terakhir di semua rilis pada audiens yang diizinkan.",
+        "pendingUpdate": "Versi {{value}} telah diunduh. Agar tidak mengganggu pekerjaan, plugin akan diperbarui otomatis setelah selesai digunakan.",
         "heroInstalledVersion": "Versi terpasang",
         "heroListedVersion": "Versi terbit",
         "heroLatestUpdate": "Terakhir diperbarui",

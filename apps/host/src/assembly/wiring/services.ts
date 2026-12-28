@@ -612,12 +612,12 @@ export function batchOneSources(s: BatchSource, source: {
       profileHoldReason: () => originalQueue.profileHoldReason() },
     publish,
     idleUpgrade: {
-      readSyncGlobalBusy: () =>
+      readSyncGlobalBusy: activityOnly =>
         isAppSessionBoundaryPending()
         || s.taskWriteAdmission.isOwnerBoundaryPending()
         || Boolean(s.hostWriteRefusal() || originalQueue.profileHoldReason())
-        || originalQueue.hasRunningTurns()
-        || Boolean(s.agentGraph?.maker.listActiveSessions().some(session => session.isTurnRunning())),
+        || (!activityOnly && (originalQueue.hasRunningTurns()
+          || Boolean(s.agentGraph?.maker.listActiveSessions().some(session => session.isTurnRunning())))),
     },
     ...(typeof builtinGhostsDir === 'string' ? { builtinGhostsDir } : {}),
     hostLog: s.hostLog,

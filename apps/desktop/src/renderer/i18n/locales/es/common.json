@@ -11518,6 +11518,7 @@
         "heroUsage": "Usos totales",
         "heroWeeklyUsage": "Usos en los últimos 7 días",
         "heroWeeklyUsageExplanation": "Llamadas a herramientas de todas las versiones en los últimos 7 días dentro del ámbito compartido actual.",
+        "pendingUpdate": "Se ha descargado la versión {{value}}. Para evitar interrupciones, el complemento se actualizará automáticamente cuando dejes de usarlo.",
         "heroInstalledVersion": "Versión instalada",
         "heroListedVersion": "Versión publicada",
         "heroLatestUpdate": "Última actualización",

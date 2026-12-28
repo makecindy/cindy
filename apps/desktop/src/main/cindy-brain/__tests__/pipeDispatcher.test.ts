@@ -113,6 +113,7 @@ describe('tool dispatch while a real sandbox is starting', () => {
     const calls = [h.dispatcher.callGhostTool(CALL), h.dispatcher.callGhostTool(CALL)];
     await vi.advanceTimersByTimeAsync(1000);
     expect(h.runtime.stateOf('art')).toBe('starting');
+    expect(h.dispatcher.hasPendingCallsFor('art')).toBe(true);
     expect(h.sent).toHaveLength(0);
     h.loads[0].resolve(); await startup; await vi.advanceTimersByTimeAsync(0);
     expect(h.sent).toHaveLength(2);

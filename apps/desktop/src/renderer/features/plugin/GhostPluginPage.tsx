@@ -134,6 +134,7 @@ import {
   githubUpdateKey,
   ignoredRoundStorageKey,
   isBatchFinished,
+  isUpdateWaiting,
   updateRoundKey,
   type NamedGithubReleaseUpdate,
 } from './lib/updateAllModel';
@@ -750,9 +751,9 @@ function LocalPluginCatalogSource({
   usePluginMarketForegroundRefresh(refreshMarketOnForeground, lastMarketRefreshAtRef);
   useEffect(() => {
     return window.electronAPI.pluginMarket.onUpdateConsentHoldsChanged(() => {
-      void refreshMarket(true).catch(() => undefined);
+      void refreshMarketOnForeground().catch(() => undefined);
     });
-  }, [refreshMarket]);
+  }, [refreshMarketOnForeground]);
   useEffect(() => {
     if (
       installedGhostMarketKeyRef.current === installedGhostMarketKey ||
@@ -942,7 +943,7 @@ function LocalPluginCatalogSource({
                   (marketItem?.sourceType === 'server' && marketItem.scope === 'public')
                 ? null
                 : ghost.manifest.author ?? null,
-            marketUpdate,
+            marketUpdate: isUpdateWaiting(marketUpdate) ? null : marketUpdate,
             githubUpdate: marketUpdate
               ? null
               : githubUpdateByInstanceId.get(installedGhostStoragePart(ghost)) ?? null,
@@ -1590,8 +1591,10 @@ function LocalPluginCatalogSource({
       const owner = contributionOwnerRef.current;
       const current = () => contributionMounted.current && requestId === marketDetailRequestRef.current && contributionOwnerRef.current === owner && activeDetailCacheRef.current === detailCache;
       let cached = detailCache.peek(pluginId);
-      const preview = typeof item === 'string' ? marketItems.find(item => item.pluginId === pluginId) : item;
-      if (cached && preview && (cached.releaseId !== preview.releaseId || cached.installState !== preview.installState)) {
+      const latest = catalogMemoryRef.current.snapshot?.items.find(entry => entry.pluginId === pluginId);
+      const preview = typeof item === 'string' || latest?.releaseId === item.releaseId ? latest : item;
+      if (cached && preview && (cached.releaseId !== preview.releaseId || cached.installState !== preview.installState ||
+          cached.pendingUpdateVersion !== preview.pendingUpdateVersion || cached.updateScheduled !== preview.updateScheduled)) {
         detailCache.invalidate(pluginId);
         cached = undefined;
       }
@@ -1632,7 +1635,7 @@ function LocalPluginCatalogSource({
         if (current()) setMarketDetailRefreshing(false);
       }
     },
-    [capturePluginCatalogScroll, catalogOwnerKey, consumeNavigationEntry, detailCache, ghosts, marketItems, relatedCache, t],
+    [capturePluginCatalogScroll, catalogOwnerKey, consumeNavigationEntry, detailCache, ghosts, relatedCache, t],
   );
   const handleMarketBack = useCallback(() => {
     const previous = relatedMarketTrail.current.items.pop();
@@ -3084,7 +3087,6 @@ const InstalledGhostGridCard = memo(function InstalledGhostGridCard({
       marketItem={item.marketItem}
       author={item.author}
       updateVersion={item.marketUpdate?.version ?? item.githubUpdate?.version}
-      updateScheduled={item.marketUpdate?.updateScheduled === true}
       updateBusy={updateBusy}
       updatePending={updatePending}
       updateProgressKey={
@@ -3109,7 +3111,6 @@ export const GhostPluginCard = memo(function GhostPluginCard({
   marketItem,
   author,
   updateVersion,
-  updateScheduled = false,
   updateBusy = false,
   updatePending = false,
   updateProgressKey,
@@ -3129,7 +3130,6 @@ export const GhostPluginCard = memo(function GhostPluginCard({
   marketItem?: PluginMarketItem | null;
   author?: string | null;
   updateVersion?: string;
-  updateScheduled?: boolean;
   updateBusy?: boolean;
   updatePending?: boolean;
   updateProgressKey?: string;
@@ -3193,15 +3193,10 @@ export const GhostPluginCard = memo(function GhostPluginCard({
   const updateOffered = Boolean(updateVersion && onUpdate);
   const updateRing = updateProgress && (!updateFailed || updateOffered) ? updateProgress : null;
   const showUpdate = updateOffered || updateRing !== null;
-  const updateLabel = updateScheduled
-    ? t('settings.ghosts.installConsent.updateScheduledAria', {
-        name: item.name,
-        version: updateVersion ?? item.version ?? '',
-      })
-    : t('settings.ghosts.page.updateAria', {
-        name: item.name,
-        version: updateVersion ?? item.version ?? '',
-      });
+  const updateLabel = t('settings.ghosts.page.updateAria', {
+    name: item.name,
+    version: updateVersion ?? item.version ?? '',
+  });
   const primary = ghostPrimaryAction({
     canUse: item.canUse ?? false,
     tabPanel: item.tabPanel ?? false,
@@ -3413,11 +3408,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
                 title={updateLabel}
                 className={cn('col-start-1 row-start-1 min-w-20', updateRing && 'invisible')}
               >
-                {t(
-                  updateScheduled
-                    ? 'settings.ghosts.installConsent.updateScheduled'
-                    : 'settings.ghosts.installConsent.confirmUpdate',
-                )}
+                {t('settings.ghosts.installConsent.confirmUpdate')}
               </Button>
             ) : null}
           </span> : null}

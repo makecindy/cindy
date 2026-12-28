@@ -11410,6 +11410,7 @@
         "heroUsage": "Nutzungen gesamt",
         "heroWeeklyUsage": "Nutzungen in 7 Tagen",
         "heroWeeklyUsageExplanation": "Werkzeugaufrufe über alle Versionen im aktuellen Freigabebereich in den letzten 7 Tagen.",
+        "pendingUpdate": "Version {{value}} wurde heruntergeladen. Damit die aktuelle Nutzung nicht unterbrochen wird, aktualisiert sich das Plugin automatisch, sobald es nicht mehr verwendet wird.",
         "heroInstalledVersion": "Installierte Version",
         "heroListedVersion": "Veröffentlichte Version",
         "heroLatestUpdate": "Letzte Aktualisierung",

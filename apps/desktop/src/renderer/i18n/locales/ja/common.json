@@ -11346,6 +11346,7 @@
         "heroUsage": "累計利用回数",
         "heroWeeklyUsage": "過去7日間の利用",
         "heroWeeklyUsageExplanation": "現在の共有範囲における、全バージョンの過去7日間のツール呼び出し回数です。",
+        "pendingUpdate": "新しいバージョン {{value}} をダウンロードしました。プラグインは使用中のため、処理が中断されないよう、使用が終わると自動的に更新されます。",
         "heroInstalledVersion": "インストール済みバージョン",
         "heroListedVersion": "公開中のバージョン",
         "heroLatestUpdate": "最終更新",

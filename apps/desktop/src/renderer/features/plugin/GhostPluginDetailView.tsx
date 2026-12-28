@@ -437,7 +437,7 @@ export function GhostPluginDetailView({
                       className="max-w-[260px] px-1 text-13 font-medium"
                     />
                   ) : null}
-                  {updateVersion && (!updateProgress || updateFailed) ? (
+                  {updateVersion && !marketItem?.pendingUpdateVersion && (!updateProgress || updateFailed) ? (
                     <Button
                       variant="cta"
                       size="lg"

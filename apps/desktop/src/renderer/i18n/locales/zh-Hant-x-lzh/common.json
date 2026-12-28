@@ -11332,6 +11332,7 @@
         "heroUsage": "總用次",
         "heroWeeklyUsage": "近七日用次",
         "heroWeeklyUsageExplanation": "今所共享之各版本，近七日呼叫工具之次數。",
+        "pendingUpdate": "新版 {{value}} 已備。插件方用，俟閒自更，以免中斷。",
         "heroInstalledVersion": "已裝版本",
         "heroListedVersion": "已刊版本",
         "heroLatestUpdate": "最近更新",

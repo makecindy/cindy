@@ -11346,6 +11346,7 @@
         "heroUsage": "누적 사용 횟수",
         "heroWeeklyUsage": "최근 7일 사용",
         "heroWeeklyUsageExplanation": "현재 공유 범위에서 모든 버전의 최근 7일간 도구 호출 횟수입니다.",
+        "pendingUpdate": "새 버전 {{value}} 다운로드가 완료되었습니다. 작업이 중단되지 않도록 플러그인 사용이 끝나면 자동으로 업데이트됩니다.",
         "heroInstalledVersion": "설치된 버전",
         "heroListedVersion": "게시된 버전",
         "heroLatestUpdate": "최근 업데이트",

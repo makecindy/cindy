@@ -11518,6 +11518,7 @@
         "heroUsage": "Usos totais",
         "heroWeeklyUsage": "Usos nos últimos 7 dias",
         "heroWeeklyUsageExplanation": "Chamadas de ferramentas nos últimos 7 dias, somando todas as versões no escopo de compartilhamento atual.",
+        "pendingUpdate": "A versão {{value}} foi baixada. Para evitar interrupções, o plugin será atualizado automaticamente assim que você terminar de usá-lo.",
         "heroInstalledVersion": "Versão instalada",
         "heroListedVersion": "Versão publicada",
         "heroLatestUpdate": "Última atualização",
