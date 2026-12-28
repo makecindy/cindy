@@ -539,7 +539,8 @@ export function BotGroupComposer({
   const tooLong = outgoingText.length > BOT_GROUP_MESSAGE_MAX_CHARS;
   const hasMembers = activeMembers.length > 0;
   const hasAttachments = tray.count > 0;
-  const canSendDraft = (draft: string) => online && !slowmodeCooldown.active && (draft.length > 0 || !!plugin || hasAttachments)
+  const canSendDraft = (draft: string) => online && !slowmodeCooldown.active && draftHydratedRef.current
+    && (draft.length > 0 || !!plugin || hasAttachments)
     && draft.length <= BOT_GROUP_MESSAGE_MAX_CHARS && hasMembers && (attachmentsSupported || !hasAttachments);
   const canSend = canSendDraft(outgoingText);
   const showStop = !plugin && canStop && running && outgoingText.length === 0 && !hasAttachments;
@@ -811,6 +812,8 @@ export function BotGroupComposer({
       setFocused(false);
       Keyboard.dismiss();
     }
+    const priorAttempt = attemptRef.current;
+    attemptRef.current = null;
     updateText('');
     updateSelectionQuotes([], false);
     updateTitle('', false);
@@ -846,7 +849,7 @@ export function BotGroupComposer({
         if (draftTitle) updateTitle(draftTitle, false);
         if (draftComposerOpen) updateTopicComposerOpen(true);
         trackedMentions.current = draftTracked;
-        if (submittedAttempt) attemptRef.current = submittedAttempt;
+        attemptRef.current = submittedAttempt ?? priorAttempt ?? null;
       } else if (!mountedRef.current) {
         updateSelectionQuotes(current => [...draftQuotes, ...current], false);
         if (!textRef.current) {
@@ -879,9 +882,7 @@ export function BotGroupComposer({
         } else if (pendingSubmission) {
           failBotGroupPendingSubmission(sendScope, pendingSubmission.submissionId, {
             composer: { patch: submittedDraftPatch, expectedEpoch: pendingSubmission.composerEpoch },
-            ...(draftQuote
-              ? { replyTo: { quote: draftQuote, expectedEpoch: pendingSubmission.replyQuoteEpoch } }
-              : {}),
+            replyTo: { quote: draftQuote, expectedEpoch: pendingSubmission.replyQuoteEpoch },
           });
         }
       }
@@ -939,9 +940,8 @@ export function BotGroupComposer({
         tracked: draftTracked,
       });
       const attempt = nextBotGroupSendAttempt(
-        attemptRef.current, draftText, false, randomUUID, attemptAttachmentIds, mentions, draftQuoteMessageId, normalizedTitle ?? undefined,
+        priorAttempt, draftText, false, randomUUID, attemptAttachmentIds, mentions, draftQuoteMessageId, normalizedTitle ?? undefined,
       );
-      attemptRef.current = attempt;
       submittedAttempt = attempt;
       submittedDraftPatch.sendAttempt = attempt;
       if (pendingSubmission && sendScope && isMobileAuthOwnerCurrent(sendOwner)) {
@@ -972,7 +972,6 @@ export function BotGroupComposer({
         ...(topic && allowAlsoSend && alsoSendToMain ? { alsoSendToMain: true as const } : {}),
       });
       if (handoff && !handoffCommitted) commitHandoff();
-      attemptRef.current = null;
       inFlightPluginRef.current = undefined;
       inFlightAlsoSendRef.current = false;
       if (pluginRef.current === sentPlugin) updatePlugin(undefined, false);

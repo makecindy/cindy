@@ -412,6 +412,7 @@ describe('botGroupDraftStore', () => {
       }),
     ).toBe(false);
     expect(readBotGroupDraftSync(scope)?.text).toBe('新草稿 B');
+    expect(readBotGroupDraftSync(scope)?.replyTo).toBeUndefined();
 
     const handleB = beginBotGroupPendingSubmission(scope, { text: '新草稿 B' });
     settleBotGroupPendingSubmission(scope, handleB?.submissionId);

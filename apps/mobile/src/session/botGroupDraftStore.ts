@@ -1115,21 +1115,30 @@ export function failBotGroupPendingSubmission(
   const failedDraft = submissionId ? activeMap?.get(submissionId) : undefined;
   const removedPending = Boolean(submissionId && activeMap?.delete(submissionId));
   if (activeMap && activeMap.size === 0) activePendingSubmissions.delete(cKey);
+  const composerEpochBlocked = Boolean(
+    restore?.composer && readFieldMutationEpoch(composerMutationEpochs, cKey) !== restore.composer.expectedEpoch,
+  );
+  const replyQuoteEpochBlocked = Boolean(
+    restore?.composer
+    && restore?.replyTo
+    && readFieldMutationEpoch(replyQuoteMutationEpochs, cKey) !== restore.replyTo.expectedEpoch,
+  );
+  const rollbackBlocked = composerEpochBlocked || replyQuoteEpochBlocked || Boolean(restore?.preserveInRecovered);
   let restoredAny = false;
-  let composerBlocked = false;
-  if (restore?.composer) {
-    if (readFieldMutationEpoch(composerMutationEpochs, cKey) === restore.composer.expectedEpoch) {
+  if (!rollbackBlocked) {
+    if (restore?.composer) {
       saveBotGroupComposerDraft(normalized, restore.composer.patch, { immediate: true });
       restoredAny = true;
-    } else {
-      composerBlocked = true;
+    }
+    if (
+      restore?.replyTo?.quote
+      && readFieldMutationEpoch(replyQuoteMutationEpochs, cKey) === restore.replyTo.expectedEpoch
+    ) {
+      saveBotGroupReplyQuoteDraft(normalized, restore.replyTo.quote, { immediate: true });
+      restoredAny = true;
     }
   }
-  if (restore?.replyTo && readFieldMutationEpoch(replyQuoteMutationEpochs, cKey) === restore.replyTo.expectedEpoch) {
-    saveBotGroupReplyQuoteDraft(normalized, restore.replyTo.quote, { immediate: true });
-    restoredAny = true;
-  }
-  if (composerBlocked || restore?.preserveInRecovered) {
+  if (rollbackBlocked) {
     const fallbackDraft = failedDraft
       ?? (restore?.composer
         ? normalizeDraft({
