@@ -1,5 +1,6 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { RemoteViewerConnection } from '../connection';
+import * as fileTransport from '../../remote-desktop/desktopFilesTransportCore';
 import { ViewerSafety, type ViewerClipboard } from '../safety';
 import {
   ClipboardSync,
@@ -335,7 +336,10 @@ describe('standalone remote viewer authority', () => {
     first.connection.deactivate();
     second.connection.deactivate();
   });
-  it.each(['inline', 'chunked', 'large', 'remove formatting', 'during write', 'reverse', 'failed', 'other device'])(
+  it.each([
+    'inline', 'chunked', 'large', 'remove formatting', 'during write', 'reverse', 'failed', 'other device',
+    'file paste', 'file copy', 'file download', 'file miss',
+  ])(
     'keeps an automatic Mac sync distinct from a new copy across monitor windows: %s',
     async scenario => {
       const viewers: RemoteViewerConnection[] = [];
@@ -361,7 +365,7 @@ describe('standalone remote viewer authority', () => {
         viewer.request.mockImplementation(async (target, message, check) => {
           check();
           if (message.op === 'capabilities')
-            return { platform: 'darwin', clipboardSync: true, clipboardInline: scenario !== 'chunked' };
+            return { platform: 'darwin', clipboardSync: true, clipboardInline: scenario !== 'chunked', desktopFiles: true };
           if (message.op === 'clipboardVersion') return { version: remoteVersion };
           if (message.op === 'clipboardContent') {
             if (message.action === 'begin') return { id: 'sync' };
@@ -388,7 +392,28 @@ describe('standalone remote viewer authority', () => {
         expect(write).toHaveBeenCalledTimes(writes);
       };
       await expectNoExtraWrite(second.connection);
-      if (scenario === 'remove formatting') {
+      if (scenario.startsWith('file ')) {
+        const action = scenario === 'file copy' ? 'copy' : scenario === 'file download' ? 'download' : 'paste';
+        const success = scenario !== 'file miss';
+        const transfer = vi.spyOn(fileTransport, 'transferViewerFiles').mockResolvedValueOnce(success);
+        try {
+          expect(await first.connection.files(first.connection.generation, action)).toBe(success);
+        } finally {
+          transfer.mockRestore();
+        }
+        const changed = success && action !== 'download';
+        if (changed) {
+          localVersion = '4';
+          remoteVersion = '4';
+        }
+        await expectNoExtraWrite(first.connection);
+        await expectNoExtraWrite(second.connection);
+        localVersion = '5';
+        const copyingViewer = action === 'copy' ? second : first;
+        await copyingViewer.connection.focusChanged();
+        expect(send).toHaveBeenCalledTimes(changed ? 2 : 1);
+        expect(write).not.toHaveBeenCalled();
+      } else if (scenario === 'remove formatting') {
         local = plain;
         localVersion = '4';
         await second.connection.focusChanged();

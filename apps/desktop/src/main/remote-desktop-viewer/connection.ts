@@ -620,7 +620,12 @@ export class RemoteViewerConnection {
           return this.deps.request(target.deviceId, { op: 'desktopFiles', lease, ...request }, verify);
         },
       });
-      if (done === true && this.clipboardPending === pending) this.safetyState.resetClipboardBaseline();
+      if (done === true && this.clipboardPending === pending) {
+        this.safetyState.resetClipboardBaseline();
+        if (action === 'copy' || action === 'paste') {
+          for (const peer of this.macClipboardPeers()) peer.safetyState.resetClipboardBaseline();
+        }
+      }
       if (done === true && resume?.sink) return 'downloaded';
       return done;
     } catch (error) {
