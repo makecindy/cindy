@@ -3043,6 +3043,74 @@ test('a rejected attachment settles a waiting send when recovery rendering throw
   assert.equal(f.writes.filter((write) => write.send).length, 0);
 });
 
+test('a flushed inline image stays accepted when an unrelated attachment conflict occurs', async () => {
+  let armRender = false;
+  let holdRender = false;
+  const renderHeld = Promise.withResolvers();
+  const heldRender = [];
+  let gateWrite = false;
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  const original = { key: 'old', filename: 'old.txt', bytes: 1 };
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (armRender) {
+        armRender = false;
+        holdRender = true;
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (!holdRender) return;
+      holdRender = false;
+      renderHeld.resolve();
+      await new Promise((resolve) => heldRender.push(resolve));
+    },
+    write: async (request) => {
+      if (request.send) return null;
+      if (gateWrite && request.attachments.some((a) => a.filename === 'b.png')) {
+        gateWrite = false;
+        writeStarted.resolve();
+        await releaseWrite.promise;
+        f.externalEdit({
+          attachments: [
+            { ...original, key: 'replacement' },
+            { key: 'new', filename: 'b.png', bytes: 6, contentId: 'cid-b' },
+          ],
+        });
+        return { ok: true, data: { readBack: f.current() } };
+      }
+      return null;
+    },
+  });
+  f.externalEdit({ attachments: [original] });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  armRender = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-conflict-persisted',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'b.png', bytes: 6, contentId: 'cid-b' },
+  });
+  await renderHeld.promise;
+  gateWrite = true;
+  const flushing = f.tool('get');
+  await writeStarted.promise;
+  await f.card('change', removeMailAttachment(f.cardValues(), 'attachmentItems', 'old'));
+  releaseWrite.resolve();
+  await flushing;
+  heldRender.shift()();
+  await pending;
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-conflict-persisted')?.status, 'accepted');
+  assert.equal(f.cardValues().bodyHtml.includes('cid-b'), true);
+  assert.equal(f.current().attachments.some((file) => file.filename === 'b.png'), true);
+});
+
 test('a rejected attachment is removed from a newer edit and does not duplicate on retry', async () => {
   const renderHeld = Promise.withResolvers();
   const held = [];

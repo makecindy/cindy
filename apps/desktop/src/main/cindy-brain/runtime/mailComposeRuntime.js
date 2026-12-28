@@ -982,6 +982,7 @@ var cindyMail = (function () {
             record.state = 'draft';
             await mailRecords(records => { records[key] = record; }, key);
             if (attachmentConflict) {
+              for (const file of additions) edit.savedAttachments?.add(file);
               edit.additions = (edit.additions || []).filter(a => !additions.includes(a));
               edit.conflictBase = fields;
               const err = await conflictError(['attachmentItems']);
