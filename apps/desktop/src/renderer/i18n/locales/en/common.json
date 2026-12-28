@@ -17631,7 +17631,7 @@
       "ariaLabel": "Buddy wake word",
       "supportedHint": "Chinese and English names are supported; other scripts are not yet supported.",
       "errors": {
-        "busy": "A voice call is already active. End it before waking another buddy.",
+        "busy": "A voice call is already in progress. End it before waking another buddy.",
         "noTarget": "Could not open that buddy session. Reopen it from the buddy list.",
         "notConfigured": "This buddy has no voice model configured. Choose one in voice settings."
       },

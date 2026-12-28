@@ -21,6 +21,12 @@ const log = createLogger('wake-word');
 const READY_TIMEOUT_MS = 8000;
 const CONNECT_TIMEOUT_MS = 15000;
 
+type PendingWake = {
+  detection: WakeWordDetection;
+  attemptId: number;
+  timeoutMs: number;
+};
+
 type PendingWakeTiming = {
   timing: WakeWordTiming;
   seenOpen: boolean;
@@ -36,16 +42,13 @@ export function WakeWordRuntime() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const callStatus = useVoiceCallStatus();
-  const callStatusRef = useRef(callStatus);
-  callStatusRef.current = callStatus;
-  const [pending, setPending] = useState<WakeWordDetection | null>(null);
+  const [pending, setPending] = useState<PendingWake | null>(null);
   const [pendingTiming, setPendingTiming] = useState<PendingWakeTiming | null>(null);
-  const slot = useVoiceCallSlot(pending?.sessionId ?? null);
+  const slot = useVoiceCallSlot(pending?.detection.sessionId ?? null);
   const engineRef = useRef<WebMicAudioEngine | null>(null);
   const desiredRef = useRef(false);
-  const startAttemptRef = useRef(false);
   const attemptRef = useRef(0);
-  const awaitingCloseRef = useRef(false);
+  const startedAttemptRef = useRef(0);
   const captureEpochRef = useRef(0);
 
   useEffect(() => {
@@ -157,8 +160,6 @@ export function WakeWordRuntime() {
       desiredRef.current = command.enabled;
       if (!command.enabled || changedEpoch) {
         attemptRef.current += 1;
-        startAttemptRef.current = false;
-        awaitingCloseRef.current = false;
         setPending(null);
       }
       sync();
@@ -179,7 +180,6 @@ export function WakeWordRuntime() {
     return () => {
       disposed = true;
       attemptRef.current += 1;
-      startAttemptRef.current = false;
       unsubscribe();
       unsubscribeSettings();
       stop();
@@ -192,20 +192,18 @@ export function WakeWordRuntime() {
     return api.onDetected((detection) => {
       if (captureEpochRef.current &&
           (captureEpochRef.current !== detection.epoch || !desiredRef.current)) return;
-      const status = callStatusRef.current;
+      const status = getVoiceCallStatus();
       const captureCurrent = () =>
         captureEpochRef.current === detection.epoch && desiredRef.current;
       if (status?.open && status.state.phase !== 'sleeping') {
         toast.warning(t('bots.wakeWord.errors.busy'));
         return;
       }
-      attemptRef.current += 1;
-      startAttemptRef.current = false;
-      awaitingCloseRef.current = false;
+      const attemptId = ++attemptRef.current;
       navigate(sessionPath(detection.bot.id, detection.sessionId));
-      if (status?.open && status.state.phase === 'sleeping') {
+      if (status?.open) {
         if (status.bot.id === detection.bot.id && status.sessionId === detection.sessionId) {
-          const attemptId = attemptRef.current;
+          setPending(null);
           const readyAt = Date.now();
           void Promise.resolve().then(() => {
             if (attemptId !== attemptRef.current || !captureCurrent()) return null;
@@ -233,16 +231,13 @@ export function WakeWordRuntime() {
             });
           return;
         }
-        awaitingCloseRef.current = true;
         void sendVoiceCallCommand({
           type: 'end',
           sessionId: status.sessionId,
           wakeEpoch: detection.epoch,
         }).catch(() => false);
-        setPending(detection);
-        return;
       }
-      setPending(detection);
+      setPending({ detection, attemptId, timeoutMs: status ? CONNECT_TIMEOUT_MS : READY_TIMEOUT_MS });
     });
   }, [navigate, t]);
 
@@ -257,22 +252,20 @@ export function WakeWordRuntime() {
   useEffect(() => {
     if (!pending) return;
     const timer = setTimeout(() => {
+      if (pending.attemptId !== attemptRef.current) return;
       attemptRef.current += 1;
-      startAttemptRef.current = false;
       setPending(null);
       toast.warning(t('bots.wakeWord.errors.noTarget'));
-    }, awaitingCloseRef.current ? CONNECT_TIMEOUT_MS : READY_TIMEOUT_MS);
+    }, pending.timeoutMs);
     return () => clearTimeout(timer);
   }, [pending, t]);
 
   useEffect(() => {
-    if (!pending || !slot || startAttemptRef.current) return;
-    if (callStatus?.open || (awaitingCloseRef.current && callStatus !== null)) return;
-    startAttemptRef.current = true;
-    const attemptId = attemptRef.current;
+    if (!pending || !slot || callStatus !== null) return;
+    const { detection, attemptId } = pending;
+    if (attemptId !== attemptRef.current || startedAttemptRef.current === attemptId) return;
+    startedAttemptRef.current = attemptId;
     const readyAt = Date.now();
-    const detection = pending;
-    awaitingCloseRef.current = false;
     void (async () => {
       try {
         const configured = await readVoiceCallConfiguration(
@@ -282,13 +275,12 @@ export function WakeWordRuntime() {
           (config) => Boolean(config.selection),
           () => true,
         );
-        if (attemptId !== attemptRef.current) return;
+        if (attemptId !== attemptRef.current || getVoiceCallStatus() !== null) return;
         if (!configured) {
           navigate(voiceSettingsPath(detection.bot.id, detection.sessionId));
           toast.warning(t('bots.wakeWord.errors.notConfigured'));
           return;
         }
-        if (getVoiceCallStatus()?.open) return;
         const accepted = await sendVoiceCallCommand({
           type: 'start',
           sessionId: detection.sessionId,

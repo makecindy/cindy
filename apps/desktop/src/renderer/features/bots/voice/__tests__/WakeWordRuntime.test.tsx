@@ -853,6 +853,100 @@ describe('WakeWordRuntime', () => {
     expect(vi.mocked(sendVoiceCallCommand).mock.calls.map((call) => call[0].type)).not.toContain('start');
   });
 
+  describe('wake handoff', () => {
+    const sleeping = makeCallStatus('sleeping', {
+      bot: { id: 'bot-2', name: '小红', kind: 'companion' },
+      sessionId: 'session-2',
+      callId: 'call-2',
+    });
+    const closing = { ...sleeping, open: false };
+    const publish = (status: VoiceCallStatus | null) => {
+      vi.mocked(useVoiceCallStatus).mockReturnValue(status);
+      vi.mocked(getVoiceCallStatus).mockReturnValue(status);
+    };
+    const beginHandoff = async () => {
+      vi.useFakeTimers();
+      publish(sleeping);
+      vi.mocked(useVoiceCallSlot).mockReturnValue(readySlot());
+      const view = renderRuntime();
+      await act(async () => {
+        wake.capture?.({ enabled: true, epoch: 1 });
+        wake.detected?.(detection);
+      });
+      return async (status: VoiceCallStatus | null) => {
+        publish(status);
+        await act(async () => { rerenderRuntime(view); });
+      };
+    };
+
+    it.each(['1', '3'])('waits for release when another detection targets bot-%s during teardown', async (id) => {
+      const update = await beginHandoff();
+      await update(closing);
+      const latest = {
+        ...detection,
+        bot: { ...detection.bot, id: `bot-${id}` },
+        sessionId: `session-${id}`,
+        detectedAt: 5000,
+      };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+        wake.detected?.(latest);
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(8500); });
+      expect(sendVoiceCallCommand).toHaveBeenCalledExactlyOnceWith({
+        type: 'end', sessionId: sleeping.sessionId, wakeEpoch: 1,
+      });
+      expect(toast.warning).not.toHaveBeenCalled();
+      await update(null);
+      await update(null);
+      expect(sendVoiceCallCommand).toHaveBeenCalledTimes(2);
+      expect(sendVoiceCallCommand).toHaveBeenLastCalledWith({
+        type: 'start', sessionId: latest.sessionId, bot: latest.bot, wakeEpoch: 1,
+      });
+    });
+
+    it('does not bypass teardown after a capture restart or revive the target after timeout', async () => {
+      const update = await beginHandoff();
+      await update(closing);
+      await act(async () => {
+        wake.capture?.({ enabled: false, epoch: 2 });
+        wake.capture?.({ enabled: true, epoch: 3 });
+        wake.detected?.({ ...detection, epoch: 3 });
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+      await update(null);
+      expect(sendVoiceCallCommand).toHaveBeenCalledTimes(1);
+      expect(toast.warning).toHaveBeenCalledExactlyOnceWith('bots.wakeWord.errors.noTarget');
+    });
+
+    it('drops a queued switch when the sleeping companion is woken instead', async () => {
+      const update = await beginHandoff();
+      await act(async () => {
+        wake.detected?.({ ...detection, bot: sleeping.bot, sessionId: sleeping.sessionId });
+      });
+      await update(null);
+      expect(vi.mocked(sendVoiceCallCommand).mock.calls.map(([command]) => command.type)).toEqual(['end', 'resume']);
+    });
+
+    it.each([true, false])('rechecks the host after configuration resolves (configured=%s)', async (configured) => {
+      vi.mocked(useVoiceCallSlot).mockReturnValue(readySlot());
+      vi.mocked(readVoiceCallConfiguration).mockImplementationOnce(async () => {
+        publish(closing);
+        return {
+          selection: configured
+            ? { mode: 'realtime', providerId: 'xd', modelId: 'realtime', voice: 'v', protocol: 'openai-realtime' }
+            : null,
+          sentencePlayback: true,
+          openingGreeting: true,
+        };
+      });
+      renderRuntime();
+      await act(async () => { wake.detected?.(detection); });
+      expect(sendVoiceCallCommand).not.toHaveBeenCalled();
+      expect(toast.warning).not.toHaveBeenCalled();
+    });
+  });
+
   it('ends a sleeping call for another companion and starts the detected one after it closes', async () => {
     vi.useFakeTimers();
     const otherSleeping = makeCallStatus('sleeping', {
