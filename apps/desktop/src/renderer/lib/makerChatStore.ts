@@ -13917,8 +13917,9 @@ function ensureInitialMessages(sessionId: string): void {
         }
         return Object.keys(updates).length > 0 ? { ...s, ...updates } : s;
       });
-      if (before?.errorPersistId && (before.agentKind !== 'pi' || before.remoteHostId)) {
-        loadActivePiPersistedErrorRow(sessionId, before.errorPersistId);
+      if (before?.errorPersistId && (before.agentKind !== 'pi' || before.remoteHostId)
+        && session.agentKind === 'pi' && !session.remoteHostId) {
+        loadActivePersistedErrorRow(sessionId, before.errorPersistId);
       }
     })
     .catch((err) => {
