@@ -1,8 +1,9 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { lstatSync, realpath, realpathSync } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { killProcessTree } from '../scheduler-host/proc-util.js';
 import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
 
 const EXECUTION_PATH_PROBE_TIMEOUT_MS = 5_000;
@@ -109,13 +110,44 @@ export interface CmdExecutionResult {
 
 const CMD_TIMEOUT_MS = 30_000;
 const CMD_KILL_GRACE_MS = 5_000;
+const CMD_FORCE_SETTLE_MS = 500;
 const MAX_OUTPUT_BYTES = 64 * 1024;
 
 interface RunCmdOptions {
   cmdLine: string;
   cwd: string;
+  timeoutMs?: number;
+  killGraceMs?: number;
+  forceSettleMs?: number;
   assertBeforeSpawn?: () => void | Promise<void>;
   assertAtSpawn?: () => void;
+}
+
+function signalGracefulTermination(child: ChildProcess, onWin32TreeSettled: () => void): boolean {
+  const pid = typeof child.pid === 'number' && child.pid > 0 ? child.pid : undefined;
+  if (process.platform === 'win32') {
+    if (pid !== undefined) {
+      killProcessTree(pid, child, onWin32TreeSettled);
+      return true;
+    }
+    try {
+      child.kill('SIGTERM');
+    } catch {
+    }
+    return false;
+  }
+  if (pid !== undefined) {
+    try {
+      process.kill(-pid, 'SIGTERM');
+      return false;
+    } catch {
+    }
+  }
+  try {
+    child.kill('SIGTERM');
+  } catch {
+  }
+  return false;
 }
 
 function wrapCmdLineForPlatform(cmdLine: string): string {
@@ -150,6 +182,18 @@ export function decodeOutputBuffer(
 
 export async function runShellCommand(opts: RunCmdOptions): Promise<CmdExecutionResult> {
   const { cmdLine, cwd } = opts;
+  const timeoutMs =
+    typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? opts.timeoutMs
+      : CMD_TIMEOUT_MS;
+  const killGraceMs =
+    typeof opts.killGraceMs === 'number' && Number.isFinite(opts.killGraceMs) && opts.killGraceMs >= 0
+      ? opts.killGraceMs
+      : CMD_KILL_GRACE_MS;
+  const forceSettleMs =
+    typeof opts.forceSettleMs === 'number' && Number.isFinite(opts.forceSettleMs) && opts.forceSettleMs >= 0
+      ? opts.forceSettleMs
+      : CMD_FORCE_SETTLE_MS;
   const startedAt = Date.now();
   const wrappedCmdLine = wrapCmdLineForPlatform(cmdLine);
   await opts.assertBeforeSpawn?.();
@@ -164,12 +208,29 @@ export async function runShellCommand(opts: RunCmdOptions): Promise<CmdExecution
     let timedOut = false;
     let spawnError: string | undefined;
     let settled = false;
+    let treeKillStarted = false;
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    let graceHandle: ReturnType<typeof setTimeout> | undefined;
+    let forceSettleHandle: ReturnType<typeof setTimeout> | undefined;
+    let child: ChildProcess | undefined;
 
-    const finish = (exitCode: number) => {
+    const detachStreams = (destroyStreams: boolean) => {
+      child?.stdout?.removeAllListeners?.('data');
+      child?.stderr?.removeAllListeners?.('data');
+      if (destroyStreams) {
+        child?.stdout?.destroy?.();
+        child?.stderr?.destroy?.();
+        child?.unref?.();
+      }
+    };
+
+    const finish = (exitCode: number, destroyStreams = false) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeoutHandle);
       clearTimeout(graceHandle);
+      clearTimeout(forceSettleHandle);
+      detachStreams(destroyStreams);
       const elapsedMs = Date.now() - startedAt;
       const stdoutText = decodeOutputBuffer(Buffer.concat(stdoutChunks), stdoutTruncated);
       const stderrText = decodeOutputBuffer(Buffer.concat(stderrChunks), stderrTruncated);
@@ -189,15 +250,20 @@ export async function runShellCommand(opts: RunCmdOptions): Promise<CmdExecution
       });
     };
 
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    let graceHandle: ReturnType<typeof setTimeout> | undefined;
+    const armForceSettle = () => {
+      if (settled || forceSettleHandle) return;
+      forceSettleHandle = setTimeout(() => {
+        finish(-1, true);
+      }, forceSettleMs);
+    };
+
     opts.assertAtSpawn?.();
-    let child;
     try {
       child = spawn(wrappedCmdLine, {
         cwd,
         shell: true,
         windowsHide: true,
+        ...(process.platform !== 'win32' ? { detached: true } : {}),
         stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...process.env,
@@ -211,8 +277,11 @@ export async function runShellCommand(opts: RunCmdOptions): Promise<CmdExecution
       return;
     }
 
+    child.stdout?.on('error', () => {});
+    child.stderr?.on('error', () => {});
+
     child.stdout?.on('data', (chunk: Buffer) => {
-      if (stdoutTruncated) return;
+      if (settled || stdoutTruncated) return;
       const remaining = MAX_OUTPUT_BYTES - stdoutBytes;
       if (remaining <= 0) {
         stdoutTruncated = true;
@@ -229,7 +298,7 @@ export async function runShellCommand(opts: RunCmdOptions): Promise<CmdExecution
     });
 
     child.stderr?.on('data', (chunk: Buffer) => {
-      if (stderrTruncated) return;
+      if (settled || stderrTruncated) return;
       const remaining = MAX_OUTPUT_BYTES - stderrBytes;
       if (remaining <= 0) {
         stderrTruncated = true;
@@ -251,24 +320,25 @@ export async function runShellCommand(opts: RunCmdOptions): Promise<CmdExecution
     });
 
     child.on('close', (code) => {
-      finish(typeof code === 'number' ? code : -1);
+      finish(timedOut ? -1 : typeof code === 'number' ? code : -1);
     });
 
+    const spawnedChild = child;
     timeoutHandle = setTimeout(() => {
+      if (settled) return;
       timedOut = true;
-      try {
-        child.kill('SIGTERM');
-      } catch {
+      if (signalGracefulTermination(spawnedChild, armForceSettle)) {
+        treeKillStarted = true;
       }
-    }, CMD_TIMEOUT_MS);
+    }, timeoutMs);
     graceHandle = setTimeout(() => {
-      if (!settled) {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-        }
-        finish(-1);
+      if (settled) return;
+      timedOut = true;
+      if (!treeKillStarted) {
+        treeKillStarted = true;
+        killProcessTree(spawnedChild.pid, spawnedChild, armForceSettle);
       }
-    }, CMD_TIMEOUT_MS + CMD_KILL_GRACE_MS);
+      armForceSettle();
+    }, timeoutMs + killGraceMs);
   });
 }

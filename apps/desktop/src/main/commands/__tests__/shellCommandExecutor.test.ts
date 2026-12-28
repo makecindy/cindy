@@ -1,7 +1,57 @@
+import fs from 'node:fs/promises';
 import os from 'node:os';
-import { describe, expect, it } from 'vitest';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { decodeOutputBuffer, runShellCommand } from '../shellCommandExecutor';
+
+const tempDirs: string[] = [];
+const trackedPids = new Set<number>();
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+async function expectProcessExited(pid: number): Promise<void> {
+  await vi.waitFor(
+    () => {
+      expect(isProcessAlive(pid)).toBe(false);
+    },
+    { timeout: 1_500, interval: 50 },
+  );
+}
+
+async function readTrackedPid(pidFile: string): Promise<number> {
+  const raw = (await fs.readFile(pidFile, 'utf8')).trim();
+  const pid = Number(raw);
+  expect(Number.isInteger(pid) && pid > 0).toBe(true);
+  trackedPids.add(pid);
+  return pid;
+}
+
+async function makeTempDir(): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-cmd-exec-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  for (const pid of trackedPids) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+    }
+  }
+  trackedPids.clear();
+  for (const dir of tempDirs.splice(0)) {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
 
 const CAP_BYTES = 64 * 1024;
 const CAP_SUFFIX = `\n... (truncated, ${CAP_BYTES}B cap)`;
@@ -140,4 +190,207 @@ describe('runShellCommand multibyte truncation', () => {
       expect(stderrBody).not.toContain('\uFFFD');
     },
   );
+});
+
+describe('runShellCommand timeout process tree cleanup', () => {
+  it('completes a fast command normally with exitCode 0 and timedOut false', async () => {
+    const cmdLine = `"${process.execPath}" -e "process.stdout.write('quick-ok')"`;
+    const result = await runShellCommand({ cmdLine, cwd: os.tmpdir(), timeoutMs: 2_000, killGraceMs: 300 });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.timedOut).toBe(false);
+    expect(result.stdout).toBe('quick-ok');
+    expect(result.stderr).toBe('');
+  });
+
+  it('terminates spawned child process trees on timeout and preserves prior output', async () => {
+    const dir = await makeTempDir();
+    const pidFile = path.join(dir, 'child.pid');
+    const childScript = path.join(dir, 'child.cjs');
+    const parentScript = path.join(dir, 'parent.cjs');
+
+    await fs.writeFile(
+      childScript,
+      [
+        "const fs = require('node:fs');",
+        `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+        "process.stdout.write('started\\n');",
+        "setTimeout(() => { process.stdout.write('child-still-alive\\n'); }, 30_000);",
+      ].join('\n'),
+      'utf8',
+    );
+    await fs.writeFile(
+      parentScript,
+      [
+        "const { spawn } = require('node:child_process');",
+        `const child = spawn(process.execPath, [${JSON.stringify(childScript)}], { stdio: 'inherit' });`,
+        'child.on("exit", (code) => process.exit(code ?? 0));',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const nodeTimeoutMs = process.platform === 'win32' ? 1_500 : 800;
+    const startedAt = Date.now();
+    const result = await runShellCommand({
+      cmdLine: `"${process.execPath}" "${parentScript}"`,
+      cwd: dir,
+      timeoutMs: nodeTimeoutMs,
+      killGraceMs: 400,
+    });
+    const elapsed = Date.now() - startedAt;
+    const childPid = await readTrackedPid(pidFile);
+
+    expect(result.timedOut).toBe(true);
+    expect(result.exitCode).toBe(-1);
+    expect(result.stdout).toContain('started');
+    expect(result.stdout).not.toContain('child-still-alive');
+    expect(elapsed).toBeLessThan(8_000);
+    await expectProcessExited(childPid);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'terminates shell pipeline descendants on timeout without leaking sleep processes',
+    async () => {
+      const dir = await makeTempDir();
+      const pidFile = path.join(dir, 'pipeline-sleep.pid');
+      const cmdLine = `echo started; (sleep 30 & echo $! > "${pidFile}"; wait; echo child-still-alive) | cat`;
+
+      const startedAt = Date.now();
+      const result = await runShellCommand({
+        cmdLine,
+        cwd: dir,
+        timeoutMs: 500,
+        killGraceMs: 300,
+      });
+      const elapsed = Date.now() - startedAt;
+      const sleepPid = await readTrackedPid(pidFile);
+
+      expect(result.timedOut).toBe(true);
+      expect(result.exitCode).toBe(-1);
+      expect(result.stdout).toContain('started');
+      expect(result.stdout).not.toContain('child-still-alive');
+      expect(elapsed).toBeLessThan(6_000);
+      await expectProcessExited(sleepPid);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'terminates a backgrounded descendant still holding stdout/stderr after the shell exits',
+    async () => {
+      const dir = await makeTempDir();
+      const pidFile = path.join(dir, 'bg-sleep.pid');
+      const cmdLine = `echo started; sleep 30 & echo $! > "${pidFile}"`;
+
+      const startedAt = Date.now();
+      const result = await runShellCommand({
+        cmdLine,
+        cwd: dir,
+        timeoutMs: 500,
+        killGraceMs: 300,
+      });
+      const elapsed = Date.now() - startedAt;
+      const bgPid = await readTrackedPid(pidFile);
+
+      expect(result.timedOut).toBe(true);
+      expect(result.exitCode).toBe(-1);
+      expect(result.stdout).toContain('started');
+      expect(elapsed).toBeLessThan(6_000);
+      await expectProcessExited(bgPid);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'escalates to SIGKILL for a process group that ignores SIGTERM',
+    async () => {
+      const dir = await makeTempDir();
+      const pidFile = path.join(dir, 'stubborn-child.pid');
+      const stubbornChild = path.join(dir, 'stubborn-child.cjs');
+      const stubbornParent = path.join(dir, 'stubborn-parent.cjs');
+
+      await fs.writeFile(
+        stubbornChild,
+        [
+          "const fs = require('node:fs');",
+          "process.on('SIGTERM', () => {});",
+          `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+          "process.stdout.write('started\\n');",
+          "setTimeout(() => { process.stdout.write('child-still-alive\\n'); }, 30_000);",
+        ].join('\n'),
+        'utf8',
+      );
+      await fs.writeFile(
+        stubbornParent,
+        [
+          "const { spawn } = require('node:child_process');",
+          "process.on('SIGTERM', () => {});",
+          `const child = spawn(process.execPath, [${JSON.stringify(stubbornChild)}], { stdio: 'inherit' });`,
+          'child.on("exit", (code) => process.exit(code ?? 0));',
+        ].join('\n'),
+        'utf8',
+      );
+
+      const startedAt = Date.now();
+      const result = await runShellCommand({
+        cmdLine: `"${process.execPath}" "${stubbornParent}"`,
+        cwd: dir,
+        timeoutMs: 800,
+        killGraceMs: 350,
+      });
+      const elapsed = Date.now() - startedAt;
+      const childPid = await readTrackedPid(pidFile);
+
+      expect(result.timedOut).toBe(true);
+      expect(result.exitCode).toBe(-1);
+      expect(result.stdout).toContain('started');
+      expect(result.stdout).not.toContain('child-still-alive');
+      expect(elapsed).toBeLessThan(6_000);
+      await expectProcessExited(childPid);
+    },
+  );
+
+  it('settles with captured output when a detached grandchild keeps stdout open', async () => {
+    const dir = await makeTempDir();
+    const pidFile = path.join(dir, 'detached-grandchild.pid');
+    const grandchildScript = path.join(dir, 'detached-grandchild.cjs');
+    const launcherScript = path.join(dir, 'launcher.cjs');
+
+    await fs.writeFile(
+      grandchildScript,
+      [
+        "const fs = require('node:fs');",
+        `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+        "process.stdout.write('started\\n');",
+        "setTimeout(() => { process.stdout.write('child-still-alive\\n'); }, 30_000);",
+      ].join('\n'),
+      'utf8',
+    );
+    await fs.writeFile(
+      launcherScript,
+      [
+        "const { spawn } = require('node:child_process');",
+        `const child = spawn(process.execPath, [${JSON.stringify(grandchildScript)}], { detached: true, stdio: ['ignore', 1, 2] });`,
+        'child.unref();',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const nodeTimeoutMs = process.platform === 'win32' ? 1_500 : 800;
+    const startedAt = Date.now();
+    const result = await runShellCommand({
+      cmdLine: `"${process.execPath}" "${launcherScript}"`,
+      cwd: dir,
+      timeoutMs: nodeTimeoutMs,
+      killGraceMs: 350,
+      forceSettleMs: 250,
+    });
+    const elapsed = Date.now() - startedAt;
+    const grandchildPid = await readTrackedPid(pidFile);
+
+    expect(result.timedOut).toBe(true);
+    expect(result.exitCode).toBe(-1);
+    expect(result.stdout).toContain('started');
+    expect(result.stdout).not.toContain('child-still-alive');
+    expect(elapsed).toBeLessThan(8_000);
+    expect(grandchildPid).toBeGreaterThan(0);
+  });
 });
