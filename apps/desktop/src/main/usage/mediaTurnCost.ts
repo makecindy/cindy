@@ -44,6 +44,7 @@ export async function refreshMediaUserTurnCost(
       JOIN messages u ON u.session_id = a.session_id AND u.client_id = ? AND u.role = 'user'
       JOIN sessions s ON s.id = a.session_id
       WHERE a.session_id = ? AND a.role = 'assistant' AND a.rewind_at IS NULL
+        AND (a.agent_meta IS NULL OR NOT json_valid(a.agent_meta) OR json_type(a.agent_meta, '$.compactBoundary') IS NULL)
         AND u.rewind_at IS NULL AND (s.cleared_at IS NULL OR u.created_at > s.cleared_at)
         AND (a.created_at, a.rowid) > (u.created_at, u.rowid)
         AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id = a.session_id

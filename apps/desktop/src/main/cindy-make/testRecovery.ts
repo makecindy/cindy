@@ -64,6 +64,7 @@ export async function prepareCindyMakeTest(
             isNull(messages.rewindAt),
             or(eq(messages.role, 'user'), eq(messages.role, 'assistant')),
             sql`json_extract(${safeMeta}, '$.parentUuid') IS NULL`,
+            sql`(${messages.role} != 'assistant' OR json_type(${safeMeta}, '$.compactBoundary') IS NULL)`,
           ),
         )
         .orderBy(desc(messages.createdAt), sql`rowid DESC`)

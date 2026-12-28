@@ -19381,6 +19381,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             eq(messages.sessionId, sessionId),
             eq(messages.role, 'assistant'),
             isNull(messages.rewindAt),
+            sql`(${messages.agentMeta} IS NULL OR NOT json_valid(${messages.agentMeta}) OR json_type(${messages.agentMeta}, '$.compactBoundary') IS NULL)`,
           ),
         )
         .orderBy(desc(messages.createdAt), desc(messages.id))
@@ -20883,6 +20884,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               eq(messages.role, 'assistant'),
               isNull(messages.rewindAt),
               gte(messages.createdAt, sinceMs),
+              sql`(${messages.agentMeta} IS NULL OR NOT json_valid(${messages.agentMeta}) OR json_type(${messages.agentMeta}, '$.compactBoundary') IS NULL)`,
             ),
           )
           .orderBy(desc(messages.createdAt), desc(messages.id))
