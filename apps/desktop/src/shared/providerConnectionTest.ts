@@ -23,15 +23,22 @@ export type ProviderConnectionTestRequest = ProviderConnectionTestInput | { kind
 export function mergeStoredProbeHeaders(
   storedHeaders: Record<string, string> | null | undefined,
   explicitHeaders: Record<string, string> | undefined,
+  options?: { retainCredentialHeaders?: boolean },
 ): Record<string, string> | undefined {
   if (!storedHeaders) return explicitHeaders;
+  const retainCredentialHeaders = options?.retainCredentialHeaders === true;
   const explicitNames = new Set(
     Object.keys(explicitHeaders ?? {}).map((name) => name.toLowerCase()),
   );
   const merged: Record<string, string> = {};
   for (const [name, value] of Object.entries(storedHeaders)) {
     const lower = name.toLowerCase();
-    if (lower === 'authorization' || lower === 'x-api-key' || lower === 'x-goog-api-key') continue;
+    if (
+      !retainCredentialHeaders &&
+      (lower === 'authorization' || lower === 'x-api-key' || lower === 'x-goog-api-key')
+    ) {
+      continue;
+    }
     if (explicitNames.has(lower)) continue;
     merged[name] = value;
   }

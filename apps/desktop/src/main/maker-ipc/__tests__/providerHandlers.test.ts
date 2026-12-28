@@ -5682,6 +5682,151 @@ describe('provider:test-connection handler', () => {
     });
   });
 
+  it('retains saved credential headers on incremental adhoc probes only for header-only connections without explicit key or endpoint change', async () => {
+    const harness = new IpcHarness();
+    const testConnection = vi.fn(async () => ({ ok: true as const, latencyMs: 1 }));
+    let savedKey: string | null | UnrecoverableProviderCredential = null;
+    const readCustomProviderHeadersForMutation = vi.fn(() => ({
+      Authorization: 'Bearer header-only-secret',
+      'X-API-Key': 'header-only-key',
+      'X-Tenant': 'stored',
+    }));
+    registerProviderHandlers(harness, makeDeps({
+      testConnection,
+      readSavedProviderRoute: () => savedProbeRoute,
+      readCustomProviderHeadersForMutation,
+      readCustomProviderKeyForMutation: vi.fn(() => savedKey),
+    }));
+
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: null,
+        headers: { 'X-Trace': 'trace-probe' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        apiKey: null,
+        headers: {
+          Authorization: 'Bearer header-only-secret',
+          'X-API-Key': 'header-only-key',
+          'X-Tenant': 'stored',
+          'X-Trace': 'trace-probe',
+        },
+      }),
+    });
+
+    testConnection.mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: null,
+        headers: { authorization: 'Bearer explicit-override', 'X-Trace': 'trace-2' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        headers: {
+          'X-API-Key': 'header-only-key',
+          'X-Tenant': 'stored',
+          authorization: 'Bearer explicit-override',
+          'X-Trace': 'trace-2',
+        },
+      }),
+    });
+
+    testConnection.mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: 'explicit-new-key',
+        headers: { 'X-Trace': 'trace-3' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        apiKey: 'explicit-new-key',
+        headers: {
+          'X-Tenant': 'stored',
+          'X-Trace': 'trace-3',
+        },
+      }),
+    });
+
+    savedKey = 'existing-separate-key';
+    testConnection.mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: null,
+        headers: { 'X-Trace': 'trace-4' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        apiKey: null,
+        headers: {
+          'X-Tenant': 'stored',
+          'X-Trace': 'trace-4',
+        },
+      }),
+    });
+
+    savedKey = null;
+    testConnection.mockClear();
+    readCustomProviderHeadersForMutation.mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://moved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: null,
+        headers: { 'X-Trace': 'trace-5' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(readCustomProviderHeadersForMutation).not.toHaveBeenCalled();
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        baseUrl: 'https://moved.example/v1',
+        headers: { 'X-Trace': 'trace-5' },
+      }),
+    });
+  });
+
   const unrecoverableHeaderReadCases: Array<
     [string, () => Record<string, string> | null | UnrecoverableProviderCredential]
   > = [

@@ -148,14 +148,14 @@ test('Node Host logs one controlled throttled diagnostic when stored headers are
   };
 
   await assert.rejects(
-    () => f.bindings['maker:provider:custom:update'](
+    async () => f.bindings['maker:provider:custom:update'](
       [mergeConfig, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['codex'] }],
       f.caller,
     ),
     /Provider change was not applied/,
   );
   await assert.rejects(
-    () => f.bindings['maker:provider:custom:update'](
+    async () => f.bindings['maker:provider:custom:update'](
       [mergeConfig, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['codex'] }],
       f.caller,
     ),
@@ -185,7 +185,7 @@ test('Node Host logs one controlled throttled diagnostic when stored headers are
     },
   };
   await assert.rejects(
-    () => f.bindings['maker:provider:custom:update']([movedConfig, {}, { source: 'manual-settings' }], f.caller),
+    async () => f.bindings['maker:provider:custom:update']([movedConfig, {}, { source: 'manual-settings' }], f.caller),
     /Provider change was not applied/,
   );
   const totalDelta = readLogs().slice(beforeLogs.length);

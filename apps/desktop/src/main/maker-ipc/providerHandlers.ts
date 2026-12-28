@@ -1817,7 +1817,22 @@ export function registerProviderHandlers(
         storedHeaders = null;
       }
       if (storedHeaders && typeof storedHeaders === 'object' && Object.keys(storedHeaders).length > 0) {
-        const merged = mergeStoredProbeHeaders(storedHeaders, parsed.spec.headers);
+        let retainCredentialHeaders = false;
+        if (!parsed.spec.apiKey?.trim()) {
+          try {
+            const savedKey = deps.readCustomProviderKeyForMutation(
+              storedCustomProviderId(parsed.savedProviderId),
+              parsed.spec.agent,
+            );
+            retainCredentialHeaders =
+              savedKey === null || (typeof savedKey === 'string' && !savedKey.trim());
+          } catch {
+            retainCredentialHeaders = false;
+          }
+        }
+        const merged = mergeStoredProbeHeaders(storedHeaders, parsed.spec.headers, {
+          retainCredentialHeaders,
+        });
         if (merged) parsed.spec.headers = merged;
       }
     }

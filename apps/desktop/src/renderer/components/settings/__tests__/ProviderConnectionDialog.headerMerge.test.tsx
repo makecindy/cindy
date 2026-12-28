@@ -42,7 +42,7 @@ const previousElectronApi = window.electronAPI;
 function createIsolatedProviderHarness(
   initialConfig: CustomProviderConfig,
   initialHeaders: Partial<Record<AgentKind, Record<string, string>>>,
-  options?: { busyCodexTasks?: string[] },
+  options?: { busyCodexTasks?: string[]; headerOnly?: boolean },
 ) {
   let stored = structuredClone(initialConfig);
   const storedHeaders = new Map<AgentKind, Record<string, string>>();
@@ -50,8 +50,10 @@ function createIsolatedProviderHarness(
     if (value) storedHeaders.set(agent as AgentKind, { ...value });
   }
   const storedKeys = new Map<AgentKind, string>();
-  for (const agent of Object.keys(initialConfig.runtimes) as AgentKind[]) {
-    storedKeys.set(agent, `fake-${agent}-key`);
+  if (!options?.headerOnly) {
+    for (const agent of Object.keys(initialConfig.runtimes) as AgentKind[]) {
+      storedKeys.set(agent, `fake-${agent}-key`);
+    }
   }
 
   const headerService = createCustomProviderHeaderService({
@@ -158,7 +160,10 @@ function createIsolatedProviderHarness(
           ? { ...storedHeaders.get(input.spec.agent)! }
           : null;
         if (snapshot && Object.keys(snapshot).length > 0) {
-          effectiveHeaders = mergeStoredProbeHeaders(snapshot, input.spec.headers);
+          effectiveHeaders = mergeStoredProbeHeaders(snapshot, input.spec.headers, {
+            retainCredentialHeaders:
+              !input.spec.apiKey?.trim() && !storedKeys.get(input.spec.agent)?.trim(),
+          });
         }
       }
     }
@@ -831,5 +836,87 @@ describe('ProviderConnectionDialog incremental header editing', () => {
     await waitFor(() => expect(harness.probedRequests).toHaveLength(2));
     expect(harness.probedRequests[1]?.raw).not.toHaveProperty('savedProviderId');
     expect(harness.probedRequests[1]?.effectiveHeaders).toEqual({ 'X-New-Host': 'host-v2' });
+  });
+
+  it('retains saved header-only credentials on incremental test connection until replaced by an explicit key or moved endpoint', async () => {
+    const harness = createIsolatedProviderHarness(
+      {
+        id: 'gateway-header-only',
+        name: 'Header Only Gateway',
+        auth: { method: 'apiKey' },
+        runtimes: {
+          pi: {
+            baseUrl: 'https://header-only.example.test/v1',
+            wireProtocol: 'openai-chat',
+            models: [{ id: 'gpt-test', name: 'GPT Test' }],
+          },
+        },
+      },
+      {
+        pi: {
+          Authorization: 'Bearer header-only-secret',
+          'X-Gateway': 'gw-1',
+        },
+      },
+      { headerOnly: true },
+    );
+
+    const user = userEvent.setup();
+    render(
+      <ProviderConnectionDialog
+        initial={harness.buildInitialDialogConfig()}
+        focusAgent="pi"
+        onSaved={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await waitForDialogReady();
+    openAdvancedSection();
+
+    await user.type(
+      screen.getByPlaceholderText('settings.providers.custom.fields.headerNamePlaceholder'),
+      'X-Trace',
+    );
+    await user.type(
+      screen.getByPlaceholderText('settings.providers.custom.fields.headerValuePlaceholder'),
+      'trace-header-only',
+    );
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.test.button' }));
+
+    await waitFor(() => expect(harness.probedRequests).toHaveLength(1));
+    expect(harness.probedRequests[0]?.raw).toMatchObject({
+      kind: 'adhoc',
+      savedProviderId: 'gateway-header-only',
+      spec: expect.objectContaining({
+        agent: 'pi',
+        apiKey: null,
+        headers: { 'X-Trace': 'trace-header-only' },
+      }),
+    });
+    expect(harness.probedRequests[0]?.effectiveHeaders).toEqual({
+      Authorization: 'Bearer header-only-secret',
+      'X-Gateway': 'gw-1',
+      'X-Trace': 'trace-header-only',
+    });
+
+    const apiKeyInput = screen.getByPlaceholderText('settings.providers.custom.fields.apiKeyPlaceholder');
+    await user.type(apiKeyInput, 'explicit-replacement-key');
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.test.button' }));
+
+    await waitFor(() => expect(harness.probedRequests).toHaveLength(2));
+    expect(harness.probedRequests[1]?.effectiveHeaders).toEqual({
+      'X-Gateway': 'gw-1',
+      'X-Trace': 'trace-header-only',
+    });
+
+    await user.clear(apiKeyInput);
+    const baseUrlInput = screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder');
+    await user.clear(baseUrlInput);
+    await user.type(baseUrlInput, 'https://moved-header-only.example.test/v1');
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.test.button' }));
+
+    await waitFor(() => expect(harness.probedRequests).toHaveLength(3));
+    expect(harness.probedRequests[2]?.raw).not.toHaveProperty('savedProviderId');
+    expect(harness.probedRequests[2]?.effectiveHeaders).toEqual({ 'X-Trace': 'trace-header-only' });
   });
 });

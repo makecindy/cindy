@@ -240,7 +240,19 @@ export function createProviderFetchSources(ports: Ports) {
             storedHeaders = null;
           }
           if (storedHeaders && Object.keys(storedHeaders).length > 0) {
-            const headers = mergeStoredProbeHeaders(storedHeaders, input.spec.headers);
+            let retainCredentialHeaders = false;
+            if (!input.spec.apiKey?.trim()) {
+              try {
+                const savedKey = ports.readKey(input.savedProviderId, input.spec.agent);
+                retainCredentialHeaders =
+                  savedKey === null || (typeof savedKey === 'string' && !savedKey.trim());
+              } catch {
+                retainCredentialHeaders = false;
+              }
+            }
+            const headers = mergeStoredProbeHeaders(storedHeaders, input.spec.headers, {
+              retainCredentialHeaders,
+            });
             probeInput = { ...input, spec: { ...input.spec, ...(headers ? { headers } : {}) } };
           }
         }

@@ -58,6 +58,7 @@ async function fixture(t: TestContext, writable = false, captureDocument?: Captu
     runtimes: { codex: { baseUrl: url, models: [{ id: 'model', name: 'Model' }] } } })]);
   let owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
   const state = { hold: 0, held: false, boundary: false, document: {}, authorized: true, beforeDispatch: () => {},
+    savedKey: 'fixture-token' as string | null,
     savedHeaders: { 'x-saved': 'yes' } as Record<string, string> | null };
   const makeCaller = (abort = new AbortController()): HostIpcHandlerContext => ({
     caller: 'local', callerDocument: 'fixture-doc', owner: { ...owner }, signal: abort.signal,
@@ -77,7 +78,7 @@ async function fixture(t: TestContext, writable = false, captureDocument?: Captu
     oauthStorage: { read: readToken, readStrict: readToken, write(id, value) {
       return db.prepare('UPDATE tokens SET value=? WHERE id=?').run(value, id).changes === 1;
     }, remove: () => assert.fail() },
-    readHeaders: () => state.savedHeaders, readKey: () => 'fixture-token',
+    readHeaders: () => state.savedHeaders, readKey: () => state.savedKey,
     outbound: (input, init, check) => hostOutbound.outboundFetch(input, init, () => { state.beforeDispatch(); check!(); }),
   });
   t.after(async () => {
@@ -194,6 +195,123 @@ test('adhoc connection probes reuse saved custom headers with explicit overrides
   const plain = f.requests[count + 1]!;
   assert.equal(plain.headers['x-explicit'], '1');
   assert.equal(plain.headers.originator, undefined);
+});
+
+test('adhoc connection probes retain saved credential headers only for header-only connections without explicit key or endpoint change', async t => {
+  const f = await fixture(t);
+  f.state.savedKey = null;
+  f.state.savedHeaders = {
+    Authorization: 'Bearer header-only-secret',
+    'X-API-Key': 'header-only-key',
+    'X-Tenant': 'stored',
+  };
+
+  const firstIndex = f.requests.length;
+  const headerOnly = await f.sources.testConnection(f.makeCaller(), {
+    kind: 'adhoc',
+    savedProviderId: 'fixture',
+    spec: {
+      baseUrl: f.url,
+      agent: 'codex',
+      authMethod: 'apiKey',
+      apiKey: null,
+      modelId: 'model',
+      wireProtocol: 'openai-chat',
+      headers: { 'X-Trace': 'trace-1' },
+    },
+  });
+  assert.equal(headerOnly.ok, true, JSON.stringify(headerOnly));
+  const req1 = f.requests[firstIndex]!;
+  assert.equal(req1.headers.authorization, 'Bearer header-only-secret');
+  assert.equal(req1.headers['x-api-key'], 'header-only-key');
+  assert.equal(req1.headers['x-tenant'], 'stored');
+  assert.equal(req1.headers['x-trace'], 'trace-1');
+
+  const overrideIndex = f.requests.length;
+  const overridden = await f.sources.testConnection(f.makeCaller(), {
+    kind: 'adhoc',
+    savedProviderId: 'fixture',
+    spec: {
+      baseUrl: f.url,
+      agent: 'codex',
+      authMethod: 'apiKey',
+      apiKey: null,
+      modelId: 'model',
+      wireProtocol: 'openai-chat',
+      headers: { authorization: 'Bearer fresh-header-secret', 'X-Trace': 'trace-2' },
+    },
+  });
+  assert.equal(overridden.ok, true, JSON.stringify(overridden));
+  const req2 = f.requests[overrideIndex]!;
+  assert.equal(req2.headers.authorization, 'Bearer fresh-header-secret');
+  assert.equal(req2.headers['x-api-key'], 'header-only-key');
+  assert.equal(req2.headers['x-tenant'], 'stored');
+  assert.equal(req2.headers['x-trace'], 'trace-2');
+
+  const explicitKeyIndex = f.requests.length;
+  const explicitKey = await f.sources.testConnection(f.makeCaller(), {
+    kind: 'adhoc',
+    savedProviderId: 'fixture',
+    spec: {
+      baseUrl: f.url,
+      agent: 'codex',
+      authMethod: 'apiKey',
+      apiKey: 'explicit-new-key',
+      modelId: 'model',
+      wireProtocol: 'openai-chat',
+      headers: { 'X-Trace': 'trace-3' },
+    },
+  });
+  assert.equal(explicitKey.ok, true, JSON.stringify(explicitKey));
+  const req3 = f.requests[explicitKeyIndex]!;
+  assert.equal(req3.headers.authorization, 'Bearer explicit-new-key');
+  assert.equal(req3.headers['x-api-key'], undefined);
+  assert.equal(req3.headers['x-tenant'], 'stored');
+  assert.equal(req3.headers['x-trace'], 'trace-3');
+
+  f.state.savedKey = 'existing-separate-key';
+  const separateKeyIndex = f.requests.length;
+  const separateKey = await f.sources.testConnection(f.makeCaller(), {
+    kind: 'adhoc',
+    savedProviderId: 'fixture',
+    spec: {
+      baseUrl: f.url,
+      agent: 'codex',
+      authMethod: 'apiKey',
+      apiKey: null,
+      modelId: 'model',
+      wireProtocol: 'openai-chat',
+      headers: { 'X-Trace': 'trace-4' },
+    },
+  });
+  assert.equal(separateKey.ok, true, JSON.stringify(separateKey));
+  const req4 = f.requests[separateKeyIndex]!;
+  assert.equal(req4.headers.authorization, undefined);
+  assert.equal(req4.headers['x-api-key'], undefined);
+  assert.equal(req4.headers['x-tenant'], 'stored');
+  assert.equal(req4.headers['x-trace'], 'trace-4');
+
+  f.state.savedKey = null;
+  const movedIndex = f.requests.length;
+  const moved = await f.sources.testConnection(f.makeCaller(), {
+    kind: 'adhoc',
+    savedProviderId: 'fixture',
+    spec: {
+      baseUrl: f.url + '/moved',
+      agent: 'codex',
+      authMethod: 'apiKey',
+      apiKey: null,
+      modelId: 'model',
+      wireProtocol: 'openai-chat',
+      headers: { 'X-Trace': 'trace-5' },
+    },
+  });
+  assert.equal(moved.ok, true, JSON.stringify(moved));
+  const req5 = f.requests[movedIndex]!;
+  assert.equal(req5.headers.authorization, undefined);
+  assert.equal(req5.headers['x-api-key'], undefined);
+  assert.equal(req5.headers['x-tenant'], undefined);
+  assert.equal(req5.headers['x-trace'], 'trace-5');
 });
 
 test('adhoc connection probes reject malformed savedProviderId', async t => {
