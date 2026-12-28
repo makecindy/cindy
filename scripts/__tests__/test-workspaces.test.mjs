@@ -2853,6 +2853,15 @@ test("buildPnpmArgs rejects selected files outside the workspace", () => {
 	);
 });
 
+test("Vitest and its runner share the same timer state within each workspace", () => {
+	for (const cwd of ["apps/desktop", "packages/frontmatter"]) {
+		const workspace = createRequire(path.join(ROOT, cwd, "package.json"));
+		const vitest = createRequire(workspace.resolve("vitest/package.json"));
+		const runner = createRequire(vitest.resolve("@vitest/runner/package.json"));
+		assert.equal(runner.resolve("@vitest/utils"), vitest.resolve("@vitest/utils"), cwd);
+	}
+});
+
 test("Windows uses the Vitest CLI declared by the selected workspace", (t) => {
 	const workspace = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cindy-vitest-cli-")));
 	t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));

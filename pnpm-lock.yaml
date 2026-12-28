@@ -95,6 +95,9 @@ importers:
       '@types/ws':
         specifier: ^8.18.1
         version: 8.18.1
+      '@vitest/utils':
+        specifier: ^3.2.7
+        version: 3.2.7
       js-yaml:
         specifier: ^4.3.3
         version: 4.3.3
