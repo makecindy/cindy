@@ -27,7 +27,6 @@ import {
   getDraft as getComposerDraft,
   flushDraft,
   hasDraftAfterPendingSaves,
-  hasPendingDraftAttachments,
   isDraftDiscardTokenCurrent,
   isSameAttachmentPluginInput,
   saveDraft as saveComposerDraft,
@@ -1096,7 +1095,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
   }, [addFilesToScope]);
 
   const settleFilePickerDraft = useCallback((draftKey: string, sessionId: string): boolean => {
-    if (hasPendingDraftAttachments(draftKey) || hasDraftAfterPendingSaves(draftKey)) return false;
+    if (hasDraftAfterPendingSaves(draftKey)) return false;
     const settled = { storageKey: sessionId, discardToken: captureDraftDiscardToken(sessionId) };
     const origins = referenceOriginsRef.current;
     const origin = origins.get(draftKey);

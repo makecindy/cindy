@@ -4180,7 +4180,6 @@ export function ChatInput({
 
   const folderTransfers = useComposerFolderTransfers({
     scope: `${storageKey ?? sessionId ?? ''}:${deviceLinkDeviceId ?? ''}:${remoteHostId ?? ''}:${queueEditingClientId ?? ''}`,
-    draftKey: storageKey,
     deviceId: deviceLinkDeviceId,
     remoteHostId,
     insert: (folderPath, folderName) => {

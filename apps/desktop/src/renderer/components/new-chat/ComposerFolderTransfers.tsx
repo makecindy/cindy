@@ -13,7 +13,6 @@ import type { PendingFolder } from '@/hooks/useAttachments';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { CHAT_FOLDER_MIME } from '../../../shared/chatFolderAttachment';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
-import { trackPendingDraftAttachment } from '@/lib/composerDraftStore';
 
 interface Transfer {
   id: string;
@@ -28,7 +27,6 @@ interface Transfer {
 
 export function useComposerFolderTransfers(options: {
   scope: string;
-  draftKey?: string;
   deviceId?: string | null;
   remoteHostId?: string | null;
   insert(path: string, name: string): void;
@@ -81,7 +79,6 @@ export function useComposerFolderTransfers(options: {
         job.message = t('chat.remoteFile.folderPacking', { size: formatBytes(event.received) });
         refresh();
       });
-      const pendingAttachment = target.draftKey ? trackPendingDraftAttachment(target.draftKey) : undefined;
       const job: Transfer = {
         id: progress.requestId,
         source,
@@ -94,7 +91,6 @@ export function useComposerFolderTransfers(options: {
           job.cancelled = true;
           resolveCancellation(false);
           progress.dispose();
-          pendingAttachment?.release();
           void window.electronAPI.fileBrowser.chatCancel(job.id).catch(() => {});
         },
       };
@@ -145,7 +141,6 @@ export function useComposerFolderTransfers(options: {
             return false;
           } finally {
             progress.dispose();
-            pendingAttachment?.release();
           }
         })(),
       ]);
