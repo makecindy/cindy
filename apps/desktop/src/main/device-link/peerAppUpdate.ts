@@ -582,6 +582,10 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     controllerName: string,
   ): Promise<PeerAppUpdateInstallAccepted> {
     const isOwnerCurrent = ports.captureScope();
+    if (!isOwnerCurrent()) {
+      throw new PeerAppUpdateError('PEER_APP_UPDATE_UNAVAILABLE', 'no active account scope');
+    }
+
     const existingBefore = currentActiveInstall();
     if (existingBefore) {
       if (existingBefore.targetVersion === expectedVersion) {
@@ -595,11 +599,11 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       }
       throw new PeerAppUpdateError('PEER_APP_UPDATE_BUSY', 'another update is already in progress');
     }
+    const checked = await runCheck(false);
     if (!isOwnerCurrent()) {
       throw new PeerAppUpdateError('PEER_APP_UPDATE_UNAVAILABLE', 'no active account scope');
     }
 
-    const checked = await runCheck(false);
     const existingAfter = currentActiveInstall();
     if (existingAfter) {
       if (existingAfter.targetVersion === expectedVersion) {

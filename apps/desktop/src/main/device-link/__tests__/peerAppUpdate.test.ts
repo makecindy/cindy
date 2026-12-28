@@ -753,6 +753,62 @@ describe('installing once this computer is idle', () => {
     ctx.handler.dispose();
   });
 
+  it('rejects an immediate install received during an account switch and preserves the active idle install', async () => {
+    let switchingAccount = false;
+    const ctx = setupIdle(null, {
+      captureScope: () => switchingAccount ? () => false : () => !switchingAccount,
+    });
+    const immediate = { action: 'install', expectedVersion: whenIdle.expectedVersion };
+    await expect(ctx.handler.handle(whenIdle, 'ctrl-1', 'Studio Mac')).resolves.toMatchObject({ installing: true });
+
+    switchingAccount = true;
+    const result = await ctx.handler.handle(immediate, 'ctrl-2', 'iPhone').catch((error: unknown) => error);
+    expect.soft(result).toMatchObject({
+      code: 'PEER_APP_UPDATE_UNAVAILABLE',
+    });
+    switchingAccount = false;
+
+    await ctx.pass(PEER_APP_UPDATE_APPLY_DELAY_MS);
+    expect(ctx.apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ unattended: true }));
+    ctx.handler.dispose();
+  });
+
+  it.each([
+    { waitingFor: null, idleState: 'active' },
+    { waitingFor: 'tasks', idleState: 'waiting' },
+  ] as const)('rejects an immediate install from an old account generation and preserves the $idleState idle install', async ({ waitingFor }) => {
+    let generation = 1;
+    const ctx = setupIdle(waitingFor, {
+      captureScope: () => {
+        const capturedGeneration = generation;
+        return () => capturedGeneration === generation;
+      },
+    });
+    const manifest = Promise.withResolvers<PeerAppUpdateCheckResult>();
+    ctx.check.mockImplementationOnce(() => manifest.promise);
+    const pending = ctx.handler.handle(
+      { action: 'install', expectedVersion: whenIdle.expectedVersion }, 'ctrl-1', 'Studio Mac',
+    ).catch((error: unknown) => error);
+    expect(ctx.check).toHaveBeenCalledTimes(1);
+
+    generation++;
+    await ctx.handler.handle(whenIdle, 'ctrl-2', 'iPhone');
+    manifest.resolve({ status: 'available', currentVersion: '0.1.143', targetVersion: whenIdle.expectedVersion });
+    expect.soft(await pending).toMatchObject({ code: 'PEER_APP_UPDATE_UNAVAILABLE' });
+
+    if (waitingFor) {
+      await expect.soft(ctx.handler.handle({ action: 'status' }, 'ctrl-2', 'iPhone')).resolves.toMatchObject({
+        idleInstall: { targetVersion: whenIdle.expectedVersion, waitingFor, requestedBy: 'iPhone' },
+      });
+      expect(ctx.apply).not.toHaveBeenCalled();
+      ctx.setWait(null);
+      await ctx.pass(IDLE_INSTALL_CHECK_MS);
+    }
+    await ctx.pass(PEER_APP_UPDATE_APPLY_DELAY_MS);
+    expect(ctx.apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ unattended: true }));
+    ctx.handler.dispose();
+  });
+
   it('lets a plain install from any client replace the wait and go ahead at once', async () => {
     const ctx = setupIdle('tasks');
     await ctx.handler.handle(whenIdle, 'ctrl-1', 'Studio Mac');
