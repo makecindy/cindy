@@ -286,6 +286,7 @@ function createHostDraftBackend() {
 }
 
 let root: Root | undefined;
+const extraRoots: Root[] = [];
 
 async function settleAsync(ms = 0) {
   await act(async () => {
@@ -299,6 +300,7 @@ async function mountSyncedSession(
   host: ReturnType<typeof createHostDraftBackend>,
   initialParams: RouteParams = {},
   initialRemoteHistoryAvailable = true,
+  mountOptions?: { invoke?: RemoteInvoke; keepExistingRoot?: boolean },
 ) {
   const deviceId = 'mac-host';
   const applyToInput = vi.fn();
@@ -403,18 +405,24 @@ async function mountSyncedSession(
     deviceId,
     params: initialParams,
     remoteHistoryAvailable: initialRemoteHistoryAvailable,
-    invoke: host.invoke,
+    invoke: mountOptions?.invoke ?? host.invoke,
     t: (key) => key,
   };
 
+  const mountedRoot = createRoot(document.createElement('div'));
+  if (mountOptions?.keepExistingRoot) {
+    extraRoots.push(mountedRoot);
+  } else {
+    root = mountedRoot;
+  }
+
   const render = async (next: Partial<SessionHarnessProps> = {}) => {
     props = { ...props, ...next };
-    act(() => root?.render(createElement(Screen, { ...props })));
+    act(() => mountedRoot.render(createElement(Screen, { ...props })));
     await settleAsync();
     expect(current().composerDraftHydrated).toBe(true);
   };
 
-  root = createRoot(document.createElement('div'));
   await render();
 
   return {
@@ -422,9 +430,13 @@ async function mountSyncedSession(
     render,
     current,
     applyToInput,
-    typeDocument: async (document: ComposerDocument) => {
+    unmount: () => {
+      act(() => mountedRoot.unmount());
+      if (root === mountedRoot) root = undefined;
+    },
+    typeDocument: async (document: ComposerDocument, waitMs = 500) => {
       act(() => current().applyComposerDocument(document));
-      await settleAsync(500);
+      await settleAsync(waitMs);
     },
     sendFromFileBrowser: async (relPath: string, kind: 'file' | 'dir' = 'file') => {
       navigatedParams = null;
@@ -495,7 +507,10 @@ describe('session file send draft sync', () => {
   });
 
   afterEach(async () => {
-    act(() => root?.unmount());
+    act(() => {
+      root?.unmount();
+      while (extraRoots.length > 0) extraRoots.pop()?.unmount();
+    });
     root = undefined;
     await flushComposerDraftWrites();
     await clearComposerDrafts();
@@ -1139,5 +1154,213 @@ describe('session file send draft sync', () => {
     await settleAsync(500);
     expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([]);
     expect(host.drafts.get(sessionId)?.text).toBe('desktop important draft');
+  });
+
+  it('preserves foreground pending edit when a retained composer receives a delayed GET before a chat file chip send', async () => {
+    const sessionId = 'dual-mounted-delayed-get-chat-chip';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    const oldHostDraft = host.seedDesktopDraft(sessionId, 'old host text');
+
+    let resolveRetainedGet: ((value: unknown) => void) | undefined;
+    const retainedInvoke = vi.fn(async (targetDeviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return new Promise((resolve) => {
+          resolveRetainedGet = resolve;
+        });
+      }
+      return host.invoke(targetDeviceId, channel, args);
+    }) as unknown as RemoteInvoke;
+
+    const retained = await mountSyncedSession(sessionId, host, {}, true, {
+      invoke: retainedInvoke,
+      keepExistingRoot: true,
+    });
+    expect(resolveRetainedGet).toBeDefined();
+
+    const foreground = await mountSyncedSession(sessionId, host, {}, false);
+    await foreground.typeDocument(textComposerDocument('foreground complete unsent edit'), 0);
+    expect(readComposerDraftSync(sessionId)).toBe('foreground complete unsent edit');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)).toMatchObject({
+      text: 'foreground complete unsent edit',
+      dirtyText: true,
+    });
+
+    await act(async () => {
+      resolveRetainedGet!({
+        sessionKey: sessionId,
+        revision: oldHostDraft.revision,
+        draft: { ...oldHostDraft, attachments: [] },
+      });
+      await Promise.resolve();
+    });
+    await settleAsync();
+
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)).toMatchObject({
+      text: 'foreground complete unsent edit',
+      dirtyText: true,
+    });
+
+    await foreground.longPressChatFile('src/a.ts');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)).toMatchObject({
+      text: 'foreground complete unsent edit',
+      dirtyText: true,
+    });
+
+    await foreground.reconnect();
+    expect(host.drafts.get(sessionId)?.text).toBe('foreground complete unsent edit');
+    retained.unmount();
+  });
+
+  it('keeps an unobserved offline dirty draft unobserved when a retained composer receives a delayed GET', async () => {
+    const sessionId = 'dual-mounted-unobserved-offline-dirty';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    const oldHostDraft = host.seedDesktopDraft(sessionId, 'old host text');
+
+    let resolveRetainedGet: ((value: unknown) => void) | undefined;
+    const retainedInvoke = vi.fn(async (targetDeviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return new Promise((resolve) => {
+          resolveRetainedGet = resolve;
+        });
+      }
+      return host.invoke(targetDeviceId, channel, args);
+    }) as unknown as RemoteInvoke;
+
+    const retained = await mountSyncedSession(sessionId, host, {}, true, {
+      invoke: retainedInvoke,
+      keepExistingRoot: true,
+    });
+    expect(resolveRetainedGet).toBeDefined();
+
+    const visited = await mountSyncedSession(sessionId, host, {}, false);
+    await visited.typeDocument(textComposerDocument('offline complete draft'), 0);
+    await flushComposerDraftWrites(sessionId);
+    await settleAsync(300);
+    visited.unmount();
+
+    for (let i = 0; i < 65; i += 1) {
+      const otherId = `dual-evict-other-${i}`;
+      saveComposerDocumentDraft(otherId, textComposerDocument(`other ${i}`));
+      saveComposerDraft(otherId, `other ${i}`);
+      await flushComposerDraftWrites(otherId);
+    }
+    expect(isComposerDraftResidentSync(sessionId)).toBe(false);
+
+    const previewMerged = mergePathIntoComposerDraft(sessionId, 'src/a.ts', 'file', deviceId);
+    expect(previewMerged).toBe('@src/a.ts ');
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+
+    const foreground = await mountSyncedSession(
+      sessionId,
+      host,
+      { draft: previewMerged, focusComposerRequestKey: 'offline-dual-reopen' },
+      false,
+    );
+    expect(foreground.inputText()).toBe('@src/a.ts ');
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+
+    await act(async () => {
+      resolveRetainedGet!({
+        sessionKey: sessionId,
+        revision: oldHostDraft.revision,
+        draft: { ...oldHostDraft, attachments: [] },
+      });
+      await Promise.resolve();
+    });
+    await settleAsync();
+
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+
+    await foreground.longPressChatFile('src/b.ts');
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)).toMatchObject({
+      text: 'offline complete draft',
+      dirtyText: true,
+    });
+
+    await foreground.reconnect();
+    expect(host.drafts.get(sessionId)?.text).toBe('offline complete draft');
+    retained.unmount();
+  });
+
+  it('keeps foreground pending edit unobserved when a retained composer receives an attachment push or empty GET', async () => {
+    const sessionId = 'dual-mounted-attachment-push-and-empty-get';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+
+    let resolveRetainedGet: ((value: unknown) => void) | undefined;
+    const retainedInvoke = vi.fn(async (targetDeviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return new Promise((resolve) => {
+          resolveRetainedGet = resolve;
+        });
+      }
+      return host.invoke(targetDeviceId, channel, args);
+    }) as unknown as RemoteInvoke;
+
+    const retained = await mountSyncedSession(sessionId, host, {}, true, {
+      invoke: retainedInvoke,
+      keepExistingRoot: true,
+    });
+    expect(resolveRetainedGet).toBeDefined();
+
+    const foreground = await mountSyncedSession(sessionId, host, {}, false);
+    await foreground.typeDocument(textComposerDocument('foreground unsent edit'), 0);
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(true);
+
+    act(() => {
+      for (const listener of draftPushListeners) {
+        listener(deviceId, {
+          sessionKey: sessionId,
+          op: 'addAttachment',
+          revision: 1,
+          updatedAt: 1000,
+          draft: {
+            sessionKey: sessionId,
+            text: '',
+            attachments: [
+              {
+                id: 'att-push-1',
+                name: 'note.txt',
+                ext: '.txt',
+                size: 16,
+                category: 'file',
+                mimeType: 'text/plain',
+                stagedPath: '/tmp/note.txt',
+                addedAt: 1000,
+              },
+            ],
+            revision: 1,
+            updatedAt: 1000,
+          },
+        });
+      }
+    });
+    await settleAsync();
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+
+    await act(async () => {
+      resolveRetainedGet!({
+        sessionKey: sessionId,
+        revision: 1,
+        draft: null,
+      });
+      await Promise.resolve();
+    });
+    await settleAsync();
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+
+    await foreground.longPressChatFile('src/c.ts');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)).toMatchObject({
+      text: 'foreground unsent edit',
+      dirtyText: true,
+    });
+
+    await foreground.reconnect();
+    expect(host.drafts.get(sessionId)?.text).toBe('foreground unsent edit');
+    retained.unmount();
   });
 });
