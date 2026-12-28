@@ -1,10 +1,14 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingHttpHeaders, type ServerResponse } from 'node:http';
 import { connect } from 'node:net';
+import { setImmediate } from 'node:timers/promises';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Headers } from 'undici';
 import { clearManagedRequestDeltas, createAnthropicCompatProxy } from './index.js';
 import { closeTestConnections, fetchOverTestConnections as fetch, listenOnAvailableLoopbackPort } from './test-loopback-server.js';
+import { requestDeltas } from './delta-request.js';
 import type { ProxyOptions } from './types.js';
 
 let timeoutOverride: number | undefined;
@@ -20,6 +24,9 @@ vi.mock('node:http', async importOriginal => {
 
 const fixture = randomBytes(800_000).toString('base64');
 const body = (marker: string, model = 'fixture-model') => JSON.stringify({ model, input: [{ text: fixture }, { text: marker }] });
+const messagesBody = (text: string) => JSON.stringify({
+  model: 'fixture-model', messages: [{ role: 'user', content: fixture }, { role: 'user', content: text }], max_tokens: 8,
+});
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   timeoutOverride = undefined;
@@ -37,6 +44,8 @@ interface Call {
 interface Result {
   status?: number;
   result?: string;
+  rejectDelta?: string;
+  holdStream?: (response: ServerResponse) => void;
   omitVersion?: boolean;
   drop?: 'socket' | 'headers' | 'stream';
   text?: string;
@@ -62,15 +71,33 @@ async function setup(plan: Result[] = [], options: (upstream: string) => Partial
     if (headers['x-delta-accept'] === '1' && !/^[A-Za-z0-9_-]{22}$/.test(session)) throw new Error('invalid session');
     if (typeof delta === 'string') {
       const { v, h, t, n, s } = JSON.parse(delta);
+      if (rule.rejectDelta === 'miss') bases.delete(v);
+      const rejectDelta = (result: string) => {
+        res.writeHead(409, { 'content-type': 'application/json', 'x-delta-result': result });
+        res.end('{"rejected":true}');
+      };
       const base = bases.get(v);
-      if (!base || base.session !== session || JSON.stringify(Object.keys(JSON.parse(delta))) !== '["v","h","t","n","s"]'
+      if (!base) { rejectDelta('miss'); return; }
+      if (rule.rejectDelta && ['busy', 'unavailable', 'disabled'].includes(rule.rejectDelta)) {
+        rejectDelta(rule.rejectDelta);
+        return;
+      }
+      if (rule.rejectDelta === 'invalid') { rejectDelta('invalid'); return; }
+      if ( base.session !== session || JSON.stringify(Object.keys(JSON.parse(delta))) !== '["v","h","t","n","s"]'
         || delta.length > 512 || wire.subarray(0, 8).toString('hex') !== '0044454c5441310a'
         || h + t + wire.length - 8 !== n || h + t > base.body.length) throw new Error('invalid delta');
       current = Buffer.concat([base.body.subarray(0, h), wire.subarray(8), base.body.subarray(base.body.length - t)]);
-      if (createHash('sha256').update(current).digest('hex') !== s) throw new Error('checksum mismatch');
+      const digest = createHash('sha256').update(current);
+      if (rule.rejectDelta === 'mismatch') digest.update('wrong-base');
+      if (digest.digest('hex') !== s) {
+        if (rule.rejectDelta !== 'mismatch') throw new Error('checksum mismatch');
+        rejectDelta('mismatch');
+        return;
+      }
     }
     const status = rule.status ?? 200;
-    if (!(status === 409 && rule.result && rule.result !== 'applied')) executed.push(current.toString('utf8'));
+    JSON.parse(current.toString('utf8'));
+    executed.push(current.toString('utf8'));
     if (rule.drop === 'socket') { res.destroy(); return; }
     if (rule.drop === 'headers') return;
     const version = `1.${Math.floor(Date.now() / 1000) + 600}.${randomBytes(16).toString('base64url')}.${randomBytes(32).toString('base64url')}`;
@@ -80,6 +107,12 @@ async function setup(plan: Result[] = [], options: (upstream: string) => Partial
     }
     if (rule.result ?? delta) res.setHeader('x-delta-result', rule.result ?? 'applied');
     res.setHeader('x-delta-unknown', 'hidden');
+    if (rule.holdStream) {
+      res.writeHead(status, { 'content-type': 'text/event-stream' });
+      res.write('event: response.created\ndata: {}\n\n');
+      rule.holdStream(res);
+      return;
+    }
     if (rule.drop === 'stream') {
       res.writeHead(status, { 'content-type': 'text/event-stream' });
       res.write('event: response.created\ndata: {}\n\n', () => res.destroy());
@@ -140,6 +173,86 @@ function deltaHeaders(headers: IncomingHttpHeaders | Headers): string[] {
 }
 
 describe('managed delta HTTP forwarding', () => {
+  it('negotiates and retries the real beta Messages path without mixing baselines', async () => {
+    const { post, calls, executed } = await setup([{}, {}, { rejectDelta: 'miss' }]);
+    const beta = '/v1/messages?beta=true';
+    await post(messagesBody('seed'), {}, beta);
+    await post(messagesBody('plain'), {}, '/v1/messages');
+    expect((await post(messagesBody('turn'), {}, beta)).status).toBe(200);
+    expect(calls.map(call => call.path)).toEqual([beta, '/v1/messages', beta, beta]);
+    expect(calls.map(call => !!call.headers['x-delta-base'])).toEqual([false, false, true, false]);
+    expect(calls[0].headers['x-delta-session']).not.toBe(calls[1].headers['x-delta-session']);
+    expect(executed).toEqual([messagesBody('seed'), messagesBody('plain'), messagesBody('turn')]);
+  });
+
+  it.each(['account', 'credential', 'gateway', 'generation', 'authorization'])(
+    'stops sending when %s changes during preparation', async change => {
+      let allowed = true;
+      let identity = 'initial';
+      let credential = 'fixture-key';
+      let gateway: string | undefined;
+      const { post, calls } = await setup([], upstream => ({
+        routingTransform: () => ({ dispatchGenerationValid: () => allowed }),
+        resolveDeltaContext: () => ({ gateway: gateway ?? upstream, endpoint: upstream, credential, identity }),
+      }));
+      await post(body('seed'));
+      const prepare = requestDeltas.prepare.bind(requestDeltas);
+      const mock = vi.spyOn(requestDeltas, 'prepare').mockImplementationOnce(async (input, generation) => {
+        const pending = prepare(input, generation);
+        if (change === 'account') identity = 'different';
+        if (change === 'credential') credential = 'changed';
+        if (change === 'gateway') gateway = 'http://127.0.0.1:1';
+        if (change === 'authorization') allowed = false;
+        if (change === 'generation') clearManagedRequestDeltas();
+        return await pending;
+      });
+      try {
+        expect((await post(body('turn'))).status).toBe(503);
+        expect(calls).toHaveLength(1);
+      } finally {
+        mock.mockRestore();
+      }
+    },
+  );
+
+  it('returns a local error and finishes lifecycle when the final header value is invalid', async () => {
+    const onFailure = vi.fn();
+    const { post, calls } = await setup([], () => ({
+      routingTransform: () => ({
+        headerOverride: { 'x-fixture': 'invalid\nheader' },
+        forwardLifecycle: { onFailure },
+      }),
+    }));
+    const res = await post(body('turn'));
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ error: { code: 'upstream_dispatch_failed' } });
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith('request-error', undefined);
+    expect(calls).toHaveLength(0);
+  }, 1500);
+
+  it.each([413, 400, 422])('returns a local error if the %i recovery cannot create an upstream request', async status => {
+    let upstreamHeaders: Record<string, string> | undefined;
+    const onFailure = vi.fn();
+    const recover = () => {
+      upstreamHeaders!['x-fixture'] = 'invalid\nheader';
+      return Buffer.from(body('ok'));
+    };
+    const { post, calls } = await setup([{ status, text: '{"error":"request too large"}' }], () => ({
+      routingTransform: () => {
+        upstreamHeaders = {};
+        return { headerOverride: upstreamHeaders, forwardLifecycle: { onFailure } };
+      },
+      oversizedRequestRecovery: () => async () => recover(),
+      requestSizeRetry: async () => recover(),
+      recoveryRules: [{ id: 'fixture', statusCodes: [422], enabled: () => true, matches: () => true, strip: recover }],
+    }));
+    const res = await post(body('unrecovered'));
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ error: { code: 'upstream_dispatch_failed' } });
+    expect(calls).toHaveLength(1);
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith('request-error', undefined);
+  });
+
   it('uses the transformed body for transmission and keeps the complete body for observers', async () => {
     const observed: string[] = [];
     const { post, calls, executed } = await setup([], () => ({
@@ -168,7 +281,7 @@ describe('managed delta HTTP forwarding', () => {
   it.each(['miss', 'mismatch', 'invalid', 'busy', 'unavailable', 'disabled'])(
     'falls back exactly once for %s before business dispatch',
     async result => {
-      const { post, calls, executed } = await setup([{}, { status: 409, result }]);
+      const { post, calls, executed } = await setup([{}, { rejectDelta: result }]);
       expect((await post(body('seed'))).status).toBe(200);
       const res = await post(body('turn'));
       expect(res.status).toBe(200);
@@ -186,16 +299,16 @@ describe('managed delta HTTP forwarding', () => {
   );
 
   it('does not fall back twice if the second request also receives a protocol rejection', async () => {
-    const { post, calls, executed } = await setup([{}, { status: 409, result: 'miss' }, { status: 409, result: 'miss' }]);
+    const { post, calls, executed } = await setup([{}, { rejectDelta: 'miss' }, { status: 409, result: 'miss' }]);
     await post(body('seed'));
     expect((await post(body('turn'))).status).toBe(409);
     expect(calls).toHaveLength(3);
-    expect(executed).toEqual([body('seed')]);
+    expect(executed).toEqual([body('seed'), body('turn')]);
   });
 
   it('checks dispatch authorization again before a protocol fallback', async () => {
     let revoked = false;
-    const { post, calls, executed } = await setup([{}, { status: 409, result: 'miss', beforeReply: () => { revoked = true; } }], () => ({
+    const { post, calls, executed } = await setup([{}, { rejectDelta: 'miss', beforeReply: () => { revoked = true; } }], () => ({
       routingTransform: () => ({ dispatchGenerationValid: () => !revoked }),
     }));
     expect((await post(body('seed'))).status).toBe(200);
@@ -206,7 +319,7 @@ describe('managed delta HTTP forwarding', () => {
 
   it('does not reuse an in-flight ticket across a gateway or account reset', async () => {
     const { post, calls, executed } = await setup([{}, {
-      status: 409, result: 'miss', beforeReply: clearManagedRequestDeltas,
+      rejectDelta: 'miss', beforeReply: clearManagedRequestDeltas,
     }]);
     await post(body('seed'));
     expect((await post(body('turn'))).status).toBe(503);
@@ -233,6 +346,60 @@ describe('managed delta HTTP forwarding', () => {
     expect(calls[2].headers['x-delta-base']).toBeUndefined();
   });
 
+  it('does not run an otherwise matching recovery rule for unmarked 400 on a delta', async () => {
+    const strip = vi.fn(() => Buffer.from(body('rewritten')));
+    const matches = vi.fn(() => true);
+    const { post, calls, executed } = await setup([{}, { status: 400, result: '' }], () => ({
+      recoveryRules: [{ id: 'fixture', enabled: () => true, matches, strip }],
+    }));
+    await post(body('seed'));
+    expect((await post(body('turn'))).status).toBe(400);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].headers['x-delta-base']).toBeDefined();
+    expect(executed).toEqual([body('seed'), body('turn')]);
+    expect(matches).not.toHaveBeenCalled();
+    expect(strip).not.toHaveBeenCalled();
+  });
+
+  it('releases both confirmed and current request buffers while a response is still streaming', async () => {
+    const prior: WeakRef<Buffer>[] = [];
+    const current: WeakRef<Buffer>[] = [];
+    let stream: ServerResponse | undefined;
+    const { post } = await setup([{}, { holdStream: res => { stream = res; } }], () => ({
+      responseObserver: ctx => { current.push(new WeakRef(ctx.requestBody)); },
+      transformResponse: () => null,
+    }));
+    const seeded = await post(body('seed'));
+    await seeded.text();
+    const storage = requestDeltas as unknown as { scopes: Map<string, { base?: { body: Buffer } }> };
+    const cachedBodies = () => [...storage.scopes.values()].flatMap(state => state.base ? [new WeakRef(state.base.body)] : []);
+    prior.push(...cachedBodies());
+    expect(prior).toHaveLength(1);
+    const live = await post(body('live'));
+    const reader = live.body!.getReader();
+    await reader.read();
+    try {
+      expect(stream?.writableEnded).toBe(false);
+      expect(current).toHaveLength(2);
+      const confirmed = cachedBodies();
+      expect(confirmed).toHaveLength(1);
+      clearManagedRequestDeltas();
+      setFlagsFromString('--expose-gc');
+      const collect = runInNewContext('gc') as () => void;
+      setFlagsFromString('--no-expose-gc');
+      for (let turn = 0; turn < 3; turn++) {
+        await setImmediate();
+        collect();
+      }
+      expect(prior[0].deref()).toBeUndefined();
+      expect(confirmed[0].deref()).toBeUndefined();
+      expect(current[1].deref()).toBeUndefined();
+    } finally {
+      stream?.end();
+      reader.releaseLock();
+    }
+  });
+
   it.each([400, 409, 502, 504])('forwards applied %s as a business response', async status => {
     const { post, calls } = await setup([{}, { status, result: 'applied', text: '{"error":"business"}' }]);
     await post(body('seed'));
@@ -245,7 +412,7 @@ describe('managed delta HTTP forwarding', () => {
   it.each([413, 400, 422])('keeps the existing %i recovery independent of protocol retry', async status => {
     const recovered = async () => Buffer.from(body('ok'));
     const { post, calls, executed } = await setup([
-      {}, { status, result: 'applied', text: '{"error":"request too large"}' }, { status: 409, result: 'miss' },
+      {}, { status, result: 'applied', text: '{"error":"request too large"}' }, { rejectDelta: 'miss' },
     ], () => ({
       oversizedRequestRecovery: () => recovered,
       requestSizeRetry: recovered,
@@ -261,7 +428,7 @@ describe('managed delta HTTP forwarding', () => {
   it.each([413, 400, 422])('can recover %i after the first protocol rejection without a second protocol retry', async status => {
     const recovered = async () => Buffer.from(body('ok'));
     const { post, calls, executed } = await setup([
-      {}, { status: 409, result: 'miss' }, { status, text: '{"error":"request too large"}' },
+      {}, { rejectDelta: 'miss' }, { status, text: '{"error":"request too large"}' },
     ], () => ({
       oversizedRequestRecovery: () => recovered,
       requestSizeRetry: recovered,
@@ -294,16 +461,47 @@ describe('managed delta HTTP forwarding', () => {
     const { post, calls, forgetIdentity } = await setup([], upr => ({
       routingTransform: (_body, ctx) => ctx.url.startsWith('/different?') ? { upstreamOverride: upr + '?v2', pathOverride: '/v1/responses' } : null,
     }));
-    await post(body('small').slice(0, 1000), { 'x-delta-test': 'fake' });
+    await post(JSON.stringify({ model: 'fixture-model', input: 'small' }), { 'x-delta-test': 'fake' });
     await post(body('wrong'), { authorization: 'Bearer foreign', 'x-delta-test': 'fake' });
     await post(body('other'), {}, '/v1/models');
+    await post(body('other-query'), {}, '/v1/responses?beta=true');
+    await post(body('extra-query'), {}, '/v1/messages?beta=true&extra=1');
+    await post(body('messages-without-version'), {}, '/messages');
+    await post(body('other-beta'), {}, '/v1/messages?beta=false');
     await post(body('foreign'), {}, '/different?subscription=1');
     forgetIdentity();
     await post(body('unknown'));
-    expect(calls.map(call => deltaHeaders(call.headers))).toEqual([[], [], [], [], []]);
+    expect(calls.map(call => deltaHeaders(call.headers))).toEqual(Array.from({ length: 9 }, () => []));
   });
 
-  it('requires a declared length before sending negotiation headers', async () => {
+  it('keeps duplicate authentication headers out of delta negotiation even when Node keeps only one', async () => {
+    const { proxy, calls } = await setup();
+    const payload = body('duplicate');
+    const { request: httpRequest } = await vi.importActual<typeof import('node:http')>('node:http');
+    const url = new URL('/v1/responses', proxy.url);
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const request = httpRequest(url, {
+        method: 'POST',
+        headers: [
+          'host', url.host, 'content-type', 'application/json', 'content-length', String(Buffer.byteLength(payload)),
+          'Authorization', 'Bearer fixture-key', 'authorization', 'Bearer fixture-key',
+          'x-api-key', 'fixture-key',
+        ],
+      }, response => {
+        response.resume();
+        response.on('end', () => resolve(response.statusCode));
+        response.on('error', reject);
+      });
+      request.on('error', reject);
+      request.end(payload);
+    });
+    expect(status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].wire.toString()).toBe(payload);
+    expect(deltaHeaders(calls[0].headers)).toEqual([]);
+  });
+
+  it('negotiates with a chunked engine request and recalculates the outbound length', async () => {
     const { proxy, calls } = await setup();
     const res = await fetch(proxy.url + '/v1/responses', {
       method: 'POST',
@@ -313,7 +511,8 @@ describe('managed delta HTTP forwarding', () => {
     });
     expect(res.status).toBe(200);
     expect(calls).toHaveLength(1);
-    expect(deltaHeaders(calls[0].headers)).toEqual([]);
+    expect(deltaHeaders(calls[0].headers)).toEqual(['x-delta-accept', 'x-delta-session']);
+    expect(Number(calls[0].headers['content-length'])).toBe(Buffer.byteLength(body('chunked')));
   });
 
   it('strips engine headers from local handlers and both sides of WebSocket upgrades', async () => {

@@ -1,4 +1,4 @@
-import { canSendDelta, deltaRejection, isDeltaHeader, managedDeltaRoute, requestDeltas, type DeltaDispatch } from './delta-request.js';
+import { canSendDelta, deltaRejection, hasDuplicateDeltaCredentials, isDeltaHeader, managedDeltaRoute, requestDeltas, type DeltaDispatch } from './delta-request.js';
 import { classifyUpstreamHttpError, isUpstreamHttpStatus, responsesInputItemCount } from '@cindy/model-compat';
 import { installResponseGuard } from './response-guard.js';
 import { collectRecoverableBody, reserveAttachmentTransferDisk, type RecoverableBodyDiagnostics } from './oversized-attachments.js';
@@ -919,16 +919,40 @@ interface DeltaForward {
   retried: boolean;
 }
 
-async function forward(
+interface ForwardClient {
+  clientRes: ServerResponse;
+  logger: ProxyLogger;
+  reqId: number;
+  forwardLifecycle?: ForwardLifecycleObserver | null;
+}
+
+function failForward({ clientRes, logger, reqId, forwardLifecycle }: ForwardClient): void {
+  if (clientRes.destroyed || clientRes.writableEnded) return;
+  const error = new Error('The upstream request could not be dispatched.');
+  try { forwardLifecycle?.onFailure?.('request-error'); }
+  catch { }
+  try { logger.warn?.('upstream dispatch failed', { reqId, code: 'upstream_dispatch_failed' }); }
+  catch { }
+  if (clientRes.headersSent) {
+    clientRes.destroy(error);
+    return;
+  }
+  clientRes.writeHead(502, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  clientRes.end(JSON.stringify({ error: { type: 'proxy_error', code: 'upstream_dispatch_failed', message: error.message } }));
+}
+
+function forward(...args: Parameters<typeof sendForward>): void {
+  void sendForward(...args).catch(() => failForward(args[0]));
+}
+
+async function sendForward(
+  client: ForwardClient,
   target: UpstreamTarget,
   method: string,
   path: string,
   headers: Record<string, string>,
-  body: Buffer,
-  clientRes: ServerResponse,
-  logger: ProxyLogger,
+  body: Buffer | undefined,
   recoveryRules: readonly RecoveryRule[],
-  reqId: number,
   canRetry = true,
   overrideTarget?: UpstreamTarget,
   headerOverride?: Record<string, string>,
@@ -943,13 +967,14 @@ async function forward(
   threadMintedIdCache?: Map<string, Set<string>> | null,
   requestDeclaredStream = false,
   beforeRetry?: () => Promise<boolean>,
-  forwardLifecycle?: ForwardLifecycleObserver | null,
   recoverUpstreamOversized?: (body: Buffer, signal: AbortSignal, error: () => RequestSizeError) => Promise<Buffer | null>,
   recoverRequestSize?: (body: Buffer, error: ReturnType<typeof classifyRequestSizeError>, signal: AbortSignal, ctx?: RequestTransformCtx) => Promise<Buffer | null>,
   requestContext?: RequestTransformCtx,
   deltaForward?: DeltaForward,
   deltaRetryMode?: 'refresh' | 'cooldown',
 ): Promise<void> {
+  const { clientRes, logger, reqId, forwardLifecycle } = client;
+  if (!body) return;
   const notifyForwardLifecycle = (notify: () => void): void => {
     try {
       notify();
@@ -1004,54 +1029,66 @@ async function forward(
 
   let delta: DeltaDispatch | undefined;
   let validateDeltaContext: (() => boolean) | undefined;
-  if (!routedQuery && deltaForward && requestContext && deltaRetryMode !== 'cooldown' && canSendDelta(method, upstreamPath, actualHeaders, body)) {
+  if (deltaForward && requestContext && deltaRetryMode !== 'cooldown' &&
+    !hasDuplicateDeltaCredentials(Object.keys(headerOverride ?? {})) &&
+    canSendDelta(method, upstreamPath, actualHeaders, body)) {
     const context = {
       request: requestContext,
       route: deltaForward.route,
       upstreamBase: formatUpstreamBase(actualTarget),
       headers: actualHeaders,
     };
-    try {
-      const managed = deltaForward.resolve(context);
-      const model = managed && requestModelHint(body).model;
-      if (managed && model && managedDeltaRoute(context.upstreamBase, managed.endpoint, actualHeaders, managed.credential)) {
-        delta = await requestDeltas.prepare({
-          ...managed, upstream: context.upstreamBase, path: upstreamPath, model, body,
-          forceFull: deltaForward.retried,
-        });
-        validateDeltaContext = () => {
-          try {
-            const current = deltaForward.resolve(context);
-            return !!current && current.gateway === managed.gateway && current.credential === managed.credential
-              && current.endpoint === managed.endpoint && current.identity === managed.identity;
-          } catch {
-            return false;
-          }
-        };
-      }
-    } catch {
-      delta = undefined;
+    const readDeltaContext = () => {
+      try { return deltaForward.resolve(context); }
+      catch { return null; }
+    };
+    const managed = readDeltaContext();
+    let model: string | undefined;
+    const eligible = managed && managedDeltaRoute(context.upstreamBase, managed.endpoint, actualHeaders, managed.credential)
+      ? managed : null;
+    if (eligible) {
+      try { model = requestModelHint(body).model; }
+      catch { }
     }
-    if (delta && beforeRetry) {
+    if (eligible && model) {
+      const managed = eligible;
+      const generation = requestDeltas.selectGateway(managed.gateway, managed.credential);
+      validateDeltaContext = () => {
+        const current = readDeltaContext();
+        return requestDeltas.isCurrentGeneration(generation) && !!current &&
+          current.gateway === managed.gateway && current.credential === managed.credential &&
+          current.endpoint === managed.endpoint && current.identity === managed.identity;
+      };
+      delta = await requestDeltas.prepare({
+        ...managed, upstream: context.upstreamBase, path: upstreamPathname, query: upstreamQuery, model, body,
+        forceFull: deltaForward.retried,
+      }, generation);
       try {
-        if (!(await beforeRetry())) return;
+        if (beforeRetry && !(await beforeRetry())) {
+          notifyForwardLifecycle(() => forwardLifecycle?.onFailure?.('retry-rejected'));
+          return;
+        }
       } catch {
+        notifyForwardLifecycle(() => forwardLifecycle?.onFailure?.('retry-error'));
         respondRoutingFailure(clientRes, logger, reqId, 503, 'dispatch revalidation failed', new Error('dispatch revalidation failed'));
         return;
       }
-    }
-    if (delta && !validateDeltaContext?.()) {
-      requestDeltas.invalidate(delta);
-      delta = undefined;
+      if (clientRes.destroyed || clientRes.writableEnded) return;
+      if (!validateDeltaContext()) {
+        notifyForwardLifecycle(() => forwardLifecycle?.onFailure?.('request-error'));
+        respondRoutingFailure(clientRes, logger, reqId, 503, 'dispatch revalidation failed', new Error('dispatch context changed'));
+        return;
+      }
     }
   }
   if (clientRes.destroyed || clientRes.writableEnded) return;
 
   if (delta && !requestDeltas.markSent(delta)) delta = undefined;
   const bodyBytes = body.length;
-  const wireBody = delta?.wireBody ?? body;
+  let wireBody: Buffer | undefined = delta?.wireBody ?? body;
   if (delta) delta.wireBody = undefined;
   let pendingBody: Buffer | undefined = body;
+  body = undefined;
   let activeRecoverOversized = recoverUpstreamOversized;
   let activeRecoverSize = recoverRequestSize;
   let activeBeforeRetry = beforeRetry;
@@ -1095,7 +1132,17 @@ async function forward(
       }
     }
   }
-  const upstreamReq = reqFn(upstreamOptions);
+  if (forwardLifecycle?.onStart) {
+    notifyForwardLifecycle(() => forwardLifecycle.onStart?.());
+  }
+  let upstreamReq: ClientRequest;
+  try {
+    upstreamReq = reqFn(upstreamOptions);
+  } catch (error) {
+    if (delta) requestDeltas.invalidate(delta);
+    releasePendingBody();
+    throw error;
+  }
   const upstreamStartedAt = Date.now();
   let receivedBytes = 0;
   let lastChunkBytes = 0;
@@ -1105,10 +1152,6 @@ async function forward(
     lastChunkBytes = chunk.length;
     lastChunkAt = Date.now();
   };
-  if (forwardLifecycle?.onStart) {
-    notifyForwardLifecycle(() => forwardLifecycle.onStart?.());
-  }
-
   let clientAborted = false;
   let proxyDestroyedClient = false;
   let upstreamFailureHandled = false;
@@ -1193,7 +1236,6 @@ async function forward(
         deltaForward.retried = true;
         if (rejection === 'cooldown') requestDeltas.cooldown(delta);
         const fullBody = pendingBody;
-        const rejected = delta;
         const validate = activeBeforeRetry;
         const recoverOversized = activeRecoverOversized;
         const recoverSize = activeRecoverSize;
@@ -1204,18 +1246,19 @@ async function forward(
         void (async () => {
           if (validate && !(await validate())) return;
           if (clientRes.destroyed || clientRes.writableEnded) return;
-          if (!requestDeltas.isCurrentGeneration(rejected) || !validateDeltaContext?.()) {
+          if (!validateDeltaContext?.()) {
+            notifyForwardLifecycle(() => forwardLifecycle?.onFailure?.('retry-rejected'));
             respondRoutingFailure(clientRes, logger, reqId, 503, 'dispatch revalidation failed', new Error('dispatch context changed'));
             return;
           }
-          await forward(
-            target, method, path, headers, fullBody, clientRes, logger,
-            recoveryRules, reqId, canRetry, overrideTarget, headerOverride, headerDelete,
+          forward(
+            client, target, method, path, headers, fullBody,
+            recoveryRules, canRetry, overrideTarget, headerOverride, headerDelete,
             responseObserver, transformResponse, rewriteErrorResponse, clientModel, outboundProxy,
             pathOverride, responseToolUseIds, threadMintedIdCache, requestDeclaredStream,
-            validate, forwardLifecycle, recoverOversized, recoverSize, requestContext, deltaForward, rejection,
+            validate, recoverOversized, recoverSize, requestContext, deltaForward, rejection,
           );
-        })().catch(() => finishClientAfterUpstreamFailure(new Error('Request retry could not be dispatched.')));
+        })().catch(() => failForward(client));
         return;
       }
     }
@@ -1301,11 +1344,11 @@ async function forward(
           });
           releasePendingBody();
           forward(
-            target, method, path, headers, recovered, clientRes, logger,
-            recoveryRules, reqId, false, overrideTarget, headerOverride,
+            client, target, method, path, headers, recovered,
+            recoveryRules, false, overrideTarget, headerOverride,
             headerDelete, responseObserver, transformResponse, rewriteErrorResponse, clientModel,
             outboundProxy, pathOverride, responseToolUseIds, threadMintedIdCache,
-            requestDeclaredStream, beforeRetryFn, forwardLifecycle,
+            requestDeclaredStream, beforeRetryFn,
             undefined, undefined, requestContext, deltaForward,
           );
           return;
@@ -1412,11 +1455,11 @@ async function forward(
               });
               releasePendingBody();
               forward(
-                target, method, path, headers, recovered, clientRes, logger,
-                recoveryRules, reqId, false, overrideTarget, headerOverride,
+                client, target, method, path, headers, recovered,
+                recoveryRules, false, overrideTarget, headerOverride,
                 headerDelete, responseObserver, transformResponse, rewriteErrorResponse, clientModel,
                 outboundProxy, pathOverride, responseToolUseIds, threadMintedIdCache,
-                requestDeclaredStream, beforeRetryFn, forwardLifecycle,
+                requestDeclaredStream, beforeRetryFn,
                 undefined, undefined, requestContext, deltaForward,
               );
               return;
@@ -1461,15 +1504,13 @@ async function forward(
           releasePendingBody();
           const retry = (): void => {
             forward(
+              client,
               target,
               method,
               path,
               headers,
               retryBody,
-              clientRes,
-              logger,
               rule.followUpRule ? [rule.followUpRule] : recoveryRules,
-              reqId,
               rule.followUpRule !== undefined,
               overrideTarget,
               headerOverride,
@@ -1484,7 +1525,6 @@ async function forward(
               threadMintedIdCache,
               requestDeclaredStream,
               beforeRetryFn,
-              forwardLifecycle,
               undefined, undefined, requestContext, deltaForward,
             );
           };
@@ -2092,7 +2132,18 @@ async function forward(
     upstreamReq.destroy(new Error('upstream socket timeout'));
   });
 
-  upstreamReq.end(wireBody);
+  try {
+    upstreamReq.end(wireBody);
+  } catch (error) {
+    if (delta) requestDeltas.invalidate(delta);
+    releasePendingBody();
+    upstreamResponseTerminal = 'error';
+    upstreamFailureHandled = true;
+    upstreamReq.destroy();
+    throw error;
+  } finally {
+    wireBody = undefined;
+  }
 }
 
 function requestModelHint(body: Buffer): { model?: string } {
@@ -2604,7 +2655,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     sizeControlEnabled: boolean;
     recoverOversized: OversizedRecoveryFn;
     decodedAtIngress?: boolean;
-    hasContentLength?: boolean;
+    hasDuplicateCredentials?: boolean;
   }
 
   const prepareInboundRequest = async (
@@ -3565,7 +3616,9 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       sizeControlEnabled,
       recoverOversized,
       decodedAtIngress,
-      hasContentLength: req.headers['content-length'] !== undefined,
+      hasDuplicateCredentials: (req.headersDistinct.authorization?.length ?? 0) > 1
+        || (req.headersDistinct['x-api-key']?.length ?? 0) > 1
+        || hasDuplicateDeltaCredentials(Object.keys(headers)),
     };
   };
 
@@ -3595,7 +3648,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       sizeControlEnabled,
       recoverOversized,
       decodedAtIngress,
-      hasContentLength,
+      hasDuplicateCredentials,
     } = prepared;
     const { reqId } = requestCtx;
 
@@ -3623,15 +3676,13 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
 
     if (kind === 'simple') {
       forward(
+        { clientRes: res, logger, reqId, forwardLifecycle: guardForwardLifecycleObserver(decision?.forwardLifecycle) },
         route.target,
         method,
         url,
         headers,
         outBody,
-        res,
-        logger,
         opts.recoveryRules ?? [],
-        reqId,
         true,
         route.overrideTarget,
         effectiveHeaderOverride,
@@ -3646,7 +3697,6 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         undefined,
         false,
         beforeRetry,
-        guardForwardLifecycleObserver(decision?.forwardLifecycle),
       );
       return;
     }
@@ -3742,15 +3792,13 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     };
 
     forward(
+      { clientRes: res, logger, reqId, forwardLifecycle },
       route.target,
       method,
       url,
       headers,
       outBody,
-      res,
-      logger,
       opts.recoveryRules ?? [],
-      reqId,
       true,
       route.overrideTarget,
       effectiveHeaderOverride,
@@ -3768,7 +3816,6 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       threadMintedIdCache,
       requestDeclaredStream,
       beforeRetry,
-      forwardLifecycle,
       sizeControlEnabled && requestSizeController
         ? async (body, signal, readError) => {
           await new Promise<void>(resolve => setImmediate(resolve));
@@ -3783,11 +3830,11 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       requestSizeController && !sizeControlEnabled ? undefined : requestSizeController
         ? recoverSize : opts.requestSizeRetry,
       requestCtx,
-      opts.resolveDeltaContext && hasContentLength ? { resolve: opts.resolveDeltaContext, route: decision, retried: false } : undefined,
+      opts.resolveDeltaContext && !hasDuplicateCredentials ? { resolve: opts.resolveDeltaContext, route: decision, retried: false } : undefined,
     );
   };
 
-  const server: Server = createServer(async (req, res) => {
+  const server: Server = createServer((req, res) => {
     inflight++;
     const reqId = ++reqIdSeq;
     const settlement = createTransformSettlement(transforms, reqId, logger);
@@ -3805,13 +3852,16 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       onSettled();
     });
 
-    const prepared = await prepareInboundRequest(req, res, reqId, replayStore)
-      .finally(() => settlement.setTransformsCompleted(true));
-    if (!prepared) {
-      void replayStore.release();
-      return;
-    }
-    dispatchPreparedForward(prepared, res, settlement, replayStore);
+    void prepareInboundRequest(req, res, reqId, replayStore)
+      .finally(() => settlement.setTransformsCompleted(true))
+      .then(prepared => {
+        if (!prepared) {
+          void replayStore.release();
+          return;
+        }
+        dispatchPreparedForward(prepared, res, settlement, replayStore);
+      })
+      .catch(() => failForward({ clientRes: res, logger, reqId }));
   });
 
   const threadMintedIdCache = new Map<string, Set<string>>();

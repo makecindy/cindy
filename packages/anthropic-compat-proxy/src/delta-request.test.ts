@@ -86,6 +86,13 @@ async function dispatch(store: RequestDeltaStore, input: Parameters<RequestDelta
 }
 
 describe('delta request scope', () => {
+  it('requires matching credentials across differently cased final header names', () => {
+    expect(managedDeltaRoute(gateway, gateway, { Authorization: 'Bearer second', 'x-api-key': 'first' }, 'first')).toBe(false);
+    expect(managedDeltaRoute(gateway, gateway, { Authorization: 'Bearer first', 'X-API-Key': 'first' }, 'first')).toBe(true);
+    expect(managedDeltaRoute(gateway, gateway, { authorization: 'Bearer first', Authorization: 'Bearer first' }, 'first')).toBe(false);
+    expect(managedDeltaRoute(gateway, gateway, { Authorization: 'Basic first', 'X-API-Key': 'first' }, 'first')).toBe(false);
+  });
+
   it('matches the final origin, base path, query and outbound credentials', () => {
     const managed = gateway + '/v1?version=1';
     expect(managedDeltaRoute(managed, managed, { authorization: 'Bearer fake-key' }, 'fake-key')).toBe(true);
@@ -154,6 +161,15 @@ describe('delta request scope', () => {
     byteLimited.settle(other, payload, 200, version());
     expect((await dispatch(byteLimited, context))?.sentDelta).toBe(false);
     byteLimited.clear();
+  });
+
+  it('rejects one body above the entry limit even when the shared budget can hold it', async () => {
+    const store = new RequestDeltaStore(128 * 1024 * 1024);
+    const oversized = Buffer.allocUnsafe(67_108_865);
+    const sent = (await dispatch(store, { ...context, body: oversized }))!;
+    store.settle(sent, oversized, 200, version());
+    expect((await dispatch(store, context))?.sentDelta).toBe(false);
+    store.clear();
   });
 
   it('owns the cached bytes of a sliced body and refuses to cache large entries', async () => {

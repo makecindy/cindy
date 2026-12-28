@@ -9,6 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createResponsesChatHandler, translateResponsesRequest } from '@cindy/responses-chat-bridge';
+import type { ProxyOptions } from '@cindy/anthropic-compat-proxy';
+import { beginAppSessionBoundary } from '../../appSessionState.js';
 import { createResponsesAnthropicHandler } from '@cindy/responses-anthropic-bridge';
 
 vi.mock('../../mcp-integrations/codexEnvironment.desktop.js', () => ({ hasAttestedCodexDescendantMcpContext: () => false, canCodexDescendantCallGhost: async () => false, getAttestedCodexDescendantWorkingDir: () => undefined }));
@@ -3614,6 +3616,53 @@ describe('codex proxy host', () => {
   afterEach(() => {
     delete process.env.XDT_CODEX_PROXY_DUMP_TRANSFORMED_BODY;
     if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('resolves Codex delta context from bound threads and the current managed route', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.gatewayBaseUrl = 'http://127.0.0.1:43211';
+    let credential = 'fixture-key';
+    host.setCodexProxyGatewayKeyReader(() => credential);
+    host.registerComposed('delta-task', 'delta-parent', 'instruction fixture');
+    expect(host.registerChildThread('delta-parent', 'delta-child')).toBe(true);
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210', dispose: async () => {},
+    });
+    await host.ensureCodexProxyReady();
+    try {
+      const options = mockState.createAnthropicCompatProxy.mock.calls[0][0] as ProxyOptions;
+      const resolve = options.resolveDeltaContext!;
+      expect(resolve).toBeTypeOf('function');
+      const input = (thread: string) => ({
+        request: { reqId: 1, method: 'POST', url: '/v1/responses', headers: { 'thread-id': thread } },
+        route: null,
+        upstreamBase: 'http://127.0.0.1:43211/v1',
+        headers: { authorization: `Bearer ${credential}` },
+      });
+      const parent = resolve(input('delta-parent'));
+      const child = resolve(input('delta-child'));
+      expect(parent).toMatchObject({ gateway: 'http://127.0.0.1:43211', endpoint: 'http://127.0.0.1:43211/v1', credential });
+      expect(child?.identity).toBeDefined();
+      expect(child?.identity).not.toBe(parent?.identity);
+      expect(resolve(input('delta-unknown'))).toBeNull();
+      expect(resolve({ ...input('delta-parent'), route: { upstreamOverride: 'https://custom.invalid' } })).toBeNull();
+      expect(resolve({
+        ...input('delta-parent'),
+        request: { ...input('delta-parent').request, headers: {
+          'x-openai-subagent': 'guardian',
+          'x-codex-parent-thread-id': 'delta-parent',
+          'x-client-request-id': 'delta-parent',
+        } },
+      })).toBeNull();
+
+      const release = beginAppSessionBoundary();
+      try { expect(resolve(input('delta-parent'))).toBeNull(); }
+      finally { release(); }
+      credential = 'rotated-fixture';
+      expect(resolve(input('delta-parent'))?.credential).toBe(credential);
+    } finally {
+      await host.disposeCodexProxy();
+    }
   });
 
   it('returns loopback root endpoint when proxy is ready (proxy 按 model 拼上游 path)', async () => {

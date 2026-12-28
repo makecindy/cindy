@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { requestDeltas } from '../../../../packages/anthropic-compat-proxy/src/delta-request.ts';
 import fs from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
@@ -59,8 +61,8 @@ async function fixture(t, owner) {
     setGatewayKey: key => { gatewayKey = key; } };
 }
 
-const post = (runtime, headers, body = { model: 'claude-sonnet-4-5', max_tokens: 8, messages: [{ role: 'user', content: 'hi' }] }) =>
-  fetch(new URL('/v1/messages', runtime.endpoint()), { method: 'POST',
+const post = (runtime, headers, body = { model: 'claude-sonnet-4-5', max_tokens: 8, messages: [{ role: 'user', content: 'hi' }] }, url = '/v1/messages') =>
+  fetch(new URL(url, runtime.endpoint()), { method: 'POST',
     headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', ...headers }, body: JSON.stringify(body) });
 
 function upgradeStatus(endpoint, headers = []) {
@@ -111,6 +113,88 @@ test('the Host loopback proxy listens on 127.0.0.1 and admits only the credentia
   assert.equal(await upgradeStatus(runtime.endpoint(), [`x-api-key: ${GATEWAY_KEY}`]), 'HTTP/1.1 426 Upgrade Required');
   assert.equal(env.upgrades(), 0);
 });
+
+test('real Claude and Pi host routes negotiate delta only for authenticated managed sessions', { timeout: TEST_TIMEOUT_MS }, async t => {
+  t = lifoCleanup(t);
+  const env = await fixture(t, 'claude-pi-delta-host');
+  const runtime = await env.start();
+  const input = { model: 'claude-sonnet-4-5', max_tokens: 8, messages: [{ role: 'user', content: randomBytes(800_000).toString('base64') }] };
+  const claude = { 'x-api-key': GATEWAY_KEY, authorization: `Bearer ${GATEWAY_KEY}`, 'x-claude-code-session-id': 'sdk-delta' };
+  const send = async headers => {
+    const response = await post(runtime, headers, input, '/v1/messages?beta=true');
+    assert.equal(response.status, 200);
+    await response.text();
+    return env.requests.at(-1);
+  };
+  assert.equal((await send(claude)).headers['x-delta-accept'], undefined);
+  env.tasks.set('sdk-delta', 'claude-task');
+  const verified = await send(claude);
+  assert.equal(verified.url, '/v1/messages?beta=true');
+  assert.equal(verified.headers['x-delta-accept'], '1');
+  assert.equal(verified.headers['x-api-key'], GATEWAY_KEY);
+  assert.equal(verified.headers.authorization, `Bearer ${GATEWAY_KEY}`);
+  assert.equal((await send(claude)).headers['x-delta-session'], verified.headers['x-delta-session']);
+  assert.equal((await send({ ...claude, authorization: 'Bearer different-fixture' })).headers['x-delta-accept'], undefined);
+  env.tasks.set('sdk-delta', 'remapped-task');
+  assert.notEqual((await send(claude)).headers['x-delta-session'], verified.headers['x-delta-session']);
+
+  const rootHeaders = { 'x-cindy-pi-session-id': 'pi-task', 'x-cindy-pi-session-token': 'main-fixture', 'x-api-key': GATEWAY_KEY };
+  const childHeaders = { ...rootHeaders, 'x-cindy-pi-session-token': 'child-fixture' };
+  const release = runtime.registerPiProxySession('pi-task', 'main-fixture');
+  t.after(release);
+  t.after(runtime.registerPiProxySession('pi-task', 'child-fixture', () => null, { scope: 'subagent-route' }));
+  const root = await send(rootHeaders);
+  assert.equal(root.headers['x-delta-accept'], '1');
+  assert.equal(root.headers['x-cindy-pi-session-token'], undefined);
+  const child = await send(childHeaders);
+  assert.equal(child.headers['x-delta-accept'], '1');
+  assert.equal(child.headers['x-cindy-pi-session-token'], undefined);
+  assert.notEqual(child.headers['x-delta-session'], root.headers['x-delta-session']);
+  assert.equal((await send(rootHeaders)).headers['x-delta-session'], root.headers['x-delta-session']);
+  release();
+  t.after(runtime.registerPiProxySession('pi-task', 'main-fixture'));
+  const restarted = await send(rootHeaders);
+  assert.equal(restarted.headers['x-delta-accept'], '1');
+  assert.notEqual(restarted.headers['x-delta-session'], root.headers['x-delta-session']);
+});
+
+for (const change of ['key', 'account', 'Pi re-registration']) {
+  test(`real host stops an in-flight delta preparation after ${change}`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    const mocks = t.mock;
+    t = lifoCleanup(t);
+    const env = await fixture(t, 'delta-preparation-owner');
+    const runtime = await env.start();
+    const input = { model: 'claude-sonnet-4-5', max_tokens: 8, messages: [{ role: 'user', content: randomBytes(800_000).toString('base64') }] };
+    const headers = { 'x-api-key': GATEWAY_KEY, 'x-cindy-pi-session-id': 'pi-task', 'x-cindy-pi-session-token': 'registration-fixture' };
+    const release = runtime.registerPiProxySession('pi-task', 'registration-fixture');
+    t.after(release);
+    const send = () => post(runtime, headers, input, '/v1/messages?beta=true');
+    const seed = await send();
+    assert.equal(seed.status, 200);
+    await seed.text();
+    assert.equal(env.requests[0].headers['x-delta-accept'], '1');
+    const prepare = requestDeltas.prepare.bind(requestDeltas);
+    const mock = mocks.method(requestDeltas, 'prepare', async (body, generation) => {
+      const pending = prepare(body, generation);
+      if (change === 'key') env.setGatewayKey('rotated-fixture-key');
+      if (change === 'account') configureHostOwner({ userDataDir: env.profile, ownerId: 'next-delta-preparation-owner' });
+      if (change === 'Pi re-registration') {
+        release();
+        t.after(runtime.registerPiProxySession('pi-task', 'registration-fixture'));
+      }
+      return await pending;
+    });
+    try {
+      const response = await send();
+      assert.equal(response.status, 503);
+      await response.text();
+      assert.equal(mock.mock.callCount(), 1);
+      assert.equal(env.requests.length, 1);
+    } finally {
+      mock.mock.restore();
+    }
+  });
+}
 
 test('the public provider placeholder is not an inbound credential on the Host', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
