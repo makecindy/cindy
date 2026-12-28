@@ -180,7 +180,11 @@ export async function prepareClaudeWorkerProjectDirectories(sessionId: string, s
       skipped: summarizeSkippedDirectories(grants.skippedProjectDefaults),
     });
   }
-  if (!grants?.projectDefaults.length) return;
+  if (
+    !grants ||
+    (!grants.projectDefaults.length && isDeepStrictEqual(grants.write, start.writableDirs ?? []))
+  )
+    return;
   grants.assertCurrent();
   Object.assign(start, directoryGrantsForRuntime(grants.read), { writableDirs: grants.write });
   inheritedStartOwners.set(start, getDataOwnerLifetime());
@@ -230,8 +234,13 @@ export async function applyProjectDirectoriesForTurn(session: Session, start?: R
       directories: read.filter(dir => projectDefaults.some(item => item.access === 'read' && item.path === dir)),
     } : undefined);
   assertCurrent();
-  inheritedSessions.set(session, !row.remoteHostId && projectDefaults.length > 0 ? {
-    activeDirs: write,
-    projectDirs: projectWrites,
-  } : null);
+  inheritedSessions.set(
+    session,
+    !row.remoteHostId && (projectDefaults.length > 0 || skippedProjectDefaults.length > 0)
+      ? {
+          activeDirs: write,
+          projectDirs: projectWrites,
+        }
+      : null,
+  );
 }

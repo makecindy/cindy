@@ -829,11 +829,60 @@ it('allows sending when the sole additional directory is missing and still block
     await expect(applyProjectDirectoriesForTurn(session)).resolves.toBeUndefined();
     expect(observed).toEqual({ read: [reference], write: [] });
 
+    const replay = await applyRemoteDirectoryGrantUpdate(
+      'writableDirs',
+      [parent],
+      { setWritableDirs: createTaskWritableDirsUpdater(session), setExtraDirs: vi.fn() },
+      {
+        validate: async (valid) => ({ valid, rejected: [] }),
+        readExtraDirs: async () => JSON.parse(String(h.row!.extraDirs)),
+        readWritableDirs: async () => JSON.parse(String(h.row!.writableDirs)),
+        excludeConflicts: async (candidates) => [...candidates],
+        persist: vi.fn(),
+        terminate: vi.fn(),
+      },
+    );
+    expect(replay.changed).toBe(false);
+    expect(observed.write).toEqual([]);
+
+    await setProjectDirectories(`local:${main}`, [], () => {});
+    await expect(applyProjectDirectoriesForTurn(session)).resolves.toBeUndefined();
+    expect(observed).toEqual({ read: [reference], write: [parent] });
+
     h.row = { ...h.row, extraDirs: JSON.stringify([reference]), writableDirs: '[]' };
     await expect(applyProjectDirectoriesForTurn(session)).resolves.toBeUndefined();
     expect(observed).toEqual({ read: [reference], write: [] });
   } finally {
     await rm(parent, { recursive: true, force: true });
+  }
+});
+
+it('rejects a saved directory replaced by a symlink pointing beneath a regular file', async () => {
+  const replaced = await mkdtemp(path.join(h.root, 'symlink-enotdir-'));
+  const blockerFile = path.join(h.root, 'symlink-enotdir-file');
+  await writeFile(blockerFile, 'regular-file');
+  await setProjectDirectories(`local:${main}`, [{ path: replaced, access: 'read' }], () => {});
+  await rm(replaced, { recursive: true, force: true });
+  await symlink(
+    path.join(blockerFile, 'child'),
+    replaced,
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
+  h.row = { ...h.row, projectDir: main, workingDir: main, extraDirs: '[]', writableDirs: '[]' };
+  const session = {
+    id: 'symlink-enotdir-session',
+    capabilities,
+    setExtraDirs: vi.fn(),
+    setWritableDirs: vi.fn(),
+  } as unknown as Session;
+
+  try {
+    await expect(applyProjectDirectoriesForTurn(session)).rejects.toThrow('TARGET_CHANGED');
+    expect(session.setExtraDirs).not.toHaveBeenCalled();
+    expect(session.setWritableDirs).not.toHaveBeenCalled();
+  } finally {
+    await rm(replaced, { recursive: true, force: true });
+    await rm(blockerFile, { recursive: true, force: true });
   }
 });
 

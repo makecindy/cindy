@@ -70,14 +70,12 @@ async function resolveDirectory(
     } catch (error) {
       const code = allowMissing ? missingDirectoryErrorCode(error) : null;
       if (code) {
-        if (code === 'ENOENT') {
-          const link = await fs.lstat(directory).catch(() => null);
-          if (link?.isSymbolicLink())
-            throwIpcError(
-              'WRITABLE_DIRECTORY_TARGET_CHANGED',
-              'Project directory target changed',
-            );
-        }
+        const link = await fs.lstat(directory).catch(() => null);
+        if (link?.isSymbolicLink())
+          throwIpcError(
+            'WRITABLE_DIRECTORY_TARGET_CHANGED',
+            'Project directory target changed',
+          );
         return { status: 'missing', code };
       }
       throw error;
