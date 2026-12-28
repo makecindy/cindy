@@ -79,6 +79,9 @@ test('a problem that is visible beforehand never starts a stop', async () => {
     { readEndpoint: () => ({ state: 'absent' as const }) },
     { readEndpoint: () => ({ state: 'invalid' as const }) },
     { otherDesktopRunning: async () => true },
+    { otherDesktopRunning: async () => { throw new Error('EBUSY'); } },
+    { profileUsesHost: () => { throw new Error('EPERM'); } },
+    { lockFree: () => { throw new Error('EPERM'); } },
   ]) {
     const attempt = host(blocked);
     assert.equal(await attempt.outcome(), 'notStarted');

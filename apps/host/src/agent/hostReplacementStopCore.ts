@@ -57,15 +57,16 @@ export async function stopHostForReplacement(
   request: ReplacementStopRequest,
   ports: ReplacementStopPorts,
 ): Promise<ReplacementStopOutcome> {
-  if (!ports.profileUsesHost() || ports.lockFree()) return 'notRunning';
-  const found = ports.readEndpoint();
-  if (found.state !== 'present') return 'notStarted';
-  if (request.mode === 'check') {
-    try { return await ports.tasksRunning(found.endpoint) ? 'busy' : 'idle'; }
-    catch { return 'notStarted'; }
-  }
-  if (await ports.otherDesktopRunning()) return 'notStarted';
-  const result = await ports.stop(found.endpoint, request);
+  let endpoint: Endpoint;
+  try {
+    if (!ports.profileUsesHost() || ports.lockFree()) return 'notRunning';
+    const found = ports.readEndpoint();
+    if (found.state !== 'present') return 'notStarted';
+    endpoint = found.endpoint;
+    if (request.mode === 'check') return await ports.tasksRunning(endpoint) ? 'busy' : 'idle';
+    if (await ports.otherDesktopRunning()) return 'notStarted';
+  } catch { return 'notStarted'; }
+  const result = await ports.stop(endpoint, request);
   if (result.status === 'stopped') return ports.cleanExitRecorded() ? 'stopped' : 'restartRequired';
   if (result.status === 'timeout') return 'restartRequired';
   if (result.reason === 'tasks_running') return 'busy';

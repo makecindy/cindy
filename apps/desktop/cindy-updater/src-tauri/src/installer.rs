@@ -234,87 +234,20 @@ fn abandon_retry_with(
     Ok(())
 }
 
-fn run_inner<F: FnMut(InstallerEvent)>(
-    args: &CliArgs,
-    attempt: &mut AttemptState,
-    emit: &mut F,
-) -> anyhow::Result<()> {
-    logger::info(format!(
-        "[installer] zip={} app_dir={} exe_name={} pid={}",
-        args.zip.display(),
-        args.app_dir.display(),
-        args.exe_name,
-        args.pid
-    ));
-
-    emit(InstallerEvent::Phase(
-        Phase::Waiting,
-        format!("等待 PID {} 退出…", args.pid),
-    ));
-    let is_retry = args.zip == retry_archive(args);
-    let exited = is_retry || pid_wait::wait_for_exit(args.pid, PID_WAIT_TIMEOUT);
-    if !exited {
-        anyhow::bail!("主程序在 60 秒内没有退出，更新中止");
-    }
-    attempt.app_stopped = true;
-    std::thread::sleep(FS_SETTLE_DELAY);
-
-    if is_retry {
-        if let Err(error) = ensure_retry_processes_closed(args) {
-            attempt.app_stopped = false;
-            return Err(anyhow::Error::msg(error));
-        }
-    }
-    let host_stopped = stop_background_host(args, attempt, emit)?;
-    if !is_retry || host_stopped {
-        terminate_appdir_processes(&args.app_dir, emit)?;
-    }
-
-    match needs_elevation(&args.app_dir) {
-        Ok(true) if !args.elevated => {
-            logger::info(format!(
-                "[elevate] app_dir {} not user-writable, requesting UAC elevation",
-                args.app_dir.display()
-            ));
-            emit(InstallerEvent::Phase(
-                Phase::RequestingElevation,
-                "需要管理员权限，请在弹出的 UAC 提示中点击「是」…".into(),
-            ));
-            match self_elevate(args) {
-                Ok(()) => {
-                    logger::info("[elevate] elevated child spawned, exiting original updater");
-                    std::process::exit(0);
-                }
-                Err(ElevateError::UserCancelled) => {
-                    anyhow::bail!("用户取消了管理员授权，更新已取消");
-                }
-                Err(ElevateError::Other(e)) => {
-                    anyhow::bail!("请求管理员权限失败：{}", e);
-                }
-            }
-        }
-        Ok(true) => {
-            anyhow::bail!(
-                "无法写入安装目录 {} (已使用管理员权限)。可能被杀软或其他进程锁定，请将该目录加入杀软白名单后重试",
-                args.app_dir.display()
-            );
-        }
-        Ok(false) => {
-        }
-        Err(e) => {
-            logger::warn(format!(
-                "[elevate] probe inconclusive ({}); proceeding without elevation",
-                e
-            ));
-        }
-    }
-
+fn write_update_lock(args: &CliArgs, attempt: &mut AttemptState) -> io::Result<()> {
     if let Some(parent) = args.lock.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    fs::write(&args.lock, b"updating")?;
+    fs::write(&args.lock, format!("updating {}", std::process::id()))?;
     attempt.lock_written = true;
+    Ok(())
+}
 
+fn stage_update<F: FnMut(InstallerEvent)>(
+    args: &CliArgs,
+    attempt: &mut AttemptState,
+    emit: &mut F,
+) -> anyhow::Result<(std::path::PathBuf, std::path::PathBuf)> {
     let (extract_dir, backup_dir) = staging_dirs(args);
     remove_staging_dir(&extract_dir)?;
     remove_staging_dir(&backup_dir)?;
@@ -361,6 +294,97 @@ fn run_inner<F: FnMut(InstallerEvent)>(
             pct,
         ));
     })?;
+    Ok((extract_dir, backup_dir))
+}
+
+fn run_inner<F: FnMut(InstallerEvent)>(
+    args: &CliArgs,
+    attempt: &mut AttemptState,
+    emit: &mut F,
+) -> anyhow::Result<()> {
+    logger::info(format!(
+        "[installer] zip={} app_dir={} exe_name={} pid={}",
+        args.zip.display(),
+        args.app_dir.display(),
+        args.exe_name,
+        args.pid
+    ));
+
+    emit(InstallerEvent::Phase(
+        Phase::Waiting,
+        format!("等待 PID {} 退出…", args.pid),
+    ));
+    let is_retry = args.zip == retry_archive(args);
+    let exited = is_retry || pid_wait::wait_for_exit(args.pid, PID_WAIT_TIMEOUT);
+    if !exited {
+        anyhow::bail!("主程序在 60 秒内没有退出，更新中止");
+    }
+    attempt.app_stopped = true;
+    std::thread::sleep(FS_SETTLE_DELAY);
+
+    if is_retry {
+        if let Err(error) = ensure_retry_processes_closed(args) {
+            attempt.app_stopped = false;
+            return Err(anyhow::Error::msg(error));
+        }
+    }
+    let mut staged = None;
+    if !args.elevated && background_host_running(&args.app_dir) {
+        write_update_lock(args, attempt)?;
+        staged = Some(stage_update(args, attempt, emit)?);
+    }
+    let host_stopped = stop_background_host(args, attempt, emit)?;
+    if !is_retry || host_stopped {
+        terminate_appdir_processes(&args.app_dir, emit)?;
+    }
+
+    match needs_elevation(&args.app_dir) {
+        Ok(true) if !args.elevated => {
+            logger::info(format!(
+                "[elevate] app_dir {} not user-writable, requesting UAC elevation",
+                args.app_dir.display()
+            ));
+            emit(InstallerEvent::Phase(
+                Phase::RequestingElevation,
+                "需要管理员权限，请在弹出的 UAC 提示中点击「是」…".into(),
+            ));
+            if std::mem::take(&mut attempt.lock_written) {
+                let _ = fs::remove_file(&args.lock);
+            }
+            match self_elevate(args) {
+                Ok(()) => {
+                    logger::info("[elevate] elevated child spawned, exiting original updater");
+                    std::process::exit(0);
+                }
+                Err(ElevateError::UserCancelled) => {
+                    anyhow::bail!("用户取消了管理员授权，更新已取消");
+                }
+                Err(ElevateError::Other(e)) => {
+                    anyhow::bail!("请求管理员权限失败：{}", e);
+                }
+            }
+        }
+        Ok(true) => {
+            anyhow::bail!(
+                "无法写入安装目录 {} (已使用管理员权限)。可能被杀软或其他进程锁定，请将该目录加入杀软白名单后重试",
+                args.app_dir.display()
+            );
+        }
+        Ok(false) => {
+        }
+        Err(e) => {
+            logger::warn(format!(
+                "[elevate] probe inconclusive ({}); proceeding without elevation",
+                e
+            ));
+        }
+    }
+
+    write_update_lock(args, attempt)?;
+    let (extract_dir, backup_dir) = match staged {
+        Some(directories) => directories,
+        None => stage_update(args, attempt, emit)?,
+    };
 
     replace_and_launch(args, &extract_dir, &backup_dir, attempt, emit, |exe_path| {
         launch_detached(exe_path)?;
@@ -387,6 +411,9 @@ where
     F: FnMut(InstallerEvent),
     L: FnOnce(&Path) -> anyhow::Result<()>,
 {
+    if background_host_running(&args.app_dir) || host_stop::program_locked(&args.app_dir) {
+        anyhow::bail!(host_stop::STILL_IN_USE);
+    }
     let install_result: anyhow::Result<()> = (|| {
         copy_tree(&extract_dir, &args.app_dir, |done, total| {
             let pct = if total == 0 {

@@ -8,6 +8,7 @@ const EXIT_NOT_RUNNING: i32 = 41;
 const EXIT_NOT_STARTED: i32 = 42;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(180);
 const COMMAND_POLL: Duration = Duration::from_millis(200);
+const PROGRAM_ATTEMPTS: u32 = 10;
 
 pub(crate) const STILL_IN_USE: &str = "host_not_stopped";
 pub(crate) const RESTART_REQUIRED: &str = "host_restart_required";
@@ -18,6 +19,19 @@ pub(crate) fn host_root(app_dir: &Path) -> PathBuf {
 
 pub(crate) fn host_program_dir(app_dir: &Path) -> PathBuf {
     host_root(app_dir).join("bin")
+}
+
+pub(crate) fn program_locked(app_dir: &Path) -> bool {
+    let program = host_program_dir(app_dir).join("node.exe");
+    (0..PROGRAM_ATTEMPTS).all(|attempt| {
+        if attempt > 0 {
+            std::thread::sleep(COMMAND_POLL);
+        }
+        match std::fs::OpenOptions::new().write(true).open(&program) {
+            Ok(_) => false,
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        }
+    })
 }
 
 pub(crate) fn is_host_command(command: &[OsString]) -> bool {
@@ -184,6 +198,21 @@ mod tests {
         ])));
         assert!(is_host_command(&[]));
         assert!(!is_host_command(&command(&["node.exe", "-e", "scan()"])));
+    }
+
+    #[test]
+    fn a_host_program_that_cannot_be_written_counts_as_locked() {
+        let app = std::env::temp_dir().join(format!("cindy-host-program-{}", std::process::id()));
+        let program = host_program_dir(&app).join("node.exe");
+        assert!(!program_locked(&app));
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, b"node").unwrap();
+        assert!(!program_locked(&app));
+        assert_eq!(std::fs::read(&program).unwrap(), b"node");
+        std::fs::remove_file(&program).unwrap();
+        std::fs::create_dir(&program).unwrap();
+        assert!(program_locked(&app));
+        std::fs::remove_dir_all(&app).unwrap();
     }
 
     #[cfg(unix)]
