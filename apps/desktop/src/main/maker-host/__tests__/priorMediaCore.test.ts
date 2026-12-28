@@ -29,7 +29,9 @@ const state = vi.hoisted(() => ({
     lastTurnEndedAt: 0,
   },
   snapshot: {} as object,
+  warn: vi.fn(),
 }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: state.warn }) }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return { ...actual, writeFile: vi.fn(actual.writeFile) };
@@ -79,6 +81,7 @@ function begin(n: number, topic = '', chat = chatId, bot = provider) {
 }
 
 beforeEach(async () => {
+  state.warn.mockClear();
   vi.stubEnv('CINDY_FEISHU_PRIOR_MEDIA_LANE', 'cli_abc123/' + chatId);
   dir = await mkdtemp(path.join(tmpdir(), 'prior-media-'));
   const query = { from: () => query, where: () => query, get: () => state.row };
@@ -91,7 +94,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-function service() {
+function service(preprocessor?: import('@cindy/anthropic-compat-proxy').InlineImagePreprocessor) {
   const ports = {
     getUserDataDir: () => dir,
     media: {
@@ -101,7 +104,7 @@ function service() {
   };
   return createAttachmentRecoveryService(
     ports as unknown as Parameters<typeof createAttachmentRecoveryService>[0],
-  ).createRequestSizeController((h) => (h['thread-id'] === 'sdk' ? sessionId : null));
+  ).createRequestSizeController((h) => (h['thread-id'] === 'sdk' ? sessionId : null), preprocessor);
 }
 const policy = {
   route: { modelId: 'test-model' },
@@ -272,6 +275,54 @@ it('retains explicitly reattached copies and rejects fake roles and file fields'
   expect(body.input.slice(1)).toEqual([...ignored, ...current]);
 });
 
+it.each([false, true])(
+  'keeps both compressed cold requests when evidence races (propagate=%s)',
+  async (propagateControlErrors) => {
+    const prepare = vi.fn(async () => ({
+      bytes: Buffer.from('ok'),
+      mimeType: 'image/webp',
+      width: 1,
+      height: 1,
+      changed: true,
+      cacheKey: 'test',
+    }));
+    const ctrl = service({ prepare });
+    begin(1);
+    const body = encode([user(image)]);
+    const run = () =>
+      ctrl.control(body, 'responses', {
+        ...policy,
+        context: { ...policy.context, propagateControlErrors },
+      });
+    const results = await Promise.all([run(), run()]);
+    for (const result of results)
+      expect(result?.body.toString()).toContain('data:image/webp;base64,b2s=');
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(state.warn).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ['ENOSPC', 'ENOSPC'],
+  ['EACCES', 'EACCES'],
+  ['private detail', 'PRIOR_MEDIA_FAILED'],
+])('throttles and sanitizes audio preservation failures (%s)', async (code, diagnostic) => {
+  const ctrl = service();
+  begin(1);
+  await ctrl.control(encode([user(audio)]), 'responses', policy);
+  begin(2);
+  const body = encode([user(audio), user(txt('next'))]);
+  for (let i = 0; i < 2; i++) {
+    vi.mocked(writeFile).mockRejectedValueOnce(Object.assign(new Error('private path'), { code }));
+    expect(await ctrl.control(body, 'responses', policy)).toBeNull();
+  }
+  expect(state.warn.mock.calls).toEqual([
+    ['prior media fallback', { stage: 'preserve', code: diagnostic }],
+  ]);
+  const recovered = await ctrl.control(body, 'responses', policy);
+  expect(recovered!.body.toString()).not.toContain(audio.audio_url);
+});
+
 it('cannot grow the known prefix after concurrent collection or when a thread changes', () => {
   begin(1);
   const live = mediaTurn(sessionId, headers)!;
@@ -280,14 +331,19 @@ it('cannot grow the known prefix after concurrent collection or when a thread ch
   a.sharedPrefix(['a', 'b'], 1);
   b.sharedPrefix(['a', 'b', 'c'], 2);
   a.commit();
-  expect(() => b.validate(state.row)).toThrow('Media turn changed');
+  expect(() => b.validate(state.row)).not.toThrow();
+  expect(() => b.validate({ ...state.row, sdkSessionId: 'changed' })).toThrow('Media turn changed');
   b.commit();
   begin(2);
   const next = mediaTurn(sessionId, headers)!.bind(state.snapshot, state.row)!;
+  const competing = mediaTurn(sessionId, headers)!.bind(state.snapshot, state.row)!;
+  expect(competing.sharedPrefix(['a', 'b', 'c'], 2)).toBe(2);
   expect(next.sharedPrefix(['a', 'b', 'c', 'd'], 3)).toBe(2);
   expect(() => next.validate({ ...state.row, sdkSessionId: 'changed' })).toThrow(
     'Media turn changed',
   );
+  next.commit();
+  expect(() => competing.validate(state.row)).toThrow('Media turn changed');
   expect(
     mediaTurn(sessionId, { 'thread-id': 'fresh' })!
       .bind(state.snapshot, { ...state.row, sdkSessionId: 'fresh' })!

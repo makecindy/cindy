@@ -22,6 +22,20 @@ export function createAttachmentRecoveryService(ports: {
 }) {
 const { getUserDataDir } = ports;
 const log = createLogger('request-size-control');
+const lastFallback = new Map<string, number>();
+
+function warnPriorMediaFallback(stage: 'preserve' | 'validate', error: unknown) {
+  const raw = error instanceof Error && 'code' in error ? error.code : undefined;
+  const code = typeof raw === 'string' && ['EACCES', 'EPERM', 'ENOSPC', 'EDQUOT', 'EROFS', 'EIO'].includes(raw)
+    ? raw : 'PRIOR_MEDIA_FAILED';
+  const key = stage + '/' + code;
+  const now = Date.now();
+  const last = lastFallback.get(key);
+  if (last !== undefined && now - last < 60_000) return;
+  lastFallback.set(key, now);
+  log.warn('prior media fallback', { stage, code });
+}
+
 const { blobUrl, extForMime, resolveSafe, ingestMedia, captureMediaRefCompensationScope, withMediaRefCompensation } = ports.media;
 
 
@@ -302,17 +316,23 @@ function createRequestSizeController(
             throw new Error('Attachment recovery owner changed');
           }
         };
+        let stage: 'preserve' | 'validate' = 'preserve';
         const run = (project: boolean) => attachmentPreservation(sessionId, assertCurrent)(policy.signal, async preserve => {
           const result = await controlRequestSize(body, format, {
             ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor,
             priorMedia: project && proof ? { sharedPrefix: proof.sharedPrefix, find: preserve.find } : undefined,
           }, preserve, observer);
-          if (project && proof?.projecting) proof.validate(await readSession());
+          if (project && proof?.projecting) {
+            stage = 'validate';
+            proof.validate(await readSession());
+            stage = 'preserve';
+          }
           return result;
         });
         if (!proof) return await run(false);
         try {
           const result = await run(true);
+          stage = 'validate';
           assertCurrent();
           proof.validate(await readSession());
           assertCurrent();
@@ -321,6 +341,7 @@ function createRequestSizeController(
         } catch (error) {
           assertCurrent();
           if (!proof.projecting) throw error;
+          warnPriorMediaFallback(stage, error);
           return markers ? await run(false) : null;
         }
       } catch (error) {

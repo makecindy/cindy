@@ -78,7 +78,7 @@ export function mediaTurn(sessionId: string, headers: Record<string, string>) {
           turn.assertConnected();
           if (
             !current() ||
-            owners.get(owner)?.get(key) !== saved ||
+            (projecting && owners.get(owner)?.get(key) !== saved) ||
             !latest ||
             !matches(latest) ||
             latest.activeTurnStartedAt !== start ||
