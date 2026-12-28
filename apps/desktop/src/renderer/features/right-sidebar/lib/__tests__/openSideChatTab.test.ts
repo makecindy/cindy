@@ -141,6 +141,19 @@ describe('side chat task entry', () => {
     expect(getPendingSideChat('tab-0')).toMatchObject({ status: 'ready', childSession: { id: 'child' } });
   });
 
+  it('reveals a side chat over a global plugin tab when switching to its parent task', async () => {
+    const globalTab = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setGroupActiveTabId('right', 'parent', globalTab.id);
+    setActiveGlobalTabId(globalTab.id);
+    setActiveSidebarSessionId('other-task');
+
+    expect(await openSideChatTab('parent', { activateTargetSession: true })).toBe(true);
+
+    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', 'parent')).toBe('tab-0');
+    expect(mocks.reveal).toHaveBeenCalledWith('open', { sessionId: 'parent', userInitiated: true });
+  });
+
   it('pins and caches the remote child before binding its tab while keeping the quote draft', async () => {
     mocks.device = 'execution-host';
     const child = { id: 'child', source: 'side-chat', model: 'test-model', workingDir: '/work' };

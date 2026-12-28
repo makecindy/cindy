@@ -399,6 +399,7 @@ export async function openSideChatTab(
     placement?: SideChatTabPlacement;
     deviceId?: string | null;
     parentSession?: Session;
+    activateTargetSession?: boolean;
   } = {},
 ): Promise<boolean> {
   const deviceId = options.deviceId !== undefined
@@ -518,7 +519,7 @@ export async function openSideChatTab(
       setGroupActiveTabId(groupId, sessionId, tabId);
       const globalTabId = getActiveGlobalTabId();
       if (
-        isSidebarSessionActive(sessionId) &&
+        (options.activateTargetSession ?? isSidebarSessionActive(sessionId)) &&
         globalTabId &&
         getTabGroup(globalTabId) === groupId &&
         !isTabPoppedOut(globalTabId)

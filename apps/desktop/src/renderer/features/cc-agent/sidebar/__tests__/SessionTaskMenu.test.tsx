@@ -1007,6 +1007,7 @@ it('opens a new side chat for local and remote tasks and suppresses duplicate cl
   await waitFor(() => expect(state.openSideChatTab).toHaveBeenCalledWith(session.id, {
     deviceId: null,
     parentSession: session,
+    activateTargetSession: true,
   }));
 
   openMenu();
@@ -1028,6 +1029,7 @@ it('opens a new side chat for local and remote tasks and suppresses duplicate cl
   await waitFor(() => expect(state.openSideChatTab).toHaveBeenCalledWith('remote-task', {
     deviceId: 'device-b',
     parentSession: remoteTask,
+    activateTargetSession: true,
   }));
 });
 

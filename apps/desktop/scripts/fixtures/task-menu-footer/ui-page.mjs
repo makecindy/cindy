@@ -71,6 +71,7 @@ export default {
     assert.equal(calls.length, 1);
     assert.equal(calls[0].sessionId, 'fixture-task');
     assert.equal(calls[0].options.deviceId, null);
+    assert.equal(calls[0].options.activateTargetSession, true);
     assert.equal(calls[0].options.parentSession?.id, 'fixture-task');
 
     if (ui.case !== 'project') return;

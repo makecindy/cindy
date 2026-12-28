@@ -404,6 +404,7 @@ function ActiveSessionTaskMenu({
         openSideChatTab(session.id, {
           deviceId: session.deviceLinkDeviceId ?? null,
           parentSession: session,
+          activateTargetSession: true,
         }),
       )
       .catch(() => {

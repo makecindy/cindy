@@ -332,6 +332,7 @@ describe('SearchResultTaskMenu', () => {
 
     await waitFor(() => expect(mocks.openSideChatTab).toHaveBeenCalledWith('same-id', {
       deviceId: 'dev-remote',
+      activateTargetSession: true,
       parentSession: expect.objectContaining({
         id: 'same-id',
         status: 'active',
