@@ -11528,6 +11528,7 @@
         "heroUsage": "Usos totais",
         "heroWeeklyUsage": "Chamadas em 7 dias",
         "heroWeeklyUsageExplanation": "Chamadas às funções do plugin registradas pela Cindy em todas as versões nos últimos 7 dias, incluindo chamadas automáticas e com falha.",
+        "pendingUpdate": "A versão {{value}} foi baixada. Para evitar interrupções, o plugin será atualizado automaticamente assim que você terminar de usá-lo.",
         "heroInstalledVersion": "Versão instalada",
         "heroListedVersion": "Versão publicada",
         "heroLatestUpdate": "Última atualização",

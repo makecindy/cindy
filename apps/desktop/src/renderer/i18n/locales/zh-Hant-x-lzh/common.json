@@ -11342,6 +11342,7 @@
         "heroUsage": "總用次",
         "heroWeeklyUsage": "近七日呼叫",
         "heroWeeklyUsageExplanation": "近七日 Cindy 所記各版法器功能呼叫之數，含自動呼叫及執行未成者。",
+        "pendingUpdate": "新版 {{value}} 已備。插件方用，俟閒自更，以免中斷。",
         "heroInstalledVersion": "已裝版本",
         "heroListedVersion": "已刊版本",
         "heroLatestUpdate": "最近更新",
