@@ -650,6 +650,32 @@ describe('received share computers in a provider group', () => {
     expect(h.router.coolingUntil('anthropic', h.shared, SONNET)).toBe(until);
   });
 
+  it.each(['healthy', 'matching-reset'])('honors a newer overload on top of a shared quota cooldown (%s)', async evidence => {
+    const h = shareHarness('expiring');
+    h.usage.set(h.local, snapshot(0, 100));
+    h.usage.set(h.mini, snapshot(0, 100));
+    const until = NOW + 83 * HOUR;
+    h.router.markCooling('anthropic', h.shared, until, OPUS);
+    h.advance(60_000);
+    h.router.markCooling('anthropic', h.shared, NOW + 180_000, OPUS);
+    h.router.markCooling('anthropic', h.shared, NOW + 90 * HOUR, SONNET);
+    h.advance(119_999);
+    const quota = insights(86, NOW + 156 * HOUR);
+    const other = evidence === 'healthy' ? insights(13, NOW + 57 * HOUR) : insights(0, until);
+    const accounts = [...quota.quota.accounts, ...other.quota.accounts]
+      .map(account => ({ ...account, updatedAt: NOW + 120_000 }));
+    h.setShare({ ...quota, quota: { ...quota.quota, accounts } });
+    const status = async () => (await h.router.view('anthropic', OPUS)).members.find(row => row.key === h.shared)?.state;
+    expect(await status()).toBe('cooling');
+    expect(await h.router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: OPUS, preview: true }))
+      .toMatchObject({ kind: 'unavailable' });
+    expect(await h.pick()).toMatchObject({ kind: 'unavailable' });
+    expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBe(until);
+    h.advance(1);
+    expect(await status()).toBe('available');
+    expect(await h.pick()).toMatchObject({ kind: 'member', member: { key: h.shared } });
+  });
+
   it.each(['Opus', 'Sonnet'])('checks explicit %s quota when only one shared account has room', async label => {
     const h = shareHarness('expiring');
     h.usage.set(h.local, snapshot(0, 100));
