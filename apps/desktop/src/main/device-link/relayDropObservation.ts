@@ -46,11 +46,15 @@ export function trackPrimaryRelay(
   current: () => PrimaryRelay | null,
   deviceId: string,
   uplink: () => RelayLayer | null,
+  delegated: () => boolean = () => false,
 ): () => RelayDropObservation | null {
   const primary = current();
+  const wasDelegated = delegated();
   const owns = () => !primary || primary.connectionFor(deviceId) === primary;
   const owned = owns();
   return () => {
+    if (delegated() !== wasDelegated) return null;
+    if (wasDelegated) return { state: 'delegated' };
     if (!owned || current() !== primary || !owns()) return null;
     if (!primary) return { state: 'unavailable' };
     const status = primary.getStatus();

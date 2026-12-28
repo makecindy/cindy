@@ -1,7 +1,7 @@
 import type { RelayDropped } from '@cindy/agent-net';
-import type { DeviceLinkDrop } from '@cindy/device-link';
+import type { DeviceLinkClient, DeviceLinkDrop } from '@cindy/device-link';
 import { describe, expect, it } from 'vitest';
-import { selectRelayDrop, uplinkDrop } from '../relayDropObservation';
+import { selectRelayDrop, trackPrimaryRelay, uplinkDrop } from '../relayDropObservation';
 
 const drop = (agoMs: number, over: Partial<DeviceLinkDrop> = {}): DeviceLinkDrop =>
   ({ cause: 'replaced', closeCode: 4409, onlineForMs: 60_000, encrypted: true, agoMs, ...over });
@@ -33,6 +33,16 @@ describe('relay drop observation', () => {
     'reports the later of two recovered drops (session %d ms ago, uplink %d ms ago)', (outerAgo, innerAgo, layer) => {
       expect(selectRelayDrop({ online: true, drop: drop(outerAgo) }, { online: true, drop: drop(innerAgo) }))
         .toMatchObject({ state: 'dropped', layer, drop: { agoMs: Math.min(outerAgo, innerAgo) } });
+    });
+
+  it.each([[true, true, { state: 'delegated' }], [true, false, null], [false, true, null], [false, false, { state: 'stopped' }]] as const)(
+    'attributes nothing when the background program takes over or hands back mid-request (%s, %s)', (before, after, expected) => {
+      const client = { getStatus: () => 'stopped', getLastDrop: () => null } as unknown as DeviceLinkClient;
+      client.connectionFor = () => client;
+      let delegated: boolean = before;
+      const read = trackPrimaryRelay(() => client, 'peer', () => null, () => delegated);
+      delegated = after;
+      expect(read()).toEqual(expected);
     });
 
   it('stops blaming recovered layers after thirty seconds', () => {

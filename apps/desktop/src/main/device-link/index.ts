@@ -1002,8 +1002,7 @@ export function isDeviceDataPathAvailable(deviceId: string): boolean {
 }
 
 export function trackRelayDrop(deviceId: string): () => RelayDropObservation | null {
-  const read = trackPrimaryRelay(() => primaryRelay, deviceId, () => primaryUsesEncryptedTransport ? agentNetUplink() : null);
-  return () => isDelegatedToLiveDaemon() ? { state: 'delegated' } : read();
+  return trackPrimaryRelay(() => primaryRelay, deviceId, () => primaryUsesEncryptedTransport ? agentNetUplink() : null, isDelegatedToLiveDaemon);
 }
 
 export function isPeerControlAvailable(deviceId: string): boolean {
