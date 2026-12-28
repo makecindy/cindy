@@ -97,7 +97,7 @@ sources:
   - "apps/mobile/src/session/SideChatsSheet.tsx"
   - "apps/mobile/app/sessions/[sessionId].tsx"
 verified: 2026-12-28
-verifiedRevision: 31bd54e05f39968604816f789308d9eb5e674744
+verifiedRevision: 56bd65c072ca2e477e951890c55144e43300738e
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -222,11 +222,13 @@ On desktop, right-click a local file link in a message. Choose **Open with** fol
 
 Only enabled plugins with permission to open that file type appear. If the selected plugin can’t open it, choose another option from the menu. Files on another computer and cached attachments don’t offer plugin actions.
 
-## Check which side chats are running on your phone
+## Check side chat counts and activity on your phone
 
-On iOS and Android, highlighted chat bubbles next to a session title mean a side chat is running. Open the main session. **Side chats** above the message box shows the total and how many are running.
+On iOS and Android, the number next to the chat bubbles in the session list shows the total number of side chats, including archived ones. When a side chat is running, the bubbles and number light up. The number still shows the total. Sessions without side chats have no bubbles.
 
-Tap **Side chats** to return to the latest side chat. If you have more than one, tap the number next to **Return to main session** to see which ones are marked **Running**. The indicator disappears when a side chat finishes or needs your input.
+Open the main session to see the total and how many are running above the message box. Tap **Side chats** to return to the latest side chat. If you have more than one, tap the number next to **Return to main session** to see which ones are marked **Running**. This label disappears when a side chat finishes or needs your input.
+
+If your computer runs an older version of Cindy, you may need to open the main session before the total appears. Until your phone knows the total, highlighted bubbles alone indicate that a side chat is running.
 
 ## Open a side chat with a buddy
 
