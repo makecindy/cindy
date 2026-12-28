@@ -2762,6 +2762,11 @@
         "width": "Inhaltsbreite",
         "hint": "Der Anteil bezieht sich auf den Platz zwischen den Chaträndern. Schmale Bereiche passen sich automatisch an."
       },
+      "draftInputPosition": {
+        "label": "Position des Eingabefelds in neuen Chats",
+        "center": "Mitte",
+        "bottom": "Unten"
+      },
       "selectionMenuPlacement": {
         "label": "Position des Textauswahlmenüs",
         "auto": "Automatisch",
@@ -5006,6 +5011,7 @@
         "deleteConfirm": {
           "title": "Anbieter löschen?",
           "description": "Cindy wird „{{name}}“ nicht mehr verwenden. Der Nachrichtenverlauf bleibt erhalten, und du kannst den Anbieter später erneut hinzufügen.",
+          "sharedDescription": "Cindy wird „{{name}}“ nicht mehr verwenden. Der Nachrichtenverlauf bleibt erhalten, und du kannst den Anbieter später erneut hinzufügen. Auch die Freigabe für andere endet; nach dem erneuten Hinzufügen musst du die Freigabe neu einrichten.",
           "confirm": "Löschen",
           "cancel": "Abbrechen"
         },
@@ -5688,6 +5694,7 @@
         "deleteFromCindy": "Aus Cindy entfernen",
         "deleteConfirmTitle": "Ollama aus Cindy entfernen?",
         "deleteConfirmBody": "Dadurch wird nur die Cindy-Verbindung entfernt. Modelle, die bereits in Ollama heruntergeladen wurden, bleiben auf der Festplatte und der Dienst wird weiterhin ausgeführt.",
+        "deleteConfirmSharedBody": "Dadurch wird nur die Cindy-Verbindung entfernt. Modelle, die bereits in Ollama heruntergeladen wurden, bleiben auf der Festplatte und der Dienst wird weiterhin ausgeführt. Auch die Freigabe für andere endet; nach dem erneuten Hinzufügen musst du die Freigabe neu einrichten.",
         "deleteModel": "Dieses Modell löschen",
         "deleteModelConfirmTitle": "{{name}} löschen?",
         "deleteModelConfirmBody": "Dadurch werden die heruntergeladenen Modelldateien von diesem Computer gelöscht und aus Cindy entfernt. Du kannst das Modell später erneut herunterladen.",
@@ -15799,6 +15806,7 @@
         "failed": "Nicht gesendet",
         "edit": "Bearbeiten",
         "editBlocked": "Sende oder leere zuerst die Eingabe, bevor du diese Nachricht bearbeitest.",
+        "awaitingConfirmation": "Zustellung noch nicht bestätigt. Bitte nicht erneut senden.",
         "waitingForFailed": "Eine frühere Nachricht konnte nicht gesendet werden. Diese Nachricht wartet."
       },
       "quote": {
@@ -16213,6 +16221,8 @@
         "readersFailed": "Lesestatus konnte nicht geladen werden",
         "readersHeading": "Gelesen",
         "readersOfTotal": "Gelesen {{read}}/{{total}}",
+        "readersUnreadHeading": "Ungelesen",
+        "readersRelevantNote": "Nur Erwähnte, Beteiligte und Admins",
         "readerUnknown": "Unbekanntes Mitglied",
         "invite": "Zur Gruppe einladen",
         "groupCreated": "Gruppenchat erstellt",
@@ -19978,7 +19988,8 @@
       "unavailable": "Nicht verfügbar",
       "engineMissing": "Das Plugin, das diese Engine bereitstellt, ist deaktiviert oder deinstalliert.",
       "worktreeUnsupported": "Plugin-Engines können noch keine Aufgaben in einem Worktree starten. Schalte Worktree aus, um zu senden.",
-      "modelChangeFailed": "Modell konnte nicht gewechselt werden"
+      "modelChangeFailed": "Modell konnte nicht gewechselt werden",
+      "speedChangeFailed": "Geschwindigkeit konnte nicht geändert werden"
     },
     "workspaceCapsule": {
       "popoverTitle": "Aufgaben-Arbeitsbereich",
@@ -20602,6 +20613,7 @@
       "byokModelRelayRevoked": "Die Berechtigung zur Nutzung der BYOK-Modelle des Unternehmens ist nicht mehr gültig. Prüfe, ob du weiterhin Zugriff hast, und versuche es dann erneut.",
       "byokPluginBindingRemoved": "Dein Administrator hat diese Plugin-Engine für das Modell deaktiviert. Wähle ein anderes Modell, um fortzufahren.",
       "acpModelNotOffered": "Beim Start bot die Plugin-Engine das ausgewählte Modell nicht an.",
+      "acpSpeedUnavailable": "Die Plugin-Engine kann dieses Modell nicht mit der gewählten Geschwindigkeit ausführen. Wähle eine andere Geschwindigkeit und versuche es erneut.",
       "targetModelWindowUnverified": "Das Kontextfenster des Zielmodells konnte nicht bestätigt werden. Wähle das bisherige Modell oder eines mit bestätigtem Kontextfenster und versuche erneut zu senden.",
       "remoteModelCatalogStale": "Der entfernte Modellkatalog ist veraltet. Wähle das bisherige Modell oder warte, bis der Katalog aktualisiert wurde. Versuche dann erneut zu senden.",
       "remoteModelCatalogUnchecked": "Der entfernte Modellkatalog konnte nicht geprüft werden. Wähle das bisherige Modell oder eines mit bestätigtem Kontextfenster und versuche erneut zu senden.",
@@ -23519,6 +23531,7 @@
         "menuSave": "Speichern",
         "menuInsertTable": "Tabelle einfügen",
         "externalChangeBlocked": "Die Datei wurde auf dem Datenträger geändert. Automatisches Speichern pausiert; speichere manuell, um sie zu überschreiben.",
+        "accessAcl": "Die Dateirechte können nicht beibehalten werden. Kopiere deinen Entwurf, prüfe die Dateirechte und ACL-Tools und versuche es erneut.",
         "targetChanged": "Die Datei verweist jetzt auf einen anderen Speicherort. Dein Entwurf ist noch im Editor. Kopiere ihn, bevor du die Datei erneut öffnest.",
         "notUtf8": "Die Datei ist nicht UTF-8-kodiert und wurde nicht gespeichert, damit ihr Inhalt nicht beschädigt wird. Kopiere nur deine eigenen Änderungen und bearbeite die Datei in einem Editor, der ihre Kodierung unterstützt.",
         "tableMenu": {
@@ -25236,6 +25249,7 @@
       "descriptionOutsideWorkdir": "Der folgende Pfad liegt außerhalb des Arbeitsverzeichnisses dieser Aufgabe. Wenn du zustimmst, kann das aktuelle Tool dort lesen oder schreiben.",
       "descriptionOutsideRead": "Der folgende Pfad liegt außerhalb des Arbeitsverzeichnisses dieser Aufgabe. Wenn du zustimmst, kann das aktuelle Tool dort lesen.",
       "descriptionOutsideWrite": "Der folgende Pfad liegt außerhalb des Arbeitsverzeichnisses dieser Aufgabe. Wenn du zustimmst, kann das aktuelle Tool dort schreiben.",
+      "sshLocalFiles": "Dies ist eine SSH-Aufgabe. Diese Pfade liegen auf dem Computer, auf dem Cindy läuft, nicht auf dem entfernten Computer.",
       "dirMeta": "{{count}} Dateien · {{size}}",
       "directory": "Verzeichnis",
       "allowDirs": "Auch ihre Ordner zulassen (bei Mediendateien in denselben Ordnern wird in dieser Aufgabe nicht erneut nachgefragt)",
@@ -29907,6 +29921,16 @@
       "routeSettings": "Routing-Einstellungen",
       "customEffort": "Benutzerdefiniert",
       "restoreCustomEffort": "Auf benutzerdefiniert zurücksetzen"
+    },
+    "recovery": {
+      "exhausted": "Kein Modell in dieser Gruppe kann übernehmen. Versuche es mit einem anderen Modell.",
+      "budget": "Die automatische Wiederherstellung hat das Versuchslimit erreicht und wechselt das Modell nicht mehr. Du kannst es manuell erneut versuchen.",
+      "retryLimit": "Versuchslimit für diese Quelle erreicht",
+      "visited": "In dieser Runde bereits versucht",
+      "failed": "Anfrage fehlgeschlagen",
+      "auth": "Erneut anmelden",
+      "refused": "Das Modell hat die Anfrage abgelehnt",
+      "location": "Dieser Speicherort ist für diese Aufgabe nicht verfügbar"
     },
     "why": {
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",

@@ -92,6 +92,7 @@ export function createSchedulerDispatchRecoveryHarness(touchSessionActivityInDb?
     orcaInterAgentDispatcher: { discardQueuedOrcaInterAgentAcceptedCallback() {} },
     schedulerFailureDetail: (message: string) => message,
     settleTaskActionInput: async () => {}, welcomeDispatchReceipts: { settle() {} },
+    noteRestoredQuestionInputAccepted: () => {},
     autoResumeAttemptToken: (item: AgentInputQueuedMessage) => item.autoResume ? item.autoResumeInfo?.sessionTotal ?? null : null,
     commitSessionTurnInboxPolicyReset: () => {},
   };

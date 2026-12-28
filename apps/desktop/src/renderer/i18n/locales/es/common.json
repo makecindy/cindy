@@ -2810,6 +2810,11 @@
         "width": "Ancho del contenido",
         "hint": "Se calcula sobre el espacio entre los márgenes del chat. Los paneles estrechos se ajustan automáticamente."
       },
+      "draftInputPosition": {
+        "label": "Posición del campo de entrada en chats nuevos",
+        "center": "Centro",
+        "bottom": "Abajo"
+      },
       "selectionMenuPlacement": {
         "label": "Posición del menú de selección de texto",
         "auto": "Automático",
@@ -5076,6 +5081,7 @@
         "deleteConfirm": {
           "title": "¿Eliminar proveedor?",
           "description": "Cindy ya no usará «{{name}}». El historial de mensajes se conserva y puedes volver a agregar el proveedor más tarde.",
+          "sharedDescription": "Cindy ya no usará «{{name}}». El historial de mensajes se conserva y puedes volver a agregar el proveedor más tarde. También se deja de compartir con otras personas; tendrás que volver a compartirlo después de agregarlo de nuevo.",
           "confirm": "Eliminar",
           "cancel": "Cancelar"
         },
@@ -5765,6 +5771,7 @@
         "deleteFromCindy": "Quitar de Cindy",
         "deleteConfirmTitle": "¿Quitar Ollama de Cindy?",
         "deleteConfirmBody": "Esto solo elimina la conexión Cindy. Los modelos ya descargados en Ollama permanecen en el disco y el servicio sigue ejecutándose.",
+        "deleteConfirmSharedBody": "Esto solo elimina la conexión Cindy. Los modelos ya descargados en Ollama permanecen en el disco y el servicio sigue ejecutándose. También se deja de compartir con otras personas; tendrás que volver a compartirlo después de agregarlo de nuevo.",
         "deleteModel": "Eliminar este modelo",
         "deleteModelConfirmTitle": "¿Eliminar {{name}}?",
         "deleteModelConfirmBody": "Esto elimina los archivos de modelo descargados de esta computadora y los elimina de Cindy. Podrás descargar el modelo nuevamente más tarde.",
@@ -15964,6 +15971,7 @@
         "failed": "No enviado",
         "edit": "Editar",
         "editBlocked": "Primero envía o borra lo que está en el campo de entrada y luego edita este mensaje.",
+        "awaitingConfirmation": "La entrega aún no se ha confirmado. No vuelvas a enviar el mensaje.",
         "waitingForFailed": "No se pudo enviar un mensaje anterior. Este mensaje está en espera."
       },
       "quote": {
@@ -16388,6 +16396,8 @@
         "readersFailed": "No se pudo cargar quién lo ha leído",
         "readersHeading": "Leído",
         "readersOfTotal": "Leído {{read}}/{{total}}",
+        "readersUnreadHeading": "No leído",
+        "readersRelevantNote": "Solo menciones, participantes y admins",
         "readerUnknown": "Miembro desconocido",
         "invite": "Invitar al grupo",
         "groupCreated": "Chat grupal creado",
@@ -20196,7 +20206,8 @@
       "unavailable": "No disponible",
       "engineMissing": "El complemento que proporciona este motor está desactivado o desinstalado.",
       "worktreeUnsupported": "Los motores de complementos aún no pueden iniciar tareas en un worktree. Desactiva worktree para enviar.",
-      "modelChangeFailed": "No se pudo cambiar el modelo"
+      "modelChangeFailed": "No se pudo cambiar el modelo",
+      "speedChangeFailed": "No se pudo cambiar la velocidad"
     },
     "workspaceCapsule": {
       "popoverTitle": "Espacio de tarea",
@@ -20834,6 +20845,7 @@
       "byokModelRelayRevoked": "La autorización para usar los modelos BYOK de la empresa ya no es válida. Comprueba que sigues teniendo acceso y vuelve a intentarlo.",
       "byokPluginBindingRemoved": "Tu administrador desactivó este motor de complemento para el modelo. Elige otro modelo para continuar.",
       "acpModelNotOffered": "El motor del complemento no ofrecía el modelo seleccionado al iniciarse.",
+      "acpSpeedUnavailable": "El motor del complemento no puede ejecutar este modelo a la velocidad seleccionada. Elige otra velocidad e inténtalo de nuevo.",
       "targetModelWindowUnverified": "No se pudo verificar la ventana de contexto del modelo de destino. Elige el modelo anterior o uno con una ventana verificada y vuelve a enviar el mensaje.",
       "remoteModelCatalogStale": "El catálogo de modelos remoto está desactualizado. Elige el modelo anterior o espera a que se actualice el catálogo y vuelve a enviar el mensaje.",
       "remoteModelCatalogUnchecked": "No se pudo consultar el catálogo de modelos remoto. Elige el modelo anterior o uno con una ventana de contexto verificada y vuelve a enviar el mensaje.",
@@ -23822,6 +23834,7 @@
         "menuSave": "Guardar",
         "menuInsertTable": "Insertar tabla",
         "externalChangeBlocked": "El archivo cambió en el disco. El guardado automático está en pausa; guarda manualmente para sobrescribirlo.",
+        "accessAcl": "No se pueden conservar los permisos del archivo. Copia el borrador, comprueba los permisos y las herramientas de ACL y vuelve a intentarlo.",
         "targetChanged": "El archivo ahora apunta a otra ubicación. Tu borrador sigue en el editor. Cópialo antes de volver a abrir el archivo.",
         "notUtf8": "El archivo no está codificado en UTF-8, así que no se guardó para no dañar su contenido. Copia solo el texto que agregaste y edita el archivo en un editor compatible con su codificación.",
         "tableMenu": {
@@ -25542,6 +25555,7 @@
       "descriptionOutsideWorkdir": "La siguiente ruta está fuera del directorio de trabajo de esta tarea. Si lo permites, la herramienta actual podrá leer o escribir allí.",
       "descriptionOutsideRead": "La siguiente ruta está fuera del directorio de trabajo de esta tarea. Si lo permites, la herramienta actual podrá leer allí.",
       "descriptionOutsideWrite": "La siguiente ruta está fuera del directorio de trabajo de esta tarea. Si lo permites, la herramienta actual podrá escribir allí.",
+      "sshLocalFiles": "Esta es una tarea SSH. Estas rutas están en la computadora donde se ejecuta Cindy, no en el host remoto.",
       "dirMeta": "{{count}} archivos · {{size}}",
       "directory": "Directorio",
       "allowDirs": "Permitir también sus carpetas (no se volverá a pedir autorización para archivos multimedia de las mismas carpetas durante esta tarea)",
@@ -30295,6 +30309,16 @@
       "routeSettings": "Ajustes de ruta",
       "customEffort": "Personalizado",
       "restoreCustomEffort": "Volver a personalizado"
+    },
+    "recovery": {
+      "exhausted": "Ningún modelo de este grupo puede continuar. Prueba con otro modelo.",
+      "budget": "La recuperación automática alcanzó el límite de reintentos y dejó de cambiar de modelo. Puedes volver a intentarlo manualmente.",
+      "retryLimit": "Se alcanzó el límite de reintentos para esta fuente",
+      "visited": "Ya se probó en este turno",
+      "failed": "La solicitud falló",
+      "auth": "Vuelve a iniciar sesión",
+      "refused": "El modelo rechazó la solicitud",
+      "location": "Esta tarea no puede usar esta ubicación"
     },
     "why": {
       "expiringQuota": "Le queda un {{left}}% de cuota y se restablece el {{reset}}, así que va primero",

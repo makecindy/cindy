@@ -68,6 +68,8 @@ import {
   recoverHostMcpPresentationResult,
 } from './mcp-integrations/hostMcpPresentationStore.js';
 import { capToolResultTextForPersist } from '../shared/toolResultPersistCap.js';
+import { readModelGroupRecoveryStop } from '../shared/modelGroupRecoveryStop.js';
+import { recoveryStopForError } from './maker-ipc/terminalTurnErrorSignals.js';
 import { snapshotTurnStallDiagnostics, type TurnStallDiagnostics } from './turnStallDiagnostics.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { redactToolInputForUntrustedBoundary } from './toolInputRedaction.js';
@@ -3430,6 +3432,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (data?.reason === 'codex_reconnect_stalled' && (data.reconnectHandoff === 'disabled' || data.reconnectHandoff === 'exhausted')) {
       content.reconnectHandoff = data.reconnectHandoff;
     }
+    const stop = data && readModelGroupRecoveryStop(recoveryStopForError(data));
+    if (stop) content.modelGroupRecoveryStop = stop;
     Object.assign(content, snapshotTurnStallDiagnostics(data));
     const toolLoop = parseToolLoopErrorDetails(data?.toolLoop);
     const outputLimit = parseOutputLimitDetails(data?.outputLimit);
