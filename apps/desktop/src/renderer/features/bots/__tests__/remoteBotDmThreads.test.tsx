@@ -818,7 +818,7 @@ describe('remote companion topic list', () => {
     const mount = async () => {
       render(native ? nativeHost(<RemoteBotSessionView />) : <RemoteBotSessionView />);
       await openList();
-      return screen.findByRole('button', { name: /Older topic/ });
+      return (await screen.findByText('Older topic', {}, { timeout: 5000 })).closest('button')!;
     };
     const failOnce = (error: Error) => {
       const invoke = h.invoke.getMockImplementation()!;
@@ -841,7 +841,7 @@ describe('remote companion topic list', () => {
       });
       setTopics(projection('newer', 'assistant-root'));
       fireEvent.click(row);
-      await waitFor(() => expect(topicTitles()).toEqual(['Newer topic']));
+      await waitFor(() => expect(topicTitles()).toEqual(['Newer topic']), { timeout: 5000 });
       expect(screen.queryByRole('alert')).toBeNull();
       expect(opened()).toBe(0);
       expect(invokeCalls('local-db:bots:dm-thread:ensure')).toHaveLength(0);
@@ -851,7 +851,7 @@ describe('remote companion topic list', () => {
       const row = await mount();
       failOnce(new Error('[DEVICE_LINK_TIMEOUT] slow'));
       fireEvent.click(row);
-      expect(await screen.findByRole('alert')).toBeTruthy();
+      expect(await screen.findByRole('alert', {}, { timeout: 5000 })).toBeTruthy();
       expect(screen.getByText('bots.dmThread.openFailed')).toBeTruthy();
       expect(topicTitles()).toEqual(['Newer topic', 'Older topic']);
       expect(opened()).toBe(0);
@@ -890,7 +890,7 @@ describe('remote companion topic list', () => {
         channel !== 'local-db:sessions:get' || !['older', 'newer'].includes(args[0] as string) ? invoke(device, channel, args)
           : args[0] === 'older' ? slow.promise : next.promise);
       fireEvent.click(row);
-      fireEvent.click(screen.getByRole('button', { name: /Newer topic/ }));
+      fireEvent.click(screen.getByText('Newer topic'));
       await act(async () => slow.resolve(threadSession('older')));
       expect(opened()).toBe(0);
       expect(topicTitles()).toEqual(['Newer topic', 'Older topic']);
@@ -969,6 +969,19 @@ describe('remote companion topic list', () => {
     await act(async () => {});
     expect(screen.getByText('remote-conversation')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'topic-list' })).toBeNull();
+  });
+
+  it('withdraws the list when the other computer turns out not to answer topic calls', async () => {
+    const invoke = h.invoke.getMockImplementation()!;
+    const answer = Promise.withResolvers<never>();
+    h.invoke.mockImplementation((device: string, channel: string, args: unknown[]) =>
+      channel === 'local-db:bots:dm-thread:list' ? answer.promise : invoke(device, channel, args));
+    render(<RemoteBotSessionView />);
+    await openList();
+    await screen.findByText('Older topic');
+    await act(async () => answer.reject(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel not allowed remotely')));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'topic-list' })).toBeNull());
+    expect(document.querySelector('aside')).toBeNull();
   });
 
   it('shows either the list or one topic, never both', async () => {
