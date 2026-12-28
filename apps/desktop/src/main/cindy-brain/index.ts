@@ -37,7 +37,7 @@ import { mediaTypeForLibraryPath } from './runtime/ghostFiles.js';
 import { GHOST_UI_PROMPTS_CHANGED, pluginUiPromptDeclined, pluginUiPromptSuppressed, deferPluginUiPrompt, declinePluginUiPrompt } from './pluginUiPreferences.js';
 import { ghostPermissionItems, isByokAcpBridgeManifest } from '../../shared/ghost.js';
 import { refreshPluginApps, listPluginHostUi, readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
-import { configurePluginSettings } from '../app-settings/plugins.js';
+import { configurePluginSettings, pluginSettingsEntries } from '../app-settings/plugins.js';
 import { notifyAppSettingsChanged } from '../app-settings/changes.js';
 import { isGhostHostUiSettingValue, type PluginUsageOperationFact, type PluginUsageSource } from '@cindy/plugin-protocol';
 import { hasActivePluginAppInstance, revokePluginAppServers, stopPluginAppInstance } from '../mcp-apps/runtime.js';
@@ -489,9 +489,6 @@ import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   type GhostAppRegion,
-  GHOST_CARD_HEIGHT_DEFAULT,
-  GHOST_CARD_HEIGHT_MAX,
-  GHOST_CARD_HEIGHT_MIN,
   GHOST_INSTALL_MANIFEST_MAX_BYTES,
   GHOST_MEDIA_CAPABILITIES,
   GHOST_NETWORK_MAX_CONNECTIONS_PER_DECL,
@@ -785,7 +782,8 @@ import {
   upsertGhostCard,
 } from './cardStoreDb.js';
 import { createMessage, updateMessageContent } from '../localDb/ipc/messages.js';
-import { runAssistantReplyHook } from './assistantReplyHook.js';
+import { buildAssistantRenderCard } from './assistantRenderCard.js';
+import { hasEnabledAssistantReplyHook, runAssistantReplyHook } from './assistantReplyHook.js';
 
 import {
   deriveCindyMediaConfig,
@@ -999,22 +997,14 @@ import {
 import { createOrganizationPrefixStore } from '../plugin-market/organizationPrefixStore.js';
 import {
   type GhostSubscriptionGateway,
-  GhostActivityTracker,
-  GhostTurnTranslator,
   createGhostPrimarySessionFocusTracker,
   createGhostSessionFocusTracker,
-  GhostTapPendingQueue,
-  GhostTurnOriginTracker,
   resolveGhostPrimarySessionId,
-  isIndependentChildUsageReceipt,
-  type GhostInteractionActivityKind,
-  type MinimalAgentEvent,
 } from './subscriptionGateway.js';
 import { GhostTaskEventIndex } from './taskEventIndex.js';
+import { createGhostNativeRecoveryObserver, createGhostSessionNotifier, createGhostSessionTapWith, type GhostSessionTap } from './ghostTaskObserversCore.js';
 import {
   CINDY_GITHUB_PR_CARD_TOOL,
-  TurnPrPublishTracker,
-  isPrPublishFallbackTurnOrigin,
   runPublishedPrCardFallback,
 } from './prPublishFallback.js';
 import { classifyGhostVisibility } from './ghostVisibility.desktop.js';
@@ -3788,232 +3778,22 @@ export const { getGhostSubscriptionGateway, hasEnabledUserMessageHookGhost, scre
   getGhostRuntimePluginControl, ghostToolLifecycleControl, composeGhostRuntimeContext, ghostTaskSystemPrompt,
   searchGhostRuntimeMemories, screenGhostControlPoint, resolveGhostControlPointPlugin, isPluginModelRouteAvailableNow } = runtimePluginHost;
 
-type PendingActivityRequest = {
-  kind: GhostInteractionActivityKind;
-  requestId: string;
-};
-
-export function createGhostSessionTap(sessionId: string, initialAgent = 'unknown'): {
-  handleEvent(ev: MinimalAgentEvent & { turnOrigin?: { kind?: string } }): void;
-  interactionObserver: {
-    onStart(request: PendingActivityRequest, route?: { origin?: { kind?: string } }): void;
-    onEnd(request: PendingActivityRequest, route?: { origin?: { kind?: string } }): void;
-  };
-  dispose(): void;
-} {
-  let prPublishTranslator: GhostTurnTranslator | null = null;
-  let prPublishTracker: TurnPrPublishTracker | null = null;
-  let disposed = false;
-  let state: 'unknown' | 'resolving' | 'eligible' | 'pr-fallback-only' | 'ineligible' = 'unknown';
-  const origin = new GhostTurnOriginTracker();
-  let attempts = 0;
-  const MAX_ATTEMPTS = 5;
-  const MAX_PENDING = 32;
-  type Publication = Parameters<GhostSubscriptionGateway['publish']>;
-  const pending = new GhostTapPendingQueue<Publication>(MAX_PENDING, () => {
-    log.warn('ghost session tap pending overflow while resolving eligibility', {
-      sessionId,
-      cap: MAX_PENDING,
-    });
-  });
-  const prPending: MinimalAgentEvent[] = [];
-  const pushPrPending = (ev: MinimalAgentEvent): void => {
-    if (prPending.length >= MAX_PENDING) prPending.shift();
-    prPending.push(ev);
-  };
-  const dispatchPrPublishEvent = (ev: MinimalAgentEvent): void => {
-    if (!prPublishTranslator || !prPublishTracker) return;
-    if (ev.type === 'done') {
-      prPublishTracker.handleEvent(ev);
-      prPublishTranslator.handleEvent(ev);
-      return;
-    }
-    prPublishTranslator.handleEvent(ev);
-    prPublishTracker.handleEvent(ev);
-  };
-  const initPrPublishFallback = (agentKind: string | undefined): void => {
-    prPublishTracker = new TurnPrPublishTracker();
-    prPublishTranslator = new GhostTurnTranslator({
-      sessionId,
-      agent: agentKind ?? 'unknown',
-      trackModelRequests: false,
-      now: () => Date.now(),
-      sink: {
-        turnStart: () => {
-          prPublishTracker?.beginTurn();
-        },
-        turnEnd: (d) => {
-          const unhandledPrs = prPublishTracker?.finishTurn(d.endReason === 'completed') ?? [];
-          if (unhandledPrs.length > 0) {
-            runGhostPrPublishFallback(sessionId, unhandledPrs);
-          }
-        },
-      },
-    });
-  };
-
-  const publish = (...event: Publication): void => {
-    if (state === 'eligible') getGhostSubscriptionGateway().publish(...event);
-    else if (!disposed && (state === 'unknown' || state === 'resolving')) pending.push(event);
-  };
-  const activity = new GhostActivityTracker({
-    sessionId,
-    sink: { activity: (name, data) => publish('activity', name, data) },
-  });
-  let agent = initialAgent;
-  const translator = new GhostTurnTranslator({
-    sessionId,
-    get agent() { return agent; },
-    now: () => Date.now(),
-    sink: {
-      turnStart: d => {
-        publish('turn', 'did-turn-start', d);
-        activity.beginTurn();
-      },
-      subagentUsage: d => publish('turn', 'did-subagent-usage', d),
-      turnEnd: d => {
-        activity.finishTurn();
-        publish('turn', 'did-turn-end', d);
-      },
+export function createGhostSessionTap(sessionId: string, initialAgent = 'unknown'): GhostSessionTap {
+  return createGhostSessionTapWith({
+    gateway: getGhostSubscriptionGateway, isEligible: isGhostEligibleSession,
+    observeTool(id, ev) {
+      if (!taskEventIndex.wantsToolEvent(ev.type)) return;
+      const owner = getGhostOwnerPushStamp();
+      if (owner) taskEventIndex.publishTool(id, ev, owner, getGhostSubscriptionGateway);
     },
-  });
-  const discardSubscription = (): void => {
-    state = 'ineligible';
-    pending.clear();
-    translator.dispose();
-    activity.reset();
-  };
-
-  const kickResolve = (): void => {
-    if (state !== 'unknown') return;
-    if (attempts >= MAX_ATTEMPTS) {
-      discardSubscription();
-      prPending.length = 0;
-      return;
-    }
-    state = 'resolving';
-    attempts += 1;
-    void isGhostEligibleSession(sessionId).then((info) => {
-      if (disposed) return;
-      if (info.outcome === 'retry') {
-        state = 'unknown';
-        return;
-      }
-      if (info.outcome === 'ineligible') {
-        discardSubscription();
-        if (info.prPublishFallbackEligible) {
-          initPrPublishFallback(info.agentKind);
-          state = 'pr-fallback-only';
-          const replayPr = prPending.splice(0);
-          for (const ev of replayPr) dispatchPrPublishEvent(ev);
-          return;
-        }
-        prPending.length = 0;
-        return;
-      }
-      agent = info.agentKind ?? initialAgent;
-      initPrPublishFallback(info.agentKind);
-      state = 'eligible';
-      const replay = pending.drain();
-      const replayPr = prPending.splice(0);
-      log.debug('ghost session tap eligible', {
-        sessionId,
-        replay: replay.length,
-        ...(pending.dropped > 0 ? { droppedPending: pending.dropped } : {}),
-      });
-      for (const event of replay) publish(...event);
-      for (const ev of replayPr) dispatchPrPublishEvent(ev);
-    });
-  };
-
-  return {
-    handleEvent(ev) {
-      if (disposed) return;
-      if (taskEventIndex.wantsToolEvent(ev.type)) {
-        const owner = getGhostOwnerPushStamp();
-        try { if (owner) taskEventIndex.publishTool(sessionId, ev, owner, getGhostSubscriptionGateway); }
-        catch { log.warn('tool observation projection failed'); }
-      }
-      origin.noteEvent(ev);
-      const isChildReceipt = ev.type === 'account_usage' && isIndependentChildUsageReceipt(ev.data);
-      const isUserTurn = !ev.turnOrigin?.kind || ev.turnOrigin.kind === 'user' || isChildReceipt;
-      const isPrTurn = isPrPublishFallbackTurnOrigin(ev.turnOrigin?.kind);
-      if (!isUserTurn && !isPrTurn) return;
-      if (state === 'ineligible') return;
-      if (isUserTurn && state !== 'pr-fallback-only') {
-        activity.handleEvent(ev);
-        translator.handleEvent(ev);
-      }
-      if (state === 'eligible' || state === 'pr-fallback-only') {
-        if (isPrTurn) dispatchPrPublishEvent(ev);
-        return;
-      }
-      const snapshot: MinimalAgentEvent = {
-        type: ev.type,
-        data: ev.data,
-        source: ev.source,
-        ...(ev.turnContinuationId !== undefined
-          ? { turnContinuationId: ev.turnContinuationId }
-          : {}),
-      };
-      if (isPrTurn) {
-        pushPrPending(snapshot);
-      }
-      kickResolve();
-    },
-    interactionObserver: {
-      onStart(request, route) {
-        if (state === 'ineligible' || state === 'pr-fallback-only') return;
-        if (!origin.acceptsInteraction(route)) return;
-        activity.startInteraction(request.kind, request.requestId);
-        if (state !== 'eligible') kickResolve();
-      },
-      onEnd(request, route) {
-        if (state === 'ineligible' || state === 'pr-fallback-only') return;
-        void route;
-        activity.endInteraction(request.kind, request.requestId);
-        if (state !== 'eligible') kickResolve();
-      },
-    },
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      const guard = (stage: string, fn: () => void): void => {
-        try {
-          fn();
-        } catch (err) {
-          log.warn('ghost session tap dispose failed', {
-            sessionId,
-            stage,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      };
-      guard('activity', () => activity.finishAll());
-      guard('turn', () => translator.dispose());
-      guard('prPublish', () => prPublishTranslator?.dispose());
-      activity.reset();
-      prPublishTranslator = null;
-      prPublishTracker = null;
-      pending.clear();
-      prPending.length = 0;
-      state = 'ineligible';
-    },
-  };
+    onUnhandledPrs: runGhostPrPublishFallback, log,
+  }, sessionId, initialAgent);
 }
 
-export const ghostNativeRecoveryObserver: NonNullable<AgentDeps['nativeRecoveryObserver']> = sessionId => {
-  if (!taskEventIndex.wantsNativeRecovery()) return undefined;
-  const owner = getGhostOwnerPushStamp();
-  if (!owner) return undefined;
-  return {
-    publish(engine, nativeEvent, metadata) {
-      if (!taskEventIndex.wantsNativeRecovery() || !isGhostOwnerStampCurrent(owner) || isAppSessionBoundaryPending()) return;
-      try { taskEventIndex.publishNativeRecovery({ sessionId, engine, nativeEvent, metadata }, owner, getGhostSubscriptionGateway); }
-      catch { log.warn('native recovery event delivery failed'); }
-    },
-  };
-};
+export const ghostNativeRecoveryObserver = createGhostNativeRecoveryObserver({
+  index: () => taskEventIndex, ownerStamp: getGhostOwnerPushStamp, gateway: getGhostSubscriptionGateway, log,
+  isCurrent: owner => isGhostOwnerStampCurrent(owner) && !isAppSessionBoundaryPending(),
+});
 const publishedModelsStore = () => createGhostKvStore({
   getRootDir: () => ownerScopedUserDataPath('ghost-published-models'),
   log,
@@ -4089,9 +3869,7 @@ export function broadcastGhostMessageRewritten(payload: {
 }
 
 export function hasEnabledGhostAssistantHook(): boolean {
-  return availableGhosts().some(
-    (g) => g.enabled && g.manifest.subscribe?.hooks?.includes('will-assistant-message'),
-  );
+  return hasEnabledAssistantReplyHook(availableGhosts());
 }
 
 function broadcastGhostAssistantRewritten(
@@ -4127,50 +3905,23 @@ async function applyGhostAssistantRenderCard(
   ownerStamp?: DataOwnerPushStamp,
 ): Promise<void> {
   if (ownerStamp !== undefined && !isGhostOwnerStampCurrent(ownerStamp)) return;
-  const sanitized = sanitizeGhostCardHtml(card.html);
-  if (!sanitized.ok) {
+  const built = buildAssistantRenderCard(sessionId, clientId, card);
+  if (!built.ok) {
     log.warn('ghost assistant render card rejected by sanitizer', {
       sessionId,
-      reason: sanitized.reason,
+      reason: built.reason,
     });
     return;
   }
-  const heightRaw =
-    typeof card.height === 'number' && Number.isFinite(card.height)
-      ? Math.round(card.height)
-      : GHOST_CARD_HEIGHT_DEFAULT;
-  const height = Math.min(GHOST_CARD_HEIGHT_MAX, Math.max(GHOST_CARD_HEIGHT_MIN, heightRaw));
-  const now = Date.now();
-  await upsertGhostCard({
-    callId: clientId,
-    ghostId: card.ghostId,
-    sessionId,
-    html: sanitized.html,
-    height,
-    v: 1,
-    updatedAt: now,
-  }).catch((err) => {
+  await upsertGhostCard(built.row).catch((err) => {
     log.warn('ghost assistant render card persist failed', {
       sessionId,
       error: err instanceof Error ? err.message : String(err),
     });
   });
   if (ownerStamp !== undefined && !isGhostOwnerStampCurrent(ownerStamp)) return;
-  trackCardPrRefs({ sessionId, html: sanitized.html });
-  broadcastGhostWindowPush(
-    GHOST_CARD_UPDATED_CHANNEL,
-    {
-      callId: clientId,
-      sessionId,
-      ghostId: card.ghostId,
-      toolUseId: null,
-      html: sanitized.html,
-      animatedHtml: null,
-      height,
-      turnCard: true,
-    },
-    ownerStamp,
-  );
+  trackCardPrRefs(built.row);
+  broadcastGhostWindowPush(GHOST_CARD_UPDATED_CHANNEL, built.update, ownerStamp);
 }
 
 export function runGhostAssistantReplyHook(
@@ -4333,56 +4084,9 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
   );
 }
 
-export function notifyGhostSessionEvent(
-  kind: 'created' | 'archived' | 'switched' | 'updated',
-  data: { sessionId: string; workdir?: string; changes?: { title?: string } },
-  shouldPublish: () => boolean | Promise<boolean> = () => true,
-  onRetry: (resetPrimary?: boolean) => void = () => {},
-): void {
-  void (async () => {
-    try {
-      const owner = ghostOwnerScope.capture();
-      let publishSessionEvent: Awaited<ReturnType<GhostSubscriptionGateway['preparePublish']>>;
-      try {
-        publishSessionEvent = await getGhostSubscriptionGateway().preparePublish('session');
-      } catch {
-        onRetry(true);
-        return;
-      }
-      if (!publishSessionEvent) {
-        if (ghostOwnerScope.isCurrent(owner) && ghostOwnerScope.isStable(owner)) {
-          await shouldPublish();
-        }
-        return;
-      }
-      const info = await isGhostEligibleSession(
-        data.sessionId,
-        kind === 'switched' ? 'session-switch' : 'default',
-      );
-      if (info.outcome !== 'eligible') {
-        if (info.outcome === 'retry') onRetry();
-        return;
-      }
-      const payload =
-        data.workdir === undefined && info.workdir !== undefined
-          ? { ...data, workdir: info.workdir }
-          : data;
-      if (!(await shouldPublish())) return;
-      if (!ghostOwnerScope.isCurrent(owner) || !ghostOwnerScope.isStable(owner)) return;
-      publishSessionEvent(
-        kind === 'created'
-          ? 'did-session-created'
-          : kind === 'archived'
-            ? 'did-session-archived'
-            : kind === 'updated'
-              ? 'did-session-updated'
-              : 'did-session-switched',
-        payload,
-      );
-    } catch {
-    }
-  })();
-}
+export const notifyGhostSessionEvent = createGhostSessionNotifier({
+  ownerScope: ghostOwnerScope, gateway: getGhostSubscriptionGateway, isEligible: isGhostEligibleSession,
+});
 
 const ghostPrimarySessionFocusTracker = createGhostPrimarySessionFocusTracker(
   (sessionId) =>
@@ -5322,7 +5026,7 @@ export function getGhostModelPicker(): GhostModelPicker {
       if (route.agentKind === 'acp') {
         const engines = route.agentDeviceId
           ? await readGhostAgentRemotePluginEngines?.(route.agentDeviceId).catch(() => []) ?? []
-          : await getPluginModelPickerPluginEngines(route.providerId);
+          : await getPluginModelPickerPluginEngines(route.providerId, route.model);
         const views = !route.agentDeviceId && pluginEngineHostProviderIdFromProviderId(route.providerId)
           ? await getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true })
           : undefined;
@@ -8887,6 +8591,14 @@ function syncForgeDebugIdentityConfirmation(
   }
 }
 
+function warnGhostInstallRefreshFailure(message: string, error: unknown): void {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  const errorCode = typeof code === 'string' && ['EACCES', 'EPERM', 'ENOENT', 'EIO', 'EMFILE', 'ENOTDIR'].includes(code)
+    ? code
+    : error instanceof SyntaxError ? 'SYNTAX_ERROR' : error instanceof TypeError ? 'TYPE_ERROR' : 'UNKNOWN';
+  log.warn(message, { errorCode });
+}
+
 export async function installOrUpdateLocalGhostPackageFromForge(
   cindyFilePath: string,
   expected: {
@@ -9084,10 +8796,17 @@ export async function installOrUpdateLocalGhostPackageFromForge(
           namespace: forgeNamespace,
           beforeStart: recordDebugConfirmation,
         }).then((installedGhost) => {
-          try {
-            markGhostRecommendationInstalled(installedGhostStoragePart(installedGhost));
-          } catch {
-            log.warn('ghost recommendation install history unavailable');
+          if (expected.isCurrent?.() !== false && isSameGhostMutationOwner(expected.mutationOwner)) {
+            try {
+              markGhostRecommendationInstalled(installedGhostStoragePart(installedGhost));
+            } catch {
+              log.warn('ghost recommendation install history unavailable');
+            }
+            try {
+              broadcastGhostsChanged(manager.list(), false, { projectionOnly: true });
+            } catch (error) {
+              warnGhostInstallRefreshFailure('failed to refresh plugin list after forge installation', error);
+            }
           }
           return installedGhost;
         });
@@ -9862,9 +9581,17 @@ export async function installLocalPluginSharePackage(file: string, options: {
     if (existing) return await withGhostInstallLock(inspected.manifest.id, () => updateLocalGhostPackageLocked(
       manager, file, inspected, options.sha256, approval!, installedGhostStoragePart(existing), consent, undefined,
       () => { options.assertCurrent(); return true; }, updateSource?.sourceChanged, 'stored-release'));
-    return await installAndDock(manager, file, { ghostId: inspected.manifest.id, namespace: LOCAL_PLUGIN_NAMESPACE, enable: true,
+    const installed = await installAndDock(manager, file, { ghostId: inspected.manifest.id, namespace: LOCAL_PLUGIN_NAMESPACE, enable: true,
       registrySource: 'manual', manifestSource: 'stored-release', expectedPackageSha256: options.sha256,
       consent: { decision: consent, manifest: inspected.manifest }, beforePackagePlacement: options.assertCurrent });
+    if (isSameGhostMutationOwner(owner)) {
+      try {
+        broadcastGhostsChanged(manager.list(), false, { projectionOnly: true });
+      } catch (error) {
+        warnGhostInstallRefreshFailure('failed to refresh plugin list after share installation', error);
+      }
+    }
+    return installed;
   } finally { release(); }
 }
 
@@ -9901,8 +9628,17 @@ async function installRemoteGhostFile(peer: string, attachment: string, target: 
       const current = () => { assertCurrent(); return true; };
       if (existing) await withGhostInstallLock(inspected.manifest.id, () => updateLocalGhostPackageLocked(
         manager, file, inspected, inspected.packageSha256, token!, installedGhostStoragePart(existing), consent, undefined, current, updateSource?.sourceChanged));
-      else await installAndDock(manager, file, { ghostId: inspected.manifest.id, namespace: LOCAL_PLUGIN_NAMESPACE, enable: true,
-        expectedPackageSha256: inspected.packageSha256, consent: { decision: consent, manifest: inspected.manifest }, beforePackagePlacement: assertCurrent });
+      else {
+        await installAndDock(manager, file, { ghostId: inspected.manifest.id, namespace: LOCAL_PLUGIN_NAMESPACE, enable: true,
+          expectedPackageSha256: inspected.packageSha256, consent: { decision: consent, manifest: inspected.manifest }, beforePackagePlacement: assertCurrent });
+        if (isSameGhostMutationOwner(owner)) {
+          try {
+            broadcastGhostsChanged(manager.list(), false, { projectionOnly: true });
+          } catch (error) {
+            warnGhostInstallRefreshFailure('failed to refresh plugin list after remote installation', error);
+          }
+        }
+      }
     } finally { release(); }
   } finally { await fs.promises.rm(dir, { recursive: true, force: true }); }
 }
@@ -10291,13 +10027,7 @@ export function registerGhostIpc(
   });
   ghostSetupKvStore = ghostKv;
   configurePluginSettings({
-    entries: () => [...listPluginHostUi()].flatMap(entry => entry.host.settings?.length ? [{
-      instance: entry.config.plugin!.instance, title: entry.ghost.manifest.name, settings: entry.host.settings,
-      assertCurrent: () => {
-        entry.config.plugin!.assertCurrent();
-        if (readPluginHostUi(entry.config.plugin!.instance) !== entry) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
-      },
-    }] : []),
+    entries: () => pluginSettingsEntries(listPluginHostUi(), readPluginHostUi),
     read: instance => ghostKv.read(instance),
     write: (instance, value) => {
       ghostKv.write(instance, value);

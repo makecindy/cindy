@@ -260,6 +260,7 @@ import { createReadImageHook } from './claude-hooks/read-image-hook.js';
 import { createDesktopInputShellGuardEvaluator } from './claude-hooks/desktop-input-shell-guard-hook.js';
 import { createMacosHeadlessChromeShellGuardEvaluator } from './claude-hooks/macos-headless-chrome-shell-guard-hook.js';
 import { readAgentResourceSettings } from './agent-resource-settings-store.js';
+import { heavyCommandLimit } from './cpu-pressure.js';
 import { createCommandConcurrencyGate } from './command-concurrency-gate.js';
 import {
   deriveAvailableModels,
@@ -1375,7 +1376,10 @@ export function getMaker(): Maker {
     ];
     _mcpProviders['claude-code'] = claudeMcpProviders;
     const commandConcurrencyGate = createCommandConcurrencyGate({
-      readMaxConcurrent: () => readAgentResourceSettings().maxConcurrentCommands,
+      readMaxConcurrent: () => {
+        const { maxConcurrentCommands: total, capToolchainThreads } = readAgentResourceSettings();
+        return { total, heavy: heavyCommandLimit(total, capToolchainThreads) };
+      },
       log: desktopMakerLogger.child('command-gate'),
     });
     const claudeCommandGate: ClaudeCommandGateAdapter = {
@@ -1642,7 +1646,8 @@ export function getMaker(): Maker {
       get binaryPath() { return codexPath(); },
       logger: desktopMakerLogger,
       disableCodexPluginRuntime: true,
-      registerLocalCodexAppServerProcess: ({ pid, role, child }) => registerCodexProcessRole(pid, role, child),
+      registerLocalCodexAppServerProcess: ({ pid, role, child, sessionId }) =>
+        registerCodexProcessRole(pid, role, child, sessionId ?? null),
       mcpProviders: codexMcpProviders,
       get capabilityRouting() {
         return codexCapabilityRouting.capabilityRouting();

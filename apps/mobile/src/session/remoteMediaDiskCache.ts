@@ -22,11 +22,19 @@ export interface RemoteMediaDiskCacheOptions {
   now?(): number;
 }
 
+export type RemoteMediaVersionKind = 'file' | 'inline';
+
+function validVersionKind(value: unknown): value is RemoteMediaVersionKind {
+  return value === 'file' || value === 'inline';
+}
+
 export interface RemoteMediaDiskCacheHit {
   uri: string;
   mimeType: string;
   size: number;
   version?: string;
+  sourceVersion?: string;
+  versionKind?: RemoteMediaVersionKind;
 }
 
 type RetainCacheHit = (uri: string, protect: () => () => void) => void;
@@ -35,9 +43,24 @@ export interface RemoteMediaDiskCache {
   protect(sourceUrl: string, expectedUri?: string): () => void;
   lookup(sourceUrl: string, version?: string, retain?: RetainCacheHit): Promise<RemoteMediaDiskCacheHit | null>;
   prune(requiredBytes?: number, protectedSourceUrl?: string): Promise<boolean>;
-  remove(sourceUrl: string): Promise<void>;
-  store(sourceUrl: string, downloadUrl: string, mimeType: string, expectedSize?: number, version?: string): Promise<boolean>;
-  storeBytes(sourceUrl: string, base64: string, mimeType: string, version?: string): Promise<boolean>;
+  remove(sourceUrl: string, expected?: RemoteMediaDiskCacheHit): Promise<void>;
+  store(
+    sourceUrl: string,
+    downloadUrl: string,
+    mimeType: string,
+    expectedSize?: number,
+    version?: string,
+    sourceVersion?: string,
+    versionKind?: RemoteMediaVersionKind,
+  ): Promise<boolean>;
+  storeBytes(
+    sourceUrl: string,
+    base64: string,
+    mimeType: string,
+    version?: string,
+    sourceVersion?: string,
+    versionKind?: RemoteMediaVersionKind,
+  ): Promise<boolean>;
 }
 
 const DEFAULT_MAX_BYTES = Infinity;
@@ -67,6 +90,8 @@ interface IndexEntry {
   size: number;
   lastUsedAt: number;
   version?: string;
+  sourceVersion?: string;
+  versionKind?: RemoteMediaVersionKind;
 }
 
 interface IndexShape {
@@ -168,6 +193,8 @@ export function createRemoteMediaDiskCache(
     mimeType: string,
     version?: string,
     expectedSize?: number,
+    sourceVersion?: string,
+    versionKind?: RemoteMediaVersionKind,
   ): Promise<boolean> {
     if (size === null) {
       if (prev?.name !== name && !retiredFiles.has(name)) {
@@ -184,7 +211,15 @@ export function createRemoteMediaDiskCache(
       return false;
     }
     retiredFiles.delete(name);
-    entries.set(key, { name, mimeType, size, lastUsedAt: now(), ...(version ? { version } : {}) });
+    entries.set(key, {
+      name,
+      mimeType,
+      size,
+      lastUsedAt: now(),
+      ...(version ? { version } : {}),
+      ...(sourceVersion ? { sourceVersion } : {}),
+      ...(versionKind ? { versionKind } : {}),
+    });
     if (prev && prev.name !== name) await retire(prev.name);
     await evictOverBudget();
     await persistIndex().catch(() => undefined);
@@ -234,12 +269,14 @@ export function createRemoteMediaDiskCache(
       return entry ? protectEntry(key, entry.name) : () => undefined;
     },
     prune,
-    async remove(sourceUrl) {
+    async remove(sourceUrl, expected) {
       await init();
       const key = cacheKeyOf(sourceUrl);
       await downloading.get(key)?.task.catch(() => false);
       const entry = entries?.get(key);
       if (!entry) return;
+      if (expected && (entry.version !== expected.version || entry.sourceVersion !== expected.sourceVersion
+        || entry.versionKind !== expected.versionKind || io.fileUri(entry.name) !== expected.uri)) return;
       entries!.delete(key);
       await retire(entry.name);
       await persistIndex().catch(() => undefined);
@@ -269,28 +306,34 @@ export function createRemoteMediaDiskCache(
       entry.lastUsedAt = now();
       if (options.persistAccess) deferAccessWrite();
       return { uri, mimeType: entry.mimeType, size: entry.size,
-        ...(entry.version ? { version: entry.version } : {}) };
+        ...(entry.version ? { version: entry.version } : {}),
+        ...(entry.sourceVersion ? { sourceVersion: entry.sourceVersion } : {}),
+        ...(entry.versionKind ? { versionKind: entry.versionKind } : {}) };
     },
 
-    async store(sourceUrl, downloadUrl, mimeType, expectedSize, version) {
-      if (version !== undefined && !validFileVersion(version)) return false;
+    async store(sourceUrl, downloadUrl, mimeType, expectedSize, version, sourceVersion, versionKind) {
+      if ((version !== undefined && !validFileVersion(version))
+        || (sourceVersion !== undefined && !validFileVersion(sourceVersion))
+        || (versionKind !== undefined && !validVersionKind(versionKind))) return false;
       if (!await tryInit()) return false;
       if (expectedSize !== undefined && expectedSize > maxBytes) return false;
       if (options.availableBytes && !(await prune(expectedSize ?? 0, sourceUrl))) return false;
+      const kind = version && !sourceVersion ? versionKind : undefined;
       const key = cacheKeyOf(sourceUrl);
       const run = async (): Promise<boolean> => {
         await io.ensureDir();
         const name = `${key}${version ? `-${version}` : ''}.${extOfMime(mimeType)}`;
         const prev = entries?.get(key);
         const size = await io.download(downloadUrl, name, expectedSize);
-        return commitWrittenFile(key, name, prev, size, mimeType, version, expectedSize);
+        return commitWrittenFile(key, name, prev, size, mimeType, version, expectedSize, sourceVersion, kind);
       };
+      const dedupeKey = `${downloadUrl}\n${version ?? ''}\n${sourceVersion ?? ''}\n${kind ?? ''}`;
       const pending = downloading.get(key);
-      if (pending && pending.downloadUrl === `${downloadUrl}\n${version ?? ''}`) return pending.task;
+      if (pending && pending.downloadUrl === dedupeKey) return pending.task;
       const base: Promise<boolean> = pending
         ? pending.task.catch(() => undefined).then(run)
         : run();
-      const entry = { downloadUrl: `${downloadUrl}\n${version ?? ''}`, task: base };
+      const entry = { downloadUrl: dedupeKey, task: base };
       entry.task = base.finally(() => {
         if (downloading.get(key) === entry) downloading.delete(key);
       });
@@ -298,16 +341,20 @@ export function createRemoteMediaDiskCache(
       return entry.task;
     },
 
-    async storeBytes(sourceUrl, base64, mimeType, version) {
-      if (!io.writeFileBase64 || !base64 || (version !== undefined && !validFileVersion(version))) return false;
+    async storeBytes(sourceUrl, base64, mimeType, version, sourceVersion, versionKind) {
+      if (!io.writeFileBase64 || !base64
+        || (version !== undefined && !validFileVersion(version))
+        || (sourceVersion !== undefined && !validFileVersion(sourceVersion))
+        || (versionKind !== undefined && !validVersionKind(versionKind))) return false;
       if (!await tryInit()) return false;
+      const kind = version && !sourceVersion ? versionKind : undefined;
       const key = cacheKeyOf(sourceUrl);
       const run = async (): Promise<boolean> => {
         await io.ensureDir();
         const name = `${key}${version ? `-${version}` : ''}.${extOfMime(mimeType)}`;
         const prev = entries?.get(key);
         const size = await Promise.resolve(io.writeFileBase64!(name, base64)).catch(() => null);
-        return commitWrittenFile(key, name, prev, size, mimeType, version);
+        return commitWrittenFile(key, name, prev, size, mimeType, version, undefined, sourceVersion, kind);
       };
       const pending = downloading.get(key);
       const base: Promise<boolean> = pending
@@ -338,7 +385,9 @@ function parseIndex(text: string | null): Record<string, IndexEntry> {
         && typeof value.mimeType === 'string'
         && Number.isSafeInteger(value.size) && value.size >= 0
         && Number.isFinite(value.lastUsedAt)
-        && (value.version === undefined || validFileVersion(value.version))) {
+        && (value.version === undefined || validFileVersion(value.version))
+        && (value.sourceVersion === undefined || validFileVersion(value.sourceVersion))
+        && (value.versionKind === undefined || validVersionKind(value.versionKind))) {
         out[key] = value;
       }
     }

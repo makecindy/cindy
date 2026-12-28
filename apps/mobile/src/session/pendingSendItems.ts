@@ -199,7 +199,9 @@ function renderItemTimelineOrder(item: MobileMessageRenderItem): OutboxTimelineO
     case 'pending_send':
       return item.historyAnchor ? timelineOrderAt(Date.parse(item.historyAnchor.createdAt), item.historyAnchor.rowid) : undefined;
     case 'fork_origin':
+    case 'history_gap':
     case 'bot_started_tasks':
+    case 'turn_changes':
       return undefined;
   }
 }
@@ -248,7 +250,8 @@ function insertAnchoredOutboxItems(
 
   for (const item of anchored) {
     if (item.historyAnchor) {
-      const insertAt = findOutboxHistoryInsertionIndex(result, minCursor, item.historyAnchor, renderItemTimelineOrder);
+      let insertAt = findOutboxHistoryInsertionIndex(result, minCursor, item.historyAnchor, renderItemTimelineOrder);
+      while (result[insertAt]?.type === 'turn_changes') insertAt += 1;
       result.splice(insertAt, 0, item);
       minCursor = insertAt + 1;
       continue;
@@ -272,6 +275,7 @@ function insertAnchoredOutboxItems(
       renderItemTimelineOrder, item => idSet.size > 0 && renderItemMatchesClientIds(item, idSet));
     while (
       insertAt < end && (result[insertAt]?.type === 'bot_started_tasks'
+        || result[insertAt]?.type === 'turn_changes'
         || isAgentSwitchRenderItem(result[insertAt]))
     ) {
       insertAt += 1;

@@ -612,9 +612,16 @@ function readStoredTeamCollab(): CollabDraft | undefined {
   try {
     const raw = window.localStorage.getItem(ownerStorageKey(TEAM_STORAGE_KEY));
     if (raw === null) return undefined;
-    const record = JSON.parse(raw) as { team?: unknown; enabled?: unknown } | null;
+    const record = JSON.parse(raw) as { team?: unknown; enabled?: unknown; modelOverrideIds?: unknown } | null;
     const team = readNewTaskTeamDraft(record?.team);
-    return team ? { enabled: record?.enabled === true, worker: 'codex', team } : undefined;
+    if (!team) return undefined;
+    if (Array.isArray(record?.modelOverrideIds)) {
+      const overrides = new Set(record.modelOverrideIds);
+      for (const { id, values } of team.draft.members) {
+        if (overrides.has(id)) values.modelSettingsEdited = true;
+      }
+    }
+    return { enabled: record?.enabled === true, worker: 'codex', team };
   } catch {
     return undefined;
   }
@@ -918,7 +925,11 @@ function scheduleWrite(
       const members = team.draft.members.map(({ values: { modelSettingsEdited: _edited, pendingModelMemoryEdits: _pending, ...values }, ...member }) => ({
         ...member, values,
       }));
-      window.localStorage.setItem(teamKey, JSON.stringify({ enabled, team: { ...team, draft: { ...team.draft, members } } }));
+      const modelOverrideIds = team.draft.members.filter(member => member.values.modelSettingsEdited).map(member => member.id);
+      window.localStorage.setItem(teamKey, JSON.stringify({
+        enabled, modelOverrideIds: modelOverrideIds.length ? modelOverrideIds : undefined,
+        team: { ...team, draft: { ...team.draft, members } },
+      }));
     }
     preferenceSyncFallback = null;
   } catch {
@@ -1035,6 +1046,7 @@ export function setNewMakerDraftOwner(ownerId: string | null): void {
   if (activeDataOwnerId === normalized) return;
   resetRemoteDraftEngineFollow();
   pendingLocalPluginEngineNavigation = false;
+  skipNextDraftMoveOnStorageKeyChange = false;
   activeDataOwnerId = normalized;
   unpersistedProviderDeletions.clear();
   currentDraft = loadFromStorage();
@@ -1723,11 +1735,22 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
 }
 
 let pendingLocalPluginEngineNavigation = false;
+let skipNextDraftMoveOnStorageKeyChange = false;
 
 export function consumePendingLocalPluginEngineNavigation(): boolean {
   if (!pendingLocalPluginEngineNavigation) return false;
   pendingLocalPluginEngineNavigation = false;
   return true;
+}
+
+export function consumeSkipDraftMoveOnStorageKeyChange(): boolean {
+  if (!skipNextDraftMoveOnStorageKeyChange) return false;
+  skipNextDraftMoveOnStorageKeyChange = false;
+  return true;
+}
+
+export function clearSkipDraftMoveOnStorageKeyChange(): void {
+  skipNextDraftMoveOnStorageKeyChange = false;
 }
 
 export function applyRemoteDraftModelGroupPreference(
@@ -1918,6 +1941,7 @@ export function applyPluginEngineDraftRoute(route: {
   const previous = current.pluginEngine;
   const effort = isPluginEngineEffort(route.effort) ? route.effort : previous?.effort;
   const permissionMode = current.permissionMode ?? previous?.permissionMode ?? getDraftPermissionPreference(current);
+  if (current.deviceLinkDeviceId) skipNextDraftMoveOnStorageKeyChange = true;
   patchDraft({
     ...(current.vendor === 'orca' ? { vendor: 'cc' } : {}),
     pluginEngine: {
@@ -1942,6 +1966,7 @@ export function applyLocalBuiltinDraftRoute(
 ): void {
   rebaseStoredDefaultTuplePreference();
   resetRemoteDraftEngineFollow();
+  if (currentDraft.deviceLinkDeviceId) skipNextDraftMoveOnStorageKeyChange = true;
   patchDraft({
     pluginEngine: null,
     pluginModel: null,
@@ -2253,6 +2278,7 @@ export function setFastModeForModel(modelId: string, enabled: boolean | 'ultrafa
 }
 
 export function clearDraft(): void {
+  skipNextDraftMoveOnStorageKeyChange = false;
   currentDraft = makeDefault();
   scheduleWrite({
     preserveStoredWorktreePreference: false,
@@ -2297,6 +2323,8 @@ export function getPersistedVendorModel(vendor: MakerVendor): string {
 export function __resetForTest(): void {
   unpersistedProviderDeletions.clear();
   resetRemoteDraftEngineFollow();
+  pendingLocalPluginEngineNavigation = false;
+  skipNextDraftMoveOnStorageKeyChange = false;
   currentDraft = makeDefault();
   activeDataOwnerId = null;
   if (typeof window !== 'undefined') {
@@ -2313,6 +2341,7 @@ export function __reloadForTest(): void {
   unpersistedProviderDeletions.clear();
   resetRemoteDraftEngineFollow();
   pendingLocalPluginEngineNavigation = false;
+  skipNextDraftMoveOnStorageKeyChange = false;
   activeDataOwnerId = null;
   preferenceSyncFallback = null;
   listeners.clear();

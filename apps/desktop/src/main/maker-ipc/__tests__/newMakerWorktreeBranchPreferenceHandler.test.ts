@@ -109,4 +109,24 @@ describe('New Maker worktree branch preference IPC', () => {
     expect(deps.applyPreference).not.toHaveBeenCalled();
     expect(deps.broadcast).not.toHaveBeenCalled();
   });
+
+  it('preserves trailing spaces in POSIX baseRepo paths', async () => {
+    const harness = new IpcHarness();
+    const deps = createDeps({
+      applyPreference: vi.fn((input) => ({ baseRepo: input.baseRepo, sourceBranch: input.sourceBranch, revision: 1 })),
+    });
+    registerNewMakerWorktreeBranchPreferenceHandler(harness, deps);
+
+    await harness.invoke(MAKER_INVOKE.GET_NEW_MAKER_WORKTREE_BRANCH_PREF, { baseRepo: '/srv/project ' });
+    expect(deps.getPreference).toHaveBeenCalledWith('/srv/project ');
+
+    await harness.invoke(MAKER_INVOKE.APPLY_NEW_MAKER_WORKTREE_BRANCH_PREF, {
+      baseRepo: '/srv/project ',
+      sourceBranch: 'main',
+    });
+    expect(deps.applyPreference).toHaveBeenCalledWith({
+      baseRepo: '/srv/project ',
+      sourceBranch: 'main',
+    });
+  });
 });
