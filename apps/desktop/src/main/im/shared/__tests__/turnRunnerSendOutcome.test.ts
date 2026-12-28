@@ -247,6 +247,7 @@ bindImRuntimeFixture({
 
 import { createTurnRunner, type ImRunAgentTurnArgs, type ImTurnRunner } from '../turnRunner';
 import {
+  activeFeishuGroupTurn,
   readGroupHistoryAccess,
   resetGroupHistoryAccessForTests,
   type GroupHistoryAccessScope,
@@ -3646,6 +3647,29 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       expect.stringContaining('启动 Agent 失败'),
       expect.objectContaining({ fallbackOpenerId: 'om_deferred' }),
     );
+  });
+
+  it('exposes a matching Feishu group and channel only for the lifetime of the dispatched turn', async () => {
+    const h = setupSession(async () => ({ accepted: true }));
+    const botId = 'cli_test_bot';
+    const chatId = 'oc_example';
+    const provider = 'feishu-personal:' + botId;
+    const read = () => activeFeishuGroupTurn(h.session.id, botId, chatId);
+    const { turnPromise } = await startDefaultTurn(vi.fn(), {
+      groupHistoryAccess: { access: 'lane', provider, lane: { provider, chatId, threadId: '' } },
+      channelToolScope: {
+        channel: 'feishu', botId, chatId, threadId: '', laneUserId: 'g/' + chatId,
+        chatKind: 'group', requesterIsOwner: false, triggerMessageId: 'event',
+        im: {} as never, companion: false, assertCurrent() {},
+      },
+    });
+    await waitForAssertion(() => expect(read()?.current()).toBe(true));
+    const live = read()!;
+    h.emit({ type: 'done', data: {} });
+    await turnPromise;
+    await flushMicrotasks();
+    expect(live.current()).toBe(false);
+    expect(read()).toBeUndefined();
   });
 
   it('group history lease: live during the turn, released at terminal', async () => {

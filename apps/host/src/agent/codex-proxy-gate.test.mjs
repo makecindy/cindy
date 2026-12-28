@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
@@ -24,6 +25,9 @@ import { setSessionProvider, clearSessionProvider } from '../../../desktop/src/m
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { buildFeishuAdapterCore } from '../../../desktop/src/main/im/feishu/adapterCore.ts';
+import { beginChannelToolScope } from '../../../desktop/src/main/im/shared/channelToolScope.ts';
+import { beginGroupHistoryAccess } from '../../../desktop/src/main/im/shared/groupHistoryAccess.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
 const GATEWAY_KEY = 'synthetic-gateway-key';
@@ -75,7 +79,7 @@ test('every Codex proxy of the Host runtime admits only its token and never forw
   const upstream = createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
-    requests.push({ url: req.url, headers: req.headers });
+    requests.push({ url: req.url, headers: req.headers, raw });
     if (req.url?.startsWith('/anthropic/')) {
       res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' }).end(anthropicSse);
       return;
@@ -215,4 +219,72 @@ test('every Codex proxy of the Host runtime admits only its token and never forw
       runtime.proxy.unregister(sessionId);
     }
   }
+
+  await t.test('only full replays from a live native Feishu group reuse prior media', async () => {
+    const appId = 'cli_abc123', chatId = 'oc_example', threadId = 'synthetic-thread';
+    let binding = 'original';
+    const adapter = buildFeishuAdapterCore({
+      getBotAppId: () => appId, getService: () => 'feishu', cardBindingGeneration: () => binding,
+      getStatus: () => ({ kind: 'connected', appId }), getOwnerOpenId: () => 'owner',
+    }, {}, { ui: {}, text: () => '' });
+    const event = { senderId: 'g/' + chatId, contextId: appId, chatId, messageId: 'message' };
+    const sessionId = adapter.sessions.sessionIdFor(appId, event.senderId);
+    const columns = adapter.sessions.extraInsertColumns(appId, event.senderId);
+    opened.db.prepare(`INSERT INTO sessions
+      (id, created_at, updated_at, agent_kind, source, sdk_session_id, feishu_bot_app_id, feishu_open_id)
+      VALUES (?, 1, 1, 'codex', ?, ?, ?, ?)`).run(sessionId, adapter.sessions.source, threadId,
+        columns.feishuBotAppId, columns.feishuOpenId);
+    const instance = { sessionId, sessionInstanceId: 'native' };
+    const start = n => {
+      opened.db.prepare('UPDATE sessions SET active_turn_started_at = ?, last_turn_ended_at = ? WHERE id = ?')
+        .run(n * 2, n * 2 - 1, sessionId);
+      const endHistory = beginGroupHistoryAccess({ ...instance, scope: adapter.groupHistoryAccessFor(event) });
+      const endChannel = beginChannelToolScope({ ...instance, scope: adapter.channelToolScopeFor(event) });
+      return () => { endChannel(); endHistory(); };
+    };
+    const image = { type: 'input_image', image_url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' };
+    const audio = { type: 'input_audio', audio_url: 'data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQIAAAAAAA==' };
+    const send = async (thread = threadId) => {
+      const res = await post(proxies.main, { authorization: `Bearer ${GATEWAY_KEY}`, 'thread-id': thread, [CODEX_PROXY_TOKEN_HEADER]: token },
+        { model: 'gpt-5.4', stream: true, input: [
+          { role: 'user', content: [image, audio] }, { role: 'user', content: [{ type: 'input_text', text: 'follow up' }, audio] },
+        ] });
+      await res.text();
+      assert.equal(res.status, 200);
+      const { input } = JSON.parse(requests.at(-1).raw);
+      assert.deepEqual(input.at(-1).content.at(-1), audio);
+      return input[0].content;
+    };
+    delete process.env.CINDY_FEISHU_PRIOR_MEDIA_LANE;
+    runtime.deps.registerCodexSystemPromptForThread({ sessionId, threadId, text: '' });
+    let end = start(1);
+    try {
+      const inline = await send();
+      assert.equal(inline[0].type, 'input_image');
+      assert.deepEqual(inline[1], audio);
+      process.env.CINDY_FEISHU_PRIOR_MEDIA_LANE = appId + '/' + chatId;
+      assert.deepEqual(await send(), inline);
+      end();
+      end = start(2);
+      assert.deepEqual(await send('other'), inline);
+      const prior = await send();
+      assert.equal(prior.length, 2);
+      for (const part of prior) {
+        assert.equal(part.type, 'input_text');
+        assert.match(part.text, /Preserved local file:/);
+      }
+      assert.deepEqual(await send(), prior);
+      const refs = opened.db.prepare("SELECT hash FROM media_refs WHERE ref_kind = 'session-attachment' AND ref_id = ?").all(sessionId);
+      assert.equal(refs.length, 2);
+      const expected = [image.image_url, audio.audio_url].map(url =>
+        createHash('sha256').update(Buffer.from(url.split(',')[1], 'base64')).digest('hex'));
+      assert.deepEqual(refs.map(ref => ref.hash).sort(), expected.sort());
+      binding = 'changed';
+      assert.deepEqual(await send(), inline);
+    } finally {
+      end();
+      runtime.proxy.unregister(sessionId);
+      delete process.env.CINDY_FEISHU_PRIOR_MEDIA_LANE;
+    }
+  });
 });
