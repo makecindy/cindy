@@ -6367,13 +6367,19 @@ export class ClaudeCodeAgent extends BaseAgent {
           return;
         }
         if (sdkMode === toSdkPermissionMode(mutablePermissionMode)) {
-          if (isCurrent()) planModeEntry = null;
+          if (isCurrent() && planModeEntry?.query === query) planModeEntry = null;
           return;
         }
       }
     };
     const retireQueryWithUnknownPermissionMode = (query: Query): void => {
       const reason = 'permission_mode_restore_failed';
+      if (bridgeStateActive()) {
+        restoreBridgeAutoCompactSnapshot(reason);
+        autoCompactController?.onCompactCanceled(reason);
+        preserveBridgeRetryTarget(activeBridgeKind, activeBridgeRewindResumeAt);
+        clearBridgeState();
+      }
       canceledBridgeQueries.add(query);
       continuationCancellationGeneration = turnState.generation;
       continuationCancellationRequiresQueryRebuild = true;
@@ -6660,6 +6666,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           throw new Error('Claude send cancelled before acceptance');
         }
         if (sendOpts) handle.validateSendOptions?.(sendOpts);
+        let rollbackUnacceptedFork: (() => void) | undefined;
         let bridgeCompactQueued = false;
         if (
           continuationCancellationRequiresQueryRebuild &&
@@ -6667,9 +6674,14 @@ export class ClaudeCodeAgent extends BaseAgent {
           activeBridgeRewindResumeAt === undefined
         ) {
           bridgeCompactQueued = await rebuildCancelledContinuationQuery(sendOpts?.signal);
+          if (sendOpts?.signal?.aborted) {
+            if (bridgeCompactQueued) finishSendBeforeUserInput('send_cancelled_before_acceptance');
+            throw new Error('Claude send cancelled before acceptance');
+          }
         }
         const nextToolsDisabled = sendOpts?.toolsDisabled === true;
         if (turnInFlight && activeToolsDisabled !== nextToolsDisabled) {
+          if (bridgeCompactQueued) finishSendBeforeUserInput('send_failed_before_user_input');
           throw new Error('Cannot change the tool policy while a Claude turn is active.');
         }
         activeTurnPermissionPolicy = sendOpts?.turnPermissionPolicy ?? null;
@@ -6695,6 +6707,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           }
           if (sendOpts?.signal?.aborted) {
             planTurnActive = false;
+            if (bridgeCompactQueued) finishSendBeforeUserInput('send_cancelled_before_acceptance');
             const sdkMode = turnInFlight ? currentTurnSdkPermissionMode() : effectiveSdkPermissionMode();
             if (!closed && !controlRequestsBlocked() && confirmedSdkPermissionMode() !== sdkMode) {
               void requestSdkPermissionMode(q, sdkMode).catch((e) => {
@@ -6728,8 +6741,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         });
 
         let runtimeReplaySnapshot: QueryRuntimeSnapshot | undefined;
-        let rollbackUnacceptedFork: (() => void) | undefined;
-        const finishSendBeforeUserInput = (reason: string, error?: unknown): void => {
+        function finishSendBeforeUserInput(reason: string, error?: unknown): void {
           if (
             bridgeCompactQueued &&
             !canceledBridgeQueries.has(q) &&
@@ -6782,7 +6794,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             emitTurnBoundary(reason);
           }
           rollbackUnacceptedFork?.();
-        };
+        }
         const initialDirectoryRebuild =
           !durableSdkSessionId && activeQueryDirectoryGeneration !== autoReviewDirectoryGeneration;
         if (pendingRewindTo || activeBridgeRewindResumeAt || initialDirectoryRebuild) {
@@ -7881,18 +7893,23 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
         const planTurnNotEntered = planTurnActive;
         const moreOpen = newMode === 'bypassPermissions' && !planTurnNotEntered;
-        dismissAllPending(`permission_mode_changed_to_${newMode}`, moreOpen ? 'allow' : 'deny');
-        const sdkMode = planTurnNotEntered ? 'default' : toSdkPermissionMode(newMode);
-        const isControlBlocked = controlRequestsBlocked();
-        log.debug('setPermissionMode', { from: mutablePermissionMode, to: newMode, sdk: sdkMode, dismissedAs: moreOpen ? 'allow' : 'deny', controlRequestsBlocked: isControlBlocked });
-        if (!isControlBlocked) {
-          await requestSdkPermissionMode(q, sdkMode);
+        const reason = `permission_mode_changed_to_${newMode}`;
+        if (!moreOpen) dismissAllPending(reason, 'deny');
+        const targetMode = () => planTurnActive ? 'default' : toSdkPermissionMode(newMode);
+        const canUpdate = () => !closed && !controlRequestsBlocked() && !planModeInEffect();
+        log.debug('setPermissionMode', { from: mutablePermissionMode, to: newMode, sdk: targetMode(), controlRequestsBlocked: controlRequestsBlocked() });
+        while (canUpdate()) {
+          const query = q;
+          try {
+            await requestSdkPermissionMode(query, targetMode());
+          } catch (error) {
+            await restoreSdkPermissionMode(query, () => q === query && canUpdate() && !planModeEntering());
+            throw error;
+          }
+          if (confirmedSdkPermissionMode() === targetMode()) break;
         }
         mutablePermissionMode = newMode;
-        const latestSdkMode = planTurnActive ? 'default' : toSdkPermissionMode(newMode);
-        if (!isControlBlocked && !controlRequestsBlocked() && !planModeInEffect() && latestSdkMode !== sdkMode) {
-          await requestSdkPermissionMode(q, latestSdkMode);
-        }
+        if (moreOpen && canUpdate()) dismissAllPending(reason, 'allow');
       },
 
       async useCindyAutoReviewFallback() {

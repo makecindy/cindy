@@ -1906,6 +1906,43 @@ describe('Plan selections made while a message is entering Plan', () => {
     await handle.close();
   });
 
+  it('keeps pending requests under Ask when Full access is rejected', async () => {
+    const { handle, fakeQuery, canUseTool, seen } = await startSession('ask', {
+      interactionResolver: () => new Promise<InteractionDecision>(() => {}),
+    });
+    const pending = canUseTool('Bash', { command: 'npm test' }, { toolUseID: 'pending' });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('mode switch rejected'));
+    await expect(handle.setPermissionMode!('bypassPermissions')).rejects.toThrow('mode switch rejected');
+    await handle.close();
+    expect(await pending).toMatchObject({ behavior: 'deny' });
+  });
+
+  it.each(['initial', 'correction', 'restore'])('retains Ask after a failed permission update at %s', async (stage) => {
+    const { handle, fakeQuery } = await startSession('ask', { providerId: 'anthropic', authSource: 'oauth' });
+    const change = hold(fakeQuery);
+    const changing = handle.setPermissionMode!('auto');
+    await handle.setModel!('claude-opus-4-6', { providerId: 'xd' });
+    if (stage === 'initial') {
+      change.fail();
+    } else {
+      fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('mode switch rejected'));
+      if (stage === 'restore') fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('restore rejected'));
+      change.succeed();
+    }
+    await expect(changing).rejects.toThrow('mode switch rejected');
+    expect(modes(fakeQuery)).toEqual(stage === 'initial' ? ['auto', 'default'] : ['auto', 'default', 'default']);
+    expect(fakeQuery.close).toHaveBeenCalledTimes(stage === 'restore' ? 1 : 0);
+    const next = createFakeQuery();
+    sdkMock.query.mockReturnValue(next);
+    await handle.setModel!('claude-opus-4-6', { providerId: 'anthropic' });
+    await handle.send({ type: 'user', content: 'Continue.' });
+    expect(sdkMock.query.mock.calls.at(-1)?.[0].options.permissionMode).toBe('default');
+    expect(modes(fakeQuery).at(-1)).toBe('default');
+    expect(modes(next)).not.toContain('auto');
+    await handle.close();
+  });
+
   it('stays in a Plan chosen while a permission change was waiting', async () => {
     const { handle, fakeQuery } = await startSession('ask');
     fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('plan switch rejected'));
