@@ -136,6 +136,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
     dataOwnerGeneration = 0,
     credentialStoreUnavailable = false,
     recoveringSession = false,
+    localSessionBlock,
     hostUnavailableReason = null,
     hasAccountDeletionReceipt = false,
     getAccountDeletionStatus,
@@ -1282,10 +1283,14 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
         node: (
           <LoginPanel testId="login-panel-recovering">
             <LoginTitleBlock
-              title={t('login.recoveringTitle')}
-              subtitle={t('login.recoveringSubtitle')}
+              title={t(localSessionBlock ? 'login.localBlocked' : 'login.recoveringTitle')}
+              subtitle={t(localSessionBlock === 'other-instance'
+                ? 'login.quitOtherInstance'
+                : localSessionBlock ? 'login.localRetry' : 'login.recoveringSubtitle')}
             />
-            <LoginLoadingRing y={LOADING_RING.yBrowser} label={t('login.working')} />
+            {(!localSessionBlock || isLoading) && (
+              <LoginLoadingRing y={LOADING_RING.yBrowser} label={t('login.working')} />
+            )}
             <LoginPrimaryButton
               disabled={isLoading || localModePending}
               onClick={reset}

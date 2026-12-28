@@ -8,6 +8,7 @@ import { throwIpcError } from '../../utils/ipcValidate.js';
 import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent-input-coordinator.desktop.js';
 import { stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin } from '../makerSendTransaction.js';
 import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
+import type { hydrateQueuedAgentReferences, MessageLinkDevice } from '../agentInputReferences.js';
 import type { CatalogModel, ModelInterfaceSnapshot } from '@cindy/model-providers';
 import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
 import { isTextOnlyCodexRoute } from '../../maker-host/sessionImageInputCore.js';
@@ -474,6 +475,8 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   getInputSessionRow?: () => Promise<Partial<SessionRowSnapshot> & { clearedAt: number | null }>;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
   getSessionFsSnapshot?: () => Promise<{ planModeEnabled?: boolean } | null>;
+  hydrateAgentReferences?: typeof hydrateQueuedAgentReferences;
+  messageLinkDevice?: MessageLinkDevice;
   codexImageRoute?: CodexImageRoute;
 } = {}) {
   const { remote = true, mobile = false, resumeInterruptedScheduleRun = async () => null } = options;
@@ -535,7 +538,8 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     hasInputDeliveryCancellation: () => false,
     awaitAgentInputQueueSnapshotPersistence: options.awaitQueuePersistence ?? noop,
     materializeQueuedOssAttachmentsDeferred: (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
-    hydrateQueuedAgentReferences: sameItem,
+    hydrateQueuedAgentReferences: options.hydrateAgentReferences ?? sameItem,
+    readMessageLinkDevice: () => options.messageLinkDevice ?? { own: [] },
     stampTurnUiLanguage: sameItem,
     stampTrustedDesktopQueuedOrigin,
     stampTrustedDeviceLinkQueuedOrigin,

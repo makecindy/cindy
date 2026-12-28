@@ -611,7 +611,7 @@
     "useWorktree": "worktree を使用",
     "isolateOnDemand": "必要時に作成",
     "isolateNow": "今すぐ作成",
-    "onDemandHint": "すぐに会話を始め、プロジェクトの操作が必要になった時点で専用の作業環境を作成します。",
+    "onDemandHint": "読み取り専用で開始します。編集、ビルド、テスト、一部の照会、デスクトップ操作には作業領域が必要な場合があります。",
     "immediateHint": "タスク開始前に専用の作業環境を準備します。",
     "slowProjectHint": "準備に時間がかかるため、必要時の作成をおすすめします。",
     "worktreeShortLabel": "worktree",
@@ -854,6 +854,7 @@
     "modelAccessDeniedWithProvider": "現在の {{provider}} アカウントはこのモデルへのアクセス権がありません。モデルを切り替えるか、アクセス権を確認してください。",
     "claudeSessionLoginMismatch": "現在のログインではこの Claude Code タスクを再開できません。開始時のアカウントまたは API キーに戻すか、新しいタスクを開始してください。",
     "requestBudgetExceeded": "このリクエストは利用可能な予算を超えています。リクエストを短くするか、予算に余裕のあるモデルを選んでから、もう一度お試しください。",
+    "providerRateLimited": "プロバイダーがリクエストを制限しています。少し待ってから再試行してください。",
     "providerQuotaExhausted": "モデルプロバイダーアカウントのクォータまたは残高が不足しています。プロバイダーのアカウントを確認してください。",
     "providerQuotaExhaustedWithProvider": "{{provider}} アカウントのクォータまたは残高が不足しています。アカウント状態を確認してください。",
     "usageLimitReachedWithProvider": "{{provider}} アカウントの利用上限に達しました"

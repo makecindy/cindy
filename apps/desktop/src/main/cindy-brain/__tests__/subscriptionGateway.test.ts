@@ -32,6 +32,7 @@ import { createModelRequestPayloadRunner } from '../../maker-ipc/runtimeModelReq
 import { createToolResultRetention } from '../toolResultRetention.js';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
+import { createGhostSessionNotifier } from '../ghostTaskObserversCore.js';
 import { createSubscriptionGatewayReader } from '../runtimePluginHostCore.js';
 import { GhostNotificationIndex } from '../ghostNotificationIndex.js';
 import { GhostTaskEventIndex } from '../taskEventIndex.js';
@@ -53,7 +54,7 @@ const createSessionNotification = createGhostProductionCallbacks<{
     claim: () => Promise<boolean>,
     releaseRaw: (resetPrimary?: boolean) => void,
   ): void;
-}>({ functions: ['notifyGhostSessionEvent'] });
+}>({ variables: ['notifyGhostSessionEvent'] });
 
 
 describe('did-session-switched primary session resolution', () => {
@@ -724,7 +725,7 @@ describe('asynchronous notification discovery', () => {
     try {
       const { gw, sent, running } = makeGateway({ listGhostsAsync: () => index.read() });
       running.add('a');
-      const { notifyGhostSessionEvent } = createSessionNotification({
+      const { notifyGhostSessionEvent } = createSessionNotification({ createGhostSessionNotifier,
         ghostOwnerScope: { capture: () => 1, isCurrent: () => true, isStable: () => true },
         getGhostSubscriptionGateway: () => gw,
         isGhostEligibleSession: async () => ({ outcome: 'eligible' }),
@@ -748,7 +749,7 @@ describe('asynchronous notification discovery', () => {
     const subscriber = ghost('a', { topics: ['session'] });
     const { gw, sent, running } = makeGateway({ listGhosts: () => [subscriber] });
     running.add('a');
-    const { notifyGhostSessionEvent } = createSessionNotification({
+    const { notifyGhostSessionEvent } = createSessionNotification({ createGhostSessionNotifier,
       ghostOwnerScope: { capture: () => 1, isCurrent: () => true, isStable: () => true },
       getGhostSubscriptionGateway: () => gw,
       isGhostEligibleSession: async () => ({ outcome: 'eligible', workdir: '/work' }),
@@ -772,7 +773,7 @@ describe('asynchronous notification discovery', () => {
     });
     running.add('a');
     const eligible = vi.fn(async () => ({ outcome: 'eligible' }));
-    const { notifyGhostSessionEvent } = createSessionNotification({
+    const { notifyGhostSessionEvent } = createSessionNotification({ createGhostSessionNotifier,
       ghostOwnerScope: { capture: () => 1, isCurrent: () => true, isStable: () => true },
       getGhostSubscriptionGateway: () => gw,
       isGhostEligibleSession: eligible,
@@ -810,7 +811,7 @@ describe('asynchronous notification discovery', () => {
     });
     running.add('a');
     const eligible = vi.fn(async () => ({ outcome: 'eligible' }));
-    const { notifyGhostSessionEvent } = createSessionNotification({
+    const { notifyGhostSessionEvent } = createSessionNotification({ createGhostSessionNotifier,
       ghostOwnerScope: { capture: () => 1, isCurrent: () => true, isStable: () => true },
       getGhostSubscriptionGateway: () => gw,
       isGhostEligibleSession: eligible,
@@ -2706,6 +2707,7 @@ describe('control points', () => {
     const control = createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true,
       screen: (...args) => gw.screenControlPoint(...args) });
     const runner = createModelRequestPayloadRunner({
+      diagnose: vi.fn(),
       control: () => control, readSettings: () => undefined, retention: createToolResultRetention(),
       rootDir: '.', readOwnerId: () => 'owner',
     });

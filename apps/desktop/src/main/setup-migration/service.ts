@@ -5,6 +5,7 @@ import type { LockedPublication } from '../maker-host/override-settings-file.js'
 import { randomUUID } from 'node:crypto';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import {
   SETUP_SNAPSHOT_VERSION,
   parseSetupSnapshot,
@@ -145,10 +146,6 @@ interface StoredPlan {
 
 export function isSetupMigrationSourceCandidate(device: SetupDeviceFact): boolean {
   return !device.isSelf && !isMobilePlatform(device.platform);
-}
-
-function isMobilePlatform(platform: string): boolean {
-  return platform === 'ios' || platform === 'android';
 }
 
 export function isSetupSnapshotWorthMigrating(snapshot: SetupSnapshot): boolean {

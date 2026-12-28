@@ -5,7 +5,7 @@ import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-prot
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, it, expect, vi } from 'vitest';
 import { REMOTE_AGENT_CHANNEL, REMOTE_AGENT_READ_WAIT_MS } from '../remoteAgent.js';
-import { DeviceLinkClient, LINK_OPEN_LOST, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike, type WsWireGuard } from '../client.js';
+import { DeviceLinkClient, LINK_OPEN_LOST, PEER_UNREACHABLE, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike, type WsWireGuard } from '../client.js';
 import {
   PROTOCOL_VERSION,
   DeviceLinkError,
@@ -433,6 +433,16 @@ describe('outbound invoke admission', () => {
     ['get', { ref: { collectionId: 'plugins' } }, 'plugins'],
     ['get', { collectionId: 'plugins', ref: { collectionId: 'private@example.com' } }, 'other'],
   ] as const)('projects resource %s to a static collection', (op, input, collection) => {
+    const channel = `maker:remote-resources:${op}`;
+    expect(diagnosticOperation({ channel, args: [input] })).toBe(`${channel}:${collection}`);
+    expect(diagnosticResourceCollection({ channel, args: [input] })).toBe(collection);
+  });
+
+  it.each([
+    ['get', 'mail-messages', { ref: { collectionId: 'mail-messages' } }],
+    ['get', 'plugin-identities', { ref: { collectionId: 'plugin-identities' } }],
+    ['list', 'session-import', { collectionId: 'session-import' }],
+  ] as const)('projects registered resource %s to collection %s', (op, collection, input) => {
     const channel = `maker:remote-resources:${op}`;
     expect(diagnosticOperation({ channel, args: [input] })).toBe(`${channel}:${collection}`);
     expect(diagnosticResourceCollection({ channel, args: [input] })).toBe(collection);
@@ -14250,6 +14260,59 @@ describe('repeated link-open on the controlled device', () => {
   });
 });
 
+describe('a computer that is listed online but not reached yet', () => {
+  const unreachable = (h: Harness, id: string, src?: string) => h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id,
+    ...(src ? { src } : {}), payload: { code: PEER_UNREACHABLE, message: 'dialing', dst: 'dev-b' } } as unknown as Envelope);
+  const opens = (h: Harness) => h.current().sent.filter(e => e.kind === 'link-open');
+
+  it('fails the request as not connected and lets the next one try again at once', async () => {
+    const h = makeHarness({ backoffOfflineLinkOpen: true });
+    const states: string[] = [];
+    h.client.onPeerRouteStateChanged(change => { states.push(change.state); });
+    h.client.start(); await tick(); h.current().ack();
+    try {
+      const first = h.client.openLink('dev-b', {});
+      unreachable(h, opens(h)[0]!.id!);
+      await expect(first).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+      const second = h.client.openLink('dev-b', {});
+      expect(opens(h)).toHaveLength(2);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h)[1]!.id, src: 'dev-b', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(second).resolves.toMatchObject({ allowlistHash: 'hash' });
+      expect(states).not.toContain('offline');
+    } finally { h.client.stop(); }
+  });
+
+  it('closes an open link without announcing the computer as offline', async () => {
+    const h = makeHarness();
+    const states: string[] = [];
+    h.client.onPeerRouteStateChanged(change => { states.push(change.state); });
+    h.client.start(); await tick(); h.current().ack();
+    try {
+      const opened = h.client.openLink('dev-b', {});
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h)[0]!.id, src: 'dev-b', payload: { appVersion: '1', allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'remote-stream' } });
+      await opened;
+      expect(h.client.isLinkReady('dev-b')).toBe(true);
+      const invoke = h.client.invoke('dev-b', { channel: 'maker:list', args: [] });
+      unreachable(h, h.current().sent.find(e => e.kind === 'invoke')!.id!);
+      await expect(invoke).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+      expect(h.client.isLinkReady('dev-b')).toBe(false);
+      expect(states).not.toContain('offline');
+    } finally { h.client.stop(); }
+  });
+
+  it('ignores the local-only code when another computer sends it', async () => {
+    const h = makeHarness();
+    h.client.start(); await tick(); h.current().ack();
+    try {
+      const opened = h.client.openLink('dev-b', {});
+      unreachable(h, opens(h)[0]!.id!, 'dev-b');
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h)[0]!.id, src: 'dev-b', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(opened).resolves.toMatchObject({ allowlistHash: 'hash' });
+    } finally { h.client.stop(); }
+  });
+});
+
 describe('link-open lost with a replaced connection', () => {
   const payload = { controllerName: 'Viewer', protocolVersion: 1, appVersion: '1' };
   const opens = (h: Harness) => h.current().sent.filter(e => e.kind === 'link-open').map(e => e.id);
@@ -17607,6 +17670,41 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       h.client.stop();
       vi.useRealTimers();
     }
+  });
+
+  it.each(['maker:list-agent-commands', 'maker:list-agent-skills'] as const)(
+    'coalesces concurrent forced %s reads across palette refresh IDs',
+    async (channel) => {
+      const coalescer = new RemoteListingReadCoalescer(() => 0);
+      const send = vi.fn(async () => ({ ok: true as const, result: [] }));
+      const reads = Array.from({ length: 4 }, (_, index) => coalescer.run(
+        'scope', 'desktop', { channel, args: ['pi', { forceReload: true, paletteRefreshId: String(index) }] },
+        'foreground', 5_000, undefined, (_priority, _budget, execute) => execute(), send,
+      ));
+      await Promise.all(reads);
+      expect(send).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([true, false])('avoids old paired inspections when merging forced Pi reads (dispatched=%s)', async (dispatched) => {
+    const coalescer = new RemoteListingReadCoalescer(() => 0);
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const read = (paletteRefreshId: string) => coalescer.run(
+      'scope', 'desktop', { channel: 'maker:list-agent-skills', args: ['pi', { forceReload: true, paletteRefreshId }] },
+      'foreground', 5_000, undefined, (_priority, _budget, execute) => dispatched ? execute() : blocked.then(execute),
+      async ({ payload }) => {
+        const options = payload.args?.[1] as { paletteRefreshId?: string };
+        await blocked;
+        return { ok: true, result: options.paletteRefreshId === 'old' ? ['first'] : ['first', 'added'] };
+      },
+    );
+    const active = dispatched ? read('active') : null;
+    const old = read('old');
+    const latest = read('latest');
+    release();
+    await Promise.all([active, old]);
+    await expect(latest).resolves.toMatchObject({ result: ['first', 'added'] });
   });
 
   it('reports pre-write backpressure after one admission attempt', async () => {

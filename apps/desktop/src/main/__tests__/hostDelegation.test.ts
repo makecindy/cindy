@@ -1142,6 +1142,23 @@ it('proxies all 8 single-writer auth account & login channels with trusted-rende
   }
 });
 
+it('shapes a delegated sync reply for the window that asked without changing the cache', async () => {
+  const listeners = new Map<string, (event: { returnValue: unknown }) => void>();
+  const guest = { returnValue: undefined as unknown };
+  const handle = registerHostDelegatedSync({
+    channel: 'ghosts:list', path: '/api/ghosts',
+    client: { request: async () => ['shared', 'trusted-only'] },
+    replyFor: (event, value) => event === guest ? (value as string[]).slice(0, 1) : value,
+    ipcMain: { on: (channel, listener) => { listeners.set(channel, listener); } },
+  });
+  await handle.ready;
+  const trusted = { returnValue: undefined as unknown };
+  listeners.get('ghosts:list')!(guest);
+  listeners.get('ghosts:list')!(trusted);
+  expect(guest.returnValue).toEqual(['shared']);
+  expect(trusted.returnValue).toEqual(['shared', 'trusted-only']);
+});
+
 it('clears and refreshes registerHostDelegatedSync caches on account switch and discards stale in-flight A responses (§8.6)', async () => {
   const listeners = new Map<string, (event: { returnValue: unknown }) => void>();
   const ipcMain = {

@@ -38,6 +38,21 @@ const VALID_PRESET = {
   },
 };
 
+it('keeps the Ainestra Cloud discovery preset when the server directory omits it', () => {
+  const merged = mergeWithBundled(minimalCatalog({ presets: [VALID_PRESET] }));
+  const baseUrl = 'https://api.ainestracloud.com/v1';
+  const modelsUrl = 'https://api.ainestracloud.com/v1/models';
+  expect(merged.presets?.find(candidate => candidate.id === 'ainestra-cloud')).toMatchObject({
+    name: 'Ainestra Cloud',
+    docsUrl: 'https://docs.ainestracloud.com/clients/ide-sdk/',
+    runtimes: {
+      'claude-code': { baseUrl, modelsUrl, wireProtocol: 'openai-responses', models: [] },
+      codex: { baseUrl, modelsUrl, wireProtocol: 'openai-responses', models: [] },
+      pi: { baseUrl, modelsUrl, wireProtocol: 'openai-chat', models: [] },
+    },
+  });
+});
+
 it('keeps the TrustedRouter discovery preset when the server directory omits it', () => {
   const merged = mergeWithBundled(minimalCatalog({ presets: [VALID_PRESET] }));
   const baseUrl = 'https://api.trustedrouter.com/v1';

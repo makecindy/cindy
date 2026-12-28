@@ -87,6 +87,7 @@ const VOICE_CALL_AUDIO_FAILURES = [
   'system_resume_failed',
   'capture_overflow',
   'capture_interrupted',
+  'timeout',
   'playback_failed',
   'audio_session_failed',
   'audio_engine_failed',

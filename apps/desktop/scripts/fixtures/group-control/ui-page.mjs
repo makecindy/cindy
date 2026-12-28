@@ -1492,14 +1492,24 @@ export default {
           const x = Math.round(previewBox.left + previewBox.width / 2);
           const y = Math.round(previewBox.top + previewBox.height / 2);
           const hitEl = document.elementFromPoint(x, y);
+          const topHitMisses = [];
+          for (let dy = 0; dy < previewBox.height; dy += 1) {
+            const sampleY = previewBox.top + dy + 0.5;
+            const el = document.elementFromPoint(x, sampleY);
+            if (!el || !preview.contains(el)) {
+              topHitMisses.push({ dy, tag: el ? el.tagName : null, className: el ? String(el.className) : null });
+            }
+          }
           return {
             inBubble: preview.getAttribute('data-thread-variant') === 'in-bubble',
             insideBubble: previewBox.left >= bubble.left && previewBox.right <= bubble.right && previewBox.bottom <= bubble.bottom,
             avatarAlignDiff: avatars && body ? Math.abs(avatars.left - body.left) : null,
             x,
             y,
+            topY: Math.round(previewBox.top + 2),
             hitInside: Boolean(hitEl && preview.contains(hitEl)),
             hitCursor: hitEl ? getComputedStyle(hitEl).cursor : null,
+            topHitMisses,
           };
         });
         assert.equal(selfHit.inBubble, true, 'self bubble attaches thread entry inside the bubble');
@@ -1507,10 +1517,11 @@ export default {
         assert.ok(selfHit.avatarAlignDiff !== null && selfHit.avatarAlignDiff <= 1.5, `self thread avatars align with body left edge (${selfHit.avatarAlignDiff}px)`);
         assert.equal(selfHit.hitInside, true, 'self coordinate hits the thread button');
         assert.equal(selfHit.hitCursor, 'pointer', 'self thread entry shows pointer cursor');
-        await page.mouse.move(selfHit.x, selfHit.y);
+        assert.deepEqual(selfHit.topHitMisses, [], `self thread entry receives pointer hits across its full height (misses: ${JSON.stringify(selfHit.topHitMisses)})`);
+        await page.mouse.move(selfHit.x, selfHit.topY);
         const selfHovered = await readState('q2', q2CountLabel);
-        assert.notEqual(selfHovered.bg, 'rgba(0, 0, 0, 0)', 'hovered self in-bubble entry shows subtle hover fill');
-        await page.mouse.click(selfHit.x, selfHit.y);
+        assert.notEqual(selfHovered.bg, 'rgba(0, 0, 0, 0)', 'hovered self in-bubble entry shows subtle hover fill near top edge');
+        await page.mouse.click(selfHit.x, selfHit.topY);
         await page.locator('aside.thread-panel').waitFor();
         await page.keyboard.press('Escape');
         await page.locator('aside.thread-panel').waitFor({ state: 'hidden' });

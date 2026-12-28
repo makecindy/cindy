@@ -42,6 +42,15 @@ describe('memory files with unquoted YAML dates', () => {
     );
   }
 
+  it('parses memory headers as plain data only', async () => {
+    const fields = JSON.stringify({ title: 'Release', description: 'Release notes', type: 'project' });
+    await fs.writeFile(path.join(dir, filename), `---js\n${fields}\n---\nshippedkeyword\n`, 'utf8');
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      expect((await store.list()).map((record) => record.filename)).toEqual([neighbor]);
+      await expect(store.read(filename)).rejects.toMatchObject({ code: 'invalid-frontmatter' });
+    }
+  });
+
   it.each(['title', 'description'] as const)('opens, lists and searches the project when %s is a date', async (field) => {
     await writeShard(filename, { [field]: '2026-05-01' });
 
@@ -52,6 +61,46 @@ describe('memory files with unquoted YAML dates', () => {
     expect((await store.search('2026-05-01')).map((hit) => hit.filename)).toEqual([filename]);
     expect((await store.search('shippedkeyword')).map((hit) => hit.filename).sort()).toEqual([neighbor, filename]);
     expect(await store.getIndex()).toContain('2026-05-01');
+  });
+
+  it.each([
+    ['2026-05-01', '2026-05-01'],
+    ['2026-05-01T00:00:00Z', '2026-05-01T00:00:00Z'],
+    ['2026-05-01T08:00:00+08:00 # release', '2026-05-01T08:00:00+08:00'],
+    ['!!timestamp 2026-05-01T00:00:00Z', '2026-05-01T00:00:00Z'],
+    ['2026-04-30T20:00:00-04:00', '2026-04-30T20:00:00-04:00'],
+    ['"2026-05-01T00:00:00Z"', '2026-05-01T00:00:00Z'],
+    ['2026-05-01T08:30:00.123456Z', '2026-05-01T08:30:00.123456Z'],
+  ])('preserves the title %s through a body-only edit and reopen', async (written, title) => {
+    await writeShard(filename, { title: written, updatedAt: '2026-05-01T08:30:00Z' });
+    const opened = await store.read(filename);
+    expect(opened.frontmatter.title).toBe(title);
+    expect(opened.frontmatter.updatedAt).toBe('2026-05-01T08:30:00.000Z');
+    expect((await store.list()).find((record) => record.filename === filename)?.frontmatter.title).toBe(title);
+    expect(await store.search(title)).toEqual([expect.objectContaining({ filename, title })]);
+
+    const saved = await store.update(filename, opened.frontmatter.updatedAt, {
+      title: opened.frontmatter.title, description: opened.frontmatter.description, body: changes.body,
+    });
+
+    expect(saved.frontmatter.title).toBe(title);
+    expect(await fs.readFile(path.join(dir, filename), 'utf8')).toContain(title);
+    const reopened = new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger });
+    expect(await reopened.read(filename)).toMatchObject({ frontmatter: { title }, body: changes.body });
+    expect(await reopened.getIndex()).toContain(`[${filename}] ${title}`);
+  });
+
+  it('keeps an aliased title independent from the same timestamp used as the version', async () => {
+    const title = '2026-05-01T08:30:00+08:00';
+    await fs.writeFile(path.join(dir, filename), [
+      '---', `updatedAt: &release ${title}`, 'title: *release', 'description: Release notes',
+      'type: project', '---', 'original',
+    ].join('\r\n'));
+
+    const opened = await store.read(filename);
+    expect(opened.frontmatter).toMatchObject({ title, updatedAt: '2026-05-01T00:30:00.000Z' });
+    const saved = await store.update(filename, opened.frontmatter.updatedAt, changes);
+    expect(saved.frontmatter.title).toBe(changes.title);
   });
 
   it.each([

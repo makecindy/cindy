@@ -1,3 +1,4 @@
+import { isGroupQuotaProvider } from './byokGroupQuotaPresentation';
 import { useByokGroupQuota } from './useByokGroupQuota';
 import { getGroupedUpstreamAccess, upstreamApplicationForModel, UpstreamApplicationGuide, upstreamPluginPreparation, useUpstreamApplicationDialog } from './UpstreamApplicationGuide';
 import { useRemoteModelFavorites, type FavoriteStore } from '@/state/useRemoteModelFavorites';
@@ -665,7 +666,6 @@ function UnifiedModelPanelContent({
   const [justFavorited, setJustFavorited] = useState<string | null>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const searchRowRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const highlightListRef = useMenuPanel(listRef, {
     lockWidth: false,
@@ -676,7 +676,6 @@ function UnifiedModelPanelContent({
   });
   const favoriteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const favoriteFeedbackMountedRef = useRef(true);
-  const suppressScrollDismissRef = useRef(false);
   const previousSelectionRef = useRef<string | null>(null);
   const previousViewRef = useRef<string | null>(null);
 
@@ -771,6 +770,12 @@ function UnifiedModelPanelContent({
       ).map(model => boundPluginDisplayEntry(provider.id, model.id, model));
     });
   }, [deferCatalog, deviceId, entries, hasPluginPicker, providers]);
+  const ownCatalog = !isSharedProvider && !remoteSources?.active;
+  const quotaProviderIds = useMemo(() => new Set(providers.filter(isGroupQuotaProvider).map(provider => provider.id)), [providers]);
+  const canShowQuota = (entry: ModelDisplayEntry) => quotaProviderIds.has(entry.providerId)
+    && entry.availability !== 'requires_payment' && !entry.upstreamAccess;
+  const groupQuota = useByokGroupQuota(panelRoot, quotaOpen && ownCatalog,
+    entries.some(canShowQuota) || boundPluginEntries.some(canShowQuota));
   const catalogProviderOrder = useMemo(() => boundPluginEntries.length
     ? [...(providerOrder ?? []), ...providers.map(provider => provider.id)]
     : providerOrder, [boundPluginEntries.length, providerOrder, providers]);
@@ -1103,10 +1108,20 @@ function UnifiedModelPanelContent({
     if (deviceId || selectionPolicy !== 'personalized') return null;
     const providerId = pluginEngineHostProviderIdFromProviderId(item.providerId);
     if (!providerId?.startsWith('byok-')) return null;
+    const resolved = resolvePluginFavorite?.(item);
+    if (
+      resolved
+      && resolved.engine.boundByokModels === undefined
+      && entries.some(entry =>
+        entry.providerId === providerId
+        && entry.candidates.includes('claude-code')
+        && entryMatchesModelId(entry, item.modelId),
+      )
+    ) return null;
     const provider = providers.find(candidate => candidate.id === providerId);
     const model = provider?.byokPluginModels?.find(candidate => candidate.id === item.modelId);
     return boundPluginDisplayEntry(providerId, item.modelId, model);
-  }, [deviceId, selectionPolicy, providers]);
+  }, [deviceId, selectionPolicy, providers, resolvePluginFavorite, entries]);
   const routeAllResolvableEntries = useMemo(
     () => (routeSub === ROUTE_ALL ? resolvableEntries.filter((entry) => isSourceRouteProviderId(entry.providerId)) : null),
     [routeSub, resolvableEntries],
@@ -1203,7 +1218,7 @@ function UnifiedModelPanelContent({
     const brands = new Map<string, NonNullable<ReturnType<typeof modelBrand>>>();
     for (const section of listedSections) {
       for (const row of section.rows) {
-        const brand = row.pluginEngine ? undefined : modelBrand({ id: row.entry.modelId });
+        const brand = modelBrand({ id: row.entry.modelId });
         if (brand && !brands.has(brand.key)) brands.set(brand.key, brand);
       }
     }
@@ -1274,7 +1289,7 @@ function UnifiedModelPanelContent({
     const all = hiddenShown ? [...listedSections, ...hiddenSections] : listedSections;
     if (activeBrand === BRAND_ALL) return all;
     return all
-      .map((section) => ({ ...section, rows: section.rows.filter((row) => !row.pluginEngine && modelBrand({ id: row.entry.modelId })?.key === activeBrand) }))
+      .map((section) => ({ ...section, rows: section.rows.filter((row) => modelBrand({ id: row.entry.modelId })?.key === activeBrand) }))
       .filter((section) => section.rows.length > 0);
   }, [hiddenShown, listedSections, hiddenSections, activeBrand]);
 
@@ -1729,7 +1744,6 @@ function UnifiedModelPanelContent({
     sections: listSections,
     scrollRef,
     listRef,
-    searchRowRef,
     flyAnchor: flyAnchor ?? revealPinAnchor ?? quickMenu.active?.key ?? null,
     isRowDisabled: rowIsDisabled,
     onNavigate: () => { needsEnsureVisibleRef.current = false; },
@@ -1748,6 +1762,7 @@ function UnifiedModelPanelContent({
     }
     let rowTop: number;
     let rowBottom: number;
+    let rowMounted = true;
     if (windowEnabled) {
       const selectedIndex = modelWindow.items.findIndex((item) => item.row && (item.row.boundPluginOnly ? boundSelected(item.row) : isSelectedRow(item.row.anchor, item.row.entry)));
       const geometry = modelWindow.virtualizer.measurementsCache[selectedIndex];
@@ -1759,6 +1774,7 @@ function UnifiedModelPanelContent({
         return;
       }
       const item = modelWindow.items[selectedIndex];
+      rowMounted = modelWindow.virtualizer.elementsCache.has(geometry.key);
       rowTop = geometry.start + (item?.row && item.rowIndex > 0 ? 4 : 0);
       rowBottom = geometry.end;
     } else {
@@ -1783,20 +1799,17 @@ function UnifiedModelPanelContent({
     });
     if (alignment.oversized) {
       if (Math.abs(alignment.scrollTop - el.scrollTop) > 1) {
-        suppressScrollDismissRef.current = true;
         el.scrollTop = alignment.scrollTop;
       }
       return;
     }
     if (Math.abs(alignment.scrollTop - el.scrollTop) <= 1) {
-      needsEnsureVisibleRef.current = false;
+      needsEnsureVisibleRef.current = !rowMounted;
       return;
     }
     const before = el.scrollTop;
-    suppressScrollDismissRef.current = true;
     el.scrollTop = alignment.scrollTop;
     if (Math.abs(el.scrollTop - before) <= 1) {
-      suppressScrollDismissRef.current = false;
       needsEnsureVisibleRef.current = false;
       return;
     }
@@ -1826,6 +1839,7 @@ function UnifiedModelPanelContent({
   }, [
     deferCatalog,
     ensureSelectedVisible,
+    groupQuota,
     sections,
     viewKey,
     selected.modelId,
@@ -2008,15 +2022,9 @@ function UnifiedModelPanelContent({
     [priceOf, providers, t],
   );
 
-  const ownCatalog = !isSharedProvider && !remoteSources?.active;
-  const organizationProviders = useMemo(() => new Set(providers.filter(provider => provider.source === 'organization').map(provider => provider.id)), [providers]);
-  const groupQuota = useByokGroupQuota(panelRoot, quotaOpen && ownCatalog,
-    entries.some(entry => organizationProviders.has(entry.providerId)
-      && entry.availability !== 'requires_payment' && !entry.upstreamAccess));
-  const quotaFor = (entry: ModelDisplayEntry, config: UnifiedRowConfig) => {
-    if (!groupQuota || !organizationProviders.has(entry.providerId) || entry.upstreamAccess
-      || entry.availability === 'requires_payment') return undefined;
-    const id = config.wireModelId ?? entry.modelId;
+  const quotaFor = (entry: ModelDisplayEntry, config: UnifiedRowConfig | null) => {
+    if (!groupQuota || !canShowQuota(entry)) return undefined;
+    const id = config?.wireModelId ?? entry.modelId;
     const group = groupQuota.models.get(id);
     return group && { group, otherPeriod: groupQuota.otherPeriod.get(id), currency: groupQuota.currency, consoleUsageUrl: groupQuota.consoleUsageUrl };
   };
@@ -2112,6 +2120,7 @@ function UnifiedModelPanelContent({
       widthSizerActive
         ? buildUnifiedListSections({
             entries: resolvableEntries,
+            boundPluginEntries,
             favorites,
             recentModels,
             ...(resolveDeviceFavorite ? { resolveForeignFavorite: resolveDeviceFavorite } : {}),
@@ -2124,7 +2133,7 @@ function UnifiedModelPanelContent({
             ...(resolveStoredProviderAlias ? { resolveStoredProviderAlias } : {}),
           })
         : [],
-    [widthSizerActive, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, effectiveEngineOf, providerOrder, listHiddenProviderIds],
+    [widthSizerActive, resolvableEntries, boundPluginEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, effectiveEngineOf, providerOrder, listHiddenProviderIds],
   );
   const widthSizerRef = useRef<HTMLDivElement>(null);
   const [sizingFont, setSizingFont] = useState(() => {
@@ -2310,7 +2319,7 @@ function UnifiedModelPanelContent({
   };
   const renderBoundOption = (row: Extract<UnifiedListRow, { boundPluginOnly: true }>, measurementOnly: boolean, navigation?: RowNavigationProps, grouped = false) => {
     const provider = providers.find(item => item.id === row.entry.providerId);
-    const options = measurementOnly ? [] : boundPluginOptions(row, provider);
+    const options = boundPluginOptions(row, provider);
     const mainOption = options.find(option => option.active) ?? options[0];
     const unavailable = !measurementOnly && provider
       ? findUnavailableBoundByokEngine(pluginEngines?.engines ?? [], provider, row.entry.modelId)
@@ -2339,13 +2348,12 @@ function UnifiedModelPanelContent({
         entry={row.entry}
         anchor={row.anchor}
         config={null}
+        groupQuota={quotaFor(row.entry, null)}
         {...lockedRowProps(row, !measurementOnly, grouped)}
-        pluginMark={measurementOnly ? <span className="h-3 w-3 shrink-0" /> : (
-          <>
-            <PluginEngineIcon iconDataUrl={iconDataUrl} size={12} />
-            {effort && <span className="truncate">{pluginEngineEffortLabel(effort)}</span>}
-          </>
-        )}
+        pluginMark={<>
+          {measurementOnly ? <span className="h-3 w-3 shrink-0" /> : <PluginEngineIcon iconDataUrl={iconDataUrl} size={12} />}
+          {effort && <span className="truncate">{pluginEngineEffortLabel(effort)}</span>}
+        </>}
         narrow={narrowRows}
         measurementOnly={measurementOnly}
         selected={!measurementOnly && !locked && boundSelected(row)}
@@ -2438,7 +2446,7 @@ function UnifiedModelPanelContent({
         entry={row.entry}
         anchor={row.anchor}
         config={config}
-        sourceLabel={sourceRouteLabel?.(row.entry.providerId, row.entry.modelId)
+        sourceLabel={sourceRouteLabel?.(row.entry.providerId, config.wireModelId ?? row.entry.modelId)
           ?? (showsSourceRow ? aggregateSourceLabel(row.entry.providerId) : undefined)}
         sourceNotice={rowBlockedReason(row) ?? (remoteActiveDeviceId
           ? remoteSources?.homeUnavailableReasonOf?.(remoteActiveDeviceId, row.entry.providerId)
@@ -2711,38 +2719,36 @@ function UnifiedModelPanelContent({
             {pinnedSubTabs}
           </div>
         ) : null}
+        {onQueryChange ? (
+          <div data-model-search-row className="morph-panel-list-scroll w-0 min-w-full shrink-0 overflow-hidden p-2 pb-1.5 [scrollbar-gutter:stable]">
+            <SearchInput
+              surface="panel"
+              disabled={interactionDisabled}
+              value={query}
+              onChange={onQueryChange}
+              placeholder={t('newChat.modelSelector.search.placeholderAll')}
+              aria-label={t('newChat.modelSelector.search.placeholderAll')}
+            />
+          </div>
+        ) : null}
         <div
           ref={scrollRef}
           data-model-list-scroll
           className={cn(
             'relative',
-            'morph-panel-list-scroll flex min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain p-2 pb-3 [scrollbar-gutter:stable]',
+            'morph-panel-list-scroll flex min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain px-2 pb-3 [scrollbar-gutter:stable]',
+            !onQueryChange && 'pt-2',
             sizeFromCatalog && widthCandidates?.row && 'w-0 min-w-full',
             'overflow-x-hidden',
             'min-h-0',
             windowEnabled && '[overflow-anchor:none]',
           )}
-          onWheel={stopWheelPropagation}
-          onScroll={() => {
-            if (suppressScrollDismissRef.current) {
-              suppressScrollDismissRef.current = false;
-              return;
-            }
+          onWheel={(event) => {
+            stopWheelPropagation(event);
             needsEnsureVisibleRef.current = false;
           }}
+          onPointerDown={() => { needsEnsureVisibleRef.current = false; }}
         >
-          {onQueryChange ? (
-            <div ref={searchRowRef} data-model-search-row className="w-0 min-w-full shrink-0 pb-1.5">
-              <SearchInput
-                surface="panel"
-                disabled={interactionDisabled}
-                value={query}
-                onChange={onQueryChange}
-                placeholder={t('newChat.modelSelector.search.placeholderAll')}
-                aria-label={t('newChat.modelSelector.search.placeholderAll')}
-              />
-            </div>
-          ) : null}
           <div
             ref={highlightListRef}
             role="listbox"
@@ -2955,7 +2961,7 @@ function UnifiedModelPanelContent({
                       entry={row.entry}
                       anchor={row.anchor}
                       config={config}
-                      sourceLabel={sourceRouteLabel?.(row.entry.providerId, row.entry.modelId) ?? aggregateSourceLabel(row.entry.providerId)}
+                      sourceLabel={sourceRouteLabel?.(row.entry.providerId, config.wireModelId ?? row.entry.modelId) ?? aggregateSourceLabel(row.entry.providerId)}
                       selected={false}
                       active={false}
                       isFavoriteRow={!!row.favorite}
