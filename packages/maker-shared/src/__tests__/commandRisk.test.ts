@@ -11,6 +11,64 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    "printf 'true; sudo%ls id' '' | bash",
+    '[[ "$(printf \'true; sudo%ls id\' \'\' | bash)" == ok ]]',
+    '[[ "$(printf \'true; sudo%.0lld id\' 0 | bash)" == ok ]]',
+    '[[ "$(printf \'true; sudo%.0hhd id\' 0 | bash)" == ok ]]',
+    '[[ "$(printf \'true; sudo%.0zd id\' 0 | bash)" == ok ]]',
+    '[[ "$(printf \'true; sudo%.0jd id\' 0 | bash)" == ok ]]',
+    '[[ "$(printf \'true; sudo%.0td id\' 0 | bash)" == ok ]]',
+    '[[ "$(printf \'true; rm -fr%2.0Lf dist\' 0.4 | bash)" == ok ]]',
+    '[[ "$(printf \'true; sudo%ln id\' count | bash)" == ok ]]',
+    '[[ "$(printf \'true; sudo%.s id\' ignored | bash)" == ok ]]',
+  ])('parses printf length modifiers and dot-only precision with their conversion specifiers: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(printf \'true; sudo%lld id\' 0 | bash)" == ok ]]',
+    '[[ "$(printf \'echo %ls\' \'sudo id\' | bash)" == ok ]]',
+  ])('leaves harmless printf length-modified conversions alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    "echo 'sudo id' >/dev/null | bash",
+    "echo 'sudo id' 1>/dev/null | bash",
+    "echo 'sudo id' >/dev/null 2>&1 | bash",
+    "echo 'sudo id' 2>&1 >/dev/null | bash",
+    "echo 'sudo id' 1>&2 | bash",
+    "echo 'sudo id' >&- | bash",
+    "echo 'sudo id' &>/dev/null |& bash",
+    "echo 'sudo id' >/dev/null >&1 | bash",
+    "echo 'sudo id' > out.txt | bash",
+    '[[ "$(echo \'true; sudo id\' >/dev/null | bash)" == ok ]]',
+    '[[ "$( (echo \'true; sudo id\') >/dev/null | bash)" == ok ]]',
+    '[[ "$({ echo \'true; sudo id\'; } >/dev/null | bash)" == ok ]]',
+    '[[ "$(eval "$(echo \'sudo id\' >/dev/null)")" == ok ]]',
+    '[[ "$(echo \'true; sudo id\' > >(cat) | bash)" == ok ]]',
+  ])('disconnects pipeline and capture sources when producer stdout is redirected away: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    "echo 'sudo id' >/dev/stdout | bash",
+    "echo 'sudo id' >/dev/fd/1 | bash",
+    "echo 'sudo id' 1>&2 |& bash",
+    "echo 'sudo id' 3>&1 >/dev/null 1>&3 | bash",
+    '[[ "$(echo \'true; sudo id\' 1>&2 |& bash)" == ok ]]',
+    '[[ "$(echo \'true; sudo id\' 3>&1 >/dev/null 1>&3 | bash)" == ok ]]',
+    '[[ "$(echo \'true; sudo id\' >/dev/stdout | bash)" == ok ]]',
+    '[[ "$(echo \'true; sudo id\' > "$out" | bash)" == ok ]]',
+    '[[ "$(eval "$(echo \'sudo id\' >/dev/stdout)")" == ok ]]',
+    '[[ "$(eval "$(echo \'sudo id\' >/dev/null; echo \'git push\')")" == ok ]]',
+    '[[ "$({ echo \'true; sudo id\'; } >/dev/stdout | bash)" == ok ]]',
+    '[[ "$(echo \'true; sudo id\' > >(bash) | cat)" == ok ]]',
+  ])('keeps pipeline and capture sources when producer output still reaches the consumer: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
     '[[ "$(printf \'echo \\x25.0s\\n%s\' \'true; git push\' | bash)" == ok ]]',
     '[[ "$(printf \'echo \\045.0s\\n%s\' \'true; git push\' | bash)" == ok ]]',
     '[[ "$(printf \'echo \\u0025.0s\\n%s\' \'true; git push\' | bash)" == ok ]]',
@@ -1344,6 +1402,8 @@ describe('command risk', () => {
   });
 
   it.each([
+    ['repeated unclosed printf time specifiers', "printf '" + '%('.repeat(40_000) + "' | bash"],
+    ['repeated printf time specifiers before non-T close', "printf '" + '%('.repeat(40_000) + ")x' | bash"],
     ['long descriptor alias chain on dynamic reader', "bash -c 'source /dev/fd/3' 3<<< true " + Array.from({ length: 12_000 }, (_, i) => `${i + 4}<&${i + 3} `).join('') + '12004<<< ok'],
     ['long descriptor alias chain feeding dynamic reader', "bash -c 'source /dev/fd/12003' 3<<< true " + Array.from({ length: 12_000 }, (_, i) => `${i + 4}<&${i + 3} `).join('') + '12004<<< ok'],
     ['deeply nested output process substitutions', 'echo ok > >('.repeat(24_000) + 'cat' + ')'.repeat(24_000)],

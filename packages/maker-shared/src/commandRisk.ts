@@ -23,6 +23,7 @@ interface ShellCommand {
 }
 
 type CommandNode = ShellCommand | CommandNode[];
+type OutOrigin = 'orig1' | 'orig2' | 'other' | 'unknown';
 
 interface ShellFrame {
   close: ')' | '`' | null;
@@ -37,6 +38,10 @@ interface ShellFrame {
   stdinTarget?: 'file' | 'dup';
   stdinDupFd?: number | null;
   outputRedirectFd?: number | null;
+  outputRedirectOp?: string;
+  outputRedirectBoth?: boolean;
+  outputRedirectExplicitFd?: boolean;
+  fdOut?: Map<number, OutOrigin>;
   atCommandStart: boolean;
   canAssign: boolean;
   inDeclaration: boolean;
@@ -130,7 +135,6 @@ const CONTAINER_GLOBAL_OPTION_WITH_VALUE = /^(?:-[Hl]|--(?:config|context|host|l
 const CONTAINER_EXEC_OPTION_WITH_VALUE = /^(?:-[euw]|--(?:detach-keys|env|env-file|user|workdir|preserve-fds))$/;
 const CONTAINER_RUN_OPTION_WITH_VALUE = /^(?:-[aehlmnpuvw]|--(?:add-host|annotation|attach|blkio-weight|cap-add|cap-drop|cgroup-parent|cgroupns|cidfile|cpu-period|cpu-quota|cpu-rt-period|cpu-rt-runtime|cpu-shares|cpus|cpuset-cpus|cpuset-mems|detach-keys|device|dns|dns-option|dns-search|domainname|entrypoint|env|env-file|expose|gpus|group-add|health-cmd|health-interval|health-retries|health-start-period|health-timeout|hostname|ip|ip6|ipc|isolation|kernel-memory|label|label-file|link|log-driver|log-opt|mac-address|memory|memory-reservation|memory-swap|memory-swappiness|mount|name|network|network-alias|pid|pids-limit|platform|publish|pull|restart|runtime|security-opt|shm-size|stop-signal|stop-timeout|storage-opt|sysctl|tmpfs|ulimit|user|userns|uts|volume|volume-driver|volumes-from|workdir))$/;
 const KUBECTL_OPTION_WITH_VALUE = /^(?:-[cfknos]|--(?:as|as-group|as-uid|cache-dir|certificate-authority|client-certificate|client-key|cluster|container|context|filename|kubeconfig|namespace|output|pod-running-timeout|request-timeout|server|tls-server-name|token|user))$/;
-const PRINTF_SPECIFIER = /%(%|([-+# '0-9*$]*)(?:\.(\d+|\*))?(?:\([^)]*\)(T)|([a-zA-Z])))/g;
 const MAX_PRINTF_PADDING = 4;
 const CURL_NO_VALUE_OPTION = /^(?:-[46fikLqsSv]+|--(?:disable|fail|include|insecure|ipv4|ipv6|location|show-error|silent|verbose))$/;
 const CURL_SHORT_PROBE = /^-[46fikLqsSv]*[VhM][46fikLqsSvVhM]*$/;
@@ -333,6 +337,20 @@ function parseShellScript(text: string, literal = false): ShellScript {
       subHasUnresolved = true;
     }
   };
+  const getOutOrigin = (fd: number): OutOrigin => frame.fdOut?.get(fd) ?? (fd === 1 ? 'orig1' : fd === 2 ? 'orig2' : 'other');
+  const setOutOrigin = (fd: number | null, origin: OutOrigin) => {
+    if (fd === null) return;
+    (frame.fdOut ??= new Map()).set(fd, origin);
+  };
+  const stdoutOrigin = (): OutOrigin => (frame.fdOut ? (frame.fdOut.get(1) ?? 'orig1') : 'orig1');
+  const stdoutReachesPipe = (pipeMode: 'none' | 'stdout' | 'both'): boolean => {
+    const origin = stdoutOrigin();
+    return origin === 'orig1' || origin === 'unknown' || (pipeMode === 'both' && origin === 'orig2');
+  };
+  const stdoutReachesCapture = (): boolean => {
+    const origin = stdoutOrigin();
+    return origin === 'orig1' || origin === 'unknown';
+  };
   const append = (part: string) => { frame.word = (frame.word ?? '') + part; };
   const endWord = () => {
     if (frame.word === null) return;
@@ -348,6 +366,38 @@ function parseShellScript(text: string, literal = false): ShellScript {
         if (srcFd !== undefined) addFdAlias(frame.command, frame.stdinDupFd ?? 0, srcFd);
         if (srcFd === 0 || EXPANSION.test(frame.word)) frame.command.dupsStdin = true;
         else if (frame.stdinDupFd === 0) frame.command.stdinRedirected = true;
+      } else if (frame.outputRedirectFd !== undefined) {
+        const effFd = frame.outputRedirectFd;
+        const word = frame.word;
+        if (frame.outputRedirectOp === '>&') {
+          const dupDigits = /^(\d+)-?$/.exec(word);
+          if (dupDigits) {
+            setOutOrigin(effFd, getOutOrigin(Number.parseInt(dupDigits[1]!, 10)));
+          } else if (word === '-') {
+            setOutOrigin(effFd, 'other');
+          } else if (EXPANSION.test(word)) {
+            setOutOrigin(effFd, 'unknown');
+            if (!frame.outputRedirectExplicitFd) setOutOrigin(2, 'unknown');
+          } else {
+            const targetOrigin: OutOrigin = (word === '/dev/stdout' || matchesFdPath(word, 1))
+              ? getOutOrigin(1)
+              : (word === '/dev/stderr' || matchesFdPath(word, 2))
+                ? getOutOrigin(2)
+                : 'other';
+            setOutOrigin(effFd, targetOrigin);
+            if (!frame.outputRedirectExplicitFd) setOutOrigin(2, targetOrigin);
+          }
+        } else {
+          const targetOrigin: OutOrigin = EXPANSION.test(word)
+            ? 'unknown'
+            : (word === '/dev/stdout' || matchesFdPath(word, 1))
+              ? getOutOrigin(1)
+              : (word === '/dev/stderr' || matchesFdPath(word, 2))
+                ? getOutOrigin(2)
+                : 'other';
+          setOutOrigin(effFd, targetOrigin);
+          if (frame.outputRedirectBoth) setOutOrigin(2, targetOrigin);
+        }
       }
     } else {
       if (frame.word === '--') frame.command.optionsEnded = true;
@@ -367,17 +417,27 @@ function parseShellScript(text: string, literal = false): ShellScript {
     frame.stdinTarget = undefined;
     frame.stdinDupFd = undefined;
     frame.outputRedirectFd = undefined;
+    frame.outputRedirectOp = undefined;
+    frame.outputRedirectBoth = undefined;
+    frame.outputRedirectExplicitFd = undefined;
     frame.word = null;
   };
   const currentGroupOut = () => frame.braceOutputs[frame.braceOutputs.length - 1] ?? frame.groupOut;
-  const endCommand = (pipesOutput = false) => {
+  const endCommand = (pipeMode: 'none' | 'stdout' | 'both' = 'none') => {
+    const pipesOutput = pipeMode !== 'none';
     endWord();
+    const reachesPipe = stdoutReachesPipe(pipeMode);
+    const reachesCapture = stdoutReachesCapture();
     frame.redirectTarget = false;
     frame.hereStringTarget = false;
     frame.hereStringFd = undefined;
     frame.stdinTarget = undefined;
     frame.stdinDupFd = undefined;
     frame.outputRedirectFd = undefined;
+    frame.outputRedirectOp = undefined;
+    frame.outputRedirectBoth = undefined;
+    frame.outputRedirectExplicitFd = undefined;
+    frame.fdOut = undefined;
     const { command } = frame;
     if (!command.words.length) {
       command.piped ||= pipesOutput;
@@ -394,7 +454,8 @@ function parseShellScript(text: string, literal = false): ShellScript {
         const target = pipesOutput
           ? (frame.command = shellCommand([], true, command.feeds))
           : currentGroupOut();
-        if (target) frame.lastGroupOut.pipesTo = target;
+        if (target && (pipesOutput ? reachesPipe : reachesCapture)) frame.lastGroupOut.pipesTo = target;
+        if (!reachesCapture) frame.lastGroupOut.feeds = undefined;
         frame.lastGroupOut = undefined;
       }
       return;
@@ -404,6 +465,8 @@ function parseShellScript(text: string, literal = false): ShellScript {
       if (end !== undefined) addScrub(end, index, '');
       wordEnds.length = 0;
     }
+    const frameFeeds = command.feeds;
+    if (!reachesCapture) command.feeds = undefined;
     if (!frame.literal) {
       const dest = targetNodes();
       dest.push(command);
@@ -412,7 +475,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
     }
     frame.deferredCommands = undefined;
     frame.lastWords = command.words;
-    frame.command = shellCommand([], pipesOutput, command.feeds);
+    frame.command = shellCommand([], pipesOutput, frameFeeds);
     frame.atCommandStart = true;
     frame.canAssign = true;
     frame.inDeclaration = false;
@@ -420,10 +483,11 @@ function parseShellScript(text: string, literal = false): ShellScript {
     frame.afterTime = false;
     frame.caseWordIndex = undefined;
     frame.lastGroupOut = undefined;
-    if (pipesOutput) command.pipesTo = frame.command;
-    else {
+    if (pipesOutput) {
+      if (reachesPipe) command.pipesTo = frame.command;
+    } else {
       const groupOut = currentGroupOut();
-      if (groupOut) command.pipesTo = groupOut;
+      if (groupOut && reachesCapture) command.pipesTo = groupOut;
     }
   };
   const closeBraceGroup = () => {
@@ -712,8 +776,17 @@ function parseShellScript(text: string, literal = false): ShellScript {
         if (effFd === 0) command.stdinRedirected = true;
         const dupMatch = /^<&([12])$/.exec(token);
         if (dupMatch) addFdAlias(command, effFd, Number(dupMatch[1]));
-      } else if (effFd === 1 && token === '>&2' && command.stderrProcs?.length) {
-        pushCommands(command.outputProcs ??= [], command.stderrProcs);
+      } else {
+        if (token === '>&1' || token === '>>&1' || /^>>?[ \t]*\/dev\/stdout$/.test(token)) {
+          setOutOrigin(effFd, getOutOrigin(1));
+        } else if (token === '>&2' || token === '>>&2' || /^>>?[ \t]*\/dev\/stderr$/.test(token)) {
+          setOutOrigin(effFd, getOutOrigin(2));
+        } else {
+          setOutOrigin(effFd, 'other');
+        }
+        if (effFd === 1 && token === '>&2' && command.stderrProcs?.length) {
+          pushCommands(command.outputProcs ??= [], command.stderrProcs);
+        }
       }
       index += token.length;
       return;
@@ -741,6 +814,8 @@ function parseShellScript(text: string, literal = false): ShellScript {
       frame.stdinDupFd = effFd;
     } else if (isOutput) {
       frame.outputRedirectFd = effFd;
+      frame.outputRedirectOp = op;
+      frame.outputRedirectExplicitFd = explicitFd;
     }
     if (!frame.hereStringTarget) command.firstRedirect = Math.min(command.firstRedirect, command.words.length);
     command.mayStoreOutput ||= op.includes('>');
@@ -889,6 +964,11 @@ function parseShellScript(text: string, literal = false): ShellScript {
           if (frame.redirectTarget) {
             if (frame.outputRedirectFd === 1) (frame.command.outputProcs ??= []).push(consumer);
             else if (frame.outputRedirectFd === 2) (frame.command.stderrProcs ??= []).push(consumer);
+            if (frame.outputRedirectFd !== undefined) {
+              setOutOrigin(frame.outputRedirectFd, 'other');
+              if (frame.outputRedirectBoth) setOutOrigin(2, 'other');
+              frame.outputRedirectFd = undefined;
+            }
           } else {
             (frame.command.outputProcArgs ??= []).push(consumer);
           }
@@ -908,11 +988,12 @@ function parseShellScript(text: string, literal = false): ShellScript {
         markRedirected();
         frame.redirectTarget = true;
         frame.outputRedirectFd = 1;
+        frame.outputRedirectBoth = true;
         index += text[index + 2] === '>' ? 3 : 2;
         continue;
       }
       const separator = matchAt(COMMAND_SEPARATOR, text, index)![0];
-      endCommand(separator === '|' || separator === '|&');
+      endCommand(separator === '|' ? 'stdout' : separator === '|&' ? 'both' : 'none');
       index += separator.length;
     } else if (char === '#' && frame.word === null && !frame.arithCommands) {
       const newline = text.indexOf('\n', index);
@@ -2026,6 +2107,10 @@ function quotePrintfShell(value: string): string {
   return value.replace(/[^A-Za-z0-9_@%+=:,./-]/g, '\\$&');
 }
 
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
 function formatPrintf(format: string, values: readonly string[]): { rendered: string; stripped: string; uncertain: boolean } {
   const literals: string[] = [];
   const specs: {
@@ -2047,23 +2132,87 @@ function formatPrintf(format: string, values: readonly string[]): { rendered: st
     width: number;
   }[] = [];
   let uncertain = false;
-  let cursor = 0;
+  let litStart = 0;
   let literal = '';
-  PRINTF_SPECIFIER.lastIndex = 0;
-  for (const match of format.matchAll(PRINTF_SPECIFIER)) {
-    if (match.index > cursor) literal += decodeBackslashEscapes(format.slice(cursor, match.index), 'printf-format').text;
-    cursor = match.index + match[0].length;
-    const spec = match[1]!;
-    if (spec === '%') {
+  let nextCloseParen = -2;
+  let pos = 0;
+  while (pos < format.length) {
+    const pct = format.indexOf('%', pos);
+    if (pct < 0) break;
+    let i = pct + 1;
+    if (i >= format.length) break;
+    if (format[i] === '%') {
+      if (pct > litStart) literal += decodeBackslashEscapes(format.slice(litStart, pct), 'printf-format').text;
       literal += '%';
+      pos = i + 1;
+      litStart = pos;
       continue;
     }
+    const flagWidthStart = i;
+    let specUncertain = false;
+    while (i < format.length) {
+      const ch = format[i]!;
+      if (ch === '-' || ch === '+' || ch === '#' || ch === ' ' || ch === "'" || (ch >= '0' && ch <= '9')) {
+        i += 1;
+      } else if (ch === '*' || ch === '$') {
+        specUncertain = true;
+        i += 1;
+      } else {
+        break;
+      }
+    }
+    const flagWidth = format.slice(flagWidthStart, i);
+    let precision: number | null = null;
+    if (i < format.length && format[i] === '.') {
+      i += 1;
+      if (i < format.length && format[i] === '*') {
+        specUncertain = true;
+        i += 1;
+        let d = i;
+        while (d < format.length && format[d]! >= '0' && format[d]! <= '9') d += 1;
+        if (d > i && d < format.length && format[d] === '$') i = d + 1;
+      } else {
+        const pStart = i;
+        while (i < format.length && format[i]! >= '0' && format[i]! <= '9') i += 1;
+        precision = i > pStart ? Number(format.slice(pStart, i)) : 0;
+      }
+    }
+    if (i >= format.length) break;
+    let conv = '';
+    let specEnd = -1;
+    if (format[i] === '(') {
+      if (nextCloseParen !== -1 && nextCloseParen <= i) {
+        nextCloseParen = format.indexOf(')', i + 1);
+      }
+      if (nextCloseParen > i && format[nextCloseParen + 1] === 'T') {
+        conv = 'T';
+        specEnd = nextCloseParen + 2;
+      } else {
+        pos = i + 1;
+        continue;
+      }
+    } else if (isAsciiLetter(format.charCodeAt(i))) {
+      let convIndex = i;
+      const first = format[i]!;
+      const second = format[i + 1] ?? '';
+      if ((first === 'h' && second === 'h') || (first === 'l' && second === 'l')) {
+        if (i + 2 < format.length && isAsciiLetter(format.charCodeAt(i + 2))) convIndex = i + 2;
+      } else if (first === 'h' || first === 'l' || first === 'j' || first === 'z' || first === 't' || first === 'L') {
+        if (i + 1 < format.length && isAsciiLetter(format.charCodeAt(i + 1))) convIndex = i + 1;
+      }
+      conv = format[convIndex]!;
+      specEnd = convIndex + 1;
+    } else {
+      pos = i;
+      continue;
+    }
+    if (pct > litStart) literal += decodeBackslashEscapes(format.slice(litStart, pct), 'printf-format').text;
     literals.push(literal);
     literal = '';
-    if (spec.includes('*') || spec.includes('$')) uncertain = true;
-    const flags = parsePrintfFlags(match[2] ?? '');
-    const precision = match[3];
-    const conv = match[4] ?? match[5] ?? '';
+    litStart = specEnd;
+    pos = specEnd;
+    if (specUncertain) uncertain = true;
+    const flags = parsePrintfFlags(flagWidth);
     const isB = conv === 'b';
     const isChar = conv === 'c';
     const isString = conv === 's' || isB;
@@ -2083,11 +2232,11 @@ function formatPrintf(format: string, values: readonly string[]): { rendered: st
       isN,
       isQ,
       isKnown,
-      precision: precision !== undefined && precision !== '*' ? Number(precision) : null,
+      precision,
       ...flags,
     });
   }
-  if (cursor < format.length) literal += decodeBackslashEscapes(format.slice(cursor), 'printf-format').text;
+  if (litStart < format.length) literal += decodeBackslashEscapes(format.slice(litStart), 'printf-format').text;
   literals.push(literal);
   const stripped = literals.join('');
   if (!specs.length) return { rendered: stripped, stripped, uncertain };
