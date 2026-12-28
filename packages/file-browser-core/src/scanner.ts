@@ -33,6 +33,15 @@ function isBinaryProbe(probe: Buffer, relPath: string): boolean {
   return probe.subarray(0, PDF_SIGNATURE_WINDOW).includes(PDF_SIGNATURE);
 }
 
+function decodeText(bytes: Buffer, truncated: boolean): { content: string; notUtf8: boolean } {
+  try {
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    return { content: decoder.decode(bytes, { stream: truncated }), notUtf8: false };
+  } catch {
+    return { content: bytes.toString('utf8'), notUtf8: true };
+  }
+}
+
 function hasPdfExtension(relPath: string): boolean {
   const name = relPath.slice(relPath.lastIndexOf('/') + 1);
   const dot = name.lastIndexOf('.');
@@ -57,6 +66,7 @@ export interface FileReadResult {
   size: number;
   mtimeMs: number;
   truncated: boolean;
+  notUtf8?: boolean;
 }
 
 export interface FileStat {
@@ -66,7 +76,7 @@ export interface FileStat {
   mtimeMs: number;
 }
 
-function assertInsideWorkdir(workdir: string, relPath: string): string {
+export function assertInsideWorkdir(workdir: string, relPath: string): string {
   if (
     path.posix.isAbsolute(relPath) ||
     path.win32.isAbsolute(relPath) ||
@@ -74,7 +84,8 @@ function assertInsideWorkdir(workdir: string, relPath: string): string {
   ) {
     throw new Error(`absolute path not allowed: ${relPath}`);
   }
-  const cleaned = relPath.replace(/\\/g, '/').replace(/^\.\/+/, '');
+  const normalized = process.platform === 'win32' ? relPath.replace(/\\/g, '/') : relPath;
+  const cleaned = normalized.replace(/^\.\/+/, '');
   if (cleaned === '' || cleaned === '.') return '';
   const abs = path.resolve(workdir, cleaned);
   const wdAbs = path.resolve(workdir);
@@ -136,6 +147,7 @@ async function resolveDirectoryLink(realRoot: string, abs: string): Promise<{ ab
 export interface ListDirOptions {
   maxEntries?: number;
   docMode?: boolean;
+  accepts?(relPath: string): boolean;
 }
 
 const DOC_MODE_EXTS = new Set([
@@ -185,6 +197,7 @@ async function hasDocDescendantInner(
   matcher: Matcher,
   found: Found,
   ancestors: ReadonlySet<string>,
+  accepts?: (relPath: string) => boolean,
 ): Promise<boolean> {
   if (found.v) return true;
   let dirents: Dirent[];
@@ -198,9 +211,12 @@ async function hasDocDescendantInner(
     return false;
   }
   if (found.v) return true;
+  const realSub = path.relative(realRoot, realAbs).split(path.sep).join('/');
   const nextAncestors = new Set(ancestors).add(realAbs);
   const subdirs: { abs: string; childRel: string }[] = [];
   for (const d of dirents) {
+    const canonicalRel = realSub === '' ? d.name : `${realSub}/${d.name}`;
+    if (accepts?.(canonicalRel) === false) continue;
     const childRel = relPath === '' ? d.name : `${relPath}/${d.name}`;
     let isDir = d.isDirectory();
     let childAbs = path.join(realAbs, d.name);
@@ -208,6 +224,8 @@ async function hasDocDescendantInner(
       if (matcher.ignores(childRel, true)) continue;
       const target = await resolveDirectoryLink(realRoot, childAbs);
       if (!target) continue;
+      const targetRel = path.relative(realRoot, target.abs).split(path.sep).join('/');
+      if (accepts?.(targetRel) === false) continue;
       childAbs = target.abs;
       isDir = true;
     }
@@ -221,7 +239,7 @@ async function hasDocDescendantInner(
   }
   if (subdirs.length === 0 || found.v) return found.v;
   for (const s of subdirs) {
-    if (await hasDocDescendantInner(realRoot, s.abs, s.childRel, matcher, found, nextAncestors)) return true;
+    if (await hasDocDescendantInner(realRoot, s.abs, s.childRel, matcher, found, nextAncestors, accepts)) return true;
   }
   return false;
 }
@@ -232,11 +250,47 @@ async function hasDocDescendant(
   relPath: string,
   matcher: Matcher,
   ancestors: ReadonlySet<string>,
+  accepts?: (relPath: string) => boolean,
 ): Promise<boolean> {
-  return hasDocDescendantInner(realRoot, abs, relPath, matcher, { v: false }, ancestors);
+  return hasDocDescendantInner(realRoot, abs, relPath, matcher, { v: false }, ancestors, accepts);
 }
 
-async function readDirentsWithLimit(abs: string, maxEntries: number): Promise<Dirent[]> {
+async function isDirentAccepted(
+  realRoot: string,
+  abs: string,
+  realSub: string,
+  entry: Dirent,
+  accepts?: (relPath: string) => boolean,
+): Promise<boolean> {
+  if (!accepts) return true;
+  const canonicalRel = realSub === '' ? entry.name : `${realSub}/${entry.name}`;
+  if (accepts(canonicalRel) === false) return false;
+  let isLink = entry.isSymbolicLink();
+  if (!isLink && !entry.isFile() && !entry.isDirectory()) {
+    try {
+      isLink = (await fs.lstat(path.join(abs, entry.name), { bigint: true })).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  }
+  if (!isLink) return true;
+  try {
+    const target = await fs.realpath(path.join(abs, entry.name));
+    if (!isSameOrInside(realRoot, target)) return false;
+    const targetRel = path.relative(realRoot, target).split(path.sep).join('/');
+    return accepts(targetRel) !== false;
+  } catch {
+    return false;
+  }
+}
+
+async function readDirentsWithLimit(
+  realRoot: string,
+  abs: string,
+  realSub: string,
+  maxEntries: number,
+  accepts?: (relPath: string) => boolean,
+): Promise<Dirent[]> {
   const bufferSize = Math.min(maxEntries + 1, OPENDIR_MAX_BUFFER_SIZE);
   const dir = await fs.opendir(abs, { bufferSize });
   const dirents: Dirent[] = [];
@@ -244,6 +298,7 @@ async function readDirentsWithLimit(abs: string, maxEntries: number): Promise<Di
     for (;;) {
       const entry = await dir.read();
       if (entry === null) return dirents;
+      if (!(await isDirentAccepted(realRoot, abs, realSub, entry, accepts))) continue;
       if (dirents.length >= maxEntries) {
         throw new Error('DIRECTORY_TOO_LARGE');
       }
@@ -281,11 +336,14 @@ export async function listDir(
     }
     return folders;
   })();
+  const realSub = path.relative(realRoot, abs).split(path.sep).join('/');
   const dirents = opts.maxEntries !== undefined
-    ? await readDirentsWithLimit(abs, opts.maxEntries)
-    : opts.docMode
+    ? await readDirentsWithLimit(realRoot, abs, realSub, opts.maxEntries, opts.accepts)
+    : (opts.docMode
       ? await readDocDirents(abs)
-      : await fs.readdir(abs, { withFileTypes: true });
+      : await fs.readdir(abs, { withFileTypes: true })).filter(
+        entry => opts.accepts?.(realSub === '' ? entry.name : `${realSub}/${entry.name}`) !== false,
+      );
   const docAncestors = opts.docMode ? new Set(await loadAncestors()) : undefined;
 
   const candidates: (DirEntry | null)[] = [];
@@ -314,13 +372,14 @@ export async function listDir(
           childAbs = target.abs;
           st = target.stat;
           symlinkTarget = path.relative(realRoot, target.abs).split(path.sep).join('/');
+          if (opts.accepts?.(symlinkTarget) === false) return null;
         }
         if (!st.isDirectory() && !st.isFile()) return null;
         isDir = st.isDirectory();
         if (matcher?.ignores(childRel, isDir)) return null;
         if (opts.docMode) {
           if (isDir) {
-            if (!(await hasDocDescendant(realRoot, childAbs, childRel, matcher ?? { ignores: () => false }, docAncestors!))) {
+            if (!(await hasDocDescendant(realRoot, childAbs, childRel, matcher ?? { ignores: () => false }, docAncestors!, opts.accepts))) {
               return null;
             }
           } else if (!isDocModeFile(d.name)) {
@@ -382,7 +441,7 @@ export async function readFile(
     return {
       relPath: sub,
       resolvedPath: path.relative(realRoot, realAbs).split(path.sep).join('/'),
-      content: content.toString('utf8'),
+      ...decodeText(content, truncated),
       size: st.size,
       mtimeMs: st.mtimeMs,
       truncated,
@@ -442,6 +501,7 @@ export async function writeFile(
   relPath: string,
   content: string,
   expectedResolvedPath?: string,
+  assertCurrent?: () => void,
 ): Promise<{ size: number; mtimeMs: number; resolvedPath: string }> {
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot write workdir root');
@@ -454,6 +514,7 @@ export async function writeFile(
         || await assertRealPathInsideWorkdir(workdir, abs) !== realAbs)) {
       throw new Error('FILE_TARGET_CHANGED: file target changed; reopen the file before saving');
     }
+    assertCurrent?.();
   };
   await assertTarget();
 
@@ -548,11 +609,13 @@ async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stat
 export async function createFile(
   workdir: string,
   relPath: string,
+  assertCurrent?: () => void,
 ): Promise<FileStat> {
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot create at workdir root');
   const abs = path.join(workdir, sub);
   await assertRealParentInsideWorkdir(workdir, abs);
+  assertCurrent?.();
   const handle = await fs.open(abs, 'wx');
   await handle.close();
   const st = await fs.stat(abs);
@@ -562,11 +625,13 @@ export async function createFile(
 export async function createFolder(
   workdir: string,
   relPath: string,
+  assertCurrent?: () => void,
 ): Promise<FileStat> {
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot create at workdir root');
   const abs = path.join(workdir, sub);
   await assertRealParentInsideWorkdir(workdir, abs);
+  assertCurrent?.();
   await fs.mkdir(abs, { recursive: false });
   const st = await fs.stat(abs);
   return { relPath: sub, type: 'directory', size: 0, mtimeMs: st.mtimeMs };
@@ -576,6 +641,7 @@ export async function renameEntry(
   workdir: string,
   fromRel: string,
   toRel: string,
+  assertCurrent?: () => void,
 ): Promise<FileStat> {
   const fromSub = assertInsideWorkdir(workdir, fromRel);
   const toSub = assertInsideWorkdir(workdir, toRel);
@@ -617,6 +683,7 @@ export async function renameEntry(
       if (code !== 'ENOENT') throw err;
     }
   }
+  assertCurrent?.();
   await fs.rename(source, absTo);
   return {
     relPath: toSub,
@@ -626,12 +693,13 @@ export async function renameEntry(
   };
 }
 
-export async function deleteEntry(workdir: string, relPath: string): Promise<void> {
+export async function deleteEntry(workdir: string, relPath: string, assertCurrent?: () => void): Promise<void> {
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot delete workdir root');
   const abs = path.join(workdir, sub);
   await assertRealPathInsideWorkdir(workdir, abs);
   const entryAbs = path.join(await assertRealPathInsideWorkdir(workdir, path.dirname(abs)), path.basename(abs));
+  assertCurrent?.();
   await fs.rm(entryAbs, { recursive: true, force: true });
 }
 

@@ -78,6 +78,20 @@ describe('native history transfer', () => {
     expect(h.restore).not.toHaveBeenCalled();
   });
 
+  it('preserves JSONL separators in the verified Pi checkpoint text', async () => {
+    const h = setup();
+    const text = 'first\u2028second\u2029last';
+    const message = { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text }] };
+    const file = '{"type":"session"}\r\n' + JSON.stringify({ type: 'message', message }) + '\n';
+    await fs.writeFile(h.sourceFile, file);
+    const result = await h.source('scope', { action: 'export', kind: 'pi', nativeId: '/session.jsonl' }, root, () => {}, {
+      assistantSha256: createHash('sha256').update(text).digest('hex'), assertUnchanged: () => {},
+    }) as { id: string };
+    expect(await h.source('scope', { action: 'read', id: result.id, offset: 0 }, root, () => {}))
+      .toEqual({ data: Buffer.from(file).toString('base64') });
+    await h.source('scope', { action: 'release', id: result.id }, root, () => {});
+  });
+
   it('negotiates only the verified tail and refuses a Pi file that started the next turn', async () => {
     const h = setup();
     const first = '{"type":"session"}\n';
@@ -157,6 +171,34 @@ describe('native history transfer', () => {
     )).rejects.toThrow('cancelled');
     expect(h.restore).not.toHaveBeenCalled();
     expect((await fs.readFile(h.sourceFile)).equals(h.bytes)).toBe(true);
+    expect(await fs.readdir(path.join(root, 'target-staging'))).toEqual([]);
+  });
+
+  it('leaves a restored import alone and still releases it when the restore receipt is lost', async () => {
+    const h = setup();
+    await fs.writeFile(h.sourceFile, h.bytes);
+    const run = async (loseReceipt: boolean) => {
+      const calls: string[] = [];
+      const releases: unknown[] = [];
+      const outcome = await transferNativeHistory(
+        command => h.source('scope', command, root, () => {}),
+        async command => {
+          calls.push(command.action);
+          const result = await h.target('scope', command, root, () => {});
+          if (command.action === 'release') releases.push(result);
+          if (command.action === 'restore' && loseReceipt) throw new Error('receipt lost');
+          return result;
+        }, 'codex', nativeId, () => {},
+      ).catch((error: Error) => error.message);
+      return { calls, releases, outcome };
+    };
+    expect(await run(false)).toEqual({
+      calls: ['import', 'write', 'restore'], releases: [], outcome: '22222222-2222-4222-8222-222222222222',
+    });
+    expect(await run(true)).toEqual({
+      calls: ['import', 'write', 'restore', 'release'], releases: [{ ok: true }], outcome: 'receipt lost',
+    });
+    expect(await fs.readdir(path.join(root, 'source-staging'))).toEqual([]);
     expect(await fs.readdir(path.join(root, 'target-staging'))).toEqual([]);
   });
 
@@ -249,9 +291,27 @@ describe('native history transfer', () => {
   });
 });
 
+it('accepts the trailing release that older controllers send after a successful restore', async () => {
+  const h = setup();
+  const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
+    nativeHistory: h.target, isAgentAvailable: () => true, startHosted: vi.fn(),
+    isControllerAuthorized: () => true, controllerTrust: () => 'owner',
+    captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: root,
+  });
+  const send = (command: unknown) => host.handle('owner-device', { op: 'native-history', sessionId: 'task', command });
+  try {
+    const { id } = await send({ action: 'import', manifest: h.manifest }) as { id: string };
+    await send({ action: 'write', id, offset: 0, data: h.bytes.toString('base64') });
+    await send({ action: 'restore', id });
+    expect(await send({ action: 'release', id })).toEqual({ ok: true });
+    await expect(send({ action: 'restore', id })).rejects.toThrow('REMOTE_AGENT_NOT_FOUND');
+    expect(h.restore).toHaveBeenCalledOnce();
+  } finally { host.dispose(); }
+});
+
 it('only advertises and accepts native transfer for same-account callers', async () => {
   const nativeHistory = vi.fn(async (..._args: unknown[]) => ({ ok: true }));
-  const host = createRemoteAgentHost({
+  const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     nativeHistory, isAgentAvailable: () => true, startHosted: vi.fn(),
     isControllerAuthorized: () => true, controllerTrust: controller => controller === 'guest' ? 'guest' : 'owner',
     captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: root,

@@ -4,7 +4,7 @@ import type { DbClient } from '../localDb/client/DbClient.js';
 import { enqueueDurableWrite } from '../messagePersistBroadcaster.desktop.js';
 import { broadcastTurnCostPayload } from '../turnCostBroadcaster.js';
 import { modelPricingKey } from '../../shared/modelPriceQuote.js';
-import { captureMediaUserTurn } from './mediaTurnCost.js';
+import { captureMediaUserTurn, refreshMediaUserTurnCost } from './mediaTurnCost.js';
 import {
   captureByokMediaValueTurnWith,
   recordByokMediaValueWith,
@@ -18,6 +18,8 @@ const desktopPorts: ByokMediaValuePorts = {
   broadcastTurnCostPayload: (payload, scope) => broadcastTurnCostPayload(payload, scope),
   priceQuote: (providerId, modelId) => getByokPricing()[providerId]?.[modelPricingKey(modelId)],
   providerName: providerId => getActiveCatalog().providers.find(provider => provider.id === providerId)?.name,
+  refreshUserTurnCost: (db, sessionId, clientId, preSend) =>
+    refreshMediaUserTurnCost(db, sessionId, clientId, preSend),
 };
 
 export function captureByokMediaValueTurn(db: DbClient, sessionId: string): Promise<{ clientId: string } | null> {

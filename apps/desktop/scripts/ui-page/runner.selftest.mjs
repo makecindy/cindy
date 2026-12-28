@@ -455,6 +455,28 @@ test('ad-hoc case discovery keeps a later default paired with its rendered conte
   }
 });
 
+test('multi-page checks preserve page and theme order without retaining bundles on the plan', async () => {
+  const options = parseOptions(['--theme', 'all', '--output', dir]);
+  const pages = [];
+  for (const name of ['first', 'second']) {
+    const file = await entry(name, `mountPage({ render: () => <main>${name}</main> });`);
+    const definition = { ...adhocPage(file), name };
+    definition.check = async (page) => {
+      assert.equal(await page.locator('main').textContent(), name);
+      assert.ok(pages.every(item => !Object.hasOwn(item, 'bundles')));
+    };
+    pages.push({ definition, variants: variantsFor(definition, options) });
+  }
+  const summary = await runPlan({ pages }, options);
+  assert.equal(summary.status, 'passed', JSON.stringify([summary.errors, summary.variants.map(v => v.errors)]));
+  assert.deepEqual(summary.pages.map(page => page.name), ['first', 'second']);
+  assert.deepEqual(summary.variants.map(v => [v.page, v.theme]), [
+    ['first', 'light'], ['first', 'dark'], ['second', 'light'], ['second', 'dark'],
+  ]);
+  assert.ok(summary.variants.every(v => v.screenshots.length > 0));
+  assert.ok(summary.cleanup.runtimeClosed && summary.cleanup.scratchRemoved);
+});
+
 test('late ad-hoc case discovery preserves the theme after a failed start', async () => {
   const file = await entry(
     'late-discovery',

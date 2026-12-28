@@ -139,6 +139,15 @@ class WidgetDayTest {
       member("gem", "Gemini", "gemini")))
     assertEquals(listOf("m:gem", "p:claude"), lent.shown(pinned = listOf(key("gem", "gemini", "Gemini"))))
     assertEquals(listOf("p:claude"), lent.shown(hidden = listOf(key("gem", "gemini", "Gemini"))))
+    val routeOnly = state(listOf(source("k", "Claude", "claude"), source("gem", "Gemini", "gemini")), listOf(
+      source("r:daily", "Daily", "route", ""","children":[${source("r:daily/c:0", "Sonnet", "claude", ""","sourceId":"k"""")}]"""),
+      source("p:claude", "Anthropic", "claude", ""","children":[${member("k", "Claude", "claude")},${source("p:claude/gem", "Gemini", "gemini", ""","sourceId":"gem"""")}]"""),
+    ))
+    val routePicker = routeOnly.snapshotOrNull!!.pickerSources()
+    val routeAccounts = routeOnly.snapshotOrNull!!.sources
+    assertEquals("route", AccountKey.matched(key("r:daily", "route", "Daily"), routePicker, routeAccounts)?.displayLogo)
+    assertEquals("claude", AccountKey.matched(key("k", "claude", "Claude"), routePicker, routeAccounts)?.displayLogo)
+    assertEquals("gemini", AccountKey.matched(key("gem", "gemini", "Gemini"), routePicker, routeAccounts)?.displayLogo)
     val relabeled = state(listOf(source("bob", "bob", "codex"), source("g", "Grok", "grok")),
       listOf(source("a:bob", "ChatGPT", "codex", ""","sourceId":"bob""""), member("g", "Grok", "grok")))
     assertEquals(listOf("a:bob", "m:g"), relabeled.shown(hidden = listOf(key("gone", "codex", "ChatGPT"))))

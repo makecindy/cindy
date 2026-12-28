@@ -21,6 +21,7 @@ import {
   type OrcaRemoteWorkerWorktreeResult,
 } from '@cindy/device-link';
 import type { AgentKind } from '@cindy/maker-core';
+import type { ProviderView } from '@cindy/model-providers';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
 import { isModelGroupTaskEffort } from '../../shared/modelGroups.js';
@@ -32,7 +33,12 @@ import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 import type { OrcaWorkerProviderSnapshot } from './orcaWorkerCreationService.js';
-import type { SessionExecutionResolverDeps } from './sessionExecutionSelection.js';
+import { deviceWorkerRoutingContext } from './orcaProviderRoutingContext.js';
+import {
+  resolveSessionExecutionSelection,
+  SessionModelUnavailableError,
+  type SessionExecutionResolverDeps,
+} from './sessionExecutionSelection.js';
 import type { OpenedSessionRow, openSession } from '../localDb/sessionOpening.js';
 
 const log = createLogger('orca-remote-worker');
@@ -60,6 +66,57 @@ interface VisibleLocalWorkerModel extends OrcaRemoteWorkerModel {
     name: string;
     modelDetails?: NonNullable<OrcaWorkerProviderSnapshot['modelDetailsByModel']>[string];
   }>;
+}
+
+export async function resolveRemoteDeviceWorkerSelection(
+  request: OrcaRemoteWorkerOpenRequest,
+  readDeviceViews: (deviceId: string, options?: { visibleOnly?: boolean }) => Promise<ProviderView[]>,
+): Promise<OrcaRemoteWorkerOpenRequest> {
+  if (request.agentKind === 'acp') {
+    throwIpcError('INVALID_PARAMS', 'Plugin engines do not use built-in model routing');
+  }
+  const explicitProviderId = request.providerId?.trim() || undefined;
+  const views = await readDeviceViews(
+    request.agentDeviceId!,
+    explicitProviderId ? undefined : { visibleOnly: true },
+  );
+  const routingViews = explicitProviderId ? views : views.filter(view => view.hidden !== true);
+  const routing = deviceWorkerRoutingContext(routingViews, request.agentKind);
+  const models = routing.remoteCodexModels ?? [];
+  const providers = routing.availability[request.agentKind];
+  const model = request.model ?? (explicitProviderId
+    ? providers.find(provider => provider.id === explicitProviderId)?.models[0]
+    : models[0]?.id);
+  if (!explicitProviderId && !model) {
+    throwIpcError('PROVIDER_ROUTE_UNAVAILABLE', 'Choose a visible Worker model');
+  }
+  try {
+    const selected = resolveSessionExecutionSelection({
+      selection: {
+        agentKind: request.agentKind,
+        model,
+        providerId: explicitProviderId,
+        effort: request.effort,
+        fastMode: request.fastMode,
+      },
+      availableAgents: [request.agentKind],
+      availableModels: models,
+      providerRouting: routing,
+      hasCindyAiApiKey: true,
+    });
+    return {
+      ...request,
+      model: selected.model,
+      providerId: selected.providerId ?? undefined,
+      effort: selected.effort,
+      fastMode: selected.fastMode,
+    };
+  } catch (error) {
+    const code = !explicitProviderId && error instanceof SessionModelUnavailableError
+      ? 'PROVIDER_ROUTE_UNAVAILABLE'
+      : 'INVALID_PARAMS';
+    throwIpcError(code, error instanceof Error ? error.message : 'Worker model is unavailable');
+  }
 }
 
 export function createOrcaRemoteWorkerSessionOpener(deps: {
@@ -339,7 +396,7 @@ function failProviderArchive(error: unknown, provider: string, deviceName?: stri
     case 'REMOTE_AGENT_PEER_TOO_OLD':
       fail('UNSUPPORTED_CAPABILITY', `请更新${label}上的 Cindy 后重试归档。`);
     case 'REMOTE_AGENT_INVALID':
-      fail('UNSUPPORTED_CAPABILITY', `${label}无法识别或未授权处理此次归档，Worker 已保留。请确认该电脑上的 Cindy 已登录后重试归档。`);
+      fail('UNSUPPORTED_CAPABILITY', `${label}无法识别或未授权处理此次归档，Worker 已保留。若该电脑上的 Cindy 不是最新版本，请更新后重试归档；否则请确认已登录后重试归档。`);
     case 'REMOTE_AGENT_UNAVAILABLE':
       fail('UNSUPPORTED_CAPABILITY', `${label}暂时无法确认此 Worker 的运行状态，Worker 已保留。请确认该电脑上的 Cindy 正在运行后重试归档。`);
     case 'REMOTE_AGENT_WORKER_UNCLOSED':

@@ -17,6 +17,15 @@ it("keeps transport refusals separate from version and permission failures", () 
   expect(remoteDesktopFailureKey("CHANNEL_NOT_ALLOWED")).toBe("upgrade");
 });
 
+it("keeps field detection for a handed-off window but not for a plugin screen", () => {
+  const caps: RemoteDesktopCapabilities = {
+    version: 1, enabled: true, canControl: true, platform: "darwin", displays: [], editableClick: true,
+  };
+  expect(handoffWindowCapabilities(caps).editableClick).toBe(true);
+  expect(handoffWindowCapabilities({ ...caps, editableClick: undefined })).not.toHaveProperty("editableClick");
+  expect(liveScreenCapabilities(caps)).not.toHaveProperty("editableClick");
+});
+
 it.each([handoffWindowCapabilities, liveScreenCapabilities])(
   "keeps regional ICE in the restricted media capability projection %p",
   project => {

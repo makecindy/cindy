@@ -39,7 +39,7 @@ describe('Forge OIDC install entry wiring', () => {
     expect(body).not.toContain("installOrigin: 'agent-forge'");
   });
 
-  it('只有手输确认过的本地开发副本才记下调试身份确认，取消时照常安装', () => {
+  it('只有确认过的本地开发副本才记下调试身份确认，取消时照常安装', () => {
     const body = forgeInstallBody();
     expect(body).toContain("const debugConfirmed = oidcConfirm === 'debug-confirmed';");
     expect(body).not.toMatch(/debug-declined'\)\s*\{\s*throwIpcError/);

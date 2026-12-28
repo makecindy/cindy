@@ -246,7 +246,7 @@ function closeCodexMcpSessionInstance(sessionInstanceId: string): void {
   for (const [threadId, entry] of descendantMcpProbes) {
     if (entry.sessionInstanceId === sessionInstanceId) descendantMcpProbes.delete(threadId);
   }
-  activeBridge?.closeSessionInstance(sessionInstanceId);
+  activeBridge?.closeSessionInstance(sessionInstanceId, 'task');
 }
 
 const TELEGRAM_BOT_MCP_SERVER_NAME = 'cindy_telegram_bot';

@@ -1185,3 +1185,47 @@ it.each([undefined, 256])('keeps legacy probe options isolated from automatic pr
     else expect(options).toHaveProperty('reasoning');
   } finally { stream.mockRestore(); }
 });
+
+it('sets reasoning_effort to none for GPT-6 Luna Chat requests with function tools across custom connections', async () => {
+  const upstream = 'https://custom.example/v1';
+  const provider = buildUserProvider({ id: 'custom-luna', name: 'Custom Luna', runtimes: {
+    codex: { baseUrl: upstream, wireProtocol: 'openai-chat', models: [
+      { id: 'gpt-6-luna', name: 'GPT-6 Luna' },
+      { id: 'openai/gpt-6-luna', name: 'OpenAI GPT-6 Luna' },
+      { id: 'GPT-6-Luna', name: 'GPT-6 Luna Upper', reasoning: true, reasoningEfforts: ['low', 'max'] },
+      { id: 'global.openai.gpt-6-luna', name: 'Global GPT-6 Luna', reasoning: true, reasoningEfforts: ['low', 'max'] },
+      { id: 'gpt-6-sol', name: 'GPT-6 Sol' },
+    ] },
+  } }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  const tools = [{ type: 'function', name: 'lookup', parameters: { type: 'object', properties: { key: { type: 'string' } } } }];
+  const sendWith = async (modelId: string, withTools: boolean, api: 'openai-completions' | 'openai-responses' = 'openai-completions') => {
+    const model = provider.models.codex!.find(item => item.id === modelId)!;
+    const row = invocationModelRecord(model, upstream, api)!;
+    let seen: Record<string, unknown> | undefined;
+    const send = createPiProviderFetch({ row, providerId: provider.id, apiKey: 'fixture-key',
+      fetchImpl: async (_url, init) => {
+        seen = JSON.parse(String(init?.body));
+        if (api === 'openai-completions' && /gpt-6-luna/i.test(modelId) && withTools && seen?.reasoning_effort && seen.reasoning_effort !== 'none') {
+          return new Response(JSON.stringify({ error: { message: "Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'." } }), { status: 400, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(api === 'openai-responses'
+          ? 'data: {"type":"response.completed","response":{"id":"r","status":"completed","output":[],"usage":{"input_tokens":0,"output_tokens":0}}}\n\n'
+          : reply, { headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    const text = await (await send('https://unused.invalid', { body: JSON.stringify({
+      model: modelId, stream: true, reasoning: { effort: 'max' }, input: 'hello',
+      ...(withTools ? { tools } : {}),
+    }) })).text();
+    expect(text).toContain('response.completed');
+    return seen!;
+  };
+  for (const id of ['gpt-6-luna', 'openai/gpt-6-luna', 'GPT-6-Luna', 'global.openai.gpt-6-luna']) {
+    const withTools = await sendWith(id, true);
+    expect(withTools.reasoning_effort, id).toBe('none');
+    expect(withTools.tools).toEqual([expect.objectContaining({ type: 'function' })]);
+  }
+  expect((await sendWith('gpt-6-luna', false)).reasoning_effort).toBe('max');
+  expect((await sendWith('gpt-6-sol', true)).reasoning_effort).toBe('max');
+  expect((await sendWith('gpt-6-luna', true, 'openai-responses')).reasoning).toMatchObject({ effort: 'max' });
+});

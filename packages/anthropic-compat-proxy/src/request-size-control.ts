@@ -240,7 +240,7 @@ interface MediaCandidate {
   mimeType: string;
   textType: 'text' | 'input_text';
   assistantCount: number;
-  toolAudio: boolean;
+  audio: boolean;
   preserveDimensions?: boolean;
   path: Array<string | number>;
 }
@@ -248,6 +248,7 @@ interface MediaCandidate {
 interface ScannedFormatResult {
   candidates: MediaCandidate[];
   assistantCount: number;
+  latestUserInput: number;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -347,6 +348,7 @@ function extractRawMediaCandidate(
 
 class BufferJsonMediaScanner {
   private offset = 0;
+  private latestUserInput = -1;
   private readonly len: number;
 
   constructor(private readonly buf: Buffer) {
@@ -356,7 +358,7 @@ class BufferJsonMediaScanner {
   scan(formats: readonly WireFormat[]): Map<WireFormat, ScannedFormatResult> {
     const results = new Map<WireFormat, ScannedFormatResult>();
     for (const format of formats) {
-      results.set(format, { candidates: [], assistantCount: 0 });
+      results.set(format, { candidates: [], assistantCount: 0, latestUserInput: -1 });
     }
     const wantInput = formats.includes('responses');
     const messageFormats = formats.filter(f => f !== 'responses');
@@ -392,10 +394,12 @@ class BufferJsonMediaScanner {
         entry.candidates.length = 0;
         entry.assistantCount = 0;
         const state = { count: 0 };
+        this.latestUserInput = -1;
         pathStack.push('input');
         this.scanTopArray('responses', entry.candidates, state, pathStack);
         pathStack.pop();
         entry.assistantCount = state.count;
+        entry.latestUserInput = this.latestUserInput;
       } else if (wantMessages && key === 'messages') {
         if (messageFormats.length === 1) {
           const fmt = messageFormats[0];
@@ -539,7 +543,7 @@ class BufferJsonMediaScanner {
       const keyRange = this.readStringRange();
       this.ws();
       if (this.offset >= this.len || this.buf[this.offset++] !== 0x3a) throw new Error('invalid JSON object');
-      const key = this.decodeKeyIfShort(keyRange, 9);
+      const key = this.decodeKeyIfShort(keyRange, 11);
 
       if (key === 'type') {
         objectType = this.readShortStringOrSkip(32);
@@ -570,10 +574,10 @@ class BufferJsonMediaScanner {
         if (!range) this.skipValue();
         if (key === 'file_data') fileDataStr = range;
         else audioUrlStr = range;
-      } else if (key === 'source' && format === 'anthropic') {
+      } else if ((key === 'source' && format === 'anthropic') || (key === 'input_audio' && format === 'responses')) {
         this.ws();
         if (this.offset < this.len && this.buf[this.offset] === 0x7b) {
-          const src = this.readAnthropicSourceObject();
+          const src = this.readMediaSourceObject(key);
           sourceType = src.type;
           sourceDataStr = src.data;
           sourceMediaType = src.mediaType;
@@ -605,10 +609,13 @@ class BufferJsonMediaScanner {
     }
 
     const isResponsesToolOutput = objectType === 'function_call_output' || objectType === 'custom_tool_call_output';
-    if (format === 'responses' && pathStack.length === 2 && !isResponsesToolOutput) {
+    if (format === 'responses' && pathStack.length === 2) {
+      const isUserMessage = role === 'user' && (objectType === undefined || objectType === 'message');
+      if (isUserMessage) this.latestUserInput = pathStack[1] as number;
+      const audioContainer = isResponsesToolOutput ? 'output' : isUserMessage ? 'content' : undefined;
       let kept = occurrenceStartIdx;
       for (let i = occurrenceStartIdx; i < out.length; i++) {
-        if (!out[i].toolAudio) out[kept++] = out[i];
+        if (!out[i].audio || out[i].path[2] === audioContainer) out[kept++] = out[i];
       }
       out.length = kept;
     }
@@ -624,8 +631,12 @@ class BufferJsonMediaScanner {
     } else if (format === 'responses' && objectType === 'input_file') {
       sourceRange = fileDataStr;
     } else if (format === 'responses' && objectType === 'input_audio'
-      && pathStack.length === 4 && pathStack[2] === 'output' && typeof pathStack[3] === 'number') {
+      && pathStack.length === 4 && (pathStack[2] === 'output' || pathStack[2] === 'content') && typeof pathStack[3] === 'number') {
       sourceRange = audioUrlStr;
+      if (!audioUrlStr && sourceType === 'wav') {
+        sourceRange = sourceDataStr;
+        defaultMimeType = 'audio/wav';
+      }
     } else if (format === 'chat' && objectType === 'image_url') {
       sourceRange = imageUrlNestedUrlStr ?? imageUrlStr;
     } else if (format === 'anthropic' && (objectType === 'image' || objectType === 'document')) {
@@ -638,8 +649,8 @@ class BufferJsonMediaScanner {
     if (sourceRange) {
       const candidate = extractRawMediaCandidate(this.buf, sourceRange, defaultMimeType, textType);
       if (candidate) {
-        const toolAudio = objectType === 'input_audio';
-        if (toolAudio && (!/^audio\/[\w.+-]+$/i.test(candidate.mimeType)
+        const audio = objectType === 'input_audio';
+        if (audio && (!/^audio\/[\w.+-]+$/i.test(candidate.mimeType)
           || !candidate.rawBuf.length || candidate.rawBuf.length % 4 !== 0)) return;
         const entry: MediaCandidate = {
           byteStart,
@@ -647,7 +658,7 @@ class BufferJsonMediaScanner {
           valueStart: sourceRange.start,
           valueEnd: sourceRange.end,
           ...candidate,
-          toolAudio,
+          audio,
           assistantCount: assistantCountBefore + (isAssistant ? 1 : 0),
           path: pathStack.slice(),
         };
@@ -691,7 +702,7 @@ class BufferJsonMediaScanner {
     return urlRange;
   }
 
-  private readAnthropicSourceObject(): { type?: string; data?: StringRange; mediaType?: string } {
+  private readMediaSourceObject(source: 'source' | 'input_audio'): { type?: string; data?: StringRange; mediaType?: string } {
     this.offset++;
     this.ws();
     if (this.offset < this.len && this.buf[this.offset] === 0x7d) {
@@ -707,7 +718,7 @@ class BufferJsonMediaScanner {
       this.ws();
       if (this.offset >= this.len || this.buf[this.offset++] !== 0x3a) throw new Error('invalid JSON object');
       const key = this.decodeKeyIfShort(keyRange, 10);
-      if (key === 'type') {
+      if (key === (source === 'input_audio' ? 'format' : 'type')) {
         type = this.readShortStringOrSkip(32);
       } else if (key === 'data') {
         this.ws();
@@ -992,9 +1003,9 @@ export function requestSizeBudgetAfterRejection(
   return mergeRequestSizeBudgets(previous, next);
 }
 
-function replacementText(path: string, seenAssistant: boolean, toolAudio: boolean): string {
-  const media = toolAudio ? 'Audio' : 'Media';
-  const tool = toolAudio ? 'audio' : 'image/file';
+function replacementText(path: string, seenAssistant: boolean, audio: boolean): string {
+  const media = audio ? 'Audio' : 'Media';
+  const tool = audio ? 'audio' : 'image/file';
   return `${media} omitted from this request. ${seenAssistant ? 'An assistant response occurred before this media was removed.' : 'No assistant response occurred before this media was removed; it may be unseen.'} Preserved local file: ${JSON.stringify(path)}. Read that file with an ${tool}-reading tool when needed. Do not read all previously omitted media back into the request.`;
 }
 
@@ -1269,6 +1280,8 @@ export async function controlRequestSize(
   let removedImages = 0;
   const removed = new Set<number>();
 
+  const isLatestUserAudio = (index: number) => occurrences[index].audio
+    && occurrences[index].path[1] === scanned.latestUserInput;
   const omitMedia = async (index: number, assistantCount: number) => {
     const occurrence = occurrences[index];
     const item = prepared.get(index);
@@ -1277,7 +1290,7 @@ export async function controlRequestSize(
     const localPath = await preserve(bytesToPreserve, mimeType, index);
     const replacement: Record<string, unknown> = {
       type: occurrence.textType,
-      text: replacementText(localPath, occurrence.assistantCount < assistantCount, occurrence.toolAudio),
+      text: replacementText(localPath, occurrence.assistantCount < assistantCount, occurrence.audio),
     };
     const replacementBytes = Buffer.from(JSON.stringify(replacement), 'utf8');
     prefixBytes += replacementBytes.length - inlineBytes[index];
@@ -1294,7 +1307,7 @@ export async function controlRequestSize(
     ) {
       let index: number;
       if (byteCrossing && prefixBytes > target) {
-        while (oldest < retained.length && removed.has(retained[oldest])) oldest++;
+        while (oldest < retained.length && (removed.has(retained[oldest]) || isLatestUserAudio(retained[oldest]))) oldest++;
         if (oldest === retained.length) break;
         index = retained[oldest++];
       } else {
@@ -1318,6 +1331,10 @@ export async function controlRequestSize(
   }
   prefixBytes += body.length - prefixEnd;
   await compactPrefix(scanned.assistantCount);
+  for (const index of retained) {
+    if (disableRemoval || prefixBytes <= trigger) break;
+    if (!removed.has(index) && isLatestUserAudio(index)) await omitMedia(index, scanned.assistantCount);
+  }
   if (prefixBytes > trigger) {
     return fail(new Error('REQUEST_TEXT_TOO_LARGE'), 'output_too_large');
   }
