@@ -20,6 +20,7 @@ sources:
   - "apps/mobile/app/sessions/[sessionId].tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
+  - "apps/mobile/src/remote-terminal/**"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
@@ -47,8 +48,8 @@ sources:
   - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-22
-verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
+verified: 2026-12-28
+verifiedRevision: e16da686a543b357fcfb82e7dd4ad8febfd17680
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -61,6 +62,10 @@ If the computer is missing, check the account and edition on both devices and ma
 When controlling a Windows computer from your phone, tap a text field. If Cindy detects that you can edit it, the keyboard panel opens automatically. For password fields, or if the keyboard stays closed, check that the caret is in the right place and tap the keyboard icon on the remote desktop toolbar.
 
 Tap the device name above the task list to change which tasks you see. A checkmark marks the current device. Other devices show their icons. To change one, open **Manage devices** at the bottom of the menu, select the computer, then tap **Edit icon**. Choose a preset or a photo, or restore automatic detection. The choice is saved for the current account on this phone.
+
+## Paste multiple lines in a remote terminal
+
+Tap **Paste** in the shortcut bar on your phone. If the terminal has bracketed paste enabled, the text appears on the input line for you to review. Otherwise, your phone shows a preview. Tap **Cancel** to keep your draft or **Send** to send the text. Commands may run immediately when you send them.
 
 ## Continue a voice conversation in CarPlay
 
