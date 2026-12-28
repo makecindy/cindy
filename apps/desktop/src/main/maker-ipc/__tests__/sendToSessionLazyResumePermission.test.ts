@@ -24,7 +24,7 @@ import { assertTaskActionCurrent, hasTaskActionAuthorization, readTaskActionDisp
 import { prepareDispatcherReply } from '../archivedDispatcherRestoreCore.js';
 import { withRemoteAccountReads } from '../../subscription-accounts/remotePreflight.js';
 import { deliverRemotePluginTaskReturn } from '../remotePluginTaskReturn.js';
-import { createSessionHandoffHandler, type SessionHandoffSendParams, type SessionHandoffSendResult } from '../sessionHandoffCore.js';
+import { attemptHandoffSteer, createSessionHandoffHandler, type SessionHandoffSendParams, type SessionHandoffSendResult } from '../sessionHandoffCore.js';
 import {
   assertSessionNotRestarting, SessionRestartInProgressError, withSendToSessionLock, withSessionRestartLock,
 } from '../sendToSessionLock.js';
@@ -2292,6 +2292,21 @@ it.each([
 });
 
 describe('idle forwarded request authorization', () => {
+  it.each([false, true])('reports forced steer queueing only when blocked=%s', async blocked => {
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'auto', planModeEnabled: false } }, {
+      child: { id: 'child', agentKind: 'claude-code', isTurnRunning: () => false },
+    }, {
+      attemptHandoffSteer,
+      inputCoordinator: { ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => blocked },
+    });
+    const result = await h.sendToSessionInternal({
+      targetSessionId: 'child', dispatcherSessionId: 'sender', message: 'Follow up', delivery: 'steer', forceQueue: true,
+    });
+    expect(result).toMatchObject({ ok: true, wakeKind: 'queued', queuedMessageId: expect.any(String) });
+    if (blocked) expect(result).toMatchObject({ steerFallbackReason: 'INPUT_BOUNDARY_BUSY' });
+    else expect(result).not.toHaveProperty('steerFallbackReason');
+  });
+
   it.each((['send_to_session', 'plugin'] as const).flatMap(source => [
     ...([undefined, 'lead', 'worker'] as const).flatMap(role =>
       [false, true].map(forceQueue => ({ source, role, forceQueue, engine: 'claude-code' as const, grouped: true }))),

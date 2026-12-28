@@ -226,6 +226,7 @@ export interface McpAppDocument {
   readyWhen?: 'document-load';
   viewPackage?: McpAppViewPackage;
   files?: 1;
+  assetEntry?: string;
   sdkRef?: string;
   htmlRef?: string;
   sdk?: { source: string; addons?: {

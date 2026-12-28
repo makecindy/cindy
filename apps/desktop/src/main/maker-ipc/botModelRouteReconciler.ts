@@ -7,6 +7,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import type { EngineKind } from '@cindy/maker-core';
 import { normalizeBotModelChain, type BotModelRoute } from '../../shared/botModelChain.js';
 import { isExpandedModelGroupId } from '../../shared/modelGroups.js';
+import { isReadOnlyGroupEngineUnsupported, READ_ONLY_ENGINE_UNSUPPORTED_MESSAGE } from '../../shared/botGroupChat.js';
 
 interface RuntimeRoute {
   agentDeviceId?: string | null;
@@ -35,6 +36,7 @@ interface BotRouteState {
   next?: RuntimeRoute;
   modelGroupsSignature?: string;
   localOnly?: boolean;
+  readOnlyProjectLane?: boolean;
 }
 
 interface RouteApplyOptions {
@@ -311,6 +313,9 @@ export function createBotModelRouteReconciler(deps: {
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
         if (state.isReadOnlyCopy?.()) return;
+        if (state.readOnlyProjectLane && isReadOnlyGroupEngineUnsupported(route ?? state.next ?? state.current)) {
+          throwIpcError('UNSUPPORTED_CAPABILITY', `READ_ONLY_ENGINE_UNSUPPORTED: ${READ_ONLY_ENGINE_UNSUPPORTED_MESSAGE}`);
+        }
         if (!route) {
           configured.set(sessionId, persistKey);
           await saveAppliedRoute(sessionId, persistKey);
@@ -461,6 +466,7 @@ export function createBotModelRouteReconciler(deps: {
       const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, state, (pick) => { commitPick = pick.commit; });
       assertCurrent();
       if (!route || !deps.onSelectionAccepted || state.isReadOnlyCopy?.()) return false;
+      if (state.readOnlyProjectLane && isReadOnlyGroupEngineUnsupported(route)) return false;
       const key = configuredKey(state);
       const resolved = await deps.apply(sessionId, route, state.current, { preserveScheduledBaseline: true }) ?? route;
       assertCurrent();

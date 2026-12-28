@@ -37,7 +37,7 @@ function readSource(relativePath: string): string {
 
 const homeSource = ts.createSourceFile('HomeSurface.tsx', readSource('src/session/HomeSurface.tsx'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const feedbackExpressions = new Map<string, string>();
-const feedbackNames = new Set(['homeListScopePending', 'initialHomeLoading', 'initialHomeError', 'healthCopy', 'showConnectionRow', 'showHomeSyncAction', 'showHomeRecoveryProgress', 'connectionTitle']);
+const feedbackNames = new Set(['homeListScopePending', 'initialHomeLoading', 'initialHomeError', 'connectionSlow', 'healthCopy', 'showConnectionRow', 'showHomeSyncAction', 'showHomeRecoveryProgress', 'connectionTitle']);
 let listScopeEffect = '';
 let directoryRetryEffect = '';
 function collectFeedback(node: ts.Node) {
@@ -65,6 +65,7 @@ function homeFeedback(overrides: Record<string, unknown>) {
   const bindings: Record<string, unknown> = {
     network: 'available', networkUnavailable: false, status: 'online',
     selectedDeviceDisconnected: false, activeConnectionIssue: null,
+    selectedDeviceId: null, slowDeviceIds: new Set(), deviceRows: [{ canOpen: true, device: { deviceId: 'mac' } }],
     homeDeviceRecovery: false, homeDeviceUnresponsive: false, connectionError: null,
     initialHomeSettled: true, homeListFilterChanged: false, indexedSearch: { status: 'idle' },
     homeSyncDeviceIds: ['mac'], homeListOwnedDeviceIdsRef: { current: new Set(['mac']) },
@@ -143,6 +144,22 @@ describe('mobile Home connection feedback', () => {
       initialHomeLoading: false, initialHomeError: true,
     });
     expect(homeFeedback({})).toMatchObject({ initialHomeLoading: false, initialHomeError: false });
+  });
+
+  it.each([
+    ['the only computer is slow', { slowDeviceIds: new Set(['mac']) }, true],
+    ['another computer is still usable', { slowDeviceIds: new Set(['studio']) }, false],
+    ['the selected computer is slow', { slowDeviceIds: new Set(['studio']), selectedDeviceId: 'studio' }, true],
+    ['a different computer is selected', { slowDeviceIds: new Set(['studio']), selectedDeviceId: 'mac' }, false],
+    ['the selected computer is confirmed offline', { slowDeviceIds: new Set(['mac']), selectedDeviceDisconnected: true }, false],
+  ])('explains a slow connection only when it affects the list: %s', (_name, state, slow) => {
+    const feedback = homeFeedback(state);
+    expect(feedback.connectionSlow).toBe(slow);
+    if (slow) {
+      expect(feedback).toMatchObject({ showConnectionRow: true, connectionTitle: i18n.t('deviceLink.slow.title') });
+    } else {
+      expect(feedback.connectionTitle).not.toBe(i18n.t('deviceLink.slow.title'));
+    }
   });
 
   it('does not offer manual sync for the device-prefixed unresponsive error shown on Home', () => {
@@ -765,17 +782,20 @@ describe('mobile home desktop-first surface', () => {
     expect(automationTimerSource).toContain('backgroundColor: colors.surfaceChip');
     expect(automationTimerSource).toContain('borderColor: colors.border');
     expect(sessionRowSource).not.toContain('SessionBadge');
-    expect(source).toContain('const HOME_SESSION_ROW_HEIGHT = 70;');
-    expect(source).toContain('const HOME_SESSION_SINGLE_LINE_ROW_HEIGHT = 52;');
+    const rowMetricsSource = readSource('src/session/homeSessionRowMetrics.ts');
+    expect(rowMetricsSource).toContain('const HOME_SESSION_ROW_HEIGHT = 70;');
+    expect(rowMetricsSource).toContain('const HOME_SESSION_SINGLE_LINE_ROW_HEIGHT = 52;');
+    expect(source).not.toContain('const HOME_SESSION_ROW_HEIGHT');
+    expect(source).toContain('return hasPreview ? rows.height : rows.singleLineHeight;');
     expect(source).not.toContain('variant="legacy"');
     expect(source).not.toContain('variant="cindyList"');
     expect(source).not.toContain('HomeSessionRowVariant');
     expect(source).not.toContain('const CINDY_LIST_ROW_HEIGHT');
-    expect(stylesSource).toContain('height: HOME_SESSION_ROW_HEIGHT');
-    expect(stylesSource).toContain('height: HOME_SESSION_SINGLE_LINE_ROW_HEIGHT');
+    expect(stylesSource).toContain('height: row.height,');
+    expect(stylesSource).toContain('height: row.singleLineHeight,');
     expect(stylesSource).not.toContain('height: CINDY_LIST_ROW_HEIGHT');
-    expect(source).toContain('const makeStyles = (colors: ThemeColors, listSurface: string = colors.surface)');
-    expect(source).toContain("makeStyles(colors, 'transparent')");
+    expect(source).toContain('const makeStyles = (colors: ThemeColors, reading: ReadingLayout, listSurface: string = colors.surface)');
+    expect(source).toContain("makeStyles(colors, reading, 'transparent')");
     expect(stylesSource).toContain('projectChildren: {\n    backgroundColor: listSurface,');
     expect(stylesSource).not.toContain('sessionListRowIndentedCindy');
     expect(stylesSource).not.toContain('sessionListRowDeepIndentedCindy');

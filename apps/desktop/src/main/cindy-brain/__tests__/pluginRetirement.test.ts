@@ -231,7 +231,7 @@ describe('instance retirement', () => {
     const currentGhost = () => ({ ...ghost, enabled: !suspended.has('anonymous'), approval: { state: 'approved', revision } });
     const fixture = createGhostProductionCallbacks<{ retirement: PluginRetirement; stopInstallation(id: string): Promise<void> }>({
       source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
-      variables: ['retirement'], functions: ['stopInstallation'],
+      variables: ['retirement'], functions: ['stopInstallation'], initialize: 'let installationStops = 0;',
     })({
       PluginRetirement, suspended, owner: 'owner', current: () => true, getGhost: currentGhost, pausedReason: () => undefined,
       options: { invalidateFileConfirmations() {}, manager: { list: () => [ghost] } },

@@ -36,6 +36,35 @@ describe('command concurrency gate', () => {
     vi.clearAllMocks();
   });
 
+  it('reserves a slot under load and drains blocked builds in order on recovery without preempting work', async () => {
+    let heavy = 2;
+    const gate = createCommandConcurrencyGate({ readMaxConcurrent: () => ({ total: 2, heavy }), log: silentLog });
+    const build = (id: string, signal?: AbortSignal) => gate.acquire({ toolUseId: id, sessionId: id, heavy: true, signal });
+    await build('a');
+    await build('b');
+    heavy = 1;
+    const cancelled = new AbortController();
+    const queued = build('c', cancelled.signal);
+    const next = build('d');
+    const light = gate.acquire({ toolUseId: 'read', sessionId: 'e' });
+    expect(gate.snapshot()).toEqual({ running: 2, queued: 3 });
+    gate.release('a', 'done');
+    await expect(light).resolves.toBe('queued');
+    cancelled.abort();
+    await expect(queued).resolves.toBe('aborted');
+    gate.release('read', 'done');
+    expect(gate.snapshot()).toEqual({ running: 1, queued: 1 });
+    await expect(gate.acquire({ toolUseId: 'ls', sessionId: 'f' })).resolves.toBe('immediate');
+    gate.release('ls', 'done');
+    heavy = 2;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(next).resolves.toBe('queued');
+    expect(gate.snapshot()).toEqual({ running: 2, queued: 0 });
+    gate.releaseSession('b', 'done');
+    gate.releaseSession('d', 'done');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('admits immediately while under the limit', async () => {
     const { gate } = makeGate();
     await expect(gate.acquire({ toolUseId: 'a', sessionId: 's1' })).resolves.toBe('immediate');

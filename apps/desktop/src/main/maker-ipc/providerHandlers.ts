@@ -22,6 +22,7 @@ import { readProviderConnectionIcons, readProviderPresentation, setProviderConne
 import type { DeploymentDetectionResult } from '../../shared/providerDetection.js';
 import { pruneProviderGroupBindings } from '../provider-group/bindings.desktop.js';
 import { writeProviderGroup } from '../provider-group/store.js';
+import { detachRemovedProviders } from '../subscription-accounts/placement.js';
 
 import type { CodexContextWindowInfo } from '@cindy/maker-core';
 import {
@@ -473,6 +474,7 @@ export function registerProviderHandlers(
     setProviderPresentation: (...args) => setProviderPresentation(...args),
     writeProviderGroup: (...args) => writeProviderGroup(...args),
     pruneProviderGroupBindings: (...args) => pruneProviderGroupBindings(...args),
+    detachRemovedProviders: (...args) => detachRemovedProviders(...args),
   });
   const {
     providerConfigMutationCounts,

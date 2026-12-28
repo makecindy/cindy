@@ -1,3 +1,4 @@
+import { admitRemotePluginEngineSwitchTarget } from '../pluginEngineSessionAdmission';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -4786,6 +4787,56 @@ it.each(['cancel', 'owner'] as const)('does not mutate a local session after plu
   })).rejects.toThrow(cause === 'cancel' ? 'switch cancelled' : 'signed-in account changed');
   expect(beforeMutation).not.toHaveBeenCalled();
   expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+});
+
+it.each(['available', 'missing', 'disabled'])('rechecks scheduled ACP on the current remote computer when the plugin is %s', async state => {
+  const providerId = 'acp-plugin:_root__example:ag';
+  const engine = {
+    key: '_root__example:ag', providerId, ghostId: '_root__example', harnessId: 'ag', name: 'Example',
+    availability: { state: 'available' }, models: [{ id: 'test', displayName: 'Test' }],
+    remoteUse: { supported: true, enabled: true },
+  };
+  let row = makeRow({ source: 'desktop', agentKind: 'codex', providerId: 'openai', agentDeviceId: 'studio' });
+  const listEngines = vi.fn(async (_deviceId: string) => ({ ok: true, result: [engine] }));
+  const admitRemote = (deviceId: string, target: Parameters<typeof admitRemotePluginEngineSwitchTarget>[2]) =>
+    admitRemotePluginEngineSwitchTarget({ listEngines, unreachableCode: 'PRECONDITION_FAILED' }, deviceId, target);
+  const { deps } = makeDeps({
+    getSessionRow: async () => ({ ...row }),
+    admitRemotePluginEngineTarget: admitRemote,
+    admitPluginEngineTarget: vi.fn(() => {
+      if (state === 'available') throw new Error('Plugin missing locally');
+      return { model: 'test', effort: '', permissionMode: 'default', engineName: 'Example' };
+    }),
+    applyAgentSwitchToDb: async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; },
+  });
+  const run = applyScheduledModelSelection({ agentKind: 'acp', providerId, model: 'test', effort: null, fastMode: false }, {
+    getTarget: async () => ({ agentKind: row.agentKind === 'acp' ? 'acp' : 'codex', status: 'active', agentDeviceId: row.agentDeviceId }),
+    isBusy: () => false,
+    resolveSelection: async route => {
+      await admitRemote(route.agentDeviceId!, route);
+      if (state === 'missing') listEngines.mockResolvedValue({ ok: true, result: [] });
+      if (state === 'disabled') listEngines.mockResolvedValue({ ok: true, result: [{ ...engine, remoteUse: { supported: true, enabled: false } }] });
+      return route;
+    },
+    switchHarness: route => performSessionAgentSwitch(deps, {
+      sessionId: 's1', targetAgentKind: route.agentKind, agentDeviceId: route.agentDeviceId,
+      providerId: route.providerId, model: route.model, effort: route.effort, fastMode: route.fastMode,
+      applyNow: true, configStaged: true, scheduledModelSwitch: true,
+    }),
+    applyModel: vi.fn(),
+  });
+  if (state === 'available') {
+    const expected = { agentKind: 'acp', agentDeviceId: 'studio', providerId, model: 'test' };
+    await expect(run).resolves.toMatchObject(expected);
+    expect(row).toMatchObject(expected);
+  } else {
+    await expect(run).rejects.toThrow('停用或卸载');
+    expect(row.agentKind).toBe('codex');
+    expect(deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+  }
+  expect(listEngines.mock.calls).toEqual(state === 'available'
+    ? [['studio'], ['studio'], ['studio']] : [['studio'], ['studio']]);
+  expect(deps.admitPluginEngineTarget).not.toHaveBeenCalled();
 });
 
 it.each([true, false])('switches a plugin engine to another computer with an explicit handoff (keeps group: %s)', async group => {
