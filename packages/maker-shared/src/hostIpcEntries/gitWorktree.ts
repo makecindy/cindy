@@ -175,6 +175,7 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'worktree:cleanup-candidates:v2', params: [object({ baseRepo: absolutePath, refreshSizes: optional(boolean), sizesStale: optional(boolean), cacheOnly: optional(boolean) })], result: object({ ...cleanupCandidates.properties, sizeMeasuredAt: optional(number), probesPending: optional(boolean) }) },
   { ...read, channel: 'worktree:cleanup-candidates:v3', params: [object({ baseRepo: absolutePath, refreshSizes: optional(boolean), sizesStale: optional(boolean), cacheOnly: optional(boolean), viewId: optional(bounded(64)), ...worktreeStoragePage.properties })], result: object({ ...cleanupCandidates.properties, items: array(object({ ...candidate.properties, unchecked: optional(boolean), sizeMeasuredAt: optional(number) })), nextCursor: optional(text), retryLater: optional(boolean), sizeMeasuredAt: optional(number), probesPending: optional(boolean), measuredCount: optional(number), candidateCount: optional(number) }) },
   { ...read, channel: 'worktree:current-size:v1', params: [object({ sessionId, viewId: bounded(64), cancel: optional(boolean) })], result: nullable(object({ bytes: number, measuredAt: number })) },
+  { ...read, channel: 'worktree:current-size:v2', params: [object({ sessionId, viewId: bounded(64), cancel: optional(boolean) })], result: nullable(object({ bytes: number, approximate: boolean, measuredAt: number })) },
   { ...read, channel: 'worktree:detect-cwd', params: [detectCwd], result: object({
     isGitRepo: boolean,
     isInsideWorktree: boolean,

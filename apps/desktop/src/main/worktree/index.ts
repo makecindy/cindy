@@ -1,4 +1,4 @@
-import { readSessionWorktreeSize } from './sessionWorktreeSizeCore.js';
+import { legacySessionWorktreeSize, readSessionWorktreeSize } from './sessionWorktreeSizeCore.js';
 import { checkoutAdvice } from './checkoutAdviceCore.js';
 import { createWorktreeCreateProgressEmitter } from './createProgressThrottleCore.js';
 import path from 'node:path';
@@ -230,7 +230,7 @@ export function registerWorktreeIpc(
     return readCandidateWorktreeSize(storageOwner(event), { viewId, path: directory, refresh: query.refresh === true });
   });
 
-  ipcMain.handle('worktree:current-size:v1', async (event, input: unknown) => {
+  const currentSize = async (event: Electron.IpcMainInvokeEvent, input: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Worktree size is local only');
     assertTrustedAppRendererEvent(event);
     const query = requireObject(input);
@@ -251,7 +251,9 @@ export function registerWorktreeIpc(
       () => worktreeStore.readWorktreesForRead(getUserDataDir()),
       () => !isAppSessionBoundaryPending() && stamp.dataOwnerId === owner?.userId
         && stamp.ownerGeneration === getActiveDataOwnerPushStamp().ownerGeneration));
-  });
+  };
+  ipcMain.handle('worktree:current-size:v1', async (event, input) => legacySessionWorktreeSize(await currentSize(event, input)));
+  ipcMain.handle('worktree:current-size:v2', currentSize);
 
   ipcMain.handle('worktree:cleanup-idle', (event, input: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:cleanup-idle is local only');

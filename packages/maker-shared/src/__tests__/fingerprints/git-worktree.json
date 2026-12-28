@@ -10,6 +10,7 @@
   "worktree:cleanup-candidates:v2": "d7b9da15e2a55578",
   "worktree:cleanup-candidates:v3": "bb293817e22650fb",
   "worktree:current-size:v1": "7ddfe6fa7fb0bb6f",
+  "worktree:current-size:v2": "13a9815bd3269b6a",
   "worktree:detect-cwd": "9bfb3b3ddb9a06ef",
   "worktree:get-for-session": "458cee5daff41521",
   "worktree:list-all": "c149d21666893950",
