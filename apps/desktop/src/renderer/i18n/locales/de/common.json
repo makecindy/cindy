@@ -20854,6 +20854,54 @@
       },
       "dismissTitle": "Nicht jetzt"
     },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "Die aktuelle Basis „{{target}}“ konnte wegen eines Netzwerkfehlers nicht abgerufen werden; es wird die lokale Kopie verwendet.",
+        "auth": "Die aktuelle Basis „{{target}}“ konnte wegen fehlgeschlagener Git-Authentifizierung nicht abgerufen werden; es wird die lokale Kopie verwendet.",
+        "timeout": "Zeitüberschreitung beim Abrufen der Basis „{{target}}“; es wird die lokale Kopie verwendet.",
+        "notOnRemote": "Der Basis-Branch „{{target}}“ existiert nicht mehr auf dem Remote; es wird die lokale Kopie verwendet.",
+        "localAhead": "Dieser Worktree basiert auf einem lokalen Branch vor „{{target}}“, damit ungesendete Commits erhalten bleiben.",
+        "noDefaultBranch": "Der Standard-Branch des Remote konnte nicht ermittelt werden; es wird der lokale Branch verwendet.",
+        "unknown": "Die aktuelle Basis „{{target}}“ konnte nicht abgerufen werden; es wird die lokale Kopie verwendet."
+      },
+      "hints": {
+        "network": "Prüfe Netzwerk-, Proxy- oder VPN-Verbindung zum Remote und versuche es erneut.",
+        "auth": "Aktualisiere Git-Zugangsdaten oder SSH-Schlüssel für dieses Repository und versuche es erneut.",
+        "timeout": "Der Remote hat nicht rechtzeitig geantwortet. Versuche es bei stabiler Verbindung erneut.",
+        "notOnRemote": "Prüfe, ob der Remote-Branch gelöscht oder umbenannt wurde, oder wähle einen anderen Basis-Branch.",
+        "localAhead": "Arbeite weiter oder pushe lokale Commits; nach dem Angleichen des Remote kannst du per Erneut-Versuch vorspulen.",
+        "noDefaultBranch": "Prüfe Remote-Verbindung und Standard-Branch-Konfiguration und versuche es erneut.",
+        "unknown": "Prüfe die bereinigte Git-Fehlermeldung und versuche es erneut."
+      },
+      "fetchedNotFastForwardedTitle": "„{{target}}“ wurde abgerufen, aber dieser Worktree wurde nicht automatisch vorgespult.",
+      "blocked": {
+        "dirty": "Der Arbeitsbereich enthält uncommittete Änderungen oder unversionierte Dateien und blieb unverändert.",
+        "unmerged": "Der Arbeitsbereich enthält ungelöste Merge-Konflikte und blieb unverändert.",
+        "gitOperationInProgress": "Eine Git-Operation (Merge, Rebase oder Cherry-Pick) läuft noch; der Worktree blieb unverändert.",
+        "localCommits": "Dieser Worktree-Branch enthält bereits lokale Commits und wurde nicht automatisch vorgespult.",
+        "diverged": "Dieser Worktree-Branch ist vom Remote-Stand abgewichen und wurde nicht automatisch vorgespult.",
+        "detachedHead": "Dieser Worktree befindet sich im Detached-HEAD-Zustand und wurde nicht automatisch vorgespult.",
+        "branchChanged": "Dieser Worktree wurde auf einen anderen Branch gewechselt und nicht automatisch vorgespult.",
+        "pendingCheckout": "Dieser Worktree wartet noch auf den Checkout; führe zuerst den Checkout aus.",
+        "backgroundCheckout": "Der Hintergrund-Checkout läuft noch; warte bis zum Abschluss und versuche es erneut.",
+        "busy": "In diesem Worktree läuft gerade ein Auftrag; warte bis zum Ende und versuche es erneut.",
+        "noRemote": "Für diesen Worktree wurde kein passender Remote-Basis-Branch gefunden.",
+        "notFastForward": "Der aktuelle Branch lässt sich nicht per Fast-Forward auf den Remote-Stand bringen.",
+        "noWorktree": "Diese Aufgabe hat keinen aktiven verwalteten Worktree mehr.",
+        "statusCheckFailed": "Der Status des Arbeitsbereichs konnte nicht geprüft werden; er blieb sicherheitshalber unverändert."
+      },
+      "retryAction": "Erneut versuchen",
+      "retrying": "Wird wiederholt…",
+      "retryTitle": "Remote-Basis erneut abrufen und vorspulen, wenn der Worktree sauber ist und keine lokalen Commits hat",
+      "retryDisabledBusy": "Warte, bis der laufende Durchgang abgeschlossen ist",
+      "retryInvokeFailed": "Erneutes Abrufen der Worktree-Basis fehlgeschlagen.",
+      "updated": "Worktree auf aktuellen Stand „{{target}}“ vorgespult.",
+      "updatedWithCount": "Worktree auf aktuellen Stand „{{target}}“ vorgespult (+{{count}} Commits).",
+      "upToDate": "Worktree-Basis „{{target}}“ ist bereits aktuell.",
+      "showDetails": "Git-Fehler anzeigen",
+      "hideDetails": "Git-Fehler ausblenden",
+      "dismissTitle": "Hinweis schließen"
+    },
     "media": {
       "clickToZoom": "Zum Vergrößern klicken",
       "audioProgress": "Wiedergabeposition",

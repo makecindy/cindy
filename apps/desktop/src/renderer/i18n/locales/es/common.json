@@ -21093,6 +21093,54 @@
       },
       "dismissTitle": "Ahora no"
     },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "No se pudo obtener la base más reciente «{{target}}» por un error de red; se usa la copia local.",
+        "auth": "No se pudo obtener la base más reciente «{{target}}» por un fallo de autenticación de Git; se usa la copia local.",
+        "timeout": "Se agotó el tiempo al obtener la base más reciente «{{target}}»; se usa la copia local.",
+        "notOnRemote": "La rama base «{{target}}» ya no existe en el remoto; se usa la copia local.",
+        "localAhead": "Este worktree partió de una rama local adelantada a «{{target}}» para conservar los commits sin subir.",
+        "noDefaultBranch": "No se pudo resolver la rama predeterminada del remoto; se usa la rama local.",
+        "unknown": "No se pudo obtener la base más reciente «{{target}}»; se usa la copia local."
+      },
+      "hints": {
+        "network": "Comprueba la conexión de red, el proxy o la VPN y vuelve a intentarlo.",
+        "auth": "Actualiza las credenciales de Git o las claves SSH de este repositorio y vuelve a intentarlo.",
+        "timeout": "El remoto no respondió a tiempo. Vuelve a intentarlo cuando la conexión sea estable.",
+        "notOnRemote": "Confirma si la rama remota se eliminó o renombró, o elige otra rama base.",
+        "localAhead": "Puedes seguir trabajando o subir tus commits; vuelve a intentarlo cuando el remoto se actualice.",
+        "noDefaultBranch": "Verifica la conexión remota y la rama predeterminada, y vuelve a intentarlo.",
+        "unknown": "Revisa el resumen depurado del error de Git y vuelve a intentarlo."
+      },
+      "fetchedNotFastForwardedTitle": "Se obtuvo «{{target}}», pero este worktree no se avanzó automáticamente.",
+      "blocked": {
+        "dirty": "El espacio de trabajo tiene cambios sin confirmar o archivos sin seguimiento; se dejó intacto para no sobrescribir nada.",
+        "unmerged": "El espacio de trabajo tiene conflictos de fusión sin resolver; se dejó intacto.",
+        "gitOperationInProgress": "Hay una operación de Git en curso (merge, rebase o cherry-pick); se dejó intacto.",
+        "localCommits": "Esta rama del worktree ya tiene commits locales; no se aplicó fast-forward automático.",
+        "diverged": "Esta rama del worktree divergió de la base remota; no se aplicó fast-forward automático.",
+        "detachedHead": "Este worktree está en HEAD desacoplado; no se aplicó fast-forward automático.",
+        "branchChanged": "Este worktree cambió a otra rama; no se aplicó fast-forward automático.",
+        "pendingCheckout": "Este worktree aún está pendiente de checkout; complétalo antes de sincronizar la base.",
+        "backgroundCheckout": "El checkout en segundo plano sigue en curso; espera a que termine y reintenta.",
+        "busy": "Hay un turno en ejecución en este worktree; espera a que finalice y reintenta.",
+        "noRemote": "No se encontró ninguna rama base remota para este worktree.",
+        "notFastForward": "La rama actual no puede avanzar mediante fast-forward a la base remota.",
+        "noWorktree": "Esta tarea ya no tiene un worktree gestionado activo.",
+        "statusCheckFailed": "No se pudo verificar el estado del espacio de trabajo; se dejó intacto por seguridad."
+      },
+      "retryAction": "Reintentar",
+      "retrying": "Reintentando…",
+      "retryTitle": "Volver a obtener la base remota y aplicar fast-forward si el worktree está limpio y sin commits locales",
+      "retryDisabledBusy": "Espera a que termine el turno actual antes de reintentar",
+      "retryInvokeFailed": "No se pudo reintentar la obtención de la base del worktree.",
+      "updated": "Worktree actualizado mediante fast-forward a «{{target}}».",
+      "updatedWithCount": "Worktree actualizado mediante fast-forward a «{{target}}» (+{{count}} commits).",
+      "upToDate": "La base «{{target}}» ya está actualizada.",
+      "showDetails": "Ver error de Git",
+      "hideDetails": "Ocultar error de Git",
+      "dismissTitle": "Cerrar aviso"
+    },
     "media": {
       "clickToZoom": "Haz clic para ampliar",
       "audioProgress": "Posición de reproducción",

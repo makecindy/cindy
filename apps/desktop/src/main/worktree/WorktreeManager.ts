@@ -17,7 +17,7 @@ import {
   validateWorktreeName,
 } from './nameGenerator';
 import { readAttachedWorktreeBranch } from './attachedBranch';
-import { refreshSelectedDefaultSource } from './freshBase';
+import { refreshSelectedDefaultSourceDetailed } from './freshBase';
 import { classifyError, type ClassifyInput } from './errorClassifier';
 import {
   gitExec,
@@ -1873,9 +1873,17 @@ async function createWorktreeInner(
     }
 
     const checkoutSource = verifiedSource.ref;
-    if (options?.refreshDefaultSource) {
-      await refreshSelectedDefaultSource(baseRepo, sourceBranch);
-    }
+    const refreshDefaultStaleBase = options?.refreshDefaultSource
+      ? await refreshSelectedDefaultSourceDetailed(baseRepo, sourceBranch)
+      : null;
+    const rawBaseStale = req.baseStale ?? refreshDefaultStaleBase ?? reservation?.baseStale;
+    const resolveBaseStaleForCommit = (commit: string | undefined) =>
+      rawBaseStale
+        ? {
+            ...rawBaseStale,
+            ...(rawBaseStale.baseCommit ? {} : commit ? { baseCommit: commit } : {}),
+          }
+        : undefined;
 
     const [taken, partialClone] = await Promise.all([
       timed('collect taken names', () => getTakenNames(baseRepo)),
@@ -1967,7 +1975,9 @@ async function createWorktreeInner(
       if (deferCheckout) {
         const pendingCommit = await revParseCommit(baseRepo, checkoutSource);
         if (!pendingCommit) throw new Error('Unable to pin the selected branch');
+        const deferredBaseStale = resolveBaseStaleForCommit(pendingCommit);
         const meta = { ...receipt, pendingCommit,
+          ...(deferredBaseStale ? { baseStale: deferredBaseStale } : {}),
           ...(owner.dataOwnerId ? { ownerStamp: { dataOwnerId: owner.dataOwnerId } } : {}) };
         await ensureManagedWorktreeExcluded(baseRepo, worktreePath, assertWriteAllowed);
         assertPublish();
@@ -2317,6 +2327,7 @@ async function createWorktreeInner(
         await bgDone?.catch(() => undefined);
         throw error;
       }
+      const resolvedBaseStale = resolveBaseStaleForCommit(checkoutCommit);
       const meta: WorktreeMeta = {
         ...receipt,
         creationMs: Date.now() - totalStartedAt,
@@ -2325,6 +2336,7 @@ async function createWorktreeInner(
         ...(useMultibox ? { multibox: true } : {}),
         ...(multiboxEnv ? { multiboxEnv } : {}),
         ...(multiboxWarnings ? { multiboxWarnings } : {}),
+        ...(resolvedBaseStale ? { baseStale: resolvedBaseStale } : {}),
       };
       await timed('persist metadata', () => store.set(req.sessionId, meta, async () => {
         throwIfCreateAborted(signal);

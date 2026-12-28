@@ -20889,6 +20889,54 @@
       },
       "dismissTitle": "Not now"
     },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "Couldn’t fetch the latest base “{{target}}” due to a network error; using the local copy.",
+        "auth": "Couldn’t fetch the latest base “{{target}}” because Git authentication failed; using the local copy.",
+        "timeout": "Fetching the latest base “{{target}}” timed out; using the local copy.",
+        "notOnRemote": "Base branch “{{target}}” no longer exists on the remote; using the local copy.",
+        "localAhead": "This worktree started from a local branch ahead of “{{target}}” so unpushed commits stay intact.",
+        "noDefaultBranch": "Couldn’t resolve the remote default branch; using the local branch.",
+        "unknown": "Couldn’t fetch the latest base “{{target}}”; using the local copy."
+      },
+      "hints": {
+        "network": "Check network, proxy, or VPN access to the remote, then retry.",
+        "auth": "Refresh Git credentials or SSH keys for this repository, then retry.",
+        "timeout": "The remote didn’t respond in time. Retry when the connection is stable.",
+        "notOnRemote": "Confirm whether the remote branch was deleted or renamed, or switch the base branch.",
+        "localAhead": "Push local commits or keep working from this branch; retry to fast-forward once the remote catches up.",
+        "noDefaultBranch": "Verify the remote HEAD and connection, then retry.",
+        "unknown": "Check remote repository access and error details, then retry."
+      },
+      "fetchedNotFastForwardedTitle": "Fetched “{{target}}”, but didn’t fast-forward this worktree.",
+      "blocked": {
+        "dirty": "The workspace has uncommitted changes or untracked files, so it was left untouched to avoid overwriting anything.",
+        "unmerged": "The workspace has unresolved merge conflicts, so it was left untouched.",
+        "gitOperationInProgress": "A Git merge, rebase, or cherry-pick is in progress in this worktree, so it was left untouched.",
+        "localCommits": "This worktree branch already has local commits, so it wasn’t fast-forwarded automatically.",
+        "diverged": "This worktree branch has diverged from the remote base, so it wasn’t fast-forwarded automatically.",
+        "detachedHead": "This worktree is on a detached HEAD, so it wasn’t fast-forwarded automatically.",
+        "branchChanged": "This worktree is no longer on its original branch, so it wasn’t fast-forwarded automatically.",
+        "pendingCheckout": "This worktree is still pending checkout; check it out first before fast-forwarding.",
+        "backgroundCheckout": "This worktree is still finishing checkout; wait until checkout finishes and retry.",
+        "busy": "A turn is currently running in this worktree; wait until it finishes and retry.",
+        "noRemote": "No remote tracking branch was found for this worktree.",
+        "notFastForward": "The current branch cannot be fast-forwarded to the remote base.",
+        "noWorktree": "This session no longer has an active managed worktree.",
+        "statusCheckFailed": "Couldn’t verify the workspace status, so it was left untouched."
+      },
+      "retryAction": "Retry",
+      "retrying": "Retrying…",
+      "retryTitle": "Fetch the remote base again and fast-forward if this worktree is clean and has no local commits",
+      "retryDisabledBusy": "Wait for the current turn to finish before retrying",
+      "retryInvokeFailed": "Failed to retry fetching the worktree base.",
+      "updated": "Worktree fast-forwarded to latest “{{target}}”.",
+      "updatedWithCount": "Worktree fast-forwarded to latest “{{target}}” (+{{count}} commits).",
+      "upToDate": "Worktree base “{{target}}” is already up to date.",
+      "showDetails": "Show Git error",
+      "hideDetails": "Hide Git error",
+      "dismissTitle": "Dismiss notice"
+    },
     "media": {
       "clickToZoom": "Click to zoom",
       "audioProgress": "Playback position",

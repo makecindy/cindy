@@ -20750,6 +20750,54 @@
       },
       "dismissTitle": "暂不恢复"
     },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "网络异常，未能拉取最新基线「{{target}}」，当前沿用本地副本。",
+        "auth": "Git 认证或凭据失效，未能拉取最新基线「{{target}}」，当前沿用本地副本。",
+        "timeout": "拉取最新基线「{{target}}」超时，当前沿用本地副本。",
+        "notOnRemote": "远端分支「{{target}}」不存在或已删除，当前沿用本地副本。",
+        "localAhead": "本地分支领先于远端「{{target}}」，已按本地分支创建以保留未推送提交。",
+        "noDefaultBranch": "未能解析远端默认分支，当前沿用本地分支。",
+        "unknown": "未能拉取最新基线「{{target}}」，当前沿用本地副本。"
+      },
+      "hints": {
+        "network": "请检查网络连接、Proxy 或 VPN 后点击重试。",
+        "auth": "请检查或更新该仓库的 Git 凭据与 SSH 密钥后点击重试。",
+        "timeout": "远端响应较慢，可在网络恢复稳定后点击重试。",
+        "notOnRemote": "请确认远端分支是否已删除或改名，或改选其他基线分支。",
+        "localAhead": "可直接基于当前本地提交继续工作；待远端同步后再重试即可检查快进。",
+        "noDefaultBranch": "请确认远端仓库连接和默认分支配置后重试。",
+        "unknown": "可展开查看脱敏后的 Git 报错摘要，排查后点击重试。"
+      },
+      "fetchedNotFastForwardedTitle": "远端基线「{{target}}」已拉取更新，未自动快进。",
+      "blocked": {
+        "dirty": "当前工作区存在未提交改动或未跟踪文件，为避免覆盖内容已保持原样。",
+        "unmerged": "当前工作区存在未解决的合并冲突，已保持原样。",
+        "gitOperationInProgress": "当前 worktree 正在进行合并、变基或拣选操作，已保持原样。",
+        "localCommits": "当前分支已有本地新提交，为避免改写历史未自动快进。",
+        "diverged": "当前分支与远端基线已分叉，未自动快进。",
+        "detachedHead": "当前 worktree 处于游离 HEAD 状态，未自动快进。",
+        "branchChanged": "当前 worktree 已切换至其他分支，未自动快进。",
+        "pendingCheckout": "该 worktree 尚未检出，请先检出后再同步基线。",
+        "backgroundCheckout": "该 worktree 仍在后台检出，请等待检出完成后重试。",
+        "busy": "当前任务正在运行中，请等待本轮结束后再重试。",
+        "noRemote": "未找到该 worktree 对应的远端基线分支。",
+        "notFastForward": "当前分支无法以快进方式更新到远端基线。",
+        "noWorktree": "该任务当前没有可更新的受管 worktree。",
+        "statusCheckFailed": "无法确认工作区是否干净，为安全起见未自动快进。"
+      },
+      "retryAction": "重试",
+      "retrying": "重试中…",
+      "retryTitle": "重新拉取远端基线；worktree 干净且无本地新提交时自动快进更新",
+      "retryDisabledBusy": "任务运行中，请等待本轮结束后再重试",
+      "retryInvokeFailed": "重试拉取基线失败。",
+      "updated": "已拉取并快进到最新「{{target}}」。",
+      "updatedWithCount": "已拉取并快进到最新「{{target}}」（更新 {{count}} 个提交）。",
+      "upToDate": "基线「{{target}}」已是最新。",
+      "showDetails": "查看 Git 报错",
+      "hideDetails": "收起 Git 报错",
+      "dismissTitle": "关闭提示"
+    },
     "media": {
       "clickToZoom": "点击放大",
       "audioProgress": "播放进度",

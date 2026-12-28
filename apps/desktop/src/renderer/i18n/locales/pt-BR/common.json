@@ -21093,6 +21093,54 @@
       },
       "dismissTitle": "Agora não"
     },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "Não foi possível buscar a base mais recente “{{target}}” por erro de rede; usando a cópia local.",
+        "auth": "Não foi possível buscar a base mais recente “{{target}}” porque a autenticação Git falhou; usando a cópia local.",
+        "timeout": "A busca da base mais recente “{{target}}” atingiu o tempo limite; usando a cópia local.",
+        "notOnRemote": "A branch base “{{target}}” não existe mais no remoto; usando a cópia local.",
+        "localAhead": "Este worktree partiu de uma branch local à frente de “{{target}}” para manter os commits não enviados.",
+        "noDefaultBranch": "Não foi possível resolver a branch padrão do remoto; usando a branch local.",
+        "unknown": "Não foi possível buscar a base mais recente “{{target}}”; usando a cópia local."
+      },
+      "hints": {
+        "network": "Verifique rede, proxy ou VPN para o remoto e tente novamente.",
+        "auth": "Atualize as credenciais Git ou chaves SSH deste repositório e tente novamente.",
+        "timeout": "O remoto não respondeu a tempo. Tente novamente quando a conexão estiver estável.",
+        "notOnRemote": "Confirme se a branch remota foi removida ou renomeada, ou escolha outra branch base.",
+        "localAhead": "Continue trabalhando ou envie os commits locais; tente novamente quando o remoto estiver alinhado.",
+        "noDefaultBranch": "Verifique a conexão remota e a branch padrão e tente novamente.",
+        "unknown": "Confira o resumo sanitizado do erro do Git e tente novamente."
+      },
+      "fetchedNotFastForwardedTitle": "“{{target}}” foi atualizado, mas este worktree não sofreu fast-forward automático.",
+      "blocked": {
+        "dirty": "O workspace tem alterações não confirmadas ou arquivos não rastreados; foi mantido intacto para evitar sobrescrita.",
+        "unmerged": "O workspace tem conflitos de merge não resolvidos; foi mantido intacto.",
+        "gitOperationInProgress": "Há uma operação Git em andamento (merge, rebase ou cherry-pick); foi mantido intacto.",
+        "localCommits": "Esta branch do worktree já tem commits locais; não foi feito fast-forward automático.",
+        "diverged": "Esta branch divergiu da base remota; não foi feito fast-forward automático.",
+        "detachedHead": "Este worktree está em HEAD destacado; não foi feito fast-forward automático.",
+        "branchChanged": "Este worktree mudou para outra branch; não foi feito fast-forward automático.",
+        "pendingCheckout": "Este worktree ainda aguarda checkout; conclua o checkout antes de sincronizar a base.",
+        "backgroundCheckout": "O checkout em segundo plano ainda está em andamento; aguarde e tente novamente.",
+        "busy": "Há um turno em execução neste worktree; aguarde terminar e tente novamente.",
+        "noRemote": "Nenhuma branch base remota foi encontrada para este worktree.",
+        "notFastForward": "A branch atual não pode fazer fast-forward para a base remota.",
+        "noWorktree": "Esta tarefa não possui mais um worktree gerenciado ativo.",
+        "statusCheckFailed": "Não foi possível verificar o estado do workspace; foi mantido intacto por segurança."
+      },
+      "retryAction": "Tentar novamente",
+      "retrying": "Tentando novamente…",
+      "retryTitle": "Buscar novamente a base remota e fazer fast-forward se o worktree estiver limpo e sem commits locais",
+      "retryDisabledBusy": "Aguarde o turno atual terminar antes de tentar novamente",
+      "retryInvokeFailed": "Falha ao tentar buscar novamente a base do worktree.",
+      "updated": "Worktree atualizado por fast-forward para “{{target}}”.",
+      "updatedWithCount": "Worktree atualizado por fast-forward para “{{target}}” (+{{count}} commits).",
+      "upToDate": "A base “{{target}}” já está atualizada.",
+      "showDetails": "Ver erro do Git",
+      "hideDetails": "Ocultar erro do Git",
+      "dismissTitle": "Dispensar aviso"
+    },
     "media": {
       "clickToZoom": "Clique para ampliar",
       "audioProgress": "Posição de reprodução",

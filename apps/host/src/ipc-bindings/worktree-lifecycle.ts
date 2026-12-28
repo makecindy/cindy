@@ -37,6 +37,7 @@ function sanitizeCreatedWorktreeMeta(meta: WorktreeMeta): HostCreatedWorktreeMet
     activatingBranch: _activatingBranch,
     longPathRecovery: _longPathRecovery,
     checkoutTimeoutRecovery: _checkoutTimeoutRecovery,
+    baseStale: _baseStale,
     ...wire
   } = meta;
   return wire;

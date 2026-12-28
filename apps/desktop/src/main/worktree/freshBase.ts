@@ -1,4 +1,9 @@
+import {
+  classifyWorktreeBaseFetchFailureText,
+  type WorktreeBaseStaleInfo,
+} from '../../shared/worktreeBaseRefresh.js';
 import { gitExec, KILL_CLEANUP_BUDGET_MS, type GitExecOpts } from './gitExec';
+import { sanitizeWorktreeErrorSummary } from './errorClassifier';
 import { createLogger } from '../logger';
 import { readOriginDefaultBranch } from './branchSync';
 import { canonicalRepoKey } from './worktreeConcurrency';
@@ -6,7 +11,7 @@ import { canonicalRepoKey } from './worktreeConcurrency';
 const log = createLogger('worktree');
 
 const inFlightFreshResolutions = new Map<string, Promise<FreshSourceResolution>>();
-const inFlightDefaultRefreshes = new Map<string, Promise<void>>();
+const inFlightDefaultRefreshes = new Map<string, Promise<WorktreeBaseStaleInfo | null>>();
 
 export const NET_TOTAL_BUDGET_MS = 15_000;
 const LS_REMOTE_TIMEOUT_MS = 10_000;
@@ -19,6 +24,60 @@ export interface FreshSourceResolution {
   sourceBranch: string;
   fetched: boolean;
   reason?: string;
+  staleBase?: WorktreeBaseStaleInfo;
+}
+
+export type FetchRemoteBranchOutcome =
+  | { outcome: 'fetched' }
+  | {
+      outcome: 'not-on-remote' | 'fetch-failed';
+      staleBase: WorktreeBaseStaleInfo;
+    };
+
+function extractGitErrorDetail(err: unknown): { rawMessage: string; timedOut: boolean } {
+  if (err && typeof err === 'object') {
+    const candidate = err as { stderr?: unknown; message?: unknown; timedOut?: unknown };
+    const stderr = typeof candidate.stderr === 'string' ? candidate.stderr.trim() : '';
+    const message = typeof candidate.message === 'string' ? candidate.message.trim() : '';
+    const rawMessage = stderr && message && !message.includes(stderr)
+      ? `${stderr} ${message}`.trim()
+      : (stderr || message);
+    return {
+      rawMessage,
+      timedOut: candidate.timedOut === true,
+    };
+  }
+  return { rawMessage: String(err), timedOut: false };
+}
+
+export function buildWorktreeBaseFetchFailure(input: {
+  err?: unknown;
+  budgetExhausted?: boolean;
+  remote?: string;
+  remoteBranch?: string;
+  targetRef?: string;
+  legacyReason?: string;
+  baseCommit?: string;
+}): WorktreeBaseStaleInfo {
+  const detail = input.err !== undefined ? extractGitErrorDetail(input.err) : undefined;
+  const code = classifyWorktreeBaseFetchFailureText({
+    rawMessage: detail?.rawMessage,
+    timedOut: detail?.timedOut,
+    budgetExhausted: input.budgetExhausted,
+  });
+  const errorSummary = detail?.rawMessage
+    ? sanitizeWorktreeErrorSummary(detail.rawMessage, 240)
+    : undefined;
+  return {
+    code,
+    ...(input.legacyReason ? { legacyReason: input.legacyReason } : {}),
+    ...(input.remote ? { remote: input.remote } : {}),
+    ...(input.remoteBranch ? { remoteBranch: input.remoteBranch } : {}),
+    ...(input.targetRef ? { targetRef: input.targetRef } : {}),
+    ...(input.baseCommit ? { baseCommit: input.baseCommit } : {}),
+    ...(errorSummary ? { errorSummary } : {}),
+    recordedAt: new Date().toISOString(),
+  };
 }
 
 async function tryGit(
@@ -30,6 +89,18 @@ async function tryGit(
     return (await gitExec(args, cwd, opts)).stdout.trim();
   } catch {
     return null;
+  }
+}
+
+async function tryGitWithError(
+  args: readonly string[],
+  cwd: string,
+  opts?: GitExecOpts,
+): Promise<{ ok: true; stdout: string } | { ok: false; err: unknown }> {
+  try {
+    return { ok: true, stdout: (await gitExec(args, cwd, opts)).stdout.trim() };
+  } catch (err) {
+    return { ok: false, err };
   }
 }
 
@@ -72,16 +143,25 @@ async function resolveFreshSourceBranchUncached(
     Math.min(capMs, remainingBudgetMs() - KILL_CLEANUP_BUDGET_MS);
 
   let defaultBranch: string | null = null;
+  let lsRemoteErr: unknown;
+  let lsRemoteBudgetExhausted = false;
   const lsRemoteBudgetMs = stepBudgetMs(LS_REMOTE_TIMEOUT_MS);
   if (lsRemoteBudgetMs > 0) {
-    defaultBranch =
-      (
-        await tryGit(
-          ['ls-remote', '--symref', remote, 'HEAD'],
-          baseRepo,
-          boundedNetworkGitOpts(lsRemoteBudgetMs),
-        )
-      )?.match(/^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m)?.[1] ?? null;
+    const probe = await tryGitWithError(
+      ['ls-remote', '--symref', remote, 'HEAD'],
+      baseRepo,
+      {
+        ...boundedNetworkGitOpts(lsRemoteBudgetMs),
+        extraEnv: { GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
+      },
+    );
+    if (probe.ok) {
+      defaultBranch = probe.stdout.match(/^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m)?.[1] ?? null;
+    } else {
+      lsRemoteErr = probe.err;
+    }
+  } else {
+    lsRemoteBudgetExhausted = true;
   }
   if (!defaultBranch) {
     const shortRef = await tryGit(
@@ -105,17 +185,34 @@ async function resolveFreshSourceBranchUncached(
       }
     }
   }
-  if (!defaultBranch)
-    return { sourceBranch: fallback, fetched: false, reason: 'no-default-branch' };
+  if (!defaultBranch) {
+    const staleBase =
+      lsRemoteErr !== undefined || lsRemoteBudgetExhausted
+        ? buildWorktreeBaseFetchFailure({
+            err: lsRemoteErr,
+            budgetExhausted: lsRemoteBudgetExhausted,
+            remote,
+            legacyReason: 'no-default-branch',
+          })
+        : {
+            code: 'no-default-branch' as const,
+            legacyReason: 'no-default-branch',
+            remote,
+            recordedAt: new Date().toISOString(),
+          };
+    return { sourceBranch: fallback, fetched: false, reason: 'no-default-branch', staleBase };
+  }
 
-  const fetched = await fetchRemoteDefaultBranch(
+  const remoteRef = `refs/remotes/${remote}/${defaultBranch}`;
+  const fetchResult = await fetchRemoteBranchDetailed(
     baseRepo,
     remote,
     defaultBranch,
     stepBudgetMs(totalBudgetMs),
+    remoteRef,
   );
+  const fetched = fetchResult.outcome === 'fetched';
 
-  const remoteRef = `refs/remotes/${remote}/${defaultBranch}`;
   if (
     (await tryGit(
       ['rev-parse', '--verify', `refs/remotes/${remote}/${defaultBranch}`],
@@ -127,24 +224,70 @@ async function resolveFreshSourceBranchUncached(
         fallback === defaultBranch &&
         (await tryGit(['merge-base', '--is-ancestor', remoteRef, fallback], baseRepo)) !== null
       ) {
-        return { sourceBranch: fallback, fetched: true, reason: 'local-default-ahead-of-remote' };
+        return {
+          sourceBranch: fallback,
+          fetched: true,
+          reason: 'local-default-ahead-of-remote',
+          staleBase: {
+            code: 'local-ahead',
+            legacyReason: 'local-default-ahead-of-remote',
+            remote,
+            remoteBranch: defaultBranch,
+            targetRef: remoteRef,
+            recordedAt: new Date().toISOString(),
+          },
+        };
       }
       return { sourceBranch: remoteRef, fetched: true };
     }
     const staleRefBehindFallback =
       (await tryGit(['merge-base', '--is-ancestor', remoteRef, fallback], baseRepo)) !== null;
     if (staleRefBehindFallback) {
-      return { sourceBranch: fallback, fetched: false, reason: 'stale-remote-ref-behind-fallback' };
+      return {
+        sourceBranch: fallback,
+        fetched: false,
+        reason: 'stale-remote-ref-behind-fallback',
+        staleBase: {
+          ...fetchResult.staleBase,
+          legacyReason: 'stale-remote-ref-behind-fallback',
+        },
+      };
     }
-    return { sourceBranch: remoteRef, fetched: false, reason: 'stale-remote-ref' };
+    return {
+      sourceBranch: remoteRef,
+      fetched: false,
+      reason: 'stale-remote-ref',
+      staleBase: {
+        ...fetchResult.staleBase,
+        legacyReason: 'stale-remote-ref',
+      },
+    };
   }
-  return { sourceBranch: fallback, fetched: false, reason: 'remote-ref-missing' };
+  return {
+    sourceBranch: fallback,
+    fetched: false,
+    reason: 'remote-ref-missing',
+    staleBase: fetched
+      ? {
+          code: 'not-on-remote',
+          legacyReason: 'remote-ref-missing',
+          remote,
+          remoteBranch: defaultBranch,
+          targetRef: remoteRef,
+          recordedAt: new Date().toISOString(),
+        }
+      : {
+          ...fetchResult.staleBase,
+          legacyReason: 'remote-ref-missing',
+        },
+  };
 }
 
 export interface ExplicitSourceResolution {
   sourceBranch: string;
   fetched?: boolean;
   reason?: 'not-on-remote' | 'fetch-failed';
+  staleBase?: WorktreeBaseStaleInfo;
 }
 
 export async function resolveExplicitSourceRef(
@@ -181,21 +324,31 @@ export async function resolveExplicitSourceRef(
     return { sourceBranch: ref };
   }
   const sourceBranch = `refs/remotes/${remote}/${branch}`;
-  const outcome = await fetchRemoteBranch(
+  const result = await fetchRemoteBranchDetailed(
     baseRepo,
     remote,
     branch,
     deadline - Date.now() - KILL_CLEANUP_BUDGET_MS,
+    sourceBranch,
   );
-  return outcome === 'fetched'
+  return result.outcome === 'fetched'
     ? { sourceBranch, fetched: true }
-    : { sourceBranch, fetched: false, reason: outcome };
+    : {
+        sourceBranch,
+        fetched: false,
+        reason: result.outcome,
+        staleBase: {
+          ...result.staleBase,
+          legacyReason: result.outcome,
+        },
+      };
 }
 
 export interface PreferredSourceResolution {
   sourceBranch: string;
   fetched?: boolean;
   reason?: 'not-on-remote' | 'fetch-failed' | 'local-ahead-of-remote';
+  staleBase?: WorktreeBaseStaleInfo;
 }
 
 const inFlightPreferredResolutions = new Map<string, Promise<PreferredSourceResolution | null>>();
@@ -240,7 +393,12 @@ async function resolvePreferredSourceRefUncached(
   if (remoteForm.fetched === false) {
     if (remoteForm.reason === 'not-on-remote') return null;
     return (await commitExists(remoteForm.sourceBranch))
-      ? { sourceBranch: remoteForm.sourceBranch, fetched: false, reason: 'fetch-failed' }
+      ? {
+          sourceBranch: remoteForm.sourceBranch,
+          fetched: false,
+          reason: 'fetch-failed',
+          ...(remoteForm.staleBase ? { staleBase: remoteForm.staleBase } : {}),
+        }
       : null;
   }
 
@@ -255,13 +413,13 @@ async function resolvePreferredSourceRefUncached(
     ? (await tryGit(
         [
           'for-each-ref',
-          '--format=%(upstream:remotename)	%(upstream:remoteref)	%(upstream)',
+          '--format=%(upstream:remotename)\t%(upstream:remoteref)\t%(upstream)',
           localRef,
         ],
         baseRepo,
       )) || null
     : null;
-  const [upstreamRemote, upstreamRemoteRef, upstreamTrackingRef] = upstreamInfo?.split('	') ?? [];
+  const [upstreamRemote, upstreamRemoteRef, upstreamTrackingRef] = upstreamInfo?.split('\t') ?? [];
   const upstream =
     upstreamRemote &&
     upstreamRemoteRef?.startsWith('refs/heads/') &&
@@ -276,6 +434,7 @@ async function resolvePreferredSourceRefUncached(
   const local: PreferredSourceResolution = { sourceBranch: localName };
   const settle = async (
     refreshed: ExplicitSourceResolution,
+    remoteMeta?: { remote: string; remoteBranch: string },
   ): Promise<PreferredSourceResolution | null> => {
     if (refreshed.fetched === undefined) return localExists ? local : usableAsIs();
     if (refreshed.fetched) {
@@ -284,21 +443,51 @@ async function resolvePreferredSourceRefUncached(
         (await isAncestor(refreshed.sourceBranch, localRef)) &&
         !(await isAncestor(localRef, refreshed.sourceBranch))
       ) {
-        return { sourceBranch: localName, fetched: true, reason: 'local-ahead-of-remote' };
+        return {
+          sourceBranch: localName,
+          fetched: true,
+          reason: 'local-ahead-of-remote',
+          staleBase: {
+            code: 'local-ahead',
+            legacyReason: 'local-ahead-of-remote',
+            ...(remoteMeta ? { remote: remoteMeta.remote, remoteBranch: remoteMeta.remoteBranch } : {}),
+            targetRef: refreshed.sourceBranch,
+            recordedAt: new Date().toISOString(),
+          },
+        };
       }
       return { sourceBranch: refreshed.sourceBranch, fetched: true };
     }
     if (refreshed.reason === 'not-on-remote') {
-      return localExists ? { ...local, fetched: false, reason: 'not-on-remote' } : usableAsIs();
+      return localExists
+        ? {
+            ...local,
+            fetched: false,
+            reason: 'not-on-remote',
+            ...(refreshed.staleBase ? { staleBase: refreshed.staleBase } : {}),
+          }
+        : usableAsIs();
     }
     const staleRemoteExists = await commitExists(refreshed.sourceBranch);
     if (
       staleRemoteExists &&
       (!localExists || (await isAncestor(localRef, refreshed.sourceBranch)))
     ) {
-      return { sourceBranch: refreshed.sourceBranch, fetched: false, reason: 'fetch-failed' };
+      return {
+        sourceBranch: refreshed.sourceBranch,
+        fetched: false,
+        reason: 'fetch-failed',
+        ...(refreshed.staleBase ? { staleBase: refreshed.staleBase } : {}),
+      };
     }
-    if (localExists) return { ...local, fetched: false, reason: 'fetch-failed' };
+    if (localExists) {
+      return {
+        ...local,
+        fetched: false,
+        reason: 'fetch-failed',
+        ...(refreshed.staleBase ? { staleBase: refreshed.staleBase } : {}),
+      };
+    }
     return usableAsIs();
   };
   if (upstream) {
@@ -310,6 +499,7 @@ async function resolvePreferredSourceRefUncached(
         upstream.trackingRef,
         totalBudgetMs,
       ),
+      { remote: upstream.remote, remoteBranch: upstream.branch },
     );
   }
   const remotes = ((await tryGit(['remote'], baseRepo)) ?? '')
@@ -328,16 +518,8 @@ async function resolvePreferredSourceRefUncached(
       `refs/remotes/${inferredRemote}/${localName}`,
       totalBudgetMs,
     ),
+    { remote: inferredRemote, remoteBranch: localName },
   );
-}
-
-async function fetchRemoteDefaultBranch(
-  baseRepo: string,
-  remote: string,
-  defaultBranch: string,
-  fetchBudgetMs: number,
-): Promise<boolean> {
-  return (await fetchRemoteBranch(baseRepo, remote, defaultBranch, fetchBudgetMs)) === 'fetched';
 }
 
 async function fetchTrackedRemoteBranch(
@@ -348,73 +530,112 @@ async function fetchTrackedRemoteBranch(
   totalBudgetMs: number,
 ): Promise<ExplicitSourceResolution> {
   const deadline = Date.now() + totalBudgetMs;
-  const outcome = await fetchRemoteBranch(
+  const result = await fetchRemoteBranchDetailed(
     baseRepo,
     remote,
     branch,
     deadline - Date.now() - KILL_CLEANUP_BUDGET_MS,
     trackingRef,
   );
-  return outcome === 'fetched'
+  return result.outcome === 'fetched'
     ? { sourceBranch: trackingRef, fetched: true }
-    : { sourceBranch: trackingRef, fetched: false, reason: outcome };
+    : {
+        sourceBranch: trackingRef,
+        fetched: false,
+        reason: result.outcome,
+        staleBase: {
+          ...result.staleBase,
+          legacyReason: result.outcome,
+        },
+      };
 }
 
-async function fetchRemoteBranch(
+export async function fetchRemoteBranchDetailed(
   baseRepo: string,
   remote: string,
-  defaultBranch: string,
+  remoteBranch: string,
   fetchBudgetMs: number,
-  trackingRef = 'refs/remotes/' + remote + '/' + defaultBranch,
-): Promise<'fetched' | 'not-on-remote' | 'fetch-failed'> {
-  let outcome: 'fetched' | 'not-on-remote' | 'fetch-failed' = 'fetch-failed';
+  trackingRef = 'refs/remotes/' + remote + '/' + remoteBranch,
+): Promise<FetchRemoteBranchOutcome> {
   if (fetchBudgetMs > 0) {
     try {
       await gitExec(
-        ['fetch', '--quiet', remote, `+refs/heads/${defaultBranch}:${trackingRef}`],
+        ['fetch', '--quiet', remote, `+refs/heads/${remoteBranch}:${trackingRef}`],
         baseRepo,
         {
           ...boundedNetworkGitOpts(fetchBudgetMs),
           extraEnv: { GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
         },
       );
-      outcome = 'fetched';
+      return { outcome: 'fetched' };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/couldn't find remote ref/i.test(msg)) outcome = 'not-on-remote';
-      log.warn(`[freshBase] fetch ${remote}/${defaultBranch} 失败,退用本地已有远端 ref:`, msg);
+      const staleBase = buildWorktreeBaseFetchFailure({
+        err,
+        remote,
+        remoteBranch,
+        targetRef: trackingRef,
+      });
+      const outcome = staleBase.code === 'not-on-remote' ? 'not-on-remote' : 'fetch-failed';
+      log.warn(
+        `[freshBase] fetch ${remote}/${remoteBranch} 失败 (${staleBase.code}),退用本地已有远端 ref:`,
+        staleBase.errorSummary ?? '',
+      );
+      return {
+        outcome,
+        staleBase: {
+          ...staleBase,
+          legacyReason: outcome,
+        },
+      };
     }
-  } else {
-    log.warn(
-      `[freshBase] 网络总预算已耗尽,跳过 fetch ${remote}/${defaultBranch},退用本地已有远端 ref`,
-    );
   }
-
-  return outcome;
+  log.warn(
+    `[freshBase] 网络总预算已耗尽,跳过 fetch ${remote}/${remoteBranch},退用本地已有远端 ref`,
+  );
+  return {
+    outcome: 'fetch-failed',
+    staleBase: buildWorktreeBaseFetchFailure({
+      budgetExhausted: true,
+      remote,
+      remoteBranch,
+      targetRef: trackingRef,
+      legacyReason: 'fetch-failed',
+    }),
+  };
 }
 
-export async function refreshSelectedDefaultSource(
+export async function refreshSelectedDefaultSourceDetailed(
   baseRepo: string,
   sourceBranch: string,
   totalBudgetMs = NET_TOTAL_BUDGET_MS,
-): Promise<void> {
-  if (!sourceBranch?.startsWith('refs/remotes/origin/')) return;
-  if (totalBudgetMs <= 0) return;
+): Promise<WorktreeBaseStaleInfo | null> {
+  if (!sourceBranch?.startsWith('refs/remotes/origin/')) return null;
+  if (totalBudgetMs <= 0) return null;
   const key = JSON.stringify([await canonicalRepoKey(baseRepo), sourceBranch, totalBudgetMs]);
   const existing = inFlightDefaultRefreshes.get(key);
   if (existing) return existing;
-  const run = (async () => {
+  const run = (async (): Promise<WorktreeBaseStaleInfo | null> => {
     const deadline = Date.now() + totalBudgetMs;
     try {
-      if (sourceBranch !== (await readOriginDefaultBranch(baseRepo))) return;
-      await fetchRemoteDefaultBranch(
+      if (sourceBranch !== (await readOriginDefaultBranch(baseRepo))) return null;
+      const remoteBranch = sourceBranch.slice('refs/remotes/origin/'.length);
+      const outcome = await fetchRemoteBranchDetailed(
         baseRepo,
         'origin',
-        sourceBranch.slice('refs/remotes/origin/'.length),
+        remoteBranch,
         deadline - Date.now() - KILL_CLEANUP_BUDGET_MS,
+        sourceBranch,
       );
-    } catch {
+      return outcome.outcome === 'fetched' ? null : outcome.staleBase;
+    } catch (err) {
       log.warn('[freshBase] 默认源分支探测失败，使用本地已有 ref');
+      return buildWorktreeBaseFetchFailure({
+        err,
+        remote: 'origin',
+        remoteBranch: sourceBranch.slice('refs/remotes/origin/'.length),
+        targetRef: sourceBranch,
+        legacyReason: 'fetch-failed',
+      });
     }
   })().finally(() => {
     if (inFlightDefaultRefreshes.get(key) === run) {
@@ -423,4 +644,12 @@ export async function refreshSelectedDefaultSource(
   });
   inFlightDefaultRefreshes.set(key, run);
   return run;
+}
+
+export async function refreshSelectedDefaultSource(
+  baseRepo: string,
+  sourceBranch: string,
+  totalBudgetMs = NET_TOTAL_BUDGET_MS,
+): Promise<void> {
+  await refreshSelectedDefaultSourceDetailed(baseRepo, sourceBranch, totalBudgetMs);
 }
