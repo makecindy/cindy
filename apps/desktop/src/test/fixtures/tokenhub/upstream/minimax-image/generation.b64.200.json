@@ -1,0 +1,15 @@
+{
+  "created": 1797833206,
+  "data": [
+    {
+      "b64_json": "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAAIAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDHooorhPqD/9k=",
+      "revised_prompt": "The image is a professional studio photograph featuring a single ripe red apple resting on a pristine white tabletop. The apple sits slightly left of the center in the frame, taking up a third of the image height. Its vibrant glossy red skin is detailed with tiny natural brown speckles and small dimples. A short, dark brown stem extends upward from the dimpled top center of the apple. A soft, diffused studio spotlight from the upper left creates a crisp, bright white specular reflection on the apple's left shoulder. The table surface is smooth and white, seamlessly blending into a clean white studio backdrop that softly transitions into light gray near the top edge of the frame. A soft, realistic shadow is cast directly to the right of the apple on the tabletop, grounding it in the space. The composition is minimal, with a clean horizontal plane and a sharp macro focus that keeps the apple and the immediate table texture in sharp focus while the background gently fades into a bright studio environment. The lighting is balanced and highly controlled, enhancing the vibrant red tones of the fruit and creating a polished, professional still-life aesthetic.",
+      "size": "1024x1024"
+    }
+  ],
+  "output_format": "jpeg",
+  "request_id": "00000000-0000-4000-8000-000000000003",
+  "tokenhub_usage": {
+    "total_tokens": 24487
+  }
+}

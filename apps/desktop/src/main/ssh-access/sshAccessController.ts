@@ -13,6 +13,7 @@ import { createDedicatedKey, loadDedicatedKey, type DedicatedKey } from './dedic
 import { DEVICE_KNOWN_HOSTS_SETTING, chooseDeviceAlias, deviceHostKeyAlias } from './deviceHostNames.js';
 import { KnownHostsFileError, updateCindyKnownHosts } from './knownHostsFile.js';
 import { sshKeyFingerprint } from './sshAccessRecord.js';
+import { isBenchmarkFakeIp } from './sshdProbe.js';
 import {
   SSH_DEVICE_ACCESS_MAX_TARGETS,
   SSH_DEVICE_TUNNEL_HOSTNAME,
@@ -374,6 +375,10 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     return target.endpoint?.transport !== 'tunnel' || ports.tunnels.port(deviceId) === target.endpoint.port;
   }
 
+  function hasFakeIpDirectEndpoint(target: SshDeviceTargetRecord): boolean {
+    return target.endpoint?.transport === 'direct' && isBenchmarkFakeIp(target.endpoint.hostname);
+  }
+
   function tunnelWanted(deviceId: string, port: number): boolean {
     const target = record?.targets[deviceId];
     return running.has(deviceId) || (active && !!target && target.status === 'ready' && target.hostAdded && !target.userDeleted
@@ -392,7 +397,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
         continue;
       }
       if (target.status === 'ready' && target.hostAdded && !running.has(deviceId)
-        && !controlOff.has(deviceId) && !tunnelCurrent(deviceId, target)) {
+        && !controlOff.has(deviceId) && (!tunnelCurrent(deviceId, target) || hasFakeIpDirectEndpoint(target))) {
         if (startup) refreshInBackground(deviceId, startup.generation);
         else schedule(deviceId, { kind: 'refresh' });
       }
@@ -403,7 +408,8 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     const endpoint = status.endpoint!;
     const hostKeyAlias = deviceHostKeyAlias(deviceId);
     const hostKey = pinnedHostKey(endpoint.hostKeys);
-    const reachable = await Promise.all(endpoint.addresses.map(async (address) =>
+    const candidates = endpoint.addresses.filter((address) => !isBenchmarkFakeIp(address.host));
+    const reachable = await Promise.all(candidates.map(async (address) =>
       (await ports.probeAddress(address.host, endpoint.port)) ? address.host : null));
     assertCurrent(captured);
     const hostname = reachable.find((host): host is string => host !== null);
@@ -449,7 +455,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
   async function followRename(captured: Captured, deviceId: string, target: SshDeviceTargetRecord, key: DedicatedKey): Promise<void> {
     const hostKey = target.endpoint ? pinnedHostKey(target.endpoint.hostKeys) : null;
     if (!target.endpoint || !hostKey || target.status !== 'ready' || target.enrolledFingerprint !== key.fingerprint
-      || !tunnelCurrent(deviceId, target)) return;
+      || !tunnelCurrent(deviceId, target) || hasFakeIpDirectEndpoint(target)) return;
     await writeHost(captured, deviceId, target.endpoint, hostKey, {}, key);
   }
 
@@ -557,8 +563,10 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     let target: SshDeviceTargetRecord | undefined = loaded.targets[deviceId];
     if (trigger.kind === 'rename') {
       if (!target || !nameStale(deviceId, target) || target.needsUpdateVersion || ports.controlDisabled(deviceId)) return;
-      await followRename(captured, deviceId, target, await ensureKey(captured, deviceId));
-      return;
+      if (target.status !== 'ready' || !hasFakeIpDirectEndpoint(target)) {
+        await followRename(captured, deviceId, target, await ensureKey(captured, deviceId));
+        return;
+      }
     }
     if (announce) lastAnnounce.set(deviceId, announce);
     if (target?.needsUpdateVersion) {
@@ -585,7 +593,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     const key = await ensureKey(captured, deviceId);
     const stale = target.enrolledFingerprint !== key.fingerprint;
     if (announce && announce.authorized && !stale && !repairing && announce.revision === target.revision
-      && target.status === 'ready' && target.hostAdded && tunnelCurrent(deviceId, target)) {
+      && target.status === 'ready' && target.hostAdded && tunnelCurrent(deviceId, target) && !hasFakeIpDirectEndpoint(target)) {
       if (nameStale(deviceId, target)) await followRename(captured, deviceId, target, key);
       return;
     }

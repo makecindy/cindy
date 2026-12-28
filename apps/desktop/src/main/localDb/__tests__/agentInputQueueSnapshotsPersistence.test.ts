@@ -15,6 +15,7 @@ vi.mock('../client/current', () => ({
 import {
   AgentInputQueueSnapshotTooLargeError,
   awaitAgentInputQueueSnapshotPersistence,
+  getPersistedInputClientIds,
   loadAgentInputQueueSnapshotCounts,
   loadAgentInputQueueSnapshot,
   loadAgentInputQueueSnapshotState,
@@ -328,6 +329,64 @@ describe('agent input queue snapshot durability boundary', () => {
       sqlite.exec('UPDATE sessions SET cleared_at = 200');
       expect(await hasPendingStartupQueueError('task')).toBe(false);
       expect(await listResumableQueuedSessionIds()).toEqual(['task']);
+    } finally { sqlite.close(); }
+  });
+
+  it('restores both ACP worker replies and phone inputs from a restart snapshot', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, archived_at INTEGER, cleared_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, content TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      INSERT INTO sessions VALUES ('shared-acp-restart', 'active', NULL, NULL, NULL, 0);
+    `);
+    const sid = 'shared-acp-restart';
+    const workerReply = {
+      ...queued('worker reply', 'orca-worker-reply'),
+      createOpts: { ...queued().createOpts, agentKind: 'acp' as const },
+    };
+    const phoneInput = {
+      ...queued('phone input', 'iphone-input'),
+      createOpts: { ...queued().createOpts, agentKind: 'acp' as const },
+    };
+    sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, ?)')
+      .run(sid, JSON.stringify([workerReply, phoneInput]), 1);
+    mocks.getDbClient.mockReturnValue({
+      drizzle: drizzle(sqlite),
+      query: async (text: string, args: unknown[]) => sqlite.prepare(text).all(...args),
+    });
+    try {
+      expect(await loadAgentInputQueueSnapshot(sid)).toEqual([workerReply, phoneInput]);
+      expect(await readInputDeliveryReceipts(sid, [workerReply.clientId, phoneInput.clientId])).toEqual([
+        { clientId: workerReply.clientId, state: 'pending' },
+        { clientId: phoneInput.clientId, state: 'pending' },
+      ]);
+      expect(await listResumableQueuedSessionIds()).toEqual([sid]);
+      expect(await loadAgentInputQueueSnapshotCounts([sid])).toEqual({ [sid]: 2 });
+
+      const restored = await loadAgentInputQueueSnapshot(sid);
+      expect(restored.map(item => item.clientId)).toEqual([workerReply.clientId, phoneInput.clientId]);
+      for (const item of restored) {
+        sqlite.prepare('INSERT INTO messages (session_id, client_id, role, content) VALUES (?, ?, ?, ?)')
+          .run(sid, item.clientId, 'user', item.text);
+      }
+      expect(await readInputDeliveryReceipts(sid, [workerReply.clientId, phoneInput.clientId])).toEqual([
+        { clientId: workerReply.clientId, state: 'accepted' },
+        { clientId: phoneInput.clientId, state: 'accepted' },
+      ]);
+      expect(sqlite.prepare(
+        'SELECT client_id, COUNT(*) AS count FROM messages WHERE session_id = ? GROUP BY client_id ORDER BY client_id',
+      ).all(sid)).toEqual([
+        { client_id: 'iphone-input', count: 1 },
+        { client_id: 'orca-worker-reply', count: 1 },
+      ]);
+      expect(await getPersistedInputClientIds(sid, [workerReply.clientId, phoneInput.clientId]))
+        .toEqual(new Set([workerReply.clientId, phoneInput.clientId]));
+      expect(await loadAgentInputQueueSnapshotCounts([sid])).toEqual({ [sid]: 0 });
+      expect(await readInputDeliveryReceipts(sid, ['unknown-acp-client'])).toEqual([
+        { clientId: 'unknown-acp-client', state: 'unknown' },
+      ]);
+      expect(await hasPendingStartupQueueError(sid)).toBe(false);
     } finally { sqlite.close(); }
   });
 
@@ -776,6 +835,44 @@ describe('agent input queue snapshot durability boundary', () => {
     await expect(readInputDeliveryReceipts('receipt-invalid', ['id-a'])).rejects.toThrow();
     where.mockRejectedValueOnce(new Error('db unavailable'));
     await expect(readInputDeliveryReceipts('receipt-invalid', ['id-a'])).rejects.toThrow('db unavailable');
+  });
+
+  it('only restores the legacy empty group reply slot for the original local message and a unique marker', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER)');
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite) });
+    const sid = 'target';
+    const origin = { kind: 'session' as const, senderSessionId: 'sender-a', displayText: 'Approved body' };
+    const item: AgentInputQueuedMessage = {
+      ...queued(origin.displayText, 'queued-before-upgrade'), origin, taskActionRequiresAuthorization: true,
+    };
+    const baseline = { senderSessionId: 'sender-a', senderClearedAt: null, senderClearBoundaryMs: null };
+    const auth = { ...baseline, textDigest: 'fc0f729ee2db279bf4356713ccfa64a63a991726ab08794dd356843995e5830f' };
+    const marker = { type: 'local-task-action-auth', version: 1, clientId: item.clientId, auth };
+    const load = async (rows: unknown[], target = sid) => {
+      sqlite.prepare('INSERT OR REPLACE INTO agent_input_queue_snapshots VALUES (?, ?, 1)').run(target, JSON.stringify(rows));
+      return (await loadAgentInputQueueSnapshotState(target)).items;
+    };
+    try {
+      expect(await load([item, marker])).toEqual([{
+        ...item, localTaskActionAuth: { ...baseline, textDigest: localTaskActionAuthDigest(sid, item, baseline) },
+      }]);
+      expect(await load([item, marker], 'other-target')).toEqual([item]);
+      expect(await load([item, marker, marker])).toEqual([item]);
+      expect(await load([item, item, marker])).toEqual([item, item]);
+      expect(await load([item, { ...marker, auth: { ...auth, senderClearBoundaryMs: 1 } }])).toEqual([item]);
+      for (const changed of [
+        { ...item, text: 'Changed' },
+        { ...item, origin: { ...origin, senderSessionId: 'sender-b' } },
+        { ...item, origin: { ...origin, groupReplyUnavailable: true } },
+        { ...item, origin: { ...origin, dispatchReceipt: {} } },
+        { ...item, sourcePlugin: { id: 'plugin' } },
+      ]) {
+        expect(await load([changed, marker])).toEqual([changed]);
+      }
+    } finally {
+      sqlite.close();
+    }
   });
 
   it('round-trips local task action auth as a separate marker and ignores inline, tampered, or duplicate markers', async () => {

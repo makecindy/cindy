@@ -278,26 +278,34 @@ export function stripImageGenerationItemsWithoutIdFromBody(rawBody: Buffer): Buf
   }
 }
 
-const RESPONSES_ITEM_ID_PREFIXES: Readonly<Record<'message' | 'reasoning', string>> = {
-  message: 'msg_',
-  reasoning: 'rs_',
-};
+const RESPONSES_ITEM_ID_PREFIXES = new Map([
+  ['message', 'msg_'],
+  ['reasoning', 'rs_'],
+  ['custom_tool_call', 'ctc_'],
+  ['custom_tool_call_output', 'ctco_'],
+  ['function_call', 'fc_'],
+  ['function_call_output', 'fco_'],
+]);
 
-function nonCanonicalResponsesItemType(item: unknown): 'message' | 'reasoning' | null {
-  if (!isPlainObject(item)) return null;
-  const type = item.type;
-  if (type !== 'message' && type !== 'reasoning') return null;
+const TOOL_ITEM_PREFIX = /^(?:fc|fco|ctc|ctco)_/i;
+const LEGACY_TOOL_ITEM_PREFIX = /^(?:call|msg)_/i;
+const EXPECTED_TOOL_ITEM_PREFIX = /^(?:fc|fco|ctc|ctco)$/i;
+
+function hasNonCanonicalResponsesItemId(item: unknown): item is Record<string, unknown> {
+  if (!isPlainObject(item) || typeof item.type !== 'string') return false;
+  const prefix = RESPONSES_ITEM_ID_PREFIXES.get(item.type);
   const id = item.id;
-  if (typeof id !== 'string' || id.length === 0) return null;
-  return id.startsWith(RESPONSES_ITEM_ID_PREFIXES[type]) ? null : type;
+  if (!prefix || typeof id !== 'string' || !id || id.startsWith(prefix)) return false;
+  if (TOOL_ITEM_PREFIX.test(prefix) && (TOOL_ITEM_PREFIX.test(id) || LEGACY_TOOL_ITEM_PREFIX.test(id))) return false;
+  return true;
 }
 
 function deleteNonCanonicalResponsesInputIds(body: unknown): number {
   if (!isPlainObject(body) || !Array.isArray(body.input)) return 0;
   let removed = 0;
   for (const item of body.input) {
-    if (nonCanonicalResponsesItemType(item) !== null) {
-      delete (item as Record<string, unknown>).id;
+    if (hasNonCanonicalResponsesItemId(item)) {
+      delete item.id;
       removed += 1;
     }
   }
@@ -509,6 +517,169 @@ export function stripEmptyAssistantMessagesFromBody(rawBody: Buffer): Buffer | n
   }
 }
 
+const SUPPORTED_RESPONSES_EMPTY_ASSISTANT_KEYS = new Set([
+  'type',
+  'id',
+  'role',
+  'content',
+  'status',
+  'phase',
+  'end_turn',
+]);
+
+function hasOnlySupportedResponsesEmptyAssistantMetadata(item: Record<string, unknown>): boolean {
+  if (item.role !== 'assistant') return false;
+  if (item.type !== undefined && item.type !== 'message') return false;
+  if (['id', 'status', 'phase'].some((key) => item[key] !== undefined && typeof item[key] !== 'string')) {
+    return false;
+  }
+  if (item.end_turn !== undefined && typeof item.end_turn !== 'boolean') return false;
+  return Object.keys(item).every((key) => SUPPORTED_RESPONSES_EMPTY_ASSISTANT_KEYS.has(key));
+}
+
+function isBlankResponsesAssistantTextPart(part: unknown): boolean {
+  return (
+    isPlainObject(part)
+    && (part.type === 'output_text' || part.type === 'text')
+    && typeof part.text === 'string'
+    && part.text.trim().length === 0
+  );
+}
+
+const RESPONSES_ASSISTANT_SEGMENT_ITEM_TYPES = new Set([
+  'reasoning',
+  'function_call',
+  'custom_tool_call',
+  'tool_search_call',
+  'web_search_call',
+  'mcp_call',
+  'image_generation_call',
+  'local_shell_call',
+  'shell_call',
+  'computer_call',
+  'file_search_call',
+  'code_interpreter_call',
+  'apply_patch_call',
+  'agent_message',
+]);
+
+function isResponsesAssistantSegmentBoundary(item: unknown): boolean {
+  if (!isPlainObject(item)) return true;
+  if (typeof item.type === 'string' && RESPONSES_ASSISTANT_SEGMENT_ITEM_TYPES.has(item.type)) {
+    return false;
+  }
+  if (item.role === 'assistant' && (item.type === undefined || item.type === 'message')) return false;
+  return true;
+}
+
+export function stripEmptyResponsesAssistantMessagesFromBody(rawBody: Buffer): Buffer | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody.toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed) || !Array.isArray(parsed.input)) return null;
+
+  let changed = false;
+  const processed: Array<{ item: unknown; droppedBlankAssistant: boolean }> = [];
+
+  for (const item of parsed.input) {
+    if (!isPlainObject(item) || item.role !== 'assistant' || (item.type !== undefined && item.type !== 'message')) {
+      processed.push({ item, droppedBlankAssistant: false });
+      continue;
+    }
+    const content = item.content;
+    if (content === null) {
+      if (hasOnlySupportedResponsesEmptyAssistantMetadata(item)) {
+        changed = true;
+        processed.push({ item: null, droppedBlankAssistant: true });
+        continue;
+      }
+      processed.push({ item, droppedBlankAssistant: false });
+      continue;
+    }
+    if (typeof content === 'string') {
+      if (content.trim().length === 0 && hasOnlySupportedResponsesEmptyAssistantMetadata(item)) {
+        changed = true;
+        processed.push({ item: null, droppedBlankAssistant: true });
+        continue;
+      }
+      processed.push({ item, droppedBlankAssistant: false });
+      continue;
+    }
+    if (!Array.isArray(content)) {
+      processed.push({ item, droppedBlankAssistant: false });
+      continue;
+    }
+    const keptParts = content.filter((part) => !isBlankResponsesAssistantTextPart(part));
+    if (keptParts.length === 0) {
+      if (hasOnlySupportedResponsesEmptyAssistantMetadata(item)) {
+        changed = true;
+        processed.push({ item: null, droppedBlankAssistant: true });
+        continue;
+      }
+      processed.push({ item, droppedBlankAssistant: false });
+      continue;
+    }
+    if (keptParts.length !== content.length) {
+      changed = true;
+      processed.push({ item: { ...item, content: keptParts }, droppedBlankAssistant: false });
+      continue;
+    }
+    processed.push({ item, droppedBlankAssistant: false });
+  }
+
+  if (!changed) return null;
+
+  const keptInput: unknown[] = [];
+  let cursor = 0;
+  while (cursor < processed.length) {
+    const entry = processed[cursor]!;
+    if (!entry.droppedBlankAssistant && isResponsesAssistantSegmentBoundary(entry.item)) {
+      keptInput.push(entry.item);
+      cursor += 1;
+      continue;
+    }
+    let end = cursor;
+    let droppedAssistantInSegment = false;
+    let hasNonReasoningAssistantItem = false;
+    while (
+      end < processed.length
+      && (processed[end]!.droppedBlankAssistant || !isResponsesAssistantSegmentBoundary(processed[end]!.item))
+    ) {
+      const current = processed[end]!;
+      if (current.droppedBlankAssistant) {
+        droppedAssistantInSegment = true;
+      } else if (!isPlainObject(current.item) || current.item.type !== 'reasoning') {
+        hasNonReasoningAssistantItem = true;
+      }
+      end += 1;
+    }
+    for (let i = cursor; i < end; i += 1) {
+      const current = processed[i]!;
+      if (current.droppedBlankAssistant) continue;
+      if (
+        droppedAssistantInSegment
+        && !hasNonReasoningAssistantItem
+        && isPlainObject(current.item)
+        && current.item.type === 'reasoning'
+      ) {
+        continue;
+      }
+      keptInput.push(current.item);
+    }
+    cursor = end;
+  }
+
+  parsed.input = keptInput;
+  try {
+    return Buffer.from(JSON.stringify(parsed), 'utf8');
+  } catch {
+    return null;
+  }
+}
+
 function isToolUseBlock(block: unknown): block is Record<string, unknown> & { id: string } {
   return (
     isPlainObject(block) &&
@@ -528,6 +699,90 @@ function isToolResultBlock(
     block.tool_use_id.length > 0
   );
 }
+
+const UNPARSED_TOOL_INPUT_KEY = '__unparsedToolInput';
+const UNPARSED_TOOL_INPUT_VALIDATION_RE = /InputValidationError:[\s\S]*could not be parsed as JSON/;
+
+function hasUnparsedToolInput(input: unknown): boolean {
+  return isPlainObject(input) && Object.prototype.hasOwnProperty.call(input, UNPARSED_TOOL_INPUT_KEY);
+}
+
+function isUnparsedToolUseBlock(block: unknown): block is Record<string, unknown> & { id: string } {
+  return isToolUseBlock(block) && hasUnparsedToolInput(block.input);
+}
+
+function toolResultBlockText(block: Record<string, unknown>): string {
+  const content = block.content;
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => (isPlainObject(part) && part.type === 'text' && typeof part.text === 'string' ? part.text : ''))
+    .filter(Boolean)
+    .join('\n');
+}
+
+function stripUnparsedToolInputFromParsed(body: Record<string, unknown>): Record<string, unknown> | null {
+  const messages = body.messages;
+  if (!Array.isArray(messages)) return null;
+  const unparsedIds = new Set<string>();
+  let changed = false;
+  const keptMessages: unknown[] = [];
+  for (const msg of messages) {
+    if (!isPlainObject(msg) || !Array.isArray(msg.content)) {
+      keptMessages.push(msg);
+      continue;
+    }
+    let keptContent: unknown[];
+    if (msg.role === 'assistant') {
+      keptContent = msg.content.filter((block) => {
+        if (isUnparsedToolUseBlock(block)) {
+          unparsedIds.add(block.id);
+          return false;
+        }
+        if (isToolUseBlock(block)) unparsedIds.delete(block.id);
+        return true;
+      });
+    } else if (msg.role === 'user') {
+      keptContent = msg.content.filter((block) => {
+        if (!isToolResultBlock(block) || !unparsedIds.delete(block.tool_use_id)) return true;
+        return block.is_error !== true || !UNPARSED_TOOL_INPUT_VALIDATION_RE.test(toolResultBlockText(block));
+      });
+    } else {
+      keptMessages.push(msg);
+      continue;
+    }
+    if (keptContent.length === msg.content.length) {
+      keptMessages.push(msg);
+      continue;
+    }
+    changed = true;
+    if (keptContent.length > 0) keptMessages.push({ ...msg, content: keptContent });
+  }
+  if (!changed) return null;
+  return { ...body, messages: keptMessages };
+}
+
+export function stripUnparsedToolInputFromBody(rawBody: Buffer): Buffer | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody.toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed)) return null;
+  const stripped = stripUnparsedToolInputFromParsed(parsed);
+  if (stripped === null) return null;
+  try {
+    return Buffer.from(JSON.stringify(stripped), 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+export const stripUnparsedToolInput: RequestTransform = (body) => {
+  if (!isPlainObject(body)) return null;
+  return stripUnparsedToolInputFromParsed(body);
+};
 
 function dedupeToolUseIdsInMessages(messages: unknown[]): unknown[] | null {
   const counts = new Map<string, number>();
@@ -1171,8 +1426,14 @@ const EMPTY_TEXT_RE = /text content blocks must (?:be non-empty|contain non-whit
 
 const EMPTY_ASSISTANT_MESSAGE_RE = /with role 'assistant' must not be empty/i;
 
+const EMPTY_RESPONSES_ASSISTANT_RE =
+  /text content blocks must (?:be non-empty|contain non-whitespace text)|with role ['"`]?assistant['"`]? must not be empty|assistant message(?:s)? must (?:not be empty|have (?:non-empty|non-whitespace) content)|(?:empty|blank)\s+(?:assistant\s+message|output_text|text\s+content\s+block)|(?:input|messages)\[\d+\]\.content(?:\[\d+\](?:\.text)?)?[^"\r\n]{0,80}(?:must (?:be non-empty|not be empty|contain non-whitespace)|cannot be empty|is empty)/i;
+
+const OPAQUE_500_NON_HISTORY_ERROR_RE =
+  /(?<![a-z0-9])(?:rate[_\s-]?limit|too[_\s-]+many[_\s-]+requests|usage[_\s-]?limit|quota|insufficient|budget|billing|overloaded|at[_\s-]+capacity|service[_\s-]+unavailable|bad[_\s-]+gateway|gateway[_\s-]+timeout|timed?[_\s-]*out|authentication|unauthorized|forbidden|invalid[_\s-]?api[_\s-]?key|context[_\s-]?(?:length|window)|maximum[_\s-]+context)(?![a-z0-9])/i;
+
 const RESPONSES_ITEM_ID_PREFIX_RE =
-  /Invalid\s+\\?["']input\[\d+\]\.id\\?["']:\s*\\?["'](?!(?:fc|fco|ctc|ctco)_)[^"'\\]+\\?["']\.?\s+Expected an ID that begins with \\?["'](?:msg|rs)\\?["']/i;
+  /Invalid\s+\\?["']input\[\d+\]\.id\\?["']:\s*\\?["']([^"'\\]+)\\?["']\.?\s+Expected an ID that begins with \\?["'](msg|rs|ctc|ctco|fc|fco)_?\\?["']/i;
 
 const RESPONSES_ITEM_ID_LENGTH_RE =
   /input\[\d+\]\.id\\?["']?[\s\S]{0,120}?(?:string too long|string_above_max_length)|string_above_max_length[\s\S]{0,120}?input\[\d+\]\.id/i;
@@ -1332,7 +1593,13 @@ export function createResponsesItemIdPrefixRecoveryRule(opts: {
   return {
     id: 'responses_item_id_prefix',
     enabled: opts.enabled ?? (() => true),
-    matches: (text) => RESPONSES_ITEM_ID_PREFIX_RE.test(text),
+    matches: (text) => {
+      const match = RESPONSES_ITEM_ID_PREFIX_RE.exec(text);
+      if (!match) return false;
+      const [, id = '', prefix = ''] = match;
+      return !TOOL_ITEM_PREFIX.test(id)
+        && !(EXPECTED_TOOL_ITEM_PREFIX.test(prefix) && LEGACY_TOOL_ITEM_PREFIX.test(id));
+    },
     strip: stripNonCanonicalResponsesItemIdsFromBody,
     onRetry: opts.onRetry,
     threadIdHeaders: opts.threadIdHeaders,
@@ -1409,6 +1676,46 @@ export function createEmptyAssistantMessageRecoveryRule(opts: {
     enabled: opts.enabled ?? (() => true),
     matches: (text) => EMPTY_ASSISTANT_MESSAGE_RE.test(text),
     strip: stripEmptyAssistantMessagesFromBody,
+    onRetry: opts.onRetry,
+    threadIdHeaders: opts.threadIdHeaders,
+  };
+}
+
+export function createEmptyResponsesAssistantMessageRecoveryRule(opts: {
+  enabled?: () => boolean;
+  onRetry?: RecoveryRule['onRetry'];
+  threadIdHeaders?: readonly string[];
+} = {}): RecoveryRule {
+  return {
+    id: 'empty_responses_assistant_message',
+    enabled: opts.enabled ?? (() => true),
+    statusCodes: [400, 422, 500],
+    boundedErrorBody: true,
+    matches: (text) => EMPTY_RESPONSES_ASSISTANT_RE.test(text),
+    strip: stripEmptyResponsesAssistantMessagesFromBody,
+    useUpstreamModel: true,
+    applyOnUnmatchedRetry: false,
+    allowExtraRules: false,
+    onRetry: opts.onRetry,
+    threadIdHeaders: opts.threadIdHeaders,
+  };
+}
+
+export function createEmptyResponsesAssistantOpaque500RecoveryRule(opts: {
+  enabled?: () => boolean;
+  onRetry?: RecoveryRule['onRetry'];
+  threadIdHeaders?: readonly string[];
+} = {}): RecoveryRule {
+  return {
+    id: 'empty_responses_assistant_opaque_500',
+    enabled: opts.enabled ?? (() => true),
+    statusCodes: [500],
+    boundedErrorBody: true,
+    matches: (text) => !OPAQUE_500_NON_HISTORY_ERROR_RE.test(text),
+    strip: stripEmptyResponsesAssistantMessagesFromBody,
+    useUpstreamModel: true,
+    applyOnUnmatchedRetry: false,
+    allowExtraRules: false,
     onRetry: opts.onRetry,
     threadIdHeaders: opts.threadIdHeaders,
   };

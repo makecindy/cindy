@@ -328,3 +328,45 @@ describe('native message image lookup', () => {
     await expect(read()).rejects.toThrow('HISTORY_CONNECTION_CHANGED');
   });
 });
+
+describe('native message file lookup', () => {
+  const readFiles = (messageId: string) => FeishuIM.prototype.readHistoryFiles.call(
+    { downloadMessageAttachments: downloadMock } as unknown as FeishuIM, messageId, 'oc_chat', 'omt_topic',
+  );
+  const item = (overrides: Record<string, unknown> = {}) => ({
+    message_id: 'om_file', chat_id: 'oc_chat', thread_id: 'omt_topic', msg_type: 'file',
+    body: { content: JSON.stringify({ file_key: 'file_wav', file_name: 'take.wav' }) }, ...overrides,
+  });
+
+  it('downloads a file from the exact chat and topic, and reports what could not be fetched', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [item()] } });
+    const downloaded = { attachments: [], unsupported: [{ type: 'oversize', label: 'take.wav' }] };
+    downloadMock.mockResolvedValueOnce(downloaded);
+    expect(await readFiles('om_file')).toEqual(downloaded);
+    expect(downloadMock).toHaveBeenCalledWith('om_file', [
+      { kind: 'file', fileKey: 'file_wav', fileName: 'take.wav', messageId: 'om_file' },
+    ]);
+  });
+
+  it.each([{ chat_id: 'other' }, { thread_id: '' }, { deleted: true }])(
+    'does not download a file from an inaccessible source %j', async (source) => {
+      larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [item(source)] } });
+      expect(await readFiles('om_file')).toEqual({ attachments: [], unsupported: [] });
+      expect(downloadMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it('leaves image messages to the image reader', async () => {
+    expect(await readFiles('om_image')).toEqual({ attachments: [], unsupported: [] });
+    expect(downloadMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a connection replaced during the download', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [item()] } });
+    downloadMock.mockImplementationOnce(async () => {
+      outbound.forgetBoundAccount();
+      return { attachments: [], unsupported: [] };
+    });
+    await expect(readFiles('om_file')).rejects.toThrow('HISTORY_CONNECTION_CHANGED');
+  });
+});

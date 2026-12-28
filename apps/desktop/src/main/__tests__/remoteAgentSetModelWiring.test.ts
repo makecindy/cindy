@@ -43,7 +43,7 @@ describe('agent-device model selection wiring', () => {
     expect(branch).toMatch(/internalOptions\.source === 'user' && !internalOptions\.applyingUserSelectionOnSend/);
     expect(branch).toMatch(/await agentSwitchPending\.set\(sessionId, remoteChoice, \{\s*beforeMutation: internalOptions\.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,?\s*\}\);/);
     expect(branch).toContain('pendingUntilSend: true');
-    expect(branch).toContain('live.requiresModelSwitchRebuild?.(model, { providerId: targetProviderId })');
+    expect(branch).toContain('live.requiresModelSwitchRebuild?.(model, { providerId: targetProviderId, ...remoteModelSwitchPrefs })');
     expect(branch).toContain('await live.setModel?.(model');
     expect(branch).toContain('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
     expect(branch).not.toContain('assertModelRouteUsable');

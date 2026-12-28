@@ -67,6 +67,7 @@ import {
   providerUsageReaderSource,
   providerWeeklyQuotaSource,
   useProviderWeeklyQuota,
+  useWeeklyQuotaFromSnapshots,
 } from '@/components/new-chat/useProviderWeeklyQuota';
 
 const provider = (id: string, extra: Partial<ProviderView> = {}): ProviderView => ({
@@ -686,6 +687,85 @@ describe('provider weekly quota identity and windows', () => {
       expect(remote).toHaveBeenCalledExactlyOnceWith('other-b', 'maker:usage:kimi-coding', [{ providerId: 'kimi-self', forceRefresh: false }]);
       expect(local).toHaveBeenCalledTimes(1);
     } finally { hook.unmount(); vi.unstubAllGlobals(); }
+  });
+
+  it('uses tighter monthly caps for OpenCode Go and Kimi while preserving 5h short throttling', () => {
+    const now = Date.now();
+    const hour = 3_600_000;
+    const monthReset = now + 16 * hour;
+    const weekReset = now + 70 * hour;
+    const shortReset = now + 2 * hour;
+
+    const opencodeExhaustedMonth = renderHook(() => useWeeklyQuotaFromSnapshots({
+      source: 'opencode-go',
+      codex: null,
+      claude: null,
+      xai: null,
+      opencodeGo: {
+        kind: 'opencode-go-quota',
+        fetchedAt: now,
+        windows: [
+          { id: 'rolling', usedPercent: 1, limited: false, resetsAt: shortReset },
+          { id: 'weekly', usedPercent: 78, limited: false, resetsAt: weekReset },
+          { id: 'monthly', usedPercent: 100, limited: true, resetsAt: monthReset },
+        ],
+      },
+    }));
+    expect(opencodeExhaustedMonth.result.current).toEqual({
+      usedPercent: 100,
+      resetsAt: monthReset / 1000,
+      monthly: true,
+      labelKey: 'providerAccountUsage.kimi.limit_month_total',
+    });
+    opencodeExhaustedMonth.unmount();
+
+    const opencodeTightMonth = renderHook(() => useWeeklyQuotaFromSnapshots({
+      source: 'opencode-go',
+      codex: null,
+      claude: null,
+      xai: null,
+      opencodeGo: {
+        kind: 'opencode-go-quota',
+        fetchedAt: now,
+        windows: [
+          { id: 'rolling', usedPercent: 100, limited: true, resetsAt: shortReset },
+          { id: 'weekly', usedPercent: 20, limited: false, resetsAt: weekReset },
+          { id: 'monthly', usedPercent: 85, limited: false, resetsAt: monthReset },
+        ],
+      },
+    }));
+    expect(opencodeTightMonth.result.current).toEqual({
+      usedPercent: 100,
+      resetsAt: shortReset / 1000,
+      monthly: true,
+      labelKey: 'providerAccountUsage.kimi.limit_month_total',
+      cycleRemaining: 15,
+      shortThrottled: true,
+    });
+    opencodeTightMonth.unmount();
+
+    const kimiExhaustedMonth = renderHook(() => useWeeklyQuotaFromSnapshots({
+      source: 'kimi',
+      codex: null,
+      claude: null,
+      xai: null,
+      kimi: {
+        kind: 'kimi-coding-quota',
+        fetchedAt: now,
+        windows: [
+          { id: 'limit_5h', usedPercent: 10, resetsAt: shortReset },
+          { id: 'limit_7d', usedPercent: 40, resetsAt: weekReset },
+          { id: 'limit_month_total', usedPercent: 100, resetsAt: monthReset },
+        ],
+      },
+    }));
+    expect(kimiExhaustedMonth.result.current).toEqual({
+      usedPercent: 100,
+      resetsAt: monthReset / 1000,
+      monthly: true,
+      labelKey: 'providerAccountUsage.kimi.limit_month_total',
+    });
+    kimiExhaustedMonth.unmount();
   });
   it('selects only the weekly generic bucket, not the latest promotion or short window', () => {
     const data = snapshot(79);

@@ -117,7 +117,6 @@ vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => state.localActivities,
   useActionableAgentIslandActivities: () => state.localActivities,
 }));
-vi.mock('@/lib/orcaSessionIdentity', () => ({ isOrcaWorkerSession: () => false }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { resolvedLanguage: 'en' } }),
 }));
@@ -293,6 +292,45 @@ describe('app badge projection lifecycle', () => {
     state.starting = new Set();
     view.rerender(<AppBadgeAttentionSync />);
     expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
+  });
+
+  it.each(['done', 'awaiting', 'error'] as const)('ignores %s from hosted Workers before and after release', (kind) => {
+    vi.stubGlobal('electronAPI', { platform: 'win32', notificationSetAppAttentionCount: state.publish });
+    const lead = {
+      leadDeviceId: 'other',
+      leadDeviceName: 'Other',
+      leadSessionId: 'lead',
+      leadTitle: 'Team',
+      workerLabel: 'Worker',
+    };
+    state.sessions = [
+      { id: 'ordinary', status: 'active' },
+      { id: 'hosted', status: 'active', orcaRole: null, orcaRemoteLead: lead },
+      { id: 'released', status: 'active', orcaRole: null, orcaRemoteLead: { ...lead, releasedAt: 1 } },
+    ];
+    state.attention = new Map();
+    const view = render(<AppBadgeAttentionSync />);
+    const navigation = renderHook(useNavigationAttention);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({
+      count: 0, sessionIds: ['ordinary', 'hosted', 'released'],
+    }));
+
+    state.publish.mockClear();
+    const workerAttention = new Map([['hosted', kind], ['released', kind]]);
+    state.attention = workerAttention;
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(navigation.result.current.tasks).toBe(0);
+    expect(state.publish).not.toHaveBeenCalled();
+
+    state.attention = new Map(workerAttention).set('ordinary', kind);
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(navigation.result.current.tasks).toBe(1);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 1, windowsHasNewAttention: true }));
+
+    state.attention = workerAttention;
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(navigation.result.current.tasks).toBe(0);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 0, windowsHasNewAttention: false }));
   });
 
   it('tracks starting, background and worker activity through their transitions', () => {

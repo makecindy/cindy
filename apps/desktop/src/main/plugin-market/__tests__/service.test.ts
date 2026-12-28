@@ -288,7 +288,7 @@ vi.mock('../download.js', () => ({
   downloadVerifiedPlugin: vi.fn(async () => undefined),
 }));
 vi.mock('../../plugin-usage/current.js', () => ({
-  capturePluginUsageOperationReporter: () => runtime.reportOperation,
+  capturePluginInstallationReporter: () => runtime.reportOperation ? { report: runtime.reportOperation } : undefined,
 }));
 
 import {
@@ -7278,13 +7278,13 @@ function recordForTest(
 }
 
 it.each([
-  ['first', 'market_search'],
+  ['first', 'new_install'],
   ['update', 'update'],
   ['reinstall', 'reinstall'],
   ['replacement', 'source_replacement'],
   ['cancelled', null],
   ['failed', null],
-] as const)('reports exactly the committed install source for %s', async (scenario, source) => {
+] as const)('queues exactly the committed install fact for %s', async (scenario, behavior) => {
   const item = summary({ namespace: null });
   const h = harness([item]);
   const report = runtime.reportOperation = vi.fn(() => {
@@ -7310,16 +7310,33 @@ it.each([
     ...reviewedInstallOptions(item, scenario === 'replacement'), installSource: 'market_search',
     ...(runtime.ghosts.length ? { expectedInstalledApproval: APPROVED_INSTALL_TOKEN } : {}),
   }, scenario === 'cancelled' ? { consent: { prompt: async () => false, initiator: 'user' } } : TEST_INSTALL_CONTEXT);
-  if (!source) {
+  if (!behavior) {
     await expect(pending).rejects.toThrow();
     expect(report).not.toHaveBeenCalled();
   } else {
     await pending;
     expect(report).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ pluginId: item.id, releaseId: item.currentRelease.id, verifiedServerRoot: runtime.pluginApiBaseUrl }),
-      { kind: 'install', installSource: source },
+      { kind: 'install', installAttribution: { channel: 'market_search', behavior, initiator: 'desktop' } },
+      undefined,
     );
   }
+});
+
+it.each([false, true])('keeps the originating market channel and phone when committed install was a reinstall %s', async prior => {
+  const item = summary({ namespace: null });
+  const h = harness([item]);
+  if (prior) {
+    h.ledger.upsertInstallation(recordForTest(item, { namespace: null, installed: false, serverRoot: runtime.pluginApiBaseUrl! }));
+  }
+  const report = vi.fn(() => new Promise<void>(() => {}));
+  runtime.install.mockResolvedValue({ manifest: normalizedManifest(manifest(item.ghostId)), dir: '/installed', namespace: null, enabled: true });
+  await h.service.install(item.id, { ...reviewedInstallOptions(item), installSource: 'market_search' }, {
+    ...TEST_INSTALL_CONTEXT, installInitiator: 'mobile', installReporter: { report },
+  });
+  expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pluginId: item.id }), {
+    kind: 'install', installAttribution: { channel: 'market_search', initiator: 'mobile', behavior: prior ? 'reinstall' : 'new_install' },
+  }, undefined);
 });
 
 describe('Plugin review ownership and installation', () => {
@@ -7534,7 +7551,8 @@ describe('organization default Plugin takeover', () => {
     );
     expect(report).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ pluginId: item.id, organizationId: item.organizationId }),
-      { kind: 'install', installSource: 'organization_assignment' },
+      { kind: 'install', installAttribution: { channel: 'system_assignment', behavior: 'new_install', initiator: 'system' } },
+      'organization_assignment',
     );
   });
 
@@ -8601,20 +8619,25 @@ describe('Agent catalog discovery and install boundary', () => {
 });
 
 describe('PluginMarketService install consent', () => {
-  function upgradeFixture(options: { defaultInstall?: boolean; nextCapabilities?: readonly ('notify' | 'fs')[] }) {
+  function upgradeFixture(options: {
+    defaultInstall?: boolean;
+    nextCapabilities?: readonly ('notify' | 'fs')[];
+    oldFields?: Record<string, unknown>;
+    nextFields?: Record<string, unknown>;
+  }) {
     const item = summary({
       scope: 'organization',
       organizationId: 'org-1',
       defaultInstall: options.defaultInstall ?? false,
       currentRelease: { ...summary().currentRelease, id: 'release-2', version: '2.0.0' },
     });
-    const oldManifest = manifest(item.ghostId, '1.0.0');
+    const oldManifest = { ...manifest(item.ghostId, '1.0.0'), ...options.oldFields };
     const installDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-market-consent-'));
     roots.push(installDir);
     fs.writeFileSync(path.join(installDir, 'ghost.json'), JSON.stringify(oldManifest));
     runtime.ghosts = [{ manifest: oldManifest, dir: installDir, enabled: true }];
     const h = harness([item]);
-    const nextManifest = manifest(item.ghostId, '2.0.0', options.nextCapabilities ?? ['notify']);
+    const nextManifest = { ...manifest(item.ghostId, '2.0.0', options.nextCapabilities ?? ['notify']), ...options.nextFields };
     h.api.detail.mockImplementation(async () => {
       runtime.inspectedManifest = nextManifest;
       return { ...item, currentRelease: { ...item.currentRelease, manifest: nextManifest } };
@@ -8643,6 +8666,34 @@ describe('PluginMarketService install consent', () => {
     expect(runtime.install).not.toHaveBeenCalled();
     expect(h.api.download).toHaveBeenCalledTimes(1);
     expect(h.ledger.installationForGhost('cindy-test')).toMatchObject({ releaseId: 'release-1' });
+  });
+
+  it('waits for the user when an update turns off the task settings card', async () => {
+    const { item, h } = upgradeFixture({
+      oldFields: { agent: { tasks: true } },
+      nextFields: { agent: { tasks: true }, showTaskPreferences: false },
+    });
+    const old = runtime.ghosts[0];
+    const prompt = vi.fn<PluginMarketInstallContext['consent']['prompt']>(async () => false);
+    const update = () => h.service.install(item.id, {
+      expectedReleaseId: item.currentRelease.id,
+      expectedInstalledApproval: APPROVED_INSTALL_TOKEN,
+    }, { consent: { prompt, initiator: 'user' } });
+
+    const held = await h.service.snapshot();
+    expect(held.items[0]).toMatchObject({ installState: 'update-available', updateRequiresConsent: true });
+    await expect(update()).rejects.toMatchObject({ code: 'MUTATION_CANCELLED' });
+    expect(runtime.install).not.toHaveBeenCalled();
+    expect(runtime.ghosts).toEqual([old]);
+    expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({ releaseId: 'release-1' });
+
+    prompt.mockResolvedValue(true);
+    await update();
+    expect(prompt.mock.lastCall?.[0]).toMatchObject({
+      origin: 'market',
+      facts: { kind: 'update', added: [{ key: 'agent:tasks' }], risks: [{ consequence: 'unrestrictedTasks' }] },
+    });
+    expect(runtime.install).toHaveBeenCalledOnce();
   });
 
   it.each([undefined, true])('withdraws sidebar default policy from %s even while the newer release awaits consent', async previous => {
@@ -9542,7 +9593,8 @@ describe('server default UI approval receipts', () => {
     expect(h.read()).toMatchObject({ enabled: true, uiCapabilityApproved: true });
     expect(runtime.install.mock.calls[0]?.[1].consent.mode).toBe('exempt');
     expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pluginId: h.item.id }),
-      { kind: 'install', installSource: 'default_install' });
+      { kind: 'install', installAttribution: { channel: 'system_assignment', behavior: 'new_install', initiator: 'system' } },
+      undefined);
   });
 
   it('installs a public community recommendation through the existing Host approval and package receipt', async () => {

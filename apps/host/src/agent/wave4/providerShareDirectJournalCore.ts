@@ -11,7 +11,7 @@ type Check = () => void;
 type Receipt = Extract<RemoteAgentRequest, { op: 'direct-usage' }>;
 type Forget = Extract<RemoteAgentRequest, { op: 'forget' }>;
 type Guard = { check: Check; signal: AbortSignal };
-type Lease = Pick<Route, 'generation' | 'expiresAt' | 'linkedShareAgentNet'> & {
+type Lease = Pick<Route, 'generation' | 'expiresAt' | 'linkedShareAgentNet' | 'delegationSource'> & {
   settleRegistration(saved: boolean): void;
 };
 
@@ -256,6 +256,7 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
     const lease = await transport.renew(previous, pin);
     const next: Route = {
       ...previous, generation: lease.generation, expiresAt: lease.expiresAt,
+      delegationSource: lease.delegationSource,
       linkedShareAgentNet: lease.linkedShareAgentNet, createdAt: undefined, committedAt: undefined,
     };
     const key = generationKey(next);

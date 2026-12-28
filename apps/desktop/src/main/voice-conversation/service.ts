@@ -310,7 +310,7 @@ export class VoiceConversationService {
     sender: VoiceCallSender,
     selection: VoiceConversationStart,
     options?: VoiceCallStartOptions,
-  ): Promise<{ callId: string }> {
+  ): Promise<{ callId: string; serverModel?: string }> {
     if (selection.mode === 'realtime') return this.openRealtime(sender, selection, options);
     return this.open(sender, selection, 'conversation', options);
   }
@@ -319,7 +319,7 @@ export class VoiceConversationService {
     sender: VoiceCallSender,
     selection: VoiceConversationStart & RealtimeVoiceSelection,
     options?: VoiceCallStartOptions,
-  ): Promise<{ callId: string }> {
+  ): Promise<{ callId: string; serverModel?: string }> {
     if (this.call || this.preview || this.deps.hasDictation()) throw new Error('busy');
     if (!this.deps.realtimeConnection) throw new Error('model_unavailable');
     const initialConnection = this.deps.realtimeConnection(selection);
@@ -545,11 +545,12 @@ export class VoiceConversationService {
       assertCurrent();
       if (options?.isWakeAuthorized && !options.isWakeAuthorized())
         throw createIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
+      const serverModel = call.realtime.getServerModel();
       this.deps.log?.info('realtime call ready', {
         callId: id,
         protocol: initialConnection.protocol,
         requestedModel: selection.modelId,
-        ...(call.realtime.getServerModel() ? { serverModel: call.realtime.getServerModel() } : {}),
+        ...(serverModel ? { serverModel } : {}),
         voice: selection.voice,
         ...(call.realtime.getAppliedSpeed() !== undefined
           ? { speed: call.realtime.getAppliedSpeed() }
@@ -559,7 +560,7 @@ export class VoiceConversationService {
         totalMs: Date.now() - callStartedAt,
       });
       this.startRealtimeSubtitleSidecar(call);
-      return { callId: id };
+      return { callId: id, ...(serverModel ? { serverModel } : {}) };
     } catch (error) {
       await this.end(sender, id);
       throw error;
@@ -662,6 +663,7 @@ export class VoiceConversationService {
           call.realtime = undefined;
           call.realtimeStandby = true;
           call.realtimeReconnecting = false;
+          this.emitRealtimeModel(call, undefined);
           this.deps.log?.info('realtime muted standby entered', {
             callId: call.id,
             reason: info.reason,
@@ -695,6 +697,14 @@ export class VoiceConversationService {
     } catch {
       return false;
     }
+  }
+
+  private emitRealtimeModel(call: Call, serverModel: string | undefined): void {
+    this.deps.emit(call.sender, {
+      callId: call.id,
+      inputGeneration: call.inputGeneration,
+      event: { type: 'realtime-model', ...(serverModel ? { serverModel } : {}) },
+    });
   }
 
   private wakeRealtimeFromStandby(
@@ -752,10 +762,12 @@ export class VoiceConversationService {
         call.realtime = next;
         if (call.realtimeMuted || call.suspendedForDictation) next.setMuted(true);
         if (call.realtimeQuestion) next.setQuestion(true);
+        const serverModel = next.getServerModel();
+        this.emitRealtimeModel(call, serverModel);
         this.deps.log?.info('realtime resumed from standby', {
           callId: call.id,
           muted: Boolean(call.realtimeMuted),
-          ...(next.getServerModel() ? { serverModel: next.getServerModel() } : {}),
+          ...(serverModel ? { serverModel } : {}),
         });
         const pendingResults = call.pendingRealtimeResults?.splice(0) ?? [];
         for (const item of pendingResults) {
@@ -967,11 +979,13 @@ export class VoiceConversationService {
         call.realtimeStandby = false;
         if (call.realtimeMuted || call.suspendedForDictation) next.setMuted(true);
         if (call.realtimeQuestion) next.setQuestion(true);
+        const serverModel = next.getServerModel();
+        this.emitRealtimeModel(call, serverModel);
         this.deps.log?.info('realtime reconnected', {
           callId: call.id,
           attempt,
           maxAttempts,
-          ...(next.getServerModel() ? { serverModel: next.getServerModel() } : {}),
+          ...(serverModel ? { serverModel } : {}),
         });
         this.deps.emit(call.sender, {
           callId: call.id,
@@ -2034,7 +2048,9 @@ export class VoiceConversationService {
     if (call.selection.mode === 'realtime') return false;
     if (!call.dialogue || call.kind !== "conversation") return false;
     call.userSpoke = true;
-    return call.dialogue.submit(inputId, text, forceHandoff);
+    return typeof sender === 'number'
+      ? call.dialogue.submit(inputId, text, forceHandoff, true)
+      : call.dialogue.submit(inputId, text, forceHandoff);
   }
 
   playOpeningGreeting(sender: VoiceCallSender, id: string): VoiceOpeningGreetingResult {

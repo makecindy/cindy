@@ -92,7 +92,7 @@ export function TeammateRowStatus({
           <CountBadge
             count={groupUnread}
             label={[
-              t('sidebar.teammateUnreadCount', { count: groupUnread }),
+              t('sidebar.teammateUnreadMessageCount', { count: groupUnread }),
               t('bots.groupChat.server.thread.hintMentioned'),
             ].join(' · ')}
             tone="unread"
@@ -110,7 +110,7 @@ export function TeammateRowStatus({
         <span data-teammate-unread-count>
           <CountBadge
             count={groupUnread}
-            label={t('sidebar.teammateUnreadCount', { count: groupUnread })}
+            label={t('sidebar.teammateUnreadMessageCount', { count: groupUnread })}
             tone="neutral"
           />
         </span>

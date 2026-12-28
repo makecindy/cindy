@@ -1300,6 +1300,48 @@ describe('serverApiFetch', () => {
     },
   );
 
+  it.each([
+    { stage: 'fetch', status: null, random: 0, hopMs: 1500, extra: [] },
+    { stage: 'body', status: null, random: 0, hopMs: 1500, extra: ['headersMs=300'] },
+    { stage: 'fetch', status: 502, random: 0, hopMs: 1000, extra: ['backoffMs=200'] },
+    { stage: 'fetch', status: 504, random: 0.999, hopMs: 601, extra: ['backoffMs=599'] },
+    { stage: 'body', status: 401, random: 0, hopMs: 800, extra: ['headersMs=300', 'refreshMs=400'] },
+  ])('attributes a shared GET deadline at $stage after $status without logging request data', async ({ stage, status, random, hopMs, extra }) => {
+    vi.useFakeTimers();
+    try {
+      const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+      const transport = vi.fn();
+      if (status) transport.mockImplementationOnce(async () => {
+        await wait(300);
+        return new Response('{}', { status });
+      });
+      transport.mockImplementationOnce(async () => {
+        if (stage === 'fetch') return new Promise<Response>(() => {});
+        await wait(300);
+        return { ok: true, status: 200, json: () => new Promise(() => {}) };
+      });
+      const client = createServerApiClient({
+        fetch: transport, locale: () => 'en', log: mocks.logger, random: () => random,
+        auth: { getAccessToken: () => 'private-token', refresh: async () => { await wait(400); return true; },
+          invalidateSession: mocks.invalidateSession },
+      });
+      const pending = client('/api/device-link/provider-shares/received?private-query', {
+        baseUrl: 'https://private.example.invalid', timeoutMs: 1500, transientGatewayRetries: 1, redactErrorDetails: true,
+      }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(await pending).toMatchObject({ code: 'NETWORK_ERROR', statusCode: 0 });
+      expect(transport).toHaveBeenCalledTimes(status ? 2 : 1);
+      expect(mocks.invalidateSession).not.toHaveBeenCalled();
+      expect(mocks.logger.warn).not.toHaveBeenCalled();
+      expect(mocks.logger.error.mock.calls).toEqual([[
+        'serverApiFetch.redacted_network_error', 'path=/api/device-link/provider-shares', 'method=GET',
+        'code=CLIENT_TIMEOUT', 'ms=' + hopMs, 'phase=' + stage, 'budgetMs=1500', 'hopBudgetMs=' + hopMs, ...extra,
+      ]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('returns timeout without invalidating session when 401 refresh finishes after deadline', async () => {
     vi.useFakeTimers();
     try {

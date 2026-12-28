@@ -1181,7 +1181,12 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       return false;
     }
   }
-  let stateWarnedAt = -Infinity, storageWarnedAt = -Infinity;
+  let stateWarnedAt = -Infinity, storageWarnedAt = -Infinity, upgradeWarnedAt = -Infinity;
+  function upgradeFailed(error: NodeJS.ErrnoException): void {
+    if (error.code === 'ECONNRESET' || error.code === 'EPIPE' || now() - upgradeWarnedAt < 10_000) return;
+    upgradeWarnedAt = now();
+    logger.warn({ code: /^[A-Z][A-Z0-9_]{1,63}$/.test(error.code ?? '') ? error.code : 'UNKNOWN' }, 'agent-net connection upgrade failed');
+  }
   function storageUnavailable(): void {
     if (now() - storageWarnedAt < 10_000) return;
     storageWarnedAt = now();
@@ -1215,16 +1220,26 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     if (closing) { socket.destroy(); return; }
     const target = forwardTarget(req);
     if (target) { router!.upgrade(req, socket, head, target); return; }
+    const onSocketError = (error: Error) => { upgradeFailed(error); socket.destroy(); };
+    socket.on('error', onSocketError);
     if (ownerless(req)) { socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); return; }
     if (draining) { socket.destroy(); return; }
     pendingUpgrades.add(socket);
     socket.once('close', () => pendingUpgrades.delete(socket));
-    const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+    let pathname: string;
+    try { pathname = new URL(req.url ?? '/', 'http://localhost').pathname; }
+    catch {
+      socket.once('finish', () => socket.destroy());
+      socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
     const guest = pathname === API + '/guest/ws';
     if (pathname !== API + '/ws' && !guest) { socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); return; }
     void authenticate(req, Buffer.alloc(0), guest).then((principal) => {
       if (closing || draining || socket.destroyed || !owns(principal.networkId) || !active(principal)) { socket.destroy(); return; }
       wss.handleUpgrade(req, socket, head, (ws) => {
+        ws.on('error', () => undefined);
+        socket.off('error', onSocketError);
         if (closing || draining || !owns(principal.networkId) || !active(principal)) { ws.close(1012, 'network moved'); return; }
         const id = key(principal.networkId, principal.deviceId);
         const replaced = sessions.get(id);
@@ -1248,7 +1263,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         let hashes = peerHashes.get(principal.networkId);
         if (!hashes) peerHashes.set(principal.networkId, hashes = new Map());
         hashes.set(session.hash.toString('hex'), principal.deviceId);
-        ws.on('error', () => undefined);
         ws.on('pong', () => { session.lastPong = now(); });
         let lastProbeReply = -Infinity;
         let probeReplyPending = false;
@@ -1332,7 +1346,8 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       });
     }).catch((error: unknown) => {
       const status = error instanceof AgentNetError ? error.status : 503;
-      socket.end('HTTP/1.1 ' + status + ' ' + (STATUS_CODES[status] ?? 'Upgrade Rejected') + '\r\nConnection: close\r\n\r\n');
+      socket.end('HTTP/1.1 ' + status + ' ' + (STATUS_CODES[status] ?? 'Upgrade Rejected')
+        + '\r\nDate: ' + new Date(now()).toUTCString() + '\r\nConnection: close\r\n\r\n');
     });
   });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(options.port ?? 0, options.host ?? '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
@@ -1340,6 +1355,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   const udp = options.udpPort === undefined ? null : createSocket(isIP(udpHost) === 6 ? 'udp6' : 'udp4');
   if (udp) {
     udp.on('message', (packet, remote: RemoteInfo) => {
+      if (remote.port === 0) return;
       if (isUdpRelayPacket(packet)) { receiveUdpRelay(packet, remote); return; }
       if (packet.length < 20 || packet.length > 512 || packet.readUInt16BE(0) !== 1 || packet.readUInt16BE(2) !== packet.length - 20
         || packet.readUInt32BE(4) !== 0x2112a442 || !allow('udp:' + remote.address, 600)) return;

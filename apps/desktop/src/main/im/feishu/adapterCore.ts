@@ -1,4 +1,4 @@
-import { feishuLaneFromRoute } from '../shared/imBotBindingRoute';
+import { feishuLaneFromRoute, isFeishuPrivateTopic } from '../shared/imBotBindingRoute';
 import { imQuestionRespondent } from '../shared/questionPresentation.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { captureImContext } from '../../../shared/imMessageSource';
@@ -21,6 +21,7 @@ import {
   HISTORY_FILE_MAX,
 } from './groupContext';
 import { createFeishuGroupTurnPermissionPolicy } from './permissionPolicy';
+import { readImChatSettings } from '../shared/chatSettingsStore.js';
 import { imChatPermissionMode } from '../shared/chatOverrides';
 import type { FeishuText } from './uiTextCore';
 import { REACTION_PROCESSING } from './uiTextCore';
@@ -130,7 +131,7 @@ export function buildFeishuAdapterCore(
     ui,
     sessions: {
       source: 'feishu',
-      sessionIdFor: (botAppId, userId, scopeKey) => `feishu_${botAppId}_${sessionSafeUserId(scopeKey?.startsWith('feishu-topic:') ? userId + '/' + scopeKey : userId)}`,
+      sessionIdFor: (botAppId, userId, scopeKey) => `feishu_${botAppId}_${sessionSafeUserId(isFeishuPrivateTopic(scopeKey) ? userId + '/' + scopeKey : userId)}`,
       defaultTitle: (userId) => {
         const lane = decodeFeishuLaneUserId(userId);
         if (!lane) return `[${channelLabel()}·DM] ${userId.slice(-6)}`;
@@ -142,8 +143,8 @@ export function buildFeishuAdapterCore(
       ensureWorkingDir,
       extraInsertColumns: (botAppId, userId, scopeKey) => ({
         feishuBotAppId: botAppId,
-        feishuOpenId: scopeKey?.startsWith('feishu-topic:') ? scopeKey : userId,
-        ...(scopeKey?.startsWith('feishu-topic:') ? { imUserId: userId } : {}),
+        feishuOpenId: isFeishuPrivateTopic(scopeKey) ? scopeKey : userId,
+        ...(isFeishuPrivateTopic(scopeKey) ? { imUserId: userId } : {}),
       }),
       permissionModeFor: (userId, projectPermissionMode) => {
         const lane = decodeFeishuLaneUserId(userId);
@@ -184,25 +185,25 @@ export function buildFeishuAdapterCore(
       );
       const botId = feishuIm.getBotAppId();
       const service = feishuIm.getService();
-      scope.readMessageImages = async (messageId) => {
+      const readOnSameConnection = async <T>(read: () => Promise<T>): Promise<T> => {
         if (!botId || feishuIm.getBotAppId() !== botId || feishuIm.getService() !== service)
           throw new Error('HISTORY_CONNECTION_CHANGED');
-        const images = await feishuIm.readHistoryImages(
-          messageId,
-          scope.lane!.chatId,
-          scope.lane!.threadId,
-        );
+        const value = await read();
         if (feishuIm.getBotAppId() !== botId || feishuIm.getService() !== service)
           throw new Error('HISTORY_CONNECTION_CHANGED');
-        return images;
+        return value;
       };
+      scope.readMessageImages = (messageId) => readOnSameConnection(() =>
+        feishuIm.readHistoryImages(messageId, scope.lane!.chatId, scope.lane!.threadId));
+      scope.readMessageFiles = (messageId) => readOnSameConnection(() =>
+        feishuIm.readHistoryFiles(messageId, scope.lane!.chatId, scope.lane!.threadId));
       return scope;
     },
     queuedEmoji: 'OneSecond',
     buildVendorOptions: (userId) => ({ feishuChatId: userId, source: 'feishu' }),
     companionLane: (userId, scopeKey) => {
-      if (userId === feishuIm.getOwnerOpenId() && /^feishu-topic:om_[A-Za-z0-9_-]+:omt_[A-Za-z0-9_-]+:oc_[A-Za-z0-9_-]+$/.test(scopeKey ?? '')) {
-        return { kind: 'direct-topic', userId, scopeKey: scopeKey! };
+      if (userId === feishuIm.getOwnerOpenId() && isFeishuPrivateTopic(scopeKey)) {
+        return { kind: 'direct-topic', userId, scopeKey };
       }
       const lane = decodeFeishuLaneUserId(userId);
       if (lane) return { kind: 'group', chatId: lane.chatId, threadId: lane.threadId };
@@ -211,15 +212,14 @@ export function buildFeishuAdapterCore(
 
     turnPermissionPolicyFor: (event) => {
       if (!event.speaker) return undefined;
-      if (isCompanion()) {
-        return event.speaker.isOwner
-          ? undefined
-          : createFeishuGroupTurnPermissionPolicy(event.messageId, false, 'destructive');
-      }
-      return createFeishuGroupTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
+      if (event.speaker.isOwner === true) return undefined;
+      return createFeishuGroupTurnPermissionPolicy(
+        event.messageId,
+        event.speaker.isOwner,
+        isCompanion() ? 'destructive' : 'mutating',
+      );
     },
-    turnPolicyOptionalForMode: (mode, policy) => mode === 'bypassPermissions'
-      && (isCompanion() || policy.autoReviewContext?.requesterAuthority === 'owner'),
+    turnPolicyOptionalForMode: (mode) => mode === 'bypassPermissions' && isCompanion(),
     channelNoteSourceFor: async (event) => {
       const lane = decodeFeishuLaneUserId(event.senderId);
       const toolsHint = ports.channelToolsHint?.(feishuIm.getService());
@@ -263,7 +263,7 @@ export function buildFeishuAdapterCore(
         im: feishuIm,
         respondent: lane ? event.speaker?.id : imQuestionRespondent(event),
         botId: event.contextId,
-        laneUserId: event.scopeKey?.startsWith('feishu-topic:') ? event.scopeKey : event.senderId,
+        laneUserId: isFeishuPrivateTopic(event.scopeKey) ? event.scopeKey : event.senderId,
         chatId,
         threadId: lane ? lane.threadId : event.replyThread?.threadId ?? '',
         chatKind: lane ? 'group' : 'direct',
@@ -295,12 +295,23 @@ export function buildFeishuAdapterCore(
     prepareAgentTurnText: async (event) => {
       const lane = decodeFeishuLaneUserId(event.senderId);
       let replyPrefix = '';
-      let safeReply = event.replyContext;
+      const parentId = event.feishuTopicParentId;
+      const canReadVideo = () => !isCompanion() && feishuIm.getBotAppId() === event.contextId &&
+        readImChatSettings('feishu', event.contextId, event.chatId)?.receiveTopicVideos === true;
+      let videoReply = null;
+      if (parentId && lane?.threadId && lane.chatId === event.chatId && !event.groupContextLane &&
+          event.invoked && !event.replyContext && !event.protectedContent && canReadVideo()) {
+        event.assertCurrent?.();
+        videoReply = await feishuIm.resolveTopicVideo(parentId, lane.chatId, lane.threadId);
+        event.assertCurrent?.();
+        if (!canReadVideo()) videoReply = null;
+      }
+      let safeReply = event.replyContext ?? videoReply?.replyContext;
       const contextAttachments: IMAttachment[] = [];
-      if (event.replyContext) {
+      if (safeReply) {
         const reply = {
-          ...event.replyContext,
-          text: boundFeishuReplyText(event.replyContext.text),
+          ...safeReply,
+          text: boundFeishuReplyText(safeReply.text),
         };
         safeReply = reply;
         {
@@ -320,7 +331,7 @@ export function buildFeishuAdapterCore(
             unavailableChars += size;
           };
           for (const note of safeReply.unavailableAttachments ?? []) addUnavailable(note);
-          for (const ref of event.feishuReplyAttachments ?? []) {
+          for (const ref of videoReply?.attachments ?? event.feishuReplyAttachments ?? []) {
             const overLimit = ref.kind === 'image' ? images++ >= HISTORY_IMAGE_MAX : files++ >= HISTORY_FILE_MAX;
             if (!ref.messageId || overLimit) {
               omitted++;
@@ -329,6 +340,15 @@ export function buildFeishuAdapterCore(
             const label = ref.kind === 'image' ? '引用图片' : `引用文件 ${ref.fileName.slice(0, 80)}`;
             try {
               const downloaded = await feishuIm.downloadMessageAttachments(ref.messageId, [ref]);
+              if (videoReply) {
+                event.assertCurrent?.();
+                if (!canReadVideo()) break;
+                const video = downloaded.attachments.find((att) => att.mimeType?.startsWith('video/'));
+                if (video) contextAttachments.push(video);
+                else addUnavailable(downloaded.unsupported.some((item) => item.type === 'oversize')
+                  ? '引用视频超过 30 MB' : '引用视频不可用或没有下载权限');
+                continue;
+              }
               contextAttachments.push(...downloaded.attachments);
               for (const entry of downloaded.unsupported) addUnavailable(`${label}：${entry.label}`);
               if (!downloaded.attachments.length && !downloaded.unsupported.length) {

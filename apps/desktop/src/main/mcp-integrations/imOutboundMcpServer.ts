@@ -9,6 +9,10 @@ import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { LiziMcpSessionContext } from '@cindy/mcps';
+import {
+  evaluateCapabilityPolicy,
+  resolveHostExecutionSubject,
+} from '@cindy/maker-shared/execution-policy';
 
 import { isPeerTargetId, PEER_OUTBOUND_CHANNEL, type PeerOutboundPort } from '../peer-inbox/peerInboxOutboundCore.js';
 
@@ -368,6 +372,10 @@ export interface ImOutboundCallerFacts {
     source: string;
     status: string;
     botId: string | null;
+    botRole?: string | null;
+    botRouteKey?: string | null;
+    botArchivedAt?: number | null;
+    botStatus?: string | null;
   } | null;
   channelScope: {
     companion: boolean;
@@ -376,12 +384,16 @@ export interface ImOutboundCallerFacts {
   } | null;
   sharedGuestTurnActive?: boolean;
   accountScopedInput?: boolean;
+  groupInput?: boolean;
 }
 
-const ALLOWED_USER_SOURCES = new Set([
+const SELF_ZONE_IM_OUTBOUND_SOURCES = new Set([
   'desktop',
+  'bot',
   'scheduler',
   'plugin',
+  'plugin-page',
+  'side-chat',
   'cindy-make',
   'learn',
   'telegram',
@@ -391,15 +403,10 @@ const ALLOWED_USER_SOURCES = new Set([
   'slack',
   'wecom',
   'wecom-hook',
-  'dingtalk-hook',
   'dingtalk',
+  'dingtalk-hook',
   'wechat',
   'imessage',
-]);
-
-const ALLOWED_COMPANION_PEER_SOURCES = new Set([
-  ...ALLOWED_USER_SOURCES,
-  'bot',
 ]);
 
 export type ImOutboundCallerScope = 'full' | 'peer_only';
@@ -411,30 +418,42 @@ export function evaluateImOutboundCallerPolicy(
   if (!sessionRow) {
     return { allowed: false, code: 'CALLER_UNAVAILABLE', message: 'Active task session could not be verified.' };
   }
-  if (!['active', 'archived'].includes(sessionRow.status)) {
-    return { allowed: false, code: 'PERMISSION_DENIED', message: 'Task session is not eligible for IM outbound messaging.' };
+  const allowedSource = SELF_ZONE_IM_OUTBOUND_SOURCES.has(sessionRow.source);
+  const inactiveBotLink =
+    sessionRow.botId !== null
+    && (sessionRow.botArchivedAt != null || (sessionRow.botStatus != null && sessionRow.botStatus !== 'active'));
+  const subject = resolveHostExecutionSubject({
+    accountScopeActive:
+      allowedSource
+      && !inactiveBotLink
+      && (channelScope !== null ? channelScope.requesterIsOwner : accountScopedInput === true),
+    outlet:
+      sessionRow.botId !== null || channelScope?.companion === true
+        ? 'companion'
+        : channelScope !== null
+          ? 'im-owner'
+          : sessionRow.source === 'scheduler'
+            ? 'scheduler'
+            : 'desktop',
+    botId: sessionRow.botId,
+    botLinkRole: sessionRow.botRole ?? null,
+    botRouteKey: sessionRow.botRouteKey ?? null,
+    sharedTaskGuest: sharedGuestTurnActive || sessionRow.source === 'shared',
+    channelNonOwner: channelScope !== null && !channelScope.requesterIsOwner,
+    channelGuest: sessionRow.source === 'x',
+    fallbackExternalSurface: facts.groupInput ? 'cloud-group' : undefined,
+  });
+  const decision = evaluateCapabilityPolicy(subject, 'outboundIm', {
+    sessionStatus: sessionRow.status,
+  });
+  if (!decision.allowed) {
+    return {
+      allowed: false,
+      code: 'PERMISSION_DENIED',
+      message: decision.reason ?? 'Current turn is not authorized for user IM outbound messaging.',
+    };
   }
-  if (sharedGuestTurnActive) {
-    return { allowed: false, code: 'PERMISSION_DENIED', message: 'Shared guest turns cannot send outbound IM messages.' };
-  }
-  const isCompanion = sessionRow.botId !== null || channelScope?.companion === true;
-  if (channelScope !== null) {
-    if (!channelScope.requesterIsOwner) {
-      return { allowed: false, code: 'PERMISSION_DENIED', message: 'Only the signed-in Cindy user can send outbound IM messages.' };
-    }
-  } else if (accountScopedInput !== true) {
-    return { allowed: false, code: 'PERMISSION_DENIED', message: 'Current turn is not authorized for user IM outbound messaging.' };
-  }
-  if (isCompanion) {
-    if (ALLOWED_COMPANION_PEER_SOURCES.has(sessionRow.source)) {
-      return { allowed: true, scope: 'peer_only' };
-    }
-    return { allowed: false, code: 'PERMISSION_DENIED', message: `Session source "${sessionRow.source}" is not allowed to send Cindy messages.` };
-  }
-  if (ALLOWED_USER_SOURCES.has(sessionRow.source)) {
-    return { allowed: true, scope: 'full' };
-  }
-  return { allowed: false, code: 'PERMISSION_DENIED', message: `Session source "${sessionRow.source}" is not allowed to send outbound IM messages.` };
+  return { allowed: true, scope: 'full' };
 }
 
 export interface ImOutboundCallerAuthorizerDeps<TDb = unknown> {
@@ -442,8 +461,7 @@ export interface ImOutboundCallerAuthorizerDeps<TDb = unknown> {
   getActiveAccountScopeKey(): string;
   isAppSessionBoundaryPending(): boolean;
   getSessionInstanceId(sessionId: string): string | undefined;
-  getInputBoundary(sessionId: string): string;
-  getInputKey(sessionId: string): string;
+  getInputState(sessionId: string): { boundary: string; key: string; groupInput: boolean };
   readChannelScope(context: LiziMcpSessionContext): {
     companion: boolean;
     chatKind: 'direct' | 'group';
@@ -456,7 +474,15 @@ export interface ImOutboundCallerAuthorizerDeps<TDb = unknown> {
   loadSessionRow(
     db: TDb,
     sessionId: string,
-  ): Promise<{ source: string; status: string; botId: string | null } | null>;
+  ): Promise<{
+    source: string;
+    status: string;
+    botId: string | null;
+    botRole?: string | null;
+    botRouteKey?: string | null;
+    botArchivedAt?: number | null;
+    botStatus?: string | null;
+  } | null>;
 }
 
 export function createImOutboundCallerAuthorizer<TDb>(
@@ -469,30 +495,29 @@ export function createImOutboundCallerAuthorizer<TDb>(
     if (!db || !sessionId || !context.sessionInstanceId) {
       throw new ImOutboundError('CALLER_UNAVAILABLE', 'Active task session is unavailable.');
     }
-    const inputBoundary = deps.getInputBoundary(sessionId);
-    const initialInputKey = deps.getInputKey(sessionId);
+    const initialInput = deps.getInputState(sessionId);
     const initialScope = deps.readChannelScope(context);
     const assertBoundary = () => {
+      const input = deps.getInputState(sessionId);
       if (
         deps.isAppSessionBoundaryPending() ||
         deps.getActiveAccountScopeKey() !== accountScope ||
         deps.getDb() !== db ||
         deps.getSessionInstanceId(sessionId) !== context.sessionInstanceId ||
-        deps.getInputBoundary(sessionId) !== inputBoundary ||
+        input.boundary !== initialInput.boundary ||
         deps.readChannelScope(context) !== initialScope ||
-        deps.getInputKey(sessionId) !== initialInputKey
+        input.key !== initialInput.key
       ) {
         throw new ImOutboundError('CALLER_CHANGED', 'Session or account boundary changed.');
       }
     };
-    let allowCompanionScope = false;
     const assertCurrent = () => {
       assertBoundary();
       if (deps.isSharedGuestTurnActive(sessionId)) {
         throw new ImOutboundError('CALLER_CHANGED', 'Session or account boundary changed.');
       }
       if (initialScope) {
-        if ((!allowCompanionScope && initialScope.companion) || !initialScope.requesterIsOwner) {
+        if (!initialScope.requesterIsOwner) {
           throw new ImOutboundError('CALLER_CHANGED', 'Session or account boundary changed.');
         }
         if (initialScope.assertCurrent) {
@@ -520,11 +545,11 @@ export function createImOutboundCallerAuthorizer<TDb>(
         : null,
       sharedGuestTurnActive: deps.isSharedGuestTurnActive(sessionId),
       accountScopedInput: deps.isActiveInputAccountScoped(sessionId),
+      groupInput: initialInput.groupInput,
     });
     if (!decision.allowed) {
       throw new ImOutboundError(decision.code, decision.message);
     }
-    allowCompanionScope = decision.scope === 'peer_only';
     assertCurrent();
     const feishuPlacement = decision.scope === 'full' ? deps.resolveFeishuPlacement?.(context) : undefined;
     return { assertCurrent, scope: decision.scope, ...(feishuPlacement ? { feishuPlacement } : {}) };

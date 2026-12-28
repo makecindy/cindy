@@ -19,6 +19,7 @@ import {
 describe('durable Subagent runs', () => {
   let rawDb: Database.Database;
   let client: DbClient;
+  let walDirectory: string | undefined;
 
   beforeEach(() => {
     rawDb = new Database(':memory:');
@@ -112,6 +113,63 @@ describe('durable Subagent runs', () => {
   afterEach(() => {
     clearCurrentDbClient(client);
     rawDb.close();
+    if (walDirectory) rmSync(walDirectory, { recursive: true, force: true });
+    walDirectory = undefined;
+  });
+
+  it('persists every progress update without rewriting unchanged run identity indexes', async () => {
+    walDirectory = mkdtempSync(join(tmpdir(), 'subagent-progress-wal-'));
+    const dbPath = join(walDirectory, 'progress.db');
+    await rawDb.backup(dbPath);
+    rawDb.close();
+    rawDb = new Database(dbPath);
+    client.drizzle = drizzle(rawDb, { schema });
+    rawDb.pragma('journal_mode = WAL');
+    rawDb.pragma('wal_autocheckpoint = 0');
+    insertMessage('parent', 'tool_use', '{}', 'spawn', 1);
+    const base = {
+      provider: 'claude-code', taskId: 'child', parentToolUseId: 'spawn', status: 'running',
+      lastToolName: 'Bash', usage: { toolUses: 100, totalTokens: 10000, durationMs: 10000 },
+    };
+    const created = await persistSubagentTaskUpdate('session-1', observed(base), undefined, 1000);
+    await persistSubagentTaskUpdate('session-1', observed(base, { kind: 'progress' }), undefined, 1001);
+    rawDb.pragma('wal_checkpoint(TRUNCATE)');
+
+    for (let step = 1; step <= 30; step += 1) {
+      const usage = { toolUses: 100 + step, totalTokens: 10000 + step, durationMs: 10000 + step };
+      expect(await persistSubagentTaskUpdate(
+        'session-1', observed({ ...base, usage }, { kind: 'progress' }), undefined, 1001 + step,
+      )).toEqual({ runId: created!.runId, created: false, firstForSession: false });
+      expect(await getSubagentRunDetail('session-1', 'claude-code', 'child')).toMatchObject({
+        status: 'running', startedAt: 1000, updatedAt: 1001 + step, usage,
+      });
+    }
+
+    const wal = readFileSync(`${dbPath}-wal`);
+    const pageSize = rawDb.pragma('page_size', { simple: true }) as number;
+    const indexPages = new Set(rawDb.prepare(
+      "SELECT pageno FROM dbstat WHERE name IN ('subagent_runs_session_idx', 'subagent_runs_parent_tool_use_idx')",
+    ).all().map(row => (row as { pageno: number }).pageno));
+    const writtenPages: number[] = [];
+    for (let offset = 32; offset < wal.length; offset += pageSize + 24) {
+      writtenPages.push(wal.readUInt32BE(offset));
+    }
+    expect(writtenPages.filter(page => indexPages.has(page))).toEqual([]);
+    expect(writtenPages).toHaveLength(30);
+  });
+
+  it('persists a newly discovered parent identity without changing the original start time', async () => {
+    const base = { provider: 'claude-code', taskId: 'child', status: 'running' };
+    const created = await persistSubagentTaskUpdate('session-1', observed(base), undefined, 1000);
+    insertMessage('parent', 'tool_use', '{}', 'spawn', 1001);
+    await persistSubagentTaskUpdate('session-1', observed({
+      ...base, parentToolUseId: 'spawn', lastToolName: 'Bash',
+    }, { kind: 'progress' }), undefined, 2000);
+    expect(await getSubagentRunDetail('session-1', 'claude-code', 'spawn')).toMatchObject({
+      id: created!.runId, parentToolUseId: 'spawn', startedAt: 1000, updatedAt: 2000,
+    });
+    expect(rawDb.prepare('SELECT parent_tool_use_id, started_at FROM subagent_runs WHERE id = ?')
+      .get(created!.runId)).toEqual({ parent_tool_use_id: 'spawn', started_at: 1000 });
   });
 
   it.each(['acp', 'codex'] as const)('reopens, tails and deletes %s child conversations', async provider => {
@@ -148,6 +206,83 @@ describe('durable Subagent runs', () => {
     const newLaunch = observed({ provider, taskId: 'next', parentToolUseId: 'next', status: 'running' },
       { providerRunIds: ['child'] });
     expect(await persistSubagentTaskUpdate('session-1', newLaunch)).toMatchObject({ created: true });
+  });
+
+  it('persists viewFullTranscript (including remote sessions) and hydrates returnedResult from summary for ACP runs', async () => {
+    insertMessage('parent-acp', 'tool_use', '{}', 'acp-spawn-1', 1);
+    const transcriptEntry = { id: 'msg-1', role: 'subagent', childId: 'acp-child-1', content: 'Found root cause', occurredAt: 10 };
+    await persistSubagentTaskUpdate(
+      'session-1',
+      observed(
+        {
+          provider: 'acp',
+          taskId: 'acp-spawn-1',
+          parentToolUseId: 'acp-spawn-1',
+          status: 'running',
+          title: 'Codebase Researcher',
+          model: 'Gemini Neon (High)',
+          subagentTranscript: [transcriptEntry],
+        },
+        { kind: 'spawn', providerRunIds: ['acp-child-1'] },
+      ),
+    );
+    await persistSubagentTaskUpdate(
+      'session-1',
+      observed(
+        {
+          provider: 'acp',
+          taskId: 'acp-spawn-1',
+          parentToolUseId: 'acp-spawn-1',
+          status: 'completed',
+          title: 'Codebase Researcher',
+          model: 'Gemini Neon (High)',
+          summary: 'Found root cause in acp/subagents.ts',
+          usage: { totalTokens: 4200, toolUses: 4, durationMs: 3100 },
+        },
+        { kind: 'terminal' },
+      ),
+    );
+
+    const localDetail = await getSubagentRunDetail('session-1', 'acp', 'acp-spawn-1');
+    expect(localDetail).toMatchObject({
+      provider: 'acp',
+      status: 'completed',
+      model: 'Gemini Neon (High)',
+      returnedResult: 'Found root cause in acp/subagents.ts',
+      capabilities: expect.objectContaining({ viewFullTranscript: true }),
+    });
+
+    rawDb.exec("UPDATE sessions SET remote_host_id='peer-1' WHERE id='session-1'");
+    const remoteDetail = await getSubagentRunDetail('session-1', 'acp', 'acp-spawn-1');
+    expect(remoteDetail?.capabilities.viewFullTranscript).toBe(true);
+    expect(remoteDetail?.returnedResult).toBe('Found root cause in acp/subagents.ts');
+
+    const child = { provider: 'acp', taskId: 'acp-spawn-1', parentToolUseId: 'acp-spawn-1' };
+    await persistSubagentTaskUpdate('session-1', observed({ ...child, status: 'running' }, { providerRunIds: ['acp-child-1'] }));
+    await persistSubagentTaskUpdate('session-1', observed({ ...child, status: 'completed' }, { kind: 'terminal' }));
+    const reopened = await getSubagentRunDetail('session-1', 'acp', child.taskId);
+    expect(reopened?.status).toBe('completed');
+    expect(reopened?.summary).toBeUndefined();
+    expect(reopened?.returnedResult).toBeUndefined();
+    const service = createSubagentReadService({ getUserDataDir: () => '', activeOwnerScopeKey: () => 'owner' });
+    const history = await service.transcript({ sessionId: 'session-1', provider: 'acp', runIdOrAlias: child.taskId });
+    expect(history.entries.map(entry => entry.content)).toEqual([transcriptEntry.content]);
+  });
+  it('clears the persisted ACP result on resume while retaining the transcript', async () => {
+    insertMessage('parent-acp-resume', 'tool_use', '{}', 'acp-resume', 1);
+    const base = { provider: 'acp', taskId: 'acp-resume', parentToolUseId: 'acp-resume' };
+    await persistSubagentTaskUpdate('session-1', observed({ ...base, status: 'running',
+      subagentTranscript: [{ id: 'old', role: 'subagent', childId: 'child', content: 'old answer', occurredAt: 10 }],
+    }, { kind: 'spawn', providerRunIds: ['child'] }));
+    await persistSubagentTaskUpdate('session-1', observed({ ...base, status: 'completed', summary: 'old answer' }, { kind: 'terminal' }));
+    await persistSubagentTaskUpdate('session-1', observed({ ...base, status: 'running', summary: '' }, { kind: 'spawn', providerRunIds: ['child'] }));
+    await persistSubagentTaskUpdate('session-1', observed({ ...base, status: 'completed', summary: '' }, { kind: 'terminal' }));
+    const detail = await getSubagentRunDetail('session-1', 'acp', 'acp-resume');
+    expect(detail?.summary).toBeUndefined();
+    expect(detail?.returnedResult).toBeUndefined();
+    const service = createSubagentReadService({ getUserDataDir: () => '', activeOwnerScopeKey: () => 'owner' });
+    const transcript = await service.transcript({ sessionId: 'session-1', provider: 'acp', runIdOrAlias: 'acp-resume' });
+    expect(transcript.entries.map(entry => entry.content)).toContain('old answer');
   });
 
   it('reads only the verified native Codex thread and tails a completed UTF-8 line', async () => {

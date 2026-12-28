@@ -17,4 +17,5 @@ export const {
   hasCompanionPayloadPlugins,
   readCompanionPayloadTargets,
   changed: (sessionId, pluginId, phase) => log.info('runtime plugin changed model request', { sessionId, pluginId, phase }),
+  diagnose: (stage, reason) => log.info('model request plugin diagnostic', { stage, reason }),
 });

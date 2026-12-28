@@ -1,5 +1,6 @@
 import type { createHostCompanionAssembly } from '../../agent/companion-assembly.js';
 import type { HostCompanionProfilePorts } from '../../agent/companion-local.js';
+import type { HostCompanionPackagePorts } from '../../agent/companion-packages.js';
 import type { createHostGroupEntry } from '../../agent/group-entry.js';
 import type { createHostModelGroups } from '../../agent/model-groups.ts';
 import type { HostOrca } from '../../agent/orca.js';
@@ -8,19 +9,22 @@ import type { CompanionProfileIpcPorts } from '../../ipc-bindings/companion-prof
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { waitForModelVisibilityMirror } from '../../../../desktop/src/main/maker-host/model-visibility-mirror.js';
 import { modelGroupCandidateRoute } from '../../../../desktop/src/main/model-groups/botRoutes.js';
+import { isExpandedModelGroupId } from '../../../../desktop/src/shared/modelGroups.js';
 import { connectedProvidersForAgent } from '@cindy/model-providers';
 import type { HostAssemblySources } from '../context.js';
 import type { SharedWiringServices } from './services.js';
 
 export interface GroupChatServices extends Pick<SharedWiringServices,
-  'agentGraph' | 'currentGateway' | 'insertSessionMessage'
+  'admission' | 'agentGraph' | 'captureOwnerCredentials' | 'captureOwnerDecrypt' | 'currentGateway' | 'insertSessionMessage'
   | 'listProviders' | 'runtime' | 'taskWriteAdmission'
 > {
+  readonly companionAutomations: Pick<HostCompanionPackagePorts, 'automationLoader' | 'automationScheduler'>;
   readonly companionAssembly: ReturnType<typeof createHostCompanionAssembly> | null;
   readonly companionCloudReads: ReturnType<typeof createHostCompanionCloudReadPort>;
   readonly companionProfilePorts: Omit<HostCompanionProfilePorts, 'onChanged'> & Pick<CompanionProfileIpcPorts, 'ensureExecutionAuthority'>;
   readonly groupEntry: ReturnType<typeof createHostGroupEntry> | null;
   readonly hostModelGroups: ReturnType<typeof createHostModelGroups>;
+  readonly layout: { readonly botPackagesDir: string };
   readonly isHostCompanionModelVisible: (provider: ProviderView, agent: AgentKind, modelId: string) => boolean;
   readonly memberCatalogAccess: NonNullable<HostAssemblySources['memberCatalogAccess']>;
   readonly orca: HostOrca | null;
@@ -33,6 +37,14 @@ export function wireGroupChat(ports: GroupChatServices) {
     memberCatalogAccess: () => ports.memberCatalogAccess(),
     groupMessageEditor: () => ports.groupEntry,
     companionCloudReads: () => ports.companionCloudReads,
+    companionPackages: {
+      ...ports.companionAutomations,
+      packageRoot: () => ports.layout.botPackagesDir,
+      memory: () => ports.agentGraph?.maker.makerMemory,
+      credentials: authorize => ports.captureOwnerCredentials('codec', authorize),
+      readCredentials: authorize => ports.captureOwnerDecrypt(authorize),
+      isHandedOver: () => ports.admission !== null,
+    },
     companionProfile: {
       ...ports.taskWriteAdmission, ...ports.companionProfilePorts,
       insertMessage: ports.insertSessionMessage,
@@ -41,6 +53,7 @@ export function wireGroupChat(ports: GroupChatServices) {
           await waitForModelVisibilityMirror();
           const picked = await ports.hostModelGroups.pickModelGroupRoute(route.modelGroup, {
             dryRun: true, readOnlyLocal: true, acceptLocalModel: ports.isHostCompanionModelVisible,
+            ...(route.effort && isExpandedModelGroupId(route.modelGroup) ? { context: { effort: route.effort } } : {}),
           });
           if (picked) return modelGroupCandidateRoute(picked.route, route.modelGroup, picked.route.effort);
         }

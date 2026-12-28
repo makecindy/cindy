@@ -15,6 +15,8 @@ export interface CustomProviderUpdateOptions {
   listingReceipts?: Partial<Record<AgentKind, string>>;
 }
 
+export const MODEL_DISCOVERY_CONTEXT_CHANGED = 'model discovery context changed';
+
 export const PROVIDER_CREDENTIALS_NOT_WRITTEN = 'credentials-not-written';
 
 export function isProviderCredentialsNotWritten(error: unknown): boolean {

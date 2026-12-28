@@ -19,6 +19,7 @@ export { providerShareUsageRangeStart, providerShareUsageWindowStart, localDay a
 const FILE_VERSION = 1;
 const DELTA_FILE_VERSION = 1;
 const RETAIN_DAYS = 400;
+const MAX_MEMBER_TOKEN_WINDOW_DAYS = 30;
 const MAX_ROWS = 20_000;
 const MAX_RECENT_USAGE_IDS = 20_000;
 const MAX_DIRECT_RECEIPT_ROUTES = 20_000;
@@ -70,6 +71,7 @@ export interface ProviderShareDirectReceiptRoute {
   standbyOnly?: true;
   standbyLimit?: number | null;
   linkedShareAgentNet?: true;
+  delegationSource?: string;
 }
 
 export interface ProviderShareMemberGeneration {
@@ -229,6 +231,8 @@ function parseDirectReceiptRoute(value: unknown): ProviderShareDirectReceiptRout
     ...(route.memberJoinedAt !== undefined ? { memberJoinedAt: route.memberJoinedAt as string } : {}),
     ...(route.standbyOnly === true ? { standbyOnly: true as const } : {}),
     ...(route.standbyLimit === null || typeof route.standbyLimit === 'number' ? { standbyLimit: route.standbyLimit } : {}),
+    ...(typeof route.delegationSource === 'string' && /^(private|linked|legacy):[a-f0-9]{64}$/.test(route.delegationSource)
+      ? { delegationSource: route.delegationSource } : {}),
     ...(route.linkedShareAgentNet === true ? { linkedShareAgentNet: true as const } : {}),
   };
 }
@@ -925,7 +929,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     const currentNow = now();
     const today = localDay(currentNow);
     let incompleteCleared = false;
-    if (incompleteThroughDay && incompleteThroughDay < providerShareUsageRangeStart('7d', currentNow)!) {
+    if (incompleteThroughDay && incompleteThroughDay < providerShareUsageWindowStart(MAX_MEMBER_TOKEN_WINDOW_DAYS, currentNow)) {
       incompleteThroughDay = null;
       incompleteCleared = true;
     }

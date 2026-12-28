@@ -106,4 +106,3 @@ export function buildWakeWordKeywords(
   }
   return { lines, labels, unresolved };
 }
-

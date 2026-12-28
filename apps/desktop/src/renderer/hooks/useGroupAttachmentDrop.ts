@@ -52,7 +52,6 @@ export interface UseGroupAttachmentDropOptions {
   attachmentsCount: number;
   getAttachmentsCount?: () => number;
   addFiles: (files: readonly File[], options?: { onBeforeCommit?: () => void }) => Promise<void> | void;
-  onBeforeAttach?: () => void;
 }
 
 export interface UseGroupAttachmentDropReturn {
@@ -118,7 +117,6 @@ export function useGroupAttachmentDrop({
   attachmentsCount,
   getAttachmentsCount,
   addFiles,
-  onBeforeAttach,
 }: UseGroupAttachmentDropOptions): UseGroupAttachmentDropReturn {
   const { t } = useTranslation();
   const [dragOver, setDragOver] = useState(false);
@@ -131,7 +129,6 @@ export function useGroupAttachmentDrop({
   const attachmentsCountRef = useRef(attachmentsCount);
   const getAttachmentsCountRef = useRef(getAttachmentsCount);
   const addFilesRef = useRef(addFiles);
-  const onBeforeAttachRef = useRef(onBeforeAttach);
 
   if (scopeKeyRef.current !== scopeKey) {
     scopeKeyRef.current = scopeKey;
@@ -144,7 +141,6 @@ export function useGroupAttachmentDrop({
   attachmentsCountRef.current = attachmentsCount;
   getAttachmentsCountRef.current = getAttachmentsCount;
   addFilesRef.current = addFiles;
-  onBeforeAttachRef.current = onBeforeAttach;
 
   const resetDrag = useCallback(() => {
     dragCounterRef.current = 0;
@@ -248,13 +244,12 @@ export function useGroupAttachmentDrop({
         ]);
         return;
       }
-      runWithReservedDropSlots(pendingScopeKey, 1, (onBeforeCommit) => {
-        onBeforeAttachRef.current?.();
-        return attachGhostMediaToSession(ghostMediaUri, attachmentScope, t, {
+      runWithReservedDropSlots(pendingScopeKey, 1, (onBeforeCommit) =>
+        attachGhostMediaToSession(ghostMediaUri, attachmentScope, t, {
           isCurrent,
           onBeforeCommit,
-        });
-      });
+        }),
+      );
       return;
     }
 
@@ -310,9 +305,6 @@ export function useGroupAttachmentDrop({
     };
 
     const dropped = getDroppedFileItems(event.dataTransfer);
-    if (dropped.files.length > 0 || dropped.unclassified.length > 0) {
-      onBeforeAttachRef.current?.();
-    }
     attach(dropped);
     if (dropped.unclassified.length > 0) {
       const classifyPath = window.electronAPI?.localDb?.sessionShare?.classifyPath;

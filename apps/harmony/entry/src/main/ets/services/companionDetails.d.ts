@@ -198,6 +198,7 @@ export declare class CompanionDetailsService {
     actionId: string,
     input?: Record<string, string | boolean>,
     expectedRevision?: string,
+    panelId?: string,
   ): Promise<CompanionActionReceipt>;
   memoryList(hostId: string, listResourceId?: string, query?: string): Promise<CompanionMemoryListResult>;
   memoryDetail(hostId: string, entryResourceId: string): Promise<CompanionMemoryDetail>;

@@ -27,6 +27,8 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
+import { TimezoneSelect } from './TimezoneSelect';
+import { resolveSystemTimezone } from '@cindy/maker-shared/schedule-form';
 import { useAgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { useAvailableAgents } from '@/hooks/useAvailableAgents';
 import { useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
@@ -78,6 +80,7 @@ import {
   buildPreRunHook,
   canSubmitSessionBinding,
   isExplicitScheduleModelUnavailable,
+  keepsUnconfirmedSchedulePluginModel,
   missingRequiredTemplateParamLabel,
   needsBoundSessionGenerationRouteResolution,
   parsePreRunHookTimeoutMs,
@@ -254,6 +257,21 @@ export function ScheduleFormDialog({
     ? (pluginEventCandidates?.find((candidate) => isGitlabPluginId(candidate.plugin)) ?? null)
     : null;
   const { form, setField, selectModelConfiguration, selectPluginEngine, selectModelGroup, setDestination, setRunMode, selectBoundSession, applyTemplateAgentFields, reset, toInput, validate } = formApi;
+  const systemTimezone = resolveSystemTimezone();
+  const activeTimezone = form.timezone.trim() || systemTimezone;
+  const timezoneRow = (
+    <div className="flex flex-wrap items-center gap-2.5">
+      <span className={FIELD_LABEL}>
+        {t('scheduler.editor.fields.timezone')}
+      </span>
+      <TimezoneSelect
+        label={t('scheduler.editor.fields.timezone')}
+        value={activeTimezone}
+        systemTimezone={systemTimezone}
+        onValueChange={(value) => setField('timezone', value)}
+      />
+    </div>
+  );
   const runMode = deriveRunMode(form);
   const isBound = hasRealBinding(form);
   const boundSessionIds = useMemo(
@@ -316,6 +334,7 @@ export function ScheduleFormDialog({
   const hookGenInputRef = useRef<HTMLTextAreaElement | null>(null);
   const submittingRef = useRef(false);
   const hookGenSubmittingRef = useRef(false);
+  const hookGenRun = useRef<symbol | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   useEffect(() => { setSubmitError(null); }, [open, initial]);
   const showSubmitError = (error: unknown) => {
@@ -527,7 +546,8 @@ export function ScheduleFormDialog({
   const pluginEngineUnavailable = !!pluginEngineChoice
     && !hostPluginCatalogueUnknown
     && !remotePluginCatalogueUnknown
-    && !resolveActivePluginEngine(pluginEngineChoices, pluginEngineChoice, undefined, providers);
+    && !resolveActivePluginEngine(pluginEngineChoices, pluginEngineChoice, undefined, providers)
+    && (isRemoteHost || !keepsUnconfirmedSchedulePluginModel(initial, pluginEngineChoice, pluginEngineChoices));
   const schedulePluginEngines = useMemo(
     () => pluginEnginesAllowed && (pluginEngineChoices.length > 0 || remotePluginCatalogueKeys.length > 0 || !!pluginEngineChoice)
       ? {
@@ -623,7 +643,8 @@ export function ScheduleFormDialog({
   const [teammateModelReadError, setTeammateModelReadError] = useState(false);
   const initialId = initial?.id;
   useEffect(() => {
-    if (!open) return;
+    const invalidateHookGeneration = () => { hookGenRun.current = null; };
+    if (!open) return invalidateHookGeneration;
     reset(initial, initialValues ?? undefined);
     setMode('form');
     setSelectedTemplate(null);
@@ -635,6 +656,8 @@ export function ScheduleFormDialog({
     setHookGenOpen(false);
     setHookGenDesc('');
     setHookGenerating(false);
+    hookGenSubmittingRef.current = false;
+    setStoppingHookVoice(false);
     setHookGenPath(null);
     setHookGenFailure(null);
     const prefill = projectWorkingDir ?? initialWorkingDir;
@@ -642,6 +665,7 @@ export function ScheduleFormDialog({
       setField('workspaceKind', 'project');
       setField('workingDir', prefill);
     }
+    return invalidateHookGeneration;
   }, [
     open,
     initialId,
@@ -684,17 +708,21 @@ export function ScheduleFormDialog({
 
   const runHookGenerate = useCallback(async () => {
     if (hookGenerating || hookGenSubmittingRef.current) return;
+    const run = Symbol();
+    hookGenRun.current = run;
     let nextDesc = hookGenDesc;
     if (hookVoice.isBusy) {
       hookGenSubmittingRef.current = true;
       setStoppingHookVoice(true);
       try {
         const stoppedDesc = await hookVoice.stop();
-        if (stoppedDesc === null) return;
+        if (stoppedDesc === null || hookGenRun.current !== run) return;
         nextDesc = stoppedDesc;
       } finally {
-        hookGenSubmittingRef.current = false;
-        setStoppingHookVoice(false);
+        if (hookGenRun.current === run) {
+          hookGenSubmittingRef.current = false;
+          setStoppingHookVoice(false);
+        }
       }
     }
     const description = nextDesc.trim();
@@ -734,6 +762,7 @@ export function ScheduleFormDialog({
         resolveBoundSessionRoute: resolveBoundSessionRoute ? true : undefined,
         currentCommand: form.preRunHookCommand.trim() || undefined,
       });
+      if (hookGenRun.current !== run) return;
       if (!result.ok) {
         setHookGenFailure(result);
         return;
@@ -744,9 +773,9 @@ export function ScheduleFormDialog({
       setHookGenOpen(false);
       setHookGenDesc('');
     } catch (err) {
-      showHookErrorToast(err, t);
+      if (hookGenRun.current === run) showHookErrorToast(err, t);
     } finally {
-      setHookGenerating(false);
+      if (hookGenRun.current === run) setHookGenerating(false);
     }
   }, [
     hookGenDesc,
@@ -770,9 +799,16 @@ export function ScheduleFormDialog({
     t,
   ]);
 
+  const hookTestRun = useRef<symbol | null>(null);
+  useLayoutEffect(() => () => {
+    hookTestRun.current = null;
+  }, [open, initialId, initial, initialValues, isProjectAutomationMode, projectWorkingDir, initialWorkingDir]);
+
   const runHookTest = useCallback(async () => {
     const command = form.preRunHookCommand.trim();
-    if (!command || hookTesting) return;
+    if (!command || hookTesting || hookTestRun.current) return;
+    const run = Symbol();
+    hookTestRun.current = run;
     setHookTesting(true);
     setHookTestResult(null);
     try {
@@ -783,11 +819,14 @@ export function ScheduleFormDialog({
         targetSessionId: hasRealBinding(form) ? form.targetSessionId.trim() : undefined,
         scheduleName: form.name.trim() || undefined,
       });
-      setHookTestResult(result);
+      if (hookTestRun.current === run) setHookTestResult(result);
     } catch (err) {
-      showHookErrorToast(err, t);
+      if (hookTestRun.current === run) showHookErrorToast(err, t);
     } finally {
-      setHookTesting(false);
+      if (hookTestRun.current === run) {
+        hookTestRun.current = null;
+        setHookTesting(false);
+      }
     }
   }, [form.preRunHookCommand, form.preRunHookTimeoutSec, form.workingDir, form.targetSessionId, form.name, hookTesting, t]);
 
@@ -796,7 +835,7 @@ export function ScheduleFormDialog({
     if (template.name) setField('name', template.name);
     if (template.prompt !== undefined) setField('prompt', template.prompt);
     if (template.cronExpr) setField('cronExpr', template.cronExpr);
-    if (template.timezone) setField('timezone', template.timezone);
+    if (template.timezone?.trim()) setField('timezone', template.timezone.trim());
     if (template.recurring !== undefined) {
       setField('recurring', template.recurring);
       setField('manual', false);
@@ -1310,6 +1349,9 @@ export function ScheduleFormDialog({
                     setSelectedTemplate(null);
                     setParamValues({});
                     setPromptDirty(false);
+                    hookTestRun.current = null;
+                    setHookTesting(false);
+                    setHookTestResult(null);
                     reset(null);
                   }
                   setMode(next);
@@ -1735,7 +1777,7 @@ export function ScheduleFormDialog({
                       aria-label={t('scheduler.editor.trigger.label')}
                       className="flex shrink-0 flex-col gap-3 border-t border-[var(--border-default)] pt-4"
                     >
-                      <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="flex min-h-[34px] flex-wrap items-center gap-2.5">
                         <span className={FIELD_LABEL}>
                           {t('scheduler.editor.trigger.label')}
                         </span>
@@ -1846,6 +1888,7 @@ export function ScheduleFormDialog({
                           </Popover>
                         )}
                       </div>
+                      {!eventMode && !form.manual && timezoneRow}
                       {webhookSettingsVisible && webhookReceiverReady && form.webhookPreset !== 'github-app' && form.webhookPreset !== 'plugin'
                         && form.webhookPreset !== 'gitlab-plugin' && form.webhookPreset !== 'gitlab-mr-poll'
                         && (!itemScope || (gitlabItemScope && !gitlabMrItem && form.gitlabItemNumber !== undefined))
@@ -2049,6 +2092,7 @@ export function ScheduleFormDialog({
                             onChangeSchedule={value => { setField('cronExpr', value.cronExpr); setField('intervalMs', value.intervalMs); }} />}
                         </div>
                       )}
+                      {eventMode && !form.manual && timezoneRow}
                       {eventMode && form.prEnabled && form.prUrl && isGithubPrTriggerUrl(form.prUrl)
                         && (form.prChange ?? 'any') !== 'any' && buildPreRunHook(form) && (
                         <p className="text-12 leading-relaxed text-[var(--text-secondary)]">
@@ -2501,6 +2545,12 @@ export function ScheduleFormDialog({
                           </label>
                         )}
                       </div>
+                      {!isRemoteHost && window.electronAPI?.hostClientMode
+                        && (form.notifyFeishu || form.notifyWecomGroup === true) && (
+                        <p className="mt-1.5 text-12 leading-relaxed text-[var(--text-secondary)]">
+                          {t('scheduler.editor.fields.hostChatNotifyPaused')}
+                        </p>
+                      )}
                       {!isProjectAutomationMode && form.groupDelivery && (
                         <div className="mt-2 flex flex-wrap items-center gap-2">
                           <Popover open={groupPickerOpen} onOpenChange={setGroupPickerOpen}>

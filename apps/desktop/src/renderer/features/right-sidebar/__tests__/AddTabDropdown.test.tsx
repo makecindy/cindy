@@ -25,8 +25,8 @@ const m = vi.hoisted(() => ({
   openSideChat: vi.fn(async () => true),
   canSideChat: false,
   ghosts: [] as unknown[],
-  profiles: [] as Array<{ id: string; sessions: Array<{ id: string; role: string }> }>,
-  rows: new Map<string, { remoteHostId?: string | null; deviceLinkDeviceId?: string | null; deviceLinkConnectionStatus?: string }>(),
+  profiles: [] as Array<{ id: string; status?: string; sessions: Array<{ id: string; role: string; status?: string }> }>,
+  rows: new Map<string, { source?: string; status?: string; companion?: { id: string; role: string }; remoteHostId?: string | null; deviceLinkDeviceId?: string | null; deviceLinkConnectionStatus?: string }>(),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => m.ghosts }));
@@ -102,8 +102,8 @@ beforeEach(() => {
   m.rows = new Map();
   m.canSideChat = false;
   m.ghosts = [];
-  m.profiles = [{ id: 'bot-1', sessions: [
-    { id: 'bot-main', role: 'canonical' }, { id: 'bot-history', role: 'history' },
+  m.profiles = [{ id: 'bot-1', status: 'active', sessions: [
+    { id: 'bot-main', role: 'canonical', status: 'active' }, { id: 'bot-history', role: 'history' },
   ] }];
   window.localStorage.clear();
   __resetGlobalTabsForTest();
@@ -217,6 +217,13 @@ it('does not reuse a detached owner after switching to another session', () => {
   m.profiles = [];
   renderMenu('task-1', vi.fn(), { sessionId: 'bot-main', botId: 'bot-1', canonical: true });
   expect(screen.getByText('rightSidebar.tabs.kinds.review')).toBeTruthy();
+});
+
+it('opens a side chat from the companion main chat plus menu', async () => {
+  m.canSideChat = true;
+  renderMenu('bot-main');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'chat.sideChat.new' })); });
+  expect(m.openSideChat).toHaveBeenCalledWith('bot-main', { placement: undefined });
 });
 
 it('keeps the other entries on the generic add path', () => {

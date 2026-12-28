@@ -14,6 +14,7 @@ mod mute;
 mod editable;
 mod scroll;
 mod selection;
+mod shortcuts;
 mod privacy;
 mod standby;
 mod verify;
@@ -162,6 +163,18 @@ fn code(s: &str) -> Option<u16> {
         _ => return None,
     })
 }
+fn is_lock_chord(keys: &HashSet<u16>, vk: u16, down: bool) -> bool {
+    down
+        && vk == b'L' as u16
+        && (keys.contains(&0x5b) || keys.contains(&0x5c))
+        && !keys.contains(&0xa0)
+        && !keys.contains(&0xa1)
+        && !keys.contains(&0xa2)
+        && !keys.contains(&0xa3)
+        && !keys.contains(&0xa4)
+        && !keys.contains(&0xa5)
+}
+
 fn release(keys: &mut HashSet<u16>, buttons: &mut HashSet<u64>) {
     for k in keys.clone() {
         if key(k, false, false) {
@@ -278,6 +291,11 @@ fn main() {
             return;
         }
         Some("--away-guard") => { privacy::run(true); return; }
+        Some("--viewer-shortcuts") => {
+            let hwnd = std::env::args().nth(2).and_then(|value| value.parse::<isize>().ok()).unwrap_or(0);
+            shortcuts::run(hwnd);
+            return;
+        }
         Some("--verify-owner") => {
             let window = std::env::args().nth(2).and_then(|value| value.parse::<isize>().ok());
             let reason: String = std::env::args().nth(3).unwrap_or_default().chars().take(200).collect();
@@ -421,11 +439,16 @@ fn main() {
                     if let (Some(c), Some(down)) =
                         (e["code"].as_str().and_then(code), e["down"].as_bool())
                     {
-                        if down {
-                            keys.insert(c);
-                        }
-                        if key(c, down, false) && !down {
-                            keys.remove(&c);
+                        if is_lock_chord(&keys, c, down) {
+                            release(&mut keys, &mut buttons);
+                            let _ = desktop::lock_now();
+                        } else {
+                            if down {
+                                keys.insert(c);
+                            }
+                            if key(c, down, false) && !down {
+                                keys.remove(&c);
+                            }
                         }
                     }
                 }
@@ -481,7 +504,8 @@ fn main() {
 
 #[cfg(test)]
 mod input_batch_tests {
-    use super::{code, input_batch, is_extended_key, keyboard_input, write_line_to};
+    use super::{code, input_batch, is_extended_key, is_lock_chord, keyboard_input, write_line_to};
+    use std::collections::HashSet;
     use std::io::{self, Write};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
@@ -514,6 +538,24 @@ mod input_batch_tests {
         let mut out = Vec::new();
         assert!(write_line_to(&mut out, "ok"));
         assert_eq!(out, b"ok\n");
+    }
+
+    #[test]
+    fn detects_only_clean_win_l_chord_for_lock() {
+        for win in [0x5b, 0x5c] {
+            let mut keys = HashSet::new();
+            keys.insert(win);
+            assert!(is_lock_chord(&keys, b'L' as u16, true));
+            assert!(!is_lock_chord(&keys, b'L' as u16, false));
+            assert!(!is_lock_chord(&keys, b'D' as u16, true));
+            for modifier in [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5] {
+                keys.insert(modifier);
+                assert!(!is_lock_chord(&keys, b'L' as u16, true));
+                keys.remove(&modifier);
+            }
+        }
+        let keys = HashSet::new();
+        assert!(!is_lock_chord(&keys, b'L' as u16, true));
     }
 
     #[test]

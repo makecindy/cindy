@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { InlineQueueSection, type InlineQueueSectionProps } from '@/session/InlineQueueSection';
 import type { InputProjection } from '@/session/types';
+import { ACP_MODEL_NOT_OFFERED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { i18n } from '@/i18n';
 
 vi.mock('react-native', async () => {
@@ -216,17 +217,18 @@ describe('model-window refusal recovery', () => {
   });
 
   describe.each([
-    ['stale catalog', 'The remote model catalog is stale. Select the previous model or retry after the catalog refreshes.'],
-    ['unverified window', 'The target context window could not be verified in the remote catalog. Select the previous model or one with a known context window.'],
-    ['unchecked catalog', 'The remote catalog could not be checked. Select the previous model or one with a known context window.'],
-  ])('named-model refusal for %s', (_label, reason) => {
+    ['stale catalog', 'The remote model catalog is stale. Select the previous model or retry after the catalog refreshes.', 'message.queue.remoteModelCatalogStale'],
+    ['unverified window', 'The target context window could not be verified in the remote catalog. Select the previous model or one with a known context window.', 'message.queue.targetModelWindowUnverified'],
+    ['unchecked catalog', 'The remote catalog could not be checked. Select the previous model or one with a known context window.', 'message.queue.remoteModelCatalogUnchecked'],
+  ])('named-model refusal for %s', (_label, reason, key) => {
     const named = { ...projection, error: `[PRECONDITION_FAILED] Cannot switch from claude-opus-5-5 to claude-opus-5-6. ${reason}` };
 
     it('offers the picker before retry and leaves every queue action to the user', async () => {
       const change = vi.fn();
-      await show({ projection: named, onChangeModel: change });
+      await show({ projection: named, onChangeModel: change, currentModel: 'claude-opus-5-5', pendingModel: 'claude-opus-5-6' });
       const notice = host.querySelector('[data-testid="queue.inline.error"]')!;
-      expect(notice.textContent).toContain('message.queue.targetModelWindowUnverified');
+      expect(notice.textContent).toContain(key);
+      expect(notice.textContent).toContain('claude-opus-5-5 → claude-opus-5-6');
       expect(notice.textContent).not.toContain('Cannot switch');
       expect(actionIds().filter((id) => id === 'queue.inline.changeModelButton')).toHaveLength(1);
       expect(actionIds().indexOf('queue.inline.changeModelButton')).toBeLessThan(actionIds().indexOf('queue.inline.retryButton'));
@@ -240,6 +242,27 @@ describe('model-window refusal recovery', () => {
       expect(clear).toHaveBeenCalledOnce();
       expect(resume).toHaveBeenCalledOnce();
       expect(change).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the model pair and picker for a nested catalog target', async () => {
+      const currentModel = 'claude-opus-5-6';
+      const pendingModel = 'siliconflow-cn/Pro/deepseek-ai/DeepSeek-R1';
+      const error = `[PRECONDITION_FAILED] Cannot switch from ${currentModel} to ${pendingModel}. ${reason}`;
+      await show({ projection: { ...projection, error }, currentModel, pendingModel, onChangeModel: vi.fn() });
+      const notice = host.querySelector('[data-testid="queue.inline.error"]')!;
+      expect(notice.textContent).toContain(key);
+      expect(notice.textContent).toContain(`${currentModel} → ${pendingModel}`);
+      expect(button('changeModel').disabled).toBe(false);
+    });
+
+    it('omits stale or redacted model names while keeping the reason', async () => {
+      await show({ projection: named, currentModel: 'claude-opus-5-5', pendingModel: 'other' });
+      expect(host.textContent).toContain(key);
+      expect(host.textContent).not.toMatch(/claude-opus|other/);
+      await show({ projection: { ...named, error: named.error.replace('claude-opus-5-6', '[redacted]') },
+        currentModel: 'claude-opus-5-5', pendingModel: 'private-model' });
+      expect(host.textContent).toContain(key);
+      expect(host.textContent).not.toMatch(/claude-opus|redacted|private-model/);
     });
 
     it('keeps the read-only, busy and model-group rules', async () => {
@@ -476,4 +499,36 @@ it('leaves the 44 pt auto-continue resume action without hit slop', async () => 
   expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).not.toBeNull();
   expect(hitSlopOf(button('resume'))).toBeNull();
   expect(minHeightOf(button('resume'))).toBeGreaterThanOrEqual(44);
+});
+
+describe('ACP model not offered notice', () => {
+  const refusal = { ...projection, error: `LAZY_CREATE_FAILED: ${ACP_MODEL_NOT_OFFERED_MESSAGE}` };
+  const noticeButtons = () => [...host.querySelectorAll('[data-testid="queue.inline.error"] button[data-testid]')]
+    .map((node) => node.getAttribute('data-testid'));
+
+  it.each([
+    ['task owner', { onChangeModel: vi.fn(), onSwitchModelAndRetry: vi.fn() }],
+    ['shared-task guest', {}],
+  ])('explains the refusal to a %s with the same actions as a plain failure', async (_label, props) => {
+    await show({ projection: { ...projection, error: 'provider unavailable' }, ...props });
+    const plainButtons = noticeButtons();
+    await show({ projection: refusal, ...props });
+    const notice = host.querySelector('[data-testid="queue.inline.error"]')!;
+    expect(notice.textContent).toContain('message.queue.acpModelNotOffered');
+    expect(notice.textContent).not.toContain('session.tail.replyFailed');
+    expect(noticeButtons()).toEqual(plainButtons);
+    expect(button('changeModel')).toBeNull();
+    expect(button('resume').disabled).toBe(false);
+    await act(async () => button('retry').click());
+    expect(retry).toHaveBeenCalledOnce();
+    expect(clear).not.toHaveBeenCalled();
+    expect(resume).not.toHaveBeenCalled();
+  });
+
+  it('keeps an empty engine catalog on the generic notice', async () => {
+    await show({ projection: { ...projection, error: 'LAZY_CREATE_FAILED: The plugin engine did not load any available models when starting this session' } });
+    const notice = host.querySelector('[data-testid="queue.inline.error"]')!;
+    expect(notice.textContent).toContain('session.tail.replyFailed');
+    expect(notice.textContent).not.toContain('message.queue.acpModelNotOffered');
+  });
 });

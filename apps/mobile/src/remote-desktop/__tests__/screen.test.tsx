@@ -314,7 +314,8 @@ vi.mock("react-native", async () => {
   };
 });
 vi.mock("@/components/AppText", () => ({
-  Text: (p: any) => createElement("span", {}, p.children),
+  Text: (p: any) =>
+    createElement("span", { "aria-label": p.accessibilityLabel }, p.children),
   TextInput: () => createElement("input"),
 }));
 vi.mock("expo-router", () => ({
@@ -1133,6 +1134,28 @@ describe("remote desktop controls", () => {
     await act(async () => vi.advanceTimersByTimeAsync(60_000));
     expect(requests().filter((r) => r.op === "start")).toHaveLength(starts);
     expect(requests().filter((r) => r.op === "frame")).toHaveLength(0);
+  });
+
+  it("waits for a manual retry when Windows rejects the explicit control request", async () => {
+    fixture.hostPlatform = "win32";
+    const invoke = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      if (args[2][0].op === "control")
+        throw new Error("DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED");
+      return invoke(...args);
+    });
+    await viewerMessage({ type: "ready" });
+    expect(requests()).toContainEqual({ op: "control", lease: "lease", enabled: true });
+    expect(host.textContent).toContain("remoteDesktop.lockScreenServiceRequired");
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+    expect(requests().filter((r) => r.op === "control")).toHaveLength(1);
+
+    fixture.invoke.mockImplementation(invoke);
+    await act(async () => button("connect").click());
+    expect(requests().filter((r) => r.op === "control")).toHaveLength(2);
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(2);
+    expect(host.textContent).not.toContain("remoteDesktop.lockScreenServiceRequired");
   });
 
   it("times out while waiting for the first frame and ignores late presentation", async () => {
@@ -7194,6 +7217,143 @@ describe("remote desktop controls", () => {
     expect(badge()).toContain("0 KB/s");
     expect(badge()).not.toContain("remoteDesktop.frameTime");
   });
+  describe("the network tick", () => {
+    const commits: string[] = [];
+    const page = (
+      <Profiler
+        id="remoteDesktopSession"
+        onRender={(_id, phase) => {
+          commits.push(phase);
+        }}
+      >
+        <RemoteDesktopScreen />
+      </Profiler>
+    );
+    const posts = () => sent().filter((m) => m.type === "networkStatus");
+    const badge = () => posts().at(-1)?.text;
+    const observe = async (run: () => Promise<unknown>) => {
+      const since = commits.length;
+      const view = fixture.webViewProps;
+      await act(run);
+      return {
+        commits: commits.slice(since),
+        rendered: fixture.webViewProps !== view,
+      };
+    };
+    const settle = (ms: number) =>
+      observe(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    const tick = (data: object) =>
+      observe(async () => {
+        fixture.message!({
+          nativeEvent: { data: JSON.stringify({ epoch: "lease", ...data }) },
+        });
+      });
+    const starts = () => requests().filter((r) => r.op === "start").length;
+    const open = async (size = { width: 390, height: 844 }) => {
+      act(() => root.unmount());
+      fixture.size = size;
+      root = createRoot(host);
+      act(() => root.render(page));
+      const before = starts();
+      await viewerMessage({ type: "ready" });
+      for (let waited = 0; starts() === before && waited < 50; waited++)
+        await settle(100);
+      expect(starts()).toBe(before + 1);
+      await viewerMessage({ type: "framePresented" });
+    };
+    const goLive = async (size?: { width: number; height: number }) => {
+      await open(size);
+      await viewerMessage({ type: "streaming" });
+      await settle(2000);
+    };
+    const reading = (latencyMs: number) => ({
+      type: "network",
+      transport: "direct",
+      bytesPerSecond: 125000,
+      latencyMs,
+    });
+
+    it("does not render again while the network tick repeats its readings", async () => {
+      await goLive();
+      expect((await tick(reading(40))).commits.length).toBeGreaterThan(0);
+      expect(badge()).toContain("125 KB/s · 40 ms");
+      expect(await tick(reading(40))).toEqual({ commits: [], rendered: false });
+      expect(await tick(reading(40))).toEqual({ commits: [], rendered: false });
+      expect(badge()).toContain("125 KB/s · 40 ms");
+    });
+
+    it("keeps steady readings fresh so the five second staleness rule leaves them alone", async () => {
+      await goLive();
+      await tick(reading(40));
+      for (let second = 0; second < 8; second++) {
+        await settle(1000);
+        expect(badge()).toContain("125 KB/s · 40 ms");
+        await tick(reading(40));
+      }
+      expect(badge()).toContain("125 KB/s · 40 ms");
+      await settle(6000);
+      expect(badge()).toBe("remoteDesktop.directConnection\n— KB/s");
+    });
+
+    it("keeps the badge honest when the latency changes without rendering the session", async () => {
+      await goLive();
+      await tick(reading(40));
+      expect(badge()).toContain("40 ms");
+      const changed = await tick(reading(90));
+      expect(changed).toEqual({ commits: ["update"], rendered: false });
+      expect(badge()).toContain("125 KB/s · 90 ms");
+    });
+
+    it("does not render for a network tick while the badge has nothing to show in landscape", async () => {
+      await goLive({ width: 844, height: 390 });
+      expect(posts()).toEqual([]);
+      expect(
+        await tick({ type: "network", transport: "relay", bytesPerSecond: 1000, latencyMs: 40 }),
+      ).toEqual({ commits: [], rendered: false });
+      expect(
+        await tick({ type: "network", transport: "relay", bytesPerSecond: 9000, latencyMs: 70 }),
+      ).toEqual({ commits: [], rendered: false });
+      expect(posts()).toEqual([]);
+    });
+
+    it("opens the landscape badge for receive quality and then leaves the session alone", async () => {
+      await goLive({ width: 844, height: 390 });
+      const quality = (decodedFps: number, packetLossPercent: number) => ({
+        type: "network",
+        transport: "direct",
+        bytesPerSecond: 1000,
+        latencyMs: 40,
+        decodedFps,
+        packetLossPercent,
+      });
+      expect(posts()).toEqual([]);
+      expect((await tick(quality(30, 0))).commits.length).toBeGreaterThan(0);
+      expect(badge()).toContain("30 FPS");
+      expect(await tick(quality(31, 0.5))).toEqual({ commits: ["update"], rendered: false });
+      expect(badge()).toContain("31 FPS · remoteDesktop.packetLoss 0.5%");
+    });
+
+    it("does not render again for an idle screenshot relay once its readings settle", async () => {
+      const original = fixture.invoke.getMockImplementation()!;
+      let jpeg: string | null = "a".repeat(4000);
+      fixture.invoke.mockImplementation((...args) =>
+        args[2][0].op === "frame"
+          ? Promise.resolve({ jpeg, cursor: null })
+          : original(...args),
+      );
+      await open();
+      await settle(3000);
+      expect(badge()).toContain("KB/s · 0 ms");
+      jpeg = null;
+      await settle(6000);
+      expect(badge()).toBe("remoteDesktop.screenshotRelay\n0 KB/s");
+      expect(await settle(1000)).toEqual({ commits: [], rendered: false });
+      expect(await settle(1000)).toEqual({ commits: [], rendered: false });
+      expect(badge()).toBe("remoteDesktop.screenshotRelay\n0 KB/s");
+    });
+  });
   it("asks for a secure connection rather than an upgrade when the channel requires encryption", async () => {
     fixture.invoke.mockRejectedValue(
       Object.assign(new Error("Encrypted transport required"), { code: "CHANNEL_NOT_ALLOWED" }),
@@ -8395,6 +8555,39 @@ describe("remote desktop controls", () => {
       const events = [true, false].map((down) => ({ kind: "button", button: 0, down, x: 0.5, y: 0.4 }));
       await viewerMessage({ type: "input", sequence: 1, events });
       expect(fixture.nativeInput).toHaveBeenCalledWith(expect.objectContaining({ events }));
+    });
+    it("opens the phone keyboard in a handoff from its button or a tapped field", async () => {
+      prepareHandoff();
+      const original = fixture.invoke.getMockImplementation()!;
+      fixture.invoke.mockImplementation(async (...args) => {
+        const { op, sequence } = args[2][0];
+        if (op === "editableClick") return { editable: sequence === 2 };
+        const result = await original(...args);
+        return op === "capabilities" ? { ...result, editableClick: true } : result;
+      });
+      await act(async () => root.render(
+        <RemoteDesktopSession deviceId="computer" deviceName="Mac" handoff="req1" focused onBack={vi.fn()} />,
+      ));
+      await connect();
+      const panel = () => host.querySelector('[data-testid="remoteDesktop.keyboardPanel"]');
+      const enabled = () => sent().filter((m) => m.type === "keyboard").at(-1)?.enabled;
+      expect(button("keyboard").disabled).toBe(false);
+      act(() => button("keyboard").click());
+      expect(panel()).not.toBeNull();
+      expect(enabled()).toBe(true);
+      act(() => button("close").click());
+      expect(panel()).toBeNull();
+      const tap = async (sequence: number) => {
+        await viewerMessage({ type: "input", sequence, fieldTap: true, events: [true, false].map((down) => (
+          { kind: "button", button: 0, down, x: 0.5, y: 0.4 }
+        )) });
+        await act(async () => vi.advanceTimersByTimeAsync(120));
+      };
+      await tap(1);
+      expect(panel()).toBeNull();
+      await tap(2);
+      expect(panel()).not.toBeNull();
+      expect(enabled()).toBe(true);
     });
     it("enters without a separate control request", async () => {
       autoControl();
@@ -9960,6 +10153,87 @@ describe("live screen controls", () => {
       type: "events",
       events: [{ kind: "press", button: "posture-flat" }],
     });
+  });
+
+  it("shows the latency of a live screen in its status line", async () => {
+    await open();
+    openPanel();
+    await viewerMessage({ type: "streaming" });
+    expect(host.textContent).toContain("remoteDesktop.live");
+    const tick = async (latencyMs: number) => {
+      const view = fixture.webViewProps;
+      await viewerMessage({ type: "network", transport: "direct", bytesPerSecond: 1000, latencyMs });
+      return fixture.webViewProps !== view;
+    };
+    expect(await tick(40.4)).toBe(true);
+    expect(host.textContent).toContain("remoteDesktop.live · 40 ms");
+    expect(await tick(40.49)).toBe(false);
+    expect(host.textContent).toContain("remoteDesktop.live · 40 ms");
+    expect(await tick(90)).toBe(true);
+    expect(host.textContent).toContain("remoteDesktop.live · 90 ms");
+    expect(host.textContent).not.toContain("40 ms");
+  });
+
+  it("names a live screen's video latency as a network round trip for screen readers", async () => {
+    await open();
+    openPanel();
+    const named = () =>
+      [...host.querySelectorAll("[aria-label]")].filter((element) =>
+        element.getAttribute("aria-label")!.includes("remoteDesktop.networkRoundTrip"),
+      );
+    await viewerMessage({ type: "streaming" });
+    expect(named()).toHaveLength(0);
+    for (const transport of ["video", "direct", "relay"]) {
+      await viewerMessage({ type: "network", transport, latencyMs: 40 });
+      expect(named()).toHaveLength(1);
+      expect(named()[0].getAttribute("aria-label")).toBe(
+        "remoteDesktop.live · remoteDesktop.networkRoundTrip",
+      );
+      expect(named()[0].textContent).toBe("remoteDesktop.live · 40 ms");
+    }
+    await viewerMessage({ type: "network", transport: "direct" });
+    expect(named()).toHaveLength(0);
+    await viewerMessage({ type: "network", transport: "direct", latencyMs: 40 });
+    await viewerMessage({ type: "fallback" });
+    expect(named()).toHaveLength(0);
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(named()).toHaveLength(0);
+  });
+
+  it("names screenshot latency as frame fetch time while a quality change falls back to screenshots", async () => {
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const op = args[2][0].op;
+      if (op === "frame")
+        return new Promise((resolve) => setTimeout(() => resolve({ jpeg: "QUJD" }), 40));
+      const result = await original(...args);
+      return op === "capabilities" ? { ...result, videoSettings: true } : result;
+    });
+    await open();
+    openPanel();
+    const names = () =>
+      [...host.querySelectorAll("[aria-label]")]
+        .map((element) => element.getAttribute("aria-label")!)
+        .filter((label) => label.startsWith("remoteDesktop.live ·"));
+    await viewerMessage({ type: "streaming" });
+    await viewerMessage({ type: "network", transport: "direct", latencyMs: 40 });
+    expect(names()).toEqual(["remoteDesktop.live · remoteDesktop.networkRoundTrip"]);
+    await act(async () => control("liveScreen.settings")!.click());
+    await act(async () =>
+      host
+        .querySelector<HTMLButtonElement>('[aria-label="remoteDesktop.hd"]')!
+        .click(),
+    );
+    expect(sent().findLast((m) => m.type === "videoSettings")).toBeTruthy();
+    expect(names()).toEqual([]);
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    await act(async () => button("close").click());
+    openPanel();
+    expect(host.textContent).toContain("remoteDesktop.live · 40 ms");
+    expect(names()).toEqual(["remoteDesktop.live · remoteDesktop.frameFetchTime"]);
+    await viewerMessage({ type: "streaming" });
+    await viewerMessage({ type: "network", transport: "relay", latencyMs: 40 });
+    expect(names()).toEqual(["remoteDesktop.live · remoteDesktop.networkRoundTrip"]);
   });
 
   describe("the device shape in a heartbeat", () => {
