@@ -20,6 +20,8 @@ export default {
       data: { ...thread, messages: 1200, entryReadSequence: '200', unreadBacklog: true } },
     'expanded-topic': { about: 'Return to the same line deep inside an expanded topic',
       data: { ...group.cases['topic-mode'].data, entryReadSequence: '0' } },
+    'virtual-topic': { about: 'Keep a restored topic expanded when a long timeline recycles its row',
+      data: { ...group.cases['topic-mode'].data, entryReadSequence: '1', messages: 48 } },
     'unread-entry': { about: 'Open a multi-screen group directly at its first unread message',
       data: { ...thread, messages: 64, entryReadSequence: '16' } },
     'short-main-follow': { about: 'Upward input in a fitting main chat preserves follow when content grows',
@@ -64,13 +66,32 @@ export default {
       assert.deepEqual(await indicator.boundingBox(), initialIndicator, 'device status stays in the header');
       assert.equal(await page.locator('[data-controlled-banner-chip], [data-controlled-banner]').count(), 0);
     };
-    if (ui.case === 'expanded-topic') {
+    if (ui.case === 'expanded-topic' || ui.case === 'virtual-topic') {
       await page.getByTestId('bot-group-topic-expand').click();
       await page.getByTestId('bot-group-topic-collapse').waitFor();
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await timeline.evaluate(el => { el.scrollTop = 900; });
       await checkReadingPosition(page, timeline, ui);
       assert.equal(await page.getByTestId('bot-group-topic-collapse').count(), 1);
+      if (ui.case === 'virtual-topic') {
+        const topic = page.locator('[data-bot-group-message-id="t1"]');
+        const height = await topic.evaluate(el => el.offsetHeight);
+        const scrollAway = () => page.locator('[data-render-item-key="t24"]').evaluate(el => el.scrollIntoView({ block: 'center' }));
+        await scrollAway();
+        await page.locator('[data-render-item-key="t1"][data-message-placeholder]').waitFor({ state: 'attached' });
+        await timeline.evaluate(el => { el.scrollTop = 0; });
+        await topic.waitFor({ state: 'attached' });
+        await ui.capture('after-remount');
+        assert.equal(await topic.evaluate(el => el.offsetHeight), height, 'remount must preserve expanded topic height');
+        await topic.getByTestId('bot-group-topic-collapse').click();
+        await scrollAway();
+        await page.locator('[data-bot-group-message-id="t24"]').waitFor({ state: 'attached' });
+        await timeline.evaluate(el => { el.scrollTop = 0; });
+        await topic.getByTestId('bot-group-topic-expand').waitFor();
+        await page.getByTestId('leave-group').evaluate(el => el.click());
+        await page.getByTestId('return-group').click();
+        await topic.getByTestId('bot-group-topic-expand').waitFor();
+      }
       return;
     }
     if (ui.data.unreadBacklog) {
@@ -596,7 +617,7 @@ async function checkReadingPosition(page, timeline, ui) {
   });
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const before = await position();
-  if (ui.case === 'expanded-topic') assert.ok(before.id === 't1' && before.offset < -600 && before.offset > -1100);
+  if (ui.data.topicMode) assert.ok(before.id === 't1' && before.offset < -600 && before.offset > -1100);
   await ui.capture('before-session');
   await page.getByTestId('leave-group').evaluate(el => el.click());
   if (ui.case === 'read-elsewhere') {

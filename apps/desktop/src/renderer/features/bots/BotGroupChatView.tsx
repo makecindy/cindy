@@ -2512,7 +2512,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                     && isDataOwnerGenerationCurrent(readOwner.current) ? group.id : undefined}
                   pluginUi={pluginUi}
                   topicMode={messageEntryMode === 'topic'}
-                  initialTopicExpanded={message.id === resumeId && savedPosition?.topicExpanded}
+                  initialTopicExpanded={savedPosition?.topicExpanded && message.id === savedPosition.messageId}
                   message={message}
                   firstRow={timelineIndex === 0}
                   continued={timeline[timelineIndex - 1]?.kind !== 'work' && message.id !== firstUnreadId && (rowLayout?.continued ?? false)}

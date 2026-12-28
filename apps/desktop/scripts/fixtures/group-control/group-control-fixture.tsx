@@ -630,8 +630,14 @@ void mountPage({
     }
     let group = { ...groupFrom(data), ...(data.planRead ? { serverBacked: true, historyRevision: 'fixture-live', organizerBotId: 'b' } : {}) };
     if (data.topicMode && data.entryReadSequence) {
+      const followUps = Array.from({ length: Math.max(0, data.messages - group.messages.length) }, (_, i) => {
+        const sequence = group.messages.length + i + 1;
+        return message({ id: 't' + sequence, sequence, authorKind: 'bot', authorBotId: 'a', authorName: 'Aster',
+          isSelf: false, content: 'Follow-up ' + sequence, createdAt: T0 + (sequence + 8) * MINUTE });
+      });
       group.messages = [message({ id: 't1', sequence: 1, authorKind: 'bot', authorBotId: 'a', authorName: 'Aster',
-        isSelf: false, title: 'Weekly report', content: Array.from({ length: 80 }, (_, i) => 'Paragraph ' + (i + 1)).join('\n\n'), createdAt: T0 }), ...group.messages.slice(1)];
+        isSelf: false, title: 'Weekly report', content: Array.from({ length: 80 }, (_, i) => 'Paragraph ' + (i + 1)).join('\n\n'), createdAt: T0 }),
+        ...group.messages.slice(1), ...followUps];
     }
     if (data.effortFailure) {
       Object.assign(group, {
