@@ -361,6 +361,7 @@ interface TurnAccumulator {
   reservation?: GoalTurnReservation;
   terminalSubmitted?: boolean;
   usageTail?: { turnGeneration: number | undefined; awaitsDone: boolean };
+  countedSegment?: { turnGeneration: number | undefined };
   userDispatchPending: boolean;
   precedingTurn: { session: SessionLike; generation: number } | null;
   text: string;
@@ -1801,6 +1802,7 @@ export class GoalController {
     turn.reservation = undefined;
     turn.terminalSubmitted = false;
     turn.usageTail = undefined;
+    turn.countedSegment = undefined;
     turn.text = '';
     turn.sawToolUse = false;
     turn.tokensThisTurn = 0;
@@ -1987,6 +1989,8 @@ export class GoalController {
         return;
       }
       case 'status': {
+        if (turn.countedSegment && event.sessionTurnGeneration === turn.countedSegment.turnGeneration
+          && !isTurnContinuationBoundaryEvent(event)) return;
         countStatusUsage(turn, event);
         return;
       }
@@ -1994,6 +1998,9 @@ export class GoalController {
         if (isTurnContinuationBoundaryEvent(event)) return;
         countNativeUsage(turn, event, phase);
         if (phase === 'segment') {
+          if (turn.tokensThisTurn > turn.continuationTokens) {
+            turn.countedSegment = { turnGeneration: event.sessionTurnGeneration };
+          }
           turn.continuationTokens = turn.tokensThisTurn;
           return;
         }

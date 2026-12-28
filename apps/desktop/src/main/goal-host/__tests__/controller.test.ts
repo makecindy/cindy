@@ -6857,3 +6857,80 @@ describe('goal usage that arrives at the end of a turn', () => {
     }
   });
 });
+
+describe('goal usage of a Host silent-stop segment', () => {
+  type Phase = 'segment' | 'settled-segment';
+  const turn = (generation: number) => ({ sessionTurnGeneration: generation, turnScope: 'turn' as const });
+  const piDone = (tokens: number | null, generation = 1) => ({
+    ...turn(generation), type: 'done', source: 'pi', turnOrigin: { kind: 'goal' },
+    data: { type: 'pi/agent_settled', status: 'completed', result: '', silentStop: true,
+      ...(tokens === null ? {} : { usage: { inputTokens: tokens - 5, outputTokens: 5 } }) },
+  }) as AgentEvent;
+  const claudeDone = (generation = 1) => ({
+    ...turn(generation), type: 'done', source: 'claude-code', turnOrigin: { kind: 'goal' },
+    data: { silentStop: true },
+  }) as AgentEvent;
+  const idle = (source: 'pi' | 'claude-code', tokens: number, generation = 1) => ({
+    ...turn(generation), type: 'status', source, data: { status: 'Done', isRunning: false, tokenUsage: tokens },
+  }) as AgentEvent;
+
+  async function run(events: Array<[AgentEvent, Phase?] | 'continue'>) {
+    let generation = 1;
+    let observe: ((event: AgentEvent, phase?: Phase) => void) | undefined;
+    const h = makeController({
+      getDefaults: () => ({ ...DEFAULT_LIMITS, budgetTokens: 25 }),
+      withGoalTurn: (_id, signal, dispatch) => dispatch(h.session, signal, () => {}, () => {}, (_reserved, listener) => {
+        observe = listener;
+        return { session: h.session, get generation() { return generation; }, settled: Promise.resolve() };
+      }),
+    });
+    vi.spyOn(h.session, 'send').mockImplementation(async (message, rawOpts) => {
+      const opts = rawOpts as { onDispatching?: () => void; onTurnReserved?: (value: number) => void } | undefined;
+      h.session.sends.push({ content: typeof message === 'string' ? message : message.content });
+      opts?.onDispatching?.();
+      opts?.onTurnReserved?.(generation);
+      return { accepted: true };
+    });
+    await startGoal(h);
+    const writes = vi.spyOn(h.storage, 'update');
+    for (const step of events) {
+      if (step === 'continue') generation += 1;
+      else observe!(step[0], step[1]);
+    }
+    await vi.waitFor(async () => expect((await h.storage.get('s1'))?.turnsUsed).toBe(1));
+    await tick();
+    const recorded = writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined);
+    const state = await h.storage.get('s1');
+    await h.controller.dispose();
+    return { tokens: state?.tokensUsed, status: state?.status, writes: recorded.length };
+  }
+
+  const settled = (event: AgentEvent): [AgentEvent, Phase] => [event, 'settled-segment'];
+  it.each<{ name: string; tokens: number; events: Array<[AgentEvent, Phase?] | 'continue'> }>([
+    { name: 'Pi: done, status, settled', tokens: 17,
+      events: [[piDone(17), 'segment'], [idle('pi', 17)], settled(piDone(17))] },
+    { name: 'Pi: status, done, settled', tokens: 17,
+      events: [[idle('pi', 17)], [piDone(17), 'segment'], settled(piDone(17))] },
+    { name: 'Pi: done, status twice, settled', tokens: 17,
+      events: [[piDone(17), 'segment'], [idle('pi', 17)], [idle('pi', 17)], settled(piDone(17))] },
+    { name: 'Pi: status, done, status, settled', tokens: 17,
+      events: [[idle('pi', 17)], [piDone(17), 'segment'], [idle('pi', 17)], settled(piDone(17))] },
+    { name: 'Pi: done without a status', tokens: 17,
+      events: [[piDone(17), 'segment'], settled(piDone(17))] },
+    { name: 'Pi: done without usage, then status', tokens: 17,
+      events: [[piDone(null), 'segment'], [idle('pi', 17)], settled(piDone(null))] },
+    { name: 'Pi: done, status, next segment', tokens: 22,
+      events: [[piDone(17), 'segment'], [idle('pi', 17)], 'continue', [idle('pi', 5, 2)], [piDone(5, 2)]] },
+    { name: 'Pi: done, status, next silent stop', tokens: 22,
+      events: [[piDone(17), 'segment'], [idle('pi', 17)], 'continue',
+        [piDone(5, 2), 'segment'], [idle('pi', 5, 2)], settled(piDone(5, 2))] },
+    { name: 'Pi: done without a status, next segment with status only', tokens: 22,
+      events: [[piDone(17), 'segment'], 'continue', [idle('pi', 5, 2)], [piDone(null, 2)]] },
+    { name: 'Claude: status, done, settled', tokens: 17,
+      events: [[idle('claude-code', 17)], [claudeDone(), 'segment'], settled(claudeDone())] },
+    { name: 'Claude: status, done, next segment', tokens: 22,
+      events: [[idle('claude-code', 17)], [claudeDone(), 'segment'], 'continue', [idle('claude-code', 5, 2)], [claudeDone(2)]] },
+  ])('counts $name once', async ({ tokens, events }) => {
+    expect(await run(events)).toEqual({ tokens, status: 'active', writes: 1 });
+  });
+});
