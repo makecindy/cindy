@@ -94,13 +94,19 @@ describe('htmlToText', () => {
   });
 
   it('tracks nested templates without interpreting text children as markup', () => {
-    for (const name of ['script', 'style', 'textarea', 'title', 'noscript', 'iframe', 'xmp', 'noembed']) {
+    for (const name of ['script', 'style', 'textarea', 'title', 'noscript', 'iframe', 'xmp', 'noembed', 'noframes']) {
       const child = `<${name}>const open = "<!--";</${name}>`;
       expect(htmlToText(`<template>${child}</template><p>Article</p>`).text).toBe('Article');
       expect(htmlToText(`<template><template>${child}</template>hidden</template>Tail`).text).toBe('Tail');
     }
     expect(htmlToText('<textarea><script> example</textarea><p>Tail</p>').text).toBe('<script> example\nTail');
     expect(htmlToText('<template><script>"</template>"</script>hidden</template>Tail').text).toBe('Tail');
+  });
+
+  it('treats HTML noframes contents as raw text', () => {
+    expect(htmlToText('<noframes><script>example</noframes><p>Article</p>').text).toBe('<script>example\nArticle');
+    expect(htmlToText('<template><noframes><script>example</noframes></template><p>Article</p>').text).toBe('Article');
+    expect(htmlToText('<noframes><script>hidden</script>Article</noframes>', undefined, true).text).toBe('Article');
   });
 
   it('skips XHTML processing instructions before the root and inside the body', () => {
@@ -341,6 +347,22 @@ describe('htmlToText', () => {
     expect(htmlToText('<math><mtext><li><ul><li>a</li></ul><mglyph><textarea><!--</textarea></mglyph></li></mtext></math><p>Article</p>').text).toBe('Article');
   });
 
+  it('implicitly closes in-scope buttons, anchors, nobr and options inside HTML integration points', () => {
+    for (const body of [
+      '<button>a<button>b</button>',
+      '<button><span>a<button>b</button>',
+      '<a href="x">a<a href="y">b</a>',
+      '<a href="x"><span>a<a href="y">b</a>',
+      '<nobr>a<nobr>b</nobr>',
+      '<nobr><span>a<nobr>b</nobr>',
+      '<option>a<option>b</option>',
+    ]) {
+      expect(htmlToText(`<math><mtext>${body}<mglyph><script/></mglyph></mtext></math><p>Article</p>`).text).toBe('Article');
+    }
+    expect(htmlToText('<math><mtext><button><table><tr><td><button>b</button><mglyph><textarea><!--</textarea></mglyph></td></tr></table></button></mtext></math><p>Article</p>').text).toBe('Article');
+    expect(htmlToText('<math><mtext><a href="x"><table><tr><td><a href="y">b</a><mglyph><textarea><!--</textarea></mglyph></td></tr></table></a></mtext></math><p>Article</p>').text).toBe('Article');
+  });
+
   it('leaves foreign content only for font tags with presentation attributes', () => {
     for (const attributes of ['color=red', 'FACE="serif"', 'size', "id='x' size=3"]) {
       const page = `<svg><font ${attributes}><textarea><!--</textarea></font></svg><p>Article</p>`;
@@ -421,6 +443,8 @@ describe('htmlToText', () => {
       '<svg><desc>' + '<desc>'.repeat(40_000) + '</x>'.repeat(60_000),
       fill('<math><mrow><mtext></mrow><script/></math>'),
       fill('<math><mtext><h1>a<h2>b</h2><mglyph><script/></mglyph></mtext></math>'),
+      fill('<noframes><script>example</noframes>'),
+      fill('<math><mtext><button>a<button>b</button><mglyph><script/></mglyph></mtext></math>'),
       '<svg>' + '<g>'.repeat(60_000) + '</x>'.repeat(60_000),
       fill('<svg><font color=red><textarea><!--</textarea>'),
       '<plaintext>' + fill('<script>&amp;'),

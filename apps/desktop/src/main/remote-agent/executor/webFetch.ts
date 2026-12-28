@@ -162,7 +162,7 @@ function replaceElements(html: string, name: 'head' | 'title' | 'pre', render: (
 }
 
 const HIDDEN_ELEMENTS = new Set(['script', 'style', 'noscript', 'template', 'svg', 'iframe', 'object', 'canvas', 'math']);
-const RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'iframe', 'noscript', 'title', 'textarea', 'xmp', 'noembed']);
+const RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'iframe', 'noscript', 'title', 'textarea', 'xmp', 'noembed', 'noframes']);
 const HIDDEN_WHEN_UNCLOSED = new Set(['script', 'style', 'template']);
 
 function commentEnd(html: string, start: number, lastClose: number): number {
@@ -288,6 +288,9 @@ interface ChildNode {
   headingInScope?: ChildNode;
   liInScope?: ChildNode;
   dtInScope?: ChildNode;
+  buttonInScope?: ChildNode;
+  aInScope?: ChildNode;
+  nobrInScope?: ChildNode;
   parent?: ChildNode;
   previous?: ChildNode;
 }
@@ -375,6 +378,9 @@ function pushChild(owner: Opening, name: string): void {
     headingInScope: htmlMode && !scopeBarrier ? prev?.headingInScope : undefined,
     liInScope: htmlMode && !specialBarrier && name !== 'dd' && name !== 'dt' ? prev?.liInScope : undefined,
     dtInScope: htmlMode && !specialBarrier && name !== 'li' ? prev?.dtInScope : undefined,
+    buttonInScope: htmlMode && !scopeBarrier ? prev?.buttonInScope : undefined,
+    aInScope: htmlMode && !scopeBarrier ? prev?.aInScope : undefined,
+    nobrInScope: htmlMode && !scopeBarrier ? prev?.nobrInScope : undefined,
     parent: prev,
     previous: latest.get(name),
   };
@@ -383,6 +389,9 @@ function pushChild(owner: Opening, name: string): void {
     else if (HEADINGS.has(name)) node.headingInScope = node;
     else if (name === 'li') node.liInScope = node;
     else if (name === 'dd' || name === 'dt') node.dtInScope = node;
+    else if (name === 'button') node.buttonInScope = node;
+    else if (name === 'a') node.aInScope = node;
+    else if (name === 'nobr') node.nobrInScope = node;
   }
   owner.childTop = node;
   latest.set(name, node);
@@ -507,6 +516,10 @@ function dropHidden(html: string, xhtml: boolean): string {
     if (!closing && !xhtml && currentSpace === 'html' && top?.childTop) {
       if (name === 'li' && top.childTop.liInScope) popChildThrough(top, top.childTop.liInScope);
       else if ((name === 'dd' || name === 'dt') && top.childTop.dtInScope) popChildThrough(top, top.childTop.dtInScope);
+      else if (name === 'button' && top.childTop.buttonInScope) popChildThrough(top, top.childTop.buttonInScope);
+      else if (name === 'a' && top.childTop.aInScope) popChildThrough(top, top.childTop.aInScope);
+      else if (name === 'nobr' && top.childTop.nobrInScope) popChildThrough(top, top.childTop.nobrInScope);
+      else if ((name === 'option' || name === 'optgroup') && top.childTop.name === 'option') popChild(top);
       if (top.childTop?.pInScope && P_CLOSERS.has(name)) popChildThrough(top, top.childTop.pInScope);
       if (top.childTop && HEADINGS.has(name) && HEADINGS.has(top.childTop.name)) popChild(top);
     }
