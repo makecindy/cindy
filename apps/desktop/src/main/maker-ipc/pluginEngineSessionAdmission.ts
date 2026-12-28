@@ -37,6 +37,12 @@ function pluginEngineModelOffMessage(name: string): string {
   return `${name} 的这个模型已在「设置 → 模型供应商」中关闭。请重新选择模型。`;
 }
 
+function xdHostModelAliases(modelId: string): string[] {
+  const trimmed = modelId.trim();
+  const stripped = trimmed.startsWith('xd/') ? trimmed.slice('xd/'.length) : trimmed;
+  return [...new Set([trimmed, stripped, `xd/${stripped}`])];
+}
+
 function assertHostRoutedModelEnabled(
   hostProviderId: string,
   modelId: string,
@@ -47,7 +53,10 @@ function assertHostRoutedModelEnabled(
     throw new SessionModelUnavailableError('所选模型供应商已在「设置 → 模型供应商」中停用。启用后才能用它运行任务。');
   }
   const modelIds = isXaiSubscriptionProviderId(hostProviderId)
-    ? xaiSubscriptionModelAliases(modelId, hostProviderId) : [modelId];
+    ? xaiSubscriptionModelAliases(modelId, hostProviderId)
+    : hostProviderId === 'xd'
+      ? xdHostModelAliases(modelId)
+      : [modelId];
   for (const mid of modelIds) {
     if (isModelDisabled(hostModelAccess, hostProviderId, mid)) {
       throw new SessionModelUnavailableError('所选模型已在「设置 → 模型供应商」中关闭。请重新选择模型。');
