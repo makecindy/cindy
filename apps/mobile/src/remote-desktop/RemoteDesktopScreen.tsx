@@ -918,7 +918,6 @@ export function RemoteDesktopSession({
     [request],
   );
   const updateLockOnExit = (enabled: boolean) => {
-    if (viewOnlyRef.current) return;
     setLockOnExit(enabled);
     exitLockPolicy.current = enabled;
     exitLock.current = enabled && caps?.lockOnExit === true;
@@ -928,7 +927,6 @@ export function RemoteDesktopSession({
       });
   };
   const updateIdleTimeout = (minutes: number) => {
-    if (viewOnlyRef.current) return;
     setIdleTimeoutMinutes(minutes);
     idleTimeoutPolicy.current = minutes;
     const current = active.current;
@@ -3001,7 +2999,6 @@ export function RemoteDesktopSession({
     applyPending = false,
     forceMediaRebuild = false,
   ) => {
-    if (viewOnlyRef.current) return;
     const settings = { ...videoSettingsRef.current, ...patch };
     const audioChanged = settings.audio !== videoSettingsRef.current.audio;
     if (!active.current || (!forceMediaRebuild && !caps?.videoSettings)) return;
@@ -3743,6 +3740,7 @@ export function RemoteDesktopSession({
     caps?.resolutionRestore,
     caps?.viewerDisplay,
     fittedDisplay,
+    viewOnlySelected,
   ]);
   useEffect(() => {
     if (
@@ -3777,6 +3775,7 @@ export function RemoteDesktopSession({
     lease?.controlling,
     settingBusy,
     keyboard,
+    viewOnlySelected,
   ]);
 
   const toggleFitDisplay = () => {

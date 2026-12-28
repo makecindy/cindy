@@ -1890,6 +1890,17 @@ describe("remote desktop controls", () => {
     expect(requests().filter((r) => r.op === "control")).toHaveLength(controls);
     expect(button("viewOnly").getAttribute("aria-selected")).toBe("false");
   });
+  it("keeps phone-side sound changes working while viewing only", async () => {
+    fixture.nativeMedia = true;
+    fixture.systemAudio = true;
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    act(() => button("operations").click());
+    await act(async () => button("viewOnly").click());
+    fixture.post.mockClear();
+    await act(async () => button("sound").click());
+    expect(sent()).toContainEqual(expect.objectContaining({ type: "videoSettings" }));
+  });
   it("keeps native PiP available after muting, restoring fullscreen and disabling PiP", async () => {
     fixture.nativeMedia = true;
     fixture.systemAudio = true;
@@ -4091,6 +4102,41 @@ describe("remote desktop controls", () => {
       );
     },
   );
+
+  it("does not send display changes while viewing only and resumes them after control returns", async () => {
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "capabilities")
+        return {
+          ...(await original(...args)),
+          viewerDisplay: true,
+          viewerDisplayRestore: true,
+          resolutionRestore: true,
+          displayModes: true,
+        };
+      if (request.op === "displayModes")
+        return [
+          { id: "current", width: 1920, height: 1080, current: true },
+          { id: "4k", width: 3840, height: 2160, current: false },
+        ];
+      return original(...args);
+    });
+    await connect();
+    act(() => button("operations").click());
+    await act(async () => button("viewOnly").click());
+    await act(async () => button("displaySettings").click());
+    const before = requests().length;
+    expect(button("resolution").disabled).toBe(true);
+    await act(async () => button("resolution").click());
+    expect(requests()).toHaveLength(before);
+    act(() => button("back").click());
+    expect(button("fitViewerDisplay").disabled).toBe(true);
+    await act(async () => button("fitViewerDisplay").click());
+    expect(requests()).toHaveLength(before);
+    await act(async () => button("viewOnly").click());
+    expect(button("fitViewerDisplay").disabled).toBe(false);
+  });
 
   it.each([
     ["host kept the stream", true, true],

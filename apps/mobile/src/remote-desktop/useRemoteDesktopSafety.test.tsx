@@ -246,6 +246,17 @@ it("does not start or resume automatic clipboard sync in view-only mode", async 
   expect(h.tick).toHaveBeenCalledTimes(1);
 });
 
+it("keeps selected host protection active in view-only mode", async () => {
+  caps.privacyScreen = true;
+  caps.hostMute = true;
+  h.privacy = true;
+  h.hostMute = true;
+  await act(async () => root.render(createElement(Probe, { viewOnly: true })));
+  expect(h.request.mock.calls.map(([message]) => message.op)).toEqual(
+    expect.arrayContaining(["privacyScreen", "hostMute"]),
+  );
+});
+
 it("pauses background polling while manual clipboard work runs and resumes afterward", async () => {
   await act(async () => root.render(createElement(Probe)));
   expect(h.tick).toHaveBeenCalledTimes(1);

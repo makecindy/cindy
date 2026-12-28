@@ -115,7 +115,6 @@ export function useRemoteDesktopSafety(
     if (protectedDesktop) return;
     if (
       !lease?.controlling ||
-      viewOnly ||
       !connected ||
       !privacyLoaded ||
       !caps?.privacyScreen
@@ -146,7 +145,6 @@ export function useRemoteDesktopSafety(
   }, [
     lease?.lease,
     lease?.controlling,
-    viewOnly,
     connected,
     privacy,
     privacyLoaded,
@@ -159,7 +157,6 @@ export function useRemoteDesktopSafety(
     setHostMuteNotice(null);
     if (
       !lease?.controlling ||
-      viewOnly ||
       !connected ||
       !hostMuteLoaded ||
       caps?.hostMute !== true
@@ -183,7 +180,6 @@ export function useRemoteDesktopSafety(
   }, [
     lease?.lease,
     lease?.controlling,
-    viewOnly,
     connected,
     hostMute,
     hostMuteLoaded,
@@ -254,8 +250,10 @@ export function useRemoteDesktopSafety(
         request: guardedRequest,
         localVersion: () => remotePresentation!.clipboardVersion!(),
         readLocal: () => remotePresentation!.readClipboard!(),
-        writeLocal: (json, version) =>
-          remotePresentation!.syncClipboard!(json, version),
+        writeLocal: (json, version) => {
+          check();
+          return remotePresentation!.syncClipboard!(json, version);
+        },
       },
       syncBaseline.current.value,
     );
