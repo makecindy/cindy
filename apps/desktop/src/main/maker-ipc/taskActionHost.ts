@@ -20,6 +20,7 @@ import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { activeSharedGuestTurnToken } from '../maker-host/sharedGuestTurnRegistry.js';
 import { watchCredentialGrantRevocation } from '../remote-agent/executor/credentialGrants.js';
+import { captureSessionPermissionRevision } from './sessionPermissionChange.js';
 import {
   admitTaskAction,
   isolateTaskActionAuthorizer,
@@ -340,6 +341,7 @@ export function createDesktopTaskActionAuthorizer(deps: {
         }
         const sendingSession = deps.getSession(sessionId);
         const privateReturn = caller.privateTopicTarget && caller.source === 'desktop';
+        const revisionCurrent = privateReturn ? captureSessionPermissionRevision(sessionId) : undefined;
         const permissionGeneration = privateReturn ? sendingSession?.stablePermissionModeState?.generation : undefined;
         const planGeneration = privateReturn ? sendingSession?.stablePlanModeState?.generation : undefined;
         const channelScope = readChannelToolScope({
@@ -407,7 +409,8 @@ export function createDesktopTaskActionAuthorizer(deps: {
         const runtimePermissionApplies =
           evaluateTaskActionPolicy(subject, { action: call, permission }).verdict === 'allow-runtime-permissions';
         const assertPermissionCurrent = () => {
-          if ((privateReturn || (runtimePermissionApplies && !receiptRoute)) && permission?.isCurrent?.() !== true)
+          if (revisionCurrent?.() === false ||
+            ((privateReturn || (runtimePermissionApplies && !receiptRoute)) && permission?.isCurrent?.() !== true))
             throw expired('The task permission changed.');
         };
         const useRuntimePermissions = policyVerdict.verdict === 'allow-runtime-permissions';
@@ -465,8 +468,8 @@ export function createDesktopTaskActionAuthorizer(deps: {
           if (sharedGuestActive && deps.sharedTaskGuestsMayDelegate?.() !== true)
             throw expired('Guest delegation was revoked.');
         };
-        const assertSenderCurrent = privateReturn ? () => {
-          if (!sendingSession || !permission) throw expired('The task permission changed.');
+        const assertSenderCurrent = revisionCurrent ? () => {
+          if (!revisionCurrent() || !sendingSession || !permission) throw expired('The task permission changed.');
           const current = deps.getSession(sessionId);
           const check = (session: TaskActionSession) => {
             const stopping = session.stoppingDeliveryState;

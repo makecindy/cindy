@@ -25,6 +25,8 @@ import {
   copyTaskActionDeliveryCallbacks, hasTaskActionAuthorization, isTaskActionAdmittedByReceiptRoute,
   readPersistedLocalTaskActionAuth, readTaskActionDispatchReceipt, taskActionInputGuard, type TaskActionDeliveryGuard,
 } from '../taskActionAuthorization.js';
+import { commitSessionPermissionModeWith, createSetSessionPermissionMode, createSetSessionPlanMode } from '../sessionPermissionSettings.js';
+import { tx as runWorkerTx } from '../../localDb/worker/opHandlers/tx.js';
 import { createDesktopTaskActionAuthorizer } from '../taskActionHost.js';
 import { resolveGhostFsSessionSnapshot } from '../ghostFsSessionSnapshot.js';
 import { capturePrivateTopicTaskReturn } from '../privateTopicTaskReturnCore.js';
@@ -1104,7 +1106,8 @@ describe('private topic delivery ownership between bots', () => {
     sqlite.exec(`
       CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, cleared_at INTEGER,
         created_at INTEGER DEFAULT 2000, created_by_session TEXT, orca_role TEXT, parent_session_id TEXT,
-        forked_at_message_id TEXT, agent_device_id TEXT, permission_mode TEXT DEFAULT 'auto', plan_mode_enabled INTEGER DEFAULT 0);
+        forked_at_message_id TEXT, agent_device_id TEXT, permission_mode TEXT DEFAULT 'auto', plan_mode_enabled INTEGER DEFAULT 0,
+        agent_kind TEXT DEFAULT 'cc', scheduled_model_baseline TEXT, updated_at INTEGER DEFAULT 0);
       CREATE TABLE schedules (id TEXT PRIMARY KEY, target_session_id TEXT, created_at INTEGER);
       CREATE TABLE schedule_runs (session_id TEXT, schedule_id TEXT REFERENCES schedules(id));
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
@@ -1134,7 +1137,11 @@ describe('private topic delivery ownership between bots', () => {
     addThread('bot-b', 'b-root', 'b-thread-1', 'anchor-b1');
     const queryOne = vi.fn(async (sql: string, params: unknown[] = []) =>
       (sqlite.prepare(sql).get(...(params as Array<string | number>))));
-    const db = { drizzle: drizzle(sqlite), queryOne };
+    const db = {
+      drizzle: drizzle(sqlite), queryOne,
+      query: async (sql: string, params: string[]) => sqlite.prepare(sql).all(...params),
+      tx: async (name: string, args: unknown) => runWorkerTx(sqlite, { name, args } as never),
+    };
     const client = db as unknown as DbClient;
     setCurrentDbClient(client, 'private-topic-owner');
     onTestFinished(() => { clearCurrentDbClient(client); sqlite.close(); });
@@ -1368,11 +1375,7 @@ describe('private topic delivery ownership between bots', () => {
     },
   );
 
-  it.each(['closing', 'aborting', 'error', 'closed', 'replaced'].flatMap(state => [
-    { state, change: 'permission' }, { state, change: 'plan' },
-  ]))('rechecks a queued return after a $change change when the sender is $state', async ({ state, change }) => {
-    const { harness, setCreator } = privateTopicHarness();
-    setCreator(directCreator);
+  function startSender(state: string) {
     const finish = Promise.withResolvers<void>();
     const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
     let plan = false;
@@ -1390,6 +1393,15 @@ describe('private topic delivery ownership between bots', () => {
         },
       } as unknown as AgentSessionHandle,
     });
+    return { session, finish, logger };
+  }
+
+  it.each(['closing', 'aborting', 'error', 'closed', 'replaced'].flatMap(state => [
+    { state, change: 'permission' }, { state, change: 'plan' },
+  ]))('rechecks a queued return after a $change change when the sender is $state', async ({ state, change }) => {
+    const { harness, setCreator } = privateTopicHarness();
+    setCreator(directCreator);
+    const { session, finish } = startSender(state);
     const enqueue = async (receipt = false) => {
       const h = harness(session);
       session.onStatusChange(status => {
@@ -1430,6 +1442,60 @@ describe('private topic delivery ownership between bots', () => {
       await stopping.catch(() => undefined);
       if (state === 'aborting') await session.close();
     }
+  });
+
+  it.each(['unloaded', 'replaced'].flatMap(state => [
+    { state, change: 'permission' }, { state, change: 'plan' },
+  ]))('invalidates queued private returns on $change settings after sender is $state', async ({ state, change }) => {
+    const { sqlite, db, harness, setCreator } = privateTopicHarness();
+    setCreator(directCreator);
+    const id = 'task-plain';
+    const topic = 'a-thread-1';
+    const original = startSender(state);
+    const h = harness(original.session);
+    if (change === 'permission') h.input.dispatcherSessionId = undefined;
+    expect(await h.reply(topic, 'result')).toMatchObject({ ok: true });
+    const deliver = taskActionInputGuard(topic, await h.buildQueuedItem(h.queued()))!;
+    original.finish.resolve();
+    await original.session.close();
+    delete h.live[id];
+    const replacement = state === 'replaced' ? startSender(state) : undefined;
+    if (replacement) {
+      h.live[id] = replacement.session;
+      onTestFinished(async () => {
+        replacement.finish.resolve();
+        await replacement.session.close();
+      });
+    }
+    const ports = {
+      maker: { getSession: (key: string) => key === id ? replacement?.session : undefined },
+      assertPermissionSettingsEditable: async () => {}, markRemoteSettingPersistedInsideHandler() {},
+      log: original.logger, broadcastSessionPatched() {}, syncBotLinkedLanePermissions: async () => {},
+    };
+    const setPlan = createSetSessionPlanMode({ ...ports, persistSessionFields: async (key, patch) => {
+      sqlite.prepare('UPDATE sessions SET plan_mode_enabled = ? WHERE id = ?').run(Number(patch.planModeEnabled), key);
+    } });
+    const setPermission = createSetSessionPermissionMode({
+      commitSessionPermissionMode: (key, mode, remote) => commitSessionPermissionModeWith(ports, key, mode, remote),
+    });
+    const update = (key: string, changed: boolean) => change === 'plan'
+      ? setPlan(key, changed) : setPermission(key, changed ? 'ask' : 'auto');
+    sqlite.exec("INSERT INTO sessions (id,source,status) VALUES ('other','desktop','active')");
+    await update('other', true);
+    await update(id, false);
+    await expect(deliver()).resolves.toBeUndefined();
+    const read = db.queryOne.getMockImplementation()!;
+    db.queryOne.mockImplementationOnce(async (sql, params) => {
+      const row = await read(sql, params);
+      await update(id, true);
+      await update(id, false);
+      return row;
+    });
+    await expect(deliver()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    const fresh = harness(replacement?.session);
+    expect(await fresh.reply(topic, 'new result')).toMatchObject({ ok: true });
+    await expect(fresh.queued().taskActionDeliveryGuard()).resolves.toBeUndefined();
+    await expect(deliver()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
   });
 
   it.each(['permission', 'plan'] as const)('rejects a %s change during the queued private topic binding read', async change => {
