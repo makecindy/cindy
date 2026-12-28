@@ -1227,6 +1227,8 @@ describe('abnormal exit diagnosis guidance (issue #14800)', () => {
           expect(abnormalLine).toContain('Microsoft-Windows-Resource-Exhaustion-Detector');
         } else {
           expect(section).not.toContain('AppHang');
+          expect(section).toContain('A heartbeat gap alone cannot distinguish a main-process hang, native crash, or external kill');
+          expect(section).toContain('"failed to persist run marker"');
           expect(abnormalLine).toContain('OS crash/system logs');
           expect(abnormalLine).not.toContain('Windows WER');
           expect(abnormalLine).not.toContain('Event 2004');

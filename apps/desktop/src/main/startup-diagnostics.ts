@@ -659,20 +659,25 @@ export function formatAbnormalExitDiagnosis(
     platform === 'win32'
       ? 'A matching Windows WER (AppHang) report confirms the app stopped responding'
       : 'Check the crash dumps listed below and OS crash/system logs';
+  const timestampHint =
+    'align timestamps against lastHeartbeatAt and freeze/disappearance time rather than the restart time. ';
   const memoryHint = platform === 'win32'
     ? 'Check Event 2004 in Event Viewer -> Windows Logs -> System for Microsoft-Windows-Resource-Exhaustion-Detector ' +
       'and the crash dumps listed below (system commit/virtual memory exhaustion and top memory consumers). '
     : '';
+  const heartbeatHint =
+    'A heartbeat gap alone cannot distinguish a main-process hang, native crash, or external kill. ' +
+    'Check this PID\'s logs after lastHeartbeatAt for ' +
+    '"failed to persist run marker" and compare nearby [memory-usage] eventLoopDelayP99Ms and eventLoopDelayMaxMs samples. ';
   return (
     `[exit-diagnosis] previous run exited abnormally with NO exit record: pid=${marker.pid} ` +
     `v=${marker.version} startedAt=${marker.startedAt} lastHeartbeatAt=${marker.heartbeatAt} ` +
     `(${aliveSec !== null ? `alive at least ${aliveSec}s` : 'alive duration unknown'}` +
     `${beatIntervalSec !== null ? `, heartbeat interval ${beatIntervalSec}s` : ''}) — ` +
-    `cause unknown. ${evidenceHint}; align timestamps against lastHeartbeatAt and freeze/disappearance time ` +
-    `rather than the restart time. ${memoryHint}` +
-    `A heartbeat gap alone cannot distinguish a main-process hang, native crash, or external kill. ` +
-    `Check this PID's logs after lastHeartbeatAt for ` +
-    `"failed to persist run marker" and compare nearby [memory-usage] eventLoopDelayP99Ms and eventLoopDelayMaxMs samples. ` +
+    `cause unknown. ` +
+    (platform === 'win32'
+      ? `${evidenceHint}; ${timestampHint}${memoryHint}${heartbeatHint}`
+      : `${heartbeatHint}${evidenceHint}; ${timestampHint}`) +
     `If no matching evidence is found, the exit cause remains unknown.` +
     (platform === 'linux'
       ? ' On reproduction, record the Electron main process waitpid status from its parent to distinguish an exit code ' +
