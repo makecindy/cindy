@@ -11,6 +11,42 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    "bash -c '' 'git push'", "sh -c '' 'sudo a'", "zsh -lc 'true' 'a\ngit push'", "dash -c 'git' push",
+    "bash -c '' 'x; sudo a'", "bash -c 'true' 'x && git push'", "bash -c 'bash' -c 'sudo a'",
+    "bash -c 'bash' -c 'git push'", "bash -c -e '' 'git push'", "bash -c 'rm' -rf", "bash -c 'echo ok' _ 'git push'",
+  ])('ignores unused positional arguments: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    "bash -c '\"$@\"' _ git push", "bash -c '$0 $1' git push", "bash -c 'eval \"$1\"' _ 'git push'",
+    "bash -c '${1}' _ 'git push'", "bash -c '$*' _ git push", "bash -c 'git $1' _ push",
+    "bash -c 'rm \"$1\"' _ -rf", "bash -c $X 'git push'", "bash -c \"$X\" 'git push'",
+    "bash -c -e 'git push' _", "bash -c -o errexit 'git push' _", "sh -c 'git push' x",
+    "bash -c '' 'git push' && sudo a", "bash -c '' \"$(git push)\"",
+    "ssh host 'cd x; bash -c \"git push\"'", "bash -c 'eval \"$2\"' x y 'git push'", "bash -c 'git $@' _ push",
+    'pwsh -Command git push', 'powershell -c git push', 'cmd /c git push',
+  ])('checks shell payloads and arguments that may run: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    'rm -f -- --recursive', 'rm -- -rf', 'rm "--" -rf', 'rm -- -$flags', 'rm -- -r${force}',
+    'chmod 644 -- -R', 'chown user -- --recursive', 'git reset -- --hard', 'git -C dir reset HEAD -- --hard',
+    "bash -c 'rm -- -rf'",
+  ])('treats words after the option terminator as paths: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    'rm -rf -- x', 'rm -$flags -- x', 'rm -{r,f} -- x', 'rm -r${force} -- x', 'rm --recursive -- x',
+    'rm --file -rf', 'rm -- -rf && git push', 'rm -- $(git push)', 'rm > -- -rf x',
+    'chmod -R -- 755 x', 'chown -R -- user x', 'git reset --hard -- x', 'git reset --$mode -- x',
+  ])('keeps checking options before the terminator and other commands: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
     'rm -r dist', 'rm -rf dist', 'rm -fr dist', 'rm -Rf dist', 'rm -r -f dist', 'rm -f -r dist',
     'rm dist -rf', 'rm --recursive dist', 'rm --force --recursive dist', 'rm "-rf" dist', '\\rm -rf dist', '/bin/rm -rf dist',
     'rm \\\n  -rf \\\n  dist', 'rm -Recurse -Force dist',
@@ -164,6 +200,9 @@ describe('command risk', () => {
   });
 
   it.each([
+    ['unused arguments', "bash -c '' " + "'git push' ".repeat(20_000)],
+    ['positional references', "bash -c '" + '$1 '.repeat(30_000) + "' _ " + 'x'.repeat(60_000)],
+    ['paths after terminator', 'rm -- ' + '-rf '.repeat(50_000)],
     ['plain words', 'x '.repeat(100_000)],
     ['one long argument', 'x'.repeat(200_000)],
     ['spaces', `rm${' '.repeat(200_000)}x`],

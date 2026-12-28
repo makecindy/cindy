@@ -3,6 +3,7 @@ import { normalizeDisplayCommand } from './commandDisplay.js';
 interface ScanContext {
   depth: number;
   outputShown: boolean;
+  flattened?: boolean;
 }
 
 interface ShellCommand {
@@ -21,6 +22,7 @@ interface ShellFrame {
   word: string | null;
   command: ShellCommand;
   lastWords: string[];
+  redirectTarget?: boolean;
 }
 
 interface Heredoc {
@@ -36,6 +38,7 @@ interface ShellScript {
   heredocs: Heredoc[];
   grouped: boolean;
   complete: boolean;
+  fallbackText: string;
 }
 
 const MAX_LAUNCHER_DEPTH = 4;
@@ -99,9 +102,17 @@ function parseShellScript(text: string, literal = false): ShellScript {
   let quotesClose = true;
   let index = 0;
 
+  const wordEnds: number[] = [];
+  const fallbackParts: string[] = [];
+  let retainedStart = 0;
   const append = (part: string) => { frame.word = (frame.word ?? '') + part; };
   const endWord = () => {
-    if (frame.word !== null) frame.command.words.push(frame.word);
+    if (frame.word === null) return;
+    if (!frame.redirectTarget || frame.word !== '--') {
+      frame.command.words.push(frame.word);
+      if (frames.length === 1) wordEnds.push(index);
+    }
+    frame.redirectTarget = false;
     frame.word = null;
   };
   const endCommand = (pipesOutput = false) => {
@@ -110,6 +121,14 @@ function parseShellScript(text: string, literal = false): ShellScript {
     if (!command.words.length) {
       command.piped ||= pipesOutput;
       return;
+    }
+    if (frames.length === 1) {
+      const end = fixedScriptEnd(command, wordEnds);
+      if (end !== undefined) {
+        fallbackParts.push(text.slice(retainedStart, end));
+        retainedStart = index;
+      }
+      wordEnds.length = 0;
     }
     if (!frame.literal) commands.push(command);
     frame.lastWords = command.words;
@@ -160,6 +179,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
       const [, indent, single, double, escape, bare] = heredoc;
       awaitedHeredocs.push({ reader: command, end: single ?? double ?? bare!, indented: indent === '-', expands: escape === '', body: '' });
     } else if (!discarded) {
+      frame.redirectTarget = true;
       command.firstRedirect = Math.min(command.firstRedirect, command.words.length);
       command.mayStoreOutput ||= redirection[0].includes('>');
     }
@@ -250,7 +270,8 @@ function parseShellScript(text: string, literal = false): ShellScript {
     endCommand();
     leave();
   }
-  return { commands, heredocs, grouped, complete };
+  const fallbackText = complete && fallbackParts.length ? fallbackParts.join('') + text.slice(retainedStart) : text;
+  return { commands, heredocs, grouped, complete, fallbackText };
 }
 
 function splitAtSeparators(text: string, splitLines: boolean): ShellCommand[] {
@@ -316,11 +337,19 @@ function changesRecursively(word: string): boolean {
     || optionMayExpand(option);
 }
 
+function hasRiskyOption(args: readonly string[], matches: (word: string) => boolean): boolean {
+  for (const word of args) {
+    if (word === '--') break;
+    if (matches(word)) return true;
+  }
+  return false;
+}
+
 function isHighRiskGit(args: readonly string[]): boolean {
   const index = skipOptions(args, 0, GIT_OPTION_WITH_VALUE);
   const subcommand = args[index]?.toLowerCase() ?? '';
   return /^push\b/.test(subcommand)
-    || (/^reset\b/.test(subcommand) && args.slice(index).some((word) => /^--hard\b/i.test(word) || optionMayExpand(word)));
+    || (/^reset\b/.test(subcommand) && hasRiskyOption(args.slice(index + 1), (word) => /^--hard\b/i.test(word) || optionMayExpand(word)));
 }
 
 function commandsRunByFind(args: readonly string[], redirected: boolean): ShellCommand[] {
@@ -358,17 +387,63 @@ function onlyChecksSyntax({ words, firstRedirect }: ShellCommand): boolean {
   return checksOnly && (index < words.length || firstRedirect > words.length);
 }
 
-function launchedScript(name: string, args: readonly string[]): string | null {
-  const option = POSIX_SHELL.test(name) ? /^-[A-Za-z]*c[A-Za-z]*$/ : WINDOWS_SHELL.test(name) ? /^(?:-c(?:ommand)?|\/[ck])$/i : null;
-  let index = option ? args.findIndex((word) => option.test(word)) : -1;
-  if (index < 0) return null;
+function posixScriptIndex(args: readonly string[]): number {
+  let index = args.findIndex((word) => /^-[A-Za-z]*c[A-Za-z]*$/.test(word));
+  if (index < 0) return -1;
   index += 1;
   const isOption = (word = '') => /^[-+]/.test(word);
   const precedesOption = (position: number) => /^[$`{]/.test(args[position] ?? '') && isOption(args[position + 1]);
-  while (POSIX_SHELL.test(name) && (isOption(args[index]) || precedesOption(index))) {
+  while (isOption(args[index]) || precedesOption(index)) {
     index += /^[-+][A-Za-z]*[oO]$/.test(args[index]!) ? 2 : 1;
   }
-  return args.slice(index).join(' ');
+  return index < args.length ? index : -1;
+}
+
+const POSITIONAL_PARAMETER = /\$\{?[0-9@*]/;
+
+function mayUseArguments(args: readonly string[], index: number): boolean {
+  const script = args[index]!;
+  if (POSITIONAL_PARAMETER.test(script) || /^[$`{*?[]/.test(script)) return true;
+  for (let level = 0; level < MAX_LAUNCHER_DEPTH; level += 1) {
+    if (args[index + 1] !== '-c' || !POSIX_SHELL.test(commandName(args[index]!))) return false;
+    index += 2;
+  }
+  return true;
+}
+
+function fixedScriptEnd(command: ShellCommand, wordEnds: readonly number[]): number | undefined {
+  if (wordEnds.length < 4) return undefined;
+  const [head, ...args] = withoutPrefixes(command.words);
+  if (!head || !POSIX_SHELL.test(commandName(head))) return undefined;
+  const index = posixScriptIndex(args);
+  if (index < 0 || index + 1 === args.length || mayUseArguments(args, index)) return undefined;
+  const position = wordEnds.length - args.length + index;
+  return position < command.firstRedirect ? wordEnds[position] : undefined;
+}
+
+function launchedScripts(name: string, args: readonly string[], flattened: boolean): string[] {
+  if (WINDOWS_SHELL.test(name)) {
+    const index = args.findIndex((word) => /^(?:-c(?:ommand)?|\/[ck])$/i.test(word));
+    return index < 0 ? [] : [args.slice(index + 1).join(' ')];
+  }
+  if (!POSIX_SHELL.test(name)) return [];
+  const index = posixScriptIndex(args);
+  if (index < 0) return [];
+  const script = args[index]!;
+  if (flattened) return [args.slice(index).join(' ')];
+  if (index + 1 === args.length || !mayUseArguments(args, index)) return [script];
+
+  const values = args.slice(index + 1);
+  const candidates = [script, args.slice(index).join(' '), values.join(' ')];
+  if (POSITIONAL_PARAMETER.test(script)) {
+    const rest = values.slice(1).join(' ');
+    candidates.push(rest, values.join('\n'));
+    candidates.push(script.replace(/\$(?:([0-9@*])|\{(\d+|[@*])\})/, (token, bare, braced) => {
+      const key = bare ?? braced;
+      return key === '@' || key === '*' ? rest : values[Number(key)] ?? token;
+    }));
+  }
+  return candidates;
 }
 
 function isHighRiskInvocation(name: string, args: readonly string[], redirected: boolean, context: ScanContext): boolean {
@@ -380,10 +455,10 @@ function isHighRiskInvocation(name: string, args: readonly string[], redirected:
     case 'mkfs':
       return true;
     case 'rm':
-      return args.some(deletesRecursively);
+      return hasRiskyOption(args, deletesRecursively);
     case 'chmod':
     case 'chown':
-      return args.some(changesRecursively);
+      return hasRiskyOption(args, changesRecursively);
     case 'dd':
       return args.some((word) => /^[io]f=/i.test(word));
     case 'git':
@@ -392,8 +467,7 @@ function isHighRiskInvocation(name: string, args: readonly string[], redirected:
       return hasHighRiskCommand(commandsRunByFind(args, redirected), { ...context, outputShown: false });
   }
   if (name.startsWith('mkfs.')) return true;
-  const script = launchedScript(name, args);
-  return script !== null && isHighRiskScript(script, { ...context, depth: context.depth + 1 });
+  return launchedScripts(name, args, !!context.flattened).some((script) => isHighRiskScript(script, { ...context, depth: context.depth + 1 }));
 }
 
 function hasHighRiskCommand(commands: readonly ShellCommand[], context: ScanContext): boolean {
@@ -412,7 +486,7 @@ function hasHighRiskCommand(commands: readonly ShellCommand[], context: ScanCont
 
 function isHighRiskIgnoringQuotes(text: string, splitLines: boolean, depth: number): boolean {
   const spaced = text.replace(/[()]|\\(?!\w)/g, ' ').replace(/[`<>]+/g, ` ${REDIRECT_MARK} `);
-  return [' ', ''].some((quote) => hasHighRiskCommand(splitAtSeparators(spaced.replace(/["']/g, quote), splitLines), { depth, outputShown: false }));
+  return [' ', ''].some((quote) => hasHighRiskCommand(splitAtSeparators(spaced.replace(/["']/g, quote), splitLines), { depth, outputShown: false, flattened: true }));
 }
 
 function runsShell({ words }: ShellCommand): boolean {
@@ -469,6 +543,7 @@ function isHighRiskScript(text: string, { depth, outputShown }: ScanContext, lit
   const showsOutput = outputShown && complete && !grouped && !commands.some(({ words }) => GROUPING_WORD.test(words[0]!));
   if (hasHighRiskCommand(commands, { depth, outputShown: showsOutput })) return true;
   if (!literal && !complete && isHighRiskIgnoringQuotes(text, true, depth)) return true;
+  if (depth === 0 && isHighRiskIgnoringQuotes(script.fallbackText, false, depth)) return true;
   const runsAsInput = runsHeredocInput(script, showsOutput);
   return heredocs.some((heredoc) => isHighRiskHeredoc(heredoc, runsAsInput(heredoc), depth));
 }
@@ -476,7 +551,7 @@ function isHighRiskScript(text: string, { depth, outputShown }: ScanContext, lit
 export function isHighRiskShellCommand(command: string): boolean {
   let text: string | null = command;
   for (let layer = 0; text !== null && layer <= MAX_LAUNCHER_DEPTH; layer += 1) {
-    if (isHighRiskScript(text, { depth: 0, outputShown: true }) || isHighRiskIgnoringQuotes(text, false, 0)) return true;
+    if (isHighRiskScript(text, { depth: 0, outputShown: true })) return true;
     text = normalizeDisplayCommand(text);
   }
   return false;
