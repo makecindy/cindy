@@ -66,10 +66,14 @@ function composePermissionBody(
   const body = `${lead}\n${fenced(operation)}`;
   if (showsWholeOperation(title, body, operation)) return { body, complete: true };
   const preview = escapeFences(previewPermission(source, HOOK_PERMISSION_INPUT_SUMMARY_MAX));
-  return {
-    body: [lead, imText('imBot.text.hook.interaction.permissionIncomplete'), fenced(preview)].join('\n'),
-    complete: false,
-  };
+  const notice = imText('imBot.text.hook.interaction.permissionIncomplete');
+  const composeIncomplete = (leadMax: number): string =>
+    [notice, truncate(lead, leadMax), fenced(preview)].join('\n');
+  let leadMax = Math.min(lead.length, PERMISSION_CARD_TEXT_MAX);
+  while (leadMax > 0 && !showsWholeOperation(title, composeIncomplete(leadMax), preview)) {
+    leadMax = Math.floor(leadMax / 2);
+  }
+  return { body: composeIncomplete(leadMax), complete: false };
 }
 
 export const HOOK_INTERACTION_TIMEOUT_MS = 30 * 60_000;

@@ -252,6 +252,38 @@ describe('permission 卡片完整、原样显示操作内容', () => {
     await expect(pending).resolves.toMatchObject({ behavior: 'deny', reason: 'user_denied' });
   });
 
+  it.each([
+    ['说明本身很长', '说明'.repeat(2500), 'ls'],
+    ['说明有大量行内代码', '`a` '.repeat(400), 'ls'],
+    ['说明有大量引用行', '> a\n'.repeat(500), 'ls'],
+    ['说明有大量实体符号', '&'.repeat(3000), 'x'.repeat(5000)],
+    ['说明有大量代码块标记', '```\n'.repeat(800), 'x'.repeat(5000)],
+    ['说明和操作内容排版后都很长', '&'.repeat(3000), '&'.repeat(5000)],
+  ])('%s：不完整的卡片在各渠道上限内，提示和预览都看得到', (_name, description, command) => {
+    const { card } = compose(command, { description, displayName: '&'.repeat(80) });
+    const notice = '请在 Cindy 中查看完整内容并处理';
+    const preview = command.slice(0, 600);
+    const { html } = layoutTelegramCard(card);
+    const shown = html.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    expect(shown).toContain(notice);
+    expect(shown.slice(shown.lastIndexOf('<pre><code>'))).toContain(preview);
+    expect(html.endsWith('</code></pre>')).toBe(true);
+    expect(html).not.toContain('…</code></pre>');
+
+    const plain = `${card.title}\n\n${card.body}`;
+    const slackEscaped = plain.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+    expect(slackEscaped.length).toBeLessThanOrEqual(3900);
+    expect(plain.length).toBeLessThanOrEqual(3700);
+    expect(Buffer.byteLength(JSON.stringify(JSON.stringify(plain)))).toBeLessThan(28 * 1024);
+    expect(card.body.startsWith('这里没有完整显示')).toBe(true);
+    expect(card.buttons.map((button) => button.id)).toEqual(['perm:deny']);
+  });
+
+  it('不完整的卡片里，放得下的说明不裁短', () => {
+    const { card } = compose('x'.repeat(5000), { description: '清理构建产物' });
+    expect(card.body).toContain('\n清理构建产物\n工具：`Bash`\n```\n');
+  });
+
   it('说明里的代码块标记不影响后面的操作内容', () => {
     const composed = compose('ls -la\npwd', { description: '说明\n```' });
     expect(composed.card.body.match(/```/g)).toHaveLength(2);
