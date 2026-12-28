@@ -3334,7 +3334,7 @@ export function MessageStream({
   includeCloudScrollback = simplifiedBotConversation,
   taskUpdates,
   subagentRunStatuses,
-  unrecordedSubagentsStopped,
+  unrecordedSubagentsStopped: tailSubagentsStopped = false,
   isSessionStreaming: tailStreaming = false,
   isPlanTurnWorking: tailPlanWorking = false,
   continuationTurnClientId = null,
@@ -3369,6 +3369,8 @@ export function MessageStream({
   const historyView = section ?? tailView;
   const isSessionStreaming = !section && tailStreaming;
   const isPlanTurnWorking = !section && tailPlanWorking;
+  const unrecordedSubagentsStopped = tailSubagentsStopped
+    && !section && historyLoaded === true && !historyWindowHasIsland;
   const sectionRef = useRef(section);
   sectionRef.current = section;
   const followingRef = useRef<ReturnType<typeof useFollowingMessages> | null>(null);

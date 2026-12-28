@@ -486,6 +486,7 @@ import {
 } from '@/lib/workLouderCodexTaskActions';
 import { useSessionHardwareTaskActions } from './lib/sessionHardwareTaskActions';
 import { useGhostCardTaskArchive } from './hooks/useGhostCardTaskArchive';
+import { unrecordedSubagentsStopped } from './lib/lostSubagentRuns';
 import { isRemoteSessionWriteBlocked } from './lib/remoteSessionWriteGuard';
 import { getModelById, getDefaultModelForVendor } from '@/lib/modelDefinitions';
 import { resolveContextWindowCatalogRoute, resolveDisplayContextWindow } from '@/lib/contextWindow';
@@ -7472,8 +7473,10 @@ function CCAgentSessionContent({
     historyClearedAtMs: session?.clearedAt ? Date.parse(session.clearedAt) : null,
     taskUpdates,
     subagentRunStatuses: subagentRuns.index,
-    unrecordedSubagentsStopped: subagentRuns.complete
-      && !isStreaming && !pluginEngineBackgroundWork && !agentStatus.isRunning,
+    unrecordedSubagentsStopped: unrecordedSubagentsStopped({
+      session, remoteDeviceId, recordsComplete: subagentRuns.complete,
+      running: isStreaming || pluginEngineBackgroundWork || agentStatus.isRunning,
+    }),
     isSessionStreaming: isStreaming || pluginEngineBackgroundWork,
     isPlanTurnWorking,
     continuationTurnClientId,

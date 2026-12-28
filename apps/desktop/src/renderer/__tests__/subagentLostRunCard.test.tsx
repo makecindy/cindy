@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SubagentRun, SubagentRunsListResponse } from '@cindy/maker-shared/subagent-workspace';
@@ -35,14 +35,18 @@ function messages(toolName: string): ChatMessage[] {
   ];
 }
 
-function View({ toolName, streaming, updates }: {
+const PLAIN = new Map(ENGINES.map(([, toolName]) => [toolName as string, messages(toolName)]));
+
+function View({ toolName, streaming, updates, rows = PLAIN.get(toolName)!, island = false, loaded = true }: {
   toolName: string; streaming: boolean; updates?: ReadonlyMap<string, AgentTaskUpdate>;
+  rows?: ChatMessage[]; island?: boolean; loaded?: boolean;
 }) {
   const runs = useSubagentRunStatuses({ sessionId: 's1' });
   return (
     <MemoryRouter><Tooltip.Provider><ConfirmDialogProvider>
       <MessageStream
-        sessionId="s1" workingDir="/synthetic" messages={messages(toolName)} historyLoaded
+        sessionId="s1" workingDir="/synthetic" messages={rows} historyLoaded={loaded}
+        historyWindowHasIsland={island}
         isSessionStreaming={streaming} isPlanTurnWorking={false}
         taskUpdates={updates}
         subagentRunStatuses={runs.index}
@@ -66,6 +70,13 @@ const liveUpdate: AgentTaskUpdate = {
 
 const text = () => document.body.textContent ?? '';
 const RUNNING = 'chat.agentTask.status.running';
+const STOPPED = 'chat.agentTask.status.stopped';
+
+async function expectFoldedAsStopped(): Promise<void> {
+  await waitFor(() => expect(text()).not.toContain(RUNNING));
+  fireEvent.click(screen.getByRole('button', { name: /chat\.workGroup\.worked/ }));
+  await waitFor(() => expect(text()).toContain(STOPPED));
+}
 
 describe('a Subagent card that never got a result', () => {
   let list: ReturnType<typeof vi.fn>;
@@ -96,7 +107,27 @@ describe('a Subagent card that never got a result', () => {
     await act(async () => undefined);
     expect(text()).toContain(RUNNING);
     view.rerender(<View toolName={toolName} streaming={false} />);
+    await expectFoldedAsStopped();
+  });
+
+  it('waits for the messages after the call before deciding that its result is missing', async () => {
+    const [user, spawn, answer] = PLAIN.get('Agent')!;
+    const result: ChatMessage = {
+      clientId: 'result', role: 'tool_result', toolUseId: 'spawn', content: 'Found it',
+      createdAt: '2026-12-28T00:00:05.000Z',
+    };
+    const gap = [user, spawn];
+    const view = render(<View toolName="Agent" streaming={false} rows={gap} island />);
+    await waitFor(() => expect(list).toHaveBeenCalled());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(text()).toContain(RUNNING);
+    view.rerender(<View toolName="Agent" streaming={false} rows={gap} loaded={false} />);
+    expect(text()).toContain(RUNNING);
+    view.rerender(<View toolName="Agent" streaming={false} rows={[user, spawn, result, answer]} />);
     await waitFor(() => expect(text()).not.toContain(RUNNING));
+    fireEvent.click(screen.getByRole('button', { name: /chat\.workGroup\.worked/ }));
+    await waitFor(() => expect(text()).toContain('chat.agentTask.status.completed'));
+    expect(text()).not.toContain(STOPPED);
   });
 
   it.each<[string, () => Promise<SubagentRunsListResponse>]>([
