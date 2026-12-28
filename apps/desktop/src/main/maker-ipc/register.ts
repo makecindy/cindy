@@ -210,6 +210,7 @@ import {
   getPluginTaskInstallRevision,
   pluginTaskAuthorizationRevision,
   preparePluginInvocation,
+  recordPluginFunction,
   acceptPluginInvocation,
 } from '../cindy-brain/index.js';
 import { listPluginTargetCandidates, resolvePluginSessionTarget, resolvePluginTargetSession } from './pluginTargetCandidates.js';
@@ -11968,7 +11969,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const next = !reconnect && providerGroupStart && providerGroupService
           ? await (providerGroupStart.agentKind === 'acp'
             ? pluginGroupRouting().nextAfterStartFailure(providerGroupStart, error)
-            : providerGroupService.nextAfterStartFailure(providerGroupStart, error)).catch((retryError) => {
+            : providerGroupService.nextAfterStartFailure(providerGroupStart, error, { resuming: !!o.resumeSessionId })).catch((retryError) => {
               log.warn('provider group: choosing the next computer failed', {
                 sessionId: o.id,
                 error: retryError instanceof Error ? retryError.message : String(retryError),
@@ -13536,8 +13537,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertOwner();
         if (hasPendingRemoteStart(sessionId)) throwIpcError('WORKER_STATE_CHANGED', 'Worker 正在启动，请稍后重试归档。');
         const live = maker.getSession(sessionId);
-        if (live && (live.agentDeviceId !== deviceId || live.isTurnRunning()
-          || (runId && !live.guardRemoteRunForArchive(runId, 'check')))) {
+        if (!live) return;
+        if (live.agentDeviceId !== deviceId) throwIpcError('PRECONDITION_FAILED', 'Worker runtime changed');
+        if (live.isTurnRunning()) throwIpcError('WORKER_STATE_CHANGED', 'Worker 仍在运行，请稍后重试归档。');
+        if (runId && !live.guardRemoteRunForArchive(runId, 'check')) {
           throwIpcError('PRECONDITION_FAILED', 'Worker runtime changed');
         }
       };
@@ -25794,7 +25797,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           cards: getGhostCardService(),
           call: async callId => {
             const result = await getGhostPipeDispatcher().callGhostTool({ ghostId: grant.instance,
-              tool: grant.tool, args: transferred, callId, signal, ...(grant.sessionId ? { sessionId: grant.sessionId } : {}) });
+              tool: grant.tool, args: transferred, callId, signal, usageSource: 'user', ...(grant.sessionId ? { sessionId: grant.sessionId } : {}) });
             return result.ok ? pluginAppResult(result.result) : { isError: true,
               content: [{ type: 'text', text: JSON.stringify(result) }] };
           },
@@ -25902,7 +25905,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }, (sessionId, requestId) => {
     const session = pageApprovalSessions.get(requestId);
     if (session?.id === sessionId) allowHostPagePermission(session, requestId);
-  }, (win) => win === getDeepLinkMainWindow() || isSecondaryAppWindow(win), ghostComposerSnapshotDelivery);
+  }, (win) => win === getDeepLinkMainWindow() || isSecondaryAppWindow(win), ghostComposerSnapshotDelivery,
+    id => recordPluginFunction(id));
   registerMakerSessionSendHandler(
     {
       handle(channel, handler) {

@@ -1947,7 +1947,7 @@ export function createInputQueue(deps) {
               || deps.groupDeviceMember?.(id, stored) === true;
             assertHostTaskExecutionSupported(stored, Boolean(deps.getOrca?.()), false, deviceAgent);
             await deps.getOrca?.()?.assertLocalExecution(id, stored);
-            if (!deviceAgent && !group) deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId);
+            if (!group) deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId, stored.agentDeviceId);
           }
           assertHostProductTaskSupported(stored.source);
           await awaitPreviousWriterSnapshot(id, state, admission, check);

@@ -8,7 +8,7 @@ import { parseRemoteResourceGetRequest, type PluginPageDocument } from '@cindy/d
 function setup(
   projection: Pick<
     ConstructorParameters<typeof MobilePluginPages>[0],
-    'setupAssessment' | 'reconnectSuggestion' | 'runtimeState' | 'listOrder' | 'answerModelPicker' | 'readme'
+    'onOpened' | 'setupAssessment' | 'reconnectSuggestion' | 'runtimeState' | 'listOrder' | 'answerModelPicker' | 'readme'
   > = {},
 ) {
   let owner = 'a',
@@ -138,6 +138,14 @@ describe('mobile plugin pages', () => {
     await expect(pending).rejects.toThrow();
   });
 
+  it('records one admitted open and ignores bridge polls and page read receipts', async () => {
+    const onOpened = vi.fn();
+    const h = setup({ onOpened });
+    const { pageId } = await h.open();
+    for (let i = 0; i < 60; ++i) await h.invoke('poll', { pageId, after: 0 });
+    expect(onOpened).toHaveBeenCalledTimes(1);
+    expect(onOpened).toHaveBeenCalledWith(expect.any(String), 'panel');
+  });
   it.each([
     { controller: 'legacy', capable: false, remoteInitial: true, localAnswer: true },
     { controller: 'source-aware', capable: true, remoteInitial: true, localAnswer: false },

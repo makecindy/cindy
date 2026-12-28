@@ -1328,7 +1328,6 @@
     "permissionDenied": "Izin untuk membaca atau menyimpan item ini tidak ada. Perbaiki izin, lalu coba lagi.",
     "setupDeferred": "Login dan verifikasi bisa dilanjutkan di obrolan Rekan.",
     "automationInvalid": "Definisi otomasi tidak dapat dikonversi dan belum dibuat.",
-    "backgroundServiceUnsupported": "Belum tersedia dalam mode layanan latar belakang: impor Rekan dari aplikasi lain",
     "itemFailed": "Item ini belum selesai. Coba lagi atau lihat detail impor.",
     "chatPartial": "Rekan sudah dibuat, tetapi sebagian konten tidak tersimpan sepenuhnya. Item di bawah masih perlu ditangani; konten dan obrolan lain tetap bisa dipakai.",
     "imBotOwnerMissing": "User ID pemilik tidak ditemukan. Selesaikan koneksi bot ini di halaman “Platform pesan” milik Rekan.",

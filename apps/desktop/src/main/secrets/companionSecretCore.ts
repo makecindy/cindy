@@ -37,6 +37,7 @@ export function createCompanionSecretIo(ports: CompanionSecretPorts) {
   }
 
   return {
+    isAvailable: () => ports.isAvailable(),
     has(key: string): boolean {
       if (!KEY.test(key)) throw new Error('Invalid companion secret key');
       const scoped = resolveOwnerScopedSecretStorageKey(key);

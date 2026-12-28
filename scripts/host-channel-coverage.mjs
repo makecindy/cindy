@@ -268,6 +268,11 @@ export const OWNERSHIP_RULES = [
   },
   {
     owner: 'C', sub: 'window',
+    reason: '在本机打开用户装好的另一个应用：窗口直接处理，客户端模式下照常注册',
+    channel: /^companion-import:open-grok-bot$/,
+  },
+  {
+    owner: 'C', sub: 'window',
     reason: '用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册',
     channel: /^(fs:|read-file-bytes|read-file-for-attachment|peek-file-header|text-file:|file:thumbnail|process-monitor:(?:subscribe|unsubscribe)$)/,
     module: /^fsBrowse\b/,
