@@ -56,9 +56,27 @@ interface StoredBotGroupDraftRecord {
   recoveredSubmissions?: BotGroupDraft[];
 }
 
+export type BotGroupDraftDiagnosticCode =
+  | 'DRAFT_READ_FAILED'
+  | 'DRAFT_PARSE_FAILED'
+  | 'DRAFT_WRITE_FAILED'
+  | 'DRAFT_ATTEMPT_PERSIST_FAILED'
+  | 'DRAFT_INDEX_UPDATE_FAILED'
+  | 'DRAFT_CLEAR_FAILED';
+
+export class BotGroupDraftStorageError extends Error {
+  readonly code: BotGroupDraftDiagnosticCode;
+  constructor(code: BotGroupDraftDiagnosticCode) {
+    super(code);
+    this.name = 'BotGroupDraftStorageError';
+    this.code = code;
+  }
+}
+
 const STORAGE_PREFIX = '@cindy/bot-group-drafts:v1:';
 const STORAGE_INDEX_PREFIX = '@cindy/bot-group-drafts-index:v1:';
 const PERSIST_DEBOUNCE_MS = 250;
+const DIAGNOSTIC_THROTTLE_MS = 30_000;
 const MAX_MEMORY_ENTRIES = 128;
 const MAX_MUTATION_EPOCH_ENTRIES = 256;
 const MAX_RECOVERED_SUBMISSIONS = 5;
@@ -72,6 +90,7 @@ const pendingComposerPatches = new Map<string, BotGroupComposerDraftPartialPatch
 const pendingReplyQuotePatches = new Map<string, BotGroupQuoteView | null>();
 const pendingDraftTransforms = new Map<string, PendingDraftTransform[]>();
 const hydratedKeys = new Set<string>();
+const failedReadKeys = new Set<string>();
 const inFlightReads = new Map<string, Promise<BotGroupDraft | undefined>>();
 const scopeListeners = new Map<string, Set<(draft: BotGroupDraft | undefined) => void>>();
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -80,10 +99,23 @@ const entryMutationEpochs = new Map<string, number>();
 const composerMutationEpochs = new Map<string, number>();
 const replyQuoteMutationEpochs = new Map<string, number>();
 const ownerIndexEdits = new Map<string, Map<string, boolean>>();
+const lastDiagnosticAt = new Map<BotGroupDraftDiagnosticCode, number>();
 let mutationCounter = 0;
 let mutationEpochFloor = 0;
 let storeResetEpoch = 0;
 let submissionCounter = 0;
+
+function logDraftStorageDiagnostic(
+  operation: string,
+  stage: string,
+  code: BotGroupDraftDiagnosticCode,
+): void {
+  const now = Date.now();
+  const prev = lastDiagnosticAt.get(code);
+  if (prev !== undefined && now - prev < DIAGNOSTIC_THROTTLE_MS) return;
+  lastDiagnosticAt.set(code, now);
+  console.warn(`[bot-group-drafts] operation=${operation} stage=${stage} code=${code}`);
+}
 
 function subscribeMobileAuthOwnerSafe(listener: () => void): () => void {
   try {
@@ -525,23 +557,28 @@ function parseStoredRecord(raw: string | null): {
     const legacy = parseDraftObject(record);
     return legacy ? { draft: legacy } : null;
   } catch {
+    logDraftStorageDiagnostic('parseStoredRecord', 'json_parse', 'DRAFT_PARSE_FAILED');
     return null;
   }
 }
 
-function enqueueStorageOperation(cKey: string, operation: () => Promise<void>): Promise<void> {
+function enqueueStorageOperation(
+  cKey: string,
+  operation: () => Promise<void>,
+  options?: { propagateErrors?: boolean },
+): Promise<void> {
   const previous = pendingStorageOperations.get(cKey) ?? Promise.resolve();
-  const next = previous
+  const result = previous
     .catch(() => undefined)
-    .then(operation)
-    .catch(() => undefined);
-  pendingStorageOperations.set(cKey, next);
-  void next.finally(() => {
-    if (pendingStorageOperations.get(cKey) === next) {
+    .then(operation);
+  const settled = result.catch(() => undefined);
+  pendingStorageOperations.set(cKey, settled);
+  void settled.finally(() => {
+    if (pendingStorageOperations.get(cKey) === settled) {
       pendingStorageOperations.delete(cKey);
     }
   });
-  return next;
+  return options?.propagateErrors ? result : settled;
 }
 
 async function trackKeyInOwnerIndex(
@@ -579,6 +616,7 @@ async function trackKeyInOwnerIndex(
         else await AsyncStorage.removeItem(idxKey);
       }
     } catch {
+      logDraftStorageDiagnostic('trackKeyInOwnerIndex', 'index_update', 'DRAFT_INDEX_UPDATE_FAILED');
     }
   }
   ownerIndexEdits.delete(accountKey);
@@ -604,23 +642,27 @@ function flushEntryToStorage(
     const validDraft = hasBotGroupDraftContent(entry) ? entry : undefined;
     const validPending = pendingList?.filter((item) => hasBotGroupDraftContent(item));
     const validRecovered = recoveredList?.filter((item) => hasBotGroupDraftContent(item));
-    if (
-      !validDraft
-      && (!validPending || validPending.length === 0)
-      && (!validRecovered || validRecovered.length === 0)
-    ) {
-      await AsyncStorage.removeItem(sKey);
-      await trackKeyInOwnerIndex(accountKey, deviceId, groupId, topicId, false);
-      return;
+    try {
+      if (
+        !validDraft
+        && (!validPending || validPending.length === 0)
+        && (!validRecovered || validRecovered.length === 0)
+      ) {
+        await AsyncStorage.removeItem(sKey);
+        await trackKeyInOwnerIndex(accountKey, deviceId, groupId, topicId, false);
+        return;
+      }
+      const record: StoredBotGroupDraftRecord = {
+        version: 2,
+        ...(validDraft ? { draft: validDraft } : {}),
+        ...(validPending && validPending.length > 0 ? { pendingSubmissions: validPending } : {}),
+        ...(validRecovered && validRecovered.length > 0 ? { recoveredSubmissions: validRecovered } : {}),
+      };
+      await AsyncStorage.setItem(sKey, JSON.stringify(record));
+      await trackKeyInOwnerIndex(accountKey, deviceId, groupId, topicId, true);
+    } catch {
+      logDraftStorageDiagnostic('flushEntryToStorage', 'storage_write', 'DRAFT_WRITE_FAILED');
     }
-    const record: StoredBotGroupDraftRecord = {
-      version: 2,
-      ...(validDraft ? { draft: validDraft } : {}),
-      ...(validPending && validPending.length > 0 ? { pendingSubmissions: validPending } : {}),
-      ...(validRecovered && validRecovered.length > 0 ? { recoveredSubmissions: validRecovered } : {}),
-    };
-    await AsyncStorage.setItem(sKey, JSON.stringify(record));
-    await trackKeyInOwnerIndex(accountKey, deviceId, groupId, topicId, true);
   });
 }
 
@@ -635,30 +677,34 @@ function flushLatestEntryToStorage(
   const sKey = makeStorageKey(accountKey, deviceId, groupId, topicId);
   return enqueueStorageOperation(cKey, async () => {
     if (storeResetEpoch !== expectedResetEpoch) {
-      return;
+      logDraftStorageDiagnostic('attachBotGroupPendingSubmissionAttempt', 'owner_reset', 'DRAFT_ATTEMPT_PERSIST_FAILED');
+      throw new BotGroupDraftStorageError('DRAFT_ATTEMPT_PERSIST_FAILED');
     }
     const snapshotEpoch = readEntryMutationEpoch(cKey);
     const cachedDraft = memoryCache.get(cKey);
     const validDraft = cachedDraft && hasBotGroupDraftContent(cachedDraft) ? cloneDraft(cachedDraft) : undefined;
     const validPending = listActivePendingSubmissions(cKey)?.filter((item) => hasBotGroupDraftContent(item));
     const validRecovered = cloneDraftList(recoveredSubmissions.get(cKey))?.filter((item) => hasBotGroupDraftContent(item));
-    if (
-      !validDraft
+    const isEmpty = !validDraft
       && (!validPending || validPending.length === 0)
-      && (!validRecovered || validRecovered.length === 0)
-    ) {
-      await AsyncStorage.removeItem(sKey);
-      await trackKeyInOwnerIndex(accountKey, deviceId, groupId, topicId, false);
-      return;
+      && (!validRecovered || validRecovered.length === 0);
+    try {
+      if (isEmpty) {
+        await AsyncStorage.removeItem(sKey);
+      } else {
+        const record: StoredBotGroupDraftRecord = {
+          version: 2,
+          ...(validDraft ? { draft: validDraft } : {}),
+          ...(validPending && validPending.length > 0 ? { pendingSubmissions: validPending } : {}),
+          ...(validRecovered && validRecovered.length > 0 ? { recoveredSubmissions: validRecovered } : {}),
+        };
+        await AsyncStorage.setItem(sKey, JSON.stringify(record));
+      }
+    } catch {
+      logDraftStorageDiagnostic('attachBotGroupPendingSubmissionAttempt', 'storage_write', 'DRAFT_ATTEMPT_PERSIST_FAILED');
+      throw new BotGroupDraftStorageError('DRAFT_ATTEMPT_PERSIST_FAILED');
     }
-    const record: StoredBotGroupDraftRecord = {
-      version: 2,
-      ...(validDraft ? { draft: validDraft } : {}),
-      ...(validPending && validPending.length > 0 ? { pendingSubmissions: validPending } : {}),
-      ...(validRecovered && validRecovered.length > 0 ? { recoveredSubmissions: validRecovered } : {}),
-    };
-    await AsyncStorage.setItem(sKey, JSON.stringify(record));
-    await trackKeyInOwnerIndex(accountKey, deviceId, groupId, topicId, true);
+    await trackKeyInOwnerIndex(accountKey, deviceId, groupId, topicId, !isEmpty);
     if (readEntryMutationEpoch(cKey) === snapshotEpoch) {
       const timer = persistTimers.get(cKey);
       if (timer) {
@@ -666,7 +712,7 @@ function flushLatestEntryToStorage(
         persistTimers.delete(cKey);
       }
     }
-  });
+  }, { propagateErrors: true });
 }
 
 function writeNormalizedDraft(
@@ -752,10 +798,12 @@ function resetMemoryState(): void {
   pendingReplyQuotePatches.clear();
   pendingDraftTransforms.clear();
   hydratedKeys.clear();
+  failedReadKeys.clear();
   inFlightReads.clear();
   entryMutationEpochs.clear();
   composerMutationEpochs.clear();
   replyQuoteMutationEpochs.clear();
+  lastDiagnosticAt.clear();
   storeResetEpoch += 1;
 }
 
@@ -950,6 +998,7 @@ export async function readBotGroupDraft(scope: BotGroupDraftScope | null | undef
         shouldPersistMerged = true;
       }
       const normalizedMerged = normalizeDraft(merged);
+      const recoveredFromFailedRead = failedReadKeys.delete(cKey);
       hydratedKeys.add(cKey);
       if (shouldPersistMerged) {
         writeNormalizedDraft(
@@ -960,15 +1009,31 @@ export async function readBotGroupDraft(scope: BotGroupDraftScope | null | undef
           normalizedMerged,
           { immediate: true },
         );
+        if (recoveredFromFailedRead) {
+          notifyScopeListeners(cKey, normalizedMerged ?? undefined);
+        }
         return normalizedMerged ? cloneDraft(normalizedMerged) : undefined;
       }
-      if (!normalizedMerged) return undefined;
+      if (!normalizedMerged) {
+        if (recoveredFromFailedRead) {
+          notifyScopeListeners(cKey, undefined);
+        }
+        return undefined;
+      }
       memoryCache.delete(cKey);
       memoryCache.set(cKey, normalizedMerged);
       trimMemoryCache(cKey);
+      if (recoveredFromFailedRead) {
+        notifyScopeListeners(cKey, normalizedMerged);
+      }
       return cloneDraft(normalizedMerged);
     } catch {
-      return undefined;
+      if (currentAccountKey() !== accountKey || storeResetEpoch !== resetEpochAtRead) {
+        return undefined;
+      }
+      failedReadKeys.add(cKey);
+      logDraftStorageDiagnostic('readBotGroupDraft', 'storage_read', 'DRAFT_READ_FAILED');
+      throw new BotGroupDraftStorageError('DRAFT_READ_FAILED');
     }
   })();
   inFlightReads.set(cKey, run);
@@ -976,7 +1041,7 @@ export async function readBotGroupDraft(scope: BotGroupDraftScope | null | undef
     if (inFlightReads.get(cKey) === run) {
       inFlightReads.delete(cKey);
     }
-  });
+  }).catch(() => undefined);
   return run;
 }
 
@@ -990,9 +1055,9 @@ export function saveBotGroupComposerDraft(
   if (!accountKey || !normalized) return;
   const cKey = makeCacheKey(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId);
   bumpFieldMutationEpoch(composerMutationEpochs, cKey);
-  if (!hydratedKeys.has(cKey) && !memoryCache.has(cKey) && inFlightReads.has(cKey)) {
+  if (!hydratedKeys.has(cKey) && !memoryCache.has(cKey) && (inFlightReads.has(cKey) || failedReadKeys.has(cKey))) {
     pendingComposerPatches.set(cKey, mergeComposerPartialPatch(pendingComposerPatches.get(cKey), patch));
-    void readBotGroupDraft(normalized);
+    void readBotGroupDraft(normalized).catch(() => undefined);
     return;
   }
   const existing = memoryCache.get(cKey);
@@ -1022,7 +1087,7 @@ export function saveBotGroupComposerDraftFields(
   bumpFieldMutationEpoch(composerMutationEpochs, cKey);
   if (!hydratedKeys.has(cKey) && !memoryCache.has(cKey)) {
     pendingComposerPatches.set(cKey, mergeComposerPartialPatch(pendingComposerPatches.get(cKey), patch));
-    void readBotGroupDraft(normalized);
+    void readBotGroupDraft(normalized).catch(() => undefined);
     return;
   }
   const existing = memoryCache.get(cKey) ?? { text: '', updatedAt: Date.now() };
@@ -1043,7 +1108,7 @@ export function queueBotGroupPreHydrationDraftTransform(
     const existing = pendingDraftTransforms.get(cKey) ?? [];
     existing.push(transform);
     pendingDraftTransforms.set(cKey, existing);
-    void readBotGroupDraft(normalized);
+    void readBotGroupDraft(normalized).catch(() => undefined);
     return;
   }
   const existing = memoryCache.get(cKey) ?? { text: '', updatedAt: Date.now() };
@@ -1063,7 +1128,7 @@ export function saveBotGroupReplyQuoteDraft(
   bumpFieldMutationEpoch(replyQuoteMutationEpochs, cKey);
   if (!hydratedKeys.has(cKey) && !memoryCache.has(cKey)) {
     pendingReplyQuotePatches.set(cKey, cloneQuoteView(replyTo) ?? null);
-    void readBotGroupDraft(normalized);
+    void readBotGroupDraft(normalized).catch(() => undefined);
     return;
   }
   const existing = memoryCache.get(cKey);
@@ -1092,6 +1157,7 @@ export function beginBotGroupPendingSubmission(
   pendingComposerPatches.delete(cKey);
   pendingReplyQuotePatches.delete(cKey);
   pendingDraftTransforms.delete(cKey);
+  failedReadKeys.delete(cKey);
   const composerEpoch = bumpFieldMutationEpoch(composerMutationEpochs, cKey);
   const replyQuoteEpoch = bumpFieldMutationEpoch(replyQuoteMutationEpochs, cKey);
   const normalizedSubmitted = normalizeDraft({
@@ -1313,6 +1379,7 @@ export function clearBotGroupDraft(scope: BotGroupDraftScope | null | undefined)
   pendingComposerPatches.delete(cKey);
   pendingReplyQuotePatches.delete(cKey);
   pendingDraftTransforms.delete(cKey);
+  failedReadKeys.delete(cKey);
   activePendingSubmissions.delete(cKey);
   recoveredSubmissions.delete(cKey);
   bumpFieldMutationEpoch(composerMutationEpochs, cKey);
@@ -1325,7 +1392,7 @@ export async function flushBotGroupDraftWrites(): Promise<void> {
     inFlightReads.size > 0
     && (pendingComposerPatches.size > 0 || pendingReplyQuotePatches.size > 0 || pendingDraftTransforms.size > 0)
   ) {
-    await Promise.all([...inFlightReads.values()]);
+    await Promise.allSettled([...inFlightReads.values()]);
   }
   const resetEpoch = storeResetEpoch;
   const flushes: Promise<void>[] = [];
@@ -1372,9 +1439,12 @@ export async function clearPersistedBotGroupDrafts(accountKey?: string): Promise
         const targets = keys.filter(
           (key) => key.startsWith(STORAGE_PREFIX) || key.startsWith(STORAGE_INDEX_PREFIX),
         );
-        await Promise.all(targets.map((key) => AsyncStorage.removeItem(key).catch(() => undefined)));
+        await Promise.all(targets.map((key) => AsyncStorage.removeItem(key).catch(() => {
+          logDraftStorageDiagnostic('clearPersistedBotGroupDrafts', 'storage_clear', 'DRAFT_CLEAR_FAILED');
+        })));
       }
     } catch {
+      logDraftStorageDiagnostic('clearPersistedBotGroupDrafts', 'storage_clear', 'DRAFT_CLEAR_FAILED');
     }
     return;
   }
@@ -1413,6 +1483,9 @@ export async function clearPersistedBotGroupDrafts(accountKey?: string): Promise
   for (const cKey of [...hydratedKeys]) {
     if (cKey.startsWith(cachePrefix)) hydratedKeys.delete(cKey);
   }
+  for (const cKey of [...failedReadKeys]) {
+    if (cKey.startsWith(cachePrefix)) failedReadKeys.delete(cKey);
+  }
   for (const cKey of [...inFlightReads.keys()]) {
     if (cKey.startsWith(cachePrefix)) inFlightReads.delete(cKey);
   }
@@ -1436,6 +1509,7 @@ export async function clearPersistedBotGroupDrafts(accountKey?: string): Promise
       }
     }
   } catch {
+    logDraftStorageDiagnostic('clearPersistedBotGroupDrafts', 'index_read', 'DRAFT_CLEAR_FAILED');
   }
   try {
     const getAllKeys = (AsyncStorage as { getAllKeys?: () => Promise<readonly string[]> }).getAllKeys;
@@ -1447,8 +1521,11 @@ export async function clearPersistedBotGroupDrafts(accountKey?: string): Promise
       }
     }
   } catch {
+    logDraftStorageDiagnostic('clearPersistedBotGroupDrafts', 'list_keys', 'DRAFT_CLEAR_FAILED');
   }
-  await Promise.all([...keysToRemove].map((key) => AsyncStorage.removeItem(key).catch(() => undefined)));
+  await Promise.all([...keysToRemove].map((key) => AsyncStorage.removeItem(key).catch(() => {
+    logDraftStorageDiagnostic('clearPersistedBotGroupDrafts', 'storage_clear', 'DRAFT_CLEAR_FAILED');
+  })));
 }
 
 export function resetBotGroupDraftStoreForTest(): void {

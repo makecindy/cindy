@@ -393,7 +393,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         replyToRef.current = restored.replyTo;
         setReplyTo(restored.replyTo);
       }
-    });
+    }, () => undefined);
     return () => { cancelled = true; };
   }, [replyDraftScopeKey, draftScope]);
   useEffect(() => {

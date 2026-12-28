@@ -468,4 +468,91 @@ describe('botGroupDraftStore', () => {
 
     expect(await readBotGroupDraft(scope)).toBeUndefined();
   });
+
+  it('distinguishes AsyncStorage read failure from an empty draft, keeps scope unhydrated, logs controlled diagnostic, and merges edits once reads recover', async () => {
+    const scope = { deviceId: 'mac-1', groupId: 'g-read-fail', topicId: '' };
+    saveBotGroupComposerDraft(
+      scope,
+      { text: '磁盘原有正文', title: '磁盘原标题' },
+      { immediate: true },
+    );
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const defaultGetItem = vi.mocked(AsyncStorage.getItem).getMockImplementation()!;
+    let failRead = true;
+    vi.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+      if (failRead && key.includes('g-read-fail')) {
+        throw new Error('EIO secret-user-body-leak');
+      }
+      return defaultGetItem(key);
+    });
+    try {
+      await expect(readBotGroupDraft(scope)).rejects.toThrow('DRAFT_READ_FAILED');
+      expect(isBotGroupDraftHydrated(scope)).toBe(false);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('DRAFT_READ_FAILED'));
+      for (const call of warnSpy.mock.calls) {
+        expect(call.join(' ')).not.toContain('secret-user-body-leak');
+      }
+
+      saveBotGroupComposerDraftFields(scope, { title: '临时新标题' }, { immediate: true });
+      await flushBotGroupDraftWrites();
+      expect(isBotGroupDraftHydrated(scope)).toBe(false);
+
+      failRead = false;
+      const restored = await readBotGroupDraft(scope);
+      expect(isBotGroupDraftHydrated(scope)).toBe(true);
+      expect(restored).toMatchObject({
+        text: '磁盘原有正文',
+        title: '临时新标题',
+      });
+    } finally {
+      warnSpy.mockRestore();
+      vi.mocked(AsyncStorage.getItem).mockImplementation(defaultGetItem);
+    }
+  });
+
+  it('propagates AsyncStorage write failure from attachBotGroupPendingSubmissionAttempt and logs controlled diagnostic without poisoning subsequent writes', async () => {
+    const scope = { deviceId: 'mac-1', groupId: 'g-attempt-write-fail', topicId: '' };
+    const handle = beginBotGroupPendingSubmission(scope, { text: '必落盘消息' });
+    expect(handle).not.toBeNull();
+    await flushBotGroupDraftWrites();
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const defaultSetItem = vi.mocked(AsyncStorage.setItem).getMockImplementation()!;
+    let failAttemptWrite = true;
+    vi.mocked(AsyncStorage.setItem).mockImplementation(async (key, value) => {
+      if (failAttemptWrite && key.includes('g-attempt-write-fail') && value.includes('cid-write-fail')) {
+        throw new Error('SQLITE_FULL secret-attempt-payload');
+      }
+      return defaultSetItem(key, value);
+    });
+    const attempt = {
+      text: '必落盘消息',
+      division: false,
+      attachmentIds: [],
+      clientId: 'cid-write-fail',
+    };
+    try {
+      await expect(
+        attachBotGroupPendingSubmissionAttempt(scope, handle?.submissionId, attempt),
+      ).rejects.toThrow('DRAFT_ATTEMPT_PERSIST_FAILED');
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('DRAFT_ATTEMPT_PERSIST_FAILED'));
+      for (const call of warnSpy.mock.calls) {
+        expect(call.join(' ')).not.toContain('secret-attempt-payload');
+      }
+
+      failAttemptWrite = false;
+      await attachBotGroupPendingSubmissionAttempt(scope, handle?.submissionId, attempt);
+      resetBotGroupDraftStoreForTest();
+      expect(await readBotGroupDraft(scope)).toMatchObject({
+        text: '必落盘消息',
+        sendAttempt: { clientId: 'cid-write-fail' },
+      });
+    } finally {
+      warnSpy.mockRestore();
+      vi.mocked(AsyncStorage.setItem).mockImplementation(defaultSetItem);
+    }
+  });
 });

@@ -12430,4 +12430,140 @@ describe('group composer draft persistence', () => {
     await act(async () => { await Promise.resolve(); });
     expect(h.row.value).toBe('手动输入 @咪咪 ');
   });
+
+  it('keeps composer unhydrated on transient disk read failure so title edits and incoming shares do not overwrite unread disk draft', async () => {
+    h.chat.server = true;
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const topicGroup = group({
+      id: 'g-read-error-guard',
+      serverBacked: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      supportsTopicMode: true,
+      openPlan: null,
+      messages: [message('m1', 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '你好' })],
+    });
+    const scope = { deviceId: '', groupId: 'g-read-error-guard', topicId: '' };
+
+    saveBotGroupComposerDraft(
+      scope,
+      {
+        text: '未读磁盘正文',
+        title: '未读磁盘标题',
+        selectionQuotes: [{ authorName: '咪咪', text: '未读选段' }],
+      },
+      { immediate: true },
+    );
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const realGetItem = vi.mocked(AsyncStorage.getItem).getMockImplementation()!;
+    let failRead = true;
+    vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+      if (failRead && key.includes('g-read-error-guard')) {
+        throw new Error('transient disk read error');
+      }
+      return h.storage.get(key) ?? null;
+    });
+    onTestFinished(() => {
+      warnSpy.mockRestore();
+      vi.mocked(AsyncStorage.getItem).mockImplementation(realGetItem);
+      __resetIncomingShareForTest();
+    });
+
+    await render(topicGroup, 'ready', undefined, '', 'g-read-error-guard');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(isBotGroupDraftHydrated(scope)).toBe(false);
+
+    const ack = vi.fn();
+    const batch = stageIncomingShareBatch([{ value: '系统分享追加内容', shareType: 'text' } as any], ack, 'share-read-error-1')!;
+    selectIncomingShareDestination(batch.id, incomingShareGroupDestination('', 'g-read-error-guard'));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(ack).not.toHaveBeenCalled();
+
+    await click('botGroup.composer.newTopic');
+    await act(async () => {
+      h.inputs['botGroup.composer.titleInput'].onChangeText('临时新标题');
+    });
+    await flushBotGroupDraftWrites();
+    expect(isBotGroupDraftHydrated(scope)).toBe(false);
+    expect(ack).not.toHaveBeenCalled();
+    expect(h.row.value).toBe('');
+
+    const diskRawWhileFailing = [...h.storage.entries()].find(([k]) => k.includes('g-read-error-guard'))?.[1];
+    expect(diskRawWhileFailing).toContain('未读磁盘正文');
+    expect(diskRawWhileFailing).toContain('未读选段');
+
+    failRead = false;
+    await act(async () => {
+      h.inputs['botGroup.composer.titleInput'].onChangeText('恢复后标题');
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(isBotGroupDraftHydrated(scope)).toBe(true);
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(h.row.value).toBe('未读磁盘正文\n\n系统分享追加内容');
+    expect(h.inputs['botGroup.composer.titleInput'].value).toBe('恢复后标题');
+    expect(all('botGroup.composer.selectionQuote').map(item => item.textContent)).toEqual(['咪咪: 未读选段']);
+  });
+
+  it('cancels send and restores composer draft when persisting sendAttempt fails before transport', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const hosted = group({
+      id: 'g-attempt-persist-fail',
+      serverBacked: true,
+      openPlan: null,
+      messages: [message('m1', 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '你好' })],
+    });
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const realSetItem = vi.mocked(AsyncStorage.setItem).getMockImplementation()!;
+    let failAttemptWrite = true;
+    vi.mocked(AsyncStorage.setItem).mockImplementation(async (key: string, value: string) => {
+      if (failAttemptWrite && key.includes('g-attempt-persist-fail') && value.includes('"sendAttempt"')) {
+        throw new Error('disk full');
+      }
+      h.storage.set(key, value);
+    });
+    onTestFinished(() => {
+      warnSpy.mockRestore();
+      vi.mocked(AsyncStorage.setItem).mockImplementation(realSetItem);
+    });
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-attempt-persist-fail');
+    await act(async () => {
+      h.row.onChangeText('关键幂等消息');
+    });
+
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(h.chat.act).not.toHaveBeenCalledWith('send', expect.anything());
+    expect(h.row.value).toBe('关键幂等消息');
+
+    failAttemptWrite = false;
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(h.chat.act).toHaveBeenCalledTimes(1);
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '关键幂等消息',
+    }));
+  });
 });

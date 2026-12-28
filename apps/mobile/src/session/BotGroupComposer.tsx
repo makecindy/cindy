@@ -73,6 +73,7 @@ import { nextBotGroupSendAttempt, type BotGroupSendAttempt } from './botGroupRem
 import {
   attachBotGroupPendingSubmissionAttempt,
   beginBotGroupPendingSubmission,
+  BotGroupDraftStorageError,
   failBotGroupPendingSubmission,
   isBotGroupDraftHydrated,
   queueBotGroupPreHydrationDraftTransform,
@@ -417,8 +418,34 @@ export function BotGroupComposer({
         : null;
     }
   };
+  const finishHydration = (scopeKey: string, latest: BotGroupDraft | undefined) => {
+    if (hydratedScopeKeyRef.current === scopeKey) {
+      draftHydratedRef.current = true;
+      setDraftHydrated(true);
+      return;
+    }
+    if (latest) {
+      const skipFields = new Set(dirtyFieldsRef.current);
+      for (const field of queuedTransformFieldsRef.current) {
+        skipFields.delete(field);
+      }
+      const touchedIdentityFields = dirtyFieldsRef.current.has('text')
+        || dirtyFieldsRef.current.has('title')
+        || dirtyFieldsRef.current.has('selectionQuotes')
+        || queuedTransformFieldsRef.current.has('text')
+        || queuedTransformFieldsRef.current.has('selectionQuotes');
+      applyRestoredComposerDraft(latest, skipFields, !touchedIdentityFields);
+    }
+    dirtyFieldsRef.current.clear();
+    queuedTransformFieldsRef.current.clear();
+    hydratedScopeKeyRef.current = scopeKey;
+    draftHydratedRef.current = true;
+    setDraftHydrated(true);
+  };
+  const finishHydrationRef = useRef(finishHydration);
+  finishHydrationRef.current = finishHydration;
   useEffect(() => {
-    if (!draftScope) {
+    if (!draftScope || !draftScopeKey) {
       hydratedScopeKeyRef.current = null;
       queuedTransformFieldsRef.current.clear();
       draftHydratedRef.current = true;
@@ -430,27 +457,8 @@ export function BotGroupComposer({
       setDraftHydrated(true);
       return;
     }
-    const finishHydration = (latest: BotGroupDraft | undefined) => {
-      if (latest) {
-        const skipFields = new Set(dirtyFieldsRef.current);
-        for (const field of queuedTransformFieldsRef.current) {
-          skipFields.delete(field);
-        }
-        const touchedIdentityFields = dirtyFieldsRef.current.has('text')
-          || dirtyFieldsRef.current.has('title')
-          || dirtyFieldsRef.current.has('selectionQuotes')
-          || queuedTransformFieldsRef.current.has('text')
-          || queuedTransformFieldsRef.current.has('selectionQuotes');
-        applyRestoredComposerDraft(latest, skipFields, !touchedIdentityFields);
-      }
-      dirtyFieldsRef.current.clear();
-      queuedTransformFieldsRef.current.clear();
-      hydratedScopeKeyRef.current = draftScopeKey;
-      draftHydratedRef.current = true;
-      setDraftHydrated(true);
-    };
     if (isBotGroupDraftHydrated(draftScope)) {
-      finishHydration(readBotGroupDraftSync(draftScope));
+      finishHydrationRef.current(draftScopeKey, readBotGroupDraftSync(draftScope));
       return;
     }
     draftHydratedRef.current = false;
@@ -459,19 +467,28 @@ export function BotGroupComposer({
     let cancelled = false;
     void readBotGroupDraft(draftScope).then((restored) => {
       if (cancelled || !isMobileAuthOwnerCurrent(owner)) return;
-      finishHydration(readBotGroupDraftSync(draftScope) ?? restored);
+      if (!isBotGroupDraftHydrated(draftScope)) return;
+      finishHydrationRef.current(draftScopeKey, readBotGroupDraftSync(draftScope) ?? restored);
+    }, () => {
+      if (cancelled || !isMobileAuthOwnerCurrent(owner)) return;
+      draftHydratedRef.current = false;
+      setDraftHydrated(false);
     });
     return () => { cancelled = true; };
   }, [draftScope, draftScopeKey]);
   useEffect(() => {
-    if (!draftScope) return;
+    if (!draftScope || !draftScopeKey) return;
     const owner = draftOwnerRef.current;
     return subscribeBotGroupDraft(draftScope, (restored) => {
+      if (!isMobileAuthOwnerCurrent(owner)) return;
+      if (!draftHydratedRef.current && isBotGroupDraftHydrated(draftScope)) {
+        finishHydrationRef.current(draftScopeKey, readBotGroupDraftSync(draftScope) ?? restored);
+        return;
+      }
       if (
         !restored
         || composerDirtyRef.current
         || sendingRef.current
-        || !isMobileAuthOwnerCurrent(owner)
         || textRef.current.length > 0
         || titleRef.current.length > 0
         || selectionQuotesRef.current.length > 0
@@ -481,7 +498,7 @@ export function BotGroupComposer({
       }
       applyRestoredComposerDraft(restored);
     });
-  }, [draftScope]);
+  }, [draftScope, draftScopeKey]);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -970,7 +987,18 @@ export function BotGroupComposer({
       submittedDraftPatch.sendAttempt = attempt;
       release = tray.holdForSend(attachmentIds);
       if (pendingSubmission && sendScope && isMobileAuthOwnerCurrent(sendOwner)) {
-        await attachBotGroupPendingSubmissionAttempt(sendScope, pendingSubmission.submissionId, attempt);
+        try {
+          await attachBotGroupPendingSubmissionAttempt(sendScope, pendingSubmission.submissionId, attempt);
+        } catch (error) {
+          if (error instanceof BotGroupDraftStorageError) {
+            tray.setError(t('groupChat.composer.sendFailed'));
+          }
+          throw error;
+        }
+        if (!isMobileAuthOwnerCurrent(sendOwner)) {
+          restoreDraft();
+          return;
+        }
       }
       const commitHandoff = (adopt?: MobileAttachmentHandoffReleaseOptions['adopt']) => {
         if (!handoff || handoffCommitted) return;
