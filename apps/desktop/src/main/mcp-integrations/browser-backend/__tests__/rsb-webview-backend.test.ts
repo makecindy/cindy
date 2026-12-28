@@ -3588,4 +3588,117 @@ describe('RsbWebviewBackend — automation visual feedback lifecycle', () => {
 
     await backend.dispose();
   });
+
+  it('preserves pressed drag feedback and clears pressed cursor on recipe mouse dispatch failure', async () => {
+    let failPress = false;
+    const wc = withDestroyedLifecycle(fakeWc({ url: 'https://recipe-drag.test' }));
+    Object.assign(wc, { id: 303 });
+    (wc as unknown as { debugger: { sendCommand: ReturnType<typeof vi.fn> } }).debugger.sendCommand = vi.fn(
+      async (method: string, params?: Record<string, unknown>) => {
+        if (method === 'Page.getLayoutMetrics') {
+          return { cssVisualViewport: { clientWidth: 800, clientHeight: 600 } };
+        }
+        if (method === 'Input.dispatchMouseEvent' && params?.type === 'mousePressed' && failPress) {
+          throw new Error('debugger detached during mousePressed');
+        }
+        return {};
+      },
+    );
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => (id === 303 ? (wc as unknown as WebContents) : null),
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't-drag', webContentsId: 303 });
+
+    const events: Array<{ kind: string; tabId: string; cursor?: Record<string, unknown> }> = [];
+    realRegistry.onAutomationFeedback((event) => {
+      events.push(event as { kind: string; tabId: string; cursor?: Record<string, unknown> });
+    });
+
+    const backend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    const beginRes = await backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-drag',
+      recipeCommand: { method: 'Cindy.begin' },
+    } as never);
+    expect(beginRes.ok).toBe(true);
+    const recipeSessionId = (beginRes.data as { sessionId: string }).sessionId;
+
+    await backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-drag',
+      recipeCommand: {
+        sessionId: recipeSessionId,
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mousePressed', x: 40, y: 50, button: 'left', clickCount: 1 },
+      },
+    } as never);
+    await backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-drag',
+      recipeCommand: {
+        sessionId: recipeSessionId,
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mouseMoved', x: 140, y: 150, button: 'left', buttons: 1 },
+      },
+    } as never);
+    await backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-drag',
+      recipeCommand: {
+        sessionId: recipeSessionId,
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mouseReleased', x: 140, y: 150, button: 'left', clickCount: 1 },
+      },
+    } as never);
+
+    const dragCursors = events
+      .filter((event) => event.kind === 'cursor')
+      .map((event) => ({
+        x: event.cursor?.x,
+        y: event.cursor?.y,
+        action: event.cursor?.action,
+        pressed: event.cursor?.pressed,
+      }));
+    expect(dragCursors).toEqual([
+      { x: 40, y: 50, action: 'click', pressed: true },
+      { x: 140, y: 150, action: 'drag', pressed: true },
+      { x: 140, y: 150, action: 'drag', pressed: false },
+    ]);
+
+    events.length = 0;
+    failPress = true;
+    const failedRes = await backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-drag',
+      recipeCommand: {
+        sessionId: recipeSessionId,
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mousePressed', x: 60, y: 70, button: 'left', clickCount: 1 },
+      },
+    } as never);
+    expect(failedRes.ok).toBe(false);
+    expect(events).toEqual([
+      expect.objectContaining({
+        kind: 'cursor',
+        tabId: 't-drag',
+        cursor: expect.objectContaining({ x: 60, y: 70, action: 'click', pressed: true }),
+      }),
+      { kind: 'cursor-clear', tabId: 't-drag' },
+    ]);
+
+    await backend.dispose();
+  });
 });

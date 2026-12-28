@@ -323,35 +323,74 @@ export class RsbWebviewBackend implements BrowserBackend {
             await this.recipeSessions.call(scope, command.sessionId ?? '', command.method, command.params));
           await this.network.observe(resolved.wc);
           const debuggerTransport = resolved.wc.debugger;
+          let recipeMousePressedAction: 'click' | 'drag' | null = null;
+          const clearRecipePressedCursor = (): void => {
+            if (recipeMousePressedAction === null) return;
+            recipeMousePressedAction = null;
+            this.opts.registry.clearAutomationCursor?.(targetId);
+          };
           const sessionId = this.recipeSessions.begin(scope, {
             send: async (method, params) => {
               this.assertActive();
-              if (method === 'Input.dispatchMouseEvent' || method === 'Input.dispatchTouchEvent') {
-                await assertNonZeroGuestViewport((commandMethod, commandParams) =>
-                  commandParams === undefined
-                    ? debuggerTransport.sendCommand(commandMethod)
-                    : debuggerTransport.sendCommand(commandMethod, commandParams),
-                );
-                this.assertActive();
-                if (method === 'Input.dispatchMouseEvent' && params && typeof params === 'object') {
-                  const mouseX = (params as { x?: unknown }).x;
-                  const mouseY = (params as { y?: unknown }).y;
-                  const mouseType = (params as { type?: unknown }).type;
-                  if (typeof mouseX === 'number' && typeof mouseY === 'number') {
-                    this.emitTabCursorForWebContents(
-                      targetId,
-                      resolved.wc,
-                      mouseX,
-                      mouseY,
-                      mouseType === 'mouseMoved' ? 'hover' : 'click',
-                      mouseType === 'mousePressed',
-                    );
+              let emittedPressed = false;
+              try {
+                if (method === 'Input.dispatchMouseEvent' || method === 'Input.dispatchTouchEvent') {
+                  await assertNonZeroGuestViewport((commandMethod, commandParams) =>
+                    commandParams === undefined
+                      ? debuggerTransport.sendCommand(commandMethod)
+                      : debuggerTransport.sendCommand(commandMethod, commandParams),
+                  );
+                  this.assertActive();
+                  if (method === 'Input.dispatchMouseEvent' && params && typeof params === 'object') {
+                    const mouseX = (params as { x?: unknown }).x;
+                    const mouseY = (params as { y?: unknown }).y;
+                    const mouseType = (params as { type?: unknown }).type;
+                    const mouseButtons = (params as { buttons?: unknown }).buttons;
+                    if (typeof mouseX === 'number' && typeof mouseY === 'number') {
+                      const isPressedMove =
+                        mouseType === 'mouseMoved'
+                        && typeof mouseButtons === 'number'
+                        && mouseButtons > 0;
+                      const isPressed = mouseType === 'mousePressed' || isPressedMove;
+                      const cursorAction: RsbAutomationCursorSignal['action'] =
+                        mouseType === 'mouseWheel'
+                          ? 'scroll'
+                          : isPressedMove
+                            ? 'drag'
+                            : mouseType === 'mouseMoved'
+                              ? 'hover'
+                              : mouseType === 'mouseReleased' && recipeMousePressedAction === 'drag'
+                                ? 'drag'
+                                : 'click';
+                      this.emitTabCursorForWebContents(
+                        targetId,
+                        resolved.wc,
+                        mouseX,
+                        mouseY,
+                        cursorAction,
+                        isPressed,
+                      );
+                      if (isPressed) {
+                        emittedPressed = true;
+                        recipeMousePressedAction = isPressedMove ? 'drag' : 'click';
+                      } else if (mouseType === 'mouseReleased' || mouseType === 'mouseMoved') {
+                        recipeMousePressedAction = null;
+                      }
+                    }
                   }
                 }
+                const result = await debuggerTransport.sendCommand(method, params);
+                this.assertActive();
+                return result;
+              } catch (err) {
+                if (
+                  emittedPressed
+                  || (method === 'Input.dispatchMouseEvent' && recipeMousePressedAction !== null)
+                ) {
+                  clearRecipePressedCursor();
+                }
+                throw err;
               }
-              const result = await debuggerTransport.sendCommand(method, params);
-              this.assertActive();
-              return result;
             },
             subscribe: (listener) => {
               const handler = (_event: unknown, method: string, params: Record<string, unknown>) => listener(method, params);
@@ -363,7 +402,9 @@ export class RsbWebviewBackend implements BrowserBackend {
               debuggerTransport.on('detach', listener);
               return () => { resolved.wc.removeListener('destroyed', listener); debuggerTransport.removeListener('detach', listener); };
             },
-            dispose: () => {},
+            dispose: () => {
+              clearRecipePressedCursor();
+            },
           });
           return actionOk(request.action, { sessionId });
         });
