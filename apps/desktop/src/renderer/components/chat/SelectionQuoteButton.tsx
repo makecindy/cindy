@@ -373,7 +373,7 @@ export function SelectionQuoteButton({
       return range ? captureRangeSnapshot(range) : null;
     };
 
-    const readSelectionInStream = (): SelectionAnchor | null => {
+    const readSelectionInStream = (requireVisible: boolean): SelectionAnchor | null => {
       const sel = window.getSelection();
       const container = containerRef.current;
       const range = readCurrentRange();
@@ -382,7 +382,8 @@ export function SelectionQuoteButton({
       if (!raw.trim()) return null;
       const text = raw.replace(/^[\r\n]+/, '').replace(/[\r\n]+$/, '');
       const floatingAnchor = getFloatingAnchor(sel, range);
-      if (!floatingAnchor || !isAnchorVisible(floatingAnchor.bounds, container)) return null;
+      if (!floatingAnchor) return null;
+      if (requireVisible && !isAnchorVisible(floatingAnchor.bounds, container)) return null;
       const selection = isAssistantBodySelection(range, container)
         ? text.slice(0, SELECTION_MAX_CHARS) : null;
 
@@ -453,7 +454,7 @@ export function SelectionQuoteButton({
           return;
         }
         dismissedSnapshot = null;
-        setAnchor(readSelectionInStream());
+        setAnchor(readSelectionInStream(true));
       });
     };
 
@@ -480,7 +481,7 @@ export function SelectionQuoteButton({
       if (!anchorRef.current) return;
       cancelAnimationFrame(selectionFrame);
       selectionFrame = 0;
-      setAnchor(readSelectionInStream());
+      setAnchor(readSelectionInStream(true));
     };
 
     const onScrollOrResize = () => {
@@ -518,7 +519,7 @@ export function SelectionQuoteButton({
     if (container) container.dataset.selectionQuoteContext = '';
     if (dismissOnCopy) container?.addEventListener('copy', onCopy);
     const unsubscribeAddToChat = window.electronAPI.onSelectionContextMenuAddToChat(() => {
-      const currentSelection = readSelectionInStream();
+      const currentSelection = readSelectionInStream(false);
       if (currentSelection) commitQuote(currentSelection);
     });
     document.addEventListener('mousedown', onMouseDown, true);

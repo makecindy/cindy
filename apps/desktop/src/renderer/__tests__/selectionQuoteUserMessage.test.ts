@@ -744,14 +744,23 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     }
   });
 
-  it('does not show the floating menu when the selection is scrolled outside the container viewport', async () => {
+  it('hides the floating menu when the selection is scrolled outside the container viewport while keeping native quote working', async () => {
     const stream = await renderMessages();
     Object.defineProperty(stream, 'clientWidth', { configurable: true, value: 600 });
     Object.defineProperty(stream, 'clientHeight', { configurable: true, value: 300 });
     vi.spyOn(stream, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 600, 300));
 
-    selectText(screen.getByText(assistantText), screen.getByText(assistantText), 0, undefined, [new DOMRect(120, 40, 160, 20)]);
+    const selection = selectText(
+      screen.getByText(assistantText),
+      screen.getByText(assistantText),
+      0,
+      undefined,
+      [new DOMRect(120, 40, 160, 20)],
+    );
     expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
+    act(() => nativeAddToChat());
+    expect(getDraft(sessionId)?.text?.content?.[0]?.content?.[0]?.attrs?.text).toBe(assistantText);
+    expect(selection.isCollapsed).toBe(true);
   });
 
   it('clears the floating menu when switching to another session', async () => {
