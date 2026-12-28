@@ -24,6 +24,7 @@ import {
   CODEX_USER_DISCONNECT_REASON,
   readInvalidatedSystemCodexAuthMarker,
 } from '../../../desktop/src/main/maker-host/codex-auth-invalidation.js';
+import { parseCodexAccountIdentity } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
 
 const jwt = (n: string, sub = 'person-1', email = 'fixture@example.test') =>
   ['h', Buffer.from(JSON.stringify({ sub, email, n })).toString('base64url'), 's'].join('.');
@@ -55,7 +56,13 @@ function deferred<T>() {
 
 function setupMainCodexProfile(
   t: test.TestContext,
-  opts: { shared: boolean; outcome: 'ok' | 'fails' | 'hang'; ownerId?: string; nextAuth?: string },
+  opts: {
+    shared: boolean;
+    outcome: 'ok' | 'fails' | 'hang';
+    ownerId?: string;
+    nextAuth?: string;
+    useInProcessLogin?: boolean;
+  },
 ) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-relogin-recovery-')));
   const profileDir = path.join(root, 'profile');
@@ -82,11 +89,12 @@ function setupMainCodexProfile(
     bindNativeProviderAuth('openai', { instanceIsolated: true });
   }
 
+  const useInProcessLogin = opts.useInProcessLogin ?? process.platform === 'win32';
   const nextAuth = opts.nextAuth ?? authJson('new');
   const nextPath = path.join(root, 'next.json');
   fs.writeFileSync(nextPath, nextAuth, { mode: 0o600 });
   const bin = path.join(root, 'fake-codex');
-  if (process.platform !== 'win32') {
+  if (!useInProcessLogin) {
     const helper = path.join(root, 'fake-codex-helper.mjs');
     const helperBody = opts.outcome === 'ok'
       ? `import fs from 'node:fs'; import path from 'node:path'; console.log('https://auth.openai.com/oauth/authorize?x=1'); fs.copyFileSync(${JSON.stringify(nextPath)}, path.join(process.env.CODEX_HOME, 'auth.json')); fs.chmodSync(path.join(process.env.CODEX_HOME, 'auth.json'), 0o600);\n`
@@ -105,7 +113,7 @@ function setupMainCodexProfile(
   );
   let winLoginActive = false;
   let winCancelPending: (() => void) | null = null;
-  const accounts: ReturnType<typeof createHostCodexAccounts> = process.platform === 'win32'
+  const accounts: ReturnType<typeof createHostCodexAccounts> = useInProcessLogin
     ? {
         ...baseAccounts,
         isCodexAccountLoginActive: (id: string) => (id === 'openai' && winLoginActive) || baseAccounts.isCodexAccountLoginActive(id),
@@ -133,16 +141,35 @@ function setupMainCodexProfile(
                 loginOpts?.onProgress?.('stdout:https://auth.openai.com/oauth/authorize?x=1\n');
               });
             }
-            const priorExists = fs.existsSync(localAuth);
-            const priorBytes = priorExists ? fs.readFileSync(localAuth) : null;
-            const tmp = `${localAuth}.tmp-${process.pid}`;
-            fs.writeFileSync(tmp, nextAuth, { mode: 0o600 });
-            fs.renameSync(tmp, localAuth);
+            if (!isCurrent()) return { ok: false, reason: 'login_cancelled' };
+            const identity = parseCodexAccountIdentity(nextAuth);
+            if (!identity) return { ok: false, reason: 'invalid_account' };
+            const managedFiles = ['auth.json', 'account.json', 'config.toml', 'disconnected', 'invalidated'] as const;
+            const prior = new Map<string, Buffer | null>();
+            for (const name of managedFiles) {
+              const file = path.join(codexHome, name);
+              prior.set(name, fs.existsSync(file) ? fs.readFileSync(file) : null);
+            }
+            const writeAtomic = (name: string, content: string) => {
+              const target = path.join(codexHome, name);
+              const tmp = `${target}.tmp-${process.pid}`;
+              fs.writeFileSync(tmp, content, { mode: 0o600 });
+              fs.renameSync(tmp, target);
+            };
+            writeAtomic('account.json', JSON.stringify(identity));
+            writeAtomic('config.toml', 'cli_auth_credentials_store = "file"\n');
+            writeAtomic('auth.json', nextAuth);
+            fs.rmSync(path.join(codexHome, 'disconnected'), { force: true });
+            fs.rmSync(path.join(codexHome, 'invalidated'), { force: true });
             return {
               ok: true,
               rollbackCredentials: () => {
-                if (priorBytes) fs.writeFileSync(localAuth, priorBytes, { mode: 0o600 });
-                else fs.rmSync(localAuth, { force: true });
+                for (const name of managedFiles) {
+                  const target = path.join(codexHome, name);
+                  const bytes = prior.get(name);
+                  if (bytes) fs.writeFileSync(target, bytes, { mode: 0o600 });
+                  else fs.rmSync(target, { force: true });
+                }
                 return true;
               },
             };
@@ -232,10 +259,21 @@ for (const shared of [false, true]) {
       'maker:auth:trigger-login',
       ['codex', { mode: 'browser', ownerId: 'tab' }],
       'local:window',
-    ) as { authenticated: boolean; recoveryRequiredReason?: string; credentialScope?: string };
-    assert.equal(loginResult.authenticated, true);
-    assert.equal(loginResult.recoveryRequiredReason, 'token_revoked');
-    assert.equal(loginResult.credentialScope, 'instance-isolated');
+    ) as { authenticated: boolean; errorReason?: string; recoveryRequiredReason?: string; credentialScope?: string };
+    assert.deepEqual(
+      {
+        authenticated: loginResult.authenticated,
+        errorReason: loginResult.errorReason,
+        recoveryRequiredReason: loginResult.recoveryRequiredReason,
+        credentialScope: loginResult.credentialScope,
+      },
+      {
+        authenticated: true,
+        errorReason: undefined,
+        recoveryRequiredReason: 'token_revoked',
+        credentialScope: 'instance-isolated',
+      },
+    );
 
     const beforeRpc = await h.state();
     assert.equal(beforeRpc.authenticated, true);
