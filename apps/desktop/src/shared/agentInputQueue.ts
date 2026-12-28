@@ -510,6 +510,13 @@ export function sanitizeQueuedMessageForPersistence(
   return sanitized;
 }
 
+export function isPriorHeldInput(
+  item: Pick<AgentInputQueuedMessage, 'clientId' | 'held'>,
+  priorHeldClientIds?: ReadonlySet<string>,
+): boolean {
+  return item.held === true && priorHeldClientIds?.has(item.clientId) === true;
+}
+
 export function queueDispatchRow<Row extends { held?: boolean }>(
   queue: readonly Row[],
   holdPerMessage: boolean | undefined,

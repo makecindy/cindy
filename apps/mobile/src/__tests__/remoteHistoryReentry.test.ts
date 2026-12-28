@@ -1,6 +1,7 @@
 import { MAX_RECENT_TASKS, rememberRecentTask } from '@/session/recentTasks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { InvokeScheduler } from '@cindy/device-link';
 import { projectHistoryView, type HistoryViewPage, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import { setStructuredDiagnosticSink } from '../debug/structuredDiagnosticEvents';
 import { clearRemoteHistoryViews, countHeldHistoryMessages, countRemoteHistoryHolders, findRemoteHistoryView,
@@ -266,6 +267,38 @@ describe('history reentry', () => {
     await Promise.all([waiting, entry.view.refresh()]);
     expect(source.readHistoryView).toHaveBeenCalledTimes(2);
     expect(entry.view.getSnapshot()).toMatchObject({ ready: true, stale: false, error: null });
+  });
+
+  it.each(['leave', 'offline'])('withdraws a queued older page on %s before it reaches the host', async transition => {
+    const source = reader();
+    source.readHistoryView.mockResolvedValueOnce({ ...page(), hasMore: true, nextCursor: 'a' });
+    const entry = getRemoteHistoryView('d', 's', source);
+    const release = mount(entry, source);
+    await entry.view.refresh();
+    const scheduler = new InvokeScheduler();
+    const gate = Promise.withResolvers<void>();
+    const busy = Array.from({ length: 12 }, () => scheduler.run('d', 'foreground', 30_000, () => gate.promise));
+    const dispatch = vi.fn(async () => page());
+    source.readHistoryView.mockImplementationOnce((...args: [string?, string?, AbortSignal?]) =>
+      scheduler.run('d', 'foreground', 30_000, dispatch,
+        { channel: 'local-db:messages:view', source: 'mobile', request: 'older' }, args[2]));
+    const waiting = entry.view.loadOlder();
+    try {
+      expect(scheduler.snapshot('d').queued).toBe(1);
+      if (transition === 'leave') release();
+      else entry.view.setNetworkAvailable(false);
+      expect(scheduler.snapshot('d').queued).toBe(0);
+    } finally {
+      gate.resolve();
+      await Promise.all([...busy, waiting]);
+    }
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(entry.view.getSnapshot()).toMatchObject({ ready: true, loading: false, error: null, nextCursor: 'a' });
+    if (transition === 'leave') mount(entry, source);
+    else entry.view.setNetworkAvailable(true);
+    await entry.view.loadOlder();
+    expect(source.readHistoryView).toHaveBeenLastCalledWith('s', 'a', expect.any(AbortSignal));
+    expect(entry.view.getSnapshot()).toMatchObject({ ready: true, loading: false, error: null, hasMore: false });
   });
 
   it('does not let a pre-blur response overwrite cached content or the reactivated generation', async () => {

@@ -132,6 +132,8 @@ const MAIN_ONLY_PERSIST_FIELDS = [
   'botTaskCoordination', 'sharedTaskAuthor', 'origin', 'sourceDevice', 'sourcePlugin', 'sourceGroup',
 ] as const;
 const MAIN_ONLY_SEND_FIELDS = [
+  'sessionActiveVerified',
+  'skipArchivedRestore',
   'fromMobileClient',
   'fromDeviceLinkClient',
   'uiLanguage',

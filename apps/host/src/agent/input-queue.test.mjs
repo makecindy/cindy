@@ -4,6 +4,7 @@ import { registerMakerSessionSendHandler } from '../../../desktop/src/main/maker
 import { tryBeginSessionWrite } from '../../../desktop/src/main/maker-ipc/clearSessionBoundary.ts';
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../../desktop/src/main/maker-host/session-storage.ts';
 import { bindHostProfileServices } from './profile-services.ts';
+import { createHostTaskBusy } from './session-close.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createTurnNotificationRegistry } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
 import { profileReleaseFixture } from '../test-support/profile-release-fixture.mjs';
@@ -3170,6 +3171,44 @@ test('restart restores a paused durable queue and deduplicates accepted input', 
   } finally { await restarted.queue.dispose(); }
 });
 
+test('Host only blocks the same unfinished startup dispatch and lets the next head run', async t => {
+  const id = 'startup-recovery';
+  let rows = ['first', 'second'].map(clientId => ({
+    clientId, text: clientId, persistedContent: clientId, hostAcceptedAtMs: Date.now(),
+    chatMessage: { clientId, role: 'user', content: clientId }, createOpts: startupRow,
+  }));
+  let beforeAcceptance;
+  const first = createHarness({
+    loadQueueSnapshot: async () => rows,
+    persistQueueSnapshot: async (_, items) => { rows = structuredClone(items); },
+    persistMessage: async (_, row) => {
+      if (row.role === 'user') beforeAcceptance = structuredClone(rows);
+    },
+  });
+  t.after(() => first.queue.dispose());
+  await first.queue.ensureQueueRestored(id);
+  assert.equal(first.queue.resumeRestoredQueueForStartup(id), true);
+  await waitFor(() => first.maker.getSession(id)?.sent.length === 1);
+  const restart = async persisted => {
+    const h = createHarness({
+      loadQueueSnapshot: async () => structuredClone(beforeAcceptance),
+      persistQueueSnapshot: async () => {},
+      getPersistedClientIds: async () => new Set(persisted),
+    });
+    t.after(() => h.queue.dispose());
+    await h.queue.ensureQueueRestored(id);
+    return h;
+  };
+  const interrupted = await restart([]);
+  assert.equal(interrupted.queue.resumeRestoredQueueForStartup(id), false);
+  assert.equal((await interrupted.queue.getProjection(id)).queuePaused, true);
+  assert.equal(interrupted.maker.getSession(id), null);
+  const accepted = await restart(['first']);
+  assert.equal(accepted.queue.resumeRestoredQueueForStartup(id), true);
+  await waitFor(() => accepted.maker.getSession(id)?.sent.length === 1);
+  assert.deepEqual(accepted.maker.getSession(id).sent, ['second']);
+});
+
 test('startup auto-resume unlocks unpaused pre-restart queue on Host while preserving explicit Stop pause', async t => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-startup-queue-'));
   let sqlite;
@@ -5590,7 +5629,7 @@ const SWITCH_WINDOWS = { big: 200_000, small: 100_000, 'big-alternate': 300_000,
 const switchModel = id => ({ id, efforts: [], defaultEffort: null, supportsFastMode: false });
 const switchViews = agent => [{ id: 'prov-a', connected: true, agents: [agent], source: 'user',
   routing: { [agent]: {} }, models: { [agent]: ['big', 'small'].map(switchModel) } }];
-async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = {}, modelGroups, agentLocation, describeAgentDevice } = {}) {
+async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = {}, modelGroups, agentLocation, describeAgentDevice, readProviderGroupBinding = () => null } = {}) {
   t = lifoCleanup(t);
   const SWITCH_VIEWS = switchViews(agent);
   const db = await recoveryDatabase(t);
@@ -5631,6 +5670,7 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
     modelGroups,
     agentLocation,
     describeAgentDevice,
+    readProviderGroupBinding,
     log: { debug() {}, info() {}, warn() {}, error() {}, ...log },
   });
   selection = createSelection();
@@ -8218,12 +8258,18 @@ test('ordinary remote input after an IM query uses the promoted checkout on a co
 
 test('a send restores the task through the send transaction before the turn is dispatched', async () => {
   const restores = [];
+  let status = 'archived';
   let h;
-  h = createHarness({ restoreArchivedSessionForSend: async id => {
-    restores.push([id, h.maker.getSession(id)?.sent.length ?? 0]);
-  } });
+  h = createHarness({
+    readSession: async id => ({ id, status, agentKind: 'claude-code', model: 'm', workingDir: os.tmpdir(), providerId: 'xd' }),
+    restoreArchivedSessionForSend: async id => {
+      restores.push([id, h.maker.getSession(id)?.sent.length ?? 0]);
+      status = 'active';
+    },
+  });
   try {
-    await enqueue(h, 'archived-task', { clientId: 'resumes', text: 'continue' });
+    await h.queue.enqueue('archived-task', { clientId: 'resumes', text: 'continue' }, undefined, {});
+    await waitFor(() => h.maker.getSession('archived-task')?.sent.length === 1);
     assert.deepEqual(restores, [['archived-task', 0]]);
     assert.equal(h.maker.getSession('archived-task').sent.length, 1);
   } finally {
@@ -11999,7 +12045,7 @@ for (const held of [true, false]) {
     let sends = 0;
     const id = 'replay-archived-task';
     r = await modelChangeRuntime(t, { queue: { restoreArchivedSessionForSend: async sessionId => {
-      if (++sends === 2) r.db.db.prepare('UPDATE sessions SET status = ? WHERE id = ?').run('archived', id);
+      if (++sends === 1) r.db.db.prepare('UPDATE sessions SET status = ? WHERE id = ?').run('archived', id);
       await restore.restoreArchivedSessionForSend(sessionId);
     } } });
     restore = createHostTaskRestore({ getOwner: getCurrentDbClientSnapshot, publish: event => r.h.events.push(event),
@@ -12012,11 +12058,58 @@ for (const held of [true, false]) {
     await settleUntil(() => r.db.errorRows(id).length > 0 ||
       (r.h.maker.getSession(id) !== first && r.h.maker.getSession(id)?.sent.length > 0),
     'replay reached a terminal failure or the replacement engine');
-    assert.equal(sends, 2);
+    assert.equal(sends, 1);
     assert.equal(r.row(id).status, held ? 'archived' : 'active');
     assert.equal(Boolean(r.h.maker.getSession(id)?.sent.length), !held);
   });
 }
+
+test('overflow replay: real archive entry is rejected as busy throughout the recovery replay window', async t => {
+  const enteredReplay = Promise.withResolvers();
+  const releaseReplay = Promise.withResolvers();
+  const id = 'replay-real-archive-busy';
+  let restore;
+  const r = await modelChangeRuntime(t, { queue: { restoreArchivedSessionForSend: async sessionId => {
+    enteredReplay.resolve();
+    await releaseReplay.promise;
+    await restore.restoreArchivedSessionForSend(sessionId);
+  } } });
+  restore = createHostTaskRestore({ getOwner: getCurrentDbClientSnapshot, publish: event => r.h.events.push(event),
+    isHeldForDesktop: () => r.h.queue.isHeldForDesktop() });
+  const busy = createHostTaskBusy({
+    maker: () => r.h.maker,
+    queue: r.h.queue,
+    isProvisional: () => false,
+    hasPendingInteraction: () => false,
+    hasBackgroundActivity: () => false,
+  });
+  const update = createHostSessionUpdate({
+    isBusyForArchive: busy.forArchive,
+    restoreTaskToActive: restore.restoreTaskToActive,
+    persistSessionFields: (...args) => r.selection.persistSessionFields(...args),
+    publish: event => r.h.events.push(event),
+    onPinned: () => {},
+    setModel: (...args) => r.selection.setModel(...args),
+    move: async () => { throw new Error('Unexpected move'); },
+  });
+  await r.createTask(id);
+  await enqueue(r.h, id, { clientId: 'original', text: 'work' });
+  const first = r.h.maker.getSession(id);
+  first.emit({ type: 'error', data: OVERFLOW, sessionTurnGeneration: first.generation, sessionInstanceId: first.instanceId });
+  await enteredReplay.promise;
+
+  assert.equal(r.h.queue.isTurnRecovering(id), true);
+  assert.equal(busy.forArchive(id), true);
+  const pendingArchive = update(id, { status: 'archived' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(r.row(id).status, 'active');
+
+  releaseReplay.resolve();
+  await assert.rejects(pendingArchive, { code: 'PRECONDITION_FAILED' });
+  await settleUntil(() => r.h.maker.getSession(id) !== first && r.h.maker.getSession(id)?.sent.length > 0,
+    'replacement engine received replay after busy archive refusal');
+  assert.equal(r.row(id).status, 'active');
+});
 
 const taskListUpdate = r => {
   const taskRestore = createHostTaskRestore({ getOwner: () => getDbClient(), publish: event => r.h.events.push(event) });
@@ -14407,6 +14500,93 @@ test('shared model task: a refused place stops the message instead of using anot
   } finally {
     await h.queue.dispose();
   }
+});
+
+const groupMembershipCheck = bound => createHostProviderExecutionCheck({
+  hostProviderBindings: { readProviderGroupBinding: id => bound.has(id) ? { providerId: 'anthropic', memberKey: 'member', at: 1 } : null },
+  hostProviderGroups: { readProviderGroup: providerId => providerId === 'anthropic' ? { members: [] } : null },
+});
+
+for (const [source, agentDeviceId] of [['desktop', 'device-b'], ['desktop', 'share:abc'], ['scheduler', 'device-b']]) {
+  test(`provider group: a ${source} task last run on ${agentDeviceId} is refused while it belongs to a group, and runs there when it does not`, { timeout: 30_000 }, async () => {
+    const bound = new Set(['bound-cold', 'bound-archived']);
+    const status = new Map([['bound-archived', 'archived']]);
+    const created = [];
+    const renewed = [];
+    const h = createHarness({
+      supportsDeviceAgent: true,
+      readSession: async id => ({
+        id, status: status.get(id) ?? 'active', source, agentDeviceId, remoteHostId: null, agentKind: 'claude-code',
+        model: 'stored-model', workingDir: os.tmpdir(), providerId: 'anthropic', permissionMode: 'ask', planModeEnabled: false,
+      }),
+      admitLocalRoute: async () => assert.fail('another computer is not a local route'),
+      renewSharedModelTask: async route => { renewed.push(route.sessionId); return false; },
+      assertProviderExecutionSupported: groupMembershipCheck(bound),
+    });
+    const realCreate = h.maker.createSession.bind(h.maker);
+    h.maker.createSession = async (opts, ...rest) => {
+      created.push([opts.id, opts.agentDeviceId]);
+      return Object.assign(await realCreate(opts, ...rest), { agentDeviceId: opts.agentDeviceId });
+    };
+    const refused = async (id, clientId) => {
+      await h.queue.enqueue(id, { clientId, text: clientId });
+      await settleUntil(() => h.queue.projection(id).error, `${id} shows the refusal`);
+      assert.match(h.queue.projection(id).error, /does not yet support provider groups/);
+    };
+    try {
+      await refused('bound-cold', 'cold');
+      await assert.rejects(h.queue.enqueue('bound-archived', { clientId: 'archived', text: 'archived' }, undefined, {}), /does not yet support provider groups/);
+      await assert.rejects(h.queue.restoreSession('bound-cold', async () => {}), /does not yet support provider groups/);
+      assert.deepEqual([created, renewed], [[], []]);
+
+      await enqueue(h, 'joins-later', { clientId: 'first', text: 'first' });
+      const live = h.maker.getSession('joins-later');
+      assert.deepEqual([created, live.sent], [[['joins-later', agentDeviceId]], ['first']]);
+      live.emit({ type: 'done', data: {}, sessionTurnGeneration: live.generation, sessionInstanceId: live.instanceId });
+      await settleUntil(() => !h.queue.projection('joins-later').active, 'the first turn ends');
+      bound.add('joins-later');
+      await refused('joins-later', 'second');
+      assert.deepEqual([created.length, renewed, live.sent], [1, [], ['first']]);
+    } finally {
+      await h.queue.dispose();
+    }
+  });
+}
+
+test('provider group: a task in a group cannot be moved to another computer or a shared model, and nothing is asked or changed', { timeout: 30_000 }, async t => {
+  const bound = new Set(['grouped']);
+  const asked = [];
+  const r = await modelChangeRuntime(t, {
+    queue: { supportsDeviceAgent: true, assertProviderExecutionSupported: groupMembershipCheck(bound) },
+    readProviderGroupBinding: id => bound.has(id) ? { providerId: 'anthropic', memberKey: 'member', at: 1 } : null,
+    agentLocation: {
+      captureAccess: () => () => {},
+      prepareAccess: async id => { asked.push(id); return () => {}; },
+      async readRuntimeCatalog(id) {
+        asked.push(id);
+        return { stale: false, views: [{ id: 'remote-provider', connected: true, agents: ['claude-code'], source: 'user',
+          remoteInvocationEnabled: true, routing: { 'claude-code': {} }, models: { 'claude-code': [switchModel('remote-model')] } }] };
+      },
+    },
+  });
+  const move = (id, agentDeviceId) => r.selection.switchAgent({
+    sessionId: id, targetAgentKind: 'claude-code', model: 'remote-model', providerId: 'remote-provider', agentDeviceId });
+  await r.createTask('grouped');
+  const before = r.row('grouped');
+  for (const agentDeviceId of ['device-b', 'share:abc']) {
+    await assert.rejects(move('grouped', agentDeviceId), /does not yet support provider groups/);
+  }
+  assert.deepEqual([asked, r.row('grouped')], [[], before]);
+  assert.equal(await r.selection.readIntent('grouped'), null);
+
+  await r.createTask('ordinary');
+  await move('ordinary', 'device-b');
+  await r.runTurn('ordinary', 'moved');
+  assert.deepEqual([r.row('ordinary').agent_device_id, asked.includes('device-b')], ['device-b', true]);
+  bound.add('ordinary');
+  asked.length = 0;
+  await assert.rejects(r.selection.setModel('ordinary', 'remote-model', 'remote-provider'), /does not yet support provider groups/);
+  assert.deepEqual(asked, []);
 });
 
 for (const member of [true, false]) {

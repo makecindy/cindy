@@ -3015,7 +3015,7 @@ export function ChatInput({
       }
       draftSaveSchedulerRef.current?.flush();
       const editorStorageKey = storageKeyForDraftRef.current;
-      if (!editorStorageKey) return;
+      if (!editorStorageKey || !hasHydratedRef.current) return;
       const existing = getComposerDraft(editorStorageKey);
       const hasText = !isEditorEmpty(editor);
       if (hasText || existing) {
@@ -3809,6 +3809,7 @@ export function ChatInput({
         const draft = getComposerDraft(storageKey);
         const draftDocument = draft?.text && tiptapDocHasContent(draft.text) ? draft.text : null;
         if (draftDocument && composerDocIsEmpty(editor.state.doc)) {
+          if (editor.isDestroyed) return;
           isRestoringRef.current = true;
           try {
             editor.commands.setContent(normalizeRestoredComposerDraft(draftDocument));

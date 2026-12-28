@@ -46,6 +46,7 @@ type AssertSession = Parameters<typeof createPluginUiResourceResolver>[0]['asser
 
 export interface HostPluginWindowAppsPorts {
   service(): { host: McpAppsHost; assertSession: AssertSession };
+  onPluginInteraction?(id: string): void;
   currentOwner(): CurrentDbClientSnapshot | undefined;
   settings: PluginActionPorts['settings'];
   snapshot(key: object, interest: PluginUiInterest): PluginUiControlState | undefined;
@@ -135,6 +136,7 @@ export function createHostPluginWindowApps(ports: HostPluginWindowAppsPorts) {
   }
 
   const resolvePage = createPluginUiResourceResolver({
+    onPluginInteraction: ports.onPluginInteraction,
     assertSession: id => ports.service().assertSession(id),
     revision: config => ports.service().host.serverRevision(config),
     bind: createPluginUiBinder({

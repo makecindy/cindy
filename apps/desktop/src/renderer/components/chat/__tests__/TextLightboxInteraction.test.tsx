@@ -414,3 +414,49 @@ it('closes its menu before the document on Escape', async () => {
   await act(async () => { await vi.advanceTimersByTimeAsync(250); });
   expect(close).toHaveBeenCalledOnce();
 });
+
+function mockOversizeFile(name: string) {
+  const openPath = vi.fn().mockResolvedValue({ success: true });
+  const showItemInFolder = vi.fn().mockResolvedValue({ success: true });
+  const chatDownload = vi.fn().mockResolvedValue({ ok: true, path: '/downloads/' + name, stale: false, skipped: 0 });
+  const size = 11 * 1024 * 1024;
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: {
+      openPath,
+      showItemInFolder,
+      readTextFilePreview: vi.fn().mockResolvedValue({ success: false, reason: 'oversize', size, limitMb: 10 }),
+      fileBrowser: {
+        onTransferProgress: () => () => {},
+        chatCancel: vi.fn().mockResolvedValue(undefined),
+        chatFetch: vi.fn().mockResolvedValue({ ok: true, stale: false, size, cachePath: '/cache/copy-' + name }),
+        chatDownload,
+      },
+    },
+  });
+  return { openPath, showItemInFolder, chatDownload };
+}
+
+const remoteContext = () => gitFileContext({
+  workingDir: '/remote', localConfirmed: false, origin: { kind: 'device', deviceId: 'device-1' },
+});
+
+it.each(['build.js', 'build.py'])('downloads oversized remote %s instead of opening it', async (name) => {
+  const { openPath, showItemInFolder, chatDownload } = mockOversizeFile(name);
+  render(renderDocument('/remote/' + name, remoteContext()));
+  fireEvent.click(await screen.findByRole('button', { name: i18n.t('chat.remoteFile.downloadToLocal') }));
+  await vi.waitFor(() => expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith({ filePath: '/downloads/' + name }));
+  expect(chatDownload).toHaveBeenCalledWith(expect.objectContaining({ absPath: '/remote/' + name }));
+  expect(screen.queryByRole('button', { name: i18n.t('chat.textLightbox.openInSystem') })).toBeNull();
+  expect(openPath).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['/remote/log.txt', remoteContext(), '/cache/copy-log.txt'],
+  ['/alias/build.py', gitFileContext(), '/alias/build.py'],
+])('still opens oversized %s in the system app', async (filePath, context, target) => {
+  const { openPath } = mockOversizeFile(filePath.split('/').pop()!);
+  render(renderDocument(filePath, context));
+  fireEvent.click(await screen.findByRole('button', { name: i18n.t('chat.textLightbox.openInSystem') }));
+  await vi.waitFor(() => expect(openPath).toHaveBeenCalledExactlyOnceWith(target));
+});

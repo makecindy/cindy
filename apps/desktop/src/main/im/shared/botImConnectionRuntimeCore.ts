@@ -205,6 +205,12 @@ function observeConfiguration<T extends BotImTransportInstance['im']>(im: T, ms:
   });
 }
 
+export function watchConnectionConflict(transport: BotImTransportInstance, ms = 0): BotImTransportInstance {
+  if (ms <= 0) return transport;
+  const observed = observeConfiguration(transport.im, ms);
+  return new Proxy(transport, { get: (target, key) => key === 'im' ? observed : Reflect.get(target, key) });
+}
+
 export interface LiveInstance {
   record: BotImConnectionRecord;
   transport: BotImTransportInstance;
@@ -514,11 +520,7 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
       const live = instantiate(record);
       const request = addRequest.getStore();
       if (request?.id === record.id) request.live = live;
-      const transport = live.transport;
-      const ms = request?.conflictWindowMs;
-      if (!ms || ms <= 0) return transport;
-      const observed = observeConfiguration(transport.im, ms);
-      return new Proxy(transport, { get: (target, key) => key === 'im' ? observed : Reflect.get(target, key) });
+      return watchConnectionConflict(live.transport, request?.conflictWindowMs);
     },
     release: async id => {
       const original = addRequest.getStore()?.live;

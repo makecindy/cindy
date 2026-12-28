@@ -648,6 +648,7 @@ describe('createAutoReviewUnavailableNotice', () => {
     expect(emitted).toHaveLength(1);
     expect(emitted[0]).toContain(`[${AUTO_REVIEW_UNAVAILABLE_CODE}]`);
     expect(emitted[0]).toContain('Auto-review could not reach a decision');
+    expect(emitted[0]).toContain('this action needs your confirmation');
     expect(emitted[0]).toContain('Full access');
     expect(emitted[0]).toContain('higher risk');
     expect(emitted[0]).not.toContain('Default permissions');
