@@ -1171,5 +1171,86 @@ describe('git-review stageOps', () => {
       expect(Buffer.compare(await fs.readFile(trackedBin), Buffer.from([0x00, 0x01, 0x02]))).toBe(0);
       await expect(fs.access(untrackedBig)).rejects.toThrow();
     });
+
+    it('discards untracked .gitattributes together with affected files in one batch without false stale', async () => {
+      await fs.writeFile(path.join(repoPath, 'a.txt'), 'base-a\n');
+      await runGit(['add', 'a.txt'], { cwd: repoPath });
+      await runGit(['commit', '--no-gpg-sign', '-m', 'seed a.txt'], { cwd: repoPath });
+
+      await fs.writeFile(path.join(repoPath, '.gitattributes'), '*.txt -diff\n');
+      await fs.writeFile(path.join(repoPath, 'a.txt'), 'modified-a\n');
+
+      const seenDiffs = (await diffs()).unstaged;
+      const attrsDiff = seenDiffs.find((item) => item.path === '.gitattributes')!;
+      const aDiff = seenDiffs.find((item) => item.path === 'a.txt')!;
+      expect(attrsDiff.status).toBe('untracked');
+      expect(aDiff.kind).toBe('binary');
+
+      const summary = await applyFileBatch(scope(), await status(), 'discard', [
+        discardTargetFromDiff(attrsDiff),
+        discardTargetFromDiff(aDiff),
+      ]);
+      expect(summary.failed).toEqual([]);
+      expect(summary.succeeded).toEqual(['.gitattributes', 'a.txt']);
+      await expect(fs.access(path.join(repoPath, '.gitattributes'))).rejects.toThrow();
+      expect(await fs.readFile(path.join(repoPath, 'a.txt'), 'utf8')).toBe('base-a\n');
+    });
+
+    it('still blocks an externally modified file alongside untracked .gitattributes during discard-all', async () => {
+      await fs.writeFile(path.join(repoPath, 'a.txt'), 'base-a\n');
+      await runGit(['add', 'a.txt'], { cwd: repoPath });
+      await runGit(['commit', '--no-gpg-sign', '-m', 'seed a.txt'], { cwd: repoPath });
+
+      await fs.writeFile(path.join(repoPath, '.gitattributes'), '*.txt -diff\n');
+      await fs.writeFile(path.join(repoPath, 'a.txt'), 'seen-a\n');
+
+      const seenDiffs = (await diffs()).unstaged;
+      const attrsTarget = discardTargetFromDiff(seenDiffs.find((item) => item.path === '.gitattributes')!);
+      const aTarget = discardTargetFromDiff(seenDiffs.find((item) => item.path === 'a.txt')!);
+
+      await fs.writeFile(path.join(repoPath, 'a.txt'), 'unseen-external-a\n');
+
+      const summary = await applyFileBatch(scope(), await status(), 'discard', [attrsTarget, aTarget]);
+      expect(summary.succeeded).toEqual(['.gitattributes']);
+      expect(summary.failed).toMatchObject([{ path: 'a.txt', error: expect.stringContaining('diff is stale') }]);
+      expect(summary.partial).toBe(true);
+      await expect(fs.access(path.join(repoPath, '.gitattributes'))).rejects.toThrow();
+      expect(await fs.readFile(path.join(repoPath, 'a.txt'), 'utf8')).toBe('unseen-external-a\n');
+    });
+
+    it.skipIf(!canLinkFile)('discards an unchanged symlink-to-file capped too-large typechange and rejects external edits', async () => {
+      await fs.writeFile(path.join(repoPath, 'target.txt'), 'link-target\n');
+      const linkPath = path.join(repoPath, 'link-entry.txt');
+      await fs.symlink('target.txt', linkPath, 'file');
+      await runGit(['add', 'target.txt', 'link-entry.txt'], { cwd: repoPath });
+      await runGit(['commit', '--no-gpg-sign', '-m', 'seed symlink'], { cwd: repoPath });
+
+      const seenLarge = 'row\n'.repeat(16_000);
+      await fs.unlink(linkPath);
+      await fs.writeFile(linkPath, seenLarge);
+
+      const current = await status();
+      const cappedDiff = await readCappedFileDiff(scope(), current, 'unstaged', {
+        path: 'link-entry.txt',
+        oldPath: null,
+      });
+      expect(cappedDiff).not.toBeNull();
+      expect(cappedDiff?.status).toBe('typechange');
+      expect(cappedDiff?.kind).toBe('too-large');
+
+      await fs.writeFile(linkPath, `${seenLarge}extra\n`);
+      const staleSummary = await applyFileBatch(scope(), await status(), 'discard', [discardTargetFromDiff(cappedDiff!)]);
+      expect(staleSummary.succeeded).toEqual([]);
+      expect(staleSummary.failed).toMatchObject([
+        { path: 'link-entry.txt', error: expect.stringContaining('diff is stale') },
+      ]);
+
+      await fs.writeFile(linkPath, seenLarge);
+      const okSummary = await applyFileBatch(scope(), await status(), 'discard', [discardTargetFromDiff(cappedDiff!)]);
+      expect(okSummary.failed).toEqual([]);
+      expect(okSummary.succeeded).toEqual(['link-entry.txt']);
+      expect((await fs.lstat(linkPath)).isSymbolicLink()).toBe(true);
+      expect(await fs.readlink(linkPath)).toBe('target.txt');
+    });
   });
 });

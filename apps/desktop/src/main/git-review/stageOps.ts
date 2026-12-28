@@ -11,6 +11,7 @@ import { getPorcelainObjectOids, readStatus } from './statusReader.js';
 import { computeWorktreeContentOid, sameRepoRoot, worktreePathExists } from './worktreeFingerprint.js';
 import { sha256Hex } from '../../shared/gitReviewDiscardSnapshot.js';
 import type {
+  DiffChangeKind,
   DiffSelection,
   DiffLine,
   FileDiff,
@@ -316,6 +317,13 @@ function sameOid(expected: string | null | undefined, actual: string | null | un
   return false;
 }
 
+function normalizeDiscardStatus(status: DiffChangeKind, file: FileStatus): DiffChangeKind {
+  if (!file.isUntracked && file.worktreeStatus === 'typechange' && (status === 'added' || status === 'typechange')) {
+    return 'typechange';
+  }
+  return status;
+}
+
 async function assertFreshDiscardTarget(
   scope: ReviewScope,
   status: ReviewStatus,
@@ -333,7 +341,7 @@ async function assertFreshDiscardTarget(
     normalizeOid(currentDiff.index.oldOid) ??
     (file.isUntracked ? null : normalizeOid(porcelainOids?.get(file.path)?.indexOid ?? null));
 
-  if (expected.status !== currentDiff.status) {
+  if (normalizeDiscardStatus(expected.status, file) !== normalizeDiscardStatus(currentDiff.status, file)) {
     throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
   }
   if ((expected.status === 'untracked') !== file.isUntracked) {
@@ -407,6 +415,27 @@ async function assertFreshDiscardTarget(
   }
 }
 
+async function validateDiscardTarget(
+  scope: ReviewScope,
+  status: ReviewStatus,
+  target: ReviewFileTarget,
+  options: ReviewFileOperationOptions,
+): Promise<FileStatus> {
+  const file = assertFreshFileTarget(status, 'unstaged', target);
+  if (target.expected) {
+    await assertFreshDiscardTarget(scope, status, file, target.expected, options);
+  }
+  return file;
+}
+
+async function executeDiscardFile(repoRoot: string, file: FileStatus): Promise<void> {
+  if (file.isUntracked) {
+    await discardUntracked(repoRoot, file.path);
+    return;
+  }
+  await runGit(['restore', '--', ...currentPathspecForTarget(targetFromStatus(file, 'unstaged'))], { cwd: repoRoot });
+}
+
 export async function discardFile(
   scope: ReviewScope,
   status: ReviewStatus,
@@ -417,17 +446,8 @@ export async function discardFile(
   if (options.expectedRepoRoot && !(await sameRepoRoot(repoRoot, options.expectedRepoRoot))) {
     throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
   }
-  const file = assertFreshFileTarget(status, 'unstaged', target);
-  if (target.expected) {
-    await assertFreshDiscardTarget(scope, status, file, target.expected, options);
-  }
-
-  if (file.isUntracked) {
-    await discardUntracked(repoRoot, file.path);
-    return;
-  }
-
-  await runGit(['restore', '--', ...currentPathspecForTarget(targetFromStatus(file, 'unstaged'))], { cwd: repoRoot });
+  const file = await validateDiscardTarget(scope, status, target, options);
+  await executeDiscardFile(repoRoot, file);
 }
 
 function findStatusForTarget(status: ReviewStatus, source: 'staged' | 'unstaged', diff: FileDiff): FileStatus | null {
@@ -757,6 +777,39 @@ export async function applyFileBatch(
     failed: [],
     partial: false,
   };
+  if (action === 'discard') {
+    const validated: Array<{ target: ReviewFileTarget; file: FileStatus }> = [];
+    for (const target of targets) {
+      try {
+        const file = await validateDiscardTarget(scope, status, target, options);
+        validated.push({ target, file });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        summary.failed.push({
+          path: targetLabel(target),
+          error: message,
+          stderr: err instanceof GitReviewStageError ? err.stderr : err instanceof GitRunError ? err.stderr : undefined,
+        });
+        if (!(err instanceof GitReviewStageError && err.kind === 'stale')) break;
+      }
+    }
+    for (const { target, file } of validated) {
+      try {
+        await executeDiscardFile(repoRoot, file);
+        summary.succeeded.push(targetLabel(target));
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        summary.failed.push({
+          path: targetLabel(target),
+          error: message,
+          stderr: err instanceof GitReviewStageError ? err.stderr : err instanceof GitRunError ? err.stderr : undefined,
+        });
+        if (!(err instanceof GitReviewStageError && err.kind === 'stale')) break;
+      }
+    }
+    summary.partial = summary.succeeded.length > 0 && summary.failed.length > 0;
+    return summary;
+  }
   for (const target of targets) {
     try {
       await runFileAction(scope, status, action, target, options);
