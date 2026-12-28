@@ -1431,6 +1431,9 @@
     "windowsmismatch": "O serviço registado não corresponde a esta versão da Cindy.",
     "windowsrefused": "O serviço está em execução, mas não aceitou a ligação.",
     "windowsinstallRequired": "É necessário preparar os componentes do ecrã de bloqueio.",
+    "windowsRegistered": "O ambiente de trabalho remoto está desativado. O serviço de controlo do ecrã de bloqueio continua instalado.",
+    "windowsPersistentHint": "Após aprovação do administrador, o serviço inicia-se com o Windows. A autorização deste utilizador mantém-se após reinícios e atualizações habituais do Cindy. Pode remover o serviço a qualquer momento.",
+    "windowsPersistentReady": "Este utilizador do Windows continua autorizado após reinícios e atualizações habituais. Remova o serviço para revogar a autorização.",
     "windowsSessionHint": "A autorização do administrador só é válida enquanto a Cindy estiver em execução. Volte a autorizar após reiniciar ou atualizar a Cindy.",
     "windowsunavailable": "Não foi possível verificar o controlo do ecrã de bloqueio. Verifique novamente.",
     "windowsEnable": "Autorizar",
@@ -1572,6 +1575,8 @@
       "routeRelay": "Retransmissão",
       "connectionRouteHint": "Auto adapta-se à rede. Mude para Retransmissão se a ligação direta entre regiões encravar.",
       "connectionRouteRelayUnavailable": "Nenhuma retransmissão está configurada nesta rede. A regressar à ligação direta.",
+      "floatingWindow": "Janela flutuante",
+      "restoreWindow": "Restaurar janela",
       "fullscreen": "Ecrã completo",
       "exitFullscreen": "Sair do ecrã completo",
       "fps": "Taxa de fotogramas",
@@ -11945,7 +11950,17 @@
         "anonymousAuthor": "Utilizador anónimo",
         "noReviews": "Ainda não há avaliações",
         "publicName": "Será publicado como {{name}}",
-        "signIn": "Inicie sessão para avaliar este plugin."
+        "signIn": "Inicie sessão para avaliar este plugin.",
+        "mood1": "Não gostei",
+        "mood2": "A melhorar",
+        "mood3": "Razoável",
+        "mood4": "Muito bom",
+        "mood5": "Excelente",
+        "prompt1": "O que correu mal ou dificultou a utilização?",
+        "prompt2": "O que pareceu menos fluido ou podia funcionar melhor?",
+        "prompt3": "No geral está bem — o que o tornaria ainda melhor?",
+        "prompt4": "O que mais se destacou e o que gostarias de ver a seguir?",
+        "prompt5": "Qual é a tua forma favorita de o utilizar?"
       },
       "usage": {
         "downloadExplanation": "Pedidos acumulados de URL de transferência. Cada URL de pacote emitido com sucesso conta uma vez, incluindo atualizações, reinstalações e novas tentativas que solicitem um novo URL. Não é uma contagem de instalações concluídas.",
@@ -20614,7 +20629,21 @@
       "jumpToSourceContext": "Ir para a pergunta original",
       "followedUpBelow": "Respondido abaixo",
       "followUpSending": "A enviar resposta…",
-      "addFollowUp": "Complementar"
+      "addFollowUp": "Complementar",
+      "restoredTitle": "Perguntas de antes do reinício · {{count}}",
+      "restoredAskedAt": "Perguntado {{time}}",
+      "restoredStale": "Esta pergunta já foi tratada ou já não está disponível",
+      "restoredVerifyFailed": "Não foi possível verificar esta pergunta agora. Tente novamente.",
+      "restoredDismiss": "Deixar de lembrar",
+      "restoredDismissHint": "Nenhuma mensagem é enviada à tarefa; os cartões continuam no histórico do chat",
+      "restoredFollowUpDisclaimer": "Pergunta de antes do reinício. A tarefa vai verificar se a tua resposta ainda se aplica.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "Anterior",
+      "restoredNext": "Seguinte",
+      "restoredExpand": "Mostrar perguntas de antes do reinício",
+      "restoredCollapse": "Ocultar perguntas de antes do reinício",
+      "restoredLoadFailed": "Não foi possível carregar esta pergunta agora",
+      "restoredRetry": "Tentar novamente"
     },
     "planReviewBubble": {
       "title": "Revisão do plano",
@@ -22952,6 +22981,11 @@
       "taskInfoTip": {
         "tokens": "Total de tokens",
         "cost": "Custo total"
+      },
+      "unmergedChanges": {
+        "label": "Por integrar",
+        "uncommitted": "Há alterações sem commit",
+        "unmerged": "Com commit, mas ainda por integrar no ramo de destino"
       },
       "dateGroup": {
         "today": "Hoje",

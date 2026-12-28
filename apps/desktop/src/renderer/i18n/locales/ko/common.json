@@ -1401,6 +1401,9 @@
     "windowsmismatch": "등록된 서비스가 현재 Cindy 버전과 일치하지 않습니다.",
     "windowsrefused": "서비스가 실행 중이지만 연결을 수락하지 않았습니다.",
     "windowsinstallRequired": "잠금 화면 제어 구성 요소를 준비해야 합니다.",
+    "windowsRegistered": "원격 데스크톱이 꺼져 있습니다. 잠금 화면 제어 서비스는 계속 설치되어 있습니다.",
+    "windowsPersistentHint": "관리자가 승인하면 Windows 시작 시 서비스가 실행됩니다. 다시 시작하거나 Cindy를 정기 업데이트해도 이 Windows 사용자의 승인은 유지됩니다. 언제든지 서비스를 제거할 수 있습니다.",
+    "windowsPersistentReady": "다시 시작하거나 정기 업데이트를 해도 이 Windows 사용자의 승인은 유지됩니다. 서비스를 제거하면 승인이 취소됩니다.",
     "windowsSessionHint": "관리자 승인은 이번 실행에만 유효합니다. Cindy를 다시 시작하거나 업데이트하면 다시 승인하세요.",
     "windowsunavailable": "잠금 화면 제어 상태를 확인할 수 없습니다. 다시 확인하세요.",
     "windowsEnable": "승인 후 활성화",
@@ -1542,6 +1545,8 @@
       "routeRelay": "중계",
       "connectionRouteHint": "자동은 네트워크 상태에 따라 경로를 선택합니다. 지역 간 직접 연결이 느릴 때 중계로 전환하세요.",
       "connectionRouteRelayUnavailable": "이 네트워크에 중계가 구성되어 있지 않아 직접 연결로 전환했습니다.",
+      "floatingWindow": "플로팅 창",
+      "restoreWindow": "창 복원",
       "fullscreen": "전체 화면",
       "exitFullscreen": "전체 화면 종료",
       "fps": "프레임 속도",
@@ -11772,7 +11777,17 @@
         "anonymousAuthor": "익명 사용자",
         "noReviews": "아직 리뷰가 없습니다",
         "publicName": "{{name}} 이름으로 공개됩니다",
-        "signIn": "로그인하면 이 플러그인을 평가할 수 있습니다."
+        "signIn": "로그인하면 이 플러그인을 평가할 수 있습니다.",
+        "mood1": "아쉬워요",
+        "mood2": "개선이 필요해요",
+        "mood3": "무난해요",
+        "mood4": "꽤 괜찮아요",
+        "mood5": "최고예요",
+        "prompt1": "어디에서 막혔거나 불편했나요? 구체적으로 알려주세요…",
+        "prompt2": "어떤 점이 아쉽거나 개선되면 좋을까요?",
+        "prompt3": "전반적으로 무난한데, 더 나아질 부분이 있나요?",
+        "prompt4": "어떤 점이 마음에 들었고, 더 바라는 점이 있나요?",
+        "prompt5": "가장 마음에 든 활용법을 다른 사람에게도 추천해 보세요"
       },
       "usage": {
         "downloadExplanation": "누적 다운로드 URL 요청 수입니다. 패키지 URL 발급 성공마다 1회로 집계하며 업데이트, 재설치, 새 URL을 요청하는 재시도도 포함합니다. 설치 완료 횟수가 아닙니다.",
@@ -20294,7 +20309,21 @@
       "jumpToSourceContext": "원래 위치로 이동",
       "followedUpBelow": "아래에서 추가 답변됨",
       "followUpSending": "추가 답변 전송 중…",
-      "addFollowUp": "추가 보충"
+      "addFollowUp": "추가 보충",
+      "restoredTitle": "재시작 전 질문 · {{count}}",
+      "restoredAskedAt": "{{time}}에 질문함",
+      "restoredStale": "이 질문은 이미 처리되었거나 더 이상 사용할 수 없습니다",
+      "restoredVerifyFailed": "지금은 이 질문을 확인하지 못했습니다. 다시 시도해 주세요.",
+      "restoredDismiss": "더 이상 알리지 않기",
+      "restoredDismissHint": "작업에 메시지를 보내지 않으며 카드는 채팅 기록에 남아 있습니다",
+      "restoredFollowUpDisclaimer": "재시작 전 질문입니다. 보낸 뒤 아직 유효한지는 작업이 판단합니다.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "이전",
+      "restoredNext": "다음",
+      "restoredExpand": "재시작 전 질문 펼치기",
+      "restoredCollapse": "재시작 전 질문 접기",
+      "restoredLoadFailed": "지금은 이 질문을 불러올 수 없습니다",
+      "restoredRetry": "다시 시도"
     },
     "planReviewBubble": {
       "title": "계획 검토",
@@ -22538,6 +22567,11 @@
       "taskInfoTip": {
         "tokens": "누적 토큰",
         "cost": "누적 비용"
+      },
+      "unmergedChanges": {
+        "label": "미병합",
+        "uncommitted": "커밋하지 않은 변경 사항이 있습니다",
+        "unmerged": "커밋했지만 아직 대상 기본 브랜치에 병합되지 않았습니다"
       },
       "dateGroup": {
         "today": "오늘",

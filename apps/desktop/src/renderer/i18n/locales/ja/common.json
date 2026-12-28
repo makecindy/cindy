@@ -1401,6 +1401,9 @@
     "windowsmismatch": "登録済みのサービスが現在の Cindy のバージョンと一致しません。",
     "windowsrefused": "サービスは実行中ですが接続を受け付けませんでした。",
     "windowsinstallRequired": "ロック画面の制御に必要なコンポーネントの準備が必要です。",
+    "windowsRegistered": "リモートデスクトップはオフです。ロック画面の操作サービスは引き続きインストールされています。",
+    "windowsPersistentHint": "管理者が承認すると、サービスは Windows と同時に起動します。この Windows ユーザーの承認は再起動や Cindy の通常の更新後も有効です。サービスはいつでも削除できます。",
+    "windowsPersistentReady": "この Windows ユーザーの承認は再起動や通常の更新後も有効です。サービスを削除すると承認が取り消されます。",
     "windowsSessionHint": "管理者の許可は今回の起動中のみ有効です。Cindy の再起動や更新後は再度許可してください。",
     "windowsunavailable": "ロック画面の操作権限を確認できません。再確認してください。",
     "windowsEnable": "承認して有効化",
@@ -1542,6 +1545,8 @@
       "routeRelay": "中継",
       "connectionRouteHint": "自動はネットワーク状況に応じて経路を選びます。地域をまたぐ直接接続が不安定なときは中継に切り替えてください。",
       "connectionRouteRelayUnavailable": "このネットワークには中継が設定されていないため、直接接続にフォールバックしました。",
+      "floatingWindow": "フローティングウィンドウ",
+      "restoreWindow": "元のウィンドウに戻す",
       "fullscreen": "全画面表示",
       "exitFullscreen": "全画面表示を終了",
       "fps": "フレームレート",
@@ -11772,7 +11777,17 @@
         "anonymousAuthor": "匿名ユーザー",
         "noReviews": "まだレビューはありません",
         "publicName": "{{name}} として公開されます",
-        "signIn": "ログインするとこのプラグインを評価できます。"
+        "signIn": "ログインするとこのプラグインを評価できます。",
+        "mood1": "合わなかった",
+        "mood2": "改善してほしい",
+        "mood3": "まあまあ",
+        "mood4": "使いやすい",
+        "mood5": "最高",
+        "prompt1": "どこでつまずきましたか？具体的な問題点を教えてください…",
+        "prompt2": "使いにくかった点や改善してほしいところは？",
+        "prompt3": "全体的には悪くないけれど、もっと良くできそうな点は？",
+        "prompt4": "気に入った点や、今後期待することは？",
+        "prompt5": "一番気に入っている使い方をみんなに共有しましょう"
       },
       "usage": {
         "downloadExplanation": "ダウンロード URL の累計リクエスト数です。パッケージ URL の発行成功ごとに 1 回と数え、更新、再インストール、新しい URL を取得する再試行も含みます。インストール成功数ではありません。",
@@ -20294,7 +20309,21 @@
       "jumpToSourceContext": "元の位置へ移動",
       "followedUpBelow": "下で補足回答済み",
       "followUpSending": "補足回答を送信中…",
-      "addFollowUp": "さらに補足"
+      "addFollowUp": "さらに補足",
+      "restoredTitle": "再起動前の質問 · {{count}}",
+      "restoredAskedAt": "{{time}} に質問",
+      "restoredStale": "この質問は処理済みか、利用できなくなりました",
+      "restoredVerifyFailed": "この質問を今は確認できませんでした。もう一度お試しください。",
+      "restoredDismiss": "今後通知しない",
+      "restoredDismissHint": "タスクにメッセージは送信されず、カードはチャット履歴に残ります",
+      "restoredFollowUpDisclaimer": "再起動前の質問です。送信後、まだ有効かはタスクが判断します。",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "前へ",
+      "restoredNext": "次へ",
+      "restoredExpand": "再起動前の質問を表示",
+      "restoredCollapse": "再起動前の質問を隠す",
+      "restoredLoadFailed": "この質問を今は読み込めません",
+      "restoredRetry": "再試行"
     },
     "planReviewBubble": {
       "title": "計画レビュー",
@@ -22538,6 +22567,11 @@
       "taskInfoTip": {
         "tokens": "累計トークン",
         "cost": "累計コスト"
+      },
+      "unmergedChanges": {
+        "label": "未マージ",
+        "uncommitted": "コミットしていない変更があります",
+        "unmerged": "コミット済みですが、対象のメインブランチにはまだマージされていません"
       },
       "dateGroup": {
         "today": "今日",

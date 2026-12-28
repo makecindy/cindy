@@ -1401,6 +1401,9 @@
     "windowsmismatch": "已注册的服务与当前版本不匹配。",
     "windowsrefused": "服务正在运行，但未接受本次连接。",
     "windowsinstallRequired": "需要先准备锁屏控制组件。",
+    "windowsRegistered": "远程桌面已关闭，锁屏控制服务仍已安装。",
+    "windowsPersistentHint": "管理员确认后，服务会随 Windows 启动。此 Windows 用户的授权在重启和常规更新后仍有效，随时可以移除服务。",
+    "windowsPersistentReady": "此 Windows 用户已获授权，重启和常规更新后仍有效。移除服务即可撤销授权。",
     "windowsSessionHint": "管理员授权仅在本次运行期间有效，重启或更新 Cindy 后需重新授权。",
     "windowsunavailable": "暂时无法确认锁屏控制状态，请重新检测。",
     "windowsEnable": "授权开启",
@@ -1542,6 +1545,8 @@
       "routeRelay": "中转",
       "connectionRouteHint": "自动按网络情况选路；跨境直连卡顿时可切换至中转。",
       "connectionRouteRelayUnavailable": "当前网络未配置中转，已自动回退为直连。",
+      "floatingWindow": "悬浮小窗",
+      "restoreWindow": "还原窗口",
       "fullscreen": "全屏",
       "exitFullscreen": "退出全屏",
       "fps": "帧率",
@@ -11772,7 +11777,17 @@
         "anonymousAuthor": "匿名用户",
         "noReviews": "暂无评价",
         "publicName": "将以 {{name}} 公开",
-        "signIn": "登录后即可评价此插件。"
+        "signIn": "登录后即可评价此插件。",
+        "mood1": "不太好用",
+        "mood2": "有待改进",
+        "mood3": "中规中矩",
+        "mood4": "挺顺手的",
+        "mood5": "超好用",
+        "prompt1": "哪里卡住或踩坑了？说说具体问题…",
+        "prompt2": "哪里不太顺手？说说希望改进的地方…",
+        "prompt3": "整体还行，有哪些地方可以做得更好？",
+        "prompt4": "喜欢它的哪一点？还有什么期待？",
+        "prompt5": "最惊艳你的用法是什么？安利给其他人吧"
       },
       "usage": {
         "downloadExplanation": "累计下载请求次数：成功获取安装包下载地址后计一次，包括更新、重装及重新获取地址的重试；不代表成功安装次数。",
@@ -20294,7 +20309,21 @@
       "jumpToSourceContext": "定位原位置",
       "followedUpBelow": "已在下方补答",
       "followUpSending": "补答发送中…",
-      "addFollowUp": "继续补充"
+      "addFollowUp": "继续补充",
+      "restoredTitle": "重启前的问题 · {{count}}",
+      "restoredAskedAt": "提问于 {{time}}",
+      "restoredStale": "这个问题已处理或已失效",
+      "restoredVerifyFailed": "暂时没核对成功，请重试",
+      "restoredDismiss": "不再提醒",
+      "restoredDismissHint": "不会给任务发消息，卡片仍在对话记录里",
+      "restoredFollowUpDisclaimer": "重启前的问题，提交后由任务判断是否还适用。",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "上一张",
+      "restoredNext": "下一张",
+      "restoredExpand": "展开重启前的问题",
+      "restoredCollapse": "收起重启前的问题",
+      "restoredLoadFailed": "暂时读不到这个问题",
+      "restoredRetry": "重试"
     },
     "planReviewBubble": {
       "title": "计划审阅",
@@ -22538,6 +22567,11 @@
       "taskInfoTip": {
         "tokens": "累计 Token",
         "cost": "累计费用"
+      },
+      "unmergedChanges": {
+        "label": "未合入",
+        "uncommitted": "有未提交的改动",
+        "unmerged": "已提交，还没有合入目标主分支"
       },
       "dateGroup": {
         "today": "今天",

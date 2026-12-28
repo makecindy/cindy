@@ -1431,6 +1431,9 @@
     "windowsmismatch": "Le service enregistré ne correspond pas à cette version de Cindy.",
     "windowsrefused": "Le service fonctionne mais n’a pas accepté la connexion.",
     "windowsinstallRequired": "Les composants de l’écran verrouillé doivent être préparés.",
+    "windowsRegistered": "Le bureau à distance est désactivé. Le service de contrôle de l’écran de verrouillage reste installé.",
+    "windowsPersistentHint": "Après accord de l’administrateur, le service démarre avec Windows. Ce compte Windows reste autorisé après les redémarrages et les mises à jour courantes de Cindy. Vous pouvez supprimer le service à tout moment.",
+    "windowsPersistentReady": "Ce compte Windows reste autorisé après les redémarrages et les mises à jour courantes. Supprimez le service pour révoquer l’autorisation.",
     "windowsSessionHint": "L’autorisation administrateur reste valable uniquement tant que Cindy fonctionne. Renouvelez-la après un redémarrage ou une mise à jour de Cindy.",
     "windowsunavailable": "Impossible de vérifier le contrôle de l’écran verrouillé. Vérifiez à nouveau.",
     "windowsEnable": "Autoriser",
@@ -1572,6 +1575,8 @@
       "routeRelay": "Relais",
       "connectionRouteHint": "Auto s’adapte au réseau. Passez en Relais si la connexion directe interrégionale saccade.",
       "connectionRouteRelayUnavailable": "Aucun relais n’est configuré sur ce réseau. Retour à la connexion directe.",
+      "floatingWindow": "Fenêtre flottante",
+      "restoreWindow": "Restaurer la fenêtre",
       "fullscreen": "Plein écran",
       "exitFullscreen": "Quitter le plein écran",
       "fps": "Fréquence d'images",
@@ -11945,7 +11950,17 @@
         "anonymousAuthor": "Utilisateur anonyme",
         "noReviews": "Aucun avis pour le moment",
         "publicName": "Sera publié sous le nom {{name}}",
-        "signIn": "Connectez-vous pour évaluer ce plugin."
+        "signIn": "Connectez-vous pour évaluer ce plugin.",
+        "mood1": "Pas convaincu",
+        "mood2": "À améliorer",
+        "mood3": "Correct",
+        "mood4": "Très bien",
+        "mood5": "Excellent",
+        "prompt1": "Qu’est-ce qui a bloqué ou posé problème ?",
+        "prompt2": "Qu’est-ce qui manquait de fluidité ou pourrait être amélioré ?",
+        "prompt3": "Plutôt bien — qu’est-ce qui le rendrait encore meilleur ?",
+        "prompt4": "Qu’as-tu apprécié et qu’attends-tu pour la suite ?",
+        "prompt5": "Quel est ton usage préféré à partager ?"
       },
       "usage": {
         "downloadExplanation": "Nombre cumulé de demandes d'URL de téléchargement. Chaque URL de paquet émise avec succès compte une fois, y compris pour les mises à jour, réinstallations et nouvelles tentatives qui demandent une nouvelle URL. Il ne s'agit pas du nombre d'installations réussies.",
@@ -20614,7 +20629,21 @@
       "jumpToSourceContext": "Aller à la question d'origine",
       "followedUpBelow": "Complété plus bas",
       "followUpSending": "Envoi du complément…",
-      "addFollowUp": "Compléter encore"
+      "addFollowUp": "Compléter encore",
+      "restoredTitle": "Questions d’avant le redémarrage · {{count}}",
+      "restoredAskedAt": "Posée {{time}}",
+      "restoredStale": "Cette question a déjà été traitée ou n’est plus disponible",
+      "restoredVerifyFailed": "Impossible de vérifier cette question pour le moment. Réessayez.",
+      "restoredDismiss": "Ne plus rappeler",
+      "restoredDismissHint": "Aucun message n’est envoyé à la tâche ; les cartes restent dans l’historique",
+      "restoredFollowUpDisclaimer": "Question d’avant le redémarrage. La tâche vérifiera si ta réponse s’applique encore.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "Précédente",
+      "restoredNext": "Suivante",
+      "restoredExpand": "Afficher les questions d’avant le redémarrage",
+      "restoredCollapse": "Masquer les questions d’avant le redémarrage",
+      "restoredLoadFailed": "Impossible de charger cette question pour le moment",
+      "restoredRetry": "Réessayer"
     },
     "planReviewBubble": {
       "title": "Revue du plan",
@@ -22952,6 +22981,11 @@
       "taskInfoTip": {
         "tokens": "Total des jetons",
         "cost": "Coût total"
+      },
+      "unmergedChanges": {
+        "label": "Non fusionné",
+        "uncommitted": "Contient des modifications non commitées",
+        "unmerged": "Commité, mais pas encore fusionné dans la branche cible"
       },
       "dateGroup": {
         "today": "Aujourd'hui",
