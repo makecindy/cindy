@@ -1,0 +1,29 @@
+name: Windows updater check
+
+on:
+  pull_request:
+    paths:
+      - 'apps/desktop/cindy-updater/**'
+      - 'apps/desktop/resources/windows-installation-version.ps1'
+      - '.github/workflows/windows-updater-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  compile-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout updater
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /apps/desktop/cindy-updater/
+            /apps/desktop/resources/windows-installation-version.ps1
+
+      - name: Compile and test with the preinstalled Rust
+        working-directory: apps/desktop/cindy-updater/src-tauri
+        run: cargo test --locked
