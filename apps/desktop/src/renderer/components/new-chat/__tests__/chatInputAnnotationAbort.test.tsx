@@ -2450,3 +2450,82 @@ it('keeps team details above the bottom draft so they do not shift the input on 
     expect(screen.getByText(label).compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   }
 });
+
+it('does not leak previous task draft or overwrite target draft on undo after switching sessions', async () => {
+  const taskA = 'undo-isolation-task-a';
+  const taskBEmpty = 'undo-isolation-task-b-empty';
+  const taskBExisting = 'undo-isolation-task-b-existing';
+  const taskADoc = {
+    type: 'doc',
+    content: [{
+      type: 'paragraph',
+      content: [
+        { type: 'text', text: 'Private to task A ' },
+        { type: 'mentionChip', attrs: { kind: 'file', label: 'contract.docx', path: 'docs/contract.docx' } },
+      ],
+    }],
+  };
+  const taskBDoc = plainTextToTiptapDoc('Existing draft for task B');
+  clearDraft(taskA);
+  clearDraft(taskBEmpty);
+  clearDraft(taskBExisting);
+  saveDraft(taskBExisting, { text: taskBDoc, attachments: [] }, { silent: true });
+  try {
+    const view = renderComposer({ draftKey: undefined, sessionId: taskA });
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    await act(async () => {
+      h.editor!.commands.insertContent(taskADoc.content);
+    });
+    expect(h.editor!.getText()).toContain('Private to task A');
+
+    view.rerender(<ChatInput {...view.props} draftKey={undefined} sessionId={taskBEmpty} />);
+    await waitFor(() => expect(h.editor!.getText()).toBe(''));
+    await act(async () => {
+      expect(h.editor!.commands.undo()).toBe(false);
+    });
+    expect(h.editor!.getText()).toBe('');
+    expect(JSON.stringify(h.editor!.getJSON())).not.toContain('contract.docx');
+    expect(getDraft(taskBEmpty)?.text ?? null).toBeNull();
+
+    view.rerender(<ChatInput {...view.props} draftKey={undefined} sessionId={taskA} />);
+    await waitFor(() => expect(h.editor!.getText()).toContain('Private to task A'));
+    await act(async () => {
+      h.editor!.commands.insertContent(' extra');
+    });
+
+    view.rerender(<ChatInput {...view.props} draftKey={undefined} sessionId={taskBExisting} />);
+    await waitFor(() => expect(h.editor!.getText()).toBe('Existing draft for task B'));
+    await act(async () => {
+      expect(h.editor!.commands.undo()).toBe(false);
+    });
+    expect(h.editor!.getText()).toBe('Existing draft for task B');
+    expect(JSON.stringify(getDraft(taskBExisting)?.text)).toContain('Existing draft for task B');
+    expect(JSON.stringify(getDraft(taskBExisting)?.text)).not.toContain('Private to task A');
+
+    await act(async () => {
+      h.editor!.commands.focus('end');
+      h.editor!.commands.insertContent(' more');
+    });
+    expect(h.editor!.getText()).toBe('Existing draft for task B more');
+    await act(async () => {
+      expect(h.editor!.commands.undo()).toBe(true);
+    });
+    expect(h.editor!.getText()).toBe('Existing draft for task B');
+    await act(async () => {
+      expect(h.editor!.commands.undo()).toBe(false);
+    });
+    expect(h.editor!.getText()).toBe('Existing draft for task B');
+
+    view.unmount();
+    renderComposer({ draftKey: undefined, sessionId: taskBExisting });
+    await waitFor(() => expect(h.editor?.getText()).toBe('Existing draft for task B'));
+    await act(async () => {
+      expect(h.editor!.commands.undo()).toBe(false);
+    });
+    expect(h.editor!.getText()).toBe('Existing draft for task B');
+  } finally {
+    clearDraft(taskA);
+    clearDraft(taskBEmpty);
+    clearDraft(taskBExisting);
+  }
+});

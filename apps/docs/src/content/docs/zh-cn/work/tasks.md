@@ -93,6 +93,7 @@ sources:
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
+  - "apps/desktop/src/main/worktree/sessionUnmergedCore.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
@@ -225,6 +226,13 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 
 逐条查看修改结果。运行中的任务会跳过，等运行结束后再选中修改。如果切换 Agent 显示 **待生效**，请在下一条消息发出、切换生效后单独修改权限。本次不会提前写入权限。如果模型已切换但权限未确认，先打开该任务核对当前权限再重试。
 
+## 找回还没合入的改动
+
+在桌面端，本机的独立副本任务如果没有关联 PR，又留有未提交的改动，或有提交还没合入目标主分支，任务列表会在时间旁显示 **未合入**。归档后仍会显示。把鼠标移到任务上，可以看到是哪一种情况。
+
+Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等网站上合入后，先在项目里拉取一次最新代码，标记稍后会消失。压缩合并（squash）也能识别。判断不了时不显示标记。
+
+标记默认开启。不想看到时，打开 **侧边栏显示设置**，在 **任务信息** 里取消勾选 **未合入**。关闭后，Cindy 也不再为任务列表检查这些改动。
 
 ## 在本地合并任务提交
 

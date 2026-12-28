@@ -4,10 +4,11 @@ import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { readCodexLocalAuthPreview } from '../maker-host/codex-local-auth-state.js';
 import { codexAccountDisplayKey, codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from '../maker-host/codex-auth-identity.js';
 import { open } from 'node:fs/promises';
 import { statSync, type Stats } from 'node:fs';
-import { cleanProcessEnv, type AccountRateLimitsResponse, type AuthState } from '@cindy/maker-core';
+import type { AccountRateLimitsResponse, AuthState } from '@cindy/maker-core';
 import { getReadyBinaryPath } from '../agent-binaries/index.js';
 import {
   refreshClaudeCliLoginStatus,
@@ -23,6 +24,7 @@ import { providerGroupCodexUsageFromReads } from '../provider-group/usage.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { AccountServiceUnreachableError, CodexAccountReadClosedError, isAccountServiceUnreachable } from './accountServiceError.js';
 import { codexResetCreditExpiries } from './codexResetCredits.js';
+import { classifyCodexDiagnostic, codexProfileEnv, collectCodexDiagnostic, replaceCodexProfileLogin, runCodexProfileLogin } from './codexProfileLogin.js';
 
 export async function readLegacyCodexAccount(): Promise<AuthState> {
   const { desktopCodexAuthAdapter } = await import('../maker-host/auth-adapters.js');
@@ -65,8 +67,6 @@ export async function loginLegacyCodexProviderAccount(providerId: string, signal
   }
 }
 
-const UNREACHABLE_CLI_ERROR = /time(?:d)?\s*out|timeout|network|connect|dns|unreachable|sending request|tls|certificate|proxy|offline/i;
-
 function logCodexFailure(reason: string): void {
   desktopMakerLogger.warn('Codex subscription account operation failed', { reason });
 }
@@ -77,48 +77,10 @@ function codexFailure(reason: string, connectionClosed = false): Error {
   return connectionClosed ? new CodexAccountConnectionClosedError(reason) : new Error(reason);
 }
 
-function classifyCodexDiagnostic(message: string): string | undefined {
-  if (/error loading config|failed to (?:load|parse|read) (?:codex )?config|invalid (?:codex )?config|toml parse error/i.test(message))
-    return 'codex_config_invalid';
-  if (/\b(?:auth_mode\s*[:=]\s*["']?apikey|api[ _-]?key (?:authentication|mode|login)|requires chatgpt (?:login|authentication))\b/i.test(message))
-    return 'codex_auth_mode_apikey';
-  if (UNREACHABLE_CLI_ERROR.test(message)) return 'codex_unreachable';
-  return undefined;
-}
-
-function collectCodexDiagnostic(stderr: NodeJS.ReadableStream): () => string | undefined {
-  let reason: string | undefined;
-  let tail = '';
-  stderr.on('data', (chunk: Buffer) => {
-    const text = tail + chunk.subarray(0, 8192).toString('utf8');
-    const detected = classifyCodexDiagnostic(text);
-    if (detected && (!reason || reason === 'codex_unreachable')) reason = detected;
-    tail = chunk.length <= 8192 ? text.slice(-160) : chunk.subarray(-160).toString('utf8');
-  });
-  return () => reason;
-}
-
 function codexRequestError(error: unknown): Error {
   const message = typeof (error as { message?: unknown })?.message === 'string'
     ? (error as { message: string }).message : '';
   return codexFailure(classifyCodexDiagnostic(message) ?? 'codex_rpc_error');
-}
-
-function codexProfileEnv(directory: string): Record<string, string> {
-  const env = { ...cleanProcessEnv() };
-  const replaced = new Set([
-    'CODEX_HOME',
-    'CODEX_ACCESS_TOKEN',
-    'CODEX_API_KEY',
-    'OPENAI_API_KEY',
-    'OPENAI_BASE_URL',
-    'OPENAI_FEDERATION_RULE_ID',
-    'OPENAI_IDENTITY_TOKEN_FILE',
-    'OPENAI_WORKLOAD_IDENTITY_CONTEXT',
-  ]);
-  for (const key of Object.keys(env)) if (replaced.has(key.toUpperCase())) delete env[key];
-  env.CODEX_HOME = directory;
-  return env;
 }
 
 export type NativeAccountState = AuthState & {
@@ -684,35 +646,12 @@ export async function loginNativeAccount(
   }
   const binary = getReadyBinaryPath('codex');
   if (!binary) throw codexFailure('codex_binary_missing');
-  if (signal.aborted) throw new Error('login_cancelled');
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(binary, ['login'], {
-      cwd: homedir(),
-      env: codexProfileEnv(directory),
-      stdio: ['ignore', 'ignore', 'pipe'],
-      windowsHide: true,
+  if (options?.renew) {
+    await replaceCodexProfileLogin(binary, directory, signal, codexFailure, async staging => {
+      if ((await readCodexLocalAuthPreview(staging)).authSource !== 'oauth') throw new Error('not_a_subscription');
+      if (signal.aborted) throw new Error('login_cancelled');
     });
-    const diagnostic = collectCodexDiagnostic(child.stderr);
-    const stop = () => child.kill();
-    const timer = setTimeout(stop, 5 * 60_000);
-    signal.addEventListener('abort', stop, { once: true });
-    if (signal.aborted) stop();
-    const cleanup = () => {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', stop);
-    };
-    child.once('error', (error: NodeJS.ErrnoException) => {
-      cleanup();
-      reject(signal.aborted ? new Error('login_cancelled')
-        : codexFailure(error.code === 'ENOENT' ? 'codex_binary_missing' : 'codex_cli_exited'));
-    });
-    child.once('close', (code) => {
-      cleanup();
-      if (signal.aborted) reject(new Error('login_cancelled'));
-      else if (code !== 0) reject(codexFailure(diagnostic() ?? 'login_failed'));
-      else resolve();
-    });
-  });
+  } else await runCodexProfileLogin(binary, directory, signal, codexFailure);
   let state: Awaited<ReturnType<typeof readNativeAccount>>;
   try {
     state = await readNativeAccount(provider, directory);

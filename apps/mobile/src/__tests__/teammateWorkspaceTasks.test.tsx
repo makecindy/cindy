@@ -14,6 +14,8 @@ vi.mock('@/theme/wallpaper', async importOriginal => ({
   useWallpaper: () => ({ selected: paper.selected, appearance: { visibility: paper.visibility, blur: 0 } }),
 }));
 
+vi.mock('react-native-reanimated', async () => (await import('./homeRowFixture')).rowReanimatedModule(({ testID }: any) => el('i', { 'data-testid': testID })));
+vi.mock('@/platform/gestureHandler', async () => (await import('./homeRowFixture')).rowGestureModule);
 vi.mock('react-native', () => ({
   View: ({ children, testID, style }: any) => el('div', {
     'data-testid': testID, 'data-fill': Object.assign({}, ...[style].flat(Infinity)).backgroundColor,

@@ -152,6 +152,10 @@
     "computerSettings": "To configure this plugin, open its details in Cindy → Plugins on your computer.",
     "computerSettingsTitle": "Finish setup on the computer",
     "runtimeIssue": "The plugin stopped unexpectedly. Try opening it again or using it in a session.",
+    "accountReconnect": {
+      "here": "Open this plugin in Cindy on {{device}} to reconnect, or try again later.",
+      "source": "Another plugin provides this account. Reconnect it in that plugin in Cindy on {{device}}, or try again later."
+    },
     "runtimeFused": "The plugin stopped after repeated failures. Turn it off and on to try again.",
     "status": {
       "offline": "Computer offline. Reconnect to use this plugin.",
@@ -191,6 +195,8 @@
   "mailAttaching": "Adding attachment…",
   "mailAttachFailed": "Could not add the attachment. Check your connection and try again.",
   "mailAttachTooLarge": "Each email attachment must be 16 MB or smaller.",
+  "mailBodyTooLong": "Message exceeds the length limit. Shorten it before sending.",
+  "mailBodyInvalidCharacter": "Message contains unsupported control characters. Remove them before sending.",
   "mailRemoveAttachment": "Remove {{name}}",
   "management": {
     "checkResult": "Check result",
@@ -369,6 +375,7 @@
       "resultUnknown": "Result unconfirmed",
       "writeFailed": "Settings operation failed",
       "readFailed": "Could not load settings",
+      "accountReconnect": "Account may need to be reconnected",
       "managementFailed": "Operation failed",
       "confirmation": "Review plugin permissions"
     },

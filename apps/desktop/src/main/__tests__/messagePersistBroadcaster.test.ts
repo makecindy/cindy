@@ -5035,6 +5035,51 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
       expect(captureDeferredTurnError(SESSION, { reason: 'turn-failed' })).toBeNull();
       expect(captureDeferredTurnError(SESSION, null)).toBeNull();
     });
+
+    it('whenTurnErrorPersisted waits for persistDeferredTurnError write to finish before resolving', async () => {
+      let releaseWrite: (() => void) | undefined;
+      vi.mocked(createMessage).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseWrite = () =>
+              resolve({
+                id: 'deferred-err-db-id',
+                sessionId: SESSION,
+                clientId: 'deferred-err',
+                role: 'error',
+                content: { message: 'provider switch failed' },
+                createdAt: new Date().toISOString(),
+              } as never);
+          }),
+      );
+
+      const row = captureDeferredTurnError(
+        SESSION,
+        { message: 'provider switch failed', reason: 'usage_limit' },
+        null,
+      )!;
+      const persistId = persistDeferredTurnError(SESSION, row);
+      let resolved = false;
+      const waitPromise = whenTurnErrorPersisted(SESSION, persistId).then(() => {
+        resolved = true;
+      });
+
+      try {
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(resolved).toBe(false);
+      } finally {
+        releaseWrite?.();
+        await flushWrites();
+      }
+      await waitPromise;
+      expect(resolved).toBe(true);
+      expect(createMessage).toHaveBeenCalledWith(
+        SESSION,
+        expect.objectContaining({ clientId: persistId, role: 'error' }),
+        expect.anything(),
+      );
+    });
   });
 
   it('/clear 在 error 事件之前发生时，createdAt 被 cap 在 clear 边界之下（不出现在清空后的会话中）', async () => {

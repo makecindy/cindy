@@ -1,4 +1,7 @@
 import { bookmarkHistoryReadingTail, historyReadingTailChanged, type HistoryReadingTail } from '@cindy/maker-shared/message-window';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+
+export const MAX_SESSION_SCROLL_ENTRIES = 128;
 
 export interface SessionScrollSnapshot {
   windowAnchorKey: string | null;
@@ -24,6 +27,40 @@ interface SessionViewMemory {
 const store = new Map<string, SessionViewMemory>();
 const bookmarkWriters = new Map<string, Set<() => void>>();
 
+let observedOwner = getDataOwnerGeneration();
+subscribeDataOwnerGeneration(() => {
+  const next = getDataOwnerGeneration();
+  const previous = observedOwner;
+  observedOwner = next;
+  if (
+    previous.dataOwnerId !== null &&
+    (next.dataOwnerId !== previous.dataOwnerId || next.generation !== previous.generation)
+  ) {
+    store.clear();
+  }
+});
+
+function hasActiveView(sessionId: string, entry: SessionViewMemory): boolean {
+  if (bookmarkWriters.has(sessionId)) return true;
+  const floors = entry.scroll?.renderFloorsByView;
+  return Boolean(floors && Object.keys(floors).length > 0);
+}
+
+function evictOverflow(protectedKey?: string): void {
+  if (store.size <= MAX_SESSION_SCROLL_ENTRIES) return;
+  for (const [key, entry] of store) {
+    if (store.size <= MAX_SESSION_SCROLL_ENTRIES) break;
+    if (key === protectedKey || hasActiveView(key, entry)) continue;
+    store.delete(key);
+  }
+}
+
+function touchEntry(sessionId: string, entry: SessionViewMemory): void {
+  store.delete(sessionId);
+  store.set(sessionId, entry);
+  evictOverflow(sessionId);
+}
+
 export function sessionScrollKey(sessionId: string, deviceId?: string | null): string {
   return deviceId ? JSON.stringify([deviceId, sessionId]) : sessionId;
 }
@@ -34,7 +71,10 @@ export function subscribeSessionScrollInvalidation(key: string, invalidate: () =
   bookmarkWriters.set(key, writers);
   return () => {
     writers.delete(invalidate);
-    if (writers.size === 0) bookmarkWriters.delete(key);
+    if (writers.size === 0) {
+      bookmarkWriters.delete(key);
+      evictOverflow();
+    }
   };
 }
 
@@ -51,7 +91,7 @@ export function saveSessionScroll(sessionId: string, snapshot: SessionScrollSnap
   const bookmark = readingTail?.hasEarlier
     ? { ...snapshot, readingTail: bookmarkHistoryReadingTail(readingTail) } : snapshot;
   const scroll = retainedFloors ? { ...bookmark, renderFloorsByView: retainedFloors } : bookmark;
-  store.set(sessionId, { ...previous, scroll });
+  touchEntry(sessionId, { ...previous, scroll });
 }
 
 export function updateRenderWindowFloor(
@@ -69,7 +109,7 @@ export function updateRenderWindowFloor(
   const renderFloorsByView = viewId
     ? { ...scroll.renderFloorsByView, [viewId]: windowFloorClientId }
     : scroll.renderFloorsByView;
-  store.set(sessionId, { ...previous, scroll: { ...scroll, windowFloorClientId, renderFloorsByView } });
+  touchEntry(sessionId, { ...previous, scroll: { ...scroll, windowFloorClientId, renderFloorsByView } });
 }
 
 export function clearRenderWindowFloor(sessionId: string, viewId: string): void {
@@ -81,10 +121,15 @@ export function clearRenderWindowFloor(sessionId: string, viewId: string): void 
   if (Object.keys(rest).length > 0) next.renderFloorsByView = rest;
   else delete next.renderFloorsByView;
   store.set(sessionId, { ...previous, scroll: next });
+  if (Object.keys(rest).length === 0) evictOverflow();
 }
 
 export function readSessionScroll(sessionId: string): SessionScrollSnapshot | undefined {
-  return store.get(sessionId)?.scroll;
+  const entry = store.get(sessionId);
+  if (!entry) return undefined;
+  store.delete(sessionId);
+  store.set(sessionId, entry);
+  return entry.scroll;
 }
 
 export function shouldRestoreSessionScrollSnapshot(
@@ -97,7 +142,7 @@ export function shouldRestoreSessionScrollSnapshot(
 
 export function markSessionAutomaticHistoryLoadCompleted(sessionId: string): void {
   const previous = store.get(sessionId);
-  store.set(sessionId, { ...previous, automaticHistoryLoadCompleted: true });
+  touchEntry(sessionId, { ...previous, automaticHistoryLoadCompleted: true });
 }
 
 export function resetSessionAutomaticHistoryLoadCompletion(sessionId: string): void {
