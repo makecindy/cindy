@@ -70,7 +70,7 @@ function mount(props: Partial<Parameters<typeof RestoredQuestionsBar>[0]> = {}) 
   const calls = {
     load: vi.fn(async (clientId: string) => [0, 1, 2].map((index) => row(index)).find((item) => item.clientId === clientId) ?? null),
     recheck: vi.fn(async () => ['card-0', 'card-1', 'card-2'] as readonly string[]),
-    onFollowUp: vi.fn(async () => true),
+    onFollowUp: vi.fn(async (_submission: unknown, _onAlreadyHandled: () => void) => true),
     onDismiss: vi.fn(async () => true),
     onStale: vi.fn(),
     onVerifyFailed: vi.fn(),
@@ -134,7 +134,7 @@ describe('questions from before restart on the phone', () => {
     expect(calls.onFollowUp).not.toHaveBeenCalled();
     await press(findButton('Answer 0'));
     await press(byTestId('message.askUserCard.followUpSubmit'));
-    expect(calls.onFollowUp).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'q0' }));
+    expect(calls.onFollowUp).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'q0' }), expect.any(Function));
     expect(byTestId('session.restoredQuestions.pager')?.textContent).toContain('2/3');
   });
 
@@ -149,7 +149,22 @@ describe('questions from before restart on the phone', () => {
     expect(calls.onFollowUp).not.toHaveBeenCalled();
     expect(host.textContent).toContain('Question 0?');
     await press(byTestId('message.askUserCard.followUpSubmit'));
-    expect(calls.onFollowUp).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'q0' }));
+    expect(calls.onFollowUp).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'q0' }), expect.any(Function));
+  });
+
+  it('drops the card and says it was already handled when the other device answered it first', async () => {
+    const { calls, render } = mount();
+    calls.onFollowUp.mockImplementationOnce(async (_submission: unknown, onAlreadyHandled: () => void) => {
+      onAlreadyHandled();
+      return false;
+    });
+    await render();
+    await press(findButton('Answer 0'));
+    await press(byTestId('message.askUserCard.followUpSubmit'));
+    expect(calls.onStale).toHaveBeenCalledOnce();
+    expect(host.textContent).not.toContain('Question 0?');
+    expect(host.textContent).toContain('Question 1?');
+    expect(byTestId('session.restoredQuestions.pager')?.textContent).toContain('1/2');
   });
 
   it('stops reminding with the batch it was shown and tells the user when it already changed', async () => {
@@ -197,6 +212,7 @@ describe('questions from before restart on the phone', () => {
     expect(screen).toContain('onDismiss={(batch) => maker.dismissRestoredQuestions(sessionId, batch)}');
     expect(screen).toContain("onVerifyFailed={() => setError(t('interaction.panel.restoredVerifyFailed'))}");
     expect(screen).toContain("onDismissed={() => showTransientNotice(t('interaction.panel.restoredDismissHint'))}");
+    expect(screen).toContain("if (onAlreadyHandled && classifySyncErrorCode(err) === 'SYNC_PRECONDITION_FAILED') onAlreadyHandled();");
     const transport = readFileSync('src/device-link/mobileMakerTransport.ts', 'utf8');
     expect(transport).toContain('call("agent-island:completion-action", [sessionId, "dismiss-restored-questions", batch])');
   });

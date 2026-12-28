@@ -48,7 +48,7 @@ export function RestoredQuestionsBar({
   liveQuestionActive: boolean;
   load: (clientId: string) => Promise<RemoteMessage | null>;
   recheck: () => Promise<readonly string[] | undefined>;
-  onFollowUp: (submission: AskUserFollowUpSubmission) => Promise<boolean>;
+  onFollowUp: (submission: AskUserFollowUpSubmission, onAlreadyHandled: () => void) => Promise<boolean>;
   onDismiss: (batch: string) => Promise<boolean>;
   onStale: () => void;
   onVerifyFailed: () => void;
@@ -100,7 +100,10 @@ export function RestoredQuestionsBar({
       return false;
     }
     const next = cards[cards.findIndex((item) => item.clientId === entry.clientId) + 1];
-    const accepted = await onFollowUp(submission);
+    const accepted = await onFollowUp(submission, () => {
+      setCards((loaded) => loaded.filter((item) => item.clientId !== entry.clientId));
+      onStale();
+    });
     if (accepted && next) setSelected(next.clientId);
     return accepted;
   };
