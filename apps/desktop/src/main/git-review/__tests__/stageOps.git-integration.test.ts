@@ -1,7 +1,10 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { promises as fs } from 'node:fs';
 import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -440,6 +443,59 @@ describe('git-review stageOps', () => {
     await expect(fs.readFile(inRepo('config', 'local.env'), 'utf8')).resolves.toBe('ignored\n');
   });
 
+  it.each([
+    ['EACCES', 'permission denied', true],
+    ['EIO', 'I/O error', false],
+  ] as const)('handles %s while reading an occupied directory', async (code, reason, continues) => {
+    await commitFile('nested/config', 'committed\n');
+    await fs.unlink(inRepo('nested', 'config'));
+    await fs.mkdir(inRepo('nested', 'config'));
+    await fs.writeFile(inRepo('nested', 'config', 'keep.txt'), 'keep\n');
+    await fs.writeFile(inRepo('file.txt'), 'modified\n');
+    const occupied = inRepo('nested', 'config');
+    const readError = Object.assign(new Error(code + ': ' + reason + ', scandir ' + occupied), { code });
+    const realReaddir = fs.readdir;
+    const readdir = vi.spyOn(fs, 'readdir').mockImplementation(((...args: Parameters<typeof fs.readdir>) =>
+      args[0] === occupied ? Promise.reject(readError) : Reflect.apply(realReaddir, fs, args)
+    ) as typeof fs.readdir);
+
+    const summary = await discardTracked('nested/config', 'file.txt').finally(() => readdir.mockRestore());
+
+    expect(summary).toMatchObject({
+      succeeded: continues ? ['file.txt'] : [],
+      failed: [{
+        path: 'nested/config',
+        error: continues ? 'restore blocked: cannot read directory nested/config: permission denied (EACCES)' : readError.message,
+      }],
+      partial: continues,
+    });
+    await expect(fs.readFile(inRepo('nested', 'config', 'keep.txt'), 'utf8')).resolves.toBe('keep\n');
+    await expect(fs.readFile(inRepo('file.txt'), 'utf8')).resolves.toBe(continues ? 'one\ntwo\nthree\n' : 'modified\n');
+  });
+
+  it('continues past a path whose parent cannot be inspected', async () => {
+    await commitFile('hidden/config', 'committed\n');
+    await fs.writeFile(inRepo('hidden', 'config'), 'unreadable\n');
+    await fs.writeFile(inRepo('file.txt'), 'modified\n');
+    const hidden = inRepo('hidden');
+    const realLstat = fs.lstat;
+    const lstat = vi.spyOn(fs, 'lstat').mockImplementation(((...args: Parameters<typeof fs.lstat>) =>
+      args[0] === hidden
+        ? Promise.reject(Object.assign(new Error('EPERM: lstat ' + hidden), { code: 'EPERM' }))
+        : Reflect.apply(realLstat, fs, args)
+    ) as typeof fs.lstat);
+
+    const summary = await discardTracked('hidden/config', 'file.txt').finally(() => lstat.mockRestore());
+
+    expect(summary).toMatchObject({
+      succeeded: ['file.txt'],
+      failed: [{ path: 'hidden/config', error: 'restore blocked: cannot inspect hidden: operation not permitted (EPERM)' }],
+      partial: true,
+    });
+    await expect(fs.readFile(inRepo('hidden', 'config'), 'utf8')).resolves.toBe('unreadable\n');
+    await expect(fs.readFile(inRepo('file.txt'), 'utf8')).resolves.toBe('one\ntwo\nthree\n');
+  });
+
   it('refuses to restore a file below a directory that is now a file', async () => {
     await commitFile('config/nested/default.json', 'committed\n');
     await fs.rm(inRepo('config'), { recursive: true });
@@ -554,13 +610,18 @@ describe('git-review stageOps', () => {
 
   it('does not restore over a directory when the index cannot be read', async () => {
     await replaceWithNestedRepo('config');
+    await fs.writeFile(inRepo('file.txt'), 'modified\n');
     const run: typeof runLocalGit = (args, opts) => args[0] === 'ls-files' && args.includes('--stage')
-      ? Promise.reject(new Error('index unreadable'))
+      ? Promise.reject(Object.assign(new Error('index unreadable'), { code: 'EACCES' }))
       : runLocalGit(args, opts);
 
-    const summary = await withGitExecutionBackend({ run, runBuffer: runLocalGitBuffer }, () => discardTracked('config'));
+    const summary = await withGitExecutionBackend({ run, runBuffer: runLocalGitBuffer }, () =>
+      discardTracked('config', 'file.txt'));
 
-    expect(summary.failed[0]?.error).toBe('index unreadable');
+    expect(summary.failed).toEqual([{ path: 'config', error: 'index unreadable' }]);
+    expect(summary.succeeded).toEqual([]);
+    expect(summary.partial).toBe(false);
+    await expect(fs.readFile(inRepo('file.txt'), 'utf8')).resolves.toBe('modified\n');
     await expect(fs.readFile(inRepo('config', 'inner.txt'), 'utf8')).resolves.toBe('inner\n');
   });
 
@@ -629,16 +690,109 @@ describe('git-review stageOps', () => {
     await expect(fs.readlink(inRepo('alias'))).resolves.toBe('file.txt');
   });
 
+  // symlink-platform-skip: Junctions exist only on Windows; other systems treat this as a plain symlink.
   describe.skipIf(process.platform !== 'win32')('a tracked file replaced by a junction', () => {
-    async function replaceWithJunction() {
-      await commitFile('config', 'committed\n');
+    async function replaceWithJunction(gitPath = 'config') {
+      if (gitPath !== 'config') await runGit(['config', 'core.longpaths', 'true'], { cwd: repoPath });
+      await commitFile(gitPath, 'committed\n');
       await fs.mkdir(inRepo('elsewhere'));
       await fs.writeFile(inRepo('elsewhere', 'keep.txt'), 'kept\n');
-      await fs.rm(inRepo('config'));
-      await fs.symlink(inRepo('elsewhere'), inRepo('config'), 'junction');
+      await fs.unlink(inRepo(gitPath));
+      await fs.symlink(inRepo('elsewhere'), inRepo(gitPath), 'junction');
     }
     const asideNames = async () => (await fs.readdir(repoPath)).filter((name) => name.includes('.cindy-link-'));
     const expectTargetKept = () => expect(fs.readFile(inRepo('elsewhere', 'keep.txt'), 'utf8')).resolves.toBe('kept\n');
+
+    it('continues the batch when another process holds the junction without sharing deletion', async () => {
+      await replaceWithJunction();
+      const originalLink = await fs.readlink(inRepo('config'));
+      await fs.writeFile(inRepo('file.txt'), 'modified\n');
+      const powershell = path.join(
+        process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe',
+      );
+      const script = String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition (@(
+  'using System;'
+  'using System.Runtime.InteropServices;'
+  'using Microsoft.Win32.SafeHandles;'
+  'public static class CindyJunctionLockFixture {'
+  '  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]'
+  '  public static extern SafeFileHandle CreateFile(string path, uint access, uint sharing,'
+  '      IntPtr security, uint mode, uint flags, IntPtr template);'
+  '}'
+) -join [Environment]::NewLine)
+$handle = [CindyJunctionLockFixture]::CreateFile($env:CINDY_JUNCTION_TEST_PATH, 1, 3, [IntPtr]::Zero, 3, 0x02200000, [IntPtr]::Zero)
+try {
+  if ($handle.IsInvalid) {
+    throw [ComponentModel.Win32Exception]::new([Runtime.InteropServices.Marshal]::GetLastWin32Error())
+  }
+  [Console]::WriteLine('held')
+  [Console]::Out.Flush()
+  [void][Console]::ReadLine()
+} finally {
+  $handle.Dispose()
+}
+`;
+      const lock = spawn(powershell, [
+        '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64'),
+      ], { env: { ...process.env, CINDY_JUNCTION_TEST_PATH: inRepo('config') }, windowsHide: true });
+      const closed = once(lock, 'close');
+      const lines = createInterface({ input: lock.stdout });
+      let stderr = '';
+      lock.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+      try {
+        const [ready] = await Promise.race([
+          once(lines, 'line', { signal: AbortSignal.timeout(15_000) }),
+          closed.then(([code]) => { throw new Error('Junction fixture exited ' + code + ': ' + stderr); }),
+        ]);
+        expect(ready).toBe('held');
+
+        const summary = await discardTracked('config', 'file.txt');
+
+        expect(summary).toMatchObject({
+          succeeded: ['file.txt'],
+          failed: [{ path: 'config', error: 'restore blocked: cannot temporarily move the link at config: resource busy (EBUSY)' }],
+          partial: true,
+        });
+        await expect(fs.readFile(inRepo('file.txt'), 'utf8')).resolves.toBe('one\ntwo\nthree\n');
+        await expect(fs.readlink(inRepo('config'))).resolves.toBe(originalLink);
+        await expectTargetKept();
+        await expect(asideNames()).resolves.toEqual([]);
+      } finally {
+        lines.close();
+        lock.stdin.end();
+        const deadline = setTimeout(() => { lock.kill(); }, 5_000);
+        try {
+          await closed;
+        } finally {
+          clearTimeout(deadline);
+        }
+      }
+    });
+
+    it('continues when it cannot inspect a temporary link name', async () => {
+      await replaceWithJunction();
+      const originalLink = await fs.readlink(inRepo('config'));
+      await fs.writeFile(inRepo('file.txt'), 'modified\n');
+      const realLstat = fs.lstat;
+      const lstat = vi.spyOn(fs, 'lstat').mockImplementation(((...args: Parameters<typeof fs.lstat>) =>
+        typeof args[0] === 'string' && args[0].startsWith(inRepo('.cindy-link-'))
+          ? Promise.reject(Object.assign(new Error('EPERM: lstat ' + args[0]), { code: 'EPERM' }))
+          : Reflect.apply(realLstat, fs, args)
+      ) as typeof fs.lstat);
+
+      const summary = await discardTracked('config', 'file.txt').finally(() => lstat.mockRestore());
+
+      expect(summary).toMatchObject({
+        succeeded: ['file.txt'],
+        failed: [{ path: 'config', error: 'restore blocked: cannot check the temporary link name for config: operation not permitted (EPERM)' }],
+        partial: true,
+      });
+      await expect(fs.readlink(inRepo('config'))).resolves.toBe(originalLink);
+      await expectTargetKept();
+      await expect(asideNames()).resolves.toEqual([]);
+    });
 
     it('restores the file and leaves what the junction points to', async () => {
       await replaceWithJunction();
@@ -651,29 +805,151 @@ describe('git-review stageOps', () => {
       await expect(asideNames()).resolves.toEqual([]);
     });
 
-    it('puts the junction back when git cannot restore', async () => {
-      await replaceWithJunction();
-      const linked = await fs.readlink(inRepo('config'));
+    it.each([
+      ['208 ASCII code units', 'a'.repeat(208)],
+      ['255 ASCII code units', 'a'.repeat(255)],
+      ['255 CJK code units', '\u754c'.repeat(255)],
+      ['255 UTF-16 code units including surrogate pairs', '\u{1f9ea}'.repeat(127) + 'x'],
+      ['deep full path', 'd'.repeat(86) + '/' + 'a'.repeat(255)],
+    ])('restores a long Windows link with %s', async (_label, gitPath) => {
+      await replaceWithJunction(gitPath);
+      await fs.writeFile(inRepo('file.txt'), 'modified\n');
+
+      const summary = await discardTracked(gitPath, 'file.txt');
+
+      expect(summary.failed).toEqual([]);
+      expect(summary.succeeded).toEqual([gitPath, 'file.txt']);
+      await expect(fs.readFile(inRepo(gitPath), 'utf8')).resolves.toBe('committed\n');
+      await expect(fs.readFile(inRepo('file.txt'), 'utf8')).resolves.toBe('one\ntwo\nthree\n');
+      await expectTargetKept();
+      const siblings = await fs.readdir(path.dirname(inRepo(gitPath)));
+      expect(siblings.some((name) => name.startsWith('.cindy-link-'))).toBe(false);
+    });
+
+    it('puts the long junction back when git cannot restore', async () => {
+      const gitPath = 'a'.repeat(255);
+      await replaceWithJunction(gitPath);
+      const linked = await fs.readlink(inRepo(gitPath));
       await fs.writeFile(inRepo('.git', 'index.lock'), '');
+      await fs.writeFile(inRepo('file.txt'), 'modified\n');
 
-      const summary = await discardTracked('config');
+      const summary = await discardTracked(gitPath, 'file.txt');
 
+      expect(summary.failed).toHaveLength(1);
       expect(summary.failed[0]?.error).toContain('index.lock');
-      await expect(fs.readlink(inRepo('config'))).resolves.toBe(linked);
+      expect(summary.succeeded).toEqual([]);
+      expect(summary.partial).toBe(false);
+      await expect(fs.readFile(inRepo('file.txt'), 'utf8')).resolves.toBe('modified\n');
+      await expect(fs.readlink(inRepo(gitPath))).resolves.toBe(linked);
       await expectTargetKept();
       await expect(asideNames()).resolves.toEqual([]);
     });
 
-    it('says where the junction is when it cannot be put back', async () => {
+    it('chooses another temporary link name if the first is occupied', async () => {
       await replaceWithJunction();
-      await fs.writeFile(inRepo('.git', 'index.lock'), '');
-      const realRename = fs.rename;
-      const rename = vi.spyOn(fs, 'rename').mockImplementationOnce(realRename).mockRejectedValueOnce(new Error('busy'));
+      let collision: string | undefined;
+      const realLstat = fs.lstat;
+      const lstat = vi.spyOn(fs, 'lstat').mockImplementation((async (...args: Parameters<typeof fs.lstat>) => {
+        const [file] = args;
+        if (!collision && typeof file === 'string' && path.basename(file).startsWith('.cindy-link-')) {
+          collision = file;
+          await fs.writeFile(collision, 'other file', { flag: 'wx' });
+        }
+        return Reflect.apply(realLstat, fs, args);
+      }) as typeof fs.lstat);
+      const summary = await discardTracked('config').finally(() => lstat.mockRestore());
 
-      const summary = await discardTracked('config').finally(() => rename.mockRestore());
+      expect(summary.failed).toEqual([]);
+      expect(collision).toBeDefined();
+      await expect(fs.readFile(collision!, 'utf8')).resolves.toBe('other file');
+      await expectTargetKept();
+      await expect(asideNames()).resolves.toEqual([path.basename(collision!)]);
+    });
+
+    it('continues the batch when all four temporary link names are occupied', async () => {
+      await replaceWithJunction();
+      const originalLink = await fs.readlink(inRepo('config'));
+      await fs.writeFile(inRepo('file.txt'), 'modified\n');
+      const realLstat = fs.lstat;
+      const lstat = vi.spyOn(fs, 'lstat').mockImplementation((async (...args: Parameters<typeof fs.lstat>) => {
+        const [file] = args;
+        if (typeof file === 'string' && path.basename(file).startsWith('.cindy-link-')) {
+          await fs.writeFile(file, 'other file', { flag: 'wx' });
+        }
+        return Reflect.apply(realLstat, fs, args);
+      }) as typeof fs.lstat);
+
+      const summary = await discardTracked('config', 'file.txt').finally(() => lstat.mockRestore());
+
+      expect(summary).toMatchObject({
+        succeeded: ['file.txt'],
+        failed: [{ path: 'config', error: 'restore blocked: could not find a free temporary link name' }],
+        partial: true,
+      });
+      await expect(fs.readFile(inRepo('file.txt'), 'utf8')).resolves.toBe('one\ntwo\nthree\n');
+      await expect(fs.readlink(inRepo('config'))).resolves.toBe(originalLink);
+      const occupiedNames = await asideNames();
+      expect(occupiedNames).toHaveLength(4);
+      for (const name of occupiedNames) {
+        await expect(fs.readFile(inRepo(name), 'utf8')).resolves.toBe('other file');
+      }
+      await expectTargetKept();
+    });
+
+    it('reports the restored file and retained link if temporary link cleanup fails', async () => {
+      await replaceWithJunction();
+      const originalLink = await fs.readlink(inRepo('config'));
+      await fs.writeFile(inRepo('file.txt'), 'modified\n');
+      const unlink = vi.spyOn(fs, 'unlink').mockRejectedValueOnce(new Error('busy'));
+
+      const summary = await discardTracked('config', 'file.txt').finally(() => unlink.mockRestore());
 
       const [aside] = await asideNames();
-      expect(summary.failed[0]?.error).toContain(aside);
+      expect(aside).toBeDefined();
+      expect(summary).toMatchObject({
+        succeeded: ['file.txt'],
+        failed: [{ path: 'config', error: 'file restored, but the original link could not be removed and is kept as ' + aside + ': busy' }],
+        partial: true,
+      });
+      await expect(fs.readFile(inRepo('file.txt'), 'utf8')).resolves.toBe('one\ntwo\nthree\n');
+      await expect(fs.readFile(inRepo('config'), 'utf8')).resolves.toBe('committed\n');
+      await expect(fs.readlink(inRepo(aside!))).resolves.toBe(originalLink);
+      await expectTargetKept();
+      await fs.rmdir(inRepo(aside!));
+    });
+
+    it('reports both an occupied path and a parked link before stopping on a Git error', async () => {
+      await replaceWithJunction();
+      const originalLink = await fs.readlink(inRepo('config'));
+      await commitFile('blocked.txt', 'committed\n');
+      await fs.unlink(inRepo('blocked.txt'));
+      await fs.mkdir(inRepo('blocked.txt'));
+      await fs.writeFile(inRepo('blocked.txt', 'keep.txt'), 'keep\n');
+      await fs.writeFile(inRepo('file.txt'), 'modified\n');
+      const realRename = fs.rename;
+      const rename = vi.spyOn(fs, 'rename').mockImplementationOnce(async (from, to) => {
+        await realRename(from, to);
+        await fs.writeFile(inRepo('config'), 'new occupant\n');
+        await fs.writeFile(inRepo('.git', 'index.lock'), '');
+      });
+
+      const summary = await discardTracked('blocked.txt', 'config', 'file.txt').finally(() => rename.mockRestore());
+
+      const [aside] = await asideNames();
+      expect(aside).toBeDefined();
+      expect(summary.succeeded).toEqual([]);
+      expect(summary.failed).toEqual([
+        { path: 'blocked.txt', error: 'restore blocked: blocked.txt is a directory with files in it' },
+        {
+          path: 'config',
+          error: expect.stringContaining('the original link was not put back and is kept as ' + aside),
+          stderr: expect.stringContaining('index.lock'),
+        },
+      ]);
+      await expect(fs.readFile(inRepo('blocked.txt', 'keep.txt'), 'utf8')).resolves.toBe('keep\n');
+      await expect(fs.readFile(inRepo('config'), 'utf8')).resolves.toBe('new occupant\n');
+      await expect(fs.readFile(inRepo('file.txt'), 'utf8')).resolves.toBe('modified\n');
+      await expect(fs.readlink(inRepo(aside!))).resolves.toBe(originalLink);
       await expectTargetKept();
       await fs.rmdir(inRepo(aside!));
     });
