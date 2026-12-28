@@ -1413,6 +1413,9 @@
     "windowsmismatch": "Layanan terdaftar tidak cocok dengan versi Cindy ini.",
     "windowsrefused": "Layanan berjalan tetapi tidak menerima koneksi.",
     "windowsinstallRequired": "Komponen layar kunci perlu disiapkan.",
+    "windowsRegistered": "Desktop jarak jauh nonaktif. Layanan kontrol layar kunci masih terinstal.",
+    "windowsPersistentHint": "Setelah disetujui administrator, layanan dimulai bersama Windows. Izin pengguna Windows ini tetap berlaku setelah mulai ulang dan pembaruan rutin Cindy. Layanan dapat dihapus kapan saja.",
+    "windowsPersistentReady": "Izin pengguna Windows ini tetap berlaku setelah mulai ulang dan pembaruan rutin. Hapus layanan untuk mencabut izin.",
     "windowsSessionHint": "Persetujuan admin hanya berlaku selama Cindy berjalan. Berikan izin lagi setelah Cindy dimulai ulang atau diperbarui.",
     "windowsunavailable": "Kontrol layar kunci tidak dapat diverifikasi. Periksa lagi.",
     "windowsEnable": "Otorisasi",
@@ -1554,6 +1557,8 @@
       "routeRelay": "Relay",
       "connectionRouteHint": "Otomatis menyesuaikan kondisi jaringan. Beralih ke Relay saat koneksi langsung lintas wilayah tersendat.",
       "connectionRouteRelayUnavailable": "Tidak ada relay yang dikonfigurasi di jaringan ini. Beralih kembali ke koneksi langsung.",
+      "floatingWindow": "Jendela mengambang",
+      "restoreWindow": "Pulihkan jendela",
       "fullscreen": "Layar penuh",
       "exitFullscreen": "Keluar dari layar penuh",
       "fps": "Frame rate",
@@ -1672,7 +1677,7 @@
     "credentialSigningRequired": "Build pengembangan di Mac tidak punya konfigurasi tanda tangan. Konfigurasikan tanda tangan di Mac dan mulai ulang Cindy, lalu coba lagi.",
     "credentialPasswordRejected": "Kata sandi login Mac tidak diterima. Masukkan lagi.",
     "credentialIdentityChanged": "Identitas komputer tidak bisa dipastikan. Kata sandi tidak dikirim ke perangkat yang belum terverifikasi.",
-    "credentialAccessibilityRequired": "Di Mac jarak jauh, periksa izin kontrol untuk app di panduan desktop jarak jauh, lalu sambungkan lagi. Di macOS 27.3 atau lebih baru, buka System & App Protection Override. Di versi sebelumnya, buka Aksesibilitas.",
+    "credentialAccessibilityRequired": "Di Mac jarak jauh, periksa izin kontrol untuk app di panduan desktop jarak jauh, lalu sambungkan lagi. Di macOS 27.3 atau lebih baru, buka “Pengabaian Perlindungan Sistem & App”. Di versi sebelumnya, buka Aksesibilitas.",
     "credentialUnlockUnavailable": "Kunci Mac ini belum bisa dibuka dengan aman. Pilih akunmu di layar kunci lalu sambungkan lagi; jika masih gagal, buka kunci secara manual di komputer.",
     "disconnecting": "Memutuskan sambungan…",
     "loadingDisplayModes": "Memuat resolusi…",
@@ -7843,7 +7848,8 @@
           "failed": {
             "deploy": "Deploy tidak selesai",
             "upgrade": "Pembaruan tidak selesai",
-            "uninstall": "Penghapusan tidak selesai"
+            "uninstall": "Penghapusan tidak selesai",
+            "update": "Pembaruan tidak selesai"
           },
           "elapsed": "Durasi {{time}}",
           "logs": "Log deploy",
@@ -7869,7 +7875,9 @@
             "verify": "Periksa dari komputer ini apakah bisa terhubung",
             "finish": "Selesai",
             "remove": "Hentikan layanan dan hapus berkas"
-          }
+          },
+          "updateIncompleteHint": "Pembaruan terakhir tidak selesai. Konfigurasi relay di server mungkin sudah berubah; coba perbarui lagi.",
+          "retryUpdate": "Coba perbarui lagi"
         },
         "server": {
           "inUse": "Sedang dipakai",
@@ -11819,7 +11827,17 @@
         "anonymousAuthor": "Pengguna anonim",
         "noReviews": "Belum ada ulasan",
         "publicName": "Akan ditampilkan secara publik atas nama {{name}}",
-        "signIn": "Masuk untuk mengulas Plugin ini."
+        "signIn": "Masuk untuk mengulas Plugin ini.",
+        "mood1": "Kurang cocok",
+        "mood2": "Perlu perbaikan",
+        "mood3": "Cukup oke",
+        "mood4": "Sangat bagus",
+        "mood5": "Luar biasa",
+        "prompt1": "Apa yang bermasalah atau menghambatmu?",
+        "prompt2": "Bagian mana yang kurang nyaman atau perlu diperbaiki?",
+        "prompt3": "Secara umum cukup baik — apa yang bisa dibuat lebih baik?",
+        "prompt4": "Apa yang paling kamu suka, dan apa lagi yang kamu harapkan?",
+        "prompt5": "Apa cara favoritmu menggunakan plugin ini?"
       },
       "usage": {
         "downloadExplanation": "Jumlah permintaan URL unduhan kumulatif: dihitung sekali setiap URL paket berhasil diterbitkan, termasuk pembaruan, pemasangan ulang, dan percobaan ulang yang meminta URL baru. Ini bukan jumlah pemasangan yang berhasil.",
@@ -15747,6 +15765,16 @@
         "addTopicTitle": "Tambah judul topik",
         "removeTopicTitle": "Hapus judul topik",
         "topicPostManagersOnly": "Hanya pemilik grup dan admin yang dapat membuat topik baru. Buka topik yang ada untuk ikut berdiskusi.",
+        "sendPlugin": "Kirim plugin",
+        "searchPlugins": "Cari plugin publik",
+        "noPlugins": "Plugin tidak ditemukan",
+        "morePlugins": "Plugin lainnya",
+        "publicPlugins": "Plugin publik",
+        "organizationPlugins": "Plugin organisasi",
+        "searchOrganizationPlugins": "Cari plugin organisasi",
+        "organizationPluginDenied": "Plugin organisasi · Tidak ada akses",
+        "pluginDetails": "Lihat detail",
+        "removePlugin": "Hapus plugin",
         "newTopic": "Topik baru",
         "closeNewTopic": "Tutup kolom topik",
         "slowmodeActive": "Mode lambat: 1 pesan setiap {{duration}}",
@@ -20195,7 +20223,7 @@
       "unavailable": "Input otomatis tidak tersedia di aplikasi ini. Salin teksnya lalu masukkan secara manual.",
       "unconfirmed": "Tidak bisa dipastikan apakah input otomatis berhasil. Salin teksnya lalu masukkan secara manual.",
       "permission": "Izin Aksesibilitas diperlukan agar input suara bisa masuk ke aplikasi ini. Setelah diizinkan, coba lagi.",
-      "appNotAllowed": "{{app}} tidak diizinkan mengendalikan aplikasi ini, jadi teksnya tidak dimasukkan. Tambahkan aplikasi ini untuk {{app}} di Penggantian Perlindungan Sistem & Aplikasi, atau salin teksnya dan tempel sendiri.",
+      "appNotAllowed": "{{app}} tidak diizinkan mengendalikan aplikasi ini, jadi teksnya tidak dimasukkan. Tambahkan aplikasi ini untuk {{app}} di “Pengabaian Perlindungan Sistem & App”, atau salin teksnya dan tempel sendiri.",
       "failed": "Input otomatis gagal. Salin teksnya lalu masukkan secara manual.",
       "copiedToClipboard": "Tekan Ctrl+V untuk menempel ke aplikasi saat ini.",
       "clipboardUnconfirmed": "Tidak bisa dipastikan apakah papan klip sistem telah diperbarui. Klik Salin untuk menyalin teks secara manual."
@@ -20376,7 +20404,21 @@
       "jumpToSourceContext": "Buka pertanyaan asli",
       "followedUpBelow": "Ditindaklanjuti di bawah",
       "followUpSending": "Mengirim tindak lanjut…",
-      "addFollowUp": "Tambahkan tindak lanjut"
+      "addFollowUp": "Tambahkan tindak lanjut",
+      "restoredTitle": "Pertanyaan sebelum mulai ulang · {{count}}",
+      "restoredAskedAt": "Ditanyakan {{time}}",
+      "restoredStale": "Pertanyaan ini sudah ditangani atau tidak tersedia lagi",
+      "restoredVerifyFailed": "Pertanyaan ini belum bisa diperiksa. Coba lagi.",
+      "restoredDismiss": "Jangan ingatkan lagi",
+      "restoredDismissHint": "Tidak ada pesan yang dikirim ke tugas; kartu tetap ada di riwayat obrolan",
+      "restoredFollowUpDisclaimer": "Pertanyaan sebelum mulai ulang. Tugas akan memeriksa apakah jawabanmu masih berlaku.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "Sebelumnya",
+      "restoredNext": "Berikutnya",
+      "restoredExpand": "Tampilkan pertanyaan sebelum mulai ulang",
+      "restoredCollapse": "Sembunyikan pertanyaan sebelum mulai ulang",
+      "restoredLoadFailed": "Pertanyaan ini belum bisa dimuat",
+      "restoredRetry": "Coba lagi"
     },
     "planReviewBubble": {
       "title": "Tinjauan rencana",
@@ -20620,6 +20662,9 @@
       "networkRecoveryAutoContinue": "Dilanjutkan otomatis saat jaringan pulih",
       "networkRecoveryRemoteDeviceAutoContinue": "Dilanjutkan otomatis saat perangkat tersambung kembali",
       "networkRecoveryAutoContinueTitle": "Tugas ini akan dilanjutkan otomatis setelah koneksi pulih, kecuali kamu menanganinya lebih dulu",
+      "remoteRunWaiting": "Proses terhenti. Menunggu komputer yang menjalankannya pulih, lalu percakapan asli akan dilanjutkan.",
+      "remoteRunEnded": "Proses terhenti. Jika tidak berlanjut otomatis, Anda dapat melanjutkan percakapan asli secara manual.",
+      "remoteRunManual": "Proses terhenti dan tidak akan berlanjut otomatis. Periksa hasil yang sudah ada, lalu lanjutkan percakapan asli secara manual.",
       "usageLimitReached": "Akun model ini sudah mencapai batas pemakaian",
       "usageLimitReachedWithReset": "Akun model ini sudah mencapai batas pemakaian. Pemakaian diperkirakan direset pada {{resetAt}}.",
       "usageLimitReachedNoReset": "Akun model ini sudah mencapai batas pemakaian. Tunggu batasnya direset, atau ganti ke model lain sebelum mencoba lagi.",
@@ -20855,6 +20900,54 @@
         "unknown": "Error tidak dikenal"
       },
       "dismissTitle": "Nanti saja"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "Gagal mengambil basis terbaru “{{target}}” karena gangguan jaringan; menggunakan salinan lokal.",
+        "auth": "Gagal mengambil basis terbaru “{{target}}” karena autentikasi Git gagal; menggunakan salinan lokal.",
+        "timeout": "Pengambilan basis terbaru “{{target}}” melebihi batas waktu; menggunakan salinan lokal.",
+        "notOnRemote": "Cabang basis “{{target}}” tidak lagi ada di remote; menggunakan salinan lokal.",
+        "localAhead": "Worktree ini dibuat dari cabang lokal yang lebih maju dari “{{target}}” agar commit yang belum di-push tetap terjaga.",
+        "noDefaultBranch": "Gagal menentukan cabang default remote; menggunakan cabang lokal.",
+        "unknown": "Gagal mengambil basis terbaru “{{target}}”; menggunakan salinan lokal."
+      },
+      "hints": {
+        "network": "Periksa koneksi jaringan, Proxy, atau VPN ke remote, lalu coba lagi.",
+        "auth": "Perbarui kredensial Git atau kunci SSH untuk repositori ini, lalu coba lagi.",
+        "timeout": "Remote tidak merespons tepat waktu. Coba lagi saat koneksi stabil.",
+        "notOnRemote": "Pastikan apakah cabang remote dihapus atau diganti namanya, atau pilih cabang basis lain.",
+        "localAhead": "Lanjutkan pekerjaan atau push commit lokal; coba lagi untuk fast-forward setelah remote selaras.",
+        "noDefaultBranch": "Periksa koneksi remote dan konfigurasi cabang default, lalu coba lagi.",
+        "unknown": "Periksa ringkasan kesalahan Git yang telah disanitasi, lalu coba lagi."
+      },
+      "fetchedNotFastForwardedTitle": "“{{target}}” berhasil diambil, namun worktree tidak di-fast-forward otomatis.",
+      "blocked": {
+        "dirty": "Ruang kerja memiliki perubahan yang belum di-commit atau berkas tidak terlacak sehingga dibiarkan apa adanya.",
+        "unmerged": "Ruang kerja memiliki konflik merge yang belum diselesaikan sehingga dibiarkan apa adanya.",
+        "gitOperationInProgress": "Operasi Git (merge, rebase, atau cherry-pick) sedang berlangsung sehingga dibiarkan apa adanya.",
+        "localCommits": "Cabang worktree ini sudah memiliki commit lokal sehingga tidak di-fast-forward otomatis.",
+        "diverged": "Cabang worktree ini telah menyimpang dari basis remote sehingga tidak di-fast-forward otomatis.",
+        "detachedHead": "Worktree berada dalam status detached HEAD sehingga tidak di-fast-forward otomatis.",
+        "branchChanged": "Worktree telah berpindah ke cabang lain sehingga tidak di-fast-forward otomatis.",
+        "pendingCheckout": "Worktree ini masih menunggu checkout; lakukan checkout terlebih dahulu.",
+        "backgroundCheckout": "Checkout latar belakang masih berlangsung; tunggu selesai lalu coba lagi.",
+        "busy": "Giliran tugas sedang berjalan di worktree ini; tunggu selesai lalu coba lagi.",
+        "noRemote": "Tidak ditemukan cabang basis remote untuk worktree ini.",
+        "notFastForward": "Cabang saat ini tidak dapat di-fast-forward ke basis remote.",
+        "noWorktree": "Tugas ini tidak lagi memiliki worktree terkelola yang aktif.",
+        "statusCheckFailed": "Tidak dapat memverifikasi status ruang kerja sehingga dibiarkan apa adanya."
+      },
+      "retryAction": "Coba lagi",
+      "retrying": "Mencoba lagi…",
+      "retryTitle": "Ambil ulang basis remote dan fast-forward jika worktree bersih dan tanpa commit lokal",
+      "retryDisabledBusy": "Tunggu giliran saat ini selesai sebelum mencoba lagi",
+      "retryInvokeFailed": "Gagal mencoba ulang pengambilan basis worktree.",
+      "updated": "Worktree di-fast-forward ke “{{target}}” terbaru.",
+      "updatedWithCount": "Worktree di-fast-forward ke “{{target}}” terbaru (+{{count}} commit).",
+      "upToDate": "Basis worktree “{{target}}” sudah paling baru.",
+      "showDetails": "Lihat error Git",
+      "hideDetails": "Sembunyikan error Git",
+      "dismissTitle": "Tutup pemberitahuan"
     },
     "media": {
       "clickToZoom": "Klik untuk memperbesar",
@@ -21831,6 +21924,8 @@
       "mailRemoveAttachment": "Hapus {{name}}",
       "mailUpdated": "Draf diperbarui (hanya baca)",
       "mailLegacy": "Riwayat draf (hanya baca)",
+      "mailBodyTooLong": "Isi pesan melebihi batas panjang. Persingkat sebelum mengirim.",
+      "mailBodyInvalidCharacter": "Isi pesan mengandung karakter kontrol yang tidak didukung. Hapus sebelum mengirim.",
       "taskAutoArchived": "Diarsipkan “{{title}}”",
       "taskAutoArchivedUndo": "Batalkan",
       "taskAutoArchivePending": "Akan diarsipkan otomatis saat kamu meninggalkan tugas ini",
@@ -22558,6 +22653,11 @@
       "taskInfoTip": {
         "tokens": "Total token",
         "cost": "Total biaya"
+      },
+      "unmergedChanges": {
+        "label": "Belum digabung",
+        "uncommitted": "Ada perubahan yang belum di-commit",
+        "unmerged": "Sudah di-commit, tetapi belum digabung ke branch tujuan"
       },
       "dateGroup": {
         "today": "Hari ini",
@@ -23459,6 +23559,7 @@
         "menuSave": "Simpan",
         "menuInsertTable": "Sisipkan tabel",
         "externalChangeBlocked": "Berkas diubah dari luar, simpan otomatis dijeda. Setelah dikonfirmasi, simpan manual untuk menimpa.",
+        "externalChangeManualBlocked": "Berkas diubah dari luar. Simpan lagi untuk menimpa perubahan eksternal, atau buka ulang berkas untuk memuat konten terbaru.",
         "accessAcl": "Izin berkas tidak dapat dipertahankan. Salin draf, periksa izin berkas dan alat ACL, lalu coba lagi.",
         "targetChanged": "Lokasi berkas sudah berubah; draf saat ini tetap tersimpan di editor. Salin draf dulu, lalu buka ulang berkasnya",
         "notUtf8": "Berkas ini tidak berenkode UTF-8, jadi tidak disimpan agar isinya tidak rusak. Salin hanya teks yang Anda tambahkan, lalu edit berkas dengan editor yang mendukung enkodenya",
@@ -26775,7 +26876,8 @@
       "starting": "Membuat…",
       "cancel": "Batal",
       "failed": "Gagal membuat tujuan",
-      "busy": "Tujuan lain sedang dibuat. Coba lagi sebentar lagi."
+      "busy": "Tujuan lain sedang dibuat. Coba lagi sebentar lagi.",
+      "attachmentsNotIncluded": "Lampiran, gambar, dan komentar halaman di kotak input tidak disertakan dalam tujuan dan akan tetap berada di kotak input."
     },
     "usageLimitedUntil": "{{time}} dilanjutkan",
     "capacityRetryAt": "{{time}} mencoba lagi",
@@ -30374,11 +30476,11 @@
     }
   },
   "macControlPermission": {
-    "pane": "System & App Protection Override",
-    "selectApp": "Temukan {{app}} di “System & App Protection Override”, lalu klik ⓘ di sebelah kanannya. Jika tidak ada, klik “+” dan tambahkan lewat jalur file.",
+    "pane": "Pengabaian Perlindungan Sistem & App",
+    "selectApp": "Temukan {{app}} di “Pengabaian Perlindungan Sistem & App”, lalu klik ⓘ di sebelah kanannya. Jika tidak ada, klik “+” dan tambahkan lewat jalur file.",
     "review": "$t(macControlPermission.selectApp)\nJika sistem menyediakan “Pilih App”, kamu bisa membatasi cakupan kendali. Kendali seluruh mesin memberi akses ke semua aplikasi dan data. Jika setuju, baca setiap butir dan klik “OK” untuk mengonfirmasi, lalu klik tombol izinkan di bagian bawah jendela.",
-    "reviewWholeMac": "$t(macControlPermission.selectApp) Papan tombol dan mouse jarak jauh berlaku di seluruh Mac ini, jadi perlu kendali atas seluruh Mac: saat menambahkan dengan +, pilih Ganti Perlindungan Sistem; untuk aplikasi yang sudah terdaftar, aktifkan Kendalikan Seluruh Mac dan Semua Aplikasi di bawah ⓘ. Dengan hanya aplikasi terpilih, macOS memblokir semua masukan papan tombol dan mouse jarak jauh. Tinjau akses yang didaftar macOS sebelum mengizinkannya.",
-    "chosenAppsOnly": "{{app}} hanya bisa mengendalikan aplikasi yang kamu pilih, jadi macOS memblokir semua masukan papan tombol dan mouse jarak jauh. Untuk mengendalikan Mac ini dari jarak jauh, klik ⓘ di samping {{app}} di Penggantian Perlindungan Sistem & Aplikasi lalu aktifkan Kendalikan Seluruh Mac dan Semua Aplikasi."
+    "reviewWholeMac": "$t(macControlPermission.selectApp) Papan tombol dan mouse jarak jauh berlaku di seluruh Mac ini, jadi perlu kendali atas seluruh Mac: saat menambahkan dengan +, pilih “Abaikan Perlindungan Sistem”; untuk aplikasi yang sudah terdaftar, aktifkan “Mengontrol Seluruh Mac Anda dan Semua App” di bawah ⓘ. Dengan hanya aplikasi terpilih, macOS memblokir semua masukan papan tombol dan mouse jarak jauh. Tinjau akses yang didaftar macOS sebelum mengizinkannya.",
+    "chosenAppsOnly": "{{app}} hanya bisa mengendalikan aplikasi yang kamu pilih, jadi macOS memblokir semua masukan papan tombol dan mouse jarak jauh. Untuk mengendalikan Mac ini dari jarak jauh, klik ⓘ di samping {{app}} di “Pengabaian Perlindungan Sistem & App” lalu aktifkan “Mengontrol Seluruh Mac Anda dan Semua App”."
   },
   "shortcuts": {
     "palette": {

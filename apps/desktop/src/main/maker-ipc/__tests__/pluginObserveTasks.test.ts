@@ -44,7 +44,7 @@ beforeEach(() => {
     CREATE INDEX idx_sessions_workspace_kind ON sessions(workspace_kind);
     CREATE TABLE recent_workdirs (path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL);
     INSERT INTO recent_workdirs VALUES ('/repo', 2), ('/gone', 1);
-    CREATE TABLE messages (session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL, rewind_at INTEGER);
+    CREATE TABLE messages (session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, agent_meta TEXT, created_at INTEGER NOT NULL, rewind_at INTEGER);
     CREATE INDEX idx_messages_session_created ON messages(session_id, created_at);
     CREATE INDEX idx_messages_rewind_at ON messages(rewind_at);
     CREATE INDEX idx_messages_active_error_tail ON messages(session_id, created_at) WHERE role = 'error' AND rewind_at IS NULL;
@@ -321,7 +321,7 @@ it('batches visible terminal hints and preserves native completion, interruption
     ['last-reopened', '{"dismissed":true,"dismissed":false}', 'idle'],
     ['non-text', Buffer.from('{"dismissed":true}'), 'idle'],
   ] as const;
-  const message = db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)');
+  const message = db.prepare('INSERT INTO messages (session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, ?, ?)');
   const now = Date.now();
   for (const [id, content] of errors) {
     insert(id, '/repo', 1);
@@ -344,7 +344,7 @@ it('batches visible terminal hints and preserves native completion, interruption
   });
   db.exec(`ALTER TABLE messages RENAME TO stored_messages;
     CREATE VIEW messages AS SELECT rowid, session_id, role, error_content(role, content) AS content,
-      created_at, rewind_at FROM stored_messages;`);
+      agent_meta, created_at, rewind_at FROM stored_messages;`);
   const ids = [...errors.map(([id]) => id), 'completed', 'cleared', 'interrupted', 'unread'];
   const statuses = await listPluginSessionStatuses(ids);
   expect(statuses).toEqual([

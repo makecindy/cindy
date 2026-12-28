@@ -103,13 +103,12 @@ export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeB
   }, [sessionListDrawerOpen, sessionListDrawerOverlayMounted]);
   const focusedRef = useRef(focused);
   focusedRef.current = focused;
-  const queueDrawerNavigation = useCallback((action: () => void) => {
-    if (presentation?.isExiting() || sessionListDrawerClosingRef.current || pendingDrawerNavigationRef.current) return;
+  const queueDrawerNavigation = useCallback((action: () => boolean | void) => {
+    if (presentation?.isExiting() || sessionListDrawerClosingRef.current || pendingDrawerNavigationRef.current) return false;
     if (!sessionListDrawerShownRef.current) {
-      if (persistent) { action(); return; }
+      if (persistent) return action();
       mobileDebugLog('info', 'lifecycle', 'task drawer state', { phase: 'navigate-after-close', focused: focusedRef.current });
-      if (focusedRef.current) action();
-      return;
+      return focusedRef.current ? action() : false;
     }
     sessionListDrawerClosingRef.current = true;
     setSessionListDrawerOpen(false);

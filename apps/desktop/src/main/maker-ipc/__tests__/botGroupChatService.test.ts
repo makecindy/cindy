@@ -492,6 +492,26 @@ describe('botGroupChatService', () => {
     expect(harness.dispatches[0]!.prompt).toContain('NO_REPLY');
   });
 
+  it.each([true, false])('group steering handles a late local acknowledgement (%s)', async accepted => {
+    const harness = createHarness((_bot, _prompt, index) => index === 0 ? null : 'NO_REPLY');
+    const groupId = await createGroup(harness);
+    await harness.service.sendMessage({ groupId, text: '继续', mentions: { all: false, botIds: [] }, clientId: 'source' });
+    await vi.waitFor(() => expect(harness.dispatches).toHaveLength(3));
+    const { sessionId, clientId } = harness.dispatches[0]!;
+    const ack = Promise.withResolvers<boolean>();
+    const ended = { sessionId, activeInputClientId: clientId, activeInputClientIds: ['earlier'],
+      outcome: 'done' as const, resultText: '已完成', pendingSteerAcceptance: ack.promise };
+    await harness.service.settleLaneTurn(ended);
+    expect((await harness.service.getGroup(groupId))).toMatchObject({ group: { round: { status: 'running' } } });
+    ack.resolve(accepted);
+    await Promise.resolve();
+    if (!accepted) expect(await harness.service.settleLaneTurn({
+      sessionId, activeInputClientId: clientId, outcome: 'done', resultText: '下一轮',
+    })).toBe(true);
+    const group = await waitForIdle(harness, groupId);
+    expect(group.messages.filter(m => m.authorKind === 'bot').map(m => m.content)).toEqual([accepted ? '已完成' : '下一轮']);
+  });
+
   it('a broadcast thinks in parallel first, then members answer each other in turn', async () => {
     const replies: Record<string, string[]> = {
       mimi: ['咪咪的看法', 'NO_REPLY'],
@@ -512,7 +532,7 @@ describe('botGroupChatService', () => {
     for (const call of [...harness.dispatches]) {
       await harness.service.settleLaneTurn({
         sessionId: call.sessionId,
-        activeInputClientId: call.clientId,
+        activeInputClientId: 'steer', activeInputClientIds: [call.clientId, 'steer'],
         outcome: 'done',
         resultText: replies[call.botId]!.shift()!,
       });
