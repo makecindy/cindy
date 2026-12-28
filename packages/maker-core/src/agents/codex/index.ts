@@ -285,6 +285,7 @@ import {
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
 } from '@cindy/maker-shared/error-redaction';
+import { codexCompactProxyLimit } from '@cindy/maker-shared/context-overflow-error';
 import { isAudioOnlyWebm, WEBM_HEADER_PEEK_BYTES } from '@cindy/maker-shared/webm-audio';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
 import { AppServerRequestTimeoutError, AppServerResponseError, type RequestProgressDeadline } from './app-server/client.js';
@@ -11650,10 +11651,12 @@ assertRouteCurrent();
       }
       const rawErrMsg = typeof error?.message === 'string' ? error.message : '';
       const rawErrDetails = typeof error?.additionalDetails === 'string' ? error.additionalDetails : '';
+      const proxyLimit = codexCompactProxyLimit(text, true);
       if (
         isProviderSafetyRefusalError(rawErrMsg) ||
         isProviderSafetyRefusalError(rawErrDetails) ||
-        /\b(?:content_policy_violation|request_too_large)\b/i.test(text)
+        /\bcontent_policy_violation\b/i.test(text) ||
+        (!proxyLimit && /\brequest_too_large\b/i.test(text))
       ) {
         return false;
       }
@@ -11676,7 +11679,7 @@ assertRouteCurrent();
       const rejectionStatuses = [400, 404, 405, 422, 500, 501, 502, 503];
       const proxyBodyTooLarge = /"type"\s*:\s*"proxy_error"\s*,\s*"reason"\s*:\s*"request_body_too_large"/i.test(text)
         || /\brequest body too large:\s*>?\d+ bytes exceeds proxy limit of \d+ bytes\b/i.test(text);
-      if (proxyBodyTooLarge) rejectionStatuses.push(413);
+      if (proxyBodyTooLarge || proxyLimit) rejectionStatuses.push(413);
       const rejectedRequest = rejectionStatuses.includes(httpStatus ?? 0);
       const responseStatuses = [...explicitStatuses, ...contextualStatuses, ...embeddedStatuses, httpStatus]
         .filter((status): status is number => status !== undefined);
@@ -11873,7 +11876,7 @@ assertRouteCurrent();
       completedTurnIds.add(turn.id);
       asyncQuestionItemsByTurn.delete(turn.id);
       blockedAsyncQuestionItemsByTurn.delete(turn.id);
-      compactingTurnIds.delete(turn.id);
+      const wasCompacting = compactingTurnIds.delete(turn.id);
       normalModelWorkTurnIds.delete(turn.id);
       completedSummaryRecoveryTurnIds.delete(turn.id);
       abandonPendingCapabilitySteersForTurn(turn.id);
@@ -12046,7 +12049,7 @@ assertRouteCurrent();
           const classified = classifyCodexError(turn.error, downshiftRejection,
             turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id),
             turn.status === 'failed' && observedRequestBudgetExceeded(params.threadId, turn.id, turn.error),
-            turn.status === 'failed');
+            turn.status === 'failed', wasCompacting);
           eventQueue.push({
             type: 'error',
             data: {
@@ -13678,6 +13681,7 @@ assertRouteCurrent();
         translateErrorNotification(effectiveParams, errorEventQueue, {
           rt: translatorRt,
           log,
+          compacting: compactingTurnIds.has(effectiveParams.turnId || currentTurnId || ''),
           observedUpstreamServerError: !effectiveParams.willRetry && observedUpstreamServerError(params.threadId, params.turnId),
           observedRequestBudgetExceeded: !effectiveParams.willRetry && !isTransportError
             && observedRequestBudgetExceeded(params.threadId, params.turnId, effectiveParams.error),

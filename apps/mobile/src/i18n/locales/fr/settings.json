@@ -690,7 +690,9 @@
     "cameraNeeded": "Cindy a besoin de l'appareil photo pour scanner",
     "grantCamera": "Autoriser l'appareil photo",
     "openSettings": "Ouvrir les Réglages",
-    "wrongCode": "Ce n'est pas un code de connexion Cindy"
+    "wrongCode": "Ce n'est pas un code de connexion Cindy",
+    "switchMessage": "Si vous continuez, ce téléphone passera au compte connecté sur cet ordinateur. Annulez si vous n'avez pas lancé cette opération sur votre propre ordinateur.",
+    "switchDevice": "Nom de l'ordinateur dans le lien (non vérifié) : {{name}}"
   },
   "voice": {
     "sectionTitle": "Voix",

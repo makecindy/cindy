@@ -667,7 +667,17 @@
       "loadFailed": "不能讀模型範圍，請重啟此設定。",
       "saveFailed": "不能存模型範圍，請再試。",
       "needsUpdate": "請先更新供方所在之機的 Cindy，而後設模型範圍。",
-      "followsPool": "此連線已併入「{{pool}}」，遠端可用之模隨「{{pool}}」，請於彼處改之。下列各成員之模型限制仍可於此設之。"
+      "followsPool": "此連線已併入「{{pool}}」，遠端可用之模隨「{{pool}}」，請於彼處改之。下列各成員之模型限制仍可於此設之。",
+      "shareReserve": {
+        "title": "分享與遠程最低留額",
+        "followRouting": "隨智慧路由",
+        "followRoutingValue": "隨智慧路由 · {{percent}}%",
+        "hintFollowActive": "預設隨本機智慧路由（餘 ≤ {{percent}}% 達限即攔，不候隊重試），本機直選不礙。",
+        "hintFollowOff": "預設隨本機智慧路由（今為 0% 閉；設 1–99% 後達限即攔，不候隊重試），本機直選不礙。",
+        "hintOff": "已設 0% 閉，不攔遠程與分享，可盡用其額。",
+        "hintCustom": "訂閱餘 ≤ {{percent}}% 達限即攔遠程與分享（無備則直報，不候隊重試），本機直選不礙。",
+        "presetsAria": "分享最低留額檔位"
+      }
     },
     "entry": {
       "label": "遠端與分享",
@@ -6533,7 +6543,7 @@
       },
       "tidy": {
         "label": "憶錄與技藝理輯",
-        "description": "按期於幕後輕理諸伴之憶錄與技藝（去複、削繁、參校全域技藝）。唯積有新事乃啟，無變則不費毫釐，亦不留餘務於側欄。",
+        "description": "積事既多，乃於幕後用模型刪繁去複，理諸伴之憶錄與技藝。若用雲端模型，近來所談或傳予供方。雖無所改，亦或耗限額、計費用。",
         "cadenceLabel": "理輯之期",
         "cadences": {
           "weekly": "每七日",
@@ -6546,7 +6556,7 @@
         "toast": {
           "cadenceSaved": "理輯之期已更",
           "cadenceFailed": "更易理輯之期未成",
-          "updated": "理輯已畢（整新 {{count}} 伴）",
+          "updated": "理輯已畢（所涉 {{count}} 伴）",
           "idle": "諸憶錄技藝皆已清整，無須更易",
           "skipped": "暫無待理之伴",
           "failed": "理輯未成"
@@ -7950,7 +7960,7 @@
         },
         "form": {
           "workspacesCardTitle": "案與模型",
-          "workspacesCardDescription": "諸官方機器人共用此一份。案出於側欄，立案、更名、除案皆於側欄行之；於 IM 中以 /model 更之，此處亦隨之而變。",
+          "workspacesCardDescription": "諸官方機器人共用此一份。案出於側欄，立案、更名皆於側欄行之；自此除之，無礙側欄；於 IM 中以 /model 更之，此處亦隨之而變。",
           "workspacesBoundCount_one": "案 {{count}} 個",
           "workspacesBoundCount_other": "案 {{count}} 個",
           "aliasPlaceholder": "別名，如 my-server",
@@ -7963,7 +7973,26 @@
           "defaultProjectFullAccessWarning": "常例案「{{name}}」之權限為完全存取：任一群中 @ 機器人，皆將以完全存取之權於其中執行，慎之。",
           "sharedSettingsPointer": "案、模型與權限，諸官方機器人共用。",
           "sharedSettingsPointerAction": "往設之",
-          "workspacesCardDescriptionWithPlugins": "諸官方機器人與 IM 法器共用此一份。案出於側欄，立案、更名、除案皆於側欄行之；於 IM 中以 /model 更之，此處亦隨之而變。法器中逐群逐私語另設之模型與權柄，不受其擾。"
+          "workspacesCardDescriptionWithPlugins": "諸官方機器人與 IM 法器共用此一份。案出於側欄，立案、更名皆於側欄行之；自此除之，無礙側欄；於 IM 中以 /model 更之，此處亦隨之而變。法器中逐群逐私語另設之模型與權柄，不受其擾。"
+        },
+        "removeProject": {
+          "confirm": "除之",
+          "cancel": "罷",
+          "aria": "自 IM 除「{{name}}」",
+          "title": "自 IM 除「{{name}}」乎？",
+          "description": "既除，IM 中不復可擇此案以立新差事。文卷、差事與側欄之案皆存，隨時可復。",
+          "descriptionBuddy": "既除，IM 中不復可擇此案以立新差事。同伴自有之差事與自運如常，文卷亦存，隨時可復。",
+          "effectDefault": "此乃今之默認案，既除，則改以「{{chat}}」為默認。",
+          "effectChosen": "擇用此案者：{{places}}。此後新差事不復入此；復之則如故。",
+          "effectChosenMore": "擇用此案者：{{places}}，及另 {{count}} 處。此後新差事不復入此；復之則如故。",
+          "effectTasks_one": "官方機器人有 {{count}} 差事在此案中。差事皆存，然後來之訊不復續之。",
+          "effectTasks_other": "官方機器人有 {{count}} 差事在此案中。差事皆存，然後來之訊不復續之。",
+          "effectChats": "官方機器人或 IM 法器中曾獨擇此案之群與私語，須另擇他案。",
+          "ownBot": "君之 {{app}} 機器人",
+          "unnamedChat": "無名之群",
+          "removedTitle": "已除之案",
+          "restore": "復之",
+          "restoreAria": "復「{{name}}」"
         },
         "binding": {
           "copyLink": "錄連結",
@@ -7982,7 +8011,8 @@
           "saveFailed": "存之未成",
           "toggleFailed": "切換未成",
           "actionFailed": "操作未成",
-          "addProjectFailed": "增案未成"
+          "addProjectFailed": "增案未成",
+          "removeProjectFailed": "除案未成"
         },
         "loginRequired": "須先登入 {{appName}} 名籍，登入後連線將自行恢復。",
         "standbyHint": "此機另一 Cindy 例項方用 Slack 連線。闔之後，重開此開關即可接管。",
@@ -15331,6 +15361,7 @@
       "keepMine": "存我所改",
       "saveFailed": "未能存",
       "unsavedTitle": "尚有未存之改",
+      "draftRestored": "已復未存之修改",
       "unsavedDescription": "離此則棄此番於記憶之改。",
       "discard": "棄所改",
       "continueEditing": "續修"
@@ -16708,6 +16739,7 @@
       "permissionDenied": "無權柄讀取或儲存此項，修復權柄後可再試。",
       "setupDeferred": "可於同伴言談中續行登門與驗證。",
       "automationInvalid": "自運之定義不能轉換，尚未建立。",
+      "backgroundServiceUnsupported": "後臺服務之時，暫不可自他應用納入同伴",
       "itemFailed": "此項未竟，可再試並覽納入詳情。",
       "chatPartial": "同伴已立，然部分資料未全存。下列各項仍須處置；其餘內容與言談皆可照常用之。",
       "imBotOwnerMissing": "未得已繫使用者之 ID，請往同伴之「傳訊之所」頁接此機器人。",
@@ -20413,6 +20445,7 @@
       "targetModelLabel": "欲用模型：{{model}}",
       "companionModelRequired": "請為此言談擇可用模型，或於主力電腦「規制 → 模型供方 → 智能路由 → 同伴之模型」設定後，重試原訊息。",
       "companionDefaultModelHint": "{{message}}。若方易同伴之預設模型，可於「模型供方 → 智慧路由」復其原模型。若仍不能易，可至同伴之設置擇「重啟同伴」以重構上下文（言談錄與待發之訊皆存，敗而待易之選則清），重啟後再擇可用或窗更小之模而發。",
+      "codexCompactProxyLimit": "Codex 壓縮之請（{{observed}} 位元組）逾本機 Proxy 之限（{{limit}} 位元組）。續此事時，Cindy 將據舊錄重建上下文。",
       "companionRequestTooLarge": "此同伴之往來已逾本機 Proxy 所限。可壓縮或重建當前對話，以留文字進度與待發佇列而續之。",
       "requestStillTooLarge": "壓縮或重建之後仍逾其限，請刪繁就簡或去大附件再試，已免徒然重發。",
       "compactAndRecoverCompanion": "壓縮並復原當前同伴對話",
@@ -20440,6 +20473,9 @@
       "byokModelRelayRevoked": "企業 BYOK 模型呼叫之授權已失效。請察尚有呼叫之權，而後再試。",
       "byokPluginBindingRemoved": "管理員已停用此模型之法器引擎。另擇模型以繼續。",
       "acpModelNotOffered": "上次啟動，法器引擎未備所選模型。",
+      "targetModelWindowUnverified": "所易型號之視窗未能驗。請復擇原型號，或擇視窗已驗之型號，再試遣之。",
+      "remoteModelCatalogStale": "遠端模型目錄已舊。請復擇原型號，或俟目錄更新，再試遣之。",
+      "remoteModelCatalogUnchecked": "遠端模型目錄未能查驗。請復擇原型號，或擇視窗已驗之型號，再試遣之。",
       "piModelUnavailable": "所選模型今不在 Pi 之模型目錄中。請另擇模型後再試。",
       "modelToolsUnsupported": "此模型不能調用工具。請改用能調用工具之模型再試。",
       "turnPolicyUnsupported": "此引擎不能逐條核權。請易用他者（如 Codex），再於原處發訊。",
@@ -28498,6 +28534,7 @@
     "invalidCspDomain": "此應用之內容安全策略所列網域有誤，故止其預覽。",
     "pluginCspRejected": "此頁請求未宣告之網域，已拒其載入",
     "openOnPluginComputer": "請於運行此法器之機啟此頁。",
+    "remoteDeviceUnsupported": "今尚不可於此啟之。",
     "filesOnExecutionComputer": "卷之內容請於執行之機覽之",
     "awaitingApproval": "候君確認",
     "pendingApprovals": "{{count}} 項待確",

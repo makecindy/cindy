@@ -701,6 +701,19 @@ describe('createContextOverflowRollover', () => {
     expect(deps.closeSession).not.toHaveBeenCalled();
   });
 
+  it('rebuilds before the next companion input when Claude Code returns no assistant summary', async () => {
+    const deps = makeDeps([
+      msg('user', 'save the game', 'u1'),
+      msg('assistant', 'Game saved', 'a1'),
+      msg('error', { message: 'Error during compaction: no assistant message in summarization response' }, 'e1'),
+    ], 'claude-code');
+    deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), source: 'bot', botRole: 'canonical' });
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1')).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+    expect(deps.setPendingHandoff.mock.calls[0]?.[1]).toContain('Game saved');
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['Error running remote compact task: summarization produced empty response', true],
     ['Error running remote compact task: invalid_request_error', true],
@@ -3472,6 +3485,65 @@ describe('createContextOverflowRollover', () => {
     expect(deps.closeSession).not.toHaveBeenCalled();
     await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(false);
     expect(deps.commitRebuild).not.toHaveBeenCalled();
+  });
+
+  const compact413 = 'Error running remote compact task: unexpected status 413 Payload Too Large: ' +
+    'request body too large: >258724529 bytes exceeds proxy limit of 44040192 bytes, url: http://127.0.0.1:50626/responses';
+
+  const budgetMessage = 'Request text exceeds the local 32 MiB request budget after image recovery.';
+  const compactFailures = [
+    compact413,
+    ...[budgetMessage, JSON.stringify({ error: { type: 'request_too_large', message: budgetMessage } })]
+      .map(body => `Error running remote compact task: unexpected status 413 Payload Too Large: ${body}, url: http://127.0.0.1:50626/responses`),
+  ];
+
+  it.each(compactFailures)('continues a terminal Codex proxy 413 from retained tool progress only once: %s', async message => {
+    const data = { message, isTerminal: true };
+    expect(holdsContextRecoveryBroadcast({ remoteHostId: null }, { type: 'error', data, source: 'codex' })).toBe(true);
+    const deps = makeDeps([
+      msg('user', 'Adjust vocals then verify', 'u1'),
+      { ...msg('tool_result', 'Saved vocals.wav', 'r1'), toolUseId: 't1' },
+      msg('assistant', 'Checking levels', 'a1'),
+    ], 'codex');
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.tryRecover('s1', data)).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Saved vocals.wav'),
+      expect.objectContaining({ sourceUserClientId: 'u1' }), expect.any(AbortSignal));
+    expect(deps.replayUserMessage).toHaveBeenCalledWith('s1', CODEX_HISTORY_CONTINUE_MESSAGE, undefined,
+      expect.objectContaining({ continueFromHistory: true, sourceUserClientId: 'u1' }));
+    await expect(rollover.tryRecover('s1', data)).resolves.toBe(false);
+    expect(deps.replayUserMessage).toHaveBeenCalledOnce();
+  });
+
+  it.each(compactFailures)('rebuilds before continuing a persisted compact 413 even when the image history is healthy: %s', async sdkError => {
+    const deps = makeDeps([
+      msg('user', 'Verify mix', 'u1'),
+      msg('assistant', 'Mix saved', 'a1'),
+      msg('error', { sdkError }, 'e1', 2),
+      msg('user', 'Continue', 'u2', 3),
+    ], 'codex');
+    const rollover = createContextOverflowRollover({ ...deps, classifyCodexHistory: async () => 'healthy' });
+    await expect(rollover.prepareUnhealthySession('s1', 'u2')).resolves.toBe(true);
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('Mix saved'), 3);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    deps.findLatestRebuildMeta.mockResolvedValue({ reason: 'context-overflow', sourceUserClientId: 'u2', createdAt: 4 });
+    await expect(rollover.prepareUnhealthySession('s1', 'u2')).resolves.toBe(false);
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['pi', compact413],
+    ['codex', compactFailures[2].replace(budgetMessage, 'Upstream rejected this request as too large.')],
+    ['codex', compactFailures[2].replace('request_too_large', 'permission_error')],
+    ['codex', compact413.replace('413', '507')],
+    ['codex', compact413.split('task: ')[1]],
+    ['codex', compact413.replace('413', '403 HTTP 413')],
+  ])('does not rebuild unrelated %s errors: %s', async (agent, message) => {
+    const deps = makeDeps([msg('user', 'verify', 'u1'), msg('error', { message }, 'e1')], agent);
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.tryRecover('s1', { message })).resolves.toBe(false);
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
   });
 
   it('rebuilds oversized history after tool execution and continues without replaying the request', async () => {
