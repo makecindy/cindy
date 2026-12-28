@@ -109,7 +109,25 @@ function foldSearchChar(ch: string): string {
   return lower === '\u03c2' ? '\u03c3' : lower;
 }
 
-export function buildSnippetFromContent(content: unknown, queryTokens: readonly string[]): string {
+/**
+ * 从原文 content 上重建搜索 snippet：在「与原文逐字符对齐的分词形态」里定位
+ * 查询 token 的分词形态，把命中区间映回原文坐标，打 `<mark>` 并按上下文截窗。
+ *
+ * 为什么不能用 SQLite snippet()：它返回的是 messages_fts.content——被 cjk_seg
+ * 插过空格的索引形态，直接展示会篡改原文（「foo登录bar」多出假空格、「登录 报错」
+ * 的真空格被折叠吞掉）。也为什么不用 offsets()：那是 FTS3/4 函数，FTS5 没有。
+ * 写入侧 cjkSeg 只插空格不删改字符，因此拿查询 token 在 cjkSegAligned 的索引串里
+ * 定位即可精确还原命中位置，且 snippet 里每个空格都来自用户原文。
+ *
+ * 恒返回非空 string（找不到命中时退化为纯文本前窗），满足 SessionSearchHit.snippet:
+ * string 契约。`<mark>` 是本函数添加的哨兵；原文里的 `<` / `>` / `&` 先转成实体，
+ * 消费端按实体还原，避免用户内容里的真 `<mark>` 被当成控制标记。
+ */
+export function buildSnippetFromContent(
+  content: unknown,
+  queryTokens: readonly string[],
+  format: 'highlighted' | 'plain' = 'highlighted',
+): string {
   const raw = typeof content === 'string' ? content : content == null ? '' : String(content);
   if (!raw) return '';
   const text = takeCodePoints(raw, SNIPPET_SOURCE_MAX_CHARS);
@@ -166,6 +184,8 @@ export function buildSnippetFromContent(content: unknown, queryTokens: readonly 
     }
   }
 
+  if (format === 'plain') return origChars.slice(winStart, winEnd).join('');
+
   let out = '';
   if (winStart > 0) out += '…';
   let cursor = winStart;
@@ -183,6 +203,7 @@ export function buildSnippetFromContent(content: unknown, queryTokens: readonly 
 
   function fallbackSnippet(t: string): string {
     const chars = [...takeCodePoints(t, SNIPPET_CONTEXT_CHARS * 2 + 1)];
+    if (format === 'plain') return chars.slice(0, SNIPPET_CONTEXT_CHARS * 2).join('');
     if (chars.length <= SNIPPET_CONTEXT_CHARS * 2) return escapeSnippetText(t);
     return `${escapeSnippetText(chars.slice(0, SNIPPET_CONTEXT_CHARS).join(''))}…`;
   }

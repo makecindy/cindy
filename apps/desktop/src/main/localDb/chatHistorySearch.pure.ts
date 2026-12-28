@@ -223,17 +223,24 @@ function visibleTextMatchesToken(
   return indexOfTokenSequence(haystack, needle) >= 0;
 }
 
-export function visibleTextMatchesMessagesFtsQuery(visibleText: string, query: string): boolean {
+/**
+ * 侧栏用：query 的 messages_fts token 是否作为相邻序列出现在可见文本里。
+ * 能保住「边，界」这种按字 phrase，但不会把附件文件名、内部 citation 当成可见命中。
+ * 不含 porter 词干（那是已知限制）。
+ */
+export function visibleTextMatchesMessagesFtsQuery(
+  visibleText: string,
+  query: string,
+  join: 'AND' | 'OR' = 'OR',
+): boolean {
   if (!visibleText) return false;
   const tokens = extractMessagesFtsTokens(query);
   if (tokens.length === 0) return false;
   const lowerVisibleText = foldConversationSearchCase(visibleText);
   const haystack = tokenizeVisibleMessagesFtsText(visibleText);
   if (haystack.length === 0) return false;
-  for (const token of tokens) {
-    if (visibleTextMatchesToken(lowerVisibleText, haystack, token)) return true;
-  }
-  return false;
+  const matches = (token: string) => visibleTextMatchesToken(lowerVisibleText, haystack, token);
+  return join === 'AND' ? tokens.every(matches) : tokens.some(matches);
 }
 
 export function visibleTextMatchesAllMessagesFtsTokens(visibleText: string, query: string): boolean {

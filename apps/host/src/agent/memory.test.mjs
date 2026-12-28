@@ -285,6 +285,54 @@ test('session_search on the Host finds task history, with the desktop checks on 
   assert.match(stranger.content[0].text, /unavailable for this task/);
 });
 
+// §3.2 integration: call the production Host MCP against stored history with only a
+// compact-summary query in the caller. Existing broad search coverage does not
+// test current-task isolation, the clear/rewind boundary, or bounded excerpts.
+test('recall_current_session searches retained original messages beyond the compact summary', async t => {
+  const f = await hostMemoryFixture(t, 'memory-recall-owner');
+  const workdir = path.join(f.root, 'project');
+  fs.mkdirSync(workdir);
+  f.db.exec(`UPDATE sessions SET cleared_at = 10 WHERE id = 'task-memory';
+    INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES ('other-task','desktop','active',1,1);
+    INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES
+      ('other','other','other-task','user','"checklist outside-secret"',20,NULL),
+      ('cleared','cleared','task-memory','user','"checklist cleared-secret"',9,NULL),
+      ('rewound','rewound','task-memory','user','"checklist rewind-secret"',20,21),
+      ('old','old','task-memory','user','"checklist <keep> & spaces"',20,NULL),
+      ('blocks','blocks','task-memory','user','[{"type":"text","text":"structured <text>"},{"type":"image","data":"attachmentbytes"}]',20,NULL);`);
+  const call = await f.connect(workdir);
+  const body = result => JSON.parse(result.content[0].text);
+  const summary = 'We discussed a checklist.';
+  const recalled = await call('recall_current_session', { query: summary.match(/checklist/)[0] });
+  const excerpt = 'checklist <keep> & spaces';
+  assert.equal(summary.includes(excerpt), false);
+  assert.deepEqual(body(recalled).data.hits, [{
+    sessionId: 'task-memory',
+    sessionUrl: 'cindy://session/task-memory?device=host-device',
+    messageId: 'old', role: 'user', ts: 20, excerpt,
+  }]);
+  assert.equal((await call('recall_current_session', { query: 'checklist', sessionId: 'other-task' })).isError, true);
+  assert.deepEqual(body(await call('recall_current_session', { query: 'unmatched' })).data.hits, []);
+  assert.equal(body(await call('recall_current_session', { query: 'structured' })).data.hits[0].excerpt, 'structured <text>');
+  assert.deepEqual(body(await call('recall_current_session', { query: 'attachmentbytes' })).data.hits, []);
+
+  const insert = f.db.prepare(`INSERT INTO messages(id,client_id,session_id,role,content,created_at)
+    VALUES (?,?,'task-memory','assistant',?,30)`);
+  for (let i = 0; i < 6; i += 1) {
+    insert.run(`more-${i}`, `more-${i}`, JSON.stringify('x'.repeat(500) + ' boundary ' + 'y'.repeat(500)));
+  }
+  const bounded = body(await call('recall_current_session', { query: 'boundary', limit: 5 })).data.hits;
+  assert.equal(bounded.length, 5);
+  assert.ok(bounded.every(hit => hit.excerpt.includes('boundary') && [...hit.excerpt].length <= 80));
+  assert.equal((await call('recall_current_session', { query: 'boundary', limit: 6 })).isError, true);
+});
+
+// The desktop wraps every cindy_memory call in withAccountDataAccess (mcp-providers.ts): the calling
+// task must be in the current database. The Host bound nothing there, so after an account change a
+// task of the previous account still read and wrote memories, now the new account's: only
+// session_search checked its caller. Gap: the tests above call from a task of the current database.
+// Minimal failing input: memory_write from a task id the current database does not have, and from a
+// task whose database is no longer current. Tier: unit, real migrated owner database, in-process MCP.
 test('a memory call from a task outside the current account is refused, as on the desktop', async t => {
   const f = await hostMemoryFixture(t, 'memory-access-owner');
   const workdir = path.join(f.root, 'project');
