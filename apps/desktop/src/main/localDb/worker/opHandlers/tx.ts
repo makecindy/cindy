@@ -2531,9 +2531,10 @@ function messageUpdateContent(db: Database.Database, args: unknown): { changes: 
   const sessionId = expectString(payload.sessionId, 'sessionId');
   const clientId = expectString(payload.clientId, 'clientId');
   const content = expectString(payload.content, 'content');
+  const visible = payload.unlessRewound === true ? ' AND rewind_at IS NULL' : '';
   const transaction = db.transaction(() => {
     const changes = db
-      .prepare('UPDATE messages SET content = ? WHERE session_id = ? AND client_id = ?')
+      .prepare('UPDATE messages SET content = ? WHERE session_id = ? AND client_id = ?' + visible)
       .run(content, sessionId, clientId).changes;
     if (changes > 0) {
       const row = db

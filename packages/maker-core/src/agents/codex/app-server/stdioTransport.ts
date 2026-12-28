@@ -39,6 +39,7 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport & P
   const lineHandlers = new Set<Parameters<BoundedLineReader['readBoundedLines']>[0]>();
   const stderrHandlers = new Set<StderrHandler>();
   const closeHandlers = new Set<CloseHandler>();
+  const exitConfirmedHandlers = new Set<() => void>();
   const lineBuffer: string[] = [];
   let lineHandlerArmed = false;
   let closed = false;
@@ -184,6 +185,13 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport & P
     try { disposeProcessRegistration?.(); } catch { }
     disposeProcessRegistration = undefined;
     finishExitWait?.();
+    if (exitConfirmedHandlers.size > 0) {
+      const handlers = [...exitConfirmedHandlers];
+      exitConfirmedHandlers.clear();
+      for (const cb of handlers) {
+        try { cb(); } catch { }
+      }
+    }
   };
   const exitReason = () => `child exited (${exitSignal ? `signal=${exitSignal}` : `exit code=${exitCode ?? 'null'}`})`;
 
@@ -290,6 +298,19 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport & P
     onClose(handler: CloseHandler): () => void {
       closeHandlers.add(handler);
       return () => { closeHandlers.delete(handler); };
+    },
+
+    onExitConfirmed(handler: () => void): () => void {
+      if (exited) {
+        let active = true;
+        queueMicrotask(() => {
+          if (!active) return;
+          try { handler(); } catch { }
+        });
+        return () => { active = false; };
+      }
+      exitConfirmedHandlers.add(handler);
+      return () => { exitConfirmedHandlers.delete(handler); };
     },
 
     close(reason = 'StdioTransport.close()'): Promise<void> {

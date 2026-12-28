@@ -760,7 +760,7 @@ export function createInputQueue(deps) {
     }) : null;
     const scheduleBridge = createSchedulerQueueBridge({
       coordinator,
-      isSessionBusy: id => coordinator.shouldQueueNewTurn(id) ||
+      isSessionBusy: (id, priorHeld) => coordinator.shouldQueueNewTurn(id, false, priorHeld) ||
         deps.getMaker().getSession(id)?.isTurnRunning?.() === true,
       getSessionMeta: id => deps.getMaker().getSessionMeta(id),
       getSessionRowSnapshot: id => deps.readSession(id),
@@ -1291,10 +1291,10 @@ export function createInputQueue(deps) {
       },
       schedulerQueue: () => ({ ...scheduleBridge,
         ensureQueueRestored: id => command(id, () => coordinator.isQueueRestored(id)),
-        isSessionBusy: id => { assertCurrent(); return scheduleBridge.isSessionBusy(id); },
-        hasPendingInput: id => {
+        isSessionBusy: (id, priorHeld) => { assertCurrent(); return scheduleBridge.isSessionBusy(id, priorHeld); },
+        hasPendingInput: (id, priorHeld) => {
           if (closing) throw new Error('session is closed');
-          assertCurrent(); return scheduleBridge.hasPendingInput(id);
+          assertCurrent(); return scheduleBridge.hasPendingInput(id, priorHeld);
         },
         enqueuePrompt: req => withInputAttempt(() => command(req.sessionId, async (_state, admission) => {
           refuseWhileHeld();
@@ -1947,7 +1947,7 @@ export function createInputQueue(deps) {
               || deps.groupDeviceMember?.(id, stored) === true;
             assertHostTaskExecutionSupported(stored, Boolean(deps.getOrca?.()), false, deviceAgent);
             await deps.getOrca?.()?.assertLocalExecution(id, stored);
-            if (!deviceAgent && !group) deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId);
+            if (!group) deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId, stored.agentDeviceId);
           }
           assertHostProductTaskSupported(stored.source);
           await awaitPreviousWriterSnapshot(id, state, admission, check);
@@ -2777,6 +2777,11 @@ export function createInputQueue(deps) {
       getHistoryToolName: (id, toolUseId) => executor.getHistoryToolName?.(id, toolUseId) ?? '',
       hasPendingQueuedWork: id => coordinator.hasPendingQueuedWork(id),
       hasQueuedItems: id => coordinator.hasQueuedItemWhere(id, () => true, { includeRecovery: true }),
+      hasActiveTurn: id => coordinator.hasActiveTurn(id),
+      onSessionArchived: id => {
+        autoResume.resetForExplicitStop(id);
+        coordinator.onSessionArchived(id);
+      },
       resetAutoResumeForExplicitStop: id => autoResume.resetForExplicitStop(id),
       pauseGoalForExplicitStop: pauseGoalForStop,
       async disposeSession(id, options) {

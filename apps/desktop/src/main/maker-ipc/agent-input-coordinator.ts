@@ -189,6 +189,7 @@ import {
   normalizeAgentInputClearBoundaryMs,
   parseAgentInputToolLoopDetails,
   projectionRetryText,
+  isPriorHeldInput,
   queueRowAtFront,
   rewriteQueuedMessageText,
   sanitizeQueuedMessageForPersistence,
@@ -372,6 +373,7 @@ export interface AgentInputSendOpts {
   readonly [TELEGRAM_QUESTION_ORIGIN]?: import('@cindy/maker-core').SendOrigin;
   readonly [HOST_WAKE_ROUTE]?: HostWakeRoute;
   onUndispatchedRetry?: () => void;
+  skipArchivedRestore?: boolean;
   reconnectRecovery?: {
     liveQuota?: CapturedLiveQuotaRecovery;
     retryLiveQuota?<T>(rejection: SharedLiveQuotaRejection, signal: AbortSignal, retry: () => Promise<T>): Promise<T>;
@@ -823,6 +825,7 @@ interface SessionInputState {
   queuePaused: boolean;
   orcaReportsStopped?: boolean;
   queuePausedByRestore: boolean;
+  startupDispatch?: { clientId: string; phase: 'writing' | 'released' | 'interrupted' };
   uncertainDeliveryClientId: string | null;
   queueExpanded: boolean;
   queueInteractionLocks: string[];
@@ -1332,7 +1335,7 @@ const REMOTE_COMPAT_QUEUE_REFUSAL = 'REMOTE_COMPAT_MODE_UNSUPPORTED';
 const MAX_UNSENT_INPUTS = 4;
 type RetainedUnsentInput = UnsentInput<AgentInputQueuedMessage> & { byokBindingRemoved?: true };
 
-type SnapshotQueueItem = AgentInputQueueSnapshotItem & { dispatchRefusal?: unknown };
+type SnapshotQueueItem = AgentInputQueueSnapshotItem & { dispatchRefusal?: unknown; startupDispatchPending?: true };
 
 function sendFailureLogFields(result: AgentInputSendFailure): Record<string, unknown> {
   if (result.kind === 'host-send') {
@@ -2239,15 +2242,18 @@ export class AgentInputCoordinator {
       this.discardQueuedMessage(sessionId, item);
     }
     const restoredQueue: AgentInputQueuedMessage[] = [];
+    let interruptedHead: string | undefined;
     let hasRestoredUnsent = false;
     for (const entry of restored as SnapshotQueueItem[]) {
-      const { unsentGeneration: generation, ownedAttachmentReceipts, dispatchRefusal, acceptedReplay, orcaBatchDispatch, pendingEdit, localTaskActionAuth, ...item } = entry;
+      const { unsentGeneration: generation, ownedAttachmentReceipts, dispatchRefusal, acceptedReplay, orcaBatchDispatch, pendingEdit, localTaskActionAuth, startupDispatchPending, ...item } = entry;
       if (ownedAttachmentReceipts?.length) this.deps.restoreQueueAttachments?.(sessionId, item.clientId, ownedAttachmentReceipts);
       if (generation) {
         hasRestoredUnsent = true;
         this.keepUnsentInput(sessionId, state, { generation, item });
       } else {
-        const queued = pendingEdit || ownedAttachmentReceipts || acceptedReplay || orcaBatchDispatch || localTaskActionAuth || Object.hasOwn(entry, 'dispatchRefusal') ? item : entry;
+        if (startupDispatchPending === true) interruptedHead = item.clientId;
+        const queued = pendingEdit || ownedAttachmentReceipts || acceptedReplay || orcaBatchDispatch || localTaskActionAuth
+          || Object.hasOwn(entry, 'startupDispatchPending') || Object.hasOwn(entry, 'dispatchRefusal') ? item : entry;
         const restoredGuard = restoredTaskActionGuards.get(entry);
         if (restoredGuard) bindTaskActionInput(sessionId, queued, restoredGuard);
         if (dispatchRefusal === REMOTE_COMPAT_QUEUE_REFUSAL) this.queuedRemoteCompatRefusals.add(queued);
@@ -2330,6 +2336,10 @@ export class AgentInputCoordinator {
       state.queuePaused = true;
       state.queuePausedByRestore = true;
     }
+    if (state.queuePausedByRestore && interruptedHead && this.drainRowAtFront(sessionId, state, interruptedHead)) {
+      state.startupDispatch = { clientId: interruptedHead, phase: 'interrupted' };
+      log.info('keeping interrupted startup dispatch paused', { sessionId });
+    }
     log.info('restored queued input from crash snapshot', {
       sessionId,
       restored: restoredQueue.length,
@@ -2342,17 +2352,16 @@ export class AgentInputCoordinator {
       this.scheduleDrain(sessionId, 'queue-snapshot-restored');
   }
 
-  shouldQueueNewTurn(sessionId: string, orcaReport = false): boolean {
-    return this.hasExternalInputBlock(sessionId, orcaReport) || this.isDispatchBoundaryBusy(sessionId, this.getState(sessionId));
+  shouldQueueNewTurn(sessionId: string, orcaReport = false, priorHeld?: ReadonlySet<string>): boolean {
+    return this.hasExternalInputBlock(sessionId, orcaReport, priorHeld) || this.isDispatchBoundaryBusy(sessionId, this.getState(sessionId));
   }
 
-  hasExternalInputBlock(sessionId: string, orcaReport = false): boolean {
+  hasExternalInputBlock(sessionId: string, orcaReport = false, priorHeld?: ReadonlySet<string>): boolean {
     if (this.deps.loadQueueSnapshot && !this.restoredQueueSessions.has(sessionId)) return true;
     const state = this.getState(sessionId);
     return (
       (orcaReport && state.orcaReportsStopped === true) ||
-      state.pendingQueue.length > 0 ||
-      state.pendingCompacts.length > 0 ||
+      this.hasPendingQueuedWork(sessionId, priorHeld) ||
       state.queuePaused ||
       state.queueInteractionLocks.length > 0 ||
       (state.queueEditLocks.size > 0 || state.pendingEdits.size > 0) ||
@@ -2366,9 +2375,51 @@ export class AgentInputCoordinator {
     return !!state && (this.isDispatchBoundaryBusy(sessionId, state) || state.pendingCompacts.length > 0);
   }
 
-  hasPendingQueuedWork(sessionId: string): boolean {
+  hasPendingQueuedWork(sessionId: string, priorHeld?: ReadonlySet<string>): boolean {
     const state = this.getState(sessionId);
-    return state.pendingQueue.length > 0 || state.pendingCompacts.length > 0;
+    return state.pendingCompacts.length > 0 || (priorHeld
+      ? state.pendingQueue.some(item => !isPriorHeldInput(item, priorHeld))
+      : state.pendingQueue.length > 0);
+  }
+
+  hasActiveTurn(sessionId: string): boolean {
+    return this.states.get(sessionId)?.activeTurn != null;
+  }
+
+  onSessionArchived(sessionId: string): void {
+    const state = this.states.get(sessionId);
+    if (!state) return;
+    for (const item of state.pendingQueue) {
+      const capabilityWait = this.botCapabilityRefreshWaits.get(item);
+      if (capabilityWait?.timer) clearTimeout(capabilityWait.timer);
+      this.botCapabilityRefreshWaits.delete(item);
+      if (this.acceptsQueueHold(state, item.clientId)) {
+        item.held = true;
+        this.pauseBypassInputs.delete(item);
+      }
+    }
+    this.cancelPreparedAutoResume(sessionId, state);
+    state.autoResumePending = null;
+    this.clearSessionRunningRetry(state);
+    this.clearCredentialSwitchWait(state);
+    this.cancelRemoteStartupLease(state, { clearProjection: true });
+    this.cancelLiveQuotaRecovery(sessionId);
+    this.releaseRemoteAutoBridgeWait(sessionId);
+    state.usageLimitWait = null;
+    state.networkRecoveryWait = null;
+    state.providerGroupSwitchHold = null;
+    if (state.recovery?.kind === 'queue-head') {
+      const recovery = state.recovery;
+      const clearWaitError = this.queueHeadWaits.get(recovery) === null;
+      this.queueHeadWaits.delete(recovery);
+      state.recovery = null;
+      if (clearWaitError) {
+        state.error = null;
+        clearErrorProjectionSignals(state);
+      }
+    }
+    this.cancelScheduledDrain(state);
+    this.emit(sessionId);
   }
 
   *listSessionsPreparingHandoffFirstInput(): Iterable<string> {
@@ -2448,7 +2499,7 @@ export class AgentInputCoordinator {
 
   canResumeStartupInterruptedTurn(sessionId: string): boolean {
     const state = this.getState(sessionId);
-    return this.isQueueRestored(sessionId) && !this.isDispatchBoundaryBusy(sessionId, state)
+    return !state.startupDispatch && this.isQueueRestored(sessionId) && !this.isDispatchBoundaryBusy(sessionId, state)
       && state.orcaReportsStopped !== true && state.lastUserActionAt === null
       && !state.recovery && !state.error && !state.autoResumePending
       && state.queueInteractionLocks.length === 0 && state.uncertainDeliveryClientId === null
@@ -2481,15 +2532,42 @@ export class AgentInputCoordinator {
     ) {
       return false;
     }
+    void this.releaseRestoredQueue(sessionId, state, 'startup-restored-queue');
+    return true;
+  }
+
+  private async releaseRestoredQueue(
+    sessionId: string, state: SessionInputState, reason: 'startup-restored-queue' | 'turn-done',
+  ): Promise<void> {
+    const head = this.drainQueueHead(sessionId, state);
+    if (head && this.restoredQueueItems.has(head)) {
+      const attempt: NonNullable<SessionInputState['startupDispatch']> = { clientId: head.clientId, phase: 'writing' };
+      const generation = state.generation;
+      const lastAction = state.lastUserActionAt;
+      state.startupDispatch = attempt;
+      try {
+        await this.maybePersistQueueSnapshot(sessionId);
+      } catch {
+        if (state.startupDispatch === attempt) delete state.startupDispatch;
+        log.warn('keeping restored queue paused after startup snapshot write failed', { sessionId });
+        return;
+      }
+      if (this.states.get(sessionId) !== state || state.startupDispatch !== attempt) return;
+      delete state.startupDispatch;
+      if (state.generation !== generation || state.lastUserActionAt !== lastAction ||
+        this.drainQueueHead(sessionId, state) !== head || !this.canAutoReleaseRestorePausedQueue(state) ||
+        (reason === 'startup-restored-queue' && this.isDispatchBoundaryBusy(sessionId, state))) {
+        this.maybePersistQueueSnapshot(sessionId);
+        return;
+      }
+      attempt.phase = 'released';
+      state.startupDispatch = attempt;
+    }
     state.queuePaused = false;
     state.queuePausedByRestore = false;
-    log.info('released restore-paused queue on startup', {
-      sessionId,
-      remainingQueued: state.pendingQueue.length,
-    });
+    log.info('released restore-paused queue', { sessionId, reason, remainingQueued: state.pendingQueue.length });
     this.emit(sessionId);
-    this.scheduleDrain(sessionId, 'startup-restored-queue');
-    return true;
+    this.scheduleDrain(sessionId, reason);
   }
 
   private canAutoReleaseRestorePausedQueue(state: SessionInputState): boolean {
@@ -2498,6 +2576,7 @@ export class AgentInputCoordinator {
     return Boolean(
       state.queuePaused &&
       state.queuePausedByRestore &&
+      !state.startupDispatch &&
       state.orcaReportsStopped !== true &&
       head &&
       !this.queuedRemoteCompatRefusals.has(head) &&
@@ -2723,10 +2802,21 @@ export class AgentInputCoordinator {
         this.deps.onOwnerMessage?.(sessionId, item);
       }
     }
-    if (opts?.resumeRestorePausedQueue && state.queuePaused && state.queuePausedByRestore) {
+    if (
+      state.queuePaused
+      && state.queuePausedByRestore
+      && (
+        opts?.resumeRestorePausedQueue
+        || (
+          !item.orcaReportDelivery?.recoveryBlocked
+          && state.pendingQueue.length > 0
+          && state.pendingQueue.every((queued) => queued.held === true)
+        )
+      )
+    ) {
       state.queuePaused = false;
       state.queuePausedByRestore = false;
-      log.info('crash-restored paused queue released by explicit user input', {
+      log.info('crash recovery queue pause lifted on new input', {
         sessionId,
         clientId: item.clientId,
       });
@@ -3937,6 +4027,7 @@ export class AgentInputCoordinator {
     assertSharedTaskQueueMutation(sharedTask, sessionId, 'agent.stop');
     if (sharedTask) opts = { ...opts, keepQueue: true };
     const state = this.getState(sessionId);
+    if (state.startupDispatch?.phase !== 'interrupted') delete state.startupDispatch;
     if (state.activeTurn) delete state.activeTurn.bypassQueuePause;
     this.revokeOwnerManualCompanionFailover(state);
     const preserveQueue = opts?.keepQueue === true;
@@ -6142,13 +6233,10 @@ export class AgentInputCoordinator {
         !active.item.sharedTaskAuthor && !isSchedulerOriginItem(active.item)) {
       state.providerContinuationCandidate = { turn: active, sessionIdentity };
     }
-    if (active && !active.stopped && this.canAutoReleaseRestorePausedQueue(state)) {
-      state.queuePaused = false;
-      state.queuePausedByRestore = false;
-      log.info('released restore-paused queue after turn completed', {
-        sessionId,
-        remainingQueued: state.pendingQueue.length,
-      });
+    if (active && !active.stopped && !state.lastStopPauseQueue && this.canAutoReleaseRestorePausedQueue(state)) {
+      this.emit(sessionId);
+      void this.releaseRestoredQueue(sessionId, state, 'turn-done');
+      return;
     }
     this.emit(sessionId);
     this.scheduleDrain(sessionId, 'turn-done');
@@ -6429,6 +6517,7 @@ export class AgentInputCoordinator {
       && !queued.some(queuedItem => queuedItem.clientId === item.clientId));
     const snapshotItem = (item: AgentInputQueuedMessage): SnapshotQueueItem => {
       const { unsentGeneration: _generation, ownedAttachmentReceipts: _receipts,
+        startupDispatchPending: _startupDispatch,
         pendingEdit: _untrustedEdit, dispatchRefusal: _refusal, acceptedReplay: _untrustedReplay, orcaBatchDispatch: _untrustedBatch, localTaskActionAuth: _untrustedAuth, ...sanitized } = sanitizeQueuedMessageForPersistence(item) as SnapshotQueueItem;
       const receipts = item.files?.length || item.chatMessage.images?.length || item.chatMessage.files?.length
         ? this.deps.getQueueAttachmentReceipts?.(sessionId, item.clientId)
@@ -6439,6 +6528,7 @@ export class AgentInputCoordinator {
       .filter((item) => !isSchedulerManagedInput(item) && !isRemoteExecBackgroundWakeupClientId(item.clientId))
       .map((item) => {
         const sanitized = snapshotItem(item);
+        if (state.startupDispatch?.clientId === item.clientId) sanitized.startupDispatchPending = true;
         const edit = state.pendingEdits.get(item.clientId)?.snapshot;
         if (edit) sanitized.pendingEdit = edit;
         const batchDispatch = this.orcaBatchDispatch.get(item);
@@ -6463,6 +6553,11 @@ export class AgentInputCoordinator {
     if (!this.restoredQueueSessions.has(sessionId)) return;
     const state = this.states.get(sessionId);
     if (!state) return;
+    const attempt = state.startupDispatch;
+    if (attempt && ((attempt.phase === 'released' ? state.queuePaused : !state.queuePausedByRestore)
+      || (state.activeTurn?.item?.clientId !== attempt.clientId && !this.drainRowAtFront(sessionId, state, attempt.clientId)))) {
+      delete state.startupDispatch;
+    }
     const items = this.computeQueueSnapshotItems(sessionId, state);
     const orcaReportsStopped = state.orcaReportsStopped === true;
     const heldAccountRetry = (item: AgentInputQueuedMessage) => this.codexAccountReadRetries.has(item)
@@ -7037,6 +7132,7 @@ export class AgentInputCoordinator {
     if (this.restoreAttempted.has(sessionId) && !this.restoredQueueSessions.has(sessionId))
       return 'queue-restore-failed';
     if (!head) return 'queue-empty';
+    if (state.queuePausedByRestore && state.startupDispatch?.clientId === head.clientId) return 'queue-paused-by-restore';
     if (head.origin?.kind === 'orca' && requiresOrcaReportPersistence(head) && state.orcaReportsStopped) return 'orca-report-stopped';
     if (
       state.queuePaused &&
@@ -8360,6 +8456,10 @@ export class AgentInputCoordinator {
     } finally {
       active.liveQuotaSendPending = false;
       liveQuotaRecovery?.recovery.dispose();
+      if (state.startupDispatch?.phase === 'released' && state.startupDispatch.clientId === drainHead.clientId) {
+        delete state.startupDispatch;
+        this.maybePersistQueueSnapshot(sessionId);
+      }
       if (!active.persisted && !head.autoResume) delete head.autoResumeInfo;
     }
   }
@@ -9039,7 +9139,7 @@ export class AgentInputCoordinator {
 
   private resumeQueueHeadWait(sessionId: string, recovery: NonNullable<AgentInputRecovery>, reason = 'account-recheck'): void {
     const state = this.states.get(sessionId);
-    if (state?.recovery !== recovery || recovery.kind !== 'queue-head') return;
+    if (state?.recovery !== recovery || recovery.kind !== 'queue-head' || !this.queueHeadWaits.has(recovery)) return;
     if (!this.drainRowAtFront(sessionId, state, recovery.clientId)) {
       if (this.clearDisplacedQueueHeadWait(state, sessionId)) {
         this.scheduleDrain(sessionId, 'account-wait-head-moved');

@@ -39,6 +39,7 @@ import {
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { isRemoteFileOpenBlocked } from '../../../shared/remoteFileOpenSafety';
 import { toWorkdirRel } from '../../../shared/workdirPath';
 import type { DocumentGitTarget } from './DocumentGitChanges';
 import {
@@ -50,7 +51,7 @@ import { createPortal } from 'react-dom';
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { acquireFindInPage, isPreviewPopupKeyEvent } from '@/components/find-in-page/findInPageOwnership';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
-import { ArrowLeft, Copy, GitCompareArrows, Search, WrapText, ListOrdered, ExternalLink, TriangleAlert } from 'lucide-react';
+import { ArrowLeft, Copy, Download, GitCompareArrows, Search, WrapText, ListOrdered, ExternalLink, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn, basename } from '@/lib/utils';
@@ -589,6 +590,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
         : null;
 
   const showOversize = loadState.phase === 'oversize';
+  const openBlocked =
+    remoteOrigin !== null && [filePath, remoteCopy?.cachePath ?? ''].some(isRemoteFileOpenBlocked);
   const oversizeSizeText = showOversize ? formatBytes(loadState.size) : '';
   const oversizeLimitMb = showOversize ? loadState.limitMb : OVERSIZE_LIMIT_MB;
 
@@ -829,20 +832,37 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
               className="text-13 leading-[1.6] text-[var(--msg-tool-card-chevron)]"
               style={{ maxWidth: 480 }}
             >
-              {t('chat.textLightbox.oversizeBody', { size: oversizeSizeText, limit: oversizeLimitMb })}
+              {openBlocked
+                ? t('chat.textLightbox.oversizeDownloadBody', { size: oversizeSizeText, limit: oversizeLimitMb })
+                : t('chat.textLightbox.oversizeBody', { size: oversizeSizeText, limit: oversizeLimitMb })}
             </div>
-            <Button
-              variant="cta"
-              size="lg"
-              compact
-              type="button"
-              onClick={openInSystem}
-              disabled={!localActionsReady}
-              className="mt-2"
-            >
-              <ExternalLink size={14} />
-              {t('chat.textLightbox.openInSystem')}
-            </Button>
+            {openBlocked ? (
+              <Button
+                variant="cta"
+                size="lg"
+                compact
+                type="button"
+                onClick={showInFolder}
+                disabled={!localActionsReady}
+                className="mt-2"
+              >
+                <Download size={14} />
+                {t('chat.remoteFile.downloadToLocal')}
+              </Button>
+            ) : (
+              <Button
+                variant="cta"
+                size="lg"
+                compact
+                type="button"
+                onClick={openInSystem}
+                disabled={!localActionsReady}
+                className="mt-2"
+              >
+                <ExternalLink size={14} />
+                {t('chat.textLightbox.openInSystem')}
+              </Button>
+            )}
           </div>
         )}
 

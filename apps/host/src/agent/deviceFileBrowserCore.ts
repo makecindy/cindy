@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { homedir, hostname } from 'node:os';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { and, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { PeerLinks } from '@cindy/agent-net';
@@ -20,13 +20,14 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { createDeviceFileExports, type DeviceFileUpload } from './deviceFileExportCore.js';
 import { captureDeviceController, type DeviceReviewAuthority } from './deviceGitReviewCore.js';
-import { foldProfilePath, isInsideProfilePath, isProfileWorkspaceDir, resolveKnownProfileDirs, resolveRealTarget } from './deviceProfileBoundary.js';
+import { foldProfilePath, isInsideProfilePath, isProfileWorkspaceDir, OWN_SHARE, resolveKnownProfileDirs, resolveRealTarget,
+  storedAncestors, SYSTEM_ALIASES } from './deviceProfileBoundary.js';
 
 export const DEVICE_FILE_BROWSER_NOTES = {
   arrival: 'A request is bound to the link, sign-in, account database and hold generation it arrived with, before the dispatcher waits for anything. A replaced link or a finished hold never lets an older request through.',
   visibility: 'A folder that belongs to a session is judged by the nearest session folder above it: hidden companion sessions stay hidden. Folder contents, lists, searches and change notices for a wider folder leave out hidden, sensitive and profile files, and links to them. A folder no session uses behaves as it does on Desktop, because phones browse folders before they start a task.',
   paths: 'The checks read a relative path exactly as the file operation does, so a backslash cannot mean one file here and another there. A read is judged by where the file really is; a change also by where the entry itself is, since renaming or deleting a link changes the folder that holds it. The requested folder is resolved once, and that same folder is checked and opened. Whole-folder lists and searches ignore relPath, run ripgrep with --no-config --no-follow so inherited RIPGREP_CONFIG_PATH cannot follow symlinks, and apply one path-acceptance filter before counting so protected files, links or totals never leak and nearby siblings are kept. System names for the same disk, such as /System/Volumes/Data on macOS or a share of this computer on Windows, are refused because they hide where a file really is. A home folder that is itself a blocked system folder, such as /root, does not hide the workspaces in it.',
-  profile: 'Every known Cindy profile directory on this machine (Desktop, legacy brand, and both Host regions) holds sign-ins and databases. Inside any of them, only Cindy workspace layouts (dialogues/<date>/<task>, bots/<bot>/workspace, im-working-dir/<name>, chat-workspaces/<name>) belonging to the active account when under owners/ and backed by a session can be reached, also through a linked profile path. Folders holding any profile or hidden companion folder cannot be renamed or deleted.',
+  profile: 'Every known Cindy profile directory on this machine (Desktop, legacy brand, and both Host regions) holds sign-ins and databases. Inside any of them, only Cindy workspace layouts (dialogues/<date>/<task>, bots/<bot>/workspace, bot-groups/<group>/files, im-working-dir/<name>, chat-workspaces/<name>, task-copies/project-<id>) belonging to the active account when under owners/ and backed by a session can be reached, also through a linked profile path. Folders holding any profile or hidden companion folder cannot be renamed or deleted.',
   watches: 'A change watch belongs to the sign-in it started under and survives a hold. When that sign-in is replaced it sends nothing more, and the next subscription starts a new one. Access and the names it may send are checked again for every batch of changes, so a folder that is hidden later stops at once. While the account database is briefly closed, changes are left out and the watch stays.',
   transfers: 'Large and binary files are uploaded for the device that asked, after the same checks as a read. Uploads from this Host are not end-to-end encrypted and go through the official relay storage, so they are refused, and a running one stops, while the user requires encryption or uses a private relay. fileUrl and folder exports are not served yet, so caps does not offer them and they answer REMOTE_UNSUPPORTED, as uploads do for shared task guests.',
 };
@@ -98,34 +99,24 @@ const toPosixRel = (root: string, target: string) => path.relative(root, target)
 const normalizeRelCandidate = (root: string, relPath: string) =>
   path.resolve(root, process.platform === 'win32' ? relPath.replace(/\\/g, '/') : relPath);
 
-function ancestors(file: string) {
-  const found: string[] = [];
-  for (let dir = file; ; dir = path.dirname(dir)) {
-    const stored = normalizeWorkingDirForStorage(dir);
-    if (stored) found.push(stored);
-    if (path.dirname(dir) === dir) return found;
-  }
-}
-
 async function sessionFolders(files: string[]) {
   const rows = await getDbClient().drizzle.select({
     dir: sessions.workingDir,
     visible: sql<number>`MAX(${sql.raw(remoteVisibleSessionSql('sessions'))})`,
-  }).from(sessions).where(and(inArray(sessions.workingDir, [...new Set(files.flatMap(ancestors))]), isNull(sessions.remoteHostId)))
+  }).from(sessions).where(and(inArray(sessions.workingDir, [...new Set(files.flatMap(storedAncestors))]), isNull(sessions.remoteHostId)))
     .groupBy(sessions.workingDir);
   const visible = new Map(rows.map(row => [normalizeWorkingDirForStorage(row.dir), row.visible === 1]));
   return (file: string) => {
-    const dir = ancestors(file).find(candidate => visible.has(candidate));
+    const dir = storedAncestors(file).find(candidate => visible.has(candidate));
     return dir === undefined ? undefined : { dir, visible: visible.get(dir) === true };
   };
 }
 
-const SYSTEM_ALIASES = process.platform === 'darwin' ? ['/System/Volumes', '/.nofollow', '/.resolve', '/.vol'] : [];
-const OWN_SHARE = process.platform === 'win32' ? new RegExp(`^\\\\\\\\(localhost|127\\.[\\d.]+|${hostname()}(\\.[^\\\\]+)?|[^\\\\]+\\.ipv6-literal\\.net)\\\\`, 'i') : null;
-
 export async function sensitivePaths() {
+  const sensitive = getSensitiveMediaBlocklist();
   const homes = [homedir(), await resolveRealTarget(homedir())].map(fold);
-  return [...getSensitiveMediaBlocklist().filter(entry => !homes.includes(fold(entry))), ...SYSTEM_ALIASES];
+  const real = await Promise.all(sensitive.map(entry => resolveRealTarget(entry).catch(() => entry)));
+  return [...new Set([...sensitive, ...real])].filter(entry => !homes.includes(fold(entry))).concat(SYSTEM_ALIASES);
 }
 
 async function hiddenFolders() {
