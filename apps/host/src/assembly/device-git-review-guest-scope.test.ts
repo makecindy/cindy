@@ -1070,7 +1070,8 @@ test('guest review on the Host judges deleted and staged files below a linked fo
     const answered = await f.invoke<ReviewFileDiffData>('file-diff', { sessionId: 'task', source, path: name }, f.guestOrigin);
     assert.equal(answered.diff, null, name);
   }
-  const visibility = await openGuestReviewVisibility(guest.scope, { ownerId: 'owner-a' });
+  const owner = await f.invoke<ReviewData>('get', { sessionId: 'task' }, f.ownerOrigin);
+  const visibility = await openGuestReviewVisibility(owner.scope, { ownerId: 'owner-a' });
   assert.deepEqual(await Promise.all(['app.ts', 'moved/old.txt', 'moved/staged.txt'].map(name => visibility.allowsPath(name, true))), [true, false, false]);
 });
 
