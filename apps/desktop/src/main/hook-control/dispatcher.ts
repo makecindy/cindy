@@ -931,8 +931,9 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   const queues = new Map<string, PendingTask[]>();
   const runningByRequest = new Map<string, {
     sessionId: string; connectionId: string; observing?: boolean; relayAbort?: AbortController; cancelAbort?: AbortController; relayInFlight?: boolean;
-    unsentCards?: Map<string, () => boolean>;
+    unsentCards?: Map<string, () => boolean>; questionAbort?: AbortController;
   }>();
+  const drainingQuestions = new Map<string, { connectionId: string; questionAbort: AbortController }>();
   const pendingGroupAdmissions = new Map<
     string,
     { task: PendingTask; accepted: boolean; cancelled: boolean }
@@ -1778,7 +1779,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     dropContinuation(sessionId, { silent: false, remember: false });
     const runningEntry = {
       sessionId, connectionId: task.connectionId, observing: true, relayAbort: new AbortController(), cancelAbort: new AbortController(), relayInFlight: false,
-      unsentCards: new Map<string, () => boolean>() as Map<string, () => boolean> | undefined,
+      unsentCards: new Map<string, () => boolean>() as Map<string, () => boolean> | undefined, questionAbort: new AbortController(),
     };
     runningByRequest.set(requestKey, runningEntry);
     const messageLifecycle = telegramLegacyLifecycle(
@@ -1871,7 +1872,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         && serverFeatures.get(task.connectionId)?.includes(HOOK_FEATURE_IM_QUESTIONS))
         ? createHookQuestionPublisher({ requestId: task.requestId,
             sequential: task.run.source?.im === 'feishu' || task.run.source?.im === 'lark',
-            signals: () => [runningEntry.cancelAbort.signal, questionLifetime.signal],
+            signals: () => [runningEntry.cancelAbort.signal, runningEntry.questionAbort.signal, questionLifetime.signal],
             log,
             register: (id, click) => {
               questionActions.set(id, { connectionId: task.connectionId, requestId: task.requestId,
@@ -1885,10 +1886,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
               return sendForGeneration(task.connectionId, task.accountGeneration)?.(frame) ?? false;
             },
           }) : null;
+    const heldQuestions = new Map<string, () => Promise<void> | undefined>();
     const openQuestion: NonNullable<HookRunRequest['onQuestion']> = async (request, controls) => {
       const held = sendFns.has(task.connectionId) ? undefined : runningEntry.unsentCards;
       if (!held) return notices?.open(request, controls);
       held.set(request.requestId, () => { void openQuestion(request, controls).catch(() => undefined); return true; });
+      if (request.delivery === 'async') heldQuestions.set(request.requestId, () => notices?.open(request, controls));
       const drop = (): void => { held.delete(request.requestId); };
       void controls.settled.then(drop, drop);
     };
@@ -2068,6 +2071,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       );
     }
     const wasCancelled = cancelRequested.delete(requestKey);
+    drainingQuestions.set(requestKey, runningEntry);
     let closedByArchiveOrDelete = false;
     if (
       !wasCancelled &&
@@ -2105,7 +2109,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     };
     const finalIntent = messageLifecycle?.beginFinal() ?? null;
     if (status === 'cancelled') runningEntry.cancelAbort.abort();
+    else if (!runningEntry.questionAbort.signal.aborted) for (const [id, open] of heldQuestions) {
+      if (runningEntry.unsentCards?.delete(id)) void open()?.catch(() => undefined);
+    }
     await notices?.drain();
+    drainingQuestions.delete(requestKey);
     const terminalRecord = {
       connectionId: task.connectionId,
       requestId: task.requestId,
@@ -3555,6 +3563,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         }
         return;
       }
+      drainingQuestions.get(requestKey)?.questionAbort.abort();
       const admission = inflightAdmissions.get(requestKey);
       if (admission !== undefined && admission.connectionId === connectionId) {
         admission.cancelled = true;
@@ -3572,6 +3581,9 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       for (const entry of runningByRequest.values()) {
         if (entry.connectionId === connectionId && entry.relayInFlight) entry.relayAbort?.abort();
         if (entry.connectionId === connectionId && retired) entry.unsentCards = undefined;
+      }
+      if (retired) for (const entry of [...runningByRequest.values(), ...drainingQuestions.values()]) {
+        if (entry.connectionId === connectionId) entry.questionAbort?.abort();
       }
       telegramOpRouter.failConnection(connectionId);
       for (const pending of pendingDeliveryTurnEnds.values()) {

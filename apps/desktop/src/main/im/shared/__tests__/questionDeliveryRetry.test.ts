@@ -599,9 +599,10 @@ describe('Dispatcher account switch and connection replacement abort retry timer
   });
 });
 
-async function startWired(im: 'slack' | 'telegram') {
+async function startWired(im: 'slack' | 'feishu' | 'telegram') {
   vi.useFakeTimers();
-  const h = makeMinimalDispatcher({ info: vi.fn(), warn: vi.fn() });
+  const log = { info: vi.fn(), warn: vi.fn() };
+  const h = makeMinimalDispatcher(log);
   const wire = { notice: (_frame: HookMessage) => true, open: true, failNext: false, sent: [] as HookMessage[], reply: undefined as undefined | ((m: HookMessage) => void) };
   const transportSend = (m: HookMessage): boolean => {
     if (!wire.open || !wire.notice(m)) return false;
@@ -616,13 +617,13 @@ async function startWired(im: 'slack' | 'telegram') {
     requestId, externalKey, workspace: 'xdmaker', sessionId: null, prompt: 'go', source: { im },
   }, transportSend);
   connect();
-  dispatch('req-wired', im === 'slack' ? 'slack:C1:1.1' : 'telegram:dm:1:2:g1');
+  dispatch('req-wired', im === 'telegram' ? 'telegram:dm:1:2:g1' : `${im}:C1:1.1`);
   await flushMicrotasks(20);
   const ask = () => void h.calls[0]!.onQuestion!(makeHookRequest('async'), {
     answer: vi.fn(), settled: new Promise(() => {}),
   })?.catch(() => undefined);
   const cards = () => wire.sent.filter((m) => m.type === 'interaction.request').length;
-  return { ...h, wire, connect, dispatch, ask, cards };
+  return { ...h, log, wire, connect, dispatch, ask, cards };
 }
 
 describe('Question card delivery with the production send wiring', () => {
@@ -717,6 +718,132 @@ describe('Question card delivery with the production send wiring', () => {
     p.ask();
     await vi.advanceTimersByTimeAsync(20_000);
     expect(sends).toBe(1);
+    p.d.dispose();
+  });
+});
+
+describe.each(['slack', 'feishu'] as const)('%s async questions still held when the turn ends', im => {
+  async function startOffline() {
+    const p = await startWired(im);
+    const timers = vi.getTimerCount();
+    const offline = (retired = false) => { p.wire.open = false; p.d.onDisconnected('conn-1', retired); };
+    const online = () => { p.wire.open = true; p.connect(); };
+    const hold = (requestId: string) => {
+      const settled = Promise.withResolvers<InteractionDecision>();
+      const answer = vi.fn();
+      const request = makeHookRequest('async');
+      void p.calls[0]!.onQuestion!({ ...request, requestId, questions: [{ ...request.questions[0]!, question: requestId }] },
+        { answer, settled: settled.promise })?.catch(() => undefined);
+      return { answer, settled };
+    };
+    const shown = () => p.wire.sent.flatMap(m => (m.type === 'interaction.request' ? [m.payload] : []));
+    const ended = () => p.wire.sent.filter(m => m.type === 'turn.end').length;
+    offline();
+    return { ...p, timers, offline, online, hold, shown, ended };
+  }
+
+  it('sends the card once after a short outage and accepts the answer', async () => {
+    const p = await startOffline();
+    const { answer, settled } = p.hold('q-1');
+    await flushMicrotasks();
+    p.finish();
+    await vi.advanceTimersByTimeAsync(500);
+    p.online();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(p.shown()).toHaveLength(1);
+    expect(p.ended()).toBe(1);
+    p.d.handleInteractionDecision('conn-1', {
+      requestId: 'req-wired', interactionId: p.shown()[0]!.interactionId, buttonId: 'question:reply', answerText: '1',
+    });
+    await flushMicrotasks();
+    expect(answer).toHaveBeenCalledExactlyOnceWith({ kind: 'ask_user_question', answers: { a: SECRET_OPTION } });
+    settled.resolve(answer.mock.calls[0]![0]);
+    await flushMicrotasks();
+    expect(vi.getTimerCount()).toBe(p.timers);
+    p.d.dispose();
+  });
+
+  it.each(['long before', 'just before', 0, 1, 2, 3, 4, 20] as const)(
+    'keeps every held question in order without duplicates when reconnecting around the turn end (%s)', async order => {
+      const p = await startOffline();
+      const ids = ['q-1', 'q-2', 'q-3'];
+      ids.forEach(p.hold);
+      await flushMicrotasks();
+      if (typeof order === 'number') {
+        p.finish();
+        await flushMicrotasks(order);
+      }
+      p.online();
+      if (order === 'long before') await vi.advanceTimersByTimeAsync(20_000);
+      if (typeof order !== 'number') p.finish();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(p.shown().map(card => ids.find(id => card.body.includes(id)))).toEqual(ids);
+      expect(p.ended()).toBe(1);
+      p.offline();
+      p.online();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(p.shown()).toHaveLength(3);
+      p.d.dispose();
+    });
+
+  it.each([
+    'stopped', 'answered', 'expired', 'connection closed', 'account switched',
+    'stopped during cleanup', 'answered during cleanup', 'connection closed during cleanup', 'account switched during cleanup',
+  ] as const)('drops the held question once it is %s', async mode => {
+    const p = await startOffline();
+    const { settled } = p.hold('q-1');
+    await flushMicrotasks();
+    let deactivating: Promise<void> | undefined;
+    const during = mode.endsWith('during cleanup');
+    if (during) {
+      p.finish();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(vi.getTimerCount()).toBeGreaterThan(p.timers);
+    }
+    if (mode === 'stopped during cleanup') p.online();
+    if (mode.startsWith('stopped')) p.d.cancel('conn-1', 'req-wired');
+    if (mode.startsWith('answered')) settled.resolve({ kind: 'ask_user_question', answers: { a: 'Other' } });
+    if (mode === 'expired') settled.reject(new Error('expired'));
+    if (mode.startsWith('connection closed')) p.offline(true);
+    if (mode.startsWith('account switched')) deactivating = p.d.deactivateAccount();
+    await flushMicrotasks();
+    if (!during) p.finish();
+    await vi.advanceTimersByTimeAsync(100);
+    await deactivating;
+    if (deactivating) p.d.activateAccount();
+    expect(vi.getTimerCount()).toBe(p.timers);
+    if (mode !== 'stopped during cleanup') p.online();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(p.shown()).toHaveLength(0);
+    p.d.dispose();
+  });
+
+  it('gives up after the last retry and logs one warning without the question text', async () => {
+    const p = await startOffline();
+    p.hold(SECRET_PROMPT);
+    await flushMicrotasks();
+    p.finish();
+    await vi.advanceTimersByTimeAsync(13_500);
+    expect(p.log.warn.mock.calls.filter(([m]) => m.includes('could not be shown'))).toHaveLength(1);
+    expect(JSON.stringify(p.log.warn.mock.calls)).not.toContain(SECRET_PROMPT);
+    expect(vi.getTimerCount()).toBe(p.timers);
+    p.online();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(p.shown()).toHaveLength(0);
+    expect(p.ended()).toBe(1);
+    p.d.dispose();
+  });
+
+  it('does not send a held approval card after the turn ends', async () => {
+    const p = await startOffline();
+    p.calls[0]!.onInteraction!({ interactionId: 'approval', kind: 'permission', title: 'Run?', body: 'ls', buttons: [] });
+    p.hold('q-1');
+    await flushMicrotasks();
+    p.finish();
+    await vi.advanceTimersByTimeAsync(500);
+    p.online();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(p.shown().map(card => card.kind)).toEqual(['ask_user_question']);
     p.d.dispose();
   });
 });
