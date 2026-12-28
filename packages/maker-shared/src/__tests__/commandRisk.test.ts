@@ -11,6 +11,26 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    "rm -f $'\\x2dr' dist", "rm -f $'\\055r' dist", "rm -f $'\\55r' dist", "rm -f $'\\455r' dist",
+    "rm $'\\u002dr' dist", "rm $'\\U0000002dr' dist", "rm $'\\u2dr' dist", "rm $'\\U2dr' dist",
+    "$'\\x72\\x6d' -rf dist", "g$'\\151't push", "git $'\\x70ush'", "git reset $'\\x2d-hard'",
+    "$'\\163udo' a", "chmod $'\\x2dR' 755 dir", "chown $'\\055R' me dir", "bash $'\\x2dc' 'git push'",
+    "bash -c $'echo ok\\cJgit push'", "bash -c $'echo ok\\xagit push'", "bash -c $'echo ok\\12git push'",
+    "rm $'-r\\0ignored' dist", "rm $'-\\x00ignored'r dist", "rm $'-r\\c@ignored' dist",
+    "rm $'-r\\UFFFFFFFF' dist", "rm $'-\\xZr' dist",
+  ])('checks ANSI-C command words and options: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    "printf $'\\n'", "printf $'\\t'", "printf $'\\x41'", "printf $'\\U0001f600'",
+    "rm -f $'\\x41' dist", "rm $'-f\\0r' dist", "rm $'-f\\u0000r' dist", "rm $'-f\\U00000000r' dist",
+    "rm $'\\x2d\\x2d' -rf", "rm $'\\\\x2dr' dist", "echo $'\\x72\\x6d -rf dist'",
+  ])('leaves ordinary ANSI-C arguments alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
     "bash -c '' 'git push'", "sh -c '' 'sudo a'", "zsh -lc 'true' 'a\ngit push'", "dash -c 'git' push",
     "bash -c '' 'x; sudo a'", "bash -c 'true' 'x && git push'", "bash -c 'bash' -c 'sudo a'",
     "bash -c 'bash' -c 'git push'", "bash -c -e '' 'git push'", "bash -c 'rm' -rf", "bash -c 'echo ok' _ 'git push'",
@@ -223,6 +243,7 @@ describe('command risk', () => {
     ['shown heredocs', "cat <<'A' | cat\nsudo a\nA\n".repeat(12_000)],
     ['long pipelines', `cat <<'A' ${'| cat '.repeat(30_000)}\nsudo a\nA`],
     ['syntax checks', "bash -n -c 'sudo a'\n".repeat(10_000)],
+    ['invalid launcher option', 'bash -s -- -' + 'c'.repeat(48_000) + '! </dev/null'],
     ['shell options', `bash -${'n'.repeat(200_000)} -c 'sudo a'`],
     ['redirects', '1>&2 >a '.repeat(20_000)],
     ['lookups', 'command -v x '.repeat(15_000)],

@@ -39,6 +39,7 @@ interface ShellScript {
   grouped: boolean;
   complete: boolean;
   fallbackText: string;
+  uncertainEscape: boolean;
 }
 
 const MAX_LAUNCHER_DEPTH = 4;
@@ -50,7 +51,11 @@ const DISCARDED_OUTPUT = /(?:>>?[ \t]*\/dev\/(?:null|stdout|stderr|tty)|[<>]+&(?
 const HEREDOC_START = /<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|(\\?)([^\s\\'"`;&|<>()]+))/y;
 
 const REDIRECT_MARK = '\0';
-const ANSI_ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t' };
+const ANSI_ESCAPES: Record<string, string> = {
+  a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v',
+  '\\': '\\', "'": "'", '"': '"', '?': '?',
+};
+const ANSI_ESCAPE = /\\(x[\da-fA-F]{1,2}|[0-7]{1,3}|u[\da-fA-F]{1,4}|U[\da-fA-F]{1,8}|c\\\\|c[^]|[^])/g;
 const EXPANSION = /[$`{}*?[]/;
 const POSIX_SHELL = /^(?:ba|z|da|k)?sh(?:-[\w.]+)?$/;
 const WINDOWS_SHELL = /^(?:pwsh|powershell|cmd)$/;
@@ -89,6 +94,32 @@ function printedOptions([name, ...args]: readonly string[]): string {
   return `{${args.filter((word) => word.startsWith('-') && !EXPANSION.test(word)).join()}}`;
 }
 
+function decodeAnsiQuote(quoted: string): string | null {
+  let uncertain = false;
+  let truncated = false;
+  const decoded = quoted.replace(ANSI_ESCAPE, (raw, escape: string) => {
+    if (truncated) return '';
+    const simple = ANSI_ESCAPES[escape];
+    if (simple !== undefined) return simple;
+    const kind = escape[0]!;
+    if (escape.length === 1 && !/[0-7]/.test(kind)) {
+      uncertain ||= /[xuUc]/.test(kind);
+      return raw;
+    }
+    let value: number;
+    if (kind === 'c') value = escape[1] === '?' ? 127 : escape.charCodeAt(1) & 31;
+    else if (/[0-7]/.test(kind)) value = Number.parseInt(escape, 8) & 255;
+    else value = Number.parseInt(escape.slice(1), 16);
+    if (value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) {
+      uncertain = true;
+      return raw;
+    }
+    truncated = value === 0;
+    return String.fromCodePoint(value);
+  });
+  return uncertain ? null : decoded.split('\0', 1)[0]!;
+}
+
 function parseShellScript(text: string, literal = false): ShellScript {
   const commands: ShellCommand[] = [];
   const heredocs: Heredoc[] = [];
@@ -100,6 +131,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
   let grouped = false;
   let heredocsClose = true;
   let quotesClose = true;
+  let uncertainEscape = false;
   let index = 0;
 
   const wordEnds: number[] = [];
@@ -194,6 +226,20 @@ function parseShellScript(text: string, literal = false): ShellScript {
       if (next === '\n') continue;
       const keepsBackslash = frame.doubleQuoted ? !'$`"\\'.includes(next) : /\w/.test(next);
       append(keepsBackslash ? char + next : next);
+    } else if (!frame.doubleQuoted && (char === "'" || (char === '$' && text[index + 1] === "'"))) {
+      const ansi = char === '$';
+      const start = index + (ansi ? 2 : 1);
+      let end = start;
+      while (end < text.length && text[end] !== "'") end += ansi && text[end] === '\\' ? 2 : 1;
+      if (end >= text.length) {
+        quotesClose = false;
+        break;
+      }
+      const quoted = text.slice(start, end);
+      const decoded = ansi ? decodeAnsiQuote(quoted) : quoted;
+      uncertainEscape ||= decoded === null;
+      append(decoded ?? quoted);
+      index = end + 1;
     } else if (char === '$') {
       const substitutes = text[index + 1] === '(';
       frame.command.mayStoreOutput ||= text[index + 1] === '{';
@@ -217,17 +263,6 @@ function parseShellScript(text: string, literal = false): ShellScript {
       const part = char === '"' ? char : matchAt(DOUBLE_QUOTED_TEXT, text, index)![0];
       append(part);
       index += part.length;
-    } else if (char === "'") {
-      const allowsEscapes = text[index - 1] === '$';
-      let end = index + 1;
-      while (end < text.length && text[end] !== "'") end += allowsEscapes && text[end] === '\\' ? 2 : 1;
-      if (end >= text.length) {
-        quotesClose = false;
-        break;
-      }
-      const quoted = text.slice(index + 1, end);
-      append(allowsEscapes ? quoted.replace(/\\([^])/g, (_match, char: string) => ANSI_ESCAPES[char] ?? char) : quoted);
-      index = end + 1;
     } else if (char === '\n') {
       endCommand();
       index += 1;
@@ -271,7 +306,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
     leave();
   }
   const fallbackText = complete && fallbackParts.length ? fallbackParts.join('') + text.slice(retainedStart) : text;
-  return { commands, heredocs, grouped, complete, fallbackText };
+  return { commands, heredocs, grouped, complete, fallbackText, uncertainEscape };
 }
 
 function splitAtSeparators(text: string, splitLines: boolean): ShellCommand[] {
@@ -388,7 +423,7 @@ function onlyChecksSyntax({ words, firstRedirect }: ShellCommand): boolean {
 }
 
 function posixScriptIndex(args: readonly string[]): number {
-  let index = args.findIndex((word) => /^-[A-Za-z]*c[A-Za-z]*$/.test(word));
+  let index = args.findIndex((word) => /^-[A-Za-z]+$/.test(word) && word.includes('c'));
   if (index < 0) return -1;
   index += 1;
   const isOption = (word = '') => /^[-+]/.test(word);
@@ -485,7 +520,8 @@ function hasHighRiskCommand(commands: readonly ShellCommand[], context: ScanCont
 }
 
 function isHighRiskIgnoringQuotes(text: string, splitLines: boolean, depth: number): boolean {
-  const spaced = text.replace(/[()]|\\(?!\w)/g, ' ').replace(/[`<>]+/g, ` ${REDIRECT_MARK} `);
+  const normalized = text.replace(/\$'((?:[^'\\]|\\[^])*)'/g, (raw, quoted: string) => decodeAnsiQuote(quoted) === '--' ? '--' : raw);
+  const spaced = normalized.replace(/[()]|\\(?!\w)/g, ' ').replace(/[`<>]+/g, ` ${REDIRECT_MARK} `);
   return [' ', ''].some((quote) => hasHighRiskCommand(splitAtSeparators(spaced.replace(/["']/g, quote), splitLines), { depth, outputShown: false, flattened: true }));
 }
 
@@ -539,6 +575,7 @@ function isHighRiskHeredoc({ body, expands }: Heredoc, runsAsInput: boolean, dep
 function isHighRiskScript(text: string, { depth, outputShown }: ScanContext, literal = false): boolean {
   if (depth > MAX_LAUNCHER_DEPTH) return true;
   const script = parseShellScript(text, literal);
+  if (script.uncertainEscape) return true;
   const { commands, heredocs, grouped, complete } = script;
   const showsOutput = outputShown && complete && !grouped && !commands.some(({ words }) => GROUPING_WORD.test(words[0]!));
   if (hasHighRiskCommand(commands, { depth, outputShown: showsOutput })) return true;
