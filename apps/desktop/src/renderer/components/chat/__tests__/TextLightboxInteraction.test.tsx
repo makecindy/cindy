@@ -151,13 +151,22 @@ it('refreshes the open code changes once after the file reload completes and kee
     return reload.promise;
   });
 
+  const readingChanges = i18n.t('rightSidebar.review.loadingTitle');
+  const nextDirectory = deferred<Awaited<ReturnType<typeof stat>>>();
+  stat.mockReturnValueOnce(nextDirectory.promise);
   fireEvent.click(screen.getByText('refresh file'));
   expect(readTextFilePreview).toHaveBeenCalledTimes(2);
   expect(stat).toHaveBeenCalledTimes(2);
   expect(fileDiff).toHaveBeenCalledTimes(2);
   expect(screen.getByText('unstaged file.txt v1')).toBeTruthy();
+  expect(screen.getByRole('status').textContent).toBe(readingChanges);
   await act(async () => { reloads.shift()!.resolve({ success: true, data: 'current file v2', size: 16 }); });
+  expect(screen.getByRole('status').textContent).toBe(readingChanges);
+  expect(screen.queryByText('unstaged file.txt v1')).toBeNull();
+  expect(screen.queryByText('staged file.txt v1')).toBeNull();
+  await act(async () => { nextDirectory.resolve({ type: 'directory', resolvedPath: '/repo' }); });
   await screen.findByText('unstaged file.txt v2');
+  expect(screen.queryByText(readingChanges)).toBeNull();
   expect(screen.getByText('staged file.txt v2')).toBeTruthy();
   expect(screen.queryByText('unstaged file.txt v1')).toBeNull();
   expect(stat).toHaveBeenCalledTimes(4);
@@ -166,10 +175,12 @@ it('refreshes the open code changes once after the file reload completes and kee
 
   fireEvent.click(screen.getByText('refresh file'));
   expect(readTextFilePreview).toHaveBeenCalledTimes(3);
+  expect(screen.getByRole('status').textContent).toBe(readingChanges);
   expect(stat).toHaveBeenCalledTimes(4);
   expect(fileDiff).toHaveBeenCalledTimes(4);
   await act(async () => { reloads.shift()!.resolve({ success: true, data: 'current file v3', size: 16 }); });
   await screen.findByText('unstaged file.txt v3');
+  expect(screen.queryByText(readingChanges)).toBeNull();
   expect(screen.getByText('staged file.txt v3')).toBeTruthy();
   expect(stat).toHaveBeenCalledTimes(6);
   expect(fileDiff).toHaveBeenCalledTimes(6);

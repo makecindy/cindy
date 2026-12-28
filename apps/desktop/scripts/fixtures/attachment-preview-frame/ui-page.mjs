@@ -19,7 +19,7 @@ export default {
     default: { about: 'An archive that cannot be previewed opens in a compact centered panel over the dimmed conversation' },
     markdown: { about: 'A Markdown document in the same floating panel' },
     image: { about: 'An image in the same floating panel' },
-    changed: { about: 'The same document panel with the 「文件已变更」 hint at the top right' },
+    changed: { about: 'Refresh changed document with a delayed Git diff and show the updated result' },
     stale: { about: 'A remote file whose refetch only reached a cached copy, marked 「历史副本」 in the header' },
     'cindy-package': { about: 'A Cindy package shows the Cindy install action instead of system preview' },
   },
@@ -65,7 +65,29 @@ export default {
       assert.equal(await badge.count(), 1);
       const header = page.locator('header').filter({ has: badge });
       assert.equal(await header.count(), 1);
+      await page.getByRole('button', { name: await ui.t('attachmentPreview.more') }).click();
+      await page.getByRole('menuitem', { name: await ui.t('chat.agentActionRow.verb.gitDiff') }).click();
+      const previous = page.getByText('已核对两张发票', { exact: true });
+      await previous.waitFor();
       await badge.click();
+      const loading = page.getByText(await ui.t('rightSidebar.review.loadingTitle'), { exact: true });
+      const readingFile = page.locator('body[data-reading="file"]');
+      await readingFile.waitFor();
+      if (ui.role === 'after') await loading.waitFor();
+      await ui.capture('reading-file');
+      await readingFile.dispatchEvent('fixture-read-ready');
+      const readingDiff = page.locator('body[data-reading="diff"]');
+      await readingDiff.waitFor();
+      await badge.waitFor({ state: 'hidden' });
+      if (ui.role === 'after') {
+        await loading.waitFor();
+        assert.equal(await previous.count(), 0);
+      }
+      await ui.capture('reading-changes');
+      await readingDiff.dispatchEvent('fixture-read-ready');
+      await page.getByText('已核对三张发票', { exact: true }).waitFor();
+      assert.equal(await loading.count(), 0);
+      assert.equal(await previous.count(), 0);
     }
     if (ui.case === 'cindy-package') {
       const dialog = page.getByRole('dialog');

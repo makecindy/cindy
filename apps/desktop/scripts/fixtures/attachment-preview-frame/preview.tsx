@@ -13,6 +13,29 @@ const ARCHIVE_CACHE = '/fixture/cache-473d6dd49fb70e80510e-internal-name.zip';
 const MARKDOWN = '/fixture/2026-11-03-发票核对说明.md';
 const CACHED_ARCHIVE = '/fixture/cached/2026-11-03-发票归档.zip';
 const CINDY_PACKAGE = '/fixture/example-theme.cindy';
+let refreshStarted = false;
+
+function pauseRefresh(phase: 'file' | 'diff') {
+  document.body.dataset.reading = phase;
+  return new Promise<void>((resolve) => document.body.addEventListener('fixture-read-ready', () => resolve(), { once: true }));
+}
+
+async function fileDiff({ sessionId, source, path }: { sessionId: string; source: string; path: string }) {
+  const scope = { sessionId, repoRoot: '/fixture' };
+  if (source === 'staged') return { scope, diff: null };
+  if (refreshStarted) await pauseRefresh('diff');
+  const content = refreshStarted ? '已核对三张发票' : '已核对两张发票';
+  const line = { index: 0, type: 'add', raw: '+' + content, content, oldLineNumber: null, newLineNumber: 1 };
+  return {
+    scope,
+    diff: {
+      id: source + path, path, source, status: 'modified', kind: 'text', additions: 1, deletions: 0,
+      rawPatch: '@@ -0,0 +1 @@\n+' + content,
+      hunks: [{ index: 0, header: '@@ -0,0 +1 @@', oldStart: 0, oldLines: 0, newStart: 1,
+        newLines: 1, section: '', selectableLines: [0], lines: [line] }],
+    },
+  };
+}
 
 const markdown = [
   '# 发票核对说明',
@@ -62,12 +85,15 @@ function Conversation() {
 
 function Fixture({ kind }: { kind: 'sheet' | 'markdown' | 'image' | 'changed' | 'stale' | 'cindy-package' }) {
   const [open, setOpen] = useState(true);
+  const [refreshToken, setRefreshToken] = useState(0);
+  const [changed, setChanged] = useState(true);
   const [image] = useState(sampleImage);
   const remote = kind === 'stale';
   return (
     <ChatSessionFileProvider
       value={{
         sessionId: 'fixture-session',
+        localConfirmed: kind === 'changed',
         workingDir: '/fixture',
         origin: remote ? { kind: 'device', deviceId: 'device-1' } : LOCAL_FILE_ORIGIN,
       }}
@@ -83,7 +109,12 @@ function Fixture({ kind }: { kind: 'sheet' | 'markdown' | 'image' | 'changed' | 
         <TextLightbox
           filePath={MARKDOWN}
           onClose={() => setOpen(false)}
-          changedBadge={<FileChangedBadge onClick={() => {}} />}
+          refreshToken={refreshToken}
+          onRefreshed={(fresh) => { if (fresh) setChanged(false); }}
+          changedBadge={changed && <FileChangedBadge onClick={() => {
+            refreshStarted = true;
+            setRefreshToken((value) => value + 1);
+          }} />}
         />
       )}
       {open && kind === 'stale' && (
@@ -100,6 +131,7 @@ mountPage({
   route: '/',
   host: () => ({
     platform: 'win32',
+    gitReview: { fileDiff },
     openSystemPreview: async () => true,
     fileBrowser: {
       chatFetch: async () => ({
@@ -111,13 +143,18 @@ mountPage({
       readFile: async () => ({ ok: false, code: 'BINARY_FILE', message: 'binary' }),
       stat: async ({ relPath }: { relPath: string }) => ({
         relPath,
+        type: relPath ? 'file' : 'directory',
+        resolvedPath: relPath ? undefined : '/fixture',
         size: 61_133,
         mtimeMs: new Date('2026-11-03T18:33:00+08:00').getTime(),
         isDirectory: false,
       }),
       onEvent: subscription('file-browser'),
     },
-    readTextFilePreview: async () => ({ success: true, data: markdown, size: markdown.length }),
+    readTextFilePreview: async () => {
+      if (refreshStarted) await pauseRefresh('file');
+      return { success: true, data: markdown, size: markdown.length };
+    },
     canRevealChatFile: async (filePath: string) => filePath === ARCHIVE_CACHE,
     showItemInFolder: async () => ({ success: false }),
     openPath: async () => '',
