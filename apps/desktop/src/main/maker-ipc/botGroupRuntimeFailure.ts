@@ -127,6 +127,7 @@ export function buildBotGroupLocalFailureDiagnostic(
   sessionId?: string,
 ): BotGroupLocalFailureDiagnostic {
   const data = error && typeof error === 'object' ? error as {
+    type?: unknown; stopReason?: unknown;
     code?: unknown; reason?: unknown; message?: unknown; sdkError?: unknown;
     errorStatus?: unknown; status?: unknown; codexErrorInfo?: unknown;
     error?: { message?: unknown; code?: unknown };
@@ -151,7 +152,10 @@ export function buildBotGroupLocalFailureDiagnostic(
   const rawCode = [data?.code, data?.error?.code, data?.codexErrorInfo, data?.reason]
     .find((value): value is string => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 80);
   const errorCode = rawCode ? sanitizeLocalDiagnosticText(rawCode) : undefined;
-  const primaryText = rawParts[0] ?? (errorCode ? errorCode : 'Unknown runtime failure');
+  const acpLimit = stage === 'runtime' && data?.type === 'acp/prompt_end' &&
+    (data.stopReason === 'max_tokens' || data.stopReason === 'max_turn_requests')
+    ? data.stopReason : undefined;
+  const primaryText = rawParts[0] ?? errorCode ?? acpLimit ?? 'Unknown runtime failure';
   const summary = sanitizeLocalDiagnosticText(primaryText) || 'Unknown runtime failure';
   return {
     stage,
@@ -193,11 +197,15 @@ export async function settleClosedBotGroupTurn(
   sessionId: string,
   activeInputClientId: string | null,
   preserveInput: boolean,
+  activeInputClientIds?: readonly string[],
 ): Promise<boolean> {
-  if (preserveInput || !service || !(isBotGroupClientId(activeInputClientId) || isBotGroupInTaskClientId(activeInputClientId))) return false;
+  if (preserveInput || !service) return false;
+  const ids = activeInputClientIds ?? [activeInputClientId];
+  if (!ids.some(id => isBotGroupClientId(id) || isBotGroupInTaskClientId(id))) return false;
   return service.settleLaneTurn({
     sessionId,
     activeInputClientId,
+    activeInputClientIds,
     outcome: 'error',
     resultText: '',
     failureCode: 'RUNTIME_ERROR',

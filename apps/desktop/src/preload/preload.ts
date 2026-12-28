@@ -133,6 +133,7 @@ import {
   AGENT_ISLAND_SELECT_SOUND_FILE_CHANNEL,
   AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL,
   AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL,
+  AGENT_ISLAND_RESTORED_QUESTION_CARDS_CHANNEL,
   AGENT_ISLAND_SET_DISPLAY_TARGET_CHANNEL,
   AGENT_ISLAND_SET_ENABLED_CHANNEL,
   AGENT_ISLAND_SET_MASCOT_SKIN_CHANNEL,
@@ -1880,6 +1881,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('plugin-market:snapshot'),
     detail: (pluginId: string, options?: { includeReadme?: boolean; includeUpdates?: boolean }): Promise<import('../shared/pluginMarket').PluginMarketDetail> =>
       options ? ipcRenderer.invoke('plugin-market:detail', pluginId, options) : ipcRenderer.invoke('plugin-market:detail', pluginId),
+    organizationPreviews: (ids: string[]): Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview[]> =>
+      ipcRenderer.invoke('plugin-market:organization-previews', ids),
+    publicSharePreview: (url: string): Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview | null> =>
+      ipcRenderer.invoke('plugin-market:public-share-preview', url),
     prepareShare: (pluginId: string, options?: import('../shared/share').ShareOptions): Promise<import('../shared/share').ShareContent> =>
       ipcRenderer.invoke('plugin-market:prepare-share', pluginId, options),
     prepareLocalShare: (instanceId: string, operationId: string, options: import('../shared/share').ShareOptions, expected: import('../shared/share').LocalPluginShareBinding, uploadConfirmed: boolean): Promise<import('../shared/share').SharePreparation> =>
@@ -2327,6 +2332,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return () => ipcRenderer.removeListener(AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL, handler);
     },
     listRestoredAwaitingQuestions: (): Promise<string[]> => ipcRenderer.invoke(AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL),
+    listRestoredQuestionCards: (sessionId: string, options?: { verify?: boolean }): Promise<{ batch: string; cards: { clientId: string; requestId: string; until: number }[] } | null> =>
+      ipcRenderer.invoke(AGENT_ISLAND_RESTORED_QUESTION_CARDS_CHANNEL, sessionId, options),
+    dismissRestoredQuestions: (sessionId: string, batch: string): Promise<boolean> =>
+      ipcRenderer.invoke('agent-island:completion-action', sessionId, 'dismiss-restored-questions', batch),
     onRestoredAwaitingQuestionsChanged: (cb: () => void): (() => void) => {
       const handler = () => cb();
       ipcRenderer.on(AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL, handler);
@@ -5773,6 +5782,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   worktreeOpenMultiboxUi: (req: import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiResult> => ipcRenderer.invoke('worktree:open-multibox-ui', req),
   worktreeCandidateSize: (request: import('../shared/worktreeWorkspaceClutter').WorktreeCandidateSizeRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCandidateSize | null> => ipcRenderer.invoke('worktree:candidate-size:v1', request),
   worktreeCurrentSize: (request: { sessionId: string; viewId: string; cancel?: boolean }): Promise<{ bytes: number; measuredAt: number } | null> => ipcRenderer.invoke('worktree:current-size:v1', request),
+  worktreeUnmergedStatus: (request: import('../shared/worktreeUnmerged').WorktreeUnmergedStatusRequest): Promise<import('../shared/worktreeUnmerged').WorktreeUnmergedStatusResponse> => ipcRenderer.invoke('worktree:unmerged-status:v1', request),
   worktreeCleanupIdle: (req: import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupResult> => ipcRenderer.invoke('worktree:cleanup-idle', req),
   worktreeGetAutoCleanupPolicy: (): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy> => ipcRenderer.invoke('worktree:get-auto-cleanup-policy'),
   worktreeSetAutoCleanupPolicy: (patch: import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicyPatch): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy> => ipcRenderer.invoke('worktree:set-auto-cleanup-policy', patch),

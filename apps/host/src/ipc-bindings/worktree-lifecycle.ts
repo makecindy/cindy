@@ -20,6 +20,7 @@ import type { HostTaskWriteAdmissionDeps } from '../agent/provisional-session-co
 export interface HostWorktreeWritePorts extends HostTaskWriteAdmissionDeps {
   getLifecycle(): HostWorktreeLifecycle;
   hasLiveSession(sessionId: string): boolean;
+  onProfileWritable?(listener: () => void): void;
   publishProgress?(payload: { sessionId: string; progress: WorktreeProvisioningProgress; document: string },
     owner: HostIpcHandlerContext['owner']): void;
   isWorktreePathBusy?(sessionId: string, worktreePath: string): boolean | Promise<boolean>;
@@ -81,6 +82,22 @@ export function matchesPhysicalProjectSuffix(
   return normalize(pathApi.relative(repoRoot, requestedPath)) === normalize(pathApi.relative(repoRoot, physicalPath));
 }
 
+export function hostPrimaryRepository<T>(ports: HostWorktreeWritePorts, request: CreateWorktreeReq, ctx: HostIpcHandlerContext,
+  run: (root: string, physical: string) => Promise<T>): Promise<T> {
+  const { withRepository, authorizeGitDir } = gitWorktreeRepositoryAccess({
+    getWorktree: () => ports.getLifecycle(),
+    assertWritable: () => ports.assertWritable(),
+    profileHoldGeneration: () => ports.profileHoldGeneration(),
+  });
+  return withRepository([request], ctx, async (repo, input) => {
+    if (repo.gitDir !== repo.commonDir || !(await hasReadableGitHead(repo.root, async dir =>
+      dir === repo.gitDir && authorizeGitDir(input.scope)(dir)))) {
+      throwIpcError('PERMISSION_DENIED', 'The primary repository could not be verified');
+    }
+    return run(repo.root, repo.physical);
+  }, { allowRegisteredProjects: true });
+}
+
 export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWritePorts }): Record<string, HostIpcBinding> {
   const write = async <T,>(ctx: HostIpcHandlerContext, committed: (result: T) => boolean, run: (
     ports: HostWorktreeWritePorts,
@@ -127,27 +144,18 @@ export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWriteP
         throwIpcError('INVALID_PARAMS', 'Invalid worktree creation parameters');
       }
       const lifecycle = ports.getLifecycle();
-      const { withRepository, authorizeGitDir } = gitWorktreeRepositoryAccess({
-        getWorktree: () => lifecycle,
-        assertWritable: () => ports.assertWritable(),
-        profileHoldGeneration: () => ports.profileHoldGeneration(),
-      });
-      return withRepository(args, ctx, async (repo, input) => {
-        if (!matchesPhysicalProjectSuffix(repo.root, request.baseRepo, repo.physical)) {
+      return hostPrimaryRepository(ports, request, ctx, async (root, physical) => {
+        if (!matchesPhysicalProjectSuffix(root, request.baseRepo, physical)) {
           throwIpcError('PERMISSION_DENIED', 'Select the physical project directory to create a worktree');
-        }
-        if (repo.gitDir !== repo.commonDir || !(await hasReadableGitHead(repo.root, async dir =>
-          dir === repo.gitDir && authorizeGitDir(input.scope)(dir)))) {
-          throwIpcError('PERMISSION_DENIED', 'The primary repository could not be verified');
         }
         scope.assertWriteAllowed();
         const document = ctx.callerDocument;
         const publish = ports.publishProgress;
         let last: { at: number; phase: WorktreeProvisioningProgress['phase']; percent?: number } | undefined;
-        const result = await lifecycle.createWorktree({ ...request, baseRepo: repo.root }, {
+        const result = await lifecycle.createWorktree({ ...request, baseRepo: root }, {
           awaitFullCheckout: true,
           refreshDefaultSource: true,
-          projectDir: repo.physical,
+          projectDir: physical,
           signal: ctx.signal,
           assertWriteAllowed: scope.assertWriteAllowed,
           ...(document && publish ? { onProgress(progress: WorktreeProvisioningProgress) {
@@ -170,8 +178,8 @@ export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWriteP
           };
         }
         const sanitized = { ...result, meta: sanitizeCreatedWorktreeMeta(result.meta) };
-        return await isInSystemTemporaryDirectory(repo.root) ? { ...sanitized, temporaryLocation: true } : sanitized;
-      }, { allowRegisteredProjects: true });
+        return await isInSystemTemporaryDirectory(root) ? { ...sanitized, temporaryLocation: true } : sanitized;
+      });
     }),
     'worktree:cancel-precreated': ([raw], ctx) => compensate('worktree:cancel-precreated', raw, ctx),
     'worktree:discard-precreated': ([raw], ctx) => compensate('worktree:discard-precreated', raw, ctx),
