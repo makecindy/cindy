@@ -177,6 +177,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/maker-host/session-effort-store.ts#setSessionFastMode': { status: 'bound', where: 'apps/host/src/agent/runtime-selection.ts' },
   'apps/desktop/src/main/maker-host/session-model-interface.ts#configureSessionModelInterfaceStorage': { status: 'bound', where: 'apps/host/src/agent/start-options.ts' },
   'apps/desktop/src/main/maker-host/session-provider-store.ts#bindHostedSessionProvider': { status: 'not-applicable', reason: 'Remote agent hosting; the Host refuses remote execution (send-preflight.ts); revisit when it opens (release table section 七, item 18)' },
+  'apps/desktop/src/main/maker-host/session-provider-store.ts#setSessionHostModel': { status: 'internal', reason: 'Carried from acpHostCore when a routed plugin harness opens its model proxy, shared by Desktop and Host.' },
   'apps/desktop/src/main/maker-host/session-provider-store.ts#setSessionProvider': { status: 'bound', where: 'apps/host/src/agent/turn-executor.mjs' },
   'apps/desktop/src/main/maker-ipc/botAuthorizationService.ts#initBotAuthorizationService': { status: 'not-applicable', reason: 'Companion task admission uses the owner and home proof in agent/companion-runtime.ts. Authoring teammate capability grants uses the Desktop service.' },
   'apps/desktop/src/main/maker-ipc/botCanonicalReplacementCoordinator.ts#configureBotCanonicalReplacementCoordinator': { status: 'bound', where: 'apps/host/src/main.ts' },

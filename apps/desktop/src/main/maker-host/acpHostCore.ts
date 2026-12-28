@@ -40,6 +40,7 @@ import { createAcpProcessTransport } from './acp-transport.js';
 import { registerAgentProcess } from '../process-monitor/codex-process-registry.js';
 import { withPluginEngineAccounts } from '../plugin-engine-accounts/agent.js';
 import { parsePluginEngineProviderId } from '../plugin-engine-accounts/ids.js';
+import { setSessionHostModel } from './session-provider-store.js';
 
 const pluginEngineAuthAdapter: AuthAdapter = {
   getState: async () => ({ authenticated: true }),
@@ -213,6 +214,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
           if (modelProxy) await modelProxy.close().catch(() => {});
           throw error;
         }
+        if (modelProxy && options?.sessionId) setSessionHostModel(options.sessionId, modelProxy.modelId);
         if (!modelProxy) return transport;
         const activeProxy = modelProxy;
         let proxyClosePromise: Promise<void> | null = null;

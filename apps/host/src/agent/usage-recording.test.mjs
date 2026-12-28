@@ -510,6 +510,11 @@ test('usage-recording: Node Host persists the resolved ACP provider and actual g
     const added = h.added();
     assert.equal(added.spend, 0.0012);
     assert.equal(round(added.task.amount), 0.0012);
+    const attribution = ownerA.sqlite.prepare(
+      `SELECT DISTINCT harness FROM daily_token_attribution WHERE provider = 'xd' AND model = ?`,
+    ).all(model);
+    assert.ok(attribution.length > 0, 'the ACP token attribution was written');
+    assert.deepEqual(attribution.map(row => row.harness), ['plugin:other']);
   } finally {
     gatewayPricing = null;
   }

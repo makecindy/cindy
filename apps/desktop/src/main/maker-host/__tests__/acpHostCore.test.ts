@@ -27,6 +27,7 @@ import {
 } from '../pluginEngineBriefingState.js';
 import type { PluginHarnessModelProxyHandle } from '../pluginHarnessModelProxy.js';
 import { createPluginEngineRemoteUse } from '../pluginEngineRemoteUseCore.js';
+import { clearSessionProvider, getSessionHostModel } from '../session-provider-store.js';
 import {
   getCachedPluginHarnessModels,
   getPluginEngineResumeSupport,
@@ -331,6 +332,7 @@ describe('plugin engine turn tracking', () => {
       providerId: 'xai',
       model: 'grok-4.6',
     }, 'local-session');
+    expect(getSessionHostModel('local-session')).toBe('grok-4.6');
     expect(spawnHarness).toHaveBeenCalledWith(
       'grok-acp:grok',
       expect.objectContaining({
@@ -438,6 +440,8 @@ describe('plugin engine turn tracking', () => {
       hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
     })).rejects.toThrow('spawn failed');
     expect(closeFailedProxy).toHaveBeenCalledTimes(1);
+    clearSessionProvider('local-session');
+    expect(getSessionHostModel('local-session')).toBeNull();
   });
 
   it('keeps a harness that only pairs with Cindy providers local, even with remote use saved on', async () => {

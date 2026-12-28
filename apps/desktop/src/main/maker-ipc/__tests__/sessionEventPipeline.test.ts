@@ -166,6 +166,7 @@ vi.mock('../../usage/subscriptionCapacityQuota.js', async importOriginal => ({
 }));
 vi.mock('../../maker-host/session-provider-store.js', () => ({
   getSessionProvider: effects.fn('getSessionProvider'),
+  getSessionHostModel: effects.fn('getSessionHostModel'),
   setSessionProvider: vi.fn(),
   clearSessionProvider: vi.fn(),
 }));
@@ -3259,6 +3260,53 @@ describe('usage through the production event pipeline', () => {
         providerId,
         model: 'test-model',
         money: expect.objectContaining({ kind: 'actual-cost', amount: expect.closeTo(0.0012, 10) }),
+      }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('prices and records XD gateway usage with the model pinned by the host proxy', async () => {
+    const h = harness(undefined, 'acp');
+    const providerId = 'acp-plugin:_ns__local__dsh-acp:dsh@xd';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('getSessionHostModel').mockReturnValue('pinned-gateway-model');
+    effects.fn('getGatewayModelPricingForModel').mockResolvedValue({
+      xd: {
+        'pinned-gateway-model': {
+          providerId: 'xd',
+          modelId: 'pinned-gateway-model',
+          currency: 'USD',
+          source: 'gateway',
+          approximate: false,
+          inputPerMtok: 12,
+          outputPerMtok: 24,
+          cacheReadPerMtok: 6,
+        },
+      },
+    });
+    try {
+      recordAcpTurnUsageCore(h.session, event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'default',
+        usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 1 }));
+      await microtasks();
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'acp',
+        model: 'pinned-gateway-model',
+        providerId,
+        attribution: expect.objectContaining({
+          harness: 'plugin:other',
+          provider: 'xd',
+          billingSource: 'cindy-ai',
+        }),
+        money: expect.objectContaining({
+          amount: expect.closeTo(0.0144, 10),
+          currency: 'USD',
+          kind: 'actual-cost',
+        }),
       }));
     } finally {
       await h.dispose();

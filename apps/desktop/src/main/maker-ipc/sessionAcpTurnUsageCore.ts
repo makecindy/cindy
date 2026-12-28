@@ -1,4 +1,4 @@
-import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId, type AgentEvent, type Session } from '@cindy/maker-core';
+import { acpHostProviderIdFromProviderId, type AgentEvent, type Session } from '@cindy/maker-core';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { catalogReferenceModelKey, computeReferencePriceTokensMoney, getModelPriceQuote, resolveCatalogModelReferencePrice } from '../../shared/modelPriceQuote.js';
 import { sumMoneyByCurrency } from '../../shared/regionalMoney.js';
@@ -6,7 +6,7 @@ import { pluginEngineHostProviderIdFromProviderId } from '../../shared/pluginEng
 import { buildTurnUsageDetails } from '../../shared/turnUsageDetails.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
-import { getSessionProvider } from '../maker-host/session-provider-store.js';
+import { getSessionHostModel, getSessionProvider } from '../maker-host/session-provider-store.js';
 import { modelUsageTokenCount } from '../usage/modelUsageDelta.js';
 import { normalizeModelIdForPricing, resolveTurnCost } from '../usage/turnCostCalculator.js';
 import { mayRecordTurnUsage } from '../usage/turnUsageAdmission.js';
@@ -50,6 +50,12 @@ export function recordSessionAcpTurnUsage(
   const parsed = parseAcpTurnUsage(event);
   if (!parsed) return;
   const { isPromptEnd, total, usageDeltas } = parsed;
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(sessionProviderId);
+  const cindyGateway = hostProviderId === 'xd';
+  const hostModel = cindyGateway ? getSessionHostModel(session.id)?.trim() || undefined : undefined;
+  const pricedUsageDeltas = hostModel
+    ? usageDeltas.map(delta => ({ ...delta, model: hostModel }))
+    : usageDeltas;
   const recordedAt = Date.now();
   const at = new Date(recordedAt);
 
@@ -59,27 +65,25 @@ export function recordSessionAcpTurnUsage(
     lastRecordedGeneration.set(session, generation);
   }
 
-  const hostProviderId = pluginEngineHostProviderIdFromProviderId(sessionProviderId);
-  const cindyGateway = hostProviderId === 'xd';
-  const needsGatewayPricing = cindyGateway && usageDeltas.some(delta => delta.model !== 'unknown');
+  const needsGatewayPricing = cindyGateway && pricedUsageDeltas.some(delta => delta.model !== 'unknown');
   const scope = captureDataOwnerBroadcastScope();
   if (!mayRecordTurnUsage()) return;
   const acpProviderId = sessionProviderId ?? undefined;
   const acpProviderName = pluginEngine?.engineName?.trim() || undefined;
 
   const finish = (gatewayPricing: Awaited<ReturnType<typeof getGatewayModelPricingForModel>> | null) => {
-    const registry = usageDeltas.some(delta =>
+    const registry = pricedUsageDeltas.some(delta =>
       delta.model !== 'unknown' && delta.explicitPrice === undefined && !cindyGateway)
       ? getActiveCatalog().modelRegistry
       : undefined;
-    const modelKeys = usageDeltas.map(delta => catalogReferenceModelKey(delta.model, registry));
+    const modelKeys = pricedUsageDeltas.map(delta => catalogReferenceModelKey(delta.model, registry));
     const inputByModel = new Map<string, number>();
-    for (const [index, delta] of usageDeltas.entries()) {
+    for (const [index, delta] of pricedUsageDeltas.entries()) {
       const key = modelKeys[index]!;
       const promptTokens = delta.inputTokensDelta + delta.cacheReadTokensDelta + delta.cacheCreateTokensDelta;
       inputByModel.set(key, (inputByModel.get(key) ?? 0) + promptTokens);
     }
-    const deltas = usageDeltas.map(({ explicitPrice, ...delta }, index) => {
+    const deltas = pricedUsageDeltas.map(({ explicitPrice, ...delta }, index) => {
       let money;
       if (delta.model === 'unknown') {
         money = undefined;
@@ -135,10 +139,10 @@ export function recordSessionAcpTurnUsage(
       void recordSessionTurnSpend(session.id, amount);
     }
     const recordCompanyUsage = isPromptEnd && !session.agentDeviceId ? takeCompanyTurn(session, generation) : undefined;
-    recordCompanyUsage?.(acpCompanyTokens(usageDeltas));
+    recordCompanyUsage?.(acpCompanyTokens(pricedUsageDeltas));
     const fallbackAttribution = cindyGateway
       ? {
-          harness: acpHarnessKeyFromProviderId(sessionProviderId) ?? 'acp',
+          harness: OTHER_PLUGIN,
           provider: 'xd',
           billingSource: 'cindy-ai',
         }
