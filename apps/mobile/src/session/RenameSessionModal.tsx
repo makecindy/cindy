@@ -114,7 +114,7 @@ export function RenameSessionModal({
             }} />}
           </View>
           <TextInput
-            autoFocus
+            autoFocus={editor !== null}
             editable={!saving && !generating}
             maxLength={128}
             onChangeText={changeDraft}

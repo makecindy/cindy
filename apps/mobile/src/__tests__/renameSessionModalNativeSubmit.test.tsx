@@ -9,6 +9,7 @@ const input = vi.hoisted(() => ({
   onChangeText: undefined as undefined | ((value: string) => void),
   onSubmitEditing: undefined as undefined | ((event: { nativeEvent: { text: string } }) => void),
   value: undefined as string | undefined,
+  autoFocus: undefined as boolean | undefined,
 }));
 const modal = vi.hoisted(() => ({
   onRequestClose: undefined as undefined | (() => void),
@@ -27,11 +28,12 @@ vi.mock('react-native', async () => {
     View: view,
     Text: view,
     Pressable: view,
-    TextInput: ({ testID, onChangeText, onSubmitEditing, placeholder, value }: any) => {
+    TextInput: ({ autoFocus, testID, onChangeText, onSubmitEditing, placeholder, value }: any) => {
       if (testID === 'home.renameSession.input') {
         input.onChangeText = onChangeText;
         input.onSubmitEditing = onSubmitEditing;
         input.value = value;
+        input.autoFocus = autoFocus;
       }
       return createElement('input', {
         'data-testid': testID,
@@ -144,6 +146,7 @@ beforeEach(() => {
   input.onChangeText = undefined;
   input.onSubmitEditing = undefined;
   input.value = undefined;
+  input.autoFocus = undefined;
   modal.onRequestClose = undefined;
 });
 
@@ -204,6 +207,17 @@ it('does not save the stale draft when native Done sends an empty final name', a
       input.onSubmitEditing?.({ nativeEvent: { text: '  ' } });
     });
     expect(onSave).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('does not reopen the keyboard while the dialog closes after saving', async () => {
+  const { root, save } = await renderModal(vi.fn());
+  try {
+    expect(input.autoFocus).toBe(true);
+    await act(async () => save().click());
+    expect(input.autoFocus).toBe(false);
   } finally {
     await act(async () => root.unmount());
   }
