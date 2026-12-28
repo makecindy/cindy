@@ -9,7 +9,8 @@ import * as dialogProvider from '@/components/ui/confirm-dialog-provider';
 import en from '@/i18n/locales/en/common.json';
 import { useSharedTaskRecovery } from '../useSharedTaskRecovery';
 import { sharedTaskRecoveryError } from '../../../shared/sharedTaskRecovery';
-import { makerChatStore } from '@/lib/makerChatStore';
+import { makerChatStore, remoteErrorMessageForBanner } from '@/lib/makerChatStore';
+import { remoteInterruption } from '../../../main/remote-agent/__tests__/remoteInterruption.fixture';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 
 afterEach(cleanup);
@@ -143,12 +144,13 @@ it.each([true, false])('offers shared resume recovery and respects acceptance=%s
 });
 
 it.each([
-  [REMOTE_RUN_ENDED_REASON, en.chat.errorBanner.remoteRunEnded],
-  [REMOTE_RUN_MANUAL_RECOVERY_REASON, en.chat.errorBanner.remoteRunManual],
-  ['remote_agent_closed', en.sharedTaskRecovery.reason.unknown],
-])('explains a known interruption without changing the offered choices (%s)', async (errorReason, copy) => {
+  [REMOTE_RUN_ENDED_REASON, 'native', en.chat.errorBanner.remoteRunEnded],
+  [REMOTE_RUN_MANUAL_RECOVERY_REASON, 'manual', en.chat.errorBanner.remoteRunManual],
+  ['remote_agent_closed', 'manual', en.sharedTaskRecovery.reason.unknown],
+] as const)('explains a known interruption without changing the offered choices (%s)', async (errorReason, cause, copy) => {
+  const { message } = await remoteInterruption(cause);
   const h = await setup(false);
-  h.rerender({ ...h.initialProps, active: true, errorReason, error: '[REMOTE_AGENT_UNAVAILABLE] The remote run ended' });
+  h.rerender({ ...h.initialProps, active: true, errorReason, error: remoteErrorMessageForBanner(message) });
   await screen.findByText(en.sharedTaskRecovery.title);
   expect(screen.getByText(text => text.includes(copy))).toBeTruthy();
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: en.sharedTaskRecovery.choose })); });

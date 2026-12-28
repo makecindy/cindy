@@ -9310,8 +9310,9 @@ test('task detail explains an ended remote run without promising recovery that i
   const ws = new Workspace(v => { view = v; });
   ws.state.task = 'task';
   const message = '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.';
-  const live = (errorReason, networkRecoveryWait, locale = 'zh-CN') => {
-    ws.push('maker:input:projection', { error: message, errorReason, networkRecoveryWait, queuePaused: false, pendingQueue: [] });
+  const manual = '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.';
+  const live = (errorReason, networkRecoveryWait, locale = 'zh-CN', error = errorReason === 'remote_agent_manual_recovery' ? manual : message) => {
+    ws.push('maker:input:projection', { error, errorReason, networkRecoveryWait, queuePaused: false, pendingQueue: [] });
     const { reason, rawError, waitingForComputer } = view.taskError;
     return taskErrorTitle(locale, reason, rawError, waitingForComputer);
   };
@@ -9320,6 +9321,8 @@ test('task detail explains an ended remote run without promising recovery that i
   assert.match(live('remote_agent_run_ended', null), /如果没有自动继续，可以手动/);
   assert.match(live('remote_agent_manual_recovery', null), /不会自动继续.*手动/);
   assert.equal(live('remote_agent_closed', wait), '回复未完成');
+  assert.equal(live('remote_agent_run_ended', wait, 'zh-CN', 'Waiting for the remote device to reconnect'), '回复未完成');
+  assert.equal(live('remote_agent_run_ended', null, 'zh-CN', 'The original remote run was cancelled.'), '回复未完成');
   for (const locale of ['en', 'zh-CN', 'zh-TW', 'zh-Hans-x-lzh', 'zh-Hant-x-lzh', 'de', 'es', 'fr', 'ja', 'ko', 'pt-BR', 'pt-PT']) {
     const titles = [live('remote_agent_run_ended', wait, locale), live('remote_agent_run_ended', null, locale), live('remote_agent_manual_recovery', null, locale)];
     assert.equal(new Set(titles).size, 3);

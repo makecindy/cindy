@@ -83,6 +83,7 @@ it('preserves explicit Codex model access denial in live and saved errors', asyn
 
 describe.each(SUPPORTED_LOCALES)('an ended remote run in %s', locale => {
   const ended = '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.';
+  const manual = '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.';
   const expected = (key: string) => {
     expect(i18n.exists(`session.tail.${key}`, { lngs: [locale], fallbackLng: false })).toBe(true);
     return i18n.t(`session.tail.${key}`);
@@ -97,11 +98,28 @@ describe.each(SUPPORTED_LOCALES)('an ended remote run in %s', locale => {
     expect(host.textContent).toContain(expected('remoteRunWaiting'));
     await showLive({ errorReason: REMOTE_RUN_ENDED_REASON });
     expect(host.textContent).toContain(expected('remoteRunEnded'));
-    await showLive({ errorReason: REMOTE_RUN_MANUAL_RECOVERY_REASON });
+    await showLive({ error: manual, errorReason: REMOTE_RUN_MANUAL_RECOVERY_REASON });
     expect(host.textContent).toContain(expected('remoteRunManual'));
     expect(host.textContent).not.toContain(i18n.t('session.remoteError.REMOTE_AGENT_UNAVAILABLE'));
     await showLive({ errorReason: 'remote_agent_closed' });
     expect(host.textContent).toContain(i18n.t('session.remoteError.REMOTE_AGENT_UNAVAILABLE'));
+  });
+
+  it('keeps the original notice when the reason comes without the run-ended code', async () => {
+    await i18n.changeLanguage(locale);
+    for (const [error, networkRecoveryWait] of [
+      ['Waiting for the remote device to reconnect', { expiresAt: Date.now() + 60_000, reason: 'remote-device' }],
+      ['The original remote run was cancelled.', null],
+    ] as const) {
+      await showLive({ error, errorReason: REMOTE_RUN_ENDED_REASON, networkRecoveryWait });
+      const shown = host.textContent;
+      expect(shown).not.toContain(expected('remoteRunWaiting'));
+      expect(shown).not.toContain(expected('remoteRunEnded'));
+      await showLive({ error, networkRecoveryWait });
+      expect(shown).toBe(host.textContent);
+      const saved = (reason?: string) => normalizeRemoteMessages([{ ...row(error), content: JSON.stringify({ message: error, reason }) }])[0]?.body;
+      expect(saved(REMOTE_RUN_ENDED_REASON)).toBe(saved());
+    }
   });
 
   it('keeps the reason in history and the restored banner', async () => {

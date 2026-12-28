@@ -23,8 +23,10 @@ export function remoteRunInterruptionKey(
 ): RemoteRunInterruptionKey | undefined {
   if (reason !== REMOTE_RUN_ENDED_REASON && reason !== REMOTE_RUN_MANUAL_RECOVERY_REASON) return undefined;
   const code = parseAgentErrorCode(message)?.code;
-  if (code && code !== 'REMOTE_AGENT_UNAVAILABLE') return undefined;
-  if (reason === REMOTE_RUN_MANUAL_RECOVERY_REASON) return 'remoteRunManual';
+  if (reason === REMOTE_RUN_MANUAL_RECOVERY_REASON) {
+    return !code || code === 'REMOTE_AGENT_UNAVAILABLE' ? 'remoteRunManual' : undefined;
+  }
+  if (code !== 'REMOTE_AGENT_UNAVAILABLE') return undefined;
   return recoveryWait?.reason === 'remote-device' ? 'remoteRunWaiting' : 'remoteRunEnded';
 }
 
