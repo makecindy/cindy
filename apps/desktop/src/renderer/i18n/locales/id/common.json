@@ -2759,6 +2759,11 @@
         "width": "Lebar konten",
         "hint": "Bagian dari ruang di antara margin obrolan. Panel sempit menyesuaikan otomatis."
       },
+      "draftInputPosition": {
+        "label": "Posisi kolom input di obrolan baru",
+        "center": "Tengah",
+        "bottom": "Bawah"
+      },
       "selectionMenuPlacement": {
         "label": "Posisi menu pemilihan teks",
         "auto": "Otomatis",
@@ -4992,6 +4997,7 @@
         "deleteConfirm": {
           "title": "Hapus penyedia?",
           "description": "Setelah dihapus, Cindy tidak akan lagi memakai “{{name}}”. Riwayat pesan tetap disimpan, dan penyedia bisa ditambahkan lagi nanti.",
+          "sharedDescription": "Setelah dihapus, Cindy tidak akan lagi memakai “{{name}}”. Riwayat pesan tetap disimpan, dan penyedia bisa ditambahkan lagi nanti. Berbagi dengan orang lain juga berhenti, dan kamu perlu membagikannya lagi setelah menambahkannya kembali.",
           "confirm": "Hapus",
           "cancel": "Batal"
         },
@@ -5674,6 +5680,7 @@
         "deleteFromCindy": "Hapus dari Cindy",
         "deleteConfirmTitle": "Hapus Ollama dari Cindy?",
         "deleteConfirmBody": "Ini hanya menghapus koneksi di Cindy. Model yang sudah diunduh di Ollama tetap ada di disk, dan layanannya tidak berhenti.",
+        "deleteConfirmSharedBody": "Ini hanya menghapus koneksi di Cindy. Model yang sudah diunduh di Ollama tetap ada di disk, dan layanannya tidak berhenti. Berbagi dengan orang lain juga berhenti, dan kamu perlu membagikannya lagi setelah menambahkannya kembali.",
         "deleteModel": "Hapus model ini",
         "deleteModelConfirmTitle": "Hapus {{name}}?",
         "deleteModelConfirmBody": "Berkas model yang sudah diunduh akan dihapus dari komputer ini dan juga dari Cindy. Kamu bisa mengunduhnya lagi nanti.",
@@ -29818,6 +29825,16 @@
       "routeSettings": "Pengaturan rute",
       "customEffort": "Kustom",
       "restoreCustomEffort": "Kembali ke kustom"
+    },
+    "recovery": {
+      "exhausted": "Tidak ada model dalam grup ini yang bisa melanjutkan tugas. Coba model lain.",
+      "budget": "Pemulihan otomatis mencapai batas percobaan dan berhenti mengganti model. Anda bisa mencoba lagi secara manual.",
+      "retryLimit": "Batas percobaan ulang untuk sumber ini tercapai",
+      "visited": "Sudah dicoba pada giliran ini",
+      "failed": "Permintaan gagal",
+      "auth": "Masuk kembali",
+      "refused": "Model menolak permintaan",
+      "location": "Lokasi ini tidak tersedia untuk tugas ini"
     },
     "why": {
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",

@@ -2762,6 +2762,11 @@
         "width": "Content width",
         "hint": "A share of the space between the chat margins. Narrow panes adjust automatically."
       },
+      "draftInputPosition": {
+        "label": "New chat input position",
+        "center": "Center",
+        "bottom": "Bottom"
+      },
       "selectionMenuPlacement": {
         "label": "Text selection menu position",
         "auto": "Automatic",
@@ -5006,6 +5011,7 @@
         "deleteConfirm": {
           "title": "Delete provider?",
           "description": "Cindy will no longer use “{{name}}”. Message history is kept, and you can add the provider again later.",
+          "sharedDescription": "Cindy will no longer use “{{name}}”. Message history is kept, and you can add the provider again later. Sharing it with other people stops too, and you’ll need to share it again after adding it back.",
           "confirm": "Delete",
           "cancel": "Cancel"
         },
@@ -5688,6 +5694,7 @@
         "deleteFromCindy": "Remove from Cindy",
         "deleteConfirmTitle": "Remove Ollama from Cindy?",
         "deleteConfirmBody": "This only removes the Cindy connection. Models already downloaded in Ollama stay on disk, and the service keeps running.",
+        "deleteConfirmSharedBody": "This only removes the Cindy connection. Models already downloaded in Ollama stay on disk, and the service keeps running. Sharing it with other people stops too, and you’ll need to share it again after adding it back.",
         "deleteModel": "Delete This Model",
         "deleteModelConfirmTitle": "Delete {{name}}?",
         "deleteModelConfirmBody": "This deletes the downloaded model files from this computer and removes them from Cindy. You can download the model again later.",
@@ -29905,6 +29912,16 @@
       "routeSettings": "Routing settings",
       "customEffort": "Custom",
       "restoreCustomEffort": "Reset to custom"
+    },
+    "recovery": {
+      "exhausted": "No model in this group can take over. Try another model.",
+      "budget": "Automatic recovery reached its retry limit and stopped switching models. You can retry manually.",
+      "retryLimit": "Retry limit reached for this source",
+      "visited": "Already tried this turn",
+      "failed": "Request failed",
+      "auth": "Sign in again",
+      "refused": "The model declined the request",
+      "location": "This session can’t use this location"
     },
     "why": {
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",

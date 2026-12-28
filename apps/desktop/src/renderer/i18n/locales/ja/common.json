@@ -2724,6 +2724,11 @@
         "width": "コンテンツの幅",
         "hint": "チャット欄の左右の余白を除いた幅に対する割合です。狭い欄では自動で調整されます。"
       },
+      "draftInputPosition": {
+        "label": "新規チャットの入力欄の位置",
+        "center": "中央",
+        "bottom": "下部"
+      },
       "selectionMenuPlacement": {
         "label": "テキスト選択メニューの位置",
         "auto": "自動",
@@ -4946,6 +4951,7 @@
         "deleteConfirm": {
           "title": "プロバイダーを削除しますか？",
           "description": "Cindy は「{{name}}」を使用できなくなります。メッセージ履歴は保持され、後から再追加できます。",
+          "sharedDescription": "Cindy は「{{name}}」を使用できなくなります。メッセージ履歴は保持され、後から再追加できます。ほかの人との共有も停止し、再追加したあとは改めて共有する必要があります。",
           "confirm": "削除",
           "cancel": "キャンセル"
         },
@@ -5626,6 +5632,7 @@
         "deleteFromCindy": "Cindy から削除",
         "deleteConfirmTitle": "Cindy から Ollama を削除しますか？",
         "deleteConfirmBody": "Cindy 側の接続だけを削除します。Ollama にダウンロード済みのモデルはディスクに残り、サービスも停止しません。",
+        "deleteConfirmSharedBody": "Cindy 側の接続だけを削除します。Ollama にダウンロード済みのモデルはディスクに残り、サービスも停止しません。ほかの人との共有も停止し、再追加したあとは改めて共有する必要があります。",
         "deleteModel": "このモデルを削除",
         "deleteModelConfirmTitle": "{{name}} を削除しますか？",
         "deleteModelConfirmBody": "このパソコンからダウンロード済みのモデルファイルを削除し、Cindy からも取り除きます。必要ならあとから再ダウンロードできます。",
@@ -29697,6 +29704,16 @@
       "routeSettings": "ルーティング設定",
       "customEffort": "カスタム",
       "restoreCustomEffort": "カスタムに戻す"
+    },
+    "recovery": {
+      "exhausted": "グループ内に引き継げるモデルがありません。別のモデルで再試行してください。",
+      "budget": "自動復旧の試行回数が上限に達したため、モデルの切り替えを停止しました。手動で再試行できます。",
+      "retryLimit": "このソースの再試行回数が上限に達しました",
+      "visited": "このターンで試行済みです",
+      "failed": "リクエストに失敗しました",
+      "auth": "再度ログインしてください",
+      "refused": "モデルがリクエストを拒否しました",
+      "location": "このタスクではこの場所を使用できません"
     },
     "why": {
       "expiringQuota": "残り {{left}}%、{{reset}} にリセットされるため先に使用",

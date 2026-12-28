@@ -141,6 +141,7 @@ import {
   isUnexpectedWorkerStreamEnd,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
+import { retainRecoveryStop } from './terminalTurnErrorSignals.js';
 import type { SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
   accountReplayTarget,
@@ -10739,6 +10740,7 @@ export class AgentInputCoordinator {
     try {
       const recovery = this.states.get(sessionId)?.recovery;
       const hookSignals: InterruptedTurnErrorSignals = { ...signals, message };
+      if (signals) retainRecoveryStop(signals, hookSignals);
       if (signals?.reason === 'codex_reconnect_stalled' && recovery) {
         this.reconnectRecoveries.set(recovery, 'accepted');
         hookSignals.recordReconnectHandoff = handoff => {

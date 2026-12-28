@@ -2724,6 +2724,11 @@
         "width": "콘텐츠 너비",
         "hint": "채팅 영역의 양쪽 여백을 뺀 너비를 기준으로 합니다. 좁은 패널에서는 자동으로 조정됩니다."
       },
+      "draftInputPosition": {
+        "label": "새 채팅 입력창 위치",
+        "center": "가운데",
+        "bottom": "하단"
+      },
       "selectionMenuPlacement": {
         "label": "텍스트 선택 메뉴 위치",
         "auto": "자동",
@@ -4946,6 +4951,7 @@
         "deleteConfirm": {
           "title": "제공자를 삭제할까요?",
           "description": "Cindy에서 “{{name}}”을(를) 사용할 수 없게 됩니다. 메시지 기록은 유지되며 나중에 다시 추가할 수 있습니다.",
+          "sharedDescription": "Cindy에서 “{{name}}”을(를) 사용할 수 없게 됩니다. 메시지 기록은 유지되며 나중에 다시 추가할 수 있습니다. 다른 사람과의 공유도 중지되며, 다시 추가한 뒤에는 새로 공유해야 합니다.",
           "confirm": "삭제",
           "cancel": "취소"
         },
@@ -5626,6 +5632,7 @@
         "deleteFromCindy": "Cindy에서 제거",
         "deleteConfirmTitle": "Cindy에서 Ollama를 제거할까요?",
         "deleteConfirmBody": "Cindy 연결만 제거합니다. Ollama에 이미 받은 모델은 디스크에 남고 서비스도 멈추지 않습니다.",
+        "deleteConfirmSharedBody": "Cindy 연결만 제거합니다. Ollama에 이미 받은 모델은 디스크에 남고 서비스도 멈추지 않습니다. 다른 사람과의 공유도 중지되며, 다시 추가한 뒤에는 새로 공유해야 합니다.",
         "deleteModel": "이 모델 삭제",
         "deleteModelConfirmTitle": "{{name}}을(를) 삭제할까요?",
         "deleteModelConfirmBody": "이 컴퓨터에서 받은 모델 파일을 삭제하고 Cindy에서도 제거합니다. 필요하면 나중에 다시 받을 수 있습니다.",
@@ -29697,6 +29704,16 @@
       "routeSettings": "라우팅 설정",
       "customEffort": "사용자 지정",
       "restoreCustomEffort": "사용자 지정으로 복원"
+    },
+    "recovery": {
+      "exhausted": "이 그룹에 작업을 이어받을 수 있는 모델이 없습니다. 다른 모델로 다시 시도하세요.",
+      "budget": "자동 복구 시도 횟수가 한도에 도달해 모델 전환을 중단했습니다. 수동으로 다시 시도할 수 있습니다.",
+      "retryLimit": "이 소스의 재시도 횟수 한도에 도달했습니다",
+      "visited": "이번 턴에 이미 시도했습니다",
+      "failed": "요청에 실패했습니다",
+      "auth": "다시 로그인하세요",
+      "refused": "모델이 요청을 거부했습니다",
+      "location": "이 작업에서는 이 위치를 사용할 수 없습니다"
     },
     "why": {
       "expiringQuota": "할당량이 {{left}}% 남았고 {{reset}}에 초기화되어 먼저 사용",

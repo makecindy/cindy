@@ -2724,6 +2724,11 @@
         "width": "內容寬度",
         "hint": "依對話區扣除兩側留白後的寬度計算。窄欄會自動調整。"
       },
+      "draftInputPosition": {
+        "label": "新對話輸入框位置",
+        "center": "置中",
+        "bottom": "底部"
+      },
       "selectionMenuPlacement": {
         "label": "選中文字時的選單位置",
         "auto": "自動",
@@ -4946,6 +4951,7 @@
         "deleteConfirm": {
           "title": "刪除供應商？",
           "description": "刪除後，Cindy 將無法再使用「{{name}}」。歷史訊息會保留，之後可以重新新增。",
+          "sharedDescription": "刪除後，Cindy 將無法再使用「{{name}}」。歷史訊息會保留，之後可以重新新增。你分享給別人的使用權限也會一併停止，重新新增後需要再次分享。",
           "confirm": "刪除",
           "cancel": "取消"
         },
@@ -5626,6 +5632,7 @@
         "deleteFromCindy": "從 Cindy 移除",
         "deleteConfirmTitle": "從 Cindy 移除 Ollama？",
         "deleteConfirmBody": "只會移除 Cindy 中的連線。Ollama 裡已下載的模型仍在磁碟上，服務也不會停止。",
+        "deleteConfirmSharedBody": "只會移除 Cindy 中的連線。Ollama 裡已下載的模型仍在磁碟上，服務也不會停止。你分享給別人的使用權限也會一併停止，重新新增後需要再次分享。",
         "deleteModel": "刪除此模型",
         "deleteModelConfirmTitle": "刪除 {{name}}？",
         "deleteModelConfirmBody": "會從這台電腦刪除已下載的模型檔案，Cindy 裡也會一併移除。需要時可以重新下載。",
@@ -29696,6 +29703,16 @@
       "routeSettings": "智慧路由設定",
       "customEffort": "自訂",
       "restoreCustomEffort": "恢復自訂"
+    },
+    "recovery": {
+      "exhausted": "群組內沒有可接手的模型。可以換個模型再試。",
+      "budget": "自動復原次數已達上限，已停止切換。可以手動重試。",
+      "retryLimit": "此來源已達重試上限",
+      "visited": "本輪已試過",
+      "failed": "請求失敗",
+      "auth": "需要重新登入",
+      "refused": "模型拒絕了請求",
+      "location": "目前的任務無法使用此位置"
     },
     "why": {
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",
