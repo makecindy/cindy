@@ -1116,3 +1116,64 @@ describe('git-review stageOps', () => {
     });
   });
 });
+
+describe('git-review discard of root names that begin with two dots', () => {
+  const write = async (gitPath: string, body: string) => {
+    const full = path.join(repoPath, gitPath);
+    await fs.mkdir(path.dirname(full), { recursive: true });
+    await fs.writeFile(full, body);
+  };
+  const discard = async (gitPath: string) =>
+    applyFileBatch(scope(), await status(), 'discard', [{ path: gitPath, oldPath: null, source: 'unstaged' }]);
+
+  it.each(['..notes', '..dir/a.txt', '..notes/a.txt'])('restores tracked %s after an edit or a deletion', async (gitPath) => {
+    await write(gitPath, 'committed\n');
+    await runGit(['add', '--', gitPath], { cwd: repoPath });
+    await runGit(['commit', '--no-gpg-sign', '-m', 'dot-dot name'], { cwd: repoPath });
+    const full = path.join(repoPath, gitPath);
+
+    await write(gitPath, 'edited\n');
+    expect((await discard(gitPath)).failed).toEqual([]);
+    expect(await fs.readFile(full, 'utf8')).toBe('committed\n');
+
+    await fs.rm(full);
+    expect((await discard(gitPath)).failed).toEqual([]);
+    expect(await fs.readFile(full, 'utf8')).toBe('committed\n');
+  });
+
+  it.each(['..notes', '..dir/a.txt'])('deletes untracked %s', async (gitPath) => {
+    await write(gitPath, 'loose\n');
+
+    expect((await discard(gitPath)).failed).toEqual([]);
+    await expect(fs.lstat(path.join(repoPath, gitPath))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each([false, true])('refuses forged status paths that leave the repository (untracked: %s)', async (isUntracked) => {
+    const outside = `${repoPath}-outside.txt`;
+    const name = path.basename(outside);
+    await fs.writeFile(outside, 'keep\n');
+    await write('file.txt', 'edited\n');
+    const current = await status();
+    const escapes = [
+      `../${name}`,
+      `missing/../../${name}`,
+      'missing/../..',
+      outside,
+      ...(process.platform === 'win32' ? [`..\\${name}`] : []),
+    ];
+    try {
+      for (const gitPath of escapes) {
+        const forged = { ...current, files: [{ ...current.files[0]!, path: gitPath, oldPath: null, isUntracked }] };
+        const summary = await applyFileBatch(scope(), forged, 'discard', [{ path: gitPath, oldPath: null, source: 'unstaged' }]);
+
+        expect(summary.succeeded).toEqual([]);
+        expect(summary.failed[0]?.error).toMatch(isUntracked
+          ? /^invalid untracked path$/
+          : /^(refusing to modify path outside repository|invalid git path): /);
+        expect(await fs.readFile(outside, 'utf8')).toBe('keep\n');
+      }
+    } finally {
+      await fs.rm(outside, { force: true });
+    }
+  });
+});

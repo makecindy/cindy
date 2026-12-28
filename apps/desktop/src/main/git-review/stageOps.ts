@@ -97,7 +97,7 @@ function toRepoFsPath(repoRoot: string, gitPath: string): string {
   }
   const abs = path.resolve(repoRoot, ...gitPath.split('/'));
   const rel = path.relative(repoRoot, abs);
-  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+  if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new GitReviewStageError(`refusing to modify path outside repository: ${gitPath}`);
   }
   return abs;
