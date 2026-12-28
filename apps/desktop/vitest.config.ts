@@ -72,6 +72,7 @@ export default defineConfig({
     },
     setupFiles: [
       './src/test/vitest/user-data-dir-setup.ts',
+      './src/test/vitest/event-loop-yield-setup.ts',
       './src/test/vitest/jsdom-teardown-setup.ts',
     ],
     testTimeout: process.platform === 'win32' ? 60_000 : 5_000,

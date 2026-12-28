@@ -14873,6 +14873,12 @@
       "terminateConfirmDescription": "Dadurch wird der Agent-Prozess zwangsweise beendet. Alle Aufgaben, die diesen Prozess verwenden, werden unterbrochen. Sende eine weitere Nachricht in einer betroffenen Aufgabe, um wieder einen Agent zu starten.",
       "terminated": "Prozess {{name}} gestoppt",
       "terminateFailed": "Dieser Prozess konnte nicht gestoppt werden – möglicherweise wurde er bereits beendet. Die Liste wird bei der nächsten Erfassung aktualisiert.",
+      "running": "Aktiv",
+      "idle": "Inaktiv",
+      "shared": "Gemeinsame Dienste",
+      "openSession": "Aufgabe öffnen",
+      "unavailable": "Aufgabe nicht verfügbar",
+      "trend": "Spitzen in 5 Min.",
       "sessionDetail": "Aufgabe: {{title}}"
     }
   },
@@ -25509,6 +25515,8 @@
       "usageDiagnosisAgentDescription": "Dadurch wird eine neue Aufgabe erstellt und die Eingabe mit Statistiken und Transkriptindizes gefüllt. Sie wird nicht automatisch gesendet.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "Plugin-Engine",
       "usageDiagnosisCancel": "Abbrechen",
       "usageCurrentCount": "Aktuelle Version, 30 Tage",
       "usageTotalCount": "Letzte 30 Tage",

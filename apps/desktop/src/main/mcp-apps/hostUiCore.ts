@@ -17,7 +17,36 @@ export interface PluginUiActionTarget {
   onClosed(closed: () => void): () => void;
 }
 
-export function createPluginUiActions() {
+export interface PluginUiHold {
+  held(): boolean;
+  generation(): number;
+}
+
+const HOLD_CHECK_MS = 1_000;
+const AFTER_HOLD_MS = 5_000;
+
+function startDeadline(ms: number, expire: () => void, hold?: PluginUiHold): () => void {
+  let left = ms;
+  let seen = hold?.generation();
+  let timer: NodeJS.Timeout;
+  const arm = () => {
+    const step = hold ? Math.min(left, HOLD_CHECK_MS) : left;
+    timer = setTimeout(() => {
+      const generation = hold?.generation();
+      if (hold?.held() || generation !== seen) {
+        seen = generation;
+        left = Math.max(left, AFTER_HOLD_MS);
+      } else left -= step;
+      if (left > 0) arm();
+      else expire();
+    }, step);
+    timer.unref();
+  };
+  arm();
+  return () => clearTimeout(timer);
+}
+
+export function createPluginUiActions(hold?: PluginUiHold) {
   const replies = new Map<string, Reply>();
   return {
     finish(caller: string, id: string, result: unknown, error?: string): void {
@@ -34,7 +63,7 @@ export function createPluginUiActions() {
           if (!active) return;
           active = false;
           replies.delete(requestId);
-          clearTimeout(timer);
+          stopDeadline();
           signal.removeEventListener('abort', abort);
           offClosed();
           if (observe) {
@@ -45,13 +74,12 @@ export function createPluginUiActions() {
           if (!active) return;
           if (error) { cleanup(); reject(new Error(error)); return; }
           try { observe?.(value); } catch (failure) { cleanup(); reject(failure); return; }
-          clearTimeout(timer);
+          stopDeadline();
           if (!observe) cleanup();
           resolve(value);
         };
         const abort = () => finish(undefined, 'MCP_APP_ACTION_CANCELLED');
-        const timer = setTimeout(() => finish(undefined, 'MCP_APP_ACTION_TIMEOUT'), timeoutMs);
-        timer.unref();
+        const stopDeadline = startDeadline(timeoutMs, () => finish(undefined, 'MCP_APP_ACTION_TIMEOUT'), hold);
         replies.set(requestId, { caller: target.caller, finish });
         signal.addEventListener('abort', abort, { once: true });
         const offClosed = target.onClosed(abort);
