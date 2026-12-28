@@ -3383,6 +3383,83 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     }
   });
 
+  it.each(['abort', 'signal'] as const)('reclaims pending steers when rewind accept replay is cancelled via %s', async (mode) => {
+    const { agent, handle, workingDir } = await startRewindableSession();
+    const session = new Session({
+      id: `stop-accept-steer-${mode}`,
+      agentKind: 'claude-code',
+      workDir: workingDir,
+      handle,
+      capabilities: agent.capabilities,
+      logger: createNoopLogger(),
+      turnStallMs: 0,
+    });
+    const events: AgentEvent[] = [];
+    session.onEvent(event => events.push(event));
+    const blocked = createFakeQuery();
+    const retry = createFakeQuery();
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    let failures = 5;
+    let waiting = false;
+    blocked.applyFlagSettings.mockImplementation(async () => {
+      if (failures-- > 0) throw new Error('temporary replay failure');
+      waiting = true;
+      await hold;
+    });
+    const controller = new AbortController();
+    let sending: ReturnType<Session['send']> | Promise<void> | undefined;
+    try {
+      await session.commitRewindFiles('user-uuid-1', 'assistant-uuid-1');
+      sdkMock.query.mockImplementationOnce(() => {
+        void session.setModel('claude-sonnet-5');
+        return blocked;
+      }).mockReturnValue(retry);
+      sending = mode === 'abort'
+        ? session.send('stop before dispatch')
+        : handle.send({ type: 'user', content: 'stop before dispatch' }, { signal: controller.signal });
+      await vi.waitFor(() => expect(waiting).toBe(true));
+      const rebuilt = sdkMock.query.mock.calls[1][0];
+      if (mode === 'abort') {
+        await session.steer('steered during accept', { messageUuid: 'steer-accept-1' });
+        expect(rebuilt.prompt.pending).toBe(1);
+        await session.abort();
+        await expect(sending).resolves.toEqual({ accepted: false, reason: 'cancelled-before-dispatch' });
+      } else {
+        await handle.steer!({ type: 'user', content: 'steered during accept' }, { messageUuid: 'steer-accept-1' });
+        expect(rebuilt.prompt.pending).toBe(1);
+        controller.abort();
+        await expect(sending).rejects.toThrow('Claude send cancelled before acceptance');
+      }
+      await vi.waitFor(() => {
+        expect(events.some(event => event.type === 'done'
+          && (event.data as { reason?: string }).reason === 'send_cancelled_before_acceptance')).toBe(true);
+      });
+      const discarded = events.flatMap(event =>
+        (event.data as { discardedSteerMessageUuids?: string[] } | undefined)?.discardedSteerMessageUuids ?? [],
+      );
+      expect(discarded).toEqual(['steer-accept-1']);
+      expect(blocked.close).toHaveBeenCalledOnce();
+      expect(blocked.interrupt).not.toHaveBeenCalled();
+      expect(rebuilt.prompt.pending).toBe(0);
+
+      await expect(session.send('retry')).resolves.toEqual({ accepted: true });
+      const { options, prompt } = sdkMock.query.mock.calls[2][0];
+      expect(options).toMatchObject({
+        resume: rebuilt.options.resume,
+        resumeSessionAt: 'assistant-uuid-1',
+        forkSession: true,
+      });
+      const inputs = prompt[Symbol.asyncIterator]();
+      expect(prompt.pending).toBe(1);
+      expect((await inputs.next()).value.message.content).toBe('retry');
+    } finally {
+      release();
+      await Promise.resolve(sending).catch(() => undefined);
+      await session.close();
+    }
+  });
+
   it('cancels a post-rebuild send if Stop arrives during accept replay', async () => {
     const { handle } = await startRewindableSession();
     const events: AgentEvent[] = [];

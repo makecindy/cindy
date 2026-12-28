@@ -4863,6 +4863,27 @@ export class ClaudeCodeAgent extends BaseAgent {
     const stopRetiringQueries = new WeakSet<Query>();
     let lastSteerTurnGeneration: number | null = null;
     let unconsumedSteeredMessageUuids: string[] = [];
+    const takeDiscardedSteerDoneData = (): Record<string, unknown> | undefined => {
+      if (unconsumedSteeredMessageUuids.length === 0) return undefined;
+      const discardedSteerMessageUuids = unconsumedSteeredMessageUuids;
+      unconsumedSteeredMessageUuids = [];
+      return { discardedSteerMessageUuids };
+    };
+    const emitDiscardedSteersStatusIfNeeded = (
+      steerDoneData: Record<string, unknown> | undefined,
+    ): void => {
+      if (!steerDoneData) return;
+      eventQueue.push({
+        type: 'status',
+        data: {
+          status: 'Done',
+          ...claudeDoneUsageSnapshot(usageTracker, !!configuredResumeSessionId),
+          isRunning: false,
+          ...steerDoneData,
+        },
+        source: 'claude-code',
+      });
+    };
     let lastTopLevelApiMessageId: string | null = null;
     let requestingSteers: { uuids: string[]; afterApiMessageId: string | null } | null = null;
     const canceledQueryClosePromises = new WeakMap<Query, Promise<void>>();
@@ -6887,6 +6908,8 @@ export class ClaudeCodeAgent extends BaseAgent {
             restoreBridgeAutoCompactSnapshot('bridge_send_abandoned');
             autoCompactController?.onCompactCanceled('bridge_send_abandoned');
             const suppressedDoneData = takeBridgeSuppressedDoneData();
+            const steerDoneData = takeDiscardedSteerDoneData();
+            lastSteerTurnGeneration = null;
             clearBridgeState();
             inputQueue.clear();
             try {
@@ -6902,7 +6925,10 @@ export class ClaudeCodeAgent extends BaseAgent {
             clearPendingTools();
             acceptingRebuiltSend = false;
             preserveBridgeRetryTarget(abandonedBridgeKind, abandonedRewindResumeAt);
-            emitTurnBoundary('bridge_send_abandoned', suppressedDoneData);
+            emitTurnBoundary(
+              'bridge_send_abandoned',
+              steerDoneData ? { ...(suppressedDoneData ?? {}), ...steerDoneData } : suppressedDoneData,
+            );
             rollbackUnacceptedFork?.();
             return;
           }
@@ -6914,6 +6940,9 @@ export class ClaudeCodeAgent extends BaseAgent {
             reason,
             error: error === undefined ? undefined : String(error),
           });
+          const queryCanceled = canceledBridgeQueries.has(q) || Boolean(rollbackUnacceptedFork);
+          const steerDoneData = queryCanceled ? takeDiscardedSteerDoneData() : undefined;
+          if (queryCanceled) lastSteerTurnGeneration = null;
           turnInFlight = false;
           sendInAcceptPhase = false;
           turnState.interruptRequested = false;
@@ -6921,7 +6950,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           acceptingRebuiltSend = false;
           clearUpstreamResponseIdle();
           if (stopTerminalEmittedGeneration !== turnState.generation) {
-            emitTurnBoundary(reason);
+            emitTurnBoundary(reason, steerDoneData);
+          } else {
+            emitDiscardedSteersStatusIfNeeded(steerDoneData);
           }
           rollbackUnacceptedFork?.();
         }
@@ -6991,6 +7022,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               canceledBridgeQueries.add(rebuiltQuery);
               recordCanceledQueryClose(rebuiltQuery, 'unaccepted fork');
             }
+            inputQueue.clear();
             inputQueue.end();
             sdkSessionId = forkSourceId;
             unacceptedForks.delete(rebuiltQuery);
@@ -7272,6 +7304,9 @@ export class ClaudeCodeAgent extends BaseAgent {
         clearPendingTools();
         activeRewindReplay?.abort();
         if (canceledBridgeQueries.has(q)) {
+          const steerDoneData = takeDiscardedSteerDoneData();
+          lastSteerTurnGeneration = null;
+          emitDiscardedSteersStatusIfNeeded(steerDoneData);
           log.debug('abort ignored because bridge query was already canceled');
           return;
         }
@@ -7328,27 +7363,6 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
         const stopRequests = stopRunningWakeBackgroundTasks('user_stop');
         const hasPendingSteeredInput = lastSteerTurnGeneration !== null;
-        const takeDiscardedSteerDoneData = (): Record<string, unknown> | undefined => {
-          if (unconsumedSteeredMessageUuids.length === 0) return undefined;
-          const discardedSteerMessageUuids = unconsumedSteeredMessageUuids;
-          unconsumedSteeredMessageUuids = [];
-          return { discardedSteerMessageUuids };
-        };
-        const emitDiscardedSteersStatusIfNeeded = (
-          steerDoneData: Record<string, unknown> | undefined,
-        ): void => {
-          if (!steerDoneData) return;
-          eventQueue.push({
-            type: 'status',
-            data: {
-              status: 'Done',
-              ...claudeDoneUsageSnapshot(usageTracker, !!configuredResumeSessionId),
-              isRunning: false,
-              ...steerDoneData,
-            },
-            source: 'claude-code',
-          });
-        };
         if (hasPendingSteeredInput) {
           void settleWakeStopRequests(stopRequests);
           const cancelledQuery = q;
