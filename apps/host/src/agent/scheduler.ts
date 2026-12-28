@@ -46,6 +46,7 @@ import { shouldApplyExclusiveProviderRerouteLive, verdictForModelRouteWithProvid
 import { readScheduleRouteCopyCapabilities, resolveDefaultScheduleRouteFromProviders } from '../../../desktop/src/main/maker-host/schedulerModelRouteCore.js';
 import { createImText } from '../../../desktop/src/main/im/shared/imTextCore.js';
 import { createTurnRetryNotices } from '../../../desktop/src/main/im/shared/turnRetryNoticeCore.js';
+import type { createHostRuntimeSelection } from './runtime-selection.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { dialogueWorkspaceRoots } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { getSessionRowSnapshot } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
@@ -113,6 +114,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   applyPiModelSelectionUnderLock(assertWritable: () => void, ...args: Parameters<ApplyPiModelSelection>): ReturnType<ApplyPiModelSelection>;
   readAutoReviewHistory: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['readAutoReviewHistory']>;
   readSessionRuntimeProfile: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['readSessionRuntimeProfile']>;
+  boundModel?(): Pick<ReturnType<typeof createHostRuntimeSelection>, 'useScheduledModel' | 'prepareScheduledModelPreferences'>;
   prepareBoundTaskForSend?(sessionId: string, options: {
     signal?: AbortSignal; modelOverride: boolean; assertCurrent(): void;
   }): Promise<void>;
@@ -128,6 +130,8 @@ export interface HostSchedulerPorts extends TaskPorts {
     captureHome(botId: string): Promise<{ assertCurrent(): void } | 'elsewhere' | null>;
   };
   provisionDedicatedSession?: SchedulerMcpDeps['provisionDedicatedSession'];
+  pluginEventSources?: SchedulerMcpDeps['pluginEventSources'];
+  webhookStatus?: SchedulerMcpDeps['webhookStatus'];
   readyWaitMs?: number;
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   getGroupChatService?: () => GroupChatAgentService | null | undefined;
@@ -311,6 +315,13 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           guardRecoveryWrite(assertWritable =>
             ports.workingDirectory.recoverMissingWorkingDir(sessionId, workingDir, { assertWritable })),
       });
+      const useBoundModel: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['applyQueuedModelSelection']> =
+        (sessionId, selection, signal, assertModelCurrent) => {
+          const check = () => { assertFireWritable(); signal?.throwIfAborted(); assertModelCurrent?.(); };
+          check();
+          if (!ports.boundModel) throw new Error('Scheduled model selection is not available');
+          return ports.boundModel().useScheduledModel(sessionId, selection, { signal, check });
+        };
       const notifier = { async notify() {} };
       return {
         notifier,
@@ -335,7 +346,14 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           },
           readAutoReviewHistory: ports.readAutoReviewHistory,
           readSessionRuntimeProfile: ports.readSessionRuntimeProfile,
-          async acquirePendingAgentSwitch(sessionId, signal, selection, scheduledModelOverride) {
+          ...(ports.boundModel ? {
+            applyQueuedModelSelection: useBoundModel,
+            async prepareModelPreferences(sessionId: string, override: boolean, modelGroupId: string | null = null) {
+              assertFireWritable();
+              await ports.boundModel!().prepareScheduledModelPreferences(sessionId, override, modelGroupId, assertFireWritable);
+            },
+          } : {}),
+          async acquirePendingAgentSwitch(sessionId, signal, selection, scheduledModelOverride, assertModelCurrent) {
             if (selection) {
               throw new Error('Bound scheduled model selection must be rejected before saving');
             }
@@ -344,10 +362,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
             try {
               assertFireWritable();
               await ports.prepareBoundTaskForSend?.(sessionId, {
-                signal, modelOverride: scheduledModelOverride === true, assertCurrent: assertFireWritable,
+                signal, modelOverride: !!selection || scheduledModelOverride === true, assertCurrent: assertFireWritable,
               });
               assertFireWritable();
-              return release;
+              return selection
+                ? { release, selection: await useBoundModel(sessionId, selection, signal, assertModelCurrent) } : release;
             } catch (error) {
               release();
               throw error;
@@ -583,16 +602,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     ...(projects ? {
       getTeammateProjectState: ownTeammateProjectState,
       supportsProjectDesktopNotification: supportsScheduleDesktopNotification,
-      async validateScheduleModel(schedule) {
-        if (schedule.source !== 'project' || !schedule.workingDir || !schedule.projectConfigId ||
-          schedule.model?.trim() || (!schedule.targetSessionId && !schedule.persistentSession)) return;
-        const assertOwner = captureScheduledOwnerGuard();
-        const inherits = await host.getProjectAutomationLoader()
-          .followsTeammateModel(schedule.workingDir, schedule.projectConfigId);
-        assertOwner();
-        assertActive();
-        if (inherits) throwIpcError('INVALID_PARAMS', formatScheduleUnsupportedMessage('bound-model-selection'));
-      },
       async validateProjectSchedule(schedule, config) {
         const assertOwner = captureScheduledOwnerGuard();
         const project = await readOwnTeammateProject(schedule.workingDir);
@@ -872,8 +881,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     mcp: {
       getScheduler, listModels, supportsScheduleDesktopNotification, hookScript,
       ...(ports.provisionDedicatedSession ? { provisionDedicatedSession: ports.provisionDedicatedSession } : {}),
+      ...(ports.pluginEventSources ? { pluginEventSources: ports.pluginEventSources } : {}),
+      ...(ports.webhookStatus ? { webhookStatus: ports.webhookStatus } : {}),
     } satisfies
-      Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>,
+      Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession' | 'pluginEventSources' | 'webhookStatus'>,
     resumeInterruptedScheduleRun(sessionId: string, enqueuePrompt: Parameters<typeof host.resumeInterruptedScheduleRun>[1]) {
       if (stopping || !host.getSchedulerIfInitialized()) return null;
       assertActive();

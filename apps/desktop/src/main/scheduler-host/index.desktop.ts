@@ -223,7 +223,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         if (deviceId) {
           return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId, { forAdmission: true }));
         }
-        return admitPluginEngineSwitchTarget(target, await listPluginEngineViewsForAdmission(target.providerId), readModelDisableOverrides(),
+        return admitPluginEngineSwitchTarget(target, await listPluginEngineViewsForAdmission(target.providerId, target.model), readModelDisableOverrides(),
           pluginEngineSettingsOf);
       },
       schedulerQueue: {

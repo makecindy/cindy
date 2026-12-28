@@ -654,6 +654,7 @@ describe('shared task workdir watch', () => {
       const ownCall = transport.sendPush.mock.calls.find(
         (call) => call[0] === 'own-task' && call[1] === 'local-db:sessions:patched',
       );
+      expect(spy).toHaveBeenCalledWith('acp-plugin:cindy-antigravity-acp:agy', 'gemini-neon');
       expect(guestCall?.[2]).toMatchObject({
         sessionId: 'task-a',
         patch: {

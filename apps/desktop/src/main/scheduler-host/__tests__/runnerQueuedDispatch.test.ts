@@ -8204,4 +8204,159 @@ describe('queued one-shot explicit cross-harness and cross-device model selectio
     await acceptance;
     expect(applyQueuedModelSelection).not.toHaveBeenCalled();
   });
+
+  type BoundTaskStep = 'follow' | 'switch' | 'finish' | 'message' | 'pick' | 'pick for later' | 'fallback' | 'nothing saved' | 'companion change';
+  it.each<[string, BoundTaskStep[], number, 'sent' | 'stopped']>([
+    ['nothing else happens', [], 0, 'sent'],
+    ['another automation takes the task back to its own model first', ['follow'], 1, 'sent'],
+    ['another automation switches the task to a different model first', ['switch'], 1, 'sent'],
+    ['another automation is due but the queue already moved this prompt to a fallback model', ['follow', 'fallback'], 0, 'sent'],
+    ['a message puts the task back on its own model', ['message'], 1, 'sent'],
+    ['the person picks another model', ['pick'], 0, 'stopped'],
+    ['the person picks another model after another automation finished', ['follow', 'finish', 'pick'], 0, 'stopped'],
+    ['the person picks another model with another automation in line', ['follow', 'pick'], 0, 'stopped'],
+    ['another automation switches the task the person moved to another model', ['pick', 'switch'], 0, 'stopped'],
+    ['the person picks a model for later while another automation has the task', ['switch', 'pick for later'], 1, 'sent'],
+    ['no original model had to be saved', ['nothing saved'], 0, 'sent'],
+    ['a companion model change is still pending with another automation in line', ['follow', 'companion change'], 0, 'stopped'],
+  ])('a one-off that already switched the task keeps its model until dispatch when %s', async (_event, steps, reapplied, result) => {
+    const own = { agentKind: 'claude-code' as const, model: 'claude-opus-4-6', providerId: null };
+    const chosen = { agentKind: 'claude-code' as const, model: 'claude-sonnet-chosen', providerId: 'chosen-source' };
+    const other = 'claude-haiku-other';
+    const picked = { ...own, model: 'picked-model' };
+    let saved: string | null = null;
+    const { session, emit } = createSessionHarness(async () => ({ accepted: true }));
+    const moveTo = (route: { model: string; providerId: string | null }, scheduledModelBaseline: string | null) => {
+      saved = scheduledModelBaseline;
+      Object.assign(session, { model: route.model });
+      mocks.getSessionProvider.mockReturnValue(route.providerId);
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'cc', model: route.model,
+        providerId: route.providerId, agentDeviceId: null, scheduledModelBaseline, userSendAt: null });
+    };
+    moveTo(own, null);
+    let scopes = 0;
+    const lend = (route: { model: string; providerId: string | null }) => moveTo(route, saved ?? JSON.stringify({
+      ...own, model: session.model, scopeId: `scope-${++scopes}`, agentDeviceId: null, effort: null, fastMode: false }));
+    let held = 0;
+    const apply = vi.fn<NonNullable<MakerScheduleRunnerDeps['applyQueuedModelSelection']>>(async (_id, selection) => {
+      lend(selection);
+      return selection;
+    });
+    const queue = createQueueHarness({ busy: false });
+    const enqueue = queue.deps.enqueuePrompt;
+    queue.deps.enqueuePrompt = async request => {
+      expect(held).toBe(0);
+      return enqueue(request);
+    };
+    const { runner } = createRunnerHarness(session, queue.deps, {
+      acquirePendingAgentSwitch: async (_id, _signal, selection) => {
+        held++;
+        const release = () => { held--; };
+        if (selection && steps.includes('nothing saved')) moveTo(selection, null);
+        else if (selection) lend(selection);
+        else if (saved) moveTo(JSON.parse(saved), null);
+        return selection ? { release, selection } : release;
+      },
+      applyQueuedModelSelection: apply,
+    });
+    const permissions = { permissionMode: 'ask' as const, planMode: false };
+    const dispatch = async (index: number, reason?: 'model-switched') => {
+      const request = queue.enqueueCalls[index]!;
+      request.onQueuedPermissions?.(permissions);
+      try { await request.onPreparing?.(reason); }
+      catch (error) { request.onPreparationFailed?.(error); return; }
+      await Promise.resolve(request.onAccepted(permissions)).catch(error => {
+        if (!(error instanceof AcceptedCallbackDispatchCancelled)) throw error;
+      });
+    };
+    const finish = (index: number) => emit({ type: 'done', data: { text: `done ${index}` }, source: 'claude-code',
+      turnOrigin: queue.enqueueCalls[index]!.origin });
+    const first = runner.fire(heartbeatSchedule({ recurring: false, modelAgentKind: 'claude-code', modelAgentDeviceId: '', ...chosen }), createFireContext());
+    void first.catch(() => {});
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    let second: ReturnType<typeof runner.fire> | undefined;
+    for (const step of steps) {
+      if (step === 'follow' || step === 'switch') {
+        second = runner.fire(heartbeatSchedule({ id: 'schedule-other', recurring: false,
+          ...(step === 'switch' ? { modelAgentKind: 'claude-code', model: other, providerId: 'other-source' } : {}) }), { ...createFireContext(), runId: 'run-other' });
+        await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(2));
+        expect(session.model).toBe(step === 'switch' ? other : own.model);
+      }
+      if (step === 'finish') {
+        await dispatch(1);
+        finish(1);
+        await expect(second).resolves.toMatchObject({ sessionId: SESSION_ID });
+        second = undefined;
+      }
+      if (step === 'message') moveTo(own, null);
+      if (step === 'pick') moveTo(picked, null);
+      if (step === 'companion change') moveTo(picked, JSON.stringify({
+        ...own, pendingBotProfileVersion: 2, scopeId: 'scope-companion', agentDeviceId: null, effort: null, fastMode: false }));
+      if (step === 'pick for later') moveTo({ model: session.model, providerId: 'other-source' }, JSON.stringify({ ...JSON.parse(saved!), ...picked }));
+      if (step === 'fallback') moveTo(chosen, JSON.stringify({ ...own, scopeId: 'scope-fallback', agentDeviceId: null, effort: null, fastMode: false }));
+    }
+    const beforeDispatch = session.model;
+
+    await dispatch(0, steps.includes('fallback') ? 'model-switched' : undefined);
+
+    expect(apply).toHaveBeenCalledTimes(reapplied);
+    if (result === 'stopped') {
+      await expect(first).rejects.toThrow('Scheduled model route changed before queued dispatch');
+      expect(session.model).toBe(beforeDispatch);
+    } else {
+      expect(session.model).toBe(chosen.model);
+      finish(0);
+      await expect(first).resolves.toMatchObject({ sessionId: SESSION_ID });
+    }
+    if (second) {
+      await dispatch(1);
+      if (steps.includes('switch')) expect(session.model).toBe(other);
+      finish(1);
+      await expect(second).resolves.toMatchObject({ sessionId: SESSION_ID });
+    }
+    expect(held).toBe(0);
+  });
+
+  it.each([
+    ['another automation', true, 'applied'],
+    ['a message returning to its own model', true, 'applied'],
+    ['the person, with another automation in line', true, 'deferred'],
+    ['the person, with no other automation', false, 'deferred'],
+  ] as const)('a one-off waiting for its model meets an Agent replaced by %s', async (by, overlaps, result) => {
+    const own = { agentKind: 'claude-code' as const, model: 'claude-opus-4-6', providerId: null };
+    const chosen = { agentKind: 'claude-code' as const, model: 'claude-sonnet-chosen', providerId: 'chosen-source' };
+    const { session } = createSessionHarness(async () => ({ accepted: true }));
+    const moveTo = (route: { agentKind: string; model: string; providerId: string | null }, scheduledModelBaseline: string | null) =>
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: route.agentKind === 'claude-code' ? 'cc' : route.agentKind,
+        model: route.model, providerId: route.providerId, agentDeviceId: null, scheduledModelBaseline, userSendAt: null });
+    moveTo(own, null);
+    const queue = createQueueHarness({ busy: true });
+    const apply = vi.fn<NonNullable<MakerScheduleRunnerDeps['applyQueuedModelSelection']>>(async () => {
+      throw new ScheduledModelSelectionBusyError('stop here');
+    });
+    const { runner, replaceLiveSession } = createRunnerHarness(session, queue.deps, {
+      acquirePendingAgentSwitch: async () => { throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn'); },
+      applyQueuedModelSelection: apply,
+    });
+    const schedule = { recurring: false, modelAgentKind: 'claude-code' as const, modelAgentDeviceId: '', ...chosen };
+    const first = runner.fire(heartbeatSchedule(schedule), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    const others = new AbortController();
+    if (overlaps) {
+      void runner.fire(heartbeatSchedule({ ...schedule, id: 'schedule-other' }), { ...createFireContext(), runId: 'run-other', signal: others.signal }).catch(() => {});
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(2));
+    }
+    replaceLiveSession({ ...session } as Session);
+    const lent = JSON.stringify({ ...own, scopeId: 'scope', agentDeviceId: null, effort: null, fastMode: false });
+    if (by === 'another automation') moveTo({ agentKind: 'codex', model: 'other-model', providerId: 'other-source' }, lent);
+    else if (by.startsWith('the person')) moveTo({ agentKind: 'codex', model: 'picked-model', providerId: 'picked-source' }, null);
+    const request = queue.enqueueCalls[0]!;
+    request.onQueuedPermissions?.({ permissionMode: 'ask', planMode: false });
+    await request.onPreparing?.().catch(error => request.onPreparationFailed?.(error));
+
+    expect(apply).toHaveBeenCalledTimes(result === 'applied' ? 1 : 0);
+    if (result === 'deferred') await expect(first).resolves.toMatchObject({ deferred: true, deferReason: 'routine-dispatch-invalidated' });
+    else await expect(first).rejects.toThrow('SESSION_RUNNING');
+    others.abort();
+  });
 });

@@ -7,6 +7,7 @@ import {
   isExplicitRemoteNotFoundError,
   isRemotePrecreatedWorktreeCleanupPendingError,
   precreateRemoteDraftWorktree,
+  releaseActiveRemotePrecreatedWorktree,
 } from './remotePrecreatedWorktree';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
@@ -582,18 +583,26 @@ export async function resumePersistedRemoteCreation(
             throw err;
           }
         }
-        effectiveCreateArgs.workingDir = precreated.path;
-        updateRemoteCreationPrecreatedWorktree(record.sessionId, {
-          createdPath: precreated.path,
-          recoveryKey: precreated.recoveryKey,
-          createdAt: precreated.createdAt,
-          createArgs: effectiveCreateArgs,
-        });
-        created = await createWithPrecreatedWorktreeWithRetry(
-          precreated.path,
-          precreated.recoveryKey,
-          precreated.createdAt,
-        );
+        try {
+          effectiveCreateArgs.workingDir = precreated.path;
+          updateRemoteCreationPrecreatedWorktree(record.sessionId, {
+            createdPath: precreated.path,
+            recoveryKey: precreated.recoveryKey,
+            createdAt: precreated.createdAt,
+            createArgs: effectiveCreateArgs,
+          });
+          created = await createWithPrecreatedWorktreeWithRetry(
+            precreated.path,
+            precreated.recoveryKey,
+            precreated.createdAt,
+          );
+        } finally {
+          releaseActiveRemotePrecreatedWorktree({
+            deviceId: record.deviceId,
+            sessionId: record.sessionId,
+            ...(owner.dataOwnerId ? { dataOwnerId: owner.dataOwnerId } : {}),
+          });
+        }
       } else {
         throw new Error('Worktree creation cannot resume automatically without precreation support');
       }

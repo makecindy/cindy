@@ -690,7 +690,9 @@
     "cameraNeeded": "스캔하려면 카메라가 필요합니다",
     "grantCamera": "카메라 허용",
     "openSettings": "설정 열기",
-    "wrongCode": "Cindy 로그인 코드가 아닙니다"
+    "wrongCode": "Cindy 로그인 코드가 아닙니다",
+    "switchMessage": "계속하면 이 휴대폰이 해당 컴퓨터에 로그인된 계정으로 전환됩니다. 내 컴퓨터에서 직접 시작한 작업이 아니라면 취소하세요.",
+    "switchDevice": "링크에 적힌 컴퓨터 이름(확인되지 않음): {{name}}"
   },
   "voice": {
     "sectionTitle": "음성",

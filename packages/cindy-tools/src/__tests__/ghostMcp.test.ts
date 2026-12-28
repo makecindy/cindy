@@ -1377,6 +1377,29 @@ describe("cindy · media MCP 边界", () => {
       .toMatchObject({ ok: true, next_action: 'poll' });
     expect(callMedia).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'prepare', providerId: 'relay', modelId: 'video', capability: 'video.generate', sourceInvocationId: 'paid-source' }));
   });
+  it("accepts video.draft_to_video at the MCP boundary and still rejects unknown capabilities", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const callMedia = vi.fn(async () => ({ ok: true, models: [] }));
+    const server = createCindyGhostsMcpServer(fakeDeps({ callMedia }));
+    const client = new Client({ name: "test", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const list = (capability: string) =>
+      client.callTool({ name: "media", arguments: { action: "list_models", capability } });
+    try {
+      expect((await list("video.draft_to_video")).isError).toBeFalsy();
+      expect(callMedia).toHaveBeenCalledExactlyOnceWith({ action: "list_models", capability: "video.draft_to_video" });
+      callMedia.mockClear();
+      expect((await list("video.unknown")).isError).toBe(true);
+      expect(callMedia).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("imports existing screenshots without requiring a model or plugin", async () => {
     const callMedia = vi.fn(async () => ({ ok: true, xdt_image_urls: ['cindy-media://blobs/image.png'] }));
     const deps = fakeDeps({ callMedia });
