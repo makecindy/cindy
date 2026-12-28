@@ -1,0 +1,658 @@
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BotGroupChatService, BotGroupChatServiceDeps } from '../botGroupChatService.js';
+
+const fixture = vi.hoisted(() => ({
+  packaged: true,
+  token: 'isolated-test-token',
+  refresh: vi.fn(async () => true),
+  profiles: [] as unknown[],
+  sockets: [] as Array<EventEmitter & { readyState: number; send: ReturnType<typeof vi.fn>; ping: ReturnType<typeof vi.fn>; close: () => void; terminate: ReturnType<typeof vi.fn> }>,
+  handle: vi.fn<(route: string, method: string, body?: unknown) => { status?: number; headers?: Record<string, string>; body?: unknown; rawBody?: string }>(),
+}));
+
+vi.mock('../../ossPublicUpload.js', () => ({ uploadPublicAsset: vi.fn() }));
+vi.mock('../../authManager.js', () => ({ getAccessToken: () => fixture.token, refresh: fixture.refresh }));
+vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.cindy.app' }));
+vi.mock('../chatServerReplyFiles.js', () => ({ prepareChatReplyFiles: vi.fn(async (text: string) => ({ text, attachments: [] })) }));
+vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: vi.fn(async () => []), download: vi.fn() }) }));
+vi.mock('../chatServerReplyImages.js', () => ({ prepareChatReplyImages: vi.fn(async (text: string) => ({ text, attachments: [] })) }));
+vi.mock('../../cindy-media/taskImageDelivery.js', () => ({ materializeTaskImageTextResult: vi.fn() }));
+vi.mock('../../device-link/remoteMediaPersistentCache.js', () => ({ captureRemoteMediaCacheValidity: () => () => {}, remoteMediaCacheGeneration: () => 0 }));
+vi.mock('../botGroupAttachments.js', () => ({ safeAttachmentFileName: (name: string) => name }));
+vi.mock('../chatServerWorkspaces.js', () => ({
+  chatServerWorkspaces: () => ({ read: () => null, save: vi.fn(), remove: vi.fn(), listRooms: () => [] }),
+  chatServerAutoContinueRooms: () => ({ read: () => [], save: vi.fn() }),
+  chatServerTaskCards: () => ({
+    read: () => ({}),
+    save: vi.fn(),
+    readPendingCards: () => ({}),
+    savePendingCards: vi.fn(),
+    readPrivateOpeners: () => ({}),
+    savePrivateOpeners: vi.fn(),
+    removeRoom: vi.fn(),
+  }),
+  chatServerAssistantSessions: () => ({ read: () => ({}), save: vi.fn(), remove: () => [] }),
+}));
+vi.mock('../chatSendJournal.js', () => ({
+  chatSendJournal: () => ({ read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: vi.fn() }),
+}));
+vi.mock('../chatLocalHistory.js', () => ({
+  chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn(), flush: vi.fn(), dispose: vi.fn(), canDisplay: () => false }),
+}));
+vi.mock('../chatMigrationReceipts.js', () => ({
+  chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }),
+}));
+vi.mock('electron', () => ({
+  net: { fetch: vi.fn() },
+  app: { get isPackaged() { return fixture.packaged; }, getPath: () => '/isolated' },
+  nativeImage: { createFromBuffer: () => ({ isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }) }) },
+}));
+vi.mock('../../dialogue-workspace-settings.js', () => ({
+  readDialogueWorkspaceSettings: () => ({ directory: '/test/group-workspace', isCustomized: true }),
+}));
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    default: {
+      ...actual,
+      readFileSync: () => { throw Object.assign(new Error('No owner-local settings in fixture'), { code: 'ENOENT' }); },
+      existsSync: () => false,
+    },
+    existsSync: () => false,
+    readFileSync: () => '{"baseUrl":"https://example.com","token":"test"}',
+  };
+});
+vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
+vi.mock('../../localDb/client/current.js', () => ({
+  getCurrentDbClientSnapshot: () => null,
+  getDbClient: () => ({
+    drizzle: {
+      select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve(fixture.profiles), { limit: async () => [] }) }) }),
+      insert: () => ({ values: () => ({ onConflictDoNothing: async () => undefined }) }),
+    },
+  }),
+}));
+vi.mock('node:http', async () => {
+  const { EventEmitter: Emitter } = await import('node:events');
+  return {
+    request: (url: string, options: { method: string; headers: { Authorization: string } }, callback: (response: unknown) => void) => {
+      const req = Object.assign(new Emitter(), {
+        end: (data?: string) => {
+          void Promise.resolve().then(() => {
+            const route = new URL(url).pathname.slice(3) + new URL(url).search;
+            const body = data ? JSON.parse(data) : undefined;
+            return fixture.handle(route, options.method, body);
+          }).then(result => {
+            const response = Object.assign(new Emitter(), { statusCode: result?.status ?? 200, headers: result?.headers ?? {} });
+            callback(response);
+            response.emit('data', Buffer.from(result?.rawBody ?? JSON.stringify(result?.body ?? {})));
+            response.emit('end');
+          }, error => req.emit('error', error));
+        },
+        destroy: (error: Error) => req.emit('error', error),
+      });
+      return req;
+    },
+  };
+});
+vi.mock('node:https', async () => ({ request: (await import('node:http')).request }));
+vi.mock('ws', async () => {
+  const { EventEmitter: Emitter } = await import('node:events');
+  return {
+    default: class extends Emitter {
+      static OPEN = 1;
+      readyState = 0;
+      send = vi.fn();
+      ping = vi.fn();
+      constructor() {
+        super();
+        fixture.sockets.push(this as unknown as (typeof fixture.sockets)[number]);
+      }
+      close() {
+        this.readyState = 3;
+        this.emit('close');
+      }
+      terminate = vi.fn(() => {
+        this.readyState = 3;
+        this.emit('close');
+      });
+    },
+  };
+});
+
+import { withChatServer } from '../chatServer.js';
+import { createChatRoomSubscriptions } from '../chatRoomSubscriptionsCore.js';
+
+const SELF_ID = '30000000-0000-4000-8000-000000000001';
+const PEER_ID = '30000000-0000-4000-8000-000000000002';
+
+function makeRoomId(index: number): string {
+  return `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+}
+
+function makeMessageId(roomIndex: number, seq: number): string {
+  return `50000000-0000-4000-8${String(roomIndex).padStart(3, '0')}-${String(seq).padStart(12, '0')}`;
+}
+
+interface RoomFixture {
+  index: number;
+  id: string;
+  name: string;
+  cursor: number;
+  updatedAt: string;
+  messages: Array<{
+    id: string;
+    seq: string;
+    authorId: string;
+    author: { kind: string; name: string };
+    content: Array<{ type: string; text: string }>;
+    createdAt: string;
+    deleted: boolean;
+    threadRootId: string | null;
+  }>;
+}
+
+function createRooms(count: number): Map<string, RoomFixture> {
+  const map = new Map<string, RoomFixture>();
+  for (let i = 1; i <= count; i += 1) {
+    const id = makeRoomId(i);
+    const ts = new Date(Date.UTC(2026, 9, 1, 0, i, 0)).toISOString();
+    map.set(id, {
+      index: i,
+      id,
+      name: `Room ${i}`,
+      cursor: 1,
+      updatedAt: ts,
+      messages: [
+        {
+          id: makeMessageId(i, 1),
+          seq: '1',
+          authorId: PEER_ID,
+          author: { kind: 'human', name: 'Chris' },
+          content: [{ type: 'text', text: `Initial message ${i}` }],
+          createdAt: ts,
+          deleted: false,
+          threadRootId: null,
+        },
+      ],
+    });
+  }
+  return map;
+}
+
+function attachStrictServer(
+  socket: (typeof fixture.sockets)[number],
+  options: { maxSubscriptions?: number; maxBurstQueue?: number } = {},
+) {
+  const maxSubscriptions = options.maxSubscriptions ?? 16;
+  const maxBurstQueue = options.maxBurstQueue ?? 32;
+  const activeScopes = new Set<string>();
+  const rejectedErrors: Array<{ code: string; scope?: string }> = [];
+  let burstQueued = 0;
+  let maxBurstObserved = 0;
+  let burstResetScheduled = false;
+  let closedForQueueOverflow = false;
+
+  socket.send.mockImplementation((raw: unknown) => {
+    if (socket.readyState !== 1) return;
+    const frame = JSON.parse(String(raw)) as { type?: string; scope?: string; after?: string };
+    burstQueued += 1;
+    if (burstQueued > maxBurstObserved) maxBurstObserved = burstQueued;
+    if (!burstResetScheduled) {
+      burstResetScheduled = true;
+      queueMicrotask(() => {
+        burstQueued = 0;
+        burstResetScheduled = false;
+      });
+    }
+    if (burstQueued > maxBurstQueue) {
+      closedForQueueOverflow = true;
+      socket.readyState = 3;
+      socket.emit('close', 1008);
+      return;
+    }
+    if (frame.type === 'subscribe' && typeof frame.scope === 'string') {
+      if (!activeScopes.has(frame.scope) && activeScopes.size >= maxSubscriptions) {
+        rejectedErrors.push({ code: 'SUBSCRIPTION_LIMIT', scope: frame.scope });
+        queueMicrotask(() => {
+          if (socket.readyState === 1) {
+            socket.emit('message', JSON.stringify({ type: 'error', code: 'SUBSCRIPTION_LIMIT' }));
+          }
+        });
+        return;
+      }
+      activeScopes.add(frame.scope);
+    } else if (frame.type === 'unsubscribe' && typeof frame.scope === 'string') {
+      activeScopes.delete(frame.scope);
+    }
+  });
+
+  Object.defineProperty(socket, 'readyState', { value: 1, writable: true, configurable: true });
+  socket.emit('open');
+  socket.emit('message', JSON.stringify({ type: 'ready', heartbeatSeconds: 20 }));
+
+  return {
+    activeScopes,
+    rejectedErrors,
+    get maxBurstObserved() { return maxBurstObserved; },
+    get closedForQueueOverflow() { return closedForQueueOverflow; },
+    pushRoomMessage(room: RoomFixture) {
+      const scope = `conversation:${room.id}`;
+      const latest = room.messages[0]!;
+      if (socket.readyState === 1 && activeScopes.has(scope)) {
+        socket.emit('message', JSON.stringify({
+          type: 'changes',
+          scope,
+          cursor: String(room.cursor),
+          changes: [{ type: 'message.created', entityId: latest.id, data: { message: latest } }],
+        }));
+      }
+    },
+  };
+}
+
+describe('Chat Server room subscription limits, pacing, error rollback, and fallback polling', () => {
+  let service: BotGroupChatService;
+  let deps: BotGroupChatServiceDeps;
+  let roomsMap: Map<string, RoomFixture>;
+  let snapshotHits: Map<string, number>;
+  let notify: ReturnType<typeof vi.fn>;
+  let attention: ReturnType<typeof vi.fn>;
+  let onChanged: ReturnType<typeof vi.fn>;
+  let warn: ReturnType<typeof vi.fn>;
+
+  function setupRooms(count: number) {
+    roomsMap = createRooms(count);
+    snapshotHits = new Map();
+    const members = [
+      { id: SELF_ID, kind: 'human', name: 'Me', state: 'joined', role: 'owner', ownerActorId: SELF_ID, avatar: null },
+      { id: PEER_ID, kind: 'human', name: 'Chris', state: 'joined', role: 'member', ownerActorId: PEER_ID, avatar: null },
+    ];
+    fixture.handle.mockImplementation(route => {
+      if (route === '/me') {
+        return { body: { actor: { id: SELF_ID } } };
+      }
+      if (route === '/actors') return { body: [] };
+      if (route.startsWith('/conversations?')) {
+        return {
+          body: [...roomsMap.values()].map(room => ({
+            id: room.id,
+            kind: 'group',
+            name: room.name,
+            topic: '',
+            description: '',
+            response_mode: 'mentioned',
+            speaking_mode: 'auto',
+            created_at: room.updatedAt,
+            updated_at: room.updatedAt,
+            revision: 1,
+            archived: false,
+            state: 'joined',
+            head: String(room.cursor),
+          })),
+        };
+      }
+      const snapMatch = /^\/conversations\/([^/]+)\/snapshot$/.exec(route);
+      if (snapMatch) {
+        const id = snapMatch[1]!;
+        const room = roomsMap.get(id);
+        if (!room) return { status: 404, body: { error: { code: 'CONVERSATION_NOT_FOUND' } } };
+        snapshotHits.set(id, (snapshotHits.get(id) ?? 0) + 1);
+        return {
+          body: {
+            room: {
+              id: room.id,
+              kind: 'group',
+              name: room.name,
+              topic: '',
+              description: '',
+              response_mode: 'mentioned',
+              speaking_mode: 'auto',
+              created_at: room.updatedAt,
+              updated_at: room.updatedAt,
+              revision: 1,
+              archived: false,
+              state: 'joined',
+              head: String(room.cursor),
+            },
+            members,
+            messages: room.messages,
+            cursor: String(room.cursor),
+            reads: [{ thread_key: 'main', read_seq: '0', muted: false }],
+          },
+        };
+      }
+      const msgListMatch = /^\/conversations\/([^/]+)\/messages\?/.exec(route);
+      if (msgListMatch) {
+        const room = roomsMap.get(msgListMatch[1]!);
+        return { body: room?.messages ?? [] };
+      }
+      const msgMatch = /^\/conversations\/([^/]+)\/messages\/([^/]+)$/.exec(route);
+      if (msgMatch) {
+        const room = roomsMap.get(msgMatch[1]!);
+        const found = room?.messages.find(m => m.id === msgMatch[2]);
+        return found ? { body: found } : { status: 404, body: { error: { code: 'NOT_FOUND' } } };
+      }
+      if (route.endsWith('/executions') || route.includes('/execution-failures?') || route.endsWith('/plans')) return { body: [] };
+      if (route === '/profile/refresh') return { body: {} };
+      return { body: {} };
+    });
+  }
+
+  function appendIncomingMessage(room: RoomFixture, text: string, nowIso = new Date().toISOString()) {
+    room.cursor += 1;
+    room.updatedAt = nowIso;
+    room.messages.unshift({
+      id: makeMessageId(room.index, room.cursor),
+      seq: String(room.cursor),
+      authorId: PEER_ID,
+      author: { kind: 'human', name: 'Chris' },
+      content: [{ type: 'text', text }],
+      createdAt: nowIso,
+      deleted: false,
+      threadRootId: null,
+    });
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'] });
+    vi.setSystemTime(new Date('2026-10-10T00:00:00Z'));
+    fixture.packaged = true;
+    fixture.profiles = [];
+    fixture.sockets = [];
+    fixture.handle.mockReset();
+    notify = vi.fn();
+    attention = vi.fn();
+    onChanged = vi.fn();
+    warn = vi.fn();
+    deps = {
+      onChanged,
+      onChatGroupAttention: attention,
+      onChatMessageNotification: notify,
+      log: { warn },
+    } as unknown as BotGroupChatServiceDeps;
+  });
+
+  afterEach(() => {
+    service?.dispose();
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  it('caps room subscriptions at 15 for 20 rooms, prioritizes opened and active rooms, and polls non-live rooms for messages and notifications', async () => {
+    setupRooms(20);
+    service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+
+    expect((await service.listGroups()).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const socket = fixture.sockets[0]!;
+    const server = attachStrictServer(socket, { maxSubscriptions: 16, maxBurstQueue: 32 });
+
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    const subscribedRooms = [...server.activeScopes].filter(s => s.startsWith('conversation:'));
+    expect(server.rejectedErrors).toEqual([]);
+    expect(server.activeScopes.has(`actor:${SELF_ID}`)).toBe(true);
+    expect(subscribedRooms).toHaveLength(15);
+    expect(server.activeScopes.size).toBe(16);
+    expect(subscribedRooms).toContain(`conversation:${makeRoomId(20)}`);
+    expect(subscribedRooms).not.toContain(`conversation:${makeRoomId(1)}`);
+
+    const oldestRoomId = makeRoomId(1);
+    const hitsBeforeOpen = snapshotHits.get(oldestRoomId) ?? 0;
+    expect((await service.getGroup(oldestRoomId)).ok).toBe(true);
+    expect(snapshotHits.get(oldestRoomId)).toBeGreaterThan(hitsBeforeOpen);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(server.rejectedErrors).toEqual([]);
+    expect(server.activeScopes.has(`conversation:${oldestRoomId}`)).toBe(true);
+    expect([...server.activeScopes].filter(s => s.startsWith('conversation:'))).toHaveLength(15);
+
+    onChanged.mockClear();
+    notify.mockClear();
+
+    const nonLiveRooms = [...roomsMap.values()].filter(r => !server.activeScopes.has(`conversation:${r.id}`));
+    expect(nonLiveRooms).toHaveLength(5);
+
+    for (const room of roomsMap.values()) {
+      appendIncomingMessage(room, `New update in ${room.name}`);
+      server.pushRoomMessage(room);
+    }
+
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    const notifiedGroupIds = new Set(notify.mock.calls.map(([event]) => (event as { groupId: string }).groupId));
+    expect(notifiedGroupIds.size).toBe(20);
+    for (const room of nonLiveRooms) {
+      expect(notifiedGroupIds.has(room.id)).toBe(true);
+      expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({ groupId: room.id, change: 'messages' }), undefined);
+    }
+  });
+
+  it('paces subscriptions for 40 rooms without overflowing the 32-message server queue or disconnect looping', async () => {
+    setupRooms(40);
+    service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+
+    expect((await service.listGroups()).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fixture.sockets).toHaveLength(1);
+    const socket = fixture.sockets[0]!;
+    const server = attachStrictServer(socket, { maxSubscriptions: 16, maxBurstQueue: 32 });
+
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(server.closedForQueueOverflow).toBe(false);
+    expect(server.maxBurstObserved).toBeLessThanOrEqual(8);
+    expect(server.rejectedErrors).toEqual([]);
+    expect(fixture.sockets).toHaveLength(1);
+    expect([...server.activeScopes].filter(s => s.startsWith('conversation:'))).toHaveLength(15);
+
+    notify.mockClear();
+    for (const room of roomsMap.values()) {
+      appendIncomingMessage(room, `Broadcast ${room.index}`);
+      server.pushRoomMessage(room);
+    }
+
+    await vi.advanceTimersByTimeAsync(12_000);
+
+    const notifiedGroupIds = new Set(notify.mock.calls.map(([event]) => (event as { groupId: string }).groupId));
+    expect(notifiedGroupIds.size).toBe(40);
+    expect(fixture.sockets).toHaveLength(1);
+  });
+
+  it('handles server SUBSCRIPTION_LIMIT errors by logging, rolling back live subscription state, and falling back to polling', async () => {
+    setupRooms(12);
+    service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+
+    expect((await service.listGroups()).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const socket = fixture.sockets[0]!;
+    const server = attachStrictServer(socket, { maxSubscriptions: 6, maxBurstQueue: 32 });
+
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(warn).toHaveBeenCalledWith('Chat realtime server error', expect.objectContaining({ code: 'SUBSCRIPTION_LIMIT' }));
+    expect(fixture.sockets).toHaveLength(1);
+    expect(socket.readyState).toBe(1);
+
+    const rejectedRooms = [...roomsMap.values()].filter(r => !server.activeScopes.has(`conversation:${r.id}`));
+    expect(rejectedRooms.length).toBeGreaterThanOrEqual(7);
+
+    const rejectedTarget = rejectedRooms[0]!;
+    const polledRejectedTarget = rejectedRooms[1]!;
+    const hitsBefore = snapshotHits.get(rejectedTarget.id) ?? 0;
+    expect((await service.getGroup(rejectedTarget.id)).ok).toBe(true);
+    expect(snapshotHits.get(rejectedTarget.id)).toBeGreaterThan(hitsBefore);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect([...server.activeScopes].filter(s => s.startsWith('conversation:'))).toHaveLength(5);
+
+    notify.mockClear();
+    appendIncomingMessage(polledRejectedTarget, 'Message after rejection');
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    const notifiedGroupIds = new Set(notify.mock.calls.map(([event]) => (event as { groupId: string }).groupId));
+    expect(notifiedGroupIds.has(polledRejectedTarget.id)).toBe(true);
+  });
+
+  it('caps and paces subscriptions when listGroups loads 40 rooms on an already-connected socket', async () => {
+    setupRooms(40);
+    service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fixture.sockets).toHaveLength(1);
+    const socket = fixture.sockets[0]!;
+    const server = attachStrictServer(socket, { maxSubscriptions: 16, maxBurstQueue: 32 });
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect((await service.listGroups()).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(server.closedForQueueOverflow).toBe(false);
+    expect(server.maxBurstObserved).toBeLessThanOrEqual(8);
+    expect(server.rejectedErrors).toEqual([]);
+    expect(fixture.sockets).toHaveLength(1);
+    expect([...server.activeScopes].filter(s => s.startsWith('conversation:'))).toHaveLength(15);
+  });
+
+  it('rolls back an explicit scoped server error without closing the socket, and closes on pre-ready auth errors', async () => {
+    setupRooms(3);
+    service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    expect((await service.listGroups()).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    const firstSocket = fixture.sockets[0]!;
+    Object.defineProperty(firstSocket, 'readyState', { value: 1, writable: true, configurable: true });
+    firstSocket.emit('open');
+    firstSocket.emit('message', JSON.stringify({ type: 'error', code: 'INVALID_TOKEN' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(warn).toHaveBeenCalledWith('Chat realtime server error', { code: 'INVALID_TOKEN' });
+    expect(firstSocket.readyState).toBe(3);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fixture.sockets).toHaveLength(2);
+    const secondSocket = fixture.sockets[1]!;
+    const server = attachStrictServer(secondSocket, { maxSubscriptions: 16, maxBurstQueue: 32 });
+    await vi.advanceTimersByTimeAsync(500);
+
+    const targetId = makeRoomId(2);
+    expect(server.activeScopes.has(`conversation:${targetId}`)).toBe(true);
+    secondSocket.emit('message', JSON.stringify({
+      type: 'error',
+      code: 'SUBSCRIPTION_LIMIT',
+      scope: `conversation:${targetId}`,
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(secondSocket.readyState).toBe(1);
+    expect(warn).toHaveBeenCalledWith('Chat realtime server error', {
+      code: 'SUBSCRIPTION_LIMIT',
+      scope: `conversation:${targetId}`,
+    });
+
+    const hitsBefore = snapshotHits.get(targetId) ?? 0;
+    expect((await service.getGroup(targetId)).ok).toBe(true);
+    expect(snapshotHits.get(targetId)).toBeGreaterThan(hitsBefore);
+  });
+
+  it('does not reset reconnect backoff to 500ms when the socket closes shortly after ready', async () => {
+    const random = vi.spyOn(Math, 'random').mockReturnValue(1);
+    try {
+      setupRooms(2);
+      service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      const delays: number[] = [];
+      for (let round = 0; round < 4; round += 1) {
+        const socket = fixture.sockets.at(-1)!;
+        attachStrictServer(socket, { maxSubscriptions: 16, maxBurstQueue: 32 });
+        await vi.advanceTimersByTimeAsync(200);
+        const closedAt = Date.now();
+        socket.emit('close', 1006);
+        const beforeCount = fixture.sockets.length;
+        while (fixture.sockets.length === beforeCount && Date.now() - closedAt < 20_000) {
+          await vi.advanceTimersByTimeAsync(50);
+        }
+        expect(fixture.sockets).toHaveLength(beforeCount + 1);
+        delays.push(Date.now() - closedAt);
+      }
+
+      expect(delays).toEqual([500, 1_000, 2_000, 4_000]);
+    } finally {
+      random.mockRestore();
+    }
+  });
+});
+
+describe('createChatRoomSubscriptions core priority and ordering', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'] });
+    vi.setSystemTime(new Date('2026-10-10T00:00:00Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('prioritizes running rooms over opened rooms over recent activity, and unsubscribes before subscribing at capacity', () => {
+    const rooms = new Map<string, string>();
+    const running = new Set<string>();
+    const frames: Array<{ type: string; scope: string; after?: string }> = [];
+    const demoted: string[] = [];
+    const subs = createChatRoomSubscriptions({
+      isCurrent: () => true,
+      isSocketOpen: () => true,
+      sendFrame: frame => { frames.push(frame); },
+      allRooms: () => rooms,
+      isHidden: () => false,
+      isRunning: id => running.has(id),
+      onRoomDemoted: id => { demoted.push(id); },
+    });
+
+    for (let i = 1; i <= 18; i += 1) {
+      const id = makeRoomId(i);
+      rooms.set(id, '1');
+      subs.noteRoom(id, { activityAt: i * 1_000 });
+    }
+    subs.onSocketReady();
+    vi.advanceTimersByTime(1_000);
+
+    expect(frames.filter(f => f.type === 'subscribe')).toHaveLength(15);
+    expect(subs.isLive(makeRoomId(18))).toBe(true);
+    expect(subs.isLive(makeRoomId(4))).toBe(true);
+    expect(subs.isLive(makeRoomId(1))).toBe(false);
+    expect(subs.isLive(makeRoomId(2))).toBe(false);
+
+    frames.length = 0;
+    subs.noteRoom(makeRoomId(2), { opened: true });
+    subs.reconcile();
+    expect(frames).toEqual([
+      { type: 'unsubscribe', scope: `conversation:${makeRoomId(4)}` },
+      { type: 'subscribe', scope: `conversation:${makeRoomId(2)}`, after: '1' },
+    ]);
+    expect(demoted).toContain(makeRoomId(4));
+    expect(subs.isLive(makeRoomId(2))).toBe(true);
+    expect(subs.isLive(makeRoomId(4))).toBe(false);
+
+    for (let i = 3; i <= 18; i += 1) {
+      subs.noteRoom(makeRoomId(i), { opened: true });
+    }
+    subs.reconcile();
+    vi.advanceTimersByTime(1_000);
+    frames.length = 0;
+    running.add(makeRoomId(1));
+    subs.reconcile();
+    expect(frames[0]?.type).toBe('unsubscribe');
+    expect(frames[1]).toEqual({ type: 'subscribe', scope: `conversation:${makeRoomId(1)}`, after: '1' });
+    expect(subs.isLive(makeRoomId(1))).toBe(true);
+
+    const fallbackRoom = makeRoomId(3);
+    expect(subs.detectListChange({ id: fallbackRoom, revision: 1, updated_at: '2026-10-10T00:00:00Z' }, '1')).toBe(false);
+    expect(subs.detectListChange({ id: fallbackRoom, revision: 2, updated_at: '2026-10-10T00:01:00Z' }, '1')).toBe(true);
+    expect(subs.detectListChange({ id: fallbackRoom, head: '5', revision: 2, updated_at: '2026-10-10T00:01:00Z' }, '5')).toBe(false);
+    expect(subs.detectListChange({ id: fallbackRoom, head: '6', revision: 2, updated_at: '2026-10-10T00:01:00Z' }, '5')).toBe(true);
+
+    subs.dispose();
+  });
+});
