@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { AgentStartupResourcesReleasedError } from '@cindy/maker-core';
 import { parseTypedError } from '../typed-error.mjs';
 import { createShareTaskLease, sessionLeavingShare, type ShareTaskLeasePorts } from './shareTaskLeaseCore.ts';
 
@@ -8,16 +9,16 @@ const route = { sessionId: 'task', agentDeviceId: 'share:abc', providerId: 'anth
 const code = (expected: string) => (error: unknown) => parseTypedError(error)?.code === expected;
 
 function setup() {
-  const state = { access: true, prepared: 0, taken: true, admits: true, left: [] as string[],
-    admitted: [] as unknown[], handed: [] as string[], beforeHandoff() {} };
+  const state = { access: true, prepared: 0, taken: true, admits: true, answersLate: false, left: [] as string[],
+    admitted: [] as unknown[], handed: [] as string[], beforeHandoff(): void | Promise<void> {} };
   const handoff = {
     admit(pick: Parameters<Handoff['admit']>[0], context: Parameters<Handoff['admit']>[1]) {
       state.admitted.push([pick.member.agentDeviceId, pick.member.providerId, context.sessionId, context.agentKind, context.model]);
       return state.admits ? { kind: 'share' } : { kind: 'refused' };
     },
     async handoff(sessionId: string, _admission: unknown, check: () => void) {
-      state.beforeHandoff();
-      check();
+      await state.beforeHandoff();
+      if (!state.answersLate) check();
       state.handed.push(sessionId);
       return state.taken;
     },
@@ -81,4 +82,50 @@ test('a shared task that fails to start gives its place back, and one that start
   let opened = false;
   await assert.rejects(f.lease.start(route, { check() {} }, async () => { opened = true; }), code('REMOTE_AGENT_SHARE_UNAVAILABLE'));
   assert.deepEqual([opened, f.state.left], [false, ['task']]);
+});
+
+test('stopping while the sharing computer is still answering returns at once, gives a late place back, and the next send waits for that', async () => {
+  const f = setup();
+  let answer = () => {};
+  const asked = new Promise<void>(entered => {
+    f.state.beforeHandoff = () => new Promise<void>(resolve => { answer = resolve; entered(); });
+  });
+  f.state.answersLate = true;
+  const stop = new AbortController();
+  const reason = new Error('stopped by the user');
+  let opened = 0;
+  const open = async () => ++opened;
+  const first = f.lease.start(route, { signal: stop.signal, check() {} }, open);
+  await asked;
+  stop.abort(reason);
+  await assert.rejects(first, error => error instanceof AgentStartupResourcesReleasedError && error.cause === reason);
+  assert.deepEqual([opened, f.state.left], [0, []]);
+
+  f.state.beforeHandoff = () => { assert.deepEqual(f.state.left, ['task'], 'the late place was not returned first'); };
+  const second = f.lease.start(route, { signal: new AbortController().signal, check() {} }, open);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(opened, 0);
+  answer();
+  assert.equal(await second, 1);
+  assert.deepEqual(f.state.left, ['task']);
+});
+
+test('waiting for an earlier stop to finish can itself be stopped', async () => {
+  const f = setup();
+  let answer = () => {};
+  const asked = new Promise<void>(entered => {
+    f.state.beforeHandoff = () => new Promise<void>(resolve => { answer = resolve; entered(); });
+  });
+  const [first, second] = [new AbortController(), new AbortController()];
+  const stopped = f.lease.acquire(route, { signal: first.signal, check() {} });
+  await asked;
+  first.abort(new Error('first stop'));
+  await assert.rejects(stopped, /first stop/);
+  const waiting = f.lease.acquire(route, { signal: second.signal, check() {} });
+  second.abort(new Error('second stop'));
+  await assert.rejects(waiting, /second stop/);
+  f.state.beforeHandoff = () => {};
+  answer();
+  assert.equal(await f.lease.acquire(route, { check() {} }), true);
+  assert.deepEqual([f.state.handed, f.state.left], [['task'], []]);
 });

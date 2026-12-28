@@ -33,10 +33,10 @@ export function createHostSharedModelTasks(scope: HostSharedModelScope, deps: Ho
     }
   }
   const startDeviceAgentSession: NonNullable<MakerDeps['startDeviceAgentSession']> = input => explained(input.deviceId, input.options.startupSignal, async () => {
-    const { sessionId, providerId, model } = input.options;
+    const { sessionId, providerId, model, startupSignal: signal } = input.options;
     const open = () => guest.starter.startDeviceAgentSession(input);
     if (!isProviderShareAgentDeviceId(input.deviceId) || !sessionId) return open();
-    return lease.start({ sessionId, agentDeviceId: input.deviceId, providerId, agentKind: input.agentKind, model }, { check() {} }, open);
+    return lease.start({ sessionId, agentDeviceId: input.deviceId, providerId, agentKind: input.agentKind, model }, { signal, check() {} }, open);
   });
   return {
     startDeviceAgentSession,
