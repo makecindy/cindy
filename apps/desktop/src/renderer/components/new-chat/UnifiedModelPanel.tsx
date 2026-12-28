@@ -1762,6 +1762,7 @@ function UnifiedModelPanelContent({
     }
     let rowTop: number;
     let rowBottom: number;
+    let firstRow: boolean;
     let rowMounted = true;
     if (windowEnabled) {
       const selectedIndex = modelWindow.items.findIndex((item) => item.row && (item.row.boundPluginOnly ? boundSelected(item.row) : isSelectedRow(item.row.anchor, item.row.entry)));
@@ -1774,6 +1775,7 @@ function UnifiedModelPanelContent({
         return;
       }
       const item = modelWindow.items[selectedIndex];
+      firstRow = !!item?.row && item.sectionIndex === 0 && item.rowIndex === 0;
       rowMounted = modelWindow.virtualizer.elementsCache.has(geometry.key);
       rowTop = geometry.start + (item?.row && item.rowIndex > 0 ? 4 : 0);
       rowBottom = geometry.end;
@@ -1788,6 +1790,12 @@ function UnifiedModelPanelContent({
       const rowRect = row.getBoundingClientRect();
       rowTop = rowRect.top - listRect.top + el.scrollTop;
       rowBottom = rowRect.bottom - listRect.top + el.scrollTop;
+      firstRow = row === el.querySelector('[role="option"]');
+    }
+    if (firstRow && rowBottom <= el.clientHeight) {
+      el.scrollTop = 0;
+      needsEnsureVisibleRef.current = !rowMounted;
+      return;
     }
     const alignment = computeSelectedRowScrollTop({
       scrollTop: el.scrollTop,
