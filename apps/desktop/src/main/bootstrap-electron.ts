@@ -1439,6 +1439,12 @@ import { registerMakerBinaryVersionIpc } from './maker-ipc/binary-version.js';
 import {
   configuredEngineRoot, engineRoot, needsInitialEngineChoice, saveEngineRoot, selectInitialEngineRoot,
 } from './agent-binaries/managed-root.js';
+import { createInitialEngineChoiceRunner } from './agent-binaries/initialEngineChoiceCore.js';
+import {
+  openInitialEngineRootDialog,
+  showInitialEngineChoicePrompt,
+  showInitialEngineChoiceWarning,
+} from './agent-binaries/initialEngineChoiceDialog.desktop.js';
 import { localEngine, localEngineErrorCode, windowsSource } from './agent-binaries/windows-local.js';
 import { startBinaryBackgroundUpdates, stopBinaryBackgroundUpdates } from './agent-binaries/background-update.js';
 import { registerCrossAgentConvertIpc } from './cross-agent-convert/ipc.js';
@@ -9007,10 +9013,21 @@ const registerIpcHandlers = () => {
 
   };
 
-  const chooseEngineRoot = () => dialog.showOpenDialogSync({
-    title: t('settings.about.storage.engineRoot'),
-    properties: ['openDirectory', 'createDirectory'],
-  })?.[0];
+  const resolveEngineDialogParent = (sender?: Electron.WebContents): BrowserWindow | null => {
+    const owner = sender ? BrowserWindow.fromWebContents(sender) : null;
+    if (owner && !owner.isDestroyed()) return owner;
+    return mainWindowRef && !mainWindowRef.isDestroyed() ? mainWindowRef : null;
+  };
+
+  const chooseEngineRoot = async (parentWindow?: BrowserWindow | null) => {
+    if (isQuitting) return undefined;
+    const chosen = await openInitialEngineRootDialog(
+      t('settings.about.storage.engineRoot'),
+      parentWindow ?? resolveEngineDialogParent(),
+    );
+    if (isQuitting) return undefined;
+    return chosen;
+  };
 
   if (!hostClientMode) {
     if (process.platform === 'win32') {
@@ -9029,11 +9046,15 @@ const registerIpcHandlers = () => {
       });
     }
     for (const action of ['get', 'choose', 'reset'] as const) {
-      ipcMain.handle('engine-root:' + action, (event) => {
+      ipcMain.handle('engine-root:' + action, async (event) => {
         assertTrustedAppRendererEvent(event);
         try {
-          const directory = action === 'choose' ? chooseEngineRoot() : action === 'reset' ? '' : undefined;
-          if (directory !== undefined) saveEngineRoot(directory);
+          const directory = action === 'choose'
+            ? await chooseEngineRoot(resolveEngineDialogParent(event.sender))
+            : action === 'reset'
+              ? ''
+              : undefined;
+          if (directory !== undefined && !isQuitting) saveEngineRoot(directory);
           return configuredEngineRoot();
         } catch {
           console.warn('Managed engine directory request failed', action);
@@ -9079,46 +9100,40 @@ const registerIpcHandlers = () => {
   retryPiRuntimeAfterNetworkRecovery = engineStartup.retryPi;
   disposePiRuntimeRecovery = engineStartup.dispose;
   onQuit('binary-background-updates', stopBinaryBackgroundUpdates);
+  const initialEngineChoice = createInitialEngineChoiceRunner({
+    isQuitting: () => isQuitting,
+    needsChoice: () => !hostClientMode && app.isPackaged && !isCindyPersonalRuntime() && needsInitialEngineChoice(),
+    isWindows: process.platform === 'win32',
+    userDataPath: () => app.getPath('userData'),
+    translate: t,
+    showPrompt: (options) => showInitialEngineChoicePrompt(options, resolveEngineDialogParent()),
+    showWarning: (message) => showInitialEngineChoiceWarning(message, resolveEngineDialogParent()),
+    chooseEngineRoot: () => chooseEngineRoot(resolveEngineDialogParent()),
+    chooseWindowsLocalEngine: (kind) => windowsSource(kind, 'choose', true),
+    onWindowsLocalEngineError: (kind, error) => {
+      console.warn('Initial local engine selection failed', {
+        kind,
+        code: localEngineErrorCode(error),
+      });
+    },
+    selectInitialEngineRoot,
+    syncEngineRootProcessMarkers,
+    onEngineRootError: () => {
+      console.warn('Initial managed engine directory unavailable');
+    },
+  });
   ipcMain.handle('check-environment', async (event) => {
-    if (!hostClientMode && app.isPackaged && !isCindyPersonalRuntime() && needsInitialEngineChoice()) {
-      const localChoices = process.platform === 'win32'
-        ? ['Claude Code', 'Codex'].map(name => name + ' — ' + t('settings.about.storage.localEngine'))
-        : [];
-      const selected = new Map<string, string>();
-      while (true) {
-        const choice = dialog.showMessageBoxSync({
-          message: t('settings.about.storage.engineRoot'),
-          detail: [app.getPath('userData'), ...selected.values()].join('\n'),
-          buttons: [t('settings.about.storage.projectsRootDefault'), t('settings.about.storage.taskExportDirectoryChoose'), ...localChoices],
-          defaultId: 0, cancelId: 0,
-        });
-        if (choice >= 2 && localChoices.length) {
-          assertTrustedAppRendererEvent(event);
-          const kind = choice === 2 ? 'claude-code' : 'codex';
-          try {
-            const source = await windowsSource(kind, 'choose', true);
-            if (source.path) selected.set(kind, source.path);
-          } catch (error) {
-            console.warn('Initial local engine selection failed', {
-              kind,
-              code: localEngineErrorCode(error),
-            });
-            dialog.showMessageBoxSync({ type: 'warning', message: t('settings.about.storage.localEngineError') });
-          }
-          continue;
-        }
-        const directory = choice === 1 ? chooseEngineRoot() : '';
-        if (directory === undefined) continue;
-        try {
-          selectInitialEngineRoot(directory);
-          syncEngineRootProcessMarkers();
-          break;
-        } catch {
-          console.warn('Initial managed engine directory unavailable');
-          dialog.showMessageBoxSync({ type: 'warning', message: t('settings.about.storage.engineRootError') });
-          if (!directory) break;
-        }
-      }
+    const shouldContinue = await initialEngineChoice.ensure(() => assertTrustedAppRendererEvent(event));
+    if (!shouldContinue || isQuitting) {
+      const skipped = { status: 'skipped' as const };
+      return {
+        claudeCode: skipped,
+        codex: skipped,
+        pi: skipped,
+        ripgrep: skipped,
+        allPassed: false,
+        platform: process.platform as 'darwin' | 'win32' | 'linux',
+      };
     }
     return engineStartup.checkEnvironment();
   });
