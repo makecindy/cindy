@@ -276,6 +276,16 @@ describe('TeammatesSection group chats', () => {
     writeTeammatesViewMode('owner', 'list');
   });
 
+  it('keeps the group timestamp and unread count in the compact list', async () => {
+    mocks.groups = [group({ serverBacked: true, serverUnread: { count: 2, mentioned: false } })];
+    writeTeammatesViewMode('owner', 'compact');
+    const view = await renderSidebar();
+    const row = view.container.querySelector('[data-bot-group-id="g1"]')!;
+    expect(row.querySelector('.w-9.h-9')).toBeTruthy();
+    expect(row.querySelector('[data-teammate-timestamp]')).toBeTruthy();
+    expect(row.querySelector('[data-teammate-unread-count]')?.textContent).toBe('2');
+  });
+
   it('leaves archived groups out of the section', async () => {
     mocks.groups = [group(), group({ id: 'saved', name: '已完成的旅行', archived: true })];
     const view = await renderSidebar();

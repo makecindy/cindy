@@ -13,7 +13,8 @@ import {
   collectNativeToolMedia,
   type NativeToolMedia,
 } from '@cindy/maker-shared/tool-process-media';
-import type { AgentEvent, UsageSnapshot } from '../../types/events.js';
+import type { MessageSourcePlugin } from '@cindy/maker-shared/message-source';
+import type { AgentEvent, UsageSnapshot, UserMessageEventData } from '../../types/events.js';
 import type { TakeMcpToolResult } from '../base-agent.js';
 import { AntigravityTaskNoticeFilter } from './antigravity-task-notice.js';
 import {
@@ -53,6 +54,7 @@ export interface AcpUpdateTranslatorOptions {
   now?: () => number;
   takeMcpToolResult?: TakeMcpToolResult;
   mcpServerNames?: readonly string[];
+  userMessageSource?: MessageSourcePlugin;
 }
 
 export type AcpTurnOutcome =
@@ -91,6 +93,32 @@ function contentBlockMediaPlaceholder(block: AcpRecord): string {
   if (block.type === 'image') return '[image]';
   if (block.type === 'audio') return '[audio]';
   return '';
+}
+
+function userBlockText(value: unknown): string {
+  const block = asRecord(value);
+  return contentBlockText(block) || contentBlockMediaPlaceholder(block);
+}
+
+interface PendingEcho {
+  blocks: string[];
+  turnsLeft: number;
+}
+
+function takeEchoedBlocks(pending: string[], text: string): boolean {
+  for (let start = 0; start < pending.length; start += 1) {
+    let rest = text;
+    for (let end = start; end < pending.length; end += 1) {
+      const block = pending[end]!;
+      if (end > start && !rest.startsWith(block)) rest = rest.replace(/^\n+/, '');
+      if (!rest.startsWith(block)) break;
+      rest = rest.slice(block.length);
+      if (rest) continue;
+      pending.splice(start, end - start + 1);
+      return true;
+    }
+  }
+  return false;
 }
 
 export function collectAcpToolProcessMedia(
@@ -191,6 +219,8 @@ export class AcpUpdateTranslator {
   private readonly tools = new Map<string, ToolState>();
   private readonly recentPermissionRejections = new Set<string>();
   private readonly settledToolCalls = new Set<string>();
+  private userMessage: { id?: string; text: string; receivedAt: number } | null = null;
+  private pendingEchoes: PendingEcho[] = [];
   private plan: AcpPlanEntry[] | null = null;
   private readonly now: () => number;
 
@@ -198,12 +228,19 @@ export class AcpUpdateTranslator {
     this.now = options.now ?? Date.now;
   }
 
-  beginPrompt(providerId?: string | null): void {
+  beginPrompt(providerId?: string | null, prompt: readonly unknown[] = []): void {
+    this.pendingEchoes.push({ blocks: prompt.map(userBlockText), turnsLeft: 1 });
     this.flushedAnswerSegments = 0;
     const antigravity = isAntigravityProviderId(providerId);
     this.checkingServiceNotice = antigravity;
     this.releasedAfterDenial = false;
     this.taskNotices = antigravity ? new AntigravityTaskNoticeFilter() : undefined;
+  }
+
+  noteSteer(prompt: readonly unknown[]): PendingEcho {
+    const echo = { blocks: prompt.map(userBlockText), turnsLeft: 2 };
+    this.pendingEchoes.push(echo);
+    return echo;
   }
 
   watchReleasedReply(): void {
@@ -257,6 +294,14 @@ export class AcpUpdateTranslator {
 
   handleUpdate(update: AcpRecord, ownsTurnPlan = true): AgentEvent[] {
     const events: AgentEvent[] = [];
+    if (update.sessionUpdate === 'user_message_chunk') {
+      const id = asNonEmptyString(update.messageId);
+      if (this.userMessage?.id !== id) this.flushUserMessage(events);
+      this.userMessage ??= { id, text: '', receivedAt: this.now() };
+      this.userMessage.text += userBlockText(update.content);
+      return events;
+    }
+    this.flushUserMessage(events);
     switch (update.sessionUpdate) {
       case 'agent_message_chunk': {
         const block = asRecord(update.content);
@@ -340,6 +385,7 @@ export class AcpUpdateTranslator {
 
   noteToolCall(fields: AcpToolCallFields): { events: AgentEvent[]; toolCall: AcpToolCallFields } {
     const events: AgentEvent[] = [];
+    this.flushUserMessage(events);
     const tool = this.upsertTool(fields, events);
     return { events, toolCall: { ...tool, ...fields } };
   }
@@ -372,8 +418,15 @@ export class AcpUpdateTranslator {
 
   flushPending(): AgentEvent[] {
     const events: AgentEvent[] = [];
+    this.flushUserMessage(events);
     this.flushText(events, true);
     this.closeThinking(events);
+    return events;
+  }
+
+  flushPendingUserMessage(): AgentEvent[] {
+    const events: AgentEvent[] = [];
+    if (!this.checkingServiceNotice || !this.pendingSegment) this.flushUserMessage(events);
     return events;
   }
 
@@ -390,6 +443,8 @@ export class AcpUpdateTranslator {
     timing?: AcpTurnTiming,
   ): AgentEvent[] {
     const events = this.flushPending();
+    for (const echo of this.pendingEchoes) echo.turnsLeft -= 1;
+    this.pendingEchoes = this.pendingEchoes.filter((echo) => echo.turnsLeft > 0);
     this.checkingServiceNotice = false;
     const planOwner = this.planTurnId ? { acpPlanTurnId: this.planTurnId } : {};
     this.planTurnId = undefined;
@@ -603,6 +658,17 @@ export class AcpUpdateTranslator {
     });
     events.push({ type: 'tool_result', data: { summary: isError ? 'failed' : 'done', toolUseIds: [tool.toolCallId] } });
     releaseOutput(tool);
+  }
+
+  private flushUserMessage(events: AgentEvent[]): void {
+    if (!this.userMessage) return;
+    const { text, receivedAt } = this.userMessage;
+    this.userMessage = null;
+    const sourcePlugin = this.options.userMessageSource;
+    if (!text.trim() || !sourcePlugin || this.pendingEchoes.some((echo) => echo.turnsLeft > 0 && takeEchoedBlocks(echo.blocks, text))) return;
+    this.flushText(events, true);
+    this.closeThinking(events);
+    events.push({ type: 'user_message', data: { text: clip(text), receivedAt, sourcePlugin } satisfies UserMessageEventData });
   }
 
   private flushText(events: AgentEvent[], endsMessage = false): void {

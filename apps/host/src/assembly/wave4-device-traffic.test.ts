@@ -78,7 +78,8 @@ const businessProbeEntry: HostIpcEntry = {
 
 const routeEntries: readonly HostIpcEntry[] = [...productionEntries, businessProbeEntry];
 const pluginUiEntries = HOST_IPC_FAMILIES['plugin-ui']!;
-const [pluginUiEntry, pluginViewsEntry] = pluginUiEntries as readonly [HostIpcEntry, HostIpcEntry];
+const [pluginUiEntry, pluginViewsEntry] = ['plugin-ui:native-interest', 'plugin-ui:views']
+  .map(channel => pluginUiEntries.find(entry => entry.channel === channel)!) as [HostIpcEntry, HostIpcEntry];
 const fingerprints = new Map([...routeEntries, ...pluginUiEntries].map(entry => [entry.channel, hostIpcFingerprint(entry)]));
 
 function makeUuidV7(): string {

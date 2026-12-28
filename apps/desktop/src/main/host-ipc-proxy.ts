@@ -15,7 +15,7 @@ import { invokeCindyFileWindow } from './cindy-files/cindyFileWindowCore.js';
 import { invokeHostLibraryPickWindow } from './host-window-adapters/hostLibraryPickWindowCore.js';
 import { invokeProviderOAuth } from './provider-import/providerOAuthWindowCore.js';
 import { invokeSetupWindow } from './setup-migration/setupWindowCore.js';
-import { invokeProviderImport } from './provider-import/providerImportWindowCore.js';
+import { invokeProviderImport, observeProviderImportChannel } from './provider-import/providerImportWindowCore.js';
 import { invokeMarketSourcePickWindow } from './host-window-adapters/marketSourcePickWindowCore.js';
 import { invokeCardActionWithMailPicker } from './host-window-adapters/cardMailAttachmentWindowCore.js';
 import { invokeSessionShareImport, isSessionShareWindowChannel } from './session-share/sessionShareWindowCore.js';
@@ -165,14 +165,13 @@ const unsupported = (entry: HostIpcEntry) => createIpcError(
   'UNSUPPORTED_CAPABILITY', `Capability ${entry.channel} is not supported in host client mode`,
 );
 
-const PLUGIN_APPROVAL_PATHS = new Set([
-  hostIpcPath('ghosts:github-release'),
-  hostIpcPath('ghosts:install'),
-  hostIpcPath('ghosts:install-github-release'),
-  hostIpcPath('ghosts:update'),
-  hostIpcPath('ghosts:request-task-approval'),
-  hostIpcPath('ghosts:request-ui-approval'),
-]);
+const FETCH_DEFAULT_TIMEOUT_MS = 300_000;
+
+function isHttpTimeout(error: unknown): boolean {
+  const failure = error as { code?: unknown; cause?: { code?: unknown } } | null;
+  const code = failure?.cause?.code ?? failure?.code;
+  return code === 'UND_ERR_HEADERS_TIMEOUT' || code === 'UND_ERR_BODY_TIMEOUT';
+}
 
 const SCHEDULE_V2_CHANNELS = new Set([
   'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
@@ -274,7 +273,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         body: payload,
       };
       const url = deps.baseUrl + path;
-      const response = (options.timeoutMs === null || PLUGIN_APPROVAL_PATHS.has(path)) && !deps.fetch
+      const response = (options.timeoutMs === null || options.timeoutMs >= FETCH_DEFAULT_TIMEOUT_MS) && !deps.fetch
         ? await requestHttp(url, {
             ...init, method: 'POST', headersTimeout: options.timeoutMs ?? 0, bodyTimeout: options.timeoutMs ?? 0,
           })
@@ -291,7 +290,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
         document.signal.throwIfAborted();
       }
-      if (controller.signal.aborted) {
+      if (controller.signal.aborted || isHttpTimeout(error)) {
         if (options.acceptedWork) {
           throw createIpcError('RESULT_UNKNOWN', 'The Host took the request; its answer never arrived');
         }
@@ -1708,6 +1707,16 @@ export function registerHostIpcProxies(input: {
       }
       const dispatch = () =>
         input.invoke ? input.invoke(event, entry, args, document) : input.proxy.invoke(entry, args, document);
+      if (entry.channel === 'maker:provider:import:preview' ||
+          entry.channel === 'maker:provider:import:cancel' ||
+          entry.channel === 'maker:provider:import:local-edit') {
+        return observeProviderImportChannel(
+          document,
+          entry.channel,
+          args,
+          () => privacyDispatch(entry.channel, args, dispatch),
+        );
+      }
       if (isMarketShareGuardedChannel(entry.channel)) {
         return marketShareGuard.invoke({
           channel: entry.channel,
