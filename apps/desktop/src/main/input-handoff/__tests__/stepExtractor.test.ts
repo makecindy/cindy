@@ -382,6 +382,48 @@ describe('extractStep', () => {
       expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
     },
   );
+
+  it.each([
+    ['发送验证码', '登录账号'],
+    ['发送验证码', '提交表单'],
+    ['发送验证码', '确认提交'],
+    ['获取验证码', '登录账号'],
+    ['重新发送', '登录账号'],
+    ['发送验证码', '下一步'],
+  ])(
+    'prefers final Chinese submit action %s -> %s over send-code helper',
+    (helperLabel, submitLabel) => {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '手机号', frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXTextField', { title: '验证码', frame: [100, 250, 300, 30] }),
+        node('0.3', 'AXButton', { title: helperLabel, frame: [420, 250, 120, 30] }),
+        node('0.4', 'AXButton', { title: submitLabel, frame: [100, 310, 200, 36] }),
+      ]));
+      expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([submitLabel]);
+    },
+  );
+
+  it('splits a second offscreen form after suffixed Chinese submit button while keeping send-code helper as fallback alone', () => {
+    const twoForms = extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+      node('0.1', 'AXTextField', { title: '手机号', frame: [100, 200, 300, 30] }),
+      node('0.2', 'AXTextField', { title: '验证码', frame: [100, 900, 300, 0] }),
+      node('0.3', 'AXButton', { title: '发送验证码', frame: [420, 900, 120, 0] }),
+      node('0.4', 'AXButton', { title: '登录账号', frame: [100, 900, 200, 0] }),
+      node('0.5', 'AXTextField', { title: '订阅邮箱', frame: [100, 900, 300, 0] }),
+      node('0.6', 'AXButton', { title: '发送', frame: [420, 900, 80, 0] }),
+    ]));
+    expect(twoForms.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['手机号', '验证码']);
+    expect(twoForms.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录账号']);
+
+    const sendOnly = extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+      node('0.1', 'AXTextField', { title: '手机号', frame: [100, 200, 300, 30] }),
+      node('0.2', 'AXButton', { title: '发送验证码', frame: [420, 200, 120, 30] }),
+    ]));
+    expect(sendOnly.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['发送验证码']);
+  });
 });
 
 describe('contentTypeFor', () => {

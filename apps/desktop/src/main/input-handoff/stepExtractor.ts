@@ -52,6 +52,9 @@ const LOGIN_WORDS = /\b(?:sign ?in|log ?in|log ?on)\b|登录|登入|登陆/i;
 const LOGIN_ADDRESS = /(?:^|[./_-])(?:login|log-in|signin|sign-in|sso|auth|oauth\d*|passport|accounts?)(?=$|[./_-])/i;
 const PRIMARY_LABEL =
   /^(?:(?:next|continue|sign ?in|log ?in|login|submit|confirm|allow|authori[sz]e|accept|approve|ok|done|verify|send|proceed)\b|下一步|继续|登录|登入|登陆|提交|确认|确定|允许|授权|同意|验证|完成|发送|进入)/i;
+const INTERMEDIATE_LABEL = /^(?:(?:next|continue|verify|proceed)\b|下一步|继续|验证)/i;
+const SEND_HELPER_LABEL = /^(?:send\b.+|发送.+)/i;
+const CJK_FINAL_SUBMIT_LABEL = /^(?:登录|登入|登陆|提交|确认|确定|允许|授权|同意|完成|进入)/;
 
 const clip = (text: string) =>
   text.replace(/\s+/g, ' ').trim().slice(0, INPUT_HANDOFF_LABEL_MAX_CHARS);
@@ -457,9 +460,14 @@ function isSubmitAction(control: ScreenControl): control is Extract<ScreenContro
   return control.kind === 'button' && !control.link && PRIMARY_LABEL.test(control.label);
 }
 
-function isFormEndAction(control: ScreenControl): boolean {
+function isExactFormEndAction(control: ScreenControl): boolean {
   return isSubmitAction(control) && PRIMARY_LABEL.exec(control.label)?.[0] === control.label &&
-    !/^(?:next|continue|verify|proceed|下一步|继续|验证)$/i.test(control.label);
+    !INTERMEDIATE_LABEL.test(control.label);
+}
+
+function isFormEndAction(control: ScreenControl): boolean {
+  return isExactFormEndAction(control) ||
+    (isSubmitAction(control) && CJK_FINAL_SUBMIT_LABEL.test(control.label));
 }
 
 function primaryActionIndex(controls: ScreenControl[], away: ReadonlySet<string>): number {
@@ -469,12 +477,18 @@ function primaryActionIndex(controls: ScreenControl[], away: ReadonlySet<string>
     i > lastField && isOwnerField(control));
   const end = nextField < 0 ? controls.length : nextField;
   if (lastField >= 0) {
+    const exact = controls.findIndex((control, i) =>
+      i > lastField && i < end && isExactFormEndAction(control));
+    if (exact >= 0) return exact;
     const submit = controls.findIndex((control, i) =>
       i > lastField && i < end && isFormEndAction(control));
     if (submit >= 0) return submit;
   }
   const lastInput = controls.reduce((last, control, i) =>
     i > lastField && i < end && (control.kind === 'choice' || control.kind === 'toggle') ? i : last, lastField);
+  const nonHelper = controls.findIndex((control, i) =>
+    i > lastInput && i < end && isSubmitAction(control) && !SEND_HELPER_LABEL.test(control.label));
+  if (nonHelper >= 0) return nonHelper;
   return controls.findIndex((control, i) => i > lastInput && i < end && isSubmitAction(control));
 }
 
