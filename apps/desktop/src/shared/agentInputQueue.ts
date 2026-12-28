@@ -407,6 +407,8 @@ export interface AgentInputProjection extends InputDeliveryProjection {
 export type AgentInputMakerMessage =
   string | { type: 'user'; content: string | Array<{ type: string; [k: string]: unknown }> };
 
+export const LOCAL_IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
+
 export function getAgentInputAttachmentBlockType(
   category: AgentInputFileCategory,
   ext: string,

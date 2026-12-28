@@ -12618,6 +12618,24 @@ function discardRemotePendingMessage(
   pumpRemoteOptimisticSendsAfterCurrent(sessionId);
 }
 
+const messagesCheckedForForeignPaths = new WeakSet<QueuedMessage>();
+
+function recordPathsFromOtherDevice(
+  sessionId: string,
+  queued: QueuedMessage,
+  mode: MessageDeliveryMode,
+  toDevice: boolean,
+): void {
+  if (messagesCheckedForForeignPaths.has(queued)) return;
+  messagesCheckedForForeignPaths.add(queued);
+  const target = toDevice ? 'device' : queued.createOpts.remoteHostId ? 'ssh' : 'local';
+  const count = countPathsFromOtherDevice(queued.files, queued.chatMessage.retryFiles, target);
+  if (count === 0) return;
+  const waiting = getOrCreateState(sessionId).pendingQueue.some((item) => item.clientId === queued.clientId);
+  const entry = mode === 'steer' ? 'steer' : waiting ? 'queue' : 'send';
+  log.warn('attachment path from another device', { entry, count });
+}
+
 async function dispatchRemoteOptimisticSend(
   sessionId: string,
   record: RemoteOptimisticSendRecord,
@@ -12636,6 +12654,7 @@ async function dispatchRemoteOptimisticSend(
       if (record.steerDispatchUncertain) {
         return await reconcileUncertainRemoteSteer(sessionId, record, operation);
       }
+      recordPathsFromOtherDevice(sessionId, record.queued, 'steer', true);
       const accepted = await operation.api.input.steer(sessionId, record.queued, {
         touchUserSend: true,
         ...(record.expectedClearBoundaryMs !== undefined
@@ -12672,6 +12691,7 @@ async function dispatchRemoteOptimisticSend(
     if (!retryProof && probe && isRemoteInputProjectionProbeStateCurrent(sessionId, probe, record.deviceId)) {
       record.retrySafe = probe.inputDeliveryVersion === 1;
     }
+    recordPathsFromOtherDevice(sessionId, record.queued, 'queue', true);
     const projection = await operation.api.input.enqueue(sessionId,
       record.retrySafe ? { ...record.queued, durableDelivery: true } : record.queued, {
       sendAtMs: Date.now(),
@@ -16390,10 +16410,6 @@ function sendMessage(
   );
 }
 
-function recordPathsFromOtherDevice(entry: 'send' | 'queue' | 'steer', count: number): void {
-  if (count > 0) log.warn('attachment path from another device', { entry, count });
-}
-
 async function sendMessageCore(
   sessionId: string,
   text: string,
@@ -16420,11 +16436,6 @@ async function sendMessageCore(
   }
   const starPromptOwner = getDataOwnerGeneration();
 
-  const pathsFromOtherDevice = countPathsFromOtherDevice(
-    files,
-    remoteProjectsStore.getSessionDeviceId(sessionId),
-    remoteScopeAtStart?.companionImageDeviceId,
-  );
   const queued = buildQueuedMessage(
     sessionId,
     text,
@@ -16474,9 +16485,7 @@ async function sendMessageCore(
   const current = getOrCreateState(sessionId);
   const wasFirst = current.isFirstMessage;
   const waitingForPrevious = remoteRecord && firstUnacceptedRemoteOptimisticSend(sessionId) !== remoteRecord;
-  const queues = isSendBusyForQueue(current) || waitingForPrevious;
-  recordPathsFromOtherDevice(queues ? 'queue' : 'send', pathsFromOtherDevice);
-  if (queues) {
+  if (isSendBusyForQueue(current) || waitingForPrevious) {
     const entry = remoteRecord ? remoteQueueEntry(remoteRecord, waitingForPrevious) : { ...queued, isPendingEnqueue: true };
     setState(sessionId, (s) =>
       s.pendingQueue.some((item) => item.clientId === queued.clientId)
@@ -16578,6 +16587,7 @@ async function sendMessageCore(
   }
 
   const operation = beginInputProjectionOperation(sessionId);
+  recordPathsFromOtherDevice(sessionId, queued, 'queue', Boolean(operation.origin));
   return operation.api.input
     .enqueue(sessionId, queued, { sendAtMs: Date.now() })
     .then((projection) => {
@@ -16876,11 +16886,6 @@ async function steerMessageCore(
     return false;
   }
   const starPromptOwner = getDataOwnerGeneration();
-  const pathsFromOtherDevice = countPathsFromOtherDevice(
-    files,
-    remoteProjectsStore.getSessionDeviceId(sessionId),
-    remoteScopeAtStart?.companionImageDeviceId,
-  );
   const queued = buildQueuedMessage(
     sessionId,
     text,
@@ -16925,7 +16930,6 @@ async function steerMessageCore(
     }
     remoteRecord.outboxPersistence = undefined;
   }
-  recordPathsFromOtherDevice('steer', pathsFromOtherDevice);
   if (deviceLinkRemote) {
     setState(sessionId, (s) =>
       s.messages.some((message) => message.clientId === queued.clientId)
@@ -16975,6 +16979,7 @@ async function steerMessageCore(
   const steerApi = remoteDeviceId ? makerApiForDevice(remoteDeviceId) : makerApiFor(sessionId);
   const localImages = !remoteDeviceId && isDataOwnerGenerationCurrent(imageOwner) &&
     (rendererClearGenerationBySession.get(sessionId) ?? 0) === clearGenerationAtStart;
+  recordPathsFromOtherDevice(sessionId, queued, 'steer', Boolean(remoteDeviceId ?? getStickySessionDeviceId(sessionId)));
   return withSteerImageNames(sessionId, localImages ? queued.chatMessage : undefined, () =>
     steerApi.input.steer(sessionId, queued, { touchUserSend: true }))
     .then(async (ok) => {
