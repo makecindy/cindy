@@ -17,6 +17,7 @@ import {
   type ContentGit,
 } from './sourceContent.js';
 import {
+  assertNoConflictMarkers,
   assertNoGitOperation,
   commitLocalFiles,
   commitPersonalFiles,
@@ -438,7 +439,7 @@ export async function applyUpstreamMerge(
       if (missing.length) throw missingError(missing, result.commit);
     }
     try {
-      await git(['diff', '--check', state.upstreamCommit, result.commit], worktree);
+      await assertNoConflictMarkers(git, worktree, state.upstreamCommit, result.commit);
     } catch {
       throw mergeError('checksFailed');
     }
@@ -488,7 +489,7 @@ export async function applyUpstreamMerge(
     state.baselineTree ??
     (await git(['rev-parse', state.baselineCommit + '^{tree}'], worktree)).trim();
   try {
-    await git(['diff', '--check', before, tree], worktree);
+    await assertNoConflictMarkers(git, worktree, before, tree);
   } catch {
     throw mergeError('checksFailed');
   }
@@ -662,7 +663,7 @@ export async function applyFeatureMerge(
   )
     throw mergeError('baselineChanged');
   await git(['merge-base', '--is-ancestor', state.baselineCommit!, candidate.commit], source);
-  await git(['diff', '--check', state.baselineTree!, candidate.tree], source);
+  await assertNoConflictMarkers(git, source, state.baselineTree!, candidate.tree);
   if (!isCurrent()) throw mergeError('busy');
   await git(
     ['update-ref', 'refs/cindy-make/features/' + state.id + '/after', candidate.commit],

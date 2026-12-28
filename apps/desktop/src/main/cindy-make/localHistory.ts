@@ -14,6 +14,32 @@ export const MAKE_GIT_IDENTITY = [
   '-c',
   'core.editor=true',
 ];
+const CONFLICT_MARKER_CHECK_CONFIG = [
+  '-c',
+  'core.attributesFile=',
+  '-c',
+  'core.whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,-indent-with-non-tab,-tab-in-indent,cr-at-eol',
+];
+export async function assertNoConflictMarkers(
+  git: ContentGit,
+  cwd: string,
+  before: string,
+  after: string,
+): Promise<void> {
+  await git(
+    [
+      ...CONFLICT_MARKER_CHECK_CONFIG,
+      'diff',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--check',
+      before,
+      after,
+      '--',
+    ],
+    cwd,
+  );
+}
 export const historyError = (code: 'dirty' | 'baselineChanged' | 'gitFailed') =>
   Object.assign(new Error(code), { code });
 const HASH = /^[0-9a-f]{40,64}$/i;
@@ -74,7 +100,7 @@ export async function commitLocalFiles(
   const merging = allowMerge && (await gitOperationExists(git, cwd, 'MERGE_HEAD'));
   if (tree !== before || merging) {
     await backupLocalHistory(git, cwd);
-    await git(['diff', '--check', before, tree], cwd);
+    await assertNoConflictMarkers(git, cwd, before, tree);
     await git(['add', '--all', '--', '.'], cwd);
     if (
       (await git(['write-tree'], cwd)).trim() !== tree ||
