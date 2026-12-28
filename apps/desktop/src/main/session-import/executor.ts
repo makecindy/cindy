@@ -6,7 +6,6 @@ import path from 'node:path';
 
 import { captureImportRequest, withImportRequest, currentImportRequest, importRuntime, importPath, importExecution, ImportAdmissionError } from './sessionImportOwnership.js';
 
-import { matchesPreferredPluginEngine } from './pluginEngineSelection.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../appSessionState.js';
 import { recordPrRefsForImportedMessages } from '../git-context/prRefsStore.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
@@ -236,7 +235,7 @@ async function readExistingSession(sessionId: string): Promise<{
   ) ?? null;
 }
 
-async function pickSessionId(source: string, sourceSessionId: string): Promise<string> {
+export async function pickSessionId(source: string, sourceSessionId: string): Promise<string> {
   const base = importSessionId(source, sourceSessionId);
   const row = await readExistingSession(base);
   if (row && row.status === 'deleted' && row.hiddenAt === null) return `${base}-${Date.now().toString(36)}`;
@@ -264,7 +263,7 @@ export function pickPluginEngineRoute(
   const usable = views.filter(isPluginEngineUsable);
   if (usable.length === 0) return null;
 
-  let chosen = usable.find(view => matchesPreferredPluginEngine(preferred, view));
+  let chosen = preferred && usable.find(preferred);
   if (!chosen && selectedPlugin && !selectedPlugin.deviceId) {
     chosen = usable.find((v) => v.providerId === selectedPlugin.providerId);
   }
