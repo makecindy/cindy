@@ -17,6 +17,7 @@ import {
 function setup(overrides: Partial<PeerAppUpdatePorts> = {}) {
   let nowMs = 1_000_000;
   let ownerCurrent = true;
+  let ownerGeneration = 0;
   let checkResult: PeerAppUpdateCheckResult = {
     status: 'available',
     currentVersion: '0.1.143',
@@ -42,7 +43,11 @@ function setup(overrides: Partial<PeerAppUpdatePorts> = {}) {
     check,
     apply,
     isBusy,
-    captureScope: () => () => ownerCurrent,
+    captureScope: () => {
+      const generation = ownerGeneration;
+      const wasCurrent = ownerCurrent;
+      return () => wasCurrent && ownerCurrent && generation === ownerGeneration;
+    },
     now: () => nowMs,
     log: { info: vi.fn(), warn: vi.fn() },
     ...overrides,
@@ -57,7 +62,10 @@ function setup(overrides: Partial<PeerAppUpdatePorts> = {}) {
     advanceNow: (ms: number) => { nowMs += ms; },
     setCheck: (next: PeerAppUpdateCheckResult) => { checkResult = next; },
     setBusy: (fn: () => Promise<boolean>) => { busyResult = fn; },
-    setOwnerCurrent: (current: boolean) => { ownerCurrent = current; },
+    setOwnerCurrent: (current: boolean) => {
+      if (ownerCurrent !== current) ownerGeneration++;
+      ownerCurrent = current;
+    },
     setApply: (fn: PeerAppUpdatePorts['apply']) => { applyImpl = fn; },
   };
 }
@@ -162,6 +170,7 @@ describe('createPeerAppUpdateHandler', () => {
     await ctx.handler.handle({ action: 'install', expectedVersion: '0.1.145' }, 'ctrl-1', 'Studio Mac');
     await vi.advanceTimersByTimeAsync(PEER_APP_UPDATE_APPLY_DELAY_MS);
 
+    ctx.setOwnerCurrent(true);
     await expect(ctx.handler.handle({ action: 'status' }, 'ctrl-1', 'Studio Mac')).resolves.toMatchObject({
       state: 'available',
       targetVersion: '0.1.145',
@@ -878,9 +887,12 @@ describe('installing once this computer is idle', () => {
     await ctx.handler.handle(whenIdle, 'ctrl-1', 'Studio Mac');
     ctx.setOwnerCurrent(false);
     await ctx.pass(IDLE_INSTALL_CHECK_MS);
+    await expect(ctx.handler.handle({ action: 'status' }, 'ctrl-1', 'Studio Mac')).rejects.toMatchObject({
+      code: 'PEER_APP_UPDATE_UNAVAILABLE',
+    });
+    ctx.setOwnerCurrent(true);
     expect(await waits()).toBe(false);
 
-    ctx.setOwnerCurrent(true);
     await ctx.handler.handle(whenIdle, 'ctrl-1', 'Studio Mac');
     ctx.advanceNow(IDLE_INSTALL_MAX_WAIT_MS);
     await ctx.pass(IDLE_INSTALL_CHECK_MS);
@@ -919,5 +931,186 @@ describe('installing once this computer is idle', () => {
     await expect(peerIdleWait('user-active', probes(false, false))).resolves.toBe('person');
     await expect(peerIdleWait('recent-resume', probes(false, false))).resolves.toBe('person');
     await expect(peerIdleWait('screen-state-unknown', probes(false, false))).resolves.toBe('unknown');
+  });
+});
+
+describe('R1 account generation at the Desktop update handler', () => {
+  const version = '0.1.145';
+  const immediate = { action: 'install', expectedVersion: version };
+  const unattended = { ...immediate, whenIdle: true };
+  const status = { action: 'status' };
+  const manifestResult = { status: 'available', currentVersion: '0.1.143', targetVersion: version };
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  function setupGenerations(readIdleWait: PeerAppUpdatePorts['readIdleWait'] = async () => 'tasks') {
+    let generation = 1;
+    const ctx = setup({
+      readIdleWait,
+      captureScope: () => {
+        const captured = generation;
+        return () => captured === generation;
+      },
+    });
+    return { ...ctx, switchAccount: () => { generation++; } };
+  }
+
+  it('keeps the current waiting install when the previous immediate manifest rejects', async () => {
+    const ctx = setupGenerations();
+    try {
+      const manifest = Promise.withResolvers<PeerAppUpdateCheckResult>();
+      ctx.check.mockReturnValueOnce(manifest.promise);
+      const oldRequest = ctx.handler.handle(immediate, 'account-a-peer', 'Old device').catch((error: unknown) => error);
+      expect(ctx.check).toHaveBeenCalledTimes(1);
+      ctx.switchAccount();
+      await expect(ctx.handler.handle(unattended, 'account-b-peer', 'Current device')).resolves.toMatchObject({
+        idleInstall: { targetVersion: version, requestedBy: 'Current device', waitingFor: 'tasks' },
+      });
+      const checkFailure = new Error('manifest unavailable');
+      manifest.reject(checkFailure);
+      expect(await oldRequest).toBe(checkFailure);
+      await expect(ctx.handler.handle(status, 'account-b-peer', 'Current device')).resolves.toMatchObject({
+        idleInstall: { targetVersion: version, requestedBy: 'Current device', waitingFor: 'tasks' },
+      });
+      expect(ctx.apply).not.toHaveBeenCalled();
+    } finally {
+      ctx.handler.dispose();
+    }
+  });
+
+  it('backs a current immediate acceptance with a current install after account switch', async () => {
+    const ctx = setupGenerations();
+    try {
+      await expect(ctx.handler.handle(immediate, 'account-a-peer', 'Old device')).resolves.toMatchObject({
+        accepted: true, targetVersion: version,
+      });
+      ctx.switchAccount();
+      await expect.soft(ctx.handler.handle(immediate, 'account-b-peer', 'Current device')).resolves.toMatchObject({
+        accepted: true, targetVersion: version,
+      });
+      await vi.advanceTimersByTimeAsync(PEER_APP_UPDATE_APPLY_DELAY_MS);
+      expect(ctx.apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ expectedVersion: version }));
+    } finally {
+      ctx.handler.dispose();
+    }
+  });
+
+  it('does not accept an immediate install by reauthorizing the previous account’s running updater', async () => {
+    const ctx = setupGenerations();
+    try {
+      const download = Promise.withResolvers<void>();
+      const update = Promise.withResolvers<PeerAppUpdateApplyResult>();
+      ctx.setApply(async (options) => {
+        await download.promise;
+        const canRelaunch = await options.beforeRelaunch();
+        update.resolve(canRelaunch && options.beforeSpawn?.()
+          ? { status: 'relaunching' }
+          : { status: 'failed', reason: 'account changed', errorCode: 'relaunch_cancelled' });
+        return update.promise;
+      });
+      await ctx.handler.handle(immediate, 'account-a-peer', 'Old device');
+      await vi.advanceTimersByTimeAsync(PEER_APP_UPDATE_APPLY_DELAY_MS);
+      expect(ctx.apply).toHaveBeenCalledTimes(1);
+      ctx.switchAccount();
+      await expect.soft(ctx.handler.handle(immediate, 'account-b-peer', 'Current device')).rejects.toMatchObject({
+        code: 'PEER_APP_UPDATE_BUSY',
+      });
+      download.resolve();
+      await expect(update.promise).resolves.toMatchObject({ errorCode: 'relaunch_cancelled' });
+    } finally {
+      ctx.handler.dispose();
+    }
+  });
+
+  it('does not publish a previous generation requester after its idle manifest arrives late', async () => {
+    const ctx = setupGenerations();
+    try {
+      const manifest = Promise.withResolvers<PeerAppUpdateCheckResult>();
+      ctx.check.mockReturnValueOnce(manifest.promise);
+      const oldRequest = ctx.handler.handle(unattended, 'account-a-peer', 'Old device').catch((error: unknown) => error);
+      expect(ctx.check).toHaveBeenCalledTimes(1);
+      ctx.switchAccount();
+      manifest.resolve(manifestResult);
+      expect.soft(await oldRequest).toMatchObject({ code: 'PEER_APP_UPDATE_UNAVAILABLE' });
+      const currentStatus = await ctx.handler.handle(status, 'account-b-peer', 'Current device');
+      expect(currentStatus).not.toHaveProperty('idleInstall');
+    } finally {
+      ctx.handler.dispose();
+    }
+  });
+
+  it('keeps the current waiting install after late force-refresh from the previous account', async () => {
+    const ctx = setupGenerations(async () => 'not-ready');
+    try {
+      const manifest = Promise.withResolvers<PeerAppUpdateCheckResult>();
+      ctx.check.mockReturnValueOnce(manifest.promise);
+      const oldStatus = ctx.handler.handle({ ...status, forceRefresh: true }, 'account-a-peer', 'Old device')
+        .catch((error: unknown) => error);
+      expect(ctx.check).toHaveBeenCalledTimes(1);
+      ctx.switchAccount();
+      await expect(ctx.handler.handle(unattended, 'account-b-peer', 'Current device')).resolves.toMatchObject({
+        idleInstall: { targetVersion: version, requestedBy: 'Current device' },
+      });
+      manifest.resolve({ ...manifestResult, targetVersion: '0.1.146', channelChecked: true });
+      const oldReceipt = await oldStatus;
+      expect.soft(oldReceipt).toMatchObject({ code: 'PEER_APP_UPDATE_UNAVAILABLE' });
+      expect.soft(oldReceipt).not.toHaveProperty('idleInstall.requestedBy');
+      const currentStatus = await ctx.handler.handle(status, 'account-b-peer', 'Current device');
+      expect(currentStatus).toMatchObject({
+        targetVersion: version,
+        idleInstall: { targetVersion: version, requestedBy: 'Current device' },
+      });
+    } finally {
+      ctx.handler.dispose();
+    }
+  });
+
+  it('does not reveal an old requester to the new account when a current requester cancels', async () => {
+    const ctx = setupGenerations();
+    try {
+      const manifest = Promise.withResolvers<PeerAppUpdateCheckResult>();
+      ctx.check.mockReturnValueOnce(manifest.promise);
+      const oldRequest = ctx.handler.handle(unattended, 'account-a-peer', 'Old device').catch((error: unknown) => error);
+      expect(ctx.check).toHaveBeenCalledTimes(1);
+      ctx.switchAccount();
+      await expect(ctx.handler.handle(unattended, 'account-b-peer', 'Current device')).resolves.toMatchObject({
+        idleInstall: { targetVersion: version, requestedBy: 'Current device' },
+      });
+      manifest.resolve(manifestResult);
+      expect.soft(await oldRequest).toMatchObject({ code: 'PEER_APP_UPDATE_UNAVAILABLE' });
+      const cancelled = await ctx.handler.handle({ action: 'cancel-idle-install' }, 'account-b-peer', 'Current device');
+      expect(cancelled).not.toHaveProperty('idleInstall');
+    } finally {
+      ctx.handler.dispose();
+    }
+  });
+
+  it('hides an existing idle requester as soon as its generation ends', async () => {
+    const ctx = setupGenerations();
+    try {
+      await ctx.handler.handle(unattended, 'account-a-peer', 'Old device');
+      ctx.switchAccount();
+      await expect(ctx.handler.handle(status, 'account-b-peer', 'Current device')).resolves.not.toHaveProperty('idleInstall');
+    } finally {
+      ctx.handler.dispose();
+    }
+  });
+
+  it('rejects an old status reply after the activity probe even when the manifest was current', async () => {
+    const ctx = setupGenerations();
+    try {
+      const activity = Promise.withResolvers<boolean>();
+      ctx.setBusy(() => activity.promise);
+      const oldStatus = ctx.handler.handle(status, 'account-a-peer', 'Old device').catch((error: unknown) => error);
+      await vi.waitFor(() => expect(ctx.isBusy).toHaveBeenCalledTimes(1));
+      ctx.switchAccount();
+      ctx.setBusy(async () => false);
+      await ctx.handler.handle(unattended, 'account-b-peer', 'Current device');
+      activity.resolve(false);
+      expect(await oldStatus).toMatchObject({ code: 'PEER_APP_UPDATE_UNAVAILABLE' });
+    } finally {
+      ctx.handler.dispose();
+    }
   });
 });
