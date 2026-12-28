@@ -125,6 +125,7 @@ import {
 } from '../../maker-ipc/interactionRouter';
 import { beginGroupHistoryAccess, type GroupHistoryAccessScope } from './groupHistoryAccess';
 import { beginFeishuReplyFileScope, beginTelegramReplyMediaScope, beginChannelToolScope, readChannelToolScope, type ChannelToolScope } from './channelToolScope';
+import { GuestQuestionOwner } from '../../maker-ipc/telegramQuestionReply.js';
 import { completedGroupReplyNote } from './replyContext';
 import { prependHandoffToUserMessage, prependNoteToWireUserMessage } from '../../maker-ipc/agentHandoff';
 import {
@@ -135,7 +136,7 @@ import {
 import { peekGoalInactiveNote } from '../../goal-host/inactiveNote';
 import { isSilencedTurnEvent } from '../../maker-ipc/turnNotificationState';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
-import { GuestQuestionOwner, guestImQuestionOrigin, telegramQuestionOrigin } from '../../maker-ipc/telegramQuestionReply.js';
+import { guestImQuestionOrigin, telegramQuestionOrigin } from '../../maker-ipc/telegramQuestionReply.js';
 import { ChannelReplyUnavailableError, isRelayedChannelTurnSource, type ChannelReplyRequest, type ChannelTurnSource } from '../../maker-ipc/channelTurnSignal';
 import { listMessagesForAgentHandoff } from '../../localDb/agentHandoffHistory.js';
 import {

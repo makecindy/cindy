@@ -33,6 +33,7 @@ function harness(ownedInput?: (sessionId: string, clientId: string) => { live():
   const inputBoundary = new AbortController();
   const session = { id, getTurnGeneration: () => 3, getCurrentTurnOrigin: () => null };
   const coordinator = {
+    ownQuestionInput: ownedInput,
     ensureQueueRestored: vi.fn(async () => {}),
     isExecutionPaused: () => held,
     getProjection: () => ({ queuePaused: paused }),
@@ -47,7 +48,7 @@ function harness(ownedInput?: (sessionId: string, clientId: string) => { live():
   const run = createAsyncQuestionInputDispatcher({
     maker: { getSessionMeta: async () => ({}), getSession: () => session } as never,
     inputCoordinator: coordinator as never, buildSessionControlInputItem: build as never,
-    noteAsyncQuestionReplyClientId, ownedInput,
+    noteAsyncQuestionReplyClientId,
   });
   return { coordinator, build, noteAsyncQuestionReplyClientId, run: (text = 'Answer', origin?: SendOrigin, attachments?: unknown[]) => run(session as never, text, new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin ?? null, attachments as never),
     pause: () => { paused = true; }, stop: () => { inputBoundary.abort(); paused = true; }, hold: () => { held = true; }, uncertainPause: () => { paused = true; uncertain = true; } };

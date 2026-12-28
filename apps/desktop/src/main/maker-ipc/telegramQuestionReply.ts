@@ -111,7 +111,7 @@ export class GuestQuestionOwner {
 }
 
 interface QuestionRoute {
-  owner?: GuestQuestionOwner;
+  guestAnswerOwner?: GuestQuestionOwner;
   memberId?: string;
   kind: 'telegram' | 'channel' | 'guest-im';
   activate(session: object, clientId?: string): void | (() => void);
@@ -142,18 +142,18 @@ export function telegramQuestionOrigin(
 }
 
 export function questionAnswerOwner(origin?: SendOrigin | null) {
-  return origin ? routes.get(origin)?.owner : undefined;
+  return origin ? routes.get(origin)?.guestAnswerOwner : undefined;
 }
 
 export function guestImQuestionOrigin(
   permissions?: QuestionRoute['permissions'],
-  owner?: GuestQuestionOwner,
+  guestAnswerOwner?: GuestQuestionOwner,
   memberId?: string,
 ): SendOrigin {
   const origin: SendOrigin = { kind: 'user', surface: 'im' };
   const route: QuestionRoute = {
     kind: 'guest-im',
-    owner, memberId,
+    guestAnswerOwner, memberId,
     activate: () => {},
     answerOrigin: { kind: 'user' },
     permissions,

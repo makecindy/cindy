@@ -6,9 +6,10 @@ import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice } from '../device-link/invoke-context.js';
 import { stampSharedTaskInput } from './sharedTaskInput.js';
 import { stampMobileClientOrigin } from './mobileClientPromptNote.js';
+import { type GuestQuestionOwner, questionAnswerOwner } from './telegramQuestionReply.js';
 import { stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin } from './queuedInputOrigin.js';
 import type { AgentInputCoordinator } from './agent-input-coordinator.js';
-import { type GuestQuestionOwner, hasChannelQuestionRoute, questionAnswerOwner, questionSourceTurn, stampTelegramQuestionAnswer } from './telegramQuestionReply.js';
+import { hasChannelQuestionRoute, questionSourceTurn, stampTelegramQuestionAnswer } from './telegramQuestionReply.js';
 
 type Input = { targetSessionId: string; message: string; persistedContent: string; clientId: string;
   meta: NonNullable<Awaited<ReturnType<Maker['getSessionMeta']>>>; inheritTargetPlanMode: true;
@@ -20,11 +21,10 @@ export function submitIpcQuestionAnswer(session: Session, requestId: string, dec
   return rendererAnswer.run(trustedRenderer ? { session, requestId } : null, () => session.submitAsyncQuestionAnswer(requestId, decision));
 }
 
-export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId, ownedInput }: {
-  ownedInput?(sessionId: string, clientId: string): { live(): boolean; stop(): Promise<void> };
+export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId }: {
   maker: Pick<Maker, 'getSession' | 'getSessionMeta'>;
   inputCoordinator: Pick<AgentInputCoordinator, 'getProjection' | 'getGeneration' | 'getInputAbortSignal' | 'ensureQueueRestored' |
-    'isExecutionPaused' | 'steerControlInput' | 'enqueue' | 'isPausedForUncertainDelivery' | 'resume'>;
+    'isExecutionPaused' | 'steerControlInput' | 'enqueue' | 'isPausedForUncertainDelivery' | 'resume' | 'ownQuestionInput'>;
   buildSessionControlInputItem(input: Input): Promise<AgentInputQueuedMessage>;
   noteAsyncQuestionReplyClientId(requestId: string, clientId: string): void;
 }) {
@@ -71,15 +71,12 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
       remote, readDeviceLinkInvokeSourceDevice(),
     );
     assertCurrent();
-    const channelAnswer = !sharedTask && hasChannelQuestionRoute(origin);
-    if (channelAnswer) stampTelegramQuestionAnswer(item, origin);
-    const input = preparing && item.clientId ? ownedInput?.(session.id, item.clientId) : undefined;
     const claimInput = () => {
       assertCurrent();
-      if (!preparing) return;
-      if (!input) throw new Error('Question input ownership unavailable');
-      preparing.claim(input);
+      if (preparing) preparing.claim(inputCoordinator.ownQuestionInput(session.id, item.clientId));
     };
+    const channelAnswer = !sharedTask && hasChannelQuestionRoute(origin);
+    if (channelAnswer) stampTelegramQuestionAnswer(item, origin);
     if (!pausedBeforeAnswer && (!channelAnswer || session.getCurrentTurnOrigin() === questionSourceTurn(origin))) {
       const outcome = await inputCoordinator.steerControlInput(session.id, { item, touchUserSend: true }, {
         session, turnGeneration: session.getTurnGeneration(), beforeMutation: async () => claimInput(),

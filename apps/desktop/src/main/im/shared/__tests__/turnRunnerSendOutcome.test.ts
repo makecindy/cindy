@@ -219,7 +219,7 @@ vi.mock('../fbotTitle', () => ({
 }));
 
 import { getActiveInteractionRoute } from '../../../maker-ipc/interactionRouter';
-import { createAsyncQuestionInputDispatcher } from '../../../maker-ipc/asyncQuestionInput';
+import { createAsyncQuestionInputDispatcher as createGuestAnswerDispatcher } from '../../../maker-ipc/asyncQuestionInput';
 import { questionAnswerOwner } from '../../../maker-ipc/telegramQuestionReply';
 import { findImQuestionReply } from '../questionPresentation';
 import { readChannelToolScope, type ChannelToolScope } from '../channelToolScope';
@@ -10013,17 +10013,19 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await waitForAssertion(() => expect(scope(second)).toMatchObject({ respondent: 'ou_c' }));
       const enqueue = vi.fn();
       let live = true;
-      const submit = createAsyncQuestionInputDispatcher({
+      const options = {
+        noteUserAnswer: vi.fn(),
         maker: { getSession: () => member.session, getSessionMeta: async () => ({}) } as never,
         inputCoordinator: {
+          ownQuestionInput: () => ({ live: () => live, stop: async () => { live = false; } }),
           getProjection: () => ({ queuePaused: true }), getGeneration: () => 1,
           getInputAbortSignal: () => new AbortController().signal, ensureQueueRestored: async () => {},
           isExecutionPaused: () => false, isPausedForUncertainDelivery: () => false, resume: vi.fn(), enqueue,
         } as never,
-        buildSessionControlInputItem: async args => ({ ...args, text: args.message }) as never,
+        buildSessionControlInputItem: async (args: { message: string }) => ({ ...args, text: args.message }) as never,
         noteAsyncQuestionReplyClientId: vi.fn(),
-        ownedInput: () => ({ live: () => live, stop: async () => { live = false; } }),
-      });
+      };
+      const submit = createGuestAnswerDispatcher(options);
       const result = submit(member.session, 'answer', new AbortController().signal, 'q', 'answer', origin)
         .then(() => 'sent', (error: Error) => error.message);
       await new Promise<void>(resolve => setImmediate(resolve));

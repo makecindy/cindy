@@ -26980,10 +26980,10 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(h.onDispatchedUserTurn).not.toHaveBeenCalled();
   });
 
-  async function failWithLimit(sid: string, progress: boolean, opts?: Parameters<typeof createHarness>[0]) {
+  async function failWithLimit(sid: string, progress: boolean, opts?: Parameters<typeof createHarness>[0], clientId = 'q-first') {
     const h = createHarness(opts);
     h.setHasAssistantProgressAfter(async () => progress);
-    h.coordinator.enqueue(sid, makeItem('q-first', 'original long task'));
+    h.coordinator.enqueue(sid, makeItem(clientId, 'original long task'));
     await flush();
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'error', "You've hit your session limit", LIMIT_SIGNALS);
@@ -27322,36 +27322,47 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(h.sendToAgent.mock.calls[1]?.[3]?.persistUserMessage?.content).toBe('original long task');
   });
 
-  it.each(['quota', 'network'])('matches only the owned input while waiting for %s recovery', async kind => {
-    const sid = 'answer-recovery';
-    const { h, candidate } = await failWithLimit(sid, true);
-    const queue = h.coordinator;
-    const network = kind === 'network';
-    const token = network ? queue.promoteUsageLimitCandidateToNetworkRecovery(sid, candidate)! : candidate;
-    expect(network ? queue.armNetworkRecoveryWait(sid, token, Date.now() + 60_000, 'network')
-      : queue.armUsageLimitWait(sid, token, Date.now() + 60_000)).toBe(true);
-    expect(queue.isInputLive(sid, 'q-first')).toBe(true);
-    expect(queue.getAcceptedInputProvenance(sid)).toBeNull();
-    const cancel = (clientId: string) => stopOwnedSessionInput({
-      sessionId: sid, owns: id => id === clientId, queue, flush: async () => {},
-      activeInput: () => queue.getStoppableInput(sid, clientId),
-      withSessionLock: async (_, operation) => operation(),
-      stopTurn: async stillOwned => {
-        if (stillOwned()) queue.stop(sid, { keepQueue: true, discardActiveInput: true });
-      },
+  it.each(['quota', 'network'].flatMap(kind => ['arming', 'armed', 'declined'].map(phase => ({ kind, phase }))))(
+    'matches only the owned input during $kind recovery ($phase)', async ({ kind, phase }) => {
+      const sid = 'answer-recovery';
+      const answer = 'question-reply:answered:q1:synthetic';
+      const { h, candidate } = await failWithLimit(sid, true, undefined, answer);
+      const queue = h.coordinator;
+      const network = kind === 'network';
+      const token = network ? queue.promoteUsageLimitCandidateToNetworkRecovery(sid, candidate)! : candidate;
+      const arm = () => network ? queue.armNetworkRecoveryWait(sid, token, Date.now() + 60_000, 'network')
+        : queue.armUsageLimitWait(sid, token, Date.now() + 60_000);
+      if (phase === 'armed') expect(arm()).toBe(true);
+      if (phase === 'declined') {
+        if (network) queue.cancelNetworkRecoveryWait(sid, token);
+        else queue.cancelUsageLimitWait(sid, token);
+        expect(queue.isInputLive(sid, answer)).toBe(false);
+        expect(arm()).toBe(false);
+        return;
+      }
+      expect(queue.isInputLive(sid, answer)).toBe(true);
+      expect(queue.getAcceptedInputProvenance(sid)).toBeNull();
+      const cancel = (clientId: string) => stopOwnedSessionInput({
+        sessionId: sid, owns: id => id === clientId, queue, flush: async () => {},
+        activeInput: () => queue.getStoppableInput(sid, clientId),
+        withSessionLock: async (_, operation) => operation(),
+        stopTurn: async stillOwned => {
+          if (stillOwned()) queue.stop(sid, { keepQueue: true, discardActiveInput: true });
+        },
+      });
+      await cancel('other');
+      h.setRunning(true);
+      await expect(cancel(answer)).rejects.toThrow('SESSION_RUNNING');
+      expect(queue.isInputLive(sid, answer)).toBe(true);
+      h.setRunning(false);
+      await cancel(answer);
+      expect(arm()).toBe(false);
+      expect(queue.getStoppableInput(sid, answer)).toBeNull();
+      expect(queue.isInputLive(sid, answer)).toBe(false);
+      expect(await (network ? queue.continueAfterNetworkRecovery(sid, token, INFO)
+        : queue.continueAfterUsageLimitReset(sid, token, INFO))).toBe('superseded');
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
     });
-    await cancel('other');
-    h.setRunning(true);
-    await expect(cancel('q-first')).rejects.toThrow('SESSION_RUNNING');
-    expect(queue.isInputLive(sid, 'q-first')).toBe(true);
-    h.setRunning(false);
-    await cancel('q-first');
-    expect(queue.getStoppableInput(sid, 'q-first')).toBeNull();
-    expect(queue.isInputLive(sid, 'q-first')).toBe(false);
-    expect(await (network ? queue.continueAfterNetworkRecovery(sid, token, INFO)
-      : queue.continueAfterUsageLimitReset(sid, token, INFO))).toBe('superseded');
-    expect(h.sendToAgent).toHaveBeenCalledOnce();
-  });
 
   it('is invalidated by user actions, an explicit cancel and closing the task', async () => {
     const cleared = await failWithLimit('usage-wait-clear', true);

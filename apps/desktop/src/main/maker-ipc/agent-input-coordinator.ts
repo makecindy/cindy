@@ -1,3 +1,4 @@
+import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { cancelSessionUsageWait, editQueueText, finalizeQueueContent, hasQueuedCompactBarrier, nextSessionClearBoundary, toggleQueueLock, updateInteractionLock } from './sessionControlCore.js';
@@ -528,6 +529,7 @@ export interface AgentInputCoordinatorDeps {
   retryCodexSharedAuthLink?: () => Promise<void>;
   reconcileTurnIdle?: (sessionId: string) => boolean;
   hasPendingInteraction: (sessionId: string) => boolean;
+  stopQuestionInput?: (sessionId: string, clientId: string) => Promise<void>;
   getAgentKind: (sessionId: string) => AgentInputCreateOpts['agentKind'] | null;
   getSdkSessionId: (sessionId: string) => Promise<string | undefined>;
   getRecoveryContextSnapshot?: (
@@ -1781,8 +1783,14 @@ export class AgentInputCoordinator {
     if (this.getActiveInputClientIds(sessionId).includes(clientId)
       || state.pendingQueue.some(matches)
       || state.steeringQueueClientIds.includes(clientId)) return true;
-    const recovery = this.liveRecoveryInput(state);
+    const recovery = this.liveRecoveryInput(state, sessionId, clientId);
     return !!recovery && matches(recovery);
+  }
+
+  ownQuestionInput(sessionId: string, clientId: string) {
+    const stop = this.deps.stopQuestionInput;
+    if (!stop || !clientId) throw new Error('Question input ownership unavailable');
+    return { live: () => this.isInputLive(sessionId, clientId), stop: () => stop(sessionId, clientId) };
   }
 
   getStoppableInput(sessionId: string, clientId: string) {
@@ -1791,19 +1799,20 @@ export class AgentInputCoordinator {
     const owns = (id: string) => id === clientId;
     const active = this.getAcceptedInputProvenance(sessionId);
     if (active && queuedInputBelongsTo(active, owns)) return active;
-    const recovery = this.liveRecoveryInput(state);
+    const recovery = this.liveRecoveryInput(state, sessionId, clientId);
     if (recovery && queuedInputBelongsTo(recovery, owns) && !this.isDispatchBoundaryBusy(sessionId, state)) {
       return { clientId };
     }
     throw Object.assign(new Error('SESSION_RUNNING'), { code: 'SESSION_RUNNING' });
   }
 
-  private liveRecoveryInput(state: SessionInputState) {
+  private liveRecoveryInput(state: SessionInputState, sessionId: string, clientId: string) {
     const recovery = state.recovery;
     return recovery?.kind === 'active-turn'
       && (state.autoResumePending !== null || isProviderGroupSwitchHoldLive(state)
         || (state.usageLimitWait?.recovery === recovery && state.usageLimitWait.resumeAt !== null)
-        || (state.networkRecoveryWait?.recovery === recovery && state.networkRecoveryWait.expiresAt !== null))
+        || (state.networkRecoveryWait?.recovery === recovery && state.networkRecoveryWait.expiresAt !== null)
+        || (isAnsweredAsyncQuestionClientId(clientId) && this.leaseTerminalFailureRecovery(sessionId) === recovery))
       ? recovery.item : null;
   }
 
