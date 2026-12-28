@@ -119,7 +119,9 @@ export const setWechatCompanionBinding: typeof runtime.setWechatCompanionBinding
   regionalClientGate.run('wechat', () => runtime.setWechatCompanionBinding(...args));
 export const removeBotImConnectionsForBot = (botId: string) =>
   regionalClientGate.run(regionalScope(() => readWechatChannelSettings().companionBotId === botId
-    || listBotImConnectionsForBot(botId).some(record => regionalPlatformOf(record.channel)) ? 'wechat' : null),
+    || listBotImConnectionsForBot(botId).some(record => regionalPlatformOf(record.channel))
+    || [...runtime.instances.values()].some(live => live.record.botId === botId && regionalPlatformOf(live.record.channel))
+    ? 'wechat' : null),
   () => runtime.removeBotImConnectionsForBot(botId));
 export { parseBotImConnectionAddInput };
 

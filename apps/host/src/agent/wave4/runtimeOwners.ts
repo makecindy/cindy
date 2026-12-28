@@ -1233,7 +1233,10 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     term.assertCurrent();
     if (startup.failure) throw startup.failure;
     for (const row of listBotImConnections()) {
-      if (instance.live(row.id)?.kind !== row.channel) throw Error('IM_CONNECTION_MISSING ' + row.channel + ' ' + row.id);
+      if (instance.live(row.id)?.kind === row.channel) continue;
+      const status = await captureImOwnerDatabase().readBotStatus(row.botId);
+      if (status !== null && status !== 'deleting') throw Error('IM_CONNECTION_MISSING ' + row.channel + ' ' + row.id);
+      term.assertCurrent();
     }
   }
   function registrationStatus(kind: string, status: { runId?: number; status: string }, send: () => void) {

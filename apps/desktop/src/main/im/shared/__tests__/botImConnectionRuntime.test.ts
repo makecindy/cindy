@@ -15,6 +15,11 @@ const h = vi.hoisted(() => ({
   ipcHandlers: new Map<string, (event: unknown, payload: unknown) => unknown>(),
   secrets: new Map<string, string>(),
   botStatus: 'active' as string | null,
+  botStatusById: new Map<string, string | null>(),
+  botStatusFailures: new Set<string>(),
+  warn: vi.fn(),
+  botStatusGate: null as Promise<void> | null,
+  onBotStatusRead: null as ((botId: string) => void) | null,
   archived: [] as string[],
   archiveCalls: [] as unknown[],
   sent: [] as Array<{ channel: string; payload: unknown }>,
@@ -35,7 +40,7 @@ vi.mock('electron', () => ({
   },
 }));
 vi.mock('../../../logger', () => ({
-  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+  createLogger: () => ({ info: vi.fn(), warn: h.warn, error: vi.fn(), debug: vi.fn() }),
 }));
 vi.mock('../../../maker-host/logger-adapter.js', () => ({
   desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn() }) },
@@ -66,14 +71,22 @@ vi.mock('../../../localDb/client/current', () => ({
     drizzle: {
       select: () => ({
         from: () => ({
-          where: () => ({ limit: async () => (h.botStatus === null ? [] : [{ status: h.botStatus }]) }),
+          where: (botId: string) => ({
+            limit: async () => {
+              h.onBotStatusRead?.(botId);
+              await h.botStatusGate;
+              if (h.botStatusFailures.has(botId)) throw Object.assign(new Error('database is locked: /private/owner/credentials.db'), { code: 'SQLITE_BUSY' });
+              const status = h.botStatusById.has(botId) ? h.botStatusById.get(botId) : h.botStatus;
+              return status === null ? [] : [{ status }];
+            },
+          }),
         }),
       }),
     },
   }),
 }));
 vi.mock('../../../localDb/schema', () => ({ botProfiles: { id: 'id', status: 'status' } }));
-vi.mock('drizzle-orm', () => ({ eq: () => ({}) }));
+vi.mock('drizzle-orm', () => ({ eq: (_column: unknown, value: unknown) => value }));
 vi.mock('../../../localDb/ipc/bots', () => ({
   archiveBotChannelLanes: vi.fn(async (input: unknown) => {
     h.archiveCalls.push(input);
@@ -108,6 +121,7 @@ import {
   __testing,
 } from '../botImConnectionRuntime';
 import { addBotImConnectionRecord, listBotImConnections, secretKeyPrefixFor } from '../botImConnectionStore';
+import { regionalClientGate } from '../../regionalClientHandoff.js';
 import { createWecomRegistration } from '../botImWecomRegistrationCore';
 import { beginFeishuRegistration, cancelFeishuRegistration } from '../botImFeishuRegistrationCore';
 import * as connectionStore from '../botImConnectionStore';
@@ -403,6 +417,10 @@ describe('bot im connection runtime', () => {
     h.root = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-im-runtime-'));
     h.secrets.clear();
     h.botStatus = 'active';
+    h.botStatusById.clear();
+    h.botStatusFailures.clear();
+    h.botStatusGate = null;
+    h.onBotStatusRead = null;
     h.archived = [];
     h.archiveCalls = [];
     h.sent = [];
@@ -1062,6 +1080,209 @@ describe('bot im connection runtime', () => {
     await removeBotImConnectionsForBot('bot-mia');
     expect(listBotImConnections()).toEqual([]);
     expect(__testing.instances.size).toBe(0);
+  });
+
+  describe('unreadable connections file', () => {
+    const storePath = () => path.join(h.root, 'owners', 'owner-a', 'bot-im-connections.json');
+    const corrupt = '{"connections": {';
+    const hasSecrets = (id: string) => [...h.secrets.keys()].some((key) => key.startsWith(secretKeyPrefixFor(id)));
+
+    async function connectTwoCompanions() {
+      const telegram = await addBotImConnection({ botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
+      const wecom = await addBotImConnection({ botId: 'bot-mia', channel: 'wecom', wecomBotId: 'wb-1', secret: 's3cret' });
+      const other = await addBotImConnection({ botId: 'bot-noa', channel: 'telegram', token: '2:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4343' });
+      const ids = { telegram: telegram.connection.id, wecom: wecom.connection.id, other: other.connection.id };
+      const fakes = { telegram: created[0]!, wecom: createdOther[0]!, other: created[1]! };
+      await vi.waitFor(() => expect(listBotImConnections().every((row) => row.botContextId)).toBe(true));
+      return { ids, fakes };
+    }
+
+    it('stops only the deleted companion and keeps it stopped after the file is repaired', async () => {
+      const { ids, fakes } = await connectTwoCompanions();
+      const valid = fs.readFileSync(storePath(), 'utf8');
+      fs.writeFileSync(storePath(), corrupt);
+
+      await removeBotImConnectionsForBot('bot-mia');
+
+      expect([...__testing.instances.keys()]).toEqual([ids.other]);
+      expect(fakes.telegram.im.dispose).toHaveBeenCalled();
+      expect(fakes.wecom.im.dispose).toHaveBeenCalled();
+      expect(fakes.other.im.dispose).not.toHaveBeenCalled();
+      expect([hasSecrets(ids.telegram), hasSecrets(ids.wecom), hasSecrets(ids.other)]).toEqual([false, false, true]);
+      expect(h.archiveCalls).toContainEqual({ routeKeyPrefix: companionConnectionRouteKeyPrefix('telegram', '777') });
+      expect(fs.readFileSync(storePath(), 'utf8')).toBe(corrupt);
+
+      await stopBotImConnections();
+      h.botStatusById.set('bot-mia', null);
+      fs.writeFileSync(storePath(), valid);
+      created.length = 0;
+      createdOther.length = 0;
+      await startBotImConnections();
+
+      expect([...__testing.instances.keys()]).toEqual([ids.other]);
+      expect(created.find((entry) => entry.record.id === ids.other)!.im.init).toHaveBeenCalledOnce();
+      expect([...created, ...createdOther].filter((entry) => entry.record.botId === 'bot-mia')
+        .flatMap((entry) => entry.im.init.mock.calls)).toEqual([]);
+      expect(fs.readFileSync(storePath(), 'utf8')).toBe(valid);
+    });
+
+    it('keeps stopping the remaining connections when one of them fails to stop', async () => {
+      const { ids, fakes } = await connectTwoCompanions();
+      fakes.telegram.orchestrator.disposeAllSessions.mockRejectedValueOnce(new Error('session busy'));
+      (fakes.telegram.im as ReturnType<typeof fakeTelegram>).disconnect.mockRejectedValueOnce(new Error('offline'));
+      fakes.telegram.im.dispose.mockRejectedValueOnce(new Error('socket stuck'));
+      fakes.telegram.orchestrator.unregister.mockImplementationOnce(() => { throw new Error('registry gone'); });
+      fs.writeFileSync(storePath(), corrupt);
+
+      await expect(removeBotImConnectionsForBot('bot-mia')).resolves.toBeUndefined();
+
+      expect(__testing.instances.has(ids.wecom)).toBe(false);
+      expect(__testing.instances.has(ids.other)).toBe(true);
+      expect(fakes.wecom.im.dispose).toHaveBeenCalled();
+      expect([hasSecrets(ids.wecom), hasSecrets(ids.other)]).toEqual([false, true]);
+      expect(fakes.other.im.dispose).not.toHaveBeenCalled();
+      await stopBotImConnections();
+      expect(fakes.telegram.im.dispose).toHaveBeenCalledTimes(2);
+      expect(__testing.instances.size).toBe(0);
+      expect(fs.readFileSync(storePath(), 'utf8')).toBe(corrupt);
+    });
+
+    it('leaves the unreadable file in place and rejects new connections', async () => {
+      fs.mkdirSync(path.dirname(storePath()), { recursive: true });
+      fs.writeFileSync(storePath(), corrupt);
+
+      expect(listBotImConnections()).toEqual([]);
+      await startBotImConnections();
+      await expect(addBotImConnection({ botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' }))
+        .rejects.toThrow(/unreadable/);
+
+      expect(fs.readFileSync(storePath(), 'utf8')).toBe(corrupt);
+      expect(h.secrets.size).toBe(0);
+      expect(__testing.instances.size).toBe(0);
+    });
+  });
+
+  it('starts a connection when the companion profile cannot be read', async () => {
+    const added = await addBotImConnection({ botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
+    await stopBotImConnections();
+    created.length = 0;
+    h.botStatusFailures.add('bot-mia');
+    h.warn.mockClear();
+
+    await startBotImConnections();
+
+    expect(h.warn).toHaveBeenCalledWith('bot im connection start: read profile failed: SQLITE_BUSY');
+    expect(JSON.stringify(h.warn.mock.calls)).not.toMatch(/database is locked|private|credentials\.db/);
+
+    expect([...__testing.instances.keys()]).toEqual([added.connection.id]);
+    expect(created[0]!.im.init).toHaveBeenCalledOnce();
+  });
+
+  it('does not connect when the runtime stops while the companion profile is being read', async () => {
+    await addBotImConnection({ botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
+    await stopBotImConnections();
+    created.length = 0;
+    let release!: () => void;
+    h.botStatusGate = new Promise<void>((resolve) => { release = resolve; });
+
+    const starting = startBotImConnections();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    await stopBotImConnections();
+    release();
+    await starting;
+
+    expect(created[0]!.im.init).not.toHaveBeenCalled();
+    expect(__testing.instances.size).toBe(0);
+  });
+
+  it('skips starting a connection for a companion in deleting status', async () => {
+    const added = await addBotImConnection({ botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
+    await stopBotImConnections();
+    created.length = 0;
+    h.botStatusById.set('bot-mia', 'deleting');
+
+    await startBotImConnections();
+
+    expect(__testing.instances.has(added.connection.id)).toBe(false);
+    expect(created.flatMap((entry) => entry.im.init.mock.calls)).toEqual([]);
+  });
+
+  it.each(['delete', 'stop', 'switch'] as const)('does not publish a stale startup after %s', async (action) => {
+    const added = await addBotImConnection({ botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
+    await stopBotImConnections();
+    created.length = 0;
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    h.onBotStatusRead = () => { entered.resolve(); };
+    h.botStatusGate = gate.promise;
+
+    const boot = startBotImConnections();
+    await entered.promise;
+    if (action === 'delete') {
+      fs.writeFileSync(path.join(h.root, 'owners', 'owner-a', 'bot-im-connections.json'), '{"connections": {');
+      await removeBotImConnectionsForBot('bot-mia');
+    } else if (action === 'stop') {
+      await stopBotImConnections();
+    } else {
+      h.ownerKey = 'owner-b';
+    }
+    gate.resolve();
+    await boot;
+
+    expect(__testing.instances.has(added.connection.id)).toBe(false);
+    expect(created.flatMap((entry) => entry.im.init.mock.calls)).toEqual([]);
+  });
+
+  it.each(['delete', 'stop'] as const)('does not init while %s is awaiting dispose', async (action) => {
+    await addBotImConnection({ botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
+    await stopBotImConnections();
+    created.length = 0;
+    const reading = Promise.withResolvers<void>();
+    const status = Promise.withResolvers<void>();
+    const disposing = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
+    h.onBotStatusRead = () => { reading.resolve(); };
+    h.botStatusGate = status.promise;
+    const boot = startBotImConnections();
+    await reading.promise;
+    const { im } = created[0]!;
+    im.dispose.mockImplementationOnce(async () => { disposing.resolve(); await closed.promise; return undefined; });
+    fs.writeFileSync(path.join(h.root, 'owners', 'owner-a', 'bot-im-connections.json'), '{"connections": {');
+    const cleanup = action === 'delete' ? removeBotImConnectionsForBot('bot-mia') : stopBotImConnections();
+    await disposing.promise;
+    status.resolve();
+    try { await boot; } finally { closed.resolve(); await cleanup; }
+    expect(im.init).not.toHaveBeenCalled();
+    expect(__testing.instances.size).toBe(0);
+  });
+
+  it('does not publish a late add after removal', async () => {
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    h.onBotStatusRead = () => { entered.resolve(); };
+    h.botStatusGate = gate.promise;
+
+    const add = addBotImConnection({ botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
+    await entered.promise;
+    await removeBotImConnectionsForBot('bot-mia');
+    gate.resolve();
+    await expect(add).rejects.toThrow(/CANCELLED|BOT_INACTIVE/);
+    expect(created).toHaveLength(0);
+    expect(__testing.instances.size).toBe(0);
+  });
+
+  it('keeps regional gate scope for live regional connections when the connections file is corrupt', async () => {
+    await addBotImConnection({ botId: 'bot-mia', channel: 'wecom', wecomBotId: 'wb-1', secret: 's3cret' });
+    fs.writeFileSync(path.join(h.root, 'owners', 'owner-a', 'bot-im-connections.json'), '{"connections": {');
+    const enabledSpy = vi.spyOn(regionalClientGate, 'enabled').mockReturnValue(true);
+    const runSpy = vi.spyOn(regionalClientGate, 'run');
+    try {
+      await removeBotImConnectionsForBot('bot-mia');
+      expect(runSpy).toHaveBeenCalledWith('wechat', expect.any(Function));
+    } finally {
+      enabledSpy.mockRestore();
+      runSpy.mockRestore();
+    }
   });
 
   it('adds WeCom, DingTalk and Discord connections through their own transports and records each routing identity', async () => {

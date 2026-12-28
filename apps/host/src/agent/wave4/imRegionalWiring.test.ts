@@ -465,6 +465,19 @@ test('failed pause drain preserves the wired session and lease across premature 
   }
 });
 
+test('a leftover connection of a deleted or deleting teammate is skipped without failing team startup', async t => {
+  const f = await fixture(t);
+  f.db.prepare("INSERT INTO bot_profiles(id,display_name,status,current_version,created_at,updated_at) VALUES ('removing','removing','deleting',1,1,1)").run();
+  const gone = await addBotImConnectionRecord({ botId: 'gone', channel: 'discord' });
+  const removing = await addBotImConnectionRecord({ botId: 'removing', channel: 'discord' });
+  const kept = await addBotImConnectionRecord({ botId: 'bot', channel: 'discord' });
+  await f.activate();
+  assert.ok(getImOrchestrator('discord#' + kept.id));
+  assert.ok(!getImOrchestrator('discord#' + gone.id));
+  assert.ok(!getImOrchestrator('discord#' + removing.id));
+  assert.equal(f.state.starts, 1);
+});
+
 test('regional live reports the exact failed init and retires the original instance', async t => {
   const f = await fixture(t);
   const { id } = await addBotImConnectionRecord({ botId: 'bot', channel: 'discord' });

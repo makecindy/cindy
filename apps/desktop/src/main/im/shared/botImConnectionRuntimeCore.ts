@@ -10,6 +10,8 @@ import { runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-cont
 import { runOutsideTaskActionContext } from '../../maker-ipc/taskActionAuthorization.js';
 import { withBotProfileLocks } from '../../maker-ipc/botProfileLock';
 import { throwIpcError } from '../../utils/ipcValidate';
+import { extractSafeTransportErrorCode } from '../../utils/errorChain.js';
+import { workdirDiagnosticErrorCode } from '../../workdirDiagnostics.js';
 import {
   type BotImChannel,
   type BotImConnectionAddInput,
@@ -138,6 +140,22 @@ interface PendingAdd {
   live?: LiveInstance;
 }
 
+function connectionFailureCode(error: unknown): string {
+  try {
+    let current = error;
+    for (let depth = 0; current && typeof current === 'object' && depth <= 4; depth++) {
+      const { code, cause } = current as NodeJS.ErrnoException;
+      if (code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED' || code === 'SQLITE_IOERR') return code;
+      const systemCode = workdirDiagnosticErrorCode(current);
+      if (systemCode !== 'UNKNOWN') return systemCode;
+      current = cause;
+    }
+  } catch {
+    return 'UNKNOWN';
+  }
+  return extractSafeTransportErrorCode(error);
+}
+
 function identityValueOf(input: BotImConnectionAddInput): string {
   switch (input.channel) {
     case 'imessage': return input.serverUrl;
@@ -215,6 +233,7 @@ export interface LiveInstance {
   record: BotImConnectionRecord;
   transport: BotImTransportInstance;
   offStatus: () => void;
+  closing?: boolean;
 }
 
 export function createBotImConnectionRuntimeCore(warn: (message: string) => void, pending?: () => Promise<unknown>[]) {
@@ -252,6 +271,7 @@ export function createBotImConnectionRuntimeCore(warn: (message: string) => void
   }
 
   async function stopBotImConnections(requireClosed = false): Promise<void> {
+    for (const live of instances.values()) live.closing = true;
     for (const live of [...unconfirmedBotCloses]) {
       if (instances.get(live.record.id) !== live) await closeBotTransport(live);
     }
@@ -288,6 +308,8 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
   let retiring = false;
   const pendingStarts = new Set<Promise<void>>();
   const pendingEdits = new Set<Promise<unknown>>();
+  const removalEpoch = new Map<string, number>();
+  const removing = new Map<string, number>();
   const { instances, releaseInstance, stopBotImConnections, regionalTeammates } =
     createBotImConnectionRuntimeCore(message => log.warn(message), () => [...pendingStarts, ...pendingEdits]);
 
@@ -385,13 +407,32 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
     return live;
   }
 
+  async function isBotDeleted(botId: string): Promise<boolean> {
+    try {
+      const status = await readBotProfileStatus(botId);
+      return status === null || status === 'deleting';
+    } catch (err) {
+      log.warn(`bot im connection start: read profile failed: ${connectionFailureCode(err)}`);
+      return false;
+    }
+  }
+
   async function startBotImConnections(): Promise<void> {
     assertCanConnect();
     if (!deps) return;
     const start = Promise.all(listBotImConnections().map(async (record) => {
-      if (instances.has(record.id) || publishing.has(record.id)) return;
+      if (instances.has(record.id) || publishing.has(record.id) || removing.has(record.botId)) return;
       try {
+        const check = captureBinding();
         const live = instantiate(record);
+        const deleted = await isBotDeleted(record.botId);
+        if (retiring || live.closing || instances.get(record.id) !== live) return;
+        let stale = false;
+        try { check(); } catch { stale = true; }
+        if (deleted || stale) {
+          await releaseInstance(live);
+          return;
+        }
         await runOutsideTaskActionContext(() =>
           runOutsideDeviceLinkInvokeContext(() => live.transport.im.init()));
       } catch (err) {
@@ -544,6 +585,8 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
     const writer = ports.captureWriter();
     const owner = activeOwnerScopeKey();
     const sameOwner = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
+    if (removing.has(input.botId)) throwIpcError('PRECONDITION_FAILED', 'BOT_INACTIVE');
+    const epoch = removalEpoch.get(input.botId) ?? 0;
     let admitted = false;
     const request: PendingAdd = { id: randomBytes(6).toString('hex'), conflictWindowMs: options.rejectConflictWithinMs ?? 0 };
     try {
@@ -551,6 +594,9 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
         ...options,
         assertCurrent: () => {
           writer();
+          if (removing.has(input.botId) || (removalEpoch.get(input.botId) ?? 0) !== epoch) {
+            throwIpcError('PRECONDITION_FAILED', 'CANCELLED');
+          }
           if (!admitted) {
             assertCanConnect();
             admitted = true;
@@ -699,6 +745,7 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
     assertWritable: (channel) => ports.assertWritable(channel),
     live: (id) => {
       const live = instances.get(id);
+      if (live) live.closing = true;
       return live ? { transport: live.transport, release: () => releaseInstance(live) } : undefined;
     },
     archiveLanes: ports.archiveLanes,
@@ -739,25 +786,47 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
 
   async function removeBotImConnectionsForBot(botId: string): Promise<void> {
     const check = captureBinding();
-    if (ports.unbindPluginConnectionsForBot) {
-      await ports.unbindPluginConnectionsForBot(botId);
-      check();
-    }
-    await removeDelegatedIMessageGroups(botId);
     check();
-    if (readWechatChannelSettings().companionBotId === botId) {
-      await requireDeps().removeWechatCompanionBinding(() => {
-        if (readWechatChannelSettings().companionBotId !== botId) return;
+    removalEpoch.set(botId, (removalEpoch.get(botId) ?? 0) + 1);
+    removing.set(botId, (removing.get(botId) ?? 0) + 1);
+    try {
+      if (ports.unbindPluginConnectionsForBot) {
+        await ports.unbindPluginConnectionsForBot(botId);
         check();
-        ports.onWechatSettingsChanged(ports.writeWechatBinding(null, check));
-      }, () => readWechatChannelSettings().companionBotId === botId);
-    }
-    for (const record of listBotImConnectionsForBot(botId)) {
-      try {
-        await removeBotImConnection(record.id);
-      } catch (err) {
-        log.warn(`remove bot im connection ${record.id} for bot=...${botId.slice(-8)} failed: ${String(err)}`);
       }
+      await removeDelegatedIMessageGroups(botId);
+      check();
+      if (readWechatChannelSettings().companionBotId === botId) {
+        await requireDeps().removeWechatCompanionBinding(() => {
+          if (readWechatChannelSettings().companionBotId !== botId) return;
+          check();
+          ports.onWechatSettingsChanged(ports.writeWechatBinding(null, check));
+        }, () => readWechatChannelSettings().companionBotId === botId);
+      }
+      for (const record of listBotImConnectionsForBot(botId)) {
+        try {
+          await removeBotImConnection(record.id);
+        } catch (err) {
+          log.warn(`remove bot im connection ${record.id} for bot=...${botId.slice(-8)} failed: ${String(err)}`);
+        }
+      }
+      for (const live of [...instances.values()]) {
+        check();
+        if (live.record.botId !== botId || instances.get(live.record.id) !== live) continue;
+        try {
+          await removeConnection({
+            ...removalDeps,
+            read: () => live.record,
+            removeRecord: async id => { if (readBotImConnection(id)) await removeBotImConnectionRecord(id); },
+          }, live.record.id);
+        } catch (err) {
+          log.warn(`bot im connection removal: stop live connection failed: ${connectionFailureCode(err)}`);
+        }
+      }
+    } finally {
+      const next = (removing.get(botId) ?? 1) - 1;
+      if (next > 0) removing.set(botId, next);
+      else removing.delete(botId);
     }
   }
 

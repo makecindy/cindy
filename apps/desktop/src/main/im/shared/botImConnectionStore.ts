@@ -185,6 +185,7 @@ const file = createOverrideSettingsFile<BotImConnectionDocument>({
   scopeKey: activeOwnerScopeKey,
   maxBytes: 256 * 1024,
   logLoadedValue: false,
+  preserveUnreadableFile: true,
 });
 
 function readDocument(): BotImConnectionDocument {

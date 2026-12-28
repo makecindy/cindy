@@ -66,12 +66,12 @@ function fixture() {
   const unexpected = (): never => { throw new Error('unexpected side effect'); };
   const state = { busy: false, failure: false, personalFailure: false, sessionFailure: false };
   const connections = Object.fromEntries(channels.map((channel, i) =>
-    [id(i), { channel, botId: 'team', botContextId: null, createdAt: i + 1 }]));
+    [id(i), { channel, botId: 'roster', botContextId: null, createdAt: i + 1 }]));
   writeFileSync(join(profile, 'bot-im-connections.json'), JSON.stringify({ connections }));
   const runtime = createTeammateImRuntime({
     log: { warn: vi.fn(), error: vi.fn(), info: vi.fn() }, activeOwnerScopeKey: () => 'account', isAppSessionBoundaryPending: () => false,
     captureWriter: () => () => {}, credentials: { read: () => null, remove: unexpected },
-    readBotProfileStatus: () => edit.promise, assertWritable: vi.fn(), archiveLanes: unexpected,
+    readBotProfileStatus: botId => botId === 'team' ? edit.promise : Promise.resolve('active'), assertWritable: vi.fn(), archiveLanes: unexpected,
     directDeliveryDirectory: unexpected, clearDirectDeliveries: unexpected, readWechatChannelSettings: unexpected,
     writeWechatBinding: unexpected, updateRoutingIdentity: unexpected, onConnectionsChanged: unexpected,
     onWechatSettingsChanged: unexpected,
