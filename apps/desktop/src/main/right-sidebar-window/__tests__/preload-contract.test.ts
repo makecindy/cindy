@@ -92,6 +92,61 @@ it('lists last-turn changes in detached reviews without exposing mutations', asy
   await expect(api.maker.listTurnChangeSets('session-1')).rejects.toThrow('read failed');
 });
 
+it('exposes codex runtime route and scoped maker auth bridges in the detached sidebar preload', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api.maker.codexRuntimeRouteGet).toBeTypeOf('function');
+  expect(api.maker.onCodexRuntimeRouteChanged).toBeTypeOf('function');
+  expect(api.maker.auth?.getState).toBeTypeOf('function');
+  expect(api.maker.auth?.triggerLogin).toBeTypeOf('function');
+  expect(api.maker.auth?.cancelLogin).toBeTypeOf('function');
+  expect(api.maker.auth?.onStateChanged).toBeTypeOf('function');
+  expect(api.maker.auth?.onLoginProgress).toBeTypeOf('function');
+  expect(api.maker.auth?.logout).toBeUndefined();
+
+  const route = { authInjection: 'oauth-bearer' };
+  const authState = { authenticated: true, authSource: 'oauth' };
+  bridge.invoke.mockClear()
+    .mockResolvedValueOnce(route)
+    .mockResolvedValueOnce(authState)
+    .mockResolvedValueOnce(authState)
+    .mockResolvedValueOnce(undefined);
+  await expect(api.maker.codexRuntimeRouteGet()).resolves.toEqual(route);
+  await expect(api.maker.auth.getState('codex')).resolves.toEqual(authState);
+  await expect(api.maker.auth.triggerLogin('codex', { mode: 'browser', ownerId: 'owner-1' })).resolves.toEqual(authState);
+  await expect(api.maker.auth.cancelLogin('codex', { releaseOwner: true, ownerId: 'owner-1' })).resolves.toBeUndefined();
+  expect(bridge.invoke.mock.calls).toEqual([
+    ['maker:codex-runtime-route:get'],
+    ['maker:auth:get-state', 'codex'],
+    ['maker:auth:trigger-login', 'codex', { mode: 'browser', ownerId: 'owner-1' }],
+    ['maker:auth:cancel-login', 'codex', { releaseOwner: true, ownerId: 'owner-1' }],
+  ]);
+
+  const routeCb = vi.fn();
+  const offRoute = api.maker.onCodexRuntimeRouteChanged(routeCb);
+  const [routeChannel, deliverRoute] = bridge.on.mock.calls.findLast(([channel]) => channel === MAKER_PUSH.CODEX_RUNTIME_ROUTE_CHANGED)!;
+  deliverRoute({}, { authInjection: 'provider-oauth' });
+  expect(routeCb).toHaveBeenCalledExactlyOnceWith({ authInjection: 'provider-oauth' });
+  offRoute();
+  expect(bridge.removeListener).toHaveBeenCalledWith(routeChannel, deliverRoute);
+
+  const authCb = vi.fn();
+  const offAuth = api.maker.auth.onStateChanged(authCb);
+  const [authChannel, deliverAuth] = bridge.on.mock.calls.findLast(([channel]) => channel === MAKER_PUSH.AUTH_STATE_CHANGED)!;
+  deliverAuth({}, { agentKind: 'codex', authenticated: false });
+  expect(authCb).toHaveBeenCalledExactlyOnceWith({ agentKind: 'codex', authenticated: false });
+  offAuth();
+  expect(bridge.removeListener).toHaveBeenCalledWith(authChannel, deliverAuth);
+
+  const progressCb = vi.fn();
+  const offProgress = api.maker.auth.onLoginProgress(progressCb);
+  const [progressChannel, deliverProgress] = bridge.on.mock.calls.findLast(([channel]) => channel === MAKER_PUSH.AUTH_LOGIN_PROGRESS)!;
+  deliverProgress({}, { agentKind: 'codex', phase: 'login-pending' });
+  expect(progressCb).toHaveBeenCalledExactlyOnceWith({ agentKind: 'codex', phase: 'login-pending' });
+  offProgress();
+  expect(bridge.removeListener).toHaveBeenCalledWith(progressChannel, deliverProgress);
+});
+
 it('reads indexed thread pages through the detached sidebar preload', async () => {
   await import('../../../preload/sidebarWindowPreload');
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];

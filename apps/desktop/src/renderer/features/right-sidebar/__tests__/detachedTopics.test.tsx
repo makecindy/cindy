@@ -167,3 +167,58 @@ it('keeps the companion thread and its editor across detach and merge with the a
     view.unmount();
   }
 });
+
+it('renders a persisted Codex error banner in a detached companion thread without crashing the panel', async () => {
+  const persistedError = {
+    ...reply,
+    id: 'err-1',
+    clientId: 'err-1',
+    role: 'error',
+    content: 'Request failed with upstream error',
+  };
+  const overrides: Record<string, unknown> = {
+    'local-db:messages:list': [reply, persistedError],
+    'local-db:messages:view': {
+      version: 1,
+      items: [{ key: 'answer', type: 'messages', messages: [reply, persistedError] }],
+      nextCursor: null,
+      hasMore: false,
+    },
+    'maker:codex-runtime-route:get': { authInjection: 'oauth-bearer' },
+  };
+  ipc.invoke.mockImplementation(async (channel: string) => (
+    channel in overrides ? overrides[channel] : (responses[channel] ?? null)
+  ));
+  history.replaceState(null, '', detachedUrl);
+  await ensureHydrated(ctx.sessionId);
+  const { state } = getBucket(ctx.sessionId).tabs.find(candidate => candidate.id === ctx.tabId)!;
+  const view = render(
+    <LocaleProvider><ConfirmDialogProvider><Tooltip.Provider><WallpaperSettingsProvider desktopBackground={false}>
+      <TabBodyErrorBoundary tabId={ctx.tabId} tabKind={tab.kind} t={t}>
+        <DmThreadTabBody state={hydrateDmThreadTabState(state)} ctx={ctx} />
+      </TabBodyErrorBoundary>
+    </WallpaperSettingsProvider></Tooltip.Provider></ConfirmDialogProvider></LocaleProvider>,
+  );
+  await act(() => vi.dynamicImportSettled());
+  await waitFor(() => {
+    expect(view.container.textContent).not.toContain('rightSidebar.panelError.title');
+    expect(view.container.textContent).toContain('Existing reply');
+    expect(view.container.textContent).toContain('Could not complete the reply');
+    expect(view.container.querySelector('[contenteditable="true"]')).not.toBeNull();
+  });
+  expect(ipc.invoke).toHaveBeenCalledWith('maker:codex-runtime-route:get');
+  const routeCallsBefore = ipc.invoke.mock.calls.filter(([channel]) => channel === 'maker:codex-runtime-route:get').length;
+  const authListener = ipc.on.mock.calls.findLast(([channel]) => channel === 'maker:auth:state-changed')?.[1];
+  const routeListener = ipc.on.mock.calls.findLast(([channel]) => channel === 'maker:codex-runtime-route-changed')?.[1];
+  expect(authListener).toBeTypeOf('function');
+  expect(routeListener).toBeTypeOf('function');
+  await act(async () => {
+    routeListener?.({}, { authInjection: 'env-key' });
+    authListener?.({}, { agentKind: 'codex', authenticated: true });
+  });
+  await waitFor(() => {
+    const routeCallsAfter = ipc.invoke.mock.calls.filter(([channel]) => channel === 'maker:codex-runtime-route:get').length;
+    expect(routeCallsAfter).toBeGreaterThan(routeCallsBefore);
+  });
+  view.unmount();
+});
