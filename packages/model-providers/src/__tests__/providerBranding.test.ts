@@ -60,6 +60,18 @@ describe('provider branding', () => {
     expect(resolveProviderLogoKind('my-account', { pi: { upstream: 'https://openhubs.zhidemai.com.evil.example/v1' } })).toBeNull();
   });
 
+  it('only infers Ainestra Cloud branding from the official API host', () => {
+    expect(resolveProviderLogoKind('renamed', {
+      pi: { upstream: 'https://api.ainestracloud.com/v1' },
+    })).toBe('ainestra-cloud');
+    expect(resolveProviderLogoKind('custom', {
+      pi: { upstream: 'https://api.ainestracloud.com.example.org/v1' },
+    })).toBeNull();
+    expect(resolveProviderLogoKind('custom', {
+      pi: { upstream: 'https://tenant.api.ainestracloud.com/v1' },
+    })).toBeNull();
+  });
+
   it.each([
     ['ollama', 'ollama'],
     ['cindy-local-ollama', 'ollama'],

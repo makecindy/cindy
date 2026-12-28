@@ -79,7 +79,7 @@ export default {
     'telegram-chats-narrow': { about: 'Groups and DMs at 320px with a group opened', data: { telegramCompanion: null, open: 'telegram', deeper: 'chats', expand: '周末徒步群' }, viewport: { width: 320, height: 2400 } },
     'telegram-chats-open': { about: 'A paused group opened: project, model and permission side by side, then Members can ask too with Resume', data: { telegramCompanion: null, open: 'telegram', deeper: 'chats', expand: '周末徒步群' }, viewport: { width: 800, height: 1700 } },
     'telegram-persona': { about: 'One level deeper: name and personality page', data: { telegramCompanion: null, open: 'telegram', deeper: 'persona' } },
-    'wechat-cindy': { about: 'WeChat page, connected', data: { telegramCompanion: null, open: 'wechat' } },
+    'wechat-cindy': { about: 'Connected WeChat: check Add, then return to the existing bot to choose who replies', data: { telegramCompanion: null, open: 'wechat' } },
     'telegram-narrow': { about: 'Telegram bot page at 320px: the three defaults stack', data: { telegramCompanion: null, open: 'telegram' }, viewport: { width: 320, height: 2000 } },
     'picker-few': { about: '「收到消息后」下拉: 开新任务 / 交给伙伴(头像 + 自我介绍) / 新建伙伴…; 两位伙伴时没有搜索框', data: { telegramCompanion: null, open: 'telegram', picker: 'open', buddies: BUDDIES.few } },
     'picker-many': { about: '14 位伙伴: 列表顶上出搜索框, 可以滚动', data: { telegramCompanion: 'bot-many-0', open: 'telegram', picker: 'open', buddies: BUDDIES.many }, viewport: { width: 800, height: 1000 } },
@@ -210,8 +210,18 @@ export default {
       return;
     }
     if (ui.data.listOnly) return;
+    if (ui.data.open === 'wechat') {
+      await page.locator('[data-im-bot-row="add"]').click();
+      await page.getByText(await ui.t('settings.imBot.ways.added'), { exact: true }).waitFor();
+      await ui.capture('add');
+      const back = await ui.t('settings.imBot.nav.backTo', { page: await ui.t('settings.imBot.apps.wechat') });
+      await page.getByRole('button', { name: back, exact: true }).click();
+    }
     await page.locator('[data-im-bot-row="personal"]').click();
     await page.getByText(await ui.t('settings.imBot.sections.connection'), { exact: true }).waitFor();
+    if (ui.data.open === 'wechat') {
+      await page.getByRole('combobox', { name: await ui.t('settings.imBot.replyTarget.label') }).waitFor();
+    }
     if (ui.data.open === 'wecom' && ui.data.wecomState) {
       const groups = page.locator('[data-im-chat-card="wecom"]');
       for (const tail of ['120456', '987654']) {

@@ -98,7 +98,7 @@ export function createHostByokCoordinator(options: HostByokCoordinatorOptions) {
         return projection.getDisplayProviders(onUnavailable);
       },
       readMedia(): HostByokMediaDirectory | null {
-        return closed ? null : projection.readMedia();
+        return closed ? null : projection.peekMedia();
       },
       refreshMedia(): Promise<void> {
         return closed ? Promise.resolve() : projection.refreshMedia();

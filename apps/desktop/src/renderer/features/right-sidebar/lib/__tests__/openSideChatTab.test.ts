@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   close: vi.fn(), activate: vi.fn(), cache: vi.fn(), clear: vi.fn(), patch: vi.fn(), info: vi.fn(), error: vi.fn(),
   readBatch: vi.fn(), getDraft: vi.fn(), flushDraft: vi.fn(), draftHasContent: vi.fn(),
   findSession: vi.fn((_id: string) => null as Session | null),
+  botProfiles: [] as Array<{ id: string; status: string; hiddenAt?: number | null }>,
   device: null as string | null, tabs: [] as Array<{ id: string; kind: string; state: unknown }>,
   created: new Set<(payload: any, stamp?: any) => void>(),
   patched: new Set<(payload: any, stamp?: any) => void>(),
@@ -34,6 +35,7 @@ vi.mock('@/lib/makerTransport', () => ({
 vi.mock('@/features/device-link/stickySessionOrigin', () => ({ getStickySessionDeviceId: () => mocks.device }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({ remoteProjectsStore: { pinSessionOrigin: mocks.pin, mergeDeviceSessions: mocks.cache, applyPatch: mocks.patch, getDeviceName: () => 'Host' } }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { findById: (id: string) => mocks.findSession(id) } }));
+vi.mock('@/features/bots/botStore', () => ({ getBotProfiles: () => mocks.botProfiles }));
 vi.mock('@/lib/composerDraftStore', () => ({
   saveDraft: mocks.save,
   appendQuoteToDraft: mocks.quote,
@@ -95,6 +97,7 @@ describe('side chat task entry', () => {
     mocks.getDraft.mockReturnValue(undefined);
     mocks.draftHasContent.mockReturnValue(false);
     mocks.findSession.mockReturnValue(null);
+    mocks.botProfiles = [];
     const subscribe = (listeners: Set<any>) => (listener: any) => {
       listeners.add(listener); return () => listeners.delete(listener);
     };
@@ -407,6 +410,56 @@ describe('side chat task entry', () => {
     }
   });
 
+  it.each([
+    ['hidden', { status: 'active', hiddenAt: 123 }],
+    ['paused', { status: 'paused', hiddenAt: null }],
+  ])('still restores and cleans up existing branches for a %s companion main chat', async (_label, profile) => {
+    mocks.botProfiles = [{ id: 'bot', ...profile }];
+    mocks.findSession.mockReturnValue({
+      id: 'parent', source: 'bot', status: 'active', companion: { id: 'bot', role: 'canonical' },
+    } as Session);
+    mocks.tabs = [{ id: 'gone', kind: 'side-chat', state: { sessionId: 'deleted-child' } }];
+    await restoreSideChatTabs('parent');
+    expect(mocks.list).toHaveBeenCalledWith('parent');
+    expect(mocks.close).toHaveBeenCalledWith('parent', 'gone', { skipBeforeClose: true });
+    expect(mocks.add).toHaveBeenCalledExactlyOnceWith('parent', 'side-chat', { sessionId: 'child', deviceId: null }, { activate: false });
+  });
+
+  it.each([
+    ['hidden', { status: 'active', hiddenAt: 123 }],
+    ['paused', { status: 'paused', hiddenAt: null }],
+  ])('keeps watching branches for a %s companion main chat', async (_label, profile) => {
+    mocks.botProfiles = [{ id: 'bot', ...profile }];
+    mocks.findSession.mockReturnValue({
+      id: 'parent', source: 'bot', status: 'active', companion: { id: 'bot', role: 'canonical' },
+    } as Session);
+    mocks.list.mockResolvedValue([]);
+    const stop = watchSideChatTabs('parent');
+    try {
+      await vi.waitFor(() => expect(mocks.list).toHaveBeenCalledWith('parent'));
+      mocks.list.mockResolvedValue([{ id: 'new-child' }]);
+      mocks.created.forEach(fn => fn({ sessionId: 'new-child' }));
+      await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledWith('parent', 'side-chat',
+        { sessionId: 'new-child', deviceId: null }, { activate: false }));
+    } finally { stop(); }
+  });
+
+  it.each([
+    ['hidden', { status: 'active', hiddenAt: 123 }],
+    ['paused', { status: 'paused', hiddenAt: null }],
+  ])('does not create a new branch from a %s companion main chat', async (_label, profile) => {
+    mocks.botProfiles = [{ id: 'bot', ...profile }];
+    mocks.findSession.mockReturnValue({
+      id: 'parent', source: 'bot', status: 'active', companion: { id: 'bot', role: 'canonical' },
+    } as Session);
+    expect(sideChatUnavailableKey({
+      id: 'parent', source: 'bot', status: 'active', companion: { id: 'bot', role: 'canonical' },
+    } as Session)).toBe('chat.sideChat.mainTaskOnly');
+    expect(await openSideChatTab('parent', { quote: 'selected answer' })).toBe(false);
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.info).toHaveBeenCalledExactlyOnceWith('chat.sideChat.mainTaskOnly');
+  });
+
   it('recovers remote branches after restart without stealing the active tab', async () => {
     mocks.device = 'execution-host';
     await Promise.all([restoreSideChatTabs('parent'), restoreSideChatTabs('parent')]);
@@ -445,6 +498,67 @@ describe('side chat task entry', () => {
     expect(mocks.readBatch).toHaveBeenCalledWith(['parent', 'child'], deviceId ?? undefined);
     expect(mocks.reveal).toHaveBeenCalledWith('open', { sessionId: 'parent', userInitiated: false });
     expect(navigate).toHaveBeenLastCalledWith(deviceId ? '/cc-agent/parent?device=execution-host' : '/cc-agent/parent');
+  });
+
+  it.each([null, 'execution-host'])('reveals the reopened linked side chat over an active global plugin tab (%s)', async deviceId => {
+    mocks.readBatch.mockResolvedValue([
+      { sessionId: 'parent', value: { id: 'parent', status: 'active' } },
+      { sessionId: 'child', value: { id: 'child', status: 'active', sideChatPromoted: true, parentSessionId: 'parent' } },
+    ]);
+    const globalTab = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setGroupActiveTabId('right', 'parent', globalTab.id);
+    setActiveGlobalTabId(globalTab.id);
+    setActiveSidebarSessionId('child');
+    const revealed: Array<[string, string]> = [];
+    const unsubscribe = subscribeRevealSessionTab((sid, tabId) => {
+      revealed.push([sid, tabId]);
+    });
+    try {
+      await reopenLinkedSideChat('parent', 'child', deviceId, vi.fn());
+      expect(getActiveGlobalTabId()).toBeNull();
+      expect(getGroupActiveTabId('right', 'parent')).toBe('tab-0');
+      expect(revealed).toEqual([['parent', 'tab-0']]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('reveals an already open linked side chat tab over an active global plugin tab', async () => {
+    mocks.tabs = [{ id: 'linked-tab', kind: 'side-chat', state: { sessionId: 'child', deviceId: null } }];
+    mocks.readBatch.mockResolvedValue([
+      { sessionId: 'parent', value: { id: 'parent', status: 'active' } },
+      { sessionId: 'child', value: { id: 'child', status: 'active', sideChatPromoted: true, parentSessionId: 'parent' } },
+    ]);
+    const globalTab = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setGroupActiveTabId('right', 'parent', globalTab.id);
+    setActiveGlobalTabId(globalTab.id);
+    setActiveSidebarSessionId('child');
+    const revealed: Array<[string, string]> = [];
+    const unsubscribe = subscribeRevealSessionTab((sid, tabId) => {
+      revealed.push([sid, tabId]);
+    });
+    try {
+      await reopenLinkedSideChat('parent', 'child', null, vi.fn());
+      expect(mocks.activate).toHaveBeenCalledWith('parent', 'linked-tab');
+      expect(getActiveGlobalTabId()).toBeNull();
+      expect(getGroupActiveTabId('right', 'parent')).toBe('linked-tab');
+      expect(revealed).toEqual([['parent', 'linked-tab']]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('keeps a global plugin tab in another group active when reopening a linked side chat', async () => {
+    mocks.readBatch.mockResolvedValue([
+      { sessionId: 'parent', value: { id: 'parent', status: 'active' } },
+      { sessionId: 'child', value: { id: 'child', status: 'active', sideChatPromoted: true, parentSessionId: 'parent' } },
+    ]);
+    const leftGlobal = addGlobalPluginTab('plugin-left', { groupId: 'left' })!;
+    setGroupActiveTabId('left', 'parent', leftGlobal.id);
+    setActiveGlobalTabId(leftGlobal.id);
+    await reopenLinkedSideChat('parent', 'child', null, vi.fn());
+    expect(getActiveGlobalTabId()).toBe(leftGlobal.id);
+    expect(getGroupActiveTabId('right', 'parent')).toBe('tab-0');
   });
 
   it('does not recreate a tag for the archived task', async () => {

@@ -26,7 +26,8 @@ export const PROVIDER_GROUP_INBOUND_NOTES = {
   gates: '每个请求先核对真实的链接上下文（频道、控制端设备、同账号、不是本机），再捕获属主代次；每个 await 之后和每次提交前重新核对，断线、失权、换属主、hold、写权失效一律拒绝。',
   writes: '只有两条持久化写路径：分组配置的条件写走 configWrites.captureLinked，改道选择走 accountActions.executeLinked。两者与窗口路径共用同一个写者，窗口路径照旧拒绝一切 Device Link 上下文。',
   refusals: '白名单之外、分享生命周期、插件分组和缺少端口的动作都明确拒绝，不返回假成功。',
-  continuity: '续接授权：pick 只在本次请求过 assertBeforeCommit 时才去准备，并把同一道门禁交给准备端口，端口在每次真正写出前现核；回来后再核，不过就不带续接信息。continuity-prepare / admit 前后都过 assertBeforeCommit，revoke / inspect 只要求链接当前。bound-reserve 只读本次控制端的会话，前后核链接，非布尔结果按未知处理。交出去的门禁在本次请求的异步上下文快照里执行，传输把写出排队到别的上下文时，核的仍是这次请求的链接，失权照样拒绝。',
+  continuity: '续接授权：pick 只在本次请求过 assertBeforeCommit 时才去准备，并把同一道门禁交给准备端口，端口在每次真正写出前现核；回来后再核，不过就不带续接信息。pick 属于新挑选而非已提交写入回执，返回前仍按 MEMORY_ACTIONS 复核链接与 hold，装配侧也不标 committed。continuity-prepare / admit 前后都过 assertBeforeCommit，revoke / inspect 只要求链接当前。bound-reserve 只读本次控制端的会话，前后核链接，非布尔结果按未知处理。交出去的门禁在本次请求的异步上下文快照里执行，传输把写出排队到别的上下文时，核的仍是这次请求的链接，失权照样拒绝。',
+  usageAdmit: '成员报量交给 acceptReportedUsage 的 admit 在本次入站请求的 AsyncLocalStorage 快照里执行：写闸队列把落盘排到别的请求或队列自己的上下文里时，核的仍是这次请求的设备链接上下文、账号、控制端、hold 与写权，不会因换了上下文而误拒，也不会借用别的请求；契约要求实现必须在同一写队列内按控制端核序号，序号不大于已应用序号的旧报量或重复报量必须返回 false 且不写盘（与 B9 的 providerSharePartyUsageCore.acceptReport 一致）；仅当本次真正提交落盘（applied === true）时才按已提交回执走 assertReplyCurrent，重复或旧序号无副作用调用仍过完整时效检查。',
 } as const;
 
 const MANAGEMENT_READS = new Set(['get', 'candidates']);
@@ -47,6 +48,12 @@ export interface ProviderGroupInboundManagement {
   write(link: ProviderGroupInboundLink, command: Extract<ProviderGroupManagementCommand, { action: 'save-if-current' | 'delete-if-current' }>): Promise<unknown>;
 }
 
+export interface ProviderGroupInboundUsageReport {
+  seq: number;
+  sinceDay: string | null;
+  rows: ProviderGroupRemoteUsageRow[];
+}
+
 export interface ProviderGroupInboundSources {
   readonly lifetime: AbortSignal;
   localDeviceId(): string | null;
@@ -63,7 +70,7 @@ export interface ProviderGroupInboundSources {
   runningTurns?(): Promise<ReadonlyMap<string, number> | null>;
   scope(): ProviderGroupOwnerScope | null;
   now(): number;
-  replaceReportedUsage(controller: string, sinceDay: string | null, rows: ProviderGroupRemoteUsageRow[]): void;
+  acceptReportedUsage?(controller: string, report: ProviderGroupInboundUsageReport, admit: () => void): Promise<boolean>;
   sessionGroup(sessionId: string): Promise<ProviderGroupSessionGroup>;
   rebalanceSuggestion?(sessionId: string): Promise<ProviderGroupRebalanceSuggestion>;
   executeRebalance?(link: ProviderGroupInboundLink, command: unknown): Promise<unknown>;
@@ -192,7 +199,12 @@ export function createProviderGroupInbound(sources: ProviderGroupInboundSources)
     return { router, externalLoad: action === 'usage' || action === 'usage-part' ? scope.externalLoad : externalLoad, isCurrent() { try { link.assertCurrent(); } catch { return false; } return scope.isCurrent(); } };
   }
 
-  function remoteDeps(link: ProviderGroupInboundLink, readScope: () => ProviderGroupOwnerScope, action: string): ProviderGroupRemoteHandlerDeps {
+  function remoteDeps(
+    link: ProviderGroupInboundLink,
+    readScope: () => ProviderGroupOwnerScope,
+    action: string,
+    onUsageCommitted?: () => void,
+  ): ProviderGroupRemoteHandlerDeps {
     const readGroup = (providerId: string) => { link.assertCurrent(); return sources.readGroup(providerId); };
     const run = <T>(work: () => Promise<T>) => async () => { link.assertCurrent(); const out = await work(); link.assertCurrent(); return out; };
     const rebalance = sources.executeRebalance;
@@ -208,7 +220,30 @@ export function createProviderGroupInbound(sources: ProviderGroupInboundSources)
       readGroup,
       isRemoteAllowed: providerId => { link.assertCurrent(); return sources.isRemoteAllowed(providerId); },
       now: sources.now,
-      replaceReportedUsage: (controller, sinceDay, rows) => { link.assertCurrent(); if (sources.isProfileHeld()) stale('Profile is held for desktop'); sources.replaceReportedUsage(controller, sinceDay, rows); },
+      ...(sources.acceptReportedUsage ? {
+        acceptReportedUsage: async (controller, report) => {
+          if (controller !== link.controller) denied('Usage report belongs to the requesting computer');
+          const currentScope = readScope();
+          if (!currentScope.isCurrent()) stale('Provider group routing is not ready');
+          link.assertBeforeCommit();
+          const inRequest = AsyncLocalStorage.snapshot();
+          const applied = await sources.acceptReportedUsage!(controller, report, () => {
+            inRequest(link.assertBeforeCommit);
+            const liveScope = sources.scope();
+            if (
+              !liveScope
+              || !currentScope.isCurrent()
+              || !liveScope.isCurrent()
+              || liveScope.router !== currentScope.router
+              || liveScope.externalLoad !== currentScope.externalLoad
+            ) {
+              stale('Provider group routing is not ready');
+            }
+          });
+          if (applied) onUsageCommitted?.();
+          return applied;
+        },
+      } : {}),
       sessionGroup: sessionId => run(() => sources.sessionGroup(sessionId))(),
       ...(sources.rebalanceSuggestion ? { rebalanceSuggestion: (sessionId: string) => run(() => sources.rebalanceSuggestion!(sessionId))() } : {}),
       rebalanceDecision: (sessionId, memberKey, remember, clientId) =>
@@ -249,11 +284,20 @@ export function createProviderGroupInbound(sources: ProviderGroupInboundSources)
     else link.assertCurrent();
     if (action === 'pick' && !sources.bindFastPolicy) unsupported('Host cannot bind the fast policy for linked computers yet');
     if (PERSISTED_ACTIONS.has(action) && !sources.executeRebalance) unsupported('Host cannot record rebalance choices for linked computers yet');
+    if ((action === 'usage' || action === 'usage-part') && !sources.acceptReportedUsage) unsupported('Usage reports are not accepted on this computer');
     const readScope = () => sources.scope() ?? stale('Provider group routing is not ready');
-    const result = await handleProviderGroupRemote(remoteDeps(link, readScope, action), link.controller, raw);
-    if (PERSISTED_ACTIONS.has(action)) assertReplyCurrent(link);
-    else link.assertCurrent();
-    if (MEMORY_ACTIONS.has(action) && sources.isProfileHeld()) stale('Profile is held for desktop');
+    if ((action === 'usage' || action === 'usage-part') && !readScope().isCurrent()) stale('Provider group routing is not ready');
+    let usageCommitted = false;
+    const result = await handleProviderGroupRemote(
+      remoteDeps(link, readScope, action, () => { usageCommitted = true; }),
+      link.controller,
+      raw,
+    );
+    if (PERSISTED_ACTIONS.has(action) || usageCommitted) assertReplyCurrent(link);
+    else {
+      link.assertCurrent();
+      if (MEMORY_ACTIONS.has(action) && sources.isProfileHeld()) stale('Profile is held for desktop');
+    }
     return result;
   }
 

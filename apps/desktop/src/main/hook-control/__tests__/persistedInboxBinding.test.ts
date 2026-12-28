@@ -4,7 +4,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import { createHookBindingStore } from '../bindings.js';
-import { isBoundInboxSession, registerInboxHookBinding, registerPersistedInboxBinding } from '../inboxBinding.js';
+import { inboxLocationAllowed, isBoundInboxSession, registerInboxHookBinding, registerPersistedInboxBinding } from '../inboxBinding.js';
 import { createPersistedInboxBinding } from '../persistedInboxBinding.js';
 import { isHookGitProject } from '../projectAccess.js';
 
@@ -77,5 +77,17 @@ describe('project discovery', () => {
       await expect(isHookGitProject(path.resolve('workspace', 'repo'))).resolves.toBe(true);
       expect(lstat).toHaveBeenCalledTimes(2);
     } finally { lstat.mockRestore(); }
+  });
+});
+
+describe('exact inbox workspace roots', () => {
+  it('allows only the configured project root and never a dialogue directory', () => {
+    const root = path.resolve('/workspace');
+    const nested = path.join(root, 'nested-repo');
+    const dialogue = path.resolve('/dialogue');
+    expect(inboxLocationAllowed({ workingDir: root, requireExactWorkspaceRoot: true }, [root], [dialogue])).toBe(true);
+    expect(inboxLocationAllowed({ workingDir: nested, requireExactWorkspaceRoot: true }, [root], [dialogue])).toBe(false);
+    expect(inboxLocationAllowed({ workingDir: dialogue, requireExactWorkspaceRoot: true }, [dialogue], [dialogue])).toBe(false);
+    expect(inboxLocationAllowed({ workingDir: nested }, [root], [dialogue])).toBe(true);
   });
 });

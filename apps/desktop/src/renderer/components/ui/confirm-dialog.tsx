@@ -56,6 +56,8 @@ export interface ConfirmDialogProps {
   contentSelectable?: boolean;
   zIndex?: number;
   confirmVariant?: 'default' | 'destructive';
+  cancelVariant?: 'default' | 'destructive';
+  cancelAlign?: 'end' | 'start';
   checkedOverrides?: ConfirmDialogOverrides;
   checkboxes?: readonly ConfirmDialogCheckboxItem[];
   resolveCheckedOverrides?: (checkedIds: ReadonlySet<string>) => ConfirmDialogOverrides | undefined;
@@ -90,6 +92,8 @@ export function ConfirmDialog({
   requireTypedConfirmation,
   contentSelectable = false,
   confirmVariant: defaultConfirmVariant = 'default',
+  cancelVariant = 'default',
+  cancelAlign = 'end',
   checkedOverrides,
   checkboxes,
   resolveCheckedOverrides,
@@ -180,7 +184,8 @@ export function ConfirmDialog({
             }}
             onCloseAutoFocus={(event) => {
               const trigger = takeConfirmationMenuTrigger(event.target);
-              const target = restoreFocusTarget?.() ?? trigger;
+              const preferred = restoreFocusTarget?.();
+              const target = preferred?.isConnected ? preferred : trigger;
               if (target?.isConnected) {
                 event.preventDefault();
                 target.focus({ preventScroll: true });
@@ -344,7 +349,8 @@ export function ConfirmDialog({
                     disabled={loading}
                     onClick={() => onCancel?.()}
                     palette="confirmation"
-                    className={CONFIRM_ACTION_CLASS}
+                    tone={cancelVariant === 'destructive' ? 'danger-surface' : 'default'}
+                    className={cn(CONFIRM_ACTION_CLASS, cancelAlign === 'start' && 'mr-auto')}
                   >
                     {resolvedCancelText}
                   </Button>

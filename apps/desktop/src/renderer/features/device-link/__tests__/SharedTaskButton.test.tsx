@@ -228,3 +228,36 @@ it('explains a local standby host and refreshes the task after takeover', async 
   expect(screen.queryByText('settings.devices.standbyHint')).toBeNull();
   expect(state.host.mock.calls.map(([command]) => command.action)).toEqual(['state', 'state']);
 });
+
+it('explains local standby in task dialog lists instead of offering a useless retry', async () => {
+  const original = state.account.getMockImplementation()!;
+  state.host.mockRejectedValue(new Error('[DEVICE_LINK_STANDBY] another instance owns the link'));
+  state.account.mockImplementation(async ({ action }) => {
+    if (action === 'settings') return { guestDelegation: false };
+    throw new Error('[DEVICE_LINK_STANDBY] another instance owns the link');
+  });
+  await openWindow();
+  await screen.findByText('settings.devices.standbyHint');
+  click('back');
+  await screen.findByText('settings.devices.standbyHint');
+  expect(screen.queryByText('sharedTask.ownedLoadFailed')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'sharedTask.retryAction' })).toBeNull();
+  fireEvent.click(screen.getByRole('tab', { name: /sharedTask\.joinedTab/ }));
+  await screen.findByText('settings.devices.standbyHint');
+  expect(screen.queryByText('sharedTask.joinedLoadFailed')).toBeNull();
+  state.account.mockImplementation(original);
+  state.host.mockResolvedValue({ available: true, detail });
+  fireEvent(window, new Event('focus'));
+  await screen.findByText('sharedTask.joinedEmptyTitle');
+  expect(screen.queryByText('settings.devices.standbyHint')).toBeNull();
+});
+
+it('explains local standby for a joined task detail instead of suggesting retry', async () => {
+  state.account.mockImplementation(async ({ action }) => {
+    if (action === 'get') throw new Error('[DEVICE_LINK_STANDBY] another instance owns the link');
+    return [];
+  });
+  await openWindow({ ...ownerSession, deviceLinkDeviceId: sharedTaskHostPeer('st1', 'device-a') });
+  await screen.findByText('settings.devices.standbyHint');
+  expect(screen.queryByText('sharedTask.retry')).toBeNull();
+});

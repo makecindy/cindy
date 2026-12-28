@@ -5,6 +5,7 @@ import {
   safeJsErrorBundleSource,
   safeJsErrorComponent,
   safeJsErrorReason,
+  type JsErrorFrames,
   type JsErrorComponent,
 } from "./diagnosticEvents";
 import { safeCrashScene, safeProcessEvidence } from "./androidCrashEvidence";
@@ -34,6 +35,14 @@ export const NATIVE_MEMORY_BUCKETS = [
 ] as const;
 export type NativeMemoryBucket = (typeof NATIVE_MEMORY_BUCKETS)[number];
 
+export const NATIVE_PROCESS_CLASSES = [
+  "main",
+  "webview",
+  "other",
+  "unknown",
+] as const;
+export type NativeProcessClass = (typeof NATIVE_PROCESS_CLASSES)[number];
+
 export interface NativeCrashRecord {
   id: string;
   source: NativeCrashSource;
@@ -47,18 +56,21 @@ export interface NativeCrashRecord {
   work?: string;
   anr?: string;
   resource?: string;
+  processClass?: NativeProcessClass;
   summaryMs?: number;
   pssBucket?: NativeMemoryBucket;
   exceptionClass?: string;
   threadName?: string;
   detailTrace?: string;
   autoReported: boolean;
+  tracePendingReport?: boolean;
+  traceRetryAtMs?: number;
 }
 
 export const LAUNCH_JS_CRASH_STAGES = ["launch", "runtime"] as const;
 export type LaunchJsCrashStage = (typeof LAUNCH_JS_CRASH_STAGES)[number];
 
-export interface LaunchJsCrashRecord {
+export interface LaunchJsCrashRecord extends JsErrorFrames {
   id: string;
   timestampMs: number;
   kind: (typeof JS_ERROR_KINDS)[number];
@@ -67,17 +79,12 @@ export interface LaunchJsCrashRecord {
   component?: JsErrorComponent;
   reason?: string;
   source?: string;
-  line1?: number;
-  column1?: number;
-  line2?: number;
-  column2?: number;
-  line3?: number;
-  column3?: number;
   autoReported: boolean;
 }
 
 export interface StoredCrashDiagnosticsSnapshot {
   nativeCrashes: NativeCrashRecord[];
+  nativeReadFailed?: boolean;
   launchJsCrashes: LaunchJsCrashRecord[];
 }
 
@@ -274,15 +281,19 @@ function getLaunchStorage(): LaunchCrashStorageAdapter | null {
 }
 
 export function parseNativeCrashRecords(raw: unknown, now = Date.now()): NativeCrashRecord[] {
+  return decodeNativeCrashRecords(raw, now) ?? [];
+}
+
+function decodeNativeCrashRecords(raw: unknown, now: number): NativeCrashRecord[] | null {
   let parsed: unknown = raw;
   if (typeof raw === "string") {
     try {
       parsed = JSON.parse(raw);
     } catch {
-      return [];
+      return null;
     }
   }
-  if (!Array.isArray(parsed)) return [];
+  if (!Array.isArray(parsed)) return null;
   const minTs = now - RETENTION_MS;
   const maxTs = now + 60_000;
   const records: NativeCrashRecord[] = [];
@@ -335,6 +346,9 @@ export function parseNativeCrashRecords(raw: unknown, now = Date.now()): NativeC
       ...(threadName ? { threadName } : {}),
       ...(detailTrace ? { detailTrace } : {}),
       autoReported: row.autoReported === true,
+      ...(row.tracePendingReport === true ? { tracePendingReport: true } : {}),
+      ...(isFiniteNonNegative(row.traceRetryAtMs) && Number.isSafeInteger(row.traceRetryAtMs)
+        ? { traceRetryAtMs: row.traceRetryAtMs } : {}),
     });
     if (records.length >= MAX_NATIVE_RECORDS) break;
   }
@@ -444,15 +458,14 @@ export function persistLaunchWindowJsCrash(
 export async function readStoredCrashDiagnostics(
   now = Date.now(),
 ): Promise<StoredCrashDiagnosticsSnapshot> {
-  let nativeCrashes: NativeCrashRecord[] = [];
+  let nativeCrashes: NativeCrashRecord[] | null = null;
   const native = getNativeModule();
   if (native?.readCrashRecords) {
     try {
       const raw = await native.readCrashRecords();
-      nativeCrashes = parseNativeCrashRecords(raw, now);
+      nativeCrashes = decodeNativeCrashRecords(raw, now);
     } catch {
       mobileDebugLog("warn", "lifecycle", "crash diagnostics failed", { stage: "native-read" });
-      nativeCrashes = [];
     }
   }
   let launchJsCrashes: LaunchJsCrashRecord[] = [];
@@ -461,7 +474,9 @@ export async function readStoredCrashDiagnostics(
     const text = await storage.readAsync();
     if (text) launchJsCrashes = parseLaunchJsCrashRecords(text, now);
   }
-  return { nativeCrashes, launchJsCrashes };
+  return nativeCrashes === null
+    ? { nativeCrashes: [], nativeReadFailed: true, launchJsCrashes }
+    : { nativeCrashes, launchJsCrashes };
 }
 
 export async function acknowledgeStoredCrashDiagnostics(

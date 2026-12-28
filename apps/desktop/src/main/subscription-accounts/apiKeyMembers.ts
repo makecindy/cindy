@@ -206,6 +206,32 @@ export async function saveApiKeyPoolMembers(
   });
 }
 
+function withoutRemovedProviders(value: MembershipFile, isRemoved: (providerId: string) => boolean): Partial<MembershipFile> | null {
+  const affected = Object.values(value.members).filter(member => isRemoved(member.connectionId) || isRemoved(member.providerId));
+  if (!affected.length && !Object.keys(value.order).some(isRemoved)) return null;
+  const members = { ...value.members };
+  for (const member of affected) {
+    if (isRemoved(member.connectionId)) delete members[member.connectionId];
+    else members[member.connectionId] = { ...member, providerId: member.connectionId };
+  }
+  const moved = new Set(affected.map(member => member.id));
+  return { members, order: Object.fromEntries(Object.entries(value.order).filter(([providerId]) => !isRemoved(providerId))
+    .map(([providerId, ids]) => [providerId, ids.filter(id => !moved.has(id))])) };
+}
+
+export async function detachApiKeyMembersOfRemovedProviders(
+  isRemoved: (providerId: string) => boolean,
+  assertCurrent: () => void,
+): Promise<void> {
+  if (!withoutRemovedProviders(read(), isRemoved)) return;
+  const owner = activeOwnerScopeKey();
+  await updateAtomically(({ value }) => {
+    if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new Error('Subscription account owner changed');
+    assertCurrent();
+    return withoutRemovedProviders(value, isRemoved);
+  });
+}
+
 export async function restoreStandaloneApiKeyMember(member: ApiKeyPoolMember, assertCurrent: () => void): Promise<void> {
   const owner = activeOwnerScopeKey();
   await updateAtomically(({ value }) => {

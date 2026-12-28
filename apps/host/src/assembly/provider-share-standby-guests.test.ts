@@ -26,7 +26,7 @@ function fixture() {
   const controller = new AbortController();
   const caller = new AbortController();
   const state = {
-    now: 100_000, active: true, enabled: true, hold: false, route: true, revision: 'r1', version: 1,
+    now: 100_000, mono: undefined as number | undefined, active: true, enabled: true, hold: false, route: true, revision: 'r1', version: 1,
     member: null as Member, size: 0, rows: [] as Row[], pending: [] as string[], events: [] as string[],
     response: { joinedAt: 3, ownerDeviceId: owner, assignments: [{ ...assignment }],
       groupProviderId: 'group', revision: 4, allowFast: false } as Response,
@@ -103,7 +103,7 @@ function fixture() {
     },
   };
   const current = { scope: scope as StandbyGuestsScope | null, port };
-  const api = createHostStandbyGuests(scope, () => current.scope, () => current.port, () => state.now);
+  const api = createHostStandbyGuests(scope, () => current.scope, () => current.port, () => state.now, () => state.mono ?? state.now);
   const prepare = () => api.prepare(peer, 'main', guard);
   return { state, scope, guard, controller, caller, port, api, current, prepare, refresh: api.refreshStandbyGuests };
 }
@@ -474,7 +474,8 @@ test('dormant assembly is not registered by other Host modules', () => {
   const files = fs.readdirSync('src', { recursive: true }).map(String).filter(file => file.endsWith('.ts') &&
     !file.endsWith('.test.ts') && /provider-share-standby-guests|providerShareStandbyGuestsCore|createHostStandbyGuests|createStandbyGuestsCore/.test(
       fs.readFileSync(path.join('src', file), 'utf8')));
-  assert.deepEqual(files.sort(), ['agent/wave4/providerShareStandbyGuestsCore.ts', 'assembly/provider-share-standby-guests.ts']
+  assert.deepEqual(files.sort(), ['agent/wave4/providerShareStandbyGuestsCore.ts', 'assembly/provider-share-standby-guests.ts',
+    'assembly/provider-share-standby-members.ts']
     .map(file => path.normalize(file)).sort());
 });
 
@@ -527,4 +528,57 @@ test('invalid executor owner is refused even on empty assignments', async () => 
   state.response = { joinedAt: null, assignments: [] };
   await assert.rejects(prepare());
   assert.deepEqual(state.events, []);
+});
+
+test('the grant carries the earlier of the two clocks when the wall clock is set back after receipt', async () => {
+  const { state, port, prepare } = fixture();
+  let granted: number | undefined;
+  port.applyAvailability = async (_owner, _request, approval) => { granted = approval.expiresAt; return false; };
+  state.save = () => { state.mono = 100_000 + 300_000; state.now = 50_000; };
+  await prepare();
+  assert.equal(granted, 50_000 + 100_000);
+});
+
+test('an assignment whose monotonic deadline passed during preparation is not granted even if the wall clock says it is valid', async () => {
+  const { state, port, prepare } = fixture();
+  let granted = 0;
+  port.applyAvailability = async () => { granted += 1; return false; };
+  state.save = () => { state.mono = 100_000 + 450_000; };
+  await assert.rejects(prepare());
+  assert.equal(granted, 0);
+});
+
+test('a wall clock that moved past the expiry during preparation is still refused', async () => {
+  const { state, port, prepare } = fixture();
+  let granted = 0;
+  port.applyAvailability = async () => { granted += 1; return false; };
+  state.save = () => { state.now = 500_001; };
+  await assert.rejects(prepare());
+  assert.equal(granted, 0);
+});
+
+test('the same clock for both is unchanged: the approval keeps the server expiry', async () => {
+  const { state, port, prepare } = fixture();
+  let granted: number | undefined;
+  port.applyAvailability = async (_owner, _request, approval) => { granted = approval.expiresAt; return false; };
+  await prepare();
+  assert.equal(granted, assignment.expiresAt);
+  assert.equal(state.mono, undefined);
+});
+
+test('a refresh reports whether every guest was reached, and a near-zero remainder is not granted', async () => {
+  const { state, port, refresh } = fixture();
+  state.rows = [row];
+  assert.equal(await refresh(), true);
+  state.error = Error('offline');
+  assert.equal(await refresh(), false);
+  state.error = null;
+  state.error = null;
+  let granted = 0;
+  port.applyAvailability = async () => { granted += 1; return false; };
+  const { state: second, port: port2, prepare } = fixture();
+  port2.applyAvailability = async () => { granted += 1; return false; };
+  second.save = () => { second.mono = 100_000 + 399_999.5; };
+  await assert.rejects(prepare());
+  assert.equal(granted, 0);
 });

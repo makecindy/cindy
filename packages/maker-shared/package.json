@@ -186,6 +186,7 @@
     "./host-event-stream": "./src/hostEventStream.ts",
     "./host-ipc-native-internal": "./src/hostIpcNativeInternal.ts",
     "./host-ipc-registry": "./src/hostIpcRegistry.ts",
+    "./provider-share-host-contract": "./src/providerShareHostContract.ts",
     "./subscription-selection": "./src/subscriptionSelection.ts",
     "./host-ssh-window": "./src/hostSshWindow.ts",
     "./host-platform-rpc": "./src/hostPlatformRpc.ts",

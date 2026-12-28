@@ -108,6 +108,8 @@
     "videoControls": "顯示或隱藏播放控制項",
     "videoBuffering": "正在緩衝…",
     "videoBufferingPercent": "正在緩衝 {{percent}}%",
+    "videoBufferingEstimate": "正在緩衝 {{percent}}% · 約 {{seconds}} 秒後開播",
+    "videoSwitchingToSmooth": "正在換成流暢版…",
     "fetchAvFailed": "取回失敗：{{detail}}",
     "fetchPdfFailed": "取回 PDF 失敗：{{detail}}",
     "fetchingPdf": "正在從電腦取回 PDF…",

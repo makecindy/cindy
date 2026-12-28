@@ -631,6 +631,18 @@ describe('subscription management boundary', () => {
       .rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] codex_cli_exited');
   });
 
+  it.each(['codex_config_invalid', 'codex_rpc_error', 'codex_cli_exited', 'codex_auth_mode_apikey', 'codex_binary_missing'])(
+    'reports the fixed Codex failure %s for a separate OpenAI provider', async reason => {
+      const accountId = `cindy-${accountOwnerPrefix()}-11111111-1111-4111-8111-111111111111`;
+      const providerId = await createSubscriptionProvider('openai', accountId, 'OpenAI second', () => '12345678');
+      h.execute.mockRejectedValue(new Error(reason));
+      await expect(invoke({ action: 'login', providerId, accountId, loginKey: 'retry' }))
+        .rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${reason}`);
+      await expect(invoke({ action: 'add', providerId, loginKey: 'new' }))
+        .rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${reason}`);
+    },
+  );
+
   it('does not forward an unrecognized reason that resembles a known Codex failure', async () => {
     h.execute.mockRejectedValue(new Error('Codex account request failed: fixture-detail'));
     const command = { action: 'add', providerId: 'openai', loginKey: 'new' };
@@ -660,12 +672,36 @@ describe('subscription management boundary', () => {
     h.execute.mockRejectedValue(new PluginAccountLoginError(stage));
     for (const input of [command, { ...command, action: 'create' }, { ...command, action: 'login', accountId: 'default' }])
       await expect(invoke(input)).rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${detail}`);
-    expect(h.warn).toHaveBeenLastCalledWith('subscription account command failed',
-      { action: 'login', providerId: command.providerId, reason: 'login_failed' });
+    expect(h.warn).toHaveBeenLastCalledWith('plugin account login failed',
+      { stage, reason: detail });
     await expect(invoke({ action: 'read', providerId: command.providerId })).rejects.toThrow(generic);
     await expect(invoke({ ...command, providerId: 'anthropic' })).rejects.toThrow(generic);
     h.context = {};
     await expect(invoke(command)).rejects.toThrow(generic);
+  });
+
+  it('logs fixed plugin sign-in stage fields without repeating generic command fields', async () => {
+    const command = { action: 'add', providerId: 'acp-plugin:sample:engine', loginKey: 'test' };
+    for (const [stage, reason] of [
+      ['login', 'plugin_login_failed'],
+      ['confirmation', 'plugin_login_unconfirmed'],
+    ] as const) {
+      h.warn.mockClear();
+      h.execute.mockRejectedValueOnce(new PluginAccountLoginError(stage));
+      await expect(invoke(command)).rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${reason}`);
+      expect(h.warn).toHaveBeenCalledExactlyOnceWith('plugin account login failed', { stage, reason });
+      expect(h.warn).not.toHaveBeenCalledWith('subscription account command failed', expect.anything());
+      const meta = h.warn.mock.calls[0][1] as Record<string, unknown>;
+      expect(Object.keys(meta)).toEqual(['stage', 'reason']);
+      expect(meta.stage).toBe(stage);
+      expect(meta.reason).toBe(reason);
+    }
+    h.warn.mockClear();
+    h.execute.mockRejectedValueOnce(new Error('login_failed'));
+    await expect(invoke(command)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update the subscription account');
+    expect(h.warn).toHaveBeenCalledExactlyOnceWith('subscription account command failed',
+      { action: 'add', providerId: command.providerId, reason: 'login_failed' });
+    expect(h.warn).not.toHaveBeenCalledWith('plugin account login failed', expect.anything());
   });
 
   it('logs the fixed plugin reason and limits the detailed hint to local account management', async () => {
@@ -707,6 +743,19 @@ describe('subscription management boundary', () => {
     h.context = { sharedTask: {} };
     await expect(invoke(command)).rejects.toThrow('PERMISSION_DENIED');
     expect(h.execute).toHaveBeenCalledTimes(2);
+  });
+  it('ignores a binding-only flag that is malformed or combined with another route', async () => {
+    const plain = { action: 'session', providerId: 'anthropic', sessionId: 'task-1', nativeSessionId: 'sdk-1' };
+    for (const query of [
+      { ...plain, model: 'claude-sonnet' },
+      { ...plain, routeProviderId: 'anthropic-sub-12345678' },
+      { ...plain, providerId: 'openai' },
+    ]) {
+      await invoke({ ...query, bindingOnly: true });
+      expect(h.sessionRead).toHaveBeenLastCalledWith(query.providerId, query, { remote: false, ownComputer: false });
+    }
+    await invoke({ ...plain, bindingOnly: 'true' });
+    expect(h.sessionRead).toHaveBeenLastCalledWith('anthropic', plain, { remote: false, ownComputer: false });
   });
   it('serves the task-account read to the owner only, with validated ids', async () => {
     const query = { action: 'session', providerId: 'openai', sessionId: 'task-1', nativeSessionId: 'sdk-1' };
@@ -780,6 +829,21 @@ describe('subscription management boundary', () => {
     ])
       await expect(invoke(badPlugin)).rejects.toThrow('INVALID_PARAMS');
     expect(h.pluginSessionRead).toHaveBeenCalledTimes(1);
+    expect(h.execute).not.toHaveBeenCalled();
+  });
+  it('keeps the stored-binding display option local to a trusted renderer', async () => {
+    const query = { action: 'session', providerId: 'anthropic', sessionId: 'task-1' };
+    const bindingOnly = { ...query, bindingOnly: true };
+    await invoke(bindingOnly);
+    expect(h.sessionRead).toHaveBeenLastCalledWith('anthropic', bindingOnly, { remote: false, ownComputer: false });
+    h.trusted = false;
+    await expect(invoke(bindingOnly)).rejects.toThrow('untrusted');
+    h.context = { controllerDeviceId: 'own-mac' };
+    await invoke(bindingOnly);
+    expect(h.sessionRead).toHaveBeenLastCalledWith('anthropic', query, { remote: true, ownComputer: true });
+    h.context = { sharedTask: {} };
+    await expect(invoke(bindingOnly)).rejects.toThrow('PERMISSION_DENIED');
+    expect(h.sessionRead).toHaveBeenCalledTimes(2);
     expect(h.execute).not.toHaveBeenCalled();
   });
   it('rejects invalid account paths, settings and login keys before any native operation', async () => {

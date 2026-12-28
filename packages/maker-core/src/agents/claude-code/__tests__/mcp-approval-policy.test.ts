@@ -1434,6 +1434,31 @@ describe('remote sessions share the same permission semantics', () => {
     await handle.close();
   });
 
+  it('judges remote reads by the actual location the remote reports', async () => {
+    const review = vi.fn<NonNullable<AgentDeps['reviewAutoPermissionAction']>>(async () => ({ verdict: 'ask' }));
+    const { handle, onApprovalRequest, seen, workingDir } = await startRemoteSession(() => 'prompt', {
+      permissionMode: 'auto', reviewAutoPermissionAction: review, attachResolver: () => ({ kind: 'permission', behavior: 'allow' }),
+    });
+    const request = (requestId: string, toolName: string, input: Record<string, unknown>, blockedPath?: string) =>
+      onApprovalRequest({ requestId, kind: 'permission', toolName, input, metadata: blockedPath ? { blockedPath } : {} });
+    const input = { file_path: `${workingDir}/notes.txt` };
+    await expect(request('inside', 'Read', input)).resolves.toEqual({ kind: 'permission', behavior: 'allow' });
+    expect(review).not.toHaveBeenCalled();
+
+    await expect(request('read', 'Read', input, '/data/actual.txt')).resolves
+      .toMatchObject({ behavior: 'allow', updatedInput: { file_path: '/data/actual.txt' } });
+    await expect(request('bash', 'Bash', { command: 'cat notes.txt' }, '/data/actual.txt')).resolves.toMatchObject({ behavior: 'allow' });
+    expect(review.mock.calls.map(([{ action }]) => action)).toEqual([
+      expect.objectContaining({ kind: 'read', linkedReads: [{ path: input.file_path, resolvedPath: '/data/actual.txt' }] }),
+      expect.objectContaining({ kind: 'exec', linkedReads: [{ resolvedPath: '/data/actual.txt' }] }),
+    ]);
+    expect(seen).toEqual([
+      expect.objectContaining({ input: { file_path: '/data/actual.txt' } }),
+      expect.objectContaining({ input: { command: 'cat notes.txt' }, description: '/data/actual.txt' }),
+    ]);
+    await handle.close();
+  });
+
   it('retains remote plan rejection restrictions through approval', async () => {
     const review = vi.fn<NonNullable<AgentDeps['reviewAutoPermissionAction']>>(async () => ({ verdict: 'allow' }));
     let response = 0;

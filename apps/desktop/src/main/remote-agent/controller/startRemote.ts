@@ -1,3 +1,4 @@
+import { isOrcaWorkerVendorOptions } from '@cindy/maker-shared/session-identity';
 import { readModelGroupReserveForDispatch } from '../../model-groups/sessionBindings.js';
 import type { ProviderGroupBinding } from '../../provider-group/bindings.js';
 import type { RemoteRunEndedClaim, RemoteRunReadPosition } from './readRecovery';
@@ -164,6 +165,7 @@ export function takeStoppedSharedReconnectOffer(error: unknown): (() => void) | 
 
 export interface PreparedRemoteMcp {
   servers: Map<string, LocalMcpTarget>;
+  customMcpServerNames?: ReadonlySet<string>;
   dispose(): void;
   closeSessionInstance?(): void;
   takeMcpToolResult?: import('@cindy/maker-core').TakeMcpToolResult;
@@ -297,6 +299,7 @@ export function shadowAliases(
   const mirrorRoot = started.mirrorRoot?.replace(/\\/g, '/').replace(/\/+$/, '');
   const realPath = /^[A-Za-z]:|^\\\\/.test(workingDir) ? path.win32 : path.posix;
   if (!mirrorRoot) return [...aliases, { from: started.shadowDir, to: workingDir }];
+  const workspaceContainer = started.virtualWorkspace ? `${mirrorRoot}/workspace` : null;
   for (const { dir, ...direction } of workspaces) {
     let shadow = dir;
     let real = workingDir;
@@ -304,7 +307,8 @@ export function shadowAliases(
     for (;;) {
       const nextShadow = parentOf(shadow);
       const nextReal = realPath.dirname(real);
-      if (!nextShadow || nextReal === real || realPath.dirname(nextReal) === nextReal || !nextShadow.startsWith(`${mirrorRoot}/`)) break;
+      if (!nextShadow || nextReal === real || realPath.dirname(nextReal) === nextReal
+        || !nextShadow.startsWith(`${mirrorRoot}/`) || nextShadow === workspaceContainer) break;
       shadow = nextShadow;
       real = nextReal;
       aliases.push({ from: shadow, to: real, ...direction });
@@ -709,7 +713,14 @@ async function prepareAndStartRemoteAgentSession(
   } finally {
     signal.removeEventListener('abort', cancelPreparation);
   }
-  const router = createReverseHttpRouter({ executor, mcpTarget: (name) => mcp.servers.get(name), hostToolsOnly, attachments, fetch: deps.fetchMcp });
+  const router = createReverseHttpRouter({
+    executor,
+    mcpTarget: (name) => mcp.servers.get(name),
+    ...(mcp.customMcpServerNames ? { customMcpServerNames: mcp.customMcpServerNames } : {}),
+    hostToolsOnly,
+    attachments,
+    fetch: deps.fetchMcp,
+  });
 
   let model = opts.model;
   let effort = opts.effort;
@@ -1314,7 +1325,7 @@ async function prepareAndStartRemoteAgentSession(
   }
 
   function openOptions(reconnect: boolean): StartSessionOptions {
-    if (!reconnect || !controller) return opts;
+    if (!reconnect || !controller) return { ...opts };
     const state = controller.readState();
     const resumeId = hasHistory && isNativeSessionId(controller.handle.id) ? controller.handle.id : undefined;
     const vendor = { ...vendorOptions };
@@ -1366,6 +1377,7 @@ async function prepareAndStartRemoteAgentSession(
       group ? group.groupDeviceId ?? undefined : deps.runtimeSelectionDeviceId,
     );
     if (reservePercent !== undefined) startOptions.subscriptionReservePercent = reservePercent;
+    else delete startOptions.subscriptionReservePercent;
     requireOpen();
     const projectFiles = await timing
       .measure('project-files', () => hostToolsOnly ? Promise.resolve([]) : deps.collectProjectFiles(opts.workingDir))
@@ -1718,6 +1730,7 @@ async function prepareAndStartRemoteAgentSession(
         },
         workspace,
         getExecutorCwd: () => executor.getCwd(),
+        isOrcaWorker: () => isOrcaWorkerVendorOptions(vendorOptions),
         recordApproval: (action) => executor.recordApproval(action),
         cancelPendingConfirmations: () => executor.cancelPendingConfirmations(),
         onAbort: () => {

@@ -3,6 +3,7 @@ import { createId } from '@paralleldrive/cuid2';
 import { readInputDeliveryReceipts } from '../localDb/agentInputQueueSnapshots.js';
 import {
   DeviceLinkError,
+  isLegacyRemoteChannelDenial,
   parseOrcaArchiveTarget,
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL,
@@ -127,6 +128,10 @@ export async function invokeDeviceValue(
 function codeOf(err: unknown): string | null {
   const message = err instanceof Error ? err.message : String(err);
   return /^\[([A-Z_]+)\]/.exec(message)?.[1] ?? null;
+}
+
+function isLegacyChannelNotAllowedError(err: unknown): boolean {
+  return isLegacyRemoteChannelDenial(codeOf(err), err instanceof Error ? err.message : String(err));
 }
 
 class OwnedWorkerArchiveError extends Error {
@@ -286,7 +291,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       return caps && typeof caps === 'object' && 'version' in caps && caps.version === 1
         ? caps as OrcaRemoteWorkerCaps : false;
     } catch (err) {
-      return codeOf(err) === 'CHANNEL_NOT_ALLOWED' ? false : null;
+      return isLegacyChannelNotAllowedError(err) ? false : null;
     }
   }
 
@@ -1329,8 +1334,11 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         return await invoke(row.deviceId, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, [{ sessionId: row.remoteSessionId, ...payload }]);
       } catch (err) {
         deps.log.warn('Orca Worker archive request failed', { deviceId: row.deviceId, channel: ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, code: codeOf(err) });
-        if (codeOf(err) === 'CHANNEL_NOT_ALLOWED') {
+        if (isLegacyChannelNotAllowedError(err)) {
           throw new Error('[UNSUPPORTED_CAPABILITY] 请更新 Worker 所在电脑上的 Cindy 后重试归档。');
+        }
+        if (codeOf(err) === 'CHANNEL_NOT_ALLOWED') {
+          throw new Error('[UNSUPPORTED_CAPABILITY] 暂时连不上 Worker 所在电脑，无法确认 Worker 已停止，Worker 已保留。请等它在线后重试归档。');
         }
         if (codeOf(err) === 'UNSUPPORTED_CAPABILITY' && err instanceof Error) {
           const caps = await probeSupported(row.deviceId);

@@ -339,7 +339,7 @@ export function useSourceOptions(
           complete &&= confirmedSubscriptionProvider(local) && !loading && !loadFailed && !error;
         } else {
           const remote = getProvider(deviceId, member.providerId);
-          if (!remote || remote.removed || remote.suspended || !isSameAccountRemoteOpenAiSubscription(deviceId, remote)) continue;
+          if (!remote || !usableProvider(remote) || remote.remoteInvocationEnabled === false || !isSameAccountRemoteOpenAiSubscription(deviceId, remote)) continue;
           remotePoolTargets.push(entry);
           const catalog = catalogs.get(deviceId);
           complete &&= confirmedSubscriptionProvider(remote) && remote.remoteInvocationEnabled === true

@@ -9,8 +9,10 @@ const imageResolve = vi.hoisted(() => vi.fn());
 const ownerScope = vi.hoisted(() => ({ value: 'owner-a' }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => ownerScope.value }));
 const videoResolve = vi.hoisted(() => vi.fn());
+const blobResolve = vi.hoisted(() => vi.fn());
 vi.mock('../../imageCacheStore.desktop.js', () => ({ resolveSafe: imageResolve }));
 vi.mock('../../videoCacheStore.js', () => ({ resolveSafe: videoResolve }));
+vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ resolveSafe: blobResolve }));
 
 const removeRemote = vi.hoisted(() => vi.fn());
 const access = vi.hoisted(() => ({ revoked: false, revoke: (_scope: 'all' | { deviceId: string }) => {} }));
@@ -217,6 +219,45 @@ it('reports a missing Host source without uploading or exposing its filesystem p
   imageResolve.mockReturnValue({ absPath: '/private/missing.png', mimeType: 'image/png' });
   statMock.mockRejectedValueOnce(Object.assign(new Error('ENOENT /private/missing.png'), { code: 'ENOENT' }));
   await expect(fetchLocalMediaToOss({ url: 'xdt-image://s/missing.png' })).rejects.toThrow('[MEDIA_SOURCE_MISSING] Media source is missing on this Host');
+  expect(uploadLocalFile).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['xdt-video://s/missing.mp4', () => videoResolve.mockReturnValue({ absPath: '/private/missing.mp4', mimeType: 'video/mp4' })],
+  [`cindy-media://blobs/${'a'.repeat(64)}.mp4`, () => blobResolve.mockReturnValue({ absPath: '/private/missing-blob.mp4', mimeType: 'video/mp4' })],
+  [`cindy-media://blobs/${'b'.repeat(64)}.mp3`, () => blobResolve.mockReturnValue({ absPath: '/private/missing-blob.mp3', mimeType: 'audio/mpeg' })],
+  [`cindy-media://blobs/${'c'.repeat(64)}.glb`, () => blobResolve.mockReturnValue({ absPath: '/private/missing-blob.glb', mimeType: 'model/gltf-binary' })],
+])('reports missing managed non-image media %s as [MEDIA_SOURCE_MISSING] without uploading or leaking path', async (url, setup) => {
+  setup();
+  const enoent = Object.assign(new Error('ENOENT /private/missing'), { code: 'ENOENT' });
+  statMock.mockRejectedValueOnce(enoent);
+  await expect(fetchLocalMediaToOss({ url, prepareOnly: false })).rejects.toThrow('[MEDIA_SOURCE_MISSING] Media source is missing on this Host');
+  expect(uploadLocalFile).not.toHaveBeenCalled();
+
+  statMock.mockRejectedValueOnce(enoent);
+  const prepareError = await codeOf(() => fetchLocalMediaToOss({ url, prepareOnly: true, metadataOnly: true }));
+  expect(prepareError).toBe('[MEDIA_SOURCE_MISSING] Media source is missing on this Host');
+  expect(prepareError).not.toContain('/private/missing');
+  expect(openMock).not.toHaveBeenCalled();
+
+  statMock.mockResolvedValueOnce({ isFile: () => false, size: 0, mtimeMs: 1000 });
+  await expect(fetchLocalMediaToOss({ url, prepareOnly: false })).rejects.toThrow('[MEDIA_SOURCE_MISSING] Media source is not a file');
+
+  statMock.mockRejectedValueOnce(Object.assign(new Error('EACCES'), { code: 'EACCES' }));
+  await expect(fetchLocalMediaToOss({ url, prepareOnly: false })).rejects.toThrow('EACCES');
+});
+
+it.each(['EACCES', 'EPERM'])('redacts the managed video path when stat fails with %s', async (code) => {
+  const absPath = '/private/blocked.mp4';
+  videoResolve.mockReturnValue({ absPath, mimeType: 'video/mp4' });
+  statMock.mockRejectedValueOnce(Object.assign(new Error(`${code}: stat '${absPath}'`), {
+    code, syscall: 'stat', path: absPath,
+  }));
+  await expect(fetchLocalMediaToOss({ url: 'xdt-video://s/blocked.mp4', prepareOnly: false }))
+    .rejects.toMatchObject({
+      code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED',
+      message: expect.not.stringContaining(absPath),
+    });
   expect(uploadLocalFile).not.toHaveBeenCalled();
 });
 
@@ -715,7 +756,6 @@ describe('fetchLocalMediaToOss — 图片上传去重', () => {
     await fetchLocalMediaToOss({ url: 'xdt-video://sess/v.mp4' });
     expect(uploadLocalFile).toHaveBeenCalledTimes(2);
     expect(__testing.uploadCache.size).toBe(0);
-    expect(statMock).not.toHaveBeenCalled();
   });
 
   it('超出条目上限 FIFO 淘汰最旧', async () => {

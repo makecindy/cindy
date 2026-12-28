@@ -16,6 +16,8 @@ import {
 import * as store from '../../../desktop/src/main/maker-host/custom-provider-store.js';
 import { CustomProviderMigrationHeldError } from '../../../desktop/src/main/maker-host/customProviderHeaderService.js';
 import { bindGeminiImageConnection, geminiImageConnectionId } from '../../../desktop/src/main/maker-host/gemini-image-connection.js';
+import { createGenericOAuthService } from '../../../desktop/src/main/maker-host/generic-oauth.js';
+import { createProviderModelFetch } from '../../../desktop/src/main/maker-host/providerModelFetchCore.js';
 import { stageProviderModelCompactionClear } from '../../../desktop/src/main/maker-host/model-context-limit-store.js';
 import { stageProviderDisableOverridesClear } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { stageProviderOrderClear } from '../../../desktop/src/main/maker-host/provider-order-store.js';
@@ -26,6 +28,7 @@ import {
   setProviderPresentation,
 } from '../../../desktop/src/main/maker-host/provider-presentation-store.js';
 import { beginProviderRouteMutation } from '../../../desktop/src/main/maker-host/provider-route.js';
+import { detachRemovedProviders } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { stageProviderModelPriceOverridesClear } from '../../../desktop/src/main/usage/modelPriceOverrideStore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
@@ -34,6 +37,11 @@ import type { createHostProviderConfig } from './provider-config.js';
 
 const log = createLogger('host-provider-admin');
 const SWEEP_LIMIT = 32;
+const unavailableFetch: typeof fetch = () => Promise.reject(new Error('Host provider admin does not fetch models'));
+const { buildModelsFetchRequest: buildHostModelsFetchRequest } = createProviderModelFetch({
+  ...createGenericOAuthService({ fetchImpl: unavailableFetch }),
+  outboundFetch: unavailableFetch,
+});
 
 type HostProviderConfig = ReturnType<typeof createHostProviderConfig>;
 
@@ -180,7 +188,7 @@ export function createHostProviderAdmin(deps: HostProviderAdminDeps): HostProvid
     },
     customProviderRuntimeAgents: ['claude-code', 'codex', 'pi'],
     splitCustomProviderHeaders: config => current().config.customProviderHeaders.splitCustomProviderHeaders(config),
-    buildModelsFetchRequest: () => { throw new Error('Listing receipts are not issued on the Host'); },
+    buildModelsFetchRequest: buildHostModelsFetchRequest,
     withAvailabilityPolicyMutation: (providerId, work) => {
       if (providerId === undefined) throwIpcError('INTERNAL', 'Provider availability lock needs a provider');
       return deps.withAvailabilityPolicyMutation(providerId, work);
@@ -216,6 +224,11 @@ export function createHostProviderAdmin(deps: HostProviderAdminDeps): HostProvid
       const guard = captured();
       guard();
       await deps.pruneProviderGroupBindings(providerId, guard);
+    },
+    detachRemovedProviders: async (isRemoved, assertCurrent) => {
+      const guard = captured();
+      guard();
+      await detachRemovedProviders(isRemoved, () => { guard(); assertCurrent(); });
     },
     withDeletionPrecondition: (providerId, run) => {
       const guard = captured();

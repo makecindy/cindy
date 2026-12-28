@@ -20,7 +20,7 @@ import {
 } from '@cindy/maker-core';
 import type { GhostAgentTurnRunnerDeps } from '../../maker-ipc/ghostAgentTurnRunner';
 import { prependHandoffToUserMessage } from '../../maker-ipc/agentHandoff';
-import { restoreAutoReviewUserIntent } from '../../maker-ipc/autoReviewUserIntent';
+import { isSessionAgentRequestReceipt, restoreAutoReviewUserIntent } from '../../maker-ipc/autoReviewUserIntent';
 import { channelReplyRequestFor, channelTurnReservation, hostWakeRouteFor, stampHostWakeInput } from '../../maker-ipc/channelTurnSignal';
 import { expect, vi } from 'vitest';
 import {
@@ -51,6 +51,7 @@ import type { ContextOverflowRolloverDeps } from '../../maker-ipc/contextOverflo
 import { RemoteConnectionPool } from '../controller/connectionPool';
 import { getDeviceLinkInvokeContext, runOutsideSharedTaskInvokeContext } from '../../device-link/invoke-context';
 import { admitMobileBoundByokSelection } from '../../maker-ipc/mobileBoundByok';
+import { prepareDispatcherReply } from '../../maker-ipc/archivedDispatcherRestoreCore.js';
 import { remoteRunResume } from '../controller/readRecovery';
 import { RemoteAgentRemoteError } from '../controller/runClient';
 import { hostRewritesResumeId, probeSharedReconnectQuota, startRemoteAgentSession, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture, type StartRemoteAgentDeps } from '../controller/startRemote';
@@ -186,11 +187,12 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     captureDataOwnerBroadcastScope: noop, isDataOwnerBroadcastScopeCurrent: () => true,
     captureSessionAgentRequest: async (_id: string, message: string) => ({ message }),
     AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
-    restoreAutoReviewUserIntent, verifiedOwnerRequestText: noop,
+    isSessionAgentRequestReceipt, restoreAutoReviewUserIntent, verifiedOwnerRequestText: noop,
     isDeviceLinkInvoke: () => false,
-    hostPluginInputSource: noop, readSenderIdentity: none, sessionQueueOriginForDispatcher, canRecoverDirectSessionOrigin, isKeyedScriptDelivery,
+    hostPluginInputSource: noop, readSenderIdentity: async () => ({}), sessionQueueOriginForDispatcher, canRecoverDirectSessionOrigin, isKeyedScriptDelivery,
     buildSessionCreatedBy, serializeSessionCreatedBy,
     withPluginTaskService: none, getSessionActiveInputClientIds: () => [],
+    awaitAgentInputQueueSnapshotPersistence: none,
     extractPlainText: String, assertReviewExternalInputAllowed: none, syncBotLanePermission: none,
     reconcileBotModelRoute: none, refreshBotCapabilityEpochBeforeSend: none, assertSessionNotRestarting: noop,
     modelChoiceStore: { read: async () => null },
@@ -198,6 +200,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     handoffProvisioningHolder: null,
     withSendToSessionLock,
     withSendToSessionLockAndWake,
+    prepareDispatcherReply, turnNotificationRegistry: { getActiveRecord: noop },
     scheduledModelScope: { restoreBeforeSend: none }, agentSwitchPending: new Map(), BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
     prepareUnhealthySessionForSend: none, notifyAgentIslandUserPrompt: noop, dispatchAgentIslandUserPrompt: noop,
     rollbackAgentIslandUserPrompt: noop, commitAgentIslandUserPrompt: noop, runAcceptedCallback: none,
@@ -298,6 +301,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     readSessionWritableDirsFromDb: none,
     hydrateProviderIdBeforeSessionStart: noop,
     readSessionAgentDeviceId: none,
+    restorePersonalModelRoute: noop,
     assertTaskPromptCurrent: noop,
     agentHandoffPending: { readGeneration: () => 0 },
     resolveDesktopHandoffWindow: noop,

@@ -325,6 +325,30 @@ describe('ChatGPT goal admission', () => {
     expect(h.send).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['248ms', '1.5s'])('waits at least 60 seconds before resuming after a short %s reset hint', async (hint) => {
+    const h = await start();
+    h.finish({ message: `Too many requests. Try again in ${hint}.`, errorStatus: 429 });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: NOW + 60_000 });
+    expect(h.send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(59_998);
+    expect(h.send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps waiting for a reset hint longer than 60 seconds', async () => {
+    const h = await start();
+    h.finish({ message: 'Too many requests. Try again in 5 minutes.', errorStatus: 429 });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: NOW + 5 * 60_000 });
+    expect(h.send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5 * 60_000 - 2);
+    expect(h.send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.send).toHaveBeenCalledTimes(2);
+  });
+
   it('leaves a rejection without a trustworthy reset stopped instead of retrying from credit data', async () => {
     host.codex.mockResolvedValue({ primary: { usedPercent: 10, resetsAt: RESET / 1000 }, credits: { hasCredits: true, unlimited: false } });
     const h = await start();

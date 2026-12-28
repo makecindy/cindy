@@ -213,7 +213,7 @@ export function RemoteBotDmThreadHost({
       ensure(rootClientId);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- readVersion re-renders the unread dots
-  } : null, [bot.id, bot.name, ensure, nativeOpenRootClientId, open, openNativeThread, readVersion, rootSessionId, threads, threadBot, useNativeSidebar]);
+  } : null, [active, bot.id, bot.name, ensure, nativeOpenRootClientId, open, openNativeThread, readVersion, rootSessionId, threads, threadBot, useNativeSidebar]);
   const openThread = open ? threads.get(open.rootClientId) : undefined;
 
   return (

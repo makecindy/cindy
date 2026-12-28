@@ -420,6 +420,7 @@ export function parseModelsListResponse(
       ? record.type === 'chat' ? categorize(id) : openCodeModelGroups.get(record.type)
       : undefined;
     let declaredEfforts: ModelEffort[] | undefined;
+    let hasOnlyOffEffort = false;
     if (goEfforts !== undefined) {
       declaredEfforts = goEfforts;
     } else if (reasoning?.supportedEfforts !== undefined && reasoning.supportedEfforts !== null) {
@@ -429,20 +430,38 @@ export function parseModelsListResponse(
     } else if (record.supported_efforts !== undefined && record.supported_efforts !== null) {
       declaredEfforts = declaredStringEfforts(record.supported_efforts);
     } else {
-      declaredEfforts = declaredReasoningEfforts(record.supported_reasoning_levels, "effort")
+      const reasoningLevels = record.supported_reasoning_levels;
+      const levelEfforts = declaredReasoningEfforts(reasoningLevels, "effort");
+      hasOnlyOffEffort = record.reasoning !== false && info.supports_reasoning !== false &&
+        record.supportsReasoningEffort !== false && levelEfforts?.length === 0 &&
+        Array.isArray(reasoningLevels) && reasoningLevels.some(level =>
+          level === "none" || level?.effort === "none");
+      declaredEfforts = levelEfforts
         ?? (record.supportsReasoningEffort === false
           ? [] : declaredReasoningEfforts(record.reasoningEfforts, "value"));
+      let hasVercelEffortValues = false;
       if (declaredEfforts === undefined && isVercel && Array.isArray(record.reasoning_options)) {
         const effortOption = record.reasoning_options.find((option: unknown) =>
           option && typeof option === 'object' && (option as { type?: unknown }).type === 'effort');
         const values = (effortOption as { values?: unknown } | undefined)?.values;
         if (values !== undefined && values !== null) {
+          hasVercelEffortValues = true;
           declaredEfforts = declaredStringEfforts(values);
         } else if (record.reasoning === false || info.supports_reasoning === false) {
           declaredEfforts = [];
         }
       } else if (declaredEfforts === undefined && (record.reasoning === false || info.supports_reasoning === false)) {
         declaredEfforts = [];
+      }
+      if (declaredEfforts === undefined && !hasVercelEffortValues &&
+        (goReasoning?.supported !== true || goReasoning.effort === undefined || goReasoning.effort === null) &&
+        (reasoningLevels === undefined || reasoningLevels === null) &&
+        (record.reasoningEfforts === undefined || record.reasoningEfforts === null) &&
+        record.efforts === undefined && record.supportsReasoning !== false) {
+        const fallbackEfforts = declaredStringEfforts(record.reasoning_levels);
+        declaredEfforts = fallbackEfforts?.length === 0 &&
+          Array.isArray(record.reasoning_levels) && record.reasoning_levels.includes("none")
+          ? undefined : fallbackEfforts;
       }
     }
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
@@ -470,8 +489,9 @@ export function parseModelsListResponse(
         (record.top_provider as Record<string, unknown> | undefined)
           ?.max_completion_tokens,
       supportsReasoning: goReasoning?.supported,
-      reasoningOffEffort: goReasoning?.supported === true && goEfforts !== undefined &&
-        Array.isArray(goReasoning.effort) && goReasoning.effort.includes("none") ? "none" : undefined,
+      reasoningOffEffort: hasOnlyOffEffort || (goReasoning?.supported === true &&
+        goEfforts !== undefined && Array.isArray(goReasoning.effort) &&
+        goReasoning.effort.includes("none")) ? "none" : undefined,
       efforts: declaredEfforts,
       supportsToolCalls: Array.isArray(record.supported_parameters)
         ? record.supported_parameters.includes("tools")

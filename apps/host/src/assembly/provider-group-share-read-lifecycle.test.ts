@@ -20,35 +20,109 @@ import { createHostGroupShareRead, type GroupShareReadLink, type HostGroupShareR
 const settle = async () => { for (let i = 0; i < 60; i++) await new Promise(resolve => setImmediate(resolve)); };
 let ownerCounter = 0;
 
+function createInFlightTracker() {
+  const pending = new Set<Promise<unknown>>();
+  return {
+    track<T>(promise: Promise<T>): Promise<T> {
+      pending.add(promise);
+      const clear = () => { pending.delete(promise); };
+      promise.then(clear, clear);
+      return promise;
+    },
+    async drain() {
+      while (pending.size > 0) await Promise.allSettled([...pending]);
+    },
+  };
+}
+
+async function waitForLifecycleBoundary(
+  lifecycle: { start(): Promise<void> },
+  waitReceived: () => Promise<void>,
+) {
+  await lifecycle.start();
+  await settle();
+  await waitReceived();
+  await lifecycle.start();
+  await settle();
+}
+
 interface TrackedTimer {
   readonly delay: number;
+  readonly source: 'guest-poll' | 'owned-lifecycle' | 'other';
   readonly fn: () => void;
 }
 
-function setupJoint(t: TestContext, options: { startReceived?: boolean; crossRegionConfirmed?: boolean } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'group-share-lifecycle-'));
-  configureUserDataDir(root);
-  const initialOwner = 'joint-owner-' + ++ownerCounter;
-  commitVolatileAppSession('cloud', initialOwner, true);
+const GUEST_POLL_CALLER = /(?:^|[/\\])providerShareGuestCore\.[cm]?[jt]s\b/;
+const OWNED_LIFECYCLE_CALLER = /(?:^|[/\\])providerShareLifecycleCore\.[cm]?[jt]s\b/;
 
+function classifyTimerCaller(stack: string | undefined): TrackedTimer['source'] {
+  const caller = stack?.split('\n').slice(1).find(line =>
+    !line.includes('provider-group-share-read-lifecycle.test.') && !line.includes('node:internal/'));
+  if (!caller) return 'other';
+  if (GUEST_POLL_CALLER.test(caller)) return 'guest-poll';
+  if (OWNED_LIFECYCLE_CALLER.test(caller)) return 'owned-lifecycle';
+  return 'other';
+}
+
+function installGuestPollTimerTracker() {
   const realSetTimeout = globalThis.setTimeout;
   const realClearTimeout = globalThis.clearTimeout;
   const activeTimers = new Map<ReturnType<typeof setTimeout>, TrackedTimer>();
   globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
-    const handle = realSetTimeout(fn, delay, ...args);
     if (typeof delay === 'number' && delay >= 1000) {
-      activeTimers.set(handle, { delay, fn: () => fn(...args) });
+      const source = classifyTimerCaller(new Error().stack);
+      let handle!: ReturnType<typeof setTimeout>;
+      handle = realSetTimeout(() => {
+        activeTimers.delete(handle);
+        fn(...args);
+      }, delay);
+      activeTimers.set(handle, { delay, source, fn: () => fn(...args) });
+      return handle;
     }
-    return handle;
+    return realSetTimeout(fn, delay, ...args);
   }) as typeof globalThis.setTimeout;
   globalThis.clearTimeout = ((handle?: ReturnType<typeof setTimeout>) => {
     if (handle !== undefined) activeTimers.delete(handle);
     return realClearTimeout(handle);
   }) as typeof globalThis.clearTimeout;
+  const receivedPollTimers = () => [...activeTimers.entries()]
+    .filter(([, timer]) => timer.source === 'guest-poll' && timer.delay === 60000);
+  const ownedLifecycleTimers = () => [...activeTimers.entries()]
+    .filter(([, timer]) => timer.source === 'owned-lifecycle' && timer.delay === 60000);
+  const fireReceivedPollTimers = () => {
+    for (const [handle, timer] of receivedPollTimers()) {
+      realClearTimeout(handle);
+      activeTimers.delete(handle);
+      timer.fn();
+    }
+  };
+  const restore = () => {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  };
+  return { receivedPollTimers, ownedLifecycleTimers, fireReceivedPollTimers, restore };
+}
+
+function setupJoint(
+  t: TestContext,
+  options: {
+    startReceived?: boolean;
+    crossRegionConfirmed?: boolean;
+    waitBeforeWriter?: () => Promise<void>;
+    onWriterDone?: () => void;
+  } = {},
+) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'group-share-lifecycle-'));
+  configureUserDataDir(root);
+  const initialOwner = 'joint-owner-' + ++ownerCounter;
+  commitVolatileAppSession('cloud', initialOwner, true);
+
+  const timers = installGuestPollTimerTracker();
 
   const server = createParityServer();
   const realBase = readAuthEndpoints('global').deviceLinkApiBaseUrl ?? '';
   const calls: string[] = [];
+  const inFlightReceived = createInFlightTracker();
   t.mock.method(hostOutbound, 'outboundFetch', async (url: string, request: RequestInit, beforeDispatch?: () => void) => {
     const pathname = new URL(url).pathname;
     calls.push((request.method ?? 'GET') + ' ' + pathname);
@@ -56,7 +130,8 @@ function setupJoint(t: TestContext, options: { startReceived?: boolean; crossReg
     if (pathname.endsWith('/provider-shares')) {
       return Response.json({ shares: [] });
     }
-    return server.fetch(realBase && url.startsWith(realBase) ? PARITY_ENDPOINT + url.slice(realBase.length) : url, request);
+    const task = server.fetch(realBase && url.startsWith(realBase) ? PARITY_ENDPOINT + url.slice(realBase.length) : url, request);
+    return pathname.includes('/received') ? inFlightReceived.track(task) : task;
   });
 
   const boundaries = new Set<() => void>();
@@ -109,7 +184,14 @@ function setupJoint(t: TestContext, options: { startReceived?: boolean; crossReg
     async purgeControllers() {},
     async pruneReshares() {},
     async reconcileLinked() {},
-    async withWriter(work) { await work(() => {}); },
+    async withWriter(work) {
+      if (options.waitBeforeWriter) await options.waitBeforeWriter();
+      try {
+        await work(() => {});
+      } finally {
+        options.onWriterDone?.();
+      }
+    },
   };
 
   const lifecycle = createHostShareLifecycle({
@@ -188,14 +270,6 @@ function setupJoint(t: TestContext, options: { startReceived?: boolean; crossReg
   };
 
   const receivedCalls = () => calls.filter(entry => entry.includes('/received')).length;
-  const receivedPollTimers = () => [...activeTimers.entries()].filter(([, timer]) => timer.delay === 60000);
-  const fireReceivedPollTimers = () => {
-    for (const [handle, timer] of receivedPollTimers()) {
-      realClearTimeout(handle);
-      activeTimers.delete(handle);
-      timer.fn();
-    }
-  };
   const emitBoundary = () => {
     for (const listener of [...boundaries]) listener();
   };
@@ -203,8 +277,7 @@ function setupJoint(t: TestContext, options: { startReceived?: boolean; crossReg
   t.after(async () => {
     for (const view of views) view.close();
     await lifecycle.stop();
-    globalThis.setTimeout = realSetTimeout;
-    globalThis.clearTimeout = realClearTimeout;
+    timers.restore();
     commitVolatileAppSession('signed-out', null, true);
     fs.rmSync(root, { recursive: true, force: true });
   });
@@ -218,9 +291,11 @@ function setupJoint(t: TestContext, options: { startReceived?: boolean; crossReg
     makeLink,
     openGroupRead,
     receivedCalls,
-    receivedPollTimers,
-    fireReceivedPollTimers,
+    receivedPollTimers: timers.receivedPollTimers,
+    ownedLifecycleTimers: timers.ownedLifecycleTimers,
+    fireReceivedPollTimers: timers.fireReceivedPollTimers,
     emitBoundary,
+    waitBoundary: () => waitForLifecycleBoundary(lifecycle, inFlightReceived.drain),
   };
 }
 
@@ -369,13 +444,13 @@ test('hold, revocation, detach, link swap and owner switch fail closed on old vi
   assert.equal(group.ports.receivedShares(), null);
   assert.equal(group.ports.shareDirectory(), null);
   f.emitBoundary();
-  await settle();
+  await f.waitBoundary();
   assert.equal(f.receivedPollTimers().length, 0, 'lifecycle stops polling during hold');
 
   f.server.reply({ rows: ['a', 'b'] });
   f.state.held = false;
   f.emitBoundary();
-  await settle();
+  await f.waitBoundary();
   assert.equal(f.receivedCalls(), 2, 'post-hold release starts exactly one received guest fetch');
   assert.equal(f.receivedPollTimers().length, 1, 'post-hold release keeps exactly one poll timer');
   assert.deepEqual(beforeHoldShares.list(), [], 'pre-hold handle remains dead after hold release');
@@ -420,7 +495,7 @@ test('hold, revocation, detach, link swap and owner switch fail closed on old vi
   assert.throws(() => owner1Dir.captureShareGuestAccess('b'), /PRECONDITION_FAILED/);
   f.server.reply({ rows: ['owner-two-share'] });
   f.emitBoundary();
-  await settle();
+  await f.waitBoundary();
   assert.equal(f.receivedCalls(), 4, 'owner switch starts exactly one received fetch for the new owner');
   assert.equal(f.receivedPollTimers().length, 1);
   assert.deepEqual(group.ports.receivedShares()!.list().map(row => row.shareId), ['owner-two-share']);
@@ -430,7 +505,7 @@ test('hold, revocation, detach, link swap and owner switch fail closed on old vi
   f.state.authenticated = false;
   assert.equal(group.ports.receivedShares(), null, 'revoked auth immediately fails closed');
   f.emitBoundary();
-  await settle();
+  await f.waitBoundary();
   assert.equal(f.receivedPollTimers().length, 0);
   assert.ok(changes >= 1, 'auth revocation notifies group change listeners');
 });
@@ -459,24 +534,12 @@ test('B13/H3 real same-instance borrow on createHostProviderShareCommand covers 
   const initialOwner = 'b13h3-owner-' + ++ownerCounter;
   commitVolatileAppSession('cloud', initialOwner, true);
 
-  const realSetTimeout = globalThis.setTimeout;
-  const realClearTimeout = globalThis.clearTimeout;
-  const activeTimers = new Map<ReturnType<typeof setTimeout>, TrackedTimer>();
-  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
-    const handle = realSetTimeout(fn, delay, ...args);
-    if (typeof delay === 'number' && delay >= 1000) {
-      activeTimers.set(handle, { delay, fn: () => fn(...args) });
-    }
-    return handle;
-  }) as typeof globalThis.setTimeout;
-  globalThis.clearTimeout = ((handle?: ReturnType<typeof setTimeout>) => {
-    if (handle !== undefined) activeTimers.delete(handle);
-    return realClearTimeout(handle);
-  }) as typeof globalThis.clearTimeout;
+  const timers = installGuestPollTimerTracker();
 
   const server = createParityServer();
   const realBase = readAuthEndpoints('global').deviceLinkApiBaseUrl ?? '';
   const calls: string[] = [];
+  const inFlightReceived = createInFlightTracker();
   t.mock.method(hostOutbound, 'outboundFetch', async (url: string, request: RequestInit, beforeDispatch?: () => void) => {
     const pathname = new URL(url).pathname;
     calls.push((request.method ?? 'GET') + ' ' + pathname);
@@ -484,7 +547,8 @@ test('B13/H3 real same-instance borrow on createHostProviderShareCommand covers 
     if (pathname.endsWith('/provider-shares')) {
       return Response.json({ shares: [] });
     }
-    return server.fetch(realBase && url.startsWith(realBase) ? PARITY_ENDPOINT + url.slice(realBase.length) : url, request);
+    const task = server.fetch(realBase && url.startsWith(realBase) ? PARITY_ENDPOINT + url.slice(realBase.length) : url, request);
+    return pathname.includes('/received') ? inFlightReceived.track(task) : task;
   });
 
   const boundaries = new Set<() => void>();
@@ -616,14 +680,14 @@ test('B13/H3 real same-instance borrow on createHostProviderShareCommand covers 
     return view;
   };
   const receivedCalls = () => calls.filter(entry => entry.includes('/received')).length;
-  const receivedPollTimers = () => [...activeTimers.entries()].filter(([, timer]) => timer.delay === 60000);
+  const receivedPollTimers = timers.receivedPollTimers;
   const emitBoundary = () => { for (const listener of [...boundaries]) listener(); };
+  const waitBoundary = () => waitForLifecycleBoundary(command, inFlightReceived.drain);
 
   t.after(async () => {
     for (const view of views) view.close();
     await command.stop();
-    globalThis.setTimeout = realSetTimeout;
-    globalThis.clearTimeout = realClearTimeout;
+    timers.restore();
     commitVolatileAppSession('signed-out', null, true);
     fs.rmSync(root, { recursive: true, force: true });
   });
@@ -635,7 +699,7 @@ test('B13/H3 real same-instance borrow on createHostProviderShareCommand covers 
   view1.ports.onReceivedChanged(() => { view1Events++; });
   const view1Shares = view1.ports.receivedShares()!;
   const view1Dir = view1.ports.shareDirectory()!;
-  await settle();
+  await waitBoundary();
 
   assert.equal(receivedCalls(), 1, 'B13/H3 command and borrowed group share read perform one initial received fetch');
   assert.equal(receivedPollTimers().length, 1, 'B13/H3 command and borrowed group share read keep one 60s poll timer');
@@ -697,7 +761,7 @@ test('B13/H3 real same-instance borrow on createHostProviderShareCommand covers 
   assert.throws(() => preHoldAccess.assertCurrent(), /PRECONDITION_FAILED/);
   assert.equal(view2.ports.receivedShares(), null);
   emitBoundary();
-  await settle();
+  await waitBoundary();
   assert.equal(receivedPollTimers().length, 0);
   view2.sync();
   assert.equal(view2.ports.receivedShares(), null);
@@ -706,7 +770,7 @@ test('B13/H3 real same-instance borrow on createHostProviderShareCommand covers 
   server.reply({ rows: ['s2', 's3'] });
   state.held = false;
   emitBoundary();
-  await settle();
+  await waitBoundary();
   assert.equal(receivedCalls(), 4, 'hold release starts one received fetch under H3 lifecycle');
   assert.equal(receivedPollTimers().length, 1);
   assert.deepEqual(view2Shares.list(), [], 'pre-hold handle stays permanently retired');
@@ -718,7 +782,7 @@ test('B13/H3 real same-instance borrow on createHostProviderShareCommand covers 
   assert.deepEqual(postHoldShares.list(), [], 'owner switch synchronously blocks prior owner handles');
   server.reply({ rows: ['s-owner-2'] });
   emitBoundary();
-  await settle();
+  await waitBoundary();
   assert.equal(receivedCalls(), 5, 'owner switch starts one received fetch for the new owner');
   assert.equal(receivedPollTimers().length, 1);
   const owner2Shares = view2.ports.receivedShares()!;
@@ -739,5 +803,250 @@ test('B13/H3 real same-instance borrow on createHostProviderShareCommand covers 
   view3.sync();
   assert.equal(receivedCalls(), 5, 'borrower never starts polling after H3 lifecycle stops');
   assert.equal(receivedPollTimers().length, 0);
+  assert.deepEqual(state.warnings, []);
+});
+
+test('receivedPollTimers counts only guest poll timers while owned lifecycle prepareSnapshot holds a transient 60s timer after hold release', async t => {
+  let writerGate: PromiseWithResolvers<void> | null = null;
+  let writerDone: PromiseWithResolvers<void> | null = null;
+  const releaseWriterGate = () => {
+    const gate = writerGate;
+    writerGate = null;
+    gate?.resolve();
+  };
+  const f = setupJoint(t, {
+    startReceived: true,
+    waitBeforeWriter: () => writerGate?.promise ?? Promise.resolve(),
+    onWriterDone: () => { writerDone?.resolve(); },
+  });
+  try {
+    f.server.reply({ rows: ['s1'] });
+    await f.lifecycle.start();
+    const view = f.openGroupRead(true);
+    await settle();
+    assert.equal(f.receivedCalls(), 1);
+    assert.equal(f.receivedPollTimers().length, 1);
+    assert.equal(f.ownedLifecycleTimers().length, 0);
+
+    f.state.held = true;
+    f.state.hold++;
+    f.emitBoundary();
+    await f.waitBoundary();
+    assert.equal(f.receivedPollTimers().length, 0);
+
+    writerGate = Promise.withResolvers<void>();
+    writerDone = Promise.withResolvers<void>();
+    f.server.reply({ rows: ['s1', 's2'] });
+    f.state.held = false;
+    f.emitBoundary();
+    await settle();
+    assert.equal(f.receivedCalls(), 2);
+    assert.equal(f.ownedLifecycleTimers().length, 1, 'owned lifecycle transiently holds its own 60s timer while prepareSnapshot is in flight');
+    assert.equal(f.receivedPollTimers().length, 1, 'guest received-share poll timer count excludes owned lifecycle 60s timer');
+
+    releaseWriterGate();
+    await writerDone.promise;
+    await f.waitBoundary();
+    assert.equal(f.ownedLifecycleTimers().length, 0);
+    assert.equal(f.receivedPollTimers().length, 1);
+    assert.deepEqual(view.ports.receivedShares()!.list().map(row => row.shareId).sort(), ['s1', 's2']);
+  } finally {
+    releaseWriterGate();
+  }
+});
+
+test('B13/H3 owner switch waits for prior owner in-flight withWriter retirement before opening new owner received fetch', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'group-share-b13h3-wait-'));
+  configureUserDataDir(root);
+  const initialOwner = 'b13h3-wait-owner-' + ++ownerCounter;
+  commitVolatileAppSession('cloud', initialOwner, true);
+
+  const timers = installGuestPollTimerTracker();
+  const server = createParityServer();
+  const realBase = readAuthEndpoints('global').deviceLinkApiBaseUrl ?? '';
+  const calls: string[] = [];
+  const inFlightReceived = createInFlightTracker();
+  t.mock.method(hostOutbound, 'outboundFetch', async (url: string, request: RequestInit, beforeDispatch?: () => void) => {
+    const pathname = new URL(url).pathname;
+    calls.push((request.method ?? 'GET') + ' ' + pathname);
+    beforeDispatch?.();
+    if (pathname.endsWith('/provider-shares')) {
+      return Response.json({ shares: [] });
+    }
+    const task = server.fetch(realBase && url.startsWith(realBase) ? PARITY_ENDPOINT + url.slice(realBase.length) : url, request);
+    return pathname.includes('/received') ? inFlightReceived.track(task) : task;
+  });
+
+  const boundaries = new Set<() => void>();
+  const relayListeners = new Set<() => void>();
+  const state = {
+    owner: initialOwner,
+    connected: true,
+    authenticated: true,
+    held: false,
+    hold: 0,
+    online: true,
+    deviceId: 'b13h3-wait-device',
+    warnings: [] as string[],
+    link: {
+      settingsRevocation: {
+        capture(target) {
+          return { state: 'current', target, stamp: 'b13h3-wait-stamp' };
+        },
+        assertCurrent() {},
+      },
+      async invokeGuardedDeviceRead(guarded) {
+        guarded.assertCurrent();
+        return { ok: true, result: { providers: [{ id: 'anthropic', label: 'Claude' }] } };
+      },
+      readDeviceLinkSettings: () => ({ agentNetOnlyEncrypted: false }),
+    } as GroupShareReadLink,
+  };
+
+  const serverApi = createHostServerApi({
+    token: () => 'synthetic-b13h3-wait-token',
+    refresh: async () => false,
+    invalidate: async () => {},
+    locale: () => 'en',
+  });
+
+  const writerGate = Promise.withResolvers<void>();
+  let writerWaiting = false;
+  const lease = { profile: 'b13h3-wait-p1', assertCurrent() {} };
+  const command = createHostProviderShareCommand({
+    lifecycle: {
+      userDataDir: root,
+      connected: () => state.connected,
+      onBoundary(listener) {
+        boundaries.add(listener);
+        return () => { boundaries.delete(listener); };
+      },
+      onMembershipChange: () => () => {},
+      effects: {
+        activeControllers: () => [],
+        async forgetDirect(_target, check) { check(); return false; },
+        async abortControllers() {},
+        async purgeControllers(_match, _strict, check) { check(); },
+        async pruneReshares(_match, check) { check(); },
+        async reconcileLinked(_roster, check) { check(); },
+        async withWriter(work) {
+          if (state.hold > 0 && state.owner === initialOwner && !state.held) {
+            writerWaiting = true;
+            await writerGate.promise;
+          }
+          await work(() => {});
+        },
+      },
+      lists: {
+        serverApi,
+        endpoint: () => realBase,
+        authorityOwnerKey: () => JSON.stringify([getDataOwnerLifetime(), state.owner, 'global', realBase, state.deviceId]),
+        ownerLifetime: getDataOwnerLifetime,
+        ownerScopeKey: activeOwnerScopeKey,
+        ownerPushStamp: getActiveDataOwnerPushStamp,
+        shareOwnerKey: () => 'cloud:' + state.owner,
+        authRealm: () => 'global',
+        isAuthenticated: () => state.authenticated,
+        isBoundaryPending: isAppSessionBoundaryPending,
+        isProfileHeld: () => state.held,
+        encryptedSharing: () => false,
+        sharingPolicyGeneration: () => 0,
+      },
+      owned: {
+        selfDeviceId: () => state.deviceId,
+        remoteControlEnabled: () => false,
+        providerRemote: () => false,
+        profileHoldGeneration: () => state.hold,
+      },
+      directory: {
+        revocation: () => state.link.settingsRevocation ?? null,
+        read: guarded => state.link.invokeGuardedDeviceRead(guarded),
+      },
+    },
+    authority: { lease: () => lease, leaseProfile: () => 'b13h3-wait-p1' },
+    relay: {
+      online: () => state.online,
+      onChanged(listener) {
+        relayListeners.add(listener);
+        return () => { relayListeners.delete(listener); };
+      },
+    },
+  } as HostProviderShareCommandDeps);
+
+  const view = createHostGroupShareRead({
+    serverApi,
+    account: () => ({ realm: 'global', authenticated: state.authenticated }),
+    deviceId: () => state.deviceId,
+    deviceLink: () => state.link,
+    holdGeneration: () => state.hold,
+    isProfileHeld: () => state.held,
+    borrowed: command.lifecycle,
+    warn: code => state.warnings.push(code),
+  });
+  const receivedCalls = () => calls.filter(entry => entry.includes('/received')).length;
+  const receivedPollTimers = timers.receivedPollTimers;
+  const emitBoundary = () => { for (const listener of [...boundaries]) listener(); };
+  const waitBoundary = () => waitForLifecycleBoundary(command, inFlightReceived.drain);
+
+  t.after(async () => {
+    writerGate.resolve();
+    view.close();
+    await command.stop();
+    timers.restore();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  server.reply({ rows: ['s1'] });
+  await command.start();
+  await waitBoundary();
+  assert.equal(receivedCalls(), 1);
+  assert.equal(receivedPollTimers().length, 1);
+
+  state.held = true;
+  state.hold++;
+  emitBoundary();
+  await waitBoundary();
+  assert.equal(receivedPollTimers().length, 0);
+
+  server.reply({ rows: ['s1', 's2'] });
+  state.held = false;
+  emitBoundary();
+  await settle();
+  assert.equal(writerWaiting, true, 'prior owner withWriter is still in flight after hold release');
+  assert.equal(receivedCalls(), 2);
+  assert.equal(receivedPollTimers().length, 1);
+  const postHoldShares = view.ports.receivedShares()!;
+  assert.deepEqual(postHoldShares.list().map(row => row.shareId).sort(), ['s1', 's2']);
+
+  state.owner = 'b13h3-wait-owner-' + ++ownerCounter;
+  commitVolatileAppSession('cloud', state.owner, true);
+  assert.deepEqual(postHoldShares.list(), [], 'owner switch synchronously invalidates prior owner handles');
+  server.reply({ rows: ['s-owner-2'] });
+  emitBoundary();
+  await settle();
+  assert.equal(receivedCalls(), 2, '60 setImmediate turns cannot pass the in-flight withWriter retirement boundary');
+  assert.equal(receivedPollTimers().length, 0, 'prior owner poll timer stopped while waiting for retirement');
+
+  let boundarySettled = false;
+  const switchBoundary = waitBoundary().then(() => { boundarySettled = true; });
+  await settle();
+  assert.equal(boundarySettled, false, 'waitBoundary remains pending until prior owner withWriter retires');
+
+  writerGate.resolve();
+  await switchBoundary;
+  assert.equal(boundarySettled, true);
+  assert.equal(receivedCalls(), 3, 'new owner starts one received fetch once in-flight retirement completes');
+  assert.equal(receivedPollTimers().length, 1);
+  const owner2Shares = view.ports.receivedShares()!;
+  assert.deepEqual(owner2Shares.list().map(row => row.shareId), ['s-owner-2']);
+  assert.deepEqual(postHoldShares.list(), [], 'prior owner handle stays permanently dead');
+
+  await command.stop();
+  await settle();
+  assert.equal(receivedPollTimers().length, 0);
+  assert.equal(view.ports.receivedShares(), null);
+  view.sync();
+  assert.equal(receivedCalls(), 3, 'stopped command never restarts polling');
   assert.deepEqual(state.warnings, []);
 });

@@ -34,6 +34,13 @@ export interface McpAppFileBlock {
   data: string;
 }
 
+const fileMimeType = /^[a-z0-9.+-]+\/[a-z0-9.+-]+(?:\s*;\s*[a-z0-9.+-]+\s*=\s*[a-z0-9.+-]+)*$/i;
+export function mcpAppFileMimeType(value: string): string {
+  return fileMimeType.test(value)
+    ? value.replace(/\s*;\s*/g, '; ').replace(/\s*=\s*/g, '=')
+    : 'application/octet-stream';
+}
+
 export function mcpAppFileUrlPrefix(viewId: string): string {
   return `cindy-mcp-app://${viewId}-view/__cindy/files/`;
 }
@@ -213,13 +220,14 @@ export interface McpAppRecord {
   };
   cancelled?: string;
 }
-export { McpAppSdkCache, mcpAppSdkCacheText } from './mcpAppSdkCache.js';
+export { McpAppSdkCache, MCP_APP_HTML_CACHE_MIN_CHARS, mcpAppSdkCacheText } from './mcpAppSdkCache.js';
 
 export interface McpAppDocument {
   readyWhen?: 'document-load';
   viewPackage?: McpAppViewPackage;
   files?: 1;
   sdkRef?: string;
+  htmlRef?: string;
   sdk?: { source: string; addons?: {
     'cindy/view-state'?: { source: string; reactSource: string };
     'cindy/composer-attachment'?: { source: string };

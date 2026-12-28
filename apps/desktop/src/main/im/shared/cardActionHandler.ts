@@ -13,6 +13,7 @@ import type {
 } from '@cindy/maker-core';
 
 import { createLogger } from '../../logger';
+import { isIpcError } from '../../../shared/ipc-errors';
 import { PluginEngineUnsupportedError } from '../../maker-host/engineKind';
 import {
   getSessionProvider,
@@ -22,7 +23,7 @@ import {
 import { applyRuntimeSetModelChange } from '../../maker-ipc/runtimeSetModel';
 import { cancelPendingSessionRuntimeMutation } from '../../maker-ipc/sessionRuntimeControl';
 import { admitPluginEngineSwitchTarget } from '../../maker-ipc/pluginEngineSessionAdmission';
-import { readModelDisableOverrides } from '../../maker-host/model-disable-store';
+import { admitLocalPluginEngineSwitchTargetFromEngines } from '../../maker-ipc/pluginEngineLocalAdmission';
 import {
   captureImAccountGeneration,
   isImAccountScopeClosedError,
@@ -308,13 +309,21 @@ export function createCardActionHandler(
           const engines = agentDeviceId
             ? await readImRuntimePorts().readRemotePluginEngines(agentDeviceId, true)
             : await listPluginEngineViewsForAdmission(targetProviderId);
-          const admitted = admitPluginEngineSwitchTarget(
-            { providerId: targetProviderId, model: modelId, effort },
-            engines,
-            agentDeviceId ? undefined : readModelDisableOverrides(),
-          );
+          const admitted = agentDeviceId
+            ? admitPluginEngineSwitchTarget(
+                { providerId: targetProviderId, model: modelId, effort },
+                engines,
+                undefined,
+              )
+            : admitLocalPluginEngineSwitchTargetFromEngines(
+                { providerId: targetProviderId, model: modelId, effort },
+                engines,
+              );
           admittedPluginTarget = { model: admitted.model, effort: admitted.effort };
         } catch (error) {
+          if (isIpcError(error) && error.code === 'MODEL_CATALOG_UNCONFIRMED') {
+            return '模型列表暂无法确认，已保留所选模型，稍后刷新重试。';
+          }
           return error instanceof Error ? error.message : String(error);
         }
       }

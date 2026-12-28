@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MemoryStorage } from './storage.js';
-import { DEFAULT_MEMORY_CONFIG } from './types.js';
+import { DEFAULT_MEMORY_CONFIG, PROJECT_MEMORY_HARD_BYTES } from './types.js';
 
 let dir: string;
 let storage: MemoryStorage;
@@ -20,6 +20,12 @@ afterEach(async () => {
 
 describe('native core memory heading', () => {
   const cases = [
+    {
+      name: 'mixed spacing after empty and invalid headings',
+      body: ['#\t  ', '#No separator', '# ' + ' '.repeat(4096) + 'Draft\u2028continued', ' #\t  Real heading\t ', 'Notes'].join('\r\n'),
+      title: 'Real heading',
+      heading: ' #\t  Real heading\t ',
+    },
     { name: 'backticks only', body: ['```markdown', '# Example heading', '```'].join('\n'), title: 'MEMORY', heading: null },
     { name: 'tildes only', body: ['Intro', '  ~~~markdown', '# Example heading', '  ~~~'].join('\n'), title: 'MEMORY', heading: null },
     { name: 'unclosed fence', body: ['```markdown', '# Example heading', '~~~', '# Another example'].join('\n'), title: 'MEMORY', heading: null },
@@ -67,5 +73,86 @@ describe('native core memory heading', () => {
     expect(saved.frontmatter.title).toBe('New title');
     expect(saved.body).toBe(body);
     expect(await fs.readFile(path.join(dir, filename), 'utf8')).toContain('custom: Keep me');
+  });
+});
+
+describe('native topic note heading', () => {
+  it('ignores fenced example headings and syncs with a real heading after the fence', async () => {
+    await storage.writeRaw('release-notes.md', ['```markdown', '# Example heading', '```', '', 'Notes'].join('\n'));
+    expect((await storage.read('release-notes.md')).frontmatter.title).toBe('release notes');
+
+    await storage.writeRaw('release-rules.md', ['```markdown', '# Example heading', '```', '', '# Release rules', '', 'Notes'].join('\n'));
+    expect((await storage.read('release-rules.md')).frontmatter.title).toBe('Release rules');
+  });
+
+  it('renames a heading that is not on the first line instead of prepending another one', async () => {
+    const body = ['Intro line.', '', '# Old title', '', 'Body'].join('\n');
+    await storage.writeRaw('notes.md', body);
+    const opened = await storage.read('notes.md');
+    expect(opened.frontmatter.title).toBe('Old title');
+    const saved = await storage.update('notes.md', opened.frontmatter.updatedAt, {
+      title: 'New title', description: 'Body', body,
+    });
+    expect(saved.frontmatter.title).toBe('New title');
+    expect(await fs.readFile(path.join(dir, 'notes.md'), 'utf8')).toBe(
+      ['Intro line.', '', '# New title', '', 'Body', ''].join('\n'),
+    );
+  });
+
+  it('keeps a new topic heading as it is typed across autosaves without a title field edit', async () => {
+    await storage.writeRaw('todo.md', '- buy milk');
+    let opened = await storage.read('todo.md');
+    expect(opened.frontmatter.title).toBe('todo');
+    for (const heading of ['Project planning', 'Project planning notes']) {
+      const body = `- buy milk\n\n# ${heading}`;
+      const saved = await storage.update('todo.md', opened.frontmatter.updatedAt, {
+        title: opened.frontmatter.title, description: 'buy milk', body,
+      });
+      expect(saved.body).toBe(body);
+      expect(saved.frontmatter.title).toBe(heading);
+      expect(await fs.readFile(path.join(dir, 'todo.md'), 'utf8')).toBe(`${body}\n`);
+      opened = await storage.read('todo.md');
+      expect(opened).toEqual(saved);
+    }
+  });
+
+  it('applies an explicit rename to a newly added topic heading', async () => {
+    await storage.writeRaw('todo.md', '- buy milk');
+    const opened = await storage.read('todo.md');
+    const saved = await storage.update('todo.md', opened.frontmatter.updatedAt, {
+      title: 'Groceries', description: 'buy milk', body: '- buy milk\n\n# Project planning',
+    });
+    expect(saved.body).toBe('- buy milk\n\n# Groceries');
+    expect(saved.frontmatter.title).toBe('Groceries');
+  });
+
+  it('does not insert a heading when editing the body of a headingless note without renaming it', async () => {
+    const body = '- buy milk\n- call mom';
+    await storage.writeRaw('todo.md', body);
+    const opened = await storage.read('todo.md');
+    expect(opened.frontmatter.title).toBe('todo');
+    const saved = await storage.update('todo.md', opened.frontmatter.updatedAt, {
+      title: opened.frontmatter.title, description: 'buy milk', body: `${body}\n- ship`,
+    });
+    expect(saved.body).toBe(`${body}\n- ship`);
+    expect(await fs.readFile(path.join(dir, 'todo.md'), 'utf8')).toBe(`${body}\n- ship\n`);
+
+    const renamed = await storage.update('todo.md', saved.frontmatter.updatedAt, {
+      title: 'Groceries', description: 'buy milk', body: saved.body,
+    });
+    expect(renamed.body).toBe(`# Groceries\n\n${body}\n- ship`);
+  });
+
+  it.each([
+    ['headingless', 'a'.repeat(PROJECT_MEMORY_HARD_BYTES)],
+    ['with a heading', `# A\n${'a'.repeat(PROJECT_MEMORY_HARD_BYTES - 4)}`],
+  ])('rejects renaming a %s topic note past the hard byte limit', async (_name, body) => {
+    await storage.writeRaw('max-note.md', body);
+    const opened = await storage.read('max-note.md');
+    expect(opened.body).toBe(body);
+    await expect(storage.update('max-note.md', opened.frontmatter.updatedAt, {
+      title: 'Longer title', description: 'Body', body,
+    })).rejects.toMatchObject({ code: 'shard-too-large' });
+    expect(await fs.readFile(path.join(dir, 'max-note.md'), 'utf8')).toBe(body);
   });
 });

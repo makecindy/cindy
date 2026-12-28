@@ -130,7 +130,27 @@ it('separates complete enumeration from tree presentation filters', async () => 
   expect((await listDir(root, 'dist')).map(e => e.relPath)).toEqual(['dist/app.js']);
   await expect(listDir(root, '', null, { maxEntries: 2 })).rejects.toThrow('DIRECTORY_TOO_LARGE');
   await expect(listDir(root, '', null, { maxEntries: NaN })).rejects.toThrow('Invalid');
+  const accepts = (name: string) => name.startsWith('.') || name === 'dist';
+  for (const opts of [{ maxEntries: 2 }, {}]) expect((await listDir(root, '', null, { ...opts, accepts })).map(e => e.name).sort()).toEqual(['.env', 'dist']);
   await expect(listDir(root, '../')).rejects.toThrow('escapes');
+});
+
+it('excludes symlinks to unaccepted or external targets before maxEntries and in docMode', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'complete-dir-'));
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'complete-outside-'));
+  roots.push(root, outside);
+  for (const name of ['hidden', 'visible', 'box']) await fs.mkdir(path.join(root, name), { recursive: true });
+  await fs.writeFile(path.join(root, 'hidden/secret.md'), '# secret');
+  await fs.writeFile(path.join(root, 'visible/note.md'), '# visible');
+  await fs.symlink(path.join(root, 'hidden'), path.join(root, 'to-hidden'), 'junction');
+  await fs.symlink(outside, path.join(root, 'to-outside'), 'junction');
+  await fs.symlink(path.join(root, 'hidden'), path.join(root, 'box/nested-hidden'), 'junction');
+  const matcher = await loadIgnoreMatcher(root);
+  const accepts = (relPath: string) => relPath !== 'hidden' && !relPath.startsWith('hidden/');
+  const limited = await listDir(root, '', matcher, { maxEntries: 2, accepts });
+  expect(limited.map(e => e.name).sort()).toEqual(['box', 'visible']);
+  const docs = await listDir(root, '', matcher, { docMode: true, accepts });
+  expect(docs.map(e => e.name)).toEqual(['visible']);
 });
 
 it('retains realpath boundaries when listing without presentation filters', async () => {

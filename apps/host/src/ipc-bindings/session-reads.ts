@@ -24,6 +24,7 @@ export const SESSION_READ_CHANNELS = [
   'maker:get-context-breakdown',
   'local-db:sessions:get-many', 'local-db:sessions:resolve-references', 'local-db:sessions:startup-auto-resume-summary',
   'local-db:sessions:interrupted-awaiting-answer', 'local-db:messages:around', 'local-db:messages:nav-index',
+  'local-db:messages:nav-index:v2',
   'local-db:messages:recent-outputs',
 ] as const;
 
@@ -43,6 +44,21 @@ export function ownerClient(ctx: HostIpcHandlerContext) {
 const unique = (value: unknown) => [...new Set(value as string[])];
 
 export function createSessionReadBindings(ports: HostSessionReadPorts) {
+  const readNavIndex = ([sessionId, opts]: readonly unknown[], ctx: HostIpcHandlerContext) => {
+    const snapshot = ownerClientSnapshot(ctx);
+    return readSessionNavIndex(
+      requireString(sessionId, 'sessionId'),
+      parseNavIndexPageOptions(opts),
+      snapshot.client,
+      { isCurrent: () => !ctx.signal.aborted && getCurrentDbClientSnapshot() === snapshot },
+    );
+  };
+  const stripAttachmentKind = (entry: NavRailEntry): NavRailEntry => {
+    if (entry.attachmentKind === undefined) return entry;
+    const stripped = { ...entry };
+    delete stripped.attachmentKind;
+    return stripped;
+  };
   return {
     'maker:get-context-breakdown': ([id, opts], ctx) =>
       readContextBreakdown(ownerClient(ctx), id as string, opts as ReadSessionContextBreakdownOptions | undefined),
@@ -58,15 +74,11 @@ export function createSessionReadBindings(ports: HostSessionReadPorts) {
     },
     'local-db:sessions:interrupted-awaiting-answer': (_, ctx) => listInterruptedAwaitingAnswer(ownerClient(ctx)),
     'local-db:messages:around': ([sessionId, messageId, opts], ctx) => readMessagesAround(ownerClient(ctx), sessionId, messageId, opts),
-    'local-db:messages:nav-index': ([sessionId, opts], ctx) => {
-      const snapshot = ownerClientSnapshot(ctx);
-      return readSessionNavIndex(
-        requireString(sessionId, 'sessionId'),
-        parseNavIndexPageOptions(opts),
-        snapshot.client,
-        { isCurrent: () => !ctx.signal.aborted && getCurrentDbClientSnapshot() === snapshot },
-      );
+    async 'local-db:messages:nav-index'(args, ctx) {
+      const page = await readNavIndex(args, ctx);
+      return { ...page, entries: page.entries.map(stripAttachmentKind) };
     },
+    'local-db:messages:nav-index:v2': readNavIndex,
     'local-db:messages:recent-outputs': ([opts], ctx) => {
       const options = parseRecentOutputsOptions(opts);
       const snapshot = ownerClientSnapshot(ctx);
@@ -78,35 +90,46 @@ export function createSessionReadBindings(ports: HostSessionReadPorts) {
   } satisfies Record<(typeof SESSION_READ_CHANNELS)[number], HostIpcBinding>;
 }
 
+const navIndexResultFields = {
+  result: {
+    entries: 'required',
+    hasMore: 'required',
+    nextCursor: 'required',
+    clearedAtMs: 'required',
+  } satisfies ResultFields<NavIndexPageResult>,
+  'result.entries[]': {
+    id: 'required',
+    sender: 'required',
+    orcaSource: 'optional',
+    isOwn: 'required',
+    isAnswer: 'optional',
+    answerRequestId: 'optional',
+    responderName: 'optional',
+    preview: 'required',
+    attachmentsOnly: 'optional',
+    answerExcerpt: 'optional',
+  } satisfies ResultFields<Omit<NavRailEntry, 'attachmentKind'>>,
+  'result.nextCursor': {
+    createdAt: 'required',
+    rowid: 'required',
+  } satisfies ResultFields<NavIndexCursor>,
+};
+
+const navIndexV2ResultFields = {
+  ...navIndexResultFields,
+  'result.entries[]': {
+    ...navIndexResultFields['result.entries[]'],
+    attachmentKind: 'optional',
+  } satisfies ResultFields<NavRailEntry>,
+};
+
 export const SESSION_READS_RESULT_FIELDS = {
   'local-db:messages:around': { 'result[]': {
     id: 'required', clientId: 'required', sessionId: 'required', role: 'required', content: 'required', toolUseId: 'required',
     agentMeta: 'required', agentKind: 'required', createdAt: 'required', rowid: 'required',
   } },
-  'local-db:messages:nav-index': {
-    result: {
-      entries: 'required',
-      hasMore: 'required',
-      nextCursor: 'required',
-      clearedAtMs: 'required',
-    } satisfies ResultFields<NavIndexPageResult>,
-    'result.entries[]': {
-      id: 'required',
-      sender: 'required',
-      orcaSource: 'optional',
-      isOwn: 'required',
-      isAnswer: 'optional',
-      answerRequestId: 'optional',
-      responderName: 'optional',
-      preview: 'required',
-      attachmentsOnly: 'optional',
-      answerExcerpt: 'optional',
-    } satisfies ResultFields<NavRailEntry>,
-    'result.nextCursor': {
-      createdAt: 'required',
-      rowid: 'required',
-    } satisfies ResultFields<NavIndexCursor>,
-  },
+  'local-db:messages:nav-index': navIndexResultFields,
+  'local-db:messages:nav-index:v2': navIndexV2ResultFields,
   'local-db:messages:recent-outputs': {
     result: {
       items: 'required',

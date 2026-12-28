@@ -42,6 +42,21 @@ export type InputProjectionErrorI18nKey =
   | 'message.queue.acpModelNotOffered'
   | 'message.queue.workdirMissing';
 
+export function workdirBlockedQueueHeadClientId(
+  projection: Pick<InputProjection, 'error' | 'recovery' | 'pendingQueue' | 'queueHoldPerMessage'>,
+): string | null {
+  const recovery = projection.recovery;
+  if (
+    !recovery || typeof recovery !== 'object' || !('kind' in recovery) || recovery.kind !== 'queue-head'
+    || !('clientId' in recovery) || typeof recovery.clientId !== 'string' || !recovery.clientId
+    || !isWorkdirMissingProjectionError(projection.error)
+  ) return null;
+  const head = projection.queueHoldPerMessage
+    ? projection.pendingQueue.find((row) => row.held !== true)
+    : projection.pendingQueue[0];
+  return head?.clientId === recovery.clientId ? head.clientId : null;
+}
+
 export function inputProjectionErrorI18nKey(
   error: string,
   projection?: Pick<InputProjection, 'recovery' | 'pendingQueue' | 'queueHoldPerMessage' | 'tailRecovery'>

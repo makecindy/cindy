@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteSchedule, RemoteScheduleRun } from '@cindy/maker-shared/schedule-types';
 import { AutomationFormSheet } from '@/scheduler/AutomationFormSheet';
+import { flushAutomationsCache, installAutomationsCacheStorage } from '@/scheduler/automationsCacheStore';
 import AutomationsScreen, { SYNCING_NOTICE_DELAY_MS } from '@/scheduler/AutomationsScreen';
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 import { clearAutomationsMemoryCache, MAX_RUNS_LIMIT } from '@/scheduler/useAutomationsData';
@@ -41,6 +42,7 @@ const h = vi.hoisted(() => ({
   devicesError: null as string | null,
   accountGeneration: 1,
   accountKey: 'u1',
+  sheetsStayWhileClosing: false,
   devices: [] as Array<{
     deviceId: string;
     name: string;
@@ -215,18 +217,35 @@ vi.mock('@/scheduler/AutomationModelPickerSheet', async () => {
   return {
     automationDraftModelLabel: (draft: { model?: string; modelGroup?: string | null; targetSessionId?: string }, t: (k: string) => string) =>
       draft.modelGroup || draft.model || (draft.targetSessionId ? t('models.unified.followTask') : t('models.unified.followDefault')),
-    AutomationModelPickerSheet: ({ visible, onChange, onClose }: {
+    AutomationModelPickerSheet: ({ visible, draft, onChange, onClose }: {
       visible: boolean;
+      draft?: { agentKind?: string; boundAgent?: { agentKind?: string }; modelAgentDeviceId?: string };
       onChange(patch: Record<string, unknown>): void;
       onClose(): void;
     }) => (visible
-      ? createElement('button', {
-          'data-testid': 'automations.form.modelSheet.pickSample',
-          onClick: () => {
-            onChange({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', effort: 'high', fastMode: false, modelGroup: null });
-            onClose();
-          },
-        }, 'Pick GPT-5.5')
+      ? createElement('div', null,
+          createElement('button', {
+            'data-testid': 'automations.form.modelSheet.pickSample',
+            onClick: () => {
+              onChange({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', effort: 'high', fastMode: false, modelGroup: null });
+              onClose();
+            },
+          }, 'Pick GPT-5.5'),
+          createElement('button', {
+            'data-testid': 'automations.form.modelSheet.pickFollow',
+            onClick: () => {
+              const boundAgentKind = draft?.boundAgent?.agentKind && draft.boundAgent.agentKind !== 'acp'
+                ? draft.boundAgent.agentKind : 'claude-code';
+              onChange({
+                ...(draft?.agentKind === 'acp' ? { agentKind: boundAgentKind } : {}),
+                model: '', providerId: '', effort: '', fastMode: false, modelGroup: null,
+                modelAgentKind: undefined,
+                modelAgentDeviceId: draft?.modelAgentDeviceId === undefined ? undefined : '',
+              });
+              onClose();
+            },
+          }, 'Follow default'),
+        )
       : null),
   };
 });
@@ -340,7 +359,7 @@ vi.mock('@/platform/chrome/SimpleStackHeader', async () => {
 });
 
 vi.mock('@/session/SheetModal', async () => {
-  const { createElement } = await import('react');
+  const { createElement, useRef } = await import('react');
   return {
     SheetModal: ({
       visible,
@@ -352,8 +371,10 @@ vi.mock('@/session/SheetModal', async () => {
       onRequestClose?: () => void;
       onBackdropPress?: () => void;
       children?: ReactNode;
-    }) =>
-      visible
+    }) => {
+      const opened = useRef(false);
+      opened.current ||= visible;
+      return visible || (h.sheetsStayWhileClosing && opened.current)
         ? createElement(
             'div',
             { 'data-testid': 'sheet-modal' },
@@ -371,7 +392,8 @@ vi.mock('@/session/SheetModal', async () => {
               : null,
             children,
           )
-        : null,
+        : null;
+    },
   };
 });
 
@@ -550,6 +572,7 @@ describe('AutomationsScreen', () => {
     h.devicesError = null;
     h.accountGeneration = 1;
     h.accountKey = 'u1';
+    h.sheetsStayWhileClosing = false;
     h.presence.clear();
     remoteScheduleEventStore.clearAll();
     clearAutomationsMemoryCache();
@@ -1306,6 +1329,222 @@ describe('AutomationsScreen', () => {
     expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:delete', ['sched-1']);
   });
 
+  describe('while the list refresh after a change is stuck', () => {
+    const daily = {
+      id: 'sched-1', name: 'Daily check', prompt: 'Check status', kind: 'cron', cronExpr: '0 9 * * *',
+      timezone: 'UTC', recurring: true, status: 'active', updatedAt: 1_000,
+    } as RemoteSchedule;
+    let refreshes: { resolve(list: RemoteSchedule[]): void; reject(error: Error): void }[];
+    let write: (channel: string, args: unknown[]) => unknown;
+
+    const find = (testID: string) => container.querySelector(`[data-testid="${testID}"]`) as HTMLElement | null;
+    const row = (id: string) => find(`automations.row.${id}`);
+    const click = async (testID: string) => {
+      expect(find(testID), testID).not.toBeNull();
+      await act(async () => find(testID)!.click());
+      await flush();
+    };
+    const type = async (testID: string, value: string) => {
+      const input = find(testID) as HTMLInputElement;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    const create = async () => {
+      await click('automations.headerCreate');
+      await type('automations.form.name', 'Weekly digest');
+      await type('automations.form.prompt', 'Summarize commits');
+      await click('automations.form.submit');
+    };
+    const calls = (channel: string) => h.invoke.mock.calls.filter((call) => call[1] === channel);
+    const settleRefresh = async (list: RemoteSchedule[] | Error) => {
+      expect(refreshes).toHaveLength(1);
+      await act(async () => (list instanceof Error ? refreshes[0]!.reject(list) : refreshes[0]!.resolve(list)));
+      await flush();
+    };
+
+    beforeEach(async () => {
+      refreshes = [];
+      write = (channel, args) => {
+        if (channel === 'maker:schedule:create') return { ...(args[0] as object), id: 'created-1', status: 'active', updatedAt: 2_000 };
+        if (channel === 'maker:schedule:update') return { ...daily, ...(args[1] as object), updatedAt: 2_000 };
+        if (channel === 'maker:schedule:pause') return { ...daily, status: 'paused', updatedAt: 2_000 };
+        return channel === 'maker:schedule:list-runs' ? [] : { ok: true };
+      };
+      let changed = false;
+      h.invoke.mockImplementation(async (deviceId: string, channel: string, args: unknown[] = []) => {
+        if (channel === 'maker:schedule:get-inflight-count') return 0;
+        if (channel !== 'maker:schedule:list') {
+          changed ||= channel !== 'maker:schedule:list-runs';
+          return write(channel, args);
+        }
+        if (deviceId !== 'mac-1') return [{ ...daily, id: 'win-sched', name: 'Workstation check' }];
+        if (!changed) return [daily];
+        return new Promise<RemoteSchedule[]>((resolve, reject) => refreshes.push({ resolve, reject }));
+      });
+      await act(async () => root.render(<AutomationsScreen />));
+      await flush();
+    });
+
+    it('closes a create form once the computer confirms, then follows the refreshed list', async () => {
+      await create();
+      expect(find('automations.formSheet')).toBeNull();
+      expect(row('created-1')?.textContent).toContain('Weekly digest');
+      await settleRefresh([daily, { ...daily, id: 'created-1', name: 'Name from the computer' }]);
+      expect(row('created-1')?.textContent).toContain('Name from the computer');
+      expect(calls('maker:schedule:create')).toHaveLength(1);
+    });
+
+    it('closes an edit form once the computer confirms and shows the saved name', async () => {
+      await click('automations.row.sched-1');
+      await click('automations.detail.edit');
+      await type('automations.form.name', 'Renamed check');
+      await click('automations.form.submit');
+      expect(find('automations.formSheet')).toBeNull();
+      expect(row('sched-1')?.textContent).toContain('Renamed check');
+      expect(container.querySelectorAll('[data-testid="automations.row.sched-1"]')).toHaveLength(1);
+    });
+
+    it('keeps the full prompt when editing again right after a save', async () => {
+      await click('automations.row.sched-1');
+      await click('automations.detail.edit');
+      await type('automations.form.prompt', 'Updated prompt');
+      await click('automations.form.submit');
+      await click('automations.row.sched-1');
+      await click('automations.detail.edit');
+      expect((find('automations.form.prompt') as HTMLInputElement).value).toBe('Updated prompt');
+      expect(calls('maker:schedule:get')).toHaveLength(0);
+    });
+
+    it.each(['create', 'edit'])('ignores a second save tap while the %s form is closing', async (mode) => {
+      h.sheetsStayWhileClosing = true;
+      if (mode === 'create') await create();
+      else {
+        await click('automations.row.sched-1');
+        await click('automations.detail.edit');
+        await click('automations.form.submit');
+      }
+      await click('automations.form.submit');
+      expect(calls('maker:schedule:create')).toHaveLength(mode === 'create' ? 1 : 0);
+      expect(calls('maker:schedule:update')).toHaveLength(mode === 'edit' ? 1 : 0);
+    });
+
+    it('keeps the saved automation and reports the computer when the refresh fails', async () => {
+      await create();
+      await settleRefresh(new Error('list failed'));
+      expect(find('automations.formSheet')).toBeNull();
+      expect(row('created-1')).not.toBeNull();
+      expect(find('automations.retryFailedDevices')).not.toBeNull();
+      expect(h.alert).not.toHaveBeenCalled();
+      expect(calls('maker:schedule:create')).toHaveLength(1);
+    });
+
+    it('keeps the form and its content when the save itself fails', async () => {
+      write = () => { throw new Error('save rejected'); };
+      await create();
+      expect((find('automations.form.name') as HTMLInputElement).value).toBe('Weekly digest');
+      expect((find('automations.form.prompt') as HTMLInputElement).value).toBe('Summarize commits');
+      expect(find('automations.form.error')?.textContent).toContain('save rejected');
+      expect(refreshes).toHaveLength(0);
+    });
+
+    it('keeps list status and order unchanged after pausing until the refresh ends', async () => {
+      const rowIds = () =>
+        Array.from(container.querySelectorAll('[data-testid^="automations.row."]')).map((el) =>
+          el.getAttribute('data-testid'),
+        );
+      expect(rowIds()).toEqual(['automations.row.sched-1', 'automations.row.win-sched']);
+      await click('automations.switch.sched-1');
+      await act(async () => find('automations.switch.sched-1')?.click());
+      await flush();
+      expect(calls('maker:schedule:pause')).toHaveLength(1);
+      expect(calls('maker:schedule:resume')).toHaveLength(0);
+      expect(find('automations.switch.sched-1')).toBeNull();
+      expect(rowIds()).toEqual(['automations.row.sched-1', 'automations.row.win-sched']);
+      await click('automations.filter.paused');
+      expect(row('sched-1')).toBeNull();
+      await click('automations.filter.all');
+      expect(rowIds()).toEqual(['automations.row.sched-1', 'automations.row.win-sched']);
+      await settleRefresh([{ ...daily, status: 'paused', updatedAt: 2_000 }]);
+      expect(rowIds()).toEqual(['automations.row.win-sched', 'automations.row.sched-1']);
+      expect(find('automations.switch.sched-1')).not.toBeNull();
+      await click('automations.filter.paused');
+      expect(row('sched-1')).not.toBeNull();
+    });
+
+    it('sends one run for repeated taps and unlocks after the refresh ends', async () => {
+      await click('automations.swipeRun.sched-1');
+      await click('automations.swipeRun.sched-1');
+      expect(calls('maker:schedule:run-now')).toHaveLength(1);
+      await settleRefresh([daily]);
+      expect(find('automations.switch.sched-1')).not.toBeNull();
+    });
+
+    it('stores only the fields the computer sends in its list', async () => {
+      const listed = {
+        id: 'sched-1', name: 'Daily check', status: 'active', executionMode: 'script', source: 'user',
+        projectConfigId: 'config-1', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true,
+        manual: false, intervalMs: 60_000, agentKind: 'codex', workspaceKind: 'project', workingDir: '/repo',
+        targetSessionId: 'task-1', persistentSession: true, silentWhenIdle: true, createdAt: 1, updatedAt: 2_000,
+        lastFiredAt: 2, lastFinishedAt: 3, nextFireAt: 4, expireAt: 5,
+      };
+      write = () => ({
+        ...listed, prompt: 'private prompt', preRunHook: { command: 'private hook' },
+        scriptConfig: { command: 'private command' }, webhookTrigger: { endpointId: 'private endpoint' },
+        groupDelivery: { groupId: 'private group' }, notify: { desktop: true }, jobConfig: { note: 'private job' },
+      });
+      const setItem = vi.fn(async (_key: string, _value: string) => {});
+      installAutomationsCacheStorage({ getItem: async () => null, setItem, removeItem: async () => {}, getAllKeys: async () => [] });
+      try {
+        await click('automations.row.sched-1');
+        await click('automations.detail.edit');
+        await click('automations.form.submit');
+        await flushAutomationsCache();
+        const stored = setItem.mock.calls.at(-1)![1];
+        expect(stored).not.toContain('private');
+        expect(JSON.parse(stored).byDevice['mac-1'].schedules).toEqual([{ ...listed, summaryOnly: true }]);
+      } finally {
+        installAutomationsCacheStorage(null);
+      }
+    });
+
+    it('removes a deleted automation', async () => {
+      await click('automations.swipeDelete.sched-1');
+      const buttons = h.alert.mock.calls[0]![2] as Array<{ onPress?: () => void }>;
+      await act(async () => buttons[1]?.onPress?.());
+      await flush();
+      expect(calls('maker:schedule:delete')).toHaveLength(1);
+      expect(row('sched-1')).toBeNull();
+      expect(row('win-sched')).not.toBeNull();
+    });
+
+    it('does not let a late refresh change another computer', async () => {
+      await create();
+      await click('automations.computerButton');
+      await click('automations.computerOption.win-2');
+      await settleRefresh([daily, { ...daily, id: 'late-1' }]);
+      expect(row('win-sched')).not.toBeNull();
+      expect(row('late-1')).toBeNull();
+    });
+
+    it('does not let a late refresh reach another account', async () => {
+      await create();
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      h.accountGeneration = 2;
+      h.accountKey = 'u2';
+      const late = refreshes[0]!;
+      h.invoke.mockImplementation(async (_deviceId: string, channel: string) => (channel === 'maker:schedule:list' ? [] : null));
+      await act(async () => root.render(<AutomationsScreen />));
+      await flush();
+      await act(async () => late.resolve([{ ...daily, id: 'late-1' }]));
+      await flush();
+      expect(row('late-1')).toBeNull();
+      expect(row('created-1')).toBeNull();
+    });
+  });
+
   it('acquires focused sessions subscriptions for online computers and releases them on offline/blur', async () => {
     h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
       if (channel === 'maker:schedule:list') return [];
@@ -2052,6 +2291,235 @@ describe('AutomationsScreen', () => {
     expect(updateCall).toBeDefined();
     expect((updateCall![2] as [string, { notify?: { desktop?: boolean } }])[1].notify?.desktop).toBe(false);
     expect(editProbes).toEqual([['codex', 4_000]]);
+  });
+
+  it.each(['', 'peer-device'])('clears a fresh explicit model route on the wire when switching to follow default (%j)', async (location) => {
+    const configured = {
+      id: 'sched-model',
+      name: 'Modeled check',
+      prompt: 'Check status',
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'UTC',
+      recurring: true,
+      agentKind: 'codex',
+      modelAgentKind: 'codex',
+      model: 'gpt-5.5',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: true,
+      modelAgentDeviceId: location,
+      workspaceKind: 'dialogue',
+      status: 'active',
+      updatedAt: 1_000,
+      notify: { desktop: false, feishu: false },
+    } as RemoteSchedule;
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[] = []) => {
+      if (channel === 'maker:schedule:list') return [configured];
+      if (channel === 'maker:schedule:list-runs') return [];
+      if (channel === 'maker:schedule:update') return { ...configured, ...(args[1] as object), updatedAt: 2_000 };
+      return null;
+    });
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="mac-1" />));
+    await flush();
+    const click = async (testID: string) => {
+      const element = container.querySelector(`[data-testid="${testID}"]`) as HTMLElement | null;
+      expect(element, testID).not.toBeNull();
+      await act(async () => element!.click());
+      await flush();
+    };
+    await click('automations.row.sched-model');
+    await click('automations.detail.edit');
+    await click('automations.form.model');
+    await click('automations.form.modelSheet.pickFollow');
+    await click('automations.form.submit');
+    const updateCall = h.invoke.mock.calls.find((call) => call[1] === 'maker:schedule:update');
+    expect(updateCall).toBeDefined();
+    const wire = JSON.parse(JSON.stringify((updateCall![2] as unknown[])[1]));
+    expect(wire).toMatchObject({
+      modelAgentKind: null,
+      model: null,
+      providerId: null,
+      effort: null,
+      modelAgentDeviceId: null,
+      fastMode: false,
+    });
+  });
+
+  it.each([undefined, ''] as const)('keeps a script automation model route when saving an edit without touching it (%j)', async (modelAgentDeviceId) => {
+    const configured = {
+      id: 'sched-script',
+      name: 'Dispatch',
+      prompt: '',
+      executionMode: 'script',
+      scriptConfig: { command: 'echo ok', capabilities: [] },
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'UTC',
+      recurring: true,
+      agentKind: 'codex',
+      modelAgentKind: 'codex',
+      model: 'gpt-5.5',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: true,
+      modelGroup: 'group-worker',
+      ...(modelAgentDeviceId === undefined ? {} : { modelAgentDeviceId }),
+      workspaceKind: 'project',
+      workingDir: '/repo/example',
+      status: 'active',
+      updatedAt: 1_000,
+      notify: { desktop: false, feishu: false },
+    } as RemoteSchedule;
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[] = []) => {
+      if (channel === 'maker:schedule:list') return [configured];
+      if (channel === 'maker:schedule:list-runs') return [];
+      if (channel === 'maker:schedule:update') return { ...configured, ...(args[1] as object), updatedAt: 2_000 };
+      return null;
+    });
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="mac-1" />));
+    await flush();
+    const click = async (testID: string) => {
+      const element = container.querySelector(`[data-testid="${testID}"]`) as HTMLElement | null;
+      expect(element, testID).not.toBeNull();
+      await act(async () => element!.click());
+      await flush();
+    };
+    const type = async (testID: string, value: string) => {
+      const input = container.querySelector(`[data-testid="${testID}"]`) as HTMLInputElement;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    await click('automations.row.sched-script');
+    await click('automations.detail.edit');
+    await type('automations.form.name', 'Renamed dispatch');
+    await click('automations.form.submit');
+    const updateCall = h.invoke.mock.calls.find((call) => call[1] === 'maker:schedule:update');
+    expect(updateCall).toBeDefined();
+    const wire = JSON.parse(JSON.stringify((updateCall![2] as unknown[])[1]));
+    expect(wire).toMatchObject({ name: 'Renamed dispatch' });
+    expect(wire).not.toHaveProperty('modelGroup');
+    if (modelAgentDeviceId === undefined) {
+      for (const key of ['model', 'providerId', 'modelAgentKind', 'effort', 'fastMode', 'modelAgentDeviceId']) {
+        expect(wire).not.toHaveProperty(key);
+      }
+    } else {
+      expect(wire).toMatchObject({
+        modelAgentDeviceId: '',
+        modelAgentKind: 'codex',
+        model: 'gpt-5.5',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: true,
+      });
+    }
+  });
+
+  it('keeps a legacy bound automation provider when only renaming it', async () => {
+    const configured = {
+      id: 'sched-legacy-bound',
+      name: 'Bound check',
+      prompt: 'Check status',
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'UTC',
+      recurring: true,
+      agentKind: 'codex',
+      targetSessionId: 'sess-1',
+      model: 'gpt-5.5',
+      providerId: 'openai',
+      workspaceKind: 'dialogue',
+      status: 'active',
+      updatedAt: 1_000,
+      notify: { desktop: false, feishu: false },
+    } as RemoteSchedule;
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[] = []) => {
+      if (channel === 'maker:schedule:list') return [configured];
+      if (channel === 'maker:schedule:list-runs') return [];
+      if (channel === 'maker:schedule:update') return { ...configured, ...(args[1] as object), updatedAt: 2_000 };
+      return null;
+    });
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="mac-1" />));
+    await flush();
+    const click = async (testID: string) => {
+      const element = container.querySelector(`[data-testid="${testID}"]`) as HTMLElement | null;
+      expect(element, testID).not.toBeNull();
+      await act(async () => element!.click());
+      await flush();
+    };
+    const type = async (testID: string, value: string) => {
+      const input = container.querySelector(`[data-testid="${testID}"]`) as HTMLInputElement;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    await click('automations.row.sched-legacy-bound');
+    await click('automations.detail.edit');
+    await type('automations.form.name', 'Renamed bound');
+    await click('automations.form.submit');
+    const updateCall = h.invoke.mock.calls.find((call) => call[1] === 'maker:schedule:update');
+    expect(updateCall).toBeDefined();
+    const wire = JSON.parse(JSON.stringify((updateCall![2] as unknown[])[1]));
+    expect(wire).toMatchObject({ name: 'Renamed bound', targetSessionId: 'sess-1' });
+    expect(wire).not.toHaveProperty('providerId');
+  });
+
+  it('clears a bound explicit model route when switching to follow task and keeps the binding', async () => {
+    const configured = {
+      id: 'sched-bound-model',
+      name: 'Bound model check',
+      prompt: 'Check status',
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'UTC',
+      recurring: true,
+      agentKind: 'codex',
+      targetSessionId: 'sess-1',
+      modelAgentKind: 'codex',
+      model: 'gpt-5.5',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: true,
+      modelAgentDeviceId: '',
+      workspaceKind: 'dialogue',
+      status: 'active',
+      updatedAt: 1_000,
+      notify: { desktop: false, feishu: false },
+    } as RemoteSchedule;
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[] = []) => {
+      if (channel === 'maker:schedule:list') return [configured];
+      if (channel === 'maker:schedule:list-runs') return [];
+      if (channel === 'maker:schedule:update') return { ...configured, ...(args[1] as object), updatedAt: 2_000 };
+      return null;
+    });
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="mac-1" />));
+    await flush();
+    const click = async (testID: string) => {
+      const element = container.querySelector(`[data-testid="${testID}"]`) as HTMLElement | null;
+      expect(element, testID).not.toBeNull();
+      await act(async () => element!.click());
+      await flush();
+    };
+    await click('automations.row.sched-bound-model');
+    await click('automations.detail.edit');
+    await click('automations.form.model');
+    await click('automations.form.modelSheet.pickFollow');
+    await click('automations.form.submit');
+    const updateCall = h.invoke.mock.calls.find((call) => call[1] === 'maker:schedule:update');
+    expect(updateCall).toBeDefined();
+    const wire = JSON.parse(JSON.stringify((updateCall![2] as unknown[])[1]));
+    expect(wire).toMatchObject({
+      targetSessionId: 'sess-1',
+      modelAgentKind: null,
+      model: null,
+      providerId: null,
+      effort: null,
+      modelAgentDeviceId: null,
+      fastMode: false,
+    });
   });
 
   describe('form computer selection', () => {

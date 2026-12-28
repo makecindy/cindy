@@ -68,18 +68,18 @@ describe('edge blur mask', () => {
 describe('composer edge backdrop placement', () => {
   const source = readTextLf('app/sessions/[sessionId].tsx');
 
-  it('measures the input start inside the composer, after any recommendation card', () => {
+  it('wraps only the standalone recommendation, below every status row and above the input', () => {
     const composer = source.slice(source.indexOf('function SessionComposerInput('));
-    const recommendation = composer.indexOf('<PromptRecommendation');
-    const marker = composer.indexOf('testID="session.composerInputTop"');
-    const input = composer.indexOf('testID="session.composer"');
-    expect(recommendation).toBeGreaterThan(-1);
-    expect(marker).toBeGreaterThan(recommendation);
-    expect(input).toBeGreaterThan(marker);
-    expect(source.match(/testID="session\.composerInputTop"/g)).toHaveLength(1);
+    const start = composer.indexOf('<ComposerBackdropStart onLayout={onInputTopLayout}>');
+    const end = composer.indexOf('</ComposerBackdropStart>');
+    expect(start).toBeGreaterThan(-1);
+    expect(composer.slice(start, end).replace(/\s+/g, ' ')).toBe('<ComposerBackdropStart onLayout={onInputTopLayout}>'
+      + ' {!split && suggestion ? ( <View style={{ paddingHorizontal: composerTouchLayout.composerPaddingHorizontal }}>{suggestion}</View> ) : null} ');
+    expect(composer.indexOf('testID="session.composer"')).toBeGreaterThan(end);
+    expect(source.match(/<ComposerBackdropStart\b/g)).toHaveLength(1);
   });
 
-  it('starts the iOS edge blur and the Android frost at the input, not at status rows above it', () => {
+  it('starts the iOS edge blur and the Android frost at the measured start, not at status rows above it', () => {
     expect(source).toContain('const composerBackdropTop = sessionResourceCards.blocked ? 0 : composerInputTop;');
     expect(source).toContain('height={Math.max(0, bottomOverlayHeight - composerBackdropTop)}');
     const frost = source.slice(source.indexOf('{androidFrostedComposer ? ('), source.indexOf('testID="session.composerFrost"'));

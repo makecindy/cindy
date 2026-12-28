@@ -4,7 +4,7 @@ import { MCP_APP_COMPOSER_ATTACHMENT_EVENT } from '../../shared/mcpApps.js';
 import { randomUUID } from 'node:crypto';
 import type { Tool, CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { McpUiHostContext } from '@modelcontextprotocol/ext-apps/app-bridge';
-import { isInlineComposerAction } from '@cindy/plugin-protocol';
+import { isInlineComposerAction, isMessageAction } from '@cindy/plugin-protocol';
 import { readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import type { McpAppResourceBinding } from './host.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
@@ -96,18 +96,22 @@ const tool = (name: string, description: string, properties: Record<string, obje
 export function bindPluginUiResource(caller: string, sessionId: string | null, instance: string, viewId: string,
   revision: (config: NonNullable<ReturnType<typeof readPluginHostUi>>['config']) => string,
   assertScope?: () => Promise<void>, task?: Record<string, unknown>,
-  inlineAction?: { id: string; contributionId: string; openId: string }): McpAppResourceBinding {
+  inlineAction?: { id: string; contributionId: string; openId: string }, messageActionId?: string): McpAppResourceBinding {
   const entry = readPluginHostUi(instance);
   const view = entry?.host.views?.find(view => view.id === viewId);
   if (!entry || !view || view.scope === 'task' && sessionId === null) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
   if (view.scope !== 'task' && sessionId !== null) throw new Error('MCP_APP_INVALID_SCOPE');
   const window = callerWindow(caller);
+  const messageDisplay = messageActionId !== undefined;
+  if (messageDisplay && (inlineAction || !sessionId || !entry.host.contributions?.some(item =>
+    item.id === messageActionId && isMessageAction(item) && item.messageAccess !== 'read')))
+    throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
   if (inlineAction && (sessionId === null || isRsbWindowWebContentsId(window.webContents.id) ||
     !entry.host.contributions?.some(item => item.id === inlineAction.contributionId && item.view === viewId &&
       isInlineComposerAction(item, entry.host.views)))) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
   const composerAction = inlineAction ? { ...inlineAction, instanceId: instance } : undefined;
   const owner = activeOwnerScopeKey();
-  const capabilities = entry.host.capabilities ?? [];
+  const capabilities = messageDisplay ? [] : entry.host.capabilities ?? [];
   const watching = sessionId !== null && (capabilities.includes('draft') || capabilities.includes('context'))
     ? new AbortController() : undefined;
   const assertBindingCurrent = () => {
@@ -122,12 +126,12 @@ export function bindPluginUiResource(caller: string, sessionId: string | null, i
   assertCurrent();
   const assertOperation = async () => { assertCurrent(); await assertScope?.(); assertCurrent(); };
   let draft: Record<string, unknown> | null = null;
-  const tools: Tool[] = [tool('open', 'Open another approved view of this plugin.', { viewId: { type: 'string' }, input: { type: 'object' } }, ['viewId'])];
+  const tools: Tool[] = messageDisplay ? [] : [tool('open', 'Open another approved view of this plugin.', { viewId: { type: 'string' }, input: { type: 'object' } }, ['viewId'])];
   if (composerAction) tools.push(tool('composerAction', 'Start once or finish this composer presentation.', {
     phase: { enum: ['start', 'finish'] }, status: { enum: ['success', 'error'] },
     message: { type: 'string', maxLength: 160 },
   }, ['phase']));
-  if (entry.host.settings?.length) tools.push(tool('settings', 'Read, update or reset this plugin’s registered settings.', {
+  if (!messageDisplay && entry.host.settings?.length) tools.push(tool('settings', 'Read, update or reset this plugin’s registered settings.', {
     operation: { enum: ['get', 'update', 'reset'] }, patch: { type: 'object' },
   }, ['operation']));
   if (capabilities.includes('draft') && sessionId !== null) tools.push(tool('draft',
@@ -145,6 +149,7 @@ export function bindPluginUiResource(caller: string, sessionId: string | null, i
   }));
   return {
     config: entry.config, id: `${instance}:${viewId}`, title: view.title, serverId: entry.config.id,
+    ...(messageDisplay ? { messageDisplay: true } : {}),
     serverRevision: revision(entry.config), resourceUri: view.resourceUri, assertCurrent, assertBindingCurrent, assertOperation, hostTools: tools,
     ...(watching ? {
       async observeContext(changed: () => void, signal: AbortSignal) {
