@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -1041,4 +1041,158 @@ test('rejects legacy xdt-oss-attach refs without size on bound relay failures ac
       && /local_storage_failed/.test(err.message)
       && !err.message.includes('SecretUser'),
   );
+});
+
+test('accepts attachment-only messages from local window and mobile across enqueue, steer, updateContent, and retry while rejecting empty messages', async t => {
+  const h = await createRemoteAttachmentHarness(t);
+
+  const localPng = path.join(h.root, 'local-only.png');
+  writeFileSync(localPng, SAMPLE_PNG);
+  await h.queue.enqueue('s-img-local', {
+    clientId: 'c-img-local',
+    text: '',
+    chatMessage: { clientId: 'c-img-local', role: 'user', content: '' },
+    files: [{ path: localPng, name: 'local-only.png', category: 'image', ext: '.png', mimeType: 'image/png' }],
+    persistedContent: JSON.stringify({ text: '', images: [{ url: localPng, mimeType: 'image/png' }], files: [] }),
+  });
+  await waitFor(() => (h.maker.getSession('s-img-local')?.sent.length ?? 0) === 1);
+  const localBlocks = h.maker.getSession('s-img-local').sent[0];
+  assert.equal(localBlocks.some((b: any) => b.type === 'text'), false);
+  const localImg = localBlocks.find((b: any) => b.type === 'image');
+  assert.ok(localImg);
+  assert.deepEqual(readFileSync(localImg.path), SAMPLE_PNG);
+
+  const mobileKey = 'cindy/device-link/owner-a/mobile-only.png';
+  const mobileRef = h.relay.put(mobileKey, SAMPLE_PNG, 'image/png', 'mobile-only.png');
+  await runDeviceLinkInvokeContext(sameAccountContext('ios-device-1'), () =>
+    h.queue.enqueue('s-img-mobile', {
+      clientId: 'c-img-mobile',
+      text: '',
+      chatMessage: { clientId: 'c-img-mobile', role: 'user', content: '' },
+      files: [{ path: mobileRef, name: 'mobile-only.png', category: 'image', ext: '.png', mimeType: 'image/png' }],
+      persistedContent: JSON.stringify({ text: '', images: [{ url: mobileRef, mimeType: 'image/png' }], files: [] }),
+    }),
+  );
+  await waitFor(() => (h.maker.getSession('s-img-mobile')?.sent.length ?? 0) === 1);
+  const mobileSession = h.maker.getSession('s-img-mobile');
+  const mobileImg = mobileSession.sent[0].find((b: any) => b.type === 'image');
+  assert.ok(mobileImg);
+  assert.deepEqual(readFileSync(mobileImg.path), SAMPLE_PNG);
+  await waitFor(() => h.relay.deleted.includes(mobileKey));
+
+  await assert.rejects(
+    runDeviceLinkInvokeContext(sameAccountContext('ios-device-1'), () =>
+      h.queue.enqueue('s-img-empty', {
+        clientId: 'c-img-empty',
+        text: '   ',
+        chatMessage: { clientId: 'c-img-empty', role: 'user', content: '   ' },
+        files: [],
+        persistedContent: JSON.stringify({ text: '   ', images: [], files: [] }),
+      }),
+    ),
+    { code: 'INVALID_PARAMS' },
+  );
+  assert.equal(h.maker.getSession('s-img-empty'), null);
+
+  const failKey = 'cindy/device-link/owner-a/mobile-only-503.png';
+  const failRef = h.relay.put(failKey, SAMPLE_PNG, 'image/png', 'mobile-only-503.png');
+  h.relay.overrides.set(failKey, { objectStatus: 503, objectBody: Buffer.from('unavailable') });
+  await assert.rejects(
+    runDeviceLinkInvokeContext(sameAccountContext('ios-device-1'), () =>
+      h.queue.enqueue('s-img-fail', {
+        clientId: 'c-img-fail',
+        text: '',
+        chatMessage: { clientId: 'c-img-fail', role: 'user', content: '' },
+        files: [{ path: failRef, name: 'mobile-only-503.png', category: 'image', ext: '.png', mimeType: 'image/png' }],
+        persistedContent: JSON.stringify({ text: '', images: [{ url: failRef, mimeType: 'image/png' }], files: [] }),
+      }),
+    ),
+    { code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' },
+  );
+  assert.equal(h.maker.getSession('s-img-fail'), null);
+
+  const steerKey = 'cindy/device-link/owner-a/steer-only.png';
+  const steerRef = h.relay.put(steerKey, SAMPLE_PNG, 'image/png', 'steer-only.png');
+  const steered = await runDeviceLinkInvokeContext(sameAccountContext('ios-device-1'), () =>
+    h.queue.steer('s-img-mobile', {
+      clientId: 'c-steer-only',
+      text: '',
+      chatMessage: { clientId: 'c-steer-only', role: 'user', content: '' },
+      files: [{ path: steerRef, name: 'steer-only.png', category: 'image', ext: '.png', mimeType: 'image/png' }],
+      persistedContent: JSON.stringify({ text: '', images: [{ url: steerRef, mimeType: 'image/png' }], files: [] }),
+    }),
+  );
+  assert.equal(steered, true);
+  assert.equal(mobileSession.steerMessages.length, 1);
+  assert.ok(mobileSession.steerMessages[0].content.find((b: any) => b.type === 'image'));
+  await waitFor(() => h.relay.deleted.includes(steerKey));
+
+  const editKey = 'cindy/device-link/owner-a/edit-only.png';
+  const editRef = h.relay.put(editKey, SAMPLE_PNG, 'image/png', 'edit-only.png');
+  await runDeviceLinkInvokeContext(sameAccountContext('ios-device-1'), () =>
+    h.queue.enqueue('s-img-mobile', {
+      clientId: 'c-edit-img-only',
+      text: 'temporary text',
+      chatMessage: { clientId: 'c-edit-img-only', role: 'user', content: 'temporary text' },
+      files: [],
+      persistedContent: JSON.stringify({ text: 'temporary text', images: [], files: [] }),
+    }),
+  );
+  await runDeviceLinkInvokeContext(sameAccountContext('ios-device-1'), () =>
+    h.queue.updateContent('s-img-mobile', 'c-edit-img-only', {
+      text: '',
+      files: [{ path: editRef, name: 'edit-only.png', category: 'image', ext: '.png', mimeType: 'image/png' }],
+      persistedContent: JSON.stringify({ text: '', images: [{ url: editRef, mimeType: 'image/png' }], files: [] }),
+    }),
+  );
+  await waitFor(() => h.relay.deleted.includes(editKey));
+  assert.equal(h.queue.projection('s-img-mobile').pendingQueue[0]?.text, '');
+
+  await assert.rejects(
+    runDeviceLinkInvokeContext(sameAccountContext('ios-device-1'), () =>
+      h.queue.updateContent('s-img-mobile', 'c-edit-img-only', {
+        text: '',
+        files: [],
+        persistedContent: JSON.stringify({ text: '', images: [], files: [] }),
+      }),
+    ),
+    { code: 'INVALID_PARAMS' },
+  );
+
+  const originalSend = mobileSession.send;
+  let failedOnce = false;
+  mobileSession.send = async (text: any, opts: any) => {
+    if (!failedOnce) {
+      failedOnce = true;
+      throw new Error('transient model error');
+    }
+    return originalSend(text, opts);
+  };
+  mobileSession.emit({ type: 'done' });
+  await waitFor(() => h.queue.projection('s-img-mobile').error !== null);
+  await h.queue.retryLastError('s-img-mobile');
+  await waitFor(() => mobileSession.sent.length === 3);
+  const retriedImg = mobileSession.sent[2].find((b: any) => b.type === 'image');
+  assert.ok(retriedImg);
+  assert.deepEqual(readFileSync(retriedImg.path), SAMPLE_PNG);
+
+  const directKey = 'cindy/device-link/owner-a/direct-only.png';
+  const directRef = h.relay.put(directKey, SAMPLE_PNG, 'image/png', 'direct-only.png');
+  await runDeviceLinkInvokeContext(sameAccountContext('ios-device-1'), () =>
+    h.queue.send(
+      's-img-direct',
+      { type: 'user', content: [{ type: 'image', path: directRef, mimeType: 'image/png' }] },
+      { id: 's-img-direct', workingDir: h.root },
+      {
+        persistUserMessage: {
+          clientId: 'c-img-direct',
+          content: JSON.stringify({ text: '', images: [{ url: directRef, mimeType: 'image/png' }], files: [] }),
+        },
+      },
+    ),
+  );
+  const directSession = h.maker.getSession('s-img-direct');
+  assert.equal(directSession.sent.length, 1);
+  assert.deepEqual(readFileSync(directSession.sent[0].find((b: any) => b.type === 'image').path), SAMPLE_PNG);
+  await waitFor(() => h.relay.deleted.includes(directKey));
 });

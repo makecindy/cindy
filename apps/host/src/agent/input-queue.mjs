@@ -138,7 +138,14 @@ function composeInput(item, stored, handoff, remoteAssignment, rendererInput = f
   if (!item || typeof item.clientId !== 'string' || !item.clientId.trim()) throwIpcError('INVALID_PARAMS', 'clientId is required');
   const text = typeof item.text === 'string' ? item.text : item.content;
   const taskInput = handoff?.assertTaskPending && handoff.sourcePlugin && item.clientId.startsWith('plugin-task:');
-  if (typeof text !== 'string' || (!text.trim() && !(taskInput && Array.isArray(item.files) && item.files.length))) {
+  const hasAttachments = Array.isArray(item.files) && item.files.some(
+    file => file && typeof file === 'object' && (
+      (typeof file.url === 'string' && file.url.trim().length > 0)
+      || (typeof file.path === 'string' && file.path.trim().length > 0 && !file.path.startsWith('clipboard://'))
+      || (typeof file.base64 === 'string' && file.base64.length > 0)
+    ),
+  );
+  if (typeof text !== 'string' || (!text.trim() && !hasAttachments)) {
     throwIpcError('INVALID_PARAMS', 'message text is required');
   }
   const agentKind = makerKind(stored.agentKind);
