@@ -6,7 +6,7 @@ import { getImProjectPorts } from '../../../desktop/src/main/im/shared/imProject
 import { bindPluginRuntimeWindowPrompts, type HostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import type { HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
 import { createMarketDeferredInstalls, MarketEngineBusy } from './market-deferred-install.js';
-import { projectGhostRoster } from './roster-changed.js';
+import { projectGhostRoster, provideGhostReconnectLookup } from './roster-changed.js';
 import { createHostAssistantReplies } from './assistantReplyCore.js';
 import { maintenanceRetryMessage, type MaintenanceDrain } from '../maintenance-drain.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../../../desktop/src/main/cindy-brain/pluginRetirement.js';
@@ -515,7 +515,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const cards = new GhostCardService({
     hasCardSlot: id => { const ghost = getGhost(id); return Boolean(ghost?.enabled && ghost.manifest.card); },
     sanitize: sanitizeGhostCardHtml, persist: persistCard,
-    broadcast: payload => { if (canPersistCardFor(payload.ghostId)) publish('ghosts:card-updated', payload); }, log,
+    broadcast: payload => { if (canPersistCardFor(payload.ghostId)) publish('ghosts:card-updated', payload); },
+    onActivity: activity => cardDelivery.noteCardUpdate(activity), log,
   });
   const mailCards = new MailCardService({
     cards,
@@ -645,6 +646,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       ? { owner, revision: ghost.approval.revision } : null; },
     invalidate: id => {
       pipeQueries.cancelMediaPreferences(id);
+      pipeQueries.invalidatePlugin(id);
       options.invalidateFileConfirmations(id);
       options.pluginWindowPrompts?.invalidatePlugin(id);
       agentRequests.invalidatePlugin(id);
@@ -835,6 +837,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   let pageViews: ((pluginId: string, viewId: string) => PluginPageBinding) | undefined;
   const invocations = createHostPluginInvocationSlot();
   let releaseTargetReview: (() => void) | undefined;
+  let releaseReconnectLookup: (() => void) | undefined;
   const agentRequests = createHostPluginAgentRequests({
     getGhost: id => (current() ? getGhost(id) ?? null : null),
     userActions: cardDelivery.userActions,
@@ -2140,6 +2143,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const errors: unknown[] = [];
     const finish = async (work: () => Promise<unknown>) => { try { await work(); } catch (error) { errors.push(error); } };
     const invocationsClosed = finish(() => invocations.close());
+    releaseReconnectLookup?.();
     taskOrigins.reset(false);
     changeChecks.dispose();
     taskEvents.dispose();
@@ -2250,6 +2254,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     }
   }
   routineEvents.start();
+  releaseReconnectLookup = provideGhostReconnectLookup(ghost => current()
+    ? authorization.oauth.reconnectSuggestion(installedGhostStoragePart(ghost), ghost.manifest) : undefined);
   const targetReview = { attach: () => pipeQueries.targetReview.attach() };
   releaseTargetReview = provideHostPluginTargetReview(targetReview);
   options.cindyVideos?.settlement.start();
@@ -2411,6 +2417,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       if (!ghost?.enabled) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
       return sandbox.openPage(ghost, file);
     },
+    anySessionBusy: cardDelivery.anySessionBusy,
+    anyCindyRequestRunning: cindyRequests.anyInflightWork,
     maintenanceActivity(): { ownerStamp: HostIpcOwnerStamp; ghost: number | null; slot: number | null; settled: boolean } {
       if (closed) {
         return closeSettled

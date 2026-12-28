@@ -93,7 +93,7 @@ import { createHostStartOptions } from './start-options.js';
 import type { createHostSessionReader } from './companion-assembly.js';
 import { consumeHostReviewerStart } from './create-runtime-session.js';
 import { readNativeRewindPoint } from './m10/nativeRewindPoint.js';
-import { assertHostTaskExecutionSupported, isDeviceAgentTask } from './send-preflight.js';
+import { assertHostTaskExecutionSupported, assertNoProviderGroupBinding, isDeviceAgentTask } from './send-preflight.js';
 import { createBashConcurrencyHooks, mergeClaudeHooks } from '../../../desktop/src/main/maker-host/claude-hooks/bash-concurrency-hook.js';
 import { createReadImageHook } from '../../../desktop/src/main/maker-host/claude-hooks/read-image-hook.js';
 import { createDesktopInputShellGuardEvaluator } from '../../../desktop/src/main/maker-host/claude-hooks/desktop-input-shell-guard-hook.js';
@@ -556,7 +556,7 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
 
 export function createHostMakerLifecycleHooks(
   startOptions: ReturnType<typeof createHostStartOptions>,
-  options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun' | 'makerMemory' | 'providerGroupDevices'> & {
+  options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun' | 'makerMemory' | 'providerGroupDevices' | 'readProviderGroupBinding'> & {
     checkTurnProvider?: ReturnType<typeof createTurnProviderCheck>;
     modelContext?: Pick<ReturnType<typeof createHostModelContext>, 'getSelectableCatalog' | 'resolveContextProviderId'>;
   },
@@ -585,6 +585,9 @@ export function createHostMakerLifecycleHooks(
         ? { ...row, remoteHostId: null } : row, Boolean(options.orca), row.companionReady || row.groupReady,
         Boolean(options.deviceLink) && row.agentDeviceId === opts.agentDeviceId && (isDeviceAgentTask(row)
           || options.providerGroupDevices?.admitsDevice(id, opts.agentDeviceId) === true), privateReviewer);
+      const { readProviderGroupBinding, providerGroupDevices } = options;
+      if (opts.agentDeviceId && readProviderGroupBinding && providerGroupDevices?.admitsDevice(id, opts.agentDeviceId) !== true)
+        assertNoProviderGroupBinding({ readProviderGroupBinding }, id);
       await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts, row);
       await startOptions.prepareStartOptions(id, opts);
       await prepareClaudeWorkerProjectDirectories(id, opts);

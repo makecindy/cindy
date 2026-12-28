@@ -434,6 +434,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   const metadata = new Map<string, Promise<void>>();
   const importedMaskReports = new Map<string, string>();
   const importingMaskReports = new Set<string>();
+  const maskReportBackoff = new Map<string, { reportId: string; failures: number; retryAt: number }>();
 
   const failureCodes = new Map<string, BotGroupRuntimeFailureCode>();
   const failureDiagnostics = new Map<string, { diagnostic: BotGroupLocalFailureDiagnostic; unsupportedStartEffort?: Running['unsupportedStartEffort'] }>();
@@ -1831,11 +1832,36 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (ports.personalMask && !executionId && !assistant) {
       const masked = await workApi<{execution: Execution | null; privateReportId?: string}>('/mask/executions/claim','POST',{operationId:randomUUID(),executorId:ports.executorId,...(ports.personalMaskTools ? {accessPolicyVersion:1} : {})},actorId);
       const reportId = masked.privateReportId, bot = localBot(actorId);
-      if (reportId && bot && ports.companion && importedMaskReports.get(actorId) !== reportId && !importingMaskReports.has(actorId)) {
+      const backoff = maskReportBackoff.get(actorId);
+      const backoffActive = Boolean(reportId && backoff && backoff.reportId === reportId && Date.now() < backoff.retryAt);
+      if (reportId && bot && ports.companion && importedMaskReports.get(actorId) !== reportId
+        && !importingMaskReports.has(actorId) && !backoffActive) {
         importingMaskReports.add(actorId);
-        void ports.companion.receivePrivateReport(bot.id).then(imported => {
-          if (imported && current()) importedMaskReports.set(actorId, reportId);
-        }).catch(() => undefined).finally(() => importingMaskReports.delete(actorId));
+        const noteMaskReportRetry = (error?: unknown) => {
+          if (!current()) return;
+          const prev = maskReportBackoff.get(actorId);
+          const failures = prev?.reportId === reportId ? prev.failures + 1 : 1;
+          const localRetryAt = Date.now() + Math.min(300_000, 5_000 * 2 ** Math.min(failures - 1, 6));
+          const serverRetryAt = error instanceof ChatResponseError
+            ? Math.max(error.retryAt ?? 0, error.serviceRetryAt ?? 0)
+            : 0;
+          maskReportBackoff.set(actorId, {
+            reportId,
+            failures,
+            retryAt: Math.max(localRetryAt, serverRetryAt),
+          });
+        };
+        void ports.companion.receivePrivateReport(bot.id, reportId).then(imported => {
+          if (!current()) return;
+          if (imported) {
+            importedMaskReports.set(actorId, reportId);
+            maskReportBackoff.delete(actorId);
+          } else {
+            noteMaskReportRetry();
+          }
+        }).catch(error => {
+          noteMaskReportRetry(error);
+        }).finally(() => importingMaskReports.delete(actorId));
       }
       if (masked.execution) return masked.execution;
     }

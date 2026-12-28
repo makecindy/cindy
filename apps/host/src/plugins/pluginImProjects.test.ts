@@ -225,6 +225,20 @@ test('a shared project task stops at the next message once its project, permissi
   assertSlowFsObserved(t);
 });
 
+test('full access given to the task itself does not get past the limit of its shared project', async t => {
+  const f = await sharedProjects(t);
+  const task = value<PluginTaskView>(await f.create('raised', { imProject: f.alpha }));
+  assert.equal(task.permissionMode, 'ask');
+  await f.turn(task.taskId, 'before');
+  f.db.prepare('UPDATE sessions SET permission_mode = ? WHERE id = ?').run('bypassPermissions', task.taskId);
+  assert.equal((await f.read(task.taskId)).permissionMode, 'bypassPermissions');
+  assert.equal(refused(await f.say(task.taskId, 'raised')).code, 'PERMISSION_DENIED');
+  assert.equal((await f.runs(task.taskId)).length, 1);
+  setSharedProjectPref('alpha', { permissionMode: 'bypassPermissions' });
+  await f.turn(task.taskId, 'project allows it');
+  assertSlowFsObserved(t);
+});
+
 test('a looser permission needs the owner to allow it in the main window, once per project', async t => {
   const f = await sharedProjects(t);
   const loose = { imProject: f.alpha, imOverride: { permissionMode: 'bypassPermissions' } };

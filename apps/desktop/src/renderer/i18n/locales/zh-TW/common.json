@@ -537,7 +537,7 @@
     "tabOwned": "我發起的",
     "startIntro": "邀請夥伴查看這個任務的全部內容，一起與同一個 Agent 協作。",
     "runsOnThisDevice": "在這台電腦上執行",
-    "inviteNotice": "持有邀請連結的使用者登入後即可加入，擁有與房主相同的 Agent 使用權限。 即使只分享子目錄，訪客也能查看整個 Git 儲存庫目前的變更。",
+    "inviteNotice": "持有邀請連結的使用者登入後即可加入。訪客的訊息沿用房主為任務選擇的權限設定，包括完全存取。訪客的訊息無法觸發 Agent 指派工作給 Worker。請房主發訊息指派工作。 即使只分享子目錄，訪客也能查看整個 Git 儲存庫目前的變更。",
     "offlineAutoClose": "房主電腦持續離線後，共享會自動結束。",
     "inviteBoxHint": "將連結傳送給夥伴，對方點擊即可加入，也可在 Cindy 中點「加入共享任務」貼上連結。",
     "invitationMessage": "邀請你加入「{{title}}」\n{{link}}\n點擊連結加入；如果沒能開啟 Cindy，可在 Cindy 中點「加入共享任務」並貼上這條連結。",
@@ -6628,6 +6628,7 @@
       },
       "emptySlot": "未選擇",
       "customHint": "輕量文字按所選順序嘗試；內建審核無法使用時，也用於自動審核備援。所選供應商會收到審核上下文，包括訊息與引用內容、Agent 的公開文字（僅作參考）、任務與操作詳情及攔截記錄、身分與權限、檔案路徑和作業系統。",
+      "singleCandidateHint": "只選了 1 個輔助候選。若內建審核模型和這個候選都無法判斷，這次操作就需要你確認。可新增備選模型。",
       "autoReviewBillingHint": "Cindy 應用程式的自動審核會先使用內建審核模型，再使用輔助模型：先是付費的 Cindy AI 審核模型，其次是可用的內建 OpenAI 訂閱審核模型。因此，只更換輔助模型並不能避免審核使用你的 Cindy AI 餘額。自訂輔助鏈只會在這些內建候選都無法使用後才會被嘗試。引擎自身的原生審核與此處的應用程式自動審核不同。",
       "autoReviewDisableCindyHint": "如果完全不用 Cindy AI，請在模型供應商中停用 Cindy AI 供應商，並在自訂中選擇其他供應商的模型。停用供應商是全域的：該供應商的模型在所有地方都無法使用，不只是自動審核和輔助功能，自動推薦也無法使用。即便如此，可用的 OpenAI 訂閱審核模型仍會先於你的自訂備援被嘗試。",
       "compatibilityHint": "這裡只列出相容的文字模型。僅生圖來源和暫不支援的協定（包括 Google 原生協定）不會出現。使用 Gemini 文字模型時，新增採用 OpenAI Chat 的 Google Gemini API 連線。",
@@ -10541,6 +10542,8 @@
         "manageAction": "管理",
         "manageAria": "管理 {{name}}",
         "oauthAuthorizationExpired": "授權已失效，需重新連線",
+        "oauthReconnectSuggested": "帳號可能需要重新連線",
+        "oauthReconnectSuggestedInSource": "帳號可能需要重新連線，請到「{{name}}」中操作",
         "installAria": "安裝 {{name}}"
       },
       "market": {
@@ -16170,7 +16173,7 @@
           "member": "成員",
           "guest": "訪客",
           "companionOf": "{{name}} 的夥伴",
-          "toolsHint": "本群成員可使用夥伴現有的工具與私人資料，結果對全群可見。原有操作核准仍有效；撤回會停止進行中的請求，已執行的操作無法撤銷。",
+          "toolsHint": "本群成員可使用夥伴現有的工具與私人資料，結果對全群可見。原有操作核准仍有效；撤回會停止進行中的請求，已執行的操作無法撤銷。即使允許使用工具，其他成員提問時，夥伴不能向其他任務傳送訊息。",
           "ownerOnly": "只有該夥伴的所屬成員可以修改此授權。",
           "authorizeTitle": "授權本群使用 {{name}} 的工具與資料？",
           "makeAdmin": "設為管理員",
@@ -16281,12 +16284,12 @@
           "accessChatTitle": "只在群組裡交流",
           "accessChatHint": "只根據群組裡的訊息回答，不讀你的記憶和私人資料，也不呼叫工具。",
           "accessToolsTitle": "可以用工具和資料",
-          "accessToolsHint": "可以使用 {{name}} 已有的工具和你的私人資料，結果全群可見。原有的操作審批照常；撤回後，已經完成的操作無法撤銷。",
+          "accessToolsHint": "可以使用 {{name}} 已有的工具和你的私人資料，結果全群可見。原有的操作審批照常；撤回後，已經完成的操作無法撤銷。即使允許使用工具，其他成員提問時，夥伴不能向其他任務傳送訊息。",
           "ownedMemberAccessChatHint": "其他成員提問時，只根據群組裡的訊息回答，不讀你的記憶和私人資料，也不呼叫工具。",
-          "ownedMemberAccessToolsHint": "其他成員提問時，可以使用 {{name}} 已有的工具和你的私人資料，結果全群可見。原有的操作審批照常；撤回後，已經完成的操作無法撤銷。",
+          "ownedMemberAccessToolsHint": "其他成員提問時，可以使用 {{name}} 已有的工具和你的私人資料，結果全群可見。原有的操作審批照常；撤回後，已經完成的操作無法撤銷。即使允許使用工具，其他成員提問時，夥伴不能向其他任務傳送訊息。",
           "memberAccessNoneHint": "群組裡只有所屬成員能讓它回應。",
           "memberAccessChatHint": "其他成員提問時，只根據群組裡的訊息回答，不讀所屬成員的記憶和私人資料，也不呼叫工具。",
-          "memberAccessToolsHint": "其他成員提問時，可以使用它已有的工具和所屬成員的私人資料，結果全群可見。原有的操作審批照常。",
+          "memberAccessToolsHint": "其他成員提問時，可以使用它已有的工具和所屬成員的私人資料，結果全群可見。原有的操作審批照常。即使允許使用工具，其他成員提問時，夥伴不能向其他任務傳送訊息。",
           "capabilitiesRow": "{{name}} 的工具與授權",
           "accessMenu": "在本群的權限",
           "botControls": {
@@ -16348,23 +16351,23 @@
               "chatTitle": "僅對話",
               "chatHint": "只依夥伴人設、規則與本群提示詞回答，不呼叫工具或讀取檔案。",
               "readOnlyTitle": "僅可查閱關聯專案",
-              "readOnlyHint": "可唯讀查閱關聯專案的程式碼與文件以準確答疑；禁止修改檔案、執行寫入指令或存取私人工具與目錄。",
+              "readOnlyHint": "可唯讀查閱關聯專案的程式碼與文件以準確答疑；禁止修改檔案、執行寫入指令或存取私人工具與目錄。即使允許使用工具，其他成員提問時，夥伴不能向其他任務傳送訊息。",
               "readOnlyNoProjectHint": "目前沒有可用的關聯專案。請在上方選擇專案，或先為夥伴關聯專案，否則將按純對話模式回覆。",
               "autoTitle": "最高自動核准",
-              "autoHint": "可使用 {{name}} 的工具，權限上限為自動核准；高風險操作仍受攔截，且不暴露你的個人資料。",
+              "autoHint": "可使用 {{name}} 的工具，權限上限為自動核准；高風險操作仍受攔截，且不暴露你的個人資料。即使允許使用工具，其他成員提問時，夥伴不能向其他任務傳送訊息。",
               "sameAsOwnerTitle": "所有群成員都和我一樣",
-              "sameAsOwnerHint": "允許提問的群成員皆按 {{name}} 自身的權限檔執行，與你本人提問相同。",
+              "sameAsOwnerHint": "允許提問的群成員皆按 {{name}} 自身的權限檔執行。即使允許使用工具，其他成員提問時，夥伴不能向其他任務傳送訊息。",
               "sameAsOwnerWarning": "注意：開啟後，允許提問的群成員都能讓 {{name}} 依自身權限在這台電腦上讀寫檔案或執行指令。"
             },
             "permissionConfirm": {
               "confirm": "確認開啟",
               "auto": {
                 "title": "允許群成員使用 {{name}} 的工具？",
-                "description": "群成員將可在自動核准上限內呼叫 {{name}} 的工具，結果對全群可見。"
+                "description": "群成員將可在自動核准上限內呼叫 {{name}} 的工具，結果對全群可見。即使允許使用工具，其他成員提問時，夥伴不能向其他任務傳送訊息。"
               },
               "same-as-owner": {
                 "title": "讓群成員擁有與你相同的權限？",
-                "description": "允許提問的群成員將依 {{name}} 自身的權限檔在這台電腦上執行操作。"
+                "description": "允許提問的群成員將依 {{name}} 自身的權限檔在這台電腦上執行操作。即使允許使用工具，其他成員提問時，夥伴不能向其他任務傳送訊息。"
               }
             },
             "idleLimit": {
@@ -16751,7 +16754,6 @@
       "permissionDenied": "沒有權限讀取或儲存此項，修復權限後可重試。",
       "setupDeferred": "可在夥伴對話中繼續登入與驗證。",
       "automationInvalid": "自動化定義無法轉換，尚未建立。",
-      "backgroundServiceUnsupported": "背景服務模式下暫不支援從其他應用程式匯入夥伴",
       "itemFailed": "此項未完成，可重試或查看匯入詳情。",
       "chatPartial": "夥伴已建立，但部分資料未完整儲存。以下項目仍需處理；其他內容和對話可以正常使用。",
       "imBotOwnerMissing": "沒找到已繫結使用者的 ID，請到夥伴的「訊息平台」頁把這個機器人連上。",
@@ -17936,8 +17938,8 @@
         "retry": {
           "autoReviewQuotaExhausted": "自動審批模型的配額已耗盡。在執行 Agent 的電腦上檢查用量或計費，或在設定中自訂輔助模型。需要審批的操作仍需由你確認。",
           "autoReviewNoAvailableModel": "沒有可用的自動審批模型。請在執行 Agent 的電腦上，前往「模型供應商」啟用並連接審批供應商，或在設定中自訂「輔助模型」。需要審批的操作仍由你確認。",
-          "autoReviewUnavailable": "自動審批暫時無法給出判斷，需要審批的操作已改為由你確認。想少被打斷，可以把任務切到「完全訪問」，但風險更高。",
-          "autoReviewUnavailableWechat": "目前無法自動審批，需要審批的操作改為由你確認。個人微信任務不一定支援「完全訪問」。如有待處理的請求，請直接確認是否允許該操作。",
+          "autoReviewUnavailable": "自動審批暫時無法給出判斷，這次操作需要由你確認。想少被打斷，可以把任務切到「完全訪問」，但風險更高。",
+          "autoReviewUnavailableWechat": "目前無法自動審批，這次操作需要由你確認。個人微信任務不一定支援「完全訪問」。如有待處理的請求，請直接確認是否允許該操作。",
           "autoReviewConfirmUndelivered": "自動審批沒完成，確認也沒有送到或沒有被點。這次拒絕不是你點的。",
           "rateLimitRetrying": "請求受到限流，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "模型服務繁忙，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
@@ -18088,6 +18090,7 @@
           "allowOnce": "允許一次",
           "alwaysAllowForSession": "本任務總是允許",
           "deny": "拒絕",
+          "permissionIncomplete": "這裡沒有完整顯示這次操作的內容，請在 Cindy 中查看完整內容並處理。",
           "permissionTimeout": "等待授權逾時，已拒絕該權限請求"
         },
         "run": {
@@ -21518,8 +21521,8 @@
       "REMOTE_LOCAL_ATTACHMENT_UNSUPPORTED": "遠端任務無法存取本機檔案/圖片附件。請直接貼上內容。",
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "自動審批模型的配額已耗盡。在執行 Agent 的電腦上檢查用量或計費，或在設定中自訂輔助模型。需要審批的操作仍需由你確認。",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "沒有可用的自動審批模型。請在執行 Agent 的電腦上，前往「模型供應商」啟用並連接審批供應商，或在設定中自訂「輔助模型」。需要審批的操作仍由你確認。",
-      "AUTO_REVIEW_UNAVAILABLE": "自動審批暫時無法給出判斷，需要審批的操作已改為由你確認。想少被打斷，可以把任務切到「完全訪問」，但風險更高。",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "目前無法自動審批，需要審批的操作改為由你確認。個人微信任務不一定支援「完全訪問」。如有待處理的請求，請直接確認是否允許該操作。",
+      "AUTO_REVIEW_UNAVAILABLE": "自動審批暫時無法給出判斷，這次操作需要由你確認。想少被打斷，可以把任務切到「完全訪問」，但風險更高。",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "目前無法自動審批，這次操作需要由你確認。個人微信任務不一定支援「完全訪問」。如有待處理的請求，請直接確認是否允許該操作。",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "自動審批沒完成，確認也沒有送到或沒有被點。這次拒絕不是你點的。",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "遠端任務不能使用本機相容通道。請改用 Cindy AI，或在本機任務裡繼續。",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI 憑證尚未就緒（登入後由伺服器自動下發）。請稍候重試；若持續出現，請到 設定 → 模型供應商 檢查 Cindy AI 連線狀態。",
@@ -22924,6 +22927,7 @@
           "automationMultiMissingPluginTitle_other": "{{count}} 項自動化缺少所需插件",
           "automationMultiPrCheckAuthTitle_other": "{{count}} 項自動化因 GitHub 登入失效受阻",
           "automationMultiPrecheckTitle_other": "{{count}} 項自動化啟動前檢查未通過",
+          "automationMultiModelAccessDeniedTitle_other": "{{count}} 項自動化無權存取所選模型",
           "automationMultiModelUnavailableTitle_other": "{{count}} 項自動化所選模型暫不可用",
           "automationMultiSessionRebuildTitle_other": "{{count}} 項自動化需要重建任務",
           "automationMultiPluginEngineTitle_other": "{{count}} 項自動化無法在插件引擎上執行",
@@ -22934,6 +22938,7 @@
             "missingPlugin_other": "缺少插件 {{count}} 項",
             "prCheckAuth_other": "GitHub 驗證失效 {{count}} 項",
             "precheck_other": "前置檢查未通過 {{count}} 項",
+            "modelAccessDenied_other": "無權存取模型 {{count}} 項",
             "modelUnavailable_other": "模型不可用 {{count}} 項",
             "sessionRebuild_other": "{{count}} 項任務重建",
             "pluginEngine_other": "{{count}} 項插件引擎限制",
@@ -24972,6 +24977,7 @@
   },
   "issueAgent": {
     "command": {
+      "description": "向 {{appName}} 團隊回報問題或建議。{{appName}} 會先幫你整理內容，等你確認後再提交到 GitHub。\n\n用法：/issue [簡要描述]",
       "instruction": "我想給 {{appName}} 提交一則回饋。請協助我整理成一個清楚的 GitHub issue：先弄清這是缺陷還是建議，缺什麼問什麼，不要套固定問卷。普通建議不必按缺陷清單追問，和環境無關時不必追問 Harness、模型或推理強度。整理時預設概括或泛化使用者提供的原話與範例，不要直接複製可識別個人、對話或業務的資訊。對話裡的圖不會傳到 GitHub，不要寫「已提供截圖」，用文字描述圖上內容即可；經我同意後再納入脫敏的診斷摘要，禁止提交密碼、Token、電子郵件地址、個人路徑或無關檔案內容。功能建議寫使用者看得到的場景與訴求，除非我要求，不要寫倉庫路徑、實作方案或驗收清單。資訊足夠後用 cindy_helper 的 call_tool 呼叫 submit_github_issue 工具提交(category=feedback，可先 list_tools 檢視參數要求；提交前系統會彈出確認卡片給我看)。這不需要安裝或設定 GitHub 插件：預設由 Cindy 官方 Bot 提交；若目前有可用的 GitHub 帳號，確認卡片會額外提供本人帳號選項。建立成功後告訴我 issue 編號和連結，並說明 Cindy 是開源軟體，詢問我是否希望透過原始碼一起重現、修復 Bug、開發功能或準備 PR。如果提交失敗，如實告訴我原因。{{details}}",
       "detailsPrefix": "\n我的初始描述：{{details}}"
     },

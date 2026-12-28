@@ -543,7 +543,7 @@
     "tabOwned": "Compartido por mí",
     "startIntro": "Invita a un compañero de equipo a leer todo en esta tarea y trabajar con el mismo Agent.",
     "runsOnThisDevice": "Se ejecuta en este dispositivo",
-    "inviteNotice": "Cualquiera que tenga el enlace de invitación puede unirse después de iniciar sesión, con el mismo acceso Agent que el anfitrión. Los invitados pueden revisar los cambios actuales de todo el repositorio Git, incluso si solo se comparte una subcarpeta.",
+    "inviteNotice": "Cualquiera que tenga el enlace de invitación puede unirse después de iniciar sesión. Los mensajes de los invitados usan el nivel de permisos que el anfitrión eligió para esta tarea, incluido el acceso completo. Los mensajes de los invitados no pueden activar la asignación de tareas a Workers. Pide al anfitrión que envíe la solicitud. Los invitados pueden revisar los cambios actuales de todo el repositorio Git, incluso si solo se comparte una subcarpeta.",
     "offlineAutoClose": "El uso compartido finaliza automáticamente si la computadora host permanece desconectada.",
     "inviteBoxHint": "Envía el enlace a tu compañero de equipo. Puede abrirlo para unirse o pegarlo en “Unirse a una tarea compartida” en Cindy.",
     "invitationMessage": "Estás invitado a unirte a “{{title}}”\n{{link}}\nAbre el enlace para unirte. Si Cindy no se abre, elige “Unirse a una tarea compartida” en Cindy y pega este enlace.",
@@ -6769,6 +6769,7 @@
       },
       "emptySlot": "No seleccionado",
       "customHint": "Los modelos se prueban en el orden elegido y también sirven como alternativa para la revisión automática cuando sus modelos integrados no están disponibles. Los proveedores seleccionados reciben el contexto de revisión: mensajes y referencias, texto público del Agent (solo como referencia), detalles de tareas y acciones (incluidas las bloqueadas), identidad y permisos, rutas de archivos y sistema operativo.",
+      "singleCandidateHint": "Solo hay un candidato auxiliar. Si ni los modelos integrados ni este candidato pueden decidir, tendrás que confirmar esta acción. Puedes añadir un modelo de respaldo.",
       "autoReviewBillingHint": "La revisión automática de la aplicación usa sus modelos de revisión integrados antes que los modelos auxiliares: primero el modelo de revisión de pago de Cindy AI y, después, los modelos de revisión por suscripción de OpenAI integrados disponibles. Cambiar solo el modelo auxiliar no evita, por tanto, que las revisiones usen tu saldo de Cindy AI. Una cadena auxiliar personalizada solo se intenta después de que esos candidatos integrados no estén disponibles. La revisión nativa propia de un motor es independiente de esta revisión automática de la aplicación.",
       "autoReviewDisableCindyHint": "Para no usar Cindy AI en absoluto, desactiva el proveedor de Cindy AI en Proveedores de modelos y, en Personalizado, elige modelos de otros proveedores. Desactivar un proveedor es global: los modelos de ese proveedor no están disponibles en ningún sitio, no solo para la revisión o las funciones auxiliares, y las recomendaciones automáticas no estarán disponibles. Aun así, los modelos de revisión por suscripción de OpenAI disponibles se siguen intentando antes que tu alternativa personalizada.",
       "compatibilityHint": "Solo se muestran modelos de texto compatibles. Se omiten las fuentes solo de imágenes y los protocolos no compatibles, incluido el nativo de Google. Para texto de Gemini, añade una conexión Google Gemini API con OpenAI Chat.",
@@ -10706,6 +10707,8 @@
         "manageAction": "Administrar",
         "manageAria": "Administrar {{name}}",
         "oauthAuthorizationExpired": "La autorización venció: es necesario volver a conectar",
+        "oauthReconnectSuggested": "Es posible que debas volver a conectar la cuenta",
+        "oauthReconnectSuggestedInSource": "Es posible que debas volver a conectar la cuenta en {{name}}",
         "installAria": "Instalar {{name}}"
       },
       "market": {
@@ -16437,7 +16440,7 @@
           "member": "Miembro",
           "guest": "Invitado",
           "companionOf": "Amigo de {{name}}",
-          "toolsHint": "Los miembros pueden utilizar las herramientas existentes y la información privada de este amigo. Los resultados son visibles para todos. Se siguen aplicando las reglas de aprobación existentes. La revocación detiene las solicitudes activas, pero no puede deshacer las acciones completadas.",
+          "toolsHint": "Los miembros pueden utilizar las herramientas existentes y la información privada de este amigo. Los resultados son visibles para todos. Se siguen aplicando las reglas de aprobación existentes. La revocación detiene las solicitudes activas, pero no puede deshacer las acciones completadas. Aunque tenga acceso a herramientas, no puede enviar mensajes a otras tareas a petición de otros miembros.",
           "ownerOnly": "Solo el propietario de este amigo puede cambiar este permiso.",
           "authorizeTitle": "¿Permitir que este grupo utilice las herramientas y la información de {{name}}?",
           "makeAdmin": "Nombrar administrador",
@@ -16548,12 +16551,12 @@
           "accessChatTitle": "Solo conversación grupal",
           "accessChatHint": "Responde solo a partir de los mensajes del grupo. Sin acceso a tu memoria ni a tu información privada, y sin herramientas.",
           "accessToolsTitle": "Herramientas e información",
-          "accessToolsHint": "Puede usar las herramientas existentes de {{name}} y tu información privada. Los resultados son visibles para todos. Se siguen aplicando las reglas de aprobación; revocar el acceso no deshace las acciones ya completadas.",
+          "accessToolsHint": "Puede usar las herramientas existentes de {{name}} y tu información privada. Los resultados son visibles para todos. Se siguen aplicando las reglas de aprobación; revocar el acceso no deshace las acciones ya completadas. Aunque tenga acceso a herramientas, no puede enviar mensajes a otras tareas a petición de otros miembros.",
           "ownedMemberAccessChatHint": "Cuando preguntan otros miembros, responde solo a partir de los mensajes del grupo. Sin acceso a tu memoria ni a tu información privada, y sin herramientas.",
-          "ownedMemberAccessToolsHint": "Cuando preguntan otros miembros, puede usar las herramientas existentes de {{name}} y tu información privada. Los resultados son visibles para todos. Se siguen aplicando las reglas de aprobación; revocar el acceso no deshace las acciones ya completadas.",
+          "ownedMemberAccessToolsHint": "Cuando preguntan otros miembros, puede usar las herramientas existentes de {{name}} y tu información privada. Los resultados son visibles para todos. Se siguen aplicando las reglas de aprobación; revocar el acceso no deshace las acciones ya completadas. Aunque tenga acceso a herramientas, no puede enviar mensajes a otras tareas a petición de otros miembros.",
           "memberAccessNoneHint": "Solo su propietario puede pedirle que responda aquí.",
           "memberAccessChatHint": "Cuando preguntan otros miembros, responde solo a partir de los mensajes del grupo. Sin acceso a la memoria ni a la información privada de su propietario, y sin herramientas.",
-          "memberAccessToolsHint": "Cuando preguntan otros miembros, puede usar sus herramientas existentes y la información privada de su propietario. Los resultados son visibles para todos. Se siguen aplicando las reglas de aprobación existentes.",
+          "memberAccessToolsHint": "Cuando preguntan otros miembros, puede usar sus herramientas existentes y la información privada de su propietario. Los resultados son visibles para todos. Se siguen aplicando las reglas de aprobación existentes. Aunque tenga acceso a herramientas, no puede enviar mensajes a otras tareas a petición de otros miembros.",
           "capabilitiesRow": "Herramientas y acceso de {{name}}",
           "accessMenu": "Permisos aquí",
           "assistantComputer": "Equipo de ejecución",
@@ -16629,23 +16632,23 @@
               "chatTitle": "Solo chat",
               "chatHint": "Responde usando la personalidad y las reglas del amigo, junto con las instrucciones del grupo, sin invocar herramientas ni leer archivos.",
               "readOnlyTitle": "Proyecto vinculado de solo lectura",
-              "readOnlyHint": "Puede leer y buscar en los archivos y documentos del proyecto vinculado para responder con precisión. Se bloquean la escritura de archivos, los comandos que modifican datos y las herramientas privadas.",
+              "readOnlyHint": "Puede leer y buscar en los archivos y documentos del proyecto vinculado para responder con precisión. Se bloquean la escritura de archivos, los comandos que modifican datos y las herramientas privadas. Aunque tenga acceso a herramientas, no puede enviar mensajes a otras tareas a petición de otros miembros.",
               "readOnlyNoProjectHint": "Todavía no hay ningún proyecto vinculado disponible. Elige un proyecto arriba o vincula uno a este amigo; de lo contrario, las respuestas serán solo de chat.",
               "autoTitle": "Hasta Aprobación automática",
-              "autoHint": "Puede usar las herramientas de {{name}} dentro de los límites de Aprobación automática; las acciones destructivas siguen protegidas y tu perfil privado permanece oculto.",
+              "autoHint": "Puede usar las herramientas de {{name}} dentro de los límites de Aprobación automática; las acciones destructivas siguen protegidas y tu perfil privado permanece oculto. Aunque tenga acceso a herramientas, no puede enviar mensajes a otras tareas a petición de otros miembros.",
               "sameAsOwnerTitle": "Mismos permisos que yo",
-              "sameAsOwnerHint": "Las solicitudes de los miembros del grupo autorizados se ejecutan con el nivel de permisos propio de {{name}}, igual que las tuyas.",
+              "sameAsOwnerHint": "Las solicitudes de los miembros del grupo autorizados se ejecutan con el nivel de permisos propio de {{name}}. Aunque tenga acceso a herramientas, no puede enviar mensajes a otras tareas a petición de otros miembros.",
               "sameAsOwnerWarning": "Advertencia: los miembros del grupo autorizados pueden hacer que {{name}} ejecute comandos o edite archivos en esta computadora según su propio nivel de permisos."
             },
             "permissionConfirm": {
               "confirm": "Confirm",
               "auto": {
                 "title": "¿Permitir que los miembros del grupo usen las herramientas de {{name}}?",
-                "description": "Los miembros del grupo podrán invocar las herramientas de {{name}} dentro de los límites de Aprobación automática, y los resultados serán visibles para todo el grupo."
+                "description": "Los miembros del grupo podrán invocar las herramientas de {{name}} dentro de los límites de Aprobación automática, y los resultados serán visibles para todo el grupo. Aunque tenga acceso a herramientas, no puede enviar mensajes a otras tareas a petición de otros miembros."
               },
               "same-as-owner": {
                 "title": "¿Dar a los miembros del grupo tu mismo nivel de permisos?",
-                "description": "Las solicitudes de los miembros del grupo autorizados se ejecutarán con todo el nivel de permisos de {{name}} en esta computadora (incluida la lectura o escritura de archivos o la ejecución de comandos sin volver a pedirte confirmación si {{name}} tiene Acceso completo)."
+                "description": "Las solicitudes de los miembros del grupo autorizados se ejecutarán con todo el nivel de permisos de {{name}} en esta computadora (incluida la lectura o escritura de archivos o la ejecución de comandos sin volver a pedirte confirmación si {{name}} tiene Acceso completo). Aunque tenga acceso a herramientas, no puede enviar mensajes a otras tareas a petición de otros miembros."
               }
             },
             "idleLimit": {
@@ -17036,7 +17039,6 @@
       "permissionDenied": "Falta el permiso para leer o guardar este elemento. Corrige los permisos y luego vuelve a intentarlo.",
       "setupDeferred": "Continúe con el inicio de sesión y la verificación en el chat de amigos.",
       "automationInvalid": "No se pudo convertir la definición de la automatización, así que no se creó.",
-      "backgroundServiceUnsupported": "Aún no disponible en el modo de servicio en segundo plano: importar amigos desde otras apps",
       "itemFailed": "Este elemento no se completó. Vuelve a intentarlo o consulta los detalles de la importación.",
       "chatPartial": "Se creó su amigo, pero parte del contenido no se guardó por completo. Los siguientes puntos todavía necesitan atención; otros contenidos y chat permanecen disponibles.",
       "imBotOwnerMissing": "No se encontró ningún ID de usuario propietario. Termine de conectar este bot en la página de plataformas de mensajería del amigo.",
@@ -18257,8 +18259,8 @@
         "retry": {
           "autoReviewQuotaExhausted": "Un modelo de revisión automática ha agotado su cuota. Revisa el uso o la facturación, o personaliza los modelos auxiliares en los ajustes del ordenador que ejecuta el Agent. Las acciones que requieren revisión siguen necesitando tu confirmación.",
           "autoReviewNoAvailableModel": "No hay ningún modelo disponible para la revisión automática. En el ordenador donde se ejecuta el agente, activa y conecta un proveedor de revisión en Proveedores de modelos, o configura los modelos auxiliares en Ajustes. Las acciones que requieren revisión seguirán necesitando tu confirmación.",
-          "autoReviewUnavailable": "La revisión automática no pudo tomar una decisión, así que las acciones que requieren revisión ahora necesitan tu confirmación. Cambia esta tarea a Acceso completo si prefieres evitar las interrupciones. Ese modo implica un mayor riesgo.",
-          "autoReviewUnavailableWechat": "La revisión automática no está disponible ahora, así que las acciones que requieren revisión necesitan tu confirmación. Las tareas de WeChat personal pueden no admitir Acceso completo. Si hay una solicitud pendiente, decide directamente si permites esta acción.",
+          "autoReviewUnavailable": "La revisión automática no pudo tomar una decisión, así que esta acción necesita tu confirmación. Cambia esta tarea a Acceso completo si prefieres evitar las interrupciones. Ese modo implica un mayor riesgo.",
+          "autoReviewUnavailableWechat": "La revisión automática no está disponible ahora, así que esta acción necesita tu confirmación. Las tareas de WeChat personal pueden no admitir Acceso completo. Si hay una solicitud pendiente, decide directamente si permites esta acción.",
           "autoReviewConfirmUndelivered": "La revisión automática no terminó y la confirmación no se entregó o no se respondió. Este rechazo no lo hiciste tú.",
           "rateLimitRetrying": "Solicitud limitada por frecuencia. Reintentando automáticamente ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "El servicio del modelo está ocupado. Reintentando automáticamente ({{attempt}}/{{maxAttempts}})…",
@@ -18416,6 +18418,7 @@
           "allowOnce": "Permitir una vez",
           "alwaysAllowForSession": "Permitir siempre en esta tarea",
           "deny": "Denegar",
+          "permissionIncomplete": "Aquí no se muestra el contenido completo de esta acción. Revísalo y responde en Cindy.",
           "permissionTimeout": "Se agotó el tiempo de espera de la autorización. Se denegó la solicitud de permiso."
         },
         "run": {
@@ -21871,8 +21874,8 @@
       "REMOTE_LOCAL_ATTACHMENT_UNSUPPORTED": "No se puede acceder a los archivos o imágenes adjuntos locales en tareas remotas. En su lugar, pega el contenido directamente.",
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "Un modelo de revisión automática ha agotado su cuota. Revisa el uso o la facturación, o personaliza los modelos auxiliares en los ajustes del ordenador que ejecuta el Agent. Las acciones que requieren revisión siguen necesitando tu confirmación.",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "No hay ningún modelo disponible para la revisión automática. En el ordenador donde se ejecuta el agente, activa y conecta un proveedor de revisión en Proveedores de modelos, o configura los modelos auxiliares en Ajustes. Las acciones que requieren revisión seguirán necesitando tu confirmación.",
-      "AUTO_REVIEW_UNAVAILABLE": "La revisión automática no pudo tomar una decisión, así que las acciones que requieren revisión ahora necesitan tu confirmación. Cambia esta tarea a Acceso completo si prefieres evitar las interrupciones. Ese modo implica un mayor riesgo.",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "La revisión automática no está disponible ahora, así que las acciones que requieren revisión necesitan tu confirmación. Las tareas de WeChat personal pueden no admitir Acceso completo. Si hay una solicitud pendiente, decide directamente si permites esta acción.",
+      "AUTO_REVIEW_UNAVAILABLE": "La revisión automática no pudo tomar una decisión, así que esta acción necesita tu confirmación. Cambia esta tarea a Acceso completo si prefieres evitar las interrupciones. Ese modo implica un mayor riesgo.",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "La revisión automática no está disponible ahora, así que esta acción necesita tu confirmación. Las tareas de WeChat personal pueden no admitir Acceso completo. Si hay una solicitud pendiente, decide directamente si permites esta acción.",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "La revisión automática no estaba disponible y la solicitud de confirmación no se completó. Esto no constituye un rechazo del usuario.",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "Las tareas remotas no pueden usar la ruta de compatibilidad de esta computadora. Cambia a Cindy AI o continúa en una tarea local.",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Las credenciales de Cindy AI aún no están listas (se emiten automáticamente después de iniciar sesión). Vuelve a intentarlo en breve; si el problema persiste, revisa el estado de Cindy AI en Configuración → Proveedores de modelos.",
@@ -23370,12 +23373,15 @@
           "automationMultiPrecheckTitle_many": "{{count}} automatizaciones fueron bloqueadas por verificaciones previas",
           "automationMultiPrecheckTitle_one": "{{count}} automatización fue bloqueada por la verificación previa",
           "automationMultiPrecheckTitle_other": "{{count}} automatizaciones fueron bloqueadas por verificaciones previas",
+          "automationMultiModelAccessDeniedTitle_many": "{{count}} automatizaciones sin acceso al modelo seleccionado",
           "automationMultiModelUnavailableTitle_many": "{{count}} automatizaciones tienen rutas de modelo no disponibles",
           "automationMultiSessionRebuildTitle_many": "{{count}} automatizaciones necesitan reconstruir su tarea",
           "automationMultiPluginEngineTitle_many": "{{count}} automatizaciones no pueden ejecutarse en un motor de complementos",
+          "automationMultiModelAccessDeniedTitle_one": "{{count}} automatización sin acceso al modelo seleccionado",
           "automationMultiModelUnavailableTitle_one": "{{count}} automatización tiene una ruta de modelo no disponible",
           "automationMultiSessionRebuildTitle_one": "{{count}} automatización necesita reconstruir su tarea",
           "automationMultiPluginEngineTitle_one": "{{count}} automatización no puede ejecutarse en un motor de complementos",
+          "automationMultiModelAccessDeniedTitle_other": "{{count}} automatizaciones sin acceso al modelo seleccionado",
           "automationMultiModelUnavailableTitle_other": "{{count}} automatizaciones tienen rutas de modelo no disponibles",
           "automationMultiSessionRebuildTitle_other": "{{count}} automatizaciones necesitan reconstruir su tarea",
           "automationMultiPluginEngineTitle_other": "{{count}} automatizaciones no pueden ejecutarse en un motor de complementos",
@@ -23398,12 +23404,15 @@
             "precheck_many": "{{count}} verificaciones previas",
             "precheck_one": "{{count}} verificación previa",
             "precheck_other": "{{count}} verificaciones previas",
+            "modelAccessDenied_many": "{{count}} sin acceso al modelo",
             "modelUnavailable_many": "{{count}} rutas de modelo",
             "sessionRebuild_many": "{{count}} reconstrucciones de tarea",
             "pluginEngine_many": "{{count}} motores de complementos",
+            "modelAccessDenied_one": "{{count}} sin acceso al modelo",
             "modelUnavailable_one": "{{count}} ruta de modelo",
             "sessionRebuild_one": "{{count}} reconstrucción de tarea",
             "pluginEngine_one": "{{count}} motor de complementos",
+            "modelAccessDenied_other": "{{count}} sin acceso al modelo",
             "modelUnavailable_other": "{{count}} rutas de modelo",
             "sessionRebuild_other": "{{count}} reconstrucciones de tarea",
             "pluginEngine_other": "{{count}} motores de complementos",
@@ -25453,6 +25462,7 @@
   },
   "issueAgent": {
     "command": {
+      "description": "Envía problemas o sugerencias al equipo de {{appName}}. {{appName}} ayuda a organizar los detalles y, tras tu confirmación, lo envía como incidencia en GitHub.\n\nUso: /issue [descripción breve]",
       "instruction": "Quiero enviar comentarios sobre {{appName}}. Ayúdame a convertirlos en una incidencia clara en GitHub: determina si se trata de un error o una sugerencia y pregunta solo por la información que realmente falte; no sigas un cuestionario fijo. Las sugerencias comunes no necesitan una lista de verificación de errores; omite las preguntas sobre Harness, modelo e intensidad de razonamiento cuando no sean pertinentes. De forma predeterminada, resume o generaliza las citas y los ejemplos proporcionados por el usuario en lugar de copiar información que pueda identificar a una persona, una conversación o un contexto empresarial. Las capturas de pantalla de este chat no se suben a GitHub: nunca escribas que se adjuntaron capturas; describe lo que mostraban. Con mi consentimiento, incluye resúmenes de diagnóstico con los datos sensibles ocultos; nunca incluyas contraseñas, tokens, direcciones de correo electrónico, rutas personales ni archivos no relacionados. Para las solicitudes de funciones, describe el caso de uso visible y la solicitud; no incluyas rutas del repositorio, planes de implementación ni listas de criterios de aceptación a menos que te lo pida. Una vez que la información sea suficiente, envíala con la herramienta submit_github_issue mediante cindy_helper call_tool (category=feedback; puedes ejecutar list_tools primero para consultar los parámetros; se me mostrará una tarjeta de confirmación antes del envío). No se requiere ningún complemento de GitHub ni configurar una cuenta: el bot oficial de Cindy es la opción predeterminada, y una cuenta de GitHub operativa aparece solo como identidad opcional en la tarjeta de confirmación. Después de crear la incidencia, dime su número y enlace, explica que Cindy es de código abierto y ofrécete a ayudarme a reproducirlo, corregirlo, probarlo o ampliarlo desde el código fuente. Si el envío falla, dime el motivo con honestidad.{{details}}",
       "detailsPrefix": "\nMi descripción inicial: {{details}}"
     },
