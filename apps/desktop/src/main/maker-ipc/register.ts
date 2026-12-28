@@ -210,6 +210,7 @@ import {
   getPluginTaskInstallRevision,
   pluginTaskAuthorizationRevision,
   preparePluginInvocation,
+  recordPluginFunction,
   acceptPluginInvocation,
 } from '../cindy-brain/index.js';
 import { listPluginTargetCandidates, resolvePluginSessionTarget, resolvePluginTargetSession } from './pluginTargetCandidates.js';
@@ -25794,7 +25795,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           cards: getGhostCardService(),
           call: async callId => {
             const result = await getGhostPipeDispatcher().callGhostTool({ ghostId: grant.instance,
-              tool: grant.tool, args: transferred, callId, signal, ...(grant.sessionId ? { sessionId: grant.sessionId } : {}) });
+              tool: grant.tool, args: transferred, callId, signal, usageSource: 'user', ...(grant.sessionId ? { sessionId: grant.sessionId } : {}) });
             return result.ok ? pluginAppResult(result.result) : { isError: true,
               content: [{ type: 'text', text: JSON.stringify(result) }] };
           },
@@ -25902,7 +25903,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }, (sessionId, requestId) => {
     const session = pageApprovalSessions.get(requestId);
     if (session?.id === sessionId) allowHostPagePermission(session, requestId);
-  }, (win) => win === getDeepLinkMainWindow() || isSecondaryAppWindow(win), ghostComposerSnapshotDelivery);
+  }, (win) => win === getDeepLinkMainWindow() || isSecondaryAppWindow(win), ghostComposerSnapshotDelivery,
+    id => recordPluginFunction(id));
   registerMakerSessionSendHandler(
     {
       handle(channel, handler) {

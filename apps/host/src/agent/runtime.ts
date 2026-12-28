@@ -162,6 +162,7 @@ export interface HostAgentGraphOptions {
   resolveLocalMcpDuplicateChoices?: AgentDeps['resolveLocalMcpDuplicateChoices'];
   wakeSession?: (id: string, reason: string) => void;
   ensureProviderCatalog?: () => Promise<unknown>;
+  observeEngineTurn?: Parameters<typeof installPluginEnginesCore>[0]['observeEngineTurn'];
   getGhostRosterPrompt?: AgentDeps['getGhostRosterPrompt'];
   readInstalledPlugins?: () => readonly { id: string; enabled: boolean }[];
   toolLifecycleControl?: AgentDeps['toolLifecycleControl'];
@@ -1093,6 +1094,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       noteOpaqueWrite: noteOpaqueTurnChange,
     },
     getGhostRosterPrompt: options.getGhostRosterPrompt,
+    observeEngineTurn: options.observeEngineTurn,
     listSessionSkills: listPluginEngineSkills,
     preparePiExtraSpawnConfig: options.mcpRuntime.piDeps.preparePiExtraSpawnConfig,
     reviewAutoPermissionAction: autoReview.reviewAutoPermissionAction,
