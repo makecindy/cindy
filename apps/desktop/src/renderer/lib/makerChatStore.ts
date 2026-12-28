@@ -24,6 +24,7 @@ import { chatRemoteErrorGuidanceKey } from './autoReviewUnavailableGuidance';
 import { sharedTaskRecoveryReason } from '../../shared/sharedTaskRecovery';
 import { readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
 import {
+  isRestoredQuestionAlreadyAnswered,
   asyncQuestionNeedsSupplement, asyncQuestionReplyDisplayText, codexImportUserContentForDisplay, formatAsyncQuestionReplyDisplay,
   formatAsyncQuestionSupplement, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId,
   normalizeAskQuestionResponder, normalizeAskSkippedKeys, remoteInteractionHandling,
@@ -18376,7 +18377,9 @@ async function followUpExpiredAskUser(
     applyInputProjectionOperationResponse(sessionId, operation, projection);
     return true;
   } catch (error) {
-    if (current()) {
+    if (current() && params.restored && isRestoredQuestionAlreadyAnswered(error)) {
+      toast.info(i18n.t('chat.askUserQuestion.restoredStale'));
+    } else if (current()) {
       log.warn('Expired question follow-up was not confirmed', error);
       toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
     }
