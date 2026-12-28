@@ -19,9 +19,11 @@ import {
   normalizeResolvedPathSegments,
   resolveLocalPath,
   toDisplayedFileUrl,
+  toLocalFileUrl,
   unrequestedSharePath,
   withWorkingShareKey,
 } from '@/lib/localPathResolver';
+import { localMediaUrlPaths } from '../../../shared/localMediaUrl';
 import {
   isSshRewritableMediaUrl,
   rewriteToRemoteMediaOrigin,
@@ -298,15 +300,35 @@ function applyRemoteOriginToLocalMediaUrl(
     : null;
 }
 
+function unloadedSharePath(
+  src: string,
+  baseDir: string,
+  remoteOrigin: RemoteMediaOrigin | null,
+): string | null {
+  const find = (value: string) => unrequestedSharePath(value, baseDir || '/', remoteOrigin ?? undefined);
+  const decodedPath = find(safeDecodePath(src));
+  if (!/^[a-z][a-z0-9+.-]+:/i.test(src)) return decodedPath ?? find(src);
+  return find(src) ?? (decodedPath && (localMediaUrlPaths(src)[0] ?? decodedPath));
+}
+
+function resolveUnloadedImage(
+  src: string,
+  baseDir: string,
+  remoteOrigin: RemoteMediaOrigin | null,
+): UnloadedImage | null {
+  if (remoteOrigin && isFileUrlHostHref(src, baseDir || '/')) return null;
+  const path = unloadedSharePath(src, baseDir, remoteOrigin);
+  const url = path && applyRemoteOriginToLocalMediaUrl(toLocalFileUrl(path), remoteOrigin);
+  return path && url ? { path, url } : null;
+}
+
 export function resolveImageSrcToUrl(
   src: string,
   baseDir: string,
   remoteOrigin: RemoteMediaOrigin | null = null,
 ): string | null {
   if (!src) return null;
-  if ([src, safeDecodePath(src)].some((path) => unrequestedSharePath(path, baseDir || '/', remoteOrigin ?? undefined))) {
-    return null;
-  }
+  if (unloadedSharePath(src, baseDir, remoteOrigin) !== null) return null;
   if (
     src.startsWith('data:') ||
     src.startsWith('http://') ||
@@ -350,9 +372,28 @@ export interface MdImageLightboxOpenDetail {
   galleryId?: string;
 }
 
+interface UnloadedImage {
+  path: string;
+  url: string;
+}
+
 interface ResolvedImageItem extends ImageSpec {
   url: string | null;
+  unloaded: UnloadedImage | null;
   galleryId: string | null;
+}
+
+function onActivate(element: HTMLElement, open: (ev: Event) => void): void {
+  element.addEventListener('click', open);
+  element.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' || ev.key === ' ') open(ev);
+  });
+}
+
+function openImageLightbox(ev: Event, detail: MdImageLightboxOpenDetail): void {
+  ev.preventDefault();
+  ev.stopPropagation();
+  window.dispatchEvent(new CustomEvent<MdImageLightboxOpenDetail>(MD_IMAGE_LIGHTBOX_EVENT, { detail }));
 }
 
 class MarkdownImageWidget extends WidgetType {
@@ -381,6 +422,7 @@ class MarkdownImageWidget extends WidgetType {
       const b = other.items[i];
       return (
         a.url === b.url &&
+        a.unloaded?.url === b.unloaded?.url &&
         a.galleryId === b.galleryId &&
         a.src === b.src &&
         a.alt === b.alt &&
@@ -531,7 +573,7 @@ class MarkdownImageWidget extends WidgetType {
     holder.className = 'cm-md-image-item';
 
     if (item.url === null) {
-      holder.appendChild(this.buildErrorCard(item.src));
+      holder.appendChild(item.unloaded ? this.buildUnloadedPath(item.unloaded) : this.buildErrorCard(item.src));
       return holder;
     }
     const url = item.url;
@@ -565,26 +607,26 @@ class MarkdownImageWidget extends WidgetType {
       holder.replaceChildren(this.buildErrorCard(item.src));
     });
 
-    const open = (ev: Event) => {
+    onActivate(holder, (ev) => {
       if (!loaded) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      window.dispatchEvent(
-        new CustomEvent<MdImageLightboxOpenDetail>(MD_IMAGE_LIGHTBOX_EVENT, {
-          detail: {
-            src: url,
-            ...(this.docGallery.length > 0 ? { gallery: this.docGallery, galleryId } : {}),
-          },
-        }),
-      );
-    };
-    holder.addEventListener('click', open);
-    holder.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter' || ev.key === ' ') open(ev);
+      openImageLightbox(ev, {
+        src: url,
+        ...(this.docGallery.length > 0 ? { gallery: this.docGallery, galleryId } : {}),
+      });
     });
 
     holder.appendChild(img);
     return holder;
+  }
+
+  private buildUnloadedPath({ path, url }: UnloadedImage): HTMLElement {
+    const link = document.createElement('span');
+    link.className = 'cm-md-image-unloaded';
+    link.setAttribute('role', 'button');
+    link.setAttribute('tabindex', '0');
+    link.textContent = path;
+    onActivate(link, (ev) => openImageLightbox(ev, { src: url }));
+    return link;
   }
 
   private buildErrorCard(rawSrc: string): HTMLElement {
@@ -649,9 +691,9 @@ function buildDecorations(
       if (url) {
         const galleryId = `md-doc-img-${docGallery.length}`;
         docGallery.push({ src: url, galleryId });
-        return { ...spec, url, galleryId };
+        return { ...spec, url, unloaded: null, galleryId };
       }
-      return { ...spec, url: null, galleryId: null };
+      return { ...spec, url: null, unloaded: resolveUnloadedImage(spec.src, baseDir, remoteOrigin), galleryId: null };
     });
     return { target: t, items };
   });

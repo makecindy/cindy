@@ -9,7 +9,9 @@ vi.mock('react-i18next', async (importOriginal) => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 vi.mock('../ImageLightbox', () => ({
-  ImageLightbox: ({ src }: { src: string }) => <span data-testid="lightbox" data-src={src} />,
+  ImageLightbox: ({ src, sessionId }: { src: string; sessionId?: string }) => (
+    <span data-testid="lightbox" data-src={src} data-session={sessionId} />
+  ),
 }));
 vi.mock('../lazyPreviewLightboxes', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lazyPreviewLightboxes')>()),
@@ -18,15 +20,22 @@ vi.mock('../lazyPreviewLightboxes', async (importOriginal) => ({
   ),
 }));
 
+import { EditorView } from '@codemirror/view';
 import { NETWORK_FILE_KEY_PARAM } from '../../../../shared/networkPath';
-import { parseRemoteMediaUrl, rewriteToRemoteMediaOrigin } from '../../../../shared/remoteMediaUrl';
+import { parseRemoteMediaUrl, rewriteToRemoteMediaOrigin, type RemoteMediaOrigin } from '../../../../shared/remoteMediaUrl';
 import {
   _clearSmartResolveCache,
   normalizeMarkdownImageSrc,
   resolveLocalPathSmartCached,
   toLocalFileUrl,
 } from '@/lib/localPathResolver';
-import { resolveImageSrcToUrl } from '@/components/markdown/markdownImageLivePreview';
+import { MarkdownImageLightboxHost } from '@/components/markdown/MarkdownImageLightboxHost';
+import {
+  imageBaseDirFacet,
+  imageRemoteOriginFacet,
+  markdownImageDecorationField,
+  resolveImageSrcToUrl,
+} from '@/components/markdown/markdownImageLivePreview';
 import type { SessionFileOrigin } from '@/lib/sessionFileOrigin';
 import { MediaPreviewTabBody } from '@/features/right-sidebar/plugins/media-preview/MediaPreviewTabBody';
 import type { TabKindHostContext } from '@/features/right-sidebar/types';
@@ -56,6 +65,20 @@ function show(content: string, workingDir = 'C:\\proj', origin: SessionFileOrigi
       <MarkdownRenderer workingDir={workingDir} currentSessionId="s1" renderRichAnswers content={content} />
     </ChatSessionFileProvider>,
   );
+}
+
+let editor: EditorView | null = null;
+
+function showDocument(doc: string, baseDir = 'C:\\docs', remoteOrigin: RemoteMediaOrigin | null = null) {
+  render(<MarkdownImageLightboxHost sessionId="s1" />);
+  editor = new EditorView({
+    doc,
+    parent: document.body,
+    extensions: [
+      imageBaseDirFacet.of(baseDir), imageRemoteOriginFacet.of(remoteOrigin), markdownImageDecorationField,
+    ],
+  });
+  return editor.dom;
 }
 
 const rich = (kind: string, src: string) =>
@@ -101,7 +124,16 @@ const SPELLINGS = [
   '//na%73/share/a.png',
 ];
 
+const DOCUMENT_PATHS: Record<string, string> = {
+  'file:///%5C%5Cnas/share/a.png': '///nas/share/a.png',
+  '\\\\?\\UNC\\nas\\share\\a.png': '//?/UNC/nas/share/a.png',
+  '//./UNC/nas/share/a.png': '//./UNC/nas/share/a.png',
+  '\\??\\UNC\\nas\\share\\a.png': '/??/UNC/nas/share/a.png',
+};
+
 afterEach(() => {
+  editor?.destroy();
+  editor = null;
   cleanup();
   _clearSmartResolveCache();
   _clearLocalGeneratedFileStatCache();
@@ -389,6 +421,61 @@ describe('messages that mention a Windows network share', () => {
       expect(resolveImageSrcToUrl(src, 'C:\\docs')).toBeNull();
       expect(resolveImageSrcToUrl(src, '//nas/share/docs')).toBe(keyedUrl('//nas/share/a.png'));
     }
+  });
+
+  it.each<[string, string, (target: HTMLElement) => void]>([
+    ['//nas/share/a.png', '//nas/share/a.png', (target) => fireEvent.click(target)],
+    ['//nas/share/a%20b.png', '//nas/share/a b.png', (target) => fireEvent.keyDown(target, { key: 'Enter' })],
+    ['file://nas/share/a%20b.png', '//nas/share/a b.png', (target) => fireEvent.keyDown(target, { key: ' ' })],
+    ['xdt-file://local/?path=%2F%2Fnas%2Fshare%2Fa%2520%26b.png', '//nas/share/a%20&b.png', (target) => fireEvent.click(target)],
+    ...SPELLINGS.map((src): [string, string, (target: HTMLElement) => void] => [
+      src, DOCUMENT_PATHS[src] ?? '//nas/share/a.png', (target) => fireEvent.click(target),
+    ]),
+  ])('shows the document image %s as a path that opens on activation', async (src, path, activate) => {
+    const api = install();
+    const dom = showDocument(`![photo](<${src}>)`);
+    expect(loaded(dom)).toEqual([]);
+    expect(dom.innerHTML).not.toContain(KEY);
+    expect(dom.querySelector('.cm-md-image-error')).toBeNull();
+    expect(screen.queryByTestId('lightbox')).toBeNull();
+
+    const target = screen.getByRole('button');
+    expect(target.tabIndex).toBe(0);
+    act(() => activate(target));
+    expect((await screen.findByTestId('lightbox')).dataset).toMatchObject({ src: keyedUrl(path), session: 's1' });
+    expect(loaded(dom)).toEqual([]);
+    expect(api.resolvePath).not.toHaveBeenCalled();
+    expect(api.resolvePathBatch).not.toHaveBeenCalled();
+  });
+
+  it('opens a share image inside a document carousel without loading it first', async () => {
+    install();
+    const dom = showDocument('```carousel\n![a](C:/docs/a.png)\n<!-- slide -->\n![b](//nas/share/b.png)\n```');
+    fireEvent.click(dom.querySelector('.cm-md-carousel-btn:last-child')!);
+    expect(loaded(dom)).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: '//nas/share/b.png' }));
+    expect((await screen.findByTestId('lightbox')).dataset.src).toBe(keyedUrl('//nas/share/b.png'));
+  });
+
+  it('opens a share image in a document from another device on that device', async () => {
+    install();
+    const origin = { kind: 'device' as const, deviceId: 'dev-1' };
+    const dom = showDocument('![a](//nas/share/a.png)', 'C:\\docs', origin);
+    expect(loaded(dom)).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: '//nas/share/a.png' }));
+    expect(parseRemoteMediaUrl((await screen.findByTestId('lightbox')).dataset.src!)).toEqual({
+      origin, origUrl: `xdt-file://local/?path=${encodeURIComponent('//nas/share/a.png')}`,
+    });
+  });
+
+  it('keeps the error card for document images that fail to load', () => {
+    install();
+    const dom = showDocument('![a](C:/docs/a.png)');
+    fireEvent.error(dom.querySelector('img')!);
+    expect(dom.querySelector('.cm-md-image-error-path')?.textContent).toBe('C:/docs/a.png');
+    expect(screen.queryByRole('button')).toBeNull();
+    fireEvent.click(dom.querySelector('.cm-md-image-item')!);
+    expect(screen.queryByTestId('lightbox')).toBeNull();
   });
 
   it('does not check generated files on another share', async () => {
