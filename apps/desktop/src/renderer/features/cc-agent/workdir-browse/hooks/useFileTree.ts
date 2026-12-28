@@ -762,9 +762,9 @@ async function rescan(store: FileTreeStore): Promise<void> {
   try {
     while (store.rescanRequested && open()) {
       if (store.restoreQueue) await store.restoreQueue.promise;
+      store.rescanRequested = false;
       await Promise.all([...store.inFlight.values()].map(request => request.promise));
       if (!open()) break;
-      store.rescanRequested = false;
       await refresh(store);
     }
   } finally {

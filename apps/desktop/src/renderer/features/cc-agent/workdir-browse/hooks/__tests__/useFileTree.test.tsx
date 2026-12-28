@@ -2265,6 +2265,27 @@ describe('useFileTree rereads after the watcher lost events', () => {
     expect(tree.listed.filter((p) => p === 'src')).toHaveLength(2);
   });
 
+  it('rereads a directory whose trailing read started while waiting for another directory', async () => {
+    const tree = await openTree('/rescan-trailing');
+    tree.gate.hold = true;
+    tree.emit('add', 'root.ts');
+    await settle();
+    tree.emit('rescan', '');
+    tree.emit('add', 'src/b.ts');
+    await settle();
+    tree.emit('add', 'src/c.ts');
+    await settle();
+    expect(tree.listed).toEqual(['', 'src']);
+    await act(async () => { tree.held.splice(1, 1)[0](); });
+    expect(tree.listed).toEqual(['', 'src', 'src']);
+    tree.disk.set('src', [file('src/missed.ts')]);
+    tree.emit('rescan', '');
+    tree.gate.hold = false;
+    await act(async () => { tree.held.shift()!(); });
+    await act(async () => { tree.held.shift()!(); });
+    expect(tree.view.result.current.entries.get('src')).toEqual([file('src/missed.ts')]);
+  });
+
   it('does not lose a signal that arrives during a reread', async () => {
     const tree = await openTree('/rescan-during');
     tree.gate.hold = true;
