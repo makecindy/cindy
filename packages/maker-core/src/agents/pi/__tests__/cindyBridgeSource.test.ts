@@ -3947,6 +3947,70 @@ describe('cindy-bridge extension source', () => {
       }
     },
   );
+
+  it("includes UNC volume and share names in Pi bridge non-exempt credential checks", () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const helperStart = source.indexOf("function isInsideRoot");
+    const helperEnd = source.indexOf("function reviewGrepOutputPath");
+    const patternStart = source.indexOf("const REVIEW_CREDENTIAL_PATH_PATTERNS");
+    const patternEnd = source.indexOf("const CREDENTIAL_SELECTOR_GLOBS");
+    const executableSource = [
+      source.slice(patternStart, patternEnd),
+      source.slice(helperStart, helperEnd),
+      "(globalThis as any).reviewBridgePathIsSensitiveRoot = reviewBridgePathIsSensitiveRoot;",
+      "(globalThis as any).reviewBridgePathIsSensitiveWithinRoot = reviewBridgePathIsSensitiveWithinRoot;",
+    ].join("\n");
+    const compiled = ts.transpileModule(executableSource, {
+      compilerOptions: {
+        module: ts.ModuleKind.None,
+        target: ts.ScriptTarget.ES2022,
+      },
+    }).outputText;
+
+    const context: Record<string, any> = {
+      path,
+      process: { cwd: () => "/", platform: process.platform },
+      Buffer,
+      lstatSync,
+      readFileSync,
+      realpathSync,
+      statSync,
+    };
+    runInNewContext(compiled, context);
+
+    const allowedUncRoot = "\\\\server\\share\\.claude\\worktrees\\topic";
+    expect(context.reviewBridgePathIsSensitiveRoot(allowedUncRoot)).toBe(false);
+    expect(
+      context.reviewBridgePathIsSensitiveWithinRoot(
+        `${allowedUncRoot}\\src\\index.ts`,
+        allowedUncRoot,
+      ),
+    ).toBe(false);
+    expect(
+      context.reviewBridgePathIsSensitiveWithinRoot(
+        `${allowedUncRoot}\\.env`,
+        allowedUncRoot,
+      ),
+    ).toBe(true);
+
+    for (const deniedUncRoot of [
+      "\\\\server\\.ssh\\.claude\\worktrees\\topic",
+      "\\\\server\\.aws\\.claude\\worktrees\\topic",
+      "\\\\server\\.env\\repo\\.claude\\worktrees\\topic",
+      "\\\\server\\.config\\gh\\.claude\\worktrees\\topic",
+      "\\\\server\\.claude\\worktrees\\topic",
+      "\\\\.ssh\\share\\.claude\\worktrees\\topic",
+    ]) {
+      expect(context.reviewBridgePathIsSensitiveRoot(deniedUncRoot), deniedUncRoot).toBe(true);
+      expect(
+        context.reviewBridgePathIsSensitiveWithinRoot(
+          `${deniedUncRoot}\\src\\index.ts`,
+          deniedUncRoot,
+        ),
+        `${deniedUncRoot}\\src\\index.ts`,
+      ).toBe(true);
+    }
+  });
 });
 
 it('re-surfaces the disclosure set once after compaction instead of editing every run prompt', () => {

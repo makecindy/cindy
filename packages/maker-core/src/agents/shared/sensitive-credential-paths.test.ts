@@ -263,4 +263,39 @@ describe("credential path policy", () => {
       );
     }
   });
+
+  it("includes UNC volume and share names in non-exempt credential checks", () => {
+    const allowedUncRoot = "\\\\server\\share\\.claude\\worktrees\\topic";
+    expect(isReviewSensitiveCredentialRoot(allowedUncRoot)).toBe(false);
+    expect(
+      isReviewSensitiveCredentialPathWithinRoot(
+        `${allowedUncRoot}\\src\\index.ts`,
+        allowedUncRoot,
+      ),
+    ).toBe(false);
+    expect(
+      isReviewSensitiveCredentialPathWithinRoot(
+        `${allowedUncRoot}\\.env`,
+        allowedUncRoot,
+      ),
+    ).toBe(true);
+
+    for (const deniedUncRoot of [
+      "\\\\server\\.ssh\\.claude\\worktrees\\topic",
+      "\\\\server\\.aws\\.claude\\worktrees\\topic",
+      "\\\\server\\.env\\repo\\.claude\\worktrees\\topic",
+      "\\\\server\\.config\\gh\\.claude\\worktrees\\topic",
+      "\\\\server\\.claude\\worktrees\\topic",
+      "\\\\.ssh\\share\\.claude\\worktrees\\topic",
+    ]) {
+      expect(isReviewSensitiveCredentialRoot(deniedUncRoot), deniedUncRoot).toBe(true);
+      expect(
+        isReviewSensitiveCredentialPathWithinRoot(
+          `${deniedUncRoot}\\src\\index.ts`,
+          deniedUncRoot,
+        ),
+        `${deniedUncRoot}\\src\\index.ts`,
+      ).toBe(true);
+    }
+  });
 });

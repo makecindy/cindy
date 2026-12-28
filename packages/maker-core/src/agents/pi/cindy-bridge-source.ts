@@ -2236,7 +2236,15 @@ function parseAbsoluteReviewBridgePath(target: string): {
   }
   if (target.startsWith('\\\\')) {
     const parts = target.slice(2).split(/[\\/]+/).filter(Boolean);
-    if (parts.length < 2) return null;
+    if (
+      parts.length < 2
+      || parts[0] === '.'
+      || parts[0] === '..'
+      || parts[1] === '.'
+      || parts[1] === '..'
+    ) {
+      return null;
+    }
     return {
       prefix: '//' + parts[0].toLowerCase() + '/' + parts[1].toLowerCase() + '/',
       segments: parts.slice(2),
@@ -2303,9 +2311,14 @@ function parseAllowedReviewBridgeWorktreeRoot(
   if (containerIndex === -1) return null;
   const before = parsed.segments.slice(0, containerIndex);
   const after = parsed.segments.slice(containerIndex + 2);
+  const volumePrefix = parsed.prefix.replace(/\/+$/, '') || '/';
+  const ancestorPath = before.length > 0 ? parsed.prefix + before.join('/') : volumePrefix;
   if (
-    before.length > 0
-    && REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test('/' + before.join('/')))
+    REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(volumePrefix))
+    || (
+      ancestorPath !== volumePrefix
+      && REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(ancestorPath))
+    )
   ) {
     return null;
   }

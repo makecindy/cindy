@@ -209,7 +209,15 @@ function parseAbsoluteReviewPath(
     ignoreCase = true;
   } else if (target.startsWith("\\\\")) {
     const parts = target.slice(2).split(/[\\/]+/).filter(Boolean);
-    if (parts.length < 2) return null;
+    if (
+      parts.length < 2 ||
+      parts[0] === "." ||
+      parts[0] === ".." ||
+      parts[1] === "." ||
+      parts[1] === ".."
+    ) {
+      return null;
+    }
     return {
       prefix: `//${parts[0]!.toLowerCase()}/${parts[1]!.toLowerCase()}/`,
       segments: parts.slice(2),
@@ -297,9 +305,13 @@ function parseAllowedReviewWorktreeRoot(
   if (containerIndex === -1) return null;
   const before = segments.slice(0, containerIndex);
   const after = segments.slice(containerIndex + 2);
+  const volumePrefix = parsed.prefix.replace(/\/+$/, "") || "/";
+  const ancestorPath =
+    before.length > 0 ? `${parsed.prefix}${before.join("/")}` : volumePrefix;
   if (
-    before.length > 0 &&
-    isReviewSensitiveCredentialPath(`/${before.join("/")}`)
+    isReviewSensitiveCredentialPath(volumePrefix) ||
+    (ancestorPath !== volumePrefix &&
+      isReviewSensitiveCredentialPath(ancestorPath))
   ) {
     return null;
   }
