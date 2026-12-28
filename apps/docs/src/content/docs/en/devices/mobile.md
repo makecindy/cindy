@@ -54,8 +54,8 @@ sources:
   - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-27
-verifiedRevision: d6a36f31d4c27b9595b6adcfa79f4be58a017d4d
+verified: 2026-12-28
+verifiedRevision: 1ece1efb31603579dd5628db623e1476b624d1d1
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -108,9 +108,9 @@ The preview only shows your current game. Likes and follows stay local. If the T
 
 ## Cancel a message while its attachment uploads
 
-After you send a single attachment, the message shows how much has uploaded and the total size. Until the first update, you’ll see a waiting or preparation status. After 30 seconds without an update, **Waiting for progress** appears alongside the last reading, if available. A new upload attempt starts its own count. The message still needs to be sent after the upload finishes.
+After you send a single attachment, the message shows how much has uploaded and the total size. An attachment may upload while its message waits for an earlier one. You can see both the progress and the reason for the wait. Until the first update, you’ll see a waiting or preparation status. After 30 seconds without an update, **Waiting for progress** appears alongside the last reading, if available. A new upload attempt starts its own count. The message still needs to be sent after the upload finishes.
 
-On iPhone or Android, tap **Cancel** below an upload in a task when the action is available. In a group or direct chat, tap **Cancel send** below the message. To send the caption separately, choose **Copy text and cancel**, paste it into the message field, and review it before sending. Other queued messages may go out as soon as you cancel.
+On iPhone or Android, tap **Cancel** below an upload in a task when the action is available. In a group or direct chat, tap **Cancel send** below the message. To send the caption separately, choose **Copy text and cancel**, paste it into the message field, and review it before sending. If copying fails, your phone won’t cancel the send. Other queued messages may go out as soon as you cancel.
 
 Group and direct chats connected to the chat service accept attachments up to 100 MB each. If you see a size warning, remove the attachment to continue editing your text. Size limits for tasks sent to a computer depend on the transfer method.
 
