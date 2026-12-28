@@ -3,7 +3,7 @@ import answerVideo from '../../../src/renderer/assets/wallpapers/cindy-window.mp
 import answerAudio from '../../../native/agent-island/sounds/startup-chime.mp3?url';
 import { makerChatStore } from '../../../src/renderer/lib/makerChatStore';
 import { useEffect, useRef } from 'react';
-import { Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { AppFrame, ctx, forbid, mountPage, subscription } from '../../ui-page/harness';
 import type { BotGroupSummary } from '../../../src/shared/botGroupChat';
@@ -149,6 +149,7 @@ function maskReceiptMessages() {
     mask('mk-short-sent', 3, '收到', false),
     mask('mk-long', 4, '先说结论：**需求文档**和**设计稿**都已经就绪，测试用例还在评审中。\n\n- 需求文档已更新到 v3\n- 设计稿已上传到共享目录\n- 测试用例等 QA 的评审意见\n\n如果周五之前 QA 还没有回复，我会在评审会上直接请他们当场确认。', true),
     message({ id: 'mk-own', sequence: 5, isSelf: true, content: '这条是我自己发的。', readByOthers: false, serverSequence: '5', createdAt: T0 + 5 * MINUTE }),
+    mask('mk-corner-row', 6, '收到啦~', true),
   ];
 }
 
@@ -297,11 +298,13 @@ function narrowBubbleMessages() {
     message({
       id: 'nm6', sequence: 6, isSelf: true, createdAt: T0 + 7 * MINUTE,
       content: '收到',
+      readByOthers: true,
       reactions: [{ emoji: '❤️', count: 1, me: false }],
     }),
     message({
       id: 'nm7', sequence: 7, isSelf: true, createdAt: T0 + 8 * MINUTE,
       content: '窄屏下发一条普通本人消息，确认右上外角悬停浮层贴合且不溢出窗口边界。',
+      readByOthers: true,
     }),
   ];
 }
@@ -629,6 +632,16 @@ void mountPage({
       subscription('dismissDeviceStatus')(closeDeviceStatusModal);
     }
     let group = { ...groupFrom(data), ...(data.planRead ? { serverBacked: true, historyRevision: 'fixture-live', organizerBotId: 'b' } : {}) };
+    if (data.topicMode && data.entryReadSequence) {
+      const followUps = Array.from({ length: Math.max(0, data.messages - group.messages.length) }, (_, i) => {
+        const sequence = group.messages.length + i + 1;
+        return message({ id: 't' + sequence, sequence, authorKind: 'bot', authorBotId: 'a', authorName: 'Aster',
+          isSelf: false, content: 'Follow-up ' + sequence, createdAt: T0 + (sequence + 8) * MINUTE });
+      });
+      group.messages = [message({ id: 't1', sequence: 1, authorKind: 'bot', authorBotId: 'a', authorName: 'Aster',
+        isSelf: false, title: 'Weekly report', content: Array.from({ length: 80 }, (_, i) => 'Paragraph ' + (i + 1)).join('\n\n'), createdAt: T0 }),
+        ...group.messages.slice(1), ...followUps];
+    }
     if (data.effortFailure) {
       Object.assign(group, {
         serverBacked: true,
@@ -732,7 +745,8 @@ void mountPage({
               : group.messages.filter(row => BigInt(row.sequence) > BigInt(options.afterSequence!)).slice(0, options.limit);
             return { ok: true, group: { ...group, messages, hasMoreBefore: true,
               forwardCursor: messages.length === options.limit ? String(messages.at(-1)!.sequence) : null,
-              serverUnread: { count: 1000, mentioned: false } } };
+              readSequence: data.entryReadSequence,
+              serverUnread: { count: group.messages.length - Number(data.entryReadSequence), mentioned: false } } };
           }
           if (planReadHeld) return new Promise(resolve => { planReads.push(() => resolve({ ok: true, group })); });
           return { ok: true, group };
@@ -862,7 +876,11 @@ void mountPage({
           <BotGroupComposer groupId="fixture-group" draftKey="fixture-reply" mode="thread"
             members={[]} running={false} sendReply={forbid('sendReply')} />
         </div> : <Routes>
-          <Route path="/bots/groups/:groupId" element={<BotGroupChatView />} />
+          <Route path="/bots/groups/:groupId" element={<>
+            {data.entryReadSequence ? <Link hidden data-testid="leave-group" to="/session/fixture" /> : null}
+            <BotGroupChatView />
+          </>} />
+          <Route path="/session/fixture" element={<Link data-testid="return-group" to="/bots/groups/fixture-group">Group</Link>} />
         </Routes>}
       </div>
     );

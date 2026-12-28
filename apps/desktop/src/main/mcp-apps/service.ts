@@ -18,6 +18,7 @@ import type { createMessage } from '../localDb/ipc/messages.js';
 
 export interface McpAppsServicePorts {
   retentionV2?: McpAppsHostDeps['retentionV2'];
+  paused?: McpAppsHostDeps['paused'];
   currentOwner(): CurrentDbClientSnapshot | undefined;
   readAppServer(id: string): AppServerConfig | undefined;
   getMcpAppRevisionKey(): string;
@@ -32,7 +33,7 @@ export interface McpAppsServicePorts {
   send: McpAppsHostDeps['sendMessage'];
   pluginFiles?: McpAppsHostDeps['pluginFiles'];
   downloadFile?: McpAppsHostDeps['downloadFile'];
-  composerDrag?: boolean;
+  composerDrag?: boolean | ((caller: string) => boolean);
   localPluginEnvironment: McpAppsHostDeps['localPluginEnvironment'];
   composerCaller?: McpAppsHostDeps['composerCaller'];
   hasComposerAttachment?: McpAppsHostDeps['hasComposerAttachment'];
@@ -188,8 +189,10 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
   };
   const host = new McpAppsHost({
     retentionV2: ports.retentionV2,
+    paused: ports.paused,
     downloadFile: ports.downloadFile,
-    composerDrag: ports.composerDrag ? async sessionId => !(await assertSession(sessionId)).session.remoteHostId : undefined,
+    composerDrag: ports.composerDrag ? async (sessionId, caller) => (ports.composerDrag === true || (ports.composerDrag as (caller: string) => boolean)(caller)) &&
+      !(await assertSession(sessionId)).session.remoteHostId : undefined,
     localPluginEnvironment: caller => ports.localPluginEnvironment(caller),
     composerCaller: ports.composerCaller,
     hasComposerAttachment: ports.hasComposerAttachment,

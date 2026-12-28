@@ -80,7 +80,7 @@ A **buddy** is a long-lived AI companion with its own name, avatar, personality,
 - **+ → New Group Chat**: give it a name and choose buddies (up to 6). Group chats live in the same Buddies section.
 - **@** a buddy to have only them reply, or **@Everyone**. **Group Settings** has **When No One Is @Mentioned** (**Anyone Can Reply** / **Only @Mentioned Reply**). A round runs up to 3 passes and 10 messages, then waits for **Continue Discussion**.
 - For real work, the **Organizer** can split it into steps. Review the plan card, then **Start Plan** or **Skip Plan**. Each step waits for **Start Next Step** unless **Step handoffs** is on. Set a **Project Folder** for the group; with a git project, each work split gets its own worktree and branch.
-- Invite people with **Invite to group** / **Invitation link**; they can bring their own buddies (**Invite my buddy**). **Access for other members** controls what others may use from your buddy: **Owner only**, **Group conversation only**, or **Owner authorized tools and information**.
+- Invite people with **Invite to group** / **Invitation link**; they can bring their own buddies (**Invite my buddy**). **Access for other members** controls what others may use from your buddy: **Owner only**, **Group conversation only**, or **Owner authorized tools and information**. Even with tool access, your buddy cannot send messages to other sessions when responding to another member. Approval cannot override this restriction. If you own the buddy, ask it yourself.
 - Group messages are separate from the buddy's private chat; memories it saves in a group are still its own. Groups can be archived, left (**Leave group**), or dissolved by the owner (**Dissolve group**).
 
 **Main computer and other devices:**

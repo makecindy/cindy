@@ -20,13 +20,24 @@ function snapshotPath(slot: string): string {
   return ownerScopedUserDataPath('model-discovery', `codex-pool-${slot}.json`);
 }
 
+function serializeInputModalities(model: CatalogModel): string[] | undefined {
+  if (model.supportsImageInput === undefined && model.supportsAudioInput === undefined) {
+    return undefined;
+  }
+  return [
+    'text',
+    ...(model.supportsImageInput ? ['image'] : []),
+    ...(model.supportsAudioInput ? ['audio'] : []),
+  ];
+}
+
 function serializeCatalog({ models, confirmedAt }: SavedCodexModelCatalog) {
   const entries = models.map(model => ({
     slug: model.id, display_name: model.discoveredMetadata?.name, description: model.description,
     visibility: 'list', supported_in_api: true, priority: model.sortOrder,
     context_window: model.contextWindowVerified ? model.contextWindow : undefined,
     max_context_window: model.contextWindowMax,
-    input_modalities: model.supportsImageInput === undefined ? undefined : model.supportsImageInput ? ['text', 'image'] : ['text'],
+    input_modalities: serializeInputModalities(model),
     supported_reasoning_levels: model.discoveredMetadata?.efforts?.map(effort => ({ effort })),
     default_reasoning_level: model.discoveredMetadata?.defaultEffort,
     additional_speed_tiers: model.supportsFastMode === undefined && !model.supportsUltrafastMode ? undefined : [

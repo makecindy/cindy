@@ -17,6 +17,8 @@ import { parseTaskBadgeSnapshot } from '@/notifications/taskBadgeSync';
 import { uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
 import { createNewSessionId } from '@/session/newSessionCreation';
 import { cancelColdStartRestore } from '@/session/mobileSessionResume';
+import { normalizeNewTaskDefaultPermission } from '@/session/newSession';
+import { readNewSessionPreferences } from '@/session/newSessionPreferenceStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { mobileVoiceCallStore } from '@/voice-call/mobileVoiceCallStore';
 import { readUsageWidgetStore, refreshUsageWidgets } from '@/widgets/usageWidgetSync';
@@ -324,6 +326,7 @@ export function ShortcutsRuntimeBridge() {
                 const store = readUsageWidgetStore();
                 return store?.accountId === cur.accountId ? store.autoDeviceId : null;
               },
+              readDefaultPermission: async () => normalizeNewTaskDefaultPermission((await readNewSessionPreferences()).defaultPermissionMode),
               uploadAttachment: async (file, deviceId, signal) => {
                 const token = await cur.auth.getAccessToken();
                 return uploadMobileAttachmentFromFile(

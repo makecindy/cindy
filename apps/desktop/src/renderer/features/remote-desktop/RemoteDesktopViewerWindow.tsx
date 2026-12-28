@@ -1560,6 +1560,12 @@ export function RemoteDesktopViewerWindow() {
           >
             {preference('privacyScreen')}
             {preference('lockOnExit')}
+            {state?.ready && state.caps && !state.caps.clipboardSync && !showClipboardPanel && (
+              <div className="remote-viewer-preference">
+                <span className="remote-viewer-toggle-row">{t('remoteDesktop.clipboardSync')}</span>
+                <p>{t('remoteDesktop.settingUnsupported')}</p>
+              </div>
+            )}
             {!state?.caps?.hostIdle && (
               <FormField
                 label={t('remoteDesktop.idleLock')}

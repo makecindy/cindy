@@ -145,7 +145,7 @@ export async function createRealOfficialFixture(context: TestContext) {
   await waitTelegramClean(base.prefsFile, 'warmup', true);
   await withCrossProcessLock(`${base.prefsFile}.lock`, { label: 'startup-quiesce', waitMs: 5000 }, async () => {});
   frames.length = 0;
-  const projection = createOfficialConnectionProjection(conn, base.profile, () => {
+  const projection = createOfficialConnectionProjection(Object.assign(conn, { async setProjectRemoved() {} }), base.profile, () => {
     if (!base.current()) throw new Error('[NOT_FOUND] Account changed');
   }, base.profileHoldGeneration);
   projection.start();

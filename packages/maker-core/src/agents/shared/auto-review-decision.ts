@@ -8,6 +8,7 @@ import {
   MAX_AUTO_REVIEW_ACTION_TEXT_CHARS,
   MAX_AUTO_REVIEW_STATIC_TEXT_CHARS,
   reviewAction,
+  type LinkedRead,
   type ReviewableAction,
   type ReviewVerdict,
 } from './auto-review.js';
@@ -261,6 +262,28 @@ export function annotatePermissionRequestForAutoReview<
   return { ...req, metadata: { ...req.metadata, [AUTO_REVIEW_REASON_METADATA_KEY]: reason } };
 }
 
+export function describeLinkedReads<
+  T extends {
+    kind: 'permission';
+    description?: string;
+    metadata?: Record<string, unknown>;
+  },
+>(req: T, linkedReads: readonly LinkedRead[]): T {
+  if (linkedReads.length === 0) return req;
+  const locations = linkedReads
+    .map(({ path, resolvedPath }) => [path, resolvedPath]
+      .filter((value) => value !== undefined)
+      .map((value) => value.replaceAll('\r', '\\r').replaceAll('\n', '\\n')).join(' \u2192 '))
+    .join('\n');
+  return isAutoReviewUnavailableMetadata(req.metadata)
+    ? {
+        ...req,
+        description: [locations, req.description].filter(Boolean).join('\n\n'),
+        metadata: { ...req.metadata, imSourceDescription: locations },
+      }
+    : { ...req, description: [req.description, locations].filter(Boolean).join('\n') };
+}
+
 export interface AutoReviewRequest {
   sessionId?: string;
   agentKind: EngineKind;
@@ -307,6 +330,7 @@ export interface AutoReviewDirectAsk {
 export type AutoReviewDelegate = ((request: AutoReviewRequest) => Promise<AutoReviewDecision | null>) & {
   prepareRequest?: (request: AutoReviewRequest) => Promise<AutoReviewRequest>;
   reportDirectAsk?: (request: AutoReviewRequest, ask: AutoReviewDirectAsk) => void;
+  hasQueuedWorkerUserInput?: (sessionId: string) => boolean;
 };
 
 export async function withAutoReviewContext(
@@ -334,6 +358,11 @@ export async function withAutoReviewContext(
           policyReason: true,
         };
       }
+    }
+    if (decision.verdict === 'allow' && request.sessionId
+      && request.action.kind !== 'read' && request.action.kind !== 'session-state'
+      && delegate?.hasQueuedWorkerUserInput?.(request.sessionId)) {
+      return finalize({ verdict: 'ask' });
     }
     return finalize(decision);
   } catch (error) {
@@ -401,12 +430,16 @@ export function getAutoReviewDelegateHardCeilingMs(): number {
 }
 const AUTO_REVIEW_TIMEOUT = Symbol('auto-review-timeout');
 
+function linkedReadsTextLength(linkedReads: readonly LinkedRead[] | undefined): number {
+  return linkedReads?.reduce((total, read) => total + (read.path?.length ?? 0) + read.resolvedPath.length, 0) ?? 0;
+}
+
 export function getAutoReviewActionTextLength(action: ReviewableAction): number {
   switch (action.kind) {
     case 'exec':
-      return action.command.length + (action.cwd?.length ?? 0);
+      return action.command.length + (action.cwd?.length ?? 0) + linkedReadsTextLength(action.linkedReads);
     case 'read':
-      return action.path?.length ?? 0;
+      return (action.path?.length ?? 0) + linkedReadsTextLength(action.linkedReads);
     case 'file-write':
       return (action.path?.length ?? 0) + (action.resolvedPath?.length ?? 0)
         + (action.resolvedWritableRoots?.reduce((total, root) => total + root.length, 0) ?? 0);

@@ -116,6 +116,44 @@ describe('sessionUsesOtherMachineAccount', () => {
     expect(invoke).toHaveBeenCalledWith('mini', 'maker:usage:account', ['codex', 'openai']);
   });
 
+  it('keeps reading webSnapshot for a single-account remote Pi session instead of forcing nativeAccountPool', async () => {
+    const now = Date.now();
+    const soonReset = Math.floor(now / 1000) + 2200;
+    const laterReset = Math.floor(now / 1000) + 3 * 86400;
+    const appServerBuckets = {
+      codex: { limitId: 'codex', limitName: null, updatedAt: now, primary: { usedPercent: 100, resetsAt: soonReset, windowMinutes: 300 }, secondary: null },
+    };
+    const route = { deviceId: 'mini', providerId: 'openai', family: 'codex' as const, agentKind: 'pi', modelId: 'chatgpt/gpt-6' };
+
+    const withWebSnapshot = vi.fn(async () => ({
+      ok: true,
+      result: {
+        appServerBuckets,
+        webSnapshot: { secondary: { usedPercent: 100, resetsAt: laterReset, windowMinutes: 10080 } },
+      },
+    }));
+    expect(await readRemotePoolUsageLimit(route, withWebSnapshot)).toEqual({ limited: true, resetAtMs: laterReset * 1000 });
+
+    const withWebSnapshotAndProviderId = vi.fn(async () => ({
+      ok: true,
+      result: {
+        providerId: 'openai',
+        appServerBuckets,
+        webSnapshot: { secondary: { usedPercent: 20, resetsAt: laterReset, windowMinutes: 10080 } },
+      },
+    }));
+    expect(await readRemotePoolUsageLimit(route, withWebSnapshotAndProviderId)).toEqual({ limited: false, resetAtMs: null });
+
+    const withoutWebSnapshotOrPool = vi.fn(async () => ({
+      ok: true,
+      result: {
+        appServerBuckets,
+        webSnapshot: null,
+      },
+    }));
+    expect(await readRemotePoolUsageLimit(route, withoutWebSnapshotOrPool)).toBeNull();
+  });
+
   it('SSH 远程工作区与远程 Agent(含分享来的供应商)都用另一台机器的账号', () => {
     expect(sessionUsesOtherMachineAccount({ remoteHostId: 'host-1' })).toBe(true);
     expect(sessionUsesOtherMachineAccount({ agentDeviceId: 'device-agent' })).toBe(true);

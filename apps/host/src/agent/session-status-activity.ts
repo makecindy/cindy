@@ -67,7 +67,6 @@ export interface HostSessionActivitySummary {
   attention: boolean;
   completionToken?: string;
   lastActivityAtMs?: number;
-  autoRunStartedAtMs?: number;
   currentActionSummary?: string;
 }
 
@@ -153,6 +152,13 @@ function normalizeAgentKind(value: unknown): AgentIslandSessionMeta['agentKind']
   if (value === 'claude-code' || value === 'codex' || value === 'pi' || value === 'acp') return value;
   if (value === 'cc') return 'claude-code';
   return undefined;
+}
+
+export function noteHostSessionActivity(tracker: { handleEvent(event: Record<string, unknown>): void }, event: Record<string, unknown>): void {
+  const request = event.type === 'interaction_request' ? event.request as Record<string, unknown> | undefined : undefined;
+  if (request?.kind === 'ghost_grant_confirm') return;
+  tracker.handleEvent(request?.kind === 'plugin_setup' && request.terminal === true
+    ? { type: 'interaction_dismissed', sessionId: event.sessionId, requestId: request.requestId } : event);
 }
 
 export function createHostSessionActivityTracker(ports: HostSessionActivityTrackerPorts) {
@@ -553,7 +559,6 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         phase: snapshot.phase,
         attention: snapshot.attention,
         ...(snapshot.completionToken ? { completionToken: snapshot.completionToken } : {}),
-        ...(snapshot.autoRunStartedAt !== undefined ? { autoRunStartedAtMs: snapshot.autoRunStartedAt } : {}),
         currentActionSummary: safeSessionActionSummary(snapshot),
         ...(snapshot.phase === 'error' && snapshot.attention && snapshot.errorOccurredAt !== undefined
           ? { lastActivityAtMs: snapshot.errorOccurredAt } : {}),

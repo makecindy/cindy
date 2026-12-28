@@ -15,8 +15,10 @@ export interface HostTaskExecutionFacts {
   botId?: string | null;
 }
 
-export function isScheduledDeviceAgentTask(facts: HostTaskExecutionFacts): boolean {
-  return facts.source === 'scheduler' && Boolean(facts.agentDeviceId) && !facts.remoteHostId;
+export function isDeviceAgentTask(facts: HostTaskExecutionFacts): boolean {
+  if (!facts.agentDeviceId || facts.remoteHostId) return false;
+  if (facts.source === 'scheduler') return true;
+  return facts.source === 'desktop' && !facts.botId && !facts.orcaRole && !facts.orcaRemoteLead;
 }
 
 export function assertHostProductTaskSupported(source: string | null | undefined, privateReviewerStart = false): void {
@@ -24,8 +26,8 @@ export function assertHostProductTaskSupported(source: string | null | undefined
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support managed product tasks');
 }
 
-export function assertHostTaskExecutionSupported(facts: HostTaskExecutionFacts, localOrcaReady = false, localCompanionReady = false, scheduledDeviceAgentReady = false, privateReviewerStart = false): void {
-  if (facts.remoteHostId || (facts.agentDeviceId && !scheduledDeviceAgentReady))
+export function assertHostTaskExecutionSupported(facts: HostTaskExecutionFacts, localOrcaReady = false, localCompanionReady = false, deviceAgentReady = false, privateReviewerStart = false): void {
+  if (facts.remoteHostId || (facts.agentDeviceId && !deviceAgentReady))
     throwRemoteTargetUnavailable(remoteTargetKindOf(facts) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
   if ((facts.botId || facts.source === 'bot') && !localCompanionReady)
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support teammate tasks');
@@ -44,16 +46,23 @@ export function assertHostOrcaRouteSupported(
     throwIpcError('UNSUPPORTED_CAPABILITY', 'This collaboration route is unavailable on this computer');
 }
 
-export function createHostProviderExecutionCheck({ hostProviderBindings, hostProviderGroups }: {
+interface ProviderGroupSources {
   hostProviderBindings: { readProviderGroupBinding(sessionId: string): unknown };
   hostProviderGroups: { readProviderGroup(providerId: string): unknown };
-}) {
+}
+
+export function createProviderGroupTaskCheck({ hostProviderBindings, hostProviderGroups }: ProviderGroupSources) {
+  return (id: string, providerId?: string | null, nativeId?: string | null): boolean =>
+    !!hostProviderBindings.readProviderGroupBinding(id)
+      || (!!providerId && !!hostProviderGroups.readProviderGroup(providerId))
+      || isMixedOpenAiPoolRoute(id, providerId, nativeId);
+}
+
+export function createHostProviderExecutionCheck(sources: ProviderGroupSources) {
+  const isGroupTask = createProviderGroupTaskCheck(sources);
   return (id: string, providerId?: string | null, nativeId?: string | null) => {
-    if (hostProviderBindings.readProviderGroupBinding(id)
-      || (providerId && hostProviderGroups.readProviderGroup(providerId))
-      || isMixedOpenAiPoolRoute(id, providerId, nativeId)) {
+    if (isGroupTask(id, providerId, nativeId))
       throw new Error('[UNSUPPORTED_CAPABILITY] Host does not yet support provider groups');
-    }
   };
 }
 
