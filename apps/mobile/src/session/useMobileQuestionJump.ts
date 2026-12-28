@@ -9,6 +9,8 @@ import {
 } from './mobileQuestionJump';
 import type { RemoteMessage } from './types';
 
+export type MobileQuestionJumpOutcome = 'focused' | 'notFound' | 'unavailable' | 'failed' | 'stale';
+
 const noSection = () => null;
 const noSubscription = () => () => {};
 
@@ -129,7 +131,7 @@ export function useMobileQuestionReading({
     else if (result === null) budget.remaining = 0;
   }, [remoteHistoryAvailable, setLocation]);
   return {
-    active, snapshot: visibleSnapshot, position, begin, exit, setLocation, loadOlder, loadNewer, allowNewer, historyRevision,
+    active, snapshot: visibleSnapshot, position, begin, cancelJump, exit, setLocation, loadOlder, loadNewer, allowNewer, historyRevision,
   };
 }
 
@@ -151,16 +153,16 @@ export function useMobileQuestionJump(input: {
   const latest = useRef(input);
   useLayoutEffect(() => { latest.current = input; });
   const logged = useRef<string | null>(null);
-  return useCallback(async (clientId: string) => {
+  return useCallback(async (clientId: string): Promise<MobileQuestionJumpOutcome> => {
     const {
       reading, deviceId, sessionId, tail, clearedAtMs, sideChatBoundary, around,
       isInTimeline, captureRawAuthority, syncHistory, onFocus, onNotFound, onError,
     } = latest.current;
-    if (!deviceId) return;
+    if (!deviceId) return 'stale';
     const stillSelected = reading.begin();
     if (isInTimeline(clientId)) {
       onFocus(clientId);
-      return;
+      return 'focused';
     }
     const authority = captureRawAuthority();
     const isCurrent = () => stillSelected() && authority.isCurrent();
@@ -177,26 +179,28 @@ export function useMobileQuestionJump(input: {
       });
       if (!isCurrent()) {
         if (result?.kind === 'section') result.location.section.setActive(false);
-        return;
+        return 'stale';
       }
       if (!result) {
         report('NAV_INDEX_TARGET_NOT_FOUND');
         onNotFound();
-        return;
+        return 'notFound';
       }
       if (result.kind !== 'current') reading.setLocation(result.kind === 'section' ? result.location : null);
       onFocus(clientId);
+      return 'focused';
     } catch (error) {
-      if (!isCurrent()) return;
+      if (!isCurrent()) return 'stale';
       if (isHistoryViewUnavailable(error)) {
         report('NAV_INDEX_HISTORY_UNAVAILABLE');
         await syncHistory().catch(() => undefined);
-        return;
+        return 'unavailable';
       }
       const failure = classifyNavIndexError(error);
-      if (failure.kind === 'aborted') return;
+      if (failure.kind === 'aborted') return 'stale';
       report(failure.code);
       onError(error);
+      return 'failed';
     }
   }, []);
 }

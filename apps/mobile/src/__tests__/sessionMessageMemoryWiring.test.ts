@@ -22,7 +22,7 @@ describe('任务消息内存治理页面接线', () => {
     expect(screen).toContain('handledMessageReloadRevisionRef.current = messageReloadRevision;');
     expect(screen).toContain('const releasePendingRouteFocusLookup = () => {');
     expect(screen).toContain('releasePendingRouteFocusLookup();');
-    expect(screen).toContain('[detachedReading, deviceId, historyView.snapshot.error, historyView.snapshot.ready, jumpToQuestion, maker, messageReloadRevision, renderItems, requestSync, routeFocusClientId, routeFocusKey, sessionId]');
+    expect(screen).toContain('[detachedReading, deviceId, maker, messageReloadRevision, renderItems, requestSync, routeFocusClientId, routeFocusKey, routeFocusStep, sessionId]');
   });
 
   it('首次进入详情在取得 authority 后触发同步，不依赖更早的 mount load', () => {

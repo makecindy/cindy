@@ -100,16 +100,6 @@ export async function locateMobileQuestion({
   return isCurrent() && target && visible(target) ? { kind: 'tail' } : null;
 }
 
-export function mobileRouteFocusStep({ inTimeline, historyReady, historyFailed }: {
-  inTimeline: boolean;
-  historyReady: boolean;
-  historyFailed: boolean;
-}): 'focus' | 'jump' | 'legacy' | 'wait' {
-  if (inTimeline) return 'focus';
-  if (historyReady) return 'jump';
-  return historyFailed ? 'legacy' : 'wait';
-}
-
 export const MOBILE_QUESTION_NEWER_AUTO_LIMIT = 5;
 const CONNECT_PAGE_LIMIT = 20;
 

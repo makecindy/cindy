@@ -471,16 +471,6 @@ it.each(['another reading window', 'another jump in the same window'])(
     } finally { await act(async () => root.unmount()); }
   });
 
-it.each([
-  ['cold start before the first history page', { inTimeline: false, historyReady: false, historyFailed: false }, 'wait'],
-  ['an early message outside the loaded history', { inTimeline: false, historyReady: true, historyFailed: false }, 'jump'],
-  ['a message already on screen', { inTimeline: true, historyReady: true, historyFailed: false }, 'focus'],
-  ['a device without history pages', { inTimeline: false, historyReady: false, historyFailed: true }, 'legacy'],
-] as const)('routes a linked message for %s', async (_case, state, step) => {
-  const { mobileRouteFocusStep } = await import('../session/mobileQuestionJump');
-  expect(mobileRouteFocusStep(state)).toBe(step);
-});
-
 it('finds a linked early message through the question jump once the first history page is ready', async () => {
   const { input, tail, mergeRaw } = harness();
   await tail.refresh();

@@ -953,7 +953,7 @@ import { deriveMyQuestions, currentMyQuestion } from '@/session/myQuestions';
 import { mergeLoadedWithIndexedQuestions } from '@/session/mobileNavIndex';
 import { useMobileNavIndex } from '@/session/useMobileNavIndex';
 import { useMobileQuestionJump, useMobileQuestionReading } from '@/session/useMobileQuestionJump';
-import { mobileRouteFocusStep } from '@/session/mobileQuestionJump';
+import { useRouteFocusJump } from '@/session/useRouteFocusJump';
 import { messageReadingPosition } from '@/session/messageReadingPosition';
 import {
   commitMobileStreamingPrefixItems,
@@ -3972,6 +3972,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       });
     },
     onShown: (clientId) => {
+      cancelRouteFocusJump();
       exitQuestionReading();
       requestMessageListFollowLatest({ mode: 'send', sendClientId: clientId });
     },
@@ -5980,6 +5981,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     [askUserContextMessages],
   );
 
+  const routeFocusJump = useRouteFocusJump({
+    focusKey: deviceId && sessionId ? routeFocusKey : null,
+    clientId: routeFocusClientId,
+    inTimeline: Boolean(routeFocusClientId && findMobileRenderItemKeyByClientId(renderItems, routeFocusClientId)),
+    historyReady: historyView.snapshot.ready,
+    historyFailed: historyView.snapshot.error != null,
+    active: creationScreenFocused,
+    jump: jumpToQuestion,
+    cancelJump: questionReading.cancelJump,
+    onUnavailable: () => setError(t('session.screen.locateMessageNotFound')),
+  });
+  const routeFocusStep = routeFocusJump.step;
+  const cancelRouteFocusJump = routeFocusJump.cancel;
+
   useEffect(() => {
     if (detachedReading) return;
     if (!routeFocusClientId || !routeFocusKey || !deviceId || !sessionId) {
@@ -5990,19 +6005,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
 
     const existingItemKey = findMobileRenderItemKeyByClientId(renderItems, routeFocusClientId);
-    const step = mobileRouteFocusStep({
-      inTimeline: Boolean(existingItemKey),
-      historyReady: historyView.snapshot.ready,
-      historyFailed: historyView.snapshot.error != null,
-    });
-    if (step === 'wait') return;
-    if (step === 'jump') {
-      if (loadedRouteFocusKeyRef.current === routeFocusKey) return;
-      loadedRouteFocusKeyRef.current = routeFocusKey;
-      appliedRouteFocusKeyRef.current = routeFocusKey;
-      void jumpToQuestion(routeFocusClientId);
-      return;
-    }
+    if (routeFocusStep === 'cancelled' || (!existingItemKey && routeFocusStep !== 'legacy')) return;
     if (existingItemKey) {
       if (appliedRouteFocusKeyRef.current !== routeFocusKey) {
         appliedRouteFocusKeyRef.current = routeFocusKey;
@@ -6072,7 +6075,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       cancelled = true;
       releasePendingRouteFocusLookup();
     };
-  }, [detachedReading, deviceId, historyView.snapshot.error, historyView.snapshot.ready, jumpToQuestion, maker, messageReloadRevision, renderItems, requestSync, routeFocusClientId, routeFocusKey, sessionId]);
+  }, [detachedReading, deviceId, maker, messageReloadRevision, renderItems, requestSync, routeFocusClientId, routeFocusKey, routeFocusStep, sessionId]);
 
   useEffect(() => {
     if (!routeFocusedItemKey || !routeFocusKey) return;
@@ -8034,6 +8037,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (options.documentOverride) applyComposerDocument(options.documentOverride);
       return;
     }
+    cancelRouteFocusJump();
     exitQuestionReading();
     const collapseComposerAfterSend = () => {
       setComposerVoiceHoldArmed(false);
@@ -13931,6 +13935,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     nativeShellLayout.pendingSurfaceMaxHeight,
   ]);
   const handleMessageListUserScrollBegin = useCallback(() => {
+    cancelRouteFocusJump();
     questionReading.allowNewer();
     if (
       companionInlineInteraction
@@ -13950,6 +13955,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     activePendingCollapsed,
     activePendingKind,
     activePendingRequestId,
+    cancelRouteFocusJump,
     companionInlineInteraction,
     pendingAskRequestIds,
     questionReading.allowNewer,

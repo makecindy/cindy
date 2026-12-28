@@ -1,0 +1,108 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MobileQuestionJumpOutcome } from '../session/useMobileQuestionJump';
+import { ROUTE_FOCUS_HISTORY_WAIT_MS, useRouteFocusJump, type RouteFocusStep } from '../session/useRouteFocusJump';
+
+type Props = Parameters<typeof useRouteFocusJump>[0];
+
+let root: Root;
+let host: HTMLDivElement;
+let latest: { step: RouteFocusStep; cancel: () => void };
+
+function Probe(props: Props) {
+  latest = useRouteFocusJump(props);
+  return null;
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  host = document.createElement('div');
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  vi.useRealTimers();
+});
+
+function harness(outcomes: MobileQuestionJumpOutcome[] = ['focused']) {
+  const jump = vi.fn(async () => outcomes.shift() ?? 'focused');
+  const calls = { jump, cancelJump: vi.fn(), onUnavailable: vi.fn() };
+  let props: Props = {
+    focusKey: 's1:early:1', clientId: 'early', inTimeline: false, historyReady: false, historyFailed: false, active: true,
+    ...calls,
+  };
+  const render = async (patch: Partial<Props> = {}) => {
+    props = { ...props, ...patch };
+    await act(async () => root.render(<Probe {...props} />));
+  };
+  return { calls, render };
+}
+
+describe('opening a linked message before the history is ready', () => {
+  it('neither reads nor finishes before the first history page, then jumps exactly once', async () => {
+    const { calls, render } = harness();
+    await render();
+    await render({ inTimeline: false });
+    expect(calls.jump).not.toHaveBeenCalled();
+    expect(latest.step).toBe('waiting');
+    await render({ historyReady: true });
+    await render({ historyReady: true });
+    await render({ historyReady: true, historyFailed: false });
+    expect(calls.jump).toHaveBeenCalledExactlyOnceWith('early');
+    expect(latest.step).toBe('done');
+  });
+
+  it('falls back to the old lookup after waiting about 15 seconds', async () => {
+    const { calls, render } = harness();
+    await render();
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_HISTORY_WAIT_MS - 1); });
+    expect(latest.step).toBe('waiting');
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(latest.step).toBe('legacy');
+    await render({ historyReady: true });
+    expect(calls.jump).not.toHaveBeenCalled();
+  });
+
+  it('gives up quietly once the user sends, scrolls or leaves, and never jumps later', async () => {
+    const { calls, render } = harness();
+    await render();
+    act(() => latest.cancel());
+    expect(latest.step).toBe('cancelled');
+    await render({ historyReady: true });
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_HISTORY_WAIT_MS); });
+    expect(calls.jump).not.toHaveBeenCalled();
+    expect(latest.step).toBe('cancelled');
+
+    await render({ focusKey: 's1:early:2', historyReady: false });
+    await render({ active: false });
+    await render({ active: true, historyReady: true });
+    expect(calls.jump).not.toHaveBeenCalled();
+    expect(latest.step).toBe('cancelled');
+  });
+
+  it('stops a jump that is already reading when the user scrolls', async () => {
+    const { calls, render } = harness();
+    calls.jump.mockImplementationOnce(() => new Promise(() => {}));
+    await render({ historyReady: true });
+    expect(latest.step).toBe('jumping');
+    act(() => latest.cancel());
+    expect(calls.cancelJump).toHaveBeenCalledOnce();
+    expect(latest.step).toBe('cancelled');
+  });
+
+  it('retries once after the history recovers and tells the user when it is still unavailable', async () => {
+    const recovered = harness(['unavailable', 'focused']);
+    await recovered.render({ historyReady: true });
+    expect(recovered.calls.jump).toHaveBeenCalledTimes(2);
+    expect(recovered.calls.onUnavailable).not.toHaveBeenCalled();
+
+    const stillDown = harness(['unavailable', 'unavailable']);
+    await stillDown.render({ focusKey: 's1:early:3', historyReady: true });
+    expect(stillDown.calls.jump).toHaveBeenCalledTimes(2);
+    expect(stillDown.calls.onUnavailable).toHaveBeenCalledOnce();
+    expect(latest.step).toBe('done');
+  });
+});
