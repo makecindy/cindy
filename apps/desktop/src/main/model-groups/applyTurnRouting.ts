@@ -16,6 +16,7 @@ import {
   type ModelGroupRouteNote,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
+import { isCredentialModeSwitchBusyError } from '../maker-host/codex-credential-switch.js';
 import { ScheduledModelSelectionBusyError } from '../maker-ipc/modelSelectionBusyError.js';
 import { createLogger } from '../logger.js';
 import { getSessionRuntimeControlSnapshot, type SessionRuntimeRouteChangeAttribution } from '../maker-ipc/sessionRuntimeControl.js';
@@ -84,6 +85,7 @@ export interface RunModelGroupBeforeSendPorts {
     turn: ModelGroupTurnContext,
   ): Promise<ModelGroupTurnDecision>;
   readDeferredChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
+  hasPendingCredentialSwitch?(sessionId: string): boolean;
   clearDeferredChoice?(sessionId: string, expected: string): Promise<boolean>;
   restoreScheduledBaseline?(sessionId: string): Promise<void>;
   retireScheduledBaseline?(
@@ -134,7 +136,7 @@ export interface RunModelGroupBeforeSendPorts {
     accountId?: string;
     accountChanges?: boolean;
     commitLocalRoute?(): void;
-  }): Promise<{ switched: boolean }>;
+  }): Promise<{ switched: boolean; deferred?: boolean }>;
   usesLocalSubscriptionAccounts?(providerId: string): boolean;
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   releaseLocalProviderGroup?(sessionId: string, providerId: string): Promise<void> | void;
@@ -251,6 +253,10 @@ export async function runModelGroupBeforeSend(
     const restoringDisabledBaseline = options.hardDisabledOnly === true && expectedBaseline !== undefined;
     const baselineConflict = () => new ScheduledModelSelectionBusyError('Scheduled model selection changed during source recovery');
     if (expectedBaseline !== undefined && expectedBaseline !== row?.scheduledModelBaseline) throw baselineConflict();
+    if (options.signal?.aborted) return { switched: false };
+    if (options.scheduled && ports.hasPendingCredentialSwitch?.(sessionId)) {
+      throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for pending credential switch');
+    }
     const binding = ports.resolveDeferredSelection || restoringDisabledBaseline || (options.forceCurrentUnavailable && row?.scheduledModelBaseline)
       ? await readModelGroupBindingForDispatch(sessionId) : null;
     const stored = (ports.resolveDeferredSelection || restoringDisabledBaseline) ? await ports.readDeferredChoice?.(sessionId) : null;
@@ -445,11 +451,12 @@ export async function runModelGroupBeforeSend(
 
     const applySwitchDecision = async (
       switchDecision: ModelGroupTurnDecisionSwitch,
-    ): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch; stopRetry?: true }> => {
+    ): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch; stopRetry?: true; deferred?: true }> => {
       const targetMakerAgent = dbToMakerEngineKind(switchDecision.target.agentKind);
       let committedModel = switchDecision.target.model;
       let committedProviderId = switchDecision.target.providerId;
       let switched = false;
+      let deferredSwitch = false;
       let stopRetry = false;
       const selectedFastMode = deferred?.options.fastMode === false ? false : switchDecision.target.fastMode;
       const fallbackFastMode = recoveringScheduledBaseline
@@ -550,13 +557,19 @@ export async function runModelGroupBeforeSend(
             routeChangeAttribution,
           });
         } catch (error) {
+          if (options.scheduled && isCredentialModeSwitchBusyError(error)) {
+            throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred', { cause: error });
+          }
           if (!applyingDeferredChoice && isIpcError(error) &&
             (error.code.startsWith('MODEL_WINDOW_') || error.code === 'MODEL_CONTEXT_USAGE_UNKNOWN')) {
             return { switched: false, stopRetry: true };
           }
           throw error;
         }
-        if (sameRes.contextWindowConfirmationRequired || sameRes.deferred || sameRes.superseded) {
+        if (sameRes.deferred) {
+          deferredSwitch = true;
+          stopRetry = true;
+        } else if (sameRes.contextWindowConfirmationRequired || sameRes.superseded) {
           stopRetry = true;
         } else {
           switched = true;
@@ -573,26 +586,51 @@ export async function runModelGroupBeforeSend(
         }
       } else {
         if (restoringDisabledBaseline) await assertRestorationCurrent();
-        const crossRes = await ports.performCrossSwitch({
-          ...choiceOptions,
-          sessionId,
-          targetAgentKind: targetMakerAgent,
-          agentDeviceId: switchDecision.target.agentDeviceId,
-          model: switchDecision.target.model,
-          providerId: switchDecision.target.providerId,
-          effort: crossEffort,
-          fastMode: crossFastMode,
-          ...(selectedFastMode === undefined && switchDecision.target.agentKind === 'acp' ? { fastModeCarried: true as const } : {}),
-          skipBootstrap: !options.bootstrapAfterSwitch,
-          routeChangeAttribution,
-          ...localRoute,
-        });
+        let crossRes: Awaited<ReturnType<RunModelGroupBeforeSendPorts['performCrossSwitch']>>;
+        try {
+          crossRes = await ports.performCrossSwitch({
+            ...choiceOptions,
+            sessionId,
+            targetAgentKind: targetMakerAgent,
+            agentDeviceId: switchDecision.target.agentDeviceId,
+            model: switchDecision.target.model,
+            providerId: switchDecision.target.providerId,
+            effort: crossEffort,
+            fastMode: crossFastMode,
+            ...(selectedFastMode === undefined && switchDecision.target.agentKind === 'acp' ? { fastModeCarried: true as const } : {}),
+            skipBootstrap: !options.bootstrapAfterSwitch,
+            routeChangeAttribution,
+            ...localRoute,
+          });
+        } catch (error) {
+          if (
+            options.scheduled &&
+            (isCredentialModeSwitchBusyError(error) ||
+              (isIpcError(error) && error.code === 'SESSION_RUNNING'))
+          ) {
+            throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred', { cause: error });
+          }
+          throw error;
+        }
         switched = crossRes.switched;
+        if (!switched && crossRes.deferred) {
+          deferredSwitch = true;
+          stopRetry = true;
+        }
       }
 
       if (!switched) {
-        if (applyingDeferredChoice) throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route could not be applied');
-        return { switched: false, ...(stopRetry ? { stopRetry: true } : {}) };
+        if (applyingDeferredChoice) {
+          if (options.scheduled && deferredSwitch) {
+            throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred');
+          }
+          throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route could not be applied');
+        }
+        return {
+          switched: false,
+          ...(stopRetry ? { stopRetry: true } : {}),
+          ...(deferredSwitch ? { deferred: true } : {}),
+        };
       }
 
       if (restoringDisabledBaseline) {
@@ -733,6 +771,9 @@ export async function runModelGroupBeforeSend(
       try {
         const applied = await applySwitchDecision(currentDecision);
         if (applied.stopRetry) {
+          if (options.scheduled && applied.deferred && mustBlockOnSwitchFailure) {
+            throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred');
+          }
           if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
           return { switched: false };
         }

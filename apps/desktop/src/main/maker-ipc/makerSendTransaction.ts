@@ -13,6 +13,7 @@ import {
 } from '../subscription-accounts/accountServiceError.js';
 import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
+import { ScheduledModelSelectionBusyError } from './modelSelectionBusyError.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { readSharedTaskReplayAuthor, type SHARED_TASK_REPLAY_AUTHOR } from './sharedTaskReplay.js';
 import {
@@ -1533,9 +1534,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           } : undefined,
         );
       } catch (error) {
-        if (!isCredentialModeSwitchBusyError(error)) throw error;
+        if (!isCredentialModeSwitchBusyError(error) && !(error instanceof ScheduledModelSelectionBusyError)) throw error;
         return toCompatibleMakerSendResult(createHostSendFailure('CREDENTIAL_SWITCH_BUSY', error.message, {
-          busySessionIds: error.sessionIds,
+          busySessionIds: isCredentialModeSwitchBusyError(error) ? error.sessionIds : [sessionId],
         }));
       }
       if (cleanSafetyRebuildRequest && !requestedSendOpts.signal?.aborted) {
