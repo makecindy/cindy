@@ -1,12 +1,13 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import type { RootContent } from 'hast';
-import { highlightCodeToHast } from './rehypeHighlightShared';
+import { highlightCodeToHast, VIEWPORT_HIGHLIGHT_ATTR } from './rehypeHighlightShared';
 
 export const CODE_HIGHLIGHT_PRIORITY = -1;
 export const VIEWPORT_OVERSCAN_LINES = 30;
 export const VIEWPORT_OVERSCAN_PX = 400;
 export const MAX_VIEWPORT_SLICE_CHARS = 24 * 1024;
 export const MAX_HIGHLIGHT_LINE_CHARS = 8 * 1024;
+export const MAX_EXPORT_MATERIALIZE_CHARS = 512 * 1024;
 const STYLE_ATTR = 'data-cindy-code-highlights';
 const HIGHLIGHT_NAME_PREFIX = 'cindy-code-';
 
@@ -809,4 +810,45 @@ export function useViewportCodeHighlight(
       coordinator.releaseStyles();
     };
   }, [codeRef, language, codeText]);
+}
+
+function appendHastNodes(doc: Document, parent: Node, children: readonly RootContent[]): void {
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (child.type === 'text') {
+      parent.appendChild(doc.createTextNode(child.value));
+    } else if (child.type === 'element') {
+      const span = doc.createElement('span');
+      const className = child.properties?.className;
+      if (Array.isArray(className) && className.length > 0) {
+        span.className = className.map(String).join(' ');
+      }
+      appendHastNodes(doc, span, child.children);
+      parent.appendChild(span);
+    }
+  }
+}
+
+export function materializeViewportCodeHighlights(root: HTMLElement): void {
+  const selector = `code[${VIEWPORT_HIGHLIGHT_ATTR}]`;
+  const targets: HTMLElement[] = [];
+  if (root.matches(selector)) {
+    targets.push(root);
+  }
+  root.querySelectorAll<HTMLElement>(selector).forEach((el) => targets.push(el));
+  if (targets.length === 0) return;
+
+  const doc = root.ownerDocument;
+  for (const codeEl of targets) {
+    const language = codeEl.getAttribute(VIEWPORT_HIGHLIGHT_ATTR);
+    codeEl.removeAttribute(VIEWPORT_HIGHLIGHT_ATTR);
+    if (!language || codeEl.querySelector('span')) continue;
+    const codeText = codeEl.textContent ?? '';
+    if (codeText.length === 0 || codeText.length > MAX_EXPORT_MATERIALIZE_CHARS) continue;
+    const hastRoot = highlightCodeToHast(language, codeText);
+    if (!hastRoot) continue;
+    const fragment = doc.createDocumentFragment();
+    appendHastNodes(doc, fragment, hastRoot.children);
+    codeEl.replaceChildren(fragment);
+  }
 }
