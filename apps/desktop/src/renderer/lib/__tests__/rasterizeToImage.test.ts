@@ -12,6 +12,7 @@ vi.mock('html-to-image', () => ({
   toBlob: htmlToImageMocks.toBlob,
 }));
 
+import { PREVIEW_BACKGROUND_ATTR } from '@/lib/mermaidDiagram';
 import {
   EXPORT_MAX_EDGE_PX,
   EXPORT_MAX_OUTPUT_PIXELS,
@@ -23,8 +24,80 @@ import {
   domToPngBlob,
   parseSvgIntrinsicSize,
   resolveExportBackground,
+  svgToBlob,
   svgToPngBlob,
 } from '@/lib/rasterizeToImage';
+
+describe('svgToBlob sequence diagrams', () => {
+  const sequence = [
+    '<svg xmlns="http://www.w3.org/2000/svg" aria-roledescription="sequence" viewBox="-50 -10 450.5 220">',
+    '<text class="messageText" style="fill: rgb(211, 211, 211)">Saved</text>',
+    '</svg>',
+  ].join('');
+
+  async function save(source: string, background: string) {
+    const card = document.createElement('div');
+    card.style.backgroundColor = background;
+    card.style.color = 'rgb(240, 245, 250)';
+    card.innerHTML = source;
+    const original = card.innerHTML;
+    const blob = svgToBlob(source, card);
+    expect(card.innerHTML).toBe(original);
+    expect(blob.type).toBe('image/svg+xml');
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(blob);
+    });
+  }
+
+  it('puts the preview surface behind light labels across the complete viewBox', async () => {
+    const result = await save(sequence, 'rgb(30, 35, 40)');
+    const root = new DOMParser().parseFromString(result, 'image/svg+xml').documentElement;
+    const backdrop = root.firstElementChild;
+    expect(backdrop?.localName).toBe('rect');
+    expect(backdrop?.getAttribute('fill')).toBe('rgb(30, 35, 40)');
+    expect(root.getAttribute('style')).toContain('rgb(240, 245, 250)');
+    expect(['x', 'y', 'width', 'height'].map(name => backdrop?.getAttribute(name)))
+      .toEqual(['-50', '-10', '450.5', '220']);
+    expect(root.querySelector('.messageText')?.textContent).toBe('Saved');
+  });
+
+  it('preserves light previews, dark ink, explicit backgrounds and unrelated diagrams', async () => {
+    expect(await save(sequence, 'white')).toBe(sequence);
+    expect(await save(sequence, 'rgb(110, 110, 110)')).toBe(sequence);
+    for (const source of [
+      sequence.replace('211, 211, 211', '25, 25, 25'),
+      sequence.replace('<svg ', '<svg style="background-color: ivory" '),
+      sequence.replace('<svg ', '<svg style="background-image: linear-gradient(red, blue)" '),
+      sequence.replace('sequence', 'classDiagram'),
+    ]) {
+      expect(await save(source, 'black')).toBe(source);
+    }
+  });
+
+  it('leaves application-themed diagrams on the preview background path', async () => {
+    const source = sequence.replace('<svg ', `<svg ${PREVIEW_BACKGROUND_ATTR}="" `);
+    const result = await save(source, 'rgb(30, 35, 40)');
+    const root = new DOMParser().parseFromString(result, 'image/svg+xml').querySelector('svg')!;
+    expect(root.style.backgroundColor).toBe('rgb(30, 35, 40)');
+    expect(root.hasAttribute(PREVIEW_BACKGROUND_ATTR)).toBe(false);
+    expect(root.querySelector('rect')).toBeNull();
+  });
+});
+
+it('keeps an explicit SVG background ahead of the preview fallback', async () => {
+  const preview = document.createElement('div');
+  preview.style.backgroundColor = 'black';
+  const source = `<svg ${PREVIEW_BACKGROUND_ATTR}="" style="background: ivory" viewBox="-10 -5 50 20"><text>Q &amp; A</text></svg>`;
+  const blob = svgToBlob(source, preview);
+  const saved = new DOMParser().parseFromString(await blob.text(), 'image/svg+xml');
+  const svg = saved.querySelector('svg')!;
+  expect(svg.style.backgroundColor).toBe('ivory');
+  expect(svg.hasAttribute(PREVIEW_BACKGROUND_ATTR)).toBe(false);
+  expect(svg.querySelector('text')?.textContent).toBe('Q & A');
+});
 
 describe('svgToPngBlob XML contract', () => {
   afterEach(() => {

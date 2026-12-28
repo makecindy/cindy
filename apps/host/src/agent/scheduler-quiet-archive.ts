@@ -13,6 +13,7 @@ type HostQuietArchivePorts = Pick<
   | 'flushQueueSnapshots'
   | 'afterDeleteUnused'
   | 'shouldKeepOpen'
+  | 'priorHeldClientIds'
 > & {
   assertOwner(): void;
   isProfileHeld?(): boolean;

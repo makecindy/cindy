@@ -22,6 +22,7 @@ const links: Record<string, ProviderSetupLink> = {
   'ollama-cloud': key('https://ollama.com/settings/keys'),
   agnes: account('https://platform.agnes-ai.com/'),
   'ainestra-cloud': key('https://api.ainestracloud.com/keys'),
+  trustedrouter: key('https://trustedrouter.com/console/api-keys'),
   deepseek: key('https://platform.deepseek.com/api_keys'),
   stepfun: key('https://platform.stepfun.com/interface-key'),
   'stepfun-plan-cn': key('https://platform.stepfun.com/interface-key'),

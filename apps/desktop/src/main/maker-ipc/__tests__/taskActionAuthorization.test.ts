@@ -1845,6 +1845,16 @@ describe('restorable local task action delivery authorization', () => {
     expect(readPersistedLocalTaskActionAuth('target', reboundItem)).toBeUndefined();
   });
 
+  it('directs a guest avatar request to the group assistant or the caller’s own buddy', async () => {
+    const h = desktopFixture('automatic');
+    Object.assign(h.caller, { role: 'group', routeKey: 'group:g1:access:tools:1:policy:auto' });
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const result = await withToolCallAuthority(h.authorize, call('set_group_avatar'), async () => 'changed');
+    expect(result).toMatchObject({ isError: true });
+    expect(JSON.stringify(result)).toContain('自己的伙伴');
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
   it('denies runtime-permission bypass and receiptRoute for Cloud Group guest and Plugin IM guest lanes while allowing owner lanes', async () => {
     const pluginHash = 'f'.repeat(64);
     for (const guestLane of [

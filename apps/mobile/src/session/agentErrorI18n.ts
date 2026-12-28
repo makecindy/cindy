@@ -25,6 +25,7 @@ import {
   isRemoteCompactEncryptedContentError,
 } from '@cindy/maker-shared/error-redaction';
 import { requiresAgentErrorConfigurationChange as requiresConfigurationChange } from '@cindy/maker-shared/error-redaction';
+import { isCodexModelAccessDeniedMessage } from '@cindy/maker-shared/model-access-error';
 import { i18n } from '@/i18n';
 import { attachmentTransferErrorI18nKey } from '@/device-link/attachmentTransferError';
 import { describeAgentAuthError, isCodexSharedAuthLinkUnavailableError } from '@/device-link/remoteStatus';
@@ -223,6 +224,10 @@ export function localizeAgentError(
     message === 'Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.' ||
     message === 'stream disconnected before completion: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.'
   )) return i18n.t('session.tail.codexUnrecoverableToolCall');
+  if (reason === 'codex_compaction_not_converging') return i18n.t('session.tail.codexCompactionNotConverging');
+  if (reason === 'codex_compaction_not_converging_model_switch') {
+    return i18n.t('session.tail.codexCompactionNotConvergingModelSwitch');
+  }
   if (reason === 'codex_reconnect_stalled') {
     const summary = i18n.t('session.tail.codexReconnectStalled');
     if (reconnectHandoff === 'disabled') return `${summary} ${i18n.t('session.tail.reconnectAutoResumeDisabled')}`;
@@ -290,6 +295,7 @@ export function autoReviewUnavailableGuidanceCode(sessionSource: unknown): strin
 }
 
 export function unclassifiedAgentErrorI18nKey(message: string, sessionSource?: unknown): string {
+  if (isCodexModelAccessDeniedMessage(message)) return 'session.tail.modelAccessDenied';
   if (isRemoteAgentResumeRejectedError(message)) return 'session.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE';
   if (message.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED';
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
@@ -310,6 +316,7 @@ export function unclassifiedAgentErrorI18nKey(message: string, sessionSource?: u
 }
 
 export function remoteActionErrorI18nKey(message: string): string | null {
+  if (isCodexModelAccessDeniedMessage(message)) return 'session.tail.modelAccessDenied';
   if (isRemoteAgentResumeRejectedError(message)) return 'session.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE';
   if (message.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED';
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';

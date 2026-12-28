@@ -281,6 +281,7 @@ export function encodeStartOptions(opts: StartSessionOptions, kind?: RemoteAgent
     const value = record[key];
     if (typeof value === 'boolean') (wire as unknown as Record<string, unknown>)[key] = value;
   }
+  if (kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND && opts.fastMode === 'ultrafast') wire.fastMode = 'ultrafast';
   if (opts.vendorOptions) {
     const vendor: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(opts.vendorOptions)) {
@@ -338,6 +339,7 @@ export function decodeStartOptions(value: unknown): RemoteAgentWireStartOptions 
     const item = optBool(value[key]);
     if (item !== undefined) (wire as unknown as Record<string, unknown>)[key] = item;
   }
+  if (value.fastMode === 'ultrafast') wire.fastMode = 'ultrafast';
   if (isRecord(value.vendorOptions)) {
     const vendor: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value.vendorOptions)) {

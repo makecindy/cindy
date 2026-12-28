@@ -589,6 +589,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   sidebarTabWindow: {
+    groupPluginShare: {
+      query: ({ scope, query, cursor }: import('../shared/pluginMarket').PluginMarketQuery) =>
+        ipcRenderer.invoke('plugin-market:query', { scope: scope === 'organization' ? scope : 'public', query, cursor, limit: 20 }),
+      organizationPreviews: (ids: string[]) =>
+        ipcRenderer.invoke('plugin-market:organization-previews', ids),
+      publicSharePreview: (url: string) =>
+        ipcRenderer.invoke('plugin-market:public-share-preview', url),
+      prepareShare: (pluginId: string) =>
+        ipcRenderer.invoke('plugin-market:prepare-share', pluginId, { includeAttribution: false }),
+    },
     getState: (): Promise<SidebarTabWindowsState> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:get-state'),
     onStateChanged: (cb: (state: SidebarTabWindowsState) => void): (() => void) =>

@@ -453,6 +453,7 @@
   ],
   "channels": [
     "agnes",
+    "ainestra-cloud",
     "aliyun-bailian-coding",
     "aliyun-bailian-token-plan",
     "aliyun-bailian-token-plan-cn",
@@ -479,6 +480,7 @@
     "stepfun-plan-cn",
     "tencent-tokenhub",
     "tokenrhythm",
+    "trustedrouter",
     "volcengine-agent-plan",
     "volcengine-api",
     "xd",
