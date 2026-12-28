@@ -376,6 +376,25 @@ describe('secondary session window renderer exits', () => {
     expect(reopened.isDestroyed()).toBe(false);
   });
 
+  it('honors desktop notification changes without suppressing OOM cleanup or the next enabled notice', async () => {
+    const { open, expectAlive } = await boot();
+    const { setDesktopNotificationsEnabled } = await import('../desktopNotificationPreference');
+    setDesktopNotificationsEnabled(false);
+    const first = open('synthetic-a');
+    gone(first, 'oom');
+    await nextTurn();
+    expect(first.destroyCalls).toBe(1);
+    expect(state.notify).not.toHaveBeenCalled();
+
+    setDesktopNotificationsEnabled(true);
+    const second = open('synthetic-b');
+    gone(second, 'oom');
+    await nextTurn();
+    expect(second.destroyCalls).toBe(1);
+    expect(state.notify).toHaveBeenCalledOnce();
+    expectAlive();
+  });
+
   it('isolates consecutive out-of-memory failures without repeated notifications', async () => {
     const { open, expectAlive } = await boot();
     const targets = [open('synthetic-a'), open('synthetic-b'), open('synthetic-c')];

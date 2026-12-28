@@ -33,6 +33,7 @@ import { isReviewArtifactConfirmWebContentsId } from './reviewer/reviewArtifactC
 import { isCaptureWindowWebContents } from './remote-desktop/captureWindowRegistry.js';
 import { findLiveSecondaryWindowByContents, isSecondaryAppWindow } from './secondaryWindowRegistry.js';
 import { t } from './i18n.desktop.js';
+import { getDesktopNotificationsEnabled } from './desktopNotificationPreference.js';
 import { showLocalDesktopNotification } from './localDesktopNotification.js';
 import { describeErrorChain } from './utils/errorChain.js';
 import { createGpuCrashTracker, GPU_CRASH_LOOP_WINDOW_MS, recordGpuCrashLoopFallback } from './gpuRenderingPolicy.js';
@@ -822,7 +823,7 @@ function notifySecondaryWindowOom(): void {
   const now = performance.now();
   if (now - lastSecondaryOomNoticeAt < SECONDARY_OOM_NOTICE_INTERVAL_MS) return;
   try {
-    if (!Notification.isSupported()) return;
+    if (!getDesktopNotificationsEnabled() || !Notification.isSupported()) return;
     lastSecondaryOomNoticeAt = now;
     showLocalDesktopNotification(new Notification({
       title: app.name,
