@@ -568,6 +568,7 @@ describe('extractStep', () => {
   it.each([
     ['验证码', '发送验证码'],
     ['Verification code', 'Send code'],
+    ['验证码', '发送'],
   ])(
     'leaves primary unset on OTP step %s when only send-code helper %s is present',
     (codeLabel, helperLabel) => {
@@ -577,6 +578,26 @@ describe('extractStep', () => {
         node('0.2', 'AXButton', { title: helperLabel, frame: [420, 200, 120, 30] }),
       ]));
       expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['手机号', '发送', '验证码', '登录', '订阅邮箱', '发送'],
+    ['Phone', 'Send', 'Verification code', 'Sign in', 'Newsletter', 'Send'],
+  ])(
+    'keeps offscreen OTP field %s across inline bare send button %s -> %s',
+    (phoneLabel, sendLabel, codeLabel, loginLabel, secondField, secondButton) => {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: phoneLabel, frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXButton', { title: sendLabel, frame: [420, 200, 80, 30] }),
+        node('0.3', 'AXTextField', { title: codeLabel, frame: [100, 900, 300, 0] }),
+        node('0.4', 'AXButton', { title: loginLabel, frame: [100, 900, 120, 0] }),
+        node('0.5', 'AXTextField', { title: secondField, frame: [100, 900, 300, 0] }),
+        node('0.6', 'AXButton', { title: secondButton, frame: [420, 900, 80, 0] }),
+      ]));
+      expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual([phoneLabel, codeLabel]);
+      expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([loginLabel]);
     },
   );
 });
@@ -723,6 +744,32 @@ describe('logical field plans', () => {
       ])).toBe(true);
       expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Phone number', 'Code']);
       expect(step.controls.flatMap((c) => c.kind === 'button' && c.primary ? [c.label] : [])).toEqual(['Sign in']);
+    });
+
+    it('recomputes primary action after applying an OTP field plan over a send-code helper', () => {
+      const withNext = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Code 1', frame: [100, 200, 60, 30] }),
+        node('0.2', 'AXTextField', { title: 'Code 2', frame: [180, 200, 60, 30] }),
+        node('0.3', 'AXButton', { title: '发送验证码', frame: [260, 200, 120, 30] }),
+        node('0.4', 'AXButton', { title: '下一步', frame: [100, 260, 140, 36] }),
+      ]));
+      const otpPlan = [{
+        label: 'Code',
+        contentType: 'one-time-code' as const,
+        targets: [{ label: 'Code 1', length: 3 }, { label: 'Code 2', length: 3 }],
+      }];
+      expect(applyFieldPlan(withNext, otpPlan)).toBe(true);
+      expect(withNext.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['下一步']);
+
+      const resendOnly = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Code 1', frame: [100, 200, 60, 30] }),
+        node('0.2', 'AXTextField', { title: 'Code 2', frame: [180, 200, 60, 30] }),
+        node('0.3', 'AXButton', { title: '发送验证码', frame: [260, 200, 120, 30] }),
+      ]));
+      expect(applyFieldPlan(resendOnly, otpPlan)).toBe(true);
+      expect(resendOnly.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
     });
 
     it('rejects a plan that leaves out a field of the same form, or a secret anywhere', () => {

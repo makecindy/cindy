@@ -758,6 +758,65 @@ describe('InputHandoffSession', () => {
     expect(finished[0]).toMatchObject({ status: 'succeeded' });
   });
 
+  it('presses the next button instead of resend after an explicit OTP field plan joins split code boxes', async () => {
+    const chrome = { pid: 20, app: 'Google Chrome', bundleId: 'com.google.Chrome' };
+    const acts: Array<{ kind: string; ref?: string; value?: string }> = [];
+    let verified = false;
+    let resent = false;
+    const n = (ref: string, role: string, extra: Record<string, unknown> = {}) =>
+      ({ ref, role, depth: 1, fp: `${role}|${(extra.title as string) ?? ''}`, enabled: true, ...extra });
+    const driver: HandoffDriver = {
+      permission: async () => 'granted',
+      requestPermission: async () => undefined,
+      windows: async () => ({
+        frontmost: 20,
+        apps: [{ ...chrome, windows: [{ index: 0, title: '验证', frame: [0, 0, 1200, 900], focused: true, minimized: false }] }],
+      }),
+      snapshot: async () => ({
+        ...chrome,
+        frontmost: true,
+        window: { index: 0, title: '验证', frame: [0, 0, 1200, 900] },
+        nodes: verified
+          ? [
+              n('0', 'AXWebArea', { url: 'https://example.test/home', frame: [0, 60, 1200, 840] }),
+              n('0.1', 'AXStaticText', { value: '验证成功', frame: [100, 120, 200, 24] }),
+            ]
+          : [
+              n('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+              n('0.1', 'AXTextField', { title: 'Code 1', frame: [100, 200, 60, 30] }),
+              n('0.2', 'AXTextField', { title: 'Code 2', frame: [180, 200, 60, 30] }),
+              n('0.3', 'AXButton', { title: '发送验证码', frame: [260, 200, 120, 30] }),
+              n('0.4', 'AXButton', { title: '下一步', frame: [100, 260, 140, 36] }),
+            ],
+      }),
+      commandLine: async () => '',
+      act: async (request) => {
+        acts.push({ kind: request.kind, ref: request.ref, value: request.value });
+        if (request.kind === 'press' && request.ref === '0.3') resent = true;
+        if (request.kind === 'press' && request.ref === '0.4') verified = true;
+        return { ok: true };
+      },
+    };
+    const { session, latest, finished } = harness(driver, {
+      target: { app: 'Google Chrome', windowTitle: '验证' },
+      fields: [{ label: 'Code', contentType: 'one-time-code', targets: [{ label: 'Code 1', length: 3 }, { label: 'Code 2', length: 3 }] }],
+    });
+    await session.start();
+    const step = latest();
+    const texts = step.controls.filter((control) => control.kind === 'text');
+    expect(texts.map((control) => control.label)).toEqual(['Code']);
+    await session.submit({
+      expectedRevision: step.revision,
+      values: { [texts[0].id]: '123456' },
+      action: { kind: 'submit' },
+    });
+    expect(acts.map((act) => [act.kind, act.ref])).toEqual([['text', '0.1'], ['text', '0.2'], ['press', '0.4']]);
+    expect(resent).toBe(false);
+    expect(verified).toBe(true);
+    await vi.waitFor(() => expect(finished).toHaveLength(1));
+    expect(finished[0]).toMatchObject({ status: 'succeeded' });
+  });
+
   it('rejects stale or foreign submissions', async () => {
     const { session, latest } = harness(fakeDesktop().driver);
     await session.start();

@@ -53,6 +53,7 @@ const LOGIN_ADDRESS = /(?:^|[./_-])(?:login|log-in|signin|sign-in|sso|auth|oauth
 const PRIMARY_LABEL =
   /^(?:(?:next|continue|sign ?in|log ?in|login|submit|confirm|allow|authori[sz]e|accept|agree|approve|ok|done|verify|send|proceed)\b|下一步|继续|登录|登入|登陆|提交|确认|确定|允许|授权|同意|验证|完成|发送|进入)/i;
 const INTERMEDIATE_LABEL = /^(?:(?:next|continue|verify|proceed)\b|下一步|继续|验证)/i;
+const BARE_SEND_LABEL = /^(?:send|发送)$/i;
 const SEND_CODE_HELPER_LABEL =
   /^(?:send\s+(?:(?:a|new|the|me)\s+)*(?:(?:verification|security|confirmation|auth(?:entication)?|login|sign-?in|one[- ]time|sms|text|email|\d+[- ]?digit)\s+)*(?:code|otp|pin)\b|发送.*(?:验证码|校验码|动态码|安全码|确认码|(?<![A-Za-z0-9_])otp\b))/i;
 const NON_SUBMIT_CJK_LABEL =
@@ -475,36 +476,68 @@ function isFormEndAction(control: ScreenControl): boolean {
     (isSubmitAction(control) && CJK_FINAL_SUBMIT_LABEL.test(control.label));
 }
 
+function isContactField(control: ScreenControl): boolean {
+  return isOwnerField(control) &&
+    (control.contentType === 'tel' || control.contentType === 'email' || control.contentType === 'username');
+}
+
+function isOtpCodeField(control: ScreenControl, hasContact: boolean): boolean {
+  return isOwnerField(control) && !control.multiline &&
+    (control.contentType === 'one-time-code' || (hasContact && /^(?:code|pin|otp|口令)$/i.test(control.label)));
+}
+
+function isBareSendAction(control: ScreenControl): boolean {
+  return control.kind === 'button' && !control.link && BARE_SEND_LABEL.test(control.label);
+}
+
+function isSendCodeAction(control: ScreenControl): boolean {
+  return isSubmitAction(control) &&
+    (SEND_CODE_HELPER_LABEL.test(control.label) || isBareSendAction(control));
+}
+
+function isInlineOtpSend(
+  controls: ScreenControl[],
+  index: number,
+  run: Array<Extract<InputHandoffControl, { kind: 'text' }>>,
+): boolean {
+  if (!isBareSendAction(controls[index]) || !run.length) return false;
+  const hasContact = run.some(isContactField);
+  if (run.some((field) => isOtpCodeField(field, hasContact))) return false;
+  for (let i = index + 1; i < controls.length; i++) {
+    const candidate = controls[i];
+    if (isOwnerField(candidate)) return isOtpCodeField(candidate, hasContact);
+    if (isFormEndAction(candidate)) return false;
+  }
+  return false;
+}
+
 function primaryActionIndex(controls: ScreenControl[], away: ReadonlySet<string>): number {
   const lastField = controls.reduce((last, control, i) =>
     isOwnerField(control) && !away.has(control.id) ? i : last, -1);
   const nextField = lastField < 0 ? -1 : controls.findIndex((control, i) =>
     i > lastField && isOwnerField(control));
   const end = nextField < 0 ? controls.length : nextField;
+  const formFields: Array<Extract<InputHandoffControl, { kind: 'text' }>> = [];
+  for (let i = 0; i <= lastField; i++) {
+    const control = controls[i];
+    if (isOwnerField(control) && !away.has(control.id)) formFields.push(control);
+    else if (isFormEndAction(control) && !isInlineOtpSend(controls, i, formFields)) formFields.length = 0;
+  }
+  const hasContact = formFields.some(isContactField);
+  const hasCodeField = formFields.some((control) => isOtpCodeField(control, hasContact));
   if (lastField >= 0) {
     const exact = controls.findIndex((control, i) =>
-      i > lastField && i < end && isExactFormEndAction(control));
+      i > lastField && i < end && isExactFormEndAction(control) && (!hasCodeField || !isBareSendAction(control)));
     if (exact >= 0) return exact;
     const submit = controls.findIndex((control, i) =>
-      i > lastField && i < end && isFormEndAction(control));
+      i > lastField && i < end && isFormEndAction(control) && (!hasCodeField || !isBareSendAction(control)));
     if (submit >= 0) return submit;
   }
   const lastInput = controls.reduce((last, control, i) =>
     i > lastField && i < end && (control.kind === 'choice' || control.kind === 'toggle') ? i : last, lastField);
-  const formStart = controls.reduce((start, control, i) =>
-    i < lastField && isFormEndAction(control) ? i + 1 : start, 0);
-  const formFields = lastField < 0 ? [] : controls.slice(formStart, lastField + 1).filter(
-    (control): control is Extract<InputHandoffControl, { kind: 'text' }> =>
-      isOwnerField(control) && !away.has(control.id),
-  );
-  const hasContactField = formFields.some((control) =>
-    control.contentType === 'tel' || control.contentType === 'email' || control.contentType === 'username');
-  const hasCodeField = formFields.some((control) =>
-    !control.multiline &&
-    (control.contentType === 'one-time-code' || (hasContactField && /^(?:code|pin|otp|口令)$/i.test(control.label))));
   return controls.findIndex((control, i) =>
     i > lastInput && i < end && isSubmitAction(control) &&
-    (!hasCodeField || !SEND_CODE_HELPER_LABEL.test(control.label)));
+    (!hasCodeField || !isSendCodeAction(control)));
 }
 
 function fieldsOutOfView(controls: ScreenControl[], offscreen: ReadonlySet<string>): Set<string> {
@@ -516,9 +549,10 @@ function fieldsOutOfView(controls: ScreenControl[], offscreen: ReadonlySet<strin
     if (run.every((field) => offscreen.has(field.id))) for (const field of run) away.add(field.id);
     run = [];
   };
-  for (const control of controls) {
+  for (let i = 0; i < controls.length; i++) {
+    const control = controls[i];
     if (isOwnerField(control)) run.push(control);
-    else if (isFormEndAction(control)) finish();
+    else if (isFormEndAction(control) && !isInlineOtpSend(controls, i, run)) finish();
   }
   finish();
   return away;
@@ -613,6 +647,13 @@ export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): b
   for (const { control, binding } of replacements) step.bindings.set(control.id, binding);
   step.hasSecure ||= replacements.some((r) => r.control.contentType === 'password');
   if (step.hasSecure || replacements.some((r) => r.control.contentType === 'one-time-code')) step.signIn = true;
+  for (const control of step.controls) if (control.kind === 'button') delete control.primary;
+  const shownIds = new Set(step.shown.map((control) => control.id));
+  const away = new Set(
+    step.controls.filter((control) => isOwnerField(control) && !shownIds.has(control.id)).map((control) => control.id),
+  );
+  const primary = primaryActionIndex(step.controls, away);
+  if (primary >= 0) (step.controls[primary] as Extract<ScreenControl, { kind: 'button' }>).primary = true;
   warnForEmbeddedPasswords(step.source, step.controls, step.bindings);
   step.signature = signatureOf(step.source, step.controls);
   return true;
