@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import {
   appendNewSessionSharedText,
+  isNewSessionIncomingSharePending,
   isNewSessionIncomingShareReady,
   openNewSessionPluginPalette,
   patchNewSessionDraft,
@@ -149,4 +150,13 @@ it('gates new-session incoming share readiness on target device switch and draft
     draftSyncPaused: false,
     draftHydrated: true,
   })).toBe(false);
+});
+
+it('marks incoming share pending until consumed or rejected for that batch instance', () => {
+  const firstBatch = { id: 'share-1' };
+  const secondBatch = { id: 'share-1' };
+  expect(isNewSessionIncomingSharePending({ batch: null })).toBe(false);
+  expect(isNewSessionIncomingSharePending({ batch: firstBatch })).toBe(true);
+  expect(isNewSessionIncomingSharePending({ batch: firstBatch, rejectedBatch: firstBatch })).toBe(false);
+  expect(isNewSessionIncomingSharePending({ batch: secondBatch, rejectedBatch: firstBatch })).toBe(true);
 });

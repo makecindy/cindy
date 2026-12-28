@@ -242,6 +242,13 @@ export function isNewSessionIncomingShareReady(input: {
   return input.draftSyncPaused || input.draftHydrated;
 }
 
+export function isNewSessionIncomingSharePending(input: {
+  batch: { id: string } | null | undefined;
+  rejectedBatch?: { id: string } | null;
+}): boolean {
+  return Boolean(input.batch) && input.batch !== input.rejectedBatch;
+}
+
 export interface NewSessionDraftEditTarget {
   firstMessageRef: RefObject<string>;
   creatingRef: RefObject<boolean>;

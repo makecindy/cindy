@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
-import React, { act, useCallback, useEffect, useRef, useState } from 'react';
+import React, { act, useCallback, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   COMPOSER_DRAFT_GET_CHANNEL,
@@ -57,6 +55,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
 
 import { setMobileAuthOwner, __testing as ownerTesting } from '@/auth/authOwnerGeneration';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { MOBILE_MAX_ATTACHMENTS } from '@/session/attachments';
 import {
   __resetIncomingShareForTest,
   selectIncomingShareDestination,
@@ -65,21 +64,13 @@ import {
 } from '@/session/incomingShare';
 import type { NewSessionDeviceOption, NewSessionDraft } from '@/session/newSession';
 import {
-  appendNewSessionSharedText,
-  isNewSessionIncomingShareReady,
-} from '@/session/newSessionForm';
-import {
   readSyncedComposerDraftSync,
   resetSyncedComposerDraftStoreForTest,
   writeSyncedComposerDraft,
 } from '@/session/syncedComposerDraftStore';
 import type { RemoteSerializedAttachment } from '@/session/types';
-import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
-import {
-  resetUseSyncedComposerDraftForTest,
-  useSyncedComposerDraft,
-  type UseSyncedComposerDraftResult,
-} from '@/session/useSyncedComposerDraft';
+import { useNewSessionIncomingShareDraft } from '@/session/useNewSessionIncomingShareDraft';
+import { resetUseSyncedComposerDraftForTest } from '@/session/useSyncedComposerDraft';
 import { newSessionDraft } from './fixtures/newSession';
 
 const sharedLink: ResolvedSharePayload = {
@@ -90,6 +81,16 @@ const sharedLink: ResolvedSharePayload = {
   contentMimeType: 'text/uri-list',
   originalName: 'shared-article',
   contentSize: null,
+};
+
+const sharedFile: ResolvedSharePayload = {
+  value: 'file:///share/spec.pdf',
+  shareType: 'file',
+  contentUri: 'file:///share/spec.pdf',
+  contentType: 'file',
+  contentMimeType: 'application/pdf',
+  originalName: 'spec.pdf',
+  contentSize: 128,
 };
 
 function createDeferred<T>() {
@@ -106,15 +107,23 @@ function emitDraftPush(deviceId: string, event: ComposerDraftChangedEvent) {
   for (const listener of hoisted.draftPushListeners) listener(deviceId, event);
 }
 
+interface HarnessControls {
+  attemptCreate: () => string | null;
+}
+
 interface HarnessProps {
   initialDeviceId: string;
   externalDeviceId?: string;
   connected?: boolean;
   paused?: boolean;
+  attachmentCount?: number;
   invoke: RemoteInvoke;
   onTextChange: (text: string) => void;
   onDeviceChange?: (deviceId: string) => void;
   onHydratedChange?: (hydrated: boolean) => void;
+  onPendingChange?: (pending: boolean) => void;
+  onErrorChange?: (message: string | null) => void;
+  controlsRef?: { current: HarnessControls | null };
 }
 
 function NewSessionShareDraftHarness({
@@ -122,22 +131,33 @@ function NewSessionShareDraftHarness({
   externalDeviceId,
   connected = true,
   paused = false,
+  attachmentCount,
   invoke,
   onTextChange,
   onDeviceChange,
   onHydratedChange,
+  onPendingChange,
+  onErrorChange,
+  controlsRef,
 }: HarnessProps) {
   const [selectedDeviceId, setSelectedDeviceId] = useState(initialDeviceId);
   const effectiveDeviceId = externalDeviceId ?? selectedDeviceId;
   const [, setDraft] = useState<NewSessionDraft>(() => newSessionDraft());
+  const [creating, setCreating] = useState(false);
+  const [attachments, setAttachments] = useState<RemoteSerializedAttachment[]>([]);
   const firstMessageRef = useRef('');
+  const firstMessageSelectionRef = useRef({ start: 0, end: 0 });
   const creatingRef = useRef(false);
   const attachmentsRef = useRef<RemoteSerializedAttachment[]>([]);
   const voiceDictionaryLearningTrackerRef = useRef<{ inspectDraft(text: string): void } | null>(null);
-  const syncedComposerDraftRef = useRef<UseSyncedComposerDraftResult | null>(null);
   const incomingShareBatch = useIncomingShareBatchForDestination('new');
 
   const setFirstMessage = useCallback((next: string) => {
+    firstMessageRef.current = next;
+    onTextChange(next);
+  }, [onTextChange]);
+
+  const setFirstMessageAndSelection = useCallback((next: string) => {
     firstMessageRef.current = next;
     onTextChange(next);
   }, [onTextChange]);
@@ -147,68 +167,54 @@ function NewSessionShareDraftHarness({
     onDeviceChange?.(option.deviceId);
   }, [onDeviceChange]);
 
-  const prevSyncedDeviceIdRef = useRef('');
-  useEffect(() => {
-    const prev = prevSyncedDeviceIdRef.current;
-    prevSyncedDeviceIdRef.current = effectiveDeviceId;
-    if (!prev || !effectiveDeviceId || prev === effectiveDeviceId || paused) return;
-    firstMessageRef.current = '';
-    onTextChange('');
-    attachmentsRef.current = [];
-  }, [effectiveDeviceId, paused, onTextChange]);
-
-  const syncedComposerDraft = useSyncedComposerDraft({
+  const { syncedComposerDraft, incomingSharePending } = useNewSessionIncomingShareDraft({
     localDeviceId: 'phone-1',
-    deviceId: effectiveDeviceId || undefined,
-    sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+    selectedDeviceId: effectiveDeviceId,
     invoke,
     connected: connected && Boolean(effectiveDeviceId),
     paused,
-    getCurrentText: () => firstMessageRef.current,
-    getCurrentAttachments: () => attachmentsRef.current,
-    onApplyRemoteText: (text) => {
-      firstMessageRef.current = text;
-      onTextChange(text);
-    },
-    onApplyRemoteAttachments: (next) => {
-      attachmentsRef.current = next;
-    },
-    onRemoteCleared: () => {
-      firstMessageRef.current = '';
-      onTextChange('');
-      attachmentsRef.current = [];
-    },
-  });
-  syncedComposerDraftRef.current = syncedComposerDraft;
-  onHydratedChange?.(syncedComposerDraft.hydrated);
-
-  useIncomingShareComposer({
-    destination: 'new',
-    ready: isNewSessionIncomingShareReady({
-      focused: hoisted.focused,
-      preferencesLoaded: true,
-      creating: false,
-      selectedDeviceId: effectiveDeviceId,
-      targetDeviceId: incomingShareBatch?.newSessionDevice?.deviceId,
-      deviceSettled: Boolean(effectiveDeviceId),
-      draftSyncPaused: paused,
-      draftHydrated: syncedComposerDraft.hydrated,
-    }),
-    deviceSelection: { selectedId: effectiveDeviceId, select: selectDevice },
-    appendText: (text) => appendNewSessionSharedText({
-      firstMessageRef,
-      creatingRef,
-      editRecoveredDraft: () => undefined,
-      voiceDictionaryLearningTrackerRef,
-      setFirstMessage,
-      syncFirstMessage: (value) => syncedComposerDraftRef.current?.syncText(value, { immediate: true }),
-      setDraft,
-    }, text),
-    attachmentCount: 0,
+    focused: hoisted.focused,
+    preferencesLoaded: true,
+    creating,
+    creatingRef,
+    incomingShareBatch,
+    deviceSettled: Boolean(effectiveDeviceId),
+    selectDevice,
+    firstMessageRef,
+    firstMessageSelectionRef,
+    setFirstMessage,
+    setFirstMessageAndSelection,
+    attachmentsRef,
+    attachmentCount: attachmentCount ?? attachments.length,
+    setAttachments,
+    setAttachmentPreviews: () => undefined,
+    setMediaAssetAttachments: () => undefined,
+    editRecoveredDraft: () => undefined,
+    voiceDictionaryLearningTrackerRef,
+    setDraft,
     enqueueUploads: vi.fn(),
     getPendingUploadCount: () => 0,
-    onError: vi.fn(),
+    onAttachmentError: (message) => {
+      onErrorChange?.(message);
+    },
   });
+
+  const incomingSharePendingRef = useRef(incomingSharePending);
+  incomingSharePendingRef.current = incomingSharePending;
+
+  onHydratedChange?.(syncedComposerDraft.hydrated);
+  onPendingChange?.(incomingSharePending);
+
+  if (controlsRef) {
+    controlsRef.current = {
+      attemptCreate: () => {
+        if (creatingRef.current || incomingSharePendingRef.current) return null;
+        creatingRef.current = true;
+        setCreating(true);
+        return firstMessageRef.current;
+      },
+    };
+  }
 
   return null;
 }
@@ -245,6 +251,7 @@ describe('new session incoming share draft persistence', () => {
   it('keeps shared text and merges with target computer draft when switching from computer A to computer B', async () => {
     let latestText = '';
     let latestDevice = 'computer-a';
+    let latestPending = false;
     const computerBGet = createDeferred<{
       sessionKey: string;
       draft: ComposerDraftRecord | null;
@@ -278,12 +285,14 @@ describe('new session incoming share draft persistence', () => {
           invoke={invoke}
           onTextChange={(value) => { latestText = value; }}
           onDeviceChange={(deviceId) => { latestDevice = deviceId; }}
+          onPendingChange={(pending) => { latestPending = pending; }}
         />,
       );
       await Promise.resolve();
       await Promise.resolve();
     });
     expect(latestText).toBe('Computer A old draft');
+    expect(latestPending).toBe(false);
 
     const ack = vi.fn();
     const batch = stageIncomingShareBatch([sharedLink], ack, 'switch-b')!;
@@ -293,6 +302,7 @@ describe('new session incoming share draft persistence', () => {
     });
 
     expect(latestDevice).toBe('computer-b');
+    expect(latestPending).toBe(true);
     expect(ack).not.toHaveBeenCalled();
     expect(latestText).toBe('');
 
@@ -314,6 +324,7 @@ describe('new session incoming share draft persistence', () => {
     });
 
     expect(ack).toHaveBeenCalledOnce();
+    expect(latestPending).toBe(false);
     expect(latestText).toBe(`Computer B draft\n\n${sharedLink.value}`);
     const cachedB = readSyncedComposerDraftSync('computer-b', COMPOSER_DRAFT_NEW_SESSION_KEY);
     expect(cachedB?.text).toBe(`Computer B draft\n\n${sharedLink.value}`);
@@ -390,6 +401,127 @@ describe('new session incoming share draft persistence', () => {
     });
 
     expect(latestText).toBe(`Existing host draft\n\n${sharedLink.value}`);
+  });
+
+  it('blocks session creation while a cached draft is visible and the pending share awaits slow remote hydration', async () => {
+    let latestText = '';
+    let latestPending = false;
+    const controlsRef: { current: HarnessControls | null } = { current: null };
+
+    writeSyncedComposerDraft(
+      'computer-cached',
+      COMPOSER_DRAFT_NEW_SESSION_KEY,
+      {
+        deviceId: 'computer-cached',
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        text: 'Cached draft visible immediately',
+        attachments: [],
+        revision: 2,
+        updatedAt: 800,
+      },
+      { immediate: true },
+    );
+
+    const slowRemoteGet = createDeferred<{
+      sessionKey: string;
+      draft: ComposerDraftRecord | null;
+      revision: number;
+    }>();
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return slowRemoteGet.promise;
+      return { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, applied: true, revision: 3, draft: null };
+    }) as unknown as RemoteInvoke;
+
+    const ack = vi.fn();
+    const batch = stageIncomingShareBatch([sharedLink], ack, 'slow-cached-share')!;
+    selectIncomingShareDestination(batch.id, 'new', {
+      deviceId: 'computer-cached',
+      name: 'Cached Computer',
+    });
+
+    await act(async () => {
+      root.render(
+        <NewSessionShareDraftHarness
+          initialDeviceId="computer-cached"
+          invoke={invoke}
+          onTextChange={(value) => { latestText = value; }}
+          onPendingChange={(pending) => { latestPending = pending; }}
+          controlsRef={controlsRef}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    expect(latestText).toBe('Cached draft visible immediately');
+    expect(latestPending).toBe(true);
+    expect(ack).not.toHaveBeenCalled();
+
+    let submittedBeforeHydration: string | null = null;
+    await act(async () => {
+      submittedBeforeHydration = controlsRef.current?.attemptCreate() ?? null;
+    });
+    expect(submittedBeforeHydration).toBeNull();
+
+    await act(async () => {
+      slowRemoteGet.resolve({
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        revision: 2,
+        draft: {
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          text: 'Cached draft visible immediately',
+          attachments: [],
+          revision: 2,
+          updatedAt: 800,
+          sourceDeviceId: 'desktop-cached',
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(ack).toHaveBeenCalledOnce();
+    expect(latestPending).toBe(false);
+    expect(latestText).toBe(`Cached draft visible immediately\n\n${sharedLink.value}`);
+
+    let submittedAfterHydration: string | null = null;
+    await act(async () => {
+      submittedAfterHydration = controlsRef.current?.attemptCreate() ?? null;
+    });
+    expect(submittedAfterHydration).toBe(`Cached draft visible immediately\n\n${sharedLink.value}`);
+  });
+
+  it('releases the pending create gate if share consumption is rejected by attachment limits', async () => {
+    let latestPending = false;
+    let latestError: string | null = null;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, revision: 1, draft: null };
+      }
+      return { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, applied: true, revision: 2, draft: null };
+    }) as unknown as RemoteInvoke;
+
+    const ack = vi.fn();
+    const batch = stageIncomingShareBatch([sharedFile], ack, 'overflow-share')!;
+    selectIncomingShareDestination(batch.id, 'new', { deviceId: 'computer-a', name: 'Computer A' });
+
+    await act(async () => {
+      root.render(
+        <NewSessionShareDraftHarness
+          initialDeviceId="computer-a"
+          attachmentCount={MOBILE_MAX_ATTACHMENTS}
+          invoke={invoke}
+          onTextChange={() => undefined}
+          onPendingChange={(pending) => { latestPending = pending; }}
+          onErrorChange={(message) => { latestError = message; }}
+        />,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(ack).not.toHaveBeenCalled();
+    expect(latestError).toBe('composer.upload.maxAttachments');
+    expect(latestPending).toBe(false);
   });
 
   it('persists shared text immediately across leave and cold remount without typing', async () => {
@@ -644,21 +776,5 @@ describe('new session incoming share draft persistence', () => {
 
     expect(ack).toHaveBeenCalledOnce();
     expect(latestText).toBe(`Updated A draft\n\n${sharedLink.value}`);
-  });
-
-  it('wires useIncomingShareComposer after device-switch clear and draft hydration with syncFirstMessage in new.tsx', () => {
-    const source = readFileSync(resolve(process.cwd(), 'app/sessions/new.tsx'), 'utf8');
-    const clearIndex = source.indexOf('const prevSyncedDeviceIdRef = useRef');
-    const syncedDraftIndex = source.indexOf('const syncedComposerDraft = useSyncedComposerDraft');
-    const shareIndex = source.indexOf('useIncomingShareComposer({');
-    expect(clearIndex).toBeGreaterThan(-1);
-    expect(syncedDraftIndex).toBeGreaterThan(clearIndex);
-    expect(shareIndex).toBeGreaterThan(syncedDraftIndex);
-
-    const shareBlock = source.slice(shareIndex, shareIndex + 900);
-    expect(shareBlock).toContain('isNewSessionIncomingShareReady');
-    expect(shareBlock).toContain('draftHydrated: syncedComposerDraft.hydrated');
-    expect(shareBlock).toContain('syncFirstMessage:');
-    expect(shareBlock).toContain('syncText(value, { immediate: true })');
   });
 });
