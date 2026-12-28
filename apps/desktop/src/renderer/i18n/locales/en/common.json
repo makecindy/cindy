@@ -15338,6 +15338,7 @@
       "hideFailed": "Couldn’t change whether the buddy is hidden.",
       "moreActions": "More actions for {{name}}",
       "viewIcons": "Avatars",
+      "viewCompact": "Compact list",
       "showCollapsedTeammateAvatars": "Show avatars when collapsed",
       "sectionExpand": "Expand buddies",
       "showLess": "Show less",
