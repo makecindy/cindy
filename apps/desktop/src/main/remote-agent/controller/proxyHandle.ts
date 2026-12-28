@@ -524,10 +524,13 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     if (remoteTasks.length > 0 || (typeof state.pendingWake === 'number' && state.pendingWake > 0)) {
       state = { ...state, backgroundTasks: [], pendingWake: 0 };
     }
-    return remoteTasks.map((task) => {
-      const isNonSubagent = task.taskType === 'local_bash' || task.taskType === 'local_workflow';
+    return remoteTasks.flatMap((task) => {
       const provider = task.provider ?? started.agentKind;
-      return {
+      if (provider === 'pi' && task.taskType === 'pi_subagent') {
+        return [];
+      }
+      const isNonSubagent = task.taskType === 'local_bash' || task.taskType === 'local_workflow';
+      return [{
         type: 'agent_task_update',
         source: eventSource,
         data: {
@@ -548,7 +551,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
               }
             : {}),
         },
-      };
+      }];
     });
   };
 

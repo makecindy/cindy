@@ -1219,7 +1219,10 @@ describe('remote codex usage segment run scoping', () => {
 });
 
 describe('shared provider revocation during continuation and background tasks', () => {
-  function remoteSubagentFixture(localTasks: Array<{ taskId: string; taskType?: string; title?: string }> = []) {
+  function remoteSubagentFixture(
+    localTasks: Array<{ taskId: string; taskType?: string; title?: string }> = [],
+    agentKind: 'claude-code' | 'pi' = 'claude-code',
+  ) {
     const onUnsettled = vi.fn();
     let currentClient!: RemoteAgentRunClient;
     const deliver = (item: unknown) => currentClient.onData(Buffer.from(JSON.stringify(item) + '\n'), false);
@@ -1262,8 +1265,8 @@ describe('shared provider revocation during continuation and background tasks', 
       client: currentClient,
       link,
       started: {
-        id: 'claude-remote-1',
-        agentKind: 'claude-code',
+        id: `${agentKind}-remote-1`,
+        agentKind,
         model: 'claude-opus-4-6',
         shadowDir: '',
         methods: [],
@@ -1279,7 +1282,7 @@ describe('shared provider revocation during continuation and background tasks', 
     const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
     const session = new Session({
       id: randomUUID(),
-      agentKind: 'claude-code',
+      agentKind,
       workDir: os.tmpdir(),
       handle: controller.handle,
       capabilities: {} as never,
@@ -1292,8 +1295,8 @@ describe('shared provider revocation during continuation and background tasks', 
       currentClient = makeClient();
       controller.onReconnected(
         {
-          id: 'claude-remote-2',
-          agentKind: 'claude-code',
+          id: `${agentKind}-remote-2`,
+          agentKind,
           model: 'claude-opus-4-6',
           shadowDir: '',
           methods: [],
@@ -1579,6 +1582,75 @@ describe('shared provider revocation during continuation and background tasks', 
       expect(fDetach.seen.filter((e) => e.type === 'agent_task_update')).toEqual([]);
     } finally {
       await fDetach.session.close();
+    }
+  });
+
+  it('clears connection-local activity without failing durable pi_subagent runs on unreachable close or access-revoked', async () => {
+    const fUnreachable = remoteSubagentFixture([{ taskId: 'local-keep', taskType: 'local_bash' }], 'pi');
+    try {
+      fUnreachable.deliver({
+        t: 'state',
+        state: {
+          turnRunning: false,
+          pendingWake: 1,
+          backgroundTasks: [
+            { taskId: 'pi-durable-1', taskType: 'pi_subagent', toolUseId: 'pi-durable-1', provider: 'pi' },
+            { taskId: 'pi-bash-1', taskType: 'local_bash', toolUseId: 'bash-tool-1', provider: 'pi' },
+          ],
+        },
+      });
+      expect(fUnreachable.controller.isQuiet()).toBe(false);
+
+      fUnreachable.deliver({ t: 'closed', reason: 'unreachable' });
+      await vi.waitFor(() =>
+        expect(fUnreachable.seen.some((e) => e.type === 'error' && (e.data as { reason?: string }).reason === 'remote_agent_lost')).toBe(true),
+      );
+
+      expect(fUnreachable.controller.handle.listBackgroundTasks?.()).toEqual([{ taskId: 'local-keep', taskType: 'local_bash' }]);
+      expect(fUnreachable.controller.handle.countPendingWakeContinuations?.()).toBe(0);
+      expect(fUnreachable.controller.isQuiet()).toBe(true);
+      expect(fUnreachable.seen.filter((e) => e.type === 'agent_task_update').map((e) => e.data)).toEqual([
+        expect.objectContaining({
+          taskId: 'pi-bash-1',
+          taskType: 'local_bash',
+          status: 'failed',
+        }),
+      ]);
+    } finally {
+      await fUnreachable.session.close();
+    }
+
+    const fRevoked = remoteSubagentFixture([], 'pi');
+    try {
+      expect(await fRevoked.session.send('run durable pi subagent')).toMatchObject({ accepted: true });
+      fRevoked.deliver({
+        t: 'state',
+        state: {
+          turnRunning: false,
+          pendingWake: 1,
+          backgroundTasks: [
+            { taskId: 'pi-durable-2', taskType: 'pi_subagent', toolUseId: 'pi-durable-2' },
+          ],
+        },
+      });
+      fRevoked.deliver({
+        t: 'event',
+        event: { type: 'done', source: 'pi', turnContinuationId: 21, data: { status: 'completed' } },
+      });
+      await vi.waitFor(() => expect(fRevoked.seen.some((e) => e.turnContinuationId === 21)).toBe(true));
+
+      fRevoked.deliver({ t: 'closed', reason: 'access-revoked' });
+      await vi.waitFor(() =>
+        expect(fRevoked.seen.some((e) => e.type === 'done' && e.turnContinuationId === undefined)).toBe(true),
+      );
+
+      expect(fRevoked.controller.handle.listBackgroundTasks?.()).toEqual([]);
+      expect(fRevoked.controller.handle.countPendingWakeContinuations?.()).toBe(0);
+      expect(fRevoked.controller.isQuiet()).toBe(true);
+      expect(fRevoked.session.getTurnContinuationCancellationReason(21)).toBe('bridge_aborted');
+      expect(fRevoked.seen.filter((e) => e.type === 'agent_task_update')).toEqual([]);
+    } finally {
+      await fRevoked.session.close();
     }
   });
 });
