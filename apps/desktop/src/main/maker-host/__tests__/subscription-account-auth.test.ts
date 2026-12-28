@@ -204,6 +204,33 @@ describe('independent subscription account credentials', () => {
       expect(fastTarget('grok-a')).toBeUndefined();
     },
   );
+  it('does not restore old Fast membership while reconnect is deleting the cache', async () => {
+    const id = 'grok-a';
+    putToken(id, 'fake-old');
+    respondModels('grok-4.7', 'grok-4.7-build-fast');
+    expect(await refreshSubscriptionAccountModels(id)).toBe(true);
+    expect(fastTarget(id)).toBe('xai/grok-4.7-build-fast');
+    state.login.mockImplementation(async opts => {
+      opts.persist({ access_token: 'fake-new' });
+      state.generation++;
+      return { ok: true };
+    });
+    const remove = fsp.rm;
+    let loading!: Promise<boolean>;
+    const removal = vi.spyOn(fsp, 'rm').mockImplementationOnce(async (file, options) => {
+      loading = loadAccountXaiModelsFromDiskCache(() => true);
+      await remove(file, options);
+    });
+    try {
+      expect((await loginSubscriptionAccount(id, () => true)).ok).toBe(true);
+      expect(await loading).toBe(false);
+      state.fetch.mockRejectedValue(new Error('offline'));
+      expect(await refreshSubscriptionAccountModels(id)).toBe(false);
+      expect(fastTarget(id)).toBeUndefined();
+    } finally {
+      removal.mockRestore();
+    }
+  });
   it.each(['grok'])('%s reconnect failure cannot reuse the previous account models', async kind => {
     const id = `${kind}-a`, peer = `${kind}-b`;
     putToken(id, 'fake-old'); putToken(peer, 'fake-peer');
