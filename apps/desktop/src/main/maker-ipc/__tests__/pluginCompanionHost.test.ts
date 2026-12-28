@@ -3,6 +3,7 @@ import { botReadIdentityKey } from '../../../shared/botReadStateStorage.js';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  list: vi.fn(),
   sources: [] as Array<Record<string, unknown>>,
   activities: new Map<string, Record<string, unknown>>(),
   delegated: new Map<string, Array<Record<string, unknown>>>(),
@@ -12,7 +13,11 @@ const mocks = vi.hoisted(() => ({
   clearedAt: null as number | null,
 }));
 vi.mock('../../localDb/ipc/bots.js', () => ({
-  listBotRemoteResourceSources: async () => mocks.sources,
+  listBotRemoteResourceSources: async () => { mocks.list(); return mocks.sources; },
+  readVisibleBotCanonicalIdentity: async (id: string) => {
+    const item = mocks.sources.find(source => source.id === id);
+    return item ? { id: item.canonicalSessionId, name: item.name } : null;
+  },
   mergeHostReadPositions: (positions: Map<string, number>) => positions,
 }));
 vi.mock('../../localDb/ipc/botRemoteResourceProjection.js', () => ({
@@ -23,6 +28,7 @@ vi.mock('../../localDb/ipc/botRemoteResourceProvider.js', () => ({
     [source.id, [mocks.activities.get(source.id), ...(mocks.delegated.get(source.id) ?? [])].filter(Boolean)])),
 }));
 vi.mock('../../companion-cloud/homes.js', () => ({
+  isCompanionShadowed: (id: string) => id === 'shadow',
   companionHomes: { isHomeHere: (id: string) => !mocks.away.has(id), snapshot: () => mocks.view },
 }));
 vi.mock('../../companion-cloud/hostCore.js', () => ({
@@ -482,8 +488,12 @@ it('lists every changed file for a plugin and says how much is left out', async 
 });
 
 it('only resolves canonical sessions for visible local companions', async () => {
-  mocks.sources = [source('ada')];
+  mocks.list.mockClear();
+  mocks.sources = [source('ada'), source('far'), source('shadow')];
   const host = createPluginCompanionHost(deps());
   expect(await host.localIdentity('ada', vi.fn())).toMatchObject({ id: 'ada-main' });
-  await expect(host.localIdentity('far', vi.fn())).rejects.toMatchObject({ code: 'TARGET_UNAVAILABLE' });
+  for (const id of ['far', 'shadow', 'missing']) {
+    await expect(host.localIdentity(id, vi.fn())).rejects.toMatchObject({ code: 'TARGET_UNAVAILABLE' });
+  }
+  expect(mocks.list).not.toHaveBeenCalled();
 });

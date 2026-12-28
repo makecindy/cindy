@@ -2,7 +2,8 @@ import { createCompanionLiveReadCore } from './companionLiveReadCore.js';
 import type { PluginCompanionAdapter } from '../cindy-brain/pluginCompanionSlot.js';
 import type { BotReadIdentity } from '../../shared/botReadStateStorage.js';
 import { isSingleBotAvatarGrapheme } from '../../shared/botAvatarValue.js';
-import { listBotRemoteResourceSources, mergeHostReadPositions } from '../localDb/ipc/bots.js';
+import { listBotRemoteResourceSources, readVisibleBotCanonicalIdentity, mergeHostReadPositions } from '../localDb/ipc/bots.js';
+import { companionHomes, isCompanionShadowed } from '../companion-cloud/homes.js';
 import { rosterBotActivityCandidates } from '../localDb/ipc/botRemoteResourceProvider.js';
 import { companionAvatarThumbnail } from '../agent-island/companionIdentity.js';
 import { createCompanionLiveLocalCore } from './companionLiveLocalCore.js';
@@ -171,8 +172,10 @@ export function createPluginCompanionHost(deps: PluginCompanionHostDeps) {
   return {
     ...adapter,
     async localIdentity(id: string, guard: () => void) {
-      const source = (await localSources(guard)).find(item => item.id === id) ?? unavailable();
-      return { id: source.canonicalSessionId ?? unavailable(), name: source.name };
+      const identity = await readVisibleBotCanonicalIdentity(id);
+      guard();
+      if (!identity || isCompanionShadowed(id) || !companionHomes.isHomeHere(id)) return unavailable();
+      return identity;
     },
     serveRemote: createCompanionLiveReadCore({ localView, localReply, localHistory, invalid }),
   };

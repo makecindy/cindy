@@ -302,6 +302,7 @@ import {
   setBotProfileAvatar,
   updateBotProfile as updateStoredBotProfile,
   getBotRemoteResourceSource,
+  readVisibleBotCanonicalIdentity,
   listBotRemoteResourceSources,
   prepareImportedBotInvitation,
   reconcileBotProfileFolder,
@@ -659,6 +660,44 @@ it('rejects an incomplete config sync list through the registered skill IPC with
     await expect(list({}, 'bot-1')).resolves.toEqual([]);
     await expect(syncList({}, 'bot-1')).rejects.toThrow('Could not list personal skills');
   } finally { fault.mockRestore(); }
+});
+
+it.each([true, false])('leaves an unprovisioned directory untouched (history=%s)', async (history) => {
+  const real = await vi.importActual<typeof import('../../../maker-ipc/botDefaultProvisioning')>(
+    '../../../maker-ipc/botDefaultProvisioning');
+  vi.mocked(provisionDefaultBot).mockImplementation(real.provisionDefaultBot);
+  h.ownerScopeKey = `model-read-${history}:1`;
+  const receipt = appSessionState.ownerScopedUserDataPath('bots', '.initial-companion');
+  const db = h.sqlite!;
+  if (!history) db.exec('DELETE FROM bot_profiles');
+  const invitation = await import('../../../maker-ipc/botInvitation');
+  const queued = vi.spyOn(invitation, 'queueBotInvitation').mockImplementation(() => {});
+  try {
+    const changes = () => db.prepare('SELECT total_changes()').pluck().get();
+    const before = changes();
+    expect(existsSync(receipt)).toBe(false);
+    await expect(readVisibleBotCanonicalIdentity('cindy-default')).resolves.toBeNull();
+    expect(changes()).toBe(before);
+    expect(existsSync(receipt)).toBe(false);
+    expect(queued).not.toHaveBeenCalled();
+    expect(provisionDefaultBot).not.toHaveBeenCalled();
+  } finally {
+    queued.mockRestore();
+  }
+});
+
+it('reads the authoritative canonical link without repairing the profile mirror', async () => {
+  const { session } = await createBotCanonicalSession({ botId: 'bot-1', expectedProfileVersion: 1, expectedCanonicalSessionId: null });
+  const db = h.sqlite!;
+  db.exec('UPDATE bot_profiles SET canonical_session_id = NULL');
+  const changes = () => db.prepare('SELECT total_changes()').pluck().get();
+  const before = changes();
+  await expect(readVisibleBotCanonicalIdentity('bot-1')).resolves.toMatchObject({ id: session.id });
+  await expect(readVisibleBotCanonicalIdentity('missing')).resolves.toBeNull();
+  expect(changes()).toBe(before);
+  db.exec("UPDATE bot_profiles SET status = 'archived'");
+  await expect(readVisibleBotCanonicalIdentity('bot-1')).resolves.toBeNull();
+  expect(provisionDefaultBot).not.toHaveBeenCalled();
 });
 
 describe('Bot project ownership IPC', () => {

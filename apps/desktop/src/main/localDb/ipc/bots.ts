@@ -552,6 +552,25 @@ async function provisionDefaultBotForList(
   owner.assertCurrent();
 }
 
+export async function readVisibleBotCanonicalIdentity(botId: string) {
+  const owner = captureBotOperationOwner();
+  const rows = await getDbClient().drizzle.select({
+    id: sessions.id,
+    name: botProfiles.displayName,
+    hiddenAt: botProfiles.hiddenAt,
+    status: botProfiles.status,
+    sessionStatus: sessions.status,
+  }).from(botProfiles)
+    .innerJoin(botSessionLinks, eq(botSessionLinks.botId, botProfiles.id))
+    .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
+    .where(and(eq(botProfiles.id, botId), isNull(botProfiles.hiddenAt), eq(botSessionLinks.role, 'canonical')))
+    .limit(2);
+  owner.assertCurrent();
+  const [row] = rows;
+  return rows.length === 1 && row && row.sessionStatus !== 'deleted' && isBotVisibleRemotely(row)
+    ? { id: row.id, name: row.name } : null;
+}
+
 export async function listBotRemoteResourceSources(): Promise<BotRemoteResourceSource[]> {
   const owner = captureBotOperationOwner();
   const client = getDbClient();
