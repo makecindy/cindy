@@ -11411,8 +11411,8 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
             ...fakeAdapter,
             output: {
               kind: 'chunked-text',
+              im: mocks.feishuIm as unknown as ChannelIM,
               beginReply: vi.fn(async () => undefined),
-              sendChunk: vi.fn(async () => undefined),
               commitFinal: chunkedCommitFinal,
             },
           }
