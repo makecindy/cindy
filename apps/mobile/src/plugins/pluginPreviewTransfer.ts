@@ -9,7 +9,7 @@ export type PreviewReader = (
   url: string, offset: number, revision?: string, options?: PluginPreviewReadOptions, signal?: AbortSignal,
 ) => Promise<PluginPageFetchResult>;
 
-export interface PreviewBytes { expected?: number; received?: number; cached?: number; transferred?: number }
+export interface PreviewBytes { expected?: number; received?: number; cached?: number; transferred?: number; size?: number }
 
 const maxCacheBytes = 16 * 1024 * 1024;
 const cache = new Map<string, { sha256: string; bytes: Uint8Array }>();
@@ -38,7 +38,7 @@ function join(chunks: Uint8Array[], size: number) {
   return bytes;
 }
 
-export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: string; pluginId: string }) {
+export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: string; pluginId: string; keepTrying?: boolean }) {
   const owner = getMobileAuthOwner();
   const queue = createFileReadQueue();
   let nextLane = 0;
@@ -56,7 +56,7 @@ export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: s
         check();
         return revision ? read(url, offset, revision, undefined, signal)
           : read(url, 0, undefined, { revalidate: true, acceptGzip: true, ...(hit && { ifSha256: hit.sha256 }) }, signal);
-      }, { maxAttempts: 2, shouldRetry: () => !signal.aborted });
+      }, { maxAttempts: scope?.keepTrying ? Infinity : 2, shouldRetry: () => !signal.aborted });
       check();
       if (!part || typeof part.revision !== 'string' || !part.revision || typeof part.base64 !== 'string' ||
           !/^[a-z]+\/[a-z0-9.+-]+$/.test(part.mime) || part.base64.length > 65536 ||
@@ -75,6 +75,7 @@ export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: s
     }
     const total = first.transferSize;
     if (total !== undefined && (!Number.isSafeInteger(total) || total < 0 || total > limit)) throw invalid();
+    if (total) onBytes?.({ size: total });
     const gzip = first.encoding === 'gzip' ? new Inflate({ windowBits: 31 }) : undefined;
     const chunks: Uint8Array[] = [];
     let length = 0;
@@ -98,6 +99,7 @@ export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: s
       more = part.nextOffset !== undefined;
       if (offset > limit || (more && (part.nextOffset !== offset || !chunk.length)) ||
           (total !== undefined && (offset > total || more !== (offset < total)))) throw invalid();
+      if (total === undefined) onBytes?.({ size: chunk.length });
       if (gzip) {
         if (!gzip.push(chunk, !more) || gzip.err) throw invalid();
         const decoded = length - reported;
@@ -117,7 +119,8 @@ export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: s
         const parts = [];
         for (let start = offset; start < total && parts.length < 3; start += stride)
           parts.push(request(start, first.revision));
-        for (const part of await Promise.all(parts)) append(part);
+        for (const part of parts) void part.catch(() => {});
+        for (const part of parts) append(await part);
       }
     }
     check();
