@@ -14872,6 +14872,12 @@
       "terminateConfirmDescription": "This force-stops the Agent process. Every session using this process will be interrupted; send another message in an affected session to start an Agent again.",
       "terminated": "Stopped the {{name}} process",
       "terminateFailed": "Couldn't stop this process — it may have already exited. The list updates with the next sample.",
+      "running": "Running",
+      "idle": "Idle",
+      "shared": "Shared services",
+      "openSession": "Open session",
+      "unavailable": "Session unavailable",
+      "trend": "5 min peaks",
       "sessionDetail": "Session: {{title}}"
     }
   },
@@ -25506,6 +25512,8 @@
       "usageDiagnosisAgentDescription": "This creates a new session and fills the input with stats and transcript indexes. It will not send automatically.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "Plugin engine",
       "usageDiagnosisCancel": "Cancel",
       "usageCurrentCount": "Current version, 30 days",
       "usageTotalCount": "Last 30 days",

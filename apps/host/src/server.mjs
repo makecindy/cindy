@@ -857,7 +857,7 @@ export function createHostServer(input) {
         ) : undefined;
         const avatarEdit = (url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL)
           || url.pathname === hostIpcPath('maker:chat-server:manage')) && isTrustedNativeClient();
-        const pluginAppCall = url.pathname === hostIpcPath('plugin-ui:views') && isTrustedNativeClient();
+        const pluginAppCall = ['plugin-ui:views', 'plugin-ui:actions'].some(name => url.pathname === hostIpcPath(name)) && isTrustedNativeClient();
         const body = await readJson(request, desktopUploadLimit(url.pathname, isTrustedNativeClient)
           ?? (avatarEdit ? PROFILE_UPDATE_BODY_LIMIT : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096
             : pluginAppCall ? 4 * 1024 * 1024 + 65536 : undefined));

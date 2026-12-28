@@ -14824,6 +14824,12 @@
       "terminateConfirmDescription": "Proses Agent ini akan dihentikan paksa; semua tugas yang memakainya akan terputus. Kirim pesan lagi di salah satu tugas yang terdampak untuk memulai Agent kembali saat dibutuhkan.",
       "terminated": "Proses {{name}} dihentikan",
       "terminateFailed": "Proses ini tidak bisa dihentikan; mungkin sudah keluar sendiri. Daftar akan diperbarui pada pengambilan sampel berikutnya.",
+      "running": "Berjalan",
+      "idle": "Menganggur",
+      "shared": "Layanan bersama",
+      "openSession": "Buka tugas",
+      "unavailable": "Tugas tidak tersedia",
+      "trend": "Puncak 5 menit",
       "sessionDetail": "Tugas: {{title}}"
     }
   },
@@ -25433,6 +25439,8 @@
       "usageDiagnosisAgentDescription": "Tugas baru akan dibuat, dan statistik serta indeks obrolan diisi ke kolom input; tidak terkirim otomatis.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "Mesin plugin",
       "usageDiagnosisCancel": "Batal",
       "usageCurrentCount": "Versi saat ini, 30 hari",
       "usageTotalCount": "Penggunaan 30 hari terakhir",

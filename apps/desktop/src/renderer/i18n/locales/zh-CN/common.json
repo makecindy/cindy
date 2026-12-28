@@ -14773,6 +14773,12 @@
       "terminateConfirmDescription": "将强制终止该 Agent 进程，使用该进程的所有任务都会中断；之后在任一受影响任务里继续发消息，即可按需重新启动 Agent。",
       "terminated": "已终止 {{name}} 进程",
       "terminateFailed": "无法终止该进程，它可能已自行退出；列表会随下一次采样自动更新",
+      "running": "运行中",
+      "idle": "空闲",
+      "shared": "共享服务",
+      "openSession": "打开任务",
+      "unavailable": "任务已不可用",
+      "trend": "近 5 分钟峰值",
       "sessionDetail": "任务：{{title}}"
     }
   },
@@ -25331,6 +25337,8 @@
       "usageDiagnosisAgentDescription": "会创建一个新任务，并把统计信息和对话索引填入输入框，不会自动发送。",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "插件引擎",
       "usageDiagnosisCancel": "取消",
       "usageCurrentCount": "当前版本 30 天",
       "usageTotalCount": "近 30 天使用",
