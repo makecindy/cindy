@@ -1,4 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPromptRecommendationCore } from '../../maker-ipc/promptRecommendationCore.js';
+import { generatePromptPredictionCore } from '../../maker-ipc/promptPredictionCore.js';
+
+let predictionRow: Record<string, unknown>;
+vi.mock('../../localDb/client/current.js', () => ({
+  getDbClient: () => ({
+    drizzle: {
+      select: () => ({ from: () => ({ where: () => Object.assign([predictionRow], { limit: () => [predictionRow] }) }) }),
+    },
+  }),
+}));
+vi.mock('../../localDb/latestMessageText.js', () => ({
+  regenerateTitleMaterial: async () => ({ recent: [{ role: 'assistant', text: 'Done' }] }),
+}));
+
 const usageSink = vi.hoisted(() => ({ record: vi.fn(async () => {}), close: vi.fn(), begin: vi.fn() }));
 const utilityLog = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn() }));
 vi.mock('../../logger.js', async (original) => {
@@ -28,7 +43,10 @@ const acquireAccount = vi.hoisted(() => vi.fn(async (): Promise<import('../../su
 const poolMembership = vi.hoisted(() => ({ provider: 'pool-a' }));
 const projectedCatalog = vi.hoisted(() => vi.fn<() => import('@cindy/model-providers').Catalog | undefined>());
 vi.mock('../../subscription-accounts/placement.js', () => ({ accountProviderId: () => poolMembership.provider }));
-vi.mock('../../subscription-accounts/runtime.js', () => ({ acquireSubscriptionAccount: acquireAccount }));
+vi.mock('../../subscription-accounts/runtime.js', () => ({
+  acquireSubscriptionAccount: acquireAccount,
+  readLegacySubscriptionBelowReserve: vi.fn(async () => undefined),
+}));
 vi.mock('../../maker-host/createDesktopProviderService.js', async () => {
   const { getActiveCatalog } = await import('../../maker-host/active-catalog.js');
   return { getDesktopSelectableCatalog: () => projectedCatalog() ?? getActiveCatalog() };
@@ -1173,6 +1191,63 @@ describe('utility one-shot candidates', () => {
       expect(utilityLog.warn).not.toHaveBeenCalled();
       expect(utilityLog.debug).toHaveBeenCalledExactlyOnceWith('utility text chain stopped', { stopped: 'caller_signal', attempts: 1 });
     });
+
+    it.each(['auth skip', 'catalog dispatch', 'profile dispatch', '429 backoff'])(
+      'refreshes prediction material after a session write during %s', async stage => {
+        vi.useFakeTimers();
+        predictionRow = {
+          source: 'desktop', agentKind: 'codex', status: 'active', workingDir: null,
+          updatedAt: 200, lastTurnEndedAt: 200,
+        };
+        const write = () => { predictionRow = { ...predictionRow, updatedAt: 201 }; };
+        const maker = makerMock(false);
+        chainState.source = 'auto';
+        chainState.refs.length = 1;
+        if (stage === 'auth skip') {
+          chainState.refs.unshift('codex-gpt-5.4-mini');
+          vi.mocked(maker.getAgentAuthState).mockImplementationOnce(async () => {
+            write();
+            return { authenticated: false, errorReason: 'no_key' };
+          });
+        }
+        if (stage === 'profile dispatch') {
+          chainState.refs = ['litellm-gpt-5.4-mini'];
+          readKey.mockReturnValue('test-key');
+        }
+        const backoff = stage === '429 backoff';
+        if (backoff) fetchMock.mockResolvedValueOnce(new Response('Slow down', { status: 429 }) as never);
+        fetchMock.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'Continue' } }] }) as never);
+        const ports = { ownerScope: () => ownerState.key, stopped: () => false };
+        let checks = 0;
+        const core = createPromptRecommendationCore({
+          ...ports, drain: async () => {},
+          generate: params => generatePromptPredictionCore(params, {
+            ...ports, locale: () => 'en', models: () => [], current: () => true,
+            request: (prompt, options) => requestUtilityText(maker, prompt, {
+              ...options,
+              beforeDispatch: async route => {
+                checks++;
+                if (stage === 'catalog dispatch' && checks === 2) write();
+                if (stage === 'profile dispatch' && checks === 3) write();
+                return options.beforeDispatch!(route);
+              },
+            }),
+          }),
+        });
+        const request = { sessionId: stage, agentKind: 'codex', turnGen: 1, completionRevision: 200 };
+        const first = core.predict(request);
+        await vi.advanceTimersByTimeAsync(0);
+        if (backoff) {
+          expect(fetchMock).toHaveBeenCalledOnce();
+          write();
+        }
+        await vi.advanceTimersByTimeAsync(1500);
+        await expect(first).resolves.toEqual({ prompt: null, retryable: true });
+        expect(fetchMock).toHaveBeenCalledTimes(backoff ? 1 : 0);
+        await expect(core.predict(request)).resolves.toEqual({ prompt: 'Continue' });
+        expect(fetchMock).toHaveBeenCalledTimes(backoff ? 2 : 1);
+      },
+    );
 
     it.each([0, 1])('does not report exhausted candidates when the caller stops before dispatch after %i checks', async allowed => {
       const beforeDispatch = vi.fn(async () => false);

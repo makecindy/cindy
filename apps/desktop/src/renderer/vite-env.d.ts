@@ -709,6 +709,7 @@ interface AuthStateChangePayload {
   /** 持久凭证库(safeStorage)连续多个刷新周期不可用(#1687);旧版 main 不带此字段。 */
   credentialStoreUnavailable?: boolean;
   recoveringSession?: boolean;
+  localSessionBlock?: 'other-instance' | 'unavailable';
 }
 
 /**
@@ -1398,6 +1399,7 @@ interface ElectronAPI {
   pageZoomOut: () => Promise<{ ok: true; zoomFactor: number }>;
   pageZoomReset: () => Promise<{ ok: true; zoomFactor: number }>;
   accessibilitySupport: import('../shared/accessibilitySupport').AccessibilitySupportBridge;
+  composerClipboard: import('../shared/composerClipboard').ComposerClipboardBridge;
   /** Device screens of another computer shown inside this window (sidebar tab). */
   liveScreenEmbed?: import('../shared/remoteDesktopViewer').LiveScreenEmbedBridge;
   liveScreenRelay?: import('../shared/liveScreenView').LiveScreenRelayBridge;
@@ -2661,6 +2663,7 @@ interface ElectronAPI {
     /** 持久凭证库(safeStorage)连续多个刷新周期不可用(#1687)。 */
     credentialStoreUnavailable?: boolean;
     recoveringSession?: boolean;
+    localSessionBlock?: 'other-instance' | 'unavailable';
     /** Client mode only: why the Host serving this window did not start (shared/hostStartFailure.ts). */
     hostUnavailable?: { reason: string } | null;
   }>;
@@ -4430,6 +4433,7 @@ interface ElectronAPI {
       }>;
       error?: string;
     }>;
+    getIdleSkills: () => Promise<import('../shared/idleSkills').IdleSkillsResult>;
     getUsageSummary: (params: {
       name: string;
       mdPath?: string;
@@ -5477,6 +5481,9 @@ interface ElectronAPI {
     addProject: (
       directory: string,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
+    removeProject?: (
+      directory: string,
+    ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     /** Official X assignment, compared with the caller's last observed value. */
     setXCompanion: (botId: string | null, expectedBotId: string | null) =>
       Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
@@ -6041,6 +6048,7 @@ interface ElectronAPI {
       touchUserSend: (id: string, atMs: number | undefined, owner: import('../shared/dataOwnerPush').DataOwnerPushStamp) => Promise<void>;
       /** 置顶段切到卡片模式才生成/回填任务摘要。 */
       setPinnedCardSummaries: (enabled: boolean) => Promise<void>;
+      recap?: (request: import('../shared/sessionRecap').SessionRecapRequest) => Promise<import('../shared/sessionRecap').SessionRecapResult>;
       /** interrupted-turn-resume:「疑似中断」(startedAt > endedAt)的 active 会话 id。 */
       interruptedPending: () => Promise<string[]>;
       interruptedAwaitingAnswer?: () => Promise<import('../shared/interruptedTurn').InterruptedAwaitingAnswer[]>;

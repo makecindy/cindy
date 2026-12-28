@@ -22,8 +22,8 @@ sources:
   - "apps/mobile/src/widgets/usageWidgetSync.ts"
   - "apps/mobile/plugins/usage-widgets/ComputerIntent.swift"
   - "apps/mobile/plugins/usage-widgets/UsageWidgetModel.swift"
-verified: 2026-12-18
-verifiedRevision: 6a2a51f2eceb5716561431759e8922a69b1bc391
+verified: 2026-12-26
+verifiedRevision: 587b12856a46a1751a43aa2e54ccada397d88290
 ---
 
 先在 **设置 → 模型供应商** 里分别连接来源，确认每个来源至少有一个可用模型。
@@ -31,6 +31,8 @@ verifiedRevision: 6a2a51f2eceb5716561431759e8922a69b1bc391
 1. 从设置进入 **智能路由**，新建模型组，取一个容易在任务中认出的名字。
 2. 添加候选模型或来源，查看每个成员对应的账号、设备和模型。按界面提供的模式设置选择顺序。
 3. 在新任务的模型选择器中选中该组，发一条短消息。要固定使用某个模型时，可以在任务里直接选择它。
+
+如果提示智能路由已在别处更改，本次修改还没有保存。请核对窗口中刷新的设置，再次提交输入框里的内容。开关和选项需要重新选择。
 
 在电脑上，如果提示未能确认智能路由设置，先打开任务检查当前模型和所选的组。若消息已出现在对话中，无需重发。解除路由失败时，选择器会保留原来的组，确认电脑在线后可以再试。
 
