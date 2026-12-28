@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { isDefaultDraftSessionTitle, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 
 import {
@@ -186,21 +186,24 @@ function getShownTitle(sessionId: string | null | undefined, deviceId?: string):
   return entry?.pending?.title ?? entry?.title;
 }
 
+function subscribeTitle(listener: () => void, sessionId: string, deviceId?: string): () => void {
+  startDmTopicTitleSync();
+  const entry = entryFor(sessionId, deviceId);
+  entry.listeners.add(listener);
+  return () => {
+    entry.listeners.delete(listener);
+    releaseEntry(entry);
+  };
+}
+
 function useTitleStore(
   select: typeof getShownTitle,
   sessionId: string | null | undefined,
   deviceId?: string,
 ): string | undefined {
-  const subscribe = useCallback((listener: () => void) => {
-    if (!sessionId) return () => {};
-    startDmTopicTitleSync();
-    const entry = entryFor(sessionId, deviceId);
-    entry.listeners.add(listener);
-    return () => {
-      entry.listeners.delete(listener);
-      releaseEntry(entry);
-    };
-  }, [deviceId, sessionId]);
+  const subscribe = useCallback((listener: () => void) => (
+    sessionId ? subscribeTitle(listener, sessionId, deviceId) : () => {}
+  ), [deviceId, sessionId]);
   return useSyncExternalStore(subscribe, () => select(sessionId, deviceId));
 }
 
@@ -227,13 +230,33 @@ export function useConfirmedDmTopicTitle(sessionId: string | null | undefined, d
   return title;
 }
 
-export function useListedDmTopicTitle(sessionId: string, deviceId: string | undefined, listedTitle: string): string {
-  const title = useTitleStore(getShownTitle, sessionId, deviceId);
+export function useListedDmTopics<T extends { sessionId: string; title: string }>(
+  topics: readonly T[],
+  deviceId?: string,
+): readonly T[] {
+  const ids = JSON.stringify(topics.map((topic) => topic.sessionId).sort());
+  const subscribe = useCallback((listener: () => void) => {
+    const stops = (JSON.parse(ids) as string[]).map((sessionId) => subscribeTitle(listener, sessionId, deviceId));
+    return () => stops.forEach((stop) => stop());
+  }, [deviceId, ids]);
+  const titles = useSyncExternalStore(subscribe, () => JSON.stringify(
+    topics.map((topic) => getShownTitle(topic.sessionId, deviceId) ?? topic.title),
+  ));
+  const listedTitles = useRef(new Map<string, string>());
   useEffect(() => {
-    const entry = entryFor(sessionId, deviceId);
-    if (entry.title !== listedTitle) applyTitle(entry, listedTitle);
-  }, [deviceId, listedTitle, sessionId]);
-  return title ?? listedTitle;
+    const listed = new Map<string, string>();
+    for (const topic of topics) {
+      const key = entryKey(topic.sessionId, deviceId);
+      const entry = entryFor(topic.sessionId, deviceId);
+      if (listedTitles.current.get(key) !== topic.title && entry.title !== topic.title) applyTitle(entry, topic.title);
+      listed.set(key, topic.title);
+    }
+    listedTitles.current = listed;
+  }, [deviceId, topics]);
+  return useMemo(() => {
+    const shown = JSON.parse(titles) as string[];
+    return topics.map((topic, index) => ({ ...topic, title: shown[index] ?? topic.title }));
+  }, [titles, topics]);
 }
 
 export async function renameDmTopic({ sessionId, deviceId, title }: {

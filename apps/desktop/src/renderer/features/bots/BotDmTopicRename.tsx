@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { useTranslation } from 'react-i18next';
 
@@ -12,11 +12,11 @@ import { MENU_ITEM_CLASS } from '@/features/cc-agent/sidebar/menuStyles';
 import { useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
-import { DM_TOPIC_TITLE_MAX_CHARS, renameDmTopic, useListedDmTopicTitle } from './dmTopicTitle';
+import { DM_TOPIC_TITLE_MAX_CHARS, renameDmTopic, useListedDmTopics } from './dmTopicTitle';
 import { SessionRenameDialog } from './SessionRenameDialog';
 import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
 
-const log = createLogger('BotDmTopicRow');
+const log = createLogger('BotDmTopicRename');
 
 function useTopicWriteBlocked(deviceId?: string): boolean {
   const devices = useRemoteDevices();
@@ -25,49 +25,49 @@ function useTopicWriteBlocked(deviceId?: string): boolean {
     || devices.some((device) => device.deviceId === deviceId && !device.connected);
 }
 
-export function BotDmTopicRow({ sessionId, deviceId, title: listedTitle, updatedAt, onOpen }: {
-  sessionId: string;
+export function BotDmTopicRename<T extends { sessionId: string; title: string }>({ topics: listed, deviceId, children }: {
+  topics: readonly T[];
   deviceId?: string;
-  title: string;
-  updatedAt: number;
-  onOpen: () => void;
+  children: (topics: readonly T[]) => ReactNode;
 }) {
   const { t } = useTranslation();
-  const title = useListedDmTopicTitle(sessionId, deviceId, listedTitle);
+  const topics = useListedDmTopics(listed, deviceId);
   const writeBlocked = useTopicWriteBlocked(deviceId);
-  const rowRef = useRef<HTMLButtonElement>(null);
+  const rowRef = useRef<HTMLElement | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; open: boolean } | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [renaming, setRenaming] = useState(false);
-  const pointerGuard = useTeammateMenuPointerGuard(menu?.open ? menu : null);
+  const selected = topics.find((topic) => topic.sessionId === selectedId);
+  if (renaming && !selected) setRenaming(false);
+  const menuOpen = Boolean(menu?.open && selected);
+  const pointerGuard = useTeammateMenuPointerGuard(menuOpen ? menu : null);
   const returnFocus = () => {
     if (document.activeElement === document.body) rowRef.current?.focus({ preventScroll: true });
   };
-  const closeMenu = () => setMenu((current) => current && { ...current, open: false });
-  const rename = (next: string) => {
+  const openMenu = (event: MouseEvent) => {
+    const row = (event.target as Element).closest<HTMLElement>('[data-topic-session]');
+    if (!row || !event.currentTarget.contains(row)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    rowRef.current = row;
+    setSelectedId(row.dataset.topicSession ?? null);
+    setMenu({ x: event.clientX, y: event.clientY, open: true });
+  };
+  const rename = (sessionId: string, title: string) => {
     if (writeBlocked) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
-    void renameDmTopic({ sessionId, deviceId, title: next }).catch((error) => {
+    void renameDmTopic({ sessionId, deviceId, title }).catch((error) => {
       log.error('[topic rename]', error);
       toast.error(t('ccAgent.sidebar.renameFailed'));
     });
   };
   return (
     <>
-      <button ref={rowRef} type="button"
-        className="block w-full rounded-lg px-3 py-2 text-left hover:bg-[var(--surface-hover)]"
-        onClick={onOpen}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          setMenu({ x: event.clientX, y: event.clientY, open: true });
-        }}>
-        <span className="block truncate text-13 text-[var(--text-primary)]">{title || t('bots.groupChat.server.topic')}</span>
-        <span className="text-12 text-[var(--text-secondary)]">{new Date(updatedAt).toLocaleDateString()}</span>
-      </button>
+      <div className="contents" onContextMenu={openMenu}>{children(topics)}</div>
       {menu && (
-        <DropdownMenu open={menu.open} onOpenChange={(open) => { if (!open) closeMenu(); }}>
+        <DropdownMenu open={menuOpen} onOpenChange={(open) => { if (!open) setMenu({ ...menu, open: false }); }}>
           <DropdownMenuFixedAnchor x={menu.x} y={menu.y} />
           <DropdownMenuContent
             align="start"
@@ -80,16 +80,19 @@ export function BotDmTopicRow({ sessionId, deviceId, title: listedTitle, updated
           </DropdownMenuContent>
         </DropdownMenu>
       )}
-      <SessionRenameDialog
-        open={renaming}
-        sessionId={sessionId}
-        title={title}
-        allowAiRename={false}
-        maxLength={DM_TOPIC_TITLE_MAX_CHARS}
-        onClose={() => setRenaming(false)}
-        onRename={rename}
-        returnFocus={returnFocus}
-      />
+      {selected && (
+        <SessionRenameDialog
+          key={selected.sessionId}
+          open={renaming}
+          sessionId={selected.sessionId}
+          title={selected.title}
+          allowAiRename={false}
+          maxLength={DM_TOPIC_TITLE_MAX_CHARS}
+          onClose={() => setRenaming(false)}
+          onRename={(title) => rename(selected.sessionId, title)}
+          returnFocus={returnFocus}
+        />
+      )}
     </>
   );
 }

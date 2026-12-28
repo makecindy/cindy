@@ -11,6 +11,8 @@ import { readComposerEntry } from '@/session/composerMorph';
 import { RecentMessageHistoriesProvider } from '@/session/RecentMessageHistories';
 import { McpAppViewsProvider } from '@/session/McpAppViews';
 import { ResidentHomeListProvider } from '@/session/ResidentHomeList';
+import { SessionPaneMotionProvider } from '@/session/sessionPaneMotion';
+import { sessionPanesCanSlide } from '@/session/NativeResidentHistory';
 import { HomeRosterStoreProvider } from '@/session/HomeRosterContext';
 import { PluginPromptReadsProvider } from '@/plugins/PluginPromptReadsContext';
 import { AndroidUpdateSheet } from '@/update/AndroidUpdateSheet';
@@ -356,7 +358,8 @@ function NavigationGate() {
       ) : null}
       <RemoteDesktopHost>
         <McpAppViewsProvider>
-        <RecentMessageHistoriesProvider key={auth.accountGeneration}>
+        <SessionPaneMotionProvider key={auth.accountGeneration} enabled={sessionPanesCanSlide}>
+        <RecentMessageHistoriesProvider>
         <ResidentHomeListProvider>
         <HomeRosterStoreProvider>
         <PluginPromptReadsProvider>
@@ -367,6 +370,7 @@ function NavigationGate() {
         </HomeRosterStoreProvider>
         </ResidentHomeListProvider>
         </RecentMessageHistoriesProvider>
+        </SessionPaneMotionProvider>
         </McpAppViewsProvider>
       </RemoteDesktopHost>
       <TaskArchiveUndoHost />

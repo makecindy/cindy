@@ -495,6 +495,7 @@ it('lets an ordinary member move their group Cindy to a named computer', async (
   const { rerender } = render(<MemoryRouter><ChatGroupSettings group={initial} /></MemoryRouter>);
   const picker = () => screen.getByRole('combobox', { name: key('assistantComputer') });
   expect(picker().textContent).toContain('Studio');
+  expect(picker().parentElement?.classList.contains('flex-wrap')).toBe(false);
   fireEvent.click(picker());
   fireEvent.click(screen.getByRole('option', { name: 'Windows' }));
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'assistantDevice', deviceId: 'win' } }));
@@ -576,7 +577,13 @@ it('lets an ordinary member choose notifications and follows the confirmed cross
   const initial = { ...group(), supportsNotificationSettings: true, notificationMode: 'all' as const };
   const { rerender } = render(<MemoryRouter><ChatGroupSettings group={initial} /></MemoryRouter>);
   const label = key('notifications.title');
-  fireEvent.click(screen.getByRole('combobox', { name: label }));
+  const trigger = screen.getByRole('combobox', { name: label });
+  expect(trigger.classList.contains('min-w-[108px]')).toBe(true);
+  fireEvent.click(trigger);
+  const menu = screen.getByRole('listbox');
+  expect(menu.classList.contains('w-max')).toBe(true);
+  expect(menu.classList.contains('min-w-[max(var(--radix-select-trigger-width),9rem)]')).toBe(true);
+  expect(menu.classList.contains('w-[var(--radix-select-trigger-width)]')).toBe(false);
   fireEvent.click(screen.getByRole('option', { name: key('notifications.mentions') }));
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'notifications', mode: 'mentions' } }));
   expect(mocks.refresh).toHaveBeenCalledOnce();

@@ -159,7 +159,7 @@ export function useRemoteCompanionQuery<T>(
     enabled?: boolean;
     active?: boolean;
     refreshIntervalMs?: number;
-    refreshKey?: number;
+    refreshKey?: number | string;
     persist?: {
       key: string;
       validate?: (value: unknown) => value is T;

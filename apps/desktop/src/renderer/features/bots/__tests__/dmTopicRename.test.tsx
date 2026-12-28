@@ -53,7 +53,8 @@ import { _resetStore, ensureHydrated, getBucket, patchTabState, subscribe as sub
 import type { Session } from '@/lib/ccAgent.types';
 import { BotDmThreadHost } from '../BotDmThreadHost';
 import { useBotDmThreads } from '../botDmThreadsContext';
-import { BotDmTopicRow } from '../BotDmTopicRow';
+import { BotDmThreadIndexRows } from '../BotDmThreadIndexRows';
+import { BotDmTopicRename } from '../BotDmTopicRename';
 import type { DmThreadTabState } from '../botGroupSidebarSession';
 import { getConfirmedDmTopicTitle, renameDmTopic } from '../dmTopicTitle';
 import { SessionRenameDialog } from '../SessionRenameDialog';
@@ -77,9 +78,13 @@ async function openRename(rowTitle: string) {
   fireEvent.click(await screen.findByRole('menuitem', { name: RENAME }));
   return await screen.findByRole<HTMLInputElement>('textbox');
 }
-function Row(props: { deviceId?: string; title?: string }) {
-  return <BotDmTopicRow sessionId="topic" title={props.title ?? 'Old name'} updatedAt={1000}
-    deviceId={props.deviceId} onOpen={() => undefined} />;
+function Rows({ names, deviceId }: { names: Record<string, string>; deviceId?: string }) {
+  return <BotDmTopicRename deviceId={deviceId} topics={Object.entries(names).map(([sessionId, title]) => ({ sessionId, title, updatedAt: 1000 }))}>
+    {(topics) => <BotDmThreadIndexRows topics={topics} onOpen={() => undefined} />}
+  </BotDmTopicRename>;
+}
+function Row({ deviceId, title = 'Old name' }: { deviceId?: string; title?: string }) {
+  return <Rows names={{ topic: title }} deviceId={deviceId} />;
 }
 function Pill({ state }: { state: DmThreadTabState }) {
   const Title = getTabKind('dm-thread')!.TabPillTitle;
@@ -170,7 +175,7 @@ describe('renaming a companion topic from its row', () => {
   });
 
   it('allows a name another topic already uses', async () => {
-    render(<><Row /><BotDmTopicRow sessionId="other" title="Budget" updatedAt={1} onOpen={() => undefined} /></>);
+    render(<Rows names={{ topic: 'Old name', other: 'Budget' }} />);
     fireEvent.change(await openRename('Old name'), { target: { value: 'Budget' } });
     fireEvent.click(screen.getByRole('button', { name: 'bots.save' }));
     expect(h.update).toHaveBeenCalledWith('topic', { title: 'Budget' });
@@ -407,7 +412,7 @@ describe('the topic list', () => {
       <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}><Toggle /></BotDmThreadHost>
     </RightSidebarHostProvider>;
   }
-  const rowTitles = () => [...document.querySelectorAll('aside button > span:first-child')].map((node) => node.textContent);
+  const rowTitles = () => [...document.querySelectorAll('[data-topic-session] > span:first-child > span:first-child')].map((node) => node.textContent);
 
   beforeEach(() => {
     const sessions = [topic('b', 'Second', 2000), topic('a', 'First', 1000), topic('c', 'Third', 3000)];
@@ -441,6 +446,33 @@ describe('the topic list', () => {
     view.rerender(list());
     expect(screen.getByRole<HTMLInputElement>('textbox').value).toBe('Half typed');
     expect(rowTitles()).toEqual(['Third', 'Changed on phone', 'First']);
+  });
+
+  it('keeps unread first, its count and the last message after a rename, without opening the topic', async () => {
+    const sessions = [topic('b', 'Second', 2000), { ...topic('a', 'First', 1000), unreadCount: 3, lastMessagePreview: 'Latest reply', lastMessageAt: 1000 }];
+    h.profiles = [{ id: 'bot', sessions }];
+    h.getProfile.mockResolvedValue({ id: 'bot', sessions });
+    render(list());
+    fireEvent.click(screen.getByText('Topics'));
+    await screen.findByText('First');
+    fireEvent.change(await openRename('First'), { target: { value: 'Renamed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.save' }));
+    await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
+    expect(rowTitles()).toEqual(['Renamed', 'Second']);
+    const row = document.querySelector('[data-topic-session="a"]')!;
+    expect(row.querySelector('[data-topic-unread]')!.textContent).toBe('3');
+    expect(row.textContent).toContain('Latest reply');
+    expect(h.openTab).not.toHaveBeenCalled();
+    expect(h.update).toHaveBeenCalledExactlyOnceWith('a', { title: 'Renamed' });
+  });
+
+  it('does not reopen the editor when a removed topic comes back', async () => {
+    const view = render(<Rows names={{ topic: 'Old name', other: 'Budget' }} />);
+    await openRename('Old name');
+    view.rerender(<Rows names={{ other: 'Budget' }} />);
+    expect(screen.queryByRole('textbox')).toBeNull();
+    view.rerender(<Rows names={{ topic: 'Old name', other: 'Budget' }} />);
+    expect(screen.queryByRole('textbox')).toBeNull();
   });
 
   it('keeps a rename that arrives while the list is still loading', async () => {

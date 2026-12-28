@@ -7,7 +7,9 @@ import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { isRemoteResourcesUnsupported } from '@/device-link/remoteResourcesUnsupported';
 import { iconSize, iconStroke, useTheme } from '@/theme';
+import { DimmingPressable } from './HomeReadingRow';
 import { TaskRowAge, useTeammateTaskStyles, animateExpandToggle } from './HomeTeammateTasks';
+import { PendingOpenFill } from './PendingOpenFill';
 import { TopicRenameMenu } from './TopicRenameMenu';
 import type { RemoteSession } from './types';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
@@ -41,21 +43,22 @@ function CompanionTopicRow({ deviceId, thread, active, refreshKey, onOpen }: Com
         const title = topicTitle || t('groupChat.thread.title');
         const label = pending ? t('devices.resources.loading') : ready ? title : t('devices.resources.retry');
         return (
-          <Pressable
+          <DimmingPressable
             accessibilityRole="button"
             accessibilityLabel={ready ? `${t('groupChat.thread.title')}, ${title}` : label}
             disabled={!active || !query.online || pending}
             onPress={() => ready ? onOpen(session, thread) : query.refresh()}
             onLongPress={onLongPress}
-            style={({ pressed }) => [styles.nestedRow, pressed && mobileInteractionStyles.pressed]}
+            style={styles.nestedRow}
             testID={`home.teammateThread.${thread.sessionId}`}
           >
+            <PendingOpenFill kind="task" id={thread.sessionId} deviceId={deviceId} style={styles.pendingFill} />
             <MessageSquare size={iconSize.md} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
             <Text numberOfLines={1} style={styles.taskTitle}>
               {label}
             </Text>
             <TaskRowAge timestampMs={thread.lastReplyAt ?? thread.createdAt} />
-          </Pressable>
+          </DimmingPressable>
         );
       }}
     </TopicRenameMenu>

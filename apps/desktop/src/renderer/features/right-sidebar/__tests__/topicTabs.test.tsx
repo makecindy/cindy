@@ -98,7 +98,7 @@ vi.mock('@/lib/sidebarTabWindowState', () => ({
 }));
 
 import '../plugins';
-import { _resetStore, ensureHydrated, getBucket } from '../store';
+import { _resetStore, ensureHydrated, getBucket, setActiveTab } from '../store';
 import {
   __resetGlobalTabsForTest,
   addGlobalPluginTab,
@@ -138,6 +138,20 @@ import { DmThreadTabBody } from '../plugins/dm-thread/DmThreadTabBody';
 import { GroupThreadListTabBody, GroupThreadTabBody } from '../plugins/group-thread/GroupThreadTabBody';
 
 let offVisibility: (() => void) | null = null;
+
+function holdTabWrite() {
+  const started = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  return {
+    started: started.promise,
+    release: gate.resolve,
+    write: async () => {
+      started.resolve();
+      await gate.promise;
+      return { ok: true as const };
+    },
+  };
+}
 
 beforeEach(() => {
   _resetStore();
@@ -449,6 +463,63 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     expect(tabs).toHaveLength(2);
     expect(tabs.find(tab => tab.id === first)?.state).toMatchObject({ ...topic, focusMessageId: 'third' });
     expect(tabs.find(tab => tab.id === other)?.state).toMatchObject({ threadSessionId: 'two', focusMessageId: 'fourth' });
+  });
+
+  it('keeps the private topic open during editing and composition but allows Escape outside the editor', async () => {
+    const state = { botId: 'bot', rootSessionId: 'chat', rootClientId: 'root', threadSessionId: 'one' };
+    const tabId = await openDmThreadTab(state);
+    const ctx = { sessionId: 'chat', tabId, workdir: '', remoteHostId: null,
+      patchState: vi.fn(), onVisibilityChange: () => () => {}, setCloseInterceptor: () => () => {} };
+    render(<UnavailableWorktreeProvider><DmThreadTabBody active ctx={ctx} state={state} /></UnavailableWorktreeProvider>);
+    const draft = screen.getByRole('textbox', { name: 'Topic reply' });
+    draft.focus();
+    await act(async () => { fireEvent.keyDown(draft, { key: 'Escape' }); });
+    expect(getBucket('chat').activeTabId).toBe(tabId);
+    const panel = screen.getByRole('complementary');
+    panel.tabIndex = -1;
+    panel.focus();
+    await act(async () => {
+      fireEvent.keyDown(panel, { key: 'Escape', isComposing: true });
+      fireEvent.keyDown(panel, { key: 'Escape', keyCode: 229 });
+    });
+    expect(getBucket('chat').activeTabId).toBe(tabId);
+    fireEvent.keyDown(panel, { key: 'Escape' });
+    await waitFor(() => expect(getBucket('chat').tabs).toHaveLength(0));
+  });
+
+  it('does not reactivate a private topic when its state write finishes after a newer selection', async () => {
+    const topic = { botId: 'bot', rootSessionId: 'chat', rootClientId: 'a', threadSessionId: 'one' };
+    const first = await openDmThreadTab(topic);
+    const second = await openDmThreadTab({ ...topic, rootClientId: 'b', threadSessionId: 'two' });
+    await openDmThreadTab({ ...topic, rootClientId: 'c', threadSessionId: 'three' });
+    const tabs = window.electronAPI.localDb.rightSidebarTabs;
+    const write = holdTabWrite();
+    vi.mocked(tabs.upsert).mockImplementationOnce(write.write);
+    const reopening = openDmThreadTab({ ...topic, focusMessageId: 'reply' });
+    await write.started;
+    await setActiveTab('chat', second, { userInitiated: true });
+    write.release();
+    expect(await reopening).toBe(first);
+    expect(getBucket('chat').activeTabId).toBe(second);
+    expect(getBucket('chat').tabs.find(tab => tab.id === first)?.state).toMatchObject({ focusMessageId: 'reply' });
+    await openDmThreadTab(topic);
+    expect(getBucket('chat').activeTabId).toBe(first);
+  });
+
+  it('keeps a newer global selection when activating a private topic takes time to persist', async () => {
+    const topic = { botId: 'bot', rootSessionId: 'chat', rootClientId: 'a', threadSessionId: 'one' };
+    const first = await openDmThreadTab(topic);
+    await openDmThreadTab({ ...topic, rootClientId: 'b', threadSessionId: 'two' });
+    const tabs = window.electronAPI.localDb.rightSidebarTabs;
+    const write = holdTabWrite();
+    vi.mocked(tabs.setActive).mockImplementationOnce(write.write);
+    const reopening = openDmThreadTab(topic);
+    await write.started;
+    const globalTab = addGlobalPluginTab('demo')!;
+    setActiveGlobalTabId(globalTab.id);
+    write.release();
+    expect(await reopening).toBe(first);
+    expect(getActiveGlobalTabId()).toBe(globalTab.id);
   });
 
   it('opens, deduplicates, and focuses popped-out windows for companion DM topic tabs', async () => {

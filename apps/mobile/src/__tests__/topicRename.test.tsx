@@ -22,7 +22,7 @@ vi.mock('react-native', () => ({
   StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1 },
   View: ({ children }: any) => el('div', null, children),
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('lucide-react-native', () => ({ Pencil: () => null, MessageSquare: () => null }));
 vi.mock('expo-router', async () => {
@@ -42,9 +42,13 @@ vi.mock('@/device-link/remoteStatus', () => ({ humanizeRemoteError: (error: Erro
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => el('span', null, children) }));
 vi.mock('@/components/mobileInteractionStyles', () => ({ mobileInteractionStyles: {} }));
 vi.mock('@/theme', () => ({
-  iconSize: {}, iconStroke: {}, lineHeight: {}, spacing: {}, typeScale: {},
+  fontWeight: {}, iconSize: {}, iconStroke: {}, lineHeight: {}, radius: {}, spacing: {}, typeScale: {},
   useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}),
 }));
+vi.mock('@/theme/useReadingStyles', () => ({ useReadingThemedStyles: () => ({}) }));
+vi.mock('@/session/HomeReadingRow', async () => ({ DimmingPressable: (await import('react-native')).Pressable }));
+vi.mock('@/session/PendingOpenFill', () => ({ PendingOpenFill: () => null }));
+vi.mock('@/session/CompanionListRow', () => ({ CompanionTime: () => null }));
 vi.mock('@/session/HomeTeammateTasks', () => ({
   TaskRowAge: () => null, animateExpandToggle: vi.fn(), useTeammateTaskStyles: () => ({}),
 }));
@@ -249,6 +253,23 @@ describe('topic names on the phone', () => {
     await act(async () => replies.shift()!(false));
     expect(rowTitles()[0]).toBe(expected);
     expect(store.rows.get('a')!.title).toBe(expected);
+  });
+
+  it('keeps unread order, count and last message through a rename without opening the topic', async () => {
+    const topics = [
+      { ...threadRow('b'), unreadCount: 0, lastMessagePreview: 'Read reply', lastMessageAt: 2000 },
+      { ...threadRow('a'), unreadCount: 3, lastMessagePreview: 'Latest reply', lastMessageAt: 1000 },
+    ];
+    const onClose = vi.fn();
+    await show(el(CompanionThreadIndex, { deviceId: 'mac', deviceName: 'Mac', botId: 'bot', sessions: topics, online: true, visible: true, onClose }));
+    expect(rowTitles()).toEqual(['First', 'Second']);
+    await rename('First', 'Renamed');
+    expect(rowTitles()).toEqual(['Renamed', 'Second']);
+    expect(row('Renamed')!.textContent).toBe('Renamed3Latest reply');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(h.push).not.toHaveBeenCalled();
+    expect(new Set(h.invoke.mock.calls.map(([, channel]) => channel)))
+      .toEqual(new Set(['local-db:sessions:get-many', 'local-db:sessions:patch-meta']));
   });
 
   it('marks a task read that overlaps a rename as out of date', async () => {

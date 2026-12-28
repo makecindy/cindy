@@ -21,10 +21,11 @@ import type { ComposerBotMention } from '@/lib/fileTypes';
 import type { BotChatIdentity } from './BotSessionContentHeader';
 import { BotDmThreadPanel, type BotDmThreadPanelState } from './BotDmThreadViews';
 import { isBotDmThreadUnread, isDmThreadUnavailable, useBotDmThreadList } from './botDmThreads';
+import { BotDmThreadIndexRows } from './BotDmThreadIndexRows';
 import { BotDmThreadsProvider, type BotDmThreadsValue } from './botDmThreadsContext';
 import { hydrateDmThreadTabState } from './botGroupSidebarSession';
 import { useBotProfiles, type BotProfile } from './botStore';
-import { BotDmTopicRow } from './BotDmTopicRow';
+import { BotDmTopicRename } from './BotDmTopicRename';
 import { followDmTopicTitles, getConfirmedDmTopicTitle, newTopicTitle, topicTabTitle } from './dmTopicTitle';
 import { useThreadPanelResize } from './useThreadPanelResize';
 import { ThreadPanel } from './ThreadPanel';
@@ -176,6 +177,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   const [detail, setDetail] = useState<Pick<BotProfile, 'id' | 'sessions'> | null>();
   const [detailAttempt, setDetailAttempt] = useState(0);
   useEffect(() => {
+    if (!windowShown) return;
     setDetail((previous) => (needsDetail && previous?.id === bot.id ? previous : undefined));
     if (!needsDetail) return;
     let current = true;
@@ -202,7 +204,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
       } : null);
     }).catch(() => finish(null));
     return () => { current = false; unfollow(); };
-  }, [bot.id, detailAttempt, needsDetail, profile?.sessions]);
+  }, [bot.id, detailAttempt, needsDetail, profile?.sessions, windowShown]);
   const detailTopics = useMemo(() => {
     const ended = new Set(profile?.sessions.filter((session) => session.status !== 'active' || session.threadLinkArchived)
       .map((session) => session.id));
@@ -269,8 +271,8 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
     if (!indexOpen) return [];
     return detailTopics.flatMap(session => {
       if (!session.threadRoot) return [];
-      return [{ sessionId: session.id, title: session.title, updatedAt: session.updatedAt, ...session.threadRoot }];
-    }).sort((a, b) => b.updatedAt - a.updatedAt);
+      return [{ ...session, sessionId: session.id, ...session.threadRoot }];
+    });
   }, [indexOpen, detailTopics]);
   const openThread = open?.rootSessionId === rootSessionId ? threads.get(open.rootClientId) : undefined;
   return (
@@ -287,9 +289,8 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
         {historyAvailable && indexOpen ? (
           <ThreadPanel title={t('bots.groupChat.server.thread.indexTitle')} resize={threadResize} onClose={() => setIndexOpen(false)}>
             <div className="min-h-0 flex-1 overflow-y-auto p-2">
-              {indexRows.map(thread => (
-                <BotDmTopicRow key={thread.sessionId} sessionId={thread.sessionId} title={thread.title} updatedAt={thread.updatedAt}
-                  onOpen={() => {
+              <BotDmTopicRename topics={indexRows}>{(topics) => (
+              <BotDmThreadIndexRows topics={topics} onOpen={(thread) => {
                     setIndexOpen(false);
                     if (useNativeSidebar) {
                       openNativeThread(thread.rootClientId, thread.sessionId, thread.rootSessionId, undefined, thread.title);
@@ -298,7 +299,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
                       showExisting(thread.rootSessionId, thread.rootClientId, thread.sessionId);
                     }
                   }} />
-              ))}
+              )}</BotDmTopicRename>
               {indexRows.length === 0 && <p className="p-3 text-13 text-[var(--text-secondary)]">
                 {detail === undefined ? t('bots.groupChat.server.thread.syncingHistory')
                   : detail === null ? t('bots.dmThread.openFailed') : t('bots.groupChat.server.thread.indexEmptySearch')}
