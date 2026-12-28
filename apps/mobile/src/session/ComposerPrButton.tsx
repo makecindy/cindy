@@ -46,6 +46,11 @@ export function ComposerPrButton({
     onSheetActiveChangeRef.current?.(false);
   }, []);
   useEffect(() => {
+    if (open && (selected !== null ? !matchedActive : rows.length === 0)) {
+      setOpen(false);
+    }
+  }, [matchedActive, open, rows.length, selected]);
+  useEffect(() => {
     if (open || !sheetActive) return;
     const timer = setTimeout(() => {
       finishSheet();

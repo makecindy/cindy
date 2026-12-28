@@ -6,12 +6,14 @@ import {
   resolveActiveCompanionBotIdForSession,
 } from '../../../desktop/src/main/scheduler-host/cindyGroupDelivery.js';
 import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
+import { readChannelToolScope } from '../../../desktop/src/main/im/shared/channelToolScope.js';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import { hostModelPriceOverrides } from './modelPriceOverridesCore.js';
 import type { createHostSessionControl } from './session-control.js';
 import { createLiziMcpProviders, createSendToSessionCreateBreaker, createSendToSessionCreateDeduplicator, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { readSessionDelegationDepth } from '../../../desktop/src/main/maker-ipc/sessionDelegationDepthCore.js';
+import { readAgentResourceSettings } from '../../../desktop/src/main/maker-host/agent-resource-settings-store.js';
 import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
@@ -62,11 +64,12 @@ interface Options {
   deviceId?(): string;
   onProjectsChanged?(catalogChanged: boolean): void;
   getGhost(id: string): InstalledGhost | null;
+  onActionAdmitted?(id: string): void;
   getHostToolGhost?(id: string): PluginHostToolGhost | null;
   getSession(id: string): Session | undefined;
   confirmations: ReturnType<typeof createHostConfirmations>;
   learn?: ReturnType<typeof import('./learn-runtime.js').createHostLearnRuntime>['tools'];
-  scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>;
+  scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession' | 'pluginEventSources' | 'webhookStatus'>;
   getPluginPendingCallLookup?: () => {
     pendingCallSessionIdFor(ghostId: string, callId: string): string | null;
     pendingCallSessionIdsFor(ghostId: string): readonly string[];
@@ -106,6 +109,9 @@ export function createHostToolService(options: Options) {
     readDelegationDepth: (sessionId, maxHops) => {
       const db = current() ? tryGetDbClient() : null;
       return readSessionDelegationDepth(db, sessionId, maxHops);
+    },
+    limits: {
+      maxDelegationDepth: () => readAgentResourceSettings().maxDelegationDepth,
     },
     onCheckDegraded: (event) => createBreakerLogger.warn('send_to_session create circuit breaker check degraded', { ...event }),
     onTripped: (event) => {
@@ -275,6 +281,11 @@ export function createHostToolService(options: Options) {
         });
       },
       resolveCallerCompanionBotId: resolveActiveCompanionBotIdForSession,
+      isWechatCaller: context => {
+        const sessionInstanceId = context.sessionInstanceId
+          ?? (context.sessionId ? options.getSession(context.sessionId)?.instanceId : undefined);
+        return readChannelToolScope({ sessionId: context.sessionId, sessionInstanceId })?.channel === 'wechat';
+      },
       ...options.scheduler,
       ...(options.getPluginPendingCallLookup ? {
         getPluginPendingCallSessionIds: (pluginId: string) => {
@@ -432,6 +443,7 @@ export function createHostToolService(options: Options) {
     },
     request(id: string, payload: unknown, pageCurrent: () => boolean) {
       return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), withPluginSchedulerApproval(id, {
+        onActionAdmitted: options.onActionAdmitted,
         owner: options.owner, getGhost: options.getHostToolGhost ?? options.getGhost,
         modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
         modelPriceOverrides: hostModelPriceOverrides,

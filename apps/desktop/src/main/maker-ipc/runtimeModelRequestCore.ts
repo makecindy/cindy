@@ -20,7 +20,7 @@ import {
   type RuntimePluginSettings,
 } from '../../shared/pluginRuntime.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
-import { RuntimePluginControlError, type createRuntimePluginControl, type CompanionPayloadTarget } from '../cindy-brain/runtimeControl.js';
+import { RuntimePluginControlError, type createRuntimePluginControl, type CompanionPayloadTarget, type RuntimePluginOptimizationDiagnostic } from '../cindy-brain/runtimeControl.js';
 import {
   defaultRetentionRoot,
   getToolResultRetention,
@@ -73,11 +73,14 @@ export type ModelRequestPayloadRunResult =
   | { kind: 'skip'; reason: string; failure: boolean; pluginId: string }
   | { kind: 'block'; reason: string; failure: boolean; pluginId: string };
 
+export type ModelRequestDiagnosticReason = RuntimePluginOptimizationDiagnostic;
+
 export interface ModelRequestPayloadRunnerDeps {
   control(): ReturnType<typeof createRuntimePluginControl>;
   readSettings(sessionId: string): RuntimePluginSettings | undefined;
   readTaskSettings?(sessionId: string): RuntimePluginSettings | undefined;
   changed?(sessionId: string, pluginId: string, phase: string): void;
+  diagnose(stage: 'payload', reason: ModelRequestDiagnosticReason): void;
   retention?: ToolResultRetention;
   rootDir?: string;
   readOwnerId?: () => string;
@@ -115,6 +118,18 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
   const resolveRoot = () => deps.rootDir ?? defaultRetentionRoot();
   const readOwnerId = deps.readOwnerId ?? activeOwnerScopeKey;
   const tokenSecret = deps.tokenSecret ?? PROCESS_RETENTION_TOKEN_SECRET;
+
+  const lastDiagnostic = new Map<string, number>();
+  function diagnose(sessionId: string, reason: ModelRequestDiagnosticReason) {
+    const key = reason + ':' + sessionId;
+    const now = performance.now();
+    const last = lastDiagnostic.get(key);
+    if (last !== undefined && now - last < 60_000) return;
+    lastDiagnostic.delete(key);
+    if (lastDiagnostic.size >= 128) lastDiagnostic.delete(lastDiagnostic.keys().next().value!);
+    lastDiagnostic.set(key, now);
+    deps.diagnose('payload', reason);
+  }
 
   async function runPayload(input: ModelRequestPayloadRunInput): Promise<ModelRequestPayloadRunResult> {
     const activeTokens = new Set<string>();
@@ -322,10 +337,14 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
           try {
             return await check();
           } catch (error) {
-            if (isModelRequestSelectionChanged(error)) return false;
+            if (isModelRequestSelectionChanged(error)) {
+              diagnose(input.sessionId, 'selection-changed');
+              return false;
+            }
             throw error;
           }
         })),
+        onDiagnostic: (reason) => diagnose(input.sessionId, reason),
       },
     );
 
@@ -335,9 +354,15 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
     try {
       finalData = await pending;
     } catch (error) {
-      if (isModelRequestSelectionChanged(error)) return { kind: 'unchanged' };
+      if (isModelRequestSelectionChanged(error)) {
+        diagnose(input.sessionId, 'selection-changed');
+        return { kind: 'unchanged' };
+      }
       if (error instanceof RuntimePluginControlError) {
-        if (error.action === 'skip-optimization') return { kind: 'degraded' };
+        if (error.action === 'skip-optimization') {
+          if (error.diagnostic) diagnose(input.sessionId, error.diagnostic);
+          return { kind: 'degraded' };
+        }
         if (error.action === 'skip') return { kind: 'skip', reason: error.reason || 'Plugin skipped model request', failure: error.failure, pluginId: error.pluginId };
         if (error.action === 'block') return { kind: 'block', reason: error.reason || 'Plugin blocked model request', failure: error.failure, pluginId: error.pluginId };
       }

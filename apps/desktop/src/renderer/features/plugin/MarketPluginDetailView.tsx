@@ -171,6 +171,7 @@ export function MarketPluginDetailView({
           iconContainerRef={marketIcon.containerRef}
           iconDataUrl={marketIcon.iconDataUrl}
           placeholderIconDataUrl={marketIcon.placeholderIconDataUrl}
+          iconAbsent={marketIcon.iconAbsent}
           officialCatalog={officialCatalog}
           onIconLoad={marketIcon.onIconLoad}
           onIconLoadError={() => marketIcon.onIconLoadError(onIconLoadError)}

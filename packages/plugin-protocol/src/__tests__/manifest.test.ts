@@ -1,5 +1,5 @@
 import { getPluginHostUi, getPluginToolUi, parseGhostUi, pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '../toolUi.js';
-import { hostUiApprovalSubjects, isInlineComposerAction, isDynamicComposerContribution, type GhostHostUiContribution } from '../hostUi.js';
+import { hostUiApprovalSubjects, isHostUiPosition, isInlineComposerAction, isDynamicComposerContribution, type GhostHostUi, type GhostHostUiContribution } from '../hostUi.js';
 import {
   GHOST_HARNESS_GUEST_WORKSPACE_ARG,
   GHOST_HARNESS_REMOTE_WORKSPACE_ARG,
@@ -2710,6 +2710,40 @@ describe('interactive page declarations', () => {
     const host = { contributions: [{ id: 'help-menu', title: 'Help', position: 'message.menu', tool: 'help' }] };
     expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps, host } }).ok).toBe(true);
     expect(hostUiApprovalSubjects(host)).toContainEqual(expect.objectContaining({ key: 'contribution:help-menu' }));
+  });
+  it('accepts message.selection contributions with role matching, views and tools', () => {
+    const host = { views: [{ id: 'task-board', title: 'Task', resourceUri: 'ui://planner', scope: 'task' }],
+      contributions: [
+        { id: 'selection-view', title: 'Inspect', position: 'message.selection', view: 'task-board', match: { roles: ['assistant'] } },
+        { id: 'selection-tool', title: 'Annotate', position: 'message.selection', tool: 'help', arguments: { scope: 'fixed' } },
+      ] } satisfies GhostHostUi;
+    expect(isHostUiPosition('message.selection')).toBe(true);
+    const raw = { ...base, mcpApps: { ...base.mcpApps, host } };
+    expect(validateGhostManifest(raw)).toMatchObject({ ok: true, manifest: { mcpApps: { host } } });
+    expect(hostUiApprovalSubjects(host).find(subject => subject.key === 'contribution:selection-view')?.detail)
+      .toContain('"position":"message.selection"');
+    expect(hostUiApprovalSubjects(host).map(subject => subject.key))
+      .toEqual(expect.arrayContaining(['contribution:selection-view', 'contribution:selection-tool']));
+    for (const contribution of [
+      { id: 'bad-status', title: 'Bad', position: 'message.selection', kind: 'status' },
+      { id: 'bad-select', title: 'Bad', position: 'message.selection', kind: 'select', tool: 'help', options: [{ label: 'One', value: 'one' }] },
+      { id: 'bad-view', title: 'Bad', position: 'message.selection', view: 'missing' },
+      { id: 'bad-popover', title: 'Bad', position: 'message.selection', view: 'task-board', presentation: 'popover' },
+      { id: 'bad-role', title: 'Bad', position: 'message.selection', tool: 'help', match: { roles: ['system'] } },
+    ]) {
+      expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps,
+        host: { views: host.views, contributions: [contribution] } } }).ok).toBe(false);
+    }
+    const invalidStored = { ...base, mcpApps: { ...base.mcpApps, host: {
+      contributions: [{ id: 'old', title: 'Old toolbar', position: 'composer.toolbar', tool: 'help' },
+        { id: 'selection', title: 'Invalid selection', position: 'message.selection', kind: 'select', tool: 'help',
+          options: [{ label: 'One', value: 'one' }] }],
+    } } };
+    const stored = validateStoredGhostManifest(invalidStored);
+    expect(stored.ok).toBe(true);
+    expect(getPluginHostUi(stored.ok ? stored.manifest : {} as never)?.contributions).toEqual([
+      { id: 'old', title: 'Old toolbar', position: 'composer.toolbar', tool: 'help' },
+    ]);
   });
   it('keeps all eight legacy subjects unchanged when old packages contain previously unknown provider metadata', () => {
     const positions = ['composer.toolbar', 'session.header', 'statusbar', 'message.actions', 'message.menu', 'turn.footer', 'message.body', 'tool.body'];

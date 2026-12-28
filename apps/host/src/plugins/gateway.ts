@@ -25,6 +25,13 @@ import { createPluginAppRegistry } from '../../../desktop/src/main/mcp-integrati
 import { createPluginAppPublisher, pluginAppResult, pluginModelResult } from '../../../desktop/src/main/mcp-apps/pluginCardsCore.js';
 import { createMcpAppsService, type McpAppsServicePorts } from '../../../desktop/src/main/mcp-apps/service.js';
 import { createNodeMcpAppInvoker } from '../../../desktop/src/main/mcp-apps/operations.js';
+import { createHostPluginWindowApps, type HostPluginWindowAppsPorts } from './pluginWindowAppsCore.js';
+import { createAppSettingsService } from '../../../desktop/src/main/app-settings/service.js';
+import { createPluginSettingsSections, pluginSettingsEntries } from '../../../desktop/src/main/app-settings/plugins.js';
+import { stagedAttachmentName } from '../../../desktop/src/main/cindy-media/attachmentFileName.js';
+import { chatAttachmentOwnerCacheRoot } from '../../../desktop/src/main/cindy-media/profileCachePaths.js';
+import { cleanupStagedAttachments, stagePinnedAttachment } from '../../../desktop/src/main/cindy-media/stagedAttachmentCore.js';
+import { mcpAppRetentionV2Enabled } from '../../../desktop/src/main/mcp-apps/retentionV2Flag.js';
 import { createAnswerPluginCall, type AnswerPluginCallPorts } from '../../../desktop/src/main/mcp-apps/answerPluginCall.js';
 import { extractIpcError } from '../../../desktop/src/shared/ipcError.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -66,6 +73,7 @@ interface GatewayOptions {
   requestHostPermission: CindyGhostsHostDeps['requestHostPermission'];
   pluginDevices: NonNullable<CindyGhostsHostDeps['pluginDevices']>;
   cards: Pick<McpAppsServicePorts, 'writeMessage' | 'publishMessage' | 'request' | 'review' | 'send' | 'captureNewInput' | 'allowPendingPage'>;
+  composerSnapshots?: HostPluginWindowAppsPorts['composerSnapshots'];
   isProfileHeld?(): boolean;
   profileHoldGeneration?(): number;
   assertWritable?(): void;
@@ -213,14 +221,60 @@ export function createHostPluginGateway(options: GatewayOptions) {
     read: () => { runtime.assertCurrent(); return options.credentials.read(key); },
     encrypt: value => { runtime.assertCurrent(); return options.credentials.encrypt(value); },
   });
-  const { host, assertSession, authorizeCall } = createMcpAppsService({
+  const onPluginInteraction = (id: string) => runtime.recordPluginCall(id, 'interaction');
+  const currentOwner = () => runtime.current() ? getCurrentDbClientSnapshot() ?? undefined : undefined;
+  const readHostUi: HostPluginWindowAppsPorts['readHostUi'] = id => registry.readPluginHostUi(id) ?? undefined;
+  const assertWritable = () => {
+    runtime.assertCurrent();
+    options.assertWritable?.();
+  };
+  const windowApps = createHostPluginWindowApps({
+    onPluginInteraction,
+    service: () => service,
+    currentOwner,
+    readHostUi,
+    snapshot: (...args) => runtime.nativeUi.snapshot(...args),
+    composerSnapshots: options.composerSnapshots,
+    settings: (input, assertCurrent) => createAppSettingsService(createPluginSettingsSections(
+      pluginSettingsEntries(registry.listPluginHostUi(), readHostUi), {
+        read: instance => runtime.kv.read(instance),
+        write(instance, value) {
+          assertWritable();
+          runtime.kv.write(instance, value);
+          runtime.authorization.changes.emit(instance, { source: 'kv' });
+        },
+      }))(input, assertCurrent),
+    attachments: {
+      stage: (ownerId, name, bytes) => stagePinnedAttachment(options.profileDir, chatAttachmentOwnerCacheRoot(options.profileDir, ownerId),
+        stagedAttachmentName(name), { expectedSize: BigInt(bytes.byteLength), copyTo: file => file.writeFile(bytes), assertWritable }),
+      ingestImage: (owner, buffer, mimeType) => hostChatAttachments.ingestChatImageBuffer(
+        { buffer, mimeType, assertStillValid: assertWritable }, owner.client.drizzle),
+      cleanup: (ownerId, file) => cleanupStagedAttachments(options.profileDir, chatAttachmentOwnerCacheRoot(options.profileDir, ownerId),
+        [file], () => { assertWritable(); return true; }),
+    },
+    openSession: id => pageViews.bind(id),
+    assertCurrent: () => runtime.assertCurrent(),
+    assertAccepting: () => { options.maintenance?.assertAccepting(); },
+    hold: { held: () => options.isProfileHeld?.() === true, generation: () => options.profileHoldGeneration?.() ?? 0 },
+    track: trackGatewayOp,
+  });
+  const service: ReturnType<typeof createMcpAppsService> = createMcpAppsService({
+    onPluginInteraction,
     ...options.cards,
-    localPluginEnvironment: () => undefined,
-    currentOwner: () => runtime.current() ? getCurrentDbClientSnapshot() ?? undefined : undefined,
+    localPluginEnvironment: windowApps.environment,
+    downloadFile: windowApps.downloadFile,
+    composerDrag: windowApps.composerDrag,
+    composerCaller: windowApps.composerCaller,
+    hasComposerAttachment: windowApps.hasComposerAttachment,
+    sendComposerAttachment: windowApps.sendComposerAttachment,
+    retentionV2: mcpAppRetentionV2Enabled,
+    paused: () => options.isProfileHeld?.() === true,
+    currentOwner,
     readAppServer: apps.readAppServer,
     getMcpAppRevisionKey: revisionKey.get,
     pluginFiles: runtime.files,
   });
+  const { host, assertSession, authorizeCall } = service;
   apps.setMcpAppsHost(host);
   const { contributionSource, contributionOwnerKey, assertContributionOwner, contributionAccountAllowed } =
     createContributionSessionGatewayPorts(options.contribution ?? liveSessionContribution,
@@ -244,6 +298,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     prepareAgentPluginUninstall: (...args) => runtime.prepareAgentPluginUninstall(...args),
     createRemotePluginAgent,
     listInstalledGhostsAsync: runtime.list,
+    onManualRead: onPluginInteraction,
     getGhostPipeDispatcher: () => guardAnswerDispatcher(runtime.dispatcher, answerScope.getStore()),
     getGhostSetupAssessment: runtime.authorization.assess,
     ...(remoteGhostCallTracker ? { getRemoteGhostCallTracker: () => remoteGhostCallTracker } : {}),
@@ -412,6 +467,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
       });
     },
     releaseCaller: (caller: string) => host.releaseCaller(caller),
+    windowApps: { invoke: windowApps.invoke },
     async close() {
       closed = true;
       unbindPageViews();

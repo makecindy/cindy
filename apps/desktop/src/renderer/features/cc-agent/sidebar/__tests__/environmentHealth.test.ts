@@ -1,3 +1,4 @@
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import { describe, expect, it } from 'vitest';
 import {
   AUTOMATIONS_PAGE_PATH,
@@ -770,6 +771,34 @@ describe('automation failure cause copy', () => {
     firedAt: 100,
   };
   const rebuildMsg = 'scheduled task auto-resume failed: schedule model switch requires rebuilding the session before dispatch (model "gpt-5"). The prompt was not sent. Use Run now to retry the automation.';
+
+  it.each(['', 'scheduled task auto-resume failed: '])('retires a Codex denial alert after a clean session turn (%s)', prefix => {
+    const scheduleRuns = [{ ...baseRun, sessionId: 'session', finishedAt: 200,
+      errorMsg: prefix + CODEX_MODEL_ACCESS_DENIED_MESSAGE + ' (HTTP 403)' }];
+    const progress = { id: 'session', activeTurnStartedAt: 220, lastTurnEndedAt: 230 };
+    expect(buildEnvironmentHealthAlerts({ scheduleRuns, scheduleSessions: [{ ...progress, hasErrorTail: true }] }))
+      .toMatchObject([{ descriptionKey: 'chat.errorBanner.modelAccessDenied' }]);
+    expect(buildEnvironmentHealthAlerts({ scheduleRuns, scheduleSessions: [{ ...progress, hasErrorTail: false }] }))
+      .toEqual([]);
+  });
+
+  it('separates Codex model access denial from unavailable routes in alerts and AI diagnosis', () => {
+    const denied = { ...baseRun, scheduleId: 's1', errorMsg: CODEX_MODEL_ACCESS_DENIED_MESSAGE };
+    const other = { ...baseRun, scheduleId: 's2', runId: 'b' };
+    expect(buildEnvironmentHealthAlerts({ scheduleRuns: [denied] })[0]).toMatchObject({
+      descriptionKey: 'chat.errorBanner.modelAccessDenied',
+      action: { failures: [{ reasonCategory: 'model-access-denied' }] },
+    });
+    expect(buildEnvironmentHealthAlerts({ scheduleRuns: [denied,
+      { ...other, errorMsg: CODEX_MODEL_ACCESS_DENIED_MESSAGE + ' (HTTP 403)' },
+    ] })[0].titleKey).toBe('ccAgent.sidebar.inbox.health.automationMultiModelAccessDeniedTitle');
+    expect(buildEnvironmentHealthAlerts({ scheduleRuns: [denied,
+      { ...other, errorMsg: '[MODEL_SELECTION_UNAVAILABLE] Model not found' },
+    ] })[0].reasonSegments).toEqual(expect.arrayContaining([
+      { labelKey: 'ccAgent.sidebar.inbox.health.automationReasonSegment.modelAccessDenied', count: 1 },
+      { labelKey: 'ccAgent.sidebar.inbox.health.automationReasonSegment.modelUnavailable', count: 1 },
+    ]));
+  });
 
   it('names a session rebuild and a plugin-engine refusal instead of a model outage', () => {
     const [rebuild] = buildEnvironmentHealthAlerts({

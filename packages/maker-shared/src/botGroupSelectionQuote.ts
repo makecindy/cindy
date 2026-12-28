@@ -51,3 +51,9 @@ export function botGroupOwnWords(content: string): string {
   const { quotes, body } = parseBotGroupSelectionQuotes(content);
   return body.trim() ? body : quotes.map(quote => `${quote.authorName}: ${quote.text}`).join('\n');
 }
+
+export function botGroupSelectionQuoteDisplayText(content: string): string {
+  const { quotes, body } = parseBotGroupSelectionQuotes(content);
+  if (!quotes.length) return content;
+  return [...quotes.map(quote => `${quote.authorName}: ${quote.text}`), body].filter(Boolean).join('\n\n');
+}

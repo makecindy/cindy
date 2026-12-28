@@ -650,6 +650,10 @@ export class AcpAgent extends BaseAgent {
           clientInfo: this.acpDeps.clientInfo,
           ...(!hosted && opts.sessionId ? { recoverVerification: this.acpDeps.verificationForTask?.(harnessKey, opts.sessionId) } : {}),
           mcpServers,
+          ...(!hosted && !application && !reviewMode ? {
+            mcpServerDisplayNames: new Map(extra?.mcpBridge?.servers.flatMap(server =>
+              server.displayName ? [[server.name, server.displayName] as const] : []) ?? []),
+          } : {}),
           ...(initialMcpProviderFingerprints ? { initialMcpProviderFingerprints } : {}),
           ...(resolveMcpServers ? { resolveMcpServers } : {}),
           ...(application ? { hostToolsOnly: application } : {}),
@@ -674,6 +678,7 @@ export class AcpAgent extends BaseAgent {
             : {}),
           ...(opts.sessionId ? { cindySessionId: opts.sessionId } : {}),
           ...(opts.providerId !== undefined ? { providerId: opts.providerId } : {}),
+          ...(!reviewMode && !application ? { pluginId: harnessKey.slice(0, harnessKey.lastIndexOf(':')) } : {}),
           ...(hosted?.workingDir ? { deviceHostedWorkingDir: hosted.workingDir } : {}),
           ...(this.deps.reviewAutoPermissionAction
             ? { reviewAutoPermissionAction: this.deps.reviewAutoPermissionAction }

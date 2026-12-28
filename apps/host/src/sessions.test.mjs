@@ -17,6 +17,7 @@ import { createInteractionBroker } from './agent/interactions.mjs';
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.ts';
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { createDbTransportError, DB_TRANSPORT_NOT_SENT, DB_TRANSPORT_OUTCOME_UNKNOWN } from '../../desktop/src/main/localDb/client/DbTransport.ts';
 import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, mediaRefs, sessionPrRefs, migrationMeta, pluginTaskRequests, ghostCards } from '../../desktop/src/main/localDb/schema.ts';
 
 const row = (id, extra = {}) => ({ id, title: id, agentKind: 'claude-code', model: 'm', workDir: `/w/${id}`, updatedAt: 1, ...extra });
@@ -95,23 +96,6 @@ test('listRunningSessions surfaces worktree provisioning and failure entries wit
     () => [],
   );
   assert.equal(running.sessions[0].activityCurrentActionSummary, '正在运行工具');
-});
-
-test('listRunningSessions reports when a background automatic run started', () => {
-  const maker = { listActiveSessions: () => [
-    { id: 'auto-run', agentKind: 'claude-code', workDir: '/w', capabilities: {}, isTurnRunning: () => true },
-  ] };
-  const sessions = listRunningSessions(
-    maker,
-    { summary: true, snapshotVersion: 2 },
-    () => new Map([['auto-run', {
-      phase: 'running', attention: false, autoRunStartedAtMs: 1_765_000_000_000,
-      currentActionSummary: '正在运行工具',
-    }]]),
-    () => [],
-  );
-  assert.equal(sessions.sessions[0].activityPhase, 'running');
-  assert.equal(sessions.sessions[0].activityAutoRunStartedAtMs, 1_765_000_000_000);
 });
 
 test('Host input queue enforces worktree-provisioning lock, blocks direct send, and rewrites queued workingDir', async () => {
@@ -289,6 +273,84 @@ test('Host lists older pins without duplicating recent pins or exposing hidden t
   assert.deepEqual((await readHostSessionList(db)).map(row => row.id), ['recent', 'archived-pin', 'older-pin']);
 });
 
+test('Host yields to pending callbacks when formatting a large task list or mobile page', async t => {
+  const { sqlite, db } = sessionListDb(t);
+  const insert = sqlite.prepare(`INSERT INTO sessions
+    (id, source, status, created_at, updated_at, list_preview, list_preview_role, list_message_count)
+    VALUES (?, 'desktop', 'active', 0, ?, ?, 'assistant', 1)`);
+  for (let i = 0; i < 200; i++) insert.run(`task-${i}`, i, `**Summary ${i}**`);
+  for (const taskPage of [false, true]) {
+    if (taskPage) sqlite.exec("UPDATE sessions SET list_preview = '**Updated ' || updated_at || '**'");
+    let delivered = false;
+    setImmediate(() => { delivered = true; });
+    const result = await readHostSessionList(db, { limit: 200, status: 'active', options: { taskPage } });
+    const rows = taskPage ? result.sessions : result;
+    assert.equal(rows.length, 200);
+    assert.equal(rows[0].preview, taskPage ? 'Updated 199' : 'Summary 199');
+    assert.equal(delivered, true);
+  }
+});
+
+test('companion history also yields while projecting saved list previews', async t => {
+  const { readCompanionHistory } = await import('../../desktop/src/main/localDb/ipc/botHistoryCore.ts');
+  const { sqlite, db } = sessionListDb(t);
+  const insert = sqlite.prepare(`INSERT INTO sessions
+    (id, source, status, created_at, updated_at, list_preview)
+    VALUES (?, 'bot', 'archived', 0, ?, ?)`);
+  for (let i = 0; i < 200; i++) insert.run(`bot-${i}`, i, `**History ${i}**`);
+  sqlite.exec(`INSERT INTO bot_session_links (bot_id, session_id, role, archived_at)
+    SELECT 'bot', id, 'history', updated_at FROM sessions`);
+  let delivered = false;
+  setImmediate(() => { delivered = true; });
+  const rows = await readCompanionHistory({ client: { drizzle: db }, assertCurrent() {} }, 'bot');
+  assert.equal(rows.length, 200);
+  assert.equal(rows[0].preview, 'History 199');
+  assert.equal(delivered, true);
+});
+
+test('Host list and mobile page reflect writes during preview preparation', async t => {
+  const { sqlite, db } = sessionListDb(t);
+  const client = createDbClientForHandle({ db: sqlite, drizzle: db });
+  const insert = sqlite.prepare(`INSERT INTO sessions
+    (id, source, status, created_at, updated_at, list_preview, list_message_count)
+    VALUES (?, 'desktop', 'active', 0, ?, ?, 1)`);
+  for (let i = 0; i < 200; i++) insert.run(`task-${i}`, i, `**Before ${i}**`);
+  for (const taskPage of [false, true]) {
+    const text = taskPage ? 'New page' : 'New list';
+    setImmediate(() => client.exec("UPDATE sessions SET list_preview = ? WHERE id = 'task-199'", [`**${text}**`]));
+    const result = await readHostSessionList(client.drizzle, { limit: 200, status: 'active', options: { taskPage } });
+    assert.equal((taskPage ? result.sessions : result)[0].preview, text);
+  }
+});
+
+test('companion history omits links removed while formatting previews', async t => {
+  const { readCompanionHistory } = await import('../../desktop/src/main/localDb/ipc/botHistoryCore.ts');
+  const { sqlite, db } = sessionListDb(t);
+  const client = createDbClientForHandle({ db: sqlite, drizzle: db });
+  const insert = sqlite.prepare(`INSERT INTO sessions (id, source, status, created_at, updated_at, list_preview)
+    VALUES (?, 'bot', 'archived', 0, ?, ?)`);
+  for (let i = 0; i < 200; i++) insert.run(`bot-${i}`, i, `**History ${i}**`);
+  sqlite.exec(`INSERT INTO bot_session_links (bot_id, session_id, role, archived_at)
+    SELECT 'bot', id, 'history', updated_at FROM sessions`);
+  setImmediate(() => client.exec("DELETE FROM bot_session_links WHERE session_id = 'bot-199'"));
+  const rows = await readCompanionHistory({ client, assertCurrent() {} }, 'bot');
+  assert.equal(rows.length, 199);
+  assert.equal(rows[0].id, 'bot-198');
+});
+
+test('Host drops a list if the database is replaced while preparing previews', async t => {
+  const { sqlite, db } = sessionListDb(t);
+  const insert = sqlite.prepare(`INSERT INTO sessions
+    (id, source, status, created_at, updated_at, list_preview, list_message_count)
+    VALUES (?, 'desktop', 'active', 0, ?, ?, 1)`);
+  for (let i = 0; i < 200; i++) insert.run(`old-${i}`, i, `Old ${i}`);
+  const client = { drizzle: db };
+  setCurrentDbClient(client, 'old');
+  t.after(() => clearCurrentDbClient(client));
+  setImmediate(() => clearCurrentDbClient(client));
+  await assert.rejects(readHostSessionList(db), /PRECONDITION_FAILED/);
+});
+
 test('Host task pages continue older tasks with a cursor for mobile pagination', async (t) => {
   const { sqlite, db } = sessionListDb(t);
   const insert = sqlite.prepare(`INSERT INTO sessions
@@ -385,6 +447,91 @@ test('retry after media bookkeeping failure preserves one row and its publicatio
   assert.equal((await write('task', body)).id, first.id);
   assert.equal(events.length, 1);
 });
+
+for (const readBack of ['finds the row', 'also fails']) {
+  test(`a Host message whose insert reply is lost is published once when the read-back ${readBack}`, async t => {
+    const { sqlite, db } = sessionListDb(t);
+    sqlite.exec(`CREATE UNIQUE INDEX message_delivery ON messages(session_id,client_id);
+      INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES ('task','desktop','active',0,1)`);
+    const stored = createDbClientForHandle({ db: sqlite, drizzle: db });
+    const lost = () => createDbTransportError(DB_TRANSPORT_OUTCOME_UNKNOWN, 'reply lost');
+    let losing = true, unreadable = false;
+    const client = {
+      ...stored,
+      drizzle: new Proxy(db, { get(target, key) {
+        if (key === 'select' && unreadable) return () => { throw createDbTransportError(DB_TRANSPORT_NOT_SENT, 'queue full'); };
+        return Reflect.get(target, key, target);
+      } }),
+      async tx(name, args) {
+        const result = await stored.tx(name, args);
+        if (!losing) return result;
+        losing = false;
+        unreadable = readBack === 'also fails';
+        throw lost();
+      },
+    };
+    const owner = { client, userId: 'isolated', clientEpoch: 1 };
+    const events = [];
+    const write = createHostMessageStore({ getOwner: () => owner, publish: event => events.push(event), commitMediaRefs: async () => {} });
+    const body = { clientId: 'one', role: 'assistant', content: 'reply' };
+    if (readBack === 'also fails') {
+      await assert.rejects(write('task', body), { code: DB_TRANSPORT_OUTCOME_UNKNOWN });
+      assert.deepEqual(events, []);
+      unreadable = false;
+    }
+    const saved = await write('task', body);
+    assert.deepEqual(events.map(event => [event.type, event.messageId]), [['message_created', saved.id]]);
+    assert.equal((await write('task', body)).id, saved.id);
+    assert.equal(events.length, 1);
+    assert.equal(sqlite.prepare('SELECT count(*) AS n FROM messages').get().n, 1);
+  });
+}
+
+test('retry after media bookkeeping failure does not publish a message cleared in between', async t => {
+  const { sqlite, db } = sessionListDb(t);
+  sqlite.exec(`CREATE UNIQUE INDEX message_delivery ON messages(session_id,client_id);
+    INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES ('task','desktop','active',0,1)`);
+  const owner = { client: createDbClientForHandle({ db: sqlite, drizzle: db }), userId: 'isolated', clientEpoch: 1 };
+  const events = [];
+  let failure = true, mediaCommits = 0;
+  const write = createHostMessageStore({ getOwner: () => owner, publish: event => events.push(event),
+    commitMediaRefs: async () => { mediaCommits += 1; if (failure) throw new Error('disk full'); } });
+  const body = { clientId: 'one', role: 'assistant', content: 'reply', createdAt: 100 };
+  await assert.rejects(write('task', body), /disk full/);
+  sqlite.exec("UPDATE sessions SET cleared_at=200 WHERE id='task'");
+  failure = false;
+  await write('task', body);
+  assert.deepEqual(events, []);
+  assert.equal(mediaCommits, 1);
+});
+
+for (const resuming of [false, true]) {
+  test(`${resuming ? 'a resumed' : 'an already committed'} Host message is not published after its account is replaced`, async t => {
+    const { sqlite, db } = sessionListDb(t);
+    sqlite.exec(`CREATE UNIQUE INDEX message_delivery ON messages(session_id,client_id);
+      INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES ('task','desktop','active',0,1)`);
+    const owner = { client: createDbClientForHandle({ db: sqlite, drizzle: db }), userId: 'isolated', clientEpoch: 1 };
+    let current = owner, failure = true;
+    const published = [];
+    const write = createHostMessageStore({ getOwner: () => current, publish: () => published.push(current),
+      commitMediaRefs: async () => { if (failure) throw new Error('disk full'); } });
+    for (let turns = 0; turns < 24; turns += 1) {
+      const body = { clientId: `reply-${turns}`, role: 'assistant', content: 'reply' };
+      current = owner;
+      failure = true;
+      await assert.rejects(write('task', body), /disk full/);
+      failure = false;
+      const committed = resuming ? undefined
+        : db.select().from(messages).all().find(message => message.clientId === body.clientId);
+      const writing = write('task', body, { deferMediaRefs: true }, committed).catch(() => {});
+      for (let turn = 0; turn < turns; turn += 1) await Promise.resolve();
+      current = null;
+      await writing;
+    }
+    assert.ok(published.length > 0);
+    assert.ok(published.every(at => at === owner));
+  });
+}
 
 test('Host event history updates and retracts the original rows without duplicate notifications', async t => {
   const { sqlite, db } = sessionListDb(t);

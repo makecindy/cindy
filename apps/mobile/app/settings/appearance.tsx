@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { NativePullDownMenu, usesNativePullDownMenu } from '@/platform/chrome';
 import { AppIconSettings, useAppIconChoice } from '@/settings/AppIconSettings';
-import { ReadingAppearancePreview, ReadingSizeSetting, StatusColorsSetting } from '@/settings/ReadingAppearanceSettings';
+import { ReadingAppearancePreview, ReadingSizeSetting, StatusColorsSetting, WorkerReportsSetting } from '@/settings/ReadingAppearanceSettings';
 import { SettingsSubpage } from '@/settings/SettingsSubpage';
 import { UserBubbleSettings } from '@/settings/UserBubbleSettings';
 import type { MobileChoiceOption } from '@/session/agentCapabilities';
@@ -116,6 +116,7 @@ export default function AppearanceSettingsScreen() {
           testID="settings.wallpaper.open"
         />}
         <UserBubbleSettings />
+        <WorkerReportsSetting />
         {appIconChoice ? <AppIconSettings choice={appIconChoice} /> : null}
       </SettingsGroup>
     </SettingsSubpage>

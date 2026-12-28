@@ -17,6 +17,10 @@ export interface CustomProviderUpdateOptions {
 
 export const MODEL_DISCOVERY_CONTEXT_CHANGED = 'model discovery context changed';
 
+export function isCompleteModelListing(result: { complete?: boolean; glmFlashProbe?: 'unknown' | 'unavailable' }) {
+  return result.complete === true && result.glmFlashProbe !== 'unknown';
+}
+
 export const PROVIDER_CREDENTIALS_NOT_WRITTEN = 'credentials-not-written';
 
 export function isProviderCredentialsNotWritten(error: unknown): boolean {

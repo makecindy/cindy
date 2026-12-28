@@ -41,11 +41,15 @@ export function companionUnreadMayPrecedeLoaded(
   items: readonly MobileMessageRenderItem[],
   readAt: number,
 ): boolean {
+  let unknownBefore = true;
   for (const item of items) {
+    if (item.type === 'history_gap') unknownBefore = true;
     const stamp = companionReplyTime(item);
-    if (stamp !== undefined) return stamp > readAt;
+    if (stamp === undefined) continue;
+    if (stamp > readAt) return unknownBefore;
+    unknownBefore = false;
   }
-  return true;
+  return unknownBefore;
 }
 
 export function companionEntryUsesReadMark(options: {
