@@ -444,7 +444,7 @@ export function createInputQueue(deps) {
     function stateFor(id) {
       if (!states.has(id)) states.set(id, { commands: Promise.resolve(), writing: Promise.resolve(),
         admission: 0, admissionAbort: new AbortController(), removalHolds: 0, closed: false, deleted: false, snapshot: [], persistenceError: null,
-        pendingRemoteCleanups: new Map(), quietArchiveUserActionSequence: 0 });
+        pendingRemoteCleanups: new Map(), pendingEditSettlements: [], quietArchiveUserActionSequence: 0 });
       return states.get(id);
     }
     function cancelPendingAdmission(state) {
@@ -2302,9 +2302,11 @@ export function createInputQueue(deps) {
                 throw new Error('Queue recovery superseded');
               }
             };
+            let uncommittedEdits = [];
             await coordinator.reloadCommittedQueue(id, check, snapshot => {
               forgetDocumentLocks(id);
               state.pendingRemoteCleanups.clear();
+              uncommittedEdits = state.pendingEditSettlements.splice(0);
               state.snapshot = Array.isArray(snapshot) ? snapshot : snapshot.items;
               state.orcaReportsStopped = snapshot.orcaReportsStopped === true;
               state.queuePausedByUser = snapshot.queuePausedByUser === true;
@@ -2313,6 +2315,9 @@ export function createInputQueue(deps) {
               state.snapshotLease = lease;
               state.writing = Promise.resolve();
             });
+            for (const edit of uncommittedEdits) {
+              if (edit.ownerId) await attachmentOwnership.discardSpecific(id, edit.clientId, edit.ownerId);
+            }
           } else if (state.persistenceError) {
             checkWriter?.();
             await persist(id, state.snapshot, state.orcaReportsStopped, state.queuePausedByUser);
@@ -2321,6 +2326,15 @@ export function createInputQueue(deps) {
           if (state.admission !== admission) throw new Error('input cancelled before acceptance');
           checkWriter?.();
           state.persistenceError = null;
+          for (const edit of state.pendingEditSettlements.splice(0)) {
+            const refs = attachments?.collectRefs(edit.item) ?? new Set();
+            const survivor = attachmentOwnership.retainReferencedOwners(id, edit.clientId, edit.ownerId, ref => refs.has(ref));
+            if (survivor) attachmentOwnership.activateCurrentOwner(id, edit.clientId, survivor);
+            else attachmentOwnership.restoreCurrentOwner(id, edit.clientId, null);
+            edit.allowRemoteCleanup?.();
+            await attachmentOwnership.markDurable(id, edit.clientId);
+            await attachmentOwnership.discardSuperseded(id, edit.clientId);
+          }
           for (const queuedItem of state.snapshot) {
             if (!queuedItem?.clientId) continue;
             flushPendingRemoteCleanups(state, queuedItem.clientId);
@@ -2634,16 +2648,26 @@ export function createInputQueue(deps) {
               return stamped;
             }, item.attachmentEditApproval);
             const result = request ? applyEdit(id, assertEditAdmitted, edit) : edit();
+            try {
+              await flushed(id);
+            } catch (error) {
+              if (result.updated && !state.invalidatedEdit) {
+                accepted = true;
+                state.pendingEditSettlements.push({
+                  clientId,
+                  ownerId: prepared.ownerId,
+                  item: prepared.item,
+                  allowRemoteCleanup: prepared.allowRemoteCleanup,
+                });
+              }
+              throw error;
+            }
             accepted = result.updated;
             if (accepted) {
               const refs = attachments?.collectRefs(prepared.item) ?? new Set();
               const survivor = attachmentOwnership.retainReferencedOwners(id, clientId, prepared.ownerId, ref => refs.has(ref));
               if (survivor) attachmentOwnership.activateCurrentOwner(id, clientId, survivor);
               else attachmentOwnership.restoreCurrentOwner(id, clientId, null);
-              registerPendingRemoteCleanup(state, clientId, prepared.allowRemoteCleanup);
-            }
-            await flushed(id);
-            if (accepted) {
               afterSnapshot(id, () => attachmentOwnership.discardSuperseded(id, clientId));
               await confirmAttachmentsDurable(id, state, clientId, { ...prepared, ownerId: undefined });
             }
@@ -2823,6 +2847,7 @@ export function createInputQueue(deps) {
             deps.pendingHandoff?.sealClearBoundary(id);
             forgetDocumentLocks(id);
             state.pendingRemoteCleanups.clear();
+            state.pendingEditSettlements.length = 0;
             state.admission++;
             coordinator.clearSession(id, boundary);
             deps.onSessionCleared?.(id, boundary);
@@ -2896,6 +2921,7 @@ export function createInputQueue(deps) {
           state.deleted = true;
           cancelPendingAdmission(state);
           state.pendingRemoteCleanups.clear();
+          state.pendingEditSettlements.length = 0;
           state.snapshot = [];
           state.orcaReportsStopped = false;
           state.persistenceError = null;
@@ -2909,6 +2935,7 @@ export function createInputQueue(deps) {
         }
         await stop(id);
         state.pendingRemoteCleanups.clear();
+        state.pendingEditSettlements.length = 0;
         coordinator.clearSession(id);
         coordinator.onSessionClosed(id);
         groupRecovery?.onSessionClosed?.(id);
