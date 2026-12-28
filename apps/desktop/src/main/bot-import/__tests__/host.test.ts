@@ -2264,3 +2264,37 @@ it('keeps failed recaptures and ordinary skills out of executable archives', asy
   const { withImportedSkillResources } = await import('../skillResources.js');
   await expect(withImportedSkillResources(env, h.store, () => {}, async variables => variables.CINDY_IMPORTED_SKILLS ?? 'ordinary command')).resolves.toBe('ordinary command');
 });
+
+it('keeps ordinary selected and unselected env words intact in imported persona and memory while masking secrets', async () => {
+  const apiKey = ['sk', 'proj', '9a8b7c6d5e4f3a2b1c0d'].join('-');
+  const customSecret = 'xK9mP2vQ7nR4wL8zT5yB1cD6';
+  const persona = `You are a careful agent. Prefer local files and turn off debug output after 300 seconds (adopt=false). Secret=${apiKey}`;
+  const memory = `Agent prefers local tools with mode off, timeout 300, adopt false. Token=${customSecret}`;
+  h.snapshot.items = [
+    { view: { id: 'soul', name: 'SOUL.md', category: 'personality', selected: true }, text: persona, role: 'identity' },
+    { view: { id: 'memory', name: 'MEMORY.md', category: 'memory', selected: true }, text: memory },
+    { view: { id: 'env-local', name: 'TERMINAL_ENV', category: 'connections', selected: false }, env: { TERMINAL_ENV: 'local' } },
+    { view: { id: 'env-user', name: 'TERMINAL_SSH_USER', category: 'connections', selected: false }, env: { TERMINAL_SSH_USER: 'agent' } },
+    { view: { id: 'env-delay', name: 'HERMES_HUMAN_DELAY_MODE', category: 'connections', selected: false }, env: { HERMES_HUMAN_DELAY_MODE: 'off' } },
+    { view: { id: 'env-lifetime', name: 'TERMINAL_LIFETIME_SECONDS', category: 'connections', selected: true }, env: { TERMINAL_LIFETIME_SECONDS: '300' } },
+    { view: { id: 'env-adopt', name: 'CAMOFOX_ADOPT_EXISTING_TAB', category: 'connections', selected: true }, env: { CAMOFOX_ADOPT_EXISTING_TAB: 'false' } },
+    { view: { id: 'env-key', name: 'OPENAI_API_KEY', category: 'connections', selected: true }, env: { OPENAI_API_KEY: apiKey } },
+    { view: { id: 'env-custom', name: 'CUSTOM_SETTING', category: 'connections', selected: false }, env: { CUSTOM_SETTING: customSecret } },
+  ];
+  const [source] = await listCompanionImportSources('fixture');
+  const preview = await previewCompanionImport(source!.id, 'fixture');
+  const selection = {
+    requestId: 'fixture-ordinary-env-prose',
+    previewId: preview.id,
+    name: 'Ada',
+    entryIds: ['soul', 'memory', 'env-lifetime', 'env-adopt', 'env-key'],
+    takeover: false,
+    deferSetup: true,
+  };
+  await importFinished(await startCompanionImport(selection, 'fixture'));
+  expect(h.profile.identitySource).toContain('You are a careful agent. Prefer local files and turn off debug output after 300 seconds (adopt=false).');
+  expect(h.profile.identitySource).not.toContain(apiKey);
+  const importedMemory = h.importDocument.mock.calls.find(call => call[1] === 'memory')?.[3] as string | undefined;
+  expect(importedMemory).toContain('Agent prefers local tools with mode off, timeout 300, adopt false.');
+  expect(importedMemory).not.toContain(customSecret);
+});

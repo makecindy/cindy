@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { createStreamingEnvironmentRedactor, createEnvironmentRedactor, importedProcessEnvironment, redactEnvironmentData, redactEnvironmentValues } from '../process.js';
-import { previewImportRedactions } from '../environmentSelection.js';
+import { previewImportRedactions, selectedImportRedactions } from '../environmentSelection.js';
 import { connectionRedactions, importedContentRedactions, redactImportedResult } from '../connectionCatalog.js';
 
 it('reuses a local matcher without changing longest matches, boundaries, callbacks or replacement text', () => {
@@ -205,6 +205,107 @@ it('matches whole-file redaction at every chunk boundary without corrupting Unic
     let output = '';
     for (let offset = 0; offset < text.length; offset += size) output += redact(text.slice(offset, offset + size));
     output += redact('', true);
+    expect(output, `chunk size ${size}`).toBe(expected);
+  }
+});
+
+it('preserves common non-sensitive env config values across selected, unselected and streaming redaction', () => {
+  const ordinaryEnv = {
+    TERMINAL_ENV: 'local',
+    TERMINAL_SSH_USER: 'agent',
+    HERMES_HUMAN_DELAY_MODE: 'off',
+    TERMINAL_LIFETIME_SECONDS: '300',
+    CAMOFOX_ADOPT_EXISTING_TAB: 'false',
+    CUSTOM_CONFIRM: 'yes',
+    CUSTOM_LEGACY: 'no',
+    CUSTOM_STREAM: 'on',
+    SANDBOX_MODE: 'auto',
+    FALLBACK_POLICY: 'default',
+    RETRY_BEHAVIOR: 'none',
+    VALIDATION_LEVEL: 'strict',
+    MATCH_PROFILE: 'relaxed',
+    WORKSPACE_PATH: '/usr/local/bin',
+    TERMINAL_CWD: '.',
+    SSH_USER: 'alice',
+  };
+  const prose = 'You are a careful agent. Prefer local files under /usr/local/bin as alice and turn off debug output after 300 seconds. Flags: false yes no on auto default none strict relaxed.';
+  const commandOutput = '{"ok": false, "count": 300, "env": "local", "user": "agent", "mode": "off", "bin": "/usr/local/bin"}';
+  const unselectedItems = Object.entries(ordinaryEnv).map(([name, value], index) => ({
+    view: { id: `unselected-${index}`, name, category: 'connections' as const, selected: false },
+    env: { [name]: value },
+  }));
+  const selectedItems = Object.entries(ordinaryEnv).map(([name, value], index) => ({
+    view: { id: `selected-${index}`, name, category: 'connections' as const, selected: true },
+    env: { [name]: value },
+  }));
+  for (const masks of [
+    ordinaryEnv,
+    previewImportRedactions(unselectedItems),
+    previewImportRedactions(selectedItems),
+    selectedImportRedactions(selectedItems),
+    importedContentRedactions({ env: ordinaryEnv, mcp: [], credentials: [] }),
+  ]) {
+    expect(redactEnvironmentValues(prose, masks)).toBe(prose);
+    expect(redactEnvironmentValues(commandOutput, masks)).toBe(commandOutput);
+    for (const size of [1, 3, 7, prose.length]) {
+      const stream = createStreamingEnvironmentRedactor(masks);
+      let output = '';
+      for (let offset = 0; offset < prose.length; offset += size) output += stream(prose.slice(offset, offset + size));
+      output += stream('', true);
+      expect(output, `chunk size ${size}`).toBe(prose);
+    }
+  }
+});
+
+it('still masks credential-named short values and secret-like values under ordinary or public names', () => {
+  const credentialNamedEnv = {
+    API_KEY: 'local',
+    AUTH_TOKEN: 'agent',
+    APP_SECRET: 'off',
+    DB_PASSWORD: '300',
+    SSH_PASSWD: 'false',
+    PRIVATE: 'auto',
+    WEBHOOK_SIGNING: 'default',
+    WEBHOOK_URL: 'none',
+    SENTRY_DSN: 'strict',
+    GITHUB_PAT: 'relaxed',
+    SESSION_COOKIE: 'yes',
+    KEY_PASSPHRASE: 'no',
+  };
+  for (const [name, value] of Object.entries(credentialNamedEnv)) {
+    expect(redactEnvironmentValues(`value=${value}`, { [name]: value })).toBe(`value=[${name}]`);
+  }
+  const secretValuesEnv = {
+    CUSTOM_SETTING: ['sk', 'proj', '9a8b7c6d5e4f3a2b1c0d'].join('-'),
+    CUSTOM_GH: ['ghp', '1234567890abcdef123456'].join('_'),
+    CUSTOM_SLACK: ['xoxb', '1234567890', 'abcdef123456'].join('-'),
+    CUSTOM_JWT: ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTYifQ', 's9f8g7h6j5k4l3m2n1'].join('.'),
+    CUSTOM_DB: 'postgres://alice:s3cr3tpass@db.example.invalid:5432/app',
+    CUSTOM_CONN: 'Server=db.example.invalid;Password=s3cr3tpass',
+    CUSTOM_RANDOM: 'xK9mP2vQ7nR4wL8zT5yB1cD6',
+    CUSTOM_HEX: 'deadbeef0123456789abcdef01234567',
+    FEISHU_BOT_NAME: ['sk', 'ant', '9a8b7c6d5e4f3a2b1c0d'].join('-'),
+    TERMINAL_SSH_USER: 'k9Xm2Qp7Lw4Vn8Zr1Yt5aB3c',
+    WORKSPACE_DIR: '/etc/ssl/private/server.key',
+    DATA_DIR: '/opt/mN5pQ8rS1tU4vW7xZ2yA6bC9',
+  };
+  const mixedEnv = {
+    TERMINAL_ENV: 'local',
+    TERMINAL_LIFETIME_SECONDS: '300',
+    CAMOFOX_ADOPT_EXISTING_TAB: 'false',
+    ...secretValuesEnv,
+  };
+  const text = `local 300 false ${Object.values(secretValuesEnv).join(' ')}`;
+  const expected = createEnvironmentRedactor(mixedEnv)(text);
+  expect(expected.startsWith('local 300 false ')).toBe(true);
+  for (const secret of Object.values(secretValuesEnv)) {
+    expect(expected).not.toContain(secret);
+  }
+  for (const size of [1, 4, 11, text.length]) {
+    const stream = createStreamingEnvironmentRedactor(mixedEnv);
+    let output = '';
+    for (let offset = 0; offset < text.length; offset += size) output += stream(text.slice(offset, offset + size));
+    output += stream('', true);
     expect(output, `chunk size ${size}`).toBe(expected);
   }
 });

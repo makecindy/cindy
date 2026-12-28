@@ -65,8 +65,103 @@ export function runImportedProcess(input: {
   });
 }
 
+const CREDENTIAL_SETTING_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|PASS_PHRASE|AUTH|CREDENTIAL|COOKIE|PRIVATE|SIGNING)|(?:^|_)(?:WEBHOOK_URL|DSN|PAT|PIN|OTP|TOTP|PASSCODE|JWT|BEARER|CERT|CERTIFICATE|PEM|SALT|MNEMONIC|SEED|RECOVERY)$|^CODE$|^(?:command_(?:literal|argument|input)|content_retry)_/i;
+
+const KNOWN_SECRET_VALUE = /^(?:sk-(?:proj-|ant-|or-|live-|test-|svcacct-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{16,}|pk_live_[A-Za-z0-9]{16,}|rk_live_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9+/=_-]{16,}|SG\.[A-Za-z0-9_-]{16,}|dop_v1_[a-f0-9]{20,}|pypi-[A-Za-z0-9_-]{20,}|ya29\.[A-Za-z0-9_-]{20,}|\d{6,15}:[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})$|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+
+const AUTH_SCHEME_VALUE = /^(?:Bearer|Basic|Token)\s+\S{8,}$/i;
+
+const CONNECTION_PASSWORD_PARAM = /(?:^|;)[ \t]*(?:Password|Pwd|SharedAccessKey|AccountKey)[ \t]*=[ \t]*[^;\s]+/i;
+
+const CREDENTIAL_PATH_SEGMENT = /(?:secret|token|credential|password|passwd|private|id_rsa|id_ed25519|\.(?:pem|key|p12|pfx|jks|kdbx)$)/i;
+
+const ORDINARY_CONFIG_WORDS = new Set([
+  'local', 'remote', 'agent', 'auto', 'manual', 'default', 'none', 'null',
+  'strict', 'relaxed', 'normal', 'standard', 'minimal', 'full', 'compact', 'natural',
+  'enabled', 'disabled', 'active', 'inactive', 'always', 'never',
+  'allow', 'deny', 'allowlist', 'denylist', 'open', 'closed', 'public', 'inherit', 'ignore',
+  'docker', 'modal', 'daytona', 'singularity', 'sandbox', 'ssh', 'host', 'native', 'builtin', 'custom',
+  'headless', 'browser', 'desktop', 'mobile', 'web', 'cli', 'gui', 'tui',
+  'debug', 'info', 'warn', 'warning', 'error', 'fatal', 'trace', 'silent', 'quiet', 'verbose',
+  'low', 'medium', 'high', 'fast', 'slow',
+  'system', 'development', 'production', 'staging', 'test',
+  'http', 'https', 'stdio', 'sse', 'websocket', 'polling', 'long_polling', 'webhook',
+  'json', 'yaml', 'toml', 'plain', 'markdown', 'html', 'xml', 'csv', 'utf-8', 'utf8', 'ascii', 'utc',
+  'bash', 'zsh', 'sh', 'fish', 'cmd', 'powershell', 'pwsh',
+  'human', 'bot', 'assistant', 'admin', 'root', 'guest',
+  'all', 'any', 'read', 'write', 'readonly', 'readwrite', 'sync', 'async', 'stream', 'batch',
+]);
+
+function shannonEntropy(value: string): number {
+  const counts = new Map<string, number>();
+  for (const char of value) counts.set(char, (counts.get(char) ?? 0) + 1);
+  let entropy = 0;
+  for (const count of counts.values()) {
+    const probability = count / value.length;
+    entropy -= probability * Math.log2(probability);
+  }
+  return entropy;
+}
+
+function hasConnectionCredentials(value: string): boolean {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+    try {
+      const url = new URL(value);
+      if (url.password || url.username) return true;
+      for (const [param, paramValue] of url.searchParams) {
+        if (paramValue && CREDENTIAL_SETTING_NAME.test(param)) return true;
+      }
+    } catch {
+      return /:\/\/[^/\s@]*:[^/\s@]+@/.test(value);
+    }
+  }
+  return CONNECTION_PASSWORD_PARAM.test(value);
+}
+
+function isHighEntropySecret(value: string): boolean {
+  if (value.length < 20 || value.length > 4096 || /\s/.test(value)) return false;
+  if (/^[0-9a-f]{32,}$/i.test(value)) return shannonEntropy(value) >= 3.0;
+  if (!/^[A-Za-z0-9._~+/=-]+$/.test(value)) return false;
+  if (/^(?:\/|~\/|\.\.?\/|[A-Za-z]:[\\/])/.test(value) && value.includes('/')) return false;
+  let classes = 0;
+  if (/[a-z]/.test(value)) classes++;
+  if (/[A-Z]/.test(value)) classes++;
+  if (/\d/.test(value)) classes++;
+  if (/[._~+/=-]/.test(value)) classes++;
+  const entropy = shannonEntropy(value);
+  if (classes >= 3 && entropy >= 3.5) return true;
+  return value.length >= 24 && /[a-zA-Z]/.test(value) && /\d/.test(value) && entropy >= 3.5;
+}
+
+function isSecretLikeValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  return KNOWN_SECRET_VALUE.test(trimmed)
+    || AUTH_SCHEME_VALUE.test(trimmed)
+    || hasConnectionCredentials(trimmed)
+    || isHighEntropySecret(trimmed);
+}
+
+function isOrdinarySystemPath(value: string): boolean {
+  if (value === '.' || value === '..' || value === '/') return true;
+  if (value.includes('//') || value.includes('://')) return false;
+  const unixPath = /^(?:\/|~\/|\.\.?\/)[A-Za-z0-9._/@ -]{1,240}$/.test(value);
+  const windowsPath = /^[A-Za-z]:[\\/][A-Za-z0-9._\\/@ -]{1,240}$/.test(value);
+  if (!unixPath && !windowsPath) return false;
+  const segments = value.split(/[\\/]/).filter(Boolean);
+  return segments.length > 0 && segments.every(segment => !CREDENTIAL_PATH_SEGMENT.test(segment) && !isSecretLikeValue(segment));
+}
+
+function isOrdinaryPublicValue(value: string): boolean {
+  return /^(?:true|false|yes|no|on|off|0|1)$/i.test(value)
+    || /^[+-]?\d{1,6}(?:\.\d{1,4})?$/.test(value)
+    || ORDINARY_CONFIG_WORDS.has(value.toLowerCase())
+    || isOrdinarySystemPath(value);
+}
+
 export function isPublicImportSetting(name: string, value: string): boolean {
-  if (/(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|COOKIE)/i.test(name)) return false;
+  if (CREDENTIAL_SETTING_NAME.test(name) || isSecretLikeValue(value)) return false;
+  if (isOrdinaryPublicValue(value)) return true;
   return (/(?:^|_)(?:ENABLED|DISABLED|COUNT|RETRIES|RETRY|LIMIT|TIMEOUT|INTERVAL|SIZE|TEMPERATURE|TOP_P|HEADLESS|UNBUFFERED)(?:_|$)|^(?:MAX_|MIN_|PYTHONUNBUFFERED$)/i.test(name)
       && /^(?:true|false|[+-]?\d+(?:\.\d+)?)$/i.test(value))
     || (/(?:^|_)(?:FORCE|REQUIRE|OBSERVE|ALLOW|USE|ENABLE|DISABLE)_|(?:^|_)(?:DEBUG|VERBOSE|PROXIES|STEALTH|SEND_READ_RECEIPTS)$/i.test(name)
@@ -75,6 +170,10 @@ export function isPublicImportSetting(name: string, value: string): boolean {
     || /(?:^|_)(?:MODE|TRANSPORT)$/i.test(name) && /^(?:websocket|polling|long_polling|webhook|http|https|stdio|sse)$/i.test(value)
     || /(?:^|_)POLICY$/i.test(name) && /^(?:allowlist|denylist|open|closed|disabled)$/i.test(value)
     || /(?:^|_)BOT_NAME$/i.test(name)
+    || /(?:^|_)(?:USER|USERNAME|LOGIN|LOGNAME|OWNER|AUTHOR)$/i.test(name) && /^[a-z_][a-z0-9._-]{0,31}$/i.test(value)
+    || /(?:^|_)THEME$/i.test(name) && /^(?:light|dark|system)$/i.test(value)
+    || /(?:^|_)FORMAT$/i.test(name) && /^(?:json|yaml|toml|text|plain|markdown|html|xml|csv)$/i.test(value)
+    || /(?:^|_)(?:TZ|TIMEZONE|TIME_ZONE)$/i.test(name) && /^(?:UTC|GMT|[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+){1,2})$/.test(value)
     || /^FEISHU_DOMAIN$/i.test(name) && /^(?:feishu|lark)$/i.test(value)
     || /^(LANG|LANGUAGE|LC_ALL|LC_CTYPE)$/i.test(name) && /^(?:C|POSIX|[a-z]{2,3}(?:[_-][a-z]{2})?)(?:\.UTF-?8)?$/i.test(value)
     || /^(?:[A-Z0-9]+_)*REGION$/i.test(name) && /^(?:[a-z]{2}|global|[a-z]{2}(?:-[a-z]+)+-\d)$/i.test(value)

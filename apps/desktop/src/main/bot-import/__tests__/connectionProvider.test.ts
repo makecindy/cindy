@@ -518,3 +518,42 @@ it.each(['deadline', 'cancel'])('enforces %s while restoring private Skill resou
     await vi.waitFor(() => expect(observed).toBe(reason === 'deadline' ? 'AUTOMATION_TIMEOUT' : 'AUTOMATION_CANCELLED'));
   } finally { clock.mockRestore(); await client.close(); await config.instance.close(); }
 });
+
+it('keeps ordinary imported env values readable in run_command output while masking real credentials', async () => {
+  root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-command-ordinary-env-'));
+  const env = {
+    TERMINAL_ENV: 'local',
+    TERMINAL_SSH_USER: 'agent',
+    HERMES_HUMAN_DELAY_MODE: 'off',
+    TERMINAL_LIFETIME_SECONDS: '300',
+    CAMOFOX_ADOPT_EXISTING_TAB: 'false',
+    OPENAI_API_KEY: ['sk', 'proj', '9a8b7c6d5e4f3a2b1c0d'].join('-'),
+    CUSTOM_SETTING: 'xK9mP2vQ7nR4wL8zT5yB1cD6',
+  };
+  vi.mocked(readCompanionSessionEnvironment).mockResolvedValue({
+    identity: 'fixture',
+    botId: 'bot',
+    userData: root,
+    assertOwner() {},
+    environment: { version: 1, env, mcp: [], credentials: [] },
+  });
+  const config = createCompanionConnectionsProvider().toClaudeSdkConfig!({} as never) as { instance: McpServer };
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'fixture', version: '1' });
+  await config.instance.connect(serverTransport);
+  await client.connect(clientTransport);
+  try {
+    const result = await client.callTool({
+      name: 'run_command',
+      arguments: { command: 'printf "local agent off 300 false %s %s" "$OPENAI_API_KEY" "$CUSTOM_SETTING"' },
+    });
+    expect(result.isError).toBe(false);
+    const text = (result.content as Array<{ text: string }>)[0]!.text;
+    expect(text).toContain('local agent off 300 false');
+    expect(text).not.toContain(env.OPENAI_API_KEY);
+    expect(text).not.toContain(env.CUSTOM_SETTING);
+  } finally {
+    await client.close();
+    await config.instance.close();
+  }
+});
