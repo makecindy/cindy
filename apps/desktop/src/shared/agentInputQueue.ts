@@ -250,6 +250,7 @@ export interface AgentInputQueuedMessage {
   channelGuestInput?: true;
   clientId: string;
   durableDelivery?: true;
+  steerUnconfirmed?: true;
   held?: true;
   mergedDeliveryClientIds?: string[];
   orcaReportDeliveryFence?: true;

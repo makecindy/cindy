@@ -31,6 +31,19 @@ function stubbedService(held) {
 
 const isHeldRefusal = error => error?.code === 'PRECONDITION_FAILED' && error.message === `[PRECONDITION_FAILED] ${HELD}`;
 
+test('input enqueue forwards auto-steer options to the Host input queue', async () => {
+  const calls = [];
+  const invoke = createHostService({
+    input: { enqueue: async (...args) => { calls.push(args); return { pendingQueue: [] }; } },
+  });
+  const item = { clientId: 'auto', text: 'hello' };
+  const result = await invoke('/api/input/enqueue', {
+    sessionId: 'task', item, options: { autoSteer: true },
+  }, {});
+  assert.equal(result.status, 200);
+  assert.deepEqual(calls, [['task', item, { autoSteer: true }]]);
+});
+
 for (const role of ['assistant', 'user']) {
   for (const serialized of [false, true]) {
     test(`external ${role} message creation cannot mint invitation opening provenance (serialized=${serialized})`, async () => {

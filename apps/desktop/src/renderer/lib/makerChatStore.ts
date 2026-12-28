@@ -2255,7 +2255,7 @@ function cancelRemoteOptimisticSendsForRemoteClear(
   const isRecordSupersededByClear = (record: RemoteOptimisticSendRecord): boolean => {
     if (opts.historicalHydration) {
       const awaitingProofForCurrentClear =
-        record.deliveryMode === 'queue' &&
+        (record.deliveryMode === 'queue' || record.deliveryMode === 'auto') &&
         record.needsDeliveryProof &&
         !record.accepted &&
         record.expectedClearBoundaryMs === clearBoundaryMs &&
@@ -2383,7 +2383,7 @@ function unmarkRemoteOptimisticLocallyRemoved(sessionId: string, clientId: strin
   if (removed?.size === 0) remoteOptimisticLocallyRemoved.delete(sessionId);
 }
 
-export type MessageDeliveryMode = 'queue' | 'steer';
+export type MessageDeliveryMode = 'auto' | 'queue' | 'steer';
 
 export interface AgentSwitchIntentRecord {
   withdrawalToken?: string;
@@ -5335,7 +5335,7 @@ function applyInputProjection(
       for (const record of optimisticRecords.values()) {
         const clientId = record.queued.clientId;
         if (record.outboxPersistence || record.accepted || authoritativeIds.has(clientId) || persistedMessageIds.has(clientId)) continue;
-        const waiting = record.deliveryMode === 'queue' && head !== record;
+        const waiting = record.deliveryMode !== 'steer' && head !== record;
         if (!waiting && !record.localDelivery && s.messages.some((message) => message.clientId === clientId)) continue;
         pendingQueue.push(remoteQueueEntry(record, waiting));
       }
@@ -9811,7 +9811,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     const optimisticRecord = mapped.clientId
       ? remoteOptimisticSendRecords(sessionId)?.get(mapped.clientId)
       : undefined;
-    const ownedQueueInput = mapped.role === 'user' && optimisticRecord?.deliveryMode === 'queue';
+    const ownedQueueInput = mapped.role === 'user' && optimisticRecord !== undefined && optimisticRecord.deliveryMode !== 'steer';
     const shouldCheckPreHydrationRemoteOutbox =
       mapped.role === 'user' &&
       !isDesktopRemoteOutboxHydrated() &&
@@ -12364,6 +12364,10 @@ async function reconcileUncertainRemoteSteer(
     record.steerDispatchUncertain = false;
     record.deliveryMode = 'queue';
     record.phase = 'preflight';
+    await persistRemoteDispatchState(
+      sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs,
+      'queued', record.deliveryMode,
+    );
     return { kind: 'retry' };
   }
 
@@ -12523,7 +12527,7 @@ async function settleRemoteQueueHeadFromHistory(
   const record = firstUnacceptedRemoteOptimisticSend(sessionId);
   const clientId = record?.queued.clientId;
   const delivery = record?.localDelivery;
-  if (!record || !clientId || record.deliveryMode !== 'queue'
+  if (!record || !clientId || (record.deliveryMode !== 'queue' && record.deliveryMode !== 'auto')
       || (delivery?.state !== 'unconfirmed'
         && !(delivery?.state === 'failed' && record.needsDeliveryProof))
       || delivery?.checking || record.dispatching) return;
@@ -12670,6 +12674,7 @@ async function dispatchRemoteOptimisticSend(
     }
     const persisted = await persistRemoteDispatchState(
       sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'confirming',
+      record.deliveryMode,
     );
     if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
     if (record.accepted) return { kind: 'accepted' };
@@ -12696,6 +12701,7 @@ async function dispatchRemoteOptimisticSend(
     const projection = await operation.api.input.enqueue(sessionId,
       record.retrySafe ? { ...record.queued, durableDelivery: true } : record.queued, {
       sendAtMs: Date.now(),
+      ...(record.deliveryMode === 'auto' ? { autoSteer: true } : {}),
       ...(record.expectedClearBoundaryMs !== undefined
         ? { expectedClearBoundaryMs: record.expectedClearBoundaryMs }
         : {}),
@@ -12722,7 +12728,7 @@ async function dispatchRemoteOptimisticSend(
     if (isRemoteInputPreparationSupersededError(error)) {
       return { kind: 'failed', error: undefined };
     }
-    if (record.deliveryMode === 'queue') {
+    if (record.deliveryMode !== 'steer') {
       if (extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED' && !record.needsDeliveryProof) {
         return { kind: 'failed', error };
       }
@@ -12732,6 +12738,7 @@ async function dispatchRemoteOptimisticSend(
       if (refusal && !record.needsDeliveryProof) {
         await persistRemoteDispatchState(
           sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'queued',
+          record.deliveryMode,
         );
         if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
         if (record.accepted) return { kind: 'accepted' };
@@ -12747,6 +12754,7 @@ async function dispatchRemoteOptimisticSend(
         }
         await persistRemoteDispatchState(
           sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'queued',
+          record.deliveryMode,
         );
         if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
         if (record.accepted) return { kind: 'accepted' };
@@ -13026,7 +13034,7 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
   const sessionId = record.sessionId;
   if (remoteOptimisticSendRecords(sessionId)?.has(record.clientId)) return;
   trackPersistedRemoteOutboxMessage(record);
-  const awaitingProof = record.deliveryMode === 'queue' && record.needsDeliveryProof;
+  const awaitingProof = record.deliveryMode !== 'steer' && record.needsDeliveryProof;
   if (awaitingProof && !isScopedPeer(record.deviceId)) {
     remoteProjectsStore.restoreUnconfirmedOutboxOrigin(record.deviceId, sessionId, record.clientId, record.companionId);
   } else {
@@ -13106,7 +13114,7 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
   const current = getOrCreateState(sessionId);
   const waitingForPrevious =
     firstUnacceptedRemoteOptimisticSend(sessionId) !== remoteRecord;
-  if (record.deliveryMode === 'queue' && (remoteRecord.localDelivery || isSendBusyForQueue(current) || waitingForPrevious)) {
+  if (record.deliveryMode !== 'steer' && (remoteRecord.localDelivery || isSendBusyForQueue(current) || waitingForPrevious)) {
     const entry = remoteQueueEntry(remoteRecord, waitingForPrevious);
     setState(sessionId, (s) =>
       s.pendingQueue.some((item) => item.clientId === queued.clientId)
@@ -16181,6 +16189,7 @@ function maybeAutoNameUnnamedSession(
 }
 
 type SendMessageOpts = {
+  deliveryMode?: MessageDeliveryMode;
   firstMessageIdentity?: { clientId: string; createdAt: string };
   vendorOptions?: Record<string, unknown>;
   quotesEncoded?: boolean;
@@ -16459,7 +16468,7 @@ async function sendMessageCore(
         sessionId,
         queued,
         remoteScopeAtStart.deviceId,
-        'queue',
+        opts?.deliveryMode ?? 'queue',
         remoteScopeAtStart.dataOwner,
         remoteScopeAtStart.recoverySequence,
         remoteScopeAtStart.expectedClearBoundaryMs,
@@ -16590,7 +16599,10 @@ async function sendMessageCore(
   const operation = beginInputProjectionOperation(sessionId);
   recordPathsFromOtherDevice(sessionId, queued, 'queue', Boolean(operation.origin));
   return operation.api.input
-    .enqueue(sessionId, queued, { sendAtMs: Date.now() })
+    .enqueue(sessionId, queued, {
+      sendAtMs: Date.now(),
+      ...(opts?.deliveryMode === 'auto' ? { autoSteer: true } : {}),
+    })
     .then((projection) => {
       if (opts?.authRetryPersistOnProjectionError) {
         setState(sessionId, (s) => ({

@@ -34,7 +34,7 @@ describe('ChatInput voice input Enter-to-send contract', () => {
     expect(keydownBlock).toContain('getComposerSendShortcutPreference()');
     expect(keydownBlock).toContain('const platform = window.electronAPI?.platform;');
     expect(keydownBlock).toContain('turnRunning: showStopButtonRef.current');
-    expect(keydownBlock).toContain("(enterIntent === 'queue' || enterIntent === 'steer')");
+    expect(keydownBlock).toContain("isDeliverableEnterIntent(enterIntent)");
     expect(keydownBlock).toContain('!isVoiceInputShortcutMatch(event, voiceShortcutRef.current)');
     expect(keydownBlock).toContain('event.preventDefault();');
     expect(keydownBlock).toContain('event.stopPropagation();');
@@ -88,7 +88,7 @@ describe('ChatInput voice input Enter-to-send contract', () => {
       'void voiceInputStopAndSendRef.current(enterIntent);',
     );
 
-    expect(enterBlock).toContain("if (enterIntent === 'queue' || enterIntent === 'steer') {");
+    expect(enterBlock).toContain("if (isDeliverableEnterIntent(enterIntent)) {");
     expect(enterBlock).toContain("voiceInputStateRef.current === 'listening'");
     expect(enterBlock).toContain('voiceInputCanStopAndSendRef.current');
     expect(enterBlock).toMatch(

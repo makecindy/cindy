@@ -9,7 +9,13 @@ export { getComposerModifierShortcutLabel, hasComposerModifier } from '@/voice-i
 
 export type ComposerSendShortcutPreference = 'enter' | 'smart' | 'modifier-enter';
 
-export type ComposerEnterIntent = 'queue' | 'steer' | 'native' | 'ignore' | null;
+export type ComposerEnterIntent = 'auto' | 'queue' | 'steer' | 'native' | 'ignore' | null;
+
+export function isDeliverableEnterIntent(
+  intent: ComposerEnterIntent,
+): intent is 'auto' | 'queue' | 'steer' {
+  return intent === 'auto' || intent === 'queue' || intent === 'steer';
+}
 
 export type ComposerEnterEvent = Pick<
   KeyboardEvent,
@@ -64,7 +70,7 @@ export function resolveComposerEnterIntent(
   }
 
   const { followUpBehavior } = options;
-  const deliver = (mode: ComposerFollowUpBehavior) =>
+  const deliver = (mode: ComposerFollowUpBehavior): ComposerEnterIntent =>
     options.turnRunning || options.queuePaused ? mode : 'queue';
 
   if (preference === 'modifier-enter') {
@@ -80,7 +86,7 @@ export function resolveComposerEnterIntent(
 
   if (followUpBehavior === undefined) return deliver(hasModifier ? 'steer' : 'queue');
   if (hasModifier && options.alternateOnModifier) {
-    return deliver(followUpBehavior === 'steer' ? 'queue' : 'steer');
+    return deliver(followUpBehavior === 'queue' ? 'steer' : 'queue');
   }
   return deliver(followUpBehavior);
 }

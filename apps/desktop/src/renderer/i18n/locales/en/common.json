@@ -6893,9 +6893,11 @@
         "hintSteer": "While a session runs, the Send button and {{send}} steer the running session.",
         "ariaLabel": "Message delivery while a session is running",
         "options": {
+          "auto": "Auto",
           "queue": "Queue",
           "steer": "Steer"
-        }
+        },
+        "hintAuto": "While a session runs, the Send button and {{send}} insert the message into the running turn when possible, otherwise queue it."
       }
     },
     "defaultNewTaskWorkingDir": {
@@ -18868,7 +18870,8 @@
       "send": "Send message",
       "queue": "Queue message",
       "stop": "Stop generating",
-      "steer": "Steer running session"
+      "steer": "Steer running session",
+      "auto": "Insert or queue message"
     },
     "pluginSetup": {
       "account": {
@@ -19954,7 +19957,9 @@
       "setDefault": "Set as default",
       "nowDefault": "Now the default",
       "switchToSteer": "Steer by default",
-      "switchToQueue": "Queue by default"
+      "switchToQueue": "Queue by default",
+      "autoHint": "When possible, right away",
+      "switchToAuto": "Insert by default"
     },
     "pluginEngines": {
       "byokManaged": "Managed by BYOK provider {{name}}",

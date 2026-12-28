@@ -46,7 +46,7 @@ describe('ChatInput steer shortcut contract', () => {
     expect(windowKeydownBlock).toContain(
       'const isModifiedEnter = hasComposerModifier(event, platform);',
     );
-    expect(windowKeydownBlock).toContain("(enterIntent === 'queue' || enterIntent === 'steer')");
+    expect(windowKeydownBlock).toContain("isDeliverableEnterIntent(enterIntent)");
     expect(windowKeydownBlock).toContain("currentState !== 'listening'");
     expect(windowKeydownBlock).toContain('void voiceInputStopAndSendRef.current(enterIntent);');
     const paletteGuard = windowComposerCaptureBlock.indexOf(

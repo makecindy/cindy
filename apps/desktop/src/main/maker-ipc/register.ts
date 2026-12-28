@@ -27609,6 +27609,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     delete normalized.orcaReportDelivery;
     delete normalized.orcaReportDeliveryFence;
     delete normalized.mergedDeliveryClientIds;
+    delete normalized.steerUnconfirmed;
     if (normalized.durableDelivery !== true) delete normalized.durableDelivery;
     if (normalized.voiceDictation !== true) delete normalized.voiceDictation;
     delete normalized.toolsDisabled;
@@ -28026,10 +28027,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       } finally {
         release?.();
       }
+      const autoSteerRequested =
+        opts !== undefined && typeof opts === 'object' && !Array.isArray(opts)
+          && (opts as { autoSteer?: unknown }).autoSteer === true
+          && !parsed.origin
+          && parsed.silent !== true
+          && !parsed.botTaskCoordination;
       const materialized = await materializeQueuedOssAttachmentsDeferred(
         sid,
         parsed,
-        deviceLinkInvoke && parsed.durableDelivery === true
+        deviceLinkInvoke && parsed.durableDelivery === true && !autoSteerRequested
           ? {
               deferRemoteOssMaterialization: true,
               peerDeviceId: getDeviceLinkInvokeContext()?.controllerDeviceId,
@@ -28090,7 +28097,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertCurrentInputGeneration();
         assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
         sendTrace?.stage('recheck');
-
         if (parsed.durableDelivery) {
           await awaitAgentInputQueueSnapshotPersistence(sid);
           const persisted = await remoteInputClientIdWasPersisted(sid, parsed.clientId);
@@ -28144,7 +28150,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertCurrentInputGeneration();
           if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
           assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
-          return inputCoordinator.enqueue(sid, input, {
+          const enqueueOpts = {
             ...(opts && typeof opts === 'object' ? (opts as { sendAtMs?: number }) : undefined),
             resumeRestorePausedQueue: !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind)),
             manualUiSend: !isAutomaticInputOriginKind(parsed.origin?.kind),
@@ -28152,7 +28158,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             onDuplicate: () => {
               duplicate = true;
             },
-          });
+          };
+          if (autoSteerRequested) {
+            const runAutoSteer = async () => {
+              const result = await inputCoordinator.enqueueAutoSteer(sid, input, enqueueOpts);
+              return result.projection;
+            };
+            return deviceLinkInvoke ? runAutoSteer() : trustedDesktopSteerText.run(input.text, runAutoSteer);
+          }
+          return inputCoordinator.enqueue(sid, input, enqueueOpts);
         };
         let projection: Awaited<ReturnType<typeof enqueueInput>> | undefined;
         if (!isPluginInput && queued.text === CONTINUE_AFTER_APP_EXIT_PROMPT
@@ -28207,8 +28221,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (isPluginInput) {
           projection = await withSendToSessionLock(sid, async () => {
             const target = assertPluginEngineInput(await getInputSessionRow(sid));
-            if (target === 'companion') return enqueueInput(queuedForCoordinator);
-            return enqueueInput({
+            if (target === 'companion') return await enqueueInput(queuedForCoordinator);
+            return await enqueueInput({
               ...queuedForCoordinator,
               createOpts: { ...queuedForCoordinator.createOpts, agentKind: 'claude-code' },
             });

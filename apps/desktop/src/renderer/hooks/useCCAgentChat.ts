@@ -463,6 +463,7 @@ export function useCCAgentChat(
       files?: AttachedFile[],
       mentions?: MentionedResource[],
       opts?: {
+        deliveryMode?: import('@/lib/makerChatStore').MessageDeliveryMode;
         vendorOptions?: Record<string, unknown>;
         quotesEncoded?: boolean;
         agentReferences?: AgentInputReference[];
