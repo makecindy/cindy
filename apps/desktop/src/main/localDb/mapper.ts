@@ -61,6 +61,12 @@ import type { SessionSource } from '../../shared/sessionSource.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn.js';
 import {
+  isSerializedUserContentEnvelope,
+  isStructuredAssistantContentObject,
+  isStructuredContentBlockArray,
+  isStructuredUserContentObject,
+} from '../../shared/messageContentShape.js';
+import {
   addRegionalMoney,
   addCompatibleRegionalMoney,
   mixedEstimateAmounts,
@@ -178,10 +184,17 @@ export function extractMessagePreview(
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed === 'string') {
-      text = parsed;
-    } else if (role === 'user' && parsed !== null && typeof parsed === 'object') {
-      const t = (parsed as { text?: unknown }).text;
-      if (typeof t === 'string') text = t;
+      text = raw === raw.trim() ? parsed : raw;
+    } else if (role === 'user') {
+      if (isStructuredUserContentObject(parsed)) {
+        if (typeof parsed.text === 'string') text = parsed.text;
+      } else if (!isStructuredContentBlockArray(parsed)) {
+        text = raw;
+      }
+    } else if (role === 'assistant') {
+      if (!isStructuredAssistantContentObject(parsed) && !isStructuredContentBlockArray(parsed)) {
+        text = raw;
+      }
     }
   } catch {
     text = raw;
@@ -197,14 +210,13 @@ export function boundSerializedMessageContent(
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed === 'string') {
-      return JSON.stringify(parsed.slice(0, maxChars));
+      return raw === raw.trim() ? JSON.stringify(parsed.slice(0, maxChars)) : raw.slice(0, maxChars);
     }
-    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const record = parsed as { text?: unknown };
-      if (typeof record.text === 'string') {
+    if (isStructuredUserContentObject(parsed)) {
+      if (typeof parsed.text === 'string') {
         return JSON.stringify({
-          ...record,
-          text: record.text.length > maxChars ? record.text.slice(0, maxChars) : record.text,
+          ...parsed,
+          text: parsed.text.length > maxChars ? parsed.text.slice(0, maxChars) : parsed.text,
         });
       }
     }
@@ -350,9 +362,31 @@ function parseJsonOrText(rawContent: string): unknown {
 }
 
 function parseStoredContent(role: string, rawContent: string): unknown {
-  const content = parseJsonOrText(rawContent);
-  if (role !== 'tool_result' || (typeof content === 'object' && content !== null)) return content;
-  return typeof content === 'string' && rawContent === rawContent.trim() ? content : rawContent;
+  let content: unknown;
+  try {
+    content = JSON.parse(rawContent);
+  } catch {
+    return rawContent;
+  }
+  if (role === 'tool_result') {
+    if (typeof content === 'object' && content !== null) return content;
+    return typeof content === 'string' && rawContent === rawContent.trim() ? content : rawContent;
+  }
+  if (role === 'assistant') {
+    if (typeof content === 'string') return rawContent === rawContent.trim() ? content : rawContent;
+    if (isStructuredAssistantContentObject(content) || isStructuredContentBlockArray(content)) {
+      return content;
+    }
+    return rawContent;
+  }
+  if (role === 'user') {
+    if (typeof content === 'string') return rawContent === rawContent.trim() ? content : rawContent;
+    if (isStructuredUserContentObject(content) || isStructuredContentBlockArray(content)) {
+      return content;
+    }
+    return rawContent;
+  }
+  return content;
 }
 
 export function projectContentForRecoveryOverwriteCheck(row: MessageRow): unknown {
@@ -607,7 +641,7 @@ export function messageCreateToRow(
     clientId: body.clientId,
     sessionId,
     role: body.role as MessageInsert['role'],
-    content: safeStringify(body.content),
+    content: serializeMessageContent(body.role, body.content),
     toolUseId: body.toolUseId ?? null,
     agentMeta: serializePersistedAgentMeta(body.agentMeta),
     agentKind: body.agentKind ?? null,
@@ -638,6 +672,36 @@ function isoToMs(iso: string | null): number | null {
   if (iso === null || iso === undefined) return null;
   const t = new Date(iso).getTime();
   return Number.isFinite(t) ? t : null;
+}
+
+export function isValidJsonString(value: string): boolean {
+  try {
+    JSON.parse(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function serializeMessageContent(role: string | undefined, value: unknown): string {
+  if (typeof value !== 'string') return safeStringify(value);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return value;
+  }
+  if (role === 'assistant') {
+    return JSON.stringify(value);
+  }
+  if (role === 'user') {
+    if (isSerializedUserContentEnvelope(parsed)) return value;
+    if (parsed !== null && typeof parsed === 'object') {
+      return JSON.stringify({ text: value });
+    }
+    return JSON.stringify(value);
+  }
+  return value;
 }
 
 export function safeStringify(value: unknown): string {

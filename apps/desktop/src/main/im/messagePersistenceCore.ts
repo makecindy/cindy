@@ -85,7 +85,7 @@ export function buildPersistedUserContent(
   attachments: readonly IMAttachment[],
 ): unknown {
   if (attachments.length === 0) {
-    return text;
+    return { text };
   }
   return {
     text,

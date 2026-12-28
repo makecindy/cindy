@@ -1317,7 +1317,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     const contextSnapshot = { groupContext: '[Alice] first\nsecond line', groupMessageCount: 1 };
     await runner.run(baseReq({ prompt: 'original prompt', source: { im: 'slack' }, contextSnapshot }));
     expect(h.createMessage).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
-      content: 'original prompt',
+      content: { text: 'original prompt' },
       agentMeta: expect.objectContaining({ hookSource: { im: 'slack', contextSnapshot } }),
     }));
   });
@@ -1338,7 +1338,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     const source = { im, userText: 'question', threadContext: [{ author: 'Bob', text: 'quote' }] };
     await runner.run(baseReq({ prompt, source }));
     expect(h.createMessage).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
-      content: 'question',
+      content: { text: 'question' },
       agentMeta: expect.objectContaining({ hookSource: {
         ...source, contentFormat: 'user-text', contextSnapshot: {},
       } }),
@@ -1349,7 +1349,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     const prompt = '[消息说明] 用户显式召唤了机器人，本条未附加文字正文。';
     await runner.run(baseReq({ prompt, source: { im: 'telegram', userText: '' } }));
     expect(h.createMessage).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
-      content: '',
+      content: { text: '' },
       agentMeta: expect.objectContaining({ hookSource: expect.objectContaining({
         userText: '', contentFormat: 'user-text',
       }) }),
@@ -1365,7 +1365,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
       source: { im: 'slack', userText: userText.slice(0, 20_000) },
     }));
     expect(h.createMessage).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
-      content: userText,
+      content: { text: userText },
     }));
   });
   it('createOnly materializes and broadcasts a task without a synthetic user turn', async () => {
@@ -1654,7 +1654,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     const createCalls = h.createMessage.mock.calls as unknown as Array<
       [string, { content: unknown }]
     >;
-    expect(createCalls[0][1].content).toBe('hello');
+    expect(createCalls[0][1].content).toEqual({ text: 'hello' });
   });
 
   it('普通新任务补写期间换了账号: 不再补写、不广播, 并在发送前终止这次派发', async () => {
@@ -2051,7 +2051,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     const createCalls = h.createMessage.mock.calls as unknown as Array<
       [string, { content: unknown }]
     >;
-    expect(createCalls[0][1].content).toBe('再试试');
+    expect(createCalls[0][1].content).toEqual({ text: '再试试' });
   });
 
   it('旧任务未落库时用进程内原始 prompt 交接；读库报错也不阻断重试', async () => {
@@ -2182,7 +2182,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     const createCalls = h.createMessage.mock.calls as unknown as Array<
       [string, { content: unknown }]
     >;
-    expect(createCalls[0][1].content).toBe('hello');
+    expect(createCalls[0][1].content).toEqual({ text: 'hello' });
     expect(h.consumePendingHandoff).toHaveBeenCalledWith('sess-new');
   });
 
@@ -2201,7 +2201,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     const createCalls = h.createMessage.mock.calls as unknown as Array<
       [string, { content: unknown }]
     >;
-    expect(createCalls[0][1].content).toBe('hello');
+    expect(createCalls[0][1].content).toEqual({ text: 'hello' });
   });
 
   it('目标状态说明读取抛错时静默跳过,不挡发送', async () => {

@@ -2169,7 +2169,7 @@ export function createMakerHookSessionRunner(
       const userMessageContent =
         imageRefs.length > 0 || fileRefs.length > 0
           ? { text: userText, images: imageRefs, files: fileRefs }
-          : userText;
+          : { text: userText };
 
       const turnChangeAnchorClientId = req.worktreeContinuation?.inputId ?? randomUUID();
       let turnChangeSetStarted = false;

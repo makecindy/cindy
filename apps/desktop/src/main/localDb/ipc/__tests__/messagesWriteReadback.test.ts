@@ -709,7 +709,7 @@ describe('message write paths avoid large-content readback', () => {
         role: 'user',
         content: '123',
       });
-      expect(numericLike.content).toBe(123);
+      expect(numericLike.content).toBe('123');
 
       const objectContent = await createMessage('s1', {
         clientId: 'c-obj',
@@ -839,7 +839,7 @@ describe('tool output after reopening a task', () => {
     expect((await reopen(JSON.stringify(output))).read).toBe(output);
   });
 
-  it('leaves other message types unchanged', async () => {
-    expect((await reopen('1e3', 'assistant')).read).toBe(1000);
+  it('also keeps assistant numeric literal unchanged after reopening', async () => {
+    expect((await reopen('1e3', 'assistant')).read).toBe('1e3');
   });
 });

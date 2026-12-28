@@ -46,7 +46,7 @@ describe('shared IM context persistence', () => {
         'session',
         expect.objectContaining({
           role: 'user',
-          content: 'question',
+          content: { text: 'question' },
           agentMeta: { imSource: source },
         }),
       );
@@ -148,7 +148,7 @@ describe('shared IM context persistence', () => {
     });
     expect(createMessage).toHaveBeenLastCalledWith('session', expect.objectContaining({
       role: 'user',
-      content: '给 Ricky 发消息说方案确认了',
+      content: { text: '给 Ricky 发消息说方案确认了' },
       agentMeta: expect.objectContaining({
         imSource: { im: 'telegram' },
         autoReviewUserText: '给 Ricky 发消息说方案确认了',
@@ -198,6 +198,15 @@ describe('IM message persistence content', () => {
           url,
         },
       ],
+    });
+  });
+
+  it('wraps plain-text JSON and numeric messages in a text envelope', () => {
+    expect(buildPersistedUserContent('{"text":"你好","id":7}', [])).toEqual({
+      text: '{"text":"你好","id":7}',
+    });
+    expect(buildPersistedUserContent('1234567890123456789', [])).toEqual({
+      text: '1234567890123456789',
     });
   });
 });
