@@ -93,7 +93,7 @@ async function openFirst(source: Source) {
     const [ctx] = useState(() => ({
       sessionId: '', tabId: `owner-${run}`, workdir, remoteHostId: null,
       deviceLinkDeviceId: source === 'device' ? 'peer' : null,
-      patchState: (next: Partial<FileBrowserState>) => patch.current(next),
+      patchState: (next: unknown) => patch.current(next as Partial<FileBrowserState>),
       onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {},
     }));
     return <FileBrowserBody ctx={ctx} state={state} />;
