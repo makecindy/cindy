@@ -179,35 +179,56 @@ export function createNativeBackgroundUploadAdapter(deps: NativeBackgroundUpload
     };
   }
 
+  async function waitForTransfer<T>(
+    transferId: string,
+    { signal, onProgress }: Pick<BackgroundUploadFileOptions, 'signal' | 'onProgress'>,
+    start: () => Promise<T>,
+  ): Promise<T> {
+    if (signal?.aborted) throw new Error('UPLOAD_CANCELLED');
+    const handler = onProgress && ((loaded: number, total?: number) => {
+      if (!signal?.aborted) onProgress(loaded, total);
+    });
+    if (handler) {
+      const set = progressListeners.get(transferId) ?? new Set();
+      set.add(handler);
+      progressListeners.set(transferId, set);
+      ensureProgressSubscription();
+    }
+    let onAbort: (() => void) | undefined;
+    try {
+      if (!signal) return await start();
+      const result = await new Promise<T>((resolve, reject) => {
+        onAbort = () => {
+          reject(new Error('UPLOAD_CANCELLED'));
+          void cancelUpload(transferId);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        start().then(resolve, reject);
+      });
+      if (signal.aborted) throw new Error('UPLOAD_CANCELLED');
+      return result;
+    } finally {
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+      if (handler) {
+        const set = progressListeners.get(transferId);
+        set?.delete(handler);
+        if (!set?.size) progressListeners.delete(transferId);
+        maybeReleaseProgressSubscription();
+      }
+    }
+  }
+
   async function uploadFile(
     url: string,
     fileUri: string,
     headers: Record<string, string>,
     opts: BackgroundUploadFileOptions = {},
   ): Promise<{ status: number; body?: string }> {
-    if (!native?.startUpload) {
-      throw new Error('NATIVE_BACKGROUND_UPLOAD_UNAVAILABLE');
-    }
-    if (opts.signal?.aborted) {
-      throw new Error('UPLOAD_CANCELLED');
-    }
+    if (!native?.startUpload) throw new Error('NATIVE_BACKGROUND_UPLOAD_UNAVAILABLE');
     const transferId = opts.transferId ?? generateId();
-    const shouldAcknowledge = !opts.persistResult;
-    let progressHandler: ((bytesSent: number, totalBytes?: number) => void) | undefined;
-    if (opts.onProgress) {
-      progressHandler = opts.onProgress;
-      const set = progressListeners.get(transferId) ?? new Set();
-      set.add(progressHandler);
-      progressListeners.set(transferId, set);
-      ensureProgressSubscription();
-    }
-    const onAbort = () => {
-      void native.cancelUpload?.(transferId).catch(() => undefined);
-    };
-    opts.signal?.addEventListener('abort', onAbort, { once: true });
-    try {
+    const outcome = await waitForTransfer(transferId, opts, async () => {
       const notificationText = opts.notificationText ?? deps.getNotificationText?.();
-      const outcome = await native.startUpload({
+      const result = await native.startUpload!({
         transferId,
         url,
         fileUri,
@@ -217,24 +238,10 @@ export function createNativeBackgroundUploadAdapter(deps: NativeBackgroundUpload
         ...(opts.notificationTitle ? { notificationTitle: opts.notificationTitle } : {}),
         ...(notificationText ? { notificationText } : {}),
       });
-      if (shouldAcknowledge) {
-        void native.acknowledgeUpload?.(transferId).catch(() => undefined);
-      }
-      if (opts.signal?.aborted) {
-        throw new Error('UPLOAD_CANCELLED');
-      }
-      return outcomeToHttpResult(outcome);
-    } finally {
-      opts.signal?.removeEventListener('abort', onAbort);
-      if (progressHandler) {
-        const set = progressListeners.get(transferId);
-        if (set) {
-          set.delete(progressHandler);
-          if (set.size === 0) progressListeners.delete(transferId);
-        }
-        maybeReleaseProgressSubscription();
-      }
-    }
+      if (!opts.persistResult) void native.acknowledgeUpload?.(transferId).catch(() => undefined);
+      return result;
+    });
+    return outcomeToHttpResult(outcome);
   }
 
   async function uploadBytes(
@@ -318,35 +325,8 @@ export function createNativeBackgroundUploadAdapter(deps: NativeBackgroundUpload
     opts: { signal?: AbortSignal; onProgress?: (bytesSent: number, totalBytes?: number) => void } = {},
   ): Promise<{ status: number; body?: string } | null> {
     if (!native?.attachUpload) return null;
-    if (opts.signal?.aborted) throw new Error('UPLOAD_CANCELLED');
-    let progressHandler: ((bytesSent: number, totalBytes?: number) => void) | undefined;
-    if (opts.onProgress) {
-      progressHandler = opts.onProgress;
-      const set = progressListeners.get(transferId) ?? new Set();
-      set.add(progressHandler);
-      progressListeners.set(transferId, set);
-      ensureProgressSubscription();
-    }
-    const onAbort = () => {
-      void native.cancelUpload?.(transferId).catch(() => undefined);
-    };
-    opts.signal?.addEventListener('abort', onAbort, { once: true });
-    try {
-      const outcome = await native.attachUpload(transferId);
-      if (opts.signal?.aborted) throw new Error('UPLOAD_CANCELLED');
-      if (!outcome) return null;
-      return outcomeToHttpResult(outcome);
-    } finally {
-      opts.signal?.removeEventListener('abort', onAbort);
-      if (progressHandler) {
-        const set = progressListeners.get(transferId);
-        if (set) {
-          set.delete(progressHandler);
-          if (set.size === 0) progressListeners.delete(transferId);
-        }
-        maybeReleaseProgressSubscription();
-      }
-    }
+    const outcome = await waitForTransfer(transferId, opts, () => native.attachUpload!(transferId));
+    return outcome ? outcomeToHttpResult(outcome) : null;
   }
 
   async function cancelUpload(transferId: string): Promise<void> {

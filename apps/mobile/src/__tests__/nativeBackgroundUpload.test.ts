@@ -71,6 +71,69 @@ afterEach(() => {
 });
 
 describe('nativeBackgroundUpload adapter', () => {
+  it.each(['start', 'attach'])('stops waiting for %s on abort even if the native completion arrives after retry', async mode => {
+    vi.useFakeTimers();
+    const mock = createMockNativeModule();
+    let complete!: (outcome: NativeBackgroundUploadOutcome) => void;
+    const pending = new Promise<NativeBackgroundUploadOutcome>(resolve => { complete = resolve; });
+    if (mode === 'start') mock.startUpload.mockReturnValueOnce(pending);
+    else mock.attachUpload.mockReturnValueOnce(pending);
+    const adapter = createNativeBackgroundUploadAdapter({ platform: 'ios', native: mock.module });
+    const controller = new AbortController();
+    const onProgress = vi.fn();
+    const opts = { signal: controller.signal, onProgress, transferId: 'video', persistResult: true };
+    const url = 'https://upload.example.invalid/video';
+    const file = 'file:///video.mp4';
+    const upload = mode === 'start' ? adapter.uploadFile(url, file, {}, opts) : adapter.attachUpload('video', opts);
+    const settled = vi.fn();
+    void upload.then(settled, settled);
+    const event = { transferId: 'video', totalBytesSent: 90 * 2 ** 20, totalBytesExpectedToSend: 225 * 2 ** 20 };
+    mock.emitProgress(event);
+    controller.abort();
+    controller.abort();
+    mock.emitProgress({ ...event, totalBytesSent: event.totalBytesExpectedToSend });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mock.cancelUpload).toHaveBeenCalledExactlyOnceWith('video');
+    expect(settled).toHaveBeenCalledExactlyOnceWith(new Error('UPLOAD_CANCELLED'));
+    expect(onProgress).toHaveBeenCalledExactlyOnceWith(event.totalBytesSent, event.totalBytesExpectedToSend);
+    await expect(adapter.uploadFile(url, file, {}, { transferId: 'retry' })).resolves.toEqual({ status: 200 });
+    complete({ transferId: 'video', status: 200 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(mock.acknowledgeUpload).not.toHaveBeenCalledWith('video');
+  });
+
+  it('releases a timed out Android chunk while another file continues through a late native failure', async () => {
+    vi.useFakeTimers();
+    const mock = createMockNativeModule();
+    const cleanup = vi.fn(async () => {});
+    const adapter = createNativeBackgroundUploadAdapter({
+      platform: 'android', native: mock.module, generateId: () => 'chunk',
+      writeTempBytes: async () => ({ uri: 'file:///chunk', cleanup }),
+    });
+    let fail!: (error: Error) => void;
+    let finish!: (outcome: NativeBackgroundUploadOutcome) => void;
+    mock.startUpload.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    mock.startUpload.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    mock.cancelUpload.mockRejectedValueOnce(new Error('NATIVE_UNAVAILABLE'));
+    const url = 'https://upload.example.invalid/video';
+    const chunk = adapter.uploadBytes(url, new Uint8Array([1]), {}, { timeoutMs: 5_000 });
+    const rejected = expect(chunk).rejects.toThrow('UPLOAD_CANCELLED');
+    await vi.advanceTimersByTimeAsync(0);
+    const onProgress = vi.fn();
+    const sibling = adapter.uploadFile(url, 'file:///other', {}, { transferId: 'other', onProgress });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(cleanup).toHaveBeenCalledOnce();
+    await rejected;
+    expect(mock.cancelUpload).toHaveBeenCalledExactlyOnceWith('chunk');
+    fail(new Error('LATE_FAILURE'));
+    mock.emitProgress({ transferId: 'other', totalBytesSent: 60, totalBytesExpectedToSend: 100 });
+    finish({ transferId: 'other', status: 200 });
+    await expect(sibling).resolves.toEqual({ status: 200 });
+    expect(onProgress).toHaveBeenCalledExactlyOnceWith(60, 100);
+    expect(cleanup).toHaveBeenCalledOnce();
+  });
+
   it('reads localized notification text for both file and encrypted chunk uploads', async () => {
     const mock = createMockNativeModule();
     const adapter = createNativeBackgroundUploadAdapter({
