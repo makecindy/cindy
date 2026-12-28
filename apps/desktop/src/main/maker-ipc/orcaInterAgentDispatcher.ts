@@ -748,7 +748,13 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
             return enqueueQueuedMessage('orca report queued before model group routing');
           }
         } else if (beforeRouting && deps.prepareLiveModelGroupRoute) {
-          await deps.prepareLiveModelGroupRoute(params.targetSessionId, imageFiles.length > 0);
+          try {
+            await deps.prepareLiveModelGroupRoute(params.targetSessionId, imageFiles.length > 0);
+          } catch (err) {
+            if (params.source !== 'worker' || params.autoBridge !== true || params.followUpEvent
+              || (err as { code?: unknown } | null)?.code !== 'MODEL_SELECTION_UNAVAILABLE') throw err;
+            return enqueueQueuedMessage('orca report queued before model group routing');
+          }
           if (deps.hasPendingAgentSwitch?.(params.targetSessionId)) {
             return enqueueQueuedMessage('orca input queued for model group switch');
           }

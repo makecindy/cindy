@@ -316,6 +316,61 @@ describe('sender-chosen steering into an active turn', () => {
     expect(h.liveSession.send).not.toHaveBeenCalled();
   });
 
+  it.each(['bound', 'uninspectable'] as const)('durably queues a worker auto-bridge report when model routing is below reserve (%s)', async mode => {
+    const prepareLiveModelGroupRoute = vi.fn(async () => {
+      throw Object.assign(new Error('[MODEL_SELECTION_UNAVAILABLE] Daily candidates are below reserve'), {
+        code: 'MODEL_SELECTION_UNAVAILABLE',
+      });
+    });
+    const h = createHarness({
+      prepareLiveModelGroupRoute,
+      resolveWorkerSessionLink: async () => ({ leadSessionId: 'target-session', workerSessionId: 'worker-session' }),
+      ...(mode === 'bound' ? { hasLiveModelGroupRoute: vi.fn(async () => true) } : {}),
+    });
+    await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      ...report, autoBridge: true, rawContent: 'worker finished',
+    })).resolves.toMatchObject({ ok: true, mode: 'queued' });
+    expect(prepareLiveModelGroupRoute).toHaveBeenCalledOnce();
+    expect(h.liveSession.send).not.toHaveBeenCalled();
+    expect(h.deps.sendToSessionInternal).not.toHaveBeenCalled();
+    expect(h.deps.enqueueQueuedMessage).toHaveBeenCalledOnce();
+    expect(firstQueuedItem(h.queuedItems)).toMatchObject({
+      durableDelivery: true,
+      orcaReportDelivery: { workerId: 'worker-1' },
+      origin: expect.objectContaining({ kind: 'orca', autoBridge: true, senderSessionId: 'worker-session' }),
+    });
+    expect(firstQueuedItem(h.queuedItems).text).toContain('worker finished');
+  });
+
+  it('keeps a healthy worker auto-bridge report direct after model routing', async () => {
+    const prepareLiveModelGroupRoute = vi.fn(async () => {});
+    const h = createHarness({ prepareLiveModelGroupRoute, hasLiveModelGroupRoute: async () => true });
+    await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      ...report, autoBridge: true,
+    })).resolves.toMatchObject({ ok: true, mode: 'dispatched' });
+    expect(prepareLiveModelGroupRoute).toHaveBeenCalledOnce();
+    expect(h.liveSession.send).toHaveBeenCalledOnce();
+    expect(h.deps.enqueueQueuedMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['non-auto worker', { ...report }],
+    ['follow-up event', { ...report, autoBridge: true as const, followUpEvent: { agentText: 'follow-up' } }],
+  ] as const)('does not convert other model routing failures into a durable queue (%s)', async (_mode, input) => {
+    const prepareLiveModelGroupRoute = vi.fn(async () => {
+      throw Object.assign(new Error('[MODEL_SELECTION_UNAVAILABLE] Daily candidates are below reserve'), {
+        code: 'MODEL_SELECTION_UNAVAILABLE',
+      });
+    });
+    const h = createHarness({ prepareLiveModelGroupRoute });
+    await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(input))
+      .resolves.toMatchObject({ ok: false, dispatchOutcome: {
+        code: 'SEND_FAILED', message: expect.stringContaining('MODEL_SELECTION_UNAVAILABLE'),
+      } });
+    expect(h.deps.enqueueQueuedMessage).not.toHaveBeenCalled();
+    expect(h.liveSession.send).not.toHaveBeenCalled();
+  });
+
   it('keeps an unbound report direct and commits only after the accepted send', async () => {
     const hasLiveModelGroupRoute = vi.fn(async () => false);
     const prepareLiveModelGroupRoute = vi.fn(async () => {});
@@ -2385,6 +2440,41 @@ describe('Orca reports in general next-turn batching', () => {
     expect(sentText(restarted.sent[0]!.message)).toContain('backend complete');
     expect(sentText(restarted.sent[0]!.message)).toContain('frontend complete');
     expect(queuedSendClientIds(restarted.sent[0]!.opts)).toEqual(['q-1', 'q-2']);
+  });
+
+  it('restores and delivers a quota-blocked auto-bridge report exactly once', async () => {
+    const queued: AgentInputQueuedMessage[] = [];
+    const prepareLiveModelGroupRoute = vi.fn(async () => {
+      throw Object.assign(new Error('[MODEL_SELECTION_UNAVAILABLE] Daily candidates are below reserve'), {
+        code: 'MODEL_SELECTION_UNAVAILABLE',
+      });
+    });
+    const h = createHarness({
+      prepareLiveModelGroupRoute,
+      resolveWorkerSessionLink: async () => ({ leadSessionId: sid, workerSessionId: 'worker-1-session' }),
+      enqueueQueuedMessage: (_sessionId, item) => { queued.push(item); },
+    });
+    await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: sid, source: 'worker', senderLabel: 'worker-1', workerId: 'worker-1',
+      rawContent: 'quota queued report', autoBridge: true,
+      meta: { source: 'maker-ipc/auto-bridge', context: 'quota-queued' },
+    })).resolves.toMatchObject({ ok: true, mode: 'queued' });
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toMatchObject({
+      durableDelivery: true,
+      orcaReportDelivery: { workerId: 'worker-1' },
+      origin: expect.objectContaining({ autoBridge: true, senderSessionId: 'worker-1-session' }),
+    });
+    const restarted = createQueueHarness({ restored: [queued[0]!] });
+    restarted.setRunning(false);
+    await restarted.coordinator.ensureQueueRestored(sid);
+    await vi.waitFor(() => expect(restarted.sent).toHaveLength(1));
+    expect(sentText(restarted.sent[0]!.message)).toContain('quota queued report');
+    expect(queuedSendClientIds(restarted.sent[0]!.opts)).toEqual([queued[0]!.clientId]);
+    expect(restarted.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    restarted.coordinator.wakeSession(sid, 'idle');
+    await new Promise(resolve => setImmediate(resolve));
+    expect(restarted.sent).toHaveLength(1);
   });
 
   it.each(['healthy', 'drain-write-failed', 'steer-write-failed'] as const)('retains durable identities through a public merge and a later edit: %s', async mode => {
