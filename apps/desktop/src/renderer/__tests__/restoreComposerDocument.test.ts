@@ -7,6 +7,8 @@ import History from '@tiptap/extension-history';
 import { undoDepth, redoDepth } from '@tiptap/pm/history';
 import { AllSelection, Plugin, PluginKey } from '@tiptap/pm/state';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CjkPunctDecoration } from '../components/new-chat/CjkPunctDecoration';
+import { ComposerListIndentDecoration } from '../components/new-chat/ComposerListIndentDecoration';
 import {
   ComposerVimExtension,
   getComposerVimSnapshot,
@@ -259,5 +261,57 @@ describe('cross-task undo/redo isolation', () => {
     expect(redoDepth(editor.state)).toBe(0);
     expect(getComposerVimSnapshot(editor.state).enabled).toBe(true);
     expect(testRosterKey.getState(editor.state)).toEqual(['deploy', 'review']);
+  });
+
+  it('resumes CJK punctuation and list indent decorations when switching drafts right after compositionend', () => {
+    vi.useFakeTimers();
+    try {
+      const editor = new Editor({
+        extensions: [
+          Document,
+          Paragraph,
+          Text,
+          History,
+          CjkPunctDecoration,
+          ComposerListIndentDecoration,
+        ],
+        content: '<p>旧草稿</p>',
+        parseOptions: { preserveWhitespace: 'full' },
+      });
+      editors.push(editor);
+
+      editor.view.dom.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      editor.view.dispatch(
+        editor.state.tr.insertText('中', editor.state.doc.content.size - 1).setMeta('composition', 1),
+      );
+      editor.view.dom.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+
+      restoreComposerDocument(editor, {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '1. 《新草稿》' }] }],
+      });
+      expect(undoDepth(editor.state)).toBe(0);
+      expect(redoDepth(editor.state)).toBe(0);
+      expect(editor.commands.undo()).toBe(false);
+
+      vi.runOnlyPendingTimers();
+      expect(editor.view.dom.querySelector('.composer-list-block-indent')?.textContent).toBe(
+        '1. 《新草稿》',
+      );
+      expect(editor.view.dom.querySelectorAll('span[style*="font-family"]').length).toBeGreaterThan(
+        0,
+      );
+
+      editor.commands.focus('end');
+      editor.commands.insertContent('，继续编辑');
+      expect(editor.view.dom.querySelector('.composer-list-block-indent')?.textContent).toBe(
+        '1. 《新草稿》，继续编辑',
+      );
+      expect(editor.view.dom.querySelectorAll('span[style*="font-family"]').length).toBeGreaterThan(
+        2,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
