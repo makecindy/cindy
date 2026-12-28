@@ -46,7 +46,6 @@ export async function openResolvedFileInSidebar(
   isCurrent: () => boolean,
 ): Promise<boolean | undefined> {
   if (resolved.checkWorkdir && resolved.rel) {
-    // Keep the chat modal if the project reader rejects the real path, before routing to another window.
     try {
       const stat = await window.electronAPI.fileBrowser.stat({ workdir: resolved.checkWorkdir, relPath: resolved.rel });
       if (stat.type !== 'file') return undefined;
