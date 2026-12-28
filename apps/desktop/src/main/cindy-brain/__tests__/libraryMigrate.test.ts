@@ -217,7 +217,7 @@ describe('migrateGhostLibrary', () => {
   });
 
   it('目标位置经符号链接配合 .. 穿越回受管目录或当前作品库(含已存在与未创建目标) → precheck 拒，原目录完好', async () => {
-    if (process.platform === 'win32') return;
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
     const managedRoot = path.join(tmp, 'managed');
     const managedSub = path.join(managedRoot, 'sub');
     const managedTarget = path.join(managedRoot, 'target');
@@ -231,17 +231,27 @@ describe('migrateGhostLibrary', () => {
     await fs.promises.mkdir(path.join(outsideDir, 'target'), { recursive: true });
     const linkToManaged = path.join(outsideDir, 'link-managed');
     const linkToCurrent = path.join(outsideDir, 'link-current');
-    await fs.promises.symlink(managedSub, linkToManaged, 'dir');
-    await fs.promises.symlink(path.join(fromRoot, 'canvases'), linkToCurrent, 'dir');
+    await fs.promises.symlink(managedSub, linkToManaged, linkType);
+    await fs.promises.symlink(path.join(fromRoot, 'canvases'), linkToCurrent, linkType);
 
-    for (const target of [
-      `${linkToManaged}/../target`,
-      `${linkToManaged}/../newdir`,
-      `${linkToCurrent}/..`,
-      `${linkToCurrent}/../target`,
-      `${linkToCurrent}/../newdir`,
-      `${linkToCurrent}/../..`,
-    ]) {
+    const resolvesDotDotThroughLink =
+      (await fs.promises.realpath(`${linkToManaged}${path.sep}..`)).toLowerCase() ===
+      (await fs.promises.realpath(managedRoot)).toLowerCase();
+
+    const targets = [
+      `${linkToManaged}${path.sep}..${path.sep}newdir`,
+      `${linkToCurrent}${path.sep}..${path.sep}newdir`,
+      ...(resolvesDotDotThroughLink
+        ? [
+          `${linkToManaged}${path.sep}..${path.sep}target`,
+          `${linkToCurrent}${path.sep}..`,
+          `${linkToCurrent}${path.sep}..${path.sep}target`,
+          `${linkToCurrent}${path.sep}..${path.sep}..`,
+        ]
+        : []),
+    ];
+
+    for (const target of targets) {
       candidate = target;
       const res = await run();
       expect(res.ok, target).toBe(false);

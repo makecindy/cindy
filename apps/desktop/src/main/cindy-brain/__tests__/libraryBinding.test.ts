@@ -1266,7 +1266,7 @@ describe('validateLibraryCandidateLocation', () => {
   });
 
   it('经符号链接配合 .. 穿越回受管目录或当前作品库(含已存在与未创建目标) → PATH_INVALID', async () => {
-    if (process.platform === 'win32') return;
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
     const managedSub = path.join(managedRoot, 'sub');
     const managedTarget = path.join(managedRoot, 'target');
     await fs.promises.mkdir(managedSub, { recursive: true });
@@ -1282,18 +1282,28 @@ describe('validateLibraryCandidateLocation', () => {
     await fs.promises.mkdir(path.join(externalDir, 'target'), { recursive: true });
     const linkToManaged = path.join(externalDir, 'link-managed');
     const linkToCurrent = path.join(externalDir, 'link-current');
-    await fs.promises.symlink(managedSub, linkToManaged, 'dir');
-    await fs.promises.symlink(currentSub, linkToCurrent, 'dir');
+    await fs.promises.symlink(managedSub, linkToManaged, linkType);
+    await fs.promises.symlink(currentSub, linkToCurrent, linkType);
 
-    for (const bad of [
-      `${linkToManaged}/..`,
-      `${linkToManaged}/../target`,
-      `${linkToManaged}/../newdir`,
-      `${linkToCurrent}/..`,
-      `${linkToCurrent}/../target`,
-      `${linkToCurrent}/../newdir`,
-      `${linkToCurrent}/../..`,
-    ]) {
+    const resolvesDotDotThroughLink =
+      (await fs.promises.realpath(`${linkToManaged}${path.sep}..`)).toLowerCase() ===
+      (await fs.promises.realpath(managedRoot)).toLowerCase();
+
+    const targets = [
+      `${linkToManaged}${path.sep}..${path.sep}newdir`,
+      `${linkToCurrent}${path.sep}..${path.sep}newdir`,
+      ...(resolvesDotDotThroughLink
+        ? [
+          `${linkToManaged}${path.sep}..`,
+          `${linkToManaged}${path.sep}..${path.sep}target`,
+          `${linkToCurrent}${path.sep}..`,
+          `${linkToCurrent}${path.sep}..${path.sep}target`,
+          `${linkToCurrent}${path.sep}..${path.sep}..`,
+        ]
+        : []),
+    ];
+
+    for (const bad of targets) {
       const res = await validateLibraryCandidateLocation({
         candidate: bad,
         ghostId: GHOST_ID,
