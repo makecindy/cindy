@@ -25,6 +25,10 @@ const connectionRuntime = z.strictObject({
   videoApi: z.enum(['xai-videos', 'minimax-videos', 'openai-videos']).optional(),
   models: z.array(connectionModel).max(2000),
 });
+const connectionRuntimeEdit = connectionRuntime.extend({
+  imageApi: connectionRuntime.shape.imageApi.nullable().describe('Omit to keep the current value when the endpoints and protocol are unchanged; null clears it.'),
+  videoApi: connectionRuntime.shape.videoApi.nullable().describe('Omit to keep the current value when the endpoints and protocol are unchanged; null clears it.'),
+});
 export const providerConnectionChange = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('presets') }),
   z.strictObject({ action: z.literal('read'), providerId: id }),
@@ -33,7 +37,7 @@ export const providerConnectionChange = z.discriminatedUnion('action', [
     runtimes: z.strictObject({ 'claude-code': connectionRuntime.optional(), codex: connectionRuntime.optional(), pi: connectionRuntime.optional() }).optional(),
     interruptCodex,
   }),
-  z.strictObject({ action: z.literal('setRuntime'), providerId: id, agent, runtime: connectionRuntime, interruptCodex }),
+  z.strictObject({ action: z.literal('setRuntime'), providerId: id, agent, runtime: connectionRuntimeEdit, interruptCodex }),
   z.strictObject({ action: z.literal('remove'), providerId: id, interruptCodex }),
   z.strictObject({ action: z.literal('setKey'), providerId: id, agent, interruptCodex }),
   z.strictObject({ action: z.literal('refreshModels'), providerId: id, agent, interruptCodex }),

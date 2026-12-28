@@ -7555,6 +7555,75 @@ describe('Agent API connection configuration', () => {
     expect(await getCustomProvider(providerId)).toBeNull();
     expect(deps.removeCustomProviderKey).toHaveBeenCalledWith(providerId, 'pi');
   });
+  it.each(['legacy', 'explicit'])('retains discovered prices and listing status after a rename with %s protocol', async kind => {
+    setup({});
+    const id = 'test-meta';
+    const baseUrl = 'https://example.test/v1';
+    const agent = 'claude-code' as const;
+    const wireProtocol = 'anthropic-messages' as const;
+    const info = { discoveredCost: { input: 2, output: 8 }, listedUpstream: true as const, contextWindow: 100000 };
+    await createCustomProvider({
+      id, name: 'Test', auth: { method: 'apiKey' },
+      runtimes: {
+        [agent]: { baseUrl, ...(kind === 'legacy' ? {} : { wireProtocol }), models: [{ id: 'm', name: 'M', ...info }] },
+      },
+    });
+    const ask = vi.fn(async () => null);
+    expect((await getCustomProvider(id))?.runtimes[agent]?.models[0]).toMatchObject(info);
+    const saved = await manageAppModels({
+      operation: 'connection',
+      change: {
+        action: 'setRuntime', providerId: id, agent,
+        runtime: { baseUrl, wireProtocol, models: [{ id: 'm', name: 'Renamed' }] },
+      },
+    }, async () => {}, ask);
+    expect(saved).toMatchObject({ saved: true });
+    expect(ask).not.toHaveBeenCalled();
+    const result = (await getCustomProvider(id))?.runtimes[agent]?.models[0];
+    expect(result).toMatchObject({ ...info, name: 'Renamed' });
+  });
+
+  it('keeps encrypted headers for a same-target setRuntime and clears them when only the protocol changes', async () => {
+    let headers: Record<string, string> | null = { Authorization: 'synthetic-header-secret' };
+    const deps = setup({
+      readCustomProviderHeadersForMutation: () => headers,
+      storeCustomProviderHeaders: vi.fn((_providerId, _agent, value) => { headers = { ...value }; return true; }),
+      removeCustomProviderHeaders: vi.fn(() => { headers = null; return { success: true }; }),
+    });
+    await createCustomProvider({ id: 'header-relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+      'claude-code': { baseUrl: runtime.baseUrl, wireProtocol: 'anthropic-messages', requestPath: '/tenant/messages',
+        models: [{ id: 'm', name: 'M', contextWindow: 200_000 }] },
+    } });
+    const ask = vi.fn(async () => 'synthetic-key');
+    const edit = (wireProtocol: 'anthropic-messages' | 'openai-chat') => manageAppModels({ operation: 'connection', change: {
+      action: 'setRuntime', providerId: 'header-relay', agent: 'claude-code',
+      runtime: { baseUrl: runtime.baseUrl, wireProtocol, models: [{ id: 'm' }] },
+    } }, async () => {}, ask);
+
+    const kept = await edit('anthropic-messages');
+    expect(kept).toMatchObject({ saved: true });
+    expect(deps.removeCustomProviderHeaders).not.toHaveBeenCalled();
+    expect((await getCustomProvider('header-relay'))?.runtimes['claude-code'])
+      .toMatchObject({ requestPath: '/tenant/messages', models: [{ id: 'm', name: 'M', contextWindow: 200_000 }] });
+
+    raw!.exec(`CREATE TRIGGER fail_protocol_update BEFORE UPDATE ON custom_providers
+      BEGIN SELECT RAISE(ABORT, 'simulated protocol write failure'); END`);
+    await expect(edit('openai-chat')).rejects.toThrow(/simulated protocol write failure/);
+    raw!.exec('DROP TRIGGER fail_protocol_update');
+    expect(headers).toEqual({ Authorization: 'synthetic-header-secret' });
+    expect((await getCustomProvider('header-relay'))?.runtimes['claude-code'])
+      .toMatchObject({ wireProtocol: 'anthropic-messages', requestPath: '/tenant/messages' });
+
+    const replaced = await edit('openai-chat');
+    expect(replaced).toMatchObject({ saved: true });
+    expect(headers).toBeNull();
+    const saved = (await getCustomProvider('header-relay'))?.runtimes['claude-code'];
+    expect(saved).not.toHaveProperty('requestPath');
+    expect(saved?.models[0]).not.toHaveProperty('contextWindow');
+    expect(ask).not.toHaveBeenCalled();
+    expect(deps.removeCustomProviderKey).not.toHaveBeenCalled();
+    expect(JSON.stringify([kept, replaced])).not.toContain('synthetic-header-secret');
+  });
   it('uses a preset and one secure answer for runtimes with identical endpoints', async () => {
     const deps = setup({ listPresets: () => [{ id: 'example', name: 'Example', runtimes: { pi: runtime, 'claude-code': { ...runtime, wireProtocol: 'anthropic-messages' } } }] });
     const ask = vi.fn(async () => 'synthetic-key');

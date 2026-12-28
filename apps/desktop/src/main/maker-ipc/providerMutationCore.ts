@@ -3,6 +3,7 @@ import { clearModelGroupCustomProviderDeletion, recordModelGroupCustomProviderDe
 import { randomUUID } from 'node:crypto';
 
 import {
+  defaultWireProtocol,
   isByokProviderId,
   runtimeCustomProviderId,
   storedCustomProviderId,
@@ -439,6 +440,19 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
       norm(prevRt.modelsUrl) !== norm(nextRt.modelsUrl)
     );
   };
+  const wireProtocolChangedForAgent = (
+    config: CustomProviderConfig,
+    previous: CustomProviderConfig,
+    agent: AgentKind,
+  ): boolean => {
+    const prevRt = previous.runtimes[agent];
+    const nextRt = config.runtimes[agent];
+    if (!prevRt || !nextRt) return false;
+    return (
+      (prevRt.wireProtocol ?? defaultWireProtocol(agent)) !==
+      (nextRt.wireProtocol ?? defaultWireProtocol(agent))
+    );
+  };
   const restoreProviderKeys = (providerId: string, snapshots: readonly KeySnapshot[]): boolean => {
     let restored = true;
     for (const { agent, previous } of [...snapshots].reverse()) {
@@ -568,6 +582,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     headers: CustomProviderHeaderSecrets,
     mode: 'create' | 'update' | 'delete',
     previous?: CustomProviderConfig | null,
+    clearOnWireProtocolChange = false,
   ): HeaderMutation[] => {
     const usesApiKey = !config.auth || config.auth.method === 'apiKey';
     const previouslyUsedApiKey = !previous?.auth || previous.auth.method === 'apiKey';
@@ -592,7 +607,10 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
       }
       if (replacement) {
         mutations.push({ agent, replacement });
-      } else if (endpointChangedForAgent(config, previous, agent)) {
+      } else if (
+        endpointChangedForAgent(config, previous, agent) ||
+        (clearOnWireProtocolChange && previous && wireProtocolChangedForAgent(config, previous, agent))
+      ) {
         mutations.push({ agent, replacement: null });
       }
     }
@@ -1024,7 +1042,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
         );
         const headerMutations = effectiveProviderHeaderMutations(
           config.id,
-          planProviderHeaderMutations(config, separated.headers, 'update', previous),
+          planProviderHeaderMutations(config, separated.headers, 'update', previous, resolveLatest !== undefined),
         );
         const listings = new Map<string, ProviderListing>();
         for (const [agent, receipt] of Object.entries(options.listingReceipts ?? {})) {
