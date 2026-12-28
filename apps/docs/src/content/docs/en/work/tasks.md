@@ -93,8 +93,11 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-27
-verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
+  - "apps/mobile/src/session/HomeSurface.tsx"
+  - "apps/mobile/src/session/SideChatsSheet.tsx"
+  - "apps/mobile/app/sessions/[sessionId].tsx"
+verified: 2026-12-28
+verifiedRevision: 31bd54e05f39968604816f789308d9eb5e674744
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -218,6 +221,12 @@ Open the archived task and select **Restore worktree** in the banner. If another
 On desktop, right-click a local file link in a message. Choose **Open with** followed by the plugin name. If several plugins support the extension, you can choose one each time. This leaves your default and click behavior unchanged.
 
 Only enabled plugins with permission to open that file type appear. If the selected plugin can’t open it, choose another option from the menu. Files on another computer and cached attachments don’t offer plugin actions.
+
+## Check which side chats are running on your phone
+
+On iOS and Android, highlighted chat bubbles next to a session title mean a side chat is running. Open the main session. **Side chats** above the message box shows the total and how many are running.
+
+Tap **Side chats** to return to the latest side chat. If you have more than one, tap the number next to **Return to main session** to see which ones are marked **Running**. The indicator disappears when a side chat finishes or needs your input.
 
 ## Open a side chat with a buddy
 

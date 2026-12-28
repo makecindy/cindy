@@ -93,8 +93,11 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-27
-verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
+  - "apps/mobile/src/session/HomeSurface.tsx"
+  - "apps/mobile/src/session/SideChatsSheet.tsx"
+  - "apps/mobile/app/sessions/[sessionId].tsx"
+verified: 2026-12-28
+verifiedRevision: 31bd54e05f39968604816f789308d9eb5e674744
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -218,6 +221,12 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 在桌面端，右键点击消息中的本地文件链接，选择**用「插件名」打开**。如果多个插件支持同一扩展名，你可以每次单独选择。这个选择不会改变默认打开方式或左键点击行为。
 
 菜单只列出已启用且获准打开该类型文件的插件。如果所选插件未能打开文件，可以重新右键选择其他方式。其他电脑上的文件和缓存的附件不显示插件选项。
+
+## 在手机上查看哪些侧边追问还在运行
+
+在 iOS 或 Android 的任务列表中，标题旁的高亮对话气泡表示这条任务有侧边追问正在运行。打开主任务，输入框上方的**侧边追问**会显示追问总数和运行中的数量。
+
+点**侧边追问**返回最近的追问。有多条追问时，点**返回主任务**旁的数字打开列表，查看哪些追问标有**运行中**。追问结束或等你回答时，运行标识会消失。
 
 ## 在伙伴私聊中开启侧边追问
 
