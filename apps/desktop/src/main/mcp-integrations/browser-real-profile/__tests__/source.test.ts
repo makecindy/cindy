@@ -47,8 +47,9 @@ describe('parseDefaultHandler', () => {
   });
 
   it('reads an https handler whose LaunchServices entry contains a nested dictionary', () => {
-    const raw = `
+    const raw = String.raw`
     {
+        LSHandlerContentTag = "foo\\";
         LSHandlerPreferredVersions =         {
             LSHandlerRoleAll = "-";
             LSHandlerVersionString = "0.0";

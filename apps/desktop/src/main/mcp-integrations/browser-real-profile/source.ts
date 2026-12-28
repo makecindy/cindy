@@ -218,6 +218,12 @@ export function executableCandidates(
   }
 }
 
+function isClosingQuote(text: string, index: number): boolean {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && text[i] === '\\'; i--) backslashes++;
+  return backslashes % 2 === 0;
+}
+
 function topLevelEntries(block: string): Record<string, string> {
   const entries: Record<string, string> = {};
   let depth = 0;
@@ -237,7 +243,7 @@ function topLevelEntries(block: string): Record<string, string> {
     const ch = block[i];
     if (quoted) {
       if (depth === 1) token += ch;
-      if (ch === '"' && block[i - 1] !== '\\') quoted = false;
+      if (ch === '"' && isClosingQuote(block, i)) quoted = false;
       continue;
     }
     if (ch === '"') {
@@ -272,7 +278,7 @@ function launchServicesHandlers(text: string): Record<string, string>[] {
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (quoted) {
-      if (ch === '"' && text[i - 1] !== '\\') quoted = false;
+      if (ch === '"' && isClosingQuote(text, i)) quoted = false;
       continue;
     }
     if (ch === '"') {
