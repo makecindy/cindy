@@ -1575,7 +1575,7 @@ export class Workspace {
       await this.reconcile(version);
       this.guard(version);
       this.ready = true;
-      this.show({ error: '' });
+      if (!this.taskWatch || this.taskWatch.subscribed !== undefined) this.show({ error: '' });
     } catch (error) {
       if (version === this.version && this.companion && ['COMPANION_CHANGED','NOT_FOUND','FORBIDDEN','PERMISSION_DENIED'].includes(error.code)) {
         await this.back();
@@ -3463,9 +3463,18 @@ export class Workspace {
     this.backgrounded = backgrounded;
     if (this.state.backgrounded !== backgrounded) this.show({ backgrounded });
     const version = this.version;
-    if (!this.state.task || !this.state.linked || this.taskWatch?.version !== version) return;
-    return this.syncTaskWatch(version).catch(error => {
-      if (version === this.version && !this.backgrounded) this.report(error);
+    const watch = this.taskWatch;
+    if (!this.state.task || !this.state.linked || watch?.version !== version) return;
+    const transition = {};
+    watch.transition = transition;
+    const current = () => this.version === version && this.state.linked &&
+      this.taskWatch === watch && watch.transition === transition;
+    return this.syncTaskWatch(version).catch(async error => {
+      if (!current() || !isTransientRemoteError(error)) throw error;
+      await new Promise(resolve => setTimeout(resolve, 250));
+      if (current()) await this.syncTaskWatch(version);
+    }).catch(error => {
+      if (current() && !backgrounded) this.report(error);
     });
   }
   background() {

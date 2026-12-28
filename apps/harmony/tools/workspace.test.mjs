@@ -1037,12 +1037,14 @@ test('open a long task, expand its Host range on demand and accept a recommendat
 async function foregroundRecoveryWorkspace(t, holdSecondHostRead = false) {
   globalThis.harmonyPorts = {};
   const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
-  const app = new Workspace(() => {});
+  let view;
+  const app = new Workspace(value => { view = value; });
   const owner = 'resume-owner', host = 'resume-computer', first = 'resume-task-a', second = 'resume-task-b';
   const reads = new Map();
   const waitA = Promise.withResolvers(), waitB = Promise.withResolvers();
   t.after(() => { waitA.resolve(); waitB.resolve(); app.resetTask(); delete globalThis.harmonyPorts; });
   const running = new Set();
+  const topics = new Set();
   app.cache = { read: async () => undefined, write: async () => {} };
   app.session = { id: owner };
   app.show({ account: owner, device: host, relay: 'online', linked: true, tasks: [{ id: first }, { id: second }] });
@@ -1065,7 +1067,9 @@ async function foregroundRecoveryWorkspace(t, holdSecondHostRead = false) {
         break;
       case 'maker:get-pending-interactions': case 'local-db:messages:list': result = []; break;
       case 'maker:input:get-projection': result = { inputDeliveryVersion: 1, pendingQueue: [] }; break;
-      case 'device-link:subscribe': case 'device-link:unsubscribe': case 'maker:goal:get-status': break;
+      case 'device-link:subscribe': for (const topic of args[0].topics) topics.add(topic); break;
+      case 'device-link:unsubscribe': for (const topic of args[0].topics) topics.delete(topic); break;
+      case 'maker:goal:get-status': break;
       default: assert.fail('Unexpected channel ' + channel);
     }
     return { ok: true, result };
@@ -1083,7 +1087,12 @@ async function foregroundRecoveryWorkspace(t, holdSecondHostRead = false) {
   await app.openTask(second);
   assert.equal(app.state.running, false);
   running.add(second);
-  return { app, second, reads, waitA, waitB, resume, tick };
+  function pushText(text) {
+    if (topics.has('session:' + second)) app.push('maker:event', { sessionId: second, persistId: 'live-reply',
+      event: { type: 'text', data: { text, isFullText: true, isFinal: false } } });
+    return view.messages.map(row => row.title);
+  }
+  return { app, second, reads, waitA, waitB, resume, tick, pushText };
 }
 
 test('Harmony releases the viewed task for notifications in background and restores it even during a pending refresh', async t => {
@@ -1146,6 +1155,118 @@ test('Harmony does not watch a task opened in background or resume a previous ta
   assert.deepEqual(events.filter(([name]) => name === 'device-link:subscribe'), [['device-link:subscribe', 'session:resume-task-a']]);
   assert.equal(app.state.task, 'resume-task-a');
   assert.equal(app.state.error, '');
+});
+
+async function taskWatchFailure(t, failures, holdRefresh = false) {
+  const fixture = await foregroundRecoveryWorkspace(t, holdRefresh);
+  const { app, tick } = fixture;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const invoke = app.client.invoke.bind(app.client);
+  const events = [];
+  app.client.invoke = async (host, payload, ...rest) => {
+    const { channel, args } = payload;
+    if (channel === 'device-link:subscribe' || channel === 'device-link:unsubscribe') {
+      events.push([channel, ...args[0].topics]);
+      const code = failures(channel, args[0].topics[0]);
+      if (code) return { ok: false, error: { code, message: code } };
+    }
+    return invoke(host, payload, ...rest);
+  };
+  const advance = async ms => { t.mock.timers.tick(ms); await tick(); };
+  return { ...fixture, events, advance };
+}
+
+test('Harmony retries a failed foreground subscription before refreshing and keeps the same task live', async t => {
+  let failed = false;
+  const { app, second, reads, events, tick, advance, pushText } = await taskWatchFailure(t, channel => {
+    if (!failed && channel === 'device-link:subscribe') {
+      failed = true;
+      return 'INVOKE_TIMEOUT';
+    }
+  });
+  app.background();
+  await tick();
+  app.foreground();
+  app.foreground();
+  await tick();
+  const subscribe = ['device-link:subscribe', 'session:' + second];
+  const release = ['device-link:unsubscribe', 'session:' + second];
+  assert.deepEqual(events, [release, subscribe]);
+  assert.equal(reads.get(second), 1);
+  assert.deepEqual(pushText('Not subscribed yet'), []);
+  await advance(250);
+  assert.deepEqual(events, [release, subscribe, subscribe]);
+  assert.equal(reads.get(second), 2);
+  assert.equal(app.state.running, true);
+  assert.equal(app.state.error, '');
+  assert.deepEqual(pushText('Live after recovery'), ['Live after recovery']);
+  app.background();
+  await tick();
+  assert.deepEqual(events, [release, subscribe, subscribe, release]);
+});
+
+test('Harmony retries a transient background release once without pulling task history', async t => {
+  let releases = 0;
+  const { app, second, reads, tick, advance, pushText } = await taskWatchFailure(t, channel => {
+    if (channel === 'device-link:unsubscribe' && ++releases === 1) return 'DEVICE_LINK_BUSY';
+  });
+  app.background();
+  app.background();
+  await tick();
+  assert.equal(releases, 1);
+  await advance(250);
+  assert.equal(releases, 2);
+  assert.deepEqual(pushText('Do not deliver in background'), []);
+  assert.equal(reads.get(second), 1);
+});
+
+test('Harmony retries the current watch while a previous foreground refresh is pending', async t => {
+  let attempts = 0;
+  const { app, second, reads, resume, advance, waitB, tick } = await taskWatchFailure(t, channel => {
+    if (channel === 'device-link:subscribe' && ++attempts === 2) return 'DEVICE_LINK_BUSY';
+  }, true);
+  await resume();
+  await resume();
+  await advance(250);
+  assert.equal(attempts, 3);
+  assert.equal(reads.get(second), 2);
+  waitB.resolve();
+  await tick();
+  assert.equal(app.state.error, '');
+});
+
+test('Harmony drops a pending watch retry on background or navigation', async t => {
+  const { app, second, events, resume, advance, tick } = await taskWatchFailure(t, (channel, topic) =>
+    channel === 'device-link:subscribe' && topic === 'session:resume-task-b' ? 'INVOKE_TIMEOUT' : undefined);
+  await resume();
+  app.background();
+  await tick();
+  assert.equal(events.at(-1)[0], 'device-link:unsubscribe');
+  await advance(1000);
+  assert.equal(events.length, 3);
+  app.foreground();
+  await tick();
+  await app.back();
+  await app.openTask('resume-task-a');
+  await advance(1000);
+  assert.deepEqual(events.filter(([channel]) => channel === 'device-link:subscribe').map(([, topic]) => topic),
+    ['session:' + second, 'session:' + second, 'session:resume-task-a']);
+  assert.equal(app.state.error, '');
+});
+
+test('Harmony limits transient watch retries and never retries a rejected channel', async t => {
+  for (const [code, expected] of [['DEVICE_LINK_BUSY', 2], ['CHANNEL_NOT_ALLOWED', 1]]) {
+    await t.test(code, async sub => {
+      const { app, events, resume, advance } = await taskWatchFailure(sub, channel =>
+        channel === 'device-link:subscribe' ? code : undefined);
+      await resume();
+      await advance(250);
+      await advance(10000);
+      assert.equal(events.filter(([channel]) => channel === 'device-link:subscribe').length, expected);
+      assert.ok(app.state.error.includes(code));
+      assert.equal(app.state.running, true);
+    });
+  }
 });
 
 test('Harmony foreground recovery refreshes the new task even while a previous task is waiting on its computer', async t => {
