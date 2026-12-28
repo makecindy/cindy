@@ -905,7 +905,7 @@ function productionHarness(options: {
     acknowledgeCompanionReadRef,
     reopeningAnchorRef,
     reopeningFrameRef: ref<number | null>(null),
-    loadNewerNearEnd: vi.fn(), requestLoadNewer: vi.fn(), loadingNewerRef: { current: null }, focusOwnershipKeyRef: { current: 'jump' }, lastLoadNewerKeyRef: { current: null }, detachedReadingRef, detachedReading: false, previousWindowDetachedRef: { current: false },
+    releaseYieldingHome: vi.fn(), loadNewerNearEnd: vi.fn(), requestLoadNewer: vi.fn(), loadingNewerRef: { current: null }, focusOwnershipKeyRef: { current: 'jump' }, lastLoadNewerKeyRef: { current: null }, detachedReadingRef, detachedReading: false, previousWindowDetachedRef: { current: false },
     stepMobileFocusSettle,
     MOBILE_FOCUS_SETTLE_MAX_MS,
     itemsForStructureRef,
