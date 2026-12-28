@@ -81,22 +81,35 @@ export async function runCodexProfileLogin(binary: string, directory: string, si
   });
 }
 
+async function readProfileFile(directory: string, name: string, codexFailure: (reason: string) => Error): Promise<Buffer | undefined> {
+  return readFile(path.join(directory, name)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT' || error.code === 'EISDIR') return undefined;
+    throw codexFailure('codex_config_invalid');
+  });
+}
+
+async function readLoginSettings(directory: string, codexFailure: (reason: string) => Error) {
+  const layers: ReturnType<typeof parseCodexConfigToml>[] = [];
+  for (const name of process.platform === 'win32' ? ['config.toml', 'managed_config.toml'] : ['config.toml']) {
+    const text = await readProfileFile(directory, name, codexFailure);
+    try { layers.push(parseCodexConfigToml(text?.toString('utf8') ?? '')); } catch { throw codexFailure('codex_config_invalid'); }
+  }
+  const { cli_auth_credentials_store = 'file', forced_login_method, forced_chatgpt_workspace_id } = Object.assign({}, ...layers);
+  const { respect_system_proxy, system_proxy_fallback } = Object.assign({}, ...layers.map(layer => layer.features));
+  return { cli_auth_credentials_store, forced_login_method, forced_chatgpt_workspace_id, features: { respect_system_proxy, system_proxy_fallback } };
+}
+
+export const CODEX_PROFILE_LOGIN_NOTES = '换到临时目录登录时，要带上 codex login（0.180.0）会从账号目录读、缺了可能登录不上的内容：.env 里的代理和证书；config.toml 里的登录方式、工作区限制和系统代理开关；Windows 上还有同目录的 managed_config.toml，它盖过 config.toml。其余设置不影响登录，不带。';
+
 export async function replaceCodexProfileLogin(binary: string, directory: string, signal: AbortSignal,
   codexFailure: (reason: string) => Error, confirm: (staging: string) => Promise<void>): Promise<void> {
-  const text = await readFile(path.join(directory, 'config.toml'), 'utf8').catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return '';
-    throw error;
-  });
-  let settings: ReturnType<typeof parseCodexConfigToml>;
-  try { settings = parseCodexConfigToml(text); } catch { throw codexFailure('codex_config_invalid'); }
-  const { cli_auth_credentials_store: store = 'file', forced_login_method: method, forced_chatgpt_workspace_id: workspace } = settings;
-  if (store !== 'file') throw new Error('not_a_subscription');
+  const settings = await readLoginSettings(directory, codexFailure);
+  if (settings.cli_auth_credentials_store !== 'file') throw new Error('not_a_subscription');
+  const environment = await readProfileFile(directory, '.env', codexFailure);
   const staging = path.join(directory, `cindy-login-${randomUUID()}`);
   try {
     await mkdir(staging, { recursive: true, mode: 0o700 });
-    await writeFile(path.join(staging, 'config.toml'), stringify({ cli_auth_credentials_store: store,
-      ...(method === undefined ? {} : { forced_login_method: method }), ...(workspace === undefined ? {} : { forced_chatgpt_workspace_id: workspace }) }), { mode: 0o600 });
-    const environment = await readFile(path.join(directory, '.env')).catch(() => null);
+    await writeFile(path.join(staging, 'config.toml'), stringify(settings), { mode: 0o600 });
     if (environment) await writeFile(path.join(staging, '.env'), environment, { mode: 0o600 });
     await runCodexProfileLogin(binary, staging, signal, codexFailure);
     await confirm(staging);
