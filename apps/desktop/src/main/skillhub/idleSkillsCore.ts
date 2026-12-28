@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { IdleSkill, IdleSkillsResult } from '../../shared/idleSkills.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { createLogger } from '../logger.js';
-import { piSessionRoots } from '../session-import/sources/pi.js';
+import { piSessionRoots } from '../session-import/piSessionRoots.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { readSkillLastUse, skillNameKey, type SkillLastUse } from './idleSkillEvidence.js';
 import type { Skill } from './scanner.js';

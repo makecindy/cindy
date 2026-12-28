@@ -5054,6 +5054,7 @@ test('Host stop() prioritizes active executing remote-agent controller for shutd
     closeRuntimeSession: async () => {},
     remoteAgentPluginEngines: {
       isOffered: () => true,
+      checkHostedReserve: async () => 'ok',
       getMaker: () => ({
         startHostedAgentSession: async (_kind, options) => ({
           id: options.sessionId || 'hosted-session-1',
@@ -5208,6 +5209,7 @@ test('Host runs built-in engines for a same-account computer only on providers o
     remoteAgentPluginEngines: {
       isOffered: () => false,
       supportsHostToolsOnly: () => false,
+      checkHostedReserve: async () => 'ok',
       getMaker: () => maker,
     },
     remoteAgentBuiltinHosting: createHostBuiltinRemoteHosting({
@@ -5215,6 +5217,9 @@ test('Host runs built-in engines for a same-account computer only on providers o
       readProviders: async () => [providerView('provider-open'), providerView('provider-closed')],
       isRemoteProviderInvocationAllowed: providerId => providerId === 'provider-open',
       modelAccess: () => ({ allows: () => true, read: () => ({ models: null, providerModels: null, memberBudget: null }) }),
+      readInheritedReserve: () => 0,
+      readBoundSubscriptionBelowReserve: async () => undefined,
+      readBoundPluginEngineBelowReserve: async () => undefined,
       piAgentHome: () => path.join(profile, 'pi-agent-home'),
       purge: { claudeTranscripts: async () => {}, claudeArtifacts: async () => {}, piSubagentRuns: async () => {} },
     }),

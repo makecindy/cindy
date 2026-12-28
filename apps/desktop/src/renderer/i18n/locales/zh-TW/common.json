@@ -667,7 +667,17 @@
       "loadFailed": "無法讀取模型範圍，請重新開啟此設定。",
       "saveFailed": "無法儲存模型範圍，請重試。",
       "needsUpdate": "請更新供應商所在電腦的 Cindy 後再設定模型範圍。",
-      "followsPool": "這條連線已併入「{{pool}}」，遠端可用的模型跟隨「{{pool}}」，請在那裡修改。下方各成員的模型限制仍可在這裡設定。"
+      "followsPool": "這條連線已併入「{{pool}}」，遠端可用的模型跟隨「{{pool}}」，請在那裡修改。下方各成員的模型限制仍可在這裡設定。",
+      "shareReserve": {
+        "title": "分享與遠端最低保留配額",
+        "followRouting": "跟隨智慧路由",
+        "followRoutingValue": "跟隨智慧路由 · {{percent}}%",
+        "hintFollowActive": "預設跟隨本機智慧路由（剩餘 ≤ {{percent}}% 達到門檻即攔截，不排隊重試），本機直接選用不受影響。",
+        "hintFollowOff": "預設跟隨本機智慧路由（目前為 0% 關閉；設為 1–99% 後達到門檻即攔截，不排隊重試），本機直接選用不受影響。",
+        "hintOff": "已設為 0% 關閉，不攔截遠端與分享呼叫，可用至配額耗盡。",
+        "hintCustom": "訂閱剩餘 ≤ {{percent}}% 達到門檻即攔截遠端與分享呼叫（無可用備援時直接報錯，不排隊重試），本機直接選用不受影響。",
+        "presetsAria": "分享最低保留配額檔位"
+      }
     },
     "entry": {
       "label": "遠端與分享",
@@ -2684,6 +2694,11 @@
       "deviceUnavailable": "暫不可用"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker 回報",
+        "preview": "預覽",
+        "oneLine": "僅一行"
+      },
       "userBubble": {
         "title": "我的訊息氣泡顏色",
         "presets": "顏色",
@@ -6533,7 +6548,7 @@
       },
       "tidy": {
         "label": "記憶與技能整理",
-        "description": "定期於背景輕量整理各夥伴的記憶與技能（去重、精簡、對照全域技能）。僅在有足夠累積時才觸發，無變動不消耗額度，也不會在側欄留下多餘任務。",
+        "description": "累積足夠內容時，系統會在背景呼叫模型，移除重複項目並精簡夥伴的記憶與技能。使用雲端模型時，近期對話內容可能會傳送給供應商。即使無須修改，也可能消耗配額或產生費用。",
         "cadenceLabel": "整理頻率",
         "cadences": {
           "weekly": "每週",
@@ -6546,7 +6561,7 @@
         "toast": {
           "cadenceSaved": "整理頻率已更新",
           "cadenceFailed": "更新整理頻率失敗",
-          "updated": "整理完成（已更新 {{count}} 位夥伴）",
+          "updated": "整理完成（涉及 {{count}} 位夥伴）",
           "idle": "目前記憶與技能皆很整潔，無需更動",
           "skipped": "暫無需要整理的夥伴",
           "failed": "記憶整理失敗"
@@ -7950,7 +7965,7 @@
         },
         "form": {
           "workspacesCardTitle": "專案與模型",
-          "workspacesCardDescription": "所有官方機器人共用這一份。專案來自側邊欄，新增、改名或移除請在側邊欄操作；在 IM 裡用 /model 改，這裡也會跟著變。",
+          "workspacesCardDescription": "所有官方機器人共用這一份。專案來自側邊欄，新增或改名請在側邊欄操作；從這裡移除不影響側邊欄；在 IM 裡用 /model 改，這裡也會跟著變。",
           "workspacesBoundCount_one": "{{count}} 個專案",
           "workspacesBoundCount_other": "{{count}} 個專案",
           "aliasPlaceholder": "別名，如 my-server",
@@ -7963,7 +7978,26 @@
           "defaultProjectFullAccessWarning": "預設專案「{{name}}」的權限是完全訪問：任何群裡 @ 機器人，都會以完全訪問在它裡面執行。",
           "sharedSettingsPointer": "專案、模型與權限由所有官方機器人共用。",
           "sharedSettingsPointerAction": "去設定",
-          "workspacesCardDescriptionWithPlugins": "官方機器人和 IM 插件共用這一份。專案來自側邊欄，新增、改名或移除請在側邊欄操作；在 IM 裡用 /model 改，這裡也會跟著變。插件裡給群組或私訊單獨改過的模型和權限不受影響。"
+          "workspacesCardDescriptionWithPlugins": "官方機器人和 IM 插件共用這一份。專案來自側邊欄，新增或改名請在側邊欄操作；從這裡移除不影響側邊欄；在 IM 裡用 /model 改，這裡也會跟著變。插件裡給群組或私訊單獨改過的模型和權限不受影響。"
+        },
+        "removeProject": {
+          "confirm": "移除",
+          "cancel": "取消",
+          "aria": "從 IM 裡移除「{{name}}」",
+          "title": "從 IM 裡移除「{{name}}」？",
+          "description": "移除後，訊息應用程式裡不能再選它開新任務。檔案、任務和側邊欄裡的專案都會保留，隨時可以加回來。",
+          "descriptionBuddy": "移除後，訊息應用程式裡不能再選它開新任務。夥伴自己的任務和自動化照常執行，檔案也會保留，隨時可以加回來。",
+          "effectDefault": "它是目前的預設專案，移除後預設改為「{{chat}}」。",
+          "effectChosen": "以下位置選了這個專案：{{places}}。之後的新任務不再進這裡，加回來就會恢復。",
+          "effectChosenMore": "以下位置選了這個專案：{{places}}，以及另外 {{count}} 處。之後的新任務不再進這裡，加回來就會恢復。",
+          "effectTasks_one": "官方機器人有 {{count}} 個任務在這個專案裡。任務會保留，但之後的訊息不會再接著它們。",
+          "effectTasks_other": "官方機器人有 {{count}} 個任務在這個專案裡。任務會保留，但之後的訊息不會再接著它們。",
+          "effectChats": "在官方機器人或 IM 插件裡單獨選過它的群組和私訊，需要重新選專案。",
+          "ownBot": "你的 {{app}} 機器人",
+          "unnamedChat": "未命名的群組",
+          "removedTitle": "已移除的專案",
+          "restore": "加回",
+          "restoreAria": "把「{{name}}」加回來"
         },
         "binding": {
           "copyLink": "複製連結",
@@ -7982,7 +8016,8 @@
           "saveFailed": "儲存失敗",
           "toggleFailed": "切換失敗",
           "actionFailed": "操作失敗",
-          "addProjectFailed": "新增專案失敗"
+          "addProjectFailed": "新增專案失敗",
+          "removeProjectFailed": "移除專案失敗"
         },
         "loginRequired": "需要先登入 {{appName}} 帳號，連線會在登入後自動恢復。",
         "standbyHint": "本機另一個 Cindy 執行個體正在使用 Slack 連線。關閉它後，重新開啟此開關即可接管。",
@@ -14738,6 +14773,12 @@
       "terminateConfirmDescription": "將強制終止該 Agent 處理程序，使用該處理程序的所有任務都會中斷；之後在任一受影響任務裡繼續發訊息，即可按需重新啟動 Agent。",
       "terminated": "已終止 {{name}} 處理程序",
       "terminateFailed": "無法終止該處理程序，它可能已自行退出；列表會隨下一次取樣自動更新",
+      "running": "執行中",
+      "idle": "閒置",
+      "shared": "共用服務",
+      "openSession": "開啟任務",
+      "unavailable": "無法開啟任務",
+      "trend": "近 5 分鐘峰值",
       "sessionDetail": "任務：{{title}}"
     }
   },
@@ -15206,6 +15247,7 @@
       "hideFailed": "未能變更夥伴的隱藏狀態",
       "moreActions": "{{name}} 的更多操作",
       "viewIcons": "頭像",
+      "viewCompact": "精簡列表",
       "showCollapsedTeammateAvatars": "收起時顯示頭像",
       "sectionExpand": "展開夥伴",
       "showLess": "收起",
@@ -15331,6 +15373,7 @@
       "keepMine": "保留我的修改",
       "saveFailed": "沒有儲存成功",
       "unsavedTitle": "尚有未儲存的修改",
+      "draftRestored": "已還原未儲存的修改",
       "unsavedDescription": "離開後會捨棄這次對記憶的修改。",
       "discard": "捨棄修改",
       "continueEditing": "繼續編輯"
@@ -16708,6 +16751,7 @@
       "permissionDenied": "沒有權限讀取或儲存此項，修復權限後可重試。",
       "setupDeferred": "可在夥伴對話中繼續登入與驗證。",
       "automationInvalid": "自動化定義無法轉換，尚未建立。",
+      "backgroundServiceUnsupported": "背景服務模式下暫不支援從其他應用程式匯入夥伴",
       "itemFailed": "此項未完成，可重試或查看匯入詳情。",
       "chatPartial": "夥伴已建立，但部分資料未完整儲存。以下項目仍需處理；其他內容和對話可以正常使用。",
       "imBotOwnerMissing": "沒找到已繫結使用者的 ID，請到夥伴的「訊息平台」頁把這個機器人連上。",
@@ -19868,7 +19912,7 @@
       "setAsDefault": "設為預設",
       "isolateOnDemand": "按需建立",
       "isolateNow": "立即建立",
-      "onDemandHint": "先開始對話，需要操作專案時再建立獨立工作區。",
+      "onDemandHint": "先使用唯讀快照。編輯、建置、測試、部分查詢和桌面操作可能需要建立工作區。",
       "immediateHint": "開始任務前先準備好獨立工作區。",
       "slowProjectHint": "這個專案準備較慢，建議按需建立。",
       "globalDefault": "全域預設",
@@ -20449,6 +20493,9 @@
       "byokModelRelayRevoked": "企業 BYOK 模型的使用授權已失效。請確認仍有使用權限後重試。",
       "byokPluginBindingRemoved": "管理員已停用此模型的插件引擎。請選擇其他模型繼續。",
       "acpModelNotOffered": "上次啟動時，插件引擎未提供所選模型。",
+      "targetModelWindowUnverified": "無法確認目標型號的視窗大小。請選回原型號，或選擇視窗大小已確認的型號，再重試傳送。",
+      "remoteModelCatalogStale": "遠端模型目錄已過期。請選回原型號，或等目錄更新後再重試傳送。",
+      "remoteModelCatalogUnchecked": "無法檢查遠端模型目錄。請選回原型號，或選擇視窗大小已確認的型號，再重試傳送。",
       "piModelUnavailable": "所選模型目前不在 Pi 的模型目錄中。請換個模型後重試。",
       "modelToolsUnsupported": "目前的模型不支援工具呼叫。請切換到支援工具呼叫的模型後再試一次。",
       "turnPolicyUnsupported": "目前的引擎不支援此對話所需的逐則權限確認。請改用其他引擎（如 Codex），再從原對話傳送訊息。",
@@ -20679,7 +20726,7 @@
       "enablePlugin": "啟用插件",
       "dismissTitle": "關閉歷史失敗提示"
     },
-    "worktreeCheckoutPending": "工作區等待簽出。正式簽出時才會建立預留分支 {{branch}}。簽出前，插件呼叫和外部存取受限。此時缺少工具入口，無法據此判斷插件是否已安裝、是否已獲授權或閘道是否正常。",
+    "worktreeCheckoutPending": "工作區 {{workspace}} 等待簽出。簽出時才會建立分支 {{branch}}。唯讀快照限制插件呼叫和外部存取，暫不支援桌面操作。可在本任務中請 Cindy 簽出後繼續。僅憑工具缺失無法判斷插件是否已安裝、已授權或閘道是否正常。",
     "worktreeRestoreBanner": {
       "text": "該任務的 worktree「{{name}}」已被回收（目錄不存在）。",
       "textAutoRestoreFailed": "傳送訊息時未能自動恢復 worktree「{{name}}」：{{message}}。",
@@ -23552,6 +23599,17 @@
     "feishuConfirm": "確認將此計畫的後續結果傳送至「{{name}}」",
     "feishuUnavailable": "結果保留在這台電腦。請檢查原來的飛書連線及連結的對話。",
     "feishuConfirmChanged": "計畫或連結的對話已變更，請重新開啟詳情確認。",
+    "runNotification": {
+      "failed": "{{channel}}通知沒有傳出。{{reason}}",
+      "unknown": "不確定{{channel}}通知是否送達，請到{{channel}}查看。",
+      "feishu": "飛書",
+      "wecom": "企業微信群",
+      "NO_OWNER": "機器人尚未繫結接收者，請先在飛書傳一則訊息給機器人。",
+      "CONNECTION": "機器人未連線。",
+      "OFF": "群組通知已關閉，或尚未設定群組機器人網址。",
+      "FAILED": "傳送時發生錯誤。",
+      "code": "對方拒絕了請求（{{code}}）。"
+    },
     "feishuDelivery": {
       "SILENT": "靜默執行，未傳送",
       "boundConversation": "「{{name}}」連結的飛書對話",
@@ -23980,7 +24038,6 @@
         "silentRunTooltip": "靜默執行時，成功結果預設不提醒，也不自動傳送到飛書、企業微信或群組。任務說明要求在特定情況提醒時，AI 可申請通知。失敗仍依通知設定提醒，相同錯誤未恢復前可能不再提醒。",
         "finishSendToFeishu": "完成時傳送到飛書機器人",
         "finishSendToWecomGroup": "完成時傳送到企業微信群",
-        "hostChatNotifyPaused": "由 Cindy 背景服務執行時，暫不傳送飛書和企業微信訊息，自動化照常執行",
         "configWecomGroup": "設定企業微信群通知",
         "configFeishu": "設定飛書機器人",
         "finishSendToGroup": "發到群組",
@@ -24540,6 +24597,7 @@
       "urlUnavailable": "接收位址暫時無法使用。",
       "unsupportedFormat": "目前版本不支援這個傳送方的格式。",
       "quotaNotifyTitle": "Webhook 接收次數已用完",
+      "skippedBacklog": "這些事件在升級完成之前就已收到，沒有補跑。",
       "quotaExhausted": "今天的 {{limit}} 次 Webhook 接收次數已用完，{{time}} 恢復。在此之前外部事件不會觸發任務；定時執行和模型用量不受影響。",
       "signedOut": "登入 Cindy 帳號後恢復接收，設定已保留。",
       "serviceUnavailable": "目前環境暫不提供 Webhook 接收服務。",
@@ -25291,6 +25349,8 @@
       "usageDiagnosisAgentDescription": "會建立一個新任務，並把統計資訊和對話索引填入輸入框，不會自動傳送。",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "插件引擎",
       "usageDiagnosisCancel": "取消",
       "usageCurrentCount": "當前版本 30 天",
       "usageTotalCount": "近 30 天使用",
@@ -25936,7 +25996,6 @@
       "schedulePluginEngineUnsupported": "這台裝置暫不支援用插件引擎執行自動化",
       "scheduleScriptCapabilityUnsupported": "這台裝置暫不支援會派發任務或讀取設定的腳本自動化",
       "schedulePluginAccountUnsupported": "這台裝置暫不支援執行這個插件的自動化",
-      "scheduleEventTriggerUnsupported": "這台裝置暫不支援由 Webhook 或 PR 變化觸發的自動化",
       "scheduleLegacyRoutineUnsupported": "這台裝置暫不支援舊版的夥伴例行任務",
       "schedulePluginNotReady": "負責前置檢查的插件還沒有準備好，這次沒有執行",
       "hostProfileInUseByDesktop": "這份資料正被單獨執行的 Cindy 電腦端使用。請先結束它，再傳送。",
