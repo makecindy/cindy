@@ -1090,6 +1090,7 @@ export async function updateMessageContent(
     assertCommit?: () => void;
     role?: MessageRole;
     remoteReadCursor?: Parameters<typeof writeMessageContentRow>[6];
+    toolResultIsError?: boolean | null;
   },
 ): Promise<Message | null> {
   const ownerScope = captureOwnerBroadcastScope();
@@ -1105,7 +1106,7 @@ export async function updateMessageContent(
   let updated: Awaited<ReturnType<typeof writeMessageContentRow>>;
   try {
     updated = await writeMessageContentRow(dbClient, sessionId, clientId, content, autoReviewAnswer,
-      finalSnapshot?.assertCommit, finalSnapshot?.remoteReadCursor);
+      finalSnapshot?.assertCommit, finalSnapshot?.remoteReadCursor, finalSnapshot?.toolResultIsError);
   } finally {
     invalidateSessionGetFlight(sessionId);
   }

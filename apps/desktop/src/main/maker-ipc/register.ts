@@ -166,7 +166,7 @@ import {
   resolveSharedImProjectPluginRoute,
   savedPluginTaskRemoteRoute,
 } from './pluginTaskModelRoute.js';
-import { readPluginImProjectCatalog, currentPluginImProjectWorkspaces } from '../hook-control/ipc.js';
+import { readPluginImProjectCatalog, currentImRemovedProjects, currentPluginImProjectWorkspaces } from '../hook-control/ipc.js';
 import { resolveSharedImProjectConfig, sharedImProjectFingerprint } from '../hook-control/session-runner.desktop.js';
 import { getSharedProjectPref } from '../hook-control/sharedProjectPrefs.js';
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../shared/hookControlIpc.js';
@@ -7350,6 +7350,10 @@ const {
   resolveRestoreProfile: resolveScheduledBaselineRestoreProfile,
   restore: restoreScheduledPriorTaskAccounts,
   switchTo: switchScheduledTaskAccount,
+  assertAvailable: assertScheduledTaskAccountAvailable,
+  recordBeforeMove: recordScheduledTaskAccountBeforeMove,
+  releaseRemoved: releaseRemovedScheduledTaskAccount,
+  removedAccount: removedScheduledTaskAccount,
 } = createScheduledTaskAccounts({
   getDb: () => getDbClient(),
   readTaskAccount: (sessionId, providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
@@ -14822,6 +14826,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       } : null;
     },
     isBusy: () => isSessionInTurn(sessionId) || !!maker.getSession(sessionId)?.isTurnRunning(),
+    assertAccount: assertScheduledTaskAccountAvailable,
+    ...(applyOptions?.restoring ? {} : { recordAccount: (route) => recordScheduledTaskAccountBeforeMove(sessionId, route) }),
     resolveSelection: createScheduledModelSelectionResolver({
       readRemoteProviders: (deviceId, agent, model, providerId) =>
         readUsableAgentDeviceProviders(deviceId, agent, model, providerId, 'MODEL_SELECTION_UNAVAILABLE'),
@@ -14943,6 +14949,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
       return result.switched;
     },
+    removedAccount: removedScheduledTaskAccount,
     resolveRestoreProfile: resolveScheduledBaselineRestoreProfile,
     apply: (sessionId, profile) => applyScheduledProfile(sessionId, profile, undefined, undefined, { restoring: true }),
     restorePriorTaskAccounts: restoreScheduledPriorTaskAccounts,
@@ -14951,6 +14958,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   const updateScheduledPreference = createUpdateScheduledPreference({
     broadcastSessionRuntimeProjection,
+    releaseRemovedAccount: releaseRemovedScheduledTaskAccount,
     onBaselineCleared: (sessionId, baseline) =>
       restoreScheduledPriorTaskAccounts(sessionId, baseline, { skipCurrentRowProvider: true }),
   });
@@ -19249,7 +19257,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!alias) throw new PluginTaskError('PROJECT_UNAVAILABLE', 'The selected project is no longer available');
       const workingDir = project === HOOK_CHAT_WORKSPACE_ALIAS ? undefined : project;
       const matches = (task: PluginTaskView) => pluginTaskMatchesImProject(task, workingDir,
-        Object.values(currentPluginImProjectWorkspaces()));
+        [...Object.values(currentPluginImProjectWorkspaces()), ...Object.values(currentImRemovedProjects())]);
       return { alias, workingDir, matches, approval };
     };
     const pendingPluginGroupStarts = new Map<string, { groupId: string; token: string }>();
@@ -19782,7 +19790,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       dispatch: async (pluginId, taskId, clientId, text, images = [], context, relay, contextItems = [], imAdmission) => {
         assertPlugin(pluginId);
         const pluginName = sanitizeSourceName(getInstalledGhostName(pluginId));
-        const sourceRelay = readMessageSourcePluginRelay(relay);
+        const sourceRelay = readMessageSourcePluginRelay(relay)
+          ?? (relay && readMessageSourcePluginRelay({ ...relay, sender: { ...relay.sender, name: relay.sender.id.slice(0, 64) } }));
+        const fromGuest = relay?.sender.isOwner === false || imAdmission?.restricted === true;
         const message = buildPluginMessage(text, context, t('newChat.pastedText.pluginContextLabel'));
         const assertDispatchCurrent = () => {
           assertPlugin(pluginId);
@@ -19803,7 +19813,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await validate();
           const outcome = await sendToSessionInternal({ targetSessionId: taskId, clientId,
             message: message.text, pastedTextRanges: message.pastedTextRanges,
-            autoReviewUserText: text, forceQueue: true, files, contextFiles,
+            ...(fromGuest ? { channelGuestInput: true as const } : { autoReviewUserText: text }), forceQueue: true, files, contextFiles,
             sourcePlugin: { pluginId, ...(pluginName ? { name: pluginName } : {}), ...(sourceRelay ? { relay: sourceRelay } : {}) },
             authorizationGuard: { validate, assertCurrent: assertDispatchCurrent }, onAccepted: validate });
           await awaitAgentInputQueueSnapshotPersistence(taskId);
@@ -22487,14 +22497,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const modelGroupsSignature = botModelGroupsSignature(selection.chain, groups);
       const currentAgentKind = live?.agentKind ?? dbToMakerEngineKind(row.agentKind);
       const isPluginEngine = currentAgentKind === 'acp';
+      const readOnlyProjectLane = row.role === 'group' && isReadOnlyProjectGroupLane(row.routeKey);
       return {
         chain: selection.chain,
         acceptsTaskEffort: botRouteAcceptsTaskEffort(selection.chain, row.pendingModelChoice),
         ...(modelGroupsSignature !== undefined ? { modelGroupsSignature } : {}),
         scheduledModelBaseline: row.scheduledModelBaseline,
         followsCindyDefault: selection.followsCindyDefault,
-        ...(row.role === 'group' && isReadOnlyProjectGroupLane(row.routeKey)
-          || row.role === 'channel' && row.routeKey?.startsWith('im:plugin:') ? { localOnly: true } : {}),
+        ...(readOnlyProjectLane || (row.role === 'channel' && row.routeKey?.startsWith('im:plugin:')) ? { localOnly: true } : {}),
+        ...(readOnlyProjectLane ? { readOnlyProjectLane: true } : {}),
         isReadOnlyCopy: () => isShadowedCompanionSession(row, isCompanionShadowed),
         current: {
           agentDeviceId: row.agentDeviceId,

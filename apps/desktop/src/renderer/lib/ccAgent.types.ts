@@ -139,6 +139,7 @@ export interface CcMeta {
   sourceDevice?: MessageSourceDevice;
   dispatchRoute?: import('@cindy/maker-shared/message-source').MessageDispatchRoute;
   sourcePlugin?: MessageSourcePlugin;
+  engineReported?: true;
   sourceGroup?: MessageSourceGroup;
   explicitDelivery?: boolean;
   voiceCall?: import("@cindy/maker-core").VoiceCallRecord;
