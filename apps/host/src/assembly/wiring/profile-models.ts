@@ -3,6 +3,7 @@ import type { createProviderGroupBindings } from '../../../../desktop/src/main/p
 import type { createProviderGroupStore } from '../../../../desktop/src/main/provider-group/storeCore.js';
 import type { createHostAuxiliaryModels } from '../../agent/auxiliary-models.js';
 import type { createByokProjection } from '../../agent/byok-projection.js';
+import type { HostByokSurface } from '../../agent/byok-runtime.js';
 import { installHostByokMediaRuntime } from '../../agent/byok-media.js';
 import { bindHostPriceProviders } from '../../agent/modelPriceOverridesCore.js';
 import type { createHostProviderConfig } from '../../agent/provider-config.js';
@@ -22,14 +23,14 @@ export interface ProfileModelsServices extends Pick<SharedWiringServices,
   'account' | 'accountUser' | 'agentGraph' | 'hostLog' | 'inputQueue'
   | 'ownerBoundary' | 'profileDir' | 'serverApi' | 'taskWriteAdmission'
 > {
-  readonly byokProjection: ReturnType<typeof createByokProjection> | null;
+  readonly byokProjection: ReturnType<typeof createByokProjection> | HostByokSurface | null;
   readonly claudeStartupProbe: { owner: string; done: Promise<void> } | undefined;
   readonly currentSessionToken: string | null;
   readonly hostAuxiliaryModels: ReturnType<typeof createHostAuxiliaryModels>;
   readonly hostProfile: HostAssemblySources['profile'];
   readonly hostProviderBindings: ReturnType<typeof createProviderGroupBindings>;
   readonly hostProviderGroups: ReturnType<typeof createProviderGroupStore>;
-  readonly hostProviderSettings: Pick<HostAssemblySources['providerCustom'], 'providerSettingsQueues' | 'withAvailabilityPolicyMutation' | 'broadcastProviderChanged' | 'broadcastReferenceModelPricingChanged'>;
+  readonly hostProviderSettings: Pick<HostAssemblySources['providerCustom'], 'providerSettingsQueues' | 'withAvailabilityPolicyMutation' | 'stageClearRemoteProviderAccess' | 'broadcastProviderChanged' | 'broadcastReferenceModelPricingChanged'>;
   readonly ownerLocations: Omit<ReturnType<NonNullable<HostAssemblySources['ownerLocationResets']>>, keyof HostAssemblySources['localDbAdmission']>;
   readonly profileWritableListeners: Set<() => void>;
   readonly providerConfig: ReturnType<typeof createHostProviderConfig> | null;
@@ -46,6 +47,7 @@ export function providerWriters(ports: WriterSource) {
   if (existing && existing.settings === settings &&
       existing.value.providerSettingsQueues === settings?.providerSettingsQueues &&
       existing.value.withAvailabilityPolicyMutation === settings?.withAvailabilityPolicyMutation &&
+      existing.value.stageClearRemoteProviderAccess === settings?.stageClearRemoteProviderAccess &&
       existing.value.broadcastProviderChanged === settings?.broadcastProviderChanged &&
       existing.value.broadcastReferenceModelPricingChanged === settings?.broadcastReferenceModelPricingChanged) return existing.value;
   const source: Writers = {

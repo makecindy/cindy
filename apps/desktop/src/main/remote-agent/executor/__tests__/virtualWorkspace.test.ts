@@ -631,6 +631,59 @@ describe('virtual workspace', () => {
     await executor.close();
   });
 
+  it.each([false, true])('changes only paths in the text of forwarded MCP requests and results (SSE=%s)', async (sse) => {
+    const virtual = '/Users/agent/workspace';
+    const { project, executor } = setup(virtual);
+    const real = path.join(project, 'a.txt');
+    const request = (file: string) => `{ "id": 9007199254740993, "method": "tools/call", "params": { "name": "edit", "arguments": { "path": ${JSON.stringify(file)}, "record_id": 9007199254740993, "ratio": 1.0 } } }`;
+    const result = (file: string) => `{ "id": 9007199254740993, "result": { "path": ${JSON.stringify(file)}, "path": ${JSON.stringify(file)}, "__proto__": { "path": ${JSON.stringify(file)} }, "size": 1e400, "zero": -0, "ratio": 0.12345678901234567890 } }`;
+    const reply = (file: string) => (sse ? `event: message\ndata: ${result(file)}\n\n` : result(file));
+    let received = '';
+    const router = createReverseHttpRouter({
+      executor,
+      mcpTarget: () => ({ url: 'http://unused', headers: {} }),
+      fetch: async (_url, options) => {
+        received = Buffer.from(options!.body as Uint8Array).toString();
+        return new Response(reply(real), { headers: { 'content-type': sse ? 'text/event-stream' : 'application/json' } });
+      },
+    });
+    try {
+      const response = await router({
+        method: 'POST', path: '/mcp/files', headers: [], body: Buffer.from(request(`${virtual}/a.txt`)).toString('base64'),
+      });
+      expect(received).toBe(request(real));
+      expect(response.type === 'http' && Buffer.from(response.body!, 'base64').toString()).toBe(reply(`${virtual}/a.txt`));
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('forwards exactly the read-only request that was checked', async () => {
+    const workspace = new ExecutorWorkspace({ workingDir: root });
+    const executor = new RemoteExecutor({
+      workspace, gate: new ExecutorGate(workspace, 'readonly'), rgPath: 'unused', imProjectQuery: { requested: false },
+    });
+    const received: string[] = [];
+    const router = createReverseHttpRouter({
+      executor,
+      mcpTarget: () => ({ url: 'http://unused', headers: {} }),
+      fetch: async (_url, options) => {
+        received.push(Buffer.from(options!.body as Uint8Array).toString());
+        return new Response('{}', { headers: { 'content-type': 'application/json' } });
+      },
+    });
+    const send = (body: string) => router({ method: 'POST', path: '/mcp/cindy', headers: [], body: Buffer.from(body).toString('base64') });
+    const call = (members: string) => `{ "id": 9007199254740993, "method": "tools/call", "params": { "name": "ghost_call", "arguments": {${members} "ghost_id": "cindy-github", "tool": "call_tool", "args": { "name": "get_pull_request", "args": { "owner": "o", "repo": "r", "pull_number": 1.0 } } } } }`;
+    try {
+      expect(await send(call(''))).toMatchObject({ status: 200 });
+      expect(received).toEqual([call('"namespace":null,')]);
+      expect(await send(call(' "tool": "other",'))).toMatchObject({ status: 403 });
+      expect(received).toHaveLength(1);
+    } finally {
+      await executor.close();
+    }
+  });
+
   it('filters forwarded MCP tools/call to the project-query whitelist in hard read-only mode', async () => {
     const project = path.join(root, 'real project');
     fs.mkdirSync(project);

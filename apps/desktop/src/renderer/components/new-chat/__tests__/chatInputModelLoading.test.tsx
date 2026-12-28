@@ -31,7 +31,6 @@ import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent
 import { stripDraftProjectMentions } from '@/features/cc-agent/lib/draftProjectMentions';
 import { peekComposerSubmitRequest, requestComposerSubmit, takeComposerSubmitRequest } from '@/lib/composerActionsBus';
 import { hasPendingAgentSwitchOperation } from '@/lib/agentSwitchCoordinator';
-import { getMakerMemoryEnabled, setMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 import { buildCreateOptsForCurrentSession, makerChatStore } from '@/lib/makerChatStore';
 import { getToastSnapshot, toast } from '@/lib/toast';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -1541,82 +1540,6 @@ it('keeps a fast mode reply from another account out of the current browser pref
     providerMemory.clearProviderModelFast('codex', 'openai', model);
     setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
   }
-});
-
-describe('shared Antigravity project memory hint', () => {
-  const hint = 'newChat.chatInput.sharedAntigravityMemoryHint';
-  const providerId = 'acp-plugin:antigravity:agy';
-  const share = 'share:received';
-  const common = { ...props, workspaceKind: 'project' as const, deviceLinkDeviceId: null, hideRuntimeControls: false, onSend: vi.fn() };
-
-  it('updates when project memory is turned off and back on in a draft', () => {
-    const previous = getMakerMemoryEnabled();
-    try {
-      setMakerMemoryEnabled(false);
-      render(<ChatInput {...common} sessionId={undefined} agentDeviceId={null}
-        pluginEngines={{ engines: [], active: { providerId, deviceId: share, modelId: 'gemini' }, onSelect: vi.fn() }} />);
-      expect(screen.queryByText(hint)).toBeNull();
-      act(() => setMakerMemoryEnabled(true));
-      expect(screen.getByText(hint)).toBeTruthy();
-      act(() => setMakerMemoryEnabled(false));
-      expect(screen.queryByText(hint)).toBeNull();
-    } finally {
-      act(() => setMakerMemoryEnabled(previous));
-    }
-  });
-
-  it.each([
-    ['bot without buddy metadata', { sessionSource: 'bot' }],
-    ['review', { sessionSource: 'review' }],
-    ['buddy', { buddy: { id: 'buddy', name: 'Buddy' } }],
-    ['dialogue', { workspaceKind: 'dialogue' as const }],
-  ] as const)('excludes a %s session', (_, overrides) => {
-    render(<ChatInput {...common} {...overrides} agentDeviceId={share} initialModel="gemini" runtimeAgentKind={null}
-      pluginEngineSession={{ providerId, engine: null, engineName: 'Antigravity', modelId: 'gemini', onSelectModel: vi.fn() }} />);
-    expect(screen.queryByText(hint)).toBeNull();
-  });
-
-  it('follows the draft selection and excludes local and same-account engines', () => {
-    const draft = (deviceId?: string, provider = providerId) => (
-      <ChatInput {...common} sessionId={undefined} agentDeviceId={null}
-        pluginEngines={{ engines: [], active: { providerId: provider, deviceId, modelId: 'gemini' }, onSelect: vi.fn() }} />
-    );
-    const view = render(draft(share));
-    expect(screen.getByText(hint)).toBeTruthy();
-    view.rerender(draft());
-    expect(screen.queryByText(hint)).toBeNull();
-    view.rerender(draft('other-computer'));
-    expect(screen.queryByText(hint)).toBeNull();
-    view.rerender(draft(share, 'acp-plugin:grok-plugin:grok'));
-    expect(screen.queryByText(hint)).toBeNull();
-  });
-
-  it('follows pending switches into and out of a shared engine in an existing task', () => {
-    const sessionId = 'shared-memory-hint';
-    const session = <ChatInput {...common} sessionId={sessionId} agentDeviceId={share} initialModel="gemini" runtimeAgentKind={null}
-      pluginEngineSession={{ providerId, engine: null, engineName: 'Antigravity', modelId: 'gemini', onSelectModel: vi.fn() }} />;
-    const view = render(<ChatInput {...common} sessionId={sessionId} />);
-    try {
-      act(() => {
-        makerChatStore.mirrorAgentSwitchIntent(sessionId, {
-          targetAgentKind: 'acp', providerId, model: 'gemini', agentDeviceId: share,
-        });
-      });
-      expect(screen.getByText(hint)).toBeTruthy();
-      act(() => { makerChatStore.clearAgentSwitchIntent(sessionId); });
-      view.rerender(session);
-      expect(screen.getByText(hint)).toBeTruthy();
-      act(() => {
-        makerChatStore.mirrorAgentSwitchIntent(sessionId, {
-          targetAgentKind: 'codex', providerId: 'openai', model: 'local', agentDeviceId: null,
-        });
-      });
-      expect(screen.queryByText(hint)).toBeNull();
-    } finally {
-      view.unmount();
-      makerChatStore.clearAgentSwitchIntent(sessionId);
-    }
-  });
 });
 
 it('shows the chosen host model while an existing task is waiting to switch to a plugin engine', async () => {
@@ -5027,5 +4950,50 @@ describe('ChatInput real component slash command switch reuse and isolation', ()
     expect(finalCommand?.kind === 'agent-skill' ? finalCommand.runtimeStatus : undefined).toBe('loaded');
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(calls).toHaveLength(4);
+  });
+});
+
+describe('prediction IPC', () => {
+  afterEach(() => localStorage.removeItem('prompt-recommendation-enabled'));
+
+  it.each(['bot', 'desktop'].flatMap(source =>
+    ['fresh', 'reopen', 'drain', 'dispatch'].map(stage => ({ source, stage }))
+  ))('$source $stage accepts the predicted follow-up with Tab', async ({ source, stage }) => {
+    const { bridge, setup } = await import('./predictionBridge');
+    const sessionId = source + stage;
+    const messages = Array.from({ length: 100 }, (_, i) => ({
+      role: i % 2 ? 'assistant' : 'user', content: 'message ' + i,
+    }));
+    const initialWorkingDir = 'C:\\work';
+    await setup({ source, stage, messages, workingDir: initialWorkingDir });
+    h.platform = 'win32';
+    localStorage.setItem('prompt-recommendation-enabled', 'true');
+    const maker = new Proxy(api.maker, { get: (target, key) =>
+      key === 'predictNextPrompt' ? bridge.invoke : Reflect.get(target, key) });
+    window.electronAPI = new Proxy(api, { get: (target, key) => key === 'maker' ? maker : Reflect.get(target, key) });
+    vi.spyOn(makerChatStore, 'getPromptRecommendationCompletionStatus').mockReturnValue({
+      turnStoppedByUser: false, hasTerminalError: false, sideTask: false,
+      hasBackgroundAgentWork: false, hasAutoDrainingQueue: false,
+    });
+    const input = { ...companionProps(), sessionId, initialWorkingDir, messages, onSend: vi.fn(),
+      buddy: source === 'bot' ? { id: 'buddy', name: 'Buddy' } : undefined, showBuddyNewHint: source === 'bot' };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const reopened = stage === 'reopen';
+    const view = render(<ChatInput {...input} isStreaming={!reopened} completedReplyRevision={reopened ? 200 : null} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    if (!reopened) view.rerender(<ChatInput {...input} isStreaming={false} completedReplyRevision={200} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(bridge.invoke).toHaveBeenCalledTimes(stage === 'dispatch' || stage === 'drain' ? 2 : 1);
+    expect(bridge.routes).toContain('auto');
+    expect(screen.queryByText(bridge.text)).toBeTruthy();
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    await act(async () => {
+      h.editor!.view.dom.focus();
+      fireEvent.keyDown(h.editor!.view.dom, { key: 'Tab', code: 'Tab' });
+    });
+    expect(h.editor!.getText()).toBe(bridge.text);
+    expect(input.onSend).not.toHaveBeenCalled();
+    clearDraft(sessionId);
+    clearPromptRecommendationSession(sessionId);
   });
 });

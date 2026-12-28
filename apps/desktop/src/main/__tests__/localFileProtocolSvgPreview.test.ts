@@ -8,9 +8,13 @@ vi.mock('electron', () => ({
   protocol: { handle: vi.fn() },
 }));
 
+const loadVideoCover = vi.hoisted(() => vi.fn());
+vi.mock('../cindy-media/videoCover.desktop', () => ({ loadVideoCover }));
+
 const electron = await import('electron');
 const { registerLocalFileProtocolHandler } = await import('../localFileProtocol');
 const { svgPreviewUrl } = await import('../../shared/svgPreviewUrl');
+const { videoCoverUrl } = await import('../../shared/videoCoverUrl');
 
 describe('localFileProtocol SVG preview', () => {
   let dir: string;
@@ -25,6 +29,7 @@ describe('localFileProtocol SVG preview', () => {
     dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'local-svg-')));
     fs.writeFileSync(path.join(dir, 'logo 1.svg'), '<svg/>');
     fs.writeFileSync(path.join(dir, 'photo.png'), 'photo');
+    fs.writeFileSync(path.join(dir, 'clip.mp4'), 'video');
   });
   afterAll(() => { fs.rmSync(dir, { recursive: true, force: true }); });
   beforeEach(() => { fromFile.mockClear(); });
@@ -43,6 +48,18 @@ describe('localFileProtocol SVG preview', () => {
     const png = await open(svgPreviewUrl(urlOf(path.join(dir, 'photo.png'))));
     expect([png.headers.get('content-type'), await png.text()]).toEqual(['image/png', 'photo']);
     expect(fromFile).not.toHaveBeenCalled();
+  });
+
+  it('answers a cover request with a picture of the video and other requests with the video', async () => {
+    const file = path.join(dir, 'clip.mp4');
+    loadVideoCover.mockResolvedValueOnce(Buffer.from('jpeg')).mockResolvedValueOnce(null);
+    const cover = await open(videoCoverUrl(urlOf(file)));
+    expect([cover.headers.get('content-type'), await cover.text()]).toEqual(['image/jpeg', 'jpeg']);
+    expect((await open(videoCoverUrl(urlOf(file)))).status).toBe(422);
+    expect(loadVideoCover.mock.calls).toEqual([[file], [file]]);
+    expect(await (await open(urlOf(file))).text()).toBe('video');
+    expect((await open(videoCoverUrl(urlOf(path.join(os.homedir(), '.ssh', 'key.mp4'))))).status).toBeGreaterThanOrEqual(400);
+    expect(loadVideoCover).toHaveBeenCalledTimes(2);
   });
 
   it('does not render files outside the allowed locations or missing ones', async () => {

@@ -134,6 +134,7 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
     fs.writeFileSync(path.join(project, 'AGENTS.md'), '# Rules\nKeep answers short.\n');
     const agent = new CodexAgent(codexDeps(path.join(root, `codex-home-${runName}`), extraConfig));
     const host = createRemoteAgentHost({
+      checkHostedReserve: async () => 'ok' as const,
       isAgentAvailable: (kind) => kind === 'codex',
       startHosted: (input) => agent.startSession(hostedStartOptions(input)),
       isControllerAuthorized: () => true,
@@ -267,7 +268,7 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
       path: fs.realpathSync(path.join(runnerPr, 'SKILL.md')), claudeCommandName: 'cindy-plugin-cindy-github:pr',
     }];
     const agent = new CodexAgent(deps);
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: (kind) => kind === 'codex',
       startHosted: (input) => agent.startSession(hostedStartOptions(input)),
       isControllerAuthorized: () => true,

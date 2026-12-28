@@ -8,6 +8,7 @@ import {
   type ExecutionSubject,
   type ForceConfirmProfile,
   type ImBotAdapterInput,
+  type TurnPolicyEvaluation,
 } from '@cindy/maker-shared/execution-policy';
 
 import {
@@ -85,6 +86,15 @@ export function shouldHardDenyChannelDestructive(
   return evaluateTurnExecutionPolicy(subject, { taskPermissionMode }).hardDenyDestructive;
 }
 
+export function evaluateImBotTurn(
+  input: ImBotAdapterInput & { readonly taskPermissionMode?: string | null },
+): TurnPolicyEvaluation {
+  return evaluateTurnExecutionPolicy(adaptImBotToExecutionSubject(input), {
+    taskPermissionMode: input.taskPermissionMode,
+    guestCapped: input.guestCapped,
+  });
+}
+
 export function resolveImBotTurnPermissionPolicy(
   input: ImBotAdapterInput & {
     readonly origin: TurnPermissionOrigin;
@@ -113,29 +123,4 @@ export function resolveSharedTaskGuestTurnPermissionPolicy(): TurnPermissionPoli
   return materializeTurnPermissionPolicy(subject, {
     origin: { kind: 'desktop' },
   })!;
-}
-
-export function resolveLegacyOwnerCompatTurnPermissionPolicy(options: {
-  readonly origin: TurnPermissionOrigin;
-  readonly source: 'direct' | 'group';
-  readonly scope?: 'mutating' | 'destructive';
-  readonly confirmationTimeoutMs?: number;
-  readonly onInteractionStateChange?: TurnPermissionPolicy['onInteractionStateChange'];
-}): TurnPermissionPolicy {
-  return {
-    origin: options.origin,
-    autoReviewContext: {
-      requesterAuthority: 'owner',
-      source: options.source,
-    },
-    confirmationSurface: 'channel',
-    confirmationTimeoutMs: options.confirmationTimeoutMs ?? 30 * 60 * 1_000,
-    ...(options.onInteractionStateChange
-      ? { onInteractionStateChange: options.onInteractionStateChange }
-      : {}),
-    forceConfirmToolCall:
-      options.scope === 'mutating'
-        ? channelForceConfirmMutatingToolCall
-        : channelForceConfirmToolCall,
-  };
 }

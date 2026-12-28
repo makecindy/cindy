@@ -1163,6 +1163,24 @@ describe('remote provider file paths', () => {
     }
   });
 
+  it('preserves untouched line endings during Edit with projected paths', async () => {
+    const { executor, workingDir } = setup();
+    const file = path.join(workingDir, 'mixed.md');
+    const local = path.join(workingDir, 'out.txt');
+    const virtual = SHADOW + '/out.txt';
+    fs.writeFileSync(file, 'first\n' + local + '\r\nold\nend');
+    try {
+      await executor.callTool('Read', { file_path: SHADOW + '/mixed.md' });
+      const result = await executor.callTool('Edit', {
+        file_path: SHADOW + '/mixed.md', old_string: virtual + '\nold', new_string: virtual + '\nnew',
+      });
+      expect(result.isError).toBeFalsy();
+      expect(fs.readFileSync(file)).toEqual(Buffer.from('first\n' + local + '\r\nnew\nend'));
+    } finally {
+      await executor.close();
+    }
+  });
+
   it('edits a multiline fragment with repeated virtual paths using that fragment’s original spellings', async () => {
     const actual = path.join(root, 'actual', 'project');
     const link = path.join(root, 'linked-project');

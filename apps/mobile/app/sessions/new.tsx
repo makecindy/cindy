@@ -141,7 +141,7 @@ import {
   replaceCreatedSessionRoute,
 } from '@/session/sessionDrawerNavigation';
 import { useSessionPaneLayout, useSessionSidebarToggleControl } from '@/session/ResidentHomeList';
-import { SessionSidebarToggleButton } from '@/session/SessionSidebarToggleButton';
+import { SessionSidebarToggle } from '@/session/SessionSidebarToggle';
 import { readComposerEntry, useComposerDock } from '@/session/composerMorph';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
 import { getLocales } from 'expo-localization';
@@ -499,6 +499,10 @@ import {
   hydrateMobileVoiceDictionary,
   refreshMobileVoiceDictionary,
 } from '@/session/mobileVoiceDictionaryCache';
+import {
+  applyMobileVoiceInteractionSoundToCredential,
+  hydrateMobileVoiceInteractionSounds,
+} from '@/session/mobileVoiceInteractionSoundStore';
 import {
   playMobileVoiceInputEndCue,
 } from '@/session/mobileVoiceCue';
@@ -4210,14 +4214,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       const initialSelection = { ...firstMessageSelectionRef.current };
       void refreshMobileVoiceDictionary(selectedDeviceId, () => maker.getVoiceDictionary());
       void hydrateMobileSpokenLocale();
+      await hydrateMobileVoiceInteractionSounds().catch(() => undefined);
+      if (voiceStartupSeqRef.current !== startupSeq) return false;
       const prewarmedVoice = await (takePrewarmedMobileVoiceAsr(selectedDeviceId) ?? Promise.resolve(null));
       let localVoiceInputHistory: readonly string[] | undefined;
       void getMobileVoiceInputHistoryForHost(selectedDeviceId, prewarmedVoice?.credential.settings?.voiceInputHistory)
         .then((history) => { localVoiceInputHistory = history; }, () => undefined);
       void hydrateMobileVoiceDictionary(selectedDeviceId).catch(() => undefined);
       claimedPrewarm = prewarmedVoice;
-      const credential = prewarmedVoice?.credential
+      const rawCredential = prewarmedVoice?.credential
         ?? createMobileCindyVoiceCredential(selectedDeviceId);
+      const credential = applyMobileVoiceInteractionSoundToCredential(rawCredential, selectedDeviceId);
       const voiceContext = prewarmedVoice
         ? prewarmedVoice.voiceContext
         : new MobileCindyVoiceRunContext(
@@ -7018,11 +7025,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             />
               ) : null}
             {sidebarToggle && !systemBack ? (
-              <SessionSidebarToggleButton
-                collapsed={sidebarToggle.collapsed}
-                onPress={sidebarToggle.onToggle}
-                testID="newSession.sidebarToggle"
-              />
+              <SessionSidebarToggle toggle={sidebarToggle} testID="newSession.sidebarToggle" />
             ) : null}
             </View>
             {buildLabel ? (
@@ -8638,7 +8641,8 @@ function NewSessionComposerInput({
   const canCreate = canSubmitDraft && !voiceSendPending;
   openVoiceOverlayRef.current = holdToTalk.tapOverlayAvailable ? holdToTalk.openTapOverlay : null;
   voiceOverlayAvailableRef.current = holdToTalk.tapOverlayAvailable;
-  const composerPlaceholder = holdToTalk.available && !voiceIsBusy && !voiceStartPending
+  const composerPlaceholder = holdToTalk.available && !firstMessageInputFocused
+    && !voiceIsBusy && !voiceStartPending
     ? t('session.new.holdToTalkPlaceholder')
     : t('session.new.composerPlaceholder');
   const voiceSettingsActionVisible = holdToTalk.notice

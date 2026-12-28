@@ -24,6 +24,26 @@ import { ACP_IMAGE_PROMPT_TOO_LARGE, parseOverloadError, UPSTREAM_OVERLOAD_REASO
 
 export { BOT_GROUP_RUNTIME_FAILURE_PREFIX, botGroupRuntimeFailureDetail, readBotGroupRuntimeFailureDetail } from '../../shared/botGroupChat.js';
 
+const READ_ONLY_ENGINE_UNSUPPORTED_TEXT_RE = /\bREAD_ONLY_ENGINE_UNSUPPORTED\b|Read-only project access is not supported by plugin engines|Read-only project access requires a supported local engine|Read-only project access requires a local Codex runtime/;
+
+export function isReadOnlyEngineUnsupportedError(error: unknown): boolean {
+  const data = error && typeof error === 'object' ? error as {
+    code?: unknown; errorCode?: unknown; reason?: unknown; message?: unknown; sdkError?: unknown;
+    error?: { code?: unknown; message?: unknown };
+  } : null;
+  const values = [
+    data?.code,
+    data?.errorCode,
+    data?.reason,
+    data?.sdkError,
+    data?.message,
+    data?.error?.code,
+    data?.error?.message,
+    error instanceof Error ? error.message : error,
+  ];
+  return values.some((value) => typeof value === 'string' && READ_ONLY_ENGINE_UNSUPPORTED_TEXT_RE.test(value));
+}
+
 export function botGroupRuntimeFailureCode(error: unknown): BotGroupRuntimeFailureCode {
   if (isImageInputUnsupportedError(error)) return 'IMAGE_INPUT_UNSUPPORTED';
   const data = error && typeof error === 'object' ? error as {
@@ -87,6 +107,7 @@ export function botGroupRuntimeFailureCode(error: unknown): BotGroupRuntimeFailu
 }
 
 const MAX_LOCAL_DIAGNOSTIC_SUMMARY_CHARS = 400;
+const LOCAL_FAILURE_STATUSES = new Set(['cancelled', 'interrupted', 'failed']);
 const UNC_PATH_RE = /\\\\[^\s"'`<>|\\]+\\[^\s"'`<>|]+/g;
 const WINDOWS_DRIVE_PATH_RE = /\b[A-Za-z]:[\\/][^\s"'`<>|]+/g;
 const POSIX_ABS_PATH_RE = /(?<![A-Za-z0-9:/.])\/(?:Users|home|Volumes|root|private|var|tmp|opt|srv|mnt|media|etc|workspace|projects?|src)\/[^\s"'`<>|]+/gi;
@@ -107,8 +128,10 @@ export function buildBotGroupLocalFailureDiagnostic(
   sessionId?: string,
 ): BotGroupLocalFailureDiagnostic {
   const data = error && typeof error === 'object' ? error as {
+    type?: unknown; stopReason?: unknown;
     code?: unknown; reason?: unknown; message?: unknown; sdkError?: unknown;
     errorStatus?: unknown; status?: unknown; codexErrorInfo?: unknown;
+    raw?: { status?: unknown }; cancelled?: unknown;
     error?: { message?: unknown; code?: unknown };
   } : null;
   const rawParts = [
@@ -131,7 +154,14 @@ export function buildBotGroupLocalFailureDiagnostic(
   const rawCode = [data?.code, data?.error?.code, data?.codexErrorInfo, data?.reason]
     .find((value): value is string => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 80);
   const errorCode = rawCode ? sanitizeLocalDiagnosticText(rawCode) : undefined;
-  const primaryText = rawParts[0] ?? (errorCode ? errorCode : 'Unknown runtime failure');
+  const acpLimit = stage === 'runtime' && data?.type === 'acp/prompt_end' &&
+    (data.stopReason === 'max_tokens' || data.stopReason === 'max_turn_requests')
+    ? data.stopReason : undefined;
+  const terminalStatus = stage === 'runtime' && !rawParts.length && !errorCode && !acpLimit
+    ? [data?.stopReason, data?.status, data?.raw?.status, data?.cancelled === true ? 'cancelled' : undefined]
+      .find((value): value is string => typeof value === 'string' && LOCAL_FAILURE_STATUSES.has(value))
+    : undefined;
+  const primaryText = rawParts[0] ?? errorCode ?? acpLimit ?? (terminalStatus ? `Turn ended with status: ${terminalStatus}` : 'Unknown runtime failure');
   const summary = sanitizeLocalDiagnosticText(primaryText) || 'Unknown runtime failure';
   return {
     stage,
@@ -163,6 +193,7 @@ export async function settleUndispatchedBotGroupTurn(
     undispatched: true,
     imageBudgetRejected: error === `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`,
     workdirUnavailable: isBotPlanWorkDirUnavailableText(error instanceof Error ? error.message : error),
+    readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(error),
     ...(capabilityNotice ? { capabilityNotice } : {}),
   });
 }
@@ -172,11 +203,15 @@ export async function settleClosedBotGroupTurn(
   sessionId: string,
   activeInputClientId: string | null,
   preserveInput: boolean,
+  activeInputClientIds?: readonly string[],
 ): Promise<boolean> {
-  if (preserveInput || !service || !(isBotGroupClientId(activeInputClientId) || isBotGroupInTaskClientId(activeInputClientId))) return false;
+  if (preserveInput || !service) return false;
+  const ids = activeInputClientIds ?? [activeInputClientId];
+  if (!ids.some(id => isBotGroupClientId(id) || isBotGroupInTaskClientId(id))) return false;
   return service.settleLaneTurn({
     sessionId,
     activeInputClientId,
+    activeInputClientIds,
     outcome: 'error',
     resultText: '',
     failureCode: 'RUNTIME_ERROR',

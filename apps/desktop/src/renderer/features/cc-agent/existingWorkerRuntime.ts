@@ -344,7 +344,7 @@ async function writeSelection(
   if (features.cas && (modelChanged || next.agentKind === 'acp' || (effortChanged && speedChanged))) {
     await check();
     const result = await api.setModel(sessionId, next.model, next.providerId, revision, {
-      effort: next.effort, fastMode: next.agentKind === 'acp' ? false : next.fastMode,
+      effort: next.effort, fastMode: next.fastMode,
     });
     requireFinalWindowConfirmation(result);
     if (result?.superseded) throw new Error('[CONFLICT]');
@@ -386,7 +386,7 @@ export async function saveWorkerRuntime(
 ): Promise<WorkerRuntimeWrite> {
   const { deviceId, sessionId } = target;
   const normalized = desired.group ? desired : { ...desired, routeTaskEffort: null };
-  let next = normalized.agentKind === 'acp' ? { ...normalized, fastMode: false as const } : normalized;
+  let next = normalized;
   const group = normalized.group;
   const bindingChanged = !sameWorkerModelGroup(read.binding?.selection ?? null, group);
   if ((group || bindingChanged) && read.groupSupport !== 'available') throw new WorkerRuntimeUnavailable('unsupported');
@@ -408,7 +408,7 @@ export async function saveWorkerRuntime(
       providerId: result.route.providerId,
       agentDeviceId: result.route.agentDeviceId ?? null,
       effort: result.route.effort ?? null,
-      fastMode: result.route.agentKind === 'acp' ? false : result.route.fastMode ?? false,
+      fastMode: result.route.fastMode ?? false,
       group: selection,
       routeTaskEffort,
     };

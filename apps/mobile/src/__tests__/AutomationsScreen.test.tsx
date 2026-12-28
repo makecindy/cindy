@@ -1329,6 +1329,179 @@ describe('AutomationsScreen', () => {
     expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:delete', ['sched-1']);
   });
 
+  it('reports a failed run deletion and keeps the run listed', async () => {
+    h.devices = [
+      { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
+    ];
+    h.presence.set('mac-1', true);
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') {
+        return [
+          {
+            id: 'sched-1',
+            name: 'Nightly Check',
+            prompt: 'Inspect nightly build',
+            kind: 'cron',
+            cronExpr: '0 2 * * *',
+            timezone: 'Asia/Shanghai',
+            recurring: true,
+            status: 'active',
+            lastFiredAt: 5_000,
+          },
+        ] satisfies RemoteSchedule[];
+      }
+      if (channel === 'maker:schedule:list-runs') {
+        return [
+          { id: 'run-1', scheduleId: 'sched-1', sessionId: 'sess-1', status: 'success', firedAt: 5_000 },
+        ] satisfies RemoteScheduleRun[];
+      }
+      if (channel === 'maker:schedule:delete-run') throw new Error('RUN_DELETE_REJECTED');
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    const row = container.querySelector('[data-testid="automations.row.sched-1"]') as HTMLDivElement;
+    await act(async () => row.click());
+    await flush();
+    const runDelete = container.querySelector('[data-testid="automations.run.delete.run-1"]') as HTMLDivElement;
+    await act(async () => runDelete.click());
+    await flush();
+
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    expect(h.alert).toHaveBeenCalledWith('automations.title', 'Try again');
+    expect(container.querySelector('[data-testid="automations.run.delete.run-1"]')).not.toBeNull();
+  });
+
+  describe('a run deletion that the user no longer needs to hear about', () => {
+    let runs: RemoteScheduleRun[];
+    let removals: { succeed: () => void; fail: (message: string) => void }[];
+    const runDelete = () => container.querySelector('[data-testid="automations.run.delete.run-1"]') as HTMLDivElement | null;
+    const tapDelete = async () => {
+      await act(async () => runDelete()!.click());
+      await flush();
+    };
+
+    beforeEach(async () => {
+      h.devices = [
+        { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
+      ];
+      h.presence.set('mac-1', true);
+      runs = [{ id: 'run-1', scheduleId: 'sched-1', sessionId: 'sess-1', status: 'success', firedAt: 5_000 }];
+      removals = [];
+      h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+        if (channel === 'maker:schedule:list') {
+          return [
+            {
+              id: 'sched-1',
+              name: 'Nightly Check',
+              prompt: 'Inspect nightly build',
+              kind: 'cron',
+              cronExpr: '0 2 * * *',
+              timezone: 'Asia/Shanghai',
+              recurring: true,
+              status: 'active',
+              lastFiredAt: 5_000,
+            },
+          ] satisfies RemoteSchedule[];
+        }
+        if (channel === 'maker:schedule:list-runs') return runs;
+        if (channel === 'maker:schedule:delete-run') {
+          return new Promise<void>((resolve, reject) => {
+            removals.push({ succeed: () => resolve(), fail: (message) => reject(new Error(message)) });
+          });
+        }
+        return null;
+      });
+
+      await act(async () => root.render(<AutomationsScreen />));
+      await flush();
+      const row = container.querySelector('[data-testid="automations.row.sched-1"]') as HTMLDivElement;
+      await act(async () => row.click());
+      await flush();
+    });
+
+    it('stays quiet and drops the run that was already removed elsewhere', async () => {
+      await tapDelete();
+      runs = [];
+      await act(async () => removals[0]!.fail('[NOT_FOUND] Schedule run not found: run-1'));
+      await flush();
+
+      expect(h.alert).not.toHaveBeenCalled();
+      expect(runDelete()).toBeNull();
+    });
+
+    it('stays quiet when a second tap finds that the first one removed the run', async () => {
+      await tapDelete();
+      await tapDelete();
+      expect(removals).toHaveLength(2);
+      runs = [];
+      await act(async () => removals[0]!.succeed());
+      await flush();
+      await act(async () => removals[1]!.fail('[NOT_FOUND] Schedule run not found: run-1'));
+      await flush();
+
+      expect(h.alert).not.toHaveBeenCalled();
+      expect(runDelete()).toBeNull();
+    });
+
+    it('does not report the previous account failure after an account switch', async () => {
+      await tapDelete();
+      h.accountKey = 'u2';
+      h.accountGeneration = 2;
+      await act(async () => root.render(<AutomationsScreen />));
+      await flush();
+      await act(async () => removals[0]!.fail('RUN_DELETE_REJECTED'));
+      await flush();
+
+      expect(h.alert).not.toHaveBeenCalled();
+    });
+
+    const openRunTask = async () => {
+      const runRow = container.querySelector('[data-testid="automations.run.run-1"] > div') as HTMLDivElement;
+      await act(async () => runRow.click());
+      await flush();
+      expect(h.push).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/sessions/[sessionId]' }));
+      h.focused = false;
+      await act(async () => root.render(<AutomationsScreen />));
+      await flush();
+    };
+
+    it('does not interrupt the run task when the failure lands while the page is still mounted behind it', async () => {
+      await tapDelete();
+      await openRunTask();
+      await act(async () => removals[0]!.fail('RUN_DELETE_REJECTED'));
+      await flush();
+
+      expect(h.alert).not.toHaveBeenCalled();
+    });
+
+    it('still lists the run when the user returns after a failure that was not shown', async () => {
+      await tapDelete();
+      await openRunTask();
+      await act(async () => removals[0]!.fail('RUN_DELETE_REJECTED'));
+      await flush();
+      h.focused = true;
+      await act(async () => root.render(<AutomationsScreen />));
+      await flush();
+      expect(runDelete()).toBeNull();
+      const row = container.querySelector('[data-testid="automations.row.sched-1"]') as HTMLDivElement;
+      await act(async () => row.click());
+      await flush();
+
+      expect(runDelete()).not.toBeNull();
+    });
+
+    it('does not report a failure after the user has left the page', async () => {
+      await tapDelete();
+      await act(async () => root.render(<div />));
+      await act(async () => removals[0]!.fail('RUN_DELETE_REJECTED'));
+      await flush();
+
+      expect(h.alert).not.toHaveBeenCalled();
+    });
+  });
+
   describe('while the list refresh after a change is stuck', () => {
     const daily = {
       id: 'sched-1', name: 'Daily check', prompt: 'Check status', kind: 'cron', cronExpr: '0 9 * * *',

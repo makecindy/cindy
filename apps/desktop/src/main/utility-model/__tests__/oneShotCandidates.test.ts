@@ -1,4 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPromptRecommendationCore } from '../../maker-ipc/promptRecommendationCore.js';
+import { generatePromptPredictionCore } from '../../maker-ipc/promptPredictionCore.js';
+
+let predictionRow: Record<string, unknown>;
+vi.mock('../../localDb/client/current.js', () => ({
+  getDbClient: () => ({
+    drizzle: {
+      select: () => ({ from: () => ({ where: () => Object.assign([predictionRow], { limit: () => [predictionRow] }) }) }),
+    },
+  }),
+}));
+vi.mock('../../localDb/latestMessageText.js', () => ({
+  regenerateTitleMaterial: async () => ({ recent: [{ role: 'assistant', text: 'Done' }] }),
+}));
+
 const usageSink = vi.hoisted(() => ({ record: vi.fn(async () => {}), close: vi.fn(), begin: vi.fn() }));
 const utilityLog = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn() }));
 vi.mock('../../logger.js', async (original) => {
@@ -28,7 +43,10 @@ const acquireAccount = vi.hoisted(() => vi.fn(async (): Promise<import('../../su
 const poolMembership = vi.hoisted(() => ({ provider: 'pool-a' }));
 const projectedCatalog = vi.hoisted(() => vi.fn<() => import('@cindy/model-providers').Catalog | undefined>());
 vi.mock('../../subscription-accounts/placement.js', () => ({ accountProviderId: () => poolMembership.provider }));
-vi.mock('../../subscription-accounts/runtime.js', () => ({ acquireSubscriptionAccount: acquireAccount }));
+vi.mock('../../subscription-accounts/runtime.js', () => ({
+  acquireSubscriptionAccount: acquireAccount,
+  readLegacySubscriptionBelowReserve: vi.fn(async () => undefined),
+}));
 vi.mock('../../maker-host/createDesktopProviderService.js', async () => {
   const { getActiveCatalog } = await import('../../maker-host/active-catalog.js');
   return { getDesktopSelectableCatalog: () => projectedCatalog() ?? getActiveCatalog() };
@@ -174,6 +192,7 @@ import { __testing as health, dismissAuxiliaryModelNotice, setAuxiliaryModelHeal
 import { resetUtilityReasoningMemory } from '../utilityReasoningPlan.js';
 import { AUTO_AUXILIARY_MODEL_CHAIN } from '../../../shared/auxiliaryModelChain.js';
 import { setAuxiliaryChainOutcomeListener } from '../auxiliaryChainOutcomeSink.js';
+import { createAuxiliaryModelHealthTracker } from '../auxiliaryModelHealth.js';
 import { trustedHttpError } from '../auxiliaryUpstreamError.js';
 
 const getProfiles = vi.mocked(getUtilityModelChainProfiles);
@@ -1173,6 +1192,63 @@ describe('utility one-shot candidates', () => {
       expect(utilityLog.warn).not.toHaveBeenCalled();
       expect(utilityLog.debug).toHaveBeenCalledExactlyOnceWith('utility text chain stopped', { stopped: 'caller_signal', attempts: 1 });
     });
+
+    it.each(['auth skip', 'catalog dispatch', 'profile dispatch', '429 backoff'])(
+      'refreshes prediction material after a session write during %s', async stage => {
+        vi.useFakeTimers();
+        predictionRow = {
+          source: 'desktop', agentKind: 'codex', status: 'active', workingDir: null,
+          updatedAt: 200, lastTurnEndedAt: 200,
+        };
+        const write = () => { predictionRow = { ...predictionRow, updatedAt: 201 }; };
+        const maker = makerMock(false);
+        chainState.source = 'auto';
+        chainState.refs.length = 1;
+        if (stage === 'auth skip') {
+          chainState.refs.unshift('codex-gpt-5.4-mini');
+          vi.mocked(maker.getAgentAuthState).mockImplementationOnce(async () => {
+            write();
+            return { authenticated: false, errorReason: 'no_key' };
+          });
+        }
+        if (stage === 'profile dispatch') {
+          chainState.refs = ['litellm-gpt-5.4-mini'];
+          readKey.mockReturnValue('test-key');
+        }
+        const backoff = stage === '429 backoff';
+        if (backoff) fetchMock.mockResolvedValueOnce(new Response('Slow down', { status: 429 }) as never);
+        fetchMock.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'Continue' } }] }) as never);
+        const ports = { ownerScope: () => ownerState.key, stopped: () => false };
+        let checks = 0;
+        const core = createPromptRecommendationCore({
+          ...ports, drain: async () => {},
+          generate: params => generatePromptPredictionCore(params, {
+            ...ports, locale: () => 'en', models: () => [], current: () => true,
+            request: (prompt, options) => requestUtilityText(maker, prompt, {
+              ...options,
+              beforeDispatch: async route => {
+                checks++;
+                if (stage === 'catalog dispatch' && checks === 2) write();
+                if (stage === 'profile dispatch' && checks === 3) write();
+                return options.beforeDispatch!(route);
+              },
+            }),
+          }),
+        });
+        const request = { sessionId: stage, agentKind: 'codex', turnGen: 1, completionRevision: 200 };
+        const first = core.predict(request);
+        await vi.advanceTimersByTimeAsync(0);
+        if (backoff) {
+          expect(fetchMock).toHaveBeenCalledOnce();
+          write();
+        }
+        await vi.advanceTimersByTimeAsync(1500);
+        await expect(first).resolves.toEqual({ prompt: null, retryable: true });
+        expect(fetchMock).toHaveBeenCalledTimes(backoff ? 1 : 0);
+        await expect(core.predict(request)).resolves.toEqual({ prompt: 'Continue' });
+        expect(fetchMock).toHaveBeenCalledTimes(backoff ? 2 : 1);
+      },
+    );
 
     it.each([0, 1])('does not report exhausted candidates when the caller stops before dispatch after %i checks', async allowed => {
       const beforeDispatch = vi.fn(async () => false);
@@ -5639,6 +5715,123 @@ describe('utility one-shot candidates', () => {
     });
 
     const AUTO_CHAT_MODELS = ['deepseek/deepseek-v4-flash', 'tencent/hy3', 'qwen/qwen3.8-flash'];
+    function predictionCore(source: string) {
+      predictionRow = {
+        source, agentKind: 'codex', status: 'active', workingDir: source === 'bot' ? null : 'C:\\work',
+        updatedAt: 200, lastTurnEndedAt: 200,
+      };
+      chainState.refs = [...AUTO_AUXILIARY_MODEL_CHAIN];
+      activeCatalog.mockReturnValue(xdCatalog('codex', AUTO_CHAT_MODELS.map(id => ({
+        id, nativeApi: 'openai-completions',
+      }))) as never);
+      readKey.mockReturnValue('xd-key');
+      const maker = makerMock(false);
+      const ports = { ownerScope: () => ownerState.key, stopped: () => false };
+      return createPromptRecommendationCore({
+        ...ports, drain: async () => {},
+        generate: params => generatePromptPredictionCore(params, {
+          ...ports, locale: () => 'zh-CN', models: () => [], current: () => true,
+          request: (prompt, options) => requestUtilityText(maker, prompt, options),
+        }),
+      });
+    }
+
+    it.each(['bot', 'desktop'])('continues automatic prompt prediction after invalid output for %s', async source => {
+      const core = predictionCore(source);
+      fetchMock.mockResolvedValueOnce(chatOk('第一步\n第二步') as never)
+        .mockResolvedValueOnce(chatOk('“展开讲讲第一步”') as never);
+      const request = { sessionId: source, agentKind: 'codex', turnGen: 1, completionRevision: 200 };
+      await expect(core.predict(request)).resolves.toEqual({ prompt: '展开讲讲第一步' });
+      await expect(core.predict({ ...request, cacheOnly: true })).resolves.toEqual({ prompt: '展开讲讲第一步' });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect([bodyOf(0).model, bodyOf(1).model]).toEqual(AUTO_CHAT_MODELS.slice(0, 2));
+      expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+    });
+
+    it.each([
+      { source: 'custom', count: 1 },
+      { source: 'auto', count: 3 },
+      { source: 'custom', count: 2 },
+    ] as const)('keeps auxiliary health after rejected predictions with $count $source candidates', async ({ source, count }) => {
+      const core = predictionCore('desktop');
+      chainState.source = source;
+      if (source === 'custom') chainState.refs = chainState.refs.slice(0, count);
+      const tracker = createAuxiliaryModelHealthTracker({
+        evaluate: () => [], notify: vi.fn(), now: Date.now, ownerKey: () => ownerState.key,
+      });
+      const report = vi.fn(tracker.reportChainOutcome);
+      setAuxiliaryChainOutcomeListener(report);
+      try {
+        fetchMock.mockResolvedValue(chatOk('第一步\n第二步') as never);
+        for (const completionRevision of [200, 300, 400]) {
+          predictionRow = { ...predictionRow, updatedAt: completionRevision, lastTurnEndedAt: completionRevision };
+          if (count === 2) fetchMock.mockResolvedValueOnce(rejected(429) as never);
+          await expect(core.predict({
+            sessionId: 'desktop', agentKind: 'codex', turnGen: completionRevision / 100, completionRevision,
+          })).resolves.toEqual({ prompt: null });
+        }
+        expect(fetchMock).toHaveBeenCalledTimes(3 * count);
+        expect(getAuxiliaryModelHealthSnapshot('desktop')).toEqual([]);
+        expect(tracker.get()).toEqual({ status: 'ok' });
+        expect(report.mock.calls).toEqual([['success'], ['success'], ['success']]);
+      } finally {
+        setAuxiliaryChainOutcomeListener(null);
+      }
+    });
+
+    it.each([
+      { status: 403, failures: 1 },
+      { status: 503, failures: 5 },
+    ])('recovers a paused route and conversation after rejected predictions following $status', async ({ status, failures }) => {
+      vi.useFakeTimers();
+      try {
+        const core = predictionCore('desktop');
+        chainState.source = 'custom';
+        chainState.refs = chainState.refs.slice(0, 1);
+        fetchMock.mockResolvedValue(rejected(status) as never);
+        for (let i = 0; i < failures; i++) {
+          await requestUtilityText(makerMock(false), 'Title', { source: 'title', sessionId: 'desktop' });
+        }
+        expect(getAuxiliaryModelHealthSnapshot('desktop')[0]?.status).toBe('isolated');
+        vi.advanceTimersByTime(60_001);
+        fetchMock.mockResolvedValue(chatOk('第一步\n第二步') as never);
+        for (const completionRevision of [200, 300, 400]) {
+          predictionRow = { ...predictionRow, updatedAt: completionRevision, lastTurnEndedAt: completionRevision };
+          await expect(core.predict({
+            sessionId: 'desktop', agentKind: 'codex', turnGen: completionRevision / 100, completionRevision,
+          })).resolves.toEqual({ prompt: null });
+          expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({
+            status: completionRevision === 200 ? 'recovered' : 'monitoring', failureCount: failures,
+          });
+          expect(getAuxiliaryModelHealthSnapshot('desktop').map(row => row.status))
+            .toEqual(completionRevision === 200 ? ['recovered'] : []);
+        }
+        expect(fetchMock).toHaveBeenCalledTimes(failures + 3);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('recovers a paused automatic route even when the backup supplies the prediction', async () => {
+      vi.useFakeTimers();
+      try {
+        const core = predictionCore('bot');
+        fetchMock.mockResolvedValueOnce(rejected(403) as never).mockResolvedValueOnce(chatOk('标题') as never);
+        await requestUtilityText(makerMock(false), 'Title', { source: 'title', sessionId: 'bot' });
+        expect(getAuxiliaryModelHealthSnapshot()[0]?.status).toBe('isolated');
+        vi.advanceTimersByTime(60_001);
+        fetchMock.mockResolvedValueOnce(chatOk('第一步\n第二步') as never).mockResolvedValueOnce(chatOk('展开讲讲第一步') as never);
+        await expect(core.predict({ sessionId: 'bot', agentKind: 'codex', turnGen: 1, completionRevision: 200 }))
+          .resolves.toEqual({ prompt: '展开讲讲第一步' });
+        expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({
+          model: AUTO_CHAT_MODELS[0], status: 'recovered', failureCount: 1, attemptCount: 2,
+        });
+        expect(getAuxiliaryModelHealthSnapshot('bot')).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it.each(AUTO_CHAT_MODELS.flatMap((id) => [
       { id, case: 'omitted', efforts: [] as string[], discovered: undefined },
       { id, case: 'explicit []', efforts: [] as string[], discovered: [] as string[] },

@@ -53,9 +53,10 @@ const declarations = {
   'maker:chat-server:thread': 'thread',
 } as const;
 type Channel = keyof typeof declarations;
-type EffectiveAction = typeof declarations[Channel] | 'unarchive' | 'hide' | 'direct-read';
+type EffectiveAction = typeof declarations[Channel] | 'unarchive' | 'hide' | 'direct-read' | 'list-join-requests' | 'decide-join-request' | 'withdraw-join-request';
 const localChannels = new Set<Channel>(['maker:bot-group:create', 'maker:bot-group:update', 'maker:bot-group:set-members',
   'maker:bot-group:delete', 'maker:bot-group:continue', 'maker:bot-group:stop']);
+const joinDispatchRoutes = new Set(['/public-addresses/join', '/invite-links/accept', '/public-addresses/request', '/invite-links/request']);
 const registrations = new WeakMap<DocumentRegistration, string>();
 function deny(): never { throwIpcError('PERMISSION_DENIED', 'Original room authorization required'); }
 function registrationId(registration: DocumentRegistration) {
@@ -63,9 +64,21 @@ function registrationId(registration: DocumentRegistration) {
   registrations.set(registration, id);
   return id;
 }
-function roomOf(action: EffectiveAction, input: unknown) {
-  return action === 'create' || action === 'preview' || action === 'join' || action === 'actor' ? undefined : chatId.parse(
+function groupIdOf(input: unknown) {
+  return chatId.parse(
     typeof input === 'string' ? input : input && typeof input === 'object' && 'groupId' in input ? input.groupId : undefined);
+}
+function actionRequestIdOf(input: unknown) {
+  const action = input && typeof input === 'object' && 'action' in input && input.action && typeof input.action === 'object'
+    ? input.action as { requestId?: unknown } : null;
+  return chatId.parse(action?.requestId);
+}
+function roomOf(action: EffectiveAction, input: unknown) {
+  if (action === 'withdraw-join-request') {
+    groupIdOf(input);
+    return undefined;
+  }
+  return action === 'create' || action === 'preview' || action === 'join' || action === 'actor' ? undefined : groupIdOf(input);
 }
 
 function prefetchLocal(ports: Ports, original: DocumentRegistration, ctx: HostIpcHandlerContext, scope: Scope, channel: Channel,
@@ -143,6 +156,12 @@ function resolveEffectiveAction(channel: Channel, input: unknown): EffectiveActi
     case 'transfer':
     case 'dissolve':
       return 'manage';
+    case 'listJoinRequests':
+      return 'list-join-requests';
+    case 'decideJoinRequest':
+      return 'decide-join-request';
+    case 'withdrawJoinRequest':
+      return 'withdraw-join-request';
     case 'archive':
       return action.archived === false ? 'unarchive' : 'manage';
     case 'hide':
@@ -159,7 +178,7 @@ function resolveEffectiveAction(channel: Channel, input: unknown): EffectiveActi
 }
 
 function isWritableCall(action: EffectiveAction, input: unknown): boolean {
-  if (action === 'preview' || action === 'read' || action === 'actor') return false;
+  if (action === 'preview' || action === 'read' || action === 'actor' || action === 'list-join-requests') return false;
   if (action === 'thread') {
     return !!input && typeof input === 'object' && 'markRead' in input && input.markRead === true
       && !('before' in input && input.before);
@@ -175,7 +194,7 @@ function isWritableCall(action: EffectiveAction, input: unknown): boolean {
 
 function revisionOf(snapshot: Snapshot, room: string, self: string, action: EffectiveAction) {
   const { room: group, members } = snapshot;
-  const allowArchived = action === 'unarchive' || action === 'hide' || action === 'leave';
+  const allowArchived = action === 'unarchive' || action === 'hide' || action === 'leave' || action === 'list-join-requests';
   const allowDissolved = action === 'hide';
   if (group.id !== room || (!allowArchived && group.archived !== false) || (!allowDissolved && group.dissolved_at)
     || (group.state !== undefined && group.state !== 'joined')
@@ -183,7 +202,8 @@ function revisionOf(snapshot: Snapshot, room: string, self: string, action: Effe
   const member = members.find(m => m.id === self);
   if (!member || member.kind !== 'human' || member.state !== 'joined' || member.ownerActorId !== self ||
     !['owner', 'admin', 'member', 'guest'].includes(member.role)) deny();
-  if ((action === 'manage' || action === 'unarchive') && !chatGroupManagementActor(members, self)) deny();
+  if ((action === 'manage' || action === 'unarchive' || action === 'list-join-requests' || action === 'decide-join-request')
+    && !chatGroupManagementActor(members, self)) deny();
   if (member.role === 'guest' && action !== 'leave' && action !== 'hide' && action !== 'direct-read' && (member.guestAccess !== 'tools' &&
     (member.guestAccess !== 'chat' || action === 'execute'))) deny();
   const access = members.filter(m => m.state === 'joined').map(m => {
@@ -208,6 +228,8 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
       ctx.caller !== 'local' || !document || !assertCallerAuthorized || !registerReplyCheck || !onReplyFinished) deny();
     const action = resolveEffectiveAction(channel, input);
     const room = roomOf(action, input);
+    const targetRoom = action === 'withdraw-join-request' ? groupIdOf(input) : undefined;
+    const targetRequestId = action === 'decide-join-request' ? actionRequestIdOf(input) : undefined;
     const writable = isWritableCall(action, input);
     const requiresAdmission = writable || channel === 'maker:bot-group:get';
     const admitted = requiresAdmission ? captureDomainAdmission(ports.profile, lease) : null;
@@ -241,6 +263,7 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
       transfer?: boolean;
       leave?: boolean;
       botAccess?: boolean;
+      joinDecision?: boolean;
       committed: boolean;
       observed: boolean;
     };
@@ -268,7 +291,14 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
           || (effect.leave === true && leaveAllowed)
           || (effect.transfer === true && !effect.leave && stayAllowed)));
       const nonSelfTransferAllowed = !effect || !effect.transfer || actorId === pin.self || stayAllowed;
-      if (effect && effect.type === change?.type
+      if (effect && effect.joinDecision === true) {
+        const applicantMembership = change?.type === 'membership.changed'
+          && typeof actorId === 'string' && actorId !== pin.self;
+        const roomCountUpdate = change?.type === 'conversation.updated'
+          && data?.archived !== true && !data?.dissolvedAt;
+        if (applicantMembership || roomCountUpdate) effect.observed = true;
+        else retired = true;
+      } else if (effect && effect.type === change?.type
         && (data?.archived === undefined || effect.archive === undefined || data.archived === effect.archive)
         && targetMatch
         && (!data?.dissolvedAt || effect.dissolve === true)
@@ -317,6 +347,7 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
         assertReadable(id);
         return { authority, revision, assertGrantCurrent };
       };
+      let singleDispatched = false;
       const ownedOwnerIds = new Set(snapshot?.members
         .filter(member => member.state === 'joined' && member.role === 'owner'
           && (member.id === pin.self || member.ownerActorId === pin.self))
@@ -329,6 +360,22 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
         assertWritable(room);
         const data = body as Record<string, unknown> | undefined;
         const id = data?.operationId;
+        if (action === 'join') {
+          if (method !== 'POST' || !joinDispatchRoutes.has(route)) deny();
+          return () => {};
+        }
+        if (action === 'withdraw-join-request') {
+          if (singleDispatched || method !== 'DELETE' || !targetRoom || route !== '/conversations/' + targetRoom + '/join-requests/mine') deny();
+          singleDispatched = true;
+          return () => {};
+        }
+        if (action === 'decide-join-request') {
+          if (!room || !targetRequestId || typeof id !== 'string'
+            || method !== 'POST' || route !== '/conversations/' + room + '/join-requests/' + targetRequestId + '/decide') deny();
+          const effect: TrackedEffect = { type: 'conversation.updated', joinDecision: true, committed: false, observed: false };
+          effects.set(id, effect);
+          return () => { effect.committed = true; };
+        }
         const patch = !!room && method === 'PATCH' && route === '/conversations/' + room;
         const members = !!room && method === 'POST' && route === '/conversations/' + room + '/members';
         const dissolve = !!room && method === 'POST' && route === '/conversations/' + room + '/dissolve';

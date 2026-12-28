@@ -5,6 +5,7 @@ import {
 } from '@cindy/maker-shared/agent-input-projection';
 import {
   formatQuoteForSend,
+  locateChatQuoteTextSegmentStarts,
   parseChatQuoteSegments,
   type ChatQuote,
 } from '@cindy/maker-shared/chat-quotes';
@@ -16,7 +17,6 @@ import {
 import { parseProjectDeepLinkUrl, parseSessionDeepLinkUrl } from '@/session/sessionLinks';
 import {
   buildSentInlineTokens,
-  locateChatQuoteTextSegmentStarts,
   projectSentRanges,
   type SentInlineToken,
 } from '@/session/sentMessageAtoms';
