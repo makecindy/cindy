@@ -150,6 +150,18 @@ describe('worktree:detect-cwd IPC contract', () => {
     expect(detectCwdMock).toHaveBeenCalledExactlyOnceWith(cwd);
   });
 
+  it('disables safe.directory repair when invoked over device-link', async () => {
+    const { runDeviceLinkInvokeContext } = await import('../device-link/invoke-context');
+    const cwd = path.resolve('/tmp/worktree');
+    const response = { isGitRepo: false, isInsideWorktree: false, gitInstalled: true };
+    detectCwdMock.mockResolvedValue(response);
+    await expect(runDeviceLinkInvokeContext(
+      { sourceDeviceId: 'phone', controllerPlatform: 'ios' },
+      () => callDetectCwd({ cwd }),
+    )).resolves.toEqual(response);
+    expect(detectCwdMock).toHaveBeenCalledExactlyOnceWith(cwd, { repairSafeDirectory: false });
+  });
+
   it.each(['timeout', 'unexpected'])('encodes %s failures without leaking raw Git details', async (kind) => {
     const { GitExecError } = await import('../worktree/gitExec');
     const cwd = path.resolve('/private/worktree');

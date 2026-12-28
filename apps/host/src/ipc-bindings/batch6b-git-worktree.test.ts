@@ -342,6 +342,33 @@ test('Host detects a managed worktree once local trust selection saves its trust
   assert.deepEqual(await resolveRepositoryTrust(linked), { status: 'settled' });
 });
 
+test('Host lifecycle probes never auto-trust an untrusted managed worktree even when its main repository is trusted', { timeout: 30_000 }, async t => {
+  const { root, repo, linked, lifecycle } = await fixture(t);
+  const globalConfig = path.join(root, 'global.gitconfig');
+  fs.writeFileSync(globalConfig, '');
+  const overrides = { GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: '1', GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' };
+  for (const [name, value] of Object.entries(overrides)) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+  }
+  const repoEntry = normalizeSafeDirectorySpelling(repo);
+  execFileSync('git', ['config', '--global', '--add', 'safe.directory', repoEntry], {
+    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  const detected = await lifecycle.detect(linked);
+  assert.equal(detected.isGitRepo, false);
+  assert.equal(detected.gitInstalled, true);
+  await assert.rejects(() => lifecycle.listBranches(linked));
+  assert.ok((await lifecycle.suggestName(linked)).trim());
+
+  const trusted = execFileSync('git', ['config', '--global', '--get-all', 'safe.directory'], {
+    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim().split('\n');
+  assert.deepEqual(trusted, [repoEntry]);
+});
+
 test('Host volume, obsolete follow-up and cancellation never spawn a probe process', { timeout: 15_000 }, async t => {
   const { repo, outside, foreign, invoke, git } = await fixture(t);
   git('switch', '-c', 'local-feature');

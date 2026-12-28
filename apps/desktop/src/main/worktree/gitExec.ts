@@ -827,6 +827,12 @@ async function ensureGlobalSafeDirectory(targetPath: string, opts?: SafeDirector
   );
 }
 
+let automaticSafeDirectoryRepairEnabled = true;
+
+export function setAutomaticSafeDirectoryRepairEnabled(enabled: boolean): void {
+  automaticSafeDirectoryRepairEnabled = enabled;
+}
+
 const confirmationRequired = new Set<string>();
 
 function repositoryKey(repository: string): string {
@@ -913,7 +919,9 @@ export async function gitExec(
     if (operation && cwd && err.cleanupUnconfirmed) quarantineGitDirectory(cwd);
     if (err.cause?.code === 'ENOENT') throw err;
 
-    const dubiousPath = opts?.repairSafeDirectory !== false ? readDubiousRepositoryPath(err) : null;
+    const dubiousPath = automaticSafeDirectoryRepairEnabled && opts?.repairSafeDirectory !== false
+      ? readDubiousRepositoryPath(err)
+      : null;
     if (dubiousPath) {
       const repairOptions = {
         timeoutMs: opts?.timeoutMs, deadlineAtMs: opts?.deadlineAtMs, signal: opts?.signal,

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +10,7 @@ import { DeviceLinkClient, ORCA_WORKER_ROLES_APPLY as apply, ORCA_WORKER_ROLES_G
 import WebSocket from 'ws';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
+import { normalizeSafeDirectorySpelling } from '../../desktop/src/main/worktree/gitExec.js';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -243,3 +245,45 @@ for (const [change, [reason, perturb]] of Object.entries(refusals)) {
     assert.equal(f.state.reply(), false);
   });
 }
+
+test('device-link worktree probes never auto-trust an untrusted managed worktree when only its main repo is trusted', { timeout: 30_000 }, async t => {
+  const f = await setup(t);
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-dl-trust-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, 'repo');
+  const worktree = path.join(repo, '.cindy-worktrees', 'declined');
+  fs.mkdirSync(repo, { recursive: true });
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  git(repo, 'init', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'file.txt'), 'one\n');
+  git(repo, 'add', '.');
+  git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-m', 'one');
+  fs.mkdirSync(path.dirname(worktree), { recursive: true });
+  git(repo, 'worktree', 'add', '-b', 'declined', worktree);
+
+  const globalConfig = path.join(root, 'global.gitconfig');
+  fs.writeFileSync(globalConfig, '');
+  const overrides = { GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: '1', GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' };
+  for (const [name, value] of Object.entries(overrides)) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+  }
+  const repoEntry = normalizeSafeDirectorySpelling(repo);
+  git(root, 'config', '--global', '--add', 'safe.directory', repoEntry);
+
+  const phone = await f.connectPhone();
+  await phone.linked();
+  const detected = await phone.client.invoke('host', { channel: 'worktree:detect-cwd', args: [{ cwd: worktree }] });
+  assert.equal(detected.ok, true, JSON.stringify(detected));
+  assert.equal((detected.result as { isGitRepo?: boolean }).isGitRepo, false);
+  const branches = await phone.client.invoke('host', { channel: 'worktree:list-branches', args: [{ baseRepo: worktree }] });
+  assert.equal(branches.ok, false);
+  const suggested = await phone.client.invoke('host', { channel: 'worktree:suggest-name', args: [{ baseRepo: worktree }] });
+  assert.equal(suggested.ok, true, JSON.stringify(suggested));
+
+  const trusted = git(root, 'config', '--global', '--get-all', 'safe.directory').split('\n');
+  assert.deepEqual(trusted, [repoEntry]);
+});

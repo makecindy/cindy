@@ -49,6 +49,7 @@ import {
   normalizeSafeDirectorySpelling,
   readDubiousRepositoryPath,
   safeDirectorySpellings,
+  setAutomaticSafeDirectoryRepairEnabled,
 } from '../gitExec';
 import { GIT_LISTING_MAX_BUFFER } from '../gitOutputLimits';
 import { WorktreeProbeQueue } from '../worktreeProbeQueue';
@@ -1877,6 +1878,27 @@ describe('ownership rejection details', () => {
     });
     expect(calls).toEqual([['status']]);
     expect(mocks.withCrossProcessLock).not.toHaveBeenCalled();
+  });
+
+  it('does not write trust settings when automatic repair is disabled for the process', async () => {
+    setAutomaticSafeDirectoryRepairEnabled(false);
+    try {
+      const calls: string[][] = [];
+      mocks.execFile.mockImplementation((_file, args: string[], _opts, callback: ExecCb) => {
+        calls.push(args);
+        queueMicrotask(() => callback(
+          Object.assign(new Error('rejected'), { code: 128 }), '', "fatal: detected dubious ownership in repository at '/repo'",
+        ));
+        return new EventEmitter();
+      });
+      await expect(gitExec(['status'], '/repo')).rejects.toMatchObject({
+        exitCode: 128, stderr: expect.stringContaining('dubious ownership'),
+      });
+      expect(calls).toEqual([['status']]);
+      expect(mocks.withCrossProcessLock).not.toHaveBeenCalled();
+    } finally {
+      setAutomaticSafeDirectoryRepairEnabled(true);
+    }
   });
 });
 

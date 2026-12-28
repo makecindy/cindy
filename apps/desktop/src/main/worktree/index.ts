@@ -318,7 +318,10 @@ export function registerWorktreeIpc(
 
   ipcMain.handle('worktree:detect-cwd', async (_e, req: DetectCwdReq) => {
     try {
-      return detectCwdReply(checkoutAdvice(await WorktreeManager.detectCwd(req.cwd)));
+      const detected = isDeviceLinkInvoke()
+        ? await WorktreeManager.detectCwd(req.cwd, { repairSafeDirectory: false })
+        : await WorktreeManager.detectCwd(req.cwd);
+      return detectCwdReply(checkoutAdvice(detected));
     } catch {
       throwIpcError('INTERNAL', 'Worktree directory probe failed');
     }
