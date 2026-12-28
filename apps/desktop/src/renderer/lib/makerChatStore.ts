@@ -5582,7 +5582,13 @@ function applyInputProjection(
       ...locallyDispatchedQueueItems,
     ].reduce<ChatMessage[]>((messages, item) => {
       if (messages.some((message) => message.clientId === item.clientId)) return messages;
-      const row = { ...item.chatMessage, isPendingPersist: true };
+      const row = {
+        ...item.chatMessage,
+        ...(typeof item.createOpts?.planMode === 'boolean'
+          ? { retryPlanMode: item.createOpts.planMode }
+          : {}),
+        isPendingPersist: true,
+      };
       return [...messages, remoteProjection ? reserveRemoteUser(row, messages) : row];
     }, dedupedMessages);
     const projectionSettledCodexReconnect = Boolean(
@@ -16291,6 +16297,10 @@ async function updateQueueItemContent(
     queued.chatMessage.agentReferences?.length
       ? queued.chatMessage.agentReferences
       : (queued.agentReferences ?? []);
+  const queuedPlanMode =
+    typeof queued.createOpts?.planMode === 'boolean'
+      ? queued.createOpts.planMode
+      : queued.chatMessage.retryPlanMode;
   const replacement = buildQueuedMessage(
     sessionId,
     content.text,
@@ -16323,12 +16333,16 @@ async function updateQueueItemContent(
         : content.slashCommandRanges,
       ...(queued.chatMessage.replyQuote ? { replyQuote: queued.chatMessage.replyQuote } : {}),
       ...(queued.voiceDictation === true || update.voiceDictation === true ? { voiceDictation: true } : {}),
+      ...(typeof queuedPlanMode === 'boolean' ? { planMode: queuedPlanMode } : {}),
     },
     {
       clientId: queued.clientId,
       createdAt: queued.chatMessage.createdAt ?? new Date().toISOString(),
     },
   );
+  if (typeof queuedPlanMode !== 'boolean') {
+    delete replacement.chatMessage.retryPlanMode;
+  }
   if (keepsReplyModelText) replacement.text = queued.text;
   const effectiveAgentReferences = textUnchanged ? queuedAgentReferences : content.agentReferences;
   const {
@@ -18734,7 +18748,7 @@ async function followUpExpiredAskUser(
       session.workingDir ?? '',
       undefined,
       undefined,
-      undefined,
+      { planMode: false },
       { clientId: `question-reply:followup:${requestKey}:${answerId}`, createdAt: new Date().toISOString() },
     );
     queued.text = modelText;
@@ -18915,7 +18929,7 @@ async function sendProtectedQuestionSupplement(
     if (!current()) return;
     const queued = buildQueuedMessage(sessionId,
       formatAsyncQuestionReplyDisplay(protectedQuestion.pending.questions, answers, { hasAttachments }), session.model, session.effort,
-      session.permissionMode, session.workingDir ?? '', materializedAttachments, undefined, undefined,
+      session.permissionMode, session.workingDir ?? '', materializedAttachments, undefined, { planMode: false },
       { clientId: `question-reply:${requestId}:${answerId}`, createdAt: new Date().toISOString() });
     queued.text = text;
     queued.createOpts = { ...queued.createOpts, planMode: false,
@@ -19684,6 +19698,9 @@ function sendUiTriggerCore(sessionId: string, prompt: string): Promise<void> {
         session.effort,
         session.permissionMode,
         session.workingDir,
+        undefined,
+        undefined,
+        { planMode: false },
       );
       queued.createOpts = {
         ...queued.createOpts,
