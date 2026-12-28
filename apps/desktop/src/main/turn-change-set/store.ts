@@ -1,5 +1,10 @@
 import { bindHistoryRoot, digestHistoryBytes } from './workspaceHistoryWriteCore.js';
 import { applyHistoryPatch, type HistoryPathChange } from './turnChangeApplyCore.js';
+import {
+  findCwdRelativeToGitRoot,
+  gitApplyCeilingDirectories,
+  rebaseGitDiffBlockToSubdirectory,
+} from './codexTurnDiffRebaseCore.js';
 import { createId } from '@paralleldrive/cuid2';
 import { applyPatch, createTwoFilesPatch, formatPatch, parsePatch, reversePatch } from 'diff';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -215,11 +220,19 @@ function summarizeDiffs(diffs: FileDiff[]): TurnChangeFileSummary[] {
 function filterSensitiveDiffBlocks(
   pending: PendingTurnChangeSet,
   unifiedDiff: string,
+  cwdRelativeToGitRoot: string | null = null,
 ): string {
   const blocks = unifiedDiff.split(/(?=^diff --git )/m).filter(Boolean);
   if (blocks.length === 0) return unifiedDiff;
   const safeBlocks: string[] = [];
-  for (const block of blocks) {
+  for (const rawBlock of blocks) {
+    const block = cwdRelativeToGitRoot === null
+      ? rawBlock
+      : rebaseGitDiffBlockToSubdirectory(rawBlock, cwdRelativeToGitRoot);
+    if (block === null) {
+      addIncompleteReason(pending, 'outside-workspace');
+      continue;
+    }
     const files = parseDiffs(pending.id, block);
     if (
       files.length !== 1
@@ -1035,7 +1048,12 @@ export function noteTurnDiffEvent(sessionId: string, event: AgentEvent, remote =
   else pending.incompleteReasons.delete('provider-diff-conflict');
   pending.incompleteReasons.delete('sensitive-file');
   pending.incompleteReasons.delete('diff-too-large');
-  const safeDiff = filterSensitiveDiffBlocks(pending, data.diff);
+  pending.incompleteReasons.delete('outside-workspace');
+  const safeDiff = filterSensitiveDiffBlocks(
+    pending,
+    data.diff,
+    findCwdRelativeToGitRoot(pending.cwd),
+  );
   if (data.omitted === 'oversized' || byteLength(safeDiff) > TURN_CHANGE_SET_MAX_DIFF_BYTES) {
     pending.nativeDiff = null;
     pending.nativeFiles = [];
@@ -1298,6 +1316,11 @@ function directionalPatch(
   };
 }
 
+function gitApplyExtraEnv(cwd: string): Record<string, string> | undefined {
+  const ceiling = gitApplyCeilingDirectories(cwd);
+  return ceiling ? { GIT_CEILING_DIRECTORIES: ceiling } : undefined;
+}
+
 async function canApplyRecordedPatch(
   value: PersistedTurnChangeSetV1,
   revert: boolean,
@@ -1308,6 +1331,7 @@ async function canApplyRecordedPatch(
       cwd: value.cwd,
       stdin: directed.patch,
       timeoutMs: 30_000,
+      extraEnv: gitApplyExtraEnv(value.cwd),
     });
     return true;
   } catch (error) {
@@ -1337,6 +1361,7 @@ async function applyRecordedPatch(
       cwd: value.cwd,
       stdin: directed.patch,
       timeoutMs: 30_000,
+      extraEnv: gitApplyExtraEnv(value.cwd),
     });
   } catch (error) {
     if (isGitMissingError(error)) {
