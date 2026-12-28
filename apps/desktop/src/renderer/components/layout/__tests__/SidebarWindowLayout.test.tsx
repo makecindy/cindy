@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   merge: vi.fn(async () => {}),
   taskEnabled: false,
+  fallbackTabs: null as string[] | null,
   activeGlobal: null as string | null,
   closeShortcut: undefined as (() => boolean) | undefined,
   selection: undefined as ((id: string | null) => void) | undefined,
@@ -18,7 +19,9 @@ vi.mock('@/features/right-sidebar/RightSidebarShell', () => ({ RightSidebarShell
   return <><div>Plugin page</div>{props.topbarTrailing}</>;
 } }));
 vi.mock('@/features/right-sidebar/globalTabs', () => ({
-  getGlobalTabs: () => [
+  getGlobalTabs: () => h.fallbackTabs?.map(id => ({
+    id, kind: 'plugin-view', state: { instanceId: 'board', resourceViewId: 'board' },
+  })) ?? [
     { id: 'legacy-panel', kind: 'plugin-view', state: { instanceId: 'legacy', view: 'panel' } },
     { id: 'legacy-main', kind: 'plugin-view', state: { instanceId: 'legacy', view: 'main' } },
     { id: 'g_plugin_view_board', kind: 'plugin-view', state: { instanceId: 'board', resourceViewId: 'board' } },
@@ -31,7 +34,10 @@ vi.mock('@/features/right-sidebar/globalTabs', () => ({
   isGlobalTabId: (id: string) => id === 'g_plugin_view_board',
   isSidebarSessionActive: () => true,
   setActiveGlobalTabId: (id: string | null) => { h.activeGlobal = id; },
-  removeGlobalTab: () => { h.activeGlobal = null; },
+  removeGlobalTab: (id: string) => {
+    h.activeGlobal = null;
+    if (h.fallbackTabs) h.fallbackTabs = h.fallbackTabs.filter(tab => tab !== id);
+  },
   requestRevealSessionTab: vi.fn(),
   setActiveSidebarSessionId: vi.fn(),
 }));
@@ -74,8 +80,8 @@ import type { SidebarTabWindowAssignmentPayload } from '../../../../shared/sideb
 import type { SecondaryWindowYieldRightSidebarPayload } from '../../../../shared/secondaryWindow';
 
 afterEach(cleanup);
-it('protects the displayed pin after closing Files then Plugin and only closes an empty window', async () => {
-  const sessionId = 'detached-close';
+it.each([true, false])('keeps the detached window open through the displayed fallback (pin=%s)', async (pin) => {
+  const sessionId = 'detached-close-' + pin;
   const key = 'right-sidebar-pins-v1:' + sessionId;
   const subscribe = () => () => {};
   const closeWindow = vi.fn(async () => {});
@@ -85,15 +91,32 @@ it('protects the displayed pin after closing Files then Plugin and only closes a
     onVisibilityChanged: (listener: typeof h.visibility) => { h.visibility = listener; return () => {}; },
     close: closeWindow,
   } } as unknown as Window['electronAPI'];
+  if (pin) localStorage.setItem(key, '["browser"]');
+  else h.fallbackTabs = ['alpha', 'beta'];
   importTabSnapshot({
     sessionId, persistable: false, activeTabId: 'files',
-    tabs: [{ id: 'browser', kind: 'web-browser', state: null }, { id: 'files', kind: 'file-browser', state: null }],
+    tabs: [
+      ...(pin ? [{ id: 'browser', kind: 'web-browser' as const, state: null }] : []),
+      { id: 'files', kind: 'file-browser', state: null },
+    ],
   });
   const pressClose = () => act(async () => { expect(h.closeShortcut?.()).toBe(true); });
-  localStorage.setItem(key, '["browser"]');
   try {
     await act(async () => { render(<SidebarWindowLayout />); });
     await act(async () => { h.visibility?.({ visible: true }); });
+    if (!pin) {
+      for (const id of ['files', 'beta', 'alpha']) {
+        act(() => h.selection?.(id));
+        await pressClose();
+        expect(closeWindow).not.toHaveBeenCalled();
+        expect(h.activeGlobal).toBe(id === 'files' ? 'beta' : null);
+      }
+      expect(h.fallbackTabs).toEqual([]);
+      act(() => h.selection?.(null));
+      await pressClose();
+      expect(closeWindow).toHaveBeenCalledOnce();
+      return;
+    }
     await pressClose();
     expect(h.activeGlobal).toBe('g_plugin_view_board');
     expect(getBucket(sessionId).activeTabId).toBeNull();
@@ -111,6 +134,7 @@ it('protects the displayed pin after closing Files then Plugin and only closes a
     expect(closeWindow).toHaveBeenCalledTimes(1);
   } finally {
     h.activeGlobal = null;
+    h.fallbackTabs = null;
     localStorage.removeItem(key);
   }
 });

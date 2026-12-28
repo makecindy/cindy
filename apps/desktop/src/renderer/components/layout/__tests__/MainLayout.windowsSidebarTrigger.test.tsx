@@ -7,6 +7,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultLayout, type Layout } from '../../../../shared/layoutTree';
 import type { SidebarTabWindowOpenRequest } from '../../../../shared/sidebarTabWindow';
 
+import { addGlobalPluginTab, getActiveGlobalTabId, getGlobalTabs } from '@/features/right-sidebar/globalTabs';
+import { getBucket, importTabSnapshot } from '@/features/right-sidebar/store';
+
+const sidebar = vi.hoisted(() => ({
+  close: undefined as (() => boolean) | undefined,
+  selection: undefined as ((id: string | null) => void) | undefined,
+  plugins: [] as string[],
+}));
+
 const noopUnsubscribe = () => () => {};
 const emptyArray: never[] = [];
 
@@ -45,7 +54,9 @@ vi.mock('@/cindy-brain/PluginUiContributions', () => ({
   PluginUiSlotControls: () => null,
 }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
-  readInstalledGhostsSnapshot: () => emptyArray,
+  readInstalledGhostsSnapshot: () => sidebar.plugins.length ? sidebar.plugins.map(id => ({
+    manifest: { id, name: id, panel: { html: 'p.html' } }, enabled: true, approval: { state: 'approved' },
+  })) : emptyArray,
 }));
 vi.mock('@/layout/PanelDragController', () => ({ PanelDragController: () => null }));
 vi.mock('@/features/right-sidebar/TabDragController', () => ({
@@ -56,7 +67,10 @@ vi.mock('@/features/right-sidebar/TabDragController', () => ({
     ? <button type="button" onClick={() => onPopOut?.('preview-tab', { x: 30, y: 40 })}>Pop out preview</button>
     : null,
 }));
-vi.mock('@/features/right-sidebar/RightSidebarShell', () => ({ RightSidebarShell: () => null }));
+vi.mock('@/features/right-sidebar/RightSidebarShell', () => ({ RightSidebarShell: (props: { onActiveTabChange?: typeof sidebar.selection }) => {
+  sidebar.selection = props.onActiveTabChange;
+  return null;
+} }));
 vi.mock('@/features/right-sidebar/tabGroupPanes', () => ({ useTabGroupPanes: () => false }));
 vi.mock('@/features/right-sidebar/plugins/orca-workers/OrcaWorkersAttentionIcon', () => ({
   getOrcaWorkersAttentionLabelKey: () => 'orca.attention',
@@ -175,7 +189,9 @@ vi.mock('@/hooks/useCCSessions', async importOriginal => ({
 }));
 vi.mock('@/hooks/useCloseWindowShortcut', () => ({ useCloseShortcutShellOwner: () => {} }));
 vi.mock('@/hooks/useAppShortcut', () => ({
-  useAppShortcut: () => {},
+  useAppShortcut: (id: string, callback: () => boolean) => {
+    if (id === 'close-tab-or-window') sidebar.close = callback;
+  },
   useAppShortcutDisplay: () => undefined,
 }));
 vi.mock('@/hooks/useHorizontalSwipeNavigation', () => ({
@@ -293,6 +309,7 @@ function installElectronApi(platform: 'win32' | 'darwin', layout: Layout = creat
   let currentLayout = layout;
   const stub = {
     platform,
+    windowCloseSelf: vi.fn(),
     getDeviceId: vi.fn(async () => 'local-device-id'),
     getFullscreenState: vi.fn(async () => false),
     getCrashDiagnosis: vi.fn(async () => null),
@@ -364,12 +381,44 @@ async function mountDraftRoute(opts: {
 
 afterEach(() => {
   cleanup();
+  sidebar.plugins = [];
   _resetStore();
   _resetRsbWindowStateForTests();
   __resetRsbFractionMigrationForTests();
   localStorage.clear();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+it('keeps the Mac main window open until Files, Beta and the displayed Alpha have closed', async () => {
+  const sessionId = 'main-fallback';
+  sidebar.plugins = ['alpha', 'beta'];
+  const alpha = addGlobalPluginTab('alpha')!;
+  const beta = addGlobalPluginTab('beta')!;
+  const { api, trigger } = await mountDraftRoute({ platform: 'darwin', sessionId });
+  await act(async () => { fireEvent.click(trigger.querySelector('button')!); });
+  fireEvent.pointerDown(document.querySelector('[data-panel-drag-root="right-tabs"]')!);
+  act(() => {
+    importTabSnapshot({
+      sessionId, persistable: false, activeTabId: 'files',
+      tabs: [{ id: 'files', kind: 'file-browser', state: null }],
+    });
+  });
+  const pressClose = async (id: string | null) => {
+    act(() => sidebar.selection?.(id));
+    await act(async () => { expect(sidebar.close?.()).toBe(true); });
+  };
+  await pressClose('files');
+  expect(getBucket(sessionId).tabs).toEqual([]);
+  expect(getActiveGlobalTabId()).toBe(beta.id);
+  await pressClose(beta.id);
+  expect(getActiveGlobalTabId()).toBeNull();
+  expect(getGlobalTabs().map(tab => tab.id)).toEqual([alpha.id]);
+  await pressClose(alpha.id);
+  expect(getGlobalTabs()).toEqual([]);
+  expect(api.windowCloseSelf).not.toHaveBeenCalled();
+  await pressClose(null);
+  expect(api.windowCloseSelf).toHaveBeenCalledOnce();
 });
 
 it.each(['saved', 'rejected'] as const)('opens a persisted preview only after its queued URL update is %s', async (result) => {
