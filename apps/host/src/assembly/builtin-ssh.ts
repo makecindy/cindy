@@ -50,7 +50,7 @@ export function createHostBuiltinSshProvider(ports: HostBuiltinSshPorts): {
   close(): void;
 } {
   const lifetime = new AbortController();
-  const activeCallSession = new AsyncLocalStorage<string | undefined>();
+  const activeCallScope = new AsyncLocalStorage<{ sessionId: string | undefined; execDispatched: boolean }>();
   let closed = false;
   const active = () => !closed && !lifetime.signal.aborted && ports.current();
   const isBlockedCaller = (sessionId: string | undefined) =>
@@ -74,7 +74,7 @@ export function createHostBuiltinSshProvider(ports: HostBuiltinSshPorts): {
     const db = getCurrentDbClientSnapshot();
     const holdGen = ports.profileHoldGeneration();
     const plugin = getPluginHostToolCaller();
-    const sessionId = activeCallSession.getStore() ?? getLiziMcpSessionContext()?.sessionId;
+    const sessionId = activeCallScope.getStore()?.sessionId ?? getLiziMcpSessionContext()?.sessionId;
     const runtime = ports.getSshRuntime();
     const assertCurrent = () => {
       if (!active() || !runtime || ports.getSshRuntime() !== runtime) {
@@ -216,12 +216,15 @@ export function createHostBuiltinSshProvider(ports: HostBuiltinSshPorts): {
     };
     return {
       ok: true,
-      run: async (operation) => activeCallSession.run(call.sessionId, async () => {
-        assertScope();
-        const result = await operation();
-        assertScope();
-        return result;
-      }),
+      run: async (operation) => {
+        const callScope = { sessionId: call.sessionId, execDispatched: false };
+        return activeCallScope.run(callScope, async () => {
+          assertScope();
+          const result = await operation();
+          if (!callScope.execDispatched) assertScope();
+          return result;
+        });
+      },
     };
   };
 
@@ -258,12 +261,25 @@ export function createHostBuiltinSshProvider(ports: HostBuiltinSshPorts): {
           return {
             exec(cmd, opts) {
               return withOperationScope(async (signal, assertExecCurrent) => {
+                assertExecCurrent();
                 if (runtime.pool.get(id) !== remote) {
                   throwIpcError('SSH_HOST_NOT_FOUND', `Host "${id}" changed in pool`);
                 }
-                const result = await remote.exec(cmd, { ...opts, signal });
-                assertExecCurrent();
-                return result;
+                const callScope = activeCallScope.getStore();
+                if (callScope) callScope.execDispatched = true;
+                try {
+                  return await remote.exec(cmd, { ...opts, signal });
+                } catch (error) {
+                  if (signal.aborted) {
+                    const reason = !active() || ports.getSshRuntime() !== runtime
+                      ? '账号切换'
+                      : '资料交给桌面端接管';
+                    throw new Error(
+                      `[RESULT_UNKNOWN] SSH 命令已发往远端，因${reason}中途中断，结果未知。请先核对远端状态再决定是否重试，不要直接重跑。`,
+                    );
+                  }
+                  throw error;
+                }
               });
             },
           };

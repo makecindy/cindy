@@ -596,6 +596,8 @@ test('Host cindy_ssh reuses hostSsh pool, manages hosts, enforces guest/hold/acc
   holds.notify();
   const inflightExecRes = parseToolText(await inflightExec);
   assert.equal(inflightExecRes.ok, false, JSON.stringify(inflightExecRes));
+  assert.equal(inflightExecRes.errorCode, 'RESULT_UNKNOWN', JSON.stringify(inflightExecRes));
+  assert.match(inflightExecRes.data?.hint ?? '', /核对/);
   if (!holdExecSignalled && holdExecChannel) {
     const waitSignal = AbortSignal.timeout(2_000);
     await Promise.race([
@@ -616,14 +618,112 @@ test('Host cindy_ssh reuses hostSsh pool, manages hosts, enforces guest/hold/acc
   assert.equal(heldAdd.ok, false);
 
   hold = null;
+  holdExecSignalled = false;
+  holdExecChannel = null;
+  const waitSwitchExec = new Promise<void>((resolve) => { holdExecStarted = resolve; });
+  const inflightSwitchExec = client.callTool({
+    name: 'call_tool',
+    arguments: { name: 'ssh_exec', args: { host: 'fixture', command: 'hang-until-hold' } },
+  });
+  await waitSwitchExec;
   ownerCurrent = false;
   sshBundle.close();
+  const inflightSwitchRes = parseToolText(await inflightSwitchExec);
+  assert.equal(inflightSwitchRes.ok, false, JSON.stringify(inflightSwitchRes));
+  assert.equal(inflightSwitchRes.errorCode, 'RESULT_UNKNOWN', JSON.stringify(inflightSwitchRes));
+  assert.match(inflightSwitchRes.data?.hint ?? '', /核对/);
+  holdExecChannel?.end();
+
   const afterSwitch = parseToolText(await client.callTool({
     name: 'call_tool',
     arguments: { name: 'ssh_list_hosts', args: {} },
   }));
   assert.equal(afterSwitch.ok, false);
   assert.equal(afterSwitch.errorCode, 'OWNER_SCOPE_CHANGED');
+});
+
+test('Host cindy_ssh delivers completed ssh_exec result faithfully even if hold fires as exec finishes', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-ssh-complete-')));
+  const profileDir = path.join(root, 'profile');
+  await fs.mkdir(profileDir, { recursive: true });
+  const ownerId = 'ssh-complete-owner';
+  configureHostOwner({ userDataDir: profileDir, ownerId });
+  resetPluginRegistry();
+  const fakeDb = { userId: ownerId } as any;
+  setCurrentDbClient(fakeDb, ownerId);
+  t.after(async () => {
+    clearCurrentDbClient();
+    commitVolatileAppSession('signed-out', null, true);
+    resetPluginRegistry();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  let hold: ProfileHold | null = null;
+  let holdGen = 0;
+  const holds = createProfileHoldNotifier();
+  const snapshot = {
+    config: { id: 'box', hostname: '127.0.0.1', port: 22, user: 'u', authMethod: 'key' as const, displayName: 'Box' },
+    status: 'ready' as const,
+  };
+  const fakeRemote = {
+    config: snapshot.config,
+    async exec() {
+      hold = 'Profile handed to Desktop';
+      holdGen += 1;
+      holds.notify();
+      return { exitCode: 0, signal: null, stdout: 'completed-before-hold', stderr: '', truncated: false };
+    },
+  };
+  const fakeRuntime = {
+    pool: {
+      directory: { list: () => [snapshot] },
+      get: (id: string) => (id === 'box' ? fakeRemote : undefined),
+      connectForExplicitAction: async () => {},
+      assertReplyIdentity: () => {},
+    },
+    management: {
+      withCaller: async (_check: () => void, fn: () => Promise<unknown>) => fn(),
+      list: async () => ({ hosts: [snapshot], diagnostic: null, warningCount: 0 }),
+      reload: async () => ({ hosts: [snapshot], diagnostic: null, warningCount: 0 }),
+    },
+  } as any;
+
+  const sshBundle = createHostBuiltinSshProvider({
+    profileDir,
+    current: () => true,
+    profileHold: () => hold,
+    profileHoldGeneration: () => holdGen,
+    onProfileHold: (listener) => holds.subscribe(listener),
+    isSharedGuest: () => false,
+    getSshRuntime: () => fakeRuntime,
+    ensureManagement: () => fakeRuntime.management,
+    admission: () => null,
+    taskWriteAdmission: {
+      readOwnerStamp: () => ({ dataOwnerId: ownerId, ownerGeneration: 1 }),
+      isOwnerBoundaryPending: () => false,
+      profileHoldGeneration: () => holdGen,
+      assertWritable() {},
+    },
+    noSessionReferences() {},
+    getPluginRegistry: createPluginRegistry,
+  });
+  t.after(() => sshBundle.close());
+
+  const server = (sshBundle.providers[0]!.toClaudeSdkConfig({
+    sessionId: 'sess-complete',
+    sessionInstanceId: 'inst-complete',
+    agentKind: 'claude-code',
+    workingDir: root,
+  }) as { instance: any }).instance;
+  const client = await connectMcpServer(t, server);
+
+  const res = parseToolText(await client.callTool({
+    name: 'call_tool',
+    arguments: { name: 'ssh_exec', args: { host: 'box', command: 'echo done' } },
+  }));
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.stdout, 'completed-before-hold');
 });
 
 test('Host cindy_docs aborts in-flight writeDocsOutput child process and inspect_pdf immediately on profile hold', async (t) => {
