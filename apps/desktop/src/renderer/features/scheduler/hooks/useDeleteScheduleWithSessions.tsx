@@ -8,11 +8,13 @@ import type { Session } from '@/lib/ccAgent.types';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
+import { extractIpcError } from '@/utils/ipcError';
 import * as sessionService from '@/lib/sessionService';
 import { readSessionBatch } from '@/lib/sessionBatchRead';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { discardDraft as discardComposerDraft } from '@/lib/composerDraftStore';
 import { isAutomationGeneratedSession } from '@/features/cc-agent/lib/scheduledSessionGrouping';
+import { isIpcErrorCode } from '../../../../shared/ipc-errors';
 import {
   deleteScheduleOnDevice,
   getScheduleInflightCountOnDevice,
@@ -161,11 +163,59 @@ async function resolveBoundSessionId(target: DeleteScheduleTarget): Promise<stri
   }
 }
 
-function isConfirmedGeneratedSession(
+const FILTER_DEGRADED_LOG_COOLDOWN_MS = 30_000;
+const FILTER_DEGRADED_LOG_MAX_KEYS = 32;
+const lastDegradedLogAtByKey = new Map<string, number>();
+
+type FilterDegradedPhase = 'metadata_read' | 'filter_exception';
+
+function shouldEmitDegradedLog(key: string, now: number): boolean {
+  const prev = lastDegradedLogAtByKey.get(key);
+  if (prev !== undefined && now - prev < FILTER_DEGRADED_LOG_COOLDOWN_MS) {
+    return false;
+  }
+  if (lastDegradedLogAtByKey.size >= FILTER_DEGRADED_LOG_MAX_KEYS) {
+    for (const [entryKey, ts] of lastDegradedLogAtByKey) {
+      if (now - ts >= FILTER_DEGRADED_LOG_COOLDOWN_MS) {
+        lastDegradedLogAtByKey.delete(entryKey);
+      }
+    }
+    if (lastDegradedLogAtByKey.size >= FILTER_DEGRADED_LOG_MAX_KEYS) {
+      const oldestKey = lastDegradedLogAtByKey.keys().next().value;
+      if (oldestKey !== undefined) lastDegradedLogAtByKey.delete(oldestKey);
+    }
+  }
+  lastDegradedLogAtByKey.set(key, now);
+  return true;
+}
+
+function warnGeneratedSessionFilterDegraded(input: {
+  phase: FilterDegradedPhase;
+  code: string;
+  remote: boolean;
+  candidateCount: number;
+  skippedCount: number;
+}): void {
+  const key = `${input.phase}:${input.code}:${input.remote ? 'remote' : 'local'}`;
+  if (!shouldEmitDegradedLog(key, Date.now())) return;
+  log.warn('[delete schedule] generated session filter degraded', {
+    operation: 'delete_schedule_filter_generated_sessions',
+    phase: input.phase,
+    code: input.code,
+    remote: input.remote,
+    candidateCount: input.candidateCount,
+    skippedCount: input.skippedCount,
+  });
+}
+
+function isValidSessionMeta(
   expectedSessionId: string,
   session: Session | undefined,
-): boolean {
-  if (!session || typeof session !== 'object' || session.id !== expectedSessionId) return false;
+): session is Session {
+  return !!session && typeof session === 'object' && session.id === expectedSessionId;
+}
+
+function isConfirmedGeneratedSession(session: Session): boolean {
   if (session.status !== 'active' && session.status !== 'archived') return false;
   return isAutomationGeneratedSession(session);
 }
@@ -175,16 +225,51 @@ async function filterConfirmedGeneratedSessionIds(
   deviceId?: string | null,
 ): Promise<string[]> {
   if (candidateIds.length === 0) return [];
+  const remote = Boolean(deviceId);
   try {
     const results = await readSessionBatch(candidateIds, deviceId || undefined);
     const confirmed: string[] = [];
+    let degradedCount = 0;
+    let degradedCode: string | undefined;
     for (const result of results) {
-      if (isConfirmedGeneratedSession(result.sessionId, result.value)) {
+      if (result.value === undefined) {
+        if (result.errorCode !== 'NOT_FOUND') {
+          degradedCount += 1;
+          if (!degradedCode) {
+            degradedCode = isIpcErrorCode(result.errorCode)
+              ? result.errorCode
+              : 'METADATA_READ_FAILED';
+          }
+        }
+        continue;
+      }
+      if (!isValidSessionMeta(result.sessionId, result.value)) {
+        degradedCount += 1;
+        if (!degradedCode) degradedCode = 'INVALID_SESSION_META';
+        continue;
+      }
+      if (isConfirmedGeneratedSession(result.value)) {
         confirmed.push(result.sessionId);
       }
     }
+    if (degradedCount > 0) {
+      warnGeneratedSessionFilterDegraded({
+        phase: 'metadata_read',
+        code: degradedCode ?? 'METADATA_READ_FAILED',
+        remote,
+        candidateCount: candidateIds.length,
+        skippedCount: degradedCount,
+      });
+    }
     return confirmed;
-  } catch {
+  } catch (error) {
+    warnGeneratedSessionFilterDegraded({
+      phase: 'filter_exception',
+      code: extractIpcError(error)?.code ?? 'METADATA_FILTER_FAILED',
+      remote,
+      candidateCount: candidateIds.length,
+      skippedCount: candidateIds.length,
+    });
     return [];
   }
 }
