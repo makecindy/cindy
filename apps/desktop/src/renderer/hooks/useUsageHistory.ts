@@ -269,39 +269,48 @@ function readSnapshot(scopeKey: string): UsageHistoryPayload | null {
           typeof row.model === 'string' &&
           isAgentKind(row.agentKind),
       )
-      .map((row: StoredUsageHistoryModelDay): UsageHistoryModelDay => ({
-        day: row.day as string,
-        agentKind: row.agentKind as UsageHistoryModelDay['agentKind'],
-        ...(typeof row.source === 'string' ? { source: row.source.slice(0, 256) } : {}),
-        ...(typeof row.providerId === 'string' ? { providerId: row.providerId.slice(0, 256) } : {}),
-        ...(typeof row.requestCount === 'number' ? { requestCount: finiteNumber(row.requestCount) } : {}),
-        ...(typeof row.modelLabel === 'string' ? { modelLabel: row.modelLabel.slice(0, 256) } : {}),
-        ...(typeof row.engineName === 'string' ? { engineName: row.engineName.slice(0, 256) } : {}),
-        model: row.model as string,
-        money:
+      .map((row: StoredUsageHistoryModelDay): UsageHistoryModelDay => {
+        const money =
           normalizeRegionalMoney(row.money) ??
           (row.agentKind === 'codex'
             ? legacyEstimate(row.amountUsd)
-            : legacyActual(row.amountUsd)),
-        ...(row.agentKind === 'acp' ? { acpHasEstimate: row.acpHasEstimate === true, acpMissingPrice: row.acpMissingPrice ?? !row.acpHasEstimate } : {}),
-        apiMoney: normalizeRegionalMoney(row.apiMoney) ?? legacyActual(row.apiCostUsd),
-        subscriptionEstimateMoney:
-          normalizeRegionalMoney(row.subscriptionEstimateMoney) ??
-          legacyEstimate(row.subscriptionEstimateUsd),
-        tokens: finiteNumber(row.tokens),
-        ...(typeof row.inputTokens === 'number' && Number.isFinite(row.inputTokens)
-          ? { inputTokens: row.inputTokens }
-          : {}),
-        ...(typeof row.outputTokens === 'number' && Number.isFinite(row.outputTokens)
-          ? { outputTokens: row.outputTokens }
-          : {}),
-        ...(typeof row.cacheReadTokens === 'number' && Number.isFinite(row.cacheReadTokens)
-          ? { cacheReadTokens: row.cacheReadTokens }
-          : {}),
-        ...(typeof row.cacheCreateTokens === 'number' && Number.isFinite(row.cacheCreateTokens)
-          ? { cacheCreateTokens: row.cacheCreateTokens }
-          : {}),
-      }));
+            : legacyActual(row.amountUsd));
+        const acpHasEstimate = row.agentKind === 'acp' && row.acpHasEstimate === true;
+        const acpHasActualCost = row.agentKind === 'acp' && money.kind === 'actual-cost' &&
+          row.acpMissingPrice !== true && (money.amount > 0 || row.acpMissingPrice === false);
+        return {
+          day: row.day as string,
+          agentKind: row.agentKind as UsageHistoryModelDay['agentKind'],
+          ...(typeof row.source === 'string' ? { source: row.source.slice(0, 256) } : {}),
+          ...(typeof row.providerId === 'string' ? { providerId: row.providerId.slice(0, 256) } : {}),
+          ...(typeof row.requestCount === 'number' ? { requestCount: finiteNumber(row.requestCount) } : {}),
+          ...(typeof row.modelLabel === 'string' ? { modelLabel: row.modelLabel.slice(0, 256) } : {}),
+          ...(typeof row.engineName === 'string' ? { engineName: row.engineName.slice(0, 256) } : {}),
+          model: row.model as string,
+          money,
+          ...(row.agentKind === 'acp' ? {
+            acpHasEstimate,
+            acpMissingPrice: row.acpMissingPrice ?? (!acpHasEstimate && !acpHasActualCost),
+          } : {}),
+          apiMoney: normalizeRegionalMoney(row.apiMoney) ?? legacyActual(row.apiCostUsd),
+          subscriptionEstimateMoney:
+            normalizeRegionalMoney(row.subscriptionEstimateMoney) ??
+            legacyEstimate(row.subscriptionEstimateUsd),
+          tokens: finiteNumber(row.tokens),
+          ...(typeof row.inputTokens === 'number' && Number.isFinite(row.inputTokens)
+            ? { inputTokens: row.inputTokens }
+            : {}),
+          ...(typeof row.outputTokens === 'number' && Number.isFinite(row.outputTokens)
+            ? { outputTokens: row.outputTokens }
+            : {}),
+          ...(typeof row.cacheReadTokens === 'number' && Number.isFinite(row.cacheReadTokens)
+            ? { cacheReadTokens: row.cacheReadTokens }
+            : {}),
+          ...(typeof row.cacheCreateTokens === 'number' && Number.isFinite(row.cacheCreateTokens)
+            ? { cacheCreateTokens: row.cacheCreateTokens }
+            : {}),
+        };
+      });
     const models = (parsed.models as StoredUsageHistoryModel[])
       .filter(
         (row) =>

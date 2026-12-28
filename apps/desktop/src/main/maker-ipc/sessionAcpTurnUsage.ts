@@ -2,19 +2,21 @@ import { acpHarnessKeyFromProviderId } from '@cindy/maker-core';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { pluginTokenAttribution } from '../product-token-usage/pluginAttribution.js';
-import { recordSessionTurnTokens } from '../sessionSpendBroadcaster.js';
+import { recordSessionTurnSpend, recordSessionTurnTokens } from '../sessionSpendBroadcaster.js';
 import { recordSchedulerTurnCost, recordTurnUsageOnMessage } from '../turnCostBroadcaster.js';
 import { recordSubscriptionCapacityTurn } from '../usage/subscriptionCapacityRuntime.js';
 import { getGatewayModelPricingForModel } from '../usage/modelPricing.js';
-import { rebroadcastTodaySpend, recordModelTurnUsage } from '../usageBroadcaster.js';
+import { rebroadcastTodaySpend, recordModelTurnUsage, recordTurnSpend } from '../usageBroadcaster.js';
 import { bindTurnUsagePorts } from './turnUsagePorts.js';
 import { recordSessionAcpTurnUsage as recordUsage } from './sessionAcpTurnUsageCore.js';
 
 bindTurnUsagePorts({
   recordModelTurnUsage: (...args) => recordModelTurnUsage(...args),
+  recordSessionTurnSpend: (...args) => recordSessionTurnSpend(...args),
   recordSessionTurnTokens: (...args) => recordSessionTurnTokens(...args),
   rebroadcastTodaySpend: (...args) => rebroadcastTodaySpend(...args),
   recordSchedulerTurnCost: (...args) => recordSchedulerTurnCost(...args),
+  recordTurnSpend: (...args) => recordTurnSpend(...args),
   recordTurnUsageOnMessage: (...args) => recordTurnUsageOnMessage(...args),
   recordSubscriptionCapacityTurn: (...args) => recordSubscriptionCapacityTurn(...args),
   getGatewayModelPricingForModel: (...args) => getGatewayModelPricingForModel(...args),

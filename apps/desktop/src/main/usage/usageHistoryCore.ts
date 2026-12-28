@@ -425,14 +425,20 @@ export async function readUsageHistoryWith(
   }));
   const spendByDay = new Map(allDays.map((row) => [row.day, row.money.amount]));
 
-  const allModelRows = pricedModels.map((row) => ({
-    ...row,
-    money: toDisplayMoney(row.money),
-    acpHasEstimate: row.agentKind === 'acp' && row.money.kind === 'value-estimate',
-    acpMissingPrice:
-      row.agentKind === 'acp' &&
-      (row.acpMissingPrice === true || row.money.kind !== 'value-estimate'),
-  }));
+  const allModelRows = pricedModels.map((row) => {
+    const acpHasEstimate = row.agentKind === 'acp' && row.money.kind === 'value-estimate';
+    const acpHasActualCost = row.agentKind === 'acp' && row.money.kind === 'actual-cost' &&
+      (row.money.amount > 0 || row.acpMissingPrice === false);
+    return {
+      ...row,
+      money: toDisplayMoney(row.money),
+      acpHasEstimate,
+      acpMissingPrice: row.agentKind === 'acp' && (
+        (!acpHasEstimate && !acpHasActualCost) ||
+        (acpHasEstimate && row.acpMissingPrice === true)
+      ),
+    };
+  });
   const modelRows = modelCutoff === null
     ? allModelRows
     : allModelRows.filter((r) => r.day >= modelCutoff);

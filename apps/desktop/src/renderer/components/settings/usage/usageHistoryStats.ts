@@ -1,3 +1,4 @@
+import { addCompatibleRegionalMoney } from '../../../../shared/regionalMoney';
 import { usageEngineKey, type UsagePluginEngine } from '../../../../shared/usagePluginEngine';
 import { usageModelKey } from '../../new-chat/usagePalette';
 
@@ -14,6 +15,7 @@ export type UsageHistoryRange = 'all' | '30d' | '7d' | 'today' | `day:${string}`
 
 export interface ModelTokenRow extends UsagePluginEngine {
   modelLabel?: string;
+  actualCost?: UsageHistoryModel['money'];
   estimate?: UsageHistoryModel['estimatedMoney'];
   acpMissingPrice?: boolean;
   key: string;
@@ -122,11 +124,20 @@ export function filterUsageHistoryPayload(
     const outputTokens = row.outputTokens ?? 0;
     const cacheReadTokens = row.cacheReadTokens ?? 0;
     const cacheCreateTokens = row.cacheCreateTokens ?? 0;
+    const acpHasEstimate = row.agentKind === 'acp' && row.acpHasEstimate === true;
+    const acpHasActualCost = row.agentKind === 'acp' && row.money.kind === 'actual-cost' &&
+      row.acpMissingPrice !== true && (row.money.amount > 0 || row.acpMissingPrice === false);
+    const acpMissingPrice = row.agentKind === 'acp' && (
+      row.acpMissingPrice === true || (!acpHasEstimate && !acpHasActualCost)
+    );
     if (existing) {
       if (row.agentKind === 'acp') {
-        if (row.acpMissingPrice || !row.acpHasEstimate) existing.acpMissingPrice = true;
-        if (row.acpHasEstimate) existing.estimatedMoney = { ...row.subscriptionEstimateMoney,
+        if (acpMissingPrice) existing.acpMissingPrice = true;
+        if (acpHasEstimate) existing.estimatedMoney = { ...row.subscriptionEstimateMoney,
           amount: (existing.estimatedMoney?.amount ?? 0) + row.subscriptionEstimateMoney.amount };
+        if (acpHasActualCost) {
+          existing.money = addCompatibleRegionalMoney([existing.money, row.apiMoney], row.apiMoney.currency) ?? row.apiMoney;
+        }
       }
       existing.inputTokens += inputTokens;
       existing.outputTokens += outputTokens;
@@ -140,10 +151,10 @@ export function filterUsageHistoryPayload(
       ...(row.modelLabel && { modelLabel: row.modelLabel }),
       ...(row.providerId && { providerId: row.providerId }),
       ...(row.engineName && { engineName: row.engineName }),
-      money: row.money,
-      ...(row.agentKind === 'acp' ? { acpMissingPrice: row.acpMissingPrice || !row.acpHasEstimate } : {}),
+      money: row.agentKind === 'acp' ? row.apiMoney : row.money,
+      ...(row.agentKind === 'acp' ? { acpMissingPrice } : {}),
       estimatedMoney:
-        row.acpHasEstimate || row.subscriptionEstimateMoney.amount > 0 ? row.subscriptionEstimateMoney : null,
+        acpHasEstimate || row.subscriptionEstimateMoney.amount > 0 ? row.subscriptionEstimateMoney : null,
       inputTokens,
       outputTokens,
       cacheReadTokens,
@@ -236,9 +247,15 @@ export function buildModelRows(payload: UsageHistoryPayload | null): ModelTokenR
       existing.cacheCreateTokens += model.cacheCreateTokens;
       continue;
     }
+    const hasActualCost = model.agentKind === 'acp' && model.money.kind === 'actual-cost' &&
+      (model.money.amount > 0 || (model.acpMissingPrice !== true && !model.estimatedMoney));
     merged.set(key, {
       key,
-      ...(model.agentKind === 'acp' ? { estimate: model.estimatedMoney, acpMissingPrice: model.acpMissingPrice || !model.estimatedMoney } : {}),
+      ...(model.agentKind === 'acp' ? {
+        ...(hasActualCost ? { actualCost: model.money } : {}),
+        estimate: model.estimatedMoney,
+        acpMissingPrice: model.acpMissingPrice === true || (!model.estimatedMoney && !hasActualCost),
+      } : {}),
       agentKind: model.agentKind,
       model: model.model,
       ...(model.modelLabel && { modelLabel: model.modelLabel }),

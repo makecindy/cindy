@@ -181,6 +181,53 @@ describe('buildModelRows', () => {
   });
 });
 
+describe('actual gateway ACP costs', () => {
+  const actualMoney = {
+    amount: 0.25,
+    currency: 'USD' as const,
+    approximate: false,
+    kind: 'actual-cost' as const,
+  };
+  const zero = { ...actualMoney, amount: 0 };
+
+  it('keeps actual costs distinct from reference estimates through range filtering', () => {
+    const actualRow = {
+      day: '2026-08-22',
+      agentKind: 'acp' as const,
+      model: 'gateway-model',
+      providerId: 'acp-plugin:dsh:cli',
+      acpHasEstimate: false,
+      acpMissingPrice: false,
+      money: actualMoney,
+      apiMoney: actualMoney,
+      subscriptionEstimateMoney: { ...actualMoney, amount: 0, approximate: true, kind: 'value-estimate' as const },
+      tokens: 1100,
+      inputTokens: 1000,
+      outputTokens: 100,
+    };
+    const estimate = { ...actualMoney, amount: 0.5, approximate: true, kind: 'value-estimate' as const };
+    const history = payload({
+      modelDaily: [
+        actualRow,
+        { ...actualRow, model: 'estimate-model', acpHasEstimate: true, money: estimate,
+          apiMoney: zero, subscriptionEstimateMoney: estimate },
+      ],
+      models: [model({
+        agentKind: 'acp', model: 'gateway-model', providerId: 'acp-plugin:dsh:cli',
+        money: actualMoney, estimatedMoney: null, inputTokens: 1000, outputTokens: 100,
+      })],
+    });
+    const filtered = filterUsageHistoryPayload(history, 'today')!;
+    expect(filtered.models).toEqual([
+      expect.objectContaining({ model: 'gateway-model', money: actualMoney, acpMissingPrice: false }),
+      expect.objectContaining({ model: 'estimate-model', estimatedMoney: estimate, acpMissingPrice: false }),
+    ]);
+    const rows = buildModelRows({ ...filtered, models: [filtered.models[0]!] });
+    expect(rows[0]).toMatchObject({ actualCost: actualMoney, acpMissingPrice: false });
+    expect(rows[0].estimate).toBeNull();
+  });
+});
+
 describe('buildAgentRows', () => {
   const sample = payload({
     todayKey: '2026-08-22',

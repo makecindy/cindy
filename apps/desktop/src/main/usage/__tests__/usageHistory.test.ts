@@ -611,6 +611,30 @@ describe('readUsageHistoryWith', () => {
     expect(widget?.models).toEqual([{ name: 'Gemini 4 Hydrogen', harness: 'acp' }, { name: 'other-model', harness: 'pi' }]);
   });
 
+  it('keeps actual gateway ACP costs priced through history and dashboard totals', async () => {
+    const paid = actual(0.25);
+    const usage = modelRow(TODAY, 'acp', 'gemini-4-hydrogen', paid, {
+      inputTokens: 1000, outputTokens: 100,
+    });
+    const result = await readUsageHistoryWith(makeDeps({
+      getAllSpendDays: async () => [{ day: TODAY, monies: [paid] }],
+      getModelUsageSince: async () => [usage],
+    }));
+    expect(result.totals.today.amount).toBeCloseTo(0.25);
+    expect(result.modelDaily.find(row => row.agentKind === 'acp')).toMatchObject({
+      acpHasEstimate: false,
+      acpMissingPrice: false,
+      money: expect.objectContaining({ amount: 0.25, kind: 'actual-cost', approximate: false }),
+    });
+    expect(result.models.find(row => row.agentKind === 'acp')).toMatchObject({
+      money: expect.objectContaining({ amount: 0.25, kind: 'actual-cost' }),
+      estimatedMoney: null,
+    });
+    const scope = usageScope(result, [TODAY], []);
+    expect(scope.daily[0]).toMatchObject({ paid: 0.25, acpMissingPrice: false });
+    expect(scope.daily[0].acpEstimate).toBeUndefined();
+  });
+
   it('keeps media fees in actual totals and model detail without inventing chat tokens', async () => {
     const money = actual(1.25);
     const result = await readUsageHistoryWith(makeDeps({

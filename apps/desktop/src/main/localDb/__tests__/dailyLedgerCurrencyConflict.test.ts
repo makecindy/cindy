@@ -121,6 +121,31 @@ describe('daily ledger multi-currency rows', () => {
     } finally { harness.close(); }
   });
 
+  it('persists actual gateway ACP costs without marking them as missing prices', async () => {
+    const harness = createHarness();
+    try {
+      harness.sqlite.exec(await readFile(new URL('../../../../drizzle/0151_opposite_nightcrawler.sql', import.meta.url), 'utf8'));
+      setActiveLedgerCurrency('USD');
+      await incrementDailyModelUsage({
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        money: usd(0.25),
+        inputTokensDelta: 100,
+        outputTokensDelta: 20,
+        cacheReadTokensDelta: 0,
+        cacheCreateTokensDelta: 0,
+      });
+      const rows = await getModelUsageSince('0000-01-01');
+      expect(rows).toEqual([expect.objectContaining({
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        acpMissingPrice: false,
+        money: expect.objectContaining({ amount: 0.25, currency: 'USD', kind: 'actual-cost' }),
+      })]);
+      expect(harness.sqlite.prepare('SELECT acp_missing_price FROM daily_model_usage').pluck().get()).toBe(0);
+    } finally { harness.close(); }
+  });
+
   it('never overwrites an existing day total when the ledger currency flips', async () => {
     const harness = createHarness();
     try {

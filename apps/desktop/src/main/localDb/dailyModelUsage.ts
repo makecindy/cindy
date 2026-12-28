@@ -75,6 +75,7 @@ export async function incrementDailyModelUsage(
   await getDbClient().tx('usage.recordModelUsage', {
     day, agentKind: delta.agentKind, model, currency: rowCurrency,
     amount: money?.amount ?? 0, approximate: money?.approximate ?? false,
+    ...(delta.agentKind === 'acp' ? { acpMissingPrice: !money } : {}),
     inputTokens, outputTokens, cacheReadTokens, cacheCreateTokens,
     recordedAt: ts, attribution: delta.attribution, providerId: delta.providerId, engineName: delta.engineName,
   });
@@ -126,7 +127,7 @@ export async function getModelUsageSince(sinceDayKey: string): Promise<DailyMode
             })
           : undefined;
       return {
-        ...(row.agentKind === 'acp' && row.acpMissingPrice !== false ? { acpMissingPrice: true } : {}),
+        ...(row.agentKind === 'acp' ? { acpMissingPrice: row.acpMissingPrice !== false } : {}),
         day: row.day,
         agentKind: row.agentKind,
         ...(row.agentKind === 'acp' ? decodePluginUsageModel(row.model) : { model: row.model }),

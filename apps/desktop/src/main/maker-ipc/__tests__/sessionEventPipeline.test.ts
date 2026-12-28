@@ -3173,6 +3173,53 @@ describe('usage through the production event pipeline', () => {
     }
   });
 
+  it('books flat gateway ACP charges as actual spend and scheduler cost', async () => {
+    const h = harness(undefined, 'acp');
+    const providerId = 'acp-plugin:_ns__local__dsh-acp:dsh@xd';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('getGatewayModelPricingForModel').mockResolvedValue({
+      xd: {
+        'test-model': {
+          providerId: 'xd',
+          modelId: 'test-model',
+          currency: 'USD',
+          source: 'gateway',
+          approximate: false,
+          inputPerMtok: 1,
+          outputPerMtok: 2,
+          cacheReadPerMtok: 0.5,
+        },
+      },
+    });
+    try {
+      effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('xd-acp-row');
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'test-model',
+        usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 1 }));
+      await microtasks();
+      const money = expect.objectContaining({
+        amount: expect.closeTo(0.0012, 10),
+        currency: 'USD',
+        kind: 'actual-cost',
+      });
+      expect(effects.fn('recordTurnSpend')).toHaveBeenCalledExactlyOnceWith(money);
+      expect(effects.fn('recordSessionTurnSpend')).toHaveBeenCalledExactlyOnceWith('task', money);
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        sessionId: 'task',
+        clientId: 'xd-acp-row',
+        money,
+        actualAmounts: [money],
+        requireMessage: true,
+      }));
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]).not.toHaveProperty('estimatedAmounts');
+    } finally {
+      await h.dispose();
+    }
+  });
+
   it('keeps tiered Cindy AI ACP charges unpriced when request boundaries are unknown', async () => {
     const h = harness(undefined, 'acp');
     const providerId = 'acp-plugin:_ns__local__dsh-acp:dsh@xd';

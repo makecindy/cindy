@@ -15,8 +15,10 @@ import {
   rebroadcastTodaySpend,
   recordModelTurnUsage,
   recordSchedulerTurnCost,
+  recordSessionTurnSpend,
   recordSessionTurnTokens,
   recordSubscriptionCapacityTurn,
+  recordTurnSpend,
   recordTurnUsageOnMessage,
 } from './turnUsagePorts.js';
 import type { UsageAttribution } from '../localDb/worker/opHandlers/modelUsageTx.js';
@@ -116,8 +118,15 @@ export function recordSessionAcpTurnUsage(
       return { ...delta, money };
     });
 
+    const actualAmounts = sumMoneyByCurrency(
+      deltas.flatMap(delta => delta.money?.kind === 'actual-cost' ? [delta.money] : []),
+    ).filter(money => money.amount >= 1e-10);
     const tokenDelta = deltas.reduce((sum, delta) => sum + modelUsageTokenCount(delta), 0);
     if (tokenDelta > 0) void recordSessionTurnTokens(session.id, tokenDelta);
+    for (const amount of actualAmounts) {
+      void recordTurnSpend(amount);
+      void recordSessionTurnSpend(session.id, amount);
+    }
     const recordCompanyUsage = isPromptEnd && !session.agentDeviceId ? takeCompanyTurn(session, generation) : undefined;
     recordCompanyUsage?.(acpCompanyTokens(usageDeltas));
     const fallbackAttribution = cindyGateway
@@ -196,14 +205,19 @@ export function recordSessionAcpTurnUsage(
       turnUsageDetails,
       ...(event.turnOrigin?.kind === 'scheduler' ? { turnOrigin: event.turnOrigin } : {}),
     };
-    const estimatedAmounts = sumMoneyByCurrency(perModelCost.map(part => part.money))
-      .filter(money => money.amount >= 1e-10);
-    const [money] = estimatedAmounts;
+    const scheduledActualAmounts = sumMoneyByCurrency(
+      perModelCost.flatMap(part => part.money.kind === 'actual-cost' ? [part.money] : []),
+    ).filter(money => money.amount >= 1e-10);
+    const scheduledEstimatedAmounts = sumMoneyByCurrency(
+      perModelCost.flatMap(part => part.money.kind === 'value-estimate' ? [part.money] : []),
+    ).filter(money => money.amount >= 1e-10);
+    const [money] = scheduledActualAmounts.length > 0 ? scheduledActualAmounts : scheduledEstimatedAmounts;
     if (money && !hasUnpricedUsage) {
       void recordSchedulerTurnCost({
         ...message,
         money,
-        estimatedAmounts,
+        ...(scheduledActualAmounts.length > 0 ? { actualAmounts: scheduledActualAmounts } : {}),
+        ...(scheduledEstimatedAmounts.length > 0 ? { estimatedAmounts: scheduledEstimatedAmounts } : {}),
         requireMessage: true,
       });
     } else {

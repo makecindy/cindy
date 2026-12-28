@@ -1987,6 +1987,12 @@ describe('collectMenubarInputs', () => {
             tokens: 500_000, money: money(0), apiMoney: money(0, 'actual-cost'), subscriptionEstimateMoney: money(0),
           },
           {
+            day: today, agentKind: 'acp', model: 'gateway-model', providerId: 'acp-plugin:gem-c:cli',
+            acpHasEstimate: false, acpMissingPrice: false,
+            tokens: 300_000, money: money(3, 'actual-cost'), apiMoney: money(3, 'actual-cost'),
+            subscriptionEstimateMoney: money(0, 'value-estimate'),
+          },
+          {
             day: today, agentKind: 'acp', model: 'claude-opus-5-5', providerId: 'acp-plugin:other:cli',
             acpHasEstimate: false, acpMissingPrice: true,
             tokens: 200_000, money: money(0), apiMoney: money(0, 'actual-cost'), subscriptionEstimateMoney: money(0),
@@ -1996,6 +2002,7 @@ describe('collectMenubarInputs', () => {
           { day: today, taskKey: 'local:claude-prefixed', tokens: 500_000 },
           { day: today, taskKey: 'local:acp-priced', tokens: 200_000 },
           { day: today, taskKey: 'local:acp-other-engine', tokens: 200_000 },
+          { day: today, taskKey: 'local:acp-actual', tokens: 300_000 },
           { day: today, taskKey: 'local:acp-unpriced', tokens: 200_000 },
           { day: today, taskKey: 'local:acp-missing-row', tokens: 200_000 },
         ],
@@ -2003,6 +2010,7 @@ describe('collectMenubarInputs', () => {
           { taskKey: 'local:claude-prefixed', deviceId: 'local', sessionId: 'claude-prefixed', title: 'Claude Prefixed', model: 'anthropic/claude-opus-5-5[1m]', providerId: null, contextTokens: 0, contextWindow: 0, lastActiveAt: NOW },
           { taskKey: 'local:acp-priced', deviceId: 'local', sessionId: 'acp-priced', title: 'ACP Priced', model: 'gemini-4-hydrogen', providerId: 'acp-plugin:gem-a:cli', contextTokens: 0, contextWindow: 0, lastActiveAt: NOW },
           { taskKey: 'local:acp-other-engine', deviceId: 'local', sessionId: 'acp-other-engine', title: 'ACP Other Engine', model: 'gemini-4-hydrogen', providerId: 'acp-plugin:gem-b:cli', contextTokens: 0, contextWindow: 0, lastActiveAt: NOW },
+          { taskKey: 'local:acp-actual', deviceId: 'local', sessionId: 'acp-actual', title: 'ACP Actual', model: 'gateway-model', providerId: 'acp-plugin:gem-c:cli', contextTokens: 0, contextWindow: 0, lastActiveAt: NOW },
           { taskKey: 'local:acp-unpriced', deviceId: 'local', sessionId: 'acp-unpriced', title: 'ACP Unpriced', model: 'claude-opus-5-5', providerId: 'acp-plugin:other:cli', contextTokens: 0, contextWindow: 0, lastActiveAt: NOW },
           { taskKey: 'local:acp-missing-row', deviceId: 'local', sessionId: 'acp-missing-row', title: 'ACP Missing Row', model: 'claude-opus-5-5', providerId: 'acp-plugin:other:cli', contextTokens: 0, contextWindow: 0, lastActiveAt: NOW },
         ],
@@ -2012,6 +2020,7 @@ describe('collectMenubarInputs', () => {
         if (sessionId === 'claude-prefixed') return { title: sessionId, model: 'anthropic/claude-opus-5-5[1m]', agentKind: 'claude-code', providerId: null };
         if (sessionId === 'acp-priced') return { title: sessionId, model: 'gemini-4-hydrogen', agentKind: 'acp', providerId: 'acp-plugin:gem-a:cli' };
         if (sessionId === 'acp-other-engine') return { title: sessionId, model: 'gemini-4-hydrogen', agentKind: 'acp', providerId: 'acp-plugin:gem-b:cli' };
+        if (sessionId === 'acp-actual') return { title: sessionId, model: 'gateway-model', agentKind: 'acp', providerId: 'acp-plugin:gem-c:cli' };
         return { title: sessionId, model: 'claude-opus-5-5', agentKind: 'acp', providerId: 'acp-plugin:other:cli' };
       },
     }));
@@ -2020,6 +2029,7 @@ describe('collectMenubarInputs', () => {
     expect(byId.get('claude-prefixed')?.valueToday).toBeCloseTo(50);
     expect(byId.get('acp-priced')?.valueToday).toBeCloseTo(10);
     expect(byId.get('acp-other-engine')?.valueToday).toBe(0);
+    expect(byId.get('acp-actual')?.valueToday).toBeCloseTo(3);
     expect(byId.get('acp-unpriced')?.valueToday).toBe(0);
     expect(byId.get('acp-missing-row')).toMatchObject({ harness: 'acp', valueToday: 0 });
   });
@@ -2177,6 +2187,22 @@ it('ranks a model across plugin providers once and sends only the period totals 
   expect(widget.daily.at(-1)?.modelTokens).toEqual([65, 70, 60, 50, 40, 22 + 10]);
   expect(widget.otherModelTokens).toEqual([{ name: 'e', tokens: 27 }, { name: 'f', tokens: 10 }]);
   expect(buildUsageWidgetSnapshot(view, NOW, raw, scope.modelSeries, 'desktop')!.usage.otherModelTokens).toBeUndefined();
+});
+
+it('adds actual gateway ACP costs to paid usage without inventing an estimate', () => {
+  const actualMoney = { amount: 0.25, currency: 'USD', approximate: false, kind: 'actual-cost' } as const;
+  const estimateMoney = { amount: 0.5, currency: 'USD', approximate: true, kind: 'value-estimate' } as const;
+  const zero = { amount: 0, currency: 'USD', approximate: false, kind: 'actual-cost' } as const;
+  const payload = { modelDaily: [
+    { day: '2026-10-11', agentKind: 'acp', model: 'gateway', tokens: 100, money: actualMoney,
+      apiMoney: actualMoney, subscriptionEstimateMoney: zero, acpHasEstimate: false, acpMissingPrice: false },
+    { day: '2026-10-11', agentKind: 'acp', model: 'estimated', tokens: 200, money: estimateMoney,
+      apiMoney: zero, subscriptionEstimateMoney: estimateMoney, acpHasEstimate: true, acpMissingPrice: false },
+  ] } as unknown as UsageHistoryPayload;
+  const scope = usageScope(payload, ['2026-10-11'], []);
+  expect(scope.daily[0].paid).toBeCloseTo(0.25);
+  expect(scope.daily[0].acpEstimate).toBeCloseTo(0.5);
+  expect(scope.daily[0].acpMissingPrice).toBe(false);
 });
 
 it('labels usage with catalog display names and folds route variants together', () => {

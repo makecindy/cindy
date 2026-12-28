@@ -10,6 +10,7 @@ export interface UsageAttribution {
 }
 
 export interface ModelUsageWrite extends UsagePluginEngine {
+  acpMissingPrice?: boolean;
   day: string;
   agentKind: string;
   model: string;
@@ -39,7 +40,7 @@ export function writeModelUsage(db: Database.Database, row: ModelUsageWrite) {
       cache_create_tokens=cache_create_tokens+excluded.cache_create_tokens,
       updated_at=MAX(updated_at,excluded.updated_at)`)
     .run(row.day, row.agentKind, storedModel, row.currency, row.amount, Number(row.approximate), ...counts, row.recordedAt,
-      row.agentKind === 'acp' ? Number(!row.approximate) : null);
+      row.agentKind === 'acp' ? Number(row.acpMissingPrice ?? !row.approximate) : null);
   if (!row.attribution || !counts.some(n => n > 0)) return;
   const utcDay = new Date(row.recordedAt).toISOString().slice(0, 10);
   const rawModel = row.attribution.modelUnconfirmed ? 'unknown' : row.model.replace(/#billing=(subscription|api)$/, '');
