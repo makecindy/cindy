@@ -31,6 +31,7 @@ const MAX_MEMORY_ENTRIES = 128;
 const MAX_MUTATION_EPOCH_ENTRIES = 256;
 
 const memoryCache = new Map<string, SyncedComposerDraftCacheEntry>();
+const observedRevisions = new Map<string, number>();
 const presenceByOwnerSession = new Map<string, Set<string>>();
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const entryMutationEpochs = new Map<string, number>();
@@ -254,6 +255,7 @@ subscribeMobileAuthOwnerSafe(() => {
   for (const timer of persistTimers.values()) clearTimeout(timer);
   persistTimers.clear();
   memoryCache.clear();
+  observedRevisions.clear();
   presenceByOwnerSession.clear();
   entryMutationEpochs.clear();
   storeResetEpoch += 1;
@@ -362,12 +364,35 @@ export function recordPendingRemoteDraftClear(
   );
 }
 
+export function markSyncedComposerDraftObserved(
+  deviceId: string,
+  sessionKey: string,
+  revision: number,
+): void {
+  const accountKey = currentAccountKey();
+  if (!accountKey || !deviceId || !sessionKey) return;
+  const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
+  const nextRevision = Number.isFinite(revision) && revision >= 0 ? revision : 0;
+  const prevRevision = observedRevisions.get(cKey) ?? 0;
+  observedRevisions.delete(cKey);
+  observedRevisions.set(cKey, Math.max(prevRevision, nextRevision));
+  while (observedRevisions.size > MAX_MEMORY_ENTRIES) {
+    const oldest = observedRevisions.keys().next().value;
+    if (oldest === undefined) break;
+    observedRevisions.delete(oldest);
+  }
+}
+
 export function recordPendingLocalDraftText(
   deviceId: string,
   sessionKey: string,
   text: string,
 ): void {
   if (!deviceId || !sessionKey) return;
+  const accountKey = currentAccountKey();
+  if (!accountKey) return;
+  const observedRevision = observedRevisions.get(makeCacheKey(accountKey, deviceId, sessionKey));
+  if (observedRevision === undefined) return;
   const prev = readSyncedComposerDraftSync(deviceId, sessionKey);
   writeSyncedComposerDraft(
     deviceId,
@@ -377,7 +402,7 @@ export function recordPendingLocalDraftText(
       sessionKey,
       text,
       attachments: prev?.attachments ?? [],
-      revision: prev?.revision ?? 0,
+      revision: Math.max(prev?.revision ?? 0, observedRevision),
       updatedAt: Math.max(Date.now(), (prev?.updatedAt ?? 0) + 1),
       dirtyText: true,
       ...(prev?.pendingClear ? { pendingClear: prev.pendingClear } : {}),
@@ -520,6 +545,7 @@ export function resetSyncedComposerDraftStoreForTest(): void {
   for (const timer of persistTimers.values()) clearTimeout(timer);
   persistTimers.clear();
   memoryCache.clear();
+  observedRevisions.clear();
   presenceByOwnerSession.clear();
   entryMutationEpochs.clear();
   storeResetEpoch += 1;

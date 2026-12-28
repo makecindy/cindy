@@ -44,6 +44,7 @@ import {
 } from '@/session/composerDraftStore';
 import { mergePathIntoComposerDraft } from '@/session/fileBrowserActions';
 import {
+  hasSyncedComposerDraft,
   preserveRecoveredLocalDraft,
   readSyncedComposerDraft,
   readSyncedComposerDraftSync,
@@ -283,7 +284,11 @@ async function settleAsync(ms = 0) {
   });
 }
 
-async function mountSyncedSession(sessionId: string, host: ReturnType<typeof createHostDraftBackend>) {
+async function mountSyncedSession(
+  sessionId: string,
+  host: ReturnType<typeof createHostDraftBackend>,
+  initialParams: RouteParams = {},
+) {
   const deviceId = 'mac-host';
   const applyToInput = vi.fn();
   const queueEditingRef: { current: object | null } = { current: null };
@@ -383,7 +388,7 @@ async function mountSyncedSession(sessionId: string, host: ReturnType<typeof cre
   let props: SessionHarnessProps = {
     sessionId,
     deviceId,
-    params: {},
+    params: initialParams,
     remoteHistoryAvailable: true,
     invoke: host.invoke,
     t: (key) => key,
@@ -659,5 +664,77 @@ describe('session file send draft sync', () => {
       .filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)
       .map((call) => call.op);
     expect(ops).toEqual(['clear', 'setText']);
+  });
+
+  it('does not overwrite an existing desktop draft when sending from preview on an unopened task', async () => {
+    const sessionId = 'unopened-task-preview-send';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    host.seedDesktopDraft(sessionId, 'desktop important draft');
+
+    let navigatedParams: RouteParams | null = null;
+    const router = {
+      navigate: vi.fn((target: { pathname: string; params: Record<string, string> }) => {
+        navigatedParams = {
+          draft: target.params.draft,
+          focusComposerRequestKey: target.params.focusComposerRequestKey,
+        };
+      }),
+    };
+    const buildFilePreviewAction = runInNewContext(compiledFilePreviewAction, {
+      useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
+      mergePathIntoComposerDraft,
+    }) as (ctx: { sessionId: string; deviceId: string; router: typeof router }) => {
+      sendToSession: (item: { relPath: string }) => void;
+    };
+
+    const { sendToSession } = buildFilePreviewAction({ sessionId, deviceId, router });
+    sendToSession({ relPath: 'src/a.ts' });
+    expect(navigatedParams).not.toBeNull();
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)).toBeUndefined();
+
+    const session = await mountSyncedSession(sessionId, host, navigatedParams!);
+    await settleAsync(500);
+
+    expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([]);
+    expect(host.drafts.get(sessionId)?.text).toBe('desktop important draft');
+    expect(session.inputText()).toBe('desktop important draft');
+  });
+
+  it('does not overwrite an existing desktop draft when home badge preloaded synced cache before unopened preview send', async () => {
+    const sessionId = 'unopened-task-after-cold-badge-read';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    const seeded = host.seedDesktopDraft(sessionId, 'desktop important draft');
+    writeSyncedComposerDraft(deviceId, sessionId, {
+      deviceId,
+      sessionKey: sessionId,
+      text: seeded.text,
+      attachments: [],
+      revision: seeded.revision,
+      updatedAt: seeded.updatedAt,
+    }, { immediate: true });
+    await settleAsync();
+    resetSyncedComposerDraftStoreForTest();
+    expect(await hasSyncedComposerDraft(sessionId, deviceId)).toBe(true);
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.text).toBe('desktop important draft');
+
+    const merged = mergePathIntoComposerDraft(sessionId, 'src/a.ts', 'file', deviceId);
+    expect(merged).toBe('@src/a.ts ');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)).toMatchObject({
+      text: 'desktop important draft',
+      revision: seeded.revision,
+    });
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.dirtyText).toBeUndefined();
+
+    const session = await mountSyncedSession(sessionId, host, {
+      draft: merged,
+      focusComposerRequestKey: 'unopened-after-badge',
+    });
+    await settleAsync(500);
+
+    expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([]);
+    expect(host.drafts.get(sessionId)?.text).toBe('desktop important draft');
+    expect(session.inputText()).toBe('desktop important draft');
   });
 });

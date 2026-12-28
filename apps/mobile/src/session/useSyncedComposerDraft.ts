@@ -23,6 +23,7 @@ import { CONNECT_READY_TIMEOUT_MS } from '@/device-link/networkWaitBudgets';
 import {
   clearPendingRemoteDraftAttachmentRemoval,
   clearPendingRemoteDraftClear,
+  markSyncedComposerDraftObserved,
   readSyncedComposerDraft,
   readSyncedComposerDraftSync,
   recordPendingRemoteDraftAttachmentRemoval,
@@ -840,6 +841,7 @@ export function useSyncedComposerDraft(
         return;
       }
       revisionRef.current = Math.max(revisionRef.current, record.revision);
+      markSyncedComposerDraftObserved(targetDeviceId, targetSessionKey, revisionRef.current);
       const failedEdit = scope.failedEdit;
       const retiredFailedEdit = scope.latestRemote.record.revision === record.revision &&
         retireFailedDraftText(scope, scope.latestRemote, optionsRef.current.localDeviceId);
@@ -1285,6 +1287,7 @@ export function useSyncedComposerDraft(
           return;
         }
         revisionRef.current = Math.max(revisionRef.current, res.revision);
+        markSyncedComposerDraftObserved(targetDeviceId, targetSessionKey, revisionRef.current);
         const confirmed = res.applied || (!res.draft && text.trim().length === 0);
         const canSettle = canConfirmDraftText(targetDeviceId, targetSessionKey, text);
         const sharedEntry = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
@@ -1459,6 +1462,7 @@ export function useSyncedComposerDraft(
       }
       if (revision <= localClearRevisionRef.current) return;
       revisionRef.current = revision;
+      markSyncedComposerDraftObserved(targetDeviceId, targetSessionKey, revision);
       lastAppliedClearRevisionRef.current = Math.max(lastAppliedClearRevisionRef.current, revision);
       noteClearedAt(clearedAt);
       forgetLocalDraftTextEdit(targetDeviceId, targetSessionKey);
@@ -1573,6 +1577,7 @@ export function useSyncedComposerDraft(
         if (!cached) return;
         revisionRef.current = Math.max(revisionRef.current, cached.revision);
         if (preserveDraft) return;
+        markSyncedComposerDraftObserved(deviceId, sessionKey, revisionRef.current);
         pendingRemovedIdsRef.current = new Set(cached.pendingRemovedAttachmentIds ?? []);
         const hasNewDraftContent =
           Boolean(cached.dirtyText) ||
@@ -1758,6 +1763,7 @@ export function useSyncedComposerDraft(
               isLocalDraftEcho(optionsRef.current.localDeviceId, parsed.draft.sourceDeviceId);
             applyRecord(deviceId, sessionKey, parsed.draft, 'hydrate', unconfirmedSource ? { textOrigin: null } : undefined);
           } else {
+            markSyncedComposerDraftObserved(deviceId, sessionKey, Math.max(revisionRef.current, parsed.revision));
             if (parsed.revision < revisionRef.current || scope?.textEdit) return;
             if (
               parsed.clearedAt !== undefined &&
@@ -1901,6 +1907,7 @@ export function useSyncedComposerDraft(
       }
       const updatedAt = Date.now();
       const observedRevision = Math.max(revisionRef.current, scope.latestRemote?.record.revision ?? 0, scope.submittedEdit?.observedRevision ?? 0);
+      markSyncedComposerDraftObserved(targetDeviceId, targetSessionKey, observedRevision);
       pendingTextRef.current = scope.textEdit = { text, updatedAt, observedRevision };
       delete scope.failedEdit;
       scope.failedEditAttempts = 0;
@@ -2146,6 +2153,7 @@ export function useSyncedComposerDraft(
         reason,
         ...(supersedesPendingClear ? { requiresAck: true as const } : {}),
       };
+      markSyncedComposerDraftObserved(targetDeviceId, targetSessionKey, revisionRef.current);
       recordPendingRemoteDraftClear(targetDeviceId, targetSessionKey, clear);
       const flight = getPendingClearFlight(targetDeviceId, targetSessionKey);
       if (flight) flight.canConfirmByPush = !supersedesPendingClear;
