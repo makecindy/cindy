@@ -23936,6 +23936,7 @@
         "menuSave": "Enregistrer",
         "menuInsertTable": "Insérer un tableau",
         "externalChangeBlocked": "Le fichier a été modifié sur le disque. Enregistrement automatique suspendu ; enregistrez manuellement pour l'écraser.",
+        "externalChangeManualBlocked": "Le fichier a été modifié sur le disque. Enregistrez de nouveau pour l’écraser, ou rouvrez le fichier pour charger le contenu le plus récent.",
         "accessAcl": "Impossible de conserver les droits d’accès au fichier. Copiez votre brouillon, vérifiez les droits et les outils ACL, puis réessayez.",
         "targetChanged": "Le fichier pointe désormais vers un autre emplacement. Votre brouillon est toujours dans l’éditeur. Copiez-le avant de rouvrir le fichier.",
         "notUtf8": "Ce fichier n’est pas encodé en UTF-8. Il n’a pas été enregistré pour éviter d’en abîmer le contenu. Copiez uniquement le texte que vous avez ajouté, puis modifiez le fichier dans un éditeur compatible avec son encodage.",

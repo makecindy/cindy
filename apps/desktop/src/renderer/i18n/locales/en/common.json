@@ -23631,6 +23631,7 @@
         "menuSave": "Save",
         "menuInsertTable": "Insert table",
         "externalChangeBlocked": "The file changed on disk. Autosave paused; save manually to overwrite.",
+        "externalChangeManualBlocked": "The file changed on disk. Save again to overwrite, or reopen the file to load the latest content.",
         "accessAcl": "Cannot preserve file permissions. Copy your draft, check the file permissions and ACL tools, then retry.",
         "targetChanged": "The file now points to a different location. Your draft is still in the editor. Copy it before reopening the file.",
         "notUtf8": "This file is not UTF-8 encoded, so it was not saved to avoid corrupting it. Copy only the text you added, then edit the file in an editor that supports its encoding.",
