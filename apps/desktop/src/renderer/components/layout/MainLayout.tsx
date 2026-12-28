@@ -36,6 +36,7 @@ import {
   isBotGroupSidebarSessionId,
   topicKeyForTab,
 } from '@/features/bots/botGroupSidebarSession';
+import { supersedeDmThreadOpen } from '@/features/right-sidebar/lib/dmThreadOpenIntent';
 import {
   RightSidebarHostProvider,
   type RightSidebarHostBridge,
@@ -1180,6 +1181,7 @@ function MainLayoutContent() {
 
   const handleCloseRightSidebar = useStableCallback(() => {
     if (rsbDetached || isRightSidebarCollapsed) return;
+    supersedeDmThreadOpen();
     onUserCollapseRightSidebar();
     rightSidebarRef.current?.requestAnimateNextChange();
     writeCollapsedFor(

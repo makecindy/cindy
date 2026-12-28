@@ -1045,6 +1045,35 @@ describe('RSB store', () => {
     });
   });
 
+  it.each(['select', 'create'] as const)('keeps a newer selection when an earlier %s fails late', async (action) => {
+    const a = await store.addTab('s1', 'file-browser', null);
+    const b = await store.addTab('s1', 'file-browser', null);
+    const c = await store.addTab('s1', 'file-browser', null);
+    const failure = Promise.withResolvers<never>();
+    const call = action === 'select' ? ipc.setActive : ipc.upsert;
+    call.mockImplementationOnce(() => failure.promise);
+    const pending = action === 'select' ? store.setActiveTab('s1', a.id) : store.addTab('s1', 'file-browser', null);
+    await store.setActiveTab('s1', b.id);
+    failure.reject(new Error('boom'));
+    await expect(pending).rejects.toThrow('boom');
+    expect(store.getBucket('s1').activeTabId).toBe(b.id);
+    expect(store.getBucket('s1').tabs.map((tab) => tab.id)).toEqual([a.id, b.id, c.id]);
+  });
+
+  it.each(['select', 'create'] as const)('does not return to a tab closed while a failing %s was pending', async (action) => {
+    const a = await store.addTab('s1', 'file-browser', null);
+    const b = await store.addTab('s1', 'file-browser', null);
+    const failure = Promise.withResolvers<never>();
+    const call = action === 'select' ? ipc.setActive : ipc.upsert;
+    call.mockImplementationOnce(() => failure.promise);
+    const pending = action === 'select' ? store.setActiveTab('s1', a.id) : store.addTab('s1', 'file-browser', null);
+    await store.closeTab('s1', b.id);
+    failure.reject(new Error('boom'));
+    await expect(pending).rejects.toThrow('boom');
+    expect(store.getBucket('s1').tabs.map((tab) => tab.id)).toEqual([a.id]);
+    expect(store.getBucket('s1').activeTabId).toBeNull();
+  });
+
   describe('patchTabState', () => {
     it('updates tab state via patcher and persists via IPC upsert', async () => {
       const a = await store.addTab('s1', 'file-browser', { selectedFilePath: null });

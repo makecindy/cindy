@@ -98,12 +98,13 @@ vi.mock('@/lib/sidebarTabWindowState', () => ({
 }));
 
 import '../plugins';
-import { _resetStore, ensureHydrated, getBucket } from '../store';
+import { _resetStore, closeTab, ensureHydrated, getBucket, setActiveTab } from '../store';
 import {
   __resetGlobalTabsForTest,
   addGlobalPluginTab,
   getActiveGlobalTabId,
   setActiveGlobalTabId,
+  setActiveSidebarSessionId,
 } from '../globalTabs';
 import { onRequestRightSidebarVisibility } from '../lib/sidebarCommands';
 import {
@@ -452,14 +453,212 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     expect(tabs.find(tab => tab.id === other)?.state).toMatchObject({ threadSessionId: 'two', focusMessageId: 'fourth' });
   });
 
+  describe('when an earlier companion topic open settles late', () => {
+    const topicA = { botId: 'bot', rootSessionId: 'chat', rootClientId: 'a', threadSessionId: 'one' };
+    const topicB = { botId: 'bot', rootSessionId: 'chat', rootClientId: 'b' };
+    const tabsApi = () => window.electronAPI.localDb.rightSidebarTabs;
+    const holdNextWrite = () => {
+      const gate = Promise.withResolvers<void>();
+      vi.mocked(tabsApi().upsert).mockClear();
+      vi.mocked(tabsApi().upsert).mockImplementationOnce(async () => {
+        await gate.promise;
+        return { ok: true } as never;
+      });
+      return gate.resolve;
+    };
+    const writeStarted = () => waitFor(() => expect(tabsApi().upsert).toHaveBeenCalled());
+
+    it('keeps the tab the user picked while the topic was being saved', async () => {
+      const a = await openDmThreadTab(topicA);
+      const b = await openDmThreadTab(topicB);
+      const release = holdNextWrite();
+      const opening = openDmThreadTab({ ...topicA, focusMessageId: 'reply' });
+      await writeStarted();
+      const activeWhileSaving = getBucket('chat').activeTabId;
+      await setActiveTab('chat', b);
+      release();
+      expect(await opening).toBe(a);
+      expect(activeWhileSaving).toBe(a);
+      expect(getBucket('chat').activeTabId).toBe(b);
+      expect(vi.mocked(tabsApi().setActive).mock.lastCall![0]).toEqual({ sessionId: 'chat', id: b });
+      expect(getBucket('chat').tabs.find(tab => tab.id === a)?.state).toMatchObject({ focusMessageId: 'reply' });
+    });
+
+    it('does not reopen the sidebar or drop a plugin tab after the topic was closed', async () => {
+      const a = (await openDmThreadTab(topicA))!;
+      const release = holdNextWrite();
+      const opening = openDmThreadTab({ ...topicA, focusMessageId: 'reply' });
+      await writeStarted();
+      const closing = closeTab('chat', a);
+      const plugin = addGlobalPluginTab('demo')!;
+      setActiveGlobalTabId(plugin.id);
+      mocks.visibilityRequests = [];
+      release();
+      await Promise.all([opening, closing]);
+      expect(getBucket('chat').tabs).toHaveLength(0);
+      expect(getActiveGlobalTabId()).toBe(plugin.id);
+      expect(mocks.visibilityRequests).toEqual([]);
+    });
+
+    it('does not pull the user back after switching to another companion', async () => {
+      setActiveSidebarSessionId('chat');
+      await openDmThreadTab(topicA);
+      const release = holdNextWrite();
+      const opening = openDmThreadTab({ ...topicA, focusMessageId: 'reply' });
+      await writeStarted();
+      setActiveSidebarSessionId('other-chat');
+      mocks.visibilityRequests = [];
+      release();
+      await opening;
+      expect(mocks.visibilityRequests).toEqual([]);
+    });
+
+    it('keeps the second topic when it finishes before the first', async () => {
+      await openDmThreadTab(topicA);
+      const b = await openDmThreadTab(topicB);
+      const release = holdNextWrite();
+      const first = openDmThreadTab({ ...topicA, focusMessageId: 'reply' });
+      await writeStarted();
+      await openDmThreadTab(topicB);
+      release();
+      await first;
+      expect(getBucket('chat').activeTabId).toBe(b);
+    });
+
+    it('keeps and remembers the picked tab while a new topic is still being created', async () => {
+      const b = await openDmThreadTab(topicB);
+      const release = holdNextWrite();
+      const opening = openDmThreadTab(topicA);
+      await writeStarted();
+      await setActiveTab('chat', b);
+      const plugin = addGlobalPluginTab('demo')!;
+      setActiveGlobalTabId(plugin.id);
+      mocks.visibilityRequests = [];
+      release();
+      await opening;
+      expect(getBucket('chat').activeTabId).toBe(b);
+      expect(vi.mocked(tabsApi().setActive).mock.lastCall![0]).toEqual({ sessionId: 'chat', id: b });
+      expect(getActiveGlobalTabId()).toBe(plugin.id);
+      expect(mocks.visibilityRequests).toEqual([]);
+    });
+
+    it.each(['missing', 'already open'])('leaves a slow-loading companion untouched when its topic is %s but a newer one was opened', async (saved) => {
+      const cold = Promise.withResolvers<void>();
+      const tabs = saved === 'missing' ? [] : [{ id: 'tab-a', kind: 'dm-thread', position: 0, state: topicA }];
+      vi.mocked(tabsApi().list).mockImplementationOnce(async () => {
+        await cold.promise;
+        return { tabs, activeTabId: null, persistable: true } as never;
+      });
+      setActiveSidebarSessionId('chat');
+      const first = openDmThreadTab({ ...topicA, focusMessageId: 'reply' });
+      await waitFor(() => expect(tabsApi().list).toHaveBeenCalled());
+      setActiveSidebarSessionId('other-chat');
+      const second = await openDmThreadTab({ ...topicB, rootSessionId: 'other-chat' });
+      vi.mocked(tabsApi().upsert).mockClear();
+      mocks.visibilityRequests = [];
+      cold.resolve();
+      expect(await first).toBeNull();
+      expect(getBucket('other-chat').activeTabId).toBe(second);
+      expect(getBucket('chat').tabs.map(tab => tab.state)).toEqual(tabs.map(tab => tab.state));
+      expect(getBucket('chat').activeTabId).toBeNull();
+      expect(tabsApi().upsert).not.toHaveBeenCalled();
+      expect(mocks.visibilityRequests).toEqual([]);
+    });
+
+    it.each([['another companion', 'other-chat'], ['a page without a chat', null]])(
+      'stays closed after the user left for %s and came back while it was loading', async (_label, elsewhere) => {
+        const cold = Promise.withResolvers<never>();
+        vi.mocked(tabsApi().list).mockImplementationOnce(() => cold.promise);
+        setActiveSidebarSessionId('chat');
+        const opening = openDmThreadTab(topicA);
+        await waitFor(() => expect(tabsApi().list).toHaveBeenCalled());
+        setActiveSidebarSessionId(elsewhere);
+        await Promise.resolve();
+        setActiveSidebarSessionId('chat');
+        cold.resolve({ tabs: [], activeTabId: null, persistable: true } as never);
+        expect(await opening).toBeNull();
+        expect(getBucket('chat').tabs).toHaveLength(0);
+        expect(mocks.visibilityRequests).toEqual([]);
+      },
+    );
+
+    it('still opens when the current companion only registers itself again while loading', async () => {
+      const cold = Promise.withResolvers<never>();
+      vi.mocked(tabsApi().list).mockImplementationOnce(() => cold.promise);
+      setActiveSidebarSessionId('chat');
+      const opening = openDmThreadTab(topicA);
+      await waitFor(() => expect(tabsApi().list).toHaveBeenCalled());
+      setActiveSidebarSessionId(null);
+      setActiveSidebarSessionId('chat');
+      await Promise.resolve();
+      cold.resolve({ tabs: [], activeTabId: null, persistable: true } as never);
+      const a = await opening;
+      expect(a).not.toBeNull();
+      expect(getBucket('chat').activeTabId).toBe(a);
+    });
+
+    it.each(['new', 'already open', 'already open with a focus target'])('returns to the plugin tab when opening a topic that is %s fails', async (saved) => {
+      if (saved !== 'new') await openDmThreadTab(topicA);
+      const b = await openDmThreadTab(topicB);
+      const tabs = getBucket('chat').tabs.map(tab => tab.id);
+      const plugin = addGlobalPluginTab('demo')!;
+      setActiveGlobalTabId(plugin.id);
+      vi.mocked(saved === 'already open' ? tabsApi().setActive : tabsApi().upsert).mockRejectedValueOnce(new Error('boom'));
+      const target = saved === 'already open with a focus target' ? { ...topicA, focusMessageId: 'reply' } : topicA;
+      await expect(openDmThreadTab(target)).rejects.toThrow('boom');
+      expect(getActiveGlobalTabId()).toBe(plugin.id);
+      expect(getBucket('chat').activeTabId).toBe(b);
+      expect(getBucket('chat').tabs.map(tab => tab.id)).toEqual(tabs);
+    });
+
+    it.each(['picked another tab', 'closed the topic', 'left for another companion'])(
+      'does not return to the plugin tab when the open fails after the user %s', async (action) => {
+        setActiveSidebarSessionId('chat');
+        const b = await openDmThreadTab(topicB);
+        setActiveGlobalTabId(addGlobalPluginTab('demo')!.id);
+        const failure = Promise.withResolvers<never>();
+        vi.mocked(tabsApi().upsert).mockClear();
+        vi.mocked(tabsApi().upsert).mockImplementationOnce(() => failure.promise);
+        const opening = openDmThreadTab({ ...topicA, threadSessionId: null });
+        const failed = expect(opening).rejects.toThrow('boom');
+        await writeStarted();
+        let closing: Promise<void> | undefined;
+        if (action === 'picked another tab') await setActiveTab('chat', b);
+        else if (action === 'closed the topic') {
+          closing = closeTab('chat', getBucket('chat').activeTabId!);
+          await waitFor(() => expect(getBucket('chat').activeTabId).toBe(b));
+        } else setActiveSidebarSessionId('other-chat');
+        failure.reject(new Error('boom'));
+        await failed;
+        await closing;
+        expect(getActiveGlobalTabId()).toBeNull();
+        expect(getBucket('chat').activeTabId).toBe(b);
+        expect(getBucket('chat').tabs.map(tab => tab.id)).toEqual([b]);
+      },
+    );
+
+    it('still opens when its own companion becomes the current one during loading', async () => {
+      const cold = Promise.withResolvers<never>();
+      vi.mocked(tabsApi().list).mockImplementationOnce(() => cold.promise);
+      setActiveSidebarSessionId(null);
+      const opening = openDmThreadTab(topicA);
+      setActiveSidebarSessionId('chat');
+      cold.resolve({ tabs: [], activeTabId: null, persistable: true } as never);
+      expect(getBucket('chat').activeTabId).toBeNull();
+      const a = await opening;
+      expect(getBucket('chat').activeTabId).toBe(a);
+      expect(mocks.visibilityRequests).toEqual([{ visibility: 'open', sessionId: 'chat' }]);
+    });
+  });
+
   it('opens, deduplicates, and focuses popped-out windows for companion DM topic tabs', async () => {
-    const tabId = await openDmThreadTab({
+    const tabId = (await openDmThreadTab({
       botId: 'bot-1',
       rootSessionId: 'session-dm-1',
       rootClientId: 'msg-client-1',
       threadSessionId: 'thread-session-1',
       title: 'Follow up',
-    });
+    }))!;
     expect(getBucket('session-dm-1').tabs).toHaveLength(1);
     expect(hydrateDmThreadTabState(getBucket('session-dm-1').tabs[0]!.state)).toEqual({
       botId: 'bot-1',
@@ -532,7 +731,7 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
   ] as const)('routes matching DM roots across devices (popup %s, target %s)', async (popup, deviceId) => {
     const root = { rootSessionId: 'shared', rootClientId: 'msg', botId: 'bot' };
     const home = { ...root, deviceId: 'home', deviceName: 'Home', botName: 'Writer', threadSessionId: 'old' };
-    const first = await openDmThreadTab(home);
+    const first = (await openDmThreadTab(home))!;
     const bucket = () => getBucket(root.rootSessionId);
     if (popup) {
       mocks.poppedOutIds.add(first);
@@ -705,8 +904,8 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
 
   it('restores a saved old topic in the new main chat and reads its cold root on activation', async () => {
     const tabs = window.electronAPI.localDb.rightSidebarTabs;
-    const tabId = await openDmThreadTab({ botId: 'companion', sidebarSessionId: 'current', rootSessionId: 'previous',
-      rootClientId: 'same-opening', threadSessionId: 'old-topic' });
+    const tabId = (await openDmThreadTab({ botId: 'companion', sidebarSessionId: 'current', rootSessionId: 'previous',
+      rootClientId: 'same-opening', threadSessionId: 'old-topic' }))!;
     const [saved] = vi.mocked(tabs.upsert).mock.calls[0]!;
     expect(saved.sessionId).toBe('current');
     const ctx = { sessionId: 'current', tabId, workdir: '', remoteHostId: null,

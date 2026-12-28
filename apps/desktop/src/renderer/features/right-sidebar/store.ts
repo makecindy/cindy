@@ -647,11 +647,15 @@ export async function ensureHydrated(sessionId: string): Promise<void> {
   return promise;
 }
 
+function existingTabId(tabs: readonly TabState[], tabId: string | null): string | null {
+  return tabs.some((tab) => tab.id === tabId) ? tabId : null;
+}
+
 export async function addTab(
   sessionId: string,
   kind: TabKindId,
   initialState: unknown = null,
-  opts?: { onOptimisticAdd?: (tabId: string) => void; activate?: boolean; groupId?: TabGroupId; memoryOnlyTabId?: string },
+  opts?: { onOptimisticAdd?: (tabId: string) => void; onActivationRollback?: () => void; activate?: boolean; groupId?: TabGroupId; memoryOnlyTabId?: string },
 ): Promise<TabState> {
   const activate = opts?.activate !== false;
   const prev = getBucket(sessionId);
@@ -681,7 +685,8 @@ export async function addTab(
       const create = (async () => {
         await ipc.upsert({ id, sessionId, kind, position, state: initialState });
         rowCommitted = true;
-        if (activate) await ipc.setActive({ sessionId, id });
+        const activeNow = getBucket(sessionId).activeTabId;
+        if (activate && (activeNow === id || activeNow === null)) await ipc.setActive({ sessionId, id });
       })();
       const persisted = create.then(
         () => true,
@@ -700,7 +705,12 @@ export async function addTab(
       return newTab;
     }
     log.error('addTab IPC failed; rolling back cache', { sessionId, kind, err });
-    setBucket(sessionId, { tabs: prev.tabs, activeTabId: prev.activeTabId });
+    const now = getBucket(sessionId);
+    setBucket(sessionId, {
+      tabs: now.tabs.filter((tab) => tab.id !== id),
+      activeTabId: now.activeTabId === id ? existingTabId(now.tabs, prev.activeTabId) : now.activeTabId,
+    });
+    if (now.activeTabId === id) opts?.onActivationRollback?.();
     forgetClosedTab(sessionId, id, kind);
     if (rowCommitted) {
       try {
@@ -963,7 +973,12 @@ export async function closeAllTabs(sessionId: string): Promise<void> {
   }
 }
 
-export async function setActiveTab(sessionId: string, tabId: string | null, options?: { userInitiated?: boolean }): Promise<void> {
+export async function setActiveTab(
+  sessionId: string,
+  tabId: string | null,
+  options?: { userInitiated?: boolean },
+  onRollback?: () => void,
+): Promise<void> {
   const prev = getBucket(sessionId);
   if (tabId !== null && !isSidebarTabWindow() && isTabPoppedOut(tabId)) {
     const focus = window.electronAPI?.sidebarTabWindow?.focus;
@@ -983,7 +998,11 @@ export async function setActiveTab(sessionId: string, tabId: string | null, opti
       return;
     }
     log.error('setActiveTab IPC failed; rolling back cache', { sessionId, tabId, err });
-    setBucket(sessionId, { activeTabId: prev.activeTabId });
+    const now = getBucket(sessionId);
+    if (now.activeTabId === tabId) {
+      setBucket(sessionId, { activeTabId: existingTabId(now.tabs, prev.activeTabId) });
+      onRollback?.();
+    }
     throw err;
   }
 }

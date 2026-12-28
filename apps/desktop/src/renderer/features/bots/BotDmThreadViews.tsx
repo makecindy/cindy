@@ -19,6 +19,8 @@ import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import type { ComposerBotMention } from '@/lib/fileTypes';
 import type { Message } from '@/lib/ccAgent.types';
 import type { BotChatIdentity } from './BotSessionContentHeader';
+import { hasBlockingEscapeOverlay, isPlainUnconsumedEscape } from '@/features/right-sidebar/plugins/web-browser/lib/browserCommentEscape';
+import { editableTargetConsumesKey } from '@/lib/editableKeyboardTarget';
 import { ThreadPanel, ThreadPanelRoot } from './ThreadPanel';
 import type { ThreadPanelResize } from './useThreadPanelResize';
 import { BotGroupTimelineItem } from './BotGroupTimelineItem';
@@ -141,9 +143,13 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      if (!panelRef.current?.contains(document.activeElement)) return;
-      if (document.activeElement?.closest('[role="dialog"],[role="menu"]')) return;
+      if (!isPlainUnconsumedEscape(event)) return;
+      const panel = panelRef.current;
+      const target = event.target;
+      if (!(target instanceof Element) || !panel?.contains(target) || !panel.contains(document.activeElement)) return;
+      if (editableTargetConsumesKey(target, event.key) || target.closest('[role="dialog"],[role="menu"]')) return;
+      if (panel.querySelector('[data-user-message-edit], [data-composer-suggestion-panel]')) return;
+      if (hasBlockingEscapeOverlay(document)) return;
       onClose();
     };
     window.addEventListener('keydown', onKey);
