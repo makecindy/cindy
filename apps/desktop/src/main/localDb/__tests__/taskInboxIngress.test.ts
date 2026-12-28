@@ -1195,6 +1195,40 @@ describe('persistent task inbox ingress', () => {
     } finally { inbox.close(); db.close(); }
   });
 
+  it('does not pin guests behind a blocked owner turn to the owner session', async () => {
+    const db = connect(':memory:', true);
+    const source = 'im:discord';
+    const binding = { contextId: 'bot', ownerId: 'owner', authority: 'binding' };
+    db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task-1','active')");
+    const prepared: string[] = [], queued: string[] = [];
+    const inbox = createDurableImInbox({ source, channel: 'discord', binding: () => binding,
+      isInteractionReply: () => false, groupAuthority: () => 'group', guestAuthority: () => 'member',
+      applyGate: async () => true,
+      notifyQueued: async event => { queued.push(event.messageId); return null; },
+      process: async (event, prepare) => {
+        if (event.speaker?.isOwner === false) { event.delivery!.accept(); return; }
+        await prepare('task-1');
+        prepared.push(event.messageId);
+        event.delivery!.defer();
+      },
+    });
+    const event = (messageId: string, isOwner: boolean): IMMessageEvent => ({
+      channelName: 'discord', contextId: 'bot', chatId: 'channel', senderId: 'g/guild/channel', messageId,
+      speaker: { id: isOwner ? 'owner' : 'guest', name: isOwner ? 'Owner' : 'Guest', isOwner },
+      invoked: true, text: messageId, attachments: [], unsupported: [],
+    });
+    const payload = async (id: string) => JSON.parse((await getTaskInboxIngress().read(source, JSON.stringify(['bot', id])))?.payload ?? '{}');
+    try {
+      expect(await inbox.admit(event('owner-message', true))).toBe(true);
+      await vi.waitFor(() => expect(prepared).toEqual(['owner-message']));
+      expect(await inbox.admit(event('guest-message', false))).toBe(true);
+      await vi.waitFor(async () => {
+        expect(queued).toEqual(['owner-message', 'guest-message']);
+        expect(await payload('owner-message')).toMatchObject({ sessionId: 'task-1' });
+        expect(await payload('guest-message')).not.toHaveProperty('sessionId');
+      });
+    } finally { inbox.close(); db.close(); }
+  });
 
   it('starts another IM lane while an earlier lane is still starting', async () => {
     const db = connect(':memory:', true);

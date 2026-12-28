@@ -304,11 +304,17 @@ export function createDurableImInbox(options: {
               }
               if (blockedLanes.has(lane)) {
                 if (row.phase === 'pending') {
-                  let pinnedTarget = input.sessionId ?? laneTarget;
-                  if (!pinnedTarget && options.boundSessionId) {
+                  let pinnedTarget = input.sessionId;
+                  if (!pinnedTarget && guest && options.boundSessionId) {
                     try { pinnedTarget = await options.boundSessionId(input.event); } catch { pinnedTarget = undefined; }
                   }
-                  if (pinnedTarget) laneTarget ??= pinnedTarget;
+                  if (!pinnedTarget && !guest) {
+                    pinnedTarget = laneTarget;
+                    if (!pinnedTarget && options.boundSessionId) {
+                      try { pinnedTarget = await options.boundSessionId(input.event); } catch { pinnedTarget = undefined; }
+                    }
+                  }
+                  if (pinnedTarget && !guest) laneTarget ??= pinnedTarget;
                   if (pinnedTarget && !input.sessionId) {
                     const pinned = JSON.stringify({ ...input, sessionId: pinnedTarget });
                     if (await inbox.updatePayload(row, pinned, check)) {
@@ -327,7 +333,7 @@ export function createDurableImInbox(options: {
               if (blocked) {
                 blockedLanes.add(lane);
                 positions.set(lane, 1);
-                if (!laneTarget) {
+                if (!laneTarget && !guest) {
                   laneTarget = blocked.target;
                   if (!laneTarget && options.boundSessionId) {
                     try { laneTarget = await options.boundSessionId(input.event); } catch { laneTarget = undefined; }
