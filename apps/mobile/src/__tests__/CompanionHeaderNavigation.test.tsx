@@ -38,6 +38,7 @@ vi.mock('@/theme', async () => {
   return { ...tokens, useTheme: () => ({ colors: tokens.lightColors }), useThemedStyles: (fn: any) => fn(tokens.lightColors) };
 });
 vi.mock('lucide-react-native', () => ({ ChevronLeft: () => null, Settings2: () => null, LayoutGrid: () => null, MessagesSquare: () => null }));
+vi.mock('@/session/SessionSidebarToggle', () => ({ SessionSidebarToggle: () => null }));
 vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: ({ onPress, testID, children, disabled }: any) =>
   createElement('button', { onClick: onPress, disabled, 'data-testid': testID }, children) }));
 vi.mock('@/session/CompanionListRow', () => ({ CompanionTime: ({ iso }: { iso: string }) => createElement('time', null, iso) }));

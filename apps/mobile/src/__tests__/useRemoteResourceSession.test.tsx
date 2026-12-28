@@ -506,6 +506,7 @@ it('does not save or clear a follow-up when cancellation starts during message r
     composerDocumentsEqual: (left: unknown, right: unknown) => left === right,
     resolvePastedSessionLinkLabel: vi.fn(), applyComposerDocument, mobileDurableOutbox: { add },
     exitQuestionReading: vi.fn(),
+    cancelRouteFocusJump: vi.fn(),
     requestMessageListFollowLatest: () => { throw new Error('send-continued-after-cancellation'); },
   };
   const send = new Function(...Object.keys(scope), `${code}; return send;`)(...Object.values(scope));

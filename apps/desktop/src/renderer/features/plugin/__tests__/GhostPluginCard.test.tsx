@@ -290,6 +290,26 @@ describe('GhostPluginCard', () => {
     expect(screen.queryByText(/upToDate/)).toBeNull();
   });
 
+  it.each([
+    [{}, 'settings.ghosts.page.oauthReconnectSuggested'],
+    [{ sourcePluginName: 'Jira' }, 'settings.ghosts.page.oauthReconnectSuggestedInSource'],
+  ])('suggests reconnecting for %o while the plugin stays usable', (oauthReauthorizationSuggested, text) => {
+    const onPrimary = vi.fn();
+    const { rerender } = render(<GhostPluginCard item={{ ...commandPlugin, oauthReauthorizationSuggested }} onPrimary={onPrimary} onManage={vi.fn()} />);
+    expect(screen.getByText(text)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.page.chatAria' }));
+    expect(onPrimary).toHaveBeenCalledOnce();
+    rerender(<GhostPluginCard item={commandPlugin} onPrimary={onPrimary} onManage={vi.fn()} />);
+    expect(screen.queryByText(text)).toBeNull();
+  });
+
+  it('shows where a remote account may need to be reconnected', () => {
+    const { rerender } = render(<GhostPluginCard item={commandPlugin} accountNotice="Reconnect on Study Mac" onPrimary={vi.fn()} onManage={vi.fn()} />);
+    expect(screen.getByText('Reconnect on Study Mac')).toBeTruthy();
+    rerender(<GhostPluginCard item={commandPlugin} onPrimary={vi.fn()} onManage={vi.fn()} />);
+    expect(screen.queryByText('Reconnect on Study Mac')).toBeNull();
+  });
+
   it('keeps the expired OAuth status and unread dot on the same row with a reconnect entry', () => {
     const onManage = vi.fn();
     const onPrimary = vi.fn();
@@ -883,6 +903,31 @@ describe('MarketPluginCard', () => {
     expect(screen.queryByText('v1.3.11')).toBeNull();
     expect(screen.queryByText('google-calendar')).toBeNull();
     expect(container.querySelector('button button')).toBeNull();
+  });
+
+  it('keeps the original sort metric or search downloads without adding weekly calls', () => {
+    const usageStatistics = { usageCountLast7Days: '1113', asOf: '2026-12-25T08:30:00.000Z' };
+    const item = { ...marketPlugin, usageStatistics, downloadStatistics: { requestCount: '12480' },
+      sortValue: '2026-11-20T02:41:00.000Z' };
+    const props = { busy: false, onSelect: vi.fn(), onIconLoadError: vi.fn() };
+    const metric = { kind: 'date', label: 'Updated' } as const;
+    const view = render(<MarketPluginCard {...props} item={item} metric={metric} />);
+    const weekly = () => screen.queryByRole('group', { name: 'settings.ghosts.detail.heroWeeklyUsage 1,113' });
+    expect(screen.getByRole('group', { name: /Updated/ })).toBeTruthy();
+    expect(weekly()).toBeNull();
+    expect(screen.queryByText('1.1k')).toBeNull();
+    view.rerender(<MarketPluginCard {...props} item={item} />);
+    expect(screen.getByText('12.4k')).toBeTruthy();
+    expect(weekly()).toBeNull();
+    expect(screen.queryByText('1.1k')).toBeNull();
+    view.rerender(<MarketPluginCard {...props} item={{ ...item, sortValue: 1113 }}
+      metric={{ kind: 'count', label: '最近热门' }} />);
+    expect(screen.getByRole('group', { name: '最近热门 1,113' }).textContent).toBe('1.1k');
+    expect(screen.getAllByText('1.1k')).toHaveLength(1);
+    view.rerender(<MarketPluginCard {...props} item={{ ...item, scope: 'personal' }} />);
+    expect(weekly()).toBeNull();
+    view.rerender(<MarketPluginCard {...props} item={marketPlugin} metric={metric} />);
+    expect(view.container.textContent).not.toContain('1.1k');
   });
 
   it('uses server metric labels for sorted rows and hides missing or invalid values', async () => {

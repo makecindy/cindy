@@ -99,6 +99,7 @@ vi.mock('react-i18next', () => ({
         'quotaCard.turnCostUnavailable': '本轮费用暂无法估算',
         'quotaCard.tokenLabel': 'Token',
         'quotaCard.tokenBreakdown': '（输入 {{input}} · 输出 {{output}}）',
+        'usageHistory.byModel.col.hitRate': '缓存命中率',
         'quotaCard.cacheLabel': '缓存',
         'quotaCard.timeLabel': '耗时',
         'quotaCard.timeAndRateValue': '{{duration}} 速度：{{rate}} token/秒',
@@ -318,6 +319,43 @@ afterEach(async () => {
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.clearAllMocks();
+});
+
+it.each([
+  { loaded: true, outputOnly: false, expected: '60%' },
+  { loaded: true, outputOnly: true, expected: null },
+  { loaded: false, outputOnly: false, expected: null },
+])('shows the weighted session cache rate only for complete input ($loaded, $outputOnly)', ({
+  loaded, outputOnly, expected,
+}) => {
+  mocks.codexAuthInjection = 'env-key';
+  mocks.displaySnapshot.historyLoaded = loaded;
+  mocks.sessionTokens = 420;
+  mocks.displaySnapshot.messages = ['openai', 'deepseek'].map((providerId, index) => {
+    const totalTokens = index ? 310 : 110;
+    const counts = {
+      inputTokens: outputOnly ? 0 : index ? 40 : 100,
+      cacheReadTokens: !outputOnly && index ? 240 : 0,
+      cacheCreateTokens: !outputOnly && index ? 20 : 0,
+      outputTokens: outputOnly ? totalTokens : 10,
+    };
+    return {
+      clientId: providerId, role: 'assistant',
+      turnUsageDetails: {
+        providerId, ...counts, totalTokens, cacheHitRate: outputOnly ? null : index ? 0.8 : 0,
+        perModelTokens: index ? [{ model: 'deepseek-reasoner', ...counts }] : undefined,
+      },
+    };
+  });
+
+  render(<TodaySpendChip vendorKey="codex" modelId="gpt-6-astra" sessionId="session-1" />);
+  const usage = within(openCardFromHover().card).getByTestId('quota-session-usage');
+  if (expected) {
+    expect(within(usage).getByTestId('quota-provider-breakdown')).toBeTruthy();
+    expect(usage.textContent).toContain(`缓存命中率 ${expected}`);
+  } else {
+    expect(usage.textContent).not.toContain('缓存命中率');
+  }
 });
 
 it.each([

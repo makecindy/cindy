@@ -14,6 +14,9 @@ sources:
   - "packages/maker-core/src/agents/acp/session.ts"
   - "apps/desktop/src/main/model-groups/pick.ts"
   - "apps/desktop/src/main/model-groups/recoveryPick.ts"
+  - "apps/desktop/src/main/model-groups/switchOffer.ts"
+  - "apps/desktop/src/main/maker-ipc/interruptedTurnAutoResumeHooks.ts"
+  - "apps/desktop/src/renderer/components/chat/ModelGroupRecoveryDetails.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/main/quota-overview/widgetSnapshot.ts"
@@ -22,8 +25,8 @@ sources:
   - "apps/mobile/src/widgets/usageWidgetSync.ts"
   - "apps/mobile/plugins/usage-widgets/ComputerIntent.swift"
   - "apps/mobile/plugins/usage-widgets/UsageWidgetModel.swift"
-verified: 2026-12-18
-verifiedRevision: 6a2a51f2eceb5716561431759e8922a69b1bc391
+verified: 2026-12-27
+verifiedRevision: d57a73647cb77462d939ec3b386d0a8ef1b4ae53
 ---
 
 先在 **设置 → 模型供应商** 里分别连接来源，确认每个来源至少有一个可用模型。
@@ -31,6 +34,8 @@ verifiedRevision: 6a2a51f2eceb5716561431759e8922a69b1bc391
 1. 从设置进入 **智能路由**，新建模型组，取一个容易在任务中认出的名字。
 2. 添加候选模型或来源，查看每个成员对应的账号、设备和模型。按界面提供的模式设置选择顺序。
 3. 在新任务的模型选择器中选中该组，发一条短消息。要固定使用某个模型时，可以在任务里直接选择它。
+
+如果提示智能路由已在别处更改，本次修改还没有保存。请核对窗口中刷新的设置，再次提交输入框里的内容。开关和选项需要重新选择。
 
 在电脑上，如果提示未能确认智能路由设置，先打开任务检查当前模型和所选的组。若消息已出现在对话中，无需重发。解除路由失败时，选择器会保留原来的组，确认电脑在线后可以再试。
 
@@ -47,6 +52,8 @@ verifiedRevision: 6a2a51f2eceb5716561431759e8922a69b1bc391
 例如，你想先用订阅，最后才考虑按量付费的来源，可以把订阅设为 **主力**，把按量付费的来源设为 **兜底**。
 
 如果插件模型在执行中额度耗尽，同一连接上的其他模型仍可接手。如果整个连接不可用，自动切换会跳过该连接上的模型。
+
+在电脑上，如果组内没有模型能接手，错误横幅和聊天记录中的错误卡片会按组内顺序列出每个模型失败或被跳过的原因。如果是自动恢复次数达到上限，提示会说明这一点。检查连接和额度后，可以手动重试或换个模型。
 
 自动切换到插件来源后，如果后续一轮达到账号用量上限，额度提示以失败那一轮的来源为准。来源无法确认时，提示不点名，并保留已知的恢复时间。
 

@@ -9,7 +9,7 @@ import { Text } from '@/components/AppText';
 import { fontWeight, iconSize, navigationChrome, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { CHAT_HEADER_GLYPH_STROKE, CHAT_HEADER_MARK_SIZE, ChatIdentityHeader, ChatIdentitySubtitle } from './ChatIdentityHeader';
 import { HomeHeaderGlassButton } from './HomeHeaderGlassButton';
-import type { SessionSidebarToggleState } from './SessionSidebarToggleButton';
+import type { SessionSidebarToggleState } from './sessionSidebarIntent';
 import { CompanionThreadIndex, companionTopicUnreadCount, type ProfileSession } from './CompanionThreadIndex';
 import { unreadCountLabel } from './teammateUnread';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';

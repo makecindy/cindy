@@ -263,6 +263,7 @@ export function createGroupShareRead(sources: GroupShareReadSources) {
     ports,
     reshareReceived,
     directory: () => current()?.directory ?? null,
+    runtimeKey: () => current()?.key ?? null,
     sync(): void { current(); },
     close(): void {
       closed = true;

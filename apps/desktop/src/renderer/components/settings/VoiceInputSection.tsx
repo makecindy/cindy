@@ -11,7 +11,7 @@ import { VoiceConversationGlobalSettingsCard } from './VoiceConversationGlobalSe
 import { VoiceSpeakerFilterCard } from './VoiceSpeakerFilterCard';
 import { VoiceOfflineAsrCard } from './VoiceOfflineAsrCard';
 import { useTranslation } from 'react-i18next';
-import { useSearchParams } from 'react-router-dom';
+import { useSettingsSearchParams } from './settingsSearchContext';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ArrowUpRight, Check, ChevronDown, Copy, Keyboard, Loader2, Pencil, Plus, RotateCcw, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
 
@@ -311,7 +311,7 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
   const { t } = useTranslation();
   const customAsrUrlErrorId = useId();
   const { mode: appMode } = useAuth();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, replaceSearchParams] = useSettingsSearchParams();
   const {
     ready,
     selection,
@@ -392,14 +392,14 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
   const openProvidersTab = useCallback(() => {
     const next = new URLSearchParams(searchParams);
     next.set('tab', 'providers');
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams]);
+    replaceSearchParams(next);
+  }, [searchParams, replaceSearchParams]);
 
   const openPersonalizationTab = useCallback(() => {
     const next = new URLSearchParams(searchParams);
     next.set('tab', 'personalization');
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams]);
+    replaceSearchParams(next);
+  }, [searchParams, replaceSearchParams]);
 
   const isCindyAsrProfile = useCallback(
     (profile: { id: string; source?: 'cindy' | 'byok' | 'local' }) =>
@@ -540,6 +540,9 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     }
     if (readiness.failureReason === 'codex-realtime-unsupported') {
       return t('settings.voiceInput.serviceSource.credentialError.codexRealtimeUnsupported');
+    }
+    if (readiness.failureReason === 'local-asr-model-unavailable') {
+      return t('voiceInputOverlay.localModelUnavailable');
     }
     if (readiness.auth === 'codex') return t('settings.voiceInput.serviceSource.credentialError.codexMissing');
     if (readiness.provider.startsWith('elevenlabs')) {

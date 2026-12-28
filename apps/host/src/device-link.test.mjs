@@ -17,7 +17,7 @@ import { eq, getTableColumns, getTableName } from 'drizzle-orm';
 import {
   DL_TELEGRAM_SET_ONLINE_CHANNEL, DL_TELEGRAM_STATUS_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION,
-  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, SSH_ACCESS_CHANNEL, SSH_TUNNEL_CHANNEL, WOL_WAKE_CHANNEL, botGroupViewTopic,
+  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, SSH_ACCESS_CHANNEL, SSH_TUNNEL_CHANNEL, WEB_TUNNEL_CHANNEL, WOL_WAKE_CHANNEL, botGroupViewTopic,
 } from '@cindy/device-link';
 import { BOT_SETTINGS_ACTION_ID, BOT_SETTINGS_PROTOCOL_VERSION } from '../../desktop/src/shared/botRemoteSettings.ts';
 import { CLOUD_IM_SETTINGS_CHANNEL } from '../../desktop/src/shared/cloudImSettings.ts';
@@ -53,6 +53,7 @@ import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.ts';
 import { createHostSessionHandoff } from './agent/session-handoff.ts';
 import { createHostSessionControl } from './agent/session-control.ts';
+import { hostScheduleGapMessage } from './agent/hostScheduleGapCore.ts';
 import { createInteractionBroker } from './agent/interactions.mjs';
 import { GhostGrantConfirmBridge } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.ts';
 import { GhostSetupInteractionBridge } from '../../desktop/src/main/cindy-brain/ghostSetupInteractionBridge.ts';
@@ -867,7 +868,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       if (holdBeforeProjectWrite) held = projectHold;
       return false;
     },
-    onProjectTaskStatus: (sessionId, status) => hub.publish({ type: 'session_changed', sessionId, status, patch: { status } }),
+    onProjectTaskStatus: (sessionId, patch) => hub.publish({ type: 'session_changed', sessionId, status: patch.status, patch }),
     preparePiSkillRuntime: async (id, dir, route) => {
       piPrewarms++;
       assert.equal(id, 'task'); assert.equal(dir, '/project');
@@ -1078,18 +1079,22 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const remoteAgentDenied = await scheduleCall(clients[0], 'update', scheduleId, {
     agentDeviceId: 'other-device', model: 'fixture-model', providerId: 'fixture-provider',
   });
-  const boundModelDenied = await scheduleCall(clients[0], 'create', {
-    ...draft, name: 'Must not persist bound model override', targetSessionId: 'task',
+  const unavailableBoundModel = await scheduleCall(clients[0], 'create', {
+    ...draft, name: 'Must not persist an unavailable bound model', targetSessionId: 'task',
     modelAgentKind: 'pi', model: 'fixture-model',
   });
-  assert.deepEqual([notificationDenied, remoteAgentDenied, boundModelDenied], [
+  const hostI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+  const gapRefusal = gap => ({ ok: false, error: { code: 'IPC_ERROR',
+    message: `[INVALID_PARAMS] ${hostScheduleGapMessage(gap, key => hostI18n.t(key))}` } });
+  assert.deepEqual([notificationDenied, remoteAgentDenied], [
     { ok: false, error: { code: 'IPC_ERROR', message: scheduleUnsupportedReceipts['desktop-notifications'] } },
-    { ok: false, error: { code: 'IPC_ERROR', message: scheduleUnsupportedReceipts['agent-location'] } },
-    { ok: false, error: { code: 'IPC_ERROR', message: scheduleUnsupportedReceipts['bound-model-selection'] } },
+    gapRefusal('agent-location'),
   ]);
+  assert.equal(unavailableBoundModel.ok, false);
+  assert.match(unavailableBoundModel.error.message, /^\[INVALID_PARAMS\] .*\[MODEL_SELECTION_UNAVAILABLE\] Scheduled model "fixture-model" is unavailable/);
   const { result: schedulesAfterRefusals } = await scheduleCall(clients[0], 'list');
   assert.equal(schedulesAfterRefusals.some(row => row.name === 'Must not persist desktop notifications'), false);
-  assert.equal(schedulesAfterRefusals.some(row => row.name === 'Must not persist bound model override'), false);
+  assert.equal(schedulesAfterRefusals.some(row => row.name === 'Must not persist an unavailable bound model'), false);
   assert.equal(schedulesAfterRefusals.find(row => row.id === scheduleId).agentDeviceId, undefined);
 
   const refusalKey = 'logic.errors.scheduleDesktopNotificationUnsupported';
@@ -1967,6 +1972,12 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const archived = await clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: ['task', { status: 'archived', pinnedAt: null }] });
   assert.deepEqual(archived, { ok: true, result: { id: 'task', status: 'archived', pinnedAt: null } });
   assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { status: 'archived', pinnedAt: null }, options: undefined });
+  const titled = await clients[0].invoke('host', {
+    channel: 'local-db:sessions:patch-meta',
+    args: ['task', { title: 'Draft title' }, { titleRepeatsInput: true }],
+  });
+  assert.deepEqual(titled, { ok: true, result: { id: 'task', title: 'Draft title' } });
+  assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { title: 'Draft title' }, options: undefined });
   const deleted = await clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: ['task', { status: 'deleted', deleteTarget: 'task' }] });
   assert.deepEqual(deleted, { ok: true, result: { id: 'task', status: 'deleted' } });
   assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { status: 'deleted' }, options: { deleteTarget: 'task' } });
@@ -2148,12 +2159,20 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const preview = await projectArchive({ action: 'archive', operation: 'preview' });
   assert.equal(preview.ok, true, JSON.stringify(preview));
   assert.deepEqual(preview.result, [{ id: 'task', hasWorktree: false, blocked: null }]);
+  sqlite.prepare("UPDATE sessions SET last_turn_inbox_policy = 'silent' WHERE id = 'task'").run();
+  const projectPatches = [];
+  const offProjectStatus = hub.subscribe(event => {
+    if (event.type === 'session_changed' && event.sessionId === 'task') projectPatches.push(event.patch);
+  });
   for (const [action, expected] of [['archive', 'archived'], ['unarchive', 'active']]) {
     const result = await projectArchive({ action, operation: 'apply', sessionId: 'task' });
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.equal(result.result, 'updated');
     assert.equal(sqlite.prepare("SELECT status FROM sessions WHERE id='task'").pluck().get(), expected);
   }
+  offProjectStatus();
+  assert.equal(sqlite.prepare("SELECT last_turn_inbox_policy FROM sessions WHERE id = 'task'").pluck().get(), null);
+  assert.deepEqual(projectPatches, [{ status: 'archived' }, { status: 'active', lastTurnInboxPolicy: null }]);
   await t.test('refuses remote Worker worktrees on a Host without writing the Worker task', async () => {
     const counts = sqlite.prepare('SELECT COUNT(*) AS count FROM sessions');
     const before = counts.get();
@@ -3706,6 +3725,8 @@ test('Host device-link refuses provider-share guests and the platform features i
     [REMOTE_RESOURCE_GET_CHANNEL, { client: resourceClient, ref: groupResourceRef }],
     [REMOTE_RESOURCE_INVOKE_CHANNEL, { client: resourceClient, collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
       actionId: 'update', resourceRef: groupResourceRef, input: { name: 'Denied' } }],
+    [REMOTE_RESOURCE_GET_CHANNEL, { client: resourceClient, ref: { collectionId: 'plugins', kind: 'plugin', id: 'jira' } }],
+    [REMOTE_RESOURCE_INVOKE_CHANNEL, { client: resourceClient, collectionId: 'plugins', actionId: 'management:snapshot' }],
   ]) {
     const providerGuest = await guest.invoke(hostKey, { channel, args: [request] });
     assert.equal(providerGuest.error?.code, 'ACCESS_REVOKED', channel);
@@ -3745,6 +3766,96 @@ test('Host device-link refuses provider-share guests and the platform features i
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(hostPushTargets, ['desktop']);
   } finally { stopPushes(); }
+});
+
+test('Host web pages: a remote task address opens until the task is archived or the profile is held', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-web-tunnel-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-web-owner' });
+  const sqlite = new Database(':memory:');
+  for (const table of [sessions, messages]) {
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+  }
+  sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task-1','active')");
+  sqlite.prepare("INSERT INTO messages(id,client_id,session_id,role,content,created_at) VALUES ('m1','m1','task-1','assistant',?,1)")
+    .run(JSON.stringify({ text: 'Ready at http://localhost:5173/' }));
+  const sockets = new Map();
+  const dialed = [];
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host, desktop, emit, held = null;
+  t.after(async () => {
+    desktop?.stop();
+    await host?.stop();
+    for (const socket of wss.clients) socket.terminate();
+    await new Promise(resolve => wss.close(resolve));
+    clearCurrentDbClient();
+    sqlite.close();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, request) => {
+    const id = /^Bearer synthetic-(host|desktop)$/.exec(request.headers.authorization ?? '')?.[1];
+    if (!id) { socket.close(1008); return; }
+    sockets.set(id, socket);
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello-ack', payload: {
+          serverProtocolVersion: PROTOCOL_VERSION, deviceId: id, userId: 'synthetic-same-user', capabilities: [] } }));
+        if (id === 'desktop') sockets.get('host')?.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'presence-changed',
+          payload: { deviceId: 'desktop', platform: 'darwin', online: true, remoteControlEnabled: true } }));
+      } else if (frame.kind === 'ping') socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      else if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
+        sockets.get(frame.dst).send(JSON.stringify({ ...frame, src: id }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({ profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', sessionInTurn: () => false,
+    getWsUrl: () => url, getToken: async () => 'synthetic-host', canRegister: () => true,
+    invoke: async route => ({ status: 404, body: { message: `unexpected ${route}` } }),
+    subscribe: listener => { emit = listener; return () => {}; },
+    createRuntimeSession: async () => { throw new Error('Not part of this test'); },
+    closeRuntimeSession: async () => { throw new Error('Not part of this test'); },
+    disableShareAvailability: async () => { throw new Error('This fixture owns no standby grants'); },
+    profileHold: () => held,
+    deviceDirectory: async () => ['desktop', 'host'],
+    webTunnelMachine: {
+      ownPort: port => port === 4000,
+      connect: async (address, port, events) => {
+        dialed.push(`${address}:${port}`);
+        return { write: async data => events.data(data), pause() {}, resume() {}, destroy() {} };
+      },
+    },
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online');
+  setCurrentDbClient(createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) }), 'test-web-owner');
+  desktop = new DeviceLinkClient({ getWsUrl: () => url, getToken: async () => 'synthetic-desktop',
+    getHello: () => ({ deviceName: 'desktop', platform: 'darwin', appVersion: 'test', remoteControlEnabled: false }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }) });
+  desktop.start();
+  await waitFor(() => desktop.getStatus() === 'online');
+  await desktop.openLink('host', { controllerName: 'desktop', protocolVersion: PROTOCOL_VERSION, appVersion: 'test', capabilities: [] });
+  const web = request => desktop.invoke('host', { channel: WEB_TUNNEL_CHANNEL, args: [request] });
+  const authorize = (port = 5173) => web({ action: 'authorize', sessionId: 'task-1', host: 'localhost', port });
+  const tunnelId = 'host-test-tunnel-0001';
+
+  assert.match((await authorize(5174)).error.message, /^\[WEB_TUNNEL_NOT_IN_TASK\]/);
+  const { grantId } = (await authorize()).result;
+  assert.deepEqual((await web({ action: 'open', grantId, tunnelId })).result, { tunnelId });
+  assert.deepEqual([...new Set(dialed)], ['127.0.0.1:5173']);
+  assert.deepEqual((await web({ action: 'write', tunnelId, seq: 0, data: 'cGluZw==' })).result, { seq: 0 });
+  assert.deepEqual((await web({ action: 'read', tunnelId, offset: 0 })).result, { offset: 0, data: 'cGluZw==', eof: false });
+
+  held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: The desktop window is using this profile.';
+  assert.match((await authorize()).error.message, /^\[WEB_TUNNEL_UNAVAILABLE\]/);
+  held = null;
+
+  emit({ type: 'session_changed', sessionId: 'task-1', patch: { status: 'archived' } });
+  assert.match((await web({ action: 'read', tunnelId, offset: 4 })).error.message, /^\[WEB_TUNNEL_CLOSED\]/);
+  assert.match((await web({ action: 'open', grantId, tunnelId })).error.message, /^\[WEB_TUNNEL_CLOSED\]/);
 });
 
 test('Host SSH access: same-account enrolment, the remote commands and the profile hold', async t => {
@@ -3862,16 +3973,16 @@ const PINNED_DISPATCH_PORTS = {
     'sharedTaskMetadataTopic', 'sharedTaskAccessFailure', 'MAX_SHARED_TASK_TOPICS', 'refreshSharedTaskPeer',
     'releaseSharedTaskWatchesOnWorkdirChange', 'admitSharedTaskFsWatchTopics', 'setBroadcastTapListener', 'broadcastTap',
     'RECOVERY_CHECKPOINT_MARKER', 'sanitizeBotAuthorizationMetaForRemote', 'projectInteractionDismissedForRemote',
-    'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError', 'readTelegramRemoteStatus', 'stopFilePeers'],
+    'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError', 'readTelegramRemoteStatus', 'stopFilePeers', 'fetchLocalMediaToOss'],
   'service-gate': ['captureMemberAccess', 'executeTaskTags', 'dispatchLocalInvoke', 'captureMessageDeleteAccess', 'receivedCatalogGuard', 'companionLiveGuard', 'requestTaskMigration'],
-  'refused-at-entry': ['requestPluginOauth', 'requestFilePeer', 'sshAccessTarget', 'sshTunnel', 'setTelegramRemoteOnline',
+  'refused-at-entry': ['requestPluginOauth', 'requestFilePeer', 'sshAccessTarget', 'sshTunnel', 'webTunnel', 'setTelegramRemoteOnline',
     'supportsOwnedWorkerWorktree'],
   unbound: ['captureMemberNotification', 'readUsageWidgetSnapshot', 'configureStandbyGuestCleanup', 'prepareShareAvailability',
     'readZhipuCodingPlanAccountUsage', 'isRemoteProviderInvocationAllowed', 'mobileBoundByok',
     'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage',
     'delegatedProviderShareGuestAccess', 'locallyProvenProviderShareDelegation',
     'delegatedProviderShareLeases', 'invalidateProviderShareDelegation',
-    'remoteDesktop', 'requestRemoteDesktop', 'requestAiVirtualDisplay', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
+    'remoteDesktop', 'requestRemoteDesktop', 'requestAiVirtualDisplay', 'remoteCredentialHost', 'transcribeRemoteVoiceInput',
     'adviseAndRecordVoiceInputDictionaryLearning',
     'buildMobileDictionarySnapshot', 'mutateMobileDictionary', 'remoteVoiceCall', 'remoteTerminal', 'sharedGuestPluginEngineDisplay'],
 };
@@ -4763,6 +4874,7 @@ test('Host stop() prioritizes active executing remote-agent controller for shutd
     closeRuntimeSession: async () => {},
     remoteAgentPluginEngines: {
       isOffered: () => true,
+      checkHostedReserve: async () => 'ok',
       getMaker: () => ({
         startHostedAgentSession: async (_kind, options) => ({
           id: options.sessionId || 'hosted-session-1',
@@ -4917,6 +5029,7 @@ test('Host runs built-in engines for a same-account computer only on providers o
     remoteAgentPluginEngines: {
       isOffered: () => false,
       supportsHostToolsOnly: () => false,
+      checkHostedReserve: async () => 'ok',
       getMaker: () => maker,
     },
     remoteAgentBuiltinHosting: createHostBuiltinRemoteHosting({
@@ -4924,6 +5037,9 @@ test('Host runs built-in engines for a same-account computer only on providers o
       readProviders: async () => [providerView('provider-open'), providerView('provider-closed')],
       isRemoteProviderInvocationAllowed: providerId => providerId === 'provider-open',
       modelAccess: () => ({ allows: () => true, read: () => ({ models: null, providerModels: null, memberBudget: null }) }),
+      readInheritedReserve: () => 0,
+      readBoundSubscriptionBelowReserve: async () => undefined,
+      readBoundPluginEngineBelowReserve: async () => undefined,
       piAgentHome: () => path.join(profile, 'pi-agent-home'),
       purge: { claudeTranscripts: async () => {}, claudeArtifacts: async () => {}, piSubagentRuns: async () => {} },
     }),

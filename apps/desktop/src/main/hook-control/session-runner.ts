@@ -117,6 +117,8 @@ import {
   formatChannelSourceSwitchNotice,
   isChannelFallbackCandidateError,
   isChannelOverloadError,
+  isPoisonedAcpRuntimeCatalogError,
+  poisonedAcpCloseWarning,
   isPreDispatchAccountSwitchError,
   isPreDispatchFallbackCandidateError,
   requiresAcpTransientRuntimeRebuild,
@@ -158,6 +160,7 @@ import { compressInlineImage } from '../mcp-integrations/inlineImageCompressor.j
 import { imText } from '../im/shared/imText.js';
 import { taskMoveImNotice } from '../im/shared/taskMoveNotice.js';
 import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
+import { getAgentIslandService } from '../agent-island/current.js';
 
 export interface HookSessionRunnerPorts {
   attachmentRoot(): string;
@@ -2265,7 +2268,7 @@ export function createMakerHookSessionRunner(
                   const activate = (instance: object, clientId: string = randomUUID()) => instance === questionSession
                     ? observeOfficialFeishuReply(questionSession.id, final => send(final, createHash('sha256').update(clientId).digest('hex')), owner)(instance)
                     : undefined;
-                  const answerOrigin = channelQuestionAnswerOrigin(origin, activate);
+                  const answerOrigin = channelQuestionAnswerOrigin(origin, activate, ownerHookSource === 'feishu' && req.laneKind !== 'group');
                   await req.onQuestion!(question, { ...controls, answer(decision) {
                     controls.answer(decision, { origin: answerOrigin, onDispatching: () => activate(questionSession) });
                   } });
@@ -2422,6 +2425,9 @@ export function createMakerHookSessionRunner(
           if (pendingHandoff && outcome.dispatched) {
             readImRuntimePorts().pendingHandoff.consume(session.id);
           }
+          if (outcome.dispatched && ownerHookSource === 'feishu' && req.laneKind !== 'group' && !req.worktreeContinuation) {
+            try { getAgentIslandService()?.noteAcceptedUserInput(session.id); } catch (err) { log.warn(`restored question reminder update failed: ${String(err)}`); }
+          }
           if (!outcome.dispatched) {
             if (turnChangeSetStarted) clearPendingTurnChangeSets(session.id);
             observer.stop();
@@ -2499,6 +2505,22 @@ export function createMakerHookSessionRunner(
           }
           const failTerminally = async (): Promise<HookRunOutcome> => {
             if (!fromStartupFailure || userMessagePersisted) notifyTurnTerminalOnce();
+            if (
+              !fromStartupFailure &&
+              !session.remoteHostId &&
+              !session.agentDeviceId &&
+              isPoisonedAcpRuntimeCatalogError(errData, errReason, createOpts.providerId ?? sessionProviderId) &&
+              maker.getSession(req.sessionId) === session &&
+              session.hasStartedClosing?.() !== true
+            ) {
+              if (typeof maker.closeSessionIfCurrent === 'function') {
+                await maker.closeSessionIfCurrent(session, 'runtime-refresh', { afterCurrentTurn: true })
+                  .catch((error: unknown) => log.warn(poisonedAcpCloseWarning('closeSessionIfCurrent', error)));
+              } else {
+                await maker.closeSession(req.sessionId, 'runtime-refresh')
+                  .catch((error: unknown) => log.warn(poisonedAcpCloseWarning('closeSession', error)));
+              }
+            }
             const collected = !fromStartupFailure && errReason === 'output-limit'
               ? await collectOutboundForFinalText(
                 ports,
