@@ -22,6 +22,7 @@ import { BotDmThreadsProvider, type BotDmThreadsValue } from './botDmThreadsCont
 import { formatTopicTabTitle, hydrateDmThreadTabState } from './botGroupSidebarSession';
 import {
   commitRemoteBotDmThreadSession,
+  findRemoteBotDmTopic,
   resolveRemoteBotDmThreadSession,
   useRemoteBotDmThreadProfile,
   useRemoteBotDmTopicIndex,
@@ -106,7 +107,8 @@ export function RemoteBotDmThreadHost({
   const historyAvailable = active && !unavailable;
   const [indexOpen, setIndexOpen] = useState(false);
   const showIndex = historyAvailable && indexOpen;
-  const index = useRemoteBotDmTopicIndex(deviceId, bot.id, rootSessionId, showIndex, threads);
+  const index = useRemoteBotDmTopicIndex(deviceId, bot.id, rootSessionId, showIndex, windowShown);
+  const { refresh: refreshIndex } = index;
   const toggleIndex = useCallback(() => {
     if (useNativeSidebar && rightSidebarHost && !rightSidebarHost.isCollapsed()) {
       requestRightSidebarVisibility('close', { sessionId: rootSessionId, userInitiated: true });
@@ -127,6 +129,7 @@ export function RemoteBotDmThreadHost({
       attempt.current += 1;
       setOpen(null);
       setIndexOpen(false);
+      return;
     }
     return () => { attempt.current += 1; };
   }, [active]);
@@ -151,7 +154,7 @@ export function RemoteBotDmThreadHost({
     })();
   }, [bot.id, bot.name, deviceId, deviceName, rootSessionId]);
 
-  const ensure = useCallback((rootClientId: string, topicSessionId?: string) => {
+  const ensure = useCallback((rootClientId: string) => {
     const request = ++attempt.current;
     const owner = getDataOwnerGeneration();
     setOpen({ rootClientId, state: { kind: 'opening' } });
@@ -160,7 +163,7 @@ export function RemoteBotDmThreadHost({
       if (request !== attempt.current || !isDataOwnerGenerationCurrent(owner)) return;
       const existingProjection = projectionsRef.current.find((session) =>
         session.threadRoot?.rootSessionId === rootSessionId && session.threadRoot.rootClientId === rootClientId);
-      const knownSessionId = topicSessionId ?? threadsRef.current.get(rootClientId)?.sessionId ?? existingProjection?.id ?? null;
+      const knownSessionId = threadsRef.current.get(rootClientId)?.sessionId ?? existingProjection?.id ?? null;
       const resolved = await resolveRemoteBotDmThreadSession({
         deviceId,
         botId: bot.id,
@@ -210,15 +213,39 @@ export function RemoteBotDmThreadHost({
     avatarColor: bot.avatarColor ?? null,
   }), [bot.avatar, bot.avatarColor, bot.deviceId, bot.deviceName, bot.id, bot.name, bot.templateId]);
 
-  const openTopic = useCallback((rootClientId: string, topic?: BotDmThreadIndexRow) => {
-    setIndexOpen(false);
-    if (useNativeSidebar) {
-      openNativeThread(rootClientId, topic);
-      return;
-    }
-    if (open?.rootClientId === rootClientId && open.state.kind !== 'failed') return;
-    ensure(rootClientId, topic?.sessionId);
-  }, [ensure, open, openNativeThread, useNativeSidebar]);
+  const [selection, setSelection] = useState<{ topic: BotDmThreadIndexRow; failed: boolean } | null>(null);
+  const selectAttempt = useRef(0);
+  useEffect(() => showIndex ? () => {
+    selectAttempt.current += 1;
+    setSelection(null);
+  } : undefined, [showIndex]);
+
+  const openIndexed = useCallback((topic: BotDmThreadIndexRow) => {
+    if (selection && !selection.failed && selection.topic.sessionId === topic.sessionId) return;
+    const request = ++selectAttempt.current;
+    const owner = getDataOwnerGeneration();
+    const isCurrent = () => request === selectAttempt.current && isDataOwnerGenerationCurrent(owner);
+    setSelection({ topic, failed: false });
+    void (async () => {
+      const session = await findRemoteBotDmTopic(deviceId, topic.sessionId);
+      if (!isCurrent()) return;
+      if (!session) {
+        setSelection(null);
+        refreshIndex();
+        return;
+      }
+      if (useNativeSidebar) {
+        openNativeThread(topic.rootClientId, topic);
+      } else {
+        commitRemoteBotDmThreadSession(deviceId, deviceName, session);
+        attempt.current += 1;
+        setOpen({ rootClientId: topic.rootClientId, state: { kind: 'ready', sessionId: session.id } });
+      }
+      setIndexOpen(false);
+    })().catch(() => {
+      if (isCurrent()) setSelection({ topic, failed: true });
+    });
+  }, [deviceId, deviceName, openNativeThread, refreshIndex, selection, useNativeSidebar]);
 
   const value = useMemo<BotDmThreadsValue | null>(() => active ? {
     botId: bot.id,
@@ -229,9 +256,17 @@ export function RemoteBotDmThreadHost({
     threads,
     openRootClientId: useNativeSidebar ? nativeOpenRootClientId : (open?.rootClientId ?? null),
     isUnread: () => false,
-    openThread: (rootClientId) => openTopic(rootClientId),
+    openThread: (rootClientId) => {
+      setIndexOpen(false);
+      if (useNativeSidebar) {
+        openNativeThread(rootClientId);
+        return;
+      }
+      if (open?.rootClientId === rootClientId && open.state.kind !== 'failed') return;
+      ensure(rootClientId);
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- readVersion re-renders the unread dots
-  } : null, [active, bot.id, bot.name, historyAvailable, nativeOpenRootClientId, open, openTopic, readVersion, rootSessionId, threads, threadBot, toggleIndex, useNativeSidebar]);
+  } : null, [active, bot.id, bot.name, ensure, historyAvailable, nativeOpenRootClientId, open, openNativeThread, readVersion, rootSessionId, threads, threadBot, toggleIndex, useNativeSidebar]);
   const openThread = open ? threads.get(open.rootClientId) : undefined;
 
   return (
@@ -250,7 +285,9 @@ export function RemoteBotDmThreadHost({
             rows={index.rows}
             status={index.status}
             resize={threadResize}
-            onOpen={topic => openTopic(topic.rootClientId, topic)}
+            openingSessionId={selection && !selection.failed ? selection.topic.sessionId : null}
+            onOpen={openIndexed}
+            onRetryOpen={selection?.failed ? () => openIndexed(selection.topic) : undefined}
             onRetry={index.retry}
             onClose={() => setIndexOpen(false)}
           />

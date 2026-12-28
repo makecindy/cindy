@@ -22,6 +22,8 @@ export default {
   cases: {
     default: { about: 'List the topics kept on the other computer, open one, return, and list them again after a disconnect' },
     narrow: { about: 'Narrow window keeps the chat and the list usable', viewport: { width: 680, height: 680 } },
+    empty: { about: 'A companion without topics says so and shows the first one as soon as it is started on the other computer', data: { empty: true } },
+    'empty-narrow': { about: 'The empty list in a narrow window', viewport: { width: 680, height: 680 }, data: { empty: true } },
   },
   async ready(page) {
     await chatEditor(page).waitFor();
@@ -31,6 +33,15 @@ export default {
     await ui.capture('chat');
     const list = page.getByRole('button', { name: await ui.t('bots.groupChat.server.thread.openIndex'), exact: true });
     const panel = page.getByRole('complementary', { name: await ui.t('bots.groupChat.server.thread.indexTitle'), exact: true });
+    if (ui.case.startsWith('empty')) {
+      await list.click();
+      await panel.getByText(await ui.t('bots.groupChat.server.thread.indexEmptySearch'), { exact: true }).waitFor();
+      await ui.capture('empty');
+      await page.evaluate(() => window.__startTopic());
+      await panel.getByRole('button', { name: /更新说明的初稿/ }).waitFor();
+      await ui.capture('first-topic');
+      return;
+    }
     await list.click();
     await panel.getByRole('button', { name: /更新说明的初稿/ }).waitFor();
     assert.equal(await panel.getByRole('button', { name: /周会/ }).count(), 59);

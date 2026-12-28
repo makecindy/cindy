@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { Route, Routes } from 'react-router-dom';
-import { AppFrame, mountPage, subscription } from '../../ui-page/harness';
+import { AppFrame, ctx, mountPage, subscription } from '../../ui-page/harness';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { PrRefsProvider } from '../../../src/renderer/contexts/PrRefsContext';
 import { WorktreeProvider } from '../../../src/renderer/contexts/WorktreeContext';
@@ -32,6 +32,7 @@ const topics: { id: string; client: string; title: string; updatedAt: string; ro
     title: index % 5 === 0 ? `第 ${index + 1} 次周会：把安装包、更新说明和回滚步骤的负责人、截止时间和验证方法逐条核对一遍` : `第 ${index + 1} 次周会`,
     updatedAt: yesterday((index + 1) * 24 * 60), rows: [] })),
 ];
+const startedLater = ctx.data.empty ? topics.splice(0) : [];
 const rowsOf = (id: string) => id === 'chat' ? chat : topics.find(topic => topic.id === id)?.rows ?? [];
 
 const state = { online: true, snapshot: [] as unknown[] };
@@ -82,6 +83,10 @@ async function invoke(_deviceId: string, channel: string, args: any[]): Promise<
 
 Object.assign(window, {
   __useRemoteBots: () => useSyncExternalStore(listener => { listeners.add(listener); return () => listeners.delete(listener); }, () => state.snapshot),
+  __startTopic: () => {
+    topics.push(startedLater[0]!);
+    emit('remote-push', { deviceId: 'office', channel: 'local-db:sessions:created', payload: { sessionId: startedLater[0]!.id } });
+  },
   __renameTopic: (id: string, title: string) => { topics.find(topic => topic.id === id)!.title = title; },
   __setCompanionOnline: (online: boolean) => {
     state.online = online;

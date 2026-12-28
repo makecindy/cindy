@@ -1,14 +1,17 @@
 // @vitest-environment jsdom
+import { useLayoutEffect, type ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import type { BotChatIdentity } from '../BotSessionContentHeader';
+import { SESSION_READ_BATCH_LIMIT } from '../../../../shared/sessionRead';
 
 const h = vi.hoisted(() => ({
   deviceId: 'home',
   botId: 'writer',
   online: true,
+  openOnAppear: false,
   invoke: vi.fn(),
   noteFocus: vi.fn(),
   markRead: vi.fn(),
@@ -126,6 +129,10 @@ function MessageTopicMenus({ sessionId }: { sessionId: string }) {
   const user = useBotDmThreadForMessage(sessionId, 'user-root');
   const assistant = useBotDmThreadForMessage(sessionId, 'assistant-root');
   const toggleIndex = useBotDmThreads()?.toggleIndex;
+  const available = Boolean(user);
+  useLayoutEffect(() => {
+    if (available && h.openOnAppear) user?.open();
+  }, [available]);
   return (
     <div>
       {toggleIndex ? <button type="button" onClick={toggleIndex}>topic-list</button> : null}
@@ -176,6 +183,7 @@ beforeEach(() => {
   h.deviceId = 'home';
   h.botId = 'writer';
   h.online = true;
+  h.openOnAppear = false;
   h.view.mockReset();
   h.navigate.mockReset();
   h.openTab.mockReset().mockResolvedValue('remote-tab');
@@ -294,6 +302,12 @@ describe('remote companion private topics', () => {
     expect(h.localList).not.toHaveBeenCalled();
     expect(h.localEnsure).not.toHaveBeenCalled();
     expect(h.localGet).not.toHaveBeenCalled();
+  });
+
+  it('opens a topic pressed the moment the action appears', async () => {
+    h.openOnAppear = true;
+    render(<RemoteBotSessionView />);
+    await waitFor(() => expect(document.querySelector('[data-thread-session="topic-new"]')).not.toBeNull(), { timeout: 4000 });
   });
 
   it('reuses an existing topic without creating another session on the remote device', async () => {
@@ -485,6 +499,23 @@ describe('remote companion topic list', () => {
     return entry;
   };
   const openList = async () => fireEvent.click(await findEntry());
+  const withClock = async (run: (settle: () => Promise<void>) => Promise<void>) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    try {
+      await run(() => act(async () => { await vi.advanceTimersByTimeAsync(500); }));
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+  const showWindow = (state: 'visible' | 'hidden') => act(async () => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state);
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const nativeHost = (children: ReactNode) => (
+    <RightSidebarHostProvider value={{ isCollapsed: () => true, setAvailable: vi.fn(), setSessionId: vi.fn(), setWorkdir: vi.fn() }}>
+      {children}
+    </RightSidebarHostProvider>
+  );
 
   beforeEach(() => {
     sessions = {
@@ -578,67 +609,238 @@ describe('remote companion topic list', () => {
     render(<RemoteBotSessionView />);
     await openList();
     await waitFor(() => expect(topicTitles()).toEqual(['Newer topic', 'bots.groupChat.server.topic']));
-    sessions.older = topicRow('older', { title: 'Renamed topic' });
-    await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'Renamed topic' } });
-    await waitFor(() => expect(topicTitles()).toEqual(['Newer topic', 'Renamed topic']));
-    const before = reads();
-    await push('local-db:sessions:patched', { sessionId: 'older', patch: { contextTokens: 5 } });
-    await push('local-db:sessions:patched', { sessionId: 'unrelated', patch: { title: 'x' } });
-    await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'x' } }, 'other');
-    expect(reads()).toEqual(before);
-    const details = readSessions;
-    readSessions = () => { throw new Error('[DEVICE_LINK_TIMEOUT] slow'); };
-    await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'x' } });
-    expect(topicTitles()).toEqual(['Newer topic', 'Renamed topic']);
-    readSessions = details;
-    sessions.newer = topicRow('newer', { status: 'archived' });
-    await push('local-db:sessions:patched', { sessionId: 'newer', patch: { status: 'archived' } });
-    await waitFor(() => expect(topicTitles()).toEqual(['Renamed topic']));
+    await withClock(async (settle) => {
+      sessions.older = topicRow('older', { title: 'Renamed topic' });
+      await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'Renamed topic' } });
+      await settle();
+      expect(topicTitles()).toEqual(['Newer topic', 'Renamed topic']);
+      const before = reads();
+      await push('local-db:sessions:patched', { sessionId: 'older', patch: { contextTokens: 5 } });
+      await push('local-db:sessions:patched', { sessionId: 'unrelated', patch: { title: 'x' } });
+      await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'x' } }, 'other');
+      await push('local-db:messages:created', { sessionId: 'unrelated' });
+      await settle();
+      expect(reads()).toEqual(before);
+      const details = readSessions;
+      readSessions = () => { throw new Error('[DEVICE_LINK_TIMEOUT] slow'); };
+      await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'x' } });
+      await settle();
+      expect(topicTitles()).toEqual(['Newer topic', 'Renamed topic']);
+      readSessions = details;
+      sessions.newer = topicRow('newer', { status: 'archived' });
+      await push('local-db:sessions:patched', { sessionId: 'newer', patch: { status: 'archived' } });
+      await settle();
+      expect(topicTitles()).toEqual(['Renamed topic']);
+    });
   });
 
-  it('reads once per opening and once per new-message notice, and never on a timer', async () => {
+  it('shows a topic started on the companion computer and follows its replies while the list stays open', async () => {
+    setTopics();
     render(<RemoteBotSessionView />);
-    await findEntry();
-    expect(invokeCalls('local-db:bots:dm-thread:list')).toHaveLength(1);
+    await openList();
+    await screen.findByText(emptyText);
+    await withClock(async (settle) => {
+      setTopics(projection('older', 'user-root'), projection('newer', 'assistant-root'));
+      await push('local-db:sessions:created', { sessionId: 'older' });
+      await push('local-db:sessions:created', { sessionId: 'newer', source: 'bot' });
+      const before = reads();
+      await settle();
+      expect(topicTitles()).toEqual(['Newer topic', 'Older topic']);
+      expect(reads()).toEqual([before[0]! + 1, before[1]! + 1]);
+      sessions.older = topicRow('older', { title: 'Older topic', updatedAt: '2026-12-03T00:00:00Z' });
+      await push('local-db:messages:created', { sessionId: 'older', message: { clientId: 'reply' } });
+      await settle();
+      expect(topicTitles()).toEqual(['Older topic', 'Newer topic']);
+    });
+  });
+
+  it('reads nothing for an unrelated task and only the topic names when a notice does not say what was created', async () => {
+    render(<RemoteBotSessionView />);
+    await openList();
+    await screen.findByText('Older topic');
+    await withClock(async (settle) => {
+      const before = reads();
+      await push('local-db:sessions:created', { id: 'task', source: 'user' });
+      await push('local-db:sessions:created', { sessionId: 'elsewhere' }, 'other');
+      await settle();
+      expect(reads()).toEqual(before);
+      await push('local-db:sessions:created', { sessionId: 'task-1' });
+      await push('local-db:sessions:created', { sessionId: 'task-2' });
+      await settle();
+      expect(reads()).toEqual([before[0]! + 1, before[1]]);
+      expect(topicTitles()).toEqual(['Newer topic', 'Older topic']);
+    });
+  });
+
+  it('reads once per opening and once per burst of notices, and never on a timer', async () => {
+    render(<RemoteBotSessionView />);
+    const entry = await screen.findByRole('button', { name: 'topic-list' });
     expect(reads()).toEqual([1, 0]);
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
-    try {
-      fireEvent.click(screen.getByRole('button', { name: 'topic-list' }));
-      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await withClock(async (settle) => {
+      fireEvent.click(entry);
+      await settle();
       expect(reads()).toEqual([2, 1]);
       await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
       expect(reads()).toEqual([2, 1]);
       await push('local-db:messages:created', { sessionId: 'older' });
       await push('local-db:messages:created', { sessionId: 'older' });
-      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      await settle();
       expect(reads()).toEqual([3, 2]);
-      expect(invokeCalls('local-db:bots:dm-thread:list')).toHaveLength(2);
-      fireEvent.click(screen.getByRole('button', { name: 'topic-list' }));
+      fireEvent.click(entry);
       await push('local-db:messages:created', { sessionId: 'older' });
-      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      await push('local-db:sessions:created', { sessionId: 'another' });
+      await settle();
       expect(reads()).toEqual([3, 2]);
-    } finally {
-      vi.useRealTimers();
-    }
+    });
+  });
+
+  it('does not read while the window is hidden and catches up once when it is shown again', async () => {
+    render(<RemoteBotSessionView />);
+    await openList();
+    await screen.findByText('Older topic');
+    await withClock(async (settle) => {
+      const before = reads();
+      await showWindow('hidden');
+      sessions.older = topicRow('older', { title: 'Changed while hidden' });
+      await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'Changed while hidden' } });
+      await push('local-db:sessions:created', { sessionId: 'another' });
+      await settle();
+      expect(reads()).toEqual(before);
+      expect(topicTitles()).toEqual(['Newer topic', 'Older topic']);
+      await showWindow('visible');
+      act(() => { window.dispatchEvent(new Event('focus')); });
+      await settle();
+      expect(topicTitles()).toEqual(['Newer topic', 'Changed while hidden']);
+      expect(reads()).toEqual([before[0]! + 1, before[1]! + 1]);
+    });
   });
 
   it('joins notices that arrive during a read into one more read and ends on the latest titles', async () => {
     render(<RemoteBotSessionView />);
     await openList();
     await screen.findByText('Older topic');
-    const [, before] = reads();
+    await withClock(async (settle) => {
+      const [, before] = reads();
+      const slow = Promise.withResolvers<unknown[]>();
+      const details = readSessions;
+      readSessions = () => slow.promise;
+      await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'First' } });
+      await settle();
+      readSessions = details;
+      sessions.older = topicRow('older', { title: 'Latest' });
+      await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'Second' } });
+      await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'Latest' } });
+      await act(async () => slow.resolve([topicRow('older', { title: 'First' })]));
+      await settle();
+      expect(topicTitles()).toEqual(['Newer topic', 'Latest']);
+      expect(reads()[1]).toBe(before! + 2);
+    });
+  });
+
+  it('picks up a title that changed while the topic was being read for the first time', async () => {
     const slow = Promise.withResolvers<unknown[]>();
     const details = readSessions;
     readSessions = () => slow.promise;
-    await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'First' } });
+    render(<RemoteBotSessionView />);
+    await openList();
+    await waitFor(() => expect(invokeCalls('local-db:sessions:get-many')).toHaveLength(1));
     readSessions = details;
-    sessions.older = topicRow('older', { title: 'Latest' });
-    await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'Second' } });
-    await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'Latest' } });
-    await act(async () => slow.resolve([topicRow('older', { title: 'First' })]));
-    expect(await screen.findByText('Latest')).toBeTruthy();
-    expect(screen.queryByText('First')).toBeNull();
-    expect(reads()[1]).toBe(before! + 2);
+    const outdated = Object.values(sessions);
+    sessions.older = topicRow('older', { title: 'Named meanwhile' });
+    await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'Named meanwhile' } });
+    await act(async () => slow.resolve(outdated));
+    expect(await screen.findByText('Named meanwhile')).toBeTruthy();
+  });
+
+  it.each(['list', 'device', 'companion', 'account'])('sends no further batches once the %s is left', async (left) => {
+    const ids = Array.from({ length: SESSION_READ_BATCH_LIMIT + 1 }, (_, index) => `topic-${index}`);
+    setTopics(...ids.map(id => projection(id)));
+    const gate = Promise.withResolvers<unknown[]>();
+    readSessions = () => gate.promise;
+    const view = render(<RemoteBotSessionView />);
+    const entry = await findEntry();
+    fireEvent.click(entry);
+    await waitFor(() => expect(invokeCalls('local-db:sessions:get-many')).toHaveLength(1));
+    h.profilesByDevice = {
+      home: left === 'companion' ? { ...supportedProfile('home'), id: 'editor' } : h.profilesByDevice.home,
+      other: supportedProfile('other'),
+    };
+    if (left === 'list') fireEvent.click(entry);
+    if (left === 'device') h.deviceId = 'other';
+    if (left === 'companion') h.botId = 'editor';
+    if (left === 'account') act(() => setDataOwnerGeneration('next-owner'));
+    view.rerender(<RemoteBotSessionView />);
+    await act(async () => gate.resolve(ids.map(id => topicRow(id))));
+    await findEntry();
+    expect(invokeCalls('local-db:sessions:get-many')).toHaveLength(1);
+  });
+
+  describe.each([['beside the chat', false], ['in the native sidebar', true]] as const)('opening a listed topic %s', (_label, native) => {
+    const mount = async () => {
+      render(native ? nativeHost(<RemoteBotSessionView />) : <RemoteBotSessionView />);
+      await openList();
+      return screen.findByRole('button', { name: /Older topic/ });
+    };
+    const failOnce = (error: Error) => {
+      const invoke = h.invoke.getMockImplementation()!;
+      let failed = false;
+      h.invoke.mockImplementation((device: string, channel: string, args: unknown[]) => {
+        if (channel !== 'local-db:sessions:get' || args[0] !== 'older' || failed) return invoke(device, channel, args);
+        failed = true;
+        return Promise.reject(error);
+      });
+    };
+    const opened = () => native ? h.openTab.mock.calls.length : document.querySelectorAll('[data-thread-session]').length;
+
+    it.each(['archived', 'deleted'])('drops an %s topic instead of opening or creating one', async (gone) => {
+      const row = await mount();
+      const invoke = h.invoke.getMockImplementation()!;
+      h.invoke.mockImplementation(async (device: string, channel: string, args: unknown[]) => {
+        if (channel !== 'local-db:sessions:get' || args[0] !== 'older') return invoke(device, channel, args);
+        if (gone === 'deleted') throw new Error('[NOT_FOUND] Session does not exist');
+        return { ...threadSession('older'), status: 'archived' };
+      });
+      setTopics(projection('newer', 'assistant-root'));
+      fireEvent.click(row);
+      await waitFor(() => expect(topicTitles()).toEqual(['Newer topic']));
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(opened()).toBe(0);
+      expect(invokeCalls('local-db:bots:dm-thread:ensure')).toHaveLength(0);
+    });
+
+    it('keeps the list through a temporary failure and retries the same topic', async () => {
+      const row = await mount();
+      failOnce(new Error('[DEVICE_LINK_TIMEOUT] slow'));
+      fireEvent.click(row);
+      expect(await screen.findByRole('alert')).toBeTruthy();
+      expect(screen.getByText('bots.dmThread.openFailed')).toBeTruthy();
+      expect(topicTitles()).toEqual(['Newer topic', 'Older topic']);
+      expect(opened()).toBe(0);
+      fireEvent.click(screen.getByRole('button', { name: 'bots.retry' }));
+      await waitFor(() => expect(opened()).toBe(1), { timeout: 5000 });
+      expect(invokeCalls('local-db:sessions:get', 'home').filter(call => call[2][0] !== 'canonical').map(call => call[2][0]))
+        .toEqual(['older', 'older']);
+      if (native) expect(h.openTab).toHaveBeenCalledWith(expect.objectContaining({ threadSessionId: 'older', rootClientId: 'user-root' }));
+      else expect(document.querySelector('[data-thread-session="older"]')).not.toBeNull();
+      expect(invokeCalls('local-db:bots:dm-thread:ensure')).toHaveLength(0);
+    });
+
+    it('checks once for repeated presses and opens nothing after the list is closed', async () => {
+      const row = await mount();
+      const slow = Promise.withResolvers<unknown>();
+      const invoke = h.invoke.getMockImplementation()!;
+      h.invoke.mockImplementation((device: string, channel: string, args: unknown[]) =>
+        channel === 'local-db:sessions:get' && args[0] === 'older' ? slow.promise : invoke(device, channel, args));
+      fireEvent.click(row);
+      fireEvent.click(row);
+      expect(row.getAttribute('aria-busy')).toBe('true');
+      expect(topicTitles()).toEqual(['Newer topic', 'Older topic']);
+      expect(invokeCalls('local-db:sessions:get', 'home').filter(call => call[2][0] === 'older')).toHaveLength(1);
+      fireEvent.click(screen.getByRole('button', { name: 'bots.close' }));
+      await act(async () => slow.resolve(threadSession('older')));
+      expect(opened()).toBe(0);
+      expect(document.querySelector('aside')).toBeNull();
+    });
   });
 
   it('keeps the newest result when the list is reopened before an earlier read returns', async () => {
