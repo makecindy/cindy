@@ -256,6 +256,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   function getAssistantSamplingRuntimeId(sessionId: string): string | null {
     return samplingRuntimeIds.get(sessionId) ?? null;
   }
+  function getPendingAssistantSamplingItemIds(sessionId: string): string[] {
+    return [...(pendingSamplingItems.get(sessionId) ?? [])];
+  }
   function queueSamplingMetaPatch(
     sessionId: string,
     persistId: string,
@@ -3583,6 +3586,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     hasFailedWrites: () => failedWrites.length > 0,
     redactToolInputForUntrustedBoundary,
     getAssistantSamplingRuntimeId,
+    getPendingAssistantSamplingItemIds,
     flushAssistantSamplingMetadata,
     onAssistantSamplingAccepted,
     onAssistantAttemptFailure,
