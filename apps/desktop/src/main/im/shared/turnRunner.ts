@@ -3085,7 +3085,7 @@ export function createTurnRunner(
       item.channelToolScope,
     );
     if (channel === 'telegram' && ownsChannelOutput(state) && !notificationReply) {
-      return telegramOriginForTurn(state, userId, scopeKey, turnRequesterIsOwner, policy) as { kind: 'user'; surface: 'im' };
+      return telegramOriginForTurn(state, userId, scopeKey, turnRequesterIsOwner, policy, (item.channelToolScope?.chatKind ?? 'group') !== 'direct') as { kind: 'user'; surface: 'im' };
     }
     if (!turnRequesterIsOwner) {
       return guestImQuestionOrigin(policy ? { session: state.makerSession, policy } : undefined) as { kind: 'user'; surface: 'im' };
@@ -3093,7 +3093,7 @@ export function createTurnRunner(
     return { kind: 'user', surface: 'im' };
   }
 
-  function telegramOriginForTurn(state: SessionState, userId: string, scopeKey: string | undefined, requesterIsOwner: boolean, policy?: TurnPermissionPolicy) {
+  function telegramOriginForTurn(state: SessionState, userId: string, scopeKey: string | undefined, requesterIsOwner: boolean, policy?: TurnPermissionPolicy, group = false) {
     const session = state.makerSession;
     const account = captureImAccountGeneration();
     const connected = im.getStatus?.();
@@ -3106,7 +3106,7 @@ export function createTurnRunner(
       state.replyRequesterIsOwner = requesterIsOwner;
       state.relayedTurn = true;
       updateReplyMediaScope(state);
-    }, policy ? { session, policy } : undefined, { guest: !requesterIsOwner });
+    }, policy ? { session, policy } : undefined, { guest: !requesterIsOwner, group });
   }
 
   function ownsChannelOutput(state: SessionState): boolean {

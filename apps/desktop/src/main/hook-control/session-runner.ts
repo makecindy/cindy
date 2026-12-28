@@ -2268,7 +2268,7 @@ export function createMakerHookSessionRunner(
                   const activate = (instance: object, clientId: string = randomUUID()) => instance === questionSession
                     ? observeOfficialFeishuReply(questionSession.id, final => send(final, createHash('sha256').update(clientId).digest('hex')), owner)(instance)
                     : undefined;
-                  const answerOrigin = channelQuestionAnswerOrigin(origin, activate, ownerHookSource === 'feishu');
+                  const answerOrigin = channelQuestionAnswerOrigin(origin, activate, ownerHookSource === 'feishu' && req.laneKind !== 'group');
                   await req.onQuestion!(question, { ...controls, answer(decision) {
                     controls.answer(decision, { origin: answerOrigin, onDispatching: () => activate(questionSession) });
                   } });

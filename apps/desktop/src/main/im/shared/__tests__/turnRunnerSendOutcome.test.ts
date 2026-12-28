@@ -222,6 +222,7 @@ vi.mock('../fbotTitle', () => ({
 
 import { getActiveInteractionRoute } from '../../../maker-ipc/interactionRouter';
 import { readChannelToolScope, type ChannelToolScope } from '../channelToolScope';
+import { isOwnerChannelQuestionAnswer } from '../../../maker-ipc/telegramQuestionReply';
 import * as control from '../../../maker-ipc/register';
 import { getMaker } from '../../../maker-host';
 import { readXdGatewayApiKey } from '../apiKey';
@@ -1364,6 +1365,26 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
 
     if (clears) expect(restoredReminder.noteAcceptedUserInput).toHaveBeenCalledWith(h.session.id);
     else expect(restoredReminder.noteAcceptedUserInput).not.toHaveBeenCalled();
+    h.emit({ type: 'done', data: {} });
+    await flushMicrotasks();
+  });
+
+  it.each([
+    ['group', false],
+    ['direct', true],
+  ] as const)('treats a Telegram owner question answer as the owner\'s only in a private chat (%s)', async (chatKind, owner) => {
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'telegram' }, fakeRepo, fakeCards);
+    const h = setupSession(async () => ({ accepted: true }));
+    const scope: ChannelToolScope = {
+      channel: 'telegram', botId: 'bot', laneUserId: 'lane', chatId: 'chat',
+      chatKind, requesterIsOwner: true, companion: true,
+    };
+
+    await runDefaultTurn(vi.fn(), { channelToolScope: scope });
+
+    const origin = h.send.mock.calls.at(-1)?.[1]?.origin;
+    expect(origin).toBeDefined();
+    expect(isOwnerChannelQuestionAnswer(origin)).toBe(owner);
     h.emit({ type: 'done', data: {} });
     await flushMicrotasks();
   });

@@ -68,7 +68,7 @@ describe('completed unread handoff wiring', () => {
 
   it('clears on the owner\'s messages and card answers on the official Feishu route', () => {
     const runner = readFileSync(new URL('../../hook-control/session-runner.ts', import.meta.url), 'utf8');
-    expect(runner).toContain("const answerOrigin = channelQuestionAnswerOrigin(origin, activate, ownerHookSource === 'feishu');");
+    expect(runner).toContain("const answerOrigin = channelQuestionAnswerOrigin(origin, activate, ownerHookSource === 'feishu' && req.laneKind !== 'group');");
     const dispatched = runner.indexOf("if (outcome.dispatched && ownerHookSource === 'feishu' && req.laneKind !== 'group' && !req.worktreeContinuation) {");
     expect(dispatched).toBeGreaterThan(runner.indexOf('readImRuntimePorts().pendingHandoff.consume(session.id);'));
     expect(runner.indexOf('getAgentIslandService()?.noteAcceptedUserInput(session.id)')).toBeGreaterThan(dispatched);
