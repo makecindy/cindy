@@ -98,6 +98,8 @@ describe('BrowserAutomationOverlay', () => {
     expect(svg?.getAttribute('width')).toBe('32');
     expect(svg?.getAttribute('height')).toBe('32');
     expect(svg?.getAttribute('class')).toContain('pointer-events-none');
+    expect(svg?.querySelector('.rsb-browser-agent-cursor-outline')).not.toBeNull();
+    expect(svg?.querySelector('.rsb-browser-agent-cursor-shape')).not.toBeNull();
 
     rerender(
       <BrowserAutomationOverlay
@@ -112,6 +114,21 @@ describe('BrowserAutomationOverlay', () => {
     expect(movedCursor.getAttribute('data-cursor-action')).toBe('hover');
     expect(movedCursor.getAttribute('data-cursor-pressed')).toBe('false');
     expect(movedCursor.style.transform).toBe('translate3d(96.0px, 48.0px, 0)');
+  });
+
+  it('keeps screen-reader status in host DOM when visual feedback is rendered on a native popup surface', () => {
+    render(
+      <BrowserAutomationOverlay
+        visible={true}
+        controlled={true}
+        cursor={{ x: 120, y: 80, action: 'click', pressed: true, seq: 1 }}
+        nativeSurface={true}
+      />,
+    );
+
+    expect(screen.getByRole('status').textContent).toBe('rightSidebar.browser.agentControlling');
+    expect(screen.queryByTestId('browser-agent-control-glow')).toBeNull();
+    expect(screen.queryByTestId('browser-agent-cursor')).toBeNull();
   });
 });
 

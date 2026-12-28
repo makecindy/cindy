@@ -477,6 +477,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
           controlled={automationFeedback.controlled}
           cursor={automationFeedback.cursor}
           slotRef={slotRef}
+          nativeSurface={isNativePopup}
         />
         <BrowserResourceNotices tabId={tabId} tabVisible={tabVisible} crash={browser.crash}
           resourceAlert={browser.resourceAlert} dismissResourceAlert={browser.dismissResourceAlert} onRecover={handleRecover} />

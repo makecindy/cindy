@@ -34,6 +34,8 @@ export class TabRegistry {
   private readonly manualPins = new Set<string>();
   private readonly pinLeases = new Map<string, Set<symbol>>();
   private readonly automationControlled = new Set<string>();
+  private readonly manualAutomationControl = new Set<string>();
+  private readonly automationControlLeases = new Map<string, Set<symbol>>();
   private readonly destroyedCleanup = new Map<string, () => void>();
   private readonly pinListeners = new Set<PinChangeListener>();
   private readonly automationFeedbackListeners = new Set<AutomationFeedbackListener>();
@@ -93,6 +95,8 @@ export class TabRegistry {
       });
       return;
     }
+    this.manualAutomationControl.delete(tabId);
+    this.automationControlLeases.delete(tabId);
     const wasControlled = this.automationControlled.delete(tabId);
     if (wasControlled) {
       this.fireAutomationFeedback({ kind: 'control-state', tabId, active: false });
@@ -231,14 +235,42 @@ export class TabRegistry {
 
   setAutomationControl(tabId: string, active: boolean): boolean {
     if (active) {
+      if (this.manualAutomationControl.has(tabId)) return false;
+      this.manualAutomationControl.add(tabId);
       if (this.automationControlled.has(tabId)) return false;
       this.automationControlled.add(tabId);
       this.fireAutomationFeedback({ kind: 'control-state', tabId, active: true });
       return true;
     }
+    if (!this.manualAutomationControl.delete(tabId)) return false;
+    if ((this.automationControlLeases.get(tabId)?.size ?? 0) > 0) return false;
     if (!this.automationControlled.delete(tabId)) return false;
     this.fireAutomationFeedback({ kind: 'control-state', tabId, active: false });
     return true;
+  }
+
+  acquireAutomationControlLease(tabId: string): () => void {
+    const token = Symbol(tabId);
+    const leases = this.automationControlLeases.get(tabId) ?? new Set<symbol>();
+    leases.add(token);
+    this.automationControlLeases.set(tabId, leases);
+    if (!this.automationControlled.has(tabId)) {
+      this.automationControlled.add(tabId);
+      this.fireAutomationFeedback({ kind: 'control-state', tabId, active: true });
+    }
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      const current = this.automationControlLeases.get(tabId);
+      if (!current?.delete(token)) return;
+      if (current.size > 0) return;
+      this.automationControlLeases.delete(tabId);
+      if (this.manualAutomationControl.has(tabId)) return;
+      if (this.automationControlled.delete(tabId)) {
+        this.fireAutomationFeedback({ kind: 'control-state', tabId, active: false });
+      }
+    };
   }
 
   emitAutomationCursor(tabId: string, cursor: RsbBrowserAutomationCursorEvent): void {

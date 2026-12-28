@@ -9,6 +9,35 @@ import type { WebContents } from 'electron';
 
 import type { RsbBrowserAutomationActionKind } from '../../../shared/rsbBrowserBridge.js';
 
+function readValidZoomFactor(target: unknown): number | null {
+  try {
+    const rawZoom = (target as { getZoomFactor?: () => number } | null | undefined)?.getZoomFactor?.();
+    return typeof rawZoom === 'number' && Number.isFinite(rawZoom) && rawZoom > 0
+      ? rawZoom
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveCursorCoordinateScale(
+  wc: WebContents,
+  ownerWebContents?: WebContents | null,
+): number {
+  const guestZoom = readValidZoomFactor(wc) ?? 1;
+  const hostWc =
+    ownerWebContents
+    ?? (wc as unknown as {
+      hostWebContents?: WebContents & { isDestroyed?: () => boolean };
+    }).hostWebContents;
+  const liveOwner =
+    hostWc && (typeof hostWc.isDestroyed !== 'function' || !hostWc.isDestroyed())
+      ? hostWc
+      : null;
+  const ownerZoom = readValidZoomFactor(liveOwner) ?? 1;
+  return guestZoom / ownerZoom;
+}
+
 export interface RsbAutomationCursorSignal {
   x: number;
   y: number;
@@ -2393,6 +2422,7 @@ export class RsbWebviewAutomation {
       readClipboardText?: () => string;
       waitForNetworkIdle?: (timeoutMs: number) => Promise<void>;
       onCursor?: (signal: RsbAutomationCursorSignal) => void;
+      ownerWebContents?: WebContents | null;
     },
   ): Promise<RsbActResult> {
     const emitCursor = (
@@ -2403,17 +2433,10 @@ export class RsbWebviewAutomation {
     ): void => {
       if (!options?.onCursor) return;
       if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-      let zoom = 1;
-      try {
-        const rawZoom = (wc as unknown as { getZoomFactor?: () => number }).getZoomFactor?.();
-        if (typeof rawZoom === 'number' && Number.isFinite(rawZoom) && rawZoom > 0) {
-          zoom = rawZoom;
-        }
-      } catch {
-      }
+      const scale = resolveCursorCoordinateScale(wc, options.ownerWebContents);
       options.onCursor({
-        x: Math.max(0, x * zoom),
-        y: Math.max(0, y * zoom),
+        x: Math.max(0, x * scale),
+        y: Math.max(0, y * scale),
         action,
         ...(pressed !== undefined ? { pressed } : {}),
       });

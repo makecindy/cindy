@@ -893,4 +893,47 @@ describe('RsbWebviewAutomation act', () => {
       pressed: false,
     });
   });
+
+  it('converts cursor coordinates using guestZoom / ownerZoom for host window zoom', async () => {
+    const harness = fakeHarness(async (method) => {
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssVisualViewport: { clientWidth: 800, clientHeight: 600 } };
+      }
+      return {};
+    });
+    (harness.wc as unknown as {
+      getZoomFactor?: () => number;
+      hostWebContents?: { getZoomFactor: () => number; isDestroyed: () => boolean };
+    }).getZoomFactor = () => 1;
+    (harness.wc as unknown as {
+      hostWebContents?: { getZoomFactor: () => number; isDestroyed: () => boolean };
+    }).hostWebContents = {
+      getZoomFactor: () => 1.5,
+      isDestroyed: () => false,
+    };
+
+    const auto = automation();
+    const hostScaledSignals: Array<{ x: number; y: number }> = [];
+    await auto.act('tab-1', harness.wc, { kind: 'clickCoords', x: 300, y: 150 }, {
+      onCursor: (signal) => hostScaledSignals.push({ x: signal.x, y: signal.y }),
+    });
+    expect(hostScaledSignals).toEqual([
+      { x: 200, y: 100 },
+      { x: 200, y: 100 },
+    ]);
+
+    (harness.wc as unknown as { getZoomFactor?: () => number }).getZoomFactor = () => 1.5;
+    const ownerOverrideSignals: Array<{ x: number; y: number }> = [];
+    await auto.act('tab-1', harness.wc, { kind: 'clickCoords', x: 100, y: 200 }, {
+      ownerWebContents: {
+        getZoomFactor: () => 1.25,
+        isDestroyed: () => false,
+      } as unknown as WebContents,
+      onCursor: (signal) => ownerOverrideSignals.push({ x: signal.x, y: signal.y }),
+    });
+    expect(ownerOverrideSignals).toEqual([
+      { x: 120, y: 240 },
+      { x: 120, y: 240 },
+    ]);
+  });
 });

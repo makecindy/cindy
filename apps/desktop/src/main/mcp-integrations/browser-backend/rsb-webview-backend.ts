@@ -21,6 +21,7 @@ import type {
 } from './types.js';
 import {
   assertNonZeroGuestViewport,
+  resolveCursorCoordinateScale,
   RsbWebviewAutomation,
   type RsbAutomationCursorSignal,
 } from './rsb-webview-automation.js';
@@ -54,6 +55,7 @@ export interface RsbWebviewBackendOptions {
   captureTimeoutMs?: number;
   pdfTimeoutMs?: number;
   controlIdleMs?: number;
+  getNativePopupOwnerWebContents?: (webContentsId: number) => WebContents | null;
   platform?: NodeJS.Platform;
   readClipboardText?: () => string;
 }
@@ -166,6 +168,8 @@ export class RsbWebviewBackend implements BrowserBackend {
   private readonly controlledTabBySession = new Map<string, string>();
   private readonly inFlightControlByTab = new Map<string, number>();
   private readonly idleClearTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly tabControlLeases = new Map<string, () => void>();
+  private controlGeneration = 0;
   private cursorSeq = 0;
   private readonly lifecycleAbort = new AbortController();
   private disposing = false;
@@ -1000,6 +1004,7 @@ export class RsbWebviewBackend implements BrowserBackend {
           readClipboardText: this.opts.readClipboardText,
           waitForNetworkIdle: (timeoutMs) => this.network.waitForIdle(wc, { timeoutMs }),
           onCursor: (signal) => this.emitTabCursor(tabId, signal),
+          ownerWebContents: this.resolveOwnerWebContents(wc),
         });
         if (!opening) return actionPromise;
         const outcome = await Promise.race([
@@ -1308,13 +1313,51 @@ export class RsbWebviewBackend implements BrowserBackend {
     );
   }
 
+  private resolveOwnerWebContents(wc: WebContents): WebContents | null {
+    const webviewHost = (
+      wc as unknown as {
+        hostWebContents?: WebContents & { isDestroyed?: () => boolean };
+      }
+    ).hostWebContents;
+    if (
+      webviewHost
+      && (typeof webviewHost.isDestroyed !== 'function' || !webviewHost.isDestroyed())
+    ) {
+      return webviewHost;
+    }
+    return this.opts.getNativePopupOwnerWebContents?.(wc.id) ?? null;
+  }
+
+  private ensureTabRegistryControl(tabId: string): void {
+    if (this.disposing || this.tabControlLeases.has(tabId)) return;
+    if (typeof this.opts.registry.acquireAutomationControlLease === 'function') {
+      this.tabControlLeases.set(tabId, this.opts.registry.acquireAutomationControlLease(tabId));
+      return;
+    }
+    this.opts.registry.setAutomationControl?.(tabId, true);
+    let active = true;
+    this.tabControlLeases.set(tabId, () => {
+      if (!active) return;
+      active = false;
+      this.opts.registry.setAutomationControl?.(tabId, false);
+    });
+  }
+
+  private releaseTabRegistryControl(tabId: string): void {
+    const release = this.tabControlLeases.get(tabId);
+    if (!release) return;
+    this.tabControlLeases.delete(tabId);
+    release();
+  }
+
   clearSessionMarks(sessionId: string): void {
+    if (this.disposing) return;
     const tabId = this.controlledTabBySession.get(sessionId);
     if (!tabId) return;
     this.controlledTabBySession.delete(sessionId);
     if (!this.isTabClaimedByAnySession(tabId) && (this.inFlightControlByTab.get(tabId) ?? 0) === 0) {
       this.clearIdleTimer(tabId);
-      this.opts.registry.setAutomationControl?.(tabId, false);
+      this.releaseTabRegistryControl(tabId);
     }
   }
 
@@ -1347,7 +1390,9 @@ export class RsbWebviewBackend implements BrowserBackend {
   }
 
   private scheduleIdleClear(tabId: string): void {
+    if (this.disposing) return;
     this.clearIdleTimer(tabId);
+    const generation = this.controlGeneration;
     const idleMs = Math.max(0, this.opts.controlIdleMs ?? DEFAULT_CONTROL_IDLE_MS);
     if (idleMs === 0) {
       if ((this.inFlightControlByTab.get(tabId) ?? 0) === 0) {
@@ -1357,6 +1402,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     }
     const timer = setTimeout(() => {
       this.idleClearTimers.delete(tabId);
+      if (this.disposing || generation !== this.controlGeneration) return;
       if ((this.inFlightControlByTab.get(tabId) ?? 0) === 0) {
         this.releaseControlForTab(tabId);
       }
@@ -1373,7 +1419,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     if ((this.inFlightControlByTab.get(tabId) ?? 0) === 0) {
       this.inFlightControlByTab.delete(tabId);
     }
-    this.opts.registry.setAutomationControl?.(tabId, false);
+    this.releaseTabRegistryControl(tabId);
   }
 
   private claimTabControl(
@@ -1381,6 +1427,8 @@ export class RsbWebviewBackend implements BrowserBackend {
     tabId: string,
     holdInFlight: boolean,
   ): () => void {
+    if (this.disposing) return () => undefined;
+    const generation = this.controlGeneration;
     this.clearIdleTimer(tabId);
     if (sessionId) {
       const previousTabId = this.controlledTabBySession.get(sessionId);
@@ -1392,13 +1440,13 @@ export class RsbWebviewBackend implements BrowserBackend {
         && (this.inFlightControlByTab.get(previousTabId) ?? 0) === 0
       ) {
         this.clearIdleTimer(previousTabId);
-        this.opts.registry.setAutomationControl?.(previousTabId, false);
+        this.releaseTabRegistryControl(previousTabId);
       }
     }
     if (holdInFlight) {
       this.inFlightControlByTab.set(tabId, (this.inFlightControlByTab.get(tabId) ?? 0) + 1);
     }
-    this.opts.registry.setAutomationControl?.(tabId, true);
+    this.ensureTabRegistryControl(tabId);
     if (!holdInFlight) {
       if ((this.inFlightControlByTab.get(tabId) ?? 0) === 0) {
         this.scheduleIdleClear(tabId);
@@ -1409,6 +1457,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     return () => {
       if (!active) return;
       active = false;
+      if (this.disposing || generation !== this.controlGeneration) return;
       const remaining = (this.inFlightControlByTab.get(tabId) ?? 1) - 1;
       if (remaining > 0) {
         this.inFlightControlByTab.set(tabId, remaining);
@@ -1417,7 +1466,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       this.inFlightControlByTab.delete(tabId);
       if (!this.isTabClaimedByAnySession(tabId)) {
         this.clearIdleTimer(tabId);
-        this.opts.registry.setAutomationControl?.(tabId, false);
+        this.releaseTabRegistryControl(tabId);
       } else {
         this.scheduleIdleClear(tabId);
       }
@@ -1425,21 +1474,20 @@ export class RsbWebviewBackend implements BrowserBackend {
   }
 
   private clearAllControlStates(): void {
-    const tabIds = new Set<string>([
-      ...this.controlledTabBySession.values(),
-      ...this.inFlightControlByTab.keys(),
-      ...this.idleClearTimers.keys(),
-    ]);
+    this.controlGeneration += 1;
     for (const timer of this.idleClearTimers.values()) clearTimeout(timer);
     this.idleClearTimers.clear();
     this.controlledTabBySession.clear();
     this.inFlightControlByTab.clear();
-    for (const tabId of tabIds) {
-      this.opts.registry.setAutomationControl?.(tabId, false);
+    const leases = [...this.tabControlLeases.values()];
+    this.tabControlLeases.clear();
+    for (const release of leases) {
+      release();
     }
   }
 
   private emitTabCursor(tabId: string, signal: RsbAutomationCursorSignal): void {
+    if (this.disposing || !this.tabControlLeases.has(tabId)) return;
     this.opts.registry.emitAutomationCursor?.(tabId, {
       ...signal,
       seq: (this.cursorSeq += 1),
@@ -1455,17 +1503,10 @@ export class RsbWebviewBackend implements BrowserBackend {
     pressed: boolean,
   ): void {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-    let zoom = 1;
-    try {
-      const rawZoom = (wc as unknown as { getZoomFactor?: () => number }).getZoomFactor?.();
-      if (typeof rawZoom === 'number' && Number.isFinite(rawZoom) && rawZoom > 0) {
-        zoom = rawZoom;
-      }
-    } catch {
-    }
+    const scale = resolveCursorCoordinateScale(wc, this.resolveOwnerWebContents(wc));
     this.emitTabCursor(tabId, {
-      x: Math.max(0, x * zoom),
-      y: Math.max(0, y * zoom),
+      x: Math.max(0, x * scale),
+      y: Math.max(0, y * scale),
       action,
       pressed,
     });

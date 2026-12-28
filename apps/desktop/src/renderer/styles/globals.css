@@ -3815,11 +3815,17 @@ html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy
   margin-left: -2.5px;
   margin-top: -2.5px;
   transform-origin: 2.5px 2.5px;
-  filter: drop-shadow(0 2px 6px color-mix(in srgb, var(--text-primary) 28%, transparent));
 }
 
 .rsb-browser-agent-cursor--pressed .rsb-browser-agent-cursor-pointer {
   transform: scale(0.9);
+}
+
+.rsb-browser-agent-cursor-outline {
+  fill: none;
+  stroke: color-mix(in srgb, var(--text-primary) 28%, transparent);
+  stroke-width: 4.5;
+  stroke-linejoin: round;
 }
 
 .rsb-browser-agent-cursor-shape {
@@ -3904,8 +3910,9 @@ html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy
     forced-color-adjust: none;
   }
 
-  .rsb-browser-agent-cursor-pointer {
-    filter: none;
+  .rsb-browser-agent-cursor-outline {
+    stroke: Canvas;
+    forced-color-adjust: none;
   }
 
   .rsb-browser-agent-cursor-shape {

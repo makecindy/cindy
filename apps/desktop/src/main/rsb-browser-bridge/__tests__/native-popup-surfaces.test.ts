@@ -399,4 +399,86 @@ describe('main-owned RSB native popup surfaces', () => {
     const close = electronMocks.handlers.get(RSB_NATIVE_POPUP_CLOSE_CHANNEL)!;
     expect(close({ sender: host }, { surfaceId })).toEqual({ ok: true });
   });
+
+  it('composites automation glow and zoom-mapped cursor above native popup views and cleans up on release', async () => {
+    const feedbackListeners = new Set<(event: unknown) => void>();
+    let controlled = false;
+    const feedbackRegistry = {
+      ...registry,
+      isAutomationControlled: vi.fn((tabId: string) => controlled && tabId === 'tab-popup'),
+      onAutomationFeedback: vi.fn((listener: (event: unknown) => void) => {
+        feedbackListeners.add(listener);
+        return () => feedbackListeners.delete(listener);
+      }),
+    };
+    registerRsbNativePopupSurfaceIpc(feedbackRegistry as never);
+
+    const host = makeContents(1);
+    host.getZoomFactor = () => 1.5;
+    const popup = makeContents(42) as ReturnType<typeof makeContents> & {
+      insertCSS: ReturnType<typeof vi.fn>;
+      removeInsertedCSS: ReturnType<typeof vi.fn>;
+      executeJavaScript: ReturnType<typeof vi.fn>;
+    };
+    popup.getZoomFactor = () => 1;
+    let resolveCss: ((key: string) => void) | null = null;
+    popup.insertCSS = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveCss = resolve;
+        }),
+    );
+    popup.removeInsertedCSS = vi.fn(async () => undefined);
+    popup.executeJavaScript = vi.fn(async () => undefined);
+
+    electronMocks.windows.set(host, makeWindow());
+    const surfaceId = createRsbNativePopupSurface(host as never, popup as never)!;
+    const claim = electronMocks.handlers.get(RSB_NATIVE_POPUP_CLAIM_CHANNEL)!;
+    await claim({ sender: host }, { surfaceId, sessionId: 'session-a', tabId: 'tab-popup' });
+
+    controlled = true;
+    for (const listener of feedbackListeners) {
+      listener({ kind: 'control-state', tabId: 'tab-popup', active: true });
+    }
+    expect(popup.insertCSS).toHaveBeenCalledTimes(1);
+    expect(popup.insertCSS.mock.calls[0][0]).toContain('__cindy-rsb-agent-feedback__');
+    expect(popup.executeJavaScript).toHaveBeenCalledTimes(1);
+
+    for (const listener of feedbackListeners) {
+      listener({
+        kind: 'cursor',
+        tabId: 'tab-popup',
+        cursor: { x: 200, y: 100, action: 'click', pressed: true, seq: 1 },
+      });
+    }
+    expect(popup.insertCSS).toHaveBeenCalledTimes(1);
+    const cursorScript = popup.executeJavaScript.mock.calls[1][0] as string;
+    expect(cursorScript).toContain('"x":300');
+    expect(cursorScript).toContain('"y":150');
+    expect(cursorScript).not.toContain('innerHTML');
+
+    resolveCss!('css-key-1');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    popup.emit('did-start-navigation', {}, 'https://accounts.example.test/next', false, true);
+    popup.emit('dom-ready');
+    expect(popup.insertCSS).toHaveBeenCalledTimes(2);
+    const navCssResolve = resolveCss!;
+
+    for (const listener of feedbackListeners) {
+      listener({ kind: 'cursor-clear', tabId: 'tab-popup' });
+    }
+    expect(popup.executeJavaScript.mock.calls.at(-1)?.[0]).toContain('__cindy-rsb-agent-cursor-layer__');
+
+    controlled = false;
+    for (const listener of feedbackListeners) {
+      listener({ kind: 'control-state', tabId: 'tab-popup', active: false });
+    }
+    navCssResolve('css-key-stale');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(popup.removeInsertedCSS).toHaveBeenCalledWith('css-key-stale');
+    expect(popup.executeJavaScript.mock.calls.at(-1)?.[0]).toContain('root.remove()');
+  });
 });

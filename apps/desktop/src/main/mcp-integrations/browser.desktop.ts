@@ -10,6 +10,7 @@ import { browserExperienceStore } from '../browser-recipes/experience.js';
 import * as writer from '../browser-recipes/writer.desktop.js';
 import { RsbWebviewBackend } from './browser-backend/rsb-webview-backend.js';
 import { getRsbBrowserBridge } from '../rsb-browser-bridge/index.js';
+import { getRsbNativePopupOwnerWebContents } from '../rsb-browser-bridge/native-popup-surfaces.js';
 import { getActiveRsbSessionId, setActiveRsbSessionId } from '../rsb-browser-bridge/active-session.js';
 import type { AdditionalListHost } from '../rsb-browser-bridge/renderer-bridge.js';
 import type { RsbBrowserBridgeTabOp } from '../../shared/rsbBrowserBridge.js';
@@ -31,6 +32,7 @@ export function setIsDetachedForBackend(impl: typeof isDetached) { isDetached = 
 export function createDesktopEmbeddedBackend(resolveUploadRoots: (sessionId: string) => Promise<string[]>) {
   return new RsbWebviewBackend({ registry: getRsbBrowserBridge(),
     getActiveSessionId: () => getActiveRsbSessionId(), artifactRoot: () => nodePath.join(app.getPath('temp'), 'cindy-browser-artifacts'),
+    getNativePopupOwnerWebContents: getRsbNativePopupOwnerWebContents,
     readClipboardText: () => clipboard.readText(),
     resolveUploadRoots, bridge: { getHostWebContents: op => mainWindowAccessor(op), getAdditionalListHostsForSession: id => additionalListHostsAccessor(id), ensureHost: id => ensureHost(id), isDetached: () => isDetached(), logger }, logger });
 }

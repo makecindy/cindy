@@ -3249,6 +3249,7 @@ describe('RsbWebviewBackend — automation visual feedback lifecycle', () => {
   const withDestroyedLifecycle = (wc: ReturnType<typeof fakeWc>) => {
     let attached = false;
     return Object.assign(wc, {
+      on: vi.fn(),
       once: vi.fn(),
       removeListener: vi.fn(),
       executeJavaScript: vi.fn(async () => ({ ok: true })),
@@ -3374,5 +3375,154 @@ describe('RsbWebviewBackend — automation visual feedback lifecycle', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('invalidates lingering control releasers on dispose so replacement backend keeps glow and cursor events', async () => {
+    let releaseDelayedClick: (() => void) | null = null;
+    const wc = withDestroyedLifecycle(fakeWc({ url: 'https://recovery.test' }));
+    let firstClickBlocked = false;
+    wc.executeJavaScript = vi.fn(async () => {
+      if (!firstClickBlocked) {
+        firstClickBlocked = true;
+        await new Promise<void>((resolve) => {
+          releaseDelayedClick = resolve;
+        });
+      }
+      return { ok: true };
+    });
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => (id === 101 ? (wc as unknown as WebContents) : null),
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't1', webContentsId: 101 });
+
+    const firstBackend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      disposeGraceMs: 0,
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    const pendingCall = firstBackend.call({
+      action: 'act',
+      __mcpSessionId: 's1',
+      targetId: 't1',
+      request: { kind: 'clickCoords', x: 50, y: 60 },
+    } as never);
+    await vi.waitFor(() => expect(releaseDelayedClick).not.toBeNull());
+
+    await firstBackend.dispose();
+    expect(realRegistry.isAutomationControlled('t1')).toBe(false);
+
+    const replacementEvents: unknown[] = [];
+    realRegistry.onAutomationFeedback((event) => replacementEvents.push(event));
+
+    const replacementBackend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    await replacementBackend.call({
+      action: 'navigate',
+      __mcpSessionId: 's1',
+      targetId: 't1',
+      url: 'https://replacement.test',
+    } as never);
+    expect(realRegistry.isAutomationControlled('t1')).toBe(true);
+
+    releaseDelayedClick!();
+    await pendingCall;
+
+    expect(realRegistry.isAutomationControlled('t1')).toBe(true);
+
+    await replacementBackend.call({
+      action: 'act',
+      __mcpSessionId: 's1',
+      targetId: 't1',
+      request: { kind: 'clickCoords', x: 80, y: 90 },
+    } as never);
+    expect(replacementEvents).toContainEqual(
+      expect.objectContaining({
+        kind: 'cursor',
+        tabId: 't1',
+        cursor: expect.objectContaining({ x: 80, y: 90, action: 'click', pressed: true }),
+      }),
+    );
+
+    await replacementBackend.dispose();
+  });
+
+  it('scales recipe mouse cursor coordinates by guestZoom / ownerZoom including native popup owners', async () => {
+    const wc = withDestroyedLifecycle(fakeWc({ url: 'https://recipe.test' }));
+    Object.assign(wc, {
+      id: 202,
+      getZoomFactor: () => 1.5,
+    });
+    (wc as unknown as { debugger: { sendCommand: ReturnType<typeof vi.fn> } }).debugger.sendCommand = vi.fn(
+      async (method: string) => {
+        if (method === 'Page.getLayoutMetrics') {
+          return { cssVisualViewport: { clientWidth: 800, clientHeight: 600 } };
+        }
+        return {};
+      },
+    );
+    const ownerWc = {
+      id: 1,
+      getZoomFactor: () => 1.25,
+      isDestroyed: () => false,
+    } as unknown as WebContents;
+
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => (id === 202 ? (wc as unknown as WebContents) : null),
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't-popup', webContentsId: 202 });
+
+    const events: unknown[] = [];
+    realRegistry.onAutomationFeedback((event) => events.push(event));
+
+    const backend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      getNativePopupOwnerWebContents: (id) => (id === 202 ? ownerWc : null),
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    const beginRes = await backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-popup',
+      recipeCommand: { method: 'Cindy.begin' },
+    } as never);
+    expect(beginRes.ok).toBe(true);
+    const recipeSessionId = (beginRes.data as { sessionId: string }).sessionId;
+
+    const clickRes = await backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-popup',
+      recipeCommand: {
+        sessionId: recipeSessionId,
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mousePressed', x: 100, y: 200 },
+      },
+    } as never);
+    expect(clickRes.ok).toBe(true);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        kind: 'cursor',
+        tabId: 't-popup',
+        cursor: expect.objectContaining({ x: 120, y: 240, action: 'click', pressed: true }),
+      }),
+    );
+
+    await backend.dispose();
   });
 });

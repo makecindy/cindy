@@ -9,6 +9,7 @@ export interface BrowserAutomationOverlayProps {
   controlled: boolean;
   cursor: RsbBrowserAutomationCursorEvent | null;
   slotRef?: RefObject<HTMLDivElement | null>;
+  nativeSurface?: boolean;
 }
 
 function clampCoordinate(value: number, maxSize: number): number {
@@ -22,10 +23,19 @@ export function BrowserAutomationOverlay({
   controlled,
   cursor,
   slotRef,
+  nativeSurface = false,
 }: BrowserAutomationOverlayProps) {
   const { t } = useTranslation();
 
   if (!visible || !controlled) return null;
+
+  if (nativeSurface) {
+    return (
+      <span className="sr-only" role="status" aria-live="polite">
+        {t('rightSidebar.browser.agentControlling')}
+      </span>
+    );
+  }
 
   const slotWidth = slotRef?.current?.clientWidth ?? 0;
   const slotHeight = slotRef?.current?.clientHeight ?? 0;
@@ -83,6 +93,10 @@ export function BrowserAutomationOverlay({
               aria-hidden="true"
               className="rsb-browser-agent-cursor-pointer pointer-events-none block"
             >
+              <path
+                d="M2.5 2.5L11.2 28.2L15.1 18.6L24.8 14.8L2.5 2.5Z"
+                className="rsb-browser-agent-cursor-outline"
+              />
               <path
                 d="M2.5 2.5L11.2 28.2L15.1 18.6L24.8 14.8L2.5 2.5Z"
                 className="rsb-browser-agent-cursor-shape"

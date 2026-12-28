@@ -414,4 +414,34 @@ describe('TabRegistry — pin set', () => {
       { event: { kind: 'control-state', tabId: 't1', active: false }, hadWebContents: true },
     ]);
   });
+
+  it('scopes automation control leases independently across overlapping owners', () => {
+    const { registry, wcMap } = buildRegistry();
+    wcMap.set(101, fakeWc(101));
+    registry.report({ sessionId: 's1', tabId: 't1', webContentsId: 101 });
+
+    const seen: unknown[] = [];
+    registry.onAutomationFeedback((event) => seen.push(event));
+
+    const releaseFirst = registry.acquireAutomationControlLease('t1');
+    const releaseSecond = registry.acquireAutomationControlLease('t1');
+    expect(registry.isAutomationControlled('t1')).toBe(true);
+
+    releaseFirst();
+    releaseFirst();
+    expect(registry.isAutomationControlled('t1')).toBe(true);
+
+    registry.emitAutomationCursor('t1', { x: 24, y: 48, action: 'click', pressed: true, seq: 1 });
+    releaseSecond();
+    expect(registry.isAutomationControlled('t1')).toBe(false);
+    expect(seen).toEqual([
+      { kind: 'control-state', tabId: 't1', active: true },
+      {
+        kind: 'cursor',
+        tabId: 't1',
+        cursor: { x: 24, y: 48, action: 'click', pressed: true, seq: 1 },
+      },
+      { kind: 'control-state', tabId: 't1', active: false },
+    ]);
+  });
 });
