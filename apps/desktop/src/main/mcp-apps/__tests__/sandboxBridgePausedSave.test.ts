@@ -49,10 +49,10 @@ function wrapper() {
     closeRetained: () => receive({ source: parent, data: { type: 'cindy:sandbox-close-retained' } }),
     fromPage: (data: object) => receive({ source: frame.contentWindow, origin: resourceOrigin, data }),
     forwarded: () => requests().filter(input => input.op === 'message').map(input => input.message),
-    async acknowledge() {
+    async acknowledge(body: unknown = {}) {
       for (const request of requests()) if (request.op === 'message' && !answered.has(request.index)) {
         answered.add(request.index);
-        pending[request.index](Response.json({}));
+        pending[request.index](Response.json(body));
       }
       await vi.advanceTimersByTimeAsync(0);
     },
@@ -272,4 +272,64 @@ it.each(['result', 'error', 'replacement'])('does not cancel a previous save aft
   await f.poll([{ seq: 2, generation: ending === 'replacement' ? 1 : 0, message: teardown }]);
   expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith(teardown, resourceOrigin);
   expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalledWith(unavailable(100), resourceOrigin);
+});
+
+it.each(sdks)('relays a busy save receipt returned with the resumed POST from the %s SDK', async (_, load) => {
+  const f = wrapper();
+  const state = load()(page(f), { version: 1, note: 'initial' });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const first = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 100, params: { state: { version: 1, note: 'first' } } };
+  const busy = { jsonrpc: '2.0', id: 100, error: { code: -32000, message: 'MCP_APP_HOST_BUSY' } };
+  state.set(first.params.state);
+  await vi.advanceTimersByTimeAsync(99);
+  f.pause(true);
+  await vi.advanceTimersByTimeAsync(500);
+  f.pause(false);
+  expect(f.forwarded()).toEqual([first]);
+  await f.acknowledge({ reply: busy });
+  expect(f.frame.contentWindow.postMessage).toHaveBeenCalledWith(busy, resourceOrigin);
+  await vi.advanceTimersByTimeAsync(30_000);
+  state.set({ version: 1, note: 'after busy' });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(f.forwarded()).toEqual([first, {
+    jsonrpc: '2.0', method: 'cindy/view-state/set', id: 101, params: { state: { version: 1, note: 'after busy' } },
+  }]);
+  expect(warn).toHaveBeenCalledWith('VIEW_STATE_SAVE_FAILED');
+});
+
+it.each(sdks)('keeps a delayed save arriving after retained close before teardown from the %s SDK', async (_, load) => {
+  const f = wrapper();
+  const state = load()(page(f), { version: 1, note: 'initial' });
+  const save = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 100, params: { state: { version: 1, note: 'late' } } };
+  const teardown = { jsonrpc: '2.0', method: 'ui/resource-teardown', id: 41, params: {} };
+  state.set(save.params.state);
+  await vi.advanceTimersByTimeAsync(99);
+  f.pause(true);
+  await vi.advanceTimersByTimeAsync(391);
+  f.closeRetained();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(f.forwarded()).toEqual([]);
+  await f.poll([{ seq: 1, message: teardown }]);
+  expect(f.forwarded()).toEqual([save]);
+  await f.acknowledge();
+  await f.poll([{ seq: 2, message: { jsonrpc: '2.0', id: 100, result: {} } }]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.forwarded()).toEqual([save, { jsonrpc: '2.0', id: 41, result: {} }]);
+});
+
+it.each(sdks)('holds a save queued behind the handshake receipt when the window pauses from the %s SDK', async (_, load) => {
+  const f = wrapper();
+  const state = load()(page(f), { version: 1, note: 'initial' });
+  const initialized = { jsonrpc: '2.0', method: 'ui/notifications/initialized' };
+  const save = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 100, params: { state: { version: 1, note: 'queued' } } };
+  f.fromPage(initialized);
+  expect(f.forwarded()).toEqual([initialized]);
+  state.set(save.params.state);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(f.forwarded()).toEqual([initialized]);
+  f.pause(true);
+  await f.acknowledge();
+  expect(f.forwarded()).toEqual([initialized]);
+  f.pause(false);
+  expect(f.forwarded()).toEqual([initialized, save]);
 });

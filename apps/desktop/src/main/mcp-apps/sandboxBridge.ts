@@ -77,7 +77,9 @@ const releaseSaves=()=>{
   if(finalSaveId!==undefined)return;
   finalSaveId=save.message.id;
  }
- void forwardMessage(save.message).catch(fail);
+ void forwardMessage(save.message).then(receipt=>{
+  if(receipt?.reply&&!stopped&&save.generation===generation)relay(receipt.reply);
+ },fail);
 };
 const deliverPendingTeardown=()=>{
  const reply=pendingTeardown;
@@ -153,7 +155,11 @@ window.addEventListener('message',event=>{
  }
  if(!message||message.jsonrpc!=='2.0'||typeof message.method==='string'&&message.method.startsWith('ui/notifications/sandbox-'))return;
  if(closingRetained){
-  if(teardownId===undefined||!('id' in message))return;
+  if(teardownId===undefined){
+   if(!pausedSave&&viewStateSave(message))pausedSave={message,generation};
+   return;
+  }
+  if(!('id' in message))return;
   if(typeof message.method==='string'){
    if(finalSaveId!==undefined||!['cindy/view-state/set','ui/set-view-state'].includes(message.method))return;
    finalSaveId=message.id;
@@ -187,7 +193,15 @@ window.addEventListener('message',event=>{
  const current=generation;
  const handshake=message.method==='ui/initialize'||message.method==='${mcpAppSandboxNotice.initialized}';
  const send=async()=>{
-  if(stopped||windowPaused||!handshake&&generation!==current)return;
+  if(stopped||!handshake&&generation!==current)return;
+  if(windowPaused){
+   if(viewStateSave(message)){
+    if(!pausedSave)pausedSave={message,generation};
+    else rejectUnavailable(message.id);
+    releaseSaves();
+   }
+   return;
+  }
   if(initialized&&message.method==='tools/call'&&initialToolId===undefined&&
      (Number.isSafeInteger(message.id)||typeof message.id==='string'&&message.id.length<=128)&&
      (firstToolStartUntil===undefined||performance.now()<firstToolStartUntil)){
