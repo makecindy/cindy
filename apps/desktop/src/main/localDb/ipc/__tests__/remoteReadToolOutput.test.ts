@@ -421,11 +421,14 @@ describe('recovered remote tool output', () => {
       it('stays as stored when live output is recovered again', async () => {
         const events = engineEvents(engine, output);
         await saveLive(engine, events);
-        expect(results()).toEqual([output]);
+        expect(outcomes()).toEqual([outcome(output, false)]);
+        const saved = Number(resultWrites());
         await recover(engine, [events]);
-        expect(results()).toEqual([output]);
+        expect(outcomes()).toEqual([outcome(output, false)]);
+        expect(resultWrites()).toBe(saved + 1);
         await recover(engine, events.map((event) => [event]));
-        expect(results()).toEqual([output]);
+        expect(outcomes()).toEqual([outcome(output, false)]);
+        expect(resultWrites()).toBe(saved + 2);
         expect(await reopened()).toEqual({ desktop: output, phone: output });
       });
 
@@ -452,6 +455,13 @@ describe('recovered remote tool output', () => {
       expect(results()).toEqual([label]);
       expect(await reopened()).toEqual({ desktop: label, phone: label });
     });
+  });
+
+  it('clears an earlier outcome when the same output is reported again without one', async () => {
+    liveRow('1e3', { toolResultIsError: false });
+    await recover('pi', [[{ type: 'tool_result_full', data: { toolUseId: 'call', fullText: '1e3' } }]]);
+    expect(outcomes()).toEqual([outcome('1e3', null)]);
+    expect(resultWrites()).toBe(2);
   });
 
   it('keeps output that looks like JSON when a summary covers several calls', async () => {
