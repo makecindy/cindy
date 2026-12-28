@@ -63,9 +63,9 @@ export function undecodedShellText(): string {
   return '$CINDY_UNDECODED_TEXT';
 }
 
-export function decodeShellQuotes(command: string): string {
+export function decodeShellQuotes(command: string, newline = '\n'): string {
   const escapes = new Map([
-    ['n', '\n'], ['t', '\t'], ['r', '\r'], ['a', '\x07'], ['b', '\b'], ['e', '\x1b'], ['E', '\x1b'], ['f', '\f'],
+    ['n', newline], ['t', '\t'], ['r', '\r'], ['a', '\x07'], ['b', '\b'], ['e', '\x1b'], ['E', '\x1b'], ['f', '\f'],
     ['v', '\v'], ['\\', '\\'], ["'", "'"], ['x27', "'"], ['"', '"'], ['?', '?'],
   ]);
   const wrap = (text: string, quote: string): string => quote + text + quote;

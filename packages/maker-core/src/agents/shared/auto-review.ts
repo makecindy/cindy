@@ -1801,7 +1801,21 @@ const MAX_EXEC_REVIEW_DEPTH = 6;
 function runsNestedShell(tokens: readonly string[]): boolean {
   const program = executableName(tokens[0] ?? '');
   if (SAFE_READONLY_BINS.has(program) && program !== 'find') return false;
-  return tokens.some((_token, index) => shellCommandPayload(tokens.slice(index)) !== null);
+  let readsShellOptions = false;
+  for (const token of tokens) {
+    if (token === '--') readsShellOptions = false;
+    else if (readsShellOptions && /^(?:--command(?:=.*)?|-[^-]*c[^-]*)$/s.test(token)) return true;
+    else if (SHELL_EXECUTORS.has(executableName(token))) readsShellOptions = true;
+  }
+  return false;
+}
+
+function onlyPrintsOrReads(command: string): boolean {
+  return !command.includes('#') && splitExecutableSegments(command).every(({ text, separatorAfter }) => {
+    const program = tokenize(text)[0] ?? '';
+    return (program === 'printf' || (SAFE_READONLY_BINS.has(program) && program !== 'find'))
+      && separatorAfter !== 'pipe' && !segmentHasSideEffectRedirectOrSubstitution(text);
+  });
 }
 
 function readNestedShellText(command: string): string {
@@ -1824,7 +1838,10 @@ function readNestedShellText(command: string): string {
 function shellQuoteReadings(command: string, opts?: ShellQuoteOptions): string[] {
   const readings = new Set(alternateDollarQuoteReadings(command, opts));
   const decoded = decodeShellQuotes(command);
-  if (decoded.includes('\\')) {
+  if (decoded !== command && onlyPrintsOrReads(command)) {
+    readings.delete(decoded);
+    readings.add(decodeShellQuotes(command, ' '));
+  } else if (decoded.includes('\\')) {
     readings.delete(decoded);
     readings.add(readNestedShellText(decoded));
   }

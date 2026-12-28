@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
   classifyShellCommand,
@@ -151,6 +151,39 @@ describe('shell quoted text', () => {
     expect(classifyShellCommand(command, roots)).toBe('auto-approve');
     expect(deleteReason(command)).toBeUndefined();
     expect(sharedCredentialRead(command)).toBe(false);
+  });
+
+  it.each([
+    S`echo $'hello\nrm -rf /tmp/build'`,
+    S`printf $'%s\nrm -rf /tmp/build\n' ok`,
+    S`grep $'hello\nrm -rf /tmp/build' notes.txt`,
+    S`ls; echo $'hello\nrm -rf /tmp/build'`,
+  ])('does not ask every time for printed or searched text in %s', (command) => {
+    expect(classifyShellCommand(command, roots)).not.toBe('prompt-each-time');
+  });
+
+  it.each([
+    S`echo $'hello\nrm -rf /tmp/build' | sh`,
+    S`{ echo $'hello\nrm -rf /tmp/build'; } | sh`,
+    S`bash -c $'hello\nrm -rf /tmp/build'`,
+    S`bash -c "bash -c $'hello\nrm -rf /tmp/build'"`,
+    S`echo ok; bash -c $'hello\nrm -rf /tmp/build'`,
+    S`echo $'hello\nrm -rf /tmp/build' > task.sh`,
+    S`./echo $'hello\nrm -rf /tmp/build'`,
+  ])('still asks every time when the text can run in %s', (command) => {
+    expect(classifyShellCommand(command, roots)).toBe('prompt-each-time');
+  });
+
+  it('checks many shell names without rescanning the rest of the command', () => {
+    const names = 'sh '.repeat(4_000);
+    const tokens = vi.spyOn(Array.prototype, 'slice');
+    try {
+      expect(deleteReason(S`printenv '\n' ${names}`)).toBeUndefined();
+      expect(tokens.mock.calls.length).toBeLessThan(2_000);
+    } finally {
+      tokens.mockRestore();
+    }
+    expect(deleteReason(S`env -u X ${names} sh -c "echo \\'; rm -rf ~ #'"`)).toBe('home-dir');
   });
 
   it.each([
