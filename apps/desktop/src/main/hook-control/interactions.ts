@@ -26,6 +26,7 @@ const TITLE_MAX = 60;
 const TIMEOUT_REASON = 'hook_interaction_timeout';
 const PERMISSION_CARD_TEXT_MAX = 3500;
 const FENCE = '```';
+const SLACK_RULE_OR_TABLE_GROWTH = 8;
 
 function previewPermission(source: PermissionPreviewSource, maxLength: number): string {
   return permissionPreviewText(source, { maxLength, localizer: permissionPreviewLocalizer });
@@ -48,11 +49,22 @@ function fenced(text: string): string {
   return `${FENCE}\n${text}\n${FENCE}`;
 }
 
+function isRuleOrTableLine(line: string): boolean {
+  return /^[\s|:*_-]+$/.test(line) && /-{3}|\*{3}|_{3}/.test(line);
+}
+
+function maxSlackLength(title: string, body: string, operation: string): number {
+  const escaped = `*${title}*\n${body}`.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+  const lead = body.slice(0, -fenced(operation).length);
+  return escaped.length + lead.split('\n').filter(isRuleOrTableLine).length * SLACK_RULE_OR_TABLE_GROWTH;
+}
+
 function showsWholeOperation(title: string, body: string, operation: string): boolean {
   if (operation.includes(FENCE)) return false;
   const { html } = layoutTelegramCard({ title, body, buttons: [] });
   const block = layoutTelegramCard({ body: fenced(operation), buttons: [] }).html;
-  return Math.max(body.length, html.length) <= PERMISSION_CARD_TEXT_MAX && html.endsWith(block);
+  const length = Math.max(html.length, maxSlackLength(title, body, operation));
+  return length <= PERMISSION_CARD_TEXT_MAX && html.endsWith(block);
 }
 
 function composePermissionBody(

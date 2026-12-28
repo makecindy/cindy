@@ -284,6 +284,23 @@ describe('permission 卡片完整、原样显示操作内容', () => {
     expect(card.body).toContain('\n清理构建产物\n工具：`Bash`\n```\n');
   });
 
+  it.each([
+    ['横线分隔线', '---\n'.repeat(100), 'x'.repeat(2900)],
+    ['星号分隔线', ' *** \n'.repeat(100), 'x'.repeat(2700)],
+    ['单列表格', '|\n|---\n\n'.repeat(150), 'x'.repeat(2000)],
+    ['本机图片引用加实体符号', '![a](xdt-image://session/a.png)\n'.repeat(60), '&'.repeat(480)],
+  ])('说明里有很多%s：Slack 排版后放不下时不能批准', (_name, description, command) => {
+    const { card } = compose(command, { description });
+    expect(card.buttons.map((button) => button.id)).toEqual(['perm:deny']);
+    expect(card.body.startsWith('这里没有完整显示')).toBe(true);
+    expect(card.body.endsWith('\n```')).toBe(true);
+  });
+
+  it('少量分隔线，以及操作内容自己的分隔线，不影响批准', () => {
+    const command = `${'---\n'.repeat(800)}echo done`;
+    expect(ids(compose(command, { description: '说明\n---' }))).toContain('perm:allow');
+  });
+
   it('说明里的代码块标记不影响后面的操作内容', () => {
     const composed = compose('ls -la\npwd', { description: '说明\n```' });
     expect(composed.card.body.match(/```/g)).toHaveLength(2);
