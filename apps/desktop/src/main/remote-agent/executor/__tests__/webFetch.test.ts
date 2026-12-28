@@ -79,6 +79,37 @@ describe('htmlToText', () => {
     expect(htmlToText('<title>The <script> tag</title><p>after</p>')).toEqual({ title: 'The tag', text: 'after' });
   });
 
+  it('reads complete attributes before looking for hidden elements', () => {
+    for (const attributes of [
+      'title="The <script> tag"',
+      "title='a > b <!-- <style>'",
+      'id=x data-example=<template',
+      'id=abc"def',
+      'title="unfinished',
+    ]) {
+      expect(htmlToText(`<div ${attributes}>Article</div><p>Tail</p>`).text).toBe('Article\n\nTail');
+    }
+    expect(htmlToText('<a href="#<b>section</b>">Section</a>').text).toBe('Section');
+    expect(htmlToText('<p>Use &lt;script&gt; here</p>').text).toBe('Use <script> here');
+  });
+
+  it('tracks nested templates without interpreting text children as markup', () => {
+    for (const name of ['script', 'style', 'textarea', 'title', 'noscript', 'iframe', 'xmp', 'noembed']) {
+      const child = `<${name}>const open = "<!--";</${name}>`;
+      expect(htmlToText(`<template>${child}</template><p>Article</p>`).text).toBe('Article');
+      expect(htmlToText(`<template><template>${child}</template>hidden</template>Tail`).text).toBe('Tail');
+    }
+    expect(htmlToText('<textarea><script> example</textarea><p>Tail</p>').text).toBe('<script> example\nTail');
+    expect(htmlToText('<template><script>"</template>"</script>hidden</template>Tail').text).toBe('Tail');
+  });
+
+  it('respects CDATA and self-closing elements throughout XHTML', () => {
+    const script = '<script><![CDATA[const s = "<!--<script>";]]></script>';
+    expect(htmlToText(`${script}<p>Article</p>`, undefined, true).text).toBe('Article');
+    const nested = '<template><script/><style><![CDATA[</template>]]></style></template>';
+    expect(htmlToText(`${nested}Article<script/>Tail<script>hidden</script>`, undefined, true).text).toBe('ArticleTail');
+  });
+
   it('keeps unfinished scripts, styles, templates and comments out of the text', () => {
     for (const open of ['<script>', '<script src="x">', '<style>', '<template>', '<!--', '<SCRIPT\n']) {
       expect(htmlToText(`<p>before</p>${open} secret <b>secret</b>`).text).toBe('before');
@@ -99,6 +130,9 @@ describe('htmlToText', () => {
       `${fill('<p')}<a>`,
       `<pre>${fill(' ')}x</pre>`,
       fill('<a href="http://[&lt;">'),
+      fill('<div title="a > b">'),
+      fill('<div title="unfinished>'),
+      fill('<template><template><script>ok</script></template></template>'),
       fill('\u0001'),
       `<pre>${fill('x')}</pre>${fill('\u00040\u0004')}`,
       fill(`<a href="//${Array.from({ length: 5_000 }, (_, index) => String.fromCharCode(0x4e00 + index)).join('')}/">x</a>`),

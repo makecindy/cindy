@@ -161,8 +161,8 @@ function replaceElements(html: string, name: 'head' | 'title' | 'pre', render: (
   return out + html.slice(kept);
 }
 
-const HIDDEN_OR_TITLE = /<!--|<(script|style|noscript|template|svg|iframe|object|canvas|math|title)(?=[\s/>]|$)/gi;
-const RAW_TEXT_ELEMENTS = new Set(['style', 'iframe', 'noscript', 'title']);
+const HIDDEN_ELEMENTS = new Set(['script', 'style', 'noscript', 'template', 'svg', 'iframe', 'object', 'canvas', 'math']);
+const RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'iframe', 'noscript', 'title', 'textarea', 'xmp', 'noembed']);
 const HIDDEN_WHEN_UNCLOSED = new Set(['script', 'style', 'template']);
 
 function commentEnd(html: string, start: number): number {
@@ -197,49 +197,84 @@ function scriptClose(html: string, from: number): number {
   return -1;
 }
 
-function elementClose(html: string, name: string, from: number): number {
-  if (name === 'script') return scriptClose(html, from);
-  const marker = new RegExp(`${RAW_TEXT_ELEMENTS.has(name) ? '' : '<!--|'}</${name}(?=[\\s/>]|$)`, 'gi');
-  marker.lastIndex = from;
-  for (let match = marker.exec(html); match; match = marker.exec(html)) {
-    if (match[0] !== '<!--') return match.index;
-    const end = commentEnd(html, match.index);
-    if (end < 0) return -1;
-    marker.lastIndex = end;
+function tagEnd(html: string, from: number): number {
+  const boundary = />|=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^\t\n\f\r >]*)/g;
+  boundary.lastIndex = from;
+  for (let part = boundary.exec(html); part; part = boundary.exec(html)) {
+    if (part[0] === '>') return boundary.lastIndex;
   }
-  return -1;
+  return html.length;
+}
+
+function escapeAngles(value: string): string {
+  return value.replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function dropHidden(html: string, xhtml: boolean): string {
-  const opening = new RegExp(HIDDEN_OR_TITLE);
-  const unclosed = new Set<string>();
-  let out = '';
+  const marker = /<!--|<!\[CDATA\[|<(\/?)([a-zA-Z][^\t\n\f\r />]*)/g;
+  const output: string[] = [];
+  const openings = new Map<string, number[]>();
   let kept = 0;
-  for (let match = opening.exec(html); match; match = opening.exec(html)) {
-    const name = match[1]?.toLowerCase();
-    if (!name) {
-      out += `${html.slice(kept, match.index)} `;
-      kept = commentEnd(html, match.index);
-      if (kept < 0) return out;
-      opening.lastIndex = kept;
+  for (let match = marker.exec(html); match; match = marker.exec(html)) {
+    output.push(html.slice(kept, match.index));
+    if (match[0] === '<!--') {
+      const end = commentEnd(html, match.index);
+      output.push(' ');
+      kept = marker.lastIndex = end < 0 ? html.length : end;
       continue;
     }
-    const close = unclosed.has(name) ? -1 : elementClose(html, name, opening.lastIndex);
-    if (close < 0) {
-      unclosed.add(name);
-      if (!HIDDEN_WHEN_UNCLOSED.has(name)) continue;
-      const tagEnd = html.indexOf('>', opening.lastIndex);
-      if (xhtml && tagEnd > 0 && html[tagEnd - 1] === '/') continue;
-      return `${out}${html.slice(kept, match.index)} `;
+    if (match[0] === '<![CDATA[') {
+      if (xhtml || openings.get('svg')?.length || openings.get('math')?.length) {
+        const end = html.indexOf(']]>', marker.lastIndex);
+        output.push(escapeAngles(html.slice(marker.lastIndex, end < 0 ? html.length : end)));
+        kept = marker.lastIndex = end < 0 ? html.length : end + 3;
+      } else {
+        kept = match.index;
+      }
+      continue;
     }
-    const end = html.indexOf('>', close) + 1 || html.length;
-    if (name !== 'title') {
-      out += `${html.slice(kept, match.index)} `;
-      kept = end;
+
+    const name = match[2].toLowerCase();
+    const end = tagEnd(html, marker.lastIndex);
+    kept = marker.lastIndex = end;
+    const closing = !!match[1];
+    const foreign = openings.get('svg')?.length || openings.get('math')?.length;
+    const empty = html[end - 2] === '/' && (xhtml || foreign || name === 'svg' || name === 'math');
+    if (!closing && !xhtml && !foreign && RAW_TEXT_ELEMENTS.has(name)) {
+      const closer = new RegExp(`</${name}(?=[\\t\\n\\f\\r />]|$)`, 'gi');
+      closer.lastIndex = end;
+      const close = name === 'script' ? scriptClose(html, end) : closer.exec(html)?.index ?? -1;
+      kept = marker.lastIndex = close < 0 ? html.length : tagEnd(html, close + name.length + 2);
+      const inner = html.slice(end, close < 0 ? html.length : close);
+      if (name === 'title') output.push('<title>', inner, close < 0 ? '' : '</title>');
+      else if (!HIDDEN_ELEMENTS.has(name)) output.push(escapeAngles(inner));
+      else output.push(' ');
+      continue;
     }
-    opening.lastIndex = end;
+    if (HIDDEN_ELEMENTS.has(name)) {
+      if (empty) continue;
+      if (closing) {
+        const start = openings.get(name)?.pop();
+        if (start !== undefined) {
+          output.length = Math.min(output.length, start);
+          output.push(' ');
+        }
+      } else {
+        const starts = openings.get(name) ?? [];
+        starts.push(output.length);
+        openings.set(name, starts);
+      }
+      continue;
+    }
+    const tag = html.slice(match.index, end);
+    output.push(tag.endsWith('>') && /[<>]/.test(tag.slice(1, -1)) ? `<${escapeAngles(tag.slice(1, -1))}>` : tag);
   }
-  return out + html.slice(kept);
+  output.push(html.slice(kept));
+  for (const name of HIDDEN_WHEN_UNCLOSED) {
+    const start = openings.get(name)?.[0];
+    if (start !== undefined) output.length = Math.min(output.length, start);
+  }
+  return output.join('');
 }
 
 function stripTags(html: string): string {
