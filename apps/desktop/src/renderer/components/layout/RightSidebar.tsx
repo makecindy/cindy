@@ -145,13 +145,20 @@ export const RightSidebar = forwardRef<RightSidebarHandle, RightSidebarProps>(fu
         'relative flex flex-col bg-content-area',
         visibleAnimating &&
           'transition-[width] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:duration-0',
-        fill ? 'h-full w-full flex-1' : isMaximized ? 'flex-1' : 'shrink',
+        fill
+          ? visibleCollapsed
+            ? 'h-0 w-0 flex-none'
+            : 'h-full w-full flex-1'
+          : isMaximized
+            ? 'flex-1'
+            : 'shrink',
         'min-w-0 max-w-full',
         'overflow-hidden',
-        visibleCollapsed && !fill && 'w-0',
+        !fill && visibleCollapsed && 'w-0',
       )}
       style={expandedSidebarStyle}
       aria-hidden={isCollapsed || undefined}
+      inert={fill && isCollapsed ? true : undefined}
     >
       <div
         className="flex h-full min-h-0 min-w-0 w-full flex-col overflow-hidden"

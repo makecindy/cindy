@@ -303,6 +303,16 @@ function containsPanelKind(node: LayoutNode, kind: string): boolean {
   return node.children.some((child) => containsPanelKind(child.node, kind));
 }
 
+function isNodeCollapsedByRightTabs(node: LayoutNode, rightTabsCollapsed: boolean): boolean {
+  if (!rightTabsCollapsed) return false;
+  if (node.type === 'pane') return node.panelKind === 'right-tabs';
+  const visibleChildren = activeSplitLedger(node.children).entries;
+  return (
+    visibleChildren.length > 0 &&
+    visibleChildren.every((child) => isNodeCollapsedByRightTabs(child.node, true))
+  );
+}
+
 interface NodeViewProps {
   node: LayoutNode;
   fillPane?: boolean;
@@ -311,6 +321,7 @@ interface NodeViewProps {
   liveFractions: Record<string, number> | null;
   maximizedKind: string | null;
   chatOnly?: boolean;
+  rightTabsCollapsed?: boolean;
   onLive: (live: Record<string, number> | null) => void;
   onCommitted: (layout: Layout) => void;
 }
@@ -323,6 +334,7 @@ function NodeView({
   liveFractions,
   maximizedKind,
   chatOnly = false,
+  rightTabsCollapsed = false,
   onLive,
   onCommitted,
 }: NodeViewProps): ReactNode {
@@ -343,6 +355,15 @@ function NodeView({
   const rendered = chatOnly
     ? ledger.entries.filter((entry) => containsChat(entry.node))
     : ledger.mounted;
+  const visibleEntries = rendered.filter((entry) => !entry.parked);
+  const activeEntries = visibleEntries.filter(
+    (entry) => !isNodeCollapsedByRightTabs(entry.node, rightTabsCollapsed),
+  );
+  const collapsedAnyRightTabs = activeEntries.length < visibleEntries.length;
+  const activeScale = activeEntries.reduce((sum, entry) => sum + entry.fraction, 0);
+  const firstActiveIndex = visibleEntries.findIndex(
+    (entry) => !isNodeCollapsedByRightTabs(entry.node, rightTabsCollapsed),
+  );
   const items: ReactNode[] = [];
   let previous: SplitChildEntry | null = null;
   let activeIndex = -1;
@@ -351,7 +372,9 @@ function NodeView({
     const i = entry.parked ? -1 : activeIndex;
     const entryHasMaximized =
       maximizedKind !== null && containsPanelKind(entry.node, maximizedKind);
-    if (previous !== null && !entry.parked && maximizedKind === null) {
+    const collapsedRightTabs = isNodeCollapsedByRightTabs(entry.node, rightTabsCollapsed);
+    const hiddenFromFlow = entry.parked || collapsedRightTabs;
+    if (previous !== null && !hiddenFromFlow && maximizedKind === null) {
       items.push(
         node.direction === 'column' ? (
           <ColumnDivider
@@ -360,7 +383,7 @@ function NodeView({
             top={previous}
             bottom={entry}
             containerRef={splitRef}
-            shareScale={ledger.scale}
+            shareScale={activeScale}
             onLive={onLive}
             onCommitted={onCommitted}
           />
@@ -373,18 +396,28 @@ function NodeView({
         ),
       );
     }
-    const share = liveFractions?.[entry.node.id] ?? entry.share;
+    const activeShare = !hiddenFromFlow
+      ? activeScale > 0
+        ? entry.fraction / activeScale
+        : 1 / Math.max(1, activeEntries.length)
+      : 0;
+    const share = liveFractions?.[entry.node.id] ?? activeShare;
     const hiddenByMaximize = maximizedKind !== null && !entryHasMaximized;
-    const collapsed = hiddenByMaximize || entry.parked;
+    const collapsed = hiddenByMaximize || hiddenFromFlow;
     const childAtWindowTop =
       atWindowTop &&
       !collapsed &&
-      (node.direction === 'row' || (maximizedKind !== null ? entryHasMaximized : i === 0));
+      (node.direction === 'row' ||
+        (maximizedKind !== null ? entryHasMaximized : i === firstActiveIndex));
     const childAtWindowLeft =
       atWindowLeft &&
       !collapsed &&
-      (node.direction === 'column' || (maximizedKind !== null ? entryHasMaximized : i === 0));
-    const fillsColumn = entryHasMaximized || (chatOnly && rendered.length === 1);
+      (node.direction === 'column' ||
+        (maximizedKind !== null ? entryHasMaximized : i === firstActiveIndex));
+    const fillsColumn =
+      !hiddenFromFlow &&
+      (entryHasMaximized ||
+        (activeEntries.length === 1 && (chatOnly || collapsedAnyRightTabs)));
     items.push(
       <div
         key={entry.node.id}
@@ -412,12 +445,13 @@ function NodeView({
           liveFractions={liveFractions}
           maximizedKind={maximizedKind}
           chatOnly={chatOnly}
+          rightTabsCollapsed={rightTabsCollapsed}
           onLive={onLive}
           onCommitted={onCommitted}
         />
       </div>,
     );
-    if (!entry.parked) previous = entry;
+    if (!hiddenFromFlow) previous = entry;
   });
   return (
     <div
@@ -1660,24 +1694,25 @@ export function LayoutRoot({
     const visible = ledger.entries.filter((e) => !suppressNonChatPanels || containsChat(e.node));
     const rendered = suppressNonChatPanels ? visible : ledger.mounted;
     const leftmostIndex = visible.findIndex(
-      ({ node }) => !(rightTabsCollapsed && node.type === 'pane' && node.panelKind === 'right-tabs'),
+      ({ node }) => !isNodeCollapsedByRightTabs(node, rightTabsCollapsed),
     );
+    const rightTabsAtRowRoot =
+      !isColumnRoot &&
+      visible.some((entry) => entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs');
     const effectiveMaximizedKind =
       maximizedKind ??
-      (isColumnRoot && rightTabsMaximized && !rightTabsCollapsed && !suppressNonChatPanels
+      (!rightTabsAtRowRoot && rightTabsMaximized && !rightTabsCollapsed && !suppressNonChatPanels
         ? 'right-tabs'
         : null);
     const maximizedEntry =
       effectiveMaximizedKind === null
         ? undefined
         : visible.find((entry) => containsPanelKind(entry.node, effectiveMaximizedKind));
-    const isCollapsedColumnRightTabs = (entry: SplitChildEntry): boolean =>
-      isColumnRoot &&
-      rightTabsCollapsed &&
-      entry.node.type === 'pane' &&
-      entry.node.panelKind === 'right-tabs';
+    const isCollapsedRootRightTabs = (entry: SplitChildEntry): boolean =>
+      isNodeCollapsedByRightTabs(entry.node, rightTabsCollapsed) &&
+      (isColumnRoot || entry.node.type === 'split');
     const activeColumnEntries = isColumnRoot
-      ? rendered.filter((entry) => !entry.parked && !isCollapsedColumnRightTabs(entry))
+      ? rendered.filter((entry) => !entry.parked && !isCollapsedRootRightTabs(entry))
       : [];
     const activeColumnScale = activeColumnEntries.reduce((sum, entry) => sum + entry.fraction, 0);
     const items: ReactNode[] = [];
@@ -1688,7 +1723,7 @@ export function LayoutRoot({
       const i = entry.parked ? -1 : activeIndex;
       const isMaximizedEntry = entry === maximizedEntry;
       const hiddenByMaximize = maximizedEntry !== undefined && !isMaximizedEntry;
-      const collapsedRightTabs = isCollapsedColumnRightTabs(entry);
+      const collapsedRightTabs = isCollapsedRootRightTabs(entry);
       const hiddenFromFlow = entry.parked || collapsedRightTabs;
       const collapsed = hiddenFromFlow || hiddenByMaximize;
       const isRowSplit = entry.node.type === 'split' && content.direction === 'row';
@@ -1797,6 +1832,7 @@ export function LayoutRoot({
             liveFractions={liveFractions}
             maximizedKind={isMaximizedEntry ? effectiveMaximizedKind : null}
             chatOnly={isRowSplit || isColumnRoot ? suppressNonChatPanels : undefined}
+            rightTabsCollapsed={rightTabsCollapsed}
             onLive={setLiveFractions}
             onCommitted={handleColumnDividerCommitted}
           />
@@ -1811,6 +1847,7 @@ export function LayoutRoot({
         node={content}
         liveFractions={liveFractions}
         maximizedKind={maximizedKind}
+        rightTabsCollapsed={rightTabsCollapsed}
         onLive={setLiveFractions}
         onCommitted={handleColumnDividerCommitted}
       />

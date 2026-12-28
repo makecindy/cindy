@@ -739,4 +739,127 @@ describe('LayoutRoot · 最大化停靠标签组时保留其他面板实例与�
     expect(screen.getByTestId('pane-right').getAttribute('data-window-top')).toBe('false');
     expect(screen.getAllByTestId('layout-divider')).toHaveLength(1);
   });
+
+  it.each(['column', 'row'] as const)(
+    '嵌套 %s split 中的 right-tabs 收起时按主轴折叠并归还空间，展开后恢复且零卸载',
+    (nestedDirection) => {
+      const counts = createCounts();
+      registerMaximizableTabGroup('bottom', counts);
+      currentLayout = {
+        ...createDefaultLayout(),
+        content: {
+          type: 'split',
+          id: 'root',
+          direction: 'row',
+          children: [
+            { fraction: 0.5, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+            {
+              fraction: 0.5,
+              node: {
+                type: 'split',
+                id: 'nested-right',
+                direction: nestedDirection,
+                children: [
+                  { fraction: 0.6, node: { type: 'pane', id: 'tab-group-bottom', panelKind: 'tab-group:bottom' } },
+                  { fraction: 0.4, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+                ],
+              },
+            },
+          ],
+        },
+      };
+
+      const { rerenderCollapsed } = renderWithProbes(counts, false);
+      const rightEl = screen.getByTestId('pane-right');
+      const bottomCell = document.querySelector<HTMLElement>('[data-layout-node-id="tab-group-bottom"]')!;
+      const rightCell = document.querySelector<HTMLElement>('[data-layout-node-id="right"]')!;
+      fireEvent.change(screen.getByLabelText<HTMLTextAreaElement>('right-editor'), {
+        target: { value: `unsaved-nested-${nestedDirection}` },
+      });
+      expect(bottomCell.style.flexBasis).toBe('60%');
+      expect(rightCell.style.flexBasis).toBe('40%');
+      expect(screen.getAllByTestId('layout-divider')).toHaveLength(2);
+
+      rerenderCollapsed(true);
+
+      expect(counts.mounts.right).toBe(1);
+      expect(counts.unmounts.right ?? 0).toBe(0);
+      expect(screen.getByTestId('pane-right')).toBe(rightEl);
+      expect(screen.getByLabelText<HTMLTextAreaElement>('right-editor').value).toBe(
+        `unsaved-nested-${nestedDirection}`,
+      );
+      expect(rightCell.getAttribute('aria-hidden')).toBe('true');
+      expect(rightCell.hasAttribute('inert')).toBe(true);
+      expect(rightCell.className).toContain('flex-none');
+      expect(rightCell.className).toContain('overflow-hidden');
+      if (nestedDirection === 'column') {
+        expect(rightCell.style.height).toBe('0px');
+      } else {
+        expect(rightCell.style.width).toBe('0px');
+      }
+      expect(bottomCell.className).toContain('flex-1');
+      expect(bottomCell.style.flexBasis).toBe('');
+      expect(screen.getAllByTestId('layout-divider')).toHaveLength(1);
+
+      rerenderCollapsed(false);
+
+      expect(counts.mounts.right).toBe(1);
+      expect(counts.unmounts.right ?? 0).toBe(0);
+      expect(screen.getByLabelText<HTMLTextAreaElement>('right-editor').value).toBe(
+        `unsaved-nested-${nestedDirection}`,
+      );
+      expect(rightCell.getAttribute('aria-hidden')).toBeNull();
+      expect(rightCell.hasAttribute('inert')).toBe(false);
+      expect(bottomCell.style.flexBasis).toBe('60%');
+      expect(rightCell.style.flexBasis).toBe('40%');
+      expect(screen.getAllByTestId('layout-divider')).toHaveLength(2);
+    },
+  );
+
+  it('row 根 split 下仅包含 right-tabs 的嵌套 split 收起时同步折叠外层容器并隐藏分割线', () => {
+    const counts = createCounts();
+    currentLayout = {
+      ...createDefaultLayout(),
+      content: {
+        type: 'split',
+        id: 'root',
+        direction: 'row',
+        children: [
+          { fraction: 0.6, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+          {
+            fraction: 0.4,
+            node: {
+              type: 'split',
+              id: 'nested-only-right',
+              direction: 'column',
+              children: [{ fraction: 1, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } }],
+            },
+          },
+        ],
+      },
+    };
+
+    const { rerenderCollapsed } = renderWithProbes(counts, false);
+    const outerWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="nested-only-right"]')!;
+    expect(screen.getAllByTestId('layout-divider')).toHaveLength(1);
+
+    rerenderCollapsed(true);
+
+    expect(outerWrapper.getAttribute('aria-hidden')).toBe('true');
+    expect(outerWrapper.hasAttribute('inert')).toBe(true);
+    expect(outerWrapper.className).toContain('w-0');
+    expect(outerWrapper.className).toContain('flex-none');
+    expect(screen.queryAllByTestId('layout-divider')).toHaveLength(0);
+    expect(counts.mounts.right).toBe(1);
+    expect(counts.unmounts.right ?? 0).toBe(0);
+
+    rerenderCollapsed(false);
+
+    expect(outerWrapper.getAttribute('aria-hidden')).toBeNull();
+    expect(outerWrapper.hasAttribute('inert')).toBe(false);
+    expect(outerWrapper.classList.contains('w-0')).toBe(false);
+    expect(screen.getAllByTestId('layout-divider')).toHaveLength(1);
+    expect(counts.mounts.right).toBe(1);
+    expect(counts.unmounts.right ?? 0).toBe(0);
+  });
 });
