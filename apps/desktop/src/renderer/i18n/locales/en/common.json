@@ -7857,7 +7857,8 @@
           "failed": {
             "deploy": "Deployment did not complete",
             "upgrade": "Upgrade did not complete",
-            "uninstall": "Removal did not complete"
+            "uninstall": "Removal did not complete",
+            "update": "Update did not complete"
           },
           "elapsed": "Elapsed {{time}}",
           "logs": "Deployment log",
@@ -7883,7 +7884,9 @@
             "verify": "Check this computer can reach it",
             "finish": "Done",
             "remove": "Stop the service and delete files"
-          }
+          },
+          "updateIncompleteHint": "The last update did not complete. The relay configuration on the server may have changed; retry the update.",
+          "retryUpdate": "Retry Update"
         },
         "server": {
           "inUse": "In use",

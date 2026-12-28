@@ -7939,7 +7939,8 @@
           "failed": {
             "deploy": "La implementación no se completó",
             "upgrade": "La actualización no se completó",
-            "uninstall": "La eliminación no se completó"
+            "uninstall": "La eliminación no se completó",
+            "update": "La actualización no se completó"
           },
           "elapsed": "Tiempo transcurrido: {{time}}",
           "logs": "Registro de implementación",
@@ -7965,7 +7966,9 @@
             "verify": "Comprobar que esta computadora pueda acceder",
             "finish": "Listo",
             "remove": "Detener el servicio y eliminar archivos"
-          }
+          },
+          "updateIncompleteHint": "La última actualización no se completó. Es posible que la configuración del relay en el servidor haya cambiado; vuelve a intentarlo.",
+          "retryUpdate": "Reintentar actualización"
         },
         "server": {
           "inUse": "En uso",

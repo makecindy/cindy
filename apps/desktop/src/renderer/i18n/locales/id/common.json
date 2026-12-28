@@ -7843,7 +7843,8 @@
           "failed": {
             "deploy": "Deploy tidak selesai",
             "upgrade": "Pembaruan tidak selesai",
-            "uninstall": "Penghapusan tidak selesai"
+            "uninstall": "Penghapusan tidak selesai",
+            "update": "Pembaruan tidak selesai"
           },
           "elapsed": "Durasi {{time}}",
           "logs": "Log deploy",
@@ -7869,7 +7870,9 @@
             "verify": "Periksa dari komputer ini apakah bisa terhubung",
             "finish": "Selesai",
             "remove": "Hentikan layanan dan hapus berkas"
-          }
+          },
+          "updateIncompleteHint": "Pembaruan terakhir tidak selesai. Konfigurasi relay di server mungkin sudah berubah; coba perbarui lagi.",
+          "retryUpdate": "Coba perbarui lagi"
         },
         "server": {
           "inUse": "Sedang dipakai",
