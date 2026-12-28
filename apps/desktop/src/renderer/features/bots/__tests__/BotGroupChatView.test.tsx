@@ -3895,6 +3895,25 @@ describe('BotGroupChatView', () => {
       expect(screen.getAllByText('同一句')).toHaveLength(2);
     });
 
+    it('keeps a failed edit separate from a plugin-only draft', async () => {
+      const item = { pluginId: 'c' + '2'.repeat(24), name: 'New tool', scope: 'public', sourceType: 'server', icon: null };
+      Object.assign(window.electronAPI, { pluginMarket: { query: vi.fn().mockResolvedValue({ items: [item], nextCursor: null }) } });
+      const send = pendingSend();
+      renderView();
+      const input = await screen.findByRole('textbox') as HTMLTextAreaElement;
+      fireEvent.change(input, { target: { value: 'Old draft' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'bots.groupChat.composer.more' }), { button: 0, ctrlKey: false });
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.composer.sendPlugin' }));
+      fireEvent.click(await screen.findByText(item.name));
+      await send.resolve({ ok: false, errorCode: 'INTERNAL', message: '' });
+      fireEvent.click(within(await screen.findByTestId('bot-group-outbox')).getByRole('button', { name: 'bots.groupChat.outbox.edit' }));
+      await waitFor(() => expect(mocks.toastWarning).toHaveBeenCalledWith('bots.groupChat.outbox.editBlocked'));
+      expect(input.value).toBe('');
+      expect(screen.getByText(item.name)).toBeTruthy();
+    });
+
     it('keeps a failed message in place while new text is in the input; 重试 reuses its clientId and 编辑 waits for an empty input', async () => {
       const send = pendingSend();
       renderView();
@@ -5365,6 +5384,142 @@ describe('BotGroupChatView', () => {
     });
   });
 
+  it('offers retry for an unavailable organization catalog without blocking public plugins', async () => {
+    const query = vi.fn().mockResolvedValue({ items: [], nextCursor: null, organizationAccessError: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE' });
+    Object.assign(window.electronAPI, { pluginMarket: { query } });
+    renderView();
+    await screen.findByRole('textbox');
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'bots.groupChat.composer.more' }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.composer.sendPlugin' }));
+    await screen.findByText('bots.groupChat.composer.noPlugins');
+    fireEvent.click(screen.getByText('bots.groupChat.composer.organizationPlugins'));
+    fireEvent.click(await screen.findByText('commonUi.retry'));
+    await waitFor(() => expect(query).toHaveBeenCalledTimes(3));
+    expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'organization' }));
+  });
+
+  it('sends an organization plugin by ID only, rechecking membership before sending', async () => {
+    const item = { pluginId: 'c' + '2'.repeat(24), name: 'Org Calendar', scope: 'organization', sourceType: 'server', icon: null };
+    const market = { query: vi.fn().mockResolvedValue({ items: [item, { ...item, scope: 'personal', name: 'Personal' }], nextCursor: null }),
+      detail: vi.fn().mockRejectedValueOnce(Error('NOT_FOUND')).mockResolvedValue(item), prepareShare: vi.fn() };
+    Object.assign(window.electronAPI, { pluginMarket: market });
+    renderView();
+    await screen.findByRole('textbox');
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'bots.groupChat.composer.more' }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.composer.sendPlugin' }));
+    fireEvent.click(await screen.findByText('bots.groupChat.composer.organizationPlugins'));
+    fireEvent.click(await screen.findByText(item.name));
+    expect(market.query).toHaveBeenCalledWith(expect.objectContaining({ scope: 'organization' }));
+    expect(screen.queryByText('Personal')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+    await waitFor(() => expect(market.detail).toHaveBeenCalledWith(item.pluginId));
+    expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+    await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
+    expect(lastSend().text).toBe('[[cindy:org-plugin:' + item.pluginId + ']]');
+    expect(market.prepareShare).not.toHaveBeenCalled();
+  });
+
+  it('batches repeated enterprise cards and keeps their layout during a foreground check', async () => {
+    const pluginId = 'c' + '6'.repeat(24);
+    const plugin = { pluginId, name: 'Office hours', description: null };
+    const organizationPreviews = vi.fn().mockResolvedValueOnce([plugin]);
+    Object.assign(window.electronAPI, { pluginMarket: { organizationPreviews } });
+    const group = detail({ messages: [1, 2].map(sequence => msg({ id: 'p' + sequence, sequence,
+      content: '[[cindy:org-plugin:' + pluginId + ']]' })) });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+    renderView();
+    await waitFor(() => expect(screen.getAllByText(plugin.name)).toHaveLength(2));
+    expect(organizationPreviews).toHaveBeenCalledExactlyOnceWith([pluginId]);
+    let finish!: (items: typeof plugin[]) => void;
+    organizationPreviews.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    fireEvent.focus(window);
+    await waitFor(() => expect(organizationPreviews).toHaveBeenCalledTimes(2));
+    expect(screen.getAllByText(plugin.name)).toHaveLength(2);
+    await act(async () => finish([]));
+    expect(screen.queryByText(plugin.name)).toBeNull();
+    expect(screen.getAllByText('bots.groupChat.composer.organizationPluginDenied')).toHaveLength(2);
+  });
+
+  it('hides all copies after a denied click even if an older refresh succeeds later', async () => {
+    const pluginId = 'c' + '5'.repeat(24);
+    const plugin = { pluginId, name: 'Room bookings', description: null };
+    let finish!: (items: typeof plugin[]) => void;
+    const organizationPreviews = vi.fn().mockResolvedValueOnce([plugin])
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const detailRead = vi.fn().mockRejectedValue(Error('NOT_FOUND'));
+    Object.assign(window.electronAPI, { pluginMarket: { organizationPreviews, detail: detailRead } });
+    const group = detail({ messages: [1, 2].map(sequence => msg({ id: 'p' + sequence, sequence,
+      content: '[[cindy:org-plugin:' + pluginId + ']]' })) });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+    renderView();
+    await waitFor(() => expect(screen.getAllByText(plugin.name)).toHaveLength(2));
+    fireEvent.focus(window);
+    await waitFor(() => expect(organizationPreviews).toHaveBeenCalledTimes(2));
+    await act(async () => { fireEvent.click(screen.getAllByText(plugin.name)[0]!); });
+    expect(detailRead).toHaveBeenCalledWith(pluginId);
+    await act(async () => finish([plugin]));
+    expect(screen.queryAllByText(plugin.name)).toHaveLength(0);
+    expect(screen.getAllByText('bots.groupChat.composer.organizationPluginDenied')).toHaveLength(2);
+  });
+
+  it('renders an organization plugin only for authorized readers and hides it after access is lost', async () => {
+    const id = 'c' + '3'.repeat(24);
+    const item = { pluginId: id, name: 'Org Calendar', description: 'Book rooms', scope: 'organization', sourceType: 'server', icon: null };
+    const market = { organizationPreviews: vi.fn().mockResolvedValue([item]), publicSharePreview: vi.fn(),
+      detail: vi.fn().mockRejectedValue(Error('NETWORK_ERROR')) };
+    Object.assign(window.electronAPI, { pluginMarket: market });
+    const group = detail({ messages: [msg({ isSelf: false, content: 'Hello\n[[cindy:org-plugin:' + id + ']]' })] });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+    renderView();
+    await screen.findByText(item.name);
+    expect(screen.getByText(item.description)).toBeTruthy();
+    fireEvent.click(screen.getByText(item.name));
+    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith('settings.ghosts.market.errors.generic'));
+    expect(screen.getByText(item.name)).toBeTruthy();
+    market.organizationPreviews.mockRejectedValueOnce(Error('NETWORK_ERROR'));
+    fireEvent.focus(window);
+    fireEvent.click(await screen.findByText('bots.retry'));
+    await screen.findByText(item.name);
+    market.organizationPreviews.mockRejectedValue(Error('NOT_FOUND'));
+    fireEvent.focus(window);
+    await screen.findByText('bots.groupChat.composer.organizationPluginDenied');
+    expect(screen.queryByText(item.name)).toBeNull();
+    expect(screen.queryByText(item.description)).toBeNull();
+    expect(document.body.textContent).not.toContain(id);
+    expect(market.publicSharePreview).not.toHaveBeenCalled();
+  });
+
+  it('shares only public server plugins and defers creation until the user sends', async () => {
+    const url = 'https://share.cindy.app/s/' + 'x'.repeat(32);
+    const item = { pluginId: 'c' + '1'.repeat(24), name: 'GitHub', scope: 'public', sourceType: 'server', icon: null };
+    const prepareShare = vi.fn().mockResolvedValue({ url });
+    const query = vi.fn().mockResolvedValue({ items: [item, { ...item, name: 'Local', sourceType: 'local-market' },
+      { ...item, name: 'Private', scope: 'organization' }], nextCursor: null });
+    Object.assign(window.electronAPI, { pluginMarket: { query, prepareShare } });
+    renderView();
+    const input = await screen.findByRole('textbox');
+    fireEvent.change(input, { target: { value: 'Review here' } });
+    const pick = async () => {
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'bots.groupChat.composer.more' }), { button: 0, ctrlKey: false });
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.composer.sendPlugin' }));
+      const plugin = await screen.findByText('GitHub');
+      expect(query).toHaveBeenCalledWith(expect.objectContaining({ scope: 'public' }));
+      expect(screen.queryByText('Local')).toBeNull();
+      expect(screen.queryByText('Private')).toBeNull();
+      fireEvent.click(plugin);
+    };
+    await pick();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.composer.removePlugin' }));
+    expect(prepareShare).not.toHaveBeenCalled();
+    await pick();
+    expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+    await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
+    expect(prepareShare).toHaveBeenCalledWith(item.pluginId, { includeAttribution: false });
+    expect(mocks.sendBotGroupMessage.mock.calls[0][0].text).toBe('Review here\n' + url);
+  });
+
   describe('附件', () => {
     it('offers 添加文件、图片或视频… without a division command and puts the picked files in the tray', async () => {
       renderView();
@@ -5380,6 +5535,7 @@ describe('BotGroupChatView', () => {
         const items = await screen.findAllByRole('menuitem');
         expect(items.map((item) => item.textContent)).toEqual([
           'extraDirs.addFiles',
+          'bots.groupChat.composer.sendPlugin',
         ]);
         fireEvent.click(items[0]!);
         expect(click).toHaveBeenCalledTimes(1);
@@ -7041,6 +7197,17 @@ describe('thread previews and posting to the main chat', () => {
     const lineTexts = () => [...document.querySelectorAll<HTMLElement>('[data-topic-reply-preview]')].map(line => line.textContent);
     const push = () => act(async () => { mocks.pushes.forEach(listener => listener({ groupId: 'g1', change: 'messages' })); });
 
+    it('shows a plugin label instead of the enterprise reference in reply summaries', async () => {
+      const text = 'Hello [[cindy:org-plugin:c' + '2'.repeat(24) + ']]';
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: topicGroup([topic({ replyCount: 1, threadPreview: {
+        replies: [preview('r1', 'Alice', text, { authorKind: 'user', authorBotId: null })],
+      } })]) });
+      renderView();
+      await screen.findByText('周末去哪');
+      expect(replyBar().textContent).toContain('Hello [settings.tabs.ghosts]');
+      expect(replyBar().textContent).not.toContain('org-plugin');
+    });
+
     it('shows the reply count once and the newest two replies oldest first in a gray block that opens the topic', async () => {
       const longName = '一位名字非常非常非常非常非常非常长的群成员'.repeat(3);
       const longText = `${'这条回复写得很长很长，'.repeat(40)}\n第二行不该另起一行`;
@@ -7190,6 +7357,18 @@ describe('thread previews and posting to the main chat', () => {
     });
   });
 
+  it('renders a plugin card on the original reply posted back to the group', async () => {
+    const pluginId = 'c' + '5'.repeat(24);
+    const plugin = { pluginId, name: 'Shared calendar', description: null };
+    Object.assign(window.electronAPI, { pluginMarket: { organizationPreviews: async () => [plugin] } });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: group([msg({ id: 'copy', threadShare: share({
+      authorKind: 'user', content: 'Rooms\n[[cindy:org-plugin:' + pluginId + ']]',
+    }) })]) });
+    renderView();
+    expect(await screen.findByText(plugin.name)).toBeTruthy();
+    expect(document.body.textContent).not.toContain(pluginId);
+  });
+
   it('keeps the original author and the sharer apart, and jumps from a share to its reply', async () => {
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: group([
       msg({ id: 'u1', content: '去哪玩' }),
@@ -7328,6 +7507,34 @@ describe('thread previews and posting to the main chat', () => {
     expect(within(panel).queryByRole('button', { name: t('retryPost') })).toBeNull();
     expect(mocks.reply).toHaveBeenCalledTimes(1);
     expect(mocks.shareToMain).toHaveBeenCalledTimes(retrying ? 2 : 1);
+  });
+
+  it('restores a failed plugin-only reply with its original share and client ID on remount', async () => {
+    const item = { pluginId: 'c' + '3'.repeat(24), name: 'Calendar', scope: 'public', sourceType: 'server', icon: null };
+    const url = 'https://share.cindy.app/s/' + 't'.repeat(32);
+    const prepareShare = vi.fn().mockResolvedValue({ url });
+    Object.assign(window.electronAPI, { pluginMarket: { query: vi.fn().mockResolvedValue({ items: [item], nextCursor: null }), prepareShare } });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: group([msg({ id: 'u1', content: 'Topic' })]) });
+    mocks.reply.mockResolvedValueOnce({ ok: false, errorCode: 'SERVICE_ERROR' });
+    const open = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'bots.groupChat.server.startTopic' }));
+      return within(await screen.findByRole('complementary'));
+    };
+    const view = renderView();
+    const panel = await open();
+    fireEvent.pointerDown(await panel.findByRole('button', { name: 'bots.groupChat.composer.more' }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.composer.sendPlugin' }));
+    fireEvent.click(await screen.findByText(item.name));
+    fireEvent.click(panel.getByRole('button', { name: 'bots.groupChat.server.sendReply' }));
+    await waitFor(() => expect(mocks.reply).toHaveBeenCalledTimes(1));
+    view.unmount();
+    renderView();
+    const reopened = await open();
+    await reopened.findByText(item.name);
+    fireEvent.click(reopened.getByRole('button', { name: 'bots.groupChat.server.sendReply' }));
+    await waitFor(() => expect(mocks.reply).toHaveBeenCalledTimes(2));
+    expect(prepareShare).toHaveBeenCalledTimes(1);
+    expect(mocks.reply.mock.calls[1][0]).toMatchObject({ text: url, clientId: mocks.reply.mock.calls[0][0].clientId });
   });
 
   it('keeps one send identity across a failed reply and never posts to the main chat before it lands', async () => {

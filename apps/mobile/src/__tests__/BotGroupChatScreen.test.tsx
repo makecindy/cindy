@@ -24,6 +24,7 @@ const testThemeContext = createContext('light');
 
 const h = vi.hoisted(() => ({
   window: { width: 390, height: 844, fontScale: 1, scale: 3 },
+  apiFetch: async () => ({}),
   processRead: vi.fn(),
   processSubscribe: vi.fn(async () => {}),
   processUnsubscribe: vi.fn(async () => {}),
@@ -318,7 +319,7 @@ vi.mock('react-i18next', async (importOriginal) => {
 });
 vi.mock('expo-crypto', () => ({ randomUUID: () => `uuid-${++h.uuid}` }));
 vi.mock('lucide-react-native', () => Object.fromEntries(
-  ['Copy', 'Share', 'ArrowUpRight', 'CornerDownRight', 'Circle', 'CircleDot', 'GitPullRequest', 'Bell', 'BellRing', 'ChevronLeft', 'MessagesSquare', 'MessageSquare', 'Search', 'Settings2', 'Plus', 'Square', 'Users', 'X', 'Check', 'CircleAlert', 'CircleCheck', 'CircleDashed', 'FileText', 'Info', 'Sparkles', 'Folder', 'Camera', 'Image',
+  ['Puzzle', 'Copy', 'Share', 'ArrowUpRight', 'CornerDownRight', 'Circle', 'CircleDot', 'GitPullRequest', 'Bell', 'BellRing', 'ChevronLeft', 'MessagesSquare', 'MessageSquare', 'Search', 'Settings2', 'Plus', 'Square', 'Users', 'X', 'Check', 'CircleAlert', 'CircleCheck', 'CircleDashed', 'FileText', 'Info', 'Sparkles', 'Folder', 'Camera', 'Image',
     'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'MoreHorizontal', 'Pencil', 'ChevronRight', 'ChevronDown', 'AtSign', 'Reply', 'SlidersHorizontal', 'UserPlus', 'SmilePlus', 'EyeOff', 'Trash2', 'Lock', 'Unlock']
     .map((name) => [name, () => null]),
 ));
@@ -331,7 +332,7 @@ vi.mock('@/theme', async () => {
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.processRead, subscribe: h.processSubscribe, unsubscribe: h.processUnsubscribe,
   openLink: h.openLink, onRemoteResourceChanged: h.resourceChanged, getPresenceAvailability: h.availability }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({
-  user: { id: 'owner' }, accountGeneration: h.accountGeneration, getAccessToken: async () => 'token', apiFetch: async () => ({}),
+  user: { id: 'owner' }, accountGeneration: h.accountGeneration, getAccessToken: async () => 'token', apiFetch: h.apiFetch,
 }) }));
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: h.leave }));
 vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => h.leave }));
@@ -509,6 +510,9 @@ vi.mock('@/session/useContextSheetMediaAssets', () => ({ resolveContextSheetMedi
 vi.mock('@/session/useRecentPhotosPrefetch', () => ({ useRecentPhotosPrefetch: vi.fn() }));
 vi.mock('expo-file-system/legacy', () => ({ deleteAsync: async (uri: string) => { h.deleted.push(uri); } }));
 vi.mock('@/session/ContextSheet', () => ({
+  ContextSheetChoiceRow: ({ options, onChange, testID }: any) => el('div', {}, ...options.map((option: any) =>
+    el('button', { key: option.id, 'data-testid': testID + '.' + option.id, onClick: () => onChange(option.id) }, option.label))),
+  ContextSheetTextField: ({ value, onChange, testID }: any) => el('input', { value, 'data-testid': testID, onChange: (e: any) => onChange(e.target.value) }),
   ContextSheet: ({ visible, children, media, error, title, testID }: any) => visible
     ? el('div', { 'data-testid': testID, 'aria-label': title }, media, children, error) : null,
   ContextSheetGroup: ({ label, children }: any) => el('section', { 'aria-label': label }, children),
@@ -2938,7 +2942,7 @@ describe('group composer', () => {
     data.plans[0] = { ...data.plans[0]!, kind: 'work', status: 'running', currentStep: 0, steps: [{ ...data.plans[0]!.steps[0]!, status: 'running' }, data.plans[0]!.steps[1]!] };
     await render(data);
     expect(byId('botGroup.composer.menu')).toBeNull();
-    expect(byId('botGroup.composer.more')).toBeNull();
+    expect(byId('botGroup.composer.more')).not.toBeNull();
     expect(byId('placeholder')?.textContent).toBe(replyMode === 'mentioned'
       ? 'groupChat.composer.placeholder' : 'groupChat.composer.placeholderPlanRunning(name=咪咪)');
     await click('botGroup.composer.stop');
@@ -3056,13 +3060,17 @@ describe('group attachments', () => {
     expect(byId('botGroup.contextSheetDivisionRow')).toBeNull();
     expect(byId('botGroup.composer.menu')).toBeNull();
     await render({ ...data, supportsAttachments: undefined }, 'ready', 'm1', '');
-    expect(byId('botGroup.composer.more')).toBeNull();
+    expect(byId('botGroup.composer.more')?.disabled).toBe(true);
+    expect(byId('botGroup.contextSheetFileRow')).toBeNull();
   });
 
   it('offers no attachments when the computer does not support them, and ignores pasted images', async () => {
     await render(group({ openPlan: null }));
-    expect(byId('botGroup.composer.more')).toBeNull();
+    expect(byId('botGroup.composer.more')).not.toBeNull();
     expect(byId('botGroup.contextSheet')).toBeNull();
+    await click('botGroup.composer.more');
+    expect(byId('botGroup.contextSheetPluginRow')).not.toBeNull();
+    expect(byId('botGroup.contextSheetFileRow')).toBeNull();
     expect(byId('botGroup.contextSheetPhotoRow')).toBeNull();
     await act(async () => { h.row.onPasteImages(['file:///cache/cindy-composer-paste-1.png']); });
     expect(h.local.addPastedImages).not.toHaveBeenCalled();
@@ -3071,6 +3079,124 @@ describe('group attachments', () => {
     await render(group({ openPlan: null, supportsAttachments: true }));
     expect(byId('botGroup.composer.menu')).toBeNull();
     expect(byId('botGroup.composer.more')?.disabled).toBe(true);
+  });
+
+  it.each([true, false])('renders the original enterprise plugin after posting a reply to the group (authored=%s)', async sharedByAuthor => {
+    const api = await import('@/plugins/groupPluginShare');
+    const pluginId = 'c' + '6'.repeat(24);
+    const read = vi.spyOn(api, 'readOrganizationGroupPreviews').mockResolvedValue([{ pluginId, name: 'Meeting rooms', description: null, icon: undefined }]);
+    onTestFinished(() => read.mockRestore());
+    const share = { messageId: 'source', threadRootId: 'root', status: 'available' as const, authorKind: 'user' as const,
+      authorBotId: null, authorName: 'Ann', sharedByAuthor, content: 'Check\n[[cindy:org-plugin:' + pluginId + ']]',
+      attachments: [], createdAt: 1000, edited: false };
+    const data = group({ openPlan: null, messages: [message('posted', 1, { authorKind: 'user', isSelf: true, content: '', threadShare: share })] });
+    await render(data);
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      (byId('botGroup.row.posted') as any).nativeLayout({ nativeEvent: { layout: { y: 150, height: 140 } } });
+      (byId(sharedByAuthor ? 'botGroup.message.user' : 'botGroup.original.posted') as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 120 } } });
+      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
+    });
+    expect(byId('botGroup.pluginCard')?.textContent).toContain('Meeting rooms');
+    h.focused = false;
+    await render(data);
+    expect(byId('botGroup.pluginCard')?.textContent).toContain('Meeting rooms');
+    const calls = read.mock.calls.length;
+    read.mockImplementationOnce(() => new Promise(() => {}));
+    h.focused = true;
+    await render(data);
+    expect(read.mock.calls.length).toBeGreaterThan(calls);
+    expect(byId('botGroup.pluginCard')?.textContent).toContain('Meeting rooms');
+    expect(node.textContent).not.toContain(pluginId);
+  });
+
+  it('opens an authorized organization card and redacts the content on a later denied read', async () => {
+    const api = await import('@/plugins/groupPluginShare');
+    const id = 'c' + '4'.repeat(24);
+    const read = vi.spyOn(api, 'readOrganizationGroupPreviews').mockResolvedValue([{
+      pluginId: id, name: 'Team calendar', description: 'Book a room', icon: undefined,
+    }]);
+    const publicRead = vi.spyOn(api, 'readGroupPluginPreview').mockResolvedValue(null);
+    onTestFinished(() => { read.mockRestore(); publicRead.mockRestore(); });
+    await render(group({ openPlan: null, messages: [message('org', 1, { isSelf: false, authorKind: 'user',
+      content: 'Hello\n[[cindy:org-plugin:' + id + ']]' })] }));
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      (byId('botGroup.row.org') as any).nativeLayout({ nativeEvent: { layout: { y: 150, height: 140 } } });
+      (byId('botGroup.original.org') as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 120 } } });
+      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
+    });
+    expect(read).toHaveBeenCalledWith([id], h.apiFetch);
+    expect(byId('botGroup.pluginCard')?.textContent).toContain('Team calendar');
+    await click('botGroup.pluginCard');
+    expect(h.push).toHaveBeenCalledWith({ pathname: '/plugins', params: { sharedOrganizationPlugin: id } });
+    read.mockRejectedValueOnce(Error('NETWORK_ERROR'));
+    await act(async () => { h.appStateListeners.forEach(listener => listener('active')); });
+    expect(byId('botGroup.pluginDenied')).toBeNull();
+    await click('botGroup.pluginRetry');
+    expect(byId('botGroup.pluginCard')?.textContent).toContain('Team calendar');
+    read.mockRejectedValue(Error('NOT_FOUND'));
+    await act(async () => { h.appStateListeners.forEach(listener => listener('active')); });
+    expect(byId('botGroup.pluginDenied')).not.toBeNull();
+    expect(node.textContent).not.toContain('Team calendar');
+    expect(node.textContent).not.toContain('Book a room');
+    expect(publicRead).not.toHaveBeenCalled();
+    expect(h.linkingOpenURL).not.toHaveBeenCalled();
+  });
+
+  it('sends only an organization reference and never creates a public share for it', async () => {
+    const api = await import('@/plugins/groupPluginShare');
+    const id = 'c' + '1'.repeat(24);
+    const plugin = { id, scope: 'organization', name: 'Team calendar', currentRelease: { icon: null } } as any;
+    const query = vi.spyOn(api, 'groupPluginPage').mockResolvedValue({ items: [plugin], nextCursor: null });
+    const read = vi.spyOn(api, 'readOrganizationGroupPlugin').mockResolvedValue(plugin);
+    const prepare = vi.spyOn(api, 'prepareGroupPluginShare');
+    onTestFinished(() => { query.mockRestore(); read.mockRestore(); prepare.mockRestore(); });
+    await render(group({ openPlan: null }));
+    await click('botGroup.composer.more');
+    vi.useFakeTimers();
+    try {
+      await click('botGroup.contextSheetPluginRow');
+      await click('botGroup.pluginScope.organization');
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    } finally { vi.useRealTimers(); }
+    expect(query).toHaveBeenLastCalledWith('', null, 'organization', expect.any(Function));
+    const item = [...node.querySelectorAll('button')].find(button => button.textContent === plugin.name);
+    await act(async () => item!.click());
+    await click('botGroup.composer.send');
+    expect(read).toHaveBeenCalledWith(id, expect.any(Function));
+    expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({ text: '[[cindy:org-plugin:' + id + ']]' }));
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('shares a public plugin without attachments and never opens the plugin picker in a direct chat', async () => {
+    const api = await import('@/plugins/groupPluginShare');
+    const url = 'https://share.cindy.app/s/' + 'p'.repeat(32);
+    const pluginId = 'c' + '1'.repeat(24);
+    const query = vi.spyOn(api, 'groupPluginPage').mockResolvedValue({
+      items: [{ id: pluginId, name: 'GitHub', currentRelease: { icon: null } } as any], nextCursor: null,
+    });
+    const prepare = vi.spyOn(api, 'prepareGroupPluginShare').mockResolvedValue(url);
+    onTestFinished(() => { query.mockRestore(); prepare.mockRestore(); });
+    await render(group({ openPlan: null }));
+    await click('botGroup.composer.more');
+    vi.useFakeTimers();
+    try {
+      await click('botGroup.contextSheetPluginRow');
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    } finally { vi.useRealTimers(); }
+    const item = [...node.querySelectorAll('button')].find(button => button.textContent === 'GitHub');
+    expect(item).toBeTruthy();
+    await act(async () => item!.click());
+    expect(byId('botGroup.pluginDraft')).not.toBeNull();
+    expect(prepare).not.toHaveBeenCalled();
+    await click('botGroup.composer.send');
+    expect(prepare).toHaveBeenCalledWith(pluginId);
+    expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({ text: url }));
+    expect(byId('botGroup.pluginDraft')).toBeNull();
+    await render(group({ openPlan: null, conversationKind: 'direct', supportsAttachments: true }));
+    await click('botGroup.composer.more');
+    expect(byId('botGroup.contextSheetPluginRow')).toBeNull();
   });
 
   it('opens the 1:1 attachment panel with 安排分工 next to it, and keeps the plan condition', async () => {

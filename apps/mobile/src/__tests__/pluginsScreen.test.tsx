@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PluginUiEnablePrompt } from "@/plugins/PluginUiEnablePrompt";
 import { sharedTaskHostPeer, providerShareHostPeer } from "@cindy/device-link";
 import PluginsScreen from "@/plugins/PluginsScreen";
+import { groupPluginMarketId } from "@/plugins/groupPluginShare";
 import { pluginConsentPresentation } from "@/plugins/pluginConsentPresentation";
 import { usePluginManagement, __retainedForTests } from "@/plugins/usePluginManagement";
 import { __testing as slotTesting, pluginManagementSlotFor } from "@/plugins/pluginManagementSlot";
@@ -1938,6 +1939,57 @@ it("filters the phone market by purpose within the chosen source", async () => {
   expect(shownMarket().total).toBe(1);
   await act(async () => shownMarket().setCategory("other"));
   expect(shownMarket().items.map((item: any) => item.name)).toEqual(["New plugin"]);
+});
+
+it("opens the shared organization plugin only through the authorized device market", async () => {
+  const pluginId = "c" + "5".repeat(24);
+  fixture.sharedOrganizationPlugin = pluginId;
+  const item = { ...marketItem("demo", "Organization tool"), pluginId, namespace: "demo-org", scope: "organization", organizationId: "org" };
+  const requests = marketWire(request => {
+    if (request.actionId === "management:market-detail") return {
+      ...item, manifest: { schemaVersion: 3, id: "demo", name: item.name, version: "1", namespace: "demo-org" },
+    };
+    if (request.input?.read === "capabilities") return { catalogPaging: true };
+    return marketPage([]);
+  });
+  await act(async () => root.render(createElement(PluginsScreen)));
+  await settle();
+  expect(requests.filter(r => r.actionId === "management:market-detail").map(r => r.input.pluginId)).toEqual([pluginId]);
+  expect(element.textContent).toContain("Organization tool");
+  expect(requests.some(r => r.actionId === "management:begin")).toBe(false);
+});
+
+it.each(["absent", "offline", "outdated"])("offers the public share page when the computer is %s", async mode => {
+  fixture.sharedPlugin = "c" + "2".repeat(24);
+  fixture.sharedPluginShareId = "a".repeat(32);
+  fixture.devicesAbsent = mode === "absent";
+  fixture.online = mode !== "offline";
+  marketWire(() => { throw new Error("[INVALID_PARAMS] Invalid plugin management request"); });
+  await act(async () => root.render(createElement(PluginsScreen)));
+  await settle();
+  expect(fixture.openURL).not.toHaveBeenCalled();
+  await act(async () => element.querySelector<HTMLButtonElement>('[data-testid="plugins.openGroupShare"]')!.click());
+  expect(fixture.openURL).toHaveBeenCalledWith("https://share.invalid/s/" + fixture.sharedPluginShareId);
+});
+
+it("opens the shared public plugin directly even when it is absent from the market page and does not install", async () => {
+  const pluginId = "c" + "1".repeat(24);
+  fixture.sharedPlugin = "c" + "2".repeat(24);
+  vi.mocked(groupPluginMarketId).mockResolvedValueOnce(pluginId);
+  const item = { ...marketItem("demo", "Shared tool"), pluginId };
+  const requests = marketWire(request => {
+    if (request.actionId === "management:market-detail") return {
+      ...item, manifest: { schemaVersion: 3, id: "demo", name: item.name, version: "1" },
+    };
+    if (request.input?.read === "capabilities") return { catalogPaging: true };
+    return marketPage([]);
+  });
+  await act(async () => root.render(createElement(PluginsScreen)));
+  await settle();
+  expect(groupPluginMarketId).toHaveBeenCalledWith(fixture.sharedPlugin);
+  expect(requests.filter(r => r.actionId === "management:market-detail").map(r => r.input.pluginId)).toEqual([pluginId]);
+  expect(element.textContent).toContain("Shared tool");
+  expect(requests.some(r => r.actionId === "management:begin")).toBe(false);
 });
 
 it("asks to update an older computer instead of reading its whole market", async () => {

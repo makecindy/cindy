@@ -1997,6 +1997,29 @@ export class PluginMarketService {
     });
   }
 
+  async organizationPreviews(ids: string[]): Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview[]> {
+    this.checkReadScope();
+    if (!Array.isArray(ids) || ids.length > 100 || !ids.every(isValidPluginResourceId)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid organization plugin IDs');
+    }
+    if (!ids.length || !canCaptureMarketOwner()) return [];
+    const owner = captureMarketOwner();
+    if (owner.mode === 'local') return [];
+    this.requireConfigured();
+    const requested = new Set(ids);
+    const response = await this.api.resolve([...requested].map((pluginId, index) => ({ key: String(index), pluginId })));
+    requireSameMarketOwner(owner);
+    if (response.organizationAccessError) {
+      const code = response.organizationAccessError.code;
+      throwIpcError(isPluginMarketPassthroughErrorCode(code) ? code : 'PRECONDITION_FAILED', 'Organization plugin catalog is unavailable');
+    }
+    return response.results.flatMap(row => {
+      if (row.status !== 'available' || row.plugin.scope !== 'organization' || !requested.has(row.plugin.id)) return [];
+      const { id: pluginId, name, description, currentRelease: { icon } } = row.plugin;
+      return [{ pluginId, name, description, icon: icon?.thumbnailUrl ?? icon?.url ?? null }];
+    });
+  }
+
   async lookup(ghostIds: string[]): Promise<PluginMarketSnapshot> {
     this.checkReadScope();
     if (!Array.isArray(ghostIds) || ghostIds.length > 100 || ghostIds.some(id => !isValidGhostId(id)))

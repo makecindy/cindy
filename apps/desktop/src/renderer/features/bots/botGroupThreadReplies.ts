@@ -12,6 +12,7 @@ import { botGroupAttachmentSignature } from './botGroupAttachments';
 export interface BotGroupThreadReplyAttempt {
   text: string;
   draft: string;
+  plugin?: { pluginId: string; name: string; organization: boolean; reference?: string };
   clientId: string;
   quoteMessageId?: string;
   attachmentSignature: string;

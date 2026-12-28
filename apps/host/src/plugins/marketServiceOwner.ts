@@ -859,6 +859,7 @@ export function createHostMarketServiceOwner(ports: MarketPorts) {
     'plugin-market:snapshot': bind(({ service, project }) => project(service.snapshot({ discoveryOnly: true }))),
     'plugin-market:query': bind(({ service, project }, ...args: Parameters<PluginMarketService['query']>) => project(service.query(...args))),
     'plugin-market:recommendations': bind(({ service }, ids?: unknown) => service.recommendations(ids, 'public')),
+    'plugin-market:organization-previews': bind(({ service }, ids: string[]) => service.organizationPreviews(ids)),
     'plugin-market:lookup': bind(({ service, project }, ids: string[]) => project(service.lookup(ids))),
     'plugin-market:detail': bind((
       { service, project },

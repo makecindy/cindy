@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { BellRing, CircleDot, GitPullRequest, Lock, MessagesSquare, Search, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
+import { useGroupPluginSummary } from './GroupPluginShare';
 import {
   botGroupDeletedThreadRootIds,
   botGroupFollowedRootIds,
@@ -65,11 +66,12 @@ const ThreadRow = memo(function ThreadRow({ thread, preview, running, timeText, 
   const actionable = isBotGroupThreadActionable(thread);
   const openThread = () => onOpen(thread.rootId, preview?.focusMessageId);
   const runningLabel = t('groupChat.task.live.running');
+  const replyText = useGroupPluginSummary(preview?.text ?? '');
   const snippet = preview
-    ? [preview.authorName, preview.text || t(key('emptyReply'))].filter(Boolean).join(' · ')
+    ? [preview.authorName, replyText || t(key('emptyReply'))].filter(Boolean).join(' · ')
     : running ? runningLabel : t(key('replyCount'), { count: thread.replyCount });
   const { issue, pr } = pickBotGroupThreadDisplayRefs(thread.refs);
-  const rootTitle = thread.rootDeleted ? t('groupChat.thread.rootDeletedReadOnly') : formatBotGroupThreadRootTitle(thread, {
+  const rootTitle = useGroupPluginSummary(thread.rootDeleted ? t('groupChat.thread.rootDeletedReadOnly') : formatBotGroupThreadRootTitle(thread, {
     kinds: {
       task: t(key('rootKind.task')),
       image: t(key('rootKind.image')),
@@ -80,7 +82,7 @@ const ThreadRow = memo(function ThreadRow({ thread, preview, running, timeText, 
       card: t(key('rootKind.card')),
     },
     empty: t(key('emptyReply')),
-  });
+  }));
 
   return (
     <View style={styles.row}>
