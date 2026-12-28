@@ -157,6 +157,62 @@ describe('远程执行端的危险删除检查', () => {
   const find = (command: string) =>
     findCatastrophicDeleteTarget(command, ['/home/u/repo'], { homeDir: '/home/u', platform: 'linux' })?.reason ?? null;
 
+  describe('包装命令的目录隔离', () => {
+    it.each([
+      "flock --start 1 /tmp/l -c 'cd /var/tmp'",
+      "flock --fd=3 -c 'cd /var/tmp'",
+      'flock --length 2 /tmp/l cd /var/tmp',
+      "env -C /tmp nice flock /tmp/l -c 'cd /var/tmp'",
+      "sudo flock /tmp/l -c 'cd /var/tmp'",
+      "flock /tmp/l -c 'sudo cd /var/tmp'",
+      "watch 'cd /var/tmp'",
+      "sg staff -c 'cd /var/tmp'",
+      "script -q -c 'cd /var/tmp' /dev/null",
+      'script -q -- /dev/null cd /var/tmp',
+      "bash -c 'cd /var/tmp'",
+      "time sh -c 'cd /var/tmp'",
+      "xargs sh -c 'cd /var/tmp'",
+      "find . -exec sh -c 'cd /var/tmp' {} \\;",
+      '(cd /var/tmp)',
+      'cd /var/tmp | cat',
+      "echo x | flock /tmp/l -c 'cd /var/tmp'",
+    ])('外层相对路径仍以原目录为准:%s', (child) => {
+      expect(find(`${child} ; rm -rf ../Documents`)).toBe('home-critical-subdir');
+      expect(find(`${child} ; rm -rf build`)).toBeNull();
+    });
+
+    it.each([
+      'flock --start 1 /tmp/l -c',
+      'watch',
+      'sg staff -c',
+      'script -q -c',
+      'env sh -c',
+      'nice bash -c',
+      'xargs sh -c',
+    ])('子进程只改变内部后续命令的目录:%s', (prefix) => {
+      expect(find(`${prefix} 'cd /home/u && rm -rf Documents'`)).toBe('home-critical-subdir');
+      expect(find(`${prefix} 'cd /home/u' ; rm -rf Documents`)).toBeNull();
+      expect(find(`${prefix} 'cd /var/tmp && rm -rf ../Documents'`)).toBeNull();
+    });
+
+    it('工作区内外的判断沿用外层目录', () => {
+      expect(classify("flock --start 1 /tmp/l -c 'cd /outside' ; rm -rf build")).toBe('prompt');
+      expect(classify("flock --start 1 /tmp/l -c 'cd /repo/sub' ; rm -rf ../outside")).toBe('prompt-each-time');
+    });
+
+    it('后续文件读取使用外层目录', () => {
+      expect(shellCommandReadsCredentials("flock --start 1 /tmp/l -c 'cd /outside' ; cat report", roots, {
+        platform: 'linux',
+        fileReadRequiresConsent: ({ operand, cwd }) => operand === 'report' && cwd === '/repo',
+      })).toBe(true);
+    });
+
+    it.each(['cd', 'command cd', 'builtin cd'])('当前 shell 的 %s 仍改变后续命令的目录', (cd) => {
+      expect(find(`${cd} /home/u && rm -rf Documents`)).toBe('home-critical-subdir');
+      expect(find(`${cd} /var/tmp && rm -rf ../Documents`)).toBeNull();
+    });
+  });
+
   it.each([
     'flock --fd 3',
     'flock --fd=3',

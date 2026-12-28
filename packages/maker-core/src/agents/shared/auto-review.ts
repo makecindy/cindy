@@ -1107,6 +1107,7 @@ type WrapperShellText = { text: string; cwd?: string; cwdUnknown: boolean };
 type UnwrappedCommand = {
   tokens: string[];
   shell: WrapperShellText | null;
+  isolatesCwd: boolean;
   cwd?: string;
   cwdUnknown: boolean;
   inspectionOnly: boolean;
@@ -1149,6 +1150,7 @@ function unwrapCommand(
   let cwdUnknown = initialCwdUnknown;
   let inspectionOnly = false;
   let shell: WrapperShellText | null = null;
+  let isolatesCwd = false;
   const writes: WrapperWriteTarget[] = [];
   let writesUnresolved = false;
   const applyCwd = (target: string | undefined): void => {
@@ -1170,6 +1172,7 @@ function unwrapCommand(
     if (toks.length === 0) break;
     const head = executableName(toks[0]);
     if (!COMMAND_WRAPPERS.has(head)) break;
+    isolatesCwd ||= head === 'watch' || head === 'flock' || head === 'script' || head === 'sg';
     const ownWrites = wrapperWrites(head, toks.slice(1));
     if (ownWrites.shellText !== null && !(shell && shellTextNeedsReview(shell.text))) {
       shell = { text: ownWrites.shellText, cwd, cwdUnknown };
@@ -1409,7 +1412,9 @@ function unwrapCommand(
   }
   const wrapperUnresolved = depth >= MAX_WRAPPER_UNWRAP_DEPTH
     && toks.length > 0 && COMMAND_WRAPPERS.has(executableName(toks[0]));
-  return { tokens: toks, shell, cwd, cwdUnknown, inspectionOnly, wrapperUnresolved, writes, writesUnresolved, wrapperExpands };
+  return {
+    tokens: toks, shell, cwd, cwdUnknown, isolatesCwd, inspectionOnly, wrapperUnresolved, writes, writesUnresolved, wrapperExpands,
+  };
 }
 
 function assignsReviewedVariable(rawTokens: readonly string[], commandTokens: readonly string[]): boolean {
@@ -2918,6 +2923,7 @@ function scopedDestructionReadingNeedsConsent(
       }
     }
 
+    if (unwrapped.isolatesCwd) continue;
     const cwdChange = directoryChangeTarget(tokens);
     if (!cwdChange.changesDirectory || separatorAfter === 'pipe' || separatorAfter === 'background') {
       continue;
@@ -4710,11 +4716,11 @@ function segmentWorkingDirs(
   return segments.map(({ text, separatorAfter }) => {
     const unwrapped = unwrapCommand(stripShellControlTokens(tokenize(text)), cwd, cwdUnknown);
     const here = unwrapped.cwdUnknown ? undefined : unwrapped.cwd;
-    const change = directoryChangeTarget(unwrapped.tokens);
-    if (/[(){}]/.test(text) || (change.changesDirectory && separatorAfter === 'or')) {
+    const change = unwrapped.isolatesCwd ? undefined : directoryChangeTarget(unwrapped.tokens);
+    if (/[(){}]/.test(text) || (change?.changesDirectory && separatorAfter === 'or')) {
       cwd = undefined;
       cwdUnknown = true;
-    } else if (change.changesDirectory && separatorAfter !== 'pipe' && separatorAfter !== 'background') {
+    } else if (change?.changesDirectory && separatorAfter !== 'pipe' && separatorAfter !== 'background') {
       const next = resolveCwdTarget(change.target, unwrapped.cwd, unwrapped.cwdUnknown);
       cwd = next.cwd;
       cwdUnknown = next.cwdUnknown;
@@ -6603,7 +6609,8 @@ function scanCatastrophicDeleteReading(
     }
     parallelOptionsSet ||= maySetParallelOptions(rawTokens, tokens);
     const cwdChange = catastrophicDirectoryChangeTarget(tokens, opts.shellKind);
-    if (cwdChange.changesDirectory && separatorAfter !== 'pipe' && separatorAfter !== 'background') {
+    if (cwdChange.changesDirectory && !rawUnwrapped.isolatesCwd && !unwrapped.isolatesCwd
+      && separatorAfter !== 'pipe' && separatorAfter !== 'background') {
       if (separatorAfter === 'or') {
         currentCwd = undefined;
         currentCwdUnknown = true;
