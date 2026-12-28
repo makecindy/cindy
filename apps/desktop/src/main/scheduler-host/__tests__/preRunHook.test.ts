@@ -87,7 +87,7 @@ describe('executePreRunHook', () => {
   describe('UTF-8 output', () => {
     async function capture(stdout: Buffer, stderr: Buffer, split: number, exitCode: number) {
       const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
-      spawnOverride.fn = () => {
+      const spawnFake = () => {
         queueMicrotask(() => {
           child.stdout.emit('data', stdout.subarray(0, split));
           child.stderr.emit('data', stderr.subarray(0, split));
@@ -95,12 +95,22 @@ describe('executePreRunHook', () => {
           child.stderr.emit('data', stderr.subarray(split));
           child.emit('close', exitCode);
         });
-        return child as unknown as ReturnType<typeof import('node:child_process').spawn>;
+        return child;
       };
+      spawnOverride.fn = spawnFake as unknown as NonNullable<typeof spawnOverride.fn>;
+      const scopedHandle = () => ({
+        child: spawnFake() as unknown as ReturnType<typeof import('node:child_process').spawn>,
+        scopeEmpty: () => true,
+        terminate: (done: (confirmed: boolean) => void) => { done(true); return true; },
+      });
+      jobOverride.fn = scopedHandle as unknown as NonNullable<typeof jobOverride.fn>;
+      scopedOverride.fn = scopedHandle as unknown as NonNullable<typeof scopedOverride.fn>;
       try {
         return await executePreRunHook({ command: 'cindy-node-script "fixture.cjs"', stdinPayload: payload });
       } finally {
         spawnOverride.fn = null;
+        jobOverride.fn = null;
+        scopedOverride.fn = null;
       }
     }
 
