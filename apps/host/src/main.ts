@@ -80,6 +80,7 @@ import {
   clearClaudeSessionBackgroundActivity, getClaudeSessionBackgroundActivity, listActiveClaudeBackgroundActivitySessions,
 } from '../../desktop/src/main/maker-host/claude-session-background-activity.js';
 import { hasActivePiSubagentRuns, hasActivePiSubagentRunsSync } from '@cindy/maker-core/pi-subagent-runs';
+import { createGroupAvatarUploader } from './agent/wave4/cloudChatRoomsCore.js';
 import { createHostGroupEntry } from './agent/group-entry.js';
 import { readHostCompanionDirectory } from './agent/companion-directory.js';
 import { createHostGroupChatRequest } from './agent/group-chat-request.js';
@@ -362,6 +363,7 @@ import { readInheritedAutoReservePercent } from '../../desktop/src/main/device-l
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
 import { readHostRemoteContextWindowCatalog } from './assembly/wiring/provider-directory.js';
 import { createHostBotGroupOutboxRuntime } from './ipc-bindings/maker-bot-group-outbox-runtime.js';
+import { sessionCanRead } from '../../desktop/src/main/cindy-media/ledger.js';
 import { hostBlobStore } from './media-store.js';
 import { readHostModelVisibility } from './ipc-bindings/model-visibility.js';
 import { readImProjectionProviders as readImProviders } from './ipc-bindings/im-projection-providers.js';
@@ -2053,6 +2055,16 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     hibernateTaskWorktree: createHibernateTaskWorktreeService(hibernation),
     groupChat: {
       getService: () => groupEntry?.agentTools,
+      avatar: {
+        getSession: id => agentGraph?.maker.getSession(id), t: i18n.t,
+        async authorize(id) {
+          const input = inputQueue.activeGroupInput(id);
+          if (!input || !inputQueue.isActiveInputAccountScoped(id) || isSessionSharedTaskActive(id)) throw hostGroupTools.deny();
+          return hostGroupTools.authorizeOwnerAction(id, input);
+        },
+        media: hostBlobStore,
+        canRead: (id, hash) => sessionCanRead(hash, id, getDbClient().drizzle),
+      },
       authorizeGroupLane: async sessionId => {
         const input = inputQueue.activeGroupInput(sessionId);
         if (!input) throw hostGroupTools.deny();
@@ -6765,6 +6777,11 @@ function startDeviceLink(): void {
     companionEntry,
     companionLive: { services: hostWiringServices, entry: companionEntry, pending: interactions.pending },
     groupEntry: (captureAccess, hasViewer) => (groupEntry = createHostGroupEntry({
+      uploadGroupAvatar: createGroupAvatarUploader({
+        ossBaseUrl: () => chatEndpoints(chatRealm()).ossApiBaseUrl,
+        token: () => currentSessionToken,
+        outboundFetch: (url, init, check) => hostOutbound.outboundFetch(url, init, check),
+      }),
       captureAccess,
       hasViewer,
       hasDesktopViewer: () => nativeEventConnections.size > 0,
