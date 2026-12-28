@@ -22,7 +22,10 @@ import type { OriginalSessionList, OriginalSessionOpening } from '../../shared/s
 installImportRuntime(desktopRuntime);
 
 const MAX_KEYS = 5000;
-const originals: OriginalSessionsPorts = { maker: getMaker, engines: listPluginEngineViewsForAdmission };
+const originals: OriginalSessionsPorts = {
+  maker: () => getMaker(),
+  engines: (...args) => listPluginEngineViewsForAdmission(...args),
+};
 
 function keysOf(request: unknown): string[] {
   const raw = (request as { keys?: unknown } | null)?.keys;

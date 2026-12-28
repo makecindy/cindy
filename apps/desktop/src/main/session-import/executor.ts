@@ -235,7 +235,7 @@ async function readExistingSession(sessionId: string): Promise<{
   ) ?? null;
 }
 
-export async function pickSessionId(source: string, sourceSessionId: string): Promise<string> {
+async function pickSessionId(source: string, sourceSessionId: string): Promise<string> {
   const base = importSessionId(source, sourceSessionId);
   const row = await readExistingSession(base);
   if (row && row.status === 'deleted' && row.hiddenAt === null) return `${base}-${Date.now().toString(36)}`;

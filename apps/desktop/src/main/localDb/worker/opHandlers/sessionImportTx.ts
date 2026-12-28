@@ -75,6 +75,15 @@ export function runSessionImportTransaction(db: Database.Database, raw: unknown)
       } else if (existing.status === 'deleted' && existing.hiddenAt === null) {
         throw Object.assign(new Error('import target was deleted by the user'), { code: 'PRECONDITION_FAILED' });
       }
+      if (r.takeOver === true) {
+        const identity = [required(r.source, 'record.source'), required(r.sourceSessionId, 'record.sourceSessionId'), sessionId];
+        db.prepare(`
+          DELETE FROM sessions WHERE hidden_at IS NOT NULL AND id IN (
+            SELECT session_id FROM session_imports
+            WHERE source = ? AND source_session_id = ? AND session_id != ? AND status = 'importing')
+        `).run(...identity);
+        db.prepare('DELETE FROM session_imports WHERE source = ? AND source_session_id = ? AND session_id != ?').run(...identity);
+      }
       db.prepare(`
         DELETE FROM session_imports
         WHERE source = ? AND source_session_id = ? AND session_id != ?

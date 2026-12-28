@@ -93,6 +93,14 @@ describe('listing sessions an ACP engine already has', () => {
     expect(agent.methods().filter((method) => method === 'session/list')).toHaveLength(2);
   });
 
+  it('says the list is incomplete when one page alone exceeds what is kept', async () => {
+    const sessions = Array.from({ length: 2_001 }, (_, index) => ({ sessionId: `s${index}`, cwd: '/work' }));
+    const agent = engine(listing, { 'session/list': () => ({ sessions }) });
+    const result = await listAcpNativeSessions({ transport: agent.transport, clientInfo });
+    expect(result.truncated).toBe(true);
+    expect(result.sessions).toHaveLength(2_000);
+  });
+
   it('reports a sign-in requirement and a silent engine, and always stops the process', async () => {
     const signedOut = engine(listing, { 'session/list': () => { throw Object.assign(new Error('login'), { code: -32000 }); } });
     await expect(listAcpNativeSessions({ transport: signedOut.transport, clientInfo })).rejects.toBeInstanceOf(AcpAuthRequiredError);
@@ -135,6 +143,25 @@ describe('attaching to a session an ACP engine already has', () => {
       { method: 'session/load', params: { sessionId: 'native-1', cwd: '/work/app', mcpServers: [] } },
     ]);
     expect(agent.close).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { name: 'waits longer for a one-time replay when later restores can resume', sessionCapabilities: { resume: {} }, waits: true },
+    { name: 'gives up as early as a later restore would when it must load every time', sessionCapabilities: {}, waits: false },
+  ])('$name', async ({ sessionCapabilities, waits }) => {
+    vi.useFakeTimers();
+    try {
+      let settled = false;
+      const agent = engine({ loadSession: true, sessionCapabilities }, { 'session/load': () => undefined });
+      const attached = attach(agent.transport).catch(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(settled).toBe(!waits);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await attached;
+      expect(settled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('resumes when that is all the engine offers and reports no history', async () => {

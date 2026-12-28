@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 import {
@@ -18,8 +19,9 @@ import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { recordPrRefsForImportedMessages } from '../git-context/prRefsStore.js';
 import { createLogger } from '../logger.js';
 import type { listPluginEngineViewsForAdmission } from '../maker-ipc/pluginEnginesIpc.js';
+import { readPluginEngineBinding } from '../plugin-engine-accounts/store.js';
 import { checkImportDirectory } from './checkImportDirectory.js';
-import { pickPluginEngineRoute, pickSessionId } from './executor.js';
+import { pickPluginEngineRoute } from './executor.js';
 import { invalidateImportScan } from './scan.js';
 import { captureImportRequest, importRuntime, withImportRequest } from './sessionImportOwnership.js';
 import { makeTitle } from './sources/common.js';
@@ -76,14 +78,21 @@ async function findEngine(ports: OriginalSessionsPorts, providerId: string) {
   return { ref, engine, maker, engines };
 }
 
+function runsOnDefaultAccount(providerId: string, id: string, engine: PluginEngineView): boolean {
+  const ref = parsePluginEngineProviderId(providerId);
+  if (ref?.engineKey !== engine.key) return false;
+  const accountId = readPluginEngineBinding(engine.key, `native:${id}`)?.accountId ?? (ref.suffix ? null : 'default');
+  return accountId === 'default';
+}
+
 async function readTaskLinks(request: ImportRequest, engine: PluginEngineView) {
   const sources = SOURCE_ADAPTERS.filter(adapter => adapter.preferredPluginEngine?.(engine)).map(adapter => adapter.id);
-  const [records, bound] = await Promise.all([
-    request.dbClient.query<{ taskId: string; source: string; id: string }>(`
-      SELECT i.session_id AS taskId, i.source, i.source_session_id AS id
+  const [copied, bound] = await Promise.all([
+    sources.length ? request.dbClient.query<{ id: string }>(`
+      SELECT i.source_session_id AS id
       FROM session_imports i JOIN sessions s ON s.id = i.session_id
-      WHERE s.status != 'deleted' AND s.hidden_at IS NULL AND i.source IN (${[engine.providerId, ...sources].map(() => '?').join(',')})
-    `, [engine.providerId, ...sources]),
+      WHERE s.status != 'deleted' AND s.hidden_at IS NULL AND i.source IN (${sources.map(() => '?').join(',')})
+    `, sources) : [],
     request.dbClient.query<{ taskId: string; providerId: string; id: string }>(`
       SELECT id AS taskId, provider_id AS providerId, sdk_session_id AS id
       FROM sessions
@@ -91,16 +100,10 @@ async function readTaskLinks(request: ImportRequest, engine: PluginEngineView) {
         AND remote_host_id IS NULL AND agent_device_id IS NULL
     `, [PLUGIN_ENGINE_AGENT_KIND]),
   ]);
-  const tasks = new Map<string, string>();
-  const copies = new Set<string>();
-  for (const record of records) {
-    if (record.source === engine.providerId) tasks.set(record.id, record.taskId);
-    else copies.add(record.id);
-  }
-  for (const task of bound) {
-    if (parsePluginEngineProviderId(task.providerId)?.engineKey === engine.key) tasks.set(task.id, task.taskId);
-  }
-  return { tasks, copies };
+  return {
+    tasks: new Map(bound.filter(task => runsOnDefaultAccount(task.providerId, task.id, engine)).map(task => [task.id, task.taskId])),
+    copies: new Set(copied.map(copy => copy.id)),
+  };
 }
 
 export async function listOriginalSessions(
@@ -177,9 +180,7 @@ async function attach(ports: OriginalSessionsPorts, request: ImportRequest, prov
   const startAt = Math.max(2, updatedAt - history.length - 1);
   const firstQuestion = history.find(message => message.role === 'user')?.text ?? '';
   const shown = history.some(message => message.role === 'user' || message.role === 'assistant');
-  const taskId = await pickSessionId(PLUGIN_ENGINE_AGENT_KIND, `${providerId}\0${id}`);
-  request.preSend();
-  await runImportTx({ action: 'abort', sessionId: taskId });
+  const taskId = `imp-${PLUGIN_ENGINE_AGENT_KIND}-${randomUUID()}`;
   try {
     await runImportTx({
       action: 'begin',
@@ -202,7 +203,7 @@ async function attach(ports: OriginalSessionsPorts, request: ImportRequest, prov
       },
       record: {
         source: providerId, sourceSessionId: id, fingerprint: null, version: null,
-        mode: 'native', originalCwd: session.cwd, requestId: null,
+        mode: 'native', originalCwd: session.cwd, requestId: null, takeOver: true,
       },
     });
     const sink = createMessageSink({ sessionId: taskId, agentKind: route.agentKind, startAt, beforeWrite: request.preSend });

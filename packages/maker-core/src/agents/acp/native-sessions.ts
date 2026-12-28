@@ -81,7 +81,6 @@ export interface AttachAcpNativeSessionOptions extends NativeSessionOptions {
   sessionId: string;
   cwd: string;
   sourcePlugin: MessageSourcePlugin;
-  loadTimeoutMs?: number;
 }
 
 function connect(opts: NativeSessionOptions, onUpdate?: (params: AcpRecord) => void): AcpConnection {
@@ -154,7 +153,10 @@ export async function listAcpNativeSessions(opts: ListAcpNativeSessionsOptions):
       cursors.add(page.nextCursor);
       cursor = page.nextCursor;
     }
-    return { supported: true, access, sessions: [...sessions.values()].slice(0, LIST_MAX_SESSIONS), truncated };
+    return {
+      supported: true, access, sessions: [...sessions.values()].slice(0, LIST_MAX_SESSIONS),
+      truncated: truncated || sessions.size > LIST_MAX_SESSIONS,
+    };
   } finally {
     void connection.close().catch((error: unknown) => {
       opts.logger?.warn('acp: could not confirm endpoint exit', { error: String(error) });
@@ -243,11 +245,12 @@ export async function attachAcpNativeSession(opts: AttachAcpNativeSessionOptions
     if (access === 'none') throw new AcpNativeSessionUnsupportedError();
     const method = access === 'load' ? 'session/load' : 'session/resume';
     collecting = access === 'load';
+    const replaysOnce = collecting && init.agentCapabilities.sessionCapabilities.resume;
     try {
       await connection.request(
         method,
         { sessionId: opts.sessionId, cwd: canonicalAcpCwd(opts.cwd), mcpServers: [] },
-        { timeoutMs: opts.loadTimeoutMs ?? LOAD_TIMEOUT_MS, onResult: () => { collecting = false; } },
+        { ...(replaysOnce ? { timeoutMs: LOAD_TIMEOUT_MS } : {}), onResult: () => { collecting = false; } },
       );
     } catch (error) {
       throw authAware(error, init, opts.logger);

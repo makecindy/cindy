@@ -1646,6 +1646,7 @@ export type SessionImportTransactionArgs =
         mode: 'native' | 'handoff';
         originalCwd: string | null;
         requestId: string | null;
+        takeOver?: boolean;
       };
     }
   | {

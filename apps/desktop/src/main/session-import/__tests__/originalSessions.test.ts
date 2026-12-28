@@ -120,6 +120,7 @@ it('locates a task Cindy already runs on the session, but only for the same engi
   f.sessions.push({ sessionId: 'n2', cwd: f.root }, { sessionId: 'n3', cwd: f.root }, { sessionId: 'n4', cwd: f.root });
   f.addTask('own', `${providerId}@host-provider`, 'n1');
   f.addTask('other-engine', 'acp-plugin:another:agy', 'n2');
+  f.addTask('other-account', `${providerId}~abcdefgh`, 'n2');
   f.addTask('other-computer', providerId, 'n3', "UPDATE sessions SET agent_device_id = 'peer' WHERE id = 'other-computer'");
   f.addTask('gone', providerId, 'n4', "UPDATE sessions SET status = 'deleted' WHERE id = 'gone'");
   const { sessions } = await f.list();
@@ -135,6 +136,27 @@ it('opens again as a new task after the user deleted the first one', async () =>
   const second = (await f.open()).taskId!;
   expect(second).not.toBe(first);
   expect(f.task(second)).toMatchObject({ sdk_session_id: 'n1', hidden_at: null });
+});
+
+it('stops treating a task as the original once it moved on, and opens a new one without touching it', async () => {
+  await f.list();
+  const first = (await f.open()).taskId!;
+  f.db.prepare("UPDATE sessions SET provider_id = 'acp-plugin:another:main', sdk_session_id = 'elsewhere' WHERE id = ?").run(first);
+  const before = { task: f.task(first), messages: f.messages(first) };
+  expect((await f.list()).sessions[0]).toMatchObject({ taskId: null });
+  const second = (await f.open()).taskId!;
+  expect(second).not.toBe(first);
+  expect({ task: f.task(first), messages: f.messages(first) }).toEqual(before);
+  expect((await f.list()).sessions[0]).toMatchObject({ taskId: second });
+});
+
+it('recovers when the app quit half-way through reopening', async () => {
+  f.db.exec(`INSERT INTO sessions(id, status, hidden_at) VALUES ('leftover', 'active', 1);
+    INSERT INTO session_imports(session_id, source, source_session_id, mode, status) VALUES ('leftover', '${providerId}', 'n1', 'native', 'importing')`);
+  await f.list();
+  expect(await f.open()).toMatchObject({ history: 'shown' });
+  expect(f.task('leftover')).toBeUndefined();
+  expect(f.count()).toBe(1);
 });
 
 it('says when the engine gave no history but still links the original', async () => {

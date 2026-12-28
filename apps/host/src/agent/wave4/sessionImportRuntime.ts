@@ -286,7 +286,9 @@ export function createHostSessionImportRuntime(ports: Ports) {
     },
   }, probeEntry, profile, ports.sources);
 
-  const originals: OriginalSessionsPorts = { maker: () => ports.maker(), engines: listPluginEngineViewsForAdmission };
+  const originals: OriginalSessionsPorts = {
+    maker: () => ports.maker(), engines: (...args) => listPluginEngineViewsForAdmission(...args),
+  };
 
   async function run<T>(action: Action, task: () => Promise<T>) {
     const value = await actions.run(action, task);
