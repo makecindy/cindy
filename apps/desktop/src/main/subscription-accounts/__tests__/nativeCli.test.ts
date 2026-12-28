@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
-import { mkdtemp, writeFile, rename, rm } from 'node:fs/promises';
+import { rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -887,5 +888,83 @@ describe('official Codex profiles', () => {
     await vi.advanceTimersByTimeAsync(500);
     await pending;
     expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('renewing a ChatGPT login that is already saved', () => {
+  const login = (token: string) => JSON.stringify({ tokens: { access_token: token, account_id: 'fixture-account' } });
+  const settings = 'cli_auth_credentials_store = "file"\nmodel = "fixture-model"\n';
+  let directory: string;
+  let homes: string[];
+  let finishLogin: (child: ReturnType<typeof createChild>, authPath: string) => void;
+
+  beforeEach(async () => {
+    directory = await mkdtemp(path.join(tmpdir(), 'cindy-codex-renewal-'));
+    await writeFile(path.join(directory, 'auth.json'), login('fixture-token-old'));
+    await writeFile(path.join(directory, 'config.toml'), settings);
+    homes = [];
+    const answer = h.spawn.getMockImplementation()!;
+    h.spawn.mockImplementation((binary, args, options) => {
+      if (args[0] !== 'login') return answer(binary, args, options);
+      const child = createChild();
+      child.kill.mockImplementation(() => { child.emit('close', null, 'SIGTERM'); });
+      const authPath = path.join(options.env.CODEX_HOME, 'auth.json');
+      homes.push(options.env.CODEX_HOME);
+      rmSync(authPath, { force: true });
+      queueMicrotask(() => finishLogin(child, authPath));
+      return child;
+    });
+  });
+  afterEach(() => rm(directory, { recursive: true, force: true }));
+
+  const renew = (signal = new AbortController().signal) => loginNativeAccount('openai', directory, signal, { renew: true });
+  const saved = async () => ({
+    files: (await readdir(directory)).sort(),
+    auth: await readFile(path.join(directory, 'auth.json'), 'utf8').catch(() => 'signed out'),
+    settings: await readFile(path.join(directory, 'config.toml'), 'utf8'),
+  });
+
+  it.each([
+    { ending: 'is cancelled', reason: 'login_cancelled' },
+    { ending: 'fails', reason: 'login_failed' },
+    { ending: 'is never finished', reason: 'login_failed' },
+    { ending: 'finishes without a ChatGPT login', reason: 'not_a_subscription' },
+    { ending: 'is cancelled just as it finishes', reason: 'login_cancelled' },
+  ])('keeps the saved login when the new one $ending', async ({ ending, reason }) => {
+    const abort = new AbortController();
+    if (ending === 'is never finished') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    finishLogin = (child, authPath) => {
+      if (ending === 'is cancelled') abort.abort();
+      else if (ending === 'fails') child.emit('close', 1);
+      else if (ending === 'is never finished') vi.advanceTimersByTime(5 * 60_000);
+      else {
+        writeFileSync(authPath, ending === 'finishes without a ChatGPT login' ? '{"OPENAI_API_KEY":"fixture-key"}' : login('fixture-token-new'));
+        child.emit('close', 0);
+        if (ending === 'is cancelled just as it finishes') abort.abort();
+      }
+    };
+    await expect(renew(abort.signal)).rejects.toThrow(reason);
+    expect(homes).toHaveLength(1);
+    expect(await saved()).toEqual({ files: ['auth.json', 'config.toml'], auth: login('fixture-token-old'), settings });
+  });
+
+  it('replaces the saved login once the new one is confirmed', async () => {
+    finishLogin = (child, authPath) => {
+      writeFileSync(authPath, login('fixture-token-new'));
+      child.emit('close', 0);
+    };
+    await expect(renew()).resolves.toBeUndefined();
+    expect(await saved()).toEqual({ files: ['auth.json', 'config.toml'], auth: login('fixture-token-new'), settings });
+  });
+
+  it('still signs a new account in inside its own folder', async () => {
+    await rm(path.join(directory, 'auth.json'));
+    finishLogin = (child, authPath) => {
+      writeFileSync(authPath, login('fixture-token-first'));
+      child.emit('close', 0);
+    };
+    await expect(loginNativeAccount('openai', directory, new AbortController().signal)).resolves.toBeUndefined();
+    expect(homes).toEqual([directory]);
+    expect((await saved()).auth).toBe(login('fixture-token-first'));
   });
 });
