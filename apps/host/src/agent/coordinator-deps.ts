@@ -5,7 +5,7 @@ import { AcceptedCallbackDispatchCancelled } from '../../../desktop/src/main/mak
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { discardPeerInboxQueuedInput } from '../../../desktop/src/main/peer-inbox/peerInboxTurn.js';
-import { shouldTouchInputActivity, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
+import { isOrcaPeerDeliveryItem, shouldTouchInputActivity, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hydrateQueuedAgentReferences } from '../../../desktop/src/main/maker-ipc/agentInputReferences.ts';
 import { recordSessionTurnInboxPolicy } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
@@ -30,6 +30,7 @@ import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotifica
 import { explicitPorts } from './explicit-ports.ts';
 import { isDeviceAgentTask } from './send-preflight.ts';
 import { assertSshQueuedInput } from '../ssh/task-dispatch.ts';
+import { isOrcaPeerCollabEnabled } from '../../../desktop/src/main/maker-ipc/orcaPeerCollabMode.ts';
 
 type Deps = AgentInputCoordinatorDeps;
 type LiveSession = {
@@ -72,6 +73,7 @@ export interface HostPluginTaskLifecycleHooks {
 
 export interface HostCoordinatorQueueDeps {
   getOrca?: () => HostOrca | null;
+  isOrcaPeerCollabEnabled?: () => boolean;
   getLocalDeviceId?(): string | null;
   getTaskRuntimePlugins?(): Pick<Deps, 'screenUserMessage' | 'onUserMessageBlocked' | 'onUserMessageRewritten'> | null;
   getMaker(): {
@@ -105,6 +107,7 @@ export interface HostCoordinatorQueueDeps {
   loadQueueSnapshot?: Deps['loadQueueSnapshot'];
   loadClearBoundary?: Deps['loadClearBoundary'];
   getPersistedClientIds?: Deps['getPersistedClientIds'];
+  readPersistedInputReceipts?: Deps['readPersistedInputReceipts'];
   resolveSessionReferences?: Deps['resolveSessionReferences'];
   supersedeRetriedUserTurn?: Deps['supersedeRetriedUserTurn'];
   touchSessionActivity?: (sessionId: string, atMs?: number) => Promise<void>;
@@ -247,7 +250,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
           }
         }
         assertQueuedDispatch(id);
-        const dispatch = () => executor.send(id, message, createOpts, sendOpts);
+        const dispatch = () => executor.send(id, message, createOpts, { ...sendOpts, skipArchivedRestore: true });
         const send = () => ctx.withSshDispatch ? ctx.withSshDispatch(createOpts, dispatch) : dispatch();
         return ctx.withGroupDispatch ? ctx.withGroupDispatch(id, clientId, sendOpts.persistUserMessage?.autoResume === true, send) : send();
       };
@@ -329,6 +332,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       }),
     loadClearBoundary: deps.loadClearBoundary,
     getPersistedClientIds: deps.getPersistedClientIds,
+    readPersistedInputReceipts: deps.readPersistedInputReceipts,
     onUserMessagePersisting: (id, item) => ctx.attachmentOwnership.markPersistenceStarted(id, item.clientId),
     onUserMessagePersisted: (id, item) => { void ctx.attachmentOwnership.settleDurable(id, item.clientId); },
     onUserMessagePersistenceFailed: (id, item, options) => {
@@ -435,7 +439,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (item.peerInbox && !opts?.mergedInto && !opts?.admissionFailed) {
         discardPeerInboxQueuedInput(id, item.peerInbox, item.clientId);
       }
-      if ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed) {
+      const sealPeer = isOrcaPeerDeliveryItem(item) && !opts?.admissionFailed;
+      if (sealPeer || ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed)) {
         ctx.sealDiscardedInput(id, item);
       }
       void settleTaskActionInput(item).catch(() => undefined);
@@ -524,6 +529,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onUserMessageRewritten: (...args) => deps.getTaskRuntimePlugins?.()?.onUserMessageRewritten?.(...args),
 
     canRestoreOrcaReport: (id, item) => deps.getOrca?.()?.canRestoreReport(id, item) ?? Promise.resolve(false),
+    isOrcaPeerCollabEnabled: deps.isOrcaPeerCollabEnabled ?? isOrcaPeerCollabEnabled,
     sendToSessionHint: undefined,
     sessionReadHint: id => {
       const live = deps.getMaker()?.getSession(id);

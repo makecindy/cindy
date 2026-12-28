@@ -8,6 +8,7 @@ import {
   extractProviderSafetyRefusalCategory,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAccountUsageLimitReachedText,
+  isAcpMcpSetupErrorMessage,
   isCindyGatewayProxyTokenInvalidError,
   isClaudeSessionOwnerRefusedError,
   isGatewayProxyTokenInvalidError,
@@ -25,6 +26,25 @@ import {
   pluginPoolUnavailableMessage,
   localizeSubscriptionAccountError,
 } from './errorRedaction.js';
+
+describe('controlled ACP MCP setup diagnostic', () => {
+  const message = 'ACP session/new failed (-32603): [ACP_MCP_SETUP_FAILED] MCP server "Tools 503" could not initialize or sync tools, so this task did not start.';
+  it.each(['', 'AcpRpcError: ', 'LAZY_CREATE_FAILED: ', 'REHYDRATE_FAILED: ', 'agent-start-failed: ', '[IPC_ERROR] LAZY_CREATE_FAILED: ', "Error invoking remote method 'maker': Error: LAZY_CREATE_FAILED: "])(
+    'recognizes the diagnostic through the %j wrapper', (prefix) => {
+      expect(isAcpMcpSetupErrorMessage(prefix + message)).toBe(true);
+    },
+  );
+  it.each([
+    'ACP session/new failed (-32603): Internal error',
+    'ACP session/new failed (-32603): connect ECONNREFUSED',
+    message.replace('session/new', 'session/prompt'),
+    message.replace('-32603', '-32000'),
+    message.replace('[ACP_MCP_SETUP_FAILED] ', ''),
+    'MCP server "ACP_MCP_SETUP_FAILED": connection failed',
+  ])('does not exempt unrelated failures (%s)', (failure) => {
+    expect(isAcpMcpSetupErrorMessage(failure)).toBe(false);
+  });
+});
 
 it('preserves word boundaries in multiline ACP guidance and removes bidi controls', () => {
   expect(sanitizeAcpActionRequiredText('  Run dr\u202Eoid.\r\n\tThen\t  retry.  '))

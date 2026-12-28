@@ -671,7 +671,9 @@ export class NetworkRecoveryAutoResume {
         if (this.recoveryProbeSample !== sample) {
           return this.deps.now() - this.lastConfirmedOnlineAt <= RECENT_CONNECTIVITY_GRACE_MS;
         }
-        this.probeStep = online ? 0 : Math.min(this.probeStep + 1, NETWORK_RECOVERY_PROBE_BACKOFF_MS.length - 1);
+        this.probeStep = online || this.waits.size === 0
+          ? 0
+          : Math.min(this.probeStep + 1, NETWORK_RECOVERY_PROBE_BACKOFF_MS.length - 1);
         const reuseMs = online
           ? NETWORK_RECOVERY_STAGGER_MAX_MS + NETWORK_RECOVERY_EVENT_DEBOUNCE_MS
           : NETWORK_RECOVERY_PROBE_BACKOFF_MS[this.probeStep];
@@ -810,6 +812,9 @@ export class NetworkRecoveryAutoResume {
         } else {
           this.ensureProbeScheduled();
         }
+      } else {
+        this.probeRequestedDuringFlight = false;
+        this.probeStep = 0;
       }
     }
   }
@@ -965,11 +970,11 @@ export class NetworkRecoveryAutoResume {
       for (const [peer, sample] of this.remoteDeviceProbeSamples) {
         if (sample.online !== undefined) this.remoteDeviceProbeSamples.delete(peer);
       }
-    }
-    if (this.waits.size === 0 && this.probeTimer !== null) {
-      this.deps.clearTimer(this.probeTimer);
-      this.probeTimer = null;
-      this.probeDueAt = null;
+      if (this.probeTimer !== null) {
+        this.deps.clearTimer(this.probeTimer);
+        this.probeTimer = null;
+        this.probeDueAt = null;
+      }
       this.probeStep = 0;
     }
   }

@@ -9,6 +9,7 @@ import { EventEmitter } from 'node:events';
 import { Transform } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createResponsesCustomToolFunctionAdapter } from '@cindy/model-compat';
 import {
   createAnthropicCompatProxy,
   isFetchBlockedPort,
@@ -4284,24 +4285,65 @@ describe('anthropic-compat-proxy request body limit(超限回可读 413,不斩�
 });
 
 describe('anthropic-compat-proxy 客户端中断传播', () => {
+  it('客户端在上游响应前取消时记录零字节和空的末块时间', async () => {
+    const controller = new AbortController();
+    let sawClose!: () => void;
+    const upstreamClosed = new Promise<void>((resolve) => { sawClose = resolve; });
+    const upstream = await startFakeUpstream((_idx, _body, res) => {
+      res.once('close', sawClose);
+      controller.abort();
+    });
+    upstreamClose = upstream.close;
+    const disconnects: Array<Record<string, unknown> | undefined> = [];
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [],
+      logger: {
+        info: (msg, ctx) => {
+          if (msg.includes('client disconnected')) disconnects.push(ctx);
+        },
+      },
+    });
+
+    await expect(fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      body: '{}',
+      signal: controller.signal,
+    })).rejects.toMatchObject({ name: 'AbortError' });
+    await upstreamClosed;
+    expect(disconnects).toEqual([expect.objectContaining({
+      bytes: 0, lastChunkBytes: 0, lastChunkAt: null, elapsedMs: expect.any(Number),
+    })]);
+  });
+
   it('客户端在流式响应中途断开时,同步掐掉上游请求(费用泄漏止血)', async () => {
     let sawAbort!: () => void;
     const upstreamAborted = new Promise<void>((r) => { sawAbort = r; });
     const errorLogs: string[] = [];
+    const disconnects: Array<Record<string, unknown> | undefined> = [];
+    const first = 'event: message_start\ndata: {"text":"示例"}\n\n';
+    const second = ':';
+    let sendSecond!: () => void;
     const upstream = await startFakeUpstream((_idx, _body, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.write('event: message_start\ndata: {}\n\n');
+      sendSecond = () => res.write(second);
+      res.write(first);
       res.on('close', () => sawAbort());
     });
     upstreamClose = upstream.close;
     proxy = await createAnthropicCompatProxy({
       upstream: upstream.url,
       transformRequest: [],
-      logger: { error: (msg) => { errorLogs.push(msg); } },
+      logger: {
+        error: (msg) => { errorLogs.push(msg); },
+        info: (msg, ctx) => {
+          if (msg.includes('client disconnected')) disconnects.push(ctx);
+        },
+      },
     });
 
     const controller = new AbortController();
-    const res = await fetch(`${proxy.url}/v1/messages`, {
+    const res = await fetch(`${proxy.url}/v1/messages?source=private`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ model: 'test-model' }),
@@ -4309,10 +4351,120 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
     });
     expect(res.status).toBe(200);
     const reader = (res.body as ReadableStream<Uint8Array>).getReader();
-    await reader.read();
+    let readBytes = 0;
+    while (readBytes < Buffer.byteLength(first)) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      readBytes += value.byteLength;
+    }
+    expect(readBytes).toBe(Buffer.byteLength(first));
+    const beforeSecond = Date.now();
+    sendSecond();
+    expect((await reader.read()).value?.byteLength).toBe(Buffer.byteLength(second));
     controller.abort();
     await upstreamAborted;
     expect(errorLogs.filter((m) => m.includes('upstream response stream error'))).toHaveLength(0);
+    expect(disconnects).toEqual([{
+      reqId: expect.anything(),
+      method: 'POST',
+      path: '/v1/messages',
+      bytes: Buffer.byteLength(first + second),
+      lastChunkBytes: Buffer.byteLength(second),
+      lastChunkAt: expect.any(Number),
+      elapsedMs: expect.any(Number),
+    }]);
+    expect(disconnects[0]?.lastChunkAt).toBeGreaterThanOrEqual(beforeSecond);
+    expect(disconnects[0]?.elapsedMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it.each([
+    { mode: 'arguments' as const, label: '持续发参数 delta' },
+    { mode: 'keepalive' as const, label: '只发保活' },
+    { mode: 'silent' as const, label: '完全停发' },
+  ])('断开日志报出 exec 参数是否仍在产出 ($label)', async ({ mode }) => {
+    const disconnects: Array<Record<string, unknown> | undefined> = [];
+    let sawAbort!: () => void;
+    const upstreamAborted = new Promise<void>((resolve) => { sawAbort = resolve; });
+    const adapter = createResponsesCustomToolFunctionAdapter(['exec']);
+    const created = 'event: response.created\ndata: {"type":"response.created","response":{"id":"resp-1"}}\n\n';
+    const delta = '{"input":"text(1)"}';
+    let added = '';
+    let extra = '';
+    const upstream = await startFakeUpstream((_idx, body, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const request = JSON.parse(body) as { tools?: Array<{ name?: string }> };
+      const name = request.tools?.[0]?.name ?? '';
+      added = `event: response.output_item.added\ndata: ${JSON.stringify({
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: { id: 'fc_exec_1', type: 'function_call', call_id: 'call-1', name, arguments: '' },
+      })}\n\n`;
+      if (mode === 'arguments') {
+        extra = `event: response.function_call_arguments.delta\ndata: ${JSON.stringify({
+          type: 'response.function_call_arguments.delta',
+          output_index: 0,
+          item_id: 'fc_exec_1',
+          delta,
+        })}\n\n`;
+      } else if (mode === 'keepalive') {
+        extra = 'event: ping\ndata: {"type":"ping"}\n\n';
+      }
+      res.write(created);
+      res.write(added);
+      if (extra) res.write(extra);
+      res.on('close', () => sawAbort());
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [(body, ctx) => adapter.adaptRequest(body, ctx.reqId)],
+      transformResponse: (ctx) => adapter.createResponseTransform(ctx.reqId, {
+        contentType: ctx.responseHeaders['content-type'] ?? '',
+        contentEncoding: ctx.responseHeaders['content-encoding'] ?? '',
+      }),
+      logger: {
+        info: (msg, ctx) => {
+          if (msg.includes('client disconnected')) disconnects.push(ctx);
+        },
+      },
+    });
+
+    const controller = new AbortController();
+    const res = await fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'test-model',
+        tools: [{ type: 'custom', name: 'exec' }],
+        input: [],
+      }),
+      signal: controller.signal,
+    });
+    expect(res.status).toBe(200);
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+    let received = '';
+    const marker = mode === 'arguments' ? 'text(1)' : mode === 'keepalive' ? '"ping"' : '';
+    const deadline = AbortSignal.timeout(2_000);
+    const deadlineReached = new Promise<null>((resolve) => {
+      deadline.addEventListener('abort', () => resolve(null));
+    });
+    while (!received.includes('response.output_item.added') || (marker && !received.includes(marker))) {
+      const next = await Promise.race([reader.read(), deadlineReached]);
+      if (!next || next.done) break;
+      received += Buffer.from(next.value).toString('utf8');
+    }
+    controller.abort();
+    await upstreamAborted;
+
+    const disconnect = disconnects[0];
+    expect(disconnect).toBeDefined();
+    if (mode === 'arguments') {
+      expect(disconnect?.execArgumentBytes).toBe(Buffer.byteLength(delta, 'utf8'));
+      expect(disconnect?.lastExecArgumentDeltaAt).toEqual(expect.any(Number));
+    } else {
+      expect(disconnect?.execArgumentBytes).toBe(0);
+      expect(disconnect?.lastExecArgumentDeltaAt).toBeNull();
+    }
   });
 
   it.each([

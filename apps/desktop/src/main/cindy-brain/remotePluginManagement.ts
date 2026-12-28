@@ -44,6 +44,7 @@ import type { RemotePluginProject } from './remotePluginProjects.js';
 import { agentPluginOperationSchema, isAgentWrite, type AgentPluginOperation } from './agentPluginManagement.js';
 import { agentPluginUninstallRequestSchema, type PrepareAgentPluginUninstall } from './agentPluginUninstall.js';
 import { compactIconDataUrlForRemote } from './ghostIconCompaction.js';
+import { remoteAccountReconnect, type ReconnectSuggestionLookup } from './remoteAccountReconnect.js';
 
 interface Operation {
   peer: string;
@@ -79,6 +80,7 @@ export interface RemotePluginManagementDeps {
   listForRead?(): Promise<InstalledGhost[]>;
   find?(id: string): InstalledGhost | undefined;
   exposeLocation?: false;
+  reconnectSuggestion?: ReconnectSuggestionLookup;
   instance?(instanceKey: string): InstalledInstanceFacts | undefined;
   preferences?: RemotePluginPreferences;
   settingsPage?: true;
@@ -503,8 +505,10 @@ export class RemotePluginManagement {
           iconDataUrl === ghost.iconDataUrl ? ghost : { ...ghost, iconDataUrl },
           this.deps.exposeLocation,
         );
+        const accountReconnect = remoteAccountReconnect(ghost, this.deps.reconnectSuggestion);
         return {
           ...projected,
+          ...(accountReconnect ? { accountReconnect } : {}),
           ...(offered && ghost.publishingSource?.kind === 'local' ? { publishingSource: ghost.publishingSource } : {}),
           ...(this.deps.ui?.suppressed(ghost) ? { uiPromptSuppressed: true } : {}),
         };

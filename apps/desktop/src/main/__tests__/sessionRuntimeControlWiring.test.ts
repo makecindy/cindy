@@ -6,6 +6,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { Session } from '@cindy/maker-core';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
 import { finalizeAppliedSessionModelChoice } from '../localDb/sessionModelChoice';
 import { createEffortChangeCoordinator, enqueueEffortChange } from '../../renderer/components/new-chat/effortChangeQueue';
 import { supportsSubscriptionFastPolicy, type ProviderView } from '@cindy/model-providers';
@@ -385,6 +386,7 @@ describe.each([
     const query = { from: () => query, where: () => query, limit: async () => [row] };
     const getSession = vi.fn(() => { throw new Error('archived runtime must remain untouched'); });
     const bindings = {
+      parseScheduledModelBaseline,
       sessionId: 'archived-task', effort, enabled: true, taskChoice,
       updateRouteEffort: vi.fn(async () => deferredRoute), rememberTaskEffort: vi.fn(),
       updateDeferredRouteFastMode: vi.fn(async () => deferredRoute),
@@ -551,6 +553,7 @@ describe('active Claude subscription Fast setting', () => {
     const query = { from: () => query, where: () => query, limit: async () => [{ status: 'active' }] };
     const persistFastMode = vi.fn(async () => {});
     const bindings = {
+      parseScheduledModelBaseline,
       sessionId: 'active-claude-task', enabled: true, sessions: {}, eq: vi.fn(),
       getDbClient: () => ({ drizzle: { select: () => query } }),
       agentSwitchPending: new Map(), readSessionRuntimeProfiles: async () => ({ effective: profile }),
@@ -1683,9 +1686,14 @@ describe('session runtime control wiring', () => {
     const catchOnly = setModel.slice(rehydrateCall, postRehydrate);
     expect(catchOnly).toContain('} catch (error) {');
     expect(catchOnly).toContain('logColdPiRehydrationFailure({ log }, coldPiFailureContext, error);');
-    expect(catchOnly).toContain('coldPiRouteWithoutLiveWindowCheck = true;');
+    expect(catchOnly).toContain('coldPiRehydrationFailed = true;');
+    expect(catchOnly).not.toContain('coldPiRouteWithoutLiveWindowCheck = true;');
     expect(catchOnly).not.toContain('throwIpcError');
     expect(catchOnly).not.toContain('reportColdPiRehydrationFailure');
+    const recovery = setModel.slice(postRehydrate, setModel.indexOf('rehydratedColdPiRuntime = liveSessionBeforeRouteChange;'));
+    expect(recovery).toContain('rehydrationFailed: coldPiRehydrationFailed,');
+    expect(recovery).toContain('liveAfterBootstrap: !!liveSessionBeforeRouteChange,');
+    expect(recovery).toContain("coldPiRouteWithoutLiveWindowCheck = coldPiRehydrationOutcome === 'degraded';");
   });
 
   it('skips the cold Pi window rehydration when the live usage leaves the target headroom', () => {

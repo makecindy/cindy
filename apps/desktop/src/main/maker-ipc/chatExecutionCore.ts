@@ -178,6 +178,7 @@ export interface ChatExecutionRun {
   laneLookupAfter?: number;
   replyQuote?: { messageId: string; members: Member[]; ownerMembers?: Member[]; multiple: boolean; accepts?: (message: Message) => boolean };
   attachmentAfter?: string;
+  deliveredImages?: string[];
   historyImageBatch?: { sourceSeq: string; media: string[] };
   modelNotice?: string;
   noReplyReason?: 'guest-policy-trusted-requester' | 'guest-policy-idle-limit' | 'model-no-reply';
@@ -434,6 +435,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   const metadata = new Map<string, Promise<void>>();
   const importedMaskReports = new Map<string, string>();
   const importingMaskReports = new Set<string>();
+  const maskReportBackoff = new Map<string, { reportId: string; failures: number; retryAt: number }>();
 
   const failureCodes = new Map<string, BotGroupRuntimeFailureCode>();
   const failureDiagnostics = new Map<string, { diagnostic: BotGroupLocalFailureDiagnostic; unsupportedStartEffort?: Running['unsupportedStartEffort'] }>();
@@ -757,6 +759,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (limitReached) return 'ATTACHMENTS_LIMIT_REACHED';
     return undefined;
   }
+  const imageUrls = (files: BotGroupAttachment[]) =>
+    files.flatMap(file => file.category === 'image' && file.url ? [file.url] : []);
   const downloadTaskAttachments = (roomId: string, messages: Pick<Message, 'content'>[], explicitCount = messages.length) =>
     readTaskAttachments(messages.map(message => message.content), mediaId => media.download(roomId, id.parse(mediaId)), explicitCount);
   async function runInCardTask(run: Running, s: Snapshot, sourceRead: Promise<Message | undefined> | undefined): Promise<boolean> {
@@ -1052,7 +1056,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (!live()) throw new Error('STALE_EXECUTOR');
       run.sessionId = sessionId;
       run.releaseToolAuthority = ports.registerToolAuthority(sessionId, {
-        botId: execution.bot_id, mode: 'owner',
+        botId: execution.bot_id, mode: 'owner', requesterId: execution.requester_id,
+        deliveredImages: () => imageUrls(attachments),
         sourceGroup: { groupId: s.room.id, name: s.room.name, messageId: source.id, ...(threadRootId ? { threadRootId } : {}) },
         isCurrent: () => live() && !run.settlement,
         validate: () => validateExecutionAuthority(run),
@@ -1307,7 +1312,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         run.sessionId = lane.sessionId;
         run.workingDir = lane.workingDir;
         run.releaseToolAuthority = ports.registerToolAuthority(lane.sessionId, {
-          botId: bot.id, mode: execution.access_mode,
+          botId: bot.id, mode: execution.access_mode, requesterId: execution.requester_id,
+          deliveredImages: () => run.deliveredImages ?? [],
           sourceGroup: { groupId: s.room.id, name: s.room.name, ...(source?.id ? { messageId: source.id } : {}), ...(threadRootId ? { threadRootId } : {}) },
           isCurrent: () => current() && running.get(execution.id) === run && !run.settlement,
           validate: () => validateExecutionAuthority(run),
@@ -1486,13 +1492,20 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const messageVersion = (m: Message) => createHash('sha256').update(JSON.stringify([m.content, m.title ?? null, m.deleted, m.revision, m.author])).digest('hex');
       const textHistory = thread ? [...thread.replies] : [...history];
       if (previous) {
+        const after = BigInt(previous.after);
+        let knownIds: Set<string> | undefined;
         let page = [...textHistory].sort((a, b) => BigInt(a.seq) < BigInt(b.seq) ? 1 : -1).slice(0, 100);
         while (page.length === 100) {
-          const before = page.reduce((min, m) => BigInt(m.seq) < min ? BigInt(m.seq) : min, BigInt(execution.context_seq) + 1n);
-          if (before <= BigInt(previous.after) + 1n) break;
+          const before = page.reduce((min, m) => BigInt(m.seq) < min ? BigInt(m.seq) : min, contextBefore);
+          if (before <= after + 1n) break;
           const cached = threadRootId ? undefined : attachmentPages.get(before);
           page = cached ?? await api<Message[]>(`/conversations/${s.room.id}/messages?${threadRootId ? `threadRootId=${id.parse(threadRootId)}` : 'all=true'}&limit=100&before=${before}`);
-          textHistory.push(...page.filter(m => BigInt(m.seq) > BigInt(previous.after) && !textHistory.some(known => known.id === m.id)));
+          knownIds ??= new Set(textHistory.map(m => m.id));
+          for (const message of page) {
+            if (BigInt(message.seq) <= after || knownIds.has(message.id)) continue;
+            knownIds.add(message.id);
+            textHistory.push(message);
+          }
         }
       }
       const additions = previous ? textHistory.filter(m => {
@@ -1712,6 +1725,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (!current() || running.get(execution.id) !== run) throw new Error('STALE_EXECUTOR');
       const rootTitleText = !run.plan && lane.name.topic ? await quotes.titleSubject(thread?.root) : '';
       if (!current() || running.get(execution.id) !== run || run.settlement) throw new Error('STALE_EXECUTOR');
+      run.deliveredImages = imageUrls(attachments);
       const stillContinuous = previous && laneContext(lane.sessionId)?.key === runtime?.key;
       const dispatched = await dispatchWithRestartRetry(run, { targetSessionId: lane.sessionId, clientId: run.clientId, message: stillContinuous ? prompt : fullPrompt,
         persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${fullPrompt}`, autoReviewUserText,
@@ -1831,11 +1845,36 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (ports.personalMask && !executionId && !assistant) {
       const masked = await workApi<{execution: Execution | null; privateReportId?: string}>('/mask/executions/claim','POST',{operationId:randomUUID(),executorId:ports.executorId,...(ports.personalMaskTools ? {accessPolicyVersion:1} : {})},actorId);
       const reportId = masked.privateReportId, bot = localBot(actorId);
-      if (reportId && bot && ports.companion && importedMaskReports.get(actorId) !== reportId && !importingMaskReports.has(actorId)) {
+      const backoff = maskReportBackoff.get(actorId);
+      const backoffActive = Boolean(reportId && backoff && backoff.reportId === reportId && Date.now() < backoff.retryAt);
+      if (reportId && bot && ports.companion && importedMaskReports.get(actorId) !== reportId
+        && !importingMaskReports.has(actorId) && !backoffActive) {
         importingMaskReports.add(actorId);
-        void ports.companion.receivePrivateReport(bot.id).then(imported => {
-          if (imported && current()) importedMaskReports.set(actorId, reportId);
-        }).catch(() => undefined).finally(() => importingMaskReports.delete(actorId));
+        const noteMaskReportRetry = (error?: unknown) => {
+          if (!current()) return;
+          const prev = maskReportBackoff.get(actorId);
+          const failures = prev?.reportId === reportId ? prev.failures + 1 : 1;
+          const localRetryAt = Date.now() + Math.min(300_000, 5_000 * 2 ** Math.min(failures - 1, 6));
+          const serverRetryAt = error instanceof ChatResponseError
+            ? Math.max(error.retryAt ?? 0, error.serviceRetryAt ?? 0)
+            : 0;
+          maskReportBackoff.set(actorId, {
+            reportId,
+            failures,
+            retryAt: Math.max(localRetryAt, serverRetryAt),
+          });
+        };
+        void ports.companion.receivePrivateReport(bot.id, reportId).then(imported => {
+          if (!current()) return;
+          if (imported) {
+            importedMaskReports.set(actorId, reportId);
+            maskReportBackoff.delete(actorId);
+          } else {
+            noteMaskReportRetry();
+          }
+        }).catch(error => {
+          noteMaskReportRetry(error);
+        }).finally(() => importingMaskReports.delete(actorId));
       }
       if (masked.execution) return masked.execution;
     }
@@ -2023,14 +2062,29 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     }
   }
   async function settleLaneTurn(terminal: BotGroupLaneTerminal, fallback?: (terminal: BotGroupLaneTerminal) => Promise<boolean>) {
-    const run = [...running.values()].find(r => r.sessionId === terminal.sessionId
-      && (terminal.activeInputClientId ? r.clientId === terminal.activeInputClientId
-        || !r.inTask && r.sourceClientId === terminal.activeInputClientId
-        : !deps.isGroupInputLive && !r.inTask));
-    void taskCards.noteTurn(terminal, run?.inTask === true)
+    const { pendingSteerAcceptance, ...settledTerminal } = terminal;
+    const ids = terminal.activeInputClientIds ?? (terminal.activeInputClientId ? [terminal.activeInputClientId] : null);
+    const candidates = [...running.values()].filter(run => run.sessionId === terminal.sessionId);
+    const runs = candidates.filter(run => ids ? ids.includes(run.clientId) || !run.inTask && !!run.sourceClientId && ids.includes(run.sourceClientId)
+      : !deps.isGroupInputLive && !run.inTask);
+    if (!ids) runs.splice(1);
+    const pending = pendingSteerAcceptance && terminal.activeInputClientId && !ids?.includes(terminal.activeInputClientId)
+      ? candidates.find(run => run.clientId === terminal.activeInputClientId)
+      : undefined;
+    if (pending && pendingSteerAcceptance && !runs.includes(pending)) {
+      void pendingSteerAcceptance.then(accepted => {
+        if (!accepted || !current() || running.get(pending.execution.id) !== pending || pending.settlement) return;
+        return settleMatchedRun(pending, settledTerminal);
+      }).catch(error => deps.log?.warn('Deferred group turn settlement failed', chatErrorDiagnostic(error)));
+    }
+    void taskCards.noteTurn(settledTerminal, pending?.inTask === true || runs.some(run => run.inTask))
       .catch(error => deps.log?.warn('Group task card turn could not be noted', chatErrorDiagnostic(error)));
-    if (!run) return fallback?.(terminal) ?? false;
-    if (!terminal.activeInputClientId && !run.accepted) return false;
+    if (!runs.length) return pending ? false : fallback?.(terminal) ?? false;
+    if (!ids && !runs[0]!.accepted) return false;
+    await Promise.all(runs.map(run => settleMatchedRun(run, settledTerminal)));
+    return true;
+  }
+  async function settleMatchedRun(run: Running, terminal: BotGroupLaneTerminal) {
     if (terminal.outcome === 'done' && isBotGroupNoReplyText(terminal.resultText)) run.noReplyReason = 'model-no-reply';
     const capabilityNotice = terminal.capabilityNotice
       ?? (terminal.readOnlyEngineUnsupported ? 'READ_ONLY_ENGINE_UNSUPPORTED' : undefined);
@@ -2039,14 +2093,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (!run.plan && !run.execution.mask_owner_id) {
         const settlement = settleExecution(run, { sessionId: run.sessionId, activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
         await Promise.all([notice, settlement]);
-        return true;
+        return;
       }
       const settlement = settleExecution(run, terminal, terminal.undispatched);
       await Promise.all([notice, settlement]);
-      return true;
+      return;
     }
     await settleExecution(run, terminal, terminal.undispatched);
-    return true;
   }
   function noteQueuedExecution(actorId: string, executionId: string, roomId: string) {
     if (actorId === ports.assistantActorId) {

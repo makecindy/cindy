@@ -189,13 +189,6 @@ export function getRemoteHistoryView(deviceId: string, sessionId: string, reader
       fallbackOnGapError: true,
       page: async (before) => {
         const authority = historyDiskAuthority(deviceId, sessionId);
-        if (before != null) {
-          const result = await entry.reader.readHistoryView(sessionId, before);
-          if (result != null && authority.current() && views.get(key) === entry) {
-            notifyRemoteHistoryViewReadSuccess(deviceId, sessionId);
-          }
-          return result;
-        }
         const pending = new AbortController();
         const unsubscribe = entry.view.subscribe(() => {
           if (!entry.view.isActive()) pending.abort(new Error('History read left the foreground'));

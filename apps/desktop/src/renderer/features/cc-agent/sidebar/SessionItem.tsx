@@ -54,6 +54,7 @@ import { createLogger } from '@/lib/logger';
 import { buildSessionInfoPieces, SessionInfoMeta } from './SessionInfoMeta';
 import { PluginSessionBadge } from '@/cindy-brain/PluginSessionBadge';
 import { useTaskInfoWorktree } from './sessionWorktreeInfo';
+import { useSessionUnmerged } from './useSessionUnmerged';
 import { useTaskInfoFields } from '../hooks/useTaskInfoFields';
 import { highlightSegments } from '../lib/highlightSegments';
 import { useScrollActiveRowIntoView } from '../lib/scrollIntoNearestView';
@@ -471,14 +472,6 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
       : getSessionInboxActivityAt(session);
   const infoPrRef = taskInfoFields.includes('pr') ? prRefs[0] : undefined;
   const infoWorktree = useTaskInfoWorktree(session, taskInfoFields.includes('worktree'));
-  const infoPieces = buildSessionInfoPieces(
-    session,
-    taskInfoFields,
-    activityIso,
-    t,
-    infoPrRef != null,
-    infoWorktree != null,
-  );
   const ownAttentionKind = useSessionAttentionKind(session.id, session.deviceLinkDeviceId);
   const orcaWorkerAttentionKind = useOrcaLeadWorkerAttentionKind(session.id);
   const attentionKind = mergeOrcaLeadAttentionKind(ownAttentionKind, orcaWorkerAttentionKind);
@@ -664,6 +657,20 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   });
 
   const rowRef = useRef<HTMLDivElement>(null);
+  const unmerged = useSessionUnmerged(session, rowRef, {
+    enabled: taskInfoFields.includes('unmerged'),
+    hasPrRef: prRefs.length > 0,
+    isRunning: sessionActivity.currentTurnActive === true,
+  });
+  const infoPieces = buildSessionInfoPieces(
+    session,
+    taskInfoFields,
+    activityIso,
+    t,
+    infoPrRef != null,
+    infoWorktree != null,
+    unmerged != null,
+  );
   const { onClick: trackPointerNavigation, cancel: cancelPointerNavigation } =
     usePointerNavigationFocus(rowRef, isNavigationActive);
   const dragStartTargetRef = useRef<Element | null>(null);
@@ -998,6 +1005,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     sourceLabel,
     hasAutomation: boundSchedules.length > 0 || isAutomationGenerated,
     followerNames: followers.length > 0 ? followers.map((bot) => bot.name) : undefined,
+    unmerged,
   };
 
   return (

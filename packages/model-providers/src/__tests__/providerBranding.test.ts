@@ -72,6 +72,18 @@ describe('provider branding', () => {
     })).toBeNull();
   });
 
+  it('only infers TrustedRouter branding from the official API host', () => {
+    expect(resolveProviderLogoKind('renamed', {
+      pi: { upstream: 'https://api.trustedrouter.com/v1' },
+    })).toBe('trustedrouter');
+    expect(resolveProviderLogoKind('custom', {
+      pi: { upstream: 'https://api.trustedrouter.com.example.org/v1' },
+    })).toBeNull();
+    expect(resolveProviderLogoKind('custom', {
+      pi: { upstream: 'https://tenant.api.trustedrouter.com/v1' },
+    })).toBeNull();
+  });
+
   it.each([
     ['ollama', 'ollama'],
     ['cindy-local-ollama', 'ollama'],

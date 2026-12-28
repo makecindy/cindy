@@ -1,3 +1,4 @@
+import { GroupManagement } from './groupManagement';
 import { roomMentionRoster } from './roomMentions';
 import { CONTROLLER_CAPABILITIES, getControllerAppVersion, openControllerLink, setControllerAppVersion } from './controllerLink';
 import { MobileVoiceCallController, DL_VOICE_CALL_EVENT_CHANNEL } from './protocol.generated';
@@ -95,6 +96,7 @@ export class Workspace {
     this.state = { ...hostView, ...companionDisplayDefaults, shareLabel: '', shareText: '', shareFiles: [], pushStatus: '', pushEnabled: false, ssoWaiting: false, ssoMethods: [], verification: '', accounts: [], account: '', relay: '', devices: [], error: '' };
   }
   show(patch, errorSource) {
+    this.settings.recordChanges(this.state, patch);
     const previousFilter = this.home?.listStatus;
     if ('error' in patch) this.errorSource = errorSource;
     if ('model' in patch || 'provider' in patch || 'agent' in patch || 'agentDeviceId' in patch || 'modelGroupId' in patch) {
@@ -309,6 +311,12 @@ export class Workspace {
   async refreshHome() { await this.home?.sync(true); }
   voiceDictionary(updated) { return this.home.voiceDictionary(updated); }
   homeProject(host, id) { return this.home.projectEditor(host, id); }
+  async setHomeProjectMuted(item, mute) {
+    const row = this.home.peers.get(item.host)?.rows.get(item.id);
+    if (!row || typeof mute !== 'boolean' || homeTask(row).project !== item.project ||
+        (row.remoteHostId || '') !== (item.remoteHostId || '')) throw feedbackError('action_unavailable');
+    await this.homeProject(item.host, item.id).setNotificationsMuted(mute);
+  }
   homeTaskLink(host, id) { return buildTaskDeepLink(id, host); }
   async homeTaskActions(host, id) {
     if (!this.session || !this.available(host)) throw new Error('请连接任务所在的电脑');
@@ -1482,6 +1490,10 @@ export class Workspace {
     room.draft = draft;
     if (this.state.cloudPending && !this.state.cloudPending.signature) this.state.cloudPending = draft;
   }
+  groupSettings(key) {
+    const c = this.companions;
+    return c?.open?.group && !c.open.thread && c.open.key === key ? new GroupManagement(c, c.open) : undefined;
+  }
   groupChoices(member) { const c=this.companions; return c?.open ? c.actions.groupChoices(c.open,member) : []; }
   groupInvitation() { const c=this.companions; return c.actions.invitation(c.open); }
   revokeGroupInvitation() { const c=this.companions; return c.actions.revokeInvitation(c.open); }
@@ -1897,9 +1909,16 @@ export class Workspace {
   }
   async changePrompts(enabled) {
     const prefs = homeDisplayPreferences(this.context);
+    const previous = prefs.getSync('prompt-enabled', true);
     prefs.putSync('prompt-enabled', enabled);
+    try {
+      await prefs.flush();
+    } catch (error) {
+      prefs.putSync('prompt-enabled', previous);
+      await prefs.flush();
+      throw error;
+    }
     this.show({ promptEnabled: enabled });
-    await prefs.flush();
   }
   dismissPrompt() {
     this.suggestion?.consume();
