@@ -26,6 +26,8 @@ import {
   useRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
 import {
+  pluginEngineConfigFields,
+  withPluginEngineConfig,
   controlledPluginEngineSources,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   pluginEnginePermissionMode,
@@ -1614,10 +1616,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           }
           dlRuntimeTouchedRef.current = true;
           setRemoteDraftModelGroup({ deviceId: effectiveDeviceLinkDeviceId, selection: null, manual: true });
-          const carriedEffort = selection.effort ?? dlPluginEngine?.effort;
+          const carriedConfig = pluginEngineConfigFields({ effort: selection.effort ?? dlPluginEngine?.effort, fastMode: selection.fastMode });
           setRemoteDraftPluginEngine((prev) => {
             const previous = prev?.deviceId === effectiveDeviceLinkDeviceId ? prev.selection : null;
-            const effort = selection.effort ?? previous?.effort;
             const carriedPermission = remoteDraftPermissionForDevice ?? remoteDraftPermissionRef.current ?? previous?.permissionMode;
             return {
               deviceId: effectiveDeviceLinkDeviceId,
@@ -1627,7 +1628,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
                 modelId: selection.modelId,
                 ...(isPluginEnginePermissionModeId(carriedPermission) ? { permissionMode: carriedPermission } : {}),
-                ...(effort ? { effort } : {}),
+                ...pluginEngineConfigFields({ effort: selection.effort ?? previous?.effort, fastMode: selection.fastMode }),
               },
             };
           });
@@ -1639,7 +1640,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 providerId: selection.providerId,
                 modelId: selection.modelId,
                 active: true,
-                ...(carriedEffort ? { effort: carriedEffort } : {}),
+                ...(carriedConfig.effort ? { effort: carriedConfig.effort } : {}),
+                ...(selection.fastMode !== undefined ? { fast: selection.fastMode } : {}),
                 ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
               },
             ])
@@ -1658,7 +1660,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           dlExplicitChoiceRef.current = false;
         }
         const previous = currentDraft.pluginEngine;
-        const effort = selection.effort ?? previous?.effort;
+        const config = pluginEngineConfigFields({ effort: selection.effort ?? previous?.effort, fastMode: selection.fastMode });
         const carriedPermission = getDraftPermissionPreference(currentDraft);
         patchDraft({
           pluginEngine: {
@@ -1666,7 +1668,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
             modelId: selection.modelId,
             ...(isPluginEnginePermissionModeId(carriedPermission) ? { permissionMode: carriedPermission } : {}),
-            ...(effort ? { effort } : {}),
+            ...config,
           },
           pluginModel: null,
           modelGroup: null,
@@ -1679,7 +1681,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             pluginEngine: {
               providerId: selection.providerId,
               modelId: selection.modelId,
-              ...(effort ? { effort } : {}),
+              ...config,
             },
           });
         } else {
@@ -1701,17 +1703,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             deviceId: catalogDeviceId,
           });
           dlRuntimeTouchedRef.current = true;
-          const carriedEffort = selection.effort ?? dlPluginEngine?.effort;
+          const carriedConfig = pluginEngineConfigFields(selection, dlPluginEngine);
           setRemoteDraftPluginEngine((prev) => {
             if (!prev?.selection || prev.deviceId !== effectiveDeviceLinkDeviceId) return prev;
-            const effort = selection.effort ?? prev.selection.effort;
             return {
               deviceId: effectiveDeviceLinkDeviceId,
               manual: true,
-              selection: {
-                ...prev.selection,
-                ...(effort ? { effort } : {}),
-              },
+              selection: withPluginEngineConfig(prev.selection, selection),
             };
           });
           forgetRemoteDraftDefaults(effectiveDeviceLinkDeviceId);
@@ -1722,7 +1720,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 providerId: selection.providerId,
                 modelId: selection.modelId,
                 active: true,
-                ...(carriedEffort ? { effort: carriedEffort } : {}),
+                ...(carriedConfig.effort ? { effort: carriedConfig.effort } : {}),
+                ...(selection.fastMode !== undefined ? { fast: selection.fastMode } : {}),
                 ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
               },
             ])
@@ -1736,11 +1735,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           && (restoredEngine!.deviceId ?? null) === (selection.deviceId ?? null)
           && restoredEngine!.modelId === selection.modelId;
         if (activeRestoredWorkdir && sameRestoredEngine && restoredEngine) {
-          const effort = selection.effort ?? restoredEngine.effort;
-          const nextEngine: PluginEngineSelection = {
-            ...restoredEngine,
-            ...(effort ? { effort } : {}),
-          };
+          const config = pluginEngineConfigFields(selection, restoredEngine);
+          const nextEngine = withPluginEngineConfig(restoredEngine, selection);
           setRestoredWorkdirModel({
             ...activeRestoredWorkdir,
             pluginEngine: nextEngine,
@@ -1753,7 +1749,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 pluginEngine: {
                   providerId: nextEngine.providerId,
                   modelId: nextEngine.modelId,
-                  ...(effort ? { effort } : {}),
+                  ...config,
                 },
               },
               { keepRestoredOverlay: true },
@@ -1765,7 +1761,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 pluginEngine: {
                   providerId: nextEngine.providerId,
                   modelId: nextEngine.modelId,
-                  ...(effort ? { effort } : {}),
+                  ...config,
                 },
               },
               { keepRestoredOverlay: true },
@@ -1794,7 +1790,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         if (!updated) return false;
         const nextDraft = getDraft();
         const effectiveEngine = nextDraft.pluginEngine ?? previous;
-        const effort = selection.effort ?? effectiveEngine.effort;
+        const config = pluginEngineConfigFields(selection, effectiveEngine);
         const localGroups = localModelGroupsRef.current;
         const mergedRoute =
           localGroups.allowed && !isDraftSourcePinned(nextDraft) && !nextDraft.pluginModel
@@ -1817,7 +1813,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   pluginEngine: {
                     providerId: effectiveEngine.providerId,
                     modelId: effectiveEngine.modelId,
-                    ...(effort ? { effort } : {}),
+                    ...config,
                   },
                 }
               : {}),
@@ -1828,7 +1824,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             pluginEngine: {
               providerId: effectiveEngine.providerId,
               modelId: effectiveEngine.modelId,
-              ...(effort ? { effort } : {}),
+              ...config,
             },
           });
         } else {
@@ -1843,13 +1839,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               providerId: activePluginEngine.engine.providerId,
               ...(activePluginEngine.engine.deviceId ? { deviceId: activePluginEngine.engine.deviceId } : {}),
               modelId: activePluginEngine.modelId,
-              ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
+              ...pluginEngineConfigFields({ effort: activePluginEngine.effort ?? undefined, fastMode: activePluginEngine.fastMode }),
             }
           : pinnedRemotePluginEngine,
       });
       return {
         engines: pluginEngineChoices,
         active: pickerSelection,
+        speedConfigurable: true,
         readCatalogue: readPluginEngineCatalogues,
         onSelect: selectPluginEngine,
         onSelectEffort: selectPluginEngineEffort,
@@ -3312,7 +3309,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     ? {
                         providerId: currentDraft.pluginEngine.providerId,
                         modelId: currentDraft.pluginEngine.modelId,
-                        ...(currentDraft.pluginEngine.effort ? { effort: currentDraft.pluginEngine.effort } : {}),
+                        ...pluginEngineConfigFields(currentDraft.pluginEngine),
                       }
                     : undefined;
                 const currentVendorPrefs = currentDraft.lastByVendor[currentDraft.vendor];
@@ -3798,6 +3795,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               deviceId: activePluginEngine.engine.deviceId,
               modelId: activePluginEngine.modelId,
               effort: activePluginEngine.effort,
+              fastMode: activePluginEngine.fastMode,
             }
           : null,
         pluginModel: activePluginModel
@@ -3916,9 +3914,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   ...(isPluginEnginePermissionModeId(carriedPermission)
                     ? { permissionMode: carriedPermission }
                     : {}),
-                  ...(restoredWorkdirChoice.pluginEngine.effort
-                    ? { effort: restoredWorkdirChoice.pluginEngine.effort }
-                    : {}),
+                  ...pluginEngineConfigFields(restoredWorkdirChoice.pluginEngine),
                 }
               : null,
           ...(canRestoreBuiltin && restoredWorkdirChoice.builtin
@@ -3949,9 +3945,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           ...(isPluginEnginePermissionModeId(carriedPermission)
             ? { permissionMode: carriedPermission }
             : {}),
-          ...(restoredWorkdirChoice.pluginEngine.effort
-            ? { effort: restoredWorkdirChoice.pluginEngine.effort }
-            : {}),
+          ...pluginEngineConfigFields(restoredWorkdirChoice.pluginEngine),
         },
         pluginModel: null,
         modelGroup: null,
@@ -6146,7 +6140,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         providerId: selection.engine.providerId,
         ...(selection.engine.deviceId ? { deviceId: selection.engine.deviceId } : {}),
         modelId: selection.modelId,
-        ...(selection.effort ? { effort: selection.effort } : {}),
+        ...pluginEngineConfigFields({ effort: selection.effort ?? undefined, fastMode: selection.fastMode }),
         permissionMode: enginePermissionMode,
       };
       clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
@@ -6202,7 +6196,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 model: createFields.model,
                 effort: createFields.effort || null,
                 permissionMode: enginePermissionMode,
-                fastMode: false,
+                fastMode: createFields.fastMode,
                 providerId: createFields.providerId,
               },
               deviceProviders: NO_PROVIDERS,
@@ -6211,6 +6205,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 providerId: createFields.providerId,
                 model: createFields.model,
                 effort: createFields.effort,
+                fastMode: createFields.fastMode,
                 permissionMode: enginePermissionMode,
                 ...(createFields.agentDeviceId ? { agentDeviceId: createFields.agentDeviceId } : {}),
               },
@@ -6389,7 +6384,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 worktreeCreationStore.set(presetSessionId, { status: 'creating', name });
                 session = await createSessionRow({
                   id: presetSessionId, ...createFields, permissionMode: enginePermissionMode,
-                  fastMode: false, planModeEnabled: false, workingDir: baseRepo, workspaceKind: 'project',
+                  fastMode: createFields.fastMode, planModeEnabled: false, workingDir: baseRepo, workspaceKind: 'project',
                   localPluginWorktree: {
                     name,
                     sourceBranch,
@@ -6420,7 +6415,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               sessionsStore.patchLocal(session.id, { userSendAt: nowIso, updatedAt: nowIso });
               void refreshWorktreeForSession(session.id);
               makerChatStore.setSessionRuntime(session.id, {
-                fastMode: false, planModeEnabled: false, remoteHostId: null, sessionProviderId: createFields.providerId,
+                fastMode: createFields.fastMode, planModeEnabled: false, remoteHostId: null, sessionProviderId: createFields.providerId,
               });
               const readyFiles = await attachmentCopy;
               if (!isCurrentDataOwner()) return;
@@ -6552,7 +6547,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             if (!remoteProjectsStore.getCreationPreview(remoteSessionId)) return;
             if (remoteDirectSend && remoteSendWorkingDir) {
               makerChatStore.setSessionRuntime(remoteSessionId, {
-                fastMode: false,
+                fastMode: createFields.fastMode,
                 planModeEnabled: false,
                 sessionProviderId: createFields.providerId,
               });
@@ -6624,7 +6619,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               model: createFields.model,
               effort: createFields.effort,
               permissionMode: enginePermissionMode,
-              fastMode: false,
+              fastMode: createFields.fastMode,
               planModeEnabled: false,
               workingDir: selectedWorkingDir,
               workspaceKind: selectedWorkingDir ? 'project' : 'dialogue',
@@ -6659,7 +6654,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               model: createFields.model,
               effort: (createFields.effort || '') as Effort | '',
               permissionMode: enginePermissionMode,
-              fastMode: false as const,
+              fastMode: createFields.fastMode,
               ...(effectiveExtraDirs.length > 0 ? { extraDirs: effectiveExtraDirs } : {}),
               ...(createFields.providerId ? { providerId: createFields.providerId } : {}),
               ...(createFields.agentDeviceId ? { agentDeviceId: createFields.agentDeviceId } : {}),
@@ -6760,7 +6755,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               id: sessionId,
               ...createFields,
               permissionMode: enginePermissionMode,
-              fastMode: false,
+              fastMode: createFields.fastMode,
               planModeEnabled: false,
               workingDir: selectedWorkingDir,
               workspaceKind: selectedWorkingDir ? 'project' : 'dialogue',
@@ -6786,7 +6781,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             if (shouldRememberPermission) setDraftPermissionMode(enginePermissionMode);
             sessionsStore.patchLocal(newSession.id, { userSendAt: nowIso, updatedAt: nowIso });
             makerChatStore.setSessionRuntime(newSession.id, {
-              fastMode: false,
+              fastMode: createFields.fastMode,
               planModeEnabled: false,
               remoteHostId: null,
               sessionProviderId: createFields.providerId,
@@ -6838,7 +6833,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             id: sessionId,
             ...createFields,
             permissionMode: enginePermissionMode,
-            fastMode: false,
+            fastMode: createFields.fastMode,
             planModeEnabled: false,
             workingDir: selectedWorkingDir,
             workspaceKind: selectedWorkingDir ? 'project' : 'dialogue',
@@ -6861,7 +6856,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             markedStartingSessionId = newSession.id;
           }
           makerChatStore.setSessionRuntime(newSession.id, {
-            fastMode: false,
+            fastMode: createFields.fastMode,
             planModeEnabled: false,
             remoteHostId: null,
             sessionProviderId: createFields.providerId,
@@ -7313,7 +7308,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             modelGroupAtSend && !pluginModelAtSend
               ? resolveDraftModelGroup(modelGroupAtSend, {
                   draftDeviceId: modelGroupDraftDeviceId,
-                  draftFastMode: sendBaseRoute.effectiveFastMode,
+                  draftFastMode: pluginSourceRoute ? activePluginEngine?.fastMode ?? false : sendBaseRoute.effectiveFastMode,
                   ...(effectiveRemoteHostId ? { sshHostId: effectiveRemoteHostId } : {}),
                   context: {
                     hasImages: !!files?.some((file) => file.category === 'image'),
@@ -7363,7 +7358,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             : modelGroupAtSend
               ? await resolveDraftModelGroup(modelGroupAtSend, {
                   draftDeviceId: modelGroupDraftDeviceId,
-                  draftFastMode: sendBaseRoute.effectiveFastMode,
+                  draftFastMode: pluginSourceRoute ? activePluginEngine?.fastMode ?? false : sendBaseRoute.effectiveFastMode,
                   ...(effectiveRemoteHostId ? { sshHostId: effectiveRemoteHostId } : {}),
                   context: {
                     hasImages: !!files?.some((file) => file.category === 'image'),
@@ -7378,6 +7373,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             providerId: activePluginEngine.engine.providerId,
             model: activePluginEngine.modelId,
             effort: activePluginEngine.effort || undefined,
+            ...(activePluginEngine.fastMode ? { fastMode: activePluginEngine.fastMode } : {}),
             agentDeviceId: activePluginEngine.engine.deviceId,
           } : null;
           const routedTo: GhostModelRoute | ModelGroupResolvedRoute | null = pluginRoute?.outcome === 'routed'
@@ -7423,7 +7419,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           }
           const submittedEffort = routedTo ? (routedTo.effort ?? '') as Effort : sendBaseRoute.submittedEffort;
           const effectiveFastMode = routedTo
-            ? (pluginRoute?.outcome !== 'routed' && modelGroupRoute?.outcome === 'routed' ? modelGroupRoute.route.fastMode ?? false : false)
+            ? (pluginRoute?.outcome === 'routed' ? false
+                : (modelGroupRoute?.outcome === 'routed' ? modelGroupRoute.route : keptPluginRoute)?.fastMode ?? false)
             : sendBaseRoute.effectiveFastMode;
           const bindLocalGroupBeforeSend = modelGroupAtSend && !modelGroupOwner && modelGroupRoute?.outcome === 'routed' &&
             pluginRoute?.outcome !== 'routed';
@@ -7536,6 +7533,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                       providerId,
                       model: model || PLUGIN_ENGINE_DEFAULT_MODEL,
                       effort: isPluginEngineEffort(submittedEffort) ? submittedEffort : '',
+                      fastMode: effectiveFastMode,
                       permissionMode,
                       ...(routeAgentDeviceId ? { agentDeviceId: routeAgentDeviceId } : {}),
                     },
@@ -9177,7 +9175,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         const modelGroupRoute = goalModelGroup
           ? await resolveDraftModelGroup(goalModelGroup, {
               draftDeviceId: goalModelGroupDraftDeviceId,
-              draftFastMode: goalBaseRoute.effectiveFastMode,
+              draftFastMode: activePluginEngine && !activeCustomModelGroup
+                ? activePluginEngine.fastMode : goalBaseRoute.effectiveFastMode,
               ...(effectiveRemoteHostId ? { sshHostId: effectiveRemoteHostId } : {}),
               context: {
                 hasImages: false,
@@ -9430,6 +9429,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                       providerId: chatInitialProviderId,
                       model: draftInitialModel || PLUGIN_ENGINE_DEFAULT_MODEL,
                       effort: isPluginEngineEffort(draftInitialEffort) ? draftInitialEffort : '',
+                      fastMode: effectiveFastMode,
                       permissionMode: chatInitialPermissionMode,
                       ...(routeAgentDeviceId ? { agentDeviceId: routeAgentDeviceId } : {}),
                     },

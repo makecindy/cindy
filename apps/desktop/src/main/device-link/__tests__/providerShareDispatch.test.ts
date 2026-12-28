@@ -643,7 +643,7 @@ describe('provider share invoke', () => {
         remoteUse: { supported: true, shareSupported: true, enabled: true },
         models: [
           { id: 'deepseek-v4', displayName: 'DeepSeek V4' },
-          { id: 'deepseek-v4-lite', displayName: 'DeepSeek V4 Lite' },
+          { id: 'deepseek-v4-lite', displayName: 'DeepSeek V4 Lite', speeds: ['standard', 'fast'] },
         ],
         permissionModes: [{ id: 'default', displayName: 'Default' }],
         defaultPermissionMode: 'default',
@@ -695,6 +695,7 @@ describe('provider share invoke', () => {
         }],
       });
       expect((res as { result: Array<Record<string, unknown>> }).result[0]).not.toHaveProperty('reportsUsage');
+      expect((res as { result: Array<Record<string, unknown>> }).result[0]).not.toHaveProperty('models.0.speeds');
 
       allowedModel = null;
       const emptyRes = await runInvoke(GUEST, { channel: 'maker:list-plugin-engines', args: [] });

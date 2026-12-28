@@ -2285,9 +2285,6 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
                 message: 'agent_kind "acp" requires provider_id (acp-plugin:...) from list_available_models plugin_engines',
               };
             }
-            if (fast) {
-              return { ok: false, errorCode: 'INVALID_ARGS', message: 'fast mode is not supported by plugin engine (acp)' };
-            }
           }
           if (!remoteSessionHandoff || !dispatcherSessionId)
             return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Remote task creation is unavailable in this host.' };

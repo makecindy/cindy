@@ -56,6 +56,12 @@ it('keeps the plugin-engine route separate from the Worker execution computer', 
   });
 });
 
+it('marks a remembered engine speed as a preference only when the sender says so', () => {
+  const engine = { ...base, agentKind: 'acp', providerId: 'acp-plugin:example:engine', model: 'm', fastMode: true };
+  expect(parseOrcaRemoteWorkerOpenRequest({ ...engine, fastModeCarried: true })).toMatchObject({ fastMode: true, fastModeCarried: true });
+  expect(parseOrcaRemoteWorkerOpenRequest({ ...engine, fastModeCarried: 'yes' })).not.toHaveProperty('fastModeCarried');
+});
+
 describe('orca remote worker channels', () => {
   it('registers caps / open / release on the same-account allowlist', () => {
     for (const channel of [

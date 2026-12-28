@@ -20204,7 +20204,8 @@
       "unavailable": "Indisponível",
       "engineMissing": "O plugin que fornece este mecanismo está desativado ou foi desinstalado.",
       "worktreeUnsupported": "Os mecanismos de plugins ainda não conseguem iniciar tarefas em uma Worktree. Desative a Worktree para enviar.",
-      "modelChangeFailed": "Não foi possível trocar o modelo"
+      "modelChangeFailed": "Não foi possível trocar o modelo",
+      "speedChangeFailed": "Não foi possível alterar a velocidade"
     },
     "workspaceCapsule": {
       "popoverTitle": "Espaço da tarefa",
@@ -20842,6 +20843,7 @@
       "byokModelRelayRevoked": "A autorização para usar os modelos BYOK da empresa não é mais válida. Verifique se você ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este mecanismo de plugin para o modelo. Escolha outro modelo para continuar.",
       "acpModelNotOffered": "O mecanismo do plugin não oferecia o modelo selecionado na inicialização.",
+      "acpSpeedUnavailable": "O mecanismo do plugin não consegue executar este modelo na velocidade selecionada. Escolha outra velocidade e tente novamente.",
       "targetModelWindowUnverified": "Não foi possível verificar a janela de contexto do modelo de destino. Escolha o modelo anterior ou um com janela de contexto verificada e tente enviar novamente.",
       "remoteModelCatalogStale": "O catálogo remoto de modelos está desatualizado. Escolha o modelo anterior ou aguarde a atualização do catálogo e tente enviar novamente.",
       "remoteModelCatalogUnchecked": "Não foi possível consultar o catálogo remoto de modelos. Escolha o modelo anterior ou um com janela de contexto verificada e tente enviar novamente.",

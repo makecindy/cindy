@@ -19852,7 +19852,8 @@
       "unavailable": "利用できません",
       "engineMissing": "このエンジンを提供するプラグインは無効化されたか、アンインストールされています。",
       "worktreeUnsupported": "プラグインエンジンはまだ worktree でタスクを開始できません。worktree をオフにしてから送信してください",
-      "modelChangeFailed": "モデルを切り替えられませんでした"
+      "modelChangeFailed": "モデルを切り替えられませんでした",
+      "speedChangeFailed": "速度を変更できませんでした"
     },
     "workspaceCapsule": {
       "popoverTitle": "タスク作業領域",
@@ -20506,6 +20507,7 @@
       "byokModelRelayRevoked": "組織の BYOK モデルを利用する権限が無効になりました。引き続き利用できることを確認してから、もう一度お試しください。",
       "byokPluginBindingRemoved": "管理者がこのモデルでのプラグインエンジンを無効にしました。続けるには別のモデルを選んでください。",
       "acpModelNotOffered": "プラグインエンジンの起動時に、選択したモデルを利用できませんでした。",
+      "acpSpeedUnavailable": "プラグインエンジンは、選択した速度でこのモデルを実行できません。別の速度を選んで、もう一度お試しください。",
       "targetModelWindowUnverified": "切り替え先のモデルのコンテキストウィンドウを確認できませんでした。元のモデルか、サイズを確認済みのモデルを選び、送信を再試行してください。",
       "remoteModelCatalogStale": "リモートのモデルカタログが古くなっています。元のモデルを選ぶか、カタログの更新を待ってから、送信を再試行してください。",
       "remoteModelCatalogUnchecked": "リモートのモデルカタログを確認できませんでした。元のモデルか、コンテキストウィンドウのサイズを確認済みのモデルを選び、送信を再試行してください。",

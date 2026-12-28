@@ -92,6 +92,8 @@ import {
 } from '../remoteSessionHandoff';
 import {
   pluginEnginePermissionMode,
+  pluginEngineConfigFields,
+  withPluginEngineConfig,
   pluginEngineSessionCreateFields,
   resolveActivePluginEngine,
   restrictedPluginEngine,
@@ -741,6 +743,8 @@ async function submit(options: {
     dlModelGroup: options.deviceId ? options.activeModelGroup ?? null : null,
     setRemoteDraftPluginEngine: vi.fn(),
     setRemoteDraftModelGroup: vi.fn(),
+    pluginEngineConfigFields,
+    withPluginEngineConfig,
     pluginEngineSessionCreateFields,
     pluginEnginePermissionMode,
     isPluginEngineEffort,
@@ -4304,6 +4308,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
       } as unknown as ActivePluginEngine['engine'],
       modelId: pluginModelId,
       effort: null,
+      fastMode: false,
       permissionMode: 'default',
     };
     const unavailable: ModelGroupResolveResult = {
@@ -4725,6 +4730,8 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
             dlPluginEngine: kind === 'selectPluginEngineEffort'
               ? { providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', effort: 'medium' }
               : null,
+            pluginEngineConfigFields,
+            withPluginEngineConfig,
             savedPluginEngineSelection: draftEffort.savedPluginEngineSelection,
             readPluginEngineCatalogues: vi.fn(),
             setAlternateModel: vi.fn(),
@@ -4788,6 +4795,8 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
         const remoteInvoke = vi.fn(async () => ({}));
         const edit = vi.fn(() => {
           const props = runInNewContext(executable('modelGroupsProps'), {
+          pluginEngineConfigFields,
+          withPluginEngineConfig,
             modelGroupsAllowed: true,
             modelGroupsConfig: { routes: [], sourceRoutes: [] },
             effectiveDisplayModelGroup: { type: 'route', id: 'g1' },
@@ -4851,6 +4860,8 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
         const setRouteTaskEffort = vi.fn();
         const edit = vi.fn(() => {
           const props = runInNewContext(executable('modelGroupsProps'), {
+          pluginEngineConfigFields,
+          withPluginEngineConfig,
             modelGroupsAllowed: true,
             modelGroupsConfig: { routes: [], sourceRoutes: [] },
             effectiveDisplayModelGroup: { type: 'route', id: 'g1' },
@@ -5168,6 +5179,7 @@ const syntheticPluginEngine: ActivePluginEngine = {
   },
   modelId: 'gemini-3-pro',
   effort: 'high',
+  fastMode: false,
   permissionMode: 'default',
 };
 
@@ -5801,6 +5813,7 @@ describe('controlled-computer plugin engine submission', () => {
     },
     modelId: 'gemini-3-pro',
     effort: 'high',
+    fastMode: false,
     permissionMode: 'default',
   };
   it('creates an acp session on computer B and sends a slash first message directly without local session creation', async () => {
@@ -5889,6 +5902,8 @@ describe('controlled-computer plugin engine submission', () => {
       activePluginEngine,
       draft: localDraft,
       dlPluginEngine: null,
+      pluginEngineConfigFields,
+      withPluginEngineConfig,
       savedPluginEngineSelection: draftEffort.savedPluginEngineSelection,
       readPluginEngineCatalogues: vi.fn(),
       setAlternateModel: vi.fn(),
@@ -5992,6 +6007,8 @@ describe('controlled-computer plugin engine submission', () => {
       draft: localDraftCopy,
       pinnedRemotePluginEngine: null,
       dlPluginEngine: remoteSel.selection,
+      pluginEngineConfigFields,
+      withPluginEngineConfig,
       savedPluginEngineSelection: draftEffort.savedPluginEngineSelection,
       readPluginEngineCatalogues: vi.fn(),
       setAlternateModel: vi.fn(),
@@ -6065,6 +6082,8 @@ describe('controlled-computer plugin engine submission', () => {
       dlGroup: { type: 'route'; id: string } | null = null,
     ) =>
       runInNewContext(executable('modelGroupsProps'), {
+          pluginEngineConfigFields,
+          withPluginEngineConfig,
         modelGroupsAllowed: true,
         modelGroupsConfig: { routes: [], sourceRoutes: [] },
         effectiveDisplayModelGroup: null,
@@ -6276,6 +6295,8 @@ describe('controlled-computer plugin engine submission', () => {
           activePluginEngine,
           draft: store.getDraft(),
           dlPluginEngine: null,
+          pluginEngineConfigFields,
+          withPluginEngineConfig,
           savedPluginEngineSelection: draftEffort.savedPluginEngineSelection,
           readPluginEngineCatalogues: vi.fn(),
           setAlternateModel: vi.fn(),
@@ -6411,6 +6432,8 @@ describe('controlled-computer plugin engine submission', () => {
           activePluginEngine,
           draft: store.getDraft(),
           dlPluginEngine: null,
+          pluginEngineConfigFields,
+          withPluginEngineConfig,
           savedPluginEngineSelection: draftEffort.savedPluginEngineSelection,
           readPluginEngineCatalogues: vi.fn(),
           setAlternateModel: vi.fn(),
@@ -6439,6 +6462,8 @@ describe('controlled-computer plugin engine submission', () => {
         })();
         const current = store.getDraft();
         const modelGroups = runInNewContext(executable('modelGroupsProps'), {
+          pluginEngineConfigFields,
+          withPluginEngineConfig,
           modelGroupsAllowed: true,
           modelGroupsConfig: {
             routes: [{
@@ -6751,6 +6776,8 @@ describe('per-workdir model memory end-to-end linkage', () => {
         setWorkdirModelChoice: workdirModelMemory.setWorkdirModelChoice,
       });
       const props = runInNewContext(executable('modelGroupsProps'), {
+          pluginEngineConfigFields,
+          withPluginEngineConfig,
         modelGroupsAllowed: true, modelGroupsConfig: { routes: [] }, effectiveDisplayModelGroup: null,
         isDeviceLinkDraft: false, effectiveRemoteHostId: remoteHostId, modelGroupDevices: [],
         sourcePinnedForRouting: true, unresolvedDraftPluginEngine: false, routeTaskEffortKey: null,
@@ -6860,6 +6887,8 @@ describe('per-workdir model memory end-to-end linkage', () => {
           draft: currentEffective,
           pinnedRemotePluginEngine: null,
           dlPluginEngine: null,
+          pluginEngineConfigFields,
+          withPluginEngineConfig,
           savedPluginEngineSelection: draftEffort.savedPluginEngineSelection,
           readPluginEngineCatalogues: vi.fn(),
           setAlternateModel: vi.fn(),
@@ -6890,6 +6919,8 @@ describe('per-workdir model memory end-to-end linkage', () => {
 
       const buildGroupProps = () =>
         runInNewContext(executable('modelGroupsProps'), {
+          pluginEngineConfigFields,
+          withPluginEngineConfig,
           modelGroupsAllowed: true,
           modelGroupsConfig: mergedConfig,
           effectiveDisplayModelGroup: effectiveDraft().modelGroup,
@@ -6951,6 +6982,8 @@ describe('per-workdir model memory end-to-end linkage', () => {
         pluginEngines: [engine],
       };
       const buildPlan = runInNewContext(executable('buildRestoredWorkdirChoicePlan'), {
+        pluginEngineConfigFields,
+        withPluginEngineConfig,
         dataOwnerGeneration: ownerGen.generation,
         workdirModelSelectabilityContext: selectabilityCtx,
         isWorkdirPluginEngineChoiceSelectable: workdirModelMemory.isWorkdirPluginEngineChoiceSelectable,
@@ -7099,6 +7132,8 @@ describe('per-workdir model memory end-to-end linkage', () => {
         applyAlternateDraftModel, newTaskTargetWorkingDir, isDeviceLinkDraft: false, effectiveAgentDeviceId: undefined,
         effectiveRemoteHostId: null, effectiveWorkingDir: workingDir, getWorkdirModelChoice,
         activePluginEngine, dlPluginEngine: null, controlledPluginEnginesAllowed: false,
+        pluginEngineConfigFields,
+        withPluginEngineConfig,
         savedPluginEngineSelection: draftEffort.savedPluginEngineSelection,
         pluginEngineList: [], pluginEngineDevices: [], pluginEngineChoices: [], localProviders: [], readPluginEngineCatalogues: vi.fn(),
         usesDeviceCatalog: false, localModelIssue: null, effectiveWtEnabledForDraft: false, wtExistingWorktree: null,
@@ -7112,7 +7147,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
         ...dataOwner, pendingWorkdirRestoreRef, setPendingWorkdirModelRestore: vi.fn(), setRestoredWorkdirModel,
         clearPendingLocalWorkdirModelRestore: vi.fn(), setAlternateModel: vi.fn(),
         dirPickBeforeSignatureRef: { current: null }, shownModelSignature: 'cc',
-        buildRestoredWorkdirChoicePlan: runInNewContext(executable('buildRestoredWorkdirChoicePlan'), { dataOwnerGeneration }),
+        buildRestoredWorkdirChoicePlan: runInNewContext(executable('buildRestoredWorkdirChoicePlan'), { dataOwnerGeneration, pluginEngineConfigFields, withPluginEngineConfig }),
       });
       const pick = (loaded: boolean) => {
         const plan = render(loaded).prepare({ deviceId: null, workingDir }, { workingDirChanged: true });
@@ -7239,6 +7274,8 @@ describe('per-workdir model memory end-to-end linkage', () => {
 
       const makePlan = (ctx: workdirModelMemory.WorkdirModelSelectabilityContext) =>
         runInNewContext(executable('buildRestoredWorkdirChoicePlan'), {
+        pluginEngineConfigFields,
+        withPluginEngineConfig,
           dataOwnerGeneration: ownerGen.generation,
           workdirModelSelectabilityContext: ctx,
           isWorkdirPluginEngineChoiceSelectable: workdirModelMemory.isWorkdirPluginEngineChoiceSelectable,
@@ -7420,6 +7457,8 @@ describe('per-workdir model memory end-to-end linkage', () => {
         if (!options?.keepRestoredOverlay) setRestoredWorkdirModel(null);
       };
       const buildPlan = runInNewContext(executable('buildRestoredWorkdirChoicePlan'), {
+        pluginEngineConfigFields,
+        withPluginEngineConfig,
         dataOwnerGeneration: ownerGen.generation,
         workdirModelSelectabilityContext: ctx,
         isWorkdirPluginEngineChoiceSelectable: workdirModelMemory.isWorkdirPluginEngineChoiceSelectable,

@@ -19852,7 +19852,8 @@
       "unavailable": "暫時無法使用",
       "engineMissing": "提供這個引擎的插件已停用或解除安裝",
       "worktreeUnsupported": "插件引擎暫不支援在 worktree 中新建任務，請取消勾選 worktree 後再傳送",
-      "modelChangeFailed": "未能切換模型"
+      "modelChangeFailed": "未能切換模型",
+      "speedChangeFailed": "未能變更速度"
     },
     "workspaceCapsule": {
       "popoverTitle": "任務工作區",
@@ -20505,6 +20506,7 @@
       "byokModelRelayRevoked": "企業 BYOK 模型的使用授權已失效。請確認仍有使用權限後重試。",
       "byokPluginBindingRemoved": "管理員已停用此模型的插件引擎。請選擇其他模型繼續。",
       "acpModelNotOffered": "上次啟動時，插件引擎未提供所選模型。",
+      "acpSpeedUnavailable": "插件引擎無法以所選速度執行此模型。請選擇其他速度後重試。",
       "targetModelWindowUnverified": "無法確認目標型號的視窗大小。請選回原型號，或選擇視窗大小已確認的型號，再重試傳送。",
       "remoteModelCatalogStale": "遠端模型目錄已過期。請選回原型號，或等目錄更新後再重試傳送。",
       "remoteModelCatalogUnchecked": "無法檢查遠端模型目錄。請選回原型號，或選擇視窗大小已確認的型號，再重試傳送。",
