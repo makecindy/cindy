@@ -1094,6 +1094,11 @@ const remoteOptimisticPumps = new Map<string, Promise<void>>();
 const remoteOptimisticRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const remotePresenceOnlineByDevice = new Map<string, boolean>();
 let remoteOutboxRelayUnavailable = false;
+let remoteOutboxDirectDevices = new Set<string>();
+
+function isRemoteOutboxTransportDown(deviceId: string): boolean {
+  return remoteOutboxRelayUnavailable && !remoteOutboxDirectDevices.has(deviceId) && !isScopedPeer(deviceId);
+}
 const remoteClearInFlight = new Set<string>();
 interface RemoteClearFence {
   sessionId: string;
@@ -2170,6 +2175,7 @@ export function invalidateLiveIngressForDataOwnerBoundary(): void {
   pendingDeferredLightSessions.clear();
   remotePresenceOnlineByDevice.clear();
   remoteOutboxRelayUnavailable = false;
+  remoteOutboxDirectDevices = new Set();
   resetRemoteDataOwnerPushFence();
 }
 
@@ -3482,7 +3488,7 @@ function noteRemoteInputProjectionFailure(
   }
   const request = remoteInputProjectionRequests.get(sessionId);
   if (request?.interrupted && request.epoch === _inputProjectionEpoch.get(sessionId)
-    && !remoteOutboxRelayUnavailable && remotePresenceOnlineByDevice.get(deviceId) !== false
+    && !isRemoteOutboxTransportDown(deviceId) && remotePresenceOnlineByDevice.get(deviceId) !== false
     && /\b(?:DEVICE_LINK_TIMEOUT|(?:DEVICE_LINK_)?INVOKE_TIMEOUT|REQUEST_TIMEOUT)\b/.test(formatRemoteError(error))) {
     for (const record of remoteOptimisticSendRecords(sessionId)?.values() ?? []) {
       if (!record.accepted && !record.needsDeliveryProof && record.deviceId === deviceId && !record.clearBoundaryProbeCompleted) {
@@ -10441,10 +10447,17 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       ) {
         return;
       }
-      const change = raw as { status?: string; dataPathChangedDeviceId?: string } | null;
+      const change = raw as {
+        status?: string; dataPathChangedDeviceId?: string; directDataDeviceIds?: string[];
+      } | null;
       if (remoteOutboxRelayUnavailable && change?.status === 'online') remoteQueueHistoryReconnects += 1;
       if (!remoteOutboxRelayUnavailable && change?.status !== 'online') markInterruptedInputQueries();
+      const previousDirectDevices = remoteOutboxDirectDevices;
       remoteOutboxRelayUnavailable = change?.status !== 'online';
+      remoteOutboxDirectDevices = new Set(change?.directDataDeviceIds);
+      for (const deviceId of previousDirectDevices) {
+        if (isRemoteOutboxTransportDown(deviceId)) markInterruptedInputQueries(deviceId);
+      }
       if (change?.status !== 'online' || change.dataPathChangedDeviceId) {
         invalidateRemoteQueueConfirmations(change?.dataPathChangedDeviceId);
       }
@@ -10820,6 +10833,7 @@ function __teardownGlobalListeners(): void {
   _disposedLiveErrorIntents.clear();
   remotePresenceOnlineByDevice.clear();
   remoteOutboxRelayUnavailable = false;
+  remoteOutboxDirectDevices = new Set();
   resetRemoteDataOwnerPushFence();
   const remoteOptimisticSessionIds = new Set([
     ...remoteOptimisticSends.keys(),
@@ -12669,7 +12683,7 @@ async function dispatchRemoteOptimisticSend(
   if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
   if (record.accepted) return { kind: 'accepted' };
   if (record.dispatching) return { kind: 'deferred' };
-  const recoveryBlocked = () => record.timeoutRecovery && (record.timeoutRecovery === 'stopped' || remoteOutboxRelayUnavailable
+  const recoveryBlocked = () => record.timeoutRecovery && (record.timeoutRecovery === 'stopped' || isRemoteOutboxTransportDown(record.deviceId)
     || remotePresenceOnlineByDevice.get(record.deviceId) === false
     || (record.timeoutRecovery !== 'released' && isQueueEffectivelyPaused(getOrCreateState(sessionId))));
   if (recoveryBlocked()) {

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { Session } from '@/lib/ccAgent.types';
@@ -46,9 +47,9 @@ import { useRemoteSessionSync } from '@/features/cc-agent/hooks/useRemoteSession
 vi.mock('@/features/device-link/refreshRemoteSessions', () => ({ refreshRemoteDeviceSessions: vi.fn() }));
 
 const owner = { dataOwnerId: 'owner', ownerGeneration: 3 };
-const device = 'remote';
+let device = 'remote';
 type Listener<T> = (event: T, stamp: typeof owner) => void;
-const status = new Set<Listener<{ status: string }>>();
+const status = new Set<Listener<{ status: string; directDataDeviceIds?: string[] }>>();
 const presence = new Set<Listener<{ deviceId: string; online: boolean; remoteControlEnabled: boolean }>>();
 const subscribe =
   <T>(listeners: Set<T>) =>
@@ -69,7 +70,7 @@ let releaseOnEnqueue = false;
 let sessionId: string;
 let serial = 0;
 let first: ReturnType<typeof Promise.withResolvers<unknown>>;
-let online: boolean, available: boolean, paused: boolean;
+let online: boolean, direct: boolean, available: boolean, paused: boolean;
 let reads: number, sequence: number;
 let second: ReturnType<typeof Promise.withResolvers<unknown>> | undefined;
 const host: AgentInputQueuedMessage[] = [];
@@ -94,16 +95,18 @@ function projection(): AgentInputProjection {
   };
 }
 
+const reachable = () => available && (online || direct || device !== 'remote');
+
 async function invoke(target: string, channel: string, args: unknown[]) {
   if (channel.startsWith('maker:input:')) {
     if (channel === 'maker:input:get-projection') {
       if (++reads === 1) return first.promise;
       if (reads === 2 && second) return second.promise;
-      if (!available || !online) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
+      if (!reachable()) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
       return projection();
     }
     requests.push([target, args[0], channel, (args[1] as AgentInputQueuedMessage)?.text].join('/'));
-    if (!available || !online) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
+    if (!reachable()) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
     if (channel === 'maker:input:stop' && stopReply) return stopReply.promise;
     if (channel === 'maker:input:enqueue') {
       host.push(args[1] as AgentInputQueuedMessage);
@@ -129,6 +132,7 @@ beforeEach(async () => {
   held = releaseOnEnqueue = false;
   host.length = requests.length = 0;
   online = available = true;
+  direct = false;
   paused = false;
   const off = () => () => {};
   vi.stubGlobal('electronAPI', {
@@ -532,4 +536,85 @@ it('holds everything again when the user stops after releasing recovered inputs'
   expect(requests).toEqual([]);
   expect(host).toEqual([]);
   expect(makerChatStore.hasPausedQueue(sessionId)).toBe(true);
+});
+
+async function relayDownKeepingDirect(directDataDeviceIds = [device]) {
+  online = false;
+  direct = directDataDeviceIds.includes(device);
+  act(() => status.forEach((fn) => fn({ status: 'connecting', directDataDeviceIds }, owner)));
+  await advance(20);
+}
+
+it('sends recovered inputs over a retained direct path after the relay drops again', async () => {
+  await link(false);
+  await queueTwo();
+  await link(true);
+  second = Promise.withResolvers<unknown>();
+  first.reject(timeout());
+  await advance(5000);
+  expect(reads).toBe(2);
+  await relayDownKeepingDirect();
+  second.resolve(projection());
+  await expectDelivered();
+});
+
+it('recovers when the old read times out while only the direct path is up', async () => {
+  await link(false);
+  await queueTwo();
+  await relayDownKeepingDirect();
+  first.reject(timeout());
+  await expectDelivered();
+});
+
+it('keeps holding recovered inputs when the retained direct path belongs to another device', async () => {
+  await link(false);
+  await queueTwo();
+  await link(true);
+  second = Promise.withResolvers<unknown>();
+  first.reject(timeout());
+  await advance(5000);
+  await relayDownKeepingDirect(['another']);
+  second.resolve(projection());
+  await advance(60_000);
+  expect(requests).toEqual([]);
+  await relayDownKeepingDirect();
+  await expectDelivered();
+});
+
+it('recovers a read cut off when the direct path is lost while the relay is already down', async () => {
+  await relayDownKeepingDirect();
+  first.reject(timeout());
+  await advance(50);
+  second = Promise.withResolvers<unknown>();
+  act(() => makerChatStore.ensureInitialMessages(sessionId));
+  for (const text of ['one', 'two']) {
+    await act(async () => {
+      await makerChatStore.sendMessage(sessionId, text, 'claude', '', 'default', '/synthetic');
+    });
+  }
+  await advance(3000);
+  expect(reads).toBe(2);
+  expect(requests).toEqual([]);
+  await relayDownKeepingDirect([]);
+  await link(true);
+  second.reject(timeout());
+  await expectDelivered();
+});
+
+describe('shared-task peer', () => {
+  beforeAll(() => {
+    device = sharedTaskHostPeer('shared-task', 'host-device');
+  });
+  afterAll(() => {
+    device = 'remote';
+  });
+
+  it('sends recovered inputs although the account relay is down', async () => {
+    await peer(false);
+    await queueTwo();
+    await link(false);
+    await peer(true);
+    first.reject(timeout());
+    await expectDelivered();
+  });
 });
