@@ -84,6 +84,7 @@ describe('包装命令交给 shell 执行的文字', () => {
     "watch ls ';' touch x",
     "watch ls '|' tee x",
     'watch ls \\; touch x',
+    "script -q -O /dev/null -- touch ls",
     "script -q /dev/null -- ls ';' touch x",
   ])('多个参数会拼成一段文字时同样送审:%s', (command) => {
     expect(classify(command)).toBe('prompt');
@@ -167,6 +168,20 @@ describe('远程执行端的危险删除检查', () => {
     expect(find(`${prefix} rm -rf ~`)).toBe('home-dir');
     expect(classify(`${prefix} -c 'ls ; sudo id'`)).toBe('prompt-each-time');
     expect(classify(`${prefix} ls`)).toBe('prompt');
+  });
+
+  it('util-linux 2.42 会执行 script 双横线后的命令文本', () => {
+    expect(find("script -q -- 'session ; rm -rf ~'")).toBe('home-dir');
+  });
+
+  it.each([
+    "script -c 'rm -rf ~'",
+    'script -q -- rm -rf ~',
+    'script -q /dev/null -- rm -rf ~',
+    'script -q /dev/null rm -rf ~',
+    'script -q -- /dev/null rm -rf ~',
+  ])('script 各平台的命令位置都要检查:%s', (command) => {
+    expect(find(command)).toBe('home-dir');
   });
 
   it.each(SHELL_TEXT_FORMS)('%s 里后面的命令同样检查', (_name, wrap) => {
@@ -310,6 +325,14 @@ describe('远程执行端的危险删除检查', () => {
       ],
     ])('超过上限时从严处理:%s', (_name, command) => {
       expect(find(command)).toBe('review-limit');
+    });
+
+    it('parallel 的 13 万个短任务在累计预算内通过检查', () => {
+      expect(find(`parallel -- ${words(130_000, () => 'true')}`)).toBeNull();
+    });
+
+    it('包装命令的 13 万个合并短选项不影响后续检查', () => {
+      expect(find(`watch -${'t'.repeat(130_000)} 'ls ; rm -rf ~'`)).toBe('home-dir');
     });
 
     it('常见的大批量输入不受影响', () => {

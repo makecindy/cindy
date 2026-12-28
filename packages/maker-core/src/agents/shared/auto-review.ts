@@ -1341,7 +1341,10 @@ function unwrapCommand(
       let fileConsumed = false;
       while (i < toks.length) {
         const t = toks[i];
-        if (t === '--') { i++; break; }
+        if (t === '--') {
+          i += ownWrites.scriptFileBeforeCommand ? 2 : 1;
+          break;
+        }
         if (t.startsWith('-')) {
           const attachedCmd = /^(?:--command=|-c)(.+)$/.exec(t);
           if (attachedCmd) { commandString = attachedCmd[1]; i++; continue; }
@@ -6543,7 +6546,7 @@ function scanCatastrophicDeleteReading(
         const prefix = rawTokens.slice(0, Math.max(0, rawTokens.length - tokens.length));
         const texts = parallelShellTexts(tokens, parsed, parallelOptionsSet || prefix.some(assignsParallelOptions), opts.budget);
         if (texts === null) return REVIEW_LIMIT_REACHED;
-        nestedPayloads.push(...texts.map((text) => ({ ...segmentOpts, text })));
+        for (const text of texts) nestedPayloads.push({ ...segmentOpts, text });
       }
       const nestedHit = scanShellTexts(nestedPayloads, workspaceRoots, opts, depth + 1);
       if (nestedHit) return nestedHit;

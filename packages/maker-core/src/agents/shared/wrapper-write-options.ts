@@ -18,6 +18,7 @@ export type WrapperWrites = {
   unresolved: boolean;
   shellText: string | null;
   flockCommandOffset?: number;
+  scriptFileBeforeCommand?: boolean;
 };
 
 function optionKinds(letters: Partial<Record<OptionKind, string>>): Record<string, OptionKind> {
@@ -153,7 +154,7 @@ function scanLeadingOptions(
     if (!isOptionToken(token)) break;
     if (spec === FLOCK_OPTIONS && (token === '-c' || token === '--command') && ids.includes('fd')) break;
     const scanned = scanOptionToken(token, args[index + 1], spec);
-    ids.push(...scanned.ids);
+    for (const id of scanned.ids) ids.push(id);
     writes.targets.push(...scanned.writes);
     writes.unresolved ||= scanned.unresolved;
     if (scanned.consumesNext) index += 1;
@@ -201,6 +202,7 @@ function scriptWrites(args: readonly string[]): WrapperWrites {
       if (operands === 0 && !logGiven && next !== undefined) {
         writes.targets.push(next);
         if (commandGiven) operands += 1;
+        else if (index + 2 < args.length) writes.scriptFileBeforeCommand = true;
       }
       if (!commandGiven) writes.shellText = args.slice(index + 1).join(' ');
       break;
