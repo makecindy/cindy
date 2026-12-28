@@ -2055,14 +2055,29 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     }
   }
   async function settleLaneTurn(terminal: BotGroupLaneTerminal, fallback?: (terminal: BotGroupLaneTerminal) => Promise<boolean>) {
-    const run = [...running.values()].find(r => r.sessionId === terminal.sessionId
-      && (terminal.activeInputClientId ? r.clientId === terminal.activeInputClientId
-        || !r.inTask && r.sourceClientId === terminal.activeInputClientId
-        : !deps.isGroupInputLive && !r.inTask));
-    void taskCards.noteTurn(terminal, run?.inTask === true)
+    const { pendingSteerAcceptance, ...settledTerminal } = terminal;
+    const ids = terminal.activeInputClientIds ?? (terminal.activeInputClientId ? [terminal.activeInputClientId] : null);
+    const candidates = [...running.values()].filter(run => run.sessionId === terminal.sessionId);
+    const runs = candidates.filter(run => ids ? ids.includes(run.clientId) || !run.inTask && !!run.sourceClientId && ids.includes(run.sourceClientId)
+      : !deps.isGroupInputLive && !run.inTask);
+    if (!ids) runs.splice(1);
+    const pending = pendingSteerAcceptance && terminal.activeInputClientId && !ids?.includes(terminal.activeInputClientId)
+      ? candidates.find(run => run.clientId === terminal.activeInputClientId)
+      : undefined;
+    if (pending && pendingSteerAcceptance && !runs.includes(pending)) {
+      void pendingSteerAcceptance.then(accepted => {
+        if (!accepted || !current() || running.get(pending.execution.id) !== pending || pending.settlement) return;
+        return settleMatchedRun(pending, settledTerminal);
+      }).catch(error => deps.log?.warn('Deferred group turn settlement failed', chatErrorDiagnostic(error)));
+    }
+    void taskCards.noteTurn(settledTerminal, pending?.inTask === true || runs.some(run => run.inTask))
       .catch(error => deps.log?.warn('Group task card turn could not be noted', chatErrorDiagnostic(error)));
-    if (!run) return fallback?.(terminal) ?? false;
-    if (!terminal.activeInputClientId && !run.accepted) return false;
+    if (!runs.length) return pending ? false : fallback?.(terminal) ?? false;
+    if (!ids && !runs[0]!.accepted) return false;
+    await Promise.all(runs.map(run => settleMatchedRun(run, settledTerminal)));
+    return true;
+  }
+  async function settleMatchedRun(run: Running, terminal: BotGroupLaneTerminal) {
     if (terminal.outcome === 'done' && isBotGroupNoReplyText(terminal.resultText)) run.noReplyReason = 'model-no-reply';
     const capabilityNotice = terminal.capabilityNotice
       ?? (terminal.readOnlyEngineUnsupported ? 'READ_ONLY_ENGINE_UNSUPPORTED' : undefined);
@@ -2071,14 +2086,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (!run.plan && !run.execution.mask_owner_id) {
         const settlement = settleExecution(run, { sessionId: run.sessionId, activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
         await Promise.all([notice, settlement]);
-        return true;
+        return;
       }
       const settlement = settleExecution(run, terminal, terminal.undispatched);
       await Promise.all([notice, settlement]);
-      return true;
+      return;
     }
     await settleExecution(run, terminal, terminal.undispatched);
-    return true;
   }
   function noteQueuedExecution(actorId: string, executionId: string, roomId: string) {
     if (actorId === ports.assistantActorId) {

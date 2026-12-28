@@ -14,6 +14,8 @@ export interface RemoteBotDmThreadProjection {
   role?: string;
   status?: string;
   threadRoot?: { rootSessionId: string; rootClientId: string };
+  lastMessagePreview?: string;
+  lastMessageAt?: number;
 }
 
 export interface RemoteBotDmThreadProfile {
@@ -55,6 +57,8 @@ export function parseRemoteBotDmThreadProfile(raw: unknown): RemoteBotDmThreadPr
         ...(typeof session.status === 'string' ? { status: session.status } : {}),
         ...(root && typeof root.rootSessionId === 'string' && typeof root.rootClientId === 'string'
           ? { threadRoot: { rootSessionId: root.rootSessionId, rootClientId: root.rootClientId } } : {}),
+        ...(typeof session.lastMessagePreview === 'string' ? { lastMessagePreview: session.lastMessagePreview } : {}),
+        ...(Number.isSafeInteger(session.lastMessageAt) ? { lastMessageAt: session.lastMessageAt as number } : {}),
       });
     }
   }
@@ -115,10 +119,10 @@ async function readRemoteBotDmTopicIndex(
   if (profile?.id !== botId || !profile.dmThreadsSupported || profile.canonicalSessionId !== rootSessionId) {
     throw new Error('Remote topic list is unavailable');
   }
-  const roots = new Map(profile.sessions.flatMap(session =>
-    session.role === 'thread' && session.status === 'active' && session.threadRoot?.rootSessionId === rootSessionId
-      ? [[session.id, session.threadRoot] as const] : []));
-  const ids = [...roots.keys()];
+  const topics = new Map(profile.sessions.flatMap(({ id, role, status, threadRoot, ...activity }) =>
+    role === 'thread' && status === 'active' && threadRoot?.rootSessionId === rootSessionId
+      ? [[id, { ...threadRoot, ...activity }] as const] : []));
+  const ids = [...topics.keys()];
   if (knownIds?.size === ids.length && ids.every(id => knownIds.has(id))) return null;
   const rows: BotDmThreadIndexRow[] = [];
   for (let start = 0; start < ids.length; start += SESSION_READ_BATCH_LIMIT) {
@@ -126,13 +130,13 @@ async function readRemoteBotDmTopicIndex(
     if (!isCurrent()) return null;
     for (const { sessionId, value, errorCode } of batch) {
       if (!value && errorCode !== 'NOT_FOUND') throw new Error('Remote topic details are unavailable');
-      const root = roots.get(sessionId);
-      if (root && value?.status === 'active') {
-        rows.push({ sessionId, ...root, title: value.title, updatedAt: Date.parse(value.updatedAt) });
+      const topic = topics.get(sessionId);
+      if (topic && value?.status === 'active') {
+        rows.push({ sessionId, ...topic, title: value.title, updatedAt: Date.parse(value.updatedAt) });
       }
     }
   }
-  return { topicIds: new Set(ids), rows: rows.sort((a, b) => b.updatedAt - a.updatedAt) };
+  return { topicIds: new Set(ids), rows };
 }
 
 type RemoteBotDmTopicIndex = { status: 'loading' | 'failed' | 'ready'; rows: readonly BotDmThreadIndexRow[] };

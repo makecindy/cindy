@@ -58,6 +58,7 @@ export const {
   hasFailedWrites,
   redactToolInputForUntrustedBoundary,
   getAssistantSamplingRuntimeId,
+  getPendingAssistantSamplingItemIds,
   flushAssistantSamplingMetadata,
   onAssistantSamplingAccepted,
   onAssistantAttemptFailure,

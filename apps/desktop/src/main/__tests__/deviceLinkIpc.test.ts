@@ -190,6 +190,7 @@ import {
   handleRevoke,
   handleRestore,
   retryUnsubscribeAfterWindowGone,
+  isCrossDocumentMainFrameNavigation,
   type DeviceLinkIpcDeps,
 } from '../device-link/ipc';
 import { DeviceLinkError, PLUGIN_OAUTH_CHANNEL, PLUGIN_SECRET_LOCAL_CHANNEL } from '@cindy/device-link';
@@ -266,6 +267,13 @@ function makeDeps(overrides?: Partial<DeviceLinkIpcDeps>): DeviceLinkIpcDeps {
 }
 
 describe('device-link IPC handlers', () => {
+  it.each([
+    [{ isMainFrame: true, isSameDocument: false }, undefined, undefined],
+    [{}, false, true],
+  ])('recognizes cross-document main-frame navigation from details or legacy arguments', (details, inPlace, isMainFrame) => {
+    expect(isCrossDocumentMainFrameNavigation(details, inPlace, isMainFrame)).toBe(true);
+  });
+
   it.each([PLUGIN_OAUTH_CHANNEL, PLUGIN_SECRET_LOCAL_CHANNEL])('never forwards %s from the generic Renderer tunnel', async channel => {
     const deps = makeDeps();
     await expect(handleInvoke(deps, 'cloud', channel, [{ op: 'capabilities' }])).rejects.toThrow('PERMISSION_DENIED');
@@ -2151,6 +2159,65 @@ describe('[New-D] retryUnsubscribeAfterWindowGone — 窗口销毁后退订有�
       .mockResolvedValue({ ok: true, result: { ok: true } });
     await retryUnsubscribeAfterWindowGone(unsub, 'dev-2', ['session:s1'], { sleep: noSleep });
     expect(unsub).toHaveBeenCalledTimes(2);
+  });
+
+  it('旧退役批次在新窗口代际重新订阅后不发起迟到退订', async () => {
+    const registration = Symbol();
+    refcountTesting.reset();
+    const { recordSubscribe, recordWindowGone } = await import('../device-link/subscriptionRefcount');
+    recordSubscribe(1, 'dev-2', ['session:s1'], registration);
+    const [batch] = recordWindowGone(1);
+    recordSubscribe(1, 'dev-2', ['session:s1']);
+    const unsub = vi.fn().mockResolvedValue({ ok: true, result: null });
+    await retryUnsubscribeAfterWindowGone(unsub, 'dev-2', batch.topics, { batch, sleep: noSleep });
+    expect(unsub).not.toHaveBeenCalled();
+  });
+
+  it('退役退订遇 pending 替换订阅失败回滚后仍触发远端退订', async () => {
+    const registration = Symbol();
+    refcountTesting.reset();
+    const { recordSubscribe, recordWindowGone } = await import('../device-link/subscriptionRefcount');
+    recordSubscribe(1, 'dev-2', ['session:s1'], registration);
+    recordWindowGone(1);
+    const deps = makeDeps({
+      subscribe: vi.fn().mockResolvedValue({ ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'replacement failed' } }),
+      unsubscribe: vi.fn().mockResolvedValue({ ok: true, result: null }),
+    });
+
+    await expect(handleSubscribe(deps, 'dev-2', ['session:s1'], 1)).rejects.toThrowError(/DEVICE_LINK_TIMEOUT/);
+    await Promise.resolve();
+    expect(deps.unsubscribe).toHaveBeenCalledWith('dev-2', ['session:s1']);
+  });
+
+  it('替换订阅在成功回包前已退订，恢复退役批次并在重试成功后回收', async () => {
+    refcountTesting.reset();
+    const { recordSubscribe, recordWindowGone } = await import('../device-link/subscriptionRefcount');
+    recordSubscribe(1, 'dev-2', ['session:s1']);
+    const [batch] = recordWindowGone(1);
+    const reply = Promise.withResolvers<Awaited<ReturnType<DeviceLinkIpcDeps['subscribe']>>>();
+    const unsubscribe = vi.fn()
+      .mockRejectedValueOnce(new DeviceLinkError('INVOKE_TIMEOUT', 'explicit'))
+      .mockRejectedValueOnce(new DeviceLinkError('INVOKE_TIMEOUT', 'compensation'))
+      .mockResolvedValue({ ok: true, result: null });
+    const deps = makeDeps({ subscribe: vi.fn().mockReturnValue(reply.promise), unsubscribe });
+    vi.useFakeTimers();
+    try {
+      const pending = handleSubscribe(deps, 'dev-2', batch.topics, 1);
+      await expect(handleUnsubscribe(deps, 'dev-2', batch.topics, 1)).rejects.toThrow(/DEVICE_LINK_TIMEOUT/);
+      await retryUnsubscribeAfterWindowGone(unsubscribe, 'dev-2', batch.topics, { batch, sleep: noSleep });
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+
+      reply.resolve({ ok: true, result: { ok: true } });
+      await pending;
+      expect(unsubscribe).toHaveBeenCalledTimes(2);
+      expect(refcountTesting.retiredBatchCount()).toBe(1);
+      await vi.runAllTimersAsync();
+      expect(unsubscribe).toHaveBeenCalledTimes(3);
+      expect(unsubscribe).toHaveBeenLastCalledWith('dev-2', ['session:s1']);
+      expect(refcountTesting.retiredBatchCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('返回 !ok 也算失败继续重试', async () => {

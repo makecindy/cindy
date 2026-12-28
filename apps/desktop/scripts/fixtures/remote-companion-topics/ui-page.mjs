@@ -45,6 +45,8 @@ export default {
     await list.click();
     await panel.getByRole('button', { name: /更新说明的初稿/ }).waitFor();
     assert.equal(await panel.getByRole('button', { name: /周会/ }).count(), 59);
+    assert.equal(await panel.locator('[data-topic-unread]').count(), 0, 'unread counts of the other computer are not shown');
+    assert.match(await panel.locator('[data-topic-session]').first().innerText(), /更新说明的初稿/, 'an unread topic does not move ahead of newer ones');
     const namedPanel = page.getByRole('complementary', { name: await ui.t('bots.groupChat.server.thread.indexTitle'), exact: true });
     assert.equal(await panel.and(namedPanel).count(), 1, 'the list panel is announced by its title');
     const [chatBox, panelBox] = [await chatEditor(page).boundingBox(), await panel.boundingBox()];

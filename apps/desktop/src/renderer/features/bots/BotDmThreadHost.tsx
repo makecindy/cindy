@@ -171,9 +171,10 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   const needsDetail = historyAvailable && (indexOpen || Boolean(linked && !topicProjections.some(row => row.id === linked)));
   const [detail, setDetail] = useState<Pick<BotProfile, 'id' | 'sessions'> | null>();
   useEffect(() => {
+    if (!windowShown) return;
     let current = true;
     const owner = getDataOwnerGeneration();
-    setDetail(undefined);
+    setDetail(previous => needsDetail && previous?.id === bot.id ? previous : undefined);
     if (needsDetail) {
       void window.electronAPI.localDb.bots.get(bot.id).then((value: unknown) => {
         const result = value as BotProfile | null;
@@ -185,7 +186,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
       });
     }
     return () => { current = false; };
-  }, [bot.id, needsDetail, profile?.sessions]);
+  }, [bot.id, needsDetail, profile?.sessions, windowShown]);
   const openSessionId = open?.state.kind === 'ready' ? open.state.sessionId : null;
   useEffect(() => {
     if (!linked) { handledLink.current = null; return; }
@@ -246,8 +247,8 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
     if (!indexOpen) return [];
     return (detail?.sessions ?? []).flatMap(session => {
       if (session.role !== 'thread' || session.status !== 'active' || session.threadLinkArchived || !session.threadRoot) return [];
-      return [{ sessionId: session.id, title: session.title, updatedAt: session.updatedAt, ...session.threadRoot }];
-    }).sort((a, b) => b.updatedAt - a.updatedAt);
+      return [{ ...session, sessionId: session.id, ...session.threadRoot }];
+    });
   }, [indexOpen, detail]);
   const openThread = open?.rootSessionId === rootSessionId ? threads.get(open.rootClientId) : undefined;
   return (

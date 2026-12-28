@@ -488,7 +488,7 @@ describe('remote companion topic list', () => {
     h.profilesByDevice.home = supportedProfile('home', { sessions: rows });
   };
   const reads = () => [invokeCalls('local-db:bots:get').length, invokeCalls('local-db:sessions:get-many').length];
-  const topicTitles = () => [...document.querySelectorAll('aside button > span:first-child')].map(node => node.textContent);
+  const topicTitles = () => [...document.querySelectorAll('[data-topic-session] > span:first-child > span:first-child')].map(node => node.textContent);
   const push = (channel: string, payload: unknown, deviceId = 'home') => act(async () => {
     for (const listener of [...h.pushListeners]) listener({ deviceId, channel, payload });
   });
@@ -545,6 +545,30 @@ describe('remote companion topic list', () => {
     expect(screen.getByText('remote-conversation')).toBeTruthy();
     expect(invokeCalls('local-db:bots:dm-thread:ensure')).toHaveLength(0);
     expect(h.localGet).not.toHaveBeenCalled();
+  });
+
+  it('shows the last sentence and time but no unread count, order or label from the companion computer', async () => {
+    const activity = (unreadCount: unknown, lastMessagePreview: string | null, day: string) =>
+      ({ unreadCount, lastMessagePreview, lastMessageAt: Date.parse(`2026-12-${day}T00:00:00Z`) });
+    setTopics(projection('older', 'user-root', activity(2, 'Second draft is ready', '03')),
+      projection('newer', 'assistant-root', activity(0, null, '04')));
+    render(<RemoteBotSessionView />);
+    await openList();
+    const row = await screen.findByRole('button', { name: /Older topic/ }, { timeout: 5000 });
+    expect(topicTitles()).toEqual(['Newer topic', 'Older topic']);
+    expect(row.textContent).toContain('Second draft is ready');
+    expect(document.querySelector('[data-topic-unread]')).toBeNull();
+    expect(screen.queryByRole('img', { name: /teammateUnreadMessageCount/ })).toBeNull();
+    const titleClass = (id: string) => document.querySelector(`[data-topic-session="${id}"] > span > span`)?.className;
+    expect(titleClass('older')).toBe(titleClass('newer'));
+  });
+
+  it('falls back to the topic update time when the companion computer provides no last message', async () => {
+    setTopics(projection('older', 'user-root', { lastMessageAt: 'today', lastMessagePreview: 7 }), projection('newer', 'assistant-root'));
+    render(<RemoteBotSessionView />);
+    await openList();
+    await screen.findByText('Older topic');
+    expect(topicTitles()).toEqual(['Newer topic', 'Older topic']);
   });
 
   it('opens the original topic in the native sidebar under its session title', async () => {

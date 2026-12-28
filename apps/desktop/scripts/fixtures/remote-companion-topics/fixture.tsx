@@ -64,7 +64,9 @@ async function invoke(_deviceId: string, channel: string, args: any[]): Promise<
     links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'chat' } }],
   };
   if (channel === 'local-db:bots:get') return { id: 'writer', dmThreadsSupported: true, canonicalSessionId: 'chat',
-    sessions: topics.map(topic => ({ id: topic.id, role: 'thread', status: 'active', threadRoot: { rootSessionId: 'chat', rootClientId: topic.client } })) };
+    sessions: topics.map(topic => ({ id: topic.id, role: 'thread', status: 'active', threadRoot: { rootSessionId: 'chat', rootClientId: topic.client },
+      unreadCount: topic.id === 'topic-2' ? 2 : 0, lastMessagePreview: topic.rows.at(-1)?.content ?? '已逐条核对，没有遗漏。',
+      lastMessageAt: Date.parse(topic.updatedAt) })) };
   if (channel === 'local-db:bots:dm-thread:list') return topics.filter(topic => topic.rows.length).map(topic => ({ sessionId: topic.id,
     rootSessionId: 'chat', rootClientId: topic.client, replyCount: topic.rows.length, lastReplyAt: Date.parse(topic.updatedAt),
     lastAssistantAt: Date.parse(topic.updatedAt), createdAt: 1 }));

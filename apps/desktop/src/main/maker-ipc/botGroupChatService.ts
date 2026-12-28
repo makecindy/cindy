@@ -91,6 +91,8 @@ interface TurnExecution {
 export interface BotGroupLaneTerminal {
   sessionId: string;
   activeInputClientId: string | null;
+  activeInputClientIds?: readonly string[];
+  pendingSteerAcceptance?: Promise<boolean>;
   outcome: 'done' | 'error';
   resultText: string;
   resultMessageClientId?: string | null;
@@ -1825,7 +1827,17 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
   const settleLaneTurn = async (terminal: BotGroupLaneTerminal): Promise<boolean> => {
     const waiter = waiters.get(terminal.sessionId);
     if (!waiter || waiter.state !== 'active') return false;
-    if (terminal.activeInputClientId !== null) {
+    if (terminal.activeInputClientIds) {
+      if (!terminal.activeInputClientIds.includes(waiter.clientId)) {
+        if (terminal.activeInputClientId === waiter.clientId && terminal.pendingSteerAcceptance) {
+          void terminal.pendingSteerAcceptance.then(accepted => {
+            if (!accepted || waiters.get(terminal.sessionId) !== waiter) return;
+            return settleLaneTurn({ ...terminal, activeInputClientIds: [waiter.clientId], pendingSteerAcceptance: undefined });
+          }).catch(() => deps.log?.warn('Deferred group lane settlement failed'));
+        }
+        return false;
+      }
+    } else if (terminal.activeInputClientId !== null) {
       if (terminal.activeInputClientId !== waiter.clientId) return false;
     } else if (!waiter.accepted) {
       return false;

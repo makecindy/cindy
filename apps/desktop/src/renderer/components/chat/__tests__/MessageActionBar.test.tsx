@@ -122,6 +122,18 @@ describe('plugin entries in the message More menu', () => {
     expect(await screen.findByRole('menuitem', { name: /Analyze message/ })).toBeTruthy();
   });
 
+  it.each([[true, 0], [false, 1]])('separates plugin entries from the companion topic only when More lists it (inline: %s)', async (inline, separators) => {
+    installed.ghosts = [ghost()];
+    const Companion = () => <MessageActionBar pluginUi={usePluginUiMessageCandidates('task-a')} copyText="body" align="left"
+      sessionId="task-a" clientId="message-a" simplifiedBotConversation companionFooter
+      replyAction={{ inline, label: 'Start topic', onClick: vi.fn() }} />;
+    render(<PluginUiProvider><Companion /></PluginUiProvider>);
+    openMenu();
+    expect(await screen.findByRole('menuitem', { name: /Analyze message/ })).toBeTruthy();
+    expect(screen.queryAllByRole('menuitem', { name: 'Start topic' })).toHaveLength(separators);
+    expect(screen.queryAllByRole('separator')).toHaveLength(separators);
+  });
+
   it.each(['none', 'disabled', 'unapproved', 'other-role'])('adds no menu or subscription for %s consumers', mode => {
     const value = ghost(mode === 'other-role' ? 'user' : 'assistant');
     if (mode === 'disabled') value.enabled = false;
@@ -1043,13 +1055,19 @@ describe('MessageActionBar', () => {
   });
 });
 
-it.each(['left', 'right'] as const)('opens a companion topic directly on the %s while keeping quote separate', align => {
+it.each([
+  ['left', 'Start topic'], ['left', 'Open topic'], ['right', 'Start topic'], ['right', 'Open topic'],
+] as const)('offers a companion topic once on the %s as %s while keeping quote separate', (align, label) => {
   const open = vi.fn();
   const quote = vi.fn();
   render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="reply" align={align}
-    simplifiedBotConversation companionFooter onAddToChat={quote}
-    replyAction={{ inline: true, label: 'Start topic', onClick: open }} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Start topic' }));
+    simplifiedBotConversation companionFooter onAddToChat={quote} onShareAsImage={vi.fn()} onDelete={vi.fn()}
+    replyAction={{ inline: true, label, onClick: open }} />);
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'chat.messageActionBar.moreActions' }), { button: 0, ctrlKey: false });
+  expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['chat.shareImage.entry', 'chat.messageActionBar.delete']);
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+  expect(screen.queryByRole('menu')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: label }));
   expect(open).toHaveBeenCalledOnce();
   expect(quote).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'chat.messageActionBar.reply' }));

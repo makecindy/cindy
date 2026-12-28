@@ -156,10 +156,16 @@
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
 !macroend
 
-; Runs before removing files, including the old-version uninstall during upgrade.
-; Never leave a SYSTEM service referring to a removed or partially updated image.
 !macro customUnInit
   IfFileExists "$INSTDIR\resources\tools\remote-desktop\cindy-windows-desktop-host.exe" 0 cindy_remote_service_done
+  ${If} ${isUpdated}
+    nsExec::ExecToStack '"$INSTDIR\resources\tools\remote-desktop\cindy-windows-desktop-host.exe" --can-preserve-on-update'
+    Pop $R0
+    Pop $R1
+    ${If} $R0 == 0
+      Goto cindy_remote_service_done
+    ${EndIf}
+  ${EndIf}
   nsExec::ExecToStack '"$INSTDIR\resources\tools\remote-desktop\cindy-windows-desktop-host.exe" --uninstall'
   Pop $R0
   Pop $R1
