@@ -62,6 +62,39 @@ describe('markdownGuard', () => {
     expect(shouldDegradeMarkdownToPlainText(exitedBlockquotedFenceThenRealList)).toBe(true);
   });
 
+  it('ignores list-like lines inside list-contained fenced code blocks', () => {
+    const firstLineTildeFence =
+      '- ~~~yaml\n' +
+      makeList(LIST_ITEM_DEGRADE_THRESHOLD + 10, '  - ') +
+      '\n  ~~~';
+    expect(shouldDegradeMarkdownToPlainText(firstLineTildeFence)).toBe(false);
+
+    const orderedFirstLineFence =
+      '1. ```yaml\n' +
+      makeList(LIST_ITEM_DEGRADE_THRESHOLD + 10, '   - ') +
+      '\n   ```';
+    expect(shouldDegradeMarkdownToPlainText(orderedFirstLineFence)).toBe(false);
+
+    const blockquotedListFence =
+      '> - ~~~yaml\n' +
+      makeList(LIST_ITEM_DEGRADE_THRESHOLD + 10, '>   - ') +
+      '\n>   ~~~';
+    expect(shouldDegradeMarkdownToPlainText(blockquotedListFence)).toBe(false);
+
+    const continuationFenceWithBlankLine =
+      '- intro\n\n  ```yaml\n' +
+      makeList(Math.floor(LIST_ITEM_DEGRADE_THRESHOLD / 2) + 10, '  - ') +
+      '\n\n' +
+      makeList(Math.floor(LIST_ITEM_DEGRADE_THRESHOLD / 2) + 10, '  - ') +
+      '\n  ```';
+    expect(shouldDegradeMarkdownToPlainText(continuationFenceWithBlankLine)).toBe(false);
+
+    const outdentedExitThenRealList =
+      '- ~~~yaml\n  - inside code\n' +
+      makeList(LIST_ITEM_DEGRADE_THRESHOLD + 1);
+    expect(shouldDegradeMarkdownToPlainText(outdentedExitThenRealList)).toBe(true);
+  });
+
   it('degrades pathological deeply nested blockquotes outside code fences', () => {
     const safeQuotes = '> '.repeat(MAX_BLOCKQUOTE_NESTING_DEPTH) + 'ok';
     const extremeQuotes = '>'.repeat(MAX_BLOCKQUOTE_NESTING_DEPTH + 1) + 'boom';
