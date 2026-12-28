@@ -15236,6 +15236,7 @@
       "hideFailed": "仲間の表示・非表示を変更できませんでした。",
       "moreActions": "{{name}} のその他の操作",
       "viewIcons": "アバター",
+      "viewCompact": "コンパクトリスト",
       "showCollapsedTeammateAvatars": "折りたたみ時にアバターを表示",
       "sectionExpand": "仲間を展開",
       "showLess": "折りたたむ",
@@ -15361,6 +15362,7 @@
       "keepMine": "自分の変更を残す",
       "saveFailed": "保存できませんでした",
       "unsavedTitle": "未保存の変更があります",
+      "draftRestored": "保存されていない変更を復元しました",
       "unsavedDescription": "移動すると、このメモリへの変更は破棄されます。",
       "discard": "変更を破棄",
       "continueEditing": "編集を続ける"

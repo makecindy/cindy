@@ -15338,6 +15338,7 @@
       "hideFailed": "Couldn’t change whether the buddy is hidden.",
       "moreActions": "More actions for {{name}}",
       "viewIcons": "Avatars",
+      "viewCompact": "Compact list",
       "showCollapsedTeammateAvatars": "Show avatars when collapsed",
       "sectionExpand": "Expand buddies",
       "showLess": "Show less",
@@ -15463,6 +15464,7 @@
       "keepMine": "Keep my changes",
       "saveFailed": "Not saved",
       "unsavedTitle": "Unsaved Changes",
+      "draftRestored": "Unsaved changes restored",
       "unsavedDescription": "Leaving will discard these changes to the memory.",
       "discard": "Discard Changes",
       "continueEditing": "Keep Editing"
