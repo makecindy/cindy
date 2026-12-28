@@ -277,4 +277,41 @@ describe('WatcherHostClient', () => {
     await expect(Promise.all(pendingSubscriptions)).resolves.toHaveLength(20);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('postMessage 同步抛错时立即清理 pending 与超时定时器, 不触发迟到超时误杀', async () => {
+    const { client, children, fork } = setup();
+    await client.subscribe('D:/repo', [], vi.fn());
+    const child = children[0];
+    vi.spyOn(child, 'postMessage').mockImplementationOnce(() => {
+      throw new Error('channel closed');
+    });
+
+    await expect(client.subscribe('D:/other', [], vi.fn())).rejects.toThrow('channel closed');
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(child.killed).toBe(false);
+    expect(client.isDegraded).toBe(false);
+    expect(fork).toHaveBeenCalledTimes(1);
+    expect(client.activeSubscriptionCount).toBe(1);
+  });
+
+  it('subscribe RPC 返回 ok 后在微任务恢复前 dispose, 不在已销毁客户端残留订阅', async () => {
+    const { client, children, fork } = setup();
+    const child = new FakeChild();
+    child.autoRespondOk = false;
+    fork.mockReturnValueOnce(child);
+
+    const pending = client.subscribe('D:/repo', [], vi.fn());
+    const req = child.sent.find((m) => m.op === 'subscribe');
+    expect(req).toBeTruthy();
+
+    child.emit({ kind: 'response', id: req!.id, ok: true });
+    client.dispose();
+
+    const handle = await pending;
+    expect(client.activeSubscriptionCount).toBe(0);
+    await handle.unsubscribe();
+    expect(fork).toHaveBeenCalledTimes(1);
+    expect(children).toHaveLength(0);
+  });
 });

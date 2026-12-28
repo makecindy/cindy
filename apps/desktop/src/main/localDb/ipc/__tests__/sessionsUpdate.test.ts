@@ -13,7 +13,7 @@ import { archiveQuietSilentTask } from '../../../scheduler-host/quietRunArchive.
 import { registerMakerSessionCreateHandler } from '../../../maker-ipc/sessionCreateHandler';
 import { MAKER_INVOKE } from '../../../maker-ipc/channels';
 import { hasSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
-import { setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
+import { openSession, setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
 import { runSessionImportTransaction } from '../../worker/opHandlers/sessionImportTx';
 import { readNewTaskWorkspaceKind, projectForNewTask, resolveSessionProject } from '../../../mcp-integrations/projectManagementCore';
 import { createUserSession } from '../createUserSession';
@@ -231,6 +231,7 @@ import {
   createSessionRuntimeProjector,
   createUpdateScheduledPreference,
 } from '../../../maker-ipc/sessionRuntimeProjection.js';
+import type { ScheduledModelBaseline } from '../../../../shared/scheduledModelBaseline.js';
 import { projectModelGroupSessionListBinding } from '../../../model-groups/sessionBindings.js';
 import { readAgentSwitchSessionRow } from '../../../maker-ipc/agentSwitchDepsCore.js';
 import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState } from '../../../maker-ipc/sessionRuntimeControl.js';
@@ -1843,7 +1844,7 @@ describe('local-db:sessions:update handler wiring', () => {
       model: 'gemini-4',
       providerId: 'acp-plugin:agy:agy',
       effort: 'high',
-      fastMode: false,
+      fastMode: 'ultrafast',
       permissionMode: 'bypassPermissions',
     });
     expect(projector({
@@ -1860,7 +1861,7 @@ describe('local-db:sessions:update handler wiring', () => {
       model: 'gemini-4',
       providerId: 'acp-plugin:agy:agy',
       effort: 'high',
-      fastMode: false,
+      fastMode: 'ultrafast',
       permissionMode: 'bypassPermissions',
       runtimeBaseline: null,
       runtimeEffective: null,
@@ -3310,6 +3311,27 @@ it.each(['visible', 'hidden', 'missing', 'unregistered'])('checks the %s local p
   });
 });
 
+it('only persists a creating session supplied by the host and keeps it immutable through renderer edits', async () => {
+  const createdBySession = { kind: 'session', sessionId: 'bot-local', botId: 'fixture-bot' } as const;
+  const body = { agentKind: 'codex', model: 'fixture', workspaceKind: 'dialogue', createdBySession } as const;
+  const read = h.sqlite!.prepare('SELECT title, created_by_session FROM sessions WHERE id = ?');
+  await invokeCreate({ id: 'renderer-task', ...body });
+  expect(read.get('renderer-task')).toMatchObject({ created_by_session: null });
+
+  await openSession({ id: 'host-task', body });
+  const get = h.handlers.get('local-db:sessions:get')!;
+  expect(await get({}, 'host-task')).toMatchObject({ createdBySession });
+
+  const forged = { kind: 'session', sessionId: 'cc-local' };
+  for (const [id, origin] of [['renderer-task', null], ['host-task', JSON.stringify(createdBySession)]] as const) {
+    await invokeUpdate(id, { title: 'Updated', createdBySession: forged });
+    expect(read.get(id)).toEqual({ title: 'Updated', created_by_session: origin });
+    await expect(invokePatchMeta(id, { title: 'Patched', createdBySession: forged }))
+      .rejects.toMatchObject({ code: 'INVALID_PARAMS', message: expect.stringContaining('createdBySession') });
+    expect(read.get(id)).toEqual({ title: 'Updated', created_by_session: origin });
+  }
+});
+
 it('opens a normal renderer task through shared model admission', async () => {
   const admission = vi.fn(async (body: SessionOpenBody) => ({ ...body, agentKind: 'codex' as const,
     model: 'selected-model', providerId: 'selected-provider', effort: '', fastMode: false }));
@@ -4130,6 +4152,7 @@ describe('task snooze persistence', () => {
 
     const switchRow = await readAgentSwitchSessionRow(example.sessionId);
     expect(switchRow?.scheduledModelBaseline).toBe(remoteBaseline);
+    expect(switchRow?.fastMode).toBe(false);
 
     const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
     const updateScheduledPreference = createUpdateScheduledPreference({
@@ -4149,6 +4172,27 @@ describe('task snooze persistence', () => {
       JSON.stringify((lastBroadcast?.[1] as { patch: Record<string, unknown> }).patch),
     ) as Record<string, unknown>;
     expect(serializedPatch).toMatchObject(example.expectedPatch);
+  });
+
+  it('releases a removed account only when the user picks a model again', async () => {
+    const baseline = { scopeId: 'sched-removed', agentKind: 'claude-code', agentDeviceId: null, model: 'claude-opus-5-5',
+      providerId: 'anthropic', priorTaskAccounts: { anthropic: 'gone' }, effort: 'high', fastMode: false };
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, model, provider_id, scheduled_model_baseline, created_at, updated_at)
+       VALUES ('sched-removed', 'Removed account', 'active', 'cc', 'claude-opus-5-5', 'anthropic', ?, 1, 1)`,
+    ).run(JSON.stringify(baseline));
+    const releaseRemovedAccount = vi.fn((_previous: ScheduledModelBaseline, next: ScheduledModelBaseline) => ({ ...next, priorTaskAccounts: { anthropic: null } }));
+    const update = createUpdateScheduledPreference({
+      broadcastSessionRuntimeProjection: createSessionRuntimeProjection({ broadcastSessionPatched }).broadcastSessionRuntimeProjection,
+      releaseRemovedAccount,
+    });
+    const saved = () => JSON.parse((h.sqlite!.prepare('SELECT scheduled_model_baseline AS value FROM sessions WHERE id = ?')
+      .get('sched-removed') as { value: string }).value) as ScheduledModelBaseline;
+    await update('sched-removed', { model: 'claude-opus-5-5', effort: 'low' });
+    expect(releaseRemovedAccount).not.toHaveBeenCalled();
+    expect(saved()).toEqual({ ...baseline, effort: 'low' });
+    await update('sched-removed', { model: 'claude-sonnet-5-6', providerId: 'anthropic' }, undefined, true);
+    expect(saved()).toMatchObject({ model: 'claude-sonnet-5-6', priorTaskAccounts: { anthropic: null } });
   });
 
   it.each([

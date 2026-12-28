@@ -123,7 +123,7 @@ describe('markdown table pending edits in FileBodyView', () => {
     return { view, handleRef, makeProps, writeFile, triggerSave };
   }
 
-  it('marks unblurred table edits dirty, protects against external reload, and flushes on Ctrl/Cmd+S', async () => {
+  it('marks unblurred table edits dirty, protects against external reload, and requires save confirmation before flushing', async () => {
     await i18n.changeLanguage('en');
     const initial = '# Doc\n\n| A | B |\n| --- | --- |\n| alpha | ready |\n';
     const { view, handleRef, makeProps, writeFile, triggerSave } = setupMarkdownFileBody(initial);
@@ -156,7 +156,15 @@ describe('markdown table pending edits in FileBodyView', () => {
     );
 
     await act(async () => {
-      triggerSave(cell);
+      triggerSave(view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!);
+    });
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(handleRef.current?.isDirty()).toBe(true);
+    const flushedCell = view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
+    expect(flushedCell.textContent).toBe('edited');
+
+    await act(async () => {
+      triggerSave(flushedCell);
     });
     await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(1));
     expect(writeFile).toHaveBeenCalledWith(expect.objectContaining({
@@ -186,7 +194,7 @@ describe('markdown table pending edits in FileBodyView', () => {
     expect(cells[1]?.textContent).toBe('refreshed');
   });
 
-  it('does not interrupt IME composition or write partial pinyin on Ctrl/Cmd+S, then saves after compositionend', async () => {
+  it('does not interrupt IME composition or write partial pinyin on Ctrl/Cmd+S, then blocks external overwrite and saves after compositionend', async () => {
     await i18n.changeLanguage('en');
     const initial = '# Doc\n\n| A | B |\n| --- | --- |\n| alpha | ready |\n';
     const { view, handleRef, makeProps, writeFile, triggerSave } = setupMarkdownFileBody(initial);
@@ -223,6 +231,15 @@ describe('markdown table pending edits in FileBodyView', () => {
     });
     await act(async () => {
       triggerSave(cell);
+    });
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(handleRef.current?.isDirty()).toBe(true);
+    const committedCell = view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
+    expect(committedCell.textContent).toBe('你好');
+    expect(committedCell.dataset.composing).toBeUndefined();
+
+    await act(async () => {
+      triggerSave(committedCell);
     });
     await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(1));
     expect(writeFile).toHaveBeenCalledWith(expect.objectContaining({

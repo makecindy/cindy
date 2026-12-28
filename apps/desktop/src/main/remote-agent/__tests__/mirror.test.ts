@@ -90,7 +90,7 @@ describe('reapproved member cleanup admission', () => {
     const startGate = new Promise<void>(resolve => { releaseStart = resolve; });
     let startEntered!: () => void;
     const starting = new Promise<void>(resolve => { startEntered = resolve; });
-    const makeHost = () => createRemoteAgentHost({
+    const makeHost = () => createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true, startHosted: async (input) => {
         startEntered();
         await startGate;
@@ -812,6 +812,19 @@ describe('collectInstructionImports', () => {
     expect(personal.memory).toBe('memory @RTK.md and @tools.md');
   });
 
+  it('keeps sibling directory names when rewriting a nested import back into the project', async () => {
+    const project = path.join(root, 'proj');
+    write(path.join(root, 'a', 'rules.md'), '@../proj/notes.md');
+    write(path.join(project, 'notes.md'), 'notes');
+    const claude = { path: 'CLAUDE.md', data: b64('@../a/rules.md') };
+    const files = await collectInstructionImports(
+      { workingDir: project, projectFiles: [claude], ancestorFiles: [], personal: { files: [] } },
+      { env: {}, home: root },
+    );
+    expect(text(claude.data)).toBe('@../a/rules.md');
+    expect(text(files.find(file => file.path === '../a/rules.md')!.data)).toBe('@../proj/notes.md');
+  });
+
   it('follows imports five levels deep, like Claude Code', async () => {
     const project = path.join(root, 'proj');
     for (let level = 1; level <= 7; level += 1) write(path.join(project, `l${level}.md`), `@l${level + 1}.md`);
@@ -851,6 +864,55 @@ function idleHandle(input: HostedStartInput): AgentSessionHandle {
 }
 
 describe('shadow on the other computer', () => {
+  it.each(['linux', 'win32'] as const)('keeps generated imports intact and maps plain and JSON paths from %s', async platform => {
+    const levels = LEGACY_WORKSPACE_SEGMENTS.length;
+    const workingDir = platform === 'win32'
+      ? 'C:\\imports' + '\\project'.repeat(levels - 1)
+      : '/imports' + '/project'.repeat(levels - 1);
+    const ref = '../'.repeat(levels) + 'shared.md';
+    const dir = (platform === 'win32' ? path.win32 : path.posix).join(workingDir, 'notes.md');
+    const note = `see @${ref}`;
+    const content = [`@${ref}, see ${dir}`, JSON.stringify({ note, dir }), JSON.stringify({ dir, note })].join('\n');
+    const inputs: HostedStartInput[] = [];
+    const host = createRemoteAgentHost({
+      checkHostedReserve: async () => 'ok' as const,
+      isAgentAvailable: () => true,
+      startHosted: async input => {
+        inputs.push(input);
+        return idleHandle(input);
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: path.join(root, 'host'),
+    });
+    const client = new RemoteAgentRunClient(randomUUID(),
+      new RemoteAgentPoller(async args => host.handle('controller-1', args[0])), {
+        onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+        onRequest: async () => ({ type: 'callback', value: undefined }),
+      }, randomUUID);
+    try {
+      await client.open('claude-code', {
+        sessionId: 'task-1', virtualWorkspace: true, options: { model: 'claude-opus' },
+        workspace: { workingDir, platform, shell: 'bash' },
+        projectFiles: [{ path: 'CLAUDE.md', data: Buffer.from(content).toString('base64') }],
+        importFiles: [{ base: 'workspace', path: ref, data: Buffer.from('shared rules').toString('base64') }],
+        ancestorFiles: [], personal: { files: [] }, mcpServers: [],
+      });
+      const { shadowDir } = inputs[0];
+      const text = fs.readFileSync(path.join(shadowDir, 'CLAUDE.md'), 'utf8');
+      const [plain, ...lines] = text.split('\n');
+      const [rewritten, mapped] = plain.split(', see ');
+      expect(mapped).toBe(path.join(shadowDir, 'notes.md'));
+      expect(fs.readFileSync(path.resolve(shadowDir, rewritten.slice(1)), 'utf8')).toBe('shared rules');
+      const expected = { note: `see ${rewritten}`, dir: mapped };
+      expect(lines.map(line => JSON.parse(line))).toEqual([expected, expected]);
+    } finally {
+      client.abandon('test-cleanup');
+      host.dispose();
+    }
+  });
+
   it('never reuses a removed directory path when reopening a task with fewer extra directories', async () => {
     const project = path.join(root, 'Main Project');
     const first = path.join(root, 'Demo Project');
@@ -860,7 +922,7 @@ describe('shadow on the other computer', () => {
     write(path.join(first, file), 'first');
     write(path.join(second, file), 'second');
     const inputs: HostedStartInput[] = [];
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         inputs.push(input);
@@ -914,7 +976,7 @@ describe('shadow on the other computer', () => {
     write(path.join(root, 'work', 'CLAUDE.md'), 'work rules');
 
     const inputs: HostedStartInput[] = [];
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         inputs.push(input);
@@ -1018,7 +1080,7 @@ describe('shadow on the other computer', () => {
     const inputs: HostedStartInput[] = [];
     let stop!: () => void;
     const stopped = new Promise<void>((resolve) => { stop = resolve; });
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         inputs.push(input);
@@ -1146,7 +1208,7 @@ describe('shadow on the other computer', () => {
     const inputs: HostedStartInput[] = [];
     let stop!: () => void;
     const stopped = new Promise<void>((resolve) => { stop = resolve; });
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         inputs.push(input);
@@ -1284,9 +1346,14 @@ describe('shadow on the other computer', () => {
     const outer = path.join(root, 'outer', ...Array<string>(LEGACY_WORKSPACE_SEGMENTS.length - levels).fill('nested'));
     const project = Array.from({ length: levels }, (_, index) => `d${index}`)
       .reduce((dir, name) => path.join(dir, name), outer);
+    const home = path.join(root, 'home');
+    write(path.join(home, '.claude', 'imports'), 'personal import');
     const ancestorNote = path.join(outer, 'shared', 'notes.md');
     write(path.join(project, 'probe.txt'), 'deep probe');
-    write(path.join(project, 'CLAUDE.md'), `project rules\nsee ${ancestorNote}\n`);
+    const original = `project rules\nsee ${ancestorNote}\n`;
+    const ref = '../'.repeat(levels) + 'imported.md';
+    const missing = '../'.repeat(levels + 1) + 'a/imported.md';
+    write(path.join(project, 'CLAUDE.md'), `${original}@${ref},\n\`@${ref}\`\n@${missing}\n`);
     write(path.join(project, '.claude', 'rules', 'imports.md'), `@${path.join(outer, 'd0', 'mapped-import.md')}\n@${path.join(outer, 'imported.md')}\n`);
     const mappedRule = active === 'expanded' ? 'AGENTS.md' : 'CLAUDE.md';
     write(path.join(outer, 'd0', mappedRule), 'mapped ancestor\n');
@@ -1297,7 +1364,8 @@ describe('shadow on the other computer', () => {
       write(path.resolve(project, '../'.repeat(15), 'CLAUDE.md'), 'level 15');
     }
     write(path.join(outer, 'd0', 'mapped-import.md'), 'mapped import\n');
-    write(path.join(outer, 'imported.md'), 'container import\n');
+    write(path.join(outer, 'imported.md'), 'container import\n@nested/detail.txt\n@d0/mapped-import.md\n@a/mapped-import.md\n');
+    write(path.join(outer, 'nested', 'detail.txt'), 'nested import');
     const controllerKey = createHash('sha256').update('controller-1').digest('hex').slice(0, 16);
     if (resume) {
       const store = createWorkspaceLayoutStore(path.join(root, 'host', 'workspace-layouts'), () => {});
@@ -1305,12 +1373,12 @@ describe('shadow on the other computer', () => {
       await store.flush();
     }
     const inputs: HostedStartInput[] = [];
-    let stop!: () => void;
-    const stopped = new Promise<void>((resolve) => { stop = resolve; });
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         inputs.push(input);
+        let stop!: () => void;
+        const stopped = new Promise<void>((resolve) => { stop = resolve; });
         return {
           ...idleHandle(input),
           async close() { stop(); },
@@ -1330,13 +1398,13 @@ describe('shadow on the other computer', () => {
       runsRoot: path.join(root, 'host'),
     });
     const forwarded = new Set<number>();
-    const handle = await startRemoteAgentSession('claude-code', {
+    const open = (resumeSessionId?: string) => startRemoteAgentSession('claude-code', {
       sessionId: `deep-workspace-lookups-${active}`,
       workingDir: project,
       model: 'claude-opus',
       userPrompt: `inspect ${ancestorNote}`,
       permissionMode: 'default',
-      ...(resume ? { resumeSessionId: 'sdk-1' } : {}),
+      ...(resumeSessionId ? { resumeSessionId } : {}),
     }, {
       invoke: async (args) => {
         const request = JSON.parse(JSON.stringify(args[0])) as { op: string };
@@ -1354,16 +1422,22 @@ describe('shadow on the other computer', () => {
       prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
       collectProjectFiles: collectProjectInstructionFiles,
       collectAncestorFiles: collectAncestorInstructionFiles,
-      collectImports: collectInstructionImports,
+      collectImports: (input) => collectInstructionImports(input, { env: {}, home }),
       collectPersonal: async () => ({
-        personal: { instructions: `personal at ${ancestorNote}`, files: [] },
+        personal: { memory: '@imports', instructions: `personal at ${ancestorNote}`, files: [] },
         roots: [],
       }),
       collectAncestorMarkers,
       isGitRepo: async () => false,
       newId: randomUUID,
     });
-    const [input] = inputs;
+    const first = await open(resume ? 'sdk-1' : undefined);
+    const instructions = (dir: string) => fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8');
+    const initial = instructions(inputs[0].shadowDir);
+    await first.close({ reason: 'navigation' });
+    const handle = await open('sdk-1');
+    const input = inputs[1];
+    expect(instructions(input.shadowDir)).toBe(initial);
     const up = (from: string, count: number): string => {
       let dir = from;
       for (let index = 0; index < count; index += 1) dir = path.dirname(dir);
@@ -1372,7 +1446,26 @@ describe('shadow on the other computer', () => {
     const containerDir = path.join(input.mirrorRoot, 'workspace');
     const activeSegments = path.relative(containerDir, input.shadowDir).split(path.sep);
     expect(activeSegments).toHaveLength(levels);
-    expect(fs.readFileSync(path.join(input.shadowDir, 'CLAUDE.md'), 'utf8')).toBe(`project rules\nsee ${ancestorNote}\n`);
+    const read = (file: string) => fs.readFileSync(file, 'utf8');
+    const session = path.dirname(input.mirrorRoot);
+    expect(read(path.join(session, 'CLAUDE.md'))).toBe('@imports');
+    expect(read(path.join(session, 'imports'))).toBe('personal import');
+    const remote = read(path.join(input.shadowDir, 'CLAUDE.md'));
+    const rewritten = remote.match(/^@(.+),$/m)![1];
+    expect(remote).toBe(`${original}@${rewritten},\n\`@${ref}\`\n@${missing}\n`);
+    const copy = path.resolve(input.shadowDir, rewritten);
+    expect(copy).not.toBe(path.join(containerDir, 'imported.md'));
+    expect(path.extname(copy)).toBe('.md');
+    const nested = path.resolve(path.dirname(copy), read(copy).match(/^container import\n@(.+)$/m)![1]);
+    expect(path.extname(nested)).toBe('.txt');
+    expect(read(nested)).toBe('nested import');
+    const copyLines = read(copy).trim().split('\n');
+    const mapped = path.resolve(path.dirname(copy), copyLines[2].slice(1));
+    expect(mapped).toBe(path.join(up(input.shadowDir, levels - 1), 'mapped-import.md'));
+    expect(copyLines[3]).toBe('@a/mapped-import.md');
+    const rules = path.join(input.shadowDir, '.claude', 'rules');
+    const refs = read(path.join(rules, 'imports.md')).trim().split('\n').map(line => path.resolve(rules, line.slice(1)));
+    expect(refs).toEqual([path.join(up(input.shadowDir, levels - 1), 'mapped-import.md'), copy]);
     expect(input.personalInstructions).toBe(`personal at ${ancestorNote}`);
     expect(input.options.userPrompt).toBe(`inspect ${ancestorNote}`);
     const mappedAncestorDir = up(input.shadowDir, levels - 1);
@@ -1452,7 +1545,7 @@ describe('shadow on the other computer', () => {
     let releaseSend!: () => void;
     const sendGate = new Promise<void>((resolve) => { releaseSend = resolve; });
     let clock = 10_000;
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       now: () => clock,
       isAgentAvailable: () => true,
       startHosted: async (input) => {

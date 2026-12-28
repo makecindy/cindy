@@ -4,11 +4,14 @@ description: "用 Cindy AI、订阅账号、API Key 或本机服务发出第一�
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
   - "apps/desktop/src/renderer/components/new-chat/ByokGroupQuota.tsx"
   - "apps/desktop/src/renderer/components/new-chat/useByokGroupQuota.ts"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
   - "apps/desktop/src/main/maker-host/pi-host.ts"
+  - "apps/desktop/src/main/maker-host/pi-native-catalog.ts"
+  - "apps/desktop/src/main/maker-host/model-plane/localCatalogOverrides.ts"
   - "packages/maker-core/src/agents/pi/index.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
@@ -40,7 +43,7 @@ sources:
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
 verified: 2026-12-25
-verifiedRevision: c05787698a849534973c4b583fed0da3d93e297d
+verifiedRevision: 1e177824a50f7e1bd772e2373bed45a7baf6ba78
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
@@ -54,9 +57,30 @@ verifiedRevision: c05787698a849534973c4b583fed0da3d93e297d
 
 要查看同账号另一台电脑上的最新模型，在 **设置 → 模型供应商** 中选择那台电脑的供应商，再到 **可用的模型** 区域点 **刷新模型列表**。如果刷新失败，点提示里的 **重试**。
 
+## 限制自建 vLLM 模型的思考长度
+
+如果模型用完输出额度却没有返回正文，先确认服务支持 `thinking_token_budget`。不支持时，服务可能拒绝请求。此设置适用于 Pi 通过 Chat Completions 使用的自定义模型。即使模型没有声明推理档位，或你把推理强度设为「不指定」，Pi 也会发送你设置的预算。明确不支持推理的模型除外。
+
+退出 Cindy，在当前账号数据目录的 `model-catalog-overrides.json` 中找到 `patches` 下的 `供应商 ID:模型 ID`。在该条目的 `perAgent.pi` 中加入 `"thinkingTokenBudget": 8192`，保留其他设置。供应商 ID 使用连接的内部 ID，需要 URL 编码。模型 ID 保留原文。新文件示例如下。
+
+```json
+{
+  "version": 1,
+  "patches": {
+    "local-reasoner:qwen/test": {
+      "perAgent": { "pi": { "thinkingTokenBudget": 8192 } }
+    }
+  }
+}
+```
+
+保存后重启 Cindy。各推理档位共用这个正整数上限。输出空间不足时，Pi 会缩小预算，为正文预留 1024 个 token。输出上限不超过 1024 时省略预算。删除 `thinkingTokenBudget` 后重启即可恢复默认行为，通用自定义连接默认不发送预算，vLLM 预设按档位自动计算。
+
 ## 在电脑上查看企业模型组额度
 
 登录企业账号，在新任务里打开模型选择器，点击模型旁的剩余额度或用尽提示。详情会列出你的已用金额、上限、剩余额度和可用的重置时间。
+
+企业里的 Cindy AI 模型和企业自带密钥（BYOK）模型都支持查看额度，包括只能通过插件使用的模型。如果模型还需申请、可通过不限额组使用，或使用的是你的个人 API Key，模型旁不会显示企业组额度。
 
 同一模型同时受日限额和月限额约束时，列表显示较小的余额，并标明是今日还是本月。点击可查看两个周期的明细。两项额度都用尽时，列表优先提示较晚重置的一项。两项都有余额后才能继续使用该模型。
 

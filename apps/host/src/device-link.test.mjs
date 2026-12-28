@@ -648,7 +648,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     tasks: [{ childId: 'child-1', status: 'running' }] };
   const piSubagentControl = createHostPiSubagentControl({
     getUserDataDir: () => profile,
-    getLiveSession: () => ({ agentKind: 'pi',
+    getLiveSession: () => ({ agentKind: 'pi', workDir: profile, remoteHostId: null, agentDeviceId: null,
       resumeBackgroundTask: async (taskId, message, childId, assertWriteAuthority) => {
         if (holdDuringPiResume) held = projectHold;
         assertWriteAuthority?.();
@@ -3725,6 +3725,8 @@ test('Host device-link refuses provider-share guests and the platform features i
     [REMOTE_RESOURCE_GET_CHANNEL, { client: resourceClient, ref: groupResourceRef }],
     [REMOTE_RESOURCE_INVOKE_CHANNEL, { client: resourceClient, collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
       actionId: 'update', resourceRef: groupResourceRef, input: { name: 'Denied' } }],
+    [REMOTE_RESOURCE_GET_CHANNEL, { client: resourceClient, ref: { collectionId: 'plugins', kind: 'plugin', id: 'jira' } }],
+    [REMOTE_RESOURCE_INVOKE_CHANNEL, { client: resourceClient, collectionId: 'plugins', actionId: 'management:snapshot' }],
   ]) {
     const providerGuest = await guest.invoke(hostKey, { channel, args: [request] });
     assert.equal(providerGuest.error?.code, 'ACCESS_REVOKED', channel);
@@ -3971,7 +3973,7 @@ const PINNED_DISPATCH_PORTS = {
     'sharedTaskMetadataTopic', 'sharedTaskAccessFailure', 'MAX_SHARED_TASK_TOPICS', 'refreshSharedTaskPeer',
     'releaseSharedTaskWatchesOnWorkdirChange', 'admitSharedTaskFsWatchTopics', 'setBroadcastTapListener', 'broadcastTap',
     'RECOVERY_CHECKPOINT_MARKER', 'sanitizeBotAuthorizationMetaForRemote', 'projectInteractionDismissedForRemote',
-    'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError', 'readTelegramRemoteStatus', 'stopFilePeers'],
+    'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError', 'readTelegramRemoteStatus', 'stopFilePeers', 'fetchLocalMediaToOss'],
   'service-gate': ['captureMemberAccess', 'executeTaskTags', 'dispatchLocalInvoke', 'captureMessageDeleteAccess', 'receivedCatalogGuard', 'companionLiveGuard', 'requestTaskMigration'],
   'refused-at-entry': ['requestPluginOauth', 'requestFilePeer', 'sshAccessTarget', 'sshTunnel', 'webTunnel', 'setTelegramRemoteOnline',
     'supportsOwnedWorkerWorktree'],
@@ -3980,7 +3982,7 @@ const PINNED_DISPATCH_PORTS = {
     'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage',
     'delegatedProviderShareGuestAccess', 'locallyProvenProviderShareDelegation',
     'delegatedProviderShareLeases', 'invalidateProviderShareDelegation',
-    'remoteDesktop', 'requestRemoteDesktop', 'requestAiVirtualDisplay', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
+    'remoteDesktop', 'requestRemoteDesktop', 'requestAiVirtualDisplay', 'remoteCredentialHost', 'transcribeRemoteVoiceInput',
     'adviseAndRecordVoiceInputDictionaryLearning',
     'buildMobileDictionarySnapshot', 'mutateMobileDictionary', 'remoteVoiceCall', 'remoteTerminal', 'sharedGuestPluginEngineDisplay'],
 };
@@ -4693,6 +4695,17 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   assert.equal(activeMap.get('task-idle')?.activityPhase, 'idle');
   assert.equal(activeMap.get('task-idle')?.activityAttention, false);
 
+  hub.publish({ sessionId: 'task-closed-unread', event: { type: 'status', data: { isRunning: true } } });
+  hub.publish({ sessionId: 'task-closed-unread', event: { type: 'done', data: {} } });
+  const activeWithClosed = await c2.invoke('host', { channel: 'maker:list-active', args: [{ summary: true, snapshotVersion: 2 }] });
+  assert.equal(activeWithClosed.ok, true, JSON.stringify(activeWithClosed));
+  assert.equal(activeWithClosed.result.sessions.find(s => s.sessionId === 'task-closed-unread')?.activityPhase, 'completed');
+  assert.equal(activeWithClosed.result.sessions.find(s => s.sessionId === 'task-closed-unread')?.activityAttention, true);
+  const legacyWithClosed = await c2.invoke('host', { channel: 'maker:list-active', args: [] });
+  assert.equal(legacyWithClosed.ok, true, JSON.stringify(legacyWithClosed));
+  assert.equal(legacyWithClosed.result.some(s => s.sessionId === 'task-closed-unread'), false);
+  await c1.invoke('host', { channel: 'notification:clear-session-attention', args: ['task-closed-unread', 'explicit'] });
+
   await waitFor(() => attached.at(-1)?.some(item => item.sessionId === 'task-1' && item.phase === 'completed' && item.attention));
   const cleared = await c1.invoke('host', { channel: 'notification:clear-session-attention', args: ['task-1', 'explicit'] });
   assert.equal(cleared.ok, true, JSON.stringify(cleared));
@@ -4872,6 +4885,7 @@ test('Host stop() prioritizes active executing remote-agent controller for shutd
     closeRuntimeSession: async () => {},
     remoteAgentPluginEngines: {
       isOffered: () => true,
+      checkHostedReserve: async () => 'ok',
       getMaker: () => ({
         startHostedAgentSession: async (_kind, options) => ({
           id: options.sessionId || 'hosted-session-1',
@@ -5026,6 +5040,7 @@ test('Host runs built-in engines for a same-account computer only on providers o
     remoteAgentPluginEngines: {
       isOffered: () => false,
       supportsHostToolsOnly: () => false,
+      checkHostedReserve: async () => 'ok',
       getMaker: () => maker,
     },
     remoteAgentBuiltinHosting: createHostBuiltinRemoteHosting({
@@ -5033,6 +5048,9 @@ test('Host runs built-in engines for a same-account computer only on providers o
       readProviders: async () => [providerView('provider-open'), providerView('provider-closed')],
       isRemoteProviderInvocationAllowed: providerId => providerId === 'provider-open',
       modelAccess: () => ({ allows: () => true, read: () => ({ models: null, providerModels: null, memberBudget: null }) }),
+      readInheritedReserve: () => 0,
+      readBoundSubscriptionBelowReserve: async () => undefined,
+      readBoundPluginEngineBelowReserve: async () => undefined,
       piAgentHome: () => path.join(profile, 'pi-agent-home'),
       purge: { claudeTranscripts: async () => {}, claudeArtifacts: async () => {}, piSubagentRuns: async () => {} },
     }),

@@ -1,8 +1,11 @@
+import { isUtf8 } from 'node:buffer';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { constants, promises as fs, lstatSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-import { checkGitReviewDispatch, GitRunError, runGit } from './gitRunner.js';
+import { checkGitReviewDispatch, GitRunError, runGit, runGitBuffer } from './gitRunner.js';
+import { parseGitDiff } from './diffParser.js';
 import { LARGE_TEXT_THRESHOLD_BYTES, readFileDiff } from './diffReader.js';
 import { formatPatchForSelection, PatchFormatError } from './patchFormatter.js';
 import { readStatus } from './statusReader.js';
@@ -19,11 +22,13 @@ import type {
   ReviewStatus,
 } from './types.js';
 
+type StageErrorKind = 'generic' | 'stale' | 'path-local';
+
 export class GitReviewStageError extends Error {
   readonly stderr?: string;
-  readonly kind: 'stale' | 'generic';
+  readonly kind: StageErrorKind;
 
-  constructor(message: string, stderr?: string, kind: 'stale' | 'generic' = 'generic') {
+  constructor(message: string, stderr?: string, kind: StageErrorKind = 'generic') {
     super(message);
     this.name = 'GitReviewStageError';
     this.stderr = stderr;
@@ -96,10 +101,92 @@ function toRepoFsPath(repoRoot: string, gitPath: string): string {
   }
   const abs = path.resolve(repoRoot, ...gitPath.split('/'));
   const rel = path.relative(repoRoot, abs);
-  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+  if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new GitReviewStageError(`refusing to modify path outside repository: ${gitPath}`);
   }
   return abs;
+}
+
+const restorePathDenials = new Map([
+  ['EBUSY', 'resource busy'],
+  ['EPERM', 'operation not permitted'],
+  ['EACCES', 'permission denied'],
+]);
+
+function throwRestorePathError(error: NodeJS.ErrnoException, action: string, gitPath: string): never {
+  const reason = error.code && restorePathDenials.get(error.code);
+  if (!reason) throw error;
+  throw new GitReviewStageError(
+    `restore blocked: cannot ${action} ${gitPath}: ${reason} (${error.code})`,
+    undefined,
+    'path-local',
+  );
+}
+
+async function isGitlink(repoRoot: string, gitPath: string): Promise<boolean> {
+  return (await runGit(['ls-files', '--stage', '-z', '--', literalPathspec(gitPath)], { cwd: repoRoot })).stdout.startsWith('160000 ');
+}
+
+async function assertRestorePathUnoccupied(repoRoot: string, gitPath: string): Promise<void> {
+  const parts = gitPath.split('/');
+  for (let depth = 1; depth <= parts.length; depth += 1) {
+    const prefix = parts.slice(0, depth).join('/');
+    const current = toRepoFsPath(repoRoot, prefix);
+    const entry = await fs.lstat(current, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throwRestorePathError(error, 'inspect', prefix);
+    });
+    if (!entry) return;
+    let occupant: string | null = null;
+    if (depth < parts.length) {
+      if (!entry.isDirectory()) occupant = `${entry.isSymbolicLink() ? 'a link' : 'a file'}, not a directory`;
+    } else if (entry.isDirectory() && !(await isGitlink(repoRoot, gitPath))) {
+      const inside = await fs.readdir(current, { recursive: true, withFileTypes: true })
+        .catch((error: NodeJS.ErrnoException) => throwRestorePathError(error, 'read directory', prefix));
+      if (inside.some((item) => !item.isDirectory())) occupant = 'a directory with files in it';
+    }
+    if (occupant) throw new GitReviewStageError(`restore blocked: ${prefix} is ${occupant}`, undefined, 'stale');
+  }
+}
+
+async function parkWindowsLink(repoRoot: string, target: string, gitPath: string): Promise<string> {
+  const parent = path.dirname(target);
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const aside = path.join(parent, '.cindy-link-' + randomUUID());
+    const occupied = await fs.lstat(aside, { bigint: true }).then(() => true, (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return false;
+      throwRestorePathError(error, 'check the temporary link name for', gitPath);
+    });
+    if (occupied) continue;
+    checkGitReviewDispatch(repoRoot, ['restore', '--', literalPathspec(gitPath)]);
+    await fs.rename(target, aside)
+      .catch((error: NodeJS.ErrnoException) => throwRestorePathError(error, 'temporarily move the link at', gitPath));
+    return aside;
+  }
+  throw new GitReviewStageError('restore blocked: could not find a free temporary link name', undefined, 'path-local');
+}
+
+async function restoreOverWindowsLink(repoRoot: string, gitPath: string, restore: () => Promise<unknown>): Promise<void> {
+  const target = toRepoFsPath(repoRoot, gitPath);
+  const isLink = process.platform === 'win32' && await fs.lstat(target, { bigint: true }).then((entry) => entry.isSymbolicLink(), () => false);
+  if (!isLink || await isGitlink(repoRoot, gitPath)) return void await restore();
+  const aside = await parkWindowsLink(repoRoot, target, gitPath);
+  await restore().catch(async (error: Error) => {
+    const vacant = await fs.lstat(target, { bigint: true }).then(() => false, (e: NodeJS.ErrnoException) => e.code === 'ENOENT');
+    if (vacant && await fs.rename(aside, target).then(() => true, () => false)) throw error;
+    throw new GitReviewStageError(
+      `${error.message}; the original link was not put back and is kept as ${path.basename(aside)}`,
+      error instanceof GitRunError ? error.stderr : undefined,
+    );
+  });
+  await fs.unlink(aside).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return;
+    throw new GitReviewStageError(
+      `file restored, but the original link could not be removed and is kept as ${path.basename(aside)}: ${error.message}`,
+      undefined,
+      'path-local',
+    );
+  });
 }
 
 const discardFromPinnedParent = String.raw`
@@ -297,13 +384,15 @@ export async function unstageFile(scope: ReviewScope, status: ReviewStatus, targ
 export async function discardFile(scope: ReviewScope, status: ReviewStatus, target: ReviewFileTarget): Promise<void> {
   const repoRoot = assertWritable(scope, status);
   const file = assertFreshFileTarget(status, 'unstaged', target);
+  if (!file.isUntracked) await assertRestorePathUnoccupied(repoRoot, file.path);
 
   if (file.isUntracked) {
     await discardUntracked(repoRoot, file.path);
     return;
   }
 
-  await runGit(['restore', '--', ...currentPathspecForTarget(targetFromStatus(file, 'unstaged'))], { cwd: repoRoot });
+  await restoreOverWindowsLink(repoRoot, file.path, () =>
+    runGit(['restore', '--', ...currentPathspecForTarget(targetFromStatus(file, 'unstaged'))], { cwd: repoRoot }));
 }
 
 function findStatusForTarget(status: ReviewStatus, source: 'staged' | 'unstaged', diff: FileDiff): FileStatus | null {
@@ -345,6 +434,23 @@ function selectionCoversAllSelectable(diff: FileDiff, selection: DiffSelection):
   return sawSelectable;
 }
 
+function sameHunkLayout(preview: FileDiff, patch: FileDiff): boolean {
+  return preview.hunks.length === patch.hunks.length && preview.hunks.every((hunk, i) => {
+    const other = patch.hunks[i];
+    return hunk.index === other.index &&
+      hunk.oldStart === other.oldStart && hunk.newStart === other.newStart &&
+      hunk.oldLines === other.oldLines && hunk.newLines === other.newLines &&
+      hunk.selectableLines.length === other.selectableLines.length &&
+      hunk.selectableLines.every((index, j) => index === other.selectableLines[j]) &&
+      hunk.lines.length === other.lines.length && hunk.lines.every((line, j) => {
+        const target = other.lines[j];
+        return line.index === target.index && line.type === target.type &&
+          line.oldLineNumber === target.oldLineNumber && line.newLineNumber === target.newLineNumber &&
+          line.selectable === target.selectable && line.noTrailingNewLine === target.noTrailingNewLine;
+      });
+  });
+}
+
 function assertFreshDiff(expected: FileDiff, current: FileDiff): void {
   if (
     expected.rawPatch !== current.rawPatch ||
@@ -361,12 +467,14 @@ async function readCurrentDiff(
   source: 'staged' | 'unstaged',
   expected: FileDiff,
   options: ReviewDiffReadOptions = {},
-): Promise<FileDiff> {
+): Promise<{ diff: FileDiff; bytes?: Buffer }> {
   if (!scope.repoRoot) throw new GitReviewStageError('No git repository');
   const status = await readStatus(scope);
   const file = findStatusForTarget(status, source, expected);
   if (!file) throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
-  return readFileDiff(status.scope, source, file, options);
+  let bytes: Buffer | undefined;
+  const diff = await readFileDiff(status.scope, source, file, options, (raw) => { bytes = raw; });
+  return { diff, bytes };
 }
 
 function normalizedContent(content: string): string {
@@ -482,7 +590,7 @@ function hydrateWhitespaceHiddenReverseDiff(
 
 async function resolvePatchDiffAndSelection(
   scope: ReviewScope,
-  _source: 'staged' | 'unstaged',
+  byteMode: boolean,
   action: ReviewStageAction,
   currentDiff: FileDiff,
   selection: DiffSelection,
@@ -505,8 +613,10 @@ async function resolvePatchDiffAndSelection(
     if (Number(size) > LARGE_TEXT_THRESHOLD_BYTES) {
       throw new GitReviewStageError('partial stage is not supported for large-text files');
     }
-    const { stdout } = await runGit(['cat-file', 'blob', '--end-of-options', oldObject], readOptions);
-    return hydrateWhitespaceHiddenStageDiff(currentDiff, selection, stdout);
+    const read = byteMode ? runGitBuffer : runGit;
+    const { stdout } = await read(['cat-file', 'blob', '--end-of-options', oldObject], readOptions);
+    const oldText = typeof stdout === 'string' ? stdout : stdout.toString('latin1');
+    return hydrateWhitespaceHiddenStageDiff(currentDiff, selection, oldText);
   } catch (err) {
     if (err instanceof GitRunError) rejectHiddenWhitespaceMapping(err.stderr || err.message);
     throw err;
@@ -527,10 +637,23 @@ export async function applyHunkSelection(
     throw new GitReviewStageError(`cannot ${action} ${expectedDiff.source} diff`);
   }
 
-  const currentDiff = await readCurrentDiff(scope, source, expectedDiff, options);
+  const { diff: currentDiff, bytes } = await readCurrentDiff(scope, source, expectedDiff, options);
   assertFreshDiff(expectedDiff, currentDiff);
   const forbidden = isPartialForbidden(currentDiff);
   if (forbidden) throw new GitReviewStageError(`partial ${action} is not supported for ${forbidden} files`);
+  const start = bytes?.indexOf('\0\0') ?? -1;
+  if (!bytes || bytes.includes(0, start < 0 ? 0 : start + 2)) {
+    throw new GitReviewStageError(`partial ${action} is not supported for binary files`);
+  }
+
+  const raw = isUtf8(bytes) ? null : bytes.toString('latin1');
+  const diff = raw === null ? currentDiff : { ...currentDiff, hunks: parseGitDiff(raw, { source }).hunks };
+  if (raw !== null && !sameHunkLayout(currentDiff, diff)) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
+  if (raw && diff.hunks[0]?.lines.some((line) =>
+    (line.oldLineNumber === 1 || line.newLineNumber === 1) && /^(?:\xff\xfe|\xfe\xff)/.test(line.content),
+  )) throw new GitReviewStageError(`partial ${action} is not supported for binary files`);
 
   if (
     action === 'unstage' &&
@@ -545,11 +668,12 @@ export async function applyHunkSelection(
     return;
   }
 
-  const patchInput = await resolvePatchDiffAndSelection(scope, source, action, currentDiff, selection, options);
+  const patchInput = await resolvePatchDiffAndSelection(scope, raw !== null, action, diff, selection, options);
   const reverse = action !== 'stage';
   let patch: string;
   try {
-    patch = formatPatchForSelection(patchInput.diff, patchInput.selection, reverse);
+    const patchDiff = raw !== null ? { ...patchInput.diff, path: Buffer.from(diff.path).toString('latin1') } : patchInput.diff;
+    patch = formatPatchForSelection(patchDiff, patchInput.selection, reverse);
   } catch (err) {
     if (err instanceof PatchFormatError) throw new GitReviewStageError(err.message);
     throw err;
@@ -560,7 +684,7 @@ export async function applyHunkSelection(
   if (reverse) args.push('-R');
   args.push('--unidiff-zero', '--whitespace=nowarn', '-');
   try {
-    await runGit(args, { cwd: repoRoot, stdin: patch });
+    await runGit(args, { cwd: repoRoot, stdin: raw !== null ? Buffer.from(patch, 'latin1') : patch });
   } catch (err) {
     if (err instanceof GitRunError) {
       throw new GitReviewStageError('diff is stale; refresh and retry', err.stderr || err.message, 'stale');
@@ -604,9 +728,9 @@ export async function applyFileBatch(
         error: message,
         stderr: err instanceof GitReviewStageError ? err.stderr : err instanceof GitRunError ? err.stderr : undefined,
       });
-      summary.partial = summary.succeeded.length > 0;
-      if (!(err instanceof GitReviewStageError && err.kind === 'stale')) break;
+      if (!(err instanceof GitReviewStageError && (err.kind === 'stale' || err.kind === 'path-local'))) break;
     }
   }
+  summary.partial = summary.succeeded.length > 0 && summary.failed.length > 0;
   return summary;
 }

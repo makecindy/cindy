@@ -111,6 +111,27 @@ it('opens the clicked address through a one-time entry on this computer', async 
   await expect(request(page.url)).resolves.toMatchObject({ status: 410 });
 });
 
+it('issues distinct signed cookies for repeated entries and binds them to their gateway', async () => {
+  const first = await openPage();
+  const second = await openPage('/again');
+  const other = await openPage('/', 'task-2');
+  expect(second.origin).toBe(first.origin);
+  const [name, value] = first.cookie.split('=');
+  const [nonce, signature] = value!.split('.');
+  const [nextNonce, nextSignature] = second.cookie.split('=')[1]!.split('.');
+  expect(nonce !== nextNonce && signature !== nextSignature).toBe(true);
+  for (const cookie of [first.cookie, second.cookie]) {
+    await expect(request(first.origin, { headers: { Cookie: cookie } })).resolves.toMatchObject({ status: 200 });
+  }
+  for (const cookie of [
+    `${name}=${nonce}.${nextSignature}`,
+    `${name}=${nextNonce}.${signature}`,
+    `${name}=${other.cookie.split('=')[1]}`,
+  ]) {
+    await expect(request(first.origin, { headers: { Cookie: cookie } })).resolves.toMatchObject({ status: 403 });
+  }
+});
+
 it('refuses other sites, other host names, forged origins and requests without the entry cookie', async () => {
   let reached = 0;
   handler = (_req, res) => { reached += 1; res.end(); };

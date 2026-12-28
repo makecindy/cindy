@@ -47,6 +47,16 @@ describe('writable directory grant wiring', () => {
     expect(wizard).not.toContain('writableGrantScope');
   });
 
+  it('creates a Host task through the window that made the request, with its worktree progress', () => {
+    const bootstrap = read('main/bootstrap-electron.ts');
+    const start = bootstrap.indexOf('createWindowTask: async (event, body) => {');
+    const create = bootstrap.slice(start, bootstrap.indexOf('assertTrusted: assertTrustedAppRendererEvent', start));
+    expect(start).toBeGreaterThan(0);
+    expect(create).toContain("findHostIpcEntry('local-db:sessions:create:v2')");
+    expect(create).toContain('capturePickerDocument?.(event.sender, event)');
+    expect(create).toContain('invokeWithWorktreeProgress(event, entry, [body], document)');
+  });
+
   it('uses the reserved local draft task id for picker scope and persisted session creation', () => {
     const draft = read('renderer/features/cc-agent/NewMakerDraftRoute.tsx');
     expect(draft).toContain('const localDraftSessionIdRef = useRef(provisionalDraftTaskIdForCurrentOwner() ?? makeDraftSessionId())');

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { test, type TestContext } from 'node:test';
+import { after, test, type TestContext } from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import Database from 'better-sqlite3';
 import { getTableColumns } from 'drizzle-orm';
@@ -25,11 +27,14 @@ import type { GitReviewRemoteOpResult } from '../../../desktop/src/main/git-revi
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { flushMainLogSync, getCurrentMainLogPath, initLogger } from '../../../desktop/src/main/logger.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { CAPPED_DIFF_FILE_COUNT_THRESHOLD } from '../../../desktop/src/shared/gitReviewCapped.js';
 import type { ReviewData, ReviewFileDiffData, ReviewScope, ReviewStatus } from '../../../desktop/src/shared/gitReviewWire.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import {
   filterGuestReviewDiffs,
+  guestReviewReply,
   openGuestReviewVisibility,
 } from '../agent/deviceGitReviewCore.js';
 import { admitHostProfile } from '../agent/handover-admission.js';
@@ -47,6 +52,10 @@ fs.mkdirSync(suiteHome, { recursive: true });
 process.env.HOME = suiteHome;
 process.env.USERPROFILE = suiteHome;
 process.once('exit', () => fs.rmSync(suiteBase, { recursive: true, force: true }));
+
+const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-guest-review-logs-'));
+initLogger({ logDir, level: 'warn', isPackaged: true, version: 'host-guest-review-test' });
+after(() => fs.rmSync(logDir, { recursive: true, force: true }));
 
 function resetSuiteHome() {
   for (const entry of fs.readdirSync(suiteHome)) {
@@ -132,10 +141,14 @@ function setupHarness(
 
   const peer = 'owner-device';
   const guest = sharedTaskGuestPeer('share-1', 'member-1', 'guest-device');
+  let worktreeFailure = '';
   const read = assembleDeviceGitReviewReads(
     {
       profileDir,
-      getWorktree: () => ({ getForSession: async () => null }),
+      getWorktree: () => ({ getForSession: async () => {
+        if (worktreeFailure) throw new Error(worktreeFailure);
+        return null;
+      } }),
       isOwnerBoundaryPending: () => false,
       isOwnerCurrent: stamp => stamp.dataOwnerId === ownerId && stamp.ownerGeneration === 1,
     },
@@ -172,8 +185,8 @@ function setupHarness(
     sharedTask,
   };
 
-  async function invoke<T>(op: string, payload: object, caller: DeviceLinkInvokeContext): Promise<T> {
-    const wire = await runDeviceLinkInvokeContext(caller, () =>
+  function reply(op: string, payload: object, caller: DeviceLinkInvokeContext): Promise<GitReviewRemoteOpResult> {
+    return runDeviceLinkInvokeContext(caller, () =>
       read(
         { op, payload },
         {
@@ -185,7 +198,10 @@ function setupHarness(
         },
       ),
     );
-    return decodeWire<T>(wire);
+  }
+
+  async function invoke<T>(op: string, payload: object, caller: DeviceLinkInvokeContext): Promise<T> {
+    return decodeWire<T>(await reply(op, payload, caller));
   }
 
   t.after(() => {
@@ -203,7 +219,9 @@ function setupHarness(
     fs.rmSync(caseDir, { recursive: true, force: true });
   });
 
-  return { caseDir, home: suiteHome, appData, profileDir, ownerOrigin, guestOrigin, invoke };
+  return { caseDir, home: suiteHome, appData, profileDir, ownerOrigin, guestOrigin, invoke, reply,
+    failWorktreeLookup: (message: string) => { worktreeFailure = message; },
+    setWorktreePath: (dir: string) => { sql.prepare('UPDATE sessions SET worktree_path = ? WHERE id = ?').run(dir, 'task'); } };
 }
 
 test('guest review hides protected paths, renames from protected paths, and symlinks while keeping counts consistent and owner unchanged', async (t) => {
@@ -929,6 +947,65 @@ test('guest review blocks untracked symlinks to outside directories/files from l
   }
 });
 
+test('review diffs stay readable for owner and guest when the index copy cannot take the original times', async (t) => {
+  const f = setupHarness(t, ({ caseDir }) => {
+    const repo = path.join(caseDir, 'times-repo');
+    initRepo(repo);
+    writeFile(path.join(repo, 'app.ts'), 'before\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'seed');
+    writeFile(path.join(repo, 'app.ts'), 'after the edit\n');
+    return { workingDir: repo, projectDir: repo };
+  });
+  const { stat, utimes } = fsp;
+  let fail: { step: 'read' | 'set'; code: string } | null = null;
+  let failures = 0;
+  const reject = (syscall: string, target: fs.PathLike) => {
+    failures++;
+    throw Object.assign(new Error(`${fail!.code}: injected failure, ${syscall} '${target}'`), { code: fail!.code, syscall, path: String(target) });
+  };
+  t.mock.method(fsp, 'stat', async (target: fs.PathLike, options?: fs.StatOptions) =>
+    fail?.step === 'read' && options?.bigint && path.basename(String(target)) === 'index' ? reject('stat', target) : stat(target, options));
+  t.mock.method(fsp, 'utimes', async (target: fs.PathLike, atime: number, mtime: number) =>
+    fail?.step === 'set' && String(target).endsWith('.index') ? reject('utime', target) : utimes(target, atime, mtime));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  for (const step of ['set', 'read'] as const) {
+    for (const code of ['EPERM', 'ENOTSUP']) {
+      fail = { step, code };
+      for (const origin of [f.ownerOrigin, f.guestOrigin]) {
+        failures = 0;
+        const data = await f.invoke<ReviewData>('get', { sessionId: 'task' }, origin);
+        assert.ok(failures > 0);
+        failures = 0;
+        const single = await f.invoke<ReviewFileDiffData>('file-diff', { sessionId: 'task', source: 'unstaged', path: 'app.ts' }, origin);
+        assert.ok(failures > 0);
+        for (const diff of [data.diffs.unstaged.find(item => item.path === 'app.ts'), single.diff]) {
+          assert.ok(diff);
+          assert.equal(diff.kind, 'text');
+          assert.equal(diff.error, null);
+          assert.match(diff.rawPatch, /\n-before\n\+after the edit\n/);
+        }
+        const replies = JSON.stringify([data, single]);
+        assert.equal(replies.includes('cindy-review-index-'), false);
+        assert.equal(replies.includes('injected failure'), false);
+      }
+    }
+  }
+
+  flushMainLogSync({ enterSyncMode: true });
+  const logged = fs.readFileSync(getCurrentMainLogPath(), 'utf8');
+  for (const step of ['set', 'read']) {
+    for (const code of ['EPERM', 'ENOTSUP']) {
+      assert.equal(logged.split(`{ step: '${step}', code: '${code}' }`).length - 1, 1, `${step} ${code}`);
+    }
+  }
+  assert.equal(logged.includes('cindy-review-index-'), false);
+  assert.equal(logged.includes('injected failure'), false);
+  assert.equal(logged.includes(f.caseDir), false);
+});
+
 test('guest review keeps sibling directory changes visible in the same repository when task folder is a subdirectory', async (t) => {
   const SUBDIR_CHANGE = 'SUBDIR_TASK_CHANGE_OK';
   const SIBLING_CHANGE = 'SIBLING_REPO_CHANGE_OK';
@@ -966,4 +1043,282 @@ test('guest review keeps sibling directory changes visible in the same repositor
   );
   assert.ok(siblingDiff.diff);
   assert.equal(siblingDiff.diff.rawPatch.includes(SIBLING_CHANGE), true);
+});
+
+test('guest review on the Host judges deleted and staged files below a linked folder by where the folder leads', async (t) => {
+  const f = setupHarness(t, ({ caseDir }) => {
+    const repo = path.join(caseDir, 'linked-repo');
+    const outside = path.join(caseDir, 'outside-linked');
+    fs.mkdirSync(outside, { recursive: true });
+    initRepo(repo);
+    writeFile(path.join(repo, 'app.ts'), 'one\n');
+    writeFile(path.join(repo, 'moved', 'old.txt'), 'one\n');
+    writeFile(path.join(repo, 'moved', 'staged.txt'), 'one\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'seed');
+    writeFile(path.join(repo, 'app.ts'), 'two\n');
+    writeFile(path.join(repo, 'moved', 'staged.txt'), 'two\n');
+    git(repo, 'add', 'moved/staged.txt');
+    fs.rmSync(path.join(repo, 'moved'), { recursive: true });
+    fs.symlinkSync(outside, path.join(repo, 'moved'), 'junction');
+    return { workingDir: repo, projectDir: repo };
+  });
+  const guest = await f.invoke<ReviewData>('get', { sessionId: 'task' }, f.guestOrigin);
+  assert.deepEqual(guest.status?.files.map(file => file.path), ['app.ts']);
+  assert.deepEqual([guest.status?.stagedCount, guest.status?.unstagedCount, guest.summary.totalFiles], [0, 1, 1]);
+  for (const [source, name] of [['unstaged', 'moved/old.txt'], ['staged', 'moved/staged.txt']] as const) {
+    const answered = await f.invoke<ReviewFileDiffData>('file-diff', { sessionId: 'task', source, path: name }, f.guestOrigin);
+    assert.equal(answered.diff, null, name);
+  }
+  const owner = await f.invoke<ReviewData>('get', { sessionId: 'task' }, f.ownerOrigin);
+  const visibility = await openGuestReviewVisibility(owner.scope, { ownerId: 'owner-a' });
+  assert.deepEqual(await Promise.all(['app.ts', 'moved/old.txt', 'moved/staged.txt'].map(name => visibility.allowsPath(name, true))), [true, false, false]);
+});
+
+function brokenBlobRepo(caseDir: string, extraFiles = 0) {
+  const repo = path.join(caseDir, 'broken-repo');
+  initRepo(repo);
+  writeFile(path.join(repo, 'app.ts'), 'before\n');
+  writeFile(path.join(repo, 'fine.ts'), 'before\n// fine\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'seed');
+  const oid = git(repo, 'rev-parse', 'HEAD:app.ts');
+  writeFile(path.join(repo, 'app.ts'), 'after the edit\n');
+  writeFile(path.join(repo, 'fine.ts'), 'after the edit\n// fine\n');
+  for (let index = 0; index < extraFiles; index += 1) writeFile(path.join(repo, `extra-${index}.txt`), 'extra\n');
+  const blob = path.join(repo, '.git', 'objects', oid.slice(0, 2), oid.slice(2));
+  fs.chmodSync(blob, 0o600);
+  fs.rmSync(blob);
+  return { workingDir: repo, projectDir: repo, oid };
+}
+
+test('guest get and file-diff drop git errors while the owner keeps the original', async (t) => {
+  let oid = '';
+  const f = setupHarness(t, ({ caseDir }) => {
+    const repo = brokenBlobRepo(caseDir);
+    oid = repo.oid;
+    return repo;
+  });
+  for (const origin of [f.ownerOrigin, f.guestOrigin]) {
+    const data = await f.invoke<ReviewData>('get', { sessionId: 'task' }, origin);
+    const single = await f.invoke<ReviewFileDiffData>('file-diff', { sessionId: 'task', source: 'unstaged', path: 'app.ts' }, origin);
+    for (const diff of [data.diffs.unstaged.find(item => item.path === 'app.ts'), single.diff]) {
+      assert.ok(diff);
+      assert.equal(diff.kind, 'unrenderable');
+      if (origin === f.guestOrigin) assert.equal(diff.error, null);
+      else assert.ok(diff.error?.includes(oid), diff.error ?? 'no error');
+    }
+    const fine = data.diffs.unstaged.find(item => item.path === 'fine.ts');
+    assert.equal(fine?.error, null);
+    assert.match(fine.rawPatch, /\n-before\n\+after the edit\n/);
+    if (origin === f.guestOrigin) assert.equal(JSON.stringify([data, single]).includes(oid), false);
+  }
+});
+
+test('a file opened from a capped guest list drops git errors', async (t) => {
+  let oid = '';
+  const f = setupHarness(t, ({ caseDir }) => {
+    const repo = brokenBlobRepo(caseDir, CAPPED_DIFF_FILE_COUNT_THRESHOLD);
+    oid = repo.oid;
+    return repo;
+  });
+  for (const origin of [f.ownerOrigin, f.guestOrigin]) {
+    const data = await f.invoke<ReviewData>('get', { sessionId: 'task' }, origin);
+    const listed = data.diffs.capped?.unstaged?.files.find(file => file.path === 'app.ts');
+    assert.ok(listed);
+    const { diff } = await f.invoke<ReviewFileDiffData>('file-diff', { sessionId: 'task', source: 'unstaged', path: listed.path }, origin);
+    assert.equal(diff?.kind, 'unrenderable');
+    if (origin === f.guestOrigin) {
+      assert.equal(diff.error, null);
+      assert.equal(JSON.stringify([data, diff]).includes(oid), false);
+    } else {
+      assert.ok(diff.error?.includes(oid), diff.error ?? 'no error');
+    }
+  }
+});
+
+test('guest get and file-diff drop system errors while the owner keeps the original', async (t) => {
+  const f = setupHarness(t, ({ caseDir }) => {
+    const repo = path.join(caseDir, 'system-error-repo');
+    initRepo(repo);
+    writeFile(path.join(repo, 'app.ts'), 'before\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'seed');
+    writeFile(path.join(repo, 'app.ts'), 'after the edit\n');
+    return { workingDir: repo, projectDir: repo };
+  });
+  const copyFile = fsp.copyFile;
+  t.mock.method(fsp, 'copyFile', async (source: fs.PathLike, target: fs.PathLike, mode?: number) => {
+    if (!String(target).endsWith('.index')) return copyFile(source, target, mode);
+    throw Object.assign(new Error(`EACCES: injected failure, copyfile '${source}' -> '${target}'`), { code: 'EACCES' });
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  for (const origin of [f.ownerOrigin, f.guestOrigin]) {
+    const data = await f.invoke<ReviewData>('get', { sessionId: 'task' }, origin);
+    const single = await f.invoke<ReviewFileDiffData>('file-diff', { sessionId: 'task', source: 'unstaged', path: 'app.ts' }, origin);
+    for (const diff of [data.diffs.unstaged[0], single.diff]) {
+      assert.equal(diff?.kind, 'unrenderable');
+      if (origin === f.guestOrigin) assert.equal(diff.error, null);
+      else assert.match(diff.error ?? '', /^EACCES: injected failure/);
+    }
+    if (origin === f.guestOrigin) assert.equal(JSON.stringify([data, single]).includes('injected failure'), false);
+  }
+});
+
+test('a guest read that fails as a whole gets fixed text while the owner keeps the original', async (t) => {
+  const f = setupHarness(t, ({ caseDir }) => {
+    const repo = path.join(caseDir, 'broken-index-repo');
+    initRepo(repo);
+    writeFile(path.join(repo, 'app.ts'), 'before\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'seed');
+    fs.writeFileSync(path.join(repo, '.git', 'index'), 'not an index');
+    return { workingDir: repo, projectDir: repo };
+  });
+  for (const [op, more] of [['get', {}], ['file-diff', { source: 'unstaged', path: 'app.ts' }]] as const) {
+    const payload = { sessionId: 'task', ...more };
+    const owner = await f.reply(op, payload, f.ownerOrigin);
+    assert.ok(!owner.ok && 'message' in owner);
+    assert.match(owner.message, /^\[INTERNAL\] git .* failed with exit code/);
+    assert.deepEqual(await f.reply(op, payload, f.guestOrigin), { ok: false, message: '[INTERNAL] Git review could not be read' });
+  }
+});
+
+test('coded guest errors keep their code and lose any path, while fixed refusals stay as written', async (t) => {
+  const f = setupHarness(t, ({ caseDir }) => {
+    const repo = path.join(caseDir, 'coded-repo');
+    initRepo(repo);
+    return { workingDir: repo, projectDir: repo };
+  });
+  const outcome = (op: string, more: object, origin: DeviceLinkInvokeContext) =>
+    f.reply(op, { sessionId: 'task', ...more }, origin).then(
+      result => !result.ok && 'message' in result ? result.message : 'no error',
+      (error: Error & { code?: string }) => {
+        assert.ok(error.message.startsWith(`[${error.code}] `));
+        return error.message;
+      });
+  const reads = [['get', {}], ['file-diff', { source: 'unstaged', path: 'app.ts' }]] as const;
+  for (const code of ['PRECONDITION_FAILED', 'INVALID_PARAMS', 'PERMISSION_DENIED', 'STALE_DIFF']) {
+    const raw = `[${code}] cannot open ${path.join(f.caseDir, 'private', 'note.txt')}`;
+    f.failWorktreeLookup(raw);
+    for (const [op, more] of reads) {
+      assert.equal(await outcome(op, more, f.ownerOrigin), raw);
+      assert.equal(await outcome(op, more, f.guestOrigin), `[${code}] Git review could not be read`);
+    }
+  }
+  for (const fixed of ['[PERMISSION_DENIED] Shared review workspace unavailable', '[OWNER_CHANGED] Git request belongs to an inactive account']) {
+    f.failWorktreeLookup(fixed);
+    for (const [op, more] of reads) assert.equal(await outcome(op, more, f.guestOrigin), fixed);
+  }
+  f.failWorktreeLookup('');
+  for (const more of [{ ignoreWhitespace: 1 }, { path: '' }, { path: '../out' }, { oldPath: 1 }, { oldPath: '../out' }]) {
+    const payload = { source: 'unstaged', path: 'app.ts', ...more };
+    const owner = await outcome('file-diff', payload, f.ownerOrigin);
+    assert.match(owner, /^\[INVALID_PARAMS\] (ignoreWhitespace|path|oldPath) /);
+    assert.equal(await outcome('file-diff', payload, f.guestOrigin), owner);
+  }
+});
+
+test('guest replies keep fixed messages, the size limit and results as they are', () => {
+  for (const reply of [
+    { ok: true, result: { scope: null } },
+    { ok: true, resultGz: 'gz' },
+    { ok: false, code: 'OVERSIZE' },
+    { ok: false, message: '[NOT_FOUND] Session does not exist' },
+    { ok: false, message: 'SSH workspace review is unavailable on the controlled device' },
+    { ok: false, message: '[SSH_AUTH_FAILED] SSH workspace review could not connect to the remote host' },
+    { ok: false, message: '[SSH_NOT_CONNECTED] The SSH connection changed' },
+    { ok: false, message: '[INTERNAL] Cannot isolate shared Git review' },
+    { ok: false, message: '[SSH_UNAVAILABLE] SSH workspace review is unavailable on the controlled device' },
+    { ok: false, message: '[INTERNAL] Remote Git returned an invalid binary response' },
+    { ok: false, message: '[INTERNAL] [INTERNAL] Git review read exceeded its time budget' },
+  ] satisfies GitReviewRemoteOpResult[]) {
+    assert.deepEqual(guestReviewReply(reply), reply);
+  }
+  for (const message of ['', 'fatal: raw text', '[INTERNAL] raw text', ' [NOT_FOUND] raw text', '[NOT_A_CODE] raw text',
+    '[NOT_A_CODE] Session does not exist', '[INTERNAL] [NOT_A_CODE] Session does not exist']) {
+    assert.deepEqual(guestReviewReply({ ok: false, message }), { ok: false, message: '[INTERNAL] Git review could not be read' });
+  }
+  assert.deepEqual(guestReviewReply({ ok: false, message: '[NOT_FOUND] Session does not exist at /private/dir' }),
+    { ok: false, message: '[NOT_FOUND] Git review could not be read' });
+});
+
+function fieldsContaining(value: unknown, needle: string, at = ''): string[] {
+  if (typeof value === 'string') return value.includes(needle) ? [at] : [];
+  if (Array.isArray(value)) return [...new Set(value.flatMap(item => fieldsContaining(item, needle, `${at}[]`)))];
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value).flatMap(([key, item]) => fieldsContaining(item, needle, at ? `${at}.${key}` : key));
+}
+
+const LOCAL_SCOPE_FIELDS = ['workdir', 'worktreePath', 'workingDir', 'repoRoot', 'resolutionChain[].path'];
+
+test('guest review results keep only the scope fields the guest page needs while owner results are unchanged', async (t) => {
+  const f = setupHarness(t, ({ caseDir }) => {
+    const repo = path.join(caseDir, 'fields-repo');
+    initRepo(repo);
+    writeFile(path.join(repo, 'app.ts'), 'base\n');
+    writeFile(path.join(repo, 'old.ts'), 'one\ntwo\nthree\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-qm', 'seed');
+    git(repo, 'checkout', '-qb', 'side');
+    writeFile(path.join(repo, 'app.ts'), 'side\n');
+    git(repo, 'commit', '-qam', 'side');
+    git(repo, 'checkout', '-q', '-');
+    writeFile(path.join(repo, 'app.ts'), 'main\n');
+    git(repo, 'commit', '-qam', 'main');
+    assert.throws(() => git(repo, 'merge', '-q', 'side'));
+    writeFile(path.join(repo, 'app.ts'), 'resolved\n');
+    git(repo, 'add', 'app.ts');
+    git(repo, 'mv', 'old.ts', 'new.ts');
+    writeFile(path.join(repo, 'new.ts'), 'one\ntwo\nedited\n');
+    writeFile(path.join(repo, 'untracked.ts'), 'fresh\n');
+    return { workingDir: repo, projectDir: repo };
+  });
+  f.setWorktreePath(path.join(f.caseDir, 'fields-repo'));
+  const needle = path.basename(f.caseDir);
+  const read = async <T,>(op: string, more: object) => {
+    const payload = { sessionId: 'task', ...more };
+    return { owner: await f.invoke<T>(op, payload, f.ownerOrigin), guest: await f.invoke<T>(op, payload, f.guestOrigin) };
+  };
+
+  const get = await read<ReviewData>('get', {});
+  const scopeFields = LOCAL_SCOPE_FIELDS.map(field => `scope.${field}`);
+  assert.deepEqual(fieldsContaining(get.owner, needle).sort(),
+    [...scopeFields, ...scopeFields.map(field => `status.${field}`), 'status.inProgress[].path'].sort());
+  assert.deepEqual(fieldsContaining(get.guest, needle), []);
+  assert.ok(get.guest.status);
+  assert.deepEqual(get.guest.diffs, get.owner.diffs);
+  assert.deepEqual(get.guest.summary, get.owner.summary);
+  assert.deepEqual(get.guest.status.files, get.owner.status?.files);
+  assert.deepEqual(get.guest.status.inProgress, get.owner.status?.inProgress.map(state => ({ ...state, path: '' })));
+  for (const scope of [get.guest.scope, get.guest.status.scope]) {
+    assert.deepEqual(scope, { ...get.owner.scope, workdir: null, worktreePath: null, workingDir: null, repoRoot: null, resolutionChain: [] });
+  }
+
+  for (const [source, file] of [['staged', 'app.ts'], ['staged', 'new.ts'], ['unstaged', 'new.ts'], ['unstaged', 'untracked.ts'], ['unstaged', 'absent.ts']] as const) {
+    const single = await read<ReviewFileDiffData>('file-diff', { source, path: file });
+    assert.deepEqual(fieldsContaining(single.owner, needle).sort(), [...scopeFields].sort(), `${source} ${file}`);
+    assert.deepEqual(fieldsContaining(single.guest, needle), [], `${source} ${file}`);
+    assert.deepEqual(single.guest.diff, single.owner.diff);
+    assert.equal(single.guest.diff?.path, file === 'absent.ts' ? undefined : file);
+  }
+});
+
+test('a folder without a repository gives the guest the same trimmed scope and reason', async (t) => {
+  const f = setupHarness(t, ({ caseDir }) => {
+    const plain = path.join(caseDir, 'plain-folder');
+    fs.mkdirSync(plain, { recursive: true });
+    return { workingDir: plain, projectDir: plain };
+  });
+  const needle = path.basename(f.caseDir);
+  for (const [op, more] of [['get', {}], ['file-diff', { source: 'unstaged', path: 'app.ts' }]] as const) {
+    const payload = { sessionId: 'task', ...more };
+    const owner = await f.invoke<ReviewFileDiffData>(op, payload, f.ownerOrigin);
+    const guest = await f.invoke<ReviewFileDiffData>(op, payload, f.guestOrigin);
+    assert.ok(fieldsContaining(owner, needle).length > 0);
+    assert.deepEqual(fieldsContaining(guest, needle), []);
+    assert.equal(guest.scope.disabledReason, 'non-git');
+    assert.equal(guest.scope.disabledMessage, owner.scope.disabledMessage);
+  }
 });

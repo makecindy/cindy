@@ -172,7 +172,23 @@
     "jumpToSourceContext": "定位原位置",
     "followedUpBelow": "已在下方补答",
     "followUpSending": "补答发送中…",
-    "addFollowUp": "继续补充"
+    "addFollowUp": "继续补充",
+    "restoredTitle": "重启前的问题 · {{count}}",
+    "restoredAskedAt": "提问于 {{time}}",
+    "restoredStale": "这个问题已处理或已失效",
+    "restoredVerifyFailed": "暂时没核对成功，请重试",
+    "restoredSendFailed": "补答没有发出去，请重试",
+    "restoredSendUnconfirmed": "没收到确认，可以再试一次",
+    "restoredExpand": "展开重启前的问题",
+    "restoredCollapse": "收起重启前的问题",
+    "restoredDismiss": "不再提醒",
+    "restoredDismissHint": "不会给任务发消息，卡片仍在对话记录里",
+    "restoredFollowUpDisclaimer": "重启前的问题，提交后由任务判断是否还适用。",
+    "restoredPage": "{{index}}/{{total}}",
+    "restoredPrevious": "上一张",
+    "restoredNext": "下一张",
+    "restoredLoadFailed": "暂时读不到这个问题",
+    "restoredRetry": "重试"
   },
   "kinds": {
     "permission": {
@@ -372,7 +388,7 @@
       "expired": "等待时间过长，代输入已结束。"
     },
     "failure": {
-      "permission": "Cindy 无法读取这台 Mac 的界面。请检查正在运行的这份 Cindy 的控制权限。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。若只允许 Cindy 控制部分 App，请把这个 App 也加进去。",
+      "permission": "Cindy 无法读取这台 Mac 的界面。请检查正在运行的这份 Cindy 的控制权限。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「系统与App保护覆盖」，旧版选「辅助功能」。若只允许 Cindy 控制部分 App，请把这个 App 也加进去。",
       "target_gone": "目标窗口已关闭。",
       "unreadable": "无法读取这个界面。可以在宿主电脑上直接完成，然后交还给 Agent。",
       "action_failed": "刚才的操作没有生效，请检查界面后重试。",
