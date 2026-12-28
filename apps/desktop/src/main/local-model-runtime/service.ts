@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { assertModelWrite, matchOperation, ownerKey, type ModelWriteScope } from './ollamaOwnershipCore.js';
+import { assertModelWrite, checkpointSaveErrorCode, decideAbortPullFailure, matchOperation, ownerKey, shouldDiscardPausedOnAbort, shouldSaveFailedPullCheckpoint, type ModelWriteScope } from './ollamaOwnershipCore.js';
 import os from 'node:os';
 import path from 'node:path';
 
 import { createLogger } from '../logger.js';
-import { workdirDiagnosticErrorCode } from '../workdirDiagnostics.js';
 import {
   canonicalOllamaModelRef,
   findCuratedOllamaModel,
@@ -180,20 +179,6 @@ export class PullAbortedError extends Error {
     this.name = 'PullAbortedError';
     this.reason = reason;
   }
-}
-
-function checkpointSaveErrorCode(error: unknown): string {
-  try {
-    let current = error;
-    for (let depth = 0; current && typeof current === 'object' && depth <= 4; depth += 1) {
-      const code = workdirDiagnosticErrorCode(current);
-      if (code !== 'UNKNOWN') return code;
-      current = (current as { cause?: unknown }).cause;
-    }
-  } catch {
-    return 'UNKNOWN';
-  }
-  return 'UNKNOWN';
 }
 
 export function createLocalModelService(deps: LocalModelServiceDeps = {}): LocalModelService {
@@ -749,7 +734,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         };
         publish(failed);
         await pendingCheckpoint;
-        if (shouldCheckpoint && !(error instanceof OwnerChangedError) && opts?.ownerStillActive?.() !== false) {
+        if (shouldSaveFailedPullCheckpoint({ checkpointArmed: shouldCheckpoint, ownerChanged: error instanceof OwnerChangedError, ownerStillActive: opts?.ownerStillActive })) {
           const nextIdentity = identity && partials ? { ...identity, partials: partials([...op.digests]) } : identity;
           await rememberPaused(progress, [...op.digests], nextIdentity, check).catch((checkpointError) => {
             log.warn('checkpoint save failed after pull failed', {
@@ -775,7 +760,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     if (!pullName) throw new Error('invalid ollama model name');
     const op = findActive(pullName);
     if (!op) {
-      if (reason === 'cancel' && paused(pullName)) await discardPaused(pullName, scope);
+      if (shouldDiscardPausedOnAbort(reason, () => Boolean(paused(pullName)))) await discardPaused(pullName, scope);
       return { ok: true };
     }
     matchOperation(op.owner, scope);
@@ -789,15 +774,17 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       try {
         await op.promise;
       } catch (error) {
-        if (error instanceof OwnerChangedError) throw error;
-        if (reason === 'cancel') {
-          if (error instanceof PullAbortedError || paused(op.name)) {
-            await cleanupCheckpoint(op.name, scope);
-            return { ok: true };
-          }
-          throw error;
+        const decision = decideAbortPullFailure({
+          ownerChanged: error instanceof OwnerChangedError,
+          aborted: error instanceof PullAbortedError,
+          reason,
+          hasPaused: () => Boolean(paused(op.name)),
+        });
+        if (decision === 'rethrow') throw error;
+        if (decision === 'cleanup') {
+          await cleanupCheckpoint(op.name, scope);
+          return { ok: true };
         }
-        if (!(error instanceof PullAbortedError)) throw error;
       }
       return { ok: true };
     } finally {

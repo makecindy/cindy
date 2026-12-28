@@ -5,6 +5,7 @@ import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { createHash } from 'node:crypto';
 import { isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { workdirDiagnosticErrorCode } from '../workdirDiagnostics.js';
 import type { LocalModelOwnerScope } from './service.js';
 
 export type ModelWriteScope = {
@@ -34,6 +35,37 @@ export function assertModelWrite(scope?: ModelWriteScope) {
 export function matchOperation(owner: LocalModelOwnerScope | null, scope?: ModelWriteScope) {
   assertModelWrite(scope);
   if (owner?.dataOwnerId !== scope?.owner?.dataOwnerId || owner?.generation !== scope?.owner?.generation) refused();
+}
+
+export function checkpointSaveErrorCode(error: unknown): string {
+  try {
+    let current = error;
+    for (let depth = 0; current && typeof current === 'object' && depth <= 4; depth += 1) {
+      const code = workdirDiagnosticErrorCode(current);
+      if (code !== 'UNKNOWN') return code;
+      current = (current as { cause?: unknown }).cause;
+    }
+  } catch {
+    return 'UNKNOWN';
+  }
+  return 'UNKNOWN';
+}
+
+export function shouldSaveFailedPullCheckpoint(input: { checkpointArmed: boolean; ownerChanged: boolean; ownerStillActive?: () => boolean }): boolean {
+  return input.checkpointArmed && !input.ownerChanged && input.ownerStillActive?.() !== false;
+}
+
+export function shouldDiscardPausedOnAbort(reason: 'pause' | 'cancel', hasPaused: () => boolean): boolean {
+  return reason === 'cancel' && hasPaused();
+}
+
+export function decideAbortPullFailure(input: { ownerChanged: boolean; aborted: boolean; reason: 'pause' | 'cancel'; hasPaused: () => boolean }): 'cleanup' | 'rethrow' | 'ok' {
+  if (input.ownerChanged) return 'rethrow';
+  if (input.reason === 'cancel') {
+    if (input.aborted || input.hasPaused()) return 'cleanup';
+    return 'rethrow';
+  }
+  return input.aborted ? 'ok' : 'rethrow';
 }
 
 export function createModelWrites(read: (() => LocalModelOwnerScope) | undefined, authorize: (event: unknown) => void) {
