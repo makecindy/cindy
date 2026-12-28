@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createFeishuIM } from '@cindy/im';
+import type { HostFeishuNotificationPort } from './agent/hostScheduleNotifierCore.js';
 import { createHostFeishuRegistrationSource } from './agent/im-personal-sources.js';
 import { hostOutbound } from './outbound.mjs';
 import path from 'node:path';
@@ -12,6 +13,7 @@ import { personalFeishuReply } from '../../desktop/src/main/im/shared/botImConne
 import { imChatMembersAllowed } from '../../desktop/src/main/im/shared/chatSettingsStore.js';
 import { imChatMemberSettingsBotId } from '../../desktop/src/main/im/shared/guestGate.js';
 import type { ImChatSource } from '../../desktop/src/main/im/shared/chatSources.js';
+import { sendFeishuSessionNotification } from '../../desktop/src/main/im/feishu/notificationOrigin.js';
 import { cachedFeishuGroupAvatar, feishuBotGroups } from '../../desktop/src/main/im/feishu/groupList.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
@@ -175,6 +177,19 @@ export function createHostFeishu(ports: HostFeishuPorts) {
         getStatus() { check(); return im.getStatus(); },
         getOwnerOpenId() { check(); return im.getOwnerOpenId(); },
         getBotAppId() { check(); return im.getBotAppId(); },
+      };
+    },
+    notifications(check: () => void): HostFeishuNotificationPort {
+      check();
+      const send = (action: () => Promise<unknown>) => lifecycle.runWhileStarted(async () => {
+        check();
+        assertCurrent();
+        return action();
+      });
+      return {
+        ownerOpenId() { check(); return im.getOwnerOpenId(); },
+        sendToOwner: (openId, markdown) => send(() => im.sendMarkdownText(openId, markdown)),
+        sendForSession: (sessionId, markdown) => send(() => sendFeishuSessionNotification(im, sessionId, markdown)),
       };
     },
     chatSource(check: () => void): ImChatSource {

@@ -279,6 +279,7 @@ export interface BotGroupTimelineItemProps {
   firstRow?: boolean;
   presentation?: 'bubble' | 'thread';
   topicMode?: boolean;
+  initialTopicExpanded?: boolean;
   pluginUi: import('@/cindy-brain/PluginUiContributions').PluginUiMessageCandidates;
   message: BotGroupTimelineMessage;
   continued: boolean;
@@ -345,11 +346,11 @@ export interface BotGroupTimelineItemProps {
 const TOPIC_CARD_COLLAPSE_THRESHOLD_PX = 280;
 const TOPIC_CARD_COLLAPSED_HEIGHT_PX = 260;
 
-function TopicCardBody({ children }: { children: ReactNode }) {
+function TopicCardBody({ children, initiallyExpanded = false }: { children: ReactNode; initiallyExpanded?: boolean }) {
   const { t } = useTranslation();
   const contentRef = useRef<HTMLDivElement>(null);
   const [overflows, setOverflows] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(initiallyExpanded);
 
   useLayoutEffect(() => {
     const el = contentRef.current;
@@ -369,6 +370,7 @@ function TopicCardBody({ children }: { children: ReactNode }) {
     <div className="relative min-w-0">
       <div
         ref={contentRef}
+        data-group-topic-expanded={expanded || undefined}
         className={cn('min-w-0', collapsed && 'folded-body-fade-bottom overflow-hidden')}
         style={collapsed ? { maxHeight: `${TOPIC_CARD_COLLAPSED_HEIGHT_PX}px` } : undefined}
       >
@@ -1122,7 +1124,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                       {message.title}
                     </h3>
                   ) : null}
-                  <TopicCardBody>
+                  <TopicCardBody initiallyExpanded={props.initialTopicExpanded}>
                     <div className="flex min-w-0 flex-col gap-2">
                       {quote}
                       {hasText ? (

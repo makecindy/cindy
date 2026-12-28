@@ -3282,7 +3282,10 @@ describe('provider group "switch to another computer" for shared users', () => {
     }
   });
 
-  it.each(['available', 'no-spare', 'revoked', 'unconfirmed'] as const)('recovers an old shared task within its local account pool: %s', async mode => {
+  it.each((['available', 'no-spare', 'revoked', 'unconfirmed'] as const)
+    .flatMap(mode => [false, true].map(assigned => ({ mode, assigned }))))(
+    'recovers an old shared task within its local account pool ($mode, assigned=$assigned)', async ({ mode, assigned }) => {
+    const placement = assigned ? { groupAssigned: true as const } : {};
     let exhausted = false;
     let allowed = true;
     const probe = vi.fn(async () => {
@@ -3302,29 +3305,33 @@ describe('provider group "switch to another computer" for shared users', () => {
     env.relay.plan.mockResolvedValue(null);
     env.relay.noteStartFailure.mockReturnValue(false);
     try {
-      const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { ...placement, acceptsGroupSwitch: true }));
       const nativeId = first.started.id as string;
       await first.client.close('close', 'navigation');
       exhausted = true;
       const states: Record<string, unknown>[] = [];
       await expect(openAsGuest(env, GUEST_A, openPayload(SESSION, {
-        acceptsGroupSwitch: true, options: { resumeSessionId: nativeId },
+        ...placement, acceptsGroupSwitch: true, options: { resumeSessionId: nativeId },
       }), { onState: state => { states.push(state); } })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
       const token = states.map(state => state.providerGroupSwitch).find(Boolean);
       expect(!!token).toBe(mode === 'available');
       if (mode === 'unconfirmed') expect(probe).not.toHaveBeenCalled();
-      else expect(probe).toHaveBeenCalledWith({ providerId: 'shared-provider',
+      else expect(probe).toHaveBeenCalledWith({ providerId: 'shared-provider', ...(assigned ? { trust: 'guest' } : {}),
         hostSessionId: hostSessionIdFor(GUEST_A, SESSION), model: 'claude-opus' });
       if (mode === 'available') {
-        const fresh = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true, groupSwitchToken: token }));
+        const fresh = await openAsGuest(env, GUEST_A, openPayload(SESSION, { ...placement, acceptsGroupSwitch: true, groupSwitchToken: token }));
         expect(env.ownerStarted.at(-1)!.input.options.resumeSessionId).toBeUndefined();
         await fresh.client.close('close', 'navigation');
         const again: Record<string, unknown>[] = [];
         await expect(openAsGuest(env, GUEST_A, openPayload(SESSION, {
-          acceptsGroupSwitch: true, options: { resumeSessionId: nativeId },
+          ...placement, acceptsGroupSwitch: true, options: { resumeSessionId: nativeId },
         }), { onState: state => { again.push(state); } })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
         expect(again.some(state => state.providerGroupSwitch)).toBe(false);
         expect(probe).toHaveBeenCalledTimes(1);
+      }
+      if (assigned) {
+        expect(env.relay.plan).not.toHaveBeenCalled();
+        expect(env.relay.noteStartFailure).not.toHaveBeenCalled();
       }
     } finally {
       await env.owner.dispose();
@@ -3373,6 +3380,67 @@ describe('provider group "switch to another computer" for shared users', () => {
       await Promise.all(Object.values(env.members).map(member => member.dispose()));
     }
   });
+
+  it.each(['available', 'unconfirmed'] as const)(
+    'offers a local replacement only after a confirmed assigned Claude startup failure (%s)', async mode => {
+      const probe = vi.fn(async () => true);
+      const env = setup({ owner: {
+        canSwitchLocalAccount: probe,
+        beforeStart: async () => {
+          const error = new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] quota exhausted');
+          throw mode === 'unconfirmed' ? error : new AgentStartupStoppedError(error);
+        },
+      } });
+      const placement = { groupAssigned: true, acceptsGroupSwitch: true };
+      const attempt = async (groupSwitchToken?: string) => {
+        const states: Record<string, unknown>[] = [];
+        await expect(openAsGuest(env, GUEST_A, openPayload(SESSION, { ...placement, groupSwitchToken }),
+          { onState: state => { states.push(state); } })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+        return states.map(state => state.providerGroupSwitch).find((v): v is string => typeof v === 'string');
+      };
+      try {
+        const token = await attempt();
+        expect(Boolean(token)).toBe(mode === 'available');
+        if (token) expect(await attempt(token)).toBeUndefined();
+        expect(probe).toHaveBeenCalledTimes(mode === 'available' ? 1 : 0);
+        expect(env.relay.plan).not.toHaveBeenCalled();
+        expect(env.relay.noteStartFailure).not.toHaveBeenCalled();
+      } finally {
+        await env.owner.dispose();
+        await Promise.all(Object.values(env.members).map(member => member.dispose()));
+      }
+    });
+
+  it.each(['available', 'no-spare', 'revoked', 'old-controller'] as const)(
+    'checks only the local Claude pool for a guest placed by another group (%s)', async mode => {
+      let allowed = true;
+      const probe = vi.fn(async () => {
+        if (mode === 'revoked') allowed = false;
+        return mode !== 'no-spare';
+      });
+      const env = setup({ owner: { canSwitchLocalAccount: probe, modelAccess: { isAllowed: () => allowed } } });
+      const assigned = { groupAssigned: true, ...(mode === 'old-controller' ? {} : { acceptsGroupSwitch: true }) };
+      try {
+        const task = await openAsGuest(env, GUEST_A, openPayload(SESSION, assigned));
+        await task.client.call('send', [{ content: 'continue', attachments: [] }, {}]);
+        env.ownerStarted[0].emit(USAGE_LIMIT_ERROR);
+        await waitFor(() => task.stream.some(item => item.t === 'event' && item.event.type === 'error'));
+        const token = switchTokenIn(task.stream);
+        expect(Boolean(token)).toBe(mode === 'available');
+        expect(probe).toHaveBeenCalledTimes(mode === 'old-controller' ? 0 : 1);
+        await task.client.close('close', 'navigation');
+        if (token) {
+          const next = await openAsGuest(env, GUEST_A, openPayload(SESSION, { ...assigned, groupSwitchToken: token }));
+          expect(env.ownerStarted).toHaveLength(2);
+          await next.client.close('close', 'navigation');
+        }
+        expect(env.relay.noteRunFailure).not.toHaveBeenCalled();
+        expect(env.relay.plan).not.toHaveBeenCalled();
+      } finally {
+        await env.owner.dispose();
+        await Promise.all(Object.values(env.members).map(member => member.dispose()));
+      }
+    });
 
   it('offers the same local-pool handoff after a shared turn reaches its usage limit', async () => {
     const env = setup({ owner: { canSwitchLocalAccount: async () => true } });

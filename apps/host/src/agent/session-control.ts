@@ -383,6 +383,7 @@ export function createHostSessionControl(ports: {
       write(params.targetSessionId, check => service.holdQueuedMessage({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     releaseQueueHold: (params: Parameters<typeof service.releaseQueueHold>[0]) =>
       write(params.targetSessionId, check => service.releaseQueueHold({ ...params, beforeMutation: before(check, params.beforeMutation) })),
+    applyPendingAgentSwitch: (id: string) => write(id, check => ports.runtime.applyPendingAgentSwitchForControl(id, check)),
     isSelfDeviceId: ports.isSelfDeviceId,
     supportsModelGroupDetach: true as const,
   };
