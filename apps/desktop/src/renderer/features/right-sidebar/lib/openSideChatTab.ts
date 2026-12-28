@@ -74,12 +74,28 @@ const restoring = new Map<string, { revision: number; schedule: ReturnType<typeo
 const deferredRestores = new Set<string>();
 
 function supportsAutoSubmitPromptForSession(
-  session: Pick<Session, 'agentKind' | 'providerId' | 'deviceLinkDeviceId'> | null | undefined,
+  session: Pick<
+    Session,
+    | 'agentKind'
+    | 'providerId'
+    | 'deviceLinkDeviceId'
+    | 'agentDeviceId'
+    | 'remoteHostId'
+    | 'runtimeEffective'
+    | 'runtimePending'
+  > | null | undefined,
   prompt: string | undefined,
   deviceId: string | null,
 ): boolean {
   if (!prompt || !prompt.startsWith('/')) return true;
-  if (deviceId || session?.deviceLinkDeviceId) return false;
+  if (
+    deviceId
+    || session?.deviceLinkDeviceId
+    || session?.agentDeviceId
+    || session?.remoteHostId
+    || session?.runtimeEffective?.agentDeviceId
+    || session?.runtimePending?.profile?.agentDeviceId
+  ) return false;
   if (!session) return true;
   if (session.providerId?.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return false;
   return matchDbEngineKind(normalizeDbEngineKind(session.agentKind), {
