@@ -1413,6 +1413,9 @@
     "windowsmismatch": "Layanan terdaftar tidak cocok dengan versi Cindy ini.",
     "windowsrefused": "Layanan berjalan tetapi tidak menerima koneksi.",
     "windowsinstallRequired": "Komponen layar kunci perlu disiapkan.",
+    "windowsRegistered": "Desktop jarak jauh nonaktif. Layanan kontrol layar kunci masih terinstal.",
+    "windowsPersistentHint": "Setelah disetujui administrator, layanan dimulai bersama Windows. Izin pengguna Windows ini tetap berlaku setelah mulai ulang dan pembaruan rutin Cindy. Layanan dapat dihapus kapan saja.",
+    "windowsPersistentReady": "Izin pengguna Windows ini tetap berlaku setelah mulai ulang dan pembaruan rutin. Hapus layanan untuk mencabut izin.",
     "windowsSessionHint": "Persetujuan admin hanya berlaku selama Cindy berjalan. Berikan izin lagi setelah Cindy dimulai ulang atau diperbarui.",
     "windowsunavailable": "Kontrol layar kunci tidak dapat diverifikasi. Periksa lagi.",
     "windowsEnable": "Otorisasi",
@@ -1554,6 +1557,8 @@
       "routeRelay": "Relay",
       "connectionRouteHint": "Otomatis menyesuaikan kondisi jaringan. Beralih ke Relay saat koneksi langsung lintas wilayah tersendat.",
       "connectionRouteRelayUnavailable": "Tidak ada relay yang dikonfigurasi di jaringan ini. Beralih kembali ke koneksi langsung.",
+      "floatingWindow": "Jendela mengambang",
+      "restoreWindow": "Pulihkan jendela",
       "fullscreen": "Layar penuh",
       "exitFullscreen": "Keluar dari layar penuh",
       "fps": "Frame rate",
@@ -11819,7 +11824,17 @@
         "anonymousAuthor": "Pengguna anonim",
         "noReviews": "Belum ada ulasan",
         "publicName": "Akan ditampilkan secara publik atas nama {{name}}",
-        "signIn": "Masuk untuk mengulas Plugin ini."
+        "signIn": "Masuk untuk mengulas Plugin ini.",
+        "mood1": "Kurang cocok",
+        "mood2": "Perlu perbaikan",
+        "mood3": "Cukup oke",
+        "mood4": "Sangat bagus",
+        "mood5": "Luar biasa",
+        "prompt1": "Apa yang bermasalah atau menghambatmu?",
+        "prompt2": "Bagian mana yang kurang nyaman atau perlu diperbaiki?",
+        "prompt3": "Secara umum cukup baik — apa yang bisa dibuat lebih baik?",
+        "prompt4": "Apa yang paling kamu suka, dan apa lagi yang kamu harapkan?",
+        "prompt5": "Apa cara favoritmu menggunakan plugin ini?"
       },
       "usage": {
         "downloadExplanation": "Jumlah permintaan URL unduhan kumulatif: dihitung sekali setiap URL paket berhasil diterbitkan, termasuk pembaruan, pemasangan ulang, dan percobaan ulang yang meminta URL baru. Ini bukan jumlah pemasangan yang berhasil.",
@@ -20376,7 +20391,21 @@
       "jumpToSourceContext": "Buka pertanyaan asli",
       "followedUpBelow": "Ditindaklanjuti di bawah",
       "followUpSending": "Mengirim tindak lanjut…",
-      "addFollowUp": "Tambahkan tindak lanjut"
+      "addFollowUp": "Tambahkan tindak lanjut",
+      "restoredTitle": "Pertanyaan sebelum mulai ulang · {{count}}",
+      "restoredAskedAt": "Ditanyakan {{time}}",
+      "restoredStale": "Pertanyaan ini sudah ditangani atau tidak tersedia lagi",
+      "restoredVerifyFailed": "Pertanyaan ini belum bisa diperiksa. Coba lagi.",
+      "restoredDismiss": "Jangan ingatkan lagi",
+      "restoredDismissHint": "Tidak ada pesan yang dikirim ke tugas; kartu tetap ada di riwayat obrolan",
+      "restoredFollowUpDisclaimer": "Pertanyaan sebelum mulai ulang. Tugas akan memeriksa apakah jawabanmu masih berlaku.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "Sebelumnya",
+      "restoredNext": "Berikutnya",
+      "restoredExpand": "Tampilkan pertanyaan sebelum mulai ulang",
+      "restoredCollapse": "Sembunyikan pertanyaan sebelum mulai ulang",
+      "restoredLoadFailed": "Pertanyaan ini belum bisa dimuat",
+      "restoredRetry": "Coba lagi"
     },
     "planReviewBubble": {
       "title": "Tinjauan rencana",
@@ -22606,6 +22635,11 @@
       "taskInfoTip": {
         "tokens": "Total token",
         "cost": "Total biaya"
+      },
+      "unmergedChanges": {
+        "label": "Belum digabung",
+        "uncommitted": "Ada perubahan yang belum di-commit",
+        "unmerged": "Sudah di-commit, tetapi belum digabung ke branch tujuan"
       },
       "dateGroup": {
         "today": "Hari ini",

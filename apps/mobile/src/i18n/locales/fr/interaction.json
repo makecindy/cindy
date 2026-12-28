@@ -172,7 +172,23 @@
     "jumpToSourceContext": "Aller à la question d'origine",
     "followedUpBelow": "Complété plus bas",
     "followUpSending": "Envoi du complément…",
-    "addFollowUp": "Compléter encore"
+    "addFollowUp": "Compléter encore",
+    "restoredTitle": "Questions d’avant le redémarrage · {{count}}",
+    "restoredAskedAt": "Posée {{time}}",
+    "restoredStale": "Cette question a déjà été traitée ou n’est plus disponible",
+    "restoredVerifyFailed": "Impossible de vérifier cette question pour le moment. Réessayez.",
+    "restoredSendFailed": "La réponse n'a pas été envoyée. Réessayez.",
+    "restoredSendUnconfirmed": "Aucune confirmation reçue. Vous pouvez réessayer.",
+    "restoredExpand": "Afficher les questions d’avant le redémarrage",
+    "restoredCollapse": "Masquer les questions d’avant le redémarrage",
+    "restoredDismiss": "Ne plus rappeler",
+    "restoredDismissHint": "Aucun message n’est envoyé à la tâche ; les cartes restent dans l’historique",
+    "restoredFollowUpDisclaimer": "Question d’avant le redémarrage. La tâche vérifiera si ta réponse s’applique encore.",
+    "restoredPage": "{{index}}/{{total}}",
+    "restoredPrevious": "Précédente",
+    "restoredNext": "Suivante",
+    "restoredLoadFailed": "Impossible de charger cette question pour le moment",
+    "restoredRetry": "Réessayer"
   },
   "kinds": {
     "permission": {
