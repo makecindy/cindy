@@ -96,6 +96,7 @@ export class NativePluginUiState {
       group.interests.set(key, { ...entry, authority });
       const snapshot = retained.get(key);
       if (snapshot?.owner === group.owner && snapshot.authority === authority) this.latest.set(key, snapshot);
+      else if (snapshot) this.latest.delete(key);
       let routes = this.routes.get(key);
       if (!routes) { routes = new Set(); this.routes.set(key, routes); }
       routes.add(caller);

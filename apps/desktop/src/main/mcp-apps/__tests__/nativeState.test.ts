@@ -1,3 +1,4 @@
+import { checkDraftAppend } from '../draftAppend.js';
 import { parsePluginUiInterests, parsePluginUiUpdates } from '../pluginUiInterests.js';
 import { pluginUiInterestKey } from '../../../shared/pluginUi.js';
 import { expect, it, vi } from 'vitest';
@@ -210,4 +211,34 @@ it('distinguishes an active unpublished draft control from a missing or replaced
   expect(state.draftSnapshot('window', interest, authority)).toBeUndefined();
   state.subscribe('window', 'two', [interest]);
   expect(state.draftSnapshot('window', interest, authority)).toBeNull();
+});
+
+it('drops a previous installation snapshot while two windows resubscribe to a static draft action', () => {
+  const next = {
+    ghost: { approval: { state: 'approved', revision: 'new' } },
+    readCurrentHost: () => ({ capabilities: ['draft'], contributions: [{
+      id: interest.id, position: 'composer.header', title: 'Append', composerAction: 'append-text' as const, appendText: 'Hello',
+    }] }),
+  };
+  let authority: object = {};
+  const state = new NativePluginUiState({ owner: () => 'owner', authority: () => authority,
+    staticDraftAppend: () => authority === next, send: vi.fn(), demand: vi.fn() });
+  const ownerStamp = { dataOwnerId: 'owner', ownerGeneration: 1 };
+  const check = (caller: string) => checkDraftAppend([{ op: 'check-draft-append-v1', ownerStamp,
+    instanceId: interest.instanceId, sessionId: interest.sessionId, contributionId: interest.id,
+    approvalRevision: 'new', stateRevision: null }], caller, ownerStamp, () => next, state);
+  for (const caller of ['first', 'second']) state.subscribe(caller, 'old', [interest]);
+  state.publish('plugin', 'progress', interest, () => ({ disabled: true }));
+  authority = next;
+  const initial = [{ key: pluginUiInterestKey(interest), revision: 0, state: {} }];
+  expect(state.subscribe('first', 'new', [interest])).toEqual(initial);
+  expect(check('second').ok).toBe(false);
+  expect(state.subscribe('second', 'new', [interest])).toEqual(initial);
+  for (const caller of ['first', 'second']) {
+    expect(state.draftSnapshot(caller, interest, next)).toBeNull();
+    expect(check(caller)).toMatchObject({ ok: true, text: 'Hello' });
+  }
+  state.publish('plugin', 'progress', interest, () => ({ disabled: true }));
+  expect(state.subscribe('first', 'again', [interest])).toMatchObject([{ state: { disabled: true } }]);
+  expect(check('second').ok).toBe(false);
 });
