@@ -39,6 +39,8 @@ import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { toWorkdirRel } from '../../../shared/workdirPath';
+import { isDangerousAttachmentName } from '../../../shared/attachmentSafety';
+import { saveChatAttachmentWithToasts } from '@/lib/chatAttachmentSave';
 import type { DocumentGitTarget } from './DocumentGitChanges';
 import {
   lazy,
@@ -144,8 +146,9 @@ export function TextLightbox(props: TextLightboxProps) {
         localPath: isRemoteFileOrigin(ctx.origin) ? null : props.filePath,
       })
     : null;
+  const tryDirect = wantSidebar && directTarget !== null;
   const suppressModal = useAutoOpenInSidebar({
-    enabled: wantSidebar && directTarget !== null,
+    enabled: tryDirect,
     open: (isCurrent) => openResolvedFileInSidebar(directTarget!, isCurrent),
     onOpened: props.onClose,
     errorKey: 'chat.markdownRenderer.openInSidebarFileBrowserFailed',
@@ -175,17 +178,24 @@ export function TextLightbox(props: TextLightboxProps) {
     kind === 'markdown' ||
     kind === 'html' ||
     isMermaid ? (
-    <TextDocumentLightbox {...props} />
+    <TextDocumentLightbox
+      {...props}
+      forceModal={props.forceModal || tryDirect}
+      saveAsAttachment={tryDirect && ctx.origin.kind === 'local' && isDangerousAttachmentName(props.filePath)}
+    />
   ) : (
     <Suspense
       fallback={<LoadingPreview name={props.fileName ?? basename(props.filePath)} onClose={props.onClose} />}
     >
-      <FileLightbox {...props} trackPresence={false} />
+      <FileLightbox {...props} forceModal={props.forceModal || tryDirect} trackPresence={false} />
     </Suspense>
   );
 }
 
-function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onClose, changedBadge, refreshToken = 0, onRefreshed, forceModal }: TextLightboxProps) {
+function TextDocumentLightbox({
+  filePath, fileName, initialLine, triggerRef, onClose, changedBadge, refreshToken = 0, onRefreshed,
+  forceModal, saveAsAttachment,
+}: TextLightboxProps & { saveAsAttachment: boolean }) {
   const { t } = useTranslation();
   const restorePreviewFocus = usePreviewFocusReturn();
   const collection = useContext(ActivePreviewCollection);
@@ -679,6 +689,10 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           onSave={
             localActionsReady
               ? () => {
+                  if (saveAsAttachment) {
+                    void saveChatAttachmentWithToasts(sessionFileCtx, { name: displayName, path: filePath });
+                    return;
+                  }
                   void window.electronAPI
                     .saveMediaAs({ url: toLocalFileUrl(remoteCopy?.cachePath ?? filePath) })
                     .catch(() => toast.error(t('chat.media.saveFailed')));

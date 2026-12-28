@@ -7,11 +7,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { LinkOpenSection } from '@/components/settings/LinkOpenSection';
-import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
 import { FileBodyView } from '@/features/cc-agent/workdir-browse/FileBodyView';
-import { FileBrowserBody } from '@/features/right-sidebar/plugins/file-browser/FileBrowserBody';
-import type { FileBrowserState } from '@/features/right-sidebar/plugins/file-browser';
 import { _resetStore, getBucket } from '@/features/right-sidebar/store';
 import { _resetMediaPreviewOpenPreferenceForTests } from '@/hooks/useMediaPreviewOpenPreference';
 import { i18n } from '@/i18n';
@@ -74,20 +71,25 @@ function renderDocument(name: string, entry: Entry, workingDir = '/work', relPat
   );
 }
 
-async function openInSidebar(name: string, entry: Entry, workdir = '/work', relPath = name) {
-  renderDocument(name, entry, workdir, relPath);
+async function clickWithSidebarPreference(name: string, entry: Entry) {
   const media = screen.getByRole('radiogroup', { name: i18n.t('settings.linkOpen.preview.ariaLabel') });
   fireEvent.click(within(media).getByRole('radio', { name: i18n.t('settings.linkOpen.preview.options.sidebar') }));
   if (entry === 'related') {
     fireEvent.click(await screen.findByRole('button', { name: i18n.t('chat.generatedFiles.relatedFiles', { count: 1 }) }));
   }
   const file = await screen.findByRole('button', { name: label => label.includes(name) });
+  file.focus();
   await act(async () => { fireEvent.click(file); });
+  return file;
+}
+
+async function openInSidebar(name: string, entry: Entry) {
+  renderDocument(name, entry);
+  await clickWithSidebarPreference(name, entry);
   await waitFor(() => {
-    expect(getBucket('s').tabs).toMatchObject([{ kind: 'file-browser', state: { selectedFilePath: relPath } }]);
+    expect(getBucket('s').tabs).toMatchObject([{ kind: 'file-browser', state: { selectedFilePath: name } }]);
   });
   expect(document.querySelector('[data-preview-scrim]')).toBeNull();
-  return getBucket('s').tabs[0];
 }
 
 it.each([
@@ -128,29 +130,43 @@ it('keeps the Office placeholder in a dialog by default', async () => {
 });
 
 it.each([
-  ['report.docx', 'main'],
-  ['app.py', 'main'],
-  ['app.py', 'detached'],
-] as const)('opens %s through an external symlink in the %s window without reopening the tab', async (name, host) => {
+  ['report.docx', 'main', 'directory'],
+  ['app.py', 'main', 'directory'],
+  ['app.py', 'detached', 'directory'],
+  ['link.py', 'detached', 'file'],
+] as const)('keeps %s in the chat modal with a %s sidebar and external %s symlink', async (name, host, link) => {
   const root = await mkdtemp(join(tmpdir(), 'sidebar-link-'));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   const workdir = join(root, 'project');
   const outside = join(root, 'outside');
   await mkdir(workdir);
   await mkdir(outside);
-  await writeFile(join(outside, name), name === 'app.py' ? 'print(42)' : 'PK\0');
-  await symlink(outside, join(workdir, 'linked'), 'junction');
-  const relPath = 'linked/' + name;
-  const tab = await openInSidebar(name, name === 'app.py' ? 'related' : 'card', workdir, relPath);
+  const script = name.endsWith('.py');
+  const target = join(outside, script ? 'app.py' : name);
+  await writeFile(target, script ? 'print(42)' : 'PK\0');
+  const relPath = link === 'directory' ? 'linked/' + name : name;
+  if (link === 'directory') await symlink(outside, join(workdir, 'linked'), 'junction');
+  else await symlink(target, join(workdir, name), 'file');
+  const entry = link === 'file' ? 'link' : script ? 'related' : 'card';
+  renderDocument(name, entry, workdir, relPath);
+  const sendCommand = vi.fn(async () => 'routed');
+  const stagedPath = join(root, 'staged.bin');
+  const stageChatAttachment = vi.fn(async () => ({ success: true, path: stagedPath }));
+  const saveChatAttachmentAs = vi.fn(async () => ({ status: 'saved' }));
+  const cleanupStagedChatAttachments = vi.fn(async () => {});
+  const saveMediaAs = vi.fn(async () => { throw new Error('unsupported media source'); });
   const openPath = vi.fn(async () => ({ success: true }));
   const readTextFilePreview = vi.fn(async ({ filePath }: { filePath: string }) => {
     const data = await readFile(filePath, 'utf8');
     return { success: true, data, size: data.length };
   });
-  Object.assign(window.electronAPI, { openPath, readTextFilePreview, search: { onEvent: () => () => {} } });
-  if (host === 'detached') Reflect.deleteProperty(window.electronAPI, 'readTextFilePreview');
+  Object.assign(window.electronAPI, {
+    openPath, readTextFilePreview, saveMediaAs, stageChatAttachment, saveChatAttachmentAs, cleanupStagedChatAttachments,
+    rightSidebarWindow: host === 'detached' ? { sendCommand } : undefined,
+  });
+  const stat = vi.fn(({ workdir, relPath }: { workdir: string; relPath: string }) => statEntry(workdir, relPath));
   Object.assign(window.electronAPI.fileBrowser, {
-    listDir: async () => [], startWatch: vi.fn(), stopWatch: vi.fn(),
+    stat,
     readFile: async ({ workdir, relPath }: { workdir: string; relPath: string }) => {
       try {
         return { ok: true, data: await readProjectFile(workdir, relPath) };
@@ -159,31 +175,21 @@ it.each([
         return { ok: false, code: 'READ_FAILED', message: String(error) };
       }
     },
-    stat: ({ workdir, relPath }: { workdir: string; relPath: string }) => statEntry(workdir, relPath),
   });
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-  render(
-    <ConfirmDialogProvider>
-      <FileBrowserBody state={tab.state as FileBrowserState} ctx={{
-        sessionId: 's', tabId: tab.id, workdir, remoteHostId: null, patchState: vi.fn(),
-        onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {},
-      }} />
-    </ConfirmDialogProvider>, { wrapper: Tooltip.Provider },
-  );
-  const popup = await screen.findByRole('button', { name: i18n.t('chat.markdownRenderer.openInPopupPreview') });
-  expect(screen.getByText(i18n.t('chat.markdownRenderer.openInSidebarFileBrowserOutsideWorkdir'))).toBeTruthy();
-  expect(document.querySelector('[data-preview-scrim]')).toBeNull();
-  expect(readTextFilePreview).not.toHaveBeenCalled();
-  fireEvent.pointerDown(popup);
-  popup.focus();
-  fireEvent.click(popup);
-  if (name === 'app.py') {
+  const trigger = await clickWithSidebarPreference(name, entry);
+  if (script) {
     await waitFor(() => expect(document.querySelector('[data-lightbox-layer] .cm-content')?.textContent).toBe('print(42)'));
-    if (host === 'main') expect(readTextFilePreview).toHaveBeenCalledExactlyOnceWith({ filePath: join(workdir, relPath) });
+    expect(stat).toHaveBeenCalledTimes(1);
+    expect(readTextFilePreview).toHaveBeenCalledExactlyOnceWith({ filePath: join(workdir, relPath) });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.media.saveAs') })); });
+    expect(stageChatAttachment).toHaveBeenCalledExactlyOnceWith({ sourcePath: join(workdir, relPath), suggestedName: name });
+    expect(saveChatAttachmentAs).toHaveBeenCalledExactlyOnceWith({ sourcePath: stagedPath, suggestedName: name });
+    expect(cleanupStagedChatAttachments).toHaveBeenCalledExactlyOnceWith([stagedPath]);
+    expect(saveMediaAs).not.toHaveBeenCalled();
     expect(openPath).not.toHaveBeenCalled();
     fireEvent.keyDown(document.body, { key: 'Escape' });
     await waitFor(() => expect(document.querySelector('[data-preview-scrim]')).toBeNull());
-    expect(document.activeElement).toBe(popup);
+    expect(document.activeElement).toBe(trigger);
   } else {
     const dialog = await screen.findByRole('dialog', { name });
     const open = await within(dialog).findByRole('button', { name: i18n.t('ccAgent.workdirBrowse.unrenderable.openInSystem') });
@@ -191,7 +197,27 @@ it.each([
     expect(openPath).toHaveBeenCalledExactlyOnceWith(join(workdir, relPath));
     expect(screen.queryByRole('dialog', { name })).toBeNull();
   }
-  expect(getBucket('s').tabs).toEqual([tab]);
+  expect(stat).toHaveBeenCalledWith({ workdir, relPath });
+  expect(sendCommand).not.toHaveBeenCalled();
+  expect(getBucket('s').tabs).toHaveLength(0);
+});
+
+it('routes a script symlink inside the project to the detached sidebar after checking its target', async () => {
+  const workdir = await mkdtemp(join(tmpdir(), 'sidebar-link-'));
+  onTestFinished(() => rm(workdir, { recursive: true, force: true }));
+  await writeFile(join(workdir, 'app.py'), 'print(42)');
+  await symlink('app.py', join(workdir, 'link.py'), 'file');
+  renderDocument('link.py', 'link', workdir);
+  const sendCommand = vi.fn(async () => 'routed');
+  Object.assign(window.electronAPI, { rightSidebarWindow: { sendCommand } });
+  const stat = vi.fn(({ workdir, relPath }: { workdir: string; relPath: string }) => statEntry(workdir, relPath));
+  Object.assign(window.electronAPI.fileBrowser, { stat });
+  await clickWithSidebarPreference('link.py', 'link');
+  await waitFor(() => expect(sendCommand).toHaveBeenCalledWith(expect.objectContaining({
+    command: { type: 'open-file-browser', sessionId: 's', relPath: 'link.py', targetKind: 'file' },
+  })));
+  expect(stat).toHaveBeenCalledExactlyOnceWith({ workdir, relPath: 'link.py' });
+  expect(document.querySelector('[data-preview-scrim]')).toBeNull();
 });
 
 it.each([
@@ -201,7 +227,7 @@ it.each([
   [null, 'peer', 'Error: path escapes workdir via symlink: app.py'],
 ] as const)('keeps the original error without a popup for %s / %s / %s', (remoteHostId, deviceId, message) => {
   render(<FileBodyView workdir="/work" relPath="app.py" remoteHostId={remoteHostId} deviceId={deviceId}
-    allowPopupPreview content={{ kind: 'error', message }} />);
+    content={{ kind: 'error', message }} />);
   expect(screen.getByText(i18n.t('ccAgent.workdirBrowse.fileBody.readFailed', { message }))).toBeTruthy();
   expect(screen.queryByRole('button', { name: i18n.t('chat.markdownRenderer.openInPopupPreview') })).toBeNull();
 });
