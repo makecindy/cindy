@@ -627,6 +627,55 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     expect(screen.queryByRole('button', quote)).toBeNull();
   });
 
+  it('reopens when a fresh drag clears or changes and reselects the exact same span after copy or Escape', async () => {
+    await renderMessages();
+    const message = screen.getByText(assistantText);
+    const quote = { name: 'chat.quote.addToChat' };
+    const textNode = document.createTreeWalker(message, NodeFilter.SHOW_TEXT).nextNode()!;
+    const createSpanRange = (endOffset = textNode.textContent!.length) => {
+      const range = document.createRange();
+      range.setStart(textNode, 0);
+      range.setEnd(textNode, endOffset);
+      Object.defineProperty(range, 'getClientRects', {
+        value: () => [new DOMRect(120, 100, 160, 20)],
+      });
+      return range;
+    };
+
+    const selection = selectText(message);
+    expect(screen.getByRole('button', quote)).toBeTruthy();
+
+    fireEvent.copy(message);
+    expect(screen.queryByRole('button', quote)).toBeNull();
+
+    fireEvent.mouseDown(message, { button: 0 });
+    act(() => {
+      selection.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+      selection.addRange(createSpanRange());
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+    fireEvent.mouseUp(message, { button: 0 });
+    act(() => { vi.advanceTimersByTime(16); });
+    expect(screen.getByRole('button', quote)).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('button', quote)).toBeNull();
+
+    fireEvent.mouseDown(message, { button: 0 });
+    act(() => {
+      selection.removeAllRanges();
+      selection.addRange(createSpanRange(6));
+      document.dispatchEvent(new Event('selectionchange'));
+      selection.removeAllRanges();
+      selection.addRange(createSpanRange());
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+    fireEvent.mouseUp(message, { button: 0 });
+    act(() => { vi.advanceTimersByTime(16); });
+    expect(screen.getByRole('button', quote)).toBeTruthy();
+  });
+
   it('cancels a pending mouseup frame when scrolling occurs before the frame flushes', async () => {
     const stream = await renderMessages();
     const message = screen.getByText(assistantText);

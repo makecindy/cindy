@@ -392,11 +392,12 @@ export function SelectionQuoteButton({
     let selectionFrame = 0;
     let pointerGesture: 'none' | 'container' | 'outside' | 'pill' | 'ignored' = 'none';
     let dismissedSnapshot: SelectionRangeSnapshot | null = null;
-    let hiddenSnapshotAtMouseDown: SelectionRangeSnapshot | null = null;
+    let suppressedPressSnapshot: SelectionRangeSnapshot | null = null;
 
     const dismissMenu = () => {
       cancelAnimationFrame(selectionFrame);
       selectionFrame = 0;
+      suppressedPressSnapshot = null;
       dismissedSnapshot = readCurrentSnapshot();
       if (anchorRef.current) setAnchor(null);
     };
@@ -405,36 +406,36 @@ export function SelectionQuoteButton({
       const target = event.target;
       if (target instanceof Node && pillRef.current?.contains(target)) {
         pointerGesture = 'pill';
-        hiddenSnapshotAtMouseDown = null;
+        suppressedPressSnapshot = null;
         return;
       }
       if (event.button !== 0) {
         pointerGesture = 'ignored';
-        hiddenSnapshotAtMouseDown = null;
         dismissMenu();
         return;
       }
       const container = containerRef.current;
       if (container && target instanceof Node && container.contains(target)) {
         pointerGesture = 'container';
-        hiddenSnapshotAtMouseDown = anchorRef.current ? null : readCurrentSnapshot();
+        suppressedPressSnapshot = anchorRef.current ? null : readCurrentSnapshot();
         return;
       }
       pointerGesture = 'outside';
-      hiddenSnapshotAtMouseDown = null;
       dismissMenu();
     };
 
     const onMouseUp = (event: MouseEvent) => {
       const gesture = pointerGesture;
-      const snapshotBeforePress = hiddenSnapshotAtMouseDown;
       pointerGesture = 'none';
-      hiddenSnapshotAtMouseDown = null;
-      if (event.button !== 0) return;
-      if (gesture === 'pill' || gesture === 'outside' || gesture === 'ignored') return;
+      if (event.button !== 0 || gesture === 'pill' || gesture === 'outside' || gesture === 'ignored') {
+        suppressedPressSnapshot = null;
+        return;
+      }
       cancelAnimationFrame(selectionFrame);
       selectionFrame = requestAnimationFrame(() => {
         selectionFrame = 0;
+        const pressSnapshot = suppressedPressSnapshot;
+        suppressedPressSnapshot = null;
         if (document.visibilityState === 'hidden') {
           if (anchorRef.current) setAnchor(null);
           return;
@@ -447,7 +448,7 @@ export function SelectionQuoteButton({
         }
         if (
           isSameRangeSnapshot(currentSnapshot, dismissedSnapshot) ||
-          isSameRangeSnapshot(currentSnapshot, snapshotBeforePress)
+          isSameRangeSnapshot(currentSnapshot, pressSnapshot)
         ) {
           return;
         }
@@ -464,6 +465,7 @@ export function SelectionQuoteButton({
       const currentSnapshot = readCurrentSnapshot();
       if (!currentSnapshot) {
         dismissedSnapshot = null;
+        suppressedPressSnapshot = null;
         cancelAnimationFrame(selectionFrame);
         selectionFrame = 0;
         if (anchorRef.current) setAnchor(null);
@@ -471,6 +473,9 @@ export function SelectionQuoteButton({
       }
       if (!isSameRangeSnapshot(currentSnapshot, dismissedSnapshot)) {
         dismissedSnapshot = null;
+      }
+      if (!isSameRangeSnapshot(currentSnapshot, suppressedPressSnapshot)) {
+        suppressedPressSnapshot = null;
       }
       if (!anchorRef.current) return;
       cancelAnimationFrame(selectionFrame);
@@ -494,7 +499,6 @@ export function SelectionQuoteButton({
 
     const onWindowBlur = () => {
       pointerGesture = 'none';
-      hiddenSnapshotAtMouseDown = null;
       dismissMenu();
     };
 
