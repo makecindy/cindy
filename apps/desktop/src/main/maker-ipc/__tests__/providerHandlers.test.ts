@@ -3319,6 +3319,32 @@ describe('provider:custom:* CRUD handlers', () => {
     ).rejects.toThrow(/existing pi provider headers cannot be decrypted/);
     expect(headers.get('pi')).toBe(UNRECOVERABLE_PROVIDER_CREDENTIAL);
     expect(modelRefreshDiagnostics).not.toHaveBeenCalled();
+
+    const hostHarness = new IpcHarness();
+    registerProviderHandlers(hostHarness, makeDeps({
+      readCustomProviderHeadersForMutation: vi.fn((_providerId, agent: AgentKind) => headers.get(agent) ?? null),
+      logUnrecoverableHeaderRead: true,
+    }));
+    modelRefreshDiagnostics.mockClear();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(
+        hostHarness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+          ...config,
+          runtimes: { pi: { ...config.runtimes.pi!, headers: { 'X-Trace': 'host-secret' } } },
+        }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi'] }),
+      ).rejects.toThrow(/existing pi provider headers cannot be decrypted/);
+    }
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+      'maker-ipc:provider',
+      'read existing custom provider headers failed',
+      {
+        operation: 'provider-headers-mutation',
+        stage: 'merge-existing-headers',
+        agent: 'pi',
+        code: 'CREDENTIAL_UNRECOVERABLE',
+      },
+    ]]);
+    expect(JSON.stringify(modelRefreshDiagnostics.mock.calls)).not.toContain('host-secret');
   });
 
   it('logs a single controlled diagnostic without leaking secrets when reading stored headers throws during mutation', async () => {

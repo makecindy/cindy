@@ -167,6 +167,7 @@ export interface ProviderMutationDeps {
     providerId: string,
     agent: AgentKind,
   ): Record<string, string> | null | UnrecoverableProviderCredential;
+  logUnrecoverableHeaderRead?: boolean;
   storeCustomProviderHeaders(
     providerId: string,
     agent: AgentKind,
@@ -606,6 +607,37 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     return Object.fromEntries(byLower.values());
   };
   const headerReadWarnBuckets = new Map<string, { lastAt: number; suppressed: number }>();
+  const warnHeaderReadFailure = (
+    stage: 'merge-existing-headers' | 'diff-existing-headers' | 'stage-existing-headers',
+    agent: AgentKind,
+    code: string,
+  ): void => {
+    const bucket = `${stage}:${agent}:${code}`;
+    const now = Date.now();
+    const state = headerReadWarnBuckets.get(bucket);
+    if (state && now >= state.lastAt && now - state.lastAt < HEADER_READ_WARN_INTERVAL_MS) {
+      state.suppressed += 1;
+      return;
+    }
+    for (const [key, entry] of headerReadWarnBuckets) {
+      if (now < entry.lastAt || now - entry.lastAt >= HEADER_READ_WARN_INTERVAL_MS) {
+        headerReadWarnBuckets.delete(key);
+      }
+    }
+    headerReadWarnBuckets.delete(bucket);
+    headerReadWarnBuckets.set(bucket, { lastAt: now, suppressed: 0 });
+    if (headerReadWarnBuckets.size > MAX_HEADER_READ_WARN_BUCKETS) {
+      const oldest = headerReadWarnBuckets.keys().next().value;
+      if (oldest !== undefined) headerReadWarnBuckets.delete(oldest);
+    }
+    log.warn('read existing custom provider headers failed', {
+      operation: 'provider-headers-mutation',
+      stage,
+      agent,
+      code,
+      ...(state?.suppressed ? { suppressed: state.suppressed } : {}),
+    });
+  };
   const readExistingHeadersForMutation = (
     providerId: string,
     agent: AgentKind,
@@ -614,32 +646,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     try {
       return deps.readCustomProviderHeadersForMutation(providerId, agent);
     } catch (error) {
-      const code = providerHeaderReadDiagnosticCode(error);
-      const bucket = `${stage}:${agent}:${code}`;
-      const now = Date.now();
-      const state = headerReadWarnBuckets.get(bucket);
-      if (state && now >= state.lastAt && now - state.lastAt < HEADER_READ_WARN_INTERVAL_MS) {
-        state.suppressed += 1;
-      } else {
-        for (const [key, entry] of headerReadWarnBuckets) {
-          if (now < entry.lastAt || now - entry.lastAt >= HEADER_READ_WARN_INTERVAL_MS) {
-            headerReadWarnBuckets.delete(key);
-          }
-        }
-        headerReadWarnBuckets.delete(bucket);
-        headerReadWarnBuckets.set(bucket, { lastAt: now, suppressed: 0 });
-        if (headerReadWarnBuckets.size > MAX_HEADER_READ_WARN_BUCKETS) {
-          const oldest = headerReadWarnBuckets.keys().next().value;
-          if (oldest !== undefined) headerReadWarnBuckets.delete(oldest);
-        }
-        log.warn('read existing custom provider headers failed', {
-          operation: 'provider-headers-mutation',
-          stage,
-          agent,
-          code,
-          ...(state?.suppressed ? { suppressed: state.suppressed } : {}),
-        });
-      }
+      warnHeaderReadFailure(stage, agent, providerHeaderReadDiagnosticCode(error));
       throwIpcError('INTERNAL', `failed to read existing ${agent} provider headers`);
     }
   };
@@ -661,6 +668,9 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
       if (endpointChangedForAgent(config, previous, agent)) continue;
       const existing = readExistingHeadersForMutation(config.id, agent, 'merge-existing-headers');
       if (typeof existing === 'symbol') {
+        if (deps.logUnrecoverableHeaderRead) {
+          warnHeaderReadFailure('merge-existing-headers', agent, 'CREDENTIAL_UNRECOVERABLE');
+        }
         throwIpcError(
           'INTERNAL',
           `existing ${agent} provider headers cannot be decrypted; enter new headers to replace them first`,
@@ -750,6 +760,9 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           if (deferUnrecoverableRemovals) {
             deferredUnrecoverableAgents.push(agent);
             continue;
+          }
+          if (deps.logUnrecoverableHeaderRead) {
+            warnHeaderReadFailure('stage-existing-headers', agent, 'CREDENTIAL_UNRECOVERABLE');
           }
           throwIpcError(
             'INTERNAL',
