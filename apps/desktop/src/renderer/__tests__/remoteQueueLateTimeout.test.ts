@@ -239,6 +239,7 @@ it.each(['both', 'relay', 'peer'] as const)(
 it.each(['success', 'early timeout'] as const)('keeps the existing path for %s', async (mode) => {
   await link(false);
   await queueTwo();
+  const refresh = vi.spyOn(makerChatStore, 'refreshRemoteQueue');
   if (mode === 'early timeout') {
     first.reject(timeout());
     await advance(30);
@@ -246,7 +247,9 @@ it.each(['success', 'early timeout'] as const)('keeps the existing path for %s',
   await link(true);
   if (mode === 'success') first.resolve(projection());
   await expectDelivered();
-  expect(reads).toBe(mode === 'success' ? 1 : 2);
+  const reconnectReads = mode === 'success' ? [] : ['retry of the timed-out read before sending', 'queue refresh after reconnect'];
+  expect(refresh).toHaveBeenCalledExactlyOnceWith(sessionId, device);
+  expect(reads).toBe(1 + reconnectReads.length);
 });
 
 it('does not retry a current timeout on repeated online events or another device reconnect', async () => {
