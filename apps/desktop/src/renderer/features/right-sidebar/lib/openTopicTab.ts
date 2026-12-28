@@ -14,6 +14,7 @@ import {
   isTabPoppedOut,
 } from '@/lib/sidebarTabWindowState';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
+import { getRsbWindowUiState } from '@/lib/rightSidebarWindowState';
 import { addHostedTabId, isTabHostedHere, removeHostedTabId } from './tabHosting';
 import { beginDmThreadOpen } from './dmThreadOpenIntent';
 import { requestRightSidebarVisibility } from './sidebarCommands';
@@ -343,6 +344,10 @@ export async function openDmThreadTab(opts: {
 
   await ensureHydrated(sessionId);
   if (!isCurrent()) return null;
+  const detached = getRsbWindowUiState().detached;
+  const revealAfterActivation = (tabId: string) => {
+    if (detached && isCurrent() && getBucket(sessionId).activeTabId === tabId) reveal();
+  };
   const bucket = getBucket(sessionId);
   const existing = bucket.tabs.find((tab) => {
     if (tab.kind !== 'dm-thread') return false;
@@ -369,7 +374,7 @@ export async function openDmThreadTab(opts: {
         };
       });
     }
-    if (isTabPoppedOut(existing.id) || isSidebarTabWindow() || getActiveGlobalTabId() !== null) {
+    if (detached || isTabPoppedOut(existing.id) || isSidebarTabWindow() || getActiveGlobalTabId() !== null) {
       await saved;
       if (!isCurrent()) return existing.id;
     }
@@ -390,8 +395,9 @@ export async function openDmThreadTab(opts: {
       return existing.id;
     }
     const activated = setActiveTab(sessionId, existing.id, undefined, restoreGlobalTab);
-    reveal();
+    if (!detached) reveal();
     await Promise.all([saved, activated]);
+    revealAfterActivation(existing.id);
     return existing.id;
   }
 
@@ -406,9 +412,10 @@ export async function openDmThreadTab(opts: {
     return tab.id;
   }
 
-  const tab = await addTab(sessionId, 'dm-thread', initialState, {
+  const tab = await addTab(sessionId, 'dm-thread', initialState, detached ? undefined : {
     onOptimisticAdd: reveal,
     onActivationRollback: restoreGlobalTab,
   });
+  revealAfterActivation(tab.id);
   return tab.id;
 }

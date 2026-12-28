@@ -78,8 +78,13 @@ const mocks = vi.hoisted(() => ({
   adoptTab: vi.fn(async () => true),
   visibilityRequests: [] as Array<{ visibility: string; sessionId?: string }>,
   inSidebarWindow: false,
+  detached: false,
   inSidebarTabWindow: false,
   sharedReplies: new Map<string, ReadonlyMap<string, { messageId: string; bySelf: boolean }> | undefined>(),
+}));
+
+vi.mock('@/lib/rightSidebarWindowState', () => ({
+  getRsbWindowUiState: () => ({ loaded: true, detached: mocks.detached, open: false }),
 }));
 
 vi.mock('@/lib/sidebarWindow', () => ({
@@ -98,7 +103,7 @@ vi.mock('@/lib/sidebarTabWindowState', () => ({
 }));
 
 import '../plugins';
-import { _resetStore, closeTab, ensureHydrated, getBucket, setActiveTab } from '../store';
+import { _resetStore, closeTab, ensureHydrated, getBucket, refreshSessionFromDb, setActiveTab } from '../store';
 import {
   __resetGlobalTabsForTest,
   addGlobalPluginTab,
@@ -152,6 +157,7 @@ beforeEach(() => {
   mocks.adoptTab.mockReset().mockResolvedValue(true);
   mocks.visibilityRequests = [];
   mocks.inSidebarWindow = false;
+  mocks.detached = false;
   mocks.inSidebarTabWindow = false;
   mocks.sharedReplies.clear();
   offVisibility = onRequestRightSidebarVisibility((visibility, opts) => {
@@ -467,6 +473,62 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       return gate.resolve;
     };
     const writeStarted = () => waitFor(() => expect(tabsApi().upsert).toHaveBeenCalled());
+
+    it.each(['new', 'existing'])('first loads the detached sidebar with the selected %s topic after activation commits', async (kind) => {
+      if (kind === 'existing') await openDmThreadTab(topicA);
+      let storedActive = await openDmThreadTab(topicB);
+      const activation = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      vi.mocked(tabsApi().setActive).mockImplementationOnce(async ({ id }) => {
+        started.resolve();
+        await activation.promise;
+        storedActive = id;
+        return { ok: true as const };
+      });
+      vi.mocked(tabsApi().list).mockImplementation(async ({ sessionId }) => ({
+        tabs: getBucket('chat').tabs.map((tab, position) => ({
+          ...tab, sessionId, position, isActive: tab.id === storedActive, createdAt: 1, updatedAt: 1,
+        })),
+        activeTabId: storedActive,
+      }));
+      mocks.detached = true;
+      mocks.visibilityRequests = [];
+      const opening = openDmThreadTab(topicA);
+      await started.promise;
+      if (mocks.visibilityRequests.length) await ensureHydrated('detached');
+      activation.resolve();
+      const target = await opening;
+      await ensureHydrated('detached');
+      await refreshSessionFromDb('detached');
+      expect(mocks.visibilityRequests).toEqual([{ visibility: 'open', sessionId: 'chat' }]);
+      expect(getBucket('detached').activeTabId).toBe(target);
+    });
+
+    it('does not reveal a detached topic after another tab is selected during activation', async () => {
+      const b = await openDmThreadTab(topicB);
+      mocks.detached = true;
+      mocks.visibilityRequests = [];
+      const activation = Promise.withResolvers<{ ok: true }>();
+      vi.mocked(tabsApi().setActive).mockClear().mockImplementationOnce(() => activation.promise);
+      const opening = openDmThreadTab(topicA);
+      await waitFor(() => expect(tabsApi().setActive).toHaveBeenCalled());
+      await setActiveTab('chat', b);
+      activation.resolve({ ok: true });
+      await opening;
+      expect(getBucket('chat').activeTabId).toBe(b);
+      expect(mocks.visibilityRequests).toEqual([]);
+    });
+
+    it('reveals a new topic in the attached sidebar without waiting for the write', async () => {
+      const release = holdNextWrite();
+      const opening = openDmThreadTab(topicA);
+      await writeStarted();
+      const whileSaving = [...mocks.visibilityRequests];
+      release();
+      await opening;
+      expect(whileSaving).toEqual([{ visibility: 'open', sessionId: 'chat' }]);
+      expect(mocks.visibilityRequests).toEqual(whileSaving);
+    });
 
     it('keeps the tab the user picked while the topic was being saved', async () => {
       const a = await openDmThreadTab(topicA);
