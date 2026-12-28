@@ -145,6 +145,7 @@ const CUSTOM_MCP_LIST_ENTRY_FIELDS = {
   transport: 'required',
   url: 'required',
   headers: 'required',
+  headersUnreadable: 'optional',
   available: 'optional',
   initializeIssue: 'optional',
 } as const satisfies ResultFields<CustomMcpListEntry>;

@@ -21,6 +21,7 @@ const registeredArrays: McpProvider[][] = [];
 let registryEpoch = 0;
 let refreshRevision = 0;
 let readyOwner: ReturnType<typeof getCurrentDbClientSnapshot> = null;
+let hasUnreadableHeaders = false;
 let pendingRefresh: Promise<void> | null = null;
 
 function registerCustomMcpArrays(...arrays: McpProvider[][]): void {
@@ -35,6 +36,7 @@ function registerCustomMcpArrays(...arrays: McpProvider[][]): void {
 function resetCustomMcpRegistry(): void {
   registryEpoch += 1;
   readyOwner = null;
+  hasUnreadableHeaders = false;
   pendingRefresh = null;
   registeredArrays.length = 0;
   resetAppServers();
@@ -71,7 +73,7 @@ async function ensureCustomMcpProvidersReady(): Promise<void> {
   const owner = getCurrentDbClientSnapshot();
   const epoch = registryEpoch;
   if (!owner) throw new Error('Custom MCP database is not ready');
-  if (pendingRefresh || readyOwner !== owner) {
+  if (pendingRefresh || readyOwner !== owner || hasUnreadableHeaders) {
     do {
       await (pendingRefresh ?? refreshCustomMcpProviders());
       if (getCurrentDbClientSnapshot() !== owner || registryEpoch !== epoch) {
@@ -86,6 +88,7 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
   const owner = getCurrentDbClientSnapshot();
   if (!owner) return;
   let providers: CustomMcpProvider[] = [];
+  let unreadableCount = 0;
   const skippedNames = new Set<string>();
   try {
     const configs = await listCustomMcpServers();
@@ -93,6 +96,7 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
     const reservedIds = getBuiltinMcpServerNames();
     providers = configs.flatMap((config) => {
       if (config.headersUnreadable) {
+        unreadableCount += 1;
         const serverName = typeof config.id === 'string' ? config.id : '<invalid>';
         skippedNames.add(serverName);
         return [];
@@ -148,6 +152,7 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
     }
   }
   readyOwner = owner;
+  hasUnreadableHeaders = unreadableCount > 0;
   log.info('custom mcp providers refreshed', {
     count: providers.length,
     skipped: skippedNames.size,

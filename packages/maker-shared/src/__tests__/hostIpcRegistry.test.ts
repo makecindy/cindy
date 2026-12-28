@@ -407,4 +407,24 @@ describe('host IPC registry', () => {
     expect(checkHostIpcArgs(syncEntry, ['owner-1', 1, { 'codex:openai:gpt-5': true }, { fallback: false, followCatalogKeys: [] }])).toBeNull();
     expect(checkHostIpcArgs(syncEntry, ['owner-1', 1, { 'codex:openai:gpt-5': 'bad' }])).toBe('argument 3[*] must be a boolean');
   });
+
+  it('allows optional boolean headersUnreadable on custom MCP list entries and config inputs', () => {
+    const listEntry = findHostIpcEntry('maker:mcp:custom:list')!;
+    const updateEntry = findHostIpcEntry('maker:mcp:custom:update')!;
+    const createEntry = findHostIpcEntry('maker:mcp:custom:create')!;
+    const baseServer = {
+      id: 'broken_one',
+      name: 'Broken One',
+      transport: 'http',
+      url: 'https://broken.example.invalid/mcp',
+      headers: {},
+    };
+
+    expect(checkHostIpcValue(listEntry.result, { servers: [{ ...baseServer, headersUnreadable: true }] })).toBeNull();
+    expect(checkHostIpcValue(listEntry.result, { servers: [{ ...baseServer, headersUnreadable: 'yes' }] })).toMatch(/headersUnreadable/);
+    expect(checkHostIpcArgs(updateEntry, [{ ...baseServer, headersUnreadable: true }])).toBeNull();
+    expect(checkHostIpcArgs(updateEntry, [{ ...baseServer, headersUnreadable: 'yes' }])).toMatch(/headersUnreadable/);
+    expect(checkHostIpcArgs(createEntry, [{ ...baseServer, headersUnreadable: false }])).toBeNull();
+    expect(checkHostIpcArgs(createEntry, [{ ...baseServer, headersUnreadable: 'no' }])).toMatch(/headersUnreadable/);
+  });
 });

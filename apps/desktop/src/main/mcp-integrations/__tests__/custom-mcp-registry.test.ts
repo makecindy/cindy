@@ -353,6 +353,31 @@ describe('refreshCustomMcpProviders', () => {
     await refreshCustomMcpProviders();
     expect(arr.map((p) => p.name)).toEqual(['cindy_browser']);
   });
+
+  it('retries isolated unreadable MCP servers on readiness boundaries once header storage recovers while keeping healthy providers', async () => {
+    const arr: McpProvider[] = [builtin('cindy_browser')];
+    registerCustomMcpArrays(arr);
+    const healthy = config('healthy_one');
+    const unreadable = { ...config('transient_one'), headersUnreadable: true };
+    const recovered = { ...config('transient_one'), headers: { Authorization: 'Bearer invalid-recovered-token' } };
+
+    storeMock.listCustomMcpServers
+      .mockResolvedValueOnce([healthy, unreadable])
+      .mockResolvedValueOnce([healthy, unreadable])
+      .mockResolvedValueOnce([healthy, recovered]);
+
+    await ensureCustomMcpProvidersReady();
+    expect(arr.map((p) => p.name)).toEqual(['cindy_browser', 'healthy_one']);
+
+    await ensureCustomMcpProvidersReady();
+    expect(arr.map((p) => p.name)).toEqual(['cindy_browser', 'healthy_one']);
+
+    await ensureCustomMcpProvidersReady();
+    expect(arr.map((p) => p.name)).toEqual(['cindy_browser', 'healthy_one', 'transient_one']);
+
+    await ensureCustomMcpProvidersReady();
+    expect(storeMock.listCustomMcpServers).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('getBuiltinMcpServerNames', () => {

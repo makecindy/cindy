@@ -1555,3 +1555,59 @@ test('Round-2 P1-5: existing Bot MCP preview reader refreshes bot-route-applied.
   assert.equal(thirdPreview.servers.find(s => s.id === 'sse_applied')?.available, false);
   h.assertNoResultMismatch();
 });
+
+test('maker-mcp: Host IPC wire schemas and result fields allow headersUnreadable on list and ciphertext-preserving update', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createBatch4aHarness(t);
+  const brokenCiphertext = 'safe-storage:v1:corrupted-payload';
+  await h.dbClient.drizzle.insert(customMcpServers).values([
+    {
+      id: 'healthy_srv',
+      name: 'Healthy',
+      transport: 'http',
+      url: 'https://healthy.example.invalid/mcp',
+      headers: '{}',
+      sortOrder: 0,
+      createdAt: 100,
+      updatedAt: 100,
+    },
+    {
+      id: 'broken_srv',
+      name: 'Broken',
+      transport: 'http',
+      url: 'https://broken.example.invalid/mcp',
+      headers: brokenCiphertext,
+      sortOrder: 1,
+      createdAt: 101,
+      updatedAt: 101,
+    },
+  ]);
+
+  const listed = await h.invoke('maker:mcp:custom:list');
+  assert.deepEqual(
+    listed.servers.map(server => ({ id: server.id, headersUnreadable: server.headersUnreadable ?? false })),
+    [
+      { id: 'healthy_srv', headersUnreadable: false },
+      { id: 'broken_srv', headersUnreadable: true },
+    ],
+  );
+
+  assert.deepEqual(
+    await h.invoke('maker:mcp:custom:update', {
+      id: 'broken_srv',
+      name: 'Broken Renamed',
+      transport: 'http',
+      url: 'https://broken.example.invalid/mcp',
+      headersUnreadable: true,
+    }),
+    { ok: true },
+  );
+
+  const storedAfterRename = await h.dbClient.drizzle
+    .select({ name: customMcpServers.name, headers: customMcpServers.headers })
+    .from(customMcpServers)
+    .where(eq(customMcpServers.id, 'broken_srv'))
+    .get();
+  assert.equal(storedAfterRename.name, 'Broken Renamed');
+  assert.equal(storedAfterRename.headers, brokenCiphertext);
+  h.assertNoResultMismatch();
+});
