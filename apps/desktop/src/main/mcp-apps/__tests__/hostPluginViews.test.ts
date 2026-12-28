@@ -152,7 +152,7 @@ it('drops everything when the account or the Host connection changes', async () 
 
 it.each([
   { op: 'open', clientId: 'card', openId: 'x', context: {} },
-  { op: 'open-resource', source: { instanceId: 'plugin', viewId: 'page' }, openId: 'x', context: {} },
+  { op: 'open-session', openId: 'x', context: {} },
   { op: 'plugin-action', instanceId: 'plugin', id: 'action' },
 ])('says plainly that $op for a task on another computer is not available here', async input => {
   const f = fixture();
@@ -528,4 +528,43 @@ it('hands a file to the composer beside the card that sent it and to no other wi
   f.push(1, { kind: 'attachment', attachment: { id: 'file' }, ...asked }, { ownerStamp: { dataOwnerId: 'other', ownerGeneration: 1 } });
   expect(state.windows.get(1)!.send.mock.calls).toHaveLength(shown);
   expect(state.windows.get(2)!.send).not.toHaveBeenCalled();
+});
+
+it('forwards open-resource with a remote deviceId to Host while still rejecting other operations with deviceId', async () => {
+  const f = fixture();
+  const opened = await f.call(1, 'remote-task', {
+    op: 'open-resource',
+    openId: 'remote-pop-1',
+    source: { instanceId: 'plugin-a', viewId: 'page' },
+    deviceId: 'device-b',
+  }) as McpAppSandboxView;
+  expect(opened.transport).toBe('sandbox');
+  expect(f.sent).toHaveLength(1);
+  expect(f.sent[0]).toMatchObject({
+    action: 'open-resource',
+    sessionId: 'remote-task',
+    input: {
+      op: 'open-resource',
+      openId: 'remote-pop-1',
+      source: { instanceId: 'plugin-a', viewId: 'page' },
+      deviceId: 'device-b',
+    },
+  });
+
+  const beforeRejected = f.sent.length;
+  for (const input of [
+    { op: 'open', clientId: 'card-1', openId: 'r-open', deviceId: 'device-b' },
+    { op: 'open-session', openId: 'r-session', deviceId: 'device-b' },
+    { op: 'plugin-action', instanceId: 'plugin-a', id: 'run', deviceId: 'device-b' },
+    { op: 'plugin-settings', instanceId: 'plugin-a', operation: 'get', deviceId: 'device-b' },
+    { op: 'context', viewId: opened.viewId, context: {}, deviceId: 'device-b' },
+    { op: 'teardown', viewId: opened.viewId, deviceId: 'device-b' },
+    { op: 'open-resource', openId: 'bad-type', source: { instanceId: 'plugin-a', viewId: 'page' }, deviceId: 123 },
+  ]) {
+    await expect(f.call(1, 'remote-task', input)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringContaining('MCP_APP_REMOTE_DEVICE_UNSUPPORTED'),
+    });
+  }
+  expect(f.sent).toHaveLength(beforeRejected);
 });

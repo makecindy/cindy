@@ -78,6 +78,9 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','zh-Hant-x-lzh','de',
       replyFailed: session.tail.replyFailed,
       codexCompactionNotConverging: session.tail.codexCompactionNotConverging,
       codexCompactionNotConvergingModelSwitch: session.tail.codexCompactionNotConvergingModelSwitch,
+      remoteRunWaiting: session.tail.remoteRunWaiting,
+      remoteRunEnded: session.tail.remoteRunEnded,
+      remoteRunManual: session.tail.remoteRunManual,
       showErrorDetails: session.tail.showErrorDetails,
       hideErrorDetails: session.tail.hideErrorDetails,
       continueTask: session.tail.continueTask,
@@ -167,7 +170,7 @@ const bundle = await build({
       export { splitRichAnswer, RichAnswerStream, RichInteractionMemory, RichSubmissionController, richResolvedValues, richLabel, richAction, richSendText, richOptions, richRange, richChart, richLinePlot, richVector, richMediaSource, richTableColumns, richTableRows, richDisplay, richSafeUrl, richOpenTarget, richRepeat, richRepeatScope, richCallPreview, richCallOptions, RichCallController, RICH_ANSWER_CALL_CHANNEL, richMarkTools, richMarks, richMarksValue, richNextMarkId } from './packages/maker-shared/src/richAnswer.ts';
       export { groupWorkRuns, isDeliveryProseText, isSteerUserRow, formatDuration } from './packages/maker-shared/src/messageRender.ts';
       export { findMessageTodoInsertions, isAgentPlanToolName, isPlanUserBoundary, applyCodexPlanSnapshotOnDone } from './packages/maker-shared/src/messageRender.ts';
-      export { isContinuationMessage } from './packages/maker-shared/src/syntheticTrigger.ts';
+      export { isContinuationMessage, remoteRunInterruptionKey } from './packages/maker-shared/src/syntheticTrigger.ts';
       export { FILE_INLINE_MAX_BYTES } from './packages/device-link/src/fileAccess.ts';
       export { RemoteDesktopViewerSession } from './packages/device-link/src/remoteDesktopViewerSession.ts';
       export { resolveDesktopIceServers, REMOTE_DESKTOP_ICE_CONFIG_PATH } from './packages/device-link/src/remoteDesktopIceConfig.ts';

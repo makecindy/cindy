@@ -1103,7 +1103,8 @@ export async function updateMessageContent(
   let updated: Awaited<ReturnType<typeof writeMessageContentRow>>;
   try {
     updated = await writeMessageContentRow(dbClient, sessionId, clientId, content, autoReviewAnswer,
-      finalSnapshot?.assertCommit, finalSnapshot?.remoteReadCursor, finalSnapshot?.toolResultIsError, unlessRewound);
+      finalSnapshot?.assertCommit, finalSnapshot?.remoteReadCursor, finalSnapshot?.toolResultIsError, unlessRewound,
+      original?.role ?? finalSnapshot?.role);
   } finally {
     invalidateSessionGetFlight(sessionId);
   }

@@ -5,7 +5,7 @@ import { claudeProfileSessionStore } from './profile-session-store.js';
 import { claudeToolLifecycleHooks } from './tool-lifecycle-hooks.js';
 import { claudeNativeRecoveryHooks } from './native-recovery-hooks.js';
 import { promises as fs } from 'node:fs';
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -81,7 +81,7 @@ import {
 } from '../base-agent.js';
 import { preparePinnedClaudeSkillInvocation } from './pinned-skill-invocation.js';
 import { isBotMcpServerAllowed } from '../shared/bot-runtime-policy.js';
-import { SYSTEM_PROMPT_APPEND as MAKER_SYSTEM_PROMPT_APPEND } from './system-prompt-append.js';
+import { ORCA_DISCOVERY_PROMPT, SYSTEM_PROMPT_APPEND as MAKER_SYSTEM_PROMPT_APPEND } from './system-prompt-append.js';
 import { loadMemoryContext } from '../../memory/context.js';
 import { resolveMemoryScopeKey } from '../../memory/scope-resolver.js';
 import type {
@@ -179,7 +179,7 @@ import {
   type AutoReviewDecision,
 } from '../shared/auto-review-decision.js';
 import type { LinkedRead, ReviewableAction } from '../shared/auto-review.js';
-import { findLinkedReads } from '../shared/linked-reads.js';
+import { findLinkedReads, locateOnHost } from '../shared/linked-reads.js';
 import {
   resolveAgentCredentialMode,
   resolveEffectiveCredentialModeFromAuthSource,
@@ -1904,6 +1904,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
       return token;
     };
+    const localToolSearch = () => opts.remoteHostId || hosted || opts[LOCAL_AGENT_CLIENT]
+      ? undefined : env.ENABLE_TOOL_SEARCH;
     const buildMcpProviderContext = (liveBuiltinPolicy: boolean): McpProviderContext => {
       const effectiveVendorOptions = liveBuiltinPolicy
         && !isolatedBotProfile(opts.botRuntimeProfile)
@@ -1916,6 +1918,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         : vo;
       const context: McpProviderContext = {
         agentKind: 'claude-code' as const,
+        claudeToolSearch: localToolSearch(),
         workingDir: opts.workingDir,
         ...((makerMemoryEnabled || opts.makerMemoryScopeKey) ? { memoryScopeKey } : {}),
         vendorOptions: effectiveVendorOptions,
@@ -1951,7 +1954,10 @@ export class ClaudeCodeAgent extends BaseAgent {
           continue;
         }
         const previous = appliedHostMcpServers.get(provider.name);
-        const explicitFingerprint = provider.getConfigFingerprint?.(context);
+        const explicitFingerprint = provider.getConfigFingerprint?.(context)
+          ?? (provider.compactWhenClaudeToolSearchDisabled
+            ? `sdk:${provider.name}:${providerIdentity(provider)}:${context.claudeToolSearch === 'false' ? 'hybrid' : 'full'}`
+            : undefined);
         if (
           previous
           && explicitFingerprint !== undefined
@@ -2396,6 +2402,35 @@ export class ClaudeCodeAgent extends BaseAgent {
       directorySensitive?: boolean;
     };
     const pendingInteractions = new Map<string, PendingEntry>();
+    const unapprovedActions = new Map<string, number>();
+    let unapprovedActionSequence = 0;
+    const clearUnapprovedActions = (through: number, sendOpts?: SendOptions): void => {
+      if (!isAutoReviewNewUserInput(sendOpts) || sendOpts?.[ASYNC_QUESTION_ANSWER]) return;
+      for (const [key, sequence] of unapprovedActions) {
+        if (sequence <= through) unapprovedActions.delete(key);
+      }
+    };
+    const permissionActionKeys = (toolName: string, input: unknown, action: ReviewableAction, boundPath?: string): string[] => {
+      let identities: unknown[][];
+      if ((action.kind === 'file-write' || (action.kind === 'read' && action.scope === 'file')) && action.path) {
+        const paths = (hosted ? hosted.pathPlatform ?? hosted.platform : process.platform) === 'win32' ? path.win32 : path.posix;
+        const cwd = hosted?.workingDir ?? opts.workingDir;
+        const requested = paths.resolve(cwd, action.path);
+        const executed = boundPath ? paths.resolve(cwd, boundPath) : requested;
+        const locations = hosted || opts.remoteHostId ? [requested, executed] : [requested, executed, locateOnHost(executed)];
+        identities = [...new Set(locations)].map((location) => [action.kind, location]);
+      } else if (action.kind === 'exec' && action.command) {
+        identities = [[action.kind, action.command]];
+      } else {
+        const params = { ...(input as Record<string, unknown> | null) };
+        if (!toolName.startsWith('mcp__')) delete params.description;
+        identities = [[toolName, params]];
+      }
+      return identities.map((identity) => createHash('sha256').update(JSON.stringify(identity, (_name, value: unknown) =>
+        value && typeof value === 'object' && !Array.isArray(value)
+          ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+          : value)).digest('hex'));
+    };
 
     const CLAUDE_ASK_USER_QUESTION_DISMISSED_MESSAGE =
       'The question was dismissed before the user answered it. Do not assume an answer or proceed as if the user approved; ask again if needed or wait for the user.';
@@ -2408,7 +2443,7 @@ export class ClaudeCodeAgent extends BaseAgent {
 
     async function dispatchInteraction(
       req: InteractionRequest,
-      opts?: { directorySensitive?: boolean },
+      opts?: { directorySensitive?: boolean; actionKeys?: string[] },
     ): Promise<InteractionDecision> {
       if (!interactionResolver) {
         return safeDefaultDecision(req.kind, 'no_resolver_attached');
@@ -2417,7 +2452,13 @@ export class ClaudeCodeAgent extends BaseAgent {
       return new Promise<InteractionDecision>((resolve) => {
         const entry: PendingEntry = {
           kind: req.kind,
-          resolve,
+          resolve: (decision) => {
+            if (opts?.actionKeys && (decision.kind !== 'permission' || decision.behavior !== 'allow')) {
+              unapprovedActionSequence += 1;
+              for (const key of opts.actionKeys) unapprovedActions.set(key, unapprovedActionSequence);
+            }
+            resolve(decision);
+          },
           settled: false,
           ...(opts?.directorySensitive ? { directorySensitive: true } : {}),
           ...(req.kind === 'permission' && isAutoReviewUnavailableMetadata(req.metadata)
@@ -2429,7 +2470,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           if (entry.settled) return;
           entry.settled = true;
           pendingInteractions.delete(req.requestId);
-          resolve(d);
+          entry.resolve(d);
         };
         resolver(req)
           .then(finalize)
@@ -2661,6 +2702,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       let reviewedWritePath: string | null | undefined;
       let executionInput = input;
       const normalizedAction = normalizeBuiltinToolForAutoReview(toolName, input);
+      let oneTimeConfirmation = false;
       const mcpTarget = resolveMcpToolTarget(toolName, registeredMcpServerNames);
       const reviewInput = (mcpTarget && this.deps.getMcpToolApprovalEvidence?.({
         ...mcpTarget, toolParams: input,
@@ -2684,6 +2726,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         blockedPath: options.blockedPath,
       });
       executionInput = bindClaudeFileReadTarget(toolName, input, linkedReads, options.blockedPath);
+      const actionKeys = permissionActionKeys(toolName, input, normalizedAction, executionInput === input ? undefined : options.blockedPath);
       if (reviewPermissionMode === 'auto' || (mcpApprovalPolicy === 'auto-approve' && !turnPolicyForcePrompt)) {
         const writableRoots = [reviewWorkingDir, ...mutableWritableDirs].filter(
           (d): d is string => typeof d === 'string' && d.length > 0,
@@ -2742,7 +2785,9 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (modeAfterReview !== reviewPermissionMode) {
           forcePrompt = true;
         } else if (!forcePrompt && autoDecision.verdict === 'allow') {
-          return { behavior: 'allow', updatedInput: executionInput };
+          if (!actionKeys.some((key) => unapprovedActions.has(key))) return { behavior: 'allow', updatedInput: executionInput };
+          oneTimeConfirmation = true;
+          forcePrompt = true;
         } else if (!forcePrompt && reviewPermissionMode === 'auto' && autoDecision.verdict === 'block') {
           return {
             behavior: 'deny',
@@ -2783,6 +2828,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           ...(options.blockedPath ? { blockedPath: options.blockedPath } : {}),
           ...(options.decisionReason ? { decisionReason: options.decisionReason } : {}),
           ...(options.agentID ? { agentID: options.agentID } : {}),
+          ...(oneTimeConfirmation ? { permissionScope: 'once' } : {}),
         },
       };
       const requestLogId = permissionRequest.requestId ? approvalLogId('request', permissionRequest.requestId) : '';
@@ -2798,7 +2844,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           unavailable: unavailableHandoff,
           reason: autoReviewAskReason,
         }), executionInput === input ? linkedReads : []),
-        { directorySensitive: directorySensitivePermission },
+        { directorySensitive: directorySensitivePermission, actionKeys },
       );
       logToolApproval(options.toolUseID, {
         stage: 'approval',
@@ -4409,6 +4455,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           ...thinkingOpts,
           pathToClaudeCodeExecutable: binaryPath,
           systemPrompt: (() => {
+            const userPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt;
+            const compactOrcaLead = !reviewMode && vo.orcaRole === 'lead' && localToolSearch() === 'false'
+              && appliedHostMcpServers.get('cindy_orca')?.provider.compactWhenClaudeToolSearchDisabled;
             const appendParts = {
               answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
               makerMemoryRules,
@@ -4419,7 +4468,9 @@ export class ClaudeCodeAgent extends BaseAgent {
               botProfileContextPrompt:
                 reviewMode ? undefined : opts.botProfileContextPrompt,
               botUserProfilePrompt: reviewMode ? undefined : opts.botUserProfilePrompt,
-              userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt,
+              userPrompt: compactOrcaLead
+                ? [userPrompt, ORCA_DISCOVERY_PROMPT].filter(Boolean).join('\n')
+                : userPrompt,
               ...(hosted ? { deviceHostedNote: deviceHostedClaudeNote(hosted, opts.workingDir) } : {}),
             };
             const appendText = buildClaudeSystemPromptAppend(appendParts);
@@ -6658,6 +6709,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       },
 
       async send(message: UserMessage, sendOpts?: SendOptions) {
+        const unapprovedBeforeMessage = unapprovedActionSequence;
         while (idleResumeRebuildGate || planModeEntering()) {
           await (idleResumeRebuildGate ?? planModeEntry?.settled);
         }
@@ -6990,6 +7042,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             throw new Error('Claude input queue is closed');
           }
           userInputAccepted = true;
+          clearUnapprovedActions(unapprovedBeforeMessage, sendOpts);
           autoCompactController?.onUserInputAccepted();
           for (const message of invalidImageNotices) {
             eventQueue.push({ type: 'error', data: { message, isTerminal: false }, source: 'claude-code' });
@@ -7023,6 +7076,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
       },
       async steer(message: UserMessage, sendOpts?: SendOptions) {
+        const unapprovedBeforeMessage = unapprovedActionSequence;
         if (sendOpts?.signal?.aborted) {
           throw new Error('Claude steer cancelled before acceptance');
         }
@@ -7073,6 +7127,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (!accepted) {
           throw new Error('No active Claude turn to steer: input queue is closed');
         }
+        clearUnapprovedActions(unapprovedBeforeMessage, sendOpts);
         for (const message of invalidImageNotices) {
           eventQueue.push({ type: 'error', data: { message, isTerminal: false }, source: 'claude-code' });
         }

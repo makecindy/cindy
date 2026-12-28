@@ -288,6 +288,8 @@ export interface QueueProjectionSource {
 
 export interface InputProjection {
   clearBoundary?: { deviceId: string; value: number | null };
+  restoredQuestionClientIds?: string[];
+  restoredQuestionBatch?: string;
   queueReceipt?: QueueProjectionSource & { clientIds: readonly string[] };
   sessionId: string;
   pendingQueue: QueuedRemoteMessage[];

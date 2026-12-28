@@ -914,7 +914,7 @@
       "detailNote": "O Agent é executado no computador de {{name}} ou noutro computador indicado por {{name}}, utilizando a sessão iniciada e a quota dessa pessoa. O conteúdo da conversa e os ficheiros que o Agent lê passam pelo computador de {{name}} e são guardados no computador que executa a tarefa. Para o utilizar, selecione-o na lista de modelos ao iniciar uma tarefa.",
       "credentialConsent": {
         "label": "Confiar em {{name}}",
-        "description": "Quando ativado, as tarefas que utilizam esta partilha deixam de pedir autorização antes de ler chaves ou outras informações sensíveis, tal como acontece com os seus próprios fornecedores. Aplica-se apenas a este computador.",
+        "description": "Quando ativado, as tarefas que utilizam esta partilha deixam de pedir autorização antes de ler chaves ou outras informações sensíveis, e os projetos normais podem usar a memória local do projeto (sem memórias pessoais nem de outros projetos). Aplica-se apenas a este computador.",
         "ariaLabel": "Confiar em {{name}} ({{provider}})",
         "writeFailed": "Não foi possível guardar a definição de confiança"
       },
@@ -1431,6 +1431,9 @@
     "windowsmismatch": "O serviço registado não corresponde a esta versão da Cindy.",
     "windowsrefused": "O serviço está em execução, mas não aceitou a ligação.",
     "windowsinstallRequired": "É necessário preparar os componentes do ecrã de bloqueio.",
+    "windowsRegistered": "O ambiente de trabalho remoto está desativado. O serviço de controlo do ecrã de bloqueio continua instalado.",
+    "windowsPersistentHint": "Após aprovação do administrador, o serviço inicia-se com o Windows. A autorização deste utilizador mantém-se após reinícios e atualizações habituais do Cindy. Pode remover o serviço a qualquer momento.",
+    "windowsPersistentReady": "Este utilizador do Windows continua autorizado após reinícios e atualizações habituais. Remova o serviço para revogar a autorização.",
     "windowsSessionHint": "A autorização do administrador só é válida enquanto a Cindy estiver em execução. Volte a autorizar após reiniciar ou atualizar a Cindy.",
     "windowsunavailable": "Não foi possível verificar o controlo do ecrã de bloqueio. Verifique novamente.",
     "windowsEnable": "Autorizar",
@@ -1445,7 +1448,7 @@
     "screenRecording": "Gravação do ecrã",
     "accessibility": "Controlo do teclado e do rato",
     "screenRecordingHelp": "Permita que a cópia da {{app}} em utilização grave o ecrã em Gravação do ecrã ou Gravação do ecrã e áudio do sistema. Volte a abrir a {{app}} se o macOS o pedir.",
-    "accessibilityHelp": "Em Privacidade e segurança, selecione a aplicação indicada pelo sistema. Se aparecer System & App Protection Override, escolha as aplicações que pode controlar. Nas versões anteriores, ative Acessibilidade.",
+    "accessibilityHelp": "Em Privacidade e segurança, selecione a aplicação indicada pelo sistema. Se aparecer «Anulação das proteções do sistema e das aplicações», escolha as aplicações que pode controlar. Nas versões anteriores, ative Acessibilidade.",
     "permissionChecking": "A verificar…",
     "permissionGranted": "Concedida",
     "permissionUnknown": "Por confirmar",
@@ -1461,7 +1464,7 @@
     "title": "Ambiente de trabalho remoto",
     "allow": "Permitir ambiente de trabalho remoto",
     "allowHint": "Permitir que os dispositivos com sessão iniciada vejam e controlem todas as aplicações neste computador. Ative também o controlo de dispositivos acima.",
-    "permissionHint": "No computador, permita a gravação do ecrã e a acessibilidade nas definições do sistema e volte a ligar. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «System & App Protection Override». Nas versões anteriores, abra Acessibilidade.",
+    "permissionHint": "No computador, permita a gravação do ecrã e a acessibilidade nas definições do sistema e volte a ligar. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «Anulação das proteções do sistema e das aplicações». Nas versões anteriores, abra Acessibilidade.",
     "inputUnsupported": "O ambiente de trabalho atual deste computador não suporta o controlo remoto do teclado e do rato em Cindy.",
     "controlUnavailable": "O controlo remoto do teclado e do rato está temporariamente indisponível. Volte a ligar para tentar novamente.",
     "standbyHint": "Quando ativado, o serviço pode aguardar ligações em segundo plano após sair do Cindy. Depois de desligar, os dispositivos podem voltar a ligar-se. Desative esta opção para parar o serviço.",
@@ -1572,6 +1575,8 @@
       "routeRelay": "Retransmissão",
       "connectionRouteHint": "Auto adapta-se à rede. Mude para Retransmissão se a ligação direta entre regiões encravar.",
       "connectionRouteRelayUnavailable": "Nenhuma retransmissão está configurada nesta rede. A regressar à ligação direta.",
+      "floatingWindow": "Janela flutuante",
+      "restoreWindow": "Restaurar janela",
       "fullscreen": "Ecrã completo",
       "exitFullscreen": "Sair do ecrã completo",
       "fps": "Taxa de fotogramas",
@@ -1690,7 +1695,7 @@
     "credentialSigningRequired": "A compilação de desenvolvimento para Mac não tem a configuração de assinatura. Reinicie Cindy no Mac com a assinatura configurada e tente novamente.",
     "credentialPasswordRejected": "A palavra-passe de início de sessão do Mac não foi aceite. Introduza-a novamente.",
     "credentialIdentityChanged": "Não foi possível verificar a identidade do computador. Não foi enviada nenhuma palavra-passe para um dispositivo não verificado.",
-    "credentialAccessibilityRequired": "No Mac remoto, verifique a permissão de controlo da aplicação indicada no guia da secretária remota e volte a ligar. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «System & App Protection Override». Nas versões anteriores, abra Acessibilidade.",
+    "credentialAccessibilityRequired": "No Mac remoto, verifique a permissão de controlo da aplicação indicada no guia da secretária remota e volte a ligar. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «Anulação das proteções do sistema e das aplicações». Nas versões anteriores, abra Acessibilidade.",
     "credentialUnlockUnavailable": "Não foi possível desbloquear este Mac em segurança. Selecione a sua conta no ecrã de bloqueio e volte a ligar; se continuar a falhar, desbloqueie o Mac localmente.",
     "disconnecting": "A desligar…",
     "loadingDisplayModes": "A carregar resoluções…",
@@ -4076,7 +4081,7 @@
         },
         "accessibility": {
           "label": "Introdução automática",
-          "tooltip": "Permita que a Cindy insira ditado nas aplicações selecionadas, leia o texto junto ao cursor para o aperfeiçoar e detete alterações para o dicionário. Use Acessibilidade ou System & App Protection Override, consoante a opção apresentada no Mac."
+          "tooltip": "Permita que a Cindy insira ditado nas aplicações selecionadas, leia o texto junto ao cursor para o aperfeiçoar e detete alterações para o dicionário. Use Acessibilidade ou «Anulação das proteções do sistema e das aplicações», consoante a opção apresentada no Mac."
         }
       },
       "interactionSound": {
@@ -7526,7 +7531,7 @@
         "permissionIntro": {
           "title": "Ativar automatização do computador",
           "description": "O {{appName}} instalará ou iniciará o Cua Driver localmente para ler o ecrã e realizar ações como clicar e escrever. Ative apenas quando tiver iniciado intencionalmente uma tarefa de automatização do computador.",
-          "macosDescription": "O {{appName}} instalará ou iniciará o Cua Driver localmente para ler o ecrã e realizar ações como clicar e escrever. Ative apenas quando tiver iniciado intencionalmente uma tarefa de automatização do computador. Permita a gravação do ecrã ao CuaDriver. Em System & App Protection Override, escolha as aplicações que pode controlar. Nas versões anteriores do macOS, ative Acessibilidade.",
+          "macosDescription": "O {{appName}} instalará ou iniciará o Cua Driver localmente para ler o ecrã e realizar ações como clicar e escrever. Ative apenas quando tiver iniciado intencionalmente uma tarefa de automatização do computador. Permita a gravação do ecrã ao CuaDriver. Em «Anulação das proteções do sistema e das aplicações», escolha as aplicações que pode controlar. Nas versões anteriores do macOS, ative Acessibilidade.",
           "confirm": "Continuar",
           "cancel": "Agora não"
         },
@@ -7547,7 +7552,7 @@
         },
         "permissions": {
           "title": "Acesso ao sistema",
-          "macosHint": "Permita a gravação do ecrã ao CuaDriver. Em System & App Protection Override, escolha as aplicações que pode controlar. Nas versões anteriores, ative Acessibilidade.",
+          "macosHint": "Permita a gravação do ecrã ao CuaDriver. Em «Anulação das proteções do sistema e das aplicações», escolha as aplicações que pode controlar. Nas versões anteriores, ative Acessibilidade.",
           "accessibilityLabel": "Controlo do teclado e do rato",
           "screenRecordingLabel": "Gravação do ecrã",
           "grant": "Conceder",
@@ -7939,7 +7944,8 @@
           "failed": {
             "deploy": "A implementação não foi concluída",
             "upgrade": "A atualização não foi concluída",
-            "uninstall": "A remoção não foi concluída"
+            "uninstall": "A remoção não foi concluída",
+            "update": "A atualização não foi concluída"
           },
           "elapsed": "Tempo decorrido: {{time}}",
           "logs": "Registo de implementação",
@@ -7965,7 +7971,9 @@
             "verify": "Verificar se este computador lhe consegue aceder",
             "finish": "Concluído",
             "remove": "Parar o serviço e eliminar ficheiros"
-          }
+          },
+          "updateIncompleteHint": "A última atualização não foi concluída. A configuração do relay no servidor pode ter sido alterada; tente atualizar novamente.",
+          "retryUpdate": "Tentar atualizar novamente"
         },
         "server": {
           "inUse": "Em utilização",
@@ -11528,6 +11536,7 @@
         "heroUsage": "Total de utilizações",
         "heroWeeklyUsage": "Chamadas em 7 dias",
         "heroWeeklyUsageExplanation": "Chamadas às funções do plugin registadas pela Cindy em todas as versões nos últimos 7 dias, incluindo chamadas automáticas e falhadas.",
+        "pendingUpdate": "A versão {{value}} foi transferida. Para evitar interrupções, o plugin será atualizado automaticamente assim que deixar de estar em utilização.",
         "heroInstalledVersion": "Versão instalada",
         "heroListedVersion": "Versão publicada",
         "heroLatestUpdate": "Última atualização",
@@ -11868,6 +11877,8 @@
         "managingDeviceCaption": "A gerir remotamente",
         "managingCloudCaption": "A gerir a Cloud Cindy",
         "managingDescription": "As alterações são guardadas neste computador.",
+        "accountReconnect": "Poderá ser necessário voltar a ligar a conta em {{device}}",
+        "accountReconnectInSource": "Poderá ser necessário voltar a ligar a conta em {{device}}, no plugin que a fornece",
         "viewingTarget": "Instalado em {{device}}",
         "unsupported": "A versão do Cindy em {{device}} ainda não suporta gestão remota. Pode ver aqui os plugins instalados. Para instalar, atualizar, desinstalar, ativar, desativar ou configurar plugins e gerir as definições dos projetos, atualize o Cindy nesse computador.",
         "refresh": "Atualizar plugins",
@@ -11942,7 +11953,17 @@
         "anonymousAuthor": "Utilizador anónimo",
         "noReviews": "Ainda não há avaliações",
         "publicName": "Será publicado como {{name}}",
-        "signIn": "Inicie sessão para avaliar este plugin."
+        "signIn": "Inicie sessão para avaliar este plugin.",
+        "mood1": "Não gostei",
+        "mood2": "A melhorar",
+        "mood3": "Razoável",
+        "mood4": "Muito bom",
+        "mood5": "Excelente",
+        "prompt1": "O que correu mal ou dificultou a utilização?",
+        "prompt2": "O que pareceu menos fluido ou podia funcionar melhor?",
+        "prompt3": "No geral está bem — o que o tornaria ainda melhor?",
+        "prompt4": "O que mais se destacou e o que gostarias de ver a seguir?",
+        "prompt5": "Qual é a tua forma favorita de o utilizar?"
       },
       "usage": {
         "downloadExplanation": "Pedidos acumulados de URL de transferência. Cada URL de pacote emitido com sucesso conta uma vez, incluindo atualizações, reinstalações e novas tentativas que solicitem um novo URL. Não é uma contagem de instalações concluídas.",
@@ -15959,6 +15980,16 @@
         "addTopicTitle": "Adicionar título do tópico",
         "removeTopicTitle": "Remover título do tópico",
         "topicPostManagersOnly": "Apenas o proprietário e os administradores podem criar novos tópicos. Abra um tópico existente para participar.",
+        "sendPlugin": "Enviar plugin",
+        "searchPlugins": "Pesquisar plugins públicos",
+        "noPlugins": "Nenhum plugin encontrado",
+        "morePlugins": "Mais plugins",
+        "publicPlugins": "Plugins públicos",
+        "organizationPlugins": "Plugins da organização",
+        "searchOrganizationPlugins": "Pesquisar plugins da organização",
+        "organizationPluginDenied": "Plugin da organização · Sem acesso",
+        "pluginDetails": "Ver detalhes",
+        "removePlugin": "Remover plugin",
         "newTopic": "Novo tópico",
         "closeNewTopic": "Fechar editor de tópico",
         "slowmodeActive": "Modo lento: 1 mensagem a cada {{duration}}",
@@ -19947,7 +19978,7 @@
       "sessionApprovalHint": "Dispensa confirmações adicionais de credenciais nesta tarefa. Alterar o modo de permissões, o modo de planeamento ou sair do Cindy exige nova confirmação.",
       "trustHint": "Confiar em {{name}} para não perguntar sempre",
       "trustHintWithProvider": "Confiar em {{name}} ({{provider}}) para não perguntar sempre",
-      "trustScope": "Aplica-se apenas a esta partilha neste computador. Pode desativar a qualquer momento em Definições → Fornecedores.",
+      "trustScope": "Também permite utilizar a memória local do projeto em projetos normais (as memórias pessoais mantêm-se isoladas). Aplica-se apenas a este compartilhamento neste computador; pode desativar a qualquer momento em Definições → Fornecedores.",
       "trustAction": "Confiar e permitir"
     },
     "mediaDownload": {
@@ -20446,6 +20477,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Usar Texto Original",
     "rateLimited": "Demasiados pedidos de voz. Aguarde um momento e tente novamente.",
+    "localModelUnavailable": "O modelo de reconhecimento neste computador não está disponível. Transfira-o novamente nas definições de voz ou desative « Reconhecer sempre neste computador ».",
     "status": {
       "listening": "Entrada de voz",
       "submitting": "A concluir",
@@ -20466,7 +20498,7 @@
       "unavailable": "A introdução automática não está disponível na aplicação atual. Copie a transcrição e introduza-a manualmente.",
       "unconfirmed": "Não foi possível confirmar se a introdução automática foi bem-sucedida. Copie a transcrição, se necessário.",
       "permission": "É necessária permissão de acessibilidade para introduzir texto por voz na aplicação atual. Conceda a permissão e tente novamente.",
-      "appNotAllowed": "{{app}} não tem permissão para controlar esta aplicação, pelo que o texto não foi introduzido. Adicione esta aplicação para {{app}} em «System & App Protection Override» ou copie o texto e cole-o manualmente.",
+      "appNotAllowed": "{{app}} não tem permissão para controlar esta aplicação, pelo que o texto não foi introduzido. Adicione esta aplicação para {{app}} em «Anulação das proteções do sistema e das aplicações» ou copie o texto e cole-o manualmente.",
       "failed": "A introdução automática falhou. Copie a transcrição e introduza-a manualmente.",
       "copiedToClipboard": "Prima Ctrl+V para colar na aplicação atual.",
       "clipboardUnconfirmed": "Não foi possível confirmar se a área de transferência do sistema foi atualizada. Clique em Copiar para copiar o texto manualmente."
@@ -20610,7 +20642,21 @@
       "jumpToSourceContext": "Ir para a pergunta original",
       "followedUpBelow": "Respondido abaixo",
       "followUpSending": "A enviar resposta…",
-      "addFollowUp": "Complementar"
+      "addFollowUp": "Complementar",
+      "restoredTitle": "Perguntas de antes do reinício · {{count}}",
+      "restoredAskedAt": "Perguntado {{time}}",
+      "restoredStale": "Esta pergunta já foi tratada ou já não está disponível",
+      "restoredVerifyFailed": "Não foi possível verificar esta pergunta agora. Tente novamente.",
+      "restoredDismiss": "Deixar de lembrar",
+      "restoredDismissHint": "Nenhuma mensagem é enviada à tarefa; os cartões continuam no histórico do chat",
+      "restoredFollowUpDisclaimer": "Pergunta de antes do reinício. A tarefa vai verificar se a tua resposta ainda se aplica.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "Anterior",
+      "restoredNext": "Seguinte",
+      "restoredExpand": "Mostrar perguntas de antes do reinício",
+      "restoredCollapse": "Ocultar perguntas de antes do reinício",
+      "restoredLoadFailed": "Não foi possível carregar esta pergunta agora",
+      "restoredRetry": "Tentar novamente"
     },
     "planReviewBubble": {
       "title": "Revisão do plano",
@@ -20866,6 +20912,9 @@
       "networkRecoveryAutoContinue": "Continua automaticamente quando a rede regressar",
       "networkRecoveryRemoteDeviceAutoContinue": "Continua automaticamente quando o dispositivo voltar a ligar",
       "networkRecoveryAutoContinueTitle": "Esta tarefa continuará automaticamente assim que a ligação regressar, salvo se intervier antes",
+      "remoteRunWaiting": "A execução foi interrompida. A aguardar a recuperação do computador onde decorria; depois, a conversa original continuará.",
+      "remoteRunEnded": "A execução foi interrompida. Se não continuar automaticamente, pode continuar a conversa original manualmente.",
+      "remoteRunManual": "A execução foi interrompida e não continuará automaticamente. Consulte os resultados existentes e continue a conversa original manualmente.",
       "usageLimitReached": "A conta do modelo atingiu o limite de utilização",
       "usageLimitReachedWithReset": "A conta do modelo atingiu o limite de utilização. A reposição da utilização está prevista para {{resetAt}}.",
       "usageLimitReachedNoReset": "A conta do modelo atingiu o limite de utilização. Aguarde a reposição do limite ou mude para outro modelo antes de tentar novamente.",
@@ -21108,6 +21157,54 @@
         "unknown": "Erro desconhecido"
       },
       "dismissTitle": "Agora não"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "Não foi possível obter a base mais recente «{{target}}» devido a um erro de rede; a usar a cópia local.",
+        "auth": "Não foi possível obter a base mais recente «{{target}}» porque a autenticação Git falhou; a usar a cópia local.",
+        "timeout": "O pedido para obter a base mais recente «{{target}}» expirou; a usar a cópia local.",
+        "notOnRemote": "A branch base «{{target}}» já não existe no remoto; a usar a cópia local.",
+        "localAhead": "Este worktree partiu de uma branch local à frente de «{{target}}» para preservar os commits por enviar.",
+        "noDefaultBranch": "Não foi possível determinar a branch predefinida do remoto; a usar a branch local.",
+        "unknown": "Não foi possível obter a base mais recente «{{target}}»; a usar a cópia local."
+      },
+      "hints": {
+        "network": "Verifique a ligação de rede, proxy ou VPN ao remoto e tente novamente.",
+        "auth": "Atualize as credenciais Git ou chaves SSH deste repositório e tente novamente.",
+        "timeout": "O remoto não respondeu a tempo. Tente novamente quando a ligação estiver estável.",
+        "notOnRemote": "Confirme se a branch remota foi eliminada ou renomeada, ou selecione outra branch base.",
+        "localAhead": "Continue a trabalhar ou envie os commits locais; tente novamente quando o remoto estiver sincronizado.",
+        "noDefaultBranch": "Verifique a ligação ao remoto e a branch predefinida e tente novamente.",
+        "unknown": "Consulte o resumo depurado do erro do Git e tente novamente."
+      },
+      "fetchedNotFastForwardedTitle": "«{{target}}» foi obtido, mas este worktree não avançou automaticamente.",
+      "blocked": {
+        "dirty": "A área de trabalho tem alterações por confirmar ou ficheiros não monitorizados; manteve-se intacta.",
+        "unmerged": "A área de trabalho tem conflitos de fusão por resolver; manteve-se intacta.",
+        "gitOperationInProgress": "Está a decorrer uma operação Git (merge, rebase ou cherry-pick); manteve-se intacta.",
+        "localCommits": "Esta branch do worktree já tem commits locais; não foi efetuado fast-forward automático.",
+        "diverged": "Esta branch divergiu da base remota; não foi efetuado fast-forward automático.",
+        "detachedHead": "Este worktree está em HEAD destacado; não foi efetuado fast-forward automático.",
+        "branchChanged": "Este worktree mudou para outra branch; não foi efetuado fast-forward automático.",
+        "pendingCheckout": "Este worktree ainda aguarda checkout; efetue o checkout antes de sincronizar a base.",
+        "backgroundCheckout": "O checkout em segundo plano ainda decorre; aguarde a conclusão e tente novamente.",
+        "busy": "Está um turno em execução neste worktree; aguarde a conclusão e tente novamente.",
+        "noRemote": "Não foi encontrada nenhuma branch base remota para este worktree.",
+        "notFastForward": "A branch atual não pode avançar em fast-forward para a base remota.",
+        "noWorktree": "Esta tarefa já não tem um worktree gerido ativo.",
+        "statusCheckFailed": "Não foi possível verificar o estado da área de trabalho; manteve-se intacta por segurança."
+      },
+      "retryAction": "Tentar novamente",
+      "retrying": "A tentar novamente…",
+      "retryTitle": "Obter novamente a base remota e efetuar fast-forward se o worktree estiver limpo e sem commits locais",
+      "retryDisabledBusy": "Aguarde a conclusão do turno atual antes de tentar novamente",
+      "retryInvokeFailed": "Falha ao tentar obter novamente a base do worktree.",
+      "updated": "Worktree atualizado por fast-forward para «{{target}}».",
+      "updatedWithCount": "Worktree atualizado por fast-forward para «{{target}}» (+{{count}} commits).",
+      "upToDate": "A base «{{target}}» já está atualizada.",
+      "showDetails": "Ver erro do Git",
+      "hideDetails": "Ocultar erro do Git",
+      "dismissTitle": "Fechar aviso"
     },
     "media": {
       "clickToZoom": "Clique para ampliar",
@@ -22102,6 +22199,8 @@
       "mailRemoveAttachment": "Remover {{name}}",
       "mailUpdated": "Rascunho atualizado (só de leitura)",
       "mailLegacy": "Histórico de rascunhos (só de leitura)",
+      "mailBodyTooLong": "A mensagem excede o limite de comprimento. Encurte o texto antes de enviar.",
+      "mailBodyInvalidCharacter": "A mensagem contém carateres de controlo não suportados. Remova-os antes de enviar.",
       "taskAutoArchived": "«{{title}}» arquivada",
       "taskAutoArchivedUndo": "Desfazer",
       "taskAutoArchivePending": "Será arquivada ao sair desta tarefa",
@@ -22873,6 +22972,11 @@
       "taskInfoTip": {
         "tokens": "Total de tokens",
         "cost": "Custo total"
+      },
+      "unmergedChanges": {
+        "label": "Por integrar",
+        "uncommitted": "Há alterações sem commit",
+        "unmerged": "Com commit, mas ainda por integrar no ramo de destino"
       },
       "dateGroup": {
         "today": "Hoje",
@@ -23834,6 +23938,7 @@
         "menuSave": "Guardar",
         "menuInsertTable": "Inserir tabela",
         "externalChangeBlocked": "O ficheiro foi alterado no disco. A gravação automática foi suspensa; guarde manualmente para substituir.",
+        "externalChangeManualBlocked": "O ficheiro foi alterado no disco. Guarde novamente para substituir ou reabra o ficheiro para carregar o conteúdo mais recente.",
         "accessAcl": "Não foi possível manter as permissões do ficheiro. Copie o rascunho, verifique as permissões e as ferramentas de ACL e tente novamente.",
         "targetChanged": "O ficheiro aponta agora para outra localização. O rascunho continua no editor. Copie-o antes de voltar a abrir o ficheiro.",
         "notUtf8": "O ficheiro não está codificado em UTF-8, por isso não foi guardado para evitar danificar o conteúdo. Copie apenas o texto que adicionou e edite o ficheiro num editor compatível com a sua codificação.",
@@ -25587,7 +25692,7 @@
       "expired": "Introdução manual terminada por tempo de espera excedido."
     },
     "failure": {
-      "permission": "O Cindy não consegue ler a interface deste Mac. Verifique a permissão de controlo da cópia do Cindy em execução. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «System & App Protection Override». Nas versões anteriores, abra Acessibilidade. Se o Cindy só puder controlar algumas aplicações, adicione também esta.",
+      "permission": "O Cindy não consegue ler a interface deste Mac. Verifique a permissão de controlo da cópia do Cindy em execução. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «Anulação das proteções do sistema e das aplicações». Nas versões anteriores, abra Acessibilidade. Se o Cindy só puder controlar algumas aplicações, adicione também esta.",
       "target_gone": "A janela de destino foi fechada.",
       "unreadable": "Não é possível ler este ecrã. Pode concluir este passo no computador anfitrião e depois devolver o controlo ao Agent.",
       "action_failed": "A ação não teve efeito. Verifique o ecrã e tente novamente.",
@@ -26459,6 +26564,11 @@
     "noEvents": "Ainda não há eventos. Crie uma tarefa e envie uma mensagem para ver o fluxo."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "Nenhum pedido seu abrange este passo.",
+      "guestNoRequest": "Outra pessoa iniciou isto, e a mensagem não diz o que fazer.",
+      "guestMemory": "Outra pessoa quer ler ou alterar a sua memória guardada."
+    },
     "toasts": {
       "googleConnected": "Google ligado",
       "codexConnected": "Conta ChatGPT ligada",
@@ -30850,11 +30960,11 @@
     }
   },
   "macControlPermission": {
-    "pane": "System & App Protection Override",
-    "selectApp": "Em «System & App Protection Override», clique em ⓘ junto de {{app}}. Se a aplicação não constar da lista, adicione a cópia em execução com +.",
+    "pane": "Anulação das proteções do sistema e das aplicações",
+    "selectApp": "Em «Anulação das proteções do sistema e das aplicações», clique em ⓘ junto de {{app}}. Se a aplicação não constar da lista, adicione a cópia em execução com +.",
     "review": "$t(macControlPermission.selectApp)\nSe a opção estiver disponível, pode limitar o controlo às aplicações que escolher. O controlo total dá acesso a todas as aplicações e dados. Se concordar, leia e confirme cada item e permita o acesso no fundo da janela.",
-    "reviewWholeMac": "$t(macControlPermission.selectApp)\nO teclado e o rato remotos atuam em todo o Mac, pelo que precisam do controlo do Mac inteiro: ao adicionar com +, escolha «Override System Protections»; se a aplicação já constar da lista, ative «Control Your Entire Mac and All Apps» em ⓘ. Se apenas algumas aplicações forem permitidas, o macOS bloqueia toda a introdução remota por teclado e rato. Reveja o acesso que o macOS indica antes de permitir.",
-    "chosenAppsOnly": "{{app}} só pode controlar as aplicações escolhidas, pelo que o macOS bloqueia toda a introdução remota por teclado e rato. Para o controlo remoto, clique em ⓘ junto de {{app}} em «System & App Protection Override» e ative «Control Your Entire Mac and All Apps»."
+    "reviewWholeMac": "$t(macControlPermission.selectApp)\nO teclado e o rato remotos atuam em todo o Mac, pelo que precisam do controlo do Mac inteiro: ao adicionar com +, escolha «Ignorar proteções do sistema»; se a aplicação já constar da lista, ative «Controlar o Mac e todas as aplicações» em ⓘ. Se apenas algumas aplicações forem permitidas, o macOS bloqueia toda a introdução remota por teclado e rato. Reveja o acesso que o macOS indica antes de permitir.",
+    "chosenAppsOnly": "{{app}} só pode controlar as aplicações escolhidas, pelo que o macOS bloqueia toda a introdução remota por teclado e rato. Para o controlo remoto, clique em ⓘ junto de {{app}} em «Anulação das proteções do sistema e das aplicações» e ative «Controlar o Mac e todas as aplicações»."
   },
   "shortcuts": {
     "palette": {

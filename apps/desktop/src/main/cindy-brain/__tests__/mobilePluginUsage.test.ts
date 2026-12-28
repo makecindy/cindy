@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { parsePluginUsageSummary } from '@cindy/device-link';
 import { mobilePluginUsage } from '../mobilePluginUsage.js';
+import { remoteAccountReconnect } from '../remoteAccountReconnect.js';
 import type { GhostSetupAssessment, InstalledGhost } from '../../../shared/ghost.js';
 const ghost = {
   manifest: {
@@ -121,4 +122,29 @@ it('keeps unmet alternative groups intact for minimal settings copy', () => {
     ],
   });
   expect(projected.setup.groups).toEqual([{ missing: ['API key'], expired: ['Account'] }]);
+});
+
+it.each(['here', 'source'] as const)('keeps the %s reconnect location through the phone parser', accountReconnect => {
+  expect(parsePluginUsageSummary(mobilePluginUsage(ghost, undefined, 'off', undefined, accountReconnect)))
+    .toMatchObject({ accountReconnect, setup: { state: 'unknown' } });
+});
+it.each([undefined, null, true, 'elsewhere', { sourcePluginName: 'Private source' }])('ignores an unrecognized reconnect location without losing the usage: %j', value => {
+  const parsed = parsePluginUsageSummary({ ...mobilePluginUsage(ghost), accountReconnect: value });
+  expect(parsed).toMatchObject({ taskUsable: true });
+  expect(parsed).not.toHaveProperty('accountReconnect');
+});
+it('reduces a reconnect suggestion to where the account can be reconnected', () => {
+  expect(remoteAccountReconnect(ghost, () => ({}))).toBe('here');
+  expect(remoteAccountReconnect(ghost, () => ({ sourcePluginName: 'Private source' }))).toBe('source');
+  expect(remoteAccountReconnect(ghost, () => undefined)).toBeUndefined();
+  expect(remoteAccountReconnect(ghost, undefined)).toBeUndefined();
+  expect(remoteAccountReconnect(ghost, () => { throw new Error('unreadable'); })).toBeUndefined();
+});
+it.each([
+  { enabled: false },
+  { approval: { state: 'legacy' } },
+  { retirement: { unread: false } },
+  { oauthAuthorizationExpired: { expiredAccountCount: 1 } },
+])('does not suggest reconnecting an unavailable plugin: %j', state => {
+  expect(remoteAccountReconnect({ ...ghost, ...state } as InstalledGhost, () => ({}))).toBeUndefined();
 });

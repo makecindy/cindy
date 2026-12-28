@@ -1,3 +1,4 @@
+import { remoteRunInterruptionKey } from '@cindy/maker-shared/synthetic-trigger';
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { ModelGroupRecoveryDetails } from './ModelGroupRecoveryDetails';
@@ -134,7 +135,9 @@ export function ErrorMessageCard({
   const toolLoopI18nKey = reason === 'tool_use_loop_detected' ? getToolLoopI18nKey(toolLoop) : undefined;
   const toolLoopFailureDetails =
     reason === 'tool_use_loop_detected' ? getToolLoopFailureDetails(toolLoop, t) : undefined;
+  const remoteRunKey = remoteRunInterruptionKey(reason, message);
   const localizedReasonError =
+    remoteRunKey ? t(`chat.errorBanner.${remoteRunKey}`) :
     reason === 'codex_reconnect_stalled' ? localizeReconnectStall(t, reconnectHandoff) :
     reason === 'output-limit'
       ? localizeOutputLimit(t, outputLimit)
