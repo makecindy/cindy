@@ -101,6 +101,7 @@ import {
   PiLocalSignInRequiredError,
   PiNativeProviderProxyNotReadyError,
   PiByomRouteAbsentError,
+  PiByomModelAbsentError,
   TurnDispatchRejectedError,
   TurnDispatchUnconfirmedError,
   TurnPermissionPolicyUnsupportedError,
@@ -2655,6 +2656,9 @@ export class PiAgent extends BaseAgent {
       if (!nativeResolveFailed && resolvePiNativeProviders && !native) {
         if (selectedNativeAuthFiltered) throw new PiLocalSignInRequiredError();
         throw new PiByomRouteAbsentError(opts.providerId, message);
+      }
+      if (!nativeResolveFailed && resolvePiNativeProviders && native) {
+        throw new PiByomModelAbsentError(opts.providerId, opts.model, message);
       }
       throw new Error(message);
     }
