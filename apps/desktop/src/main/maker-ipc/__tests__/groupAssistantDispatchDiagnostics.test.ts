@@ -199,23 +199,28 @@ function createHarness(options: { isGroupInputLive?: (id: string, input: string)
 
 describe('group Cindy dispatch diagnostics', () => {
   it.each(['none', 'success', 'failed', 'blocked', 'expired', 'unauthorized', 'consecutive', 'merged', 'error', 'new turn',
+    'late screen retry', 'late screen retry failed', 'late screen stop',
     'late success', 'late error', 'late failure', 'late next turn', 'late cancelled', 'late stopped', 'late queued', 'late replaced'])(
     'group steering settles only accepted inputs once (%s)', async mode => {
       let running = false;
       let generation = 1;
       let runtime = {};
+      const stopDuringScreen = mode.startsWith('late screen');
+      const agentKind = stopDuringScreen ? 'codex' : 'claude-code';
 
       const item = (clientId: string, text: string): AgentInputQueuedMessage => ({
         clientId, text, persistedContent: text, model: 'm', effort: 'medium', permissionMode: 'default', workingDir: '/repo',
         chatMessage: { clientId, role: 'user', content: text, isStreaming: false, createdAt: new Date().toISOString() },
-        createOpts: { agentKind: 'claude-code', workingDir: '/repo', model: 'm', effort: 'medium',
+        createOpts: { agentKind, workingDir: '/repo', model: 'm', effort: 'medium',
           permissionMode: 'default', userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
       });
+      const screen = Promise.withResolvers<void>();
+      const abort = Promise.withResolvers<void>();
       const send = vi.fn(async () => {});
       const onSteerAccepted = vi.fn();
       const coordinator = new AgentInputCoordinator({
         isTurnRunning: () => running, getTurnGeneration: () => generation, getTurnSessionIdentity: () => runtime,
-        getAgentKind: () => 'claude-code', getSdkSessionId: async () => 'sdk', hasPendingInteraction: () => false,
+        getAgentKind: () => agentKind, getSdkSessionId: async () => 'sdk', hasPendingInteraction: () => false,
         sendToAgent: async (_id, _message, _opts, opts) => {
           running = true;
           opts.onVendorTurnReserved?.(generation);
@@ -223,17 +228,21 @@ describe('group Cindy dispatch diagnostics', () => {
           await opts.persistUserMessage?.onPersisted?.();
           return { kind: 'session-dispatch', source: 'test', dispatched: true };
         },
-        onSteerAccepted, steerToAgent: send, abortSession: async () => {}, closeSessionForRebuild: async () => {},
+        onSteerAccepted, steerToAgent: send, abortSession: async () => { if (stopDuringScreen) await abort.promise; }, closeSessionForRebuild: async () => {},
         createUserMessage: vi.fn(), touchUserSend: vi.fn(async () => {}), emitProjection: vi.fn(),
         loadQueueSnapshot: async () => [], persistQueueSnapshot: vi.fn(),
-        screenUserMessage: async (_id, text) => mode === 'blocked' && text.includes('private')
-          ? { action: 'block', ghostId: 'test', ghostName: 'test', reason: 'blocked' } : { action: 'allow' },
+        screenUserMessage: async (_id, text) => {
+          if (text === 'first attempt') await screen.promise;
+          return mode === 'blocked' && text.includes('private')
+            ? { action: 'block', ghostId: 'test', ghostName: 'test', reason: 'blocked' } : { action: 'allow' };
+        },
       });
       vi.useFakeTimers();
       const { core, history, executionUpdates } = createHarness({
         isGroupInputLive: (id, input) => coordinator.isInputLive(id, input),
       });
       onTestFinished(() => {
+        abort.resolve();
         core.dispose();
         vi.useRealTimers();
       });
@@ -252,11 +261,44 @@ describe('group Cindy dispatch diagnostics', () => {
         await vi.advanceTimersByTimeAsync(1);
         const second = core.runLocation('second')!;
         expect(second.sessionId).toBe(sessionId);
+        const pending = () => coordinator.getPendingSteerAcceptance(sessionId, second.clientId, generation);
+        const stopped = stopDuringScreen ? coordinator.steer(sessionId, item(second.clientId, 'first attempt')) : null;
+        const previous = pending();
+        if (stopped) {
+          await vi.advanceTimersByTimeAsync(1);
+          expect(previous).toBeDefined();
+          expect(send).not.toHaveBeenCalled();
+          coordinator.stop(sessionId);
+          if (mode === 'late screen stop') {
+            screen.resolve();
+            expect(await stopped).toBe(false);
+            expect(coordinator.getActiveInputClientId(sessionId, generation)).toBe(original);
+            expect(pending()).toBeUndefined();
+            return;
+          }
+        }
         const ack = Promise.withResolvers<void>();
         send.mockImplementationOnce(() => ack.promise);
         const sending = coordinator.steer(sessionId, item(second.clientId, 'more'));
         await vi.advanceTimersByTimeAsync(1);
         expect(send).toHaveBeenCalledOnce();
+        if (stopped) {
+          const retry = pending();
+          expect(retry).toBeDefined();
+          expect(retry).not.toBe(previous);
+          screen.resolve();
+          expect(await stopped).toBe(false);
+          expect(await previous).toBe(false);
+          expect(coordinator.getActiveInputClientId(sessionId, generation)).toBe(second.clientId);
+          expect(pending()).toBe(retry);
+          if (mode === 'late screen retry failed') {
+            ack.reject(new Error('failed'));
+            expect(await sending).toBe(false);
+            expect(coordinator.getActiveInputClientId(sessionId, generation)).toBe(original);
+            expect(pending()).toBeUndefined();
+            return;
+          }
+        }
         expect(coordinator.getPendingSteerAcceptance(sessionId, second.clientId, generation + 1)).toBeUndefined();
         expect(coordinator.getPendingSteerAcceptance(sessionId, original, generation)).toBeUndefined();
         const activeInputClientId = coordinator.getActiveInputClientId(sessionId, generation);
@@ -282,7 +324,7 @@ describe('group Cindy dispatch diagnostics', () => {
         await sending;
         if (mode === 'late stopped') expect(onSteerAccepted).toHaveBeenCalledOnce();
         await vi.advanceTimersByTimeAsync(1);
-        const delivered = mode === 'late success' || mode === 'late error';
+        const delivered = mode === 'late success' || mode === 'late error' || mode === 'late screen retry';
         if (delivered) {
           expect(onSteerAccepted).toHaveBeenCalledOnce();
           expect(results()).toEqual([['first', action], ['second', action]]);

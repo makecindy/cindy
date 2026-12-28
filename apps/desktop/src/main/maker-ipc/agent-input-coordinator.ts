@@ -1143,7 +1143,6 @@ interface SteerObservation {
   providerAccepted: AgentInputQueuedMessage | null;
   policyBlocked: boolean;
   releaseUnsent?: () => void;
-  restoreSteeringId?: () => void;
   finishAcceptance?: () => void;
 }
 
@@ -3208,7 +3207,6 @@ export class AgentInputCoordinator {
       throw error;
     } finally {
       observation.finishAcceptance?.();
-      if (!observation.providerAccepted) observation.restoreSteeringId?.();
     }
     if (observation.providerAccepted) {
       await this.notifySteerAccepted(sessionId, observation.providerAccepted);
@@ -3353,16 +3351,6 @@ export class AgentInputCoordinator {
       return result;
     };
     const steerOwnerTurn = state.activeTurn;
-    const priorSteeringClientId = steerOwnerTurn?.latestSteeringClientId;
-    if (steerOwnerTurn) {
-      steerOwnerTurn.latestSteeringClientId = item.clientId;
-      observation.restoreSteeringId = () => {
-        if (this.states.get(sessionId)?.activeTurn !== steerOwnerTurn
-          || steerOwnerTurn.latestSteeringClientId !== item.clientId) return;
-        if (priorSteeringClientId === undefined) delete steerOwnerTurn.latestSteeringClientId;
-        else steerOwnerTurn.latestSteeringClientId = priorSteeringClientId;
-      };
-    }
     const steerContinuationOwnerClientId = state.activeTurn?.continuationOwnerClientId ?? null;
     const steerVendorTurnGeneration = this.deps.getTurnGeneration?.(sessionId) ?? null;
     const steerRuntime = this.deps.getTurnSessionIdentity?.(sessionId);
@@ -3384,10 +3372,19 @@ export class AgentInputCoordinator {
     const steerAbort = new AbortController();
     const inputBoundarySignal = this.getInputAbortSignal(sessionId, steerGeneration);
     if (steerOwnerTurn) {
+      const priorSteeringClientId = steerOwnerTurn.pendingSteerAcceptance ? undefined : steerOwnerTurn.latestSteeringClientId;
       const acceptance = Promise.withResolvers<boolean>();
+      steerOwnerTurn.latestSteeringClientId = item.clientId;
       steerOwnerTurn.pendingSteerAcceptance = acceptance.promise;
       observation.finishAcceptance = () => {
-        if (steerOwnerTurn.pendingSteerAcceptance === acceptance.promise) delete steerOwnerTurn.pendingSteerAcceptance;
+        if (steerOwnerTurn.pendingSteerAcceptance === acceptance.promise) {
+          delete steerOwnerTurn.pendingSteerAcceptance;
+          if (!observation.providerAccepted && this.states.get(sessionId)?.activeTurn === steerOwnerTurn
+            && steerOwnerTurn.latestSteeringClientId === item.clientId) {
+            if (priorSteeringClientId === undefined) delete steerOwnerTurn.latestSteeringClientId;
+            else steerOwnerTurn.latestSteeringClientId = priorSteeringClientId;
+          }
+        }
         acceptance.resolve(!!observation.providerAccepted && !steerAbort.signal.aborted && !inputBoundarySignal.aborted
           && steerVendorTurnGeneration !== null && this.deps.getTurnGeneration?.(sessionId) === steerVendorTurnGeneration
           && this.deps.getTurnSessionIdentity?.(sessionId) === steerRuntime);
