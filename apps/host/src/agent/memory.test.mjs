@@ -368,6 +368,23 @@ test('recall_current_session searches retained original messages beyond the comp
   assert.ok(manyHits.every(hit => [...hit.excerpt].length <= 80));
   const checklistHits = body(await call('recall_current_session', { query: 'internal-child' })).data.hits;
   assert.deepEqual(checklistHits, []);
+
+  const extra3 = f.db.prepare(`INSERT INTO messages(id,client_id,session_id,role,content,agent_meta,created_at)
+    VALUES (?,?,'task-memory','user',?,?,60)`);
+  extra3.run('meta-normal', 'meta-normal', JSON.stringify('metadata checklist'), '{"uuid":"u-1","model":"claude"}');
+  extra3.run('stem', 'stem', JSON.stringify('We are running checks'), null);
+  extra3.run('accent', 'accent', JSON.stringify('café review'), null);
+  const metaHits = body(await call('recall_current_session', { query: 'metadata' })).data.hits;
+  assert.equal(metaHits.length, 1);
+  assert.equal(metaHits[0].messageId, 'meta-normal');
+  const stemHits = body(await call('recall_current_session', { query: 'run' })).data.hits;
+  assert.equal(stemHits.length, 1);
+  assert.equal(stemHits[0].messageId, 'stem');
+  assert.ok(stemHits[0].excerpt.includes('running'));
+  const accentHits = body(await call('recall_current_session', { query: 'cafe' })).data.hits;
+  assert.equal(accentHits.length, 1);
+  assert.equal(accentHits[0].messageId, 'accent');
+  assert.ok(accentHits[0].excerpt.includes('café'));
 });
 
 test('a memory call from a task outside the current account is refused, as on the desktop', async t => {
