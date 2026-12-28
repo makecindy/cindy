@@ -7,8 +7,7 @@ const HEADER_SCHEMA = CORE_SCHEMA.extend({
 });
 const RULE_FIELDS = ['name', 'tools', 'disallowedTools', 'disallowed-tools'] as const;
 const TOOL_ENTRY = /^(?:\*|[A-Za-z_][\w.*:-]*)(?:\([\s\S]*\))?$/;
-const SCOPE_MAY_END = /\)[\s,]/;
-const SCOPE_START = /[\s,]["']?[A-Za-z_][\w.*:-]*\(/;
+const SCOPE_MAY_END = /\)["']?[\s,]/;
 const PLAIN_SCOPES = /\([\w .*:/@=,+~-]*\)/g;
 const UNREADABLE = {};
 
@@ -76,55 +75,35 @@ function validateEntries(parts: string[]): ToolEntries {
   return { entries, readable: entries.length === written.length };
 }
 
-function splitOutsideScopes(text: string, scopes: 'nested' | 'shortest'): ToolEntries {
+function splitOutsideScopes(text: string): ToolEntries {
   const parts = [''];
   let depth = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index]!;
+  for (const char of text) {
     if (depth === 0 && /[\s,]/.test(char)) {
       parts.push('');
       continue;
     }
     parts[parts.length - 1] += char;
-    if (char === '(') depth = scopes === 'nested' ? depth + 1 : 1;
-    else if (char === ')' && depth > 0 && (scopes === 'nested' || /^["']?(?:[\s,]|$)/.test(text.slice(index + 1, index + 3)))) depth -= 1;
+    if (char === '(') depth += 1;
+    else if (char === ')' && depth > 0) depth -= 1;
   }
-  return depth === 0 ? validateEntries(parts) : { ...validateEntries(parts.slice(0, -1)), readable: false };
+  const split = validateEntries(parts);
+  return { ...split, readable: split.readable && depth === 0 };
 }
 
-function allowedEntries(value: string): ToolEntries {
-  const scoped = splitOutsideScopes(value, 'nested');
-  if (scoped.readable && !/[()]/.test(value.replace(PLAIN_SCOPES, ''))) return scoped;
+function readEntries(value: string): ToolEntries {
+  const split = splitOutsideScopes(value);
+  if (split.readable && !/[()]/.test(value.replace(PLAIN_SCOPES, ''))) return split;
   const [, before = '', rest = ''] = /^([^(]*[\s,])?([\s\S]*)$/.exec(value) ?? [];
   const { entries } = validateEntries([...before.split(/[\s,]/), rest]);
-  return { entries, readable: scoped.readable && scoped.entries.length === entries.length };
+  const isOneScope = split.entries.length === entries.length && !SCOPE_MAY_END.test(rest.trim());
+  return { entries, readable: split.readable && isOneScope };
 }
 
-function mayHoldAnotherScope(entry: string): boolean {
-  const end = entry.search(/\)["']?[\s,]/);
-  return end >= 0 && SCOPE_START.test(entry.slice(end));
-}
-
-function deniedEntries(value: string): ToolEntries {
-  const scoped = splitOutsideScopes(value, 'nested');
-  const shortest = splitOutsideScopes(value, 'shortest');
-  const separated = validateEntries(value.split(','));
-  const ambiguous = !scoped.readable || scoped.entries.some((entry) => SCOPE_MAY_END.test(entry));
-  const entries = [
-    ...scoped.entries,
-    ...(shortest.readable ? shortest.entries : []),
-    ...(separated.readable || ambiguous ? separated.entries : []),
-  ];
-  const readable = shortest.readable
-    ? scoped.readable || separated.readable
-    : scoped.readable && !scoped.entries.some(mayHoldAnotherScope);
-  return { entries: [...new Set(entries)], readable };
-}
-
-function readToolField(value: unknown, combine: typeof allowedEntries): ToolEntries {
+function readToolField(value: unknown): ToolEntries {
   const items = (Array.isArray(value) ? value : [value]).map((item): ToolEntries => {
     if (typeof item !== 'string') return { entries: [], readable: item === null };
-    return combine(item);
+    return readEntries(item);
   });
   return { entries: items.flatMap((item) => item.entries), readable: items.every((item) => item.readable) };
 }
@@ -133,9 +112,9 @@ export function parseClaudeAgentToolRule(markdown: string): { name: string; rule
   const header = headerText(markdown);
   const fields = readFields(header ?? '');
   if (typeof fields.name !== 'string' || !fields.name) return null;
-  const tools = fields.tools === undefined ? null : readToolField(fields.tools, allowedEntries);
+  const tools = fields.tools === undefined ? null : readToolField(fields.tools);
   const denied = fields.disallowedTools === undefined ? fields['disallowed-tools'] : fields.disallowedTools;
-  const disallowedTools = readToolField(denied ?? null, deniedEntries);
+  const disallowedTools = readToolField(denied ?? null);
   const unreadable = [
     ...(tools && !tools.readable ? ['tools' as const] : []),
     ...(disallowedTools.readable ? [] : ['disallowedTools' as const]),

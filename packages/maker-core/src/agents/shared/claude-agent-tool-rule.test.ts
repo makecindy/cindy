@@ -2,6 +2,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { parseClaudeAgentToolRule } from './claude-agent-tool-rule.js';
+import { deviceHostedSubagentAllows } from './device-hosted.js';
 
 function agent(...fields: string[]): string {
   return ['---', 'name: reviewer', 'description: Reviews code', ...fields, '---', 'Body', ''].join('\n');
@@ -62,7 +63,10 @@ describe('parseClaudeAgentToolRule', () => {
     ['Bash(git status) Read', ['Bash(git status)', 'Read']],
     ['Bash(npm run build:*), Bash(npm test), mcp__my-server__*', ['Bash(npm run build:*)', 'Bash(npm test)', 'mcp__my-server__*']],
     ["Bash(printf 'Write, Read, Edit')", ["Bash(printf 'Write, Read, Edit')"]],
-    ['Read Write Bash(echo $(git log, x) done)', ['Read', 'Write', 'Bash(echo $(git log, x) done)']],
+    ['Read Write Bash(echo $(git log, x))', ['Read', 'Write', 'Bash(echo $(git log, x))']],
+    ['Bash(git commit -m "x")', ['Bash(git commit -m "x")']],
+    ['Bash(npm run a && npm run b > out.txt)', ['Bash(npm run a && npm run b > out.txt)']],
+    ['Write, Bash(git commit -m "$(date)")', ['Write', 'Bash(git commit -m "$(date)")']],
   ])('separates entries around parentheses in %s', (value, entries) => {
     for (const field of ['tools', 'disallowedTools']) {
       expect(ruleOf(agent(`${field}: ${value}`))).toEqual({ [field]: entries });
@@ -78,15 +82,11 @@ describe('parseClaudeAgentToolRule', () => {
       scope.map((text) => `Bash(${text})`),
     );
     fc.assert(fc.property(fc.uniqueArray(entry, { minLength: 1, maxLength: 5 }), (entries) => {
-      for (const lines of [
-        [' |-', `  ${entries.join(', ')}`],
-        ['', ...entries.map((text) => `  - ${JSON.stringify(text)}`)],
-      ]) {
-        const [value, ...items] = lines;
-        expect(ruleOf(agent(`disallowedTools:${value}`, ...items))).toEqual({ disallowedTools: entries });
-        const allowed = ruleOf(agent(`tools:${value}`, ...items));
-        if (items[0]?.startsWith('  - ') || !entries.some((text) => /["']|\(.*\(/.test(text))) expect(allowed).toEqual({ tools: entries });
-        else expect(entries).toEqual(expect.arrayContaining((allowed?.tools ?? []).filter((tool) => !tool.includes('('))));
+      const plain = !entries.some((text) => /["']|\(.*\(/.test(text));
+      for (const field of ['tools', 'disallowedTools']) {
+        expect(ruleOf(agent(`${field}:`, ...entries.map((text) => `  - ${JSON.stringify(text)}`)))).toEqual({ [field]: entries });
+        const inline = ruleOf(agent(`${field}: |-`, `  ${entries.join(', ')}`));
+        if (plain || !inline?.unreadable) expect(inline).toEqual({ [field]: entries });
       }
     }));
   });
@@ -100,6 +100,8 @@ describe('parseClaudeAgentToolRule', () => {
     ['Read, Bash(printf "a, b"), Write', ['Read'], []],
     ["Bash(printf ')'), Write(x)", [], ["Bash(printf ')'), Write(x)"]],
     ['Bash(echo $(git log, x) done), Write', [], []],
+    ['Bash(echo "$(printf ") Bash Read(")")', [], ['Bash(echo "$(printf ") Bash Read(")")']],
+    ['Bash(python -c "print(1) or print(2)")', [], ['Bash(python -c "print(1) or print(2)")']],
     ["Read, Glob, Bash(echo it's), Bash", ['Read', 'Glob'], []],
     ['Read Bash(echo `x`), Bash, Write(a)', ['Read'], ['Bash(echo `x`), Bash, Write(a)']],
     ['Read, Bash(git push', ['Read'], []],
@@ -127,64 +129,45 @@ describe('parseClaudeAgentToolRule', () => {
     }), { numRuns: 2_000 });
   });
 
+  it('denies every written entry whatever its command contains', () => {
+    const text = fc.array(fc.constantFrom(' Edit ', ', Bash, ', ' Read ', '), ', ') ', ')', ' (', ', f(', 'x', '"', "'", '$(', '`', '\\', '\n'), { maxLength: 8 })
+      .map((pieces) => pieces.join(''));
+    const scope = fc.oneof(
+      fc.constantFrom('git push', 'git log, x', 'npm run a/b'),
+      fc.tuple(fc.constantFrom('', 'x', 'git log, a '), fc.constantFrom(...'"\'`$\\#<>;&|!?[]{}(%^\n'), text)
+        .map(([before, symbol, rest]) => `${before}${symbol}${rest}`),
+    );
+    const entry = fc.oneof(
+      fc.constantFrom('Read', 'Write', 'Edit').map((tool) => ({ tool, command: undefined, written: tool })),
+      scope.map((command) => ({ tool: 'Bash', command, written: `Bash(${command})` })),
+    );
+    fc.assert(fc.property(fc.array(entry, { minLength: 1, maxLength: 4 }), fc.constantFrom(', ', ' ', '\n', ',\n'), (entries, separator) => {
+      const written = entries.map((item) => item.written);
+      for (const items of [[written.join(separator)], written]) {
+        const rule = ruleOf(agent('disallowedTools:', ...items.map((item) => `  - ${JSON.stringify(item)}`)))!;
+        for (const { tool, command } of entries) {
+          expect(deviceHostedSubagentAllows('reviewer', tool, new Map([['reviewer', rule]]), { command })).toBe(false);
+        }
+      }
+    }), { numRuns: 2_000 });
+  });
+
   it.each([
-    [["Bash(printf '('), Write, Bash(git push, ')')"], ["Bash(printf '(')", 'Write', "Bash(git push, ')')"]],
-    [["Bash(printf '(')", '  Bash(git push)'], ["Bash(printf '(')", 'Bash(git push)']],
-    [["Bash(printf '(')", '  Write', "  Bash(printf ')')"], ["Bash(printf '(')", 'Write', "Bash(printf ')')"]],
-    [["Bash(printf '('),", '  Bash(git push)'], ["Bash(printf '(')", 'Bash(git push)']],
-    [['Bash(python -c "print(1) or print(2)")'], ['Bash(python -c "print(1) or print(2)")']],
-  ])('denies the entries of every complete reading of %j', (lines, entries) => {
-    const rule = ruleOf(agent(`disallowedTools: ${lines[0]}`, ...lines.slice(1)));
-    expect(rule).toEqual({ disallowedTools: expect.arrayContaining(entries) });
-  });
-
-  it('marks a deny list unreadable when only reading it as one entry works', () => {
-    for (const value of ["Bash(printf '(') Write Bash(echo (a) b)", "Bash(printf '(') Read Bash(echo (a) b) Bash(printf ')')", "Bash(printf ') Bash (')"]) {
-      expect(ruleOf(agent('disallowedTools:', `  - ${JSON.stringify(value)}`))?.unreadable).toEqual(['disallowedTools']);
-    }
-  });
-
-  it('allows one scoped entry as a whole', () => {
-    for (const value of ['Bash(echo "$(printf ") Bash Read(")")', 'Bash(python -c "print(1) or print(2)")']) {
-      expect(ruleOf(agent('tools:', `  - ${JSON.stringify(value)}`))).toEqual({ tools: [value] });
-    }
-  });
-
-  it('keeps every entry that commas separate, even inside an unclosed scope', () => {
-    expect(ruleOf(agent('disallowedTools: Bash(git push, Bash(rm), Write')))
-      .toEqual({ disallowedTools: ['Bash(git push, Bash(rm)', 'Write', 'Bash(rm)'], unreadable: ['disallowedTools'] });
+    [["Bash(printf ') Read Edit(')", '  Bash(git push)']],
+    [["Bash(printf '(')", '  Bash(git push)']],
+    [["Bash(printf '('),", '  Write', "  Bash(printf ')')"]],
+    [["Bash(printf ')'), Write"]],
+    [['Bash(git commit -m "x"), Write']],
+    [['Bash(echo $(git log, x) done), Write']],
+    [['Bash(python -c "print(1) or print(2)")']],
+    [['Bash(git push, Bash(rm), Write']],
+  ])('marks a deny list unreadable when its entries are unclear in %j', (lines) => {
+    expect(ruleOf(agent(`disallowedTools: ${lines[0]}`, ...lines.slice(1)))?.unreadable).toEqual(['disallowedTools']);
   });
 
   it('accepts the kebab-case key and prefers the documented one', () => {
     expect(ruleOf(agent('disallowed-tools:', '  - Bash'))).toEqual({ disallowedTools: ['Bash'] });
     expect(ruleOf(agent('disallowed-tools: Bash', 'disallowedTools: Write'))).toEqual({ disallowedTools: ['Write'] });
-  });
-
-  it('denies either reading of apostrophes and comma fragments', () => {
-    for (const [value, denied] of [
-      ["Bash(echo it's), Write(b's)", ["Bash(echo it's)", "Write(b's)"]],
-      ['Bash(echo hello # ) Bash Read()', ['Bash', 'Bash(echo hello # ) Bash Read()']],
-      ['Bash(printf ") Bash, Edit(")', ['Bash']],
-    ] as const) {
-      expect(ruleOf(agent('disallowedTools:', `  - ${JSON.stringify(value)}`))?.disallowedTools).toEqual(expect.arrayContaining([...denied]));
-    }
-  });
-
-  it('denies every entry around quoted or nested parentheses', () => {
-    for (const entries of [
-      ["Bash(printf ')')", 'Write'],
-      ["Bash(printf '(')", 'Write'],
-      ["Bash(echo 'a ( b')", 'Write(x)'],
-      ['Bash(printf "a, b")', 'Write'],
-      ['Bash(echo $(git log, x) done)', 'Write'],
-    ]) {
-      expect(ruleOf(agent(`disallowedTools: ${entries.join(', ')}`))).toEqual({ disallowedTools: entries });
-    }
-  });
-
-  it('denies only the written entries when quoted text lists other tools', () => {
-    const entries = ["Bash(printf 'Write, Read, Edit')", 'Glob'];
-    expect(ruleOf(agent(`disallowedTools: ${entries.join(', ')}`))).toEqual({ disallowedTools: entries });
   });
 
   it('ignores the kebab-case key when the documented one is present but empty', () => {
@@ -249,8 +232,8 @@ describe('parseClaudeAgentToolRule', () => {
   });
 
   it('reads a limit that YAML merges into another key', () => {
-    expect(ruleOf(agent('disallowedTools:Bash(git commit -m "x: y"), Write')))
-      .toEqual({ disallowedTools: ['Bash(git commit -m "x: y")', 'Write'] });
+    expect(ruleOf(agent('disallowedTools:Write, Bash(git commit -m "x: y")')))
+      .toEqual({ disallowedTools: ['Write', 'Bash(git commit -m "x: y")'] });
   });
 
   it('reads an unquoted wildcard', () => {

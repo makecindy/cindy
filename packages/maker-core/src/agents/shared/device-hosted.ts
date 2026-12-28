@@ -241,7 +241,7 @@ export function deviceHostedSubagentDenial(
   const denial = `The ${agentType} agent cannot use ${builtin}.`;
   const unreadable = customRules.get(agentType)?.unreadable;
   if (!unreadable) return denial;
-  return `${denial} Part of ${unreadable.join(' and ')} in its agent definition could not be read. Write tool names as a comma-separated string or a YAML list.`;
+  return `${denial} Part of ${unreadable.join(' and ')} in its agent definition could not be read. Write tool names as a comma-separated string or a YAML list. Give an entry whose command scope has quotes or symbols its own list item, or use a simpler scope such as Bash(git push:*).`;
 }
 
 function splitToolEntry(entry: string): { tool: string; scope: string | null } {
