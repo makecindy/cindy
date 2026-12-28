@@ -5,7 +5,8 @@ import { useTranslation } from 'react-i18next';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { Text } from '@/components/AppText';
 import { normalizeUnreadCount } from '@/device-link/unreadCount';
-import { fontWeight, lineHeight, radius, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
+import { fontWeight, lineHeight, radius, spacing, typeScale, type ThemeColors } from '@/theme';
+import { useReadingThemedStyles } from '@/theme/useReadingStyles';
 import { CompanionTime } from './CompanionListRow';
 import { CompanionSheet } from './CompanionSheet';
 import { parseMobileMarkdownInlines } from './messageMarkdown';
@@ -48,7 +49,7 @@ function TopicRow({ deviceId, thread, onSelect }: {
   deviceId: string; thread: ProfileSession; onSelect(task: RemoteSession): void;
 }) {
   const { t, i18n } = useTranslation();
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const task = useRemoteCompanionQuery<RemoteSession>(deviceId, 'local-db:sessions:get', [thread.id]);
   const session = task.value;
   const available = task.online && !task.error && session?.id === thread.id && session.source === 'bot' && session.status === 'active';
@@ -86,7 +87,7 @@ export function CompanionThreadIndex({ deviceId, deviceName, botId, sessions, on
   onCoverChange?(covering: boolean): void;
 }) {
   const { t } = useTranslation();
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const router = useRouter();
   const focused = useIsFocused();
   const rows = useMemo(() => visible ? companionTopics(sessions) : [], [visible, sessions]);
