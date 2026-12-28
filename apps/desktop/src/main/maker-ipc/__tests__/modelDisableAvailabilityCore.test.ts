@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { createServerApiClient, ServerApiError } from '../../serverApiClient.js';
 import {
   createModelDisableAvailabilityGate,
   requiresStandbyAvailabilityRevocation,
@@ -224,37 +225,105 @@ describe('modelDisableAvailabilityCore', () => {
     ]);
   });
 
-  it('logs standby availability revocation failure once without double-logging execute errors', async () => {
+  it('logs preflight revocation failures once without re-logging ServerApiError transport failures or execute errors', async () => {
     const gate = createModelDisableAvailabilityGate();
     const enqueue = createSerialQueue();
     const warn = vi.fn();
 
-    const apiError = Object.assign(new Error('standby unavailable'), {
-      code: 'HTTP_503',
-      statusCode: 503,
+    const preflightError = Object.assign(new Error('Shared standby permissions are busy'), {
+      code: 'EBUSY',
     });
     await expect(
       gate.run({
         request: { kind: 'provider', providerId: 'openai', disableKey: 'openai', disabled: true },
         enqueue,
         withAvailabilityPolicyMutation: async () => {
-          throw apiError;
+          throw preflightError;
         },
         execute: async () => ({ ok: true }),
         log: { warn },
       }),
-    ).rejects.toBe(apiError);
+    ).rejects.toBe(preflightError);
 
     expect(warn).toHaveBeenCalledExactlyOnceWith(
       'model disable standby availability revocation failed',
       expect.objectContaining({
         providerId: 'openai',
         kind: 'provider',
-        code: 'HTTP_503',
-        statusCode: 503,
-        error: expect.stringContaining('standby unavailable'),
+        code: 'EBUSY',
+        error: expect.stringContaining('Shared standby permissions are busy'),
       }),
     );
+
+    warn.mockClear();
+    const emptyResponseError = new ServerApiError('EMPTY_RESPONSE', 200, '响应体为空');
+    await expect(
+      gate.run({
+        request: { kind: 'provider', providerId: 'openai', disableKey: 'openai', disabled: true },
+        enqueue,
+        withAvailabilityPolicyMutation: async () => {
+          throw emptyResponseError;
+        },
+        execute: async () => ({ ok: true }),
+        log: { warn },
+      }),
+    ).rejects.toBe(emptyResponseError);
+
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      'model disable standby availability revocation failed',
+      expect.objectContaining({
+        providerId: 'openai',
+        kind: 'provider',
+        code: 'EMPTY_RESPONSE',
+        statusCode: 200,
+      }),
+    );
+
+    warn.mockClear();
+    const apiLog = { debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const fetchMock = vi
+      .fn<typeof globalThis.fetch>()
+      .mockRejectedValueOnce(Object.assign(new TypeError('fetch failed'), { code: 'ECONNREFUSED' }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: 'SERVICE_UNAVAILABLE', message: 'down' } }), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+    const serverApiFetch = createServerApiClient({
+      fetch: fetchMock,
+      locale: () => 'en',
+      auth: {
+        getAccessToken: () => 'test-token',
+        refresh: async () => false,
+        invalidateSession: async () => undefined,
+      },
+      log: apiLog,
+    });
+
+    for (const expectedStatus of [0, 503]) {
+      await expect(
+        gate.run({
+          request: { kind: 'provider', providerId: 'openai', disableKey: 'openai', disabled: true },
+          enqueue,
+          withAvailabilityPolicyMutation: async (_providerId, work) => {
+            await serverApiFetch('/api/device-link/provider-shares/availability/share-1/disable', {
+              method: 'POST',
+              body: {},
+              baseUrl: 'https://api.example.test',
+              logLabel: '/api/device-link/provider-shares/availability',
+              redactErrorDetails: true,
+            });
+            return work();
+          },
+          execute: async () => ({ ok: true }),
+          log: { warn },
+        }),
+      ).rejects.toMatchObject({ name: 'ServerApiError', statusCode: expectedStatus });
+    }
+    expect(apiLog.error).toHaveBeenCalledTimes(1);
+    expect(apiLog.warn).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
 
     warn.mockClear();
     await expect(

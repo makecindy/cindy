@@ -1,3 +1,4 @@
+import { ServerApiError } from '../serverApiClient.js';
 import { describeErrorChain } from '../utils/errorChain.js';
 
 export type ModelDisableWriteKind = 'model' | 'provider' | 'provider-hidden' | 'reset';
@@ -29,6 +30,10 @@ export function requiresStandbyAvailabilityRevocation(
     (request.kind === 'provider' || request.kind === 'model') &&
     request.disabled === true
   );
+}
+
+function isAlreadyLoggedServerApiError(error: unknown): boolean {
+  return error instanceof ServerApiError && error.code !== 'EMPTY_RESPONSE';
 }
 
 function readControlledErrorFields(error: unknown): { code?: string; statusCode?: number } {
@@ -141,7 +146,7 @@ export function createModelDisableAvailabilityGate() {
         });
       });
     } catch (error) {
-      if (!enteredWork && log) {
+      if (!enteredWork && log && !isAlreadyLoggedServerApiError(error)) {
         log.warn('model disable standby availability revocation failed', {
           providerId: request.providerId,
           kind: request.kind,
