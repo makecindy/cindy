@@ -186,6 +186,7 @@ import {
 } from '@/device-link/mobileDeviceIconStore';
 import { resolveMobileRowIdentity } from './mobileRowIdentity';
 import { DeviceSectionContextHeader } from './DeviceSectionContextHeader';
+import { useSlowDeviceIds } from '@/device-link/useSlowDeviceIds';
 import {
   HomeNativeStackHeader,
   usesNativeStackHeader,
@@ -673,6 +674,7 @@ export const HomeListViewportContext = createContext<{
 
 const HOME_FILTER_CLOCK_MS = 5 * 60 * 1000;
 const PRIORITY_HOLD_AFTER_OPENING_MS = 600;
+const NO_DEVICE_IDS: ReadonlySet<string> = new Set();
 function useHomeFilterClock(enabled: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -776,6 +778,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const {
     getDeviceConnections,
     getPresenceAvailability,
+    isDeviceConnectionSlow,
     getSubscriptionIdentity,
     invoke,
     readDeviceList,
@@ -3224,6 +3227,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     return ids;
   }, [visibleDevices, network, status, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, revokedDevices]);
+  const visibleDeviceIds = useMemo(() => visibleDevices.map(({ deviceId }) => deviceId), [visibleDevices]);
+  const unreachedDeviceIds = useSlowDeviceIds(visibleDeviceIds, isDeviceConnectionSlow);
+  const slowDeviceIds = network === 'unavailable' || status !== 'online' ? NO_DEVICE_IDS : unreachedDeviceIds;
   const orcaLeadRunningIdsRaw = useMemo(
     () => collectOrcaLeadsWithRunningWorkers(sessions, createOrcaWorkerRunningReader(
       remoteSessionStore,
@@ -3626,12 +3632,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       sessionCount: device.sessionCount,
       available: device.deviceId === null || getPresenceAvailability(device.deviceId) !== false,
     })), selectedDeviceId, false);
+  const connectionSlow = !selectedDeviceDisconnected && slowDeviceIds.size > 0
+    && (selectedDeviceId ? slowDeviceIds.has(selectedDeviceId)
+      : !deviceRows.some(({ canOpen, device }) => canOpen && !slowDeviceIds.has(device.deviceId)));
   const healthCopy = connectionHealthCopy({
     network, status, issue: activeConnectionIssue,
     deviceDisconnected: selectedDeviceDisconnected,
+    deviceSlow: connectionSlow,
     deviceUnresponsive: homeDeviceRecovery && homeDeviceUnresponsive,
   });
-  const showConnectionRow = !networkUnavailable && (selectedDeviceDisconnected || resolveConnectionBannerVisibility({
+  const showConnectionRow = !networkUnavailable && (selectedDeviceDisconnected || connectionSlow || resolveConnectionBannerVisibility({
     offline: status !== 'online',
     connecting: status === 'connecting',
     offlineLongEnough: true,
@@ -3654,7 +3664,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     && (status === 'connecting' || homeDeviceRecovery);
   const connectionTone = networkUnavailable || activeConnectionIssue
     ? 'off'
-    : selectedDeviceDisconnected ? 'off' : homeDeviceRecovery ? 'busy' : connectionError ? 'muted' : status === 'online' ? 'ready' : status === 'connecting' ? 'busy' : 'off';
+    : selectedDeviceDisconnected ? 'off' : homeDeviceRecovery || connectionSlow ? 'busy' : connectionError ? 'muted' : status === 'online' ? 'ready' : status === 'connecting' ? 'busy' : 'off';
   const connectionTitle = healthCopy?.title ?? (homeDeviceRecovery ? t('deviceLink.recovery.syncing')
     : connectionError ? t('devices.list.syncFailed') : homeConnectionTitle(status, t));
   const connectionCopy = healthCopy?.hint ?? (homeDeviceRecovery ? t('deviceLink.recovery.syncingHint') : connectionError);
@@ -4925,6 +4935,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             const deviceTitle = section.title;
             const closed = collapsedProjectKeys.includes(section.key);
             const isDeviceOffline = Boolean(deviceId && disconnectedDeviceIds.has(deviceId));
+            const isDeviceSlow = !isDeviceOffline && slowDeviceIds.has(deviceId);
             const collapsedStatus = closed ? collapsedDeviceStatusBySection.get(section.key) ?? null : null;
             const collapsedStatusA11y = [
               collapsedStatus?.running ? t('devices.list.a11y.running') : null,
@@ -4980,6 +4991,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
                 {isDeviceOffline ? (
                   <Text style={styles.deviceSectionOfflineBadge} numberOfLines={1}>
                     {t('devices.presentation.deviceList.status.offline')}
+                  </Text>
+                ) : isDeviceSlow ? (
+                  <Text style={[styles.deviceSectionOfflineBadge, styles.deviceSectionSlowBadge]} numberOfLines={1}
+                    testID={`home.deviceSlow.${deviceId}`}>
+                    {t('deviceLink.slow.title')}
                   </Text>
                 ) : null}
                 <StatusSwap
@@ -5386,6 +5402,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       <MountOnFirstOpen open={deviceMenuOpen}>{() => <DeviceMenuModal
         collections={scopeCollections}
         disconnectedDeviceIds={disconnectedDeviceIds}
+        slowDeviceIds={slowDeviceIds}
         filters={home.deviceFilters}
         onClose={() => setDeviceMenuOpen(false)}
         onClosed={handleDeviceMenuClosed}
@@ -5659,6 +5676,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
                 deviceName={target.title}
                 device={targetDeviceView}
                 online={targetOnline}
+                slow={slowDeviceIds.has(target.deviceId)}
                 connection={targetConnection}
                 compact={Platform.OS === 'ios'}
               />
@@ -5717,6 +5735,7 @@ function HomeInitialLoadingState({ style }: { style?: StyleProp<ViewStyle> }) {
 function DeviceMenuModal({
   collections,
   disconnectedDeviceIds,
+  slowDeviceIds,
   filters,
   onClose,
   onClosed,
@@ -5728,6 +5747,7 @@ function DeviceMenuModal({
 }: {
   collections: readonly RemoteHomeCollection[];
   disconnectedDeviceIds: ReadonlySet<string>;
+  slowDeviceIds: ReadonlySet<string>;
   filters: readonly MobileHomeDeviceFilterItem[];
   onClose(): void;
   onClosed?(): void;
@@ -5800,7 +5820,8 @@ function DeviceMenuModal({
                   ) : undefined}
                   onPress={() => onSelect(item)}
                   selected={item.selected}
-                  subtitle={offline ? t('devices.presentation.deviceList.status.offline') : undefined}
+                  subtitle={offline ? t('devices.presentation.deviceList.status.offline')
+                    : item.deviceId && slowDeviceIds.has(item.deviceId) ? t('deviceLink.slow.title') : undefined}
                   testID={item.deviceId ? `home.deviceChip.${sanitizeDeviceChipTestId(item.deviceId)}` : undefined}
                 />
               );
@@ -7957,6 +7978,9 @@ const makeStyles = (colors: ThemeColors, reading: ReadingLayout, listSurface: st
     fontSize: typeScale.caption,
     fontWeight: fontWeight.regular,
     lineHeight: lineHeight.caption,
+  },
+  deviceSectionSlowBadge: {
+    flexShrink: 1,
   },
   revokedTipBackdrop: {
     alignItems: 'center',

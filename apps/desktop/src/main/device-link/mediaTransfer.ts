@@ -599,6 +599,7 @@ async function uploadLocalFile(
     extHint?: string;
     maxBytes?: number;
     onProgress?: (uploadedBytes: number) => void;
+    onSourceRead?: (bytes: number) => void;
     signal?: AbortSignal;
     assertCurrent?: () => void;
   } = {},
@@ -638,6 +639,10 @@ async function uploadLocalFile(
         }
         if (offset + length === size) {
           const final = await handle.stat(); if (final.size !== size || final.mtimeMs !== initial.mtimeMs) throw new Error('MEDIA_SOURCE_CHANGED');
+        }
+        if (opts.onSourceRead) {
+          opts.assertCurrent?.(); opts.signal?.throwIfAborted();
+          opts.onSourceRead(offset + length);
         }
         return bytes;
       }, opts);
@@ -767,17 +772,17 @@ async function uploadLocalFile(
   const presigned = await abortable(presignPut(size, ext, contentType, sharedTaskId), opts.signal);
   const { key } = presigned;
   let sha256: string;
+  interface StreamAttempt {
+    sent: number;
+    sha256: string;
+    sourceError: unknown;
+    dispose(): void;
+  }
+  const attempts: StreamAttempt[] = [];
 
   try {
     opts.assertCurrent?.();
     opts.signal?.throwIfAborted();
-    interface StreamAttempt {
-      sent: number;
-      sha256: string;
-      sourceError: unknown;
-      dispose(): void;
-    }
-    const attempts: StreamAttempt[] = [];
     let progressSink: ((bytesSent: number) => void) | undefined;
     const bodySource: OssPutBodySource = {
       create(): ReadableStream {
@@ -848,8 +853,10 @@ async function uploadLocalFile(
     opts.assertCurrent?.();
     opts.signal?.throwIfAborted();
   } catch (error) {
+    for (const attempt of attempts) attempt.dispose();
     const removing = removeRemote(key);
-    await (opts.signal?.aborted ? Promise.all(sourcesClosed) : removing);
+    await Promise.all(sourcesClosed);
+    if (!opts.signal?.aborted) await removing;
     throw error;
   }
   log.debug(`uploaded size=${size} ct=${contentType} integrity=sha256`);

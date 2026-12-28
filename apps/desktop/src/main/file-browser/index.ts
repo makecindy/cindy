@@ -636,7 +636,7 @@ export function registerFileBrowserIpc(): void {
     fetchBigFile: fetchRemoteBigFile,
     fetchSshAbsFile: fetchRemoteSshAbsFile,
     deviceMediaFetch: async (deviceId, url, signal, onProgress) => {
-      return readRemoteDeviceFile(deviceId, url, remoteInvoke, { signal, onProgress });
+      return readRemoteDeviceFile(deviceId, url, remoteInvoke, { signal, onProgress, yieldsToReads: true });
     },
     downloadToFile,
     removeRemote: (key) => void removeRemote(key),

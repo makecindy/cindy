@@ -555,7 +555,7 @@ const groupUsage = (tokens: number, groupDeviceId = 'owner-pc') => ({ ...usage(t
 test('group reports read only saved usage while a write is landing, in the same day window as the store, and read the new usage once it is saved', async t => {
   const h = harness(t);
   const day = (back: number) => providerUsageLocalDay(Date.now() - back * 86_400_000);
-  const saved = [0, 1, 3, 10].map((back, index) => ({
+  const saved = [0, 1, 5, 10].map((back, index) => ({
     ...reportRow('device:host-1:openai', 30 + index), day: day(back), lastAt: Date.now() - back * 86_400_000, party: 'group', deviceId: 'owner-pc',
   }));
   mkdirSync(path.dirname(h.fileOf()), { recursive: true });

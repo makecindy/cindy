@@ -3649,6 +3649,130 @@ test('ACP Agent history stays in ordinary work even with Claude-shaped result te
   assert.ok(view.messages.some(row => row.searchChildren?.some(child => child.id === 'r' && child.title.includes('example'))));
 });
 
+test('an explicit success keeps error-like output from showing its step as failed', async t => {
+  globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
+  const {Workspace,taskPage} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#explicit-success');
+  const tagged = '<tool_use_error>example</tool_use_error>';
+  const call = (id, toolName, input, key = id) => ({ id, role:'tool_use', toolUseId:key, content:JSON.stringify({ toolUseId:key, toolName, input }) });
+  const command = (id, key) => call(id, 'exec', { command:'check '+id }, key);
+  const read = (id, key) => call(id, 'Read', { file_path:'/'+id }, key);
+  const result = (id, key, content, isError) => ({ id, role:'tool_result', toolUseId:key, content,
+    ...(isError === undefined ? {} : { agentMeta:{ toolResultIsError:isError } }) });
+  const statuses = (rows, running = false) => {
+    let view;
+    const ws = new Workspace(value => { view = value; });
+    const all = [{ id:'ask', role:'user', content:'Start' }, ...rows, ...(running ? [] : [{ id:'final', role:'assistant', content:'All done' }])];
+    ws.show({ device:'host', task:'task', running, messages:taskPage(all.map((row, index) => ({ ...row, clientId:'c-'+row.id, sessionId:'task',
+      createdAt:new Date(1700000000000 + index * 1000).toISOString() })).reverse(), 'task') });
+    for (const opened of [1, 2]) {
+      for (const row of view.messages.filter(item => item.role === 'work' && !item.expanded)) ws.toggleWork(row.id);
+    }
+    return Object.fromEntries(view.messages.filter(row => row.workStep || row.role === 'subagent').map(row => [row.id, row.status]));
+  };
+  const unmarked = rows => rows.map(({ agentMeta, ...row }) => row);
+
+  for (const running of [false, true]) {
+    for (const step of [command, read]) {
+      for (const text of ['error', '错误：', '无法访问', 'Error: sample\nmore output']) {
+        assert.deepEqual(statuses([step('a'), result('r', 'a', text, false)], running), { a:'done' });
+        for (const mark of [true, undefined]) {
+          assert.deepEqual(statuses([step('a'), result('r', 'a', text, mark)], running), { a:'error' });
+        }
+      }
+      for (const mark of [true, false, undefined]) {
+        assert.deepEqual(statuses([step('a'), result('r', 'a', tagged, mark)], running), { a:'error' });
+        assert.deepEqual(statuses([step('a'), result('r', 'a', 'ok', mark)], running), { a:'done' });
+      }
+      assert.deepEqual(statuses([step('a'), result('r', 'a', JSON.stringify({ isError:true, content:'error' }), false)], running), { a:'error' });
+      const parallel = [step('a'), step('b'), result('ra', 'a', 'error', false)];
+      assert.equal(statuses(parallel, running).a, 'done');
+      assert.equal(statuses([...parallel, result('rb', 'b', 'error', true)], running).b, 'error');
+      assert.equal(statuses([...parallel, result('rb', 'b', 'error', true)], running).a, 'done');
+    }
+    const borrowed = mark => statuses([read('a'), read('b'), result('ra', 'a', 'error', mark)], running);
+    assert.deepEqual(borrowed(false), { a:'done', b:'done' });
+    assert.deepEqual(borrowed(true), { a:'error', b:'error' });
+    assert.deepEqual(borrowed(undefined), { a:'error', b:'error' });
+    assert.deepEqual(statuses([read('a'), read('b'), result('r1', 'a', 'error', false), result('r2', 'a', 'error', true)], running),
+      { a:'error', b:'done' });
+    const hidden = content => statuses([call('a', 'send_to_lead', { message:'example' }), result('r1', 'a', content, false),
+      result('r2', 'a', JSON.stringify({ text:'{"ok":true}' }), false)], running);
+    assert.deepEqual(hidden(JSON.stringify({ isError:true, content:'error' })), { a:'error' });
+    assert.deepEqual(hidden('error'), { a:'done' });
+    const withoutId = mark => statuses([command('a', undefined), result('r', undefined, 'error', mark)].map(({ toolUseId, ...row }) =>
+      row.role === 'tool_use' ? { ...row, content:JSON.stringify({ toolName:'exec', input:{ command:'check' } }) } : row), running);
+    assert.deepEqual(withoutId(false), { a:'done' });
+    assert.deepEqual(withoutId(true), { a:'error' });
+
+    const marks = [true, false, undefined], texts = ['ok', 'error', tagged];
+    for (const mark1 of marks) for (const mark2 of marks) for (const text1 of texts) for (const text2 of texts) {
+      for (const order of [['a', 'r1', 'b', 'r2'], ['a', 'b', 'r1', 'r2']]) {
+        const byId = { a:command('a', 'same'), b:command('b', 'same'), r1:result('r1', 'same', text1, mark1), r2:result('r2', 'same', text2, mark2) };
+        const rows = order.map(id => byId[id]);
+        const before = statuses(unmarked(rows), running), after = statuses(rows, running);
+        const relabeled = mark1 === false && mark2 === false && text2 === 'error';
+        assert.deepEqual(after, relabeled ? { a:'done', b:'done' } : before);
+      }
+    }
+  }
+
+  const agent = (id, key) => call(id, 'Agent', { description:'Check '+id }, key);
+  for (const mark of [true, false, undefined]) {
+    assert.deepEqual(statuses([agent('a'), result('r', 'a', 'error', mark)]), { 'agent:a':'completed' });
+    assert.deepEqual(statuses([agent('a'), result('r', 'a', tagged, mark)]), { 'agent:a':'failed' });
+    assert.deepEqual(statuses([result('r', 'missing', 'error', mark)]), { r:'done' });
+  }
+});
+
+test('expanded history shows reported success and failure after refresh and reopen', async t => {
+  globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
+  const {Workspace,TaskTimeline} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#explicit-success-range');
+  const failure = text => '<tool_use_error>'+text+'</tool_use_error>';
+  const cases = ['error', '错误：', '无法打开'].flatMap(text => [
+    [text, false, 'done'], [failure(text), true, 'error'], [text, undefined, 'error'], [failure(text), undefined, 'error'],
+  ]);
+  const at = second => new Date(1767225600000 + second * 1000).toISOString();
+  const details = cases.flatMap(([text, mark], index) => {
+    const saved = { sessionId:'task', toolUseId:'call-'+index };
+    return [{ ...saved, id:'use-'+index, clientId:'c-use-'+index, role:'tool_use', createdAt:at(index * 2),
+      content:{ toolUseId:saved.toolUseId, toolName:'exec', input:{ command:'check '+index } } },
+    { ...saved, id:'result-'+index, clientId:'c-result-'+index, role:'tool_result', createdAt:at(index * 2 + 1), content:text,
+      ...(mark === undefined ? {} : { agentMeta:{ toolResultIsError:mark } }) }];
+  });
+  const expected = Object.fromEntries(cases.map(([, , status], index) => ['use-'+index, status]));
+  const open = async () => {
+    let view, revision = 'one';
+    const ws = new Workspace(value => { view = value; });
+    ws.openWork.clear(); ws.session = { id:'account' }; ws.cache = { write:async () => {} };
+    ws.invoke = async channel => ({
+      'local-db:messages:view':{ version:1, nextCursor:null, hasMore:false, items:[{ type:'work', key:'range', summary:{ key:'range',
+        anchorClientId:details[0].clientId, firstMessageId:details[0].id, lastMessageId:details.at(-1).id, startedAtMs:1767225600000,
+        endedAtMs:1767225660000, isStreaming:false, messageCount:details.length, toolCount:cases.length, revision } }] },
+      'local-db:messages:work-details':{ version:1, messages:structuredClone(details), nextCursor:null, hasMore:false },
+    })[channel];
+    ws.show({ device:'host', task:'task' });
+    ws.timeline = new TaskTimeline(ws, ws.version, 'task');
+    await ws.history(ws.version);
+    const toggle = async () => {
+      ws.toggleWork(view.messages.find(row => row.role === 'work').id);
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    const steps = () => Object.fromEntries(view.messages.filter(row => row.workStep).map(row => [row.id, row.status]));
+    await toggle();
+    assert.deepEqual(steps(), expected);
+    revision = 'two';
+    await ws.timeline.read(false, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(steps(), expected);
+    await toggle();
+    assert.deepEqual(steps(), {});
+    await toggle();
+    assert.deepEqual(steps(), expected);
+  };
+  await open();
+  await open();
+});
+
 test('open nested Agent history without exposing sibling logs or repeating the paired result', async t => {
   globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
   const {Workspace,taskPage,TaskTimeline} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#agent-scope');
@@ -5665,6 +5789,63 @@ test('an online companion call honors microphone permission, mute, owner scope a
   await app.muteCompanionCall();assert.ok(muted.includes(true));
   await app.endCompanionCall();assert.equal(stopped,1);assert.equal(operations.at(-1).op,'end');
   app.ready=false;await assert.rejects(app.beginCompanionCall());
+});
+
+test('a companion call sends microphone PCM from the native adapter to the computer',async t=>{
+  const systemAbortController=globalThis.AbortController;
+  const capture=new Map();
+  const device=callbacks=>({on:(event,listener)=>callbacks.set(event,listener),start:async()=>{},stop:async()=>{},release:async()=>{},flush:async()=>{}});
+  const streams=[];
+  globalThis.harmonyCallAudio={
+    createAudioCapturer:async({streamInfo})=>{streams.push(streamInfo);return device(capture);},createAudioRenderer:async()=>device(new Map()),
+    AudioSampleFormat:{},AudioEncodingType:{},SourceType:{},StreamUsage:{},AudioDataCallbackResult:{},InterruptType:{},
+  };
+  t.after(()=>{globalThis.AbortController=systemAbortController;delete globalThis.harmonyCallAudio;delete globalThis.harmonyPorts;});
+  const ports={
+    '@ohos.multimedia.audio':'export default globalThis.harmonyCallAudio',
+    '@ohos.abilityAccessCtrl':'export default {createAtManager:()=>({requestPermissionsFromUser:async()=>({authResults:[0]})})}',
+    '@ohos.util':'export default {Base64Helper:class {}}',
+  };
+  const adapter=await build({
+    entryPoints:[fileURLToPath(new URL('../entry/src/main/ets/services/callAudio.js',import.meta.url))],
+    bundle:true,write:false,format:'esm',
+    plugins:[{name:'call-audio-ports',setup(builder){
+      builder.onResolve({filter:/^@ohos\./},args=>({path:args.path,namespace:'port'}));
+      builder.onLoad({filter:/.*/,namespace:'port'},args=>({contents:ports[args.path]}));
+    }}],
+  });
+  const {callAudio,callPermission}=await import('data:text/javascript;base64,'+Buffer.from(adapter.outputFiles[0].text).toString('base64'));
+  const app=await roomFixture('companion-call-uplink',async()=>assert.fail());
+  app.show({device:'computer',task:'session',taskCompanion:{id:'bot'},linked:true});
+  app.ready=true;
+  t.after(()=>app.endCompanionCall());
+  const chunks=[],operations=[];
+  app.native={callPermission,callAudio:options=>callAudio({...options,onChunk:chunk=>{chunks.push(chunk);options.onChunk(chunk);}})};
+  app.client={async invoke(_peer,{args:[op]},_timeout,opts){
+    opts.beforeDispatch();operations.push(op);
+    return {ok:true,result:op.op==='start'?{callId:op.callId,sessionId:'session',inputGeneration:7,modelName:'fixture',voice:'fixture'}:{}};
+  }};
+
+  globalThis.AbortController=undefined;
+  await app.beginCompanionCall();
+  assert.equal(app.state.callError,null);
+  assert.equal(app.state.callPhase,'listening');
+  const spoken=[2560,3200].map((bytes,index)=>new Uint8Array(new Int16Array(bytes/2).fill(1000*(index+1)).buffer));
+  const before=Date.now();
+  for(const pcm of spoken){capture.get('readData')(pcm.buffer);await pause(0);}
+  const after=Date.now();
+
+  const audio=operations.filter(op=>op.op==='audio');
+  assert.deepEqual(audio.map(op=>[op.callId,op.inputGeneration]),audio.map(()=>[operations[0].callId,7]));
+  assert.deepEqual(Buffer.concat(audio.map(op=>Buffer.from(op.pcmBase64,'base64'))),Buffer.concat(spoken));
+  assert.deepEqual(chunks.map(({trace})=>[trace.chunkIndex,trace.sampleRate,trace.durationMs]),
+    [[0,streams[0].samplingRate,80],[1,streams[0].samplingRate,100]]);
+  for(const {trace,timestampSource} of chunks){
+    assert.equal(timestampSource,'delivery');
+    assert.ok(trace.capturedAt>=before && trace.capturedAt<=trace.convertedAt && trace.convertedAt<=after);
+  }
+  await app.endCompanionCall();
+  assert.equal(operations.at(-1).op,'end');
 });
 
 test('backgrounding pauses a companion call and aborts in-flight audio startup',async t=>{

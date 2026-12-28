@@ -127,6 +127,7 @@ import {
   resolveActivePluginEngine,
   resolvePluginEngineSessionSwitchEffort,
   visiblePluginEngineChoices,
+  type PluginEngineSelection,
 } from '@/lib/pluginEngineSelection';
 import {
   pluginEngineFavoriteConfig,
@@ -162,7 +163,7 @@ import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 import type { InstalledGhost } from '../../../../shared/ghost';
 import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import { createIpcError } from '../../../../shared/ipc-errors';
-import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
+import { BUILTIN_PROVIDERS, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 
 const modes: PluginEngineView['permissionModes'] = [
   { id: 'ask', displayName: 'Ask' },
@@ -1027,6 +1028,74 @@ describe('host-routed plugin engine trigger', () => {
     },
   });
 
+  it('shows a saved Grok harness in its host provider favorites after reopening the picker', async () => {
+    const provider: ProviderView = {
+      ...BUILTIN_PROVIDERS.find(item => item.id === 'xai')!,
+      auth: { method: 'oauth', native: 'xai' }, connected: true,
+    };
+    const otherAccount = { ...provider, id: 'xai-second', name: 'Second xAI', source: 'user' as const };
+    const view = { ...grok, iconDataUrl: DSH_ICON };
+    const onSelect = vi.fn<(selection: PluginEngineSelection) => void>();
+    const onModelChange = vi.fn();
+    const openProvider = (active: PluginEngineSelection | null) => {
+      render(<ModelSelectorContent purpose="chat" modelId={grokId} effort="high" vendorKey="pi"
+        currentProviderId={provider.id} remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()}
+        providersOverride={[provider, otherAccount]} pluginEngines={{ engines: [view], active, onSelect }}
+      />);
+      fireEvent.click(document.querySelector('[data-rail-item="provider:xai"]')!);
+    };
+    const customize = async () => {
+      const option = screen.getByRole('option', { name: /Grok 4\.7/ });
+      fireEvent.click(within(option).getByRole('button', { name: 'Customize' }));
+      return within(await screen.findByRole('group', { name: 'Grok 4.7 Options' }));
+    };
+    openProvider(null);
+    const options = await customize();
+    await act(async () => { fireEvent.click(options.getByRole('button', { name: 'Grok' })); });
+    const selected = onSelect.mock.calls[0]![0];
+    expect(selected.providerId).toBe(pluginEngineHostRoutedProviderId(view.key, provider.id));
+    cleanup();
+    openProvider(selected);
+    const activeOptions = await customize();
+    await act(async () => { fireEvent.click(activeOptions.getByRole('button', { name: 'Add favorite' })); });
+    expect(listModelFavorites()).toEqual([expect.objectContaining({ providerId: selected.providerId, modelId: selected.modelId })]);
+    cleanup();
+    openProvider(null);
+    const favorites = screen.getByRole('group', { name: 'Favorites' });
+    const favorite = within(favorites).getByRole('option');
+    expect(favorite.querySelector(`img[src="${DSH_ICON}"]`)).toBeTruthy();
+    await act(async () => { fireEvent.click(favorite); });
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    expect(onSelect).toHaveBeenLastCalledWith({ providerId: selected.providerId, modelId: selected.modelId, effort: selected.effort });
+    expect(onModelChange).not.toHaveBeenCalled();
+    fireEvent.click(document.querySelector('[data-rail-item="provider:xai-second"]')!);
+    expect(screen.getByRole('option', { name: /Grok 4\.7/ })).toBeTruthy();
+    expect(screen.queryByRole('group', { name: 'Favorites' })).toBeNull();
+  });
+
+  it('filters host-routed favorites by model brand without including a different computer', () => {
+    const provider: ProviderView = {
+      ...source('custom-host', row(grokId, 'Grok 4.7'), 'user'),
+      models: { codex: [row(grokId, 'Grok 4.7'), row('gpt-5.5', 'GPT'), row('gemini-3-pro', 'Gemini')] },
+    };
+    const providerId = pluginEngineHostRoutedProviderId(grok.key, provider.id);
+    const remote = { ...grok, deviceId: 'computer-b' };
+    addModelFavorite(pluginEngineFavoriteConfig({ providerId }, grokId, 'high')!);
+    addModelFavorite(pluginEngineFavoriteConfig({ providerId, deviceId: remote.deviceId }, grokId, 'low')!);
+    render(<ModelSelectorContent purpose="chat" modelId={grokId} effort="high" vendorKey="codex"
+      currentProviderId={provider.id} remoteAgent={undefined} onModelChange={vi.fn()} onEffortChange={vi.fn()}
+      providersOverride={[provider]} pluginEngines={{ engines: [grok, remote], active: null, onSelect: vi.fn() }}
+    />);
+    showFavorites();
+    expect(screen.getAllByRole('option')).toHaveLength(2);
+    fireEvent.click(document.querySelector('[data-rail-item="provider:custom-host"]')!);
+    fireEvent.click(document.querySelector('[data-picker-sub-tab="openai"]')!);
+    expect(screen.queryByRole('group', { name: 'Favorites' })).toBeNull();
+    fireEvent.click(document.querySelector('[data-picker-sub-tab="xai"]')!);
+    const favorites = screen.getByRole('group', { name: 'Favorites' });
+    expect(levelOf(within(favorites).getByRole('option'))).toBe('high');
+  });
+
   it('saves the active host-routed plugin from the ordinary model flyout and reselects it after rebuild', async () => {
     const view = { ...grok, iconDataUrl: DSH_ICON };
     const provider = hostRoutedFlyoutProvider();
@@ -1610,6 +1679,9 @@ describe('BYOK host-routed plugin engine trigger', () => {
       agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, providerId: routedProviderId, modelId: sonnetId,
     })]);
     expect(within(option).getByRole('button', { name: 'Remove favorite' })).toBeTruthy();
+    fireEvent.click(document.querySelector('[data-rail-item="provider:byok-claude-code"]')!);
+    const providerFavorites = screen.getByRole('group', { name: 'Favorites' });
+    expect(within(providerFavorites).getByRole('option', { name: /Bound Sonnet/ })).toBeTruthy();
     showFavorites();
     const favorite = () => screen.getByRole('option', { name: /Bound Sonnet/ });
     await act(async () => { fireEvent.click(favorite()); });
