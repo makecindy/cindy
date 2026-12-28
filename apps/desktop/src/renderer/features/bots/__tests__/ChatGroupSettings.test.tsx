@@ -6,6 +6,8 @@ import { transferableAbortController } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL } from '@cindy/device-link';
 import { BOT_SETTINGS_ACTION_ID } from '../../../../shared/botRemoteSettings';
+import en from '../../../i18n/locales/en/common.json';
+import zhCN from '../../../i18n/locales/zh-CN/common.json';
 import { ChatGroupSettings } from '../ChatGroupSettings';
 import { BotGroupAssistantDeviceCard } from '../BotGroupAssistantDeviceCard';
 import { readPinnedBotGroups, writePinnedBotGroups } from '../teammatesSectionPrefs';
@@ -20,7 +22,7 @@ const mocks = vi.hoisted(() => ({
     settings: {
       projectMode: 'follow' as const,
       projectDir: null,
-      modelRoute: null,
+      modelRoute: null as import('../../../../shared/groupBotSettings').GroupBotModelRouteOverride | null,
       systemPrompt: '',
       allowGuestMemory: false,
       whoCanAsk: 'all' as const,
@@ -88,8 +90,12 @@ const mocks = vi.hoisted(() => ({
 const profiles = vi.hoisted(() => ({
   list: [{ id: 'bot', name: 'Partner', status: 'active', sessions: [] as Array<{ id: string }>, capabilities: {}, skills: [] as string[] }],
 }));
+const broadcastHints: Record<string, string> = {
+  'bots.groupChat.settings.allowMemberMentionAllHint': zhCN.bots.groupChat.settings.allowMemberMentionAllHint,
+  'bots.groupChat.settings.allowMentionAllBotsHint': zhCN.bots.groupChat.settings.allowMentionAllBotsHint,
+};
 const translate = (key: string, options?: { name?: string }) =>
-  typeof options?.name === 'string' ? `${key}:${options.name}` : key;
+  typeof options?.name === 'string' ? `${key}:${options.name}` : broadcastHints[key] ?? key;
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: translate }),
   initReactI18next: { type: '3rdParty', init: () => {} },
@@ -97,13 +103,18 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/components/new-chat/ModelSelector', () => ({
   ModelSelector: (props: React.ComponentProps<typeof import('@/components/new-chat/ModelSelector').ModelSelector>) => {
     mocks.lastModelSelectorProps = props as unknown as Record<string, unknown>;
-    const { modelId, deviceId, onModelChange, onUnifiedSelect, pluginEngines, modelGroups } = props;
+    const { modelId, deviceId, onModelChange, onUnifiedSelect, onProviderChange, pluginEngines, modelGroups } = props;
     return (
       <>
         <button type="button" onClick={() => onUnifiedSelect?.({
           engine: 'cc', providerId: 'remote-sub', modelId: 'remote-opus', fast: false,
           favoriteUid: null, agentDevice: { deviceId: 'linux', name: 'Linux' },
         })}>Select remote model</button>
+        <button type="button" onClick={() => onUnifiedSelect?.({
+          engine: 'codex', providerId: 'topic-source', modelId: 'custom-topic', fast: false,
+          favoriteUid: null,
+        })}>Select model without effort</button>
+        <button type="button" onClick={() => onProviderChange?.('topic-source', 'custom-topic', undefined)}>Switch provider without effort</button>
         {pluginEngines && (
           <button type="button" onClick={() => pluginEngines.onSelect({
             providerId: 'acp-plugin:antigravity:agy',
@@ -441,6 +452,16 @@ it('hides member invitation controls from ordinary members and on older servers'
   expect(screen.queryByRole('switch', { name: 'bots.groupChat.settings.allowMemberInvites' })).toBeNull();
   view.update({ ...group(true), supportsMemberInvites: false });
   expect(screen.queryByRole('switch', { name: 'bots.groupChat.settings.allowMemberInvites' })).toBeNull();
+});
+
+it('shows owners who @everyone reaches and how to mention all buddies separately', () => {
+  renderAt({ ...group(), supportsMemberMentionAll: true, allowMemberMentionAll: true,
+    supportsMentionAudiences: true, allowMentionAllBots: true,
+    members: group().members.map(member => ({ ...member, role: member.isSelf ? 'owner' : 'member' })),
+  }, 'manage');
+  const { all, allBots } = zhCN.bots.groupChat.mention;
+  expect(screen.getByText(new RegExp(`@${all} 只提醒人类成员`))).toBeTruthy();
+  expect(screen.getByText(new RegExp(`开启后，可在输入框的 @ 菜单中单独选择「${allBots}」`))).toBeTruthy();
 });
 
 it.each(['owner', 'admin'] as const)('lets a %s toggle member @everyone permission from default off', async role => {
@@ -1122,6 +1143,60 @@ it('renders full per-group companion controls and persists prompt, read-only pro
   }));
 });
 
+it('shows the named tools hint in the companion access editor', () => {
+  const data = group(true);
+  data.members[1] = { ...data.members[1]!, botId: 'unlisted', guestAccess: 'tools' };
+  renderAt(data, 'companion:bot');
+  expect(screen.getByRole('radio', { name: new RegExp(key('accessToolsTitle')) }).textContent)
+    .toContain(`${key('accessToolsHint')}:Partner`);
+});
+
+it('shows the tools disclosure before granting access from chat', async () => {
+  const data = group(true);
+  data.members[1] = { ...data.members[1]!, botId: 'unlisted' };
+  renderAt(data, 'companion:bot');
+  mocks.confirm.mockResolvedValueOnce(false);
+  await act(async () => fireEvent.click(screen.getByRole('radio', { name: new RegExp(key('accessToolsTitle')) })));
+  expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ description: key('toolsHint') }));
+});
+
+it.each([
+  ['readOnly', 'read-only-project'],
+  ['auto', 'auto'],
+  ['sameAsOwner', 'same-as-owner'],
+] as const)('shows the guest messaging limit in %s controls and any confirmation', async (choice, permission) => {
+  renderAt(group(true), 'companion:bot');
+  const prefix = key('botControls.guestPerm');
+  const radio = await screen.findByRole('radio', { name: new RegExp(`${prefix}.${choice}Title`) });
+  expect(radio.textContent).toContain(`${prefix}.${choice}Hint:Partner`);
+  if (permission !== 'read-only-project') {
+    await waitFor(() => expect((radio as HTMLButtonElement).disabled).toBe(false));
+    mocks.confirm.mockResolvedValueOnce(false);
+    await act(async () => { fireEvent.click(radio); });
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      description: `${key(`botControls.permissionConfirm.${permission}.description`)}:Partner`,
+    }));
+  }
+  for (const [locale, restriction] of [
+    [zhCN, '其他成员提问时，伙伴不能向其他任务发消息'],
+    [en, 'When other members ask, the buddy cannot send messages to other sessions'],
+  ] as const) {
+    const controls = locale.bots.groupChat.server.settings.botControls;
+    expect(controls.guestPerm[`${choice}Hint` as const]).toContain(restriction);
+    if (permission !== 'read-only-project') {
+      expect(controls.permissionConfirm[permission].description).toContain(restriction);
+    }
+  }
+});
+
+it.each(['toolsHint', 'accessToolsHint', 'ownedMemberAccessToolsHint', 'memberAccessToolsHint'] as const)(
+  'explains the guest task messaging restriction in %s',
+  hint => {
+    expect(zhCN.bots.groupChat.server.settings[hint]).toContain('其他成员提问时，伙伴不能向其他任务发消息');
+    expect(en.bots.groupChat.server.settings[hint]).toContain('When other members ask, the buddy cannot send messages to other sessions');
+  },
+);
+
 it('shows inline access hints for active personal companions with owner vs member wording while leaving assistant, paused, and human rows unchanged', () => {
   const data: BotGroupSummary = {
     ...group(true),
@@ -1552,6 +1627,100 @@ it('wires remote plugin engines and modelGroups in ChatGroupBotControls and avoi
             }),
           },
         },
+      },
+    })],
+  ));
+  mocks.hostLocations = undefined;
+  mocks.devicePluginEngines = new Map();
+});
+
+it('clears saved high effort when reselecting a model with no supported effort in group runtime settings', async () => {
+  mocks.groupBotSettingsGet.mockResolvedValueOnce({
+    settings: {
+      projectMode: 'follow', projectDir: null,
+      modelRoute: { agentKind: 'codex' as const, model: 'custom-topic', providerId: 'topic-source', effort: 'high' },
+      systemPrompt: '', allowGuestMemory: false, whoCanAsk: 'all', trustedMemberIds: [],
+      guestPermission: 'chat', idleGuestLimitEnabled: false, idleGuestLimitMax: 5,
+    },
+    runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: null },
+    effectiveProjectDir: null, availableProjects: [],
+  });
+  renderAt(group(true), 'companion:bot');
+  await screen.findByTestId('chat-group-bot-controls');
+  await waitFor(() => expect(mocks.groupBotSettingsGet).toHaveBeenCalled());
+
+  fireEvent.click(screen.getByRole('button', { name: 'Select model without effort' }));
+  await waitFor(() => expect(mocks.groupBotSettingsSet).toHaveBeenCalledWith({
+    groupId: 'room', botId: 'bot', patch: { modelRoute: expect.objectContaining({
+      agentKind: 'codex', model: 'custom-topic', providerId: 'topic-source', effort: null,
+    }) },
+  }));
+
+  mocks.groupBotSettingsSet.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: 'Switch provider without effort' }));
+  await waitFor(() => expect(mocks.groupBotSettingsSet).toHaveBeenCalledWith({
+    groupId: 'room', botId: 'bot', patch: { modelRoute: expect.objectContaining({
+      agentKind: 'codex', model: 'custom-topic', providerId: 'topic-source', effort: null,
+    }) },
+  }));
+});
+
+it('does not leak stale effort when picking a remote model group without an explicit effort', async () => {
+  const agyProviderId = 'acp-plugin:antigravity:agy';
+  let remoteState = {
+    settings: {
+      projectMode: 'follow' as const, projectDir: null as string | null, modelRoute: null as Record<string, unknown> | null,
+      systemPrompt: '', allowGuestMemory: false, whoCanAsk: 'all' as const, trustedMemberIds: [] as string[],
+      guestPermission: 'chat' as const, idleGuestLimitEnabled: false, idleGuestLimitMax: 5,
+    },
+    runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: null as string | null },
+    effectiveProjectDir: '/repos/filo', availableProjects: [{ path: '/repos/filo', name: 'filo' }],
+    botProfile: { agentKind: 'acp' as const, model: 'gemini-4-neon', providerId: agyProviderId, agentDeviceId: 'share:agy', effort: 'high' },
+    modelGroups: {
+      routes: [{
+        id: 'remote-smart', name: 'Studio Auto', strategy: 'order' as const,
+        candidates: [{ agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.4' }],
+      }],
+    },
+  };
+  const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+    if (channel === REMOTE_RESOURCE_MANIFEST_CHANNEL) {
+      return { collections: [{ id: 'teammates', actions: [{ id: BOT_SETTINGS_ACTION_ID }] }] };
+    }
+    const req = args[0] as { input?: { op?: string; args?: Record<string, unknown> } };
+    if (req.input?.op === 'caps') {
+      return { result: { ok: true, value: { version: 1, ops: ['caps', 'groupSettings.get', 'groupSettings.set', 'groupSettings.resumeGuests'] } } };
+    }
+    if (req.input?.op === 'groupSettings.get') return { result: { ok: true, value: remoteState } };
+    if (req.input?.op === 'groupSettings.set') {
+      const patch = (req.input?.args?.patch ?? {}) as Record<string, unknown>;
+      remoteState = { ...remoteState, settings: { ...remoteState.settings, ...patch } };
+      return { result: { ok: true, value: remoteState } };
+    }
+    throw new Error(`unexpected ${channel}`);
+  });
+  window.electronAPI.deviceLink = { invoke } as unknown as typeof window.electronAPI.deviceLink;
+  mocks.deviceList = [{ deviceId: 'mac-studio', name: 'Mac Studio', online: true, remoteControlEnabled: true, isSelf: false }];
+  mocks.cloudActors = [{ id: 'filo-actor', externalId: 'filo', homeDeviceId: 'mac-studio', online: true, name: 'Filo' }];
+  mocks.hostLocations = [];
+  mocks.devicePluginEngines = new Map();
+  const data: BotGroupSummary = {
+    ...group(true),
+    members: [
+      { actorId: 'me', botId: 'me', actorKind: 'human', isSelf: true, name: 'Owner', role: 'owner', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'filo-actor', botId: 'filo-actor', actorKind: 'bot', isOwned: true, homeDeviceId: 'mac-studio', name: 'Filo', role: 'member', status: 'active', avatar: '', avatarColor: '', guestAccess: 'chat', accessRevision: 2 },
+    ],
+  };
+  renderAt(data, 'companion:filo-actor');
+  await screen.findByTestId('chat-group-bot-controls');
+  fireEvent.click(screen.getByRole('button', { name: 'Select model group' }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith(
+    'mac-studio',
+    REMOTE_RESOURCE_INVOKE_CHANNEL,
+    [expect.objectContaining({
+      input: {
+        v: 1, op: 'groupSettings.set',
+        args: { groupId: data.id, patch: { modelRoute: expect.objectContaining({ modelGroup: 'remote-smart', effort: null }) } },
       },
     })],
   ));

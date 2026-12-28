@@ -21,6 +21,7 @@ export function useAwayGuardSetting() {
   const [imageBusy, setImageBusy] = useState(false);
   const mounted = useRef(false);
   const generation = useRef(0);
+  const appearanceRevision = useRef(0);
   const supported = ['darwin', 'linux'].includes(window.electronAPI?.platform ?? '');
 
   const applyState = useCallback((next: AwayGuardState) => {
@@ -52,6 +53,7 @@ export function useAwayGuardSetting() {
     return () => {
       mounted.current = false;
       ++generation.current;
+      ++appearanceRevision.current;
       window.removeEventListener('focus', refresh);
     };
   }, [supported, refresh]);
@@ -60,21 +62,23 @@ export function useAwayGuardSetting() {
     async (
       write: () => Promise<AwayGuardState>,
       errorKey: (error: unknown) => string = () => 'settings.windowBehavior.awayGuard.saveFailed',
-    ) => {
+    ): Promise<AwayGuardState | null> => {
       const current = ++generation.current;
       try {
         const next = await write();
-        if (!mounted.current) return;
+        if (!mounted.current) return null;
         if (generation.current === current) {
           applyState(next);
         } else {
           void refresh();
         }
+        return next;
       } catch (error) {
         if (mounted.current) {
           toast.error(t(errorKey(error)));
           void refresh();
         }
+        return null;
       }
     },
     [applyState, refresh, t],
@@ -82,6 +86,7 @@ export function useAwayGuardSetting() {
 
   const setEnabled = useCallback(
     async (enabled: boolean) => {
+      ++appearanceRevision.current;
       setBusy(true);
       try {
         await save(() => window.electronAPI.windowBehavior.setAwayGuardEnabled(enabled));
@@ -95,12 +100,8 @@ export function useAwayGuardSetting() {
     (seconds: AwayGuardDelaySeconds | null) => save(() => window.electronAPI.windowBehavior.setAwayGuardDelay(seconds)),
     [save],
   );
-  const setAppearance = useCallback(
-    (appearance: AwayGuardAppearance) =>
-      save(() => window.electronAPI.windowBehavior.setAwayGuardAppearance(appearance)),
-    [save],
-  );
   const chooseImage = useCallback(async () => {
+    ++appearanceRevision.current;
     setImageBusy(true);
     try {
       await save(
@@ -114,7 +115,19 @@ export function useAwayGuardSetting() {
       if (mounted.current) setImageBusy(false);
     }
   }, [save]);
+  const setAppearance = useCallback(
+    async (appearance: AwayGuardAppearance) => {
+      const revision = ++appearanceRevision.current;
+      const next = await save(() => window.electronAPI.windowBehavior.setAwayGuardAppearance(appearance));
+      if (revision !== appearanceRevision.current) return;
+      if (appearance === 'custom' && next && next.appearance !== 'custom' && !next.customImageDataUrl) {
+        await chooseImage();
+      }
+    },
+    [chooseImage, save],
+  );
   const clearImage = useCallback(async () => {
+    ++appearanceRevision.current;
     setImageBusy(true);
     try {
       await save(() => window.electronAPI.windowBehavior.clearAwayGuardCustomImage());

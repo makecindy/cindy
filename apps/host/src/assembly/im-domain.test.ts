@@ -51,6 +51,7 @@ function officialPorts(admission: ReturnType<typeof lease> | null) {
     requireCompanion: () => companionCheck.opened,
     registerProject: () => registration.opened,
     syncProjectWorkspaces: async () => { calls.push('syncProjectWorkspaces'); },
+    removeProjectFromIm: async () => { calls.push('removeProjectFromIm'); },
     broadcast: () => calls.push('broadcast'),
   } as unknown as ImOfficialPorts;
   const releaseToNewLease = () => {
@@ -103,12 +104,12 @@ function personalPorts(admission: ReturnType<typeof lease> | null, withLiveTrans
   return { ports, calls, archive, runtime };
 }
 
-test('the 60 IM keys split into 30 core keys served by the Host and 30 paused advanced keys, with no overlap', () => {
+test('the 61 IM keys split into 31 core keys served by the Host and 30 paused advanced keys, with no overlap', () => {
   const core = [...IM_OFFICIAL_CHANNELS, ...IM_PERSONAL_CHANNELS];
   const cold = [...IM_COLD_SETTING_READS, ...IM_COLD_SETTING_WRITES];
-  assert.equal(new Set(core).size, 30);
+  assert.equal(new Set(core).size, 31);
   assert.equal(new Set(cold).size, 30);
-  assert.equal(new Set([...core, ...cold]).size, 60);
+  assert.equal(new Set([...core, ...cold]).size, 61);
 });
 
 test('every core IM key refuses before touching settings while Desktop still owns the profile', async () => {

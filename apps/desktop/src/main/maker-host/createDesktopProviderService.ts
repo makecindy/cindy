@@ -34,6 +34,7 @@ import {
   readCreatedSubscriptionProviders,
   readCreatedSubscriptionProvidersIfReadable,
   readMergedProviderAccount,
+  detachMissingProviders,
   restoreAutoMergedLegacyCodexAccounts,
   resolveSubscriptionPoolProvider,
 } from '../subscription-accounts/placement.js';
@@ -48,6 +49,7 @@ import {
   parseCatalog,
   isModelDisabled,
   isProviderDisabled,
+  runtimeCustomProviderId,
   storedCustomProviderId,
   xaiAccountKey,
   type Catalog,
@@ -426,6 +428,7 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
         await loadXaiModelsFromDiskCache();
         void refreshXaiModelsFromHttp();
         void refreshOpenAiMediaModels();
+        warmPiGoogleAiUltraCatalog();
         activeLoaded = true;
         return catalog;
       })
@@ -721,6 +724,9 @@ export async function refreshCustomProvidersIntoCatalog(
           isCurrent,
         },
       );
+      await detachMissingProviders(new Set(next.map(config => runtimeCustomProviderId(config.id))), () => {
+        if (!isCurrent()) throw new Error('Provider list changed');
+      });
     } catch {
       log.warn('restoring pooled subscription accounts did not complete');
     }
@@ -1105,8 +1111,16 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
       },
       xai: () => hasGrokOAuthLogin(),
     },
-    genericOAuthConnected: (providerId) => providerId === PI_GOOGLE_AI_ULTRA_PROVIDER
-      ? !!piGoogleAiUltraAuthFile() : hasGenericOAuthLogin(storedCustomProviderId(providerId)),
+    genericOAuthConnected: (providerId, options) => {
+      if (providerId !== PI_GOOGLE_AI_ULTRA_PROVIDER) {
+        return hasGenericOAuthLogin(storedCustomProviderId(providerId));
+      }
+      const connected = !!piGoogleAiUltraAuthFile();
+      if (connected && options?.allowSideEffects && !options.snapshotOnly) {
+        warmPiGoogleAiUltraCatalog();
+      }
+      return connected;
+    },
     codexAccountConnected: (providerId, options) => resolveSubscriptionPoolProvider(providerId)
       ? hasConnectedSubscriptionPool(providerId, options) : codexAccountState(providerId).authenticated,
     subscriptionPoolConnected: hasConnectedSubscriptionPool,
@@ -1178,7 +1192,7 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
             readModelDisableOverrides(),
           )
             .filter((model) =>
-              (['image.generate', 'image.edit', 'video.generate', 'video.image_to_video'] as const).some(
+              (['image.generate', 'image.edit', 'video.generate', 'video.image_to_video', 'video.draft_to_video'] as const).some(
                 (capability) =>
                   isMediaModelExecutable(
                     model.id,
