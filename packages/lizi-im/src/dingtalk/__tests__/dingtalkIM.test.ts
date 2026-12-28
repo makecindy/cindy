@@ -1578,7 +1578,7 @@ describe("DingTalkIM rich output", () => {
         const full = `cat <<E\n\`\`\`\n**a** \`b\` ${"x".repeat(1500)}\nE`;
         await im.sendInteractiveCard(lane, cardSpec(full), opts);
         expect(api.sent()).toEqual([expect.objectContaining({
-          ...recipient, msgKey: "sampleText", msgParam: { content: `Run command?\n\n${full}` },
+          ...recipient, msgKey: "sampleText", msgParam: { content: expect.stringMatching(/^\[[0-9A-F]{4}\] Run command\?\n\ncat <<E/) },
         })]);
         expect(api.cards("instances/createAndDeliver")).toEqual([
           expect.objectContaining({ openSpaceId: `dtv1.card//${space}` }),
@@ -1586,6 +1586,48 @@ describe("DingTalkIM rich output", () => {
         const urls = api.calls.map((call) => call.url);
         expect(urls.findIndex((url) => /batchSend|groupMessages/.test(url)))
           .toBeLessThan(urls.indexOf(`${CARD_URL}instances/createAndDeliver`));
+        expect(String(api.sent()[0]!.msgParam.content).endsWith(full)).toBe(true);
+      } finally { await im.dispose(); }
+    });
+
+    it.each([[1500, undefined], [5000, undefined], [1500, null]])("两个超长授权交错发送时, 每张卡片都和自己的完整命令写同一个编号 %#", async (length, question) => {
+      const api = richApi();
+      let release = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let posts = 0;
+      const fetcher: typeof fetch = async (input, init) => {
+        const response = await api.fetcher(input, init);
+        if (String(input).endsWith("/oToMessages/batchSend") && (posts += 1) === 1) await held;
+        return response;
+      };
+      const im = await setup({ ...api, fetcher: fetcher as typeof api.fetcher }, question as null | undefined);
+      try {
+        const send = (name: string) => im.sendInteractiveCard("g/cid-1", {
+          ...cardSpec("x".repeat(length) + name), title: name,
+        }, { deliverToOwnerDm: true });
+        const first = send("A");
+        await vi.waitFor(() => expect(posts).toBe(1));
+        const second = await send("B");
+        release();
+        const { messageId } = await first;
+        const files = api.fetcher.mock.calls.map(([, init]) => init?.body)
+          .filter((body) => body instanceof FormData).map((body) => (body as FormData).get("media") as File);
+        const complete = new Map(await Promise.all(files.map(async (file) => [file.name, await file.text()] as const)));
+        const texts = api.sent().map((body) => String(body.msgParam.content ?? body.msgParam.text ?? ""));
+        const titles = question === null
+          ? texts.flatMap((text) => /^\*\*(\[.+)\*\*/.exec(text)?.[1] ?? [])
+          : api.cards("instances/createAndDeliver").map((body) => String(paramMap(body).question_title));
+        expect(titles.map((title) => title.slice(-1))).toEqual(["B", "A"]);
+        for (const title of titles) {
+          const reference = /^\[([0-9A-F]{4})\] /.exec(title)![1];
+          const full = complete.get(`cindy-approval-${reference}.txt`) ?? texts.find((text) => text.startsWith(`${title}\n\nx`));
+          expect(full?.endsWith(`x${title.slice(-1)}`)).toBe(true);
+        }
+        if (question === undefined) {
+          await im.updateInteractiveCard(messageId, { title: "A", body: "Allowed", buttons: [] });
+          expect(paramMap(api.cards("instances").at(-1)).question_title).toBe(titles[1]);
+        }
+        expect(second.messageId).not.toBe(messageId);
       } finally { await im.dispose(); }
     });
 

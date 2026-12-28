@@ -1154,10 +1154,11 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         body: notice.length > 0 ? `${notice}\n\n${spec.body}` : spec.body,
       };
       const ownerUserId = this.ownerUserId;
-      const assertLive = await this.sendCompleteCommand({ chat_id: ownerUserId }, ownerSpec);
+      const { assertLive, completeId } = await this.sendCompleteCommand({ chat_id: ownerUserId }, ownerSpec);
       const { html, replyMarkup } = buildCardPayload(ownerSpec);
       const sent = await this.callSend<TgMessage>('sendMessage', {
         chat_id: ownerUserId,
+        ...(completeId ? { reply_parameters: { message_id: completeId } } : {}),
         text: html,
         parse_mode: 'HTML',
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
@@ -1171,9 +1172,11 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     }
     this.claimTurnReplyTargetIfIdle(userId);
     const target = this.targetOf(userId);
-    const assertLive = await this.sendCompleteCommand(target, spec);
+    const { assertLive, completeId } = await this.sendCompleteCommand(target, spec);
     const { html, replyMarkup } = buildCardPayload(spec);
-    const { params: replyParams, lease } = this.leaseReplyTarget(userId);
+    const { params: replyParams, lease } = completeId
+      ? { params: { reply_parameters: { message_id: completeId } }, lease: null }
+      : this.leaseReplyTarget(userId);
     const sent = await this.callSend<TgMessage>('sendMessage', {
       ...target,
       ...replyParams,
@@ -1193,10 +1196,10 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private async sendCompleteCommand(
     target: { chat_id: string; message_thread_id?: number },
     spec: InteractiveCardSpec,
-  ): Promise<() => void> {
+  ): Promise<{ assertLive: () => void; completeId?: number }> {
     const assertLive = this.captureOutboundGuard();
     const complete = buildCompleteCommand(spec);
-    if (!complete) return assertLive;
+    if (!complete) return { assertLive };
     let sent: TgMessage;
     if ('html' in complete) {
       sent = await this.callSend<TgMessage>('sendMessage', {
@@ -1211,8 +1214,9 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       form.set('document', new Blob([complete.fileText], { type: 'text/plain' }), COMPLETE_COMMAND_FILENAME);
       sent = await this.requireApi().callForm<TgMessage>('sendDocument', form);
     }
+    if (!sent.message_id) throw new Error('telegram complete command has no message id');
     this.trackOwnMessageId(String(sent.chat.id), String(sent.message_id));
-    return assertLive;
+    return { assertLive, completeId: sent.message_id };
   }
 
   async updateInteractiveCard(messageId: string, spec: InteractiveCardSpec, opts?: { questionRespondentId?: string; questionClosed?: boolean }): Promise<void> {

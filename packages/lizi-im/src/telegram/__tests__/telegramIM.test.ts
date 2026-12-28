@@ -940,6 +940,48 @@ describe('TelegramIM', () => {
     });
 
     it.each([
+      ['call', 1500],
+      ['callForm', 9000],
+    ] as const)('两个超长授权交错发送时, 每张卡片都回复自己的完整命令 %s', async (method, length) => {
+      await connectQuietly();
+      const posted = new Map<number, Record<string, unknown>>();
+      let release = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      for (const name of ['call', 'callForm'] as const) {
+        const post = api[name].bind(api) as (...args: unknown[]) => Promise<TgMessage>;
+        vi.spyOn(api, name).mockImplementation((async (...args: unknown[]) => {
+          const sent = await post(...args);
+          if (!/^send(Message|Document)$/.test(String(args[0]))) return sent;
+          posted.set(sent.message_id, args[1] instanceof FormData ? Object.fromEntries(args[1].entries()) : args[1] as Record<string, unknown>);
+          if (name === method && posted.size === 1) await held;
+          return sent;
+        }) as never);
+      }
+      const send = (name: string) => im.sendInteractiveCard('g/-100200/77', {
+        ...cardSpec('x'.repeat(length) + name), title: name,
+      }, { deliverToOwnerDm: true });
+      const first = send('A');
+      await send('B');
+      release();
+      await first;
+      const cards = [...posted.values()].filter((params) => params.reply_markup);
+      expect(cards.map((params) => String(params.text).slice(0, 8))).toEqual(['<b>B</b>', '<b>A</b>']);
+      for (const [card, name] of [[cards[0], 'B'], [cards[1], 'A']] as const) {
+        const { message_id: id } = card.reply_parameters as { message_id: number };
+        const complete = posted.get(id)!;
+        const text = complete.document ? await (complete.document as File).text() : stripTelegramHtmlTags(String(complete.text));
+        expect(text.endsWith(`x${name}`)).toBe(true);
+      }
+    });
+
+    it('拿不到完整命令的消息编号时不发卡片', async () => {
+      await connectQuietly();
+      vi.spyOn(api, 'callForm').mockResolvedValueOnce({ chat: { id: 111 } } as never);
+      await expect(im.sendInteractiveCard(OWNER_ID, cardSpec('x'.repeat(9000)))).rejects.toThrow();
+      expect(sends()).toEqual([]);
+    });
+
+    it.each([
       ['sendMessage', 1500],
       ['sendDocument', 9000],
     ])('%s 没发出去时不发卡片', async (method, length) => {

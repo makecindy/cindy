@@ -5,7 +5,7 @@ import type {
 
 import type { InteractiveCardButton, InteractiveCardSpec } from '../types.js';
 import { tt } from '../transportText.js';
-import { FENCE, splitVerbatim } from '../verbatim.js';
+import { commandReference, FENCE, splitVerbatim, withCommandReference } from '../verbatim.js';
 import { WECOM_MAX_MESSAGE_BYTES } from './codec.js';
 
 export const WECOM_CARD_MAX_BUTTONS = 6;
@@ -77,16 +77,18 @@ export function stripMarkdownForWecomCard(source: string): string {
 }
 
 function verbatimCompanion(
+  reference: string,
   before: string,
   full: string,
 ): Pick<BuiltWecomCard, 'longBodyMarkdown' | 'verbatimFileText'> {
-  const prose = before.trim();
-  const markdown = [prose, FENCE, full, FENCE].filter(Boolean).join('\n');
+  const note = before.trim();
+  const prose = [`[${reference}]`, note].filter(Boolean).join('\n');
+  const markdown = [prose, FENCE, full, FENCE].join('\n');
   if (![prose, full].some((part) => part.includes(FENCE)) &&
     Buffer.byteLength(markdown, 'utf8') <= WECOM_MAX_MESSAGE_BYTES) {
     return { longBodyMarkdown: markdown };
   }
-  return { ...(prose ? { longBodyMarkdown: prose } : {}), verbatimFileText: full };
+  return { ...(note ? { longBodyMarkdown: prose } : {}), verbatimFileText: full };
 }
 
 function truncateLine(text: string, maxChars: number): string {
@@ -265,10 +267,15 @@ export function buildWecomTemplateCard(
   const companionMarkdown = bodyForCard.length > bodyQuoteLimit
     ? markdownBody
     : longBodyMarkdown;
-  const companion = verbatim && spec.verbatim
-    ? bodyForCard === subTitle && spec.verbatim.full === spec.verbatim.text
-      ? {}
-      : verbatimCompanion(verbatim.before, spec.verbatim.full)
-    : companionMarkdown ? { longBodyMarkdown: companionMarkdown } : {};
+  if (verbatim && spec.verbatim) {
+    if (bodyForCard === subTitle && spec.verbatim.full === spec.verbatim.text) return { card, page, totalPages };
+    const reference = commandReference(taskId);
+    card.main_title = {
+      ...card.main_title,
+      title: truncateLine(withCommandReference(resolvedTitle, reference), MAX_TITLE_CHARS),
+    };
+    return { card, page, totalPages, ...verbatimCompanion(reference, verbatim.before, spec.verbatim.full) };
+  }
+  const companion = companionMarkdown ? { longBodyMarkdown: companionMarkdown } : {};
   return { card, page, totalPages, ...companion };
 }

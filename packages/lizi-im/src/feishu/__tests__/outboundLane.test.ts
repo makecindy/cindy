@@ -592,29 +592,66 @@ describe('feishu outbound lane routing', () => {
     ])('先把完整命令发到机器人所属用户的私聊 %#', async (full) => {
       outbound.pushReplyAnchor('g/oc_g', 'om_t');
       await outbound.sendInteractive('g/oc_g', cardSpec(full), { deliverToOwnerDm: true, ownerDmNote: 'From group' });
-      const sent = larkMocks.create.mock.calls.map(messageOf);
-      expect(sent.map((m) => m.receive_id)).toEqual(['ou_owner', 'ou_owner']);
+      const sent = [...larkMocks.create.mock.calls, ...larkMocks.reply.mock.calls].map(messageOf);
+      expect(sent.map((m) => m.receive_id)).toEqual(['ou_owner', undefined]);
       const complete = JSON.parse(sent[0]!.content) as { elements: Array<{ tag: string; text?: { content: string } }> };
       expect(complete.elements.some((el) => el.text?.content.includes(full))).toBe(true);
       expect(complete.elements.some((el) => el.tag === 'action')).toBe(false);
       expect(sent[1]!.content).toContain('"action"');
-      expect(larkMocks.reply).not.toHaveBeenCalled();
+      expect(larkMocks.reply.mock.calls[0]![0].path).toEqual({ message_id: 'om_created' });
+    });
+
+    it('两个超长授权交错发送时, 每张卡片都回复自己的完整命令', async () => {
+      const complete = new Map<string, string>();
+      let release = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const post = larkMocks.create.getMockImplementation()!;
+      larkMocks.create.mockImplementation(async (payload) => {
+        const id = `om_full_${complete.size}`;
+        complete.set(id, payload.data.content);
+        if (complete.size === 1) await held;
+        return { data: { message_id: id } };
+      });
+      const send = (name: string) => outbound.sendInteractive('g/oc_g', {
+        ...cardSpec('x'.repeat(1500) + name), title: name,
+      }, { deliverToOwnerDm: true });
+      try {
+        const first = send('A');
+        await send('B');
+        release();
+        await first;
+      } finally { larkMocks.create.mockImplementation(post); }
+      const cards = larkMocks.reply.mock.calls.map(([payload]) => payload as { path: { message_id: string }; data: { content: string } });
+      expect(cards).toHaveLength(2);
+      for (const [card, name] of [[cards[0]!, 'B'], [cards[1]!, 'A']] as const) {
+        expect(card.data.content).toContain(`**${name}**`);
+        expect(complete.get(card.path.message_id)).toContain(`x${name}`);
+      }
     });
 
     it('话题里的卡片, 完整命令发到同一个话题', async () => {
       outbound.pushReplyAnchor('g/oc_g/omt_t1', 'om_t');
       await outbound.sendInteractive('g/oc_g/omt_t1', cardSpec('x'.repeat(1500)));
-      expect(larkMocks.reply).toHaveBeenCalledTimes(2);
-      for (const [payload] of larkMocks.reply.mock.calls) expect(payload.path).toEqual({ message_id: 'om_t' });
+      expect(larkMocks.reply.mock.calls.map(([payload]) => payload)).toMatchObject(
+        ['om_t', 'om_replied'].map((message_id) => ({ path: { message_id } })),
+      );
       expect(larkMocks.create).not.toHaveBeenCalled();
+    });
+
+    it('私聊话题里的卡片回复完整命令时留在同一个话题', async () => {
+      await outbound.sendInteractive('ou_owner', cardSpec('x'.repeat(1500)), { threadTs: 'feishu-root:om_root:oc_dm' });
+      expect(larkMocks.reply.mock.calls.map(([payload]) => payload)).toMatchObject(
+        ['om_root', 'om_replied'].map((message_id) => ({ path: { message_id }, data: { reply_in_thread: true } })),
+      );
     });
 
     it('一张卡片放不下时发文件', async () => {
       const full = '长'.repeat(20_000);
       await outbound.sendInteractive('g/oc_g', cardSpec(full), { deliverToOwnerDm: true });
       expect(larkMocks.createFile.mock.calls[0]![0].data.file.toString('utf8')).toBe(full);
-      expect(larkMocks.create.mock.calls.map(messageOf).map((m) => [m.receive_id, m.msg_type])).toEqual([
-        ['ou_owner', 'file'], ['ou_owner', 'interactive'],
+      expect(larkMocks.create.mock.calls.map(messageOf).map((m) => [m.receive_id, m.msg_type])).toEqual([['ou_owner', 'file']]);
+      expect(larkMocks.reply.mock.calls.map(([payload]) => payload)).toMatchObject([
+        { path: { message_id: 'om_created' }, data: { msg_type: 'interactive' } },
       ]);
     });
 

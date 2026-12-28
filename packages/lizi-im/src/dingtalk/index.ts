@@ -17,7 +17,7 @@ import { sendTextChunks } from "../sendTextChunks.js";
 import { splitMarkdownForCards } from "../feishu/cardSplit.js";
 import type { ImFinalOutput, RichChannelIM } from "../channelIM.js";
 import { tt } from "../transportText.js";
-import { COMPLETE_COMMAND_FILENAME } from "../verbatim.js";
+import { commandReference, referencedCommandFilename, withCommandReference } from "../verbatim.js";
 import type {
   IMAttachment,
   IMCardActionEvent,
@@ -151,6 +151,7 @@ interface CardRecord {
   target: DingTalkOutboundTarget;
   questionId: string | null;
   ownerDmNote: string | null;
+  commandReference: string | null;
   deliveredToOwnerDm: boolean;
   questionRespondentId: string | null;
   spec: InteractiveCardSpec;
@@ -442,13 +443,15 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     const deliveredToOwnerDm = Boolean(opts?.deliverToOwnerDm && lane && this.ownerUserId);
     const replyLane = deliveredToOwnerDm ? this.ownerUserId : userId;
     const ownerDmNote = deliveredToOwnerDm && opts?.ownerDmNote?.trim() ? opts.ownerDmNote.trim() : null;
-    const visible = withOwnerDmNote(spec, ownerDmNote);
+    const reference = spec.verbatim && spec.verbatim.full !== spec.verbatim.text ? commandReference(randomUUID()) : null;
+    const visible = withCardContext(spec, ownerDmNote, reference);
     const record: Omit<CardRecord, "mode" | "questionId"> = {
       lane: userId,
       replyLane,
       chatId: lane?.conversationId ?? userId,
       target: this.resolveTarget(replyLane),
       ownerDmNote,
+      commandReference: reference,
       deliveredToOwnerDm,
       questionRespondentId: opts?.questionRespondentId?.trim() || null,
       spec: visible,
@@ -458,7 +461,7 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     const assertDelivery = () => {
       if (this.api !== api || this.ownerUserId !== ownerUserId) throw new Error("DINGTALK_NOT_CONNECTED");
     };
-    await this.sendCompleteCommand(api, record.target, visible, assertDelivery);
+    if (reference) await this.sendCompleteCommand(api, record.target, visible, reference, assertDelivery);
     const options = cardChoiceOptions(visible);
     let bodySent = false;
     if (visible.buttons.length > 0 && options && this.templates.question && !this.cardsUnavailable) {
@@ -517,7 +520,7 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     const api = this.api;
     if (!record || !api) return;
     const previous = record.spec;
-    const visible = withOwnerDmNote(spec, record.ownerDmNote);
+    const visible = withCardContext(spec, record.ownerDmNote, record.commandReference);
     record.spec = visible;
     if (opts?.questionRespondentId !== undefined) {
       record.questionRespondentId = opts.questionRespondentId.trim() || null;
@@ -859,16 +862,18 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     api: DingTalkApiClient,
     target: DingTalkOutboundTarget,
     { title, verbatim }: InteractiveCardSpec,
+    reference: string,
     assertDelivery: () => void,
   ): Promise<void> {
-    if (!verbatim || verbatim.full === verbatim.text) return;
+    if (!verbatim) return;
     const text = [title?.trim(), verbatim.full].filter(Boolean).join("\n\n");
     if (text.length <= OUTBOUND_CHUNK_SIZE) {
       await api.sendText(target, text, assertDelivery);
     } else {
       const bytes = Buffer.from(verbatim.full, "utf8");
-      const mediaId = withMediaPrefix(await api.uploadMedia("file", bytes, COMPLETE_COMMAND_FILENAME, "text/plain"));
-      await api.sendMessage(target, "sampleFile", { mediaId, fileName: COMPLETE_COMMAND_FILENAME, fileType: "txt" }, assertDelivery);
+      const fileName = referencedCommandFilename(reference);
+      const mediaId = withMediaPrefix(await api.uploadMedia("file", bytes, fileName, "text/plain"));
+      await api.sendMessage(target, "sampleFile", { mediaId, fileName, fileType: "txt" }, assertDelivery);
     }
     assertDelivery();
   }
@@ -1738,8 +1743,12 @@ function withMediaPrefix(mediaId: string): string {
   return mediaId.startsWith("@") ? mediaId : `@${mediaId}`;
 }
 
-function withOwnerDmNote(spec: InteractiveCardSpec, note: string | null): InteractiveCardSpec {
-  return note ? { ...spec, body: `${note}\n\n${spec.body}` } : spec;
+function withCardContext(spec: InteractiveCardSpec, note: string | null, reference: string | null): InteractiveCardSpec {
+  return {
+    ...spec,
+    ...(note ? { body: `${note}\n\n${spec.body}` } : {}),
+    ...(reference ? { title: withCommandReference(spec.title, reference) } : {}),
+  };
 }
 
 function cardContent(markdown: string): string {

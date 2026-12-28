@@ -1372,10 +1372,14 @@ async function sendCardWithCompleteCommand(
   spec: InteractiveCardSpec,
   assertCurrent: () => void,
 ): Promise<{ messageId: string }> {
+  let cardTarget = target;
   if (spec.verbatim && spec.verbatim.full !== spec.verbatim.text) {
-    await sendCompleteCommand(target, spec, spec.verbatim.full, assertCurrent);
+    const messageId = await sendCompleteCommand(target, spec, spec.verbatim.full, assertCurrent);
+    cardTarget = target.kind === 'reply'
+      ? { ...target, messageId, replyInThread: target.replyInThread && (target.requireThread || threadReplyAllowed(target.messageId)) }
+      : replyTarget(messageId, false);
   }
-  return createMessage(target, 'interactive', JSON.stringify(buildInteractiveCardV1(spec)), undefined, assertCurrent);
+  return createMessage(cardTarget, 'interactive', JSON.stringify(buildInteractiveCardV1(spec)), undefined, assertCurrent);
 }
 
 async function sendCompleteCommand(
@@ -1383,17 +1387,19 @@ async function sendCompleteCommand(
   spec: InteractiveCardSpec,
   full: string,
   assertCurrent: () => void,
-): Promise<void> {
+): Promise<string> {
   const card = buildInteractiveCardV1(completeCommandSpec(spec, full));
   if (cardRequestBytes(card) <= FEISHU_CARD_REQUEST_MAX_BYTES) {
-    await createMessage(target, 'interactive', JSON.stringify(card), undefined, assertCurrent);
-    return;
+    return (await createMessage(target, 'interactive', JSON.stringify(card), undefined, assertCurrent)).messageId;
   }
   const bytes = Buffer.from(full, 'utf8');
   const sent = await sendFileSourceToTarget(ensureClient(), target, {
     absPath: COMPLETE_COMMAND_FILENAME, size: bytes.length, createReadStream: () => bytes, assertCurrent,
   }, undefined, undefined, true);
-  if (!sent.ok) throw new Error(`[feishu/outbound] complete command not sent: ${sent.reason}`);
+  if (!sent.ok || !sent.messageId) {
+    throw new Error(`[feishu/outbound] complete command not sent: ${sent.reason ?? 'NO_MESSAGE_ID'}`);
+  }
+  return sent.messageId;
 }
 
 export async function sendInteractive(
