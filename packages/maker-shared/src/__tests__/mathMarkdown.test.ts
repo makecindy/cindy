@@ -722,6 +722,39 @@ describe('行内公式排版命令不再漏成正文(#27779)', () => {
   });
 });
 
+describe('命令参数不丢结构(#27779 review)', () => {
+  const inline = (latex: string) => tokenizeInlineMath(latex).map((s) => s.text).join('');
+
+  it.each([
+    ['boxed 参数里的下标不被压成相邻字母', '\\boxed{x_i}', '[xᵢ]'],
+    ['textcolor 参数里的下标不被压成相邻字母', '\\textcolor{red}{x_i}', 'xᵢ'],
+  ])('%s', (_label, source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
+  it.each([
+    ['boxed 里的字面量花括号不被吃掉', '\\boxed{\\{1,2\\}}', '[{1,2}]'],
+    ['textcolor 里的字面量花括号不被吃掉', '\\textcolor{red}{\\{x\\}}', '{x}'],
+  ])('%s', (_label, source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
+  it.each([
+    ['否定整除 not mid', '\\not\\mid', '∤'],
+    ['否定平行 not parallel', '\\not\\parallel', '∦'],
+  ])('%s 用对应的否定符', (_label, source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
+  it('畸形输入不会把分享预览卡住', () => {
+    const malformed = `${'\\boxed'.repeat(24)}{x}`;
+    expect(latexToUnicodeApproximation(malformed)).toContain('x');
+  });
+});
+
 describe('properties from fix history', () => {
   const B = '\\';
   const atom = fc.constantFrom(

@@ -667,7 +667,7 @@ const LATEX_NEGATED_SYMBOLS: Record<string, string> = {
   '=': '≠', '<': '≮', '>': '≯',
   in: '∉', ni: '∌', subset: '⊄', supset: '⊅', subseteq: '⊈', supseteq: '⊉',
   equiv: '≢', approx: '≉', le: '≰', leq: '≰', ge: '≱', geq: '≱',
-  sim: '≁', mid: '⋡', parallel: '⋪',
+  sim: '≁', mid: '∤', parallel: '∦',
 };
 
 const LATEX_ENV_DELIMITERS: Record<string, [string, string]> = {
@@ -851,7 +851,7 @@ function replaceLatexStructures(source: string, depth: number): string {
       for (let index = 0; index < renderer.arity; index += 1) {
         const arg = readArg(cursor, nesting);
         if (!arg) break;
-        args.push(flattenLatex(replaceLatexStructures(arg.text, nesting + 1)));
+        if (!scanOnly) args.push(replaceLatexStructures(arg.text, nesting + 1));
         cursor = arg.end;
       }
       if (scanOnly) return remember({ text: source.slice(start, cursor), end: cursor });
@@ -975,6 +975,12 @@ function isAlreadyWrappedAtom(text: string): boolean {
 
 function segmentsPlainText(segments: readonly InlineMathSegment[]): string {
   return segments.map((s) => s.text).join('');
+}
+
+function flattenedArgText(segments: readonly InlineMathSegment[]): string {
+  return segments
+    .map((seg) => (seg.kind === 'sub' ? mapAllChars(seg.text, SUBSCRIPT_MAP) ?? seg.text : seg.text))
+    .join('');
 }
 
 function formatScriptBoundaryText(segments: readonly InlineMathSegment[]): string {
@@ -1173,7 +1179,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
         for (let index = 0; index < renderer.arity; index += 1) {
           const arg = readArg(cursor, depth);
           if (!arg) break;
-          args.push(segmentsPlainText(tokenizeInlineMathRange(arg.text, upright, depth + 1)));
+          args.push(flattenedArgText(tokenizeInlineMathRange(arg.text, upright, depth + 1)));
           cursor = arg.end;
         }
         if (args.length > 0 || renderer.arity === 0) {
