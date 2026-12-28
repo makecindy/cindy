@@ -15,7 +15,7 @@ import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb
 import { codexImportedThreadModelProviderId } from '../../../../desktop/src/main/maker-host/codex-credential-switch.js';
 import { createCodexLocalSessions } from '../../../../desktop/src/main/maker-host/codexLocalSessionsCore.js';
 import { resolveDefaultScheduleRouteFromProviders } from '../../../../desktop/src/main/maker-host/schedulerModelRouteCore.js';
-import { listPluginEngineViews } from '../../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViewsForAdmission } from '../../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { readAtResourceRootGrants } from '../../../../desktop/src/main/projectDirectoryStore.js';
 import { importJob } from '../../../../desktop/src/main/session-import/executor.js';
 import { importExecution, type ImportRuntime } from '../../../../desktop/src/main/session-import/sessionImportOwnership.js';
@@ -228,7 +228,7 @@ export function createHostSessionImportRuntime(ports: Ports) {
   }
 
   const runtime = createSessionImportRuntimeCore({
-    listPluginEngineViews,
+    listPluginEngineViews: listPluginEngineViewsForAdmission,
     preferred: route,
     fallback: route,
     codex() { check(); return codex; },

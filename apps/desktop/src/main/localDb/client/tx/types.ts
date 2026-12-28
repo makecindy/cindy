@@ -214,6 +214,7 @@ export interface EmbeddingCommitArgs {
 }
 
 export interface EmbeddingRecordFailuresArgs {
+  offline?: boolean;
   jobs: Array<{ rowid: number; attempts: number }>;
   errMsg: string;
   now: number;
@@ -1362,6 +1363,12 @@ export type SkillUsageApplyMutationArgs =
       }>;
     }
   | { kind: 'deleteBefore'; analyzerVersion: string; recentSince: number }
+  | {
+      kind: 'carryForward';
+      fromVersion: string;
+      toVersion: string;
+      rawFilePaths: readonly string[];
+    }
   | { kind: 'promote'; analyzerVersion: string };
 
 export interface MediaSpendArgs {
