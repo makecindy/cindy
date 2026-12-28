@@ -672,9 +672,12 @@ it('restores the saved draft when the first editor expires before mount effects 
 
 function installNotesPlugin() {
   const notes: InstalledGhost = {
-    manifest: { schemaVersion: 1, id: 'notes', name: 'Notes', version: '1.0.0', command: 'notes' },
-    dir: '/plugins/notes', enabled: true, approval: { state: 'approved' },
-  } as InstalledGhost;
+    manifest: {
+      schemaVersion: 3, id: 'notes', name: 'Notes', version: '1.0.0', command: 'notes',
+      kind: 'chip', entry: 'main.js',
+    },
+    dir: '/plugins/notes', enabled: true, approval: { state: 'approved', revision: '1' },
+  };
   const ghosts = Object.create(api, { listSync: { value: () => ({ ghosts: [notes] }) } });
   window.electronAPI = Object.create(api, { ghosts: { value: ghosts } });
   __resetInstalledGhostsStoreForTest();
