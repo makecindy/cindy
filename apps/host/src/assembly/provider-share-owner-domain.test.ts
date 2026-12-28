@@ -35,6 +35,7 @@ import { HOST_SHARE_DELEGATION_PORT_CLASSES } from '../agent/wave4/providerShare
 import { HOST_DISPATCH_PORTS_WHILE_HELD } from '../device-link.js';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostServerApi } from '../server-api.ts';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 import {
   OWNER_DOMAIN_PARITY_ENDPOINT,
   answerPluginMcpHandshake,
@@ -51,6 +52,7 @@ import {
   makeOwnerDomainProviderView,
   pollUntil,
   readRecordedTurns,
+  runCleanupSteps,
   waitUntil,
 } from '../test-support/provider-share-owner-domain.fixture.js';
 import { createHostPartyUsageGrant, createHostShareAttribution } from './provider-share-attribution.js';
@@ -95,10 +97,12 @@ async function createRealOwnerDomainHarness(
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'b14b-owner-domain-')));
   const owner = `owner-domain-${++domainSeq}`;
   configureUserDataDir(dir);
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
   commitVolatileAppSession('cloud', owner, true);
   t.after(() => {
     commitVolatileAppSession('signed-out', null, true);
-    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   const relay = await createOwnerDomainRelay(t);
@@ -439,7 +443,7 @@ async function createRealOwnerDomainHarness(
   });
 
   t.after(async () => {
-    await domain.close().catch(() => undefined);
+    await domain.close();
   });
 
   remoteAgentHost = createRemoteAgentHost({
@@ -453,10 +457,10 @@ async function createRealOwnerDomainHarness(
     log: { info: () => {}, warn: (m: string, meta?: unknown) => { state.warnings.push(`host:${m}:${JSON.stringify(meta)}`); }, debug: () => {} },
   });
   domain.attachRunHost(remoteAgentHost);
-  t.after(async () => {
-    domain.attachRunHost(null);
-    await remoteAgentHost.dispose();
-  });
+  t.after(() => runCleanupSteps([
+    () => domain.attachRunHost(null),
+    () => remoteAgentHost.dispose(),
+  ]));
 
   const dispatch = createOwnerDomainDispatch({
     dispatchDelegationPorts: domain.inbound.dispatchDelegationPorts as unknown as Record<string, unknown>,
@@ -468,10 +472,10 @@ async function createRealOwnerDomainHarness(
     isCurrent: () => state.current,
     isRemoteControlEnabled: () => state.remoteControlEnabled,
   });
-  t.after(() => {
-    dispatch.setRemoteAgentHandler(null);
-    dispatch.setProviderShareAccess(null);
-  });
+  t.after(() => runCleanupSteps([
+    () => dispatch.setRemoteAgentHandler(null),
+    () => dispatch.setProviderShareAccess(null),
+  ]));
 
   assert.equal(await domain.start(), true, 'real B13/B14b owner domain must start and reconcile');
 
@@ -495,10 +499,10 @@ async function createRealOwnerDomainHarness(
   const ownerClient = relay.spawnClient(OWNER_DEVICE);
   await waitUntil(() => ownerClient.getStatus() === 'online', 'owner client online');
   const unbind = dispatch.wireInboundDispatch(ownerClient);
-  t.after(() => {
-    unbind();
-    dispatch.dropAllControllers(ownerClient, 'shutdown', []);
-  });
+  t.after(() => runCleanupSteps([
+    () => unbind(),
+    () => dispatch.dropAllControllers(ownerClient, 'shutdown', []),
+  ]));
 
   return {
     dir,
@@ -520,7 +524,8 @@ async function createRealOwnerDomainHarness(
   };
 }
 
-test('owner domain assembly stays dormant with zero production importers and caches per-active sources once', async t => {
+test('owner domain assembly stays dormant with zero production importers and caches per-active sources once', async context => {
+  const t = lifoCleanup(context);
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support')
@@ -547,7 +552,8 @@ test('owner domain assembly stays dormant with zero production importers and cac
   assert.deepEqual(h.state.cacheBuilds, { access: 1, execution: 1, journal: 1, delegation: 1 });
 });
 
-test('real owner domain: guest start/continue/abort/close persists through single usage writer and enforces member token limit', async t => {
+test('real owner domain: guest start/continue/abort/close persists through single usage writer and enforces member token limit', async context => {
+  const t = lifoCleanup(context);
   const h = await createRealOwnerDomainHarness(t);
   await h.models.setTokenLimit(PROVIDER_PLUGIN, MEMBER_A, { basis: 'member-input-output-30d', enabled: true, maxTokens: 50 }, () => {});
   await h.models.setTokenLimit(PROVIDER_BUILTIN, MEMBER_A, { basis: 'member-input-output-30d', enabled: true, maxTokens: 50 }, () => {});
@@ -658,7 +664,8 @@ test('real owner domain: guest start/continue/abort/close persists through singl
   assert.equal((await normal.invoke({ channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'close', runId: normalPlugin.runId, mode: 'close', reason: 'navigation' }] })).ok, true);
 });
 
-test('real owner domain: wired delegation and lease expose read-only metadata, per-lease locallyProven, hold invalidation, and rotation abort', async t => {
+test('real owner domain: wired delegation and lease expose read-only metadata, per-lease locallyProven, hold invalidation, and rotation abort', async context => {
+  const t = lifoCleanup(context);
   const h = await createRealOwnerDomainHarness(t);
   const deleg = h.domain.currentDelegation();
   assert.ok(deleg);
@@ -747,7 +754,8 @@ test('real owner domain: wired delegation and lease expose read-only metadata, p
   assert.equal(ports.locallyProvenProviderShareDelegation(DELEG_PEER), false);
 });
 
-test('real owner domain: revocation, stop/start rotation, and handover invalidate all old grants with zero double writes', async t => {
+test('real owner domain: revocation, stop/start rotation, and handover invalidate all old grants with zero double writes', async context => {
+  const t = lifoCleanup(context);
   const h = await createRealOwnerDomainHarness(t);
   const guest = await h.connectGuest(GUEST_DEV_A, SHARE_BUILTIN_ID, MEMBER_A);
   const normal = await h.connectNormal();
@@ -853,7 +861,8 @@ test('real owner domain: revocation, stop/start rotation, and handover invalidat
   assert.equal((await normal.invoke({ channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'close', runId: normalReq.runId, mode: 'close', reason: 'navigation' }] })).ok, true);
 });
 
-test('real owner domain: profile hold and relay disconnect/reconnect block stale grants with zero disk writes and recover cleanly', async t => {
+test('real owner domain: profile hold and relay disconnect/reconnect block stale grants with zero disk writes and recover cleanly', async context => {
+  const t = lifoCleanup(context);
   const h = await createRealOwnerDomainHarness(t);
   const guest = await h.connectGuest(GUEST_DEV_A, SHARE_BUILTIN_ID, MEMBER_A);
 
@@ -967,7 +976,8 @@ test('real owner domain: profile hold and relay disconnect/reconnect block stale
   );
 });
 
-test('real owner domain: revoked running guest keeps running if single cleanup fails (P1), survives retry exhaustion until re-triggered, and terminates without affecting normal peer', async t => {
+test('real owner domain: revoked running guest keeps running if single cleanup fails (P1), survives retry exhaustion until re-triggered, and terminates without affecting normal peer', async context => {
+  const t = lifoCleanup(context);
   const h = await createRealOwnerDomainHarness(t, { cleanup: { maxRetries: 1, retryDelayMs: 10 } });
   const guest = await h.connectGuest(GUEST_DEV_A, SHARE_PLUGIN_ID, MEMBER_A);
   const normal = await h.connectNormal();
@@ -1044,7 +1054,8 @@ test('real owner domain: revoked running guest keeps running if single cleanup f
   assert.equal(h.fakeMaker.runs[0]!.closed, false, 'normal same-account peer stays unaffected');
 });
 
-test('real owner domain wiring: enter-hold event alone triggers generation cleanup, aborts guest, fences old grant, and keeps delegation read-only query available', async t => {
+test('real owner domain wiring: enter-hold event alone triggers generation cleanup, aborts guest, fences old grant, and keeps delegation read-only query available', async context => {
+  const t = lifoCleanup(context);
   const h = await createRealOwnerDomainHarness(t);
   let revalidateCalls = 0;
   h.domain.attachRunHost(createHostRunProxy(h.remoteAgentHost, () => {
@@ -1115,7 +1126,8 @@ test('real owner domain wiring: enter-hold event alone triggers generation clean
   assert.equal(h.domain.inbound.isControllerAuthorized(providerShareGuestPeer(SHARE_BUILTIN_ID, MEMBER_A, GUEST_DEV_A)), false);
 });
 
-test('real owner domain wiring: unhold event alone triggers syncAccess to complete revalidateModelAccess and enforce post-hold access without manual sync', async t => {
+test('real owner domain wiring: unhold event alone triggers syncAccess to complete revalidateModelAccess and enforce post-hold access without manual sync', async context => {
+  const t = lifoCleanup(context);
   const h = await createRealOwnerDomainHarness(t);
   let revalidateCalls = 0;
   h.domain.attachRunHost(createHostRunProxy(h.remoteAgentHost, () => {

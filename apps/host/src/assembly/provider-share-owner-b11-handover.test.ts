@@ -30,6 +30,7 @@ import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts'
 import { createHostBuiltinRemoteHosting } from '../agent/remote-agent-builtin-hosting.js';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostServerApi } from '../server-api.ts';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 import {
   OWNER_DOMAIN_PARITY_ENDPOINT,
   attachHoldLifecycleSync,
@@ -43,6 +44,7 @@ import {
   makeOwnerDomainProviderView,
   pollUntil,
   readRecordedTurns,
+  runCleanupSteps,
   waitUntil,
 } from '../test-support/provider-share-owner-domain.fixture.js';
 import { createHostPartyUsageGrant, createHostShareAttribution } from './provider-share-attribution.js';
@@ -93,8 +95,10 @@ async function setupEnv(t: TestContext) {
   const profileDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-owner-b11-handover-')));
   configureUserDataDir(profileDir);
   t.after(() => {
-    commitVolatileAppSession('signed-out', null, true);
     fs.rmSync(profileDir, { recursive: true, force: true });
+  });
+  t.after(() => {
+    commitVolatileAppSession('signed-out', null, true);
   });
   const ownedShares: ProviderShareOwned[] = [{
     shareId: SHARE_ID,
@@ -435,14 +439,17 @@ async function createOwnerRehearsalNode(t: TestContext, opts: OwnerRehearsalOpti
   async function teardown() {
     if (tornDown) return;
     tornDown = true;
-    detachHoldSync();
-    unbind();
-    dispatch.dropAllControllers(ownerClient, 'shutdown', []);
-    dispatch.setRemoteAgentHandler(null);
-    dispatch.setProviderShareAccess(null);
-    domain.attachRunHost(null);
-    await domain.close().catch(() => undefined);
-    await remoteAgentHost.dispose();
+    await runCleanupSteps([
+      () => detachHoldSync(),
+      () => unbind(),
+      () => dispatch.dropAllControllers(ownerClient, 'shutdown', []),
+      () => ownerClient.stop(),
+      () => dispatch.setRemoteAgentHandler(null),
+      () => dispatch.setProviderShareAccess(null),
+      () => domain.attachRunHost(null),
+      () => remoteAgentHost.dispose(),
+      () => domain.close(),
+    ]);
   }
   t.after(teardown);
 
@@ -510,7 +517,8 @@ async function createOwnerRehearsalNode(t: TestContext, opts: OwnerRehearsalOpti
   };
 }
 
-test('real owner domain + B11 guard-rejected requeue + member-rejoin strict guest-index cleanup preserves absorbed record on recovery', async t => {
+test('real owner domain + B11 guard-rejected requeue + member-rejoin strict guest-index cleanup preserves absorbed record on recovery', async context => {
+  const t = lifoCleanup(context);
   const env = await setupEnv(t);
   const owner = `b11-requeue-${randomUUID().slice(0, 8)}`;
   commitVolatileAppSession('cloud', owner, true);
@@ -651,7 +659,8 @@ test('real owner domain + B11 guard-rejected requeue + member-rejoin strict gues
   );
 });
 
-test('real owner domain + createRemoteAgentHandler.purgeControllers enforces write guard and keeps non-strict forgetPending unmutated on mid-flight hold', async t => {
+test('real owner domain + createRemoteAgentHandler.purgeControllers enforces write guard and keeps non-strict forgetPending unmutated on mid-flight hold', async context => {
+  const t = lifoCleanup(context);
   const env = await setupEnv(t);
   const owner = `b11-handler-purge-${randomUUID().slice(0, 8)}`;
   commitVolatileAppSession('cloud', owner, true);
@@ -742,7 +751,8 @@ test('real owner domain + createRemoteAgentHandler.purgeControllers enforces wri
   assert.deepEqual(afterDisk[guestBDigest]?.relayDevices, ['relay-dev-1']);
 });
 
-test('real owner domain: expired guests across same-scope handover, stop/start fresh runtimeKey, and logout/relogin with single B6 usage writer', async t => {
+test('real owner domain: expired guests across same-scope handover, stop/start fresh runtimeKey, and logout/relogin with single B6 usage writer', async context => {
+  const t = lifoCleanup(context);
   const env = await setupEnv(t);
   const owner = `b11-expiry-usage-${randomUUID().slice(0, 8)}`;
   commitVolatileAppSession('cloud', owner, true);
