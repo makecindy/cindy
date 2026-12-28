@@ -15,11 +15,13 @@ export function historyOutlineContent(): SQL<string> {
     ELSE json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}),
       'namespace', json_extract(${body}, ${`${path}.namespace`})) END`;
   const receipt = sql`CASE WHEN json_type(${body}, '$') = 'array' THEN json_extract(${body}, '$[0].text') ELSE json_extract(${body}, '$') END`;
-  const delivered = sql`(${contains('worker_id')} OR ${contains('wake_kind')} OR ${contains('results')})
-    AND CASE WHEN json_valid(${receipt}) THEN json_extract(${receipt}, '$.ok') IS 1
-      AND json_extract(${receipt}, '$.reply_access_prompt') IS NOT 1
-      AND NOT EXISTS (SELECT 1 FROM json_each(${receipt}, '$.results') WHERE CASE WHEN type = 'object'
-        THEN json_extract(value, '$.ok') IS 0 OR (json_type(value, '$.status') = 'text' AND json_extract(value, '$.status') <> 'created')
+  const delivered = sql`length(${body}) <= 16384 AND (${contains('worker_id')} OR ${contains('results')})
+    AND CASE WHEN json_valid(${receipt}) THEN json_type(${receipt}, '$.ok') IS 'true'
+      AND (json_type(${receipt}, '$.target_session_id') IS NULL OR json_type(${receipt}, '$.wake_kind') IS NULL)
+      AND json_type(${receipt}, '$.reply_access_prompt') IS NOT 'true'
+      AND NOT EXISTS (SELECT 1 FROM json_each(CASE WHEN json_type(${receipt}, '$.results') = 'array' THEN json_extract(${receipt}, '$.results') ELSE '[]' END)
+        WHERE CASE WHEN type = 'object'
+        THEN json_type(value, '$.ok') IS 'false' OR (json_type(value, '$.status') = 'text' AND json_extract(value, '$.status') <> 'created')
         ELSE 0 END)
       ELSE 0 END`;
   return sql<string>`CASE
