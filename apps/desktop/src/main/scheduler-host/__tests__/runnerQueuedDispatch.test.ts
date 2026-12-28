@@ -611,6 +611,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
         targetSessionId: 'rotated', request: channel ? { sessionId: 'rotated', clientId: 'shared' } : undefined,
       }, () => storage.insert(schedule));
       await expect(restoreRotatedBotCanonicalSessions({
+        pendingHandoff: { readGeneration: () => 0, clear: vi.fn() },
         client, getScheduleReplyOrigins: () => origins, onScheduleChanged: vi.fn(), assertCurrent() {}, closeSession: async () => {},
         ensureQueueRestored: async () => true, hasPendingInput: () => false,
       })).resolves.toHaveLength(1);
@@ -683,6 +684,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
           () => storage.insert(schedule),
         );
         await expect(restoreRotatedBotCanonicalSessions({
+          pendingHandoff: { readGeneration: () => 0, clear: vi.fn() },
           client, getScheduleReplyOrigins: () => origins, onScheduleChanged: vi.fn(), assertCurrent() {}, closeSession: async () => {},
           ensureQueueRestored: async () => true, hasPendingInput: () => false,
         })).resolves.toHaveLength(1);

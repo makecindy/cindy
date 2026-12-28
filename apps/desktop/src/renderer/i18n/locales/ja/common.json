@@ -2694,6 +2694,11 @@
       "deviceUnavailable": "利用不可"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker の報告",
+        "preview": "プレビュー",
+        "oneLine": "1 行のみ"
+      },
       "userBubble": {
         "title": "自分のメッセージの吹き出しの色",
         "presets": "カラー",
