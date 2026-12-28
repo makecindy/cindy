@@ -5,6 +5,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { InteractionDecision, InteractionRequest, Maker, Session } from '@cindy/maker-core';
 import type { CompanionImportPreview, CompanionImportResult, CompanionImportSource } from '@cindy/maker-shared/companion-import';
+import Database from 'better-sqlite3';
 import {
   HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint,
 } from '@cindy/maker-shared/host-ipc-registry';
@@ -160,7 +161,7 @@ async function fixture(context: TestContext) {
   const rows = (sql: string) => opened.db.prepare(sql).all() as Array<Record<string, unknown>>;
   const entry = async () => (await call<BotMarketEntry[]>('companion-packages:list')).find(item => item.packageId === packageId)!;
   return {
-    call, request, db: opened.db, entry, ownerRoot, profile, profileDir, rows, scheduler, state,
+    call, request, db: opened.db, entry, memory, ownerRoot, profile, profileDir, rows, scheduler, state,
     hold(value: boolean) { state.held = value; state.generation++; },
     resume: () => resumeHostCompanions(profileDir, profile),
     async invite(locale = 'zh-CN') {
@@ -720,7 +721,7 @@ test('an interrupted import continues only when the Host is ready and knows the 
 function hostRemoval(host: ImportFixture, servicePath?: Promise<void>) {
   const { generation } = host.state;
   return createHostCompanionLocal({
-    ...host.profile, servicePath, current: () => !host.state.held && host.state.generation === generation, profileDir: host.profileDir, deleteProjectSchedules: host.scheduler.deleteCompanionProjectSchedules,
+    ...host.profile, servicePath, memory: () => host.memory, current: () => !host.state.held && host.state.generation === generation, profileDir: host.profileDir, deleteProjectSchedules: host.scheduler.deleteCompanionProjectSchedules,
     async stopRetiredTask() {}, withTaskInputSuspended: <T>(_ids: string[], work: () => Promise<T>) => work(), onRetiredTasksChanged() {},
   } as unknown as Parameters<typeof createHostCompanionLocal>[0]).removeRetired;
 }
@@ -739,6 +740,32 @@ test('deleting an imported companion gives its automation back and removes its c
   assert.deepEqual(host.schedule(), []);
   assert.deepEqual(secrets(), []);
 });
+
+for (const [disposition, operation, outcome] of [['purge', 'rm', 'deleted'], ['keep_project', 'rename', 'kept as a project']] as const) {
+  test(`a companion's memory is closed before its folder is ${outcome}`, { timeout: 60_000 }, async t => {
+    const host = await importFixture(t);
+    const { run } = await host.start();
+    const { botId } = await host.settled((await run()).requestId);
+    const folder = botProfileDir(host.ownerRoot, botId);
+    const index = path.join(folder, 'workspace', '.cindy', 'memory', 'fts.db');
+    assert.ok(host.memory.hasStore(path.join(folder, 'workspace')));
+    let closed = false;
+    const { close } = Database.prototype;
+    t.mock.method(Database.prototype, 'close', function (this: Database.Database) {
+      closed ||= this.name === index;
+      return close.call(this);
+    });
+    const closedFirst: boolean[] = [];
+    const change = fs.promises[operation] as (...args: unknown[]) => Promise<void>;
+    t.mock.method(fs.promises, operation, (...args: unknown[]) => {
+      if (`${String(args[0])}${path.sep}`.startsWith(`${folder}${path.sep}`) && fs.existsSync(index)) closedFirst.push(closed);
+      return change.apply(fs.promises, args);
+    });
+    await hostRemoval(host)(botId, disposition, () => {});
+    assert.deepEqual(closedFirst, [true]);
+    assert.equal(fs.existsSync(folder), false);
+  });
+}
 
 test('a deletion interrupted by a hold clears the credentials once the Host resumes', { timeout: 60_000 }, async t => {
   const host = await importFixture(t);

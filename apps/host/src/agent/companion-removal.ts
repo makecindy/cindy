@@ -30,6 +30,7 @@ export function createHostCompanionRemoval(ports: {
   withTaskInputSuspended<T>(ids: string[], work: () => Promise<T>): Promise<T>;
   tasksChanged(states: ReadonlyArray<BotProfileDeletionSessionState>): void;
   onProjectChanged(): void;
+  closeMemory(directory: string): void;
   imports: {
     prepare(botId: string): Promise<void>;
     finish(ownerRoot: string, botId: string, assertCurrent: () => void): Promise<void>;
@@ -54,6 +55,10 @@ export function createHostCompanionRemoval(ports: {
     await ports.imports.prepare(botId);
     assertCurrent();
     const projectDir = teammateWorkspaceDir(owner.userDataDir, botId);
+    const removeFolder = async () => {
+      ports.closeMemory(botProfileDir(owner.userDataDir, botId));
+      await removeBotProfileFolder(owner.userDataDir, botId);
+    };
 
     const finalize = async () => {
       assertCurrent();
@@ -69,6 +74,7 @@ export function createHostCompanionRemoval(ports: {
           }
           assertCurrent();
           if (keepLocalProject) {
+            ports.closeMemory(botProfileDir(owner.userDataDir, botId));
             const promoted = await promoteBotWorkspaceToProject({
               ownerRoot: owner.userDataDir,
               botId,
@@ -85,7 +91,7 @@ export function createHostCompanionRemoval(ports: {
           });
           if (parent && !parent.isDirectory()) throw new Error('INVALID_TEAMMATE_HOME');
           assertCurrent();
-          if (!keepLocalProject) await removeBotProfileFolder(owner.userDataDir, botId);
+          if (!keepLocalProject) await removeFolder();
           if (keepLocalProject && retainedProjectDir) {
             await registerRetainedBotProject({
               oldProjectDir: projectDir,
@@ -116,7 +122,7 @@ export function createHostCompanionRemoval(ports: {
           ports.tasksChanged(result.sessionStates);
           if (keepLocalProject) {
             owner.assertCurrent();
-            await removeBotProfileFolder(owner.userDataDir, botId);
+            await removeFolder();
           }
         });
       });

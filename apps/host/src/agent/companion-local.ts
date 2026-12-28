@@ -288,6 +288,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
     stopTask: ports.stopRetiredTask, closeTask: ports.closeSession, withTaskInputSuspended: ports.withTaskInputSuspended,
     tasksChanged: ports.onRetiredTasksChanged,
     onProjectChanged: ports.onProjectAliasesChanged,
+    closeMemory: directory => ports.memory()?.closeStoresUnder(directory),
     imports: {
       prepare: botId => prepareCompanionImportDeletion(botId, code => ports.log.warn('imported automation could not be restored', { code })),
       finish: finishCompanionEnvironmentRemoval,

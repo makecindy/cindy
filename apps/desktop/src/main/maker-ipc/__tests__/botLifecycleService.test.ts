@@ -709,8 +709,10 @@ describe('Bot lifecycle coordinator', () => {
       const stopped: string[] = [];
       const suspendInput = vi.fn((ids: string[]) => { expect([...ids].sort()).toEqual(taskIds); });
       const imports = { prepare: vi.fn(async () => {}), finish: vi.fn(async () => {}) };
+      const closeMemory = vi.fn();
       const retire = createHostCompanionRemoval({
         imports,
+        closeMemory,
         captureOwner: () => ({ client: getDbClient(), userDataDir: owner, assertCurrent: () => {} }),
         deleteProjectSchedules: async (_directory, cleanup) => { await cleanup?.finish(); return 0; },
         stopTask: async (id) => { stopped.push(id); },
@@ -721,6 +723,7 @@ describe('Bot lifecycle coordinator', () => {
       });
       await retire('bot-1', 'purge', () => {});
       expect(imports.prepare).toHaveBeenCalledWith('bot-1');
+      expect(closeMemory).toHaveBeenCalledWith(path.join(owner, 'bots', 'bot-1'));
       expect(imports.finish).toHaveBeenCalledWith(owner, 'bot-1', expect.any(Function));
       expect(suspendInput).toHaveBeenCalledOnce();
       expect(stopped.sort()).toEqual(taskIds);
