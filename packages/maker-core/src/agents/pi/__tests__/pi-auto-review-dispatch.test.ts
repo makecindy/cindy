@@ -4823,6 +4823,45 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     });
   });
 
+  it('auto mode hands Pi powershell to review as PowerShell and keeps bash unchanged', async () => {
+    const review = vi.fn<(request: AutoReviewRequest) => Promise<{ verdict: 'allow' }>>(async () => ({ verdict: 'allow' }));
+    const handle = await start('auto', review);
+    const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'deny' } as const));
+    handle.setInteractionResolver?.(resolver as never);
+    const noCredentials = { resolvedCredentialPaths: [] };
+
+    firePermissionRequest('ps-readonly', 'powershell', { command: 'git status' }, noCredentials);
+    expect(await waitForResponse('ps-readonly')).toMatchObject({ confirmed: true });
+    expect(review).toHaveBeenCalledOnce();
+    expect(review.mock.calls[0]?.[0].action).toEqual({
+      kind: 'exec', command: "pwsh -Command 'git status'",
+    });
+
+    firePermissionRequest('bash-readonly', 'bash', { command: 'git status' }, noCredentials);
+    expect(await waitForResponse('bash-readonly')).toMatchObject({ confirmed: true });
+    expect(review).toHaveBeenCalledOnce();
+    expect(resolver).not.toHaveBeenCalled();
+    await handle.close();
+  });
+
+  it.each([
+    { mode: 'ask', prompts: 1 },
+    { mode: 'bypassPermissions', prompts: 0 },
+  ])('$mode mode keeps Pi powershell out of auto-review and shows the original command', async ({ mode, prompts }) => {
+    const review = vi.fn(async () => ({ verdict: 'block' as const }));
+    const handle = await start(mode, review);
+    const resolver = vi.fn<(request: InteractionRequest) => Promise<InteractionDecision>>(async () => ({ kind: 'permission', behavior: 'allow' }));
+    handle.setInteractionResolver?.(resolver as never);
+    const input = { command: 'git status' };
+
+    firePermissionRequest('ps-mode', 'powershell', input, { resolvedCredentialPaths: [] });
+    expect(await waitForResponse('ps-mode')).toMatchObject({ confirmed: true });
+    expect(review).not.toHaveBeenCalled();
+    expect(resolver).toHaveBeenCalledTimes(prompts);
+    if (prompts) expect(resolver.mock.calls[0]?.[0]).toMatchObject({ toolName: 'powershell', input });
+    await handle.close();
+  });
+
   it('auto mode lets the current-model reviewer allow a gray write without prompting', async () => {
     const review = vi.fn(async () => ({ verdict: 'allow' as const }));
     const handle = await start('auto', review);

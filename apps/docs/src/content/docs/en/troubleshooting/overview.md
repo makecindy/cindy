@@ -4,6 +4,8 @@ description: "Search an error code, check the model or device and gather diagnos
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/login/LoginPage.tsx"
+  - "apps/desktop/src/main/bootstrap-electron.ts"
   - "apps/desktop/src/renderer/components/settings/McpServersSection.tsx"
   - "apps/desktop/src/main/remote-agent/controller/service.ts"
   - "apps/desktop/src/main/remote-agent/controller/proxyHandle.ts"
@@ -22,12 +24,13 @@ sources:
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/inputProjectionError.ts"
-verified: 2026-12-21
-verifiedRevision: cb7d9ef6e063877622193eb53555601b9301fb4f
+verified: 2026-12-26
+verifiedRevision: 55b55c13da9f95ce8efc3b33b938f44cba037845
 ---
 
 Copy the code from the message and search this site, or open the [error code reference](/docs/en/reference/errors/). The reference follows the desktop messages in the repository.
 
+- **Local data unavailable.** If a startup warning says another copy of Cindy may have stopped responding, quit that copy first, then dismiss the warning to continue. If you’re already on the sign-in recovery screen, select **Retry** after the other copy quits to restore your saved sign-in. If the message doesn’t mention another copy, wait a moment and try again. You can also select **Use another account**.
 - **A custom MCP server fails to connect when a task starts.** Open **External tools** in desktop settings. For HTTP 401, check the configured credentials. If the connection can use OAuth and the server requests Bearer authorization, check the OAuth token or sign in again. For HTTP 5xx, try again later. For a connection failure, check the network and server URL. The hint clears after successful initialization.
 - **Remote or shared models are missing on desktop.** Open the model picker next to the message box and select the original source. Cindy retries failed reads when the connection returns. A previous model name may still appear while Cindy checks access. Select **Reload models** to try again. If the other computer is busy, you can still send a new task: Cindy keeps the message and sends it once the models load. It waits up to 2 minutes, and you can cancel. If the other computer is offline, wait for it to reconnect. If the share was removed, choose another source or ask for a new invitation.
 - **A task stops because shared model access changed.** Check any files, commits, or messages the task already produced to avoid repeating completed actions. Wait for access to return or switch to an available model in the same task, then select **Retry** in the error banner.

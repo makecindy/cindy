@@ -57,9 +57,8 @@ function LegalTermsUpdateDialog({ onAccept }: { onAccept: () => Promise<void> })
   const { logout } = useAuth();
   const [busy, setBusy] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const agreeRef = useRef<HTMLButtonElement | null>(null);
 
-  useExclusiveLayer(containerRef, agreeRef);
+  useExclusiveLayer(containerRef);
 
   const openLink = (url: string) => {
     void window.electronAPI?.openExternal?.(url).catch(() => undefined);
@@ -93,7 +92,7 @@ function LegalTermsUpdateDialog({ onAccept }: { onAccept: () => Promise<void> })
     const first = focusables[0];
     const last = focusables[focusables.length - 1];
     const active = document.activeElement;
-    if (event.shiftKey ? active === first || !root.contains(active) : active === last || !root.contains(active)) {
+    if (event.shiftKey ? active === root || active === first || !root.contains(active) : active === last || !root.contains(active)) {
       event.preventDefault();
       (event.shiftKey ? last : first).focus();
     }
@@ -113,9 +112,6 @@ function LegalTermsUpdateDialog({ onAccept }: { onAccept: () => Promise<void> })
       aria-describedby="legal-terms-update-body"
       tabIndex={-1}
       onKeyDown={handleKeyDown}
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) agreeRef.current?.focus();
-      }}
       className="modal-scrim fixed inset-0 outline-none"
       style={{ ...WINDOW_DRAG_STYLE, zIndex, pointerEvents: 'auto' }}
     >
@@ -157,7 +153,6 @@ function LegalTermsUpdateDialog({ onAccept }: { onAccept: () => Promise<void> })
             {t('legalTermsUpdate.disagree')}
           </Button>
           <Button
-            ref={agreeRef}
             data-testid="legal-terms-update-agree"
             size="lg"
             variant="primary"

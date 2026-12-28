@@ -763,7 +763,9 @@ function dirGrantMemoryKey(
 async function buildGhostSessionContext(
   sessionId: string | null,
   alsWorkdir: string | null,
+  remoteDeviceId?: string,
 ): Promise<GhostSessionContextInjected> {
+  if (remoteDeviceId) return deriveGhostSessionContext(sessionId, null, null, remoteDeviceId);
   const [snapshot, goalActive] = await Promise.all([
     sessionId ? getSessionFsSnapshot(sessionId) : Promise.resolve(null),
     sessionId && sessionGoalActiveProvider
@@ -3325,7 +3327,7 @@ function getCindyGhostsMcpDeps(
         };
       }
       if (preDispatch.manifest.sessionContext === true) {
-        const ctx = await buildGhostSessionContext(sessionIdForConfirm, sessionWorkdir);
+        const ctx = await buildGhostSessionContext(sessionIdForConfirm, sessionWorkdir, sessionContext?.deviceId ?? pageCall?.deviceId);
         const postCtxManifest = findInstalledGhostForToolCall(instanceId)?.manifest;
         if (postCtxManifest?.sessionContext === true) {
           mergedArgs = { ...mergedArgs, session_context: ctx };

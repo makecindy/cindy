@@ -25,7 +25,7 @@ interface PiLocator {
   file: string;
 }
 
-function piSessionRoots(homeDir = os.homedir()): string[] {
+export function piSessionRoots(homeDir = os.homedir()): string[] {
   const roots = new Set<string>();
   if (process.env.PI_CODING_AGENT_SESSION_DIR) roots.add(path.resolve(process.env.PI_CODING_AGENT_SESSION_DIR));
   const agentDir = path.join(homeDir, '.pi', 'agent');
