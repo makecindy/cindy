@@ -480,7 +480,7 @@ describe('remote companion topic list', () => {
   const projection = (id: string, rootClientId = id, extra: Record<string, unknown> = {}) => ({
     id, role: 'thread', status: 'active', threadRoot: { rootSessionId: 'canonical', rootClientId }, ...extra,
   });
-  const emptyText = 'bots.groupChat.server.thread.indexEmptySearch';
+  const emptyText = 'bots.dmThread.empty';
   const loadingText = 'bots.groupChat.server.thread.syncingHistory';
   let sessions: Record<string, unknown>;
   let readSessions: (ids: string[], device: string) => unknown;
@@ -1072,22 +1072,97 @@ describe('remote companion topic list', () => {
     expect(await screen.findByText(emptyText)).toBeTruthy();
   });
 
-  it('closes with the connection and reads fresh topics when reopened after reconnecting', async () => {
-    const view = render(<RemoteBotSessionView />);
-    await openList();
-    await screen.findByText('Older topic');
-    h.online = false;
-    view.rerender(<RemoteBotSessionView />);
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'topic-list' })).toBeNull());
-    expect(document.querySelector('aside')).toBeNull();
-    sessions.older = topicRow('older', { title: 'Changed while away' });
-    h.online = true;
-    view.rerender(<RemoteBotSessionView />);
-    const entry = await findEntry();
-    expect(document.querySelector('aside')).toBeNull();
-    fireEvent.click(entry);
-    expect(await screen.findByText('Changed while away')).toBeTruthy();
-    expect(screen.queryByText('Older topic')).toBeNull();
+  describe('losing and regaining the connection', () => {
+    const connect = async (view: ReturnType<typeof render>, online: boolean) => {
+      h.online = online;
+      view.rerender(<RemoteBotSessionView />);
+      await act(async () => {});
+    };
+
+    it('hides the open list without reading and brings it back with the topics started meanwhile', async () => {
+      const view = render(<RemoteBotSessionView />);
+      await openList();
+      await screen.findByText('Older topic');
+      await withClock(async (settle) => {
+        const before = reads();
+        await connect(view, false);
+        expect(screen.queryByRole('button', { name: 'topic-list' })).toBeNull();
+        expect(document.querySelector('aside')).toBeNull();
+        sessions.older = topicRow('older', { title: 'Changed while away', updatedAt: '2026-12-01T00:00:00Z' });
+        sessions.started = topicRow('started', { title: 'Started while away', updatedAt: '2026-12-03T00:00:00Z' });
+        setTopics(projection('older', 'user-root'), projection('newer', 'assistant-root'), projection('started', 'started-root'));
+        await push('local-db:sessions:created', { sessionId: 'started', source: 'bot' });
+        await settle();
+        expect(reads()).toEqual(before);
+        const verified = Promise.withResolvers<void>();
+        const invoke = h.invoke.getMockImplementation()!;
+        h.invoke.mockImplementation(async (device: string, channel: string, args: unknown[]) => {
+          if (channel === 'maker:remote-resources:get') await verified.promise;
+          return invoke(device, channel, args);
+        });
+        const listReads = () => invokeCalls('local-db:bots:dm-thread:list').length;
+        const beforeListReads = listReads();
+        await connect(view, true);
+        await settle();
+        expect(document.querySelector('aside')).toBeNull();
+        expect([reads()[1], listReads()]).toEqual([before[1], beforeListReads]);
+        await act(async () => verified.resolve());
+        await settle();
+        expect(topicTitles()).toEqual(['Started while away', 'Newer topic', 'Changed while away']);
+        expect(document.querySelectorAll('aside')).toHaveLength(1);
+        expect(reads()).toEqual([before[0]! + 3, before[1]! + 1]);
+        expect(listReads()).toBe(beforeListReads + 1);
+        fireEvent.click(screen.getByRole('button', { name: 'topic-list' }));
+        expect(document.querySelector('aside')).toBeNull();
+      });
+    });
+
+    it('keeps a closed list closed', async () => {
+      const view = render(<RemoteBotSessionView />);
+      const entry = await findEntry();
+      fireEvent.click(entry);
+      await screen.findByText('Older topic');
+      fireEvent.click(entry);
+      await connect(view, false);
+      await connect(view, true);
+      await findEntry();
+      expect(document.querySelector('aside')).toBeNull();
+      expect(invokeCalls('local-db:sessions:get-many')).toHaveLength(1);
+    });
+
+    it.each(['answered', 'failed'])('forgets a topic that was being opened when its check is %s after reconnecting', async (outcome) => {
+      const view = render(<RemoteBotSessionView />);
+      await openList();
+      const row = await screen.findByRole('button', { name: /Older topic/ }, { timeout: 5000 });
+      const slow = Promise.withResolvers<unknown>();
+      const invoke = h.invoke.getMockImplementation()!;
+      h.invoke.mockImplementation((device: string, channel: string, args: unknown[]) =>
+        channel === 'local-db:sessions:get' && args[0] === 'older' ? slow.promise : invoke(device, channel, args));
+      fireEvent.click(row);
+      expect(row.getAttribute('aria-busy')).toBe('true');
+      await connect(view, false);
+      await connect(view, true);
+      expect((await screen.findByRole('button', { name: /Older topic/ })).getAttribute('aria-busy')).toBeNull();
+      await act(async () => outcome === 'answered' ? slow.resolve(threadSession('older')) : slow.reject(new Error('[DEVICE_LINK_TIMEOUT] slow')));
+      expect(topicTitles()).toEqual(['Newer topic', 'Older topic']);
+      expect(document.querySelector('[data-thread-session]')).toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('drops the notice about a topic that could not be opened', async () => {
+      const view = render(<RemoteBotSessionView />);
+      await openList();
+      const row = await screen.findByRole('button', { name: /Older topic/ }, { timeout: 5000 });
+      const invoke = h.invoke.getMockImplementation()!;
+      h.invoke.mockImplementation((device: string, channel: string, args: unknown[]) =>
+        channel === 'local-db:sessions:get' && args[0] === 'older' ? Promise.reject(new Error('[DEVICE_LINK_TIMEOUT] slow')) : invoke(device, channel, args));
+      fireEvent.click(row);
+      await screen.findByRole('alert');
+      await connect(view, false);
+      await connect(view, true);
+      await screen.findByText('Older topic');
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
   });
 
   it.each([

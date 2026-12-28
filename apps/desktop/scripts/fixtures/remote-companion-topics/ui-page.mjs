@@ -35,7 +35,7 @@ export default {
     const panel = page.locator('aside.thread-panel:not([data-dm-thread-panel])');
     if (ui.case.startsWith('empty')) {
       await list.click();
-      await panel.getByText(await ui.t('bots.groupChat.server.thread.indexEmptySearch'), { exact: true }).waitFor();
+      await panel.getByText(await ui.t('bots.dmThread.empty'), { exact: true }).waitFor();
       await ui.capture('empty');
       await page.evaluate(() => window.__startTopic());
       await panel.getByRole('button', { name: /更新说明的初稿/ }).waitFor();
@@ -68,11 +68,10 @@ export default {
     await panel.waitFor({ state: 'detached' });
     await list.waitFor({ state: 'detached' });
     await ui.capture('offline');
-    await page.evaluate(() => { window.__renameTopic('topic-notes', '更新说明定稿'); window.__setCompanionOnline(true); });
+    await page.evaluate(() => { window.__startTopic(); window.__renameTopic('topic-notes', '更新说明定稿'); window.__setCompanionOnline(true); });
     await list.waitFor();
-    assert.equal(await panel.count(), 0);
-    await list.click();
     await panel.getByRole('button', { name: /更新说明定稿/ }).waitFor();
-    await ui.capture('reopened');
+    assert.match(await panel.locator('[data-topic-session]').first().innerText(), /回滚步骤补充/, 'the list returns by itself with a topic started while disconnected');
+    await ui.capture('reconnected');
   },
 };

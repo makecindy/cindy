@@ -27,7 +27,7 @@ export function BotDmThreadIndexPanel({ rows, status, resize, openingSessionId, 
         <BotDmThreadIndexRows topics={rows} openingSessionId={openingSessionId} onOpen={onOpen} />
         {rows.length === 0 && <p className="p-3 text-13 text-[var(--text-secondary)]">
           {status === 'loading' ? t('bots.groupChat.server.thread.syncingHistory')
-            : status === 'failed' ? t('bots.dmThread.openFailed') : t('bots.groupChat.server.thread.indexEmptySearch')}
+            : status === 'failed' ? t('bots.dmThread.openFailed') : t('bots.dmThread.empty')}
         </p>}
         {status === 'failed' && onRetry && (
           <Button variant="secondary" size="sm" className="mx-3" onClick={onRetry}>{t('bots.retry')}</Button>

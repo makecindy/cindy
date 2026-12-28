@@ -17437,7 +17437,8 @@
       "you": "君",
       "rootNotLoaded": "原訊不在已載之錄中",
       "rootUnavailable": "原訊已不在私聊中，不能開話題",
-      "openFailed": "話題未開，請再試"
+      "openFailed": "話題未開，請再試",
+      "empty": "尚無話題"
     },
     "projects": {
       "title": "關聯之案",

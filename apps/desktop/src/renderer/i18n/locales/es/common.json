@@ -17726,7 +17726,8 @@
       "you": "Tú",
       "rootNotLoaded": "El mensaje original no está en el historial cargado",
       "rootUnavailable": "El mensaje original ya no está en este chat, así que no se puede iniciar un hilo aquí",
-      "openFailed": "El hilo no se abrió. Vuelve a intentarlo."
+      "openFailed": "El hilo no se abrió. Vuelve a intentarlo.",
+      "empty": "Aún no hay hilos"
     },
     "projects": {
       "title": "Proyectos vinculados",

@@ -23,7 +23,8 @@ const chat: Row[] = [
   { id: 'ask-notes', role: 'user', content: '更新说明也写一版。', createdAt: yesterday(7) },
   { id: 'notes', role: 'assistant', content: '初稿写完了，需要的话可以单独讨论措辞。', createdAt: yesterday(6) },
 ];
-const topics: { id: string; client: string; title: string; updatedAt: string; rows: Row[] }[] = [
+interface Topic { id: string; client: string; title: string; updatedAt: string; rows: Row[] }
+const topics: Topic[] = [
   { id: 'topic-notes', client: 'notes', title: '更新说明的初稿', updatedAt: yesterday(1), rows: [
     { id: 'r1', role: 'user', content: '第二段再短一点。', createdAt: yesterday(2) },
     { id: 'r2', role: 'assistant', content: '已改短，只保留改了什么和怎么升级。', createdAt: yesterday(1) },
@@ -32,7 +33,8 @@ const topics: { id: string; client: string; title: string; updatedAt: string; ro
     title: index % 5 === 0 ? `第 ${index + 1} 次周会：把安装包、更新说明和回滚步骤的负责人、截止时间和验证方法逐条核对一遍` : `第 ${index + 1} 次周会`,
     updatedAt: yesterday((index + 1) * 24 * 60), rows: [] })),
 ];
-const startedLater = ctx.data.empty ? topics.splice(0) : [];
+const startedLater: Topic[] = ctx.data.empty ? topics.splice(0)
+  : [{ id: 'topic-rollback', client: 'ask', title: '回滚步骤补充', updatedAt: yesterday(0), rows: [] }];
 const rowsOf = (id: string) => id === 'chat' ? chat : topics.find(topic => topic.id === id)?.rows ?? [];
 
 const state = { online: true, snapshot: [] as unknown[] };

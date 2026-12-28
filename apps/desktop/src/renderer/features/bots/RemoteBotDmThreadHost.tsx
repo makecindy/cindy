@@ -128,7 +128,6 @@ export function RemoteBotDmThreadHost({
     if (!active) {
       attempt.current += 1;
       setOpen(null);
-      setIndexOpen(false);
       return;
     }
     return () => { attempt.current += 1; };

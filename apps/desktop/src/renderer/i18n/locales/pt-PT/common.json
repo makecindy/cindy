@@ -17726,7 +17726,8 @@
       "you": "Eu",
       "rootNotLoaded": "A mensagem original não está no histórico carregado",
       "rootUnavailable": "A mensagem original já não está nesta conversa, pelo que não é possível iniciar um tópico aqui",
-      "openFailed": "O tópico não abriu. Tente novamente."
+      "openFailed": "O tópico não abriu. Tente novamente.",
+      "empty": "Ainda não há tópicos"
     },
     "projects": {
       "title": "Projetos associados",

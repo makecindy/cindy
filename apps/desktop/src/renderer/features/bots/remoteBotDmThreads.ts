@@ -96,7 +96,10 @@ export function useRemoteBotDmThreadProfile(
       if (cancelled || !isDataOwnerGenerationCurrent(currentOwner)) return;
       setState({ key, profile: null });
     });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      setState(undefined);
+    };
   }, [botId, deviceId, enabled, key]);
   const profile = state?.key === key ? state.profile : undefined;
   const supported = enabled && !!deviceId && !!profile && profile.id === botId
