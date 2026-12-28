@@ -1550,6 +1550,41 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
   }
 
+  function captureLocalNewDraftContents() {
+    const localKey = NEW_MAKER_DRAFT_KEY;
+    const key = scopedKey(localKey);
+    const revKey = hostRevisionKey(key);
+    const queued = queuedLocalTextByKey.get(key);
+    const knownText = [
+      readLocalDraftText(localKey, key, revKey),
+      syncedTextByHostKey.get(revKey),
+      inFlightTextByKey.get(key),
+      queued && { plain: composerDocumentToPlainText(queued.textDoc), richKey: JSON.stringify(queued.textDoc ?? null) },
+    ];
+
+    return (record: ComposerDraftRecord): boolean => {
+      const text = { plain: record.text, richKey: JSON.stringify(docFromDraftRecord(record)) };
+      const current = readLocalDraftText(localKey, key, revKey);
+      const writing = inFlightTextByKey.get(key);
+      if (![...knownText, current, writing].some(candidate => matchesDraftText(candidate, text))) return false;
+
+      const shown = new Set(adapter.getDraftSnapshot(localKey).attachments.map(file => file.id));
+      const synced = syncedAttachmentIdsByKey.get(key);
+      const adding = inFlightAddIdsByKey.get(key);
+      const clearEpoch = clearEpochByKey.get(key) ?? 0;
+      return record.attachments.every(({ id }) => shown.has(id) || synced?.has(id) || adding?.has(id)
+        || settlingAttachmentRemovals.has(`${key}\u0000${id}\u0000${clearEpoch}`));
+    };
+  }
+
+  function projectLocalNewDraft(record: ComposerDraftRecord, ownerId: string | null): void {
+    const localKey = NEW_MAKER_DRAFT_KEY;
+    if (record.sessionKey !== COMPOSER_DRAFT_NEW_SESSION_KEY || !ownerId || adapter.getActiveOwnerId() !== ownerId
+      || localProjectionConnection === null || isComposingDraft(localKey)
+      || isLocalClearPending(hostRevisionKey(scopedKey(localKey)))) return;
+    applyRecord(record, 'hydrate');
+  }
+
   async function refreshLocalProjection(ownerId: string, prefix: string, generation: number): Promise<'ok' | 'stale' | 'failed'> {
     if (localProjectionConnection === null || !isOwnerGenerationCurrent(ownerId, generation)) return 'failed';
     const localOwner = captureLocalDraftOwner(ownerId);
@@ -1929,6 +1964,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const baseRevision = baseRevisionOverride ?? lastRevisionByKey.get(revKey);
       const clearEpochAtRequest = clearEpochByKey.get(key) ?? 0;
       const pendingAtRequest = pendingRemoteRemovedByKey.get(key)?.ids.get(attachmentId);
+      const removalKey = `${key}\u0000${attachmentId}\u0000${clearEpochAtRequest}`;
+      const trackLocalRemoval = localKey === NEW_MAKER_DRAFT_KEY && !settlingAttachmentRemovals.has(removalKey);
+      if (trackLocalRemoval) settlingAttachmentRemovals.add(removalKey);
       const removal = invokeMutate(target, {
         op: 'removeAttachment',
         sessionKey: target.sessionKey,
@@ -1936,7 +1974,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         ...(baseRevision !== undefined ? { baseRevision } : {}),
         updatedAt: Date.now(),
       }, localOwner);
-      return Promise.all([removal, ...uploads])
+      const finished = Promise.all([removal, ...uploads])
         .then(([res]) => {
           if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner)) return;
           if (!isClearEpochCurrent(key, clearEpochAtRequest)) return;
@@ -1964,6 +2002,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             error: String(err),
           });
         });
+      if (!trackLocalRemoval) return finished;
+      return finished.finally(() => {
+        if (isOwnerGenerationCurrent(ownerAtStart, generation)) settlingAttachmentRemovals.delete(removalKey);
+      });
     };
 
     const forgetRemoval = (attachmentId: string) => {
@@ -2033,7 +2075,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
 
     for (const file of attachments) {
-      if (settlingAttachmentRemovals.has(`${key}\u0000${file.id}\u0000${clearEpochAtStart}`)) {
+      if (target.kind === 'remote' && settlingAttachmentRemovals.has(`${key}\u0000${file.id}\u0000${clearEpochAtStart}`)) {
         const removal = pendingRemoteRemovedByKey.get(key)?.ids.get(file.id);
         if (removal) removal.addedBack = 'shown';
         continue;
@@ -2718,6 +2760,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   return {
     hydrateOwner,
+    captureLocalNewDraftContents,
+    projectLocalNewDraft,
     stageLocalTextEdit,
     stageConfirmedImeText,
     syncRemoteDraft,

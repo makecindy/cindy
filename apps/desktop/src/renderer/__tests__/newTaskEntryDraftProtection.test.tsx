@@ -86,102 +86,131 @@ afterEach(() => {
   setComposerDraftOwner(null);
 });
 
-for (const [label, view, prompt] of entries) {
-  async function click() {
-    render(view());
-    const button = await screen.findByRole('button', { name: label });
-    await act(async () => { fireEvent.click(button); });
-  }
-  it.each(['notification', 'reload'])(label + ' keeps unseen attachments until list recovery (%s)', async scenario => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prefill-draft-'));
-    const owner = 'prefill-' + scenario;
-    const file = path.join(root, owner, 'composer-drafts.json');
-    fs.mkdirSync(path.dirname(file));
-    const api = window.electronAPI;
-    let notify: ((event: ComposerDraftChangedEvent) => void) | undefined;
-    const deps = {
-      resolveOwnerScope: () => owner, resolveProfileRoot: () => root, resolveFilePath: () => file,
-      onChanged: (event: ComposerDraftChangedEvent) => { if (scenario === 'notification') notify?.(event); },
-    };
-    const store = createComposerDraftStore(deps);
-    const sessionKey = '__new__';
-    const writes: Promise<unknown>[] = [];
-    const list = vi.fn(() => store.list()).mockRejectedValueOnce(new Error('list unavailable'));
-    const get = vi.fn((key: string) => store.get(key));
-    const mutate = vi.fn((mutation: ComposerDraftMutation) => {
-      const write = store.mutate(mutation, { caller: 'local' });
-      writes.push(write);
-      return write;
-    });
-    const composerDraft = {
-      list, get, mutate,
-      onChanged(cb: (event: ComposerDraftChangedEvent) => void) {
-        notify = cb;
-        return () => { notify = undefined; };
-      },
-    };
-    const disk = async () => (await createComposerDraftStore(deps).get(sessionKey)).draft;
-    const flush = async () => act(async () => {
-      flushComposerDraftPersistence();
-      await Promise.resolve();
-      await Promise.all(writes);
-    });
-    setComposerDraftOwner(null);
-    resetComposerDraftSyncForTest();
-    try {
-      if (scenario === 'reload') {
-        await store.mutate({ op: 'setText', sessionKey, text: 'private text' }, { caller: 'local' });
+function prefillDraftFixture(failInitialList = false) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prefill-draft-'));
+  const owner = path.basename(root);
+  const file = path.join(root, owner, 'composer-drafts.json');
+  fs.mkdirSync(path.dirname(file));
+  const api = window.electronAPI;
+  const deps = { resolveOwnerScope: () => owner, resolveProfileRoot: () => root, resolveFilePath: () => file };
+  const store = createComposerDraftStore(deps);
+  const sessionKey = '__new__';
+  const writes: Promise<unknown>[] = [];
+  const list = vi.fn(() => getDataOwnerGeneration().dataOwnerId === owner
+    ? store.list()
+    : Promise.resolve({ drafts: [], revision: 0 }));
+  if (failInitialList) list.mockRejectedValue(new Error('list unavailable'));
+  const get = vi.fn((key: string) => store.get(key));
+  const mutate = vi.fn((mutation: ComposerDraftMutation) => {
+    const write = store.mutate(mutation, { caller: 'local' });
+    writes.push(write);
+    return write;
+  });
+  let notify: ((event: ComposerDraftChangedEvent) => void) | undefined;
+  const composerDraft = { list, get, mutate, onChanged(callback: typeof notify) {
+    notify = callback;
+    return () => { notify = undefined; };
+  } };
+
+  return {
+    store, list, get, mutate,
+    async writeText(text: string, richDoc = plainTextToTiptapDoc(text), deliver = false) {
+      const result = await store.mutate({ op: 'setText', sessionKey, text, richDoc }, { caller: 'local' });
+      if (deliver && result.draft) {
+        notify?.({ op: 'setText', sessionKey, draft: result.draft, revision: result.revision, updatedAt: result.draft.updatedAt });
       }
-      const seeded = await store.mutate({
-        op: 'addAttachment', sessionKey,
-        attachment: {
+      return result;
+    },
+    addPhoto: (id: string) => store.mutate({
+      op: 'addAttachment', sessionKey, attachment: {
+        id, name: 'prior.png', mimeType: 'image/png', category: 'image',
+        mediaUrl: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png', size: 4096, ext: '.png',
+      },
+    }, { caller: 'local' }),
+    async start() {
+      setComposerDraftOwner(null);
+      resetComposerDraftSyncForTest();
+      Object.assign(window, { electronAPI: { composerDraft } });
+      setDataOwnerGeneration(owner);
+      setComposerDraftOwner(owner);
+      await waitForComposerDraftHydration();
+    },
+    async seed() {
+      await store.mutate({ op: 'setText', sessionKey, text: 'stored text' }, { caller: 'local' });
+      const result = await store.mutate({
+        op: 'addAttachment', sessionKey, attachment: {
           id: 'photo', name: 'prior.png', mimeType: 'image/png', category: 'image',
           mediaUrl: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png', size: 4096, ext: '.png',
         },
       }, { caller: 'remote', sourceDeviceId: 'other' });
-      expect(seeded.draft?.attachments).toHaveLength(1);
-      Object.assign(window, { electronAPI: { composerDraft } });
-      setDataOwnerGeneration(owner, 50);
-      setComposerDraftOwner(owner);
-      await waitForComposerDraftHydration();
-      h.confirm.mockResolvedValue(true);
-      render(view());
-      const button = await screen.findByRole('button', { name: label });
+      expect(result.draft?.attachments).toHaveLength(1);
+    },
+    async disk() {
+      return (await createComposerDraftStore(deps).get(sessionKey)).draft;
+    },
+    async flush() {
       await act(async () => {
-        fireEvent.click(button);
-        await vi.waitFor(() => expect(get).toHaveBeenCalledWith(sessionKey));
+        flushComposerDraftPersistence();
+        await Promise.resolve();
+        await Promise.all(writes);
       });
-      await flush();
-      expect(h.confirm).not.toHaveBeenCalled();
-      expect(h.navigate).not.toHaveBeenCalled();
-      expect(h.readError).toHaveBeenCalledOnce();
-      expect(mutate).not.toHaveBeenCalled();
-      expect(await disk()).toEqual(seeded.draft);
-      expect(list).toHaveBeenCalledOnce();
-
-      await act(async () => { fireEvent.click(button); });
-      await vi.waitFor(() => expect(h.navigate).toHaveBeenCalledOnce());
-      expect(h.confirm).toHaveBeenCalledOnce();
-      expect(list).toHaveBeenCalledTimes(2);
-      await flush();
-      expect(mutate.mock.calls.map(([op]) => op.op)).toEqual(['removeAttachment', 'setText']);
-      expect(getDraft(local)?.attachments).toEqual([]);
-      expect(await disk()).toMatchObject({ text: prompt, attachments: [] });
-      if (scenario === 'reload') {
-        setComposerDraftOwner(null);
-        setComposerDraftOwner(owner);
-        await waitForComposerDraftHydration();
-        expect(getDraft(local)?.attachments).toEqual([]);
-      }
-    } finally {
+    },
+    dispose() {
       setComposerDraftOwner(null);
       resetComposerDraftSyncForTest();
       Object.assign(window, { electronAPI: api });
       setDataOwnerGeneration('owner-a');
       setComposerDraftOwner('owner-a');
       fs.rmSync(root, { force: true, recursive: true });
-    }
-  });
+    },
+  };
+}
+
+for (const [label, view, prompt] of entries) {
+  async function click() {
+    render(view());
+    const button = await screen.findByRole('button', { name: label });
+    await act(async () => { fireEvent.click(button); });
+  }
+  it.each(['failed initial list', 'missed notification'] as const)(
+    label + ' reads unseen attachments directly before asking to replace (%s)', async scenario => {
+      const initialListFailed = scenario === 'failed initial list';
+      const fixture = prefillDraftFixture(initialListFailed);
+      try {
+        if (initialListFailed) await fixture.seed();
+        await fixture.start();
+        if (!initialListFailed) await fixture.seed();
+        const original = await fixture.disk();
+        const other = await fixture.store.mutate({
+          op: 'setText', sessionKey: 'other-task', text: 'unrelated',
+        }, { caller: 'local' });
+        expect(getDraft(local)).toBeUndefined();
+        expect(getDraft('other-task')).toBeUndefined();
+        const decision = Promise.withResolvers<boolean>();
+        h.confirm.mockReturnValueOnce(decision.promise);
+
+        await click();
+        await vi.waitFor(() => expect(h.confirm).toHaveBeenCalledOnce());
+        expect(h.readError).not.toHaveBeenCalled();
+        expect(h.navigate).not.toHaveBeenCalled();
+        expect(fixture.get).toHaveBeenCalledExactlyOnceWith('__new__');
+        expect(fixture.list).toHaveBeenCalledOnce();
+        expect(fixture.mutate).not.toHaveBeenCalled();
+        expect(await fixture.disk()).toEqual(original);
+        expect(getDraft(local)?.attachments.map((file) => file.id)).toEqual(['photo']);
+        expect(getDraft('other-task')).toBeUndefined();
+
+        await act(async () => { decision.resolve(true); });
+        await vi.waitFor(() => expect(h.navigate).toHaveBeenCalledOnce());
+        await fixture.flush();
+        expect(fixture.mutate.mock.calls.map(([op]) => op.op)).toEqual(['removeAttachment', 'setText']);
+        expect(await fixture.disk()).toMatchObject({ text: prompt, attachments: [] });
+        expect((await fixture.store.get('other-task')).draft).toEqual(other.draft);
+      } finally {
+        fixture.dispose();
+      }
+    },
+  );
 
   it(label + ' fills an empty draft without asking', async () => {
     await click();
@@ -260,6 +289,241 @@ async function contactButton() {
   const button = await screen.findByRole('button', { name: 'peerInbox.people.send' });
   return () => act(async () => { fireEvent.click(button); });
 }
+
+it.each(['remount', 'reread fails', 'same page'] as const)(
+  'protects disk edits across repeated confirmations after recovering an attachment (%s)', async scenario => {
+    const fixture = prefillDraftFixture();
+    try {
+      await fixture.start();
+      await fixture.seed();
+      let click = await contactButton();
+
+      for (const text of ['first edit on disk', 'second edit on disk']) {
+        const decision = Promise.withResolvers<boolean>();
+        h.confirm.mockReturnValueOnce(decision.promise);
+        await click();
+        expect(getDraft(local)?.attachments.map(file => file.id)).toEqual(['photo']);
+        await fixture.writeText(text);
+        if (scenario === 'reread fails' && text === 'second edit on disk') {
+          fixture.get.mockRejectedValueOnce(new Error('read unavailable'));
+        }
+        await act(async () => { decision.resolve(true); });
+        expect(await fixture.disk()).toMatchObject({ text, attachments: [{ id: 'photo' }] });
+        expect(fixture.mutate).not.toHaveBeenCalled();
+        expect(h.navigate).not.toHaveBeenCalled();
+        if (scenario === 'remount') {
+          cleanup();
+          click = await contactButton();
+        }
+      }
+      expect(h.confirm).toHaveBeenCalledTimes(2);
+      expect(h.readError).toHaveBeenCalledTimes(2);
+      expect(fixture.get).toHaveBeenCalledTimes(3);
+
+      h.confirm.mockResolvedValue(true);
+      await click();
+      if (scenario === 'reread fails') {
+        expect(h.navigate).not.toHaveBeenCalled();
+        expect(getDraft(local)?.text).toEqual(plainTextToTiptapDoc('second edit on disk'));
+        await click();
+      }
+      expect(h.navigate).toHaveBeenCalledOnce();
+      await fixture.flush();
+      expect(await fixture.disk()).toMatchObject({ text: 'Send to Alice', attachments: [] });
+    } finally {
+      fixture.dispose();
+    }
+  },
+);
+
+it.each(['new text', 'formatting only'])(
+  'blocks replacement when %s was synced but not shown while confirmation was open', async kind => {
+    const fixture = prefillDraftFixture();
+    try {
+      await fixture.writeText('initial text');
+      await fixture.start();
+      const localText = 'still typing here';
+      const localDoc = plainTextToTiptapDoc(localText);
+      saveDraft(local, { text: localDoc, attachments: [] });
+      const visible = getDraft(local);
+      const click = await contactButton();
+      const decision = Promise.withResolvers<boolean>();
+      h.confirm.mockReturnValueOnce(decision.promise);
+      await click();
+      expect(h.confirm).toHaveBeenCalledOnce();
+      expect(fixture.get).not.toHaveBeenCalled();
+
+      const incomingText = kind === 'new text' ? 'another window wrote this' : localText;
+      const incomingDoc = { type: 'doc', content: [{
+        type: 'paragraph', content: [{ type: 'text', text: incomingText, marks: [{ type: 'bold' }] }],
+      }] };
+      await act(async () => { await fixture.writeText(incomingText, incomingDoc, true); });
+      expect(getDraft(local)).toBe(visible);
+      const stored = await fixture.disk();
+      expect(stored).toMatchObject({ text: incomingText, richDoc: incomingDoc });
+      await act(async () => { decision.resolve(true); });
+      expect(h.readError).toHaveBeenCalledOnce();
+      expect(h.navigate).not.toHaveBeenCalled();
+      expect(fixture.mutate).not.toHaveBeenCalled();
+      expect(await fixture.disk()).toEqual(stored);
+      expect(getDraft(local)?.text).toEqual(localDoc);
+
+      h.confirm.mockResolvedValueOnce(true);
+      await click();
+      expect(h.navigate).toHaveBeenCalledOnce();
+      await fixture.flush();
+      expect(await fixture.disk()).toMatchObject({ text: 'Send to Alice', attachments: [] });
+    } finally {
+      fixture.dispose();
+    }
+  },
+);
+
+it('protects unseen text carried by a local attachment acknowledgement during confirmation', async () => {
+  const fixture = prefillDraftFixture();
+  const attachment = {
+    id: 'added-here', name: 'here.png', mimeType: 'image/png', category: 'image' as const,
+    url: 'cindy-media://blobs/' + 'b'.repeat(64) + '.png', path: '', size: 4096, ext: '.png',
+  };
+  const dispatch = Promise.withResolvers<void>();
+  try {
+    await fixture.writeText('visible text');
+    await fixture.start();
+    fixture.mutate.mockImplementationOnce(async mutation => {
+      await dispatch.promise;
+      return fixture.store.mutate(mutation, { caller: 'local' });
+    });
+    saveDraft(local, { text: getDraft(local)!.text, attachments: [attachment] });
+    const click = await contactButton();
+    const decision = Promise.withResolvers<boolean>();
+    h.confirm.mockReturnValueOnce(decision.promise);
+    await click();
+    expect(h.confirm).toHaveBeenCalledOnce();
+
+    await fixture.writeText('unseen text');
+    await act(async () => { dispatch.resolve(); await fixture.mutate.mock.results[0]?.value; });
+    expect(getDraft(local)?.text).toEqual(plainTextToTiptapDoc('visible text'));
+    await act(async () => { decision.resolve(true); });
+
+    expect(h.readError).toHaveBeenCalledOnce();
+    expect(h.navigate).not.toHaveBeenCalled();
+    expect(await fixture.disk()).toMatchObject({ text: 'unseen text', attachments: [{ id: attachment.id }] });
+    expect(getDraft(local)?.text).toEqual(plainTextToTiptapDoc('unseen text'));
+
+    h.confirm.mockResolvedValueOnce(true);
+    await click();
+    expect(h.navigate).toHaveBeenCalledOnce();
+    await fixture.flush();
+    expect(await fixture.disk()).toMatchObject({ text: 'Send to Alice', attachments: [] });
+  } finally {
+    dispatch.resolve();
+    fixture.dispose();
+  }
+});
+
+it('blocks replacement when another window only adds an attachment', async () => {
+  const fixture = prefillDraftFixture();
+  try {
+    await fixture.writeText('visible text');
+    await fixture.start();
+    const decision = Promise.withResolvers<boolean>();
+    h.confirm.mockReturnValueOnce(decision.promise);
+    const click = await contactButton();
+    await click();
+    await fixture.addPhoto('unseen-file');
+    const stored = await fixture.disk();
+    await act(async () => { decision.resolve(true); });
+
+    expect(h.readError).toHaveBeenCalledOnce();
+    expect(h.navigate).not.toHaveBeenCalled();
+    expect(fixture.mutate).not.toHaveBeenCalled();
+    expect(await fixture.disk()).toEqual(stored);
+    expect(getDraft(local)?.attachments.map(file => file.id)).toEqual(['unseen-file']);
+    h.confirm.mockResolvedValueOnce(true);
+    await click();
+    expect(h.navigate).toHaveBeenCalledOnce();
+    await fixture.flush();
+    expect(await fixture.disk()).toMatchObject({ text: 'Send to Alice', attachments: [] });
+  } finally {
+    fixture.dispose();
+  }
+});
+
+it.each(['setText', 'addAttachment', 'removeAttachment'] as const)(
+  'allows confirming while its own %s is still in flight', async op => {
+    const fixture = prefillDraftFixture();
+    const acknowledge = Promise.withResolvers<void>();
+    const dispatched = Promise.withResolvers<void>();
+    const attachment = {
+      id: 'here', name: 'here.png', mimeType: 'image/png', category: 'image' as const,
+      url: 'cindy-media://blobs/' + 'b'.repeat(64) + '.png', path: '', size: 4096, ext: '.png',
+    };
+    try {
+      await fixture.writeText('visible text');
+      if (op === 'removeAttachment') await fixture.addPhoto('previous');
+      await fixture.start();
+      fixture.mutate.mockImplementationOnce(async mutation => {
+        if (op === 'removeAttachment') {
+          dispatched.resolve();
+          await acknowledge.promise;
+        }
+        const result = await fixture.store.mutate(mutation, { caller: 'local' });
+        dispatched.resolve();
+        await acknowledge.promise;
+        return result;
+      });
+      const text = op === 'setText' ? plainTextToTiptapDoc('written here') : getDraft(local)!.text;
+      saveDraft(local, { text, attachments: op === 'addAttachment' ? [attachment] : [] });
+      if (op === 'setText') flushComposerDraftPersistence();
+      await dispatched.promise;
+      expect(fixture.mutate.mock.calls[0]?.[0].op).toBe(op);
+      if (op === 'setText') saveDraft(local, { text: plainTextToTiptapDoc('typed after sending the write'), attachments: [] });
+      h.confirm.mockResolvedValueOnce(true);
+      await (await contactButton())();
+
+      expect(h.readError).not.toHaveBeenCalled();
+      expect(h.navigate).toHaveBeenCalledOnce();
+
+      await act(async () => { acknowledge.resolve(); await fixture.mutate.mock.results[0]?.value; });
+      await fixture.flush();
+      expect(await fixture.disk()).toMatchObject({ text: 'Send to Alice', attachments: [] });
+    } finally {
+      acknowledge.resolve();
+      fixture.dispose();
+    }
+  },
+);
+
+it.each(['text', 'account', 'target'] as const)(
+  'ignores an initial draft read after a change of %s', async change => {
+    const fixture = prefillDraftFixture();
+    try {
+      await fixture.start();
+      await fixture.seed();
+      const stored = await fixture.store.get('__new__');
+      const read = Promise.withResolvers<typeof stored>();
+      fixture.get.mockReturnValueOnce(read.promise);
+      const click = await contactButton();
+      await click();
+      const text = plainTextToTiptapDoc('typing here');
+      if (change === 'text') saveDraft(local, { text, attachments: [] });
+      if (change === 'account') {
+        setDataOwnerGeneration('owner-b');
+        setComposerDraftOwner('owner-b');
+      }
+      if (change === 'target') h.device = 'remote';
+      await act(async () => { read.resolve(stored); });
+      expect(h.confirm).not.toHaveBeenCalled();
+      expect(h.navigate).not.toHaveBeenCalled();
+      expect(fixture.mutate).not.toHaveBeenCalled();
+      expect(getDraft(local)).toEqual(change === 'text' ? { text, attachments: [] } : undefined);
+      expect(getDraft(newMakerDraftKeyForDevice('remote'))).toBeUndefined();
+      expect(await fixture.disk()).toEqual(stored.draft);
+    } finally {
+      fixture.dispose();
+    }
+  },
+);
 
 it.each(['added', 'replaced', 'unchanged', 'other device'])(
   'checks the same pending attachments after confirmation (%s)', async change => {

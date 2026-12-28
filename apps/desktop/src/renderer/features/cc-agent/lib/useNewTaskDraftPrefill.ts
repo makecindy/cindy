@@ -1,4 +1,4 @@
-import { COMPOSER_DRAFT_NEW_SESSION_KEY } from '@cindy/device-link';
+import { COMPOSER_DRAFT_NEW_SESSION_KEY, parseComposerDraftGetResult } from '@cindy/device-link';
 import { useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
@@ -6,6 +6,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   armedDetachedVoiceDraftToken,
   clearArmedDetachedVoiceDraft,
+  hasPendingComposerSend,
   waitForPendingComposerSend,
 } from '@/components/new-chat/composerSendOwnership';
 import { toast } from '@/components/ui/toast';
@@ -14,6 +15,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { takeComposerSubmitRequest } from '@/lib/composerActionsBus';
 import {
   cancelPendingDraftAttachments,
+  captureLocalNewComposerDraftContents,
   clearComposerVoiceDictation,
   draftHasContent,
   flushDraft,
@@ -21,17 +23,19 @@ import {
   hasComposerVoiceDictation,
   pendingDraftAttachmentTokens,
   plainTextToTiptapDoc,
+  projectLocalNewComposerDraft,
   saveDraft,
   waitForComposerDraftHydration,
 } from '@/lib/composerDraftStore';
 import { NEW_TASK_ROUTE, resolveContextualDialogueTarget } from './newTaskEntry';
 
-async function readLocalDraftRevision(): Promise<number | null | undefined | 'attachments'> {
+async function readLocalDraft() {
   try {
-    const result = await window.electronAPI?.composerDraft?.get(COMPOSER_DRAFT_NEW_SESSION_KEY);
-    if (result?.sessionKey !== COMPOSER_DRAFT_NEW_SESSION_KEY) return undefined;
-    if (result.draft?.attachments.length) return 'attachments';
-    return result.draft === null ? null : result.draft.revision;
+    const raw = await window.electronAPI?.composerDraft?.get(COMPOSER_DRAFT_NEW_SESSION_KEY);
+    if (raw?.draft === undefined) return undefined;
+    const result = parseComposerDraftGetResult(raw);
+    if (result?.sessionKey === COMPOSER_DRAFT_NEW_SESSION_KEY &&
+      (result.draft === null || result.draft.sessionKey === COMPOSER_DRAFT_NEW_SESSION_KEY)) return result.draft;
   } catch {
     return undefined;
   }
@@ -46,7 +50,6 @@ export function useNewTaskDraftPrefill(text: string, options?: {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const dialog = useOptionalConfirmDialog();
-  const retryList = useRef(false);
   const pending = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => pending.current?.abort(), [text, options?.deviceId, options?.recipientId]);
 
@@ -60,12 +63,15 @@ export function useNewTaskDraftPrefill(text: string, options?: {
     const current = () => !controller.signal.aborted && isDataOwnerGenerationCurrent(owner)
       && resolveContextualDialogueTarget(options).draftKey === key;
 
-    await waitForComposerDraftHydration({ retryFailed: retryList.current && !target.deviceId });
+    const localDraftApi = !target.deviceId && Boolean(window.electronAPI?.composerDraft);
+    const retry = () => toast.error(t('taskMove.retry'));
+
+    await waitForComposerDraftHydration();
     if (!current()) return;
     await waitForPendingComposerSend(key);
     if (!current()) return;
     flushDraft(key);
-    const draft = getDraft(key);
+    let draft = getDraft(key);
     const files = pendingDraftAttachmentTokens(key);
     const pendingVoice = armedDetachedVoiceDraftToken(key);
     const dictated = hasComposerVoiceDictation(key);
@@ -75,28 +81,23 @@ export function useNewTaskDraftPrefill(text: string, options?: {
         && dictated === hasComposerVoiceDictation(key)
         && files.length === next.length && files.every((file, i) => file === next[i]);
     };
-    const hasContent = draftHasContent(draft) || files.length > 0 || pendingVoice !== null || dictated;
-    const readRevision = async () => {
-      const revision = await readLocalDraftRevision();
-      if (!current()) return undefined;
-      retryList.current = revision === 'attachments';
-      if (revision === undefined || revision === 'attachments') {
-        toast.error(t('taskMove.retry'));
-        return undefined;
-      }
-      return revision;
-    };
-    let unseenRevision: number | null = null;
-    if (!hasContent && !target.deviceId && window.electronAPI?.composerDraft) {
-      const revision = await readRevision();
-      if (revision === undefined || !current()) return;
-      unseenRevision = revision;
+    const hasContent = () => draftHasContent(draft) || files.length > 0 || pendingVoice !== null || dictated;
+    if (!hasContent() && localDraftApi) {
+      const stored = await readLocalDraft();
+      if (!current()) return;
+      if (stored === undefined) return retry();
       await waitForPendingComposerSend(key);
       if (!current()) return;
       flushDraft(key);
       if (!unchanged()) return;
+      if (stored) {
+        projectLocalNewComposerDraft(stored, owner.dataOwnerId);
+        draft = getDraft(key);
+        if (!hasContent()) return retry();
+      }
     }
-    if (hasContent || unseenRevision !== null) {
+    if (hasContent()) {
+      const knowsContents = localDraftApi ? captureLocalNewComposerDraftContents() : undefined;
       const accepted = await dialog?.confirm({
         title: t('ccAgent.sidebar.deepLink.replaceDraftTitle'),
         description: text,
@@ -105,11 +106,20 @@ export function useNewTaskDraftPrefill(text: string, options?: {
         autoFocusConfirm: false,
       }, controller.signal);
       if (!accepted || !current()) return;
-      if (unseenRevision !== null && (await readRevision() !== unseenRevision || !current())) return;
       await waitForPendingComposerSend(key);
       if (!current()) return;
+      const stored = knowsContents ? await readLocalDraft() : null;
+      if (!current()) return;
+      if (knowsContents && (stored === undefined || hasPendingComposerSend(key))) return retry();
       flushDraft(key);
-      if (!unchanged()) return;
+      if (!unchanged()) {
+        if (knowsContents) retry();
+        return;
+      }
+      if (stored && knowsContents && !knowsContents(stored)) {
+        projectLocalNewComposerDraft(stored, owner.dataOwnerId);
+        return retry();
+      }
     }
 
     takeComposerSubmitRequest(key);

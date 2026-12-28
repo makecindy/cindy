@@ -663,21 +663,17 @@ function hydratePersistedDrafts(): void {
   }
 }
 
-export async function waitForComposerDraftHydration(options?: { retryFailed: boolean }): Promise<void> {
+export async function waitForComposerDraftHydration(): Promise<void> {
   if (!activeDataOwnerId) return;
   const prefix = ownerPrefix();
   if (activeHydrationPrefix !== prefix || !activeHydrationPromise) {
     hydratePersistedDrafts();
   }
-  if (activeHydrationPrefix === prefix && activeHydrationPromise) {
-    const loading = activeHydrationPromise;
-    await loading;
-    if (options?.retryFailed && activeDataOwnerId && activeHydrationPromise === loading) {
-      activeHydrationPromise = syncBridge.hydrateOwner(activeDataOwnerId, prefix).catch(() => {});
-      await activeHydrationPromise;
-    }
-  }
+  if (activeHydrationPrefix === prefix) await activeHydrationPromise;
 }
+
+export const captureLocalNewComposerDraftContents = syncBridge.captureLocalNewDraftContents;
+export const projectLocalNewComposerDraft = syncBridge.projectLocalNewDraft;
 
 function notifyDraftListeners(key: string, source: DraftChangeSource = 'local'): void {
   const set = listeners.get(key);
