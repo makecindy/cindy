@@ -8,7 +8,7 @@ import { parseGitDiff } from './diffParser.js';
 import { LARGE_TEXT_THRESHOLD_BYTES, readFileDiff } from './diffReader.js';
 import { formatPatchForSelection, PatchFormatError } from './patchFormatter.js';
 import { getPorcelainObjectOids, readStatus } from './statusReader.js';
-import { computeWorktreeContentOid, sameRepoRoot } from './worktreeFingerprint.js';
+import { computeWorktreeContentOid, sameRepoRoot, worktreePathExists } from './worktreeFingerprint.js';
 import { sha256Hex } from '../../shared/gitReviewDiscardSnapshot.js';
 import type {
   DiffSelection,
@@ -342,6 +342,28 @@ async function assertFreshDiscardTarget(
   if (!sameOid(expected.oldOid, currentOldOid)) {
     throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
   }
+  if (expected.status === 'deleted') {
+    if (expected.kind === 'text' && expected.rawPatchSha256) {
+      if (currentDiff.kind !== 'text') {
+        throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+      }
+      if (sha256Hex(currentDiff.rawPatch) !== expected.rawPatchSha256) {
+        throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+      }
+      if (expected.modeOld !== undefined && expected.modeOld !== currentDiff.mode.old) {
+        throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+      }
+      if (expected.modeNew !== undefined && expected.modeNew !== currentDiff.mode.new) {
+        throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+      }
+    } else if (expected.kind !== 'too-large' && expected.kind !== currentDiff.kind) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    if (await worktreePathExists(repoRoot, file.path)) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    return;
+  }
   if (expected.size !== currentDiff.size) {
     throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
   }
@@ -368,13 +390,6 @@ async function assertFreshDiscardTarget(
 
   if (expected.kind !== 'too-large' && expected.kind !== currentDiff.kind) {
     throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
-  }
-  if (expected.status === 'deleted') {
-    const liveWorktreeOid = await computeWorktreeContentOid(repoRoot, file.path);
-    if (liveWorktreeOid !== null) {
-      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
-    }
-    return;
   }
   if (file.isSubmodule) {
     if (expected.rawPatchSha256 && sha256Hex(currentDiff.rawPatch) !== expected.rawPatchSha256) {

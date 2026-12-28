@@ -9,7 +9,7 @@ vi.setConfig({ testTimeout: process.platform === 'win32' ? 60_000 : 30_000 });
 
 import { TestDirectoryTemplate } from '../../../test/vitest/testDirectoryTemplate';
 import { discardTargetFromDiff } from '../../../shared/gitReviewDiscardSnapshot';
-import { readDiffs, readFileDiff } from '../diffReader';
+import { readCappedFileDiff, readDiffs, readFileDiff } from '../diffReader';
 import { runGit, runLocalGit, runLocalGitBuffer, withGitExecutionBackend } from '../gitRunner';
 import { applyFileBatch, applyHunkSelection, GitReviewStageError } from '../stageOps';
 import { readStatus } from '../statusReader';
@@ -1062,6 +1062,114 @@ describe('git-review stageOps', () => {
       } finally {
         await fs.rm(otherRepo, { recursive: true, force: true });
       }
+    });
+
+    it('discards an unchanged deleted file loaded as a capped too-large placeholder', async () => {
+      const largeContent = 'line\n'.repeat(16_000);
+      const largePath = path.join(repoPath, 'huge-deleted.txt');
+      await fs.writeFile(largePath, largeContent);
+      await runGit(['add', 'huge-deleted.txt'], { cwd: repoPath });
+      await runGit(['commit', '--no-gpg-sign', '-m', 'seed huge deleted'], { cwd: repoPath });
+      await fs.unlink(largePath);
+
+      const current = await status();
+      const cappedDiff = await readCappedFileDiff(scope(), current, 'unstaged', {
+        path: 'huge-deleted.txt',
+        oldPath: null,
+      });
+      expect(cappedDiff).not.toBeNull();
+      expect(cappedDiff?.status).toBe('deleted');
+      expect(cappedDiff?.kind).toBe('too-large');
+      expect(cappedDiff?.size).toBe(Buffer.byteLength(largeContent));
+
+      const summary = await applyFileBatch(scope(), current, 'discard', [discardTargetFromDiff(cappedDiff!)]);
+      expect(summary.failed).toEqual([]);
+      expect(summary.succeeded).toEqual(['huge-deleted.txt']);
+      expect(await fs.readFile(largePath, 'utf8')).toBe(largeContent);
+    });
+
+    it('rejects discarding a capped too-large deleted file when a new file is recreated at the same path', async () => {
+      const largeContent = 'line\n'.repeat(16_000);
+      const largePath = path.join(repoPath, 'huge-recreated.txt');
+      await fs.writeFile(largePath, largeContent);
+      await runGit(['add', 'huge-recreated.txt'], { cwd: repoPath });
+      await runGit(['commit', '--no-gpg-sign', '-m', 'seed huge recreated'], { cwd: repoPath });
+      await fs.unlink(largePath);
+
+      const deletedStatus = await status();
+      const cappedDiff = await readCappedFileDiff(scope(), deletedStatus, 'unstaged', {
+        path: 'huge-recreated.txt',
+        oldPath: null,
+      });
+      expect(cappedDiff?.status).toBe('deleted');
+      expect(cappedDiff?.kind).toBe('too-large');
+
+      await fs.writeFile(largePath, 'brand new content\n');
+      const recreatedStatus = await status();
+      const summary = await applyFileBatch(scope(), recreatedStatus, 'discard', [discardTargetFromDiff(cappedDiff!)]);
+      expect(summary.succeeded).toEqual([]);
+      expect(summary.failed).toMatchObject([
+        { path: 'huge-recreated.txt', error: expect.stringContaining('diff is stale') },
+      ]);
+      expect(await fs.readFile(largePath, 'utf8')).toBe('brand new content\n');
+
+      const racedSummary = await applyFileBatch(scope(), deletedStatus, 'discard', [discardTargetFromDiff(cappedDiff!)]);
+      expect(racedSummary.succeeded).toEqual([]);
+      expect(racedSummary.failed).toMatchObject([
+        { path: 'huge-recreated.txt', error: expect.stringContaining('diff is stale') },
+      ]);
+      expect(await fs.readFile(largePath, 'utf8')).toBe('brand new content\n');
+
+      await fs.unlink(largePath);
+      await fs.mkdir(largePath);
+      const dirSummary = await applyFileBatch(scope(), deletedStatus, 'discard', [discardTargetFromDiff(cappedDiff!)]);
+      expect(dirSummary.succeeded).toEqual([]);
+      expect(dirSummary.failed).toMatchObject([
+        { path: 'huge-recreated.txt', error: expect.stringContaining('diff is stale') },
+      ]);
+      expect((await fs.lstat(largePath)).isDirectory()).toBe(true);
+    });
+
+    it('discards unchanged capped too-large modified, binary, and untracked files and rejects stale edits', async () => {
+      const filler = 'a'.repeat(3_200_000);
+      const trackedBig = path.join(repoPath, 'capped-mod.txt');
+      const trackedBin = path.join(repoPath, 'capped-mod.bin');
+      const untrackedBig = path.join(repoPath, 'capped-new.txt');
+      await fs.writeFile(trackedBig, 'base\n');
+      await fs.writeFile(trackedBin, Buffer.from([0x00, 0x01, 0x02]));
+      await runGit(['add', 'capped-mod.txt', 'capped-mod.bin'], { cwd: repoPath });
+      await runGit(['commit', '--no-gpg-sign', '-m', 'seed capped'], { cwd: repoPath });
+
+      await fs.writeFile(trackedBig, `${filler}1\n`);
+      const binSeen = Buffer.alloc(3_200_000, 1);
+      binSeen[0] = 0;
+      await fs.writeFile(trackedBin, binSeen);
+      await fs.writeFile(untrackedBig, `${filler}u1\n`);
+
+      const current = await status();
+      const modDiff = await readCappedFileDiff(scope(), current, 'unstaged', { path: 'capped-mod.txt', oldPath: null });
+      const binDiff = await readCappedFileDiff(scope(), current, 'unstaged', { path: 'capped-mod.bin', oldPath: null });
+      const newDiff = await readCappedFileDiff(scope(), current, 'unstaged', { path: 'capped-new.txt', oldPath: null });
+      expect(modDiff?.kind).toBe('too-large');
+      expect(binDiff?.kind).toBe('too-large');
+      expect(newDiff?.kind).toBe('too-large');
+
+      await fs.writeFile(trackedBig, `${filler}2\n`);
+      const staleSummary = await applyFileBatch(scope(), await status(), 'discard', [discardTargetFromDiff(modDiff!)]);
+      expect(staleSummary.succeeded).toEqual([]);
+      expect(staleSummary.failed[0]?.error).toContain('diff is stale');
+
+      await fs.writeFile(trackedBig, `${filler}1\n`);
+      const okSummary = await applyFileBatch(scope(), await status(), 'discard', [
+        discardTargetFromDiff(modDiff!),
+        discardTargetFromDiff(binDiff!),
+        discardTargetFromDiff(newDiff!),
+      ]);
+      expect(okSummary.failed).toEqual([]);
+      expect(okSummary.succeeded).toEqual(['capped-mod.txt', 'capped-mod.bin', 'capped-new.txt']);
+      expect(await fs.readFile(trackedBig, 'utf8')).toBe('base\n');
+      expect(Buffer.compare(await fs.readFile(trackedBin), Buffer.from([0x00, 0x01, 0x02]))).toBe(0);
+      await expect(fs.access(untrackedBig)).rejects.toThrow();
     });
   });
 });

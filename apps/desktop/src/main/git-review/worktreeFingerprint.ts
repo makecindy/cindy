@@ -22,6 +22,39 @@ export async function sameRepoRoot(actualRepoRoot: string, expectedRepoRoot: str
   return actual === expected;
 }
 
+function isMissingEntryError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+export async function worktreePathExists(repoRoot: string, gitPath: string): Promise<boolean> {
+  const parts = gitPath.split('/');
+  if (parts.some((part) => !part || part === '.' || part === '..')) return true;
+  const leafName = parts[parts.length - 1];
+  if (!leafName) return true;
+  let repoRootReal: string;
+  try {
+    repoRootReal = await fs.realpath(repoRoot);
+  } catch {
+    return true;
+  }
+  const candidate = repoRelativeFsPath(repoRootReal, gitPath);
+  if (!isPathInside(repoRootReal, candidate)) return true;
+  let parentReal: string;
+  try {
+    parentReal = await fs.realpath(path.dirname(candidate));
+  } catch (err) {
+    return !isMissingEntryError(err);
+  }
+  if (!isPathInside(repoRootReal, parentReal)) return true;
+  try {
+    await fs.lstat(path.join(parentReal, leafName), { bigint: true });
+    return true;
+  } catch (err) {
+    return !isMissingEntryError(err);
+  }
+}
+
 export async function computeWorktreeContentOid(repoRoot: string, gitPath: string): Promise<string | null> {
   const parts = gitPath.split('/');
   if (parts.some((part) => !part || part === '.' || part === '..')) return null;
