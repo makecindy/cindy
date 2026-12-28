@@ -1,4 +1,3 @@
-import { stopOwnedSessionInput } from '../sessionExecutionOwnership.js';
 import { rebuildAndClearPendingSwitch, restartBotRuntime } from '../botRuntimeRestart.js';
 import { assertBotDmThreadInputAllowed } from '../botDmThreadInputGuard.js';
 import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
@@ -6,6 +5,7 @@ import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } fr
 import { buildUserReplayHandoff } from '../agentHandoff.js';
 import { HostTurnErrorReceipts } from '../../../../../host/src/agent/turn-error-receipts.js';
 import { recordUserSessionRuntimeMutation } from '../sessionRuntimeControl.js';
+import { stopOwnedSessionInput } from '../sessionExecutionOwnership.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud.js';
 import { resolveDispatchGroupOrigin } from '../../../shared/sessionOrigin.js';

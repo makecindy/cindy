@@ -1,9 +1,9 @@
-import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
 import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import {
   evaluateMessageSourcePolicy,
   resolveHostExecutionSubject,
 } from '@cindy/maker-shared/execution-policy';
+import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
 import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import { promoteProjectQuery } from '../hook-control/promoteProjectQuery.js';
 import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
