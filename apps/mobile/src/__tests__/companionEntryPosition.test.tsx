@@ -43,7 +43,7 @@ vi.mock('react-native', async () => {
     View: view, Text: view, Pressable: view, ScrollView: view, ActivityIndicator: view, Modal: () => null,
     Image: Object.assign(view, { getSize() {} }),
     Animated: { Value, View: view, Text: view, createAnimatedComponent: (component: unknown) => component,
-      timing: idle, loop: idle, sequence: idle },
+      timing: () => ({ start(end?: () => void) { if (end) sim.animationEnds.push(end); }, stop() {} }), loop: idle, sequence: idle },
     AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
     Platform: { OS: 'ios', select: (options: any) => options.ios ?? options.default },
     StyleSheet: { create: (styles: unknown) => styles, flatten: (style: unknown) => style, hairlineWidth: 1, absoluteFill: {} },
@@ -59,6 +59,7 @@ vi.mock('react-native', async () => {
   };
 });
 const sim = vi.hoisted(() => ({
+  animationEnds: [] as Array<() => void>,
   viewport: 640,
   width: 320,
   offset: 0,
@@ -1031,8 +1032,7 @@ describe('silent collaboration turns in a companion chat', () => {
 
   it('folds a turn that was read open at the latest message without waiting for a gesture', () => {
     const r = openChat(withTurn('m13', false));
-    act(() => simEmit());
-    r.settle();
+    act(() => { for (const end of sim.animationEnds.splice(0)) end(); });
     r.rerender({ messages: withTurn('m13', true) });
     expect(rowKeys()).toContain('silent-turns-m13');
     r.unmount();
