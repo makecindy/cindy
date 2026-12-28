@@ -5611,7 +5611,7 @@ describe('provider:test-connection handler', () => {
         modelId: 'm',
         authMethod: 'apiKey',
         apiKey: 'fresh-key',
-        headers: { 'user-agent': 'explicit-agent', 'x-tenant': 'explicit' },
+      headers: { 'user-agent': 'explicit-agent', 'x-tenant': 'explicit', 'X-Trace': 'trace-probe' },
       },
     })).resolves.toMatchObject({ ok: true });
     expect(readCustomProviderHeadersForMutation).toHaveBeenCalledWith('saved-1', 'codex');
@@ -5625,7 +5625,33 @@ describe('provider:test-connection handler', () => {
           originator: 'codex_cli_rs',
           'user-agent': 'explicit-agent',
           'x-tenant': 'explicit',
+          'X-Trace': 'trace-probe',
         },
+      }),
+    });
+
+    testConnection.mockClear();
+    readCustomProviderHeadersForMutation.mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://other.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: 'fresh-key',
+        headers: { 'X-New-Host': 'host-v2' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(readCustomProviderHeadersForMutation).not.toHaveBeenCalled();
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        agent: 'codex',
+        baseUrl: 'https://other.example/v1',
+        headers: { 'X-New-Host': 'host-v2' },
       }),
     });
   });

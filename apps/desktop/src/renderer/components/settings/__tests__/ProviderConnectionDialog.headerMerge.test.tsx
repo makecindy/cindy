@@ -11,6 +11,11 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { providerViewToCustomProviderConfig } from '@/lib/customProviders';
+import {
+  mergeStoredProbeHeaders,
+  type ProviderConnectionTestRequest,
+} from '../../../../shared/providerConnectionTest';
+import { customProviderSecretStorageKey } from '../../../../shared/providerSecrets';
 import { codexCustomProviderConfigSignature } from '../../../../main/maker-host/codex-custom-provider-route';
 import { createCustomProviderHeaderService } from '../../../../main/maker-host/customProviderHeaderService';
 import {
@@ -124,18 +129,51 @@ function createIsolatedProviderHarness(
     },
   );
 
+  const probedRequests: Array<{
+    raw: ProviderConnectionTestRequest;
+    effectiveHeaders?: Record<string, string>;
+  }> = [];
+
+  const testProviderConnection = vi.fn(async (input: ProviderConnectionTestRequest) => {
+    let effectiveHeaders = input.kind === 'adhoc' ? input.spec.headers : undefined;
+    if (input.kind === 'adhoc' && input.savedProviderId) {
+      const savedRuntime = stored.runtimes[input.spec.agent];
+      const savedAuthMethod = stored.auth?.method ?? 'apiKey';
+      if (
+        storedCustomProviderId(input.savedProviderId) === stored.id &&
+        savedAuthMethod === 'apiKey' &&
+        input.spec.authMethod === 'apiKey' &&
+        savedRuntime &&
+        savedRuntime.baseUrl.trim() === input.spec.baseUrl.trim() &&
+        (savedRuntime.modelsUrl?.trim() || '') === (input.savedModelsUrl ?? '')
+      ) {
+        const snapshot = storedHeaders.has(input.spec.agent)
+          ? { ...storedHeaders.get(input.spec.agent)! }
+          : null;
+        if (snapshot && Object.keys(snapshot).length > 0) {
+          effectiveHeaders = mergeStoredProbeHeaders(snapshot, input.spec.headers);
+        }
+      }
+    }
+    probedRequests.push({
+      raw: structuredClone(input),
+      ...(effectiveHeaders ? { effectiveHeaders: { ...effectiveHeaders } } : {}),
+    });
+    return { ok: true, latencyMs: 1 };
+  });
+
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
       safeStorageRead: vi.fn(async (key: string) => {
         for (const [agent, value] of storedKeys) {
-          if (key.endsWith(`:${agent}`)) return value;
+          if (key === customProviderSecretStorageKey(stored.id, agent)) return value;
         }
         return null;
       }),
       maker: {
         listProviderPresets: vi.fn(async () => ({ presets: [] })),
-        testProviderConnection: vi.fn(async () => ({ ok: true, latencyMs: 1 })),
+        testProviderConnection,
         updateCustomProvider,
       },
     },
@@ -161,6 +199,8 @@ function createIsolatedProviderHarness(
   return {
     core,
     updateCustomProvider,
+    testProviderConnection,
+    probedRequests,
     buildInitialDialogConfig,
     getStoredConfig: () => structuredClone(stored),
     getStoredHeaders: (agent: AgentKind) =>
@@ -635,5 +675,154 @@ describe('ProviderConnectionDialog incremental header editing', () => {
     expect(harness.getStoredHeaders('pi')).toEqual({
       'X-Trace': 'only-this',
     });
+  });
+
+  it('merges saved hidden headers with newly added and case-insensitively updated headers when testing connection on unchanged endpoint', async () => {
+    const harness = createIsolatedProviderHarness(
+      {
+        id: 'gateway-test-merge',
+        name: 'Gateway Test',
+        auth: { method: 'apiKey' },
+        runtimes: {
+          pi: {
+            baseUrl: 'https://gateway.example.test/v1',
+            wireProtocol: 'openai-chat',
+            models: [{ id: 'gpt-test', name: 'GPT Test' }],
+          },
+        },
+      },
+      {
+        pi: { 'X-Gateway-Auth': 'fake-gateway-secret', 'X-Org': 'org-old' },
+      },
+    );
+
+    const user = userEvent.setup();
+    render(
+      <ProviderConnectionDialog
+        initial={harness.buildInitialDialogConfig()}
+        focusAgent="pi"
+        onSaved={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await waitForDialogReady();
+    await screen.findByText('settings.providers.custom.fields.apiKeySaved');
+    openAdvancedSection();
+
+    await user.type(
+      screen.getByPlaceholderText('settings.providers.custom.fields.headerNamePlaceholder'),
+      'X-Trace',
+    );
+    await user.type(
+      screen.getByPlaceholderText('settings.providers.custom.fields.headerValuePlaceholder'),
+      'trace-probe',
+    );
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.test.button' }));
+
+    await waitFor(() => expect(harness.probedRequests).toHaveLength(1));
+    expect(harness.probedRequests[0]?.raw).toMatchObject({
+      kind: 'adhoc',
+      savedProviderId: 'gateway-test-merge',
+      spec: expect.objectContaining({
+        agent: 'pi',
+        baseUrl: 'https://gateway.example.test/v1',
+        headers: { 'X-Trace': 'trace-probe' },
+      }),
+    });
+    expect(harness.probedRequests[0]?.effectiveHeaders).toEqual({
+      'X-Gateway-Auth': 'fake-gateway-secret',
+      'X-Org': 'org-old',
+      'X-Trace': 'trace-probe',
+    });
+
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addHeader' }));
+    const nameInputs = screen.getAllByPlaceholderText('settings.providers.custom.fields.headerNamePlaceholder');
+    const valueInputs = screen.getAllByPlaceholderText('settings.providers.custom.fields.headerValuePlaceholder');
+    await user.type(nameInputs[1]!, 'x-org');
+    await user.type(valueInputs[1]!, 'org-updated');
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.test.button' }));
+
+    await waitFor(() => expect(harness.probedRequests).toHaveLength(2));
+    expect(harness.probedRequests[1]?.effectiveHeaders).toEqual({
+      'X-Gateway-Auth': 'fake-gateway-secret',
+      'X-Trace': 'trace-probe',
+      'x-org': 'org-updated',
+    });
+  });
+
+  it('never reuses saved headers or savedProviderId when testing connection after changing endpoint or overwriting headers via runtime-fill', async () => {
+    const harness = createIsolatedProviderHarness(
+      {
+        id: 'gateway-test-no-leak',
+        name: 'Gateway No Leak',
+        auth: { method: 'apiKey' },
+        runtimes: {
+          pi: {
+            baseUrl: 'https://shared.example.test/v1',
+            wireProtocol: 'openai-chat',
+            models: [{ id: 'model-a', name: 'Model A' }],
+          },
+          codex: {
+            baseUrl: 'https://shared.example.test/v1',
+            wireProtocol: 'openai-chat',
+            models: [{ id: 'model-a', name: 'Model A' }],
+          },
+        },
+      },
+      {
+        pi: { 'X-Gateway-Auth': 'pi-secret' },
+        codex: { 'X-Codex-Secret': 'codex-secret' },
+      },
+    );
+
+    const user = userEvent.setup();
+    render(
+      <ProviderConnectionDialog
+        initial={harness.buildInitialDialogConfig()}
+        focusAgent="pi"
+        onSaved={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await waitForDialogReady();
+    await screen.findByText('settings.providers.custom.fields.apiKeySaved');
+    openAdvancedSection();
+
+    const baseUrlInput = screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder');
+    await user.clear(baseUrlInput);
+    await user.type(baseUrlInput, 'https://other-host.example.test/v1');
+    await user.type(
+      screen.getByPlaceholderText('settings.providers.custom.fields.headerNamePlaceholder'),
+      'X-New-Host',
+    );
+    await user.type(
+      screen.getByPlaceholderText('settings.providers.custom.fields.headerValuePlaceholder'),
+      'host-v2',
+    );
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.test.button' }));
+
+    await waitFor(() => expect(harness.probedRequests).toHaveLength(1));
+    expect(harness.probedRequests[0]?.raw).not.toHaveProperty('savedProviderId');
+    expect(harness.probedRequests[0]?.raw).toMatchObject({
+      kind: 'adhoc',
+      spec: expect.objectContaining({
+        baseUrl: 'https://other-host.example.test/v1',
+        apiKey: null,
+        headers: { 'X-New-Host': 'host-v2' },
+      }),
+    });
+    expect(harness.probedRequests[0]?.effectiveHeaders).toEqual({ 'X-New-Host': 'host-v2' });
+
+    await user.clear(baseUrlInput);
+    await user.type(baseUrlInput, 'https://shared.example.test/v1');
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.runtimeFill.action' }));
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.runtimeFill.continue' }));
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.runtimeFill.applyOverwrite' }));
+    await user.click(screen.getByRole('tab', { name: 'settings.providers.custom.protocol.codex' }));
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.test.button' }));
+
+    await waitFor(() => expect(harness.probedRequests).toHaveLength(2));
+    expect(harness.probedRequests[1]?.raw).not.toHaveProperty('savedProviderId');
+    expect(harness.probedRequests[1]?.effectiveHeaders).toEqual({ 'X-New-Host': 'host-v2' });
   });
 });

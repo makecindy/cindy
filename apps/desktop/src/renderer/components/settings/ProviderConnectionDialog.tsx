@@ -326,6 +326,18 @@ function emptyRuntime(agent: DialogAgentKind): RuntimeFields {
   };
 }
 
+function runtimeHasHiddenSavedHeaders(
+  rf: Pick<RuntimeFields, 'headersState'>,
+  savedRuntime: CustomProviderConfig['runtimes'][DialogAgentKind] | undefined,
+  authMode: CustomProviderAuthMode,
+): boolean {
+  return (
+    authMode === 'apiKey' &&
+    rf.headersState === 'configured' &&
+    !(savedRuntime?.headers && Object.keys(savedRuntime.headers).length > 0)
+  );
+}
+
 function runtimeHasUnsavedProtocolChoice(
   agent: DialogAgentKind,
   runtime: RuntimeFields,
@@ -1550,11 +1562,10 @@ export function ProviderConnectionDialog({
     const requestSig = providerConnectionTestRequestSignature(probeFields, authMode);
     const savedBaseline = savedBaselineFor(agent);
     const reuseSavedHeaders = Boolean(
+      editing &&
       initial?.id &&
       savedBaseline &&
-      initial.runtimes[agent]?.headersState === 'configured' &&
-      Object.keys(requestHeaders).length === 0 &&
-      authMode === 'apiKey' &&
+      runtimeHasHiddenSavedHeaders(rf, initial.runtimes[agent], authMode) &&
       baseUrl.trim() === savedBaseline.baseUrl.trim() &&
       modelFetchCanReuseSavedCredentials(rf, savedBaseline, authMode),
     );
@@ -1662,7 +1673,7 @@ export function ProviderConnectionDialog({
         ...(useSaved ? {} : { modelId: firstModel }) } }));
       if (ipc?.message) toast.error(ipc.message);
     }
-  }, [activeTab, authMode, rt, t, savedBaselineFor, initial, presets, matchesEndpointTemplate, catalogModels, simpleAdding, setRtSynced, picker, draft]);
+  }, [activeTab, authMode, editing, rt, t, savedBaselineFor, initial, presets, matchesEndpointTemplate, catalogModels, simpleAdding, setRtSynced, picker, draft]);
 
   const anyFetching = fetchingModels['claude-code'] || fetchingModels.codex || fetchingModels.pi;
 
@@ -2068,16 +2079,16 @@ export function ProviderConnectionDialog({
         ? canonicalProviderEndpoint(endpointTemplate, typedBaseUrl) ?? typedBaseUrl
         : typedBaseUrl;
       const savedRuntime = initial?.runtimes[a];
-      const hasHiddenSavedHeaders =
-        editing &&
-        authMode === 'apiKey' &&
-        rf.headersState === 'configured' &&
-        !(savedRuntime?.headers && Object.keys(savedRuntime.headers).length > 0);
       const endpointUnchanged =
         savedRuntime != null &&
         baseUrl === savedRuntime.baseUrl.trim() &&
         rf.modelsUrl.trim() === (savedRuntime.modelsUrl ?? '').trim();
-      if (hasHiddenSavedHeaders && endpointUnchanged && Object.keys(savedHeaders).length > 0) {
+      if (
+        editing &&
+        runtimeHasHiddenSavedHeaders(rf, savedRuntime, authMode) &&
+        endpointUnchanged &&
+        Object.keys(savedHeaders).length > 0
+      ) {
         mergeExistingHeaderAgents.push(a);
       }
       const savedClaude = initial?.runtimes['claude-code'];
