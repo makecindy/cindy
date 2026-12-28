@@ -95,6 +95,11 @@
       "followAppHint": "入此同伴时，全应用易为此壁纸；今从应用壁纸：{{name}}。",
       "companionHint": "入此同伴时，全应用易为此壁纸；择「从应用」即可复旧。"
     },
+    "workerReports": {
+      "title": "Worker 所报",
+      "preview": "预览",
+      "oneLine": "仅一行"
+    },
     "userBubble": {
       "title": "君讯气泡之色",
       "presets": "色",

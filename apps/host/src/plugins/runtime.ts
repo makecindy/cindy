@@ -79,7 +79,8 @@ import { GhostHandoffStore } from '../../../desktop/src/main/cindy-brain/handoff
 import { readBoundedHandleRange } from '../../../desktop/src/main/utils/readBoundedFile.js';
 import { spawnResidentGhost } from '../../../desktop/src/main/cindy-brain/residentGhost.js';
 import { setPluginEnabled } from '../../../desktop/src/main/cindy-brain/pluginEnableService.js';
-import { ghostInstallApprovalToken, ghostRequiresCindyAccount, ghostSecretExplicitInjectHosts, type InstalledGhost, type GhostAppContextResult } from '../../../desktop/src/shared/ghost.js';
+import { APP_SETTINGS_CHANGED } from '../../../desktop/src/shared/appPreferenceControl.js';
+import { getApprovedGhostHostUi, ghostInstallApprovalToken, ghostRequiresCindyAccount, ghostSecretExplicitInjectHosts, type InstalledGhost, type GhostAppContextResult } from '../../../desktop/src/shared/ghost.js';
 import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import { installedGhostStoragePart, installedGhostPhysicalRelId, findInstalledGhostByInstanceId, findInstalledGhostByIdentity, createPluginLogicalIdentity, deliveryNamespaceFields, isOrganizationPluginNamespace, LOCAL_PLUGIN_NAMESPACE, pluginStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -105,6 +106,7 @@ import type {
   GhostHostCapabilitiesResult,
   GhostHostCatalogServiceEntry,
 } from '@cindy/plugin-protocol';
+import { isGhostHostUiSettingValue } from '@cindy/plugin-protocol';
 import { createHostNodeRuntimeBroker } from './node-process.js';
 import { createHostPluginSecrets } from './secrets.js';
 import { createHostPluginDeviceSync } from './pluginDeviceSyncCore.js';
@@ -400,7 +402,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     return job;
   };
   const secret = createHostPluginSecrets(options.profileDir, options.ownerId, options.credentials);
-  const kv = createGhostKvStore({ getRootDir: () => root('ghost-kv'), log });
+  const settingFields = (id: string) => { const ghost = getGhost(id); return ghost && getApprovedGhostHostUi(ghost)?.settings || []; };
+  const kv = createGhostKvStore({ getRootDir: () => root('ghost-kv'), log,
+    validate: (id, value) => settingFields(id).every(field => !Object.hasOwn(value, field.id) || isGhostHostUiSettingValue(field, value[field.id])),
+    onWrite: id => { if (settingFields(id).length) publish(APP_SETTINGS_CHANGED, { section: `plugins.${id}`, ownerStamp: runtimeOwner }); },
+  });
   const models = createGhostKvStore({ getRootDir: () => root('ghost-published-models'), log });
   const harnesses = createGhostKvStore({ getRootDir: () => root('ghost-published-harnesses'), log });
   const mailRecords = createMailDraftRecordStore({ getRootDir: () => root('ghost-mail-records'), log });
@@ -2237,7 +2243,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   options.cindyVideos?.settlement.start();
   return {
     noteDocumentFocus,
-    nativeUi: { subscribe: nativeUi.subscribe },
+    nativeUi: { subscribe: nativeUi.subscribe, snapshot: nativeUi.snapshot },
     mountCardDelivery: cardDelivery.mount,
     list: () => options.manager.listAsync(), refreshRoster, listAvailableGhosts, reconcile, reconcileRoster, isPluginBusy,
     readPluginLastActivityAt: (id: string) => (closed ? null : (lastInteractiveActivityAt.get(id) ?? null)),

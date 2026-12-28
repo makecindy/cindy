@@ -29,7 +29,7 @@ export class PluginMessageSurface {
   private blocks?: PluginMessageBlock[];
   private layers = new Map<string, Layer>();
   private listeners = new Set<() => void>();
-  private transformer?: string;
+  private preparedTransforms = new Set<string>();
   private owner = getDataOwnerGeneration();
   constructor(readonly sessionId: string, readonly clientId: string, private source: string,
     private read: () => PluginMessageBlock[], private canReplace: boolean, private preservePosition?: () => void) {}
@@ -47,9 +47,14 @@ export class PluginMessageSurface {
   }
 
   async prepare(entry: PluginUiEntry): Promise<PluginActionMessage> {
-    const version = await this.version(entry);
     if (this.owner !== getDataOwnerGeneration() || !this.owner.dataOwnerId) throw new Error('MCP_APP_OWNER_UNAVAILABLE');
-    if (entry.contribution.messageAccess === 'transform' && this.canReplace) this.transformer = identity(entry);
+    if (entry.contribution.messageAccess === 'transform' && this.canReplace) {
+      const key = identity(entry);
+      this.preparedTransforms.delete(key);
+      this.preparedTransforms.add(key);
+    }
+    const version = await this.version(entry);
+    if (this.owner !== getDataOwnerGeneration()) throw new Error('MCP_APP_OWNER_UNAVAILABLE');
     return { clientId: this.clientId, role: 'assistant', version, blocks: this.blocks ??= this.read() };
   }
 
@@ -58,10 +63,15 @@ export class PluginMessageSurface {
     return () => { this.listeners.delete(listener); };
   };
   snapshot = () => this.layers;
-  private set(key: string, layer?: Layer) {
+  private set(key: string, layer?: Layer, replacesOriginal = false) {
     if (!layer && !this.layers.has(key)) return;
     if (this.blocks && this.listeners.size) this.preservePosition?.();
     const next = new Map(this.layers);
+    if (replacesOriginal) {
+      for (const [other, previous] of next) {
+        if (other !== key && previous.display.items.some(item => item.position === 'replace')) next.delete(other);
+      }
+    }
     if (layer) next.set(key, layer);
     else next.delete(key);
     this.layers = next;
@@ -69,7 +79,7 @@ export class PluginMessageSurface {
   }
   remove = (entry: PluginUiEntry) => {
     const key = identity(entry);
-    if (this.transformer === key) this.transformer = undefined;
+    this.preparedTransforms.delete(key);
     this.set(key);
   };
   async publish(entry: PluginUiEntry, display: PluginMessageDisplay, signal: AbortSignal, visible = true) {
@@ -77,13 +87,15 @@ export class PluginMessageSurface {
     const key = identity(entry);
     if (await this.version(entry) !== display.version || signal.aborted || this.owner !== getDataOwnerGeneration()) return;
     if (!visible) { this.remove(entry); return true; }
-    if (display.items.some(item => item.position === 'replace')) {
-      if (this.transformer !== key || entry.contribution.messageAccess !== 'transform') return;
-      for (const [other, layer] of this.layers) {
-        if (other !== key && layer.display.items.some(item => item.position === 'replace')) this.set(other);
+    const replacesOriginal = display.items.some(item => item.position === 'replace');
+    if (replacesOriginal) {
+      if (!this.canReplace || entry.contribution.messageAccess !== 'transform' || !this.preparedTransforms.has(key)) return;
+      for (const prepared of this.preparedTransforms) {
+        if (prepared === key) break;
+        this.preparedTransforms.delete(prepared);
       }
     }
-    this.set(key, display.items.length ? { entry, display } : undefined);
+    this.set(key, display.items.length ? { entry, display } : undefined, replacesOriginal);
     return true;
   }
 }
@@ -108,7 +120,16 @@ export function useMessageAction(entry: PluginUiEntry, sessionId: string | null,
     if (!display) { surface.remove(entry); setAccepted(undefined); return; }
     const request = new AbortController();
     void surface.publish(entry, display, request.signal, observed.visible).then(applied => {
-      if (applied && !request.signal.aborted) setAccepted({ surface, entry, state: observed });
+      if (request.signal.aborted) return;
+      if (applied) {
+        setAccepted({ surface, entry, state: observed });
+      } else if (!display.busy) {
+        setAccepted(previous => {
+          const message = previous?.state.message;
+          if (previous?.surface !== surface || previous.entry !== entry || !message?.busy || message.version !== display.version) return previous;
+          return { ...previous, state: { ...previous.state, message: { ...message, busy: false } } };
+        });
+      }
     }).catch(() => { if (!request.signal.aborted) surface.remove(entry); });
     return () => request.abort();
   }, [surface, active, entry, observed, display]);
