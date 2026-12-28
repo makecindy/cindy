@@ -1469,28 +1469,41 @@ describe('326 UI callers: SETUP_UNKNOWN copy suppression and same-modal ID reuse
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
   });
 
-  async function startPresetOAuth(overrides: Partial<ProviderSetupSource>) {
-    const preset = (BUNDLED_CATALOG.presets ?? []).find((p) => p.id === 'openrouter')!;
+  async function startPresetOAuth(overrides: Partial<ProviderSetupSource>, extraPresetId?: string) {
+    const catalog = BUNDLED_CATALOG.presets ?? [];
+    const preset = catalog.find((p) => p.id === 'openrouter')!;
+    const presets = extraPresetId ? [preset, catalog.find((p) => p.id === extraPresetId)!] : [preset];
     const createCustomProvider = vi.fn(async (_config: { id: string }) => ({ ok: true }));
     const deleteCustomProvider = vi.fn(async (_id: string) => undefined);
-    const source = baseSetupSource({
-      listProviderPresets: vi.fn(async () => ({ presets: [preset], modelRegistry: [] })) as never,
+    const makeSource = (scopeKey: string) => baseSetupSource({
+      listProviderPresets: vi.fn(async () => ({ presets, modelRegistry: [] })) as never,
       createCustomProvider: createCustomProvider as never,
       deleteCustomProvider,
       ...overrides,
+      scopeKey,
     });
-    render(
-      <ProviderSetupSourceContext.Provider value={source}>
-        <AddProviderWizard providers={[]} entry={{ kind: 'preset', presetId: 'openrouter' }}
-          onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />
+    const wizard = (
+      <AddProviderWizard providers={[]} entry={{ kind: 'preset', presetId: 'openrouter' }}
+        onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />
+    );
+    const view = render(
+      <ProviderSetupSourceContext.Provider value={makeSource('dev-1')}>
+        {wizard}
       </ProviderSetupSourceContext.Provider>,
     );
-    const authorize = async () => {
-      const button = await screen.findByRole('button', { name: 'settings.providers.button.authorize' });
+    const rerenderWithScope = (scopeKey: string) => {
+      view.rerender(
+        <ProviderSetupSourceContext.Provider value={makeSource(scopeKey)}>
+          {wizard}
+        </ProviderSetupSourceContext.Provider>,
+      );
+    };
+    const authorize = async (buttonName = 'settings.providers.button.authorize') => {
+      const button = await screen.findByRole('button', { name: buttonName });
       await act(async () => { fireEvent.click(button); });
     };
     await authorize();
-    return { createCustomProvider, deleteCustomProvider, authorize };
+    return { createCustomProvider, deleteCustomProvider, authorize, rerenderWithScope };
   }
   const connectedView = (id: string) => ({ id, connected: true } as unknown as ProviderView);
 
@@ -1620,5 +1633,101 @@ describe('326 UI callers: SETUP_UNKNOWN copy suppression and same-modal ID reuse
     expect(createCustomProvider).toHaveBeenCalledTimes(1);
     expect(new Set(providerOAuthLogin.mock.calls.map(([id]) => id)).size).toBe(1);
     expect(deleteCustomProvider).not.toHaveBeenCalled();
+  });
+
+  it('AddProviderWizard preset OAuth: a late failed retry cleanup does not clear a newer provider retry', async () => {
+    let loginCalls = 0;
+    const providerOAuthLogin = vi.fn(async (_id: string) => {
+      loginCalls += 1;
+      if (loginCalls === 1 || loginCalls === 3) throw new Error('SETUP_UNKNOWN');
+      if (loginCalls === 2) throw new Error('read failed');
+      return { ok: true };
+    });
+    let releaseOldRead!: (view: ProviderView) => void;
+    const oldRead = new Promise<ProviderView>((resolve) => { releaseOldRead = resolve; });
+    let oldId = '';
+    const readProvider = vi.fn((id: string) => {
+      if (!oldId) {
+        oldId = id;
+        return oldRead;
+      }
+      return Promise.resolve(connectedView(id));
+    });
+    const { createCustomProvider, deleteCustomProvider, authorize } = await startPresetOAuth({
+      providerOAuthLogin: providerOAuthLogin as never, readProvider,
+    }, 'nous');
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(1));
+    await authorize();
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(readProvider).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: /settings\.providers\.wizard\.back/i }));
+    const nous = BUNDLED_CATALOG.presets!.find((p) => p.id === 'nous')!;
+    fireEvent.click((await screen.findByText(nous.name)).closest('button')!);
+    await authorize('settings.providers.wizard.authorizeWithDeviceCode');
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(3));
+    const newId = providerOAuthLogin.mock.calls[2]![0];
+    expect(newId).not.toBe(oldId);
+
+    await act(async () => {
+      releaseOldRead({ id: oldId, connected: false } as unknown as ProviderView);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await waitFor(() => expect(deleteCustomProvider).toHaveBeenCalledWith(oldId));
+    await authorize('settings.providers.wizard.authorizeWithDeviceCode');
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(4));
+    expect(providerOAuthLogin.mock.calls[3]![0]).toBe(newId);
+    expect(createCustomProvider).toHaveBeenCalledTimes(2);
+  });
+
+  it('AddProviderWizard preset OAuth: a cancelled retry whose connection is gone is not reused later', async () => {
+    let releaseLogin!: () => void;
+    const loginGate = new Promise<void>((resolve) => { releaseLogin = resolve; });
+    let loginCalls = 0;
+    const providerOAuthLogin = vi.fn(async (_id: string) => {
+      loginCalls += 1;
+      if (loginCalls === 1) throw new Error('SETUP_UNKNOWN');
+      if (loginCalls === 2) {
+        await loginGate;
+        return { ok: false, reason: 'login_cancelled' };
+      }
+      return { ok: true };
+    });
+    let oldId = '';
+    const readProvider = vi.fn(async (id: string) => {
+      if (!oldId) oldId = id;
+      return id === oldId ? undefined : connectedView(id);
+    });
+    const { createCustomProvider, deleteCustomProvider, authorize } = await startPresetOAuth({
+      providerOAuthLogin: providerOAuthLogin as never, readProvider,
+    });
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(1));
+    await authorize();
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /settings\.providers\.button\.cancel/ }));
+    });
+    await act(async () => { releaseLogin(); });
+    await waitFor(() => expect(deleteCustomProvider).toHaveBeenCalledWith(providerOAuthLogin.mock.calls[0]![0]));
+    await authorize();
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(3));
+    expect(providerOAuthLogin.mock.calls[2]![0]).not.toBe(providerOAuthLogin.mock.calls[0]![0]);
+    expect(createCustomProvider).toHaveBeenCalledTimes(2);
+  });
+
+  it('AddProviderWizard preset OAuth: an unknown login result after the selection scope resets keeps the new connection', async () => {
+    let rejectLogin!: (error: Error) => void;
+    const providerOAuthLogin = vi.fn((_id: string) => new Promise((_resolve, reject) => { rejectLogin = reject; }));
+    const { createCustomProvider, deleteCustomProvider, rerenderWithScope } = await startPresetOAuth({
+      providerOAuthLogin: providerOAuthLogin as never,
+    });
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(1));
+    rerenderWithScope('dev-2');
+    await act(async () => {
+      rejectLogin(new Error('SETUP_UNKNOWN'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(deleteCustomProvider).not.toHaveBeenCalled();
+    expect(createCustomProvider).toHaveBeenCalledTimes(1);
   });
 });

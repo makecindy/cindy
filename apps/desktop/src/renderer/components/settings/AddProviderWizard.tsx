@@ -967,7 +967,7 @@ export function AddProviderWizard({
               clearGenericDeviceCode();
             }
             if (created && !ok && !outcomeUnknown) {
-              pendingOAuthRef.current = null;
+              if (pendingOAuthRef.current?.id === id) pendingOAuthRef.current = null;
               keepEntry = reused !== null && await api.readProvider(id).then((view) => view?.connected === true, () => true);
               if (!keepEntry) await api.deleteCustomProvider(id);
               else if (pendingResetAtStart === pendingOAuthResetRef.current)
@@ -1050,7 +1050,7 @@ export function AddProviderWizard({
         const keep = keepEntry || signedIn !== null;
         if (signedIn && pendingResetAtStart === pendingOAuthResetRef.current) pendingOAuthRef.current ??= signedIn;
         if (!isCloudSetupUnknownError(error)) {
-          if (!keep) pendingOAuthRef.current = null;
+          if (!keep && pendingOAuthRef.current?.id === id) pendingOAuthRef.current = null;
           if (preset && id !== preset.id && !oauthDraftRef.current && !keep) await api.deleteCustomProvider(id).catch(() => undefined);
           toast.error(t('settings.providers.wizard.authorizeFailed', { name: selected.name }));
         }
