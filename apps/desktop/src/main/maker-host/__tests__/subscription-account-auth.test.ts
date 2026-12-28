@@ -3,14 +3,17 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
-import { getActiveCatalog, setActiveCatalog, clearDiscoveredProviderModels } from '../active-catalog.js';
-import { refreshSubscriptionAccountModels } from '../subscription-account-models.js';
+import { getActiveCatalog, setActiveCatalog, clearDiscoveredProviderModels, setXaiDiscoveredModels } from '../active-catalog.js';
+import { loadAccountXaiModelsFromDiskCache, refreshSubscriptionAccountModels } from '../subscription-account-models.js';
+import { fastModelId } from '../model-fast-mode.js';
+import { discoverAccountProviderModels } from '../account-provider-model-refresh.js';
 import { waitForXaiDiscoveryIdleForTest } from '../model-discovery/xai.js';
 const state = vi.hoisted(() => ({
   directory: '',
   fetch: vi.fn(),
   scope: 'owner-a:1',
   pending: false,
+  generation: 0,
   secrets: new Map<string, string>(),
   login: vi.fn(),
   removeFails: false,
@@ -41,6 +44,7 @@ vi.mock('../grok-oauth-login.desktop.js', () => ({
   getGrokAccessToken: async (id: string) => JSON.parse(state.secrets.get(`${state.scope}:${id}`) ?? 'null')?.access_token,
   peekGrokAccessToken: (id: string) => JSON.parse(state.secrets.get(`${state.scope}:${id}`) ?? 'null')?.access_token ?? null,
   cancelGrokOAuthLogin: vi.fn(),
+  getGrokOAuthCredentialGeneration: () => state.generation,
   hasGrokOAuthLogin: (id: string) => state.secrets.has(`${state.scope}:${id}`),
   grokAccountIdentity: vi.fn(),
   logoutGrok: (id: string) => { state.secrets.delete(`${state.scope}:${id}`); },
@@ -98,6 +102,7 @@ describe('independent subscription account credentials', () => {
     resetSubscriptionAccountCaches();
     state.scope = 'owner-a:1';
     state.pending = false;
+    state.generation = 0;
     state.secrets.clear();
     state.login.mockReset();
     state.removeFails = false;
@@ -154,6 +159,51 @@ describe('independent subscription account credentials', () => {
     setActiveCatalog(BUNDLED_CATALOG);
     await fsp.rm(state.directory, { recursive: true, force: true });
   });
+  it('restores only the matching Grok Fast membership at account readiness without network access', async () => {
+    putToken('grok-a', 'fake-a');
+    putToken('grok-b', 'fake-b');
+    respondModels('grok-4.7', 'grok-4.7-build-fast');
+    expect(await refreshSubscriptionAccountModels('grok-a')).toBe(true);
+    respondModels('grok-4.7', 'grok-peer-only');
+    expect(await refreshSubscriptionAccountModels('grok-b')).toBe(true);
+    expect(fastTarget('grok-a')).toBe('xai/grok-4.7-build-fast');
+    clearDiscoveredProviderModels();
+    state.fetch.mockReset();
+    expect(fastTarget('grok-a')).toBeUndefined();
+    await discoverAccountProviderModels({
+      loadXaiLkg: () => loadAccountXaiModelsFromDiskCache(() => true),
+      refreshProviderModels: async () => {},
+      log: { warn: vi.fn() },
+    });
+    expect(state.fetch).not.toHaveBeenCalled();
+    expect(fastTarget('grok-a')).toBe('xai/grok-4.7-build-fast');
+    expect(fastTarget('grok-b')).toBeUndefined();
+    expect(discoveredIds('grok-b')).toContain('xai/grok-peer-only');
+    expect(discoveredIds('grok-a')).not.toContain('xai/grok-peer-only');
+    expect(fastTarget('xai')).toBeUndefined();
+  });
+  it.each(['owner', 'credential', 'login generation', 'removal', 'readiness', 'newer snapshot'])(
+    'discards a pending Grok cache read after a change to %s',
+    async change => {
+      putToken('grok-a', 'fake-a');
+      respondModels('grok-4.7', 'grok-4.7-build-fast');
+      expect(await refreshSubscriptionAccountModels('grok-a')).toBe(true);
+      clearDiscoveredProviderModels();
+      let current = true;
+      const loading = loadAccountXaiModelsFromDiskCache(() => current);
+      if (change === 'owner') {
+        state.scope = 'owner-b:2';
+        putToken('grok-a', 'fake-a');
+      }
+      if (change === 'credential') putToken('grok-a', 'fake-new');
+      if (change === 'login generation') state.generation++;
+      if (change === 'removal') removeSubscriptionAccountCredentialsReversibly('grok-a');
+      if (change === 'readiness') current = false;
+      if (change === 'newer snapshot') setXaiDiscoveredModels([], 'grok-a');
+      expect(await loading).toBe(false);
+      expect(fastTarget('grok-a')).toBeUndefined();
+    },
+  );
   it.each(['grok'])('%s reconnect failure cannot reuse the previous account models', async kind => {
     const id = `${kind}-a`, peer = `${kind}-b`;
     putToken(id, 'fake-old'); putToken(peer, 'fake-peer');
@@ -173,6 +223,7 @@ describe('independent subscription account credentials', () => {
     await refreshSubscriptionAccountModels(id).catch(() => false);
     release(new Response(JSON.stringify({ userId: 'fake-user', data: [{ id: 'claude-late-old', display_name: 'Late old', type: 'model' }] })));
     await stale;
+    await loadAccountXaiModelsFromDiskCache(() => true);
     expect(discoveredIds(id).some(m => /account-only-old|late-old/.test(m))).toBe(false);
     expect(discoveredIds(peer).some(m => m.includes('account-only-old'))).toBe(true);
     if (kind === 'grok') {
@@ -214,6 +265,7 @@ describe('independent subscription account credentials', () => {
 
 const discoveredIds = (id: string) => Object.values(getActiveCatalog().providers.find(p => p.id === id)!.models).flat().map(m => m.id);
 const putToken = (id: string, token: string) => state.secrets.set(`${state.scope}:${id}`, JSON.stringify({ accessToken: token, access_token: token }));
-const respondModels = (model: string) => state.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
-  url.includes('/user?') ? { userId: 'fake-user' } : { data: [{ id: model, model, display_name: model, type: 'model' }] },
+const fastTarget = (id: string) => fastModelId(id, 'codex', 'xai/grok-4.7');
+const respondModels = (...models: string[]) => state.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
+  url.includes('/user?') ? { userId: 'fake-user' } : { data: models.map(model => ({ id: model, model, display_name: model, type: 'model' })) },
 )));

@@ -1155,9 +1155,9 @@ import {
 import {
   clearXaiDiscoveredModels,
   discardXaiModelsDiskCache,
-  loadXaiModelsFromDiskCache,
   refreshXaiModelsFromHttp,
 } from './maker-host/model-discovery/xai.js';
+import { loadAccountXaiModelsFromDiskCache } from './maker-host/subscription-account-models.js';
 import { notifyOpenAiMediaCredentialChanged } from './maker-host/model-discovery/openai-media.js';
 import { refreshCustomMcpProviders } from './mcp-integrations/custom-mcp-registry.desktop.js';
 import {
@@ -12044,7 +12044,7 @@ async function initializeReadyDesktop(): Promise<void> {
           getActiveAppSession().dataOwnerId === userId;
         await discoverAccountProviderModels(
           {
-            loadXaiLkg: loadXaiModelsFromDiskCache,
+            loadXaiLkg: () => loadAccountXaiModelsFromDiskCache(catalogMayWrite),
             refreshProviderModels: requestProviderModelAutoRefresh,
             log: accountSwitchLog,
           },
@@ -12121,7 +12121,7 @@ async function initializeReadyDesktop(): Promise<void> {
                 await stages.observe('model-discovery', async () => {
                   await discoverAccountProviderModels(
                     {
-                      loadXaiLkg: loadXaiModelsFromDiskCache,
+                      loadXaiLkg: () => loadAccountXaiModelsFromDiskCache(catalogMayWrite),
                       refreshProviderModels: (trigger, providerIds) =>
                         requestProviderModelAutoRefresh(trigger, providerIds, stages.observe),
                       log: accountSwitchLog,

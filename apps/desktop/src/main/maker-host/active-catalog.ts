@@ -2088,6 +2088,10 @@ export function setDiscoveredProviderModels(
   markChanged();
 }
 
+export function hasXaiAccountModels(providerId: string): boolean {
+  return xaiAccountModels.has(providerId);
+}
+
 export function setXaiDiscoveredModels(models: readonly XaiDiscoveredModel[] | null, providerId = 'xai'): void {
   if (providerId !== 'xai') {
     if (models === null) xaiAccountModels.delete(providerId);
