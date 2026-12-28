@@ -63,7 +63,7 @@
     {"name": "task_record", "value": "行事记"},
     {"name": "no_hosts", "value": "无可用之机"},
     {"name": "no_tasks", "value": "尚无差事之录"},
-    {"name": "ai_voice_replies", "value": "伙伴之声由 AI 生成"},
+    {"name": "ai_generated", "value": "内容由AI生成"},
     {"name": "microphone_reason", "value": "用以录言成稿，亦可与智能同伴通话。"},
     {"name": "operation_failed", "value": "操作未成，请再试"},
     {"name": "choice_selected", "value": "已择"},

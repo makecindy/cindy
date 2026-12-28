@@ -54,7 +54,7 @@ import { MessageScrollPosition } from './MessageScroll';
 import { HistoryMessage, InteractionPanel, TaskErrorCard, WorkElapsed } from './TaskContent';
 import { TaskQuestionForm } from './TaskQuestionForm';
 import { COMPOSER_BORDER_WIDTH, COMPOSER_BUTTON_SIZE, COMPOSER_TRAILING_INSET, ComposerButton, ComposerModelButton, permissionIcon, permissionLabel } from './ComposerControls';
-import { JUMP_SIZE, JumpToBottomButton, ChoiceRow, DirectoryRow, IconAction, PillAction, OptionRow } from './Controls';
+import { ConversationAiNotice, JUMP_SIZE, JumpToBottomButton, ChoiceRow, DirectoryRow, IconAction, PillAction, OptionRow } from './Controls';
 import { AutomationGroup, Row as Item, RowTag, FollowUpAnswer, PreferenceOption, Workspace, Companion, CreationHost, ViewState, PendingUpload, Attachment, MediaInfo, Card, FolderList } from '../services/workspace';
 
 const PRIVACY_URL = 'https://cindy.cn/privacy';
@@ -1300,7 +1300,7 @@ struct Index {
     Column({space:14}) {
       Text(this.headerTitle()).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).width('100%')
       ForEach(items,(row:Item) => {
-        HistoryMessage({item:row,cards:this.workspace.answerCards(),linked:this.view.linked,sizes:this.attachmentSizes,
+        HistoryMessage({item:row,sharing:true,cards:this.workspace.answerCards(),linked:this.view.linked,sizes:this.attachmentSizes,
           loadImage:(f:MediaInfo,visible:() => boolean,refresh:boolean) => this.workspace.thumbnail(f,visible,refresh)})
       },(row:Item) => row.id)
     }.width(360).padding(16).backgroundColor($r('app.color.canvas'))
@@ -1427,6 +1427,9 @@ struct Index {
           PillAction({ label: this.view.editRecoverable ? $r('app.string.message_edit_recover') : this.view.retryable ? $r('app.string.retry_last') : $r('app.string.verify_delivery'),
             available: !this.busy && this.view.linked, onTap: () => this.run(() => this.view.editRecoverable ? this.workspace.recoverMessageEdit() : this.view.retryable ? this.workspace.retryOriginal() : this.workspace.checkDelivery()) })
         }.alignSelf(ItemAlign.End).padding(8).backgroundColor($r('app.color.chip')).borderRadius(12)
+      }
+      if (!this.keyboardShown && !this.inputOpen && this.panel !== 'buddy-call') {
+        ConversationAiNotice()
       }
       if (this.view.cards.length && !this.sharingRows) {
         if (this.view.cards.length > 1) {
@@ -3259,7 +3262,7 @@ struct Index {
     if (this.view.cloudCompanion) {
       ForEach([JSON.stringify([this.view.cloudCompanion.key, this.view.cloudThread || ''])], (_: string) => {
         RoomConversation({ workspace: this.workspace, buddy: this.view.cloudCompanion!, rows: this.view.cloudMessages || [],
-          profile: this.view.cloudProfile, root: this.view.cloudRoot, pending: this.view.cloudPending,
+          keyboardShown: this.keyboardShown, profile: this.view.cloudProfile, root: this.view.cloudRoot, pending: this.view.cloudPending,
           more: this.view.cloudOlder || false, loading: this.view.cloudLoading || false, failed: this.view.cloudError || false,
           move: this.view.homeMove || '', target: this.view.homeTarget || '', homeName: this.hostName(this.view.cloudCompanion!.host),
           connected: !this.view.cloudCompanion!.host || !this.hostOffline(this.view.cloudCompanion!.host),
@@ -3856,7 +3859,7 @@ struct Index {
         openDesktop:(id:string)=>{this.managementDesktopId=id;this.panel='manage-desktop';},
         showDeviceTasks:(id:string)=>this.run(async()=>{const owner=this.view.account;await this.selectHost(id);if(this.view.account===owner && this.view.device===id)this.changeScope(id);}),close:()=>this.closePanel()})
     } else if (page === 'shared-guest') {
-      SharedGuestPage({workspace:this.workspace,locale:this.interfaceLocale, revision:this.view.guestRevision || 0, lost:this.view.guestLost||0, incoming:this.view.invitationRevision||0, close:()=>this.closePanel()})
+      SharedGuestPage({workspace:this.workspace,keyboardShown:this.keyboardShown,locale:this.interfaceLocale, revision:this.view.guestRevision || 0, lost:this.view.guestLost||0, incoming:this.view.invitationRevision||0, close:()=>this.closePanel()})
     } else if (page === 'task-files') {
       TaskFilesPage({ workspace: this.workspace, initial: this.linkedFile, rootTitle: this.view.taskDirectory?.split(/[\\/]/).filter((name: string) => !!name).pop() || '',
         locale: this.interfaceLocale, close: () => this.closePanel(), addToDraft: (path:string) => {

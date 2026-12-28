@@ -334,11 +334,7 @@
     },
     {
       "name": "ai_generated",
-      "value": "Généré par IA"
-    },
-    {
-      "name": "ai_voice_replies",
-      "value": "Les réponses vocales sont générées par IA"
+      "value": "Contenu généré par IA"
     },
     {
       "name": "microphone_reason",

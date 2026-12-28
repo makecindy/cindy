@@ -1,5 +1,5 @@
 import { pasteboard } from '@kit.BasicServicesKit';
-import { IconAction, OptionRow, PillAction, GeneratedReplyLabel } from './Controls';
+import { IconAction, OptionRow, PillAction, ConversationAiNotice } from './Controls';
 import { ManagementListRow } from './ManagementRows';
 import { MessageBody } from './TaskContent';
 import { TaskQuestionHistory } from './TaskQuestionHistory';
@@ -12,6 +12,7 @@ import { Attachment, FollowUpAnswer, GuestApproval, GuestDetail, GuestMember, Wo
 export struct SharedGuestPage {
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @Prop locale: string = 'zh-CN';
+  @Prop keyboardShown: boolean = false;
   workspace?: Workspace;
   close: () => void = () => {};
   @Prop @Watch('lostAccess') lost: number = 0;
@@ -412,9 +413,7 @@ export struct SharedGuestPage {
                     submit: (drafts: FollowUpAnswer[]) => this.followUp(row, drafts), jump: (target: string) => this.jumpTo(target) }) }.padding({ left: 16, right: 16, top: 6, bottom: 6 })
                 } else {
                   Column({ space: 4 }) {
-                    if (row.role === 'assistant') {
-                      GeneratedReplyLabel()
-                    } else if (row.sender || row.role === 'user') {
+                    if (row.role !== 'assistant' && (row.sender || row.role === 'user')) {
                       Text(row.sender || $r('app.string.role_user')).fontSize(12 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
                     }
                     MessageBody({ value: row.title || row.detail || '', messageKey: 'guest-' + row.id, linked: true })
@@ -424,6 +423,7 @@ export struct SharedGuestPage {
               }.borderWidth(this.focused === row.id ? 1 : 0).borderRadius(8).borderColor($r('app.color.muted'))
             }, (row: GuestRow) => JSON.stringify([row.id, row.role, row.title, row.detail, row.sender, row.questionHistory]))
           }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+          if (!this.keyboardShown) { ConversationAiNotice() }
           if (this.attachments.length) {
             Scroll() {
               Row({ space: 6 }) {

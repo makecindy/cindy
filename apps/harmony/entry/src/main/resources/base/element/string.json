@@ -334,11 +334,7 @@
     },
     {
       "name": "ai_generated",
-      "value": "AI 生成"
-    },
-    {
-      "name": "ai_voice_replies",
-      "value": "伙伴语音由 AI 生成"
+      "value": "内容由AI生成"
     },
     {
       "name": "microphone_reason",

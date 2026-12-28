@@ -692,7 +692,7 @@ test('browse the last tall message, distinguish incoming messages from history, 
   assert.equal(viewport.unread, true);
 });
 
-test('share message screenshot stays readable within retention window and is cleaned after expiry or failure', async () => {
+test('share message screenshot stays readable within retention window and is cleaned after expiry or failure', async t => {
   const routes = {
     '@kit.AbilityKit': 'export {};',
     '@kit.ArkUI': 'export {};',
@@ -715,7 +715,7 @@ test('share message screenshot stays readable within retention window and is cle
   const bundle = await build({
     stdin: {
       contents: `
-        export { sharePixels } from './entry/src/main/ets/pages/ShareMessage.ets';
+        export { sharePixels, shareMessageImage } from './entry/src/main/ets/pages/ShareMessage.ets';
         export { cleanStaging, cleanExpiredShares, SHARE_RETENTION_MS } from './entry/src/main/ets/services/nativeMedia.js';
       `,
       resolveDir: fileURLToPath(new URL('..', import.meta.url)),
@@ -739,6 +739,7 @@ test('share message screenshot stays readable within retention window and is cle
   const clockMs = Date.now();
   let uuidSeq = 0;
   let showCalls = [];
+  const packed = [];
   let failShow = false;
   let failPack = false;
   let nextFd = 1;
@@ -769,8 +770,9 @@ test('share message screenshot stays readable within retention window and is cle
     nextUuid: () => `11111111-1111-4111-8111-${String(++uuidSeq).padStart(12, '0')}`,
     image: {
       createImagePacker: () => ({
-        packToFile: async (_pixels, fd) => {
+        packToFile: async (pixels, fd) => {
           if (failPack) throw new Error('PACK_FAILED');
+          packed.push(pixels);
           const p = openFds.get(fd);
           if (p && files.has(p)) files.get(p).bytes = 'PNG_MOCK_BYTES';
         },
@@ -848,6 +850,42 @@ test('share message screenshot stays readable within retention window and is cle
     const forced = await cleanExpiredShares(ctx, clockMs, 0);
     assert.equal(forced.removed, 1);
     assert.equal(files.has(freshAfterLogoutPath), false);
+
+    await t.test('private AI shares label the captured image once and never fall back to an unlabeled copy', async () => {
+      const released = [];
+      const labels = [];
+      const pixels = name => ({
+        getImageInfo: async () => ({ size: { width: 912, height: 180 } }),
+        release: async () => { released.push(name); },
+      });
+      const original = pixels('assistant');
+      const labeled = pixels('labeled');
+      const owned = pixels('user');
+      const snapshot = {
+        get: async id => id === 'owned' ? owned : original,
+        createFromBuilder: async build => { build(); return labeled; },
+      };
+      const screen = { ...ui, px2vp: px => px / 3, getComponentSnapshot: () => snapshot };
+      const label = (...args) => labels.push(args);
+      const before = showCalls.length;
+      await mod.shareMessageImage(screen, 'assistant', label);
+      assert.deepEqual(labels, [[original, 304, 60]]);
+      assert.equal(packed.at(-1), labeled);
+      assert.deepEqual(released, ['assistant', 'labeled']);
+
+      await mod.shareMessageImage(screen, 'owned');
+      assert.equal(packed.at(-1), owned);
+      assert.deepEqual(released, ['assistant', 'labeled', 'user']);
+      assert.equal(labels.length, 1);
+
+      snapshot.get = async () => pixels('failed');
+      snapshot.createFromBuilder = async () => { throw new Error('RENDER_FAILED'); };
+      await assert.rejects(mod.shareMessageImage(screen, 'assistant', label), /RENDER_FAILED/);
+      assert.deepEqual(released, ['assistant', 'labeled', 'user', 'failed']);
+      assert.equal(showCalls.length, before + 2);
+      assert.equal(packed.at(-1), owned);
+      assert.equal(openFds.size, 0);
+    });
   } finally {
     if (cleanExpiredShares) await cleanExpiredShares(ctx, clockMs, 0).catch(() => {});
     delete globalThis.shareTest;

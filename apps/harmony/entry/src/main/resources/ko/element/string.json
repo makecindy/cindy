@@ -334,11 +334,7 @@
     },
     {
       "name": "ai_generated",
-      "value": "AI 생성"
-    },
-    {
-      "name": "ai_voice_replies",
-      "value": "음성 답변은 AI가 생성합니다"
+      "value": "AI가 생성한 콘텐츠"
     },
     {
       "name": "microphone_reason",

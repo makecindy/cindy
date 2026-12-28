@@ -146,11 +146,8 @@ struct VoiceCallHistory {
         Column({ space: 10 }) {
           ForEach(this.record.lines, (line: CallLine) => {
             Column({ space: 3 }) {
-              Row({ space: 8 }) {
-                Text(line.role === 'user' ? $r('app.string.call_you') : $r('app.string.call_companion'))
-                  .fontSize(12 * this.uiScale).fontColor($r('app.color.muted'))
-                if (line.role === 'assistant') { GeneratedReplyLabel() }
-              }
+              Text(line.role === 'user' ? $r('app.string.call_you') : $r('app.string.call_companion'))
+                .fontSize(12 * this.uiScale).fontColor($r('app.color.muted'))
               if (line.text) {
                 Text(line.text).fontSize(15 * this.messageScale).lineHeight(22 * this.messageScale).fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
               }
@@ -315,6 +312,7 @@ export struct HistoryMessage {
   followUp?: (drafts: FollowUpAnswer[]) => Promise<void>;
   questionJump?: (clientId: string) => void;
   @Prop questionWritable: boolean = false;
+  @Prop sharing: boolean = false;
   toggleWork: () => void = () => {};
   @Prop files: boolean = false;
   locateQuote: (clientId: string) => void = () => {};
@@ -398,10 +396,7 @@ export struct HistoryMessage {
       }
     } else if (this.item.role === 'agent-result') {
       Column({space:4}) {
-        Row({ space: 8 }) {
-          Text($r('app.string.subagent_result')).fontSize(12*this.uiScale).fontColor($r('app.color.muted'))
-          GeneratedReplyLabel()
-        }
+        Text($r('app.string.subagent_result')).fontSize(12*this.uiScale).fontColor($r('app.color.muted'))
         Text(this.item.title).fontSize(15*this.messageScale).fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
       }.alignItems(HorizontalAlign.Start).width('100%')
     } else if (this.item.role === 'todo') {
@@ -498,7 +493,7 @@ export struct HistoryMessage {
       }.width('100%').alignItems(HorizontalAlign.End)
     } else if (this.item.role === 'assistant') {
       Column({ space: 4 }) {
-        GeneratedReplyLabel()
+        if (this.sharing) { GeneratedReplyLabel() }
         this.media()
         if (this.item.messageText || !this.item.media?.length) {
           MessageBody({ value: this.item.messageText ?? this.item.title, cards:this.cards,messageKey:this.item.clientId || this.item.id,

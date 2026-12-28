@@ -334,11 +334,7 @@
     },
     {
       "name": "ai_generated",
-      "value": "KI-generiert"
-    },
-    {
-      "name": "ai_voice_replies",
-      "value": "Sprachantworten werden von KI generiert"
+      "value": "KI-generierter Inhalt"
     },
     {
       "name": "microphone_reason",

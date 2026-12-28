@@ -334,11 +334,7 @@
     },
     {
       "name": "ai_generated",
-      "value": "AI 生成"
-    },
-    {
-      "name": "ai_voice_replies",
-      "value": "音声での応答は AI が生成します"
+      "value": "AIが生成したコンテンツ"
     },
     {
       "name": "microphone_reason",

@@ -6,8 +6,19 @@ import fileUri from '@ohos.file.fileuri';
 import systemShare from '@hms.collaboration.systemShare';
 import { cleanExpiredShares, newShareImagePath, scheduleShareCleanup } from '../services/nativeMedia';
 
-export async function shareMessageImage(ui: UIContext, control: string): Promise<void> {
-  await sharePixels(ui, await ui.getComponentSnapshot().get(control));
+export async function shareMessageImage(ui: UIContext, control: string,
+  label?: (pixels: image.PixelMap, width: number, height: number) => void): Promise<void> {
+  const snapshot = ui.getComponentSnapshot();
+  const pixels = await snapshot.get(control);
+  if (!label) return sharePixels(ui, pixels);
+  let labeled: image.PixelMap;
+  try {
+    const size = (await pixels.getImageInfo()).size;
+    labeled = await snapshot.createFromBuilder(() => label(pixels, ui.px2vp(size.width), ui.px2vp(size.height)), 150, true);
+  } finally {
+    await pixels.release();
+  }
+  await sharePixels(ui, labeled);
 }
 
 export async function sharePixels(ui: UIContext, pixels: image.PixelMap, current: () => boolean = () => true): Promise<void> {

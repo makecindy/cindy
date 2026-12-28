@@ -1,3 +1,4 @@
+import { image } from '@kit.ImageKit';
 import { MessageActionGlyph } from './CompanionMessageActions';
 import { ModelBrandIcon } from './ModelBrandIcon';
 import { PickerBrand } from '../services/modelBrand';
@@ -10,6 +11,25 @@ export struct GeneratedReplyLabel {
     Text($r('app.string.ai_generated')).fontSize(12 * this.uiScale).fontWeight(FontWeight.Medium)
       .fontColor($r('app.color.muted'))
   }
+}
+
+@Component
+export struct ConversationAiNotice {
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
+
+  build() {
+    Text($r('app.string.ai_generated')).id('conversation-ai-notice')
+      .fontSize(11 * this.uiScale).lineHeight(15 * this.uiScale).fontColor($r('app.color.faint'))
+      .width('100%').textAlign(TextAlign.Center)
+  }
+}
+
+@Builder
+export function generatedReplyImage(pixels: image.PixelMap, width: number, height: number) {
+  Column({ space: 4 }) {
+    GeneratedReplyLabel()
+    Image(pixels).width(width).height(height)
+  }.width(width).alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.canvas'))
 }
 
 @Component
