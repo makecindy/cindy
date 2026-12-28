@@ -1,8 +1,8 @@
-import { HomeReadingRow } from './HomeReadingRow';
+import { DimmingPressable, DimmingReadingRow, TouchShield } from './HomeReadingRow';
 import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
 import type { ReactElement, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pressable, StyleSheet, View, type AccessibilityActionEvent, type AccessibilityActionInfo } from 'react-native';
+import { StyleSheet, View, type AccessibilityActionEvent, type AccessibilityActionInfo } from 'react-native';
 import { BellOff, Pin } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
 import { StatusDot } from '@/components/MobilePrimitives';
@@ -12,6 +12,8 @@ import { useWallpaper } from '@/theme/wallpaper';
 import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useMinuteNow } from '@/utils/useMinuteNow';
 import { resolveSidebarActiveFill } from './HomeActiveSelectionContext';
+import { PendingOpenFill } from './PendingOpenFill';
+import type { PendingOpenTarget } from './pendingOpen';
 import { formatRemoteSessionSidebarTime } from './sessionList';
 import { SessionRightSpinner } from './SessionRightSpinner';
 import { SESSION_ROW_LONG_PRESS_MS } from './sessionRowGestures';
@@ -40,9 +42,10 @@ export type CompanionRowTrailing = { kind: 'time'; timestamp?: number } | { kind
 
 export function CompanionListRow({
   avatar, title, titleBadge, pinned = false, device, trailing, trailingAction, preview, previewTone = 'secondary', previewPrefix, previewPrefixTestID,
-  unread = false, unreadCount, mentioned = false, mutedLabel, unreadLabel, active, disabled = false, last = false, accessibilityLabel,
-  accessibilityActions, onAccessibilityAction, onPress, onLongPress, testID,
+  unread = false, unreadCount, mentioned = false, mutedLabel, unreadLabel, active, selected = active, disabled = false, last = false, accessibilityLabel,
+  accessibilityActions, onAccessibilityAction, onPress, onLongPress, testID, opens,
 }: {
+  opens?: PendingOpenTarget;
   avatar: ReactNode;
   title: string;
   titleBadge?: ReactNode;
@@ -60,6 +63,7 @@ export function CompanionListRow({
   mutedLabel?: string;
   unreadLabel?: string;
   active?: boolean;
+  selected?: boolean;
   disabled?: boolean;
   last?: boolean;
   accessibilityLabel: string;
@@ -80,6 +84,7 @@ export function CompanionListRow({
   const spokenLabel = validDate ? [accessibilityLabel, validDate.toLocaleString(i18n.language)].filter(Boolean).join(', ') : accessibilityLabel;
   const hasInlineSuffix = Boolean(titleBadge || device);
   const fillsTitleRow = !titleBadge || Boolean(device);
+  const pendingFill = opens ? <PendingOpenFill {...opens} hidden={active} /> : null;
   const bodyContent = (
     <>
       <View style={styles.titleRow}>
@@ -111,26 +116,28 @@ export function CompanionListRow({
     </>
   );
   if (!trailingAction) {
-    return <HomeReadingRow accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled, ...(active === undefined ? {} : { selected: active }) }}
+    return <DimmingReadingRow accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled, ...(selected === undefined ? {} : { selected }) }}
       accessibilityActions={accessibilityActions} onAccessibilityAction={onAccessibilityAction}
       disabled={disabled} onPress={onPress} onLongPress={onLongPress} delayLongPress={onLongPress ? SESSION_ROW_LONG_PRESS_MS : undefined}
-      rowStyle={styles.row} style={({ pressed }) => [active && { backgroundColor: activeFill }, pressed && !disabled && styles.pressed]} testID={testID}>
+      rowStyle={styles.row} style={active && { backgroundColor: activeFill }} testID={testID}>
+      {pendingFill}
       <View style={styles.avatar}>{avatar}</View>
       <View style={[styles.body, !last && styles.divider]}>{bodyContent}</View>
-    </HomeReadingRow>;
+    </DimmingReadingRow>;
   }
   return (
     <View style={[styles.rowWithAction, readingSurface, active && { backgroundColor: activeFill }]}>
-      <Pressable accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled, ...(active === undefined ? {} : { selected: active }) }}
+      {pendingFill}
+      <DimmingPressable accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled, ...(selected === undefined ? {} : { selected }) }}
         accessibilityActions={accessibilityActions} onAccessibilityAction={onAccessibilityAction}
         disabled={disabled} onPress={onPress} onLongPress={onLongPress} delayLongPress={onLongPress ? SESSION_ROW_LONG_PRESS_MS : undefined}
-        style={({ pressed }) => [styles.rowMain, pressed && !disabled && styles.pressed]} testID={testID}>
+        style={styles.rowMain} testID={testID}>
         <View style={styles.avatar}>{avatar}</View>
         <View style={[styles.body, !last && styles.divider]}>{bodyContent}</View>
-      </Pressable>
-      <View pointerEvents="box-none" style={styles.trailingActionSlot}>
+      </DimmingPressable>
+      <TouchShield style={styles.trailingActionSlot}>
         {trailingAction}
-      </View>
+      </TouchShield>
     </View>
   );
 }
@@ -163,7 +170,6 @@ const makeStyles = (colors: ThemeColors, reading: ReadingLayout) => StyleSheet.c
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, height: companionRowHeight(reading), paddingLeft: LEFT_INSET },
   rowWithAction: { position: 'relative', height: companionRowHeight(reading) },
   rowMain: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingLeft: LEFT_INSET },
-  pressed: { opacity: 0.72 },
   avatar: { width: COMPANION_ROW_AVATAR_SIZE, height: COMPANION_ROW_AVATAR_SIZE },
   body: { flex: 1, minWidth: 0, alignSelf: 'stretch', justifyContent: 'center', paddingRight: spacing.lg },
   trailingActionSlot: {

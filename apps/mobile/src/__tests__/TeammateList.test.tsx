@@ -6,6 +6,8 @@ const selection = createContext<'none' | 'custom'>('none');
 const h = vi.hoisted(() => ({ selected: 'none' as 'none' | 'custom', mode: 'light' as 'dark' | 'light', awaiting: new Set<string>(), unread: new Set<string>(), realCache: false, user: 'owner',
   listeners: new Set<() => void>(), rowRenders: [] as string[], query: vi.fn() }));
 vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: h.query }));
+vi.mock('react-native-reanimated', async () => (await import('./homeRowFixture')).rowReanimatedModule(({ testID }: any) => el('i', { 'data-testid': testID })));
+vi.mock('@/platform/gestureHandler', async () => (await import('./homeRowFixture')).rowGestureModule);
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
   LayoutAnimation: { configureNext: vi.fn(), Presets: { easeInEaseOut: {} } },
@@ -99,6 +101,8 @@ import { HomeActiveSelectionProvider } from '@/session/HomeActiveSelectionContex
 import { teammateRowState, useTeammateEntries, useTeammateRowRenderer } from '../session/TeammateList';
 import { groupHomeTeammateTasks } from '../session/teammateWorkspaceTasks';
 import * as markdown from '../session/messageMarkdown';
+import { beginPendingOpen, cancelWaitingOpen } from '../session/pendingOpen';
+import { touchRow } from './homeRowFixture';
 function Rows(props: Parameters<typeof useTeammateRowRenderer>[0]) {
   const entries = useTeammateEntries(props.items, props.groups?.items);
   const render = useTeammateRowRenderer(props);
@@ -181,6 +185,25 @@ it('opens an existing topic under its companion without querying collapsed rows 
   expect(button('home.teammateThread.recent')).toBeNull();
   await show(false);
   expect(button('home.teammateThread.recent')).toBeNull();
+});
+
+it('makes topics answer the touch, and lights only the one being opened on its own device', async () => {
+  const thread = { sessionId: 'old', rootSessionId: 'dm', rootClientId: 'm1', lastReplyAt: 42, replyCount: 1 };
+  h.query.mockReset().mockImplementation((_device, channel, args) => ({
+    online: true,
+    value: channel === 'local-db:bots:dm-thread:list' ? [thread, { ...thread, sessionId: 'recent', lastReplyAt: 162 }]
+      : { id: args[0], title: args[0], status: 'active', source: 'bot' },
+  }));
+  await topicList().show();
+  const finger = touchRow('home.teammateThread.recent');
+  expect(finger.gesture.enabled).toBe(true);
+  const lit = () => [...node.querySelectorAll('button')].filter(row => row.querySelector('[data-testid="home.pendingOpen"]')).map(row => row.dataset.testid);
+  try {
+    await act(async () => { beginPendingOpen({ kind: 'task', id: 'recent', deviceId: 'other-host' }); });
+    expect(lit()).toEqual([]);
+    await act(async () => { beginPendingOpen({ kind: 'task', id: 'recent', deviceId: 'host' }); });
+    expect(lit()).toEqual(['home.teammateThread.recent']);
+  } finally { await act(async () => cancelWaitingOpen()); }
 });
 
 it('loads only visible topic titles and excludes archived, empty or mismatched sessions', async () => {
@@ -302,6 +325,17 @@ it('opens each same-named companion topic on its own device and retries a failed
   expect(onOpen).toHaveBeenLastCalledWith(rowA, sessionA, threadA);
 });
 
+it('lights only the companion row being opened', async () => {
+  const other = { ...item, key: 'host:other', item: { ...item.item, ref: { ...item.item.ref, id: 'other' }, display: { title: 'Aster' } } };
+  await act(async () => root.render(el(Rows, { items: [item, other], isOnline: () => true, onSelect: vi.fn() })));
+  const lit = () => [...node.querySelectorAll('button')].filter(row => row.querySelector('[data-testid="home.pendingOpen"]')).map(row => row.textContent!.match(/Mimi|Aster/)![0]);
+  try {
+    await act(async () => { beginPendingOpen({ kind: 'companion', id: 'other', deviceId: 'host' }); });
+    expect(lit()).toEqual(['Aster']);
+    await act(async () => { beginPendingOpen({ kind: 'companion', id: 'bot', deviceId: 'host' }); });
+    expect(lit()).toEqual(['Mimi']);
+  } finally { await act(async () => cancelWaitingOpen()); }
+});
 it('marks an offline teammate in words, without device identity', async () => {
   await render(false);
   expect(node.textContent).not.toMatch(/Computer identity/);

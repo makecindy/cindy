@@ -42,6 +42,7 @@ import { comparePinnedTeammateRows, hostTeammatePinState, orderedTeammates, type
 import { parseMobileMarkdownInlines } from './messageMarkdown';
 import { TeammateGenerationLabel } from './TeammateGenerationLabel';
 import type { MobileTeammateTasksSummary } from './teammateWorkspaceTasks';
+import { useShownSelection } from './pendingOpen';
 import type { RemoteSession } from './types';
 
 interface TeammateListGroups {
@@ -353,10 +354,12 @@ const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, 
   avatarKind, avatarValue, avatarFallback, avatarColor, generating, phase, startedAt,
   connected, quiet, attention, waiting, unread, unreadCount, timestamp, last, pinned, swipeRegistry,
   nestedTasksKey, nestedToggleLabel, nestedTasksExpanded = true, onToggleNestedTasks,
-  onSelect, onTogglePin, status, active }: TeammateRowProps) {
+  onSelect, onTogglePin, status, active: selected }: TeammateRowProps) {
   const { t } = useTranslation();
   const { colors, mode } = useTheme();
   const wallpaper = useWallpaper();
+  const opens = { kind: 'companion', id: botId, deviceId } as const;
+  const active = useShownSelection(selected, opens);
   const activeFill = active ? resolveSidebarActiveFill(colors, mode, wallpaper) : undefined;
   const preview = useMemo(() => rawPreview ? parseMobileMarkdownInlines(rawPreview)
     .map(inline => inline.type === 'image' ? inline.alt : inline.text).join('').replace(/\s+/g, ' ').trim() : '', [rawPreview]);
@@ -435,7 +438,7 @@ const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, 
           previewPrefix={connection ? undefined : prefix || undefined}
           previewPrefixTestID={attention ? 'teammate.attention' : undefined}
           unread={unread && unreadCount !== undefined} unreadCount={unreadCount} unreadLabel={unreadLabel}
-          active={active}
+          active={active} selected={selected} opens={opens}
           last={last} onPress={press} onLongPress={onLongPress} />
       )}
     </CompanionPinContextMenu>
