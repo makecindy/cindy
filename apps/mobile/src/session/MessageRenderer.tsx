@@ -15,7 +15,13 @@ import { parseBotGroupAttachmentLinkHref } from '@cindy/maker-shared/botGroupCha
 import { SettingsLinkSpan } from './SettingsLinkSpan';
 import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
 import type { ViewInstance } from 'react-native';
-import { attachmentFileForShare, resolveAttachmentPreviewSource, toRemoteAttachmentUrl } from './messagePayload';
+import {
+  attachmentFileForShare,
+  filePayloadPreviewKind,
+  filePayloadPreviewName,
+  imagePreviewPayloadForFile,
+  resolveAttachmentPreviewSource,
+} from './messagePayload';
 import { videoCompatForPlatform } from './videoCompat';
 import {
   PreviewHeader,
@@ -57,6 +63,7 @@ import { AgentErrorDetails } from './AgentErrorDetails';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import { localizeAgentError } from './agentErrorI18n';
 import { DeliveredFiles } from './DeliveredFiles';
+import { VideoCoverMark } from './VideoCoverMark';
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { CompanionThreadSummary, type CompanionThreads } from './CompanionThreads';
 import { companionTimeGroupRows, companionTurnContinuations } from './companionConversationPresentation';
@@ -95,7 +102,7 @@ import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
 import { usePluginResultCard } from './usePluginResultCard';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from './messageListReveal';
 import { extractPayloadToolResultMedia, managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
-import { attachmentPreviewKind, previewSourceName } from '@cindy/maker-shared/attachment-preview';
+import { attachmentPreviewKind, hasVideoCover, previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { AuthorizationMessageCard } from './AuthorizationMessageCard';
 import { AskUserHistoryCard, type AskUserFollowUpSubmission } from './AskUserHistoryCard';
 import {
@@ -1481,15 +1488,17 @@ export function MessageRenderer(incomingProps: {
   const [payloadSourceGroupKey, setPayloadSourceGroupKey] = useState<string | null>(null);
   const imageOpen = useRef<MessageImageOpen | undefined>(undefined);
   const openPayload = useCallback((next: MessagePayload) => {
-    imageOpen.current = next.kind === 'media' && isLightboxMediaKind(next.media.kind)
-      ? startMessageMediaOpen(next.media.kind) : undefined;
+    const preview = asPreviewPayload(next);
+    imageOpen.current = preview.kind === 'media' && isLightboxMediaKind(preview.media.kind)
+      ? startMessageMediaOpen(preview.media.kind) : undefined;
     setPayloadSourceGroupKey(null);
     setAttachmentPayloads([]);
-    setPayload(asPreviewPayload(next));
+    setPayload(preview);
   }, []);
   const openPayloadFromItem = useCallback((next: MessagePayload, sourceGroupKey: string) => {
-    imageOpen.current = next.kind === 'media' && isLightboxMediaKind(next.media.kind)
-      ? startMessageMediaOpen(next.media.kind) : undefined;
+    const preview = asPreviewPayload(next);
+    imageOpen.current = preview.kind === 'media' && isLightboxMediaKind(preview.media.kind)
+      ? startMessageMediaOpen(preview.media.kind) : undefined;
     setPayloadSourceGroupKey(sourceGroupKey);
     const item = listDataRef.current.find(
       (item) => item.key === sourceGroupKey,
@@ -1509,7 +1518,7 @@ export function MessageRenderer(incomingProps: {
     if (at >= 0) available[at] = next;
     setAttachmentPayloads(at >= 0 && mixed && available.length > 1 ? available : []);
     setAttachmentIndex(Math.max(0, at));
-    setPayload(asPreviewPayload(next));
+    setPayload(preview);
   }, [chatFilePathContext]);
   useEffect(() => {
     if (!historyActive) setPayload(null);
@@ -9570,11 +9579,11 @@ function ToolMediaBlock({
         anchoredCallIds={cards.filter(candidate => candidate.sessionId === card.sessionId).map(candidate => candidate.callId)}
         excludedUrls={[...item.tools.flatMap((tool) => extractPayloadToolResultMedia(tool.secondaryBody ?? '').map((entry) => entry.url)), ...files.map((file) => file.url)]} />))}
       {delivered.length > 0 && <DeliveredFiles key={JSON.stringify(delivered.map(file => file.url))} files={delivered}
-        resolve={actions.onResolveRemoteMedia}
+        deviceId={actions.onResolveRemoteMedia ? actions.remoteDeviceId : undefined}
         open={openPayload ? file => openPayload(buildFilePayload(file.name ?? file.title, file.url)) : undefined}
         renderThumbnail={(file, size, fallback) => <MediaPreview label={file.title} layout={contentLayout}
           media={{ kind: 'image', url: file.url, title: file.title, previewable: false }}
-          onResolveRemoteMedia={actions.onResolveRemoteMedia} thumbnail={{ size, fallback }} />} />}
+          onResolveRemoteMedia={actions.onResolveRemoteMedia} thumbnail={{ size, fallback, video: hasVideoCover(file.url) }} />} />}
       {files.filter(file => !file.delivery).map((file) => (
         <FileChip key={file.url} name={file.title} path={file.url} layout={contentLayout}
         onOpen={openPayload ? () => openPayload(buildFilePayload(file.title, file.url)) : undefined}
@@ -9736,7 +9745,7 @@ function MediaPreview({
   presentationOnly?: boolean;
   localPreview?: SentMessageImagePreview;
   tileHeight?: number;
-  thumbnail?: { size: number; fallback: ReactNode };
+  thumbnail?: { size: number; fallback: ReactNode; video: boolean };
   usePreviewState?: MediaPreviewStateHook;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -9898,10 +9907,12 @@ function MediaPreview({
   if (thumbnail) {
     if (phase.kind === 'fallback') return thumbnail.fallback;
     const frame = [styles.deliveredThumbnail, { height: thumbnail.size, width: thumbnail.size }];
-    return thumbUri
-      ? <MessageLoadingImage contentFit="cover" recyclingKey={thumbUri} source={{ uri: thumbUri }}
-          onError={handleImageError} style={frame} />
-      : <MessageImagePlaceholder style={frame} />;
+    if (!thumbUri) return thumbnail.video ? thumbnail.fallback : <MessageImagePlaceholder style={frame} />;
+    return <>
+      <MessageLoadingImage contentFit="cover" recyclingKey={thumbUri} source={{ uri: thumbUri }}
+        onError={handleImageError} style={frame} />
+      {thumbnail.video && <VideoCoverMark />}
+    </>;
   }
 
   if (localUri) {
@@ -10214,9 +10225,7 @@ function ToolResultPreview({
 }
 
 function asPreviewPayload(entry: MessagePayload): MessagePayload {
-  if (entry.kind !== 'file' || !entry.sourcePath || attachmentPreviewKind(entry.title) !== 'image') return entry;
-  const url = toRemoteAttachmentUrl(entry.sourcePath);
-  return buildMediaPayload({ kind: 'image', url, previewable: isDirectPreviewableMediaUrl(url) }, entry.title);
+  return imagePreviewPayloadForFile(entry);
 }
 
 export function messageAttachmentPages(
@@ -10236,11 +10245,12 @@ export function messageAttachmentPages(
     const audio = entry.kind === 'media' && entry.media.kind === 'audio';
     const source = attachmentSource(entry);
     if (!source) return [];
-    const kind = attachmentPreviewKind(entry.title);
-    const videoCompat = videoCompatForPlatform(source, Platform.OS) ?? videoCompatForPlatform(entry.title, Platform.OS);
+    const previewName = entry.kind === 'file' ? filePayloadPreviewName(entry.title, source) : entry.title;
+    const kind = entry.kind === 'file' ? filePayloadPreviewKind(entry.title, source) : attachmentPreviewKind(entry.title);
+    const videoCompat = videoCompatForPlatform(source, Platform.OS) ?? videoCompatForPlatform(previewName, Platform.OS);
     return [attachmentDocumentPage(key, {
-      name: entry.title,
-      mediaKind: audio || kind === 'audio' ? 'audio' : kind === 'video' ? 'video' : undefined,
+      name: previewName,
+      mediaKind: audio || kind === 'audio' ? 'audio' : undefined,
       onClose,
       onAudioPhaseChange: entry.onAudioPhaseChange,
       resolve: (signal, force) => entry.preparedAudioSource && !force && entry.preparedAudioSource.isAvailable?.() !== false
@@ -10408,6 +10418,12 @@ function MessagePayloadModalContent({
   ) {
     const platform = Platform?.OS ?? '';
     const source = payload.kind === "file" ? payload.sourcePath : payload.media.url;
+    const previewName = payload.kind === "file"
+      ? filePayloadPreviewName(payload.title, payload.sourcePath)
+      : payload.title;
+    const previewKind = payload.kind === "file"
+      ? filePayloadPreviewKind(payload.title, payload.sourcePath)
+      : undefined;
     const isWebmMime =
       payload.kind === "media" &&
       typeof payload.media.mimeType === "string" &&
@@ -10415,12 +10431,12 @@ function MessagePayloadModalContent({
     const videoCompat =
       (platform === 'ios' && isWebmMime ? 'mp4' : undefined) ??
       videoCompatForPlatform(source, platform) ??
-      videoCompatForPlatform(payload.title, platform);
+      videoCompatForPlatform(previewName, platform);
     return (
       <RemoteAttachmentPreview
         key={payload.kind === "file" ? payload.sourcePath : payload.media.url}
-        name={payload.title}
-        mediaKind={audio ? 'audio' : undefined}
+        name={previewName}
+        mediaKind={audio || previewKind === 'audio' ? 'audio' : undefined}
         onClose={onClose}
         onAudioPhaseChange={payload.onAudioPhaseChange}
         resolve={(signal, forceRefresh) => {
