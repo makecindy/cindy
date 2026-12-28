@@ -250,7 +250,10 @@ function createServiceInvoke(deps) {
         return { status: 201, body: await deps.createSession(body) };
     }
     if (url.pathname === '/api/sessions/update') {
-        return { status: 200, body: await deps.updateSession(String(body.sessionId ?? ''), body.patch ?? {}, body.deleteTarget !== undefined ? { deleteTarget: body.deleteTarget } : undefined) };
+        const { deleteTarget, remoteTitle } = body;
+        const options = deleteTarget === undefined && remoteTitle === undefined ? undefined
+          : { ...(deleteTarget !== undefined && { deleteTarget }), ...(remoteTitle !== undefined && { remoteTitle }) };
+        return { status: 200, body: await deps.updateSession(String(body.sessionId ?? ''), body.patch ?? {}, options) };
     }
     if (url.pathname === '/api/sessions/set-effort') {
       const result = body.options !== undefined

@@ -3,8 +3,7 @@ import { assertMemberFence, memberWriter } from '../../device-link/memberWriteFe
 import { tx as executeTransaction } from '../worker/opHandlers/tx.js';
 import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import type { SessionDeleteTarget } from '@cindy/maker-shared/device-link-contract';
-import { DEFAULT_DRAFT_SESSION_TITLE, titleRepeatsInput } from '@cindy/maker-shared/session-title';
-import { firstUserMessageWithClearedAt } from '../latestMessageText.js';
+import { legacyTitleRepeatsInput, type RemoteTitle } from '../remoteTitleCore.js';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import type { DbClient } from '../client/DbClient.js';
 import type { SessionsSetTerminalStatusArgs, SessionsSetTerminalStatusResult } from '../client/tx/types.js';
@@ -429,7 +428,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
     },
     options: {
       delivery?: Check;
-      remoteTitle?: { repeatsInput?: boolean };
+      remoteTitle?: RemoteTitle;
       routeLockHeld?: boolean;
       signal?: AbortSignal;
       beforeWrite?: Check;
@@ -541,15 +540,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
         if (patch.status !== undefined) await assertGenericSessionLifecycleAllowed(db, sessionId);
         beforeWrite();
         if (patch.title !== undefined && options.remoteTitle && options.remoteTitle.repeatsInput === undefined) {
-          const [previous] = await db.select({ title: sessions.title, clearedAt: sessions.clearedAt })
-            .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
-          if (previous) {
-            const { text } = await firstUserMessageWithClearedAt(sessionId, previous.clearedAt, undefined, false, dbClient);
-            const legacyPlaceholder = text.replace(/\s+/g, ' ').trim().slice(0, 40).trimEnd();
-            suppressPluginTitle = Boolean(legacyPlaceholder)
-              && (!previous.title || previous.title === DEFAULT_DRAFT_SESSION_TITLE || previous.title === legacyPlaceholder)
-              && titleRepeatsInput(patch.title, text);
-          }
+          suppressPluginTitle = await legacyTitleRepeatsInput(dbClient, sessionId, patch.title);
           assertPatchCurrent();
         }
         const terminal = patch.status === 'archived' || patch.status === 'deleted';

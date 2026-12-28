@@ -495,7 +495,7 @@ import type { ContextRecoveryKind } from './agent/context-recovery.ts';
 import { createHostContextRecoveryWiring } from './agent/context-recovery-wiring.ts';
 import { lockSessionRoute } from './agent/session-route-lock.mjs';
 import { listPiRuntimePaletteCommands, mergePiPackageCommands, shouldListPiPackageCommands } from '../../desktop/src/shared/piPackages.js';
-import { createHostSessionUpdate } from './agent/session-update.ts';
+import { createHostSessionUpdate, type SessionUpdateOptions } from './agent/session-update.ts';
 import { createHostSessionMovePorts, createRecentWorkdirsChangedPush } from './agent/session-move.ts';
 import { createHostTouchUserSend } from './agent/touch-user-send.ts';
 import { setLiveCcSessionBridge } from '../../desktop/src/main/maker-host/claude-transcript-relocation.ts';
@@ -5058,7 +5058,7 @@ const serverDeps = {
         forgetProvisionalSession(sessionId);
       },
     });
-    return (sessionId: string, patch: Record<string, unknown>, options?: { deleteTarget?: 'side-chat' | 'task'; markHandledSilent?: boolean },
+    return (sessionId: string, patch: Record<string, unknown>, options?: SessionUpdateOptions,
       assertRemote?: () => void, onWriteDispatched?: () => void) => {
       const owner = activeOwnerScopeKey();
       return run(sessionId, patch, options, () => {
