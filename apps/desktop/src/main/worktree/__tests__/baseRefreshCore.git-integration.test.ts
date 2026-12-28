@@ -279,13 +279,17 @@ describe('baseRefreshCore git integration', () => {
     const f = await createWorktreeFixture();
     const v2Commit = await f.advanceRemote('README.md', 'v2\n', 'remote update');
     let allowWrites = true;
+    let turnChecks = 0;
     const assertWriteAllowed = vi.fn(() => {
       if (!allowWrites) {
         throw new Error('account boundary changed');
       }
     });
     const isTurnRunning = vi.fn(() => {
-      allowWrites = false;
+      turnChecks += 1;
+      if (turnChecks >= 2) {
+        allowWrites = false;
+      }
       return false;
     });
 
