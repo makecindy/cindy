@@ -1,4 +1,5 @@
 import { createRemoteReadRecovery } from "@/device-link/remoteReadRecovery";
+import { isAutoRecoveringRemoteError } from "@/device-link/remoteStatus";
 
 export const PLUGIN_DETAIL_SETTLE_MS = 200;
 
@@ -14,6 +15,7 @@ export function createPluginDetailRefresh(deps: {
   let change = 0;
   let covered = 0;
   let paused = 0;
+  let retryable = false;
   let reading: PluginDetailRead | undefined;
   let settle: ReturnType<typeof setTimeout> | undefined;
   const cancelSettle = () => { if (settle) clearTimeout(settle); settle = undefined; };
@@ -27,7 +29,11 @@ export function createPluginDetailRefresh(deps: {
       deps.read(reading);
     }, PLUGIN_DETAIL_SETTLE_MS);
   };
-  const createRecovery = () => createRemoteReadRecovery(() => { paused = 0; wake(); }, deps.ready);
+  const createRecovery = () => createRemoteReadRecovery(() => {
+    if (!retryable) return;
+    paused = 0;
+    wake();
+  }, deps.ready);
   let recovery = createRecovery();
   const retarget = (next: string | undefined) => {
     if (next === target) return;
@@ -63,7 +69,8 @@ export function createPluginDetailRefresh(deps: {
     failed(read: PluginDetailRead, error?: unknown) {
       if (!end(read)) return;
       paused = read.change;
-      if (error !== undefined) recovery.failed(error);
+      retryable = isAutoRecoveringRemoteError(error);
+      if (retryable) recovery.failed(error);
       wake();
     },
     discard(read: PluginDetailRead) { if (end(read)) wake(); },

@@ -150,7 +150,7 @@ it("keeps the previous detail after a silent failure and waits before trying the
   expect(suggestion()).toBeUndefined();
 });
 
-it.each(["focus", "owner", "connection", "selection"])("drops a silent answer after losing the %s", async (lost) => {
+it.each(["focus", "owner", "connection", "computer"])("drops a silent answer after losing the %s", async (lost) => {
   await openDetail();
   const pending = hold();
   await notify();
@@ -158,7 +158,7 @@ it.each(["focus", "owner", "connection", "selection"])("drops a silent answer af
   if (lost === "focus") fixture.focused = false;
   if (lost === "owner") fixture.owner = false;
   if (lost === "connection") fixture.connectionEpoch += 1;
-  if (lost === "selection") fixture.online = false;
+  if (lost === "computer") fixture.online = false;
   await render();
   await pending.answer(resource("here"));
   expect(suggestion()).toBeUndefined();
@@ -175,6 +175,39 @@ it("reads once after a new connection or a return to the foreground", async () =
   });
   await pass();
   expect(fixture.read).toHaveBeenCalledTimes(3);
+  await pass(60_000);
+  expect(fixture.read).toHaveBeenCalledTimes(3);
+});
+
+it("keeps a change that arrives while the detail is still opening", async () => {
+  await act(async () => root.render(createElement(PluginsScreen)));
+  const first = hold();
+  await act(async () => {
+    fixture.props.get("directory").onDetail(row());
+    for (const listener of fixture.resourceListeners) listener("mac", { collectionId: "plugins" });
+  });
+  fixture.blocks = blocks("here");
+  await first.answer(resource());
+  expect(suggestion()).toBeUndefined();
+  await pass();
+  expect(suggestion()).toBe("here");
+  expect(fixture.read).toHaveBeenCalledTimes(2);
+});
+
+it.each(["answers", "fails"])("leaves the newly opened plugin alone when the silent read of the previous one %s", async (ending) => {
+  await openDetail();
+  const previous = hold();
+  await notify();
+  await pass();
+  const other = { ...row(), key: "mac:other", item: { ...row().item, ref: { ...row().item.ref, id: "other" } } };
+  const next = hold();
+  await act(async () => fixture.props.get("directory").onDetail(other));
+  const settlePrevious = () => ending === "answers"
+    ? previous.answer(resource("here")) : previous.reject(new Error("[NOT_CONNECTED] device link is offline"));
+  await settlePrevious();
+  expect(shown()).toMatchObject({ row: { key: "mac:other" }, model: { status: "loading", accountReconnect: undefined } });
+  await next.answer({ ...other.item, blocks: blocks("source") });
+  expect(shown()).toMatchObject({ row: { key: "mac:other" }, enabled: true, model: { status: undefined, accountReconnect: "source" } });
   await pass(60_000);
   expect(fixture.read).toHaveBeenCalledTimes(3);
 });

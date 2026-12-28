@@ -428,6 +428,7 @@ function PluginDirectory() {
     ready: () => detailReader.current.ready(),
     read: (read) => detailReader.current.read(read),
   }));
+  const watchedRow = useRef<HostedRemoteCollectionItem | undefined>(undefined);
   const refreshDetail = async (read: PluginDetailRead) => {
     if (!selected) return detailRefresh.discard(read);
     const row = selected.row, generation = detailGeneration.current, owner = getMobileAuthOwner(), epoch = connectionEpoch;
@@ -453,6 +454,8 @@ function PluginDirectory() {
     setSelected((current) =>
       current?.row.key === row.key ? { ...current, row } : { row },
     );
+    watchedRow.current = row;
+    detailRefresh.retarget(row.key);
     setDetailOpen(true);
     setSettingsOpen(false);
     setDetail(undefined);
@@ -501,24 +504,28 @@ function PluginDirectory() {
   };
   const selectedOnline = selected ? list.isOnline(selected.row.host) : false;
   useEffect(() => () => detailRefresh.dispose(), [detailRefresh]);
-  useEffect(() => detailRefresh.retarget(selected?.row.key), [detailRefresh, selected?.row.key]);
+  useEffect(() => {
+    watchedRow.current = selected?.row;
+    detailRefresh.retarget(selected?.row.key);
+  }, [detailRefresh, selected?.row]);
   const seenEpoch = useRef(connectionEpoch);
   useEffect(() => {
     if (seenEpoch.current === connectionEpoch) return;
     seenEpoch.current = connectionEpoch;
     detailRefresh.changed();
   }, [detailRefresh, connectionEpoch]);
-  const watchedDevice = selected?.row.host.deviceId, watchedPlugin = selected?.row.item.ref.id;
   useEffect(() => {
-    if (!watchedDevice) return;
     const off = onRemoteResourceChanged((source, payload) => {
-      if (source !== watchedDevice || payload.collectionId !== PLUGIN_COLLECTION) return;
-      if (payload.resourceRefs?.length && !payload.resourceRefs.some((ref) => ref.id === watchedPlugin)) return;
+      const row = watchedRow.current;
+      if (!row || source !== row.host.deviceId || payload.collectionId !== PLUGIN_COLLECTION) return;
+      if (payload.resourceRefs?.length && !payload.resourceRefs.some((ref) => ref.id === row.item.ref.id)) return;
       detailRefresh.changed();
     });
-    const app = subscribeAppForegroundState((next) => { if (next === "active") detailRefresh.changed(); });
+    const app = subscribeAppForegroundState((next) => {
+      if (next === "active" && watchedRow.current) detailRefresh.changed();
+    });
     return () => { off(); app.remove(); };
-  }, [detailRefresh, onRemoteResourceChanged, watchedDevice, watchedPlugin]);
+  }, [detailRefresh, onRemoteResourceChanged]);
   useEffect(() => detailRefresh.wake(), [detailRefresh, focused, selectedOnline, detailOpen, busy, selected?.row.key]);
   const previousFocus = useRef(focused);
   const previousConnection = useRef({

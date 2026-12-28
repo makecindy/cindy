@@ -100,3 +100,14 @@ it("forgets changes, retries and running reads of the previous plugin", () => {
   refresh.retarget("plugin");
   expect(refresh.commit(reads[1]!)).toBe(false);
 });
+
+it("does not let an earlier connection retry repeat a newer read that failed for good", () => {
+  refresh.changed();
+  vi.advanceTimersByTime(200);
+  refresh.failed(reads[0]!, offline);
+  refresh.changed();
+  vi.advanceTimersByTime(200);
+  refresh.failed(reads[1]!, new Error("[NOT_FOUND] plugin is gone"));
+  vi.advanceTimersByTime(60_000);
+  expect(reads).toHaveLength(2);
+});
