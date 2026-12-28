@@ -274,6 +274,42 @@ it.each([false, true])('renders discovered action results once (child already an
   } finally { cardHarness.read.mockImplementation(() => ({})); }
 });
 
+describe('images placed in a plugin card', () => {
+  const blob = (digit: string) => `cindy-media://blobs/${digit.repeat(64)}.png`;
+  const image = (digit: string) => ({ id: `image-${digit}`, primitive: 'image', fallbackMarkdown: blob(digit), data: { url: blob(digit) } });
+  const show = (card: Record<string, unknown>, inCard: boolean, digits: string[]) => {
+    cardHarness.read.mockImplementation(() => ({ spawnCallIds: [], ...card }));
+    try {
+      const items = buildMobileMessageRenderItems([
+        msg('call', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: {}, toolUseId: 'call' }),
+        msg('result', 'tool_result', JSON.stringify({ ok: true, result: {
+          xdt_image_urls: digits.map(blob), xdt_anchor_card_id: 'card', ...(inCard ? { xdt_images_in_card: true } : {}),
+        } }), { toolUseId: 'call' }),
+      ]);
+      const host = document.createElement('div');
+      host.innerHTML = renderToStaticMarkup(<MessageRenderer items={items} remoteDeviceId="mac" />);
+      const tiles = host.querySelectorAll('[data-testid="message.pluginCardImageGrid"] [role="button"]');
+      const outside = [...host.querySelectorAll('[role="button"][aria-label*=".png"]')]
+        .map((node) => /([0-9])\1{63}\.png/.exec(node.getAttribute('aria-label')!)![1]);
+      return { inside: tiles.length, outside };
+    } finally { cardHarness.read.mockImplementation(() => ({})); }
+  };
+  const blocks = [{ id: 'text', primitive: 'markdown', fallbackMarkdown: '4 张图片' }, ...['1', '2', '3', '4'].map(image)];
+
+  it('groups them into one grid and does not repeat them below the card', () => {
+    expect(show({ blocks }, true, ['1', '2', '3', '4'])).toEqual({ inside: 4, outside: [] });
+  });
+  it('still shows an image that the card does not contain', () => {
+    expect(show({ blocks }, true, ['1', '5'])).toEqual({ inside: 4, outside: ['5'] });
+  });
+  it.each([{ hidden: true, blocks }, { error: true }, { offline: true }])('falls back to the message when the card cannot be shown: %j', (card) => {
+    expect(show(card, true, ['1', '2'])).toEqual({ inside: 0, outside: ['1', '2'] });
+  });
+  it('keeps undeclared result images outside the card', () => {
+    expect(show({ blocks }, false, ['1', '2'])).toEqual({ inside: 2, outside: ['1', '2'] });
+  });
+});
+
 function render(companion = false, settled = false, withCall = true, kind: 'file' | 'image' = 'file') {
   const messages = [msg('u', 'user', JSON.stringify(kind === 'file' ? { text: '', files: [{ name: 'sample.txt', path: '/tmp/sample.txt' }] } : { text: '', images: [{ url: 'https://example.com/sample.png', originalName: 'sample.png', mimeType: 'image/png' }] }))];
   if (withCall) messages.push(msg('c', 'tool_use', { toolName: 'mcp__cindy__ghost_call', toolUseId: 'c', input: { ghost_id: 'art', tool: 'generate' } }, { toolUseId: 'c' }));

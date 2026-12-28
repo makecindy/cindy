@@ -228,6 +228,7 @@ export interface NormalizedToolMedia {
   cacheKey?: string;
   previewable: boolean;
   actions?: NormalizedToolMediaActions;
+  cardId?: string;
 }
 
 export interface NormalizedToolMediaActionButton {
