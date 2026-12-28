@@ -47,13 +47,14 @@ export class PluginMessageSurface {
   }
 
   async prepare(entry: PluginUiEntry): Promise<PluginActionMessage> {
-    const version = await this.version(entry);
     if (this.owner !== getDataOwnerGeneration() || !this.owner.dataOwnerId) throw new Error('MCP_APP_OWNER_UNAVAILABLE');
     if (entry.contribution.messageAccess === 'transform' && this.canReplace) {
       const key = identity(entry);
       this.preparedTransforms.delete(key);
       this.preparedTransforms.add(key);
     }
+    const version = await this.version(entry);
+    if (this.owner !== getDataOwnerGeneration()) throw new Error('MCP_APP_OWNER_UNAVAILABLE');
     return { clientId: this.clientId, role: 'assistant', version, blocks: this.blocks ??= this.read() };
   }
 
@@ -119,7 +120,16 @@ export function useMessageAction(entry: PluginUiEntry, sessionId: string | null,
     if (!display) { surface.remove(entry); setAccepted(undefined); return; }
     const request = new AbortController();
     void surface.publish(entry, display, request.signal, observed.visible).then(applied => {
-      if (applied && !request.signal.aborted) setAccepted({ surface, entry, state: observed });
+      if (request.signal.aborted) return;
+      if (applied) {
+        setAccepted({ surface, entry, state: observed });
+      } else if (!display.busy) {
+        setAccepted(previous => {
+          const message = previous?.state.message;
+          if (previous?.surface !== surface || previous.entry !== entry || !message?.busy || message.version !== display.version) return previous;
+          return { ...previous, state: { ...previous.state, message: { ...message, busy: false } } };
+        });
+      }
     }).catch(() => { if (!request.signal.aborted) surface.remove(entry); });
     return () => request.abort();
   }, [surface, active, entry, observed, display]);

@@ -181,6 +181,44 @@ it.each(['restore', 'hide'])('rejects stale batches after a successful takeover 
   expect(container.querySelector('p')?.textContent).toBe('Again');
 });
 
+it.each(['before', 'after'])('honors click order when the cold preparation finishes %s the later replacement', async order => {
+  const { surface, a, b, display } = competingTransforms();
+  const signal = new AbortController().signal;
+  const bVersion = (await surface.prepare(b)).version;
+  surface.remove(b);
+  expect(surface.snapshot().size).toBe(0);
+
+  let finishCold!: (buffer: ArrayBuffer) => void;
+  const cold = new Promise<ArrayBuffer>(resolve => { finishCold = resolve; });
+  const digest = vi.spyOn(webcrypto.subtle, 'digest').mockImplementationOnce(() => cold);
+  try {
+    let earlierCompleted = false;
+    const earlier = surface.prepare(a).then(input => { earlierCompleted = true; return input; });
+    expect((await surface.prepare(b)).version).toBe(bVersion);
+    expect(earlierCompleted).toBe(false);
+    expect(digest).toHaveBeenCalledTimes(1);
+    if (order === 'before') {
+      finishCold(new ArrayBuffer(32));
+      await earlier;
+    }
+    const winner = display(bVersion, 'Later click B');
+    expect(await surface.publish(b, winner, signal)).toBe(true);
+    expect(Array.from(surface.snapshot().values(), layer => layer.display)).toEqual([winner]);
+    if (order === 'after') {
+      expect(earlierCompleted).toBe(false);
+      finishCold(new ArrayBuffer(32));
+    }
+    const { version: aVersion } = await earlier;
+    const displaced = await surface.publish(a, display(aVersion, 'Earlier click A'), signal);
+    expect({
+      accepted: displaced === true,
+      visible: Array.from(surface.snapshot().values(), layer => layer.display.items[0].text),
+    }).toEqual({ accepted: false, visible: ['Later click B'] });
+  } finally {
+    digest.mockRestore();
+  }
+});
+
 it('rejects an older first batch after the newer transform publishes first', async () => {
   const { surface, a, b, display } = competingTransforms();
   const signal = new AbortController().signal;
