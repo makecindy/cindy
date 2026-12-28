@@ -1904,17 +1904,24 @@ export class GoalController {
         || event.sessionInstanceId !== session.instanceId
         || event.sessionTurnGeneration !== reservation.generation) return;
     }
+    const terminalError = isTerminalAgentErrorEvent(event);
     const preceding = turn.precedingTurn;
     if (
       preceding && this.listenerSessions.get(sessionId) === preceding.session
       && event.sessionTurnGeneration === preceding.generation
-      && !isTerminalAgentErrorEvent(event)
+      && !terminalError
     ) {
       if (event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) {
         this.scheduleContinuation(sessionId);
       }
       return;
     }
+    if (event.turnOrigin?.kind === 'goal' && (terminalError ||
+      (event.type === 'done' && phase !== 'segment' && !isTurnContinuationBoundaryEvent(event)))) {
+      this.goalTurnsInFlight.delete(sessionId);
+    }
+    if (turn.terminalSubmitted || turn.finalized) return;
+
     switch (event.type) {
       case 'text': {
         const d = event.data as { text?: string; isFinal?: boolean } | null;
@@ -1952,19 +1959,11 @@ export class GoalController {
           turn.continuationTokens = turn.tokensThisTurn;
           return;
         }
-        if (event.turnOrigin?.kind === 'goal') {
-          this.goalTurnsInFlight.delete(sessionId);
-        }
         this.settleTerminal(sessionId, turn, event, false);
         return;
       }
       default: {
-        if (isTerminalAgentErrorEvent(event)) {
-          if (event.turnOrigin?.kind === 'goal') {
-            this.goalTurnsInFlight.delete(sessionId);
-          }
-          this.settleTerminal(sessionId, turn, event, true);
-        }
+        if (terminalError) this.settleTerminal(sessionId, turn, event, true);
         return;
       }
     }
@@ -1974,7 +1973,7 @@ export class GoalController {
     const generation = turn.generation;
     const reservation = turn.reservation;
     const sleepInterrupted = errored && this.deps.sleepGate?.isHeld() === true;
-    if (reservation) turn.terminalSubmitted = true;
+    turn.terminalSubmitted = true;
     const settle = async (editing: TurnAccumulator['editing']) => {
       if (this.turns.get(sessionId) === turn && turn.generation === generation && turn.reservation === reservation) {
         await this.finalizeTurn(sessionId, { event, errored, sleepInterrupted, editing });

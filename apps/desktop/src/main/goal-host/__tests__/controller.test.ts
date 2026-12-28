@@ -6579,3 +6579,168 @@ it('drops the stale verdict after a panel edit on a goal that auto-resumed from 
     vi.useRealTimers();
   }
 });
+
+describe('Goal settlement with a late objective edit boundary', () => {
+  async function startPendingSettlement() {
+    const entered = Promise.withResolvers<void>();
+    const limit = Promise.withResolvers<AccountLimitInfo | null>();
+    const getAccountLimit = vi.fn(async (): Promise<AccountLimitInfo | null> => null);
+    const local = makeController({ getAccountLimit });
+    await startGoal(local, 'old objective');
+    const writes = vi.spyOn(local.storage, 'update');
+    getAccountLimit.mockImplementationOnce(() => {
+      entered.resolve();
+      return limit.promise;
+    });
+    local.session.emitGoalTurn({
+      toolUse: true,
+      tokens: 17,
+      verdictJson: '```json\n{"goal_status":"continue","reason":"still working"}\n```',
+    });
+    await entered.promise;
+    return { local, limit, writes };
+  }
+
+  it.each([
+    { scenario: 'an intervening ordinary terminal during a saved edit', editObjective: true, ordinaryTerminal: true },
+    { scenario: 'only the Goal terminal during a saved edit', editObjective: true, ordinaryTerminal: false },
+    { scenario: 'an intervening ordinary terminal without an edit', editObjective: false, ordinaryTerminal: true },
+  ])('settles and continues after $scenario', async ({ editObjective, ordinaryTerminal }) => {
+    const { local, limit, writes } = await startPendingSettlement();
+    const objective = editObjective ? 'new objective' : 'old objective';
+    const edit = editObjective ? local.controller.updateGoal('s1', { objective }) : undefined;
+    void edit?.catch(() => {});
+    try {
+      await vi.waitFor(async () => expect(await local.storage.get('s1')).toMatchObject({
+        objective, turnsUsed: 0, tokensUsed: 0,
+      }));
+      if (ordinaryTerminal) {
+        local.session.emitGoalTurn({ origin: 'user', tokens: 83 });
+        await tick();
+        expect(await local.storage.get('s1')).toMatchObject({ objective, turnsUsed: 0, tokensUsed: 0 });
+      }
+
+      limit.resolve(null);
+      await vi.waitFor(async () => expect({
+        state: await local.storage.get('s1'), sent: local.session.sends.length,
+      }).toMatchObject({
+        state: { objective, status: 'active', turnsUsed: 1, tokensUsed: 17 },
+        sent: 2,
+      }));
+      expect(local.session.sends[1]?.content).toContain(objective);
+      if (edit) await expect(edit).resolves.toMatchObject({ objective });
+      expect(writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined)).toEqual([
+        ['s1', expect.objectContaining({ turnsUsed: 1, tokensUsed: 17 })],
+      ]);
+    } finally {
+      limit.resolve(null);
+      await edit?.catch(() => {});
+      await local.controller.dispose();
+    }
+  });
+
+  it.each(['pause', 'clear'] as const)('does not settle a late Goal terminal after %s following an edit', async (action) => {
+    const { local, limit, writes } = await startPendingSettlement();
+    const edit = local.controller.updateGoal('s1', { objective: 'new objective' });
+    void edit.catch(() => {});
+    try {
+      await vi.waitFor(async () => expect(await local.storage.get('s1')).toMatchObject({ objective: 'new objective' }));
+      local.session.emitGoalTurn({ origin: 'user', tokens: 83 });
+      if (action === 'pause') await local.controller.pauseGoal('s1');
+      else await local.controller.clearGoal('s1');
+
+      limit.resolve(null);
+      await edit.catch(() => {});
+      await tick();
+      if (action === 'pause') {
+        expect(await local.storage.get('s1')).toMatchObject({
+          objective: 'new objective', status: 'paused', turnsUsed: 0, tokensUsed: 0,
+        });
+      } else {
+        expect(await local.storage.get('s1')).toBeNull();
+      }
+      expect(writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined)).toHaveLength(0);
+      expect(local.session.sends).toHaveLength(1);
+    } finally {
+      limit.resolve(null);
+      await edit.catch(() => {});
+      await local.controller.dispose();
+    }
+  });
+
+  it('keeps the first terminal usage while the objective marker is being saved', async () => {
+    const entered = Promise.withResolvers<void>();
+    const releaseMarker = Promise.withResolvers<void>();
+    const local = makeController({
+      persistUserMessage: async (_sessionId, _content, options) => {
+        if (options?.goalObjective?.updated) {
+          entered.resolve();
+          await releaseMarker.promise;
+        }
+      },
+    });
+    await startGoal(local, 'old objective');
+    const writes = vi.spyOn(local.storage, 'update');
+    const edit = local.controller.updateGoal('s1', { objective: 'new objective' });
+    void edit.catch(() => {});
+    try {
+      await entered.promise;
+      local.session.emitGoalTurn({ toolUse: true, tokens: 17 });
+      await tick();
+      local.session.emitGoalTurn({ origin: 'user', tokens: 83 });
+      await tick();
+      expect(await local.storage.get('s1')).toMatchObject({ turnsUsed: 0, tokensUsed: 0 });
+
+      releaseMarker.resolve();
+      await expect(edit).resolves.toMatchObject({
+        objective: 'new objective', status: 'active', turnsUsed: 1, tokensUsed: 17,
+      });
+      await vi.waitFor(() => expect(local.session.sends).toHaveLength(2));
+      expect(local.session.sends[1]?.content).toContain('new objective');
+      expect(writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined)).toEqual([
+        ['s1', expect.objectContaining({ turnsUsed: 1, tokensUsed: 17 })],
+      ]);
+    } finally {
+      releaseMarker.resolve();
+      await edit.catch(() => {});
+      await local.controller.dispose();
+    }
+  });
+
+  it.each([false, true])('keeps the second edit while waiting for account limits (limited: %s)', async (limited) => {
+    const { local, limit, writes } = await startPendingSettlement();
+    const edits: Promise<unknown>[] = [];
+    try {
+      for (const objective of ['first edit', 'second edit']) {
+        const edit = local.controller.updateGoal('s1', { objective });
+        edits.push(edit);
+        void edit.catch(() => {});
+        await vi.waitFor(async () => expect(await local.storage.get('s1')).toMatchObject({
+          objective, turnsUsed: 0, tokensUsed: 0,
+        }));
+        local.session.emitGoalTurn({ origin: 'user', tokens: 83 });
+        await tick();
+      }
+
+      limit.resolve(limited ? { limited: true, resetAtMs: Date.now() + 500_000 } : null);
+      await Promise.allSettled(edits);
+      await vi.waitFor(async () => expect({
+        state: await local.storage.get('s1'), sent: local.session.sends.length,
+      }).toMatchObject({
+        state: {
+          objective: 'second edit', status: limited ? 'usageLimited' : 'active', turnsUsed: 1, tokensUsed: 17,
+        },
+        sent: limited ? 1 : 2,
+      }));
+      expect(writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined)).toEqual([
+        ['s1', expect.objectContaining({ turnsUsed: 1, tokensUsed: 17 })],
+      ]);
+      await expect(edits.at(-1)).resolves.toMatchObject({ objective: 'second edit' });
+      if (!limited) expect(local.session.sends[1]?.content).toContain('second edit');
+    } finally {
+      limit.resolve(null);
+      await Promise.allSettled(edits);
+      await local.controller.dispose();
+    }
+  });
+});
