@@ -43,7 +43,7 @@ export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: s
   const queue = createFileReadQueue();
   let nextLane = 0;
   const canCache = scope && owner.accountId && !isSharedTaskPeer(scope.deviceId);
-  return async (url: string, signal: AbortSignal, onBytes?: (part: PreviewBytes) => void, limit = Infinity) => {
+  return async (url: string, signal: AbortSignal, onBytes?: (part: PreviewBytes) => void, limit = Infinity, keepTrying = scope?.keepTrying) => {
     const key = canCache && !new URL(url).search && /\.(?:m?js|css|wasm|webp|png|jpe?g|woff2?|mp3|ogg)$/i.test(url)
       ? JSON.stringify([owner.accountKey, scope.deviceId, scope.pluginId, url]) : undefined;
     const hit = key ? cache.get(key) : undefined;
@@ -56,7 +56,7 @@ export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: s
         check();
         return revision ? read(url, offset, revision, undefined, signal)
           : read(url, 0, undefined, { revalidate: true, acceptGzip: true, ...(hit && { ifSha256: hit.sha256 }) }, signal);
-      }, { maxAttempts: scope?.keepTrying ? Infinity : 2, shouldRetry: () => !signal.aborted });
+      }, { maxAttempts: keepTrying ? Infinity : 2, shouldRetry: () => !signal.aborted });
       check();
       if (!part || typeof part.revision !== 'string' || !part.revision || typeof part.base64 !== 'string' ||
           !/^[a-z]+\/[a-z0-9.+-]+$/.test(part.mime) || part.base64.length > 65536 ||

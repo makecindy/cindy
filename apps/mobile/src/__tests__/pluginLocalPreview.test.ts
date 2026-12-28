@@ -313,6 +313,22 @@ describe('remote preview transfer', () => {
     expect(read).toHaveBeenCalledTimes(calls);
   });
 
+  it('stops waiting for an unreachable cover after a bounded number of tries while game files keep trying', async () => {
+    vi.useFakeTimers();
+    const read = vi.fn<PreviewReader>(async () => { throw new Error('DEVICE_OFFLINE'); });
+    const onPoster = vi.fn();
+    let settled = false;
+    const loading = preparePluginLocalPreview(
+      'http://localhost:7321/game/index.html?cindyView=immersive&cindyPoster=cover.webp', read, new AbortController().signal,
+      { ...scope, onPoster, waitForPoster: true, keepTrying: true },
+    ).then(preview => { settled = true; return preview; });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(settled).toBe(true);
+    expect(onPoster).not.toHaveBeenCalled();
+    expect(read.mock.calls.length).toBeLessThanOrEqual(2);
+    await (await loading).close();
+  });
+
   it('publishes the final byte count even when chunks arrive faster than the progress interval', async () => {
     vi.useFakeTimers();
     setMobileAuthOwner('progress-burst');

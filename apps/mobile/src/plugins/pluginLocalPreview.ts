@@ -91,7 +91,7 @@ export async function preparePluginLocalPreview(
     signal.addEventListener('abort', () => posterController.abort(), { once: true });
     const close = preview.close;
     preview.close = () => { posterController.abort(); return close(); };
-    const loading = transfer(new URL(poster, remote).href, posterController.signal, progress, 300 * 1024).then(({ bytes, mime }) => {
+    const loading = transfer(new URL(poster, remote).href, posterController.signal, progress, 300 * 1024, false).then(({ bytes, mime }) => {
       if (signal.aborted || posterController.signal.aborted || !/^image\/(?:jpeg|png|webp)$/.test(mime)) return;
       let binary = '';
       for (let i = 0; i < bytes.length; i += 4096) binary += String.fromCharCode(...bytes.subarray(i, i + 4096));
