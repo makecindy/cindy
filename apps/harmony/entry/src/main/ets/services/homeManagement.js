@@ -48,6 +48,13 @@ export function managementText(locale, key, values = {}) {
   const template = lookup(managementMessages[directoryLanguage(locale)]) ?? lookup(managementMessages.en);
   return typeof template === 'string' ? template.replace(/\{\{(\w+)\}\}/g, (match, name) => String(values[name] ?? match)) : '';
 }
+export function taskErrorTitle(locale, reason) {
+  if (reason === 'codex_compaction_not_converging') return managementText(locale, 'taskDetail.codexCompactionNotConverging');
+  if (reason === 'codex_compaction_not_converging_model_switch') {
+    return managementText(locale, 'taskDetail.codexCompactionNotConvergingModelSwitch');
+  }
+  return managementText(locale, 'taskDetail.replyFailed');
+}
 export class HomeManagement {
   constructor(app) {
     this.app = app;

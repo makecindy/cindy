@@ -904,7 +904,7 @@
       "detailNote": "The agent runs on {{name}}’s computer or another computer {{name}} arranges, using their sign-in and quota. Chat content and files the agent reads pass through {{name}}’s computer and are saved on the computer that runs the session. To use it, choose it in the model list when you start a session.",
       "credentialConsent": {
         "label": "Trust {{name}}",
-        "description": "When on, sessions that use this share no longer ask before reading keys or other sensitive information, just like your own providers. Applies to this computer only.",
+        "description": "When on, sessions using this share no longer ask before reading keys or other sensitive information, and regular projects can use local project memory (excluding personal and cross-project memories). Applies to this computer only.",
         "ariaLabel": "Trust {{name}} ({{provider}})",
         "writeFailed": "Could not save the trust setting"
       },
@@ -2761,6 +2761,11 @@
         "wide": "Wide",
         "width": "Content width",
         "hint": "A share of the space between the chat margins. Narrow panes adjust automatically."
+      },
+      "draftInputPosition": {
+        "label": "New chat input position",
+        "center": "Center",
+        "bottom": "Bottom"
       },
       "selectionMenuPlacement": {
         "label": "Text selection menu position",
@@ -5006,6 +5011,7 @@
         "deleteConfirm": {
           "title": "Delete provider?",
           "description": "Cindy will no longer use “{{name}}”. Message history is kept, and you can add the provider again later.",
+          "sharedDescription": "Cindy will no longer use “{{name}}”. Message history is kept, and you can add the provider again later. Sharing it with other people stops too, and you’ll need to share it again after adding it back.",
           "confirm": "Delete",
           "cancel": "Cancel"
         },
@@ -5688,6 +5694,7 @@
         "deleteFromCindy": "Remove from Cindy",
         "deleteConfirmTitle": "Remove Ollama from Cindy?",
         "deleteConfirmBody": "This only removes the Cindy connection. Models already downloaded in Ollama stay on disk, and the service keeps running.",
+        "deleteConfirmSharedBody": "This only removes the Cindy connection. Models already downloaded in Ollama stay on disk, and the service keeps running. Sharing it with other people stops too, and you’ll need to share it again after adding it back.",
         "deleteModel": "Delete This Model",
         "deleteModelConfirmTitle": "Delete {{name}}?",
         "deleteModelConfirmBody": "This deletes the downloaded model files from this computer and removes them from Cindy. You can download the model again later.",
@@ -11410,8 +11417,8 @@
         "includesHighRisk": "High risk",
         "heroDownloads": "Total downloads",
         "heroUsage": "Total uses",
-        "heroWeeklyUsage": "Uses in the last 7 days",
-        "heroWeeklyUsageExplanation": "Tool calls in the past 7 days across all releases in the authorized audience.",
+        "heroWeeklyUsage": "Calls in the last 7 days",
+        "heroWeeklyUsageExplanation": "Plugin function calls recorded by Cindy across all versions in the last 7 days, including automated and failed calls.",
         "heroInstalledVersion": "Installed version",
         "heroListedVersion": "Published version",
         "heroLatestUpdate": "Last updated",
@@ -11752,6 +11759,8 @@
         "managingDeviceCaption": "Managing remotely",
         "managingCloudCaption": "Managing Cloud Cindy",
         "managingDescription": "Changes are saved on this computer.",
+        "accountReconnect": "Account may need to be reconnected on {{device}}",
+        "accountReconnectInSource": "Account may need to be reconnected in the plugin that provides it on {{device}}",
         "viewingTarget": "Installed on {{device}}",
         "unsupported": "The Cindy version on {{device}} does not support remote management yet. You can view its installed plugins here. To install, update, uninstall, enable, disable or configure plugins and manage project settings, update Cindy on that computer.",
         "refresh": "Refresh Plugins",
@@ -15798,6 +15807,7 @@
         "failed": "Not sent",
         "edit": "Edit",
         "editBlocked": "Send or clear what’s in the input first, then edit this message.",
+        "awaitingConfirmation": "Delivery hasn’t been confirmed yet. Don’t resend.",
         "waitingForFailed": "An earlier message couldn’t be sent. This message is waiting."
       },
       "quote": {
@@ -16212,6 +16222,8 @@
         "readersFailed": "Couldn't load who has read this",
         "readersHeading": "Read",
         "readersOfTotal": "Read {{read}}/{{total}}",
+        "readersUnreadHeading": "Unread",
+        "readersRelevantNote": "Showing mentioned, participants, and admins",
         "readerUnknown": "Unknown member",
         "invite": "Invite to group",
         "groupCreated": "Group Chat Created",
@@ -19726,7 +19738,7 @@
       "sessionApprovalHint": "Skips further credential confirmations in this session. Changing permission mode or Plan mode, or quitting Cindy, requires confirmation again.",
       "trustHint": "Trust {{name}} to skip future prompts",
       "trustHintWithProvider": "Trust {{name}} ({{provider}}) to skip future prompts",
-      "trustScope": "Applies to this share on this computer only. You can turn it off anytime in Settings → Providers.",
+      "trustScope": "Also allows local project memory for regular projects (personal memories stay private). Applies to this share on this computer only; turn off anytime in Settings → Providers.",
       "trustAction": "Trust & allow"
     },
     "mediaDownload": {
@@ -19976,7 +19988,8 @@
       "unavailable": "Unavailable",
       "engineMissing": "The plugin that provides this engine is turned off or uninstalled.",
       "worktreeUnsupported": "Plugin engines can’t start sessions in a worktree yet. Turn off worktree to send.",
-      "modelChangeFailed": "Could not switch the model"
+      "modelChangeFailed": "Could not switch the model",
+      "speedChangeFailed": "Could not change the speed"
     },
     "workspaceCapsule": {
       "popoverTitle": "Session workspace",
@@ -20213,6 +20226,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Use Original Text",
     "rateLimited": "Too many voice requests. Wait a moment, then try again.",
+    "localModelUnavailable": "The on-device recognition model is unavailable. Download it again in Voice settings, or turn off “Always recognize on this computer”.",
     "status": {
       "listening": "Voice input",
       "submitting": "Finalizing",
@@ -20637,6 +20651,7 @@
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
       "acpModelNotOffered": "The plugin engine didn’t offer the selected model at startup.",
+      "acpSpeedUnavailable": "The plugin engine can’t run this model at the selected speed. Choose another speed and try again.",
       "targetModelWindowUnverified": "Cindy couldn’t verify the target model’s context window. Select the previous model or one with a verified context window, then retry sending.",
       "remoteModelCatalogStale": "The remote model catalog is out of date. Select the previous model or wait for the catalog to refresh, then retry sending.",
       "remoteModelCatalogUnchecked": "Cindy couldn’t check the remote model catalog. Select the previous model or one with a verified context window, then retry sending.",
@@ -21038,6 +21053,7 @@
       "loading": "Loading file…",
       "oversizeTitle": "File too large to preview",
       "oversizeBody": "This file is {{size}}, exceeding the {{limit}}MB preview limit. Open it with the system default application.",
+      "oversizeDownloadBody": "This file is {{size}}, exceeding the {{limit}}MB preview limit. Download it to view it.",
       "openInSystem": "Open in system",
       "closeHint": "or click the backdrop to close"
     },
@@ -23495,6 +23511,7 @@
         "remoteNotSupported": "This file lives on the remote machine and cannot be previewed yet",
         "remoteOversize": "File is too large to preview in a remote session",
         "cachedLocally": "Fetched to this device — open it with a local app",
+        "cachedProgram": "Fetched to this device. Programs and scripts from remote sessions aren't opened directly",
         "openInSystem": "Open in system",
         "revealFolder": "Show in folder"
       },
@@ -23515,6 +23532,7 @@
         "menuSave": "Save",
         "menuInsertTable": "Insert table",
         "externalChangeBlocked": "The file changed on disk. Autosave paused; save manually to overwrite.",
+        "accessAcl": "Cannot preserve file permissions. Copy your draft, check the file permissions and ACL tools, then retry.",
         "targetChanged": "The file now points to a different location. Your draft is still in the editor. Copy it before reopening the file.",
         "notUtf8": "This file is not UTF-8 encoded, so it was not saved to avoid corrupting it. Copy only the text you added, then edit the file in an editor that supports its encoding.",
         "tableMenu": {
@@ -25232,6 +25250,7 @@
       "descriptionOutsideWorkdir": "The path below is outside this session's working directory. If you allow, the current tool can read or write there.",
       "descriptionOutsideRead": "The path below is outside this session's working directory. If you allow, the current tool can read there.",
       "descriptionOutsideWrite": "The path below is outside this session's working directory. If you allow, the current tool can write there.",
+      "sshLocalFiles": "This is an SSH session. These paths are on the computer running Cindy, not on the remote host.",
       "dirMeta": "{{count}} files · {{size}}",
       "directory": "Directory",
       "allowDirs": "Also allow their folders (media files in the same folders won't ask again this session)",
@@ -26114,6 +26133,11 @@
     "noEvents": "No events yet. Create a session and send a message to see the stream."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "No request from you covers this step.",
+      "guestNoRequest": "Someone else started this, and their message doesn't say what to do.",
+      "guestMemory": "Someone else wants to read or change your saved memory."
+    },
     "toasts": {
       "googleConnected": "Google connected",
       "codexConnected": "ChatGPT account connected",
@@ -29903,6 +29927,16 @@
       "routeSettings": "Routing settings",
       "customEffort": "Custom",
       "restoreCustomEffort": "Reset to custom"
+    },
+    "recovery": {
+      "exhausted": "No model in this group can take over. Try another model.",
+      "budget": "Automatic recovery reached its retry limit and stopped switching models. You can retry manually.",
+      "retryLimit": "Retry limit reached for this source",
+      "visited": "Already tried this turn",
+      "failed": "Request failed",
+      "auth": "Sign in again",
+      "refused": "The model declined the request",
+      "location": "This session can’t use this location"
     },
     "why": {
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",

@@ -10,6 +10,7 @@ import { i18n } from '@/i18n';
 import { SUPPORTED_LOCALES } from '@/i18n/locale';
 import { boundByokPickerEngines } from '@/session/pluginEngines';
 import { InlineQueueSection } from '@/session/InlineQueueSection';
+import { normalizeInputProjection } from '@/session/inputProjection';
 import { inputProjectionErrorI18nKey } from '@/session/inputProjectionError';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
 import { AgentErrorDetails } from '@/session/AgentErrorDetails';
@@ -238,6 +239,45 @@ it.each(['live', 'tail'] as const)('keeps silent-stop %s copy neutral and preser
   expect(diagnose).toHaveBeenCalledWith(expect.objectContaining({ details: message, reason }));
 });
 
+it.each([
+  ['codex_compaction_not_converging', '原因尚未确定'],
+  ['codex_compaction_not_converging_model_switch', '切回原模型'],
+] as const)('explains %s in the live queue, restored tail and history without resending', async (reason, detail) => {
+  await i18n.changeLanguage('zh-CN');
+  const message = 'Codex kept compacting the context without making progress — 3 compactions over 75s; ' +
+    'the latest reported input size was about 286253 tokens. It was interrupted automatically to stop the loop.\n' +
+    (reason === 'codex_compaction_not_converging'
+      ? 'Compaction did not sufficiently reduce the reported context size. The cause has not been determined.'
+      : 'This session switched model from "model-a" to "model-b" mid-conversation, and Codex keeps evaluating the context limit against the previous model\'s window. Switch back to "model-a" to continue here, or start a new task with "model-b".');
+  const projection = normalizeInputProjection({
+    error: message, errorReason: reason, queuePaused: false,
+    pendingQueue: [{ clientId: 'queued', text: '继续', persistedContent: '继续', model: 'gpt-6.3-astra',
+      workingDir: '', createOpts: {}, chatMessage: { role: 'user' } }],
+  });
+  const resume = vi.fn();
+  await act(async () => root.render(<InlineQueueSection projection={projection}
+    onRetryError={resume} onContinueAfterError={resume} onClearError={vi.fn()} onResume={resume} />));
+  const errorRow = { ...row(message), content: JSON.stringify({ message, reason }) };
+  const [history] = normalizeRemoteMessages([errorRow]);
+  expect(history.body).toContain('Codex 反复压缩上下文');
+  expect(history.body).toContain(detail);
+  expect(history.body).toContain('排队消息');
+  expect(history.body).toContain('只读');
+  expect(history.body).toContain('不要重复提交');
+  expect(host.textContent).toContain(history.body);
+  expect(host.textContent).not.toContain('286253');
+  const state = resolveSessionTailBanner({ messages: [errorRow], session: null,
+    projection: { error: null, credentialSwitchWait: null }, isSessionStreaming: false,
+    continuationInFlight: false, sessionMetadataSyncedForConnection: true,
+    interruptAcked: false, hiddenErrorClientIds: new Set() });
+  await act(async () => root.render(<SessionTailBanner state={state!} onContinue={resume} onDismiss={vi.fn()} />));
+  expect(host.textContent).toContain(history.body);
+  expect(host.textContent).not.toContain('286253');
+  await act(async () => clickText(i18n.t('session.tail.showErrorDetails')));
+  expect(host.textContent).toContain('286253');
+  expect(resume).not.toHaveBeenCalled();
+});
+
 it('offers continuation for a reconnect stall until automatic recovery takes over', async () => {
   await i18n.changeLanguage('en');
   const reason = 'codex_reconnect_stalled';
@@ -325,6 +365,18 @@ it('shows buddy model setup in the live send error and waits for an explicit ret
 });
 
 describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
+  it('distinguishes a Codex compaction stop from a model switch and an unknown error', async () => {
+    await i18n.changeLanguage(locale);
+    const generic = localizeAgentError('codex_compaction_not_converging', null);
+    const switched = localizeAgentError('codex_compaction_not_converging_model_switch', null);
+    expect(generic).toContain('Codex');
+    expect(switched).toContain('Codex');
+    expect(generic).not.toBe(switched);
+    expect(generic).toBe(i18n.getResource(locale, 'common', 'session.tail.codexCompactionNotConverging'));
+    expect(switched).toBe(i18n.getResource(locale, 'common', 'session.tail.codexCompactionNotConvergingModelSwitch'));
+    expect(localizeAgentError(null, null, 'Codex kept compacting the context')).toBeNull();
+  });
+
   it.each(['live', 'tail'] as const)('offers explicit %s recovery without automatically retrying', async surface => {
     await i18n.changeLanguage(locale);
     const recover = vi.fn();

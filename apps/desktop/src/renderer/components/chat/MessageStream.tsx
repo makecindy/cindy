@@ -21,6 +21,7 @@ import { PAGE_TEXT_NAVIGATION_EVENT } from '@/lib/pageTextAccess';
 export { botProcessItems, simplifyBotRenderItems } from '@/features/bots/botConversationPresentation';
 import { placeBotTaskCardsAfterIntroduction } from '@cindy/maker-shared/botCollaboration';
 import { placeAnsweredAskUserMessages } from './askUserMessagePlacement';
+import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import { describeToolUse, sourcePathCandidatesFromDescriptor } from '@cindy/maker-shared/tool-use-descriptor';
 
 import {
@@ -1541,7 +1542,7 @@ function createVisibleMessagesProjection() {
 
 function isRenderTurnBoundary(message: ChatMessage): boolean {
   if (message.role === 'user') {
-    return message.delivery !== 'steer' && !message.isSyntheticTrigger;
+    return message.delivery !== 'steer' && !isContinuationMessage(message);
   }
   return (
     message.role === 'assistant' &&
@@ -8428,6 +8429,7 @@ export const MessageItem = memo(function MessageItem({
           usageResetAt={message.errorUsageResetAt}
           providers={errorProviderDirectory}
           reconnectHandoff={message.reconnectHandoff}
+          modelGroupRecoveryStop={message.modelGroupRecoveryStop}
           toolLoop={message.toolLoop}
           outputLimit={message.outputLimit}
           actionRequired={message.actionRequired}

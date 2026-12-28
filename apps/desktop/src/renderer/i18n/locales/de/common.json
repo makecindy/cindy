@@ -904,7 +904,7 @@
       "detailNote": "Der Agent läuft auf dem Computer von {{name}} oder einem anderen von {{name}} bereitgestellten Computer und nutzt die Anmeldung und das Kontingent dieser Person. Chatinhalte und Dateien, die der Agent liest, werden über den Computer von {{name}} übertragen und auf dem Computer gespeichert, auf dem die Aufgabe läuft. Wähle den Anbieter in der Modellliste aus, wenn du eine Aufgabe startest, um ihn zu nutzen.",
       "credentialConsent": {
         "label": "{{name}} vertrauen",
-        "description": "Wenn aktiviert, fragen Aufgaben, die diese Freigabe nutzen, nicht mehr nach, bevor sie Schlüssel oder andere sensible Informationen lesen – genau wie bei deinen eigenen Anbietern. Gilt nur für diesen Computer.",
+        "description": "Wenn aktiviert, fragen Aufgaben, die diese Freigabe nutzen, nicht mehr nach, bevor sie Schlüssel oder andere sensible Informationen lesen, und normale Projekte dürfen den lokalen Projektspeicher nutzen (ohne persönliche oder projektübergreifende Erinnerungen). Gilt nur für diesen Computer.",
         "ariaLabel": "{{name}} ({{provider}}) vertrauen",
         "writeFailed": "Vertrauenseinstellung konnte nicht gespeichert werden"
       },
@@ -2761,6 +2761,11 @@
         "wide": "Breit",
         "width": "Inhaltsbreite",
         "hint": "Der Anteil bezieht sich auf den Platz zwischen den Chaträndern. Schmale Bereiche passen sich automatisch an."
+      },
+      "draftInputPosition": {
+        "label": "Position des Eingabefelds in neuen Chats",
+        "center": "Mitte",
+        "bottom": "Unten"
       },
       "selectionMenuPlacement": {
         "label": "Position des Textauswahlmenüs",
@@ -5006,6 +5011,7 @@
         "deleteConfirm": {
           "title": "Anbieter löschen?",
           "description": "Cindy wird „{{name}}“ nicht mehr verwenden. Der Nachrichtenverlauf bleibt erhalten, und du kannst den Anbieter später erneut hinzufügen.",
+          "sharedDescription": "Cindy wird „{{name}}“ nicht mehr verwenden. Der Nachrichtenverlauf bleibt erhalten, und du kannst den Anbieter später erneut hinzufügen. Auch die Freigabe für andere endet; nach dem erneuten Hinzufügen musst du die Freigabe neu einrichten.",
           "confirm": "Löschen",
           "cancel": "Abbrechen"
         },
@@ -5688,6 +5694,7 @@
         "deleteFromCindy": "Aus Cindy entfernen",
         "deleteConfirmTitle": "Ollama aus Cindy entfernen?",
         "deleteConfirmBody": "Dadurch wird nur die Cindy-Verbindung entfernt. Modelle, die bereits in Ollama heruntergeladen wurden, bleiben auf der Festplatte und der Dienst wird weiterhin ausgeführt.",
+        "deleteConfirmSharedBody": "Dadurch wird nur die Cindy-Verbindung entfernt. Modelle, die bereits in Ollama heruntergeladen wurden, bleiben auf der Festplatte und der Dienst wird weiterhin ausgeführt. Auch die Freigabe für andere endet; nach dem erneuten Hinzufügen musst du die Freigabe neu einrichten.",
         "deleteModel": "Dieses Modell löschen",
         "deleteModelConfirmTitle": "{{name}} löschen?",
         "deleteModelConfirmBody": "Dadurch werden die heruntergeladenen Modelldateien von diesem Computer gelöscht und aus Cindy entfernt. Du kannst das Modell später erneut herunterladen.",
@@ -11411,8 +11418,8 @@
         "includesHighRisk": "Hohes Risiko",
         "heroDownloads": "Downloads gesamt",
         "heroUsage": "Nutzungen gesamt",
-        "heroWeeklyUsage": "Nutzungen in 7 Tagen",
-        "heroWeeklyUsageExplanation": "Werkzeugaufrufe über alle Versionen im aktuellen Freigabebereich in den letzten 7 Tagen.",
+        "heroWeeklyUsage": "Aufrufe in 7 Tagen",
+        "heroWeeklyUsageExplanation": "Von Cindy in den letzten 7 Tagen erfasste Funktionsaufrufe aller Versionen, einschließlich automatischer und fehlgeschlagener Aufrufe.",
         "heroInstalledVersion": "Installierte Version",
         "heroListedVersion": "Veröffentlichte Version",
         "heroLatestUpdate": "Letzte Aktualisierung",
@@ -11753,6 +11760,8 @@
         "managingDeviceCaption": "Fernverwaltung",
         "managingCloudCaption": "Verwaltung von Cloud Cindy",
         "managingDescription": "Änderungen werden auf diesem Computer gespeichert.",
+        "accountReconnect": "Konto muss möglicherweise auf {{device}} erneut verbunden werden",
+        "accountReconnectInSource": "Konto muss möglicherweise auf {{device}} in dem Plugin erneut verbunden werden, das es bereitstellt",
         "viewingTarget": "Auf {{device}} installiert",
         "unsupported": "Die Cindy-Version auf {{device}} unterstützt noch keine Fernverwaltung. Hier siehst du die installierten Plugins. Um Plugins zu installieren, zu aktualisieren, zu deinstallieren, zu aktivieren, zu deaktivieren oder zu konfigurieren und Projekteinstellungen zu verwalten, aktualisiere Cindy auf dem Zielcomputer.",
         "refresh": "Plugins aktualisieren",
@@ -15799,6 +15808,7 @@
         "failed": "Nicht gesendet",
         "edit": "Bearbeiten",
         "editBlocked": "Sende oder leere zuerst die Eingabe, bevor du diese Nachricht bearbeitest.",
+        "awaitingConfirmation": "Zustellung noch nicht bestätigt. Bitte nicht erneut senden.",
         "waitingForFailed": "Eine frühere Nachricht konnte nicht gesendet werden. Diese Nachricht wartet."
       },
       "quote": {
@@ -16213,6 +16223,8 @@
         "readersFailed": "Lesestatus konnte nicht geladen werden",
         "readersHeading": "Gelesen",
         "readersOfTotal": "Gelesen {{read}}/{{total}}",
+        "readersUnreadHeading": "Ungelesen",
+        "readersRelevantNote": "Nur Erwähnte, Beteiligte und Admins",
         "readerUnknown": "Unbekanntes Mitglied",
         "invite": "Zur Gruppe einladen",
         "groupCreated": "Gruppenchat erstellt",
@@ -19728,7 +19740,7 @@
       "sessionApprovalHint": "Überspringt weitere Bestätigungen für Zugangsdaten in dieser Aufgabe. Bei Wechsel des Berechtigungs- oder Planmodus oder nach dem Beenden von Cindy ist erneut eine Bestätigung erforderlich.",
       "trustHint": "{{name}} vertrauen, um nicht jedes Mal zu fragen",
       "trustHintWithProvider": "{{name}} ({{provider}}) vertrauen, um nicht jedes Mal zu fragen",
-      "trustScope": "Gilt nur für diese Freigabe auf diesem Computer. Jederzeit unter „Einstellungen → Anbieter“ änderbar.",
+      "trustScope": "Erlaubt diesem Projekt auch den lokalen Projektspeicher (ohne persönliche Erinnerungen). Gilt nur für diese Freigabe auf diesem Computer; jederzeit unter „Einstellungen → Anbieter“ änderbar.",
       "trustAction": "Vertrauen & erlauben"
     },
     "mediaDownload": {
@@ -19978,7 +19990,8 @@
       "unavailable": "Nicht verfügbar",
       "engineMissing": "Das Plugin, das diese Engine bereitstellt, ist deaktiviert oder deinstalliert.",
       "worktreeUnsupported": "Plugin-Engines können noch keine Aufgaben in einem Worktree starten. Schalte Worktree aus, um zu senden.",
-      "modelChangeFailed": "Modell konnte nicht gewechselt werden"
+      "modelChangeFailed": "Modell konnte nicht gewechselt werden",
+      "speedChangeFailed": "Geschwindigkeit konnte nicht geändert werden"
     },
     "workspaceCapsule": {
       "popoverTitle": "Aufgaben-Arbeitsbereich",
@@ -20215,6 +20228,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Originaltext Verwenden",
     "rateLimited": "Zu viele Sprachanfragen. Warte kurz und versuche es erneut.",
+    "localModelUnavailable": "Das Erkennungsmodell auf diesem Computer ist nicht verfügbar. Lade es in den Spracheinstellungen erneut herunter oder deaktiviere „Immer auf diesem Computer erkennen“.",
     "status": {
       "listening": "Spracheingabe",
       "submitting": "Wird abgeschlossen",
@@ -20602,6 +20616,7 @@
       "byokModelRelayRevoked": "Die Berechtigung zur Nutzung der BYOK-Modelle des Unternehmens ist nicht mehr gültig. Prüfe, ob du weiterhin Zugriff hast, und versuche es dann erneut.",
       "byokPluginBindingRemoved": "Dein Administrator hat diese Plugin-Engine für das Modell deaktiviert. Wähle ein anderes Modell, um fortzufahren.",
       "acpModelNotOffered": "Beim Start bot die Plugin-Engine das ausgewählte Modell nicht an.",
+      "acpSpeedUnavailable": "Die Plugin-Engine kann dieses Modell nicht mit der gewählten Geschwindigkeit ausführen. Wähle eine andere Geschwindigkeit und versuche es erneut.",
       "targetModelWindowUnverified": "Das Kontextfenster des Zielmodells konnte nicht bestätigt werden. Wähle das bisherige Modell oder eines mit bestätigtem Kontextfenster und versuche erneut zu senden.",
       "remoteModelCatalogStale": "Der entfernte Modellkatalog ist veraltet. Wähle das bisherige Modell oder warte, bis der Katalog aktualisiert wurde. Versuche dann erneut zu senden.",
       "remoteModelCatalogUnchecked": "Der entfernte Modellkatalog konnte nicht geprüft werden. Wähle das bisherige Modell oder eines mit bestätigtem Kontextfenster und versuche erneut zu senden.",
@@ -21003,6 +21018,7 @@
       "loading": "Datei wird geladen…",
       "oversizeTitle": "Datei zu groß für die Vorschau",
       "oversizeBody": "Diese Datei ist {{size}} groß und überschreitet das Vorschaulimit von {{limit}} MB. Öffne sie mit der Standardanwendung des Systems.",
+      "oversizeDownloadBody": "Diese Datei ist {{size}} groß und überschreitet das Vorschaulimit von {{limit}} MB. Lade sie herunter, um sie anzusehen.",
       "openInSystem": "Im System öffnen",
       "closeHint": "oder zum Schließen auf den Hintergrund klicken"
     },
@@ -23497,6 +23513,7 @@
         "remoteNotSupported": "Diese Datei liegt auf dem Remote-Rechner und kann noch nicht in der Vorschau angezeigt werden",
         "remoteOversize": "Die Datei ist zu groß für die Vorschau in einer Remote-Aufgabe",
         "cachedLocally": "Auf dieses Gerät heruntergeladen — öffne sie mit einer lokalen App",
+        "cachedProgram": "Auf dieses Gerät heruntergeladen. Programme und Skripte aus Remote-Aufgaben werden nicht direkt geöffnet",
         "openInSystem": "Im System öffnen",
         "revealFolder": "Im Ordner anzeigen"
       },
@@ -23517,6 +23534,7 @@
         "menuSave": "Speichern",
         "menuInsertTable": "Tabelle einfügen",
         "externalChangeBlocked": "Die Datei wurde auf dem Datenträger geändert. Automatisches Speichern pausiert; speichere manuell, um sie zu überschreiben.",
+        "accessAcl": "Die Dateirechte können nicht beibehalten werden. Kopiere deinen Entwurf, prüfe die Dateirechte und ACL-Tools und versuche es erneut.",
         "targetChanged": "Die Datei verweist jetzt auf einen anderen Speicherort. Dein Entwurf ist noch im Editor. Kopiere ihn, bevor du die Datei erneut öffnest.",
         "notUtf8": "Die Datei ist nicht UTF-8-kodiert und wurde nicht gespeichert, damit ihr Inhalt nicht beschädigt wird. Kopiere nur deine eigenen Änderungen und bearbeite die Datei in einem Editor, der ihre Kodierung unterstützt.",
         "tableMenu": {
@@ -25234,6 +25252,7 @@
       "descriptionOutsideWorkdir": "Der folgende Pfad liegt außerhalb des Arbeitsverzeichnisses dieser Aufgabe. Wenn du zustimmst, kann das aktuelle Tool dort lesen oder schreiben.",
       "descriptionOutsideRead": "Der folgende Pfad liegt außerhalb des Arbeitsverzeichnisses dieser Aufgabe. Wenn du zustimmst, kann das aktuelle Tool dort lesen.",
       "descriptionOutsideWrite": "Der folgende Pfad liegt außerhalb des Arbeitsverzeichnisses dieser Aufgabe. Wenn du zustimmst, kann das aktuelle Tool dort schreiben.",
+      "sshLocalFiles": "Dies ist eine SSH-Aufgabe. Diese Pfade liegen auf dem Computer, auf dem Cindy läuft, nicht auf dem entfernten Computer.",
       "dirMeta": "{{count}} Dateien · {{size}}",
       "directory": "Verzeichnis",
       "allowDirs": "Auch ihre Ordner zulassen (bei Mediendateien in denselben Ordnern wird in dieser Aufgabe nicht erneut nachgefragt)",
@@ -26116,6 +26135,11 @@
     "noEvents": "Noch keine Ereignisse. Erstelle eine Aufgabe und sende eine Nachricht, um den Stream zu sehen."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "Für diesen Schritt liegt keine Anfrage von dir vor.",
+      "guestNoRequest": "Jemand anderes hat das gestartet, und in der Nachricht steht nicht, was zu tun ist.",
+      "guestMemory": "Jemand anderes möchte deine gespeicherten Erinnerungen lesen oder ändern."
+    },
     "toasts": {
       "googleConnected": "Google verbunden",
       "codexConnected": "ChatGPT-Konto verbunden",
@@ -29905,6 +29929,16 @@
       "routeSettings": "Routing-Einstellungen",
       "customEffort": "Benutzerdefiniert",
       "restoreCustomEffort": "Auf benutzerdefiniert zurücksetzen"
+    },
+    "recovery": {
+      "exhausted": "Kein Modell in dieser Gruppe kann übernehmen. Versuche es mit einem anderen Modell.",
+      "budget": "Die automatische Wiederherstellung hat das Versuchslimit erreicht und wechselt das Modell nicht mehr. Du kannst es manuell erneut versuchen.",
+      "retryLimit": "Versuchslimit für diese Quelle erreicht",
+      "visited": "In dieser Runde bereits versucht",
+      "failed": "Anfrage fehlgeschlagen",
+      "auth": "Erneut anmelden",
+      "refused": "Das Modell hat die Anfrage abgelehnt",
+      "location": "Dieser Speicherort ist für diese Aufgabe nicht verfügbar"
     },
     "why": {
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",

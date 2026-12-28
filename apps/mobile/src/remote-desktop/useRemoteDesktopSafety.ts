@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
 import {
   supportsRemoteDesktopPrivacyStart,
   type ClipboardSyncIntent,
@@ -246,6 +246,7 @@ export function useRemoteDesktopSafety(
           } else if (
             stage === "computer-to-phone-complete" ||
             stage === "unchanged-content" ||
+            stage === "content-cleared" ||
             stage === "content-empty"
           )
             setClipboardNotice((value) =>
@@ -262,6 +263,8 @@ export function useRemoteDesktopSafety(
           check();
           return remotePresentation!.syncClipboard!(json, version);
         },
+        localEmptyIsCleared: Platform.OS === "ios",
+        remoteClear: caps?.clipboardClear === true,
       },
       syncBaseline.current.value,
     );
@@ -357,6 +360,7 @@ export function useRemoteDesktopSafety(
     foreground,
     syncSupported,
     caps?.clipboardInline,
+    caps?.clipboardClear,
     request,
   ]);
   const syncClipboardNow = useCallback(async (intent?: ClipboardSyncIntent) => {
@@ -381,6 +385,8 @@ export function useRemoteDesktopSafety(
           localWritten: undefined,
           remoteWritten: undefined,
           localDenied: undefined,
+          localConcealed: undefined,
+          syncedCopy: undefined,
           initial: undefined,
         });
         return result;

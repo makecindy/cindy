@@ -914,7 +914,7 @@
       "detailNote": "O Agent é executado no computador de {{name}} ou noutro computador indicado por {{name}}, utilizando a sessão iniciada e a quota dessa pessoa. O conteúdo da conversa e os ficheiros que o Agent lê passam pelo computador de {{name}} e são guardados no computador que executa a tarefa. Para o utilizar, selecione-o na lista de modelos ao iniciar uma tarefa.",
       "credentialConsent": {
         "label": "Confiar em {{name}}",
-        "description": "Quando ativado, as tarefas que utilizam esta partilha deixam de pedir autorização antes de ler chaves ou outras informações sensíveis, tal como acontece com os seus próprios fornecedores. Aplica-se apenas a este computador.",
+        "description": "Quando ativado, as tarefas que utilizam esta partilha deixam de pedir autorização antes de ler chaves ou outras informações sensíveis, e os projetos normais podem usar a memória local do projeto (sem memórias pessoais nem de outros projetos). Aplica-se apenas a este computador.",
         "ariaLabel": "Confiar em {{name}} ({{provider}})",
         "writeFailed": "Não foi possível guardar a definição de confiança"
       },
@@ -2809,6 +2809,11 @@
         "wide": "Larga",
         "width": "Largura do conteúdo",
         "hint": "Usa o espaço entre as margens da conversa. Os painéis estreitos ajustam-se automaticamente."
+      },
+      "draftInputPosition": {
+        "label": "Posição do campo de escrita nas novas conversas",
+        "center": "Centro",
+        "bottom": "Em baixo"
       },
       "selectionMenuPlacement": {
         "label": "Posição do menu de seleção de texto",
@@ -5076,6 +5081,7 @@
         "deleteConfirm": {
           "title": "Eliminar fornecedor?",
           "description": "Cindy deixará de usar «{{name}}». O histórico de mensagens é mantido e pode voltar a adicionar o fornecedor mais tarde.",
+          "sharedDescription": "Cindy deixará de usar «{{name}}». O histórico de mensagens é mantido e pode voltar a adicionar o fornecedor mais tarde. A partilha com outras pessoas também termina e terá de partilhar novamente depois de voltar a adicioná-lo.",
           "confirm": "Eliminar",
           "cancel": "Cancelar"
         },
@@ -5765,6 +5771,7 @@
         "deleteFromCindy": "Remover do Cindy",
         "deleteConfirmTitle": "Remover o Ollama do Cindy?",
         "deleteConfirmBody": "Esta ação apenas remove a ligação ao Cindy. Os modelos já descarregados no Ollama permanecem no disco e o serviço continua em execução.",
+        "deleteConfirmSharedBody": "Esta ação apenas remove a ligação ao Cindy. Os modelos já descarregados no Ollama permanecem no disco e o serviço continua em execução. A partilha com outras pessoas também termina e terá de partilhar novamente depois de voltar a adicioná-lo.",
         "deleteModel": "Eliminar este modelo",
         "deleteModelConfirmTitle": "Eliminar {{name}}?",
         "deleteModelConfirmBody": "Esta ação elimina os ficheiros do modelo descarregados deste computador e remove-os do Cindy. Pode voltar a descarregar o modelo mais tarde.",
@@ -11519,8 +11526,8 @@
         "includesHighRisk": "Risco elevado",
         "heroDownloads": "Total de transferências",
         "heroUsage": "Total de utilizações",
-        "heroWeeklyUsage": "Utilizações nos últimos 7 dias",
-        "heroWeeklyUsageExplanation": "Chamadas a ferramentas nos últimos 7 dias, somando todas as versões no âmbito de partilha atual.",
+        "heroWeeklyUsage": "Chamadas em 7 dias",
+        "heroWeeklyUsageExplanation": "Chamadas às funções do plugin registadas pela Cindy em todas as versões nos últimos 7 dias, incluindo chamadas automáticas e falhadas.",
         "heroInstalledVersion": "Versão instalada",
         "heroListedVersion": "Versão publicada",
         "heroLatestUpdate": "Última atualização",
@@ -11861,6 +11868,8 @@
         "managingDeviceCaption": "A gerir remotamente",
         "managingCloudCaption": "A gerir a Cloud Cindy",
         "managingDescription": "As alterações são guardadas neste computador.",
+        "accountReconnect": "Poderá ser necessário voltar a ligar a conta em {{device}}",
+        "accountReconnectInSource": "Poderá ser necessário voltar a ligar a conta em {{device}}, no plugin que a fornece",
         "viewingTarget": "Instalado em {{device}}",
         "unsupported": "A versão do Cindy em {{device}} ainda não suporta gestão remota. Pode ver aqui os plugins instalados. Para instalar, atualizar, desinstalar, ativar, desativar ou configurar plugins e gerir as definições dos projetos, atualize o Cindy nesse computador.",
         "refresh": "Atualizar plugins",
@@ -15964,6 +15973,7 @@
         "failed": "Não enviado",
         "edit": "Editar",
         "editBlocked": "Envie ou limpe primeiro o conteúdo do campo de entrada e depois edite esta mensagem.",
+        "awaitingConfirmation": "A entrega ainda não foi confirmada. Não volte a enviar a mensagem.",
         "waitingForFailed": "Não foi possível enviar uma mensagem anterior. Esta mensagem está em espera."
       },
       "quote": {
@@ -16388,6 +16398,8 @@
         "readersFailed": "Não foi possível carregar quem leu",
         "readersHeading": "Lida",
         "readersOfTotal": "Lida {{read}}/{{total}}",
+        "readersUnreadHeading": "Não lida",
+        "readersRelevantNote": "A mostrar menções, participantes e admins",
         "readerUnknown": "Membro desconhecido",
         "invite": "Convidar para o grupo",
         "groupCreated": "Conversa de grupo criada",
@@ -19937,7 +19949,7 @@
       "sessionApprovalHint": "Dispensa confirmações adicionais de credenciais nesta tarefa. Alterar o modo de permissões, o modo de planeamento ou sair do Cindy exige nova confirmação.",
       "trustHint": "Confiar em {{name}} para não perguntar sempre",
       "trustHintWithProvider": "Confiar em {{name}} ({{provider}}) para não perguntar sempre",
-      "trustScope": "Aplica-se apenas a esta partilha neste computador. Pode desativar a qualquer momento em Definições → Fornecedores.",
+      "trustScope": "Também permite utilizar a memória local do projeto em projetos normais (as memórias pessoais mantêm-se isoladas). Aplica-se apenas a este compartilhamento neste computador; pode desativar a qualquer momento em Definições → Fornecedores.",
       "trustAction": "Confiar e permitir"
     },
     "mediaDownload": {
@@ -20196,7 +20208,8 @@
       "unavailable": "Indisponível",
       "engineMissing": "O plugin que fornece este motor está desativado ou foi desinstalado.",
       "worktreeUnsupported": "Os motores de plugins ainda não conseguem iniciar tarefas numa Worktree. Desative a Worktree para enviar.",
-      "modelChangeFailed": "Não foi possível mudar o modelo"
+      "modelChangeFailed": "Não foi possível mudar o modelo",
+      "speedChangeFailed": "Não foi possível alterar a velocidade"
     },
     "workspaceCapsule": {
       "popoverTitle": "Espaço da tarefa",
@@ -20435,6 +20448,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Usar Texto Original",
     "rateLimited": "Demasiados pedidos de voz. Aguarde um momento e tente novamente.",
+    "localModelUnavailable": "O modelo de reconhecimento neste computador não está disponível. Transfira-o novamente nas definições de voz ou desative « Reconhecer sempre neste computador ».",
     "status": {
       "listening": "Entrada de voz",
       "submitting": "A concluir",
@@ -20834,6 +20848,7 @@
       "byokModelRelayRevoked": "A autorização para utilizar os modelos BYOK da empresa deixou de ser válida. Verifique se ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este motor de plugin para o modelo. Escolhe outro modelo para continuar.",
       "acpModelNotOffered": "O motor do plugin não disponibilizou o modelo selecionado ao iniciar.",
+      "acpSpeedUnavailable": "O motor do plugin não consegue executar este modelo na velocidade selecionada. Escolhe outra velocidade e tenta novamente.",
       "targetModelWindowUnverified": "Não foi possível verificar a janela de contexto do modelo de destino. Escolha o modelo anterior ou um com a janela de contexto verificada e volte a tentar enviar.",
       "remoteModelCatalogStale": "O catálogo remoto de modelos está desatualizado. Escolha o modelo anterior ou aguarde a atualização do catálogo e volte a tentar enviar.",
       "remoteModelCatalogUnchecked": "Não foi possível consultar o catálogo remoto de modelos. Escolha o modelo anterior ou um com a janela de contexto verificada e volte a tentar enviar.",
@@ -21245,6 +21260,7 @@
       "loading": "A carregar ficheiro…",
       "oversizeTitle": "Ficheiro demasiado grande para pré-visualizar",
       "oversizeBody": "Este ficheiro tem {{size}}, excedendo o limite de pré-visualização de {{limit}}MB. Abra-o com a aplicação predefinida do sistema.",
+      "oversizeDownloadBody": "Este ficheiro tem {{size}}, excedendo o limite de pré-visualização de {{limit}}MB. Transfira-o para o ver.",
       "openInSystem": "Abrir no sistema",
       "closeHint": "ou clique no fundo para fechar"
     },
@@ -23800,6 +23816,7 @@
         "remoteNotSupported": "Este ficheiro está na máquina remota e ainda não pode ser pré-visualizado",
         "remoteOversize": "O ficheiro é demasiado grande para pré-visualizar numa tarefa remota",
         "cachedLocally": "Transferido para este dispositivo — abra-o com uma aplicação local",
+        "cachedProgram": "Transferido para este dispositivo. Os programas e scripts de tarefas remotas não são abertos diretamente",
         "openInSystem": "Abrir no sistema",
         "revealFolder": "Mostrar na pasta"
       },
@@ -23820,6 +23837,7 @@
         "menuSave": "Guardar",
         "menuInsertTable": "Inserir tabela",
         "externalChangeBlocked": "O ficheiro foi alterado no disco. A gravação automática foi suspensa; guarde manualmente para substituir.",
+        "accessAcl": "Não foi possível manter as permissões do ficheiro. Copie o rascunho, verifique as permissões e as ferramentas de ACL e tente novamente.",
         "targetChanged": "O ficheiro aponta agora para outra localização. O rascunho continua no editor. Copie-o antes de voltar a abrir o ficheiro.",
         "notUtf8": "O ficheiro não está codificado em UTF-8, por isso não foi guardado para evitar danificar o conteúdo. Copie apenas o texto que adicionou e edite o ficheiro num editor compatível com a sua codificação.",
         "tableMenu": {
@@ -25540,6 +25558,7 @@
       "descriptionOutsideWorkdir": "O caminho abaixo está fora do diretório de trabalho desta tarefa. Se permitir, a ferramenta atual poderá ler ou gravar nesse local.",
       "descriptionOutsideRead": "O caminho abaixo está fora do diretório de trabalho desta tarefa. Se permitir, a ferramenta atual poderá ler nesse local.",
       "descriptionOutsideWrite": "O caminho abaixo está fora do diretório de trabalho desta tarefa. Se permitir, a ferramenta atual poderá gravar nesse local.",
+      "sshLocalFiles": "Esta é uma tarefa SSH. Estes caminhos estão no computador que executa o Cindy, não no anfitrião remoto.",
       "dirMeta": "{{count}} ficheiros · {{size}}",
       "directory": "Diretório",
       "allowDirs": "Permitir também as respetivas pastas (os ficheiros multimédia nas mesmas pastas não voltarão a pedir autorização nesta tarefa)",
@@ -26443,6 +26462,11 @@
     "noEvents": "Ainda não há eventos. Crie uma tarefa e envie uma mensagem para ver o fluxo."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "Nenhum pedido seu abrange este passo.",
+      "guestNoRequest": "Outra pessoa iniciou isto, e a mensagem não diz o que fazer.",
+      "guestMemory": "Outra pessoa quer ler ou alterar a sua memória guardada."
+    },
     "toasts": {
       "googleConnected": "Google ligado",
       "codexConnected": "Conta ChatGPT ligada",
@@ -30293,6 +30317,16 @@
       "routeSettings": "Definições de rota",
       "customEffort": "Personalizado",
       "restoreCustomEffort": "Repor personalizado"
+    },
+    "recovery": {
+      "exhausted": "Nenhum modelo deste grupo pode assumir a tarefa. Experimente outro modelo.",
+      "budget": "A recuperação automática atingiu o limite de tentativas e deixou de mudar de modelo. Pode tentar novamente de forma manual.",
+      "retryLimit": "Limite de tentativas atingido para esta fonte",
+      "visited": "Já foi testado neste turno",
+      "failed": "O pedido falhou",
+      "auth": "Volte a iniciar sessão",
+      "refused": "O modelo recusou o pedido",
+      "location": "Esta tarefa não pode utilizar esta localização"
     },
     "why": {
       "expiringQuota": "Restam {{left}}% da quota, que é reposta {{reset}}, por isso vai primeiro",

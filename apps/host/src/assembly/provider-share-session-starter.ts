@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
   resolveAllowedManagedSkills,
+  resolveMemoryScopeKey,
   type AgentDeps,
   type MakerDeps,
+  type MakerMemoryManager,
   type McpProvider,
   type PiExtraSpawnConfig,
   type PiExtraSpawnConfigContext,
@@ -13,7 +15,7 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createAttachmentRecoveryService } from '../../../desktop/src/main/maker-host/oversizedAttachmentRecoveryCore.js';
 import type { GuardedFetch } from '../../../desktop/src/main/remote-agent/executor/webFetch.js';
 import { remoteAgentEventMapper } from '../../../desktop/src/main/remote-agent/controller/eventMap.js';
-import { isGitRepo, mcpTargets } from '../../../desktop/src/main/remote-agent/controller/localEnvironment.js';
+import { isGitRepo, mcpTargets, prepareRemoteMemorySnapshot } from '../../../desktop/src/main/remote-agent/controller/localEnvironment.js';
 import {
   collectAncestorInstructionFiles,
   collectAncestorMarkers,
@@ -24,6 +26,7 @@ import {
 import { startRemoteAgentSession, type StartRemoteAgentDeps } from '../../../desktop/src/main/remote-agent/controller/startRemote.js';
 import { captureKnownFileBefore, noteOpaqueTurnChange } from '../../../desktop/src/main/turn-change-set/store.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { workingDirEquals } from '../../../desktop/src/shared/workingDir.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { hostOutbound } from '../outbound.mjs';
 import {
@@ -39,7 +42,7 @@ export const HOST_SHARE_SESSION_STARTER_NOTES = {
   dormant: 'Host 共享对话启动器休眠装配：零生产导入者，不注册通道，不修改 main.ts、runtime.ts 与任何开关。',
   entry: '沿用 startDeviceAgentSession 入口与 startRemoteAgentSession 流程，可被分组 guardStarter 外包；非 share:<id> 原样转交既有同账号设备启动器，未注入分享出站时 share:<id> 直接拒绝不回退。',
   memberKey: '统一使用 providerGroupMemberKey(deviceId, providerId)；有分组绑定时必须与绑定 memberKey 一致，不一致直接拒绝，不猜也不回退。',
-  safety: '共享对话禁用本机凭据收集（skipCredentials: true）、关闭 nativeHistoryBackup、不传 runtimeSelectionDeviceId、不自动继承本机项目记忆，并固定 groupAssigned: true 与凭据确认。',
+  safety: '共享对话禁用本机凭据收集（skipCredentials: true）、关闭 nativeHistoryBackup、不传 runtimeSelectionDeviceId，并固定 groupAssigned: true 与凭据确认；未信任分享源不继承本机记忆，信任后仅对普通项目开放当前项目记忆（projectOnly）并硬隔离账号级与跨项目记忆。',
   renewal: '通过共享出站租借传输并接入池子占用态（member.occupiesSlot）：活跃期间续租，池子释放空闲连接或换成员后停止续租，下次发送重新核对同一执行电脑授权。',
 } as const;
 
@@ -64,6 +67,9 @@ export interface HostShareSessionStarterDeps {
     providers: McpProvider[],
     context: PiExtraSpawnConfigContext,
   ): Promise<PiExtraSpawnConfig | null>;
+  makerMemory?: () => MakerMemoryManager | undefined;
+  canInheritProjectMemory?: (sessionId: string) => Promise<boolean>;
+  skipCredentialConsent?: (shareId: string) => boolean;
   managedSkills?: AgentDeps['getManagedSkills'];
   disabledSkillPaths(): readonly string[] | Promise<readonly string[]>;
   ghostRoster?: AgentDeps['getGhostRosterPrompt'];
@@ -99,6 +105,7 @@ export function createHostShareSessionStarter(deps: HostShareSessionStarterDeps)
     ...(deps.onDiagnostic ? { onDiagnostic: deps.onDiagnostic } : {}),
     log,
     async startRemoteSession({
+      shareId,
       agentKind,
       options,
       transport,
@@ -115,10 +122,58 @@ export function createHostShareSessionStarter(deps: HostShareSessionStarterDeps)
         makerMemorySwitchOwned: _makerMemorySwitchOwned,
         ...safeOptions
       } = options;
+      const sharedTrusted = () => deps.skipCredentialConsent
+        ? deps.skipCredentialConsent(shareId) === true
+        : deps.credentialConsent?.skip?.() === true;
+      let inheritsProjectMemory = false;
+      const requireMemoryCurrent = () => {
+        assertStartupCurrent();
+        if (inheritsProjectMemory && (deps.makerMemory?.()?.isEnabled() !== true || !sharedTrusted())) {
+          throw new Error('[REMOTE_AGENT_UNAVAILABLE] Project memory access changed during startup');
+        }
+      };
       const opts: StartSessionOptions = {
         ...safeOptions,
         makerMemoryEnabled: false,
       };
+      if (
+        options.makerMemoryEnabled !== false
+        && options.sessionId
+        && sharedTrusted()
+        && !options.botRuntimeProfile
+        && !options.makerMemorySwitchOwned
+        && !options.makerMemoryScopeKey
+        && !options.reviewMode
+        && !options.readOnlyTools
+        && !options.remoteHostId
+        && options.workspaceKind !== 'dialogue'
+        && deps.makerMemory?.()?.isEnabled() === true
+      ) {
+        const eligible = await options.isNewMakerTask?.() === true
+          || await deps.canInheritProjectMemory?.(options.sessionId) === true;
+        inheritsProjectMemory = eligible;
+        opts.makerMemoryEnabled = eligible;
+        requireMemoryCurrent();
+        if (inheritsProjectMemory && opts.projectDir && !workingDirEquals(opts.workingDir, opts.projectDir)) {
+          const [workScope, projectScope] = await Promise.all([
+            resolveMemoryScopeKey(opts.workingDir),
+            resolveMemoryScopeKey(opts.projectDir),
+          ]);
+          requireMemoryCurrent();
+          inheritsProjectMemory = workingDirEquals(workScope, projectScope);
+          opts.makerMemoryEnabled = inheritsProjectMemory;
+          if (inheritsProjectMemory) opts.makerMemoryScopeKey = workScope;
+        }
+      }
+      if (opts.makerMemoryEnabled === true && deps.makerMemory) {
+        await prepareRemoteMemorySnapshot(
+          opts,
+          deps.makerMemory,
+          requireMemoryCurrent,
+          log,
+          { projectOnly: true },
+        );
+      }
       opts.ghostRosterSnapshot ??= deps.ghostRoster?.({ workingDir: opts.workingDir }) ?? '';
       return startRemoteAgentSession(agentKind, opts, {
         readProviderGroupBinding: deps.readProviderGroupBinding,
@@ -126,10 +181,10 @@ export function createHostShareSessionStarter(deps: HostShareSessionStarterDeps)
         nativeHistoryBackup: false,
         sendDiagnosticHop: 'local-to-executor',
         startupSignal,
-        assertStartupCurrent,
+        assertStartupCurrent: requireMemoryCurrent,
         reconnectAuthorization,
         canRecoverAuthorization,
-        attachmentPreservation: sessionId => attachmentPreservation(sessionId, assertStartupCurrent),
+        attachmentPreservation: sessionId => attachmentPreservation(sessionId, requireMemoryCurrent),
         attachmentStorageRoots,
         invoke: transport.invoke,
         poller: transport.poller,
@@ -140,6 +195,7 @@ export function createHostShareSessionStarter(deps: HostShareSessionStarterDeps)
         ...(deps.webFetch ? { webFetch: deps.webFetch } : {}),
         credentialConsent: deps.credentialConsent ?? {
           description: SHARED_PROVIDER_CREDENTIAL_NOTICE,
+          ...(deps.skipCredentialConsent ? { skip: sharedTrusted } : {}),
         },
         prepareMcp: async ({ kind, opts: startOpts, vendorOptions }) => {
           const extra = await deps.prepareMcpBridge(deps.mcpProviders, {
@@ -147,7 +203,10 @@ export function createHostShareSessionStarter(deps: HostShareSessionStarterDeps)
             sessionId: startOpts.sessionId,
             sessionInstanceId: startOpts.sessionInstanceId,
             workingDir: startOpts.workingDir,
-            memoryEnabled: false,
+            ...(startOpts.makerMemoryScopeKey ? { memoryScopeKey: startOpts.makerMemoryScopeKey } : {}),
+            memoryEnabled: startOpts.makerMemoryEnabled === true,
+            memoryProjectOnly: true,
+            isMemoryAccessAllowed: sharedTrusted,
             vendorOptions,
             mcpCallerKind: 'root',
             mcpCallerAttested: true,
