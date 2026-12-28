@@ -1431,6 +1431,9 @@
     "windowsmismatch": "El servicio registrado no coincide con esta versión de Cindy.",
     "windowsrefused": "El servicio está en ejecución pero no aceptó la conexión.",
     "windowsinstallRequired": "Hay que preparar los componentes de la pantalla de bloqueo.",
+    "windowsRegistered": "El escritorio remoto está desactivado. El servicio de la pantalla de bloqueo sigue instalado.",
+    "windowsPersistentHint": "Con la aprobación del administrador, el servicio se inicia con Windows. La autorización de este usuario se mantiene tras reinicios y actualizaciones habituales de Cindy. Puedes quitar el servicio en cualquier momento.",
+    "windowsPersistentReady": "Este usuario de Windows conserva la autorización tras reinicios y actualizaciones habituales. Quita el servicio para revocarla.",
     "windowsSessionHint": "La autorización del administrador solo es válida mientras Cindy esté en ejecución. Vuelve a autorizar tras reiniciar o actualizar Cindy.",
     "windowsunavailable": "No se pudo verificar el control de la pantalla de bloqueo. Vuelve a comprobarlo.",
     "windowsEnable": "Autorizar",
@@ -1572,6 +1575,8 @@
       "routeRelay": "Retransmisión",
       "connectionRouteHint": "Auto se adapta a la red. Cambia a Retransmisión si la conexión directa entre regiones va lenta.",
       "connectionRouteRelayUnavailable": "No hay ninguna retransmisión configurada en esta red. Se ha vuelto a la conexión directa.",
+      "floatingWindow": "Ventana flotante",
+      "restoreWindow": "Restaurar ventana",
       "fullscreen": "Pantalla completa",
       "exitFullscreen": "Salir de pantalla completa",
       "fps": "Velocidad de fotogramas",
@@ -11528,6 +11533,7 @@
         "heroUsage": "Usos totales",
         "heroWeeklyUsage": "Llamadas en 7 días",
         "heroWeeklyUsageExplanation": "Llamadas a funciones del complemento registradas por Cindy en todas las versiones durante los últimos 7 días, incluidas las automáticas y fallidas.",
+        "pendingUpdate": "Se ha descargado la versión {{value}}. Para evitar interrupciones, el complemento se actualizará automáticamente cuando dejes de usarlo.",
         "heroInstalledVersion": "Versión instalada",
         "heroListedVersion": "Versión publicada",
         "heroLatestUpdate": "Última actualización",
@@ -11944,7 +11950,17 @@
         "anonymousAuthor": "Usuario anónimo",
         "noReviews": "Aún no hay reseñas",
         "publicName": "Se publicará como {{name}}",
-        "signIn": "Inicia sesión para valorar este complemento."
+        "signIn": "Inicia sesión para valorar este complemento.",
+        "mood1": "No me sirvió",
+        "mood2": "Por mejorar",
+        "mood3": "Aceptable",
+        "mood4": "Muy bueno",
+        "mood5": "Excelente",
+        "prompt1": "¿Qué falló o te impidió avanzar?",
+        "prompt2": "¿Qué resultó incómodo o podría funcionar mejor?",
+        "prompt3": "En general está bien, ¿qué lo haría mejor?",
+        "prompt4": "¿Qué te gustó más y qué te gustaría ver después?",
+        "prompt5": "¿Cuál es tu forma favorita de usarlo?"
       },
       "usage": {
         "downloadExplanation": "Solicitudes acumuladas de URL de descarga. Cada URL de paquete emitida correctamente se cuenta una vez, incluidas las actualizaciones, reinstalaciones y reintentos que solicitan una URL nueva. No es un recuento de instalaciones completadas.",
@@ -20448,6 +20464,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Usar Texto Original",
     "rateLimited": "Demasiadas solicitudes de voz. Espera un momento y vuelve a intentarlo.",
+    "localModelUnavailable": "El modelo de reconocimiento del dispositivo no está disponible. Vuelve a descargarlo en los ajustes de voz o desactiva «Reconocer siempre en este ordenador».",
     "status": {
       "listening": "Entrada de voz",
       "submitting": "Finalizando",
@@ -21110,6 +21127,54 @@
         "unknown": "Error desconocido"
       },
       "dismissTitle": "Ahora no"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "No se pudo obtener la base más reciente «{{target}}» por un error de red; se usa la copia local.",
+        "auth": "No se pudo obtener la base más reciente «{{target}}» por un fallo de autenticación de Git; se usa la copia local.",
+        "timeout": "Se agotó el tiempo al obtener la base más reciente «{{target}}»; se usa la copia local.",
+        "notOnRemote": "La rama base «{{target}}» ya no existe en el remoto; se usa la copia local.",
+        "localAhead": "Este worktree partió de una rama local adelantada a «{{target}}» para conservar los commits sin subir.",
+        "noDefaultBranch": "No se pudo resolver la rama predeterminada del remoto; se usa la rama local.",
+        "unknown": "No se pudo obtener la base más reciente «{{target}}»; se usa la copia local."
+      },
+      "hints": {
+        "network": "Comprueba la conexión de red, el proxy o la VPN y vuelve a intentarlo.",
+        "auth": "Actualiza las credenciales de Git o las claves SSH de este repositorio y vuelve a intentarlo.",
+        "timeout": "El remoto no respondió a tiempo. Vuelve a intentarlo cuando la conexión sea estable.",
+        "notOnRemote": "Confirma si la rama remota se eliminó o renombró, o elige otra rama base.",
+        "localAhead": "Puedes seguir trabajando o subir tus commits; vuelve a intentarlo cuando el remoto se actualice.",
+        "noDefaultBranch": "Verifica la conexión remota y la rama predeterminada, y vuelve a intentarlo.",
+        "unknown": "Revisa el resumen depurado del error de Git y vuelve a intentarlo."
+      },
+      "fetchedNotFastForwardedTitle": "Se obtuvo «{{target}}», pero este worktree no se avanzó automáticamente.",
+      "blocked": {
+        "dirty": "El espacio de trabajo tiene cambios sin confirmar o archivos sin seguimiento; se dejó intacto para no sobrescribir nada.",
+        "unmerged": "El espacio de trabajo tiene conflictos de fusión sin resolver; se dejó intacto.",
+        "gitOperationInProgress": "Hay una operación de Git en curso (merge, rebase o cherry-pick); se dejó intacto.",
+        "localCommits": "Esta rama del worktree ya tiene commits locales; no se aplicó fast-forward automático.",
+        "diverged": "Esta rama del worktree divergió de la base remota; no se aplicó fast-forward automático.",
+        "detachedHead": "Este worktree está en HEAD desacoplado; no se aplicó fast-forward automático.",
+        "branchChanged": "Este worktree cambió a otra rama; no se aplicó fast-forward automático.",
+        "pendingCheckout": "Este worktree aún está pendiente de checkout; complétalo antes de sincronizar la base.",
+        "backgroundCheckout": "El checkout en segundo plano sigue en curso; espera a que termine y reintenta.",
+        "busy": "Hay un turno en ejecución en este worktree; espera a que finalice y reintenta.",
+        "noRemote": "No se encontró ninguna rama base remota para este worktree.",
+        "notFastForward": "La rama actual no puede avanzar mediante fast-forward a la base remota.",
+        "noWorktree": "Esta tarea ya no tiene un worktree gestionado activo.",
+        "statusCheckFailed": "No se pudo verificar el estado del espacio de trabajo; se dejó intacto por seguridad."
+      },
+      "retryAction": "Reintentar",
+      "retrying": "Reintentando…",
+      "retryTitle": "Volver a obtener la base remota y aplicar fast-forward si el worktree está limpio y sin commits locales",
+      "retryDisabledBusy": "Espera a que termine el turno actual antes de reintentar",
+      "retryInvokeFailed": "No se pudo reintentar la obtención de la base del worktree.",
+      "updated": "Worktree actualizado mediante fast-forward a «{{target}}».",
+      "updatedWithCount": "Worktree actualizado mediante fast-forward a «{{target}}» (+{{count}} commits).",
+      "upToDate": "La base «{{target}}» ya está actualizada.",
+      "showDetails": "Ver error de Git",
+      "hideDetails": "Ocultar error de Git",
+      "dismissTitle": "Cerrar aviso"
     },
     "media": {
       "clickToZoom": "Haz clic para ampliar",
@@ -26461,6 +26526,11 @@
     "noEvents": "Aún no hay eventos. Crea una tarea y envía un mensaje para ver el flujo."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "No hay ninguna solicitud tuya que cubra este paso.",
+      "guestNoRequest": "Lo inició otra persona y su mensaje no dice qué hacer.",
+      "guestMemory": "Otra persona quiere leer o cambiar tu memoria guardada."
+    },
     "toasts": {
       "googleConnected": "Google conectado",
       "codexConnected": "Cuenta de ChatGPT conectada",

@@ -1401,6 +1401,9 @@
     "windowsmismatch": "已注册的服务与当前版本不匹配。",
     "windowsrefused": "服务正在运行，但未接受本次连接。",
     "windowsinstallRequired": "需要先准备锁屏控制组件。",
+    "windowsRegistered": "远程桌面已关闭，锁屏控制服务仍已安装。",
+    "windowsPersistentHint": "管理员确认后，服务会随 Windows 启动。此 Windows 用户的授权在重启和常规更新后仍有效，随时可以移除服务。",
+    "windowsPersistentReady": "此 Windows 用户已获授权，重启和常规更新后仍有效。移除服务即可撤销授权。",
     "windowsSessionHint": "管理员授权仅在本次运行期间有效，重启或更新 Cindy 后需重新授权。",
     "windowsunavailable": "暂时无法确认锁屏控制状态，请重新检测。",
     "windowsEnable": "授权开启",
@@ -1542,6 +1545,8 @@
       "routeRelay": "中转",
       "connectionRouteHint": "自动按网络情况选路；跨境直连卡顿时可切换至中转。",
       "connectionRouteRelayUnavailable": "当前网络未配置中转，已自动回退为直连。",
+      "floatingWindow": "悬浮小窗",
+      "restoreWindow": "还原窗口",
       "fullscreen": "全屏",
       "exitFullscreen": "退出全屏",
       "fps": "帧率",
@@ -11356,6 +11361,7 @@
         "heroUsage": "累计使用",
         "heroWeeklyUsage": "近 7 天调用量",
         "heroWeeklyUsageExplanation": "Cindy 近 7 天记录的各版本插件功能调用次数，含自动调用和执行后失败的调用。",
+        "pendingUpdate": "新版本 {{value}} 已下载。插件当前正在使用中，为避免中断正常运行，将在空闲时自动更新。",
         "heroInstalledVersion": "已装版本",
         "heroListedVersion": "已上架版本",
         "heroLatestUpdate": "最近更新",
@@ -11771,7 +11777,17 @@
         "anonymousAuthor": "匿名用户",
         "noReviews": "暂无评价",
         "publicName": "将以 {{name}} 公开",
-        "signIn": "登录后即可评价此插件。"
+        "signIn": "登录后即可评价此插件。",
+        "mood1": "不太好用",
+        "mood2": "有待改进",
+        "mood3": "中规中矩",
+        "mood4": "挺顺手的",
+        "mood5": "超好用",
+        "prompt1": "哪里卡住或踩坑了？说说具体问题…",
+        "prompt2": "哪里不太顺手？说说希望改进的地方…",
+        "prompt3": "整体还行，有哪些地方可以做得更好？",
+        "prompt4": "喜欢它的哪一点？还有什么期待？",
+        "prompt5": "最惊艳你的用法是什么？安利给其他人吧"
       },
       "usage": {
         "downloadExplanation": "累计下载请求次数：成功获取安装包下载地址后计一次，包括更新、重装及重新获取地址的重试；不代表成功安装次数。",
@@ -20092,6 +20108,7 @@
   "voiceInputOverlay": {
     "useOriginal": "采用原文",
     "rateLimited": "语音请求过于频繁，请稍后重试。",
+    "localModelUnavailable": "本机识别模型不可用，请在语音设置中重新下载，或关闭“始终用本机识别”。",
     "status": {
       "listening": "语音输入中",
       "submitting": "正在确认",
@@ -20767,6 +20784,54 @@
         "unknown": "未知错误"
       },
       "dismissTitle": "暂不恢复"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "网络异常，未能拉取最新基线「{{target}}」，当前沿用本地副本。",
+        "auth": "Git 认证或凭据失效，未能拉取最新基线「{{target}}」，当前沿用本地副本。",
+        "timeout": "拉取最新基线「{{target}}」超时，当前沿用本地副本。",
+        "notOnRemote": "远端分支「{{target}}」不存在或已删除，当前沿用本地副本。",
+        "localAhead": "本地分支领先于远端「{{target}}」，已按本地分支创建以保留未推送提交。",
+        "noDefaultBranch": "未能解析远端默认分支，当前沿用本地分支。",
+        "unknown": "未能拉取最新基线「{{target}}」，当前沿用本地副本。"
+      },
+      "hints": {
+        "network": "请检查网络连接、Proxy 或 VPN 后点击重试。",
+        "auth": "请检查或更新该仓库的 Git 凭据与 SSH 密钥后点击重试。",
+        "timeout": "远端响应较慢，可在网络恢复稳定后点击重试。",
+        "notOnRemote": "请确认远端分支是否已删除或改名，或改选其他基线分支。",
+        "localAhead": "可直接基于当前本地提交继续工作；待远端同步后再重试即可检查快进。",
+        "noDefaultBranch": "请确认远端仓库连接和默认分支配置后重试。",
+        "unknown": "可展开查看脱敏后的 Git 报错摘要，排查后点击重试。"
+      },
+      "fetchedNotFastForwardedTitle": "远端基线「{{target}}」已拉取更新，未自动快进。",
+      "blocked": {
+        "dirty": "当前工作区存在未提交改动或未跟踪文件，为避免覆盖内容已保持原样。",
+        "unmerged": "当前工作区存在未解决的合并冲突，已保持原样。",
+        "gitOperationInProgress": "当前 worktree 正在进行合并、变基或拣选操作，已保持原样。",
+        "localCommits": "当前分支已有本地新提交，为避免改写历史未自动快进。",
+        "diverged": "当前分支与远端基线已分叉，未自动快进。",
+        "detachedHead": "当前 worktree 处于游离 HEAD 状态，未自动快进。",
+        "branchChanged": "当前 worktree 已切换至其他分支，未自动快进。",
+        "pendingCheckout": "该 worktree 尚未检出，请先检出后再同步基线。",
+        "backgroundCheckout": "该 worktree 仍在后台检出，请等待检出完成后重试。",
+        "busy": "当前任务正在运行中，请等待本轮结束后再重试。",
+        "noRemote": "未找到该 worktree 对应的远端基线分支。",
+        "notFastForward": "当前分支无法以快进方式更新到远端基线。",
+        "noWorktree": "该任务当前没有可更新的受管 worktree。",
+        "statusCheckFailed": "无法确认工作区是否干净，为安全起见未自动快进。"
+      },
+      "retryAction": "重试",
+      "retrying": "重试中…",
+      "retryTitle": "重新拉取远端基线；worktree 干净且无本地新提交时自动快进更新",
+      "retryDisabledBusy": "任务运行中，请等待本轮结束后再重试",
+      "retryInvokeFailed": "重试拉取基线失败。",
+      "updated": "已拉取并快进到最新「{{target}}」。",
+      "updatedWithCount": "已拉取并快进到最新「{{target}}」（更新 {{count}} 个提交）。",
+      "upToDate": "基线「{{target}}」已是最新。",
+      "showDetails": "查看 Git 报错",
+      "hideDetails": "收起 Git 报错",
+      "dismissTitle": "关闭提示"
     },
     "media": {
       "clickToZoom": "点击放大",
@@ -25955,6 +26020,11 @@
     "noEvents": "尚无事件。创建任务并发送消息以查看流。"
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "没找到你对这一步的明确要求。",
+      "guestNoRequest": "发起人不是你，消息里也没说要做什么。",
+      "guestMemory": "其他人想读取或修改你保存的记忆。"
+    },
     "toasts": {
       "googleConnected": "Google 已连接",
       "codexConnected": "ChatGPT 账号已连接",

@@ -543,6 +543,17 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 
 本机 Host 通道按合同指纹精确匹配，`maker:memory:tidy-status` 与 `maker:memory:tidy-set-cadence` 的 v1 返回结构不变。v2 只追加可选 `recentRuns`，最多 20 条，每条只含触发方式、起止时间、结果和固定的原因分类。Desktop 仅在 Host 声明的 v2 指纹一致时改用 v2，否则回到 v1，整理设置照常可用，只是不显示运行记录。旧 Desktop 继续读取 v1，Host 在 v1 返回前去掉 `recentRuns`。
 
+## 插件已下载、等待生效的版本
+
+本机 Host 保持插件市场的 `detail`、`lookup`、`query`、`recommendations` 和 `snapshot` 返回格式不变。已下载待生效的版本沿用 `updateScheduled`，Desktop 将它从更新队列和计数中移除。仅在市场结果有可更新项且 Host 声明的 `plugin-market:pending-updates` 指纹匹配时，Desktop 才查询哪些插件正在使用。插件和发布版本都匹配时，详情页通过 `pendingUpdateVersion` 显示等待提示。旧 Host 不支持这项查询时，市场页面照常使用，隐藏等待提示。旧 Desktop 继续使用原有接口。
+
 ## 让另一台电脑等到空闲再安装更新
 
 - 沿用 `device-link:peer-app-update:v1`，只追加可选字段与 `cancel-idle-install` 动作；仅当对方在 `status` 声明 `idleInstallSupported: true` 时使用，旧端仍按原 `install` 立即安装。约定见[等到空闲再安装更新](protocol-compatibility/peer-app-update-when-idle.md)。
+
+## 远程桌面剪贴板的隐藏内容与清空
+
+- **隐藏内容**：自动同步（`clipboardContent` 带 `sync: true`）跳过来源应用标记为不应记录的内容。被控端沿用 `CLIPBOARD_UNSUPPORTED` 回复，旧控制端按原有流程跳过，不新增错误码。用户主动粘贴时，控制端照常发送本机内容。
+- **清空**：`RemoteDesktopCapabilities` 追加可选能力位 `clipboardClear` 和 `clipboardEmptyIsCleared`。前者表示被控端接受 `clipboardContent` 的 `action: "clear"`，请求须带 `sync: true` 和 `version`，版本不符时拒绝。后者表示被控端的 `CLIPBOARD_EMPTY` 已确认剪贴板里没有任何格式。
+- 核对版本与清空须在同一次系统操作里完成，不能先查版本再调用无条件清空。Windows 打开剪贴板后核对，GNOME 与 Hyprland 只释放 Cindy 自己仍持有的内容；macOS 没有原子接口，在同一脚本内连续核对与清空，版本不连续时不算清空成功。做不到核对的 Linux X11 不声明 `clipboardClear`；手机端没有对应原生接口，不清空手机本机，iOS 清空后仍可带动电脑清空。
+- 控制端只清空本次租约内由同步写入、版本未变的那一份。未声明能力的旧端不会收到 `clear`，它回复的 `CLIPBOARD_EMPTY` 也不会触发清空。中转无需升级。

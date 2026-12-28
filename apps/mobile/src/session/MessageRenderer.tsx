@@ -300,6 +300,7 @@ import {
   collectMobileMessageAttachmentPayloads,
   type MobileMessageGalleryImage,
 } from '@/session/messageGallery';
+import { useMessageGallerySource } from '@/session/useMessageGallerySource';
 import {
   applySentAttachmentThumbOverlay,
   useSentAttachmentThumbUri,
@@ -504,6 +505,8 @@ import {
   isNearMessageListBottom,
   measureMobileTurnReplySpanHeightPx,
   MOBILE_ANCHOR_VERIFY_TOLERANCE,
+  MOBILE_NATIVE_MISS_SETTLED_FRAMES,
+  MOBILE_TURN_TOP_ANCHOR_MAX_MS,
   MOBILE_MVCP_SETTLE_QUIET_MS,
   mobileLoadEarlierPrefetchThreshold,
   mobileMessageListKeysSignature,
@@ -1249,6 +1252,7 @@ export function MessageRenderer(incomingProps: {
     settle?: MobileFocusSettleSample;
     queuedTarget?: number;
     held?: boolean;
+    nativeMissedFrames?: number;
   } | null>(null);
   const reopeningFrameRef = useRef<number | null>(null);
   const initialRevealGenerationRef = useRef(0);
@@ -1818,6 +1822,19 @@ export function MessageRenderer(incomingProps: {
       let target = typeof state.contentLength === 'number' && Number.isFinite(state.contentLength) && state.contentLength > 0
         ? Math.min(resolvedTarget, Math.max(0, state.contentLength - state.scrollLength))
         : resolvedTarget;
+      if (pending.nativeMissedFrames !== undefined && Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+        pending.nativeMissedFrames++;
+        if (pending.nativeMissedFrames < MOBILE_NATIVE_MISS_SETTLED_FRAMES) {
+          reopeningFrameRef.current = requestAnimationFrame(step);
+          return;
+        }
+        pending.nativeMissedFrames = undefined;
+        if (Math.abs(scrollMetricsRef.current.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) return;
+        pending.corrections++;
+        markProgrammaticScroll(false);
+        listRef.current?.getNativeScrollRef()?.scrollTo({ y: target, animated: false });
+        return;
+      }
       if (focusing) {
         const metrics = scrollMetricsRef.current;
         const settle = stepMobileFocusSettle(pending.settle, {
@@ -2425,13 +2442,12 @@ export function MessageRenderer(incomingProps: {
   }, [itemKeysSignature, markMobileMvcpSettle]);
   const imageLightboxOpen = historyActive && payload?.kind === 'media' && isLightboxMediaKind(payload.media.kind);
   const sentThumbsVersion = useSentAttachmentThumbsVersion(imageLightboxOpen);
+  const gallerySource = useMessageGallerySource(listData, itemKeys, imageLightboxOpen ? payloadSourceGroupKey : null);
   const galleryImages = useMemo(
     () =>
       imageLightboxOpen
       ? collectMobileMessageGalleryImages(
-            payloadSourceGroupKey
-              ? listData.filter((item) => item.key === payloadSourceGroupKey)
-              : [],
+          gallerySource,
           chatFilePathContext?.workdir,
           chatFilePathContext?.remoteHostId,
           chatFilePathContext?.sessionId,
@@ -2445,8 +2461,8 @@ export function MessageRenderer(incomingProps: {
       chatFilePathContext?.workdir,
       getSentImagePreview,
       imageLightboxOpen,
-      payloadSourceGroupKey,
-      listData,
+      gallerySource,
+      pendingSendGroupKeys,
       sentThumbsVersion,
     ],
   );
@@ -2457,7 +2473,7 @@ export function MessageRenderer(incomingProps: {
       return null;
     }
     const prev = lightboxImagesRef.current;
-    const sourceGroupPresent = listData.some((item) => item.key === payloadSourceGroupKey);
+    const sourceGroupPresent = gallerySource.length > 0;
     const retainPendingSnapshot = !!payloadSourceGroupKey && pendingSendGroupKeys?.has(payloadSourceGroupKey) === true;
     const next = lightboxImagesForPayload(galleryImages, payload, payloadSourceGroupKey, prev, sourceGroupPresent, retainPendingSnapshot);
     if (prev && prev.length === next.length && prev.every((p, i) => {
@@ -2475,7 +2491,7 @@ export function MessageRenderer(incomingProps: {
     }
     lightboxImagesRef.current = next;
     return next;
-  }, [galleryImages, imageLightboxOpen, listData, payload, payloadSourceGroupKey, pendingSendGroupKeys]);
+  }, [galleryImages, gallerySource.length, imageLightboxOpen, payload, payloadSourceGroupKey, pendingSendGroupKeys]);
   const attachmentPages = useMemo(() => {
     if (!historyActive || !payload || !attachmentPayloads.length || !onResolveRemoteMedia) return null;
     return messageAttachmentPages(attachmentPayloads, lightboxImages ?? [], onResolveRemoteMedia, closePayload);
@@ -3047,7 +3063,7 @@ export function MessageRenderer(incomingProps: {
               ...(identityKey && identityKey !== targetItem.key ? { identityKey } : {}),
               viewportOffset: desiredViewportOffset,
             },
-            expires: Date.now() + 1500,
+            expires: Date.now() + MOBILE_TURN_TOP_ANCHOR_MAX_MS,
             corrections: 0,
             source: 'turn-top',
           };
@@ -3503,13 +3519,14 @@ export function MessageRenderer(incomingProps: {
         }
         revealPositionedHistory();
       } else if (
-        reopening.source === 'focus'
+        (reopening.source === 'focus' || reopening.source === 'turn-top')
         && target !== null
         && !isDragSample
         && !isMomentumScrollingRef.current
         && historyTouchStartYRef.current === null
         && !programmaticAnimatedScrollInFlightRef.current
       ) {
+        if (reopening.source === 'turn-top') reopening.nativeMissedFrames = 0;
         reconcileReopeningAnchor();
       }
     }
@@ -4799,7 +4816,7 @@ export function MessageRenderer(incomingProps: {
       onTouchEnd={handleHistoryTouchEnd}
       onTouchCancel={handleHistoryTouchCancel}
     >
-      <View style={styles.messageList} accessibilityElementsHidden={!listRevealed}
+      <View collapsable={false} style={styles.messageList} accessibilityElementsHidden={!listRevealed}
         importantForAccessibility={listRevealed ? 'auto' : 'no-hide-descendants'}>
       <SidebarReplyLayouts.Provider value={sidebarReplies}><PaneContentWidth.Provider value={paneEdge === undefined || Platform.OS !== 'ios' ? undefined : viewportLayout.contentWidth}><PaneTableWidth.Provider value={paneTableWidth}>
       <LegendList
