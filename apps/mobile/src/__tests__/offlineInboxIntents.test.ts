@@ -25,6 +25,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
 import {
   __testing,
   beginOnlineInboxWrite,
+  captureSentReminders,
   clearAllMobileOfflineInboxIntents,
   getMobileOfflineInboxIntent,
   getMobileOfflineInboxIntentsForDevice,
@@ -462,6 +463,138 @@ describe('mobile offlineInboxIntents', () => {
       expect(saved()).toBe('');
       expect(saved('user-b')).toBe('');
       expect(pending()).toBeUndefined();
+    });
+
+    async function loaded() {
+      const context = await setup();
+      __testing.reset();
+      await hydrateMobileOfflineInboxIntents(scope[0]);
+      return context;
+    }
+
+    type Context = Awaited<ReturnType<typeof setup>>;
+
+    const followUp = (action: 'complete' | 'reschedule', phone: RemoteSession, later: string) => action === 'complete'
+      ? queueMobileOfflineInboxComplete(...scope, phone)
+      : queueMobileOfflineInboxSnooze(...scope, phone, later);
+
+    async function expectFollowUpSent(action: 'complete' | 'reschedule', later: string, { target, patchMeta, replay, reply, change }: Context) {
+      change({ snoozedUntil: target, snoozedAt: at(60_000) });
+      const again = replay();
+      await vi.waitFor(() => expect(patchMeta).toHaveBeenCalledTimes(2));
+      reply();
+      await again;
+      expect(patchMeta).toHaveBeenLastCalledWith(scope[1], scope[2], action === 'complete' ? { status: 'archived' } : { snoozedUntil: later });
+      expect(pending()).toBeUndefined();
+    }
+
+    it.each([
+      ['complete', 'failed'], ['reschedule', 'failed'], ['complete', 'pending'], ['reschedule', 'pending'],
+      ['complete', 'saved'], ['reschedule', 'saved'],
+    ] as const)('sends a follow-up %s queued after the queue reloads while the sent reminder is %s', async (action, save) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const context = await loaded();
+        const { phone, patchMeta, replay, stall, reply } = context;
+        const later = at(20 * HOUR);
+        const release = save === 'pending' ? stall() : undefined;
+        if (save === 'failed') asyncStorageMock.setItem.mockRejectedValueOnce(new Error('disk full'));
+        const running = replay();
+        await vi.waitFor(() => expect(patchMeta).toHaveBeenCalledOnce());
+        await hydrateMobileOfflineInboxIntents(scope[0]);
+        const changed = followUp(action, phone, later);
+        release?.();
+        await changed;
+        reply();
+        await running;
+        await expectFollowUpSent(action, later, context);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it.each(['complete', 'reschedule'] as const)('sends a follow-up %s when an older read of the same account returns late', async action => {
+      const context = await loaded();
+      const { phone, patchMeta, replay, reply } = context;
+      const later = at(20 * HOUR);
+      const older = saved();
+      let deliver!: () => void;
+      asyncStorageMock.getItem.mockImplementationOnce(() => new Promise<string>(resolve => { deliver = () => resolve(older); }));
+      const reloading = hydrateMobileOfflineInboxIntents(scope[0]);
+      const running = replay();
+      await vi.waitFor(() => expect(patchMeta).toHaveBeenCalledOnce());
+      deliver();
+      await reloading;
+      await followUp(action, phone, later);
+      reply();
+      await running;
+      await expectFollowUpSent(action, later, context);
+    });
+
+    it('still clears a confirmed record after the same account reloads', async () => {
+      await loaded();
+      const settle = beginOnlineInboxWrite(...scope);
+      await hydrateMobileOfflineInboxIntents(scope[0]);
+      await settle?.(true);
+      expect(pending()).toBeUndefined();
+      expect(saved()).toBe('');
+    });
+
+    it.each(['signed out', 'switched'] as const)('carries no sent reminder into another account after it is %s', async how => {
+      const { patchMeta, replay, reply } = await loaded();
+      const running = replay();
+      await vi.waitFor(() => expect(patchMeta).toHaveBeenCalledOnce());
+      if (how === 'signed out') await clearAllMobileOfflineInboxIntents();
+      await hydrateMobileOfflineInboxIntents('user-b');
+      expect(pending()).toBeUndefined();
+      expect(captureSentReminders('user-b', scope[1], scope[2])).toEqual([]);
+      reply();
+      await running;
+      expect(saved('user-b')).toBe('');
+    });
+
+    async function undone() {
+      const context = await setup();
+      const running = context.replay();
+      await vi.waitFor(() => expect(context.patchMeta).toHaveBeenCalledOnce());
+      await queueMobileOfflineInboxComplete(...scope, context.phone);
+      await removeMobileOfflineInboxIntent(...scope, { keepSent: true });
+      return { ...context, running };
+    }
+
+    it.each(['complete', 'reschedule'] as const)('sends a %s retried after the save that followed an undo failed', async action => {
+      const context = await undone();
+      const { target, phone, reply, running } = context;
+      const later = at(20 * HOUR);
+      asyncStorageMock.setItem.mockRejectedValueOnce(new Error('disk full'));
+      await expect(followUp(action, phone, later)).rejects.toThrow('disk full');
+      expect(pending()).toBeUndefined();
+      expect(captureSentReminders(...scope)).toEqual([target]);
+      await followUp(action, phone, later);
+      reply();
+      await running;
+      await expectFollowUpSent(action, later, context);
+    });
+
+    it.each(['undo', 'reschedule', 'sign-out', 'account switch'] as const)('does not undo a later %s when the failed save returns', async next => {
+      const { target, phone, reply, running } = await undone();
+      const later = at(20 * HOUR);
+      let fail: (() => void) | undefined;
+      asyncStorageMock.setItem.mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = () => reject(new Error('disk full')); }));
+      const failing = expect(followUp('complete', phone, later)).rejects.toThrow('disk full');
+      await vi.waitFor(() => expect(fail).toBeDefined());
+      const after = next === 'undo' ? removeMobileOfflineInboxIntent(...scope, { keepSent: true })
+        : next === 'reschedule' ? followUp('reschedule', phone, later)
+          : next === 'sign-out' ? clearAllMobileOfflineInboxIntents()
+            : hydrateMobileOfflineInboxIntents('user-b');
+      fail!();
+      await failing;
+      await after;
+      if (next === 'reschedule') expect(pending()?.snoozedUntil).toBe(later);
+      else expect(pending()).toBeUndefined();
+      expect(captureSentReminders(...scope)).toEqual(next === 'undo' || next === 'reschedule' ? [target] : []);
+      reply();
+      await running;
     });
   });
 

@@ -2782,6 +2782,29 @@ describe('online actions after an offline inbox decision', () => {
     await vi.waitFor(() => expect(pending()?.sentSnoozedUntil).toEqual([until]));
   });
 
+  it.each(['signed out', 'switched'] as const)('drops an offline choice whose list animation runs after the account is %s', async how => {
+    const held: (() => void)[] = [];
+    function Probe() {
+      actions = useSessionListActions({
+        preferredRpcDeviceId: 'host', userId: scope[0], inboxMode: true, isDeviceOffline: () => true,
+        animateListChange: apply => { held.push(apply); },
+      });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+    act(() => actions.sessionSwipeControls.onSnooze?.(row));
+    act(() => actions.confirmSnooze(tomorrow()));
+    await act(async () => actions.handleSnoozeClosed());
+    expect(held).toHaveLength(1);
+    await clearAllMobileOfflineInboxIntents();
+    setMobileAuthOwner(how === 'switched' ? 'user-2' : null);
+    if (how === 'switched') await hydrateMobileOfflineInboxIntents('user-2');
+    await act(async () => held[0]!());
+    expect(pending()).toBeUndefined();
+    expect(await AsyncStorage.getAllKeys()).toEqual([]);
+    expect(Alert.alert).not.toHaveBeenCalled();
+  });
+
   describe('changes made offline while an online reminder is still waiting for a reply', () => {
     const id = 'task-awaiting-reply';
     const queuedHere = () => getMobileOfflineInboxIntent('host', id);

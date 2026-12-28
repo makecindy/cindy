@@ -492,10 +492,12 @@ export function useSessionListActions(options?: {
         : null;
     const expectedCompletionToken =
       activityAtComplete?.phase === 'completed' ? activityAtComplete.completionToken : undefined;
-    const userId = userIdRef.current || getMobileAuthOwner().accountId;
+    const owner = getMobileAuthOwner();
+    const userId = userIdRef.current || owner.accountId;
     const sent = captureSentReminders(userId, devices.rpcDeviceId, session.id);
     return new Promise<boolean>((resolve) => {
       const run = () => {
+        if (!isMobileAuthOwnerCurrent(owner)) return resolve(false);
         const baseline = pending ? { ...rawHostSession, snoozedAt: pending.snoozedAt } : rawHostSession;
         const sentValues = pending?.outcome && pending.sentUntil != null
           ? sent.filter((until, i, all) => pending.outcome === 'confirmed' ? until !== pending.sentUntil : until !== pending.sentUntil || all.indexOf(until) !== i)

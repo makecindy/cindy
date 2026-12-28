@@ -46,9 +46,7 @@ function replaceIntents(nextList: OfflineInboxIntent[]): void {
   const next = new Map<string, OfflineInboxIntent>();
   for (const intent of normalizeOfflineInboxIntents(nextList)) {
     const key = offlineInboxIntentKey(intent.deviceId, intent.sessionId);
-    const current = intentsByKey.get(key);
-    const unchanged = current && (keyWriteSeq.has(key) || JSON.stringify(current) === JSON.stringify(intent));
-    next.set(key, unchanged ? current : intent);
+    next.set(key, intentsByKey.get(key) ?? intent);
   }
   if (
     next.size === intentsByKey.size &&
@@ -171,6 +169,7 @@ export async function upsertMobileOfflineInboxIntent(
   const epoch = writeEpoch;
   const key = offlineInboxIntentKey(intent.deviceId, intent.sessionId);
   const previous = intentsByKey.get(key);
+  const previousSent = removedSentReminders.get(key);
   const token = (writeSeq += 1);
   keyWriteSeq.set(key, token);
   const next = new Map(intentsByKey);
@@ -186,6 +185,7 @@ export async function upsertMobileOfflineInboxIntent(
       const rolledBack = new Map(intentsByKey);
       if (previous) rolledBack.set(key, previous);
       else rolledBack.delete(key);
+      if (previousSent) removedSentReminders.set(key, previousSent);
       intentsByKey = rolledBack;
       emit();
     }
