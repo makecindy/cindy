@@ -377,3 +377,14 @@ test('persists standalone and combined permissionMode across restarts and applie
   assert.equal((await getHostNewMakerDefaults('codex')).permissionMode, 'ask');
   assert.equal((await getHostNewMakerDefaults('pi')).permissionMode, undefined);
 });
+
+test('worktree branch preferences keep trailing-space POSIX repositories apart', async () => {
+  const plain = '/srv/draft-preferences-space';
+  const spaced = `${plain} `;
+  await applyNewMakerWorktreeBranchPreference({ baseRepo: plain, sourceBranch: 'main' }, () => {});
+  assert.equal(await getNewMakerWorktreeBranchPreference(spaced), null);
+  const applied = await applyNewMakerWorktreeBranchPreference({ baseRepo: spaced, sourceBranch: 'release/space' }, () => {});
+  assert.equal(applied.baseRepo, path.resolve(spaced));
+  assert.equal((await getNewMakerWorktreeBranchPreference(plain)).sourceBranch, 'main');
+  assert.equal((await getNewMakerWorktreeBranchPreference(spaced)).sourceBranch, 'release/space');
+});

@@ -442,7 +442,8 @@ function Fixture({ scenario }: { scenario: string }) {
       submitLabel: t('orca.createWorker.enableCollabSubmit'),
       requireWorkerPermissionModeSupport: true,
     }),
-    executionDevicesEnabled: !remote,
+    sshRemote: scenario === 'ssh-favorite',
+    executionDevicesEnabled: !remote && scenario !== 'ssh-favorite',
     teamEnable: newTaskTeam ? {
       leadName: 'Cindy',
       newTask: {
@@ -463,7 +464,11 @@ function Fixture({ scenario }: { scenario: string }) {
     {scenario === 'team-enable' && <TeamChat viewId={viewId} />}
     {addWorker || scenario === 'draft' || newTaskTeam
       ? <CreateWorkerPopover {...props} />
-      : <OrcaTeamEnableDialog {...props} viewId={viewId} eligible={!remote} leadName="Cindy" enableFirst={enableFirst} onFirstCreated={() => {}} />}
+      : <OrcaTeamEnableDialog {...props} viewId={viewId}
+          favoritesContext={scenario === 'ssh-favorite'
+            ? { leadSessionId: 'fixture-lead', leadIsOnCurrentComputer: true, sshRemote: true }
+            : undefined}
+          eligible={!remote} leadName="Cindy" enableFirst={enableFirst} onFirstCreated={() => {}} />}
     </>
   );
 }
@@ -520,11 +525,16 @@ void mountPage({
     let rejectDeveloper = ctx.case === 'append-permission-retry';
     const permissionDefault = ctx.case === 'permission-default' || ctx.case === 'permission-default-unavailable';
     const remoteWindowUnavailable = ctx.case === 'permission-remote-window-unavailable';
-    if (permissionDefault || remoteWindowUnavailable || ctx.case === 'reopen-draft' || newTask || appendEntry) {
+    if (permissionDefault || remoteWindowUnavailable || ctx.case === 'reopen-draft' || newTask || appendEntry || ctx.case === 'ssh-favorite') {
       setDataOwnerGeneration('fixture-owner');
     }
     const owner = getDataOwnerGeneration();
     if (permissionDefault) localStorage.setItem('workerCreationPrefs', JSON.stringify({ workerPermissionMode: 'auto' }));
+    const favorite = ctx.case === 'ssh-favorite' ? {
+      ...appendFavorite,
+      members: appendFavorite.members.map(member => member.role === 'developer'
+        ? { ...member, agentDeviceId: 'share:studio' } : member),
+    } : appendFavorite;
     const savedUnavailable = ctx.case === 'saved-unavailable';
     commitProvidersSnapshot(beginProvidersRefresh(), {
       dataOwnerId: owner.dataOwnerId,
@@ -539,8 +549,8 @@ void mountPage({
         ? { ...lead, directory: '/projects/gone', baseRepo: null, branch: null, exists: false }
         : lead;
     return {
-      ...(appendEntry ? { orcaSavedTeams: {
-        get: async () => ({ ok: true, snapshot: { revision: 1, favorites: [appendFavorite], legacyImport: null }, canImport: false }),
+      ...(appendEntry || ctx.case === 'ssh-favorite' ? { orcaSavedTeams: {
+        get: async () => ({ ok: true, snapshot: { revision: 1, favorites: [favorite], legacyImport: null }, canImport: false }),
         apply: forbid('save an append plan'),
         onChanged: subscription('savedTeams'),
       } } : {}),
@@ -733,6 +743,6 @@ void mountPage({
     const draftScenario = ctx.page === 'orca-new-task-worker-project' ? 'new-task-worker-project' : ctx.case;
     return ctx.page === 'orca-team-enable' && (ctx.case === 'new-task' || ctx.case === 'new-task-cancel')
       ? <NewTaskTeamFixture />
-      : <Fixture scenario={ctx.page === 'orca-team-enable' ? 'team-enable' : draftScenario} />;
+      : <Fixture scenario={ctx.page === 'orca-team-enable' && ctx.case !== 'ssh-favorite' ? 'team-enable' : draftScenario} />;
   },
 });

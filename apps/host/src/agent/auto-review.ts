@@ -10,6 +10,7 @@ import { createAutoPermissionReviewer } from '../../../desktop/src/main/maker-ho
 import { createToolLoopReviewer } from '../../../desktop/src/main/maker-host/tool-loop-reviewer.js';
 import type { createAnthropicResponsesBridgeHost } from '../../../desktop/src/main/maker-host/anthropicResponsesBridgeHostCore.js';
 import { hostOutbound } from '../outbound.mjs';
+import { readHostBoundSubscriptionBelowReserve } from '../device-link-usage-plugins.js';
 import { createHostAuxiliaryModelChain } from './auxiliary-model-chain.js';
 import type { HostAuxiliaryModels } from './auxiliary-models.js';
 import type { createHostProviderConfig } from './provider-config.js';
@@ -27,6 +28,7 @@ export const HOST_UTILITY_PROFILE_CHAIN_UNWIRED = 'The Host does not read the ut
 export function createHostAutoReview(options: {
   userDataDir: string;
   getMaker(): Maker;
+  hasQueuedWorkerUserInput?: AutoReviewDelegate['hasQueuedWorkerUserInput'];
   gateway?: HostGateway | null;
   reportGatewayKeyRejected?(key: string): void;
   providerConfig: ReturnType<typeof createHostProviderConfig>;
@@ -56,6 +58,8 @@ export function createHostAutoReview(options: {
     : hostOutbound.outboundUndiciFetch;
   const oneShot = createOneShotCandidates({
     createUsageRecorder: createAuxiliaryUsageRecorder,
+    readLegacySubscriptionBelowReserve: (provider, model, reservePercent) =>
+      readHostBoundSubscriptionBelowReserve(provider, '', model ?? '', reservePercent),
     readClaudeApiKey: () => options.gateway?.credential || null,
     getChatgptBridgeAuth: (...args) => bridge().getChatgptBridgeAuth(...args),
     getChatgptBridgeAuthForDispatch: (...args) => bridge().getChatgptBridgeAuthForDispatch(...args),
@@ -120,6 +124,7 @@ export function createHostAutoReview(options: {
     };
   };
   let contextResolver: AutoReviewDelegate['prepareRequest'];
+  reviewAutoPermissionAction.hasQueuedWorkerUserInput = options.hasQueuedWorkerUserInput;
   reviewAutoPermissionAction.prepareRequest = async request => {
     if (!contextResolver) throw new Error('Authorization context is not ready');
     return contextResolver(request);

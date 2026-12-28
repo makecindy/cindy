@@ -56,6 +56,46 @@ describe('memory files with unquoted YAML dates', () => {
 
   it.each([
     ['2026-05-01', '2026-05-01'],
+    ['2026-05-01T00:00:00Z', '2026-05-01T00:00:00Z'],
+    ['2026-05-01T08:00:00+08:00 # release', '2026-05-01T08:00:00+08:00'],
+    ['!!timestamp 2026-05-01T00:00:00Z', '2026-05-01T00:00:00Z'],
+    ['2026-04-30T20:00:00-04:00', '2026-04-30T20:00:00-04:00'],
+    ['"2026-05-01T00:00:00Z"', '2026-05-01T00:00:00Z'],
+    ['2026-05-01T08:30:00.123456Z', '2026-05-01T08:30:00.123456Z'],
+  ])('preserves the title %s through a body-only edit and reopen', async (written, title) => {
+    await writeShard(filename, { title: written, updatedAt: '2026-05-01T08:30:00Z' });
+    const opened = await store.read(filename);
+    expect(opened.frontmatter.title).toBe(title);
+    expect(opened.frontmatter.updatedAt).toBe('2026-05-01T08:30:00.000Z');
+    expect((await store.list()).find((record) => record.filename === filename)?.frontmatter.title).toBe(title);
+    expect(await store.search(title)).toEqual([expect.objectContaining({ filename, title })]);
+
+    const saved = await store.update(filename, opened.frontmatter.updatedAt, {
+      title: opened.frontmatter.title, description: opened.frontmatter.description, body: changes.body,
+    });
+
+    expect(saved.frontmatter.title).toBe(title);
+    expect(await fs.readFile(path.join(dir, filename), 'utf8')).toContain(title);
+    const reopened = new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger });
+    expect(await reopened.read(filename)).toMatchObject({ frontmatter: { title }, body: changes.body });
+    expect(await reopened.getIndex()).toContain(`[${filename}] ${title}`);
+  });
+
+  it('keeps an aliased title independent from the same timestamp used as the version', async () => {
+    const title = '2026-05-01T08:30:00+08:00';
+    await fs.writeFile(path.join(dir, filename), [
+      '---', `updatedAt: &release ${title}`, 'title: *release', 'description: Release notes',
+      'type: project', '---', 'original',
+    ].join('\r\n'));
+
+    const opened = await store.read(filename);
+    expect(opened.frontmatter).toMatchObject({ title, updatedAt: '2026-05-01T00:30:00.000Z' });
+    const saved = await store.update(filename, opened.frontmatter.updatedAt, changes);
+    expect(saved.frontmatter.title).toBe(changes.title);
+  });
+
+  it.each([
+    ['2026-05-01', '2026-05-01'],
     ['2026-05-01T08:30:00Z', '2026-05-01T08:30:00.000Z'],
   ])('reads updatedAt %s as a stable version that can be saved and then deleted', async (written, version) => {
     await writeShard(filename, { updatedAt: written });

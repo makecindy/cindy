@@ -108,6 +108,22 @@ it('keeps the scheduled retry visible, opens the picker without resending and di
   expect(retry).toHaveBeenCalledOnce();
 });
 
+it('recognizes wrapped and exhausted third-party quota errors and keeps the Gemini switch suggestion', async () => {
+  await i18n.changeLanguage('en');
+  const error = 'ACP session/prompt failed (-32603): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h7m52s.';
+  const wait = { resumeAt: Date.now() + 36 * 3600_000 };
+  const change = vi.fn();
+  const [historical] = normalizeRemoteMessages([row(error)]);
+  expect(historical.body).toBe(i18n.t('session.tail.thirdPartyUsageLimit'));
+  expect(localizeAgentError(undefined, null, 'Third party quota exhausted')).toBe(i18n.t('session.tail.thirdPartyUsageLimit'));
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorReason: 'acp-request-failed', errorRetryText: 'original', usageLimitWait: wait } as InputProjection}
+    onChangeModel={change} onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain('Third-party model limit reached');
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.waitDetails"]')!.click());
+  expect(host.textContent).toContain(i18n.t('session.tail.geminiSwitchSuggestion'));
+});
+
 it('keeps a legacy snapshot deadline in cold history generic', async () => {
   await i18n.changeLanguage('zh-CN');
   const message = 'Snapshot operation deadline exceeded';

@@ -1011,7 +1011,8 @@ describe('PR follow watch', () => {
     await look(20);
     expect(runNow).not.toHaveBeenCalled();
     await look(30, 'b2');
-    expect(runNow.mock.calls).toEqual([['follow-85', { kind: 'watch', source: 'pr-status', detail: 'https://github.com/makecindy/cindy/pull/85' }, expect.objectContaining({ id: 'follow-85' }), undefined]]);
+    expect(runNow.mock.calls).toEqual([['follow-85', { kind: 'watch', source: 'pr-status', detail: 'https://github.com/makecindy/cindy/pull/85' }, expect.objectContaining({ id: 'follow-85' }),
+      { url: 'https://github.com/makecindy/cindy/pull/85', signature: 'open|b2|||||' }]]);
     await look(40, 'c3');
     expect(runNow).toHaveBeenCalledTimes(1);
     inflight.mockReturnValue(1);
@@ -1116,7 +1117,7 @@ describe('PR follow watch', () => {
     watch.observe(Q, { ok: true, status: 'merged' } as never);
     await new Promise(resolve => setImmediate(resolve));
     expect(runNow).toHaveBeenCalledTimes(1);
-    expect(runNow).toHaveBeenCalledWith('merged', expect.objectContaining({ detail: target }), tasks[0], undefined);
+    expect(runNow).toHaveBeenCalledWith('merged', expect.objectContaining({ detail: target }), tasks[0], { url: target, signature: 'merged||||||' });
   });
 
   it('recovers an unseen merge after a failed check, and skips a previously processed merge after restart', async () => {
@@ -1148,7 +1149,7 @@ describe('PR follow watch', () => {
       hasSuccessfulPrRunSince: async () => true, runNow });
     watch.observe(Q, { ok: true, status: 'merged', metadata: { merged_at: new Date(20).toISOString() } } as never);
     await watch.notify(url);
-    expect(runNow).toHaveBeenCalledExactlyOnceWith('post-merge', expect.objectContaining({ detail: url }), task, undefined);
+    expect(runNow).toHaveBeenCalledExactlyOnceWith('post-merge', expect.objectContaining({ detail: url }), task, { url, signature: 'merged||||||' });
   });
 
   it('observes verified MR changes across missing summaries and resets the summary on a new head', async () => {
@@ -1397,7 +1398,7 @@ describe('PR follow watch', () => {
         'legacy-follow-324',
         { kind: 'watch', source: 'pr-status', detail: url, reason: 'reconcile' },
         legacyTask,
-        undefined,
+        { url, signature: 'open|a1|||||' },
       );
       await vi.advanceTimersByTimeAsync(60_000);
       expect(runNow).toHaveBeenCalledTimes(2);
@@ -2139,7 +2140,7 @@ describe('PR follow watch', () => {
       'follow-85',
       { kind: 'watch', source: 'pr-status', detail: url, reason: 'reconcile' },
       expect.objectContaining({ id: 'follow-85' }),
-      undefined,
+      { url, signature: 'open|h1|||||' },
     );
   });
 

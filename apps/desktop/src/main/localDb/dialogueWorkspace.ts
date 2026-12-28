@@ -49,3 +49,35 @@ export function ensureDialogueWorkspaceDir(sessionId: string, nowMs: number,
   }
   return dir;
 }
+
+export async function ensureDialogueWorkspaceDirAsync(
+  sessionId: string,
+  nowMs: number,
+  onLeafCreated?: (dir: string, identity: fs.BigIntStats) => void,
+  assertAuthorized?: () => void,
+): Promise<string> {
+  assertAuthorized?.();
+  const { directory, isCustomized } = readDialogueWorkspaceSettings();
+  if (!isCustomized) {
+    assertAuthorized?.();
+    await fs.promises.mkdir(directory, { recursive: true });
+  }
+  const dayDir = path.join(directory, dialogueWorkspaceDayKey(nowMs));
+  const dir = path.join(dayDir, sessionId);
+  for (const child of [dayDir, dir]) {
+    assertAuthorized?.();
+    try {
+      await fs.promises.mkdir(child);
+      if (child === dir && onLeafCreated) {
+        onLeafCreated(child, await fs.promises.lstat(child, { bigint: true }));
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      assertAuthorized?.();
+      const existing = await fs.promises.lstat(child);
+      if (existing.isSymbolicLink() || !existing.isDirectory()) throw error;
+    }
+  }
+  assertAuthorized?.();
+  return dir;
+}
