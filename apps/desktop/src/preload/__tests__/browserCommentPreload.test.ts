@@ -1590,6 +1590,7 @@ describe('browserCommentPreload command protocol', () => {
     pending: Record<string, string>;
     keep?: Record<string, string>;
     pageEditedFirst?: boolean;
+    initial?: string;
     duringShorthandWrite?: boolean;
     onStyleChange?: number;
     exitAfter?: boolean;
@@ -1612,6 +1613,27 @@ describe('browserCommentPreload command protocol', () => {
       committed: { 'background-color': 'rgb(0, 0, 255)' },
       pending: { 'background-color': 'rgb(0, 255, 0)' },
       exitAfter: true,
+    },
+    {
+      name: 'installed during cancel with a committed font size',
+      parent: 'font',
+      committed: { 'font-size': '20px' },
+      pending: { 'font-size': '24px' },
+      exitAfter: true,
+    },
+    {
+      name: 'installed during cancel without an initial background',
+      parent: 'background',
+      initial: '',
+      committed: { 'background-color': 'blue' },
+      pending: { 'background-color': 'green' },
+    },
+    {
+      name: 'installed during cancel over a literal font',
+      parent: 'font',
+      initial: 'font: 12px serif;',
+      committed: { 'font-size': '20px' },
+      pending: { 'font-size': '24px' },
     },
     {
       name: 'installed before committed previews are replayed',
@@ -1652,7 +1674,7 @@ describe('browserCommentPreload command protocol', () => {
       }
     });
     const target = document.createElement(tag);
-    target.setAttribute('style', `${parent}: var(--saved); color: black;`);
+    target.setAttribute('style', row.initial ?? `${parent}: var(--saved); color: black;`);
     document.body.appendChild(target);
     Object.defineProperty(document, 'elementsFromPoint', {
       configurable: true,
@@ -1691,11 +1713,177 @@ describe('browserCommentPreload command protocol', () => {
       dispatchCommand(BROWSER_COMMENT_CANCEL_PENDING_CHANNEL, { requestId: 'cancel-replaced' });
       await expectCommandResult('cancel-replaced', true);
     }
+    if (row.initial !== undefined) {
+      expect(target.style.getPropertyValue(parent === 'font' ? 'font-size' : 'background-color')).toBe('');
+    }
     if (exitAfter) {
+      const remove = vi.spyOn(target.style, 'removeProperty');
       dispatchCommand(BROWSER_COMMENT_EXIT_MODE_CHANNEL, { requestId: 'exit-replaced' });
       await expectCommandResult('exit-replaced', true);
+      expect(remove).not.toHaveBeenCalledWith(parent === 'font' ? 'font-size' : 'background-color');
     }
     expect(armed).toBe(false);
     expect(target.style.getPropertyValue(parent)).toBe('var(--page)');
+  });
+
+  it.each([
+    ['font', 'line-height', '2', 'font-size'],
+    ['background', 'background-repeat', 'no-repeat', 'background-image'],
+  ])('keeps a page change hidden by Chromium serialization of %s', async (parent, sub, value, hidden) => {
+    const target = document.createElement('div');
+    target.setAttribute('style', `${parent}: var(--old); ${sub}: ${value};`);
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [target] });
+    const read = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, 'cssText')!.get!;
+    vi.spyOn(CSSStyleDeclaration.prototype, 'cssText', 'get').mockImplementation(function (this: CSSStyleDeclaration) {
+      const css = read.call(this);
+      if (!this.getPropertyValue(parent)) return css;
+      return css.replace(` ${sub}: ${value};`, '')
+        .replace(`${parent}: ${this.getPropertyValue(parent)};`, `${hidden}: ; ${sub}: ${value};`);
+    });
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-hidden', payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-hidden', true);
+    latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!
+      .dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, { styles: { color: 'blue' }, text: null });
+    const preview = target.style.cssText;
+    target.style.setProperty(parent, 'var(--page)');
+    target.style.setProperty(sub, value);
+    expect(target.style.cssText).toBe(preview);
+    if (parent === 'background') await Promise.resolve();
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+    expect(target.style.getPropertyValue(parent)).toBe('var(--page)');
+    expect(target.style.color).toBe('');
+  });
+
+  it.each([
+    ['background-color', 'blue', 'orange', 'background', 'lime'],
+    ['font-size', '20px', '22px', 'font', '30px serif'],
+    ['background-color', 'blue', 'orange', 'background', 'none var(--page)'],
+    ['font-size', '20px', '22px', 'font', 'italic var(--page)'],
+    ['padding', '8px', '12px', 'padding-top', '30px'],
+    ['border-radius', '8px', '12px', 'border-top-left-radius', '30px'],
+    ['font-size', '20px', '22px', 'opacity', '0.5'],
+    ['font-size', '20px', '22px', 'font-weight', '700'],
+  ])('replays %s only if the page left it alone during cancel (%s to %s, page sets %s to %s)',
+    async (property, committed, pending, pageProperty, pageValue) => {
+      const tag = `cindy-replay-${pageProperty}-${pageValue.replace(/[^a-z]+/g, '-')}`;
+      let armed = false;
+      customElements.define(tag, class extends HTMLElement {
+        static observedAttributes = ['style'];
+        attributeChangedCallback() {
+          if (!armed) return;
+          armed = false;
+          this.style.setProperty(pageProperty, pageValue);
+        }
+      });
+      const target = document.createElement(tag);
+      target.style.cssText = pageProperty === 'font-weight' ? 'font: 12px serif;' : 'color: black;';
+      document.body.appendChild(target);
+      Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [target] });
+      dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+        requestId: 'enter-replay', payload: { markerNumber: 1 },
+      });
+      await expectCommandResult('enter-replay', true);
+      const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+      blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+      dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, { styles: { [property]: committed }, text: null });
+      dispatchCommand(BROWSER_COMMENT_COMMIT_PENDING_CHANNEL, {
+        requestId: 'commit-replay', payload: { nextMarkerNumber: 2 },
+      });
+      await expectCommandResult('commit-replay', true);
+      blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+      dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, { styles: { [property]: pending }, text: null });
+      armed = true;
+      dispatchCommand(BROWSER_COMMENT_CANCEL_PENDING_CHANNEL, { requestId: 'cancel-replay' });
+      await expectCommandResult('cancel-replay', true);
+      expect(armed).toBe(false);
+      expect(target.style.getPropertyValue(pageProperty)).toBe(pageValue);
+      if (pageProperty === 'opacity' || pageProperty === 'font-weight') expect(target.style.getPropertyValue(property)).toBe(committed);
+      else expect(target.style.getPropertyValue(property)).not.toBe(committed);
+      if (pageProperty === 'padding-top') expect(target.style.paddingLeft).toBe(committed);
+    },
+  );
+
+  it.each([
+    ['background-color', 'blue', 'orange', 'background', 'lime', 'lime'],
+    ['font-size', '20px', '22px', 'font', '30px serif', '30px'],
+    ['padding', '8px', '12px', 'padding', '1px', '1px'],
+    ['border-radius', '8px', '12px', 'border-radius', '1px', '1px'],
+  ])('rechecks %s before replaying it (%s, then %s) when an earlier replay makes the page write %s',
+    async (property, committed, pending, pageProperty, pageValue, expected) => {
+      const tag = `cindy-recheck-${property}`;
+      let armed = false;
+      customElements.define(tag, class extends HTMLElement {
+        static observedAttributes = ['style'];
+        attributeChangedCallback() {
+          if (!armed || this.style.color !== 'purple') return;
+          armed = false;
+          this.style.setProperty(pageProperty, pageValue);
+        }
+      });
+      const target = document.createElement(tag);
+      target.style.cssText = 'color: black;';
+      document.body.appendChild(target);
+      Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [target] });
+      dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+        requestId: 'enter-recheck', payload: { markerNumber: 1 },
+      });
+      await expectCommandResult('enter-recheck', true);
+      const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+      for (const [index, styles] of [{ color: 'purple' }, { [property]: committed }].entries()) {
+        blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+        dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, { styles, text: null });
+        dispatchCommand(BROWSER_COMMENT_COMMIT_PENDING_CHANNEL, {
+          requestId: `commit-recheck-${index}`, payload: { nextMarkerNumber: index + 2 },
+        });
+        await expectCommandResult(`commit-recheck-${index}`, true);
+      }
+      blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+      dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, { styles: { [property]: pending }, text: null });
+      armed = true;
+      dispatchCommand(BROWSER_COMMENT_CANCEL_PENDING_CHANNEL, { requestId: 'cancel-recheck' });
+      await expectCommandResult('cancel-recheck', true);
+      expect(armed).toBe(false);
+      expect(target.style.color).toBe('purple');
+      const longhand = { background: 'background-color', font: 'font-size' }[pageProperty] ?? pageProperty;
+      expect(target.style.getPropertyValue(longhand)).toBe(expected);
+    },
+  );
+
+  it('does not write the old font back when the page swaps the variable and re-applies the previewed size', async () => {
+    const target = document.createElement('div');
+    target.setAttribute('style', 'font: var(--saved-font); line-height: 2;');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [target] });
+    const read = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, 'cssText')!.get!;
+    vi.spyOn(CSSStyleDeclaration.prototype, 'cssText', 'get').mockImplementation(function (this: CSSStyleDeclaration) {
+      const css = read.call(this);
+      if (css.includes('var(--hidden)')) return css.replace('font: var(--hidden); ', '');
+      return css.replace(/font: var\([^)]*\);/, 'font: var(--hidden);');
+    });
+    const serialized = target.style.getPropertyValue.bind(target.style);
+    vi.spyOn(target.style, 'getPropertyValue').mockImplementation((name) => (name === 'font' ? '' : serialized(name)));
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-swap', payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-swap', true);
+    latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!
+      .dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, { styles: { 'font-size': '20px' }, text: null });
+    const preview = target.style.cssText;
+    target.style.setProperty('font', 'var(--page-font)');
+    target.style.setProperty('line-height', '2');
+    target.style.setProperty('font-size', '20px', 'important');
+    expect(target.style.cssText).toBe(preview);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    dispatchCommand(BROWSER_COMMENT_CANCEL_PENDING_CHANNEL, { requestId: 'cancel-swap' });
+    await expectCommandResult('cancel-swap', true);
+    expect(serialized('font')).toBe('var(--page-font)');
+    dispatchCommand(BROWSER_COMMENT_EXIT_MODE_CHANNEL, { requestId: 'exit-swap' });
+    await expectCommandResult('exit-swap', true);
+    expect(serialized('font')).toBe('var(--page-font)');
   });
 });

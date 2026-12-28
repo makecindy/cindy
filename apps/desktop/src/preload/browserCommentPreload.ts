@@ -64,6 +64,7 @@ interface InlineStyleBackup {
   initialCssText: string;
   expectedCssText: string;
   hadStyleAttribute: boolean;
+  observer?: MutationObserver;
 }
 interface AppliedTextRecord {
   el: HTMLElement;
@@ -109,7 +110,24 @@ function ensureInlineStyleBackup(el: HTMLElement): void {
 
 function syncExpectedInlineStyle(el: HTMLElement): void {
   const backup = originalInlineStyles.get(el);
-  if (backup) backup.expectedCssText = el.style.cssText;
+  if (!backup) return;
+  backup.expectedCssText = el.style.cssText;
+  if (backup.cssText === backup.initialCssText) return;
+  backup.observer ??= new MutationObserver(() => {
+    backup.observer?.disconnect();
+    originalInlineStyles.delete(el);
+  });
+  backup.observer.takeRecords();
+  backup.observer.observe(el, { attributes: true, attributeFilter: ['style'] });
+}
+
+function takeUnchangedInlineStyle(el: HTMLElement): InlineStyleBackup | undefined {
+  const backup = originalInlineStyles.get(el);
+  if (!backup) return;
+  const changed = backup.observer?.takeRecords().length;
+  backup.observer?.disconnect();
+  if (!changed && el.style.cssText === backup.expectedCssText) return backup;
+  originalInlineStyles.delete(el);
 }
 
 function styleEntries(style: CSSStyleDeclaration): Map<string, string> {
@@ -208,6 +226,9 @@ function dropReplacedShorthands(el: HTMLElement, seen?: ReadonlyMap<string, stri
   for (const [parent, entry] of byParent ?? []) {
     const current = el.style.getPropertyValue(parent);
     if (!current || current === entry.value || current === seen?.get(parent)) continue;
+    const keep = (r: AppliedStyleRecord) => r.el !== el || DESIGN_PROP_PARENT_SHORTHAND[r.property] !== parent;
+    committedStyleRecords = committedStyleRecords.filter(keep);
+    pendingStyleRecords = pendingStyleRecords.filter(keep);
     byParent?.delete(parent);
     originalInlineStyles.delete(el);
   }
@@ -289,22 +310,49 @@ function applyRecordedStyle(r: AppliedStyleRecord): boolean {
   }
 }
 
+function replayUntouched(r: AppliedStyleRecord, expected: CSSStyleDeclaration): boolean {
+  const { el, property, applied } = r;
+  if (!applied) return true;
+  const same = (name: string) => el.style.getPropertyValue(name) === expected.getPropertyValue(name) &&
+    el.style.getPropertyPriority(name) === expected.getPropertyPriority(name) &&
+    Array.from(el.style).includes(name) === Array.from(expected).includes(name);
+  const sides = DESIGN_PROP_LONGHANDS[property] ?? [];
+  const parent = DESIGN_PROP_PARENT_SHORTHAND[property];
+  const names = [property, ...sides];
+  if (parent && !el.style.getPropertyValue(property) && el.style.getPropertyValue(parent)) names.push(parent);
+  if (names.every(same)) {
+    expected.setProperty(property, applied.value, applied.priority);
+    return applyRecordedStyle(r);
+  }
+  if (!same(property) && el.style.getPropertyValue(property).includes('var(')) return false;
+  const preview = document.createElement('div').style;
+  preview.setProperty(property, applied.value);
+  for (const side of sides) if (same(side)) {
+    el.style.setProperty(side, preview.getPropertyValue(side), applied.priority);
+    expected.setProperty(side, preview.getPropertyValue(side), applied.priority);
+  }
+  return false;
+}
+
 function revertStyleRecords(records: AppliedStyleRecord[]): void {
+  const hasParent = (r: AppliedStyleRecord) =>
+    originalParentShorthands.get(r.el)?.has(DESIGN_PROP_PARENT_SHORTHAND[r.property] ?? '');
+  const tracked = new Set([...records, ...committedStyleRecords, ...pendingStyleRecords].filter(hasParent));
+  const replaced = (r: AppliedStyleRecord) => tracked.has(r) && !hasParent(r);
   const targetedElements = new Set<HTMLElement>();
   const seenShorthands = new Map(records.map(({ el }) => [
     el,
     new Map(['background', 'font'].map((parent) => [parent, el.style.getPropertyValue(parent)])),
   ]));
   for (const el of new Set(records.map((r) => r.el))) {
-    const backup = originalInlineStyles.get(el);
+    const backup = takeUnchangedInlineStyle(el);
     const remaining = activeStyleRecordsFor(el);
-    const untouched = backup !== undefined && el.style.cssText === backup.expectedCssText;
     const revertsParentShorthand = records.some(
       (r) =>
         r.el === el &&
         originalParentShorthands.get(el)?.has(DESIGN_PROP_PARENT_SHORTHAND[r.property] ?? ''),
     );
-    if (untouched && (remaining.length === 0 || !revertsParentShorthand)) {
+    if (backup && (remaining.length === 0 || !revertsParentShorthand)) {
       try {
         el.style.cssText = backup.cssText;
         const restoredCssText = el.style.cssText;
@@ -316,7 +364,11 @@ function revertStyleRecords(records: AppliedStyleRecord[]): void {
         }
         dropReplacedShorthands(el);
         let onlyPreviewChanged = el.style.cssText === backup.initialCssText;
-        for (const r of remaining) onlyPreviewChanged = applyRecordedStyle(r) && onlyPreviewChanged;
+        const expected = document.createElement('div').style;
+        expected.cssText = backup.cssText;
+        for (const r of remaining) {
+          if (!replaced(r)) onlyPreviewChanged = replayUntouched(r, expected) && onlyPreviewChanged;
+        }
         if (remaining.length === 0) {
           originalInlineStyles.delete(el);
           originalParentShorthands.delete(el);
@@ -329,11 +381,10 @@ function revertStyleRecords(records: AppliedStyleRecord[]): void {
       } catch {
       }
     }
-    if (backup && !untouched) originalInlineStyles.delete(el);
     targetedElements.add(el);
   }
   for (let i = records.length - 1; i >= 0; i--) {
-    if (!targetedElements.has(records[i].el)) continue;
+    if (!targetedElements.has(records[i].el) || replaced(records[i])) continue;
     revertStyleRecord(records[i]);
     dropReplacedShorthands(records[i].el, seenShorthands.get(records[i].el));
   }
@@ -469,8 +520,7 @@ const DESIGN_PROP_ALLOWLIST: ReadonlySet<string> = new Set(BROWSER_COMMENT_DESIG
 function applyDesignPreview(payload: BrowserCommentDesignPreviewPayload): void {
   const el = state?.pending?.el;
   if (!el) return;
-  const backup = originalInlineStyles.get(el);
-  if (backup && el.style.cssText !== backup.expectedCssText) originalInlineStyles.delete(el);
+  takeUnchangedInlineStyle(el);
   const styles = payload?.styles ?? {};
   const kept: AppliedStyleRecord[] = [];
   const removed: AppliedStyleRecord[] = [];
