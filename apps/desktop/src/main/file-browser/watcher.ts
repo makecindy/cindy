@@ -253,7 +253,7 @@ export class WatcherManager {
         (events: WatchedFsEvent[]) => {
           if (retired || window.isDestroyed() || wc?.isDestroyed?.()) return;
           for (const event of events) {
-            const rel = path.relative(workdir, event.path).replace(/\\/g, '/');
+            const rel = path.relative(workdir, event.path).split(path.sep).join('/');
             if (rel === '' || rel.startsWith('..')) continue;
             if (rel.endsWith(XDT_TMP_SUFFIX)) continue;
             if (entry.matcher.ignores(rel, false) && entry.matcher.ignores(rel, true)) continue;
