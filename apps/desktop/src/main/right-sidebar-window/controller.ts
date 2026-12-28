@@ -156,7 +156,7 @@ export class RsbWindowController {
     const userInitiated = opts.userInitiated !== false;
     const reveal = userInitiated || opts.navigate === true;
     const revealSessionId = typeof opts.sessionId === 'string' ? opts.sessionId.trim() : '';
-    if (userInitiated) {
+    if (reveal) {
       const currentHost = this.lastContext?.available ? this.lastContext.sessionId : '';
       const targetHost = revealSessionId || currentHost;
       if (this.pinnedSessionId && targetHost && this.pinnedSessionId !== targetHost) {

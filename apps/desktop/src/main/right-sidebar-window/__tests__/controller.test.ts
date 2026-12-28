@@ -228,6 +228,26 @@ it('focuses a hidden detached host for a queued explicit-navigate plugin task op
   expect(win.showInactive).not.toHaveBeenCalled();
 });
 
+it('lets an explicit global navigate open cancel a mismatched pending host pin', async () => {
+  const h = makeHarness({ detached: true }, { resolveHostContext: () => null });
+  h.controller.setContext({ ...ctx, sessionId: 's2' });
+  h.controller.prewarm();
+  const win = h.windows[0];
+  markReady(h.controller, win);
+  await expect(h.controller.routeCommand({
+    command: { type: 'open-plugin-task', sessionId: 's1', instanceId: 'sim', navigate: true },
+    allowOpen: true,
+    userInitiated: false,
+  })).resolves.toBe('queued');
+  await expect(h.controller.routeCommand({
+    command: { type: 'open-plugin-view', instanceId: 'sim', resourceViewId: 'board', navigate: true },
+    allowOpen: true,
+    userInitiated: false,
+  })).resolves.toBe('routed');
+  expect(win.show).toHaveBeenCalled();
+  expect(win.focus).toHaveBeenCalled();
+});
+
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
