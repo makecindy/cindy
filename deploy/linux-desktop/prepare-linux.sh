@@ -37,6 +37,7 @@ CONF
 apt-get -o APT::Sandbox::User=root update
 cd /workspace/debs
 apt-get -o APT::Sandbox::User=root download \
+  nasm=2.16.01-1 \
   libjson-c-dev=0.16-2 libjson-c5=0.16-2 \
   libturbojpeg0-dev=1:2.1.5-2 libturbojpeg0=1:2.1.5-2 \
   libxkbcommon-dev=1.5.0-1 libxkbcommon0=1.5.0-1 \

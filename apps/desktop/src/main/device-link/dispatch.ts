@@ -28,6 +28,8 @@ import type { RemoteAgentLimitUsage } from '../../shared/remoteAgentLimits.js';
 import type { executeTaskTags, TASK_TAG_CHANNEL } from '../localDb/ipc/taskTags.js';
 import { encodeMessageBodies, versionMessageBody } from './sessionMessageReuse.js';
 import type { TaskTagRequest } from '@cindy/maker-shared';
+import { routableHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { SUBSCRIPTION_ACCOUNTS_CHANNEL, type SubscriptionAccountView } from '../../shared/subscriptionAccounts.js';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import {
   AGENT_NET_SWITCH_CHANNEL,
@@ -83,7 +85,7 @@ import {
 } from '../../shared/pluginEngines.js';
 import { compactToolCardResult } from '../../shared/toolResultPersistCap.js';
 
-import { StallDiagnostics, diagnosticChannel, diagnosticRef, diagnosticOperation, shortDeviceRef, invokeIntendedHoldMs } from '@cindy/device-link';
+import { StallDiagnostics, diagnosticChannel, diagnosticRef, diagnosticRequestRef, diagnosticOperation, shortDeviceRef, invokeIntendedHoldMs } from '@cindy/device-link';
 import { RemoteInvokeTiming, observeRemoteInvoke } from './remoteInvokeTiming.js';
 import type { delegatedProviderShareGuestAccess, delegatedProviderShareLeases, invalidateProviderShareDelegation, locallyProvenProviderShareDelegation } from './providerShareDelegatedAccess.js';
 import { observeRemoteSendPush } from './remoteSendTrace.js';
@@ -1243,6 +1245,17 @@ function capScheduleSidebarIndexForTunnel(result: unknown): unknown {
   return pack(record.runs.slice(record.runs.length - keep));
 }
 
+function withoutShortenedPluginUsage(channel: string, result: unknown): unknown {
+  if (!messageRecord(result)) return result;
+  if (channel === PLUGIN_ENGINES_INVOKE.USAGE) return routableHarnessUsage(result as unknown as GhostHarnessUsage);
+  if (channel !== SUBSCRIPTION_ACCOUNTS_CHANNEL || !Array.isArray(result.accounts)) return result;
+  return {
+    ...result,
+    accounts: result.accounts.map((account: SubscriptionAccountView) => account?.usage?.plugin?.windowsTruncated
+      ? { ...account, usage: { ...account.usage, plugin: routableHarnessUsage(account.usage.plugin) } } : account),
+  };
+}
+
 function projectInvokeResultForTunnel(
   channel: string,
   result: unknown,
@@ -1251,7 +1264,7 @@ function projectInvokeResultForTunnel(
   sameAccountController = false,
   ignoreOwnerModelVisibility = false,
 ): unknown {
-  result = encodeModelSpeedPayload(channel, result);
+  result = withoutShortenedPluginUsage(channel, encodeModelSpeedPayload(channel, result));
   const options = args[0];
   if (channel === 'maker:list-active' && options && typeof options === 'object'
     && !Array.isArray(options) && 'summary' in options && options.summary === true
@@ -4970,10 +4983,10 @@ async function handleInvoke(
     ? acquireRemoteInvokeBusyLease()
     : () => undefined;
   const handlerStartedAt = performance.now();
-  const timing = new RemoteInvokeTiming();
+  const timing = new RemoteInvokeTiming(undefined, payload?.channel);
   const intendedHoldMs = payload ? invokeIntendedHoldMs(payload.channel, payload.args) : 0;
   const finishDiagnostic = observeRemoteInvoke(timing, fields => executionDiagnostics.record('execution', {
-    request: diagnosticRef(requestId), src: diagnosticRef(src), channel: diagnosticChannel(payload?.channel ?? 'unknown'),
+    request: diagnosticRequestRef(requestId), src: diagnosticRef(src), channel: diagnosticChannel(payload?.channel ?? 'unknown'),
     operation: payload ? diagnosticOperation(payload) : 'unknown', ...fields,
   }), undefined, intendedHoldMs);
   const invokeTerminalAuth =

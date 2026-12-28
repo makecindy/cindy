@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import WebSocket from 'ws';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -35,7 +41,7 @@ const bundled = await build({
           ? 'export default { getUptime:()=>performance.now(), TimeType:{ACTIVE:1} }'
           : args.path === '@ohos.util'
           ? 'export default {generateRandomUUID:()=>crypto.randomUUID(),TextEncoder:class { encodeInto(s){return Buffer.from(s)} },Base64Helper:class {encodeToStringSync(b){return b.toString("base64")} decodeSync(s){return Buffer.from(s,"base64url")}}, TextDecoder:{create:()=>({decodeWithStream:b=>b.toString()})}}'
-          : 'export const {accountUrl,directoryUrl,relayUrl,request,patchSelfName,downloadAvatarBytes,deviceIdentity,homeDisplayPreferences,readSession,saveSession,createSocket}=globalThis.harmonyPorts'
+          : 'export const {accountUrl,directoryUrl,relayUrl,relayFetch,request,patchSelfName,downloadAvatarBytes,deviceIdentity,homeDisplayPreferences,readSession,saveSession,createSocket}=globalThis.harmonyPorts'
       }));
     }
   }]
@@ -134,6 +140,57 @@ test('Harmony home task sort preserves status order, timestamp fallbacks, and st
   } finally {
     Date.parse = parse;
   }
+});
+
+test('task history presents automatic recovery as a single status without replaying the user message', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, taskPage } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#resume-history');
+  let view;
+  const app = new Workspace(value => { view = value; });
+  const task = 'voice-task';
+  const user = id => ({ id, clientId: id, sessionId: task, role: 'user', content: { text: 'voice input' } });
+  const retry = (id, outcome) => ({ ...user(id), agentMeta: { autoResume: true, autoResumeOutcome: outcome,
+    autoResumeInfo: { error: 'internal provider error' } } });
+  const publish = rows => app.show({ task, linked: true, messages: taskPage(rows.toReversed(), task) });
+  const first = [user('first'), retry('a', 'failed'), retry('b', 'failed'), retry('c', 'failed')];
+  publish(first);
+  assert.equal(app.state.messages.length, 4);
+  assert.deepEqual(view.messages.map(row => [row.id, row.role]), [['first', 'user'], ['c', 'auto-resume']]);
+  assert.equal(view.messages[1].title, '重新连接未成功');
+  assert.equal(view.messages[1].actions, undefined);
+  assert.doesNotMatch(JSON.stringify(app.state.messages.slice(1)), /voice input|internal provider error/);
+  publish([...first, user('repeat'), retry('d', 'failed'), retry('e', 'succeeded')]);
+  assert.deepEqual(view.messages.map(row => row.id), ['first', 'c', 'repeat', 'e']);
+  assert.equal(view.messages.at(-1).title, '已重新连接');
+  assert.equal(view.messages.filter(row => row.role === 'user' && row.title === 'voice input').length, 2);
+});
+
+test('collapsed auto-resume statuses preserve assistant turn actions without becoming real user inputs', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { taskPage, messageActionRows } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#resume-boundary');
+  const task = 'resume-actions';
+  const row = (id, role, agentMeta) => ({ id, clientId: id, sessionId: task, role, content: { text: id }, agentMeta });
+  const retry = row('retry', 'user', { autoResume: true, autoResumeOutcome: 'failed' });
+  const resumed = row('resumed', 'user', { autoResume: true, autoResumeOutcome: 'succeeded' });
+  const nested = row('nested', 'user', { autoResume: true, parentUuid: 'child' });
+  const messages = (...retries) => taskPage([row('after', 'assistant'), ...retries.toReversed(), row('before', 'assistant')], task);
+  const actions = rows => rows.filter(item => item.actions).map(item => item.id);
+  const page = messages(retry, resumed);
+  const finished = messageActionRows(page, false, true);
+  assert.deepEqual(actions(finished), ['before', 'after']);
+  assert.equal(finished[0].forkable, true);
+  assert.equal(finished[1].id, 'resumed');
+  assert.equal(finished[1].title, '已重新连接');
+  assert.equal(finished[1].actions, undefined);
+  assert.deepEqual(actions(messageActionRows(page, true, true)), ['before']);
+  assert.deepEqual(actions(messageActionRows(messages(nested), false, true)), ['after']);
+  const mixed = messages(retry, nested);
+  assert.deepEqual(actions(messageActionRows(mixed, false, true)), ['before', 'after']);
+  assert.equal(mixed[2].boundary, false);
+  const firstInput = taskPage([row('first', 'user'), retry], task);
+  assert.equal(messageActionRows(firstInput, false, true).at(-1).rewindable, false);
 });
 
 test('task question history shows each answer once and waits for the pending request list', async t => {
@@ -986,12 +1043,14 @@ test('open a long task, expand its Host range on demand and accept a recommendat
 async function foregroundRecoveryWorkspace(t, holdSecondHostRead = false) {
   globalThis.harmonyPorts = {};
   const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
-  const app = new Workspace(() => {});
+  let view;
+  const app = new Workspace(value => { view = value; });
   const owner = 'resume-owner', host = 'resume-computer', first = 'resume-task-a', second = 'resume-task-b';
   const reads = new Map();
   const waitA = Promise.withResolvers(), waitB = Promise.withResolvers();
   t.after(() => { waitA.resolve(); waitB.resolve(); app.resetTask(); delete globalThis.harmonyPorts; });
   const running = new Set();
+  const topics = new Set();
   app.cache = { read: async () => undefined, write: async () => {} };
   app.session = { id: owner };
   app.show({ account: owner, device: host, relay: 'online', linked: true, tasks: [{ id: first }, { id: second }] });
@@ -1014,7 +1073,9 @@ async function foregroundRecoveryWorkspace(t, holdSecondHostRead = false) {
         break;
       case 'maker:get-pending-interactions': case 'local-db:messages:list': result = []; break;
       case 'maker:input:get-projection': result = { inputDeliveryVersion: 1, pendingQueue: [] }; break;
-      case 'device-link:subscribe': case 'device-link:unsubscribe': case 'maker:goal:get-status': break;
+      case 'device-link:subscribe': for (const topic of args[0].topics) topics.add(topic); break;
+      case 'device-link:unsubscribe': for (const topic of args[0].topics) topics.delete(topic); break;
+      case 'maker:goal:get-status': break;
       default: assert.fail('Unexpected channel ' + channel);
     }
     return { ok: true, result };
@@ -1032,8 +1093,187 @@ async function foregroundRecoveryWorkspace(t, holdSecondHostRead = false) {
   await app.openTask(second);
   assert.equal(app.state.running, false);
   running.add(second);
-  return { app, second, reads, waitA, waitB, resume, tick };
+  function pushText(text) {
+    if (topics.has('session:' + second)) app.push('maker:event', { sessionId: second, persistId: 'live-reply',
+      event: { type: 'text', data: { text, isFullText: true, isFinal: false } } });
+    return view.messages.map(row => row.title);
+  }
+  return { app, second, reads, waitA, waitB, resume, tick, pushText };
 }
+
+test('Harmony releases the viewed task for notifications in background and restores it even during a pending refresh', async t => {
+  const { app, second, tick, waitB } = await foregroundRecoveryWorkspace(t, true);
+  const invoke = app.client.invoke.bind(app.client);
+  const events = [];
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  app.client.invoke = async (host, payload, ...rest) => {
+    if (['device-link:subscribe', 'device-link:unsubscribe'].includes(payload.channel)) {
+      assert.deepEqual(payload.args[0].topics, ['session:' + second]);
+      events.push(payload.channel);
+      if (events.length === 1) await release.promise;
+    }
+    return invoke(host, payload, ...rest);
+  };
+  app.background();
+  app.background();
+  await tick();
+  assert.deepEqual(events, ['device-link:unsubscribe']);
+  app.foreground();
+  release.resolve();
+  await tick();
+  assert.deepEqual(events, ['device-link:unsubscribe', 'device-link:subscribe']);
+  app.background();
+  await tick();
+  app.foreground();
+  await tick();
+  waitB.resolve();
+  await tick();
+  assert.deepEqual(events, ['device-link:unsubscribe', 'device-link:subscribe', 'device-link:unsubscribe', 'device-link:subscribe']);
+  assert.equal(app.state.task, second);
+  assert.equal(app.state.error, '');
+});
+
+test('Harmony does not watch a task opened in background or resume a previous task after a late release', async t => {
+  const { app, second, tick } = await foregroundRecoveryWorkspace(t);
+  const invoke = app.client.invoke.bind(app.client);
+  const events = [];
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  app.client.invoke = async (host, payload, ...rest) => {
+    if (['device-link:subscribe', 'device-link:unsubscribe'].includes(payload.channel)) {
+      events.push([payload.channel, ...payload.args[0].topics]);
+      const reply = await invoke(host, payload, ...rest);
+      if (events.length === 1) await release.promise;
+      return reply;
+    }
+    return invoke(host, payload, ...rest);
+  };
+  app.background();
+  await tick();
+  await app.back();
+  await app.openTask('resume-task-a');
+  assert.equal(events[0][1], 'session:' + second);
+  assert.ok(events.every(([name]) => name === 'device-link:unsubscribe'));
+  app.foreground();
+  release.resolve();
+  await tick();
+  assert.deepEqual(events.filter(([name]) => name === 'device-link:subscribe'), [['device-link:subscribe', 'session:resume-task-a']]);
+  assert.equal(app.state.task, 'resume-task-a');
+  assert.equal(app.state.error, '');
+});
+
+async function taskWatchFailure(t, failures, holdRefresh = false) {
+  const fixture = await foregroundRecoveryWorkspace(t, holdRefresh);
+  const { app, tick } = fixture;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const invoke = app.client.invoke.bind(app.client);
+  const events = [];
+  app.client.invoke = async (host, payload, ...rest) => {
+    const { channel, args } = payload;
+    if (channel === 'device-link:subscribe' || channel === 'device-link:unsubscribe') {
+      events.push([channel, ...args[0].topics]);
+      const code = failures(channel, args[0].topics[0]);
+      if (code) return { ok: false, error: { code, message: code } };
+    }
+    return invoke(host, payload, ...rest);
+  };
+  const advance = async ms => { t.mock.timers.tick(ms); await tick(); };
+  return { ...fixture, events, advance };
+}
+
+test('Harmony retries a failed foreground subscription before refreshing and keeps the same task live', async t => {
+  let failed = false;
+  const { app, second, reads, events, tick, advance, pushText } = await taskWatchFailure(t, channel => {
+    if (!failed && channel === 'device-link:subscribe') {
+      failed = true;
+      return 'INVOKE_TIMEOUT';
+    }
+  });
+  app.background();
+  await tick();
+  app.foreground();
+  app.foreground();
+  await tick();
+  const subscribe = ['device-link:subscribe', 'session:' + second];
+  const release = ['device-link:unsubscribe', 'session:' + second];
+  assert.deepEqual(events, [release, subscribe]);
+  assert.equal(reads.get(second), 1);
+  assert.deepEqual(pushText('Not subscribed yet'), []);
+  await advance(250);
+  assert.deepEqual(events, [release, subscribe, subscribe]);
+  assert.equal(reads.get(second), 2);
+  assert.equal(app.state.running, true);
+  assert.equal(app.state.error, '');
+  assert.deepEqual(pushText('Live after recovery'), ['Live after recovery']);
+  app.background();
+  await tick();
+  assert.deepEqual(events, [release, subscribe, subscribe, release]);
+});
+
+test('Harmony retries a transient background release once without pulling task history', async t => {
+  let releases = 0;
+  const { app, second, reads, tick, advance, pushText } = await taskWatchFailure(t, channel => {
+    if (channel === 'device-link:unsubscribe' && ++releases === 1) return 'DEVICE_LINK_BUSY';
+  });
+  app.background();
+  app.background();
+  await tick();
+  assert.equal(releases, 1);
+  await advance(250);
+  assert.equal(releases, 2);
+  assert.deepEqual(pushText('Do not deliver in background'), []);
+  assert.equal(reads.get(second), 1);
+});
+
+test('Harmony retries the current watch while a previous foreground refresh is pending', async t => {
+  let attempts = 0;
+  const { app, second, reads, resume, advance, waitB, tick } = await taskWatchFailure(t, channel => {
+    if (channel === 'device-link:subscribe' && ++attempts === 2) return 'DEVICE_LINK_BUSY';
+  }, true);
+  await resume();
+  await resume();
+  await advance(250);
+  assert.equal(attempts, 3);
+  assert.equal(reads.get(second), 2);
+  waitB.resolve();
+  await tick();
+  assert.equal(app.state.error, '');
+});
+
+test('Harmony drops a pending watch retry on background or navigation', async t => {
+  const { app, second, events, resume, advance, tick } = await taskWatchFailure(t, (channel, topic) =>
+    channel === 'device-link:subscribe' && topic === 'session:resume-task-b' ? 'INVOKE_TIMEOUT' : undefined);
+  await resume();
+  app.background();
+  await tick();
+  assert.equal(events.at(-1)[0], 'device-link:unsubscribe');
+  await advance(1000);
+  assert.equal(events.length, 3);
+  app.foreground();
+  await tick();
+  await app.back();
+  await app.openTask('resume-task-a');
+  await advance(1000);
+  assert.deepEqual(events.filter(([channel]) => channel === 'device-link:subscribe').map(([, topic]) => topic),
+    ['session:' + second, 'session:' + second, 'session:resume-task-a']);
+  assert.equal(app.state.error, '');
+});
+
+test('Harmony limits transient watch retries and never retries a rejected channel', async t => {
+  for (const [code, expected] of [['DEVICE_LINK_BUSY', 2], ['CHANNEL_NOT_ALLOWED', 1]]) {
+    await t.test(code, async sub => {
+      const { app, events, resume, advance } = await taskWatchFailure(sub, channel =>
+        channel === 'device-link:subscribe' ? code : undefined);
+      await resume();
+      await advance(250);
+      await advance(10000);
+      assert.equal(events.filter(([channel]) => channel === 'device-link:subscribe').length, expected);
+      assert.ok(app.state.error.includes(code));
+      assert.equal(app.state.running, true);
+    });
+  }
+});
 
 test('Harmony foreground recovery refreshes the new task even while a previous task is waiting on its computer', async t => {
   const { app, second, reads, waitA, resume, tick } = await foregroundRecoveryWorkspace(t);
@@ -1329,7 +1569,7 @@ test('restore companion display choices independently per account on the task ho
   let owner = 'first';
   globalThis.harmonyPorts = {
     deviceIdentity: async () => 'phone',
-    readSession: async () => ({ id: owner, name: 'Identical name' }),
+    readSession: async key => key ? null : { id: owner, name: 'Identical name' },
     homeDisplayPreferences: () => ({
       getSync: (key, fallback) => saved.get(key) ?? fallback,
       putSync: (key, value) => saved.set(key, value),
@@ -3649,6 +3889,130 @@ test('ACP Agent history stays in ordinary work even with Claude-shaped result te
   assert.ok(view.messages.some(row => row.searchChildren?.some(child => child.id === 'r' && child.title.includes('example'))));
 });
 
+test('an explicit success keeps error-like output from showing its step as failed', async t => {
+  globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
+  const {Workspace,taskPage} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#explicit-success');
+  const tagged = '<tool_use_error>example</tool_use_error>';
+  const call = (id, toolName, input, key = id) => ({ id, role:'tool_use', toolUseId:key, content:JSON.stringify({ toolUseId:key, toolName, input }) });
+  const command = (id, key) => call(id, 'exec', { command:'check '+id }, key);
+  const read = (id, key) => call(id, 'Read', { file_path:'/'+id }, key);
+  const result = (id, key, content, isError) => ({ id, role:'tool_result', toolUseId:key, content,
+    ...(isError === undefined ? {} : { agentMeta:{ toolResultIsError:isError } }) });
+  const statuses = (rows, running = false) => {
+    let view;
+    const ws = new Workspace(value => { view = value; });
+    const all = [{ id:'ask', role:'user', content:'Start' }, ...rows, ...(running ? [] : [{ id:'final', role:'assistant', content:'All done' }])];
+    ws.show({ device:'host', task:'task', running, messages:taskPage(all.map((row, index) => ({ ...row, clientId:'c-'+row.id, sessionId:'task',
+      createdAt:new Date(1700000000000 + index * 1000).toISOString() })).reverse(), 'task') });
+    for (const opened of [1, 2]) {
+      for (const row of view.messages.filter(item => item.role === 'work' && !item.expanded)) ws.toggleWork(row.id);
+    }
+    return Object.fromEntries(view.messages.filter(row => row.workStep || row.role === 'subagent').map(row => [row.id, row.status]));
+  };
+  const unmarked = rows => rows.map(({ agentMeta, ...row }) => row);
+
+  for (const running of [false, true]) {
+    for (const step of [command, read]) {
+      for (const text of ['error', '错误：', '无法访问', 'Error: sample\nmore output']) {
+        assert.deepEqual(statuses([step('a'), result('r', 'a', text, false)], running), { a:'done' });
+        for (const mark of [true, undefined]) {
+          assert.deepEqual(statuses([step('a'), result('r', 'a', text, mark)], running), { a:'error' });
+        }
+      }
+      for (const mark of [true, false, undefined]) {
+        assert.deepEqual(statuses([step('a'), result('r', 'a', tagged, mark)], running), { a:'error' });
+        assert.deepEqual(statuses([step('a'), result('r', 'a', 'ok', mark)], running), { a:'done' });
+      }
+      assert.deepEqual(statuses([step('a'), result('r', 'a', JSON.stringify({ isError:true, content:'error' }), false)], running), { a:'error' });
+      const parallel = [step('a'), step('b'), result('ra', 'a', 'error', false)];
+      assert.equal(statuses(parallel, running).a, 'done');
+      assert.equal(statuses([...parallel, result('rb', 'b', 'error', true)], running).b, 'error');
+      assert.equal(statuses([...parallel, result('rb', 'b', 'error', true)], running).a, 'done');
+    }
+    const borrowed = mark => statuses([read('a'), read('b'), result('ra', 'a', 'error', mark)], running);
+    assert.deepEqual(borrowed(false), { a:'done', b:'done' });
+    assert.deepEqual(borrowed(true), { a:'error', b:'error' });
+    assert.deepEqual(borrowed(undefined), { a:'error', b:'error' });
+    assert.deepEqual(statuses([read('a'), read('b'), result('r1', 'a', 'error', false), result('r2', 'a', 'error', true)], running),
+      { a:'error', b:'done' });
+    const hidden = content => statuses([call('a', 'send_to_lead', { message:'example' }), result('r1', 'a', content, false),
+      result('r2', 'a', JSON.stringify({ text:'{"ok":true}' }), false)], running);
+    assert.deepEqual(hidden(JSON.stringify({ isError:true, content:'error' })), { a:'error' });
+    assert.deepEqual(hidden('error'), { a:'done' });
+    const withoutId = mark => statuses([command('a', undefined), result('r', undefined, 'error', mark)].map(({ toolUseId, ...row }) =>
+      row.role === 'tool_use' ? { ...row, content:JSON.stringify({ toolName:'exec', input:{ command:'check' } }) } : row), running);
+    assert.deepEqual(withoutId(false), { a:'done' });
+    assert.deepEqual(withoutId(true), { a:'error' });
+
+    const marks = [true, false, undefined], texts = ['ok', 'error', tagged];
+    for (const mark1 of marks) for (const mark2 of marks) for (const text1 of texts) for (const text2 of texts) {
+      for (const order of [['a', 'r1', 'b', 'r2'], ['a', 'b', 'r1', 'r2']]) {
+        const byId = { a:command('a', 'same'), b:command('b', 'same'), r1:result('r1', 'same', text1, mark1), r2:result('r2', 'same', text2, mark2) };
+        const rows = order.map(id => byId[id]);
+        const before = statuses(unmarked(rows), running), after = statuses(rows, running);
+        const relabeled = mark1 === false && mark2 === false && text2 === 'error';
+        assert.deepEqual(after, relabeled ? { a:'done', b:'done' } : before);
+      }
+    }
+  }
+
+  const agent = (id, key) => call(id, 'Agent', { description:'Check '+id }, key);
+  for (const mark of [true, false, undefined]) {
+    assert.deepEqual(statuses([agent('a'), result('r', 'a', 'error', mark)]), { 'agent:a':'completed' });
+    assert.deepEqual(statuses([agent('a'), result('r', 'a', tagged, mark)]), { 'agent:a':'failed' });
+    assert.deepEqual(statuses([result('r', 'missing', 'error', mark)]), { r:'done' });
+  }
+});
+
+test('expanded history shows reported success and failure after refresh and reopen', async t => {
+  globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
+  const {Workspace,TaskTimeline} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#explicit-success-range');
+  const failure = text => '<tool_use_error>'+text+'</tool_use_error>';
+  const cases = ['error', '错误：', '无法打开'].flatMap(text => [
+    [text, false, 'done'], [failure(text), true, 'error'], [text, undefined, 'error'], [failure(text), undefined, 'error'],
+  ]);
+  const at = second => new Date(1767225600000 + second * 1000).toISOString();
+  const details = cases.flatMap(([text, mark], index) => {
+    const saved = { sessionId:'task', toolUseId:'call-'+index };
+    return [{ ...saved, id:'use-'+index, clientId:'c-use-'+index, role:'tool_use', createdAt:at(index * 2),
+      content:{ toolUseId:saved.toolUseId, toolName:'exec', input:{ command:'check '+index } } },
+    { ...saved, id:'result-'+index, clientId:'c-result-'+index, role:'tool_result', createdAt:at(index * 2 + 1), content:text,
+      ...(mark === undefined ? {} : { agentMeta:{ toolResultIsError:mark } }) }];
+  });
+  const expected = Object.fromEntries(cases.map(([, , status], index) => ['use-'+index, status]));
+  const open = async () => {
+    let view, revision = 'one';
+    const ws = new Workspace(value => { view = value; });
+    ws.openWork.clear(); ws.session = { id:'account' }; ws.cache = { write:async () => {} };
+    ws.invoke = async channel => ({
+      'local-db:messages:view':{ version:1, nextCursor:null, hasMore:false, items:[{ type:'work', key:'range', summary:{ key:'range',
+        anchorClientId:details[0].clientId, firstMessageId:details[0].id, lastMessageId:details.at(-1).id, startedAtMs:1767225600000,
+        endedAtMs:1767225660000, isStreaming:false, messageCount:details.length, toolCount:cases.length, revision } }] },
+      'local-db:messages:work-details':{ version:1, messages:structuredClone(details), nextCursor:null, hasMore:false },
+    })[channel];
+    ws.show({ device:'host', task:'task' });
+    ws.timeline = new TaskTimeline(ws, ws.version, 'task');
+    await ws.history(ws.version);
+    const toggle = async () => {
+      ws.toggleWork(view.messages.find(row => row.role === 'work').id);
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    const steps = () => Object.fromEntries(view.messages.filter(row => row.workStep).map(row => [row.id, row.status]));
+    await toggle();
+    assert.deepEqual(steps(), expected);
+    revision = 'two';
+    await ws.timeline.read(false, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(steps(), expected);
+    await toggle();
+    assert.deepEqual(steps(), {});
+    await toggle();
+    assert.deepEqual(steps(), expected);
+  };
+  await open();
+  await open();
+});
+
 test('open nested Agent history without exposing sibling logs or repeating the paired result', async t => {
   globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
   const {Workspace,taskPage,TaskTimeline} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#agent-scope');
@@ -5649,14 +6013,14 @@ test('an online companion call honors microphone permission, mute, owner scope a
   const app=await roomFixture('companion-call-parity',async()=>assert.fail());
   app.show({device:'computer',task:'session',taskCompanion:{id:'bot'},linked:true});
   app.ready=true;
-  let perm='denied', opened=0, stopped=0;const muted=[],operations=[];
+  let perm='denied', opened=0, stopped=0;const muted=[],operations=[],cues=[];
   app.native={callPermission:async()=>perm,callAudio:async options=>{
     opened++;assert.equal(options.sampleRate,16000);assert.ok(options.canStart());
-    return {stop:async()=>{stopped++;},setCaptureMuted:async value=>{muted.push(value);},stopPlayback:async()=>({itemId:null,playedMs:0}),playCue:async()=>{}};
+    return {stop:async()=>{stopped++;},setCaptureMuted:async value=>{muted.push(value);},stopPlayback:async()=>({itemId:null,playedMs:0}),playCue:async kind=>{cues.push(kind);}};
   }};
   app.client={async invoke(peer,{args:[op]},_timeout,opts){
     opts.beforeDispatch();assert.equal(opts.noResultCache,true);assert.equal(peer,'computer');operations.push(op);
-    return {ok:true,result:op.op==='start'?{callId:op.callId,sessionId:'session',inputGeneration:1,modelName:'fixture',voice:'fixture'}:{}};
+    return {ok:true,result:op.op==='start'?{callId:op.callId,sessionId:'session',inputGeneration:1,modelName:'fixture',voice:'fixture',playInteractionSound:opened===0}:{}};
   }};
   await app.beginCompanionCall();assert.equal(app.state.callError,'permission');assert.equal(operations.length,0);
   await app.endCompanionCall();perm='granted';await app.beginCompanionCall();
@@ -5664,7 +6028,69 @@ test('an online companion call honors microphone permission, mute, owner scope a
   assert.equal(operations[0].botId,'bot');assert.equal(operations[0].sessionId,'session');
   await app.muteCompanionCall();assert.ok(muted.includes(true));
   await app.endCompanionCall();assert.equal(stopped,1);assert.equal(operations.at(-1).op,'end');
+  assert.deepEqual(cues,['connected']);
+  await app.beginCompanionCall();
+  assert.equal(app.state.callPhase, 'listening');
+  await app.endCompanionCall();
+  assert.deepEqual(cues,['connected']);
   app.ready=false;await assert.rejects(app.beginCompanionCall());
+});
+
+test('a companion call sends microphone PCM from the native adapter to the computer',async t=>{
+  const systemAbortController=globalThis.AbortController;
+  const capture=new Map();
+  const device=callbacks=>({on:(event,listener)=>callbacks.set(event,listener),start:async()=>{},stop:async()=>{},release:async()=>{},flush:async()=>{}});
+  const streams=[];
+  globalThis.harmonyCallAudio={
+    createAudioCapturer:async({streamInfo})=>{streams.push(streamInfo);return device(capture);},createAudioRenderer:async()=>device(new Map()),
+    AudioSampleFormat:{},AudioEncodingType:{},SourceType:{},StreamUsage:{},AudioDataCallbackResult:{},InterruptType:{},
+  };
+  t.after(()=>{globalThis.AbortController=systemAbortController;delete globalThis.harmonyCallAudio;delete globalThis.harmonyPorts;});
+  const ports={
+    '@ohos.multimedia.audio':'export default globalThis.harmonyCallAudio',
+    '@ohos.abilityAccessCtrl':'export default {createAtManager:()=>({requestPermissionsFromUser:async()=>({authResults:[0]})})}',
+    '@ohos.util':'export default {Base64Helper:class {}}',
+  };
+  const adapter=await build({
+    entryPoints:[fileURLToPath(new URL('../entry/src/main/ets/services/callAudio.js',import.meta.url))],
+    bundle:true,write:false,format:'esm',
+    plugins:[{name:'call-audio-ports',setup(builder){
+      builder.onResolve({filter:/^@ohos\./},args=>({path:args.path,namespace:'port'}));
+      builder.onLoad({filter:/.*/,namespace:'port'},args=>({contents:ports[args.path]}));
+    }}],
+  });
+  const {callAudio,callPermission}=await import('data:text/javascript;base64,'+Buffer.from(adapter.outputFiles[0].text).toString('base64'));
+  const app=await roomFixture('companion-call-uplink',async()=>assert.fail());
+  app.show({device:'computer',task:'session',taskCompanion:{id:'bot'},linked:true});
+  app.ready=true;
+  t.after(()=>app.endCompanionCall());
+  const chunks=[],operations=[];
+  app.native={callPermission,callAudio:options=>callAudio({...options,onChunk:chunk=>{chunks.push(chunk);options.onChunk(chunk);}})};
+  app.client={async invoke(_peer,{args:[op]},_timeout,opts){
+    opts.beforeDispatch();operations.push(op);
+    return {ok:true,result:op.op==='start'?{callId:op.callId,sessionId:'session',inputGeneration:7,modelName:'fixture',voice:'fixture'}:{}};
+  }};
+
+  globalThis.AbortController=undefined;
+  await app.beginCompanionCall();
+  assert.equal(app.state.callError,null);
+  assert.equal(app.state.callPhase,'listening');
+  const spoken=[2560,3200].map((bytes,index)=>new Uint8Array(new Int16Array(bytes/2).fill(1000*(index+1)).buffer));
+  const before=Date.now();
+  for(const pcm of spoken){capture.get('readData')(pcm.buffer);await pause(0);}
+  const after=Date.now();
+
+  const audio=operations.filter(op=>op.op==='audio');
+  assert.deepEqual(audio.map(op=>[op.callId,op.inputGeneration]),audio.map(()=>[operations[0].callId,7]));
+  assert.deepEqual(Buffer.concat(audio.map(op=>Buffer.from(op.pcmBase64,'base64'))),Buffer.concat(spoken));
+  assert.deepEqual(chunks.map(({trace})=>[trace.chunkIndex,trace.sampleRate,trace.durationMs]),
+    [[0,streams[0].samplingRate,80],[1,streams[0].samplingRate,100]]);
+  for(const {trace,timestampSource} of chunks){
+    assert.equal(timestampSource,'delivery');
+    assert.ok(trace.capturedAt>=before && trace.capturedAt<=trace.convertedAt && trace.convertedAt<=after);
+  }
+  await app.endCompanionCall();
+  assert.equal(operations.at(-1).op,'end');
 });
 
 test('backgrounding pauses a companion call and aborts in-flight audio startup',async t=>{
@@ -6404,6 +6830,329 @@ test('provider shares name each computer that failed to load and keep the health
     ['Headless Host', [], false, '当前电脑或任务无法使用此操作'],
   ]);
   assert.deepEqual(calls, Object.keys(replies));
+});
+
+const relayRequire = createRequire(new URL('../../../packages/device-link-relay/package.json', import.meta.url));
+const { tsImport } = relayRequire('tsx/esm/api');
+
+async function connectionFixture(t, ports = {}) {
+  globalThis.harmonyPorts = ports;
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const helpers = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#' + t.name);
+  const app = new helpers.Workspace(() => {}, true);
+  app.id = 'phone';
+  app.cache = { read: async () => null, write: async () => {} };
+  app.session = { id: 'account' };
+  app.available = id => id === 'a' || id === 'b';
+  app.show({ devices: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }, { id: 'offline', offline: true }] });
+  app.client = { isLinkReady: () => true };
+  const { nodeRelayAuthCrypto: relayCrypto } = await tsImport('../../../packages/device-link/src/nodeRelayCrypto.ts', import.meta.url);
+  const auth = await tsImport('../../../packages/device-link/src/selfHostedRelayAuth.ts', import.meta.url);
+  const { buildRelayJoinLink } = await tsImport('../../../packages/device-link/src/selfHostedRelay.ts', import.meta.url);
+  return { app, relayCrypto, buildRelayJoinLink, ...auth };
+}
+
+test('Harmony MCP uses host actions, validates credential changes and confirms a lost reply without replay', async t => {
+  const { app } = await connectionFixture(t);
+  const calls = [];
+  const field = (name, value) => ({ name, value, label: name, kind: 'text', required: true, maxLength: 128 });
+  const action = (id, label, fields = []) => ({ id, label: 'management.' + label, fields, intent: 'edit', expiresAt: Date.now() + 60000 });
+  const server = { id: 'mcp:docs', label: 'Docs', actions: [
+    action('edit', 'actions.edit', [field('url', 'https://docs.example.com/mcp'), field('name', 'Docs'), field('transport', 'http')]),
+    action('token', 'setToken', [field('bearerToken')]), action('remove', 'removeToken'),
+    action('header', 'setHeader', [field('headerName'),field('headerValue')]), action('delete', 'actions.delete'),
+    action('clear', 'removeHeader', [{ ...field('headerName'), options: [{ label: 'X-Project', value: 'X-Project' }] }])
+  ] };
+  const create = { id: 'mcp:create', label: 'Add', actions: [action('new', 'actions.create')] };
+  app.client.invoke = async (host, { channel, args }, unused, opts) => {
+    assert.equal(host, 'a');
+    assert.equal(channel, 'device-link:remote-settings:v1');
+    assert.equal(opts.noResultCache, true);
+    opts.preSend();
+    opts.beforeDispatch();
+    if (args[0].op === 'open') return { ok: true, result: {
+      version: 1, runtimeId: 'rt', ownerGeneration: 2, domains: ['general'], managementV1: true, runtimeKind: 'desktop'
+    } };
+    const command = args[0].command.command;
+    if (command.operation === 'list') return { ok: true, result: { ok: true, management: {
+      kind: 'page', section: 'mcp', offset: command.offset, items: command.offset ? [server] : [create],
+      ...(command.offset ? {} : { nextOffset: 1 })
+    } } };
+    calls.push(command);
+    if (command.actionId === 'token') { opts.onRequestWritten(); throw new Error('timeout'); }
+    return { ok: true, result: { ok: true, management: { kind: 'operation', operationId: command.operationId, phase: 'succeeded' } } };
+  };
+  const page = app.settings.computerSettings();
+  const view = await page.loadMcp('a');
+  assert.equal(view.error, '');
+  assert.equal(view.create, true);
+  assert.deepEqual(view.servers[0].headerNames, ['X-Project']);
+  assert.equal(page.infer('https://docs.example.com/sse').suggestedTransport, 'sse');
+  const id = 'mcp:docs';
+  const input = { name: 'New', url: 'https://new.example.com/mcp', transport: 'http' };
+  assert.equal(await page.changeMcp('edit', id, input), 'mcp.errors.clearCredentialsFirst');
+  assert.equal(await page.changeMcp('create', '', { ...input, url: 'ftp://bad' }), 'mcp.errors.invalidUrl');
+  assert.equal(await page.changeMcp('setHeader', id, { header: 'bad name' }), 'mcp.errors.invalidHeaderName');
+  assert.equal(calls.length, 0);
+  assert.equal(await page.changeMcp('setToken', id, { secret: '  test  ' }), '');
+  assert.deepEqual(calls.map(c => c.operation), ['run', 'status']);
+  assert.equal(calls[0].operationId, calls[1].operationId);
+  assert.deepEqual(calls[0].values, { bearerToken: 'test' });
+  assert.equal(await page.changeMcp('delete', id, {}), 'mcp.errors.changed');
+  for (const [kind, values] of [['create', input], ['setHeader', { headerName: 'X-Project', headerValue: 'Demo' }],
+    ['removeHeader', { headerName: 'X-Project' }], ['removeToken', {}], ['delete', {}]]) {
+    await page.loadMcp('a');
+    assert.equal(await page.changeMcp(kind, id, { ...input, header: 'X-Project', secret: 'Demo' }), '');
+    assert.deepEqual(calls.at(-1).values, values);
+  }
+  await page.loadMcp('a');
+  app.authEpoch++;
+  await assert.rejects(page.changeMcp('delete', id, {}));
+  assert.deepEqual(page.hosts(), []);
+});
+
+test('Harmony global voice applies only confirmed global fields, resolves tier and custom voices, and drops stale hosts', async t => {
+  const { app } = await connectionFixture(t);
+  let late, failed = false;
+  const writes = [];
+  const base = {
+    globalMode: 'realtime', globalRealtimeTier: 'standard', sentencePlayback: true, openingGreeting: true,
+    models: [{ providerId: 'xd', id: 'voice', recommendedTier: 'standard', protocol: 'openai-realtime', protocolLocked: true }],
+    resolvedDefault: { providerId: 'xd', modelId: 'voice', mode: 'realtime', protocol: 'openai-realtime', voice: 'marin' },
+    speechModels: [{ id: 'byok', providerId: 'custom' }]
+  };
+  app.client.invoke = async (host, { channel, args }) => {
+    assert.equal(channel, 'device-link:voice:call');
+    const req = args[0];
+    if (host === 'b') return new Promise(resolve => { late = resolve; });
+    if (req.op === 'get-settings') return { ok: true, result: base };
+    if (req.op === 'get-voices') return { ok: true, result: { voices: [{ id: 'nova', name: 'Nova' }] } };
+    writes.push(req);
+    return { ok: !failed, result: { ...base, ...req } };
+  };
+  const page = app.settings.computerSettings();
+  const old = page.loadVoice('b');
+  const view = await page.loadVoice('a');
+  late({ ok: true, result: { ...base, globalMode: 'speech' } });
+  assert.ok((await old).error);
+  assert.deepEqual(view.switches.map(s => s.key), ['sentencePlayback','openingGreeting']);
+  await page.changeVoice('realtimeSpeed', '1.25');
+  assert.deepEqual(writes.at(-1), { op: 'set-settings', scope: 'global', realtimeTier: 'standard', realtimeTierVoice: { speed: 1.25 } });
+  const speech = view.rows.find(r => r.key === 'speechModel').options.at(-1);
+  assert.equal((await page.changeVoice('speechModel', speech.id)).draft, true);
+  const draft = await page.changeVoice('speechProtocol', 'openai');
+  assert.equal(draft.rows.find(r => r.key === 'speechVoice').options[0].id, 'nova');
+  assert.equal(writes.length, 1);
+  await page.changeVoice('speechVoice', 'nova');
+  assert.deepEqual(writes.at(-1).speechSelection, { mode: 'speech', providerId: 'custom', modelId: 'byok', protocol: 'openai', voice: 'nova' });
+  failed = true;
+  await assert.rejects(page.changeVoice('openingGreeting', 'false'));
+  assert.equal(view.switches[1].enabled, true);
+  failed = false;
+  assert.equal((await page.changeVoice('openingGreeting', 'false')).switches[1].enabled, false);
+  await page.changeVoice('reset', '');
+  assert.equal(writes.at(-1).openingGreeting, null);
+  assert.ok(writes.every(w => w.scope === 'global' && !('botId' in w)));
+  app.client.invoke = async () => ({ ok: true, result: { models: [] } });
+  assert.equal((await page.loadVoice('a')).error, 'callSettings.hostUpgrade');
+});
+
+test('Harmony self-hosted relay pairs against a local server, verifies certificates and isolates routes on cancellation, restore and leave', { timeout: 5000 }, async t => {
+  const stored = new Map();
+  let rejectStorage = false;
+  const { app, relayCrypto, createRelaySigningKey, issueRelayDeviceCert, buildRelayJoinLink, createRelayPairSecret,
+    verifyRelayPairProof } = await connectionFixture(t, {
+    readSession: async key => stored.get(key),
+    saveSession: async (value, key) => {
+      if (rejectStorage) throw new Error('storage');
+      if (value) stored.set(key, value);
+      else stored.delete(key);
+    },
+    relayFetch: (url, init) => fetch(url, { ...init, signal: undefined, redirect: 'error' })
+  });
+  const owner = createRelaySigningKey(relayCrypto);
+  const relayId = crypto.randomUUID();
+  const pairSecret = createRelayPairSecret(relayCrypto);
+  const left = Promise.withResolvers();
+  let cert, unauthorized = 0, deleted = 0, proofValid = false, malformed = true, attempt = 0;
+  const server = createServer(async (req, res) => {
+    const path = req.url.slice('/api/device-link/'.length);
+    const send = value => { res.setHeader('Content-Type','application/json'); res.end(JSON.stringify(value)); };
+    if (req.headers.authorization && req.headers.authorization !== 'CindyRelay fixture') unauthorized++;
+    if (path === 'relay/info') return send({ name: 'Studio', relayId, protocolVersion: 1, features: ['pairing-v1','device-signatures-v1'] });
+    if (path === 'relay/pair') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const { publicKey, proof, deviceId, accountUserId } = JSON.parse(body);
+      proofValid = accountUserId === 'account' && verifyRelayPairProof(relayCrypto, pairSecret, { relayId, deviceId, publicKey, proof });
+      cert = issueRelayDeviceCert(relayCrypto, owner.seed, { relayId, deviceId: malformed ? 'other' : deviceId, publicKey, role: 'member', issuedAt: Date.now() });
+      return send({ requestId: 'id', pollToken: 'poll', verifyCode: '4821' });
+    }
+    if (path.startsWith('relay/pair/id?') && req.headers['x-cindy-relay-poll-token'] === 'poll') {
+      return send({ status: 'approved', credential: 'fixture', cert, deviceId: 'phone' });
+    }
+    if (req.headers.authorization !== 'CindyRelay fixture') unauthorized++;
+    if (path === 'relay/certs') return send({ certs: [cert] });
+    if (path === 'devices') return send({ devices: [] });
+    if (path === 'devices/phone' && req.method === 'DELETE') { deleted++; left.resolve(); return send({ deleted: true }); }
+    res.statusCode = 404;
+    send({});
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const baseUrl = 'http://127.0.0.1:' + server.address().port;
+  const link = buildRelayJoinLink({ app: 'cindycn', baseUrl, code: 'a'.repeat(32), ownerPublicKey: owner.publicKey, pairSecret });
+  const relay = app.settings.relays;
+  app.restartForRelay = () => { attempt++; };
+  const join = (progress = () => {}) => relay.switchTo(link, undefined, progress);
+  assert.equal(relay.preview('bad').error, 'relay.join.invalidLink');
+  assert.equal(relay.preview(link + '&g=' + 'a'.repeat(32) + '&h=' + 'b'.repeat(22)).error, 'relay.join.openOnComputer');
+  assert.equal(await join(), 'relay.errors.ownerMismatch');
+  assert.ok(proofValid);
+  malformed = false;
+  assert.equal(await join(() => relay.cancel()), 'relay.join.cancelled');
+  rejectStorage = true;
+  assert.equal(await join(), 'relay.errors.saveFailed');
+  assert.equal(stored.size + attempt, 0);
+  rejectStorage = false;
+  let code;
+  assert.equal(await join(value => { code = value; }), '');
+  assert.equal(code, '4821');
+  assert.equal(attempt, 1);
+  const config = relay.connection();
+  assert.equal(config.authorizationScheme, 'CindyRelay');
+  assert.equal(await config.getToken(), 'fixture');
+  assert.equal(config.getWsUrl(), baseUrl.replace('http:', 'ws:') + '/api/device-link/ws');
+  assert.equal(config.frameAuth().verify({ src: 'mac', kind: 'push' }), false);
+  assert.deepEqual(await relay.directory(), { devices: [] });
+  assert.equal(JSON.stringify(app.state).includes('fixture'), false);
+  const cache = new Map();
+  const local = { read: k => cache.get(JSON.stringify(k)), write: (k,v) => cache.set(JSON.stringify(k),v) };
+  const k = ['account','a','task','draft'];
+  local.write(k, 'official');
+  const scoped = relay.scopeCache(local);
+  scoped.write(k, 'self-hosted');
+  assert.equal(scoped.read(k), 'self-hosted');
+  assert.equal(local.read(k), 'official');
+  relay.reset('account', true);
+  await assert.rejects(config.getToken());
+  app.session = { id: 'other' };
+  await relay.restore();
+  assert.equal(relay.name(), '');
+  app.session = { id: 'account' };
+  await relay.restore();
+  assert.equal(relay.name(), 'Studio');
+  assert.equal(await relay.switchTo('', undefined, () => {}), '');
+  assert.equal(stored.size, 0);
+  assert.deepEqual(relay.connection(), {});
+  await left.promise;
+  assert.equal(deleted, 1);
+  assert.equal(unauthorized, 0);
+  stored.set('cn.relay.account', { owner: 'account', deviceId: 'other' });
+  await relay.restore();
+  assert.equal(relay.connection().transportAllowed(), false);
+  assert.equal(await relay.connection().getToken(), null);
+  assert.equal(await relay.switchTo('', undefined, () => {}), '');
+  assert.equal(stored.size, 0);
+});
+
+test('Harmony relay account invite opens the repository relay over WebSocket and keeps device media on that relay', { timeout: 15000 }, async t => {
+  const { initializeRelay, startRelayServer, createDeviceCredential } =
+    await tsImport('../../../packages/device-link-relay/src/index.ts', import.meta.url);
+  const dataDir = await mkdtemp(join(tmpdir(), 'harmony-relay-'));
+  const saved = new Map();
+  const connected = Promise.withResolvers();
+  const { app, relayCrypto, createRelaySigningKey, createRelayPairSecret, issueRelayDeviceCert, buildRelayJoinLink, verifyRelayPairProof } =
+    await connectionFixture(t, {
+      saveSession: async (value, key) => saved.set(key, value),
+      readSession: async key => saved.get(key),
+      relayFetch: (url, init) => fetch(url, { ...init, signal: undefined, redirect: 'error' }),
+      createSocket: (url, headers) => {
+        if (!url.startsWith(base) || !headers.authorization.startsWith('CindyRelay ')) throw new Error('Wrong relay');
+        return new WebSocket(url, { headers });
+      }
+    });
+  const owner = createDeviceCredential();
+  const ownerKey = createRelaySigningKey(relayCrypto);
+  const relayId = crypto.randomUUID();
+  const ownerDeviceId = 'desktop';
+  const certFor = (deviceId, publicKey, role) => issueRelayDeviceCert(relayCrypto, ownerKey.seed,
+    { relayId, deviceId, publicKey, role, issuedAt: Date.now() });
+  let relay;
+  t.after(async () => {
+    app.client?.stop();
+    await relay?.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  await initializeRelay({
+    dataDir, relayId, name: 'Local', ownerDeviceId, ownerUserId: app.session.id, ownerDeviceName: 'Desktop',
+    ownerCredentialHash: owner.credentialHash, ownerPublicKey: ownerKey.publicKey,
+    ownerCert: certFor(ownerDeviceId, ownerKey.publicKey, 'owner')
+  });
+  relay = await startRelayServer({ dataDir, port: 0 });
+  const base = relay.localUrl.replace(/^http/, 'ws');
+  const admin = async (path, method, payload) => {
+    const response = await fetch(relay.localUrl + '/api/device-link/relay/admin/' + path, {
+      method, headers: { authorization: 'CindyRelay ' + owner.credential, 'Content-Type': 'application/json' },
+      body: payload && JSON.stringify(payload)
+    });
+    assert.ok(response.ok);
+    return response.json();
+  };
+  const { code } = await admin('join-codes', 'POST');
+  const pairSecret = createRelayPairSecret(relayCrypto);
+  const link = buildRelayJoinLink({ app: 'cindycn', baseUrl: relay.localUrl, code, ownerPublicKey: ownerKey.publicKey, pairSecret });
+  const offer = { name: 'Local', baseUrl: relay.localUrl, relayId, ownerPublicKey: ownerKey.publicKey, ownerDeviceName: 'Desktop',
+    kind: 'server', updatedAt: Date.now() };
+  let board, revision = 0, conflicts = 0;
+  app.companions = { api: async (path, body, method) => {
+    if (method === 'POST') {
+      if (!conflicts++) throw Object.assign(new Error('revision'), { httpStatus: 409, code: 'REVISION_CONFLICT' });
+      assert.equal(body.expectedRevision, revision++);
+      board = structuredClone(body.value);
+      if (board.requests.phone) {
+        board.invites.phone = { link, requestId: board.requests.phone.requestId, relayId, expiresAt: Date.now() + 30000 };
+      }
+      return {};
+    }
+    if (path.endsWith('relay.offers.v1')) return [{ key: 'relay.offers.v1', value: { v: 1, offers: { desktop: offer } } }];
+    return [{ key: 'relay.join.v1', value: board, revision }];
+  } };
+  app.taskHome = false;
+  app.home = null;
+  app.token = async () => null;
+  app.client.stop = () => {};
+  app.changed = state => { if (state.relay === 'online') connected.resolve(); };
+  const api = app.settings.relays;
+  const offers = await api.offers();
+  assert.equal(offers[0].name, 'Local');
+  const waiting = Promise.withResolvers();
+  const joining = api.switchTo('', offers[0], waiting.resolve);
+  const displayed = await Promise.race([waiting.promise, joining.then(error => { throw new Error(error || 'No approval'); })]);
+  const pending = (await admin('pair-requests', 'GET')).requests[0];
+  assert.equal(displayed, pending.verifyCode);
+  assert.equal(pending.platform, 'harmonyos');
+  assert.ok(verifyRelayPairProof(relayCrypto, pairSecret, { ...pending, relayId }));
+  await admin('pair-requests/' + pending.requestId + '/approve', 'POST',
+    { cert: certFor(app.id, pending.publicKey, 'member') });
+  assert.equal(await joining, '');
+  await connected.promise;
+  assert.equal(app.state.relay, 'online');
+  assert.notEqual(app.client.crossAccountConnection(), app.client);
+  assert.equal(board.requests.phone, undefined);
+  assert.equal(board.invites.phone, undefined);
+  assert.equal(revision, 2);
+  assert.equal((await api.directory()).devices.length, 2);
+  assert.equal((await api.directory('PATCH', app.id, 'Harmony')).name, 'Harmony');
+  const media = api.media();
+  const content = 'harmony';
+  const put = await media('put', { size: content.length, ext: 'txt', contentType: 'text/plain' });
+  const upload = await fetch(put.putUrl, { method: 'PUT', body: content, headers: { 'Content-Type': 'text/plain' } });
+  assert.ok(upload.ok);
+  const get = await media('get', { key: put.key });
+  assert.equal(await (await fetch(get.getUrl)).text(), content);
+  api.reset(app.session.id, true);
+  await assert.rejects(media('get', { key: put.key }));
 });
 
 test('settings service handles voice dictionary CRUD, provider shares, gift cards and account deletion', async t => {
@@ -9605,4 +10354,103 @@ test('Harmony schedule create sets notify.desktop from supportsScheduleDesktopNo
     await runCreate(async () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } })),
     { notify: undefined, capTimeout: 4_000, sawCapBeforeCreate: false, createCalled: false, errorCode: 'ACCESS_REVOKED' },
   );
+});
+
+async function heldVoiceWorkspace(t) {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#held-voice-regression');
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'fixture-account' };
+  app.cache = { read: async () => undefined, write: async () => {} };
+  return app;
+}
+
+test('hold-to-send submits one clean transcription and leaves mixed or interrupted input in the composer', async t => {
+  const app = await heldVoiceWorkspace(t);
+  app.beginNew();
+  app.show({ linked: true, device: 'mac' });
+  let done;
+  app.native = { dictation(_context, update, finish) {
+    done = finish;
+    update('录音中');
+    return { finish() {}, cancel() {} };
+  } };
+  const sent = [];
+  const submit = async () => { sent.push(app.state.draft); };
+  const release = async (enabled, text, change = () => {}, error = '') => {
+    assert.equal(app.startHeldVoice(), true);
+    const first = app.finishHeldVoice(enabled, submit);
+    await app.finishHeldVoice(enabled, submit);
+    change();
+    done(text, error);
+    await first;
+  };
+  await release(true, 'one message');
+  assert.deepEqual(sent, ['one message']);
+  await release(true, ' added');
+  assert.equal(app.state.draft, 'one messageadded');
+  app.editDraft('');
+  await release(false, 'draft only');
+  assert.equal(app.state.draft, 'draft only');
+  app.editDraft('');
+  await release(true, 'late text', () => app.editDraft('typed'));
+  assert.equal(app.state.draft, 'typedlate text');
+  app.editDraft('');
+  await release(true, 'partial', undefined, 'interrupted');
+  app.editDraft('');
+  await release(true, '/clear');
+  app.editDraft('');
+  await release(true, 'attachment', () => app.show({ attachments: [{ id: 'file' }] }));
+  app.show({ attachments: [], draft: '' });
+  await release(true, 'late', () => app.cancelVoice());
+  assert.equal(app.state.draft, '');
+  await release(true, 'switched', () => { app.authEpoch++; });
+  assert.equal(app.state.draft, '');
+  assert.deepEqual(sent, ['one message']);
+});
+
+test('hold-to-send waits for release after early recognition and lets cancellation discard only the preview', async t => {
+  const app = await heldVoiceWorkspace(t);
+  app.beginNew();
+  app.show({ linked: true, device: 'mac' });
+  const sent = [];
+  const submit = async () => { sent.push(app.state.draft); };
+  let complete, progress;
+  app.native = { dictation(_context, update, finish) {
+    complete = finish;
+    progress = update;
+    return { finish: () => assert.fail('recognition already ended'), cancel() {} };
+  } };
+  const recognize = text => {
+    assert.equal(app.startHeldVoice(), true);
+    progress('录音中', text);
+    complete(text, '');
+  };
+  recognize('first');
+  assert.equal(app.state.draft, '');
+  assert.equal(app.state.voicePreview, 'first');
+  assert.deepEqual(sent, []);
+  await Promise.all([app.finishHeldVoice(true, submit), app.finishHeldVoice(true, submit)]);
+  assert.deepEqual(sent, ['first']);
+  assert.equal(app.state.voice, '');
+  app.editDraft('existing');
+  recognize(' temporary');
+  app.cancelVoice();
+  await app.finishHeldVoice(true, submit);
+  assert.equal(app.state.draft, 'existing');
+  assert.equal(app.state.voicePreview, '');
+  recognize('extra');
+  await app.finishHeldVoice(true, submit);
+  assert.equal(app.state.draft, 'existingextra');
+  app.editDraft('');
+  recognize('draft');
+  await app.finishHeldVoice(false, submit);
+  assert.equal(app.state.draft, 'draft');
+  app.editDraft('');
+  recognize('interrupted');
+  app.background();
+  await app.finishHeldVoice(true, submit);
+  assert.equal(app.state.draft, '');
+  assert.deepEqual(sent, ['first']);
 });

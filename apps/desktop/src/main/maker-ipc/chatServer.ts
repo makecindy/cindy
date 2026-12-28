@@ -71,7 +71,8 @@ import { randomUUID, createHash } from 'node:crypto';
 import { notificationPreview } from '../notificationPreview.js';
 import { createChatMessageNotifications, selectChatAttentionMessage } from './chatMessageNotifications.js';
 import WebSocket from 'ws';
-import { CHAT_SOCKET_HANDSHAKE_TIMEOUT_MS, chatReconnectDelayMs, watchChatSocketLiveness, type ChatSocketLiveness } from './chatSocketLiveness.js';
+import { createChatReconnectBackoff } from '@cindy/maker-shared/chat-reconnect';
+import { CHAT_SOCKET_HANDSHAKE_TIMEOUT_MS, watchChatSocketLiveness, type ChatSocketLiveness } from './chatSocketLiveness.js';
 import { z } from 'zod';
 import { and, asc, eq, gt } from 'drizzle-orm';
 import { getDbClient } from '../localDb/client/current.js';
@@ -205,7 +206,14 @@ export function splitChatMessageText(text: string, max = CHAT_MESSAGE_TEXT_MAX):
   return pieces;
 }
 type ChatRequestAuthority = Pick<RoomAuthority, 'assertReadable' | 'assertWritable'>;
-type RoomOperation = { authority: ChatRequestAuthority; room?: string; revision: number; checkMembership?: () => void };
+type RoomOperation = {
+  authority: ChatRequestAuthority;
+  room?: string;
+  revision: number;
+  checkMembership?: () => void;
+  pendingSelfLeaveRoom?: string;
+  selfLeaveRoom?: string;
+};
 let membershipRevision = 0;
 const roomOperation = new AsyncLocalStorage<RoomOperation | undefined>();
 
@@ -289,14 +297,20 @@ function createChatServer(
   let savedShadows = JSON.stringify(deps.companionCloud?.homes.persistedShadows() ?? []);
   let connected = false;
   const revokedAt = new Map<string, number>();
+  const kickedAt = new Map<string, number>();
   function checkRoomAccess(write: boolean, room?: string) {
     const operation = roomOperation.getStore();
     if (!operation) return;
+    const isRevoked = (target?: string) => Boolean(
+      target
+      && (revokedAt.get(target) ?? 0) > operation.revision
+      && !(operation.selfLeaveRoom === target && (kickedAt.get(target) ?? 0) <= operation.revision),
+    );
     operation.checkMembership ??= () => {
-      if (operation.room && (revokedAt.get(operation.room) ?? 0) > operation.revision) throw new Error('ROOM_ACCESS_REVOKED');
+      if (isRevoked(operation.room) || isRevoked(operation.selfLeaveRoom)) throw new Error('ROOM_ACCESS_REVOKED');
     };
     operation.checkMembership();
-    if (room && (revokedAt.get(room) ?? 0) > operation.revision) throw new Error('ROOM_ACCESS_REVOKED');
+    if (isRevoked(room)) throw new Error('ROOM_ACCESS_REVOKED');
     operation.authority.assertReadable(operation.room);
     if (room && room !== operation.room) operation.authority.assertReadable(room);
     if (write) operation.authority.assertWritable(room ?? operation.room);
@@ -890,7 +904,7 @@ function createChatServer(
   };
   let socket: WebSocket | undefined;
   let reconnect: ReturnType<typeof setTimeout> | undefined;
-  let reconnectDelay = 500;
+  const reconnectBackoff = createChatReconnectBackoff({ baseMs: 500, maxMs: 15_000 });
   let socketLiveness: ChatSocketLiveness | undefined;
   const groupIdentity = createChatIdentityCache<void>();
   let authRefresh: { promise: Promise<boolean>; background: boolean } | undefined;
@@ -1066,6 +1080,13 @@ function createChatServer(
     const room = /^\/conversations\/([^/?]+)/.exec(route)?.[1];
     const write = method !== 'GET';
     checkRoomAccess(write, room);
+    if (write && room && method === 'POST' && route === `/conversations/${room}/members`
+      && data && typeof data === 'object'
+      && (data as { action?: unknown; actorId?: unknown }).action === 'leave'
+      && (data as { actorId?: unknown }).actorId === selfId) {
+      const operation = roomOperation.getStore();
+      if (operation && operation.pendingSelfLeaveRoom === room) operation.selfLeaveRoom = room;
+    }
     const body = data === undefined ? undefined : JSON.stringify(data);
     return performChatHttpRequest({ url, method, headers, body }).then(async res => {
       if (!current() && !guard?.acceptResponse?.()) throw new Error('OWNER_CHANGED');
@@ -1601,9 +1622,9 @@ function createChatServer(
       ...(host.removeRetiredCompanion ? { onRetiredCopy: handleRetiredCopy } : {}),
       drainActorRegistration: async () => { await groupIdentity.pending()?.catch(() => undefined); },
       onShadowChanged: signalBotProfilesChanged,
-      media: { upload: async (room, source, files, author) => {
+      media: { upload: async (room, source, files, author, assertCurrent) => {
         for (const file of files) if (file.path && (await fsp.stat(file.path)).size > MIRROR_ATTACHMENT_MAX_BYTES) throw new Error('ATTACHMENT_TOO_LARGE');
-        return media.upload(room, source, files, author);
+        return media.upload(room, source, files, author, assertCurrent);
       }, download: (room, mediaId) => media.download(room, mediaId) },
       deleteDisposition: () => companionDeleteDisposition,
       store: { enabled: () => companionStore, transfer: media.companionTransfer } });
@@ -1663,6 +1684,8 @@ function createChatServer(
     }));
     let frames = Promise.resolve();
     let listRetry: ReturnType<typeof setTimeout> | undefined;
+    let readyAt: number | undefined;
+    let listSynced = false;
     interface RoomReset { timer?: ReturnType<typeof setTimeout> }
     const resetRetries = new Map<string, RoomReset>();
     function resetRoom(roomId: string, reset: RoomReset) {
@@ -1712,6 +1735,7 @@ function createChatServer(
         }
         changed('');
         for (const roomId of subscribed) scheduleGroupAttention(roomId);
+        listSynced = true;
       }).catch(error => {
         if (!current() || socket !== ws || ws.readyState !== WebSocket.OPEN) return;
         if (workError(error).status !== 429 && !(error instanceof WorkRequestDeferred)) { ws.close(); return; }
@@ -1730,7 +1754,7 @@ function createChatServer(
           messageReaders.reset(); threadFailures.reset(); othersRead.clear();
           workPolling.reset(!connected);
           for (const cache of histories.values()) cache.reconnect();
-          reconnectDelay = 500; connected = true;
+          readyAt ??= Date.now(); connected = true;
           threads.reset();
           snapshotConnection += 1;
           snapshots.clear();
@@ -1876,7 +1900,9 @@ function createChatServer(
                   ?? (change.data as { action?: unknown } | undefined)?.action;
                 if (typeof change.entityId === 'string' && changeActorId === selfId) {
                   if (['left', 'removed', 'banned'].includes(String(changeState ?? ''))) {
-                    revokedAt.set(change.entityId, ++membershipRevision);
+                    const next = ++membershipRevision;
+                    revokedAt.set(change.entityId, next);
+                    if (changeState !== 'left') kickedAt.set(change.entityId, next);
                     void cleanupDetachedRoom(change.entityId, 'left');
                   } else if (changeState === 'joined' || changeState === 'join') noteRoomTouched(change.entityId);
                 }
@@ -1960,7 +1986,7 @@ function createChatServer(
       } catch { ws.close(); }
     }).catch(() => ws.close()); }));
     ws.on('error', () => roomOperation.exit(() => ws.close()));
-    ws.on('close', () => roomOperation.exit(() => {
+    ws.on('close', (code?: number) => roomOperation.exit(() => {
       liveness?.dispose();
       if (socketLiveness === liveness) socketLiveness = undefined;
       clearTimeout(listRetry);
@@ -1971,8 +1997,7 @@ function createChatServer(
       connected = false;
       workPolling.shortenIdle();
       if (wasConnected) for (const cache of histories.values()) cache.reconnect();
-      reconnect = setTimeout(() => { reconnect = undefined; connect(); }, chatReconnectDelayMs(reconnectDelay));
-      reconnectDelay = Math.min(reconnectDelay * 2, 15000);
+      reconnect = setTimeout(() => { reconnect = undefined; connect(); }, reconnectBackoff.nextDelay({ closeCode: code, healthySince: listSynced ? readyAt : undefined }));
     }));
   }
   function connectivityChanged(): void {
@@ -1981,7 +2006,7 @@ function createChatServer(
     if (reconnect) {
       clearTimeout(reconnect);
       reconnect = undefined;
-      reconnectDelay = 500;
+      reconnectBackoff.reset();
       connect();
       return;
     }
@@ -3389,9 +3414,10 @@ function createChatServer(
       };
     }
   };
-  function presentLocalStartFailures<T extends { executionFailures?: BotGroupExecutionFailureView[] }>(roomId: unknown, detail: T): T {
+  function presentLocalStartFailures<T extends { executionFailures?: BotGroupExecutionFailureView[] }>(roomId: unknown, detail: T, resolvedRoomId?: string): T {
     if (typeof roomId !== 'string' || roomOperation.getStore()?.room !== roomId || !detail.executionFailures?.length) return detail;
-    return { ...detail, executionFailures: executionCore.presentLocalStartFailures(roomId, detail.executionFailures) };
+    const target = resolvedRoomId ?? resolvedGroups.get(roomId) ?? upgradedGroups.get(roomId) ?? roomId;
+    return { ...detail, executionFailures: executionCore.presentLocalStartFailures(target, detail.executionFailures) };
   }
   const invites = createInvitePreview({
     resolveShare: shareId => resolveChatInviteShare(shareId, () => checkRoomAccess(false)),
@@ -3589,6 +3615,9 @@ function createChatServer(
         optimisticReads.forgetRoom(target);
         changed(target); return { listState: personalList.get(target) };
       }
+      const selfLeave = action.type === 'member' && action.action === 'leave' && Boolean(selfId) && action.actorId === selfId;
+      const operation = selfLeave ? roomOperation.getStore() : undefined;
+      if (operation) operation.pendingSelfLeaveRoom = target;
       const managed = await groupManagement.manage(target, action);
       if (action.type === 'read' || action.type === 'notifications') return {};
       if (action.type === 'listJoinRequests') {
@@ -4001,7 +4030,7 @@ function createChatServer(
           else inactiveSummaries.delete(target);
           if (!group.metadataRetryAt && !(options as BotGroupGetOptions | undefined)?.beforeSequence && (options as BotGroupGetOptions | undefined)?.afterSequence === undefined) saveDisplayHistory(target, group);
         }
-        return { ok: true as const, group: presentLocalStartFailures(roomId, group) };
+        return { ok: true as const, group: presentLocalStartFailures(roomId, group, target) };
       }
       catch (error) {
         const failure = chatGroupFailure(error);

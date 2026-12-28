@@ -117,3 +117,53 @@ it.each([false, true])('keeps file reads bounded when a plugin file grows concur
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it('exports a Node plugin with many subdirectories without exhausting open directory descriptors', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'x3-fd-budget-'));
+  const root = path.join(dir, 'node-plugin');
+  fs.mkdirSync(root, { recursive: true });
+  const packageCount = 60;
+  for (let i = 0; i < packageCount; i++) {
+    const nested = path.join(root, 'node_modules', `pkg-${i}`, 'dist', 'esm');
+    fs.mkdirSync(nested, { recursive: true });
+    fs.writeFileSync(path.join(nested, 'index.js'), `export default ${i};`);
+  }
+  const ghost: InstalledGhost = {
+    dir: root,
+    enabled: true,
+    approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+    manifest: {
+      id: 'node-plugin', schemaVersion: 2, kind: 'chip', name: 'Node Plugin', version: '1.0.0',
+      entry: 'node_modules/pkg-0/dist/esm/index.js',
+      node: { entry: 'node_modules/pkg-0/dist/esm/index.js', protocol: 'json-rpc-stdio' },
+    },
+  };
+  const openSync = fs.openSync;
+  const closeSync = fs.closeSync;
+  const tracked = new Set<number>();
+  let maxOpenFds = 0;
+  const maxAllowedFds = 128;
+  const openSpy = vi.spyOn(fs, 'openSync').mockImplementation((...args) => {
+    if (tracked.size >= maxAllowedFds) {
+      throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+    }
+    const fd = openSync(...args);
+    tracked.add(fd);
+    maxOpenFds = Math.max(maxOpenFds, tracked.size);
+    return fd;
+  });
+  const closeSpy = vi.spyOn(fs, 'closeSync').mockImplementation((fd) => {
+    tracked.delete(fd);
+    return closeSync(fd);
+  });
+  try {
+    const result = await snapshotInstalledGhostPackage('node-plugin', { listInstalled: () => [ghost] });
+    expect(result.status).toBe('prepared');
+    expect(maxOpenFds).toBeLessThan(maxAllowedFds);
+    expect(tracked.size).toBe(0);
+  } finally {
+    openSpy.mockRestore();
+    closeSpy.mockRestore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

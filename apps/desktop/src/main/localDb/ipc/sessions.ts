@@ -1,4 +1,5 @@
 import type { SessionModelChoiceCommit } from '../sessionModelChoice.js';
+import { SESSION_RECAP_CHANNEL, parseSessionRecapRequest, type SessionRecapResult } from '../../../shared/sessionRecap.js';
 import { assertTaskNotBusyForArchive } from '../archiveBusyGuard.js';
 import { getRemoteWorkerByProxySession } from '../orcaTeamStore.js';
 import type { AccountRecordPorts } from './accountRecordActionsCore.js';
@@ -30,6 +31,7 @@ import { removeSessionModelInterface } from '../../maker-host/session-model-inte
 import { clearDesktopComposerDraftForLifecycle } from '../../maker-ipc/composerDraftLifecycle.js';
 import { getSilentContinuationTiming, isEndedWriteSuppressed } from '../sessionActiveTurn.js';
 import { isHostAutoContinuePending, noteHostAutoContinueSessionPatch } from '../sessionInterruptionBoot.js';
+import { writePluginSessionImChannel } from '../pluginSessionImChannelCore.js';
 import { writeSessionListActivity } from '../sessionActivityWrite.js';
 import { ensureOpenedProjectGit, openSession } from '../sessionOpening.js';
 import {
@@ -1533,6 +1535,8 @@ export function registerSessionIpc(
     },
   );
 
+  const loadSessionTaskSummary = () => import('../../sessionTaskSummary.js');
+
   ipcMain.handle(
     'local-db:sessions:set-pinned-card-summaries',
     async (event, enabled: unknown): Promise<void> => {
@@ -1540,8 +1544,17 @@ export function registerSessionIpc(
       if (typeof enabled !== 'boolean') {
         throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
       }
-      const m = await import('../../sessionTaskSummary.js');
-      m.setPinnedSectionCardMode(enabled);
+      (await loadSessionTaskSummary()).setPinnedSectionCardMode(enabled);
+    },
+  );
+
+  ipcMain.handle(
+    SESSION_RECAP_CHANNEL,
+    async (event, body: unknown): Promise<SessionRecapResult> => {
+      assertTrustedAppRendererEvent(event);
+      const request = parseSessionRecapRequest(body);
+      if (!request) throwIpcError('INVALID_PARAMS', 'invalid session recap request');
+      return (await loadSessionTaskSummary()).requestSessionRecap(request);
     },
   );
 }
@@ -2744,40 +2757,13 @@ export async function persistPluginSessionImChannelInDb(
   sessionId: string,
   imChannel: string,
 ): Promise<boolean> {
-  const normalized = imChannel.trim();
-  if (!normalized) return false;
+  if (!imChannel.trim()) return false;
   invalidateSessionGetFlight(sessionId);
   const ownerScope = captureOwnerScope();
   try {
-    const db = getDbClient().drizzle;
-    const updated = await db
-      .update(sessions)
-      .set({ imChannel: normalized })
-      .where(
-        and(
-          eq(sessions.id, sessionId),
-          eq(sessions.source, 'plugin'),
-          sql`(sessions.im_channel IS NULL OR trim(sessions.im_channel) = '' OR trim(sessions.im_channel) = 'im')`,
-          sql`COALESCE(trim(sessions.im_channel), '') <> ${normalized}`,
-          sql`NOT EXISTS (
-            SELECT 1 FROM messages m
-            WHERE m.session_id = sessions.id
-              AND m.role = 'user'
-              AND (
-                CASE
-                  WHEN json_valid(m.agent_meta)
-                    AND json_type(m.agent_meta, '$.sourcePlugin.relay.platform') = 'text'
-                    AND trim(json_extract(m.agent_meta, '$.sourcePlugin.relay.platform')) <> ''
-                    THEN 1
-                  ELSE 0
-                END
-              ) = 0
-          )`,
-        ),
-      )
-      .returning({ id: sessions.id });
-    if (updated.length === 0) return false;
-    broadcastSessionPatched(sessionId, { imChannel: normalized }, ownerScope);
+    const written = await writePluginSessionImChannel(getDbClient().drizzle, sessionId, imChannel);
+    if (!written) return false;
+    broadcastSessionPatched(sessionId, { imChannel: written }, ownerScope);
     return true;
   } catch (err) {
     log.warn(

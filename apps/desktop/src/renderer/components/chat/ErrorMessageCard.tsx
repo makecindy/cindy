@@ -1,3 +1,4 @@
+import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
@@ -30,10 +31,10 @@ import {
   redactSensitiveText,
   parseAgentErrorCode,
   parseGeminiInputRateLimit,
-  localizeSubscriptionAccountError,
   localizeUnavailableModelGroup,
 } from '@cindy/maker-shared/error-redaction';
 import { modelSwitchErrorText } from '@/utils/modelSwitchError';
+import { readRemoteModelWindowRefusal } from '@cindy/maker-shared/agent-input-projection';
 import { extractIpcError } from '@/utils/ipcError';
 import { isInvalidEncryptedContentError } from '@/utils/encryptedContentError';
 import { isNetworkishErrorMessage } from '@/utils/networkError';
@@ -149,7 +150,7 @@ export function ErrorMessageCard({
   );
   const accountGuidance = pluginManagedSignIn
     ? t('chat.errorBanner.pluginLoginRequired', { pluginName: pluginManagedSignIn.name })
-    : localizeSubscriptionAccountError(message, t, i18n.resolvedLanguage ?? i18n.language);
+    : localizeSubscriptionSelectionError(message, t, i18n.resolvedLanguage ?? i18n.language);
   const geminiGuidance = parseGeminiInputRateLimit(message) === null ? null :
     t(reason === 'gemini-input-retry-exhausted' ? 'chat.geminiRateLimit.exhausted' : 'chat.geminiRateLimit.title');
   const upstreamStatusError = !isProviderSafetyRefusal ? parseUpstreamStatusError(decoded) : null;
@@ -173,8 +174,12 @@ export function ErrorMessageCard({
   let showRetry = false;
   let explain: NoticeExplainContent | undefined;
   let fallbackText: string;
-  const code = extractIpcError(new Error(message))?.code;
-  if (code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' || code === 'MODEL_CONTEXT_USAGE_UNKNOWN') {
+  const ipc = extractIpcError(new Error(message));
+  const code = ipc?.code;
+  const remoteWindow = readRemoteModelWindowRefusal(ipc?.code === 'PRECONDITION_FAILED' ? ipc.message : message);
+  if (remoteWindow) {
+    fallbackText = t(`chat.errorBanner.${remoteWindow.reason}`);
+  } else if (code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' || code === 'MODEL_CONTEXT_USAGE_UNKNOWN') {
     fallbackText = modelSwitchErrorText(new Error(message), t);
   } else if (isProviderSafetyRefusal) {
     fallbackText = localizeSafetyRefusal(t, decoded, externalProviderName);
@@ -320,9 +325,9 @@ export function ErrorMessageCard({
       details={showRawToggle ? toolLoopFailureDetails ?? message : undefined}
       actions={pluginManagedSignIn ? (
         <PluginEngineSignInAction engineKey={pluginManagedSignIn.key} pluginInstanceId={pluginManagedSignIn.ghostId} />
-      ) : kind === 'reply-error' && requiresDifferentModel(i18nKey) && onReselectFailedModel ? (
+      ) : kind === 'reply-error' && (remoteWindow || requiresDifferentModel(i18nKey)) && onReselectFailedModel ? (
         <Button size="sm" compact type="button" onClick={onReselectFailedModel}>
-          {t('chat.errorBanner.chooseAnotherModel')}
+          {t(remoteWindow ? 'chat.forkRecovery.selectModel' : 'chat.errorBanner.chooseAnotherModel')}
         </Button>
       ) : showRetry && onRetry ? (
         <Button
