@@ -2732,6 +2732,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                       content: persistUserMessage.content,
                       agentMeta: {
                         ...(dispatchRoute ? { dispatchRoute } : {}),
+                        ...(so.literalText === true && !additionalPersistRows.includes(row) ? { literalText: true } : {}),
                         ...(persistUserMessage.botTaskCoordination ? { botTaskCoordinationInput: persistUserMessage.botTaskCoordination } : {}),
                         ...(persistUserMessage.sharedTaskAuthor ? { sharedTaskAuthor: persistUserMessage.sharedTaskAuthor } : {}),
                         ...(so.feishuGuestScope && !additionalPersistRows.includes(row) ? { feishuGuestScope: so.feishuGuestScope } : {}),

@@ -301,6 +301,7 @@ export async function replayContextRecoveryWithPorts(ports: ReplayContextRecover
         {
           signal: recovery?.signal,
           [ACCEPTED_ATTACHMENT_REPLAY]: true,
+          ...(recovery?.literalText === true ? { literalText: true as const } : {}),
           ...(recovery?.sharedTaskAuthor
             ? { [SHARED_TASK_REPLAY_AUTHOR]: recovery.sharedTaskAuthor }
             : {}),

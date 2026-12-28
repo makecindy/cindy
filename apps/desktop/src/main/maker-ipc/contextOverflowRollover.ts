@@ -588,6 +588,7 @@ export interface ContextOverflowRolloverDeps {
     recovery?: {
       signal?: AbortSignal;
       continueFromHistory?: false;
+      literalText?: true;
       sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
     } | {
       signal?: AbortSignal;
@@ -596,6 +597,7 @@ export interface ContextOverflowRolloverDeps {
       sourceUserContent: unknown;
       sourceUserClientId: string;
       sourceCapabilitySelectionText: string;
+      literalText?: true;
       sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
     },
   ): Promise<{ accepted: boolean }>;
@@ -901,6 +903,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             signal,
             continueFromHistory: true,
             piCacheCompatibility: receipt,
+            ...(plan.sourceUserAgentMeta?.literalText === true ? { literalText: true as const } : {}),
             sourceUserContent: plan.sourceUserContent,
             sourceUserClientId: plan.sourceUserClientId,
             sourceCapabilitySelectionText:
@@ -1037,7 +1040,11 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           sourceUserClientId: plan.sourceUserClientId,
           sourceCapabilitySelectionText: typeof sourceText === 'string' ? sourceText : extractPlainText(sourceText),
           ...(guestAuthor ? { sharedTaskAuthor: guestAuthor } : {}),
-        } : { signal, ...(guestAuthor ? { sharedTaskAuthor: guestAuthor } : {}) },
+        } : {
+          signal,
+          ...(plan.sourceUserAgentMeta?.literalText === true ? { literalText: true as const } : {}),
+          ...(guestAuthor ? { sharedTaskAuthor: guestAuthor } : {}),
+        },
       );
       signal?.throwIfAborted();
       if (!replay.accepted) {

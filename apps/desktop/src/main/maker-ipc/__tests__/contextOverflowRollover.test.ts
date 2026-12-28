@@ -1859,6 +1859,20 @@ describe('createContextOverflowRollover', () => {
     return { replayPorts, restoredIntent };
   }
 
+  it.each([true, undefined, 'true'])('restores literal slash intent only from a boolean history flag (%s)', async literalText => {
+    const content = '/compact explain this command';
+    const deps = makeDeps([{ ...msg('user', content, 'accepted'), agentMeta: { literalText } }], 'cc');
+    const { replayPorts } = recoveryReplayPorts(vi.fn());
+    const rollover = createContextOverflowRollover({ ...deps, replayUserMessage: (...args) =>
+      replayContextRecoveryWithPorts(replayPorts as unknown as ReplayContextRecoveryPorts, ...args) });
+    expect(rollover.claim('s1')).toBe('claimed');
+    await expect(rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).resolves.toBe(true);
+    const [, wire, , options] = replayPorts.sendToAgentAcceptedUnlocked.mock.calls[0]!;
+    expect(wire).toEqual(persistedUserContentToWireMessage(content));
+    if (literalText === true) expect(options).toMatchObject({ literalText: true });
+    else expect(options).not.toHaveProperty('literalText');
+  });
+
   it.each([[11, true], [10, false], [9, false]] as const)(
     'checks the full replay boundary for a same-millisecond source with rowid %i', async (rowid, allowed) => {
       const messages = [{ ...msg('user', 'Retained request.', 'receipt'), createdAt: 20, rowid }];
@@ -2135,7 +2149,7 @@ describe('createContextOverflowRollover', () => {
 
     it('replays accepted Pi history with a cleaned image after a provider compatibility repair', async () => {
       const source = JSON.stringify({ text: 'retained text', images: [{ url: 'cindy-media://blobs/' + 'd'.repeat(64) + '.png' }] });
-      const deps = makePiDeps([msg('user', source, 'accepted', 1)]);
+      const deps = makePiDeps([{ ...msg('user', source, 'accepted', 1), agentMeta: { literalText: true } }]);
       const engine = vi.fn();
       const { replayPorts, restoredIntent } = recoveryReplayPorts(engine, true);
       const rollover = createContextOverflowRollover({ ...deps, replayUserMessage: (...args) =>
@@ -2145,6 +2159,7 @@ describe('createContextOverflowRollover', () => {
       expect(engine).toHaveBeenCalledExactlyOnceWith({ type: 'user', content: [{ type: 'text', text: 'retained text' }] });
       expect(replayPorts.restoreAutoReviewUserIntent).toHaveBeenCalledExactlyOnceWith([], { clientId: 'accepted', content: source });
       expect(replayPorts.sendToAgentAcceptedUnlocked.mock.calls[0][3]).toMatchObject({
+        literalText: true,
         [replayPorts.PI_CACHE_RECOVERY_EXPECTATION]: receipt.piCacheCompatibility, retryUserClientId: 'accepted',
         [replayPorts.INHERITED_CAPABILITY_SELECTION]: 'retained text', [replayPorts.AUTO_REVIEW_USER_INTENT]: restoredIntent,
         [replayPorts.AUTO_REVIEW_SOURCE_CONTENT]: 'retained text',
