@@ -1659,7 +1659,6 @@ describe('interaction shared model', () => {
     ['patch', { path: '/a.ts', patch: '+one', input: '+two' }, '/a.ts\n+one\n+two'],
     ['apply_patch', { path: '/a.ts', patch: ['+one'] }, '/a.ts\n[\n  "+one"\n]'],
     ['apply_patch', { path: '/a.ts', patch: '+one', cwd: '/repo' }, '/a.ts\n{"cwd":"/repo"}\n+one'],
-    ['apply_patch', { changes: [{ path: '/b.ts', kind: 'delete' }], patch: '+one' }, 'delete /b.ts\n+one'],
   ])('shows the whole patch of %s %j as a file change', (toolName, input, preview) => {
     expect(describePermissionAction(toolName, input)).toEqual({ kind: 'file-write', preview });
     const request = { kind: 'permission', requestId: 'req-1', toolName, input };

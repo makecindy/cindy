@@ -1127,6 +1127,7 @@ export interface PermissionActionSummary {
   device?: string;
   preview: string;
   files?: PermissionFileChange[];
+  patch?: string;
 }
 
 const PERMISSION_CODE_MAX = 20_000;
@@ -1336,7 +1337,7 @@ export function describePermissionAction(toolName: string, input: Record<string,
     if (changes.length) {
       const files = [...filePaths(input).filter((path) => !changes.some((change) => change.path === path)).map((path) => ({ path })), ...changes];
       const preview = fileChangesPreview(files);
-      return patch ? { kind, preview: `${preview}\n${patch}` } : { kind, preview, files };
+      return patch ? { kind, preview: `${preview}\n${patch}`, files, patch } : { kind, preview, files };
     }
     if (direct) return { kind, preview: patch ? `${direct}\n${patch}` : direct };
   }
