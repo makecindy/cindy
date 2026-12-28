@@ -1638,6 +1638,17 @@ describe('cindy-bridge extension source', () => {
             command: `cd ${nestedDir} <ordinary-link.txt && cat <${nestedOrdinaryReadName}`,
           }),
         )).toEqual([]);
+        for (const command of [
+          `echo $'\\''; cat <${secretLink} #'`,
+          `echo $'\\'; cat <${secretLink} #'`,
+          `echo $$'\\''; cat <${secretLink} #'`,
+          `echo $$'\\'; cat <${secretLink} #'`,
+        ]) {
+          expect(context.bashInputReadEvidence?.({ command }), command)
+            .toEqual({ targets: [secretLink], unresolved: false });
+        }
+        expect(context.bashInputReadEvidence?.({ command: "echo $'it\\'s'; cat notes.txt" }))
+          .toEqual({ targets: [], unresolved: false });
         const readWriteSecretCommand = `cat 3<>${secretLink}`;
         expect(context.parseShellInputRedirections?.(readWriteSecretCommand)).toEqual({
           command: readWriteSecretCommand,
@@ -2707,6 +2718,32 @@ describe('cindy-bridge extension source', () => {
     expect(await prepare(payload, { ...model, api: 'openai-responses' })).toEqual(payload);
   });
 
+  it('disables incompatible Luna Chat reasoning for uppercase and dot-prefixed model IDs', async () => {
+    const live = await loadRejectedRequestHooks();
+    const base = {
+      messages: [{ role: 'user', content: 'hello' }],
+      tools: [{ type: 'function', function: { name: 'lookup' } }],
+      reasoning_effort: 'max',
+    };
+    const prepare = (request: object, id: string) =>
+      live.fire('before_provider_request', { payload: request }, {
+        model: { api: 'openai-completions', provider: 'custom', id },
+        ui: { notify: vi.fn() },
+      });
+    for (const id of [
+      'GPT-6-Luna',
+      'openai/GPT-6-Luna[1m]',
+      'openai.gpt-6-luna',
+      'us.openai.gpt-6-luna',
+      'global.openai.gpt-6-luna',
+    ]) {
+      expect(await prepare({ ...base, model: id }, id)).toEqual({ ...base, model: id, reasoning_effort: 'none' });
+      expect(await prepare({ ...base, model: undefined }, id)).toEqual({ ...base, model: undefined, reasoning_effort: 'none' });
+    }
+    expect(await prepare({ ...base, model: 'my-gpt-6-luna' }, 'my-gpt-6-luna'))
+      .toEqual({ ...base, model: 'my-gpt-6-luna', reasoning_effort: 'max' });
+  });
+
   it('repairs Google thoughtSignature and merges adjacent turns in before_provider_request after context filtering (pi#12150)', async () => {
     const live = await loadRejectedRequestHooks();
     const validation = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
@@ -3196,6 +3233,8 @@ describe('cindy-bridge extension source', () => {
       "printf '%s\\0' 'pi remove npm:context-mode' | parallel",
       'find . -exec env -u PI_CODING_AGENT_DIR pi install npm:context-mode +',
       'echo safe && pi install npm:context-mode',
+      "echo $'\\''; pi install npm:context-mode #'",
+      "echo $'\\'; pi install npm:context-mode #'",
     ];
     for (const command of commands) {
       expect(mutatesPiPackages({ command }), command).toBe(true);

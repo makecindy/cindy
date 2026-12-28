@@ -464,6 +464,48 @@ describe('collectMenubarInputs', () => {
   });
 
   it.each([
+    { baseAccount: 'absent', expected: ['w•••k@example.test'] },
+    { baseAccount: 'paused', expected: ['w•••k@example.test'] },
+    { baseAccount: 'ready', expected: ['b•••a', 'w•••k@example.test'] },
+  ])('keeps the renamed engine email out of generated split brands (base account $baseAccount)', async ({ baseAccount, expected }) => {
+    const chosen = 'work@example.test';
+    const base = {
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy',
+      name: chosen, declaredName: 'Antigravity', reportsUsage: true as const, availability: { state: 'available' as const },
+      models: [], permissionModes: [], defaultPermissionMode: 'ask' as const,
+      accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+    };
+    const split = {
+      ...base, key: base.key + '~abcdefgh', providerId: base.providerId + '~abcdefgh', accountProviderOf: base.key,
+      name: 'Antigravity · bra@example.test', declaredName: undefined,
+    };
+    const raw = (key: string) => rawMainString(key, 'en');
+    const collected = await collectMenubarInputs(deps({
+      listProviders: async () => [],
+      listPluginEngines: () => [base, split],
+      readPluginEnginePool: async id => ({
+        providerId: id, configured: true, strategy: 'rotate',
+        accounts: id === base.providerId && baseAccount === 'absent' ? [] : [{
+          id: id === base.providerId ? 'default' : 'bravo', identity: id === base.providerId ? 'ada@example.test' : 'bra@example.test',
+          paused: id === base.providerId && baseAccount === 'paused', running: 0, status: 'ready', limit: 1, weight: 1, directory: '',
+          usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent: 70, resetsAt: NOW + 86_400_000 }] } },
+        }],
+      }),
+    }));
+    const view = buildMenubarView({
+      ...collected,
+      nowMs: NOW, locale: 'en', moneySymbol: '$',
+      settings: { ...DEFAULT_MENUBAR_SETTINGS, privacy: true },
+      harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+      t: createMenubarTranslate('en', raw),
+    });
+    const shown = JSON.stringify({ view, widget: buildUsageWidgetSnapshot(view, NOW, raw) });
+    expect(view.sources.map(source => source.name).sort()).toEqual(expected);
+    expect(shown).not.toContain(chosen);
+  });
+
+  it.each([
     { pluginName: 'Antigravity', login: 'ada@example.test', declaredSuffix: 'ada@example.test', mismatchedLive: null },
     { pluginName: 'Acme · Pro', login: 'ada@example.test', declaredSuffix: 'ada@example.test', mismatchedLive: null },
     { pluginName: 'Acme · Pro', login: 'ada@example.test', declaredSuffix: 'Actual Person', mismatchedLive: 'Actual Person' },
@@ -1485,6 +1527,58 @@ describe('collectMenubarInputs', () => {
     piFailure = 'PERMISSION_DENIED';
     const denied = retainRemoteSubscriptions(retained.seen, await readRemoteSubscriptions(peer), NOW + 2000);
     expect(denied.sources).toMatchObject([{ routingAgent: 'claude-code' }]);
+  });
+
+  it.each(['kimi', 'opencode-go'] as const)('retains %s cards through stale readings and transient failures until retention expires', async plan => {
+    const kimi = plan === 'kimi';
+    const offered = provider({
+      id: 'peer-plan', remoteInvocationEnabled: true, auth: { method: 'apiKey' },
+      agents: ['claude-code', 'pi'], models: { 'claude-code': [], pi: [] },
+      [kimi ? 'kimiCodingUsageAgents' : 'opencodeGoUsageAgents']: ['claude-code', 'pi'],
+    } as never);
+    const reset = NOW + 60000;
+    type Mode = 'ready' | 'stale' | 'network' | 'updating' | 'auth' | 'no-credentials' | 'unsupported';
+    let mode: Mode = 'ready';
+    const readyResult = {
+      status: 'ready', stale: false, snapshot: kimi ? {
+        kind: 'kimi-coding-quota', fetchedAt: NOW, windows: [{ id: 'limit_7d', usedPercent: 42, resetsAt: reset }],
+      } : {
+        kind: 'opencode-go-quota', fetchedAt: NOW, windows: [{ id: 'weekly', usedPercent: 42, limited: false, resetsAt: reset }],
+      },
+    };
+    const invoke = vi.fn<RemoteSubscriptionDeps['invoke']>(async () => {
+      if (mode === 'ready') return { ok: true, result: readyResult };
+      if (mode === 'stale') return { ok: true, result: { ...readyResult, stale: true } };
+      if (mode === 'auth' || mode === 'no-credentials' || mode === 'network' || mode === 'updating') {
+        return { ok: true, result: { status: 'unavailable', error: mode } };
+      }
+      return { ok: true, result: { status: 'unsupported' } };
+    });
+    const peer = remoteDeps(invoke, [offered], 'unrelated');
+    const first = retainRemoteSubscriptions(new Map(), await readRemoteSubscriptions(peer), NOW);
+    const expectedIds = first.sources.map((source) => source.id).sort();
+    expect(expectedIds).toHaveLength(2);
+    expect(distinctRemoteSubscriptions([], first.sources).map((source) => source.id)).toEqual(['remote:peer:peer-plan']);
+
+    for (const failure of ['stale', 'network', 'updating'] as const) {
+      mode = failure;
+      const read = await readRemoteSubscriptions(peer);
+      expect(read.incomplete).toBe(true);
+      expect([...read.failed].sort()).toEqual(expectedIds);
+      const retained = retainRemoteSubscriptions(first.seen, read, NOW + 1000);
+      expect(retained.sources.map((source) => source.id).sort()).toEqual(expectedIds);
+      expect(retained.sources.every((source) => source.lastSeenAtMs === NOW)).toBe(true);
+      expect(distinctRemoteSubscriptions([], retained.sources).map((source) => source.id)).toEqual(['remote:peer:peer-plan']);
+      expect(retainRemoteSubscriptions(retained.seen, read, NOW + REMOTE_RETAIN_MS).sources).toEqual([]);
+    }
+
+    for (const permanent of ['auth', 'no-credentials', 'unsupported'] as const) {
+      mode = permanent;
+      const read = await readRemoteSubscriptions(peer);
+      expect(read.incomplete).toBe(false);
+      expect(read.failed.size).toBe(0);
+      expect(retainRemoteSubscriptions(first.seen, read, NOW + 1000).sources).toEqual([]);
+    }
   });
 
   it('reads GLM windows only for an offered same-account connection', async () => {

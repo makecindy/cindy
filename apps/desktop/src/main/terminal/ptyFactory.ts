@@ -414,3 +414,26 @@ export function releaseWindowsPtyOnDispose(pty: IPty): void {
   }
   releaseWindowsConptyResources(pty);
 }
+
+export type CommandPtySpawn = (
+  ...args: Parameters<PtySpawnFn>
+) => Pick<IPty, 'pid' | 'onData' | 'onExit' | 'kill'>;
+
+export const spawnCommandPty: CommandPtySpawn = (command, args, options) => {
+  if (process.platform !== 'win32') return defaultPtySpawn(command, args, options);
+  const pty = defaultPtySpawn(command, args, { ...options, useConptyDll: true });
+  releaseWindowsPtyOnExit(pty);
+  let stopped = false;
+  pty.onExit(() => { stopped = true; });
+  return {
+    get pid() { return pty.pid; },
+    onData: pty.onData,
+    onExit: pty.onExit,
+    kill() {
+      if (stopped) return;
+      killWindowsPty(pty, { emitExit: true });
+      stopped = true;
+      releaseWindowsPtyOnDispose(pty);
+    },
+  };
+};

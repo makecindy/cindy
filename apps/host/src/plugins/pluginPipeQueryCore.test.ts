@@ -4043,6 +4043,7 @@ async function runSignedTask(t: TestContext, requested: string, restart?: Restar
           events.push(String(patch.permissionMode));
         },
         async syncBotLinkedLanePermissions() {},
+        onBotPermissionChanged() {},
         markRemoteSettingPersistedInsideHandler() { assert.fail(); },
       }, key, next, remote),
     });
