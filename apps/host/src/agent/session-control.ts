@@ -349,8 +349,13 @@ export function createHostSessionControl(ports: {
       check();
       const liveQueue = () => ports.input.profileHoldReason()
         ? null : coordinator().getQueueInspectionIfRestored(id);
+      const queueStall = await readVisibleSessionQueueBlock(
+        () => ports.input.profileHoldReason() ? undefined : coordinator().getQueueStall?.(id),
+        () => getSessionRowSnapshotStrict(id),
+      );
+      check();
       const live = liveQueue();
-      if (live) return { ok: true as const, messages: live };
+      if (live) return { ok: true as const, messages: live, ...(queueStall && { queueStall }) };
       const [{ items }, row] = await Promise.all([
         loadAgentInputQueueSnapshotState(id, { repair: false }),
         getSessionRowSnapshotStrict(id),

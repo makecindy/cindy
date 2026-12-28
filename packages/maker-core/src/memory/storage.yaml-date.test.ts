@@ -47,7 +47,7 @@ describe('memory files with unquoted YAML dates', () => {
     await fs.writeFile(path.join(dir, filename), `---js\n${fields}\n---\nshippedkeyword\n`, 'utf8');
     for (let attempt = 0; attempt < 2; attempt += 1) {
       expect((await store.list()).map((record) => record.filename)).toEqual([neighbor]);
-      await expect(store.read(filename)).rejects.toThrow('Unsupported frontmatter language');
+      await expect(store.read(filename)).rejects.toMatchObject({ code: 'invalid-frontmatter' });
     }
   });
 

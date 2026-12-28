@@ -158,6 +158,11 @@ export async function runHostDatabaseScan(
       const timeout = setTimeout(() => stop(createIpcError('DB_SCAN_TIMEOUT', 'Database scan timed out')), 5 * 60_000);
       child.on('error', () => stop(failed));
       child.on('message', (message: 'ready' | 'reading' | { row?: ScanAggregateRow; code?: string }) => {
+        if (sent && message && typeof message === 'object' && isSqliteCorruption(message)) {
+          try { reportCorruption(); } catch { return stop(failed); }
+          stop(failed);
+          return;
+        }
         if (!current()) return;
         if (message === 'ready' && !sent) {
           sent = true;
@@ -172,10 +177,7 @@ export async function runHostDatabaseScan(
           reading = true;
           phase.publish({ phase: 'reading', pid: child.pid });
         } else if (sent && message && typeof message === 'object' && !row) {
-          if (isSqliteCorruption(message)) {
-            try { reportCorruption(); } catch { return stop(failed); }
-            stop(failed);
-          } else if (reading && valid(message.row)) row = message.row;
+          if (reading && valid(message.row)) row = message.row;
           else stop(failed);
         } else stop(failed);
       });

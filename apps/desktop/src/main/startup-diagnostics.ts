@@ -672,7 +672,8 @@ export function formatAbnormalExitDiagnosis(
     `${beatIntervalSec !== null ? `, heartbeat interval ${beatIntervalSec}s` : ''}) — ` +
     `no graceful shutdown was recorded; ` +
     `likely native crash, external kill, or main-process hang. ` +
-    `If lastHeartbeatAt is much earlier than the disappearance time, the main event loop was hung. ` +
+    `A heartbeat gap alone cannot confirm a hang. Check this PID's logs after lastHeartbeatAt for ` +
+    `"failed to persist run marker" and compare nearby [memory-usage] eventLoopDelayP99Ms and eventLoopDelayMaxMs samples. ` +
     evidenceHint
   );
 }

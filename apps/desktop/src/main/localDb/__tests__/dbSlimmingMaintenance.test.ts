@@ -1827,6 +1827,65 @@ describe('runDbSlimmingMaintenance', () => {
     expect(readDbSlimmingRequest(tmpDir)).toBeNull();
   });
 
+  it.each([false, true])('resumes a verified rollback when the displaced corrupt replacement is empty (default backup=%s)', async (backupEnabled) => {
+    const source = backupEnabled ? `${dbFilePath}.slimming-backup` : `${dbFilePath}.slimming-${REQUEST_ID}.rollback`;
+    const previous = `${source}.${REQUEST_ID}.previous`;
+    const work = `${dbFilePath}.slimming-${REQUEST_ID}.work`;
+    const displaced = `${work}.displaced`;
+    createMarkerDatabase(source, 'original');
+    if (backupEnabled) createMarkerDatabase(previous, 'older backup');
+    fs.writeFileSync(dbFilePath, '');
+    const pending = request({ phase: 'replacement-installed', backupEnabled });
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const rename = fs.renameSync.bind(fs);
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(from) === displaced && String(to) === work) {
+        throw Object.assign(new Error('locked'), { code: 'EPERM' });
+      }
+      return rename(from, to);
+    });
+
+    const first = await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir,
+      dbFilePath,
+      ownerId: pending.ownerId,
+      leaseKind: 'writer',
+      loadVectorExtension: () => false,
+      runMaintenance: runDbSlimmingMaintenance,
+      log,
+    });
+    renameSpy.mockRestore();
+
+    expect(first.originalDatabaseReady).toBe(false);
+    expect(readMarker(dbFilePath)).toBe('original');
+    expect(fs.lstatSync(displaced, { bigint: true }).size).toBe(0n);
+    const durable = readDbSlimmingRequest(tmpDir)!;
+    expect(durable.displacedRollbackVerified).toBe(true);
+
+    const second = await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir,
+      dbFilePath,
+      ownerId: pending.ownerId,
+      leaseKind: 'writer',
+      loadVectorExtension: () => false,
+      runMaintenance: runDbSlimmingMaintenance,
+      log,
+    });
+
+    expect(second).toMatchObject({
+      handled: true,
+      originalDatabaseReady: true,
+      result: { status: 'failed', reason: 'cleanup-failed', originalDatabaseRestored: true },
+    });
+    expect(readMarker(dbFilePath)).toBe('original');
+    if (backupEnabled) expect(readMarker(source)).toBe('older backup');
+    else expect(fs.existsSync(source)).toBe(false);
+    expect(fs.existsSync(previous)).toBe(false);
+    expect(fs.existsSync(displaced)).toBe(false);
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+  });
+
   it.each([true, false])('retains a different checkpointed database after rollback rename fails (source installed=%s)', async (sourceInstalled) => {
     createMarkerDatabase(dbFilePath, 'unique checkpointed data');
     const pending = request();
