@@ -904,7 +904,7 @@
       "detailNote": "Der Agent läuft auf dem Computer von {{name}} oder einem anderen von {{name}} bereitgestellten Computer und nutzt die Anmeldung und das Kontingent dieser Person. Chatinhalte und Dateien, die der Agent liest, werden über den Computer von {{name}} übertragen und auf dem Computer gespeichert, auf dem die Aufgabe läuft. Wähle den Anbieter in der Modellliste aus, wenn du eine Aufgabe startest, um ihn zu nutzen.",
       "credentialConsent": {
         "label": "{{name}} vertrauen",
-        "description": "Wenn aktiviert, fragen Aufgaben, die diese Freigabe nutzen, nicht mehr nach, bevor sie Schlüssel oder andere sensible Informationen lesen – genau wie bei deinen eigenen Anbietern. Gilt nur für diesen Computer.",
+        "description": "Wenn aktiviert, fragen Aufgaben, die diese Freigabe nutzen, nicht mehr nach, bevor sie Schlüssel oder andere sensible Informationen lesen, und normale Projekte dürfen den lokalen Projektspeicher nutzen (ohne persönliche oder projektübergreifende Erinnerungen). Gilt nur für diesen Computer.",
         "ariaLabel": "{{name}} ({{provider}}) vertrauen",
         "writeFailed": "Vertrauenseinstellung konnte nicht gespeichert werden"
       },
@@ -11760,6 +11760,8 @@
         "managingDeviceCaption": "Fernverwaltung",
         "managingCloudCaption": "Verwaltung von Cloud Cindy",
         "managingDescription": "Änderungen werden auf diesem Computer gespeichert.",
+        "accountReconnect": "Konto muss möglicherweise auf {{device}} erneut verbunden werden",
+        "accountReconnectInSource": "Konto muss möglicherweise auf {{device}} in dem Plugin erneut verbunden werden, das es bereitstellt",
         "viewingTarget": "Auf {{device}} installiert",
         "unsupported": "Die Cindy-Version auf {{device}} unterstützt noch keine Fernverwaltung. Hier siehst du die installierten Plugins. Um Plugins zu installieren, zu aktualisieren, zu deinstallieren, zu aktivieren, zu deaktivieren oder zu konfigurieren und Projekteinstellungen zu verwalten, aktualisiere Cindy auf dem Zielcomputer.",
         "refresh": "Plugins aktualisieren",
@@ -19738,7 +19740,7 @@
       "sessionApprovalHint": "Überspringt weitere Bestätigungen für Zugangsdaten in dieser Aufgabe. Bei Wechsel des Berechtigungs- oder Planmodus oder nach dem Beenden von Cindy ist erneut eine Bestätigung erforderlich.",
       "trustHint": "{{name}} vertrauen, um nicht jedes Mal zu fragen",
       "trustHintWithProvider": "{{name}} ({{provider}}) vertrauen, um nicht jedes Mal zu fragen",
-      "trustScope": "Gilt nur für diese Freigabe auf diesem Computer. Jederzeit unter „Einstellungen → Anbieter“ änderbar.",
+      "trustScope": "Erlaubt diesem Projekt auch den lokalen Projektspeicher (ohne persönliche Erinnerungen). Gilt nur für diese Freigabe auf diesem Computer; jederzeit unter „Einstellungen → Anbieter“ änderbar.",
       "trustAction": "Vertrauen & erlauben"
     },
     "mediaDownload": {
@@ -20226,6 +20228,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Originaltext Verwenden",
     "rateLimited": "Zu viele Sprachanfragen. Warte kurz und versuche es erneut.",
+    "localModelUnavailable": "Das Erkennungsmodell auf diesem Computer ist nicht verfügbar. Lade es in den Spracheinstellungen erneut herunter oder deaktiviere „Immer auf diesem Computer erkennen“.",
     "status": {
       "listening": "Spracheingabe",
       "submitting": "Wird abgeschlossen",
@@ -26132,6 +26135,11 @@
     "noEvents": "Noch keine Ereignisse. Erstelle eine Aufgabe und sende eine Nachricht, um den Stream zu sehen."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "Für diesen Schritt liegt keine Anfrage von dir vor.",
+      "guestNoRequest": "Jemand anderes hat das gestartet, und in der Nachricht steht nicht, was zu tun ist.",
+      "guestMemory": "Jemand anderes möchte deine gespeicherten Erinnerungen lesen oder ändern."
+    },
     "toasts": {
       "googleConnected": "Google verbunden",
       "codexConnected": "ChatGPT-Konto verbunden",

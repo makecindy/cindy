@@ -4,7 +4,10 @@ import {
   type VoiceConversationDictationCoordinator,
 } from '../voice-conversation/index.js';
 import { hasVoiceConversationLease } from '../voice-conversation/lease.js';
-import { VOICE_CONVERSATION_ACTIVE_MESSAGE } from '../../shared/voiceInputErrors.js';
+import {
+  VOICE_CONVERSATION_ACTIVE_MESSAGE,
+  VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE,
+} from '../../shared/voiceInputErrors.js';
 import { app, ipcMain, shell, systemPreferences, type WebContents } from 'electron';
 import fs from 'node:fs/promises';
 
@@ -266,7 +269,8 @@ type VoiceInputReadiness = {
     | 'custom-asr-config-missing'
     | 'custom-asr-key-missing'
     | 'custom-asr-provider-unavailable'
-    | 'codex-realtime-unsupported';
+    | 'codex-realtime-unsupported'
+    | 'local-asr-model-unavailable';
 };
 
 type VoiceInputRefinerReadiness = {
@@ -1387,7 +1391,7 @@ async function prewarmManagedVoiceInputOnPress(options?: {
   if (disableRealtimePreconnect || connectingDictationProviders > 0) return;
   if (isVoiceInputByokMode() || !isCindyVoiceServiceReady()) return;
   const offlineMode = resolveOfflineVoiceInputMode();
-  if (offlineMode === 'always') return;
+  if (offlineMode === 'always' || offlineMode === 'blocked') return;
   if (!canSuspendVoiceConversationForDictation() || activeByWebContentsId.size > 0) return;
 
   const ownerScopeKey = activeOwnerScopeKey();
@@ -1396,6 +1400,11 @@ async function prewarmManagedVoiceInputOnPress(options?: {
   const canRefine = (options?.refinementEnabled ?? storedSettings.refinementEnabled) !== false;
   const generation = ++pressPrewarmGeneration;
   const cloudAsrChain = await resolveStartableAsrChain();
+  const modeAfterAsrResolution = resolveOfflineVoiceInputMode();
+  if (modeAfterAsrResolution === 'always' || modeAfterAsrResolution === 'blocked') {
+    discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed');
+    return;
+  }
   if (generation !== pressPrewarmGeneration || cloudAsrChain.length === 0) return;
   const parallelSherpaAvailable = offlineMode === 'fallback'
     && typeof getLocalAsrService().getEngine === 'function';
@@ -1539,6 +1548,7 @@ export async function prewarmVoiceInputProvider(options?: {
     });
     return;
   }
+  if (offlineMode === 'blocked') return;
   if (process.platform === 'darwin') {
     const localeContext = resolveDesktopSpeechLocaleContext(
       options?.sourceLanguage ?? voiceInputDataStore.getSettings().language,
@@ -1581,6 +1591,8 @@ export async function prewarmVoiceInputProvider(options?: {
       });
     }
   }
+  const modeAfterRefinerResolution = resolveOfflineVoiceInputMode();
+  if (modeAfterRefinerResolution === 'always' || modeAfterRefinerResolution === 'blocked') return;
   const asrLanguageHint = resolveAsrLanguageHint(sourceLanguage);
   const providerLanguageKey = `${provider}:${asrLanguageHint ?? 'auto'}`;
   const prewarmKey = `${providerLanguageKey}:refine-${refinementEnabled ? `${refinerProfile.id}:${refinerProfile.model}` : 'off'}`;
@@ -1608,6 +1620,8 @@ export async function prewarmVoiceInputProvider(options?: {
         ? prewarmVoiceInputRefiner(refinerPrewarmProfiles)
         : Promise.resolve();
       if (byokMode && profile.mode === 'realtime-websocket' && profile.realtime?.prewarmable && !disableRealtimePreconnect) {
+        const modeBeforeAsrPrewarm = resolveOfflineVoiceInputMode();
+        if (modeBeforeAsrPrewarm === 'always' || modeBeforeAsrPrewarm === 'blocked') return;
         const recognitionHints = readCurrentAsrRecognitionHints();
         if (provider === 'custom-realtime-asr') {
           const customAsr = readActiveVoiceInputModelSelection('custom-asr-prewarm').customAsr;
@@ -1623,7 +1637,8 @@ export async function prewarmVoiceInputProvider(options?: {
           }
         } else if (profile.auth === 'codex') {
           const token = await desktopCodexAuthAdapter.getAccessToken();
-          if (token) {
+          const modeAfterToken = resolveOfflineVoiceInputMode();
+          if (token && modeAfterToken !== 'always' && modeAfterToken !== 'blocked') {
             await prewarmRealtimeAsrWebSocketSession(buildRealtimeAsrProviderOptions(
               profile,
               asrLanguageHint,
@@ -1809,9 +1824,12 @@ function createDesktopHybridSherpaProvider(language: string | undefined): AsrPro
   });
 }
 
-function resolveOfflineVoiceInputMode(): 'off' | 'fallback' | 'always' {
+function resolveOfflineVoiceInputMode(): 'off' | 'fallback' | 'always' | 'blocked' {
   const settings = voiceInputDataStore.getSettings();
-  if (!settings.offlineAsrEnabled || !getLocalAsrService().isReady()) return 'off';
+  const localAsr = getLocalAsrService();
+  if (!settings.offlineAsrEnabled || !localAsr.supported) return 'off';
+  if (settings.offlineAsrAlwaysLocal && !localAsr.isReady()) return 'blocked';
+  if (!localAsr.isReady()) return 'off';
   return settings.offlineAsrAlwaysLocal ? 'always' : 'fallback';
 }
 
@@ -1821,10 +1839,12 @@ async function getVoiceInputReadiness(): Promise<VoiceInputReadiness> {
   const localReadiness = () => toVoiceInputReadiness(
     LOCAL_ASR_PROVIDER_KIND,
     getVoiceInputAsrProfile(LOCAL_ASR_PROVIDER_KIND),
-    { ok: true },
+    offlineMode === 'blocked'
+      ? { ok: false, error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE, failureReason: 'local-asr-model-unavailable' }
+      : { ok: true },
     serviceMode,
   );
-  if (offlineMode === 'always') return localReadiness();
+  if (offlineMode === 'always' || offlineMode === 'blocked') return localReadiness();
   const primary = resolveVoiceInputProviderKind();
   const primaryProfile = getVoiceInputAsrProfile(primary);
   const customCredential = primary === 'custom-realtime-asr'
@@ -2404,6 +2424,7 @@ export function registerVoiceInputIpc(): void {
       getLocalAsrService().cancelDownload();
       getLocalAsrService().releaseEngine('offline_disabled');
     }
+    discardManagedVoiceInputPressPrewarm('offline_asr_settings_changed');
     invalidateVoiceInputReadiness();
     void refreshVoiceInputReadinessCache('offline-asr-settings-changed');
   });
@@ -2751,6 +2772,7 @@ export function registerVoiceInputIpc(): void {
       registerActiveInlineVoiceInputWebContents(event.sender);
     }
 
+    const initialOfflineMode = resolveOfflineVoiceInputMode();
     const readiness = await refreshVoiceInputReadinessCache('start');
     if (!isStartCurrent()) {
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
@@ -2764,8 +2786,16 @@ export function registerVoiceInputIpc(): void {
         authErrorReason: readiness.auth === 'codex' ? readiness.authErrorReason : undefined,
       };
     }
+    const modeAfterReadiness = resolveOfflineVoiceInputMode();
+    if (modeAfterReadiness === 'blocked') {
+      discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed_during_start');
+      unregisterActiveInlineVoiceInputWebContents(event.sender.id);
+      return { ok: false, error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE };
+    }
     const useCindyVoiceService = !isVoiceInputByokMode();
-    const offlineMode = resolveOfflineVoiceInputMode();
+    const offlineMode = initialOfflineMode === 'always' || modeAfterReadiness === 'always'
+      ? 'always'
+      : modeAfterReadiness;
     const alwaysLocal = offlineMode === 'always';
     const shouldRefine = payload?.refinementEnabled !== false && !(alwaysLocal && useCindyVoiceService);
     const [
@@ -2784,6 +2814,17 @@ export function registerVoiceInputIpc(): void {
     if (!isStartCurrent()) {
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
       return invalidStart;
+    }
+    const modeAfterProviders = resolveOfflineVoiceInputMode();
+    if (modeAfterProviders === 'blocked') {
+      discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed_during_provider_resolution');
+      unregisterActiveInlineVoiceInputWebContents(event.sender.id);
+      return { ok: false, error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE };
+    }
+    if (modeAfterProviders === 'always' && offlineMode !== 'always') {
+      discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed_during_provider_resolution');
+      unregisterActiveInlineVoiceInputWebContents(event.sender.id);
+      return { ok: false, error: 'Voice input mode changed while starting.' };
     }
     const primaryRefinerProfile = refinerChainProfiles[0] ?? null;
     const primaryRefinerReadiness = refinerReadinessList[0] ?? null;
@@ -3073,7 +3114,17 @@ export function registerVoiceInputIpc(): void {
       sessionRotation: voiceContext
         ? { getMaxSessionMs: () => voiceContext.maxSessionMs() }
         : undefined,
-      recoveryErrorMessage: voiceContext ? getVoiceInputRateLimitMessage : undefined,
+      recoveryErrorMessage: alwaysLocal
+        ? (error) => {
+          const modelReady = getLocalAsrService().isReady();
+          log.warn('local-only ASR stop failed', {
+            stage: 'stop',
+            modelReady,
+            errorName: error instanceof Error ? error.name : typeof error,
+          });
+          return modelReady ? undefined : VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE;
+        }
+        : (voiceContext ? getVoiceInputRateLimitMessage : undefined),
       logger,
       callbacks: {
         onStateChanged: (state, outcome) => {
