@@ -21,6 +21,7 @@ import { readWechatChannelSettings, writeWechatCompanionBinding, writeWechatSync
 import { createSlackHookStore } from '../../../desktop/src/main/hook-control/store.js';
 import { connectPluginImBinding, listPluginImBindings } from '../../../desktop/src/main/im/shared/pluginImConnectionStoreCore.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { configureHostOwner } from './claude-auth.mjs';
 import { createPreparedLinuxCredentialStore } from '../credentials/store.mjs';
@@ -487,15 +488,16 @@ test('Requirement 4: personal channels, WeChat, Official IM, Plugin IM, and dele
   const cleanup = f.makeCleanup({ liveRuntime: () => liveRuntime });
   await cleanup.cleanupForBot(botId, () => {});
 
+  const expectedKeepDir = normalizeWorkingDirForStorage(keepDir);
   assert.equal(f.secretStore.secrets.read('feishu_bot_app_id'), 'personal_app_id');
   assert.equal(f.secretStore.secrets.read('feishu_bot_app_secret'), 'personal_app_secret');
-  assert.deepEqual(readPersonalChannelChoice('feishu', f.ownerRoot), { projectDir: keepDir, companionBotId: null });
-  assert.deepEqual(readPersonalChannelChoice('telegram', f.ownerRoot), { projectDir: keepDir, companionBotId: otherBotId });
+  assert.deepEqual(readPersonalChannelChoice('feishu', f.ownerRoot), { projectDir: expectedKeepDir, companionBotId: null });
+  assert.deepEqual(readPersonalChannelChoice('telegram', f.ownerRoot), { projectDir: expectedKeepDir, companionBotId: otherBotId });
   assert.deepEqual(f.switchCalls, ['feishu']);
 
   const wechatAfter = readWechatChannelSettings(f.ownerRoot);
   assert.equal(wechatAfter.companionBotId ?? null, null);
-  assert.equal(wechatAfter.workingDir, keepDir);
+  assert.equal(wechatAfter.workingDir, normalizeWorkingDirForStorage(fs.realpathSync.native(keepDir)));
   assert.equal(wechatAfter.syncDesktopReplies, true);
   assert.equal(f.wechatRemoveCalls.length, 1);
 
@@ -885,7 +887,7 @@ test('PR #27695 review regressions: hung disposeOneSession/disposeAllSessions ar
   assert.equal(readBotImConnection(connOther.id)?.iMessageGroupRoutes?.['iMessage;+;chat-orphan'], undefined);
   assert.equal(readBotImConnection(connOther.id)?.iMessageGroupRoutes?.['iMessage;+;chat-alive']?.botId, botOther);
   assert.equal(readPersonalChannelChoice('feishu', f.ownerRoot).companionBotId, null);
-  assert.equal(readPersonalChannelChoice('feishu', f.ownerRoot).projectDir, personalKeepDir);
+  assert.equal(readPersonalChannelChoice('feishu', f.ownerRoot).projectDir, normalizeWorkingDirForStorage(personalKeepDir));
   assert.equal(readWechatChannelSettings(f.ownerRoot).companionBotId ?? null, null);
   assert.equal(f.officialStore.get().companionBotIds?.feishu ?? null, null);
   assert.equal(listPluginImBindings().some(entry => entry.active && entry.botId === botBindingOnly), false);
@@ -937,7 +939,7 @@ test('PR #27695 review 5071241509: assembly broadcasts imPersonalChannel:changed
   assert.equal(liveEvents.length, 1);
   assert.deepEqual(liveEvents[0].payload, {
     channel: 'feishu',
-    projectDir: liveDir,
+    projectDir: normalizeWorkingDirForStorage(liveDir),
     companionBotId: null,
     projects: [],
     projectModel: null,
@@ -950,7 +952,7 @@ test('PR #27695 review 5071241509: assembly broadcasts imPersonalChannel:changed
   assert.equal(fallbackEvents.length, 1);
   assert.deepEqual(fallbackEvents[0].payload, {
     channel: 'telegram',
-    projectDir: fallbackDir,
+    projectDir: normalizeWorkingDirForStorage(fallbackDir),
     companionBotId: null,
     projects: [],
     projectModel: null,
