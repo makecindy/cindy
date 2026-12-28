@@ -3,12 +3,12 @@ import path from 'node:path';
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
 import type { WorktreeProvisioningProgress } from '../../shared/worktreeProvisioning.js';
 import { checkWorktreeSourceRef } from '../worktree/sourceRef.js';
-import { formatWorktreeError } from '../worktree/errorClassifier.js';
+import { formatWorktreeError, UNTRUSTED_REPOSITORY_HINT } from '../worktree/errorClassifier.js';
 
 import type {
   CreateWorktreeReq,
   CreateWorktreeResp,
-  DetectCwdResp,
+  DetectCwdResult,
   ListBranchesResp,
   WorktreeMeta,
 } from '../worktree/types.js';
@@ -16,7 +16,7 @@ import type {
 export interface HandoffWorktreeDeps {
   getForSession: (sessionId: string) => WorktreeMeta | null;
   listAll: () => WorktreeMeta[];
-  detectCwd: (cwd: string) => Promise<DetectCwdResp>;
+  detectCwd: (cwd: string) => Promise<DetectCwdResult>;
   suggestName: (baseRepo: string) => Promise<string>;
   listBranches: (repoDir: string) => Promise<ListBranchesResp>;
   resolveCommit?: (repoDir: string, ref: string) => Promise<string | null>;
@@ -73,7 +73,7 @@ async function resolvePreferredHandoffSource(
   }
 }
 
-type HandoffBaseRepoFailure = 'git-not-installed' | 'not-git-repo' | 'unregistered-worktree';
+type HandoffBaseRepoFailure = 'git-not-installed' | 'not-git-repo' | 'untrusted-repository' | 'unregistered-worktree';
 
 export type PrepareHandoffWorktreeResult =
   | {
@@ -118,6 +118,9 @@ export async function resolveHandoffBaseRepo(
   const det = await deps.detectCwd(workingDir);
   if (!det.gitInstalled) {
     return { baseRepo: null, reason: 'git-not-installed', message: 'git 未安装,无法创建 worktree' };
+  }
+  if (det.dubiousOwnership) {
+    return { baseRepo: null, reason: 'untrusted-repository', message: UNTRUSTED_REPOSITORY_HINT };
   }
   if (!det.isGitRepo || !det.repoRoot) {
     return { baseRepo: null, reason: 'not-git-repo', message: `workingDir 不是 git 仓库,无法创建 worktree: ${workingDir}` };

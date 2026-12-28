@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { createLogger } from '@/lib/logger';
+import { onRepositoryTrusted } from '@/lib/repositoryTrust';
 
 const log = createLogger('UseWorktreeQueries');
 const detectCwdCache = createOwnerScopedLruCache<string, DetectCwdResp>(128);
@@ -297,6 +298,7 @@ export function useDetectCwd(
   const retry = useCallback(() => {
     setRetryTick((current) => current + 1);
   }, []);
+  useEffect(() => onRepositoryTrusted(retry), [retry]);
 
   const resolve = useCallback((): Promise<DetectCwdResp | null> => {
     const active = targetRef.current;

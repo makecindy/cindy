@@ -3,6 +3,7 @@ import { FolderPlus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 
+import { askRepositoryTrust } from '@/lib/repositoryTrust';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import {
   getDataOwnerGeneration,
@@ -91,6 +92,8 @@ export function AddFolderAsProjectMenuItem({ project }: { project: ProjectNode }
         projectGrantScope,
       });
       if (!picked.success || !picked.path || !isCurrentPick() || !isDataOwnerGenerationCurrent(owner)) return;
+      await askRepositoryTrust(picked.path);
+      if (!isCurrentPick() || !isDataOwnerGenerationCurrent(owner)) return;
       setProjectFolderRegistration({ directory: picked.path, projectGrantScope, owner });
     } catch (error) {
       if (!isCurrentPick()) return;

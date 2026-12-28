@@ -1,4 +1,5 @@
 import { onDemandWorktreeRequest, type WorktreeMode } from '@cindy/maker-shared/worktree-paths';
+import { askRepositoryTrust } from '@/lib/repositoryTrust';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
 import {
@@ -5565,7 +5566,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         dataOwnerId: context.ownerId, generation: context.ownerGeneration,
       }) ? context : null;
     },
-    (options) => window.electronAPI.dialog.showOpenDirectory(options),
+    async (options) => {
+      const picked = await window.electronAPI.dialog.showOpenDirectory(options);
+      if (picked.success && picked.path) await askRepositoryTrust(picked.path);
+      return picked;
+    },
   ));
   directoryRecoveryRef.current = directoryRecovery;
   const directoryRecoveryState = useSyncExternalStore(directoryRecovery.subscribe, directoryRecovery.getSnapshot);

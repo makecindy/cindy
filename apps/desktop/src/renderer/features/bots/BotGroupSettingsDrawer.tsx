@@ -4,6 +4,7 @@ import { ArrowLeft, AtSign, Copy, Folder, Plus, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { matchPath, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
+import { askRepositoryTrust } from '@/lib/repositoryTrust';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -307,6 +308,7 @@ function BotGroupSettingsBody({ group, onMentionMember }: { group: BotGroupSumma
       setBusy(null);
       return;
     }
+    await askRepositoryTrust(picked);
     await setProjectDir(picked);
   };
 

@@ -1,3 +1,4 @@
+import { askRepositoryTrust } from '@/lib/repositoryTrust';
 import { ProjectIcon } from '@/features/cc-agent/sidebar/ProjectIcon';
 import { useProjectInfo } from '@/features/cc-agent/hooks/useProjectInfo';
 import { resolveProjectIcon } from '@cindy/maker-shared/project-alias-sync';
@@ -283,6 +284,10 @@ export function FolderPickerPopover({
     selectionPendingRef.current = true;
     setSelectionPending(true);
     try {
+      if (folderPath && source !== 'dialogue' && !deviceScope && !option?.remoteDevice) {
+        const trust = askRepositoryTrust(folderPath, () => onOpenChange(false));
+        if (trust) await trust;
+      }
       await onSelect(folderPath, source, option);
     } finally {
       selectionPendingRef.current = false;

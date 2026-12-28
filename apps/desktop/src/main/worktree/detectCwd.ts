@@ -9,28 +9,28 @@ import {
 } from '../workdir-probe-host/index.js';
 import { getGitAvailableEpoch } from './gitAvailabilityState.js';
 import { currentPathEnv, isPathEnvCwdIndependent } from './existingDirectory.js';
-import { gitExec, GitExecError, type GitExecOpts } from './gitExec.js';
+import { gitExec, GitExecError, isDubiousOwnershipError, type GitExecOpts } from './gitExec.js';
 import { MacGitProbeUncertainError } from './macGitProbe.js';
 import { readOnlyGitExec } from './readOnlyGit.js';
 import { gitPathOutput } from './gitPathOutput.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
-import type { DetectCwdResp } from './types.js';
+import type { DetectCwdResp, DetectCwdResult } from './types.js';
 
 export { isPathEnvCwdIndependent };
 
-const scheduledDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
+const scheduledDetectCwd = createCwdProbeScheduler<DetectCwdResult, DetectCwdOptions>((cwd, signal, opts) =>
   detectCwdOnce(cwd, { ...opts, signal }));
 type DetectCwdOptions = Pick<GitExecOpts, 'repairSafeDirectory' | 'signal' | 'timeoutMs' | 'deadlineAtMs'>;
-const scheduledReadOnlyDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
+const scheduledReadOnlyDetectCwd = createCwdProbeScheduler<DetectCwdResult, DetectCwdOptions>((cwd, signal, opts) =>
   detectCwdOnce(cwd, { ...opts, repairSafeDirectory: false, signal }));
-const scheduledHostDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
+const scheduledHostDetectCwd = createCwdProbeScheduler<DetectCwdResult, DetectCwdOptions>((cwd, signal, opts) =>
   detectCwdOnce(cwd, { ...opts, repairSafeDirectory: false, signal }, false));
 
-export function detectCwdForHostRead(cwd: string, opts: DetectCwdOptions): Promise<DetectCwdResp> {
+export function detectCwdForHostRead(cwd: string, opts: DetectCwdOptions): Promise<DetectCwdResult> {
   return scheduledHostDetectCwd(cwd, opts.signal, opts);
 }
 
-export function detectCwd(cwd: string, opts?: DetectCwdOptions): Promise<DetectCwdResp> {
+export function detectCwd(cwd: string, opts?: DetectCwdOptions): Promise<DetectCwdResult> {
   if (currentOperationBudget()) return operationWait(detectCwdOnce(cwd, opts));
   const scheduled = opts?.repairSafeDirectory === false ? scheduledReadOnlyDetectCwd : scheduledDetectCwd;
   return scheduled(cwd, opts?.signal, opts);
@@ -503,10 +503,6 @@ function isMustBeRunInWorkTreeStderr(stderr: string): boolean {
   return /must be run in a work tree/i.test(stderr);
 }
 
-function isDubiousOwnershipStderr(stderr: string): boolean {
-  return /dubious ownership/i.test(stderr);
-}
-
 function isUnbornHeadStderr(stderr: string): boolean {
   return /ambiguous argument ['`"]?HEAD['`"]?/i.test(stderr);
 }
@@ -533,7 +529,7 @@ async function confirmExistingDirectory(
   }
 }
 
-async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult = true): Promise<DetectCwdResp> {
+async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult = true): Promise<DetectCwdResult> {
   currentOperationBudget()?.check();
   const pathSnapshot = currentPathEnv();
   const gitEnvKey = currentGitDiscoveryEnvKey();
@@ -659,11 +655,8 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
           }
           return out;
         }
-        if (
-          err.exitCode === 128 &&
-          (isMustBeRunInWorkTreeStderr(err.stderr) ||
-            (!repairSafeDirectory && isDubiousOwnershipStderr(err.stderr)))
-        ) {
+        if (isDubiousOwnershipError(err)) return { ...out, dubiousOwnership: true };
+        if (err.exitCode === 128 && isMustBeRunInWorkTreeStderr(err.stderr)) {
           return out;
         }
         if (err.exitCode === 128 && isUnbornHeadStderr(err.stderr)) {

@@ -18088,7 +18088,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     defaultFolder: async () => ensureDialogueWorkspaceDir(randomUUID(), Date.now()),
     detectRepo: async (dir) => {
       const detected = await worktreeManager.detectCwd(dir);
-      return { gitInstalled: detected.gitInstalled, isGitRepo: detected.isGitRepo };
+      return { gitInstalled: detected.gitInstalled, isGitRepo: detected.isGitRepo, dubiousOwnership: detected.dubiousOwnership };
     },
     prepareWorktree: async (projectDir) => {
       const prepared = await prepareHandoffWorktree({

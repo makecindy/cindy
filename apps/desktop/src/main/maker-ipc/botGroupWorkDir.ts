@@ -2,6 +2,7 @@ import { lstat, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { BOT_GROUP_STEP_FILES_MAX } from '../../shared/botGroupChat.js';
+import type { DetectCwdResult } from '../worktree/types.js';
 
 export type PreparedWorkDir =
   | { ok: true; workDir: string; branch: string | null; ownerSessionId: string | null }
@@ -10,7 +11,7 @@ export type PreparedWorkDir =
 export interface BotGroupWorkDirDeps {
   ownerRoot: () => string;
   defaultFolder?: (groupId: string) => Promise<string>;
-  detectRepo: (dir: string) => Promise<{ gitInstalled: boolean; isGitRepo: boolean }>;
+  detectRepo: (dir: string) => Promise<Pick<DetectCwdResult, 'gitInstalled' | 'isGitRepo' | 'dubiousOwnership'>>;
   prepareWorktree: (projectDir: string) => Promise<
     { ok: true; sessionId: string; workingDir: string; branch: string } | { ok: false; message: string }
   >;
@@ -97,13 +98,13 @@ export function createBotGroupWorkDir(deps: BotGroupWorkDirDeps) {
       return { ok: true, workDir, branch: null, ownerSessionId: null };
     }
     if (!(await isDirectory(input.projectDir))) return { ok: false, message: '项目文件夹不存在' };
-    let repo: { gitInstalled: boolean; isGitRepo: boolean };
+    let repo: Pick<DetectCwdResult, 'gitInstalled' | 'isGitRepo' | 'dubiousOwnership'>;
     try {
       repo = await deps.detectRepo(input.projectDir);
     } catch {
       return { ok: false, message: '无法确认项目文件夹是否是 git 仓库' };
     }
-    if (repo.gitInstalled && repo.isGitRepo) {
+    if (repo.gitInstalled && (repo.isGitRepo || repo.dubiousOwnership)) {
       const prepared = await deps.prepareWorktree(input.projectDir);
       return prepared.ok
         ? { ok: true, workDir: prepared.workingDir, branch: prepared.branch, ownerSessionId: prepared.sessionId }

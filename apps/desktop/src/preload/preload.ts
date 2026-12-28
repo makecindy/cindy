@@ -5752,6 +5752,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   }): Promise<unknown> => ipcRenderer.invoke('worktree:create', req),
   worktreeDetectCwd: (req: { cwd: string }): Promise<unknown> =>
     ipcRenderer.invoke('worktree:detect-cwd', req),
+  worktreeRepositoryTrust: (req: import('../shared/repositoryTrust').RepositoryTrustRequest): Promise<import('../shared/repositoryTrust').RepositoryTrustReply> =>
+    ipcRenderer.invoke('worktree:repository-trust', req),
   worktreeGetForSession: (sessionId: string): Promise<unknown> =>
     ipcRenderer.invoke('worktree:get-for-session', sessionId),
   worktreeListAll: (): Promise<unknown> => ipcRenderer.invoke('worktree:list-all'),

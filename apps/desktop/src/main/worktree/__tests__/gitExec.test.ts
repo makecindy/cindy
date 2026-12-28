@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   killProcessTree: vi.fn(),
   withCrossProcessLock: vi.fn(),
   listWin32ProcessesNative: vi.fn(() => null as unknown),
+  managedWorktreeTrusted: vi.fn(async () => true),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
@@ -20,6 +21,9 @@ vi.mock('node:child_process', () => ({ execFile: mocks.execFile, spawn: mocks.sp
 vi.mock('../../scheduler-host/proc-util', () => ({ killProcessTree: mocks.killProcessTree }));
 vi.mock('../../device-link/crossProcessLock', () => ({
   withCrossProcessLock: mocks.withCrossProcessLock,
+}));
+vi.mock('../managedWorktreeTrustCore', () => ({
+  isManagedWorktreeOfTrustedRepository: mocks.managedWorktreeTrusted,
 }));
 vi.mock('../../utils/win32NativeProbe', () => ({
   listWin32ProcessesNative: mocks.listWin32ProcessesNative,
@@ -43,6 +47,7 @@ import {
   GitExecError,
   isGitProcessTreeAlive,
   normalizeSafeDirectorySpelling,
+  readDubiousRepositoryPath,
   safeDirectorySpellings,
 } from '../gitExec';
 import { GIT_LISTING_MAX_BUFFER } from '../gitOutputLimits';
@@ -1824,7 +1829,46 @@ describe('gitExec dubious-ownership safe.directory', () => {
   });
 });
 
+describe('ownership rejection details', () => {
+  const rejected = (stderr: string) => new GitExecError({ args: ['status'], exitCode: 128, stdout: '', stderr });
+
+  it('reads the complete repository path that Git reports', () => {
+    setPlatform('linux');
+    const read = (target: string) => readDubiousRepositoryPath(
+      rejected(`fatal: detected dubious ownership in repository at '${target}'\nTo add an exception for this directory, call:\n`),
+    );
+    expect(read('/work/repo')).toBe('/work/repo');
+    expect(read("/work/team's repo")).toBe("/work/team's repo");
+    expect(read('/work/*')).toBeNull();
+    expect(read('relative')).toBeNull();
+    expect(readDubiousRepositoryPath(rejected('fatal: not a git repository'))).toBeNull();
+  });
+
+  it('does not write trust settings for a repository that is not a verified managed worktree', async () => {
+    mocks.managedWorktreeTrusted.mockResolvedValueOnce(false);
+    const calls: string[][] = [];
+    mocks.execFile.mockImplementation((_file, args: string[], _opts, callback: ExecCb) => {
+      calls.push(args);
+      queueMicrotask(() => callback(
+        Object.assign(new Error('rejected'), { code: 128 }), '', "fatal: detected dubious ownership in repository at '/repo'",
+      ));
+      return new EventEmitter();
+    });
+    await expect(gitExec(['status'], '/repo')).rejects.toMatchObject({
+      exitCode: 128, stderr: expect.stringContaining('dubious ownership'),
+    });
+    expect(calls).toEqual([['status']]);
+    expect(mocks.withCrossProcessLock).not.toHaveBeenCalled();
+  });
+});
+
 describe('safe.directory path spelling', () => {
+  it('uses the network path form that Git for Windows accepts', () => {
+    setPlatform('win32');
+    expect(normalizeSafeDirectorySpelling('\\\\server\\share\\repo')).toBe('%(prefix)///server/share/repo');
+    expect(safeDirectorySpellings('//server/share/repo')).toEqual(['%(prefix)///server/share/repo', '//server/share/repo']);
+  });
+
   it('normalizes Windows backslashes to forward slashes', () => {
     setPlatform('win32');
     expect(normalizeSafeDirectorySpelling('C:\\repo\\.xdt-worktrees\\s1')).toBe(

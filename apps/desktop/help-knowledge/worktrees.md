@@ -35,9 +35,16 @@ A session can run inside its own **git worktree** — a separate working copy of
 - The control is hidden when Git isn't installed, the chosen folder isn't a git repository, or it's already inside a worktree (no nesting). It's also hidden for projectless chats.
 - While Cindy is still detecting the folder, or detection failed, the checkbox is disabled and its tooltip explains why.
 
+**Repositories that belong to another system account:**
+
+- This is common for folders created by an administrator, on external drives or on network drives. When you choose such a folder on the desktop, Cindy shows the repository's path and asks before trusting it. Nothing is trusted unless you select **Trust Repository**.
+- Settings inside a trusted repository can run programs on your computer. Your choice adds only that repository to `safe.directory` in your global git settings, so terminals and other tools trust it too.
+- With **Don't Trust**, the folder still works as a regular folder, without git features. Choose the folder again to be asked again.
+- Phones, other devices and automations can't confirm this. Open Cindy on the computer that has the repository and choose the folder there.
+
 **Errors (shown if creation fails):**
 
-- Cannot access worktree directory (permissions), git-crypt repository is not unlocked, Dubious git repository ownership (`safe.directory`), git-lfs sync failed, Current directory is not a git repository, git not detected. Each comes with a suggested fix.
+- Cannot access worktree directory (permissions), git-crypt repository is not unlocked, This git repository belongs to another system account, git-lfs sync failed, Current directory is not a git repository, git not detected. Each comes with a suggested fix.
 
 **Other places that use worktrees:**
 

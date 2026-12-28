@@ -1,6 +1,6 @@
 import { getUserDataDir } from '../userDataPath.js';
 import { captureOwnerStamp, readWorktreesForRead } from './worktreeStore.js';
-import type { DetectCwdResp, WorktreeMeta } from './types.js';
+import type { DetectCwdResp, DetectCwdResult, WorktreeMeta } from './types.js';
 
 export function slowProject(entries: readonly WorktreeMeta[], root: string, ownerId: string): boolean {
   const recent = entries.filter(entry => entry?.baseRepo === root && entry.ownerStamp?.dataOwnerId === ownerId &&
@@ -10,7 +10,11 @@ export function slowProject(entries: readonly WorktreeMeta[], root: string, owne
   return recent.filter(entry => entry.creationMs! >= 30_000).length > recent.length / 2;
 }
 
-export function checkoutAdvice(result: DetectCwdResp): DetectCwdResp {
+export function detectCwdReply({ dubiousOwnership: _localOnly, ...reply }: DetectCwdResult): DetectCwdResp {
+  return reply;
+}
+
+export function checkoutAdvice(result: DetectCwdResult): DetectCwdResult {
   if (!result.isGitRepo || result.isInsideWorktree || !result.repoRoot) return result;
   let slow = false;
   try {

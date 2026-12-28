@@ -19280,6 +19280,15 @@
       "progressCheckout": "正在簽出檔案",
       "progressRefreshingIndex": "正在重新整理索引"
     },
+    "repositoryTrust": {
+      "title": "信任這個 git 儲存庫？",
+      "description": "這個資料夾所在的 git 儲存庫屬於其他系統帳號。由管理員建立的資料夾、外接硬碟或網路磁碟上的資料夾常會這樣。",
+      "effect": "信任後，儲存庫裡的設定可以在這台電腦上執行程式。這個選擇會寫入 git 全域設定，終端機和其他工具也會信任這個儲存庫。請只信任來源清楚的儲存庫。",
+      "declineHint": "不信任也能把它當一般資料夾使用，只是沒有 git 功能。",
+      "confirm": "信任儲存庫",
+      "decline": "不信任",
+      "failed": "無法儲存你的選擇，將以一般資料夾開啟。"
+    },
     "worktree": {
       "detecting": "偵測環境中…",
       "gitMissing": "未偵測到 git，請先安裝",
@@ -26106,7 +26115,7 @@
       "title": {
         "permissionDenied": "無權存取 worktree 目錄",
         "gitCryptLocked": "git-crypt 儲存庫尚未解鎖",
-        "dubiousOwnership": "git 儲存庫歸屬可疑",
+        "dubiousOwnership": "這個 git 儲存庫屬於其他系統帳號",
         "lfsError": "git-lfs 同步失敗",
         "notAGitRepo": "目前目錄不是 git 儲存庫",
         "gitNotInstalled": "未檢測到 git",
@@ -26115,7 +26124,7 @@
       "hint": {
         "permissionDenied": "請檢查目錄權限或更換工作目錄後重試。",
         "gitCryptLocked": "在終端執行 `git-crypt unlock` 後再試。",
-        "dubiousOwnership": "已嘗試自動新增 safe.directory 仍失敗，請手動檢查 git 全域設定。",
+        "dubiousOwnership": "請在儲存庫所在的電腦上開啟 Cindy，重新選擇這個資料夾並確認信任。",
         "lfsError": "請確認 git-lfs 已安裝並能存取遠端，或執行 `git lfs pull`。",
         "notAGitRepo": "請將工作目錄切換到一個 git 儲存庫根目錄。",
         "gitNotInstalled": "請安裝 git 並確保它在系統 PATH 中。",

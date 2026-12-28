@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 
+import { askRepositoryTrust } from '@/lib/repositoryTrust';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { emitRefresh } from '@/lib/sessionsBus';
@@ -865,6 +866,7 @@ function ImportJobPanel({
         ? await window.electronAPI.dialog.showOpenDirectory({ writableGrantScope: item.sessionId })
         : await window.electronAPI.showOpenDirectoryDialog();
       if (!picked?.path || ('canceled' in picked ? picked.canceled : !picked.success)) return;
+      await askRepositoryTrust(picked.path);
       await window.electronAPI.localDb.sessionImport.relocate(item.sessionId, picked.path);
       setRelocated((prev) => new Set(prev).add(item.key));
       emitRefresh();

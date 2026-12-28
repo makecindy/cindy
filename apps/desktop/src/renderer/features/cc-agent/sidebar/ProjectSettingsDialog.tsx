@@ -1,4 +1,5 @@
 import { FileInput, FolderMinus, Pin, PinOff } from 'lucide-react';
+import { askRepositoryTrust } from '@/lib/repositoryTrust';
 import { extractIpcError } from '@/utils/ipcError';
 import {
   classifyProjectSettingsSaveErrorKey,
@@ -348,6 +349,7 @@ export function ProjectSettingsDialog({
       const picked = await window.electronAPI.dialog.showOpenDirectory({
         projectGrantScope, defaultPath: conflict.requestedPath,
       });
+      if (picked.success && picked.path) await askRepositoryTrust(picked.path);
       if (epoch === formEpoch.current && isDataOwnerGenerationCurrent(owner) && picked.success && picked.path)
         setDirectory(picked.path);
     } catch {
@@ -810,6 +812,8 @@ export function ProjectSettingsDialog({
                                 const result = await window.electronAPI.dialog.showOpenDirectory({
                                   projectGrantScope,
                                 });
+                                if (result.success && result.path && !localImport)
+                                  await askRepositoryTrust(result.path);
                                 if (
                                   result.success &&
                                   result.path &&

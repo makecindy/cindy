@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 
-import { classifyError, sanitizeWorktreeErrorSummary } from '../worktree/errorClassifier';
+import { classifyError, sanitizeWorktreeErrorSummary, UNTRUSTED_REPOSITORY_HINT } from '../worktree/errorClassifier';
 
 describe('classifyError', () => {
   it.each([
@@ -33,6 +33,7 @@ describe('classifyError', () => {
       stderr: "fatal: detected dubious ownership in repository at 'C:/Users/foo/repo'",
     });
     expect(err.kind).toBe('dubious-ownership');
+    expect(err.hint).toBe(UNTRUSTED_REPOSITORY_HINT);
   });
 
   it('classifies dubious-ownership via safe.directory mention', () => {

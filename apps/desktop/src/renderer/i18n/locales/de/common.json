@@ -19405,6 +19405,15 @@
       "progressCheckout": "Checkout wird ausgeführt",
       "progressRefreshingIndex": "Index wird aktualisiert"
     },
+    "repositoryTrust": {
+      "title": "Diesem Git-Repository vertrauen?",
+      "description": "Dieser Ordner liegt in einem Git-Repository, das einem anderen Systemkonto gehört. Das kommt bei Ordnern, die ein Administrator erstellt hat, sowie auf externen Laufwerken und Netzlaufwerken häufig vor.",
+      "effect": "Einstellungen in einem vertrauenswürdigen Repository können Programme auf diesem Computer ausführen. Deine Auswahl wird in den globalen Git-Einstellungen gespeichert, sodass auch Terminals und andere Tools diesem Repository vertrauen. Vertraue ihm nur, wenn du weißt, woher es stammt.",
+      "declineHint": "Auch ohne Vertrauen kannst du es als normalen Ordner verwenden, nur ohne Git-Funktionen.",
+      "confirm": "Repository vertrauen",
+      "decline": "Nicht vertrauen",
+      "failed": "Deine Auswahl konnte nicht gespeichert werden. Der Ordner wird als normaler Ordner geöffnet."
+    },
     "worktree": {
       "detecting": "Umgebung wird erkannt…",
       "detectFailed": "Umgebungserkennung fehlgeschlagen; Worktree derzeit nicht verfügbar",
@@ -26283,7 +26292,7 @@
       "title": {
         "permissionDenied": "Kein Zugriff auf das Worktree-Verzeichnis",
         "gitCryptLocked": "git-crypt-Repository ist nicht entsperrt",
-        "dubiousOwnership": "Fragwürdige Eigentumsverhältnisse beim Git-Repository",
+        "dubiousOwnership": "Dieses Git-Repository gehört einem anderen Systemkonto",
         "lfsError": "git-lfs-Synchronisierung fehlgeschlagen",
         "notAGitRepo": "Das aktuelle Verzeichnis ist kein Git-Repository",
         "gitNotInstalled": "git nicht erkannt",
@@ -26292,7 +26301,7 @@
       "hint": {
         "permissionDenied": "Prüfe die Verzeichnisberechtigungen oder wähle ein anderes Arbeitsverzeichnis und versuche es erneut.",
         "gitCryptLocked": "Führe `git-crypt unlock` in einem Terminal aus und versuche es erneut.",
-        "dubiousOwnership": "Auch das automatische Hinzufügen von safe.directory ist fehlgeschlagen. Prüfe deine globale Git-Konfiguration manuell.",
+        "dubiousOwnership": "Öffne Cindy auf dem Computer, auf dem das Repository liegt, wähle den Ordner erneut aus und bestätige, dass du ihm vertraust.",
         "lfsError": "Stelle sicher, dass git-lfs installiert ist und das Remote-Repository erreichen kann, oder führe `git lfs pull` aus.",
         "notAGitRepo": "Wechsle als Arbeitsverzeichnis zum Stammverzeichnis eines Git-Repositorys.",
         "gitNotInstalled": "Installiere git und stelle sicher, dass es im System-PATH enthalten ist.",

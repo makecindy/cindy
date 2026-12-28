@@ -23,6 +23,8 @@ import { workingDirEquals } from '../../shared/workingDir.js';
 import { createLogger } from '../logger.js';
 import { extractSafeTransportErrorCode } from '../utils/errorChain.js';
 import { workdirDiagnosticErrorCode } from '../workdirDiagnostics.js';
+import { detectCwd } from '../worktree/detectCwd.js';
+import { UNTRUSTED_REPOSITORY_HINT } from '../worktree/errorClassifier.js';
 
 const log = createLogger('maker-ipc:session-create-and-enqueue');
 
@@ -472,6 +474,9 @@ async function resolveWorktreePlan(
   ports.assertOwnerCurrent();
   if (!detected || typeof detected.isGitRepo !== 'boolean') {
     throwIpcError('PRECONDITION_FAILED', '[WORKTREE_UNAVAILABLE] Worktree directory probe failed');
+  }
+  if (detected.reason === 'dubious-ownership') {
+    throwIpcError('PRECONDITION_FAILED', `[WORKTREE_UNAVAILABLE] ${UNTRUSTED_REPOSITORY_HINT}`);
   }
   if ((worktree.baseRepo || worktree.onDemand) && (
     !detected.isGitRepo || detected.isInsideWorktree === true || detected.gitInstalled === false
@@ -1376,7 +1381,10 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
     },
     async detectWorktreeCwd(workingDir) {
       const raw = await deps.dispatchLocal('worktree:detect-cwd', [{ cwd: workingDir }]);
-      return asRecord(raw) as WorktreeDetectResult | null;
+      const detected = asRecord(raw) as WorktreeDetectResult | null;
+      if (detected?.isGitRepo !== false) return detected;
+      const local = await detectCwd(workingDir, { repairSafeDirectory: false }).catch(() => null);
+      return local?.dubiousOwnership ? { ...detected, reason: 'dubious-ownership' } : detected;
     },
     async createSession(opts) {
       const raw = await deps.dispatchLocal('maker:create-session', [opts]);

@@ -288,6 +288,24 @@ test('Host browses a registered local project before its first task, but not an 
   assert.deepEqual(db.prepare('SELECT total_changes() AS count').get(), before);
 });
 
+test('Host treats a repository of another account as an ordinary folder and never trusts it', { timeout: 30_000 }, async t => {
+  const { root, otherRepo, db, read } = await fixture(t);
+  await drizzle(db).insert(recentWorkdirs).values({ path: otherRepo, lastUsedAt: 1 });
+  const globalConfig = path.join(root, 'global.gitconfig');
+  fs.writeFileSync(globalConfig, '');
+  const overrides = { GIT_CONFIG_GLOBAL: globalConfig, GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' };
+  for (const [name, value] of Object.entries(overrides)) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+  }
+  const detected = await read('detect-cwd', { cwd: otherRepo });
+  assert.equal(detected.isGitRepo, false);
+  assert.equal(detected.gitInstalled, true);
+  assert.equal('dubiousOwnership' in detected, false);
+  assert.equal(fs.readFileSync(globalConfig, 'utf8'), '');
+});
+
 test('Host volume, obsolete follow-up and cancellation never spawn a probe process', { timeout: 15_000 }, async t => {
   const { repo, outside, foreign, invoke, git } = await fixture(t);
   git('switch', '-c', 'local-feature');

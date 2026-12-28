@@ -42,6 +42,7 @@ import { installGithubStarPrompt } from '@/lib/githubStarPrompt';
 import { createGithubStarPromptEnvironment } from '@/lib/githubStarPromptHost';
 import { ToastContainer } from '@/components/ui/toast';
 import { Tooltip } from '@/components/ui/tooltip';
+import { RepositoryTrustHost } from '@/components/new-chat/RepositoryTrustHost';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { FindInPageBar } from '@/components/find-in-page/FindInPageBar';
 import { useVimModeEnabled } from '@/lib/vimModePreference';
@@ -538,6 +539,7 @@ export function App() {
                               <PluginModelPickerHost />
                               <LocalAgentConfirmationHost />
                               <MainConfirmationHost />
+                              <RepositoryTrustHost />
                               <RemoteControlConsentHost />
                               <ForgeOidcInstallConfirmHost />
                               <GhostInstallConsentHost />

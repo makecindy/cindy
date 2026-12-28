@@ -19280,6 +19280,15 @@
       "progressCheckout": "체크아웃 중",
       "progressRefreshingIndex": "인덱스 새로고침 중"
     },
+    "repositoryTrust": {
+      "title": "이 git 저장소를 신뢰할까요?",
+      "description": "이 폴더는 다른 시스템 계정이 소유한 git 저장소 안에 있습니다. 관리자가 만든 폴더나 외장 드라이브, 네트워크 드라이브의 폴더에서 흔히 있는 일입니다.",
+      "effect": "신뢰하면 저장소 안의 설정이 이 컴퓨터에서 프로그램을 실행할 수 있습니다. 이 선택은 git 전역 설정에 저장되어 터미널과 다른 도구도 이 저장소를 신뢰하게 됩니다. 출처를 아는 저장소만 신뢰하세요.",
+      "declineHint": "신뢰하지 않아도 git 기능 없이 일반 폴더로 사용할 수 있습니다.",
+      "confirm": "저장소 신뢰",
+      "decline": "신뢰하지 않음",
+      "failed": "선택을 저장하지 못했습니다. 일반 폴더로 엽니다."
+    },
     "worktree": {
       "detecting": "환경 감지 중…",
       "detectFailed": "환경 감지에 실패하여 worktree를 당분간 사용할 수 없습니다",
@@ -26106,7 +26115,7 @@
       "title": {
         "permissionDenied": "worktree 디렉터리에 접근할 수 없음",
         "gitCryptLocked": "git-crypt 저장소가 잠금 해제되지 않음",
-        "dubiousOwnership": "git 저장소 소유권이 의심됨",
+        "dubiousOwnership": "이 git 저장소는 다른 시스템 계정의 소유입니다",
         "lfsError": "git-lfs 동기화 실패",
         "notAGitRepo": "현재 디렉터리는 git 저장소가 아닙니다",
         "gitNotInstalled": "git이 감지되지 않음",
@@ -26115,7 +26124,7 @@
       "hint": {
         "permissionDenied": "디렉터리 권한을 확인하거나 다른 작업 디렉터리로 다시 시도하세요.",
         "gitCryptLocked": "터미널에서 `git-crypt unlock`을 실행한 후 다시 시도하세요.",
-        "dubiousOwnership": "safe.directory를 자동으로 추가하려 했으나 실패했습니다. git 전역 설정을 직접 확인하세요.",
+        "dubiousOwnership": "저장소가 있는 컴퓨터에서 Cindy를 열고 이 폴더를 다시 선택한 다음 신뢰 여부를 확인하세요.",
         "lfsError": "git-lfs가 설치되어 있고 원격에 접근할 수 있는지 확인하거나 `git lfs pull`을 실행하세요.",
         "notAGitRepo": "작업 디렉터리를 git 저장소 루트로 전환하세요.",
         "gitNotInstalled": "git을 설치하고 시스템 PATH에 포함되어 있는지 확인하세요.",

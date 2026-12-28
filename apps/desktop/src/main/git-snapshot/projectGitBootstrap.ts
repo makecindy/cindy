@@ -85,6 +85,9 @@ async function ensureProjectGitInitializedInner(
     if (!before.gitInstalled) {
       return { status: 'skipped', reason: 'git-unavailable' };
     }
+    if (before.dubiousOwnership) {
+      return { status: 'skipped', reason: 'untrusted-repository' };
+    }
     const sessionId = request.sessionId?.trim();
     const guardedSessionId = request.assertCurrent ? sessionId : undefined;
     if (before.isGitRepo) {

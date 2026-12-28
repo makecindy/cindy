@@ -4,6 +4,7 @@ import { ArrowUpRight, Camera, Check, ChevronDown, Folder, Reply, SlidersHorizon
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { askRepositoryTrust } from '@/lib/repositoryTrust';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { FormField } from '@/components/ui/form-field';
@@ -474,6 +475,7 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     const generation = getDataOwnerGeneration();
     try {
       const result = await window.electronAPI.dialog.showOpenDirectory(group.projectDir ? { defaultPath: group.projectDir } : undefined);
+      if (result.success && result.path) await askRepositoryTrust(result.path);
       if (result.success && result.path && isDataOwnerGenerationCurrent(generation)) await updateWorkSettings({ projectDir: result.path });
     } catch { if (isDataOwnerGenerationCurrent(generation)) setError(t('bots.groupChat.settings.projectDirSaveFailed')); }
   }

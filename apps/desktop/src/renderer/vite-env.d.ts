@@ -5381,6 +5381,7 @@ interface ElectronAPI {
   worktreeDetectCwd: (req: {
     cwd: string;
   }) => Promise<import('@/lib/worktree.types').DetectCwdResp>;
+  worktreeRepositoryTrust?: (req: import('../shared/repositoryTrust').RepositoryTrustRequest) => Promise<import('../shared/repositoryTrust').RepositoryTrustReply>;
   worktreeGetForSession: (
     sessionId: string,
   ) => Promise<import('@/lib/worktree.types').WorktreeMeta | null>;

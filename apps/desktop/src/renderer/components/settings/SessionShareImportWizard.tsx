@@ -1,3 +1,4 @@
+import { askRepositoryTrust } from '@/lib/repositoryTrust';
 import { Button } from '@/components/ui/button';
 
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
@@ -165,7 +166,9 @@ export function SessionShareImportWizard({
 
   const handlePickWorkdir = useCallback(async () => {
     const res = await window.electronAPI.dialog.showOpenDirectory(draftId && replaceUnavailable ? { sessionShareDraftId: draftId } : undefined);
-    if (res.success && res.path) setWorkingDir(res.path);
+    if (!res.success || !res.path) return;
+    await askRepositoryTrust(res.path);
+    setWorkingDir(res.path);
   }, [draftId, replaceUnavailable]);
 
   const handleCommit = useCallback(

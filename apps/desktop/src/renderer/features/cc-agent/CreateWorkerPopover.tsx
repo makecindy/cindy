@@ -19,6 +19,7 @@ import {
   type OrcaWorkerPermissionPreference,
   type OrcaWorkerRolesMutation,
 } from '@cindy/device-link';
+import { askRepositoryTrust } from '@/lib/repositoryTrust';
 import { orcaWorkflowsForDevice } from '@/lib/makerTransport';
 import { parseOrcaCollaborationSettings, type OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
@@ -2334,6 +2335,7 @@ function CreateWorkerPopoverForm({
     const owner = getDataOwnerGeneration();
     try {
       const result = await window.electronAPI.showOpenDirectoryDialog();
+      if (!result.canceled && result.path) await askRepositoryTrust(result.path);
       const current = directoryTargetRef.current;
       if (!isDataOwnerGenerationCurrent(owner) || !current.open || current.deviceId !== executionDeviceId) return;
       if (!result.canceled && result.path) {

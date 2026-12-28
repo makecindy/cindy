@@ -1772,7 +1772,10 @@ async function createWorktreeInner(
       };
     }
     if (!cwdInfo.isGitRepo) {
-      return { ok: false, error: classifyError({ stderr: 'not a git repository' }) };
+      return {
+        ok: false,
+        error: classifyError({ stderr: cwdInfo.dubiousOwnership ? 'dubious ownership' : 'not a git repository' }),
+      };
     }
     if (cwdInfo.isInsideWorktree) {
       return {

@@ -19280,6 +19280,15 @@
       "progressCheckout": "正在检出文件",
       "progressRefreshingIndex": "正在刷新索引"
     },
+    "repositoryTrust": {
+      "title": "信任这个 git 仓库？",
+      "description": "这个文件夹所在的 git 仓库属于其他系统账号。由管理员创建的文件夹、移动硬盘或网络盘上的文件夹常会这样。",
+      "effect": "信任后，仓库里的配置可以在这台电脑上运行程序。这个选择会写进 git 全局设置，终端和其他工具也会信任这个仓库。请只信任来源清楚的仓库。",
+      "declineHint": "不信任也能把它当普通文件夹使用，只是没有 git 功能。",
+      "confirm": "信任仓库",
+      "decline": "不信任",
+      "failed": "没能保存你的选择，将按普通文件夹打开。"
+    },
     "worktree": {
       "detecting": "检测环境中…",
       "detectFailed": "环境检测失败，worktree 暂不可用",
@@ -26106,7 +26115,7 @@
       "title": {
         "permissionDenied": "无权访问 worktree 目录",
         "gitCryptLocked": "git-crypt 仓库尚未解锁",
-        "dubiousOwnership": "git 仓库归属可疑",
+        "dubiousOwnership": "这个 git 仓库属于其他系统账号",
         "lfsError": "git-lfs 同步失败",
         "notAGitRepo": "当前目录不是 git 仓库",
         "gitNotInstalled": "未检测到 git",
@@ -26115,7 +26124,7 @@
       "hint": {
         "permissionDenied": "请检查目录权限或更换工作目录后重试。",
         "gitCryptLocked": "在终端运行 `git-crypt unlock` 后再试。",
-        "dubiousOwnership": "已尝试自动添加 safe.directory 仍失败，请手动检查 git 全局配置。",
+        "dubiousOwnership": "请在仓库所在的电脑上打开 Cindy，重新选择这个文件夹并确认信任。",
         "lfsError": "请确认 git-lfs 已安装并能访问远端，或运行 `git lfs pull`。",
         "notAGitRepo": "请将工作目录切换到一个 git 仓库根目录。",
         "gitNotInstalled": "请安装 git 并确保它在系统 PATH 中。",

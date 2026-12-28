@@ -214,6 +214,7 @@ import type { HostRemoteWorkerRequest } from './agent/orca-remote-worker.js';
 import { DEVICE_LINK_PUSH, type DeviceLinkDeviceView } from '../../desktop/src/shared/deviceLinkIpc.js';
 import { assertBackgroundLinkAccepted, linkOpenCapabilities } from '../../desktop/src/main/device-link/backgroundLink.js';
 import type { CreateWorktreeReq } from '../../desktop/src/main/worktree/types.js';
+import { detectCwdReply } from '../../desktop/src/main/worktree/checkoutAdviceCore.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import type { HostSessionAbort } from './agent/session-stop.js';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -1086,7 +1087,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     try {
       const result = await worktrees.detect(requireString(body.cwd, 'cwd'));
       assertCurrent();
-      return result;
+      return detectCwdReply(result);
     } catch {
       throwIpcError('INTERNAL', 'Worktree directory probe failed');
     }

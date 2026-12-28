@@ -1,0 +1,166 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ensureProjectGitInitialized } from '../../git-snapshot/projectGitBootstrap';
+import { detectCwd, resetDetectCwdGitAvailabilityCacheForTests } from '../detectCwd';
+import { gitExec, normalizeSafeDirectorySpelling } from '../gitExec';
+import { resolveRepositoryTrust } from '../repositoryTrustCore';
+
+const OWNER_ENV = 'GIT_TEST_ASSUME_DIFFERENT_OWNER';
+let root: string;
+let globalConfig: string;
+
+function git(cwd: string, ...args: string[]): string {
+  const env = { ...process.env };
+  delete env[OWNER_ENV];
+  return execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: 'pipe' }).trim();
+}
+
+function createRepository(name: string): string {
+  const repo = path.join(root, name);
+  fs.mkdirSync(repo, { recursive: true });
+  git(repo, 'init', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'file.txt'), 'one\n');
+  git(repo, 'add', '.');
+  git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-m', 'one');
+  return repo;
+}
+
+function trustedDirectories(): string[] {
+  try {
+    return git(root, 'config', '--global', '--get-all', 'safe.directory').split('\n');
+  } catch {
+    return [];
+  }
+}
+
+function addWorktree(repo: string, worktree: string): string {
+  fs.mkdirSync(path.dirname(worktree), { recursive: true });
+  git(repo, 'worktree', 'add', '-b', path.basename(worktree), worktree);
+  return worktree;
+}
+
+const spelled = (directory: string) => normalizeSafeDirectorySpelling(directory);
+const actAsAnotherAccount = () => vi.stubEnv(OWNER_ENV, '1');
+
+beforeEach(() => {
+  root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-repository-trust-')));
+  globalConfig = path.join(root, 'global.gitconfig');
+  fs.writeFileSync(globalConfig, '');
+  vi.stubEnv('GIT_CONFIG_GLOBAL', globalConfig);
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+  vi.stubEnv('HOME', root);
+  resetDetectCwdGitAvailabilityCacheForTests();
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  resetDetectCwdGitAvailabilityCacheForTests();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('repositories that belong to another system account', () => {
+  it('stay untrusted and never run their configured programs without a confirmation', async () => {
+    const repo = createRepository('repo');
+    const marker = path.join(root, 'program-ran');
+    const program = path.join(root, 'program.sh');
+    fs.writeFileSync(program, `#!/bin/sh\necho ran > '${marker.replace(/\\/g, '/')}'\n`, { mode: 0o755 });
+    git(repo, 'config', 'core.fsmonitor', program.replace(/\\/g, '/'));
+    actAsAnotherAccount();
+
+    await expect(gitExec(['status', '--porcelain'], repo)).rejects.toMatchObject({
+      stderr: expect.stringContaining('dubious ownership'),
+    });
+    await expect(detectCwd(repo)).resolves.toMatchObject({
+      isGitRepo: false, gitInstalled: true, dubiousOwnership: true,
+    });
+    await expect(ensureProjectGitInitialized({ workingDir: repo, autoInitProjectGit: true })).resolves.toEqual({ status: 'skipped', reason: 'untrusted-repository' });
+
+    expect(trustedDirectories()).toEqual([]);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('asks with the actual repository path and saves only that path after a confirmation', async () => {
+    const repo = createRepository("team's repo");
+    const chosen = path.join(repo, 'packages', 'app');
+    fs.mkdirSync(chosen, { recursive: true });
+    actAsAnotherAccount();
+
+    await expect(detectCwd(chosen)).resolves.toMatchObject({ isGitRepo: false, dubiousOwnership: true });
+    const asked = await resolveRepositoryTrust(chosen);
+    if (asked.status !== 'confirm') throw new Error('Expected a confirmation');
+    expect(path.resolve(asked.repository)).toBe(repo);
+    expect(trustedDirectories()).toEqual([]);
+
+    await expect(resolveRepositoryTrust(chosen, asked.repository)).resolves.toEqual({ status: 'trusted' });
+    expect(trustedDirectories()).toEqual([spelled(repo)]);
+    await expect(detectCwd(chosen)).resolves.toMatchObject({ isGitRepo: true, currentBranch: 'main' });
+    await expect(resolveRepositoryTrust(chosen)).resolves.toEqual({ status: 'settled' });
+  });
+
+  it('asks again when the folder now belongs to a different repository', async () => {
+    const repo = createRepository('repo');
+    const previous = createRepository('previous');
+    actAsAnotherAccount();
+
+    const reply = await resolveRepositoryTrust(repo, previous);
+    expect(reply).toMatchObject({ status: 'confirm' });
+    expect(reply.status === 'confirm' && path.resolve(reply.repository)).toBe(repo);
+    expect(trustedDirectories()).toEqual([]);
+  });
+
+  it('does not ask for the user’s own, already trusted or non-git folders', async () => {
+    const own = createRepository('own');
+    const trusted = createRepository('trusted');
+    const plain = path.join(root, 'plain');
+    fs.mkdirSync(plain);
+    git(root, 'config', '--global', '--add', 'safe.directory', spelled(trusted));
+
+    await expect(resolveRepositoryTrust(own)).resolves.toEqual({ status: 'settled' });
+    await expect(detectCwd(own)).resolves.toMatchObject({ isGitRepo: true });
+    actAsAnotherAccount();
+    await expect(resolveRepositoryTrust(trusted)).resolves.toEqual({ status: 'settled' });
+    await expect(resolveRepositoryTrust(plain)).resolves.toEqual({ status: 'settled' });
+    expect(trustedDirectories()).toEqual([spelled(trusted)]);
+  });
+});
+
+describe('worktrees that Cindy manages', () => {
+  it('are trusted automatically only when their repository is already trusted', async () => {
+    const repo = createRepository('repo');
+    const worktree = addWorktree(repo, path.join(repo, '.cindy-worktrees', 'calm-lake'));
+    actAsAnotherAccount();
+
+    await expect(gitExec(['status', '--porcelain'], worktree)).rejects.toMatchObject({ exitCode: 128 });
+    expect(trustedDirectories()).toEqual([]);
+
+    git(root, 'config', '--global', '--add', 'safe.directory', spelled(repo));
+    await expect(gitExec(['rev-parse', '--abbrev-ref', 'HEAD'], worktree)).resolves.toMatchObject({
+      stdout: expect.stringContaining('calm-lake'),
+    });
+    expect(trustedDirectories()).toEqual([spelled(repo), spelled(worktree)]);
+  });
+
+  it('are left alone outside the managed folder or when they belong to another repository', async () => {
+    const repo = createRepository('repo');
+    const other = createRepository('other');
+    const outside = addWorktree(repo, path.join(root, 'elsewhere', 'outside'));
+    const foreign = addWorktree(other, path.join(repo, '.cindy-worktrees', 'foreign'));
+    const independent = createRepository(path.join('repo', '.cindy-worktrees', 'independent'));
+    const forged = path.join(repo, '.cindy-worktrees', 'forged');
+    const genuine = addWorktree(repo, path.join(repo, '.cindy-worktrees', 'genuine'));
+    fs.mkdirSync(forged);
+    fs.copyFileSync(path.join(genuine, '.git'), path.join(forged, '.git'));
+    git(root, 'config', '--global', '--add', 'safe.directory', spelled(repo));
+    actAsAnotherAccount();
+
+    for (const directory of [outside, foreign, independent, forged]) {
+      await expect(gitExec(['status', '--porcelain'], directory)).rejects.toMatchObject({
+        stderr: expect.stringContaining('dubious ownership'),
+      });
+    }
+    expect(trustedDirectories()).toEqual([spelled(repo)]);
+  });
+});

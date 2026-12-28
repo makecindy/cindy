@@ -44,6 +44,7 @@ import type { MediaMapEntry } from './sessionShareExportCore.js';
 import type { LedgerDb, removeSessionRefs, removeSessionRefsIfDeleted } from '../cindy-media/ledger.js';
 import type { createMediaIngest, IngestRef } from '../cindy-media/ingestCore.js';
 import type { ImportSharedCodexThreadParams, ImportSharedCodexThreadResult } from '../maker-host/codexLocalSessionsCore.js';
+import { UNTRUSTED_REPOSITORY_HINT } from '../worktree/errorClassifier.js';
 import type { createWorktree, detectCwd, removeWorktreeForSession, suggestName } from '../worktree/WorktreeManager.js';
 
 export interface SessionShareImportPorts {
@@ -1297,6 +1298,9 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
 
       if (opts.useWorktree && manifest.workspaceKind === 'project') {
         const detect = await guarded(() => ports.detectCwd(workingDir).catch(() => null));
+        if (detect?.dubiousOwnership) {
+          throw codedError('SHARE_WORKTREE_FAILED', UNTRUSTED_REPOSITORY_HINT);
+        }
         if (!detect?.isGitRepo || !detect.repoRoot) {
           throw codedError(
             'SHARE_WORKTREE_NOT_GIT',

@@ -1,3 +1,4 @@
+import { askRepositoryTrust } from '@/lib/repositoryTrust';
 import { ErrorNotice } from '@/components/ui/error-notice';
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -230,6 +231,7 @@ export function PluginTaskPrefs({
   const pickWorkingDir = async (): Promise<void> => {
     const result = await window.electronAPI.showOpenDirectoryDialog();
     if (!result.canceled && result.path) {
+      await askRepositoryTrust(result.path);
       await save({ ...config, workingDir: result.path });
     }
   };

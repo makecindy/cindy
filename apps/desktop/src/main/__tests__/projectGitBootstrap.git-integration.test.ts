@@ -239,7 +239,7 @@ describe('projectGitBootstrap', () => {
     expect(path.resolve(result.repoRoot ?? '')).toBe(path.resolve(dir));
   });
 
-  it('does not add global Git trust during guarded bootstrap', async () => {
+  it('does not add global Git trust during guarded or ordinary bootstrap', async () => {
     const dir = await makeTempDir();
     const globalConfig = process.env.GIT_CONFIG_GLOBAL!;
     const configBefore = await fs.readFile(globalConfig, 'utf8');
@@ -247,11 +247,10 @@ describe('projectGitBootstrap', () => {
     vi.stubEnv('GIT_TEST_ASSUME_DIFFERENT_OWNER', '1');
     const request = { workingDir: dir, autoSnapshotEnabled: true };
 
-    const guarded = await ensureProjectGitInitialized({ ...request, assertCurrent: vi.fn() });
-
+    for (const attempt of [{ ...request, assertCurrent: vi.fn() }, request]) {
+      expect(await ensureProjectGitInitialized(attempt)).toEqual({ status: 'skipped', reason: 'untrusted-repository' });
+    }
     expect(await fs.readFile(globalConfig, 'utf8')).toBe(configBefore);
-    expect(guarded).toMatchObject({ status: 'skipped', reason: 'non-empty-project' });
-    expect(await ensureProjectGitInitialized(request)).toMatchObject({ status: 'already-git' });
   });
 
   it('does not complete an interrupted bootstrap for another session or snapshot new project files', async () => {

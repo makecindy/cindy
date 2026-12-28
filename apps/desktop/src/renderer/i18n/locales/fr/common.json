@@ -19613,6 +19613,15 @@
       "progressCheckout": "Extraction des fichiers",
       "progressRefreshingIndex": "Actualisation de l'index"
     },
+    "repositoryTrust": {
+      "title": "Faire confiance à ce dépôt git ?",
+      "description": "Ce dossier se trouve dans un dépôt git qui appartient à un autre compte système. C’est courant pour les dossiers créés par un administrateur ou situés sur un disque externe ou réseau.",
+      "effect": "Les réglages d’un dépôt de confiance peuvent exécuter des programmes sur cet ordinateur. Votre choix est enregistré dans la configuration git globale : les terminaux et autres outils feront aussi confiance à ce dépôt. N’acceptez que si vous savez d’où il vient.",
+      "declineHint": "Sinon, vous pouvez l’utiliser comme un dossier ordinaire, sans les fonctions git.",
+      "confirm": "Faire confiance au dépôt",
+      "decline": "Ne pas faire confiance",
+      "failed": "Impossible d’enregistrer votre choix. Le dossier s’ouvrira comme un dossier ordinaire."
+    },
     "worktree": {
       "detecting": "Détection de l'environnement…",
       "detectFailed": "Échec de la détection de l'environnement ; worktree indisponible pour le moment",
@@ -26609,7 +26618,7 @@
       "title": {
         "permissionDenied": "Impossible d'accéder au répertoire du worktree",
         "gitCryptLocked": "Le dépôt git-crypt n'est pas déverrouillé",
-        "dubiousOwnership": "Propriété du dépôt git douteuse",
+        "dubiousOwnership": "Ce dépôt git appartient à un autre compte système",
         "lfsError": "Échec de la synchronisation git-lfs",
         "notAGitRepo": "Le répertoire actuel n'est pas un dépôt git",
         "gitNotInstalled": "git non détecté",
@@ -26618,7 +26627,7 @@
       "hint": {
         "permissionDenied": "Vérifiez les autorisations du répertoire ou choisissez un autre répertoire de travail, puis réessayez.",
         "gitCryptLocked": "Exécutez `git-crypt unlock` dans un terminal et réessayez.",
-        "dubiousOwnership": "L'ajout automatique de safe.directory a tout de même échoué ; vérifiez manuellement votre configuration git globale.",
+        "dubiousOwnership": "Ouvrez Cindy sur l’ordinateur où se trouve le dépôt, choisissez à nouveau ce dossier et confirmez que vous lui faites confiance.",
         "lfsError": "Assurez-vous que git-lfs est installé et peut joindre le dépôt distant, ou exécutez `git lfs pull`.",
         "notAGitRepo": "Définissez comme répertoire de travail la racine d'un dépôt git.",
         "gitNotInstalled": "Installez git et assurez-vous qu'il figure dans le PATH du système.",

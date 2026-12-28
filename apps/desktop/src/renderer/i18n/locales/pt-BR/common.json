@@ -19613,6 +19613,15 @@
       "progressCheckout": "Fazendo checkout",
       "progressRefreshingIndex": "Atualizando o índice"
     },
+    "repositoryTrust": {
+      "title": "Confiar neste repositório git?",
+      "description": "Esta pasta está em um repositório git que pertence a outra conta do sistema. Isso é comum em pastas criadas por um administrador e em unidades externas ou de rede.",
+      "effect": "As configurações de um repositório confiável podem executar programas neste computador. Sua escolha fica salva na configuração global do git, então terminais e outras ferramentas também vão confiar nele. Confie apenas se você souber de onde ele veio.",
+      "declineHint": "Se não confiar, você ainda pode usá-lo como uma pasta comum, sem recursos do git.",
+      "confirm": "Confiar no repositório",
+      "decline": "Não confiar",
+      "failed": "Não foi possível salvar sua escolha. A pasta será aberta como uma pasta comum."
+    },
     "worktree": {
       "detecting": "Detectando ambiente…",
       "detectFailed": "Falha na detecção do ambiente; worktree indisponível por enquanto",
@@ -26609,7 +26618,7 @@
       "title": {
         "permissionDenied": "Não foi possível acessar o diretório do worktree",
         "gitCryptLocked": "O repositório git-crypt não está desbloqueado",
-        "dubiousOwnership": "Propriedade duvidosa do repositório git",
+        "dubiousOwnership": "Este repositório git pertence a outra conta do sistema",
         "lfsError": "Falha na sincronização do git-lfs",
         "notAGitRepo": "O diretório atual não é um repositório git",
         "gitNotInstalled": "git não detectado",
@@ -26618,7 +26627,7 @@
       "hint": {
         "permissionDenied": "Verifique as permissões do diretório ou escolha outro diretório de trabalho e tente novamente.",
         "gitCryptLocked": "Execute `git-crypt unlock` em um terminal e tente novamente.",
-        "dubiousOwnership": "A adição automática de safe.directory ainda falhou; verifique manualmente sua configuração global do git.",
+        "dubiousOwnership": "Abra o Cindy no computador onde está o repositório, escolha a pasta novamente e confirme que confia nele.",
         "lfsError": "Certifique-se de que o git-lfs esteja instalado e consiga acessar o remoto, ou execute `git lfs pull`.",
         "notAGitRepo": "Altere o diretório de trabalho para a raiz de um repositório git.",
         "gitNotInstalled": "Instale o git e certifique-se de que ele esteja no PATH do sistema.",

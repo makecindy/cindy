@@ -19280,6 +19280,15 @@
       "progressCheckout": "方檢出檔案",
       "progressRefreshingIndex": "方更新索引"
     },
+    "repositoryTrust": {
+      "title": "信此 git 倉庫乎？",
+      "description": "此文件夾所在之 git 倉庫，屬他系統賬號。凡管理員所建，或存於移動硬碟、網絡盤者，常有此事。",
+      "effect": "既信之，倉庫中之配置可於此電腦運行程序。此擇將書於 git 全域設置，終端與他工具亦皆信之。來歷明者，方可信。",
+      "declineHint": "不信，亦可作尋常文件夾用，惟無 git 之能。",
+      "confirm": "信此倉庫",
+      "decline": "不信",
+      "failed": "未能存汝之擇，將作尋常文件夾開之。"
+    },
     "worktree": {
       "detecting": "方察環境…",
       "gitMissing": "未察得 git，請先安裝",
@@ -26106,7 +26115,7 @@
       "title": {
         "permissionDenied": "無權入 worktree 目錄",
         "gitCryptLocked": "git-crypt 倉庫尚未解鎖",
-        "dubiousOwnership": "git 倉庫之歸屬可疑",
+        "dubiousOwnership": "此 git 倉庫屬他系統賬號",
         "lfsError": "git-lfs 同步未成",
         "notAGitRepo": "今之目錄非 git 倉庫",
         "gitNotInstalled": "未察得 git",
@@ -26115,7 +26124,7 @@
       "hint": {
         "permissionDenied": "請察目錄權柄，或易工作目錄再試。",
         "gitCryptLocked": "請於終端行 `git-crypt unlock`，再試之。",
-        "dubiousOwnership": "已試自增 safe.directory 而仍未成，請手察 git 全域配置。",
+        "dubiousOwnership": "請於倉庫所在之電腦開 Cindy，復擇此文件夾而確認信之。",
         "lfsError": "請確認 git-lfs 已裝且能達遠端，或行 `git lfs pull`。",
         "notAGitRepo": "請將工作目錄移至某 git 倉庫之根目錄。",
         "gitNotInstalled": "請裝 git，並確保其在系統 PATH 之中。",

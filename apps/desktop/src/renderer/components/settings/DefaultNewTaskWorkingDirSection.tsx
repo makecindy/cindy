@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Folder, RotateCcw } from 'lucide-react';
 
+import { askRepositoryTrust } from '@/lib/repositoryTrust';
 import { Button } from '@/components/ui/button';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { isDataOwnerIdCurrent, getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -32,7 +33,9 @@ export function DefaultNewTaskWorkingDirSection({ ownerId }: { ownerId: string |
         return;
       }
       const result = await window.electronAPI.showOpenDirectoryDialog();
-      if (result.canceled || !result.path || !isDataOwnerIdCurrent(owner)) return;
+      if (result.canceled || !result.path) return;
+      await askRepositoryTrust(result.path);
+      if (!isDataOwnerIdCurrent(owner)) return;
       setDefaultNewTaskWorkingDir(ownerId, result.path);
     } catch {
       toast.error(t('settings.defaultNewTaskWorkingDir.failed'));

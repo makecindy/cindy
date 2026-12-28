@@ -19350,6 +19350,15 @@
       "progressCheckout": "Melakukan checkout",
       "progressRefreshingIndex": "Menyegarkan indeks"
     },
+    "repositoryTrust": {
+      "title": "Percayai repositori git ini?",
+      "description": "Folder ini berada di repositori git milik akun sistem lain. Ini umum terjadi pada folder yang dibuat administrator atau yang ada di drive eksternal maupun drive jaringan.",
+      "effect": "Pengaturan di dalam repositori tepercaya dapat menjalankan program di komputer ini. Pilihan Anda disimpan di konfigurasi git global, sehingga terminal dan alat lain juga akan memercayai repositori ini. Percayai hanya jika Anda tahu asalnya.",
+      "declineHint": "Jika tidak dipercayai, folder ini tetap bisa dipakai sebagai folder biasa tanpa fitur git.",
+      "confirm": "Percayai Repositori",
+      "decline": "Jangan Percayai",
+      "failed": "Pilihan Anda tidak dapat disimpan. Folder akan dibuka sebagai folder biasa."
+    },
     "worktree": {
       "detecting": "Mendeteksi lingkungan…",
       "detectFailed": "Deteksi lingkungan gagal; worktree belum tersedia",
@@ -26208,7 +26217,7 @@
       "title": {
         "permissionDenied": "Tidak punya akses ke direktori worktree",
         "gitCryptLocked": "Repositori git-crypt belum dibuka kuncinya",
-        "dubiousOwnership": "Kepemilikan repositori git mencurigakan",
+        "dubiousOwnership": "Repositori git ini milik akun sistem lain",
         "lfsError": "Sinkronisasi git-lfs gagal",
         "notAGitRepo": "Direktori saat ini bukan repositori git",
         "gitNotInstalled": "Git tidak terdeteksi",
@@ -26217,7 +26226,7 @@
       "hint": {
         "permissionDenied": "Periksa izin direktori atau ganti direktori kerja, lalu coba lagi.",
         "gitCryptLocked": "Jalankan `git-crypt unlock` di terminal, lalu coba lagi.",
-        "dubiousOwnership": "Penambahan safe.directory otomatis tetap gagal. Periksa konfigurasi git global secara manual.",
+        "dubiousOwnership": "Buka Cindy di komputer tempat repositori ini berada, pilih kembali foldernya, lalu konfirmasi bahwa Anda memercayainya.",
         "lfsError": "Pastikan git-lfs terpasang dan bisa mengakses remote, atau jalankan `git lfs pull`.",
         "notAGitRepo": "Ganti direktori kerja ke akar repositori git.",
         "gitNotInstalled": "Pasang git dan pastikan ada di PATH sistem.",

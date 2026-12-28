@@ -13,6 +13,7 @@ import { createLogger } from '../logger';
 import { DEFAULT_GIT_MAX_BUFFER } from './gitOutputLimits';
 import { MacGitProbeUncertainError, resolveMacGitProbe } from './macGitProbe.js';
 import { isLowPriorityGitScope } from './gitPriority';
+import { isManagedWorktreeOfTrustedRepository } from './managedWorktreeTrustCore.js';
 import {
   beginExecFileDiagnostic,
   execFileWithDiagnostics,
@@ -765,12 +766,15 @@ function execSelectedGit(
   return currentOperationBudget()?.track(pending) ?? pending;
 }
 
-function extractDubiousPath(stderr: string): string | null {
-  const quoted = stderr.match(/dubious ownership in repository at ['"]([^'"]+)['"]/i);
-  if (quoted) return quoted[1];
-  const bare = stderr.match(/dubious ownership in repository at\s+(\S+)/i);
-  if (bare) return bare[1];
-  return null;
+export function isDubiousOwnershipError(error: unknown): boolean {
+  return error instanceof GitExecError && /dubious ownership/i.test(error.stderr);
+}
+
+export function readDubiousRepositoryPath(error: unknown): string | null {
+  if (!(error instanceof GitExecError) || !isDubiousOwnershipError(error)) return null;
+  const target = error.stderr.match(/dubious ownership in repository at (['"])(.+)\1\r?$/im)?.[2];
+  if (!target || !path.isAbsolute(target) || /(^|[\\/])\*$/.test(target)) return null;
+  return target;
 }
 
 export function globalSafeDirectoryLockPath(): string {
@@ -779,12 +783,14 @@ export function globalSafeDirectoryLockPath(): string {
 }
 
 export function normalizeSafeDirectorySpelling(p: string): string {
-  return process.platform === 'win32' ? p.replace(/\\/g, '/') : p;
+  if (process.platform !== 'win32') return p;
+  const normalized = p.replace(/\\/g, '/');
+  return normalized.startsWith('/') ? `%(prefix)/${normalized}` : normalized;
 }
 
 export function safeDirectorySpellings(p: string): string[] {
-  const normalized = normalizeSafeDirectorySpelling(p);
-  return normalized === p ? [p] : [normalized, p];
+  const slashed = process.platform === 'win32' ? p.replace(/\\/g, '/') : p;
+  return [...new Set([normalizeSafeDirectorySpelling(p), slashed, p])];
 }
 
 type SafeDirectoryGitOpts = Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal' | 'avoidMacGitInstallPrompt'>;
@@ -802,7 +808,7 @@ async function readGlobalSafeDirectories(opts?: SafeDirectoryGitOpts): Promise<s
   }
 }
 
-async function ensureGlobalSafeDirectory(targetPath: string, opts?: SafeDirectoryGitOpts): Promise<void> {
+export async function ensureGlobalSafeDirectory(targetPath: string, opts?: SafeDirectoryGitOpts): Promise<void> {
   const configArgs = ['config', '--global', 'safe.directory'];
   const remaining = remainingDeadlineMs(opts?.deadlineAtMs, configArgs);
   await withCrossProcessLock(
@@ -875,26 +881,34 @@ export async function gitExec(
     if (operation && cwd && err.cleanupUnconfirmed) quarantineGitDirectory(cwd);
     if (err.cause?.code === 'ENOENT') throw err;
 
-    if (opts?.repairSafeDirectory !== false && /dubious ownership/i.test(err.stderr)) {
-      const dubiousPath = extractDubiousPath(err.stderr) ?? cwd;
-      if (dubiousPath) {
+    const dubiousPath = opts?.repairSafeDirectory !== false ? readDubiousRepositoryPath(err) : null;
+    if (dubiousPath) {
+      const repairOptions = {
+        timeoutMs: opts?.timeoutMs, deadlineAtMs: opts?.deadlineAtMs, signal: opts?.signal,
+        avoidMacGitInstallPrompt: opts?.avoidMacGitInstallPrompt,
+      };
+      const readCommonDir = async (repo: string) => {
         try {
-          await ensureGlobalSafeDirectory(dubiousPath, {
-            timeoutMs: opts?.timeoutMs, deadlineAtMs: opts?.deadlineAtMs, signal: opts?.signal,
-            avoidMacGitInstallPrompt: opts?.avoidMacGitInstallPrompt,
-          });
-          return await execute();
+          return (await execFileOnce(['rev-parse', '--git-common-dir'], repo, repairOptions)).stdout;
         } catch (cause) {
-          if (operation && cwd && cause instanceof GitExecError && cause.cleanupUnconfirmed) quarantineGitDirectory(cwd);
-          log.warn(
-            `gitExec auto safe.directory add failed for ${dubiousPath}:`,
-            cause instanceof Error ? cause.message : String(cause),
-          );
-          opts?.signal?.throwIfAborted();
-          if (cause instanceof MacGitProbeUncertainError) throw cause;
-          if (cause instanceof GitExecError && (cause.timedOut || cause.aborted)) throw cause;
-          throw err;
+          if (cause instanceof GitExecError && cause.exitCode !== null) return null;
+          throw cause;
         }
+      };
+      try {
+        if (await isManagedWorktreeOfTrustedRepository(dubiousPath, readCommonDir)) {
+          await ensureGlobalSafeDirectory(dubiousPath, repairOptions);
+          return await execute();
+        }
+      } catch (cause) {
+        if (operation && cwd && cause instanceof GitExecError && cause.cleanupUnconfirmed) quarantineGitDirectory(cwd);
+        log.warn(
+          `gitExec auto safe.directory add failed for ${dubiousPath}:`,
+          cause instanceof Error ? cause.message : String(cause),
+        );
+        opts?.signal?.throwIfAborted();
+        if (cause instanceof MacGitProbeUncertainError) throw cause;
+        if (cause instanceof GitExecError && (cause.timedOut || cause.aborted)) throw cause;
       }
     }
     throw err;
