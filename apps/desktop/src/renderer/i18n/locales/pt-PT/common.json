@@ -21245,6 +21245,7 @@
       "loading": "A carregar ficheiro…",
       "oversizeTitle": "Ficheiro demasiado grande para pré-visualizar",
       "oversizeBody": "Este ficheiro tem {{size}}, excedendo o limite de pré-visualização de {{limit}}MB. Abra-o com a aplicação predefinida do sistema.",
+      "oversizeDownloadBody": "Este ficheiro tem {{size}}, excedendo o limite de pré-visualização de {{limit}}MB. Transfira-o para o ver.",
       "openInSystem": "Abrir no sistema",
       "closeHint": "ou clique no fundo para fechar"
     },
@@ -23800,6 +23801,7 @@
         "remoteNotSupported": "Este ficheiro está na máquina remota e ainda não pode ser pré-visualizado",
         "remoteOversize": "O ficheiro é demasiado grande para pré-visualizar numa tarefa remota",
         "cachedLocally": "Transferido para este dispositivo — abra-o com uma aplicação local",
+        "cachedProgram": "Transferido para este dispositivo. Os programas e scripts de tarefas remotas não são abertos diretamente",
         "openInSystem": "Abrir no sistema",
         "revealFolder": "Mostrar na pasta"
       },

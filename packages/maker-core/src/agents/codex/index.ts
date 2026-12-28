@@ -2240,6 +2240,7 @@ export class CodexAgent extends BaseAgent {
     promise: Promise<void> | null;
   }>();
   private hostRetirementResults = new WeakMap<AppServerHost, Promise<void>>();
+  private exitConfirmedHosts = new WeakSet<AppServerHost>();
 
   private codexHome: string | null = null;
 
@@ -3742,6 +3743,10 @@ assertRouteCurrent();
       codexOpenAiWebSocketsEnabled,
       codexSubagentRoutingProfile,
       onRetired: hostRetirementCleanup,
+      onProcessExitConfirmed: () => {
+        this.exitConfirmedHosts.add(host);
+        this.settleLateConfirmedHostExit(key, host);
+      },
       onAuthInvalidated: (reason) => {
         const usesLocalAuth = !remoteHostId && !nativeSubscriptionAccount && localAuthPolicy !== 'isolated';
         this.deps.logger.warn('codex auth invalidated', {
@@ -15562,6 +15567,7 @@ assertRouteCurrent();
   ): Promise<boolean> {
     if (opts.remoteHostId) return false;
     const observedHosts = new Set<AppServerHost>();
+    const retriedRetirements = new Set<AppServerHost>();
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const hosts = new Map([...this.hosts].filter(([key]) => key.startsWith('local')));
       const generations = new Map([...this.hostGenerations].filter(([key]) => key.startsWith('local')));
@@ -15579,7 +15585,12 @@ assertRouteCurrent();
       };
       const settleRetirements = async () => {
         for (const [key, entry] of this.retiringHosts) {
-          if (key.startsWith('local')) observedHosts.add(entry.host);
+          if (!key.startsWith('local')) continue;
+          if (!entry.promise && !observedHosts.has(entry.host) && !retriedRetirements.has(entry.host)) {
+            retriedRetirements.add(entry.host);
+            void this.beginHostRetirement(key, entry.host, 'recheck retirement before thread transfer').catch(() => undefined);
+          }
+          observedHosts.add(entry.host);
         }
         await awaitCodexRouteSelection(Promise.all([...observedHosts].map((host) =>
           this.hostRetirementResults.get(host))), this.routeResolutionAbort.signal);
@@ -16213,6 +16224,15 @@ assertRouteCurrent();
     });
   }
 
+  private settleLateConfirmedHostExit(key: string, host: AppServerHost): void {
+    const retiring = this.retiringHosts.get(key);
+    if (!retiring || retiring.host !== host || retiring.promise) return;
+    this.exitConfirmedHosts.delete(host);
+    void this.beginHostRetirement(key, host, 'confirmed late app-server exit').then(() => {
+      this.deps.logger.info('codex retiring host exit confirmed; retirement completed', { key });
+    }, () => undefined);
+  }
+
   private beginHostRetirement(key: string, host: AppServerHost, reason: string): Promise<void> {
     this.cancelIdleHostRetirement(key);
     const existing = this.retiringHosts.get(key);
@@ -16222,14 +16242,19 @@ assertRouteCurrent();
       generation: this.hostGenerations.get(key) ?? 0,
       promise: null as Promise<void> | null,
     };
+    this.exitConfirmedHosts.delete(host);
     const promise = Promise.resolve().then(() => host.retire(reason, { throwOnTransportError: true }));
     entry.promise = promise;
     this.hostRetirementResults.set(host, promise);
     this.retiringHosts.set(key, entry);
     void promise.then(() => {
+      this.exitConfirmedHosts.delete(host);
       if (this.retiringHosts.get(key) === entry) this.retiringHosts.delete(key);
     }, () => {
       if (entry.promise === promise) entry.promise = null;
+      if (this.retiringHosts.get(key) === entry && this.exitConfirmedHosts.has(host)) {
+        this.settleLateConfirmedHostExit(key, host);
+      }
     });
     return promise;
   }

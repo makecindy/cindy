@@ -447,6 +447,7 @@
     "localStorageFull": "Cindys lokaler Speicher auf diesem Smartphone ist voll. Die Nachricht konnte daher nicht gespeichert werden. Versuch es erneut.",
     "commandWaitsForSession": "Die Aufgabe wird noch erstellt – für diesen Befehl muss sie bereit sein. Versuch es gleich noch einmal.",
     "locateMessageNotFound": "Die Nachricht, zu der du springen möchtest, wurde nicht gefunden.",
+    "locateMessageTimedOut": "Die Nachricht konnte gerade nicht gefunden werden. Bitte erneut versuchen.",
     "shareNoLocalImage": "Die lokale Bilddatei konnte nicht geladen werden",
     "shareFailedTitle": "Teilen fehlgeschlagen",
     "shareImageFailed": "Das Bild zum Teilen konnte nicht erstellt oder geöffnet werden. Versuch es erneut.",
