@@ -6765,7 +6765,7 @@ export function createTurnRunner(
 
   function detachSessionStateNow(sessionId: string, state: SessionState): void {
     sessionStates.delete(sessionId);
-    cleanupSessionState(state);
+    void cleanupSessionState(state)?.catch(() => undefined);
     settleDetachDrain(state, 'rewire');
     log.info(`detached ${channel} hook from session=${sessionId.slice(-8)}`);
   }
@@ -7003,13 +7003,14 @@ export function createTurnRunner(
     sessionStates.delete(sessionId);
     const memberClose = cleanupSessionState(state);
     settleDetachDrain(state, 'cancelled');
-    try {
-      await (transferredSession ?? getMaker().getSession(sessionId))?.close();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      log.warn(`disposeOneSession close failed (non-fatal): ${msg}`);
-    }
-    await memberClose;
+    const close = async () => {
+      try {
+        await (transferredSession ?? getMaker().getSession(sessionId))?.close();
+      } catch (err) {
+        log.warn('disposeOneSession close failed (non-fatal)', normalizeSendError(err).error);
+      }
+    };
+    await Promise.all([close(), memberClose]);
   }
 
   function forgetIfClosedAndIdle(state: SessionState, reason: string): boolean {
@@ -7029,7 +7030,7 @@ export function createTurnRunner(
     const state = sessionStates.get(sessionId);
     if (!state) return;
     sessionStates.delete(sessionId);
-    cleanupSessionState(state);
+    void cleanupSessionState(state)?.catch(() => undefined);
     settleDetachDrain(state, 'cancelled');
     log.info(`forgot cached ${channel} session=${sessionId.slice(-8)} after ${reason}`);
   }

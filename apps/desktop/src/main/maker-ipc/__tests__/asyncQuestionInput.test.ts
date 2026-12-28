@@ -83,6 +83,40 @@ it.each(['steered', 'queued'])('does not replay or unpause a %s answer', async (
   );
 });
 
+it('keeps a failed answer stop retryable without repeating successful stops', async () => {
+  const owner = new GuestQuestionOwner();
+  const stop = vi.fn(async () => {}).mockRejectedValueOnce(new Error('private queue details'));
+  const other = vi.fn(async () => {});
+  owner.track({ live: () => true, stop });
+  owner.track({ live: () => true, stop: other });
+  const stopping = owner.stopLive();
+  const repeated = owner.stopLive();
+  await Promise.all([stopping, repeated].map(result => expect(result).rejects.toThrow(/^IM_ANSWER_STOP_FAILED$/)));
+  await owner.retire();
+  expect(stop).toHaveBeenCalledTimes(2);
+  expect(other).toHaveBeenCalledOnce();
+});
+
+it.each(['restore', 'build'])('stops only answers already preparing during %s', async phase => {
+  const owner = new GuestQuestionOwner();
+  const origin = guestImQuestionOrigin(undefined, owner);
+  const h = harness(() => ({ live: () => true, stop: vi.fn() }));
+  const halt = async () => {
+    const stopped = owner.stopLive();
+    expect(stopped).toBeDefined();
+    await stopped;
+  };
+  if (phase === 'restore') h.coordinator.ensureQueueRestored.mockImplementationOnce(halt);
+  else h.build.mockImplementationOnce(async params => {
+    await halt();
+    return { ...params, text: params.message };
+  });
+  await expect(h.run('old', origin)).rejects.toThrow('Question session changed');
+  expect(h.coordinator.enqueue).not.toHaveBeenCalled();
+  await h.run('new', origin);
+  expect(h.coordinator.enqueue).toHaveBeenCalledOnce();
+});
+
 it('does not enqueue a transferred answer prepared across a group reset', async () => {
   const owner = new GuestQuestionOwner();
   const h = harness(() => ({ live: () => true, stop: vi.fn() }));

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { cancelSessionUsageWait, editQueueText, finalizeQueueContent, hasQueuedCompactBarrier, nextSessionClearBoundary, toggleQueueLock, updateInteractionLock } from './sessionControlCore.js';
 import { bindRemoteRunResume, type RemoteRunResumePin } from '../remote-agent/controller/readRecovery';
+import { queuedInputBelongsTo } from './sessionExecutionOwnership.js';
 import { isSteerDeliveryUncertainError } from './steerDeliveryCore.js';
 import { compactDispatchReceipt, compactDispatchException, isSessionRunningError } from './compactDispatchReceiptCore.js';
 import type { UserReplayTarget } from './agentHandoff.js';
@@ -1780,11 +1781,30 @@ export class AgentInputCoordinator {
     if (this.getActiveInputClientIds(sessionId).includes(clientId)
       || state.pendingQueue.some(matches)
       || state.steeringQueueClientIds.includes(clientId)) return true;
+    const recovery = this.liveRecoveryInput(state);
+    return !!recovery && matches(recovery);
+  }
+
+  getStoppableInput(sessionId: string, clientId: string) {
+    const state = this.states.get(sessionId);
+    if (!state || !this.isInputLive(sessionId, clientId)) return null;
+    const owns = (id: string) => id === clientId;
+    const active = this.getAcceptedInputProvenance(sessionId);
+    if (active && queuedInputBelongsTo(active, owns)) return active;
+    const recovery = this.liveRecoveryInput(state);
+    if (recovery && queuedInputBelongsTo(recovery, owns) && !this.isDispatchBoundaryBusy(sessionId, state)) {
+      return { clientId };
+    }
+    throw Object.assign(new Error('SESSION_RUNNING'), { code: 'SESSION_RUNNING' });
+  }
+
+  private liveRecoveryInput(state: SessionInputState) {
     const recovery = state.recovery;
-    return recovery?.kind === 'active-turn' && matches(recovery.item)
+    return recovery?.kind === 'active-turn'
       && (state.autoResumePending !== null || isProviderGroupSwitchHoldLive(state)
         || (state.usageLimitWait?.recovery === recovery && state.usageLimitWait.resumeAt !== null)
-        || (state.networkRecoveryWait?.recovery === recovery && state.networkRecoveryWait.expiresAt !== null));
+        || (state.networkRecoveryWait?.recovery === recovery && state.networkRecoveryWait.expiresAt !== null))
+      ? recovery.item : null;
   }
 
   accountSelectionReplay(sessionId: string, sendingClientId?: string): UserReplayTarget | undefined {

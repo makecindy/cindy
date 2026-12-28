@@ -1,3 +1,4 @@
+import { stopOwnedSessionInput } from '../sessionExecutionOwnership.js';
 import { rebuildAndClearPendingSwitch, restartBotRuntime } from '../botRuntimeRestart.js';
 import { assertBotDmThreadInputAllowed } from '../botDmThreadInputGuard.js';
 import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
@@ -27319,6 +27320,37 @@ describe('usage-limit wait (ordinary tasks)', () => {
     await flush();
     expect(h.sendToAgent.mock.calls[1]?.[3]?.persistUserMessage?.autoResume).toBe(true);
     expect(h.sendToAgent.mock.calls[1]?.[3]?.persistUserMessage?.content).toBe('original long task');
+  });
+
+  it.each(['quota', 'network'])('matches only the owned input while waiting for %s recovery', async kind => {
+    const sid = 'answer-recovery';
+    const { h, candidate } = await failWithLimit(sid, true);
+    const queue = h.coordinator;
+    const network = kind === 'network';
+    const token = network ? queue.promoteUsageLimitCandidateToNetworkRecovery(sid, candidate)! : candidate;
+    expect(network ? queue.armNetworkRecoveryWait(sid, token, Date.now() + 60_000, 'network')
+      : queue.armUsageLimitWait(sid, token, Date.now() + 60_000)).toBe(true);
+    expect(queue.isInputLive(sid, 'q-first')).toBe(true);
+    expect(queue.getAcceptedInputProvenance(sid)).toBeNull();
+    const cancel = (clientId: string) => stopOwnedSessionInput({
+      sessionId: sid, owns: id => id === clientId, queue, flush: async () => {},
+      activeInput: () => queue.getStoppableInput(sid, clientId),
+      withSessionLock: async (_, operation) => operation(),
+      stopTurn: async stillOwned => {
+        if (stillOwned()) queue.stop(sid, { keepQueue: true, discardActiveInput: true });
+      },
+    });
+    await cancel('other');
+    h.setRunning(true);
+    await expect(cancel('q-first')).rejects.toThrow('SESSION_RUNNING');
+    expect(queue.isInputLive(sid, 'q-first')).toBe(true);
+    h.setRunning(false);
+    await cancel('q-first');
+    expect(queue.getStoppableInput(sid, 'q-first')).toBeNull();
+    expect(queue.isInputLive(sid, 'q-first')).toBe(false);
+    expect(await (network ? queue.continueAfterNetworkRecovery(sid, token, INFO)
+      : queue.continueAfterUsageLimitReset(sid, token, INFO))).toBe('superseded');
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
   });
 
   it('is invalidated by user actions, an explicit cancel and closing the task', async () => {

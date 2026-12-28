@@ -1,3 +1,4 @@
+import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
 import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import {
   evaluateMessageSourcePolicy,
@@ -18397,7 +18398,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           getQueueControlSnapshot: id => inputCoordinator.getQueueControlSnapshot(id),
           remove: (id, clientId) => inputCoordinator.remove(id, clientId),
         },
-        activeInput: () => inputCoordinator.getAcceptedInputProvenance(sessionId),
+        activeInput: () => isAnsweredAsyncQuestionClientId(inputClientId)
+          ? inputCoordinator.getStoppableInput(sessionId, inputClientId)
+          : inputCoordinator.getAcceptedInputProvenance(sessionId),
         withSessionLock: withSessionRestartLock,
         flush: awaitAgentInputQueueSnapshotPersistence,
         stopTurn: stillOwned => stopSessionTurnExplicitly(sessionId, { keepQueue: true, stillOwned }),

@@ -1,6 +1,7 @@
 import { isTerminalAgentErrorEvent, type SendOrigin, type Session, type SessionSendOptions, type SessionSendResult, type TurnPermissionPolicy } from '@cindy/maker-core';
 import { isProductTurnDoneEvent } from '@cindy/maker-shared/turn-continuation';
 import { beginTemporaryImPermission } from '../im/shared/temporaryTurnPermission.js';
+import { sanitizeSendOutcomeError } from '../maker-host/send-outcome.js';
 import { createLogger } from '../logger.js';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 
@@ -10,18 +11,46 @@ type AnswerInput = { live(): boolean; stop(): Promise<void> };
 
 export class GuestQuestionOwner {
   retired = false;
-  private readonly inputs = new Set<AnswerInput>();
+  private readonly inputs = new Map<AnswerInput, Promise<void> | undefined>();
+
+  prepare() {
+    const controller = new AbortController();
+    const entry = { live: () => !controller.signal.aborted, stop: async () => controller.abort() };
+    this.track(entry);
+    return { signal: controller.signal, release: () => this.inputs.delete(entry) };
+  }
 
   track(input: AnswerInput) {
-    for (const previous of this.inputs) if (!previous.live()) this.inputs.delete(previous);
-    this.inputs.add(input);
+    for (const [previous, stopping] of this.inputs) if (!stopping && !previous.live()) this.inputs.delete(previous);
+    if (!this.inputs.has(input)) this.inputs.set(input, undefined);
   }
 
   stopLive() {
-    const pending = [...this.inputs].filter(input => input.live());
-    this.inputs.clear();
+    const pending: Promise<void>[] = [];
+    for (const [input, stopping] of this.inputs) {
+      if (stopping) pending.push(stopping);
+      else if (!input.live()) this.inputs.delete(input);
+      else {
+        const task = this.stopInput(input);
+        this.inputs.set(input, task);
+        pending.push(task);
+      }
+    }
     if (!pending.length) return;
-    return Promise.all(pending.map(input => input.stop().catch(() => log.warn('Failed to stop IM answer'))));
+    return Promise.allSettled(pending).then(results => {
+      if (results.some(result => result.status === 'rejected')) throw new Error('IM_ANSWER_STOP_FAILED');
+    });
+  }
+
+  private async stopInput(input: AnswerInput) {
+    try {
+      await input.stop();
+      this.inputs.delete(input);
+    } catch (error) {
+      this.inputs.set(input, undefined);
+      log.warn('Failed to stop IM answer', sanitizeSendOutcomeError(error));
+      throw new Error('IM_ANSWER_STOP_FAILED');
+    }
   }
 
   retire() {

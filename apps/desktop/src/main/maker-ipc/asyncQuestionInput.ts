@@ -28,15 +28,17 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
   buildSessionControlInputItem(input: Input): Promise<AgentInputQueuedMessage>;
   noteAsyncQuestionReplyClientId(requestId: string, clientId: string): void;
 }) {
-  return async (session: Session, text: string, signal: AbortSignal, requestId: string, displayText: string, origin: SendOrigin | null, attachments?: AskUserQuestionImageAttachment[]) => {
+  type Answer = [session: Session, text: string, signal: AbortSignal, requestId: string, displayText: string,
+    origin: SendOrigin | null, attachments?: AskUserQuestionImageAttachment[]];
+  const dispatch = async (owner: ReturnType<typeof questionAnswerOwner>, stopped: AbortSignal | undefined,
+    [session, text, signal, requestId, displayText, origin, attachments]: Answer) => {
     const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
-    const owner = !sharedTask && origin ? questionAnswerOwner(origin) : undefined;
     const pausedBeforeAnswer = inputCoordinator.getProjection(session.id).queuePaused;
     const inputGeneration = inputCoordinator.getGeneration(session.id);
     const inputSignal = inputCoordinator.getInputAbortSignal(session.id, inputGeneration);
     await inputCoordinator.ensureQueueRestored(session.id);
     const assertCurrent = () => {
-      if (owner?.retired || signal.aborted || inputSignal.aborted || maker.getSession(session.id) !== session || inputCoordinator.getGeneration(session.id) !== inputGeneration) throw new Error('Question session changed');
+      if (owner?.retired || stopped?.aborted || signal.aborted || inputSignal.aborted || maker.getSession(session.id) !== session || inputCoordinator.getGeneration(session.id) !== inputGeneration) throw new Error('Question session changed');
       if (inputCoordinator.isExecutionPaused(session.id)) throw new Error('Question session is paused');
       if (sharedTask && (!sharedTask.isCurrent() || !sharedTask.authorize('input.send'))) throw new Error('[PERMISSION_DENIED] SharedTask task access denied');
     };
@@ -93,5 +95,14 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
     noteAsyncQuestionReplyClientId(requestId, item.clientId);
     if (pausedBeforeAnswer && inputCoordinator.getProjection(session.id).queuePaused &&
       !inputCoordinator.isPausedForUncertainDelivery(session.id)) inputCoordinator.resume(session.id);
+  };
+  return async (...[session, text, signal, requestId, displayText, origin, attachments]: Answer) => {
+    const owner = getDeviceLinkInvokeContext()?.sharedTask ? undefined : questionAnswerOwner(origin);
+    const preparing = owner?.prepare();
+    try {
+      await dispatch(owner, preparing?.signal, [session, text, signal, requestId, displayText, origin, attachments]);
+    } finally {
+      preparing?.release();
+    }
   };
 }
