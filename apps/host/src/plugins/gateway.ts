@@ -221,6 +221,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     read: () => { runtime.assertCurrent(); return options.credentials.read(key); },
     encrypt: value => { runtime.assertCurrent(); return options.credentials.encrypt(value); },
   });
+  const onPluginInteraction = (id: string) => runtime.recordPluginCall(id, 'interaction');
   const currentOwner = () => runtime.current() ? getCurrentDbClientSnapshot() ?? undefined : undefined;
   const readHostUi: HostPluginWindowAppsPorts['readHostUi'] = id => registry.readPluginHostUi(id) ?? undefined;
   const assertWritable = () => {
@@ -228,6 +229,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     options.assertWritable?.();
   };
   const windowApps = createHostPluginWindowApps({
+    onPluginInteraction,
     service: () => service,
     currentOwner,
     readHostUi,
@@ -257,6 +259,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     track: trackGatewayOp,
   });
   const service: ReturnType<typeof createMcpAppsService> = createMcpAppsService({
+    onPluginInteraction,
     ...options.cards,
     localPluginEnvironment: windowApps.environment,
     downloadFile: windowApps.downloadFile,
@@ -295,6 +298,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     prepareAgentPluginUninstall: (...args) => runtime.prepareAgentPluginUninstall(...args),
     createRemotePluginAgent,
     listInstalledGhostsAsync: runtime.list,
+    onManualRead: onPluginInteraction,
     getGhostPipeDispatcher: () => guardAnswerDispatcher(runtime.dispatcher, answerScope.getStore()),
     getGhostSetupAssessment: runtime.authorization.assess,
     ...(remoteGhostCallTracker ? { getRemoteGhostCallTracker: () => remoteGhostCallTracker } : {}),
@@ -391,7 +395,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     currentOwner: () => (runtime.current() && database && database === getCurrentDbClientSnapshot() ? database : undefined),
     revision: config => host.serverRevision(config),
   });
-  const unbindPageViews = runtime.bindPluginPageViews(pageViews.resolve);
+  const unbindPageViews = runtime.bindPluginPageViews(pageViews.resolve, apps.hasActivePluginAppInstance);
   const invokeMcpApp = createNodeMcpAppInvoker(host, () => runtime.assertCurrent(),
     () => readDeviceLinkModelSelectionOrigin() === 'owner', pageViews.bind);
   return {

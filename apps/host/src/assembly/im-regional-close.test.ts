@@ -464,6 +464,8 @@ async function createCloseFixture(context: TestContext, variant: { window?: bool
     return receipt;
   }
   let activeConnectionId = '';
+  let teammatesReady = 0;
+  production?.onTeammatesReady(() => { teammatesReady++; });
   async function activateHandover(offer: ImRegionalAssemblyOffer, through: 'take' | 'active' = 'active') {
     suppliedOffer = offer;
     if (production) {
@@ -507,7 +509,8 @@ async function createCloseFixture(context: TestContext, variant: { window?: bool
     await clientConn.request('take');
     if (through === 'take') return clientConn;
     await clientConn.request('active');
-    if (!production) await (variant.window ? mount : assembly).whenTeammatesReady();
+    if (production) await settle(() => teammatesReady > 0);
+    else await (variant.window ? mount : assembly).whenTeammatesReady();
     return clientConn;
   }
   function reclaimHost(operationId: string, expectedEpoch: number) {

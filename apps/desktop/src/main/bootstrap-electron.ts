@@ -48,6 +48,8 @@ import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrors
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
 import { handoffFolders, bindPluginUsageForegroundInput, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
+import { withoutReconnectSuggestions } from './cindy-brain/ghostOauthReconnectHints.js';
+import type { InstalledGhost } from '../shared/ghost.js';
 import { getActiveGhostPanelGuestRegistry } from './cindy-brain/ghostPanelGuestRegistry.js';
 import { resolveGhostMediaHandoverTarget } from './cindy-brain/ghostMediaHandoverTargetTracker.js';
 import { getGhostHandoffStore } from './cindy-brain/handoffStore.desktop.js';
@@ -128,6 +130,7 @@ import { cloudManagementProviderRegistry, isCloudManagementInvocation, cloudMana
 import { presentManagementDeviceCode } from './host-settings/managementAuthorization.js';
 import { configureAdditionalSettingsRuntime } from './host-settings/additionalRuntime.js';
 import { initializeCloudDeviceLinkDefaults } from './instance-runtime/device-link-defaults.js';
+import { syncRemoteProviderAccess } from './maker-host/remote-provider-access-store.js';
 import { retainProviderPresentationAfterAuthChange } from './maker-host/provider-presentation-store.js';
 import { codexAccountState } from './maker-host/codex-account-auth.desktop.js';
 import { syncSubscriptionAccountUsage } from './usage/subscriptionAccountUsage.js';
@@ -376,7 +379,7 @@ import {
 import { fetchManifest, getCachedManifest } from './manifestService.js';
 import { RendererBootGuard } from './renderer-boot-guard';
 import yaml from 'js-yaml';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 import type { Maker } from '@cindy/maker-core';
 import { shouldPruneSkillScanDirectory } from '@cindy/maker-core/skill-scan-limits';
 import {
@@ -566,11 +569,13 @@ import {
 import { isCindyPackageFilePath } from '../shared/cindyFile';
 import { posixDrivePathToWin32 } from '../shared/pathText';
 import { handleOpenFileInBrowser } from './openFileInBrowser';
+import { revealRemoteProgramCopy } from './remoteProgramCopy';
 import { createWindowsFileUrlOpener } from './windowsFileUrlOpener';
 import { createDesktopReadyInitializer, showStartupErrorBox } from './desktopStartupLifecycle.js';
 import { fetchReleaseNotes, fetchReleaseNotesIndex } from './releaseNotesService';
 import { resolveWorkspacePathCached, resolveWorkspacePathBatchCached } from './pathResolver';
 import { registerLocalDbIpc } from './localDb/ipc/registerAll';
+import { pickHostGrokBotExport } from './bot-import/registration.js';
 import { requestWindowLocalMode, type LocalModeHost } from './host-window-adapters/m8LocalModeRequest.js';
 import './localDb/orcaTeamStore.desktop.js';
 import {
@@ -1479,6 +1484,7 @@ import {
 } from './voice-input/global.js';
 import { ensureMainAppPresence } from './appPresence.js';
 import {
+  mayRegisterWithOs,
   registerDeepLinkProtocol,
   handleIncomingDeepLink,
   handleIncomingOpenFolder,
@@ -2824,6 +2830,9 @@ function installHostClientMode(): boolean {
           }),
         });
       }
+      if (entry.channel === 'companion-import:pick-grok-bot-file') {
+        return pickHostGrokBotExport(event, input => ipcProxy.invoke(entry, [input], document));
+      }
       if (entry.channel === 'skillhub:pick-destination') {
         const parent = BrowserWindow.fromWebContents(event.sender);
         const owner = projectWindowOwnerStamp();
@@ -3012,6 +3021,8 @@ function installHostClientMode(): boolean {
     client: hostClient,
     map: (response) => ({ ghosts: Array.isArray(response) ? response : [] }),
     fallback: { ghosts: [] },
+    replyFor: (event, value) => isTrustedAppRendererEvent(event as Electron.IpcMainEvent) ? value
+      : { ghosts: withoutReconnectSuggestions((value as { ghosts: InstalledGhost[] }).ghosts) },
     ipcMain,
   });
   const deliverPluginPush = (channel: string, payload: unknown, ownerStamp: unknown,
@@ -3485,6 +3496,7 @@ function installHostClientMode(): boolean {
         'usage:session-spend-changed', 'usage:session-tokens-changed',
         'usage:message-turn-cost',
         'usage:message-model-mismatch'].includes(channel)) {
+        if (channel === MAKER_PUSH.PROVIDER_CHANGED) syncRemoteProviderAccess();
         deliverPluginPush(channel, payload, ownerStamp, ghostMirrors?.applyPush);
         return;
       }
@@ -6390,6 +6402,7 @@ const startupGate = runSingleInstanceStartupGate({
     }
   },
   registerPackagedOsIntegrations: () => {
+    if (!mayRegisterWithOs()) return;
     void registerFolderContextMenu();
     registerCindyFileAssociation();
     void healWindowsShortcuts();
@@ -9241,7 +9254,7 @@ const registerIpcHandlers = () => {
                 let description: string | undefined;
                 try {
                   const raw = fs.readFileSync(path.join(agentsDir, ent.name), 'utf-8');
-                  const parsed = matter(raw);
+                  const parsed = parseFrontmatterDocument(raw);
                   const desc = parsed.data?.description;
                   if (typeof desc === 'string' && desc.trim()) {
                     description = desc.trim().slice(0, 200);
@@ -10096,6 +10109,11 @@ const registerIpcHandlers = () => {
           requestIsCurrent,
         );
         if (cindyResult !== 'not-package') return cindyResult;
+        const revealed = await revealRemoteProgramCopy(filePath, getRemoteFileCacheRoot(), {
+          requestIsCurrent,
+          showItemInFolder: (target) => shell.showItemInFolder(target),
+        });
+        if (revealed) return revealed;
         const pluginPath = await resolveLocalOriginalForPluginOpen(
           filePathOrUrl, filePath, [getRemoteFileCacheRoot(), getChatAttachmentCacheRoot()], isPathAllowed,
         );
@@ -12296,7 +12314,7 @@ async function initializeReadyDesktop(): Promise<void> {
   }, hostClientMode);
   initLogUploadService();
   initStructuredDiagnosticsService();
-  initCrashDiagnosisService();
+  initCrashDiagnosisService(hostClientMode);
   initPerformanceTraceService(() => mainWindowRef);
   if (getActiveAppSession().mode === 'local') {
     void warmStaleProcessProvenance().catch(() => {});
@@ -12309,7 +12327,7 @@ async function initializeReadyDesktop(): Promise<void> {
   setTimeout(() => {
     prewarmMacComputerPermissionGuideHelper();
   }, 3_000);
-  initUpdateService({ hostClientMode, getMainWindow: () => mainWindowRef });
+  initUpdateService({ hostClientMode, getMainWindow: () => mainWindowRef, currentOwnerId: () => projectWindowOwnerStamp().dataOwnerId });
   if (!hostClientMode) initHeartbeatService();
   let updateRelaunchRemoteBusy = false;
   setUsageWidgetSnapshotReader(readUsageWidgetSnapshot);

@@ -58,7 +58,6 @@ export async function restoreSessionForGoal(
       resumeSessionId: meta.sdkSessionId,
       remoteHostId: meta.remoteHostId,
       ...(pluginEngine && meta.agentDeviceId ? { agentDeviceId: meta.agentDeviceId } : {}),
-      ...(pluginEngine ? { fastMode: false } : {}),
       providerId: row?.providerId,
     };
 

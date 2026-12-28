@@ -128,6 +128,7 @@ export const personalizationDetailsSettings = defineSettings({
       'settings.auxiliaryModels.claudeSubscriptionHint',
       'settings.auxiliaryModels.compatibilityHint',
       'settings.auxiliaryModels.autoReviewBillingHint',
+      'settings.auxiliaryModels.singleCandidateHint',
       'settings.auxiliaryModels.autoReviewDisableCindyHint',
     ],
   },
