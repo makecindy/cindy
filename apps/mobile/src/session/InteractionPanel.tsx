@@ -1103,7 +1103,7 @@ function PermissionCard({
         {!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null}
         {typeof preview === 'string' && preview.startsWith('data:image/jpeg;base64,') && (
           <Image key={requestId} source={{ uri: preview }} accessibilityLabel={presentation.description ?? permissionState.title}
-            style={{ width: 112, height: 112, borderRadius: 56 }} onLoad={() => setLoadedAvatar(requestId)} />
+            style={{ width: 112, height: 112, borderRadius: radius.pill }} onLoad={() => setLoadedAvatar(requestId)} />
         )}
       </> : installSummary ? <Text style={styles.body}>{presentation.description?.split('\n', 1)[0]}</Text> : isMcpUrl ? (!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null) : <PermissionEvidence
         input={displayRequest.input}
