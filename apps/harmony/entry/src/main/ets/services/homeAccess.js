@@ -13,7 +13,6 @@ function deviceNames(devices, locale) {
 
 export class HomeAccess {
   constructor() {
-    // Guide data is scoped to this account and never authorizes opening a computer.
     this.computers = new Map();
     this.revoked = new Map();
   }
@@ -79,7 +78,6 @@ export class HomeAccess {
     };
     const verified = new Map();
     const attempts = targets.map(deviceId => {
-      // A second revocation supersedes even a successful reply to an earlier probe.
       const denial = this.revoked.get(deviceId);
       const valid = () => current() && denial && this.revoked.get(deviceId) === denial;
       return app.home.pool.run(async () => {
