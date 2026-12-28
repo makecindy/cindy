@@ -469,6 +469,59 @@ describe('远程执行端的危险删除检查', () => {
       expect(classify(String.raw`flock /dev/null -c 'echo \"example ; rm -rf /outside\"'`)).toBe('prompt-each-time');
       expect(classify(String.raw`flock /dev/null -c "echo \"$VAR ; rm -rf /outside\""`)).toBe('prompt-each-time');
     });
+
+    it.each([
+      String.raw`flock /dev/null -c "sh -c 'rm -rf '\\''/home/u'\\'''"`,
+      String.raw`watch "sh -c 'rm -rf '\\''/home/u'\\'''"`,
+      String.raw`sg staff -c "sh -c 'rm -rf '\\''/home/u'\\'''"`,
+      String.raw`script -q -c "sh -c 'rm -rf '\\''/home/u'\\'''" /dev/null`,
+      String.raw`script -q -- "sh -c 'rm -rf '\\''/home/u'\\'''"`,
+      String.raw`parallel "sh -c 'rm -rf '\\''/home/u'\\'''" ::: a`,
+      String.raw`flock /dev/null -c "bash -lc 'rm -rf '\\''/home/u'\\'''"`,
+      String.raw`flock /dev/null -c "sh --command='rm -rf '\\''/home/u'\\'''"`,
+      String.raw`flock /dev/null -c "sh -c \"rm -rf \\\"/home/u\\\"\""`,
+      String.raw`watch "flock /dev/null -c \"sh -c 'rm -rf '\\\\''/home/u'\\\\'''\""`,
+      String.raw`xargs sh -c 'rm -rf '\''/home/u'\'''`,
+      String.raw`sudo sh -c 'rm -rf '\''/home/u'\'''`,
+      String.raw`sh -c 'rm -rf '\''/home/u'\'''`,
+      String.raw`bash -c 'rm -rf '\''/home/u'\'''`,
+      String.raw`sh -c "rm -rf \"/home/u\""`,
+      String.raw`sh --command="rm -rf \"/home/u\""`,
+      String.raw`sh -c "echo \"x\" ; rm -rf ~"`,
+      String.raw`sh -c "echo \\\"; rm -rf ~"`,
+      String.raw`sh -c 'echo \"example ; rm -rf ~\"'`,
+      String.raw`sh -c "echo \"\$(rm -rf ~)\""`,
+      String.raw`sh -c "echo \"$VAR ; rm -rf ~\""`,
+      String.raw`sh -c "echo \"$(id) ; rm -rf ~\""`,
+      String.raw`sh -c "echo $VAR ; rm -rf \"/home/u\""`,
+      String.raw`flock /dev/null -c "echo $VAR ; rm -rf \"/home/u\""`,
+      String.raw`flock /dev/null -c "sh -c \"echo \$VAR ; rm -rf \\\"/home/u\\\"\""`,
+      String.raw`flock /dev/null -c "sh -c \"echo \\\"\$VAR ; rm -rf ~\\\"\""`,
+      String.raw`flock /dev/null -c "sh -c 'echo \$VAR ; rm -rf '\\''/home/u'\\'''"`,
+      String.raw`flock /dev/null -c "sh -c 'echo $VAR ; rm -rf '\\''/home/u'\\'''"`,
+    ])('显式嵌套 shell 解码后仍命中危险删除或未解析时保持保守:%s', (command) => {
+      expect(find(command)).toBe('home-dir');
+    });
+
+    it.each([
+      String.raw`flock /dev/null -c "sh -c 'echo '\\''example ; rm -rf ~'\\'''"`,
+      String.raw`flock /dev/null -c "sh -c \"echo \\\"example ; rm -rf ~\\\"\""`,
+      String.raw`watch "sh -c 'echo '\\''example ; rm -rf ~'\\'''"`,
+      String.raw`sh -c "echo \"example ; rm -rf ~\""`,
+      String.raw`sh -c 'echo '\''example ; rm -rf ~'\'''`,
+    ])('显式嵌套 shell 解码后仅打印引号内文本时不误报:%s', (command) => {
+      expect(find(command)).toBeNull();
+    });
+
+    it('显式嵌套 shell 解码后的自动审核与凭证检查保持一致', () => {
+      expect(classify(String.raw`flock /dev/null -c "sh -c 'rm -rf '\\''/outside'\\'''"`)).toBe('prompt-each-time');
+      expect(classify(String.raw`sh -c 'rm -rf '\''/outside'\'''`)).toBe('prompt-each-time');
+      expect(classify(String.raw`flock /dev/null -c "echo $VAR ; rm -rf \"/outside\""`)).toBe('prompt-each-time');
+      expect(shellCommandReadsCredentials(String.raw`flock /dev/null -c "sh -c 'cat '\\''private.txt'\\'''"`, roots, {
+        platform: 'linux',
+        fileReadRequiresConsent: ({ operand }) => operand === 'private.txt',
+      })).toBe(true);
+    });
   });
 
   describe('展开后的检查量', () => {

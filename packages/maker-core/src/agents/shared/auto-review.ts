@@ -1030,6 +1030,7 @@ function segmentHasSideEffectRedirectOrSubstitution(segment: string): boolean {
 type TokenizedShellSegment = {
   tokens: string[];
   decoded?: Array<string | null>;
+  unresolvedDecoded?: Array<string | null>;
 };
 
 function tokenizeWithDecoded(
@@ -1042,20 +1043,36 @@ function tokenizeWithDecoded(
     && segment.includes('\\');
   const tokens: string[] = [];
   const decoded: Array<string | null> | undefined = trackDecoded ? [] : undefined;
+  let unresolvedDecoded: Array<string | null> | undefined;
   let token = '';
   let decodedToken = '';
   let tokenStarted = false;
-  let tokenUnresolved = false;
+  let tokenExpands = false;
+  let tokenSyntaxUnresolved = false;
   let quote: "'" | '"' | null = null;
   let substitutionDepth = 0;
   const flush = (): void => {
     if (!tokenStarted) return;
     tokens.push(token);
-    if (decoded) decoded.push(tokenUnresolved ? null : decodedToken);
+    if (decoded) {
+      if (!tokenExpands && !tokenSyntaxUnresolved) {
+        decoded.push(decodedToken);
+        unresolvedDecoded?.push(null);
+      } else {
+        decoded.push(null);
+        if (tokenExpands && !tokenSyntaxUnresolved && decodedToken !== token) {
+          if (!unresolvedDecoded) unresolvedDecoded = new Array<string | null>(tokens.length - 1).fill(null);
+          unresolvedDecoded.push(decodedToken);
+        } else {
+          unresolvedDecoded?.push(null);
+        }
+      }
+    }
     token = '';
     decodedToken = '';
     tokenStarted = false;
-    tokenUnresolved = false;
+    tokenExpands = false;
+    tokenSyntaxUnresolved = false;
   };
   for (let i = 0; i < segment.length; i++) {
     const char = segment[i];
@@ -1065,7 +1082,8 @@ function tokenizeWithDecoded(
       token += char + next;
       if (decoded) {
         if (substitutionDepth > 0) {
-          tokenUnresolved = true;
+          tokenExpands = true;
+          decodedToken += char + next;
         } else if (quote === '"') {
           if (next === '"' || next === '\\' || next === '$' || next === '`') decodedToken += next;
           else if (next !== '\n') decodedToken += char + next;
@@ -1087,8 +1105,8 @@ function tokenizeWithDecoded(
       else {
         token += char;
         if (decoded) {
-          if (quote === '"' && (char === '$' || char === '`')) tokenUnresolved = true;
-          else decodedToken += char;
+          if (quote === '"' && (char === '$' || char === '`')) tokenExpands = true;
+          decodedToken += char;
         }
       }
       tokenStarted = true;
@@ -1096,16 +1114,18 @@ function tokenizeWithDecoded(
     }
     if ((char === '$' || char === '<') && segment[i + 1] === '(') {
       token += `${char}(`;
+      if (decoded) decodedToken += `${char}(`;
       tokenStarted = true;
-      tokenUnresolved = true;
+      tokenExpands = true;
       substitutionDepth += 1;
       i++;
       continue;
     }
     if (substitutionDepth > 0) {
       token += char;
+      if (decoded) decodedToken += char;
       tokenStarted = true;
-      tokenUnresolved = true;
+      tokenExpands = true;
       if (char === '(') substitutionDepth += 1;
       else if (char === ')') substitutionDepth -= 1;
       continue;
@@ -1113,7 +1133,7 @@ function tokenizeWithDecoded(
     if (char === "'" || char === '"') {
       if (char === "'" && token.endsWith('$')) {
         token += char;
-        tokenUnresolved = true;
+        tokenSyntaxUnresolved = true;
       }
       quote = char;
       tokenStarted = true;
@@ -1122,18 +1142,16 @@ function tokenizeWithDecoded(
     } else {
       token += char;
       if (decoded) {
-        if (char === '$' || char === '`' || char === '\\' || (char === '>' && segment[i + 1] === '(')) {
-          tokenUnresolved = true;
-        } else {
-          decodedToken += char;
-        }
+        if (char === '\\') tokenSyntaxUnresolved = true;
+        else if (char === '$' || char === '`' || (char === '>' && segment[i + 1] === '(')) tokenExpands = true;
+        decodedToken += char;
       }
       tokenStarted = true;
     }
   }
-  if (quote !== null || substitutionDepth > 0) tokenUnresolved = true;
+  if (quote !== null || substitutionDepth > 0) tokenSyntaxUnresolved = true;
   flush();
-  return decoded ? { tokens, decoded } : { tokens };
+  return decoded ? (unresolvedDecoded ? { tokens, decoded, unresolvedDecoded } : { tokens, decoded }) : { tokens };
 }
 
 function tokenize(source: string, tokenizeOpts?: ShellQuoteOptions): string[] {
@@ -1143,43 +1161,62 @@ function tokenize(source: string, tokenizeOpts?: ShellQuoteOptions): string[] {
 function stripShellControlTokensWithDecoded(
   tokens: string[],
   initialDecoded?: ReadonlyArray<string | null>,
+  initialUnresolvedDecoded?: ReadonlyArray<string | null>,
 ): TokenizedShellSegment {
   const out = [...tokens];
   const decoded = initialDecoded && initialDecoded.length === tokens.length ? [...initialDecoded] : undefined;
+  const unresolvedDecoded = initialUnresolvedDecoded && initialUnresolvedDecoded.length === tokens.length
+    ? [...initialUnresolvedDecoded]
+    : undefined;
+  const trimFirst = (arr: Array<string | null> | undefined, prefix: string, removed: number): void => {
+    if (!arr) return;
+    const item = arr[0];
+    arr[0] = item !== null && item.startsWith(prefix) ? item.slice(removed) : null;
+  };
+  const trimLast = (arr: Array<string | null> | undefined, last: number, suffix: string, removed: number): void => {
+    if (!arr) return;
+    const item = arr[last];
+    arr[last] = item !== null && item.endsWith(suffix) ? item.slice(0, -removed) : null;
+  };
   while (out.length > 0 && /^(?:\{|\(|!|then|do|else|elif|if|while|until)$/.test(out[0])) {
     out.shift();
     decoded?.shift();
+    unresolvedDecoded?.shift();
   }
   if (out[0]) {
     const trimmed = out[0].replace(/^[({]+/, '');
     const removed = out[0].length - trimmed.length;
-    if (removed > 0 && decoded) {
+    if (removed > 0) {
       const prefix = out[0].slice(0, removed);
-      const item = decoded[0];
-      decoded[0] = item !== null && item.startsWith(prefix) ? item.slice(removed) : null;
+      trimFirst(decoded, prefix, removed);
+      trimFirst(unresolvedDecoded, prefix, removed);
     }
     out[0] = trimmed;
   }
   while (out[0] === '') {
     out.shift();
     decoded?.shift();
+    unresolvedDecoded?.shift();
   }
   const last = out.length - 1;
   if (last >= 0 && !/[$<]\(/.test(out[last]) && !out[last].includes('{')) {
     const trimmed = out[last].replace(/[)}]+$/, '');
     const removed = out[last].length - trimmed.length;
-    if (removed > 0 && decoded) {
+    if (removed > 0) {
       const suffix = out[last].slice(-removed);
-      const item = decoded[last];
-      decoded[last] = item !== null && item.endsWith(suffix) ? item.slice(0, -removed) : null;
+      trimLast(decoded, last, suffix, removed);
+      trimLast(unresolvedDecoded, last, suffix, removed);
     }
     out[last] = trimmed;
     if (out[last] === '') {
       out.pop();
       decoded?.pop();
+      unresolvedDecoded?.pop();
     }
   }
-  return decoded ? { tokens: out, decoded } : { tokens: out };
+  return decoded
+    ? (unresolvedDecoded ? { tokens: out, decoded, unresolvedDecoded } : { tokens: out, decoded })
+    : { tokens: out };
 }
 
 function stripShellControlTokens(tokens: string[]): string[] {
@@ -1191,7 +1228,9 @@ type WrapperShellText = { text: string; cwd?: string; cwdUnknown: boolean };
 type UnwrappedCommand = {
   tokens: string[];
   decodedTokens?: ReadonlyArray<string | null>;
+  unresolvedDecodedTokens?: ReadonlyArray<string | null>;
   shell: WrapperShellText | null;
+  fallbackShell: WrapperShellText | null;
   isolatesCwd: boolean;
   cwd?: string;
   cwdUnknown: boolean;
@@ -1230,12 +1269,18 @@ function unwrapCommand(
   initialCwd?: string,
   initialCwdUnknown = false,
   initialDecoded?: ReadonlyArray<string | null>,
+  initialUnresolvedDecoded?: ReadonlyArray<string | null>,
 ): UnwrappedCommand {
-  let { tokens: toks, decoded } = stripShellControlTokensWithDecoded(tokens, initialDecoded);
+  let { tokens: toks, decoded, unresolvedDecoded } = stripShellControlTokensWithDecoded(
+    tokens,
+    initialDecoded,
+    initialUnresolvedDecoded,
+  );
   let cwd = initialCwd;
   let cwdUnknown = initialCwdUnknown;
   let inspectionOnly = false;
   let shell: WrapperShellText | null = null;
+  let fallbackShell: WrapperShellText | null = null;
   let isolatesCwd = false;
   const writes: WrapperWriteTarget[] = [];
   let writesUnresolved = false;
@@ -1249,6 +1294,7 @@ function unwrapCommand(
     wrapperExpands ||= toks.slice(0, count).some((token) => EXPANDABLE_TEXT.test(token));
     toks = toks.slice(count);
     decoded = decoded?.slice(count);
+    unresolvedDecoded = unresolvedDecoded?.slice(count);
   };
   let depth = 0;
   for (; depth < MAX_WRAPPER_UNWRAP_DEPTH && toks.length > 0; depth++) {
@@ -1257,6 +1303,7 @@ function unwrapCommand(
     if (depth === 0) {
       toks = toks.slice(assignEnd);
       decoded = decoded?.slice(assignEnd);
+      unresolvedDecoded = unresolvedDecoded?.slice(assignEnd);
     } else {
       skipWrapperTokens(assignEnd);
     }
@@ -1267,6 +1314,14 @@ function unwrapCommand(
     const ownWrites = wrapperWrites(head, toks.slice(1), decoded?.slice(1));
     if (ownWrites.shellText !== null && !(shell && shellTextNeedsReview(shell.text))) {
       shell = { text: ownWrites.shellText, cwd, cwdUnknown };
+    }
+    if (unresolvedDecoded && decoded) {
+      const fallbackArgs = decoded.slice(1).map((item, idx) => item ?? unresolvedDecoded![idx + 1] ?? null);
+      const fallbackWrites = wrapperWrites(head, toks.slice(1), fallbackArgs);
+      if (fallbackWrites.shellText !== null && fallbackWrites.shellText !== ownWrites.shellText
+        && !(fallbackShell && shellTextNeedsReview(fallbackShell.text))) {
+        fallbackShell = { text: fallbackWrites.shellText, cwd, cwdUnknown };
+      }
     }
     for (const target of ownWrites.targets) writes.push({ target, cwd, cwdUnknown });
     writesUnresolved ||= ownWrites.unresolved || !isSystemProgram(toks[0]);
@@ -1314,6 +1369,7 @@ function unwrapCommand(
       if (inspectsCommand) {
         toks = [];
         decoded = undefined;
+        unresolvedDecoded = undefined;
         inspectionOnly = true;
         break;
       }
@@ -1356,6 +1412,7 @@ function unwrapCommand(
         const inner = tokenizeWithDecoded(decoded?.[0] ?? toks[0]);
         toks = inner.tokens;
         decoded = inner.decoded;
+        unresolvedDecoded = inner.unresolvedDecoded;
       }
     } else if (head === 'flock') {
       let i = 1 + (ownWrites.flockCommandOffset ?? 0);
@@ -1375,6 +1432,7 @@ function unwrapCommand(
         const inner = tokenizeWithDecoded(decoded?.[0] ?? toks[0]);
         toks = inner.tokens;
         decoded = inner.decoded;
+        unresolvedDecoded = inner.unresolvedDecoded;
       }
     } else if (head === 'taskset') {
       if (toks.slice(1).some((t) => /^--pid$/.test(t) || /^-[a-z]*p[a-z]*$/i.test(t))) break;
@@ -1467,6 +1525,7 @@ function unwrapCommand(
         const inner = tokenizeWithDecoded(ownWrites.shellText ?? commandString);
         toks = inner.tokens;
         decoded = inner.decoded;
+        unresolvedDecoded = inner.unresolvedDecoded;
       } else {
         if (i >= toks.length) break;
         skipWrapperTokens(i);
@@ -1489,6 +1548,7 @@ function unwrapCommand(
         const inner = tokenizeWithDecoded(decoded?.[0] ?? toks[0]);
         toks = inner.tokens;
         decoded = inner.decoded;
+        unresolvedDecoded = inner.unresolvedDecoded;
       }
     } else if (head === 'arch' || head === 'caffeinate') {
       const valued = head === 'arch'
@@ -1519,7 +1579,19 @@ function unwrapCommand(
   const wrapperUnresolved = depth >= MAX_WRAPPER_UNWRAP_DEPTH
     && toks.length > 0 && COMMAND_WRAPPERS.has(executableName(toks[0]));
   return {
-    tokens: toks, decodedTokens: decoded, shell, cwd, cwdUnknown, isolatesCwd, inspectionOnly, wrapperUnresolved, writes, writesUnresolved, wrapperExpands,
+    tokens: toks,
+    decodedTokens: decoded,
+    unresolvedDecodedTokens: unresolvedDecoded,
+    shell,
+    fallbackShell,
+    cwd,
+    cwdUnknown,
+    isolatesCwd,
+    inspectionOnly,
+    wrapperUnresolved,
+    writes,
+    writesUnresolved,
+    wrapperExpands,
   };
 }
 
@@ -1551,9 +1623,20 @@ function isReadOnlyWrapperPipeline(
 }
 
 function shellPayloads(unwrapped: UnwrappedCommand): WrapperShellText[] {
-  const { tokens, shell, cwd, cwdUnknown } = unwrapped;
-  const text = shellCommandPayload(tokens);
-  return [...(text ? [{ text, cwd, cwdUnknown }] : []), ...(shell?.text ? [shell] : [])];
+  const { tokens, decodedTokens, unresolvedDecodedTokens, shell, fallbackShell, cwd, cwdUnknown } = unwrapped;
+  const payloads: WrapperShellText[] = [];
+  const explicit = shellCommandPayloadAt(tokens, decodedTokens);
+  if (explicit) {
+    const primary = explicit.decoded ?? explicit.raw;
+    if (primary) payloads.push({ text: primary, cwd, cwdUnknown });
+    if (explicit.decoded === null && unresolvedDecodedTokens) {
+      const secondary = shellCommandPayloadAt(tokens, unresolvedDecodedTokens)?.decoded;
+      if (secondary && secondary !== primary) payloads.push({ text: secondary, cwd, cwdUnknown });
+    }
+  }
+  if (shell?.text) payloads.push(shell);
+  if (fallbackShell?.text && fallbackShell.text !== shell?.text) payloads.push(fallbackShell);
+  return payloads;
 }
 
 function unwrapWrappers(tokens: string[]): string[] {
@@ -1906,18 +1989,38 @@ function shellSourceSelectorPayload(tokens: string[]): string | null {
   return null;
 }
 
-function shellCommandPayload(tokens: string[]): string | null {
+function shellCommandPayloadAt(
+  tokens: string[],
+  decodedTokens?: ReadonlyArray<string | null>,
+): { raw: string; decoded: string | null } | null {
   if (!SHELL_EXECUTORS.has(executableName(tokens[0] ?? ''))) return null;
+  const alignedDecoded = decodedTokens && decodedTokens.length === tokens.length ? decodedTokens : undefined;
   for (let i = 1; i < tokens.length; i++) {
     const token = tokens[i];
     if (token === '--') return null;
-    if (token === '--command') return tokens[i + 1] ?? '';
-    if (token.startsWith('--command=')) return token.slice('--command='.length);
+    if (token === '--command') {
+      return { raw: tokens[i + 1] ?? '', decoded: alignedDecoded?.[i + 1] ?? null };
+    }
+    if (token.startsWith('--command=')) {
+      const decodedToken = alignedDecoded?.[i];
+      return {
+        raw: token.slice('--command='.length),
+        decoded: decodedToken?.startsWith('--command=') ? decodedToken.slice('--command='.length) : null,
+      };
+    }
     if (/^-[^-]*c[^-]*$/.test(token)) {
-      return tokens[i + 1] ?? '';
+      return { raw: tokens[i + 1] ?? '', decoded: alignedDecoded?.[i + 1] ?? null };
     }
   }
   return null;
+}
+
+function shellCommandPayload(
+  tokens: string[],
+  decodedTokens?: ReadonlyArray<string | null>,
+): string | null {
+  const found = shellCommandPayloadAt(tokens, decodedTokens);
+  return found ? (found.decoded ?? found.raw) : null;
 }
 
 function INTERPRETER_INLINE_CODE_FLAGS(bin: string): string[] {
@@ -1964,7 +2067,7 @@ function commandRunsRemoteFetch(command: string, depth = 0): boolean {
   if (alternateDollarQuoteReadings(command).some((reading) => commandRunsRemoteFetch(reading, depth))) return true;
   for (const { text } of splitExecutableSegments(command)) {
     const tokenized = tokenizeWithDecoded(text);
-    const unwrapped = unwrapCommand(tokenized.tokens, undefined, false, tokenized.decoded);
+    const unwrapped = unwrapCommand(tokenized.tokens, undefined, false, tokenized.decoded, tokenized.unresolvedDecoded);
     const tokens = unwrapped.tokens;
     const bin = executableName(tokens[0] ?? '');
     if (bin === 'curl' || bin === 'wget') return true;
@@ -2122,7 +2225,13 @@ function highImpactExecutionNeedsConsent(command: string, depth = 0): boolean {
     if (unwrapped.wrapperUnresolved) return true;
     const bin = executableName(tokens[0] ?? '');
     const textTokenized = tokenizeWithDecoded(text);
-    const rawUnwrapped = unwrapCommand(textTokenized.tokens, undefined, false, textTokenized.decoded);
+    const rawUnwrapped = unwrapCommand(
+      textTokenized.tokens,
+      undefined,
+      false,
+      textTokenized.decoded,
+      textTokenized.unresolvedDecoded,
+    );
     const rawTokens = rawUnwrapped.tokens;
     const literalTokens = textTokenized.tokens;
     if (executableName(literalTokens[0] ?? '') === 'xargs'
@@ -2641,12 +2750,13 @@ function commandDestructiveRmTargets(command: string, depth = 0): string[] | nul
   if (depth >= MAX_EXEC_REVIEW_DEPTH) return ['/'];
   let acc: string[] | null = null;
   for (const { text } of splitExecutableSegments(command)) {
-    const tokens = unwrapWrappers(tokenize(text));
+    const tokenized = tokenizeWithDecoded(text);
+    const unwrapped = unwrapCommand(tokenized.tokens, undefined, false, tokenized.decoded, tokenized.unresolvedDecoded);
+    const tokens = unwrapped.tokens;
     const direct = destructiveRmTargets(tokens);
     if (direct) acc = [...(acc ?? []), ...direct];
-    const payload = shellCommandPayload(tokens);
-    if (payload) {
-      const inner = commandDestructiveRmTargets(payload, depth + 1);
+    for (const payload of shellPayloads(unwrapped)) {
+      const inner = commandDestructiveRmTargets(payload.text, depth + 1);
       if (inner) acc = [...(acc ?? []), ...inner];
     }
   }
@@ -2928,7 +3038,13 @@ function scopedDestructionReadingNeedsConsent(
   let upstreamOperands: string[] | null = null;
   for (const { text: segment, fromPipe, separatorAfter } of splitExecutableSegments(command, { powerShellQuotes })) {
     const tokenized = tokenizeWithDecoded(segment, { powerShellQuotes });
-    const unwrapped = unwrapCommand(tokenized.tokens, currentCwd, currentCwdUnknown, tokenized.decoded);
+    const unwrapped = unwrapCommand(
+      tokenized.tokens,
+      currentCwd,
+      currentCwdUnknown,
+      tokenized.decoded,
+      tokenized.unresolvedDecoded,
+    );
     const tokens = unwrapped.tokens;
     if (unwrapped.wrapperUnresolved) return true;
     const segmentOpts: ShellReviewOptions = {
@@ -3666,6 +3782,7 @@ function classifyShellSegment(
     opts.cwd ?? workspaceRoots[0],
     opts.cwdUnknown === true,
     tokenized.decoded,
+    tokenized.unresolvedDecoded,
   );
   const tokens = unwrapped.tokens;
   const initialCwd = opts.cwd ?? workspaceRoots[0];
@@ -4995,6 +5112,7 @@ function shellReadingReadsDotenv(
       opts.cwd ?? workspaceRoots[0],
       opts.cwdUnknown === true,
       tokenized.decoded,
+      tokenized.unresolvedDecoded,
     );
     const tokens = unwrapped.tokens;
     const bin = executableName(tokens[0] ?? '');
@@ -5028,13 +5146,14 @@ function shellReadingReadsDotenv(
     const addNestedPayload = (payload: string | null | undefined): void => {
       if (typeof payload === 'string' && payload.trim().length > 0) nestedCredentialPayloads.add(payload);
     };
-    addNestedPayload(shellCommandPayload(rawTokens));
+    addNestedPayload(shellCommandPayload(rawTokens, tokenized.decoded));
     addNestedPayload(interpreterInlineCodePayload(rawTokens));
     addNestedPayload(shellSourceSelectorPayload(rawTokens));
-    addNestedPayload(shellCommandPayload(tokens));
+    for (const payload of shellPayloads(unwrapped)) {
+      if (payload !== unwrapped.shell || shellTextNeedsReview(payload.text)) addNestedPayload(payload.text);
+    }
     addNestedPayload(interpreterInlineCodePayload(tokens));
     addNestedPayload(shellSourceSelectorPayload(tokens));
-    if (unwrapped.shell && shellTextNeedsReview(unwrapped.shell.text)) addNestedPayload(unwrapped.shell.text);
     for (const body of substitutionBodies(segment)) addNestedPayload(body);
     if (executableName(rawTokens[0] ?? '') === 'eval') addNestedPayload(rawTokens.slice(1).join(' '));
     if (executableName(rawTokens[0] ?? '') === 'awk'
@@ -6615,15 +6734,23 @@ function scanCatastrophicDeleteReading(
     }
     const tokenized = tokenizeWithDecoded(segment, { powerShellQuotes, decodePosix: opts.shellKind === 'posix' });
     const rawTokens = tokenized.tokens;
-    const rawUnwrapped = unwrapCommand(rawTokens, currentCwd, currentCwdUnknown, tokenized.decoded);
+    const rawUnwrapped = unwrapCommand(
+      rawTokens,
+      currentCwd,
+      currentCwdUnknown,
+      tokenized.decoded,
+      tokenized.unresolvedDecoded,
+    );
     const stripped = stripPrivilegeWrappers(rawUnwrapped.tokens);
+    const strippedOffset = rawUnwrapped.tokens.length - stripped.length;
     const unwrapped = stripped === rawUnwrapped.tokens
       ? rawUnwrapped
       : unwrapCommand(
         stripped,
         rawUnwrapped.cwd,
         rawUnwrapped.cwdUnknown,
-        rawUnwrapped.decodedTokens?.slice(rawUnwrapped.tokens.length - stripped.length),
+        rawUnwrapped.decodedTokens?.slice(strippedOffset),
+        rawUnwrapped.unresolvedDecodedTokens?.slice(strippedOffset),
       );
     const tokens = unwrapped.tokens;
     const segmentOpts = {
@@ -6679,16 +6806,26 @@ function scanCatastrophicDeleteReading(
     }
     if (bin === 'xargs' || bin === 'parallel') {
       const parsed = parseXargsInvocation(tokens, bin);
-      const nestedDecoded = unwrapped.decodedTokens?.slice(tokens.length - parsed.command.length);
-      const nestedRaw = unwrapCommand(parsed.command, segmentOpts.cwd, segmentOpts.cwdUnknown, nestedDecoded);
+      const nestedOffset = tokens.length - parsed.command.length;
+      const nestedDecoded = unwrapped.decodedTokens?.slice(nestedOffset);
+      const nestedUnresolvedDecoded = unwrapped.unresolvedDecodedTokens?.slice(nestedOffset);
+      const nestedRaw = unwrapCommand(
+        parsed.command,
+        segmentOpts.cwd,
+        segmentOpts.cwdUnknown,
+        nestedDecoded,
+        nestedUnresolvedDecoded,
+      );
       const nestedStripped = stripPrivilegeWrappers(nestedRaw.tokens);
+      const nestedStrippedOffset = nestedRaw.tokens.length - nestedStripped.length;
       const nestedUnwrapped = nestedStripped === nestedRaw.tokens
         ? nestedRaw
         : unwrapCommand(
           nestedStripped,
           nestedRaw.cwd,
           nestedRaw.cwdUnknown,
-          nestedRaw.decodedTokens?.slice(nestedRaw.tokens.length - nestedStripped.length),
+          nestedRaw.decodedTokens?.slice(nestedStrippedOffset),
+          nestedRaw.unresolvedDecodedTokens?.slice(nestedStrippedOffset),
         );
       const nestedScope = {
         ...segmentOpts,
@@ -6698,15 +6835,27 @@ function scanCatastrophicDeleteReading(
       const nestedPayloads = shellPayloads(nestedUnwrapped);
       if (bin === 'parallel') {
         const prefix = rawTokens.slice(0, Math.max(0, rawTokens.length - tokens.length));
+        const inherited = parallelOptionsSet || prefix.some(assignsParallelOptions);
         const texts = parallelShellTexts(
           tokens,
           parsed,
-          parallelOptionsSet || prefix.some(assignsParallelOptions),
+          inherited,
           opts.budget,
           unwrapped.decodedTokens,
         );
         if (texts === null) return REVIEW_LIMIT_REACHED;
         for (const text of texts) nestedPayloads.push({ ...segmentOpts, text });
+        if (unwrapped.unresolvedDecodedTokens && unwrapped.decodedTokens) {
+          const fallbackDecoded = unwrapped.decodedTokens.map(
+            (item, idx) => item ?? unwrapped.unresolvedDecodedTokens![idx] ?? null,
+          );
+          const fallbackTexts = parallelShellTexts(tokens, parsed, inherited, opts.budget, fallbackDecoded);
+          if (fallbackTexts === null) return REVIEW_LIMIT_REACHED;
+          const seen = new Set(texts);
+          for (const text of fallbackTexts) {
+            if (!seen.has(text)) nestedPayloads.push({ ...segmentOpts, text });
+          }
+        }
       }
       const nestedHit = scanShellTexts(nestedPayloads, workspaceRoots, opts, depth + 1);
       if (nestedHit) return nestedHit;
