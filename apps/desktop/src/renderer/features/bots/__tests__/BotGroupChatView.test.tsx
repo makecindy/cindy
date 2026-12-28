@@ -12310,6 +12310,40 @@ describe('sidebar topic reply navigation', () => {
     });
   });
 
+  it.each(['header', 'MacIntel', 'Win32'])('protects a pinned native topic list through %s', async entry => {
+    const { addTab, closeTab, getBucket } = await import('@/features/right-sidebar/store');
+    const groupId = 'g-pin-' + entry;
+    const session = 'bot-group:' + groupId;
+    const key = 'right-sidebar-pins-v1:' + session;
+    mocks.groupId = groupId;
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ id: groupId, serverBacked: true }) });
+    const bridge: RightSidebarHostBridge = {
+      isCollapsed: () => false, subscribeCollapsed: () => () => {},
+      setAvailable: vi.fn(), setSessionId: vi.fn(), setWorkdir: vi.fn(),
+    };
+    render(<RightSidebarHostProvider value={bridge}>{groupView()}</RightSidebarHostProvider>);
+    const button = await screen.findByTestId('bot-group-threads-button');
+    const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue(entry);
+    onTestFinished(async () => {
+      platform.mockRestore();
+      localStorage.removeItem(key);
+      for (const tab of [...getBucket(session).tabs]) await closeTab(session, tab.id);
+    });
+    const toggle = () => act(async () => {
+      if (entry === 'header') fireEvent.click(button);
+      else fireEvent.keyDown(document.body, { key: 't', shiftKey: true, metaKey: entry === 'MacIntel', ctrlKey: entry === 'Win32' });
+    });
+    await act(async () => { await addTab(session, 'group-thread-list', { groupId }); });
+    const id = getBucket(session).activeTabId;
+    expect(id).toBeTruthy();
+    localStorage.setItem(key, JSON.stringify([id]));
+    await toggle();
+    expect(getBucket(session).activeTabId).toBe(id);
+    localStorage.removeItem(key);
+    await toggle();
+    await waitFor(() => expect(getBucket(session).tabs).toHaveLength(0));
+  });
+
   it('registers and unregisters RightSidebar in useLayoutEffect so switching group <-> companion DM never clobbers the returning sidebar', async () => {
     mocks.getBotGroup.mockResolvedValue({
       ok: true,

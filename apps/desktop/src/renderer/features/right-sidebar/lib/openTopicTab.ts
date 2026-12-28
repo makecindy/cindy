@@ -25,6 +25,7 @@ import {
   patchTabState,
   setActiveTab,
 } from '../store';
+import { isTabPinned } from '../tabPins';
 import { getActiveGlobalTabId, requestRevealSessionTab, setActiveGlobalTabId } from '../globalTabs';
 
 let focusCounter = 0;
@@ -281,7 +282,7 @@ export async function toggleGroupThreadListTab(
     getActiveGlobalTabId() === null &&
     bucket.activeTabId === existing.id
   ) {
-    await closeTab(sessionId, existing.id);
+    if (!isTabPinned(sessionId, existing.id)) await closeTab(sessionId, existing.id);
     return;
   }
   await openGroupThreadListTab({ groupId });

@@ -12,7 +12,7 @@ import { closeNativePopupForTab } from './lib/nativePopupTabs';
 import { isTabHostedHere } from './lib/tabHosting';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
-import { clearTabGroup, getTabGroup, setTabGroup, type TabGroupId } from './tabGroups';
+import { clearTabGroup, getGroupActiveTabId, getTabGroup, setGroupActiveTabId, setTabGroup, type TabGroupId } from './tabGroups';
 import { getActiveGlobalTabId, isSidebarSessionActive, setActiveGlobalTabId } from './globalTabs';
 import { getDisplayedGlobalTabs, getDisplayedSessionTabs } from './tabAvailability';
 import { tabStripOrder } from './tabPins';
@@ -902,6 +902,7 @@ export async function closeTab(
     let nextActiveId = prev.activeTabId;
     let chosenGlobalSuccessor: string | null = null;
     let previousGlobalTabId: string | null = null;
+    let previousGlobalGroup: TabGroupId | null = null;
     const group = getTabGroup(tabId);
     const displayed = getDisplayedSessionTabs(sessionId, prev.tabs, group);
     const closingFallback = displayed[0]?.id === tabId && (prev.activeTabId === null ||
@@ -917,6 +918,13 @@ export async function closeTab(
         nextActiveId = null;
         chosenGlobalSuccessor = neighborId;
         previousGlobalTabId = activeGlobalId;
+        if (activeGlobalId) {
+          const otherGroup = getTabGroup(activeGlobalId);
+          if (otherGroup !== group && getDisplayedGlobalTabs(otherGroup).some(tab => tab.id === activeGlobalId)) {
+            previousGlobalGroup = otherGroup;
+            setGroupActiveTabId(otherGroup, sessionId, activeGlobalId);
+          }
+        }
         setActiveGlobalTabId(neighborId);
       } else {
         nextActiveId = neighborId;
@@ -984,7 +992,9 @@ export async function closeTab(
       }
       log.error('closeTab IPC failed; rolling back cache', { sessionId, tabId, err });
       if (chosenGlobalSuccessor && getActiveGlobalTabId() === chosenGlobalSuccessor) {
-        setActiveGlobalTabId(previousGlobalTabId);
+        const switched = previousGlobalGroup !== null &&
+          getGroupActiveTabId(previousGlobalGroup, sessionId) !== previousGlobalTabId;
+        setActiveGlobalTabId(switched ? null : previousGlobalTabId);
       }
       const now = getBucket(sessionId);
       if (now.hydrated && !now.tabs.some((t) => t.id === tabId)) {

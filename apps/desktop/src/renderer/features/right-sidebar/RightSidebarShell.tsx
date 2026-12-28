@@ -271,7 +271,8 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     : null;
   const keepGlobalPage = passiveGroup !== null &&
     allPinnedTabs.some((tab) => tabGroupOf(groupAssignments, tab.id) === passiveGroup);
-  const sessionActiveTabId = keepGlobalPage ? null : projectedTabs.activeTabId;
+  const hasGlobalSelection = bucket.activeTabId === null && allPinnedTabs.some(tab => tab.id === activeGlobalTabId);
+  const sessionActiveTabId = keepGlobalPage || hasGlobalSelection ? null : projectedTabs.activeTabId;
   const tabs = useMemo(() => [...pinnedTabs, ...sessionTabs], [pinnedTabs, sessionTabs]);
   const groupRememberedActiveId = groupActiveVersion;
   const defaultTab = keepGlobalPage && passiveGroup === groupId
@@ -378,9 +379,8 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     };
   }, [activeTabId, bucket.hydrated, deferredMountedTabIds, sessionId, shellVisible, tabs]);
 
-  const hasGlobalSelection = bucket.activeTabId === null && allPinnedTabs.some(tab => tab.id === activeGlobalTabId);
   useEffect(() => {
-    if (soloMode || !isPrimaryGroup || !subagentsEligibilityKnown || hasGlobalSelection) return;
+    if (soloMode || !isPrimaryGroup || !subagentsEligibilityKnown) return;
     if (!bucket.hydrated || !sessionId || bucket.activeTabId === sessionActiveTabId) return;
     void setActiveTab(sessionId, sessionActiveTabId).catch((err) => {
       log.error('unavailable active-tab reconciliation failed', {
@@ -391,7 +391,6 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     });
   }, [
     sessionActiveTabId,
-    hasGlobalSelection,
     bucket.activeTabId,
     bucket.hydrated,
     isPrimaryGroup,

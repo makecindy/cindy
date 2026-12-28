@@ -719,6 +719,54 @@ describe('RightSidebarShell empty state', () => {
     expect(getActiveGlobalTabId()).toBeNull();
   });
 
+  it.each(['success', 'rollback', 'switch'])('keeps global selections independent across groups on close: %s', async outcome => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'a.html' } }, enabled: true },
+      { manifest: { id: 'beta', name: 'Beta', panel: { html: 'b.html' } }, enabled: true },
+    ];
+    const alpha = addGlobalPluginTab('alpha')!;
+    const beta = addGlobalPluginTab('beta')!;
+    const sessionId = 'split-close-' + outcome;
+    setTabGroup(beta.id, 'left');
+    setTabGroup('files', 'left');
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'browser', kind: 'web-browser', state: null },
+        { id: 'files', kind: 'file-browser', state: null },
+      ],
+      activeTabId: 'files',
+    });
+    let finish!: () => void;
+    tabsIpc.close.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === 'success' ? resolve({ ok: true }) : reject(new Error('close failed'));
+    }));
+    const shown = { left: null as string | null, right: null as string | null };
+    const mount = (groupId: 'left' | 'right') => render(createElement(RightSidebarShell, {
+      groupId, sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null,
+      isMac: false, subagentsAvailable: true, onActiveTabChange: (id: string | null) => { shown[groupId] = id; },
+    })).container;
+    const right = mount('right');
+    await waitFor(() => expect(getBucket(sessionId).hydrated).toBe(true));
+    const left = mount('left');
+    fireEvent.click(right.querySelector(`[data-tab-pill="${alpha.id}"] button`)!);
+    expect(shown).toEqual({ left: 'files', right: alpha.id });
+    fireEvent.click(left.querySelector('[data-tab-pill="files"] [aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    await waitFor(() => expect(tabsIpc.close).toHaveBeenCalledWith({ id: 'files' }));
+    try {
+      expect(shown).toEqual({ left: beta.id, right: alpha.id });
+      if (outcome === 'switch') {
+        fireEvent.click(right.querySelector('[data-tab-pill="browser"] button')!);
+        expect(shown).toEqual({ left: beta.id, right: 'browser' });
+      }
+    } finally {
+      await act(async () => { finish(); });
+    }
+    expect(shown).toEqual({
+      left: outcome === 'success' ? beta.id : 'files',
+      right: outcome === 'switch' ? 'browser' : alpha.id,
+    });
+  });
+
   it('skips tabs in other groups and windows when choosing a neighbor beside a pin', async () => {
     const sessionId = 'pin-close-group';
     tabsIpc.list.mockResolvedValueOnce({
