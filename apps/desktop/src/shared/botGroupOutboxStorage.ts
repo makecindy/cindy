@@ -52,8 +52,9 @@ export function isBotGroupOutboxSendPending(row: {
 }): boolean {
   if (row.status !== 'failed') return row.status === 'sending';
   if (requiresBotGroupOutboxManualRetry(row)) return false;
-  if (row.input.conversationKind !== undefined || !Array.isArray(row.files)
-    || row.retryable !== false || row.retryAt !== undefined) return true;
+  if (!Array.isArray(row.files) || row.retryable !== false || row.retryAt !== undefined) return true;
+  if (row.input.conversationKind === 'direct' && row.files.length === 0) return row.errorKey !== BOT_GROUP_OUTBOX_SEND_FAILED;
+  if (row.input.conversationKind !== undefined) return true;
   if (row.files.length === 0) return typeof row.errorKey !== 'string' || !REJECTED_GROUP_TEXT_ERROR_KEYS.has(row.errorKey);
   if (!Array.isArray(row.prepared) || !row.prepared.length) return true;
   return row.errorKey !== 'bots.groupChat.composer.attachmentsFailed'
