@@ -1221,7 +1221,7 @@ describe('remote codex usage segment run scoping', () => {
 describe('shared provider revocation during continuation and background tasks', () => {
   function remoteSubagentFixture(
     localTasks: Array<{ taskId: string; taskType?: string; title?: string }> = [],
-    agentKind: 'claude-code' | 'pi' = 'claude-code',
+    agentKind: 'claude-code' | 'codex' | 'pi' = 'claude-code',
   ) {
     const onUnsettled = vi.fn();
     let currentClient!: RemoteAgentRunClient;
