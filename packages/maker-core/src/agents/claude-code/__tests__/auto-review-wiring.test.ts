@@ -1608,3 +1608,169 @@ describe('Auto-review while Plan is armed for the next message', () => {
     await handle.close();
   });
 });
+
+describe('mode changes while Claude is entering Plan', () => {
+  const native = { providerId: 'anthropic', authSource: 'oauth' as const };
+  function holdPlanSwitch(fakeQuery: ReturnType<typeof createFakeQuery>) {
+    let succeed!: () => void;
+    let fail!: () => void;
+    fakeQuery.setPermissionMode.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      succeed = resolve;
+      fail = () => reject(new Error('plan switch rejected'));
+    }));
+    return { succeed: () => succeed(), fail: () => fail() };
+  }
+  const moveToCindyReview = {
+    'model switch': (handle: AgentSessionHandle) => handle.setModel!('claude-opus-4-6', { providerId: 'xd' }),
+    'reviewer fallback': (handle: AgentSessionHandle) => handle.useCindyAutoReviewFallback!(),
+  };
+
+  it.each(['model switch', 'reviewer fallback'] as const)('applies a %s once entering Plan fails, before the message is sent', async (change) => {
+    const { handle, fakeQuery } = await startSession('auto', native);
+    const plan = holdPlanSwitch(fakeQuery);
+    const sending = handle.send({ type: 'user', content: 'plan it' }, { planMode: true });
+    await vi.waitFor(() => expect(fakeQuery.setPermissionMode).toHaveBeenCalledOnce());
+    await moveToCindyReview[change](handle);
+    expect(handle.getAutoReviewOwner?.()).toBe('cindy');
+    expect(fakeQuery.setPermissionMode).toHaveBeenCalledOnce();
+    plan.fail();
+    await sending;
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['plan'], ['default']]);
+    await handle.close();
+  });
+
+  it('applies a model switch that lands while the mode is being restored', async () => {
+    const { handle, fakeQuery } = await startSession('auto', native);
+    const plan = holdPlanSwitch(fakeQuery);
+    let restored!: () => void;
+    fakeQuery.setPermissionMode.mockImplementationOnce(() => new Promise<void>((resolve) => { restored = resolve; }));
+    const sending = handle.send({ type: 'user', content: 'plan it' }, { planMode: true });
+    await vi.waitFor(() => expect(fakeQuery.setPermissionMode).toHaveBeenCalledOnce());
+    plan.fail();
+    await vi.waitFor(() => expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['plan'], ['auto']]));
+    await moveToCindyReview['model switch'](handle);
+    restored();
+    await sending;
+    expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('default');
+    await handle.close();
+  });
+
+  it('stays in Plan when entering succeeds after a model switch', async () => {
+    const { handle, fakeQuery } = await startSession('auto', native);
+    const plan = holdPlanSwitch(fakeQuery);
+    const sending = handle.send({ type: 'user', content: 'plan it' }, { planMode: true });
+    await vi.waitFor(() => expect(fakeQuery.setPermissionMode).toHaveBeenCalledOnce());
+    await moveToCindyReview['model switch'](handle);
+    plan.succeed();
+    await sending;
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['plan']]);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    await handle.close();
+  });
+
+  it.each(['succeed', 'fail'] as const)('applies a model switch when Plan is cancelled before entering can %s', async (outcome) => {
+    const { handle, fakeQuery } = await startSession('auto', native);
+    const plan = holdPlanSwitch(fakeQuery);
+    const arming = handle.setPlanMode!(true).catch(() => undefined);
+    await handle.setPlanMode!(false);
+    await moveToCindyReview['model switch'](handle);
+    plan[outcome]();
+    await arming;
+    expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('default');
+    expect(handle.getPlanMode?.()).toBe(false);
+    await handle.close();
+  });
+
+  it('keeps Plan when it is cancelled and chosen again before the first attempt fails', async () => {
+    const { handle, fakeQuery } = await startSession('auto', native);
+    const plan = holdPlanSwitch(fakeQuery);
+    const arming = handle.setPlanMode!(true).catch(() => undefined);
+    await handle.setPlanMode!(false);
+    await handle.setPlanMode!(true);
+    plan.fail();
+    await arming;
+    expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('plan');
+    await handle.close();
+  });
+
+  it('leaves Plan for an explicit normal message sent while entering', async () => {
+    const { handle, fakeQuery } = await startSession('auto', native);
+    const plan = holdPlanSwitch(fakeQuery);
+    const arming = handle.setPlanMode!(true);
+    const sending = handle.send({ type: 'user', content: 'normal message' }, { planMode: false });
+    plan.succeed();
+    await Promise.all([arming, sending]);
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['plan'], ['auto']]);
+    expect(handle.getPlanMode?.()).toBe(true);
+    await handle.close();
+  });
+
+  it('asks Cindy before a tool runs while the reviewer change is waiting', async () => {
+    const { handle, fakeQuery, preToolUse } = await startSession('auto', native);
+    const plan = holdPlanSwitch(fakeQuery);
+    const arming = handle.setPlanMode!(true);
+    await moveToCindyReview['model switch'](handle);
+    expect(await preToolUse('Bash', { command: 'npm test' })).toEqual(['ask']);
+    plan.succeed();
+    await arming;
+    expect(await preToolUse('Bash', { command: 'npm test' })).toEqual([]);
+    await handle.close();
+  });
+
+  it('stops the Claude process when the mode cannot be restored, then rebuilds in Plan', async () => {
+    const { handle, fakeQuery } = await startSession('auto', native);
+    await handle.setPlanMode!(true);
+    await handle.setPlanMode!(false);
+    fakeQuery.setPermissionMode.mockClear();
+    const plan = holdPlanSwitch(fakeQuery);
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('restore rejected'));
+    const arming = handle.setPlanMode!(true).catch((error: unknown) => error);
+    await moveToCindyReview['model switch'](handle);
+    plan.fail();
+    expect(await arming).toBeInstanceOf(Error);
+    expect(fakeQuery.close).toHaveBeenCalledOnce();
+
+    const next = createFakeQuery();
+    sdkMock.query.mockReturnValue(next);
+    await handle.send({ type: 'user', content: 'plan it' }, { planMode: true });
+    expect(sdkMock.query).toHaveBeenCalledTimes(2);
+    expect(next.setPermissionMode).toHaveBeenLastCalledWith('plan');
+    await handle.close();
+  });
+
+  it('does not send the message when the mode cannot be restored, and keeps Plan chosen for the retry', async () => {
+    const { handle, fakeQuery } = await startSession('auto', native);
+    await handle.send({ type: 'user', content: 'Inspect the project.' });
+    await handle.setPlanMode!(true);
+    fakeQuery.setPermissionMode
+      .mockRejectedValueOnce(new Error('plan switch rejected'))
+      .mockRejectedValueOnce(new Error('restore rejected'));
+    await expect(handle.send({ type: 'user', content: 'plan it' })).rejects.toThrow(/permission mode/i);
+    expect(fakeQuery.close).toHaveBeenCalledOnce();
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.isTurnRunning?.()).toBe(false);
+
+    const next = createFakeQuery();
+    sdkMock.query.mockReturnValue(next);
+    await handle.send({ type: 'user', content: 'plan it' });
+    expect(next.setPermissionMode).toHaveBeenLastCalledWith('plan');
+    expect(handle.getPlanMode?.()).toBe(false);
+    await handle.close();
+  });
+
+  it.each(['abort', 'close'] as const)('keeps the reviewer in step after %s while entering', async (action) => {
+    const { handle, fakeQuery } = await startSession('auto', native);
+    const plan = holdPlanSwitch(fakeQuery);
+    const controller = new AbortController();
+    const sending = handle.send({ type: 'user', content: 'plan it' }, { planMode: true, signal: controller.signal })
+      .catch((error: unknown) => error);
+    await vi.waitFor(() => expect(fakeQuery.setPermissionMode).toHaveBeenCalledOnce());
+    await moveToCindyReview['model switch'](handle);
+    controller.abort();
+    await handle[action]();
+    plan.fail();
+    expect(await sending).toBeInstanceOf(Error);
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual(action === 'close' ? [['plan']] : [['plan'], ['default']]);
+    await handle.close();
+  });
+});

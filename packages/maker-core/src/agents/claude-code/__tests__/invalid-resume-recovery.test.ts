@@ -1202,6 +1202,30 @@ describe('permission changes across a Claude rebuild', () => {
     await h.collected;
   });
 
+  it('keeps the rebuilt query in step when an earlier plan switch settles late', async () => {
+    const h = await startHarness({
+      resumeSessionId: 'sdk-old',
+      transcriptExists: true,
+      onInvalidResumeSession: async () => true,
+    });
+    let succeed!: () => void;
+    h.queries[0].setPermissionMode.mockImplementationOnce(() => new Promise<void>((resolve) => { succeed = resolve; }));
+    const arming = h.handle.setPlanMode!(true);
+    h.streams[0].fail(new Error('No conversation found with session ID: sdk-old'));
+    await vi.waitFor(() => expect(h.queryOptions).toHaveLength(2));
+    await vi.waitFor(() => expect(h.handle.hasPendingHostOperation?.()).toBe(false));
+    expect(h.queryOptions[1]?.permissionMode).toBe('acceptEdits');
+    await h.handle.setPermissionMode!('ask');
+    expect(h.queries[1].setPermissionMode.mock.calls).toEqual([['default']]);
+    succeed();
+    await arming;
+    await h.handle.send({ type: 'user', content: 'Plan the change.' });
+    expect(h.queries[1].setPermissionMode.mock.calls).toEqual([['default'], ['plan']]);
+    await h.handle.close();
+    h.streams[1].end();
+    await h.collected;
+  });
+
   it('returns a running Auto turn to Cindy review after new MCP servers appear while Plan is armed', async () => {
     const h = await startRemoteAuto();
     expect(h.startParams[0]?.permissionMode).toBe('auto');

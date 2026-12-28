@@ -2300,15 +2300,16 @@ describe('permission changes around a one-shot plan turn', () => {
     fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('plan switch rejected'));
     await handle.send({ type: 'user', content: 'Plan the change.' }, { planMode: true });
     await handle.setPermissionMode!('ask');
-    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['plan'], ['default']]);
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['plan'], ['bypassPermissions'], ['default']]);
     await handle.setPermissionMode!('bypassPermissions');
-    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['plan'], ['default'], ['default']]);
+    expect(fakeQuery.setPermissionMode).toHaveBeenCalledTimes(4);
+    expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('default');
     await handle.close();
   });
 
   it.each([
     { outcome: 'succeeds', expected: [['plan']] },
-    { outcome: 'fails', expected: [['plan'], ['default']] },
+    { outcome: 'fails', expected: [['plan'], ['bypassPermissions'], ['default']] },
   ])('settles a permission change after an in-progress plan switch $outcome', async ({ outcome, expected }) => {
     const { handle, fakeQuery } = await startPlanSession(false, {}, 'bypassPermissions');
     let settle!: () => void;

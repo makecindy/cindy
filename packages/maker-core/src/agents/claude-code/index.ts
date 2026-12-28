@@ -2272,13 +2272,14 @@ export class ClaudeCodeAgent extends BaseAgent {
         continue: true,
         hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision, permissionDecisionReason: reason },
       });
-      if (!planModeInEffect() && forceTurnConfirmation(toolName, pre.tool_input)) {
+      if (!planModeActive() && forceTurnConfirmation(toolName, pre.tool_input)) {
         return decide('ask', 'This channel turn requires confirmation for this action.');
       }
       if (
-        mutablePermissionMode !== 'auto' || planModeInEffect()
-        || !usesNativeClaudeAutoReview()
+        mutablePermissionMode !== 'auto' || planModeActive()
+        || (!usesNativeClaudeAutoReview() && !planModeEntering())
       ) return { continue: true };
+      if (!usesNativeClaudeAutoReview()) return decide('ask', 'Cindy reviews tool calls while the permission mode changes.');
       const isMcp = resolveMcpToolTarget(toolName, registeredMcpServerNames) !== null;
       const mcpPolicy = isMcp ? classifyMcpApprovalPolicy(toolName, pre.tool_input, pre.tool_use_id) : null;
       if (activeTurnPermissionPolicy) return decide('ask', 'Cindy reviews tool calls in channel turns.');
@@ -3168,9 +3169,11 @@ export class ClaudeCodeAgent extends BaseAgent {
     let mutablePlanMode = !hardReadOnly && opts.planMode === true;
     let planTurnActive = false;
     let sdkInPlanMode = false;
-    let planModeEntry: Promise<void> | null = null;
+    let planModeEntry: { query: Query; settled: Promise<void> } | null = null;
+    const planModeEntering = (): boolean => planModeEntry?.query === q;
+    const planModeActive = (): boolean => sdkInPlanMode && (mutablePlanMode || planTurnActive);
     const planModeInEffect = (): boolean =>
-      planModeEntry !== null || (sdkInPlanMode && (mutablePlanMode || planTurnActive));
+      planModeActive() || (planModeEntering() && (mutablePlanMode || planTurnActive));
     type SdkPermissionMode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions';
     const toSdkPermissionMode = (mode: PermissionMode): SdkPermissionMode => {
       if (mode === 'auto') return usesNativeClaudeAutoReview() ? 'auto' : 'default';
@@ -6327,16 +6330,58 @@ export class ClaudeCodeAgent extends BaseAgent {
     const startedSdkPermissionMode = (requested: SdkPermissionMode): SdkPermissionMode =>
       nativeAutoQueries.has(q) ? 'auto' : requested;
     const enterSdkPlanMode = async (): Promise<void> => {
-      const switching = (async () => {
-        await q.setPermissionMode('plan');
-        sdkInPlanMode = true;
-      })();
-      const entry = switching.catch(() => {});
+      const entry = { query: q, settled: Promise.resolve() };
+      const isCurrent = (): boolean =>
+        planModeEntry === entry && q === entry.query && !closed && !controlRequestsBlocked();
       planModeEntry = entry;
-      try {
-        await switching;
-      } finally {
-        if (planModeEntry === entry) planModeEntry = null;
+      const switching = (async () => {
+        try {
+          await entry.query.setPermissionMode('plan');
+          if (isCurrent()) sdkInPlanMode = true;
+        } catch (error) {
+          await restoreSdkPermissionMode(entry.query, isCurrent);
+          throw error;
+        } finally {
+          if (planModeEntry === entry) planModeEntry = null;
+        }
+      })();
+      entry.settled = switching.catch(() => {});
+      await switching;
+    };
+    const restoreSdkPermissionMode = async (query: Query, isCurrent: () => boolean): Promise<void> => {
+      while (isCurrent()) {
+        const sdkMode = toSdkPermissionMode(mutablePermissionMode);
+        try {
+          await query.setPermissionMode(sdkMode);
+        } catch (error) {
+          log.error('failed to restore permission mode; closing query', { error: String(error) });
+          if (isCurrent()) retireQueryWithUnknownPermissionMode(query);
+          return;
+        }
+        if (sdkMode === toSdkPermissionMode(mutablePermissionMode)) {
+          if (isCurrent()) planModeEntry = null;
+          return;
+        }
+      }
+    };
+    const retireQueryWithUnknownPermissionMode = (query: Query): void => {
+      const reason = 'permission_mode_restore_failed';
+      canceledBridgeQueries.add(query);
+      continuationCancellationGeneration = turnState.generation;
+      continuationCancellationRequiresQueryRebuild = true;
+      dismissAllPending(reason, 'deny');
+      discardActiveContinuation(reason);
+      inputQueue.clear();
+      inputQueue.end();
+      recordCanceledQueryClose(query, reason);
+      runningBackgroundTasks.clear();
+      clearPendingBashContinuations();
+      terminalBackgroundTaskIds.clear();
+      clearPendingTools();
+      clearUpstreamResponseIdle();
+      if (turnInFlight) {
+        turnInFlight = false;
+        emitTurnBoundary(reason);
       }
     };
     async function applyRouteEffort(model: string, effort: Effort, providerId: string | null): Promise<void> {
@@ -6582,8 +6627,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       },
 
       async send(message: UserMessage, sendOpts?: SendOptions) {
-        while (idleResumeRebuildGate) {
-          await idleResumeRebuildGate;
+        while (idleResumeRebuildGate || planModeEntering()) {
+          await (idleResumeRebuildGate ?? planModeEntry?.settled);
         }
         if (
           activeQueryDirectoryGeneration !== autoReviewDirectoryGeneration
@@ -6639,17 +6684,24 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
         const requestedPlanTurn = sendOpts?.planMode ?? mutablePlanMode;
         if (requestedPlanTurn) {
+          const consumesArmedPlan = mutablePlanMode && sendOpts?.planMode !== false;
           planTurnActive = true;
-          if (mutablePlanMode && sendOpts?.planMode !== false) {
-            mutablePlanMode = false;
-            eventQueue.push({ type: 'plan_mode_changed', data: { enabled: false }, source: 'claude-code' });
-          }
           if (!sdkInPlanMode && !controlRequestsBlocked()) {
             try {
               await enterSdkPlanMode();
             } catch (e) {
+              if (canceledBridgeQueries.has(q)) {
+                planTurnActive = false;
+                throw new Error(sendOpts?.signal?.aborted
+                  ? 'Claude send cancelled before acceptance'
+                  : 'Claude could not confirm its permission mode; send the message again');
+              }
               log.warn('deferred plan-mode SDK switch failed — sending as a normal turn', { error: String(e) });
             }
+          }
+          if (consumesArmedPlan && mutablePlanMode) {
+            mutablePlanMode = false;
+            eventQueue.push({ type: 'plan_mode_changed', data: { enabled: false }, source: 'claude-code' });
           }
         } else if (sdkInPlanMode) {
           sdkInPlanMode = false;
@@ -7813,7 +7865,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           });
           return;
         }
-        while (planModeEntry) await planModeEntry;
+        while (planModeEntering()) await planModeEntry?.settled;
         if (newMode !== mutablePermissionMode) {
           autoReviewDecisionCache.clear();
           autoReviewUnavailableNotice.reset();
