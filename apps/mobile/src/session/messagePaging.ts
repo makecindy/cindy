@@ -409,8 +409,39 @@ export async function collectCompleteIncrementalMessages(
   return null;
 }
 
+function isUtcMillisecondTimestamp(value: string): boolean {
+  return value.length === 24
+    && value.charCodeAt(10) === 0x54
+    && value.charCodeAt(19) === 0x2e
+    && value.charCodeAt(23) === 0x5a;
+}
+
+export function compareCreatedAt(a: string, b: string): number {
+  if (a === b) return 0;
+  if (isUtcMillisecondTimestamp(a) && isUtcMillisecondTimestamp(b)) return a < b ? -1 : 1;
+  return a.localeCompare(b);
+}
+
+export function orderMessages(list: readonly RemoteMessage[]): RemoteMessage[] {
+  for (let index = 1; index < list.length; index += 1) {
+    if (compareMessageOrder(list[index - 1]!, list[index]!) > 0) return [...list].sort(compareMessageOrder);
+  }
+  return [...list];
+}
+
+export function replacementKeepsMessageOrder(
+  list: readonly RemoteMessage[],
+  index: number,
+  replacement: RemoteMessage,
+): boolean {
+  const before = list[index - 1];
+  const after = list[index + 1];
+  return (!before || compareMessageOrder(before, replacement) <= 0)
+    && (!after || compareMessageOrder(replacement, after) <= 0);
+}
+
 export function compareMessageOrder(a: RemoteMessage, b: RemoteMessage): number {
-  const byTime = a.createdAt.localeCompare(b.createdAt);
+  const byTime = compareCreatedAt(a.createdAt, b.createdAt);
   if (byTime !== 0) return byTime;
   if (
     typeof a.rowid === 'number'

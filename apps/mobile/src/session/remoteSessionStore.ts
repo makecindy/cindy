@@ -111,9 +111,9 @@ import { contentToPreview } from '@/utils/contentPreview';
 import type { MobileSystemCardType } from '@/session/systemCard';
 import type { InputProjection, QueueProjectionSource, PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
 import { sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
-import { clampLiveRowCreatedAt, compareMessageOrder, MESSAGE_PAGE_SIZE } from '@/session/messagePaging';
+import { clampLiveRowCreatedAt, compareCreatedAt, compareMessageOrder, MESSAGE_PAGE_SIZE, orderMessages, replacementKeepsMessageOrder } from '@/session/messagePaging';
 import { normalizeRemoteMoney } from '@/session/remoteMoney';
-import { projectLargeSettledToolInputs } from '@/session/messageToolPayloadProjection';
+import { appendWithSettledToolInputs, projectLargeSettledToolInputs } from '@/session/messageToolPayloadProjection';
 import { setRemoteSessionStoreSizeSource } from '@/debug/jankMetrics';
 import {
   projectSessionWithOfflineInboxIntent,
@@ -856,7 +856,7 @@ function oldestCreatedAt(list: readonly RemoteMessage[]): string | undefined {
   let oldest: string | undefined;
   for (const item of list) {
     if (!item.createdAt) continue;
-    if (oldest === undefined || item.createdAt.localeCompare(oldest) < 0) oldest = item.createdAt;
+    if (oldest === undefined || compareCreatedAt(item.createdAt, oldest) < 0) oldest = item.createdAt;
   }
   return oldest;
 }
@@ -865,7 +865,7 @@ function newestCreatedAt(list: readonly RemoteMessage[]): string | undefined {
   let newest: string | undefined;
   for (const item of list) {
     if (!item.createdAt) continue;
-    if (newest === undefined || item.createdAt.localeCompare(newest) > 0) newest = item.createdAt;
+    if (newest === undefined || compareCreatedAt(item.createdAt, newest) > 0) newest = item.createdAt;
   }
   return newest;
 }
@@ -2813,7 +2813,7 @@ function preserveSessionRuntimeFields(
 }
 
 function normalizeMessages(list: readonly RemoteMessage[]): RemoteMessage[] {
-  return projectLargeSettledToolInputs([...list].sort(compareMessageOrder));
+  return projectLargeSettledToolInputs(orderMessages(list));
 }
 
 function messageKey(message: RemoteMessage): string {
@@ -3617,11 +3617,11 @@ function upsertMessage(
   }
   if (index < 0) {
     const base = clearOptimisticAsyncAnswerForReply(existing, message) ?? existing;
-    const canAppendFast = message.role !== 'tool_result'
-      && message.role !== 'tool_use'
-      && (base.length === 0 || compareMessageOrder(base[base.length - 1], message) <= 0);
-    const committed = canAppendFast ? [...base, message] : normalizeMessages([...base, message]);
-    if (canAppendFast && base.length > 0) {
+    const appended = base.length === 0 || compareMessageOrder(base[base.length - 1], message) <= 0
+      ? appendWithSettledToolInputs(base, message)
+      : null;
+    const committed = appended?.messages ?? normalizeMessages([...base, message]);
+    if (appended && !appended.projected && base.length > 0) {
       inheritMessageListBudgetStatsOnAppend(base, committed, message);
     }
     messages.set(sessionId, committed);
@@ -3663,9 +3663,12 @@ function upsertMessage(
   const base = clearOptimisticAsyncAnswerForReply(existing, replacement) ?? existing;
   const next = base.slice();
   next[index] = replacement;
-  const committed = options.preserveOrderOnReplace ? next : normalizeMessages(next);
+  const keepsOrder = options.preserveOrderOnReplace === true
+    || (replacement.role === 'assistant' && existing[index].role === 'assistant'
+      && replacementKeepsMessageOrder(base, index, replacement));
+  const committed = keepsOrder ? next : normalizeMessages(next);
   if (options.preserveStructureOnReplace) inheritMessageStructure(existing, committed, index);
-  if (options.preserveOrderOnReplace) {
+  if (keepsOrder) {
     inheritMessageIdentityIndex(existing, committed, index);
     inheritMessageListBudgetStats(existing, committed, index);
   }
@@ -5443,10 +5446,10 @@ export const remoteSessionStore = {
     );
     for (const item of existing) {
       const createdAt = item.createdAt;
-      const isNewerThanLatestPage = createdAt.localeCompare(latestNewestCreatedAt) >= 0;
+      const isNewerThanLatestPage = compareCreatedAt(createdAt, latestNewestCreatedAt) >= 0;
       const isVerifiedContiguous = joinedCoverage !== undefined
-        && createdAt.localeCompare(joinedCoverage.since) >= 0;
-      const isOlderLoadedPage = createdAt.localeCompare(latestOldestCreatedAt) < 0
+        && compareCreatedAt(createdAt, joinedCoverage.since) >= 0;
+      const isOlderLoadedPage = compareCreatedAt(createdAt, latestOldestCreatedAt) < 0
         && (isVerifiedContiguous || keepUnverifiedOlderPages);
       const isLocalSystemCard = messageKey(item).startsWith('mobile-system-');
       const isPendingLiveAssistant = isPendingLiveAssistantMessage(sessionId, item);
