@@ -11,6 +11,58 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    "bash -c 'true' \"$(eval 'true; git push')\"", "bash -c 'true' `eval 'true; git push'`",
+    "bash -c 'true' <(eval 'true; git push')", "bash -c true >(eval 'git push')",
+    "bash -c true 'ignored' \"$(eval 'git push')\"", "bash -c true \"$(echo $(eval 'true; git push'))\"",
+    "bash -c true \"$(git push)\"", "bash -c true 'unused' <(sudo a)",
+  ])('checks executable substitutions in unused arguments: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    "bash -c true \"$(printf '%s' 'git push')\"", "bash -c true '$(git push)'", "bash -c true '`git push`'",
+    "bash -c true '<(sudo a)'", "bash -c true \"$(echo ok)\" 'data; git push'", "bash -c true <(echo ok)",
+  ])('leaves inert arguments around substitutions alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    "bash -s -- -c 'git push' </dev/null", "bash -s -- -c 'git push'", "sh file.sh -c 'git push'",
+    "bash ./file -lc 'sudo a'", "bash -- -c 'sudo a'", "bash -s arg -c 'git push'", "bash -o errexit script -c 'git push'",
+    "bash --rcfile -c script 'git push'", "bash - -c 'git push'",
+  ])('stops at the launcher option boundary: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    "bash -s -- -c \"$(git push)\"", "bash file -c x && git push", "bash -c -- 'git push'",
+    "bash -o errexit -c 'git push'", "bash -O extglob -lc 'git push'", "bash --rcfile init -c 'git push'",
+    "bash --init-file init -c 'git push'", "bash -e -c 'git push'", "bash -c -e 'git push'",
+  ])('keeps real launcher options and executable arguments: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    'case "$1" in\nsudo) echo ok ;;\nesac', 'case "$1" in\nfoo|sudo) true ;;\npkill) echo ok ;;\nesac',
+    'case x in (sudo) true ;; (killall) true ;; esac', 'case x in a) true ;; sudo) true ;; esac',
+    'case x in\na) case y in\nsudo) true ;;\nesac ;;\npkill) true ;;\nesac',
+    'case x in\nsudo) true ;&\npkill) true ;;&\nkillall) true ;;\nesac',
+    'case x in\n"sudo") echo ok ;;\nesac', 'case x in\n@(sudo|pkill)) echo ok ;;\nesac',
+  ])('excludes case patterns from commands: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    'case "$1" in\nsudo) git push ;;\nesac', 'case x in\nfoo|bar) sudo a ;;\nesac',
+    'case x in a) true ;; b) rm -rf x ;; esac', 'case x in\n$(git push)) true ;;\nesac',
+    'case $(git push) in\nsudo) true ;;\nesac', 'case x in a) case y in b) git push ;; esac ;; esac',
+    'case x in\nsudo) true ;;\nesac\nsudo a', 'echo case x in\nsudo a',
+    'echo "$(case x in a) git push ;; esac)"',
+  ])('checks case bodies, expansions and following commands: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
     "rm -f $(printf '%sr' -) dist", ':; rm -f -@(r|f) dist', "rm $(printf '%s%s' - rf) dist",
     "rm -f $(printf -- '-%s' r) dist", 'rm -f +(-r) dist', 'rm -f ?(-r) dist', 'rm -f *(-r) dist',
     'rm -f !(-r) dist', 'rm -f $(generate -r) dist', 'rm -f `generate -r` dist',
@@ -239,6 +291,8 @@ describe('command risk', () => {
 
   it.each([
     ['substitutions and parentheses', "echo $(printf '%s' ok) @(a|b);".repeat(6_700)],
+    ['case arms', 'case x in\n' + 'foo|sudo) echo ok ;;\n'.repeat(10_000) + 'esac'],
+    ['unused substitutions', 'bash -c true ' + '"$(echo ok)" '.repeat(15_000)],
     ['unused arguments', "bash -c '' " + "'git push' ".repeat(20_000)],
     ['positional references', "bash -c '" + '$1 '.repeat(30_000) + "' _ " + 'x'.repeat(60_000)],
     ['paths after terminator', 'rm -- ' + '-rf '.repeat(50_000)],

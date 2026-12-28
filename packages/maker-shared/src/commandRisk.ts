@@ -24,6 +24,9 @@ interface ShellFrame {
   command: ShellCommand;
   lastWords: string[];
   redirectTarget?: boolean;
+  caseDepth: number;
+  patternStart?: number;
+  patternDepth: number;
 }
 
 interface Heredoc {
@@ -129,7 +132,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
   const heredocs: Heredoc[] = [];
   const awaitedHeredocs: Heredoc[] = [];
   const openFrame = (close: ShellFrame['close'], piped = false, feeds?: ShellCommand): ShellFrame =>
-    ({ close, literal: false, doubleQuoted: false, word: null, command: shellCommand([], piped, feeds), lastWords: [] });
+    ({ close, caseDepth: 0, patternDepth: 0, literal: false, doubleQuoted: false, word: null, command: shellCommand([], piped, feeds), lastWords: [] });
   const frames = [{ ...openFrame(null), literal, doubleQuoted: literal }];
   let frame = frames[0]!;
   let grouped = false;
@@ -145,7 +148,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
   const append = (part: string) => { frame.word = (frame.word ?? '') + part; };
   const endWord = () => {
     if (frame.word === null) return;
-    if (!frame.redirectTarget || frame.word !== '--') {
+    if (!frame.redirectTarget) {
       if (frame.word === '--') frame.command.optionsEnded = true;
       frame.command.words.push(frame.word);
       if (frames.length === 1) wordEnds.push(index);
@@ -184,6 +187,41 @@ function parseShellScript(text: string, literal = false): ShellScript {
     const { lastWords } = frames.pop()!;
     frame = frames[frames.length - 1]!;
     if (frame?.word) append(printedOptions(lastWords));
+  };
+  const startPattern = () => {
+    frame.patternStart = index;
+    frame.patternDepth = 0;
+    frame.word = null;
+  };
+  const readPattern = (char: string) => {
+    if (frame.patternStart === undefined) return;
+    if (char === '#' && frame.word === null) {
+      const newline = text.indexOf('\n', index);
+      index = newline < 0 ? text.length : newline;
+      return;
+    }
+    if (char === 'e' && frame.word === null && matchAt(/esac(?=[\s;|&)]|$)/y, text, index)) {
+      frame.caseDepth -= 1;
+      frame.patternStart = undefined;
+      index += 4;
+      return;
+    }
+    if (char === '(' && frame.word !== null) frame.patternDepth += 1;
+    if (char === ')') {
+      if (!frame.patternDepth) {
+        if (frames.length === 1) {
+          fallbackParts.push(text.slice(retainedStart, frame.patternStart), ';');
+          retainedStart = index + 1;
+        }
+        frame.patternStart = undefined;
+        frame.word = null;
+        index += 1;
+        return;
+      }
+      frame.patternDepth -= 1;
+    }
+    frame.word = /\s/.test(char) ? null : char;
+    index += 1;
   };
   const readHeredocs = () => {
     for (const heredoc of awaitedHeredocs.splice(0)) {
@@ -276,6 +314,8 @@ function parseShellScript(text: string, literal = false): ShellScript {
       const part = char === '"' ? char : matchAt(DOUBLE_QUOTED_TEXT, text, index)![0];
       append(part);
       index += part.length;
+    } else if (frame.patternStart !== undefined) {
+      readPattern(char);
     } else if (char === '\n') {
       endCommand();
       index += 1;
@@ -294,8 +334,16 @@ function parseShellScript(text: string, literal = false): ShellScript {
       index += 1;
       if (frame.close === ')') leave();
       else grouped = true;
+    } else if ((char === '<' || char === '>') && text[index + 1] === '(') {
+      append('$');
+      index += 2;
+      enter(')', false, frame.command);
     } else if (char === '<' || char === '>') {
       readRedirection();
+    } else if (char === ';' && frame.caseDepth && (text[index + 1] === ';' || text[index + 1] === '&')) {
+      endCommand();
+      index += text.startsWith(';;&', index) ? 3 : 2;
+      startPattern();
     } else if (char === '&' || char === '|' || char === ';') {
       if (char === '&' && text[index + 1] === '>') markRedirected();
       const separator = matchAt(COMMAND_SEPARATOR, text, index)![0];
@@ -306,6 +354,15 @@ function parseShellScript(text: string, literal = false): ShellScript {
       index = newline < 0 ? text.length : newline;
     } else {
       const part = matchAt(UNQUOTED_TEXT, text, index)![0];
+      const words = frame.command.words;
+      if (part === 'in' && frame.word === null && words.length === 2 && words[0] === 'case') {
+        endCommand();
+        frame.caseDepth += 1;
+        index += part.length;
+        startPattern();
+        continue;
+      }
+      if (part === 'esac' && frame.caseDepth && frame.word === null && !words.length) frame.caseDepth -= 1;
       if (part === '{' && frame.word === null) {
         grouped = true;
         endCommand();
@@ -438,15 +495,20 @@ function onlyChecksSyntax({ words, firstRedirect }: ShellCommand): boolean {
 }
 
 function posixScriptIndex(args: readonly string[]): number {
-  let index = args.findIndex((word) => /^-[A-Za-z]+$/.test(word) && word.includes('c'));
-  if (index < 0) return -1;
-  index += 1;
-  const isOption = (word = '') => /^[-+]/.test(word);
-  const precedesOption = (position: number) => /^[$`{]/.test(args[position] ?? '') && isOption(args[position + 1]);
-  while (isOption(args[index]) || precedesOption(index)) {
-    index += /^[-+][A-Za-z]*[oO]$/.test(args[index]!) ? 2 : 1;
+  let commandMode = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const word = args[index]!;
+    if (word === '-' || word === '--') return commandMode && index + 1 < args.length ? index + 1 : -1;
+    if (/^[$`{*?[]/.test(word) && /^[-+]/.test(args[index + 1] ?? '')) continue;
+    if (!/^[-+]/.test(word)) return commandMode ? index : -1;
+    if (/^--(?:rcfile|init-file)$/.test(word)) {
+      index += 1;
+      continue;
+    }
+    if (/^-[A-Za-z]+$/.test(word) && word.includes('c')) commandMode = true;
+    if (/^[-+][A-Za-z]*[oO]$/.test(word)) index += 1;
   }
-  return index < args.length ? index : -1;
+  return -1;
 }
 
 const POSITIONAL_PARAMETER = /\$\{?[0-9@*]/;
@@ -527,6 +589,9 @@ function hasHighRiskCommand(commands: readonly ShellCommand[], context: ScanCont
     if (!head) return false;
     const name = commandName(head);
     fetched ||= name === 'curl' || name === 'wget';
+    if (command.feeds && name === 'eval') {
+      return isHighRiskScript(args.join(' '), { depth: context.depth + 1, outputShown: false });
+    }
     if (onlyChecksSyntax(command)) return false;
     if (command.piped && fetched && POSIX_SHELL.test(name)) return true;
     const outputShown = context.outputShown && !command.pipesTo && !command.feeds && !command.mayStoreOutput;
