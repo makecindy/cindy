@@ -1706,7 +1706,7 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     responder.close();
   });
 
-  it('ignores an in-flight pre-TURN pong so a slower TURN probe still triggers relay downgrade', async () => {
+  it('ignores a pending TURN pong after TURN upgrades to direct', async () => {
     vi.useFakeTimers();
     try {
       let clock = 1_000;
@@ -1785,24 +1785,25 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       expect(initiator.isActive('peer-stale-pong')).toBe(true);
 
       holdNextPing = true;
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(heldPingFrame).not.toBeNull();
-
-      let turnPingFrame: Uint8Array | null = null;
-      const staleDirectPing = heldPingFrame!;
-      holdNextPing = true;
       initiatorEvents!.routeChanged?.('turn');
-      turnPingFrame = heldPingFrame;
-      expect(turnPingFrame).not.toBeNull();
+      const staleTurnPing = heldPingFrame;
+      expect(staleTurnPing).not.toBeNull();
 
-      clock += 10;
-      responderEvents!.datagram(staleDirectPing);
+      initiatorEvents!.routeChanged?.('direct');
+      await vi.advanceTimersByTimeAsync(10);
+
+      clock += 200;
+      responderEvents!.datagram(staleTurnPing!);
       await vi.advanceTimersByTimeAsync(10);
       expect(initiator.isActive('peer-stale-pong')).toBe(true);
 
-      clock += 200;
-      responderEvents!.datagram(turnPingFrame!);
-      await vi.advanceTimersByTimeAsync(10);
+      pongDelayMs = 120;
+      clock += 1_000;
+      await vi.advanceTimersByTimeAsync(1_200);
+      expect(initiator.isActive('peer-stale-pong')).toBe(true);
+
+      clock += 1_000;
+      await vi.advanceTimersByTimeAsync(1_200);
       expect(initiator.isActive('peer-stale-pong')).toBe(false);
 
       initiator.close();
@@ -4206,6 +4207,9 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
           initEvents.routeChanged?.('turn', { pairType: 'relay-srflx' });
           await vi.advanceTimersByTimeAsync(20);
           initEvents.routeChanged?.('direct', { pairType: 'host-host' });
+
+          await vi.advanceTimersByTimeAsync(1_200);
+          expect(initiator.isActive('peer-route-reset')).toBe(true);
 
           pingDelayMs = 120;
           clock += 1_000;

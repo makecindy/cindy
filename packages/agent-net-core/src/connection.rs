@@ -614,6 +614,7 @@ impl Connection {
         if self.dead || data.is_empty() {
             return 0;
         }
+        let was_runnable = self.next_stream().is_some();
         if !self.has_unacked_data() {
             self.last_heard = now_us;
         }
@@ -634,6 +635,9 @@ impl Connection {
         }
         state.pending.extend(&data[..accepted]);
         self.send_buffered += accepted;
+        if accepted > 0 && self.in_flight == 0 && !was_runnable && self.next_stream().is_some() {
+            self.progress_at = now_us;
+        }
         accepted
     }
 
@@ -2316,5 +2320,35 @@ impl Connection {
             self.stats.bundled_segments += 1;
         }
         (used, added)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connection_stall_clock_restarts_when_another_stream_becomes_runnable() {
+        let mut connection = Connection::new(Config::default(), 0);
+        let blocked = connection.open_stream(Priority::Normal).expect("blocked stream");
+        connection.send_streams.get_mut(&blocked).expect("blocked stream state").credit_end = 0;
+        assert_eq!(connection.send_stream(0, blocked, b"flow controlled"), 15);
+        assert_eq!(connection.send_progress(8_910_000).stalled_us, 0);
+
+        let runnable = connection.open_stream(Priority::Normal).expect("runnable stream");
+        assert_eq!(connection.send_stream(8_910_000, runnable, b"fresh data"), 10);
+        assert!(connection.next_stream().is_some());
+        assert_eq!(connection.send_progress(8_910_000).stalled_us, 0);
+        assert_eq!(connection.send_progress(8_920_000).stalled_us, 10_000);
+
+        let mut stalled = Connection::new(Config::default(), 0);
+        let blocked = stalled.open_stream(Priority::Normal).expect("blocked stream");
+        stalled.send_streams.get_mut(&blocked).expect("blocked stream state").credit_end = 0;
+        assert_eq!(stalled.send_stream(0, blocked, b"flow controlled"), 15);
+        stalled.in_flight = 1;
+        stalled.progress_at = 0;
+        let runnable = stalled.open_stream(Priority::Normal).expect("runnable stream");
+        assert_eq!(stalled.send_stream(8_910_000, runnable, b"new work"), 8);
+        assert_eq!(stalled.send_progress(8_910_000).stalled_us, 8_910_000);
     }
 }

@@ -7069,7 +7069,7 @@ it.each([true, false])('probes all 16 candidates without duplicates when refresh
   } finally { await run.close(); }
 });
 
-it('keeps PathRouter probing native UDP while webrtc(direct) is active and triggers noteDirectStall only on stalled webrtc(direct) streams', async () => {
+it('keeps PathRouter probing native UDP and signals the RTC MTU cap while webrtc(direct) is active', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
   const local = generateIdentity('native-rtc'), remote = generateIdentity('peer-rtc');
   const remoteKeyHex = Buffer.from(remote.transportKey, 'base64url').toString('hex');
@@ -7079,6 +7079,7 @@ it('keeps PathRouter probing native UDP while webrtc(direct) is active and trigg
   let buffered: Array<[number, number, number | null, number]> = [];
   let sendStalledMs = 0;
   let outboundPackets: Array<{ link: number; data: string }> = [];
+  const admissionPeers: Array<Array<{ relayUdpSend?: boolean }>> = [];
   const rtcDatagramSizes: number[] = [];
   const relaySend = vi.fn();
   let inboundEvents: Array<{ kind: string; stream: number }> = [];
@@ -7123,6 +7124,10 @@ it('keeps PathRouter probing native UDP while webrtc(direct) is active and trigg
           udpPort: 42000,
           features: ['path-routing', 'stream-buffered', 'relay-udp-outbound-control'],
         } as T;
+      }
+      if (command.op === 'admit') {
+        admissionPeers.push(command.peers as Array<{ relayUdpSend?: boolean }>);
+        return undefined as T;
       }
       if (command.op === 'openStream') return ++nextStream as T;
       if (command.op === 'write') {
@@ -7212,6 +7217,7 @@ it('keeps PathRouter probing native UDP while webrtc(direct) is active and trigg
     expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
     expect(transport.webrtcOverlay?.webrtcRoute(remote.deviceId)).toBe('direct');
     expect(channels[0]!.path?.()).toBe('direct');
+    expect(admissionPeers.at(-1)?.[0]?.relayUdpSend).toBe(false);
 
     outboundPackets = [
       { link: 1, data: Buffer.alloc(1309).toString('base64url') },

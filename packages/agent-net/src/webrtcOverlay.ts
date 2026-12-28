@@ -1216,19 +1216,26 @@ export class AgentNetWebRtcOverlay {
           if (attempt.route === normalized) return;
           attempt.route = normalized;
           attempt.consecutiveSlowPongs = 0;
+          attempt.pendingPings.clear();
+          if (attempt.pingRetryTimer) {
+            clearTimeout(attempt.pingRetryTimer);
+            attempt.pingRetryTimer = null;
+          }
+          if (attempt.pingTimeout) {
+            clearTimeout(attempt.pingTimeout);
+            attempt.pingTimeout = null;
+          }
+          attempt.probeStallSince = null;
           if (!attempt.verified && attempt.open && this.options.role === 'initiator') {
-            attempt.pendingPings.clear();
             attempt.verifySamplesCollected = 0;
             attempt.verifyBestRttMs = null;
             this.sendPing(peer, attempt);
           }
           if (peer.active) {
             this.setPeerActive(peer, true, peer.rttMs, normalized);
-            if (this.options.role === 'initiator' && normalized === 'turn') {
-              attempt.recheckRouteMinSeq = this.nextPingSeq + 1;
+            if (this.options.role === 'initiator') {
+              attempt.recheckRouteMinSeq = normalized === 'turn' ? this.nextPingSeq + 1 : null;
               this.sendPing(peer, attempt);
-            } else if (normalized === 'direct') {
-              attempt.recheckRouteMinSeq = null;
             }
           }
         },

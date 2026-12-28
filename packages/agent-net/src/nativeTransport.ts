@@ -555,10 +555,7 @@ export class NativeTransport implements Transport {
     const rtcRev = this.webrtcRevision;
     const entries = this.options.admittedPeers!().map(peer => {
       if (!/^[a-f0-9]{64}$/.test(peer.id) || !this.options.admit(peer.id)) throw new Error('INVALID_NATIVE_PEER');
-      const suppressOutboundRelayUdp =
-        this.enhanced &&
-        this.supports('relay-udp-outbound-control') &&
-        this.webrtcOverlay?.isActive(peer.relayId) === true;
+      const suppressOutboundRelayUdp = this.webrtcOverlay?.isActive(peer.relayId) === true;
       return {
         key: this.encodedAdmittedKey(peer.id),
         link: this.linkFor(peer.relayId),
