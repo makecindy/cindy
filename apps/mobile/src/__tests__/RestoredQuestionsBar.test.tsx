@@ -5,11 +5,12 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-native', () => {
-  const element = (tag: string) => ({ children, onPress, disabled, testID, accessibilityLabel, accessibilityState }: {
+  const element = (tag: string) => ({ children, onPress, disabled, testID, accessibilityLabel, accessibilityHint, accessibilityState }: {
     children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityLabel?: string;
-    accessibilityState?: { expanded?: boolean };
+    accessibilityHint?: string; accessibilityState?: { expanded?: boolean };
   }) => createElement(tag, {
     onClick: disabled ? undefined : onPress, disabled, 'data-testid': testID, 'aria-label': accessibilityLabel,
+    'aria-description': accessibilityHint,
     'aria-expanded': accessibilityState?.expanded,
   }, children);
   return {
@@ -73,6 +74,7 @@ function mount(props: Partial<Parameters<typeof RestoredQuestionsBar>[0]> = {}) 
     onDismiss: vi.fn(async () => true),
     onStale: vi.fn(),
     onVerifyFailed: vi.fn(),
+    onDismissed: vi.fn(),
   };
   const render = async (overrides: Partial<Parameters<typeof RestoredQuestionsBar>[0]> = {}) => act(async () => root.render(
     <RestoredQuestionsBar sessionId="s1" clientIds={['card-0', 'card-1', 'card-2']} batch="batch-1" liveQuestionActive={false}
@@ -106,7 +108,9 @@ describe('questions from before restart on the phone', () => {
     expect(host.textContent).not.toContain(i18n.t('interaction.panel.cancelFollowUp'));
     expect(host.textContent).not.toContain(i18n.t('interaction.panel.questionUnanswered'));
     expect(host.textContent).toContain(i18n.t('interaction.panel.restoredFollowUpDisclaimer'));
-    expect(host.textContent).toContain(i18n.t('interaction.panel.restoredDismissHint'));
+    expect(host.textContent).not.toContain(i18n.t('interaction.panel.restoredDismissHint'));
+    expect(byTestId('session.restoredQuestions.close')?.getAttribute('aria-label')).toBe(i18n.t('interaction.panel.restoredDismiss'));
+    expect(byTestId('session.restoredQuestions.close')?.getAttribute('aria-description')).toBe(i18n.t('interaction.panel.restoredDismissHint'));
   });
 
   it('starts collapsed behind a live question, opens on tap, and keeps a user collapse', async () => {
@@ -154,9 +158,11 @@ describe('questions from before restart on the phone', () => {
     expect(byTestId('session.restoredQuestions.close')?.textContent).toBe(i18n.t('interaction.panel.restoredDismiss'));
     await press(byTestId('session.restoredQuestions.close'));
     expect(calls.onDismiss).toHaveBeenCalledWith('batch-1');
+    expect(calls.onDismissed).toHaveBeenCalledOnce();
     calls.onDismiss.mockResolvedValueOnce(false);
     await press(byTestId('session.restoredQuestions.close'));
     expect(calls.onStale).toHaveBeenCalledOnce();
+    expect(calls.onDismissed).toHaveBeenCalledOnce();
     expect(calls.onFollowUp).not.toHaveBeenCalled();
   });
 
@@ -190,6 +196,7 @@ describe('questions from before restart on the phone', () => {
     expect(screen).toContain('onFollowUp={handleFollowUpAskUser}');
     expect(screen).toContain('onDismiss={(batch) => maker.dismissRestoredQuestions(sessionId, batch)}');
     expect(screen).toContain("onVerifyFailed={() => setError(t('interaction.panel.restoredVerifyFailed'))}");
+    expect(screen).toContain("onDismissed={() => showTransientNotice(t('interaction.panel.restoredDismissHint'))}");
     const transport = readFileSync('src/device-link/mobileMakerTransport.ts', 'utf8');
     expect(transport).toContain('call("agent-island:completion-action", [sessionId, "dismiss-restored-questions", batch])');
   });

@@ -15411,6 +15411,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               onDismiss={(batch) => maker.dismissRestoredQuestions(sessionId, batch)}
               onStale={() => setError(t('interaction.panel.restoredStale'))}
               onVerifyFailed={() => setError(t('interaction.panel.restoredVerifyFailed'))}
+              onDismissed={() => showTransientNotice(t('interaction.panel.restoredDismissHint'))}
             />
           ) : null}
           {!shareSelectionActive && !companionInlineInteraction && sessionOperationLayout.pendingInteractionPlacement === 'above-composer' ? (

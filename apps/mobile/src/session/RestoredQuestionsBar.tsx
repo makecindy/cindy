@@ -39,6 +39,7 @@ export function RestoredQuestionsBar({
   onDismiss,
   onStale,
   onVerifyFailed,
+  onDismissed,
 }: {
   sessionId: string;
   deviceId?: string;
@@ -51,6 +52,7 @@ export function RestoredQuestionsBar({
   onDismiss: (batch: string) => Promise<boolean>;
   onStale: () => void;
   onVerifyFailed: () => void;
+  onDismissed: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
@@ -107,7 +109,8 @@ export function RestoredQuestionsBar({
     if (!batch || closing) return;
     setClosing(true);
     try {
-      if (!await onDismiss(batch)) onStale();
+      if (await onDismiss(batch)) onDismissed();
+      else onStale();
     } finally {
       setClosing(false);
     }
@@ -188,7 +191,6 @@ export function RestoredQuestionsBar({
               </View>
             )}
           </View>
-          {batch ? <Text style={styles.hint}>{t('interaction.panel.restoredDismissHint')}</Text> : null}
         </ScrollView>
       ) : null}
     </View>
@@ -270,9 +272,4 @@ const makeStyles = (colors: ThemeColors) =>
       lineHeight: lineHeight.bodySmall,
     },
     retry: { justifyContent: 'center', minHeight: 44, paddingHorizontal: spacing.sm },
-    hint: {
-      color: colors.textTertiary,
-      fontSize: typeScale.caption,
-      lineHeight: lineHeight.caption,
-    },
   });
