@@ -1188,11 +1188,15 @@ var cindyMail = (function () {
           if (rejectedAdmission) {
             if (edit.pendingSend !== pending || pending.phase !== 'preparing') return;
             edit.pendingSend = undefined;
-            const failCopy = copyOverride || initialCopy || await mailCopy();
-            const failure = rejectedAdmission ?? { ok: false, execution: 'not_executed', message: failCopy.failed };
-            if (mailEdits.get(key) === edit && !edit.sent && !edit.deleting && !edit.pendingSend)
-              await mailStatus(edit.callId, failure.message || failCopy.failed, "", false, sourceCallId, "error");
-            resolve(failure);
+            let failure = rejectedAdmission;
+            try {
+              const failCopy = copyOverride || initialCopy || await mailCopy();
+              failure = rejectedAdmission ?? { ok: false, execution: 'not_executed', message: failCopy.failed };
+              if (mailEdits.get(key) === edit && !edit.sent && !edit.deleting && !edit.pendingSend)
+                await mailStatus(edit.callId, failure.message || failCopy.failed, "", false, sourceCallId, "error");
+            } finally {
+              resolve(failure ?? { ok: false, execution: 'not_executed', message: '' });
+            }
             return;
           }
           if (edit.restoredPreparing) {
@@ -1534,6 +1538,11 @@ var cindyMail = (function () {
         );
         if (!liveForAttachment())
           return { ok: false, execution: 'not_executed', message: copy.failed };
+        if (edit.syncing) {
+          await navigator.locks.request("mail-compose:" + key, () => {});
+          if (!liveForAttachment())
+            return { ok: false, execution: 'not_executed', message: copy.failed };
+        }
         if (edit.savedAttachments?.has(message.mailAttachment))
           return { ok: true, accepted: true };
         if (edit.error) {

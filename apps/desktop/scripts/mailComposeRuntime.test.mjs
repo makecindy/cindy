@@ -36,6 +36,7 @@ function fixture({
   kvMaxBytes = Number.POSITIVE_INFINITY,
   recordLimits,
   continueAgent,
+  sendCard,
 } = {}) {
   let kv = copy(initialKv),
     hostRecordDoc = null,
@@ -170,6 +171,10 @@ function fixture({
     cindy: {
       onHostMessage(handler) { hostMessageHandler = handler; },
       async send(card) {
+        if (sendCard) {
+          const overridden = await sendCard(card);
+          if (overridden !== undefined) return overridden;
+        }
         if (card.type === 'card-action-ack') {
           receipts.push(copy(card));
           return { ok: true };
@@ -2926,6 +2931,116 @@ test('an attachment flushed away during its waiting render is reported rejected'
     { type: 'card-action-ack', clickId: 'attach-flushed-away', status: 'rejected', note: '未能完成，请先核对邮箱中的草稿和已发送邮件。' },
   );
   assert.equal(f.current().attachments.some((file) => file.filename === 'lost.txt'), false);
+});
+
+test('a flushed attachment pick stays accepted when an in-flight save persists it during a body conflict', async () => {
+  let armRender = false;
+  let holdRender = false;
+  const renderHeld = Promise.withResolvers();
+  const heldRender = [];
+  let gateWrite = false;
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (armRender) {
+        armRender = false;
+        holdRender = true;
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (!holdRender) return;
+      holdRender = false;
+      renderHeld.resolve();
+      await new Promise((resolve) => heldRender.push(resolve));
+    },
+    write: async (request) => {
+      if (request.send) return null;
+      if (gateWrite && request.attachments.some((a) => a.filename === 'b.png')) {
+        gateWrite = false;
+        writeStarted.resolve();
+        await releaseWrite.promise;
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.cardValues(), subject: 'Prepared' });
+  armRender = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-flush-conflict',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'b.png', bytes: 6, contentId: 'cid-b' },
+  });
+  await renderHeld.promise;
+  gateWrite = true;
+  const flushing = f.tool('get');
+  await writeStarted.promise;
+  await f.card('change', {
+    ...f.cardValues(),
+    bodyHtml: '<p style="color:red">Original</p><p>Conflicting body</p>',
+  });
+  heldRender.shift()();
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  releaseWrite.resolve();
+  await flushing;
+  await pending;
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-flush-conflict')?.status, 'accepted');
+  assert.equal(f.current().attachments.some((file) => file.filename === 'b.png'), true);
+});
+
+test('a rejected attachment settles a waiting send when recovery rendering throws', async () => {
+  const selectStarted = Promise.withResolvers();
+  const releaseSelect = Promise.withResolvers();
+  let first = true;
+  let failStatus = false;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (first) {
+        first = false;
+        selectStarted.resolve();
+        await releaseSelect.promise;
+        return { ok: false, message: '账号暂时不可用' };
+      }
+      return null;
+    },
+    sendCard: (card) => {
+      if (failStatus && card.type === 'mail-draft-update' && card.statusOnly) throw new Error('status unavailable');
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const attach = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-failure-render',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'rejected.txt', bytes: 6 },
+  });
+  await selectStarted.promise;
+  const sending = f.tool('send');
+  await new Promise((resolve) => setImmediate(resolve));
+  failStatus = true;
+  releaseSelect.resolve();
+  await attach;
+  let settled = false;
+  sending.then(() => { settled = true; });
+  for (let i = 0; i < 100 && !settled; i++) await Promise.resolve();
+  assert.equal(settled, true);
+  const result = await sending;
+  assert.equal(result.ok, false);
+  assert.equal(result.message, '账号暂时不可用');
+  assert.equal(f.writes.filter((write) => write.send).length, 0);
 });
 
 test('a rejected attachment is removed from a newer edit and does not duplicate on retry', async () => {
