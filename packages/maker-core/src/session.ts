@@ -82,6 +82,7 @@ import {
   ASYNC_QUESTION_ANSWER,
   SUPERSEDE_ASYNC_QUESTIONS,
   AUTO_REVIEW_USER_INTENT,
+  TurnDispatchCancelledError,
   TurnDispatchRejectedError,
   TurnPermissionPolicyUnsupportedError,
   TurnDispatchUnconfirmedError,
@@ -1135,6 +1136,9 @@ export class Session {
         if (e instanceof TurnDispatchRejectedError) {
           dispatchConfirmedUndispatched = true;
           onProviderDispatchRejected?.(e.message);
+          if (e instanceof TurnDispatchCancelledError) {
+            return { accepted: false, reason: 'cancelled-before-dispatch' };
+          }
           if (remotePolicyMode && !reservation.cancelled) {
             const unsupported = new TurnPermissionPolicyUnsupportedError(this.agentKind, remotePolicyMode);
             if (e.message === unsupported.message) throw unsupported;

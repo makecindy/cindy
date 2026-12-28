@@ -62,6 +62,7 @@ import {
   AgentNotAuthenticatedError,
   AgentStartupStoppedError,
   AgentStartupCleanupPendingError,
+  TurnDispatchCancelledError,
   TurnDispatchRejectedError,
   TurnPermissionPolicyUnsupportedError,
   PINNED_SKILL_INVOCATION,
@@ -6422,6 +6423,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     notifySupportedModels(q);
 
     let acceptingRebuiltSend = false;
+    let activeRewindReplay: AbortController | undefined;
     let idleResumeRebuildGate: Promise<void> | null = null;
     let cancellationRebuildGate: Promise<void> | null = null;
     let rewindOperationsInFlight = 0;
@@ -6505,8 +6507,9 @@ export class ClaudeCodeAgent extends BaseAgent {
       );
       log.debug('applied route effort', { model, effort, sdk: appliedEffort, downgraded: appliedEffort !== sdkEffort });
     }
-    async function replayRuntimeDrift(snapshot: QueryRuntimeSnapshot, label: string): Promise<void> {
+    async function replayRuntimeDrift(snapshot: QueryRuntimeSnapshot, label: string, signal?: AbortSignal): Promise<void> {
       for (let pass = 0; pass < 5; pass += 1) {
+        if (signal?.aborted) return;
         let replayed = false;
         if (mutableModel !== snapshot.model) {
           replayed = true;
@@ -6515,7 +6518,9 @@ export class ClaudeCodeAgent extends BaseAgent {
             await q.applyFlagSettings({
               availableModels: currentAvailableSdkModels(targetModel),
             });
+            if (signal?.aborted) return;
             await q.setModel(sdkModelFor(targetModel));
+            if (signal?.aborted) return;
             snapshot.model = targetModel;
             log.debug(`${label}: replayed setModel`, { model: targetModel });
             const targetEffort = mutableEffort;
@@ -6527,6 +6532,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             log.warn(`${label}: replay setModel failed`, { error: String(e) });
           }
         }
+        if (signal?.aborted) return;
         if (mutableEffort !== snapshot.effort || mutableProviderId !== snapshot.providerId) {
           replayed = true;
           const targetEffort = mutableEffort;
@@ -6540,6 +6546,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           snapshot.effort = targetEffort;
           snapshot.providerId = targetProviderId;
         }
+        if (signal?.aborted) return;
         if (mutableFastMode !== snapshot.fastMode) {
           replayed = true;
           const targetFastMode = mutableFastMode;
@@ -6551,6 +6558,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           }
           snapshot.fastMode = targetFastMode;
         }
+        if (signal?.aborted) return;
         const sdkMode = currentTurnSdkPermissionMode();
         if (sdkMode !== confirmedSdkPermissionMode()) {
           replayed = true;
@@ -6842,6 +6850,27 @@ export class ClaudeCodeAgent extends BaseAgent {
         });
 
         let runtimeReplaySnapshot: QueryRuntimeSnapshot | undefined;
+        let rewindReplay: AbortController | undefined;
+        let replaySignal = sendOpts?.signal;
+        async function replayRewindSettings(snapshot: QueryRuntimeSnapshot, label: string): Promise<void> {
+          const signal = replaySignal;
+          if (!rewindReplay || !signal) return replayRuntimeDrift(snapshot, label);
+          if (signal.aborted) return;
+          activeRewindReplay = rewindReplay;
+          let resume!: () => void;
+          const cancelled = new Promise<void>(resolve => { resume = resolve; });
+          const onAbort = () => {
+            if (!bridgeStateActive()) rollbackUnacceptedFork?.();
+            resume();
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+          try {
+            await Promise.race([replayRuntimeDrift(snapshot, label, signal), cancelled]);
+          } finally {
+            signal.removeEventListener('abort', onAbort);
+            if (activeRewindReplay === rewindReplay) activeRewindReplay = undefined;
+          }
+        }
         function finishSendBeforeUserInput(reason: string, error?: unknown): void {
           if (
             bridgeCompactQueued &&
@@ -6958,8 +6987,10 @@ export class ClaudeCodeAgent extends BaseAgent {
           rollbackUnacceptedFork = () => {
             rollbackUnacceptedFork = undefined;
             if (!forkSourceId || q !== rebuiltQuery || sdkSessionId !== forkDestinationId) return;
-            canceledBridgeQueries.add(rebuiltQuery);
-            recordCanceledQueryClose(rebuiltQuery, 'unaccepted fork');
+            if (!canceledBridgeQueries.has(rebuiltQuery)) {
+              canceledBridgeQueries.add(rebuiltQuery);
+              recordCanceledQueryClose(rebuiltQuery, 'unaccepted fork');
+            }
             inputQueue.end();
             sdkSessionId = forkSourceId;
             unacceptedForks.delete(rebuiltQuery);
@@ -6981,9 +7012,14 @@ export class ClaudeCodeAgent extends BaseAgent {
             effort: snapEffort,
             fastMode: snapFastMode,
           };
-          await replayRuntimeDrift(runtimeReplaySnapshot, 'rewind rebuild');
-          if (sendOpts?.signal?.aborted) {
-            rollbackUnacceptedFork();
+          if (!directoryGrantRebuild && forkSourceId && unacceptedForks.has(rebuiltQuery)) {
+            rewindReplay = new AbortController();
+            replaySignal = replaySignal ? AbortSignal.any([replaySignal, rewindReplay.signal]) : rewindReplay.signal;
+          }
+          await replayRewindSettings(runtimeReplaySnapshot, 'rewind rebuild');
+          if (replaySignal?.aborted) {
+            rollbackUnacceptedFork?.();
+            if (rewindReplay) throw new TurnDispatchCancelledError('Claude send cancelled before acceptance');
             throw new Error('Claude send cancelled before acceptance');
           }
           if (resumeAt) bridgeCompactQueued = queueAutoCompactBridge('rewind', resumeAt);
@@ -7016,10 +7052,11 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (acceptingRebuiltSend) {
           acceptingRebuiltSend = false;
           if (runtimeReplaySnapshot) {
-            await replayRuntimeDrift(runtimeReplaySnapshot, 'rewind accept');
+            await replayRewindSettings(runtimeReplaySnapshot, 'rewind accept');
           }
-          if (sendOpts?.signal?.aborted) {
+          if (replaySignal?.aborted) {
             finishSendBeforeUserInput('send_cancelled_before_acceptance');
+            if (rewindReplay) throw new TurnDispatchCancelledError('Claude send cancelled before acceptance');
             throw new Error('Claude send cancelled before acceptance');
           }
         }
@@ -7233,6 +7270,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         const bashStopGeneration = lastExplicitSendGeneration;
         clearUpstreamResponseIdle();
         clearPendingTools();
+        activeRewindReplay?.abort();
         if (canceledBridgeQueries.has(q)) {
           log.debug('abort ignored because bridge query was already canceled');
           return;

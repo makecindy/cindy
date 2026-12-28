@@ -1258,6 +1258,8 @@ export class TurnDispatchRejectedError extends Error {
   }
 }
 
+export class TurnDispatchCancelledError extends TurnDispatchRejectedError {}
+
 export interface DeviceHostedSession {
   acpSkillsAllowed?: true;
   workingDir: string;

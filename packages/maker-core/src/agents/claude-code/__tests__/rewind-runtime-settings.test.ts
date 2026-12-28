@@ -3302,6 +3302,87 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     await handle.close();
   });
 
+  it.each(['rebuild', 'accept', 'bridge'])('lets Session retry while stopped rewind %s replay is still pending', async (phase) => {
+    const bridge = phase === 'bridge';
+    const { agent, handle, firstQuery, workingDir } = await startRewindableSession(bridge ? { autoCompactThresholdPct: 50 } : {});
+    const session = new Session({ id: 'stop-replay', agentKind: 'claude-code',
+      workDir: workingDir, handle, capabilities: agent.capabilities,
+      logger: createNoopLogger(), turnStallMs: 0 });
+    const events: AgentEvent[] = [];
+    session.onEvent(event => events.push(event));
+    const blocked = createFakeQuery();
+    const retry = createFakeQuery();
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    let failures = phase === 'rebuild' ? 0 : 5;
+    let waiting = false;
+    blocked.applyFlagSettings.mockImplementation(async () => {
+      if (failures-- > 0) throw new Error('temporary replay failure');
+      waiting = true;
+      await hold;
+    });
+    let sending: ReturnType<Session['send']> | undefined;
+    try {
+      if (bridge) {
+        await session.send('before rewind');
+        firstQuery.stream.emit({ type: 'stream_event',
+          event: { type: 'message_delta', usage: { input_tokens: 400_000, output_tokens: 0 } } });
+        firstQuery.stream.emit({ type: 'result', stop_reason: 'end_turn', total_cost_usd: 0,
+          usage: { input_tokens: 400_000, output_tokens: 1 } });
+        await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+        events.length = 0;
+      }
+      await session.commitRewindFiles('user-uuid-1', 'assistant-uuid-1');
+      sdkMock.query.mockImplementationOnce(() => {
+        void session.setModel('claude-sonnet-5');
+        return blocked;
+      }).mockReturnValue(retry);
+      sending = session.send('stop before dispatch');
+      await vi.waitFor(() => expect(waiting).toBe(true));
+      const rebuilt = sdkMock.query.mock.calls[1][0];
+      if (bridge) {
+        expect(rebuilt.prompt.pending).toBe(1);
+        expect((await rebuilt.prompt[Symbol.asyncIterator]().next()).value.message.content).toBe('/compact');
+        blocked.stream.emit({ type: 'result', stop_reason: 'end_turn', total_cost_usd: 0.42,
+          usage: { input_tokens: 210_000, output_tokens: 10 } });
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      await session.abort();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await expect(session.send('retry')).resolves.toEqual({ accepted: true });
+      await expect(sending).resolves.toEqual({ accepted: false, reason: 'cancelled-before-dispatch' });
+      expect(blocked.close).toHaveBeenCalledOnce();
+      expect(blocked.interrupt).not.toHaveBeenCalled();
+      expect(rebuilt.prompt.pending).toBe(0);
+
+      const { options, prompt } = sdkMock.query.mock.calls[2][0];
+      expect(options).toMatchObject({ resume: rebuilt.options.resume,
+        resumeSessionAt: 'assistant-uuid-1', forkSession: true });
+      const inputs = prompt[Symbol.asyncIterator]();
+      expect(prompt.pending).toBe(bridge ? 2 : 1);
+      if (bridge) expect((await inputs.next()).value.message.content).toBe('/compact');
+      expect((await inputs.next()).value.message.content).toBe('retry');
+      release();
+      blocked.stream.emit({ type: 'result', stop_reason: 'end_turn', total_cost_usd: 0,
+        usage: { input_tokens: 0, output_tokens: 0 } });
+      blocked.stream.end();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(blocked.setModel).not.toHaveBeenCalled();
+      expect(retry.setModel).not.toHaveBeenCalled();
+      const terminals = events.filter(event => event.type === 'done' || event.type === 'error');
+      expect(terminals).toHaveLength(phase === 'rebuild' ? 0 : 1);
+      if (phase === 'accept') expect(terminals[0]).toMatchObject({ type: 'done',
+        data: { reason: 'send_cancelled_before_acceptance' } });
+      if (bridge) expect(terminals[0]).toMatchObject({ type: 'done',
+        data: { reason: 'bridge_aborted', total_cost_usd: 0.42, usage: { output_tokens: 10 } } });
+      expect(session.isTurnRunning()).toBe(true);
+    } finally {
+      release();
+      await sending;
+      await session.close();
+    }
+  });
+
   it('cancels a post-rebuild send if Stop arrives during accept replay', async () => {
     const { handle } = await startRewindableSession();
     const events: AgentEvent[] = [];
