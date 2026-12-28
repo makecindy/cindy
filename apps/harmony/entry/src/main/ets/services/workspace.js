@@ -15,7 +15,7 @@ import { TaskActions } from './taskActions';
 import { isLocalOnlyProviderForAgent, isSubscriptionDirectRoute, boundAgentReferenceText, readAgentInputReferences, expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from './protocol.generated';
 import { pendingQuestionLinks, questionHistoryLinks, questionFollowUpInput } from './taskQuestions';
 import { TaskTimeline } from './taskTimeline';
-import { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, projectDirectoryName } from './protocol.generated';
+import { RoutedDeviceLinkClient, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, projectDirectoryName } from './protocol.generated';
 import { desktopViewer, defaultProjectMark, projectMark, readTaskFiles, TaskFileSearch, taskMedia } from './taskTools';
 import { cachedWorkRow, taskWorkRows } from './taskWork';
 import { TaskPlanStream } from './taskPlanStream';
@@ -427,14 +427,14 @@ export class Workspace {
       try { this.show({ pushPreview: this.native.readPushPreview(context) }); }
       catch (error) { this.show({ pushPreview: false }); this.report(error); }
     }
-    this.cache = await openCache(context);
+    this.cache = this.localCache = await openCache(context);
     this.id = await deviceIdentity(context);
     const saved = await readSession('cn.account-list');
     this.savedAccounts = Array.isArray(saved) ? saved.filter(row => row && typeof row.id === 'string' && typeof row.title === 'string') : [];
     const session = await readSession();
     if (session) {
       this.session = session;
-      this.start();
+      await this.startAccount();
     } else {
       this.show({ ssoWaiting: !!await pendingAuthorization(this.id) });
     }
@@ -532,7 +532,7 @@ export class Workspace {
     this.ticket = null;
     this.show({ accounts: [] });
     await this.accept(reply);
-    this.start();
+    await this.startAccount();
   }
   async accept(reply) {
     if (!reply.membership?.id || !reply.accessToken || !reply.refreshToken) throw feedbackError('login_response');
@@ -608,7 +608,7 @@ export class Workspace {
         await this.clearAccount(true, true);
       }
       if (this.session || this.authEpoch!==epoch+(owner?1:0)) throw feedbackError('login_signed_out');
-      if(reply){await this.accept(reply);this.start();await this.forgetParked(target);}
+      if(reply){await this.accept(reply);await this.startAccount();await this.forgetParked(target);}
       this.showSavedAccounts();
     }finally{this.switchingAccount=false;}
   }
@@ -671,14 +671,55 @@ export class Workspace {
       this.homePreferences.flush().catch(e => { if (this.session?.id === owner) this.report(e); });
     } catch (e) { this.report(e); }
   }
+  async startAccount() {
+    if (await this.settings.relays.restore()) this.start();
+  }
+  restartForRelay() {
+    const client = this.client;
+    this.client = undefined;
+    this.authEpoch++;
+    this.navigationEpoch++;
+    this.version++;
+    this.nameRevision++;
+    this.directoryEpoch = (this.directoryEpoch || 0) + 1;
+    this.cancelDiscovery();
+    this.peerRecovery?.clear();
+    this.home?.clear(false);
+    if (this.home) this.home = new HomeDevices(this);
+    this.homeReturn = this.directoryFlight = this.directoryRead = this.renamingSelf = undefined;
+    this.ready = this.directoryReady = false;
+    this.management = new HomeManagement(this);
+    this.notification = undefined;
+    this.companions = null;
+    this.recentImages.clear();
+    this.historyThumbnails.clear();
+    this.promptMemory.clear();
+    this.localMedia.clear();
+    this.pictureAssets.clear();
+    this.resetTask();
+    client?.stop();
+    this.show({ ...hostView, selfName: '', devices: [], companions: [], manualUnsyncedHosts: [], relay: '', error: '' });
+    this.start();
+  }
   start() {
     this.client?.stop();
-    const client = new DeviceLinkClient({
-      getWsUrl: () => relayUrl, getToken: () => this.token(), createWebSocket: createSocket,
+    this.localCache ??= this.cache;
+    this.cache = this.settings.relays.scopeCache(this.localCache);
+    const epoch = this.authEpoch;
+    const official = {
+      getWsUrl: () => relayUrl, createWebSocket: createSocket,
+      getToken: async () => {
+        if (epoch !== this.authEpoch) return null;
+        const token = await this.token();
+        return epoch === this.authEpoch ? token : null;
+      },
       ...(this.home ? { peerFailurePolicy: 'isolate-peer', backoffOfflineLinkOpen: true } : {}),
       getHello: () => ({ deviceName: 'Cindy HarmonyOS', platform: 'harmonyos', capabilities:[SHARED_TASK_CAPABILITY], app: 'cindy', appVersion: getControllerAppVersion(), remoteControlEnabled: false, busy: false }),
       logger: { debug() {}, info() {}, warn() {}, error() {} }
-    });
+    };
+    const relays = this.settings.relays;
+    const client = relays.route ? new RoutedDeviceLinkClient({ ...official, ...relays.connection() },
+      { active: () => epoch === this.authEpoch, options: official }) : new DeviceLinkClient(official);
     this.client = client;
     this.homePresence = new Map();
     this.suppressedPeers = new Set();
@@ -924,17 +965,22 @@ export class Workspace {
     const nameRevision = this.nameRevision;
     const current = () => client === this.client && this.directoryRead === revoked;
     let result;
+    const relays = this.settings.relays;
+    const custom = !!relays.route;
     try {
-      const token = await this.token();
-      try { result = await request(directoryUrl, null, token); }
-      catch (error) {
-        if (error.httpStatus !== 401 || !current()) throw error;
-        if (this.access === token) this.expires = 0;
-        result = await request(directoryUrl, null, await this.token());
+      if (custom) result = await relays.directory();
+      else {
+        const token = await this.token();
+        try { result = await request(directoryUrl, null, token); }
+        catch (error) {
+          if (error.httpStatus !== 401 || !current()) throw error;
+          if (this.access === token) this.expires = 0;
+          result = await request(directoryUrl, null, await this.token());
+        }
       }
     } catch (error) {
       if (!current()) return false;
-      if (this.session && [401,403].includes(error.httpStatus)) {
+      if (!custom && this.session && [401,403].includes(error.httpStatus)) {
         const account = this.session.id;
         const host = this.state.device;
         this.directoryEpoch = (this.directoryEpoch || 0) + 1;
@@ -1102,7 +1148,7 @@ export class Workspace {
         return permission;
       },
       startAudio:options=>this.native.callAudio({...options,canStart:()=>!this.backgrounded && this.callController===controller && options.canStart()}),
-      shouldPlayCue:()=>false, shouldEmitLevel:()=>false,
+      shouldPlayCue:()=>!this.backgrounded && this.callController===controller, shouldEmitLevel:()=>false,
       invoke:async(peer,channel,args,opts)=>{
         const guard=()=>{
           if(this.client!==client || this.session?.id!==owner || peer!==deviceId ||
@@ -1127,6 +1173,7 @@ export class Workspace {
   }
   muteCompanionCall() {return this.callController?.toggleMute();}
   resetTask() {
+    this.taskWatch = undefined;
     this.endCompanionCall().catch(()=>{});
     this.queuedItems = []; this.queuePaused = false; this.queueEpoch = 0; this.slashCommands = []; this.paletteCache = undefined;
     this.cardMemory = undefined;
@@ -1486,6 +1533,30 @@ export class Workspace {
     const id = await resolveCompanion((ch, args) => this.invoke(ch, args, version), buddy.id, this.locale);
     if (this.state.device !== buddy.host || id !== this.state.task) throw Object.assign(new Error('伙伴会话已变更，请从首页重新打开'), { code: 'COMPANION_CHANGED' });
   }
+  async syncTaskWatch(version) {
+    this.guard(version);
+    if (this.taskWatch?.version !== version) this.taskWatch = { version, subscribed: false };
+    const watch = this.taskWatch;
+    if (watch.pending) return watch.pending;
+    if (watch.subscribed === !this.backgrounded) return;
+    const topics = ['session:' + this.state.task];
+    const sync = async () => {
+      while (this.taskWatch === watch && this.version === version && this.state.linked) {
+        const visible = !this.backgrounded;
+        if (watch.subscribed === visible) return;
+        try {
+          if (visible) await this.invoke('device-link:subscribe', [{ topics, controllerName: 'Cindy HarmonyOS', capabilities: CONTROLLER_CAPABILITIES }], version);
+          else await this.invoke('device-link:unsubscribe', [{ topics }], version);
+          watch.subscribed = visible;
+        } catch (error) {
+          watch.subscribed = undefined;
+          if (version !== this.version || visible === !this.backgrounded) throw error;
+        }
+      }
+    };
+    watch.pending = sync();
+    try { await watch.pending; } finally { watch.pending = undefined; }
+  }
   async attachTask(version, subscribe = true, bindingVerified = false) {
     const id = this.state.task;
     if (!this.hydrated) await this.loadLocalTask(version);
@@ -1523,7 +1594,7 @@ export class Workspace {
         projectMark((ch, args) => this.invoke(ch, args, version), projectKey, this.session?.id, projectName)
           .then(mark => { if (this.version === version && this.state.task === id) this.show({ taskMark: mark }); }).catch(() => {});
       }
-      if (subscribe) await this.invoke('device-link:subscribe', [{ topics: ['session:' + id], controllerName: 'Cindy HarmonyOS', capabilities: CONTROLLER_CAPABILITIES }], version);
+      if (subscribe) await this.syncTaskWatch(version);
       const tick = this.runtimeTick;
       const intentTick = this.intentTick || 0;
       await Promise.all([
@@ -1550,7 +1621,7 @@ export class Workspace {
       await this.reconcile(version);
       this.guard(version);
       this.ready = true;
-      this.show({ error: '' });
+      if (!this.taskWatch || this.taskWatch.subscribed !== undefined) this.show({ error: '' });
     } catch (error) {
       if (version === this.version && this.companion && ['COMPANION_CHANGED','NOT_FOUND','FORBIDDEN','PERMISSION_DENIED'].includes(error.code)) {
         await this.back();
@@ -3293,6 +3364,11 @@ export class Workspace {
 
   }
   external(event) {
+    if (event.relayInvitation) {
+      this.settings.relays.invitation = event.relayInvitation;
+      this.show({ relayInvitationRevision: (this.state.relayInvitationRevision || 0) + 1 });
+      return;
+    }
     if (event.agentNetInvitation) { this.report(feedbackError('guest_agent_net')); return; }
     if(event.invitation) {
       if(event.invitation.server!==sharedTaskInvitationServer(deviceLinkApiBaseUrl)) { this.report(feedbackError('guest_invalid')); return; }
@@ -3389,6 +3465,7 @@ export class Workspace {
     return buddy;
   }
   async routeNotification(target) {
+    if (this.settings.relays.route) return;
     const current = this.notificationGuard(), version = this.version;
     await this.devices(false);
     if (!current() || version !== this.version) return;
@@ -3433,9 +3510,27 @@ export class Workspace {
     if (isHomeTaskListSession(row) && !this.state.tasks.some(r => r.id === row.id)) this.show({ tasks: [homeTask(row), ...this.state.tasks] });
     await this.enterTask(row.id, buddy);
   }
+  setBackgrounded(backgrounded) {
+    if (this.backgrounded === backgrounded) return;
+    this.backgrounded = backgrounded;
+    if (this.state.backgrounded !== backgrounded) this.show({ backgrounded });
+    const version = this.version;
+    const watch = this.taskWatch;
+    if (!this.state.task || !this.state.linked || watch?.version !== version) return;
+    const transition = {};
+    watch.transition = transition;
+    const current = () => this.version === version && this.state.linked &&
+      this.taskWatch === watch && watch.transition === transition;
+    return this.syncTaskWatch(version).catch(async error => {
+      if (!current() || !isTransientRemoteError(error)) throw error;
+      await new Promise(resolve => setTimeout(resolve, 250));
+      if (current()) await this.syncTaskWatch(version);
+    }).catch(error => {
+      if (current() && !backgrounded) this.report(error);
+    });
+  }
   background() {
-    this.backgrounded = true;
-    if (!this.state.backgrounded) this.show({ backgrounded: true });
+    this.setBackgrounded(true);
     this.peerRecovery?.pause();
     this.cancelDiscovery();
     this.cancelVoice();
@@ -3454,8 +3549,7 @@ export class Workspace {
     return read;
   }
   foreground() {
-    this.backgrounded = false;
-    if (this.state.backgrounded) this.show({ backgrounded: false });
+    const restoring = this.setBackgrounded(false);
     if (this.context) this.native?.cleanExpiredShares?.(this.context).catch(() => {});
     this.peerRecovery?.resume();
     if (this.state.task && this.state.linked) this.refreshAfterTask = true;
@@ -3469,7 +3563,9 @@ export class Workspace {
         !this.ready || this.foregroundRead?.version === version) return;
     const read = { version };
     this.foregroundRead = read;
-    void this.attachTask(version, false)
+    void Promise.resolve(restoring).then(() => {
+      if (version === this.version && !this.backgrounded) return this.attachTask(version, false);
+    })
       .catch(error => { if (version === this.version) this.report(error); })
       .finally(() => { if (this.foregroundRead === read) this.foregroundRead = null; });
   }
@@ -3492,9 +3588,10 @@ export class Workspace {
     this.renamingSelf = operation;
     this.nameRevision++;
     try {
-      const token = await this.token();
+      const relays = this.settings.relays;
+      const token = relays.route ? null : await this.token();
       if (!current()) throw feedbackError('login_signed_out');
-      const result = await patchSelfName(device, value, token);
+      const result = relays.route ? await relays.directory('PATCH', device, value) : await patchSelfName(device, value, token);
       if (!current()) throw feedbackError('login_signed_out');
       if (result?.deviceId !== device || !result.name?.trim()) throw feedbackError('device_name_receipt');
       await this.publishSelfName(result.name);
@@ -3632,11 +3729,13 @@ export class Workspace {
   async signedAttachment(path, check) {
     const ref = typeof path === 'string' && parseAttachmentOssRef(path);
     if (!ref || isSharedTaskMediaKey(ref.ossKey)) throw new Error('此附件需在电脑上打开');
-    const token = await this.token();
+    const relayMedia = this.settings.relays.media();
+    const token = relayMedia ? null : await this.token();
     check();
-    const result = await request(deviceLinkApiBaseUrl + '/api/device-link/media/presign-get', { key: ref.ossKey }, token);
+    const result = relayMedia ? await relayMedia('get', { key: ref.ossKey }) :
+      await request(deviceLinkApiBaseUrl + '/api/device-link/media/presign-get', { key: ref.ossKey }, token);
     check();
-    if (!/^https:\/\//i.test(result?.getUrl || '')) throw new Error('附件预览不可用');
+    if (!relayMedia && !/^https:\/\//i.test(result?.getUrl || '')) throw new Error('附件预览不可用');
     const expiry = Date.parse(result.expiresAt || '');
     return { uri: result.getUrl, until: Math.min(Date.now() + 60000, Number.isFinite(expiry) ? expiry : Infinity),
       size: ref.size, mimeType: ref.mimeType };
@@ -3873,9 +3972,35 @@ export class Workspace {
     this.dismissShare();
     await this.flushDraft();
   }
+  startHeldVoice() {
+    if (this.recording || !this.session || this.backgrounded || this.state.cards.length || this.state.transfer || this.state.delivery) return false;
+    const empty = !this.state.draft && !this.state.attachments.length && !this.state.uploadPending && !this.editing;
+    this.startVoice();
+    if (!this.recording) return false;
+    this.heldVoice = { take: this.voiceTake, version: this.version, owner: this.session.id, epoch: this.authEpoch,
+      task: this.state.task, host: this.state.device, empty, started: this.state.voice === '录音中' };
+    return true;
+  }
+  async finishHeldVoice(autoSend, submit) {
+    const held = this.heldVoice;
+    if (!held || !this.recording || this.voiceTake !== held.take || this.voiceFinished || held.finishing) return;
+    held.finishing = true;
+    const ready = held.started && held.empty && !this.state.draft;
+    if (!await this.finishVoice() || !autoSend || !ready || !held.text || held.text !== this.state.draft || held.text.startsWith('/')) return;
+    if (held.take === this.voiceTake && held.version === this.version && held.owner === this.session?.id && held.epoch === this.authEpoch &&
+        held.task === this.state.task && held.host === this.state.device && this.state.linked && !this.backgrounded &&
+        !this.state.attachments.length && !this.state.transfer && !this.state.uploadPending && !this.state.delivery &&
+        !this.state.cards.length && !this.editing && !this.state.shareLabel) await submit();
+  }
   startVoice(start = this.state.draft.length, end = start) {
     if ((!this.newDraft && (!this.ready || !this.state.task)) || !this.state.linked || this.recording) return;
-    const v = this.version, take = ++this.voiceTake;
+    const v = this.version, take = ++this.voiceTake, epoch = this.authEpoch, owner = this.session?.id;
+    const current = () => {
+      if (take !== this.voiceTake) return false;
+      if (v === this.version && epoch === this.authEpoch && owner === this.session?.id) return true;
+      this.cancelVoice();
+      return false;
+    };
     const original = this.state.draft;
     const from = Math.max(0, Math.min(start, end, original.length));
     const to = Math.max(from, Math.min(Math.max(start, end), original.length));
@@ -3890,20 +4015,34 @@ export class Workspace {
     const starting = { voice: '准备录音', ...insert('') };
     if (this.errorSource === 'dictation') starting.error = '';
     this.show(starting);
-    this.recording = this.native.dictation(this.context, (voice, preview) => {
-      if (v !== this.version || take !== this.voiceTake) return;
-      if (preview !== undefined) partial = preview.trim();
-      this.show({ voice, ...insert(partial) });
-    }, (text, error) => {
-      if (v !== this.version || take !== this.voiceTake) return;
+    const commit = (final, error) => {
+      if (!current()) return;
       this.recording = null;
-      const final = text?.trim() || (error ? partial : '');
+      if (this.heldVoice?.take === take) {
+        if (this.state.draft === original && !error) this.heldVoice.text = final;
+        this.heldVoice = undefined;
+      }
       const result = insert(final);
       if (final) this.editDraft(result.voicePreview);
       const finished = { voice: '', voicePreview: '', voiceCaret: result.voiceCaret };
       if (error) finished.error = error;
       this.show(finished, 'dictation');
       this.settleVoice(!!final && !error);
+    };
+    this.recording = this.native.dictation(this.context, (voice, preview) => {
+      if (!current()) return;
+      if (voice === '录音中' && this.heldVoice?.take === take) this.heldVoice.started = true;
+      if (preview !== undefined) partial = preview.trim();
+      this.show({ voice, ...insert(partial) });
+    }, (text, error) => {
+      if (!current()) return;
+      const final = text?.trim() || (error ? partial : '');
+      if (this.heldVoice?.take === take && !this.voiceFinished && final && !error) {
+        this.heldVoice.commit = () => commit(final, '');
+        this.show({ voice: '正在转写', ...insert(final) });
+        return;
+      }
+      commit(final, error);
     });
   }
   finishVoice() {
@@ -3911,7 +4050,8 @@ export class Workspace {
     if (this.voiceFinished) return this.voiceFinished;
     const finished = new Promise(resolve => { this.voiceFinishReply = resolve; });
     this.voiceFinished = finished;
-    this.recording.finish();
+    if (this.heldVoice?.commit) this.heldVoice.commit();
+    else this.recording.finish();
     return finished;
   }
   async finishVoiceForSend() {
@@ -3923,6 +4063,7 @@ export class Workspace {
     this.voiceFinishReply = null;
   }
   cancelVoice() {
+    this.heldVoice = undefined;
     const recording = this.recording;
     if (!recording) return;
     this.voiceTake++;
@@ -3984,6 +4125,7 @@ export class Workspace {
     this.show({ ...hostView, ...companionDisplayDefaults, companions: [], companionError: false, cloudCompanion: undefined, cloudProfile: undefined, cloudMessages: [], cloudOlder: false, cloudLoading: false, cloudError: false, shareLabel: '', shareText: '', shareFiles: [], pushEnabled: false, pushStatus: '', selfName: '', accounts: [], account: '', accountEmail: '', accountAvatar: '', accountOrg: '', accountOrgLogo: '', relay: '', devices: [], error: '' });
     await Promise.all([
       this.storeSession(null),
+      this.settings.relays.reset(owner, keepLocal),
       owner && !keepLocal && this.cache.forget(owner),
       this.context && this.native?.cleanExpiredShares?.(this.context, Date.now(), 0).catch(() => {}),
     ]);

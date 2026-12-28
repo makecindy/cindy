@@ -21,6 +21,7 @@ import {
   queuedMessageReplyQuote,
   resolveQueueEditTextSubmission,
 } from '@/session/inputProjection';
+import { createQueueEditDraftScope } from '@/session/queueEditDraft';
 import { acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter } from '@/session/queueEditLifecycle';
 import type { QueuedRemoteMessage, RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 
@@ -77,6 +78,7 @@ function editPage() {
   const noop = () => undefined;
   const bindings: Record<string, unknown> = {
     sessionId: 'task', deviceId: 'device', currentSession: session, t: (key: string) => key,
+    queueEditDraftScope: createQueueEditDraftScope({ accountKey: 'account', accountId: 'account', generation: 1 }, 'device', 'task'),
     composerDocumentRef, attachmentsRef, draftRef: { current: '' }, messageEditingRef: { current: null },
     queueEditingRef: { current: null }, queueEditLockOwnerRef: { current: null }, queueEditSaveOwnerRef: { current: null },
     queueEditSaveInFlightRef: { current: null }, queueEditScopeExitAttachmentsRef: { current: null },
