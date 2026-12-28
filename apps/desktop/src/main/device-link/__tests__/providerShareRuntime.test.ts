@@ -62,6 +62,7 @@ vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: guestWarning, i
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://device-link.cindy.app' }));
 vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
   isRemoteProviderInvocationAllowed: (id: string) => state.allowed.has(id),
+  isProviderShareInvocationAllowed: (id: string) => state.allowed.has(id),
   remoteProviderAccessEpoch: () => '1',
 }));
 vi.mock('../remoteModelAccess.js', () => ({ remoteModelAccess: { allows: () => true } }));

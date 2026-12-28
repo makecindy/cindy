@@ -2759,6 +2759,11 @@
         "width": "Lebar konten",
         "hint": "Bagian dari ruang di antara margin obrolan. Panel sempit menyesuaikan otomatis."
       },
+      "draftInputPosition": {
+        "label": "Posisi kolom input di obrolan baru",
+        "center": "Tengah",
+        "bottom": "Bawah"
+      },
       "selectionMenuPlacement": {
         "label": "Posisi menu pemilihan teks",
         "auto": "Otomatis",
@@ -4992,6 +4997,7 @@
         "deleteConfirm": {
           "title": "Hapus penyedia?",
           "description": "Setelah dihapus, Cindy tidak akan lagi memakai “{{name}}”. Riwayat pesan tetap disimpan, dan penyedia bisa ditambahkan lagi nanti.",
+          "sharedDescription": "Setelah dihapus, Cindy tidak akan lagi memakai “{{name}}”. Riwayat pesan tetap disimpan, dan penyedia bisa ditambahkan lagi nanti. Berbagi dengan orang lain juga berhenti, dan kamu perlu membagikannya lagi setelah menambahkannya kembali.",
           "confirm": "Hapus",
           "cancel": "Batal"
         },
@@ -5674,6 +5680,7 @@
         "deleteFromCindy": "Hapus dari Cindy",
         "deleteConfirmTitle": "Hapus Ollama dari Cindy?",
         "deleteConfirmBody": "Ini hanya menghapus koneksi di Cindy. Model yang sudah diunduh di Ollama tetap ada di disk, dan layanannya tidak berhenti.",
+        "deleteConfirmSharedBody": "Ini hanya menghapus koneksi di Cindy. Model yang sudah diunduh di Ollama tetap ada di disk, dan layanannya tidak berhenti. Berbagi dengan orang lain juga berhenti, dan kamu perlu membagikannya lagi setelah menambahkannya kembali.",
         "deleteModel": "Hapus model ini",
         "deleteModelConfirmTitle": "Hapus {{name}}?",
         "deleteModelConfirmBody": "Berkas model yang sudah diunduh akan dihapus dari komputer ini dan juga dari Cindy. Kamu bisa mengunduhnya lagi nanti.",
@@ -15749,6 +15756,7 @@
         "failed": "Tidak terkirim",
         "edit": "Ubah",
         "editBlocked": "Masih ada isi di kotak input. Kirim atau kosongkan dulu, lalu ubah pesan ini.",
+        "awaitingConfirmation": "Pengiriman belum dikonfirmasi. Jangan kirim ulang.",
         "waitingForFailed": "Pesan sebelumnya tidak dapat dikirim. Pesan ini sedang menunggu."
       },
       "quote": {
@@ -19923,7 +19931,8 @@
       "unavailable": "Tidak tersedia",
       "engineMissing": "Plugin yang menyediakan mesin ini dinonaktifkan atau dilepas.",
       "worktreeUnsupported": "Mesin plugin belum bisa memulai tugas di worktree. Nonaktifkan worktree untuk mengirim.",
-      "modelChangeFailed": "Tidak dapat mengganti model"
+      "modelChangeFailed": "Tidak dapat mengganti model",
+      "speedChangeFailed": "Tidak dapat mengubah kecepatan"
     },
     "workspaceCapsule": {
       "popoverTitle": "Ruang kerja tugas",
@@ -20584,6 +20593,7 @@
       "byokModelRelayRevoked": "Izin untuk menggunakan model BYOK perusahaan tidak lagi berlaku. Pastikan kamu masih memiliki akses, lalu coba lagi.",
       "byokPluginBindingRemoved": "Administrator menonaktifkan mesin plugin ini untuk model tersebut. Pilih model lain untuk melanjutkan.",
       "acpModelNotOffered": "Mesin plugin tidak menyediakan model yang dipilih saat dimulai.",
+      "acpSpeedUnavailable": "Mesin plugin tidak dapat menjalankan model ini pada kecepatan yang dipilih. Pilih kecepatan lain, lalu coba lagi.",
       "targetModelWindowUnverified": "Jendela konteks model tujuan tidak dapat diverifikasi. Pilih model sebelumnya atau model dengan jendela konteks yang sudah diverifikasi, lalu coba kirim lagi.",
       "remoteModelCatalogStale": "Katalog model jarak jauh sudah kedaluwarsa. Pilih model sebelumnya atau tunggu hingga katalog diperbarui, lalu coba kirim lagi.",
       "remoteModelCatalogUnchecked": "Katalog model jarak jauh tidak dapat diperiksa. Pilih model sebelumnya atau model dengan jendela konteks yang sudah diverifikasi, lalu coba kirim lagi.",
@@ -25159,6 +25169,7 @@
       "descriptionOutsideWorkdir": "Path berikut berada di luar direktori kerja tugas ini. Jika diizinkan, alat saat ini bisa membaca atau menulis di sana.",
       "descriptionOutsideRead": "Path berikut berada di luar direktori kerja tugas ini. Jika diizinkan, alat saat ini bisa membaca di sana.",
       "descriptionOutsideWrite": "Path berikut berada di luar direktori kerja tugas ini. Jika diizinkan, alat saat ini bisa menulis di sana.",
+      "sshLocalFiles": "Ini tugas SSH. Path berikut ada di komputer yang menjalankan Cindy, bukan di host jarak jauh.",
       "dirMeta": "{{count}} berkas · {{size}}",
       "directory": "Direktori",
       "allowDirs": "Sekaligus izinkan folder berkas tersebut (berkas media di folder yang sama tidak akan ditanya lagi dalam tugas ini)",
@@ -29818,6 +29829,16 @@
       "routeSettings": "Pengaturan rute",
       "customEffort": "Kustom",
       "restoreCustomEffort": "Kembali ke kustom"
+    },
+    "recovery": {
+      "exhausted": "Tidak ada model dalam grup ini yang bisa melanjutkan tugas. Coba model lain.",
+      "budget": "Pemulihan otomatis mencapai batas percobaan dan berhenti mengganti model. Anda bisa mencoba lagi secara manual.",
+      "retryLimit": "Batas percobaan ulang untuk sumber ini tercapai",
+      "visited": "Sudah dicoba pada giliran ini",
+      "failed": "Permintaan gagal",
+      "auth": "Masuk kembali",
+      "refused": "Model menolak permintaan",
+      "location": "Lokasi ini tidak tersedia untuk tugas ini"
     },
     "why": {
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",

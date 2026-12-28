@@ -1,4 +1,5 @@
 import { TaskEventInbox, notifyTaskInboxAvailability } from './task-event-inbox.js';
+import { inheritedSessionSpeed } from '../../shared/pluginEngines.js';
 import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import {
   evaluateMessageSourcePolicy,
@@ -331,6 +332,7 @@ import {
   isRemoteProviderInvocationAllowed,
   onRemoteProviderAccessChanged,
   setRemoteProviderInvocationEnabled,
+  stageRemoteProviderAccessClear,
 } from '../maker-host/remote-provider-access-store.js';
 import { readProviderRunLocation, setProviderRunLocation } from '../maker-host/provider-run-location-store.js';
 import { createSessionPreferenceWriter } from './sessionModelPreferenceCore.js';
@@ -9880,6 +9882,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (p.effort !== undefined && (typeof p.effort !== 'string' || !isPluginEngineEffort(p.effort))) {
         throwIpcError('INVALID_PARAMS', 'effort must be a valid plugin engine effort');
       }
+      if (p.fast !== undefined && typeof p.fast !== 'boolean' && p.fast !== 'ultrafast') {
+        throwIpcError('INVALID_PARAMS', 'fast must be boolean or ultrafast');
+      }
       let deviceId: string | undefined;
       if (p.deviceId !== undefined) {
         if (typeof p.deviceId !== 'string' || !p.deviceId.trim() || p.deviceId.trim().length > 256) {
@@ -9894,6 +9899,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         active: true,
         selectDraftAgent: true,
         ...(p.effort !== undefined ? { effort: p.effort } : {}),
+        ...(p.fast !== undefined ? { fast: p.fast } : {}),
         ...(deviceId ? { deviceId } : {}),
         ...(hasPermissionMode ? { permissionMode } : {}),
       });
@@ -10220,6 +10226,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       isRemoteProviderInvocationAllowed(providerId),
     setRemoteProviderInvocationEnabled: (providerId, enabled) =>
       setRemoteProviderInvocationEnabled(providerId, enabled),
+    stageClearRemoteProviderAccess: (providerId) => stageRemoteProviderAccessClear(providerId),
     getProviderRunLocation: (providerId) => readProviderRunLocation(providerId),
     setProviderRunLocation: (providerId, location) => setProviderRunLocation(providerId, location),
     stageClearProviderDisableOverrides: (providerId) =>
@@ -11269,9 +11276,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function resolveDispatchedPluginEngine(target: {
     providerId?: string | null; model?: string; effort?: unknown; permissionMode?: string | null;
-    agentDeviceId?: string | null; fastMode?: boolean | 'ultrafast';
+    agentDeviceId?: string | null; fastMode?: boolean | 'ultrafast'; carriedFastMode?: boolean | 'ultrafast';
   }) {
-    if (target.fastMode) throw new Error('Plugin engines do not support Fast');
     const agentDeviceId = target.agentDeviceId && target.agentDeviceId !== getSelfDeviceId() ? target.agentDeviceId : null;
     const engines = agentDeviceId ? await readOfferedRemotePluginEngines(agentDeviceId) : await listPluginEngineViewsForAdmission(target.providerId, target.model);
     const admitted = admitDispatchedPluginEngineTarget(
@@ -11279,7 +11285,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       engines,
       agentDeviceId ? undefined : readModelDisableOverrides(),
     );
-    return { ...admitted, agentKind: 'acp' as const, agentDeviceId, providerId: target.providerId!, fastMode: false as const };
+    return { ...admitted, agentKind: 'acp' as const, agentDeviceId, providerId: target.providerId! };
   }
 
   async function readUsableAgentDeviceProviders(
@@ -14777,11 +14783,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return resolveScheduledModelSelectionLive(route);
       },
       resolvePluginEngineSelection: async (route) => {
-        const selected = { providerId: route.providerId ?? '', model: route.model, effort: route.effort };
+        const selected = { providerId: route.providerId ?? '', model: route.model, effort: route.effort, fastMode: route.fastMode };
         const admitted = route.agentDeviceId
           ? await agentSwitchDeps.admitRemotePluginEngineTarget!(route.agentDeviceId, selected)
           : await admitLocalPluginEngineSwitchTarget(selected);
-        return { ...route, model: admitted.model, effort: admitted.effort as ScheduledModelSelection['effort'], fastMode: false };
+        return { ...route, model: admitted.model, effort: admitted.effort as ScheduledModelSelection['effort'], fastMode: admitted.fastMode };
       },
     });
     const route = await resolver({ ...target, effort: (target.effort || null) as ScheduledModelSelection['effort'], fastMode: target.fastMode ?? false });
@@ -14841,6 +14847,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             providerId: route.providerId ?? '',
             model: route.model,
             effort: route.effort,
+            carriedFastMode: route.fastMode,
             permissionMode: route.permissionMode,
           };
           const engines = deviceId ? [] : await listPluginEngineViewsForAdmission(target.providerId, target.model);
@@ -14854,7 +14861,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...(!deviceId && route.accountId !== undefined ? { accountId: route.accountId } : {}),
             model: admitted.model,
             effort: (admitted.effort || null) as ScheduledModelSelection['effort'],
-            fastMode: false,
+            fastMode: admitted.fastMode,
             ...(route.permissionMode !== undefined && isScheduledBaselinePermissionMode(admitted.permissionMode)
               ? { permissionMode: admitted.permissionMode }
               : {}),
@@ -15321,6 +15328,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       routeTaskEffort: opts.routeTaskEffort,
       effort: opts.effort,
       fast: opts.fast,
+      ...(opts.carriedFast ? { carriedFast: opts.carriedFast } : {}),
       providerId: opts.providerId,
       delegateTask: opts.delegateTask,
       deferDelegateTask: opts.deferDelegateTask,
@@ -16138,7 +16146,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             projectDir: params.projectDir !== undefined ? params.projectDir : meta.projectDir,
             model: meta.model,
             effort: (row?.effort ?? undefined) as SendToSessionCreateDefaults['effort'],
-            fastMode: meta.agentKind === 'acp' ? false : (row?.fastMode ?? false),
+            fastMode: row?.fastMode ?? false,
             providerId: row?.providerId,
             permissionMode: permissionModeOrAsk(row?.permissionMode),
           };
@@ -16190,7 +16198,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 model: prepared.route.model,
                 providerId: prepared.route.providerId,
                 effort: prepared.route.effort as SendToSessionCreateDefaults['effort'],
-                fastMode: routeAgentKind === 'acp' ? false : (prepared.route.fastMode ?? false),
+                fastMode: prepared.route.fastMode ?? false,
               };
               preparedModelGroup = {
                 token: prepared.token,
@@ -16321,7 +16329,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 model: inherited.model,
                 providerId: inherited.providerId,
                 effort: inherited.effort,
-                fastMode: (inherited.fastMode ?? false),
+                ...inheritedSessionSpeed(inherited.agentKind, inherited.fastMode ?? false),
                 permissionMode: inherited.permissionMode ?? 'bypassPermissions',
                 workspaceKind: inherited.workspaceKind,
                 projectDir: inherited.projectDir,
@@ -16548,7 +16556,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 model: prepared.route.model,
                 providerId: prepared.route.providerId,
                 effort: prepared.route.effort as SendToSessionCreateDefaults['effort'],
-                fastMode: routeAgentKind === 'acp' ? false : (prepared.route.fastMode ?? false),
+                fastMode: prepared.route.fastMode ?? false,
               };
               preparedModelGroup = {
                 token: prepared.token,
@@ -16611,7 +16619,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           id: createOpts.id, body: { title: newTitle,
             agentKind: inherited.agentKind === 'claude-code' ? 'cc' : inherited.agentKind,
             model: inherited.model, providerId: inherited.providerId, effort: inherited.effort,
-            fastMode: (inherited.fastMode ?? false), permissionMode: createOpts.permissionMode,
+            ...inheritedSessionSpeed(inherited.agentKind, inherited.fastMode ?? false), permissionMode: createOpts.permissionMode,
             workspaceKind: inherited.workspaceKind, projectDir: inherited.projectDir, workingDir: createOpts.workingDir,
             ...(inheritedAgentDeviceId ? { agentDeviceId: inheritedAgentDeviceId } : {}),
             ...(createdBySession ? { createdBySession } : {}) },
@@ -17372,11 +17380,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           projectDir: meta.projectDir,
           model: meta.model,
           ...(storedEffort ? { effort: storedEffort as CreateOpts['effort'] } : {}),
-          ...(targetAgentKind === 'acp'
-            ? { fastMode: false }
-            : storedFastMode !== undefined && storedFastMode !== null
-              ? { fastMode: storedFastMode }
-              : {}),
+          ...(storedFastMode !== undefined && storedFastMode !== null ? { fastMode: storedFastMode } : {}),
           resumeSessionId: meta.sdkSessionId,
           permissionMode: permissionModeOrAsk(dbRow.permissionMode),
           ...(params.resumeWithStoredPermissionMode
@@ -18308,8 +18312,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         };
         const draftSource = effectiveDefault ?? pluginSelection ?? route;
         const draftFastMode = effectiveDefault
-          ? (effectiveDefault.harness === 'acp' ? undefined : effectiveDefault.fastMode)
-          : (pluginSelection ? undefined : route?.fastMode);
+          ? effectiveDefault.fastMode
+          : (pluginSelection ? pluginSelection.fastMode : route?.fastMode);
         const group = getSelectedNewMakerModelGroup(ownerScope);
         if (group && !group.deviceId) {
           await refreshAutoModelGroupRoutes({ waitRemote: true });
@@ -18363,8 +18367,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           };
           try {
             if (pluginSelection) {
-              const { agentDeviceId, ...target } = pluginSelection;
-              const { model, effort, permissionMode } = agentDeviceId
+              const { agentDeviceId, fastMode: carriedFastMode, ...saved } = pluginSelection;
+              const target = { ...saved, carriedFastMode };
+              const { model, effort, fastMode, permissionMode } = agentDeviceId
                 ? await admitRemoteSelection(() => {
                   if (!agentSwitchDeps.admitRemotePluginEngineTarget) throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
                   return agentSwitchDeps.admitRemotePluginEngineTarget(agentDeviceId, target);
@@ -18372,7 +18377,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 : await admitGroupLocalPluginEngineTarget(target);
               return await openSession({ assertCurrent: assertOwner, body: { title, projectDir,
                 workspaceKind: projectDir ? 'project' : 'dialogue', workingDir: projectDir ?? undefined, agentKind: 'acp', providerId: target.providerId,
-                model, effort, permissionMode, ...(agentDeviceId ? { agentDeviceId } : {}) } });
+                model, effort, fastMode, permissionMode, ...(agentDeviceId ? { agentDeviceId } : {}) } });
             }
             if (route && agentKind && route.agentDeviceId) {
               const { agentDeviceId, model, providerId } = route;
@@ -19062,7 +19067,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     fastMode?: boolean | 'ultrafast';
   }): Promise<PluginTaskRoute> => {
     if (selection.fastMode === true || selection.fastMode === 'ultrafast') {
-      throw new Error('插件引擎不支持 Fast 模式，请重新选择模型');
+      throw new Error('插件发起的任务暂不支持为插件引擎选择加速档位，请重新选择模型');
     }
     const providerId = typeof selection.providerId === 'string' ? selection.providerId.trim() : '';
     const admitted = await admitLocalPluginEngineSwitchTarget({
@@ -19121,7 +19126,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
     }
     if (!config.agentKind && !config.model && !config.providerId && existing?.agentKind === 'acp') {
-      const route = await admitLocalPluginEngineTaskRoute(existing);
+      const route = await admitLocalPluginEngineTaskRoute({ ...existing, fastMode: false });
       return {
         agentKind: 'acp',
         model: route.model,
@@ -19530,14 +19535,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 assertSelectionCurrent: () => {},
                 beforeMutation: params.beforeMutation,
               }),
-            applySamePluginEngineModel: (params) =>
-              applySessionRuntimeSelection(
+            applySamePluginEngineModel: async (params) => {
+              const row = await readAgentSwitchSessionRow(params.sessionId);
+              const saved = parseScheduledModelBaseline(row?.scheduledModelBaseline);
+              const fastMode = (saved?.agentKind === 'acp' ? saved.fastMode : row?.fastMode) ?? false;
+              return applySessionRuntimeSelection(
                 params.sessionId,
                 params.model,
                 params.providerId,
-                { effort: params.effort, fastMode: false },
-                { source: 'user', beforeMutation: params.beforeMutation },
-              ),
+                { effort: params.effort, fastMode },
+                { source: 'user', fastExplicit: false, beforeMutation: params.beforeMutation },
+              );
+            },
             commitPermissionMode: (id, mode, beforeMutation) =>
               commitSessionPermissionMode(id, mode, false, beforeMutation),
             getBuiltinSessionRuntime: async (id) => {
@@ -22522,7 +22531,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           providerId: !isPluginEngine && live && hasSessionProvider(sessionId)
             ? getSessionProvider(sessionId) ?? null : row.providerId,
           effort: (!isPluginEngine && live ? getSessionEffort(sessionId) : row.effort) ?? null,
-          fastMode: isPluginEngine ? false : (live ? getSessionFastMode(sessionId) : (row.fastMode ?? false)),
+          fastMode: !isPluginEngine && live ? getSessionFastMode(sessionId) : (row.fastMode ?? false),
         },
         hasRuntimeOverride: control.effectiveOverride !== null || control.pending !== null || !!intent,
         hasTaskChoice: (!!intent && intent.configStaged !== true && !intent.localAutomationSwitch)
@@ -22970,7 +22979,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               routeChangeAttribution,
             },
           ),
-        performCrossSwitch: ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution, accountId, accountChanges, commitLocalRoute, modelChoiceCommit }) =>
+        performCrossSwitch: ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, fastModeCarried, skipBootstrap, routeChangeAttribution, accountId, accountChanges, commitLocalRoute, modelChoiceCommit }) =>
           performSessionAgentSwitch(agentSwitchDeps, {
             sessionId: sid,
             targetAgentKind,
@@ -22979,6 +22988,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             providerId,
             effort,
             fastMode,
+            ...(fastModeCarried ? { fastModeCarried } : {}),
             applyNow: true,
             modelChoiceCommit,
             skipBootstrap,
@@ -23117,7 +23127,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           agentDeviceId: offer.agentDeviceId ?? null,
           accountId: offer.accountId,
           effort: (offer.effort as SessionRuntimeProfile['effort']) ?? null,
-          fastMode: offer.agentKind === 'acp' ? false : (offer.fastMode ?? false),
+          fastMode: offer.fastMode ?? false,
         },
         labels: { from: offer.fromLabel ?? current.model, to: `${offer.modelName} · ${offer.sourceName}` },
         ...(fromScheduledBaseline
@@ -23514,13 +23524,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             message: 'Plugin engine candidates in a model group cannot be applied to built-in-only runtime controls.',
           };
         }
-        if (resolvedIsAcp && requestedFastMode !== undefined && requestedFastMode !== false) {
-          return {
-            ok: false,
-            errorCode: 'INVALID_ARGS',
-            message: 'Fast is unavailable for plugin engines.',
-          };
-        }
         const resolvedHarness: EngineKind =
           resolved.route.agentKind === 'cc' ? 'claude-code' : resolved.route.agentKind;
         const resolvedDeviceId = resolved.route.agentDeviceId ?? null;
@@ -23529,9 +23532,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           : resolvedIsAcp
             ? (isPluginEngineEffort(resolved.route.effort) ? (resolved.route.effort as Effort) : undefined)
             : (resolved.route.effort as Effort | undefined);
-        const fastMode = resolvedIsAcp
-          ? undefined
-          : (requestedFastMode !== undefined ? requestedFastMode : resolved.route.fastMode);
+        const fastMode = requestedFastMode !== undefined ? requestedFastMode : resolved.route.fastMode;
         const generationConflict = new Error('session runtime generation changed; read it again before retrying');
         const assertGenerationCurrent = () => {
           if (expectedGeneration !== undefined && getSessionRuntimeControlSnapshot(targetSessionId).generation !== expectedGeneration) {
@@ -23565,11 +23566,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                     providerId: resolved.route.providerId,
                     model: resolved.route.model,
                     effort: effort ?? '',
+                    fastMode,
                   });
                   assertGenerationCurrent();
                   resolvedModel = admitted.model;
                   resolvedEffort = isPluginEngineEffort(admitted.effort) ? (admitted.effort as Effort) : null;
-                  resolvedFastMode = false;
+                  resolvedFastMode = admitted.fastMode;
                 } catch (error) {
                   return {
                     ok: false,
@@ -23871,7 +23873,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readQueueBlock,
     readAcpTask: async (id) => {
       const [row] = await getDbClient().drizzle.select({
-        model: sessions.model, providerId: sessions.providerId, effort: sessions.effort,
+        model: sessions.model, providerId: sessions.providerId, effort: sessions.effort, fastMode: sessions.fastMode,
         permissionMode: sessions.permissionMode, agentDeviceId: sessions.agentDeviceId,
       }).from(sessions).where(and(eq(sessions.id, id), eq(sessions.agentKind, 'acp'),
         eq(sessions.source, 'desktop'), ne(sessions.status, 'deleted'),
@@ -24181,7 +24183,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await assertLeadCollabProjectEnabled(params.leadSessionId);
         if (!savedTeam) return await orcaLifecycleService.createWorker({ ...params, useCreationPrefs: true });
         return await orcaLifecycleService.createWorker({
-          ...params, savedTeamId: savedTeam.teamId, workerPermissionMode: savedTeam.permissionMode, workerDialogue: savedTeam.workerDialogue,
+          ...params, savedTeamId: savedTeam.teamId, workerPermissionMode: savedTeam.permissionMode, workerDialogue: savedTeam.workerDialogue, carriedFast: savedTeam.carriedFast,
           useCreationPrefs: false,
         }, savedTeam.assertCurrent);
       } catch (err) {
@@ -29635,6 +29637,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   const handleSetSessionFastMode = createSetSessionFastMode({
     readSessionRuntimeProfiles, updateScheduledPreference, agentSwitchPending, readUsableAgentDeviceProviders,
+    admitPluginEngineTarget: admitLocalPluginEngineSwitchTarget,
+    admitRemotePluginEngineTarget: (deviceId, target) =>
+      agentSwitchDeps.admitRemotePluginEngineTarget!(deviceId, { ...target, providerId: target.providerId ?? '' }),
     stagePendingUserRuntimeAxis, updateSavedScheduledAxis, resolvePendingRuntimeAxisPatch, maker,
     recoverRemoteRuntimeAxisPersistence, assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection,
     captureSharedTaskSettingGuard, markRemoteSettingPersistedInsideHandler, persistSessionFields,

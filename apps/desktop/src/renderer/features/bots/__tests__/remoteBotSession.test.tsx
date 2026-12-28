@@ -8,6 +8,8 @@ import { PartnerTaskDoneVisit } from '../PartnerTaskDoneVisit';
 import { getPartnerTaskDoneAckMap, resetPartnerTaskDoneAckForTests } from '../partnerTaskDoneAckStore';
 import { partnerTaskDoneAckKey } from '@cindy/maker-shared/teammate-status';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { SplitPaneFocusContext } from '@/features/cc-agent/splitPaneFocus';
+import { TabGroupHostProvider } from '@/features/right-sidebar/tabGroupHost';
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
   markRead: vi.fn(),
@@ -815,12 +817,58 @@ it('reads "control off" from the live device list, so a stale snapshot neither h
   expect(h.cloudView).toHaveBeenLastCalledWith(expect.objectContaining({ controlOff: false }));
 });
 
+function remotePane(setCompanionVerificationPending: (pending: boolean) => void, focused = true) {
+  return <SplitPaneFocusContext.Provider value={focused}>
+    <TabGroupHostProvider value={{
+      sessionId: null, workdir: '', remoteHostId: null, isMac: true, sidebarCollapsed: false,
+      hasRailChromeActions: false, setCompanionVerificationPending,
+    }}><RemoteBotSessionView /></TabGroupHostProvider>
+  </SplitPaneFocusContext.Provider>;
+}
+
+it('retains the dock only for the focused pane while the remote chat is read-only pending verification', async () => {
+  h.cached = true;
+  const pending = vi.fn();
+  let finish!: () => void;
+  const wait = new Promise<void>(resolve => { finish = resolve; });
+  const invoke = h.invoke.getMockImplementation()!;
+  h.invoke.mockImplementationOnce(async (...args) => {
+    await wait;
+    return invoke(...args);
+  });
+  const view = render(remotePane(pending, false));
+  expect(pending).not.toHaveBeenCalled();
+  view.rerender(remotePane(pending));
+  expect(pending).toHaveBeenLastCalledWith(true);
+  expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: true }));
+  expect(h.noteFocus).toHaveBeenLastCalledWith(null);
+  view.rerender(remotePane(pending, false));
+  expect(pending).toHaveBeenLastCalledWith(false);
+  view.rerender(remotePane(pending));
+  expect(pending).toHaveBeenLastCalledWith(true);
+  await act(async () => { finish(); });
+  await waitFor(() => expect(h.noteFocus).toHaveBeenLastCalledWith('new-canonical'));
+  expect(pending).toHaveBeenLastCalledWith(false);
+  expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: false }));
+});
+
+it('does not retain a dock for a cached offline companion', () => {
+  h.cached = true;
+  h.online = false;
+  const pending = vi.fn();
+  render(remotePane(pending));
+  expect(pending).not.toHaveBeenCalled();
+  expect(h.noteFocus).toHaveBeenLastCalledWith(null);
+});
+
 it.each(['missing', 'ACCESS_REVOKED'])('mounts the cached remote task read-only and closes it on %s', async rejection => {
   h.cached = true;
   let finish!: (value: unknown) => void;
   let fail!: (error: Error) => void;
   h.invoke.mockImplementation(() => new Promise((resolve, reject) => { finish = resolve; fail = reject; }));
-  render(<RemoteBotSessionView />);
+  const pending = vi.fn();
+  render(remotePane(pending));
+  expect(pending).toHaveBeenLastCalledWith(true);
   expect(screen.getByText('remote-conversation')).toBeTruthy();
   expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ sessionIdProp: 'old-canonical', readOnly: true,
     botIdentity: expect.objectContaining({ canonicalChat: false }) }));
@@ -828,6 +876,7 @@ it.each(['missing', 'ACCESS_REVOKED'])('mounts the cached remote task read-only 
     if (rejection === 'missing') finish(null);
     else fail(Object.assign(new Error('revoked'), { code: rejection }));
   });
+  expect(pending).toHaveBeenLastCalledWith(false);
   expect(screen.queryByText('remote-conversation')).toBeNull();
 });
 

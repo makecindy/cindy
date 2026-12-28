@@ -2,7 +2,7 @@ import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { syncNewMakerDraftCache, getSelectedAppDefaultRoute, getSelectedNewMakerPermissionMode, getSelectedNewMakerModelGroup, getGroupAssistantPluginSelection, getSelectedNewMakerRoute } from '../../maker-host/newMakerDefaultsCache.js';
 import { admitPluginEngineSwitchTarget, admitRemotePluginEngineSwitchTarget } from '../pluginEngineSessionAdmission.js';
 import { createSessionExecutionResolver, resolveSessionExecutionSelection, SessionModelUnavailableError, type SessionModelSelection } from '../sessionExecutionSelection.js';
-import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
+import { PLUGIN_ENGINE_DEFAULT_MODEL, inheritedSessionSpeed } from '../../../shared/pluginEngines.js';
 import { createIpcError, isIpcError } from '../../../shared/ipc-errors.js';
 import type { SessionOpenBody } from '../../localDb/sessionOpening.js';
 import { sessionCreateToRow } from '../../localDb/mapper.js';
@@ -293,6 +293,7 @@ function botTaskDispatchHarness(
     ? overrides.withSendToSessionLock as SendLock
     : defaultSendLock;
   const stubs: Record<string, unknown> = {
+    inheritedSessionSpeed,
     INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX,
     UI_ACTION_TRIGGER_PREFIX,
     getPluginHostToolCaller: () => undefined,
@@ -810,7 +811,7 @@ it.each(['continue', 'fork'] as const)('preserves stored permissions through plu
 });
 
 it.each([
-  { agentKind: 'acp' as const, storedEffort: 'xhigh', storedFastMode: true, expectedFastMode: false },
+  { agentKind: 'acp' as const, storedEffort: 'xhigh', storedFastMode: true, expectedFastMode: true },
   { agentKind: 'codex' as const, storedEffort: 'xhigh', storedFastMode: true, expectedFastMode: true },
   { agentKind: 'claude-code' as const, storedEffort: 'high', storedFastMode: false, expectedFastMode: false },
 ])('preserves stored effort and fastMode on $agentKind lazy resume via plugin continue', async ({ agentKind, storedEffort, storedFastMode, expectedFastMode }) => {
@@ -2234,7 +2235,7 @@ it.each([
   };
   const prepareWorktree = vi.fn(async () => ({ ok: true, sessionId: 'acp-child', meta: { path: '/repo/.cindy-worktrees/acp-child', baseRepo: '/repo' } }));
   const open = vi.fn(async (input: { id?: string; body: Record<string, unknown> }, create: (row: object, guard: () => Promise<void>) => Promise<unknown>) => {
-    const row = { ...input.body, id: input.id ?? 'acp-child', workspaceKind: 'project', workingDir: input.body.workingDir ?? '/tmp/fixture/source' };
+    const row = { ...input.body, fastMode: input.body.fastMode ?? input.body.carriedFastMode, id: input.id ?? 'acp-child', workspaceKind: 'project', workingDir: input.body.workingDir ?? '/tmp/fixture/source' };
     return { row, value: await create(row, async () => {}) };
   });
   const h = botTaskDispatchHarness({}, {}, {
@@ -2287,7 +2288,7 @@ it.each([
       providerId,
       model,
       effort,
-      fastMode: false,
+      carriedFastMode: false,
     }),
   }), expect.any(Function));
   expect(h.bootstrapped[0]).toMatchObject({

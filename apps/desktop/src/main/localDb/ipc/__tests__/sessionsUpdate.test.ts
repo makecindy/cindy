@@ -1844,7 +1844,7 @@ describe('local-db:sessions:update handler wiring', () => {
       model: 'gemini-4',
       providerId: 'acp-plugin:agy:agy',
       effort: 'high',
-      fastMode: false,
+      fastMode: 'ultrafast',
       permissionMode: 'bypassPermissions',
     });
     expect(projector({
@@ -1861,7 +1861,7 @@ describe('local-db:sessions:update handler wiring', () => {
       model: 'gemini-4',
       providerId: 'acp-plugin:agy:agy',
       effort: 'high',
-      fastMode: false,
+      fastMode: 'ultrafast',
       permissionMode: 'bypassPermissions',
       runtimeBaseline: null,
       runtimeEffective: null,
@@ -4131,6 +4131,7 @@ describe('task snooze persistence', () => {
 
     const switchRow = await readAgentSwitchSessionRow(example.sessionId);
     expect(switchRow?.scheduledModelBaseline).toBe(remoteBaseline);
+    expect(switchRow?.fastMode).toBe(false);
 
     const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
     const updateScheduledPreference = createUpdateScheduledPreference({
