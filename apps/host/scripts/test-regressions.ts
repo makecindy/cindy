@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { appendFileSync, globSync, readFileSync } from 'node:fs';
 import { basename, join, sep } from 'node:path';
-import { hostPlatformOf, planHostShards, readFileTimes, shardFileMarker, shardFileTimeMarker, weightOf, windowsLiveTermination } from './host-shard-plan.ts';
+import { hostPlatformOf, planHostShards, readFileTimes, shardFileMarker, shardFileTimeMarker, windowsLiveTermination } from './host-shard-plan.ts';
 
 const [flag, selector, ...runnerFlags] = process.argv.slice(2);
 const patterns = ['src/**/*.test.mjs', 'src/**/*.test.ts'];
@@ -27,7 +27,7 @@ if (flag === '--test-shard') {
     const cells = line.split('\t');
     return [cells[0], Number(cells[platformColumn] ?? cells[1])] as const;
   }));
-  selected = planHostShards(files, weightOf(durations), count, platform, startupMutex)[index - 1].files;
+  selected = planHostShards(files, file => durations.get(file) ?? 1000, count, platform, startupMutex)[index - 1].files;
   label = `shard ${selector}`;
 } else if (flag === '--test-files-env' && selector) {
   const raw = process.env[selector];

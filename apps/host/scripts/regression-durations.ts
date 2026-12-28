@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { globSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type HostPlatform, hostPlatforms, hostTestWorkers, planHostShards, predictedWall, readFileTimes, serialOn, shardFileMarker, shardFileTimeMarker, stepMsOn, weightOf } from './host-shard-plan.ts';
+import { type HostPlatform, hostPlatforms, hostTestWorkers, planHostShards, predictedWall, readFileTimes, serialOn, shardFileMarker, shardFileTimeMarker } from './host-shard-plan.ts';
+import { hostShardSteps } from './host-shard-steps.ts';
 
 type CiJob = { os: string; shard: number; count: number; batchMs: number[]; files?: string[]; fileMs?: Record<string, number> };
 type CiRun = { run: string; sha: string; jobs: CiJob[] };
@@ -25,6 +26,12 @@ function readTable(text: string): Table {
     const ms = (index: number) => Number(cells[index] ?? cells[0]);
     return [file, { ubuntu: ms(0), macos: ms(1), windows: ms(2) }] as const;
   }));
+}
+
+const weightOf = (measured: ReadonlyMap<string, number>) => (file: string) => measured.get(file) ?? 1000;
+
+function stepMsOn(platform: HostPlatform, shard: number) {
+  return hostShardSteps.reduce((sum, step) => sum + (step.shard === shard ? step.ms[platform] ?? 0 : 0), 0);
 }
 
 function column(table: Table, platform: HostPlatform) {
@@ -138,14 +145,13 @@ function build(ciPaths: string[], out: string) {
   const without = hostPlatforms.filter(platform => samples.get(platform)!.size === 0);
   if (without.length > 0) throw new Error(`no "${shardFileTimeMarker.trim()}" lines for ${without.join(', ')}; pass runs that log them on every platform`);
   const measured = new Map(hostPlatforms.map(platform => [platform, new Map([...samples.get(platform)!].map(([file, values]) => [file, median(values)]))]));
-  const typical = new Map(hostPlatforms.map(platform => [platform, weightOf(measured.get(platform)!)]));
   const current = testFiles();
   const timed = current.filter(file => hostPlatforms.some(platform => measured.get(platform)!.has(file)));
-  const rows = timed.map(file => [file, ...hostPlatforms.map(platform => Math.max(1, Math.round(typical.get(platform)!(file))))].join('\t'));
+  const rows = timed.map(file => [file, ...hostPlatforms.map(platform => Math.max(1, Math.round(weightOf(measured.get(platform)!)(file))))].join('\t'));
   const header = [
     `# Columns: test file, then its wall time in ms, process startup included, on the ${hostPlatforms.join(', ')} CI runners. Regenerate with apps/host/scripts/regression-durations.ts (see its usage).`,
     `# Per-file median of the "${shardFileTimeMarker.trim()}" log lines in client-ci runs ${runs.map(run => `${run.run} (${run.sha.slice(0, 11)})`).join(', ')}.`,
-    '# Files without a time, such as new ones, use the median of their platform\'s column.',
+    '# Files without a time, such as new ones, count as 1000 ms.',
   ];
   writeFileSync(out, [...header, ...rows].join('\n') + '\n');
   console.log(header.join('\n'));

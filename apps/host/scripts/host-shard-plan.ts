@@ -1,5 +1,3 @@
-import { hostShardSteps } from './host-shard-steps.ts';
-
 export type HostPlatform = 'ubuntu' | 'macos' | 'windows';
 
 export const hostPlatforms: HostPlatform[] = ['ubuntu', 'macos', 'windows'];
@@ -7,7 +5,6 @@ export const hostTestWorkers: Record<HostPlatform, number> = { ubuntu: 3, macos:
 export const windowsLiveTermination = ['src/assembly/agent-termination-executor.test.ts', 'src/assembly/wave4-worker-lifecycle.test.ts'];
 export const shardFileMarker = 'Host shard file: ';
 export const shardFileTimeMarker = 'Host shard file ms: ';
-const heavyShare = 1 / 5;
 const heavyReview = /\/private-review-(cards|run|settlement)\.test\.ts$/;
 
 export function hostPlatformOf(nodePlatform: string): HostPlatform {
@@ -29,16 +26,6 @@ export function readFileTimes(lines: string[]) {
   return times;
 }
 
-export function stepMsOn(platform: HostPlatform, shard: number) {
-  return hostShardSteps.reduce((sum, step) => sum + (step.shard === shard ? step.ms[platform] ?? 0 : 0), 0);
-}
-
-export function weightOf(measured: ReadonlyMap<string, number>) {
-  const sorted = [...measured.values()].sort((a, b) => a - b);
-  const typical = sorted[sorted.length >> 1] ?? 1000;
-  return (file: string) => measured.get(file) ?? typical;
-}
-
 function wallInRunOrder(sortedFiles: string[], weight: (file: string) => number, platform: HostPlatform) {
   const lanes = Array.from({ length: hostTestWorkers[platform] }, () => 0);
   for (const file of sortedFiles) lanes[lanes.indexOf(Math.min(...lanes))] += weight(file);
@@ -50,24 +37,13 @@ function insertSorted(files: string[], file: string) {
   return at < 0 ? [...files, file] : [...files.slice(0, at), file, ...files.slice(at)];
 }
 
-export function heaviestApart(sortedFiles: string[], weight: (file: string) => number, count: number, platform: HostPlatform) {
-  const steps = Array.from({ length: count }, (_, index) => stepMsOn(platform, index + 1));
-  const total = sortedFiles.reduce((sum, file) => sum + weight(file), 0) / hostTestWorkers[platform] + steps.reduce((sum, ms) => sum + ms, 0);
-  const heavyMs = total / count * heavyShare;
-  const shards = steps.flatMap((ms, index) => ms < heavyMs ? [index] : []);
-  return { shards, files: sortedFiles.filter(file => weight(file) >= heavyMs).slice(0, shards.length) };
-}
-
 export function planHostShards(files: string[], weight: (file: string) => number, count: number, platform: HostPlatform, startupMutex: ReadonlySet<string>) {
   const serial = serialOn(platform, startupMutex);
-  const shards = Array.from({ length: count }, (_, index) => ({ files: [] as string[], ms: 0, parallel: [] as string[], serialMs: stepMsOn(platform, index + 1) }));
-  const sorted = [...files].sort((a, b) => weight(b) - weight(a) || (a < b ? -1 : a > b ? 1 : 0));
-  const heaviest = heaviestApart(sorted, weight, count, platform);
-  for (const [index, file] of sorted.entries()) {
+  const shards = Array.from({ length: count }, () => ({ files: [] as string[], ms: 0, parallel: [] as string[], serialMs: 0 }));
+  for (const file of [...files].sort((a, b) => weight(b) - weight(a) || (a < b ? -1 : a > b ? 1 : 0))) {
     const ms = weight(file);
-    const open = index < heaviest.files.length ? heaviest.shards.map(shard => shards[shard]).filter(shard => shard.files.length === 0) : shards;
-    const apart = heavyReview.test(file) ? open.filter(shard => !shard.files.some(other => heavyReview.test(other))) : open;
-    const { shard: target } = (apart.length > 0 ? apart : open).map(shard => ({ shard, wall: shard.serialMs + (serial(file)
+    const apart = heavyReview.test(file) ? shards.filter(shard => !shard.files.some(other => heavyReview.test(other))) : shards;
+    const { shard: target } = (apart.length > 0 ? apart : shards).map(shard => ({ shard, wall: shard.serialMs + (serial(file)
       ? wallInRunOrder(shard.parallel, weight, platform) + ms
       : wallInRunOrder(insertSorted(shard.parallel, file), weight, platform)) }))
       .reduce((best, next) => next.wall < best.wall || (next.wall === best.wall && next.shard.ms < best.shard.ms) ? next : best);
