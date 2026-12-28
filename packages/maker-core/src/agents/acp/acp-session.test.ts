@@ -2719,6 +2719,33 @@ describe('AcpSession permissions', () => {
     });
     expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
   });
+
+  it('marks ACP permission requests with metadata.permissionScope="once" and no session suggestions', async () => {
+    const agent = createFakeAgent();
+    const { session } = await open(agent, { permissionMode: 'ask' });
+    const seen: InteractionRequest[] = [];
+    session.setInteractionResolver(async (request) => {
+      seen.push(request);
+      return { kind: 'permission', behavior: 'allow' };
+    });
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const answer = await agent.requestPermission({
+      toolCall: { toolCallId: 'acp-once-1', title: 'Run shell command', kind: 'execute', rawInput: { command: 'ls' } },
+      options: PERMISSION_OPTIONS,
+    });
+    expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(seen).toHaveLength(1);
+    const permission = seen[0];
+    expect(permission?.kind).toBe('permission');
+    if (permission?.kind !== 'permission') throw new Error('expected permission request');
+    expect(permission.suggestions).toBeUndefined();
+    expect(permission.metadata).toMatchObject({
+      permissionScope: 'once',
+      acpToolKind: 'execute',
+      acpOptions: PERMISSION_OPTIONS.map((option) => ({ name: option.name, kind: option.kind })),
+    });
+  });
 });
 
 describe('AcpSession per-turn permission gate', () => {

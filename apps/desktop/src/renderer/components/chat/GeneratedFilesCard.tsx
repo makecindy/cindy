@@ -1,4 +1,5 @@
 import { deliveryFileDetail } from '@cindy/maker-shared';
+import { hasVideoCover } from '@cindy/maker-shared/attachment-preview';
 import { FileTypeTile } from '@/components/ui/file-type-tile';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 
@@ -7,7 +8,7 @@ import { GeneratedPluginPackage } from './GeneratedPluginPackage';
 import { useSessionQuickSend } from './SessionQuickSendContext';
 import { CHAT_FOCUS_CLASS, CHAT_COLOR_TRANSITION_CLASS } from './chatChrome';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronUp, Globe2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Globe2, Play } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
@@ -30,6 +31,7 @@ import {
 import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
 import { rewriteToRemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
 import { svgPreviewUrl } from '../../../shared/svgPreviewUrl';
+import { videoCoverUrl } from '../../../shared/videoCoverUrl';
 import { isBrowserOpenablePath } from '../../../shared/browserOpenableExts';
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
@@ -231,6 +233,7 @@ function GeneratedFileChip({
   const [textLightboxOpen, setTextLightboxOpen] = useState(false);
   const [modelLightboxPath, setModelLightboxPath] = useState<string | null>(null);
   const [thumbnailFailed, setThumbnailFailed] = useState(false);
+  const [thumbnailLoaded, setThumbnailLoaded] = useState(false);
   const htmlWithSession = isHtmlFilePath(file.path) ? fileCtx.sessionId : undefined;
   const sidebarTargetSessionId = useSidebarTargetSessionId(htmlWithSession);
   const ctxMenu = useFileChipContextMenu({
@@ -301,7 +304,8 @@ function GeneratedFileChip({
   const botImage = canShowThumbnail && localKind === 'image-local';
   const botHtml = presentation === 'bot-primary' && isHtmlFilePath(file.path);
   const botFile = presentation === 'bot-primary' && !artifact && !botImage && !botHtml;
-  const localBotThumbnail = botImage ? toLocalFileUrl(file.path) : null;
+  const videoCover = delivery && canShowThumbnail && remoteOrigin?.kind !== 'ssh' && hasVideoCover(toLocalFileUrl(file.path));
+  const localBotThumbnail = botImage || videoCover ? toLocalFileUrl(file.path) : null;
   const rewrittenBotThumbnail = localBotThumbnail
     ? rewriteToRemoteMediaOrigin(
         localBotThumbnail,
@@ -312,7 +316,7 @@ function GeneratedFileChip({
     remoteOrigin && rewrittenBotThumbnail === localBotThumbnail ? null : rewrittenBotThumbnail;
   const botThumbnail = reachableBotThumbnail && /\.svg$/i.test(file.path)
     ? svgPreviewUrl(reachableBotThumbnail)
-    : reachableBotThumbnail;
+    : reachableBotThumbnail && videoCover ? videoCoverUrl(reachableBotThumbnail) : reachableBotThumbnail;
   const summaryLabel = artifact?.summary
     ? t(`chat.generatedFiles.summary.${artifact.summary.kind}`, {
         count: formatArtifactSummaryValue(artifact.summary),
@@ -354,10 +358,18 @@ function GeneratedFileChip({
       >
         {delivery ? (
           <>
-            <span className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-lg bg-[var(--surface-chip)] text-[var(--text-secondary)]">
+            <span className="relative grid size-9 shrink-0 place-items-center overflow-hidden rounded-lg bg-[var(--surface-chip)] text-[var(--text-secondary)]">
               {botThumbnail && !thumbnailFailed ? (
-                <img src={botThumbnail} alt="" loading="lazy" draggable={false} className="size-full object-cover" onError={() => setThumbnailFailed(true)} />
-              ) : <FileTypeIcon name={file.name} size={19} strokeWidth={1.75} aria-hidden />}
+                <img src={botThumbnail} alt="" loading="lazy" draggable={false} className="absolute inset-0 size-full object-cover"
+                  onLoad={() => setThumbnailLoaded(true)} onError={() => setThumbnailFailed(true)} />
+              ) : null}
+              {!botThumbnail || thumbnailFailed || (videoCover && !thumbnailLoaded) ? (
+                <FileTypeIcon name={file.name} size={19} strokeWidth={1.75} className={botThumbnail && !thumbnailFailed ? 'absolute' : undefined} aria-hidden />
+              ) : videoCover ? (
+                <span className="absolute grid size-[18px] place-items-center rounded-full bg-black/50 text-white" aria-hidden>
+                  <Play size={9} fill="currentColor" strokeWidth={0} className="translate-x-[0.5px]" />
+                </span>
+              ) : null}
             </span>
             <span className="min-w-0 flex-1">
               <span className="line-clamp-2 break-words text-14 font-medium leading-[1.429] text-[var(--text-primary)] [overflow-wrap:anywhere]">{artifactTitle}</span>
