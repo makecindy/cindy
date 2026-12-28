@@ -170,7 +170,7 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
       companion: true,
       origin: { kind: 'im', channel: 'imessage', taskId: event.messageId },
     }),
-    turnPolicyOptionalForMode: mode => mode === 'bypassPermissions',
+    isCompanionBot: () => true,
     async prepareInputReceipt(event, sessionId) {
       const delivery = event.delivery;
       const ownerChat = im.getOwnerUserId();

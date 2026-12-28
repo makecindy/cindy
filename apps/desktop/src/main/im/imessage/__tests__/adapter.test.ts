@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { guestPolicySkipped } from '../../shared/__tests__/guestPolicyProbe';
 import os from 'node:os';
 import path from 'node:path';
 import * as storage from '../../../appSessionState.js';
@@ -102,9 +103,9 @@ it('honors Full access for guest DMs/groups while retaining policy in other mode
       speaker: { id: 'guest@example.test', name: 'Guest', isOwner: false } } as IMMessageEvent;
     const policy = adapter.turnPermissionPolicyFor!(event)!;
     expect(policy.autoReviewContext).toMatchObject({ requesterAuthority: 'guest' });
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', policy)).toBe(true);
+    expect(guestPolicySkipped(adapter, 'imessage', 'bypassPermissions')).toBe(true);
     for (const mode of ['auto', 'ask', 'acceptEdits'] as const) {
-      expect(adapter.turnPolicyOptionalForMode?.(mode, policy)).toBe(false);
+      expect(guestPolicySkipped(adapter, 'imessage', mode)).toBe(false);
     }
     expect(adapter.channelToolScopeFor?.(event)).toMatchObject({ chatId, requesterIsOwner: false });
     expect(adapter.turnPermissionPolicyFor!({ ...event, speaker: { ...event.speaker!, isOwner: true } })).toBeUndefined();

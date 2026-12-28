@@ -826,6 +826,59 @@ function remotePane(setCompanionVerificationPending: (pending: boolean) => void,
   </SplitPaneFocusContext.Provider>;
 }
 
+it.each([false, true])('holds the dock before the first remote read until verification completes (cached=%s)', async cached => {
+  h.cached = cached;
+  const pending = vi.fn();
+  const invoke = h.invoke.getMockImplementation()!;
+  let finish!: () => void;
+  h.invoke.mockImplementationOnce((...args) => new Promise(resolve => {
+    finish = () => resolve(invoke(...args));
+  }));
+  render(remotePane(pending));
+  expect(pending.mock.calls).toEqual([[true]]);
+  expect(pending).toHaveBeenCalledBefore(h.invoke);
+  expect(h.noteFocus).toHaveBeenLastCalledWith(null);
+  if (cached) expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: true }));
+  else expect(h.view).not.toHaveBeenCalled();
+  await act(async () => finish());
+  expect(pending.mock.calls).toEqual([[true], [false]]);
+  expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ sessionIdProp: 'new-canonical', readOnly: false }));
+  expect(h.noteFocus).toHaveBeenLastCalledWith('new-canonical');
+});
+
+it('releases the dock on disconnect and unmount even if verification never settles', () => {
+  h.invoke.mockImplementation(() => new Promise(() => {}));
+  const pending = vi.fn();
+  const view = render(remotePane(pending));
+  expect(pending).toHaveBeenLastCalledWith(true);
+  h.online = false;
+  view.rerender(remotePane(pending));
+  expect(pending).toHaveBeenLastCalledWith(false);
+  h.online = true;
+  view.rerender(remotePane(pending));
+  expect(pending).toHaveBeenLastCalledWith(true);
+  view.unmount();
+  expect(pending).toHaveBeenLastCalledWith(false);
+});
+
+it('ignores a late rejection from the previous route and releases the dock on task redirect', async () => {
+  const invoke = h.invoke.getMockImplementation()!;
+  let rejectFirst!: (error: Error) => void;
+  let finishSecond!: () => void;
+  h.invoke.mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }))
+    .mockImplementationOnce((...args) => new Promise(resolve => { finishSecond = () => resolve(invoke(...args)); }));
+  const pending = vi.fn();
+  const view = render(remotePane(pending));
+  h.requestedSessionId = h.rosterSessionId;
+  view.rerender(remotePane(pending));
+  await act(async () => rejectFirst(new Error('stale')));
+  expect(pending).toHaveBeenLastCalledWith(true);
+  await act(async () => finishSecond());
+  expect(screen.getByText('original-task')).toBeTruthy();
+  expect(pending).toHaveBeenLastCalledWith(false);
+  expect(h.noteFocus).toHaveBeenLastCalledWith(null);
+});
+
 it('retains the dock only for the focused pane while the remote chat is read-only pending verification', async () => {
   h.cached = true;
   const pending = vi.fn();
