@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { app } from 'electron';
+import { formatRelatedIssueLogs } from '../github-issue/issueDiagnostics';
+import { parseMainLogText } from '../log-upload/mainLogReader';
 
 const { info, warn, error } = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 
@@ -1170,9 +1172,9 @@ describe('abnormal exit diagnosis guidance (issue #14800)', () => {
         path.join(markerDir, 'run-999998.json'),
         JSON.stringify({
           pid: 999998,
-          version: '1.2.3',
-          startedAt: '2026-12-02T10:00:00.000Z',
-          heartbeatAt: '2026-12-02T10:05:00.000Z',
+          version: '0.1.202',
+          startedAt: '2026-12-24T01:13:06.023Z',
+          heartbeatAt: '2026-12-25T02:14:31.001Z',
           heartbeatIntervalMs: 30_000,
           state: 'running',
         }),
@@ -1200,15 +1202,27 @@ describe('abnormal exit diagnosis guidance (issue #14800)', () => {
         expect(abnormalLine).not.toContain('the main event loop was hung');
         expect(abnormalLine).toContain('failed to persist run marker');
         expect(abnormalLine).toContain('eventLoopDelayMaxMs');
+        const ts = '2026-12-25T02:15:31.009+00:00';
+        const { records } = parseMainLogText(`[${ts}] [ERROR] [startup-diagnostics] ${abnormalLine}`, {
+          fromFileStart: true, escapedFormat: true,
+        });
+        const { section } = formatRelatedIssueLogs(records, Date.parse(ts));
+        expect(section).toContain('lastHeartbeatAt=2026-12-25T02:14:31.001Z');
+        expect(section).toContain('alive at least 90084s, heartbeat interval 30s');
         if (platform === 'win32') {
+          expect(section).toContain('Windows WER (AppHang)');
+          expect(section).toContain('align timestamps against lastHeartbeatAt');
+          expect(section).toContain('rather than the restart time');
           expect(abnormalLine).toContain('Windows WER (AppHang)');
           expect(abnormalLine).toContain('Event 2004');
           expect(abnormalLine).toContain('Microsoft-Windows-Resource-Exhaustion-Detector');
         } else {
+          expect(section).not.toContain('AppHang');
           expect(abnormalLine).toContain('OS crash/system logs');
           expect(abnormalLine).not.toContain('Windows WER');
           expect(abnormalLine).not.toContain('Event 2004');
         }
+        expect(section).toContain('cause unknown');
       } finally {
         if (originalPlatform) {
           Object.defineProperty(process, 'platform', originalPlatform);
