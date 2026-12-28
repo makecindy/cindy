@@ -411,6 +411,12 @@ button.addEventListener('click', async () => {
 5. **外部 CLI 的工具数量上限**：部分外部 CLI 对所有 MCP 暴露的总工具数有共享上限，超限时可能丢弃后续工具；确保你的入口不额外膨胀冗余工具，并让 Cindy 的插件网关与 Orca 发现入口保持可用。
 6. **环境变量**：插件入口默认沿用基础环境和已有代理兼容；需要完整的 Proxy、证书或 CLI 环境时，声明 `node.inheritEnv: true`，按 [§4.12](plugin-node-worker.md#继承宿主环境) 全量继承执行宿主已有的环境。它不额外加载用户终端 shell 配置。CLI 专有路径或配置仍可通过插件设置提供，不假定宿主已持有所需变量。
 
+### 从其他界面发来的用户消息
+
+同一会话可能同时开在引擎自己的界面里。用户在那边发消息时，引擎可在该会话发标准 ACP `user_message_chunk`，
+Cindy 会把它显示为用户消息，并标明来自此插件。分段发送时用同一个 `messageId`，不同消息换新的 `messageId`。
+Cindy 自己发出的 `session/prompt` 或插话被原样回显时不会重复显示。这类消息只用于显示和历史，不作为用户授权。
+
 ### 子代理对话
 
 Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引擎可在父会话发

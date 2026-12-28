@@ -316,6 +316,21 @@ it('separates requester and state on subtitle across waiting, stopping, and elap
   expect(rows[4]?.querySelector('[data-testid="title-accessory"]')?.textContent).toBe('已处理 12 秒');
 });
 
+it('keeps the running and stopping state in the row label while replying for a requester', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const group = workGroup();
+  group.members[0]!.name = 'Cindy';
+  group.round.speakers = [
+    { ...group.round.speakers[0]!, executionId: 'e-run', requesterName: 'Ann', executionStatus: 'running', startedAt: 1_000 },
+    { ...group.round.speakers[0]!, executionId: 'e-stop', requesterName: 'Ann', executionStatus: 'stopping', stopping: true, startedAt: 1_000 },
+  ];
+  h.elapsed = '已处理 12 秒';
+  await renderWork(group, false);
+  const rows = node.querySelectorAll('[data-testid="botGroup.speaking"]');
+  expect(rows[0]?.getAttribute('aria-label')).toContain('已处理 12 秒');
+  expect(rows[1]?.getAttribute('aria-label')).toContain(i18n.t('groupChat.speaking.stopping'));
+});
+
 it('places the stop button at the trailing end of the nickname header row without shrinking', async () => {
   await i18n.changeLanguage('en');
   const group = workGroup();

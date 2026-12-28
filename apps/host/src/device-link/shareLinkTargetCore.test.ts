@@ -57,7 +57,7 @@ const requests = {
 test('each role and phase permits exactly its own requests, each checked against its own shape', () => {
   const table: Array<[string, ReadonlySet<string>, string[]]> = [
     ['owner conversation', SHARE_OWNER_CONVERSATION_OPS, ['open', 'call', 'poll', 'push', 'reply', 'close', 'upload']],
-    ['owner link', SHARE_OWNER_LINK_OPS, ['caps', 'allocate', 'direct-release']],
+    ['owner link', SHARE_OWNER_LINK_OPS, ['caps', 'allocate', 'direct-release', 'direct-locate']],
     ['pending executor', SHARE_PENDING_EXECUTOR_OPS, ['caps']],
     ['granted executor', SHARE_GRANTED_EXECUTOR_OPS, ['caps', 'open', 'call', 'poll', 'push', 'reply', 'close', 'upload']],
   ];

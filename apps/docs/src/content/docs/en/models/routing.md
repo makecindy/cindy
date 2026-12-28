@@ -22,8 +22,8 @@ sources:
   - "apps/mobile/src/widgets/usageWidgetSync.ts"
   - "apps/mobile/plugins/usage-widgets/ComputerIntent.swift"
   - "apps/mobile/plugins/usage-widgets/UsageWidgetModel.swift"
-verified: 2026-12-18
-verifiedRevision: 6a2a51f2eceb5716561431759e8922a69b1bc391
+verified: 2026-12-26
+verifiedRevision: 587b12856a46a1751a43aa2e54ccada397d88290
 ---
 
 Connect your providers in Settings and confirm at least one model is available on each connection.
@@ -32,7 +32,11 @@ Connect your providers in Settings and confirm at least one model is available o
 2. Add candidate models or sources. Check the account, device and model for each member and choose the routing mode offered in the form.
 3. Select the group in a new task and send a short message. To use a specific model, select that model directly in the task.
 
+If smart routing changed elsewhere, your changes were not saved. Review the refreshed settings and submit your entry again. For a switch or menu, select the option again.
+
 If the desktop app cannot confirm smart routing, open the session and check the current model and group. If your message already appears in the conversation, you do not need to resend it. If detaching fails, the picker keeps the original group visible. Check that the computer is online and try again.
+
+If a pending model switch is blocked because Cindy cannot verify context usage, select **Keep current model** below the message queue. Your queued messages and draft stay in place. Select **Retry** when you want to send the queued message.
 
 If every member is unavailable, check the connections, remaining allowance and whether the computers hosting them are online.
 
@@ -43,6 +47,8 @@ Choose **Auto** and set each source to **Primary**, **Backup** or **Fallback**. 
 Within a tier, routing considers remaining quota, concurrent sessions and recent performance. Messages with images favor available sources that can read them. Automatic switches also take the length of the existing conversation into account.
 
 To use a subscription before a metered connection, set the subscription to **Primary** and the metered connection to **Fallback**.
+
+When a plugin model runs out of quota during a turn, other models on the same connection can still take over. If the connection itself is unavailable, automatic switching skips its models.
 
 If a turn hits an account limit after an automatic switch to a plugin source, the notice names the source used for the failed turn. When Cindy cannot confirm the source, the notice still shows the reset time if known.
 

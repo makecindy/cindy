@@ -86,23 +86,37 @@ describe('Cindy native provider refresh bridge', () => {
     code: 'item_not_found', message: "Item with id 'rs_fixture' not found.",
   } }, { status: 404 });
 
-  async function responsesTransport(fetch: typeof globalThis.fetch, alias = false) {
-    let requestOptions: { fetch: typeof globalThis.fetch } | undefined;
+  async function responsesTransport(fetch: typeof globalThis.fetch, alias = false, local = true) {
+    let requestOptions: { fetch?: typeof globalThis.fetch } | undefined;
     const stream = (_model: unknown, _context: unknown, options: unknown) => {
       requestOptions = options as typeof requestOptions;
       return (async function* () {})();
     };
     const aliases = alias ? [{ id: 'fixture', name: 'Fixture', provider: 'openai' }] : [];
-    const h = loadAdapter(aliases, { stream, fetch, local: true });
+    const h = loadAdapter(aliases, { stream, fetch, local });
     h.setModels([responsesModel]);
     const controller = await h.adapter.registerCindyNativeProviderAdapters(h.pi);
     await controller.refresh({ nonce: 'fixture', env: {}, aliases }, h.ctx, new Set());
     const prepared = await h.ctx.modelRegistry.runtime.prepareRequest(responsesModel, {});
     const events = await prepared.provider.streamSimple(responsesModel, { messages: [] }, {});
     for await (const _event of events as AsyncIterable<unknown>) { }
-    return { ...h, fetch: requestOptions!.fetch,
+    return { ...h, fetch: requestOptions!.fetch!,
       refreshRoute: () => controller.refresh({ nonce: 'fixture', env: {}, aliases }, h.ctx, new Set()) };
   }
+
+  it.each([false, true])('recovers the missing stateless reasoning item in device-hosted sessions (alias=%s)', async alias => {
+    const wireFetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(missingReasoning())
+      .mockResolvedValueOnce(new Response('ok'));
+    const transport = await responsesTransport(wireFetch, alias, false);
+    expect(transport.fetch).toEqual(expect.any(Function));
+    const retained = [{ type: 'message', role: 'user', content: 'Continue' }];
+    await expect(transport.fetch(responsesUrl, { method: 'POST',
+      body: JSON.stringify({ store: false, model: 'old', input: [staleReasoning, ...retained] }),
+      signal: new AbortController().signal })).resolves.toMatchObject({ status: 200 });
+    expect(wireFetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(wireFetch.mock.calls[1]?.[1]?.body))).toEqual({ store: false, model: 'old', input: retained });
+  });
 
   it.each([
     [false, missingReasoning],
@@ -438,7 +452,7 @@ describe('Cindy native provider refresh bridge', () => {
     await prepared.provider.streamSimple(prepared.model, { messages: [] }, prepared.options);
     expect(wrap).toHaveBeenCalledWith(model, options, expect.any(Function), 'managed');
     expect(stream).toHaveBeenCalledWith(model, { messages: [] }, {
-      ...options, onProviderStreamEvent: expect.any(Function),
+      ...options, fetch: expect.any(Function), onProviderStreamEvent: expect.any(Function),
     });
   });
   it.each(['original', 'newer', 'removed'])('preserves extension provider ownership across catalog refresh: %s', async owner => {
@@ -517,6 +531,7 @@ describe('Cindy native provider refresh bridge', () => {
     { spelling: 'the adapter JSON body', raw: limitError('opencode-go'), saved: limitError('saved-go'), retry: true },
     { spelling: 'the adapter text body', raw: 'opencode-go API error (400): 400 ' + itemLimit, saved: 'saved-go API error (400): 400 ' + itemLimit, retry: true },
     { spelling: 'the fixed OpenAI prefix', raw: limitError('OpenAI'), retry: true },
+    { spelling: 'the API Error prefix', raw: 'API Error: 400 Invalid input: Maximum of 256 items allowed in input.', retry: true },
     { spelling: 'another provider', raw: limitError('Other'), retry: false },
     { spelling: 'a longer provider name', raw: limitError('opencode-go-2'), retry: false },
     { spelling: 'a shorter provider name', raw: limitError('opencode'), retry: false },

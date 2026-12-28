@@ -177,6 +177,7 @@ export function AutomationModelPickerSheet({
     enabled: visible && remoteSupported,
     pushRefreshActive: visible,
     discoverAll: visible && remoteSupported,
+    refreshOnDiscoveryOpen: true,
     invoke: link.invoke,
     remoteCatalogs,
     keepDeviceIds,
@@ -190,8 +191,7 @@ export function AutomationModelPickerSheet({
   );
   const onPluginEnginesOpen = useCallback(() => {
     pluginEngines.refresh();
-    if (remoteSupported) remotePluginEngines.refresh();
-  }, [pluginEngines.refresh, remotePluginEngines.refresh, remoteSupported]);
+  }, [pluginEngines.refresh]);
 
   const hostModelGroupsPayload = useHostModelGroupsPayload(
     deviceId,

@@ -96,9 +96,13 @@ function isWideCodePoint(cp: number): boolean {
   );
 }
 
-function charDisplayWidth(ch: string): 1 | 2 {
+const ZERO_WIDTH_RE = /^[\p{Mn}\p{Me}\p{Cf}\u1160-\u11ff\ud7b0-\ud7ff]$/u;
+const MAX_CELL_CHARS = 32;
+
+function charDisplayWidth(ch: string): 0 | 1 | 2 {
   const cp = ch.codePointAt(0);
   if (cp === undefined) return 1;
+  if (cp >= 0x300 && ZERO_WIDTH_RE.test(ch)) return 0;
   return isWideCodePoint(cp) ? 2 : 1;
 }
 
@@ -464,8 +468,22 @@ export class AnsiTerminalBuffer {
     }
   }
 
+  private appendZeroWidth(ch: string): void {
+    const cells = this.currentLine().cells;
+    const col = cells[this.cursorCol - 1]?.continuation ? this.cursorCol - 2 : this.cursorCol - 1;
+    const base = cells[col];
+    if (!base || base.ch.length + ch.length > MAX_CELL_CHARS) return;
+    this.editCurrentLine().cells[col] = { ...base, ch: base.ch + ch };
+    this.totalChars += ch.length;
+    if (this.totalChars > this.maxChars + 512) this.enforceLimits();
+  }
+
   private writeChar(ch: string): void {
     const width = charDisplayWidth(ch);
+    if (width === 0) {
+      this.appendZeroWidth(ch);
+      return;
+    }
     if (this.cols !== null && this.cursorCol + width > this.cols) {
       this.currentLine().wrapped = true;
       this.cursorRow += 1;

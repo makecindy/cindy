@@ -13,6 +13,30 @@ export function normalizeAutoTitle(text: string): string {
   return title.trimEnd();
 }
 
+function endsWithInputOpening(cleanTitle: string, input: string, atLimit: boolean): boolean {
+  const opening = input.replace(/\s+/g, ' ').toLowerCase().replace(/^[^\p{L}\p{N}\p{M}]+/u, '');
+  const title = cleanTitle.replace(/[^\p{L}\p{N}\p{M}]+$/u, '');
+  return [...title.matchAll(/^[^\p{L}\p{N}\p{M}]*|[^\p{L}\p{N}\p{M}]+/gu)].some(({ 0: separator, index }) => {
+    if (index > 0 && (!separator.trim() || /^['’._/&@+#-]$/.test(separator))) return false;
+    const excerpt = title.slice(index + separator.length);
+    if (!excerpt || !opening.startsWith(excerpt)) return false;
+    if (excerpt.includes(' ') || !/^[a-z0-9]{2}/.test(opening.slice(excerpt.length - 1))) return true;
+    return atLimit && title === cleanTitle && separator.length > 0 &&
+      /^[\p{L}\p{N}\p{M}]+$/u.test(excerpt) && Array.from(excerpt).length > AUTO_TITLE_MAX_CHARS / 2;
+  });
+}
+
+export function titleRepeatsInput(title: string, input: string): boolean {
+  const normalizedTitle = normalizeAutoTitle(title);
+  const cleanTitle = normalizedTitle.toLowerCase();
+  const cleanInput = normalizeAutoTitle(input).toLowerCase();
+  if (!cleanTitle || !cleanInput) return false;
+  const atLimit = Array.from(normalizedTitle).length === AUTO_TITLE_MAX_CHARS;
+  if (cleanInput.startsWith(cleanTitle) || endsWithInputOpening(cleanTitle, input, atLimit)) return true;
+  if (/^[a-z]+$/.test(cleanInput)) return new RegExp(`(?<![a-z])${cleanInput}(?![a-z])`).test(cleanTitle);
+  return cleanTitle.includes(cleanInput);
+}
+
 export function formatTaskTopicTitle(topic: string, channel: string, detail?: { participant: string } | { context: string }): string {
   const label = (value: string) => Array.from(normalizeAutoTitle(value)).slice(0, 12).join('').trim();
   const member = detail && 'participant' in detail ? label(detail.participant) : '';

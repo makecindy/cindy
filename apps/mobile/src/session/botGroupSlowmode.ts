@@ -6,6 +6,10 @@ import {
   normalizeBotGroupSlowmodeSeconds,
   type BotGroupSlowmodeScope,
 } from '@cindy/maker-shared/botGroupChat';
+import {
+  getMobileAuthOwner,
+  subscribeMobileAuthOwner,
+} from '@/auth/authOwnerGeneration';
 
 interface SlowmodeBucket {
   lastSentAt?: number;
@@ -17,8 +21,8 @@ const buckets = new Map<string, SlowmodeBucket>();
 const listeners = new Set<() => void>();
 let version = 0;
 
-function keyOf(groupId: string, scope: BotGroupSlowmodeScope): string {
-  return `${groupId}:${scope}`;
+function keyOf(accountKey: string, groupId: string, scope: BotGroupSlowmodeScope): string {
+  return `${accountKey}:${groupId}:${scope}`;
 }
 
 function notify(): void {
@@ -41,7 +45,9 @@ export function recordMobileBotGroupSlowmodeSent(
   sentAt = Date.now(),
 ): void {
   if (!groupId || !Number.isFinite(sentAt)) return;
-  const key = keyOf(groupId, scope);
+  const owner = getMobileAuthOwner();
+  if (owner.switching) return;
+  const key = keyOf(owner.accountKey, groupId, scope);
   const current = buckets.get(key) ?? {};
   buckets.set(key, { ...current, lastSentAt: Math.max(current.lastSentAt ?? 0, sentAt) });
   notify();
@@ -53,7 +59,9 @@ export function recordMobileBotGroupSlowmodeLimit(
   retryAt: number,
 ): void {
   if (!groupId || !Number.isFinite(retryAt)) return;
-  const key = keyOf(groupId, scope);
+  const owner = getMobileAuthOwner();
+  if (owner.switching) return;
+  const key = keyOf(owner.accountKey, groupId, scope);
   const current = buckets.get(key) ?? {};
   buckets.set(key, { ...current, serverRetryAt: Math.max(current.serverRetryAt ?? 0, retryAt) });
   notify();
@@ -66,13 +74,14 @@ export function clearMobileBotGroupSlowmodeCooldown(groupId?: string, scope?: Bo
     notify();
     return;
   }
+  const { accountKey } = getMobileAuthOwner();
   if (scope) {
-    if (buckets.delete(keyOf(groupId, scope))) notify();
+    if (buckets.delete(keyOf(accountKey, groupId, scope))) notify();
     return;
   }
   let changed = false;
   for (const s of ['topic_post', 'message'] as const) {
-    if (buckets.delete(keyOf(groupId, s))) changed = true;
+    if (buckets.delete(keyOf(accountKey, groupId, s))) changed = true;
   }
   if (changed) notify();
 }
@@ -84,11 +93,16 @@ export function useMobileBotGroupSlowmodeCooldown(input: {
   selfLastSentAt?: number | null;
 }): { remainingMs: number; remainingSeconds: number; active: boolean } {
   const storeVersion = useSyncExternalStore(subscribe, getVersion);
+  const { accountKey } = useSyncExternalStore(
+    subscribeMobileAuthOwner,
+    getMobileAuthOwner,
+    getMobileAuthOwner,
+  );
   const interval = normalizeBotGroupSlowmodeSeconds(input.intervalSeconds);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
-    const key = keyOf(input.groupId, input.scope);
+    const key = keyOf(accountKey, input.groupId, input.scope);
     const current = buckets.get(key);
     if (!current) return;
     if (interval <= 0) {
@@ -105,9 +119,9 @@ export function useMobileBotGroupSlowmodeCooldown(input: {
     } else if (current.knownIntervalSeconds !== interval) {
       buckets.set(key, { ...current, knownIntervalSeconds: interval });
     }
-  }, [input.groupId, input.scope, interval]);
+  }, [accountKey, input.groupId, input.scope, interval]);
 
-  const bucket = buckets.get(keyOf(input.groupId, input.scope));
+  const bucket = buckets.get(keyOf(accountKey, input.groupId, input.scope));
   const lastSentAt = Math.max(
     bucket?.lastSentAt ?? 0,
     typeof input.selfLastSentAt === 'number' && Number.isFinite(input.selfLastSentAt) ? input.selfLastSentAt : 0,
@@ -126,7 +140,7 @@ export function useMobileBotGroupSlowmodeCooldown(input: {
     const delay = Math.min(1_000, Math.max(100, remainingMs % 1_000 || 1_000));
     const timer = setTimeout(() => setNow(Date.now()), delay);
     return () => clearTimeout(timer);
-  }, [remainingMs, storeVersion, now]);
+  }, [remainingMs, storeVersion, accountKey, now]);
 
   return {
     remainingMs,

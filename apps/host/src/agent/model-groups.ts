@@ -60,6 +60,7 @@ import {
 import type { BoundScheduleModelGroupRequest } from '../../../desktop/src/main/model-groups/boundScheduleRouting.js';
 import { createModelGroupSessionStart } from '../../../desktop/src/main/model-groups/sessionStart.js';
 import { recordRouteSourceFailure } from '../../../desktop/src/main/model-groups/sourceCooldown.js';
+import { recordModelGroupStartFailure } from '../../../desktop/src/main/model-groups/startRetry.js';
 import { registerModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
 import {
@@ -77,8 +78,9 @@ import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subsc
 import { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
 import { bindSessionPluginEngineAccount, readSessionBoundPluginEngineAccount } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
-import { readClaudeSubscriptionUsageSnapshot, readCodexAccountUsageSnapshot } from '../../../desktop/src/main/usageBroadcasterCore.js';
+import { readClaudeSubscriptionUsageSnapshot } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
+import { readHostCodexAccountUsage } from './codexAccountUsageCore.js';
 
 const log = createLogger('host-model-groups');
 
@@ -87,7 +89,7 @@ function modelGroupWindows(windows: readonly MenubarWindowInput[]) {
     ({ usedPercent, resetAtMs: resetsAtMs, windowMs: windowMinutes * 60_000 }));
 }
 
-async function readLocalSubscriptionQuota(
+export async function readLocalSubscriptionQuota(
   view: ProviderView,
   accountId: string | undefined,
   now: number,
@@ -113,7 +115,7 @@ async function readLocalSubscriptionQuota(
       const snapshot = await readClaudeSubscriptionUsageSnapshot();
       return snapshot ? { credits: false, windows: applicableWindows(claudeSource(view, snapshot, now).windows) } : null;
     }
-    const snapshot = await readCodexAccountUsageSnapshot(view.id);
+    const snapshot = await readHostCodexAccountUsage(view.id);
     if (!snapshot) return null;
     const usage = codexSource(view, snapshot, now, model);
     return {
@@ -342,7 +344,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   const sessionStart = createModelGroupSessionStart({
     resolve: (request, limits) => runtime.resolver.resolve(request, limits),
-    resolveForStart: (request) => resolveModelGroupWithRemoteRecheck(runtime, request),
+    resolveForStart: (request, limits) => resolveModelGroupWithRemoteRecheck(runtime, request, limits),
     discardDecision: id => runtime.resolver.discard(id),
     commit: (decisionId) => {
       try {
@@ -354,18 +356,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
     isBound: (...args) => isModelGroupSessionBound(...args),
     bindingRevision: sessionId => readModelGroupSessionBindingRevision(sessionId),
-    recordFailure: (target, options) => {
-      const scope = activeOwnerScopeKey();
-      if (options?.unavailableDeviceId) {
-        recordRouteSourceFailure(scope, { agentDeviceId: options.unavailableDeviceId }, 'device');
-      } else if (options?.connectionUnreachable) {
-        recordRouteSourceFailure(scope, target, 'connection', { providerWide: true });
-      } else if (options?.accountUnavailable) {
-        recordRouteSourceFailure(scope, target, 'connection');
-      } else {
-        recordRouteSourceFailure(scope, target, 'model');
-      }
-    },
+    recordFailure: (target, options) => recordModelGroupStartFailure(activeOwnerScopeKey(), target, options),
     writeNote: (sessionId, note, { clientId, anchorClientId }) => {
       void (async () => {
         const userAt = await readUserMessageAt(sessionId, anchorClientId).catch(() => null);

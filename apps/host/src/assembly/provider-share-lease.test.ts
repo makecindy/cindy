@@ -109,7 +109,8 @@ test('lease assembly is dormant and has no global writer or polling', () => {
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-lease|providerShareLeaseCore|createShareLeaseCore|createHostShareLease/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(files.sort(), ['agent/wave4/providerShareLeaseCore.ts', 'assembly/provider-share-lease.ts']
+  assert.deepEqual(files.sort(), ['agent/wave4/providerShareExecutorGuestCore.ts', 'agent/wave4/providerShareExecutorSourcesCore.ts',
+    'agent/wave4/providerShareLeaseCore.ts', 'assembly/provider-share-executor-guest.ts', 'assembly/provider-share-lease.ts']
     .map(file => path.normalize(file)));
   for (const file of files) assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'),
     /setInterval|registerHost|hostIpcEntries|hostIpcDomains/);
@@ -802,3 +803,28 @@ test('linked proof takes precedence over private proof for linked standby', asyn
   await f.admit();
   assert.ok(f.allowed('child'));
 });
+
+test('a wall clock set back while the policy is received cannot stretch the lease past the approved time left', async () => {
+  const f = fixture();
+  f.state.approval = { ...f.state.approval, expiresAt: f.state.wall + 600_000 };
+  f.scope.receive = async (_, _id, _source, _policy, admit) => { admit(); f.state.wall -= 500_000; f.state.mono += 1_000; };
+  await f.send({ fastPolicy });
+  f.state.mono += 598_999;
+  assert.equal(f.allowed(), true);
+  f.state.mono += 1;
+  assert.equal(f.allowed(), false);
+});
+
+for (const [name, wallStep] of [['a normal clock', 1_000], ['a wall clock that jumps forward', 100_000]] as const) {
+  test(`the lease left after receiving the policy is unchanged with ${name}`, async () => {
+    const f = fixture();
+    f.state.approval = { ...f.state.approval, expiresAt: f.state.wall + 600_000 };
+    f.scope.receive = async (_, _id, _source, _policy, admit) => { admit(); f.state.wall += wallStep; f.state.mono += 1_000; };
+    await f.send({ fastPolicy });
+    const left = 600_000 - wallStep;
+    f.state.mono += left - 1;
+    assert.equal(f.allowed(), true);
+    f.state.mono += 1;
+    assert.equal(f.allowed(), false);
+  });
+}

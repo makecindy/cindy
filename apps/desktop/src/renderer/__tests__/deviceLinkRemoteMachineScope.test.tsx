@@ -53,7 +53,11 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  remoteProjectsStore,
+  useRemoteScheduleIndex,
+} from '@/features/device-link/remoteProjectsStore';
 import { useEffectiveSelectedMachineId } from '@/features/device-link/useMachineSwitcher';
 import { removeDeviceLinkDevice } from '@/features/device-link/useDeviceLinkDeviceList';
 import {
@@ -415,6 +419,56 @@ describe('periodic session refresh follows the sidebar effective machine selecti
     expect(result.current).toEqual(['slow']);
     expect(lists('healthy')).toBe(0);
     expect(lists('slow')).toBe(0);
+  });
+
+  it('catches up a failed schedule event missed while hidden for a peer hidden by the selection', async () => {
+    select([MACHINE_LOCAL]);
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const { result } = renderHook(() => {
+      useDeviceLinkRemoteProjects();
+      return useRemoteScheduleIndex();
+    });
+    await settle();
+    const visibility = (state: 'visible' | 'hidden') => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    onTestFinished(() => visibility('visible'));
+    const failedRun = {
+      runId: 'run-failed',
+      scheduleId: 'schedule-1',
+      scheduleName: 'Nightly',
+      scheduleStatus: 'active',
+      sessionId: 'task-on-slow',
+      status: 'failed',
+      firedAt: 1000,
+      finishedAt: 2000,
+      errorMsg: 'failed',
+    };
+    const base = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (peer: string, channel: string, ...rest: unknown[]) =>
+      channel === 'maker:schedule:list-sidebar-index-runs'
+        ? { runs: peer === 'slow' ? [failedRun] : [] }
+        : base(peer, channel, ...rest));
+    act(() => visibility('hidden'));
+    act(() => emit('onRemotePush', {
+      deviceId: 'slow',
+      channel: 'maker:schedule:event',
+      payload: {
+        type: 'failed',
+        scheduleId: 'schedule-1',
+        runId: 'run-failed',
+        sessionId: 'task-on-slow',
+        error: 'failed',
+      },
+    }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    act(() => visibility('visible'));
+    await settle();
+    expect(result.current.get('task-on-slow')?.hasUnreadFailedRun).toBe(true);
   });
 
   it('stops watching directory changes once unmounted', async () => {
