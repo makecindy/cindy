@@ -1513,6 +1513,8 @@ var cindyMail = (function () {
           if (nextBodyHtml.length > 64000) {
             const tooLargeRevision = edit.revision;
             const tooLargeError = { ok: false, execution: 'not_executed', message: copy.formatTooLarge || copy.failed };
+            if (!edit.syncing && edit.savedRevision !== edit.revision && !edit.error)
+              scheduleMailSave(key, record.callId, copy.failed);
             await showMailDraft({ callId: record.callId }, selected, edit.readBack, tooLargeError.message, key, edit.fields, true, false, undefined, () => liveForAttachment() && edit.error === undefined && edit.revision === tooLargeRevision);
             return tooLargeError;
           }

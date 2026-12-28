@@ -2442,6 +2442,38 @@ test('a send waiting for attachment selection can be cancelled by an edit', asyn
   assert.equal(f.writes.filter(write => write.send).length, 0);
 });
 
+test('an oversized image rejection keeps an earlier accepted attachment scheduled for autosave', async () => {
+  const f = fixture({ richText: true });
+  f.externalEdit({ bodyHtml: '<p>' + 'a'.repeat(63940) + '</p>' });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-small',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'a.txt', bytes: 6 },
+  });
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-small')?.status, 'accepted');
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-large',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'large.png', bytes: 6, contentId: 'cid-large' },
+  });
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-large')?.status, 'rejected');
+  await f.advance(2000);
+  assert.equal(f.writes.length, 1);
+  assert.deepEqual(f.writes[0].attachments.map((file) => file.filename), ['a.txt']);
+  assert.equal(f.current().attachments.some((file) => file.filename === 'a.txt'), true);
+  assert.equal(f.current().editor.bodyHtml.includes('cid-large'), false);
+});
+
 test('a rejected attachment admission fails a waiting send', async () => {
   const selectStarted = Promise.withResolvers();
   const releaseSelect = Promise.withResolvers();
