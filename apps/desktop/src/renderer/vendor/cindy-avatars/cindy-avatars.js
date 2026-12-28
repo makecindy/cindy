@@ -12131,7 +12131,7 @@ export function createCindyAvatarHub(options = {}) {
 
   function hasActiveNonIdleSlot() {
     for (const [pid, slots] of mounted) {
-      if (slots.live.length && (states[pid] !== 'idle' || pokes[pid] > 0)) return true;
+      if (slots.live.length && (slots.renderedActive || states[pid] !== 'idle' || pokes[pid] > 0)) return true;
     }
     return false;
   }
@@ -12190,6 +12190,7 @@ export function createCindyAvatarHub(options = {}) {
         const st = states[pid];
         clocks[pid] += dt * (TEMPO_SCALE[st]?.[pid] ?? 1.0);
         if (slots.live.length) {
+          slots.renderedActive = st !== 'idle';
           PARTNER_MAP[pid].updatePuppet({
             id: pid,
             state: st,
@@ -12326,7 +12327,9 @@ export function createCindyAvatarHub(options = {}) {
       const anim = mode === 'calm' ? p.initPuppetState() : (animState[currentPid] ??= p.initPuppetState());
       slotRecord = { host: hostEl, rig, anim };
       if (!mounted.has(currentPid)) mounted.set(currentPid, { live: [], calm: [] });
-      mounted.get(currentPid)[mode].push(slotRecord);
+      const slots = mounted.get(currentPid);
+      slots[mode].push(slotRecord);
+      if (mode === 'live' && states[currentPid] !== 'idle') slots.renderedActive = true;
       if (pokeOnClick) {
         hostEl.style.cursor = 'pointer';
         clickHandler = () => poke(currentPid, 1.0);

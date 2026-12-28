@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, act } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
+import { classifyCodexError } from '../../../../../../../packages/maker-core/src/agents/codex/translator.js';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
 import { usePendingToolRoute } from '@/lib/toolFailureRecovery';
@@ -34,7 +35,7 @@ import { UserMessage } from '../UserMessage';
 import { ErrorTailErrorBanner } from '../InterruptedTurnBanner';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { Tooltip } from '@/components/ui/tooltip';
-import { remoteErrorMessageForBanner, handleStreamEvent, EMPTY_SESSION_STATE } from '@/lib/makerChatStore';
+import { decodeRemoteErrorMessage, remoteErrorMessageForBanner, handleStreamEvent, EMPTY_SESSION_STATE } from '@/lib/makerChatStore';
 import { buildErrorDiagnosisPrompt, prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
@@ -46,6 +47,29 @@ const raw = JSON.stringify({ error: {
   type: 'invalid_request_error', code: 'unsupported_value', param: 'parallel_tool_calls',
 } });
 afterEach(cleanup);
+
+it.each(['live', 'tail', 'history'] as const)('preserves explicit Codex model access denial in the %s translation', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const { data, message, reason } = classifyCodexError({
+    message: 'unexpected status 403 Forbidden: {"error":{"code":"user_model_access_denied"}}',
+  });
+  const state = handleStreamEvent({ ...EMPTY_SESSION_STATE, isStreaming: true }, {
+    sessionId: 'codex-denial', source: 'codex', type: 'error', data: { ...data, isTerminal: true },
+  } as Parameters<typeof handleStreamEvent>[1]);
+  expect(state.error).toContain('HTTP 403');
+  render(<I18nextProvider i18n={i18n}>{surface === 'live'
+    ? <ErrorBanner error={state.error!} errorReason={state.errorReason} agentKind="codex" onRetry={vi.fn()} />
+    : surface === 'tail'
+      ? <ErrorTailErrorBanner errorText={message} errorReason={reason} onContinue={vi.fn()} onDismiss={vi.fn()} />
+      : <ErrorMessageCard message={message} reason={reason} />}</I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.modelAccessDenied)).toBeTruthy();
+  expect(screen.queryByText(zhCN.chat.remoteError.MODEL_SELECTION_UNAVAILABLE)).toBeNull();
+  if (surface === 'live') {
+    fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
+    expect(screen.getByText(/HTTP 403/)).toBeTruthy();
+  }
+});
 
 it.each(['live', 'queued', 'tail', 'history'])('explains the owner token limit without replay on %s', async surface => {
   const i18n = createInstance();
@@ -289,9 +313,22 @@ it.each([
   }
 });
 
+it.each(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'])('keeps Pi pool guidance for remote actions and history without consuming the queue error (%s)', async code => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const error = `${code}: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog.`;
+  expect.soft(decodeRemoteErrorMessage(error)).toBe(decodeRemoteErrorMessage('No subscription account is available'));
+  expect(remoteErrorMessageForBanner(new Error(error))).toBe(error);
+  render(<I18nextProvider i18n={i18n}><ErrorMessageCard message={error} onRetry={vi.fn()} /></I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.subscriptionAccountError.poolUnavailable)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+});
+
 it.each([
   "LAZY_CREATE_FAILED: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog.",
   "LAZY_CREATE_FAILED: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog. Choose a different model for this task.",
+  "REHYDRATE_FAILED: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog.",
+  "REHYDRATE_FAILED: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog. Choose a different model for this task.",
 ])('offers a separate model picker and queue retry for undispatched Pi catalog failures (%s)', async error => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
@@ -314,7 +351,6 @@ it.each([
     { inputNotDispatched: false }, { isRecoverable: true }, { agentKind: 'acp' as const },
     { onReselectFailedModel: undefined },
     { error: `Upstream said: ${error}` },
-    { error: error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED') },
     { error: `${error}\n` },
   ]) {
     rerender(banner(props));
@@ -606,6 +642,79 @@ it('keeps unrelated tool errors and explicit safety guidance separate from unsup
     expect(screen.queryByText(zhCN.chat.errorBanner.modelToolsUnsupported)).toBeNull();
     expect(screen.queryByRole('button', { name: zhCN.chat.errorBanner.chooseAnotherModel })).toBeNull();
   }
+});
+
+describe('remote model window refusals', () => {
+  const current = 'claude-opus-5-5';
+  const target = 'claude-opus-5-6';
+  const prefix = `[PRECONDITION_FAILED] Cannot switch from ${current} to ${target}. `;
+  const chooseKnown = 'Select the previous model or one with a known context window.';
+  const cases = [
+    ['The remote model catalog is stale. Select the previous model or retry after the catalog refreshes.', '远程模型目录已过期'],
+    [`The target context window could not be verified in the remote catalog. ${chooseKnown}`, '无法核实目标型号的窗口大小'],
+    [`The remote catalog could not be checked. ${chooseKnown}`, '无法检查远程模型目录'],
+  ] as const;
+
+  it.each(cases)('explains %s and opens the picker without sending', async (reason, expected) => {
+    const i18n = createInstance();
+    await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+    const error = remoteErrorMessageForBanner(new Error(prefix + reason));
+    const choose = vi.fn();
+    const retry = vi.fn();
+    const props = { modelId: current, pendingModelId: target, onReselectFailedModel: choose };
+    const banner = (inputNotDispatched: boolean, pendingModelId?: string) => <I18nextProvider i18n={i18n}>
+      <ErrorBanner {...props} pendingModelId={pendingModelId} error={error} agentKind="cc"
+        inputNotDispatched={inputNotDispatched} queuedSendRecovery={inputNotDispatched} retryText="original" onRetry={retry} />
+    </I18nextProvider>;
+    const { container, rerender } = render(banner(true, target));
+    for (const dispatched of [false, true]) {
+      rerender(banner(!dispatched, target));
+      expect(container.textContent).toContain(expected);
+      expect(container.textContent).toContain(`${current} → ${target}`);
+      expect(container.textContent).not.toContain('Cannot switch');
+      fireEvent.click(screen.getByRole('button', { name: zhCN.chat.forkRecovery.selectModel }));
+    }
+    expect(choose).toHaveBeenCalledTimes(2);
+    expect(retry).not.toHaveBeenCalled();
+    for (const pending of ['replacement', undefined]) {
+      rerender(banner(true, pending));
+      expect(container.textContent).not.toContain(target);
+      expect(container.textContent).toContain(expected);
+    }
+    fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+    expect(retry).toHaveBeenCalledWith('original');
+    rerender(<I18nextProvider i18n={i18n}>
+      <ErrorTailErrorBanner {...props} errorText={`Error invoking remote method 'maker:send': Error: ${error}`}
+        onContinue={retry} onDismiss={vi.fn()} />
+    </I18nextProvider>);
+    expect(container.textContent).toContain(expected);
+    expect(container.textContent).toContain(`${current} → ${target}`);
+    rerender(<I18nextProvider i18n={i18n}>
+      <ErrorMessageCard message={error} onReselectFailedModel={choose} />
+    </I18nextProvider>);
+    expect(container.textContent).toContain(expected);
+    expect(container.textContent).not.toContain(target);
+    fireEvent.click(screen.getByRole('button', { name: zhCN.chat.forkRecovery.selectModel }));
+    expect(choose).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps old and redacted refusals actionable without treating unrelated errors as window failures', async () => {
+    const i18n = createInstance();
+    await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+    const banner = (error: string) => <I18nextProvider i18n={i18n}>
+      <ErrorBanner error={error} onReselectFailedModel={vi.fn()} onRetry={vi.fn()} />
+    </I18nextProvider>;
+    const { container, rerender } = render(banner('[PRECONDITION_FAILED] target context window could not be verified; runtime selection was not changed'));
+    expect(container.textContent).toContain('无法核实目标型号的窗口大小');
+    rerender(banner(prefix.replace(target, '[redacted]') + cases[0][0]));
+    expect(container.textContent).toContain('远程模型目录已过期');
+    expect(container.textContent).not.toContain('[redacted]');
+    for (const error of ['[PRECONDITION_FAILED] Pi final context window on the execution computer could not be verified; runtime selection was not changed',
+      '[INTERNAL] ' + prefix + cases[0][0], prefix + cases[0][0] + ' Other error.']) {
+      rerender(banner(error));
+      expect(screen.queryByText(zhCN.chat.forkRecovery.selectModel)).toBeNull();
+    }
+  });
 });
 
 it.each([
@@ -1332,17 +1441,21 @@ describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
     const wechat = locales[locale].chat.remoteError.AUTO_REVIEW_UNAVAILABLE_WECHAT;
     const renderSurface = (sessionSource?: string) => {
       cleanup();
-      render(<I18nextProvider i18n={i18n}>{surface === 'live'
+      render(<MemoryRouter><I18nextProvider i18n={i18n}>{surface === 'live'
         ? <ErrorBanner error={bannerError} sessionSource={sessionSource} onRetry={vi.fn()} />
         : surface === 'tail'
           ? <ErrorTailErrorBanner errorText={bannerError} sessionSource={sessionSource} onContinue={vi.fn()} onDismiss={vi.fn()} />
-          : <ErrorMessageCard message={rawRemoteError} sessionSource={sessionSource} />}</I18nextProvider>);
+          : <ErrorMessageCard message={rawRemoteError} sessionSource={sessionSource} canConfigureAutoReview />}</I18nextProvider></MemoryRouter>);
     };
     renderSurface('desktop');
     expect(screen.getByText(generic)).toBeTruthy();
+    expect(screen.getByRole('button', { name: locales[locale].settings.tabs.providers })).toBeTruthy();
+    expect(screen.getByRole('button', { name: locales[locale].settings.sections.auxiliaryModels })).toBeTruthy();
     expect(screen.queryByText(wechat)).toBeNull();
     renderSurface('wechat');
     expect(screen.getByText(wechat)).toBeTruthy();
+    expect(screen.getByRole('button', { name: locales[locale].settings.tabs.providers })).toBeTruthy();
+    expect(screen.getByRole('button', { name: locales[locale].settings.sections.auxiliaryModels })).toBeTruthy();
     expect(screen.queryByText(generic)).toBeNull();
     expect(screen.queryByText(/Switch this task/)).toBeNull();
   });
@@ -1352,14 +1465,35 @@ it.each(['live', 'tail', 'history'] as const)('localizes quota exhaustion on %s 
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
   const message = '[AUTO_REVIEW_UNAVAILABLE_QUOTA] PRIVATE_UPSTREAM_BODY';
-  render(<I18nextProvider i18n={i18n}>{surface === 'live'
+  render(<MemoryRouter><I18nextProvider i18n={i18n}>{surface === 'live'
     ? <ErrorBanner error={message} onRetry={vi.fn()} />
     : surface === 'tail'
       ? <ErrorTailErrorBanner errorText={message} onContinue={vi.fn()} onDismiss={vi.fn()} />
-      : <ErrorMessageCard message={message} />}</I18nextProvider>);
+      : <ErrorMessageCard message={message} canConfigureAutoReview />}</I18nextProvider></MemoryRouter>);
   expect(screen.getByText(zhCN.chat.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA)).toBeTruthy();
+  expect(screen.getByRole('button', { name: zhCN.settings.tabs.providers })).toBeTruthy();
+  expect(screen.getByRole('button', { name: zhCN.settings.sections.auxiliaryModels })).toBeTruthy();
   expect(screen.queryByText(/PRIVATE_UPSTREAM_BODY|完全访问/)).toBeNull();
 });
+
+it.each(['AUTO_REVIEW_UNAVAILABLE', 'AUTO_REVIEW_UNAVAILABLE_QUOTA'] as const)(
+  'keeps local settings out of remote and shared %s notices', async code => {
+    const i18n = createInstance();
+    await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+    const message = `[${code}] PRIVATE_UPSTREAM_BODY`;
+    render(<MemoryRouter><I18nextProvider i18n={i18n}>
+      <ErrorBanner error={message} remoteHostId="host" onRetry={vi.fn()} />
+      <ErrorBanner error={message} agentDeviceId="agent" onRetry={vi.fn()} />
+      <ErrorTailErrorBanner errorText={message} deviceLinkDeviceId={sharedTaskHostPeer('shared-task', 'desktop')}
+        onContinue={vi.fn()} onDismiss={vi.fn()} />
+      <ErrorMessageCard message={message} />
+    </I18nextProvider></MemoryRouter>);
+    expect(screen.getAllByText(en.chat.remoteError[code])).toHaveLength(4);
+    expect(screen.queryByText(en.settings.tabs.providers)).toBeNull();
+    expect(screen.queryByText(en.settings.sections.auxiliaryModels)).toBeNull();
+    expect(screen.queryByText(/PRIVATE_UPSTREAM_BODY/)).toBeNull();
+  },
+);
 
 it('distinguishes a refused response from the unavailable fallback in live and saved errors', async () => {
   const i18n = createInstance();
@@ -1566,4 +1700,17 @@ it.each(['live', 'history'] as const)('shows certificate guidance in %s', async 
     ? <ErrorMessageCard message={message} reason="pi-gateway-drop" />
     : <ErrorBanner error={message} agentKind="pi" onRetry={vi.fn()} />}</I18nextProvider>);
   expect(screen.getByText(zhCN.providerError.CERT_ERROR)).toBeTruthy();
+});
+
+it.each([
+  ['Git 无法读取检出所需的对象，请先补全本地仓库再重试。如果使用了部分克隆，请确认目标分支的文件内容已下载到本地',
+    'Git 无法读取检出所需的对象，请先补全本地仓库再重试'],
+  ['操作失败。请检查本地 Git 仓库后重试', zhCN.ipcError.PRECONDITION_FAILED],
+])('shows the appropriate initial banner for checkout refusal %s', async (detail, expected) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const error = `[PRECONDITION_FAILED] 工作区检出未完成，已停止本轮任务。${detail}`;
+  render(<I18nextProvider i18n={i18n}><ErrorBanner agentKind="pi" error={error} onRetry={vi.fn()} /></I18nextProvider>);
+  expect(screen.getByText(expected)).toBeTruthy();
+  expect(screen.queryByText(detail, { exact: false })).toBeNull();
 });

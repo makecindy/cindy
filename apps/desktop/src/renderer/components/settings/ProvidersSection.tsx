@@ -75,10 +75,11 @@ import { WithdrawnModelsDialog, type WithdrawnModelsReview } from './WithdrawnMo
 import { createLogger } from '@/lib/logger';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { providerMonogram } from '@/lib/providerModels';
-import { clearGlmFlashDiscovery, hasGlmFlashDiscovery, GLM_REALTIME_FLASH, isGlmApiBase, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
+import { clearGlmFlashDiscovery, hasGlmFlashDiscovery, isGlmApiBase, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
 import { isBuiltinApiKeyProviderId } from '../../../shared/providerSecrets';
 import {
   MODEL_DISCOVERY_CONTEXT_CHANGED,
+  isCompleteModelListing,
   type CustomProviderUpdateOptions,
   type CustomProviderUpdateResult,
 } from '../../../shared/customProviderUpdate';
@@ -3190,7 +3191,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         const scope = await readProviderOwnerScope(pageApi);
         const ok = await confirm({
           title: t('settings.providers.custom.deleteConfirm.title'),
-          description: t('settings.providers.custom.deleteConfirm.description', { name: p.name }),
+          description: t(ownedShares.get(null)?.has(p.id)
+            ? 'settings.providers.custom.deleteConfirm.sharedDescription'
+            : 'settings.providers.custom.deleteConfirm.description', { name: p.name }),
           confirmText: t('settings.providers.custom.deleteConfirm.confirm'),
           cancelText: t('settings.providers.custom.deleteConfirm.cancel'),
         });
@@ -3202,7 +3205,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         toast.error(customProviderPartialSaveMessage(error, t) ?? t('settings.providers.custom.toast.deleteFailed'));
       }
     },
-    [confirm, confirmProviderChange, pageApi, t],
+    [confirm, confirmProviderChange, ownedShares, pageApi, t],
   );
 
   const handleDeleteOllama = useCallback(async () => {
@@ -3210,7 +3213,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       const scope = await readProviderOwnerScope(pageApi);
       const ok = await confirm({
         title: t('settings.providers.local.deleteConfirmTitle'),
-        description: t('settings.providers.local.deleteConfirmBody'),
+        description: t(ownedShares.get(null)?.has(MANAGED_OLLAMA_PROVIDER_ID)
+          ? 'settings.providers.local.deleteConfirmSharedBody'
+          : 'settings.providers.local.deleteConfirmBody'),
         confirmText: t('settings.providers.custom.deleteConfirm.confirm'),
         cancelText: t('settings.providers.custom.deleteConfirm.cancel'),
       });
@@ -3220,7 +3225,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     } catch {
       toast.error(t('settings.providers.custom.toast.deleteFailed'));
     }
-  }, [confirm, pageApi, t]);
+  }, [confirm, ownedShares, pageApi, t]);
 
   const handleRefreshModels = useCallback(
     async (p: ProviderView) => {
@@ -3292,13 +3297,10 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           );
           rt.models = merged.models;
           added += merged.addedIds.length;
-          if (r.complete !== true) {
+          if (!isCompleteModelListing(r)) {
             catalogsComplete = false;
           } else {
-            const result = findWithdrawnCustomProviderModels(
-              r.glmFlashProbe === 'unknown' ? merged.models.filter(model => model.id !== GLM_REALTIME_FLASH) : merged.models,
-              r.models,
-            );
+            const result = findWithdrawnCustomProviderModels(merged.models, r.models);
             withdrawnSuspicious ||= result.suspicious;
             absentByAgent.set(agent, new Set(result.withdrawn.map((model) => model.id)));
             for (const model of result.withdrawn) {
@@ -3307,13 +3309,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               else withdrawn.set(model.id, { id: model.id, name: model.name || model.id, agents: [agent] });
             }
           }
-        }
-        for (const agent of Object.keys(config.runtimes) as AgentKind[]) {
-          const runtime = config.runtimes[agent];
-          if (!runtime) continue;
-          const absent = catalogsComplete ? absentByAgent.get(agent) : undefined;
-          runtime.models = runtime.models.map(({ missingUpstream: _missing, ...model }) =>
-            absent?.has(model.id) ? { ...model, missingUpstream: true as const } : model);
         }
         if (!refreshedAgents.size) {
           if (flashAccessRevoked) {
@@ -3327,6 +3322,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               ? `providerError.${failureCode}`
               : 'settings.providers.models.refreshFailed'));
           return;
+        }
+        for (const agent of Object.keys(config.runtimes) as AgentKind[]) {
+          const runtime = config.runtimes[agent];
+          if (!runtime) continue;
+          const absent = catalogsComplete ? absentByAgent.get(agent) : undefined;
+          runtime.models = runtime.models.map(({ missingUpstream: _missing, ...model }) =>
+            absent?.has(model.id) ? { ...model, missingUpstream: true as const } : model);
         }
         let speechReferenceAdded = false;
         const saved = await confirmProviderChange(async (options) => {

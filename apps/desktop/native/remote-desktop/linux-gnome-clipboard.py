@@ -450,6 +450,20 @@ class GnomeClipboardSession:
             raise ClipboardError("DESKTOP_CLIPBOARD_CHANGED")
         return {"ok": True, "version": self.version_token()}
 
+    def handle_clear(self, version):
+        self.assert_unlocked()
+        if version != self.version_token() or not self.session_is_owner:
+            raise ClipboardError("DESKTOP_CLIPBOARD_CHANGED")
+        if not self.backend.unset_selection():
+            raise ClipboardError("DESKTOP_CLIPBOARD_WRITE_FAILED")
+        deadline = time.monotonic() + 0.5
+        while self.session_is_owner and time.monotonic() < deadline and not self.closed:
+            self.pump(0.01)
+        self.assert_unlocked()
+        if self.session_is_owner or self.owner_types:
+            raise ClipboardError("DESKTOP_CLIPBOARD_CHANGED")
+        return {"version": self.version_token()}
+
     def handle_request(self, payload):
         req_id = payload.get("id")
         op = payload.get("op")
@@ -460,6 +474,8 @@ class GnomeClipboardSession:
                 result = self.handle_read()
             elif op == "write":
                 result = self.handle_write(payload.get("content"))
+            elif op == "clear":
+                result = self.handle_clear(payload.get("version"))
             else:
                 raise ClipboardError("DESKTOP_CLIPBOARD_UNAVAILABLE")
             return {"id": req_id, **result}
@@ -594,13 +610,19 @@ class GioMutterBackend:
         )
 
     def set_selection(self, mime_types):
+        return self._set_selection({"mime-types": self.GLib.Variant("as", mime_types)})
+
+    def unset_selection(self):
+        return self._set_selection({})
+
+    def _set_selection(self, options):
         try:
             self._call(
                 RD_NAME,
                 self.session_path,
                 RD_SESSION,
                 "SetSelection",
-                self.GLib.Variant("(a{sv})", ({"mime-types": self.GLib.Variant("as", mime_types)},)),
+                self.GLib.Variant("(a{sv})", (options,)),
                 None,
             )
             return True

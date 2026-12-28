@@ -16,10 +16,12 @@ import test from 'node:test';
 import { createRequire } from 'node:module';
 import { createHostConfirmations } from './host-confirmations.ts';
 import { releaseFailure } from './agent/profile-hold.ts';
+import { createHostGroupTaskTool } from './agent/group-task-tool.ts';
 import { createHostToolService } from './agent/host-tools.ts';
 import { createHostDiagnosticsCallbacks } from './agent/host-diagnostics.ts';
 import { createHostSessionControl } from './agent/session-control.ts';
 import { writeAgentResourceSetting } from '../../desktop/src/main/maker-host/agent-resource-settings-store.ts';
+import { beginChannelToolScope, resetChannelToolScopeForTests } from '../../desktop/src/main/im/shared/channelToolScope.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
@@ -895,7 +897,11 @@ test('Node Host missing cross-device dependencies return initiator diagnostics, 
     getSession: () => undefined,
     confirmations,
     taskActions: { input: () => ({ key: 'owner', ownerInput: true, boundary: 'b1' }) },
-    groupTasks: async () => { throw new Error('local send must not run'); },
+    groupTasks: createHostGroupTaskTool({
+      deviceId: () => 'host-dev-1',
+      activeInput: () => assert.fail('local send must not run'),
+      handoff: () => assert.fail('local handoff must not run'),
+    }),
     scheduler: { getScheduler: () => ({ list: async () => [], get: async () => null }) },
     hostDiagnostics: createHostDiagnosticsCallbacks({
       current: () => true,
@@ -922,8 +928,10 @@ test('Node Host missing cross-device dependencies return initiator diagnostics, 
   const body = result => JSON.parse(result.content[0].text);
   for (const [tool, args] of [
     ['list_history_devices', {}],
+    ['list_sessions', { device: 'peer' }],
     ['list_sessions', { device: 'all' }],
     ['send_to_session', { target_session_id: 'peer::task-1', message: 'hi' }],
+    ['send_to_session', { device: 'peer', message: 'create a task' }],
     ['get_chat_history', { session_ids: ['peer::task-1'] }],
     ['list_projects', { device: 'peer' }],
     ['create_project', { device: 'peer', name: 'Demo' }],
@@ -965,6 +973,24 @@ test('Node Host missing cross-device dependencies return initiator diagnostics, 
     const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
     try {
       await Promise.all([client.connect(clientTx), server.connect(serverTx)]);
+      if (provider === helper) {
+        const list = async args => body(await client.callTool({ name: 'list_tools', arguments: args }));
+        const { tool } = await list({ name: 'send_to_session' });
+        assert.match(tool.description.split('\n')[0], /当前宿主尚不支持作为发起端.*新建/);
+        assert.match(tool.description, /- DELIVERY_UNKNOWN:.*可能已送达/);
+        assert.match(tool.description, /DELIVERY_UNKNOWN \/ CREATED_NOT_DELIVERED.*target_session_id.*get_chat_history.*list_session_queue.*不能重复 create/);
+        assert.doesNotMatch(tool.description, /远程新建|远程创建|list_machines|list_projects\(device\)|deviceId::sessionId/);
+        for (const [key, field] of Object.entries(tool.inputSchema.properties)) {
+          assert.doesNotMatch(field.description ?? '', /远程任务电脑|远程创建|远程采用|远程缺省|跨电脑 device|list_machines/, key);
+        }
+        const { categories } = await list({});
+        for (const name of ['handoff', 'history']) {
+          const { description } = categories.find(category => category.name === name);
+          assert.match(description, /当前宿主尚不支持作为发起端/, name);
+          assert.doesNotMatch(description, /device=all|deviceId::sessionId/, name);
+        }
+        assert.equal((await list({ category: 'handoff' })).tools.find(t => t.name === tool.name).description, tool.description);
+      }
       for (const name of names) {
         const { tool } = body(await client.callTool({ name: 'list_tools', arguments: { name } }));
         assert.match(tool.description, /当前宿主尚不支持|This host does not support|this host does not support/i, name);
@@ -975,7 +1001,7 @@ test('Node Host missing cross-device dependencies return initiator diagnostics, 
       await Promise.all([client.close(), server.close()]);
     }
   };
-  await describeTools(helper, ['list_sessions', 'search_chat_history', 'get_chat_history', 'list_projects', 'create_project',
+  await describeTools(helper, ['list_history_devices', 'list_sessions', 'search_chat_history', 'get_chat_history', 'list_projects', 'create_project',
     'get_project_info', 'get_project_icon', 'update_project_info', 'get_plugin_runtime_status', 'read_host_logs', 'host_devices']);
   await describeTools(schedulerProvider, ['schedule_list', 'schedule_get', 'schedule_list_runs', 'schedule_create',
     'schedule_update', 'schedule_pause', 'schedule_resume', 'schedule_run_now', 'schedule_delete']);
@@ -1150,4 +1176,135 @@ test('Node Host host_devices enforces session isolation, restricted surface, and
     clearCurrentDbClient(database);
     sqlite.close();
   }
+});
+
+test('Node Host scheduler tools attach wechatDeliveryNotice for canonical wechat turns without vendorOptions', async (t) => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-wechat-schedule-'));
+  const sqlite = new Database(':memory:');
+  for (const table of [sessions, botSessionLinks, botProfiles, projectAliases, recentWorkdirs]) {
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(col => `"${col.name}" ${col.getSQLType()}${col.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
+  }
+  const now = Date.now();
+  sqlite.prepare(
+    'INSERT INTO sessions (id, title, agent_kind, model, working_dir, created_at, updated_at, status, source, created_by_session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run('canonical-bot', 'bot', 'codex', 'm', profile, now, now, 'active', 'bot', null);
+  configureHostOwner({ userDataDir: profile, ownerId: 'wechat-owner' });
+  const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(db, 'wechat-owner');
+  const confirmations = createHostConfirmations({ current: () => true });
+  const fakeScheduler = {
+    list: async () => [],
+    create: async input => ({ id: 'sch-created', ...input }),
+    updateFromCurrent: async (id, buildPatch) => ({ id, ...(await buildPatch({ id })) }),
+  };
+  const liveSession = { instanceId: 'inst-live' };
+  const service = createHostToolService({
+    profileDir: profile,
+    ownerId: 'wechat-owner',
+    owner: () => getActiveDataOwnerPushStamp(),
+    current: () => true,
+    getGhost: () => null,
+    getSession: id => (id === 'canonical-bot' ? liveSession : undefined),
+    confirmations,
+    taskActions: { input: () => ({ key: 'owner', ownerInput: true, boundary: 'b1' }) },
+    scheduler: { getScheduler: () => fakeScheduler },
+    t: key => key,
+  });
+  const schedulerProvider = service.providers.find(p => p.name === 'cindy_scheduler');
+  const schedules = schedulerProvider.toHostTools({
+    agentKind: 'codex',
+    workingDir: profile,
+    sessionId: 'canonical-bot',
+    sessionInstanceId: 'inst-live',
+  });
+  const schedulesWithoutInstance = schedulerProvider.toHostTools({
+    agentKind: 'codex',
+    workingDir: profile,
+    sessionId: 'canonical-bot',
+  });
+  const schedulesStaleInstance = schedulerProvider.toHostTools({
+    agentKind: 'codex',
+    workingDir: profile,
+    sessionId: 'canonical-bot',
+    sessionInstanceId: 'inst-stale',
+  });
+  const body = result => JSON.parse(result.content[0].text);
+  const baseCreateArgs = {
+    name: '提醒',
+    prompt: '喝水',
+    cronExpr: '*/10 * * * *',
+    timezone: 'Asia/Shanghai',
+    recurring: false,
+    agentKind: 'codex',
+    bindToCurrentSession: true,
+    notify: { desktop: false, feishu: false },
+  };
+  let release;
+  t.after(async () => {
+    release?.();
+    resetChannelToolScopeForTests();
+    await schedules.close();
+    await schedulesWithoutInstance.close();
+    await schedulesStaleInstance.close();
+    service.close();
+    confirmations.close();
+    clearCurrentDbClient(db);
+    sqlite.close();
+    commitVolatileAppSession('signed-out', null, true);
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+
+  release = beginChannelToolScope({
+    sessionId: 'canonical-bot',
+    sessionInstanceId: 'inst-live',
+    scope: {
+      channel: 'wechat',
+      botId: 'bot-1',
+      laneUserId: 'wx-user',
+      chatId: 'wx-user',
+      chatKind: 'direct',
+      requesterIsOwner: true,
+      companion: true,
+    },
+  });
+
+  const created = body(await schedules.call('schedule_create', baseCreateArgs));
+  assert.equal(created.ok, true, JSON.stringify(created));
+  assert.match(created.data.wechatDeliveryNotice ?? '', /未配置自动回发微信/);
+  assert.match(created.data.wechatDeliveryNotice ?? '', /执行成功不能证明微信送达/);
+
+  const updated = body(await schedules.call('schedule_update', { id: 'sch-created', bindToCurrentSession: true }));
+  assert.equal(updated.ok, true, JSON.stringify(updated));
+  assert.match(updated.data.wechatDeliveryNotice ?? '', /未配置自动回发微信/);
+
+  const fallbackInstanceCreated = body(await schedulesWithoutInstance.call('schedule_create', baseCreateArgs));
+  assert.equal(fallbackInstanceCreated.ok, true, JSON.stringify(fallbackInstanceCreated));
+  assert.match(fallbackInstanceCreated.data.wechatDeliveryNotice ?? '', /未配置自动回发微信/);
+
+  const staleCreated = body(await schedulesStaleInstance.call('schedule_create', baseCreateArgs));
+  assert.equal(staleCreated.ok, true, JSON.stringify(staleCreated));
+  assert.equal('wechatDeliveryNotice' in staleCreated.data, false);
+
+  release();
+  release = undefined;
+  const afterReleaseCreated = body(await schedules.call('schedule_create', baseCreateArgs));
+  assert.equal(afterReleaseCreated.ok, true);
+  assert.equal('wechatDeliveryNotice' in afterReleaseCreated.data, false);
+
+  release = beginChannelToolScope({
+    sessionId: 'canonical-bot',
+    sessionInstanceId: 'inst-live',
+    scope: {
+      channel: 'discord',
+      botId: 'bot-1',
+      laneUserId: 'dc-user',
+      chatId: 'dc-chat',
+      chatKind: 'direct',
+      requesterIsOwner: true,
+      companion: true,
+    },
+  });
+  const discordCreated = body(await schedules.call('schedule_create', baseCreateArgs));
+  assert.equal(discordCreated.ok, true);
+  assert.equal('wechatDeliveryNotice' in discordCreated.data, false);
 });

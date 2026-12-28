@@ -6,7 +6,7 @@ import { ProviderNameSearch } from './ProviderNameSearch';
 import { providerSearchChoices, type ProviderSearchTarget } from './providerSearch';
 import { useDialogExit } from '@/hooks/useDialogExit';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
-import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeDiscoveredModelMetadata, openRouterDiscoveryCatalogUrl, type ProviderVideoApi } from '@cindy/model-providers';
+import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeDiscoveredModelMetadata, openRouterDiscoveryCatalogUrl, pickModelMetadata, type ProviderVideoApi } from '@cindy/model-providers';
 import { matchOfficialProviders, bindDetectedProvider, isAgentSelectableModel, isChatEligible, isLoopbackProviderUrl } from '@cindy/model-providers';
 import type { ProviderConnectionTestResult } from '../../../shared/providerConnectionTest';
 import type { DetectedProviderDraft, DetectionCatalog } from '../../../shared/providerDetection';
@@ -1746,6 +1746,7 @@ export function ProviderConnectionDialog({
             discoverySnapshotId: m.discoverySnapshotId,
             opaqueModelId: m.opaqueModelId,
             nameExplicit: m.nameExplicit,
+            ...(m.missingUpstream ? { missingUpstream: true as const } : {}),
             ...(m.interfaceId ? { interfaceId: m.interfaceId } : {}),
           ...(m.api ? { api: m.api } : {}),
           ...(agent === 'pi' && m.piApi ? { piApi: m.piApi } : {}),
@@ -1867,6 +1868,7 @@ export function ProviderConnectionDialog({
         opaqueModelId: m.opaqueModelId || latest?.opaqueModelId,
         nameExplicit: latest?.nameExplicit ?? m.nameExplicit,
         ...(latest?.listedUpstream ? { listedUpstream: true as const } : {}),
+        ...(m.missingUpstream ? { missingUpstream: true as const } : {}),
         ...(interfaceId ? { interfaceId } : {}),
         ...(api ? { api } : {}),
         ...(picker.agent === 'pi' && piApi ? { piApi } : {}),
@@ -1893,6 +1895,7 @@ export function ProviderConnectionDialog({
           discoverySnapshotId: m.discoverySnapshotId,
           opaqueModelId: m.opaqueModelId,
           ...(m.listedUpstream ? { listedUpstream: true as const } : {}),
+          ...(m.missingUpstream ? { missingUpstream: true as const } : {}),
           nameExplicit: m.nameExplicit,
           ...(m.interfaceId ? { interfaceId: m.interfaceId } : {}),
           ...(m.api ? { api: m.api } : {}),
@@ -1995,6 +1998,9 @@ export function ProviderConnectionDialog({
       }
       const models = modelsAfterProviderEndpointEdit(rf.models, rf.modelRouteBaseUrl, rf.baseUrl)
         .map((m) => ({
+          ...pickModelMetadata(m),
+          ...(m.supportsUltrafastMode !== undefined ? { supportsUltrafastMode: m.supportsUltrafastMode } : {}),
+          ...(m.thinkingToggle !== undefined ? { thinkingToggle: m.thinkingToggle } : {}),
           id: m.id.trim(),
           name: m.name.trim(),
           mode: m.mode,
@@ -2008,6 +2014,7 @@ export function ProviderConnectionDialog({
           opaqueModelId: m.opaqueModelId,
           nameExplicit: m.nameExplicit,
           ...(m.listedUpstream ? { listedUpstream: true as const } : {}),
+          ...(m.missingUpstream ? { missingUpstream: true as const } : {}),
           ...(m.interfaceId ? { interfaceId: m.interfaceId } : {}),
           ...(m.api ? { api: m.api } : {}),
           ...(a === 'pi' && m.piApi ? { piApi: m.piApi } : {}),

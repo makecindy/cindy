@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../../shared/interruptedTurn';
@@ -250,8 +251,9 @@ describe('InterruptedTasksResumeDialog', () => {
     });
     const original = ['already-queued', 'unchecked', 'selected'];
     const fresh = autoContinue ? original : [...original.slice(1), 'new-candidate'];
+    const now = Date.now();
     const candidates = (ids: string[]) => ids.map((sessionId, index) => ({
-      sessionId, interruptedAt: Date.now() - index, activity: null,
+      sessionId, interruptedAt: now - index, activity: null,
     }));
     const listCandidates = vi.fn().mockResolvedValueOnce(candidates(original));
     if (autoContinue) listCandidates.mockResolvedValueOnce(candidates(original));
@@ -323,5 +325,51 @@ describe('InterruptedTasksResumeDialog', () => {
     expect(toastError).toHaveBeenCalledTimes(1);
     expect(screen.getByText('复查失败任务')).toBeTruthy();
     expect(sendUiTrigger).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['空格', ' '],
+    ['回车', '{Enter}'],
+  ])('弹出时不默认选中按钮，正在输入时按%s不会继续任务', async (name, key) => {
+    auth.dataOwnerId = `owner-typing-${name}`;
+    sendUiTrigger.mockClear();
+    const candidates = Promise.withResolvers<{ sessionId: string; interruptedAt: number; activity: null }[]>();
+    const rows = [{ sessionId: 'typing-a', interruptedAt: Date.now() - 60_000, activity: null }];
+    Object.assign(window, {
+      electronAPI: {
+        localDb: {
+          sessions: {
+            interruptedResumeCandidates: vi.fn().mockReturnValueOnce(candidates.promise).mockResolvedValue(rows),
+            getMany: async () => [{
+              id: 'typing-a',
+              title: '输入时弹出',
+              source: 'desktop',
+              agentKind: 'cc',
+              workingDir: '/code/typing-a',
+              workspaceKind: 'project',
+              createdAt: new Date().toISOString(),
+            }],
+          },
+        },
+      },
+    });
+    const user = userEvent.setup();
+    render(<><textarea aria-label="composer" /><InterruptedTasksResumeDialog /></>);
+    await user.click(screen.getByRole('textbox', { name: 'composer' }));
+    await user.keyboard('ni');
+    candidates.resolve(rows);
+    const dialog = await screen.findByRole('alertdialog', { name: 'chat.interruptedResumeDialog.title' });
+
+    await user.keyboard(key + key);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(sendUiTrigger).not.toHaveBeenCalled();
+    expect(screen.getByRole('alertdialog')).toBe(dialog);
+    expect(document.activeElement).toBe(dialog);
+
+    const confirm = screen.getByRole('button', { name: 'chat.interruptedResumeDialog.continueSelected' });
+    for (let step = 0; step < 10 && document.activeElement !== confirm; step += 1) await user.tab();
+    expect(document.activeElement).toBe(confirm);
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(sendUiTrigger).toHaveBeenCalledExactlyOnceWith('typing-a', CONTINUE_AFTER_APP_EXIT_PROMPT));
   });
 });

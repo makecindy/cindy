@@ -811,7 +811,7 @@ export function registerSetSessionRuntimeTool(
         `${LOCAL_TASK_ONLY_PREFIX}原子调整当前或本机指定任务的自定义路由/模型组（model_group）、模型供应电脑（provider_device_id）、引擎（harness）、来源（provider_id）、模型、推理强度、Fast 与权限档。`) +
       '当用户说「把模型换成专家/苦工/某某路由」时，先用 list_available_models 查看 custom_routes[].id，再用 get_session_runtime 获取 generation，最后传 model_group: id 切换并绑定持续托管（可搭配 effort / fast / permission_mode，不可与 harness / model / provider_id / provider_device_id 同传）。' +
       '省略 session_id 时作用于当前任务；临时调整在忙碌任务的当前 turn 结束后生效。先用 get_session_runtime 或 get_task_digest 读取 generation，再用 expected_generation 防止覆盖并发修改。' +
-      '提供内置 harness（claude-code / codex / pi）时必须同时指定 model；提供 harness="acp"（插件引擎）时必须同时指定 provider_id（取 list_available_models.plugin_engines[].provider_id），model 省略时默认 "default"，且不支持 fast。提供 provider_device_id（或兼容别名 agent_device_id）时可单独切供应电脑（省略 harness/model 即保持当前引擎与模型；内置引擎不沿用旧电脑的 provider_id，acp 保留当前 provider_id），' +
+      '提供内置 harness（claude-code / codex / pi）时必须同时指定 model；提供 harness="acp"（插件引擎）时必须同时指定 provider_id（取 list_available_models.plugin_engines[].provider_id），model 省略时默认 "default"，fast 只接受 plugin_engines[].models[].speeds 列出的档位（未列出则仅标准）。提供 provider_device_id（或兼容别名 agent_device_id）时可单独切供应电脑（省略 harness/model 即保持当前引擎与模型；内置引擎不沿用旧电脑的 provider_id，acp 保留当前 provider_id），' +
       '也可搭配 harness/model/provider_id 一起切换。完整引擎选择或跨供应电脑切换会保存到目标任务并在下一条消息发送时切换（返回 next_send）；' +
       '省略 harness 与 provider_device_id 保持临时调整语义；但目标任务已有等待下一条消息生效的选择时，省略它们改为修改那次选择（未提供的字段沿用它），同样返回 next_send。' +
       '协同 Worker 出错或撞用量上限时，登记新选择后用 send_to_worker 发下一条消息：宿主先换到新路线再启动，不会先用旧路线。不修改全局默认选择。' +
@@ -846,7 +846,7 @@ export function registerSetSessionRuntimeTool(
         .describe('来源 id；null 表示恢复该模型的默认来源。'),
       model: z.string().min(1).optional().describe('目标模型 id。'),
       effort: z.enum(EFFORT_VALUES).optional().describe('推理强度。省略表示保持当前值。'),
-      fast: z.union([z.boolean(), z.literal('ultrafast')]).optional().describe('false=标准，true=快速，ultrafast=超快（仅支持该档位的 Codex 模型）。'),
+      fast: z.union([z.boolean(), z.literal('ultrafast')]).optional().describe('false=标准，true=快速，ultrafast=超快（仅支持该档位的模型）。'),
       permission_mode: z.enum(['ask', 'default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']).optional()
         .describe('任务权限档，复用界面的权限提交与回滚；提高权限走逐次确认。持有任务操作授权的调用任务不支持修改自身权限（含混合 patch），返回 UNSUPPORTED_CAPABILITY。'),
       expected_generation: z
@@ -887,9 +887,6 @@ export function registerSetSessionRuntimeTool(
       if (harness === 'acp') {
         if (!provider_id || !provider_id.trim().startsWith('acp-plugin:')) {
           return errorPayload('INVALID_ARGS', '提供 harness="acp" 时必须同时指定插件引擎的 provider_id（acp-plugin:...）。');
-        }
-        if (fast !== undefined && fast !== false) {
-          return errorPayload('INVALID_ARGS', '插件引擎不支持 fast 模式。');
         }
       } else if (harness !== undefined && !model?.trim()) {
         return errorPayload('INVALID_ARGS', '提供 harness 时必须同时指定目标 model。');

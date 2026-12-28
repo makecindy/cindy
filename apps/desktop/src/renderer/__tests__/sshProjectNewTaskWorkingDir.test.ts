@@ -80,11 +80,11 @@ describe('new task directory from a sidebar project', () => {
     { label: 'plain SSH', remoteHostId: 'host-a', workingDir: PLAIN, expected: PLAIN },
     { label: 'local', remoteHostId: null, workingDir: SPACED, expected: PLAIN },
     { label: 'blank SSH host', remoteHostId: '  ', workingDir: SPACED, expected: PLAIN },
-    { label: 'linked device', deviceId: 'device-a', workingDir: SPACED, expected: PLAIN },
-    { label: 'device sharing an SSH host id', deviceId: 'host-a', remoteHostId: 'host-a', workingDir: SPACED, expected: PLAIN },
+    { label: 'linked device', deviceId: 'device-a', workingDir: SPACED, expected: SPACED },
+    { label: 'device sharing an SSH host id', deviceId: 'host-a', remoteHostId: 'host-a', workingDir: SPACED, expected: SPACED },
     { label: 'SSH path with a leading space', remoteHostId: 'host-a', workingDir: ` ${PLAIN} `, expected: PLAIN },
     { label: 'SSH path that is not a POSIX absolute path', remoteHostId: 'host-a', workingDir: 'project ', expected: 'project' },
-  ])('keeps the existing handling for $label', ({ label: _label, expected, ...target }) => {
+  ])('resolves the directory for $label', ({ label: _label, expected, ...target }) => {
     const state = makeProjectNewMakerRouteState(target);
     expect(state.workspaceTargetRequest.workingDir).toBe(expected);
     expect(readNewMakerWorkspaceTargetRequest(state)?.workingDir).toBe(expected);
