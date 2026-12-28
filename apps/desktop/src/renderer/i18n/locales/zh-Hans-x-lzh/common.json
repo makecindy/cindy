@@ -900,7 +900,7 @@
       "detailNote": "Agent 于 {{name}} 之机，或 {{name}} 所排之他机上运行，所用乃彼之登录与限额。言谈内容与 Agent 所读之文件内容，将经 {{name}} 之机，并存于实际运行差事之机。新开差事时于模型列表中择之即可用。",
       "credentialConsent": {
         "label": "信 {{name}}",
-        "description": "启之，则用此分享之差事读密钥等敏感信息时，不再弹出确认，与用自家供方无异。仅及此机。",
+        "description": "启之，则用此分享之差事读密钥等敏感信息时，不再弹出确认，且许常项用本机项目记忆（不含个人及他项记忆）。仅及此机。",
         "ariaLabel": "信 {{name}}（{{provider}}）",
         "writeFailed": "信任之设未能存"
       },
@@ -19600,7 +19600,7 @@
       "sessionApprovalHint": "此差事其后之凭证操作不再额外确认；切换权柄模式、计划模式或退出 Cindy 后须再确认。",
       "trustHint": "信 {{name}}，此后不复逐次弹出",
       "trustHintWithProvider": "信 {{name}}（{{provider}}），此后不复逐次弹出",
-      "trustScope": "仅及此机之此分享，随时可于「规制 → 模型供方」闭之。",
+      "trustScope": "并许常项用本机项目记忆（不含个人记忆）。仅及此机之此分享，随时可于「规制 → 模型供方」闭之。",
       "trustAction": "信任并准许"
     },
     "mediaDownload": {

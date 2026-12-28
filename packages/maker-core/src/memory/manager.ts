@@ -269,6 +269,12 @@ const WITHHELD_USER_INDEX = [
   '_(not listed in this conversation: people other than the owner can talk to you here. Look entries up with `memory_list` / `memory_search` (scope "user") when they are needed; a lookup made for someone other than the owner waits for the owner\'s confirmation.)_',
   '',
 ].join('\n');
+const PROJECT_ONLY_USER_INDEX = [
+  USER_INDEX_HEADING,
+  '',
+  '_(unavailable in this task: account-level ("user") and cross-project memories stay on this computer when running on a shared provider; only this project\'s memory (scope "project") is available here.)_',
+  '',
+].join('\n');
 
 type MemoryRequestAdmission = (directory?: string, opening?: boolean) => void;
 const requestAdmission = new AsyncLocalStorage<{ check?: MemoryRequestAdmission }>();
@@ -760,9 +766,21 @@ export class MakerMemoryManager {
     return { user: USER_MEMORY_SCOPE_KEY, project: scopeKey };
   }
 
-  async getPromptIndex(scopeKey: string, options: { withholdUser?: boolean } = {}): Promise<string> {
+  async getPromptIndex(scopeKey: string, options: { withholdUser?: boolean; projectOnly?: boolean } = {}): Promise<string> {
     const scopes = this.memoryScopesFor(scopeKey);
     const projectInFolder = scopes.project !== null && this.getProjectMemoryDirectory(scopes.project) !== undefined;
+    if (options.projectOnly === true) {
+      if (!scopes.project || projectInFolder) return '';
+      this.ensureOwnerScope();
+      const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
+      const projectStore = await this.getStore(scopes.project, { createIfMissing: false });
+      const project = (projectStore ? await projectStore.getIndex() : renderMemoryIndex([])).replace(
+        MEMORY_INDEX_HEADING,
+        PROJECT_INDEX_HEADING,
+      );
+      this.assertScopeUnchanged(scopeAtEntry);
+      return `${PROJECT_ONLY_USER_INDEX.trimEnd()}\n\n${project}`;
+    }
     if (!scopes.user) {
       if (projectInFolder) return '';
       const store = await this.getStore(scopeKey, { createIfMissing: false });
@@ -1180,11 +1198,14 @@ export class MakerMemoryManager {
     }
   }
 
-  async runReview(absWorkdir: string): Promise<{ suggestions: string }> {
+  async runReview(absWorkdir: string, options: { projectOnly?: boolean } = {}): Promise<{ suggestions: string }> {
     const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
     const scopes = this.memoryScopesFor(absWorkdir);
     const records: Array<MemoryRecord & { scope: 'user' | 'project' }> = [];
-    for (const [scope, key] of [['user', scopes.user], ['project', scopes.project]] as const) {
+    const targetScopes = options.projectOnly === true
+      ? ([['project', scopes.project]] as const)
+      : ([['user', scopes.user], ['project', scopes.project]] as const);
+    for (const [scope, key] of targetScopes) {
       if (!key) continue;
       const store = await this.getStore(key, { createIfMissing: false });
       if (!store) continue;

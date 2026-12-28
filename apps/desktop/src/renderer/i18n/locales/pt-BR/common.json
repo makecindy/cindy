@@ -914,7 +914,7 @@
       "detailNote": "O Agent é executado no computador de {{name}} ou em outro computador providenciado por {{name}}, usando o login e a cota dessa pessoa. O conteúdo da conversa e os arquivos lidos pelo Agent passam pelo computador de {{name}} e são salvos no computador que executa a tarefa. Para usar, selecione-o na lista de modelos ao iniciar uma tarefa.",
       "credentialConsent": {
         "label": "Confiar em {{name}}",
-        "description": "Quando ativado, as tarefas que usam este compartilhamento não pedem mais confirmação antes de ler chaves ou outras informações confidenciais, assim como seus próprios provedores. Aplica-se apenas a este computador.",
+        "description": "Quando ativado, as tarefas que usam este compartilhamento não pedem mais confirmação antes de ler chaves ou outras informações confidenciais, e projetos comuns podem usar a memória local do projeto (sem memórias pessoais ou de outros projetos). Aplica-se apenas a este computador.",
         "ariaLabel": "Confiar em {{name}} ({{provider}})",
         "writeFailed": "Não foi possível salvar a configuração de confiança"
       },
@@ -19934,7 +19934,7 @@
       "sessionApprovalHint": "Dispensa novas confirmações de credenciais nesta tarefa. Alterar o modo de permissão, o modo de planejamento ou sair do Cindy exige confirmação novamente.",
       "trustHint": "Confiar em {{name}} para não perguntar sempre",
       "trustHintWithProvider": "Confiar em {{name}} ({{provider}}) para não perguntar sempre",
-      "trustScope": "Aplica-se apenas a este compartilhamento neste computador. Você pode desativar em Configurações → Provedores.",
+      "trustScope": "Também permite usar a memória local do projeto em projetos comuns (memórias pessoais continuam isoladas). Aplica-se apenas a este compartilhamento neste computador; você pode desativar em Configurações → Provedores.",
       "trustAction": "Confiar e permitir"
     },
     "mediaDownload": {

@@ -904,7 +904,7 @@
       "detailNote": "The agent runs on {{name}}’s computer or another computer {{name}} arranges, using their sign-in and quota. Chat content and files the agent reads pass through {{name}}’s computer and are saved on the computer that runs the session. To use it, choose it in the model list when you start a session.",
       "credentialConsent": {
         "label": "Trust {{name}}",
-        "description": "When on, sessions that use this share no longer ask before reading keys or other sensitive information, just like your own providers. Applies to this computer only.",
+        "description": "When on, sessions using this share no longer ask before reading keys or other sensitive information, and regular projects can use local project memory (excluding personal and cross-project memories). Applies to this computer only.",
         "ariaLabel": "Trust {{name}} ({{provider}})",
         "writeFailed": "Could not save the trust setting"
       },
@@ -19723,7 +19723,7 @@
       "sessionApprovalHint": "Skips further credential confirmations in this session. Changing permission mode or Plan mode, or quitting Cindy, requires confirmation again.",
       "trustHint": "Trust {{name}} to skip future prompts",
       "trustHintWithProvider": "Trust {{name}} ({{provider}}) to skip future prompts",
-      "trustScope": "Applies to this share on this computer only. You can turn it off anytime in Settings → Providers.",
+      "trustScope": "Also allows local project memory for regular projects (personal memories stay private). Applies to this share on this computer only; turn off anytime in Settings → Providers.",
       "trustAction": "Trust & allow"
     },
     "mediaDownload": {
