@@ -667,7 +667,17 @@
       "loadFailed": "無法讀取模型範圍，請重新開啟此設定。",
       "saveFailed": "無法儲存模型範圍，請重試。",
       "needsUpdate": "請更新供應商所在電腦的 Cindy 後再設定模型範圍。",
-      "followsPool": "這條連線已併入「{{pool}}」，遠端可用的模型跟隨「{{pool}}」，請在那裡修改。下方各成員的模型限制仍可在這裡設定。"
+      "followsPool": "這條連線已併入「{{pool}}」，遠端可用的模型跟隨「{{pool}}」，請在那裡修改。下方各成員的模型限制仍可在這裡設定。",
+      "shareReserve": {
+        "title": "分享與遠端最低保留配額",
+        "followRouting": "跟隨智慧路由",
+        "followRoutingValue": "跟隨智慧路由 · {{percent}}%",
+        "hintFollowActive": "預設跟隨本機智慧路由（剩餘 ≤ {{percent}}% 達到門檻即攔截，不排隊重試），本機直接選用不受影響。",
+        "hintFollowOff": "預設跟隨本機智慧路由（目前為 0% 關閉；設為 1–99% 後達到門檻即攔截，不排隊重試），本機直接選用不受影響。",
+        "hintOff": "已設為 0% 關閉，不攔截遠端與分享呼叫，可用至配額耗盡。",
+        "hintCustom": "訂閱剩餘 ≤ {{percent}}% 達到門檻即攔截遠端與分享呼叫（無可用備援時直接報錯，不排隊重試），本機直接選用不受影響。",
+        "presetsAria": "分享最低保留配額檔位"
+      }
     },
     "entry": {
       "label": "遠端與分享",
@@ -6533,7 +6543,7 @@
       },
       "tidy": {
         "label": "記憶與技能整理",
-        "description": "定期於背景輕量整理各夥伴的記憶與技能（去重、精簡、對照全域技能）。僅在有足夠累積時才觸發，無變動不消耗額度，也不會在側欄留下多餘任務。",
+        "description": "累積足夠內容時，系統會在背景呼叫模型，移除重複項目並精簡夥伴的記憶與技能。使用雲端模型時，近期對話內容可能會傳送給供應商。即使無須修改，也可能消耗配額或產生費用。",
         "cadenceLabel": "整理頻率",
         "cadences": {
           "weekly": "每週",
@@ -6546,7 +6556,7 @@
         "toast": {
           "cadenceSaved": "整理頻率已更新",
           "cadenceFailed": "更新整理頻率失敗",
-          "updated": "整理完成（已更新 {{count}} 位夥伴）",
+          "updated": "整理完成（涉及 {{count}} 位夥伴）",
           "idle": "目前記憶與技能皆很整潔，無需更動",
           "skipped": "暫無需要整理的夥伴",
           "failed": "記憶整理失敗"
@@ -7950,7 +7960,7 @@
         },
         "form": {
           "workspacesCardTitle": "專案與模型",
-          "workspacesCardDescription": "所有官方機器人共用這一份。專案來自側邊欄，新增、改名或移除請在側邊欄操作；在 IM 裡用 /model 改，這裡也會跟著變。",
+          "workspacesCardDescription": "所有官方機器人共用這一份。專案來自側邊欄，新增或改名請在側邊欄操作；從這裡移除不影響側邊欄；在 IM 裡用 /model 改，這裡也會跟著變。",
           "workspacesBoundCount_one": "{{count}} 個專案",
           "workspacesBoundCount_other": "{{count}} 個專案",
           "aliasPlaceholder": "別名，如 my-server",
@@ -7963,7 +7973,26 @@
           "defaultProjectFullAccessWarning": "預設專案「{{name}}」的權限是完全訪問：任何群裡 @ 機器人，都會以完全訪問在它裡面執行。",
           "sharedSettingsPointer": "專案、模型與權限由所有官方機器人共用。",
           "sharedSettingsPointerAction": "去設定",
-          "workspacesCardDescriptionWithPlugins": "官方機器人和 IM 插件共用這一份。專案來自側邊欄，新增、改名或移除請在側邊欄操作；在 IM 裡用 /model 改，這裡也會跟著變。插件裡給群組或私訊單獨改過的模型和權限不受影響。"
+          "workspacesCardDescriptionWithPlugins": "官方機器人和 IM 插件共用這一份。專案來自側邊欄，新增或改名請在側邊欄操作；從這裡移除不影響側邊欄；在 IM 裡用 /model 改，這裡也會跟著變。插件裡給群組或私訊單獨改過的模型和權限不受影響。"
+        },
+        "removeProject": {
+          "confirm": "移除",
+          "cancel": "取消",
+          "aria": "從 IM 裡移除「{{name}}」",
+          "title": "從 IM 裡移除「{{name}}」？",
+          "description": "移除後，訊息應用程式裡不能再選它開新任務。檔案、任務和側邊欄裡的專案都會保留，隨時可以加回來。",
+          "descriptionBuddy": "移除後，訊息應用程式裡不能再選它開新任務。夥伴自己的任務和自動化照常執行，檔案也會保留，隨時可以加回來。",
+          "effectDefault": "它是目前的預設專案，移除後預設改為「{{chat}}」。",
+          "effectChosen": "以下位置選了這個專案：{{places}}。之後的新任務不再進這裡，加回來就會恢復。",
+          "effectChosenMore": "以下位置選了這個專案：{{places}}，以及另外 {{count}} 處。之後的新任務不再進這裡，加回來就會恢復。",
+          "effectTasks_one": "官方機器人有 {{count}} 個任務在這個專案裡。任務會保留，但之後的訊息不會再接著它們。",
+          "effectTasks_other": "官方機器人有 {{count}} 個任務在這個專案裡。任務會保留，但之後的訊息不會再接著它們。",
+          "effectChats": "在官方機器人或 IM 插件裡單獨選過它的群組和私訊，需要重新選專案。",
+          "ownBot": "你的 {{app}} 機器人",
+          "unnamedChat": "未命名的群組",
+          "removedTitle": "已移除的專案",
+          "restore": "加回",
+          "restoreAria": "把「{{name}}」加回來"
         },
         "binding": {
           "copyLink": "複製連結",
@@ -7982,7 +8011,8 @@
           "saveFailed": "儲存失敗",
           "toggleFailed": "切換失敗",
           "actionFailed": "操作失敗",
-          "addProjectFailed": "新增專案失敗"
+          "addProjectFailed": "新增專案失敗",
+          "removeProjectFailed": "移除專案失敗"
         },
         "loginRequired": "需要先登入 {{appName}} 帳號，連線會在登入後自動恢復。",
         "standbyHint": "本機另一個 Cindy 執行個體正在使用 Slack 連線。關閉它後，重新開啟此開關即可接管。",
@@ -15331,6 +15361,7 @@
       "keepMine": "保留我的修改",
       "saveFailed": "沒有儲存成功",
       "unsavedTitle": "尚有未儲存的修改",
+      "draftRestored": "已還原未儲存的修改",
       "unsavedDescription": "離開後會捨棄這次對記憶的修改。",
       "discard": "捨棄修改",
       "continueEditing": "繼續編輯"
@@ -16708,6 +16739,7 @@
       "permissionDenied": "沒有權限讀取或儲存此項，修復權限後可重試。",
       "setupDeferred": "可在夥伴對話中繼續登入與驗證。",
       "automationInvalid": "自動化定義無法轉換，尚未建立。",
+      "backgroundServiceUnsupported": "背景服務模式下暫不支援從其他應用程式匯入夥伴",
       "itemFailed": "此項未完成，可重試或查看匯入詳情。",
       "chatPartial": "夥伴已建立，但部分資料未完整儲存。以下項目仍需處理；其他內容和對話可以正常使用。",
       "imBotOwnerMissing": "沒找到已繫結使用者的 ID，請到夥伴的「訊息平台」頁把這個機器人連上。",
@@ -20449,6 +20481,9 @@
       "byokModelRelayRevoked": "企業 BYOK 模型的使用授權已失效。請確認仍有使用權限後重試。",
       "byokPluginBindingRemoved": "管理員已停用此模型的插件引擎。請選擇其他模型繼續。",
       "acpModelNotOffered": "上次啟動時，插件引擎未提供所選模型。",
+      "targetModelWindowUnverified": "無法確認目標型號的視窗大小。請選回原型號，或選擇視窗大小已確認的型號，再重試傳送。",
+      "remoteModelCatalogStale": "遠端模型目錄已過期。請選回原型號，或等目錄更新後再重試傳送。",
+      "remoteModelCatalogUnchecked": "無法檢查遠端模型目錄。請選回原型號，或選擇視窗大小已確認的型號，再重試傳送。",
       "piModelUnavailable": "所選模型目前不在 Pi 的模型目錄中。請換個模型後重試。",
       "modelToolsUnsupported": "目前的模型不支援工具呼叫。請切換到支援工具呼叫的模型後再試一次。",
       "turnPolicyUnsupported": "目前的引擎不支援此對話所需的逐則權限確認。請改用其他引擎（如 Codex），再從原對話傳送訊息。",

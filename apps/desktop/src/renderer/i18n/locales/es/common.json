@@ -673,7 +673,17 @@
       "loadFailed": "No se pudo cargar el acceso al modelo. Vuelve a abrir esta configuración.",
       "saveFailed": "No se pudo guardar el acceso al modelo. Inténtalo de nuevo.",
       "needsUpdate": "Actualiza Cindy en la computadora del proveedor para administrar el acceso al modelo.",
-      "followsPool": "Esta conexión se fusionó con «{{pool}}», así que sus modelos remotos siguen a «{{pool}}». Cámbialos allí. Los límites de miembros de abajo se pueden seguir ajustando aquí."
+      "followsPool": "Esta conexión se fusionó con «{{pool}}», así que sus modelos remotos siguen a «{{pool}}». Cámbialos allí. Los límites de miembros de abajo se pueden seguir ajustando aquí.",
+      "shareReserve": {
+        "title": "Reserva mínima de cuota para uso remoto y compartido",
+        "followRouting": "Seguir Enrutamiento inteligente",
+        "followRoutingValue": "Seguir Enrutamiento inteligente · {{percent}}%",
+        "hintFollowActive": "Por defecto sigue Enrutamiento inteligente local (bloquea de inmediato llamadas remotas y compartidas con ≤ {{percent}}% restante, sin cola ni reintentos). El uso local directo no cambia.",
+        "hintFollowOff": "Por defecto sigue Enrutamiento inteligente local (actualmente 0% / desactivado; con 1–99% bloquea de inmediato al alcanzar el umbral sin cola). El uso local directo no cambia.",
+        "hintOff": "Establecido en 0% (desactivado). Las llamadas remotas y compartidas no se bloquean y pueden usar toda la cuota.",
+        "hintCustom": "Bloquea de inmediato las llamadas remotas y compartidas de una cuenta con ≤ {{percent}}% restante (devuelve error sin cola ni reintentos si no hay alternativa). El uso local directo no cambia.",
+        "presetsAria": "Niveles de reserva mínima de cuota compartida"
+      }
     },
     "entry": {
       "label": "Remoto y compartido",
@@ -6674,7 +6684,7 @@
       },
       "tidy": {
         "label": "Limpieza de memoria y habilidades",
-        "description": "Depura y compacta periódicamente en segundo plano la memoria y las habilidades de tus amigos. Solo se ejecuta cuando hay suficiente actividad nueva, no consume recursos si no hay cambios y no deja tareas residuales.",
+        "description": "Cuando se acumula suficiente actividad, un modelo depura en segundo plano la memoria y las habilidades de tus amigos. Si usas un modelo en la nube, el proveedor puede recibir contenido de conversaciones recientes. Incluso sin cambios, la limpieza puede consumir cuota o generar costes.",
         "cadenceLabel": "Frecuencia de limpieza",
         "cadences": {
           "weekly": "Semanal",
@@ -6687,7 +6697,7 @@
         "toast": {
           "cadenceSaved": "Frecuencia de limpieza actualizada",
           "cadenceFailed": "No se pudo actualizar la frecuencia de limpieza",
-          "updated": "Limpieza completada ({{count}} actualizados)",
+          "updated": "Limpieza completada ({{count}} incluidos)",
           "idle": "No hizo falta limpiar nada",
           "skipped": "No hay amigos pendientes de limpieza",
           "failed": "Error al limpiar la memoria"
@@ -8096,7 +8106,7 @@
         },
         "form": {
           "workspacesCardTitle": "Proyectos y modelos",
-          "workspacesCardDescription": "Compartido por todos los bots oficiales. Los proyectos vienen de la barra lateral: créalos, renómbralos o quítalos allí. Los cambios hechos con /model en un chat también aparecen aquí.",
+          "workspacesCardDescription": "Compartido por todos los bots oficiales. Los proyectos vienen de la barra lateral: créalos o renómbralos allí. Quitar uno aquí no cambia la barra lateral. Los cambios hechos con /model en un chat también aparecen aquí.",
           "workspacesBoundCount_one": "{{count}} proyecto",
           "workspacesBoundCount_other": "{{count}} proyectos",
           "aliasPlaceholder": "Alias, p. ej., my-server",
@@ -8110,7 +8120,27 @@
           "sharedSettingsPointer": "Los proyectos, modelos y permisos se comparten entre todos los bots oficiales.",
           "sharedSettingsPointerAction": "Abrir ajustes",
           "workspacesBoundCount_many": "{{count}} proyectos",
-          "workspacesCardDescriptionWithPlugins": "Compartido por todos los bots oficiales y los complementos de mensajería. Los proyectos vienen de la barra lateral: créalos, renómbralos o quítalos allí. Los cambios hechos con /model en un chat también aparecen aquí. Los modelos y permisos cambiados para un solo chat en un complemento no se ven afectados."
+          "workspacesCardDescriptionWithPlugins": "Compartido por todos los bots oficiales y los complementos de mensajería. Los proyectos vienen de la barra lateral: créalos o renómbralos allí. Quitar uno aquí no cambia la barra lateral. Los cambios hechos con /model en un chat también aparecen aquí. Los modelos y permisos cambiados para un solo chat en un complemento no se ven afectados."
+        },
+        "removeProject": {
+          "confirm": "Quitar",
+          "cancel": "Cancelar",
+          "aria": "Quitar {{name}} de la mensajería",
+          "title": "¿Quitar «{{name}}» de la mensajería?",
+          "description": "Ya no podrás elegirlo para tareas nuevas en las apps de mensajería. Sus archivos, sus tareas y el proyecto de la barra lateral se conservan, y puedes volver a agregarlo cuando quieras.",
+          "descriptionBuddy": "Ya no podrás elegirlo para tareas nuevas en las apps de mensajería. Las tareas y automatizaciones propias del amigo siguen funcionando, sus archivos se conservan y puedes volver a agregarlo cuando quieras.",
+          "effectDefault": "Es el proyecto predeterminado. Al quitarlo, el predeterminado pasa a ser «{{chat}}».",
+          "effectChosen": "Elegido en: {{places}}. Las tareas nuevas dejarán de usarlo hasta que lo vuelvas a agregar.",
+          "effectChosenMore": "Elegido en: {{places}} y {{count}} más. Las tareas nuevas dejarán de usarlo hasta que lo vuelvas a agregar.",
+          "effectTasks_one": "Hay {{count}} tarea de bots oficiales en este proyecto. Se conserva, pero los mensajes nuevos no la continuarán.",
+          "effectTasks_other": "Hay {{count}} tareas de bots oficiales en este proyecto. Se conservan, pero los mensajes nuevos no las continuarán.",
+          "effectTasks_many": "Hay {{count}} tareas de bots oficiales en este proyecto. Se conservan, pero los mensajes nuevos no las continuarán.",
+          "effectChats": "Los chats que lo eligieron en un bot oficial o complemento de mensajería tendrán que elegir otro proyecto.",
+          "ownBot": "tu bot de {{app}}",
+          "unnamedChat": "Chat sin nombre",
+          "removedTitle": "Proyectos quitados",
+          "restore": "Volver a agregar",
+          "restoreAria": "Volver a agregar {{name}}"
         },
         "binding": {
           "copyLink": "Copiar enlace",
@@ -8129,7 +8159,8 @@
           "saveFailed": "No se pudo guardar",
           "toggleFailed": "No se pudo cambiar el estado",
           "actionFailed": "Operación fallida",
-          "addProjectFailed": "No se pudo agregar el proyecto"
+          "addProjectFailed": "No se pudo agregar el proyecto",
+          "removeProjectFailed": "No se pudo quitar el proyecto"
         },
         "loginRequired": "Primero inicia sesión en tu cuenta de {{appName}}; la conexión se reanuda automáticamente después de iniciar sesión.",
         "standbyHint": "Otra instancia de Cindy en esta computadora está usando la conexión con Slack. Ciérrala y vuelve a activar este interruptor para tomar el control.",
@@ -15593,6 +15624,7 @@
       "keepMine": "Mantener mis cambios",
       "saveFailed": "No guardado",
       "unsavedTitle": "Cambios sin guardar",
+      "draftRestored": "Cambios sin guardar restaurados",
       "unsavedDescription": "Si sales, se descartarán estos cambios en el recuerdo.",
       "discard": "Descartar cambios",
       "continueEditing": "Seguir editando"
@@ -16992,6 +17024,7 @@
       "permissionDenied": "Falta el permiso para leer o guardar este elemento. Corrige los permisos y luego vuelve a intentarlo.",
       "setupDeferred": "Continúe con el inicio de sesión y la verificación en el chat de amigos.",
       "automationInvalid": "No se pudo convertir la definición de la automatización, así que no se creó.",
+      "backgroundServiceUnsupported": "Aún no disponible en el modo de servicio en segundo plano: importar amigos desde otras apps",
       "itemFailed": "Este elemento no se completó. Vuelve a intentarlo o consulta los detalles de la importación.",
       "chatPartial": "Se creó su amigo, pero parte del contenido no se guardó por completo. Los siguientes puntos todavía necesitan atención; otros contenidos y chat permanecen disponibles.",
       "imBotOwnerMissing": "No se encontró ningún ID de usuario propietario. Termine de conectar este bot en la página de plataformas de mensajería del amigo.",
@@ -20785,6 +20818,9 @@
       "byokModelRelayRevoked": "La autorización para usar los modelos BYOK de la empresa ya no es válida. Comprueba que sigues teniendo acceso y vuelve a intentarlo.",
       "byokPluginBindingRemoved": "Tu administrador desactivó este motor de complemento para el modelo. Elige otro modelo para continuar.",
       "acpModelNotOffered": "El motor del complemento no ofrecía el modelo seleccionado al iniciarse.",
+      "targetModelWindowUnverified": "No se pudo verificar la ventana de contexto del modelo de destino. Elige el modelo anterior o uno con una ventana verificada y vuelve a enviar el mensaje.",
+      "remoteModelCatalogStale": "El catálogo de modelos remoto está desactualizado. Elige el modelo anterior o espera a que se actualice el catálogo y vuelve a enviar el mensaje.",
+      "remoteModelCatalogUnchecked": "No se pudo consultar el catálogo de modelos remoto. Elige el modelo anterior o uno con una ventana de contexto verificada y vuelve a enviar el mensaje.",
       "piModelUnavailable": "El modelo seleccionado no está ahora en el catálogo de modelos de Pi. Elige otro modelo y vuelve a intentarlo.",
       "modelToolsUnsupported": "Este modelo no puede llamar a herramientas. Cambia a un modelo que admita llamadas a herramientas y vuelve a intentarlo.",
       "turnPolicyUnsupported": "Este motor no admite la confirmación de permisos por mensaje que requiere este chat. Elige otro motor, como Codex, y reenvía el mensaje desde el chat original.",

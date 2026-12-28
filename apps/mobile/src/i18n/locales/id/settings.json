@@ -690,7 +690,9 @@
     "cameraNeeded": "Cindy butuh kamera untuk memindai",
     "grantCamera": "Izinkan kamera",
     "openSettings": "Buka Pengaturan",
-    "wrongCode": "Ini bukan kode masuk Cindy"
+    "wrongCode": "Ini bukan kode masuk Cindy",
+    "switchMessage": "Jika kamu melanjutkan, ponsel ini akan beralih ke akun yang masuk di komputer itu. Batalkan jika bukan kamu yang memulainya di komputermu sendiri.",
+    "switchDevice": "Nama komputer di tautan (belum diverifikasi): {{name}}"
   },
   "voice": {
     "sectionTitle": "Suara",
