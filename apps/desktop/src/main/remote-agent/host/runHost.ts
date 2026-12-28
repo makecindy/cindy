@@ -1,3 +1,4 @@
+import { acpCompanyTokens, parseAcpTurnUsage } from '../../usage/acpPromptUsage.js';
 import { recordCompanyPiRoots } from '../../usage/companyPiReceipts.js';
 import { companyExecutionReporting, companyModelTokens, type CaptureCompanyUsage } from '../../usage/companyTokenFacts.js';
 import { bindHostedAttachmentPreservation } from '../../maker-host/attachmentPreservation.js';
@@ -64,7 +65,7 @@ import {
   type RemoteAgentReverseRequest,
   type RemoteAgentTeardownReason,
 } from '@cindy/device-link';
-import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type ManualCompactReading, type ModelCompactionPolicy, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
+import { acpHostProviderIdFromProviderId, ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type ManualCompactReading, type ModelCompactionPolicy, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
 import { isSupportedRuntimeEffort } from '../../maker-ipc/runtimeSelectionAxes.js';
 import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget.js';
 
@@ -875,7 +876,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   type OpenAdmission = { controller: string; owner: unknown; sessionId?: string };
   const admitting = new Set<OpenAdmission>();
   const reportingHandshakes = new Map<string, { nonce?: string; expires: number; owner: unknown;
-    route?: { run: Run; provider: string | null; generation?: number };
+    route?: { run: Run; provider: string | null; generation?: number; model?: string };
     authorization?: { receipt: string; record: CaptureCompanyUsage } }>();
   const startingRuns = new WeakSet<Run>();
   const pendingStandbyCompletions = new Set<Run>();
@@ -2881,6 +2882,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           run.abortRequested = false;
           run.switchTrace?.record('terminal', event.type === 'done' ? 'completed' : 'failed');
         }
+        if (currentTerminal && run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) meterCompanyAcpUsage(run, event);
         if (run.kind === 'pi') meterRecoveredCompanyPi(run, event);
         meterRunUsage(run, handle.model, event);
         if (currentTerminal) clearCompanyTurn(run);
@@ -2980,12 +2982,30 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
 
   function companyProvider(run: Run) {
+    if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) return run.providerId ?? null;
     return run.ownerRoute ? run.ownerRoute.currentProvider() : boundProvider(run);
+  }
+
+  function companyAcpRouteAllowed(run: Run) {
+    if (!run.providerId || acpHostProviderIdFromProviderId(run.providerId) ||
+        !deps.pluginEngines || run.modelChange) return false;
+    return run.trust === 'guest'
+      ? delegatedRunAllowed(run)
+      : deps.isControllerAuthorized(run.controller) &&
+        deps.pluginEngines.isOffered(run.providerId, run.controller, currentPluginEngineModel(run));
   }
 
   function companyRouteChanging(run: Run) {
     return (run.runtimeSelectionPending && !startingRuns.has(run)) ||
+      (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND && !companyAcpRouteAllowed(run)) ||
       (run.providerId !== undefined && companyProvider(run) !== run.providerId);
+  }
+
+  function companyReportingRoute(run: Run) {
+    return {
+      run, provider: companyProvider(run), generation: run.reportingRouteGeneration,
+      model: run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND ? currentPluginEngineModel(run) : undefined,
+    };
   }
 
   function clearCompanyTurn(run: Run) {
@@ -2997,21 +3017,41 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const turn = run.companyTurn;
     run.turnUsage = turn && !turn.invalidated && !run.closing && !run.relay && !run.runtimeSelectionPending &&
       deps.isOwnerCurrent(run.owner) && delegatedRunAllowed(run) && run.handle === turn.handle && run.providerId === turn.providerId &&
-      companyProvider(run) === turn.providerId && companyExecutionReporting()?.direct(turn.providerId, run.kind)
+      companyProvider(run) === turn.providerId &&
+      (run.kind !== REMOTE_AGENT_PLUGIN_ENGINE_KIND || companyAcpRouteAllowed(run)) &&
+      companyExecutionReporting()?.direct(turn.providerId, run.kind) === true
       ? run.authorizedUsage : undefined;
   }
 
   function confirmCompanyTurn(run: Run, recovering = false) {
-    if (run.companyTurn || run.closing || run.relay || !run.handle || !run.providerId ||
-        run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND || !(run.guestRoute || run.ownerRoute)) return;
-    const direct = companyProvider(run) === run.providerId && companyExecutionReporting()?.direct(run.providerId, run.kind);
+    if (run.companyTurn || run.closing || run.relay || !run.handle || !run.providerId) return;
+    const pluginEngine = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
+    if (!pluginEngine && !(run.guestRoute || run.ownerRoute)) return;
+    const direct = companyProvider(run) === run.providerId &&
+      (!pluginEngine || (!run.runtimeSelectionPending && deps.isOwnerCurrent(run.owner) && companyAcpRouteAllowed(run))) &&
+      companyExecutionReporting()?.direct(run.providerId, run.kind) === true;
     run.companyTurn = {
       handle: run.handle,
       providerId: run.providerId,
       ...(!direct ? { invalidated: true as const } : {}),
-      ...(recovering ? { recovery: { meter: createGuestUsageMeter(run.kind), baselined: false, piReceipts: new Set<string>() } } : {}),
+      ...(recovering && !pluginEngine ? { recovery: { meter: createGuestUsageMeter(run.kind), baselined: false, piReceipts: new Set<string>() } } : {}),
     };
     bindCompanyUsage(run);
+  }
+
+  function meterCompanyAcpUsage(run: Run, event: AgentEvent) {
+    if (!run.companyTurn) return;
+    try {
+      bindCompanyUsage(run);
+      if (!run.turnUsage) return;
+      const usage = parseAcpTurnUsage(event);
+      if (usage?.isPromptEnd) {
+        const samples = acpCompanyTokens(usage.usageDeltas);
+        if (samples.length) run.turnUsage(samples);
+      }
+    } catch {
+      deps.log?.warn('remote agent usage record failed', { runId: run.id, code: 'ACP_COMPANY_USAGE_RECORD_FAILED' });
+    }
   }
 
   function meterRecoveredCompanyPi(run: Run, event: AgentEvent) {
@@ -3039,12 +3079,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   function meterRunUsage(run: Run, model: string | undefined, event: AgentEvent): void {
     const record = run.trust === 'guest' ? run.guestExecution?.recordGuestUsage ?? deps.recordGuestUsage : deps.recordOwnerUsage;
-    if ((!record && !run.companyTurn) || (event.type !== 'done' && event.type !== 'status') || !deps.isOwnerCurrent(run.owner)) return;
+    const companyTurn = run.kind !== REMOTE_AGENT_PLUGIN_ENGINE_KIND ? run.companyTurn : undefined;
+    if ((!record && !companyTurn) || (event.type !== 'done' && event.type !== 'status') || !deps.isOwnerCurrent(run.owner)) return;
     run.usageMeter ??= createGuestUsageMeter(run.kind);
     try {
       const observed = run.usageMeter.observe(event, model ?? '');
-      const turn = run.companyTurn;
-      const recovery = turn?.recovery;
+      const recovery = companyTurn?.recovery;
       let companySamples = observed;
       if (recovery && run.kind !== 'pi') {
         const data = event.data as { requestUsage?: { models?: unknown[] }; modelUsage?: unknown } | undefined;
@@ -3053,8 +3093,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         companySamples = recovery.baselined ? deltas : [];
         if (data?.requestUsage?.models?.length || event.type === 'done') recovery.baselined = true;
       }
-      bindCompanyUsage(run);
-      if (run.turnUsage) {
+      if (companyTurn) bindCompanyUsage(run);
+      if (companyTurn && run.turnUsage) {
         if (run.kind === 'pi') {
           if (!recovery && event.type === 'done' && event.source === 'pi') {
             const usage = (event.data as { usage?: { receipts?: unknown; segments?: unknown; segmentsComplete?: boolean } } | undefined)?.usage;
@@ -4146,8 +4186,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   async function call(run: Run, callId: string, method: RemoteAgentMethod, payload: RemoteAgentPayload): Promise<void> {
     if (method !== 'setModel') return callOnHandle(run, callId, method, payload);
     const change = (run.modelChange ?? Promise.resolve()).then(() => callOnHandle(run, callId, method, payload));
-    run.modelChange = change.catch(() => undefined);
-    await change;
+    const pending = change.catch(() => undefined);
+    run.modelChange = pending;
+    try {
+      await change;
+    } finally {
+      if (run.modelChange === pending) run.modelChange = undefined;
+    }
   }
 
   async function completeStandbyTurn(run: Run, stopped = false): Promise<void> {
@@ -4387,7 +4432,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if ((method === 'send' || method === 'steer') && run.runtimeSelectionPending) {
         throw new TurnDispatchRejectedError('The execution computer has not confirmed this task’s runtime settings.');
       }
-      if (nextProviderId && nextProviderId !== run.providerId) {
+      const pluginModelChanging = pluginEngineRun && method === 'setModel' && args[0] !== currentPluginEngineModel(run);
+      if (pluginModelChanging || (nextProviderId && nextProviderId !== run.providerId)) {
         run.reportingRouteGeneration = (run.reportingRouteGeneration ?? 0) + 1;
         reportingHandshakes.delete(key(run.controller, run.id));
       }
@@ -4497,6 +4543,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (pluginEngineRun && (!run.providerId
           || !deps.pluginEngines?.isOffered(run.providerId, run.controller, effectiveModel))) {
           failProviderNotAllowed();
+        }
+        if (pluginModelChanging && run.companyTurn) {
+          run.companyTurn.invalidated = true;
+          run.turnUsage = undefined;
         }
         run.authorizedModel = effectiveModel;
       }
@@ -5525,7 +5575,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const nonce = randomUUID();
         reportingHandshakes.set(k, {
           nonce, expires: now() + 60000, owner: deps.captureOwner(),
-          ...(run ? { route: { run, provider: companyProvider(run), generation: run.reportingRouteGeneration } } : {}),
+          ...(run ? { route: companyReportingRoute(run) } : {}),
         });
         return service.challenge(nonce);
       }
@@ -5536,10 +5586,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (!pending || !nonce || pending.expires <= now() || !deps.isOwnerCurrent(pending.owner)) return {};
         pending.nonce = undefined;
         const before = runs.get(k);
-        const route = pending.route ?? (before
-          ? { run: before, provider: companyProvider(before), generation: before.reportingRouteGeneration } : undefined);
+        const route = pending.route ?? (before ? companyReportingRoute(before) : undefined);
         const matchesRoute = (run: Run | undefined) => !route || (run === route.run &&
-          route.generation === run.reportingRouteGeneration && route.provider === companyProvider(run));
+          route.generation === run.reportingRouteGeneration && route.provider === companyProvider(run) &&
+          route.model === (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND ? currentPluginEngineModel(run) : undefined));
         if (!matchesRoute(before) || (before && (before.closing || before.relay || !delegatedRunAllowed(before) || companyRouteChanging(before)))) {
           reportingHandshakes.delete(k);
           return {};
