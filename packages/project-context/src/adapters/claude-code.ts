@@ -173,7 +173,12 @@ function runClaude(
         reject(new Error('claude-code adapter: exited before reading the full prompt'));
         return;
       }
-      resolve(stdout.trim());
+      const output = stdout.trim();
+      if (!output) {
+        reject(new Error('claude-code adapter: no output'));
+        return;
+      }
+      resolve(output);
     });
 
     child.stdin.on('error', () => {});

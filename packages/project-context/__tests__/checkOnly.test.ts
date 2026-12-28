@@ -279,6 +279,38 @@ for (const command of commands) {
   }
 }
 
+for (const command of commands) {
+  test(`${command} keeps the knowledge when claude-code exits without output`, (t) => {
+    const { cwd, paths, run } = setupKnowledgeRepo(t);
+    const stub = 'claude-stub.cjs';
+    writeFileSync(path.join(cwd, stub), '#!/usr/bin/env node\nprocess.exit(0);\n', {
+      mode: 0o755,
+    });
+    const adapterCommand = process.platform === 'win32' ? `node ${stub}` : `./${stub}`;
+    writeFileSync(
+      paths.configPath,
+      `agent: claude-code\nagent_options:\n  command: ${adapterCommand}\n`,
+    );
+    const file = path.join(paths.modulesDir, 'math.md');
+    const { body, frontmatter } = readKnowledgeFile(file);
+    if (command === 'refresh') {
+      writeKnowledgeFile(file, { ...frontmatter, stale: true, stale_reason: 'Out of date' }, body);
+      writeManifest(paths.manifestPath, rebuildManifestFromDisk(paths));
+    }
+
+    const result = run(command);
+
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    const knowledge = readKnowledgeFile(file);
+    assert.equal(knowledge.body, body);
+    assert.equal(knowledge.frontmatter.stale, true);
+    assert.match(knowledge.frontmatter.stale_reason ?? '', /claude-code adapter: no output/);
+    assert.match(result.stdout, command === 'update' ? /staled: 1/ : /failed: 1/);
+    assert.equal(existsSync(paths.lockPath), false);
+  });
+}
+
 test('refresh releases its lock when initial logging throws', async (t) => {
   const { cwd, paths } = setupKnowledgeRepo(t);
   const error = new Error('refresh logging failed');
