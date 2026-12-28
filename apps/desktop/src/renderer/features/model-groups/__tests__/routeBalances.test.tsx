@@ -68,7 +68,7 @@ import { computeWeightedQuotaPool } from '@cindy/maker-shared/quota-pool-math';
 import { capacityGroupPoolKey } from '@cindy/maker-shared/subscription-capacity';
 
 import type { SourceOption } from '@/components/settings/ModelGroupsAutoRoutes';
-import { modelGroupCandidateKey, modelGroupSourceKey, type ModelGroupRoute, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../../shared/modelGroups';
+import { modelGroupCandidateKey, modelGroupSourceKey, type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupsConfig, type ModelGroupSource, type ModelGroupSourceRoute } from '../../../../shared/modelGroups';
 import type { SubscriptionAccountView, SubscriptionPoolView } from '../../../../shared/subscriptionAccounts';
 import { accountResetSoon, remoteAccountPoolKey, shareAccountLeftPercent } from '../providerAccountPools';
 import {
@@ -2928,6 +2928,111 @@ describe('credits left on spent OpenAI subscriptions', () => {
     expect(cell('broke').credits).toBeNull();
     expect(cell('held').credits).toBeNull();
     expect(cell('remote').credits).toBeUndefined();
+  });
+
+  it('keeps exhausted own remote OpenAI subscriptions solid only when an active source opts into credits with balance', () => {
+    const remoteProvider = { id: 'openai', name: 'OpenAI', auth: { method: 'oauth', native: 'codex' } } as ProviderView;
+    const names = () => ({
+      provider: remoteProvider,
+      modelName: 'sol',
+      sourceName: 'OpenAI',
+      sourceLabel: 'OpenAI',
+      location: 'studio',
+      known: true,
+      connected: true,
+    });
+    const remoteBase = { agentKind: 'codex', providerId: 'openai', model: 'sol', agentDeviceId: 'studio' } as const;
+    const remoteWithCredits = { ...remoteBase, allowCredits: true as const };
+    const remotePoolWithBalance = pool(spent('remote', { hasCredits: true, unlimited: false, balance: '250' }, { status: 'limited' }));
+    const remoteOptions: SourceOption[] = [{
+      key: modelGroupSourceKey({ providerId: 'openai', agentDeviceId: 'studio' }),
+      label: 'OpenAI · studio',
+      providerId: 'openai',
+      agentDeviceId: 'studio',
+      provider: remoteProvider,
+      remotePool: remotePoolWithBalance,
+      usable: true,
+    }];
+    const availability = {
+      candidate: (route: ModelGroupRoute, candidate: ModelGroupCandidate, context: { resolveAccount?: (account: SubscriptionAccountView) => SubscriptionAccountView }) =>
+        candidateStatus(route, candidate, remoteOptions, new Map(), t, true, context),
+      source: (source: ModelGroupSource, context: { resolveAccount?: (account: SubscriptionAccountView) => SubscriptionAccountView }) =>
+        wholeSourceStatus(remoteOptions, source, t, true, undefined, context),
+    };
+    const build = (userRoutes: ModelGroupRoute[], providerRoutes: RelationGraphInput['providerRoutes'], remotePool = remotePoolWithBalance) => buildRelationGraph({
+      userRoutes,
+      providerRoutes,
+      standalone: [],
+      pools: new Map(),
+      remotePools: new Map([['studio\u0000openai', remotePool]]),
+      shareQuota: new Map(),
+      providerGroups: {},
+      providerName: () => 'OpenAI',
+      providerIcon: () => null,
+      payAsYouGo: () => false,
+      decisions: [],
+      liveQuota: new Map(),
+      liveNames: new Map(),
+      onOpenRoute: () => {},
+      providerOpener: null,
+      namesOf: names,
+      availability,
+      t,
+      locale: 'en',
+    });
+
+    const shared = build([
+      { id: 'r-on', name: 'On', strategy: 'order', candidates: [remoteWithCredits] },
+      { id: 'r-off', name: 'Off', strategy: 'order', candidates: [remoteBase] },
+    ], []);
+    const sharedSource = shared.groups.flatMap(group => group.sources).find(node => node.candidate?.agentDeviceId === 'studio')!;
+    const sharedAccount = shared.accounts.find(node => node.id === 'account:studio\u0000openai\u0000remote')!;
+    const edge = (graph: typeof shared, from: string, to: string) => graph.edges.find(item => item.from === from && item.to === to);
+    expect(edge(shared, routeBalanceKey('r-on'), sharedSource.id)?.unavailable).toBeUndefined();
+    expect(edge(shared, sharedSource.id, sharedAccount.id)?.unavailable).toBeUndefined();
+    expect(edge(shared, routeBalanceKey('r-off'), sharedSource.id)?.unavailable).toMatch(/^modelGroups\.settings\.quotaReset/);
+    const weeklyReset = remotePoolWithBalance.accounts[0]!.usage!.codex!.buckets.codex!.secondary!.resetsAt!;
+    expect(shared.nextQuotaResetAtMs).toBe(weeklyReset * 1000);
+
+    const sourceRoute: ModelGroupSourceRoute = {
+      id: 'auto:openai-remote', name: 'OpenAI Remote', strategy: 'expiring', auto: true,
+      sources: [{ providerId: 'openai', agentDeviceId: 'studio', allowCredits: true }],
+    };
+    const childRoute: ModelGroupRoute = {
+      id: 'src:sol-remote', name: 'sol', strategy: 'expiring',
+      parent: { id: sourceRoute.id, name: sourceRoute.name, model: 'sol' },
+      candidates: [remoteWithCredits],
+    };
+    const byProvider = build([], [{ route: sourceRoute, children: [childRoute] }]);
+    const member = byProvider.groups.flatMap(group => group.sources).find(node => node.provider)!;
+    const providerAccount = byProvider.accounts.find(node => node.id === 'account:studio\u0000openai\u0000remote')!;
+    expect(edge(byProvider, routeBalanceKey(sourceRoute.id), member.id)?.unavailable).toBeUndefined();
+    expect(edge(byProvider, member.id, providerAccount.id)?.unavailable).toBeUndefined();
+
+    const optedOut = build([{ id: 'r-no-opt', name: 'NoOpt', strategy: 'order', candidates: [remoteBase] }], []);
+    const optedOutSource = optedOut.groups.flatMap(group => group.sources)[0]!;
+    const optedOutAccount = optedOut.accounts[0]!;
+    expect(edge(optedOut, routeBalanceKey('r-no-opt'), optedOutSource.id)?.unavailable).toMatch(/^modelGroups\.settings\.quotaReset/);
+    expect(edge(optedOut, optedOutSource.id, optedOutAccount.id)?.unavailable).toMatch(/^modelGroups\.settings\.quotaReset/);
+
+    const disabledOptIn = build([
+      { id: 'r-disabled', name: 'Disabled', strategy: 'order', candidates: [{ ...remoteWithCredits, off: true }] },
+      { id: 'r-no-opt', name: 'NoOpt', strategy: 'order', candidates: [remoteBase] },
+    ], []);
+    const disabledSource = disabledOptIn.groups.flatMap(group => group.sources)[0]!;
+    const disabledAccount = disabledOptIn.accounts[0]!;
+    expect(edge(disabledOptIn, routeBalanceKey('r-no-opt'), disabledSource.id)?.unavailable).toMatch(/^modelGroups\.settings\.quotaReset/);
+    expect(edge(disabledOptIn, disabledSource.id, disabledAccount.id)?.unavailable).toMatch(/^modelGroups\.settings\.quotaReset/);
+
+    const emptyCredits = build(
+      [{ id: 'r-empty', name: 'Empty', strategy: 'order', candidates: [remoteWithCredits] }],
+      [],
+      pool(spent('remote', { hasCredits: false, unlimited: false, balance: '0' }, { status: 'limited' })),
+    );
+    const emptySource = emptyCredits.groups.flatMap(group => group.sources)[0]!;
+    const emptyAccount = emptyCredits.accounts[0]!;
+    expect(edge(emptyCredits, routeBalanceKey('r-empty'), emptySource.id)?.unavailable).toMatch(/^modelGroups\.settings\.quotaReset/);
+    expect(edge(emptyCredits, emptySource.id, emptyAccount.id)?.unavailable).toMatch(/^modelGroups\.settings\.quotaReset/);
   });
 
   it('adds up only the credits of accounts a referenced model actually uses', () => {

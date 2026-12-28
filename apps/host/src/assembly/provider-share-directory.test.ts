@@ -766,6 +766,7 @@ async function setupDirectoryHostFixture(tc: TestContext) {
       catalog: () => ({ providers: [{ id: CLAUDE, models: { chat: [{ id: 'opus' }] } }] }),
       pluginEngines: {
         list: () => [],
+        listForAdmission: async () => [],
         remoteUse: { isPluginEngineOfferedToGuests: () => false },
         remoteModelAccess: createRemoteModelAccessStore({
           filePath: () => ownerScopedUserDataPath('remote-model-access.json'),

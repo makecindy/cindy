@@ -84,6 +84,52 @@ const payload: PreRunHookStdinPayload = {
 };
 
 describe('executePreRunHook', () => {
+  describe('UTF-8 output', () => {
+    async function capture(stdout: Buffer, stderr: Buffer, split: number, exitCode: number) {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      spawnOverride.fn = () => {
+        queueMicrotask(() => {
+          child.stdout.emit('data', stdout.subarray(0, split));
+          child.stderr.emit('data', stderr.subarray(0, split));
+          child.stdout.emit('data', stdout.subarray(split));
+          child.stderr.emit('data', stderr.subarray(split));
+          child.emit('close', exitCode);
+        });
+        return child as unknown as ReturnType<typeof import('node:child_process').spawn>;
+      };
+      try {
+        return await executePreRunHook({ command: 'cindy-node-script "fixture.cjs"', stdinPayload: payload });
+      } finally {
+        spawnOverride.fn = null;
+      }
+    }
+
+    it.each([1, 2, 3, 4, 5, 6])('keeps interleaved streams separate at byte %i', async split => {
+      const result = await capture(Buffer.from('中😀文'), Buffer.from('错🛠误'), split, 1);
+      expect(result).toMatchObject({
+        stdout: '中😀文', stderr: '错🛠误', stdoutTruncated: false, stderrTruncated: false, decision: 'block',
+      });
+      expect(formatPreRunHookFailure(result)).toContain('错🛠误');
+    });
+
+    it.each([0, 1])('counts original bytes for a recheck marker ending at the cap plus %i', async extra => {
+      const marker = '\nCINDY_RECHECK_PENDING=r1\n';
+      const prefix = '界' + 'x'.repeat(8192 + extra - Buffer.byteLength('界' + marker));
+      const result = await capture(Buffer.from(prefix + marker), Buffer.alloc(0), 1, 0);
+      expect(result.stdout).toBe(prefix + '\n');
+      expect(result.stdoutTruncated).toBe(false);
+      expect(result.recheckPending).toBe(extra ? undefined : true);
+    });
+
+    it('flushes incomplete sequences at close and applies the output cap to the final text', async () => {
+      const tail = Buffer.from([0xe4, 0xb8]);
+      const result = await capture(Buffer.concat([Buffer.alloc(8192, 120), tail]), tail, 1, 0);
+      expect(result).toMatchObject({
+        stdout: 'x'.repeat(8192), stdoutTruncated: true, stderr: '\uFFFD', stderrTruncated: false,
+      });
+    });
+  });
+
   it.each([0, 1, 2])('only successful exits can attest healthy checks (exit %s)', async (exitCode) => {
     const result = await executePreRunHook({
       command: `node -e "console.log('CINDY_PRECHECK_OK'); process.exit(${exitCode})"`,

@@ -421,10 +421,10 @@ function openPlain(file: string): Readable {
   return raw.pipe(z);
 }
 
-export async function copyNativeFile(source: string, target: string, check?: () => void): Promise<void> {
-  if (check || isZstdPath(source)) {
+export async function copyNativeFile(source: string, target: string, check?: () => void, options?: { pinned: boolean }): Promise<void> {
+  if (check || options?.pinned || isZstdPath(source)) {
     check?.();
-    return writeMigratedTranscript(openPlain(source), target, null, check);
+    return writeMigratedTranscript(openPlain(source), target, null, check, options);
   }
   await fsp.mkdir(path.dirname(target), { recursive: true });
   const temp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
@@ -486,8 +486,8 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
     },
     rolloutBuffer: null,
     writeRollout: (target) => rewriteHeader
-      ? writeMigratedTranscript(openPlain(loc.file), target, { agent: 'codex-provider', modelProvider }, ctx.assertCurrent)
-      : copyNativeFile(loc.file, target, ctx.assertCurrent),
+      ? writeMigratedTranscript(openPlain(loc.file), target, { agent: 'codex-provider', modelProvider }, ctx.assertCurrent, { pinned: !!ctx.pathFor })
+      : copyNativeFile(loc.file, target, ctx.assertCurrent, { pinned: !!ctx.pathFor }),
     rolloutFilename: filename,
     newCwd: session.cwd ?? '',
     title: session.title,
@@ -501,7 +501,7 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
     const rel = path.relative(loc.home, part.file).replace(/\.zst$/, '');
     const dest = path.join(desktopHome, rel);
     if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('unsafe Codex ancestor path');
-    if (!fs.existsSync(dest)) await copyNativeFile(part.file, resolvePath(dest), ctx.assertCurrent);
+    if (!fs.existsSync(dest)) await copyNativeFile(part.file, resolvePath(dest), ctx.assertCurrent, { pinned: !!ctx.pathFor });
   }
   return { sdkSessionId: loc.threadId, model: loc.model || undefined, tokensUsed: loc.tokensUsed };
 }

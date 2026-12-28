@@ -15,6 +15,7 @@ import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
 import { awakeNow, createSleepTimeoutGate, getPowerSleepTime } from '../sleepAware.js';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 
 export { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon } from './process-scope-paths.js';
 
@@ -529,6 +530,16 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     let aborted = false;
     let stdoutTruncated = false;
     let stderrTruncated = false;
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+    const appendStdout = (text: string) => {
+      if (stdout.length + text.length > OUTPUT_CAP) stdoutTruncated = true;
+      stdout = capAppendBase(stdout, text, OUTPUT_CAP);
+    };
+    const appendStderr = (text: string) => {
+      if (stderr.length + text.length > OUTPUT_CAP) stderrTruncated = true;
+      stderr = capAppendBase(stderr, text, OUTPUT_CAP);
+    };
     let settled = false;
     let killTree: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -545,6 +556,8 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       settled = true;
       cancelTimeout();
       input.signal?.removeEventListener('abort', onAbort);
+      appendStdout(stdoutDecoder.end());
+      appendStderr(stderrDecoder.end());
       const exitCode = partial.exitCode;
       const status = aborted
         ? 'aborted'
@@ -672,9 +685,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
 
       const child = 'child' in spawned ? spawned.child : spawned;
       child.stdout?.on('data', (chunk: Buffer) => {
-        const text = chunk.toString('utf8');
-        if (stdout.length + text.length > OUTPUT_CAP) stdoutTruncated = true;
-        stdout = capAppendBase(stdout, text, OUTPUT_CAP);
+        appendStdout(stdoutDecoder.write(chunk));
 
         const lines = chunk.toString('latin1').split('\n');
         for (const [index, part] of lines.entries()) {
@@ -691,9 +702,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         }
       });
       child.stderr?.on('data', (chunk: Buffer) => {
-        const text = chunk.toString('utf8');
-        if (stderr.length + text.length > OUTPUT_CAP) stderrTruncated = true;
-        stderr = capAppendBase(stderr, text, OUTPUT_CAP);
+        appendStderr(stderrDecoder.write(chunk));
       });
       const scoped = 'child' in spawned || !(nodeScript && process.versions.electron);
       const owner = ownProcess(spawned, { scoped });

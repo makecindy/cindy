@@ -46,7 +46,7 @@ import {
   type BotProfile,
 } from './botStore';
 import { useBotSettingsTarget } from './useBotSettingsTarget';
-import { capabilitiesWithModelChain, createBuddyModelSaveQueue, displayedModelChain, followsDefaultModel } from './botModelChainPatch';
+import { capabilitiesWithModelChain, createBuddyModelSaveQueue, displayedModelChain, followsDefaultModel, modelSelectionPatch } from './botModelChainPatch';
 import { BotRosterView } from './BotRosterView';
 import { BotAvatar } from './BotAvatar';
 import { isLiveBlackCatAvatar, LIVE_BLACK_CAT_AVATAR } from './botAvatarIdentity';
@@ -1091,8 +1091,8 @@ export function BotsHomeView() {
       async save(id, chain) {
         const bot = selectedBotRef.current;
         if (bot?.id !== id || !chain) return;
-        const capabilities = capabilitiesWithModelChain(bot.capabilities, chain);
-        if (capabilities) await updateBotProfile(id, { capabilities });
+        const next = capabilitiesWithModelChain(bot.capabilities, chain);
+        if (next) await updateBotProfile(id, { capabilities: modelSelectionPatch(bot.capabilities, next) });
       },
       onError: () => setCreateSessionError(true),
     });
