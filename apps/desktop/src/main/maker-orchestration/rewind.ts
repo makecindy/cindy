@@ -318,9 +318,10 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
     latestBoundary.consumed === 1 &&
     typeof latestBoundary.sourceUserClientId === 'string' &&
     latestBoundary.sourceUserClientId.length > 0;
+  const hasConsumedHiddenUser = latestBoundary.consumed === 1 && Boolean(earliestHiddenMainThreadUser);
   const outputStart = hasConsumedSourceReplay
     ? { createdAt: latestBoundary.createdAt, rowid: latestBoundary.rowid }
-    : latestBoundary.consumed === 1 && earliestHiddenMainThreadUser
+    : hasConsumedHiddenUser && earliestHiddenMainThreadUser
       ? { createdAt: earliestHiddenMainThreadUser.createdAt, rowid: earliestHiddenMainThreadUser.rowid }
       : null;
   if (outputStart) {
@@ -351,7 +352,7 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
     }
   }
 
-  if (agentKind === 'pi' && hasConsumedSourceReplay && liveSdkSessionId) {
+  if (agentKind === 'pi' && (hasConsumedSourceReplay || hasConsumedHiddenUser) && liveSdkSessionId) {
     const activeUserEntryIds = await readPiActiveBranchUserEntryIds(makerSession);
     if (activeUserEntryIds && activeUserEntryIds.length > 0) {
       const tailTurns = await loadTailUserTurns(sessionId, target);

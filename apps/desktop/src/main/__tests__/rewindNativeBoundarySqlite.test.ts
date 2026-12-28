@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
+import type { SessionTreeSnapshot } from '@cindy/maker-core';
 
 import type { DbClient } from '../localDb/client/DbClient';
 import { findPendingAgentHandoff, hasPendingMessageRewind } from '../localDb/agentHandoffPendingQueries.js';
@@ -42,7 +43,7 @@ type FakeSession = {
   isTurnRunning: () => boolean;
   commitRewindFiles: typeof commitRewindFilesMock;
   previewRewindFiles: ReturnType<typeof vi.fn>;
-  getSessionTree?: () => Promise<import('@cindy/maker-core').SessionTreeSnapshot>;
+  getSessionTree?: () => Promise<SessionTreeSnapshot>;
 };
 
 const fakeSession: FakeSession = {
@@ -1666,7 +1667,7 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
 
   it('pi: keeps native rollback when an accepted overflow source replay emitted no output and remains on active branch', async () => {
     fakeSession.agentKind = 'pi';
-    fakeSession.getSessionTree = vi.fn(async () => ({
+    fakeSession.getSessionTree = vi.fn(async (): Promise<SessionTreeSnapshot> => ({
       leafId: 'pi-entry-a3',
       activePathIds: ['pi-entry-u2-replay', 'pi-entry-empty-error', 'pi-entry-u3', 'pi-entry-a3'],
       roots: [
@@ -1756,7 +1757,7 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
 
   it('pi: still rebuilds when an outputless overflow source replay is absent from the active Pi branch', async () => {
     fakeSession.agentKind = 'pi';
-    fakeSession.getSessionTree = vi.fn(async () => ({
+    fakeSession.getSessionTree = vi.fn(async (): Promise<SessionTreeSnapshot> => ({
       leafId: 'pi-entry-a3',
       activePathIds: ['pi-entry-u3', 'pi-entry-a3'],
       roots: [
@@ -1819,5 +1820,179 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
     const pending = await findPendingAgentHandoff('sess-1');
     expect(pending).toContain('未进入新分支的溢出源消息');
     expect(pending).not.toContain('恢复后新发送的消息');
+  });
+
+  it.each(['agent_switch', 'context_rebuild'] as const)(
+    'pi: keeps native rollback when an unlinked outputless hidden turn after %s remains on active branch',
+    async (boundaryRole) => {
+      fakeSession.agentKind = 'pi';
+      fakeSession.getSessionTree = vi.fn(async (): Promise<SessionTreeSnapshot> => ({
+        leafId: 'pi-entry-a2',
+        activePathIds: ['pi-entry-hidden', 'pi-entry-empty-error', 'pi-entry-u2', 'pi-entry-a2'],
+        roots: [
+          {
+            id: 'pi-entry-hidden',
+            parentId: null,
+            kind: 'message',
+            role: 'user',
+            preview: '未关联 piEntryId 的自动重试',
+            children: [
+              {
+                id: 'pi-entry-empty-error',
+                parentId: 'pi-entry-hidden',
+                kind: 'message',
+                role: 'assistant',
+                preview: '',
+                children: [
+                  {
+                    id: 'pi-entry-u2',
+                    parentId: 'pi-entry-empty-error',
+                    kind: 'message',
+                    role: 'user',
+                    preview: '后续可见消息',
+                    children: [
+                      {
+                        id: 'pi-entry-a2',
+                        parentId: 'pi-entry-u2',
+                        kind: 'message',
+                        role: 'assistant',
+                        preview: '后续可见回复',
+                        children: [],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }));
+      insertSession({ agentKind: 'pi' });
+      txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+      insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '边界前历史' }) });
+      insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('边界前回复') });
+      insertMessage(
+        boundaryRole === 'agent_switch'
+          ? {
+              id: 'boundary-1',
+              role: 'agent_switch',
+              createdAt: 3000,
+              content: JSON.stringify({
+                fromAgentKind: 'cc',
+                toAgentKind: 'pi',
+                fromSdkSessionId: 'cc-old',
+                handoff: 'switch handoff',
+                consumed: true,
+              }),
+            }
+          : {
+              id: 'boundary-1',
+              role: 'context_rebuild',
+              createdAt: 3000,
+              rewindAt: 3000,
+              content: JSON.stringify({
+                reason: 'model-window-switch',
+                handoff: 'rebuild handoff',
+                consumed: true,
+              }),
+            },
+      );
+      insertMessage({
+        id: 'hidden-pi-unlinked',
+        role: 'user',
+        createdAt: 3500,
+        content: JSON.stringify({ text: '未关联 piEntryId 的自动重试', images: [{ path: '/tmp/unlinked.png' }], files: [] }),
+        agentMeta: JSON.stringify({ autoResume: true }),
+      });
+      insertMessage({
+        id: 'failed-empty-asst',
+        role: 'assistant',
+        createdAt: 3600,
+        content: '',
+        agentMeta: JSON.stringify({ failedSamplingAttempt: true }),
+      });
+      insertMessage({
+        id: 'u2',
+        role: 'user',
+        createdAt: 5000,
+        content: JSON.stringify({ text: '后续可见消息' }),
+        agentMeta: JSON.stringify({ piEntryId: 'pi-entry-u2' }),
+      });
+      insertMessage({ id: 'a2', role: 'assistant', createdAt: 6000, content: JSON.stringify('后续可见回复') });
+
+      await commitRewindAtMessage('sess-1', 'u2', { requireLatestUser: true, allowFileRestore: false });
+
+      expect(closeSessionMock).not.toHaveBeenCalled();
+      expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
+      expect(await findPendingAgentHandoff('sess-1')).toBeNull();
+    },
+  );
+
+  it('pi: still rebuilds when an unlinked outputless hidden turn after agent_switch is absent from active branch', async () => {
+    fakeSession.agentKind = 'pi';
+    fakeSession.getSessionTree = vi.fn(async (): Promise<SessionTreeSnapshot> => ({
+      leafId: 'pi-entry-a2',
+      activePathIds: ['pi-entry-u2', 'pi-entry-a2'],
+      roots: [
+        {
+          id: 'pi-entry-u2',
+          parentId: null,
+          kind: 'message',
+          role: 'user',
+          preview: '后续可见消息',
+          children: [
+            {
+              id: 'pi-entry-a2',
+              parentId: 'pi-entry-u2',
+              kind: 'message',
+              role: 'assistant',
+              preview: '后续可见回复',
+              children: [],
+            },
+          ],
+        },
+      ],
+    }));
+    insertSession({ agentKind: 'pi' });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+    insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '切换前历史' }) });
+    insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('切换前回复') });
+    insertMessage({
+      id: 'switch-1',
+      role: 'agent_switch',
+      createdAt: 3000,
+      content: JSON.stringify({
+        fromAgentKind: 'cc',
+        toAgentKind: 'pi',
+        fromSdkSessionId: 'cc-old',
+        handoff: 'switch handoff',
+        consumed: true,
+      }),
+    });
+    insertMessage({
+      id: 'hidden-pi-unlinked',
+      role: 'user',
+      createdAt: 3500,
+      content: JSON.stringify({ text: '未进入分支的自动重试' }),
+      agentMeta: JSON.stringify({ autoResume: true }),
+    });
+    insertMessage({
+      id: 'u2',
+      role: 'user',
+      createdAt: 5000,
+      content: JSON.stringify({ text: '后续可见消息' }),
+      agentMeta: JSON.stringify({ piEntryId: 'pi-entry-u2' }),
+    });
+    insertMessage({ id: 'a2', role: 'assistant', createdAt: 6000, content: JSON.stringify('后续可见回复') });
+
+    await commitRewindAtMessage('sess-1', 'u2', { requireLatestUser: true, allowFileRestore: false });
+
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+    const pending = await findPendingAgentHandoff('sess-1');
+    expect(pending).toContain('切换前历史');
+    expect(pending).not.toContain('后续可见消息');
   });
 });

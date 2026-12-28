@@ -107,7 +107,7 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
     }
   }
   let blockedByBoundary = false;
-  let needsPiSourceReplayTreeCheck = false;
+  let needsPiRetainedTurnTreeCheck = false;
   if (lastBoundaryIndex >= 0) {
     const boundary = before[lastBoundaryIndex]!;
     if (!isIntactParkedReturnBoundary(boundary)) {
@@ -127,8 +127,9 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
         boundary.boundaryConsumed === 1
           ? afterBoundary.findIndex(row => row.role === 'user' && isMainThreadUserRow(row))
           : -1;
+      const hasConsumedHiddenUser = hiddenUserIndex >= 0;
       const hasCompletedHiddenTurnAfter =
-        hiddenUserIndex >= 0 &&
+        hasConsumedHiddenUser &&
         afterBoundary.slice(hiddenUserIndex + 1).some(row => isNativeTurnOutputRow(row, liveSdkSessionId));
       const hasAcceptedPiHiddenTurnAfter =
         session.agentKind === 'pi' &&
@@ -140,8 +141,8 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
         !hasReplayedSourceTurnAfter &&
         !hasCompletedHiddenTurnAfter &&
         !hasAcceptedPiHiddenTurnAfter;
-      needsPiSourceReplayTreeCheck =
-        blockedByBoundary && session.agentKind === 'pi' && hasConsumedSourceReplay;
+      needsPiRetainedTurnTreeCheck =
+        blockedByBoundary && session.agentKind === 'pi' && (hasConsumedSourceReplay || hasConsumedHiddenUser);
     }
   }
   return {
@@ -149,13 +150,13 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
     before,
     tailTurnsToDrop: turns.length,
     blockedByBoundary,
-    needsPiSourceReplayTreeCheck,
+    needsPiRetainedTurnTreeCheck,
   };
 }
 
-function needsPiSourceReplayTreeCheck(db: Database.Database, session: Session, anchor: Anchor): boolean {
+function needsPiRetainedTurnTreeCheck(db: Database.Database, session: Session, anchor: Anchor): boolean {
   const inspection = inspectNativeBoundary(db, session, anchor);
-  return inspection.kind === 'ready' && inspection.needsPiSourceReplayTreeCheck;
+  return inspection.kind === 'ready' && inspection.needsPiRetainedTurnTreeCheck;
 }
 
 function nativePlan(
@@ -170,7 +171,7 @@ function nativePlan(
   if (
     inspection.blockedByBoundary &&
     !(
-      inspection.needsPiSourceReplayTreeCheck &&
+      inspection.needsPiRetainedTurnTreeCheck &&
       hasRetainedPiNativeUserBeforeTail(piActiveUserEntryIds, inspection.tailTurnsToDrop, anchor.agentMeta)
     )
   ) {
@@ -280,7 +281,7 @@ export function bindRewindCommitSource(ports: RewindSources) {
       original?.agentKind === 'pi' &&
       original.getStatus() === 'active' &&
       !original.isTurnRunning() &&
-      withDb(db => needsPiSourceReplayTreeCheck(db, original, anchor))
+      withDb(db => needsPiRetainedTurnTreeCheck(db, original, anchor))
     ) {
       piActiveUserEntryIds = await readPiActiveBranchUserEntryIds(original);
       assertWriter();

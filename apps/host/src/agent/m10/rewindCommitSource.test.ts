@@ -1045,6 +1045,57 @@ test('pi host native-only rewind refuses when an outputless overflow source repl
   assert.equal(f.sdk(), 'source-native');
 });
 
+for (const withConversation of [true, false] as const) {
+  test(`pi host rewind keeps native rollback when an unlinked outputless hidden turn after agent_switch is retained on active branch (withConversation=${withConversation})`, async t => {
+    const f = await codexOrPiBoundaryFixture(t, 'pi', 'agent_switch', {
+      withConversation,
+      hiddenTurnAfterBoundary: 'incomplete',
+      targetAgentMeta: { piEntryId: 'pi-entry-q1' },
+      sessionTree: piRetainedSourceTree,
+    });
+    await f.run('q1');
+    assert.equal(f.nativeCalls.length, 1);
+    assert.equal(f.nativeCalls[0]?.tailTurnsToDrop, 1);
+    assert.equal(f.closes(), 0);
+    assert.equal(f.sdk(), 'source-native');
+    assert.equal(f.markers().length, 0);
+  });
+}
+
+test('pi host native-only rewind refuses when an unlinked outputless hidden turn after agent_switch is absent from active branch', async t => {
+  const f = await codexOrPiBoundaryFixture(t, 'pi', 'agent_switch', {
+    withConversation: false,
+    hiddenTurnAfterBoundary: 'incomplete',
+    targetAgentMeta: { piEntryId: 'pi-entry-q1' },
+    sessionTree: {
+      leafId: 'pi-entry-a1',
+      activePathIds: ['pi-entry-q1', 'pi-entry-a1'],
+      roots: [
+        {
+          id: 'pi-entry-q1',
+          parentId: null,
+          kind: 'message',
+          role: 'user',
+          preview: '边界后首条消息',
+          children: [
+            {
+              id: 'pi-entry-a1',
+              parentId: 'pi-entry-q1',
+              kind: 'message',
+              role: 'assistant',
+              preview: '边界后首条回复',
+              children: [],
+            },
+          ],
+        },
+      ],
+    },
+  });
+  await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.equal(f.nativeCalls.length, 0);
+  assert.equal(f.sdk(), 'source-native');
+});
+
 test('claude-code rewinds a queued batch only after every message was confirmed', async t => {
   const batch = { queuedBatchHeadClientId: 'q1', origin: { kind: 'session' } };
   const f = await claudeFixture(t, [...claudeRows.slice(0, 2),
