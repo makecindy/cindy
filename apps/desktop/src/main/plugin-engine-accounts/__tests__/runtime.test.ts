@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { makerChatStore } from '../../../renderer/lib/makerChatStore.js';
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -12,6 +14,8 @@ import {
   AcpActionRequiredError,
   AgentStartupStoppedError,
   NATIVE_SUBSCRIPTION_ACCOUNT,
+  openAcpSession,
+  type AcpTransportClosed,
   type AgentEvent,
   type AgentSessionHandle,
   type BaseAgent,
@@ -4401,6 +4405,154 @@ describe('plugin engine account model snapshots', () => {
     } finally {
       h.onUsageRead = undefined;
       h.ownerKey = 'owner-a:1';
+    }
+  });
+});
+
+describe('plugin engine account wrapped native compaction', () => {
+  function createFakeAcpEngine() {
+    const lineListeners = new Set<(line: string) => void>();
+    const closeListeners = new Set<(info: AcpTransportClosed) => void>();
+    const send = (message: unknown) => {
+      const line = JSON.stringify(message);
+      for (const listener of [...lineListeners]) listener(line);
+    };
+    const prompts: Array<{ params: Record<string, unknown>; resolve: (value: unknown) => void }> = [];
+    const transport = {
+      write(line: string) {
+        const message = JSON.parse(line) as { id?: number; method?: string; params?: Record<string, unknown> };
+        if (typeof message.method !== 'string') return;
+        queueMicrotask(() => {
+          if (message.method === 'initialize') {
+            send({ jsonrpc: '2.0', id: message.id, result: {
+              protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } }, authMethods: [],
+            } });
+          } else if (message.method === 'session/prompt') {
+            prompts.push({
+              params: message.params ?? {},
+              resolve: (value) => send({ jsonrpc: '2.0', id: message.id, result: value }),
+            });
+          } else {
+            send({ jsonrpc: '2.0', id: message.id, result: {} });
+          }
+        });
+      },
+      onLine(listener: (line: string) => void) {
+        lineListeners.add(listener);
+        return () => lineListeners.delete(listener);
+      },
+      onClose(listener: (info: AcpTransportClosed) => void) {
+        closeListeners.add(listener);
+        return () => closeListeners.delete(listener);
+      },
+      async close() {},
+    };
+    return {
+      transport,
+      prompts,
+      update(update: Record<string, unknown>, sessionId: string) {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } });
+      },
+    };
+  }
+
+  it('forwards the saved current reading from the account-wrapped handle to the underlying compactSession', async () => {
+    await writePluginEngineBindings(ENGINE, ['task:account-reading'], A, PROVIDER);
+    const received: unknown[] = [];
+    const agent = withPluginEngineAccounts({
+      kind: 'acp',
+      async startSession() {
+        return {
+          id: 'native-account-reading',
+          model: 'test-model',
+          send: async () => undefined,
+          compactSession: async (_instructions?: string, beforeDispatch?: () => Promise<void>, reading?: unknown) => {
+            await beforeDispatch?.();
+            received.push(reading);
+            return { tokensBefore: 120_000, estimatedTokensAfter: 30_000 };
+          },
+          events: async function* () {},
+          close: async () => undefined,
+        } as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent);
+    const handle = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'account-reading', workingDir: '/w',
+    } as StartSessionOptions);
+    try {
+      const reading = { contextTokens: 120_000, contextWindow: 1_000_000 };
+      await expect(handle.compactSession!(undefined, undefined, reading))
+        .resolves.toEqual({ tokensBefore: 120_000, estimatedTokensAfter: 30_000 });
+      expect(received).toEqual([reading]);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('shows one manual compaction divider with 120k to 30k and updates the context reading to 30k', async () => {
+    const engine = createFakeAcpEngine();
+    await writePluginEngineBindings(ENGINE, ['task:wrapped-compact'], A, PROVIDER);
+    const agent = withPluginEngineAccounts({
+      kind: 'acp',
+      async startSession() {
+        const session = await openAcpSession({
+          transport: engine.transport,
+          cwd: '/w',
+          clientInfo: { name: 'cindy', version: 'test' },
+          resumeSessionId: 'old-1',
+          initialContextWatermark: { peakContextTokens: 200_000, contextWindow: 1_000_000, briefingRefreshPending: false },
+        });
+        return session as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent);
+    const sessionId = 'wrapped-compact';
+    const handle = await agent.startSession({ providerId: PROVIDER, sessionId, workingDir: '/w' } as StartSessionOptions);
+    const events: AgentEvent[] = [];
+    const pump = (async () => { for await (const event of handle.events()) events.push(event); })();
+    try {
+      const compaction = handle.compactSession!(undefined, undefined, { contextTokens: 120_000, contextWindow: 1_000_000 });
+      engine.update({
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [{ name: 'compact', description: 'Compact the conversation now' }],
+      }, 'old-1');
+      await vi.waitFor(() => expect(engine.prompts).toHaveLength(1));
+      engine.update({ sessionUpdate: 'usage_update', used: 30_000, size: 1_000_000 }, 'old-1');
+      engine.prompts[0]!.resolve({ stopReason: 'end_turn' });
+      await expect(compaction).resolves.toEqual({ tokensBefore: 120_000, estimatedTokensAfter: 30_000 });
+      await vi.waitFor(() => expect(events.filter(event =>
+        event.type === 'compact_boundary'
+        || (event.type === 'status' && (event.data as { status?: unknown }).status === 'Done'))).toHaveLength(2));
+      const compactEvents = events.filter(event =>
+        event.type === 'compact_boundary'
+        || (event.type === 'status' && ((event.data as { manualCompact?: unknown }).manualCompact === true
+          || (event.data as { status?: unknown }).status === 'Done')));
+      expect(compactEvents.map(({ type, data }) => ({ type, data }))).toEqual([
+        { type: 'status', data: {
+          status: 'Compacting context…', isRunning: true, manualCompact: true, contextTokens: 120_000, contextWindow: 1_000_000,
+        } },
+        { type: 'compact_boundary', data: {
+          boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual', preTokens: 120_000, postTokens: 30_000,
+        } },
+        { type: 'status', data: { status: 'Done', isRunning: false, contextTokens: 30_000, contextWindow: 1_000_000 } },
+      ]);
+      for (const event of compactEvents) {
+        if (event.type === 'status' && event.turnScope === 'background') {
+          makerChatStore.__applyBackgroundStatusForTest(sessionId, event.data as Record<string, unknown>);
+        } else {
+          makerChatStore.__applyStreamEventForTest(sessionId, { sessionId, ...event } as Parameters<typeof makerChatStore.__applyStreamEventForTest>[1]);
+        }
+      }
+      const state = makerChatStore.getSnapshot(sessionId);
+      const dividers = state.messages.filter(message => message.systemCardType === 'compact');
+      expect(dividers).toHaveLength(1);
+      expect(dividers[0]!.systemCardData).toMatchObject({ trigger: 'manual', preTokens: 120_000, postTokens: 30_000 });
+      expect(state.messages.filter(message => message.systemCardType === 'context-rebuild')).toHaveLength(0);
+      expect(state.agentStatus).toMatchObject({ contextTokens: 30_000, contextWindow: 1_000_000, isRunning: false });
+      expect(formatCompactTokens(120_000)).toBe('120.0k');
+      expect(formatCompactTokens(30_000)).toBe('30.0k');
+    } finally {
+      await handle.close();
+      await pump;
     }
   });
 });
