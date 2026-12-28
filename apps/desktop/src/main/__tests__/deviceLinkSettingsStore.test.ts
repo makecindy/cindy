@@ -343,4 +343,48 @@ describe('writeDeviceLinkSetting', () => {
     await expect(setDeviceControlEnabled('dev-1', true)).resolves.toEqual([]);
     expect(readDeviceLinkSettings().disabledControlDeviceIds).toEqual([]);
   });
+
+  it.each([
+    { initial: [] as string[], first: false, expected: [] as string[] },
+    { initial: ['dev-1'], first: true, expected: ['dev-1'] },
+  ])('首次切换未落盘时立刻反向切换,以第二次操作为准: first=$first', async ({ initial, first, expected }) => {
+    h.seed(SETTINGS_PATH, JSON.stringify({ disabledControlDeviceIds: initial }));
+    const { readDeviceLinkSettings, setDeviceControlEnabled } = await load();
+
+    const firstWrite = setDeviceControlEnabled('dev-1', first);
+    const secondWrite = setDeviceControlEnabled('dev-1', !first);
+    expect(readDeviceLinkSettings().disabledControlDeviceIds).toEqual(initial);
+
+    await expect(firstWrite).resolves.toEqual(first ? [] : ['dev-1']);
+    await expect(secondWrite).resolves.toEqual(expected);
+    expect(readDeviceLinkSettings().disabledControlDeviceIds).toEqual(expected);
+  });
+
+  it('多台设备交错切换时各自保留最后一次操作', async () => {
+    const { readDeviceLinkSettings, setDeviceControlEnabled } = await load();
+
+    const writes = [
+      setDeviceControlEnabled('dev-1', false),
+      setDeviceControlEnabled('dev-2', false),
+      setDeviceControlEnabled('dev-1', true),
+    ];
+    await Promise.all(writes);
+
+    expect(readDeviceLinkSettings().disabledControlDeviceIds).toEqual(['dev-2']);
+  });
+
+  it('首次写入失败后仍执行第二次操作,且后续无变化的切换不再写盘', async () => {
+    const { readDeviceLinkSettings, setDeviceControlEnabled } = await load();
+    h.renameSync.mockImplementationOnce(() => { throw new Error('EIO'); });
+
+    const firstWrite = setDeviceControlEnabled('dev-1', false);
+    const secondWrite = setDeviceControlEnabled('dev-1', true);
+    await expect(firstWrite).rejects.toThrow('EIO');
+    await expect(secondWrite).resolves.toEqual([]);
+    expect(readDeviceLinkSettings().disabledControlDeviceIds).toEqual([]);
+
+    h.renameSync.mockClear();
+    await expect(setDeviceControlEnabled('dev-1', true)).resolves.toEqual([]);
+    expect(h.renameSync).not.toHaveBeenCalled();
+  });
 });

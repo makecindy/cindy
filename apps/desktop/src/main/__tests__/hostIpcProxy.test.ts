@@ -1580,3 +1580,73 @@ it('negotiates nav-index v2 when the Host offers it and keeps the old contract o
   await expect(legacy.proxy().invoke(v1, ['s1'])).resolves.toEqual(v1Result);
   expect(legacy.host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(v1));
 });
+
+it('keeps GitHub release sign-in in Desktop while forwarding install, check and update to Host', async () => {
+  const installEntry = findHostIpcEntry('ghosts:install-github-release')!;
+  const releaseEntry = findHostIpcEntry('ghosts:github-release')!;
+  const owner = { dataOwnerId: 'owner-1', ownerGeneration: 1, canEnterApp: true };
+  const controller = new AbortController();
+  const stream = { id: 'stream-gh', instance: 'host-a', owner, signal: controller.signal };
+  const ipc: Array<{ channel: string; contract: string | null; args: unknown[] }> = [];
+  const currentRelease = { status: 'current', release: { version: '1.0.0', assetId: 1, sha256: 'a'.repeat(64), size: 100, prerelease: false } };
+  const replies = [
+    currentRelease,
+    { status: 'installed', instanceId: 'local:demo', version: '1.0.0' },
+  ];
+  const proxy = createHostIpcProxy({
+    baseUrl: 'http://127.0.0.1:1', token: 'tok', instanceId: stream.instance,
+    readOwner: () => owner, applyAuthState() {}, modelConnection: () => stream,
+    fetch: async (url, init) => {
+      const pathname = new URL(String(url)).pathname;
+      if (pathname === '/control/ipc-manifest') {
+        return Response.json({
+          protocol: 1, instanceId: stream.instance,
+          entries: [installEntry, releaseEntry].map((entry) => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })),
+        });
+      }
+      if (pathname.endsWith('document-lifetime')) {
+        return Response.json({ ok: true, result: 'ticket' });
+      }
+      const channel = decodeURIComponent(pathname.slice('/api/ipc/'.length));
+      const body = JSON.parse(String(init?.body ?? '{}')) as { args?: unknown[] };
+      ipc.push({ channel, contract: new Headers(init?.headers).get(HOST_IPC_CONTRACT_HEADER), args: body.args ?? [] });
+      return Response.json({ ok: true, result: replies.shift() });
+    },
+  });
+  const handles = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+  const openGithubSignIn = vi.fn(() => true);
+  const refuse = () => { throw new Error('unexpected sender tier'); };
+  registerHostIpcProxies({
+    ipcMain: { removeHandler: (ch) => { handles.delete(ch); }, handle: (ch, fn) => { handles.set(ch, fn as never); } },
+    proxy,
+    entries: [installEntry, releaseEntry],
+    openGithubSignIn,
+    admit: {
+      'trusted-app-renderer': (event) => { if (!(event as { trusted?: boolean }).trusted) throw new Error('untrusted'); },
+      'trusted-main-shell-renderer': refuse,
+      'trusted-main-window-main-frame': refuse,
+    },
+  });
+
+  try {
+    const sender = Object.assign(new EventEmitter(), { id: 7 });
+    await expect(handles.get(installEntry.channel)!({ sender, trusted: false }, 'sign-in')).rejects.toThrow('untrusted');
+    await expect(handles.get(releaseEntry.channel)!({ sender, trusted: false }, 'sign-in', 'local:demo')).rejects.toThrow('untrusted');
+    expect(openGithubSignIn).not.toHaveBeenCalled();
+
+    await expect(handles.get(installEntry.channel)!({ sender, trusted: true }, 'sign-in')).resolves.toBe(true);
+    await expect(handles.get(releaseEntry.channel)!({ sender, trusted: true }, 'sign-in', 'local:demo')).resolves.toBe(true);
+    expect(openGithubSignIn).toHaveBeenCalledTimes(2);
+    expect(ipc).toHaveLength(0);
+
+    await expect(handles.get(releaseEntry.channel)!({ sender, trusted: true }, 'check', 'local:demo')).resolves.toEqual(currentRelease);
+    await expect(handles.get(installEntry.channel)!({ sender, trusted: true }, 'install', 'https://github.com/acme/demo', 'install:11111111-1111-1111-1111-111111111111'))
+      .resolves.toEqual({ status: 'installed', instanceId: 'local:demo', version: '1.0.0' });
+    expect(ipc.map(call => ({ channel: call.channel, contract: call.contract }))).toEqual([
+      { channel: releaseEntry.channel, contract: hostIpcFingerprint(releaseEntry) },
+      { channel: installEntry.channel, contract: hostIpcFingerprint(installEntry) },
+    ]);
+  } finally {
+    controller.abort();
+  }
+});

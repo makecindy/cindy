@@ -5,7 +5,10 @@ import * as path from 'node:path';
 import { Readable } from 'node:stream';
 
 import { isSvgPreviewUrl } from '../shared/svgPreviewUrl';
+import { isVideoCoverUrl } from '../shared/videoCoverUrl';
 import { svgPreviewResponder } from './cindy-media/svgPreview.desktop';
+import { videoCoverResponse } from './cindy-media/videoCover';
+import { loadVideoCover } from './cindy-media/videoCover.desktop';
 import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from './filePathPolicy';
 import { createLogger } from './logger';
 import { resolveRealpathWithPercentFallback } from './percentEncodedPathCore.js';
@@ -145,6 +148,10 @@ export function registerLocalFileProtocolHandler(svgPreviews = svgPreviewRespond
 
       if (ext === '.svg' && isSvgPreviewUrl(request.url)) {
         return await svgPreviews.fromFile(realPath, `${stat.mtimeMs}:${stat.size}`);
+      }
+
+      if (isVideoCoverUrl(request.url)) {
+        return await videoCoverResponse(() => loadVideoCover(realPath));
       }
 
       const mime = MIME_BY_EXT[ext] ?? 'application/octet-stream';

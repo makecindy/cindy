@@ -37,6 +37,7 @@ import type {
 } from './types/common.js';
 import type {
   Capabilities,
+  ManualCompactReading,
   ManualCompactResult,
   NavigateSessionTreeOptions,
   NavigateSessionTreeResult,
@@ -993,7 +994,7 @@ export class Session {
         const cancelled = finishCancelledBeforeDispatch();
         if (cancelled !== null) return cancelled;
       }
-      if (
+      while (
         this.pendingMcpSyncGeneration !== null
         && this.pendingMcpSyncGeneration > this.appliedMcpSyncGeneration
       ) {
@@ -2000,6 +2001,10 @@ export class Session {
 
   get stablePermissionModeState(): PermissionModeState | null {
     if (this.status !== 'active' || this.terminationStarted) return null;
+    return this.settledPermissionModeState;
+  }
+
+  private get settledPermissionModeState(): PermissionModeState | null {
     if (
       this.permissionModeChangesInFlight > 0 ||
       this.externalPermissionModeChangesInFlight > 0
@@ -2010,7 +2015,19 @@ export class Session {
   }
 
   get stablePlanModeState(): { enabled: boolean; generation: number } | null {
-    if (this.status !== 'active' || this.terminationStarted || this.planModeChangesInFlight > 0) return null;
+    if (this.status !== 'active' || this.terminationStarted) return null;
+    return this.settledPlanModeState;
+  }
+
+  get stoppingDeliveryState() {
+    if (!this.terminationStarted && this.status !== 'aborting') return null;
+    const permission = this.settledPermissionModeState;
+    const plan = this.settledPlanModeState;
+    return permission && plan ? { permission, plan } : null;
+  }
+
+  private get settledPlanModeState(): { enabled: boolean; generation: number } | null {
+    if (this.planModeChangesInFlight > 0) return null;
     const enabled = this.capabilities.planMode?.supported
       ? (this.handle.getExecutionPlanMode ? this.handle.getExecutionPlanMode() : this.getPlanMode())
       : false;
@@ -2268,7 +2285,7 @@ export class Session {
     return this.handle.exportSessionHtml(outputPath);
   }
 
-  async compactSession(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult> {
+  async compactSession(instructions?: string, beforeDispatch?: () => Promise<void>, reading?: ManualCompactReading): Promise<ManualCompactResult> {
     this.ensureActive();
     if (this.agentKind === 'codex' && (this.sendReservation !== null || this.hostTurnLeases.size > 0)) {
       throw new Error('Cannot compact while a Codex send is reserved');
@@ -2283,13 +2300,13 @@ export class Session {
       throw new NotSupportedError('manualCompact', { supported: false, reason: 'not-implemented' });
     }
     if (this.agentKind === 'acp' && this.isTurnRunning()) throw this.createSessionRunningError();
-    if (this.agentKind === 'codex') {
+    if (this.agentKind === 'codex' || this.agentKind === 'pi') {
       if (this.isTurnRunning() || this.hasUnsettledTurn()) {
         throw this.createSessionRunningError();
       }
-      this.cancelAbortRecovery();
+      if (this.agentKind === 'codex') this.cancelAbortRecovery();
     }
-    return this.handle.compactSession(instructions, beforeDispatch);
+    return this.handle.compactSession(instructions, beforeDispatch, reading);
   }
 
   async getSessionTree(): Promise<SessionTreeSnapshot> {
@@ -3282,7 +3299,11 @@ export class Session {
         message: `Repeated tool calls (${verdict.count}) indicate a tool loop; this turn was interrupted. You can send the next message to continue.`,
         isTerminal: true,
         reason: 'tool_use_loop_detected',
-        toolLoop: { kind: verdict.reason, count: verdict.count },
+        toolLoop: {
+          kind: verdict.reason,
+          count: verdict.count,
+          ...(verdict.invalidArgs ? { invalidArgs: verdict.invalidArgs } : {}),
+        },
       },
       source: this.eventSource,
     });

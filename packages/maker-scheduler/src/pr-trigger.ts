@@ -7,6 +7,11 @@ export interface SchedulePrTrigger { url: string; change: PrChange }
 const githubPr = /^https:\/\/github\.com\/([a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100})\/pull\/([1-9]\d*)\/?$/i;
 const gitlabMr = /^https:\/\/([a-z\d](?:[a-z\d.-]*[a-z\d])?)\/((?:[a-z\d_.-]+\/)+[a-z\d_.-]+)\/-\/merge_requests\/([1-9]\d*)\/?$/i;
 
+export function timedRoundReadsPrStatus(schedule: { prTrigger?: SchedulePrTrigger | null; preRunHook?: unknown }): boolean {
+  const trigger = schedule.prTrigger;
+  return !!trigger && (isGitlabMrTriggerUrl(trigger.url) || trigger.change !== 'any' || !schedule.preRunHook);
+}
+
 export function isGitlabMrTriggerUrl(url: string | undefined): boolean {
   if (typeof url !== 'string' || url.length > 2048) return false;
   const match = gitlabMr.exec(url.trim());

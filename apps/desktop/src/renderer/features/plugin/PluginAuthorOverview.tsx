@@ -260,9 +260,12 @@ export function PluginAuthorOverview({ pluginId, publishedAt, version, refresh, 
           return <div key={review.id} className={`flex flex-col items-start text-[var(--text-secondary)] ${view.expanded ? 'gap-2 pt-4' : 'gap-1 pt-3'}`}>
             <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-1 text-12 text-[var(--text-tertiary)]">
               {review.isMine ? <span className="text-[var(--text-secondary)]">{t('settings.ghosts.reviews.mine')}</span> : null}
-              <span className="flex gap-0.5 text-[var(--text-secondary)]" role="img"
+              <span className="flex shrink-0 gap-0.5" role="img"
+                data-five-stars={review.stars === 5 || undefined}
                 aria-label={t('settings.ghosts.reviews.stars', { count: review.stars })}>
-                {[1, 2, 3, 4, 5].map(n => <Star key={n} size={13} fill={n <= review.stars ? 'currentColor' : 'none'} aria-hidden />)}
+                {[1, 2, 3, 4, 5].map(n => <span key={n} className="plugin-review-glyph" data-filled={n <= review.stars || undefined}>
+                  <Star className="plugin-review-star-icon" size={13} fill={n <= review.stars ? 'currentColor' : 'none'} strokeWidth={1.7} aria-hidden="true" />
+                </span>)}
               </span>
               <span className="break-all">v{review.version}</span>
               <time className="ms-auto" dateTime={review.updatedAt}>{new Date(review.updatedAt).toLocaleDateString(i18n.language)}</time>

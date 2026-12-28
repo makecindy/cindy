@@ -25,6 +25,7 @@ import { DOCUMENT_LIFETIME_CONTROL } from '../../desktop/src/main/maker-ipc/writ
 import { isHostPreferencePush } from '../../desktop/src/main/hostPluginPushDelivery.js';
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
 import { HOST_START_FAILURE_REASONS } from '../../desktop/src/shared/hostStartFailure.ts';
+import { hostRemoteTargetCapability } from '../../desktop/src/shared/hostRemoteTargets.ts';
 import { HOST_IM_STATUS_INVALIDATED, isNativeImBindingChannel } from '../../desktop/src/shared/imClientControl.ts';
 import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
@@ -55,15 +56,17 @@ import {
   validateCaptureTrafficStreams,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-shared/host-ipc-registry';
-import { wallpaperUploadLimit } from './assembly/appearanceUpload.ts';
+import { desktopUploadLimit } from './assembly/appearanceUpload.ts';
 import { readControlStopIntent } from './agent/hostStopCore.ts';
 import { runHostRequest } from './agent/profile-hold.ts';
+import { webRosterEvent } from './plugins/web-roster.ts';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
 const HOST_SERVER_KEEP_ALIVE_TIMEOUT_MS = 65_000;
 const HOST_SERVER_HEADERS_TIMEOUT_MS = 70_000;
 const SHUTDOWN_REQUEST_GRACE_MS = 5_000;
+const STOP_WHEN_IDLE_WAIT_MS = 30_000;
 const NATIVE_SKILL_UNINSTALL_PATH = HOST_IPC_PATH_PREFIX + encodeURIComponent('skillhub:uninstall');
 const CREDENTIAL_SWITCH_PUSH_CHANNELS = new Set([
   'maker:session-credential-switch-applied',
@@ -374,9 +377,27 @@ export function createHostServer(input) {
   let ownerDrainGeneration = 0;
   let activeRequests = 0;
   let finishRequestDrain;
+  const waitingStops = new Set();
+  const settleWaitingStops = () => {
+    if (activeRequests > waitingStops.size) return;
+    for (const settle of [...waitingStops]) settle(true);
+  };
+  const otherRequestsSettled = () => new Promise(resolve => {
+    const settle = idle => {
+      clearTimeout(timer);
+      waitingStops.delete(settle);
+      resolve(idle);
+    };
+    const timer = setTimeout(() => settle(false), STOP_WHEN_IDLE_WAIT_MS);
+    waitingStops.add(settle);
+    settleWaitingStops();
+  });
+  const tasksRunning = async () => deps.isCleanlySignedOutIdle?.() !== true
+    && (await deps.relaunchActivity?.blockingActivity())?.busy !== false;
   let stopFlight;
   const ownerRequests = new Set();
   const documentStreams = new Map();
+  let nativeEventStreams = 0;
   const retireStreams = () => { for (const stream of documentStreams.values()) stream.retire(); };
   let logoutFlight;
   let logoutGeneration = 0;
@@ -559,7 +580,8 @@ export function createHostServer(input) {
           ...(release && typeof release.region === 'string' && release.region ? { region: release.region } : {}),
           ready: health.runtime?.state === 'ready', remoteReady: health.remote?.status === 'online',
           clientHandoffReady: health.clientHandoffReady === true,
-          capabilities: ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync', ...(startupResume ? [HOST_STARTUP_RESUME_CAPABILITY] : [])] });
+          capabilities: ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync',
+            hostRemoteTargetCapability('device'), hostRemoteTargetCapability('share'), ...(startupResume ? [HOST_STARTUP_RESUME_CAPABILITY] : [])] });
         return;
       }
       if (request.method === 'POST' && url.pathname === HOST_IPC_MANIFEST_PATH) {
@@ -757,6 +779,12 @@ export function createHostServer(input) {
         }
         const intent = readControlStopIntent(body);
         if (!intent.ok) { send(response, 400, { error: intent.error }); return; }
+        if (body.whenIdle === true && !await otherRequestsSettled()) {
+          send(response, 409, { error: 'host_requests_active' }); return;
+        }
+        if (body.unlessBusy === true && await tasksRunning()) {
+          send(response, 409, { error: 'host_tasks_running' }); return;
+        }
         if (response.destroyed || response.closed) return;
         const claim = deps.claimStop(intent.intent);
         if (claim.status === 'conflict') { send(response, 409, { error: 'stop_intent_conflict' }); return; }
@@ -794,7 +822,7 @@ export function createHostServer(input) {
         return;
       }
 
-      const webRoot = typeof deps.webDir === 'function' ? deps.webDir() : deps.webDir;
+      const readWebRoot = () => (typeof deps.webDir === 'function' ? deps.webDir() : deps.webDir);
       if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/boot.js') {
         const bearer = isAuthorized(request.headers.authorization, deps.token);
         const cookieAuth = !bearer && deps.webAuth.accepts(request.headers.cookie);
@@ -807,7 +835,7 @@ export function createHostServer(input) {
           send(response, 403, { error: 'origin_not_allowed' });
           return;
         }
-        if (!webRoot) {
+        if (!readWebRoot()) {
           send(response, 404, { error: 'not_found' });
           return;
         }
@@ -820,23 +848,26 @@ export function createHostServer(input) {
         response.end(request.method === 'HEAD' ? undefined : serializeBootScript(deps));
         return;
       }
-      if (webRoot && (request.method === 'GET' || request.method === 'HEAD')
+      if ((request.method === 'GET' || request.method === 'HEAD')
         && (url.pathname === '/' || url.pathname === '/shim.js' || url.pathname.startsWith('/assets/'))) {
-        if (url.pathname === '/shim.js') {
-          if (!deps.shimPath || !fs.existsSync(deps.shimPath)) {
-            send(response, 404, { error: 'shim_missing' });
+        const webRoot = readWebRoot();
+        if (webRoot) {
+          if (url.pathname === '/shim.js') {
+            if (!deps.shimPath || !fs.existsSync(deps.shimPath)) {
+              send(response, 404, { error: 'shim_missing' });
+              return;
+            }
+            shimBuild ??= (deps.shimPrebuilt
+              ? fs.promises.readFile(deps.shimPath, 'utf8')
+              : buildWebShim(deps.shimPath)).catch(error => { shimBuild = undefined; throw error; });
+            const shim = await shimBuild;
+            response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            response.end(request.method === 'HEAD' ? undefined : shim);
             return;
           }
-          shimBuild ??= (deps.shimPrebuilt
-            ? fs.promises.readFile(deps.shimPath, 'utf8')
-            : buildWebShim(deps.shimPath)).catch(error => { shimBuild = undefined; throw error; });
-          const shim = await shimBuild;
-          response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
-          response.end(request.method === 'HEAD' ? undefined : shim);
+          serveWebApp(request, response, { ...deps, webDir: webRoot }, url.pathname);
           return;
         }
-        serveWebApp(request, response, { ...deps, webDir: webRoot }, url.pathname);
-        return;
       }
 
       if (request.method === 'POST' && url.pathname.startsWith('/api/')) {
@@ -852,8 +883,10 @@ export function createHostServer(input) {
         ) : undefined;
         const avatarEdit = (url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL)
           || url.pathname === hostIpcPath('maker:chat-server:manage')) && isTrustedNativeClient();
-        const body = await readJson(request, wallpaperUploadLimit(url.pathname, isTrustedNativeClient)
-          ?? (avatarEdit ? PROFILE_UPDATE_BODY_LIMIT : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096 : undefined));
+        const pluginAppCall = ['plugin-ui:views', 'plugin-ui:actions'].some(name => url.pathname === hostIpcPath(name)) && isTrustedNativeClient();
+        const body = await readJson(request, desktopUploadLimit(url.pathname, isTrustedNativeClient)
+          ?? (avatarEdit ? PROFILE_UPDATE_BODY_LIMIT : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096
+            : pluginAppCall ? 4 * 1024 * 1024 + 65536 : undefined));
         if (deletionControl && deps.isOwnerReady?.() === false &&
             body?.operation !== 'retire' && body?.operation !== 'release') {
           logPreAdmissionRefusal('deletion_admission', ownerRuntimeReason(deps.ownerUnavailableReason?.(), 'OWNER_NOT_READY'));
@@ -1071,7 +1104,8 @@ export function createHostServer(input) {
           }) : undefined;
         const regionalSlot = Symbol();
         const pendingRegional = new Map();
-        const writeEvent = (event, live = false) => {
+        const writeEvent = (hostEvent, live = false) => {
+          const event = native ? hostEvent : webRosterEvent(hostEvent);
           if (live && event[regionalSlot]) {
             const pending = pendingRegional.get(event[regionalSlot]);
             if (pending?.current()) {
@@ -1177,7 +1211,7 @@ export function createHostServer(input) {
           const written = response.write(`data: ${JSON.stringify({ type: 'host_prompt', channel: event.channel, payload: event.payload })}\n\n`);
           response.flush?.();
           return written || response.writableLength === 0 ||
-            (event.channel === 'ghosts:live-screen-view' && event.payload?.retire === true);
+            (event.channel === 'ghosts:live-screen-view' && event.payload?.retire === true) || event.channel === 'plugin-ui:action';
         };
         const pluginUiFrames = versioned && url.searchParams.get('pluginUi') === '1' && isTrustedNativeClient();
         const disconnectController = confirmationCaller && versioned && url.searchParams.get('confirmations') === '1'
@@ -1340,6 +1374,14 @@ export function createHostServer(input) {
           documentStreams.set(streamId, stream);
           response.once('close', disconnectStream);
         }
+        let countedNativeStream = native;
+        if (countedNativeStream) nativeEventStreams += 1;
+        const releaseNativeStream = () => {
+          if (!countedNativeStream) return;
+          countedNativeStream = false;
+          nativeEventStreams -= 1;
+        };
+        response.once('close', releaseNativeStream);
         const keepAlive = setInterval(() => {
           if (response.writableEnded) return;
           if (!isWebAuthorized(request, deps)) { onRevokeStream?.(); response.end(); return; }
@@ -1347,6 +1389,7 @@ export function createHostServer(input) {
         }, 15_000);
         const revoke = deps.webAuth.onRevoke(() => { onRevokeStream?.(); response.end(); });
         request.on('close', () => {
+          releaseNativeStream();
           onDisconnectStream?.();
           disconnectSearch?.();
           disconnectGitWatch?.();
@@ -1435,6 +1478,7 @@ export function createHostServer(input) {
     } finally {
       finishOwnerRequest?.();
       activeRequests--;
+      settleWaitingStops();
       if (!activeRequests) finishRequestDrain?.();
     }
   });
@@ -1504,7 +1548,8 @@ export function createHostServer(input) {
     unsubscribeSessions?.();
     unsubscribeWindowKey?.();
   });
-  return Object.assign(server, { stopAccepting, freezeOwnerRequests, pauseOwnerRequests, resumeOwnerRequests });
+  const hasNativeClient = () => nativeEventStreams > 0 || documentStreams.size > 0 || platformSockets.clients.size > 0;
+  return Object.assign(server, { stopAccepting, freezeOwnerRequests, pauseOwnerRequests, resumeOwnerRequests, hasNativeClient });
 }
 
 async function readJson(request, limit = 1024 * 1024) {

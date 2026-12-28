@@ -181,16 +181,21 @@ function renderPanelDrag(extra?: ReturnType<typeof createElement>) {
 }
 
 describe('拖拽收尾后整窗仍可点可滚', () => {
-  beforeEach(() => {
+  beforeEach(({ onTestFinished }) => {
     vi.useFakeTimers();
+    onTestFinished(() => {
+      try {
+        vi.runOnlyPendingTimers();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   afterEach(() => {
     try {
       cleanup();
-      vi.runOnlyPendingTimers();
     } finally {
-      vi.useRealTimers();
       document.body.removeAttribute('style');
       document.body.classList.remove('resizing-pane');
       document.documentElement.removeAttribute('style');
@@ -477,5 +482,84 @@ describe('拖拽收尾后整窗仍可点可滚', () => {
     } finally {
       view.unmount();
     }
+  });
+
+  it('长按等待期间窗口失焦或切后台，到点不再起拖', () => {
+    const view = renderPanelDrag();
+    try {
+      fireEvent.pointerDown(view.query('[data-panel-drag-root="chat-main"]'), {
+        button: 0,
+        pointerId: 5,
+        clientX: 200,
+        clientY: 300,
+      });
+      fireEvent(window, new Event('blur'));
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+      expect(getDragSurfaceOwnerCount()).toBe(0);
+
+      fireEvent.pointerDown(view.query('[data-panel-drag-root="chat-main"]'), {
+        button: 0,
+        pointerId: 6,
+        clientX: 200,
+        clientY: 300,
+      });
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      try {
+        fireEvent(document, new Event('visibilitychange'));
+      } finally {
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      }
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+      expect(getDragSurfaceOwnerCount()).toBe(0);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('长按等待期间其他 pointerId 的移动或松手不会误取消当前长按', () => {
+    const view = renderPanelDrag();
+    try {
+      fireEvent.pointerDown(view.query('[data-panel-drag-root="chat-main"]'), {
+        button: 0,
+        pointerId: 7,
+        clientX: 200,
+        clientY: 300,
+      });
+      fireEvent.pointerMove(document, { pointerId: 1, clientX: 280, clientY: 360, buttons: 1 });
+      fireEvent.pointerUp(document, { pointerId: 1, clientX: 280, clientY: 360 });
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      expect(getDragSurfaceOwnerCount()).toBe(1);
+      fireEvent.pointerUp(document, { pointerId: 7, clientX: 200, clientY: 300 });
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+      expect(getDragSurfaceOwnerCount()).toBe(0);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('拖拽松手后 100ms 内卸载组件，立即清理临时点击拦截监听', () => {
+    const view = renderPanelDrag();
+    try {
+      fireEvent.pointerDown(view.query('[data-handle-blank="right"]'), {
+        button: 0,
+        pointerId: 8,
+        clientX: 500,
+        clientY: 18,
+      });
+      fireEvent.pointerMove(document, { pointerId: 8, clientX: 460, clientY: 40, buttons: 1 });
+      fireEvent.pointerUp(document, { pointerId: 8, clientX: 460, clientY: 40 });
+    } finally {
+      view.unmount();
+    }
+    expect(fireEvent.click(window)).toBe(true);
   });
 });

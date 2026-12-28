@@ -93,9 +93,9 @@ describe('smart routing pre-send fallback', () => {
     });
     expect(getSessionRuntimeControlSnapshot(id).visitedRoutes).toContain(modelGroupCandidateKey(pi));
 
-    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const performCrossSwitch = vi.fn(async (_params: object) => ({ switched: true }));
     const ports: Parameters<typeof runModelGroupBeforeSend>[0] = {
-      readSession: async () => ({ ...agy, source: 'bot' }),
+      readSession: async () => ({ ...agy, source: 'bot', fastMode: true }),
       evaluateTurnRouting: (sessionId, current, turn) => evaluateModelGroupBeforeSend({
         readBinding: () => bindingsState.binding,
         config: () => config,
@@ -115,7 +115,36 @@ describe('smart routing pre-send fallback', () => {
 
     startSessionRuntimeFallbackTurn(id);
     await expect(runModelGroupBeforeSend(ports, id)).resolves.toMatchObject({ switched: true });
-    expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({ targetAgentKind: 'pi', model: pi.model }));
+    expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({ targetAgentKind: 'pi', model: pi.model, fastMode: false }));
+  });
+
+  it('keeps the speed as a preference when a group moves to another account of the same engine', async () => {
+    const id = 'group-engine-accounts';
+    const first = { agentKind: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-4-hydrogen' } as const;
+    const second = { ...first, providerId: 'acp-plugin:agy:agy~abcd1234' } as const;
+    const route: ModelGroupRoute = { id: 'accounts', name: 'Accounts', strategy: 'order', candidates: [first, second] };
+    const config: ModelGroupsConfig = { routes: [route] };
+    bindingsState.binding = { selection: { type: 'route', id: route.id }, pickedKey: modelGroupCandidateKey(first), at: 1_000 };
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    startSessionRuntimeFallbackTurn(id);
+    await expect(runModelGroupBeforeSend({
+      readSession: async () => ({ ...first, source: 'desktop', fastMode: true }),
+      evaluateTurnRouting: (sessionId, current, turn) => evaluateModelGroupBeforeSend({
+        readBinding: () => bindingsState.binding,
+        config: () => config,
+        candidateFacts: async () => [
+          { available: true, modelName: first.model, sourceName: 'A', windows: [{ usedPercent: 100, resetAtMs: 50_000, windowMs: 30_000 }] },
+          { available: true, modelName: second.model, sourceName: 'B', windows: [] },
+        ],
+        now: () => 2_000,
+      }, sessionId, current, turn),
+      commitRoutePick: vi.fn(),
+      applySameEngineRoute: vi.fn(async () => ({})),
+      performCrossSwitch,
+    }, id)).resolves.toMatchObject({ switched: true });
+    expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: second.providerId, fastMode: true, fastModeCarried: true,
+    }));
   });
 
   it('skips excludedCandidateKeys in evaluateModelGroupBeforeSend and retries next candidate when first switch fails', async () => {
