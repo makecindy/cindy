@@ -248,6 +248,29 @@ test('a request limited to a folder stays inside it, and sensitive folders are r
   assert.equal(state.requests.length, 0);
 });
 
+test('a sensitive folder that becomes a link while Host is running cannot be fetched from its new place', async t => {
+  const w = await setup(t);
+  const { phone, visitor, state } = await routed(t, w);
+  await assert.rejects(phone({ url: byPath(path.join(w.ssh, 'note.txt')), prepareOnly: true }), denied);
+  const open = [path.join(w.repo, 'note.txt'), path.join(w.plain, 'note.txt')];
+  for (const [index, folder] of [w.repo, w.plain].entries()) {
+    const moved = path.join(folder, 'moved');
+    fs.renameSync(w.ssh, moved);
+    fs.symlinkSync(moved, w.ssh, 'junction');
+    try {
+      const file = path.join(moved, 'note.txt');
+      for (const url of [byPath(file), byPath(file, 'xdt-audio'), `${byPath(file)}&baseDir=${encodeURIComponent(folder)}`])
+        for (const request of [{ url }, { url, prepareOnly: true }]) await assert.rejects(phone(request), denied, url);
+      await assert.rejects(visitor({ url: byPath(file), prepareOnly: true }), denied);
+      assert.equal(inline(await phone({ url: byPath(open[index]), prepareOnly: true })), 'note of ' + path.basename(folder));
+    } finally {
+      fs.unlinkSync(w.ssh);
+      fs.renameSync(moved, w.ssh);
+    }
+  }
+  assert.equal(state.requests.length, 0);
+});
+
 test('files that arrived for a task open, but not in another account', async t => {
   const w = await setup(t);
   const { phone, visitor, state } = await routed(t, w);
