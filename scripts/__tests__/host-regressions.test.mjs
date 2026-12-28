@@ -80,7 +80,7 @@ test('Host package tests use remaining build slots, release on failure and prese
   const [node, ...args] = scripts.test.split(' ');
   assert.equal(node, 'node');
   const local = { ...env, CI: '', GITHUB_ACTIONS: '', VITEST_WORKER_ID: '', TMPDIR: cwd, TEMP: cwd, TMP: cwd,
-    NODE_OPTIONS: `--require="${probe}"` };
+    NODE_OPTIONS: `--require=${JSON.stringify(probe)}` };
   const run = (extraEnv, ...flags) => {
     const result = spawnSync(process.execPath, [...args, ...flags], {
       cwd: host, env: { ...local, ...extraEnv }, encoding: 'utf8', timeout: 10000,
@@ -98,6 +98,29 @@ test('Host package tests use remaining build slots, release on failure and prese
   assert.deepEqual(run({}, '--', '--test-concurrency', '2'), expected('--test-concurrency=2'));
   assert.deepEqual(run({ CI: '1' }), expected());
   assert.deepEqual(readdirSync(lockDir), []);
+});
+
+test('nested Host release build checks reuse the parent test lease when every work slot is busy', async t => {
+  const cwd = fixture(t);
+  const lockDir = join(cwd, 'cindy-work-v1-' + (process.getuid?.() ?? 'local'));
+  const occupied = await acquireLocalWorkBudget({
+    lockDir, capacity: () => 14, interactive: true, env: {}, label: 'host-test', requested: 14,
+  });
+  t.after(() => occupied.release());
+  const host = resolve(dirname(runner), '..');
+  const result = spawnSync(process.execPath, [
+    '--import', './src/loaders/test-region.mjs',
+    '--import', 'tsx',
+    '--import', './src/loaders/register-raw.mjs',
+    '--test', 'src/release-region-markers.test.ts',
+  ], {
+    cwd: host,
+    env: { ...env, CI: '', GITHUB_ACTIONS: '', VITEST_WORKER_ID: '', TMPDIR: cwd, TEMP: cwd, TMP: cwd },
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(readdirSync(lockDir).length, 14);
 });
 
 test('Host shards cover each file in the real unsharded suite exactly once', t => {
