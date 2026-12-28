@@ -4,6 +4,7 @@ import { observeProgrammaticScroll } from './observeProgrammaticScroll';
 import { isEditableKeyboardTarget } from '@/lib/editableKeyboardTarget';
 import { collectTabbables } from '@/lib/focusTraversal';
 import { isPageTextAccessActive, subscribePageTextAccess } from '@/lib/pageTextAccess';
+import { createLogger } from '@/lib/logger';
 import { findViewportRange, MessageViewportGeometry } from './messageViewportGeometry';
 
 type Entry = { key: string; retain: boolean };
@@ -28,6 +29,9 @@ const OVERSCAN = 600;
 const UNMOUNT_HYSTERESIS = 64;
 const MAX_SYNC_RECONCILE_PASSES = 8;
 const MAX_CACHED_HEIGHT_SESSIONS = 12;
+const log = createLogger('MessageViewport');
+
+type ViewportBoundReason = 'SYNC_RECONCILE_LIMIT' | 'BOUNDARY_OSCILLATION_PINNED';
 
 const sessionHeightCache = new Map<string, Map<string, number>>();
 
@@ -70,6 +74,12 @@ export function useMessageViewport(options: Options) {
   const small = options.entries.length < (options.minimumEntries ?? 0);
   const latest = useRef(options);
   latest.current = options;
+  const loggedBoundReasons = useRef(new Set<ViewportBoundReason>());
+  const logViewportBound = (reason: ViewportBoundReason) => {
+    if (loggedBoundReasons.current.has(reason)) return;
+    loggedBoundReasons.current.add(reason);
+    log.warn('viewport reconcile bounded', { stage: 'viewport-reconcile', code: reason });
+  };
   const [heightCache] = useState(() => getSessionHeightCache(options.heightCacheKey, options.initialHeights));
   const heights = useRef(heightCache);
   const connectedNodes = useRef<{ root: HTMLElement; items: HTMLElement } | null>(null);
@@ -353,6 +363,7 @@ export function useMessageViewport(options: Options) {
         }
       }
       const activeSettle = continuingSync && syncSettle.current ? syncSettle.current : null;
+      let pinnedBoundary = false;
       const pinKey = (key: string) => {
         if (!stabilized.current) {
           stabilized.current = {
@@ -365,12 +376,14 @@ export function useMessageViewport(options: Options) {
           };
         }
         stabilized.current.keys.add(key);
+        pinnedBoundary = true;
       };
       if (activeSettle && activeSettle.passes > 0) {
         for (const key of activeSettle.removed) {
           if (next.has(key)) pinKey(key);
         }
       }
+      if (pinnedBoundary) logViewportBound('BOUNDARY_OSCILLATION_PINNED');
       measurement.current = { entries: current.entries, top: position,
         width: root.clientWidth, height: root.clientHeight, scrollHeight: root.scrollHeight,
         itemsWidth: items.clientWidth, itemsHeight: items.clientHeight,
@@ -411,6 +424,7 @@ export function useMessageViewport(options: Options) {
     if ((initial && !options.ownerPositionsEntry) || anchor) {
       const continuing = Boolean(anchor?.fromReconcile);
       if (continuing && syncSettle.current && syncSettle.current.passes >= MAX_SYNC_RECONCILE_PASSES) {
+        logViewportBound('SYNC_RECONCILE_LIMIT');
         syncSettle.current = null;
         measurement.current = null;
         scheduleViewportReconcile();

@@ -766,6 +766,8 @@ test('catalog wiring module stays dormant: no production importer, channel or ti
   const mine = [
     path.join('host', 'src', 'assembly', 'provider-share-catalog-wiring.ts'),
     path.join('host', 'src', 'agent', 'wave4', 'providerShareCatalogWiringCore.ts'),
+    path.join('host', 'src', 'assembly', 'provider-share-guest-joint.ts'),
+    path.join('host', 'src', 'agent', 'wave4', 'providerShareGuestJointCore.ts'),
   ];
   const users = ['host', 'desktop'].flatMap(app => fs.readdirSync(path.join(apps, app, 'src'), { recursive: true }).map(String)
     .map(file => path.join(app, 'src', file))

@@ -1,5 +1,5 @@
 import {
-  isPrivateCandidateAddress,
+  isPrivateCandidateAddress, isVirtualBridgeInterfaceName, isVpnCandidate,
   type DirectConnectBlocker,
   type PathPreference,
   type PeerPathMetrics,
@@ -37,6 +37,8 @@ export const RETURN_TO_RELAY_WAITS_MS = [30_000, 60_000, 120_000, 300_000, 600_0
 export const RETURN_TO_RELAY_RESET_MS = 120_000;
 export const RELAY_LEG_STABLE_MS = 30_000;
 export const DIRECT_STALL_RELAY_HOLD_MS = 30_000;
+export const DIRECT_STALL_RELAY_HOLD_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000] as const;
+export const DIRECT_STALL_STREAK_RESET_MS = 300_000;
 const RTT_SAMPLE_MIN_GAP_MS = 1_000;
 
 export function autoRelaySwitchMarginMs(relayRttMs: number): number {
@@ -75,8 +77,255 @@ export function isPathPreference(value: unknown): value is PathPreference {
 }
 
 export interface DirectAddress { address: string; port: number }
+export interface LocalInterfaceAddress {
+  address: string;
+  interfaceName?: string;
+  netmask?: string;
+}
+export interface LocalNetworkInfo {
+  interfaces?: readonly (LocalInterfaceAddress | string)[];
+  routes?: readonly string[];
+  hasRoute?: (address: string) => boolean;
+}
+
+interface ParsedSubnet { address: bigint; mask: bigint; v6: boolean }
+interface ParsedRoute { network: bigint; mask: bigint; v6: boolean }
+interface ParsedLocalNetwork {
+  subnets: ParsedSubnet[];
+  routes: ParsedRoute[];
+  checkRoute?: (address: string) => boolean;
+}
+
+function parseIPv4(value: string): bigint | null {
+  const parts = value.trim().split('.');
+  if (parts.length !== 4) return null;
+  let result = 0n;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const octet = Number(part);
+    if (octet > 255) return null;
+    result = (result << 8n) | BigInt(octet);
+  }
+  return result;
+}
+
+function parseIPv6(value: string): bigint | null {
+  let text = value.trim().toLowerCase();
+  if (!text.includes(':')) return null;
+  const zone = text.indexOf('%');
+  if (zone >= 0) text = text.slice(0, zone);
+  if (text.includes('.')) {
+    const lastColon = text.lastIndexOf(':');
+    if (lastColon < 0) return null;
+    const ipv4 = parseIPv4(text.slice(lastColon + 1));
+    if (ipv4 === null) return null;
+    text = `${text.slice(0, lastColon + 1)}${((ipv4 >> 16n) & 0xffffn).toString(16)}:${(ipv4 & 0xffffn).toString(16)}`;
+  }
+  let groups: string[];
+  const double = text.indexOf('::');
+  if (double >= 0) {
+    if (text.indexOf('::', double + 2) >= 0) return null;
+    const head = text.slice(0, double);
+    const tail = text.slice(double + 2);
+    const headParts = head ? head.split(':') : [];
+    const tailParts = tail ? tail.split(':') : [];
+    const missing = 8 - headParts.length - tailParts.length;
+    if (missing < 0) return null;
+    groups = [...headParts, ...Array.from({ length: missing }, () => '0'), ...tailParts];
+  } else {
+    groups = text.split(':');
+  }
+  if (groups.length !== 8) return null;
+  let result = 0n;
+  for (const group of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(group)) return null;
+    result = (result << 16n) | BigInt(parseInt(group, 16));
+  }
+  return result;
+}
+
+function parsePrefix(value: string): number | null {
+  const trimmed = value.trim().replace(/^\//, '');
+  if (!/^\d{1,3}$/.test(trimmed)) return null;
+  return Number(trimmed);
+}
+
+function ipv4Mask(prefix: number): bigint | null {
+  if (!Number.isInteger(prefix) || prefix < 1 || prefix > 32) return null;
+  return (0xffffffffn << BigInt(32 - prefix)) & 0xffffffffn;
+}
+
+function ipv6Mask(prefix: number): bigint | null {
+  if (!Number.isInteger(prefix) || prefix < 1 || prefix > 128) return null;
+  return ((1n << 128n) - 1n) ^ ((1n << BigInt(128 - prefix)) - 1n);
+}
+
+function parseSubnetMask(raw: string, v6: boolean): bigint | null {
+  const trimmed = raw.trim();
+  if (/^\/?\d{1,3}$/.test(trimmed)) {
+    const prefix = Number(trimmed.replace('/', ''));
+    return v6 ? ipv6Mask(prefix) : ipv4Mask(prefix);
+  }
+  const mask = v6 ? parseIPv6(trimmed) : parseIPv4(trimmed);
+  return mask === null || mask === 0n ? null : mask;
+}
+
+function parseLocalSubnet(item: LocalInterfaceAddress | string): ParsedSubnet | null {
+  if (!item || typeof item !== 'object' || typeof item.address !== 'string' || typeof item.netmask !== 'string') return null;
+  const interfaceName = typeof item.interfaceName === 'string' ? item.interfaceName : '';
+  if (interfaceName && isVirtualBridgeInterfaceName(interfaceName)) return null;
+  const v6 = item.address.includes(':');
+  const address = v6 ? parseIPv6(item.address) : parseIPv4(item.address);
+  if (address === null) return null;
+  const mask = parseSubnetMask(item.netmask, v6);
+  if (mask === null) return null;
+  return { address, mask, v6 };
+}
+
+function parseRoute(value: string): ParsedRoute | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  const slash = trimmed.lastIndexOf('/');
+  const addressText = slash >= 0 ? trimmed.slice(0, slash) : trimmed;
+  const v6 = addressText.includes(':');
+  const address = v6 ? parseIPv6(addressText) : parseIPv4(addressText);
+  if (address === null) return null;
+  const prefix = slash >= 0 ? parsePrefix(trimmed.slice(slash + 1)) : (v6 ? 128 : 32);
+  if (prefix === null) return null;
+  const mask = v6 ? ipv6Mask(prefix) : ipv4Mask(prefix);
+  if (mask === null) return null;
+  return { network: address & mask, mask, v6 };
+}
+
+function parseLocalNetwork(input?: LocalNetworkInfo): ParsedLocalNetwork | null {
+  if (!input) return null;
+  const rawInterfaces = Array.isArray(input.interfaces) ? input.interfaces : [];
+  const rawRoutes = Array.isArray(input.routes) ? input.routes : [];
+  const checkRoute = typeof input.hasRoute === 'function' ? input.hasRoute : undefined;
+  const subnets = rawInterfaces.map(parseLocalSubnet).filter((item): item is ParsedSubnet => item !== null);
+  const parsedRoutes = rawRoutes.map(parseRoute).filter((item): item is ParsedRoute => item !== null);
+  const providedNetworkInfo = rawRoutes.length > 0
+    || rawInterfaces.some((item) => typeof item === 'object' && item !== null && item.netmask !== undefined);
+  if (subnets.length === 0 && parsedRoutes.length === 0 && !checkRoute && !providedNetworkInfo) return null;
+  return { subnets, routes: parsedRoutes, ...(checkRoute ? { checkRoute } : {}) };
+}
+
+function matchesSubnet(address: string, subnets: readonly ParsedSubnet[]): boolean {
+  const v6 = address.includes(':');
+  const parsed = v6 ? parseIPv6(address) : parseIPv4(address);
+  if (parsed === null) return false;
+  return subnets.some((subnet) => subnet.v6 === v6 && (parsed & subnet.mask) === (subnet.address & subnet.mask));
+}
+
+const IPV4_HOST_MASK = 0xffffffffn;
+const IPV6_HOST_MASK = (1n << 128n) - 1n;
+const IPV4_CGNAT_NETWORK = 0x64400000n;
+const IPV4_CGNAT_MASK = 0xffc00000n;
+const IPV6_TAILSCALE_PREFIX = 0xfd7a115ca1e0n;
+
+function isHostMask(mask: bigint, v6: boolean): boolean {
+  return mask === (v6 ? IPV6_HOST_MASK : IPV4_HOST_MASK);
+}
+
+function inExplicitVpnSpace(address: bigint, v6: boolean): boolean {
+  return v6
+    ? (address >> 80n) === IPV6_TAILSCALE_PREFIX
+    : (address & IPV4_CGNAT_MASK) === IPV4_CGNAT_NETWORK;
+}
+
+function matchesVpnInterface(address: string, subnets: readonly ParsedSubnet[]): boolean {
+  if (!isVpnCandidate(address)) return false;
+  const v6 = address.includes(':');
+  const parsed = v6 ? parseIPv6(address) : parseIPv4(address);
+  if (parsed === null) return false;
+  return subnets.some((subnet) =>
+    subnet.v6 === v6
+    && isHostMask(subnet.mask, v6)
+    && inExplicitVpnSpace(subnet.address, v6)
+    && inExplicitVpnSpace(parsed, v6),
+  );
+}
+
+function hasReachableRoute(address: string, network: ParsedLocalNetwork): boolean {
+  if (matchesSubnet(address, network.subnets)) return true;
+  if (matchesVpnInterface(address, network.subnets)) return true;
+  if (network.routes.length > 0) {
+    const v6 = address.includes(':');
+    const parsed = v6 ? parseIPv6(address) : parseIPv4(address);
+    if (parsed !== null && network.routes.some((route) => route.v6 === v6 && (parsed & route.mask) === route.network)) return true;
+  }
+  if (network.checkRoute) {
+    try {
+      if (network.checkRoute(address) === true) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function prioritizeVpn(
+  candidates: DirectAddress[],
+  localNetwork?: LocalNetworkInfo,
+): DirectAddress[] {
+  const network = parseLocalNetwork(localNetwork);
+  if (!network) return [...candidates].sort((a, b) => Number(isVpnCandidate(b.address)) - Number(isVpnCandidate(a.address)));
+  const ranked = candidates.map((candidate, index) => {
+    if (isVpnCandidate(candidate.address)) {
+      return { candidate, index, tier: hasReachableRoute(candidate.address, network) ? 0 : 3 };
+    }
+    if (isPrivateCandidateAddress(candidate.address) && hasReachableRoute(candidate.address, network)) {
+      return { candidate, index, tier: 1 };
+    }
+    return { candidate, index, tier: 2 };
+  });
+  ranked.sort((a, b) => a.tier - b.tier || a.index - b.index);
+  return ranked.map((item) => item.candidate);
+}
 const sameAddress = (a: DirectAddress | null, b: DirectAddress | null): boolean =>
   a !== null && b !== null && a.address === b.address && a.port === b.port;
+const candidateKey = (address: DirectAddress): string => `${address.address}#${address.port}`;
+
+export function sameCandidateOrder(a: readonly DirectAddress[], b: readonly DirectAddress[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (!sameAddress(a[i]!, b[i]!)) return false;
+  }
+  return true;
+}
+
+export function pickNextCandidates(
+  candidates: readonly DirectAddress[],
+  probed: Set<string>,
+  limit: number,
+  initial: readonly DirectAddress[] = [],
+): DirectAddress[] {
+  const targets = [...initial];
+  const total = candidates.length;
+  if (total === 0 || targets.length >= limit) return targets;
+  const selected = new Set<string>(targets.map(candidateKey));
+  for (const key of selected) probed.add(key);
+  for (const candidate of candidates) {
+    if (targets.length >= limit) break;
+    const key = candidateKey(candidate);
+    if (probed.has(key) || selected.has(key)) continue;
+    selected.add(key);
+    probed.add(key);
+    targets.push(candidate);
+  }
+  if (targets.length < limit && candidates.some(candidate => !selected.has(candidateKey(candidate)))) {
+    probed.clear();
+    for (const candidate of candidates) {
+      if (targets.length >= limit) break;
+      const key = candidateKey(candidate);
+      if (selected.has(key)) continue;
+      selected.add(key);
+      probed.add(key);
+      targets.push(candidate);
+    }
+  }
+  return targets;
+}
 
 export interface PathRoutePort<R> {
   closed(): boolean;
@@ -88,6 +337,7 @@ export interface PathRoutePort<R> {
   measure(address: DirectAddress | R): void;
   setPreferRelay(prefer: boolean): void;
   writeControl(line: string): void;
+  onRelayReprobe?(): void;
   localRelayVia?(): RelayRoute['via'] | null;
   onRelayDiagnostics?(info: {
     reason: DirectConnectBlocker;
@@ -112,7 +362,7 @@ function isPeerRelayVia(value: unknown): value is PeerRelayVia {
 
 export class PathRouter<R> {
   private candidates: DirectAddress[] = [];
-  private nextCandidate = 0;
+  private probedCandidates = new Set<string>();
   private lastDirectAddress: DirectAddress | null = null;
   private lastObservedPath: 'direct' | 'relay' | null = null;
   private measuredDirectRttMs: number | null = null;
@@ -155,14 +405,32 @@ export class PathRouter<R> {
   private onRelaySince: number | null = null;
   private returnAttempts = 0;
   private relayLegChangedAt = Number.NEGATIVE_INFINITY;
+  private relayUdpStableSince = Number.NEGATIVE_INFINITY;
+  private lastRelayDegradeAt = Number.NEGATIVE_INFINITY;
   private directStallUntil = Number.NEGATIVE_INFINITY;
+  private directStallStreak = 0;
+  private lastDirectStallAt = Number.NEGATIVE_INFINITY;
 
   constructor(
     private readonly port: PathRoutePort<R>,
     private readonly reprobeMs: number,
     private readonly now: () => number = () => performance.now(),
     private readonly random: () => number = () => Math.random(),
+    private readonly localNetwork?: LocalNetworkInfo | (() => LocalNetworkInfo | undefined),
   ) {}
+
+  private resolveLocalNetwork(override?: LocalNetworkInfo): LocalNetworkInfo | undefined {
+    if (override !== undefined) return override;
+    const source = this.localNetwork;
+    if (typeof source === 'function') {
+      try {
+        return source();
+      } catch {
+        return undefined;
+      }
+    }
+    return source;
+  }
 
   start(): void {
     this.running = true;
@@ -256,6 +524,7 @@ export class PathRouter<R> {
           this.reprobeStep = Math.min(this.reprobeStep + 1, REPROBE_BACKOFF_MULTIPLIERS.length - 1);
         }
         if (current === 'relay') {
+          this.port.onRelayReprobe?.();
           this.relayReprobeTicks += 1;
           this.maybeReportRelayBlocker();
         }
@@ -301,12 +570,20 @@ export class PathRouter<R> {
 
   private onRelayDegradedToWebSocket(): boolean {
     if (this.port.closed()) return false;
+    const now = this.now();
+    const stableUdp = this.relayUdpStableSince === Number.NEGATIVE_INFINITY
+      || now - this.relayUdpStableSince >= RELAY_LEG_STABLE_MS;
+    const repeatDegrade = now - this.lastRelayDegradeAt < AUTO_SWITCH_STREAK_RESET_MS;
+    const recentAutoSwitch = now - this.lastAutoSwitchAt < AUTO_SWITCH_COOLDOWN_MS;
+    this.lastRelayDegradeAt = now;
+    this.relayUdpStableSince = Number.NEGATIVE_INFINITY;
     this.reprobeStep = 0;
-    this.lastAutoSwitchAt = Number.NEGATIVE_INFINITY;
-    this.autoSwitchStreak = 0;
+    if (stableUdp && !repeatDegrade && !recentAutoSwitch) {
+      this.lastAutoSwitchAt = Number.NEGATIVE_INFINITY;
+      this.autoSwitchStreak = 0;
+    }
     if (this.running) this.scheduleReprobe();
     if (this.port.path() !== 'relay') return false;
-    const now = this.now();
     if (now - this.lastRelayDegradeProbeAt < this.reprobeMs) return false;
     if (this.effectivePreferRelay()) {
       this.lastRelayDegradeProbeAt = now;
@@ -319,9 +596,14 @@ export class PathRouter<R> {
     return true;
   }
 
-  setCandidates(candidates: DirectAddress[]): void {
-    this.candidates = candidates;
-    this.nextCandidate = 0;
+  appendCandidates(candidates: DirectAddress[]): void {
+    if (!candidates.length) return;
+    this.candidates.push(...candidates);
+  }
+
+  setCandidates(candidates: DirectAddress[], localNetwork?: LocalNetworkInfo): void {
+    this.candidates = prioritizeVpn(candidates, this.resolveLocalNetwork(localNetwork));
+    this.probedCandidates.clear();
     this.probeRoundsAttempted = 0;
     this.directProbeAnswered = false;
     if (candidates.length > 0 && this.lastReportedBlocker === 'no-peer-candidates') {
@@ -362,7 +644,11 @@ export class PathRouter<R> {
     if (!isPeerRelayVia(message.relayVia)) return;
     const previous = this.peerRelayVia;
     this.peerRelayVia = message.relayVia;
-    if (previous !== message.relayVia) this.relayLegChangedAt = this.now();
+    const now = this.now();
+    if (previous !== message.relayVia) {
+      this.relayLegChangedAt = now;
+      if (message.relayVia === 'udp') this.relayUdpStableSince = now;
+    }
     if (previous === 'udp' && message.relayVia === 'websocket') this.onRelayDegradedToWebSocket();
   }
 
@@ -372,7 +658,9 @@ export class PathRouter<R> {
     if (via === null || via === this.announcedRelayVia) return false;
     const previous = this.announcedRelayVia;
     this.announcedRelayVia = via;
-    this.relayLegChangedAt = this.now();
+    const now = this.now();
+    this.relayLegChangedAt = now;
+    if (via === 'udp') this.relayUdpStableSince = now;
     this.port.writeControl(`${JSON.stringify({ relayVia: via })}\n`);
     if (previous === 'udp' && via === 'websocket') return this.onRelayDegradedToWebSocket();
     return false;
@@ -397,7 +685,19 @@ export class PathRouter<R> {
     if (this.effectivePreferDirect()) return false;
     const relay = this.port.relayAddress();
     if (!relay) return false;
-    this.directStallUntil = Math.max(this.directStallUntil, this.now() + DIRECT_STALL_RELAY_HOLD_MS);
+    const now = this.now();
+    if (
+      now - this.lastDirectStallAt >= DIRECT_STALL_STREAK_RESET_MS
+      || now - this.directSince >= DIRECT_STALL_STREAK_RESET_MS
+    ) {
+      this.directStallStreak = 0;
+    }
+    const holdMs = DIRECT_STALL_RELAY_HOLD_BACKOFF_MS[
+      Math.min(this.directStallStreak, DIRECT_STALL_RELAY_HOLD_BACKOFF_MS.length - 1)
+    ];
+    this.directStallStreak = Math.min(this.directStallStreak + 1, DIRECT_STALL_RELAY_HOLD_BACKOFF_MS.length - 1);
+    this.lastDirectStallAt = now;
+    this.directStallUntil = Math.max(this.directStallUntil, now + holdMs);
     this.cancelFallbackReprobe();
     this.reprobeStep = 0;
     if (this.running) this.scheduleReprobe();
@@ -546,6 +846,9 @@ export class PathRouter<R> {
     this.pendingPeerReleaseSince = null;
     this.returnAttempts = 0;
     this.offRelaySince = null;
+    this.directStallStreak = 0;
+    this.lastDirectStallAt = Number.NEGATIVE_INFINITY;
+    this.lastRelayDegradeAt = Number.NEGATIVE_INFINITY;
     this.clearDirectStallHold('none');
     if (preference !== 'auto') {
       this.autoPreferRelay = false;
@@ -554,6 +857,13 @@ export class PathRouter<R> {
     }
     this.announcePathPreference();
     this.applyRoutePreference(true);
+  }
+
+  rerankCandidates(): void {
+    if (this.port.closed() || this.candidates.length === 0) return;
+    const reranked = prioritizeVpn(this.candidates, this.resolveLocalNetwork());
+    if (sameCandidateOrder(this.candidates, reranked)) return;
+    this.candidates = reranked;
   }
 
   onLocalNetworkChanged(): void {
@@ -577,8 +887,14 @@ export class PathRouter<R> {
       this.port.path() === 'direct'
       && this.now() < this.directStallUntil
       && this.effectivePreferRelay();
-    if (!keepDirectStallHold) this.clearDirectStallHold('sync');
-    this.nextCandidate = 0;
+    if (!keepDirectStallHold) {
+      this.directStallStreak = 0;
+      this.lastDirectStallAt = Number.NEGATIVE_INFINITY;
+      this.clearDirectStallHold('sync');
+    }
+    this.lastRelayDegradeAt = Number.NEGATIVE_INFINITY;
+    this.candidates = prioritizeVpn(this.candidates, this.resolveLocalNetwork());
+    this.probedCandidates.clear();
     this.resetRelayDiagnostics();
     this.reprobeStep = 0;
     this.cancelFallbackReprobe();
@@ -717,19 +1033,8 @@ export class PathRouter<R> {
     if (this.lastDirectAddress && this.freshRtt(this.measuredDirectRttMs, this.measuredDirectAt, now) === null) {
       this.lastDirectAddress = null;
     }
-    const targets: DirectAddress[] = [];
-    if (this.lastDirectAddress) targets.push(this.lastDirectAddress);
-    const total = this.candidates.length;
-    if (total > 0 && targets.length < PROBES_PER_ROUND) {
-      let checked = 0;
-      while (checked < total && targets.length < PROBES_PER_ROUND) {
-        const candidate = this.candidates[this.nextCandidate % total];
-        this.nextCandidate = (this.nextCandidate + 1) % total;
-        checked++;
-        if (!targets.some((item) => sameAddress(item, candidate))) targets.push(candidate);
-      }
-    }
-    return targets;
+    const initial = this.lastDirectAddress ? [this.lastDirectAddress] : [];
+    return pickNextCandidates(this.candidates, this.probedCandidates, PROBES_PER_ROUND, initial);
   }
 
   private applyRoutePreference(triggerSwitch: boolean): void {
@@ -809,14 +1114,12 @@ export class PathRouter<R> {
 
   probeCandidates(): void {
     if (this.port.closed()) return;
-    const count = Math.min(PROBES_PER_ROUND, this.candidates.length);
-    if (count > 0) this.probeRoundsAttempted += 1;
+    const targets = pickNextCandidates(this.candidates, this.probedCandidates, PROBES_PER_ROUND);
+    if (targets.length > 0) this.probeRoundsAttempted += 1;
     const measureFirst = this.localPreference === 'auto' && this.port.path() === 'relay' && this.port.relayAddress() !== null;
-    for (let i = 0; i < count; i++) {
-      const target = this.candidates[(this.nextCandidate + i) % this.candidates.length];
+    for (const target of targets) {
       if (measureFirst) this.port.measure(target);
       else this.port.probe(target);
     }
-    this.nextCandidate = (this.nextCandidate + count) % Math.max(1, this.candidates.length);
   }
 }

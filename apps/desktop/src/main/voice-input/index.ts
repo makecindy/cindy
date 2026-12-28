@@ -3005,7 +3005,18 @@ export function registerVoiceInputIpc(): void {
     let terminalReported = false;
     const timelineEvents = new Map<string, VoiceTimelineEvent>();
     const logger = new VoiceTimelineLogger((timelineEvent) => {
-      log.debug('timeline', summarizeTimelineEventForLog(timelineEvent));
+      const timelineSummary = summarizeTimelineEventForLog(timelineEvent);
+      log.debug('timeline', timelineSummary);
+      if (
+        timelineEvent.type === 'asr_stall_warning' ||
+        timelineEvent.type === 'asr_recovery_attempted' ||
+        timelineEvent.type === 'asr_recovery_failed' ||
+        timelineEvent.type === 'asr_session_rotation_failed' ||
+        timelineEvent.type === 'asr_stop_error_ignored' ||
+        timelineEvent.type === 'transcript_salvaged'
+      ) {
+        log.warn(timelineEvent.type.replace(/_/g, ' '), timelineSummary);
+      }
       timelineEvents.set(`${timelineEvent.runId}:${timelineEvent.type}`, timelineEvent);
       if (timelineEvent.type === 'asr_connected') {
         firstAsrConnectedMs ??= Math.round(timelineEvent.elapsedMs);

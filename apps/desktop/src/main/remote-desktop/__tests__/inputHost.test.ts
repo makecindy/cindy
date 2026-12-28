@@ -76,6 +76,26 @@ it('shares a macOS lock probe and invalidates reads across screen and power even
     vi.unstubAllGlobals();
   }
 });
+
+it('hides the Windows lock-state helper console during standby routing probes', async () => {
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  Object.defineProperty(process, 'resourcesPath', {
+    value: 'C:\\Cindy\\resources',
+    configurable: true,
+  });
+  probe.mockResolvedValueOnce({ stdout: 'unlocked' });
+  try {
+    await expect(readDesktopLockState()).resolves.toBe('unlocked');
+    expect(probe).toHaveBeenLastCalledWith(
+      expect.stringContaining('cindy-windows-desktop-input.exe'),
+      ['--lock-state'],
+      expect.objectContaining({ windowsHide: true }),
+    );
+  } finally {
+    Object.defineProperty(process, 'resourcesPath', { value: undefined, configurable: true });
+  }
+});
+
 vi.mock('../windowsHost', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../windowsHost')>()),
   openWindowsDesktopConnection: vi.fn(),
@@ -533,6 +553,31 @@ describe('native input lifecycle', () => {
     });
     try {
       await expect(host.start('1')).rejects.toThrow('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+    } finally {
+      host.stop();
+      c.exit();
+      await host.release();
+    }
+  });
+  it('keeps the lock-screen diagnosis when the failed Windows helper exit stops the host', async () => {
+    const c = childProcess();
+    let host!: DesktopInputHost;
+    const failure = vi.fn(() => host.stop());
+    host = new DesktopInputHost(failure, {
+      platform: 'win32',
+      resolveBinary: async () => '/test/helper',
+      readLockState: async () => 'locked',
+      spawn: () => {
+        void Promise.resolve().then(() => {
+          c.child.stdout.emit('data', Buffer.from('error input_desktop 5\n'));
+          c.exit();
+        });
+        return c.typed;
+      },
+    });
+    try {
+      await expect(host.start('1')).rejects.toThrow('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+      expect(failure).not.toHaveBeenCalled();
     } finally {
       host.stop();
       c.exit();

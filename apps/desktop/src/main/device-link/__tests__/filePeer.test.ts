@@ -101,6 +101,7 @@ import {
   tryPeerInvoke,
   tryPeerFile,
   tryUploadPeerAttachment,
+  releaseUploadedPeerAttachment,
 } from '../filePeer';
 import { readRemoteDeviceFile } from '../fileAccess';
 import { DesktopCaptureWindow } from '../../remote-desktop/captureWindow';
@@ -1271,6 +1272,32 @@ describe('authorized file peer source', () => {
     ).rejects.toThrow('FILE_PEER_CANCELLED');
     expect(Date.now() - startedAt).toBeLessThan(2_000);
     await vi.waitFor(() => expect(ops().at(-1)).toBe('cancel'));
+  });
+  it('releases a finished upload over the open connection only, and only for its own scope', async () => {
+    const peer = 'release-peer';
+    const ticket = 'abababab-abab-abab-abab-abababababab';
+    const invoke = vi.fn(async (_peer: string, _channel: string, args: unknown[]) => ({
+      ok: true,
+      result: (args[0] as { action: string }).action === 'caps'
+        ? { version: 1, streaming: true, attachments: true }
+        : { connection: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', sdp: 'v=0' },
+    }));
+    const requests = () => mock.commands.filter((c) => c.action === 'invoke')
+      .map((c) => JSON.parse(c.payload).args[0].request as { op: string; ticket?: string });
+    mock.commandReply.mockImplementation((action) => action === 'invoke'
+      ? JSON.stringify({ ok: true, result: requests().at(-1)!.op === 'begin' ? { ticket } : {} }) : 'v=0');
+    const ref = (await tryUploadPeerAttachment(peer, Buffer.from('hello'), 'image/png', invoke))!;
+    expect(requests().map(({ op }) => op)).toEqual(['begin', 'write', 'finish']);
+    await releaseUploadedPeerAttachment('other-peer', ref);
+    await releaseUploadedPeerAttachment(peer, 'cindy-attach://not-a-ticket');
+    expect(requests()).toHaveLength(3);
+    await releaseUploadedPeerAttachment(peer, ref);
+    expect(requests().slice(3)).toEqual([{ op: 'cancel', ticket }]);
+    const calls = invoke.mock.calls.length;
+    stopFilePeers();
+    await releaseUploadedPeerAttachment(peer, ref);
+    expect(requests()).toHaveLength(4);
+    expect(invoke.mock.calls.slice(calls).map((call) => (call[2][0] as { action: string }).action)).not.toContain('offer');
   });
   it('returns at once when cancelled during the capability probe, with the source already closed', async () => {
     const source = path.join(directory, 'upload');

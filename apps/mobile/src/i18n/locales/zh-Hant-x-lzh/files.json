@@ -108,6 +108,8 @@
     "videoControls": "顯隱播放諸鍵",
     "videoBuffering": "方緩衝…",
     "videoBufferingPercent": "方緩衝 {{percent}}%",
+    "videoBufferingEstimate": "方緩衝 {{percent}}% · 約 {{seconds}} 秒後啟播",
+    "videoSwitchingToSmooth": "方易為流暢之影…",
     "fetchAvFailed": "取回未成：{{detail}}",
     "fetchPdfFailed": "取回 PDF 未成：{{detail}}",
     "fetchingPdf": "方自機取回 PDF…",

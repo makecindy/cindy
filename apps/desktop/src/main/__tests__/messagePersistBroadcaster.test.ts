@@ -26,6 +26,9 @@ import { beginScheduledGroupOutput, projectScheduledGroupOutput } from '../sched
 import type { AgentEvent } from '@cindy/maker-core';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AutoResumeBookkeeping } from '../maker-ipc/autoResumeBookkeeping.js';
+import { listSessionTasks } from '../../renderer/features/right-sidebar/plugins/background-tasks/listSessionTasks';
+import { findUnconfirmedCommands } from '../../renderer/features/right-sidebar/plugins/background-tasks/unconfirmedCommands';
+import { mapServerMessages } from '../../renderer/lib/makerChatStore';
 import { createSessionBindingLifecycle } from '../maker-ipc/sessionBindingLifecycle.js';
 
 it.each([false, true])('retires old native items on same-kind instance replacement (buffered=%s)', async buffered => {
@@ -292,6 +295,9 @@ import {
   patchMessageAgentMetaWithResult,
   updateMessageContent,
 } from '../localDb/ipc/messages.js';
+import type { DbClient } from '../localDb/client/DbClient.js';
+import { createDrizzleProxy } from '../localDb/client/drizzleProxy.js';
+import { patchMessageAgentMetaWithResultRow } from '../localDb/messageMutations.js';
 import { getSubagentRunDetail } from '../localDb/subagentRuns.js';
 import {
   markCodexPlanInterrupted,
@@ -1721,6 +1727,175 @@ describe('update_plan tool_use persistence', () => {
 });
 
 describe('agent task terminal persistence', () => {
+  const toolUseId = 'toolu-background';
+  const taskId = 'job-history';
+  const call = { toolUseId, toolName: 'Bash', input: { command: 'check-build', run_in_background: true } };
+  const launch = { provider: 'claude-code', taskType: 'local_bash', taskId, parentToolUseId: toolUseId } as const;
+
+  function replayBash(agentMeta: Message['agentMeta'], status?: 'running' | 'failed') {
+    const base = { sessionId: SESSION, toolUseId, createdAt: '2026-12-21T08:00:00.000Z' };
+    const messages = mapServerMessages([
+      { ...base, id: 'call', clientId: 'call', role: 'tool_use', content: call, agentMeta },
+      { ...base, id: 'receipt', clientId: 'receipt', role: 'tool_result', agentMeta: null,
+        content: 'Command running in background with ID: job-history.' },
+    ]);
+    const taskUpdates = new Map(status ? [[toolUseId, { ...launch, status }]] : []);
+    const { running, completed } = listSessionTasks({ messages, taskUpdates, isSessionStreaming: false });
+    const unconfirmed = findUnconfirmedCommands(completed, messages, taskUpdates);
+    return { running, completed: completed.filter(item => !unconfirmed.has(item)), unconfirmed: [...unconfirmed] };
+  }
+
+  it.each([
+    ['failed', 'local_bash', 'exit code 3'],
+    ['failed', undefined, 'exit code 3'],
+    ['completed', 'local_bash', 'exit code 0'],
+    ['stopped', undefined, undefined],
+  ] as const)('replays a %s Bash after a cold start (task type %s)', async (status, taskType, code) => {
+    const clientId = onToolUseEvent(SESSION, call, null)!;
+    onAgentTaskUpdateEvent(SESSION, { ...launch, status: 'running' });
+    await flushWrites();
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+    expect(replayBash(null, 'running').running).toMatchObject([{ status: 'running' }]);
+    vi.mocked(findVisibleToolUseMessageByAliases).mockResolvedValueOnce({ clientId, toolUseId, backgroundBash: true });
+    const summary = code ? 'Background command "check exit code 9" ended (' + code + ')' : 'Command stopped';
+    onAgentTaskUpdateEvent(SESSION, { ...launch, taskType, status, summary });
+    await flushWrites();
+    const patch = vi.mocked(patchMessageAgentMetaWithResult).mock.calls[0]?.[2];
+    clearSessionPersistState(SESSION);
+    const replay = replayBash(patch ? JSON.parse(JSON.stringify(patch)) : null);
+    expect(replay.completed).toMatchObject([{ kind: 'bash', status, toolUseId }]);
+    expect(replay.running).toEqual([]);
+    expect(replay.unconfirmed).toEqual([]);
+    expect(replay.completed[0].update?.summary).toBe(code);
+    expect(findVisibleToolUseMessageByAliases).toHaveBeenCalledWith(SESSION, [toolUseId]);
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, clientId, {
+      agentTaskStatus: status,
+      backgroundBashResult: { taskId, ...(code ? { summary: code } : {}) },
+    });
+    expect(broadcastMessageAgentMetaUpdate).toHaveBeenCalledWith(SESSION, clientId, ownerScopeState.scope);
+    expect(getSubagentRunDetail).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['completed', 'Background command "echo exit code 9: x" completed (exit code 2))', undefined],
+    ['completed', 'Background command "search" completed (exit code 1: No matches found)', 'exit code 1'],
+    ['completed', 'Background command "compare" completed (exit code 1: Files differ)', 'exit code 1'],
+    ['completed', 'Background command "sync" completed (exit code 0: No files copied (already in sync))', 'exit code 0'],
+    ['completed', 'Background command "sync" completed (exit code 2: Robocopy completed (no errors))', 'exit code 2'],
+    ['completed', 'Background command "check exit code 9: retry" completed (exit code 0)', 'exit code 0'],
+    ['completed', 'Background command "check exit code 9: retry" completed (exit code 1: No matches found)', 'exit code 1'],
+    ['failed', 'Background command "check exit code 9" failed with exit code 3', 'exit code 3'],
+    ['completed', 'Background command "check exit code 9" completed', undefined],
+    ['completed', 'Background command "check exit code 1: smoke" completed', undefined],
+    ['stopped', 'Background command "check exit code 9: retry" was stopped', undefined],
+  ] as const)('replays a %s Bash exit code from the summary: %s', async (status, summary, expected) => {
+    const clientId = onToolUseEvent(SESSION, call, null)!;
+    vi.mocked(findVisibleToolUseMessageByAliases).mockResolvedValueOnce({ clientId, toolUseId, backgroundBash: true });
+    onAgentTaskUpdateEvent(SESSION, { ...launch, status, summary });
+    await flushWrites();
+    const patch = vi.mocked(patchMessageAgentMetaWithResult).mock.calls[0]?.[2];
+    expect(patch).toEqual({
+      agentTaskStatus: status,
+      backgroundBashResult: { taskId, ...(expected ? { summary: expected } : {}) },
+    });
+    clearSessionPersistState(SESSION);
+    const replay = replayBash(patch ? JSON.parse(JSON.stringify(patch)) : null);
+    expect(replay.completed).toMatchObject([{ kind: 'bash', status, toolUseId }]);
+    expect(replay.completed[0].update?.summary).toBe(expected);
+  });
+
+  it('rejects long stopped Bash descriptions without repeatedly scanning exit code suffixes', async () => {
+    const clientId = onToolUseEvent(SESSION, call, null)!;
+    vi.mocked(findVisibleToolUseMessageByAliases).mockResolvedValueOnce({ clientId, toolUseId, backgroundBash: true });
+    const description = 'exit code 1: '.repeat(6000) + 'exit code 1: (x) '.repeat(6000) + 'exit code 1:' + ' '.repeat(50000);
+    const summary = `Background command "${description}" was stopped`;
+    const start = performance.now();
+    onAgentTaskUpdateEvent(SESSION, { ...launch, status: 'stopped', summary });
+    const elapsed = performance.now() - start;
+    await flushWrites();
+    expect(vi.mocked(patchMessageAgentMetaWithResult).mock.calls[0]?.[2]).toEqual({
+      agentTaskStatus: 'stopped', backgroundBashResult: { taskId },
+    });
+    expect(elapsed).toBeLessThan(250);
+  });
+
+  it('does not infer a terminal state from a Bash launch receipt alone', () => {
+    expect(replayBash(null, 'failed').completed).toMatchObject([{ status: 'failed' }]);
+    const receipt = replayBash(null);
+    expect(receipt.running).toEqual([]);
+    expect(receipt.completed).toEqual([]);
+    expect(receipt.unconfirmed).toMatchObject([{ kind: 'bash', toolUseId }]);
+    expect(replayBash({ agentTaskStatus: 'failed' }).completed).toMatchObject([{ status: 'failed' }]);
+  });
+
+  it.each(['queued', 'lookup'])('keeps a received Bash failure across session close (%s)', async phase => {
+    vi.mocked(findVisibleToolUseMessageByAliases).mockImplementation(async () => {
+      if (phase === 'lookup') clearSessionPersistState(SESSION);
+      return { clientId: 'call', toolUseId, backgroundBash: true };
+    });
+    onAgentTaskUpdateEvent(SESSION, { ...launch, status: 'failed', summary: 'exit code 3' });
+    if (phase === 'queued') clearSessionPersistState(SESSION);
+    await drainPersistQueue();
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'call', {
+      agentTaskStatus: 'failed', backgroundBashResult: { taskId, summary: 'exit code 3' },
+    });
+    expect(broadcastMessageAgentMetaUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['clear', 'owner'])('discards queued Bash results across a %s boundary', async boundary => {
+    onAgentTaskUpdateEvent(SESSION, { ...launch, status: 'failed', summary: 'exit code 3' });
+    if (boundary === 'clear') noteSessionClearBoundary(SESSION, Date.now());
+    else ownerScopeState.current = false;
+    await drainPersistQueue();
+    expect(findVisibleToolUseMessageByAliases).not.toHaveBeenCalled();
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+    expect(broadcastMessageAgentMetaUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [taskId, 'exit code 3', undefined, 'exit code 3'],
+    [taskId, 'exit code 3', 'exit code 7', 'exit code 7'],
+    ['another-job', 'exit code 3', undefined, undefined],
+    [taskId, 'unrelated text', undefined, undefined],
+  ] as const)('merges a Bash result for %s (%s then %s) against the latest row', async (id, stored, summary, expected) => {
+    const prior = { agentTaskStatus: 'failed', backgroundBashResult: { taskId, summary: stored } };
+    const send = vi.fn()
+      .mockResolvedValueOnce([['row', null]])
+      .mockResolvedValueOnce({ changes: 0 })
+      .mockResolvedValueOnce([['row', JSON.stringify(prior)]])
+      .mockResolvedValueOnce({ changes: 1 });
+    const client: DbClient = {
+      drizzle: createDrizzleProxy({ send }), vecAvailable: false,
+      query: vi.fn(), queryOne: vi.fn(), exec: vi.fn(), tx: vi.fn(), dispose: vi.fn(),
+    };
+    const result = await patchMessageAgentMetaWithResultRow(client, SESSION, 'call', {
+      agentTaskStatus: 'failed', backgroundBashResult: { taskId: id, ...(summary ? { summary } : {}) },
+    });
+    const next = { agentTaskStatus: 'failed', backgroundBashResult: { taskId: id, ...(expected ? { summary: expected } : {}) } };
+    expect(result).toEqual({ previous: prior, next });
+    expect(JSON.parse(send.mock.calls[3][1].params[0])).toEqual(next);
+  });
+
+  it('only patches visible background Bash calls in the same session', async () => {
+    const terminal = { ...launch, status: 'failed' };
+    expect(onAgentTaskUpdateEvent(SESSION, { ...terminal, parentToolUseId: undefined })).toBe(false);
+    expect(onAgentTaskUpdateEvent(SESSION, { ...terminal, taskType: 'local_workflow' })).toBe(false);
+    expect(onAgentTaskUpdateEvent(SESSION, { ...terminal, provider: 'codex' })).toBe(false);
+    vi.mocked(findVisibleToolUseMessageByAliases)
+      .mockResolvedValueOnce({ clientId: 'foreground', toolUseId })
+      .mockResolvedValueOnce(null)
+      .mockImplementationOnce(async () => {
+        noteSessionClearBoundary(SESSION, Date.now());
+        clearSessionPersistState(SESSION);
+        return { clientId: 'cleared', toolUseId, backgroundBash: true };
+      });
+    for (const session of ['foreground', 'missing', SESSION]) onAgentTaskUpdateEvent(session, terminal);
+    await flushWrites();
+    expect(findVisibleToolUseMessageByAliases).toHaveBeenCalledTimes(3);
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+    expect(broadcastMessageAgentMetaUpdate).not.toHaveBeenCalled();
+  });
+
   it.each(['failed', 'stopped'] as const)(
     'patches a %s terminal state onto the originating tool_use row',
     async (status) => {
@@ -5583,6 +5758,52 @@ it.each(['preserved from the turn', 'started in the background'] as const)('repo
     }
     const result = onToolResultFullEvent(SESSION, { toolUseId: id, fullText: 'saved' }, null, 'background');
     expect(result?.commandImages?.paths).toEqual(['/tmp/a.png']);
+  } finally {
+    noteSessionAgentKind(SESSION, 'cc');
+  }
+});
+
+it.each(['direct', 'patched from the turn', 'patched in the background'] as const)('reports command images for an ACP command whose title is not a shell tool name (%s)', (origin) => {
+  const id = `acp-titled-${origin}`;
+  const start = (scope: 'turn' | 'background', input: unknown, patch = false) => onToolUseEvent(
+    SESSION,
+    { toolUseId: id, toolName: 'Run npm test', input, acpKind: 'execute', ...(patch ? { acpInputPatch: true } : {}) },
+    null, scope, undefined, undefined, true,
+  );
+  noteSessionAgentKind(SESSION, 'acp');
+  try {
+    let scope: 'turn' | 'background' = 'turn';
+    if (origin === 'direct') {
+      start('turn', { command: 'shoot /tmp/a.png' });
+    } else if (origin === 'patched in the background') {
+      scope = 'background';
+      start('background', {});
+      start('background', { command: 'shoot /tmp/a.png' }, true);
+    } else {
+      start('turn', {});
+      preserveTurnPersistStateForBackground(SESSION);
+      start('turn', { command: 'shoot /tmp/a.png' }, true);
+      scope = 'background';
+    }
+    const result = onToolResultFullEvent(SESSION, { toolUseId: id, fullText: 'saved' }, null, scope);
+    expect(result?.commandImages?.paths).toEqual(['/tmp/a.png']);
+  } finally {
+    noteSessionAgentKind(SESSION, 'cc');
+  }
+});
+
+it('reads ACP execute commands from CommandLine, title and output, and skips daemon or non-execute tools', () => {
+  const run = (toolUseId: string, toolName: string, input: unknown, fullText: string, acpKind = 'execute') => {
+    onToolUseEvent(SESSION, { toolUseId, toolName, input, acpKind }, null, 'turn', undefined, undefined, true);
+    return onToolResultFullEvent(SESSION, { toolUseId, fullText }, null, 'turn');
+  };
+  noteSessionAgentKind(SESSION, 'acp');
+  try {
+    expect(run('acp-commandline', 'Run command', { CommandLine: 'python render.py /tmp/a.png', WaitMsBeforeAsync: 10000 }, 'done')?.commandImages?.paths).toEqual(['/tmp/a.png']);
+    expect(run('acp-title', 'shoot /tmp/b.png', {}, 'done')?.commandImages?.paths).toEqual(['/tmp/b.png']);
+    expect(run('acp-output', 'Run command', {}, 'saved /tmp/c.png')?.commandImages?.paths).toEqual(['/tmp/c.png']);
+    expect(run('acp-daemon', 'Run server', { CommandLine: 'pnpm dev /tmp/d.png', IsDaemon: true }, 'saved /tmp/d.png')).not.toHaveProperty('commandImages');
+    expect(run('acp-read', 'Bash', { command: 'shoot /tmp/e.png' }, 'saved /tmp/e.png', 'read')).not.toHaveProperty('commandImages');
   } finally {
     noteSessionAgentKind(SESSION, 'cc');
   }

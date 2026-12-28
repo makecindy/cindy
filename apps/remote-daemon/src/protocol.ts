@@ -324,6 +324,7 @@ export type DaemonToUpstreamMessage =
       channel: string;
       payload: unknown;
       ownerStamp?: PushOwnerStamp;
+      id?: string;
     }
   | {
       type: 'remote-link-close';

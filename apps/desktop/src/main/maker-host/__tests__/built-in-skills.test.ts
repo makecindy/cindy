@@ -339,7 +339,9 @@ describe('built-in Skills', () => {
     const conflicting = await prepareBuiltInSkills({ ...input, bundleVersion: 2 });
     expect(fs.readFileSync(path.join(descriptor.absolutePath, 'SKILL.md'), 'utf8')).toBe(installed);
     expect(conflicting.warnings.join('\n')).toContain('bundle version 2 was reused');
-    expect(conflicting.persistentWarnings).toEqual([]);
+    expect(conflicting.persistentWarnings).toEqual([
+      'kept built-in Skill cindy-skill-creator because bundle version 2 was reused for different bytes',
+    ]);
   });
 
   it('fails closed when an existing bundle manifest is corrupt', async () => {
@@ -704,6 +706,49 @@ describe('built-in Skills', () => {
     },
   );
 
+  it('prepares an existing bundle without blocking the event loop on synchronous Skill file reads', async () => {
+    const input = fixture();
+    await prepareBuiltInSkills(input);
+    const slowFiles = new Set(['SKILL.md', 'validate.py']);
+    const wait = new Int32Array(new SharedArrayBuffer(4));
+    const block = () => { Atomics.wait(wait, 0, 0, 100); };
+    const isInstalledSkillFile = (file: string) => {
+      const resolved = path.resolve(file);
+      return slowFiles.has(path.basename(resolved))
+        && resolved.includes(`${path.sep}.active${path.sep}`);
+    };
+    const originalRead = fs.readFileSync;
+    const originalLstat = fs.lstatSync;
+    const read = vi.spyOn(fs, 'readFileSync').mockImplementation(((...args: Parameters<typeof fs.readFileSync>) => {
+      if (isInstalledSkillFile(String(args[0]))) block();
+      return originalRead(...args);
+    }) as typeof fs.readFileSync);
+    const lstat = vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options?: fs.StatOptions) => {
+      if (isInstalledSkillFile(String(target))) block();
+      return originalLstat(target, options as never);
+    }) as typeof fs.lstatSync);
+    let last = performance.now();
+    let maxLagMs = 0;
+    let nextTick: (() => void) | undefined;
+    const probe = setInterval(() => {
+      const now = performance.now();
+      maxLagMs = Math.max(maxLagMs, now - last);
+      last = now;
+      nextTick?.();
+    }, 5);
+    try {
+      last = performance.now();
+      const prepared = await prepareBuiltInSkills(input);
+      expect(prepared.projectionSafe).toBe(true);
+      await new Promise<void>(resolve => { nextTick = resolve; });
+      expect(maxLagMs).toBeLessThan(300);
+    } finally {
+      clearInterval(probe);
+      read.mockRestore();
+      lstat.mockRestore();
+    }
+  });
+
   it('prepares an existing bundle with bounded independent verification reads', async () => {
     const input = fixture();
     await prepareBuiltInSkills(input);
@@ -854,6 +899,44 @@ describe('built-in Skills', () => {
       expect(changed).toBe(true);
     },
   );
+
+  it('withholds official identity when the active pointer is redirected during stamp verification', async () => {
+    const input = fixture();
+    await prepareBuiltInSkills(input);
+    const root = path.join(input.appDataDir, 'Cindy', 'shared-system-skills');
+    const active = path.join(root, '.active');
+    const redirected = path.join(input.homeDir, 'redirected-system-skills');
+    fs.cpSync(fs.realpathSync(active), redirected, { recursive: true });
+    const expected = builtInSkillDescriptors(input.userDataDir, input.appDataDir);
+    const targets = new Set(expected.map(item => fs.realpathSync.native(item.absolutePath)));
+    const lstat = fs.promises.lstat.bind(fs.promises);
+    const hashed = new Set<string>();
+    let paused = false;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let signalPaused!: () => void;
+    const reachedGate = new Promise<void>(resolve => { signalPaused = resolve; });
+    vi.spyOn(fs.promises, 'lstat').mockImplementation(async (...args) => {
+      const entry = String(args[0]);
+      const isTarget = targets.has(fs.realpathSync.native(entry));
+      if (!paused && args[1]?.bigint === true && hashed.has(entry) && isTarget) {
+        paused = true;
+        signalPaused();
+        await gate;
+      }
+      if (args[1]?.bigint === true && isTarget) hashed.add(entry);
+      return lstat(...args);
+    });
+    const pending = builtInSkillDescriptorsAsync(input.userDataDir, input.appDataDir);
+    await reachedGate;
+    try {
+      fs.unlinkSync(active);
+      fs.symlinkSync(redirected, active, process.platform === 'win32' ? 'junction' : 'dir');
+    } finally {
+      release();
+    }
+    await expect(pending).resolves.toEqual([]);
+  });
 
   it('does not overwrite a non-link active pointer placeholder', async () => {
     const input = fixture();

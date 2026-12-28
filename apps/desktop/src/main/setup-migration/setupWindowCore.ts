@@ -21,6 +21,7 @@ type Window = {
   capture(sender: IpcMainInvokeEvent['sender']): SetupActionScope;
   owner(): string | null;
   service: Pick<SetupMigrationService, 'buildPreview' | 'looksNew' | 'legacyMigrated' | 'reserveHostPlan' | 'refreshChecklist'>;
+  canScanHostSkills?: boolean;
   fence?: Pick<ReturnType<typeof createSetupApplyFence>, 'seal' | 'withdraw' | 'settled'>;
   executionRoot?(): string;
   executionOwner?(): string | null;
@@ -177,13 +178,16 @@ export function answerSetupWindow(op: Request, signal: AbortSignal) {
   return (requests.get(op.ticket) ?? expired())(op, signal);
 }
 
-function readTargetSkills(skills: readonly { name: string }[], states: unknown, allowConflict = false) {
+function readTargetSkills(skills: readonly { name: string }[], op: Request, canScanHostSkills: boolean) {
+  const hasV2 = Object.hasOwn(op, 'targetSkillsV2');
+  if (canScanHostSkills && skills.length > 0 && !hasV2 && !Object.hasOwn(op, 'targetSkillsV1')) return undefined;
+  const states = hasV2 ? op.targetSkillsV2 : op.targetSkillsV1;
   const result = new Map<string, TargetSkillFact>();
   if (!Array.isArray(states) || states.length !== skills.length) return null;
   for (const [index, skill] of skills.entries()) {
     const state = states[index];
     if (state === null) continue;
-    if (allowConflict && state === 'conflict') {
+    if (hasV2 && state === 'conflict') {
       result.set(skill.name, { conflict: true });
       continue;
     }
@@ -272,9 +276,7 @@ export async function invokeSetupWindow(event: IpcMainInvokeEvent, document: { i
     }
     if (guide || op.action !== 'plan' || typeof deviceId !== 'string' || typeof op.name !== 'string') expired();
     const snapshot = parseSetupSnapshot(op.snapshot);
-    const targetSkills = op.targetSkillsV2 !== undefined
-      ? readTargetSkills(snapshot.skills, op.targetSkillsV2, true)
-      : readTargetSkills(snapshot.skills, op.targetSkillsV1, false);
+    const targetSkills = readTargetSkills(snapshot.skills, op, native.canScanHostSkills === true);
     plan = await native.service.buildPreview({ deviceId, name: op.name }, snapshot,
       owner, sender.id, scope, authorize, targetSkills);
     signal.throwIfAborted();

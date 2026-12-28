@@ -23,7 +23,9 @@ import { createSharedTaskSettingGuard } from '../sharedTaskSetting.js';
 import {
   clearSessionRuntimeControlState,
   getPendingSessionRuntimeMutation,
+  getSessionRuntimeControlSnapshot,
 } from '../sessionRuntimeControl.js';
+import { createSessionRuntimeFallback, type FallbackRouteProfile } from '../sessionRuntimeFallback.js';
 import { createPendingSessionRuntimeControlSettlement } from '../pendingSessionRuntimeControlSettlement.js';
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter.js';
 import {
@@ -105,7 +107,9 @@ async function selectPoolModel(
   };
   let active = options.cold ? undefined : live;
   const rehydrate = vi.fn(async () => { active = live; });
-  const prepareModelWindowSwitch = vi.fn(async (): Promise<ModelWindowSwitchPreparationResult> => 'not-needed');
+  const prepareModelWindowSwitch = vi.fn(async (_sessionId: string,
+    _target: Parameters<ReturnType<typeof createContextOverflowRollover>['prepareModelWindowSwitch']>[1],
+  ): Promise<ModelWindowSwitchPreparationResult> => 'not-needed');
   const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
   const budget = createSessionContextBudget({
     resolveContextProviderId: createModelContextProviderResolver({
@@ -161,6 +165,47 @@ async function selectPoolModel(
     apply: () => select(id, target, 'openai', undefined, undefined,
       { source: 'user', applyingUserSelectionOnSend: true,
         ...(origin === 'owner' ? { deviceLinkModelSelectionOrigin: origin } : {}) }) };
+}
+
+function automaticFallbackHarness(
+  fixture: Awaited<ReturnType<typeof selectPoolModel>>,
+  candidate: FallbackRouteProfile,
+) {
+  const applySessionRuntimeSelection = vi.fn(async (
+    sessionId: string,
+    model: string,
+    providerId: string | null | undefined,
+    selection: { effort: string | null; fastMode: boolean | 'ultrafast' },
+    options: Parameters<typeof fixture.select>[5],
+  ) => fixture.select(sessionId, model, providerId, undefined, selection as never, options));
+  const readBotFallbackCandidate = vi.fn()
+    .mockResolvedValueOnce({ isBot: true, candidate })
+    .mockResolvedValue({ isBot: true, candidate: null });
+  const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
+  const fallback = createSessionRuntimeFallback({
+    maker: { getSession: () => undefined, closeSession: fixture.closeSession },
+    readSessionRuntimeProfiles: async () => ({
+      effective: {
+        agentKind: 'pi', agentDeviceId: null, model: current, providerId: 'openai', effort: null, fastMode: false,
+      },
+      control: getSessionRuntimeControlSnapshot(fixture.row.id),
+    }),
+    canApplyAutomaticRuntimeSelection: () => true,
+    readBotFallbackCandidate,
+    readSessionAgentDeviceId: async () => null,
+    readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+    getDesktopProviderService: vi.fn() as never,
+    pendingSessionRuntimeFallbackRebuilds: new Map(),
+    applySessionRuntimeSelection: applySessionRuntimeSelection as never,
+    getPendingCredentialSwitchTarget: () => null,
+    clearPendingCredentialSwitchForSession: vi.fn(),
+    broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+    agentSwitchDeps: {} as never,
+    performSessionAgentSwitch: vi.fn() as never,
+    runtimeSelectionRequiresModelWindowConfirmation: () => false,
+    log,
+  });
+  return { fallback, applySessionRuntimeSelection, readBotFallbackCandidate };
 }
 
 describe('local Codex subscription changes before send', () => {
@@ -227,6 +272,25 @@ describe('Pi model changes under the session lock', () => {
       by, reason, from: previousRoute, to: { model: target, providerId: 'openai' },
     });
   });
+
+  it('records a scheduled model selection as coming from the scheduler', async () => {
+    const { applyScheduledRuntimeModelSelection } = await import('../scheduledRuntimeModelSelection.js');
+    const { peekSessionRouteChange } = await import('../sessionRuntimeControl.js');
+    const { select, row, live, catalog } = await selectPoolModel('hot');
+    Object.assign(catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    const previousRoute = { model: current, providerId: 'openai' };
+    const applyRuntimeSelection = (sessionId: string, model: string, providerId: string | null | undefined,
+      selection: Parameters<typeof select>[4], options: Parameters<typeof select>[5]) =>
+      select(sessionId, model, providerId, undefined, selection, options);
+    const result = await applyScheduledRuntimeModelSelection(applyRuntimeSelection, row.id, {
+      agentKind: 'pi', model: target, providerId: 'openai', effort: null, fastMode: false,
+    });
+    expect(result).toBeUndefined();
+    expect(live.model).toBe(target);
+    expect(peekSessionRouteChange(row.id)).toMatchObject({
+      by: 'scheduler', reason: 'scheduled', from: previousRoute, to: { model: target, providerId: 'openai' },
+    });
+  });
 });
 
 describe('remembering a local model', () => {
@@ -249,6 +313,42 @@ describe('remembering a local model', () => {
     });
     expect(result).toMatchObject({ deferred: false, superseded: false });
     expect(f.live.model).toBe(after);
+    clearSessionRuntimeControlState(id);
+    clearSessionProvider(id);
+    expect(f.row).toMatchObject({ providerId, model: reason === 'explicit' ? after : before });
+  });
+
+  it.each([
+    { mode: 'hot' as const, reason: 'explicit' as const },
+    { mode: 'rebuild' as const, reason: 'explicit' as const },
+    { mode: 'rebuild' as const, reason: 'fallback' as const },
+  ])('remembers a same-provider Codex model only for an applied explicit tool choice ($mode / $reason)', async ({ mode, reason }) => {
+    const f = await selectPoolModel('hot', 'local');
+    const { id } = f.row;
+    const providerId = 'openai';
+    const before = 'antdigital/deepseek-v4.1-flash-1214';
+    const after = 'auto/deepseek-v4.1-flash-1214';
+    const provider: ProviderView = Object.assign(f.catalog.providers.find(item => item.id === providerId)!, { connected: true });
+    provider.models.codex = [before, after].map(model => ({
+      id: model, name: model, contextWindow: 250_000, contextWindowVerified: true,
+      efforts: ['high'], defaultEffort: 'high',
+    }));
+    Object.assign(f.row, { agentKind: 'codex', providerId, model: before, effort: 'high' });
+    Object.assign(f.live, {
+      agentKind: 'codex',
+      model: before,
+      requiresModelSwitchRebuild: vi.fn(async () => mode === 'rebuild'),
+    });
+    setSessionProvider(id, providerId);
+    const result = await f.select(id, after, providerId, undefined, { effort: 'high', fastMode: false }, {
+      source: 'agent', routeExplicit: true, routeChangeAttribution: { by: 'agent', reason },
+    });
+    expect(result).toMatchObject({ deferred: false, superseded: false });
+    if (mode === 'rebuild') {
+      expect(f.closeSession).toHaveBeenCalledTimes(1);
+    } else {
+      expect(f.live.model).toBe(after);
+    }
     clearSessionRuntimeControlState(id);
     clearSessionProvider(id);
     expect(f.row).toMatchObject({ providerId, model: reason === 'explicit' ? after : before });
@@ -487,6 +587,23 @@ describe('Pi account-pool model window selection', () => {
     expect(f.row.model).toBe(target);
   });
 
+  it('rebuilds the pending handoff again after an earlier model-window rebuild', async () => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', {
+      finalWindow: 240_000,
+      switchBoundary: { role: 'context_rebuild', content: JSON.stringify({
+        reason: 'model-window-switch', consumed: false, handoff: 'previous rebuilt handoff', sourceAgentKind: 'pi',
+      }) },
+    });
+    f.prepareModelWindowSwitch.mockResolvedValue('rebuilt');
+    Object.assign(f.row, { sdkSessionId: null, contextTokens: 0, lastTurnEndedAt: 100 });
+    await expect(f.apply()).resolves.toMatchObject({ deferred: false });
+    expect(f.prepareModelWindowSwitch).toHaveBeenCalledWith(f.row.id, expect.objectContaining({
+      contextWindow: 240_000, rebuildFreshSwitchHandoff: true,
+    }));
+    expect(f.row.model).toBe(target);
+  });
+
   it.each([
     { resumed: true, consumed: false },
     { resumed: false, consumed: true },
@@ -538,7 +655,7 @@ describe('Pi account-pool model window selection', () => {
     const getContextUsage = vi.fn(async () => ({ totalTokens: 110_000 }));
     Object.assign(f.live, { getContextUsage });
     await expect(f.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
-    expect(getContextUsage).toHaveBeenCalledTimes(firstAction === 'hot' ? 1 : 0);
+    expect(getContextUsage).toHaveBeenCalledOnce();
     expect(f.closeSession).not.toHaveBeenCalled();
     expect(f.live.setModel).not.toHaveBeenCalled();
     expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
@@ -559,6 +676,19 @@ describe('Pi account-pool model window selection', () => {
     expect(f.closeSession).not.toHaveBeenCalled();
   });
 
+  it('identifies the live and requested models without applying a staged choice on unknown usage', async () => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local');
+    Object.assign(f.row, { model: target, contextTokens: 0, lastTurnEndedAt: Date.now() });
+    Object.assign(f.live, { getContextUsage: async () => { throw new Error('private RPC response'); } });
+    await expect(f.apply()).rejects.toMatchObject({
+      code: 'MODEL_CONTEXT_USAGE_UNKNOWN',
+      message: expect.stringContaining('models=["Current","Pool target"]'),
+    });
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.getSession()?.model).toBe(current);
+  });
+
   it.each([0, Number.NaN, 220_000])('keeps Pi history protected when live usage is %s', async totalTokens => {
     limits.target = 240_000;
     const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
@@ -569,6 +699,36 @@ describe('Pi account-pool model window selection', () => {
     expect(getContextUsage).toHaveBeenCalledOnce();
     expect(f.live.setModel).not.toHaveBeenCalled();
     expect(f.closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['hot', 'rebuild'] as const)('prepares a handoff for recovered oversized Pi usage with a %s preview', async action => {
+    limits.target = 32_768;
+    const f = await selectPoolModel(action, 'local', { finalWindow: 32_768 });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    Object.assign(f.live, { getContextUsage: vi.fn(async () => {
+      f.live.getUsageSnapshot = () => ({ contextTokens: 180_000, contextWindow: 250_000 });
+      return { totalTokens: 180_000 };
+    }) });
+    const commitRebuild = vi.fn(async () => { Object.assign(f.row, { sdkSessionId: null, contextTokens: 0 }); });
+    const setPendingHandoff = vi.fn();
+    const rollover = createContextOverflowRollover({
+      getSessionRow: async () => ({ ...f.row, clearedAt: null }),
+      listMessages: async () => [{ role: 'user', content: 'Keep the original task and continue', clientId: 'u1', createdAt: 1, rowid: 1 }],
+      findLatestRebuildMeta: async () => null,
+      getLiveSession: () => f.getSession(), closeSession: f.closeSession,
+      withCloseSuppressed: async (_id, fn) => fn(), commitRebuild, setPendingHandoff,
+      drainPersistQueue: async () => {}, replayUserMessage: vi.fn(async () => ({ accepted: true })), log: f.log,
+    });
+    f.prepareModelWindowSwitch.mockImplementation(rollover.prepareModelWindowSwitch);
+    await expect(f.apply()).resolves.toMatchObject({ deferred: false });
+    expect(f.prepareModelWindowSwitch).toHaveBeenCalledExactlyOnceWith(f.row.id, expect.objectContaining({
+      contextWindow: 32_768, verifiedHandoffWindow: 32_768, recheckTargetPressure: true,
+    }));
+    expect(f.row.model).toBe(target);
+    expect(commitRebuild).toHaveBeenCalledWith(f.row.id, expect.stringContaining('Keep the original task and continue'),
+      expect.objectContaining({ reason: 'model-window-switch' }));
+    expect(setPendingHandoff).toHaveBeenCalledOnce();
+    expect(f.live.setModel).not.toHaveBeenCalled();
   });
 
   it('uses the account-pool row and its override before reporting a rebuild refusal', async () => {
@@ -634,6 +794,110 @@ describe('Pi account-pool model window selection', () => {
     await expect(fixture.apply()).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
     expect(fixture.live.setModel).not.toHaveBeenCalled();
     expect(fixture.closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'automatic fallback', options: { source: 'fallback' as const } },
+    { label: 'config-staged model-group fallback', options: {
+      source: 'fallback' as const, configStaged: true, applyingUnattendedSelection: true,
+    } },
+  ])('probes live Pi usage for $label after a failed first turn and leaves truly unknown usage refused', async ({ options }) => {
+    limits.target = 240_000;
+    const selection = { effort: null, fastMode: false };
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    const getContextUsage = vi.fn(async () => ({ totalTokens: 1545 }));
+    Object.assign(f.live, { getContextUsage });
+    await expect(f.select(f.row.id, target, 'openai', undefined, selection, options))
+      .resolves.toMatchObject({ deferred: false });
+    expect(getContextUsage).toHaveBeenCalledOnce();
+    expect(f.live.setModel).toHaveBeenCalledOnce();
+    expect(f.row).toMatchObject({ model: target, sdkSessionId: 'native-history' });
+    expect(f.closeSession).not.toHaveBeenCalled();
+
+    const unknown = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(unknown.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    Object.assign(unknown.row, { contextTokens: null, lastTurnEndedAt: Date.now() });
+    const unknownProbe = vi.fn(async () => ({ totalTokens: 1545 }));
+    Object.assign(unknown.live, { getContextUsage: unknownProbe });
+    await expect(unknown.select(unknown.row.id, target, 'openai', undefined, selection, options))
+      .rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(unknownProbe).not.toHaveBeenCalled();
+    expect(unknown.live.setModel).not.toHaveBeenCalled();
+    expect(unknown.closeSession).not.toHaveBeenCalled();
+    expect(unknown.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
+  });
+
+  it.each([
+    { label: 'zero', totalTokens: 0, readFailure: false },
+    { label: 'NaN', totalTokens: Number.NaN, readFailure: false },
+    { label: 'above the target threshold', totalTokens: 220_000, readFailure: false },
+    { label: 'read failure', totalTokens: 0, readFailure: true },
+  ])('refuses automatic Pi selection when live usage is $label', async ({ totalTokens, readFailure }) => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    const getContextUsage = readFailure
+      ? vi.fn().mockRejectedValue(Object.assign(new Error('private RPC response'), { code: 'PI_RPC_TIMEOUT' }))
+      : vi.fn(async () => ({ totalTokens }));
+    Object.assign(f.live, { getContextUsage });
+    await expect(f.select(f.row.id, target, 'openai', undefined, { effort: null, fastMode: false },
+      { source: 'fallback', configStaged: true }))
+      .rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(getContextUsage).toHaveBeenCalledOnce();
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+    expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
+  });
+
+  it('completes a smaller-window automatic fallback through createSessionRuntimeFallback when live Pi usage fits', async () => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    const getContextUsage = vi.fn(async () => ({ totalTokens: 1545 }));
+    Object.assign(f.live, { getContextUsage });
+    const { fallback, applySessionRuntimeSelection, readBotFallbackCandidate } = automaticFallbackHarness(f, {
+      agentKind: 'pi', agentDeviceId: null, model: target, providerId: 'openai', effort: null, fastMode: false,
+    });
+    const result = await fallback(f.row.id, 1, 1, true, () => true);
+    expect(result).toMatchObject({ outcome: 'switched' });
+    expect(getContextUsage).toHaveBeenCalledOnce();
+    expect(applySessionRuntimeSelection).toHaveBeenCalledOnce();
+    expect(applySessionRuntimeSelection.mock.calls[0]?.[4]).toMatchObject({ source: 'fallback', sessionLockHeld: true });
+    expect(readBotFallbackCandidate).toHaveBeenCalledOnce();
+    expect(f.live.setModel).toHaveBeenCalledOnce();
+    expect(f.row).toMatchObject({ model: target, sdkSessionId: 'native-history' });
+    expect(f.closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'zero', totalTokens: 0, readFailure: false },
+    { label: 'NaN', totalTokens: Number.NaN, readFailure: false },
+    { label: 'above the target threshold', totalTokens: 220_000, readFailure: false },
+    { label: 'read failure', totalTokens: 0, readFailure: true },
+  ])('rejects automatic fallback when live Pi usage is $label without changing the model or runtime', async ({ totalTokens, readFailure }) => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    const getContextUsage = readFailure
+      ? vi.fn().mockRejectedValue(new Error('read failed'))
+      : vi.fn(async () => ({ totalTokens }));
+    Object.assign(f.live, { getContextUsage });
+    const { fallback, readBotFallbackCandidate } = automaticFallbackHarness(f, {
+      agentKind: 'pi', agentDeviceId: null, model: target, providerId: 'openai', effort: null, fastMode: false,
+    });
+    const result = await fallback(f.row.id, 1, 1, true, () => true);
+    expect(result.outcome).toBe('failed');
+    expect(getContextUsage).toHaveBeenCalledOnce();
+    expect(readBotFallbackCandidate).toHaveBeenCalledOnce();
+    expect(getSessionRuntimeControlSnapshot(f.row.id).visitedRoutes).toEqual([]);
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+    expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
   });
 });
 
@@ -1745,6 +2009,26 @@ describe('switching away from a deleted custom provider connection', () => {
       });
     },
   );
+
+  it('rebuilds a cold Pi task switching away from a deleted legacy xAI custom connection', async () => {
+    for (const contextTokens of [190_000, 0]) {
+      const f = setupDeletedCustomFixture({
+        currentProviderId: 'custom:xai',
+        contextTokens,
+        contextWindow: 500_000,
+        targetWindow: 200_000,
+      });
+      await expect(f.apply()).resolves.toMatchObject({ deferred: false });
+      expect(f.commitRebuild).toHaveBeenCalledOnce();
+      expect(f.handoffs[0]).toContain('Continue implementing feature X');
+      expect(f.row).toMatchObject({
+        model: 'healthy-model',
+        providerId: 'healthy-custom-conn',
+        sdkSessionId: null,
+        contextWindow: 200_000,
+      });
+    }
+  });
 
   it.each([
     { entry: 'local' as const, contextTokens: 0, expectRebuild: true },

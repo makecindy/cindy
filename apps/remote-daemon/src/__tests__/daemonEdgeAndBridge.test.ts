@@ -122,10 +122,20 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     await server.start();
     const offer = vi.spyOn(NativeMediaClient.prototype, 'offer').mockResolvedValue('answer-sdp');
     const udp = { urls: ['turn:example.test:3478?transport=udp'], username: 'test', credential: 'test' };
+    const stun = { urls: ['stun:example.test:3478'] };
     const tcp = { urls: ['turns:example.test:5349?transport=tcp'], username: 'test', credential: 'test' };
+    const mixed = {
+      urls: ['stun:example.test:3478', 'turns:example.test:5349?transport=tcp'],
+      username: 'test',
+      credential: 'test',
+    };
     const loadDesktopVideoIce = vi.fn(async (): Promise<DesktopVideoIceConfig> => ({
       kind: 'grouped', expiresAt: Date.now() + 600_000,
-      groups: [{ region: 'example-tcp', iceServers: [tcp], iceTransportPolicy: 'all' }, { region: 'example-udp', iceServers: [udp, tcp], iceTransportPolicy: 'relay' }],
+      groups: [
+        { region: 'example-mixed', iceServers: [mixed], iceTransportPolicy: 'all' },
+        { region: 'example-turns', iceServers: [tcp], iceTransportPolicy: 'all' },
+        { region: 'example-udp', iceServers: [udp], iceTransportPolicy: 'all' },
+      ],
     }));
     desktopV1 = new RemoteDaemonBridgeClient({
       rootDir, kind: 'desktop', appVersion: '1.0.0', onInvoke: async () => null, loadDesktopVideoIce,
@@ -141,24 +151,45 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     const negotiate = (iceRegion: string, iceRoute?: string) => server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
       { op: 'offer', lease, attemptId: 'attempt-1', sdp: 'v=0\r\n', iceRegion, iceRoute },
     ]);
-    await expect(negotiate('example-udp')).resolves.toEqual({ sdp: 'answer-sdp' });
+    await expect(negotiate('example-mixed')).resolves.toEqual({ sdp: 'answer-sdp' });
     expect(loadDesktopVideoIce).toHaveBeenCalledExactlyOnceWith('viewer');
+    expect(offer.mock.lastCall?.[0].iceServers).toEqual([mixed]);
+    expect(offer.mock.lastCall?.[0].relayOnly).toBe(false);
+    await negotiate('example-mixed', 'relay');
+    expect(offer.mock.lastCall?.[0].iceServers).toEqual([mixed]);
+    expect(offer.mock.lastCall?.[0].relayOnly).toBe(true);
+    await negotiate('example-turns', 'relay');
+    expect(offer.mock.lastCall?.[0].iceServers).toEqual([tcp]);
+    expect(offer.mock.lastCall?.[0].relayOnly).toBe(true);
+    await negotiate('example-udp');
+    expect(offer.mock.lastCall?.[0].iceServers).toEqual([udp]);
+    expect(offer.mock.lastCall?.[0].relayOnly).toBe(false);
+    await negotiate('example-udp', 'relay');
     expect(offer.mock.lastCall?.[0].iceServers).toEqual([udp]);
     expect(offer.mock.lastCall?.[0].relayOnly).toBe(true);
-    await negotiate('example-udp', 'direct');
-    expect(loadDesktopVideoIce).toHaveBeenCalledTimes(1);
+    await negotiate('example-mixed', 'direct');
+    expect(loadDesktopVideoIce).toHaveBeenCalledTimes(5);
     expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
     expect(offer.mock.lastCall?.[0].relayOnly).toBe(false);
-    await negotiate('example-tcp');
-    expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
     await negotiate('unknown');
     expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
+    expect(offer.mock.lastCall?.[0].relayOnly).toBe(false);
+    loadDesktopVideoIce.mockImplementationOnce(async () => ({ kind: 'stun' }));
+    await expect(negotiate('example-mixed', 'relay')).rejects.toThrow('DESKTOP_RELAY_UNAVAILABLE');
+    loadDesktopVideoIce.mockImplementationOnce(async () => ({
+      kind: 'flat', expiresAt: Date.now() + 600_000, iceServers: [], iceTransportPolicy: 'all',
+    }));
+    await expect(negotiate('example-mixed', 'relay')).rejects.toThrow('DESKTOP_RELAY_UNAVAILABLE');
+    loadDesktopVideoIce.mockImplementationOnce(async () => ({
+      kind: 'flat', expiresAt: Date.now() + 600_000, iceServers: [stun], iceTransportPolicy: 'all',
+    }));
+    await expect(negotiate('example-mixed', 'relay')).rejects.toThrow('DESKTOP_RELAY_UNAVAILABLE');
     desktopV2 = new RemoteDaemonBridgeClient({
       rootDir, kind: 'host', appVersion: '2.0.0', onInvoke: async () => null,
     });
     await desktopV2.connect();
     await negotiate('example-udp');
-    expect(loadDesktopVideoIce).toHaveBeenCalledTimes(3);
+    expect(loadDesktopVideoIce).toHaveBeenCalledTimes(9);
     expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
     await expect(negotiate('example-udp', 'relay')).rejects.toThrow('DESKTOP_RELAY_UNAVAILABLE');
   });

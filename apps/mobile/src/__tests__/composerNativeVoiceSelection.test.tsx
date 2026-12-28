@@ -186,3 +186,12 @@ it('reuses the native payload for a height-only change but updates its revision 
   expect(bridge.props.document.ack).toBe(2);
   expect(bridge.props.document.nodes[0].node.text).toBe('sample');
 });
+
+it('passes the tap round only with the traced voice edit', () => {
+  const { input, render } = mount('');
+  const document = render('abc');
+  input.current!.applyDocumentAndFocusSelection(document, 2, { showKeyboardIf: () => true, voiceKeyboardRound: 'ios-tap-4' });
+  expect(bridge.setDocument).toHaveBeenLastCalledWith(expect.objectContaining({ voiceKeyboardRound: 'ios-tap-4' }), 2, true);
+  input.current!.applyDocumentAndFocusSelection(document, 1);
+  expect(bridge.setDocument).toHaveBeenLastCalledWith(expect.not.objectContaining({ voiceKeyboardRound: expect.anything() }), 1, true);
+});

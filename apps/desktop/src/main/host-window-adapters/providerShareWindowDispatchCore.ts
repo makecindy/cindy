@@ -7,9 +7,9 @@ import {
 } from './providerShareWindowPushCore.js';
 
 export const PROVIDER_SHARE_WINDOW_DISPATCH_NOTES = {
-  dormant: '7b 前置：不被 bootstrap 引用、不注册 IPC；切换单在 bootstrap 调一次 createProviderShareWindowDispatch，这是分享窗口事件的唯一注册点。',
+  wiring: '由 providerShareCutover 在 bootstrap 构造一次，这是分享窗口事件的唯一注册点，不注册 IPC；开关关闭（Host 合同未声明分享命令）时 hostOwnsShareEvents 为假，route 不认领。',
   ownership: '接管条件不是客户端模式本身，而是 hostOwnsShareEvents：只有 Host 已承接分享命令、事件发布者已 attach、本机旧写者已停（GAPS §4 同包退役）时才为真。客户端模式的过渡期分享命令仍在本机执行，此时为假，本机旧事件照常走、Host 推送不认领，避免本机事件被丢而 Host 又没发。',
-  registration: '切换时改四处调用：onPluginPush 在 relayHost 之后先调 route，认领了就 return；startProviderShareRuntime 的 broadcast 和 broadcastLocal 外包 legacyBroadcast；旧运行时的系统通知外包 legacyNotify；Host 的 create-link 回包调 issuedLink。onPluginPush 其余分支不动。',
+  registration: '已接两处：onPluginPush 在 relayHost 之后先调 route，认领了就 return；Host 的 create-link 回包调 issuedLink。onPluginPush 其余分支不动。legacyBroadcast、legacyNotify 不接：旧运行时只在未退役时运行，此时二者原样透传；若要同进程动态降级需重估。',
   mode: '独立桌面与过渡期客户端 hostOwnsShareEvents 为假：route 不认领，legacyBroadcast、legacyNotify 原样透传，行为与现状一致；探测抛错按假处理。',
   deepLink: '加入链接的深链已由 deepLink.ts 以 deep-link:navigate 只发主窗，窗口未就绪时缓存、按属主范围等渲染端拉取，客户端模式同样可达，这里复用、不另开入口；openProviderShareJoin 在主干没有调用者。',
   single: 'Host 接管后分享窗口事件只认 Host 推送：本机遗留运行时发出的同名分享事件丢弃，系统通知只由 Host notice 弹一次，OPEN_JOIN、OPEN_MANAGE 改由接收壳聚焦主窗后只发主窗一次，NOTES_CHANGED 只经 m7 原广播发一次。',

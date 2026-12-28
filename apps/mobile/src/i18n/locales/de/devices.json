@@ -24,7 +24,7 @@
   "widgetGuideExample": "Ein Cindy-Widget neben App-Symbolen auf dem Startbildschirm.",
   "widgetGuidePicker": "Bearbeiten → Widget hinzufügen",
   "widgetGuideIOS": "Halte eine freie Stelle auf dem Home-Bildschirm gedrückt und tippe auf {{picker}}.\n\nSuche nach Cindy, wähle „Abo-Kontingent“ oder „Tägliche Nutzung“ und tippe auf „Widget hinzufügen“.",
-  "widgetGuideAndroid": "Halte eine freie Stelle auf dem Startbildschirm gedrückt und tippe auf „Widgets“.\n\nSuche Cindy und ziehe „Abo-Kontingent“ oder „Tägliche Nutzung“ auf den Startbildschirm.",
+  "widgetGuideAndroid": "Halte eine freie Stelle auf dem Startbildschirm gedrückt und tippe auf „Widgets“.\n\nFalls Cindy fehlt, öffne die vollständige Liste der Android-Widgets.\n\nSuche „Abo-Kontingent“ oder „Tägliche Nutzung“ und ziehe das Widget auf den Startbildschirm.",
   "widgetGuideHome": "Home-Bildschirm",
   "widgetGuideLock": "Sperrbildschirm",
   "widgetGuideLockIOS": "Auch auf dem Sperrbildschirm: Halte ihn gedrückt und tippe auf „Anpassen“.",
@@ -38,6 +38,11 @@
   "usageAllOutdatedNotice": "Cindy aktualisieren: {{names}}",
   "usageOnlyDevice": "Nur {{name}}",
   "usagePlans": "Verbleibende Kontingente",
+  "usageSummary": "Übersicht",
+  "usageAllSubscriptions": "Alle Abos",
+  "usagePageNext": "Nächste Seite",
+  "usagePageFirst": "Zurück zur ersten Seite",
+  "usagePageProgress": "Seite {{page}} von {{count}}",
   "usageBudget": "Verbleibendes Periodenbudget",
   "usageWaiting": "Kontingente und heutige Nutzung erscheinen, sobald dein Computer verbunden ist",
   "usageUpdateDesktop": "Aktualisiere Cindy auf deinem Computer, um die Nutzung zu sehen",
@@ -1045,6 +1050,13 @@
     "child": {
       "openA11y": "Automatisierungsaufgabe {{title}} öffnen"
     },
+    "earlierTasks": {
+      "load": "Frühere Aufgaben laden",
+      "loading": "Frühere Aufgaben werden geladen…",
+      "retry": "Aufgaben konnten nicht geladen werden. Zum erneuten Versuch tippen",
+      "update": "Wenn du frühere Aufgaben laden möchtest, aktualisiere Cindy auf deinem Computer.",
+      "moreOnDevice": "Auf diesem Computer gibt es noch frühere Aufgaben"
+    },
     "viewAllRuns": "Alle {{count}} Ausführungen anzeigen"
   },
   "companions": {
@@ -1144,6 +1156,10 @@
     "createTeammate": "Neuer Freund",
     "createMenu": "Neu",
     "awaiting": "Braucht dein OK",
+    "needsResponse_one": "{{count}} Aufgabe braucht deine Antwort",
+    "needsResponse_other": "{{count}} Aufgaben brauchen deine Antwort",
+    "expandNested": "Partneraufgaben ausklappen",
+    "collapseNested": "Partneraufgaben einklappen",
     "taskResult": "Aufgabenergebnis",
     "collapseResult": "Ergebnis ausblenden",
     "avatarStatus": {
@@ -1312,6 +1328,7 @@
     "permissionDenied": "Die Berechtigung zum Lesen oder Speichern dieses Eintrags fehlt. Passe die Berechtigungen an und versuch es erneut.",
     "setupDeferred": "Setze Anmeldung und Verifizierung im Chat des Freundes fort.",
     "automationInvalid": "Die Automatisierungsdefinition konnte nicht konvertiert werden. Die Automatisierung wurde nicht erstellt.",
+    "backgroundServiceUnsupported": "Im Hintergrunddienst-Modus noch nicht verfügbar: Freunde aus anderen Apps importieren",
     "itemFailed": "Dieser Eintrag ist noch nicht fertig. Versuch es erneut oder sieh dir die Importdetails an.",
     "chatPartial": "Dein Freund wurde erstellt, aber einige Inhalte wurden nicht vollständig gespeichert. Die folgenden Einträge erfordern noch deine Aufmerksamkeit. Andere Inhalte und der Chat bleiben verfügbar.",
     "imBotOwnerMissing": "Keine Benutzer-ID des Eigentümers gefunden. Schließe die Verbindung dieses Bots auf der Seite „Messaging-Plattformen“ des Freundes ab.",
@@ -1345,6 +1362,9 @@
     "doneCount_other": "{{count}} erledigt",
     "checkMeta": "In verbundenen E-Mails und Chats nach neuen To-dos suchen",
     "recentTasks": "Letzte Aufgaben",
+    "channelSessions": "Nachrichten-Aufgaben",
+    "activeTasksHint": "Das Ansehen von Ergebnissen schließt die Aufgabe nicht ab.",
+    "canContinue": "Kann fortgesetzt werden",
     "unread": "Ungelesenes Ergebnis",
     "openFailed": "Dieser Link konnte nicht geöffnet werden",
     "outputs": "Ergebnisse",

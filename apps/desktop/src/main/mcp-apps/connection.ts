@@ -1,3 +1,4 @@
+import { hasAuthorizationHeader } from '../../shared/customMcp.js';
 import { extractWWWAuthenticateParams } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { McpOAuth } from './oauth.js';
 import type { FetchLike, Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
@@ -77,6 +78,26 @@ export interface McpAppInitializeDiagnostic {
   hasAuthChallenge: boolean;
 }
 
+const bearerChallenges = new WeakSet<object>();
+
+function includesBearerScheme(header: string): boolean {
+  let quoted = false;
+  let start = 0;
+  for (let i = 0; i <= header.length; i++) {
+    if (quoted && header[i] === '\\') i++;
+    else if (header[i] === '"') quoted = !quoted;
+    else if (!quoted && (header[i] === ',' || i === header.length)) {
+      if (/^\s*Bearer(?!\s*=)(?:\s|$)/i.test(header.slice(start, i))) return true;
+      start = i + 1;
+    }
+  }
+  return false;
+}
+
+export function hasBearerChallenge(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && bearerChallenges.has(error);
+}
+
 const initializeDiagnostics = new WeakMap<object, McpAppInitializeDiagnostic>();
 
 function categoryForHttpStatus(status: number): McpAppInitializeFailureCategory | undefined {
@@ -92,7 +113,9 @@ function diagnosticFromInitializeFailure(
   recordedStatus: number | undefined,
   recordedHasAuthChallenge: boolean,
   networkFailed: boolean,
+  authorizationFailed: boolean,
 ): McpAppInitializeDiagnostic | undefined {
+  if (authorizationFailed) return { category: 'unauthorized', hasAuthChallenge: false };
   const errorCode =
     error instanceof StreamableHTTPError || error instanceof SseError ? error.code : undefined;
   if (errorCode !== undefined && Number.isInteger(errorCode)) {
@@ -205,12 +228,21 @@ export class AppConnection {
 
   async authorize(): Promise<void> {
     const { oauth, url, plugin, headers } = this.config;
-    if (!oauth || plugin || Object.keys(headers ?? {}).length) throw new Error('MCP_OAUTH_UNAVAILABLE');
+    if (!oauth || plugin || hasAuthorizationHeader(headers)) throw new Error('MCP_OAUTH_UNAVAILABLE');
     let canRetryAfterGrantCleared = !this.challenge && Boolean(oauth.read());
     while (!this.challenge) {
       try {
-        await this.getClient();
-        return;
+        const client = await this.getClient();
+        await client.close();
+        const probe = new AppConnection({ ...this.config, oauth: { ...oauth, read: () => '' } });
+        try {
+          await probe.getClient();
+        } catch {
+          this.challenge = probe.challenge;
+        } finally {
+          await probe.close();
+        }
+        if (!this.challenge) throw new Error('MCP_OAUTH_UNAVAILABLE');
       } catch {
         if (this.challenge) break;
         if (!canRetryAfterGrantCleared || oauth.read()) throw new Error('MCP_OAUTH_UNAVAILABLE');
@@ -235,10 +267,12 @@ export class AppConnection {
       let initializeHttpStatus: number | undefined;
       let initializeHasAuthChallenge = false;
       let initializeNetworkFailed = false;
+      let initializeAuthorizationFailed = false;
       let initializePending = true;
+      let bearerChallenge = false;
       const trackedFetch: FetchLike = async (input, init) => {
         try {
-          const oauth = !this.config.plugin && !Object.keys(this.config.headers ?? {}).length && this.config.oauth;
+          const oauth = !this.config.plugin && !hasAuthorizationHeader(this.config.headers) && this.config.oauth;
           const response = oauth && url ? await oauth.fetch(url, oauth, input, init) : await fetch(input, init);
           if (oauth && response.status === 401 && !response.redirected) {
             this.challenge = extractWWWAuthenticateParams(response);
@@ -248,10 +282,13 @@ export class AppConnection {
             const tolerated405 = this.config.transport === 'http' && method === 'GET' && response.status === 405;
             if (!response.ok && !tolerated405) {
               initializeHttpStatus = response.status;
-              initializeHasAuthChallenge = response.headers.has('www-authenticate');
+              const challenge = response.headers.get('www-authenticate');
+              initializeHasAuthChallenge = challenge !== null;
+              bearerChallenge = response.status === 401 && includesBearerScheme(challenge ?? '') && Boolean(oauth);
             } else {
               initializeHttpStatus = undefined;
               initializeHasAuthChallenge = false;
+              initializeAuthorizationFailed = false;
             }
             initializeNetworkFailed = false;
           }
@@ -260,7 +297,10 @@ export class AppConnection {
           if (initializePending) {
             initializeHttpStatus = undefined;
             initializeHasAuthChallenge = false;
-            initializeNetworkFailed = true;
+            initializeAuthorizationFailed =
+              error instanceof Error &&
+              (error.message === 'MCP_OAUTH_REQUIRED' || error.message === 'MCP_OAUTH_INVALID');
+            initializeNetworkFailed = !initializeAuthorizationFailed;
           }
           throw error;
         }
@@ -319,8 +359,11 @@ export class AppConnection {
             initializeHttpStatus,
             initializeHasAuthChallenge,
             initializeNetworkFailed,
+            initializeAuthorizationFailed,
           );
           if (diagnostic) initializeDiagnostics.set(error, diagnostic);
+          if (diagnostic?.httpStatus === 401 && diagnostic.hasAuthChallenge && bearerChallenge)
+            bearerChallenges.add(error);
         }
         throw error;
       });

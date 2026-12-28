@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { AppState, Keyboard } from 'react-native';
 import { useIsFocused } from 'expo-router';
 import { REMOTE_RESOURCE_GET_CHANNEL, type RemoteResourceBlock } from '@cindy/device-link';
@@ -19,6 +19,7 @@ import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { getRemoteResource } from '@/device-link/remoteResources';
 import { PluginCardActions } from './PluginCardActions';
+import type { TaskPluginShortcutRequest } from './openTaskPluginShortcut';
 
 const taskShortcutCooldown = createTaskShortcutPeerCooldown(REMOTE_RESOURCE_GET_CHANNEL);
 
@@ -38,10 +39,26 @@ export function __resetTaskPluginShortcutsForTest(): void {
 type Entry = {
   id: string;
   label: string;
+  title?: string;
   icon: GhostCardTaskShortcut['icon'];
   callId: string;
   data: { pluginId: string; revision: string; items: [{ id: string; label: string; disabled: false }] };
 };
+
+function toEntry(callId: string, pluginId: string, revision: string, item: TaskPluginShortcutRequest['item']): Entry | undefined {
+  const raw = item.taskShortcut as { icon?: unknown; title?: unknown } | null | undefined;
+  const shortcut = normalizeGhostCardTaskShortcut(raw?.icon, raw?.title);
+  if (!shortcut) return undefined;
+  const label = item.label.trim().slice(0, 80);
+  const { icon, title } = shortcut;
+  return {
+    id: JSON.stringify([pluginId, callId, item.id]),
+    label: title && title !== label ? label + ' · ' + title : label,
+    ...(title ? { title } : {}),
+    icon, callId,
+    data: { pluginId, revision, items: [{ id: item.id, label, disabled: false }] },
+  };
+}
 
 function entries(blocks: readonly RemoteResourceBlock[]): Entry[] {
   return blocks.slice(0, 16).flatMap<Entry>(block => {
@@ -50,24 +67,16 @@ function entries(blocks: readonly RemoteResourceBlock[]): Entry[] {
     if (!data || typeof data.pluginId !== 'string' || !data.pluginId ||
         typeof data.revision !== 'string' || !data.revision || !Array.isArray(data.items) || data.items.length !== 1) return [];
     const item = data.items[0];
-    const shortcut = normalizeGhostCardTaskShortcut(item?.taskShortcut?.icon, item?.taskShortcut?.title);
-    if (!shortcut ||
-        typeof item.id !== 'string' || !item.id || typeof item.label !== 'string' ||
+    if (!item || typeof item.id !== 'string' || !item.id || typeof item.label !== 'string' ||
         !item.label.trim() || item.label.length > 2048 || item.disabled !== false ||
         item.prompt !== undefined || item.url !== undefined || item.submit || item.toggle) return [];
-    const label = item.label.trim().slice(0, 80);
-    const { icon, title: name } = shortcut;
-    return [{
-      id: JSON.stringify([data.pluginId, block.id, item.id]),
-      label: name && name !== label ? label + ' · ' + name : label,
-      icon, callId: block.id,
-      data: { pluginId: data.pluginId, revision: data.revision, items: [{ id: item.id, label, disabled: false }] },
-    }];
+    const entry = toEntry(block.id, data.pluginId, data.revision, item);
+    return entry ? [entry] : [];
   });
 }
 
-export function useTaskPluginShortcuts({ deviceId, sessionId, enabled }: {
-  deviceId?: string; sessionId?: string; enabled: boolean;
+export function useTaskPluginShortcuts({ deviceId, sessionId, enabled, keepMinimized = false }: {
+  deviceId?: string; sessionId?: string; enabled: boolean; keepMinimized?: boolean;
 }) {
   const { accountGeneration } = useAuth();
   const authSnapshot = useSyncExternalStore(
@@ -89,17 +98,19 @@ export function useTaskPluginShortcuts({ deviceId, sessionId, enabled }: {
   const owner = useId();
   const ownerScope = JSON.stringify([authSnapshot, accountGeneration ?? 0]);
   const binding = JSON.stringify([ownerScope, deviceId, sessionId]);
-  const active = enabled && focused && !authSwitching && !!deviceId && !!sessionId;
+  const available = enabled && !authSwitching && !!deviceId && !!sessionId;
+  const active = available && focused;
   const peerOnline = status === 'online' && presenceAvailable !== false;
   const [snapshot, setSnapshot] = useState<{ binding: string; items: Entry[] }>();
-  const [opened, setOpened] = useState<{ binding: string; entry: Entry }>();
+  const [opened, setOpened] = useState<{ binding: string; entry: Entry; minimized?: boolean }>();
   const current = useRef(binding);
   current.current = binding;
   const epochReaders = useRef({ getConnectionEpoch, getDevicePresenceEpoch });
   epochReaders.current = { getConnectionEpoch, getDevicePresenceEpoch };
+  const held = available && keepMinimized && !!opened?.minimized;
   useEffect(() => {
-    if (!active || opened?.binding !== binding) setOpened(undefined);
-  }, [active, binding, opened]);
+    if ((!active && !held) || opened?.binding !== binding) setOpened(undefined);
+  }, [active, held, binding, opened]);
   useEffect(() => {
     if (!active || !deviceId || !sessionId || !peerOnline) return;
     let disposed = false, reading = false, dirty = false, failures = 0;
@@ -169,20 +180,32 @@ export function useTaskPluginShortcuts({ deviceId, sessionId, enabled }: {
     return () => { disposed = true; off(); stop(); listener.remove(); if (timer) clearTimeout(timer); };
   }, [active, binding, ownerScope, deviceId, sessionId, peerOnline, connectionEpoch, devicePresenceEpoch, invoke, onRemoteResourceChanged, subscribe, unsubscribe, owner]);
 
-  const available = active && status === 'online' && snapshot?.binding === binding ? snapshot.items : [];
-  const entry = active && opened?.binding === binding ? opened.entry : undefined;
+  const listed = active && status === 'online' && snapshot?.binding === binding ? snapshot.items : [];
+  const live = (active || held) && opened?.binding === binding ? opened : undefined;
+  const entry = live?.entry;
+  const dismiss = useCallback(() => setOpened(undefined), []);
+  const minimize = useCallback(() => setOpened(previous => previous && { ...previous, minimized: true }), []);
+  const show = useCallback((next: Entry) => {
+    if (current.current !== binding || AppState.currentState !== 'active') return;
+    Keyboard.dismiss();
+    setOpened(previous => previous && (previous.entry.id === next.id || !previous.minimized)
+      ? { ...previous, minimized: false } : { binding, entry: next });
+  }, [binding]);
+  const open = useCallback(({ callId, pluginId, revision, item }: TaskPluginShortcutRequest) => {
+    const next = item.disabled ? undefined : toEntry(callId, pluginId, revision, item);
+    if (next) show(next);
+  }, [show]);
   return {
-    shortcuts: available.map(item => ({
-      id: item.id, label: item.label, icon: item.icon,
-      onPress: () => {
-        if (current.current !== binding || AppState.currentState !== 'active') return;
-        Keyboard.dismiss();
-        setOpened(previous => previous ?? { binding, entry: item });
-      },
-    })),
+    shortcuts: listed.map(item => ({ id: item.id, label: item.label, icon: item.icon, onPress: () => show(item) })),
+    open: active ? open : null,
+    minimized: entry && live?.minimized ? {
+      title: entry.title ?? entry.label, disabled: !peerOnline,
+      onResume: () => show(entry), onClose: dismiss,
+    } : undefined,
     overlay: entry && deviceId && sessionId ? (
       <PluginCardActions key={entry.id} deviceId={deviceId} sessionId={sessionId}
-        callId={entry.callId} data={entry.data} shortcutLabel={entry.label} onDismissShortcut={() => setOpened(undefined)} />
+        callId={entry.callId} data={entry.data} shortcutLabel={entry.label} onDismissShortcut={dismiss}
+        minimized={live?.minimized} onMinimize={minimize} />
     ) : null,
   };
 }

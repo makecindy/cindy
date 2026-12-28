@@ -45,6 +45,39 @@ export default {
       about: 'Pinned display sorting changes task order and restores the manual order without changing view style',
       data: { showPinned: true, profiles: [], remoteBots: [], route: '/bots' },
     },
+    'pinned-collapsed-avatars': {
+      about: 'Minimal Dock-style pinned divider, auto-enabled collapsed avatars, clean avatars without pin stickers, overflow fit, and local avatar context menu',
+      storage: {
+        'sidebar.teammatesSection.v1.owner.ui-fixture': 'collapsed',
+        'sidebar.pinnedBotGroups.v1.owner.ui-fixture': JSON.stringify({ 'group-trip': 200 }),
+      },
+      data: {
+        showPinned: true,
+        sidebarWidth: 260,
+        route: '/bots/mate-1',
+        profiles: [
+          { ...profiles[0], name: 'Cindy', avatar: 'cindy://avatar/preset/cindy', pinnedAt: 300, lastMessageAt: Date.now() - 180000 },
+          { ...profiles[1], name: '写作伙伴', avatar: 'cindy://avatar/preset/dash', pinnedAt: 100, lastMessageAt: Date.now() - 120000 },
+          { ...profiles[2], name: '研究伙伴', avatar: 'cindy://avatar/preset/lizi', lastMessageAt: Date.now() - 60000 },
+          { ...profiles[3], name: '设计伙伴', avatar: 'cindy://avatar/preset/dash', lastMessageAt: Date.now() - 50000 },
+          { ...profiles[4], name: '翻译伙伴', avatar: 'cindy://avatar/preset/lizi', lastMessageAt: Date.now() - 40000 },
+          { ...profiles[5], name: '评审伙伴', avatar: 'cindy://avatar/preset/cindy', lastMessageAt: Date.now() - 30000 },
+        ],
+        unread: { 'mate-3': 1, 'mate-6': 1 },
+        activities: [['chat-1', { sessionId: 'chat-1', phase: 'needs-interaction' }]],
+        remoteBots: [],
+        groups: [{
+          id: 'group-trip', name: '周末出游', replyMode: 'all', speakingMode: 'auto',
+          members: ['dash', 'lizi'].map((preset, index) => ({
+            botId: `pin-member-${index}`, name: preset, avatar: `cindy://avatar/preset/${preset}`, avatarColor: 'violet', status: 'active',
+          })),
+          speakingBotIds: [], organizerBotId: 'pin-member-0', projectDir: null,
+          lastMessage: { authorKind: 'user', isSelf: false, authorName: 'Alex', preview: '@你 周末集合时间确认', createdAt: Date.now() - 90000 },
+          planningBotId: null, openPlan: null, createdAt: 1, updatedAt: Date.now() - 90000,
+          serverUnread: { count: 2, mentioned: true },
+        }],
+      },
+    },
     'collapse-attention': {
       about: 'Independent icon/list choice; collapsed avatars opt-in preserves the default attention-only behavior',
       data: { showPinned: true, profiles: [
@@ -520,6 +553,42 @@ export default {
       await section.getByRole('button', { name: await ui.t('ccAgent.sidebar.viewStyle'), exact: true }).click();
       await page.getByRole('menuitem', { name: await ui.t('bots.list.viewIcons') }).click();
     };
+    if (ui.case === 'pinned-collapsed-avatars') {
+      const section = page.locator('[data-sidebar-section="teammates"]');
+      const divider = section.locator('[data-teammate-pin-divider]');
+      await divider.waitFor({ state: 'visible' });
+      assert.equal(await divider.count(), 1);
+      assert.equal(await section.locator('button[data-teammate-pinned]').count(), 3);
+      assert.equal(await section.locator('button[data-teammate-pinned] svg.lucide-pin').count(), 0);
+      assert.equal(await page.evaluate(() => localStorage.getItem('sidebar.teammatesCollapsedAvatars.v1.owner.ui-fixture')), 'true');
+      const overflowButton = section.getByRole('button', { name: /\+\d+/ });
+      await overflowButton.waitFor({ state: 'visible' });
+      const fit = await section.evaluate((root) => {
+        const dividerNode = root.querySelector('[data-teammate-pin-divider]');
+        const strip = dividerNode?.parentElement;
+        if (!strip) return null;
+        const stripRect = strip.getBoundingClientRect();
+        const items = [...strip.querySelectorAll('button')].map((button) => {
+          const rect = button.getBoundingClientRect();
+          return { label: button.getAttribute('aria-label'), left: rect.left, right: rect.right };
+        });
+        return { stripLeft: stripRect.left, stripRight: stripRect.right, scrollWidth: strip.scrollWidth, clientWidth: strip.clientWidth, items };
+      });
+      assert.ok(fit && fit.items.length >= 4);
+      assert.ok(fit.scrollWidth <= fit.clientWidth + 1, `strip overflowed: scrollWidth=${fit.scrollWidth} clientWidth=${fit.clientWidth}`);
+      for (const item of fit.items) {
+        assert.ok(item.right <= fit.stripRight + 1, `avatar button clipped on right: ${JSON.stringify(item)} vs ${fit.stripRight}`);
+      }
+      await ui.capture('pinned-collapsed-strip', { locator: section });
+      await ui.capture('pinned-collapsed-sidebar');
+      const localAvatar = section.getByRole('button', { name: `Cindy · ${await ui.t('bots.list.pinned')}`, exact: true });
+      await localAvatar.click({ button: 'right' });
+      const unpinItem = page.getByRole('menuitem', { name: await ui.t('bots.list.unpin'), exact: true });
+      await unpinItem.waitFor({ state: 'visible' });
+      await ui.capture('pinned-local-avatar-menu');
+      await page.keyboard.press('Escape');
+      return;
+    }
     if (ui.case === 'collapse-attention') {
       const header = page.getByRole('button', { name: await ui.t('bots.title'), exact: true });
       await ui.capture('expanded-list');

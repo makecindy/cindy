@@ -214,6 +214,7 @@ export interface EmbeddingCommitArgs {
 }
 
 export interface EmbeddingRecordFailuresArgs {
+  offline?: boolean;
   jobs: Array<{ rowid: number; attempts: number }>;
   errMsg: string;
   now: number;
@@ -383,6 +384,13 @@ export interface ContextRebuildArgs {
   updatedAt: number;
   expectedClearedAt?: number | null;
   expectedSdkSessionId?: string;
+  restoredModelRoute?: {
+    from: string;
+    to: string;
+    agentKind: 'cc' | 'codex' | 'pi';
+    model: string;
+    providerId: string;
+  };
   replacementRoute?: {
     expectedSdkSessionId: string;
     model: string;
@@ -1225,6 +1233,8 @@ export interface WechatRecordOutboxFailureArgs {
   nextRetryAt: number;
   terminal: boolean;
   errorCode: string;
+  now?: number;
+  fromPending?: boolean;
   terminalIfBlocking?: { now: number; contextNonce?: string };
 }
 
@@ -1289,6 +1299,8 @@ export interface WechatPromoteTaskAttachmentsResult {
 
 export const WECHAT_CONTEXT_BATCH_SIZE = 100;
 export const WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL = "('pending', 'sending')";
+export const WECHAT_OUTBOX_ATTEMPT_LIMIT = 8;
+export const WECHAT_OUTBOX_AGE_LIMIT_MS = 60 * 60_000;
 
 export interface WechatRefreshOutboxContextsArgs {
   bindingEpoch: string;
@@ -1562,7 +1574,7 @@ export type DbTxResultByName = {
   'bots.deleteProfile': BotsDeleteProfileResult;
   'bots.prepareProfileDeletion': undefined;
   'bots.reconcileLanePermission': { mode: string | null; changed: boolean; canonicalSessionId?: string };
-  'bots.persistSessionPermission': { updated: boolean };
+  'bots.persistSessionPermission': { updated: boolean; changedBotId?: string };
   'bots.createGroupLane': BotGroupsCreateLaneResult;
   'bots.createChannelLane': BotGroupsCreateLaneResult;
   'bots.createThreadLane': BotGroupsCreateLaneResult & { anchorCreated?: boolean };
@@ -1652,7 +1664,12 @@ export type SessionImportTransactionArgs =
       mode?: 'native' | 'handoff';
       issue: string | null;
       unhide: boolean;
-      sessionPatch?: { sdkSessionId?: string | null; workingDir?: string };
+      sessionPatch?: {
+        sdkSessionId?: string | null;
+        workingDir?: string;
+        workspaceKind?: 'project' | 'dialogue';
+        onlyIfHidden?: boolean;
+      };
       marker?: { id: string; clientId: string; content: string; createdAt: number };
     }
   | { action: 'adopt'; sessionId: string; source: string; sourceSessionId: string; now: number }

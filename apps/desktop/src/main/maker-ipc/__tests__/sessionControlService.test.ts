@@ -509,6 +509,36 @@ describe('session control domain service', () => {
         message: 'follow-up',
       }),
     ).toMatchObject({ senderBotId: 'bot-1', senderBotName: 'Cindy' });
+    expect(
+      sessionQueueOriginForDispatcher({
+        dispatcherSessionId: 'group-task',
+        dispatcherBot: { id: 'bot-1', name: 'Cindy' },
+        dispatcherGroupThread: { groupId: 'g-1', groupName: 'Launch', speakerId: 'actor-1', speakerName: 'Cindy',
+          threadRootId: 'root-1', replyAsTeammate: true },
+        message: 'follow-up',
+      }),
+    ).toEqual({
+      kind: 'session',
+      senderSessionId: 'group-task',
+      displayText: 'follow-up',
+      senderBotId: 'bot-1',
+      senderBotName: 'Cindy',
+      groupThread: { groupId: 'g-1', groupName: 'Launch', speakerId: 'actor-1', speakerName: 'Cindy',
+        threadRootId: 'root-1', replyAsTeammate: true },
+    });
+    expect(
+      sessionQueueOriginForDispatcher({
+        dispatcherSessionId: 'group-task',
+        dispatcherGroupReplyUnavailable: true,
+        message: 'follow-up',
+      }),
+    ).toMatchObject({ groupReplyUnavailable: true });
+    expect(
+      sessionQueueOriginForDispatcher({ dispatcherSessionId: 'caller', message: 'follow-up' }),
+    ).not.toHaveProperty('groupThread');
+    expect(
+      sessionQueueOriginForDispatcher({ dispatcherSessionId: 'caller', message: 'follow-up' }),
+    ).not.toHaveProperty('groupReplyUnavailable');
   });
 
   it('shares queue lifecycle while enforcing sender ownership and preserving identity', async () => {

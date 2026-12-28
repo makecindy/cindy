@@ -277,6 +277,15 @@ describe('known persisted dynamic collections', () => {
     expect(prices.status).toBe('value');
     if (prices.status === 'value') expect(Object.keys(prices.entries[0].fields)).toEqual(['currency', 'inputPerMtok', 'cacheReadPerMtok']);
   });
+  it('keeps received-share scoped context limits out of the local modelContextBudget collection', () => {
+    write('model-context-limit-prefs.json', { limits: {
+      'pi:private:retired': 99_999,
+      'remote:share%3Aalpha:pi:private:retired': 200_000,
+    } });
+    const collection = lists().modelContextBudget;
+    expect(collection).toMatchObject({ status: 'value', total: 1, complete: true, entries: [{ key: 'pi:private:retired' }] });
+    expect(collection.status === 'value' && collection.entries[0]?.fields.contextLimit).toMatchObject({ status: 'value', value: 99_999 });
+  });
   it.each([
     ['model-disable-prefs.json', { disabledModels: { test: false } }, 'modelDisable'],
     ['model-context-limit-prefs.json', { limits: { test: '10000' } }, 'modelContextBudget'],

@@ -5,6 +5,7 @@ import {
   FILE_PEER_MAX_BYTES,
   FILE_INLINE_MAX_BYTES,
   isSharedTaskPeer,
+  isScopedPeer,
   parseFilePeerPreview,
   validFileVersion,
   type DeviceFileResult,
@@ -21,8 +22,11 @@ import {
 import { tryPeerFile, copyReceivedFile } from './filePeer';
 import { activeOwnerScopeKey } from '../appSessionState';
 import { captureFilePeerScope } from './filePeerScope';
-import { downloadToFile, removeRemote } from './mediaTransfer.desktop';
+import { playbackCache, stageVideoFile } from './remoteVideoCache';
+import { cachedVideoResponse } from './cachedVideoResponseCore';
+import { downloadToFile, openMediaStream, removeRemote } from './mediaTransfer.desktop';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from './broadcast-tap';
+import type { VideoRangeCache } from './remoteVideoCacheCore';
 import { captureRemoteMediaCacheValidity } from './remoteMediaPersistentCache';
 
 type Invoke = Parameters<typeof tryPeerFile>[2];
@@ -44,6 +48,7 @@ export function readRemoteDeviceFile(
     stream?: boolean;
     playback?: boolean;
     playbackFallback?: PeerStreamFallback;
+    playbackCache?: (metadata: DeviceFileResult) => VideoRangeCache | undefined;
     preview?: FilePeerPreview;
     workdir?: string;
     relPath?: string;
@@ -58,6 +63,13 @@ export function readRemoteDeviceFile(
   const isCurrent = captureFilePeerScope(device);
   const scope = activeOwnerScopeKey();
   if (latestOwner !== scope) { latestFiles.clear(); playbackStreams.clear(); latestOwner = scope; }
+  const checkVideo = () => {
+    if (!isCurrent() || options.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
+    assertCacheCurrent();
+  };
+  const reuseVideo = (media: DeviceFileResult) => !options.stream && !options.skipCache && !normalizedPreview &&
+    !media.playbackPreview && media.mimeType.startsWith('video/') && validFileVersion(media.version) &&
+    !isScopedPeer(device) && media.size <= FILE_PEER_MAX_BYTES;
   const cacheKey = JSON.stringify([scope, device, url, options.workdir, options.relPath]);
   let returnedCached = false;
   const isPreviewResult = (result: DeviceFileResult | LocalFileResult | PeerStreamFileResult): boolean =>
@@ -105,7 +117,8 @@ export function readRemoteDeviceFile(
     cacheFirst: options.skipCache || options.cacheFirst === false || isSharedTaskPeer(device) ? undefined : {
       read: async () => {
         const previous = latestFiles.get(cacheKey);
-        if (!previous || (options.stream && /^(audio|video)\//.test(previous.metadata.mimeType))) return null;
+        if (!previous || previous.metadata.mimeType.startsWith('video/') ||
+          (options.stream && previous.metadata.mimeType.startsWith('audio/'))) return null;
         const { remoteFileVersionCache } = await import('./remoteFileVersionCache');
         const path = await remoteFileVersionCache(device, previous.url, { ...previous.metadata, assertCacheCurrent })?.get();
         if (!path) return null;
@@ -178,6 +191,7 @@ export function readRemoteDeviceFile(
         isCurrent,
         options.signal,
         options.playbackFallback,
+        options.skipCache ? undefined : options.playbackCache?.(metadata),
       );
       if (stream && !options.signal && stream.isAvailable()) {
         for (const [key, value] of playbackStreams) if (!value.isAvailable()) playbackStreams.delete(key);
@@ -224,6 +238,17 @@ export function readRemoteDeviceFile(
         metadata.size > Math.min(options.maxPeerBytes ?? FILE_PEER_MAX_BYTES, FILE_PEER_MAX_BYTES)
       )
         return null;
+      if (reuseVideo(metadata)) {
+        const cache = playbackCache(device, url, metadata);
+        if (cache && await cache.hasParts()) {
+          try {
+            const stream = await openRemotePeerMediaStream(device, url, invoke, metadata, isCurrent,
+              options.signal, undefined, cache);
+            if (stream) return await stageVideoFile(cache, metadata, await stream.serve(null, options.signal),
+              checkVideo, options.onProgress);
+          } catch { checkVideo(); }
+        }
+      }
       const peerMetadata = { ...metadata, ...(options.skipCache ? { skipCache: true } : {}), assertCacheCurrent };
       const result = normalizedPreview
         ? await tryPeerFile(device, url, invoke, options.signal, options.onProgress, peerMetadata, normalizedPreview)
@@ -238,5 +263,25 @@ export function readRemoteDeviceFile(
     },
     isFallbackPreview: normalizedPreview ? isPreviewResult : undefined,
     fallback,
-  }).then((result) => { if (!returnedCached) remember(result); return result; });
+  }).then(async (result): Promise<DeviceFileResult | LocalFileResult | PeerStreamFileResult> => {
+    if (!returnedCached) remember(result);
+    if (!result.ossKey || !reuseVideo(result)) return result;
+    try {
+      const cache = playbackCache(device, url, result);
+      if (!cache) return result;
+      checkVideo();
+      const response = await cachedVideoResponse(cache, result.size, result.mimeType, null, options.signal,
+        range => openMediaStream(result.ossKey, range ?? undefined, options.signal));
+      const local = await stageVideoFile(cache, result, response, checkVideo, options.onProgress);
+      void removeRemote(result.ossKey).catch(() => {});
+      return local;
+    } catch {
+      if (!isCurrent() || options.signal?.aborted) {
+        if (isDataOwnerBroadcastScopeCurrent(owner)) await removeRemote(result.ossKey).catch(() => {});
+        throw new Error('FILE_PEER_CANCELLED');
+      }
+      checkVideo();
+      return result;
+    }
+  });
 }

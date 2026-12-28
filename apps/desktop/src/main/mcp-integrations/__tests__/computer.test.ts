@@ -9,6 +9,7 @@ import os from 'node:os';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { app, powerMonitor } from 'electron';
 import { PassThrough } from 'node:stream';
+import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
@@ -23,6 +24,7 @@ import { readComputerStatusForSettings } from '../../maker-ipc/computerStatusHan
 import '../../input-handoff/macDriver.js';
 import { probeWindowsInputTarget } from '../windowsSecureInput.js';
 import { createComputerRuntime } from '../computer.js';
+import driver086 from './fixtures/cua-driver-0.86.0.json';
 
 vi.mock('../windowsSecureInput.js', () => ({ probeWindowsInputTarget: vi.fn() }));
 
@@ -2526,6 +2528,33 @@ describe('computer mcp integration', () => {
       });
       expect(sent()).toHaveLength(0);
     });
+
+    it('closes a cached driver connection that lacks list_windows and reprobes on the next text input', async () => {
+      mcpListToolsMock.mockResolvedValueOnce({ tools: [
+        { name: 'type_text', inputSchema: { type: 'object', additionalProperties: true } },
+        { name: 'end_session', inputSchema: { type: 'object', additionalProperties: true } },
+      ] });
+      mcpCallToolMock.mockImplementation(({ name, arguments: args }) => ({
+        structuredContent: name === 'list_windows'
+          ? { windows: [target] }
+          : { ok: true, effect: 'confirmed', received: args },
+      }));
+      const args = { pid: target.pid, text: 'fixture' };
+
+      await expect(callComputerDriverTool('type_text', args, context))
+        .rejects.toMatchObject({
+          code: 'COMPUTER_DRIVER_INCOMPATIBLE',
+          message: expect.stringMatching(/does not advertise list_windows[\s\S]*request the window list again to re-probe/i),
+        });
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name !== 'end_session')).toHaveLength(0);
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
+
+      await expect(callComputerDriverTool('type_text', args, context)).resolves.toMatchObject({ ok: true });
+      expect(mcpListToolsMock).toHaveBeenCalledTimes(2);
+      expect(mcpConnectMock).toHaveBeenCalledTimes(2);
+      expect(mcpCallToolMock.mock.calls.map(([call]) => call.name).filter((name) => name !== 'end_session'))
+        .toEqual(['list_windows', 'type_text']);
+    });
   });
 
   it('chunks long type_text calls before sending them to cua-driver', async () => {
@@ -3062,7 +3091,7 @@ describe('computer mcp integration', () => {
       expect(mcpCallToolMock.mock.calls.map(([tool]) => tool.name)).toContain('list_windows');
     });
 
-    it('keeps the shared 10 second deadline for runtimes without the Desktop adapter', async () => {
+    it('keeps the separate probe budget for runtimes without the Desktop adapter', async () => {
       const runtime = createComputerRuntime({
         downloadEdition: 'dev',
         getPath: () => os.tmpdir(),
@@ -3080,10 +3109,13 @@ describe('computer mcp integration', () => {
         const outcome = Promise.allSettled([runtime.callComputerDriverTool('list_windows', {}, { sessionId })]);
         await vi.advanceTimersByTimeAsync(3_000);
         probe.resolve(['mcp']);
-        await vi.advanceTimersByTimeAsync(7_000);
-        expect(mcpCloseMock).toHaveBeenCalledTimes(1);
-        expect(await outcome).toMatchObject([{ status: 'fulfilled', value: startupSnapshot }]);
-        expect(mcpCallToolMock).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(7_780);
+        handshake.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mcpCloseMock).not.toHaveBeenCalled();
+        expect(spawnMock.mock.calls.filter(isWin32FallbackSpawnCall)).toHaveLength(0);
+        expect(await outcome).toMatchObject([{ status: 'fulfilled', value: { windows: [] } }]);
+        expect(mcpCallToolMock.mock.calls.map(([tool]) => tool.name)).toContain('list_windows');
       } finally {
         handshake.resolve();
         await runtime.dispose();
@@ -3215,18 +3247,341 @@ describe('computer mcp integration', () => {
     it.each([
       { help: 'Options:\n  --direct    Own the runtime\n', args: ['mcp'] },
       { help: 'Options:\n  --legacy-mcp    Serve individual tools\n', args: ['mcp', '--legacy-mcp'] },
-    ])('preserves incompatibility handling when help probing succeeds ($args)', async ({ help, args }) => {
+    ])('reprobes on the next request when help probing succeeds without list_windows ($args)', async ({ help, args }) => {
       respondToHelpProbe(null, help);
-      mcpListToolsMock.mockResolvedValueOnce({ tools: packedTools });
+      respondToHelpProbe(null, help);
+      mcpListToolsMock.mockResolvedValue({ tools: packedTools });
 
       await expect(callComputerDriverTool('list_windows', {}, context))
         .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
       await expect(callComputerDriverTool('list_windows', {}, context))
         .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
+      expect(execFile).toHaveBeenCalledTimes(2);
+      expect(mcpCloseMock).toHaveBeenCalledTimes(2);
+      expect(mcpListToolsMock).toHaveBeenCalledTimes(2);
+      expect(mcpCallToolMock).not.toHaveBeenCalled();
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([args, args]);
+    });
+  });
+
+  describe('macOS packed MCP probe fallback', () => {
+    const context = { sessionId: 'darwin-packed-probe' };
+    const packedTools = ['apps', 'computer'].map((name) => ({
+      name, inputSchema: { type: 'object', additionalProperties: true },
+    }));
+
+    function respondToHelpProbe(error: Error | null, help = '') {
+      vi.mocked(execFile).mockImplementationOnce(((_file: unknown, args: unknown, _options: unknown,
+        callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+        expect(args).toEqual(['mcp', '--help']);
+        queueMicrotask(() => callback(error, help, ''));
+        return { kill: vi.fn() };
+      }) as unknown as typeof execFile);
+    }
+
+    beforeEach(async () => {
+      setPlatform('darwin');
+      spawnMock.mockImplementation(() => { throw new Error('Unexpected process spawn'); });
+      const actual = await vi.importActual<typeof import('../computer-mcp-args.js')>('../computer-mcp-args.js');
+      resolveCuaMcpArgsMock.mockReset().mockImplementation(actual.resolveCuaMcpArgs);
+      vi.mocked(execFile).mockReset().mockImplementation(() => { throw new Error('Unexpected help probe'); });
+      mcpCallToolMock.mockResolvedValue({ structuredContent: { windows: [] } });
+    });
+
+    afterEach(async () => {
+      try {
+        await cleanupComputerDriverSession(context.sessionId);
+      } finally {
+        resolveCuaMcpArgsMock.mockReset();
+        vi.mocked(execFile).mockReset();
+        setPlatform(originalPlatform);
+      }
+    });
+
+    it.each(['timed out', 'failed'])('closes the cached connection and reprobes on the next call after help probing %s and a packed-only catalog', async (message) => {
+      respondToHelpProbe(new Error(message));
+      respondToHelpProbe(null, 'Options:\n  --legacy-mcp    Serve individual tools\n');
+      mcpListToolsMock.mockResolvedValueOnce({ tools: packedTools });
+
+      await expect(callComputerDriverTool('list_windows', {}, context)).rejects.toMatchObject({
+        code: 'COMPUTER_DRIVER_INCOMPATIBLE',
+        message: expect.stringMatching(/request the window list again to re-probe[\s\S]*update or reinstall a compatible driver/i),
+      });
+      expect(mcpCallToolMock).not.toHaveBeenCalled();
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([['mcp']]);
+      expect(execFile).toHaveBeenCalledTimes(1);
+
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
+      expect(execFile).toHaveBeenCalledTimes(2);
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
+      expect(mcpListToolsMock).toHaveBeenCalledTimes(2);
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([
+        ['mcp'], ['mcp', '--legacy-mcp'],
+      ]);
+      expect(mcpCallToolMock.mock.calls.map(([call]) => call.name)).toEqual(['list_windows', 'list_windows']);
+    });
+
+    it('does not replay an action whose startup probe failure found a packed-only catalog', async () => {
+      respondToHelpProbe(new Error('timed out'));
+      respondToHelpProbe(null, 'Options:\n  --legacy-mcp    Serve individual tools\n');
+      mcpListToolsMock.mockResolvedValueOnce({ tools: packedTools });
+
+      await expect(callComputerDriverTool('click', { pid: 123, window_id: 7, x: 1, y: 1 }, context))
+        .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
+      expect(mcpCallToolMock).not.toHaveBeenCalled();
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
+      expect(execFile).toHaveBeenCalledTimes(1);
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([['mcp']]);
+
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
+      expect(mcpCallToolMock.mock.calls.map(([call]) => call.name)).toContain('list_windows');
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'click')).toHaveLength(0);
+      expect(execFile).toHaveBeenCalledTimes(2);
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([
+        ['mcp'], ['mcp', '--legacy-mcp'],
+      ]);
+    });
+
+    it('keeps a working legacy connection when help probing fails', async () => {
+      respondToHelpProbe(new Error('timed out'));
+
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
       expect(execFile).toHaveBeenCalledTimes(1);
       expect(mcpCloseMock).not.toHaveBeenCalled();
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([['mcp']]);
+    });
+
+    it('does not reject a mixed tool catalog with a traditional tool on a later page', async () => {
+      respondToHelpProbe(new Error('timed out'));
+      mcpListToolsMock.mockResolvedValueOnce({ tools: packedTools, nextCursor: 'legacy' });
+      mcpListToolsMock.mockResolvedValueOnce({ tools: [{
+        name: 'list_windows', inputSchema: { type: 'object', additionalProperties: true },
+      }] });
+
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
+      await expect(callComputerDriverTool('get_screen_size', {}, context))
+        .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
+      expect(execFile).toHaveBeenCalledTimes(1);
+      expect(mcpListToolsMock).toHaveBeenCalledTimes(2);
+      expect(mcpCloseMock).not.toHaveBeenCalled();
+      expect(mcpCallToolMock.mock.calls.map(([call]) => call.name).filter((name) => name === 'list_windows'))
+        .toHaveLength(2);
+    });
+
+    it.each([
+      { help: 'Options:\n  --direct    Own the runtime\n', args: ['mcp'] },
+      { help: 'Options:\n  --legacy-mcp    Serve individual tools\n', args: ['mcp', '--legacy-mcp'] },
+    ])('reprobes on the next request when help probing succeeds without list_windows ($args)', async ({ help, args }) => {
+      respondToHelpProbe(null, help);
+      respondToHelpProbe(null, help);
+      mcpListToolsMock.mockResolvedValue({ tools: packedTools });
+
+      await expect(callComputerDriverTool('list_windows', {}, context)).rejects.toMatchObject({
+        code: 'COMPUTER_DRIVER_INCOMPATIBLE',
+        message: expect.stringMatching(/does not advertise list_windows[\s\S]*request the window list again to re-probe[\s\S]*update or reinstall a compatible driver/i),
+      });
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
+      await expect(callComputerDriverTool('list_windows', {}, context))
+        .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
+      expect(execFile).toHaveBeenCalledTimes(2);
+      expect(mcpCloseMock).toHaveBeenCalledTimes(2);
+      expect(mcpListToolsMock).toHaveBeenCalledTimes(2);
       expect(mcpCallToolMock).not.toHaveBeenCalled();
-      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([args]);
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([args, args]);
+    });
+  });
+
+  describe('Linux packed MCP probe fallback', () => {
+    const context = { sessionId: 'linux-packed-probe' };
+    const packedTools = ['apps', 'computer'].map((name) => ({
+      name, inputSchema: { type: 'object', additionalProperties: true },
+    }));
+
+    function respondToHelpProbe(error: Error | null, help = '') {
+      vi.mocked(execFile).mockImplementationOnce(((_file: unknown, args: unknown, _options: unknown,
+        callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+        expect(args).toEqual(['mcp', '--help']);
+        queueMicrotask(() => callback(error, help, ''));
+        return { kill: vi.fn() };
+      }) as unknown as typeof execFile);
+    }
+
+    beforeEach(async () => {
+      setPlatform('linux');
+      spawnMock.mockImplementation(() => { throw new Error('Unexpected process spawn'); });
+      const actual = await vi.importActual<typeof import('../computer-mcp-args.js')>('../computer-mcp-args.js');
+      resolveCuaMcpArgsMock.mockReset().mockImplementation(actual.resolveCuaMcpArgs);
+      vi.mocked(execFile).mockReset().mockImplementation(() => { throw new Error('Unexpected help probe'); });
+      mcpCallToolMock.mockResolvedValue({ structuredContent: { width: 1920, height: 1080 } });
+    });
+
+    afterEach(async () => {
+      try {
+        await cleanupComputerDriverSession(context.sessionId);
+      } finally {
+        resolveCuaMcpArgsMock.mockReset();
+        vi.mocked(execFile).mockReset();
+        setPlatform(originalPlatform);
+      }
+    });
+
+    it('closes the cached connection and reprobes on the next call after help probing fails and a packed-only catalog', async () => {
+      respondToHelpProbe(new Error('timed out'));
+      respondToHelpProbe(null, 'Options:\n  --legacy-mcp    Serve individual tools\n');
+      mcpListToolsMock.mockResolvedValueOnce({ tools: packedTools });
+
+      await expect(callComputerDriverTool('get_screen_size', {}, context))
+        .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
+      expect(mcpCallToolMock).not.toHaveBeenCalled();
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([['mcp']]);
+      expect(execFile).toHaveBeenCalledTimes(1);
+
+      await expect(callComputerDriverTool('get_screen_size', {}, context))
+        .resolves.toEqual({ width: 1920, height: 1080 });
+      expect(execFile).toHaveBeenCalledTimes(2);
+      expect(mcpListToolsMock).toHaveBeenCalledTimes(2);
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([
+        ['mcp'], ['mcp', '--legacy-mcp'],
+      ]);
+    });
+  });
+
+  describe('shared runtime MCP startup budget', () => {
+    const sessionId = 'shared-slow-start';
+
+    function createRuntimeWithoutDesktopAdapter() {
+      return createComputerRuntime({
+        downloadEdition: 'dev',
+        getPath: () => os.tmpdir(),
+        powerMonitor: { on: vi.fn(), getSystemIdleTime: () => 3600, getSystemIdleState: () => 'active' },
+        outboundFetch: vi.fn(),
+        resolveOutboundProxy: vi.fn(),
+        isSecureTarget: vi.fn(),
+      });
+    }
+
+    beforeEach(() => {
+      setPlatform('linux');
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      setPlatform(originalPlatform);
+    });
+
+    it('dispatches after a slow help probe and a 7.78 second handshake with paginated tools/list', async () => {
+      const runtime = createRuntimeWithoutDesktopAdapter();
+      const probe = createDeferred<string[]>();
+      const handshake = createDeferred<void>();
+      const firstPage = createDeferred<void>();
+      const secondPage = createDeferred<void>();
+      resolveCuaMcpArgsMock.mockReturnValueOnce(probe.promise);
+      mcpConnectMock.mockReturnValueOnce(handshake.promise);
+      mcpListToolsMock
+        .mockImplementationOnce(async () => {
+          await firstPage.promise;
+          return { tools: [{ name: 'list_windows', inputSchema: { type: 'object' } }], nextCursor: 'page-2' };
+        })
+        .mockImplementationOnce(async () => {
+          await secondPage.promise;
+          return { tools: [{ name: 'get_screen_size', inputSchema: { type: 'object' } }] };
+        });
+      mcpCallToolMock.mockResolvedValue({ structuredContent: { windows: [{ window_id: 9 }] } });
+      try {
+        const outcome = Promise.allSettled([runtime.callComputerDriverTool('list_windows', {}, { sessionId })]);
+        await vi.advanceTimersByTimeAsync(2_900);
+        expect(mcpConnectMock).not.toHaveBeenCalled();
+        probe.resolve(['mcp', '--legacy-mcp']);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mcpConnectMock).toHaveBeenCalledTimes(1);
+        expect(transportCtorMock.mock.calls[0][0].args).toEqual(['mcp', '--legacy-mcp']);
+        await vi.advanceTimersByTimeAsync(3_500);
+        handshake.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mcpListToolsMock).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(2_000);
+        firstPage.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mcpListToolsMock).toHaveBeenLastCalledWith({ cursor: 'page-2' });
+        await vi.advanceTimersByTimeAsync(2_300);
+        expect(mcpCloseMock).not.toHaveBeenCalled();
+        secondPage.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await outcome).toMatchObject([{ status: 'fulfilled', value: { windows: [{ window_id: 9 }] } }]);
+        expect(mcpListToolsMock).toHaveBeenCalledTimes(2);
+        expect(mcpCallToolMock.mock.calls.map(([tool]) => tool.name)).toContain('list_windows');
+      } finally {
+        handshake.resolve();
+        firstPage.resolve();
+        secondPage.resolve();
+        await runtime.dispose();
+      }
+    });
+
+    it('keeps a full 10 second connect and tools/list budget after the probe times out and falls back', async () => {
+      const runtime = createRuntimeWithoutDesktopAdapter();
+      const probe = createDeferred<string[]>();
+      const handshake = createDeferred<void>();
+      const tools = createDeferred<void>();
+      resolveCuaMcpArgsMock.mockReturnValueOnce(probe.promise);
+      mcpConnectMock.mockReturnValueOnce(handshake.promise);
+      mcpListToolsMock.mockImplementationOnce(async () => {
+        await tools.promise;
+        return { tools: [{ name: 'list_windows', inputSchema: { type: 'object' } }] };
+      });
+      mcpCallToolMock.mockResolvedValue({ structuredContent: { windows: [] } });
+      try {
+        const outcome = Promise.allSettled([runtime.callComputerDriverTool('list_windows', {}, { sessionId })]);
+        await vi.advanceTimersByTimeAsync(3_000);
+        probe.resolve(['mcp']);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(transportCtorMock.mock.calls[0][0].args).toEqual(['mcp']);
+        await vi.advanceTimersByTimeAsync(8_000);
+        handshake.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(1_999);
+        expect(mcpCloseMock).not.toHaveBeenCalled();
+        tools.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await outcome).toMatchObject([{ status: 'fulfilled', value: { windows: [] } }]);
+        expect(mcpListToolsMock).toHaveBeenCalledTimes(1);
+        expect(mcpCallToolMock.mock.calls.map(([tool]) => tool.name)).toContain('list_windows');
+      } finally {
+        handshake.resolve();
+        tools.resolve();
+        await runtime.dispose();
+      }
+    });
+
+    it('does not start the driver when the session closes during probing', async () => {
+      const runtime = createRuntimeWithoutDesktopAdapter();
+      const probe = createDeferred<string[]>();
+      const started = createDeferred<void>();
+      resolveCuaMcpArgsMock.mockImplementationOnce(() => {
+        started.resolve();
+        return probe.promise;
+      });
+      try {
+        const call = runtime.callComputerDriverTool('list_windows', {}, { sessionId });
+        await started.promise;
+        const closing = runtime.cleanupComputerDriverSession(sessionId);
+        probe.resolve(['mcp', '--legacy-mcp']);
+        await expect(call).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' });
+        await closing;
+        expect(transportCtorMock).not.toHaveBeenCalled();
+        expect(mcpConnectMock).not.toHaveBeenCalled();
+        expect(spawnMock).not.toHaveBeenCalled();
+      } finally {
+        probe.resolve(['mcp']);
+        await runtime.dispose();
+      }
     });
   });
 
@@ -4800,6 +5155,93 @@ describe('computer mcp integration', () => {
     }] });
     await callComputerDriverTool('zoom', bounds, { sessionId: 'legacy-zoom' });
     expect(mcpCallToolMock.mock.lastCall?.[0].arguments).toEqual(bounds);
+  });
+
+  it('returns the zoom image a driver sends next to its structured size', async () => {
+    mcpListToolsMock.mockResolvedValue({ tools: [
+      { name: 'zoom', inputSchema: { type: 'object', additionalProperties: true } },
+    ] });
+    mcpCallToolMock.mockResolvedValue({
+      content: [{ type: 'image', mimeType: 'image/jpeg', data: '/9j/crop' }, { type: 'text', text: 'Zoom region' }],
+      structuredContent: { width: 40, height: 20, format: 'jpeg', mime_type: 'image/jpeg' },
+    });
+    const onManagedScreenshot = vi.fn();
+    await expect(callComputerDriverTool('zoom', { pid: 1, window_id: 7, x1: 0, y1: 0, x2: 4, y2: 2 }, {
+      sessionId: 'zoom-image', onManagedScreenshot,
+    })).resolves.toEqual({ width: 40, height: 20, format: 'jpeg', mime_type: 'image/jpeg' });
+    expect(onManagedScreenshot).toHaveBeenCalledExactlyOnceWith('/9j/crop');
+  });
+
+  describe('with the 0.86 driver tool list', () => {
+    const target = { pid: 123, window_id: 7 };
+    const bounds = { x1: 10, y1: 10, x2: 20, y2: 20 };
+    let displayCaptures: string[];
+
+    beforeEach(() => {
+      displayCaptures = [];
+      mcpListToolsMock.mockResolvedValue({ tools: driver086.tools });
+      mcpCallToolMock.mockImplementation(async ({ name, arguments: args }: { name: string; arguments: Record<string, unknown> }) => {
+        if (name === 'get_window_state') {
+          if (args.display_only) {
+            displayCaptures.push(String(args.screenshot_out_file));
+            await sharp({ create: { width: 200, height: 100, channels: 3, background: '#ffffff' } }).png().toFile(String(args.screenshot_out_file));
+          }
+          return { structuredContent: { ...target, screenshot_width: 100, screenshot_height: 50, screenshot_file_path: args.screenshot_out_file } };
+        }
+        if (name === 'list_apps') return { structuredContent: { apps: [{ pid: 123, name: 'Notes', bundle_id: 'notes', running: true, active: true }] } };
+        if (name === 'list_windows') return { structuredContent: { windows: [{ ...target, app_name: 'Notes', title: 'Ideas', bounds: {}, is_on_screen: true, z_index: 1 }] } };
+        return { structuredContent: { ok: true } };
+      });
+    });
+    const calls = (name: string) => mcpCallToolMock.mock.calls
+      .map(([request]) => request).filter((request) => request.name === name).map((request) => request.arguments);
+
+    it('sends retired actions through their replacements and sets the cursor motion once', async () => {
+      const context = { sessionId: 'driver-086-actions' };
+      await callComputerDriverTool('double_click', { ...target, x: 1, y: 2 }, context);
+      await callComputerDriverTool('right_click', { ...target, x: 3, y: 4 }, context);
+      await callComputerDriverTool('hotkey', { ...target, keys: ['cmd', 'c'] }, context);
+      await callComputerDriverTool('move_cursor', { x: 5, y: 6 }, context);
+      const session = expect.any(String);
+      expect(calls('set_agent_cursor')).toEqual([{ session, motion: expect.objectContaining({ style: 'signature_arc' }) }]);
+      expect(calls('click')).toEqual([
+        { ...target, x: 1, y: 2, session, count: 2 },
+        { ...target, x: 3, y: 4, session, button: 'right' },
+        { x: 5, y: 6, session, button: 'none' },
+      ]);
+      expect(calls('press_key')).toEqual([{ ...target, key: 'c', modifiers: ['cmd'], session }]);
+    });
+
+    it('zooms from a display-only capture, maps from_zoom clicks and removes the capture', async () => {
+      const onManagedScreenshot = vi.fn();
+      const context = { sessionId: 'driver-086-zoom', onManagedScreenshot };
+      await expect(callComputerDriverTool('zoom', { ...target, ...bounds }, context))
+        .rejects.toMatchObject({ code: 'screenshot_context_missing' });
+      await callComputerDriverTool('get_window_state', { ...target, include_screenshot: true }, context);
+      await expect(callComputerDriverTool('zoom', { ...target, ...bounds }, context))
+        .resolves.toEqual({ width: 28, height: 28, format: 'jpeg', mime_type: 'image/jpeg' });
+      expect(onManagedScreenshot.mock.lastCall?.[0]).toMatch(/^\/9j\//);
+      expect(calls('get_window_state').at(-1)).toMatchObject({
+        ...target, display_only: true, include_accessibility_tree: false, max_image_dimension: 0,
+      });
+      await callComputerDriverTool('click', { ...target, x: 14, y: 14, from_zoom: true }, context);
+      expect(calls('click')).toEqual([{ ...target, x: 15, y: 15, session: expect.any(String) }]);
+      expect(displayCaptures).toHaveLength(1);
+      expect(() => readFileSync(displayCaptures[0])).toThrow('ENOENT');
+
+      await callComputerDriverTool('get_window_state', { ...target, include_screenshot: true }, context);
+      await expect(callComputerDriverTool('click', { ...target, x: 14, y: 14, from_zoom: true }, context))
+        .rejects.toMatchObject({ code: 'zoom_context_missing' });
+      expect(calls('click')).toHaveLength(1);
+    });
+
+    it('rebuilds the desktop overview the driver no longer lists', async () => {
+      await expect(callComputerDriverTool('get_accessibility_tree', {}, { sessionId: 'driver-086-overview' })).resolves.toEqual({
+        apps: [{ pid: 123, name: 'Notes', bundle_id: 'notes' }],
+        windows: [{ window_id: 7, pid: 123, app_name: 'Notes', title: 'Ideas' }],
+      });
+      expect(calls('list_windows')).toEqual([{ on_screen_only: true, session: expect.any(String) }]);
+    });
   });
 
   it('does not reuse a driver session id after explicit session cleanup', async () => {
@@ -6977,6 +7419,11 @@ describe('background computer driver update', () => {
       scenario: 'a version given up on in this run',
       installed: '0.5.8', entry: publishedVersionResponse('0.7.0'), skip: true, clients: [],
       expected: { kind: 'skipped', version: '0.7.0' },
+    },
+    {
+      scenario: 'a driver series this Cindy version was not verified with',
+      installed: '0.85.0', entry: publishedVersionResponse('0.87.0'), skip: false, clients: [],
+      expected: { kind: 'skipped', version: '0.87.0' },
     },
     {
       scenario: 'a missing mirror entry (no GitHub fallback)',

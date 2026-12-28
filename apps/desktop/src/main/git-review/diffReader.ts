@@ -22,7 +22,7 @@ import {
 import { getPorcelainObjectOids, type PorcelainObjectOids } from './statusReader.js';
 import type { FileDiff, FileStatus, ReviewCappedDiffData, ReviewDiffReadOptions, ReviewDiffSummaryEntry, ReviewScope, ReviewStatus } from './types.js';
 
-const LARGE_TEXT_THRESHOLD_BYTES = Math.floor(4.4 * 1024 * 1024);
+export const LARGE_TEXT_THRESHOLD_BYTES = Math.floor(4.4 * 1024 * 1024);
 const TOO_LARGE_THRESHOLD_BYTES = 70 * 1024 * 1024;
 const BULK_DIFF_MAX_STDOUT_BYTES = 128 * 1024 * 1024;
 const REVIEW_DIFF_IO_CONCURRENCY = 8;
@@ -629,7 +629,7 @@ async function readRawDiff(
     return stdout;
   }
 
-  const args = ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw'];
+  const args = ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '--submodule=short'];
   if (includeNumstat) args.push('--numstat');
   args.push('-z', '--no-color', '-M');
   if (source === 'staged') args.push('--cached');

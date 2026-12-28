@@ -35,7 +35,7 @@ export interface ShareEventsPort<TTarget extends ShareCatalogWiringTarget = Shar
 
 export interface ShareCatalogPushPort<TTarget extends ShareCatalogWiringTarget = ShareCatalogWiringTarget> {
   attach(target: TTarget): () => void;
-  guestCatalogChangedFor(current: () => boolean): (agentDeviceId: string) => void;
+  guestCatalogChangedFor(current: () => boolean): (agentDeviceId: string) => boolean | void;
   receivePeerPush(srcPeer: string, channel: string): boolean;
 }
 
@@ -334,7 +334,7 @@ export function createShareCatalogWiringCore<
     if (!session || session.closed || !sub || sub.detached) {
       return {
         settled(_state: ProviderShareRequestState, _preview: ProviderShareLinkPreview | null): void {},
-        catalogChanged(_agentDeviceId: string): void {},
+        catalogChanged(_agentDeviceId: string): boolean { return false; },
       };
     }
     const guardedCurrent = (): boolean => {
@@ -346,12 +346,12 @@ export function createShareCatalogWiringCore<
     const baseCatalogChanged = catalogPush.guestCatalogChangedFor(guardedCurrent);
     return {
       settled: baseEvents.settled,
-      catalogChanged(agentDeviceId: string): void {
-        if (!guardedCurrent()) return;
-        if (emittingShares.has(agentDeviceId)) return;
+      catalogChanged(agentDeviceId: string): boolean {
+        if (!guardedCurrent()) return false;
+        if (emittingShares.has(agentDeviceId)) return false;
         emittingShares.add(agentDeviceId);
         try {
-          baseCatalogChanged(agentDeviceId);
+          return baseCatalogChanged(agentDeviceId) === true;
         } finally {
           emittingShares.delete(agentDeviceId);
         }

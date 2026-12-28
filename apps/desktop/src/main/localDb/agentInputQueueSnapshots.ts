@@ -16,6 +16,7 @@ import {
   isLocalTaskActionRestorableItem,
   isPersistedLocalTaskActionAuth,
   localTaskActionAuthDigest,
+  restoreLocalTaskActionAuth,
   type PersistedLocalTaskActionAuth,
 } from '../maker-ipc/taskActionAuthorization.js';
 
@@ -737,11 +738,7 @@ export async function loadAgentInputQueueSnapshotState(
     const receipts = attachmentReceipts.get(item.clientId);
     const acceptedReplay = !item.unsentGeneration && acceptedReplays.has(item.clientId);
     const candidateAuth = !item.unsentGeneration ? localTaskActionAuths.get(item.clientId) : undefined;
-    const localTaskActionAuth = candidateAuth
-      && isLocalTaskActionRestorableItem(item)
-      && candidateAuth.textDigest === localTaskActionAuthDigest(sessionId, item, candidateAuth)
-      ? candidateAuth
-      : undefined;
+    const localTaskActionAuth = candidateAuth && restoreLocalTaskActionAuth(sessionId, item, candidateAuth);
     return receipts?.length || acceptedReplay || pendingEdit || localTaskActionAuth
       ? {
           ...item,

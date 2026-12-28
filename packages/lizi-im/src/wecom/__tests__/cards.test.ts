@@ -100,3 +100,70 @@ describe("buildWecomTemplateCard", () => {
     expect(built.card.quote_area?.quote_text?.length).toBeLessThanOrEqual(480);
   });
 });
+
+describe("企业微信授权卡片原样显示命令", () => {
+  const buttons = [{ id: "allow", label: "Allow", type: "primary" as const }];
+  const fence = "```";
+  const bodyOf = (text: string) => `**Params**\n${fence}\n${text}\n${fence}`;
+  const shownOn = (built: ReturnType<typeof buildWecomTemplateCard>) =>
+    built.card.sub_title_text ?? built.card.quote_area?.quote_text;
+
+  it.each([
+    "rm -rf **/dist/**",
+    "echo `cat token.txt`",
+    "python tools/__main__.py",
+    'echo "[done]($(date))"',
+    "# one\n> two\n\n\n\n  *three* _four_",
+    `printf '${fence}x${fence}'`,
+  ])("keeps command %# unchanged and still formats the prose", (command) => {
+    const built = buildWecomTemplateCard({ title: "T", body: bodyOf(command), buttons }, "card");
+    expect(shownOn(built)).toBe(`Params\n${command}`);
+    expect(built.longBodyMarkdown).toBeUndefined();
+  });
+
+  it("keeps every code block and formats the prose between them", () => {
+    const body = `${bodyOf("a **b**")}\n\n__next__\n${fence}sh\nc __d__\n${fence}\n**end**`;
+    const built = buildWecomTemplateCard({ title: "T", body, buttons }, "card");
+    expect(shownOn(built)).toBe("Params\na **b**\n\nnext\nc __d__\nend");
+  });
+
+  it("keeps indentation when the card has no title", () => {
+    const built = buildWecomTemplateCard({ body: bodyOf("if x:\n\n    y()"), buttons }, "card");
+    expect(shownOn(built)).toBe("Params\nif x:\n\n    y()");
+  });
+
+  it.each([
+    { before: "", text: `cat <<E\n${fence}\n**a**\n${fence}\nE` },
+    { before: `Note ${fence}\n${fence}\n\n`, text: "rm -rf **/dist/**" },
+  ])("keeps declared command %# unchanged", ({ before, text }) => {
+    const spec = { title: "T", body: before + bodyOf(text), buttons, verbatim: { text, full: text } };
+    expect(shownOn(buildWecomTemplateCard(spec, "card"))?.endsWith(`Params\n${text}`)).toBe(true);
+  });
+
+  it("sends the complete command alongside a card that cannot hold it", () => {
+    const full = `echo **${"x".repeat(1000)}** && last`;
+    const text = `${full.slice(0, 800)}…\n220 hidden`;
+    const spec = { title: "T", body: bodyOf(text), buttons, verbatim: { text, full } };
+    const built = buildWecomTemplateCard(spec, "card");
+    expect(shownOn(built)?.length).toBeLessThanOrEqual(480);
+    expect(built.longBodyMarkdown).toBe(bodyOf(full));
+    expect(built.verbatimFileText).toBeUndefined();
+  });
+
+  it("sends the complete command once it outgrows the subtitle", () => {
+    const text = "x".repeat(150);
+    const spec = { title: "T", body: bodyOf(text), buttons, verbatim: { text, full: text } };
+    expect(buildWecomTemplateCard(spec, "card").longBodyMarkdown).toBe(bodyOf(text));
+  });
+
+  it.each([
+    { full: `${fence}\n${"**a**\n".repeat(200)}${fence}` },
+    { full: "长".repeat(7000) },
+  ])("sends complete command %# as a file", ({ full }) => {
+    const text = `${full.slice(0, 800)}…`;
+    const spec = { title: "T", body: bodyOf(text), buttons, verbatim: { text, full } };
+    const built = buildWecomTemplateCard(spec, "card");
+    expect(built.longBodyMarkdown).toBe("**Params**");
+    expect(built.verbatimFileText).toBe(full);
+  });
+});

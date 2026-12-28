@@ -135,6 +135,7 @@ const HANDOFF_WINDOW_OPS = new Set([
   'control',
   'presentation',
   'input',
+  'editableClick',
   'switchInputSource',
   'offer',
   'ice',
@@ -176,7 +177,13 @@ export interface DesktopControllerDeps {
   handoffEnded?(requestId: string): void;
   liveScreens?: {
     list(): Promise<RemoteLiveScreen[]>;
-    open(plugin: string, id: string, ended: () => void, identity?: string): Promise<DesktopLiveScreen>;
+    open(
+      plugin: string,
+      id: string,
+      ended: () => void,
+      identity?: string,
+      options?: { resume?: boolean },
+    ): Promise<DesktopLiveScreen>;
     close(): void;
   };
   input(
@@ -215,7 +222,7 @@ export interface DesktopControllerDeps {
   ): Promise<string>;
   ice?(request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceReply>;
   editableAvailable?(): Promise<boolean>;
-  editableAt?(displayId: string, x: number, y: number): Promise<boolean>;
+  editableAt?(displayId: string, x: number, y: number, window?: DesktopHandoffWindow): Promise<boolean>;
   displayModes?(displayId: string): Promise<RemoteDesktopDisplayMode[]>;
   displayPresent?(displayId: string): boolean | Promise<boolean>;
   resolution?(
@@ -252,6 +259,7 @@ export interface DesktopControllerDeps {
   clipboardVersion?(): Promise<string>;
   stopClipboardVersion?(): void;
   privacyScreen?(enabled: boolean, isCurrent: () => boolean, purpose?: 'protected-start'): Promise<void>;
+  recheckPrivacyScreen?(): Promise<void>;
   stopPrivacyScreen?(): void;
   hostMute?(enabled: boolean): Promise<void>;
   stopHostMute?(): Promise<void>;
@@ -393,6 +401,7 @@ export class RemoteDesktopController {
   private startQueuePending = 0;
   private viewerDisplay: ViewerDisplayHandle | null = null;
   private viewerDisplaySourceId: string | null = null;
+  private viewerDisplaySource: RemoteDesktopDisplay | null = null;
   private lastReplacedDisplay: { fromId: string; toId: string } | null = null;
   private viewerDisplayCreating: Promise<void> | null = null;
   private displayRestoring: Promise<{ fromId: string; toId: string } | null> | null = null;
@@ -962,6 +971,7 @@ export class RemoteDesktopController {
       for (const item of allActive) {
         item.controlling = false;
         item.controlGeneration++;
+        item.controlRevocation++;
       }
       this.controlRevocation++;
       this.controlGeneration++;
@@ -1215,6 +1225,7 @@ export class RemoteDesktopController {
   private clearViewerDisplay(): void {
     this.viewerDisplay = null;
     this.viewerDisplaySourceId = null;
+    this.viewerDisplaySource = null;
   }
   private rebindOriginalResolution(displayId: string): void {
     if (this.originalResolution) {
@@ -1679,6 +1690,7 @@ export class RemoteDesktopController {
       const session = this.authenticationSession(peer);
       if (session !== undefined && !this.deps.authorized(peer)) throw new Error('DESKTOP_DISABLED');
       const viewerDisplay = this.viewerDisplay;
+      const viewerDisplaySource = this.viewerDisplaySource;
       const caps = await this.deps.capabilities();
       const editableClick = this.deps.editableAt && (!this.deps.editableAvailable ||
         (caps.enabled && caps.canControl && await this.deps.editableAvailable()));
@@ -1689,6 +1701,15 @@ export class RemoteDesktopController {
         (display) =>
           display.id !== viewerDisplay?.displayId && display.id !== this.viewerDisplay?.displayId,
       );
+      if (
+        caps.enabled &&
+        viewerDisplay &&
+        viewerDisplaySource &&
+        this.viewerDisplay === viewerDisplay &&
+        publicDisplays.length === 0
+      ) {
+        publicDisplays.push(viewerDisplaySource);
+      }
       const advertised = { ...caps };
       delete advertised.privacyScreenOnStart;
       if (publicDisplays.length && this.deps.authorized(peer) && this.canStartPrivately(caps))
@@ -2323,9 +2344,14 @@ export class RemoteDesktopController {
         if (this.locking || this.leases.size > 0) throw new Error('DESKTOP_BUSY');
       }
       const leaseId = randomUUID();
-      const opened = await this.deps.liveScreens.open(target.plugin, target.id, () => {
+      const onEnded = () => {
         if (this.leases.has(leaseId)) void this.stop(undefined, false, 'screen-ended');
-      }, target.pluginIdentity);
+      };
+      const opened = request.resume
+        ? await this.deps.liveScreens.open(target.plugin, target.id, onEnded, target.pluginIdentity, {
+            resume: true,
+          })
+        : await this.deps.liveScreens.open(target.plugin, target.id, onEnded, target.pluginIdentity);
       if (!current() || this.leases.size > 0) {
         this.deps.liveScreens.close();
         throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -2455,8 +2481,16 @@ export class RemoteDesktopController {
         active.privacyLockOnExit = request.lockOnExit === true;
         if (this.privacyInFlight?.enabled === request.enabled)
           return this.privacyInFlight.promise;
-        if (!this.privacyInFlight && this.privacyApplied === request.enabled)
+        if (!this.privacyInFlight && this.privacyApplied === request.enabled) {
+          if (request.enabled && this.deps.recheckPrivacyScreen) {
+            const generation = this.privacyGeneration;
+            await this.deps.recheckPrivacyScreen();
+            this.tick();
+            if (generation !== this.privacyGeneration || !this.hasActiveLease(active) || !active.controlling)
+              throw new Error('DESKTOP_LEASE_EXPIRED');
+          }
           return { enabled: request.enabled };
+        }
         const generation = ++this.privacyGeneration;
         this.privacyApplied = null;
         const current = () => {
@@ -2561,6 +2595,7 @@ export class RemoteDesktopController {
             }
             this.viewerDisplay = handle;
             this.viewerDisplaySourceId = active.sourceDisplayId;
+            this.viewerDisplaySource = { ...active.display };
           }
           let display =
             request.op === 'restoreViewerDisplay'
@@ -2805,7 +2840,9 @@ export class RemoteDesktopController {
           !this.displayChanging;
         if (!(await click.delivered) || !isCurrent()) return { editable: false };
         this.require(peer, request.lease);
-        const editable = await this.deps.editableAt(display.id, click.x, click.y);
+        const editable = await (active.handoff
+          ? this.deps.editableAt(display.id, click.x, click.y, active.handoff)
+          : this.deps.editableAt(display.id, click.x, click.y));
         this.require(peer, request.lease);
         return { editable: editable && isCurrent() };
       }

@@ -8,7 +8,7 @@ public final class CindyBackgroundWorkModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyBackgroundWork")
 
-    Events("onUploadProgress", "onUploadComplete")
+    Events("onUploadProgress", "onUploadComplete", "onTaskExpiring")
 
     OnCreate {
       CindyBackgroundUploadManager.shared.setObservers(
@@ -28,20 +28,22 @@ public final class CindyBackgroundWorkModule: Module {
 
     OnDestroy {
       CindyBackgroundUploadManager.shared.setObservers(onProgress: nil, onComplete: nil)
+      if Thread.isMainThread {
+        self.endAllTasks()
+      } else {
+        DispatchQueue.main.async {
+          self.endAllTasks()
+        }
+      }
     }
 
     AsyncFunction("begin") { () -> [String: Int] in
-      self.lastId += 1
-      let id = self.lastId
-      var task = UIBackgroundTaskIdentifier.invalid
-      task = UIApplication.shared.beginBackgroundTask(withName: "cindy.notification-action") { [weak self] in
-        self?.tasks.removeValue(forKey: id)
-        UIApplication.shared.endBackgroundTask(task)
-      }
-      guard task != .invalid else { return ["id": 0, "remainingMs": 0] }
-      self.tasks[id] = task
-      let remaining = UIApplication.shared.backgroundTimeRemaining
-      return ["id": id, "remainingMs": remaining > 3_600 ? -1 : Int(max(0, remaining) * 1_000)]
+      return self.beginTask(named: "cindy.notification-action", emitExpiringEvent: false)
+    }.runOnQueue(.main)
+
+    AsyncFunction("beginExpiring") { (name: String?) -> [String: Int] in
+      let taskName = (name?.isEmpty == false) ? name! : "cindy.background-work"
+      return self.beginTask(named: taskName, emitExpiringEvent: true)
     }.runOnQueue(.main)
 
     AsyncFunction("end") { (id: Int) in
@@ -172,8 +174,45 @@ public final class CindyBackgroundWorkModule: Module {
     }
   }
 
+  private func beginTask(named name: String, emitExpiringEvent: Bool) -> [String: Int] {
+    lastId += 1
+    let id = lastId
+    var task = UIBackgroundTaskIdentifier.invalid
+    task = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+      guard let self else {
+        if task != .invalid {
+          UIApplication.shared.endBackgroundTask(task)
+        }
+        return
+      }
+      if emitExpiringEvent {
+        self.handleTaskExpiring(id: id)
+      } else {
+        self.end(id)
+      }
+    }
+    guard task != .invalid else { return ["id": 0, "remainingMs": 0] }
+    tasks[id] = task
+    let remaining = UIApplication.shared.backgroundTimeRemaining
+    return ["id": id, "remainingMs": remaining > 3_600 ? -1 : Int(max(0, remaining) * 1_000)]
+  }
+
+  private func handleTaskExpiring(id: Int) {
+    guard tasks[id] != nil else { return }
+    sendEvent("onTaskExpiring", ["id": id])
+    end(id)
+  }
+
   private func end(_ id: Int) {
     guard let task = tasks.removeValue(forKey: id) else { return }
     UIApplication.shared.endBackgroundTask(task)
+  }
+
+  private func endAllTasks() {
+    let activeTasks = Array(tasks.values)
+    tasks.removeAll()
+    for task in activeTasks {
+      UIApplication.shared.endBackgroundTask(task)
+    }
   }
 }

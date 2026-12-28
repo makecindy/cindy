@@ -109,7 +109,7 @@ const installedGhostFields = {
   approvedCindyModelActions: 'optional', approvedHarnesses: 'optional', approvedByokModelRelay: 'optional',
   deferredDownloadHosts: 'optional', approvedRuntimeDefaultOn: 'optional', approvedComposerPet: 'optional',
   approvedFileOpenerExtensions: 'optional', checksCapabilityApproved: 'optional',
-} as const satisfies ResultFields<InstalledGhost>;
+} as const satisfies ResultFields<Omit<InstalledGhost, 'approvedMessageActions'>>;
 const marketInstallResultFields = {
   'plugin-market:install': {
     result: { ghost: 'required', deferred: 'optional' } satisfies ResultFields<PluginMarketInstallResult>,
@@ -126,6 +126,14 @@ const marketInstallResultFields = {
     'result.ghost.approval|2': approvalInvalidFields,
   },
 } as const;
+
+function marketInstallReply(value: unknown) {
+  if (!value || typeof value !== 'object' || !('ghost' in value)) return value;
+  const { ghost } = value;
+  if (!ghost || typeof ghost !== 'object' || !('approvedMessageActions' in ghost)) return value;
+  const { approvedMessageActions: _grant, ...installed } = ghost;
+  return { ...value, ghost: installed };
+}
 
 export const wave4MarketFamily = {
   family: 'wave4-market',
@@ -226,12 +234,12 @@ export const wave4MarketFamily = {
       'plugin-market:install': (args, request) => {
         if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Native window required');
         getHostDocumentLifetime(request);
-        return ctx.captureMarketOperation(request, 'plugin-market:install')(args);
+        return ctx.captureMarketOperation(request, 'plugin-market:install')(args).then(marketInstallReply);
       },
       'plugin-market:install-local-share': (args, request) => {
         if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Native window required');
         getHostDocumentLifetime(request);
-        return ctx.captureMarketOperation(request, 'plugin-market:install-local-share')(args);
+        return ctx.captureMarketOperation(request, 'plugin-market:install-local-share')(args).then(marketInstallReply);
       },
       'plugin-market:list-sources': (args, request) => {
         if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Native window required');

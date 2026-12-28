@@ -10,6 +10,7 @@ import {
   canUsePeerInvoke,
   type InvokeResultPayload,
   uploadPeerAttachment,
+  parsePeerAttachmentRef,
   FILE_PEER_CHUNK_BYTES,
   FILE_PEER_MAX_BYTES,
   type FilePeerRange,
@@ -1822,6 +1823,28 @@ async function tryUploadPeerAttachment(
   if (access) { check(); access.deliver(); }
   return result;
 }
+async function releaseUploadedPeerAttachment(peer: string, ref: string): Promise<void> {
+  const ticket = parsePeerAttachmentRef(ref)?.ticket;
+  if (!ticket || !outgoing.get(peer)?.remote) return;
+  const isCurrent = captureFilePeerScope(peer);
+  try {
+    const access = protect(ports.captureGuard?.(peer));
+    await queuePeerRead(peer, async () => {
+      const out = outgoing.get(peer);
+      if (!isCurrent() || !out?.remote) return;
+      await command({
+        action: 'invoke',
+        connection: out.id,
+        payload: JSON.stringify({
+          channel: FILE_PEER_CHANNEL,
+          args: [{ action: 'attachment', connection: out.remote, request: { op: 'cancel', ticket } }],
+        }),
+      }, access?.cancel);
+    });
+  } catch (error) {
+    log.debug(`release upload failed peer=${short(peer)} error=${errorText(error)}`);
+  }
+}
 async function tryPeerInvoke(
   peer: string,
   channel: string,
@@ -1875,6 +1898,7 @@ return {
   copyReceivedFile,
   tryPeerFileRange,
   tryUploadPeerAttachment,
+  releaseUploadedPeerAttachment,
   taskCopyPeerPartLimit,
   tryPeerInvoke,
   __filePeerTesting,

@@ -24,7 +24,7 @@
   "widgetGuideExample": "Um widget do Cindy ao lado dos ícones de apps na tela inicial.",
   "widgetGuidePicker": "Editar → Adicionar Widget",
   "widgetGuideIOS": "Mantenha pressionada uma área vazia da Tela de Início e toque em {{picker}}.\n\nBusque Cindy, escolha “Cota das assinaturas” ou “Uso diário” e toque em “Adicionar Widget”.",
-  "widgetGuideAndroid": "Mantenha pressionada uma área vazia da tela inicial e toque em “Widgets”.\n\nEncontre Cindy e arraste “Cota das assinaturas” ou “Uso diário” para a tela inicial.",
+  "widgetGuideAndroid": "Toque e segure uma área vazia da tela inicial e toque em “Widgets”.\n\nSe o Cindy não aparecer, abra a lista completa de widgets do Android.\n\nProcure “Cota das assinaturas” ou “Uso diário” e arraste o widget para a tela inicial.",
   "widgetGuideHome": "Tela de Início",
   "widgetGuideLock": "Tela Bloqueada",
   "widgetGuideLockIOS": "Também na Tela Bloqueada: mantenha-a pressionada e toque em “Personalizar”.",
@@ -38,6 +38,11 @@
   "usageAllOutdatedNotice": "Atualize o Cindy em: {{names}}",
   "usageOnlyDevice": "Somente {{name}}",
   "usagePlans": "Cotas disponíveis",
+  "usageSummary": "Resumo",
+  "usageAllSubscriptions": "Todas as assinaturas",
+  "usagePageNext": "Próxima página",
+  "usagePageFirst": "Voltar à primeira página",
+  "usagePageProgress": "Página {{page}} de {{count}}",
   "usageBudget": "Orçamento restante do período",
   "usageWaiting": "As cotas e o uso de hoje aparecem assim que seu computador se conectar",
   "usageUpdateDesktop": "Atualize o Cindy no seu computador para ver o uso",
@@ -1053,6 +1058,13 @@
     "child": {
       "openA11y": "Abrir tarefa de automação {{title}}"
     },
+    "earlierTasks": {
+      "load": "Carregar tarefas anteriores",
+      "loading": "Carregando tarefas anteriores…",
+      "retry": "Não foi possível carregar as tarefas. Toque para tentar novamente",
+      "update": "Se precisar carregar tarefas anteriores, atualize o Cindy no computador.",
+      "moreOnDevice": "Há tarefas anteriores neste computador"
+    },
     "viewAllRuns": "Ver todas as {{count}} execuções"
   },
   "companions": {
@@ -1152,6 +1164,11 @@
     "createTeammate": "Novo amigo",
     "createMenu": "Novo",
     "awaiting": "Precisa da sua aprovação",
+    "needsResponse_one": "{{count}} tarefa aguarda sua resposta",
+    "needsResponse_other": "{{count}} tarefas aguardam sua resposta",
+    "needsResponse_many": "{{count}} tarefas aguardam sua resposta",
+    "expandNested": "Mostrar tarefas",
+    "collapseNested": "Recolher tarefas",
     "taskResult": "Resultado da tarefa",
     "collapseResult": "Ocultar resultado",
     "avatarStatus": {
@@ -1324,6 +1341,7 @@
     "permissionDenied": "Falta permissão para ler ou salvar este item. Corrija as permissões e tente novamente.",
     "setupDeferred": "Continue o login e a verificação na conversa com o amigo.",
     "automationInvalid": "Não foi possível converter a definição da automação; ela não foi criada.",
+    "backgroundServiceUnsupported": "Ainda indisponível no modo de serviço em segundo plano: importar amigos de outros apps",
     "itemFailed": "Este item está incompleto. Tente novamente ou veja os detalhes da importação.",
     "chatPartial": "Seu amigo foi criado, mas parte do conteúdo não foi totalmente salva. Os itens abaixo ainda precisam de atenção; os demais conteúdos e a conversa continuam disponíveis.",
     "imBotOwnerMissing": "Nenhum ID de usuário do proprietário foi encontrado. Conclua a conexão deste bot na página Plataformas de mensagens do amigo.",
@@ -1357,6 +1375,9 @@
     "doneCount_other": "{{count}} concluídas",
     "checkMeta": "Buscar novas pendências nos e-mails e conversas conectados",
     "recentTasks": "Tarefas recentes",
+    "channelSessions": "Tarefas de mensagens",
+    "activeTasksHint": "Ver o resultado não conclui a tarefa.",
+    "canContinue": "Pode continuar",
     "unread": "Resultado não lido",
     "openFailed": "Não foi possível abrir este link",
     "outputs": "Resultados",
