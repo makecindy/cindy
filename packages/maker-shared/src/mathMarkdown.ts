@@ -726,8 +726,19 @@ function replaceLatexStructures(source: string, depth: number): string {
       while (cmdEnd < source.length && /[a-zA-Z]/.test(source[cmdEnd])) cmdEnd += 1;
       if (cmdEnd === pos + 1) break;
       const cmdName = source.slice(pos + 1, cmdEnd);
-      if (cmdName === 'left') return '\\';
-      if (cmdName === 'right') return ')';
+      if (cmdName === 'left' || cmdName === 'bigl' || cmdName === 'Bigl' || cmdName === 'biggl' || cmdName === 'Biggl') return '\\';
+      if (cmdName === 'right' || cmdName === 'bigr' || cmdName === 'Bigr' || cmdName === 'biggr' || cmdName === 'Biggr') return ')';
+      if (cmdName === 'big' || cmdName === 'Big' || cmdName === 'bigg' || cmdName === 'Bigg') {
+        const delimiterStart = skipSpace(cmdEnd);
+        let delimiter = source[delimiterStart] ?? '';
+        if (delimiter === '\\') {
+          let delimiterEnd = delimiterStart + 1;
+          while (delimiterEnd < source.length && /[a-zA-Z]/.test(source[delimiterEnd])) delimiterEnd += 1;
+          delimiter = source.slice(delimiterStart, delimiterEnd);
+        }
+        if (delimiter === ')' || delimiter === ']' || delimiter === '}' || delimiter === '\\}' || delimiter === '\\rangle' || delimiter === '\\rfloor' || delimiter === '\\rceil' || delimiter === '\\rvert' || delimiter === '\\rVert') return ')';
+        return '\\';
+      }
       if (cmdName === 'begin') return '(';
       if (cmdName === 'end') {
         const envStart = skipSpace(cmdEnd);
@@ -1014,8 +1025,19 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
       while (cmdEnd < source.length && /[a-zA-Z]/.test(source[cmdEnd])) cmdEnd += 1;
       if (cmdEnd === pos + 1) break;
       const cmdName = source.slice(pos + 1, cmdEnd);
-      if (cmdName === 'left') return '\\';
-      if (cmdName === 'right') return ')';
+      if (cmdName === 'left' || cmdName === 'bigl' || cmdName === 'Bigl' || cmdName === 'biggl' || cmdName === 'Biggl') return '\\';
+      if (cmdName === 'right' || cmdName === 'bigr' || cmdName === 'Bigr' || cmdName === 'biggr' || cmdName === 'Biggr') return ')';
+      if (cmdName === 'big' || cmdName === 'Big' || cmdName === 'bigg' || cmdName === 'Bigg') {
+        const delimiterStart = skipSpace(cmdEnd);
+        let delimiter = source[delimiterStart] ?? '';
+        if (delimiter === '\\') {
+          let delimiterEnd = delimiterStart + 1;
+          while (delimiterEnd < source.length && /[a-zA-Z]/.test(source[delimiterEnd])) delimiterEnd += 1;
+          delimiter = source.slice(delimiterStart, delimiterEnd);
+        }
+        if (delimiter === ')' || delimiter === ']' || delimiter === '}' || delimiter === '\\}' || delimiter === '\\rangle' || delimiter === '\\rfloor' || delimiter === '\\rceil' || delimiter === '\\rvert' || delimiter === '\\rVert') return ')';
+        return '\\';
+      }
       if (cmdName === 'begin') return '(';
       if (cmdName === 'end') {
         const envStart = skipSpace(cmdEnd);
