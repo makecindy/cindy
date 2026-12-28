@@ -6,6 +6,7 @@ import type { AgentKind } from '@cindy/maker-core';
 import type { ScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
 
 import type { Recipe, SiteGuide } from './browser/recipe-loader.js';
+import type { ToolCallAuthorizer } from './tool-call-authority.js';
 
 export interface LiziMcpLogger {
   trace(...args: unknown[]): void;
@@ -431,6 +432,7 @@ export interface SshMcpDeps {
   listHosts?(): Promise<SshHostSnapshotLike[]>;
   reloadConfig(): Promise<{ diagnostic: string | null; warningCount: number }>;
   redactSensitiveText(snapshot: SshHostSnapshotLike, text: string): string;
+  authorizeCall?: ToolCallAuthorizer;
   logger?: LiziMcpLogger;
 }
 
@@ -811,6 +813,8 @@ export interface LiziMcpSessionContext {
   startupCatalogKey?: object;
   hostCaller?: Extract<import('./tool-call-authority.js').HostToolCaller, { kind: 'plugin' }>;
   memoryScopeKey?: string;
+  memoryProjectOnly?: boolean;
+  isMemoryAccessAllowed?: () => boolean;
   getSessionContext?: () => LiziMcpSessionContext | undefined;
   remoteHostId?: string;
   vendorOptions?: Record<string, unknown>;

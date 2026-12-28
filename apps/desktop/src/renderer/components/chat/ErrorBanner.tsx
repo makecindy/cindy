@@ -1,5 +1,6 @@
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { omittedImageName } from '@/lib/omittedImageName';
+import { remoteRunInterruptionKey } from '@cindy/maker-shared/synthetic-trigger';
 import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { ModelGroupRecoveryDetails } from './ModelGroupRecoveryDetails';
 import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
@@ -700,6 +701,7 @@ export function ErrorBanner({
     providerId: quotaSourceProviderId,
     providers: errorProviders,
   });
+  const remoteRunKey = remoteRunInterruptionKey(errorReason, error, networkRecoveryWait);
   let displayError: string;
   let showingRetry = false;
   let explain: NoticeExplainContent | undefined;
@@ -756,6 +758,9 @@ export function ErrorBanner({
     hasSpecialGuidance = false;
   } else if (isResponsesLiteParallelToolCallsError(error)) {
     displayError = t('chat.errorBanner.requestFormatError');
+  } else if (remoteRunKey) {
+    displayError = t(`chat.errorBanner.${remoteRunKey}`);
+    hasSpecialGuidance = false;
   } else if (remoteGuidance && !localizedReasonError) {
     displayError = remoteGuidance;
     hasSpecialGuidance = false;
@@ -988,7 +993,7 @@ export function ErrorBanner({
     'REMOTE_AGENT_RESUME_UNAVAILABLE', 'REMOTE_AGENT_TIMEOUT', 'REMOTE_AGENT_LINK_BUSY',
     'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED',
   ].includes(remoteErrorCode ?? '');
-  if (sharedRecoveryReason && !keepRemoteGuidance) {
+  if (sharedRecoveryReason && !keepRemoteGuidance && !remoteRunKey) {
     displayError = t(`sharedTaskRecovery.reason.${sharedRecoveryReason}`);
     explain = undefined;
   }

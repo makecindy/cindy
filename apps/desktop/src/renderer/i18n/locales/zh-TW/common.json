@@ -900,7 +900,7 @@
       "detailNote": "Agent 在 {{name}} 的電腦或 {{name}} 安排的其他電腦上執行，使用的是對方的登入和配額。對話內容和 Agent 讀取的檔案內容會經過 {{name}} 的電腦，並儲存在實際執行任務的那台電腦上。新建任務時在模型列表裡選擇它就能用。",
       "credentialConsent": {
         "label": "信任 {{name}}",
-        "description": "開啟後，用這個分享的任務讀取金鑰等敏感資訊時不再跳出確認，和用自己的供應商一樣。只對這台電腦生效。",
+        "description": "開啟後，用這個分享的任務讀取金鑰等敏感資訊時不再跳出確認，並允許一般專案使用本機專案記憶（不含個人與其他專案記憶）。只對這台電腦生效。",
         "ariaLabel": "信任 {{name}}（{{provider}}）",
         "writeFailed": "未能儲存信任設定"
       },
@@ -1401,6 +1401,9 @@
     "windowsmismatch": "已註冊的服務與目前版本不符。",
     "windowsrefused": "服務正在執行，但未接受這次連線。",
     "windowsinstallRequired": "需先準備鎖定畫面控制元件。",
+    "windowsRegistered": "遠端桌面已關閉，鎖定畫面控制服務仍已安裝。",
+    "windowsPersistentHint": "經管理員確認後，服務會隨 Windows 啟動。此 Windows 使用者的授權在重新啟動和一般更新後仍有效，可隨時移除服務。",
+    "windowsPersistentReady": "此 Windows 使用者已獲授權，重新啟動和一般更新後仍有效。移除服務即可撤銷授權。",
     "windowsSessionHint": "系統管理員授權僅限本次執行，重新啟動或更新 Cindy 後須再次授權。",
     "windowsunavailable": "無法確認鎖定畫面控制狀態，請重新偵測。",
     "windowsEnable": "授權啟用",
@@ -1415,7 +1418,7 @@
     "screenRecording": "螢幕錄製",
     "accessibility": "鍵盤與滑鼠控制",
     "screenRecordingHelp": "在「螢幕錄製」或「螢幕與系統音訊錄製」中，允許目前執行的 {{app}} 錄製螢幕。若 macOS 提示，請重新開啟 {{app}}。",
-    "accessibilityHelp": "在「隱私權與安全性」選取系統提示的應用程式。若看到「System & App Protection Override」，請選取允許它控制的 App；較早版本請在「輔助使用」中開啟。",
+    "accessibilityHelp": "在「隱私權與安全性」選取系統提示的應用程式。若看到「覆蓋系統與App防護」，請選取允許它控制的 App；較早版本請在「輔助使用」中開啟。",
     "permissionChecking": "檢測中…",
     "permissionGranted": "已授權",
     "permissionUnknown": "未確認",
@@ -1431,7 +1434,7 @@
     "title": "遠端桌面",
     "allow": "允許遠端桌面",
     "allowHint": "允許已登入的同帳號裝置檢視和操作這台電腦的所有應用程式。需同時開啟上方的裝置控制。",
-    "permissionHint": "請在電腦的系統設定中允許螢幕錄製和輔助使用，然後重新連線。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
+    "permissionHint": "請在電腦的系統設定中允許螢幕錄製和輔助使用，然後重新連線。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「覆蓋系統與App防護」，舊版選「輔助使用」。",
     "inputUnsupported": "Cindy 暫不支援這台電腦目前桌面環境的遠端鍵鼠控制。",
     "controlUnavailable": "遠端鍵鼠控制暫時無法使用，請重新連線。",
     "standbyHint": "開啟後，結束 Cindy 仍可在背景待命。中斷連線只會結束本次連線，關閉此開關才會停止待命。",
@@ -1542,6 +1545,8 @@
       "routeRelay": "中繼",
       "connectionRouteHint": "自動依網路狀況選路；跨境直連卡頓時可切換至中繼。",
       "connectionRouteRelayUnavailable": "目前網路未設定中繼，已自動退回直連。",
+      "floatingWindow": "浮動小視窗",
+      "restoreWindow": "還原視窗",
       "fullscreen": "全螢幕",
       "exitFullscreen": "結束全螢幕",
       "fps": "影格率",
@@ -1659,7 +1664,7 @@
     "credentialSigningRequired": "Mac 上的開發版缺少簽名設定。請在 Mac 上設定簽名並重新啟動 Cindy，然後重試。",
     "credentialPasswordRejected": "Mac 登入密碼驗證失敗，請重新輸入。",
     "credentialIdentityChanged": "無法確認電腦身分，不會向未經驗證的裝置傳送密碼。",
-    "credentialAccessibilityRequired": "在受控的 Mac 上，確認遠端桌面指引中顯示的 App 有鍵盤與滑鼠控制權限，再重新連線。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
+    "credentialAccessibilityRequired": "在受控的 Mac 上，確認遠端桌面指引中顯示的 App 有鍵盤與滑鼠控制權限，再重新連線。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「覆蓋系統與App防護」，舊版選「輔助使用」。",
     "credentialUnlockUnavailable": "暫時無法安全解鎖這台 Mac。請在鎖定畫面選取你的帳號後重新連線；若仍失敗，請在電腦上手動解鎖。",
     "disconnecting": "正在中斷連線…",
     "loadingDisplayModes": "正在讀取解析度…",
@@ -3990,7 +3995,7 @@
         },
         "accessibility": {
           "label": "自動輸入",
-          "tooltip": "允許 Cindy 在選取的 App 中輸入語音結果、讀取游標附近的文字並辨識修改。在 Mac 顯示的「輔助使用」或「System & App Protection Override」中授權。"
+          "tooltip": "允許 Cindy 在選取的 App 中輸入語音結果、讀取游標附近的文字並辨識修改。在 Mac 顯示的「輔助使用」或「覆蓋系統與App防護」中授權。"
         }
       },
       "interactionSound": {
@@ -7385,7 +7390,7 @@
         "permissionIntro": {
           "title": "啟用自動操作電腦",
           "description": "{{appName}} 將在本機安裝或啟動 Cua Driver，用於讀取螢幕並執行點選、輸入等操作。請僅在你主動發起自動操作電腦任務時啟用。",
-          "macosDescription": "{{appName}} 將在本機安裝或啟動 Cua Driver，用於讀取螢幕並執行點選、輸入等操作。請僅在你主動發起自動操作電腦任務時啟用。為 CuaDriver 開啟螢幕錄製。在「System & App Protection Override」選取允許它控制的 App；較早版本的 macOS 請在「輔助使用」中開啟。",
+          "macosDescription": "{{appName}} 將在本機安裝或啟動 Cua Driver，用於讀取螢幕並執行點選、輸入等操作。請僅在你主動發起自動操作電腦任務時啟用。為 CuaDriver 開啟螢幕錄製。在「覆蓋系統與App防護」選取允許它控制的 App；較早版本的 macOS 請在「輔助使用」中開啟。",
           "confirm": "繼續",
           "cancel": "稍後再說"
         },
@@ -7406,7 +7411,7 @@
         },
         "permissions": {
           "title": "系統授權",
-          "macosHint": "為 CuaDriver 開啟螢幕錄製。在「System & App Protection Override」選取允許它控制的 App；較早版本請在「輔助使用」中開啟。",
+          "macosHint": "為 CuaDriver 開啟螢幕錄製。在「覆蓋系統與App防護」選取允許它控制的 App；較早版本請在「輔助使用」中開啟。",
           "accessibilityLabel": "鍵盤與滑鼠控制",
           "screenRecordingLabel": "螢幕錄製",
           "grant": "去授權",
@@ -7796,7 +7801,8 @@
           "failed": {
             "deploy": "部署未完成",
             "upgrade": "升級未完成",
-            "uninstall": "移除未完成"
+            "uninstall": "移除未完成",
+            "update": "更新未完成"
           },
           "elapsed": "用時 {{time}}",
           "logs": "部署日誌",
@@ -7822,7 +7828,9 @@
             "verify": "從這台電腦檢查能否連上",
             "finish": "完成",
             "remove": "停止服務並刪除檔案"
-          }
+          },
+          "updateIncompleteHint": "上次更新未完成，伺服器上的中轉設定可能已變更，建議重試更新。",
+          "retryUpdate": "重試更新"
         },
         "server": {
           "inUse": "使用中",
@@ -11356,6 +11364,7 @@
         "heroUsage": "累計使用",
         "heroWeeklyUsage": "近 7 天呼叫次數",
         "heroWeeklyUsageExplanation": "Cindy 近 7 天記錄的各版本插件功能呼叫次數，包含自動呼叫及執行後失敗的呼叫。",
+        "pendingUpdate": "新版本 {{value}} 已下載。插件正在使用中，為避免中斷運作，將在閒置時自動更新。",
         "heroInstalledVersion": "已安裝版本",
         "heroListedVersion": "已上架版本",
         "heroLatestUpdate": "最近更新",
@@ -11696,6 +11705,8 @@
         "managingDeviceCaption": "正在遠端管理",
         "managingCloudCaption": "正在管理雲端 Cindy",
         "managingDescription": "變更將儲存在這台電腦上。",
+        "accountReconnect": "帳號可能需要在「{{device}}」上重新連線",
+        "accountReconnectInSource": "帳號可能需要重新連線，請在「{{device}}」上提供該帳號的插件中操作",
         "viewingTarget": "「{{device}}」的已安裝插件",
         "unsupported": "「{{device}}」的 Cindy 版本尚不支援遠端管理。目前可檢視它的已安裝插件；如需安裝、升級、解除安裝、啟用、停用、設定或專案管理，請先在該電腦更新 Cindy。",
         "refresh": "重新整理插件",
@@ -11769,7 +11780,17 @@
         "anonymousAuthor": "匿名使用者",
         "noReviews": "尚無評價",
         "publicName": "將以 {{name}} 公開",
-        "signIn": "登入後即可評價此插件。"
+        "signIn": "登入後即可評價此插件。",
+        "mood1": "不太好用",
+        "mood2": "有待改進",
+        "mood3": "中規中矩",
+        "mood4": "挺順手的",
+        "mood5": "超好用",
+        "prompt1": "哪裡卡住或踩坑了？說說具體問題…",
+        "prompt2": "哪裡不太順手？說說希望改進的地方…",
+        "prompt3": "整體還行，有哪些地方可以做得更好？",
+        "prompt4": "喜歡它的哪一點？還有什麼期待？",
+        "prompt5": "最驚豔你的用法是什麼？推薦給其他人吧"
       },
       "usage": {
         "downloadExplanation": "累計下載請求次數：成功取得安裝包下載位址後計一次，包括更新、重新安裝及重新取得位址的重試；不代表成功安裝次數。",
@@ -15691,6 +15712,16 @@
         "addTopicTitle": "新增話題標題",
         "removeTopicTitle": "移除話題標題",
         "topicPostManagersOnly": "僅群主和管理員可發布新話題，點進已有話題即可參與討論。",
+        "sendPlugin": "傳送插件",
+        "searchPlugins": "搜尋公開插件",
+        "noPlugins": "找不到符合的插件",
+        "morePlugins": "更多插件",
+        "publicPlugins": "公開插件",
+        "organizationPlugins": "企業插件",
+        "searchOrganizationPlugins": "搜尋企業插件",
+        "organizationPluginDenied": "企業插件，無權存取",
+        "pluginDetails": "查看詳情",
+        "removePlugin": "移除插件",
         "newTopic": "新增話題",
         "closeNewTopic": "收合發文框",
         "slowmodeActive": "慢速模式：每 {{duration}} 1 則",
@@ -16115,6 +16146,8 @@
         "readersFailed": "無法載入已讀名單",
         "readersHeading": "已讀",
         "readersOfTotal": "已讀 {{read}}/{{total}}",
+        "readersUnreadHeading": "未讀",
+        "readersRelevantNote": "僅顯示提及、參與及群組管理員",
         "readerUnknown": "未知成員",
         "invite": "邀請加入群聊",
         "groupCreated": "群聊已建立",
@@ -19611,7 +19644,7 @@
       "sessionApprovalHint": "本任務後續憑證操作不再額外確認；切換權限模式、計畫模式或結束 Cindy 後需再次確認。",
       "trustHint": "信任 {{name}} 後不再每次跳出確認",
       "trustHintWithProvider": "信任 {{name}}（{{provider}}）後不再每次跳出確認",
-      "trustScope": "只對這台電腦的這個分享生效，可在「設定 → 模型供應商」隨時關閉。",
+      "trustScope": "同時允許一般專案使用本機專案記憶（不含個人記憶）。只對這台電腦的這個分享生效，可在「設定 → 模型供應商」隨時關閉。",
       "trustAction": "信任並允許"
     },
     "mediaDownload": {
@@ -20088,6 +20121,7 @@
   "voiceInputOverlay": {
     "useOriginal": "採用原文",
     "rateLimited": "語音請求過於頻繁，請稍後再試。",
+    "localModelUnavailable": "本機辨識模型暫時無法使用，請在語音設定中重新下載，或關閉「一律用本機辨識」。",
     "status": {
       "listening": "語音輸入中",
       "submitting": "正在確認",
@@ -20108,7 +20142,7 @@
       "unavailable": "目前的應用程式無法自動輸入。你可以複製文字後手動輸入。",
       "unconfirmed": "無法確認是否已經自動輸入。你可以複製文字後手動輸入。",
       "permission": "需要開啟輔助使用權限，才能自動把語音輸入到目前的應用程式。授權後可再次嘗試。",
-      "appNotAllowed": "{{app}} 未獲准控制目前的 App，無法自動輸入。可在「System & App Protection Override」為 {{app}} 加入這個 App，或複製文字後手動貼上。",
+      "appNotAllowed": "{{app}} 未獲准控制目前的 App，無法自動輸入。可在「覆蓋系統與App防護」為 {{app}} 加入這個 App，或複製文字後手動貼上。",
       "failed": "未能自動輸入。你可以複製文字後手動輸入。",
       "copiedToClipboard": "請按 Ctrl+V 貼上到目前應用程式。",
       "clipboardUnconfirmed": "無法確認系統剪貼簿是否已更新。請點擊複製按鈕手動複製後貼上。"
@@ -20287,7 +20321,21 @@
       "jumpToSourceContext": "定位原位置",
       "followedUpBelow": "已在下方補答",
       "followUpSending": "補答傳送中…",
-      "addFollowUp": "繼續補充"
+      "addFollowUp": "繼續補充",
+      "restoredTitle": "重新啟動前的問題 · {{count}}",
+      "restoredAskedAt": "提問於 {{time}}",
+      "restoredStale": "這個問題已處理或已失效",
+      "restoredVerifyFailed": "暫時沒核對成功，請重試",
+      "restoredDismiss": "不再提醒",
+      "restoredDismissHint": "不會傳訊息給任務，卡片仍保留在對話記錄中",
+      "restoredFollowUpDisclaimer": "重新啟動前的問題，送出後由任務判斷是否仍適用。",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "上一張",
+      "restoredNext": "下一張",
+      "restoredExpand": "展開重新啟動前的問題",
+      "restoredCollapse": "收合重新啟動前的問題",
+      "restoredLoadFailed": "暫時讀不到這個問題",
+      "restoredRetry": "重試"
     },
     "planReviewBubble": {
       "title": "計劃審閱",
@@ -20527,6 +20575,9 @@
       "networkRecoveryAutoContinue": "網路恢復後自動繼續",
       "networkRecoveryRemoteDeviceAutoContinue": "裝置重新連上後自動繼續",
       "networkRecoveryAutoContinueTitle": "網路恢復後，若你尚未處理，此任務會自動繼續",
+      "remoteRunWaiting": "執行已中斷，正在等待執行所在的電腦恢復，之後會接著原對話繼續。",
+      "remoteRunEnded": "執行已中斷。如果沒有自動繼續，可以手動接著原對話繼續。",
+      "remoteRunManual": "執行已中斷，不會自動繼續。請先檢查已有結果，再手動接著原對話繼續。",
       "usageLimitReached": "模型帳號已達到用量上限",
       "usageLimitReachedWithReset": "模型帳號已達到用量上限，預計於 {{resetAt}} 恢復。",
       "usageLimitReachedNoReset": "模型帳號已達到用量上限。請等待用量上限重置，或切換其他模型後再重試。",
@@ -20762,6 +20813,54 @@
         "unknown": "未知錯誤"
       },
       "dismissTitle": "暫不恢復"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "網路異常，未能拉取最新基線「{{target}}」，目前沿用本機副本。",
+        "auth": "Git 驗證或憑證失效，未能拉取最新基線「{{target}}」，目前沿用本機副本。",
+        "timeout": "拉取最新基線「{{target}}」逾時，目前沿用本機副本。",
+        "notOnRemote": "遠端分支「{{target}}」不存在或已刪除，目前沿用本機副本。",
+        "localAhead": "本機分支領先遠端「{{target}}」，已依本機分支建立以保留未推送提交。",
+        "noDefaultBranch": "未能解析遠端預設分支，目前沿用本機分支。",
+        "unknown": "未能拉取最新基線「{{target}}」，目前沿用本機副本。"
+      },
+      "hints": {
+        "network": "請檢查網路連線、Proxy 或 VPN 後點擊重試。",
+        "auth": "請檢查或更新此儲存庫的 Git 憑證與 SSH 金鑰後點擊重試。",
+        "timeout": "遠端回應較慢，可在連線穩定後點擊重試。",
+        "notOnRemote": "請確認遠端分支是否已刪除或改名，或改選其他基線分支。",
+        "localAhead": "可直接基於目前本機提交繼續工作；待遠端同步後再重試即可檢查快進。",
+        "noDefaultBranch": "請確認遠端儲存庫連線與預設分支設定後重試。",
+        "unknown": "可展開查看去敏後的 Git 錯誤摘要，排查後點擊重試。"
+      },
+      "fetchedNotFastForwardedTitle": "遠端基線「{{target}}」已拉取更新，未自動快進。",
+      "blocked": {
+        "dirty": "目前工作區有未提交變更或未追蹤檔案，為避免覆蓋內容已保持原樣。",
+        "unmerged": "目前工作區有未解決的合併衝突，已保持原樣。",
+        "gitOperationInProgress": "目前 worktree 正在進行合併、變基或揀選操作，已保持原樣。",
+        "localCommits": "目前分支已有本機新提交，為避免改寫歷史未自動快進。",
+        "diverged": "目前分支與遠端基線已分叉，未自動快進。",
+        "detachedHead": "目前 worktree 處於游離 HEAD 狀態，未自動快進。",
+        "branchChanged": "目前 worktree 已切換至其他分支，未自動快進。",
+        "pendingCheckout": "此 worktree 尚未檢出，請先檢出後再同步基線。",
+        "backgroundCheckout": "此 worktree 仍在背景檢出，請等待檢出完成後重試。",
+        "busy": "目前任務正在執行中，請等待本輪結束後再重試。",
+        "noRemote": "找不到此 worktree 對應的遠端基線分支。",
+        "notFastForward": "目前分支無法以快進方式更新至遠端基線。",
+        "noWorktree": "此任務目前沒有可更新的受管 worktree。",
+        "statusCheckFailed": "無法確認工作區是否乾淨，為安全起見未自動快進。"
+      },
+      "retryAction": "重試",
+      "retrying": "重試中…",
+      "retryTitle": "重新拉取遠端基線；worktree 乾淨且無本機新提交時自動快進更新",
+      "retryDisabledBusy": "任務執行中，請等待本輪結束後再重試",
+      "retryInvokeFailed": "重試拉取基線失敗。",
+      "updated": "已拉取並快進至最新「{{target}}」。",
+      "updatedWithCount": "已拉取並快進至最新「{{target}}」（更新 {{count}} 個提交）。",
+      "upToDate": "基線「{{target}}」已是最新。",
+      "showDetails": "查看 Git 錯誤",
+      "hideDetails": "收起 Git 錯誤",
+      "dismissTitle": "關閉提示"
     },
     "media": {
       "clickToZoom": "點選放大",
@@ -21729,6 +21828,8 @@
       "mailRemoveAttachment": "移除 {{name}}",
       "mailUpdated": "草稿已更新（唯讀）",
       "mailLegacy": "歷史草稿（唯讀）",
+      "mailBodyTooLong": "內文超出長度上限，請刪減後再傳送。",
+      "mailBodyInvalidCharacter": "內文包含不支援的控制字元，請移除後再傳送。",
       "taskAutoArchived": "已歸檔「{{title}}」",
       "taskAutoArchivedUndo": "撤銷",
       "taskAutoArchivePending": "離開此任務後將自動歸檔",
@@ -22457,6 +22558,11 @@
       "taskInfoTip": {
         "tokens": "累計 Token",
         "cost": "累計費用"
+      },
+      "unmergedChanges": {
+        "label": "未合入",
+        "uncommitted": "有未提交的變更",
+        "unmerged": "已提交，尚未合入目標主分支"
       },
       "dateGroup": {
         "today": "今天",
@@ -23352,6 +23458,8 @@
         "menuSave": "儲存",
         "menuInsertTable": "插入表格",
         "externalChangeBlocked": "檔案已被外部修改，已暫停自動儲存。確認後可手動儲存覆蓋。",
+        "externalChangeManualBlocked": "檔案已被外部修改。再次儲存將覆蓋外部改動，或重新開啟檔案載入最新內容。",
+        "accessAcl": "無法保留原檔案的存取權限。請複製草稿，檢查檔案權限和 ACL 工具後重試。",
         "targetChanged": "檔案指向已變更，目前的草稿仍保留在編輯器中。請先複製草稿，再重新開啟檔案",
         "notUtf8": "檔案不是 UTF-8 編碼，儲存會損壞原內容，因此未寫入。請只複製新增的內容，再用支援原編碼的編輯器修改",
         "tableMenu": {
@@ -25099,7 +25207,7 @@
       "expired": "等待時間過長，代輸入已結束。"
     },
     "failure": {
-      "permission": "Cindy 無法讀取這台 Mac 的介面。請檢查執行中的這份 Cindy 是否有控制權限。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。若只允許 Cindy 控制部分 App，請把這個 App 也加進去。",
+      "permission": "Cindy 無法讀取這台 Mac 的介面。請檢查執行中的這份 Cindy 是否有控制權限。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「覆蓋系統與App防護」，舊版選「輔助使用」。若只允許 Cindy 控制部分 App，請把這個 App 也加進去。",
       "target_gone": "目標視窗已關閉。",
       "unreadable": "無法讀取這個介面。可以在主機電腦上直接完成，然後交還給 Agent。",
       "action_failed": "剛才的操作沒有生效，請檢查介面後重試。",
@@ -25950,6 +26058,11 @@
     "noEvents": "尚無事件。建立任務並傳送訊息以檢視流。"
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "沒找到你對這一步的明確要求。",
+      "guestNoRequest": "發起人不是你，訊息裡也沒說要做什麼。",
+      "guestMemory": "其他人想讀取或修改你儲存的記憶。"
+    },
     "toasts": {
       "googleConnected": "Google 已連線",
       "codexConnected": "ChatGPT 帳號已連線",
@@ -30234,11 +30347,11 @@
     }
   },
   "macControlPermission": {
-    "pane": "System & App Protection Override",
-    "selectApp": "在「System & App Protection Override」找到 {{app}}，按右側的 ⓘ。若清單中沒有，可按「＋」依路徑加入。",
+    "pane": "覆蓋系統與App防護",
+    "selectApp": "在「覆蓋系統與App防護」找到 {{app}}，按右側的 ⓘ。若清單中沒有，可按「＋」依路徑加入。",
     "review": "$t(macControlPermission.selectApp)\n系統若提供「選擇 App」，可限定控制範圍。完整控制可存取所有 App 和資料。若同意，請逐項閱讀並按「OK」確認，再按視窗底部的允許按鈕。",
-    "reviewWholeMac": "$t(macControlPermission.selectApp)\n遠端鍵盤和滑鼠會操作整台 Mac：用「＋」加入時選「Override System Protections」；已在清單中的，在 ⓘ 裡打開「Control Your Entire Mac and All Apps」。只允許部分 App 時，macOS 會攔下所有遠端鍵盤和滑鼠操作。允許前請逐項閱讀系統列出的存取範圍。",
-    "chosenAppsOnly": "{{app}} 目前只能控制你選定的 App，macOS 會攔下所有遠端鍵盤和滑鼠操作。如需遠端控制，在「System & App Protection Override」按 {{app}} 右側的 ⓘ，打開「Control Your Entire Mac and All Apps」。"
+    "reviewWholeMac": "$t(macControlPermission.selectApp)\n遠端鍵盤和滑鼠會操作整台 Mac：用「＋」加入時選「覆蓋系統防護」；已在清單中的，在 ⓘ 裡打開「控制整部Mac和所有App」。只允許部分 App 時，macOS 會攔下所有遠端鍵盤和滑鼠操作。允許前請逐項閱讀系統列出的存取範圍。",
+    "chosenAppsOnly": "{{app}} 目前只能控制你選定的 App，macOS 會攔下所有遠端鍵盤和滑鼠操作。如需遠端控制，在「覆蓋系統與App防護」按 {{app}} 右側的 ⓘ，打開「控制整部Mac和所有App」。"
   },
   "shortcuts": {
     "palette": {

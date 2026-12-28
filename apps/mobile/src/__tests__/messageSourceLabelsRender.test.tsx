@@ -5,6 +5,8 @@ import { act, createElement, useContext, useImperativeHandle, useMemo, useRef, u
 import { createRoot } from "react-dom/client";
 import { Platform } from "react-native";
 import { MessageHistoryActive, MessageHistoryPositioning as LongReplyHistoryPositioning } from "@/session/messageHistoryActivity";
+import { PaneViewportProvider } from '@/platform/AdaptiveWindowContext';
+import { SettledPaneEdgeProvider } from '@/session/sessionPaneMotion';
 import { MessageListKeepKeyboardContext } from '@/session/messageListReveal';
 import { getMobileMessageWebViewMetrics, resetMobileMessageWebViewMetrics } from "@/session/mobileMessageWebViewMetrics";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -76,7 +78,8 @@ const viewportHarness = vi.hoisted(() => ({
 
 vi.mock("react-native", async () => {
   const React = await import("react");
-  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLayout, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText }: any) => {
+  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLayout, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText,
+    collapsable, importantForAccessibility }: any) => {
     if (testID === 'message.markdownBody') viewportHarness.markdownBodyLayout = onLayout;
     const layoutStyle = Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean));
     return React.createElement(
@@ -84,6 +87,7 @@ vi.mock("react-native", async () => {
       {
         ref: nativeRef,
         "data-testid": testID,
+        "data-keeps-native-view": collapsable === false || (importantForAccessibility ?? 'auto') !== 'auto' ? '' : undefined,
         "data-native-text": nativeText,
         "data-font-size": layoutStyle.fontSize,
         "data-line-height": layoutStyle.lineHeight,
@@ -192,6 +196,7 @@ vi.mock("react-native", async () => {
   };
 });
 vi.mock("@legendapp/list/react-native", () => ({
+  useSyncLayout: () => () => {},
   LegendList: ({ data, renderItem, ref, ...props }: any) => {
     viewportHarness.visibility = useContext(MessageListVisibilityContext);
     viewportHarness.renders += 1;
@@ -206,6 +211,7 @@ vi.mock("@legendapp/list/react-native", () => ({
         return contentLength === undefined ? undefined : {
           data, contentLength, scrollLength: bottom,
           positionAtIndex: (index: number) => index * 300,
+          positionByKey: (key: string) => data.findIndex((item: any) => item.key === key) * 300,
           sizeAtIndex: () => 100,
         };
       },
@@ -278,6 +284,7 @@ vi.mock("react-native-uitextview", async () => {
   const { Text } = await import('react-native');
   return { UITextView: (props: any) => createElement('div', {
     'data-native-text-view': true,
+    'data-width': Object.assign({}, ...[props.style].flat(Infinity).filter(Boolean)).width,
     'data-selection-menu-label': props.menuActionLabel,
     'data-side-chat-menu-label': props.sideChatMenuActionLabel,
     ...(props.onMenuAction ? { onDoubleClick: (event: any) => {
@@ -1048,6 +1055,27 @@ it('opens an agent-created private topic before its first reply', () => {
     expect(summary).not.toBeNull();
     act(() => summary!.click());
     expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ source: expect.objectContaining({ clientId: rootClientId }) }));
+  } finally {
+    h.unmount();
+  }
+});
+
+it('leaves the list in the same native containers when it is revealed, so a finger already on it keeps dragging', () => {
+  const h = mount([msg('drag', 'Reply under the finger', null)], { scrollResetKey: 'drag-through-reveal' });
+  const containers = () => {
+    const found: Element[] = [];
+    for (let parent = h.host.querySelector('section')!.parentElement; parent && parent !== h.host; parent = parent.parentElement) {
+      if (parent.hasAttribute('data-keeps-native-view')) found.push(parent);
+    }
+    return found;
+  };
+  try {
+    expect(h.host.querySelector('[data-testid="message.entryCover"]')).not.toBeNull();
+    const covered = containers();
+    expect(covered).not.toHaveLength(0);
+    act(() => viewportHarness.finishReveal({ finished: true }));
+    expect(h.host.querySelector('[data-testid="message.entryCover"]')).toBeNull();
+    expect(containers()).toEqual(covered);
   } finally {
     h.unmount();
   }
@@ -1917,6 +1945,51 @@ it.each([
   } finally {
     h.unmount();
     Platform.OS = originalPlatform;
+  }
+});
+
+it('rewraps a mounted iPad reply in the commit that moves the pane', () => {
+  const items = buildMobileMessageRenderItems([{ ...msg('pane-reply', '正文'.repeat(80), { turnCompleted: true }), role: 'assistant' }], { isSessionStreaming: false });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const show = (edge: number) => act(() => root.render(<PaneViewportProvider value={{ width: 900 - edge, height: 800 }}>
+    <SettledPaneEdgeProvider value={edge}><MessageRenderer items={items} /></SettledPaneEdgeProvider>
+  </PaneViewportProvider>));
+  const text = () => host.querySelector<HTMLElement>('[data-testid="message.markdownBody"] [data-native-text-view]')!;
+  try {
+    show(400);
+    act(() => viewportHarness.markdownBodyLayout!({ nativeEvent: { layout: { width: 468, height: 200 } } }));
+    const mounted = text();
+    expect(mounted.dataset.width).toBe('468');
+    show(300);
+    expect(text()).toBe(mounted);
+    expect(mounted.dataset.width).toBe('568');
+  } finally {
+    act(() => root.unmount());
+    viewportHarness.markdownBodyLayout = undefined;
+  }
+});
+
+it('leaves fixed-width rich answer text alone when the iPad pane moves', () => {
+  const op = (value: object) => JSON.stringify(value);
+  const text = ['```cindy-ui',
+    op({ version: 1, seq: 1, op: 'create', id: 'body', kind: 'markdown', props: { text: '定宽文字' } }), '```'].join('\n');
+  const items = buildMobileMessageRenderItems([{ ...msg('pane-rich', text, { turnCompleted: true }), role: 'assistant' }], { isSessionStreaming: false });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const show = (edge: number) => act(() => root.render(<PaneViewportProvider value={{ width: 900 - edge, height: 800 }}>
+    <SettledPaneEdgeProvider value={edge}><MessageRenderer items={items} /></SettledPaneEdgeProvider>
+  </PaneViewportProvider>));
+  const width = () => host.querySelector<HTMLElement>('[data-testid="message.markdownBody"] [data-native-text-view]')!.dataset.width;
+  try {
+    show(400);
+    act(() => viewportHarness.markdownBodyLayout!({ nativeEvent: { layout: { width: 200, height: 60 } } }));
+    expect(width()).toBe('200');
+    show(300);
+    expect(width()).toBe('200');
+  } finally {
+    act(() => root.unmount());
+    viewportHarness.markdownBodyLayout = undefined;
   }
 });
 

@@ -141,6 +141,7 @@ export interface CcMeta {
   sourcePlugin?: MessageSourcePlugin;
   engineReported?: true;
   sourceGroup?: MessageSourceGroup;
+  privateTextEncoded?: boolean;
   explicitDelivery?: boolean;
   voiceCall?: import("@cindy/maker-core").VoiceCallRecord;
 

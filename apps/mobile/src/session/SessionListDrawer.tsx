@@ -22,7 +22,8 @@ import { MobileHome } from './HomeSurface';
 import { PANE_DIVIDER_BAND, PaneEdgeInsetProvider, usePaneEdgeInset, useSessionPaneDivider } from './SessionPaneDivider';
 import { NativeHistoryHost, NativeHistorySlot, NativeTaskDrawerHost, taskDrawerHandoffAvailable } from './NativeResidentHistory';
 import { HomePresentationFocus } from './HomePresentationFocus';
-import { LocalHomeList } from './ResidentHomeList';
+import { LocalHomeList, useSlidingSidebarColumn } from './ResidentHomeList';
+import { PaneColumnClip, useSessionPaneMotion } from './sessionPaneMotion';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { getActiveNativeModalCount } from './nativeModalPresentation';
 import { useWallpaper } from '@/theme/wallpaper';
@@ -158,12 +159,31 @@ export function useSessionListDrawerOpenGesture({ motion, enabled, overlayMounte
 
 export function SessionListDrawer(props: ComponentProps<typeof SessionListDrawerSurface>) {
   const presentation = useTaskDrawerPresentation();
-  if (!presentation) return <SessionListDrawerSurface {...props} />;
-  return <TaskDrawerPresentation element={<SessionListDrawerSurface {...props} motion={presentation.motion} />} />;
+  const column = useSlidingColumnProps(props.persistent === true);
+  if (!presentation) return <SessionListDrawerSurface {...props} {...column} />;
+  return <TaskDrawerPresentation element={<SessionListDrawerSurface {...props} {...column} motion={presentation.motion} />} />;
+}
+
+function useSlidingColumnProps(persistent: boolean) {
+  const sidebar = useSlidingSidebarColumn();
+  const column = persistent ? sidebar : null;
+  const focused = useIsFocused();
+  const [retained, setRetained] = useState(column?.open === true);
+  const retainable = focused && column !== null;
+  const retain = retainable && (retained || column.open);
+  if (retained !== retain && (retain || !retainable)) setRetained(retain);
+  useEffect(() => {
+    if (!retainable || retain) return;
+    const handle = requestIdleCallback(() => setRetained(true));
+    return () => cancelIdleCallback(handle);
+  }, [retainable, retain]);
+  return column && {
+    open: column.open || retain, width: column.width, live: column.live, popupsHidden: column.dismissed, sliding: true,
+  };
 }
 
 export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, currentBotId, currentGroupId, persistent = false, newSessionInSystemBar = false, aboveSystemBar = false,
-  onClose, onClosed, onModalDismissed, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef, open, width, topInset, resize, motion, retainedHeight: requestedRetainedHeight, onColumnReady, retainPresentation = false, immediateExit = false,
+  onClose, onClosed, onModalDismissed, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef, open, width, topInset, resize, motion, retainedHeight: requestedRetainedHeight, onColumnReady, retainPresentation = false, immediateExit = false, live = true, popupsHidden = false, sliding = false,
 }: {
   currentSessionId: string;
   currentDeviceId?: string;
@@ -171,6 +191,9 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   currentGroupId?: string;
   retainPresentation?: boolean;
   immediateExit?: boolean;
+  live?: boolean;
+  popupsHidden?: boolean;
+  sliding?: boolean;
   topInset?: number;
   persistent?: boolean;
   newSessionInSystemBar?: boolean;
@@ -180,8 +203,8 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   onClosed?(): void;
   onModalDismissed?(): void;
   onColumnReady?(): void;
-  onSelectSession?(item: RemoteSessionListItem): void;
-  runNavigation(action: () => void): void;
+  onSelectSession?(item: RemoteSessionListItem): boolean | void;
+  runNavigation(action: () => boolean | void): boolean | void;
   newSessionActionRef?: MutableRefObject<(() => void) | null>;
   sessionRemovalBridgeRef?: MutableRefObject<SidebarSessionRemovalBridge>;
   open: boolean;
@@ -201,6 +224,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   const insets = useSafeAreaInsets();
   const reduceMotion = useReduceMotionEnabled();
   const sharedList = useSharedTaskList();
+  const paneMotion = useSessionPaneMotion();
   const focused = useIsFocused();
   const localSurfaceId = `task-drawer:${useId()}`;
   const surfaceId = sharedList?.surfaceId ?? localSurfaceId;
@@ -573,7 +597,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   const homeHost = useRef({ onSelectSession, runNavigation });
   homeHost.current = { onSelectSession, runNavigation };
   const selectHomeSession = useCallback((item: RemoteSessionListItem) => homeHost.current.onSelectSession?.(item), []);
-  const runHomeNavigation = useCallback((action: () => void) => homeHost.current.runNavigation(action), []);
+  const runHomeNavigation = useCallback((action: () => boolean | void) => homeHost.current.runNavigation(action), []);
   const selectsSession = !!onSelectSession;
   const highlightSidebarSelection = persistent && Platform.OS === 'ios' && Platform.isPad === true;
   const homeContent = useMemo(() => <PaneEdgeInsetProvider value={rowSwipeInset}><MobileHome newSessionActionRef={newSessionActionRef} sessionRemovalBridgeRef={sessionRemovalBridgeRef} width={shownWidth} currentSessionId={currentSessionId} currentDeviceId={currentDeviceId} currentBotId={currentBotId} currentGroupId={currentGroupId}
@@ -582,13 +606,13 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   [newSessionActionRef, sessionRemovalBridgeRef, shownWidth, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, newSessionInSystemBar, persistent, rowSwipeInset, selectsSession, selectHomeSession, runHomeNavigation]);
   const surfaceReady = mounted && !collapsingColumn && (!coordinatesFloatingModal || floatingModalPhase === 'presented');
   const listActive = surfaceReady && (!holdsOpening || openingSettled);
-  const contentInteractive = open && (!sharedList || !retainHome || surfaceReady);
+  const contentInteractive = open && !popupsHidden && (!sharedList || !retainHome || surfaceReady);
   const [popupHost, setPopupHost] = useState<'idle' | 'presenting' | 'column' | 'drawer' | null>(persistent ? 'column' : 'idle');
   const nextPopupHost = persistent ? 'column'
     : open ? (contentInteractive ? 'drawer' : popupHost === 'idle' ? 'presenting' : popupHost)
       : popupHost === 'column' || popupHost === 'idle' ? popupHost : null;
   if (popupHost !== nextPopupHost) setPopupHost(nextPopupHost);
-  const popupsDismissed = nextPopupHost === null;
+  const popupsDismissed = popupsHidden || nextPopupHost === null;
   const scopedHomeContent = useMemo(() => <HomePopupsDismissedContext.Provider value={popupsDismissed}>
     {homeContent}
   </HomePopupsDismissedContext.Provider>, [homeContent, popupsDismissed]);
@@ -604,7 +628,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
 
   const RetainedHost = NativeTaskDrawerHost ?? NativeHistoryHost;
   const retainedHome = retainHome && (prepared || mounted) && RetainedHost ? sharedList
-    ? <SharedTaskListContent retainPresentation={retainPresentation} width={shownWidth} height={retainedHeight!} active={listActive} onDock={persistent && handoff ? finishHandoff : undefined}>{scopedHomeContent}</SharedTaskListContent>
+    ? <SharedTaskListContent retainPresentation={retainPresentation} width={shownWidth} height={retainedHeight!} active={listActive && live} onDock={persistent && handoff ? finishHandoff : undefined}>{scopedHomeContent}</SharedTaskListContent>
     : <RetainedHost key="home" surfaceId={surfaceId}
     testID="sessionDrawer.retainedHost" pointerEvents="none" accessibilityElementsHidden
     style={{ position: 'absolute', width: shownWidth, height: retainedHeight }}>
@@ -657,6 +681,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
         const nextPhase: FloatingModalPhase = wanted ? 'presenting' : 'idle';
         floatingModalPhaseRef.current = nextPhase;
         setFloatingModalPhase(nextPhase);
+        if (nextPhase === 'idle') setFloatingModalHosted(false);
         mobileDebugLog('warn', 'lifecycle', 'task drawer modal', {
           event: 'dismiss-timeout',
           open: openRef.current,
@@ -753,6 +778,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   }, [coordinateIosFloatingModal]);
   const panel = (handoffShell: boolean) => <Animated.View style={[styles.panel, { paddingLeft: insets.left, paddingTop: topInset ?? insets.top, width: panelWidth },
         persistent && wallpaper !== 'none' && { backgroundColor: 'transparent' },
+        sliding && { borderRightColor: 'transparent' },
         (!persistent || handoffShell) && panelSizeStyle,
         (!persistent || handoffShell) && panelSlideStyle,
         handoffShell && { width: handoff!.width, paddingTop: handoff!.top, backgroundColor: 'transparent', borderRightWidth: 0 },
@@ -762,7 +788,8 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
           {retainHome && NativeHistorySlot ? <NativeHistorySlot surfaceId={surfaceId} selected={!handoffShell && (!sharedList || (focused || retainPresentation) && !persistent)}
             onDock={persistent && !handoffShell && taskDrawerHandoffAvailable ? finishHandoff : undefined}
             testID="sessionDrawer.retainedSlot" style={styles.content} />
-            : Platform.OS === 'ios' ? <LocalHomeList>{scopedHomeContent}</LocalHomeList> : scopedHomeContent}
+            : Platform.OS === 'ios' ? <LocalHomeList>{scopedHomeContent}</LocalHomeList>
+              : <HomePresentationFocus active={live} screenFocused={focused}>{scopedHomeContent}</HomePresentationFocus>}
         </View>
 
       </Animated.View>;
@@ -790,7 +817,11 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
         <GestureHandlerRootView style={[styles.window, { width: window.width, height: window.height }]}>{overlay(!!handoff)}</GestureHandlerRootView>
       ) : null}
     </Modal> : null}
-    {showColumnOverlay ? <View key="column" pointerEvents="box-none" style={StyleSheet.absoluteFill}>{overlay()}</View> : null}
+    {!showColumnOverlay ? null : paneMotion
+      ? <PaneColumnClip key="column" motion={paneMotion} width={window.width} still={!sliding}
+        backgroundColor={sliding && wallpaper === 'none' ? colors.surface : undefined}
+        dividerColor={sliding ? colors.border : undefined}>{overlay()}</PaneColumnClip>
+      : <View key="column" pointerEvents="box-none" style={StyleSheet.absoluteFill}>{overlay()}</View>}
   </>;
 
 }

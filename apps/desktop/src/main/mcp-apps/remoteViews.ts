@@ -23,7 +23,7 @@ const fileBlockSchema = z.object({
 });
 const assetSchema = z.object({ data: z.string() });
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
-const documentSchema = z.object({
+const createDocumentSchema = (host: boolean) => z.object({
   sdkRef: z.string().regex(/^[a-f0-9]{64}$/).optional().catch('invalid'),
   htmlRef: z.string().regex(/^[a-f0-9]{64}$/).optional().catch('invalid'),
   sdk: z.object({
@@ -32,6 +32,9 @@ const documentSchema = z.object({
       'cindy/view-state': z.object({
         source: z.string().max(16 * 1024), reactSource: z.string().max(16 * 1024),
       }).optional(),
+      ...(host ? {
+        'cindy/composer-attachment': z.object({ source: z.string().min(1).max(16 * 1024) }).optional().catch(undefined),
+      } : {}),
     }).optional().catch(undefined),
   }).optional().catch(undefined),
   viewId: id, html: z.string(), csp: z.string(), prefersBorder: z.boolean(),
@@ -76,6 +79,9 @@ interface RemoteView extends Opening {
   files?: true;
   sending?: Promise<unknown>;
 }
+
+const hostDocumentSchema = createDocumentSchema(true);
+const remoteDocumentSchema = createDocumentSchema(false);
 
 export class RemoteMcpAppViews {
   private readonly sdkCache = new McpAppSdkCache(text => createHash('sha256').update(text).digest('hex'));
@@ -163,7 +169,9 @@ export class RemoteMcpAppViews {
         !raw || Buffer.byteLength(JSON.stringify(raw)) > MCP_APPS_MAX_BYTES)
       throw new Error('MCP_APP_INVALID_REQUEST');
     const device = deviceId as string;
-    const { deviceId: _device, ...operation } = raw as Record<string, unknown>;
+    const rawOperation = raw as Record<string, unknown>;
+    const { deviceId: _device, ...stripped } = rawOperation;
+    const operation = this.deps.host && rawOperation.op === 'open-resource' ? rawOperation : stripped;
     const parsed = mcpAppOperationSchema.safeParse(operation);
     if (!parsed.success) throw new Error('MCP_APP_INVALID_REQUEST');
     const input = parsed.data;
@@ -234,7 +242,7 @@ export class RemoteMcpAppViews {
           if (request.op === 'teardown') remoteId = undefined;
           return raw;
         }
-        const parsed = documentSchema.parse(raw);
+        const parsed = (this.deps.host ? hostDocumentSchema : remoteDocumentSchema).parse(raw);
         remoteId = parsed.viewId;
         allocated?.();
         if (Buffer.byteLength(JSON.stringify(parsed)) > this.maxBytes)

@@ -10,6 +10,7 @@ export * from './botGroupSelectionQuote.js';
 export * from './botGroupTask';
 export * from './botGroupMessageEdit';
 export * from './botGroupAttachmentLinks.js';
+export * from './botGroupPluginShare.js';
 export { isOwnBotGroupSpeaker };
 
 export const BOT_GROUP_PERSONAL_REPLIES_ENABLED: boolean = false;
@@ -1595,12 +1596,18 @@ export interface ChatMaskOriginal {
 }
 export interface ChatReactor { actorId: string; name: string | null; isSelf: boolean; formerMember: boolean }
 export interface BotGroupMessageReader { actorId: string; name: string | null; readAt: number | null; formerMember: boolean }
+export interface BotGroupMessageRelevantReaders {
+  readers: BotGroupMessageReader[];
+  unread: BotGroupMessageReader[];
+  truncated?: boolean;
+}
 export interface BotGroupMessageReaders {
   messageId: string;
   eligibleCount: number;
   readCount: number;
   listed: boolean;
   readers: BotGroupMessageReader[];
+  relevant?: BotGroupMessageRelevantReaders;
 }
 export interface ChatInvitePreview {
   groupId: string; name: string; expiresAt: string | null; joined: boolean;

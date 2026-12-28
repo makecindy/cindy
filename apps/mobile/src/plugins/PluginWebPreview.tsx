@@ -16,7 +16,7 @@ import { useHtmlSnapshot } from '@/session/useHtmlSnapshot';
 import { formatTransferProgress, formatTransferSize } from '@/session/transferProgress';
 import type { PrepareMobileHtmlPreview } from '@/session/mobileHtmlPreview';
 import { iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme } from '@/theme';
-import { allowPlayNavigation, isPlayPreview, playCoveredScript, preparePlayShell, playSource } from './tapTapPlayPreview';
+import { allowPlayNavigation, isPlayPreview, playCoveredScript, playProgressScript, preparePlayShell, playSource } from './tapTapPlayPreview';
 import type { PreviewReader } from './pluginPreviewTransfer';
 
 interface PluginWebPreviewProps {
@@ -67,7 +67,7 @@ export function PluginWebPreview({ intent, deviceId, read, onClose, cover, minim
     const loading = isPlay ? preparePlayShell(url, (...args) => reader.current(...args), signal, lang) : undefined;
     const { preparePluginLocalPreview } = await import('./pluginLocalPreview');
     const preview = await preparePluginLocalPreview(url, (...args) => reader.current(...args), signal, {
-      deviceId, pluginId: intent.pluginId, onProgress, waitForPoster: isPlay,
+      deviceId, pluginId: intent.pluginId, onProgress, waitForPoster: isPlay, keepTrying: isPlay,
       onPoster: uri => { if (!signal.aborted) setPoster(uri); },
       onFailure: (name, entry) => {
         if (signal.aborted) return;
@@ -95,6 +95,10 @@ export function PluginWebPreview({ intent, deviceId, read, onClose, cover, minim
   useEffect(() => {
     if (player && ready && canMinimize) browser.current?.injectJavaScript(playCoveredScript(minimized));
   }, [player, ready, canMinimize, minimized]);
+  const { progress } = snapshot;
+  useEffect(() => {
+    if (player && ready && progress?.download) browser.current?.injectJavaScript(playProgressScript(progress));
+  }, [player, ready, progress]);
   const failed = !!snapshot.error || failure !== undefined;
   const params = new URL(intent.url).searchParams;
   const immersive = params.get('cindyView') === 'immersive';

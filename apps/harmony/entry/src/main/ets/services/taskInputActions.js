@@ -17,10 +17,12 @@ export function buildTaskError(projection) {
   const reason = typeof projection.errorReason === 'string' && projection.errorReason.trim() ? projection.errorReason.trim() : undefined;
   const hasRetryText = typeof projection.errorRetryText === 'string' && projection.errorRetryText.trim().length > 0;
   const retryable = !requiresAgentErrorConfigurationChange(rawError);
+  const waitingForComputer = projection.networkRecoveryWait?.reason === 'remote-device';
   const { errorPersistId, errorInstanceId } = projection;
   const binding = errorPersistId || errorInstanceId || rawError.startsWith('400: ')
     ? { error: rawError, errorPersistId, errorInstanceId } : undefined;
-  return { rawError, ...(reason ? { reason } : {}), retryable, hasRetryText, ...(binding ? { binding } : {}) };
+  return { rawError, ...(reason ? { reason } : {}), ...(waitingForComputer ? { waitingForComputer } : {}),
+    retryable, hasRetryText, ...(binding ? { binding } : {}) };
 }
 export function nextLiveTaskError(previous, payload) {
   const { type, data } = payload.event;

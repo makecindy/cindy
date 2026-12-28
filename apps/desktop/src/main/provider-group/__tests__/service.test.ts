@@ -69,6 +69,7 @@ function harness(options: {
   autoSwitch?: boolean;
   unusableModel?: Record<string, Record<string, unknown>>;
   usage?: Record<string, ClaudeSubscriptionUsageSnapshot>;
+  shareQuota?: ResolvedProviderGroupMember['shareQuota'];
   codexUsage?: Record<string, ProviderGroupCodexUsageSnapshot>;
   cachedUnavailable?: { members: string[]; stale: boolean };
   stale?: string[];
@@ -98,6 +99,7 @@ function harness(options: {
             ...(options.cachedUnavailable.stale ? { providerContinuity: { stale: true, remainingMs: 600_000 } } : {}) }
           : { member: m, label: `${m.key}-name`, state: 'ok', view: view(m.providerId, options.unusableModel?.[m.key], options.row?.agentKind),
             ...(options.stale?.includes(m.key) ? { providerContinuity: { stale: true, remainingMs: 600_000 } } : {}),
+            ...(m.kind === 'share' ? { shareQuota: options.shareQuota } : {}),
             claudeUsage: options.usage?.[m.key], codexUsage: options.codexUsage?.[m.key] });
     },
     async listCandidates() {
@@ -1420,6 +1422,25 @@ describe('beforeSend when the next computer cannot be reached from here', () => 
     } finally {
       readReserve.mockRestore();
     }
+  });
+
+  it('keeps a recovered share before sending but respects a newer failure', async () => {
+    const account = (usedPercent: number) => ({ updatedAt: 1_060_000, windows: [
+      { usedPercent, resetAtMs: 2_000_000, windowMs: 18_000_000 },
+      { usedPercent, resetAtMs: 80_000_000, windowMs: 604_800_000 },
+    ] });
+    const h = harness({ members: [STUDIO, LOCAL],
+      shareQuota: { providerKind: 'claude', ...account(14), otherAccounts: [account(87)] },
+      row: { sdkSessionId: 'native', agentDeviceId: STUDIO.agentDeviceId, providerId: STUDIO.providerId } });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: STUDIO.key, at: 1 });
+    h.router.markCooling('anthropic', STUDIO.key, 90_000_000, MODEL);
+    h.advance(60_000);
+    await h.service.beforeSend('s1');
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    h.router.markCooling('anthropic', STUDIO.key, 91_000_000, MODEL);
+    await h.service.beforeSend('s1');
+    expect(h.bindings.get('s1')?.memberKey).toBe(LOCAL.key);
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
   });
 
   it('switches at once from a shared computer shown offline when the live check finds the share gone', async () => {
