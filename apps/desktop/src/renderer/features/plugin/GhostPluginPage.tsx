@@ -160,7 +160,7 @@ import { usePluginListScrollRestoration } from './lib/usePluginListScrollRestora
 import { GhostPagePanelHost } from './GhostPagePanelHost';
 import { capturePluginViewIntent, takePluginViewNavigation } from '@/cindy-brain/pluginViewUsage';
 import { GhostPluginActions } from './GhostPluginActions';
-import { formatPluginMarketMetric, PluginSharedUsage, PluginUsageCounters } from './PluginSharedUsage';
+import { formatPluginMarketMetric, PluginSharedUsage } from './PluginSharedUsage';
 import { PluginPublisherBadge } from './PluginPublisherBadge';
 import {
   currentMainViewVisibilityOwner,
@@ -2794,8 +2794,6 @@ export function MarketPluginCard({
     ? formatPluginMarketMetric(metric, item.sortValue, i18n.language)
     : null;
   const MetricIcon = metric?.icon === 'download' ? ArrowDownToLine : Activity;
-  const weeklyCalls = item.sourceType === 'server' && item.scope !== 'personal'
-    ? item.usageStatistics?.usageCountLast7Days : undefined;
   const marketIcon = usePluginMarketIcon(item, { deferUntilVisible: true });
   const rowIcon = !compact && item.sourceType === 'server' ? item.icon : undefined;
   const loadedIconUrl = rowIcon && loadedMarketRowIcons.get(rowIcon);
@@ -2926,10 +2924,9 @@ export function MarketPluginCard({
           }}
         />
         <span className="flex min-w-0 flex-1 flex-col self-stretch pt-0.5">
-          <span className={cn('plugin-catalog-name-group plugin-market-row-name-group flex min-w-0 items-center gap-2',
-            weeklyCalls !== undefined && 'flex-wrap gap-y-1')}>
+          <span className="plugin-catalog-name-group plugin-market-row-name-group flex min-w-0 items-center gap-2">
             <span className="plugin-catalog-name truncate text-15 font-medium text-[var(--text-primary)]" title={item.name}>{item.name}</span>
-            <span className={cn('plugin-market-row-facts contents', weeklyCalls !== undefined && 'flex-wrap')}>
+            <span className="plugin-market-row-facts contents">
               {sourceMark}
               {metric === undefined ? (
                 <span className="shrink-0 text-12 text-[var(--text-tertiary)]">
@@ -2942,11 +2939,6 @@ export function MarketPluginCard({
                     <span aria-hidden="true">{sortMetric.text}</span>
                   </span>
                 </Tip>
-              ) : null}
-              {weeklyCalls !== undefined ? (
-                <span className="inline-flex shrink-0 text-12 text-[var(--text-tertiary)]">
-                  <PluginUsageCounters usageCount={weeklyCalls} variant="list" leadingSeparator={false} />
-                </span>
               ) : null}
             </span>
           </span>

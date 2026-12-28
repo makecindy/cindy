@@ -477,8 +477,8 @@ describe('PluginMarketApi', () => {
     expect(await api.detail(PLUGIN_A, { usage: 'week' })).toMatchObject({ usageStatistics });
   });
 
-  it.each([{ sort: 'default' }, { sort: 'updated' }, { query: 'alpha' }])(
-    'gets confirmed weekly calls in a single ordinary catalog request %j', async options => {
+  it.each([{}, { sort: 'default' }, { sort: 'updated' }, { query: 'alpha' }, { query: 'alpha', cursor: 'next' }])(
+    'omits weekly totals from catalog and search pages even when returned by the server %j', async options => {
       const usageStatistics = { usageCountLast7Days: '1113', asOf: '2026-12-25T08:30:00.000Z' };
       const fetcher = pagedFetcher({ usageMetric: 'calls-v3', plugins: [
         { ...summary(PLUGIN_A, 'alpha'), usageStatistics },
@@ -489,8 +489,8 @@ describe('PluginMarketApi', () => {
       const result = await new PluginMarketApi(fetcher).catalog(options);
       expect(fetcher).toHaveBeenCalledTimes(1);
       const params = new URL(String(fetcher.mock.calls[0]![0]), 'https://plugin.invalid').searchParams;
-      expect(Object.fromEntries(params)).toMatchObject({ usage: 'week', usageMetric: 'calls-v3' });
-      expect(result.plugins.map(plugin => plugin.usageStatistics)).toEqual([usageStatistics, undefined, undefined]);
+      expect(Object.fromEntries(params)).toMatchObject({ usage: 'none', usageMetric: 'calls-v3' });
+      expect(result.plugins.map(plugin => plugin.usageStatistics)).toEqual([undefined, undefined, undefined]);
     },
   );
 

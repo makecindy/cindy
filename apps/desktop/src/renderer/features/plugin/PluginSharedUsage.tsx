@@ -54,7 +54,7 @@ export function PluginSharedUsage({
   return (
     <PluginUsageCounters
       downloadCount={detail.downloadStatistics?.requestCount}
-      usageCount={variant === 'detail' ? detail.usageStatistics?.usageCountLast7Days : undefined}
+      usageCount={detail.usageStatistics?.usageCountLast7Days}
       rating={rating}
       variant={variant}
       onClick={onClick}
@@ -93,7 +93,7 @@ export function PluginUsageCounters({
           },
         ]
       : []),
-    ...(usageCount !== undefined
+    ...(variant === 'detail' && usageCount !== undefined
       ? [
           {
             key: 'heroWeeklyUsage',

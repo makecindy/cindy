@@ -334,9 +334,8 @@ export class PluginMarketApi {
 
   private async readCatalogPage(options: { scope?: PluginScope | 'all'; query?: string; limit?: number;
     cursor?: string | null; counts?: boolean; sort?: string; filter?: PluginCatalogPage['filterApplied'] }): Promise<PluginCatalogRead> {
-    const usage = options.sort === 'trending' || options.scope === 'personal' || options.filter ? 'none' : 'week';
     const search = new URLSearchParams({ scope: options.scope ?? 'all', limit: String(options.limit ?? 12),
-      counts: String(options.counts !== false), usage, organizationAdopted: 'include', usageMetric: 'calls-v3' });
+      counts: String(options.counts !== false), usage: 'none', organizationAdopted: 'include', usageMetric: 'calls-v3' });
     if (options.query?.trim()) search.set('query', options.query.trim());
     if (options.cursor) search.set('cursor', options.cursor);
     if (options.sort) search.set('sort', options.sort);
@@ -348,10 +347,7 @@ export class PluginMarketApi {
       } : {}),
     });
     const page = parsePluginCatalogPage(response, this.objectUrlOptions());
-    const callsConfirmed = (response as { usageMetric?: unknown }).usageMetric === 'calls-v3';
-    for (const plugin of page.plugins) {
-      if (!callsConfirmed || plugin.scope === 'personal' || usage === 'none') delete plugin.usageStatistics;
-    }
+    for (const plugin of page.plugins) delete plugin.usageStatistics;
     if (page.filterApplied !== undefined && page.filterApplied !== options.filter)
       throw new PluginProtocolError('Catalog filter acknowledgement does not match the request');
     if (!options.sort) return page;
@@ -359,11 +355,9 @@ export class PluginMarketApi {
     const metric = sortFields.sorts?.find(option => option.key === sortFields.sort)?.metric;
     if (!metric) return { ...page, ...sortFields };
     const { plugins: rawPlugins } = response as { plugins: Array<{ sortValue?: unknown }> };
+    const callsConfirmed = (response as { usageMetric?: unknown }).usageMetric === 'calls-v3';
     const plugins = page.plugins.map((plugin, index) => {
-      if (sortFields.sort === 'trending') {
-        delete plugin.usageStatistics;
-        if (!callsConfirmed || plugin.scope === 'personal') return plugin;
-      }
+      if (sortFields.sort === 'trending' && (!callsConfirmed || plugin.scope === 'personal')) return plugin;
       const sortValue = parsePluginMarketSortValue(rawPlugins[index]?.sortValue, metric.kind);
       return sortValue === undefined ? plugin : { ...plugin, sortValue };
     });
