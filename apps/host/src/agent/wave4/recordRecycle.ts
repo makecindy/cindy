@@ -1,5 +1,6 @@
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
@@ -53,8 +54,8 @@ function readRegistry(profileDir: string, sessionId: string) {
     for (const name of ['worktrees.json', 'worktrees.json.bak']) {
       const file = path.join(profileDir, name);
       stage = 'stat';
-      const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
-      if (!stat) continue;
+      if (!lstatSync(file, { bigint: true, throwIfNoEntry: false })) continue;
+      const stat = statSync(file, { bigint: true });
       stage = 'type';
       if (!stat.isFile()) throw new Error('Invalid registry file');
       stage = 'read';
@@ -72,6 +73,8 @@ function readRegistry(profileDir: string, sessionId: string) {
     log.warn('worktree registry read failed', { stage, code });
     return refused('Worktree registrations are unavailable');
   }
+  const entries: WorktreeMeta[] = [];
+  const damaged: unknown[] = [];
   for (const [key, entry] of Object.entries(registry)) {
     const transfer = entry?.pendingSessionTransfer;
     if (!key.trim() || entry?.sessionId !== key || typeof entry.path !== 'string' || !path.isAbsolute(entry.path) ||
@@ -79,11 +82,80 @@ function readRegistry(profileDir: string, sessionId: string) {
       typeof entry.name !== 'string' || typeof entry.branch !== 'string' || typeof entry.sourceBranch !== 'string' ||
       typeof entry.createdAt !== 'string' || (entry.ownerStamp !== undefined && typeof entry.ownerStamp?.dataOwnerId !== 'string') ||
       (transfer !== undefined && (typeof transfer?.sessionId !== 'string' || !transfer.sessionId.trim() ||
-        typeof transfer.delegationId !== 'string' || typeof transfer.requestingBotId !== 'string')))
-      refused('Worktree registrations are damaged');
+        typeof transfer.delegationId !== 'string' || typeof transfer.requestingBotId !== 'string'))) {
+      if (key === sessionId || entry?.sessionId === sessionId) refused('Worktree registrations are damaged');
+      damaged.push(entry);
+    } else entries.push(entry);
     if (transfer && (key === sessionId || transfer.sessionId === sessionId)) refused('Worktree registration is changing');
   }
-  return Object.values(registry);
+  return { entries, damaged };
+}
+
+function contains(parent: string, child: string) {
+  const fold = (value: string) => value.normalize('NFC').toLowerCase();
+  const relative = path.relative(fold(parent), fold(child));
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+interface ResolvedPath {
+  fullPath: string;
+  existingPath: string;
+}
+
+function resolvedPath(value: string): ResolvedPath | null {
+  try {
+    const canonical = realpathSync.native(value);
+    return { fullPath: canonical, existingPath: canonical };
+  } catch (error) {
+    const parent = path.dirname(value);
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === value ||
+      lstatSync(value, { bigint: true, throwIfNoEntry: false })) return null;
+    const resolved = resolvedPath(parent);
+    return resolved === null ? null : { ...resolved, fullPath: path.join(resolved.fullPath, path.basename(value)) };
+  }
+}
+
+function windowsRoot(value: string) {
+  const normalized = path.normalize(value).replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\(?=[a-z]:\\)/i, '');
+  return path.parse(normalized).root.replace(/\\$/, '').toLowerCase();
+}
+
+const localWindowsDriveTypes = new Set([2, 3, 5, 6]);
+let windowsDriveType: ((root: string) => number) | undefined;
+
+function areDistinctLocalVolumes(left: ResolvedPath, right: ResolvedPath, leftRoot: string, rightRoot: string) {
+  if (!/^[a-z]:$/.test(leftRoot) || !/^[a-z]:$/.test(rightRoot)) return false;
+  try {
+    const getDriveType: (root: string) => number = windowsDriveType ??= createRequire(import.meta.url)('koffi').load('kernel32.dll')
+      .func('uint32_t GetDriveTypeW(str16)');
+    if (!localWindowsDriveTypes.has(getDriveType(leftRoot + '\\')) ||
+      !localWindowsDriveTypes.has(getDriveType(rightRoot + '\\'))) return false;
+    const leftDev = statSync(left.existingPath, { bigint: true }).dev;
+    const rightDev = statSync(right.existingPath, { bigint: true }).dev;
+    return leftDev !== 0n && rightDev !== 0n && leftDev !== rightDev;
+  } catch {
+    return false;
+  }
+}
+
+function mayOverlap(value: unknown, directory: string) {
+  if (typeof value !== 'string' || !path.isAbsolute(value)) return true;
+  if (process.platform === 'win32' && !windowsRoot(value)) return true;
+  const target = resolvedPath(value);
+  const own = resolvedPath(directory);
+  if (target === null || own === null) return true;
+  if (process.platform === 'win32') {
+    const targetRoot = windowsRoot(target.fullPath);
+    const ownRoot = windowsRoot(own.fullPath);
+    if (targetRoot !== ownRoot && !areDistinctLocalVolumes(target, own, targetRoot, ownRoot)) return true;
+  }
+  return [path.resolve(value), target.fullPath].some(left =>
+    [directory, own.fullPath].some(right => contains(left, right) || contains(right, left)));
+}
+
+function mayShareDirectory(entry: unknown, directory: string) {
+  const { path: registered, quarantinePath } = (entry ?? {}) as Partial<WorktreeMeta>;
+  return mayOverlap(registered, directory) || (quarantinePath !== undefined && mayOverlap(quarantinePath, directory));
 }
 
 export function captureRecordRecycle(profileDir: string, sources: RecordRecycleSources, request: Caller, channel: Channel) {
@@ -119,7 +191,7 @@ export function captureRecordRecycle(profileDir: string, sources: RecordRecycleS
   write();
 
   function inspect(sessionId: string, resources: readonly string[], warn = false) {
-    const registry = readRegistry(profileDir, sessionId);
+    const { entries: registry, damaged } = readRegistry(profileDir, sessionId);
     const meta = registry.find(entry => entry.sessionId === sessionId);
     if (!meta) {
       if (warn && resources.some(value => existsSync(value) &&
@@ -138,6 +210,11 @@ export function captureRecordRecycle(profileDir: string, sources: RecordRecycleS
     if (registry.some(entry => entry !== meta &&
       (path.resolve(entry.path) === directory || (originalDirectory !== null && samePhysicalDirectory(entry.path, directory)))))
       refused('Worktree has another registration');
+    if (damaged.some(entry => mayShareDirectory(entry, directory)) || registry.some(entry => entry !== meta &&
+      entry.quarantinePath !== undefined && mayOverlap(entry.quarantinePath, directory))) {
+      if (warn) log.warn('task worktree left in place beside an overlapping registration', { sessionId });
+      return null;
+    }
     return { meta, repoId, parentId, originalDirectory };
   }
 
@@ -172,7 +249,7 @@ export function captureRecordRecycle(profileDir: string, sources: RecordRecycleS
       }),
       async reclaim() {
         deliver();
-        if (directoryId(directory) === null && !readRegistry(profileDir, sessionId).some(entry => entry.sessionId === sessionId)) {
+        if (directoryId(directory) === null && !readRegistry(profileDir, sessionId).entries.some(entry => entry.sessionId === sessionId)) {
           const receipt = await readRecycleRecord(directory);
           deliver();
           if (receipt?.phase === 'removed' && receipt.generation === originalGeneration &&
