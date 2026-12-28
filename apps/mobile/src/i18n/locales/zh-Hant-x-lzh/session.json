@@ -449,6 +449,7 @@
     "localStorageFull": "Cindy 於手機之本機儲存已滿，訊未能存，請稍後再試。",
     "commandWaitsForSession": "差事尚在立，此命令須待差事就緒方可用，請稍後再遣。",
     "locateMessageNotFound": "未得所欲定位之訊。",
+    "locateMessageTimedOut": "暫未尋得，請再試。",
     "shareNoLocalImage": "無法取得本地圖卷",
     "shareFailedTitle": "分享未成",
     "shareImageFailed": "分享之圖未能生成或開啟，請再試。",

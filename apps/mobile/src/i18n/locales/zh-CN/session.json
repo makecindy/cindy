@@ -449,6 +449,7 @@
     "localStorageFull": "Cindy 在手机上的本地存储已满，消息没能保存，请稍后重试。",
     "commandWaitsForSession": "任务还在创建中，这个命令要等任务就绪后才能用，请稍后再发。",
     "locateMessageNotFound": "未找到要定位的消息。",
+    "locateMessageTimedOut": "暂时定位不到，请重试。",
     "shareNoLocalImage": "无法获取本地图片文件",
     "shareFailedTitle": "分享失败",
     "shareImageFailed": "无法生成或打开分享图片，请重试。",

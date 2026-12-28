@@ -19,7 +19,7 @@ import { readReplyQuoteNote } from '../../../desktop/src/main/maker-ipc/chatRepl
 import { publishUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.ts';
 import { readAutoReviewHistoryPage, readWorkerAutoReviewHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
 import { createSessionOptionsReconciler } from '../../../desktop/src/main/maker-ipc/sessionOptionsReconciler.ts';
-import { createMakerSendTransaction, prepareDirectoryGrantsForBootstrap } from '../../../desktop/src/main/maker-ipc/makerSendTransaction.ts';
+import { createMakerSendTransaction, prepareDirectoryGrantsForBootstrap, SESSION_ACTIVE_VERIFIED } from '../../../desktop/src/main/maker-ipc/makerSendTransaction.ts';
 import { isUndispatchedRemoteInput } from '../../../desktop/src/main/remote-agent/controller/runClient.ts';
 import { createSessionStderrOptions, isSessionRunningError } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
 import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.ts';
@@ -1313,6 +1313,9 @@ export function createTurnExecutor(deps) {
     readReplyQuoteNote,
     readBotThreadNote: readBotDmThreadContextNote,
     prepareSendUserMessage: deps.prepareUserMessage ?? prepareHostUserMessage,
+    ...(deps.materializeDirectSendOssAttachments
+      ? { materializeDirectSendOssAttachments: deps.materializeDirectSendOssAttachments }
+      : {}),
     captureCindyLearnInvocation: deps.captureCindyLearnInvocation ?? createHostLearnInvocationCapture({ getMaker: deps.getMaker }),
     createDbMessage: async (id, message, options) => {
       const turn = turns.get(id);
@@ -1412,6 +1415,15 @@ export function createTurnExecutor(deps) {
       }) : undefined,
     readTaskSource: async id => (await readExecutionSession(id)).source ?? null,
     restoreArchivedSessionForSend: deps.restoreArchivedSessionForSend,
+    assertSessionActiveForSend: async id => {
+      const row = await deps.readSession(id);
+      if (row?.status === 'deleted') {
+        throwIpcError('NOT_FOUND', 'Session does not exist');
+      }
+      if (row?.status && row.status !== 'active') {
+        throwIpcError('PRECONDITION_FAILED', 'Task is archived and cannot execute');
+      }
+    },
     promoteProjectQuery: deps.promoteProjectQuery,
     beforeDispatchDirectUserTurn: startGitBaseline,
     onUndispatchedDirectUserTurn: id => { const turn = turns.get(id); if (turn) settleGitBaseline(id, turn, 'abort'); },
@@ -1752,6 +1764,14 @@ export function createTurnExecutor(deps) {
       check();
       setSendToSessionLockStage(sessionId, 'host-read-execution-session');
       const { row: stored, group } = await readSelectedExecutionSession(sessionId);
+      if (stored.status === 'active') {
+        turn.sendOpts = { ...turn.sendOpts, [SESSION_ACTIVE_VERIFIED]: true };
+      } else if (stored.status && sendOpts.skipArchivedRestore === true) {
+        throwIpcError(
+          stored.status === 'deleted' ? 'NOT_FOUND' : 'PRECONDITION_FAILED',
+          stored.status === 'deleted' ? 'Session does not exist' : 'Task is archived and cannot execute',
+        );
+      }
       turn.group = group;
       const queuedPlan = createOpts.planMode;
       setSendToSessionLockStage(sessionId, 'host-reconcile-create-opts');

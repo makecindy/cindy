@@ -6,11 +6,12 @@ import { configureUserDataDir } from '../../userDataPath.js';
 const deps = vi.hoisted(() => ({ read: vi.fn(), session: vi.fn(), realpath: vi.fn(), stat: vi.fn(), query: vi.fn() }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ query: deps.query }) }));
 vi.mock('node:fs/promises', () => ({ realpath: deps.realpath, stat: deps.stat }));
-vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ parseBlobUrl: (url: string) => url === 'cindy-media://blobs/hash.png' ? { hash: 'hash' } : null }));
 vi.mock('../../cindy-media/ledger.js', () => ({ sessionCanRead: deps.read }));
-vi.mock('../../localDb/ipc/sessions.js', () => ({ getSessionFsSnapshot: deps.session }));
-import { assertSharedTaskMedia } from '../sharedTaskMediaAccess.js';
+vi.mock('../../localDb/sessionFsSnapshot.js', () => ({ getSessionFsSnapshot: deps.session }));
+import { assertSharedTaskMedia as assertMedia } from '../sharedTaskMediaAccess.js';
 import type { SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
+const assertSharedTaskMedia = (url: string, peer: SharedTaskPeerCapture) =>
+  assertMedia(url, peer, value => value === 'cindy-media://blobs/hash.png' ? { hash: 'hash' } : null);
 let current = true;
 const markdownPath = (file: string) => file.split(path.sep).join('/');
 const capture: SharedTaskPeerCapture = {

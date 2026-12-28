@@ -449,6 +449,7 @@
     "localStorageFull": "Penyimpanan lokal Cindy di ponsel ini penuh, jadi pesan tidak bisa disimpan. Coba lagi nanti.",
     "commandWaitsForSession": "Tugas masih dibuat — perintah ini perlu tugas yang sudah siap. Kirim lagi sebentar lagi.",
     "locateMessageNotFound": "Pesan yang dituju tidak ditemukan.",
+    "locateMessageTimedOut": "Pesan belum bisa ditemukan. Coba lagi.",
     "shareNoLocalImage": "Tidak bisa mengambil berkas gambar lokal",
     "shareFailedTitle": "Gagal berbagi",
     "shareImageFailed": "Tidak bisa membuat atau membuka gambar untuk dibagikan. Coba lagi.",

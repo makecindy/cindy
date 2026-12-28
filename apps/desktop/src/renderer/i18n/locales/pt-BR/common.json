@@ -21246,6 +21246,7 @@
       "loading": "Carregando arquivo…",
       "oversizeTitle": "Arquivo grande demais para visualizar",
       "oversizeBody": "Este arquivo tem {{size}}, excedendo o limite de prévia de {{limit}}MB. Abra-o com o aplicativo padrão do sistema.",
+      "oversizeDownloadBody": "Este arquivo tem {{size}}, excedendo o limite de prévia de {{limit}}MB. Baixe-o para visualizar.",
       "openInSystem": "Abrir no sistema",
       "closeHint": "ou clique fora para fechar"
     },
@@ -23801,6 +23802,7 @@
         "remoteNotSupported": "Este arquivo está na máquina remota e ainda não pode ser visualizado",
         "remoteOversize": "O arquivo é grande demais para visualizar em uma tarefa remota",
         "cachedLocally": "Baixado para este dispositivo — abra com um app local",
+        "cachedProgram": "Baixado para este dispositivo. Programas e scripts de tarefas remotas não são abertos diretamente",
         "openInSystem": "Abrir no sistema",
         "revealFolder": "Mostrar na pasta"
       },
