@@ -105,11 +105,13 @@ export class WakeWordService {
   private readonly keywordsPath = path.join(app.getPath('userData'), 'wake-word', 'keywords.txt');
   private readonly engine = new WakeWordEngine(
     (keyword) => {
-      void this.handleDetection(keyword).catch((error) => {
+      const target = this.targets.get(keyword);
+      if (!target || !this.isCaptureActive() || this.detectionBlocked()) return;
+      const epoch = this.captureEpoch;
+      void this.handleDetection(keyword, target, epoch).catch((error) => {
         const summary = sanitizeDiagnostic(describeErrorChain(error));
         log.warn('wake word trigger failed', { error: summary });
-        const target = this.targets.get(keyword);
-        if (target && this.isCaptureActive() && !this.detectionBlocked()) {
+        if (this.isDetectionCurrent(keyword, target, epoch)) {
           this.notifyTriggerFailure(target, 'error');
         }
       });
@@ -439,10 +441,11 @@ export class WakeWordService {
       .filter(({ target }) => target.phrase.length > 0);
   }
 
-  private async handleDetection(label: string): Promise<void> {
-    const target = this.targets.get(label);
-    if (!target || !this.isCaptureActive() || this.detectionBlocked()) return;
-    const epoch = this.captureEpoch;
+  private async handleDetection(
+    label: string,
+    target: WakeWordTarget,
+    epoch: number,
+  ): Promise<void> {
     const now = Date.now();
     const previous = this.lastDetectionAt.get(target.bot.id) ?? 0;
     if (now - previous < DETECTION_COOLDOWN_MS) return;

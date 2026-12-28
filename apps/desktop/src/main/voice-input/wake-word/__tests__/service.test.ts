@@ -1020,6 +1020,91 @@ describe('WakeWordService', () => {
     });
   });
 
+  async function startPendingLookup() {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    const settings = { ...getDefaultVoiceInputSettings(), wakeWordEnabled: true };
+    const lookup = Promise.withResolvers<Awaited<ReturnType<NonNullable<typeof m.ensure>>>>();
+    const ensure = vi.fn(() => lookup.promise);
+    m.ensure = ensure;
+    service.applySettings(settings);
+    await vi.advanceTimersByTimeAsync(250);
+    const epoch = service.getStatus().epoch;
+    m.detected?.('wake_bot-1');
+    expect(ensure).toHaveBeenCalledExactlyOnceWith('bot-1');
+    return { service, settings, lookup, epoch };
+  }
+
+  it.each(['dictation', 'screen-lock', 'suspend'])(
+    'ignores a rejected lookup from before a %s pause even after capture resumes',
+    async (reason) => {
+      const { service, lookup, epoch } = await startPendingLookup();
+
+      service.setPaused(reason, true);
+      service.setPaused(reason, false);
+      expect(service.getStatus().listening).toBe(true);
+      expect(service.getStatus().epoch).toBeGreaterThan(epoch);
+      m.sent.length = 0;
+      lookup.reject(new Error('lookup interrupted'));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(m.sent).toHaveLength(0);
+      expect(m.focus).not.toHaveBeenCalled();
+      expect(service.isWakeResumeAuthorized(epoch)).toBe(false);
+    },
+  );
+
+  it.each(['success', 'no_target', 'error'] as const)(
+    'ignores an old lookup settling with %s after a new wake is dispatched',
+    async (result) => {
+      const { service, settings, lookup, epoch: oldEpoch } = await startPendingLookup();
+
+      m.engineSignature = null;
+      service.applySettings({ ...settings, wakeWordPhrases: { 'bot-1': '你好小明' } });
+      await vi.advanceTimersByTimeAsync(3000);
+      const epoch = service.getStatus().epoch;
+      expect(epoch).toBeGreaterThan(oldEpoch);
+      m.ensure = null;
+      m.sent.length = 0;
+      m.detected?.('wake_bot-1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(m.sent).toEqual([
+        {
+          channel: WAKE_WORD_CHANNELS.detected,
+          payload: expect.objectContaining({ epoch, sessionId: 'session-1' }),
+        },
+      ]);
+
+      if (result === 'success') lookup.resolve({ ok: true, sessionId: 'old-session' });
+      else if (result === 'no_target') lookup.resolve({ ok: false, errorCode: 'UNAVAILABLE' });
+      else lookup.reject(new Error('lookup interrupted'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(m.sent).toHaveLength(1);
+      expect(m.focus).toHaveBeenCalledOnce();
+      expect(service.isWakeResumeAuthorized(epoch)).toBe(true);
+    },
+  );
+
+  it.each([false, true])(
+    'checks the call lease on lookup rejection after an unchanged refresh (busy %s)',
+    async (busy) => {
+      const { service, settings, lookup, epoch } = await startPendingLookup();
+      service.applySettings(settings);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(service.getStatus().epoch).toBe(epoch);
+      m.conversationLease = busy;
+      m.sent.length = 0;
+      lookup.reject(new Error('lookup failed'));
+      await vi.advanceTimersByTimeAsync(0);
+
+      const failure = {
+        channel: WAKE_WORD_CHANNELS.triggerError,
+        payload: { botId: 'bot-1', reason: 'error' },
+      };
+      expect(m.sent).toEqual(busy ? [] : [failure]);
+    },
+  );
+
   it('skips the trigger failure notification once capture is inactive', async () => {
     const service = new WakeWordService();
     m.dbClient = fakeDbClient(async () => botRows);
