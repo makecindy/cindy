@@ -172,7 +172,23 @@
     "jumpToSourceContext": "元の位置へ移動",
     "followedUpBelow": "下で補足回答済み",
     "followUpSending": "補足回答を送信中…",
-    "addFollowUp": "さらに補足"
+    "addFollowUp": "さらに補足",
+    "restoredTitle": "再起動前の質問 · {{count}}",
+    "restoredAskedAt": "{{time}} に質問",
+    "restoredStale": "この質問は処理済みか、利用できなくなりました",
+    "restoredVerifyFailed": "この質問を今は確認できませんでした。もう一度お試しください。",
+    "restoredSendFailed": "回答を送信できませんでした。もう一度お試しください。",
+    "restoredSendUnconfirmed": "確認を受け取れませんでした。もう一度お試しいただけます。",
+    "restoredExpand": "再起動前の質問を表示",
+    "restoredCollapse": "再起動前の質問を隠す",
+    "restoredDismiss": "今後通知しない",
+    "restoredDismissHint": "タスクにメッセージは送信されず、カードはチャット履歴に残ります",
+    "restoredFollowUpDisclaimer": "再起動前の質問です。送信後、まだ有効かはタスクが判断します。",
+    "restoredPage": "{{index}}/{{total}}",
+    "restoredPrevious": "前へ",
+    "restoredNext": "次へ",
+    "restoredLoadFailed": "この質問を今は読み込めません",
+    "restoredRetry": "再試行"
   },
   "kinds": {
     "permission": {
