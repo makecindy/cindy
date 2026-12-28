@@ -529,6 +529,41 @@ describe('extractStep', () => {
       expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([submitLabel]);
     },
   );
+
+  it('keeps Send code as primary for multiline or non-OTP Code editors while still demoting resend on single-line OTP steps', () => {
+    const multilineOnly = extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://example.test/paste', frame: [0, 60, 1200, 840] }),
+      node('0.1', 'AXTextArea', { title: 'Code', frame: [100, 200, 400, 160] }),
+      node('0.2', 'AXButton', { title: 'Send code', frame: [100, 380, 140, 36] }),
+      node('0.3', 'AXButton', { title: 'Continue editing', frame: [260, 380, 160, 36] }),
+    ]));
+    expect(multilineOnly.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send code']);
+
+    const multilineWithEmail = extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://example.test/paste', frame: [0, 60, 1200, 840] }),
+      node('0.1', 'AXTextField', { title: 'Email', frame: [100, 150, 300, 30] }),
+      node('0.2', 'AXTextArea', { title: 'Code', frame: [100, 200, 400, 160] }),
+      node('0.3', 'AXButton', { title: 'Send code', frame: [100, 380, 140, 36] }),
+      node('0.4', 'AXButton', { title: 'Continue editing', frame: [260, 380, 160, 36] }),
+    ]));
+    expect(multilineWithEmail.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send code']);
+
+    const plainSingleCode = extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://example.test/share', frame: [0, 60, 1200, 840] }),
+      node('0.1', 'AXTextField', { title: 'Code', frame: [100, 200, 300, 30] }),
+      node('0.2', 'AXButton', { title: 'Send code', frame: [100, 260, 140, 36] }),
+      node('0.3', 'AXButton', { title: 'Continue editing', frame: [260, 260, 160, 36] }),
+    ]));
+    expect(plainSingleCode.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send code']);
+
+    const singleOtpStep = extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+      node('0.1', 'AXTextField', { title: '验证码', frame: [100, 200, 300, 30] }),
+      node('0.2', 'AXButton', { title: '发送验证码', frame: [420, 200, 120, 30] }),
+      node('0.3', 'AXButton', { title: '下一步', frame: [100, 260, 160, 36] }),
+    ]));
+    expect(singleOtpStep.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['下一步']);
+  });
 });
 
 describe('contentTypeFor', () => {

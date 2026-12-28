@@ -493,9 +493,15 @@ function primaryActionIndex(controls: ScreenControl[], away: ReadonlySet<string>
     i > lastField && i < end && (control.kind === 'choice' || control.kind === 'toggle') ? i : last, lastField);
   const formStart = controls.reduce((start, control, i) =>
     i < lastField && isFormEndAction(control) ? i + 1 : start, 0);
-  const hasCodeField = lastField >= 0 && controls.slice(formStart, lastField + 1).some((control) =>
-    isOwnerField(control) && !away.has(control.id) &&
-    (control.contentType === 'one-time-code' || /^(?:code|pin|otp|口令)$/i.test(control.label)));
+  const formFields = lastField < 0 ? [] : controls.slice(formStart, lastField + 1).filter(
+    (control): control is Extract<InputHandoffControl, { kind: 'text' }> =>
+      isOwnerField(control) && !away.has(control.id),
+  );
+  const hasContactField = formFields.some((control) =>
+    control.contentType === 'tel' || control.contentType === 'email' || control.contentType === 'username');
+  const hasCodeField = formFields.some((control) =>
+    !control.multiline &&
+    (control.contentType === 'one-time-code' || (hasContactField && /^(?:code|pin|otp|口令)$/i.test(control.label))));
   if (hasCodeField) {
     const nonHelper = controls.findIndex((control, i) =>
       i > lastInput && i < end && isSubmitAction(control) && !SEND_CODE_HELPER_LABEL.test(control.label));
