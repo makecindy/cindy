@@ -12686,4 +12686,120 @@ describe('group composer draft persistence', () => {
       await Promise.resolve();
     });
   });
+
+  it('preserves a failed submission in recovered drafts when the reopened composer holds an attachment and restores it after the attachment-only send completes', async () => {
+    const hosted = group({
+      id: 'g-attachment-blocks-recovery',
+      serverBacked: true,
+      supportsAttachments: true,
+      openPlan: null,
+      messages: [message('m1', 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '你好' })],
+    });
+    let rejectSendA!: (error: Error) => void;
+    let sendCall = 0;
+    h.chat.act = vi.fn(() => {
+      sendCall += 1;
+      if (sendCall === 1) {
+        return new Promise<never>((_, reject) => { rejectSendA = reject; });
+      }
+      return Promise.resolve({ effects: [] });
+    });
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-attachment-blocks-recovery');
+    await act(async () => {
+      h.row.onChangeText('失败待恢复提交 A');
+    });
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await remount();
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-attachment-blocks-recovery');
+
+    const photo = {
+      id: 'att-block-recovery',
+      name: 'b.jpg',
+      path: 'cindy-peer-attach://att-block-recovery',
+      ext: '.jpg',
+      size: 10,
+      category: 'image' as const,
+      mimeType: 'image/jpeg',
+      url: 'cindy-peer-attach://att-block-recovery',
+    };
+    await act(async () => {
+      h.local.setPending([]);
+      h.local.options.onUploaded(
+        photo,
+        { kind: 'image', uri: 'file:///tmp/b.jpg', name: photo.name, size: 10 },
+        'l-block-recovery',
+      );
+    });
+
+    await act(async () => {
+      rejectSendA(new Error('network failed'));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(h.row.value).toBe('');
+
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(h.chat.act).toHaveBeenCalledTimes(2);
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '',
+      attachments: [photo],
+    }));
+    expect(h.row.value).toBe('失败待恢复提交 A');
+  });
+
+  it('surfaces a queued recovered submission immediately in the mounted composer when the user manually clears the newer draft', async () => {
+    const hosted = group({
+      id: 'g-manual-clear-promotes-a',
+      serverBacked: true,
+      openPlan: null,
+      messages: [message('m1', 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '你好' })],
+    });
+    let rejectSendA!: (error: Error) => void;
+    h.chat.act = vi.fn(() => new Promise<never>((_, reject) => { rejectSendA = reject; }));
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-manual-clear-promotes-a');
+    await act(async () => {
+      h.row.onChangeText('队列中的失败提交 A');
+    });
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await remount();
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-manual-clear-promotes-a');
+    await act(async () => {
+      h.row.onChangeText('新草稿 B');
+    });
+
+    await act(async () => {
+      rejectSendA(new Error('network timeout'));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(h.row.value).toBe('新草稿 B');
+
+    await act(async () => {
+      h.row.onChangeText('');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(h.row.value).toBe('队列中的失败提交 A');
+  });
 });

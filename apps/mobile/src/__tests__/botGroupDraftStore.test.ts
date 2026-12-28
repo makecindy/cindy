@@ -607,4 +607,27 @@ describe('botGroupDraftStore', () => {
       vi.mocked(AsyncStorage.removeItem).mockImplementation(defaultRemoveItem);
     }
   });
+
+  it('promotes and notifies the next recovered submission when the active draft is manually cleared', async () => {
+    const scope = { deviceId: 'mac-1', groupId: 'g-clear-promotes-recovered', topicId: '' };
+    const handleA = beginBotGroupPendingSubmission(scope, { text: '待恢复提交 A' });
+    expect(handleA).not.toBeNull();
+    saveBotGroupComposerDraft(scope, { text: '当前草稿 B' }, { immediate: true });
+    expect(failBotGroupPendingSubmission(scope, handleA?.submissionId, {
+      composer: { patch: { text: '待恢复提交 A' }, expectedEpoch: handleA!.composerEpoch },
+    })).toBe(false);
+
+    const received: Array<string | undefined> = [];
+    const unsubscribe = subscribeBotGroupDraft(scope, (draft) => {
+      received.push(draft?.text);
+    });
+    try {
+      saveBotGroupComposerDraft(scope, { text: '' }, { immediate: true });
+      await flushBotGroupDraftWrites();
+      expect(received).toEqual(['待恢复提交 A']);
+      expect(readBotGroupDraftSync(scope)?.text).toBe('待恢复提交 A');
+    } finally {
+      unsubscribe();
+    }
+  });
 });

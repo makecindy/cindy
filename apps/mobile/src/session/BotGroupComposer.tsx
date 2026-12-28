@@ -74,6 +74,7 @@ import {
   attachBotGroupPendingSubmissionAttempt,
   beginBotGroupPendingSubmission,
   BotGroupDraftStorageError,
+  deferBotGroupDraftToRecovered,
   failBotGroupPendingSubmission,
   isBotGroupDraftHydrated,
   queueBotGroupPreHydrationDraftTransform,
@@ -81,6 +82,7 @@ import {
   readBotGroupDraftSync,
   saveBotGroupComposerDraft,
   saveBotGroupComposerDraftFields,
+  setBotGroupComposerHasAttachments,
   settleBotGroupPendingSubmission,
   subscribeBotGroupDraft,
   type BotGroupComposerDraftPartialPatch,
@@ -214,6 +216,10 @@ export function BotGroupComposer({
   const mountedRef = useRef(true);
   const composerDirtyRef = useRef(false);
   const hasAttachmentsRef = useRef(false);
+  const attachmentOwnerTokenRef = useRef<symbol | null>(null);
+  if (!attachmentOwnerTokenRef.current) {
+    attachmentOwnerTokenRef.current = Symbol('bot-group-composer-attachments');
+  }
   const hasReplyQuoteProp = replyQuote !== undefined;
   const replyQuoteRef = useRef<BotGroupQuoteView | null>(replyQuote ?? null);
   replyQuoteRef.current = replyQuote ?? null;
@@ -486,6 +492,12 @@ export function BotGroupComposer({
         finishHydrationRef.current(draftScopeKey, readBotGroupDraftSync(draftScope) ?? restored);
         return;
       }
+      if (hasAttachmentsRef.current) {
+        if (restored && !sendingRef.current) {
+          deferBotGroupDraftToRecovered(draftScope);
+        }
+        return;
+      }
       if (
         !restored
         || sendingRef.current
@@ -494,7 +506,6 @@ export function BotGroupComposer({
         || selectionQuotesRef.current.length > 0
         || Boolean(pluginRef.current)
         || alsoSendToMainRef.current
-        || hasAttachmentsRef.current
         || (Boolean(replyQuoteRef.current) && replyQuoteRef.current?.messageId !== restored.replyTo?.messageId)
       ) {
         return;
@@ -524,9 +535,28 @@ export function BotGroupComposer({
     upload: uploadAttachment,
     onPicked: () => { setSheetOpen(false); focusInput(); },
   });
-  hasAttachmentsRef.current = tray.attachmentsRef.current.length > 0
+  const hasLocalAttachments = tray.count > 0
+    || tray.attachmentsRef.current.length > 0
     || tray.pendingUploads.length > 0
     || tray.pastePlaceholderCount > 0;
+  hasAttachmentsRef.current = hasLocalAttachments;
+  useLayoutEffect(() => {
+    if (!draftScope || !isMobileAuthOwnerCurrent(draftOwnerRef.current)) return;
+    const token = attachmentOwnerTokenRef.current;
+    if (!token) return;
+    setBotGroupComposerHasAttachments(draftScope, token, hasLocalAttachments, {
+      promoteIfIdle: !hasLocalAttachments,
+    });
+  }, [draftScope, hasLocalAttachments]);
+  useLayoutEffect(() => {
+    if (!draftScope) return;
+    const token = attachmentOwnerTokenRef.current;
+    const owner = draftOwnerRef.current;
+    return () => {
+      if (!token || !isMobileAuthOwnerCurrent(owner)) return;
+      setBotGroupComposerHasAttachments(draftScope, token, false, { promoteIfIdle: false });
+    };
+  }, [draftScope]);
   const mediaSelection = useContextSheetMediaSelection({
     open: sheetOpen,
     getRemainingSlots: tray.getRemainingSlots,
