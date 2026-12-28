@@ -157,12 +157,19 @@ function composeInput(item, stored, handoff, remoteAssignment, rendererInput = f
   const permissionMode = stored.permissionMode || '';
   const content = typeof item.persistedContent === 'string' ? item.persistedContent : text;
   const displayContent = typeof item.chatMessage?.content === 'string' ? item.chatMessage.content : text;
+  const fromApp = typeof item[MCP_APP_MESSAGE_GUARD] === 'function';
+  const explicitPlanMode =
+    !handoff && !remoteAssignment && !fromApp && !getDeviceLinkInvokeContext()?.sharedTask
+    && typeof item.createOpts?.planMode === 'boolean'
+      ? item.createOpts.planMode
+      : undefined;
   const result = { clientId: item.clientId, text, persistedContent: content,
     model, workingDir, effort, permissionMode,
     chatMessage: { ...item.chatMessage, clientId: item.clientId, role: 'user', content: displayContent },
     createOpts: { agentKind, model, workingDir, effort: effort || undefined,
       permissionMode: permissionMode || undefined, providerId: stored.providerId ?? undefined,
-      fastMode: stored.fastMode ?? undefined, planMode: stored.planModeEnabled ?? undefined } };
+      fastMode: stored.fastMode ?? undefined,
+      planMode: explicitPlanMode ?? stored.planModeEnabled ?? undefined } };
   for (const key of ['files', 'mentions', 'sessionRefs', 'agentReferences']) {
     if (item[key] !== undefined) {
       if (!Array.isArray(item[key])) throwIpcError('INVALID_PARAMS', `invalid ${key}`);
@@ -191,14 +198,13 @@ function composeInput(item, stored, handoff, remoteAssignment, rendererInput = f
     };
     return result;
   }
-  if (typeof item[MCP_APP_MESSAGE_GUARD] === 'function') {
+  if (fromApp) {
     result[MCP_APP_MESSAGE_GUARD] = item[MCP_APP_MESSAGE_GUARD];
     result.sourcePlugin = item.sourcePlugin;
     result.autoReviewUserText = { kind: 'delegated-continuation' };
   }
   const remote = isDeviceLinkInvoke();
   if (remote && isMobileControllerInvoke()) result.fromMobileClient = true;
-  const fromApp = typeof item[MCP_APP_MESSAGE_GUARD] === 'function';
   const stamped = stampTrustedDeviceLinkQueuedOrigin(
     fromApp ? result : stampTrustedDesktopQueuedOrigin(result, remote, { rendererInput, allowPiCommand: false }),
     remote, readDeviceLinkInvokeSourceDevice(),
