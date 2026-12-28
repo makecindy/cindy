@@ -295,6 +295,7 @@ import { refreshPendingAlerts, useInterruptedAskClientId } from '@/hooks/usePend
 import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWaitBanner';
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
 import { SessionRecapCard } from '@/components/chat/SessionRecapCard';
+import { WorktreeBaseStaleBanner } from '@/components/chat/WorktreeBaseStaleBanner';
 import { WorktreeCheckoutNotice } from '@/components/chat/WorktreeCheckoutNotice';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
 import { TaskMoveBanner } from './TaskMoveBanner';
@@ -404,6 +405,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import { isSecondaryWindow, useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
 import { useRemoteSubagentPoll } from '@/features/right-sidebar/plugins/subagents/remoteSubagentPoll';
 import { toast } from '@/lib/toast';
+import { RestoredQuestionsBar } from '@/components/chat/RestoredQuestionsBar';
 import { settleQueuedSteerWatch, watchQueuedSteer } from './lib/queuedSteerFeedback';
 import {
   buildCreateOptsForCurrentSession,
@@ -7891,6 +7893,15 @@ function CCAgentSessionContent({
               <WorktreeCheckoutNotice sessionId={sessionId} style={{ width: inputWidth }} />
             )}
 
+            {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
+              <WorktreeBaseStaleBanner
+                key={sessionId}
+                sessionId={sessionId}
+                busy={isStreaming || agentStatus.isRunning}
+                style={{ width: inputWidth }}
+              />
+            )}
+
             {viewVisible && !readOnly && sessionId && rightSidebarDeviceLinkDeviceId !== undefined && !isStreaming && !agentStatus.isRunning && (
               <WorktreeRestoreBanner
                 key={JSON.stringify([rightSidebarDeviceLinkDeviceId, sessionId])}
@@ -8049,6 +8060,9 @@ function CCAgentSessionContent({
                 ) : null}
               </InteractionPromptHost>
               </div>
+              {sessionId && !remoteDeviceId && !readOnly ? (
+                <RestoredQuestionsBar sessionId={sessionId} liveQuestionActive={Boolean(pendingAskUser || pendingPermission || pendingPlanReview)} />
+              ) : null}
               {!hideRuntimeControls && !isSharedTaskPeer(remoteDeviceId ?? '') && !session?.taskMove && <GoalIndicator sessionId={sessionId} />}
               {voiceSurfaceAvailable && sessionId ? (
                 <VoiceCallComposerSlot sessionId={sessionId} questionBridge={voiceQuestionVisible ? voiceQuestionBridge : undefined} blocked={voicePageBlocked} openTask={openVoiceTask} />

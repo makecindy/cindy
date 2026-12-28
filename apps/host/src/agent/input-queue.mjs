@@ -1409,6 +1409,11 @@ export function createInputQueue(deps) {
             return live?.instanceId && typeof generation === 'number' && live.isTurnRunning?.() === true
               ? { instanceId: live.instanceId, generation } : null;
           },
+          readLiveText(id, inputId) {
+            const event = executor.liveTextSnapshot(id)?.event;
+            const scoped = inputId === undefined || event?.agentMeta?.pluginProgressInputId === inputId;
+            return scoped ? event?.data?.text ?? null : null;
+          },
           enqueue: (id, item, handoff) => withInputAttempt(() => api.enqueue(id, item, handoff)),
           drainHistory: id => executor.drainHistory(id),
           abort: (id, guard) => {
@@ -2020,7 +2025,7 @@ export function createInputQueue(deps) {
           return caller ? { ...projection, inputDeliveryVersion: 1, accepted: true } : projection;
         };
         const enqueue = async (state, routeSignal) => {
-          const readOptions = handoff ? { forHandoff: true, ...(handoff.feishuCard && { forFeishuCard: true }), ...(handoff.privateTopic && { forPrivateTopicHandoff: true }) } : ordinaryInput ? { forUserInput: true } : undefined;
+          const readOptions = handoff ? { forHandoff: true, ...(handoff.feishuCard && { forFeishuCard: true }), ...(handoff.privateTopic && { forPrivateTopicHandoff: true }), ...(handoff.ownPluginTask && { forOwnPluginTask: true }) } : ordinaryInput ? { forUserInput: true } : undefined;
           const candidate = claimsRemoteAssignment || assertCompanionInput ? await deps.readSession(id, readOptions) : undefined;
           const check = () => assertAdmitted(state);
           const checkCompanion = stored => {

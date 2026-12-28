@@ -39,6 +39,7 @@ import { SessionActivityRelay } from '../../../desktop/src/main/agent-island/ses
 import { projectHostTaskActivity } from '../../../desktop/src/main/device-link/taskActivity.js';
 import {
   isPersistedOrcaWorkerSessionSync,
+  isSessionHiddenSync,
   isSessionNotificationsMutedSync,
   noteSessionNotificationsMuted,
 } from '../../../desktop/src/main/localDb/sessionFlagRegistry.js';
@@ -87,6 +88,7 @@ export interface HostSessionActivityTrackerPorts {
   } | null>;
   hasPendingQueuedWork?: (sessionId: string) => boolean;
   isSessionMuted?: (sessionId: string) => boolean;
+  isSessionHidden?: (sessionId: string) => boolean;
   isOrcaWorker?: (sessionId: string) => boolean;
   minIntervalMs?: number;
   streamCoalesceMs?: number;
@@ -167,6 +169,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   const clearTimer = ports.clearTimer ?? ((timer) => clearTimeout(timer));
   const streamCoalesceMs = Math.max(0, ports.streamCoalesceMs ?? STREAM_PUBLISH_COALESCE_MS);
   const isSessionMuted = ports.isSessionMuted ?? isSessionNotificationsMutedSync;
+  const isSessionHidden = ports.isSessionHidden ?? isSessionHiddenSync;
   const isOrcaWorker = ports.isOrcaWorker ?? ((id: string) =>
     isKnownOrcaWorkerSession(id) || isPersistedOrcaWorkerSessionSync(id));
   const state = createAgentIslandState();
@@ -633,6 +636,10 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       if (!id) return;
       const isSessionChange = event.type === 'session_created' || event.type === 'session_changed';
       if (!isSessionChange && archivedSessions.has(id)) return;
+      if (!isSessionChange && isSessionHidden(id)) {
+        if (state.sessions.has(id)) handleStopped(id);
+        return;
+      }
 
       if (event.type === 'turn_stop_requested') {
         lruAdd(stoppingSessions, id, MAX_STOPPED_SESSIONS);

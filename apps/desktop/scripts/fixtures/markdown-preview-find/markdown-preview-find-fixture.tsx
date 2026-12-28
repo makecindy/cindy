@@ -147,6 +147,16 @@ function Fixture({
 mountPage({
   route: '/',
   host: ctx => ({
+    saveMediaAs: async ({ url }: { url: string }) => {
+      if (!ctx.case.startsWith('sequence-svg')) throw new Error('Unexpected fixture export');
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      image.dataset.savedDiagram = '';
+      image.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;object-fit:none;background:white;z-index:2147483647';
+      document.body.append(image);
+      return { canceled: false };
+    },
     fileBrowser: {
       readFile: async ({ relPath }: { relPath: string }) => {
         if (ctx.case !== 'solidity-preview' || relPath !== 'Contract.sol') throw new Error('Unexpected fixture file read');
@@ -163,6 +173,16 @@ mountPage({
       cancel: async () => undefined,
     },
     readTextFilePreview: async () => {
+      if (ctx.case.startsWith('sequence-svg')) {
+        const theme = ctx.theme === 'dark' ? 'dark' : 'forest';
+        const variables = ctx.case === 'sequence-svg-inherited' ? ['  themeVariables:', '    signalTextColor: currentColor'] : [];
+        const config = ctx.case === 'sequence-svg-default' ? [] : ['---', 'config:', '  theme: ' + theme, ...variables, '---'];
+        const data = [
+          '```mermaid', ...config, 'sequenceDiagram',
+          '  Editor->>Store: Save draft', '  Store-->>Editor: Saved', '```',
+        ].join('\n');
+        return { success: true, data, size: data.length };
+      }
       if (ctx.case === 'solidity-preview') return { success: true, data: solidity, size: solidity.length };
       if (ctx.case === 'json-preview') return { success: true, data: json, size: json.length };
       if (ctx.case === 'markdown-images-preview') return { success: true, data: imagesMarkdown, size: imagesMarkdown.length };

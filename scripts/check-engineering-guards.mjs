@@ -169,6 +169,66 @@ const EXECUTION_POLICY_DESTRUCTIVE_HELPERS = new Set([
   'checkChannelDestructiveToolCall',
   'buildDestructiveDenyMessage',
 ]);
+const EXECUTION_POLICY_MODE_SCOPES = [
+  'apps/desktop/src/main/im/',
+  'apps/desktop/src/main/hook-control/',
+  'apps/desktop/src/main/maker-host/auto-permission-reviewer.ts',
+];
+const EXECUTION_POLICY_CONTROLLER_REL = 'packages/maker-shared/src/executionPolicy.ts';
+const PERMISSION_MODE_LITERALS = new Set(['ask', 'auto', 'bypassPermissions']);
+const REQUESTER_IDENTITY_RE = /guest|companion|owner/i;
+const PERMISSION_MODE_MEMBER_RE = /^(?:max)?(?:permission)?mode$/i;
+
+function isPermissionModeLiteral(ts, node) {
+  let expr = node;
+  while (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr)) expr = expr.expression;
+  return ts.isStringLiteralLike(expr) && PERMISSION_MODE_LITERALS.has(expr.text);
+}
+
+function isEqualityComparison(ts, node) {
+  return ts.isBinaryExpression(node) && (
+    node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+    node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken
+  );
+}
+
+function isLogicalExpression(ts, node) {
+  return ts.isBinaryExpression(node) && (
+    node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+    node.operatorToken.kind === ts.SyntaxKind.BarBarToken
+  );
+}
+
+function logicalOperands(ts, node) {
+  let expr = node;
+  while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
+  return isLogicalExpression(ts, expr)
+    ? [...logicalOperands(ts, expr.left), ...logicalOperands(ts, expr.right)]
+    : [expr];
+}
+
+function choosesRequesterPermissionMode(ts, sf, node) {
+  if (ts.isConditionalExpression(node)) {
+    const branches = [node.whenTrue, node.whenFalse];
+    if (!branches.some((branch) => isPermissionModeLiteral(ts, branch))) return false;
+    return REQUESTER_IDENTITY_RE.test(node.condition.getText(sf)) ||
+      branches.some((branch) => ts.isPropertyAccessExpression(branch) && PERMISSION_MODE_MEMBER_RE.test(branch.name.text));
+  }
+  if (!isLogicalExpression(ts, node) || isLogicalExpression(ts, node.parent)) return false;
+  const operands = logicalOperands(ts, node);
+  const comparesMode = (operand) => isEqualityComparison(ts, operand) &&
+    (isPermissionModeLiteral(ts, operand.left) || isPermissionModeLiteral(ts, operand.right));
+  return operands.some(comparesMode) &&
+    operands.some((operand) => !comparesMode(operand) && REQUESTER_IDENTITY_RE.test(operand.getText(sf)));
+}
+
+function comparesRequesterAuthority(ts, node) {
+  if (!isEqualityComparison(ts, node)) return false;
+  const sides = [node.left, node.right];
+  return sides.some((side) => ts.isStringLiteralLike(side) && (side.text === 'guest' || side.text === 'unknown')) &&
+    sides.some((side) => (ts.isPropertyAccessExpression(side) && side.name.text === 'requesterAuthority') ||
+      (ts.isIdentifier(side) && side.text === 'requesterAuthority'));
+}
 
 function hasOptionalChainInExpression(ts, expr) {
   let cur = expr;
@@ -1023,7 +1083,26 @@ export function scanFileSource(relPath, code) {
     }
 
     if (
-      rel !== 'packages/maker-shared/src/executionPolicy.ts' &&
+      EXECUTION_POLICY_MODE_SCOPES.some((scope) => rel.startsWith(scope)) &&
+      choosesRequesterPermissionMode(ts, sf, node)
+    ) {
+      add(
+        'noAdHocExecutionPolicyGates',
+        lineOf(sf, node),
+        'do not pick a permission mode or skip confirmations by requester identity here; read evaluateImBotTurn / evaluateTurnExecutionPolicy from the unified execution policy controller',
+      );
+    }
+
+    if (rel !== EXECUTION_POLICY_CONTROLLER_REL && comparesRequesterAuthority(ts, node)) {
+      add(
+        'noAdHocExecutionPolicyGates',
+        lineOf(sf, node),
+        'do not classify requesterAuthority outside the unified execution policy controller; use isExternalAutoReviewRequester / evaluateAutoReviewPolicy',
+      );
+    }
+
+    if (
+      rel !== EXECUTION_POLICY_CONTROLLER_REL &&
       ts.isIdentifier(node) &&
       node.text === 'SUBJECT_SEAL'
     ) {
