@@ -258,16 +258,20 @@ export async function openGuestReviewVisibility(
     resolveRealTarget, matchInsidePaths, showsGitOnlyChanges: false,
     async openPlaces({ repoRoot, workingDir, workdir }) {
       const homeRaw = homedir();
+      const sensitive = getSensitiveMediaBlocklist();
       const realDir = (dir: string) => resolveRealTarget(path.resolve(dir.replace(/^~(?=$|[\\/])/, homeRaw)));
-      const [root, realRepoRoot, home, profiles] = await Promise.all([
-        realDir(workingDir ?? workdir ?? repoRoot), realDir(repoRoot), resolveRealTarget(homeRaw), resolveKnownProfileDirs(options?.profileDir),
+      const [root, realRepoRoot, home, profiles, realSensitive] = await Promise.all([
+        realDir(workingDir ?? workdir ?? repoRoot),
+        realDir(repoRoot),
+        resolveRealTarget(homeRaw),
+        resolveKnownProfileDirs(options?.profileDir),
+        Promise.all(sensitive.map(entry => resolveRealTarget(entry).catch(() => entry))),
       ]);
       const ownerId = options?.ownerId !== undefined ? options.ownerId : getActiveAppSession().dataOwnerId;
       const homes = [homeRaw, home].map(foldProfilePath);
-      const always = [
-        ...getSensitiveMediaBlocklist().filter(entry => !homes.includes(foldProfilePath(entry))),
-        ...SYSTEM_ALIASES,
-      ];
+      const always = [...new Set([...sensitive, ...realSensitive])]
+        .filter(entry => !homes.includes(foldProfilePath(entry)))
+        .concat(SYSTEM_ALIASES);
       const around = profiles.filter(profile => isProfileWorkspaceDir(profile, root, ownerId));
       const inRoot = matchInsidePaths([root]);
       const inKept = matchInsidePaths([...always, ...profiles.filter(profile => !around.includes(profile))]);
