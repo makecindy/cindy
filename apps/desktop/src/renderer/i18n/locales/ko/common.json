@@ -21829,6 +21829,8 @@
       "mailRemoveAttachment": "{{name}} 삭제",
       "mailUpdated": "업데이트된 초안 (읽기 전용)",
       "mailLegacy": "초안 기록 (읽기 전용)",
+      "mailBodyTooLong": "본문이 길이 제한을 초과했습니다. 내용을 줄인 뒤 전송하세요.",
+      "mailBodyInvalidCharacter": "본문에 지원되지 않는 제어 문자가 포함되어 있습니다. 제거한 뒤 전송하세요.",
       "taskAutoArchived": "\"{{title}}\"을(를) 보관했습니다",
       "taskAutoArchivedUndo": "실행 취소",
       "taskAutoArchivePending": "이 작업을 나가면 자동으로 보관됩니다",

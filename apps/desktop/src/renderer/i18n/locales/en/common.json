@@ -21977,6 +21977,8 @@
       "mailRemoveAttachment": "Remove {{name}}",
       "mailUpdated": "Draft updated (read-only)",
       "mailLegacy": "Draft history (read-only)",
+      "mailBodyTooLong": "Message exceeds the length limit. Shorten it before sending.",
+      "mailBodyInvalidCharacter": "Message contains unsupported control characters. Remove them before sending.",
       "taskAutoArchived": "Archived “{{title}}”",
       "taskAutoArchivedUndo": "Undo",
       "taskAutoArchivePending": "Will archive when you leave this session",

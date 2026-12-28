@@ -21924,6 +21924,8 @@
       "mailRemoveAttachment": "Hapus {{name}}",
       "mailUpdated": "Draf diperbarui (hanya baca)",
       "mailLegacy": "Riwayat draf (hanya baca)",
+      "mailBodyTooLong": "Isi pesan melebihi batas panjang. Persingkat sebelum mengirim.",
+      "mailBodyInvalidCharacter": "Isi pesan mengandung karakter kontrol yang tidak didukung. Hapus sebelum mengirim.",
       "taskAutoArchived": "Diarsipkan “{{title}}”",
       "taskAutoArchivedUndo": "Batalkan",
       "taskAutoArchivePending": "Akan diarsipkan otomatis saat kamu meninggalkan tugas ini",

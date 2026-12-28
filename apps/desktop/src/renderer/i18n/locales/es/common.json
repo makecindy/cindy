@@ -22199,6 +22199,8 @@
       "mailRemoveAttachment": "Quitar {{name}}",
       "mailUpdated": "Borrador actualizado (solo lectura)",
       "mailLegacy": "Historial de borradores (solo lectura)",
+      "mailBodyTooLong": "El mensaje supera el límite de longitud. Acórtalo antes de enviarlo.",
+      "mailBodyInvalidCharacter": "El mensaje contiene caracteres de control no compatibles. Elimínalos antes de enviarlo.",
       "taskAutoArchived": "Se archivó «{{title}}»",
       "taskAutoArchivedUndo": "Deshacer",
       "taskAutoArchivePending": "Se archivará al salir de esta tarea",

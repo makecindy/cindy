@@ -21820,6 +21820,8 @@
       "mailRemoveAttachment": "除 {{name}}",
       "mailUpdated": "草稿已更（唯读）",
       "mailLegacy": "旧稿（唯读）",
+      "mailBodyTooLong": "正文逾限，请删减后再遣。",
+      "mailBodyInvalidCharacter": "正文含不支持之控制字符，请移除后再遣。",
       "taskAutoArchived": "「{{title}}」已封存",
       "taskAutoArchivedUndo": "撤",
       "taskAutoArchivePending": "离此差事后自封存",

@@ -21829,6 +21829,8 @@
       "mailRemoveAttachment": "移除 {{name}}",
       "mailUpdated": "草稿已更新（只读）",
       "mailLegacy": "历史草稿（只读）",
+      "mailBodyTooLong": "正文超出长度上限，请删减后再发送。",
+      "mailBodyInvalidCharacter": "正文包含不支持的控制字符，请移除后再发送。",
       "taskAutoArchived": "已归档「{{title}}」",
       "taskAutoArchivedUndo": "撤销",
       "taskAutoArchivePending": "离开此任务后将自动归档",
