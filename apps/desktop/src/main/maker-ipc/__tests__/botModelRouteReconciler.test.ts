@@ -46,6 +46,33 @@ describe('permanent Bot model selection', () => {
     }
   });
 
+  it('keeps conflict markers in memory across effort changes until a fresh selection is applied', async () => {
+    const { state, apply } = harness();
+    const conflict = Object.assign(new Error('conflict'), { code: 'MODEL_SELECTION_UNAVAILABLE', reason: 'BOUND_CODEX_SUBSCRIPTION' });
+    apply.mockRejectedValueOnce(conflict);
+    const set = vi.fn(async (_id: string, _key: string) => {});
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner',
+      read: async () => ({ ...state, acceptsTaskEffort: true }),
+      apply,
+      beforeRememberConflict: () => 'memory-only',
+      applied: { get: async () => undefined, set },
+    });
+
+    await expect(reconcile('session')).rejects.toBe(conflict);
+    await reconcile.rememberTaskEffort('session', 'high');
+    await reconcile('session');
+    await reconcile.acceptTaskChoice('session');
+    await reconcile('session');
+    expect(set).not.toHaveBeenCalled();
+    expect(apply).toHaveBeenCalledTimes(1);
+
+    state.chain[0]!.model = 'new-model';
+    await reconcile('session');
+    expect(apply).toHaveBeenCalledTimes(2);
+    expect(set).toHaveBeenCalledWith('session', expect.stringContaining('new-model'));
+  });
+
   it('persists the conflict barrier before saving the route marker and skips caching when no barrier applies', async () => {
     const { read, apply } = harness();
     const conflict = Object.assign(new Error('conflict'), { code: 'MODEL_SELECTION_UNAVAILABLE', reason: 'BOUND_CODEX_SUBSCRIPTION' });
@@ -81,6 +108,7 @@ describe('permanent Bot model selection', () => {
     await reconcile('not-restored');
     await reconcile('write-failed');
     expect(apply).toHaveBeenCalledTimes(5);
+    expect(set.mock.calls.map(([id]) => id)).toEqual(['persisted', 'persisted']);
 
     beforeRememberConflict.mockResolvedValueOnce('persisted');
     await expect(reconcile('idle-profile-edit')).rejects.toBe(conflict);

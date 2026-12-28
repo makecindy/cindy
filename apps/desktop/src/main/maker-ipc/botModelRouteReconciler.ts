@@ -164,7 +164,7 @@ export function createBotModelRouteReconciler(deps: {
     Promise<BotModelGroupPick | null>;
 }) {
   let owner: string | undefined;
-  const configured = new Map<string, string>();
+  const configured = new Map<string, { key: string; memoryOnly?: boolean }>();
   const log = createLogger('bot-model-route');
   let nextWriteWarningAt = 0;
   const warnWriteFailure = (error: unknown) => {
@@ -184,6 +184,12 @@ export function createBotModelRouteReconciler(deps: {
     } catch (error) {
       warnWriteFailure(error);
     }
+  };
+  const rememberConfiguredRoute = async (sessionId: string, key: string, persistKey = key) => {
+    const cached = configured.get(sessionId);
+    if (cached?.memoryOnly && (parseAppliedEffortKey(cached.key)?.key ?? cached.key) === key) return;
+    configured.set(sessionId, { key: persistKey });
+    await saveAppliedRoute(sessionId, persistKey);
   };
   const revisions = new Map<string, number>();
   const inFlight = new Map<string, Promise<void>>();
@@ -284,7 +290,7 @@ export function createBotModelRouteReconciler(deps: {
         }
         const key = configuredKey(state);
         const pendingBaseline = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion;
-        let previous = pendingBaseline ? '' : configured.get(sessionId);
+        let previous = pendingBaseline ? '' : configured.get(sessionId)?.key;
         let appliedRouteUnavailable = false;
         if (!pendingBaseline && (previous === undefined || previous === '') && deps.applied) {
           try {
@@ -318,9 +324,7 @@ export function createBotModelRouteReconciler(deps: {
           throwIpcError('UNSUPPORTED_CAPABILITY', `READ_ONLY_ENGINE_UNSUPPORTED: ${READ_ONLY_ENGINE_UNSUPPORTED_MESSAGE}`);
         }
         if (!route) {
-          configured.set(sessionId, persistKey);
-          await saveAppliedRoute(sessionId, persistKey);
-          return;
+          return rememberConfiguredRoute(sessionId, key, persistKey);
         }
         const current = state.current;
         const modelGroupRoute = Boolean(modelGroupPick || state.chain[0]?.modelGroup);
@@ -356,7 +360,7 @@ export function createBotModelRouteReconciler(deps: {
             if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
             if ((revisions.get(sessionId) ?? 0) !== revision) continue;
             if (decision !== 'skip') {
-              configured.set(sessionId, persistKey);
+              configured.set(sessionId, { key: persistKey, memoryOnly: decision === 'memory-only' });
               if (decision === 'persisted') await saveAppliedRoute(sessionId, persistKey);
             }
           }
@@ -365,7 +369,7 @@ export function createBotModelRouteReconciler(deps: {
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
         modelGroupPick?.commit();
-        configured.set(sessionId, persistKey);
+        configured.set(sessionId, { key: persistKey });
         await saveAppliedRoute(sessionId, persistKey);
         if (previousKey && !previousKey.startsWith(pendingEffortPrefix) && previousKey !== key && !sameRoute(route, current)
           && deps.ownerEpoch() === epoch && (revisions.get(sessionId) ?? 0) === revision) {
@@ -386,7 +390,7 @@ export function createBotModelRouteReconciler(deps: {
   const invalidate = (sessionId: string): void => {
     syncOwner();
     revisions.set(sessionId, (revisions.get(sessionId) ?? 0) + 1);
-    configured.set(sessionId, '');
+    configured.set(sessionId, { key: '' });
   };
   return Object.assign(reconcile, {
     invalidate,
@@ -420,7 +424,7 @@ export function createBotModelRouteReconciler(deps: {
           assertCurrent();
           modelGroupPick?.commit();
           const key = configuredKey(state);
-          configured.set(sessionId, key);
+          configured.set(sessionId, { key });
           await saveAppliedRoute(sessionId, key);
           return updated;
         } catch (error) {
@@ -437,22 +441,21 @@ export function createBotModelRouteReconciler(deps: {
       const state = await deps.read(sessionId, 'apply');
       if (!state?.acceptsTaskEffort || !effort || state.current.effort !== effort || state.hasRuntimeOverride
         || state.scheduledModelBaseline || deps.ownerEpoch() !== epoch) return;
-      const previous = cached ?? await deps.applied?.get(sessionId);
-      if (deps.ownerEpoch() !== epoch || revisions.get(sessionId) !== revision || state.isReadOnlyCopy?.()) return;
+      const previous = cached?.key ?? await deps.applied?.get(sessionId);
+      if (deps.ownerEpoch() !== epoch || revisions.get(sessionId) !== revision || configured.get(sessionId) !== cached
+        || state.isReadOnlyCopy?.()) return;
       const key = previous !== undefined && !previous.startsWith(pendingEffortPrefix)
         ? appliedEffortKeyFor(parseAppliedEffortKey(previous)?.key ?? previous, effort)
         : pendingEffortKey(state, effort);
-      configured.set(sessionId, key);
-      await deps.applied?.set(sessionId, key);
+      configured.set(sessionId, { key, memoryOnly: cached?.memoryOnly });
+      if (!cached?.memoryOnly) await deps.applied?.set(sessionId, key);
     },
     async acceptTaskChoice(sessionId: string): Promise<void> {
       const epoch = syncOwner();
       const state = await deps.read(sessionId, 'apply');
       if (!state || deps.ownerEpoch() !== epoch) return;
       if (!state.chain.length && state.hasTaskChoice && state.next && !sameRoute(state.next, state.current)) return;
-      const key = configuredKey(state);
-      configured.set(sessionId, key);
-      await saveAppliedRoute(sessionId, key);
+      await rememberConfiguredRoute(sessionId, configuredKey(state));
     },
     async recoverUnavailableBaseline(sessionId: string, expectedBaseline: string): Promise<boolean> {
       const epoch = syncOwner();
@@ -501,7 +504,7 @@ export function createBotModelRouteReconciler(deps: {
       }
       assertCurrent();
       modelGroupPick?.commit();
-      configured.set(sessionId, key);
+      configured.set(sessionId, { key });
       return true;
     },
     profileChanged(sessionId: string): Promise<void> {
@@ -524,7 +527,7 @@ export function createBotModelRouteReconciler(deps: {
           ? state.current : null;
       }
       const pendingBaseline = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion;
-      let previous = pendingBaseline ? '' : configured.get(sessionId);
+      let previous = pendingBaseline ? '' : configured.get(sessionId)?.key;
       if (!pendingBaseline && (previous === undefined || previous === '') && deps.applied) {
         try {
           const applied = await deps.applied.get(sessionId);
