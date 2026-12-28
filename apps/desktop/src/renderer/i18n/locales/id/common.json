@@ -583,6 +583,7 @@
     "guestDelegationLoadError": "Gagal memuat pengaturan ini. Coba lagi."
   },
   "providerShare": {
+    "privateDeviceNote": "Berbagi privat ini menggunakan relai mandiri. Hanya perangkat yang menerima undangan yang mendapat akses. Perangkat lain perlu undangan baru meski menggunakan akun yang sama.",
     "officialRelayNote": "Berbagi Agent-Net memakai relay yang ditentukan dalam undangan; berbagi versi lama tetap lewat relay resmi Cindy.",
     "owned": {
       "title": "Penyedia yang kamu bagikan"

@@ -583,6 +583,7 @@
     "guestDelegationLoadError": "Couldn’t load this setting. Try again."
   },
   "providerShare": {
+    "privateDeviceNote": "This private share uses a self-hosted relay. Only the device that accepts the invitation gets access. Other devices need a new invitation, even on the same account.",
     "officialRelayNote": "Agent-Net shares use the relay specified in the invitation; legacy shares still use the Cindy relay.",
     "owned": {
       "title": "Providers I Share"

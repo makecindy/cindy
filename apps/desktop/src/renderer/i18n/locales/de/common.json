@@ -583,6 +583,7 @@
     "guestDelegationLoadError": "Einstellung konnte nicht geladen werden. Versuche es erneut."
   },
   "providerShare": {
+    "privateDeviceNote": "Diese private Freigabe nutzt ein selbst gehostetes Relay. Nur das Gerät, das die Einladung annimmt, erhält Zugriff. Andere Geräte benötigen auch mit demselben Konto eine neue Einladung.",
     "officialRelayNote": "Agent-Net-Freigaben verwenden das Relay der Einladung; ältere Freigaben verwenden weiterhin das Cindy-Relay.",
     "owned": {
       "title": "Von mir geteilte Anbieter"

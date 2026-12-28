@@ -589,6 +589,7 @@
     "guestDelegationLoadError": "No se pudo cargar este ajuste. Inténtalo de nuevo."
   },
   "providerShare": {
+    "privateDeviceNote": "Este recurso privado usa un relé propio. Solo tendrá acceso el dispositivo que acepte la invitación. Los demás necesitan otra invitación, incluso con la misma cuenta.",
     "officialRelayNote": "Los recursos compartidos de Agent-Net usan el relé indicado en la invitación; los recursos compartidos antiguos siguen usando el relé de Cindy.",
     "owned": {
       "title": "Proveedores que comparto"

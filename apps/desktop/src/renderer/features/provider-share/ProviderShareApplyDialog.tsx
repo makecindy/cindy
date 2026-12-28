@@ -208,7 +208,7 @@ export function ProviderShareApplyDialog({
             <Fact icon={<ShieldCheck size={16} aria-hidden />} title={t('providerShare.apply.factApproval', { name: owner })}
               detail={t('providerShare.apply.factApprovalDetail', { name: owner })} />
           </ul>
-          <OwnRelayCrossAccountNotice feature="providerShare" className="mt-2.5" />
+          <OwnRelayCrossAccountNotice feature="providerShare" link={link} className="mt-2.5" />
           <ProviderShareDialogFooter>
             <Button variant="secondary" palette="confirmation" size="lg" disabled={busy !== null} onClick={onClose}>
               {t('providerShare.apply.cancel')}

@@ -583,6 +583,7 @@
     "guestDelegationLoadError": "この設定を読み込めませんでした。もう一度お試しください。"
   },
   "providerShare": {
+    "privateDeviceNote": "自前のリレーを使った非公開の共有です。招待を承諾した端末でのみ利用できます。同じアカウントでも、別の端末には新しい招待が必要です。",
     "officialRelayNote": "Agent-Net の共有は招待で指定されたリレーを使用します。旧方式の共有は引き続き Cindy リレーを使用します。",
     "owned": {
       "title": "自分が共有したプロバイダー"

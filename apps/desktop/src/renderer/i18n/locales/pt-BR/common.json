@@ -589,6 +589,7 @@
     "guestDelegationLoadError": "Não foi possível carregar esta configuração. Tente novamente."
   },
   "providerShare": {
+    "privateDeviceNote": "Este compartilhamento privado usa um relay próprio. Só o dispositivo que aceitar o convite terá acesso. Outros dispositivos precisam de um novo convite, mesmo com a mesma conta.",
     "officialRelayNote": "O Agent-Net usa o relay indicado no convite; os compartilhamentos antigos continuam usando o relay da Cindy.",
     "owned": {
       "title": "Provedores que compartilho"

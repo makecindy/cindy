@@ -583,6 +583,7 @@
     "guestDelegationLoadError": "이 설정을 불러오지 못했습니다. 다시 시도하세요."
   },
   "providerShare": {
+    "privateDeviceNote": "자체 호스팅 릴레이를 사용하는 비공개 공유입니다. 초대를 수락한 기기에서만 사용할 수 있습니다. 같은 계정이라도 다른 기기에서는 새 초대가 필요합니다.",
     "officialRelayNote": "Agent-Net 공유는 초대에 지정된 중계를 사용하며, 기존 방식의 공유는 계속 Cindy 중계를 사용합니다.",
     "owned": {
       "title": "내가 공유한 제공자"

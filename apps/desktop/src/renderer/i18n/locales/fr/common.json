@@ -589,6 +589,7 @@
     "guestDelegationLoadError": "Impossible de charger ce réglage. Réessayez."
   },
   "providerShare": {
+    "privateDeviceNote": "Ce partage privé utilise un relais auto-hébergé. Seul l’appareil qui accepte l’invitation y a accès. Les autres appareils ont besoin d’une nouvelle invitation, même avec le même compte.",
     "officialRelayNote": "Les partages Agent-Net utilisent le relais de l’invitation ; les anciens partages utilisent toujours le relais Cindy.",
     "owned": {
       "title": "Fournisseurs que je partage"

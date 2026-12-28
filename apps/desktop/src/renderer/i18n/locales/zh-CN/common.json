@@ -583,6 +583,7 @@
     "guestDelegationLoadError": "无法读取这项设置，请重试。"
   },
   "providerShare": {
+    "privateDeviceNote": "这是自建中转的私有分享，仅限接受邀请的设备使用。即使登录同一账号，换设备也需要新的邀请。",
     "officialRelayNote": "Agent-Net 分享使用邀请指定的中转；旧版分享仍经 Cindy 官方中转。",
     "owned": {
       "title": "我分享的供应商"

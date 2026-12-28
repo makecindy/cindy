@@ -1,3 +1,4 @@
+import { parseAgentNetSharingInvitation } from '@cindy/agent-net/portable';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -8,7 +9,8 @@ const NOTE_KEY = {
   providerShare: 'providerShare.officialRelayNote',
 } as const;
 
-export function OwnRelayCrossAccountNotice({ feature, className }: {
+export function OwnRelayCrossAccountNotice({ feature, link, className }: {
+  link?: string;
   feature: keyof typeof NOTE_KEY;
   className?: string;
 }) {
@@ -27,6 +29,8 @@ export function OwnRelayCrossAccountNotice({ feature, className }: {
       off();
     };
   }, []);
-  if (!ownRelay) return null;
-  return <p className={cn('text-12 leading-[1.5] text-[var(--text-secondary)]', className)}>{t(NOTE_KEY[feature])}</p>;
+  const privateShare = feature === 'providerShare' && link
+    && parseAgentNetSharingInvitation(link, 'provider-share')?.receipt.v === 3;
+  if (!privateShare && !ownRelay) return null;
+  return <p className={cn('text-12 leading-[1.5] text-[var(--text-secondary)]', className)}>{t(privateShare ? 'providerShare.privateDeviceNote' : NOTE_KEY[feature])}</p>;
 }
