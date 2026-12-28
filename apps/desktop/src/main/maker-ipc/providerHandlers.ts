@@ -12,6 +12,7 @@ import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
 import { withoutProviderHeaderCredentials } from '../maker-host/provider-public-view.js';
 import { withAvailabilityPolicyMutation } from '../device-link/providerShareAvailabilityPolicy.js';
+import { createModelDisableAvailabilityGate, type ModelDisableWriteKind } from './modelDisableAvailabilityCore.js';
 import { bindModelSourceSnapshot, modelSourceRequestSignature, issueModelSourceSnapshot } from '../maker-host/model-source-snapshots.js';
 import { buildModelsFetchRequest } from '../maker-host/provider-model-fetch.js';
 import { getProviderRouteCredentialRevision } from '../maker-host/provider-route.js';
@@ -1005,6 +1006,7 @@ export function registerProviderHandlers(
 
   const MAX_DISABLE_ID_LENGTH = 256;
   const MAX_DISABLE_MODEL_IDS = 512;
+  const modelDisableAvailabilityGate = createModelDisableAvailabilityGate();
   let modelDisableMutationTail: Promise<unknown> = Promise.resolve();
   const enqueueDisableWrite = <T>(run: () => T | Promise<T>): Promise<T> => {
     const previous = modelDisableMutationTail;
@@ -1091,13 +1093,18 @@ export function registerProviderHandlers(
         'active account changed before persisting model disable override',
       );
     };
-    const run = async () => {
+    const run = async (context: {
+      activeModelIds: readonly string[];
+      isSuperseded(): boolean;
+      commitSupersede(): void;
+    }) => {
       if (i.kind === 'reset') {
         if (!deps.clearProviderDisableOverrides) {
           throwIpcError('INTERNAL', 'disable override reset is not wired');
         }
         assertSameOwner();
         persist(() => deps.clearProviderDisableOverrides?.(i.providerId as string));
+        context.commitSupersede();
         deps.broadcastChanged();
         return { ok: true };
       }
@@ -1133,19 +1140,36 @@ export function registerProviderHandlers(
           }
         }
         assertSameOwner();
+        if (context.isSuperseded()) return { ok: true };
+        const targetModelIds = i.disabled ? context.activeModelIds : modelIds;
         persist(() =>
-          deps.setModelsDisabled(i.providerId as string, modelIds, i.disabled as boolean),
+          deps.setModelsDisabled(i.providerId as string, targetModelIds, i.disabled as boolean),
         );
+        context.commitSupersede();
       } else {
         if (i.disabled) await requireCatalogProviderOrRemotePlugin(i.providerId as string);
         assertSameOwner();
+        if (context.isSuperseded()) return { ok: true };
         persist(() => deps.setProviderDisabled(disableKey, i.disabled as boolean));
+        context.commitSupersede();
       }
       deps.broadcastChanged();
       return { ok: true };
     };
-    if (i.kind === 'provider-hidden') return enqueueDisableWrite(run);
-    return withAvailabilityPolicyMutation(disableKey, () => enqueueDisableWrite(run));
+    return modelDisableAvailabilityGate.run({
+      request: {
+        kind: i.kind as ModelDisableWriteKind,
+        providerId: i.providerId as string,
+        disableKey,
+        ...(typeof i.disabled === 'boolean' ? { disabled: i.disabled } : {}),
+        ...(Array.isArray(i.modelIds) ? { modelIds: i.modelIds as string[] } : {}),
+        ...(typeof i.remoteDeviceId === 'string' ? { remoteDeviceId: i.remoteDeviceId } : {}),
+      },
+      enqueue: enqueueDisableWrite,
+      withAvailabilityPolicyMutation,
+      execute: run,
+      log,
+    });
   };
   registry.handle(MAKER_INVOKE.MODEL_DISABLE_SET, async (event, input: unknown) => {
     assertTrustedProviderMutationSender(event);

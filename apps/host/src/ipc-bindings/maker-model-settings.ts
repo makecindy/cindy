@@ -57,6 +57,10 @@ import {
   setProviderDisabled,
   setProviderHidden,
 } from '../../../desktop/src/main/maker-host/model-disable-store.js';
+import {
+  createModelDisableAvailabilityGate,
+  type ModelDisableWriteKind,
+} from '../../../desktop/src/main/maker-ipc/modelDisableAvailabilityCore.js';
 import { syncModelVisibilityMirrorForOwner } from '../../../desktop/src/main/maker-host/model-visibility-mirror.js';
 import { setProviderOrder } from '../../../desktop/src/main/maker-host/provider-order-store.js';
 import {
@@ -547,6 +551,7 @@ export function makerModelSettingsIpcBindings(
   deps: MakerModelSettingsDeps,
 ): Record<string, HostIpcBinding> {
   const { enqueueDisableWrite } = deps.providerSettingsQueues ?? createProviderSettingsQueues();
+  const modelDisableAvailabilityGate = createModelDisableAvailabilityGate();
 
   let priceMutationTail: Promise<unknown> = Promise.resolve();
   const enqueuePriceMutation = <T>(run: () => T | Promise<T>): Promise<T> => {
@@ -718,10 +723,15 @@ export function makerModelSettingsIpcBindings(
         }
       };
 
-      const run = async (): Promise<{ ok: true }> => {
+      const run = async (context: {
+        activeModelIds: readonly string[];
+        isSuperseded(): boolean;
+        commitSupersede(): void;
+      }): Promise<{ ok: true }> => {
         assertCanWrite(ownerAtIngress, 'active account changed before persisting model disable override');
         if (i.kind === 'reset') {
           persist(() => clearProviderDisableOverrides(i.providerId as string));
+          context.commitSupersede();
           deps.broadcastProviderChanged();
           return { ok: true };
         }
@@ -754,18 +764,35 @@ export function makerModelSettingsIpcBindings(
             }
           }
           assertCanWrite(ownerAtIngress, 'active account changed before persisting model disable override');
-          persist(() => setModelsDisabled(i.providerId as string, modelIds, i.disabled as boolean));
+          if (context.isSuperseded()) return { ok: true };
+          const targetModelIds = i.disabled ? context.activeModelIds : modelIds;
+          persist(() => setModelsDisabled(i.providerId as string, targetModelIds, i.disabled as boolean));
+          context.commitSupersede();
         } else {
           if (i.disabled) await requireCatalogProviderOrRemotePlugin(i.providerId as string);
           assertCanWrite(ownerAtIngress, 'active account changed before persisting model disable override');
+          if (context.isSuperseded()) return { ok: true };
           persist(() => setProviderDisabled(disableKey, i.disabled as boolean));
+          context.commitSupersede();
         }
         deps.broadcastProviderChanged();
         return { ok: true };
       };
 
-      if (i.kind === 'provider-hidden') return enqueueDisableWrite(run);
-      return deps.withAvailabilityPolicyMutation(disableKey, () => enqueueDisableWrite(run));
+      return modelDisableAvailabilityGate.run({
+        request: {
+          kind: i.kind as ModelDisableWriteKind,
+          providerId: i.providerId as string,
+          disableKey,
+          ...(typeof i.disabled === 'boolean' ? { disabled: i.disabled } : {}),
+          ...(Array.isArray(i.modelIds) ? { modelIds: i.modelIds as string[] } : {}),
+          ...(typeof i.remoteDeviceId === 'string' ? { remoteDeviceId: i.remoteDeviceId } : {}),
+        },
+        enqueue: enqueueDisableWrite,
+        withAvailabilityPolicyMutation: deps.withAvailabilityPolicyMutation,
+        execute: run,
+        log,
+      });
     },
 
     'maker:model-image-input:get': ([input]) => {
