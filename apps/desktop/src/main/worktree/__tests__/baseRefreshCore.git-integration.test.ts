@@ -8,6 +8,10 @@ import {
   getWorktreeBaseStatusForSession,
   refreshWorktreeBaseForSession,
 } from '../baseRefreshCore';
+import {
+  _clearWorktreeBaseRefreshQuarantineForTests,
+  markWorktreeBaseRefreshQuarantined,
+} from '../baseRefreshFence';
 import { configureUserDataDir } from '../../userDataPath';
 import { ensureLocalTurnCheckoutReady } from '../WorktreeManager';
 import type { WorktreeMeta } from '../types';
@@ -115,6 +119,7 @@ async function createWorktreeFixture() {
 }
 
 afterEach(async () => {
+  _clearWorktreeBaseRefreshQuarantineForTests();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
@@ -447,5 +452,50 @@ describe('baseRefreshCore git integration', () => {
     expect(await runGit(f.wtDir, ['rev-parse', 'HEAD'])).toBe(v2Commit);
     expect(await runGit(f.wtDir, ['status', '--porcelain'])).toBe('');
     expect(f.getStored()?.baseStale).toBeUndefined();
+  });
+
+  it('quarantines worktree against subsequent refreshes and turns after unconfirmed cleanup', async () => {
+    const f = await createWorktreeFixture();
+    configureUserDataDir(f.root);
+    await f.advanceRemote('README.md', 'v2\n', 'remote update');
+    markWorktreeBaseRefreshQuarantined(f.wtDir);
+
+    const refreshResult = await refreshWorktreeBaseForSession('sess-1', f.ports);
+    expect(refreshResult).toMatchObject({
+      ok: false,
+      status: 'fetched-not-fast-forwarded',
+      blockedReason: 'status-check-failed',
+    });
+    expect(await runGit(f.wtDir, ['rev-parse', 'HEAD'])).toBe(f.v1Commit);
+
+    await expect(
+      ensureLocalTurnCheckoutReady({
+        id: 'sess-1',
+        agentKind: 'claude-code',
+        workDir: f.wtDir,
+        agentDeviceId: null,
+        remoteHostId: null,
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      ensureLocalTurnCheckoutReady({
+        id: 'worker-sub',
+        agentKind: 'claude-code',
+        workDir: path.join(f.wtDir, 'nested'),
+        agentDeviceId: null,
+        remoteHostId: null,
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      ensureLocalTurnCheckoutReady({
+        id: 'acp-worker-1',
+        agentKind: 'acp',
+        workDir: path.join(f.wtDir, 'nested'),
+        agentDeviceId: null,
+        remoteHostId: null,
+      }),
+    ).rejects.toThrow();
   });
 });

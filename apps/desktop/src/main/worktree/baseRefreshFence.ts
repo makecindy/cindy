@@ -8,6 +8,7 @@ interface ActiveBaseRefreshEntry {
 }
 
 const activeBaseRefreshes = new Map<symbol, ActiveBaseRefreshEntry>();
+const quarantinedRefreshPaths = new Set<string>();
 
 function createAbortError(reason?: unknown): Error {
   if (reason instanceof Error) return reason;
@@ -39,6 +40,25 @@ function isSameOrNestedKey(parentKey: string, candidateKey: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+export function markWorktreeBaseRefreshQuarantined(worktreePath: string): void {
+  quarantinedRefreshPaths.add(normalizeRefreshPathKey(worktreePath));
+}
+
+export function isWorktreeBaseRefreshQuarantined(target: { workDir?: string }): boolean {
+  if (quarantinedRefreshPaths.size === 0 || !target.workDir) return false;
+  const normalizedWorkDir = normalizeRefreshPathKey(target.workDir);
+  for (const quarantinedKey of quarantinedRefreshPaths) {
+    if (isSameOrNestedKey(quarantinedKey, normalizedWorkDir)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function _clearWorktreeBaseRefreshQuarantineForTests(): void {
+  quarantinedRefreshPaths.clear();
+}
+
 export async function withWorktreeBaseRefreshFence<T>(
   worktreePath: string,
   sessionId: string,
@@ -67,11 +87,17 @@ export async function awaitActiveWorktreeBaseRefresh(
   signal?: AbortSignal,
 ): Promise<void> {
   if (signal?.aborted) throw createAbortError(signal.reason);
+  if (isWorktreeBaseRefreshQuarantined(target)) {
+    throw new Error('Git process cleanup unconfirmed; repository writes disabled until restart');
+  }
   if (activeBaseRefreshes.size === 0) return;
 
   const normalizedWorkDir = target.workDir ? normalizeRefreshPathKey(target.workDir) : null;
   for (;;) {
     if (signal?.aborted) throw createAbortError(signal.reason);
+    if (isWorktreeBaseRefreshQuarantined(target)) {
+      throw new Error('Git process cleanup unconfirmed; repository writes disabled until restart');
+    }
     let match: ActiveBaseRefreshEntry | undefined;
     for (const entry of activeBaseRefreshes.values()) {
       const matchesSession = Boolean(target.sessionId && entry.sessionId === target.sessionId);

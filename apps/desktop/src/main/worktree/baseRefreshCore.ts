@@ -8,8 +8,11 @@ import type {
 } from '../../shared/worktreeBaseRefresh.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { createLogger } from '../logger.js';
+import { quarantineGitDirectory } from '../utils/operationBudget.js';
 import {
   awaitActiveWorktreeBaseRefresh,
+  isWorktreeBaseRefreshQuarantined,
+  markWorktreeBaseRefreshQuarantined,
   withWorktreeBaseRefreshFence,
 } from './baseRefreshFence.js';
 import { sanitizeWorktreeErrorSummary } from './errorClassifier.js';
@@ -122,6 +125,25 @@ async function tryGit(args: readonly string[], cwd: string): Promise<string | nu
   try {
     return (await gitExec(args, cwd, LOCAL_GIT_OPTS)).stdout.trim();
   } catch {
+    return null;
+  }
+}
+
+async function tryGitWithDiagnostic(
+  args: readonly string[],
+  cwd: string,
+  sessionId: string,
+  stage: string,
+): Promise<string | null> {
+  try {
+    return (await gitExec(args, cwd, LOCAL_GIT_OPTS)).stdout.trim();
+  } catch (err) {
+    log.warn('[baseRefresh] git probe failed', {
+      sessionId,
+      operation: 'worktree:refresh-base',
+      stage,
+      diagnosticCode: classifyGitDiagnosticCode(err, `${stage}-failed`),
+    });
     return null;
   }
 }
@@ -352,6 +374,15 @@ export async function refreshWorktreeBaseForSession(
   if (!initialMeta || initialMeta.quarantinePath) {
     return blocked('no-worktree');
   }
+  if (isWorktreeBaseRefreshQuarantined({ workDir: initialMeta.path })) {
+    log.warn('[baseRefresh] worktree quarantined after unconfirmed cleanup', {
+      sessionId,
+      operation: 'worktree:refresh-base',
+      stage: 'quarantine-check',
+      diagnosticCode: 'git-cleanup-unconfirmed',
+    });
+    return blocked('status-check-failed', { targetRef: initialMeta.baseStale?.targetRef });
+  }
   if (initialMeta.pendingCommit) {
     return blocked('pending-checkout', { targetRef: initialMeta.baseStale?.targetRef });
   }
@@ -368,6 +399,15 @@ export async function refreshWorktreeBaseForSession(
     const meta = getMeta(sessionId);
     if (!meta || meta.quarantinePath || meta.path !== initialMeta.path) {
       return blocked('no-worktree');
+    }
+    if (isWorktreeBaseRefreshQuarantined({ workDir: meta.path })) {
+      log.warn('[baseRefresh] worktree quarantined after unconfirmed cleanup', {
+        sessionId,
+        operation: 'worktree:refresh-base',
+        stage: 'quarantine-check',
+        diagnosticCode: 'git-cleanup-unconfirmed',
+      });
+      return blocked('status-check-failed', { targetRef: meta.baseStale?.targetRef });
     }
     if (meta.pendingCommit) {
       return blocked('pending-checkout', { targetRef: meta.baseStale?.targetRef });
@@ -459,118 +499,125 @@ export async function refreshWorktreeBaseForSession(
       }
     }
 
-    const remoteCommit = await tryGit(['rev-parse', '--verify', `${target.targetRef}^{commit}`], meta.baseRepo);
-    const headCommit = await tryGit(['rev-parse', '--verify', 'HEAD^{commit}'], meta.path);
-    if (!remoteCommit || !headCommit) {
-      return blocked('status-check-failed', { targetRef: target.targetRef });
-    }
-
-    const symbolicHead = await tryGit(['symbolic-ref', '-q', 'HEAD'], meta.path);
-    if (!symbolicHead) {
-      return blocked('detached-head', {
-        targetRef: target.targetRef,
-        remoteCommit,
-        currentCommit: headCommit,
-      });
-    }
-    if (symbolicHead !== `refs/heads/${meta.branch}`) {
-      return blocked('branch-changed', {
-        targetRef: target.targetRef,
-        remoteCommit,
-        currentCommit: headCommit,
-      });
-    }
-
-    if (headCommit === remoteCommit) {
-      await clearStale();
-      return {
-        ok: true,
-        status: 'up-to-date',
-        previousCommit: headCommit,
-        currentCommit: headCommit,
-        updatedCommits: 0,
-        targetRef: target.targetRef,
-      };
-    }
-
-    const counts = await parseAheadBehind(meta.path, headCommit, remoteCommit);
-
-    if (await hasGitOperationInProgress(meta.path)) {
-      return blocked('git-operation-in-progress', {
-        targetRef: target.targetRef,
-        remoteCommit,
-        currentCommit: headCommit,
-        behindCommits: counts?.behind,
-        aheadCommits: counts?.ahead,
-      });
-    }
-
-    const cleanState = await inspectStrictCleanState(meta.path, sessionId);
-    if (cleanState !== 'clean') {
-      return blocked(cleanState, {
-        targetRef: target.targetRef,
-        remoteCommit,
-        currentCommit: headCommit,
-        behindCommits: counts?.behind,
-        aheadCommits: counts?.ahead,
-      });
-    }
-
-    const creationBaseCommit = meta.baseStale?.baseCommit;
-    if (creationBaseCommit && headCommit !== creationBaseCommit) {
-      return blocked('local-commits', {
-        targetRef: target.targetRef,
-        remoteCommit,
-        currentCommit: headCommit,
-        behindCommits: counts?.behind,
-        aheadCommits: counts?.ahead,
-      });
-    }
-
-    if (counts) {
-      if (counts.ahead > 0 && counts.behind > 0) {
-        return blocked('diverged', {
-          targetRef: target.targetRef,
-          remoteCommit,
-          currentCommit: headCommit,
-          behindCommits: counts.behind,
-          aheadCommits: counts.ahead,
-        });
-      }
-      if (counts.ahead > 0) {
-        return blocked('local-commits', {
-          targetRef: target.targetRef,
-          remoteCommit,
-          currentCommit: headCommit,
-          behindCommits: counts.behind,
-          aheadCommits: counts.ahead,
-        });
-      }
-    }
-
-    const canFastForward = (await tryGit(['merge-base', '--is-ancestor', headCommit, remoteCommit], meta.path)) !== null;
-    if (!canFastForward) {
-      return blocked('not-fast-forward', {
-        targetRef: target.targetRef,
-        remoteCommit,
-        currentCommit: headCommit,
-        behindCommits: counts?.behind,
-        aheadCommits: counts?.ahead,
-      });
-    }
-
+    const resolvedTarget = target;
     return withWorktreeBaseRefreshFence(meta.path, sessionId, async () => {
       ports.assertWriteAllowed();
       if (await ports.isTurnRunning(sessionId, meta.path)) {
-        return blocked('busy', {
-          targetRef: target.targetRef,
-          remoteCommit,
-          currentCommit: headCommit,
-          behindCommits: counts?.behind,
-        });
+        return blocked('busy', { targetRef: resolvedTarget.targetRef });
       }
       ports.assertWriteAllowed();
 
+      const remoteCommit = await tryGitWithDiagnostic(
+        ['rev-parse', '--verify', `${resolvedTarget.targetRef}^{commit}`],
+        meta.baseRepo,
+        sessionId,
+        'resolve-remote-commit',
+      );
+      const headCommit = await tryGitWithDiagnostic(
+        ['rev-parse', '--verify', 'HEAD^{commit}'],
+        meta.path,
+        sessionId,
+        'resolve-head-commit',
+      );
+      if (!remoteCommit || !headCommit) {
+        return blocked('status-check-failed', { targetRef: resolvedTarget.targetRef });
+      }
+
+      const symbolicHead = await tryGit(['symbolic-ref', '-q', 'HEAD'], meta.path);
+      if (!symbolicHead) {
+        return blocked('detached-head', {
+          targetRef: resolvedTarget.targetRef,
+          remoteCommit,
+          currentCommit: headCommit,
+        });
+      }
+      if (symbolicHead !== `refs/heads/${meta.branch}`) {
+        return blocked('branch-changed', {
+          targetRef: resolvedTarget.targetRef,
+          remoteCommit,
+          currentCommit: headCommit,
+        });
+      }
+
+      if (headCommit === remoteCommit) {
+        await clearStale();
+        return {
+          ok: true,
+          status: 'up-to-date',
+          previousCommit: headCommit,
+          currentCommit: headCommit,
+          updatedCommits: 0,
+          targetRef: resolvedTarget.targetRef,
+        };
+      }
+
+      const counts = await parseAheadBehind(meta.path, headCommit, remoteCommit);
+
+      if (await hasGitOperationInProgress(meta.path)) {
+        return blocked('git-operation-in-progress', {
+          targetRef: resolvedTarget.targetRef,
+          remoteCommit,
+          currentCommit: headCommit,
+          behindCommits: counts?.behind,
+          aheadCommits: counts?.ahead,
+        });
+      }
+
+      const cleanState = await inspectStrictCleanState(meta.path, sessionId);
+      if (cleanState !== 'clean') {
+        return blocked(cleanState, {
+          targetRef: resolvedTarget.targetRef,
+          remoteCommit,
+          currentCommit: headCommit,
+          behindCommits: counts?.behind,
+          aheadCommits: counts?.ahead,
+        });
+      }
+
+      const creationBaseCommit = meta.baseStale?.baseCommit;
+      if (creationBaseCommit && headCommit !== creationBaseCommit) {
+        return blocked('local-commits', {
+          targetRef: resolvedTarget.targetRef,
+          remoteCommit,
+          currentCommit: headCommit,
+          behindCommits: counts?.behind,
+          aheadCommits: counts?.ahead,
+        });
+      }
+
+      if (counts) {
+        if (counts.ahead > 0 && counts.behind > 0) {
+          return blocked('diverged', {
+            targetRef: resolvedTarget.targetRef,
+            remoteCommit,
+            currentCommit: headCommit,
+            behindCommits: counts.behind,
+            aheadCommits: counts.ahead,
+          });
+        }
+        if (counts.ahead > 0) {
+          return blocked('local-commits', {
+            targetRef: resolvedTarget.targetRef,
+            remoteCommit,
+            currentCommit: headCommit,
+            behindCommits: counts.behind,
+            aheadCommits: counts.ahead,
+          });
+        }
+      }
+
+      const canFastForward = (await tryGit(['merge-base', '--is-ancestor', headCommit, remoteCommit], meta.path)) !== null;
+      if (!canFastForward) {
+        return blocked('not-fast-forward', {
+          targetRef: resolvedTarget.targetRef,
+          remoteCommit,
+          currentCommit: headCommit,
+          behindCommits: counts?.behind,
+          aheadCommits: counts?.ahead,
+        });
+      }
+
+      ports.assertWriteAllowed();
       try {
         await gitExec(
           [
@@ -591,6 +638,25 @@ export async function refreshWorktreeBaseForSession(
           },
         );
       } catch (err) {
+        if (err instanceof GitExecError && err.cleanupUnconfirmed) {
+          quarantineGitDirectory(meta.path);
+          markWorktreeBaseRefreshQuarantined(meta.path);
+          log.warn('[baseRefresh] git merge --ff-only cleanup unconfirmed; quarantining worktree', {
+            sessionId,
+            operation: 'worktree:refresh-base',
+            stage: 'merge-ff-only',
+            diagnosticCode: 'git-cleanup-unconfirmed',
+          });
+          ports.assertWriteAllowed();
+          if (ports.signal?.aborted) throw err;
+          return blocked('status-check-failed', {
+            targetRef: resolvedTarget.targetRef,
+            remoteCommit,
+            currentCommit: headCommit,
+            behindCommits: counts?.behind,
+            aheadCommits: counts?.ahead,
+          });
+        }
         ports.assertWriteAllowed();
         if (ports.signal?.aborted) throw err;
         const afterClean = await inspectStrictCleanState(meta.path, sessionId);
@@ -602,7 +668,7 @@ export async function refreshWorktreeBaseForSession(
           afterClean,
         });
         return blocked(afterClean === 'clean' ? 'not-fast-forward' : afterClean, {
-          targetRef: target.targetRef,
+          targetRef: resolvedTarget.targetRef,
           remoteCommit,
           currentCommit: headCommit,
           behindCommits: counts?.behind,
@@ -610,17 +676,23 @@ export async function refreshWorktreeBaseForSession(
         });
       }
 
-      const updatedCommit = await tryGit(['rev-parse', '--verify', 'HEAD^{commit}'], meta.path);
-      if (updatedCommit !== remoteCommit) {
+      const updatedCommit = await tryGitWithDiagnostic(
+        ['rev-parse', '--verify', 'HEAD^{commit}'],
+        meta.path,
+        sessionId,
+        'verify-head-after-merge',
+      );
+      const postMergeSymbolicHead = await tryGit(['symbolic-ref', '-q', 'HEAD'], meta.path);
+      if (updatedCommit !== remoteCommit || postMergeSymbolicHead !== `refs/heads/${meta.branch}`) {
         log.warn('[baseRefresh] worktree HEAD did not reach target after merge', {
           sessionId,
           operation: 'worktree:refresh-base',
           stage: 'verify-head-after-merge',
-          diagnosticCode: 'head-unchanged',
+          diagnosticCode: updatedCommit !== remoteCommit ? 'head-unchanged' : 'branch-mismatch',
         });
         const afterClean = await inspectStrictCleanState(meta.path, sessionId);
         return blocked(afterClean === 'clean' ? 'not-fast-forward' : afterClean, {
-          targetRef: target.targetRef,
+          targetRef: resolvedTarget.targetRef,
           remoteCommit,
           currentCommit: updatedCommit ?? headCommit,
           behindCommits: counts?.behind,
@@ -634,7 +706,7 @@ export async function refreshWorktreeBaseForSession(
         previousCommit: headCommit,
         currentCommit: updatedCommit,
         updatedCommits: counts?.behind,
-        targetRef: target.targetRef,
+        targetRef: resolvedTarget.targetRef,
       };
     });
   };
