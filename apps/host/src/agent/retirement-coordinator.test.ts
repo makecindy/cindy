@@ -282,9 +282,9 @@ for (const name of ['remote-daemon', 'remote-desktop-service'] as const) {
     const ledger = join(root, WRITER_ADMISSION_LEDGER_FILE);
     writeFileSync(ledger, '');
     const token = join(state, 'daemon-api-token');
-    writeFileSync(token, 'fixture');
     async function start(boot: string) {
-      if (process.platform !== 'win32') chmodSync(token, 0o600);
+      writeFileSync(token + '.tmp', randomBytes(32).toString('hex') + '\n', { mode: 0o600 });
+      renameSync(token + '.tmp', token);
       for (const file of ['daemon-endpoint.json', 'upgrade-state.json']) {
         writeFileSync(join(state, file + '.tmp'), JSON.stringify({ boot }));
         renameSync(join(state, file + '.tmp'), join(state, file));
@@ -329,6 +329,34 @@ test('Windows startup log rotation preserves the fingerprint only in managed log
   assert.equal(await sharedProfileFingerprint(root), before);
   writeFileSync(join(dir, 'state', 'startup.log'), 'other');
   assert.notEqual(await sharedProfileFingerprint(root), before);
+});
+
+test('a daemon token renewed at startup keeps the fingerprint only as a private regular file of the same size', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-token-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { dir } = setupManagedDaemonDir(root, 'remote-desktop-service', ['0.1.200']);
+  const token = join(dir, 'state', 'daemon-api-token');
+  const write = (value: string) => {
+    writeFileSync(token + '.tmp', value, { mode: 0o600 });
+    renameSync(token + '.tmp', token);
+  };
+  write('a'.repeat(64));
+  const before = await sharedProfileFingerprint(root);
+  write('b'.repeat(64));
+  assert.equal(await sharedProfileFingerprint(root), before);
+  write('b'.repeat(65));
+  assert.notEqual(await sharedProfileFingerprint(root), before);
+  write('b'.repeat(64));
+  if (process.platform !== 'win32') {
+    chmodSync(token, 0o644);
+    assert.notEqual(await sharedProfileFingerprint(root), before);
+  }
+  unlinkSync(token);
+  assert.notEqual(await sharedProfileFingerprint(root), before);
+  const other = join(dir, 'state', 'settings.json');
+  writeFileSync(other, 'b'.repeat(64));
+  linkSync(other, token);
+  await assert.rejects(sharedProfileFingerprint(root), handoverUnverified);
 });
 
 test('daemon runtime exceptions reject aliases and retain unrelated writes', async t => {
