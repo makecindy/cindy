@@ -1574,6 +1574,42 @@ fn overlay_mtu_cap_defers_while_oversized_inflight_and_path_reset_preserves_data
 }
 
 #[test]
+fn deferred_overlay_mtu_shrink_caps_new_multi_stream_packets() {
+    let mut pair = Pair::new(905, Config { max_packet_size: 1400, send_packet_size: 1326, ..Config::default() }, b"client hello");
+    pair.run_until(
+        2_000_000,
+        &mut |_, packet| Some(packet.to_vec()),
+        &|p| p.initiator.is_established() && p.responder.as_ref().is_some_and(SecureConnection::is_established),
+    );
+    let mut buffer = [0u8; 2048];
+    assert_eq!(pair.initiator.active_send_packet_size(), 1326);
+
+    let legacy_payload = vec![9u8; 4096];
+    assert_eq!(pair.initiator.send(pair.now, &legacy_payload), legacy_payload.len());
+    let old_packet_size = pair.initiator.poll_transmit(pair.now, &mut buffer).expect("pre-cap packet");
+    assert!(old_packet_size > 1100);
+    assert!(!pair.initiator.try_set_send_packet_size(1100));
+
+    let first = pair.initiator.open_stream(agent_net_core::Priority::Normal).expect("first fresh stream");
+    let second = pair.initiator.open_stream(agent_net_core::Priority::Normal).expect("second fresh stream");
+    let fresh_data = vec![4u8; 600];
+    assert_eq!(pair.initiator.send_stream(pair.now, first, &fresh_data), fresh_data.len());
+    assert_eq!(pair.initiator.send_stream(pair.now, second, &fresh_data), fresh_data.len());
+
+    let mut packets = 0;
+    while let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+        packets += 1;
+        assert!(size <= 1100, "fresh packet exceeded deferred RTC cap: {size}");
+    }
+    assert!(packets > 0, "fresh streams should still make progress during deferred shrink");
+
+    pair.now += 3_000_000;
+    pair.initiator.tick(pair.now);
+    let legacy_retransmit_size = pair.initiator.poll_transmit(pair.now, &mut buffer).expect("legacy segment retransmission");
+    assert!(legacy_retransmit_size > 1100, "the legacy segment must remain recoverable over the relay");
+}
+
+#[test]
 fn flow_control_blocked_stream_does_not_report_transport_stall() {
     let mut pair = Pair::new(903, Config::default(), b"client hello");
     pair.run_until(

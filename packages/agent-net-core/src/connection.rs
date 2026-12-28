@@ -2099,9 +2099,23 @@ impl Connection {
         if !self.has_data_to_send() {
             self.congestion.stop_pacing_catch_up();
         }
-        let out = &mut out[..self.send_packet_size - self.overhead];
+        let max_segment = self.max_segment;
+        let capped_packet_size =
+            (max_segment + self.overhead + wire::PACKET_HEADER_LEN + wire::PARITY_HEADER_LEN).min(self.send_packet_size);
+        let oversized_duplicate = capped_packet_size < self.send_packet_size
+            && self.next_duplicate().is_some_and(|sn| self.segment_mut(sn).is_some_and(|segment| segment.data.len() > max_segment));
+        let oversized_retransmit = !oversized_duplicate
+            && capped_packet_size < self.send_packet_size
+            && self.next_retransmit().is_some_and(|(routine, sn)| {
+                (!routine || self.next_interactive_stream().is_none())
+                    && self.segment_mut(sn).is_some_and(|segment| segment.data.len() > max_segment)
+            });
+        let packet_size = if oversized_duplicate || oversized_retransmit { self.send_packet_size } else { capped_packet_size };
+        let out = &mut out[..packet_size - self.overhead];
         let mut bundled = [0u64; MAX_BUNDLED_SEGMENTS];
         let mut bundled_count = 0;
+        let duplicate_limit = if oversized_duplicate { 1 } else { MAX_BUNDLED_SEGMENTS };
+        let segment_limit = if oversized_retransmit { 1 } else { MAX_SEGMENTS_PER_PACKET };
         let can_send_data =
             self.may_send(now_us) && (self.parity_due(now_us) || self.next_duplicate().is_some() || self.next_retransmit().is_some() || self.next_stream().is_some());
         let ack_due = self.ack_pending && self.ack_deadline <= now_us;
@@ -2127,12 +2141,12 @@ impl Connection {
         }
 
         let mut parity_sent = false;
-        if self.parity_due(now_us) && self.may_send(now_us) && used + self.parity_frame_len() <= out.len() {
+        if !oversized_duplicate && !oversized_retransmit && self.parity_due(now_us) && self.may_send(now_us) && used + self.parity_frame_len() <= out.len() {
             used = self.write_parity(out, used, now_us);
             parity_sent = true;
         }
 
-        while !parity_sent && bundled_count < MAX_BUNDLED_SEGMENTS && self.may_send(now_us) {
+        while !oversized_retransmit && !parity_sent && bundled_count < duplicate_limit && self.may_send(now_us) {
             let Some(sn) = self.next_duplicate() else { break };
             if bundled[..bundled_count].contains(&sn) {
                 break;
@@ -2152,7 +2166,7 @@ impl Connection {
         let mut count = 0usize;
         let mut small_copied = false;
         let mut protected_by = 0;
-        while !parity_sent && !self.parity_due(now_us) && count < MAX_SEGMENTS_PER_PACKET && self.may_send(now_us) {
+        while !oversized_duplicate && !parity_sent && !self.parity_due(now_us) && count < segment_limit && self.may_send(now_us) {
             let Some(sn) = self.next_segment_to_send(now_us, (out.len() - used).saturating_sub(wire::DATA_HEADER_LEN)) else { break };
             let Some(segment) = self.segment_mut(sn) else { break };
             used = wire::write_data(out, used, sn, &segment.data, segment.headed);
@@ -2203,7 +2217,13 @@ impl Connection {
         let warmup = self.loss_samples < warmup_packets;
         let bundling = self.loss_ppm >= BUNDLE_LOSS_PPM || now_us < self.bundle_until || warmup;
         let burst_losses = self.lost_run_ppm >= PARITY_LOST_RUN_PPM;
-        if self.config.recovery_policy != RecoveryPolicy::Lean && count > 0 && bundling && (!small_copied || burst_losses) {
+        if !oversized_duplicate
+            && !oversized_retransmit
+            && self.config.recovery_policy != RecoveryPolicy::Lean
+            && count > 0
+            && bundling
+            && (!small_copied || burst_losses)
+        {
             (used, bundled_count) = self.bundle_unacked(out, used, &segments[..count], &mut bundled, bundled_count);
         }
 
