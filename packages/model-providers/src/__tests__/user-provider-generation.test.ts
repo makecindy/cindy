@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import * as providerCatalog from '../providerModelCatalog.js';
 import * as interfaceRoutes from '../providerInterfaceRoutes.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 import { parseModelsListResponse } from '../modelDiscovery.js';
@@ -74,6 +75,27 @@ describe('generation capabilities follow the effective protocol', () => {
     for (const agent of agents) expect(provider.models[agent]![1]).toMatchObject({
       contextWindow: 77777, supportsImageInput: false, efforts: ['high'],
     });
+  });
+
+  it('looks up each local generation at most once for inheritance', () => {
+    const lookup = vi.spyOn(providerCatalog, 'providerModelRecord');
+    try {
+      const count = 96;
+      const models = Array.from({ length: count }, (_, index) => ({
+        id: 'fixture-chat-' + (count - index),
+        name: 'Fixture ' + (count - index),
+        ...(index === count - 1 ? { contextWindow: 77777 } : {}),
+      }));
+      const provider = buildUserProvider({ id: 'fixture-connection', name: 'Fixture', runtimes: {
+        pi: { baseUrl: 'https://relay.example/v1', wireProtocol: 'openai-chat', models },
+      } });
+
+      expect(provider.models.pi).toHaveLength(count);
+      expect(provider.models.pi![0]).toMatchObject({ id: 'fixture-chat-96', contextWindow: 77777 });
+      expect(lookup.mock.calls.length).toBeLessThanOrEqual(2 * count);
+    } finally {
+      lookup.mockRestore();
+    }
   });
 
   it('resolves only configured models and relevant preset predecessors', () => {

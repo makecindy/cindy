@@ -20,7 +20,7 @@ export type ChatUploadAttachment = BotGroupAttachment & {
   omitIfUnavailable?: boolean;
 };
 
-const MAX_SIZE = 100 * 1024 * 1024;
+export const CHAT_MEDIA_MAX_BYTES = 100 * 1024 * 1024;
 const UPLOAD_CONCURRENCY = 3;
 const COMPANION_BLOB_MAX_BYTES = 100 * 1024 * 1024;
 const MAX_PERMANENT_FAILURES = 500;
@@ -142,15 +142,15 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         const checkFile = async () => { await checkUpload(); attachment.assertCurrent?.(); };
         try {
           await checkFile();
-          if (attachment.size > MAX_SIZE) throw new Error('ATTACHMENT_TOO_LARGE');
+          if (attachment.size > CHAT_MEDIA_MAX_BYTES) throw new Error('ATTACHMENT_TOO_LARGE');
           if (attachment.path && !attachment.readBytes) {
             const stat = await fs.stat(attachment.path); await checkFile();
-            if (!stat.isFile() || stat.size > MAX_SIZE) throw new Error('ATTACHMENT_TOO_LARGE');
+            if (!stat.isFile() || stat.size > CHAT_MEDIA_MAX_BYTES) throw new Error('ATTACHMENT_TOO_LARGE');
           }
           const bytes = attachment.readBytes ? await attachment.readBytes() : attachment.url?.startsWith('cindy-media://') ? (await ports.readMedia(attachment.url)).buffer
             : attachment.path ? await fs.readFile(attachment.path) : null;
           await checkFile();
-          if (!bytes || !bytes.length || bytes.length > MAX_SIZE) throw new Error('ATTACHMENT_UNAVAILABLE');
+          if (!bytes || !bytes.length || bytes.length > CHAT_MEDIA_MAX_BYTES) throw new Error('ATTACHMENT_UNAVAILABLE');
           const key = createHash('sha256').update(source).update(attachment.id).update(bytes).digest('hex');
           const isReplyMp4 = attachment.sourceUrl && attachment.readBytes
             && path.extname(attachment.name).toLowerCase() === '.mp4' && sniffMediaMime(bytes) === 'video/mp4';
@@ -271,7 +271,7 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
       const load = async (): Promise<BotGroupAttachment> => {
         stage = 'size';
         const size = Number(media.size);
-        if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_SIZE) {
+        if (!Number.isSafeInteger(size) || size <= 0 || size > CHAT_MEDIA_MAX_BYTES) {
           throw Object.assign(new Error('INVALID_MEDIA_SIZE'), { permanent: true });
         }
         if (foreground) {

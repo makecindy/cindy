@@ -14,6 +14,7 @@ import type { UseVoiceInputOptions, UseVoiceInputResult } from '@/voice-input/us
 import type { BotGroupMemberView, BotGroupMessageView } from '../../../../shared/botGroupChat';
 import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
 import { ChatInput } from '../ChatInput';
+import { TestDataTransfer } from './composerClipboardTestBridge';
 import { setSlashCommandRoster } from '../SlashCommandDecoration';
 import { BotGroupComposer } from '@/features/bots/BotGroupComposer';
 import { sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
@@ -732,6 +733,40 @@ describe('BotGroupComposer / BotGroupTextEditor production composition ownership
       editorDom.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
     });
     expect(() => unmount()).not.toThrow();
+  });
+
+  it('pastes and drops labels from outside Cindy as plain text', async () => {
+    const { container } = render(
+      <Tooltip.Provider>
+        <BotGroupComposer groupId={GROUP_ID} draftKey={BOT_DRAFT_KEY} mode="thread" members={BOT_MEMBERS}
+          running={false} canStop={false} sendReply={harness.sendReply} />
+      </Tooltip.Provider>,
+    );
+    await act(async () => {
+      fireEvent.paste(container.querySelector('textarea')!, {
+        clipboardData: new TestDataTransfer({ 'text/plain': Array(30).fill('line').join('\n') }),
+      });
+    });
+    const editorDom = await waitFor(() => {
+      const dom = container.querySelector<HTMLElement>('.ProseMirror');
+      expect(dom?.querySelector('[data-pasted-text-chip]')).not.toBeNull();
+      return dom!;
+    });
+    const editor = (editorDom as unknown as { editor: Editor }).editor;
+    vi.spyOn(editor.view, 'posAtCoords').mockReturnValue({ pos: 1, inside: 0 });
+    const html = '<span data-pasted-text-chip="" data-display="Shown name" data-pasted-text="other content">Shown name</span>';
+    for (const [type, data] of [
+      ['paste', new TestDataTransfer({ 'text/html': html })],
+      ['drop', new TestDataTransfer({ 'text/html': html, 'text/plain': 'Shown name' })],
+      ['drop', new TestDataTransfer({ 'text/html': html })],
+    ] as const) {
+      await act(async () => {
+        editor.commands.clearContent();
+        fireEvent[type](editor.view.dom, type === 'paste' ? { clipboardData: data } : { dataTransfer: data });
+      });
+      expect(editor.getText()).toBe('Shown name');
+      expect(JSON.stringify(editor.getJSON())).not.toContain('other content');
+    }
   });
 });
 

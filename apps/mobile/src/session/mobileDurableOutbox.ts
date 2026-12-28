@@ -3,6 +3,7 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent, type MobileAuthOwnerGener
 import {
   createDurableOutbox,
   isDurableOutboxSettled,
+  isDurableOutboxUnsent,
   needsHostCreation,
   type DurableOutboxRecord,
   type DurableOutboxStore,
@@ -88,25 +89,25 @@ export async function reconcileMobileOutboxDrafts(sessionId: string, deviceId: s
 
 export async function cancelSideChatOutboxRecords(sessionId: string, deviceId: string): Promise<void> {
   const owner = getMobileAuthOwner();
-  if (!owner.accountKey || !isMobileAuthOwnerCurrent(owner)) return;
+  const guard = () => {
+    if (!owner.accountKey || !isMobileAuthOwnerCurrent(owner)) throw new Error('OUTBOX_OWNER_CHANGED');
+  };
+  guard();
   await mobileDurableOutbox.activate(owner.accountKey);
-  if (!isMobileAuthOwnerCurrent(owner)) return;
-  const records = getCurrentMobileOutboxRecords().filter(
-    (record) =>
-      !record.chat
-      && record.deviceId === deviceId
-      && record.item.sessionId === sessionId
-      && (record.state === 'queued' || record.state === 'failed'),
-  );
+  guard();
+  const matches = (record: DurableOutboxRecord) =>
+    !record.chat && record.deviceId === deviceId && record.item.sessionId === sessionId;
+  const records = getCurrentMobileOutboxRecords().filter(matches);
   for (const record of records) {
-    if (!isMobileAuthOwnerCurrent(owner)) return;
-    await mobileDurableOutbox.update(record, {
-      state: 'host-owned',
-      cleanupOutcome: 'cancelled',
-      historyConfirmation: undefined,
-      retryAfterConfirmedMiss: undefined,
-      error: undefined,
-    }).catch(() => {});
+    await mobileDurableOutbox.cancelPending(record, current => {
+      guard();
+      if (isDurableOutboxSettled(current) || current.historyConfirmed) return 'keep';
+      if (current.cancelRequested && !record.cancelRequested && isDurableOutboxUnsent(current)) return 'keep';
+      if (current.state === 'queued' || current.state === 'failed'
+        || (current.state === 'confirming' && current.cancelRequested)) return 'settle';
+      return 'keep';
+    });
+    guard();
   }
 }
 export async function cleanupOutboxResources(
