@@ -10914,6 +10914,134 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     await session.close();
   });
 
+  it('translates ACP stopReason=refusal with _meta.cindy.refusal policy metadata into acp-policy-refusal without provider-safety-refusal', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'guest request' }, {
+      executionActor: { version: 1, kind: 'guest', surface: 'shared-task' },
+    });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    expect(agent.prompts[0]!.params._meta).toEqual({
+      cindy: { actor: { version: 1, kind: 'guest', surface: 'shared-task' } },
+    });
+
+    agent.prompts[0]!.settle.resolve({
+      stopReason: 'refusal',
+      _meta: { cindy: { refusal: { kind: 'policy', message: 'Shared guest turn is not permitted by this engine.' } } },
+    });
+
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'error')).toBe(true));
+    expect(events.find((e) => e.type === 'error')?.data).toMatchObject({
+      isTerminal: true,
+      reason: 'acp-policy-refusal',
+      message: 'Shared guest turn is not permitted by this engine.',
+      stopReason: 'refusal',
+    });
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    await session.close();
+  });
+
+  it('forwards _meta.cindy.actor append-only on prompt and steering without initialize negotiation', async () => {
+    const steeringAgent = createFakeAgent({
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: {},
+          authMethods: [],
+          _meta: {
+            steering: { supported: true },
+          },
+        }),
+        '_session/steering': () => ({ outcome: 'injected' }),
+      },
+    });
+    const { session: steeringSession } = await open(steeringAgent, { permissionMode: 'bypassPermissions' });
+    await steeringSession.send({ type: 'user', content: 'follow up' }, {
+      executionActor: { version: 1, kind: 'guest', surface: 'shared-task' },
+    });
+    await vi.waitFor(() => expect(steeringAgent.prompts).toHaveLength(1));
+    expect(steeringAgent.prompts[0]!.params._meta).toEqual({
+      cindy: {
+        actor: { version: 1, kind: 'guest', surface: 'shared-task' },
+      },
+    });
+
+    await steeringSession.steer({ type: 'user', content: 'guest steer' }, {
+      executionActor: { version: 1, kind: 'guest', surface: 'shared-task' },
+    });
+    const steerCall = steeringAgent.sent.find((req) => req.method === '_session/steering');
+    expect((steerCall?.params as AcpRecord | undefined)?._meta).toEqual({
+      steering: { idleBehavior: 'promptRequired' },
+      cindy: { actor: { version: 1, kind: 'guest', surface: 'shared-task' } },
+    });
+    steeringAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await steeringSession.close();
+
+    const legacyAgent = createFakeAgent();
+    const { session: legacy } = await open(legacyAgent);
+    await legacy.send({ type: 'user', content: 'hello' }, {
+      executionActor: { version: 1, kind: 'automation', surface: 'scheduler' },
+    });
+    await vi.waitFor(() => expect(legacyAgent.prompts).toHaveLength(1));
+    expect(legacyAgent.prompts[0]!.params._meta).toEqual({
+      cindy: { actor: { version: 1, kind: 'automation', surface: 'scheduler' } },
+    });
+    legacyAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await legacy.close();
+  });
+
+  it('merges _meta.permissionGate, _meta.cindy.byokModelEffort, and _meta.cindy.actor on session/prompt without overwriting', async () => {
+    const agent = createFakeAgent({
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: {},
+          authMethods: [],
+          _meta: {
+            permissionGate: { supported: true, scope: 'all-tool-calls' },
+          },
+        }),
+      },
+    });
+    const byokModelEffort = {
+      read: () => ({ efforts: ['low', 'medium', 'high'] as const, effort: 'high' as const }),
+      set: () => true,
+    };
+    const transportWithEffort = { ...agent.transport, byokModelEffort };
+    const session = await openAcpSession({
+      transport: transportWithEffort,
+      cwd: '/work/project',
+      clientInfo: { name: 'cindy', version: 'test' },
+    });
+    try {
+      await session.send(
+        { type: 'user', content: 'run with all meta fields' },
+        {
+          executionActor: { version: 1, kind: 'guest', surface: 'shared-task' },
+          turnPermissionPolicy: {
+            origin: { kind: 'desktop' },
+            confirmationSurface: 'desktop',
+            forceConfirmToolCall: () => true,
+          },
+        },
+      );
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      expect(agent.prompts[0]!.params._meta).toEqual({
+        permissionGate: {
+          turnId: expect.any(String),
+          scope: 'all-tool-calls',
+        },
+        cindy: {
+          actor: { version: 1, kind: 'guest', surface: 'shared-task' },
+          byokModelEffort: { efforts: ['low', 'medium', 'high'], effort: 'high' },
+        },
+      });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      await session.close();
+    }
+  });
+
   it('reports ACP resume support on open and marks unsupported resume probes false without leaking transport', async () => {
     const observed: Array<[string, boolean]> = [];
     const makeEngine = (agent: FakeAgent) => new AcpAgent({

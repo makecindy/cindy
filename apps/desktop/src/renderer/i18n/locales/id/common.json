@@ -20781,7 +20781,8 @@
       "usageLimitReachedWithProvider": "Akun {{provider}}-mu sudah mencapai batas pemakaian",
       "usageLimitReachedWithResetWithProvider": "Akun {{provider}}-mu sudah mencapai batas pemakaian. Diperkirakan reset pada {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Akun {{provider}}-mu sudah mencapai batas pemakaian. Tunggu batas reset atau beralih ke model lain.",
-      "invalidEncryptedContentWithProvider": "{{provider}} tidak dapat membaca sebagian riwayat terenkripsi dari giliran sebelumnya. Kembali ke penyedia asal atau lanjutkan di tugas baru."
+      "invalidEncryptedContentWithProvider": "{{provider}} tidak dapat membaca sebagian riwayat terenkripsi dari giliran sebelumnya. Kembali ke penyedia asal atau lanjutkan di tugas baru.",
+      "acpPolicyRefusal": "Engine menolak giliran ini berdasarkan kebijakan aksesnya."
     },
     "backgroundActivity": {
       "status": "Subtugas latar belakang berjalan, penggunaan model masih terpakai…",

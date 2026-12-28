@@ -20834,7 +20834,8 @@
       "usageLimitReachedWithProvider": "Your {{provider}} account has reached its usage limit",
       "usageLimitReachedWithResetWithProvider": "Your {{provider}} account has reached its usage limit. Expected to reset at {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Your {{provider}} account has reached its usage limit. Wait for the limit to reset or switch to another model.",
-      "invalidEncryptedContentWithProvider": "{{provider}} cannot read some encrypted history from earlier turns. Switch back to the original provider or continue in a new session."
+      "invalidEncryptedContentWithProvider": "{{provider}} cannot read some encrypted history from earlier turns. Switch back to the original provider or continue in a new session.",
+      "acpPolicyRefusal": "The engine declined this turn under its access policy."
     },
     "backgroundActivity": {
       "status": "Background subtasks running, still consuming model usage…",
