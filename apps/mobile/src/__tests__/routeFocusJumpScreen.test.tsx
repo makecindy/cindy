@@ -147,7 +147,7 @@ describe('opening an early-message link right after the app starts', () => {
     await vi.waitFor(() => expect(w.onNotFound).toHaveBeenCalledOnce());
     expect(w.onError).not.toHaveBeenCalled();
     expect(w.onFocus).not.toHaveBeenCalled();
-    expect(w.step).toBe('done');
+    expect(w.step).toBe('expired');
   });
 
   it('ends with a could-not-locate notice when the page never becomes current and the old lookup gets nowhere', async () => {
@@ -180,6 +180,7 @@ describe('opening an early-message link right after the app starts', () => {
     expect(screen).toContain("onLegacyTimeout: () => showTransientNotice(t('session.screen.locateMessageTimedOut'), SESSION_TRANSIENT_NOTICE_READ_MS),");
     expect(screen).not.toContain("setError(t('session.screen.locateMessageNotFound'))");
     expect(screen).toContain('  const routeFocusForeground = useRouteFocusForeground(routeFocusKey, appStateActive);');
+    expect(screen).toContain("    if (routeFocusStep === 'cancelled' || routeFocusStep === 'expired' || (!existingItemKey && routeFocusStep !== 'legacy')) return;");
     expect(screen).toContain('    inTimeline: Boolean(routeFocusClientId && !detachedReading && findMobileRenderItemKeyByClientId(renderItems, routeFocusClientId)),');
     expect(screen).toContain('    active: creationScreenFocused && routeFocusForeground,\n    jump: jumpToQuestion,');
     expect(readFileSync('src/session/SessionTransientNotice.tsx', 'utf8')).toContain('export const SESSION_TRANSIENT_NOTICE_READ_MS = 3000;');
@@ -276,7 +277,7 @@ describe('opening links while an earlier part of the task is open for reading', 
     await open(w, 'session:missing:2', 'missing');
     await vi.waitFor(() => expect(w.onNotFound).toHaveBeenCalledOnce(), { timeout: 1_000 });
     expect(w.onFocus).not.toHaveBeenCalled();
-    expect(w.step).toBe('done');
+    expect(w.step).toBe('expired');
   });
 
   it('lands on another card from my questions inside the open reading window', async () => {

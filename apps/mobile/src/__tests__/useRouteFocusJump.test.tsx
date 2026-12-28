@@ -116,13 +116,76 @@ describe('opening a linked message before the history is ready', () => {
     expect(calls.jump).not.toHaveBeenCalled();
   });
 
+  it('counts the old lookup as done when a sync brings the target on screen, and never says it could not locate it', async () => {
+    const { calls, render } = harness();
+    await render({ historyFailed: true });
+    expect(latest.step).toBe('legacy');
+    await render({ historyFailed: true, inTimeline: true });
+    expect(latest.step).toBe('done');
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_LEGACY_DEADLINE_MS * 2); });
+    expect(calls.onLegacyTimeout).not.toHaveBeenCalled();
+    expect(calls.jump).not.toHaveBeenCalled();
+  });
+
+  it('does not jump to a target that turns up after the user was already told it could not be found or located', async () => {
+    for (const [outcomes, notice] of [[['notFound'], null], [['failed'], null], [['unavailable', 'unavailable'], 'onUnavailable']] as const) {
+      const { calls, render } = harness([...outcomes]);
+      await render({ focusKey: `s1:early:${outcomes.join('-')}`, historyReady: true });
+      expect(latest.step).toBe('expired');
+      if (notice) expect(calls[notice]).toHaveBeenCalledOnce();
+      await render({ historyReady: true, inTimeline: true });
+      expect(latest.step).toBe('expired');
+    }
+    const legacy = harness();
+    await legacy.render({ focusKey: 's1:early:legacy', historyFailed: true });
+    act(() => latest.finishLegacy('notFound'));
+    await legacy.render({ historyFailed: true, inTimeline: true });
+    expect(latest.step).toBe('expired');
+  });
+
+  it('stays quiet after the user acts during the old lookup, even when its answer or the deadline arrives later', async () => {
+    const { calls, render } = harness();
+    await render({ historyFailed: true });
+    act(() => latest.cancel());
+    expect(latest.step).toBe('cancelled');
+    act(() => latest.finishLegacy('focused'));
+    await render({ historyFailed: true, inTimeline: true });
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_LEGACY_DEADLINE_MS * 2); });
+    expect(latest.step).toBe('cancelled');
+    expect(calls.onLegacyTimeout).not.toHaveBeenCalled();
+  });
+
+  it('drops the old lookup of the previous link when a new link arrives, without its deadline notice', async () => {
+    const { calls, render } = harness();
+    await render({ historyFailed: true });
+    expect(latest.step).toBe('legacy');
+    await render({ focusKey: 's1:other:2', clientId: 'other', historyFailed: false, historyReady: true });
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_LEGACY_DEADLINE_MS * 2); });
+    expect(calls.onLegacyTimeout).not.toHaveBeenCalled();
+    expect(calls.jump).toHaveBeenCalledExactlyOnceWith('other');
+    expect(latest.step).toBe('done');
+  });
+
+  it('fires nothing after the page goes away, whether it was waiting or in the old lookup', async () => {
+    for (const patch of [{}, { historyFailed: true }]) {
+      const { calls, render } = harness();
+      await render(patch);
+      act(() => root.unmount());
+      await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_HISTORY_WAIT_MS + ROUTE_FOCUS_LEGACY_DEADLINE_MS * 2); });
+      expect(calls.jump).not.toHaveBeenCalled();
+      expect(calls.onLegacyTimeout).not.toHaveBeenCalled();
+      expect(calls.onUnavailable).not.toHaveBeenCalled();
+      root = createRoot(host);
+    }
+  });
+
   it('stops the old-lookup deadline once that lookup ends with a result', async () => {
     const { calls, render } = harness();
     await render({ historyFailed: true });
     act(() => latest.finishLegacy('notFound'));
     await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_LEGACY_DEADLINE_MS * 2); });
     expect(calls.onLegacyTimeout).not.toHaveBeenCalled();
-    expect(latest.step).toBe('done');
+    expect(latest.step).toBe('expired');
   });
 
   it('gives up quietly once the user sends or scrolls, and never jumps later', async () => {
@@ -177,7 +240,7 @@ describe('opening a linked message before the history is ready', () => {
     await stillDown.render({ focusKey: 's1:early:3', historyReady: true });
     expect(stillDown.calls.jump).toHaveBeenCalledTimes(2);
     expect(stillDown.calls.onUnavailable).toHaveBeenCalledOnce();
-    expect(latest.step).toBe('done');
+    expect(latest.step).toBe('expired');
   });
 });
 
@@ -229,6 +292,36 @@ describe('pausing for the app being away only after this link has seen the app i
     await render({ appActive: true });
     await render({ historyReady: true });
     expect(calls.jump).toHaveBeenCalledExactlyOnceWith('early');
+    expect(latest.step).toBe('done');
+    expect(calls.onUnavailable).not.toHaveBeenCalled();
+  });
+
+  it('holds the old-lookup deadline while the app is away after having been in front, then finishes normally', async () => {
+    const { calls, render } = screen();
+    await render({ appActive: true, historyFailed: true });
+    expect(latest.step).toBe('legacy');
+    await render({ appActive: false });
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_LEGACY_DEADLINE_MS * 3); });
+    expect(latest.step).toBe('legacy');
+    expect(calls.onLegacyTimeout).not.toHaveBeenCalled();
+    await render({ appActive: true });
+    act(() => latest.finishLegacy('focused'));
+    expect(latest.step).toBe('done');
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_LEGACY_DEADLINE_MS * 2); });
+    expect(calls.onLegacyTimeout).not.toHaveBeenCalled();
+  });
+
+  it('tries again after a jump made stale by going to the background, once the app is back', async () => {
+    const { calls, render } = screen();
+    calls.jump.mockImplementationOnce(async () => 'stale').mockImplementationOnce(async () => 'focused');
+    await render({ appActive: true, historyReady: true });
+    expect(latest.step).toBe('retrying');
+    await render({ appActive: false });
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_HISTORY_WAIT_MS * 2); });
+    expect(calls.jump).toHaveBeenCalledOnce();
+    await render({ appActive: true });
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    expect(calls.jump).toHaveBeenCalledTimes(2);
     expect(latest.step).toBe('done');
     expect(calls.onUnavailable).not.toHaveBeenCalled();
   });

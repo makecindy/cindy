@@ -89,6 +89,7 @@ export function useRouteFocusJump({
   }, [active, focusKey, move, retryMs, step]);
 
   useEffect(() => {
+    if (step === 'legacy' && focusKey && inTimeline) return move(focusKey, 'done', 'in-timeline');
     if (step !== 'waiting' || !focusKey || !clientId) return;
     if (inTimeline) return move(focusKey, 'done', 'in-timeline');
     if (historyFailed && !historyReady) return move(focusKey, 'legacy', 'history-failed');
@@ -101,7 +102,7 @@ export function useRouteFocusJump({
       if (!stillJumping()) return;
       if (outcome === 'stale') return move(focusKey, 'retrying');
       if (outcome === 'unavailable') latest.current.onUnavailable();
-      move(focusKey, 'done', outcome);
+      move(focusKey, outcome === 'focused' ? 'done' : 'expired', outcome);
     })();
   }, [active, clientId, focusKey, historyFailed, historyReady, inTimeline, move, step]);
 
@@ -114,7 +115,7 @@ export function useRouteFocusJump({
 
   const finishLegacy = useCallback((outcome: string) => {
     const key = keyRef.current;
-    if (key && stepRef.current === 'legacy') move(key, outcome === 'timeout' ? 'expired' : 'done', outcome);
+    if (key && stepRef.current === 'legacy') move(key, outcome === 'focused' ? 'done' : 'expired', outcome);
   }, [move]);
 
   return { step, cancel, finishLegacy };
