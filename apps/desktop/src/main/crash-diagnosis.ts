@@ -11,6 +11,7 @@ import { consumeLatchedStartupInterruptedResumeMarkerForRenderer } from './maker
 
 const WINDOW_PROCESS_KILLED_SHUTDOWN_REASON = 'render-process-gone:killed';
 const RENDERER_CRASHED_SHUTDOWN_REASON = 'render-process-gone:crashed';
+const RENDERER_OOM_SHUTDOWN_REASON = 'render-process-gone:oom';
 
 function latestReport(rows: readonly PreviousRunReport[]): PreviousRunReport | undefined {
   let latest: PreviousRunReport | undefined;
@@ -30,6 +31,7 @@ function classifyCause(rows: readonly PreviousRunReport[]): CrashDiagnosisCause 
   const reason = latestReport(rows)?.marker?.shutdownReason;
   if (reason === WINDOW_PROCESS_KILLED_SHUTDOWN_REASON) return 'window-process-killed';
   if (reason === RENDERER_CRASHED_SHUTDOWN_REASON) return 'renderer-crashed';
+  if (reason === RENDERER_OOM_SHUTDOWN_REASON) return 'renderer-oom';
   return undefined;
 }
 

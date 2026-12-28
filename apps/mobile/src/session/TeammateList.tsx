@@ -123,6 +123,12 @@ export function useTeammateRowRenderer({
   const { colors } = useTheme();
   const { user } = useAuth();
   const taskDoneAckByKey = useMobilePartnerTaskDoneAckMap(user?.id ?? '');
+  const nestedToggleLabel = (expanded: boolean, awaitingCount: number) =>
+    expanded
+      ? t('devices.companions.collapseNested')
+      : awaitingCount > 0
+        ? t('devices.companions.needsResponse', { count: awaitingCount })
+        : t('devices.companions.expandNested');
   const activeSelection = useHighlightedHomeSelection();
   const subscribed = useRosterActivities(provided ? NO_ROWS : items);
   const activities = provided ?? subscribed;
@@ -176,7 +182,7 @@ export function useTeammateRowRenderer({
     const status = mergeTeammateTaskStatus(baseStatus, summary, 'bot', { taskDoneAck });
     const ambiguous = (duplicateNames.get(title.normalize('NFKC').toLocaleLowerCase(i18n.language)) ?? 0) > 1;
     const timestamp = display.timestamp;
-    const nestedCount = hasNestedTasks && summary ? summary.sidebarTasks.length : 0;
+    const nestedAwaitingCount = hasNestedTasks && summary ? summary.awaitingCount : 0;
     const rowActive = activeSelection.highlightSidebarSelection ? isTeammateRowActive(activeSelection, {
       botId: row.item.ref.id,
       deviceId: row.host.deviceId,
@@ -199,7 +205,9 @@ export function useTeammateRowRenderer({
       unread={unread} timestamp={timestamp} last={last || (expandable && tasksExpanded)}
       pinned={pinned} swipeRegistry={swipeRegistry}
       nestedTasksKey={expandable ? tmKey : undefined}
-      nestedTasksCount={nestedCount}
+      nestedToggleLabel={hasNestedTasks
+        ? nestedToggleLabel(tasksExpanded, nestedAwaitingCount)
+        : t(tasksExpanded ? 'devices.glance.showLess' : 'devices.glance.showMore')}
       nestedTasksExpanded={tasksExpanded}
       onToggleNestedTasks={expandable ? onToggleTeammateTasks : undefined}
       onSelect={select}
@@ -239,6 +247,7 @@ export function useTeammateRowRenderer({
     const groupSummary = groupTaskSummaries?.get(groupId);
     const hasGroupTasks = Boolean(groupSummary && groupSummary.sidebarTasks.length > 0 && onOpenTask);
     const groupTasksExpanded = expandedTasksByKey?.[groupTaskKey] ?? false;
+    const groupAwaitingCount = hasGroupTasks && groupSummary ? groupSummary.awaitingCount : 0;
     const groupTitle = resolveRemoteText(entry.row.item.display.title, i18n.language);
     const groupOnline = groups.isOnline(entry.row.host);
     const groupStatus = mergeTeammateTaskStatus(
@@ -284,7 +293,7 @@ export function useTeammateRowRenderer({
                     <Pressable
                       accessibilityRole="button"
                       accessibilityState={{ expanded: groupTasksExpanded }}
-                      accessibilityLabel={`${groupTitle}, ${groupTasksExpanded ? t('devices.glance.showLess') : t('devices.glance.showMore')} (${groupSummary!.sidebarTasks.length})`}
+                      accessibilityLabel={`${groupTitle}, ${nestedToggleLabel(groupTasksExpanded, groupAwaitingCount)}`}
                       onPress={() => onToggleTeammateTasks(groupTaskKey, groupTasksExpanded)}
                       style={COMPANION_TRAILING_ACTION_STYLE}
                       testID={`botGroups.tasksToggle.${entry.row.host.deviceId}.${groupId}`}
@@ -327,7 +336,7 @@ interface TeammateRowProps {
   unread: boolean; timestamp?: number; last: boolean; pinned: boolean;
   swipeRegistry?: SwipeRowRegistry;
   nestedTasksKey?: string;
-  nestedTasksCount?: number;
+  nestedToggleLabel: string;
   nestedTasksExpanded?: boolean;
   onToggleNestedTasks?(teammateKey: string, currentExpanded: boolean): void;
   onSelect(key: string): void;
@@ -338,7 +347,7 @@ const TeammateAvatar = memo(RemoteCompanionAvatar);
 const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, device, rawPreview, subtitle,
   avatarKind, avatarValue, avatarFallback, avatarColor, generating, phase, startedAt,
   connected, quiet, attention, waiting, unread, timestamp, last, pinned, swipeRegistry,
-  nestedTasksKey, nestedTasksCount = 0, nestedTasksExpanded = true, onToggleNestedTasks,
+  nestedTasksKey, nestedToggleLabel, nestedTasksExpanded = true, onToggleNestedTasks,
   onSelect, onTogglePin, status, active }: TeammateRowProps) {
   const { t } = useTranslation();
   const { colors, mode } = useTheme();
@@ -404,7 +413,7 @@ const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, 
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ expanded: nestedTasksExpanded }}
-              accessibilityLabel={`${title}, ${nestedTasksExpanded ? t('devices.glance.showLess') : t('devices.glance.showMore')}${nestedTasksCount ? ` (${nestedTasksCount})` : ''}`}
+              accessibilityLabel={`${title}, ${nestedToggleLabel}`}
               onPress={toggleNested}
               style={COMPANION_TRAILING_ACTION_STYLE}
               testID={`teammates.tasksToggle.${deviceId}.${botId}`}

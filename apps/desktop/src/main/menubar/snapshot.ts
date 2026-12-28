@@ -128,6 +128,7 @@ export interface MenubarSubscriptionInput {
   plan: string | null;
   capacityPlan?: string | null;
   windows: MenubarWindowInput[];
+  windowsTruncated?: true;
   codexBuckets?: Readonly<Record<string, MenubarCodexBucketInput>>;
   limitResetAtMs?: number | null;
   balances?: readonly MenubarCurrencyBalance[];

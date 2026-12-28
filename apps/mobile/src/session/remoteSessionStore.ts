@@ -736,6 +736,7 @@ function interactionsByRequestId(list: readonly PendingInteraction[]): Map<strin
   return byId;
 }
 const inputProjections = new Map<string, InputProjection>();
+const inputProjectionSubs = new Map<string, Set<(projection: InputProjection) => void>>();
 const pendingTitlePreview = new Map<string, string>();
 const inputProjectionAuthorityEpochs = new Map<string, number>();
 let nextInputProjectionAuthorityEpoch = 0;
@@ -2492,6 +2493,7 @@ function commitInputProjection(sessionId: string, next: InputProjection, source?
     return false;
   }
   inputProjections.set(sessionId, next);
+  for (const sub of inputProjectionSubs.get(sessionId) ?? []) sub(next);
   if (next.pendingQueue.length === 0) sessionMessageLifecycle.retryPendingReclaim(sessionId);
   emit();
   return true;
@@ -5168,6 +5170,7 @@ export const remoteSessionStore = {
       || existing?.phase === 'needs-interaction'
       || runStatus.isRunning
       || runStatus.sideTaskRunning
+      || this.getPendingInteractions(sessionId, deviceId).length > 0
     ) {
       return false;
     }
@@ -6008,6 +6011,34 @@ export const remoteSessionStore = {
     commitInputProjection(sessionId, next);
   },
 
+  withdrawInputProjectionClientId(
+    sessionId: string,
+    clientId: string,
+    options: { deviceId?: string } = {},
+  ): boolean {
+    if (!sessionStateWriteAllowed(sessionId, options.deviceId)) return false;
+    const current = inputProjections.get(sessionId);
+    if (!current) return false;
+    const pendingQueue = current.pendingQueue.filter((item) => item.clientId !== clientId);
+    const unsentInputs = current.unsentInputs?.filter(({ item }) => item.clientId !== clientId);
+    const removedUnsent = unsentInputs?.length !== current.unsentInputs?.length;
+    const alreadyWithdrawn = current.withdrawnQueueClientIds?.includes(clientId) === true;
+    if (pendingQueue.length === current.pendingQueue.length && !removedUnsent && alreadyWithdrawn) return false;
+    const withdrawnQueueClientIds = alreadyWithdrawn
+      ? current.withdrawnQueueClientIds
+      : [...(current.withdrawnQueueClientIds ?? []), clientId];
+    const { queueReceipt: _queueReceipt, unsentInputs: _unsentInputs, ...rest } = current;
+    bumpInputProjectionAuthorityEpoch(sessionId);
+    commitInputProjection(sessionId, {
+      ...rest,
+      ...(rest.clearBoundary ? { clearBoundary: { ...rest.clearBoundary } } : {}),
+      pendingQueue,
+      ...(unsentInputs?.length ? { unsentInputs } : {}),
+      withdrawnQueueClientIds,
+    });
+    return true;
+  },
+
   captureInputProjectionAuthorityEpoch(sessionId: string): number {
     return inputProjectionAuthorityEpochs.get(sessionId) ?? inputProjectionAuthorityEpochFloor;
   },
@@ -6361,6 +6392,8 @@ export const remoteSessionStore = {
     const next = existing.filter((item) => item.request.requestId !== requestId
       || !isInteractionResolveSuppressed(sessionId, item));
     if (next.length === existing.length) return;
+    const reads = pendingInteractionReads.get(sessionId);
+    if (reads) reads.version = {};
     setPendingInteractionState(sessionId, next);
     if (next.length === 0) sessionMessageLifecycle.retryPendingReclaim(sessionId);
     emit();
@@ -7828,6 +7861,16 @@ export const remoteSessionStore = {
     return () => {
       listeners.delete(cb);
       if (listeners.size === 0) sessionRunningSubs.delete(sessionId);
+    };
+  },
+
+  subscribeInputProjection(sessionId: string, cb: (projection: InputProjection) => void): () => void {
+    const existing = inputProjectionSubs.get(sessionId) ?? new Set<(projection: InputProjection) => void>();
+    existing.add(cb);
+    inputProjectionSubs.set(sessionId, existing);
+    return () => {
+      existing.delete(cb);
+      if (existing.size === 0 && inputProjectionSubs.get(sessionId) === existing) inputProjectionSubs.delete(sessionId);
     };
   },
 

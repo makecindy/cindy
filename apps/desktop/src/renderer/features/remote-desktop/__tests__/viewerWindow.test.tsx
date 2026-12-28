@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { remoteDesktopFailureKey } from '@cindy/device-link';
 import i18n from '@/i18n';
 import { RemoteDesktopViewerWindow } from '../RemoteDesktopViewerWindow';
 import type { ViewerSnapshot } from '../viewerController';
@@ -1223,8 +1224,8 @@ it('offers only pasting text in a 代输入 window view, and explains a paste sh
   await waitFor(() => expect(screen.getByText(i18n.t('remoteDesktop.viewer.clipboardEmpty'))).toBeDefined());
 });
 
-it('explains Windows pre-connect privacy unsupported reason and on-site visibility risk without relaxing protection', async () => {
-  await i18n.changeLanguage('zh-CN');
+async function renderWindowsViewer(locale: string): Promise<ViewerSnapshot> {
+  await i18n.changeLanguage(locale);
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
@@ -1284,6 +1285,68 @@ it('explains Windows pre-connect privacy unsupported reason and on-site visibili
     credentialNotice: null,
     fittedDisplay: null,
   };
+  return base;
+}
+
+it('shows a read-only clipboard sync hint only when neither automatic nor manual transfer is available', async () => {
+  const base = await renderWindowsViewer('zh-CN');
+  const live: ViewerSnapshot = {
+    ...base,
+    status: 'live',
+    ready: true,
+    error: null,
+    preferences: { ...base.preferences, clipboardSync: true },
+  };
+  const security = i18n.t('remoteDesktop.viewer.securityPanel');
+  const sync = i18n.t('remoteDesktop.clipboardSync');
+  act(() => lifecycle.update?.(live));
+  fireEvent.click(screen.getByRole('button', { name: security }));
+  const panel = within(screen.getByRole('dialog', { name: security }));
+  const row = panel.getByText(sync).closest('.remote-viewer-preference')!;
+  expect(row.textContent).toContain(i18n.t('remoteDesktop.settingUnsupported'));
+  expect(panel.queryByRole('switch', { name: sync })).toBeNull();
+
+  for (const caps of [
+    null,
+    { ...base.caps!, clipboardSync: true },
+    { ...base.caps!, clipboardText: true },
+    { ...base.caps!, clipboardContent: true },
+  ]) {
+    act(() => lifecycle.update?.({ ...live, caps }));
+    expect(panel.queryByText(sync)).toBeNull();
+  }
+  act(() => lifecycle.update?.({ ...live, target: { ...live.target!, handoff: 'req1' } }));
+  expect(panel.queryByText(sync)).toBeNull();
+  act(() => lifecycle.update?.({ ...live, caps: { ...base.caps!, clipboardSync: false } }));
+  expect(panel.getByText(sync)).toBeDefined();
+  act(() => lifecycle.update?.({ ...live, ready: false, status: 'reconnecting' }));
+  expect(panel.queryByText(sync)).toBeNull();
+});
+
+it.each([
+  ['zh-CN', '请重新连接', '若电脑已锁屏', '锁屏控制', /当前已锁屏|未开启|需重新授权/],
+  ['en', 'Try reconnecting', 'If the computer is locked', 'Lock screen control', /is locked and|not enabled|needs to be re-authorized/i],
+] as const)('gives conditional Windows lock advice after connecting without privacy (%s)', async (locale, retry, condition, setting, diagnosis) => {
+  const base = await renderWindowsViewer(locale);
+  act(() => lifecycle.update?.({ ...base, privacyStartUnsupported: true }));
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteDesktop.connectWithoutPrivacy') }));
+  expect(lifecycle.preference).toHaveBeenCalledWith({ privacyScreen: false });
+  act(() => lifecycle.update?.({
+    ...base,
+    preferences: { ...base.preferences, privacyScreen: false },
+    error: remoteDesktopFailureKey('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED'),
+  }));
+  const message = document.querySelector('.remote-viewer-connection')!.textContent;
+  expect(message).toContain(retry);
+  expect(message).toContain(condition);
+  expect(message).toContain(setting);
+  expect(message).not.toMatch(diagnosis);
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteDesktop.connect') }));
+  expect(lifecycle.retry).toHaveBeenCalledOnce();
+});
+
+it('explains Windows pre-connect privacy unsupported reason and on-site visibility risk without relaxing protection', async () => {
+  const base = await renderWindowsViewer('zh-CN');
   act(() => lifecycle.update?.({ ...base, privacyStartUnsupported: true }));
   const unsupportedPanel = document.querySelector('.remote-viewer-connection')!;
   expect(unsupportedPanel.textContent).toContain(i18n.t('remoteDesktop.privacyStartUnsupported'));

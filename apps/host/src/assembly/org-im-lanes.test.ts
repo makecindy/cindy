@@ -26,7 +26,7 @@ async function fixture(t: TestContext) {
     agents: [], deviceInfo: () => ({ deviceId: 'synthetic-device', deviceName: 'fixture' }),
     getAuthToken: async () => null, refreshAuthToken: async () => false, getTelegramUrl: () => '',
   });
-  const bridge = createOfficialConnectionProjection(runtime, profile, assertOwner, () => state.hold);
+  const bridge = createOfficialConnectionProjection(Object.assign(runtime, { async setProjectRemoved() {} }), profile, assertOwner, () => state.hold);
   t.after(async () => {
     setOrgImLaneSource('wecom', null);
     setOrgImLaneSource('dingtalk', null);
