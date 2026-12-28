@@ -277,6 +277,7 @@ describe('baseRefreshCore git integration', () => {
 
   it('aborts before git fast-forward when account write guard fails mid-refresh', async () => {
     const f = await createWorktreeFixture();
+    const v2Commit = await f.advanceRemote('README.md', 'v2\n', 'remote update');
     let allowWrites = true;
     const assertWriteAllowed = vi.fn(() => {
       if (!allowWrites) {
@@ -292,7 +293,7 @@ describe('baseRefreshCore git integration', () => {
       refreshWorktreeBaseForSession('sess-1', { ...f.ports, assertWriteAllowed, isTurnRunning }),
     ).rejects.toThrow('account boundary changed');
 
-    expect(await runGit(f.baseRepo, ['rev-parse', 'refs/remotes/origin/main'])).toBe(f.v2Commit);
+    expect(await runGit(f.baseRepo, ['rev-parse', 'refs/remotes/origin/main'])).toBe(v2Commit);
     expect(await runGit(f.wtDir, ['rev-parse', 'HEAD'])).toBe(f.v1Commit);
     expect(f.getStored()?.baseStale?.code).toBe('network');
   });
