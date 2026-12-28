@@ -22,7 +22,6 @@ import {
 import {
   buildImDefaultRouteRecord,
   parseImDefaultRouteRecord,
-  serializeImDefaultRouteRecord,
 } from './channelDefaultRoute';
 import { captureChannelAccount, openChannelSession } from './openChannelSession';
 import { getModelGroupStartBridge } from '../../model-groups/startBridge.js';
@@ -671,33 +670,23 @@ export async function switchSessionWorkingDir(
   workingDir: string,
   workspaceKind: 'project' | 'dialogue',
 ): Promise<void> {
-  const db = getDbClient().drizzle;
-  const existing = (await db
-    .select({ imDefaultRoute: sessions.imDefaultRoute })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1))[0];
-  const parsedRoute = parseImDefaultRouteRecord(existing?.imDefaultRoute);
-  let nextRouteUpdate: { imDefaultRoute: string } | undefined;
-  if (parsedRoute?.laneWorkingDir) {
-    const rest = { ...parsedRoute };
-    delete rest.laneWorkingDir;
-    nextRouteUpdate = { imDefaultRoute: serializeImDefaultRouteRecord(rest) };
-  }
-  await db
-    .update(sessions)
-    .set({
-      workingDir,
-      workspaceKind,
-      ...nextRouteUpdate,
-      sdkSessionId: null,
-      clearedAt: Date.now(),
-      updatedAt: Date.now(),
-      listPreview: null,
-      listPreviewRole: null,
-      listMessageCount: null,
-    })
-    .where(eq(sessions.id, sessionId));
+  await withSessionRouteLock(sessionId, async () => {
+    const db = getDbClient().drizzle;
+    await db
+      .update(sessions)
+      .set({
+        workingDir,
+        workspaceKind,
+        imDefaultRoute: sql`CASE WHEN json_valid(${sessions.imDefaultRoute}) AND json_type(${sessions.imDefaultRoute}) = 'object' THEN json_remove(${sessions.imDefaultRoute}, '$.laneWorkingDir') ELSE ${sessions.imDefaultRoute} END`,
+        sdkSessionId: null,
+        clearedAt: Date.now(),
+        updatedAt: Date.now(),
+        listPreview: null,
+        listPreviewRole: null,
+        listMessageCount: null,
+      })
+      .where(eq(sessions.id, sessionId));
+  });
   readImRuntimePorts().sessionCreated(sessionId);
 }
 

@@ -677,4 +677,95 @@ describe('createFreshSession 按配置切换目录并保留 /project 临时项�
     });
     expect(await kindOf(reset.current.id)).toBe('dialogue');
   });
+
+  it('switchSessionWorkingDir 与默认路由同步并发时不覆盖新路由且串行移除 laneWorkingDir', async () => {
+    const { buildImDefaultRouteRecord, parseImDefaultRouteRecord } = await import('../channelDefaultRoute');
+    const { setSessionRouteLockImplementation } = await import('../../../localDb/sessionRouteLock');
+    const { withSendToSessionLock } = await import('../../../maker-ipc/sendToSessionLock');
+    const routeA = { agentKind: 'claude-code' as const, model: 'claude-opus-4-8', providerId: null, effort: 'high' };
+    const routeB = { agentKind: 'codex' as const, model: 'gpt-6.2-sol', providerId: 'openai', effort: 'low' };
+    const created = await repo().createSession('bot1', 'u1');
+    const recordA = buildImDefaultRouteRecord('fp-a', routeA, undefined, { laneWorkingDir: true });
+    const recordB = buildImDefaultRouteRecord('fp-b', routeB, undefined, { laneWorkingDir: true });
+    await db.update(sessions).set({ imDefaultRoute: recordA }).where(eq(sessions.id, created.id));
+
+    const origSelect = db.select.bind(db);
+    let concurrentWriteApplied = false;
+    const selectSpy = vi.spyOn(db, 'select').mockImplementation((...args: Parameters<typeof db.select>) => {
+      const builder = origSelect(...args);
+      const origFrom = builder.from.bind(builder);
+      builder.from = ((...fromArgs: Parameters<typeof builder.from>) => {
+        const fromBuilder = origFrom(...fromArgs);
+        const origWhere = fromBuilder.where.bind(fromBuilder);
+        fromBuilder.where = ((...whereArgs: Parameters<typeof fromBuilder.where>) => {
+          const whereBuilder = origWhere(...whereArgs);
+          const origLimit = whereBuilder.limit.bind(whereBuilder);
+          whereBuilder.limit = ((...limitArgs: Parameters<typeof whereBuilder.limit>) => {
+            const result = origLimit(...limitArgs);
+            return result.then(async (rows: unknown) => {
+              if (!concurrentWriteApplied) {
+                concurrentWriteApplied = true;
+                await db.update(sessions).set({ imDefaultRoute: recordB }).where(eq(sessions.id, created.id));
+              }
+              return rows;
+            }) as ReturnType<typeof whereBuilder.limit>;
+          }) as typeof whereBuilder.limit;
+          return whereBuilder;
+        }) as typeof fromBuilder.where;
+        return fromBuilder;
+      }) as typeof builder.from;
+      return builder;
+    });
+
+    let selectCallCount = 0;
+    try {
+      await switchSessionWorkingDir(created.id, PROJECT_DIR_B, 'project');
+    } finally {
+      selectCallCount = selectSpy.mock.calls.length;
+      selectSpy.mockRestore();
+    }
+
+    const afterRaceRow = (await db.select({ imDefaultRoute: sessions.imDefaultRoute }).from(sessions).where(eq(sessions.id, created.id)))[0]!;
+    expect(selectCallCount).toBe(0);
+    expect(parseImDefaultRouteRecord(afterRaceRow.imDefaultRoute)).toEqual({
+      v: 1,
+      fp: concurrentWriteApplied ? 'fp-b' : 'fp-a',
+      route: concurrentWriteApplied ? routeB : routeA,
+    });
+
+    await db.update(sessions).set({ imDefaultRoute: recordA }).where(eq(sessions.id, created.id));
+    setSessionRouteLockImplementation(withSendToSessionLock);
+    try {
+      let releaseSync!: () => void;
+      const syncEntered = new Promise<void>((resolve) => {
+        void withSendToSessionLock(created.id, async () => {
+          resolve();
+          await new Promise<void>((done) => {
+            releaseSync = done;
+          });
+          await db.update(sessions).set({ imDefaultRoute: recordB }).where(eq(sessions.id, created.id));
+        });
+      });
+      await syncEntered;
+      const switching = switchSessionWorkingDir(created.id, PROJECT_DIR, 'project');
+      await Promise.resolve();
+      await Promise.resolve();
+      releaseSync();
+      await switching;
+    } finally {
+      setSessionRouteLockImplementation(null);
+    }
+
+    const afterSerializedRow = (await db.select({ imDefaultRoute: sessions.imDefaultRoute }).from(sessions).where(eq(sessions.id, created.id)))[0]!;
+    expect(parseImDefaultRouteRecord(afterSerializedRow.imDefaultRoute)).toEqual({
+      v: 1,
+      fp: 'fp-b',
+      route: routeB,
+    });
+
+    await db.update(sessions).set({ imDefaultRoute: 'not-json' }).where(eq(sessions.id, created.id));
+    await switchSessionWorkingDir(created.id, MANAGED_DIR, 'dialogue');
+    const invalidJsonRow = (await db.select({ imDefaultRoute: sessions.imDefaultRoute }).from(sessions).where(eq(sessions.id, created.id)))[0]!;
+    expect(invalidJsonRow.imDefaultRoute).toBe('not-json');
+  });
 });
