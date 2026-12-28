@@ -52,6 +52,7 @@ vi.mock('../filePathPolicy', () => ({
 }));
 
 vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+vi.spyOn(process, 'cwd').mockReturnValue('D:\\app');
 
 const { protocol } = await import('electron');
 const { resolveWorkspacePath, resolveWorkspacePathBatch, _clearResolveCache } = await import('../pathResolver');
@@ -173,10 +174,48 @@ describe('Windows network shares while a message is displayed', () => {
     expect(touched).toEqual([`realpath ${expected.replace(/\//g, '\\')}`]);
   });
 
-  it('keeps an encoded tab as part of a local path', async () => {
-    await load('xdt-file://local/?path=/%09/nas/share/a.png');
-    expect(touched).toHaveLength(1);
-    expect(touched[0]).not.toContain('\\\\');
+  describe.each([['tab', '\t'], ['line feed', '\n'], ['carriage return', '\r']])('with a %s in the address', (_name, char) => {
+    const encoded = encodeURIComponent(char);
+
+    it.each([
+      `/${char}/nas/share/a.EXT`,
+      `${char}//nas/share/a.EXT`,
+      `/${char}${char}/nas/share/a.EXT`,
+      `//${char}nas/sh${char}are/a.EXT`,
+      `\\${char}\\nas\\share\\a.EXT`,
+      `/%2${char}Fnas/share/a.EXT`,
+      `/${char}/?/UNC/nas/share/a.EXT`,
+    ])('never touches %j once the character is dropped', async (spelling) => {
+      for (const [scheme, ext] of [['xdt-file', 'png'], ['xdt-file', 'mp4'], ['xdt-audio', 'mp3']]) {
+        const target = spelling.replace('EXT', ext!);
+        for (const url of [
+          `${scheme}://local/?path=${target}`,
+          `${scheme}://local/?pa${char}th=${target}&${NETWORK_FILE_KEY_PARAM}=guess`,
+        ]) {
+          expect((await load(url)).status).toBe(403);
+        }
+      }
+      expect(touched).toEqual([]);
+    });
+
+    it('never takes a path without a drive for a share when the character is encoded', async () => {
+      expect((await load(`xdt-file://local/?path=/${encoded}/nas/share/a.png`)).status).toBe(403);
+      expect(touched).toEqual([]);
+      await load(`xdt-audio://local/?path=/${encoded}/nas/share/a.mp3`);
+      expect(touched).toEqual([`realpath D:\\${char}\\nas\\share\\a.mp3`]);
+    });
+
+    it('keeps an encoded character as part of a local path', async () => {
+      await load(`xdt-file://local/?path=C:/${encoded}/nas/share/a.png`);
+      expect(touched).toEqual([`realpath C:\\${char}\\nas\\share\\a.png`]);
+    });
+
+    it('never reads a share when message links are checked', async () => {
+      await resolveWorkspacePathBatch([
+        `/${char}/nas/share/a.txt`, `/${encoded}/nas/share/a.txt`, `${char}//nas/share/a.txt`, `//${char}nas/share/a.txt`,
+      ], 'C:\\proj');
+      expect(touched.filter((entry) => / (?:[\\/]{2}|[\\/]\?\?[\\/])/.test(entry))).toEqual([]);
+    });
   });
 
   it('keeps the key out of logged page errors', async () => {
