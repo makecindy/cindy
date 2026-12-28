@@ -490,7 +490,7 @@ export function ErrorBanner({
   const isAttachmentAccessDenied = remoteErrorCode === 'DEVICE_LINK_MEDIA_ACCESS_DENIED';
   const remoteErrorKey = (isRemoteResumeRejected ? 'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE' : null)
     ?? (isMemberTokenLimitPaused(error) ? 'providerShare.memberTokenLimit.paused' : null)
-    ?? (isMemberBudgetPaused(error) ? 'providerShare.memberBudget.paused' : null) ?? remoteAgentLimitErrorKey(error) ?? chatRemoteErrorGuidanceKey(remoteErrorCode, sessionSource);
+    ?? (isMemberBudgetPaused(error) ? 'providerShare.memberBudget.paused' : null) ?? remoteAgentLimitErrorKey(error) ?? chatRemoteErrorGuidanceKey(remoteErrorCode, sessionSource, error);
   const remoteGuidance = localizeUnavailableModelGroup(error, t)
     ?? (remoteErrorKey && i18n.exists(remoteErrorKey) ? t(remoteErrorKey) : undefined);
   const terminalRateLimitRetryProgress = isRecoverable ? parseTerminalRateLimitRetryProgress(error, errorReason) : null;
