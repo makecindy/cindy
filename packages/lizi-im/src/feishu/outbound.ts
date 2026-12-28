@@ -1004,11 +1004,13 @@ async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean
 
 async function withSendTarget<T>(
   userId: string,
-  opts: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin } | undefined,
+  opts: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin; replyToMessageId?: string } | undefined,
   send: (target: SendTarget) => Promise<T>,
 ): Promise<T> {
   return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, async () => {
-    const target = await requireSendTarget(userId, opts);
+    const pin = opts?.replyToMessageId && !opts.threadTs && !opts.replyTo
+      ? claimGroupReplyAnchor(userId, opts.replyToMessageId) : null;
+    const target = await requireSendTarget(userId, pin ? { ...opts, replyTo: pin } : opts);
     ensureClient();
     return send(target);
   });
@@ -1059,13 +1061,8 @@ function ensureClient(): Lark.Client {
   return client;
 }
 
-function groupReplyTarget(userId: string, opts?: { threadTs?: string; replyToMessageId?: string }) {
-  const pin = opts?.replyToMessageId && !opts.threadTs ? claimGroupReplyAnchor(userId, opts.replyToMessageId) : null;
-  return pin ? { ...opts, replyTo: pin } : opts;
-}
-
 export async function sendText(userId: string, text: string, opts?: { threadTs?: string; replyToMessageId?: string }): Promise<{ messageId: string }> {
-  return withSendTarget(userId, groupReplyTarget(userId, opts), (target) => createMessage(target, 'text', JSON.stringify({ text })));
+  return withSendTarget(userId, opts, (target) => createMessage(target, 'text', JSON.stringify({ text })));
 }
 
 export interface FeishuProactiveTextOptions {
@@ -1397,7 +1394,7 @@ export async function sendInteractive(
   }
   const epoch = S().accountEpoch;
   const card = buildInteractiveCardV1(spec);
-  const result = await withSendTarget(userId, groupReplyTarget(userId, opts), (target) => createMessage(
+  const result = await withSendTarget(userId, opts, (target) => createMessage(
     target,
     'interactive',
     JSON.stringify(card),
