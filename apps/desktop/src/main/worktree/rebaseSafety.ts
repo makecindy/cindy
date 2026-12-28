@@ -1,15 +1,12 @@
-import { createHash } from 'node:crypto';
 import path from 'node:path';
-import type { Dirent, Stats } from 'node:fs';
-import { lstat, opendir, readFile, readlink } from 'node:fs/promises';
+import type { BigIntStats, Dirent } from 'node:fs';
+import { lstat, opendir } from 'node:fs/promises';
 
 type GitRead = (...args: string[]) => Promise<string>;
 
 const MAX_CANDIDATE_PATHS = 200;
 
-const split = (paths: string) => paths.split('\0').filter(Boolean);
-
-function checkRebaseNode(node: Stats | Dirent): void {
+function checkRebaseNode(node: BigIntStats | Dirent): void {
   if (!node.isFile() && !node.isDirectory() && !node.isSymbolicLink()) throw new Error('Unsafe rebase path');
 }
 
@@ -21,7 +18,7 @@ async function occupiedPath(checkoutPath: string, file: string, contents: string
     const location = path.join(checkoutPath, current);
     let stat;
     try {
-      stat = await lstat(location);
+      stat = await lstat(location, { bigint: true });
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT' || code === 'ENOTDIR') return link;
@@ -34,53 +31,27 @@ async function occupiedPath(checkoutPath: string, file: string, contents: string
         if (!entry.isDirectory()) contents.push(path.relative(checkoutPath, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'));
       }
     }
-    if (current === file && stat.isSymbolicLink()) contents.push(current);
+    if (!stat.isDirectory() && (stat.isSymbolicLink() ? current === file : !link)) contents.push(current);
     if (current !== file && stat.isSymbolicLink()) link ??= current;
     else if (current === file || !stat.isDirectory()) return link ?? current;
   }
   return link;
 }
 
-async function matchesIndex(location: string, link: boolean, objectId: string): Promise<boolean> {
-  const content = link ? Buffer.from(await readlink(location)) : await readFile(location);
-  const normalized = Buffer.from(content.toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
-  return [content, normalized].some(bytes =>
-    createHash(objectId.length === 64 ? 'sha256' : 'sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') === objectId);
-}
-
-async function isDeleted(checkoutPath: string, file: string): Promise<boolean> {
-  for (let parent = path.posix.dirname(file); parent !== '.'; parent = path.posix.dirname(parent)) {
-    try {
-      return (await lstat(path.join(checkoutPath, parent))).isDirectory();
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
+function replayedPaths(rawLog: string, hidden: Set<string>): string[] | null {
+  const kindOf = (mode: string) => (mode === '000000' || mode === '160000' ? mode : 'file');
+  const newest = new Map<string, string>();
+  const replayed = new Set<string>();
+  const fields = rawLog.split('\0').filter(Boolean);
+  for (let i = 0; i < fields.length; i += 2) {
+    const kind = kindOf(fields[i].split(' ')[1]);
+    const file = fields[i + 1];
+    if (hidden.has(file)) return null;
+    const last = newest.get(file);
+    if (last === undefined) newest.set(file, kind);
+    else if (last !== 'file' && kind !== last && kind !== '000000') replayed.add(file);
   }
-  return true;
-}
-
-async function hasHiddenEdits(checkoutPath: string, git: GitRead): Promise<boolean> {
-  const hidden = split(await git('ls-files', '-v', '--stage', '-z')).filter(entry => /^[a-rt-z] /.test(entry));
-  let compared = 0;
-  for (const entry of hidden) {
-    const [, mode, objectId] = entry.split(' ');
-    if (mode === '160000') continue;
-    if (entry.includes('\uFFFD')) return true;
-    const file = entry.slice(entry.indexOf('\t') + 1);
-    const location = path.join(checkoutPath, file);
-    let stat;
-    try {
-      stat = await lstat(location);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      if (await isDeleted(checkoutPath, file)) continue;
-      return true;
-    }
-    checkRebaseNode(stat);
-    if (stat.isDirectory() || ++compared > MAX_CANDIDATE_PATHS) return true;
-    if (!(await matchesIndex(location, stat.isSymbolicLink(), objectId))) return true;
-  }
-  return false;
+  return [...replayed];
 }
 
 export async function isSafeAutomaticRebase(
@@ -94,16 +65,36 @@ export async function isSafeAutomaticRebase(
     if (!base) return false;
     if ((await git('rev-list', '--min-parents=2', `${base}..${localRef}`)).trim()) return false;
     const addedSince = (ref: string) =>
-      git('diff', '--no-renames', '--diff-filter=A', '--name-only', '-z', ref, remoteRef);
-    const [remoteAdditions, absentLocally, hiddenEdits] = await Promise.all([
+      git('diff', '--no-renames', '--diff-filter=AT', '--name-only', '-z', ref, remoteRef);
+    const [remoteAdditions, absentLocally, indexFlags, localLog] = await Promise.all([
       addedSince(base),
       addedSince(localRef),
-      hasHiddenEdits(checkoutPath, git),
+      git('ls-files', '-v', '-z'),
+      git('log', '-z', '--format=', '--raw', '--no-abbrev', '--no-renames', '--no-show-signature',
+        '--ignore-submodules=none', `${base}..${localRef}`),
     ]);
-    if (hiddenEdits) return false;
+    if (/(?:^|\0)[a-rt-z] /.test(indexFlags)) return false;
+    const split = (paths: string) => paths.split('\0').filter(Boolean);
+    const index = split(indexFlags);
+    const hidden = new Set(index.filter(entry => /^s /i.test(entry)).map(entry => entry.slice(2)));
+    const replayed = replayedPaths(localLog, hidden);
+    if (!replayed) return false;
+    if (hidden.size > 0) {
+      const upstream = await git('diff', '--no-renames', '--name-only', '-z', base, remoteRef);
+      const affected = split(upstream).filter(file => hidden.has(file));
+      for (const file of affected) {
+        if (file.includes('\uFFFD')) return false;
+        try {
+          await lstat(path.join(checkoutPath, file), { bigint: true });
+          return false;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      }
+    }
     const added = split(remoteAdditions);
     if (added.length > MAX_CANDIDATE_PATHS) return false;
-    const candidates = [...new Set([...added, ...split(absentLocally)])];
+    const candidates = [...new Set([...added, ...split(absentLocally), ...replayed])];
     const contents: string[] = [];
     const occupied = await Promise.all(candidates.map(file => occupiedPath(checkoutPath, file, contents)));
     const existing = [...new Set(occupied.filter((file): file is string => file !== null))];
@@ -120,8 +111,16 @@ export async function isSafeAutomaticRebase(
     );
     if (untracked.length > 0) return false;
     if (contents.length === 0) return true;
-    const tracked = new Set((await git('ls-files', '-z', '--', ...existing.map(file => `:(literal)${file}`))).split('\0'));
-    return contents.every(file => tracked.has(file));
+    const listed = index.map(entry => entry.slice(2));
+    const tracked = new Set(listed);
+    const spellings = new Map(listed.map(file => [file.toLowerCase(), file]));
+    const entryId = (file: string) =>
+      lstat(path.join(checkoutPath, file), { bigint: true }).then(stat => `${stat.dev}:${stat.ino}`);
+    for (const file of contents) {
+      const spelling = tracked.has(file) ? file : spellings.get(file.toLowerCase());
+      if (!spelling || (spelling !== file && (await entryId(spelling)) !== (await entryId(file)))) return false;
+    }
+    return true;
   } catch {
     return false;
   }

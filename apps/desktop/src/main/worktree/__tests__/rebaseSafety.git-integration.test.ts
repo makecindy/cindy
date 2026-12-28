@@ -201,68 +201,66 @@ it.runIf(process.platform === 'win32').for([
 );
 
 it.for([
-  { name: 'an edit to a file changed upstream', remote: 'config.json', safe: false },
-  { name: 'an edit neither side can reach', safe: false },
-  { name: 'an unedited file changed upstream', remote: 'config.json', disk: 'base\n', safe: true },
-  { name: 'an unedited file with CRLF line endings', remote: 'config.json', disk: 'base\r\n', safe: true },
-  { name: 'a file missing from disk', remote: 'config.json', disk: null, safe: true },
-].flatMap(scenario => ['assume-unchanged', 'skip-worktree'].map(flag => ({ ...scenario, flag }))))(
-  'automatic rebase with $flag hiding $name',
-  async ({ remote, disk, safe, flag }) => {
+  { name: 'an edit to a file changed upstream', remote: 'config.json' },
+  { name: 'an edit neither side can reach' },
+  { name: 'a carriage return added to a binary', attributes: 'config.json -text', disk: 'base\r\n' },
+  { name: 'a line ending Git would convert', attributes: 'config.json text eol=crlf', disk: 'base\r\n' },
+  { name: 'an edit a filter would undo', attributes: 'config.json filter=hide' },
+  { name: 'a file replaced by a link to the same bytes', link: 'disk', content: 'shared', disk: 'shared' },
+  { name: 'a link replaced by a file with the same bytes', link: 'index', content: 'shared', disk: 'shared' },
+  { name: 'a changed executable bit', disk: 'base\n', executable: true },
+  { name: 'an unedited file', disk: 'base\n' },
+  { name: 'a deleted file', disk: null },
+  { name: 'an edit to a file local commits removed and restored', replayed: true },
+].flatMap(scenario => ['assume-unchanged', 'skip-worktree', 'both'].map(flag => ({ ...scenario, flag }))))(
+  'automatic rebase with $flag on $name',
+  async ({ remote, attributes, content = 'base\n', disk = 'private\n', link, executable, replayed, flag }, { skip }) => {
+    if (executable && process.platform === 'win32') skip('requires POSIX file modes');
     const { cwd, git, file, add } = repository();
+    const linkTo = (target: string) => {
+      try {
+        fs.symlinkSync(target, file('config.json'), 'file');
+      } catch (error) {
+        if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') skip('requires permission to create symlinks');
+        throw error;
+      }
+    };
     try {
       git('init', '-q', '-b', 'local');
       git('config', 'core.autocrlf', 'false');
+      git('config', 'filter.hide.clean', 'echo base');
       add('.gitignore', 'config.json\n');
-      add('config.json', 'base\n');
+      if (attributes) add('.gitattributes', attributes + '\n');
+      if (link === 'index') {
+        linkTo(content);
+        git('add', '-f', 'config.json');
+      } else {
+        add('config.json', content);
+      }
       git('commit', '-qm', 'base');
       git('switch', '-qc', 'upstream');
       add(remote ?? 'remote.txt', 'changed\n');
       git('commit', '-qm', 'upstream change');
       git('switch', '-q', 'local');
       add('local.txt', 'changed\n');
+      if (replayed) git('rm', '-q', '--cached', 'config.json');
       git('commit', '-qm', 'local change');
-      git('update-index', `--${flag}`, 'config.json');
-      if (disk === null) fs.unlinkSync(file('config.json'));
-      else fs.writeFileSync(file('config.json'), disk ?? 'private\n');
+      if (replayed) {
+        git('add', '-f', 'config.json');
+        git('commit', '-qm', 'restore');
+      }
+      for (const mark of flag === 'both' ? ['assume-unchanged', 'skip-worktree'] : [flag]) git('update-index', `--${mark}`, 'config.json');
+      fs.unlinkSync(file('config.json'));
+      if (link === 'disk') linkTo(disk!);
+      else if (disk !== null) fs.writeFileSync(file('config.json'), disk, { mode: executable ? 0o755 : 0o644 });
       expect(git('status', '--porcelain')).toBe('');
       const allowed = await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => git(...args));
-      expect(allowed).toBe(safe || flag === 'skip-worktree');
+      expect(allowed).toBe(flag !== 'assume-unchanged' && !replayed && !remote);
     } finally {
       fs.rmSync(cwd, { recursive: true, force: true });
     }
   },
 );
-
-it.for([
-  { name: 'its directory replaced by a file', replaced: 'conf/app', safe: false },
-  { name: 'a higher directory replaced by a file', replaced: 'conf', safe: false },
-  { name: 'its directory deleted', removed: 'conf/app', safe: true },
-  { name: 'every directory above it deleted', removed: 'conf', safe: true },
-])('automatic rebase with an assume-unchanged file and $name', async ({ replaced, removed, safe }) => {
-  const { cwd, git, file, add } = repository();
-  try {
-    git('init', '-q', '-b', 'local');
-    add('.gitignore', 'conf\n');
-    fs.mkdirSync(file('conf/app'), { recursive: true });
-    add('conf/app/config.json', 'base\n');
-    git('commit', '-qm', 'base');
-    git('switch', '-qc', 'upstream');
-    add('remote.txt', 'changed\n');
-    git('commit', '-qm', 'upstream change');
-    git('switch', '-q', 'local');
-    add('local.txt', 'changed\n');
-    git('commit', '-qm', 'local change');
-    git('update-index', '--assume-unchanged', 'conf/app/config.json');
-    fs.rmSync(file((replaced ?? removed)!), { recursive: true });
-    if (replaced) fs.writeFileSync(file(replaced), 'private\n');
-    expect(git('status', '--porcelain')).toBe('');
-    const allowed = await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => git(...args));
-    expect(allowed).toBe(safe);
-  } finally {
-    fs.rmSync(cwd, { recursive: true, force: true });
-  }
-});
 
 it('stops automatic rebase when an edited assume-unchanged file has a non-UTF-8 name', async ({ skip }) => {
   const { cwd, git, file, add } = repository();
@@ -291,6 +289,345 @@ it('stops automatic rebase when an edited assume-unchanged file has a non-UTF-8 
     expect(git('status', '--porcelain')).toBe('');
     const allowed = await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => git(...args));
     expect(allowed).toBe(false);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform !== 'linux')('stops rebase for a non-UTF-8 skip-worktree path deleted upstream in a sparse checkout', async () => {
+  const { cwd, git, file, add } = repository();
+  try {
+    const name = Buffer.concat([Buffer.from('private-'), Buffer.from([0xff]), Buffer.from('.conf')]);
+    const location = Buffer.concat([Buffer.from(file('') + path.sep), name]);
+    git('init', '-q', '-b', 'local');
+    fs.writeFileSync(location, 'shared\n');
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    git('switch', '-qc', 'upstream');
+    git('rm', '--', 'private-*');
+    add('other.txt', 'upstream\n');
+    git('commit', '-qm', 'delete private config');
+    git('switch', '-q', 'local');
+    add('local.txt', 'local\n');
+    git('commit', '-qm', 'local change');
+    git('config', 'core.sparseCheckout', 'true');
+    git('config', 'sparse.expectFilesOutsideOfPatterns', 'true');
+    fs.writeFileSync(file('.git/info/sparse-checkout'), '/*\n!/private-*\n');
+    git('read-tree', '-mu', 'HEAD');
+    expect(fs.existsSync(location)).toBe(false);
+    execFileSync('git', ['update-index', '--skip-worktree', '-z', '--stdin'], {
+      cwd, input: Buffer.concat([name, Buffer.from([0])]),
+    });
+    fs.writeFileSync(location, 'private\n');
+    expect(git('ls-files', '-v', '-z')).toContain('S private-\uFFFD.conf\0');
+
+    const allowed = await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => git(...args));
+
+    expect(allowed).toBe(false);
+    expect(fs.readFileSync(location, 'utf8')).toBe('private\n');
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+async function syncAndCheck(repo: ReturnType<typeof repository>, kept: string, blocked = true) {
+  const { cwd, git, file } = repo;
+  const allowed = await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => git(...args));
+  if (allowed) {
+    try {
+      git('rebase', '--no-autostash', 'upstream');
+    } catch {
+      git('rebase', '--abort');
+    }
+  }
+  expect(fs.existsSync(file(kept)) && fs.readFileSync(file(kept), 'utf8')).toBe('private');
+  expect(allowed).toBe(!blocked);
+}
+
+function writeFile(file: string, content: string) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+}
+
+type ReplayCase = {
+  name: string; added: string; disk: string; pattern: string;
+  renamed?: string; rule?: 'upstream' | 'info' | 'global'; forked?: boolean;
+};
+
+it.for<ReplayCase>([
+  { name: 'a rule in the fork-point .gitignore', added: 'secret', disk: 'secret', pattern: '/secret' },
+  { name: 'a rule added upstream', added: 'secret', disk: 'secret', pattern: '/secret', rule: 'upstream' },
+  { name: 'a rule in info/exclude', added: '.env', disk: '.env', pattern: '.env', rule: 'info' },
+  { name: 'a rule in core.excludesFile', added: 'secret', disk: 'secret', pattern: '/secret', rule: 'global' },
+  { name: 'a file in a subdirectory', added: 'conf/secret', disk: 'conf/secret', pattern: '/conf/' },
+  { name: 'a file renamed before removal', added: 'first', renamed: 'second', disk: 'second', pattern: '/second' },
+  { name: 'a directory replayed over a file', added: 'a/file', disk: 'a', pattern: '/a' },
+  { name: 'a file replayed over a directory', added: 'a', disk: 'a/secret', pattern: 'a/' },
+  { name: 'a file replayed over Git metadata', added: 'a', disk: 'a/.git/objects/aa/object', pattern: 'unrelated' },
+  { name: 'a file replayed over nested Git metadata', added: 'a', disk: 'a/b/.git/config', pattern: 'a' },
+  { name: 'a file modified before removal, already deleted upstream', added: 'secret', disk: 'secret', pattern: '/secret', forked: true },
+  { name: 'a name with spaces and non-ASCII text', added: 'my 密钥', disk: 'my 密钥', pattern: 'my*' },
+])('keeps local content where a local commit is replayed: $name', async ({ added, disk, pattern, renamed, rule, forked }) => {
+  const repo = repository();
+  const { cwd, git, file } = repo;
+  const write = (name: string, content: string) => {
+    writeFile(file(name), content);
+    git('add', '-f', '--', name);
+  };
+  try {
+    git('init', '-q', '-b', 'local');
+    write('.gitignore', rule ? '*.unused\n' : `${pattern}\n`);
+    if (forked) write(added, 'base');
+    git('commit', '-qm', 'base');
+    git('switch', '-qc', 'upstream');
+    if (rule === 'upstream') write('.gitignore', `${pattern}\n`);
+    if (forked) git('rm', '-q', '--', added);
+    write('upstream.txt', 'upstream');
+    git('commit', '-qm', 'upstream');
+    git('switch', '-q', 'local');
+    write(added, 'committed');
+    git('commit', '-qm', 'local write');
+    if (renamed) {
+      git('mv', '--', added, renamed);
+      git('commit', '-qm', 'local rename');
+    }
+    git('rm', '-qr', '--', renamed ?? added);
+    git('commit', '-qm', 'local removal');
+    if (rule === 'info') fs.writeFileSync(file('.git/info/exclude'), `${pattern}\n`);
+    if (rule === 'global') {
+      fs.writeFileSync(file('.git/global-ignore'), `${pattern}\n`);
+      git('config', 'core.excludesFile', file('.git/global-ignore'));
+    }
+    writeFile(file(disk), 'private');
+    await syncAndCheck(repo, disk);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it.for([
+  { name: 'upstream replaces it with a file', upstream: 'sub', kept: 'sub/secret', blocked: true },
+  { name: 'upstream replaces it with a directory', upstream: 'sub/secret', kept: 'sub/secret', blocked: true },
+  { name: 'it replaced a file committed locally', local: 'sub', kept: 'sub/secret', blocked: true },
+  { name: 'only its commit changes locally', kept: 'sub/secret', blocked: false },
+])('automatic rebase with an ignored file in a submodule when $name', async ({ upstream, local, kept, blocked }) => {
+  const repo = repository();
+  const { cwd, git, file } = repo;
+  const write = (name: string, content: string) => {
+    writeFile(file(name), content);
+    git('add', '-f', '--', name);
+  };
+  const submodule = (message: string) => {
+    if (!fs.existsSync(file('sub/.git'))) git('init', '-q', 'sub');
+    git('-C', 'sub', 'commit', '-q', '--allow-empty', '-m', message);
+    git('add', '-f', 'sub');
+    git('commit', '-qm', message);
+  };
+  try {
+    git('init', '-q', '-b', 'local');
+    write('.gitignore', 'secret\n');
+    git('commit', '-qm', 'base');
+    if (!local) submodule('add submodule');
+    git('switch', '-qc', 'upstream');
+    if (upstream) {
+      git('rm', '-q', '--cached', 'sub');
+      fs.renameSync(file('sub'), file('.git/moved'));
+      write(upstream, 'upstream');
+    }
+    write('upstream.txt', 'upstream');
+    git('commit', '-qm', 'upstream');
+    if (upstream) fs.rmSync(file('sub'), { recursive: true });
+    git('switch', '-qf', 'local');
+    if (upstream) {
+      fs.rmSync(file('sub'), { recursive: true, force: true });
+      fs.renameSync(file('.git/moved'), file('sub'));
+    }
+    if (local) {
+      write(local, 'committed');
+      git('commit', '-qm', 'local file');
+      git('rm', '-q', '--', local);
+      git('commit', '-qm', 'local removal');
+      submodule('add submodule');
+    } else if (!upstream) {
+      submodule('update submodule');
+    } else {
+      write('local.txt', 'local');
+      git('commit', '-qm', 'local');
+    }
+    fs.writeFileSync(file(kept), 'private');
+    await syncAndCheck(repo, kept, blocked);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it.for([
+  { name: 'ASCII case', committed: '.env', disk: '.ENV' },
+  { name: 'non-ASCII case', committed: 'É.env', disk: 'é.env' },
+  { name: 'non-ASCII directory case', committed: 'É/a.env', disk: 'é/a.env' },
+].flatMap(names => ['upstream', 'local'].map(writer => ({ ...names, writer }))))(
+  'keeps an ignored file that differs only in $name from a path written by $writer',
+  async ({ committed, disk, writer }) => {
+    const repo = repository();
+    const { cwd, git, file } = repo;
+    const write = (name: string, content: string) => {
+      writeFile(file(name), content);
+      git('add', '-f', '--', name);
+    };
+    try {
+      git('init', '-q', '-b', 'local');
+      write('.gitignore', '*.env\n');
+      git('commit', '-qm', 'base');
+      git('switch', '-qc', 'upstream');
+      write(writer === 'upstream' ? committed : 'upstream.txt', 'upstream');
+      git('commit', '-qm', 'upstream');
+      git('switch', '-q', 'local');
+      write(writer === 'local' ? committed : 'local.txt', 'committed');
+      git('commit', '-qm', 'local write');
+      if (writer === 'local') {
+        git('rm', '-q', '--', committed);
+        git('commit', '-qm', 'local removal');
+      }
+      writeFile(file(disk), 'private');
+      await syncAndCheck(repo, disk, fs.existsSync(file(committed)));
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+it.for([
+  { name: 'file', tracked: '.env', disk: '.ENV' },
+  { name: 'directory in an empty submodule', tracked: 'SUB/secret', disk: 'sub/secret', submodule: 'sub' },
+])('keeps an ignored file when another spelling of its $name is tracked', async ({ tracked, disk, submodule }, { skip }) => {
+  const repo = repository();
+  const { cwd, git, file } = repo;
+  const write = (name: string, content: string) => {
+    writeFile(file(name), content);
+    git('add', '-f', '--', name);
+  };
+  try {
+    fs.writeFileSync(file('case-probe'), '');
+    if (fs.existsSync(file('CASE-PROBE'))) skip('requires a case-sensitive filesystem');
+    fs.unlinkSync(file('case-probe'));
+    git('init', '-q', '-b', 'local');
+    write('.gitignore', '.ENV\nsecret\n');
+    write(tracked, 'tracked');
+    git('commit', '-qm', 'base');
+    if (submodule) {
+      git('update-index', '--add', '--cacheinfo', `160000,${git('rev-parse', 'HEAD').trim()},${submodule}`);
+      git('commit', '-qm', 'add submodule');
+    }
+    git('switch', '-qc', 'upstream');
+    if (submodule) git('rm', '-q', '--cached', submodule);
+    write(submodule ?? 'upstream.txt', 'upstream');
+    git('commit', '-qm', 'upstream');
+    git('switch', '-qf', 'local');
+    write(submodule ? 'local.txt' : disk, 'committed');
+    git('commit', '-qm', 'local write');
+    if (!submodule) {
+      git('rm', '-q', '--', disk);
+      git('commit', '-qm', 'local removal');
+    }
+    writeFile(file(disk), 'private');
+    await syncAndCheck(repo, disk);
+    expect(fs.readFileSync(file(tracked), 'utf8')).toBe('tracked');
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+type Step = { put?: string[]; rm?: string[]; link?: string; sub?: string };
+
+it.for<{ name: string; base?: Step; upstream?: Step; local?: Step[] }>([
+  { name: 'nothing is left where a local file was removed', local: [{ put: ['a.env'] }, { rm: ['a.env'] }] },
+  { name: 'a removed file is tracked again', local: [{ put: ['a.env'] }, { rm: ['a.env'] }, { put: ['a.env'] }] },
+  { name: 'a removed file is tracked again in another case', local: [{ put: ['a.env'] }, { rm: ['a.env'] }, { put: ['A.env'] }] },
+  { name: 'a local file becomes a directory', local: [{ put: ['a'] }, { rm: ['a'] }, { put: ['a/b', 'a/c'] }] },
+  { name: 'both sides add the same non-ASCII file', upstream: { put: ['密钥.env'] }, local: [{ put: ['密钥.env'] }] },
+  { name: 'upstream changes only the case of a name', base: { put: ['Readme'] }, upstream: { rm: ['Readme'], put: ['README'] } },
+  { name: 'upstream turns a tracked file into a symlink', base: { put: ['a'] }, upstream: { link: 'a' } },
+  { name: 'upstream replaces an empty submodule directory', base: { sub: 'sub' }, upstream: { rm: ['sub'], put: ['sub'] } },
+])('keeps syncing when $name', async ({ base, upstream, local }) => {
+  const { cwd, git, file } = repository();
+  const step = ({ put = [], rm = [], link, sub }: Step) => {
+    for (const name of rm) git('rm', '-q', '--', name);
+    for (const name of put) {
+      writeFile(file(name), 'same');
+      git('add', '-f', '--', name);
+    }
+    const blob = git('rev-parse', 'HEAD:.gitignore').trim();
+    if (link) git('update-index', '--cacheinfo', `120000,${blob},${link}`);
+    if (sub) git('update-index', '--add', '--cacheinfo', `160000,${git('rev-parse', 'HEAD').trim()},${sub}`);
+    git('commit', '-q', '--allow-empty', '-m', 'step');
+    git('reset', '-q', '--hard');
+  };
+  try {
+    git('init', '-q', '-b', 'local');
+    git('config', 'core.symlinks', 'false');
+    fs.writeFileSync(file('.gitignore'), '*.env\n');
+    git('add', '.gitignore');
+    git('commit', '-qm', 'base');
+    if (base) step(base);
+    git('switch', '-qc', 'upstream');
+    step({ ...upstream, put: ['upstream.txt', ...(upstream?.put ?? [])] });
+    git('switch', '-q', 'local');
+    for (const change of local ?? [{ put: ['local.txt'] }]) step(change);
+    if (base?.sub) fs.mkdirSync(file(base.sub), { recursive: true });
+    expect(git('status', '--porcelain')).toBe('');
+    const tree = git('merge-tree', '--write-tree', 'HEAD', 'upstream').trim();
+    expect(await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => git(...args))).toBe(true);
+    git('rebase', '--no-autostash', 'upstream');
+    expect(git('rev-parse', 'HEAD^{tree}').trim()).toBe(tree);
+    expect(git('status', '--porcelain')).toBe('');
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it('keeps rebasing hundreds of ordinary local commits with one extra history read', async () => {
+  const { cwd, git, file } = repository();
+  try {
+    git('init', '-q', '-b', 'local');
+    const from = 'refs/heads/local';
+    const identity = 'Cindy Test <test@example.invalid> 1700000000 +0000';
+    const commit = (ref: string, changes: string, header = '', parent = '') =>
+      `commit ${ref}\n${header}committer ${identity}\ndata 0\n${parent}${changes}\n`;
+    const put = (name: string, content: string) => `M 100644 inline "${name}"\ndata ${content.length}\n${content}\n`;
+    let stream = commit(from, put('Readme.md', 'readme') + put('old.txt', 'old') + put('.gitignore', '*.env\n'), 'mark :1\n');
+    stream += commit('refs/heads/upstream', put('upstream.txt', 'upstream'), '', 'from :1\n');
+    stream += commit(from, 'R "Readme.md" "README.md"\nR "old.txt" "文档/new.txt"\n');
+    for (let index = 0; index < 300; index++) {
+      stream += commit(from, put(`added/${index}`, 'kept') + put('scratch', String(index)));
+      stream += commit(from, 'D "scratch"\n');
+      if (index < 250) stream += commit(from, `D "added/${index}"\n`) + commit(from, put(`added/${index}`, 'again'));
+    }
+    execFileSync('git', ['-c', 'core.ignorecase=false', 'fast-import', '--quiet'], { cwd, input: stream });
+    git('reset', '-q', '--hard');
+    writeFile(file('own.env'), 'private');
+    const calls: string[] = [];
+    expect(await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => {
+      calls.push(args.find(arg => !arg.startsWith('-') && !arg.includes('='))!);
+      return git(...args);
+    })).toBe(true);
+    expect(calls.filter(call => call === 'log')).toHaveLength(1);
+    expect(calls.length).toBeLessThanOrEqual(8);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it('blocks automatic rebase when the local history cannot be read', async () => {
+  const { cwd, git, add } = repository();
+  try {
+    git('init', '-q', '-b', 'local');
+    add('base.txt', 'base');
+    git('commit', '-qm', 'base');
+    git('branch', 'upstream');
+    expect(await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => {
+      if (args[0] === 'log') throw new Error('log failed');
+      return git(...args);
+    })).toBe(false);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
   }
