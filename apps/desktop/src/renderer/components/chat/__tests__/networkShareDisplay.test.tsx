@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-owner' } }) }));
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -28,7 +28,11 @@ import {
   normalizeMarkdownImageSrc,
   resolveLocalPathSmartCached,
   toLocalFileUrl,
+  withOpenedShareKey,
+  withWorkingShareKey,
 } from '@/lib/localPathResolver';
+import { toast } from '@/lib/toast';
+import { Tooltip } from '@/components/ui/tooltip';
 import { MarkdownImageLightboxHost } from '@/components/markdown/MarkdownImageLightboxHost';
 import {
   imageBaseDirFacet,
@@ -41,6 +45,9 @@ import { MediaPreviewTabBody } from '@/features/right-sidebar/plugins/media-prev
 import type { TabKindHostContext } from '@/features/right-sidebar/types';
 import { parseSidebarMediaPreview } from '../../../../shared/sidebarMediaPreview';
 import { ChatSessionFileProvider, useChatSessionFile } from '../ChatSessionFileContext';
+import type { ToolAudioTrack } from '../AgentActionRow';
+import { ChatAudioCard } from '../ChatAudioCard';
+import { ChatSoundEffectCard } from '../ChatSoundEffectCard';
 import { GeneratedFilesCard, _clearLocalGeneratedFileStatCache } from '../GeneratedFilesCard';
 import { MarkdownRenderer, QuestionReferenceText } from '../MarkdownRenderer';
 
@@ -135,6 +142,8 @@ afterEach(() => {
   editor?.destroy();
   editor = null;
   cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   _clearSmartResolveCache();
   _clearLocalGeneratedFileStatCache();
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
@@ -448,6 +457,21 @@ describe('messages that mention a Windows network share', () => {
     expect(api.resolvePathBatch).not.toHaveBeenCalled();
   });
 
+  it.each([['a.mp4', '&video-cover=1'], ['a.svg', '&svg-preview=1']])('opens %s in a document with its display option', async (name, option) => {
+    install();
+    const dom = showDocument(`![a](xdt-file://local/?path=${encodeURIComponent(`//nas/share/${name}`)}${option})`);
+    expect(loaded(dom)).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: `//nas/share/${name}` }));
+    expect((await screen.findByTestId('lightbox')).dataset.src).toBe(`${keyedUrl(`//nas/share/${name}`)}${option}`);
+  });
+
+  it('opens a document image whose path contains a number sign', async () => {
+    install();
+    showDocument('![a](<//nas/share/a#1.png>)');
+    fireEvent.click(screen.getByRole('button', { name: '//nas/share/a#1.png' }));
+    expect((await screen.findByTestId('lightbox')).dataset.src).toBe(keyedUrl('//nas/share/a#1.png'));
+  });
+
   it('opens a share image inside a document carousel without loading it first', async () => {
     install();
     const dom = showDocument('```carousel\n![a](C:/docs/a.png)\n<!-- slide -->\n![b](//nas/share/b.png)\n```');
@@ -512,5 +536,121 @@ describe('messages that mention a Windows network share', () => {
     expect(normalizeMarkdownImageSrc('//a/b.png', '/proj', true)).toBe(`xdt-file://local/?path=${encodeURIComponent('//a/b.png')}`);
     await resolveLocalPathSmartCached('//a/b.txt', '/proj');
     expect(api.resolvePathBatch).toHaveBeenCalledWith({ hrefs: ['//a/b.txt'], workingDir: '/proj' });
+  });
+});
+
+describe('media addresses that carry display options', () => {
+  const share = (path: string, rest = '') => `xdt-file://local/?path=${encodeURIComponent(path)}${rest}`;
+  const key = `&${NETWORK_FILE_KEY_PARAM}=${KEY}`;
+
+  it.each(['&video-cover=1', '&svg-preview=1', '&v=7&video-cover=1', '&note=a%26b%3Dc', '&v=7#t=5'])(
+    'keeps %s when the key is added', (rest) => {
+      install();
+      const url = share('//nas/share/a.mp4', rest);
+      const keyed = share('//nas/share/a.mp4', `${key}${rest}`);
+      expect(withWorkingShareKey(url, '//nas/share/docs')).toBe(keyed);
+      expect(resolveImageSrcToUrl(url, '//nas/share/docs')).toBe(keyed);
+      expect(normalizeMarkdownImageSrc(url, '//nas/share/docs', true)).toBe(keyed);
+      expect(withOpenedShareKey(url)).toBe(keyed);
+      expect(withOpenedShareKey(keyed)).toBe(keyed);
+      expect(resolveImageSrcToUrl(url, 'C:\\docs')).toBeNull();
+    },
+  );
+
+  it.each(['&network-key=old&video-cover=1', '&video-cover=1&network-key=old', '&network%2Dkey=old&video-cover=1&network-key=older'])(
+    'replaces the earlier key in %s', (rest) => {
+      install();
+      expect(withOpenedShareKey(share('//nas/share/a.mp4', rest))).toBe(share('//nas/share/a.mp4', `${key}&video-cover=1`));
+    },
+  );
+
+  it('keeps display options when a path is moved into the query', () => {
+    install();
+    expect(normalizeMarkdownImageSrc('xdt-file:///C:/proj/a.mp4?video-cover=1&v=7&network-key=guess', 'C:\\proj', true))
+      .toBe(share('C:/proj/a.mp4', '&video-cover=1&v=7'));
+    expect(normalizeMarkdownImageSrc('xdt-file:////nas/share/a.svg?svg-preview=1', '//nas/share/docs', true))
+      .toBe(share('//nas/share/a.svg', `${key}&svg-preview=1`));
+  });
+
+  it('gives an address with more than one path no key', () => {
+    install();
+    const url = share('//nas/share/a.png', `&path=${encodeURIComponent('//nas/share/b.png')}&video-cover=1`);
+    expect(withWorkingShareKey(url, '//nas/share/docs')).toBe(url);
+    expect(withOpenedShareKey(url)).toBe(url);
+  });
+});
+
+describe.each([['audio', ChatAudioCard], ['sound effect', ChatSoundEffectCard]] as const)('the %s card for a tool result', (_kind, Card) => {
+  const source = (path: string) => `xdt-audio://local/?path=${encodeURIComponent(path)}`;
+
+  beforeEach(() => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  });
+
+  function showCard(audioUrl: string, workingDir = 'C:\\proj', origin: SessionFileOrigin = LOCAL) {
+    const track: ToolAudioTrack = { kind: 'music', audioUrl, title: 'Song', tags: '', lyrics: '', durationSeconds: 30 };
+    const { container } = render(
+      <ChatSessionFileProvider value={{ sessionId: 's1', workingDir, origin, localConfirmed: origin.kind === 'local' }}>
+        <Card track={track} sessionId="s1" />
+      </ChatSessionFileProvider>,
+      { wrapper: Tooltip.Provider },
+    );
+    const audio = container.querySelector('audio')!;
+    const played: Array<string | null> = [];
+    const play = vi.spyOn(audio, 'play').mockImplementation(async () => { played.push(audio.getAttribute('src')); });
+    const pause = vi.spyOn(audio, 'pause').mockImplementation(() => {});
+    return { container, audio, play, pause, played };
+  }
+  const clickPlay = () => fireEvent.click(screen.getByRole('button', { name: 'chat.media.audioPlay' }));
+
+  it('reads a share only when the user plays it', () => {
+    install();
+    const { container, audio, played } = showCard(source('//nas/share/a.mp3'));
+    fireEvent.pointerEnter(container.firstElementChild!);
+    fireEvent.mouseOver(container.firstElementChild!);
+    fireEvent.keyDown(screen.getByRole('slider'), { key: 'ArrowRight' });
+    expect(audio.hasAttribute('src')).toBe(false);
+    expect(container.innerHTML).not.toContain(KEY);
+    clickPlay();
+    expect(played).toEqual([keyedUrl('//nas/share/a.mp3', 'xdt-audio')]);
+    clickPlay();
+    expect(played).toHaveLength(2);
+    expect(audio.getAttribute('src')).toBe(played[0]);
+  });
+
+  it('asks another device for its share only when the user plays it', () => {
+    install('darwin');
+    const origin = { kind: 'device' as const, deviceId: 'dev-1' };
+    const { audio, played } = showCard(source('//nas/share/a.mp3'), 'C:\\proj', origin);
+    expect(audio.hasAttribute('src')).toBe(false);
+    clickPlay();
+    expect(parseRemoteMediaUrl(played[0]!)).toEqual({ origin, origUrl: source('//nas/share/a.mp3') });
+  });
+
+  it('loads other audio right away', () => {
+    install();
+    expect(showCard(source('C:/proj/a.mp3')).audio.getAttribute('src')).toBe(source('C:/proj/a.mp3'));
+    cleanup();
+    expect(showCard(source('//nas/share/a.mp3'), '//nas/share/task').audio.getAttribute('src'))
+      .toBe(keyedUrl('//nas/share/a.mp3', 'xdt-audio'));
+  });
+
+  it('says so when playback fails and can be tried again', async () => {
+    install();
+    const error = vi.spyOn(toast, 'error').mockReturnValue('error');
+    const { audio, play, pause } = showCard(source('//nas/share/a.mp3'));
+    play.mockRejectedValueOnce(new DOMException('stopped', 'AbortError'));
+    clickPlay();
+    await act(async () => {});
+    expect(error).not.toHaveBeenCalled();
+    play.mockRejectedValueOnce(new DOMException('no source', 'NotSupportedError'));
+    clickPlay();
+    await waitFor(() => expect(error).toHaveBeenCalledExactlyOnceWith('chat.media.audioUnavailable'));
+    expect(pause).toHaveBeenCalled();
+    const load = vi.spyOn(audio, 'load').mockImplementation(() => {});
+    Object.defineProperty(audio, 'error', { configurable: true, value: { code: 4 } });
+    clickPlay();
+    expect(load).toHaveBeenCalledOnce();
+    expect(play).toHaveBeenCalledTimes(3);
   });
 });

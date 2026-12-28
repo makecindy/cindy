@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import { useRemoteMediaUrl } from '@/hooks/useRemoteMediaUrl';
+import { useToolAudioPlayback } from '@/hooks/useToolAudioPlayback';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
 import { useSessionFileOrigin } from './ChatSessionFileContext';
 import type { ToolAudioTrack } from './AgentActionRow';
@@ -46,7 +47,7 @@ function getLocalAudioPath(audioUrl: string): string | null {
 
 export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
   const { t } = useTranslation();
-  const displayAudioUrl = useRemoteMediaUrl(track.audioUrl, sessionId);
+  const { displayUrl: displayAudioUrl, src, togglePlay } = useToolAudioPlayback(track.audioUrl, sessionId);
   const displayCoverUrl = useRemoteMediaUrl(track.coverUrl ?? '', sessionId);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [coverFailed, setCoverFailed] = useState(false);
@@ -99,16 +100,6 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
   const canReveal = localAudioPath !== null || displayAudioUrl.startsWith('cindy-media://');
   const durationLabel = useMemo(() => formatDuration(duration), [duration]);
   const currentLabel = useMemo(() => formatDuration(currentTime), [currentTime]);
-
-  function handleTogglePlay(): void {
-    const el = audioRef.current;
-    if (!el) return;
-    if (el.paused) {
-      void el.play().catch(() => undefined);
-    } else {
-      el.pause();
-    }
-  }
 
   async function handleCopyDescription(): Promise<void> {
     const text = track.tags?.trim();
@@ -221,7 +212,7 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
           <Tip text={playing ? t('chat.media.audioPause') : t('chat.media.audioPlay')}>
             <button
               type="button"
-              onClick={handleTogglePlay}
+              onClick={() => togglePlay(audioRef.current)}
               aria-label={playing ? t('chat.media.audioPause') : t('chat.media.audioPlay')}
               className={CHAT_MEDIA_PLAY_BUTTON_CLASS}
             >
@@ -272,7 +263,7 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
 
       <audio
         ref={audioRef}
-        src={displayAudioUrl}
+        src={src}
         preload="metadata"
         className="hidden"
       />

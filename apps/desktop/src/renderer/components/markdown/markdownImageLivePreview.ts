@@ -23,7 +23,7 @@ import {
   unrequestedSharePath,
   withWorkingShareKey,
 } from '@/lib/localPathResolver';
-import { localMediaUrlPaths } from '../../../shared/localMediaUrl';
+import { localMediaUrlOptions, localMediaUrlPaths } from '../../../shared/localMediaUrl';
 import {
   isSshRewritableMediaUrl,
   rewriteToRemoteMediaOrigin,
@@ -318,7 +318,7 @@ function resolveUnloadedImage(
 ): UnloadedImage | null {
   if (remoteOrigin && isFileUrlHostHref(src, baseDir || '/')) return null;
   const path = unloadedSharePath(src, baseDir, remoteOrigin);
-  const url = path && applyRemoteOriginToLocalMediaUrl(toLocalFileUrl(path), remoteOrigin);
+  const url = path && applyRemoteOriginToLocalMediaUrl(`${toLocalFileUrl(path)}${localMediaUrlOptions(src)}`, remoteOrigin);
   return path && url ? { path, url } : null;
 }
 

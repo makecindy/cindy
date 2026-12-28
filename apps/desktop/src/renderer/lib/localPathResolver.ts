@@ -1,4 +1,4 @@
-import { localMediaUrlPaths, localMediaUrlRevision } from '../../shared/localMediaUrl';
+import { localMediaUrlOptions, localMediaUrlPaths } from '../../shared/localMediaUrl';
 import { isOutsideWorkingShare, NETWORK_FILE_KEY_PARAM, NETWORK_PREFIX_RE, windowsNetworkShare } from '../../shared/networkPath';
 import { stripTrailingPathSeparators, stripWindowsDriveUriSlash } from '../../shared/pathText';
 import { isWindowsPathLike } from '../../shared/workingDir';
@@ -471,14 +471,18 @@ export function toFileUrl(absPath: string): string {
   return slashes.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
 }
 
-function buildLocalFileUrl(absPath: string, revision?: string, key?: string): string {
-  const url = `xdt-file://local/?path=${encodeURIComponent(absPath)}${key ? `&${NETWORK_FILE_KEY_PARAM}=${key}` : ''}`;
-  return revision ? `${url}&v=${encodeURIComponent(revision)}` : url;
+function buildLocalFileUrl(absPath: string, options = '', key?: string): string {
+  return `xdt-file://local/?path=${encodeURIComponent(absPath)}${key ? `&${NETWORK_FILE_KEY_PARAM}=${key}` : ''}${options}`;
+}
+
+function networkKeyFor(absPath: string): string | undefined {
+  return windowsNetworkShare(absPath) !== null && onWindows() ? window.electronAPI.networkFileKey : undefined;
 }
 
 export function toLocalFileUrl(absPath: string, revision?: string): string {
-  const key = windowsNetworkShare(absPath) !== null && onWindows() ? window.electronAPI.networkFileKey : undefined;
-  return buildLocalFileUrl(key ? absPath.replace(/\\/g, '/') : absPath, revision, key);
+  const key = networkKeyFor(absPath);
+  const options = revision ? `&v=${encodeURIComponent(revision)}` : '';
+  return buildLocalFileUrl(key ? absPath.replace(/\\/g, '/') : absPath, options, key);
 }
 
 export function toDisplayedFileUrl(absPath: string, workingDir: string): string {
@@ -490,10 +494,11 @@ export function withWorkingShareKey(url: string, workingDir: string): string {
 }
 
 export function withOpenedShareKey(url: string): string {
-  const [localPath] = localMediaUrlPaths(url);
-  if (!localPath || windowsNetworkShare(localPath) === null) return url;
-  const keyed = toLocalFileUrl(localPath, localMediaUrlRevision(url));
-  return keyed.includes(`&${NETWORK_FILE_KEY_PARAM}=`) ? keyed.replace(/^[^:]+/, url.split(':', 1)[0]) : url;
+  const [localPath, conflicting] = localMediaUrlPaths(url);
+  const key = localPath && !conflicting ? networkKeyFor(localPath) : undefined;
+  if (!key) return url;
+  return buildLocalFileUrl(localPath.replace(/\\/g, '/'), localMediaUrlOptions(url), key)
+    .replace(/^[^:]+/, url.split(':', 1)[0]);
 }
 
 export function unrequestedSharePath(
@@ -519,7 +524,7 @@ export function unrequestedSharePath(
 export function normalizeXdtFileUrlForRenderer(url: string): string {
   if (!url.startsWith('xdt-file:///')) return url;
   const [absPath] = localMediaUrlPaths(url);
-  return absPath ? buildLocalFileUrl(absPath, localMediaUrlRevision(url)) : url;
+  return absPath ? buildLocalFileUrl(absPath, localMediaUrlOptions(url)) : url;
 }
 
 export function normalizeResolvedPathSegments(absPath: string): string {

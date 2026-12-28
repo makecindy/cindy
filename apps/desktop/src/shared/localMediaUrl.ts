@@ -1,3 +1,4 @@
+import { NETWORK_FILE_KEY_PARAM } from './networkPath';
 import { stripWindowsDriveUriSlash } from './pathText';
 
 const LOCAL_MEDIA_URL_RE = /^xdt-(?:file|image|audio|video):\/\/([^?#]*)(?:\?([^#]*))?/;
@@ -22,6 +23,11 @@ export function localMediaUrlPaths(url: string): string[] {
   return [...new Set(paths.filter((path): path is string => Boolean(path)))];
 }
 
-export function localMediaUrlRevision(url: string): string | undefined {
-  return parseLocalMediaUrl(url)?.query.get('v') ?? undefined;
+export function localMediaUrlOptions(url: string): string {
+  const parsed = parseLocalMediaUrl(url);
+  if (!parsed) return '';
+  const options = [...parsed.query]
+    .filter(([name]) => name !== 'path' && name !== NETWORK_FILE_KEY_PARAM)
+    .map(([name, value]) => `&${encodeURIComponent(name)}=${encodeURIComponent(value)}`);
+  return options.join('') + (/#.*$/s.exec(url)?.[0] ?? '');
 }
