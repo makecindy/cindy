@@ -53,6 +53,19 @@ it('keeps the Ainestra Cloud discovery preset when the server directory omits it
   });
 });
 
+it('keeps the MartLLM discovery preset when the server directory omits it', () => {
+  const merged = mergeWithBundled(minimalCatalog({ presets: [VALID_PRESET] }));
+  const modelsUrl = 'https://api.martllm.com/v1/models';
+  expect(merged.presets?.find(candidate => candidate.id === 'martllm')).toMatchObject({
+    name: 'MartLLM',
+    runtimes: {
+      'claude-code': { baseUrl: 'https://api.martllm.com', modelsUrl, wireProtocol: 'anthropic-messages', models: [] },
+      codex: { baseUrl: 'https://api.martllm.com/v1', modelsUrl, wireProtocol: 'openai-responses', models: [] },
+      pi: { baseUrl: 'https://api.martllm.com/v1', modelsUrl, wireProtocol: 'openai-chat', models: [] },
+    },
+  });
+});
+
 describe('StepFun presets', () => {
   it.each([
     ['stepfun', 'https://api.stepfun.com', 'https://api.stepfun.com/v1/models'],

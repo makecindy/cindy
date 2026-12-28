@@ -72,6 +72,18 @@ describe('provider branding', () => {
     })).toBeNull();
   });
 
+  it('only infers MartLLM branding from the official API host', () => {
+    expect(resolveProviderLogoKind('renamed', {
+      pi: { upstream: 'https://api.martllm.com/v1' },
+    })).toBe('martllm');
+    expect(resolveProviderLogoKind('custom', {
+      pi: { upstream: 'https://api.martllm.com.example.org/v1' },
+    })).toBeNull();
+    expect(resolveProviderLogoKind('custom', {
+      pi: { upstream: 'https://tenant.api.martllm.com/v1' },
+    })).toBeNull();
+  });
+
   it.each([
     ['ollama', 'ollama'],
     ['cindy-local-ollama', 'ollama'],
