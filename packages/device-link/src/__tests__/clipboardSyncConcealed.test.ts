@@ -268,6 +268,19 @@ describe("clearing a synced copy", () => {
     expect(h.remote.json).toBe('{"text":"synced"}');
   });
 
+  it("keeps its copy on a device that cannot clear, and still syncs later copies", async () => {
+    const h = fixture({ clearLocal: undefined });
+    await h.tick();
+    h.copy(h.remote, "synced");
+    await h.tick();
+    h.fail(h.remote, "CLIPBOARD_EMPTY");
+    await h.tick();
+    expect(h.local.json).toBe('{"text":"synced"}');
+    h.copy(h.remote, "later");
+    await h.tick();
+    expect(h.local.json).toBe('{"text":"later"}');
+  });
+
   it("does not trust an empty result from an older computer", async () => {
     const h = fixture({ remoteEmptyIsCleared: false });
     await h.tick();

@@ -93,6 +93,7 @@ import {
 } from './waylandCapture';
 import { encodeDesktopFrame, encodeNativeRelayFrame } from './frame';
 import {
+  desktopClipboardCanClear,
   desktopClipboardEmptyIsCleared,
   transferDesktopClipboard,
   transferDesktopClipboardContent,
@@ -2162,7 +2163,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       clipboardContent: desktopClipboard,
       clipboardSync: desktopClipboard,
       clipboardInline: desktopClipboard,
-      clipboardClear: desktopClipboard,
+      clipboardClear: desktopClipboard && desktopClipboardCanClear(),
       clipboardEmptyIsCleared: desktopClipboard && desktopClipboardEmptyIsCleared(),
       privacyScreen:
         supportsNativePrivacyScreen() ||

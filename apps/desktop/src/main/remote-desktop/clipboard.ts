@@ -8,7 +8,11 @@ import {
   CLIPBOARD_MAX_CHARS,
 } from '@cindy/device-link';
 import { readDesktopClipboardVersion, readDesktopSelection } from './inputHost';
-import { clipboardIsCleared, hasFileClipboardFormat } from './fileClipboardCore';
+import {
+  clearClipboardVersion,
+  clipboardIsCleared,
+  hasFileClipboardFormat,
+} from './fileClipboardCore';
 import { isConcealedClipboard } from './concealedClipboard';
 import {
   readLinuxClipboardSnapshot,
@@ -18,6 +22,7 @@ import {
   stopLinuxClipboardWriter,
 } from './linuxClipboardNative';
 
+import { clearLinuxClipboard } from './linuxClipboard';
 import { isX11Clipboard } from './linuxX11Clipboard';
 import { gnomeClipboardReady } from './linuxGnomeClipboard';
 import {
@@ -167,18 +172,20 @@ export function desktopClipboardEmptyIsCleared(): boolean {
   return supportsHyprlandClipboard() && !isX11Clipboard() && !gnomeClipboardReady();
 }
 
+export function desktopClipboardCanClear(): boolean {
+  return process.platform !== 'linux' || !isX11Clipboard();
+}
+
 async function clearDesktopClipboard(
   version: string | undefined,
   check: () => void,
 ): Promise<{ version: string }> {
+  if (!desktopClipboardCanClear()) throw new Error('CLIPBOARD_UNSUPPORTED');
   const before = await readDesktopClipboardVersion();
   check();
   if (!version || before !== version) throw new Error('DESKTOP_CLIPBOARD_CHANGED');
-  if (supportsLinuxClipboard() && !isX11Clipboard()) stopLinuxClipboardWriter();
-  else clipboard.clear();
-  const cleared = await readDesktopClipboardVersion();
-  check();
-  return { version: cleared };
+  const clear = process.platform === 'linux' ? clearLinuxClipboard : clearClipboardVersion;
+  return { version: await clear(version, check) };
 }
 
 export async function transferDesktopClipboardContent(

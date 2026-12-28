@@ -7,7 +7,7 @@ const h = vi.hoisted(() => ({
   hyprland: false,
   formats: [] as string[],
   has: vi.fn(),
-  stop: vi.fn(),
+  clear: vi.fn(),
   write: vi.fn(),
   version: vi.fn(),
 }));
@@ -29,9 +29,14 @@ vi.mock('../linuxClipboardNative', () => ({
   }),
   writeLinuxClipboard: h.write,
   supportsHyprlandClipboard: () => h.hyprland,
-  stopLinuxClipboardWriter: h.stop,
+  stopLinuxClipboardWriter: vi.fn(),
 }));
-import { desktopClipboardEmptyIsCleared, transferDesktopClipboardContent } from '../clipboard';
+vi.mock('../linuxClipboard', () => ({ clearLinuxClipboard: h.clear }));
+import {
+  desktopClipboardCanClear,
+  desktopClipboardEmptyIsCleared,
+  transferDesktopClipboardContent,
+} from '../clipboard';
 const platform = process.platform;
 beforeEach(() => {
   Object.defineProperty(process, 'platform', { value: 'linux' });
@@ -40,7 +45,7 @@ beforeEach(() => {
   h.hyprland = false;
   h.formats = ['text/plain', 'text/html'];
   h.has.mockReset().mockReturnValue(false);
-  h.stop.mockReset();
+  h.clear.mockReset().mockResolvedValue('cleared');
   h.content = { text: 'hello', html: '<b>hello</b>' };
   h.version.mockReset().mockResolvedValue('version');
   h.write.mockReset().mockImplementation(async (value) => {
@@ -68,14 +73,19 @@ it('treats an empty result as cleared only where every format is listed', () => 
   h.gnome = true;
   expect(desktopClipboardEmptyIsCleared()).toBe(false);
 });
-it('clears by giving up the content Cindy placed there', async () => {
-  await expect(
-    transferDesktopClipboardContent('clear', undefined, () => true, vi.fn(), {
-      sync: true,
-      version: 'version',
-    }),
-  ).resolves.toEqual({ version: 'version' });
-  expect(h.stop).toHaveBeenCalledOnce();
+it.each([
+  ['wayland', false],
+  ['x11', true],
+])('clears on %s only where ownership can be checked', async (_backend, x11) => {
+  h.x11 = x11;
+  expect(desktopClipboardCanClear()).toBe(!x11);
+  const result = transferDesktopClipboardContent('clear', undefined, () => true, vi.fn(), {
+    sync: true,
+    version: 'version',
+  });
+  if (x11) await expect(result).rejects.toThrow('CLIPBOARD_UNSUPPORTED');
+  else await expect(result).resolves.toEqual({ version: 'cleared' });
+  expect(h.clear).toHaveBeenCalledTimes(x11 ? 0 : 1);
 });
 it('copies portable alternatives without consulting Electron clipboard', async () => {
   expect(

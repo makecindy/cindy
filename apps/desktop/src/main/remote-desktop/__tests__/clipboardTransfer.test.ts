@@ -73,7 +73,7 @@ describe('clipboard transfer idle expiry', () => {
       const content = { text: 'x'.repeat(CLIPBOARD_CHUNK_CHARS * 2) };
       const data = JSON.stringify(content);
       const transfer = vi.fn(
-        async (_action: 'copy' | 'paste', _content?: RemoteClipboardContent) => content,
+        async (_action: 'copy' | 'paste' | 'clear', _content?: RemoteClipboardContent) => content,
       );
       const current = () => true;
       const buffer = new ClipboardTransfer();

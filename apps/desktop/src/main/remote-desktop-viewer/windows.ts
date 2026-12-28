@@ -76,6 +76,7 @@ import {
 import { desktopFileClipboard } from '../remote-desktop/fileClipboardCore.js';
 import { ClipboardCounter } from '../remote-desktop/clipboardCounter.js';
 import {
+  desktopClipboardCanClear,
   desktopClipboardEmptyIsCleared,
   transferDesktopClipboardContent,
 } from '../remote-desktop/clipboard.js';
@@ -1171,17 +1172,22 @@ export class RemoteDesktopViewerWindows {
               concealed,
             }),
           ),
-        clear: async (version, current) => {
-          const result = await transferDesktopClipboardContent(
-            'clear',
-            undefined,
-            current,
-            () => {},
-            { sync: true, version },
-          );
-          if (!result || !('version' in result)) throw new Error('DESKTOP_CLIPBOARD_WRITE_FAILED');
-          return result.version;
-        },
+        ...(desktopClipboardCanClear()
+          ? {
+              clear: async (version: string, current: () => boolean) => {
+                const result = await transferDesktopClipboardContent(
+                  'clear',
+                  undefined,
+                  current,
+                  () => {},
+                  { sync: true, version },
+                );
+                if (!result || !('version' in result))
+                  throw new Error('DESKTOP_CLIPBOARD_WRITE_FAILED');
+                return result.version;
+              },
+            }
+          : {}),
         emptyIsCleared: desktopClipboardEmptyIsCleared,
         write: async (json, version, current) => {
           const result = await transferDesktopClipboardContent(

@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
     readBuffer: vi.fn(),
   },
   cleared: vi.fn(),
+  clearVersion: vi.fn(),
   version: vi.fn(),
   selection: vi.fn(),
   decode: vi.fn(),
@@ -30,6 +31,7 @@ vi.mock('../inputHost', () => ({
 vi.mock('../fileClipboardCore', async (original) => ({
   ...(await original<typeof import('../fileClipboardCore')>()),
   clipboardIsCleared: mocks.cleared,
+  clearClipboardVersion: mocks.clearVersion,
 }));
 import {
   clearTransientPaste,
@@ -242,12 +244,21 @@ describe('clearing', () => {
     transferDesktopClipboardContent('clear', undefined, current, vi.fn(), { sync: true, version });
 
   it('clears only the exact version it was asked about', async () => {
-    mocks.version.mockResolvedValueOnce('7').mockResolvedValueOnce('8');
+    mocks.version.mockResolvedValueOnce('7');
+    mocks.clearVersion.mockResolvedValueOnce('8');
     await expect(clear('7')).resolves.toEqual({ version: '8' });
-    expect(mocks.clipboard.clear).toHaveBeenCalledOnce();
+    expect(mocks.clearVersion).toHaveBeenCalledExactlyOnceWith('7', expect.any(Function));
     mocks.version.mockResolvedValueOnce('9');
     await expect(clear('8')).rejects.toThrow('DESKTOP_CLIPBOARD_CHANGED');
-    expect(mocks.clipboard.clear).toHaveBeenCalledOnce();
+    expect(mocks.clearVersion).toHaveBeenCalledOnce();
+    expect(mocks.clipboard.clear).not.toHaveBeenCalled();
+  });
+
+  it('never falls back to an unchecked clear when newer content wins the race', async () => {
+    mocks.version.mockResolvedValue('7');
+    mocks.clearVersion.mockRejectedValue(new Error('DESKTOP_CLIPBOARD_CHANGED'));
+    await expect(clear('7')).rejects.toThrow('DESKTOP_CLIPBOARD_CHANGED');
+    expect(mocks.clipboard.clear).not.toHaveBeenCalled();
   });
 
   it('does nothing after control has ended', async () => {
@@ -257,7 +268,7 @@ describe('clearing', () => {
       return '7';
     });
     await expect(clear('7', () => current)).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
-    expect(mocks.clipboard.clear).not.toHaveBeenCalled();
+    expect(mocks.clearVersion).not.toHaveBeenCalled();
   });
 
   it.each([
