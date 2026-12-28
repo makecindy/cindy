@@ -1,13 +1,16 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
 import type { MobileMakerTransport, RemoteInvoke } from '@/device-link/mobileMakerTransport';
-import { isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
+import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import type { QueueEditLockCallback } from './queueEditLifecycle';
 import { remoteSessionStore } from './remoteSessionStore';
 import type { InputProjection } from './types';
 
 const STORAGE_KEY_PREFIX = 'cindy.remoteQueueEditLocks.v1.';
 const MAX_PERSISTED_LOCKS = 64;
+const PROBE_CLIENT_ID = '__cindy_edit_lock_probe__';
+const PROBE_CLIENT_ID_ALT = '__cindy_edit_lock_probe_alt__';
+const PROBE_INVALID_LOCK_ID = '!';
 
 interface RemoteEdit {
   owner: MobileAuthOwnerGeneration;
@@ -22,10 +25,12 @@ interface PersistedQueueEditLock {
   sessionId: string;
   clientId: string;
   editLockId: string;
+  verified?: boolean;
 }
 
 interface PendingUnlock extends RemoteEdit {
   clientId: string;
+  verified?: boolean;
   inFlight?: boolean;
   retryRequested?: boolean;
   lastGeneration?: string;
@@ -101,6 +106,7 @@ function parsePersistedLocks(raw: string | null): Map<string, PersistedQueueEdit
         sessionId: record.sessionId,
         clientId: record.clientId,
         editLockId: record.editLockId,
+        ...(record.verified === true ? { verified: true } : {}),
       };
       map.set(persistedLockKey(normalized), normalized);
     }
@@ -211,6 +217,23 @@ async function send(edit: RemoteEdit, clientId: string, locked: boolean) {
   return projection?.sessionId === edit.sessionId && projection.editLockId === edit.editLockId;
 }
 
+function isIdScopedEditLockSupportedError(error: unknown): boolean {
+  const formatted = formatRemoteError(error);
+  return formatted.includes('INVALID_PARAMS') && formatted.includes('Invalid queue edit lock id');
+}
+
+async function supportsIdScopedEditLock(edit: RemoteEdit, clientId: string): Promise<boolean> {
+  if (!isMobileAuthOwnerCurrent(edit.owner)) throw new Error('OWNER_CHANGED');
+  const probeClientId = clientId === PROBE_CLIENT_ID ? PROBE_CLIENT_ID_ALT : PROBE_CLIENT_ID;
+  try {
+    await edit.input.setEditLock(edit.sessionId, probeClientId, false, PROBE_INVALID_LOCK_ID);
+    return false;
+  } catch (error) {
+    if (isIdScopedEditLockSupportedError(error)) return true;
+    throw error;
+  }
+}
+
 async function retry(unlock: PendingUnlock, entries: Set<PendingUnlock>) {
   if (unlock.inFlight) {
     unlock.retryRequested = true;
@@ -220,6 +243,15 @@ async function retry(unlock: PendingUnlock, entries: Set<PendingUnlock>) {
   try {
     const latest = unlock.useLatestInvoke ? latestRecovery.get(unlock.owner) : undefined;
     const target = latest ? { ...unlock, input: createRecoveryInput(unlock.deviceId, latest.invoke) } : unlock;
+    if (!unlock.verified) {
+      const supported = await supportsIdScopedEditLock(target, unlock.clientId);
+      if (!supported) {
+        entries.delete(unlock);
+        void removePersistedQueueEditLock(unlock.owner.accountKey, persistedLockKey(unlock));
+        return;
+      }
+      unlock.verified = true;
+    }
     await send(target, unlock.clientId, false);
     entries.delete(unlock);
     void removePersistedQueueEditLock(unlock.owner.accountKey, persistedLockKey(unlock));
@@ -280,6 +312,7 @@ function hydratePersistedUnlocks(owner: MobileAuthOwnerGeneration): void {
         sessionId: record.sessionId,
         clientId: record.clientId,
         editLockId: record.editLockId,
+        verified: record.verified === true,
         input: createRecoveryInput(record.deviceId, latest.invoke),
         useLatestInvoke: true,
       });
@@ -317,6 +350,7 @@ export function createRemoteQueueEditLock({
   onError, ...edit
 }: RemoteEdit & { onError(clientId: string, error: unknown): void }): QueueEditLockCallback {
   let mayBeHeld = false;
+  let verified = false;
   const callback: QueueEditLockCallback = async (clientId, locked) => {
     const record: PersistedQueueEditLock = {
       deviceId: edit.deviceId,
@@ -337,21 +371,27 @@ export function createRemoteQueueEditLock({
       const matched = await send(edit, clientId, locked);
       if (locked) {
         mayBeHeld = matched;
-        if (!matched) {
+        verified = matched;
+        if (matched) {
+          await persistQueueEditLock(edit.owner, { ...record, verified: true });
+        } else {
           void removePersistedQueueEditLock(edit.owner.accountKey, key);
         }
       } else {
         mayBeHeld = false;
+        verified = false;
         void removePersistedQueueEditLock(edit.owner.accountKey, key);
       }
     } catch (error) {
       if (locked) {
         if (!isAutoRecoveringRemoteError(error)) {
           mayBeHeld = false;
+          verified = false;
           void removePersistedQueueEditLock(edit.owner.accountKey, key);
         }
       } else if (!isAutoRecoveringRemoteError(error) && isMobileAuthOwnerCurrent(edit.owner)) {
         mayBeHeld = false;
+        verified = false;
         void removePersistedQueueEditLock(edit.owner.accountKey, key);
       }
       if (isMobileAuthOwnerCurrent(edit.owner)) onError(clientId, error);
@@ -360,10 +400,12 @@ export function createRemoteQueueEditLock({
   };
   callback.onExitReleaseFailure = (clientId, error) => {
     if (!mayBeHeld || !isAutoRecoveringRemoteError(error) || !isMobileAuthOwnerCurrent(edit.owner)) return;
+    const isVerified = verified;
     mayBeHeld = false;
+    verified = false;
     const entries = pending.get(edit.owner) ?? new Set<PendingUnlock>();
     pending.set(edit.owner, entries);
-    const unlock: PendingUnlock = { ...edit, clientId };
+    const unlock: PendingUnlock = { ...edit, clientId, verified: isVerified };
     entries.add(unlock);
     void retry(unlock, entries);
   };

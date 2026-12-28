@@ -47,7 +47,7 @@ function fixture(legacy = false) {
   let loseReply = false;
   let rejectNextLock: Error | null = null;
   const invoke = async (device: string, channel: string, args: unknown[]) => {
-    const [session, row, locked, options] = args as [string, string, boolean, { editLockId: string }];
+    const [session, row, locked, options] = args as [string, string, boolean, { editLockId?: string } | undefined];
     calls.push([device, channel, ...args]);
     if (offline) throw new Error('DEVICE_OFFLINE');
     if (locked && rejectNextLock) {
@@ -55,8 +55,17 @@ function fixture(legacy = false) {
       rejectNextLock = null;
       throw error;
     }
-    if (locked) held.set(options.editLockId, row);
-    else held.delete(options.editLockId);
+    if (!legacy) {
+      const editLockId = options?.editLockId;
+      if (editLockId !== undefined && !/^[a-zA-Z0-9_-]{1,128}$/.test(editLockId)) {
+        throw new Error('[INVALID_PARAMS] Invalid queue edit lock id');
+      }
+      if (locked) held.set(editLockId ?? '', row);
+      else held.delete(editLockId ?? '');
+    } else {
+      if (locked) held.set(row, row);
+      else held.delete(row);
+    }
     if (loseReply) {
       loseReply = false;
       throw new Error('INVOKE_TIMEOUT');
@@ -65,7 +74,7 @@ function fixture(legacy = false) {
       sessionId: session,
       pendingQueue: ['q1', 'q2'].map(clientId => ({ clientId, text: clientId })),
       queueEditLocks: [...held.values()],
-      ...(!legacy && locked ? { editLockId: options.editLockId } : {}),
+      ...(!legacy && locked && options?.editLockId ? { editLockId: options.editLockId } : {}),
     };
   };
   const { input } = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
@@ -213,6 +222,7 @@ it('releases an orphaned edit lock after process restart when the peer reconnect
   await vi.waitFor(() => {
     expect(f.held.size).toBe(0);
   });
+  expect(f.calls).toHaveLength(2);
   expect(f.calls.at(-1)).toEqual(['mac', 'maker:input:set-edit-lock', 'task', 'q1', false, { editLockId: 'crashed' }]);
   expect(sessionStore.remoteSessionStore.getInputProjection('task').queueEditLocks).toEqual([]);
   await vi.waitFor(() => {
@@ -373,4 +383,37 @@ it('preserves and releases an orphaned lock without touching a new lock acquired
   await vi.waitFor(() => {
     expect(storage.size).toBe(0);
   });
+});
+
+it.each(['offline-exit', 'restart'])('never replays an unacknowledged lock onto a legacy peer on %s', async mode => {
+  const f = fixture(true);
+  f.setOffline(true);
+  const failed = acquireQueueEditLock(null, 'q1', f.edit('unacked-legacy'));
+  await expect(failed.ready).rejects.toThrow('DEVICE_OFFLINE');
+  expect(f.held.size).toBe(0);
+
+  if (mode === 'offline-exit') {
+    await expect(releaseQueueEditLockAfter(failed, null)).rejects.toThrow('DEVICE_OFFLINE');
+  }
+
+  f.setOffline(false);
+  f.held.set('q1', 'q1');
+
+  if (mode === 'restart') {
+    // reset-modules: simulate cold start recovery from AsyncStorage
+    vi.resetModules();
+    const auth = await import('@/auth/authOwnerGeneration');
+    const lockModule = await import('@/session/remoteQueueEditLock');
+    auth.setMobileAuthOwner('editor');
+    lockModule.recoverQueueEditUnlocks(() => 'restarted-online', f.invoke);
+  } else {
+    recoverQueueEditUnlocks(() => 'online', f.invoke);
+  }
+
+  await vi.waitFor(() => {
+    expect(storage.size).toBe(0);
+  });
+  expect([...f.held.keys()]).toEqual(['q1']);
+  const unlockCallsForRow = f.calls.filter(call => call[3] === 'q1' && call[4] === false && call[5]);
+  expect(unlockCallsForRow).toHaveLength(mode === 'offline-exit' ? 1 : 0);
 });
