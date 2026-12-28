@@ -1,3 +1,4 @@
+import { PI_SUBAGENT_HOOK_TIMEOUT_MS } from "./subagent-response.js";
 import { SNAPSHOT_TASK_ACTIONS } from '../shared/snapshot-checkout-text.js';
 import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL } from '../shared/project-query.js';
 import { isPiPlan } from './plan.js';
@@ -4899,9 +4900,10 @@ function registerCindyQuestionTool(pi: any): void {
       for (const q of questions) {
         if (signal?.aborted) { cancelled = true; break; }
         if (q.options) ctx.ui.setStatus?.(${JSON.stringify(CINDY_PI_QUESTION_SELECT_STATUS)}, toolCallId);
+        const dialogTitle = q.question.startsWith('cindy:') ? ' ' + q.question : q.question;
         const answer = q.options
-          ? await ctx.ui.select(q.question, q.options)
-          : await ctx.ui.input(q.question);
+          ? await ctx.ui.select(dialogTitle, q.options)
+          : await ctx.ui.input(dialogTitle);
         if (signal?.aborted || typeof answer !== 'string' || !answer.trim()) {
           cancelled = true;
           break;
@@ -6512,7 +6514,7 @@ export default async function cindyBridge(piApi: any) {
     const serialized = JSON.stringify(wire);
     const frameBudget = ${MAX_JSONL_BUFFER_CHARS - 4096};
     if (serialized.length > frameBudget / 2 && JSON.stringify(serialized).length > frameBudget) throw new Error('Tool hook exceeds the transport frame budget');
-    const raw = await ctx.ui.input('cindy:tool-lifecycle', serialized, { timeout: 2_000 });
+    const raw = await ctx.ui.input('cindy:tool-lifecycle', serialized, { timeout: process.env.CINDY_PI_SUBAGENT_RUN_DIR ? ${PI_SUBAGENT_HOOK_TIMEOUT_MS} : 2_000 });
     const result = typeof raw === 'string' ? JSON.parse(raw) : null;
     if (!result || result.error) throw new Error('Tool hook failed');
     return result;

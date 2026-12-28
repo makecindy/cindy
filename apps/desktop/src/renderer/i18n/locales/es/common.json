@@ -914,7 +914,7 @@
       "detailNote": "El Agent se ejecuta en la computadora de {{name}} o en otra que {{name}} disponga, con su inicio de sesión y su cuota. El contenido de la conversación y los archivos que lee el Agent pasan por la computadora de {{name}} y se guardan en la que ejecuta la tarea. Para usarlo, selecciónalo en la lista de modelos al iniciar una tarea.",
       "credentialConsent": {
         "label": "Confiar en {{name}}",
-        "description": "Cuando está activado, las tareas que usan este recurso compartido ya no preguntan antes de leer claves u otra información confidencial, igual que con tus propios proveedores. Se aplica únicamente a esta computadora.",
+        "description": "Cuando está activado, las tareas que usan este recurso compartido ya no preguntan antes de leer claves u otra información confidencial, y los proyectos normales pueden usar la memoria local del proyecto (sin recuerdos personales ni de otros proyectos). Se aplica únicamente a esta computadora.",
         "ariaLabel": "Confiar en {{name}} ({{provider}})",
         "writeFailed": "No se pudo guardar la configuración de confianza"
       },
@@ -11868,6 +11868,8 @@
         "managingDeviceCaption": "Administrando en remoto",
         "managingCloudCaption": "Administrando Cloud Cindy",
         "managingDescription": "Los cambios se guardan en esta computadora.",
+        "accountReconnect": "Es posible que debas volver a conectar la cuenta en {{device}}",
+        "accountReconnectInSource": "Es posible que debas volver a conectar la cuenta en {{device}}, en el complemento que la proporciona",
         "viewingTarget": "Instalado en {{device}}",
         "unsupported": "La versión de Cindy en {{device}} aún no admite la administración remota. Aquí puedes ver sus complementos instalados. Para instalar, actualizar, desinstalar, activar, desactivar o configurar complementos y administrar la configuración de los proyectos, actualiza Cindy en esa computadora.",
         "refresh": "Actualizar complementos",
@@ -16396,6 +16398,8 @@
         "readersFailed": "No se pudo cargar quién lo ha leído",
         "readersHeading": "Leído",
         "readersOfTotal": "Leído {{read}}/{{total}}",
+        "readersUnreadHeading": "No leído",
+        "readersRelevantNote": "Solo menciones, participantes y admins",
         "readerUnknown": "Miembro desconocido",
         "invite": "Invitar al grupo",
         "groupCreated": "Chat grupal creado",
@@ -19945,7 +19949,7 @@
       "sessionApprovalHint": "Omite futuras confirmaciones de credenciales en esta tarea. Si cambias el modo de permisos o el modo Plan, o sales de Cindy, se volverá a pedir confirmación.",
       "trustHint": "Confiar en {{name}} para no preguntar cada vez",
       "trustHintWithProvider": "Confiar en {{name}} ({{provider}}) para no preguntar cada vez",
-      "trustScope": "Solo se aplica a este recurso compartido en esta computadora. Puedes desactivarlo en Configuración → Proveedores.",
+      "trustScope": "También permite usar la memoria local del proyecto en proyectos normales (sin recuerdos personales). Solo se aplica a este recurso compartido en esta computadora; puedes desactivarlo en Configuración → Proveedores.",
       "trustAction": "Confiar y permitir"
     },
     "mediaDownload": {
@@ -20444,6 +20448,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Usar Texto Original",
     "rateLimited": "Demasiadas solicitudes de voz. Espera un momento y vuelve a intentarlo.",
+    "localModelUnavailable": "El modelo de reconocimiento del dispositivo no está disponible. Vuelve a descargarlo en los ajustes de voz o desactiva «Reconocer siempre en este ordenador».",
     "status": {
       "listening": "Entrada de voz",
       "submitting": "Finalizando",
@@ -23832,6 +23837,7 @@
         "menuSave": "Guardar",
         "menuInsertTable": "Insertar tabla",
         "externalChangeBlocked": "El archivo cambió en el disco. El guardado automático está en pausa; guarda manualmente para sobrescribirlo.",
+        "accessAcl": "No se pueden conservar los permisos del archivo. Copia el borrador, comprueba los permisos y las herramientas de ACL y vuelve a intentarlo.",
         "targetChanged": "El archivo ahora apunta a otra ubicación. Tu borrador sigue en el editor. Cópialo antes de volver a abrir el archivo.",
         "notUtf8": "El archivo no está codificado en UTF-8, así que no se guardó para no dañar su contenido. Copia solo el texto que agregaste y edita el archivo en un editor compatible con su codificación.",
         "tableMenu": {
@@ -26456,6 +26462,11 @@
     "noEvents": "Aún no hay eventos. Crea una tarea y envía un mensaje para ver el flujo."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "No hay ninguna solicitud tuya que cubra este paso.",
+      "guestNoRequest": "Lo inició otra persona y su mensaje no dice qué hacer.",
+      "guestMemory": "Otra persona quiere leer o cambiar tu memoria guardada."
+    },
     "toasts": {
       "googleConnected": "Google conectado",
       "codexConnected": "Cuenta de ChatGPT conectada",

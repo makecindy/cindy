@@ -31,10 +31,16 @@ export interface HistoryReadRuntimePorts {
 
 export type HistoryNavigationPublisher = NonNullable<Parameters<typeof bindSessionHistoryTreeSource>[0]['navigation']>;
 
+type HandoffWindowResolver = Parameters<typeof bindSessionHistoryTreeSource>[0]['resolveHandoffWindow'];
 type HandoffRoute = { agentKind: string; model: string; providerId: string | null; agentDeviceId?: string | null };
 
 function unsupported(): never {
   throwIpcError('UNSUPPORTED_CAPABILITY', 'Guarded local task history unavailable');
+}
+
+export function createHandoffWindowResolver(recovery: HistoryReadRuntimePorts['contextRecovery']): HandoffWindowResolver {
+  return async (id, { model, remoteHostId, ...route }) =>
+    model && !remoteHostId ? await recovery()?.resolveHandoffWindow(id, { ...route, model }) ?? null : null;
 }
 
 type HistoryRuntimeBase = Omit<HistoryReadRuntimePorts, 'isDocumentCurrent' | 'isReplyTransportCurrent'>;
@@ -94,9 +100,7 @@ function historyRuntime(ports: HistoryRuntimeBase) {
         starting.delete(id);
       }
     },
-    async resolveHandoffWindow(id, { model, remoteHostId, ...route }) {
-      return model && !remoteHostId ? await ports.contextRecovery()?.resolveHandoffWindow(id, { ...route, model }) ?? null : null;
-    },
+    resolveHandoffWindow: createHandoffWindowResolver(() => ports.contextRecovery()),
     setLastAssistantTranscriptUuid(id, uuid) {
       (current() ?? unsupported()).executor.autoResumeHistory(id).setLastAssistantTranscriptUuid(id, uuid);
     },

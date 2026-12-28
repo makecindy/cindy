@@ -900,7 +900,7 @@
       "detailNote": "Agent 在 {{name}} 的電腦或 {{name}} 安排的其他電腦上執行，使用的是對方的登入和配額。對話內容和 Agent 讀取的檔案內容會經過 {{name}} 的電腦，並儲存在實際執行任務的那台電腦上。新建任務時在模型列表裡選擇它就能用。",
       "credentialConsent": {
         "label": "信任 {{name}}",
-        "description": "開啟後，用這個分享的任務讀取金鑰等敏感資訊時不再跳出確認，和用自己的供應商一樣。只對這台電腦生效。",
+        "description": "開啟後，用這個分享的任務讀取金鑰等敏感資訊時不再跳出確認，並允許一般專案使用本機專案記憶（不含個人與其他專案記憶）。只對這台電腦生效。",
         "ariaLabel": "信任 {{name}}（{{provider}}）",
         "writeFailed": "未能儲存信任設定"
       },
@@ -11696,6 +11696,8 @@
         "managingDeviceCaption": "正在遠端管理",
         "managingCloudCaption": "正在管理雲端 Cindy",
         "managingDescription": "變更將儲存在這台電腦上。",
+        "accountReconnect": "帳號可能需要在「{{device}}」上重新連線",
+        "accountReconnectInSource": "帳號可能需要重新連線，請在「{{device}}」上提供該帳號的插件中操作",
         "viewingTarget": "「{{device}}」的已安裝插件",
         "unsupported": "「{{device}}」的 Cindy 版本尚不支援遠端管理。目前可檢視它的已安裝插件；如需安裝、升級、解除安裝、啟用、停用、設定或專案管理，請先在該電腦更新 Cindy。",
         "refresh": "重新整理插件",
@@ -16115,6 +16117,8 @@
         "readersFailed": "無法載入已讀名單",
         "readersHeading": "已讀",
         "readersOfTotal": "已讀 {{read}}/{{total}}",
+        "readersUnreadHeading": "未讀",
+        "readersRelevantNote": "僅顯示提及、參與及群組管理員",
         "readerUnknown": "未知成員",
         "invite": "邀請加入群聊",
         "groupCreated": "群聊已建立",
@@ -19611,7 +19615,7 @@
       "sessionApprovalHint": "本任務後續憑證操作不再額外確認；切換權限模式、計畫模式或結束 Cindy 後需再次確認。",
       "trustHint": "信任 {{name}} 後不再每次跳出確認",
       "trustHintWithProvider": "信任 {{name}}（{{provider}}）後不再每次跳出確認",
-      "trustScope": "只對這台電腦的這個分享生效，可在「設定 → 模型供應商」隨時關閉。",
+      "trustScope": "同時允許一般專案使用本機專案記憶（不含個人記憶）。只對這台電腦的這個分享生效，可在「設定 → 模型供應商」隨時關閉。",
       "trustAction": "信任並允許"
     },
     "mediaDownload": {
@@ -20088,6 +20092,7 @@
   "voiceInputOverlay": {
     "useOriginal": "採用原文",
     "rateLimited": "語音請求過於頻繁，請稍後再試。",
+    "localModelUnavailable": "本機辨識模型暫時無法使用，請在語音設定中重新下載，或關閉「一律用本機辨識」。",
     "status": {
       "listening": "語音輸入中",
       "submitting": "正在確認",
@@ -23352,6 +23357,7 @@
         "menuSave": "儲存",
         "menuInsertTable": "插入表格",
         "externalChangeBlocked": "檔案已被外部修改，已暫停自動儲存。確認後可手動儲存覆蓋。",
+        "accessAcl": "無法保留原檔案的存取權限。請複製草稿，檢查檔案權限和 ACL 工具後重試。",
         "targetChanged": "檔案指向已變更，目前的草稿仍保留在編輯器中。請先複製草稿，再重新開啟檔案",
         "notUtf8": "檔案不是 UTF-8 編碼，儲存會損壞原內容，因此未寫入。請只複製新增的內容，再用支援原編碼的編輯器修改",
         "tableMenu": {
@@ -25950,6 +25956,11 @@
     "noEvents": "尚無事件。建立任務並傳送訊息以檢視流。"
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "沒找到你對這一步的明確要求。",
+      "guestNoRequest": "發起人不是你，訊息裡也沒說要做什麼。",
+      "guestMemory": "其他人想讀取或修改你儲存的記憶。"
+    },
     "toasts": {
       "googleConnected": "Google 已連線",
       "codexConnected": "ChatGPT 帳號已連線",
