@@ -297,7 +297,7 @@ describe('opening links while an earlier part of the task is open for reading', 
     root = createRoot(host);
     await act(async () => {
       pending.get('ancient')!.resolve([ancient]);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
     });
     expect(w.onFocus).not.toHaveBeenCalled();
     expect(w.onNotFound).not.toHaveBeenCalled();
@@ -316,7 +316,7 @@ describe('opening links while an earlier part of the task is open for reading', 
     await act(async () => {
       pending.get('ancient')!.resolve([ancient]);
       pending.get('missing')!.reject(new Error('[NOT_FOUND] Message 不存在'));
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
     });
     expect(w.onFocus).toHaveBeenCalledExactlyOnceWith('early');
     expect(w.onNotFound).not.toHaveBeenCalled();
