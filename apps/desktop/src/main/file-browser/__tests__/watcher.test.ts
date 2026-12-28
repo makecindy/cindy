@@ -403,6 +403,28 @@ describe('WatcherManager 事件映射与过滤', () => {
     ]);
   });
 
+  it('转发双点开头的文件和子目录内的变更，拦截工作目录自身、父目录及目录外事件', async () => {
+    const { manager, calls } = setup();
+    const workdir = path.resolve('C:/repo');
+    const onEvent = vi.fn();
+    await manager.start(makeWindow(), workdir, {}, onEvent);
+    calls[0].onEvents([
+      { type: 'create', path: path.join(workdir, '..notes.txt') },
+      { type: 'update', path: path.join(workdir, '..reports', 'x.txt') },
+      { type: 'delete', path: path.join(workdir, '..notes.txt') },
+      { type: 'update', path: workdir },
+      { type: 'delete', path: path.dirname(workdir) },
+      { type: 'create', path: path.join(workdir, '..', '..outside.txt') },
+      { type: 'update', path: path.resolve('D:/other.txt') },
+    ]);
+
+    expect(onEvent.mock.calls).toEqual([
+      [{ workdir, type: 'add', relPath: '..notes.txt' }],
+      [{ workdir, type: 'change', relPath: '..reports/x.txt' }],
+      [{ workdir, type: 'unlink', relPath: '..notes.txt' }],
+    ]);
+  });
+
   it('.xdt-tmp 中间产物 / workdir 外路径 / matcher 命中 → 全部拦截', async () => {
     const { manager, calls } = setup();
     const onEvent = vi.fn();
