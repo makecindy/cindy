@@ -2724,6 +2724,11 @@
         "width": "內容之寬",
         "hint": "以對談兩旁留白之外為準。欄狹則自調。"
       },
+      "draftInputPosition": {
+        "label": "新談輸入框之位",
+        "center": "居中",
+        "bottom": "居下"
+      },
       "selectionMenuPlacement": {
         "label": "選中文字時之選單位置",
         "auto": "自適",
@@ -4944,6 +4949,7 @@
         "deleteConfirm": {
           "title": "刪供方乎？",
           "description": "刪之，則 Cindy 不復能用「{{name}}」。歷史訊仍留，日後可重增。",
+          "sharedDescription": "刪之，則 Cindy 不復能用「{{name}}」。歷史訊仍留，日後可重增。所分享於人者亦隨之而止，重增之後須再分享。",
           "confirm": "刪",
           "cancel": "罷"
         },
@@ -5626,6 +5632,7 @@
         "deleteFromCindy": "自 Cindy 移除",
         "deleteConfirmTitle": "自 Cindy 移除 Ollama？",
         "deleteConfirmBody": "唯移除 Cindy 中之連線。Ollama 中已取下之模型仍存磁碟，服務亦不止。",
+        "deleteConfirmSharedBody": "唯移除 Cindy 中之連線。Ollama 中已取下之模型仍存磁碟，服務亦不止。所分享於人者亦隨之而止，重增之後須再分享。",
         "deleteModel": "刪此模型",
         "deleteModelConfirmTitle": "刪 {{name}}？",
         "deleteModelConfirmBody": "將自此機刪去已取下之模型卷帙，Cindy 中亦一併移除。如有所需，可再取下。",
@@ -15696,6 +15703,7 @@
         "failed": "未遣出",
         "edit": "修",
         "editBlocked": "輸入框中尚有內容，先遣出或清空，再修此訊",
+        "awaitingConfirmation": "尚未確知已達，勿重發。",
         "waitingForFailed": "前訊未能遣出，此訊方俟。"
       },
       "quote": {
@@ -19844,7 +19852,8 @@
       "unavailable": "暫不可用",
       "engineMissing": "供此引擎之法器已停用或卸除",
       "worktreeUnsupported": "法器引擎尚不能於 worktree 中新建差事，請先取消勾選 worktree 再發",
-      "modelChangeFailed": "未能易模型"
+      "modelChangeFailed": "未能易模型",
+      "speedChangeFailed": "未能易速"
     },
     "workspaceCapsule": {
       "popoverTitle": "役務工坊",
@@ -20489,6 +20498,7 @@
       "byokModelRelayRevoked": "企業 BYOK 模型呼叫之授權已失效。請察尚有呼叫之權，而後再試。",
       "byokPluginBindingRemoved": "管理員已停用此模型之法器引擎。另擇模型以繼續。",
       "acpModelNotOffered": "上次啟動，法器引擎未備所選模型。",
+      "acpSpeedUnavailable": "法器引擎不能以所選之速行此模型。另擇其速，再試。",
       "targetModelWindowUnverified": "所易型號之視窗未能驗。請復擇原型號，或擇視窗已驗之型號，再試遣之。",
       "remoteModelCatalogStale": "遠端模型目錄已舊。請復擇原型號，或俟目錄更新，再試遣之。",
       "remoteModelCatalogUnchecked": "遠端模型目錄未能查驗。請復擇原型號，或擇視窗已驗之型號，再試遣之。",
@@ -25057,6 +25067,7 @@
       "descriptionOutsideWorkdir": "下列路徑在今差事之工作目錄外。許之，今之工具可讀寫此處。",
       "descriptionOutsideRead": "下列路徑在今差事之工作目錄外。許之，今之工具可讀此處。",
       "descriptionOutsideWrite": "下列路徑在今差事之工作目錄外。許之，今之工具可寫此處。",
+      "sshLocalFiles": "此乃 SSH 差事。下列路徑在運行 Cindy 之機，不在遠端主機。",
       "dirMeta": "{{count}} 卷 · {{size}}",
       "directory": "目錄",
       "allowDirs": "併許此諸卷所在之目錄(本差事內同目錄之媒體卷不復詢問)",
@@ -29697,6 +29708,16 @@
       "routeSettings": "路由之設",
       "customEffort": "自定",
       "restoreCustomEffort": "復歸自定"
+    },
+    "recovery": {
+      "exhausted": "組中無可接續之模型。可易模型再試。",
+      "budget": "自復已達其限，遂止切換。可手動再試。",
+      "retryLimit": "此源重試已達其限",
+      "visited": "此輪已試",
+      "failed": "請求未成",
+      "auth": "須再登入",
+      "refused": "模型拒此請",
+      "location": "此務不可用此處"
     },
     "why": {
       "expiringQuota": "限額尚餘 {{left}}%，{{reset}} 重設，故先用之",

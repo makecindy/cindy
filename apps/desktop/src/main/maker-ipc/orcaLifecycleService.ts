@@ -41,6 +41,7 @@ export interface OrcaEnableTeamParams {
   routeTaskEffort?: string | null;
   effort?: OrcaWorkerEffort;
   fast?: boolean | 'ultrafast';
+  carriedFast?: boolean | 'ultrafast';
   providerId?: string | null;
   delegateTask?: string;
   deferDelegateTask?: boolean;
@@ -189,6 +190,7 @@ function normalizeEnableParams(params: OrcaEnableTeamParams): OrcaWorkerCreatePa
     routeTaskEffort: params.routeTaskEffort,
     effort: params.effort,
     fast: params.fast,
+    ...(params.carriedFast ? { carriedFast: params.carriedFast } : {}),
     providerId: params.providerId,
     initialTask: delegateTask,
     ...(params.executionDeviceId

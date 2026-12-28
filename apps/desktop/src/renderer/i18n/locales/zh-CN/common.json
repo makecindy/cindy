@@ -2724,6 +2724,11 @@
         "width": "内容宽度",
         "hint": "按对话区扣除两侧留白后的宽度计算。窄栏会自动调整。"
       },
+      "draftInputPosition": {
+        "label": "新建对话输入框位置",
+        "center": "居中",
+        "bottom": "底部"
+      },
       "selectionMenuPlacement": {
         "label": "选中文字时的菜单位置",
         "auto": "自动",
@@ -4946,6 +4951,7 @@
         "deleteConfirm": {
           "title": "删除供应商？",
           "description": "删除后，Cindy 将无法再使用「{{name}}」。历史消息会保留，之后可以重新添加。",
+          "sharedDescription": "删除后，Cindy 将无法再使用「{{name}}」。历史消息会保留，之后可以重新添加。你分享给别人的使用权限也会一并停止，重新添加后需要再次分享。",
           "confirm": "删除",
           "cancel": "取消"
         },
@@ -5626,6 +5632,7 @@
         "deleteFromCindy": "从 Cindy 移除",
         "deleteConfirmTitle": "从 Cindy 移除 Ollama？",
         "deleteConfirmBody": "只会移除 Cindy 中的连接。Ollama 里已下载的模型仍在磁盘上，服务也不会停止。",
+        "deleteConfirmSharedBody": "只会移除 Cindy 中的连接。Ollama 里已下载的模型仍在磁盘上，服务也不会停止。你分享给别人的使用权限也会一并停止，重新添加后需要再次分享。",
         "deleteModel": "删除此模型",
         "deleteModelConfirmTitle": "删除 {{name}}？",
         "deleteModelConfirmBody": "会从这台电脑删除已下载的模型文件，Cindy 里也会一并移除。需要时可以重新下载。",
@@ -15696,6 +15703,7 @@
         "failed": "没发出去",
         "edit": "编辑",
         "editBlocked": "输入框里还有内容，先发出或清空，再编辑这条消息",
+        "awaitingConfirmation": "尚未确认送达，请勿重复发送。",
         "waitingForFailed": "前面的消息未能发出，这条消息正在等待。"
       },
       "quote": {
@@ -19844,7 +19852,8 @@
       "unavailable": "暂不可用",
       "engineMissing": "提供这个引擎的插件已停用或卸载",
       "worktreeUnsupported": "插件引擎暂不支持在 worktree 中新建任务，请取消勾选 worktree 后再发送",
-      "modelChangeFailed": "未能切换模型"
+      "modelChangeFailed": "未能切换模型",
+      "speedChangeFailed": "未能更改速度"
     },
     "workspaceCapsule": {
       "popoverTitle": "任务工作区",
@@ -20498,6 +20507,7 @@
       "byokModelRelayRevoked": "企业 BYOK 模型的使用授权已失效。请确认仍有使用权限后重试。",
       "byokPluginBindingRemoved": "管理员已停用此模型的插件引擎。请选择其他模型继续。",
       "acpModelNotOffered": "上次启动时，插件引擎未提供所选模型。",
+      "acpSpeedUnavailable": "插件引擎无法以所选速度运行此模型。请选择其他速度后重试。",
       "targetModelWindowUnverified": "无法核实目标型号的窗口大小。请选回原型号，或选择窗口大小已核实的型号，再重试发送。",
       "remoteModelCatalogStale": "远程模型目录已过期。请选回原型号，或等目录刷新后再重试发送。",
       "remoteModelCatalogUnchecked": "无法检查远程模型目录。请选回原型号，或选择窗口大小已核实的型号，再重试发送。",
@@ -25057,6 +25067,7 @@
       "descriptionOutsideWorkdir": "以下路径在当前任务的工作目录之外。允许后，当前工具可以读取或写入该位置。",
       "descriptionOutsideRead": "以下路径在当前任务的工作目录之外。允许后，当前工具可以读取该位置。",
       "descriptionOutsideWrite": "以下路径在当前任务的工作目录之外。允许后，当前工具可以写入该位置。",
+      "sshLocalFiles": "这是 SSH 任务。以下路径在运行 Cindy 的电脑上，不在远程主机上。",
       "dirMeta": "{{count}} 个文件 · {{size}}",
       "directory": "目录",
       "allowDirs": "同时允许这些文件所在目录（本任务内同目录的媒体文件不再询问）",
@@ -29699,6 +29710,16 @@
       "routeSettings": "智能路由设置",
       "customEffort": "自定义",
       "restoreCustomEffort": "恢复自定义"
+    },
+    "recovery": {
+      "exhausted": "组内没有可接手的模型。可以换个模型后重试。",
+      "budget": "自动恢复次数已达上限，已停止切换。可以手动重试。",
+      "retryLimit": "此来源已达重试上限",
+      "visited": "本轮已尝试",
+      "failed": "请求失败",
+      "auth": "需要重新登录",
+      "refused": "模型拒绝了请求",
+      "location": "当前任务无法使用此位置"
     },
     "why": {
       "expiringQuota": "还剩 {{left}}% 配额，{{reset}} 重置，先用它",
