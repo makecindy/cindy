@@ -11524,8 +11524,8 @@
         "includesHighRisk": "Risque élevé",
         "heroDownloads": "Total des téléchargements",
         "heroUsage": "Total des utilisations",
-        "heroWeeklyUsage": "Utilisations sur 7 jours",
-        "heroWeeklyUsageExplanation": "Appels d’outils des 7 derniers jours, toutes versions confondues, dans le périmètre de partage actuel.",
+        "heroWeeklyUsage": "Appels sur 7 jours",
+        "heroWeeklyUsageExplanation": "Appels aux fonctions de l’extension enregistrés par Cindy sur 7 jours, toutes versions confondues, y compris les appels automatiques et ceux qui ont échoué.",
         "heroInstalledVersion": "Version installée",
         "heroListedVersion": "Version publiée",
         "heroLatestUpdate": "Dernière mise à jour",
@@ -21250,6 +21250,7 @@
       "loading": "Chargement du fichier…",
       "oversizeTitle": "Fichier trop volumineux pour l'aperçu",
       "oversizeBody": "Ce fichier fait {{size}}, ce qui dépasse la limite d'aperçu de {{limit}} Mo. Veuillez l'ouvrir avec l'application par défaut du système.",
+      "oversizeDownloadBody": "Ce fichier fait {{size}}, ce qui dépasse la limite d'aperçu de {{limit}} Mo. Téléchargez-le pour le consulter.",
       "openInSystem": "Ouvrir dans le système",
       "closeHint": "ou cliquez sur l'arrière-plan pour fermer"
     },
@@ -23805,6 +23806,7 @@
         "remoteNotSupported": "Ce fichier se trouve sur la machine distante et ne peut pas encore être prévisualisé",
         "remoteOversize": "Le fichier est trop volumineux pour être prévisualisé dans une tâche distante",
         "cachedLocally": "Récupéré sur cet appareil : ouvrez-le avec une application locale",
+        "cachedProgram": "Récupéré sur cet appareil. Les programmes et scripts des tâches distantes ne s'ouvrent pas directement",
         "openInSystem": "Ouvrir avec le système",
         "revealFolder": "Afficher dans le dossier"
       },

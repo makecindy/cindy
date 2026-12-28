@@ -11416,8 +11416,8 @@
         "includesHighRisk": "Hohes Risiko",
         "heroDownloads": "Downloads gesamt",
         "heroUsage": "Nutzungen gesamt",
-        "heroWeeklyUsage": "Nutzungen in 7 Tagen",
-        "heroWeeklyUsageExplanation": "Werkzeugaufrufe über alle Versionen im aktuellen Freigabebereich in den letzten 7 Tagen.",
+        "heroWeeklyUsage": "Aufrufe in 7 Tagen",
+        "heroWeeklyUsageExplanation": "Von Cindy in den letzten 7 Tagen erfasste Funktionsaufrufe aller Versionen, einschließlich automatischer und fehlgeschlagener Aufrufe.",
         "heroInstalledVersion": "Installierte Version",
         "heroListedVersion": "Veröffentlichte Version",
         "heroLatestUpdate": "Letzte Aktualisierung",
@@ -21008,6 +21008,7 @@
       "loading": "Datei wird geladen…",
       "oversizeTitle": "Datei zu groß für die Vorschau",
       "oversizeBody": "Diese Datei ist {{size}} groß und überschreitet das Vorschaulimit von {{limit}} MB. Öffne sie mit der Standardanwendung des Systems.",
+      "oversizeDownloadBody": "Diese Datei ist {{size}} groß und überschreitet das Vorschaulimit von {{limit}} MB. Lade sie herunter, um sie anzusehen.",
       "openInSystem": "Im System öffnen",
       "closeHint": "oder zum Schließen auf den Hintergrund klicken"
     },
@@ -23502,6 +23503,7 @@
         "remoteNotSupported": "Diese Datei liegt auf dem Remote-Rechner und kann noch nicht in der Vorschau angezeigt werden",
         "remoteOversize": "Die Datei ist zu groß für die Vorschau in einer Remote-Aufgabe",
         "cachedLocally": "Auf dieses Gerät heruntergeladen — öffne sie mit einer lokalen App",
+        "cachedProgram": "Auf dieses Gerät heruntergeladen. Programme und Skripte aus Remote-Aufgaben werden nicht direkt geöffnet",
         "openInSystem": "Im System öffnen",
         "revealFolder": "Im Ordner anzeigen"
       },
