@@ -528,6 +528,7 @@ async function runFtsArm(
       row.role,
       projectedContent,
       row.agentMeta,
+      { alreadyProjected: true },
     );
     if (isCloudStage && !visibleTextMatchesMessagesFtsQuery(visibleText, args.query)) {
       if (!existing) hiddenIds.add(row.messageId);
@@ -539,6 +540,7 @@ async function runFtsArm(
       args.query,
       180,
       row.agentMeta,
+      { alreadyProjected: true },
     );
     const visibleTier = classifyVisibleFtsMatchTier(
       visibleText,

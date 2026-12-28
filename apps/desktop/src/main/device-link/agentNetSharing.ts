@@ -1848,6 +1848,40 @@ export function takePendingAgentNetProviderShareDiscovery(): boolean {
   return pending === JSON.stringify([agentNetSelectionKey(), getClientEndpoint('deviceLinkApiBaseUrl')]);
 }
 
+function providerListOrigins(state: Session, received: boolean, selected: AgentNetSharingRoute | null,
+  known = state.vault.routes.filter(r => r.kind === 'provider-share')): Map<string, AgentNetSharingRoute> {
+  const origins = new Map<string, AgentNetSharingRoute>();
+  for (const route of [...(selected ? [selected] : []), ...known, ...(state.vault.services ?? []).map(r => ({ ...r, kind: 'provider-share' as const }))]) {
+    if (isRemovedPrivateHostRoute(route)) continue;
+    if (received || !route.memberId && hostClient(route)) origins.set(listIdentityKey(route), route);
+  }
+  return origins;
+}
+function providerShareSource(route: AgentNetSharingRoute | null): string {
+  if (!route) return JSON.stringify(['legacy', getActiveAuthRealm()]);
+  return JSON.stringify([route.v, route.networkId, route.rootPublicKey, ...(route.networkId.startsWith('private:') ? [] : [route.region])]);
+}
+export function ownedProviderShareSource(shareId: string): string {
+  return providerShareSource(agentNetSharingRoute('provider-share', shareId));
+}
+export function newProviderShareSource(): string {
+  return providerShareSource(selectedAgentNetSharingRoute('provider-share'));
+}
+export function legacyProviderShareSource(): string {
+  return providerShareSource(null);
+}
+function reachableProviderShareLists(): { source: string; key: string }[] {
+  const selected = selectedAgentNetSharingRoute('provider-share');
+  const routes = [...providerListOrigins(owner(), false, selected).values(), ...(agentNetAllowsLegacy() ? [null] : [])];
+  return routes.map(route => ({ source: providerShareSource(route), key: providerListKey(false, route) }));
+}
+export function reachableProviderShareSources(): string[] {
+  return [...new Set(reachableProviderShareLists().map(list => list.source))];
+}
+export function providerShareSourceConfirmed(source: string, confirmed: (listKey: string) => boolean): boolean {
+  const lists = reachableProviderShareLists().filter(list => list.source === source);
+  return lists.length > 0 && lists.every(list => confirmed(list.key));
+}
 export async function listAgentNetProviderShares(received: boolean, legacy: () => Promise<unknown>): Promise<unknown> {
   const requested = providerListTime(received);
   let state: Session;
@@ -1875,11 +1909,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
   const known = state.vault.routes.filter(r => r.kind === 'provider-share');
   const requestedAdmissions = new Map(known.map(r => [keyOf('provider-share', r.resourceId), routeAdmission(state, r)]));
   const providerListSeq = received ? ++state.providerShareListSequence : 0;
-  const origins = new Map<string, AgentNetSharingRoute>();
-  for (const route of [...(selected ? [selected] : []), ...known, ...(state.vault.services ?? []).map(r => ({ ...r, kind: 'provider-share' as const }))]) {
-    if (isRemovedPrivateHostRoute(route)) continue;
-    if (received || !route.memberId && hostClient(route)) origins.set(listIdentityKey(route), route);
-  }
+  const origins = providerListOrigins(state, received, selected, known);
   const path = '/api/device-link/provider-shares' + (received ? '/received' : '');
   const sources = [...origins.values()].map(route => ({ route, key: providerListKey(received, route), departedMembers: new Set<string>(),
     work: (signal: AbortSignal) => business(state, route).request(path, { method: 'GET', signal }) }));
