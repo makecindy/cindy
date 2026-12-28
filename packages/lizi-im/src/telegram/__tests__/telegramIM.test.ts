@@ -4443,19 +4443,31 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
       const swapDest = path.join(swapRoot, 'telegram-downloads');
       vi.stubGlobal('fetch', async () => new Response(Buffer.from('payload')));
       let guardCalls = 0;
+      let winRenameErrorCode: string | undefined;
       await expect(
         im.downloadFile('f1', swapDest, 'victim.txt', {
           allowedRootDir: swapRoot,
           assertCurrent: () => {
             guardCalls += 1;
             if (guardCalls === 5) {
+              if (process.platform === 'win32') {
+                try {
+                  fs.renameSync(swapDest, swapBackup);
+                } catch (err) {
+                  winRenameErrorCode = (err as NodeJS.ErrnoException).code;
+                }
+                throw new Error('HOST_HOLD');
+              }
               fs.renameSync(swapDest, swapBackup);
-              fs.symlinkSync(swapOutside, swapDest, process.platform === 'win32' ? 'junction' : 'dir');
+              fs.symlinkSync(swapOutside, swapDest, 'dir');
               throw new Error('HOST_HOLD');
             }
           },
         }),
       ).rejects.toThrow('HOST_HOLD');
+      if (process.platform === 'win32') {
+        expect(['EPERM', 'EACCES', 'EBUSY']).toContain(winRenameErrorCode);
+      }
       expect(fs.readFileSync(victimFile, 'utf8')).toBe('keep-me');
     } finally {
       vi.unstubAllGlobals();

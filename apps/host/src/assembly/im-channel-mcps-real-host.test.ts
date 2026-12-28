@@ -57,7 +57,12 @@ test('real apps/host/src/main.ts serve mounts cindy_wechat, cindy_discord, cindy
   child.stdout?.on('data', (chunk) => { logs = (logs + chunk.toString('utf8')).slice(-8000); });
   child.stderr?.on('data', (chunk) => { logs = (logs + chunk.toString('utf8')).slice(-8000); });
   let resolveProbePort: ((port: number) => void) | null = null;
-  const probePortPromise = new Promise<number>((resolve) => { resolveProbePort = resolve; });
+  let rejectProbePort: ((err: Error) => void) | null = null;
+  const probePortPromise = new Promise<number>((resolve, reject) => {
+    resolveProbePort = resolve;
+    rejectProbePort = reject;
+  });
+  probePortPromise.catch(() => undefined);
   child.on('message', (packet: unknown) => {
     if (!packet || typeof packet !== 'object') return;
     const msg = packet as { type?: string; instanceId?: string; port?: number };
@@ -71,16 +76,45 @@ test('real apps/host/src/main.ts serve mounts cindy_wechat, cindy_discord, cindy
       resolveProbePort?.(msg.port);
     }
   });
+  child.once('exit', (code, signal) => {
+    rejectProbePort?.(new Error(`Host exited before probe ready (code=${code} signal=${signal}): ${logs}`));
+  });
   const exited = once(child, 'exit');
   exited.catch(() => undefined);
   t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      try {
-        await requestHostStop(profileDir);
-      } catch {
-        child.kill('SIGTERM');
-      }
-      await exited;
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    try {
+      await requestHostStop(profileDir);
+    } catch {
+      child.kill('SIGTERM');
+    }
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        exited,
+        new Promise<void>((resolve) => {
+          // real-wait: bound graceful real-Host shutdown before escalating to SIGKILL in cleanup
+          graceTimer = setTimeout(resolve, 10_000);
+          graceTimer.unref();
+        }),
+      ]);
+    } finally {
+      if (graceTimer) clearTimeout(graceTimer);
+    }
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill('SIGKILL');
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        exited,
+        new Promise<void>((resolve) => {
+          // real-wait: bound post-SIGKILL exit wait so test teardown never hangs
+          killTimer = setTimeout(resolve, 2_000);
+          killTimer.unref();
+        }),
+      ]);
+    } finally {
+      if (killTimer) clearTimeout(killTimer);
     }
   });
 
@@ -141,7 +175,22 @@ test('real apps/host/src/main.ts serve mounts cindy_wechat, cindy_discord, cindy
   assert.ok(wechatEntry, JSON.stringify(pluginsList.body.result));
   assert.equal(wechatEntry.available, true, JSON.stringify(wechatEntry));
 
-  const port = await probePortPromise;
+  let probeTimer: ReturnType<typeof setTimeout> | undefined;
+  let port: number;
+  try {
+    port = await Promise.race([
+      probePortPromise,
+      new Promise<never>((_, reject) => {
+        // real-wait: bound probe IPC readiness wait after real Host is already listening
+        probeTimer = setTimeout(() => {
+          reject(new Error(`Timed out waiting for IM MCP probe port: ${logs}`));
+        }, 15_000);
+        probeTimer.unref();
+      }),
+    ]);
+  } finally {
+    if (probeTimer) clearTimeout(probeTimer);
+  }
   const probeRes = await fetch(`http://127.0.0.1:${port}/run`, { method: 'POST' });
   const probe = (await probeRes.json()) as {
     ok: boolean;
