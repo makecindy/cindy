@@ -4448,7 +4448,40 @@
       "timeRange7d": "7 hari terakhir",
       "timeRange30d": "30 hari terakhir",
       "quickSelect7d": "Pilih 7 hari terakhir ({{count}})",
-      "quickSelectExistingDir": "Hanya folder yang ada"
+      "quickSelectExistingDir": "Hanya folder yang ada",
+      "original": {
+        "title": "Buka percakapan asli di mesin",
+        "description": "Percakapan yang disimpan sendiri oleh mesin plugin. Hanya dibaca saat Anda membuka daftar mesin. Berbeda dari impor, melanjutkan di Cindy akan menulis kembali ke percakapan asli.",
+        "refresh": "Segarkan daftar",
+        "loading": "Membaca percakapan…",
+        "empty": "Tidak ada percakapan untuk ditampilkan",
+        "notListable": "Mesin ini tidak menyediakan daftar percakapan.",
+        "cannotContinue": "Mesin ini hanya menampilkan daftar dan tidak menyediakan cara untuk melanjutkan percakapan, jadi tidak bisa dibuka di Cindy.",
+        "truncated": "Daftar belum lengkap. Hanya percakapan yang sudah terbaca yang ditampilkan.",
+        "copied": "Salinan sudah diimpor",
+        "open": "Buka yang asli",
+        "openTask": "Buka tugas",
+        "more": "Tampilkan lainnya",
+        "confirm": {
+          "title": "Buka percakapan asli?",
+          "body": "Melanjutkan di Cindy akan menulis kembali ke percakapan asli di {{engine}}. Jika sedang berjalan di tempat lain, tunggu sampai selesai."
+        },
+        "issue": {
+          "engine-unavailable": "Mesin ini sedang tidak tersedia. Periksa di Pengaturan → Penyedia model, lalu coba lagi.",
+          "signed-out": "Mesin ini mengharuskan Anda masuk lagi. Masuk, lalu coba lagi.",
+          "timeout": "Mesin tidak merespons tepat waktu. Coba lagi.",
+          "not-listed": "Percakapan ini tidak ada lagi di daftar. Segarkan daftar.",
+          "missing-dir": "Folder asli sudah tidak ada, jadi percakapan ini tidak bisa dibuka.",
+          "directory-unconfirmed": "Tidak dapat memastikan folder asli masih ada. Coba lagi.",
+          "cannot-continue": "Mesin ini tidak menyediakan cara untuk melanjutkan percakapan.",
+          "failed": "Tidak dapat terhubung ke percakapan asli. Percakapan itu tidak diubah. Coba lagi."
+        },
+        "marker": {
+          "from": "Percakapan asli di {{source}} · {{date}}",
+          "shown": "Semua di atas berasal dari percakapan asli. Pesan baru ditulis kembali ke sana.",
+          "unavailable": "Terhubung ke percakapan asli, tetapi {{source}} tidak menyediakan riwayatnya, jadi pesan sebelumnya tidak terlihat di sini. Pesan baru ditulis kembali ke sana."
+        }
+      }
     },
     "connections": {
       "codex": {

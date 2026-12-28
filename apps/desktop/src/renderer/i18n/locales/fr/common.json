@@ -4510,7 +4510,40 @@
       "timeRange7d": "7 derniers jours",
       "timeRange30d": "30 derniers jours",
       "quickSelect7d": "Sélectionner les 7 derniers jours ({{count}})",
-      "quickSelectExistingDir": "Uniquement dossiers existants"
+      "quickSelectExistingDir": "Uniquement dossiers existants",
+      "original": {
+        "title": "Ouvrir les conversations d’origine",
+        "description": "Conversations conservées par vos moteurs de plugins. Elles ne sont lues que lorsque vous dépliez un moteur. Contrairement à un import, poursuivre dans Cindy écrit dans la conversation d’origine.",
+        "refresh": "Actualiser la liste",
+        "loading": "Lecture des conversations…",
+        "empty": "Aucune conversation à afficher",
+        "notListable": "Ce moteur ne fournit pas de liste de conversations.",
+        "cannotContinue": "Ce moteur ne fait que lister ses conversations et ne permet pas de les poursuivre. Elles ne peuvent donc pas être ouvertes dans Cindy.",
+        "truncated": "La liste est incomplète. Seules les conversations déjà lues sont affichées.",
+        "copied": "Copie déjà importée",
+        "open": "Ouvrir l’original",
+        "openTask": "Ouvrir la tâche",
+        "more": "Afficher plus",
+        "confirm": {
+          "title": "Ouvrir la conversation d’origine ?",
+          "body": "Poursuivre dans Cindy écrit dans la conversation d’origine de {{engine}}. Si elle est en cours ailleurs, attendez qu’elle se termine."
+        },
+        "issue": {
+          "engine-unavailable": "Ce moteur n’est pas disponible pour le moment. Vérifiez-le dans Paramètres → Fournisseurs, puis réessayez.",
+          "signed-out": "Ce moteur demande une nouvelle connexion. Connectez-vous, puis réessayez.",
+          "timeout": "Le moteur n’a pas répondu à temps. Réessayez.",
+          "not-listed": "Cette conversation n’est plus dans la liste. Actualisez la liste.",
+          "missing-dir": "Le dossier d’origine n’existe plus, cette conversation ne peut donc pas être ouverte.",
+          "directory-unconfirmed": "Impossible de confirmer que le dossier d’origine existe. Réessayez.",
+          "cannot-continue": "Ce moteur ne permet pas de poursuivre ses conversations.",
+          "failed": "Connexion à la conversation d’origine impossible. Elle n’a pas été modifiée. Réessayez."
+        },
+        "marker": {
+          "from": "Conversation d’origine de {{source}} · {{date}}",
+          "shown": "Tout ce qui précède vient de la conversation d’origine. Les nouveaux messages y sont écrits.",
+          "unavailable": "Connecté à la conversation d’origine, mais {{source}} n’a pas fourni son historique : les messages précédents ne sont pas visibles ici. Les nouveaux messages y sont écrits."
+        }
+      }
     },
     "connections": {
       "codex": {

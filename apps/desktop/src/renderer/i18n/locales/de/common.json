@@ -4451,7 +4451,40 @@
       "timeRange7d": "Letzte 7 Tage",
       "timeRange30d": "Letzte 30 Tage",
       "quickSelect7d": "Letzte 7 Tage auswählen ({{count}})",
-      "quickSelectExistingDir": "Nur vorhandene Ordner"
+      "quickSelectExistingDir": "Nur vorhandene Ordner",
+      "original": {
+        "title": "Originalunterhaltungen öffnen",
+        "description": "Unterhaltungen, die deine Plugin-Engines selbst speichern. Sie werden erst beim Aufklappen gelesen. Anders als beim Import wird beim Fortsetzen in Cindy in die Originalunterhaltung zurückgeschrieben.",
+        "refresh": "Liste aktualisieren",
+        "loading": "Unterhaltungen werden gelesen…",
+        "empty": "Keine Unterhaltungen vorhanden",
+        "notListable": "Diese Engine stellt keine Liste ihrer Unterhaltungen bereit.",
+        "cannotContinue": "Diese Engine listet ihre Unterhaltungen nur auf und bietet keine Möglichkeit, sie fortzusetzen. Deshalb lassen sie sich nicht in Cindy öffnen.",
+        "truncated": "Die Liste ist unvollständig. Nur die bisher gelesenen Unterhaltungen werden angezeigt.",
+        "copied": "Kopie bereits importiert",
+        "open": "Original öffnen",
+        "openTask": "Aufgabe öffnen",
+        "more": "Mehr anzeigen",
+        "confirm": {
+          "title": "Originalunterhaltung öffnen?",
+          "body": "Wenn du in Cindy weitermachst, wird in die Originalunterhaltung in {{engine}} zurückgeschrieben. Falls sie gerade woanders läuft, warte, bis sie fertig ist."
+        },
+        "issue": {
+          "engine-unavailable": "Diese Engine ist gerade nicht verfügbar. Prüfe sie unter „Einstellungen → Anbieter“ und versuche es erneut.",
+          "signed-out": "Für diese Engine ist eine neue Anmeldung nötig. Melde dich an und versuche es erneut.",
+          "timeout": "Die Engine hat nicht rechtzeitig geantwortet. Versuche es erneut.",
+          "not-listed": "Diese Unterhaltung ist nicht mehr in der Liste. Aktualisiere die Liste.",
+          "missing-dir": "Der ursprüngliche Ordner fehlt, daher lässt sich diese Unterhaltung nicht öffnen.",
+          "directory-unconfirmed": "Es ließ sich nicht prüfen, ob der ursprüngliche Ordner vorhanden ist. Versuche es erneut.",
+          "cannot-continue": "Diese Engine bietet keine Möglichkeit, ihre Unterhaltungen fortzusetzen.",
+          "failed": "Die Verbindung zur Originalunterhaltung ist fehlgeschlagen. Sie wurde nicht verändert. Versuche es erneut."
+        },
+        "marker": {
+          "from": "Originalunterhaltung in {{source}} · {{date}}",
+          "shown": "Alles darüber stammt aus der Originalunterhaltung. Neue Nachrichten werden dorthin zurückgeschrieben.",
+          "unavailable": "Mit der Originalunterhaltung verbunden, aber {{source}} hat keinen Verlauf bereitgestellt. Frühere Nachrichten sind hier nicht sichtbar. Neue Nachrichten werden dorthin zurückgeschrieben."
+        }
+      }
     },
     "connections": {
       "codex": {
