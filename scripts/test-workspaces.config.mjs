@@ -158,6 +158,7 @@ const desktopGuardInclude = [
   'src/renderer/__tests__/typographyDiscipline.test.ts',
   'src/renderer/__tests__/designEffectsDiscipline.test.ts',
   'src/renderer/__tests__/modalBlockingLayer.guard.test.ts',
+  'src/renderer/__tests__/silentTurnsFoldMotion.guard.test.ts',
   'src/renderer/__tests__/motionDiscipline.test.ts',
   'src/renderer/__tests__/windowBackdropAcrylic.test.ts',
   'src/main/__tests__/providerImportWiring.test.ts',
