@@ -393,4 +393,75 @@ describe('runShellCommand timeout process tree cleanup', () => {
     expect(elapsed).toBeLessThan(8_000);
     expect(grandchildPid).toBeGreaterThan(0);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps the POSIX process-group leader alive while a detached grandchild holds stdout open until teardown',
+    async () => {
+      const dir = await makeTempDir();
+      const grandchildPidFile = path.join(dir, 'detached-grandchild.pid');
+      const launcherPidFile = path.join(dir, 'launcher.pid');
+      const pgidFile = path.join(dir, 'group-leader.pid');
+      const grandchildScript = path.join(dir, 'detached-grandchild.cjs');
+      const launcherScript = path.join(dir, 'launcher.cjs');
+
+      await fs.writeFile(
+        grandchildScript,
+        [
+          "const fs = require('node:fs');",
+          `fs.writeFileSync(${JSON.stringify(grandchildPidFile)}, String(process.pid));`,
+          "process.stdout.write('started\\n');",
+          "setTimeout(() => { process.stdout.write('child-still-alive\\n'); }, 30_000);",
+        ].join('\n'),
+        'utf8',
+      );
+      await fs.writeFile(
+        launcherScript,
+        [
+          "const fs = require('node:fs');",
+          "const { spawn } = require('node:child_process');",
+          `fs.writeFileSync(${JSON.stringify(launcherPidFile)}, String(process.pid));`,
+          `const child = spawn(process.execPath, [${JSON.stringify(grandchildScript)}], { detached: true, stdio: ['ignore', 1, 2] });`,
+          'child.unref();',
+        ].join('\n'),
+        'utf8',
+      );
+
+      const cmdLine = `ps -o pgid= -p $$ > "${pgidFile}"; "${process.execPath}" "${launcherScript}"`;
+      const pending = runShellCommand({
+        cmdLine,
+        cwd: dir,
+        timeoutMs: 900,
+        killGraceMs: 300,
+        forceSettleMs: 250,
+      });
+
+      let groupLeaderPid = 0;
+      let launcherPid = 0;
+      await vi.waitFor(
+        async () => {
+          const pgidRaw = (await fs.readFile(pgidFile, 'utf8')).trim();
+          const launcherRaw = (await fs.readFile(launcherPidFile, 'utf8')).trim();
+          const grandchildRaw = (await fs.readFile(grandchildPidFile, 'utf8')).trim();
+          expect(Number(pgidRaw)).toBeGreaterThan(0);
+          expect(Number(launcherRaw)).toBeGreaterThan(0);
+          expect(Number(grandchildRaw)).toBeGreaterThan(0);
+          groupLeaderPid = Number(pgidRaw);
+          launcherPid = Number(launcherRaw);
+          trackedPids.add(Number(grandchildRaw));
+          trackedPids.add(groupLeaderPid);
+          expect(isProcessAlive(launcherPid)).toBe(false);
+        },
+        { timeout: 1_500, interval: 50 },
+      );
+
+      expect(isProcessAlive(groupLeaderPid)).toBe(true);
+
+      const result = await pending;
+      expect(result.timedOut).toBe(true);
+      expect(result.exitCode).toBe(-1);
+      expect(result.stdout).toContain('started');
+      expect(result.stdout).not.toContain('child-still-alive');
+      await expectProcessExited(groupLeaderPid);
+    },
+  );
 });

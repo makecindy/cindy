@@ -85,11 +85,12 @@ describe('runShellCommand timeout recovery', () => {
       await Promise.resolve();
 
       expect(h.spawn).toHaveBeenCalledWith(
-        'sleep 60; true',
+        '/bin/sh',
+        ['-c', expect.any(String), 'sh', 'sleep 60; true'],
         expect.objectContaining({
-          shell: true,
           detached: true,
           windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
         }),
       );
 
@@ -134,6 +135,33 @@ describe('runShellCommand timeout recovery', () => {
       await vi.advanceTimersByTimeAsync(10_000);
       expect(h.killProcessTree).not.toHaveBeenCalled();
       expect(child.stdout.destroy).not.toHaveBeenCalled();
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'does not signal a process-group PID after the spawned leader has already exited',
+    async () => {
+      const child = makeUnresponsiveChild(43212);
+      h.spawn.mockReturnValue(child);
+      const processKillSpy = vi.spyOn(process, 'kill').mockImplementation(() => true);
+
+      const result = runShellCommand({ cmdLine: 'launcher-exits-early', cwd: '/tmp' });
+      await Promise.resolve();
+      child.stdout.emit('data', Buffer.from('started\n'));
+      child.emit('exit', 0, null);
+
+      await vi.advanceTimersByTimeAsync(35_500);
+      await expect(result).resolves.toMatchObject({
+        exitCode: -1,
+        timedOut: true,
+        stdout: 'started\n',
+      });
+
+      expect(processKillSpy).not.toHaveBeenCalled();
+      expect(h.killProcessTree).not.toHaveBeenCalled();
+      expect(child.kill).not.toHaveBeenCalled();
+      expect(child.stdout.destroy).toHaveBeenCalledTimes(1);
+      expect(child.stderr.destroy).toHaveBeenCalledTimes(1);
     },
   );
 
