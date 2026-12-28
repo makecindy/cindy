@@ -24,7 +24,7 @@ test('Harmony protocol overrides match Windows and POSIX importers at the same p
 });
 
 const bundled = await build({
-  stdin: { contents: "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { isGeneratedRoomReply, roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { isGeneratedRoomReply, roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText, taskErrorTitle } from './homeManagement'; export { buildCompactionStormTerminalError } from '../../../../../../../packages/maker-core/src/agents/codex/compaction-storm'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -9313,6 +9313,39 @@ test('task list folds repeated automation runs before project collapse while inb
   assert.ok(inboxAllIds.includes('sentry-0'));
   assert.ok(inboxAllIds.includes('sentry-5'));
   assert.ok(inbox.every(section => section.rows.every(r => !r.automationGroup)));
+});
+
+test('task detail explains Codex compaction stops in live and historical errors before retry', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, taskPage, taskErrorTitle, buildCompactionStormTerminalError } =
+    await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#compaction');
+  let view;
+  const ws = new Workspace(v => { view = v; });
+  ws.state.task = 'task';
+  for (const switchedModel of [null, { from: 'model-a', to: 'model-b' }]) {
+    const error = buildCompactionStormTerminalError({
+      ineffectiveCount: 3, elapsedMs: 75000, contextTokens: 286253, switchedModel,
+    });
+    ws.push('maker:input:projection', {
+      error: error.message, errorReason: error.reason, queuePaused: false,
+      pendingQueue: [{ clientId: 'queued', text: '继续', persistedContent: '继续' }],
+    });
+    const [history] = taskPage([{ id: 'err', sessionId: 'task', role: 'error', content: JSON.stringify(error) }], 'task');
+    assert.equal(view.queuedInputs, 1);
+    assert.equal(view.taskError.rawError, error.message);
+    assert.equal(history.rawError, error.message);
+    for (const reason of [view.taskError.reason, history.errorReason]) {
+      const title = taskErrorTitle('zh-CN', reason);
+      assert.match(title, /Codex 反复压缩上下文/);
+      assert.match(title, switchedModel ? /切回原模型/ : /原因尚未确定/);
+      assert.match(title, /排队消息.*只读.*外部操作.*不要重复提交/);
+      assert.doesNotMatch(title, /286253/);
+      assert.match(taskErrorTitle('en', reason), /review queued messages.*read-only.*resubmit/);
+    }
+  }
+  assert.equal(taskErrorTitle('zh-CN', ''), '回复未完成');
+  assert.equal(taskErrorTitle('zh-CN', 'codex_reconnect_stalled'), '回复未完成');
 });
 
 test('task detail parses error rows, projects retryable errors, reads automation origin, collapses long prompts and defaults project badge', async t => {

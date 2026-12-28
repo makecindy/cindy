@@ -6,7 +6,7 @@ import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agen
 import { newCodexRuntimeState, translateErrorNotification } from '../../../../../../packages/maker-core/src/agents/codex/translator.js';
 import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
 import {
-  canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isModelGroupConnectionOutOfCredit,
+  canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isConnectionUnreachableError, isModelGroupConnectionOutOfCredit,
   isRemoteLocationUnavailableError, modelGroupFailureCooldown, modelGroupFailureScope, modelGroupSwitchCause,
 } from '../botCandidateRecovery';
 import {
@@ -1718,6 +1718,23 @@ it.each(['quota exceeded', 'invalid request', 'model-not-found', 'rate limit', '
     const failure = { message: '[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=' + model + '\nresetAtMs=1900000000000' };
     expect(modelGroupFailureScope(failure)).toBe('model');
     expect(modelGroupSwitchCause(failure, 'model')).toBe('unavailable');
+  },
+);
+
+it.each(['AWS CodePipeline', 'Tools 503', 'ENOTFOUND', 'authentication failed', 'quota exceeded'])(
+  'does not cool down or switch a provider for an MCP setup failure (%s)',
+  (label) => {
+    const diagnostic = `ACP session/new failed (-32603): [ACP_MCP_SETUP_FAILED] MCP server "${label}" could not initialize or sync tools, so this task did not start. Check this connection in Settings → Tools → External tools, then retry.`;
+    for (const reason of ['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED', 'agent-start-failed']) {
+      const failure = { reason, message: `${reason}: ${diagnostic}` };
+      expect(isConnectionUnreachableError(failure)).toBe(false);
+      expect(isModelGroupConnectionOutOfCredit(failure)).toBe(false);
+      expect(isBotCandidateUnavailable(failure)).toBe(false);
+      expect(modelGroupFailureScope(failure)).toBeNull();
+      expect(modelGroupFailureCooldown(failure)).toBeNull();
+      expect(modelGroupFailureCooldown(failure, 'connection')).toBeNull();
+      expect(modelGroupSwitchCause(failure, null)).toBe('failed');
+    }
   },
 );
 
