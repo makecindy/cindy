@@ -418,8 +418,8 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
     parseOrcaRemoteLead,
     isMobileControllerInvoke: () => mobile,
     readDeviceLinkInvokeSourceDevice: () => mobile
-      ? { deviceId: 'phone', name: 'Phone', platform: 'android' }
-      : { deviceId: 'lead-computer', name: 'Lead Computer', platform: 'windows' },
+      ? { deviceId: 'phone', name: 'Phone', platform: 'mobile' }
+      : { deviceId: 'lead-computer', name: 'Lead Computer', platform: 'desktop' },
     readClaimedUiLanguage: noop,
     readClaimedClassicalStyle: noop,
     getResolvedMainLocale: () => 'zh-CN',
@@ -524,8 +524,8 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     isScopedPeer,
     isMobileControllerInvoke: () => mobile,
     readDeviceLinkInvokeSourceDevice: () => mobile
-      ? { deviceId: 'phone', name: 'Phone', platform: 'android' }
-      : { deviceId: 'lead-computer', name: 'Lead Computer', platform: 'windows' },
+      ? { deviceId: 'phone', name: 'Phone', platform: 'mobile' }
+      : { deviceId: 'lead-computer', name: 'Lead Computer', platform: 'desktop' },
     readClaimedUiLanguage: noop,
     readClaimedClassicalStyle: noop,
     getResolvedMainLocale: () => 'zh-CN',

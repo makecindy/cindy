@@ -48,7 +48,7 @@ export interface MakerSteerTransactionDeps {
   };
   assertInputAllowed(id: string): Promise<void>;
   assertInputCurrent(id: string, options: unknown): void;
-  prepareUserMessageForAgent(id: string, message: unknown, mode: 'steer'): Promise<IpcUserMessage>;
+  prepareUserMessageForAgent(id: string, message: unknown, mode: 'steer', replay?: undefined, peerDeviceId?: string): Promise<IpcUserMessage>;
   readReplyQuoteNote: typeof import('./chatReplyQuoteNote.js').readReplyQuoteNote;
   readAutoReviewHistory: NonNullable<MakerSendTransactionDeps['readAutoReviewHistory']>;
   readSessionSource(id: string): Promise<string | null>;
@@ -143,7 +143,10 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
 
     let normalized: IpcUserMessage;
     try {
-      normalized = await prepareUserMessageForAgent(sessionId, message, 'steer');
+      const peerDeviceId = readWireSourceDevice(so.sourceDevice)?.deviceId;
+      normalized = peerDeviceId
+        ? await prepareUserMessageForAgent(sessionId, message, 'steer', undefined, peerDeviceId)
+        : await prepareUserMessageForAgent(sessionId, message, 'steer');
     } catch (err) {
       const messageText = err instanceof Error ? err.message : String(err);
       log.warn('steer: normalize message failed', {
