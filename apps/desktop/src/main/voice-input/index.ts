@@ -1400,6 +1400,11 @@ async function prewarmManagedVoiceInputOnPress(options?: {
   const canRefine = (options?.refinementEnabled ?? storedSettings.refinementEnabled) !== false;
   const generation = ++pressPrewarmGeneration;
   const cloudAsrChain = await resolveStartableAsrChain();
+  const modeAfterAsrResolution = resolveOfflineVoiceInputMode();
+  if (modeAfterAsrResolution === 'always' || modeAfterAsrResolution === 'blocked') {
+    discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed');
+    return;
+  }
   if (generation !== pressPrewarmGeneration || cloudAsrChain.length === 0) return;
   const parallelSherpaAvailable = offlineMode === 'fallback'
     && typeof getLocalAsrService().getEngine === 'function';
@@ -1535,7 +1540,7 @@ export async function prewarmVoiceInputProvider(options?: {
   pressTriggered?: boolean;
 }): Promise<void> {
   const offlineMode = resolveOfflineVoiceInputMode();
-  if (offlineMode === 'always' || offlineMode === 'blocked') {
+  if (offlineMode === 'always') {
     void getLocalAsrService().warm(resolveAsrLanguageHint(options?.sourceLanguage)).catch((error) => {
       log.debug('offline voice model warm failed (non-fatal)', {
         error: error instanceof Error ? error.message : String(error),
@@ -1543,6 +1548,7 @@ export async function prewarmVoiceInputProvider(options?: {
     });
     return;
   }
+  if (offlineMode === 'blocked') return;
   if (process.platform === 'darwin') {
     const localeContext = resolveDesktopSpeechLocaleContext(
       options?.sourceLanguage ?? voiceInputDataStore.getSettings().language,
@@ -2413,6 +2419,7 @@ export function registerVoiceInputIpc(): void {
       getLocalAsrService().cancelDownload();
       getLocalAsrService().releaseEngine('offline_disabled');
     }
+    discardManagedVoiceInputPressPrewarm('offline_asr_settings_changed');
     invalidateVoiceInputReadiness();
     void refreshVoiceInputReadinessCache('offline-asr-settings-changed');
   });
@@ -2760,6 +2767,7 @@ export function registerVoiceInputIpc(): void {
       registerActiveInlineVoiceInputWebContents(event.sender);
     }
 
+    const initialOfflineMode = resolveOfflineVoiceInputMode();
     const readiness = await refreshVoiceInputReadinessCache('start');
     if (!isStartCurrent()) {
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
@@ -2773,9 +2781,18 @@ export function registerVoiceInputIpc(): void {
         authErrorReason: readiness.auth === 'codex' ? readiness.authErrorReason : undefined,
       };
     }
+    const modeAfterProviderResolution = resolveOfflineVoiceInputMode();
+    if (modeAfterProviderResolution !== initialOfflineMode) {
+      discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed_during_start');
+      unregisterActiveInlineVoiceInputWebContents(event.sender.id);
+      return modeAfterProviderResolution === 'blocked'
+        ? { ok: false, error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE }
+        : invalidStart;
+    }
     const useCindyVoiceService = !isVoiceInputByokMode();
     const offlineMode = resolveOfflineVoiceInputMode();
     if (offlineMode === 'blocked') {
+      discardManagedVoiceInputPressPrewarm('local_model_unavailable');
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
       return {
         ok: false,
@@ -2798,6 +2815,11 @@ export function registerVoiceInputIpc(): void {
       alwaysLocal ? Promise.resolve([]) : resolveStartableAsrChain(),
     ]);
     if (!isStartCurrent()) {
+      unregisterActiveInlineVoiceInputWebContents(event.sender.id);
+      return invalidStart;
+    }
+    if (resolveOfflineVoiceInputMode() !== offlineMode) {
+      discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed_during_provider_resolution');
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
       return invalidStart;
     }
@@ -3090,7 +3112,7 @@ export function registerVoiceInputIpc(): void {
         ? { getMaxSessionMs: () => voiceContext.maxSessionMs() }
         : undefined,
       recoveryErrorMessage: alwaysLocal
-        ? () => VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE
+        ? () => (getLocalAsrService().isReady() ? undefined : VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE)
         : (voiceContext ? getVoiceInputRateLimitMessage : undefined),
       logger,
       callbacks: {

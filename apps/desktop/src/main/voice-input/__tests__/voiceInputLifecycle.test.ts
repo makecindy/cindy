@@ -1067,6 +1067,20 @@ describe('dictation that must stay on this computer', () => {
     expect(m.providers).toHaveLength(1);
   });
 
+  it('keeps the original error when the local model is ready', async () => {
+    m.offlineReady = true;
+    const event = windowEvent();
+    const local = plan();
+    local.connect.resolve();
+    local.disposed.resolve();
+    await expect(start(event)).resolves.toMatchObject({ ok: true });
+    m.providers[0].flushAudio.mockRejectedValueOnce(new Error('local recognizer crashed'));
+    await invoke('stop', event);
+    expect(event.sender.send).toHaveBeenCalledWith('voice-input:event', expect.objectContaining({
+      type: 'error', message: 'local recognizer crashed',
+    }));
+  });
+
   it('drops a cloud connection opened before the setting was switched on', async () => {
     m.offlineAlwaysLocal = false;
     const event = windowEvent();
