@@ -383,26 +383,36 @@ describe('shadowAliases', () => {
     const homeWorkspace = new ExecutorWorkspace({ workingDir: home });
     homeWorkspace.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, home, []));
     homeWorkspace.setVirtualRoot(mirrorRoot);
-    expect(homeWorkspace.toAgentPath(skillPath)).toBe(path.posix.join(shadowDir, 'Library', 'Application Support', 'Cindy', 'skills', 'pr', 'SKILL.md'));
+    expect(homeWorkspace.toAgentPath(skillPath)).toBe(expectedHomeSkill);
     expect(homeWorkspace.localPathFromAgent(expectedHomeSkill)).toBe(skillPath);
   });
 
-  it('projects symlink spellings of a workspace that equals tmpdir through the shadow directory', () => {
+  it('keeps symlinked tmp paths out of managed skill overlays when tmpdir is the workspace', () => {
     const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
     const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
     const tmpLink = path.join(root, 'tmp-link');
+    const managedSkill = path.join(root, 'managed-skills', 'foo');
     linkDir(root, tmpLink);
     write(path.join(root, 'probe.log'), 'probe');
+    fs.mkdirSync(managedSkill, { recursive: true });
     const tmpdir = vi.spyOn(os, 'tmpdir').mockReturnValue(tmpLink);
     try {
       const workspace = new ExecutorWorkspace({ workingDir: root });
-      workspace.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, root, []));
+      workspace.setAliases(shadowAliases(
+        { shadowDir, mirrorRoot, virtualWorkspace: true },
+        root,
+        [{ relative: '.claude/skills/foo', local: managedSkill, managed: true }],
+      ));
       workspace.setVirtualRoot(mirrorRoot);
 
-      const expected = path.posix.join(shadowDir, 'probe.log');
+      const expected = path.posix.join(mirrorRoot, 'tmp', 'probe.log');
       expect(workspace.toAgentPath(path.join(tmpLink, 'probe.log'))).toBe(expected);
       expect(workspace.mapTextForAgent(`Read ${path.join(tmpLink, 'probe.log')}`)).toBe(`Read ${expected}`);
       expect(workspace.localPathFromAgent(expected)).toBe(path.join(root, 'probe.log'));
+      const requested = path.join(tmpLink, '.claude', 'skills', 'foo', 'new.txt');
+      const projected = path.posix.join(mirrorRoot, 'tmp', '.claude', 'skills', 'foo', 'new.txt');
+      expect(workspace.mapTextForAgent(`Write ${requested}`)).toBe(`Write ${projected}`);
+      expect(workspace.resolve(projected)).toBe(path.join(root, '.claude', 'skills', 'foo', 'new.txt'));
     } finally {
       tmpdir.mockRestore();
     }

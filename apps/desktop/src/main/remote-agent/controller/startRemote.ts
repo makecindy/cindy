@@ -311,8 +311,7 @@ export function shadowAliases(
   const realPath = /^[A-Za-z]:|^\\\\/.test(workingDir) ? path.win32 : path.posix;
   const sameLocalPlatform = (realPath === path.win32) === (process.platform === 'win32');
   const dedicatedAncestorKeys = new Set<string>();
-  const equivalentWorkspaceAliases: ExecutorPathAlias[] = [];
-  let homeIsWorkspaceRoot = false;
+  let dedicatedRootIsWorkspaceRoot = false;
   if (started.virtualWorkspace && started.mirrorRoot) {
     const native = /^[A-Za-z]:|^\\\\/.test(started.mirrorRoot) ? path.win32 : path.posix;
     for (const [name, target] of [['home', os.homedir()], ['tmp', os.tmpdir()]] as const) {
@@ -329,16 +328,12 @@ export function shadowAliases(
         }
       }
       const isWorkspaceRoot = workspaceAncestor !== undefined && realPath.resolve(workspaceAncestor) === realPath.resolve(workingDir);
-      const keepWorkspaceInbound = isWorkspaceRoot && name === 'tmp';
-      if (name === 'home' && isWorkspaceRoot) homeIsWorkspaceRoot = true;
+      if (isWorkspaceRoot) dedicatedRootIsWorkspaceRoot = true;
       const shortRoot = native.join(started.mirrorRoot, name);
       if (workspaceAncestor) {
-        aliases.push({ from: shortRoot, to: workspaceAncestor, ...(keepWorkspaceInbound ? { inbound: true as const } : {}) });
+        aliases.push({ from: shortRoot, to: workspaceAncestor });
         if (realPath.resolve(target) !== realPath.resolve(workspaceAncestor)) {
-          aliases.push({ from: shortRoot, to: target, ...(keepWorkspaceInbound ? { inbound: true as const } : {}) });
-        }
-        if (isWorkspaceRoot && name === 'tmp' && realPath.resolve(target) !== realPath.resolve(workingDir)) {
-          for (const { dir, ...direction } of workspaces) equivalentWorkspaceAliases.push({ from: dir, to: target, ...direction });
+          aliases.push({ from: shortRoot, to: target });
         }
       } else {
         aliases.push({ from: shortRoot, to: target });
@@ -356,7 +351,7 @@ export function shadowAliases(
       from: shadow,
       to: real,
       ...direction,
-      ...(homeIsWorkspaceRoot && realPath.resolve(real) === realPath.resolve(workingDir) ? { inbound: true as const } : {}),
+      ...(dedicatedRootIsWorkspaceRoot && realPath.resolve(real) === realPath.resolve(workingDir) ? { inbound: true as const } : {}),
     });
     for (;;) {
       const nextShadow = parentOf(shadow);
@@ -370,7 +365,6 @@ export function shadowAliases(
       aliases.push({ from: shadow, to: real, ...direction, ...(shadowedByDedicatedRoot ? { inbound: true as const } : {}) });
     }
   }
-  aliases.push(...equivalentWorkspaceAliases);
   if (started.virtualWorkspace && Array.isArray(started.previousMirrorRoots)) {
     const current = [...aliases];
     for (const previous of started.previousMirrorRoots) {
