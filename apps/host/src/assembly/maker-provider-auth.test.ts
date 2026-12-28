@@ -725,6 +725,35 @@ test('OAuth import rolls back Codex credentials when the capabilities transactio
   assert.equal(f.state.changes, 1);
 });
 
+test('a ChatGPT connection still signing in when Cindy switches accounts and its window closes is stopped', async t => {
+  const f = await fixture(t);
+  const a = f.openWindow('main');
+  const id = 'openai-test';
+  await createCustomProvider({ id, name: 'Synthetic account', auth: { method: 'oauth', native: 'codex' },
+    runtimes: { codex: { baseUrl: 'https://chatgpt.com/backend-api/codex', wireProtocol: 'openai-responses',
+      models: [{ id: 'test-model', name: 'Test' }] } } });
+  await f.providerConfig.list({ migrate: false });
+  const started = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<void>();
+  t.mock.method(f.providerConfig.codexAccounts, 'loginCodexAccount', async (
+    ...[, , , options]: Parameters<typeof f.providerConfig.codexAccounts.loginCodexAccount>
+  ) => {
+    options?.signal?.addEventListener('abort', () => stopped.resolve(), { once: true });
+    started.resolve();
+    await stopped.promise;
+    return { ok: false, reason: 'login_cancelled' };
+  });
+  const signingIn = a.send(login, [id]).catch(() => undefined);
+  await started.promise;
+  t.after(() => { commitVolatileAppSession('cloud', 'owner', true); });
+
+  commitVolatileAppSession('cloud', 'someone-else', true);
+  a.close();
+
+  await stopped.promise;
+  await signingIn;
+});
+
 test('OAuth import rechecks admission inside the credential writer', async t => {
   const f = await imported(t);
   const { done } = await f.run();
