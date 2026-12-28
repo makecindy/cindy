@@ -72,6 +72,7 @@ let cache: GlobalTabsSnapshot | null = null;
 let cacheOwnerKey: string | null = null;
 let activeGlobalTabId: string | null = null;
 let activeSidebarSessionId: string | null | undefined = undefined;
+const activeSidebarSessionListeners = new Set<(sessionId: string | null | undefined) => void>();
 const subscribers = new Set<() => void>();
 let storageListenerWired = false;
 
@@ -498,7 +499,18 @@ export function getActiveSidebarSessionId(): string | null | undefined {
 }
 
 export function setActiveSidebarSessionId(sessionId: string | null | undefined): void {
+  if (activeSidebarSessionId === sessionId) return;
   activeSidebarSessionId = sessionId;
+  for (const listener of [...activeSidebarSessionListeners]) listener(sessionId);
+}
+
+export function subscribeActiveSidebarSessionId(
+  listener: (sessionId: string | null | undefined) => void,
+): () => void {
+  activeSidebarSessionListeners.add(listener);
+  return () => {
+    activeSidebarSessionListeners.delete(listener);
+  };
 }
 
 export function isSidebarSessionActive(sessionId: string): boolean {

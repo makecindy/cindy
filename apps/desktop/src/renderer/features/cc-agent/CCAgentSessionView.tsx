@@ -4945,6 +4945,7 @@ function CCAgentSessionContent({
             pending.mentions,
             pending.quotesEncoded ||
               pending.voiceDictation ||
+              pending.literalText ||
               pending.vendorOptions !== undefined ||
               pendingAgentReferences?.length ||
               pendingPastedTextRanges?.length ||
@@ -4955,6 +4956,7 @@ function CCAgentSessionContent({
                   ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
                   ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
                   ...(pending.voiceDictation ? { voiceDictation: true } : {}),
+                  ...(pending.literalText ? { literalText: true } : {}),
                   ...(pendingAgentReferences?.length
                     ? { agentReferences: pendingAgentReferences }
                     : {}),
@@ -5608,6 +5610,7 @@ function CCAgentSessionContent({
         ...orcaLeadVendorOptions,
         ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
         ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
+        ...(opts?.literalText ? { literalText: true } : {}),
         ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
         ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
         ...(opts?.slashCommandRanges !== undefined

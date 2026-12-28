@@ -80,6 +80,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       messageUuid?: string;
       userName?: string;
       toolsDisabled?: boolean;
+      literalText?: boolean;
       signal?: AbortSignal;
       beforeProviderStart?: () => Promise<void>;
       fromMobileClient?: boolean;
@@ -337,6 +338,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         logTitle: meta?.title,
         messageUuid: so.messageUuid,
         userName: so.userName,
+        ...(so.literalText === true ? { literalText: true as const } : {}),
         signal: so.signal,
         [MAIN_OWNED_SEND_CONTEXT]: so[MAIN_OWNED_SEND_CONTEXT],
         [ASYNC_QUESTION_ANSWER]: so[ASYNC_QUESTION_ANSWER],

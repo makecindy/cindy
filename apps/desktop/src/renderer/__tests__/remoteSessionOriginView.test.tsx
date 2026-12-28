@@ -435,7 +435,7 @@ it.each(['selection', '/side', '/side Explain further'])('opens a companion foll
     </MemoryRouter></FeatureSidebarSlotProvider>
   </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
   await waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
-  expect(enqueue).toHaveBeenCalledWith(child.id, expect.objectContaining({ text: 'Explain further' }), expect.any(Object));
+  expect(enqueue).toHaveBeenCalledWith(child.id, expect.objectContaining({ text: 'Explain further', literalText: true }), expect.any(Object));
 });
 
 it.each(['selection', '/side'])('does not offer a side chat from a hidden companion main chat via %s', async entry => {

@@ -321,6 +321,7 @@ export interface AgentInputQueuedMessage {
   fromDeviceLinkClient?: boolean;
   localRendererInput?: true;
   voiceDictation?: true;
+  literalText?: true;
   sourceDevice?: MessageSourceDevice;
   sourcePlugin?: MessageSourcePlugin;
   agentOmitsTriggerPrefix?: true;
@@ -660,6 +661,8 @@ export function updateQueuedMessageContent(
     delete merged.agentReferences;
   }
   if (next.voiceDictation === true) merged.voiceDictation = true;
+  if (next.literalText === true) merged.literalText = true;
+  else delete merged.literalText;
   const nextMentions = next.mentions ?? entry.mentions;
   if (nextMentions && nextMentions.length > 0) merged.mentions = nextMentions;
   else delete merged.mentions;

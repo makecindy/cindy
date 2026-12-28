@@ -63,6 +63,7 @@ vi.mock('../sidebarCommands', () => ({ requestRightSidebarVisibility: mocks.reve
 import type { Session } from '@/lib/ccAgent.types';
 import {
   __resetPendingSideChatsForTest,
+  attachSideChatTabBody,
   cancelPendingSideChat,
   getPendingSideChat,
   setPendingSideChatQueuedSend,
@@ -158,6 +159,51 @@ describe('side chat task entry', () => {
     finish({ id: 'child' });
     await vi.waitFor(() => expect(getPendingSideChat('tab-0')?.status).toBe('ready'));
     expect(submit.take()).toBe(false);
+    expect(getPendingSideChat('tab-0')!.initialSubmit).toBeUndefined();
+  });
+
+  it('cancels automatic submission when switching tasks before creation resolves', async () => {
+    setActiveSidebarSessionId('parent');
+    let finish!: (child: { id: string }) => void;
+    mocks.create.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    expect(await openSideChatTab('parent', { prompt: 'follow-up' })).toBe(true);
+    const submit = getPendingSideChat('tab-0')!.initialSubmit!;
+    setActiveSidebarSessionId('other-task');
+    expect(getPendingSideChat('tab-0')!.initialSubmit).toBeUndefined();
+    finish({ id: 'child' });
+    await vi.waitFor(() => expect(getPendingSideChat('tab-0')?.status).toBe('ready'));
+    setActiveSidebarSessionId('parent');
+    expect(submit.take()).toBe(false);
+    expect(getPendingSideChat('tab-0')!.initialSubmit).toBeUndefined();
+  });
+
+  it('cancels automatic submission when the side chat body unmounts while surviving StrictMode replay', async () => {
+    setActiveSidebarSessionId('parent');
+    let finish!: (child: { id: string }) => void;
+    mocks.create.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    expect(await openSideChatTab('parent', { prompt: 'follow-up' })).toBe(true);
+    const submit = getPendingSideChat('tab-0')!.initialSubmit!;
+    const firstDetach = attachSideChatTabBody('tab-0');
+    firstDetach();
+    const secondDetach = attachSideChatTabBody('tab-0');
+    await Promise.resolve();
+    expect(getPendingSideChat('tab-0')!.initialSubmit).toBe(submit);
+    secondDetach();
+    await Promise.resolve();
+    expect(getPendingSideChat('tab-0')!.initialSubmit).toBeUndefined();
+    finish({ id: 'child' });
+    await vi.waitFor(() => expect(getPendingSideChat('tab-0')?.status).toBe('ready'));
+    expect(submit.take()).toBe(false);
+  });
+
+  it('cancels automatic submission when another sidebar tab activates before mount', async () => {
+    setActiveSidebarSessionId('parent');
+    let finish!: (child: { id: string }) => void;
+    mocks.create.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    expect(await openSideChatTab('parent', { prompt: 'follow-up' })).toBe(true);
+    setGroupActiveTabId('right', 'parent', 'other-tab');
+    finish({ id: 'child' });
+    await vi.waitFor(() => expect(getPendingSideChat('tab-0')?.status).toBe('ready'));
     expect(getPendingSideChat('tab-0')!.initialSubmit).toBeUndefined();
   });
 

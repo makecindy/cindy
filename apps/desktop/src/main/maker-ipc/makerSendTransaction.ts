@@ -255,6 +255,7 @@ type MakerSendOptions = {
   deviceLinkRecovery?: true;
   cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
   toolsDisabled?: boolean;
+  literalText?: boolean;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: UserMessage['content'];
   readonly [AUTO_REVIEW_USER_INTENT]?: AutoReviewUserIntent;
   readonly [INHERITED_CAPABILITY_SELECTION]?: string;
@@ -2499,7 +2500,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let originalFailure: { error: unknown } | undefined;
       try {
         let cindyLearnInvocation: CindyLearnInvocationGrant | null = null;
-        if (persistUserMessage && deps.captureCindyLearnInvocation) {
+        if (persistUserMessage && deps.captureCindyLearnInvocation && so.literalText !== true) {
           try {
             cindyLearnInvocation = await deps.captureCindyLearnInvocation(
               sess,
@@ -2620,6 +2621,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           userName: so.userName,
           throwOnStartFailure: so.throwOnStartFailure,
           ...(so.toolsDisabled === true ? { toolsDisabled: true } : {}),
+          ...(so.literalText === true ? { literalText: true as const } : {}),
           turnAttemptToken: so.turnAttemptToken,
           signal: so.signal,
           [ASYNC_QUESTION_ANSWER]: so[ASYNC_QUESTION_ANSWER],

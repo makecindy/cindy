@@ -100,6 +100,7 @@ function canTrustDesktopPiCommand(item: AgentInputQueuedMessage): boolean {
     peerInboxGuest: Boolean(item.peerInbox),
   });
   return evaluateCapabilityPolicy(subject, 'plugins').allowed
+    && item.literalText !== true
     && isExactPiPackageCommand(item.text)
     && extractPlainText(item.persistedContent) === item.text
     && (item.files?.length ?? 0) === 0

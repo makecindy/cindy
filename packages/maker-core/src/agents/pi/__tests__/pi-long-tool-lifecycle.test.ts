@@ -792,6 +792,33 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(mutatePiManagedPackage).toHaveBeenCalledOnce();
   });
 
+  it('sends literalText slash commands as escaped prompts without mutating managed packages', async () => {
+    const mutatePiManagedPackage = vi.fn(async () => ({ changed: true }));
+    const { events, transport } = await start(true, { mutatePiManagedPackage });
+    const write = vi.spyOn(transport, 'writeLine');
+    const command = '/pi remove npm:example';
+    await expect(session!.steer(command, {
+      literalText: true,
+      [MAIN_OWNED_SEND_CONTEXT]: { origin: { kind: 'desktop' }, rawChannelText: command },
+    })).resolves.toBeUndefined();
+    expect(mutatePiManagedPackage).not.toHaveBeenCalled();
+    expect(write.mock.calls.map(([line]) => JSON.parse(line))).toContainEqual(
+      expect.objectContaining({ type: 'steer', message: ` ${command}` }),
+    );
+    await transport.writeLine(JSON.stringify({ type: 'fixture_finish' }));
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    write.mockClear();
+    const skillPrompt = '/skill:example explain this';
+    await expect(session!.send(skillPrompt, {
+      literalText: true,
+      [MAIN_OWNED_SEND_CONTEXT]: { origin: { kind: 'desktop' }, rawChannelText: skillPrompt },
+    })).resolves.toMatchObject({ accepted: true });
+    expect(mutatePiManagedPackage).not.toHaveBeenCalled();
+    expect(write.mock.calls.map(([line]) => JSON.parse(line))).toContainEqual(
+      expect.objectContaining({ type: 'prompt', message: ` ${skillPrompt}` }),
+    );
+  });
+
   it.each(['cindy:request-preferences', 'cindy:pi-package'])('fences an unterminated EOF %s tail before responses or host mutations', async (title) => {
     const mutatePiManagedPackage = vi.fn(async () => ({ changed: true }));
     const { transport, nativeFrames } = await start(true, { mutatePiManagedPackage }, {

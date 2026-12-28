@@ -59,6 +59,10 @@ describe('queued IPC host policy boundary', () => {
     for (const voiceDictation of [false, 'true', 1, { on: true }]) {
       expect(validate(ordinary({ voiceDictation }))).not.toHaveProperty('voiceDictation');
     }
+    expect(validate(ordinary({ literalText: true }))).toMatchObject({ literalText: true });
+    for (const literalText of [false, 'true', 1, { on: true }]) {
+      expect(validate(ordinary({ literalText }))).not.toHaveProperty('literalText');
+    }
     expect(validate(ordinary())).toEqual(ordinary());
   });
 

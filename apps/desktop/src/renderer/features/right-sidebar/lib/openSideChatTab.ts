@@ -49,6 +49,7 @@ import {
   getPendingSideChat,
   hasInFlightSideChatForParent,
   isChildClaimedByPendingSideChat,
+  isSideChatTabBodyMounted,
   markPendingSideChatRetrying,
   registerPendingSideChat,
   removePendingSideChat,
@@ -128,6 +129,7 @@ function settlePendingSideChatCreation(
   owner: DataOwnerGeneration,
   creationPromise: Promise<Session>,
   onAutoCloseRestore?: () => void,
+  customPlacement = false,
 ): void {
   void creationPromise.then(
     async (child) => {
@@ -168,7 +170,11 @@ function settlePendingSideChatCreation(
         failPendingSideChat(tabId, message, child);
         toast.error(message);
       } else {
-        resolvePendingSideChat(tabId, child);
+        const keepInitialSubmit = isSidebarSessionActive(sessionId)
+          && (isSideChatTabBodyMounted(tabId)
+            || customPlacement
+            || getGroupActiveTabId(getTabGroup(tabId), sessionId) === tabId);
+        resolvePendingSideChat(tabId, child, { keepInitialSubmit });
       }
       flushDeferredRestore(sessionId, owner);
     },
@@ -522,7 +528,7 @@ export async function openSideChatTab(
         status: 'creating',
         childSession: null,
         hasTransferredAttachments,
-        initialSubmit: prompt && !options.quote ? {
+        initialSubmit: prompt && !options.quote && isSidebarSessionActive(sessionId) ? {
           storageKey: draftKey,
           text: prompt,
           attachmentIds: options.attachments?.map(file => file.id) ?? [],
@@ -583,6 +589,7 @@ export async function openSideChatTab(
       owner,
       creationPromise,
       () => restorePreviousReveal({ requireBucketActive: true }),
+      Boolean(options.placement?.onOptimisticAdd),
     );
     return true;
   } catch (error) {

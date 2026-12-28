@@ -15269,6 +15269,7 @@ function buildQueuedMessage(
     vendorOptions?: Record<string, unknown>;
     quotesEncoded?: boolean;
     voiceDictation?: boolean;
+    literalText?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
@@ -15353,6 +15354,7 @@ function buildQueuedMessage(
     userName: currentUserName,
     ...(opts?.bypassGhostHooks ? { bypassGhostHooks: true } : {}),
     ...(opts?.voiceDictation === true ? { voiceDictation: true as const } : {}),
+    ...(opts?.literalText === true ? { literalText: true as const } : {}),
   };
 }
 
@@ -16185,6 +16187,7 @@ type SendMessageOpts = {
   vendorOptions?: Record<string, unknown>;
   quotesEncoded?: boolean;
   voiceDictation?: boolean;
+  literalText?: boolean;
   agentReferences?: AgentInputReference[];
   pastedTextRanges?: PastedTextRange[];
   slashCommandRanges?: SlashCommandRange[];
@@ -16706,6 +16709,7 @@ function steerMessage(
     vendorOptions?: Record<string, unknown>;
     quotesEncoded?: boolean;
     voiceDictation?: boolean;
+    literalText?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
@@ -16863,6 +16867,7 @@ async function steerMessageCore(
     vendorOptions?: Record<string, unknown>;
     quotesEncoded?: boolean;
     voiceDictation?: boolean;
+    literalText?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];

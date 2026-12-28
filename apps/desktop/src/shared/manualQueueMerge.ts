@@ -9,7 +9,7 @@ type MergeCandidate = Pick<AgentInputQueuedMessage,
   'createOpts' | 'recoveryCheckpoint' | 'retrySourceClientId' | 'directSessionRecovery' |
   'autoReviewUserText' | 'toolsDisabled' | 'agentOmitsTriggerPrefix' | 'sessionReferencesRequireTrustedSnapshot' |
   'waitingForRemoteAccount' | 'supersedesUserClientId' | 'bypassGhostHooks' | 'expiresAtMs' | 'sessionRefs' | 'agentReferences' |
-  'voiceDictation' | 'userName' | 'uiLanguage' | 'classicalStyle'
+  'voiceDictation' | 'literalText' | 'userName' | 'uiLanguage' | 'classicalStyle'
 > & {
   chatMessage: Pick<AgentInputQueuedMessage['chatMessage'], 'pastedTextRanges' | 'slashCommandRanges' | 'quotesEncoded'>;
   isPendingEnqueue?: boolean;
@@ -30,6 +30,7 @@ export function canManuallyMergePair(first: MergeCandidate, second: MergeCandida
     !item.sessionReferencesRequireTrustedSnapshot && !item.text.trimStart().startsWith('/')) &&
     Boolean(first.chatMessage.quotesEncoded) === Boolean(second.chatMessage.quotesEncoded) &&
     Boolean(first.voiceDictation) === Boolean(second.voiceDictation) &&
+    Boolean(first.literalText) === Boolean(second.literalText) &&
     first.userName === second.userName && first.toolsDisabled === second.toolsDisabled &&
     first.uiLanguage === second.uiLanguage && first.classicalStyle === second.classicalStyle &&
     first.model === second.model && first.effort === second.effort &&
