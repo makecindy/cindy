@@ -1098,6 +1098,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   }, []);
   const [newGoalOpen, setNewGoalOpen] = useState(false);
   const [newGoalInitialObjective, setNewGoalInitialObjective] = useState('');
+  const [newGoalHasExcludedAttachments, setNewGoalHasExcludedAttachments] = useState(false);
   const [createWorkerOpen, setCreateWorkerOpen] = useState<boolean | 'team'>(false);
   const [teamComposerFocus, setTeamComposerFocus] = useState(0);
   const [wtSupportsOnDemand, setWtSupportsOnDemand] = useState(false);
@@ -8973,7 +8974,22 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       let rememberSubmittedPermission: (() => void) | undefined;
       const submission = captureNewTaskDraftSubmission(NEW_MAKER_DRAFT_KEY, isCurrentDataOwner, () => {
         rememberSubmittedPermission?.();
-        clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
+        const currentDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
+        const preservedAttachments = currentDraft?.attachments ?? [];
+        const preservedComments = currentDraft?.browserComments ?? [];
+        if (preservedAttachments.length > 0 || preservedComments.length > 0) {
+          clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
+          saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
+            text: null,
+            attachments: preservedAttachments,
+            quotes: [],
+            browserComments: preservedComments,
+            ...(currentDraft?.pendingGhostId ? { pendingGhostId: currentDraft.pendingGhostId } : {}),
+            ...(currentDraft?.focusAtEnd ? { focusAtEnd: true } : {}),
+          });
+        } else {
+          clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
+        }
         setAlternateModel(null);
         resetDraftWorkspaceAfterSend();
       }, {
@@ -10822,8 +10838,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                         : handleWritableDirsChange
                     }
                     onNewGoal={(activePluginEngine || rememberedPluginEngineDeviceId || !!dlPluginEngine)
-                      && !isLocalCustomModelGroupSelection(modelGroupsConfig, activeModelGroup, isDeviceLinkDraft) ? undefined : (text) => {
+                      && !isLocalCustomModelGroupSelection(modelGroupsConfig, activeModelGroup, isDeviceLinkDraft) ? undefined : (text, context) => {
                       setNewGoalInitialObjective(text);
+                      setNewGoalHasExcludedAttachments(Boolean(context?.hasExcludedAttachments));
                       setNewGoalOpen(true);
                     }}
                     rememberedEffortByModel={usesDeviceCatalog || sshCodexDraftHostId ? undefined : draft.effortByModel}
@@ -10839,9 +10856,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 {!bottomDraft && homeContent}
                 <NewGoalDialog
                   open={newGoalOpen}
-                  onOpenChange={setNewGoalOpen}
+                  onOpenChange={(open) => {
+                    setNewGoalOpen(open);
+                    if (!open) setNewGoalHasExcludedAttachments(false);
+                  }}
                   onCreate={handleCreateGoal}
                   initialObjective={newGoalInitialObjective}
+                  hasExcludedDraftAttachments={
+                    newGoalHasExcludedAttachments ||
+                    attachmentState.hasAttachments ||
+                    Boolean(attachmentState.pendingFiles?.length || attachmentState.pendingImages?.length) ||
+                    (getComposerDraft(NEW_MAKER_DRAFT_KEY)?.browserComments?.length ?? 0) > 0
+                  }
                   creationProgress={wtCreatingInfo ? (
                     <WorktreeCreatingOverlay
                       branchName={wtCreatingInfo.branch}

@@ -26771,7 +26771,8 @@
       "starting": "建立中…",
       "cancel": "取消",
       "failed": "新建目標失敗",
-      "busy": "已有建立正在進行，請稍候再試"
+      "busy": "已有建立正在進行，請稍候再試",
+      "attachmentsNotIncluded": "目前輸入框中的附件、圖片與網頁註釋不會自動帶入目標，建立後會保留在輸入框中。"
     },
     "usageLimitedUntil": "{{time}} 恢復",
     "capacityRetryAt": "{{time}} 重試",

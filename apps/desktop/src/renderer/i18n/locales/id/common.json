@@ -26874,7 +26874,8 @@
       "starting": "Membuat…",
       "cancel": "Batal",
       "failed": "Gagal membuat tujuan",
-      "busy": "Tujuan lain sedang dibuat. Coba lagi sebentar lagi."
+      "busy": "Tujuan lain sedang dibuat. Coba lagi sebentar lagi.",
+      "attachmentsNotIncluded": "Lampiran, gambar, dan komentar halaman di kotak input tidak disertakan dalam tujuan dan akan tetap berada di kotak input."
     },
     "usageLimitedUntil": "{{time}} dilanjutkan",
     "capacityRetryAt": "{{time}} mencoba lagi",

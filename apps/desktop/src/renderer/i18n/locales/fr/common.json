@@ -27291,7 +27291,8 @@
       "starting": "Démarrage…",
       "cancel": "Annuler",
       "failed": "Échec de la création de l'objectif",
-      "busy": "Une autre création est déjà en cours. Veuillez réessayer dans un instant."
+      "busy": "Une autre création est déjà en cours. Veuillez réessayer dans un instant.",
+      "attachmentsNotIncluded": "Les pièces jointes, images et commentaires de page dans la zone de saisie ne sont pas inclus dans l’objectif et resteront dans la zone de saisie."
     },
     "usageLimitedUntil": "reprise {{time}}",
     "capacityRetryAt": "Nouvel essai à {{time}}",

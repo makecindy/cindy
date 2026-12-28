@@ -27291,7 +27291,8 @@
       "starting": "A iniciar…",
       "cancel": "Cancelar",
       "failed": "Não foi possível criar o objetivo",
-      "busy": "Já está uma criação em curso. Tente novamente dentro de instantes."
+      "busy": "Já está uma criação em curso. Tente novamente dentro de instantes.",
+      "attachmentsNotIncluded": "Os anexos, imagens e comentários de página na caixa de entrada não são incluídos no objetivo e permanecerão na caixa de entrada."
     },
     "usageLimitedUntil": "retoma {{time}}",
     "capacityRetryAt": "Nova tentativa às {{time}}",

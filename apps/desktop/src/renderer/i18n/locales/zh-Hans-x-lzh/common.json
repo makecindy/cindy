@@ -26771,7 +26771,8 @@
       "starting": "方立…",
       "cancel": "罢",
       "failed": "立新目标未成",
-      "busy": "已有一事方立，请稍候再试"
+      "busy": "已有一事方立，请稍候再试",
+      "attachmentsNotIncluded": "输入框中所附文件、图像与网页批注不随目标而去，立成后仍留于框中。"
     },
     "usageLimitedUntil": "{{time}} 复",
     "capacityRetryAt": "{{time}} 再试",

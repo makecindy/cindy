@@ -26774,7 +26774,8 @@
       "starting": "创建中…",
       "cancel": "取消",
       "failed": "新建目标失败",
-      "busy": "已有创建正在进行，请稍候再试"
+      "busy": "已有创建正在进行，请稍候再试",
+      "attachmentsNotIncluded": "当前输入框中的附件、图片和网页批注不会自动带入目标，创建后会保留在输入框中。"
     },
     "usageLimitedUntil": "{{time}} 恢复",
     "capacityRetryAt": "{{time}} 重试",
