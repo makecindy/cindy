@@ -4,7 +4,7 @@ import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../
 import { claudeProfileSessionStore } from './profile-session-store.js';
 import { claudeToolLifecycleHooks } from './tool-lifecycle-hooks.js';
 import { claudeNativeRecoveryHooks } from './native-recovery-hooks.js';
-import { promises as fs, realpathSync } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -179,7 +179,7 @@ import {
   type AutoReviewDecision,
 } from '../shared/auto-review-decision.js';
 import type { LinkedRead, ReviewableAction } from '../shared/auto-review.js';
-import { findLinkedReads } from '../shared/linked-reads.js';
+import { findLinkedReads, locateOnHost } from '../shared/linked-reads.js';
 import {
   resolveAgentCredentialMode,
   resolveEffectiveCredentialModeFromAuthSource,
@@ -422,16 +422,6 @@ async function resolveClaudeFileWriteTarget(
       }
     }
     return null;
-  }
-}
-
-function nearestRealPath(target: string): string {
-  for (let ancestor = target; ; ancestor = path.dirname(ancestor)) {
-    try {
-      return path.join(realpathSync.native(ancestor), path.relative(ancestor, target));
-    } catch {
-      if (path.dirname(ancestor) === ancestor) return target;
-    }
   }
 }
 
@@ -2419,7 +2409,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (action.kind === 'file-write' && action.path) {
         const paths = (hosted ? hosted.pathPlatform ?? hosted.platform : process.platform) === 'win32' ? path.win32 : path.posix;
         const target = paths.resolve(hosted?.workingDir ?? opts.workingDir, action.path);
-        const locations = hosted || opts.remoteHostId ? [target] : [target, nearestRealPath(target)];
+        const locations = hosted || opts.remoteHostId ? [target] : [target, locateOnHost(target)];
         identities = [...new Set(locations)].map((location) => [action.kind, location]);
       } else if (action.kind === 'exec' && action.command) {
         identities = [[action.kind, action.command]];

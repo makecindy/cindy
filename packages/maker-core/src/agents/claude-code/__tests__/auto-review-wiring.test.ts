@@ -2258,6 +2258,23 @@ describe('Auto-review wiring: confirmation answers last for the whole user reque
     await handle.close();
   });
 
+  it.skipIf(!canLink).each(['ask', 'auto'] as const)('matches a file that has not been created yet by its real location (%s)', async (mode) => {
+    const base = await makeTempDir();
+    await fs.mkdir(path.join(base, 'real'));
+    await fs.symlink('real/new.conf', path.join(base, 'first.conf'));
+    await fs.symlink('first.conf', path.join(base, 'second.conf'));
+    const { handle, verdicts, answers, run, prompts, oneTimePrompts } = await open(mode);
+    if (mode === 'auto') verdicts.push('ask');
+    answers.push(async () => deny('User denied'));
+    expect((await run({ file_path: path.join(base, 'second.conf'), content: 'one' }, 'Write')).behavior).toBe('deny');
+    await handle.setPermissionMode!('auto');
+    await run({ file_path: path.join(base, 'real/other.conf'), content: 'one' }, 'Write');
+    expect(prompts()).toBe(1);
+    await run({ file_path: path.join(base, 'real/new.conf'), content: 'one' }, 'Write');
+    expect(oneTimePrompts()).toBe(1);
+    await handle.close();
+  });
+
   it('still matches a file by its path after the folder link changes', async () => {
     const base = await makeTempDir();
     const linked = path.join(base, 'linked');
