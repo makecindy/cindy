@@ -584,3 +584,61 @@ test('review regressions: persisted pending never sends on claim error, transien
   assert.ok(fs.statSync(ledgerPath).size <= 512 * 1024);
   assert.ok(listPendingRunNotifications().length > 0);
 });
+
+test('Bugbot regressions: pre-ingress Feishu stays pending without blocking WeCom, and notify retries when hold ends mid-attempt', async t => {
+  const f = fixture(t);
+  let ingressOpen = false;
+  let holdGen = 1;
+  let transientInNotify = false;
+  const delivered: string[] = [];
+  const ports: HostScheduleNotificationPorts = {
+    feishu: check => {
+      check();
+      if (!ingressOpen) throw new Error('[PRECONDITION_FAILED] Personal IM runtime retired');
+      return {
+        ownerOpenId: () => 'ou_owner',
+        async whenReady() {
+          if (transientInNotify) {
+            transientInNotify = false;
+            holdGen += 1;
+            throw new Error('[IM_NOT_READY] IM connection stopped before operation ran');
+          }
+        },
+        async sendToOwner(_openId, markdown, beforeSend) {
+          await beforeSend?.();
+          delivered.push(`feishu:${markdown.split('\n')[0]}`);
+        },
+        async sendForSession() {},
+      };
+    },
+    feishuPendingStart: () => !ingressOpen,
+    async publishWecom(markdown, check, beforeSend) {
+      check();
+      await beforeSend?.();
+      delivered.push(`wecom:${markdown.split('\n')[0]}`);
+    },
+  };
+  const notifier = createHostScheduleNotifier({
+    ports: () => ports,
+    assertWritable() { if (!f.state.writable) throw new Error('profile held'); },
+    holdGeneration: () => holdGen,
+    hasUnrecoveredMatchingFailure: async () => false,
+    logger: { warn: message => { f.warnings.push(message); } },
+  });
+
+  await notifier.notify(schedule(both), run('pre-ingress'));
+  assert.deepEqual(delivered, ['wecom:✅ **Daily report**']);
+  assert.equal(readRunNotificationSummaries()('pre-ingress'), '');
+  assert.deepEqual(listPendingRunNotifications().map(item => item.channel), ['feishu']);
+
+  ingressOpen = true;
+  await notifier.flushPending();
+  assert.deepEqual(delivered, ['wecom:✅ **Daily report**', 'feishu:✅ **Daily report**']);
+  assert.deepEqual(listPendingRunNotifications(), []);
+
+  transientInNotify = true;
+  await notifier.notify(schedule({ feishu: true }), run('transient-in-notify'));
+  assert.equal(delivered.length, 3);
+  assert.deepEqual(listPendingRunNotifications(), []);
+  assert.equal(readRunNotificationSummaries()('transient-in-notify'), '');
+});

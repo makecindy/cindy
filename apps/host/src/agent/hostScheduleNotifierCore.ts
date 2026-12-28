@@ -28,6 +28,7 @@ export interface HostFeishuNotificationPort {
 
 export interface HostScheduleNotificationPorts {
   feishu(check: () => void): HostFeishuNotificationPort | null;
+  feishuPendingStart?(): boolean;
   publishWecom(markdown: string, check: () => void, beforeSend?: () => Promise<void>): Promise<void>;
 }
 
@@ -89,9 +90,10 @@ export function createHostScheduleNotifier(deps: {
     settleRunNotificationByKey(item.key, item.channel, outcome, deps.assertWritable).catch(error =>
       deps.logger.warn?.('scheduled run notification outcome was not saved', error));
 
-  async function deliverPending(item: PendingRunNotification, persisted: boolean): Promise<'done' | 'held'> {
+  async function deliverPending(item: PendingRunNotification, persisted: boolean): Promise<'done' | 'held' | 'retry' | 'waiting'> {
     const ports = deps.ports(), lockKey = `${item.channel}:${item.key}`;
     if (!ports || claimed.has(lockKey)) return 'done';
+    if (item.channel === 'feishu' && persisted && ports.feishuPendingStart?.()) return 'waiting';
     const guard = guardCheck();
     try { guard.check(); } catch { return 'held'; }
     claimed.add(lockKey);
@@ -130,7 +132,8 @@ export function createHostScheduleNotifier(deps: {
       if (error instanceof AlreadyHandledNotification) return 'done';
       if (error instanceof PendingClaimDeferred) return 'held';
       const stopped = guard.isStopped();
-      if (!beganSend && stopped) return 'held';
+      if (!beganSend && stopped) return isWriteStopped(deps.assertWritable) ? 'held' : 'retry';
+      if (!beganSend && item.channel === 'feishu' && persisted && ports.feishuPendingStart?.()) return 'waiting';
       await saveOutcome(item, stopped ? 'UNKNOWN' : runNotificationOutcomeOf(error));
       deps.logger.warn?.(`${item.channel} notify failed`, error);
       return 'done';
@@ -195,7 +198,13 @@ export function createHostScheduleNotifier(deps: {
         }
       }
       deferred.delete(run.id);
-      for (const item of toDeliver) if (await deliverPending(item, persisted) === 'held') return;
+      let retry = false;
+      for (const item of toDeliver) {
+        const status = await deliverPending(item, persisted);
+        if (status === 'held') return;
+        if (status === 'retry') retry = true;
+      }
+      if (retry && persisted && !isWriteStopped(deps.assertWritable)) await notifier.flushPending();
     },
     flushPending() {
       if (flushing) { flushAgain = true; return flushing; }
@@ -211,8 +220,10 @@ export function createHostScheduleNotifier(deps: {
           }
           for (const item of listPendingRunNotifications()) {
             if (activeOwnerScopeKey() !== ownerScope || isWriteStopped(deps.assertWritable)) return;
-            if (await deliverPending(item, true) === 'held') {
-              if (!isWriteStopped(deps.assertWritable) && transientRetries++ < 1) flushAgain = true;
+            const status = await deliverPending(item, true);
+            if (status === 'held') return;
+            if (status === 'retry') {
+              if (transientRetries++ < 1) flushAgain = true;
               break;
             }
           }
