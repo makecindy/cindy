@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { OwnerSessionStorage } from '../../localDb/sessionStorageAdapter';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
 import { linkBotToCollabSession } from '../../localDb/orcaTeamStore.js';
 import * as schema from '../../localDb/schema.js';
@@ -10,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { readHostCollaborationSettings } from '../../maker-host/collaborationSettingsCore.js';
-import { resolveAgentCredentialMode, type AgentKind } from '@cindy/maker-core';
+import { resolveAgentCredentialMode, type AgentKind, type SessionMeta } from '@cindy/maker-core';
 import { beginComputerDriverMaintenance, pauseComputerDriverMaintenanceForClientUpgrade } from '../../host-platform/computer-maintenance-lease';
 import { describe, expect, it, vi } from 'vitest';
 import { remoteWorkerProjectFailure } from '../../../renderer/features/cc-agent/collaborationErrors';
@@ -1206,6 +1207,102 @@ describe('plugin engine Worker', () => {
     expect(admit).toHaveBeenCalledWith(expect.objectContaining({ agentDeviceId: 'model-computer' }));
   });
 
+  it('keeps an empty admitted effort when creating the session so storage does not default it to high', async () => {
+    const db = new Database(':memory:');
+    db.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT 'New Maker',
+        title_source TEXT,
+        im_channel TEXT,
+        working_dir TEXT,
+        project_dir TEXT,
+        workspace_kind TEXT NOT NULL DEFAULT 'project',
+        model TEXT NOT NULL DEFAULT 'gpt-5.4',
+        scheduled_model_baseline TEXT,
+        pending_model_choice TEXT,
+        effort TEXT NOT NULL DEFAULT 'high',
+        permission_mode TEXT NOT NULL DEFAULT 'ask',
+        status TEXT NOT NULL DEFAULT 'active',
+        sdk_session_id TEXT,
+        total_token_usage INTEGER NOT NULL DEFAULT 0,
+        total_cost_usd REAL NOT NULL DEFAULT 0,
+        total_cost_usd_is_approximate INTEGER DEFAULT 0,
+        total_cost_amount REAL NOT NULL DEFAULT 0,
+        total_cost_currency TEXT,
+        total_cost_is_approximate INTEGER NOT NULL DEFAULT 0,
+        context_tokens INTEGER NOT NULL DEFAULT 0,
+        context_window INTEGER NOT NULL DEFAULT 0,
+        context_window_runtime INTEGER,
+        fast_mode INTEGER NOT NULL DEFAULT 0,
+        plan_mode_enabled INTEGER NOT NULL DEFAULT 0,
+        cleared_at INTEGER,
+        pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER, inbox_handled_at INTEGER,
+        hidden_at INTEGER,
+        notifications_muted INTEGER NOT NULL DEFAULT 0,
+        summary TEXT,
+        user_send_at INTEGER,
+        last_activity_at INTEGER,
+        agent_kind TEXT NOT NULL DEFAULT 'codex',
+        orca_role TEXT,
+        parent_session_id TEXT,
+        forked_at_message_id TEXT,
+        worktree_path TEXT,
+        source TEXT NOT NULL DEFAULT 'desktop',
+        side_chat_promoted INTEGER NOT NULL DEFAULT 0,
+        side_chat_close_pending INTEGER NOT NULL DEFAULT 0,
+        feishu_open_id TEXT,
+        feishu_bot_app_id TEXT,
+        im_bot_context_id TEXT,
+        im_user_id TEXT,
+        im_default_route TEXT,
+        used_project_context INTEGER NOT NULL DEFAULT 0,
+        codex_history_has_product_prompt INTEGER,
+        codex_plan_json TEXT,
+        extra_dirs TEXT NOT NULL DEFAULT '[]',
+        writable_dirs TEXT NOT NULL DEFAULT '[]',
+        remote_host_id TEXT,
+        agent_device_id TEXT,
+        orca_remote_lead TEXT,
+        created_by_session TEXT,
+        provider_id TEXT,
+        active_turn_started_at INTEGER,
+        active_turn_pid INTEGER,
+        last_turn_ended_at INTEGER,
+        last_turn_inbox_policy TEXT,
+        list_preview TEXT,
+        list_preview_role TEXT,
+        list_message_count INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+    `);
+    const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+    const storage = new OwnerSessionStorage({ db: () => client });
+    try {
+      const { deps, service } = createDeps({
+        admitPluginEngineWorker: vi.fn(async () => ({ model: 'dsh-pro', effort: '', fastMode: false, permissionMode: 'auto' })),
+        bootstrapSession: vi.fn(async (opts) => {
+          await storage.create({
+            id: opts.id!, agentKind: 'acp', workDir: opts.workingDir, title: opts.title ?? 'Worker',
+            model: opts.model!, providerId: opts.providerId, workspaceKind: opts.workspaceKind,
+            projectDir: opts.projectDir, effort: opts.effort as SessionMeta['effort'],
+            permissionMode: opts.permissionMode, fastMode: opts.fastMode, planMode: opts.planMode,
+          });
+          return { session: { id: opts.id!, agentKind: 'acp' }, didInjectOrcaInstructions: true, didInjectProjectContext: false };
+        }),
+      });
+      const result = await service.createWorker({
+        leadSessionId: 'lead-1', role: 'developer', label: 'developer', agent: 'acp', providerId: PROVIDER, model: 'dsh-pro',
+      });
+      expect(result).toMatchObject({ ok: true, resolved: { agent: 'acp', model: 'dsh-pro', effort: '' } });
+      expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ agentKind: 'acp', effort: '' }));
+      expect(db.prepare('SELECT effort FROM sessions WHERE id = ?').get(WORKER_SESSION_ID)).toEqual({ effort: '' });
+    } finally {
+      db.close();
+    }
+  });
+
   it('reports the plugin refusal (turned off or removed) and creates nothing', async () => {
     const { deps, service } = createDeps({
       admitPluginEngineWorker: vi.fn(() => { throw new Error('插件已停用或卸载'); }),
@@ -1286,7 +1383,7 @@ describe('plugin engine Worker', () => {
       name: 'omitted model and providerId',
       input: {},
       expectedModel: 'gemini-4-neon',
-      expectedEffort: null,
+      expectedEffort: '',
     },
   ])('preserves acp Lead providerId/model through buildOrcaLeadSessionSnapshot and real plugin admission ($name)', async ({ input, expectedModel, expectedEffort }) => {
     const agyProvider = 'acp-plugin:cindy-antigravity-acp:agy';

@@ -1495,7 +1495,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         resolved: {
           model: admitted.model,
           providerId: pluginProviderId,
-          effort: admitted.effort || null,
+          effort: admitted.effort,
           fastMode: admitted.fastMode,
         },
         permissionMode: admitted.permissionMode as OrcaWorkerPermissionMode,
