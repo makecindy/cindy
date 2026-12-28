@@ -3207,7 +3207,7 @@ describe('usage through the production event pipeline', () => {
         currency: 'USD',
         kind: 'actual-cost',
       });
-      expect(effects.fn('recordTurnSpend')).toHaveBeenCalledExactlyOnceWith(money);
+      expect(effects.fn('recordTurnSpend')).toHaveBeenCalledExactlyOnceWith(money, expect.any(Number));
       expect(effects.fn('recordSessionTurnSpend')).toHaveBeenCalledExactlyOnceWith('task', money);
       expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         sessionId: 'task',
@@ -3254,6 +3254,96 @@ describe('usage through the production event pipeline', () => {
         model: 'test-model',
         money: expect.objectContaining({ kind: 'actual-cost', amount: expect.closeTo(0.0012, 10) }),
       }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('leaves XD gateway ACP charges with priority tariffs unpriced when the request tier is unknown', async () => {
+    const h = harness(undefined, 'acp');
+    const providerId = 'acp-plugin:_ns__local__dsh-acp:dsh@xd';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('getGatewayModelPricingForModel').mockResolvedValue({
+      xd: {
+        'test-model': {
+          providerId: 'xd',
+          modelId: 'test-model',
+          currency: 'USD',
+          source: 'gateway',
+          approximate: false,
+          inputPerMtok: 1,
+          outputPerMtok: 2,
+          priority: { inputPerMtok: 2, outputPerMtok: 4 },
+        },
+      },
+    });
+    try {
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'test-model',
+        usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 1 }));
+      await microtasks();
+      expect(effects.fn('getGatewayModelPricingForModel')).toHaveBeenCalled();
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'acp',
+        model: 'test-model',
+        inputTokensDelta: 1000,
+        outputTokensDelta: 100,
+        money: null,
+      }));
+      expect(effects.fn('recordTurnSpend')).not.toHaveBeenCalled();
+      expect(effects.fn('recordSessionTurnSpend')).not.toHaveBeenCalled();
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('uses the receipt timestamp when XD pricing resolves across midnight', async () => {
+    const h = harness(undefined, 'acp');
+    const providerId = 'acp-plugin:_ns__local__dsh-acp:dsh@xd';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    let release!: (value: unknown) => void;
+    effects.fn('getGatewayModelPricingForModel').mockReturnValue(new Promise(resolve => { release = resolve; }));
+    const receiptAt = new Date(2026, 11, 31, 23, 59, 59).getTime();
+    const afterMidnight = new Date(2027, 0, 1, 0, 0, 5).getTime();
+    try {
+      vi.setSystemTime(receiptAt);
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'test-model',
+        usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 1 }));
+      vi.setSystemTime(afterMidnight);
+      release({
+        xd: {
+          'test-model': {
+            providerId: 'xd',
+            modelId: 'test-model',
+            currency: 'USD',
+            source: 'gateway',
+            approximate: false,
+            inputPerMtok: 1,
+            outputPerMtok: 2,
+          },
+        },
+      });
+      await microtasks();
+      const money = expect.objectContaining({
+        amount: expect.closeTo(0.0012, 10),
+        currency: 'USD',
+        kind: 'actual-cost',
+      });
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'acp',
+        model: 'test-model',
+        recordedAt: receiptAt,
+        money,
+      }));
+      expect(effects.fn('recordTurnSpend')).toHaveBeenCalledExactlyOnceWith(money, receiptAt);
+      expect(effects.fn('recordSessionTurnSpend')).toHaveBeenCalledExactlyOnceWith('task', money);
     } finally {
       await h.dispose();
     }

@@ -1,6 +1,6 @@
 import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId, type AgentEvent, type Session } from '@cindy/maker-core';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
-import { catalogReferenceModelKey, computeReferencePriceTokensMoney, resolveCatalogModelReferencePrice } from '../../shared/modelPriceQuote.js';
+import { catalogReferenceModelKey, computeReferencePriceTokensMoney, getModelPriceQuote, resolveCatalogModelReferencePrice } from '../../shared/modelPriceQuote.js';
 import { sumMoneyByCurrency } from '../../shared/regionalMoney.js';
 import { pluginEngineHostProviderIdFromProviderId } from '../../shared/pluginEngines.js';
 import { buildTurnUsageDetails } from '../../shared/turnUsageDetails.js';
@@ -8,7 +8,7 @@ import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js'
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { modelUsageTokenCount } from '../usage/modelUsageDelta.js';
-import { resolveTurnCost } from '../usage/turnCostCalculator.js';
+import { normalizeModelIdForPricing, resolveTurnCost } from '../usage/turnCostCalculator.js';
 import { mayRecordTurnUsage } from '../usage/turnUsageAdmission.js';
 import {
   getGatewayModelPricingForModel,
@@ -84,24 +84,31 @@ export function recordSessionAcpTurnUsage(
       if (delta.model === 'unknown') {
         money = undefined;
       } else if (cindyGateway) {
-        money = resolveTurnCost({
-          rawModel: delta.model,
-          agent: 'claude-code',
-          tokens: {
-            inputTokens: delta.inputTokensDelta,
-            outputTokens: delta.outputTokensDelta,
-            cacheReadTokens: delta.cacheReadTokensDelta,
-            cacheCreateTokens: delta.cacheCreateTokensDelta,
-            requestBoundaryUnknown: true,
-          },
-          pricing: gatewayPricing,
-          context: {
-            providerId: 'xd',
-            billingRoute: 'xd-gateway',
-            region: CURRENT_CINDY_REGION,
-            accessKind: 'managed',
-          },
-        }).money;
+        const gatewayQuote = getModelPriceQuote(
+          gatewayPricing,
+          'xd',
+          normalizeModelIdForPricing(delta.model),
+        );
+        money = gatewayQuote?.priority
+          ? null
+          : resolveTurnCost({
+              rawModel: delta.model,
+              agent: 'claude-code',
+              tokens: {
+                inputTokens: delta.inputTokensDelta,
+                outputTokens: delta.outputTokensDelta,
+                cacheReadTokens: delta.cacheReadTokensDelta,
+                cacheCreateTokens: delta.cacheCreateTokensDelta,
+                requestBoundaryUnknown: true,
+              },
+              pricing: gatewayPricing,
+              context: {
+                providerId: 'xd',
+                billingRoute: 'xd-gateway',
+                region: CURRENT_CINDY_REGION,
+                accessKind: 'managed',
+              },
+            }).money;
       } else if (explicitPrice !== undefined) {
         money = computeReferencePriceTokensMoney(explicitPrice, [
           delta.inputTokensDelta, delta.outputTokensDelta, delta.cacheReadTokensDelta, delta.cacheCreateTokensDelta,
@@ -124,7 +131,7 @@ export function recordSessionAcpTurnUsage(
     const tokenDelta = deltas.reduce((sum, delta) => sum + modelUsageTokenCount(delta), 0);
     if (tokenDelta > 0) void recordSessionTurnTokens(session.id, tokenDelta);
     for (const amount of actualAmounts) {
-      void recordTurnSpend(amount);
+      void recordTurnSpend(amount, recordedAt);
       void recordSessionTurnSpend(session.id, amount);
     }
     const recordCompanyUsage = isPromptEnd && !session.agentDeviceId ? takeCompanyTurn(session, generation) : undefined;
@@ -138,7 +145,7 @@ export function recordSessionAcpTurnUsage(
       : { provider: OTHER_PLUGIN, billingSource: 'unknown' };
     const usagePluginEngine = pluginEngine ?? (sessionProviderId ? { providerId: sessionProviderId } : undefined);
     void Promise.all(deltas.map(delta => recordModelTurnUsage({
-      ...delta, ...usagePluginEngine, agentKind: 'acp', sessionId: session.id,
+      ...delta, ...usagePluginEngine, agentKind: 'acp', sessionId: session.id, recordedAt,
       attribution: session.agentDeviceId ? undefined
         : tokenAttribution?.(delta.model) ?? fallbackAttribution,
     }))).then(() => {
