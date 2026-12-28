@@ -1203,7 +1203,7 @@ describe("native plugin card deliberate actions", () => {
         }),
       );
     await act(async () => renderCard("one", "Initial"));
-    expect(container.textContent).not.toContain("Bcc");
+    expect(container.querySelector('button[aria-label="Bcc: plugins.expandFields (1)"]')?.textContent).toBe("+1");
     await act(async () =>
       [...container.querySelectorAll("button")]
         .find((b) => b.textContent === "plugins.expandFields")!
@@ -1566,7 +1566,7 @@ it('hides empty recipient add controls in sent mail but keeps existing addresses
       state: 'sent', status: 'Sent', sendLabel: 'Send', fromLabel: 'From', attachments: [] },
   } })));
   expect(container.textContent).not.toContain('Cc');
-  await act(async () => [...container.querySelectorAll('button')].find(b => b.textContent === 'plugins.expandFields')!.click());
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Bcc: plugins.expandFields (1)"]')!.click());
   expect(container.querySelector('textarea[aria-label="Cc"]')).toBeNull();
   const bcc = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Bcc"]')!;
   expect(bcc.value).toBe('hidden@example.test');
