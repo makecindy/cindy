@@ -22,6 +22,7 @@ export interface ScheduleWebhookEndpointState {
   endpointId?: string;
   pending: ScheduleWebhookEvent[];
   preparing?: { events: ScheduleWebhookEvent[]; omitted: number; firstPendingAt?: number };
+  dispatching?: RetryBatch & { runId: string };
   omitted: number;
   firstPendingAt?: number;
   lastStartedAt?: number;
@@ -35,6 +36,7 @@ export interface ScheduleWebhookEndpointState {
 
 export interface ScheduleWebhookQueueState {
   port?: number;
+  openedAt?: number;
   endpoints: Record<string, ScheduleWebhookEndpointState>;
 }
 
@@ -49,7 +51,9 @@ export interface ScheduleWebhookQueueDeps {
   save(state: ScheduleWebhookQueueState): Promise<void>;
   getSchedule(id: string): Promise<Schedule | null>;
   isBusy(id: string): boolean;
-  fire(id: string, batch: { events: ScheduleWebhookEvent[]; omitted: number }, onRunCreated: () => Promise<void>): Promise<{ deferred?: boolean }>;
+  fire(id: string, batch: { events: ScheduleWebhookEvent[]; omitted: number }, onRunCreated: (runId?: string) => Promise<void>): Promise<{ deferred?: boolean }>;
+  runStarted?(id: string, runId: string): Promise<boolean>;
+  skipBacklog?(id: string): Promise<void>;
   onMaxRunsReached?(id: string, info: { maxRuns: number; dispatched: number }): void | Promise<void>;
   now(): number;
   onError?(message: string, detail: Record<string, unknown>): void;
@@ -123,6 +127,9 @@ export class ScheduleWebhookQueue {
 
   async start(): Promise<void> {
     this.state = await this.deps.load();
+    if (this.deps.skipBacklog && this.state.openedAt === undefined) {
+      await this.mutate(state => { state.openedAt = this.deps.now(); });
+    }
     this.stopped = false;
     for (const id of Object.keys(this.state.endpoints)) this.arm(id);
   }
@@ -327,14 +334,9 @@ export class ScheduleWebhookQueue {
       const retries = [...this.retries];
       for (const [id, batch] of retries) {
         const endpoint = snapshot.endpoints[id];
-        if (!endpoint || endpoint.endpointId !== batch.endpointId) continue;
-        endpoint.preparing ??= batch;
-        this.restorePreparing(endpoint);
-        const { handoff } = batch;
-        if (handoff) {
-          if (endpoint.lastStartedAt === handoff.startedAt) endpoint.lastStartedAt = handoff.previousStartedAt;
-          if (endpoint.dispatched === handoff.dispatched) endpoint.dispatched = handoff.previousDispatched;
-        }
+        if (!endpoint) continue;
+        endpoint.dispatching = undefined;
+        this.takeBack(endpoint, batch);
       }
       const result = await change(snapshot);
       this.pruneExpiredReceiptsAcrossEndpoints(snapshot, this.deps.now());
@@ -372,7 +374,7 @@ export class ScheduleWebhookQueue {
       this.timers.delete(id);
     }
     const retry = this.retries.get(id);
-    if (!endpoint.pending.length && !endpoint.preparing && !retry) return;
+    if (!endpoint.pending.length && !endpoint.preparing && !endpoint.dispatching && !retry) return;
     const now = this.deps.now();
     const firstPendingAt = retry?.firstPendingAt ?? endpoint.preparing?.firstPendingAt ?? endpoint.firstPendingAt ?? now;
     const dueAt = Math.max(firstPendingAt + SCHEDULE_WEBHOOK_LIMITS.debounceMs, nextEligibleAt, retryAt);
@@ -412,11 +414,14 @@ export class ScheduleWebhookQueue {
         }
       }
       if (this.deps.isBusy(id)) return;
-      const batch: RetryBatch | undefined = await this.mutate(state => {
+      const batch: RetryBatch | undefined = await this.mutate(async state => {
         const endpoint = state.endpoints[id];
         if (!endpoint) return;
         endpoint.endpointId ??= schedule?.webhookTrigger?.endpointId;
         this.restorePreparing(endpoint);
+        const { dispatching } = endpoint;
+        endpoint.dispatching = undefined;
+        if (dispatching && await this.deps.runStarted?.(id, dispatching.runId) === false) this.takeBack(endpoint, dispatching);
         if (!canReceive(schedule, this.deps.now(), endpoint) || endpoint.endpointId !== schedule.webhookTrigger?.endpointId) {
           this.discardPending(endpoint);
           return;
@@ -424,13 +429,12 @@ export class ScheduleWebhookQueue {
         const itemScoped = !!schedule.webhookTrigger?.source && 'number' in schedule.webhookTrigger.source
           && schedule.webhookTrigger.source.number !== undefined;
         if (isManagedWebhookSource(schedule.webhookTrigger?.source) || itemScoped) {
-          const retained = endpoint.pending.filter(event => matchesTrigger(schedule.webhookTrigger, event));
-          endpoint.ignored += endpoint.pending.length - retained.length;
-          endpoint.pending = retained;
-          if (!retained.length) {
-            endpoint.omitted = 0;
-            endpoint.firstPendingAt = undefined;
-          }
+          this.retainPending(endpoint, event => matchesTrigger(schedule.webhookTrigger, event));
+        }
+        const { openedAt } = state;
+        if (this.deps.skipBacklog && openedAt !== undefined
+          && this.retainPending(endpoint, event => event.source !== undefined || event.receivedAt >= openedAt)) {
+          await this.deps.skipBacklog(id);
         }
         if (!endpoint.pending.length) return;
         const preparing = { events: endpoint.pending, omitted: endpoint.omitted, firstPendingAt: endpoint.firstPendingAt };
@@ -448,7 +452,7 @@ export class ScheduleWebhookQueue {
       let handedOff = false;
       let discarded = false;
       try {
-        const result = await this.deps.fire(id, { events: batch.events, omitted: batch.omitted }, async () => {
+        const result = await this.deps.fire(id, { events: batch.events, omitted: batch.omitted }, async (runId) => {
           const latest = await this.deps.getSchedule(id);
           const accepted = await this.mutate(state => {
             const current = state.endpoints[id];
@@ -470,6 +474,7 @@ export class ScheduleWebhookQueue {
             current.lastStartedAt = now;
             current.dispatched = (current.dispatched ?? 0) + 1;
             batch.handoff = { startedAt: now, dispatched: current.dispatched, ...previous };
+            if (runId && this.deps.runStarted) current.dispatching = { ...batch, runId };
             return true;
           });
           discarded = !accepted || this.cancelled.has(id);
@@ -485,6 +490,9 @@ export class ScheduleWebhookQueue {
         this.retries.set(id, batch);
         await this.mutate(() => undefined);
       } else if (!this.stopped && handedOff && !discarded && !this.cancelled.has(id)) {
+        if (this.state.endpoints[id]?.dispatching) {
+          await this.mutate(state => { if (state.endpoints[id]) state.endpoints[id].dispatching = undefined; }).catch(() => undefined);
+        }
         const reached = await this.finalizeMaxRuns(id, batch.endpointId);
         if (reached && !this.stopped && !this.cancelled.has(id)) {
           try {
@@ -540,6 +548,18 @@ export class ScheduleWebhookQueue {
     });
   }
 
+  private retainPending(endpoint: ScheduleWebhookEndpointState, keep: (event: ScheduleWebhookEvent) => boolean): number {
+    const retained = endpoint.pending.filter(keep);
+    const dropped = endpoint.pending.length - retained.length;
+    endpoint.ignored += dropped;
+    endpoint.pending = retained;
+    if (!retained.length) {
+      endpoint.omitted = 0;
+      endpoint.firstPendingAt = undefined;
+    }
+    return dropped;
+  }
+
   private discardPending(endpoint: ScheduleWebhookEndpointState): void {
     endpoint.ignored += endpoint.pending.length + endpoint.omitted
       + (endpoint.preparing?.events.length ?? 0) + (endpoint.preparing?.omitted ?? 0);
@@ -547,6 +567,16 @@ export class ScheduleWebhookQueue {
     endpoint.omitted = 0;
     endpoint.firstPendingAt = undefined;
     endpoint.preparing = undefined;
+  }
+
+  private takeBack(endpoint: ScheduleWebhookEndpointState, batch: RetryBatch): void {
+    if (endpoint.endpointId !== batch.endpointId) return;
+    endpoint.preparing ??= batch;
+    this.restorePreparing(endpoint);
+    const { handoff } = batch;
+    if (!handoff) return;
+    if (endpoint.lastStartedAt === handoff.startedAt) endpoint.lastStartedAt = handoff.previousStartedAt;
+    if (endpoint.dispatched === handoff.dispatched) endpoint.dispatched = handoff.previousDispatched;
   }
 
   private restorePreparing(endpoint: ScheduleWebhookEndpointState): void {

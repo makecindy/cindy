@@ -49,6 +49,10 @@ const testPreRunHookResult = object({
   nextCheckAt: optional(integer),
   prCheckDiagnosis: optional(prCheckDiagnosis),
 });
+const testPreRunHookResultV2 = object({
+  ...testPreRunHookResult.properties,
+  recheckPending: optional(ok),
+});
 const gitPath = { ...text, maxLength: 4096 };
 const files = object({ sessionId: id, targets: list(object({
   path: gitPath, oldPath: { ...gitPath, nullable: true }, source: { ...text, enum: ['staged', 'unstaged'] },
@@ -177,6 +181,7 @@ export const WAVE4_WORKER_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
   { ...native, channel: 'maker:schedule:generate-pre-run-hook', params: [preRunHookInput(['claude-code', 'codex'])], result: json },
   { ...native, channel: 'maker:schedule:generate-pre-run-hook:v2', params: [preRunHookInput(['claude-code', 'codex', 'pi'])], result: json },
   { ...native, timeoutMs: 310_000, channel: 'maker:schedule:test-pre-run-hook', params: [testPreRunHookInput], result: testPreRunHookResult },
+  { ...native, timeoutMs: 310_000, channel: 'maker:schedule:test-pre-run-hook:v2', params: [testPreRunHookInput], result: testPreRunHookResultV2 },
   { ...native, channel: 'maker:session:disable-orca', params: [id], result: object({ ok }) },
   { ...native, channel: 'maker:set-extra-dirs', params: [id, list(text)], result: { ...list(text), optional: true } },
   { ...native, channel: 'maker:worker-permission-preference', params: [workerPermissionInput], result: workerPermissionResult },

@@ -9,6 +9,7 @@ export interface SchedulerRecoveryPending {
   retryClientId?: string;
   error?: string;
   providerGroupPending?: boolean;
+  ownerKey?: string;
 }
 
 export interface SchedulerRecoveryListener {
@@ -25,13 +26,18 @@ export interface HostSchedulerRecoveryPorts {
   failureDetail(message: string): string;
   log: { info(message: string, meta?: Record<string, unknown>): void };
   queueMicrotask?(fn: () => void): void;
+  ownerKey?(): string;
+  isUsageWaitSuspended?(): boolean;
 }
 
 export interface HostSchedulerRecoveryRegistry {
   get(sessionId: string): SchedulerRecoveryPending | undefined;
   begin(sessionId: string, runId: string, attemptToken: number, error?: string): void;
   openUsageLimit(sessionId: string, runId: string, token: number, message?: string): SchedulerRecoveryPending;
+  rebindUsageLimitToken(sessionId: string, runId: string, token: number): boolean;
   settleGroupPending(sessionId: string, pending: SchedulerRecoveryPending, token: number): void;
+  settleOtherOwners(): void;
+  reconcileUsageWaits(): void;
   bindRetryDispatch(sessionId: string, runId: string, attemptToken: number, clientId: string, autoResume: boolean,
     turn: NonNullable<SchedulerRecoveryPending['dispatchedTurn']>): (() => void) | undefined;
   clear(sessionId: string, runId: string, attemptToken?: number): void;
@@ -103,20 +109,55 @@ export function createHostSchedulerRecoveryRegistry(ports: HostSchedulerRecovery
   return {
     get: sessionId => pendingBySession.get(sessionId),
     begin(sessionId, runId, attemptToken, error) {
-      pendingBySession.set(sessionId, { runId, attemptToken, error: error ? ports.failureDetail(error) : undefined });
+      pendingBySession.set(sessionId, {
+        runId,
+        attemptToken,
+        error: error ? ports.failureDetail(error) : undefined,
+        ...(ports.ownerKey ? { ownerKey: ports.ownerKey() } : {}),
+      });
     },
     openUsageLimit(sessionId, runId, token, message) {
       const pending: SchedulerRecoveryPending = {
         runId, attemptToken: 0, usageLimitToken: token,
         error: message ? ports.failureDetail(message) : undefined, providerGroupPending: true,
+        ...(ports.ownerKey ? { ownerKey: ports.ownerKey() } : {}),
       };
       pendingBySession.set(sessionId, pending);
       return pending;
+    },
+    rebindUsageLimitToken(sessionId, runId, token) {
+      const current = pendingBySession.get(sessionId);
+      if (!current || current.runId !== runId || current.usageLimitToken === undefined) return false;
+      if (current.ownerKey !== undefined && ports.ownerKey && current.ownerKey !== ports.ownerKey()) return false;
+      current.usageLimitToken = token;
+      current.providerGroupPending = false;
+      return true;
     },
     settleGroupPending(sessionId, pending, token) {
       if (pendingBySession.get(sessionId) !== pending || pending.usageLimitToken !== token || !pending.providerGroupPending) return;
       pending.providerGroupPending = false;
       if (!pending.retryClientId) finishUsageLimitWait(sessionId, token);
+    },
+    settleOtherOwners() {
+      const currentOwner = ports.ownerKey?.();
+      if (currentOwner === undefined) return;
+      for (const [sessionId, pending] of [...pendingBySession]) {
+        if (pending.ownerKey !== undefined && pending.ownerKey !== currentOwner) {
+          notifyFailed(sessionId, pending.runId, pending.attemptToken);
+        }
+      }
+    },
+    reconcileUsageWaits() {
+      if (ports.isUsageWaitSuspended?.()) return;
+      const coordinator = ports.coordinator();
+      if (!coordinator) return;
+      for (const [sessionId, claim] of [...pendingBySession]) {
+        if (!claim.retryClientId && !claim.providerGroupPending
+          && claim.usageLimitToken !== undefined
+          && !coordinator.hasUsageLimitRecovery(sessionId, claim.usageLimitToken)) {
+          finishUsageLimitWait(sessionId, claim.usageLimitToken);
+        }
+      }
     },
     bindRetryDispatch(sessionId, runId, attemptToken, clientId, autoResume, turn) {
       const pending = pendingBySession.get(sessionId);
@@ -171,7 +212,8 @@ export function createHostSchedulerRecoveryRegistry(ports: HostSchedulerRecovery
       const claim = pendingBySession.get(sessionId);
       const coordinator = ports.coordinator();
       if (!claim || !coordinator || claim.retryClientId || claim.providerGroupPending) return;
-      if (claim.usageLimitToken !== undefined && !coordinator.hasUsageLimitRecovery(sessionId, claim.usageLimitToken)) {
+      if (claim.usageLimitToken !== undefined && !ports.isUsageWaitSuspended?.()
+        && !coordinator.hasUsageLimitRecovery(sessionId, claim.usageLimitToken)) {
         finishUsageLimitWait(sessionId, claim.usageLimitToken);
       } else if (claim.networkRecoveryToken !== undefined && !coordinator.hasNetworkRecoveryCandidate(sessionId, claim.networkRecoveryToken)) {
         finishNetworkRecoveryWait(sessionId, claim.networkRecoveryToken);

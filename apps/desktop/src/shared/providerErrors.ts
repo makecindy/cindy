@@ -2,6 +2,7 @@ import { isContextOverflowErrorMessage } from '@cindy/maker-shared/context-overf
 import {
   isTlsCertificateErrorCode,
   matchesDeterministicUsageExhaustionText,
+  classifyProviderLimitMessage,
   readProviderBillingCode,
   redactSensitiveText,
   type ProviderBillingCode,
@@ -33,6 +34,7 @@ export interface ProviderErrorClassification {
 }
 
 export interface ProviderErrorInput {
+  isCatalogRequest?: boolean;
   status?: number;
   bodyText?: string;
   networkErrorCode?: string;
@@ -93,8 +95,12 @@ export function matchesQuotaExhaustedText(text: string): boolean {
 const HTTP_402_RE =
   /(?:\b(?:http|status|code|error)\b[^0-9a-z]{0,10}402\b|\(\s*402\s*\)|\b402\s+payment\s+required\b)/i;
 
+export function providerLimitFromMessage(message: string) {
+  return classifyProviderLimitMessage(message, HTTP_402_RE.test(message));
+}
+
 export function isQuotaExhaustedErrorMessage(message: string): boolean {
-  return matchesQuotaExhaustedText(message) || HTTP_402_RE.test(message);
+  return providerLimitFromMessage(message) === 'QUOTA_EXCEEDED';
 }
 
 export function isRetryableUpstream5xx(input: { retryable: boolean; status: number }): boolean {
@@ -128,7 +134,9 @@ export function classifyProviderError(input: ProviderErrorInput): ProviderErrorC
   }
   if (status === 429 || status === 529) return { code: 'RATE_LIMITED', retryable: true, detail };
   if (status === 404) {
-    if (MODEL_NOT_FOUND_RE.test(body)) return { code: 'MODEL_NOT_FOUND', retryable: false, detail };
+    if (!input.isCatalogRequest && MODEL_NOT_FOUND_RE.test(body)) {
+      return { code: 'MODEL_NOT_FOUND', retryable: false, detail };
+    }
     return { code: 'ENDPOINT_NOT_FOUND', retryable: false, detail };
   }
   if (status === 400 || status === 422) {

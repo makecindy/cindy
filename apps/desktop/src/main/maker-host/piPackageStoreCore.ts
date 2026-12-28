@@ -640,6 +640,16 @@ async function close(): Promise<void> {
   await whenMutationsIdle();
 }
 let inspectionPromise: Promise<ServedInspection> | undefined;
+interface PaletteRead {
+  id?: string;
+  kind: 'commands' | 'skills';
+}
+const paletteInspections = new Map<string, {
+  kind: PaletteRead['kind'];
+  identity: string;
+  pending: Promise<ServedInspection>;
+  timer: NodeJS.Timeout;
+}>();
 interface InspectionCacheEntry {
   readonly identity: string;
   readonly computedAt: number;
@@ -2376,6 +2386,8 @@ async function inspectAllPackagesUncached(
 
 function invalidateInspectionCache(): void {
   inspectionGeneration += 1;
+  for (const entry of paletteInspections.values()) clearTimeout(entry.timer);
+  paletteInspections.clear();
   inspectionCache = undefined;
   inspectionPromise = undefined;
   inFlightPackageList = undefined;
@@ -2428,7 +2440,7 @@ async function inspectionIdentity(): Promise<string> {
 
 async function inspectAllPackagesServed(
   startupTiming?: PiPackageStartupTiming,
-  options: { bypassListCoalesce?: boolean; reuseMs?: number } = {},
+  options: { bypassListCoalesce?: boolean; reuseMs?: number; paletteRead?: PaletteRead } = {},
 ): Promise<ServedInspection> {
   const reuseMs = options.reuseMs ?? INSPECTION_CACHE_MS;
   const bypassListCoalesce = options.bypassListCoalesce === true || reuseMs === 0;
@@ -2442,6 +2454,20 @@ async function inspectAllPackagesServed(
     if (!joined.superseded && !joined.identityMismatch && Date.now() - joined.computedAt < reuseMs) return joined;
   }
   const identityAtStart = await inspectionIdentity();
+  const read = reuseMs === 0 ? options.paletteRead : undefined;
+  const id = typeof read?.id === 'string' && read.id.length <= 64 ? read.id : undefined;
+  if (read && id) {
+    const pair = paletteInspections.get(id);
+    if (pair) {
+      clearTimeout(pair.timer);
+      paletteInspections.delete(id);
+      if (pair.kind !== read.kind && pair.identity === identityAtStart) {
+        const joined = await pair.pending.catch(() => undefined);
+        if (joined && !joined.incomplete && !joined.superseded && !joined.identityMismatch) return joined;
+        return inspectAllPackagesServed(startupTiming, { ...options, paletteRead: undefined });
+      }
+    }
+  }
   if (inspectionCache && inspectionCache.identity === identityAtStart
     && Date.now() - inspectionCache.computedAt < reuseMs) {
     return { inspected: inspectionCache.value, computedAt: inspectionCache.computedAt };
@@ -2500,6 +2526,11 @@ async function inspectAllPackagesServed(
   }).finally(() => {
     if (inspectionPromise === pending) inspectionPromise = undefined;
   });
+  if (read && id && paletteInspections.size < 32) {
+    const timer = setTimeout(() => paletteInspections.delete(id), PALETTE_INSPECTION_REUSE_MS);
+    timer.unref();
+    paletteInspections.set(id, { kind: read.kind, identity: identityAtStart, pending, timer });
+  }
   inspectionPromise = pending;
   return pending;
 }
@@ -2735,6 +2766,8 @@ async function resolveManagedPiPackageResources(
     snapshotLimits?: PiPackageSnapshotLimits;
     startupTraceId?: string;
     palettePreview?: boolean;
+    forceReload?: boolean;
+    paletteRefreshId?: string;
   },
 ): Promise<PiManagedPackageResources> {
   const startupTiming = createPiPackageStartupTiming(options?.startupTraceId);
@@ -2749,9 +2782,12 @@ async function resolveManagedPiPackageResources(
         : await inspectAllPackagesServed(
             startupTiming,
             {
-              reuseMs: options?.palettePreview
-                ? PALETTE_INSPECTION_REUSE_MS
-                : INSPECTION_CACHE_MS,
+              paletteRead: { id: options?.paletteRefreshId, kind: 'skills' },
+              reuseMs: options?.forceReload
+                ? 0
+                : options?.palettePreview
+                  ? PALETTE_INSPECTION_REUSE_MS
+                  : INSPECTION_CACHE_MS,
             },
           );
       const inspected = served.inspected;
@@ -3000,7 +3036,7 @@ async function resolveManagedPiPackageResources(
 }
 
 async function listManagedPiPromptCommands(
-  options: boolean | { forceReload?: boolean; palettePreview?: boolean } = false,
+  options: boolean | { forceReload?: boolean; palettePreview?: boolean; paletteRefreshId?: string } = false,
 ): Promise<Array<{ name: string; description: string }>> {
   const forceReload = typeof options === 'boolean' ? options : options.forceReload === true;
   const palettePreview = typeof options === 'boolean'
@@ -3008,10 +3044,10 @@ async function listManagedPiPromptCommands(
     : options.palettePreview ?? !forceReload;
   await mutationTail;
   try {
-    const inspected = await inspectAllPackages(
-      undefined,
-      { reuseMs: forceReload ? 0 : palettePreview ? PALETTE_INSPECTION_REUSE_MS : INSPECTION_CACHE_MS },
-    );
+    const { inspected } = await inspectAllPackagesServed(undefined, {
+      reuseMs: forceReload ? 0 : palettePreview ? PALETTE_INSPECTION_REUSE_MS : INSPECTION_CACHE_MS,
+      paletteRead: { id: typeof options === 'boolean' ? undefined : options.paletteRefreshId, kind: 'commands' },
+    });
     return inspected.flatMap((pkg) => (
       snapshotUnavailableWarningForPackage(pkg) ? [] : pkg.promptCommands
     ));

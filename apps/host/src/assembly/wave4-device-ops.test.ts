@@ -31,6 +31,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/m
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { isCindySkillEnabled, setCindySkillEnabled } from '../../../desktop/src/main/skillhub/activationPreferences.js';
 import { tryAcquireSkillInstallLock } from '../../../desktop/src/main/skillhub/installLock.js';
+import { builtInSkillDescriptors, prepareBuiltInSkills } from '../../../desktop/src/main/maker-host/built-in-skills.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -72,7 +73,7 @@ import { snapshot } from '../../../desktop/src/main/setup-migration/__tests__/fi
 import { createSetupTransferSource, requestSetupTransfer } from '../../../desktop/src/main/setup-migration/transfer.js';
 import { pack as packSkillZip } from '../../../desktop/src/main/skillhub/zipPacker.js';
 import {
-  createOverrideSettingsFile, portableOverrideSettings, setPreserveUnreadableSettingsFilesByDefault, type PortableOverrideSettings,
+  createOverrideSettingsFile, isPreservingUnreadableSettingsFilesByDefault, portableOverrideSettings, type PortableOverrideSettings,
 } from '../../../desktop/src/main/maker-host/override-settings-file.js';
 import { providerOrderPortableSettings } from '../../../desktop/src/main/maker-host/provider-order-store.js';
 import { goalPortableSettings } from '../../../desktop/src/main/maker-host/goal-settings-store.js';
@@ -188,9 +189,12 @@ async function fixture(context: TestContext, options: FixtureOptions = {}) {
       const verify = () => { if (epoch !== session.epoch) throw Error('peer replaced'); };
       return Object.assign(verify, { assertDeliveryCurrent: verify });
     },
-    async invokeRemoteWorker(id: string, channel: string, args: unknown[], before: () => void, fresh: boolean) {
+    async invokeRemoteWorker(id: string, channel: string, args: unknown[], before: () => void, fresh: boolean, setupWindow?: AbortSignal) {
       assert.equal(id, 'peer');
       assert.equal(fresh, true);
+      if (channel === SETUP_TRANSFER_CHANNEL) {
+        assert.ok(setupWindow instanceof AbortSignal, 'transfer requests use the setup window readiness guard');
+      }
       if (session.viewer) {
         assert.equal(channel, 'device-link:remote-desktop:v1');
         before();
@@ -2781,8 +2785,7 @@ test('setup apply reports a lone handed setting whose Host group is missing as s
 });
 
 test('setup preview keeps a memory settings file that became unreadable after a valid read', async t => {
-  setPreserveUnreadableSettingsFilesByDefault(true);
-  t.after(() => setPreserveUnreadableSettingsFilesByDefault(false));
+  assert.equal(isPreservingUnreadableSettingsFilesByDefault(), false);
   const f = await hostExecution(t);
   const file = path.join(f.account, 'memory-settings.json');
   await fs.writeFile(file, JSON.stringify({ claudeCode: false }));
@@ -2791,6 +2794,17 @@ test('setup preview keeps a memory settings file that became unreadable after a 
   await fs.writeFile(file, '{"maker": fal');
   const again = await f.a.plan();
   assert.deepEqual(again.settings.map(item => item.key), ['settings:memory']);
+  assert.equal(await fs.readFile(file, 'utf8'), '{"maker": fal');
+});
+
+test('setup preview keeps an initially unreadable memory settings file under the Desktop default', async t => {
+  assert.equal(isPreservingUnreadableSettingsFilesByDefault(), false);
+  const f = await hostExecution(t);
+  const file = path.join(f.account, 'memory-settings.json');
+  await fs.writeFile(file, '{"maker": fal');
+  f.session.value = snapshot({ settings: [{ id: 'memory', values: { maker: false } }], transfer: 2 });
+  const plan = await f.a.plan();
+  assert.deepEqual(plan.settings.map(item => item.key), ['settings:memory']);
   assert.equal(await fs.readFile(file, 'utf8'), '{"maker": fal');
 });
 
@@ -3002,6 +3016,40 @@ test('setup preview cannot offer a Skill on failed discovery or missing negotiat
   f.effects.beforeScan = async () => {};
   assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'ready']]);
   assert.equal(f.effects.desktopScans, 0);
+});
+
+test('setup apply refuses a Host Skill change when the Host scan fails during handoff', async t => {
+  const f = await hostExecution(t, 'host', { market: true });
+  await f.installElsewhere('notes', 'market');
+  f.session.value = snapshot({ skills: [{ ...marketNotes, enabled: false }], transfer: 2 });
+  const plan = await f.a.plan();
+  assert.deepEqual(states(plan), [['skill:notes', 'ready']]);
+  const downloads = f.effects.downloads;
+  f.effects.beforeScan = async () => { throw Error('discovery unavailable'); };
+  await assert.rejects(f.a.apply({ planId: plan.planId, keys: ['skill:notes'], approvedPluginKeys: [] }));
+  assert.equal(f.effects.downloads, downloads);
+  assert.equal(f.effects.host, 0);
+});
+
+test('setup apply refuses a Host Skill change when projection fails during handoff', async t => {
+  const f = await hostExecution(t, 'host', { market: true });
+  f.session.value = snapshot({ skills: [marketNotes], transfer: 2 });
+  const plan = await f.a.plan();
+  assert.deepEqual(states(plan), [['skill:notes', 'ready']]);
+  await prepareBuiltInSkills({
+    bundledRoot: path.resolve(import.meta.dirname, '../../../desktop/resources/system-skills'),
+    userDataDir: f.profile, appDataDir: f.root, homeDir: f.root,
+  });
+  const [descriptor] = builtInSkillDescriptors(f.profile, f.root);
+  assert.ok(descriptor);
+  const file = path.join(descriptor.absolutePath, 'SKILL.md');
+  f.effects.beforeScan = async () => {
+    await fs.rename(file, file + '.missing');
+    f.effects.beforeScan = async () => {};
+  };
+  await assert.rejects(f.a.apply({ planId: plan.planId, keys: ['skill:notes'], approvedPluginKeys: [] }));
+  assert.equal(f.effects.downloads, 0);
+  assert.equal(f.effects.host, 0);
 });
 
 test('setup preview cannot deliver a Host scan across an account change', async t => {
@@ -3902,6 +3950,15 @@ test('attached viewer uses native relay with original document and refuses a hel
   f.hold();
   assert.notEqual((await invoke()).status, 200);
   assert.equal(f.session.viewerCalls, 1);
+});
+
+test('attached viewer forwards credential requests through the native relay', async t => {
+  const f = await fixture(t, { hostExecution: true });
+  f.session.viewer = true;
+  const win = await f.open();
+  const request = { op: 'credential', version: 1, kind: 'status' };
+  assert.deepEqual(await ok(win.invoke('remote-viewer:host-relay', 'peer', request)), { ok: true, result: request });
+  assert.deepEqual(f.session.viewerRequests, [request]);
 });
 
 for (const boundary of ['peer', 'owner', 'hold', 'document'] as const) {

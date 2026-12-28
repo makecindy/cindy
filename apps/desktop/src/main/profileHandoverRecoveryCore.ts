@@ -159,7 +159,7 @@ export function evaluateAdoptedReboot(input: {
     return { allow: true, recovery: { boot: witness.boot, fingerprint: witness.fingerprint, binding: input.expectedBinding } };
   }
   const existing = input.existingCheckpoint;
-  if (input.platform === 'win32' && existing && existing.started === true && existing.recovery &&
+  if ((input.platform === 'win32' || input.platform === 'darwin') && existing && existing.started === true && existing.recovery &&
     existing.id === input.transport.id && existing.boot === input.transport.boot &&
     existing.owner === input.transport.owner && existing.generation === input.transport.generation &&
     existing.recovery.boot === witness.boot && existing.recovery.fingerprint === witness.fingerprint &&

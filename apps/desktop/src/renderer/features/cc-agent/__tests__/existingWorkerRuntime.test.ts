@@ -410,6 +410,38 @@ describe('runtime writes', () => {
     });
   });
 
+  it.each([
+    { name: 'another account', current: 'account-A', target: 'account-B', staged: true },
+    { name: 'an unknown current account', current: undefined, target: 'account-B', staged: true },
+    { name: 'the same account', current: 'account-A', target: 'account-A', staged: false },
+  ])('stages an ACP model group route unless its account matches the current binding ($name)', async ({ current: currentAccountId, target, staged }) => {
+    const group = { type: 'route' as const, id: 'pool-route' };
+    const route = { agentKind: 'acp' as const, providerId: 'acp-plugin:test:engine', model: 'plugin-model', accountId: target };
+    const session = { ...settings, agentKind: 'acp', providerId: route.providerId, model: route.model } as unknown as Session;
+    api.localSession.mockResolvedValue(session);
+    api.getSessionBinding.mockResolvedValue({
+      selection: group, routeName: 'Pool', autoSwitch: true,
+      ...(currentAccountId ? { currentAccountId } : {}),
+    });
+    const read = await readWorkerRuntime(localTarget, { ...team, leadDeviceId: null }, current);
+    api.resolve.mockResolvedValue({ outcome: 'routed', supportsDeferredSessionSelection: true, decisionId: 'choice', route });
+    api.bindSession.mockImplementation(async ({ selection, deferSelection }) => deferSelection
+      ? { deferred: true }
+      : { deferred: false, sessionId: settings.id, selection, pickedKey: modelGroupCandidateKey(route) });
+    api.commit.mockResolvedValue(true);
+    const write = await saveWorkerRuntime(localTarget, read, { ...read.effective, group },
+      workerRuntimeFeatures(localTarget, modern), check);
+    if (staged) {
+      expect(api.bindSession).toHaveBeenCalledExactlyOnceWith({ sessionId: settings.id, selection: group, deferSelection: {} });
+      expect(write.decision).toBe('deferred');
+    } else {
+      expect(api.bindSession).toHaveBeenCalledExactlyOnceWith({
+        sessionId: settings.id, selection: group, route, confirmBinding: true, taskEffort: false,
+      });
+      expect(write.decision).toBe('effective');
+    }
+  });
+
   it('stages a route over a pending model change instead of racing an agent switch intent', async () => {
     const hostTeam = { ...team, leadDeviceId: null };
     const group = { type: 'route' as const, id: 'demo-group' };
@@ -682,6 +714,43 @@ it('saves permissions on the remote task host without requiring relocation capab
   expect(result.current.permissionFeedback).toEqual({ result: 'effective' });
   expect(workerRuntimeFeatures(remoteTarget, modern).relocate).toBe(false);
   expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+});
+
+it('resolves a model group on a remote task host using that host’s own providers', async () => {
+  const group = { type: 'route' as const, id: 'local-group' };
+  const route = { agentKind: 'codex' as const, providerId: 'local-provider', model: 'local-model', effort: 'high' };
+  let task: Session = { ...settings };
+  let binding: Record<string, unknown> | null = null;
+  api.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+    if (channel === 'local-db:sessions:get') return task;
+    if (channel === 'maker:get-capabilities') return modern;
+    if (channel === 'maker:get-session-agent-switch-intent') return null;
+    if (channel === 'model-groups:get-session-binding') return binding;
+    if (channel === 'model-groups:resolve') {
+      const request = args[0] as { remoteInvocableOnly?: boolean };
+      return request.remoteInvocableOnly
+        ? { outcome: 'unavailable', groupName: 'Local', trace: [] }
+        : { outcome: 'routed', route, supportsDeferredSessionSelection: false };
+    }
+    if (channel === 'maker:set-model') {
+      task = { ...task, model: route.model, providerId: route.providerId, effort: route.effort };
+      return { deferred: false };
+    }
+    if (channel === 'model-groups:bind-session') {
+      binding = { selection: group, routeName: 'Local', autoSwitch: false };
+      return { deferred: false, sessionId: 'worker-task', selection: group, pickedKey: modelGroupCandidateKey(route) };
+    }
+    return null;
+  });
+  const { result } = setupHook(remoteTarget);
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  act(() => result.current.changeRuntime(selectWorkerModelGroup(result.current.runtime!, group)));
+  await act(() => result.current.saveSections({ runtime: true, permission: false }));
+  expect(result.current.runtimeFeedback).toEqual({ result: 'effective' });
+  expect(result.current.runtimeDirty).toBe(false);
+  expect(task).toMatchObject({ model: 'local-model', providerId: 'local-provider' });
+  expect(api.invoke.mock.calls.find(([, channel]) => channel === 'model-groups:resolve')?.[2])
+    .toEqual([{ selection: group, context: {}, existingSession: true }]);
 });
 
 it('saves same-engine model changes before permissions and only retries the failed section', async () => {

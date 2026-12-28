@@ -79,6 +79,10 @@ async function fixture(context: TestContext) {
     const url = new URL(request.url ?? '/', 'http://fixture.invalid');
     if (url.pathname === '/api/models/legacy/repo') {
       response.writeHead(307, { location: '/api/models/fixture/repo?blobs=true' }).end();
+    } else if (url.pathname === '/api/models/broken/repo') {
+      response.writeHead(200, { 'content-length': '100', connection: 'close' }).end('{');
+    } else if (url.pathname === '/api/models/private/repo') {
+      response.writeHead(403).end();
     } else if (url.pathname === '/api/models/escape/repo') {
       response.writeHead(302, { location: 'https://elsewhere.invalid/api/models/fixture/repo' }).end();
     } else if (url.pathname === '/api/models/fixture/repo' && url.searchParams.get('blobs') === 'true') {
@@ -112,6 +116,7 @@ async function fixture(context: TestContext) {
       dispatched.push(target);
       assert.ok(target.startsWith(HF + '/'), `unexpected outbound ${target}`);
       await beforeTransport?.();
+      if (target.includes('/api/models/slow/repo?')) throw new DOMException('expired', 'TimeoutError');
       return hostOutbound.outboundFetch(origin + target.slice(HF.length), init, beforeDispatch);
     },
   }));
@@ -144,6 +149,13 @@ const EXPECTED = [
   { name: 'model-q8-00001-of-00002.gguf', size: 1000 },
 ];
 
+for (const [repo, message] of [['broken/repo', /DOWNLOAD_NETWORK/], ['slow/repo', /DOWNLOAD_TIMEOUT/]] as const) {
+  test('file lookup preserves metadata failure for ' + repo, async t => {
+    const f = await fixture(t);
+    await assert.rejects(f.files(repo), { code: 'PRECONDITION_FAILED', message });
+  });
+}
+
 test('lists Hugging Face GGUF files through the Host outbound transport, following same-origin redirects without touching disk', async t => {
   const f = await fixture(t);
   const before = f.snapshot();
@@ -163,8 +175,9 @@ test('maps invalid, missing and off-origin repositories to the Desktop error cod
   const f = await fixture(t);
   await assert.rejects(f.files('../etc'), { code: 'INVALID_PARAMS', message: /INVALID_MODEL/ });
   assert.equal(f.hits.length, 0);
+  await assert.rejects(f.files('private/repo'), { code: 'PRECONDITION_FAILED', message: /DOWNLOAD_FORBIDDEN/ });
   await assert.rejects(f.files('absent/repo'), { code: 'PRECONDITION_FAILED', message: /MODEL_NOT_FOUND/ });
-  await assert.rejects(f.files('escape/repo'), { code: 'PRECONDITION_FAILED', message: /LLAMACPP_OPERATION_FAILED/ });
+  await assert.rejects(f.files('escape/repo'), { code: 'PRECONDITION_FAILED', message: /DOWNLOAD_BLOCKED/ });
   assert.ok(f.dispatched.every(url => url.startsWith(HF + '/')));
 });
 

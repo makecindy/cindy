@@ -236,7 +236,7 @@ test('an attach request declares startup resume only with the capability in its 
   for (const body of [undefined, 'null', '{ not json', JSON.stringify({ capabilities: 'startup-resume-v1' }), JSON.stringify({ capabilities: ['other'] })]) {
     const reply = await attach(body);
     assert.equal(reply.status, 200);
-    assert.deepEqual(reply.body.capabilities, ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync', 'startup-resume-v1']);
+    assert.deepEqual(reply.body.capabilities, ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync', 'remote-target:device', 'remote-target:share', 'startup-resume-v1']);
   }
   assert.deepEqual(declared, []);
   assert.equal((await attach(JSON.stringify({ capabilities: ['startup-resume-v1'] }))).status, 200);
@@ -246,7 +246,7 @@ test('an attach request declares startup resume only with the capability in its 
 
   const unwired = await withServer(t, { instanceId: 'current', probe });
   const reply = await unwired('/control/attachment', { method: 'POST', headers, body: JSON.stringify({ capabilities: ['startup-resume-v1'] }) });
-  assert.deepEqual(reply.body.capabilities, ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync']);
+  assert.deepEqual(reply.body.capabilities, ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync', 'remote-target:device', 'remote-target:share']);
 });
 
 test('a pinned client can inspect its Host but cannot write to or subscribe to a replacement', async t => {
@@ -257,7 +257,7 @@ test('a pinned client can inspect its Host but cannot write to or subscribe to a
   const headers = { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'current' };
   const current = await request('/control/attachment', { method: 'POST', headers });
   assert.deepEqual(current.body, { protocol: 1, instanceId: 'current', pid: 42, ready: true, remoteReady: true, clientHandoffReady: false,
-    capabilities: ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync'] });
+    capabilities: ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync', 'remote-target:device', 'remote-target:share'] });
   assert.equal((await request('/control/attachment', { method: 'POST' })).status, 401);
   for (const pathname of ['/api/input/enqueue', '/events']) {
     const response = await request(pathname, { method: pathname === '/events' ? 'GET' : 'POST',
@@ -1141,4 +1141,20 @@ test('loopback server configures keepAliveTimeout above synchronous helper pause
   const server = createHostServer({ token: TOKEN, probe: () => ({ status: 'ok' }) });
   assert.ok(server.keepAliveTimeout >= 65_000);
   assert.ok(server.headersTimeout > server.keepAliveTimeout);
+});
+
+test('health checks skip webDir resolution while web routes still evaluate it', async (t) => {
+  let webDirCalls = 0;
+  const webRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-web-lazy-'));
+  t.after(() => fs.rmSync(webRoot, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(webRoot, 'index.html'), '<!doctype html><title>fixture</title>');
+  const request = await withServer(t, {
+    webDir: () => { webDirCalls += 1; return webRoot; },
+  });
+  assert.equal((await request('/health')).status, 200);
+  assert.equal(webDirCalls, 0);
+  assert.equal((await request('/', { headers: { authorization: `Bearer ${TOKEN}` } })).status, 200);
+  assert.equal(webDirCalls, 1);
+  assert.equal((await request('/boot.js', { headers: { authorization: `Bearer ${TOKEN}` } })).status, 200);
+  assert.equal(webDirCalls, 2);
 });
