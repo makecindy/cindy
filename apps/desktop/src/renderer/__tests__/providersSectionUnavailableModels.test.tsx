@@ -250,6 +250,7 @@ import { BUNDLED_CATALOG, buildUserProvider, providerPresetOAuth } from '@cindy/
 
 import { ModelSelectorContent } from '@/components/new-chat/ModelSelector';
 import { ProvidersSection } from '@/components/settings/ProvidersSection';
+import { OpenAIMark } from '@/components/icons/OpenAIMark';
 
 type ScanResult = { detections: unknown[] };
 let scanResult: ScanResult;
@@ -504,6 +505,74 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(uploaded.initialSetting?.firstElementChild?.textContent).toBe('V');
   });
 
+  it('keeps model brand marks in settings and the picker while a user provider uses an uploaded PNG', async () => {
+    const makeModel = (id: string, name: string, icon?: string) => ({
+      id, name, icon, mode: 'chat' as const, contextWindow: 128000,
+      efforts: [], defaultEffort: null, defaultEnabled: true,
+    });
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAH0lEQVR4nO3BAQEAAACCIP+vbkhAAQAAAAAAAAAALwYkMAAB5ewAXAAAAABJRU5ErkJggg==';
+    const provider: ProviderView = {
+      id: 'relay-test', name: 'Relay Studio', source: 'user', customIcon: png,
+      auth: { method: 'apiKey' }, agents: ['codex'],
+      routing: { codex: { upstream: 'https://example.invalid/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' } },
+      connected: true,
+      models: { codex: [
+        makeModel('relay-gpt', 'Explicit GPT', 'gpt'),
+        makeModel('gpt-inferred', 'Inferred GPT'),
+        makeModel('relay-unknown', 'Unknown Icon', 'custom-brand'),
+        makeModel('relay-mystery', 'Supplier Fallback'),
+      ] },
+    };
+    providerSnapshotState.order = [provider.id];
+    providerSnapshotState.customOverride = provider;
+    const openaiView = render(<OpenAIMark />);
+    const openaiPath = openaiView.container.querySelector('path')?.getAttribute('d');
+    openaiView.unmount();
+    const view = render(
+      <MemoryRouter>
+        <section aria-label="Settings"><ProvidersSection /></section>
+        <section aria-label="Picker">
+          <ModelSelectorContent purpose="chat" modelId="relay-mystery" currentProviderId={provider.id} vendorKey="codex"
+            effort="high" remoteAgent={undefined} providersOverride={[provider]} onModelChange={() => {}} onEffortChange={() => {}} />
+        </section>
+      </MemoryRouter>,
+    );
+    const settings = within(screen.getByRole('region', { name: 'Settings' }));
+    const picker = within(screen.getByRole('region', { name: 'Picker' }));
+    const source = await settings.findByRole('button', { name: /Relay Studio/ });
+    expect(source.querySelector(`img[src="${png}"]`)).not.toBeNull();
+    const header = await settings.findByTestId('provider-detail-identity');
+    expect(header.querySelector(`img[src="${png}"]`)).not.toBeNull();
+    const rail = screen.getByRole('region', { name: 'Picker' }).querySelector('[data-rail-item="provider:relay-test"]');
+    expect(rail?.querySelector(`img[src="${png}"]`)).not.toBeNull();
+
+    const settingRows = {
+      explicit: (await settings.findByText('Explicit GPT')).parentElement!,
+      inferred: (await settings.findByText('Inferred GPT')).parentElement!,
+      unknown: (await settings.findByText('Unknown Icon')).parentElement!,
+      fallback: (await settings.findByText('Supplier Fallback')).parentElement!,
+    };
+    const pickerOptions = {
+      explicit: await picker.findByRole('option', { name: /Explicit GPT/ }),
+      fallback: await picker.findByRole('option', { name: /Supplier Fallback/ }),
+    };
+    for (const row of [settingRows.explicit, settingRows.inferred]) {
+      expect(row.querySelector('svg path')?.getAttribute('d')).toBe(openaiPath);
+      expect(row.querySelector('img')).toBeNull();
+    }
+    for (const row of [settingRows.unknown, settingRows.fallback]) {
+      const image = row.querySelector(`img[src="${png}"]`);
+      expect(image).not.toBeNull();
+      expect(image?.parentElement?.querySelector('svg path')).toBeNull();
+    }
+    expect(pickerOptions.explicit.querySelector('svg path')?.getAttribute('d')).toBe(openaiPath);
+    expect(pickerOptions.explicit.querySelector('img')).toBeNull();
+    const fallbackImage = pickerOptions.fallback.querySelector(`img[src="${png}"]`);
+    expect(fallbackImage).not.toBeNull();
+    expect(fallbackImage?.parentElement?.querySelector('svg path')).toBeNull();
+    view.unmount();
+  });
+
   it('batches a saved Hinoki refresh before waiting and preserves manual models', async () => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'hinoki')!;
     const config: CustomProviderConfig = {
@@ -632,6 +701,63 @@ describe('ProvidersSection — 双栏管理', () => {
 
   it.each(['oauth', 'none'] as const)('does not offer removal for a %s connection', async (method) => {
     selectWithdrawnProvider(method === 'oauth' ? { method, oauth: providerPresetOAuth('openrouter')! } : { method });
+    window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({ ok: true, models: current, complete: true }));
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it('offers removal for a loopback no-auth connection and clears choices after confirmation', async () => {
+    const config = withdrawnConfig();
+    config.auth = { method: 'none' };
+    config.runtimes.codex!.baseUrl = 'http://127.0.0.1:11434/v1';
+    config.runtimes.codex!.modelsUrl = 'http://localhost:11434/v1/models';
+    const provider = buildUserProvider(config, {});
+    providerSnapshotState.customOverride = { ...provider, connected: true };
+    providerSnapshotState.order = [provider.id, 'xd'];
+    const fetchModels = vi.fn(async () => ({ ok: true, models: current, complete: true }));
+    window.electronAPI.maker.fetchProviderModels = fetchModels;
+    const disable = vi.fn(async () => ({ ok: true as const }));
+    window.electronAPI.maker.setModelDisable = disable;
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
+    await waitFor(() => expect(toast.info).toHaveBeenCalledOnce());
+    expect(fetchModels).toHaveBeenCalledWith(expect.objectContaining({
+      agent: 'codex', authMethod: 'none', baseUrl: 'http://127.0.0.1:11434/v1',
+      modelsUrl: 'http://localhost:11434/v1/models',
+    }));
+    expect(vi.mocked(toast.info).mock.lastCall![0]).toBe('settings.providers.models.withdrawn.refreshFound');
+    expect(vi.mocked(updateCustomProvider).mock.calls[0]![0].runtimes.codex!.models
+      .filter(model => model.missingUpstream).map(model => model.id)).toEqual(['old-a']);
+    await act(async () => { vi.mocked(toast.info).mock.lastCall![1]!.action!.onClick(); });
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('Old A')).toBeTruthy();
+    answerRemoval([{ agent: 'codex', modelId: 'old-a' }], ['old-a']);
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'settings.providers.models.withdrawn.confirm' })); });
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(updateCustomProvider).mock.lastCall![2]).toMatchObject({
+      source: 'manual-settings', removeWithdrawnModels: [{ agent: 'codex', modelId: 'old-a' }],
+    });
+    expect(resetModelVisibilities).toHaveBeenCalledWith(provider.id, [{ agent: 'codex', modelId: 'old-a' }]);
+    expect(disable).toHaveBeenCalledWith({ kind: 'model', providerId: provider.id, modelIds: ['old-a'], disabled: false });
+    expect(toast.success).toHaveBeenLastCalledWith('settings.providers.models.withdrawn.removed');
+  });
+
+  it.each([
+    ['a non-loopback models URL', { baseUrl: 'http://127.0.0.1:11434/v1', modelsUrl: 'https://gateway.example/v1/models' }],
+    ['a second runtime with a non-loopback upstream', { baseUrl: 'http://127.0.0.1:11434/v1', piBaseUrl: 'https://gateway.example/v1' }],
+  ] as const)('does not offer removal for a no-auth connection with %s', async (_name, runtime) => {
+    const config = withdrawnConfig();
+    config.auth = { method: 'none' };
+    config.runtimes.codex!.baseUrl = runtime.baseUrl;
+    if ('modelsUrl' in runtime) config.runtimes.codex!.modelsUrl = runtime.modelsUrl;
+    if ('piBaseUrl' in runtime) {
+      config.runtimes.pi = { baseUrl: runtime.piBaseUrl, models: structuredClone(config.runtimes.codex!.models) };
+    }
+    const provider = buildUserProvider(config, {});
+    providerSnapshotState.customOverride = { ...provider, connected: true };
+    providerSnapshotState.order = [provider.id, 'xd'];
     window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({ ok: true, models: current, complete: true }));
     render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
     await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });

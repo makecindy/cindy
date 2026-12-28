@@ -379,6 +379,13 @@ export function resolveModelSelectorTriggerRouting(
 
   const pendingRoute = modelGroups?.managedMeta?.pendingSwitch === true;
   const supersededRoute = pendingRoute && input.pendingSelection;
+  const pendingLocalSourceRoute = pendingRoute
+    && modelGroups?.managedMeta?.isSourceRoute === true
+    && !modelGroups?.active?.deviceId
+    ? modelGroups.config.routes.find((route) => route.id === modelGroups.managedMeta?.selection.id)
+    : undefined;
+  const pendingSourceRouteUnavailable = !!pendingLocalSourceRoute
+    && !pendingLocalSourceRoute.candidates.some((candidate) => !candidate.off);
   const activeManagedRouteName = pendingRoute ? null : modelGroups?.managedMeta?.routeName ?? null;
   const isManagedCustomRoute = !!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute;
   const activeRouteBadgeName = supersededRoute ? null : activeSourceRouteName
@@ -403,7 +410,7 @@ export function resolveModelSelectorTriggerRouting(
 
   const shownModelGroupRow =
     supersededRoute ? null
-    : pendingRoute ? (modelGroups?.active?.deviceId && !activeModelGroupDevice ? null : activeModelGroupRow) ?? {
+    : pendingRoute ? (pendingSourceRouteUnavailable || (modelGroups?.active?.deviceId && !activeModelGroupDevice) ? null : activeModelGroupRow) ?? {
         selection: modelGroups!.managedMeta!.selection,
         name: modelGroups!.managedMeta!.routeName,
         hint: '',

@@ -3,6 +3,8 @@ import { NativePreviewModal } from "./NativePreviewModal";
 import { presentNativeInformationalAlert } from "./nativeInformationalAlert";
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { TextDocumentPreview } from "./TextDocumentPreview";
+import { PagedTextDocument } from './PagedTextDocument';
+import { INLINE_TEXT_PREVIEW_BYTES, isBinaryPreviewText, openTextPages, type TextPreviewPages } from './textPreviewPages';
 import {
   useCallback,
   useContext, useEffect, useRef, useState } from 'react';
@@ -30,7 +32,6 @@ import { MarkdownFileReader } from '@/session/MarkdownFileReader';
 import { withDownloadedRemoteMediaFile } from '@/session/remoteMediaDiskCacheExpo';
 import { iconSize, radius, spacing, textStyles, useTheme } from '@/theme';
 
-const TEXT_ATTACHMENT_PREVIEW_MAX_BYTES = 10 * 1024 * 1024;
 const NO_EXTERNAL_IMAGES: ReadonlyMap<string, { uri: string }> = new Map();
 
 export type BotGroupTextAttachmentPreviewKind = 'html' | 'markdown' | 'json' | "text" | "diagram";
@@ -38,14 +39,15 @@ export type BotGroupTextAttachmentPreviewKind = 'html' | 'markdown' | 'json' | "
 type PreviewState =
   | { status: 'loading' }
   | { status: 'ready'; text: string }
+  | { status: 'paged'; pages: TextPreviewPages }
   | { status: 'empty' }
   | { status: 'failed'; reason?: ReturnType<typeof attachmentFailureKey> }
-  | { status: 'too-large' }
+  | { status: 'no-space' }
   | { status: 'binary' };
 
 type ResolveServerMedia = (id: string, signal?: AbortSignal) => Promise<BotGroupAttachment>;
 
-type ReadResult = { kind: 'text'; text: string } | { kind: 'binary' };
+type ReadResult = { kind: 'text'; text: string } | { kind: 'pages'; pages: TextPreviewPages } | { kind: 'binary' };
 
 export function botGroupTextAttachmentPreviewKind(name: string): BotGroupTextAttachmentPreviewKind | null {
   if (remoteFilePreviewKind(name) === "drawio" ||
@@ -78,6 +80,7 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
   const previewChrome = usePreviewChromeFrame();
   const [source, setSource] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const shareInFlight = useRef(false);
   const [state, setState] = useState<PreviewState>({ status: 'loading' });
   const controller = useRef<AbortController | null>(null);
   const resolveRef = useRef(resolve);
@@ -93,9 +96,9 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
       );
     if (!resolveRef.current) throw new Error("ATTACHMENT_RESOLVER_MISSING");
     const attachment = await resolveRef.current(attachmentId, signal);
-      if (attachment.category !== 'file' || !attachment.url || !isCredentialFreeHttpsUrl(attachment.url))
+    if (attachment.category !== 'file' || !attachment.url || !isCredentialFreeHttpsUrl(attachment.url))
       throw new Error('ATTACHMENT_PREVIEW_URL_INVALID');
-    return { url: attachment.url, mimeType: attachment.mimeType };
+    return { url: attachment.url, mimeType: attachment.mimeType, size: attachment.size };
   };
   const authorizedRef = useRef(authorizedSource);
   authorizedRef.current = authorizedSource;
@@ -105,25 +108,37 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
     const request = new AbortController();
     controller.current = request;
     setState({ status: 'loading' });
-    let tooLarge = false;
+    let diskFull = false;
     try {
       const attachment = await authorizedRef.current(request.signal, forceRefresh);
       if (request.signal.aborted) return;
       const result = await withDownloadedRemoteMediaFile<ReadResult>(
         attachment.url,
         attachment.mimeType || 'application/octet-stream',
-        TEXT_ATTACHMENT_PREVIEW_MAX_BYTES,
+        undefined,
         async (file) => {
+          if (file.size > INLINE_TEXT_PREVIEW_BYTES) {
+            const pages = await openTextPages(file);
+            return isBinaryPreviewText(pages.first) ? { kind: 'binary' } : { kind: 'pages', pages };
+          }
           const text = await file.text();
-          return isLikelyBinaryText(text) ? { kind: 'binary' } : { kind: 'text', text };
+          return isBinaryPreviewText(text) ? { kind: 'binary' } : { kind: 'text', text };
         },
         request.signal,
-        () => { tooLarge = true; },
-        { allowEmpty: true },
+        () => { diskFull = true; },
+        {
+          allowEmpty: true,
+          expectedBytes: attachment.size || undefined,
+          retainUntil: result => result.kind === 'pages' ? request.signal : undefined,
+        },
       );
       if (request.signal.aborted) return;
       if (!result) {
-        setState(tooLarge ? { status: 'too-large' } : { status: 'failed' });
+        setState(diskFull ? { status: 'no-space' } : { status: 'failed' });
+        return;
+      }
+      if (result.kind === 'pages') {
+        setState({ status: 'paged', pages: result.pages });
         return;
       }
       setState(result.kind === 'binary'
@@ -132,15 +147,15 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
     } catch (error) {
       if (!request.signal.aborted) setState({ status: 'failed', reason: deviceRef.current ? attachmentFailureKey(error) : undefined });
     }
-  }, [attachmentId]);
+  }, [attachmentId, deviceSource, fileName]);
 
   useEffect(() => {
     void load();
     return () => { controller.current?.abort(); };
   }, [load]);
 
-  const message = state.status === 'too-large'
-    ? t('groupChat.server.attachmentPreviewTooLarge')
+  const message = state.status === 'no-space'
+    ? t('groupChat.server.attachmentPreviewNoSpace')
     : state.status === 'binary'
       ? t('groupChat.server.attachmentPreviewBinary')
       : state.status === 'empty'
@@ -162,7 +177,8 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
   };
 
   const share = async () => {
-    if (sharing) return;
+    if (shareInFlight.current) return;
+    shareInFlight.current = true;
     setSharing(true);
     let uri: string | null = null;
     const request = controller.current;
@@ -189,7 +205,8 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
         } catch {
         }
       }
-      if (!request?.signal.aborted) setSharing(false);
+      shareInFlight.current = false;
+      if (!controller.current?.signal.aborted) setSharing(false);
     }
   };
 
@@ -234,22 +251,33 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
               <Text style={[textStyles.footnote, { color: colors.textSecondary }]}>{t('groupChat.server.attachmentPreviewLoading')}</Text>
             </View>
           ) : null}
-          {state.status === 'failed' || state.status === 'too-large' || state.status === 'binary' || state.status === 'empty' ? (
+          {state.status === 'failed' || state.status === 'no-space' || state.status === 'binary' || state.status === 'empty' ? (
             <ScrollView style={styles.fill} contentContainerStyle={styles.messageState} testID={'groupChat.server.attachmentPreview.' + state.status}>
               <Text style={[textStyles.footnote, styles.stateCopy, { color: colors.textSecondary }]}>{state.status === 'failed' && state.reason ? t(state.reason) : message}</Text>
-              {state.status === 'failed' || state.status === 'too-large' ? (
+              {state.status === 'failed' || state.status === 'no-space' ? (
                 <Pressable accessibilityRole="button" onPress={() => { void load(true); }} style={[styles.action, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]} testID="groupChat.server.attachmentPreviewRetry">
                   <Text style={[textStyles.body, { color: colors.textPrimary }]}>{t(state.status === 'failed' && state.reason ? attachmentRetryKey(state.reason) : 'groupChat.server.attachmentPreviewRetry')}</Text>
                 </Pressable>
               ) : null}
               {!resolveDeviceMedia &&
-              kind !== 'html' && (state.status === 'too-large' || state.status === 'binary') ? (
+              kind !== 'html' && (state.status === 'no-space' || state.status === 'binary') ? (
                 <Pressable accessibilityRole="button" onPress={() => { void openOutside(); }} style={[styles.action, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]} testID="groupChat.server.attachmentPreviewOpenOutside">
                   <ExternalLink color={colors.textPrimary} size={iconSize.md} />
                   <Text style={[textStyles.body, { color: colors.textPrimary }]}>{t('groupChat.server.attachmentPreviewOpenOutside')}</Text>
                 </Pressable>
               ) : null}
             </ScrollView>
+          ) : null}
+          {state.status === 'paged' ? (
+            <PagedTextDocument
+              key={state.pages.file.uri}
+              pages={state.pages}
+              name={fileName}
+              rendered={!source && (kind === 'html' || kind === 'markdown' || kind === 'diagram') ? kind : undefined}
+              showSource={() => setSource(true)}
+              onFailure={() => setState({ status: 'failed' })}
+              testID={kind === 'json' ? 'groupChat.server.attachmentJsonPreview' : undefined}
+            />
           ) : null}
           {state.status === 'ready' && !source && kind === "diagram" ? (
             <DiagramDocumentPreview source={state.text} name={fileName} />
@@ -282,10 +310,6 @@ function isCredentialFreeHttpsUrl(value: string): boolean {
   } catch {
     return false;
   }
-}
-
-function isLikelyBinaryText(value: string): boolean {
-  return /[\x00-\x08\x0B\x0E-\x1F]/.test(value);
 }
 
 const styles = StyleSheet.create({

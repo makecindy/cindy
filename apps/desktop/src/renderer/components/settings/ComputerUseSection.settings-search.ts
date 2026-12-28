@@ -31,6 +31,7 @@ export const computerUseSettings = defineSettings({
     titleKey: 'settings.computerUse.directControl.title',
     sectionKey: 'settings.tabs.computerUse',
     descriptionKey: 'settings.computerUse.directControl.description',
+    keywordKeys: ['settings.computerUse.directControl.toggleHint'],
   },
   androidTitle: {
     id: 'settings.computerUse.android.title',

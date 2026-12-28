@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 
 import { BUNDLED_CATALOG, parseCatalog, presetDisplayName, sanitizePresets, sortPresetsForRegion } from '../catalog.js';
+import { providerPresetOAuthRuntimes } from '../providerPresetOAuth.js';
 import { mergeWithBundled } from '../source.js';
 import bundledProviders from '../../catalog/providers.json';
 import { buildUserProvider } from '../user-provider.js';
@@ -36,6 +37,21 @@ const VALID_PRESET = {
     'claude-code': { baseUrl: 'https://openrouter.ai/api/v1', models: [{ id: 'a', name: 'A' }] },
   },
 };
+
+it('keeps the Ainestra Cloud discovery preset when the server directory omits it', () => {
+  const merged = mergeWithBundled(minimalCatalog({ presets: [VALID_PRESET] }));
+  const baseUrl = 'https://api.ainestracloud.com/v1';
+  const modelsUrl = 'https://api.ainestracloud.com/v1/models';
+  expect(merged.presets?.find(candidate => candidate.id === 'ainestra-cloud')).toMatchObject({
+    name: 'Ainestra Cloud',
+    docsUrl: 'https://docs.ainestracloud.com/clients/ide-sdk/',
+    runtimes: {
+      'claude-code': { baseUrl, modelsUrl, wireProtocol: 'openai-responses', models: [] },
+      codex: { baseUrl, modelsUrl, wireProtocol: 'openai-responses', models: [] },
+      pi: { baseUrl, modelsUrl, wireProtocol: 'openai-chat', models: [] },
+    },
+  });
+});
 
 describe('StepFun presets', () => {
   it.each([
@@ -1085,6 +1101,23 @@ describe('MiniMax OpenAI Responses 预设契约 (issue #345)', () => {
       reasoningDefaultEffort: 'max',
     });
     expect(piModels?.[0]?.maxOutputTokens).toBe(id === 'minimax-cn' ? 262_144 : undefined);
+
+    const oauthRuntimes = providerPresetOAuthRuntimes(preset!);
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const m27 = oauthRuntimes[agent]?.models.find(model => model.id === 'MiniMax-M2.7');
+      const m27Highspeed = oauthRuntimes[agent]?.models.find(model => model.id === 'MiniMax-M2.7-highspeed');
+      const m25 = oauthRuntimes[agent]?.models.find(model => model.id === 'MiniMax-M2.5');
+      if (id === 'minimax-cn') {
+        expect(m27?.contextWindow).toBeUndefined();
+        expect(m27?.supportsImageInput).toBeUndefined();
+        expect(m27Highspeed?.contextWindow).toBeUndefined();
+        expect(m27Highspeed?.supportsImageInput).toBeUndefined();
+      } else {
+        expect(m27).toMatchObject({ contextWindow: 204_800, supportsImageInput: false });
+        expect(m27Highspeed).toMatchObject({ contextWindow: 204_800, supportsImageInput: false });
+      }
+      expect(m25).toMatchObject({ contextWindow: 204_800, supportsImageInput: false });
+    }
   });
 });
 

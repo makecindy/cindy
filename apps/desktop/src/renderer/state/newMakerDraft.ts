@@ -612,9 +612,16 @@ function readStoredTeamCollab(): CollabDraft | undefined {
   try {
     const raw = window.localStorage.getItem(ownerStorageKey(TEAM_STORAGE_KEY));
     if (raw === null) return undefined;
-    const record = JSON.parse(raw) as { team?: unknown; enabled?: unknown } | null;
+    const record = JSON.parse(raw) as { team?: unknown; enabled?: unknown; modelOverrideIds?: unknown } | null;
     const team = readNewTaskTeamDraft(record?.team);
-    return team ? { enabled: record?.enabled === true, worker: 'codex', team } : undefined;
+    if (!team) return undefined;
+    if (Array.isArray(record?.modelOverrideIds)) {
+      const overrides = new Set(record.modelOverrideIds);
+      for (const { id, values } of team.draft.members) {
+        if (overrides.has(id)) values.modelSettingsEdited = true;
+      }
+    }
+    return { enabled: record?.enabled === true, worker: 'codex', team };
   } catch {
     return undefined;
   }
@@ -918,7 +925,11 @@ function scheduleWrite(
       const members = team.draft.members.map(({ values: { modelSettingsEdited: _edited, pendingModelMemoryEdits: _pending, ...values }, ...member }) => ({
         ...member, values,
       }));
-      window.localStorage.setItem(teamKey, JSON.stringify({ enabled, team: { ...team, draft: { ...team.draft, members } } }));
+      const modelOverrideIds = team.draft.members.filter(member => member.values.modelSettingsEdited).map(member => member.id);
+      window.localStorage.setItem(teamKey, JSON.stringify({
+        enabled, modelOverrideIds: modelOverrideIds.length ? modelOverrideIds : undefined,
+        team: { ...team, draft: { ...team.draft, members } },
+      }));
     }
     preferenceSyncFallback = null;
   } catch {
@@ -1035,6 +1046,7 @@ export function setNewMakerDraftOwner(ownerId: string | null): void {
   if (activeDataOwnerId === normalized) return;
   resetRemoteDraftEngineFollow();
   pendingLocalPluginEngineNavigation = false;
+  skipNextDraftMoveOnStorageKeyChange = false;
   activeDataOwnerId = normalized;
   unpersistedProviderDeletions.clear();
   currentDraft = loadFromStorage();
@@ -1493,6 +1505,7 @@ export function readLocalBuiltinFallbackRoute(draft: NewMakerDraft): ModelRoute 
 }
 
 export function readAppDefaultModelRoute(draft: NewMakerDraft): BotModelRoute | null {
+  const localModelGroup = draft.modelGroup?.type === 'route' && !draft.modelGroup.deviceId ? draft.modelGroup.id : undefined;
   if (draft.pluginEngine) {
     return {
       harness: 'acp',
@@ -1501,9 +1514,9 @@ export function readAppDefaultModelRoute(draft: NewMakerDraft): BotModelRoute | 
       effort: draft.pluginEngine.effort ?? '',
       fastMode: false,
       ...(draft.pluginEngine.deviceId ? { agentDeviceId: draft.pluginEngine.deviceId } : {}),
+      ...(localModelGroup ? { modelGroup: localModelGroup } : {}),
     };
   }
-  const localModelGroup = draft.modelGroup?.type === 'route' && !draft.modelGroup.deviceId ? draft.modelGroup.id : undefined;
   if (draft.remoteModelChoice) {
     const choice = draft.remoteModelChoice;
     return {
@@ -1636,9 +1649,9 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
       ...(base.vendor === 'orca' ? { vendor: 'cc' as const } : {}),
       localBuiltinVendor: preservedLocalVendor,
       pluginEngine,
-      pluginEngineSourcePinned: true,
+      pluginEngineSourcePinned: !nextModelGroup,
       pluginModel: null,
-      modelGroup: null,
+      modelGroup: nextModelGroup,
       remoteModelChoice: undefined,
       agentDeviceId: null,
       agentDeviceName: null,
@@ -1722,11 +1735,22 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
 }
 
 let pendingLocalPluginEngineNavigation = false;
+let skipNextDraftMoveOnStorageKeyChange = false;
 
 export function consumePendingLocalPluginEngineNavigation(): boolean {
   if (!pendingLocalPluginEngineNavigation) return false;
   pendingLocalPluginEngineNavigation = false;
   return true;
+}
+
+export function consumeSkipDraftMoveOnStorageKeyChange(): boolean {
+  if (!skipNextDraftMoveOnStorageKeyChange) return false;
+  skipNextDraftMoveOnStorageKeyChange = false;
+  return true;
+}
+
+export function clearSkipDraftMoveOnStorageKeyChange(): void {
+  skipNextDraftMoveOnStorageKeyChange = false;
 }
 
 export function applyRemoteDraftModelGroupPreference(
@@ -1895,6 +1919,17 @@ export function applyRemoteDraftPluginEnginePreference(
   return true;
 }
 
+function localTaskTargetPatch(draft: NewMakerDraft): Partial<NewMakerDraft> {
+  if (!draft.deviceLinkDeviceId && !draft.remoteHostId) return {};
+  return {
+    deviceLinkDeviceId: null,
+    deviceLinkDeviceName: null,
+    remoteHostId: null,
+    workingDir: null,
+    explicitNoProject: false,
+  };
+}
+
 export function applyPluginEngineDraftRoute(route: {
   providerId: string;
   modelId: string;
@@ -1906,7 +1941,7 @@ export function applyPluginEngineDraftRoute(route: {
   const previous = current.pluginEngine;
   const effort = isPluginEngineEffort(route.effort) ? route.effort : previous?.effort;
   const permissionMode = current.permissionMode ?? previous?.permissionMode ?? getDraftPermissionPreference(current);
-  const leavesRemoteTask = !!current.deviceLinkDeviceId || !!current.remoteHostId;
+  if (current.deviceLinkDeviceId) skipNextDraftMoveOnStorageKeyChange = true;
   patchDraft({
     ...(current.vendor === 'orca' ? { vendor: 'cc' } : {}),
     pluginEngine: {
@@ -1919,18 +1954,31 @@ export function applyPluginEngineDraftRoute(route: {
     modelGroup: null,
     pluginEngineSourcePinned: true,
     ...(current.agentDeviceId ? { agentDeviceId: null, agentDeviceName: null } : {}),
-    ...(leavesRemoteTask
-      ? {
-          deviceLinkDeviceId: null,
-          deviceLinkDeviceName: null,
-          remoteHostId: null,
-          workingDir: null,
-          explicitNoProject: false,
-        }
-      : {}),
+    ...localTaskTargetPatch(current),
   });
   pendingLocalPluginEngineNavigation = true;
   return true;
+}
+
+export function applyLocalBuiltinDraftRoute(
+  vendor: MakerVendor,
+  prefs: Pick<VendorPrefs, 'model' | 'providerId'> & { effort?: Effort },
+): void {
+  rebaseStoredDefaultTuplePreference();
+  resetRemoteDraftEngineFollow();
+  if (currentDraft.deviceLinkDeviceId) skipNextDraftMoveOnStorageKeyChange = true;
+  patchDraft({
+    pluginEngine: null,
+    pluginModel: null,
+    modelGroup: null,
+    remoteModelChoice: undefined,
+    agentDeviceId: null,
+    agentDeviceName: null,
+    ...localTaskTargetPatch(currentDraft),
+    sourcePinned: true,
+  });
+  patchVendorPrefs(vendor, prefs, { selectVendor: true });
+  pendingLocalPluginEngineNavigation = true;
 }
 
 export function fallbackUnavailableVendor(
@@ -2230,6 +2278,7 @@ export function setFastModeForModel(modelId: string, enabled: boolean | 'ultrafa
 }
 
 export function clearDraft(): void {
+  skipNextDraftMoveOnStorageKeyChange = false;
   currentDraft = makeDefault();
   scheduleWrite({
     preserveStoredWorktreePreference: false,
@@ -2274,6 +2323,8 @@ export function getPersistedVendorModel(vendor: MakerVendor): string {
 export function __resetForTest(): void {
   unpersistedProviderDeletions.clear();
   resetRemoteDraftEngineFollow();
+  pendingLocalPluginEngineNavigation = false;
+  skipNextDraftMoveOnStorageKeyChange = false;
   currentDraft = makeDefault();
   activeDataOwnerId = null;
   if (typeof window !== 'undefined') {
@@ -2290,6 +2341,7 @@ export function __reloadForTest(): void {
   unpersistedProviderDeletions.clear();
   resetRemoteDraftEngineFollow();
   pendingLocalPluginEngineNavigation = false;
+  skipNextDraftMoveOnStorageKeyChange = false;
   activeDataOwnerId = null;
   preferenceSyncFallback = null;
   listeners.clear();

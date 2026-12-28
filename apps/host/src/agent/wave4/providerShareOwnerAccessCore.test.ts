@@ -109,6 +109,9 @@ test('only the authenticated guest gets its member policy and redacted insights'
   assert.equal(port.modelAllowed(unknown, access.providerId, 'model'), false);
   assert.equal(port.modelAllowed(peer, access.providerId, 'model'), true);
   assert.equal(port.modelAllowed(peer, access.providerId, 'other'), false);
+  assert.equal(port.hasExplicitModelSelection(peer, access.providerId), true);
+  assert.equal(port.hasExplicitModelSelection(peer, 'other'), false);
+  assert.equal(port.hasExplicitModelSelection(unknown, access.providerId), false);
   assert.deepEqual(calls.policy, [access.memberId, access.memberId]);
   assert.deepEqual(port.remoteModels(access.providerId), ['model']);
   const result = await port.insights(peer, request);
@@ -146,6 +149,7 @@ test('missing runtime, stale scope, missing models and failed reads deny instead
     assert.equal(port.guestAccess(peer), null, key);
     assert.equal(port.catalogGuestAccess(peer), null, key);
     assert.equal(port.modelAllowed(peer, access.providerId, 'model'), false);
+    assert.equal(port.hasExplicitModelSelection(peer, access.providerId), false);
     assert.deepEqual(port.remoteModels(access.providerId), []);
     await assert.rejects(port.insights(peer, request));
   }

@@ -27,6 +27,7 @@ import type { AgentKind, EngineKind, Effort, PermissionMode, ReasoningDisplay, U
 import type {
   Capabilities,
   EffortDescriptor,
+  ManualCompactReading,
   ManualCompactResult,
   ModelDescriptor,
   NavigateSessionTreeOptions,
@@ -35,7 +36,7 @@ import type {
 } from '../types/capabilities.js';
 import type { CapabilityRoutingPolicy } from '../types/capability-routing.js';
 import { NotSupportedError } from '../types/capabilities.js';
-import type { AgentCredentialMode, AuthLoginOptions, CodexAccountReadRetryIdentity } from '../interfaces/auth-adapter.js';
+import type { AgentCredentialMode, AuthAdapterOptions, AuthLoginOptions, CodexAccountReadRetryIdentity } from '../interfaces/auth-adapter.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../interfaces/auth-adapter.js';
 import type {
   MemoryStatus,
@@ -263,6 +264,13 @@ export class PiByomRouteAbsentError extends Error {
   }
 }
 
+export class PiLocalSignInRequiredError extends Error {
+  constructor() {
+    super('[REMOTE_PROVIDER_UNSUPPORTED] This Pi provider requires a local sign-in. Choose another provider or start a local task.');
+    this.name = 'PiLocalSignInRequiredError';
+  }
+}
+
 export class PiNativeProviderProxyNotReadyError extends Error {
   readonly code = 'PI_NATIVE_PROVIDER_PROXY_NOT_READY';
 
@@ -370,7 +378,21 @@ export interface CodexLocalCredentialModeSwitchContext {
   activeSubscriptions: number;
 }
 
+export type LocalModelRefreshPhase =
+  | 'codex-host-acquire'
+  | 'codex-host-start'
+  | 'codex-model-list'
+  | 'codex-models-apply';
+
+export type LocalModelRefreshPhaseObserver = <T>(
+  phase: LocalModelRefreshPhase,
+  work: () => T | Promise<T>,
+) => T | Promise<T>;
+
+export type LocalModelRefreshPhaseSource = () => LocalModelRefreshPhaseObserver;
+
 export interface RefreshLocalModelsOptions {
+  observePhases?: LocalModelRefreshPhaseSource;
   assertCurrent?: () => void;
   assertDeliveryCurrent?: () => void;
   signal?: AbortSignal;
@@ -402,6 +424,7 @@ export interface ClaudeSubagentTaskRegistration {
 export interface ClaudeSubagentTaskUsage {
   billing?: {
     sdkSessionId: string;
+    requestCount?: number;
     segments: readonly (import('./shared/usage-tracker.js').UsageSegment & {
       reservedAt: number;
       parentToolUseId?: string;
@@ -635,6 +658,8 @@ export interface AgentDeps {
     snapshotRoot?: string;
     startupTraceId?: string;
     palettePreview?: boolean;
+    paletteRefreshId?: string;
+    forceReload?: boolean;
   }) => Promise<{
     extensions: string[];
     skills: Array<{ path: string; name: string; description?: string }>;
@@ -1075,8 +1100,9 @@ export class OneShotError extends Error {
   constructor(
     public readonly reason: OneShotErrorReason,
     msg?: string,
+    options?: ErrorOptions,
   ) {
-    super(msg ?? `oneshot-failed:${reason}`);
+    super(msg ?? `oneshot-failed:${reason}`, options);
     this.name = 'OneShotError';
   }
 }
@@ -1298,6 +1324,10 @@ export interface AppliedRemoteRuntimeSelection extends RemoteRuntimeAxes {
   model: string;
 }
 
+export type ModelCompactionPolicy =
+  | { mode: 'native' }
+  | { mode: 'pct'; pct: number };
+
 export interface StartSessionOptions {
   confirmHostedRuntimeSelection?: true;
   requireRemoteRuntimeSelection?: true;
@@ -1316,6 +1346,7 @@ export interface StartSessionOptions {
   deviceHosted?: DeviceHostedSession;
   model: string;
   contextWindowBudget?: number;
+  compactionPolicy?: ModelCompactionPolicy;
   subscriptionReservePercent?: number;
   providerId?: string | null;
   effort?: Effort;
@@ -1643,6 +1674,8 @@ export interface AgentSessionHandle {
 
   countPendingWakeContinuations?(): number;
 
+  isAwaitingBackgroundTasks?(): boolean;
+
   hasPendingHostOperation?(): boolean;
 
   hasLiveBackgroundWork?(): Promise<boolean>;
@@ -1693,17 +1726,18 @@ export interface AgentSessionHandle {
       assertScheduledModelCurrent?: () => void;
       thinkingEnabled?: boolean;
       contextWindowBudget?: number | null;
+      compactionPolicy?: ModelCompactionPolicy | null;
     },
   ): Promise<void>;
 
   previewModelSwitch?(
     model: string,
-    opts?: { providerId?: string | null; contextWindowBudget?: number | null },
+    opts?: { providerId?: string | null; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null },
   ): Promise<PiModelSwitchPreview>;
 
   requiresModelSwitchRebuild?(
     model: string,
-    opts?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes; contextWindowBudget?: number | null },
+    opts?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null },
   ): boolean | Promise<boolean>;
 
   setEffort?(effort: Effort): Promise<void>;
@@ -1720,7 +1754,7 @@ export interface AgentSessionHandle {
 
   exportSessionHtml?(outputPath?: string): Promise<string>;
 
-  compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult>;
+  compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>, reading?: ManualCompactReading): Promise<ManualCompactResult>;
 
   getSessionTree?(): Promise<SessionTreeSnapshot>;
   readonly navigationDispatchGuard?: boolean;
@@ -1895,8 +1929,9 @@ export abstract class BaseAgent {
     return false;
   }
 
-  getAuthState() {
-    return this.deps.auth.getState();
+  getAuthState(options?: AuthAdapterOptions) {
+    const { auth } = this.deps;
+    return auth.peekState ? auth.peekState(options) : auth.getState(options);
   }
 
   triggerLogin(opts?: AuthLoginOptions) {

@@ -26,6 +26,9 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/desktop/src/main/device-link/keepAwakePowerMonitor.ts"
+  - "apps/desktop/src/main/device-link/power-blocker.ts"
+  - "apps/desktop/src/renderer/components/settings/AwayFromComputerSection.tsx"
   - "apps/remote-daemon/src/platform/windowsPrivacy.ts"
   - "apps/desktop/native/remote-desktop/windows-input/src/standby.rs"
   - "apps/desktop/src/main/remote-desktop/desktopFilesTransportCore.ts"
@@ -38,6 +41,9 @@ sources:
   - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
+  - "apps/desktop/src/renderer/components/chat/taskWebLink.ts"
+  - "apps/desktop/src/main/loopback-tunnel/webGateway.ts"
+  - "apps/desktop/src/main/loopback-tunnel/webTunnelTarget.ts"
   - "docs/faq.md"
 verified: 2026-12-20
 verifiedRevision: bdc2c163a44e17992dbf82c976bbd92883800808
@@ -65,15 +71,17 @@ verifiedRevision: bdc2c163a44e17992dbf82c976bbd92883800808
 
 能查看任务但看不到画面时，回到被控电脑检查远程桌面开关和屏幕权限。能看见但无法点击时，先检查输入权限。
 
-从另一台电脑查看时，出现 **正在重新连接** 提示后，窗口可能仍显示断线前的画面。此时点击和键盘输入暂停，等连接恢复后再操作。如果被控端结束连接、其他设备接管，或重连最终失败，窗口会清空画面并显示 **已断开** 和原因。要再次连接，先关闭显示 **已断开** 的窗口，再从设备列表选择那台电脑，打开 **远程桌面**。
+从另一台电脑查看时，出现 **正在重新连接** 提示后，窗口可能仍显示断线前的画面。此时点击和键盘输入暂停，等连接恢复后再操作。如果被控端结束连接、长时间无操作断开、其他设备接管，或重连最终失败，窗口会清空画面并显示 **已断开** 和原因。点窗口里的 **重新连接**（其他设备已连接时点 **接管连接**）即可直接重连，无需先关闭窗口。
 
 Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了它的计划任务，Cindy 会为当前账号保留停止状态。要恢复服务，请在 **设置 → 远程连接** 中关闭 **允许远程桌面**，再重新开启。
 
 ## 在 Windows 上选择是否开启锁屏控制
 
+如果查看端提示暂时无法控制 Windows 电脑，请先重新连接。Cindy 无法确认锁屏状态时也可能显示这条提示。若电脑确实已锁屏，可先在本机解锁，或检查锁屏控制授权。
+
 操作普通桌面无需额外授权。若要操作锁屏界面或管理员提示，在被控电脑打开 **设置 → 远程连接 → 远程桌面 → 锁屏控制**，点 **授权开启**，在本机确认 Windows 管理员提示。取消后普通桌面仍可使用。重启或更新 Cindy 后需再次授权。
 
-状态暂时无法确认时，点 **重新检测**。不再需要时点 **移除服务**，确认状态已恢复为未开启。
+授权仅在本次运行期间有效。服务仍可能保留在 Windows 中。如果服务已停止、版本不匹配或未接受连接，可以再次点 **授权开启**，也可以直接点 **移除服务** 并确认管理员提示。状态暂时无法确认时，点 **重新检测**。
 
 ## 在两台电脑之间传文件
 
@@ -98,6 +106,14 @@ Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了
 ## Windows 更新后询问网络权限
 
 Windows 防火墙按程序的完整路径匹配规则。远程桌面待命服务现在从固定位置运行受管 Node 运行时 `daemon-node.exe` 和媒体程序 `cindy-remote-media.exe`，后续更新会沿用这些位置。首次使用或从旧版迁移时，Windows 仍可能询问一次（已有安装会在下一次待命服务重启后切到固定的 Node 路径）。请按当前网络的安全要求选择。Cindy 不会自动修改防火墙规则。
+
+## 离开电脑时保持唤醒
+
+在要远程连接的电脑上打开 **设置 → 通用 → 离开电脑时**。如果 Cindy 在 Mac 或 Windows 电脑上检测到电池，可以选择接通电源时的睡眠策略，并单独设置 **使用电池时保持唤醒**。供电方式切换后，Cindy 会应用对应设置。未检测到电池的电脑使用同一项睡眠设置。
+
+开启离开电脑时的隐私屏后，两种供电状态下电脑都会保持唤醒。关闭隐私屏后，Cindy 会恢复使用已保存的睡眠设置。
+
+在 Mac 上，隐私屏开启后还可以选择 **隐私屏外观**：**默认画面** 显示插画、标志和状态提示，**纯黑** 只显示黑屏，**自定义图片** 会在所有显示器上全屏显示你选择的本地图片。选择自定义图片后可以预览、更换或清除；清除后恢复默认画面，图片文件缺失或损坏时也会回退到默认画面。
 
 ## 连接 Windows 时提示隐私屏未开启
 
@@ -128,3 +144,13 @@ Windows 被控端默认关闭这项功能。如果电脑不支持在连接前遮
 4. 在任务里说明验收步骤，例如「先报告电脑名和实际提交号，再构建扩展，检查安装后能否打开弹窗。逐项写出结果、失败信息和产物路径」。在 Mac 打开这个任务就能看回复。路径指向 Windows 上的文件。
 
 如果需要 Cindy 在 Windows 上点击或输入，在那台电脑的 **设置 → 自动操作** 中开启 **自动操作电脑**，按提示完成驱动安装，让要测试的窗口保持可见。暂时不启用也能先跑命令行测试，再通过远程桌面自己检查界面。
+
+## 打开另一台电脑上的本地网页
+
+Cindy 在另一台电脑上启动网页服务后，会在回复里给出 `http://localhost:3000` 这样的地址。在手边的电脑上打开这个任务，直接点链接，网页就会在本机打开，远程桌面可以保持关闭。
+
+1. 两台电脑登录同一账号，都更新到支持此功能的 Cindy，并在运行网页服务的电脑上开启 **允许同账号设备控制本机**。
+2. 等回复写完，点其中以 `http://localhost` 或 `http://127.0.0.1` 开头的链接。提示会写明正在打开哪台电脑上的网页。
+3. 看到 **页面已关闭** 时，回到任务再点一次链接。任务关闭、设备断开、远程控制被关闭，或网页闲置 30 分钟后，连接都会自动收回。
+
+每次点击只打开这一个地址。网页如果还要访问另一个本地端口，那部分内容可能加载不出来。暂不支持 `https://localhost` 地址、手机，以及在 SSH 远程主机上运行的任务。

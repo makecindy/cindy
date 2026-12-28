@@ -10,6 +10,10 @@ import {
   getManagedWorktreeReservedName,
 } from '../../shared/managedWorktreeBranches';
 import { readAttachedWorktreeBranch } from '../worktree/attachedBranch';
+import { createCheckoutService } from '../worktree/checkout';
+import { detectCwd } from '../worktree/detectCwd';
+import { readWorkspaceClutterSummary } from '../worktree/workspaceClutter';
+import { listBranches } from '../worktree/WorktreeManager';
 
 const tempDirs: string[] = [];
 
@@ -80,5 +84,50 @@ describe('managed Worktree branch namespace', () => {
 
     expect(git(repo, 'symbolic-ref', '--quiet', '--short', 'HEAD')).toBe('heads/cindy/foo');
     await expect(readAttachedWorktreeBranch(repo)).resolves.toBe('cindy/foo');
+  });
+
+  it('lists the canonical current branch and checkout target when a tag has the same name', async () => {
+    const repo = makeRepo();
+    git(repo, 'branch', 'release');
+    git(repo, 'tag', 'release');
+    git(repo, 'checkout', 'release');
+
+    const listed = await listBranches(repo);
+    expect(listed).toEqual({ branches: ['main', 'release'], current: 'release' });
+    expect(await detectCwd(repo)).toMatchObject({ isGitRepo: true, currentBranch: 'release' });
+  });
+
+  it('switches away from and undoes back to a branch whose name is also a tag', async () => {
+    const repo = makeRepo();
+    git(repo, 'branch', 'release');
+    git(repo, 'tag', 'release');
+    git(repo, 'checkout', 'release');
+    const service = createCheckoutService(async () => []);
+
+    const listed = await listBranches(repo);
+    expect((await service.status(repo, listed.current)).blocked).toBeUndefined();
+
+    const before = await service.status(repo);
+    const switched = await service.switch(repo, 'main', before.current, before.fingerprint, 'carry');
+    expect(switched.blocked).toBeUndefined();
+    expect(switched.status.current).toBe('main');
+
+    const undone = await service.undo(repo, switched.receipt!.id);
+    expect(undone.blocked).toBeUndefined();
+    expect(undone.status.current).toBe('release');
+    expect(git(repo, 'branch', '--show-current')).toBe('release');
+  });
+
+  it('counts managed branches whose names collide with tags in workspace clutter', async () => {
+    const repo = makeRepo();
+    git(repo, 'branch', 'cindy/release');
+    git(repo, 'tag', 'cindy/release');
+
+    const summary = await readWorkspaceClutterSummary(repo, {
+      readActiveWorktreePaths: async () => [],
+      listFailedRecyclePaths: async () => [],
+    });
+    expect(summary.localBranchCount).toBe(2);
+    expect(summary.cindyBranchCount).toBe(1);
   });
 });

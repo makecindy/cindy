@@ -13,10 +13,13 @@ import {
   subscribeSecondaryWindowAssignment,
 } from '@/lib/secondaryWindow';
 import { confirmSessionOrigin } from '@/features/device-link/confirmSessionOrigin';
+import { retryDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import {
   isRemoteDeviceMarkedDisconnected,
   remoteProjectsStore,
 } from '@/features/device-link/remoteProjectsStore';
+import { resolveLocalDmThreadRoute } from '../bots/botSessionOwners';
+import * as sessionService from '@/lib/sessionService';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import {
@@ -129,6 +132,7 @@ export function SecondaryWindowBootGate() {
       clearDesktopRemoteOutboxRuntimeState();
       void hydrateDesktopRemoteOutbox(getDataOwnerGeneration().dataOwnerId);
       applySecondaryWindowAssignment(assignment);
+      retryDeviceLinkDeviceList();
       const directLocalSessionId = resolveDirectLocalBootSessionId(assignment);
       if (directLocalSessionId) {
         reloadAssignedSessionOnce(reloadedAssignmentRef, assignment.assignmentId, directLocalSessionId);
@@ -171,6 +175,15 @@ export function SecondaryWindowBootGate() {
     const companionRoute = companionWindowBootRoute(bootSessionId);
     void (async () => {
       if (companionRoute) return companionRoute;
+      if (!isRemoteDeviceId(bootDeviceId) && messageClientId) {
+        const session = await sessionService.get(bootSessionId);
+        if (!active() || session.status === 'deleted') return '/cc-agent';
+        if (session.source === 'bot') {
+          const route = await resolveLocalDmThreadRoute(bootSessionId, active);
+          if (route) return route;
+        }
+        return resolveSessionRoute(bootSessionId, session);
+      }
       if (!bootDeviceId) return resolveSessionRoute(bootSessionId);
 
       const remoteSession = await confirmSessionOrigin(bootSessionId, bootDeviceId, active);

@@ -643,9 +643,13 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     const api = this.requireApi();
     const target = this.resolveTarget(output.userId);
     const uploadedMedia: Array<{ mediaId: string; fallbackUrl?: string }> = [];
+    let undeliveredImages = 0;
 
     for (const absPath of Array.from(new Set(output.mediaAbsPaths ?? []))) {
-      if (uploadedMedia.length >= MAX_OUTBOUND_IMAGES) break;
+      if (uploadedMedia.length >= MAX_OUTBOUND_IMAGES) {
+        undeliveredImages += 1;
+        continue;
+      }
       try {
         const stat = await fs.promises.stat(absPath);
         if (!stat.isFile() || stat.size > MAX_DINGTALK_IMAGE_BYTES) {
@@ -657,6 +661,7 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
         });
       } catch {
         this.log.warn("dingtalk outbound managed image upload failed");
+        undeliveredImages += 1;
       }
     }
 
@@ -708,10 +713,25 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
       } catch {
         this.log.warn("dingtalk outbound image send failed");
         if (media.fallbackUrl) failedRemoteUrls.push(media.fallbackUrl);
+        else undeliveredImages += 1;
       }
     }
     if (failedRemoteUrls.length > 0) {
       await this.sendText(output.userId, failedRemoteUrls.join("\n"));
+    }
+    if (undeliveredImages > 0) {
+      try {
+        await this.sendText(
+          output.userId,
+          tt(
+            "imBot.text.transport.dingtalk.imagesUndelivered",
+            "⚠️ 有 {{count}} 张图片未发送（超出单次上限、图片无法读取，或上传/发送失败）。",
+            { count: undeliveredImages },
+          ),
+        );
+      } catch (error) {
+        this.log.warn(`dingtalk outbound undelivered image notice failed: ${safeConnectionError(error)}`);
+      }
     }
   }
 
@@ -720,11 +740,11 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     text: string,
     status: "finished" | "failed",
   ): Promise<string | null> {
-    const parts = text.length > AI_CARD_SPLIT_CHARS
-      ? splitMarkdownForCards(text, (chunk) => chunk.length <= AI_CARD_SPLIT_CHARS)
-      : [text];
+    const fitsHead = (chunk: string) => chunk.length <= AI_CARD_SPLIT_CHARS && fitsAiCard(chunk);
+    const parts = splitMarkdownForCards(text, (chunk, index) =>
+      index === 0 ? fitsHead(chunk) : chunk.length <= AI_CARD_SPLIT_CHARS);
     const head = parts[0] ?? "";
-    const fits = head.length <= AI_CARD_SPLIT_CHARS;
+    const fits = fitsHead(head);
     const finished = await this.finishCard(stream, fits && head ? cardContent(head) : stream.sent, status);
     if (!finished || !fits) return text;
     return parts.slice(1).join("\n\n").trim() || null;
@@ -1048,11 +1068,10 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     const accountToken = this.host.accountScope?.capture();
     const confirmClosed = lease?.reserveCredential?.(credentials.appKey);
     const version = this.connectionVersion + (retrying ? 0 : 1);
-    await this.stopConnection(retrying ? "retry" : "replace");
-    if (this.drain.strict || confirmClosed) await this.drain.waitForPrevious();
-    this.drain.assertActive();
-    if (version !== this.connectionVersion || !this.accountCurrent(accountToken)) throw new Error("DINGTALK_CONNECTION_REPLACED");
-    confirmClosed?.();
+    const assertAttemptCurrent = () => {
+      this.drain.assertActive();
+      if (version !== this.connectionVersion || !this.accountCurrent(accountToken)) throw new Error("DINGTALK_CONNECTION_REPLACED");
+    };
     let rejectRevocation: ((reason: unknown) => void) | undefined;
     let didRevoke = false;
     const revoke = () => {
@@ -1062,9 +1081,14 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
       this.setStatus({ kind: "idle" });
       rejectRevocation?.(lease?.signal.reason);
     };
-    lease?.signal.addEventListener("abort", revoke, { once: true });
-    this.releaseLeaseListener = () => lease?.signal.removeEventListener("abort", revoke);
     try {
+      await this.stopConnection(retrying ? "retry" : "replace");
+      assertAttemptCurrent();
+      lease?.signal.addEventListener("abort", revoke, { once: true });
+      this.releaseLeaseListener = () => lease?.signal.removeEventListener("abort", revoke);
+      if (this.drain.strict || confirmClosed) await this.drain.waitForPrevious();
+      assertAttemptCurrent();
+      confirmClosed?.();
       lease?.assertCurrent();
       const revoked = lease && new Promise<never>((_resolve, reject) => { rejectRevocation = reject; });
       const opening = this.drain.track(this.openConnection(credentials, version, accountToken, lease));
@@ -1695,6 +1719,10 @@ function cardContent(markdown: string): string {
   const normalized = normalizeCardMarkdown(markdown.trim());
   const chars = Array.from(normalized);
   return chars.length > AI_CARD_MAX_CHARS ? `${chars.slice(0, AI_CARD_MAX_CHARS - 1).join("")}…` : normalized;
+}
+
+function fitsAiCard(markdown: string): boolean {
+  return Array.from(normalizeCardMarkdown(markdown.trim())).length <= AI_CARD_MAX_CHARS;
 }
 
 function changedTail(previous: InteractiveCardSpec, next: InteractiveCardSpec): string {

@@ -5,12 +5,18 @@ import {
   extractWolErrorCode,
   INVOKE_TIMEOUT_OVERRIDES_MS,
   createWolPeerVerdict,
+  isBackgroundInvoke,
   isWolPeerVerdictCurrent,
   matchWolInterfacesBySubnet,
   normalizeWolMac,
+  parseWolPowerReply,
+  parseWolProbeReply,
+  parseWolProfileReply,
   parseWolRequest,
   readWolPeerLinkIdentity,
+  resolveSupportedWolPowerActions,
   WOL_PEER_VERDICT_TTL_MS,
+  WOL_PROBE_TIMEOUT_MS,
   REMOTE_INVOKE_ALLOWLIST,
   resolveRemoteInvokeTimeoutMs,
   WOL_MAGIC_PACKET_BYTES,
@@ -99,8 +105,43 @@ describe('LAN proxy WOL protocol helpers', () => {
     expect(parseWolRequest({ op: 'wake', targetDeviceId: 'dev-1', mac: 'A4:83:E7:12:34:56' })).toBeNull();
     expect(parseWolRequest({ op: 'wake', targetDeviceId: 'dev-1', broadcastAddress: '255.255.255.255' })).toBeNull();
     expect(parseWolRequest({ op: 'wake', targetDeviceId: 'dev-1', port: 80 })).toBeNull();
-    expect(parseWolRequest({ op: 'power', action: 'shutdown' })).toBeNull();
+    expect(parseWolRequest({ op: 'power', action: 'hibernate' })).toBeNull();
     expect(parseWolRequest({ op: 'power', action: 'sleep' })).toEqual({ op: 'power', action: 'sleep' });
+    expect(parseWolRequest({ op: 'power', action: 'restart' })).toEqual({ op: 'power', action: 'restart' });
+    expect(parseWolRequest({ op: 'power', action: 'shutdown' })).toEqual({ op: 'power', action: 'shutdown' });
+    expect(parseWolPowerReply({ version: 1, action: 'shutdown', accepted: true, scheduledAt: 100 })).toEqual({
+      version: 1,
+      action: 'shutdown',
+      accepted: true,
+      scheduledAt: 100,
+    });
+    expect(parseWolProbeReply({
+      version: 1,
+      selfSubnets: [],
+      wakeableTargets: [],
+      remotePowerEnabled: true,
+      supportedPowerActions: ['sleep', 'restart', 'shutdown', 'invalid', 'sleep'],
+    })).toEqual({
+      version: 1,
+      selfSubnets: [],
+      wakeableTargets: [],
+      remotePowerEnabled: true,
+      supportedPowerActions: ['sleep', 'restart', 'shutdown'],
+    });
+    expect(parseWolProfileReply({
+      version: 1,
+      interfaces: [],
+      remotePowerEnabled: true,
+      supportedPowerActions: ['sleep', 'shutdown'],
+    })).toEqual({
+      version: 1,
+      interfaces: [],
+      remotePowerEnabled: true,
+      supportedPowerActions: ['sleep', 'shutdown'],
+    });
+    expect(resolveSupportedWolPowerActions(false, ['sleep', 'restart', 'shutdown'])).toEqual([]);
+    expect(resolveSupportedWolPowerActions(true, undefined)).toEqual(['sleep', 'restart']);
+    expect(resolveSupportedWolPowerActions(true, ['sleep', 'restart', 'shutdown'])).toEqual(['sleep', 'restart', 'shutdown']);
   });
 
   it('enforces per-target cooldown, per-target window, and per-controller rate limits deterministically', () => {
@@ -143,6 +184,18 @@ describe('LAN proxy WOL protocol helpers', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has(WOL_WAKE_CHANNEL)).toBe(true);
     expect(INVOKE_TIMEOUT_OVERRIDES_MS[WOL_WAKE_CHANNEL]).toBe(WOL_WAKE_TIMEOUT_MS);
     expect(resolveRemoteInvokeTimeoutMs(WOL_WAKE_CHANNEL, [], 'desktop')).toBe(WOL_WAKE_TIMEOUT_MS);
+    for (const platform of ['desktop', 'mobile'] as const) {
+      expect(resolveRemoteInvokeTimeoutMs(WOL_WAKE_CHANNEL, [{ op: 'profile' }], platform)).toBe(WOL_PROBE_TIMEOUT_MS);
+      expect(resolveRemoteInvokeTimeoutMs(WOL_WAKE_CHANNEL, [{ op: 'probe' }], platform)).toBe(WOL_PROBE_TIMEOUT_MS);
+      expect(resolveRemoteInvokeTimeoutMs(WOL_WAKE_CHANNEL, [{ op: 'wake', targetDeviceId: 'pc-1' }], platform)).toBe(WOL_WAKE_TIMEOUT_MS);
+      expect(resolveRemoteInvokeTimeoutMs(WOL_WAKE_CHANNEL, [{ op: 'power', action: 'sleep' }], platform)).toBe(WOL_WAKE_TIMEOUT_MS);
+    }
+    expect(WOL_PROBE_TIMEOUT_MS).toBeLessThan(INVOKE_TIMEOUT_OVERRIDES_MS['local-db:sessions:list']!);
+    expect(isBackgroundInvoke(WOL_WAKE_CHANNEL, [{ op: 'profile' }])).toBe(true);
+    expect(isBackgroundInvoke(WOL_WAKE_CHANNEL, [{ op: 'probe' }])).toBe(true);
+    expect(isBackgroundInvoke(WOL_WAKE_CHANNEL, [{ op: 'wake', targetDeviceId: 'pc-1' }])).toBe(false);
+    expect(isBackgroundInvoke(WOL_WAKE_CHANNEL, [{ op: 'power', action: 'sleep' }])).toBe(false);
+    expect(isBackgroundInvoke(WOL_WAKE_CHANNEL, [])).toBe(false);
     expect(
       extractWolErrorCode({
         code: 'CHANNEL_NOT_ALLOWED',

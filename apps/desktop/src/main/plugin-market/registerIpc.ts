@@ -247,6 +247,8 @@ export interface PluginMarketIpcOptions {
 export const HOST_SERVED_REVIEW_CHANNELS = [
   'plugin-market:review-target',
   'plugin-market:reviews',
+  'plugin-market:reviews:v2',
+  'plugin-market:reviews:v3',
   'plugin-market:my-review',
 ] as const;
 
@@ -317,6 +319,13 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
       }),
     );
   }));
+  ipcMain.handle('plugin-market:author-installations', (event, pluginId: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:author-installations');
+    return withMarketDocument(event, admission, () => {
+      return invokePluginMarket(() => service().authorUsage(requireString(pluginId, 'pluginId')));
+    });
+  });
   ipcMain.handle('plugin-market:review-target', (event, request: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (hostAttached) return unsupportedOnAttachedHost('plugin-market:review-target');
@@ -338,6 +347,22 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
     if (hostAttached) return unsupportedOnAttachedHost('plugin-market:reviews');
     return withMarketDocument(event, admission, () => {
       return invokePluginMarket(() => service().reviews(reviewTarget(target), cursor == null ? null : requireString(cursor, 'cursor')));
+    });
+  });
+  ipcMain.handle('plugin-market:reviews:v2', (event, target: unknown, cursor: unknown, textOnly: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:reviews:v2');
+    return withMarketDocument(event, admission, () => {
+      if (typeof textOnly !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid textOnly');
+      return invokePluginMarket(() => service().reviews(reviewTarget(target), cursor == null ? null : requireString(cursor, 'cursor'), textOnly));
+    });
+  });
+  ipcMain.handle('plugin-market:reviews:v3', (event, target: unknown, cursor: unknown, textOnly: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:reviews:v3');
+    return withMarketDocument(event, admission, () => {
+      if (typeof textOnly !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid textOnly');
+      return invokePluginMarket(() => service().reviewsV3(reviewTarget(target), cursor == null ? null : requireString(cursor, 'cursor'), textOnly));
     });
   });
   ipcMain.handle('plugin-market:my-review', (event, target: unknown) => {

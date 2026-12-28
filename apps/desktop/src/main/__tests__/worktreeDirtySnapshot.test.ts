@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,6 +22,7 @@ import {
   snapshotRefForSession,
 } from '../worktree/dirty';
 import {
+  hasActiveGitOperation,
   hasActiveGitOperationInDir,
   hasPreservableGitDirStateInDir,
   inspectGitOperationStateInDir,
@@ -550,6 +551,32 @@ describe('inspectWorktreeStatus and Git operation state classification', () => {
       await expect(hasPreservableGitDirStateInDir(gitDir)).resolves.toBe(expectedPreservable);
     } finally {
       fs.rmSync(gitDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('active Git operation fallback', () => {
+  beforeEach(() => {
+    gitExecMock.mockReset();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('resolves the git dir without launching Apple Git when fast resolution is unavailable', async () => {
+    vi.stubEnv('GIT_DIR', '/external/git-dir');
+    gitExecMock.mockResolvedValue({ stdout: '/repo/.git/worktrees/wt1\n', stderr: '' });
+
+    await expect(hasActiveGitOperation(WT)).resolves.toBe(false);
+    await expect(hasActiveGitOperation(WT, { repairSafeDirectory: false, avoidMacGitInstallPrompt: true }))
+      .resolves.toBe(false);
+
+    expect(gitExecMock.mock.calls.length).toBe(2);
+    for (const call of gitExecMock.mock.calls) {
+      expect(call[0]).toEqual(['rev-parse', '--path-format=absolute', '--git-dir']);
+      expect(call[1]).toBe(WT);
+      expect(call[2]).toEqual(expect.objectContaining({ avoidMacGitInstallPrompt: true }));
     }
   });
 });

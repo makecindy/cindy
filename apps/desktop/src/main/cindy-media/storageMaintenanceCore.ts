@@ -181,11 +181,17 @@ export function createStorageMaintenance(ports: {
             verifyMemory?.();
             const protectedLive = await protection(params.draftUrls ?? []);
             const { live, complete } = protectedLive;
+            let interrupted = false;
             const assertStillValid = () => {
-              finishCleanup.assertDrained?.();
-              verifyMemory?.();
-              assertCurrent();
-              protectedLive.assertCurrent?.();
+              try {
+                finishCleanup.assertDrained?.();
+                verifyMemory?.();
+                assertCurrent();
+                protectedLive.assertCurrent?.();
+              } catch (err) {
+                interrupted = true;
+                throw err;
+              }
             };
             assertStillValid();
             const cacheEvicted = complete ? await recycler.evictCacheBlobs({
@@ -193,7 +199,17 @@ export function createStorageMaintenance(ports: {
               integration: 'remote-media', assertStillValid,
             }, db) : emptyDeletes(params.evictCacheHashes?.length ?? 0);
             assertCurrent();
-            return { protectionComplete: complete, zeroRef: { deleted: 0, freedBytes: 0, skipped: 0 }, cacheEvicted,
+            let protectionComplete = complete && !interrupted;
+            if (protectionComplete) {
+              try {
+                finishCleanup.assertDrained?.();
+                verifyMemory?.();
+                protectedLive.assertCurrent?.();
+              } catch {
+                protectionComplete = false;
+              }
+            }
+            return { protectionComplete, zeroRef: { deleted: 0, freedBytes: 0, skipped: 0 }, cacheEvicted,
               deadDirs: { removed: [], skipped: [], freedBytes: 0 }, tmpFilesRemoved: 0, tmpFilesSkipped: 0,
               freedBytes: cacheEvicted.freedBytes };
           } finally {
@@ -221,8 +237,16 @@ export function createStorageMaintenance(ports: {
         const deadDirs = complete
           ? await legacyDeadDirs.cleanDeadDirs(params.deadDirNames ?? [], legacyRoot(), assertCurrent)
           : { removed: [], skipped: params.deadDirNames ?? [], freedBytes: 0 };
+        let protectionComplete = complete;
+        if (protectionComplete) {
+          try {
+            assertCurrent?.();
+          } catch {
+            protectionComplete = false;
+          }
+        }
         const result: StorageCleanupResult = {
-          protectionComplete: complete,
+          protectionComplete,
           zeroRef,
           cacheEvicted,
           deadDirs,

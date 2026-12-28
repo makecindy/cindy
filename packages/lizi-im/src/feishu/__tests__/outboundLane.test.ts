@@ -131,6 +131,28 @@ describe('feishu outbound lane routing', () => {
     rebindFresh();
   });
 
+  it('threads the first progress reply and routes independent question and approval cards by receipt', async () => {
+    const a = 'feishu-root:om_a:oc_dm';
+    const b = 'feishu-root:om_b:oc_dm';
+    const progress = await start('ou_owner', 'progress', { threadTs: a });
+    await progress.finalize('answer');
+    await outbound.sendText('ou_owner', 'follow-up', { threadTs: b });
+    for (const [scope, body] of [[a, 'question'], [b, 'approval']] as const) {
+      larkMocks.reply.mockResolvedValueOnce({ data: { message_id: 'om_' + body } });
+      await outbound.sendInteractive('ou_owner', { body, buttons: [] }, { threadTs: scope });
+    }
+    expect(larkMocks.reply.mock.calls.map(([payload]) => payload)).toMatchObject(
+      ['om_a', 'om_b', 'om_a', 'om_b'].map(message_id => ({ path: { message_id }, data: { reply_in_thread: true } })),
+    );
+    expect(outbound.resolveCardLane('om_approval', 'oc_dm')).toBe(b);
+    expect(outbound.resolveCardLane('om_question', 'oc_dm')).toBe(a);
+    expect(outbound.resolveCardLane('om_question', 'oc_other')).toBeNull();
+    await expect(outbound.sendText('ou_other', 'wrong user', { threadTs: a })).rejects.toThrow();
+    outbound.bindClient(otherCreds);
+    expect(outbound.resolveCardLane('om_question', 'oc_dm')).toBeNull();
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])(
     'keeps streamed and final cards on their creating connection (caller connected=%s)',
     async (callerConnected) => {
@@ -561,6 +583,29 @@ describe('feishu outbound lane routing', () => {
         data: expect.objectContaining({ receive_id: 'ou_dm_user' }),
       }),
     );
+  });
+
+  it.each(['media', 'file'])('resolves %s video only from the exact parent and topic', async (msg_type) => {
+    const parent = {
+      message_id: 'om_parent', chat_id: 'oc_group1', thread_id: 'omt_topic', msg_type,
+      body: { content: JSON.stringify({ file_key: 'file_clip', file_name: 'clip.MP4', image_key: 'img_cover' }) },
+    };
+    const resolve = () => outbound.resolveTopicVideo('om_parent', 'oc_group1', 'omt_topic');
+    larkMocks.getMessage.mockResolvedValueOnce({ code: 0, data: { items: [parent] } });
+    expect((await resolve())?.attachments).toEqual([
+      { kind: 'file', messageId: 'om_parent', fileKey: 'file_clip', fileName: 'clip.MP4', video: true },
+    ]);
+    for (const change of [
+      { message_id: 'om_other' }, { chat_id: 'oc_other' }, { thread_id: 'omt_other' },
+      { deleted: true }, { msg_type: 'merge_forward' }, { msg_type: 'image' },
+      { msg_type: 'file', body: { content: JSON.stringify({ file_key: 'file_doc', file_name: 'notes.pdf' }) } },
+      { body: { content: '{}' } },
+    ]) {
+      larkMocks.getMessage.mockResolvedValueOnce({ code: 0, data: { items: [{ ...parent, ...change }] } });
+      expect(await resolve()).toBeNull();
+    }
+    larkMocks.getMessage.mockResolvedValueOnce({ code: 99991672 });
+    expect(await resolve()).toBeNull();
   });
 
   it('resolves an exact reply message from the same chat', async () => {

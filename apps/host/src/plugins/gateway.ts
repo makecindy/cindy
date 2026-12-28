@@ -25,6 +25,8 @@ import { createPluginAppRegistry } from '../../../desktop/src/main/mcp-integrati
 import { createPluginAppPublisher, pluginAppResult, pluginModelResult } from '../../../desktop/src/main/mcp-apps/pluginCardsCore.js';
 import { createMcpAppsService, type McpAppsServicePorts } from '../../../desktop/src/main/mcp-apps/service.js';
 import { createNodeMcpAppInvoker } from '../../../desktop/src/main/mcp-apps/operations.js';
+import { createHostPluginWindowApps } from './pluginWindowAppsCore.js';
+import { mcpAppRetentionV2Enabled } from '../../../desktop/src/main/mcp-apps/retentionV2Flag.js';
 import { createAnswerPluginCall, type AnswerPluginCallPorts } from '../../../desktop/src/main/mcp-apps/answerPluginCall.js';
 import { extractIpcError } from '../../../desktop/src/shared/ipcError.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -48,6 +50,10 @@ import type { createHostPluginRuntime } from './runtime.js';
 import type { ContributionSessionPublication } from '../agent/wave4/plugin43/contributionExecutionCore.js';
 import { createContributionSessionGatewayPorts } from '../agent/wave4/plugin43/contributionSessionGatewayCore.js';
 import { liveSessionContribution } from '../assembly/wave4-contribution-live.js';
+import { callCindyMedia, readMediaInvocationBinding } from '../../../desktop/src/main/cindy-media/invocationServiceCore.js';
+import { hostEnterpriseMedia } from '../agent/byok-media.js';
+import { captureHostMediaWriter } from '../agent/media-invocation-runtime.js';
+import { createHostEnterpriseMediaGate } from '../agent/wave4/hostEnterpriseMediaCore.js';
 
 interface GatewayOptions {
   maintenance?: Pick<MaintenanceDrain, 'closed' | 'assertAccepting'>;
@@ -63,6 +69,7 @@ interface GatewayOptions {
   pluginDevices: NonNullable<CindyGhostsHostDeps['pluginDevices']>;
   cards: Pick<McpAppsServicePorts, 'writeMessage' | 'publishMessage' | 'request' | 'review' | 'send' | 'captureNewInput' | 'allowPendingPage'>;
   isProfileHeld?(): boolean;
+  profileHoldGeneration?(): number;
   assertWritable?(): void;
   contribution?(): ContributionSessionPublication | null;
   remotePlugins?: {
@@ -208,18 +215,40 @@ export function createHostPluginGateway(options: GatewayOptions) {
     read: () => { runtime.assertCurrent(); return options.credentials.read(key); },
     encrypt: value => { runtime.assertCurrent(); return options.credentials.encrypt(value); },
   });
-  const { host, assertSession, authorizeCall } = createMcpAppsService({
+  const windowApps = createHostPluginWindowApps({
+    service: () => service,
+    readHostUi: id => registry.readPluginHostUi(id) ?? undefined,
+    openSession: id => pageViews.bind(id),
+    assertCurrent: () => runtime.assertCurrent(),
+    assertAccepting: () => { options.maintenance?.assertAccepting(); },
+    track: trackGatewayOp,
+  });
+  const service: ReturnType<typeof createMcpAppsService> = createMcpAppsService({
     ...options.cards,
-    localPluginEnvironment: () => undefined,
+    localPluginEnvironment: windowApps.environment,
+    downloadFile: windowApps.downloadFile,
+    retentionV2: mcpAppRetentionV2Enabled,
+    paused: () => options.isProfileHeld?.() === true,
     currentOwner: () => runtime.current() ? getCurrentDbClientSnapshot() ?? undefined : undefined,
     readAppServer: apps.readAppServer,
     getMcpAppRevisionKey: revisionKey.get,
     pluginFiles: runtime.files,
   });
+  const { host, assertSession, authorizeCall } = service;
   apps.setMcpAppsHost(host);
   const { contributionSource, contributionOwnerKey, assertContributionOwner, contributionAccountAllowed } =
     createContributionSessionGatewayPorts(options.contribution ?? liveSessionContribution,
       (id, instanceId) => hostDeps.getLiveSessionGrantState?.(id, instanceId));
+  const enterpriseMedia = createHostEnterpriseMediaGate({
+    invoke: (request, context, sessionId) => callCindyMedia(request, context, sessionId),
+    readBinding: (invocationId, context) => readMediaInvocationBinding(invocationId, context),
+    enterprise: hostEnterpriseMedia,
+    captureWriter: () => captureHostMediaWriter(() => options.profileHoldGeneration?.() ?? 0),
+    assertWritable: () => {
+      runtime.assertCurrent();
+      options.assertWritable?.();
+    },
+  });
   const remoteGhostCallTracker = options.remotePlugins?.tracker;
   const gateway = createGhostGateway({
     publishPluginAppResult: createPluginAppPublisher(apps), pluginModelResult,
@@ -244,6 +273,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     blobStore: hostBlobStore,
     commitMessageMediaRefs: hostChatAttachments.commitMessageMediaRefs,
     resolveGhostAttachmentUrl: createGhostAttachmentResolver(hostBlobStore, imageCache),
+    callCindyMedia: enterpriseMedia,
     ...(runtime.evaluation ? {
       callEvaluate: runtime.evaluation.callEvaluate,
       readEvaluationImageFile: runtime.evaluation.readEvaluationImageFile,
@@ -305,6 +335,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
       return { type: 'sdk', name: 'cindy', instance: createCindyGhostsMcpServer({
         ...deps,
         callGhostTool: async input => runtime.pluginPauseFailure() ?? deps.callGhostTool(input),
+        progressiveDisclosure: context.agentKind === 'codex',
       }) };
     },
   };
@@ -395,6 +426,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
       });
     },
     releaseCaller: (caller: string) => host.releaseCaller(caller),
+    windowApps: { invoke: windowApps.invoke },
     async close() {
       closed = true;
       unbindPageViews();

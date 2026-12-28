@@ -50,6 +50,7 @@ export function projectWorkActivities(
           message,
           child.resultMap?.has(message.clientId),
           child.resultMap?.get(message.clientId),
+          child.resultIsErrorMap?.get(message.clientId),
           child.settledIds?.has(message.clientId),
         );
       }
