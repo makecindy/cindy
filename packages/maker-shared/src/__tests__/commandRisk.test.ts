@@ -11,6 +11,58 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    "printf 'true; sudo%s make install' | bash",
+    '[[ "$(printf \'true; sudo%s make install\' | bash)" == ok ]]',
+    '[[ "$(eval "$(printf \'true; git push%s\')")" == ok ]]',
+    "printf 'true; %s; sudo%s a' echo | bash",
+    "printf 'true; sudo%.0d a' | bash",
+  ])('renders missing printf arguments before scanning payloads: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    "printf 'true; echo %s' | bash",
+    "printf 'true; echo %d' | bash",
+    "printf 'true; sudo%% make install' | bash",
+    "printf 'true; sudo%d a' | bash",
+  ])('leaves harmless printf formats without values alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    '[[ "$(env --ignore-signal bash -c \'true; git push\')" == ok ]]',
+    '[[ "$(env --ignore-signal=PIPE bash -c \'true; git push\')" == ok ]]',
+    '[[ "$(env --block-signal bash -c \'true; git push\')" == ok ]]',
+    '[[ "$(env --default-signal bash -c \'true; git push\')" == ok ]]',
+    '[[ "$(xargs --eof rm -rf)" == ok ]]',
+    '[[ "$(xargs --replace rm -rf)" == ok ]]',
+    '[[ "$(xargs --max-lines rm -rf)" == ok ]]',
+    '[[ "$(env -S "bash -c \'true; git push\'")" == ok ]]',
+    '[[ "$(env --split-string "bash -c \'true; git push\'")" == ok ]]',
+    '[[ "$(env --split-string="bash -c \'true; git push\'")" == ok ]]',
+    '[[ "$(env -iS "bash -c \'true; git push\'")" == ok ]]',
+    '[[ "$(env -S"bash -c \'true; git push\'")" == ok ]]',
+    '[[ "$(env -S "-u UNUSED FOO=1 bash -c \'true; git push\'")" == ok ]]',
+    '[[ "$(env -S "bash -c" "true; git push")" == ok ]]',
+    '[[ "$(env -S "rm -rf" dist)" == ok ]]',
+    '[[ "$(env -S "bash\\_-c\\_\\"true; git push\\"")" == ok ]]',
+    '[[ "$(env -S \'echo sudo\' | bash)" == ok ]]',
+    '[[ "$(env -S bash <<< \'true; git push\')" == ok ]]',
+  ])('handles optional-value wrapper options and env split-string argv: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(env --ignore-signal bash -c \'echo ok\')" == ok ]]',
+    '[[ "$(env --block-signal=INT echo sudo)" == ok ]]',
+    '[[ "$(env -S "echo \'true; git push\'")" == ok ]]',
+    '[[ "$(env -S "bash -c \'echo ok\'")" == ok ]]',
+    '[[ "$(env --split-string="echo sudo")" == ok ]]',
+  ])('leaves harmless env signal and split-string commands alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
     '[[ "$(code=\'true; git push\'; eval "$code")" == ok ]]',
     '[[ "$(code=\'true; rm -rf dist\'; bash -c "$code")" == ok ]]',
     '[[ "$(code=\'true; git push\'; sh -c "$code")" == ok ]]',
@@ -857,6 +909,7 @@ describe('command risk', () => {
     ['nested docker exec runners', 'docker exec c '.repeat(3_000) + 'true'],
     ['nested podman run runners', 'podman run img '.repeat(3_000) + 'true'],
     ['nested kubectl exec runners', 'kubectl exec pod -- '.repeat(3_000) + 'true'],
+    ['nested env split-string runners', 'env -S '.repeat(3_000) + "'echo ok'"],
   ])('asks for confirmation when launchers are nested too deeply to follow: %s', (_label, command) => {
     const startedAt = performance.now();
     expect(flagged(command)).toBe(true);

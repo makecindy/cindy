@@ -110,13 +110,13 @@ const STDIN_IGNORING_COMMAND = /^(?:echo|printf|true|false|pwd|cd|ls|mkdir|rmdir
 const PREFIX_COMMANDS = new Map<string, { optionWithValue?: RegExp; operands?: number; lookupOption?: RegExp }>([
   ['builtin', {}],
   ['command', { lookupOption: /^-p*[vV]/ }],
-  ['env', { optionWithValue: /^(?:-[i0v]*[uCPa]|--(?:unset|chdir|argv0|block-signal|default-signal|ignore-signal))$/ }],
+  ['env', { optionWithValue: /^(?:-[i0v]*[uCPa]|--(?:unset|chdir|argv0))$/ }],
   ['exec', { optionWithValue: /^-a$/ }],
   ['nice', { optionWithValue: /^(?:-n|--adjustment)$/ }],
   ['nohup', {}],
   ['time', { optionWithValue: /^(?:-[fo]|--(?:format|output))$/ }],
   ['timeout', { optionWithValue: /^(?:-[ks]|--(?:kill-after|signal))$/, operands: 1 }],
-  ['xargs', { optionWithValue: /^(?:-[EIJLPRSadns]|--(?:arg-file|delimiter|eof|replace|max-lines|max-args|max-procs|max-chars|process-slot-var))$/ }],
+  ['xargs', { optionWithValue: /^(?:-[EIJLPRSadns]|--(?:arg-file|delimiter|max-args|max-procs|max-chars|process-slot-var))$/ }],
 ]);
 
 function matchAt(pattern: RegExp, text: string, index: number): RegExpExecArray | null {
@@ -770,22 +770,118 @@ function skipOptions(words: readonly string[], start: number, optionWithValue?: 
   return index;
 }
 
-function withoutPrefixes(words: string[]): string[] {
+function splitEnvString(input: string): string[] {
+  const words: string[] = [];
+  let word: string | null = null;
+  let quote: "'" | '"' | null = null;
+  const push = () => {
+    if (word !== null) {
+      words.push(word);
+      word = null;
+    }
+  };
+  for (let index = 0; index < input.length; index += 1) {
+    const char = input[index]!;
+    if (char === '\\' && index + 1 < input.length) {
+      const next = input[index + 1]!;
+      index += 1;
+      if (quote === null && next === 'c') break;
+      if (quote !== "'" && next === '_') {
+        if (quote === null) push();
+        else word = (word ?? '') + ' ';
+      } else if (quote !== "'" && (next === 'n' || next === 't' || next === 'r' || next === 'f' || next === 'v')) {
+        word = (word ?? '') + ANSI_ESCAPES[next]!;
+      } else {
+        word = (word ?? '') + next;
+      }
+      continue;
+    }
+    if (quote !== null) {
+      if (char === quote) quote = null;
+      else word = (word ?? '') + char;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      word ??= '';
+      continue;
+    }
+    if (char === '#' && word === null) break;
+    if (char === ' ' || char === '\t' || char === '\n' || char === '\r') {
+      push();
+      continue;
+    }
+    word = (word ?? '') + char;
+  }
+  push();
+  return words;
+}
+
+function stripPrefixes(words: readonly string[]): { words: string[]; viaXargs: boolean; start: number; tooDeep: boolean } {
+  let current = words;
   let index = 0;
-  while (index < words.length) {
-    const word = words[index]!;
+  let viaXargs = false;
+  let envSplits = 0;
+  while (index < current.length) {
+    const word = current[index]!;
     if (LEADING_KEYWORD.test(word) || ASSIGNMENT.test(word)) {
       index += 1;
       continue;
     }
-    const prefix = PREFIX_COMMANDS.get(commandName(word));
+    const name = commandName(word);
+    const prefix = PREFIX_COMMANDS.get(name);
     if (!prefix) break;
+    if (name === 'xargs') viaXargs = true;
     const optionsStart = index + 1;
-    index = skipOptions(words, optionsStart, prefix.optionWithValue);
-    if (prefix.lookupOption && words.slice(optionsStart, index).some((option) => prefix.lookupOption!.test(option))) return [];
+    if (name === 'env') {
+      let optIndex = optionsStart;
+      let splitRaw: string | undefined;
+      while (optIndex < current.length) {
+        const opt = current[optIndex]!;
+        if (opt === '--') {
+          optIndex += 1;
+          break;
+        }
+        if (!opt.startsWith('-')) break;
+        if (opt === '--split-string' || /^-[i0v]*S$/.test(opt)) {
+          splitRaw = current[optIndex + 1];
+          optIndex += 2;
+          break;
+        }
+        if (opt.startsWith('--split-string=')) {
+          splitRaw = opt.slice('--split-string='.length);
+          optIndex += 1;
+          break;
+        }
+        const attached = /^-[i0v]*S([\s\S]+)$/.exec(opt);
+        if (attached) {
+          splitRaw = attached[1]!;
+          optIndex += 1;
+          break;
+        }
+        optIndex += prefix.optionWithValue?.test(opt) ? 2 : 1;
+      }
+      if (splitRaw !== undefined) {
+        envSplits += 1;
+        if (envSplits > MAX_LAUNCHER_DEPTH) return { words: [], viaXargs, start: -1, tooDeep: true };
+        current = ['env'].concat(splitEnvString(splitRaw), current.slice(optIndex));
+        index = 0;
+        continue;
+      }
+      index = optIndex;
+      continue;
+    }
+    index = skipOptions(current, optionsStart, prefix.optionWithValue);
+    if (prefix.lookupOption && current.slice(optionsStart, index).some((option) => prefix.lookupOption!.test(option))) {
+      return { words: [], viaXargs, start: -1, tooDeep: false };
+    }
     index += prefix.operands ?? 0;
   }
-  return words.slice(index);
+  return { words: current.slice(index), viaXargs, start: envSplits ? -1 : index, tooDeep: false };
+}
+
+function withoutPrefixes(words: readonly string[]): string[] {
+  return stripPrefixes(words).words;
 }
 
 function optionMayExpand(word: string): boolean {
@@ -847,10 +943,10 @@ function commandsRunByFind(args: readonly string[], redirected: boolean): ShellC
 }
 
 function onlyChecksSyntax({ words, firstRedirect }: ShellCommand): boolean {
-  const start = words.length - withoutPrefixes(words).length;
+  const { start, viaXargs } = stripPrefixes(words);
+  if (start < 0 || viaXargs) return false;
   const head = words[start];
   if (head === undefined || EXPANSION.test(head) || !/^bash(?:-[\w.]+)?$/.test(commandName(head))) return false;
-  if (words.slice(0, start).some((word) => commandName(word) === 'xargs')) return false;
   let checksOnly = false;
   let index = start + 1;
   for (; index < words.length; index += 1) {
@@ -903,11 +999,11 @@ function mayUseArguments(args: readonly string[], index: number): boolean {
 
 function fixedScriptEnd(command: ShellCommand, wordEnds: readonly number[]): number | undefined {
   if (wordEnds.length < 4) return undefined;
-  const [head, ...args] = withoutPrefixes(command.words);
-  if (!head || !POSIX_SHELL.test(commandName(head))) return undefined;
+  const { words: [head, ...args], start } = stripPrefixes(command.words);
+  if (start < 0 || !head || !POSIX_SHELL.test(commandName(head))) return undefined;
   const index = posixScriptIndex(args);
   if (index < 0 || index + 1 === args.length || mayUseArguments(args, index)) return undefined;
-  const position = wordEnds.length - args.length + index;
+  const position = start + 1 + index;
   return position < command.firstRedirect ? wordEnds[position] : undefined;
 }
 
@@ -1059,7 +1155,9 @@ function hasHighRiskCommand(commands: readonly ShellCommand[], context: ScanCont
     const viaPipe = pipedFetch.has(command);
     const viaArg = argFetch.has(command);
     const receivedFetch = viaPipe || viaArg;
-    const [head, ...args] = withoutPrefixes(command.words);
+    const { words: stripped, tooDeep } = stripPrefixes(command.words);
+    if (tooDeep) return true;
+    const [head, ...args] = stripped;
     if (!head) {
       if (receivedFetch) {
         if (command.pipesTo) pipedFetch.add(command.pipesTo);
@@ -1132,11 +1230,9 @@ function scriptIgnoresFd(text: string, fd: number | null, depth: number): boolea
 }
 
 function runsFdAsCode(command: ShellCommand, fd: number | null = 0, depth = 0): boolean {
-  const stripped = withoutPrefixes(command.words);
-  const [head, ...args] = stripped;
+  const { words: [head, ...args], viaXargs } = stripPrefixes(command.words);
   if (head === undefined) return false;
   const name = commandName(head);
-  const viaXargs = command.words.slice(0, command.words.length - stripped.length).some((word) => commandName(word) === 'xargs');
   if (viaXargs && (fd === 0 || fd === null) && (POSIX_SHELL.test(name) || name === 'eval' || name === 'source' || name === '.')) return true;
   if (name === 'eval') {
     const body = args[0] === '--' ? args.slice(1) : args;
@@ -1177,9 +1273,8 @@ function ignoresStdin(command: ShellCommand): boolean {
 
 function formatPrintf(format: string, values: readonly string[]): { rendered: string; stripped: string; uncertain: boolean } {
   const template = decodeAnsiQuote(format) ?? format;
-  if (!values.length) return { rendered: template, stripped: template, uncertain: false };
   const literals: string[] = [];
-  const specs: { isB: boolean; precision: number | null }[] = [];
+  const specs: { isB: boolean; isString: boolean; isNumeric: boolean; precision: number | null }[] = [];
   let uncertain = false;
   let cursor = 0;
   let literal = '';
@@ -1196,10 +1291,12 @@ function formatPrintf(format: string, values: readonly string[]): { rendered: st
     literal = '';
     if (spec.includes('*') || spec.includes('$')) uncertain = true;
     const precision = match[2];
-    const conv = match[3];
+    const conv = match[3] ?? '';
     specs.push({
       isB: conv === 'b',
-      precision: precision !== undefined && precision !== '*' && (conv === 's' || conv === 'b') ? Number(precision) : null,
+      isString: conv === 's' || conv === 'b',
+      isNumeric: /[diuoxXfFeEgGaA]/.test(conv),
+      precision: precision !== undefined && precision !== '*' ? Number(precision) : null,
     });
   }
   literals.push(literal + template.slice(cursor));
@@ -1211,7 +1308,7 @@ function formatPrintf(format: string, values: readonly string[]): { rendered: st
   let steps = template.length;
   const maxLength = template.length + values.reduce((sum, value) => sum + value.length + 1, 0) + 1024;
   const maxSteps = maxLength * 2;
-  while (argIndex < values.length) {
+  do {
     for (let i = 0; i < specs.length; i += 1) {
       const chunk = literals[i]!;
       if (chunk) {
@@ -1219,10 +1316,10 @@ function formatPrintf(format: string, values: readonly string[]): { rendered: st
         totalLength += chunk.length;
       }
       const spec = specs[i]!;
-      let value = values[argIndex] ?? '';
+      let value = argIndex < values.length ? values[argIndex]! : (spec.isNumeric && spec.precision !== 0 ? '0' : '');
       argIndex += 1;
       if (spec.isB) value = decodeAnsiQuote(value) ?? value;
-      if (spec.precision !== null) value = value.slice(0, spec.precision);
+      if (spec.isString && spec.precision !== null) value = value.slice(0, spec.precision);
       if (value) {
         parts.push(value);
         totalLength += value.length;
@@ -1243,7 +1340,7 @@ function formatPrintf(format: string, values: readonly string[]): { rendered: st
       if (argIndex < values.length) uncertain = true;
       break;
     }
-  }
+  } while (argIndex < values.length);
   return { rendered: parts.join(''), stripped, uncertain };
 }
 
@@ -1281,10 +1378,8 @@ function hasUnresolvedExecutable(command: ShellCommand): boolean {
 }
 
 function discardsStdin(command: ShellCommand): boolean {
-  const stripped = withoutPrefixes(command.words);
-  const [head] = stripped;
-  if (head === undefined || EXPANSION.test(head)) return false;
-  if (command.words.slice(0, command.words.length - stripped.length).some((word) => commandName(word) === 'xargs')) return false;
+  const { words: [head], viaXargs } = stripPrefixes(command.words);
+  if (head === undefined || EXPANSION.test(head) || viaXargs) return false;
   return STDIN_IGNORING_COMMAND.test(commandName(head)) || ignoresStdin(command);
 }
 
@@ -1305,14 +1400,12 @@ function scriptIgnoresAllFds(text: string): boolean {
 }
 
 function classifyFdReader(command: ShellCommand): { rule: FdReaderRule; safeNonZero: boolean } {
-  const stripped = withoutPrefixes(command.words);
-  const [head, ...args] = stripped;
+  const { words: [head, ...args], viaXargs } = stripPrefixes(command.words);
   if (head === undefined) return { rule: { kind: 'none' }, safeNonZero: false };
   const name = commandName(head);
   const isShell = POSIX_SHELL.test(name) || name === 'source' || name === '.' || name === 'eval';
   const syntaxOnly = onlyChecksSyntax(command);
   const safeNonZero = syntaxOnly || (isShell && !command.mayStoreOutput);
-  const viaXargs = command.words.slice(0, command.words.length - stripped.length).some((word) => commandName(word) === 'xargs');
   if (viaXargs && isShell) return { rule: { kind: 'stdin' }, safeNonZero };
   if (name === 'eval') {
     const body = args[0] === '--' ? args.slice(1) : args;
