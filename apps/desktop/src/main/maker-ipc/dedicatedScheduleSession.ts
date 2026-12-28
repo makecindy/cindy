@@ -1,3 +1,4 @@
+import { inheritedSessionSpeed } from '../../shared/pluginEngines.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -430,7 +431,7 @@ export function createDedicatedScheduleSessionProvisioner(
       model: sessionModel,
       providerId: sessionProviderId,
       effort: sessionEffort,
-      ...(sessionAgentKind === 'acp' ? { carriedFastMode: sessionFastMode } : { fastMode: sessionFastMode }),
+      ...inheritedSessionSpeed(sessionAgentKind, sessionFastMode),
       permissionMode: inheritedPermissionMode,
       workspaceKind,
       projectDir: project.projectDir,

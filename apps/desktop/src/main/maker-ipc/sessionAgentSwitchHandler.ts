@@ -253,6 +253,7 @@ export interface AgentSwitchSessionRow {
   source?: string | null;
   agentDeviceId?: string | null;
   permissionMode?: string | null;
+  fastMode?: boolean | 'ultrafast' | null;
   scheduledModelBaseline?: string | null;
 }
 
@@ -1317,7 +1318,9 @@ export async function performSessionAgentSwitch(
       providerId: normalizedProviderId as string,
       model,
       effort: admitBoundByok() ?? params.effort,
-      ...(params.fastModeCarried ? { carriedFastMode: params.fastMode } : { fastMode: params.fastMode }),
+      ...(params.fastMode === undefined || params.fastModeCarried || params.configStaged === true
+        ? { carriedFastMode: params.fastMode ?? (isPluginEngineKind(row.agentKind) ? row.fastMode ?? false : false) }
+        : { fastMode: params.fastMode }),
       permissionMode: permissionMode ?? row.permissionMode ?? null,
     };
     const admission = pluginTargetDeviceId

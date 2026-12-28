@@ -425,6 +425,7 @@ export function createCardActionHandler(
                       const notOffered = isAcpSpeedNotOfferedError(error instanceof Error ? error.message : String(error));
                       if (!notOffered) await rollbackRuntimeChange('setFastMode');
                       if (!notOffered) throw error;
+                      log.warn(`model:pick speed is not offered: session=${sessionId.slice(-8)} code=ACP_SPEED_NOT_OFFERED`);
                       await updateModelEffort(sessionId, nextModel, admittedPluginTarget?.effort ?? '', undefined, live.getFastMode() ?? false);
                     }
                   }

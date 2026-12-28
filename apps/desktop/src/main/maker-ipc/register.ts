@@ -1,3 +1,4 @@
+import { inheritedSessionSpeed } from '../../shared/pluginEngines.js';
 import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import {
   evaluateMessageSourcePolicy,
@@ -16325,7 +16326,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 model: inherited.model,
                 providerId: inherited.providerId,
                 effort: inherited.effort,
-                fastMode: (inherited.fastMode ?? false),
+                ...inheritedSessionSpeed(inherited.agentKind, inherited.fastMode ?? false),
                 permissionMode: inherited.permissionMode ?? 'bypassPermissions',
                 workspaceKind: inherited.workspaceKind,
                 projectDir: inherited.projectDir,
@@ -16615,7 +16616,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           id: createOpts.id, body: { title: newTitle,
             agentKind: inherited.agentKind === 'claude-code' ? 'cc' : inherited.agentKind,
             model: inherited.model, providerId: inherited.providerId, effort: inherited.effort,
-            fastMode: (inherited.fastMode ?? false), permissionMode: createOpts.permissionMode,
+            ...inheritedSessionSpeed(inherited.agentKind, inherited.fastMode ?? false), permissionMode: createOpts.permissionMode,
             workspaceKind: inherited.workspaceKind, projectDir: inherited.projectDir, workingDir: createOpts.workingDir,
             ...(inheritedAgentDeviceId ? { agentDeviceId: inheritedAgentDeviceId } : {}),
             ...(createdBySession ? { createdBySession } : {}) },

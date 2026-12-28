@@ -32,6 +32,7 @@ import {
   AcpResumeUnavailableError,
   isAcpAttachmentPathInsideCwd,
   openAcpSession,
+  AcpSpeedUnavailableError,
   type AcpSession,
   type OpenAcpSessionOptions,
 } from './session.js';
@@ -3586,6 +3587,13 @@ describe('AcpSession speed', () => {
     const byId = speedAgent({ model: ['standard', 'fast'] }, { option: { id: 'speed' } });
     await (await open(byId.agent)).session.setFastMode(true);
     expect(byId.changes()).toEqual([['speed', 'fast']]);
+  });
+
+  it('reports what the engine offers when a saved speed stops the start, so the next start can settle', async () => {
+    const error = await open(speedAgent({ base: ['standard'] }).agent, { fastMode: true }).catch((cause: unknown) => cause);
+    const failed = error instanceof AcpSpeedUnavailableError ? error : (error as Error).cause;
+    expect(failed).toBeInstanceOf(AcpSpeedUnavailableError);
+    expect((failed as AcpSpeedUnavailableError).startCapabilities?.availableModels[0]).not.toHaveProperty('speeds');
   });
 
   it('still starts on the engine default when a saved model with a faster speed is gone', async () => {

@@ -528,7 +528,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           : undefined;
         const { explicit: speedExplicit, fastMode: requestedFastMode } = pluginEngineSelectionSpeed({
           selection: atomicSelection, stored: runtimeStatus.fastMode ?? false, sameModel: model === runtimeStatus.model,
-          explicit: internalOptions.fastExplicit ?? (internalOptions.source === 'user' ? undefined : false),
+          explicit: internalOptions.fastExplicit
+            ?? (internalOptions.source === 'user' && internalOptions.configStaged !== true ? undefined : false),
         });
         const speed = speedExplicit ? { fastMode: requestedFastMode } : { carriedFastMode: requestedFastMode };
         const settleColdRemoteSpeed = async () => {
@@ -623,6 +624,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             try {
               await live.setFastMode(target.fastMode).catch((error: unknown) => {
                 if (speedExplicit || !isAcpSpeedNotOfferedError(error instanceof Error ? error.message : String(error))) throw error;
+                log.warn('plugin engine carried speed is not offered', { sessionId, stage: 'live-speed', code: 'ACP_SPEED_NOT_OFFERED' });
                 target.fastMode = live.getFastMode() ?? false;
               });
             } catch (error) {

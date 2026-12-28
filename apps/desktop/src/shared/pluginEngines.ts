@@ -752,3 +752,10 @@ export function resolveHostRoutedPluginProviderModel(
   }
   return null;
 }
+
+export function inheritedSessionSpeed(
+  agentKind: string | null | undefined,
+  fastMode: boolean | 'ultrafast' | undefined,
+): { fastMode?: boolean | 'ultrafast'; carriedFastMode?: boolean | 'ultrafast' } {
+  return agentKind === 'acp' ? { carriedFastMode: fastMode } : { fastMode };
+}

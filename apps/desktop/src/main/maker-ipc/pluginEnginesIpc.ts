@@ -3,7 +3,7 @@ import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '
 import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
 import type { IpcMainInvokeEvent } from 'electron';
 import { ACP_PERMISSION_MODES, supportsAcpAutoReview } from '@cindy/maker-core';
-import { convergeFastMode, type FastMode } from '@cindy/maker-shared/agent-capabilities';
+import { convergeFastMode, normalizeModelSpeeds, type FastMode } from '@cindy/maker-shared/agent-capabilities';
 import { redactDiagnosticText } from '@cindy/maker-shared/diagnostic-events';
 import {
   isAntigravityEngine,
@@ -150,13 +150,13 @@ function publishedModelsWithDiscoveredOptions(
     const seen = discoveredById.get(model.id);
     const source = model.efforts?.length ? model : seen;
     const speeds = model.speeds?.length ? model.speeds : seen?.speeds;
-    const { efforts: _efforts, defaultEffort: _defaultEffort, ...base } = model;
+    const { efforts: _efforts, defaultEffort: _defaultEffort, speeds: _speeds, ...base } = model;
     const defaultEffort = validDefaultEffort(source?.efforts, source?.defaultEffort);
     return {
       ...base,
       ...(source?.efforts?.length ? { efforts: [...source.efforts] } : {}),
       ...(defaultEffort ? { defaultEffort } : {}),
-      ...(speeds?.length ? { speeds: [...speeds] } : {}),
+      ...(normalizeModelSpeeds(speeds) ? { speeds: normalizeModelSpeeds(speeds) } : {}),
     };
   });
 }

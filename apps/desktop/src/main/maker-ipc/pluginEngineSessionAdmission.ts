@@ -65,7 +65,7 @@ export function pluginEngineSelectionSpeed(input: {
   const { selection, stored, sameModel } = input;
   if (!selection) return { explicit: false, fastMode: stored };
   if (input.explicit !== undefined) return { explicit: input.explicit, fastMode: selection.fastMode };
-  if (selection.fastMode) return { explicit: true, fastMode: selection.fastMode };
+  if (selection.fastMode) return { explicit: !sameModel || selection.fastMode !== stored, fastMode: selection.fastMode };
   return { explicit: false, fastMode: selection.taskChoice && sameModel ? stored : false };
 }
 

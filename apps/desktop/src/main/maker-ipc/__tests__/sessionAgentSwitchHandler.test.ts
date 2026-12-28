@@ -1421,12 +1421,12 @@ describe('same-harness native relocation', () => {
   });
 
   it('preserves the selected plugin effort during prepareCleanSafetyRebuildForSession', async () => {
-    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: string; permissionMode?: string | null }) => ({
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: string; carriedFastMode?: boolean; permissionMode?: string | null }) => ({
       providerId: target.providerId,
       engineName: 'Antigravity',
       model: target.model,
       effort: target.effort ?? '',
-      fastMode: false,
+      fastMode: target.carriedFastMode ?? false,
       permissionMode: target.permissionMode ?? 'ask',
     }));
     const { deps } = makeDeps({
@@ -1435,6 +1435,7 @@ describe('same-harness native relocation', () => {
         model: 'gemini-3-pro',
         providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
         effort: 'max',
+        fastMode: true,
         sdkSessionId: 'acp-thread-1',
         source: 'desktop',
       })),
@@ -1461,6 +1462,7 @@ describe('same-harness native relocation', () => {
       agentKind: 'acp',
       model: 'gemini-3-pro',
       effort: 'max',
+      fastMode: true,
       sdkSessionId: null,
     }));
   });

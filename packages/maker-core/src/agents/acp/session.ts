@@ -455,6 +455,8 @@ class AcpModelNotOfferedError extends Error {
 const SPEED_NAMES = { standard: 'Standard', fast: 'Fast', ultrafast: 'Ultrafast' } as const;
 
 export class AcpSpeedUnavailableError extends Error {
+  startCapabilities?: Capabilities;
+
   constructor(readonly requested: FastMode, readonly why: 'not-offered' | 'rejected', readonly cause?: unknown) {
     const name = SPEED_NAMES[modelSpeedOf(requested)];
     const detail = cause instanceof Error && cause.message ? `: ${cause.message}` : '.';
@@ -2201,7 +2203,12 @@ export class AcpSession {
     const speedOffered = fastMode !== undefined
       && offeredSpeeds(findSpeedOption(this.configOptions)).includes(modelSpeedOf(fastMode));
     if (fastMode !== undefined && (speedOffered || (fastMode && !keptEngineModel))) {
-      await this.setFastMode(fastMode);
+      try {
+        await this.setFastMode(fastMode);
+      } catch (error) {
+        if (error instanceof AcpSpeedUnavailableError && error.why === 'not-offered') error.startCapabilities = this.capabilities;
+        throw error;
+      }
     }
     if (permissionMode === 'auto') {
       await this.setPermissionMode(permissionMode);

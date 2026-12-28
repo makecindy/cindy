@@ -259,8 +259,9 @@ describe('Ghost manifest contract', () => {
       expect(speedsOf()).toBeUndefined();
       expect(speedsOf(['ultrafast', 'standard', 'fast', 'fast'])).toEqual(['standard', 'fast', 'ultrafast']);
       expect(speedsOf(['ultrafast', 'standard'])).toEqual(['standard', 'ultrafast']);
-      expect(speedsOf(['standard'])).toBeUndefined();
-      expect(speedsOf(['standard', 'future-speed'])).toBeUndefined();
+      expect(speedsOf(['standard'])).toEqual(['standard']);
+      expect(speedsOf(['standard', 'future-speed'])).toEqual(['standard']);
+      expect(speedsOf(['future-speed'])).toBeUndefined();
       expect(speedsOf(['fast', 'future-speed'])).toEqual(['fast']);
       for (const malformed of ['fast', [1], [''], Array.from({ length: 17 }, () => 'fast')]) {
         expect(read(malformed)).toMatchObject({ ok: false, reason: expect.stringContaining('speeds') });

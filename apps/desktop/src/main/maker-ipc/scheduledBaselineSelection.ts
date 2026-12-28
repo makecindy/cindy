@@ -101,7 +101,7 @@ export async function applyScheduledBaselineSelection(input: {
     assertSharedTaskCurrent.admit();
     const requestedSpeed = pluginEngineSelectionSpeed({
       selection: atomicSelection, stored: baseline.fastMode, sameModel: model === baseline.model,
-      explicit: internalOptions.fastExplicit,
+      explicit: internalOptions.fastExplicit ?? (internalOptions.configStaged === true ? false : undefined),
     });
     const speed = requestedSpeed.explicit
       ? { fastMode: requestedSpeed.fastMode } : { carriedFastMode: requestedSpeed.fastMode };

@@ -388,7 +388,7 @@ export type GhostHarnessSpeed = (typeof GHOST_HARNESS_SPEEDS)[number];
 export function normalizeGhostHarnessSpeeds(raw: unknown): GhostHarnessSpeed[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const speeds = GHOST_HARNESS_SPEEDS.filter((speed) => raw.includes(speed));
-  return speeds.some((speed) => speed !== 'standard') ? speeds : undefined;
+  return speeds.length > 0 ? speeds : undefined;
 }
 
 export const GHOST_HARNESS_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;

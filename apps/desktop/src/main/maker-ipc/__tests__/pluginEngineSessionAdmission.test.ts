@@ -334,6 +334,7 @@ describe('switching an existing task onto a plugin engine', () => {
     ['a model change', { fastMode: false, taskChoice: true as const }, false, undefined, { explicit: false, fastMode: false }],
     ['a chosen speed', { fastMode: true }, true, undefined, { explicit: true, fastMode: true }],
     ['a deliberate Standard', { fastMode: false, taskChoice: true as const }, true, true, { explicit: true, fastMode: false }],
+    ['an unchanged saved speed', { fastMode: 'ultrafast' as const }, true, undefined, { explicit: false, fastMode: 'ultrafast' }],
     ['no selection', undefined, true, undefined, { explicit: false, fastMode: 'ultrafast' }],
   ])('reads the speed intent of %s', (_name, selection, sameModel, explicit, expected) => {
     expect(pluginEngineSelectionSpeed({ selection, stored: 'ultrafast', sameModel, explicit })).toEqual(expected);
