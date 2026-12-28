@@ -122,6 +122,27 @@ describe('composeInteractionCard', () => {
     });
   });
 
+  it('permission: 一次性 ACP 权限请求只渲染允许一次和拒绝', () => {
+    const composed = composeInteractionCard({
+      kind: 'permission',
+      requestId: 'int-acp-once',
+      toolName: 'Run shell command',
+      input: { command: 'ls' },
+      metadata: {
+        permissionScope: 'once',
+        acpToolKind: 'execute',
+        acpOptions: [
+          { name: 'Allow once', kind: 'allow_once' },
+          { name: 'Always allow', kind: 'allow_always' },
+          { name: 'Reject', kind: 'reject_once' },
+        ],
+      },
+    })!;
+    expect(composed.card.buttons.map((b) => b.id)).toEqual(['perm:allow', 'perm:deny']);
+    expect(composed.decisions.has('perm:always')).toBe(false);
+    expect(composed.decisions.get('perm:allow')).toEqual({ kind: 'permission', behavior: 'allow' });
+  });
+
   it('permission: 标题优先级 displayName > title > toolName; 入参摘要截断', () => {
     const byTitle = composeInteractionCard({
       kind: 'permission',
