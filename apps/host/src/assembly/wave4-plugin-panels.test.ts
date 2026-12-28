@@ -505,11 +505,14 @@ test('ghosts:acquire-panel-slot and release-panel-slot enforce original-window i
   const win2 = await f.openWindow();
   const key = f.primary.key;
 
+  assert.equal(f.runtime.isPluginBusy(key), false);
   const firstReply = await win1.post(ACQUIRE, [key, 'req-1', 'scope-a']);
   assert.equal(firstReply.status, 200);
   const first = ((await firstReply.json()) as { result: { acquired: boolean; token: string | null } }).result;
   assert.equal(first.acquired, true);
   assert.ok(first.token);
+  assert.equal(f.runtime.isPluginBusy(key), true);
+  assert.equal(f.runtime.isPluginBusy('unrelated'), false);
 
   const parallelScopeReply = await win2.post(ACQUIRE, [key, 'req-b', 'scope-b']);
   assert.equal(parallelScopeReply.status, 200);
@@ -558,6 +561,7 @@ test('ghosts:acquire-panel-slot and release-panel-slot enforce original-window i
   assert.equal(relParallel.status, 200);
   const relAfter = await win2.post(RELEASE, [key, afterRetire.token!, 'scope-a']);
   assert.equal(relAfter.status, 200);
+  assert.equal(f.runtime.isPluginBusy(key), false);
 });
 
 test('ghosts:resolve-panel-media resolves real image & video blobs and rejects unauthorized or drifted targets', async t => {

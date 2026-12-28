@@ -4,6 +4,9 @@ import {
   recordUnsubscribe,
   recordWindowGone,
   resetAll,
+  settleRetiredBatch,
+  settleRetiredCleanup,
+  topicsStillUnsubscribable,
   __testing,
 } from '../device-link/subscriptionRefcount';
 
@@ -58,6 +61,17 @@ describe('subscriptionRefcount', () => {
     expect(recordWindowGone(42)).toEqual([]);
   });
 
+  it('退役批次隔离新窗口代际，且活动引用阻止旧批次退订', () => {
+    const registration = Symbol();
+    recordSubscribe(1, 'devA', ['sessions'], registration);
+    const [batch] = recordWindowGone(1);
+    recordSubscribe(1, 'devA', ['sessions']);
+    expect(batch.generation).toBe(0);
+    expect(batch.token).toBeDefined();
+    expect(recordUnsubscribe(1, 'devA', ['sessions'], registration)).toEqual([]);
+    expect(__testing.refCount('devA', 'sessions')).toBe(1);
+  });
+
   it('snapshotSubscriptions 返回当前逻辑订阅,供重连后重放', () => {
     recordSubscribe(1, 'devA', ['sessions', 'session:s1']);
     recordSubscribe(2, 'devA', ['sessions']);
@@ -82,5 +96,29 @@ describe('subscriptionRefcount', () => {
     resetAll();
     expect(__testing.refCount('devA', 'sessions')).toBe(0);
     expect(__testing.refCount('devB', 'session:s1')).toBe(0);
+  });
+
+  it('替换成功时只恢复已退订的主题，仍持有的主题完成交接', () => {
+    const topics = ['sessions', 'session:s1'];
+    recordSubscribe(1, 'devA', topics);
+    const [batch] = recordWindowGone(1);
+    const replacement = Symbol();
+    recordSubscribe(1, 'devA', topics, replacement);
+    recordUnsubscribe(1, 'devA', ['session:s1']);
+    expect(topicsStillUnsubscribable(batch)).toEqual([]);
+
+    expect(settleRetiredCleanup(1, 'devA', topics, replacement, true)).toEqual([batch]);
+    expect(topicsStillUnsubscribable(batch)).toEqual(['session:s1']);
+    settleRetiredBatch(batch, ['session:s1']);
+    expect(__testing.retiredBatchCount()).toBe(0);
+    expect(__testing.refCount('devA', 'sessions')).toBe(1);
+  });
+
+  it('退订成功后回收 retired batch', () => {
+    recordSubscribe(1, 'devA', ['sessions']);
+    const [batch] = recordWindowGone(1);
+    expect(__testing.retiredBatchCount()).toBe(1);
+    settleRetiredBatch(batch);
+    expect(__testing.retiredBatchCount()).toBe(0);
   });
 });

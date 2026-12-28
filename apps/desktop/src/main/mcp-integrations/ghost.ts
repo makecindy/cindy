@@ -1,3 +1,4 @@
+import { pendingUpdateForGhost } from '../plugin-market/pendingUpdateCore.js';
 import { EvaluationError } from '../cindy-evaluate/errors.js';
 import { getPluginToolUi } from '@cindy/plugin-protocol';
 
@@ -2779,7 +2780,15 @@ function getCindyGhostsMcpDeps(
         (ghost) => ghost === visibility.ghost || ghost.dir === visibility.ghost.dir,
       );
       if (visible) {
-        return { ok: true, ghost: toCindyGhostInfo(visibility.ghost) };
+        const pending = pendingUpdateForGhost(visibility.ghost);
+        return {
+          ok: true,
+          ghost: {
+            ...toCindyGhostInfo(visibility.ghost),
+            version: visibility.ghost.manifest.version,
+            ...(pending ? { pendingUpdate: { version: pending.version, reason: 'plugin-busy' as const } } : {}),
+          },
+        };
       }
       return {
         ok: false,
