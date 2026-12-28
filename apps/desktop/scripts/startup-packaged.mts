@@ -14,6 +14,7 @@ import { inspect, parseArgs } from 'node:util';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { isolatedEnv } from '../../../scripts/shared/packaged-env.mts';
 import { packagedDesktopLayout } from './ci/package-lib.mjs';
+import { startupEnv } from './ci/startup-host.mjs';
 
 type Expected = 'login' | 'workspace';
 
@@ -47,12 +48,11 @@ const runRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'cindy-startup-'
 const evidence = path.resolve(values.evidence ?? path.join(runRoot, 'evidence'));
 const profile = path.join(runRoot, 'profile');
 const home = path.join(runRoot, 'home');
-const windowsAppData = {
-  APPDATA: path.join(home, 'AppData', 'Roaming'),
-  LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
-};
+const env = startupEnv(isolatedEnv(home), { home, platform, disableSandbox: values['disable-sandbox'] });
 for (const directory of [
-  evidence, home, path.join(profile, 'claude-code'), ...(platform === 'win32' ? Object.values(windowsAppData) : []),
+  evidence, home, path.join(profile, 'claude-code'),
+  ...(platform === 'darwin' ? [path.join(home, 'Library', 'Application Support')] : []),
+  ...(platform === 'win32' ? [env.APPDATA!, env.LOCALAPPDATA!] : []),
 ]) mkdirSync(directory, { recursive: true });
 
 function launchableExecutable() {
@@ -61,15 +61,6 @@ function launchableExecutable() {
   mkdirSync(applications);
   execFileSync('ditto', [path.join(packagedDir, layout.app), path.join(applications, layout.app)]);
   return path.join(applications, ...layout.executable.split('/'));
-}
-
-function launchEnv() {
-  const env: NodeJS.ProcessEnv = { ...isolatedEnv(home), ...(platform === 'win32' ? windowsAppData : {}) };
-  for (const key of Object.keys(env)) {
-    if (/^(?:XDT_|CINDY_|VITE_|ELECTRON_|APPLE_)|TOKEN|SECRET|PASSWORD|CREDENTIAL|_KEY(?:_|$)/i.test(key)) delete env[key];
-  }
-  if (values['disable-sandbox']) env.ELECTRON_DISABLE_SANDBOX = '1';
-  return env;
 }
 
 async function freePort() {
@@ -128,7 +119,7 @@ async function verifyLaunch(executable: string, step: string, expected: Expected
     `--remote-debugging-port=${port}`, '--remote-debugging-address=127.0.0.1', '--enable-logging=stderr',
     '--proxy-server=http://127.0.0.1:9', '--proxy-bypass-list=localhost;127.0.0.1;[::1]',
     ...(platform === 'linux' ? ['--password-store=basic'] : []),
-  ], { cwd: runRoot, env: launchEnv(), stdio: ['ignore', output, output] });
+  ], { cwd: runRoot, env, stdio: ['ignore', output, output] });
   running = child;
   closeSync(output);
   let browser: Browser | undefined;

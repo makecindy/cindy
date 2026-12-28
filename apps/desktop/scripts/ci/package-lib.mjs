@@ -52,6 +52,12 @@ export const SKIP_SMOKE_REJECTED = [
   `只想在本地快速打包,可以不传 --version。详见 ${STARTUP_DOC}。`,
 ].join('\n');
 
+export const MANAGED_HOST_UNVERIFIED = [
+  '内置 Host 的包还不能做启动检查,所以不会标为可发布。',
+  '它第二次启动会把数据交给后台 Host,再由 Host 重新打开 App,现有检查跟不到这一步。',
+  '产物已保留,文件列在 build-info.json 的 unverifiedFiles;要正式发布,先让启动检查支持这个交接过程。',
+].join('\n');
+
 /**
  * 判断这台机器能否真正启动目标包。hostArch 必须是物理架构(Rosetta 下 process.arch 会是 x64)。
  * @param {{ platform: string, arch: string }} target
@@ -495,6 +501,36 @@ function windowsSystemRoot(env = process.env) {
 export function resolveWindowsSystemTar(env = process.env, exists = fs.existsSync) {
   const candidate = path.win32.join(windowsSystemRoot(env), 'System32', 'tar.exe');
   return exists(candidate) ? candidate : null;
+}
+
+export function extractWindowsHotfixZip({
+  zipPath,
+  destination,
+  env = process.env,
+  existsSync = fs.existsSync,
+  execFileSyncImpl = execFileSync,
+  warn = console.warn,
+}) {
+  const tarPath = resolveWindowsSystemTar(env, existsSync);
+  if (tarPath) {
+    try {
+      execFileSyncImpl(tarPath, ['-xf', zipPath, '-C', destination], { stdio: 'inherit', windowsHide: true });
+      return { method: 'tar', executable: tarPath };
+    } catch (err) {
+      warn(`WARN: native tar.exe failed (${err?.message ?? err}); falling back to PowerShell Expand-Archive`);
+    }
+  }
+  execFileSyncImpl(
+    'powershell',
+    [
+      '-NoProfile',
+      '-Command',
+      "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; " +
+        `Expand-Archive -LiteralPath '${escapePowerShellSingleQuoted(zipPath)}' -DestinationPath '${escapePowerShellSingleQuoted(destination)}' -Force`,
+    ],
+    { stdio: 'inherit', windowsHide: true },
+  );
+  return { method: 'powershell', executable: 'powershell' };
 }
 
 export function createWindowsHotfixZip({

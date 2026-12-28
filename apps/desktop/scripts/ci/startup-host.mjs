@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import path from 'node:path';
 import { startupHostSupport } from './package-lib.mjs';
 
 const succeeds = (command, args) => spawnSync(command, args, { stdio: 'ignore' }).status === 0;
@@ -22,6 +23,19 @@ export function startupSupport(target) {
     rosetta: process.platform === 'darwin' && target.arch === 'x64' && succeeds('arch', ['-x86_64', '/usr/bin/true']),
     missingTools: missingLinuxTools(),
   });
+}
+
+const INHERITED = /^(?:XDT_|CINDY_|VITE_|ELECTRON_|APPLE_)|^XDG_\w+_HOME$|TOKEN|SECRET|PASSWORD|CREDENTIAL|_KEY(?:_|$)/i;
+
+export function startupEnv(isolated, { home, platform = process.platform, disableSandbox = false }) {
+  const env = Object.fromEntries(Object.entries(isolated).filter(([key]) => !INHERITED.test(key)));
+  if (platform === 'darwin') env.CFFIXED_USER_HOME = home;
+  if (platform === 'win32') {
+    env.APPDATA = path.join(home, 'AppData', 'Roaming');
+    env.LOCALAPPDATA = path.join(home, 'AppData', 'Local');
+  }
+  if (disableSandbox) env.ELECTRON_DISABLE_SANDBOX = '1';
+  return env;
 }
 
 export function linuxStartupCommand(command, seconds, sandbox = succeeds('unshare', ['--user', '--map-root-user', 'true'])) {

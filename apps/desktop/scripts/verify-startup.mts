@@ -6,7 +6,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { DESKTOP_ROOT, RELEASE_DIR, fileEntry, packagedAppName } from './ci/lib.mjs';
 import {
-  assertPublishable, packagedDesktopLayout, resolveWindowsSystemTar, startupPayload, startupSubject, startupVerifiedBuildInfo,
+  assertPublishable, extractWindowsHotfixZip, MANAGED_HOST_UNVERIFIED, packagedDesktopLayout, startupPayload, startupSubject, startupVerifiedBuildInfo,
 } from './ci/package-lib.mjs';
 import { linuxStartupCommand, startupSupport } from './ci/startup-host.mjs';
 
@@ -21,7 +21,7 @@ function openPayload(platform: string, file: string, workDir: string) {
     return { directory: unpacked, close: () => execFileSync('hdiutil', ['detach', '-force', unpacked], { stdio: 'ignore' }) };
   }
   if (platform === 'darwin') execFileSync('/usr/bin/ditto', ['-x', '-k', file, unpacked]);
-  else if (platform === 'win32') execFileSync(resolveWindowsSystemTar() ?? 'tar', ['-xf', file, '-C', unpacked]);
+  else if (platform === 'win32') extractWindowsHotfixZip({ zipPath: file, destination: unpacked });
   else {
     execFileSync('dpkg-deb', ['-x', file, unpacked]);
     const libraries = path.join(unpacked, 'usr', 'lib');
@@ -74,7 +74,9 @@ function main() {
   fs.rmSync(evidence, { recursive: true, force: true });
   const payload = openPayload(platform, path.join(artifactDir, startupPayload({ platform, files }).name), workDir);
   try {
-    if (!fs.existsSync(path.join(payload.directory, packagedDesktopLayout(platform, appName).app))) throw new Error(`安装包里没有 ${appName}`);
+    const layout = packagedDesktopLayout(platform, appName);
+    if (!fs.existsSync(path.join(payload.directory, layout.app))) throw new Error(`安装包里没有 ${appName}`);
+    if (fs.existsSync(path.join(payload.directory, layout.resources, 'cindy-host'))) throw new Error(MANAGED_HOST_UNVERIFIED);
     console.log(`==> 启动最终包两次: ${target}${support.translated ? ',通过 Rosetta' : ''}`);
     const command = [
       process.execPath, '--import', 'tsx', path.join(DESKTOP_ROOT, 'scripts', 'startup-packaged.mts'),

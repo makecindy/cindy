@@ -14,6 +14,7 @@ import {
   buildBuildInfo,
   createWindowsHotfixZip,
   debianArch,
+  extractWindowsHotfixZip,
   pageManualBuildInfo,
   parsePackageArgs,
   packageNodeOptions,
@@ -24,7 +25,7 @@ import {
   startupSubject,
   startupVerifiedBuildInfo,
 } from '../../apps/desktop/scripts/ci/package-lib.mjs';
-import { linuxStartupCommand } from '../../apps/desktop/scripts/ci/startup-host.mjs';
+import { linuxStartupCommand, startupEnv } from '../../apps/desktop/scripts/ci/startup-host.mjs';
 
 test('package Node options add headroom and preserve explicit limits and unrelated options', () => {
   const clean = { NODE_OPTIONS: '--trace-warnings' };
@@ -404,6 +405,38 @@ test('createWindowsHotfixZip 优先使用原生 System32 tar.exe，失败或缺�
   );
 });
 
+test('extractWindowsHotfixZip 与制作端一致：优先 System32 tar.exe，失败或缺失时回退 PowerShell', () => {
+  const extract = (overrides) => {
+    const calls = [];
+    const warnings = [];
+    const result = extractWindowsHotfixZip({
+      zipPath: "C:\\Cindy's Out\\hotfix.zip",
+      destination: "C:\\Temp\\it's here",
+      env: { SystemRoot: 'C:\\Windows' },
+      existsSync: () => true,
+      execFileSyncImpl: (cmd, args) => {
+        calls.push({ cmd, args });
+        if (overrides.tarFails && cmd.endsWith('tar.exe')) throw new Error('tar exit 1');
+      },
+      warn: (message) => warnings.push(message),
+      ...overrides,
+    });
+    return { result, calls, warnings };
+  };
+
+  const native = extract({});
+  assert.deepEqual(native.result, { method: 'tar', executable: 'C:\\Windows\\System32\\tar.exe' });
+  assert.deepEqual(native.calls.map((call) => call.args), [['-xf', "C:\\Cindy's Out\\hotfix.zip", '-C', "C:\\Temp\\it's here"]]);
+
+  const failed = extract({ tarFails: true });
+  assert.equal(failed.result.method, 'powershell');
+  assert.match(failed.warnings[0], /falling back to PowerShell Expand-Archive/);
+
+  const absent = extract({ existsSync: () => false });
+  assert.deepEqual(absent.calls.map((call) => call.cmd), ['powershell']);
+  assert.match(absent.calls[0].args[2], /-LiteralPath 'C:\\Cindy''s Out\\hotfix\.zip' -DestinationPath 'C:\\Temp\\it''s here' -Force/);
+});
+
 test('createWindowsHotfixZip 在 Windows 上用系统 tar.exe 生成无 ./ 前缀的标准 ZIP', { skip: process.platform !== 'win32' }, (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-hotfix-zip-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -536,4 +569,21 @@ test('Linux 用虚拟显示启动,并由 timeout 结束整组进程', () => {
   assert.ok(command.indexOf('dbus-run-session') < command.indexOf('xvfb-run') && command.indexOf('xvfb-run') < command.indexOf('node'));
   assert.equal(command.includes('--disable-sandbox'), false);
   assert.equal(linuxStartupCommand(['node', 'check'], 330, false).at(-1), '--disable-sandbox');
+});
+
+test('启动检查的环境不指向打包机真实的用户目录，也不带发布凭证', () => {
+  const home = path.join(os.tmpdir(), 'isolated-home');
+  const inherited = {
+    PATH: '/bin', HOME: home, XDG_RUNTIME_DIR: '/run/user/1', XDG_CONFIG_HOME: '/real/.config', XDG_DATA_HOME: '/real/share',
+    APPDATA: '/real/Roaming', LOCALAPPDATA: '/real/Local', APPLE_APP_PASSWORD: 'x', CINDY_WIN_SIGN_CMD: 'x', XDT_USER_DATA_DIR: '/real',
+  };
+  const kept = { PATH: '/bin', HOME: home, XDG_RUNTIME_DIR: '/run/user/1' };
+  const { APPDATA, LOCALAPPDATA } = inherited;
+  assert.deepEqual(startupEnv(inherited, { home, platform: 'darwin' }), { ...kept, APPDATA, LOCALAPPDATA, CFFIXED_USER_HOME: home });
+  assert.deepEqual(startupEnv(inherited, { home, platform: 'linux', disableSandbox: true }), {
+    ...kept, APPDATA, LOCALAPPDATA, ELECTRON_DISABLE_SANDBOX: '1',
+  });
+  assert.deepEqual(startupEnv(inherited, { home, platform: 'win32' }), {
+    ...kept, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+  });
 });
