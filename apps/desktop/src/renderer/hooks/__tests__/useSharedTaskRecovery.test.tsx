@@ -10,6 +10,7 @@ import en from '@/i18n/locales/en/common.json';
 import { useSharedTaskRecovery } from '../useSharedTaskRecovery';
 import { sharedTaskRecoveryError } from '../../../shared/sharedTaskRecovery';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 
 afterEach(cleanup);
 
@@ -21,7 +22,7 @@ async function setup(active = true, sessionId = `history-${++sequence}`) {
     <ConfirmDialogProvider>{children}</ConfirmDialogProvider>
   </I18nextProvider></StrictMode>;
   const initialProps = { sessionId, agentDeviceId: 'share:one',
-    error: sharedTaskRecoveryError('authorization', 'unknown').message, active, handledUsageLimit: false };
+    error: sharedTaskRecoveryError('authorization', 'unknown').message, active, handledUsageLimit: false, errorReason: null as string | null };
   const rendered = renderHook(useSharedTaskRecovery, { wrapper, initialProps });
   await act(async () => { await Promise.resolve(); });
   return { ...rendered, initialProps };
@@ -139,4 +140,17 @@ it.each([true, false])('offers shared resume recovery and respects acceptance=%s
     name: accepted ? en.sharedTaskRecovery.choose : en.sharedTaskRecovery.cancel,
   })); });
   expect(h.result.current.modelPickerRequest).toBe(accepted ? 1 : 0);
+});
+
+it.each([
+  [REMOTE_RUN_ENDED_REASON, en.chat.errorBanner.remoteRunEnded],
+  [REMOTE_RUN_MANUAL_RECOVERY_REASON, en.chat.errorBanner.remoteRunManual],
+  ['remote_agent_closed', en.sharedTaskRecovery.reason.unknown],
+])('explains a known interruption without changing the offered choices (%s)', async (errorReason, copy) => {
+  const h = await setup(false);
+  h.rerender({ ...h.initialProps, active: true, errorReason, error: '[REMOTE_AGENT_UNAVAILABLE] The remote run ended' });
+  await screen.findByText(en.sharedTaskRecovery.title);
+  expect(screen.getByText(text => text.includes(copy))).toBeTruthy();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: en.sharedTaskRecovery.choose })); });
+  expect(h.result.current.modelPickerRequest).toBe(1);
 });

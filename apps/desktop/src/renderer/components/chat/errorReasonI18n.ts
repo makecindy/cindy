@@ -1,3 +1,4 @@
+import { remoteRunInterruptionKey } from '@cindy/maker-shared/synthetic-trigger';
 import { WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
 import { isAcpInlineMediaLimit } from '../../../shared/inputError';
 import type { TFunction } from 'i18next';
@@ -165,5 +166,7 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   if (!reason && isContextOverflowErrorMessage(message)) return 'chat.errorBanner.contextOverflow';
   if ((!reason || reason === 'turn-failed' || reason === 'invalid_request' || reason === 'invalid-request')
     && isModelToolsUnsupported(message)) return 'chat.errorBanner.modelToolsUnsupported';
+  const remoteRunKey = remoteRunInterruptionKey(reason, message);
+  if (remoteRunKey) return `chat.errorBanner.${remoteRunKey}`;
   return reason ? ERROR_REASON_I18N_KEYS[reason] : undefined;
 }

@@ -1,4 +1,4 @@
-import { requiresAgentErrorConfigurationChange } from './errorRedaction.js';
+import { parseAgentErrorCode, requiresAgentErrorConfigurationChange } from './errorRedaction.js';
 
 export const UI_ACTION_TRIGGER_PREFIX = '[UI_ACTION_TRIGGER]';
 
@@ -13,6 +13,20 @@ export function isRemoteExecBackgroundWakeupClientId(clientId: unknown): boolean
 export const APP_EXIT_INTERRUPTED_REASON = 'app-exit-interrupted';
 export const REMOTE_RUN_ENDED_REASON = 'remote_agent_run_ended';
 export const REMOTE_RUN_MANUAL_RECOVERY_REASON = 'remote_agent_manual_recovery';
+
+export type RemoteRunInterruptionKey = 'remoteRunWaiting' | 'remoteRunEnded' | 'remoteRunManual';
+
+export function remoteRunInterruptionKey(
+  reason: unknown,
+  message: string,
+  recoveryWait?: { reason?: unknown } | null,
+): RemoteRunInterruptionKey | undefined {
+  if (reason !== REMOTE_RUN_ENDED_REASON && reason !== REMOTE_RUN_MANUAL_RECOVERY_REASON) return undefined;
+  const code = parseAgentErrorCode(message)?.code;
+  if (code && code !== 'REMOTE_AGENT_UNAVAILABLE') return undefined;
+  if (reason === REMOTE_RUN_MANUAL_RECOVERY_REASON) return 'remoteRunManual';
+  return recoveryWait?.reason === 'remote-device' ? 'remoteRunWaiting' : 'remoteRunEnded';
+}
 
 export function canContinueFailedTurn(input: {
   error: string | null;

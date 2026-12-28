@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, act } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
 import { classifyCodexError } from '../../../../../../../packages/maker-core/src/agents/codex/translator.js';
@@ -8,6 +9,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { usePendingToolRoute } from '@/lib/toolFailureRecovery';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE, ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_MODEL_NOT_OFFERED_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { SUPPORTED_LOCALES } from '../../../../shared/locale';
 import es from '@/i18n/locales/es/common.json';
@@ -1142,6 +1144,74 @@ it.each([['DEVICE_OFFLINE', 'offline'], ['TIMEOUT', 'timeout']] as const)(
     expect(screen.getByText(en.sharedTaskRecovery.reason[reason])).toBeTruthy();
   },
 );
+
+describe('an ended remote run', () => {
+  const ended = '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.';
+  const manual = '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.';
+  const wait = { expiresAt: Date.now() + 60_000, reason: 'remote-device' as const };
+
+  async function show(node: ReactNode, locale: keyof typeof locales = 'zh-CN') {
+    const i18n = createInstance();
+    await i18n.init({ lng: locale, resources: { [locale]: { translation: locales[locale] } }, interpolation: { escapeValue: false } });
+    return render(<I18nextProvider i18n={i18n}>{node}</I18nextProvider>);
+  }
+
+  it.each([
+    ['share:one', undefined], ['own-computer', undefined], ['share:one', 'controlled-desktop'],
+  ])('says the run was interrupted and is waiting to resume (executor %s, controlled %s)', async (agentDeviceId, deviceLinkDeviceId) => {
+    await show(<ErrorBanner error={ended} errorReason={REMOTE_RUN_ENDED_REASON} agentDeviceId={agentDeviceId}
+      deviceLinkDeviceId={deviceLinkDeviceId} networkRecoveryWait={wait} onCancelUsageLimitWait={vi.fn()} onRetry={vi.fn()} />);
+    expect(screen.getByText(zhCN.chat.errorBanner.remoteRunWaiting)).toBeTruthy();
+    expect(screen.queryByText(zhCN.sharedTaskRecovery.reason.unknown)).toBeNull();
+    expect(screen.queryByText(zhCN.chat.remoteError.REMOTE_AGENT_UNAVAILABLE)).toBeNull();
+    expect(screen.getByText(zhCN.chat.errorBanner.networkRecoveryRemoteDeviceAutoContinue)).toBeTruthy();
+    fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
+    expect(screen.getByText(ended)).toBeTruthy();
+  });
+
+  it.each(['share:one', 'own-computer'])('never promises automatic recovery without a live wait (%s)', async agentDeviceId => {
+    const choose = vi.fn();
+    const h = await show(<ErrorBanner error={ended} errorReason={REMOTE_RUN_ENDED_REASON} agentDeviceId={agentDeviceId}
+      onChooseComputer={choose} onRetry={vi.fn()} />);
+    expect(screen.getByText(zhCN.chat.errorBanner.remoteRunEnded)).toBeTruthy();
+    expect(screen.queryAllByRole('button', { name: zhCN.sharedTaskRecovery.choose })).toHaveLength(agentDeviceId === 'share:one' ? 1 : 0);
+    h.unmount();
+    await show(<ErrorBanner error={manual} errorReason={REMOTE_RUN_MANUAL_RECOVERY_REASON} agentDeviceId={agentDeviceId}
+      onChooseComputer={choose} onRetry={vi.fn()} />);
+    expect(screen.getByText(zhCN.chat.errorBanner.remoteRunManual)).toBeTruthy();
+  });
+
+  it.each([[REMOTE_RUN_ENDED_REASON, 'remoteRunEnded'], [REMOTE_RUN_MANUAL_RECOVERY_REASON, 'remoteRunManual']] as const)(
+    'keeps the reason in the restored banner and history for %s', async (reason, key) => {
+      const message = reason === REMOTE_RUN_ENDED_REASON ? ended : manual;
+      const h = await show(<ErrorTailErrorBanner errorText={message} errorReason={reason} agentDeviceId="share:one"
+        onContinue={vi.fn()} onDismiss={vi.fn()} />);
+      expect(screen.getByText(zhCN.chat.errorBanner[key])).toBeTruthy();
+      h.unmount();
+      await show(<ErrorMessageCard message={message} reason={reason} />);
+      expect(screen.getByText(zhCN.chat.errorBanner[key])).toBeTruthy();
+    },
+  );
+
+  it('keeps the unknown and more specific explanations when the reason does not say the run ended', async () => {
+    const h = await show(<ErrorBanner error="[REMOTE_AGENT_UNAVAILABLE] The agent on the other computer stopped (read-failed)."
+      errorReason="remote_agent_closed" agentDeviceId="share:one" networkRecoveryWait={wait} onRetry={vi.fn()} />);
+    expect(screen.getByText(zhCN.sharedTaskRecovery.reason.unknown)).toBeTruthy();
+    h.unmount();
+    await show(<ErrorBanner error="[REMOTE_AGENT_SHARE_UNAVAILABLE] Shared task access changed. Check existing results before continuing."
+      errorReason={REMOTE_RUN_MANUAL_RECOVERY_REASON} agentDeviceId="share:one" onRetry={vi.fn()} />);
+    expect(screen.getByText(zhCN.chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE)).toBeTruthy();
+  });
+
+  it.each(SUPPORTED_LOCALES)('translates every state in %s', async locale => {
+    const copy = locales[locale].chat.errorBanner;
+    const texts = [copy.remoteRunWaiting, copy.remoteRunEnded, copy.remoteRunManual];
+    expect(new Set(texts).size).toBe(3);
+    await show(<ErrorBanner error={ended} errorReason={REMOTE_RUN_ENDED_REASON} agentDeviceId="share:one"
+      networkRecoveryWait={wait} onRetry={vi.fn()} />, locale);
+    expect(screen.getByText(copy.remoteRunWaiting)).toBeTruthy();
+  });
+});
 
 it('offers a route choice for confirmed shared-provider quota exhaustion without misclassifying local billing', async () => {
   const i18n = createInstance();
