@@ -128,7 +128,7 @@ import {
   type CoexistenceMonitor, type CoexistenceState,
 } from './agent/profile-coexistence.js';
 import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck, createProviderGroupTaskCheck } from './agent/send-preflight.js';
-import { assertCreateRemoteTargetSupported, REMOTE_EXECUTION_UNSUPPORTED, remoteTargetKindOf, throwRemoteTargetUnavailable } from './agent/remoteTargetCore.js';
+import { assertCreateRemoteTargetSupported, remoteTargetKindOf } from './agent/remoteTargetCore.js';
 import { createDedicatedScheduleSessionProvisioner } from '../../desktop/src/main/maker-ipc/dedicatedScheduleSession.js';
 import { setTaskResponsibility } from '../../desktop/src/main/maker-ipc/botTaskResponsibility.js';
 import { assertTaskActionCurrent } from '../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
@@ -407,6 +407,7 @@ import { createPersistedInboxBinding, registerPersistedInboxBinding } from '../.
 import { dialogueWorkspaceRoots } from '../../desktop/src/main/dialogue-workspace-settings.js';
 import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
+import { createHostPluginAccountPost } from './plugins/accountPost.js';
 import { mountHostPluginEvents } from './assembly/plugin-events.js';
 import { createHostPluginAutomationAccounts } from './assembly/plugin-automation-account.js';
 import { createHostPluginOneshotTextPorts } from './assembly/plugin-oneshot-text.js';
@@ -467,6 +468,9 @@ import { hostPluginEventSources } from './agent/pluginEventSources.js';
 import { bindHostScheduleChanged } from './agent/schedule-changed.js';
 import { hostSchedulerWorkingDirectoryPorts } from './agent/working-directory.js';
 import { createHostScheduleAgentLocation } from './agent/scheduler-agent-location.js';
+import { createHostTaskAgentLocation } from './agent/agent-location.js';
+import { sessionLeavingShare, type ShareTaskRoute, type ShareTaskSessionChange, type ShareTaskTurnScope } from './agent/shareTaskLeaseCore.js';
+import { createHostSharedModelSource } from './assembly/shared-model-source.js';
 import { createHostSchedulerScriptBroker } from './agent/scheduler-script-broker.js';
 import { createHostSessionActivity } from './agent/session-activity.ts';
 import { readClaudeIdleMinutesFrom } from '../../desktop/src/main/maker-host/claudeIdleReleaseSettingsCore.js';
@@ -2126,15 +2130,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         if (!value) throw new Error('Plugin authorization service endpoint is unavailable');
         return value;
       },
-      post: (service, route, body, allowedErrorCodes) => serverApi(route, {
-        method: 'POST', body, timeoutMs: 15_000, redactErrorDetails: true,
-        allowedRedactedErrorCodes: ['FEISHU_OAUTH_FAILED', 'JIRA_OAUTH_FAILED', ...(allowedErrorCodes ?? [])],
-        baseUrl: () => {
-          const value = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global')[service];
-          if (!value) throw new Error('Plugin authorization service endpoint is unavailable');
-          return value;
-        },
-      }),
+      post: createHostPluginAccountPost({ request: serverApi,
+        endpoint: service => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global')[service] }),
       openExternal: async url => { await openSystemBrowser(url); },
     },
     getSession: id => agentGraph?.maker.getSession(id),
@@ -2426,6 +2423,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       onWorktreeChanged: hibernation.onWorktreeChanged,
       llamaCppPreflight: localModels.forGraph(),
       deviceLink: () => deviceLink,
+      sharedModels: {
+        source: sharedModelSource,
+        realm: hostAccountRealm,
+        writable: () => account.authenticated && !isAppSessionBoundaryPending() && !hostWriteRefusal(),
+        held: () => inputQueue.isHeldForDesktop(),
+        holdGeneration: () => inputQueue.profileHoldGeneration(),
+      },
       readProviderGroupBinding: id => hostProviderBindings.readProviderGroupBinding(id),
       isProviderGroupTask,
       appVersion: layout.version,
@@ -3154,7 +3158,11 @@ const inputQueue = createInputQueue({
   retireGoals: () => { hostGoal.retire(); },
   isLearnRevisionIsolated: (id: string) => hostLearn.isRevisionIsolated(id),
   assertLearnRevisionSendAvailable: (id: string) => hostLearn.assertRevisionSendAvailable(id),
-  supportsScheduledDeviceAgent: true,
+  supportsDeviceAgent: true,
+  renewSharedModelTask: (route: ShareTaskRoute, turn: ShareTaskTurnScope) => {
+    if (!agentGraph?.sharedModelTasks) throw new Error('Agent runtime is not ready');
+    return agentGraph.sharedModelTasks.renew(route, turn);
+  },
   isWorktreeProvisioningBlocked: (id: string) => hostWorktreeProvisioning?.isBlocked(id) ?? false,
   resumeInterruptedScheduleRun: (id: string, enqueue: Parameters<typeof hostScheduler.resumeInterruptedScheduleRun>[1]) =>
     hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
@@ -3324,6 +3332,23 @@ eventHub.subscribe((event: { type?: string; sessionId?: unknown }) => {
   }
 });
 const scheduleAgentLocation = createHostScheduleAgentLocation(() => deviceLink);
+const hostAccountRealm = () => account.realm === 'cn' || account.realm === 'global' ? account.realm : null;
+const sharedModelSource = createHostSharedModelSource({
+  serverApi,
+  account: () => account,
+  deviceId: () => currentDeviceId,
+  deviceLink: () => deviceLink,
+  passportId: () => accountUser?.passportId,
+  holdGeneration: () => inputQueue.profileHoldGeneration(),
+  isProfileHeld: () => inputQueue.isHeldForDesktop(),
+  onProfileHold: profileHolds.subscribe,
+  warn: code => hostLog.warn('shared model source degraded', { code }),
+});
+const taskAgentLocation = createHostTaskAgentLocation(scheduleAgentLocation, sharedModelSource.location);
+eventHub.subscribe((event: ShareTaskSessionChange) => {
+  const sessionId = sessionLeavingShare(event);
+  if (sessionId !== null) agentGraph?.sharedModelTasks?.release(sessionId);
+});
 function readPluginSkillProjection(check?: () => void): SharedWiringServices['pluginSkillProjection'] {
   if (isAppSessionBoundaryPending() || !pluginManager) return undefined;
   const ownerScope = activeOwnerScopeKey();
@@ -3651,7 +3676,8 @@ const enqueueUserInput = createUserInputEnqueue({
 
 const runtimeSelection = createHostRuntimeSelection({
   llamaCppPreflight: localModels.preflight,
-  agentLocation: scheduleAgentLocation,
+  agentLocation: taskAgentLocation,
+  describeAgentDevice: agentDeviceId => agentDeviceId === null ? readHostDeviceName() : deviceLink?.getKnownDeviceName(agentDeviceId) ?? null,
   getMaker: () => {
     if (!agentGraph) throw new Error('agent runtime is not ready');
     return agentGraph.maker;
@@ -4144,6 +4170,7 @@ function runtimeCreatePorts(): HostRuntimeSessionCreatePorts {
     isPiSelectionInvalid: harnessBinaries.isPiSelectionInvalid,
     assertProviderExecutionSupported,
     admitLocalRoute: opts => runtimeSelection.admitLocalRoute(opts),
+    prepareDeviceAgentAccess: agentDeviceId => taskAgentLocation.prepareAccess(agentDeviceId),
     ...hostSessionRowPorts(),
   });
 }
@@ -5008,9 +5035,7 @@ const serverDeps = {
   ) => {
     const confirmedContextWindow = readSwitchOptionsConfirmedContextWindow(options);
     const agentDeviceId = readSwitchOptionsAgentDeviceId(options);
-    if (agentDeviceId !== undefined && agentDeviceId !== null) {
-      throwRemoteTargetUnavailable(remoteTargetKindOf({ agentDeviceId }) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
-    }
+    assertCreateRemoteTargetSupported({ agentDeviceId, agentKind: targetAgentKind });
     return runtimeSelection.switchAgent({
       sessionId, targetAgentKind, model, providerId, effort, fastMode,
       ...(confirmedContextWindow !== undefined ? { confirmedContextWindow } : {}),
@@ -5061,13 +5086,13 @@ const serverDeps = {
   }) => {
     guard?.assertCurrent();
     assertCreateRemoteTargetSupported(input);
-    if (agentGraph && agentGraph.maker.listAvailableAgents().length === 0 && !agentGraph.hasEngine('acp')
+    if (agentGraph && !remoteTargetKindOf(input) && agentGraph.maker.listAvailableAgents().length === 0 && !agentGraph.hasEngine('acp')
       && sessionStorage && runtime.state === 'ready') throwHostEngineUnavailable(harnessBinaries.isPiSelectionInvalid());
     if (!agentGraph || !sessionStorage) throw new Error('agent runtime is not ready');
     const allowed: Record<string, true> = {
       id: true, title: true, workingDir: true, model: true, effort: true, permissionMode: true,
       fastMode: true, planModeEnabled: true, agentKind: true, providerId: true, provisional: true,
-      workspaceKind: true, projectDir: true, extraDirs: true, writableDirs: true,
+      workspaceKind: true, projectDir: true, extraDirs: true, writableDirs: true, agentDeviceId: true,
     };
     if (Object.keys(input).some((key) => allowed[key] !== true)) throw new Error('unsupported session field');
     if (typeof input.workingDir === 'string' && input.workingDir.trim()) {
@@ -5399,6 +5424,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     await attempt(() => closingConnections);
     await attempt(() => inputQueue.dispose());
     await attempt(() => (agentGraph?.maker as { shutdown?: () => Promise<void> } | undefined)?.shutdown?.());
+    await attempt(() => agentGraph?.sharedModelTasks?.dispose());
     await attempt(() => inputQueue.drainHistories());
     await attempt(() => agentGraph?.piPackages.close());
     await attempt(() => codexRuntime?.close());
@@ -6711,7 +6737,7 @@ function startDeviceLink(): void {
     ...hook,
     maintenance,
     remotePluginCalls: () => pluginGateway,
-    providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm },
+    providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm, shareSession: () => sharedModelSource.directorySession },
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
     invokeLearn: (channel, args, assertAuthorized) =>
       invokeHostLearnFromDevice(ipcRoute, instanceId, getActiveDataOwnerPushStamp(), channel, args, assertAuthorized),

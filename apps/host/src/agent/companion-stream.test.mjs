@@ -87,13 +87,13 @@ test('backs off after ready until the actor subscription succeeds and pings the 
   const first = await s.ackReady();
   first.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"UNRECOGNIZED"}}');
   const tick = async ms => { t.mock.timers.tick(ms); await setImmediate(); };
-  await tick(561);
+  await tick(374);
   assert.equal(s.sockets.length, 1);
   await tick(1);
   const second = await s.ackReady();
   second.emit('message', '{"type":"subscribed","scope":"actor:human"}');
   second.emit('message', '{"type":"changes","scope":"actor:human","cursor":"1","changes":[{}]}');
-  await tick(1124);
+  await tick(749);
   assert.equal(s.sockets.length, 2, 'ready did not reset the second reconnect');
   await tick(1);
   const healthy = await s.ackReady();
@@ -105,8 +105,8 @@ test('backs off after ready until the actor subscription succeeds and pings the 
   assert.equal(healthy.pings, 2);
   assert.equal(healthy.readyState, healthy.OPEN);
   healthy.terminate();
-  await tick(562);
-  assert.equal(s.sockets.length, 4, 'a valid change batch resets reconnect backoff');
+  await tick(375);
+  assert.equal(s.sockets.length, 4, 'a connection that stayed healthy resets reconnect backoff');
 });
 
 test('hands account preference changes to their users and keeps the stream going', async t => {
@@ -236,7 +236,7 @@ test('recovers from a generic forbidden read and actor scope error', async t => 
   assert.equal(first.readyState, first.OPEN);
   s.setReadError(undefined);
   first.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"FORBIDDEN"}}');
-  t.mock.timers.tick(562);
+  t.mock.timers.tick(375);
   await setImmediate();
   assert.equal(s.sockets.length, 2);
   await s.ackReady();
@@ -893,4 +893,94 @@ test('companion-entry serves the remote create form and creates one buddy per re
 
   held = true;
   await assert.rejects(entry.get(context, { ref, client }), err => err?.code === 'NOT_FOUND');
+});
+
+for (const [randomness, wait] of [[0, 1_000], [0.5, 5_500], [1, 10_000]]) {
+  test(`spreads a chat service restart over one to ten seconds (random ${randomness})`, async t => {
+    const s = stream(t, randomness);
+    await setImmediate();
+    const ws = await s.ackReady();
+    ws.emit('message', '{"type":"subscribed","scope":"actor:human"}');
+    ws.readyState = 0;
+    ws.emit('close', 1012);
+    t.mock.timers.tick(wait - 1); await setImmediate();
+    assert.equal(s.sockets.length, 1);
+    t.mock.timers.tick(1); await setImmediate();
+    assert.equal(s.sockets.length, 2);
+  });
+}
+
+for (const [stableMs, wait] of [[9_999, 1_000], [10_000, 500]]) {
+  test(`resets the reconnect backoff only after ${stableMs === 10_000 ? 'ten stable seconds' : 'more than a short connection'}`, async t => {
+    const s = stream(t, 1);
+    await setImmediate();
+    s.sockets[0].terminate();
+    t.mock.timers.tick(500); await setImmediate();
+    assert.equal(s.sockets.length, 2);
+    const ws = await s.ackReady();
+    ws.emit('message', '{"type":"changes","scope":"actor:human","cursor":"1","changes":[]}');
+    t.mock.timers.tick(stableMs); await setImmediate();
+    ws.terminate();
+    t.mock.timers.tick(wait - 1); await setImmediate();
+    assert.equal(s.sockets.length, 2);
+    t.mock.timers.tick(1); await setImmediate();
+    assert.equal(s.sockets.length, 3);
+  });
+}
+
+test('a long connection that never confirmed its subscription keeps the reconnect backoff', async t => {
+  const s = stream(t, 1);
+  await setImmediate();
+  const ws = await s.ackReady();
+  t.mock.timers.tick(30_000); await setImmediate();
+  ws.emit('pong');
+  t.mock.timers.tick(30_000); await setImmediate();
+  assert.notEqual(ws.readyState, ws.OPEN);
+  t.mock.timers.tick(500); await setImmediate();
+  assert.equal(s.sockets.length, 2);
+  await s.ackReady();
+  t.mock.timers.tick(30_000); await setImmediate();
+  s.sockets[1].emit('pong');
+  t.mock.timers.tick(30_000); await setImmediate();
+  t.mock.timers.tick(999); await setImmediate();
+  assert.equal(s.sockets.length, 2);
+  t.mock.timers.tick(1); await setImmediate();
+  assert.equal(s.sockets.length, 3);
+});
+
+test('a recovered cursor has to confirm its new subscription before the connection counts as healthy', async t => {
+  const s = stream(t, 1);
+  await setImmediate();
+  s.sockets[0].terminate();
+  t.mock.timers.tick(500); await setImmediate();
+  const ws = await s.ackReady();
+  ws.emit('message', '{"type":"subscribed","scope":"actor:human"}');
+  t.mock.timers.tick(20_000); await setImmediate();
+  ws.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"RESET_REQUIRED","details":{"head":"9"}}}');
+  await setImmediate();
+  assert.deepEqual(ws.sent.at(-1), { type: 'subscribe', scope: 'actor:human', after: '9' });
+  t.mock.timers.tick(10_000); await setImmediate();
+  ws.emit('pong');
+  assert.equal(ws.readyState, ws.OPEN);
+  t.mock.timers.tick(30_000); await setImmediate();
+  assert.notEqual(ws.readyState, ws.OPEN, 'an unconfirmed subscription is given up after two pings');
+  t.mock.timers.tick(999); await setImmediate();
+  assert.equal(s.sockets.length, 2);
+  t.mock.timers.tick(1); await setImmediate();
+  assert.equal(s.sockets.length, 3);
+});
+
+test('an account refresh during a service restart wait neither shortens it nor connects twice', async t => {
+  const s = stream(t, 1);
+  await setImmediate();
+  const ws = await s.ackReady();
+  ws.readyState = 0;
+  ws.emit('close', 1012);
+  await s.runtime.authChanged();
+  t.mock.timers.tick(9_999); await setImmediate();
+  assert.equal(s.sockets.length, 1);
+  t.mock.timers.tick(1); await setImmediate();
+  assert.equal(s.sockets.length, 2);
+  t.mock.timers.tick(10_000); await setImmediate();
+  assert.equal(s.sockets.length, 2);
 });
