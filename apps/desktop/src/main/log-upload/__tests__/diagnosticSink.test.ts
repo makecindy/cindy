@@ -154,6 +154,8 @@ describe('diagnosticSink', () => {
       { code: 'RELAY_CLOSED_BY_REMOTE', connection: 'CLOSE_OTHER', stage: 'ONLINE_OVER_300S', transport: 'relay' }],
     ['unlisted cause', { state: 'dropped', layer: 'session', drop: drop({ cause: 'PRIVATE_ALICE' as DeviceLinkDrop['cause'], onlineForMs: 10_000 }) },
       { code: 'RELAY_OTHER', connection: 'CLOSE_LOCAL', stage: 'ONLINE_10S_TO_50S', transport: 'relay' }],
+    ['protocol close', { state: 'dropped', layer: 'uplink', drop: drop({ cause: 'closed-by-remote', closeCode: 4400, encrypted: true }) },
+      { code: 'RELAY_CLOSED_BY_REMOTE', connection: 'CLOSE_4400', stage: 'ONLINE_50S_TO_75S', transport: 'encrypted_uplink' }],
     ['encrypted uplink', { state: 'dropped', layer: 'uplink', drop: drop({ cause: 'replaced', closeCode: 4409, encrypted: true }) },
       { code: 'RELAY_REPLACED', connection: 'CLOSE_4409', stage: 'ONLINE_50S_TO_75S', transport: 'encrypted_uplink' }],
     ['stalled send queue', { state: 'dropped', layer: 'uplink', drop: drop({ cause: 'send-queue-stalled', encrypted: true }) },

@@ -31,6 +31,7 @@ import { LanDiscovery } from '../lan.js';
 import { ChannelEvents, type PeerChannel, type UdpRebindReason } from '../types.js';
 import WebSocket, { WebSocketServer } from 'ws';
 import { once } from 'node:events';
+import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 
 const cleanup: Array<() => Promise<unknown> | void> = [];
@@ -983,6 +984,53 @@ it('keeps the takeover code of a real relay while the outer session stays online
   const drop = uplink.lastRelayDrop();
   expect([f.controller.getStatus(), uplink.relayEstablished()]).toEqual(['online', false]);
   expect(drop).toMatchObject({ closeCode: 4409, localReason: null });
+});
+it('credits a relay handshake to its own connection when an older dial retries at the same time', async () => {
+  const f = await network(false, undefined, true);
+  f.controller.stop();
+  const listen = async () => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    cleanup.push(() => { for (const peer of server.clients) peer.terminate(); server.close(); });
+    await once(server, 'listening');
+    return { server, url: 'ws://127.0.0.1:' + (server.address() as AddressInfo).port };
+  };
+  const refusing = createServer(socket => { socket.once('data', () => socket.end('HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n')); });
+  refusing.listen(0, '127.0.0.1'); await once(refusing, 'listening');
+  cleanup.push(() => { refusing.close(); });
+  const refusingUrl = 'ws://127.0.0.1:' + (refusing.address() as AddressInfo).port;
+  const forwarder = await listen(), silent = await listen();
+  let releaseHello!: () => void, renewed!: WebSocket;
+  const helloHeld = new Promise<void>(resolve => { forwarder.server.on('connection', (device, request) => {
+    renewed = device;
+    const upstream = new WebSocket(f.relay.url.replace(/^http/, 'ws') + request.url, { headers: { authorization: request.headers.authorization! } });
+    device.on('close', () => upstream.terminate());
+    upstream.once('message', (data, binary) => { releaseHello = () => device.send(data, { binary }); resolve(); });
+  }); });
+  const dials: WebSocket[] = [];
+  f.b.transport.createWebSocket = (url, options) => {
+    const target = [url, refusingUrl, forwarder.url + new URL(url).pathname, silent.url][dials.length] ?? silent.url;
+    const ws = new WebSocket(target, options); dials.push(ws); return ws;
+  };
+  let releaseProbe!: () => void;
+  const probed = new Promise<void>(resolve => { f.b.transport.fetch = async (input, init) => {
+    if (!String(input).endsWith('/info')) return fetch(input, init);
+    await new Promise<void>(release => { releaseProbe = release; resolve(); });
+    return new Response('{}', { headers: { date: new Date(Date.now() + 3_600_000).toUTCString() } });
+  }; });
+  const socket = await AgentNetWorkerSocket.open({ workerFile: new URL('../../dist/node-worker.mjs', import.meta.url), client: f.b,
+    userId: f.bootstrap.ownerCertificate.subject, module: f.module, udp: false, bindAddress: '127.0.0.1', lanDiscovery: false });
+  cleanup.push(() => socket.close());
+  await vi.waitFor(() => expect(socket.relayEstablished()).toBe(true));
+  dials[0].terminate();
+  await probed;
+  const renewal = socket.replaceClient(f.b);
+  await helloHeld;
+  releaseProbe();
+  await vi.waitFor(() => expect(dials[3]?.readyState).toBe(WebSocket.OPEN), { timeout: 5_000 });
+  releaseHello();
+  await renewal;
+  renewed.close(4409, 'replaced');
+  await vi.waitFor(() => expect(socket.lastRelayDrop()).toMatchObject({ closeCode: 4409, localReason: null }));
 });
 it('keeps a device id superseded for sharing a transport key known through the worker when it starts without a cache', async () => {
   const f = await network(false, undefined, true);

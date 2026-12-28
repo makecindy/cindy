@@ -62,6 +62,7 @@ export function createDeviceLinkIpcDiagnostics(
   emit: (event: string, fields: Record<string, unknown>, level?: DeviceLinkIpcDiagnosticsLevel) => void,
   onFailure: ((failure: DeviceLinkIpcFailure) => void) | null = recordStructuredSyncFailure,
   observeRelay?: (deviceId: string) => RelayDropObservation | null,
+  noteObservationFailure?: () => void,
 ) {
   const salt = randomBytes(32);
   const buckets = new Map<string, Bucket>();
@@ -166,8 +167,12 @@ export function createDeviceLinkIpcDiagnostics(
     try {
       return observeRelay?.(deviceId) ?? null;
     } catch {
-      if (!relayObservationFailed) safeEmit('relay observation failed', { stage: 'observe-relay-drop' });
+      const repeated = relayObservationFailed;
       relayObservationFailed = true;
+      try {
+        if (!repeated) noteObservationFailure?.();
+      } catch {
+      }
       return null;
     }
   }

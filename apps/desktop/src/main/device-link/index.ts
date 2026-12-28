@@ -668,6 +668,7 @@ function refreshControllerDisplayNamesFromDirectory(generation: number): Promise
 let client: PeerLinks | null = null;
 let identityConflictMonitor: DeviceIdentityConflictMonitor | null = null;
 let compatibilityConnection: (() => DeviceLinkClient | null) | null = null;
+let primaryRelay: RoutedDeviceLinkClient | null = null;
 let stopSharingPolicy: (() => void) | null = null;
 let primaryUsesEncryptedTransport = false;
 let primaryTransportAttempt = 0;
@@ -1002,7 +1003,8 @@ export function isDeviceDataPathAvailable(deviceId: string): boolean {
 
 export function observeRelayDrop(deviceId: string): RelayDropObservation | null {
   if (isDelegatedToLiveDaemon()) return { state: 'delegated' };
-  return observePrimaryRelay(client, deviceId, () => primaryUsesEncryptedTransport ? agentNetUplink() : null);
+  if (!primaryRelay) return { state: 'unavailable' };
+  return observePrimaryRelay(primaryRelay, deviceId, primaryUsesEncryptedTransport ? agentNetUplink() : null);
 }
 
 export function isPeerControlAvailable(deviceId: string): boolean {
@@ -2060,6 +2062,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     if (!onOfficialCrossAccount || !activeSelfHostedRelay()) identityConflictMonitor?.noteReplaced();
   });
   compatibilityConnection = () => routedClient.legacyConnection();
+  primaryRelay = routedClient;
   client = routeSessionPeers(routedClient, sessionLinks, log, {
     legacyForHandoff: compatibilityConnection,
     isHandoffBlocked: (peer) => pendingShareSwitches.has(peer),
@@ -2806,6 +2809,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     setRemoteInvokeBusyChangedListener(null);
     client = null;
     compatibilityConnection = null;
+    primaryRelay = null;
     readPeerBusinessReceivedAgoMs = null;
   });
 

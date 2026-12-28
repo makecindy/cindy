@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
 import { StructuredDiagnosticsReporter } from '@cindy/maker-shared/diagnostic-events';
 import { setStructuredDiagnosticRecorder } from '../../log-upload/diagnosticSink';
+import { isAllowedScope } from '../../log-upload/sourceAllowlist';
 import type { DeviceLinkIpcDeps } from '../ipc';
 import { createDeviceLinkIpcDiagnostics } from '../ipcDiagnostics';
 import { createDeviceUnresponsiveError } from '../responsivenessTracker';
@@ -241,7 +242,8 @@ describe('device-link IPC diagnostics', () => {
     const drop = { cause: 'heartbeat-lost' as const, closeCode: null, onlineForMs: 60_000, encrypted: false, agoMs: 5 };
     const observeRelay = vi.fn(() => ({ state: 'dropped' as const, layer: 'session' as const, drop }));
     const emit = vi.fn();
-    const diagnostics = createDeviceLinkIpcDiagnostics(emit, onFailure, observeRelay);
+    const noteFailure = vi.fn();
+    const diagnostics = createDeviceLinkIpcDiagnostics(emit, onFailure, observeRelay, noteFailure);
     const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>();
     const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
     const observed = diagnostics.forWindow(deps, 1);
@@ -256,17 +258,18 @@ describe('device-link IPC diagnostics', () => {
     diagnostics.flush();
     observeRelay.mockImplementation(() => { throw new Error('client replaced'); });
     invoke.mockRejectedValue(new DeviceLinkError('NOT_CONNECTED', 'relay connection lost'));
-    const marks = () => emit.mock.calls.filter(([event]) => event === 'relay observation failed');
     for (const peer of ['private-peer', 'other-peer']) {
       await expect(observed.invoke(peer, CHANNEL, [])).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
     }
     expect(onFailure).toHaveBeenCalledTimes(4);
     expect(onFailure.mock.calls.at(-1)?.[0]).not.toHaveProperty('relay');
-    expect(marks()).toEqual([['relay observation failed', { stage: 'observe-relay-drop' }]]);
+    expect(noteFailure.mock.calls).toEqual([[]]);
     diagnostics.flush();
+    noteFailure.mockImplementation(() => { throw new Error('log unavailable'); });
     await expect(observed.invoke('private-peer', CHANNEL, [])).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
-    expect(marks()).toHaveLength(2);
-    expect(JSON.stringify(emit.mock.calls)).not.toContain('client replaced');
+    expect(noteFailure).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify([emit.mock.calls, onFailure.mock.calls])).not.toMatch(/client replaced|observ/);
+    expect(isAllowedScope('device-link:ipc')).toBe(false);
     diagnostics.flush();
   });
 

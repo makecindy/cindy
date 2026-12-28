@@ -9,7 +9,7 @@ import { createAgentNetRtcBridge } from './webrtcBridge.js';
 
 if (!parentPort) throw new Error('AGENT_NET_WORKER_PORT_REQUIRED');
 const port = parentPort, send = (value: unknown) => port.postMessage(value);
-const network = new Map<number, NetworkSocket>(); let sequence = 0, latestNetworkSocket = 0;
+const network = new Map<number, NetworkSocket>(); let sequence = 0, lastMessageSocket = 0;
 const http = new Map<number, { resolve(value: Response): void; reject(error: Error): void }>();
 const hostFetch: typeof fetch = (input, init) => new Promise((resolve, reject) => {
   if (typeof input !== 'string' || (init?.body !== undefined && typeof init.body !== 'string')) {
@@ -42,7 +42,7 @@ class NetworkSocket extends EventEmitter {
   readyState: number = WebSocket.CONNECTING;
   bufferedAmount = 0;
   constructor(url: string, headers: unknown, grant?: Pick<Delegation, 'id' | 'expiresAt'>) {
-    super(); network.set(this.id, this); latestNetworkSocket = this.id; send({ type: 'ws-open', id: this.id, url, headers, grant });
+    super(); network.set(this.id, this); send({ type: 'ws-open', id: this.id, url, headers, grant });
   }
   send(data: unknown) { if (this.readyState === WebSocket.OPEN) send({ type: 'ws-send', id: this.id, data }); }
   close(code = 1000, reason = '') {
@@ -112,7 +112,7 @@ port.on('message', (message) => {
     const ws = network.get(message.id); if (!ws) return;
     if (message.event === 'upgrade') ws.emit('upgrade', { headers: typeof message.date === 'string' ? { date: message.date } : {} });
     if (message.event === 'open') { ws.readyState = WebSocket.OPEN; ws.emit('open'); }
-    if (message.event === 'message') ws.emit('message', Buffer.from(message.value), message.binary);
+    if (message.event === 'message') { lastMessageSocket = ws.id; ws.emit('message', Buffer.from(message.value), message.binary); }
     if (message.event === 'error') ws.emit('error', new Error('AGENT_NET_NETWORK_ERROR'));
     if (message.event === 'unexpected-response') ws.emit('unexpected-response', {}, {
       statusCode: message.value,
@@ -145,7 +145,7 @@ port.on('message', (message) => {
       onDelegations(delegations) { send({ type: 'delegations', delegations }); },
       onPathChanged(id, path) { ids.add(id); send({ type: 'path', id, path }); snapshot(); },
       onPeerDial(id, report) { send({ type: 'peer-dial', id, report }); },
-      onRelayConnected() { send({ type: 'relay-connected', id: latestNetworkSocket }); },
+      onRelayConnected() { send({ type: 'relay-connected', id: lastMessageSocket }); },
       onRelayReplaced() { if (message.reportRelayReplacements) send({ type: 'relay-replaced' }); },
       onRelayClosed(closeCode, serverReason, localReason, grant) { send({ type: 'relay-closed', code: closeCode, serverReason, localReason, grant }); },
       onUdpRebound(reason) { send({ type: 'udp-rebound', reason }); },

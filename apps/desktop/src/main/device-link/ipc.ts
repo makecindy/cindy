@@ -2268,6 +2268,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     level === 'debug' ? diagnosticsLog.debug(event, fields) : diagnosticsLog.info(event, fields),
     undefined,
     deps.observeRelayDrop,
+    () => log.warn('relay observation failed stage=observe-relay-drop'),
   );
   onQuit('device-link-ipc-diagnostics', diagnostics.flush, 'sync');
   const deviceCodes = new LocalDeviceCodeSessions();
