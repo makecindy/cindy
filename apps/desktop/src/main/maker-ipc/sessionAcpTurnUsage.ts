@@ -5,6 +5,7 @@ import { pluginTokenAttribution } from '../product-token-usage/pluginAttribution
 import { recordSessionTurnTokens } from '../sessionSpendBroadcaster.js';
 import { recordSchedulerTurnCost, recordTurnUsageOnMessage } from '../turnCostBroadcaster.js';
 import { recordSubscriptionCapacityTurn } from '../usage/subscriptionCapacityRuntime.js';
+import { getGatewayModelPricingForModel } from '../usage/modelPricing.js';
 import { rebroadcastTodaySpend, recordModelTurnUsage } from '../usageBroadcaster.js';
 import { bindTurnUsagePorts } from './turnUsagePorts.js';
 import { recordSessionAcpTurnUsage as recordUsage } from './sessionAcpTurnUsageCore.js';
@@ -16,6 +17,7 @@ bindTurnUsagePorts({
   recordSchedulerTurnCost: (...args) => recordSchedulerTurnCost(...args),
   recordTurnUsageOnMessage: (...args) => recordTurnUsageOnMessage(...args),
   recordSubscriptionCapacityTurn: (...args) => recordSubscriptionCapacityTurn(...args),
+  getGatewayModelPricingForModel: (...args) => getGatewayModelPricingForModel(...args),
 });
 
 export function recordSessionAcpTurnUsage(

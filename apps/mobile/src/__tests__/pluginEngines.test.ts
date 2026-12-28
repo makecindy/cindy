@@ -1209,6 +1209,36 @@ it('preserves google-generative-ai hostModelRouting on hybrid Antigravity engine
 });
 
 
+it('matches Cindy AI host routing on mobile while other built-in providers stay closed', () => {
+  const [engine] = normalizePluginEngines([{
+    ...desktopView,
+    models: [],
+    hostModelRouting: {
+      protocols: ['openai-responses', 'openai-chat', 'anthropic-messages', 'google-generative-ai'],
+      providers: ['xd'],
+    },
+    hostModelRoutingDeclared: true,
+  }]);
+  expect(matchingHostRoutedPluginHarnesses(
+    [engine!],
+    {
+      providerId: 'xd',
+      capabilities: {
+        codex: { outboundApi: 'openai-responses' },
+        pi: { outboundApi: 'google-generative-ai' },
+      },
+    },
+    null,
+    { source: 'builtin', auth: { method: 'managed' } },
+  )).toEqual([engine]);
+  expect(matchingHostRoutedPluginHarnesses(
+    [engine!],
+    { providerId: 'openai', capabilities: { codex: { outboundApi: 'openai-responses' } } },
+    null,
+    { source: 'builtin', auth: { method: 'oauth', native: 'codex' } },
+  )).toEqual([]);
+});
+
 describe('enterprise BYOK model choices from the task computer', () => {
   const providerId = 'byok-fixture';
   const routeProviderId = 'acp-plugin:mock-engine:droid@byok-fixture';

@@ -385,6 +385,61 @@ describe('plugin engines with the settings from Settings → Model providers', (
     ]);
   });
 
+  it('advertises Cindy AI host routes only for engines that allowlist xd', () => {
+    const engine: PluginEngineView = {
+      key: 'dsh-acp:dsh',
+      providerId: 'acp-plugin:dsh-acp:dsh',
+      ghostId: 'dsh-acp',
+      harnessId: 'dsh',
+      name: 'DeepSeek Harness',
+      availability: { state: 'available' },
+      models: [],
+      permissionModes: [],
+      defaultPermissionMode: 'default',
+      hostModelRouting: {
+        protocols: ['openai-responses', 'anthropic-messages'],
+        providers: ['xd'],
+      },
+      hostModelRoutingDeclared: true,
+    };
+    const provider = {
+      id: 'xd',
+      name: 'Cindy AI',
+      source: 'builtin',
+      connected: true,
+      auth: { method: 'managed' },
+      agents: ['claude-code', 'codex'],
+      routing: {
+        'claude-code': { upstream: 'https://xd-gateway.invalid', authStrategy: 'gateway-key' },
+        codex: { upstream: 'https://xd-gateway.invalid/v1', authStrategy: 'gateway-key' },
+      },
+      models: {
+        codex: [{
+          id: 'gpt-5.4', name: 'GPT-5.4', status: 'active', mode: 'chat', defaultEnabled: true,
+          contextWindow: 128_000, efforts: ['medium', 'high'], defaultEffort: 'high',
+        }],
+        'claude-code': [{
+          id: 'claude-sonnet-4-6', name: 'Claude Sonnet', status: 'active', mode: 'chat', defaultEnabled: true,
+          contextWindow: 200_000, efforts: ['low', 'high'], defaultEffort: 'high',
+        }],
+        pi: [],
+      },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    expect(pluginEngineDescriptors([engine], { providers: [provider] })).toEqual([{
+      providerId: 'acp-plugin:dsh-acp:dsh@xd',
+      name: 'DeepSeek Harness',
+      available: true,
+      models: expect.arrayContaining([
+        expect.objectContaining({ id: 'gpt-5.4', label: 'GPT-5.4', efforts: ['medium', 'high'], defaultEffort: 'high' }),
+        expect.objectContaining({ id: 'claude-sonnet-4-6', label: 'Claude Sonnet' }),
+      ]),
+    }]);
+    expect(pluginEngineDescriptors([{
+      ...engine,
+      hostModelRouting: { protocols: ['openai-responses', 'anthropic-messages'], providers: ['xai'] },
+    }], { providers: [provider] })).toEqual([]);
+  });
+
   it('keeps the default unavailable when all listed models are turned off', async () => {
     const ipc = register([dsh({ hostModelRouting: { protocols: ['openai-responses'] }, hostModelRoutingDeclared: true })]);
     await ipc.set({ key: KEY, models: { ids: ['deepseek-v4', 'deepseek-lite'], disabled: true } });

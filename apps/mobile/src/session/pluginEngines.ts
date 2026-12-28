@@ -145,11 +145,25 @@ export function isPureHostRoutedPluginEngine(
   return Boolean(engine.hostModelRouting?.protocols.length || engine.hostModelRoutingDeclared);
 }
 
+type HostModelProviderIdentity = {
+  id?: string;
+  source?: string;
+  auth?: { method?: string; native?: string | null };
+};
+
+export function isCindyAiHostProvider(providerId: string, provider?: HostModelProviderIdentity | null): boolean {
+  const id = provider?.id ?? providerId;
+  if (id !== 'xd') return false;
+  if (!provider) return false;
+  return provider.source === 'builtin' && provider.auth?.method === 'managed';
+}
+
 export function isSupportedHostModelProxyProvider(
   providerId: string,
-  provider?: { source?: string; auth?: { native?: string | null } } | null,
+  provider?: HostModelProviderIdentity | null,
 ): boolean {
   if (provider) {
+    if ((provider.id ?? providerId) === 'xd') return isCindyAiHostProvider(providerId, provider);
     if (provider.auth?.native === 'xai') return true;
     if (provider.source === 'user' && !provider.auth?.native) return true;
     return false;
@@ -171,7 +185,7 @@ export function matchingHostRoutedPluginHarnesses<
     capabilities: Partial<Record<string, { outboundApi?: string | null; nativeApi?: string | null }>>;
   },
   deviceId?: string | null,
-  provider?: { source?: string; auth?: { native?: string | null } } | null,
+  provider?: HostModelProviderIdentity | null,
 ): T[] {
   if (deviceId != null) return [];
   if (!isSupportedHostModelProxyProvider(entry.providerId, provider)) return [];

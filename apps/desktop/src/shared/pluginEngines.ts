@@ -277,16 +277,23 @@ export function isPluginEngineSelectable(
   return engine.availability.state !== 'unavailable' && engine.suspended !== true;
 }
 
-function hasHostModelRouting(engine: Pick<PluginEngineView, 'hostModelRouting'>): boolean {
-  return Boolean(engine.hostModelRouting?.protocols.length);
-}
-
 const BYOK_HOST_PROVIDER_CATEGORY = 'byok';
 
-type HostModelProviderIdentity = { auth?: { native?: string | null } };
+type HostModelProviderIdentity = {
+  id?: string;
+  source?: string;
+  auth?: { method?: string; native?: string | null };
+};
 
 export function isHostModelXaiSubscription(providerId: string, provider?: HostModelProviderIdentity | null): boolean {
   return provider ? provider.auth?.native === 'xai' : hasXaiHostProviderId(providerId);
+}
+
+export function isCindyAiHostProvider(providerId: string, provider?: HostModelProviderIdentity | null): boolean {
+  const id = provider?.id ?? providerId;
+  if (id !== 'xd') return false;
+  if (!provider) return false;
+  return provider.source === 'builtin' && provider.auth?.method === 'managed';
 }
 
 function hasXaiHostProviderId(id: string): boolean {
@@ -328,8 +335,10 @@ export function supportsPluginEngineHostProvider(
       && matchesHostModelProviderAllowlist(routing.providers, hostProviderId, { enterpriseByok: true });
   }
   if (isXaiSubscription(hostProviderId) && !routing?.protocols.includes('openai-responses')) return false;
-  return !!routing?.protocols.length && (!routing.providers?.includes(BYOK_HOST_PROVIDER_CATEGORY)
-    || matchesHostModelProviderAllowlist(routing.providers, hostProviderId, { xai: () => isXaiSubscription(hostProviderId) }));
+  return !!routing?.protocols.length
+    && matchesHostModelProviderAllowlist(routing.providers, hostProviderId, {
+      xai: () => isXaiSubscription(hostProviderId),
+    });
 }
 
 export function supportsPluginEngineHostModel(
@@ -365,9 +374,10 @@ export function isByokRelayOnlyPluginEngine(
 
 export function isSupportedHostModelProxyProvider(
   providerId: string,
-  provider?: { source?: string; auth?: { native?: string | null } } | null,
+  provider?: HostModelProviderIdentity | null,
 ): boolean {
   if (provider) {
+    if ((provider.id ?? providerId) === 'xd') return isCindyAiHostProvider(providerId, provider);
     if (provider.auth?.native === 'xai') return true;
     if (provider.source === 'user' && !provider.auth?.native) return true;
     return false;
@@ -393,7 +403,7 @@ export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngi
     capabilities: Partial<Record<string, { outboundApi?: string | null; nativeApi?: string | null; wireModelId?: string | null }>>;
   },
   deviceId?: string | null,
-  provider?: { source?: string; auth?: { native?: string | null }; byokPluginBindingInvalid?: true; byokPluginModels?: readonly { id: string; byokPluginEngine?: { wireProtocol: string } }[] } | null,
+  provider?: (HostModelProviderIdentity & { byokPluginBindingInvalid?: true; byokPluginModels?: readonly { id: string; byokPluginEngine?: { wireProtocol: string } }[] }) | null,
 ): T[] {
   if (deviceId != null) return [];
   const isByok = entry.providerId.startsWith('byok-');

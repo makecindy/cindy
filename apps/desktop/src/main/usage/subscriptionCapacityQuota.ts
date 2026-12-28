@@ -119,7 +119,7 @@ function capacityTurnFamily(
   if (agentKind === 'acp' && !(id && parsePluginEngineProviderId(id))) return null;
   if (id) {
     const pluginRef = parsePluginEngineProviderId(id);
-    if (pluginRef) return `plugin:${pluginRef.engineKey}`;
+    if (pluginRef) return pluginRef.hostProviderId === 'xd' ? null : `plugin:${pluginRef.engineKey}`;
     if (isXaiSubscriptionProviderId(id)) return 'xai';
     if (isClaudeSubscriptionProviderId(id)) return 'claude';
     const poolRef = resolveSubscriptionPoolProvider(id);
@@ -416,7 +416,7 @@ export function resolveCapacityTurnAccount(route: CapacityTurnRoute): CapacityTu
 
   const pluginRef = providerId ? parsePluginEngineProviderId(providerId) : null;
   if (pluginRef) {
-    if (isProviderApi) return undefined;
+    if (isProviderApi || route.billingRoute === 'cindy') return undefined;
     const accountId = resolveLocalPluginAccountId(pluginRef, sessionId);
     return accountId
       ? {

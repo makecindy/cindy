@@ -6,15 +6,18 @@ import {
   appendProviderRequestPath,
   buildUserProvider,
   isLegacyMiniMaxPlanSeed,
+  isModelSelectableForNewRoute,
   miniMaxPlanModelMetadata,
+  modelProtocolComparison,
   providerBaseUrlForApi,
   storedCustomProviderId,
   type CatalogModel,
   type CustomProviderConfig,
+  type Provider,
 } from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
 import { GHOST_HARNESS_MODEL_PROTOCOLS, type GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
-import { matchesHostModelProviderAllowlist, stripXaiSubscriptionModelPrefix } from '../../shared/pluginEngines.js';
+import { isCindyAiHostProvider, matchesHostModelProviderAllowlist, stripXaiSubscriptionModelPrefix } from '../../shared/pluginEngines.js';
 import { getActiveCatalog, getBaseOfficialCatalog, getPublishedProviderPresets } from './active-catalog.js';
 import { resolveCopilotAccountUrl, withCopilotInferenceHeaders } from './copilot-account-url.js';
 import { lunaChatToolPayload } from './pi-provider-transport.js';
@@ -682,6 +685,10 @@ export interface HostModelRouteResolverDeps {
   readCustomProviderKey(providerId: string, agent: AgentKind): string | undefined;
   readCustomProviderHeaders?(providerId: string, agent: AgentKind): Record<string, string> | undefined;
   readGenericOAuthToken?(providerId: string): Promise<string | undefined>;
+  canUseCindyGateway?(): boolean;
+  getCindyGatewayEndpoint?(): string;
+  readCindyGatewayKey?(): string | null | undefined;
+  reportCindyGatewayKeyRejected?(key: string): void;
   assertOwnerBoundary?: () => void;
 }
 
@@ -716,6 +723,39 @@ function resolvePiNativeGeminiTarget(
     baseUrl,
     ...(requestPath ? { requestPath } : {}),
   };
+}
+
+function resolveXdGatewayTarget(
+  provider: Provider,
+  modelId: string,
+  supportedProtocols: readonly GhostHarnessModelProtocol[],
+): { agent: AgentKind; protocol: GhostHarnessModelProtocol; model: CatalogModel; upstreamModelId: string } | null {
+  const stripPrefix = (value: string) => {
+    const trimmed = value.trim();
+    return trimmed.startsWith('xd/') ? trimmed.slice('xd/'.length) : trimmed;
+  };
+  const trimmedModel = modelId.trim();
+  const strippedModel = stripPrefix(trimmedModel);
+  for (const agent of RUNTIME_PREFERENCE) {
+    if (provider.routing?.[agent]?.disabled) continue;
+    const entry = (provider.models[agent] ?? []).find((item) =>
+      item.id === trimmedModel || item.id === strippedModel || stripPrefix(item.id) === strippedModel,
+    );
+    if (!entry || !isModelSelectableForNewRoute(entry, { userProvider: false })) continue;
+    const rawProtocol = modelProtocolComparison(provider, { [agent]: entry }).forAgent(agent)?.outbound
+      ?? provider.routing?.[agent]?.wireProtocol
+      ?? (agent === 'codex' ? 'openai-responses' : agent === 'claude-code' ? 'anthropic-messages' : null);
+    const protocol = rawProtocol === 'openai-completions' ? 'openai-chat' : rawProtocol;
+    if (!protocol || !(GHOST_HARNESS_MODEL_PROTOCOLS as readonly string[]).includes(protocol)) continue;
+    if (!(supportedProtocols as readonly string[]).includes(protocol)) continue;
+    return {
+      agent,
+      protocol: protocol as GhostHarnessModelProtocol,
+      model: entry,
+      upstreamModelId: entry.id,
+    };
+  }
+  return null;
 }
 
 function resolveCustomRuntimeTarget(
@@ -821,6 +861,82 @@ export async function resolveHostModelProxyRoute(
   const trimmedModel = modelId.trim();
   if (!trimmedModel) {
     throw new Error('A model id is required to start a host-routed plugin harness task');
+  }
+
+  if (hostProviderId === 'xd') {
+    const readGateway = () => {
+      deps.assertOwnerBoundary?.();
+      if (!deps.canUseCindyGateway?.()) return null;
+      const endpoint = (deps.getCindyGatewayEndpoint?.() ?? '').trim().replace(/\/+$/, '');
+      const key = deps.readCindyGatewayKey?.()?.trim() ?? '';
+      return endpoint && key ? { endpoint, key } : null;
+    };
+    const initialGateway = readGateway();
+    if (!initialGateway) {
+      throw new Error('Cindy AI is not available for plugin harness routing');
+    }
+    const provider = getActiveCatalog().providers.find((item) => item.id === 'xd');
+    if (!provider || !isCindyAiHostProvider(provider.id, provider)) {
+      throw new Error('Cindy AI model catalog is not available for plugin harness routing');
+    }
+    const target = resolveXdGatewayTarget(provider, trimmedModel, supportedProtocols);
+    if (!target) {
+      throw new Error(`Cindy AI has no endpoint compatible with this harness (${supportedProtocols.join(', ')})`);
+    }
+    const readCindyCoherent = () => {
+      deps.assertOwnerBoundary?.();
+      if (!deps.canUseCindyGateway?.()) {
+        throw new ProxyAuthorizationError('Cindy AI is not available for this account', {
+          status: 403,
+          revokeProxy: true,
+        });
+      }
+      const endpoint = (deps.getCindyGatewayEndpoint?.() ?? '').trim().replace(/\/+$/, '');
+      if (endpoint !== initialGateway.endpoint) {
+        throw new ProxyAuthorizationError('Cindy AI endpoint changed; start a new turn', {
+          status: 403,
+          revokeProxy: true,
+        });
+      }
+      const key = deps.readCindyGatewayKey?.()?.trim() ?? '';
+      if (!key) {
+        throw new ProxyAuthorizationError('Cindy AI credentials are no longer available', {
+          status: 403,
+          revokeProxy: true,
+        });
+      }
+      return { endpoint, key };
+    };
+    const assertCindyCoherent = (): void => {
+      readCindyCoherent();
+    };
+    const upstreamBaseUrl = target.protocol === 'openai-responses' || target.protocol === 'openai-chat'
+      ? `${initialGateway.endpoint}/v1`
+      : initialGateway.endpoint;
+    return {
+      providerId: hostProviderId,
+      protocol: target.protocol,
+      upstreamBaseUrl,
+      upstreamModelId: target.upstreamModelId,
+      ...hostModelProxyLimits(target.model),
+      assertAuthorized: assertCindyCoherent,
+      resolveUpstreamHeaders: async () => {
+        const { key } = readCindyCoherent();
+        const headers: Record<string, string> = { authorization: `Bearer ${key}` };
+        if (target.protocol === 'anthropic-messages') headers['x-api-key'] = key;
+        return headers;
+      },
+      onUpstreamError: deps.reportCindyGatewayKeyRejected
+        ? (info) => {
+            if (info.status !== 401) return;
+            const authorization = info.requestHeaders.authorization;
+            const usedKey = authorization?.startsWith('Bearer ')
+              ? authorization.slice('Bearer '.length).trim()
+              : info.requestHeaders['x-api-key']?.trim();
+            if (usedKey) deps.reportCindyGatewayKeyRejected!(usedKey);
+          }
+        : undefined,
+    };
   }
 
   if (deps.isXaiSubscriptionProviderId(hostProviderId)) {

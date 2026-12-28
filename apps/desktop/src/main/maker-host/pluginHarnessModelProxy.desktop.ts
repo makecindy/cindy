@@ -1,5 +1,9 @@
 import { openDesktopByokModelRelay } from './byokModelRelay.desktop.js';
+import { getAppCapabilities } from '../appCapabilities.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js';
+import { reportCindyGatewayKeyRejected } from '../model-access/gatewayKeyRejection.js';
+import { readClaudeApiKey } from './auth-adapters.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import { ensurePluginEngineAccountDir, pluginEngineManagedModelProfileDir } from '../plugin-engine-accounts/paths.js';
 import { readCustomProviderHeaders, readCustomProviderKey } from '../secrets/providerSecretStore.js';
@@ -23,6 +27,10 @@ const openDesktopProxy = createPluginHarnessModelProxyOpener({
   getOwnerScope: activeOwnerScopeKey,
   isBoundaryPending: isAppSessionBoundaryPending,
   routeDeps: {
+    canUseCindyGateway: () => getAppCapabilities().canUseCindyGateway,
+    getCindyGatewayEndpoint: () => effectiveXdGatewayBaseUrl(),
+    readCindyGatewayKey: () => readClaudeApiKey(),
+    reportCindyGatewayKeyRejected: (key) => reportCindyGatewayKeyRejected(key),
     isXaiSubscriptionProviderId,
     hasGrokOAuthLogin,
     getGrokAccessToken,

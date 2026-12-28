@@ -10,7 +10,7 @@ import {
   pluginEngineKeyFromProviderId,
 } from '../../../shared/pluginEngines.js';
 import { parsePluginEngineProviderId } from '../../plugin-engine-accounts/ids.js';
-import { getBaseOfficialCatalog, setActiveCatalog } from '../active-catalog.js';
+import { getBaseOfficialCatalog, setActiveCatalog, setXdGatewayModels } from '../active-catalog.js';
 import {
   createPluginHarnessModelProxyOpener,
   openPluginHarnessModelProxy,
@@ -641,6 +641,170 @@ describe('pluginHarnessModelProxy', () => {
       authorization: 'Bearer sk-anth-1',
       'anthropic-version': '2023-06-01',
     });
+  });
+
+  it('resolves Cindy AI (xd) models per protocol, injects live gateway keys, and reports rejected keys', async () => {
+    const previous = getBaseOfficialCatalog();
+    setActiveCatalog(BUNDLED_CATALOG);
+    setXdGatewayModels([
+      {
+        id: 'fixture-claude',
+        name: 'Fixture Claude',
+        agents: ['claude-code'],
+        mode: 'chat',
+        contextWindow: 128_000,
+        maxOutputTokens: 8192,
+        defaultEnabled: true,
+      },
+      {
+        id: 'fixture-gpt',
+        name: 'Fixture GPT',
+        agents: ['codex'],
+        mode: 'chat',
+        contextWindow: 128_000,
+        defaultEnabled: true,
+      },
+      {
+        id: 'fixture-chat',
+        name: 'Fixture Chat',
+        agents: ['pi'],
+        perAgent: { pi: { wireProtocol: 'openai-completions' } },
+        mode: 'chat',
+        contextWindow: 128_000,
+        defaultEnabled: true,
+      },
+      {
+        id: 'fixture-gemini',
+        name: 'Fixture Gemini',
+        agents: ['pi'],
+        perAgent: { pi: { wireProtocol: 'google-generative-ai' } },
+        mode: 'chat',
+        contextWindow: 128_000,
+        defaultEnabled: true,
+      },
+    ], { authoritative: true });
+
+    let allowed = true;
+    let endpoint = 'https://cindy.example.test/';
+    let key = 'cindy-key-1';
+    const rejected = vi.fn();
+    const deps = {
+      isXaiSubscriptionProviderId: () => false,
+      hasGrokOAuthLogin: () => false,
+      getGrokAccessToken: async () => '',
+      getCustomProvider: async () => null,
+      readCustomProviderKey: () => undefined,
+      canUseCindyGateway: () => allowed,
+      getCindyGatewayEndpoint: () => endpoint,
+      readCindyGatewayKey: () => key,
+      reportCindyGatewayKeyRejected: rejected,
+    };
+
+    try {
+      const claudeRoute = await resolveHostModelProxyRoute({
+        hostProviderId: 'xd', modelId: 'fixture-claude', supportedProtocols: ['anthropic-messages'],
+      }, deps);
+      expect(claudeRoute).toMatchObject({
+        providerId: 'xd',
+        protocol: 'anthropic-messages',
+        upstreamBaseUrl: 'https://cindy.example.test',
+        upstreamModelId: 'fixture-claude',
+        contextWindow: 128_000,
+        maxOutputTokens: 8192,
+      });
+      expect(await claudeRoute.resolveUpstreamHeaders()).toEqual({
+        'x-api-key': 'cindy-key-1',
+        authorization: 'Bearer cindy-key-1',
+      });
+      key = 'cindy-key-2';
+      expect((await claudeRoute.resolveUpstreamHeaders()).authorization).toBe('Bearer cindy-key-2');
+      key = 'cindy-key-1';
+
+      const codexRoute = await resolveHostModelProxyRoute({
+        hostProviderId: 'xd', modelId: 'xd/fixture-gpt', supportedProtocols: ['openai-responses'],
+      }, deps);
+      expect(codexRoute).toMatchObject({
+        providerId: 'xd',
+        protocol: 'openai-responses',
+        upstreamBaseUrl: 'https://cindy.example.test/v1',
+        upstreamModelId: 'fixture-gpt',
+      });
+      expect(await codexRoute.resolveUpstreamHeaders()).toEqual({ authorization: 'Bearer cindy-key-1' });
+
+      const chatRoute = await resolveHostModelProxyRoute({
+        hostProviderId: 'xd', modelId: 'fixture-chat', supportedProtocols: ['openai-chat'],
+      }, deps);
+      expect(chatRoute).toMatchObject({
+        protocol: 'openai-chat',
+        upstreamBaseUrl: 'https://cindy.example.test/v1',
+        upstreamModelId: 'fixture-chat',
+      });
+      expect(await chatRoute.resolveUpstreamHeaders()).toEqual({ authorization: 'Bearer cindy-key-1' });
+
+      const geminiRoute = await resolveHostModelProxyRoute({
+        hostProviderId: 'xd', modelId: 'fixture-gemini', supportedProtocols: ['google-generative-ai'],
+      }, deps);
+      expect(geminiRoute).toMatchObject({
+        protocol: 'google-generative-ai',
+        upstreamBaseUrl: 'https://cindy.example.test',
+        upstreamModelId: 'fixture-gemini',
+      });
+      expect(await geminiRoute.resolveUpstreamHeaders()).toEqual({ authorization: 'Bearer cindy-key-1' });
+
+      await expect(resolveHostModelProxyRoute({
+        hostProviderId: 'xd', modelId: 'fixture-gpt', supportedProtocols: ['anthropic-messages'],
+      }, deps)).rejects.toThrow(/compatible/i);
+      await expect(resolveHostModelProxyRoute({
+        hostProviderId: 'xd', modelId: 'missing-model', supportedProtocols: ['openai-responses'],
+      }, deps)).rejects.toThrow(/compatible/i);
+
+      allowed = false;
+      await expect(resolveHostModelProxyRoute({
+        hostProviderId: 'xd', modelId: 'fixture-gpt', supportedProtocols: ['openai-responses'],
+      }, deps)).rejects.toThrow(/not available/i);
+      allowed = true;
+      key = '';
+      await expect(resolveHostModelProxyRoute({
+        hostProviderId: 'xd', modelId: 'fixture-gpt', supportedProtocols: ['openai-responses'],
+      }, deps)).rejects.toThrow(/not available/i);
+      key = 'cindy-key-1';
+
+      const forwarded: Array<{ url: string; headers: Record<string, string> }> = [];
+      const outboundFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        forwarded.push({ url: String(input), headers });
+        return forwarded.length === 1
+          ? new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } })
+          : new Response('{"error":"invalid key"}', { status: 401, headers: { 'content-type': 'application/json' } });
+      });
+      const proxy = await openPluginHarnessModelProxy(codexRoute, { outboundFetch });
+      try {
+        const send = () => fetch(`${proxy.url}/responses`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${proxy.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ model: 'other', input: [] }),
+        });
+        expect((await send()).status).toBe(200);
+        expect(forwarded[0]).toEqual({
+          url: 'https://cindy.example.test/v1/responses',
+          headers: expect.objectContaining({
+            authorization: 'Bearer cindy-key-1',
+            'content-type': 'application/json',
+          }),
+        });
+        expect(await (await send()).text()).toContain('invalid key');
+        expect(rejected).toHaveBeenCalledExactlyOnceWith('cindy-key-1');
+
+        endpoint = 'https://other.example.test';
+        expect((await send()).status).toBe(403);
+        expect(outboundFetch).toHaveBeenCalledTimes(2);
+      } finally {
+        await proxy.close();
+      }
+    } finally {
+      setXdGatewayModels([]);
+      setActiveCatalog(previous);
+    }
   });
 
   it('preserves custom provider model namespaces and resolves per-model route / Pi api overrides', async () => {
