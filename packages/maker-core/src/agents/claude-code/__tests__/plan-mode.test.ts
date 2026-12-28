@@ -2242,3 +2242,84 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 });
+
+describe('permission changes around a one-shot plan turn', () => {
+  it.each(['bypassPermissions', 'acceptEdits'] as const)(
+    'tightens the running %s turn to Ask at once while Plan is only armed for the next message',
+    async (mode) => {
+      const { handle, fakeQuery, queryOptions } = await startPlanSession(false, {}, mode);
+      let requested = 0;
+      handle.setInteractionResolver(() => {
+        requested += 1;
+        return new Promise<InteractionDecision>(() => {});
+      });
+      await handle.send({ type: 'user', content: 'Apply the change.' });
+      await handle.setPlanMode!(true);
+      const pending = mode === 'acceptEdits'
+        ? queryOptions.canUseTool!('Bash', { command: 'npm run deploy' }, { toolUseID: 'pending-bash' })
+        : null;
+      if (pending) await vi.waitFor(() => expect(requested).toBe(1));
+
+      await handle.setPermissionMode!('ask');
+      expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['default']]);
+      if (pending) expect(await pending).toMatchObject({ behavior: 'deny' });
+      expect(handle.getPlanMode?.()).toBe(true);
+
+      await handle.send({ type: 'user', content: 'Plan the next step.' });
+      expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['default'], ['plan']]);
+      expect(handle.getPlanMode?.()).toBe(false);
+      await handle.setPermissionMode!('acceptEdits');
+      expect(fakeQuery.setPermissionMode).toHaveBeenCalledTimes(2);
+      await handle.close();
+    },
+  );
+
+  it('widens the running turn at once while Plan is only armed for the next message', async () => {
+    const { handle, fakeQuery } = await startPlanSession(false, {}, 'ask');
+    await handle.send({ type: 'user', content: 'Apply the change.' });
+    await handle.setPlanMode!(true);
+    await handle.setPermissionMode!('bypassPermissions');
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['bypassPermissions']]);
+    await handle.close();
+  });
+
+  it('holds a permission change until an active plan is approved, then applies the latest one', async () => {
+    const { handle, fakeQuery, queryOptions } = await startPlanSession(true, {}, 'bypassPermissions');
+    handle.setInteractionResolver(async () => ({ kind: 'plan_review', behavior: 'allow' }));
+    await handle.send({ type: 'user', content: 'Plan the change.' });
+    await handle.setPermissionMode!('acceptEdits');
+    await handle.setPermissionMode!('ask');
+    expect(fakeQuery.setPermissionMode).not.toHaveBeenCalled();
+    await queryOptions.canUseTool!('ExitPlanMode', { plan: 'Apply it.' }, { toolUseID: 'approve' });
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['default']]);
+    await handle.close();
+  });
+
+  it('keeps every tool call reviewable when the plan switch failed and the permission changes', async () => {
+    const { handle, fakeQuery } = await startPlanSession(false, {}, 'bypassPermissions');
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('plan switch rejected'));
+    await handle.send({ type: 'user', content: 'Plan the change.' }, { planMode: true });
+    await handle.setPermissionMode!('ask');
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['plan'], ['default']]);
+    await handle.setPermissionMode!('bypassPermissions');
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['plan'], ['default'], ['default']]);
+    await handle.close();
+  });
+
+  it.each([
+    { outcome: 'succeeds', expected: [['plan']] },
+    { outcome: 'fails', expected: [['plan'], ['default']] },
+  ])('settles a permission change after an in-progress plan switch $outcome', async ({ outcome, expected }) => {
+    const { handle, fakeQuery } = await startPlanSession(false, {}, 'bypassPermissions');
+    let settle!: () => void;
+    fakeQuery.setPermissionMode.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      settle = outcome === 'succeeds' ? resolve : () => reject(new Error('plan switch rejected'));
+    }));
+    const arming = handle.setPlanMode!(true).catch(() => undefined);
+    const changing = handle.setPermissionMode!('ask');
+    settle();
+    await Promise.all([arming, changing]);
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual(expected);
+    await handle.close();
+  });
+});

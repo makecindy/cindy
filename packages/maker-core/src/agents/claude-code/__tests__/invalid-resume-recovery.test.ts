@@ -1117,3 +1117,111 @@ describe('Claude invalid-resume recovery', () => {
     await collected;
   });
 });
+
+describe('permission changes across a Claude rebuild', () => {
+  async function startRemoteAuto() {
+    const workingDir = await makeTempDir();
+    const streams = [createControlledStream(), createControlledStream()];
+    const queries = streams.map((stream) => ({
+      ...createFakeQuery(stream),
+      send: vi.fn(async () => {}),
+      mcpServerStatus: vi.fn(async () => []),
+    }));
+    const startParams: Array<Record<string, unknown>> = [];
+    let releaseRebuild!: () => void;
+    const rebuildGate = new Promise<void>((resolve) => { releaseRebuild = resolve; });
+    const agent = new ClaudeCodeAgent(createDeps({
+      auth: {
+        ...createDeps().auth,
+        getState: async () => ({ authenticated: true, authSource: 'oauth' }),
+      },
+      resolveRemoteClaudeRoute: async () => ({
+        endpoint: 'https://api.anthropic.com',
+        env: { CLAUDE_CODE_OAUTH_TOKEN: 'test-token' },
+      }),
+      remoteCcQueryFactory: async (options) => {
+        startParams.push(options.startParams);
+        const index = startParams.length - 1;
+        if (index === 1) await rebuildGate;
+        return queries[index] as never;
+      },
+    }));
+    const handle = await agent.startSession({
+      sessionId: 'remote-auto-session',
+      remoteHostId: 'remote-host',
+      model: 'claude-opus-4-6',
+      providerId: 'anthropic',
+      workingDir,
+      permissionMode: 'auto',
+      resumeSessionId: 'remote-sdk-old',
+      onInvalidResumeSession: async () => true,
+    });
+    const collected = (async () => {
+      for await (const event of handle.events()) void event;
+    })();
+    return {
+      handle, streams, queries, startParams, releaseRebuild,
+      revealSettingsMcp: () => streams[0].emit({
+        type: 'system',
+        subtype: 'init',
+        session_id: 'remote-sdk-old',
+        mcp_servers: [{ name: 'settings_mcp', status: 'connected' }],
+      }),
+      finish: async () => {
+        await handle.close();
+        for (const stream of streams) stream.end();
+        await collected;
+      },
+    };
+  }
+
+  it('rebuilds the running turn with the new permission and leaves Plan for the next message', async () => {
+    let releaseClear!: () => void;
+    const clearGate = new Promise<void>((resolve) => { releaseClear = resolve; });
+    const clear = vi.fn(async () => { await clearGate; return true; });
+    const h = await startHarness({
+      resumeSessionId: 'sdk-old',
+      transcriptExists: true,
+      onInvalidResumeSession: clear,
+    });
+    await h.handle.send({ type: 'user', content: 'Apply the change.' });
+    await h.handle.setPlanMode!(true);
+    h.streams[0].fail(new Error('No conversation found with session ID: sdk-old'));
+    await vi.waitFor(() => expect(clear).toHaveBeenCalled());
+    await h.handle.setPermissionMode!('ask');
+    releaseClear();
+    await vi.waitFor(() => expect(h.consumedInputs[1]).toHaveLength(1));
+    expect(h.queryOptions[1]?.permissionMode).toBe('default');
+    await h.handle.setPermissionMode!('bypassPermissions');
+    expect(h.queries[1].setPermissionMode.mock.calls).toEqual([['bypassPermissions']]);
+
+    await h.handle.send({ type: 'user', content: 'Plan the next step.' });
+    expect(h.queries[1].setPermissionMode).toHaveBeenLastCalledWith('plan');
+    await h.handle.close();
+    h.streams[1].end();
+    await h.collected;
+  });
+
+  it('returns a running Auto turn to Cindy review after new MCP servers appear while Plan is armed', async () => {
+    const h = await startRemoteAuto();
+    expect(h.startParams[0]?.permissionMode).toBe('auto');
+    await h.handle.send({ type: 'user', content: 'Inspect the project.' });
+    await h.handle.setPlanMode!(true);
+    h.revealSettingsMcp();
+    await vi.waitFor(() => expect(h.queries[0].setPermissionMode.mock.calls).toEqual([['default']]));
+    await h.finish();
+  });
+
+  it('applies Ask to a rebuilt query that started in native Auto', async () => {
+    const h = await startRemoteAuto();
+    h.revealSettingsMcp();
+    await vi.waitFor(() => expect(h.queries[0].setPermissionMode).toHaveBeenCalledWith('default'));
+    h.streams[0].fail(new Error('No conversation found with session ID: remote-sdk-old'));
+    await vi.waitFor(() => expect(h.startParams).toHaveLength(2));
+    expect(h.startParams[1]?.permissionMode).toBe('auto');
+    await h.handle.setPermissionMode!('ask');
+    h.releaseRebuild();
+    await vi.waitFor(() => expect(h.queries[1].setPermissionMode).toHaveBeenLastCalledWith('default'));
+    await h.finish();
+  });
+});

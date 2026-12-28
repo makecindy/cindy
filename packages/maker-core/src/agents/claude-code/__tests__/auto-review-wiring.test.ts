@@ -1560,3 +1560,51 @@ it('records an unavailable review after the delegate deadline without recording 
     await handle.close();
   }
 });
+
+describe('Auto-review while Plan is armed for the next message', () => {
+  const channelTurn = {
+    turnPermissionPolicy: {
+      origin: { kind: 'im' as const, channel: 'telegram' as const, taskId: 'group-turn' },
+      confirmationSurface: 'channel' as const,
+      forceConfirmToolCall: () => false,
+    },
+  };
+
+  it('moves the running native Auto turn to Ask at once', async () => {
+    const { handle, fakeQuery, queryPermissionMode } = await startSession('auto', { providerId: 'anthropic', authSource: 'oauth' });
+    expect(queryPermissionMode).toBe('auto');
+    await handle.send({ type: 'user', content: 'Inspect the project.' });
+    await handle.setPlanMode!(true);
+    await handle.setPermissionMode!('ask');
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['default']]);
+    await handle.close();
+  });
+
+  it('keeps routing the running channel turn to Cindy', async () => {
+    const { handle, preToolUse } = await startSession('auto', { providerId: 'anthropic', authSource: 'oauth' });
+    await handle.send({ type: 'user', content: 'group request' }, channelTurn);
+    await handle.setPlanMode!(true);
+    expect(await preToolUse('Bash', { command: 'npm test' })).toEqual(['ask']);
+    await handle.send({ type: 'user', content: 'plan it' }, channelTurn);
+    expect(await preToolUse('Bash', { command: 'npm test' })).toEqual([]);
+    await handle.close();
+  });
+
+  it('routes a channel turn to Cindy when Claude did not enter Plan', async () => {
+    const { handle, preToolUse, fakeQuery } = await startSession('auto', { providerId: 'anthropic', authSource: 'oauth' });
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('plan switch rejected'));
+    await handle.send({ type: 'user', content: 'plan it' }, { ...channelTurn, planMode: true });
+    expect(await preToolUse('Bash', { command: 'npm test' })).toEqual(['ask']);
+    await handle.close();
+  });
+
+  it('stays in an active plan when a model switch changes the Auto reviewer', async () => {
+    const { handle, fakeQuery } = await startSession('auto', { providerId: 'anthropic', authSource: 'oauth' });
+    await handle.send({ type: 'user', content: 'plan it' }, { planMode: true });
+    expect(handle.getAutoReviewOwner?.()).toBe('native');
+    await handle.setModel!('claude-opus-4-6', { providerId: 'xd' });
+    expect(handle.getAutoReviewOwner?.()).toBe('cindy');
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['plan']]);
+    await handle.close();
+  });
+});
