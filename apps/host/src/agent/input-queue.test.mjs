@@ -11,6 +11,7 @@ import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-lin
 import { test, after } from 'node:test';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT, CONTINUE_AFTER_ERROR_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
@@ -49,6 +50,7 @@ import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.t
 
 import { createHostHistoryReader, readMessagesList } from './history.ts';
 import { createInputQueue, holdTaskForProfile, PROFILE_HOLD_LOCK } from './input-queue.mjs';
+import { forgetKnownOrcaWorkerSession, markKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.ts';
 import { bindTaskActionInput, captureTaskActionDeliveryGuard, copyLocalTaskActionDeliveryBaseline, readPersistedLocalTaskActionAuth, tagLocalTaskActionDeliveryGuard, taskActionInputGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { withToolCallAuthority } from '../../../../packages/lizi-mcps/src/tool-call-authority.ts';
@@ -132,7 +134,7 @@ import { getThinkingEnabledFromMemory } from '../../../desktop/src/main/maker-ho
 import { createHostMessageStore, createHostMessageRecovery } from '../message-store.ts';
 import { resolveSessionReferencesWithPorts } from '../../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
 import { beginSessionTurnEndedSuppression, getRecoveryContextSnapshot, hasAssistantProgressAfterMessage, listErrorTailPendingRows } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
-import { acquireSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { acquireSendToSessionLock, isSendToSessionLockHeldByCurrentCall, sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { AgentStartupStoppedError, Maker, PiByomRouteAbsentError, TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnPermissionPolicyUnsupportedError } from '@cindy/maker-core';
 import { RemoteAgentRemoteError } from '../../../desktop/src/main/remote-agent/controller/runClient.ts';
 import { createHostSessionMovePorts } from './session-move.ts';
@@ -962,6 +964,41 @@ for (const models of [['primary', 'pi-a'], ['primary', 'pi-a', 'pi-b']]) {
   });
 }
 
+for (const outcome of ['exhausted', 'failed']) {
+  test(`scheduled Host settles a Codex model rejection when fallback is ${outcome}`, async t => {
+    t = lifoCleanup(t);
+    const { AgentStartupStoppedError, AppServerResponseError } = await import('@cindy/maker-core');
+    const h = createHarness({
+      readSession: async id => ({ id, status: 'active', agentKind: 'codex',
+        model: 'primary', workingDir: os.tmpdir(), permissionMode: 'ask', planModeEnabled: false }),
+      readModelGroupAutoSwitchMode: async () => 'enabled',
+      maybeApplySessionRuntimeFallback: async () => ({ session: null, outcome }),
+    });
+    t.after(() => h.queue.dispose());
+    const message = 'unexpected status 404 Not Found: {"error":{"code":"model_not_found"}}';
+    let attempts = 0;
+    const failures = [];
+    h.maker.createSession = async () => {
+      attempts++;
+      const rpc = new AppServerResponseError('thread/start', { code: -32000, message });
+      throw new AgentStartupStoppedError(new Error(rpc.message, { cause: rpc }));
+    };
+    const bridge = h.queue.schedulerQueue();
+    const result = await bridge.enqueuePrompt(scheduledInput({
+      onAccepted: () => assert.fail('startup rejection reached acceptance'),
+      onPersistedFailure: (reason, recovering) => failures.push({ reason, recovering }),
+    }));
+    await waitFor(() => failures.length > 0 && !bridge.isPromptTracked('scheduled-task', result.clientId));
+    assert.equal(attempts, 1);
+    assert.equal(failures.length, 1);
+    assert.ok(failures[0].reason.includes(message));
+    assert.equal(failures[0].recovering, false);
+    assert.equal(bridge.isPromptTracked('scheduled-task', result.clientId), false);
+    assert.equal(h.queue.projection('scheduled-task').pendingQueue.length, 0);
+    assert.equal(h.persisted.some(row => row.clientId === result.clientId), false);
+  });
+}
+
 for (const explicitModelRoute of [false, true]) {
   test(`scheduled Host settles a terminal Codex startup rejection (fixed route: ${explicitModelRoute})`, async t => {
     t = lifoCleanup(t);
@@ -1006,6 +1043,62 @@ test('scheduler preparation failure reaches the runner before any model or user-
   assert.equal(failure?.message, 'route changed');
   assert.equal(h.persisted.some(row => row.clientId === result.clientId), false);
   assert.equal(h.maker.getSession('scheduled-task'), null);
+});
+
+test('a queued automation prepares its model under the send lock, after a message that got there first', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const id = 'scheduled-task';
+  await enqueue(h, id, { clientId: 'warm-up', text: 'warm up' });
+  await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+  const session = h.maker.getSession(id);
+  await session.emit({ type: 'done' });
+  await waitFor(() => !h.queue.isTurnRunning(id));
+  const release = await acquireSendToSessionLock(id);
+  const holder = sendToSessionLocks.get(id);
+  const prepared = [];
+  let accepted = 0;
+  await h.queue.schedulerQueue().enqueuePrompt(scheduledInput({
+    onPreparing: async () => { prepared.push(isSendToSessionLockHeldByCurrentCall(id)); },
+    onAccepted: () => { accepted++; },
+  }));
+  await waitFor(() => sendToSessionLocks.get(id) !== holder);
+  assert.deepEqual(prepared, [], 'the model is not switched while another send holds the task');
+  const idle = session.isTurnRunning;
+  const checked = Promise.withResolvers();
+  session.isTurnRunning = () => { if (isSendToSessionLockHeldByCurrentCall(id)) checked.resolve(); return true; };
+  release();
+  await checked.promise;
+  await waitFor(() => !sendToSessionLocks.has(id));
+  assert.deepEqual([prepared, accepted], [[], 0], 'a reply that started first keeps its model');
+  session.isTurnRunning = idle;
+  await waitFor(() => accepted === 1);
+  assert.deepEqual(prepared, [true]);
+  assert.deepEqual(session.sent, ['warm up', 'scheduled input']);
+});
+
+test('stopping a queued automation while it waits for the send lock leaves the model alone until it is retried', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const id = 'scheduled-task';
+  const release = await acquireSendToSessionLock(id);
+  const holder = sendToSessionLocks.get(id);
+  let prepared = 0;
+  let accepted = 0;
+  await h.queue.schedulerQueue().enqueuePrompt(scheduledInput({
+    onPreparing: async () => { prepared++; },
+    onAccepted: () => { accepted++; },
+  }));
+  await waitFor(() => sendToSessionLocks.get(id) !== holder);
+  const stopped = h.queue.stop(id, { keepQueue: true, pauseQueue: true });
+  release();
+  await stopped;
+  await waitFor(() => h.queue.projection(id).recovery?.kind === 'queue-head');
+  assert.deepEqual([prepared, accepted], [0, 0]);
+  await h.queue.retryLastError(id);
+  await waitFor(() => accepted === 1);
+  assert.equal(prepared, 1);
+  assert.deepEqual(h.maker.getSession(id).sent, ['scheduled input']);
 });
 
 test('a cancelled scheduler acceptance rolls back before vendor dispatch', async t => {
@@ -1158,6 +1251,57 @@ test('remote task handoff inherits the target Plan intent only for plugin delega
       }),
     });
     assert.equal(h.maker.getSession(id).sendOptions.at(-1).planMode, plugin);
+  }
+});
+
+test('pluginTaskQueue enqueueInput and enqueueAgentInput inherit target Plan mode from the stored session', async t => {
+  const planBySession = new Map([
+    ['task-plan-on', true],
+    ['task-plan-off', false],
+    ['agent-plan-on', true],
+    ['agent-plan-off', false],
+  ]);
+  const persisted = new Map();
+  const h = createHarness({
+    readSession: async id => ({
+      id, status: 'active', agentKind: 'codex', model: 'stored-model',
+      workingDir: '/tmp', providerId: 'xd', permissionMode: 'ask',
+      planModeEnabled: planBySession.get(id) ?? false,
+    }),
+    persistQueueSnapshot: (id, snapshot) => { persisted.set(id, snapshot); return true; },
+    loadQueueSnapshot: id => persisted.get(id) ?? [],
+    getPersistedClientIds: id => {
+      const saved = persisted.get(id);
+      const items = Array.isArray(saved) ? saved : (saved?.items ?? saved?.pendingQueue ?? []);
+      return new Set(items.map(entry => entry.clientId));
+    },
+  });
+  t.after(() => h.queue.dispose());
+  h.queue.bindPluginTaskLifecycle({ onAccepted: async () => {}, onDiscarded() {}, onSettled() {} });
+  const pluginQueue = h.queue.pluginTaskQueue(() => true);
+
+  for (const [id, expected] of [['task-plan-on', true], ['task-plan-off', false]]) {
+    const receipt = await pluginQueue.enqueueInput(id, `plugin-task:${id}`, 'continue task', 'test-plugin', async () => {}, {
+      files: [], contextFiles: [], assertPending() {}, onQueueAcceptanceStarted() {},
+    });
+    assert.deepEqual(receipt, { ok: true });
+    await waitFor(() => h.maker.getSession(id)?.sendOptions.length === 1);
+    assert.equal(h.maker.getSession(id).options.planMode, expected);
+    assert.equal(h.maker.getSession(id).sendOptions.at(-1).planMode, expected);
+  }
+
+  for (const [id, expected] of [['agent-plan-on', true], ['agent-plan-off', false]]) {
+    const receipt = await pluginQueue.enqueueAgentInput(id, {
+      clientId: `plugin-agent:${id}`,
+      text: 'continue agent task',
+      persistedContent: 'continue agent task',
+      sourcePlugin: { pluginId: 'test-plugin' },
+      onQueueAcceptanceStarted() {},
+    }, async () => {});
+    assert.equal(receipt.ok, true);
+    await waitFor(() => h.maker.getSession(id)?.sendOptions.length === 1);
+    assert.equal(h.maker.getSession(id).options.planMode, expected);
+    assert.equal(h.maker.getSession(id).sendOptions.at(-1).planMode, expected);
   }
 });
 
@@ -1597,6 +1741,31 @@ test('input queued during a reply reaches a session that only waits for backgrou
   assert.match(steered[0], /second/);
   assert.deepEqual(session.sent, ['first']);
   assert.deepEqual(h.queue.projection('background-wait').pendingQueue, []);
+});
+
+test('input stays queued while a model switch is pending and only background tasks run', async t => {
+  const pendingSwitches = new Set(['background-switch']);
+  const h = createHarness({ hasPendingAgentSwitch: id => pendingSwitches.has(id) });
+  t.after(() => h.queue.dispose());
+  await enqueue(h, 'background-switch', { clientId: 'a', text: 'first' });
+  const session = h.maker.getSession('background-switch');
+  session.capabilities = { ...session.capabilities, sameTurnSteer: { supported: true } };
+  let awaiting = false;
+  session.isAwaitingBackgroundTasks = () => awaiting;
+  session.isTurnRunning = () => true;
+  const steered = [];
+  session.steer = async message => { awaiting = false; steered.push(message.content); return { accepted: true }; };
+  await h.queue.enqueue('background-switch', { clientId: 'b', text: 'second' });
+  awaiting = true;
+  session.emit({ type: 'done', turnContinuationId: 0 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(steered, []);
+  assert.deepEqual(h.queue.projection('background-switch').pendingQueue.map(item => item.clientId), ['b']);
+  pendingSwitches.delete('background-switch');
+  h.queue.wakeSession('background-switch', 'pending-switch-cleared');
+  await waitFor(() => steered.length === 1);
+  assert.match(steered[0], /second/);
+  assert.deepEqual(h.queue.projection('background-switch').pendingQueue, []);
 });
 
 test('a failed tool write keeps later reply writes ordered until explicit retry', async () => {
@@ -2554,6 +2723,22 @@ test('updateContent updates queued item text and preserves metadata', async () =
   assert.deepEqual(updatedItem.files, [{ id: 'f1' }]);
   assert.equal(updatedItem.chatMessage.text, 'updated text');
   assert.equal(updatedItem.chatMessage.content, 'updated text');
+});
+
+test('queued Worker input is visible to review until the owner withdraws it', async t => {
+  const h = createHarness();
+  const id = 'queued-worker-review';
+  markKnownOrcaWorkerSession(id);
+  t.after(() => forgetKnownOrcaWorkerSession(id));
+  await enqueue(h, id, { clientId: 'active', text: 'Write a report' });
+  assert.equal(h.queue.hasQueuedWorkerUserInput(id), false);
+  await enqueue(h, id, { clientId: 'new', text: 'Only inspect' });
+  assert.equal(h.queue.hasQueuedWorkerUserInput(id), true);
+  await h.queue.updateText(id, 'new', 'Do not write any files');
+  assert.equal(h.queue.hasQueuedWorkerUserInput(id), true);
+  await h.queue.remove(id, 'new');
+  assert.equal(h.queue.hasQueuedWorkerUserInput(id), false);
+  assert.equal(h.maker.getSession(id).sent.length, 1);
 });
 
 test('updateText and move modify pending queue entries', async () => {
@@ -5446,6 +5631,8 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
     models: { [agent]: view.models[agent].map(entry => (entry.id === from ? switchModel(to) : entry)) } })); };
   const invoke = createHostService({
     setSessionModel: (...args) => selection.setModel(...args),
+    setSessionEffort: (...args) => selection.setEffort(...args),
+    setSessionFastMode: (...args) => selection.setFastMode(...args),
     getSessionAgentSwitchIntent: id => selection.readIntent(id),
   });
   const selectFromPhone = (id, model, providerId) => runDeviceLinkInvokeContext({
@@ -5559,6 +5746,39 @@ test('Host local model restart: an account boundary and a desktop hold protect t
   r.h.queue.holdForDesktop('desktop owns the profile');
   await assert.rejects(r.selection.setModel(id, 'big', 'prov-a'), { code: 'PRECONDITION_FAILED' });
   assert.equal(r.row(id).pending_model_choice, saved);
+});
+
+test('Host local model restart: an effort change after restart keeps the pending model with the new effort', async t => {
+  const r = await modelChangeRuntime(t);
+  const id = 'restart-axis';
+  await r.createTask(id);
+  for (const model of r.views.current[0].models['claude-code']) {
+    model.efforts = ['low', 'high'];
+    model.defaultEffort = 'low';
+    model.supportsFastMode = true;
+  }
+  await r.runTurn(id, 'initial');
+  const picked = await r.invoke('/api/sessions/set-model', {
+    sessionId: id, model: 'small', providerId: 'prov-a', selection: { effort: 'low', fastMode: false },
+  });
+  assert.equal(picked.body.pendingUntilSend, true);
+  await r.h.maker.closeSession(id);
+  r.restart();
+  await r.invoke('/api/sessions/set-effort', { sessionId: id, effort: 'high' });
+  await r.invoke('/api/sessions/set-fast-mode', { sessionId: id, fastMode: true });
+  const intent = (await r.invoke('/api/sessions/agent-switch-intent', { sessionId: id })).body;
+  assert.equal(intent?.model, 'small');
+  assert.equal(intent?.effort, 'high');
+  assert.equal(intent?.fastMode, true);
+  assert.equal(r.row(id).model, 'big');
+  const live = await r.runTurn(id, 'after-restart');
+  assert.equal(live.options.model, 'small');
+  assert.equal(live.options.effort, 'high');
+  assert.equal(live.options.fastMode, true);
+  assert.equal(r.row(id).model, 'small');
+  assert.equal(r.row(id).effort, 'high');
+  assert.equal(r.row(id).fast_mode, 1);
+  assert.equal(r.row(id).pending_model_choice, null);
 });
 
 test('owner dispatch rebuilds Claude and hot Pi on the host-verified window and keeps an unverifiable Pi route', async t => {
@@ -8504,6 +8724,48 @@ test('Host plain session links require a matching local device before suggesting
   }
 });
 
+test('Host sends its own message body only for links to this device', async t => {
+  let localDeviceId = 'host-A';
+  const h = createHarness({ getLocalDeviceId: () => localDeviceId });
+  t.after(() => h.queue.dispose());
+  const { sessions, messages } = await import('../../../desktop/src/main/localDb/schema.ts');
+  const { eq } = await import('drizzle-orm');
+  const db = unitDatabase.drizzle;
+  await db.insert(sessions).values({ id: 'quoted-source', title: 'Quoted', workingDir: '/tmp', model: 'fixture', createdAt: 1, updatedAt: 1 });
+  await db.insert(messages).values({ id: 'quoted-row', clientId: 'quoted-message', sessionId: 'quoted-source', role: 'assistant', content: 'Host body', createdAt: 100 });
+  t.after(async () => {
+    await db.delete(messages).where(eq(messages.sessionId, 'quoted-source'));
+    await db.delete(sessions).where(eq(sessions.id, 'quoted-source'));
+  });
+  let count = 0;
+  const send = async (device, captured) => {
+    const id = 'quoting-task-' + count++;
+    const href = 'cindy://session/quoted-source?message=quoted-message' + (device ? '&device=' + encodeURIComponent(device) : '');
+    const agentReferences = [{ kind: 'message', start: 0, end: href.length, href,
+      sessionId: 'quoted-source', messageClientId: 'quoted-message', ...(captured ? { text: captured } : {}) }];
+    await enqueue(h, id, { clientId: id + '-ref', text: href, agentReferences, persistedContent: JSON.stringify({ text: href, agentReferences }) });
+    const wire = h.maker.getSession(id).sent[0];
+    const saved = JSON.parse(h.persisted.find(row => row.clientId === id + '-ref').content);
+    assert.equal(saved.text, href);
+    const body = wire.match(/Content:\n(.*)\n/)[1];
+    assert.equal(saved.agentReferences[0].text ?? '(message content unavailable)', body);
+    return body;
+  };
+  const unavailable = '(message content unavailable)';
+  assert.equal(await send('host-B', 'Other body'), 'Other body');
+  assert.equal(await send('host-B'), unavailable);
+  assert.equal(await send(sharedTaskHostPeer('task-1', 'host-B'), 'Other body'), 'Other body');
+  assert.equal(await send('host-A', 'Captured body'), 'Host body');
+  assert.equal(await send(sharedTaskHostPeer('task-1', 'host-A'), 'Captured body'), 'Host body');
+  assert.equal(await send(undefined, 'Captured body'), 'Host body');
+  localDeviceId = null;
+  assert.equal(await send('host-A', 'Captured body'), unavailable);
+  localDeviceId = 'host-A';
+  await db.update(messages).set({ rewindAt: 200 }).where(eq(messages.id, 'quoted-row'));
+  assert.equal(await send('host-A', 'Captured body'), unavailable);
+  assert.equal(await send(sharedTaskHostPeer('task-1', 'host-A'), 'Captured body'), unavailable);
+});
+
 test('Host session links follow device changes while waiting on the same task', { timeout: ENQUEUE_EVENT_LIMIT_MS }, async t => {
   let localDeviceId = 'host-A';
   const h = createHarness({ getLocalDeviceId: () => localDeviceId });
@@ -10688,6 +10950,20 @@ async function interruptedFallbackTask(t, id, agent, queue = {}) {
   };
   return { r, interrupt, resumed, advanceUntil };
 }
+
+test('a message still sends when the task model cannot be restored, and the log carries only a code', async t => {
+  const logs = [];
+  const r = await modelChangeRuntime(t, { log: { warn: (message, details) => logs.push([message, details]) } });
+  const id = 'restore-deferred';
+  await r.createTask(id);
+  const baseline = JSON.stringify({ scopeId: 'first', agentKind: 'claude-code', agentDeviceId: null, model: 'small',
+    providerId: 'prov-a', effort: null, fastMode: false });
+  r.db.db.prepare('UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ?').run(baseline, id);
+  r.views.beforeList = async () => { r.views.beforeList = undefined; throw new Error('private diagnostic text'); };
+  await r.selection.applyPendingAgentSwitch(id);
+  assert.deepEqual(logs, [['scheduled model baseline kept; sending on the current route', { sessionId: id, code: 'Error' }]]);
+  assert.deepEqual([r.row(id).model, r.row(id).scheduled_model_baseline], ['big', baseline]);
+});
 
 test('runtime control inputs: local picker and engine choices wait for a send, effort alone applies directly', async t => {
   const r = await modelChangeRuntime(t);
@@ -15482,6 +15758,87 @@ test('session controls dispatch one ordinary compact only under its original acc
   assert.deepEqual(h.maker.getSession(id)?.sent ?? [], []);
 });
 
+test('session controls cancelUsageLimitWait returns a projected snapshot with version, errorPersistId, and persistenceError mask', async t => {
+  const id = 'cancel-wait-projected';
+  const waitId = 'cancel-wait-armed';
+  const failedPersistId = 'cancel-wait-persist-error';
+  let failPersist = false;
+  const writer = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({
+    sessionControlAdmission: { profile: 'test', current: () => writer },
+    persistQueueSnapshot: async () => { if (failPersist) throw new Error('disk full'); },
+  });
+  t.after(() => h.queue.dispose());
+  const options = name => ({ filePath: () => path.join(unitProfile, name), scopeKey: () => 'test', log: { info() {}, warn() {} } });
+  const usage = createUsageLimitRecoveryStore(options('usage-projected.json'));
+  const net = createNetworkRecoveryStore(options('network-projected.json'));
+  const dispatcher = createStartupResumeDispatcher({
+    ...startupResumeQueuePorts(h.queue),
+    usageLimitWaits: () => usage,
+    networkWaits: () => net,
+    readRow: async () => null,
+  });
+  dispatcher.bindSessionCancellation(() => {});
+
+  const coordinator = h.queue.orcaCoordinator();
+  const row = { ...startupRow, status: 'active', activeTurnStartedAt: 10 };
+  const wait = {
+    id: 'wait-projected',
+    sessionId: waitId,
+    kind: 'queue-head',
+    item: startupContinueQueuedItem(row, 'wait-item'),
+    error: 'usage limit reached',
+    route: 'local',
+    savedAt: 20,
+  };
+  const token = coordinator.restoreUsageLimitRecovery(waitId, wait, coordinator.getGeneration(waitId));
+  assert.equal(coordinator.armUsageLimitWait(waitId, token, Date.now() + 60_000), true);
+  assert.ok(h.queue.projection(waitId).usageLimitWait);
+
+  const waitEventsBefore = h.events.length;
+  const waitReturned = await h.queue.sessionControls().cancelUsageLimitWait(waitId);
+  const waitPublished = h.events
+    .slice(waitEventsBefore)
+    .findLast(event => event.type === 'input_projection' && event.sessionId === waitId)?.projection;
+  assert.ok(waitPublished?.hostProjectionVersion, 'published cancel projection is versioned');
+  assert.equal(waitReturned.usageLimitWait, null);
+  assert.ok(waitReturned.hostProjectionVersion, 'returned cancel projection must include hostProjectionVersion');
+  assert.equal(waitReturned.hostProjectionVersion.host, waitPublished.hostProjectionVersion.host);
+  assert.ok(waitReturned.hostProjectionVersion.sequence >= waitPublished.hostProjectionVersion.sequence);
+
+  const committed = Promise.withResolvers();
+  const off = h.onHubEvent(event => {
+    if (event.type === 'error_persisted' && event.sessionId === id) committed.resolve(event);
+  });
+  t.after(off);
+
+  await enqueue(h, id, { clientId: 'input', text: 'hello' });
+  const runtime = h.maker.getSession(id);
+  runtime.emit({
+    type: 'error',
+    data: { message: 'usage limit reached', isTerminal: true },
+    sessionTurnGeneration: runtime.generation,
+    sessionInstanceId: runtime.instanceId,
+  });
+  const persisted = await committed.promise;
+  const errorReturned = await h.queue.sessionControls().cancelUsageLimitWait(id);
+  assert.ok(errorReturned.hostProjectionVersion, 'returned projection must include hostProjectionVersion');
+  assert.equal(errorReturned.errorPersistId, persisted.persistId);
+
+  failPersist = true;
+  coordinator.setExecutionPaused(failedPersistId, true);
+  await assert.rejects(h.queue.enqueue(failedPersistId, { clientId: 'queued-before-fail', text: 'pending' }), /disk full/);
+  await waitFor(() => Boolean(h.queue.projection(failedPersistId).error) && h.queue.projection(failedPersistId).queuePaused === true);
+  const expectedMasked = h.queue.projection(failedPersistId);
+  const maskedReturned = await h.queue.sessionControls().cancelUsageLimitWait(failedPersistId);
+  assert.ok(maskedReturned.hostProjectionVersion);
+  assert.equal(maskedReturned.queuePaused, true);
+  assert.equal(maskedReturned.error, expectedMasked.error);
+  assert.equal(maskedReturned.errorInstanceId, undefined);
+  assert.equal(maskedReturned.errorPersistId, null);
+  failPersist = false;
+});
+
 async function revokedLibraryRestore(t, during) {
   const reads = [];
   const r = await modelChangeRuntime(t, { queue: {
@@ -16462,4 +16819,120 @@ test('provider group: turn-executor isolates liveGroupAccount sessions across ac
   const s5 = await runTurn('t8-reenter-pool', 're-enter mixed pool');
   assert.notEqual(s5, s4, 'entering mixed pool with an account closes unstamped plain session');
   assert.deepEqual([createCount, closeCount], [5, 4], 'plain session was closed before account-isolated session');
+});
+
+function installCodexRebuildGuard(live) {
+  live.requiresModelSwitchRebuild = async model => model !== live.model;
+  live.setModel = async model => {
+    if (model !== live.model) {
+      throw Object.assign(
+        new Error('Codex model switch requires rebuilding the current session handle'),
+        { code: 'CODEX_MODEL_SWITCH_REQUIRES_REBUILD' },
+      );
+    }
+  };
+  return live;
+}
+
+async function runNamedCodexTurn(r, id, clientId) {
+  const text = `work ${clientId}`;
+  await r.h.queue.enqueue(id, { clientId, text });
+  await waitFor(() =>
+    r.h.maker.sessions.get(id)?.sent.includes(text) || Boolean(r.h.queue.projection(id).error));
+  const failure = r.h.queue.projection(id).error;
+  assert.equal(failure ?? null, null, `unexpected send failure on ${clientId}: ${JSON.stringify(failure)}`);
+  const session = r.h.maker.sessions.get(id);
+  r.db.db.prepare('UPDATE sessions SET sdk_session_id = ? WHERE id = ?').run(`native-${clientId}`, id);
+  const stamp = { sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId };
+  session.emit({ type: 'status', data: { isRunning: true }, ...stamp });
+  session.emit({ type: 'done', data: {}, ...stamp });
+  await waitFor(() => r.h.queue.projection(id).active === null || r.h.queue.projection(id).active === undefined);
+  return session;
+}
+
+test('Codex setSessionRuntimeForControl same-provider switch persists and survives subsequent queued sends', async t => {
+  const r = await modelChangeRuntime(t, { agent: 'codex' });
+  r.h.maker.requiresCodexThreadHostTransfer = async () => false;
+  const id = 'codex-same-provider-persist';
+  await r.createTask(id);
+  r.db.db.prepare('UPDATE sessions SET model = ? WHERE id = ?').run('small', id);
+  const first = installCodexRebuildGuard(await runNamedCodexTurn(r, id, 'turn-1'));
+  assert.equal(first.model, 'small');
+
+  const applied = await r.selection.setSessionRuntimeForControl({
+    targetSessionId: id,
+    expectedGeneration: 0,
+    patch: { model: 'big' },
+  }, () => {});
+  assert.equal(applied.ok, true, JSON.stringify(applied));
+  assert.equal(applied.status, 'applied');
+  assert.equal(r.row(id).model, 'big');
+  const profiles = await r.selection.readSessionRuntimeProfiles(id);
+  assert.equal(profiles.baseline.model, 'big');
+  assert.equal(profiles.effective.model, 'big');
+
+  const second = installCodexRebuildGuard(await runNamedCodexTurn(r, id, 'turn-2'));
+  assert.equal(second.model, 'big');
+  const third = await runNamedCodexTurn(r, id, 'turn-3');
+  assert.equal(third, second);
+  assert.equal(third.model, 'big');
+  assert.equal(r.h.queue.projection(id).error ?? null, null);
+  assert.equal(r.userRows(id).length, 3);
+});
+
+test('Host send keeps an active non-persisted Codex runtime override on subsequent warm turns', async t => {
+  const r = await modelChangeRuntime(t, { agent: 'codex' });
+  r.h.maker.requiresCodexThreadHostTransfer = async () => false;
+  const id = 'codex-fallback-override-warm';
+  await r.createTask(id);
+  r.db.db.prepare('UPDATE sessions SET model = ? WHERE id = ?').run('small', id);
+  const first = installCodexRebuildGuard(await runNamedCodexTurn(r, id, 'turn-1'));
+  assert.equal(first.model, 'small');
+
+  await r.h.maker.closeSession(id);
+  acceptSessionRuntimeMutation({
+    sessionId: id,
+    source: 'fallback',
+    deferred: false,
+    profile: { agentKind: 'codex', model: 'big', providerId: 'prov-a', effort: null, fastMode: false },
+  });
+  assert.equal(r.row(id).model, 'small');
+
+  const second = installCodexRebuildGuard(await runNamedCodexTurn(r, id, 'turn-2'));
+  assert.equal(second.model, 'big');
+  const third = await runNamedCodexTurn(r, id, 'turn-3');
+  assert.equal(third, second);
+  assert.equal(third.model, 'big');
+  assert.equal(r.row(id).model, 'small');
+  assert.equal(r.h.queue.projection(id).error ?? null, null);
+  assert.equal(r.userRows(id).length, 3);
+});
+
+test('Host send rebuilds an idle Codex handle when DB reconciliation requires a model switch rebuild', async t => {
+  const r = await modelChangeRuntime(t, { agent: 'codex' });
+  r.h.maker.requiresCodexThreadHostTransfer = async () => false;
+  const id = 'codex-diverged-db-rebuild';
+  await r.createTask(id);
+  r.db.db.prepare('UPDATE sessions SET model = ? WHERE id = ?').run('small', id);
+  const first = installCodexRebuildGuard(await runNamedCodexTurn(r, id, 'turn-1'));
+  assert.equal(first.model, 'small');
+
+  r.db.db.prepare('UPDATE sessions SET model = ? WHERE id = ?').run('big', id);
+  const closeReasons = [];
+  const baseCloseSession = r.h.maker.closeSession.bind(r.h.maker);
+  const baseCloseIfCurrent = r.h.maker.closeSessionIfCurrent.bind(r.h.maker);
+  r.h.maker.closeSession = async (targetId, reason = 'requested') => {
+    closeReasons.push(['closeSession', targetId, reason]);
+    return baseCloseSession(targetId, reason);
+  };
+  r.h.maker.closeSessionIfCurrent = async (targetSession, reason = 'requested', opts) => {
+    closeReasons.push(['closeSessionIfCurrent', targetSession, reason]);
+    return baseCloseIfCurrent(targetSession, reason, opts);
+  };
+  const second = await runNamedCodexTurn(r, id, 'turn-2');
+  assert.notEqual(second, first);
+  assert.deepEqual(closeReasons, [['closeSessionIfCurrent', first, 'runtime-refresh']]);
+  assert.equal(second.model, 'big');
+  assert.equal(r.h.queue.projection(id).error ?? null, null);
+  assert.equal(r.userRows(id).length, 2);
 });

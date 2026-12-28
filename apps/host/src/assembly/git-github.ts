@@ -74,3 +74,7 @@ export const connectAssembledGitWatch = (ctx: HostAssemblyContext, stream: strin
 export const resumeAssembledGitWatches = (ctx: HostAssemblyContext) => githubFor(ctx).watches.resume();
 
 export const assembledPullRequestReader = (ctx: HostAssemblyContext) => githubFor(ctx).pulls;
+
+export const assembledGithubTokenReader = (ctx: HostAssemblyContext) =>
+  (caller: Parameters<ReturnType<typeof createHostGithubService>['readLocalToken']>[0]) =>
+    githubFor(ctx).readLocalToken(caller);

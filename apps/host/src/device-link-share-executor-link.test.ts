@@ -549,8 +549,15 @@ test('the executor link stays dormant: nothing outside device-link and its tests
   const path = await import('node:path');
   const repo = path.resolve(import.meta.dirname, '../../..');
   const roots = ['apps/host/src', 'apps/desktop/src', 'apps/remote-daemon/src', 'packages'].map(root => path.join(repo, root));
-  const allowed = new Set(['apps/host/src/device-link.ts', 'apps/host/src/device-link/shareGuestOutboundLinkCore.ts',
-    'apps/host/src/device-link/shareGuestOutboundLinkCore.test.ts', 'apps/host/src/device-link-share-executor-link.test.ts']);
+  const allowed = new Set([
+    'apps/host/src/device-link.ts',
+    'apps/host/src/device-link/shareGuestOutboundLinkCore.ts',
+    'apps/host/src/device-link/shareGuestOutboundLinkCore.test.ts',
+    'apps/host/src/device-link-share-executor-link.test.ts',
+    'apps/host/src/agent/wave4/providerShareGuestExecutionCore.ts',
+    'apps/host/src/agent/wave4/providerShareGuestExecutionCore.test.ts',
+    'apps/host/src/assembly/provider-share-guest-execution.ts',
+  ]);
   const hits: string[] = [];
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {

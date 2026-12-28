@@ -46,6 +46,7 @@ export function useRemoteDraftDefaults({
   const [remoteDraftState, setRemoteDraftState] = useState<{
     status: 'idle' | 'loading' | 'ready' | 'error';
     value: RemoteDraftDefaults | null;
+    error?: string;
   }>(() => {
     const cached = cachedInitialForActiveEngine(effectiveDeviceLinkDeviceId);
     return cached !== undefined
@@ -152,6 +153,9 @@ export function useRemoteDraftDefaults({
         setRemoteDraftState((previous) => ({
           status: unsupported || cached !== undefined ? 'ready' : 'error',
           value: unsupported ? null : previous.value,
+          ...(unsupported || cached !== undefined
+            ? {}
+            : { error: error instanceof Error ? error.message : String(error) }),
         }));
       });
     return () => {

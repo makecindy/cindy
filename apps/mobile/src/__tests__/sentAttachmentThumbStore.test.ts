@@ -810,6 +810,68 @@ describe('sentAttachmentThumbStore', () => {
       await __testing.flushPersist();
       expect(getSentAttachmentThumbUri(OSS_REF_2)).toBeNull();
     });
+
+    it('重读主索引成功时补读之前目录读失败的备用记录', async () => {
+      const { deps, files, oldUri, restart } = await setupSavedImage();
+      let primaryUnreadable = true;
+      vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+        if (key === __testing.storageKey && primaryUnreadable) throw readError;
+        return storage.get(key) ?? null;
+      });
+      await restart();
+      await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/new.png', deps);
+      const newUri = getSentAttachmentThumbUri(OSS_REF_2)!;
+      await __testing.flushPersist();
+
+      const readDirectory = deps.readDirectory;
+      let dirUnreadable = true;
+      deps.readDirectory = async (dir) => {
+        if (dirUnreadable) throw new Error('EACCES');
+        return readDirectory(dir);
+      };
+      mockPrimaryReads(() => Promise.reject(readError), () => Promise.resolve(storage.get(__testing.storageKey) ?? null));
+      await restart();
+      dirUnreadable = false;
+      const thirdRef = 'cindy-oss-attach://m/ghi789';
+      await registerSentAttachmentThumb(thirdRef, 'file:///cache/third.png', deps);
+      await __testing.flushPersist();
+      expect(files.has(oldUri)).toBe(true);
+      expect(files.has(newUri)).toBe(true);
+      expect(getSentAttachmentThumbUri(OSS_REF)).toBe(oldUri);
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).toBe(newUri);
+      expect(getSentAttachmentThumbUri(thirdRef)).not.toBeNull();
+      expect(overflowKeysInStorage()).toEqual([]);
+    });
+
+    it('启动时读取短暂全部失败，发图重读主索引成功时找回之前的备用记录', async () => {
+      const { deps, files, oldUri, restart } = await setupSavedImage();
+      let primaryUnreadable = true;
+      vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+        if (key === __testing.storageKey && primaryUnreadable) throw readError;
+        return storage.get(key) ?? null;
+      });
+      await restart();
+      await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/new.png', deps);
+      const newUri = getSentAttachmentThumbUri(OSS_REF_2)!;
+      await __testing.flushPersist();
+
+      let storageUnreadable = true;
+      vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+        if (storageUnreadable) throw readError;
+        return storage.get(key) ?? null;
+      });
+      await restart();
+      storageUnreadable = false;
+      const thirdRef = 'cindy-oss-attach://m/ghi789';
+      await registerSentAttachmentThumb(thirdRef, 'file:///cache/third.png', deps);
+      await __testing.flushPersist();
+      expect(files.has(oldUri)).toBe(true);
+      expect(files.has(newUri)).toBe(true);
+      expect(getSentAttachmentThumbUri(OSS_REF)).toBe(oldUri);
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).toBe(newUri);
+      expect(getSentAttachmentThumbUri(thirdRef)).not.toBeNull();
+      expect(overflowKeysInStorage()).toEqual([]);
+    });
   });
 
   it('损坏的持久化内容按空映射处理', async () => {

@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { TOPIC_CARD, TOPIC_ROBOT, type DWClientDownStream } from "dingtalk-stream";
 
 import type { IMCardActionEvent, IMHost, IMMessageEvent, InteractiveCardSpec } from "../../types.js";
+import { socketClosed } from "../../createIM.js";
 import { DingTalkIM, type DingTalkStreamClient } from "../index.js";
 import * as cardSplit from "../../feishu/cardSplit.js";
 
@@ -298,6 +300,183 @@ describe('DingTalk connection recovery', () => {
       await im.dispose();
       vi.useRealTimers();
     }
+  });
+});
+
+class SocketClient extends FakeClient {
+  readonly socket = Object.assign(new EventEmitter(), { readyState: 1 });
+  closeRequests = 0;
+
+  async disconnectAndWait(): Promise<void> {
+    this.closeRequests += 1;
+    this.disconnect();
+    await socketClosed(this.socket);
+  }
+
+  closeSocket(): void {
+    this.socket.readyState = 3;
+    this.socket.emit("close");
+  }
+}
+
+function closeTimeoutHarness() {
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, "random").mockReturnValue(0);
+  const made = makeHost();
+  const account = { current: 1 };
+  made.host.accountScope = {
+    capture: () => account.current,
+    isCurrent: (token) => token === account.current,
+    run: (_token, operation) => operation(),
+  };
+  const lease = new AbortController();
+  const confirmClosed = vi.fn();
+  const clients: SocketClient[] = [];
+  const openedKeys: string[] = [];
+  const socketsStillOpen: number[] = [];
+  const im = new DingTalkIM(made.host, {
+    fetcher: validCredentialFetcher(),
+    clientFactory: ({ appKey }) => {
+      socketsStillOpen.push(clients.filter((client) => client.socket.readyState !== 3).length);
+      openedKeys.push(appKey);
+      const client = new SocketClient();
+      clients.push(client);
+      return client;
+    },
+    captureOwnership: () => ({
+      signal: lease.signal,
+      assertCurrent: () => lease.signal.throwIfAborted(),
+      reserveCredential: () => () => {
+        lease.signal.throwIfAborted();
+        confirmClosed();
+      },
+    }),
+  });
+  im.registerIpc();
+  const received = vi.fn();
+  im.onMessage(received);
+  return {
+    ...made, im, account, lease, confirmClosed, clients, openedKeys, socketsStillOpen, received,
+    async dropUntilCloseTimesOut() {
+      await im.init(true);
+      clients[0].connected = false;
+      await vi.advanceTimersByTimeAsync(2_800);
+      expect(clients[0].closeRequests).toBe(1);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(im.getStatus()).toEqual({ kind: "error", reason: "DINGTALK_CONNECTION_ERROR" });
+    },
+    async cleanup() {
+      for (const client of clients) client.closeSocket();
+      await im.dispose();
+      random.mockRestore();
+      vi.useRealTimers();
+    },
+  };
+}
+
+describe("DingTalk reconnect after a close timeout", () => {
+  it("backs off and connects once the previous socket really closes", async () => {
+    const h = closeTimeoutHarness();
+    try {
+      await h.dropUntilCloseTimesOut();
+      await vi.advanceTimersByTimeAsync(1_599);
+      expect(h.clients[0].closeRequests).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.clients[0].closeRequests).toBe(2);
+      expect(h.openedKeys).toEqual(["app-key"]);
+      expect(h.confirmClosed).toHaveBeenCalledTimes(1);
+
+      h.clients[0].closeSocket();
+      await vi.waitFor(() => expect(h.im.getStatus()).toEqual({ kind: "connected", appId: "app-key" }));
+      expect(h.openedKeys).toEqual(["app-key", "app-key"]);
+      expect(h.socketsStillOpen).toEqual([0, 0]);
+      expect(h.confirmClosed).toHaveBeenCalledTimes(2);
+    } finally { await h.cleanup(); }
+  });
+
+  it("never opens a second connection or acknowledges the old one while its close is unproven", async () => {
+    const h = closeTimeoutHarness();
+    try {
+      await h.dropUntilCloseTimesOut();
+      for (const [index, backoff] of [1_600, 3_200, 6_400].entries()) {
+        await vi.advanceTimersByTimeAsync(backoff);
+        expect(h.clients[0].closeRequests).toBe(index + 2);
+        h.clients[0].emit(directMessage({ msgId: `closing-${index}` }));
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(h.openedKeys).toEqual(["app-key"]);
+      }
+      expect(h.confirmClosed).toHaveBeenCalledTimes(1);
+      expect(h.clients[0].acknowledgements).toEqual([]);
+      expect(h.received).not.toHaveBeenCalled();
+
+      h.clients[0].closeSocket();
+      await vi.advanceTimersByTimeAsync(12_800);
+      await vi.waitFor(() => expect(h.im.getStatus().kind).toBe("connected"));
+      expect(h.socketsStillOpen).toEqual([0, 0]);
+      h.clients[0].emit(directMessage({ msgId: "stale" }));
+      h.clients[1].emit(directMessage({ msgId: "fresh" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.clients[0].acknowledgements).toEqual([]);
+      expect(h.clients[1].acknowledgements).toHaveLength(1);
+      expect(h.received).toHaveBeenCalledOnce();
+      expect(h.received).toHaveBeenCalledWith(expect.objectContaining({ messageId: "fresh" }));
+    } finally { await h.cleanup(); }
+  });
+
+  it.each([
+    ["backoff", "account switch", "error"],
+    ["backoff", "lease revocation", "idle"],
+    ["backoff", "disposal", "idle"],
+    ["closing", "account switch", "error"],
+    ["closing", "stored credential change", "error"],
+    ["closing", "lease revocation", "idle"],
+    ["closing", "disposal", "idle"],
+  ] as const)("stops reconnecting during %s after %s", async (phase, change, status) => {
+    const h = closeTimeoutHarness();
+    try {
+      await h.dropUntilCloseTimesOut();
+      if (phase === "closing") await vi.advanceTimersByTimeAsync(1_600);
+      const closeRequests = phase === "closing" ? 2 : 1;
+      expect(h.clients[0].closeRequests).toBe(closeRequests);
+
+      if (change === "account switch") h.account.current += 1;
+      if (change === "stored credential change") h.secrets.set("dingtalk-bot-app-secret", "rotated");
+      if (change === "lease revocation") h.lease.abort(new Error("revoked"));
+      if (change === "disposal") await h.im.dispose();
+      if (phase === "closing") await vi.advanceTimersByTimeAsync(15_000);
+      h.clients[0].closeSocket();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(h.clients[0].closeRequests).toBe(closeRequests);
+      expect(h.openedKeys).toEqual(["app-key"]);
+      expect(h.confirmClosed).toHaveBeenCalledTimes(1);
+      expect(h.im.getStatus().kind).toBe(status);
+    } finally { await h.cleanup(); }
+  });
+
+  it.each([
+    ["backoff", "manual reconnect", "app-key"],
+    ["backoff", "credential save", "next-key"],
+    ["closing", "manual reconnect", "app-key"],
+    ["closing", "credential save", "next-key"],
+  ] as const)("lets only the replacement connect during %s after %s", async (phase, change, nextKey) => {
+    const h = closeTimeoutHarness();
+    try {
+      await h.dropUntilCloseTimesOut();
+      if (phase === "closing") await vi.advanceTimersByTimeAsync(1_600);
+      const replacing = change === "manual reconnect"
+        ? h.handlers.get("dingtalkBot:reconnect")!()
+        : h.im.saveCredentials({ appKey: nextKey, appSecret: "next-secret" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.openedKeys).toEqual(["app-key"]);
+      h.clients[0].closeSocket();
+      await replacing;
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(h.openedKeys).toEqual(["app-key", nextKey]);
+      expect(h.socketsStillOpen).toEqual([0, 0]);
+      expect(h.im.getStatus()).toEqual({ kind: "connected", appId: nextKey });
+    } finally { await h.cleanup(); }
   });
 });
 
@@ -1299,6 +1478,23 @@ const settle = async () => {
   for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
 };
 
+const withoutBreaks = (text: string) => text.replace(/\n/g, "");
+
+async function finalizeOnCard(text: string): Promise<{ card: string; messages: string[] }> {
+  const { host } = ownerHost();
+  const api = richApi();
+  const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+  try {
+    await im.init();
+    const handle = await im.startStreamingText("owner-1");
+    await handle.finalize(text);
+    return {
+      card: paramMap(api.cards("instances").at(-1)).msgContent!,
+      messages: api.sent().map((sent) => String(sent.msgParam.content ?? sent.msgParam.text)),
+    };
+  } finally { await im.dispose(); }
+}
+
 describe("DingTalkIM rich output", () => {
   it("delivers a question card and turns the owner's submission into a card action", async () => {
     const { host } = ownerHost();
@@ -1622,6 +1818,48 @@ describe("DingTalkIM rich output", () => {
     } finally { await im.dispose(); }
   });
 
+  it.each([
+    ["a short-line reply under the split limit", `${"好的\n".repeat(1_250)}最后一句：结论在这里，请看完整内容后再决定下一步怎么做。`],
+    ["a long reply with many breaks in the first part", Array.from({ length: 2_500 }, (_, index) => String.fromCharCode(0x4e00 + index)).join("\n")],
+    ["a reply that overflows before double-unit characters", `${"好\n".repeat(1_700)}${"😀".repeat(10)}结尾`],
+    ["a reply one character over the card limit", `${"a\n".repeat(1_666)}aaa`],
+  ])("delivers every line of %s", async (_name, text) => {
+    const delivered = await finalizeOnCard(text);
+    expect(Array.from(delivered.card).length).toBeLessThanOrEqual(5_000);
+    expect(delivered.card.endsWith("…")).toBe(false);
+    expect(delivered.messages.length).toBeGreaterThan(0);
+    expect(withoutBreaks([delivered.card, ...delivered.messages].join(""))).toBe(withoutBreaks(text));
+  });
+
+  it.each([
+    ["exactly at the card limit", `${"a\n".repeat(1_666)}aa`, 5_000],
+    ["short", "第一行\n第二行", 8],
+    ["made of double-unit characters that fit by character count", "😀\n".repeat(1_300).trim(), 3_898],
+  ])("keeps a reply %s in one card", async (_name, text, length) => {
+    const delivered = await finalizeOnCard(text);
+    expect(Array.from(delivered.card)).toHaveLength(length);
+    expect(withoutBreaks(delivered.card)).toBe(withoutBreaks(text));
+    expect(delivered.messages).toEqual([]);
+  });
+
+  it("keeps code fences and table headers intact when the card overflows inside them", async () => {
+    const prose = "好的\n".repeat(1_000);
+    const code = Array.from({ length: 80 }, (_, index) => `const v${index} = ${index};`);
+    const rows = Array.from({ length: 80 }, (_, index) => `| row${index} | ${"x".repeat(20)} |`);
+    for (const block of [["```ts", ...code, "```"], ["| name | value |", "| --- | --- |", ...rows]]) {
+      const delivered = await finalizeOnCard(`${"好的\n".repeat(200)}${prose}${block.join("\n")}\n结束语`);
+      const parts = [delivered.card, ...delivered.messages];
+      const all = parts.join("\n");
+      for (const part of parts) expect((part.match(/^```/gm) ?? []).length % 2).toBe(0);
+      for (const part of parts) if (/^\| row/m.test(part)) expect(part).toContain("| --- | --- |");
+      expect(all.match(/^(?:const v|\| row)\d+/gm)).toEqual(
+        block[0] === "```ts" ? code.map((_, index) => `const v${index}`) : rows.map((_, index) => `| row${index}`),
+      );
+      expect(all.endsWith("结束语")).toBe(true);
+      expect(delivered.card).toContain(block[0] === "```ts" ? "const v0 " : "| row0 |");
+    }
+  });
+
   it("falls back to plain final delivery when the streaming card cannot be created", async () => {
     const { host } = ownerHost();
     const api = richApi({ card: () => new Response("{}", { status: 403 }) });
@@ -1740,5 +1978,138 @@ describe("DingTalkIM rich output", () => {
       expect(received[2]?.attachments).toEqual([]);
       expect(received[2]?.unsupported).toEqual([{ type: "file", label: "文件（下载失败）：x.zip" }]);
     } finally { await im.dispose(); }
+  });
+});
+
+describe("DingTalkIM undelivered image notice", () => {
+  async function writeImages(count: number): Promise<{ dir: string; paths: string[] }> {
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "dingtalk-undelivered-"));
+    const paths: string[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const file = path.join(dir, `image-${i}.png`);
+      await fs.promises.writeFile(file, Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      paths.push(file);
+    }
+    return { dir, paths };
+  }
+
+  it("reports images beyond the four-image limit once after sending the rest", async () => {
+    const { host } = ownerHost();
+    const api = richApi();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    const { dir, paths } = await writeImages(6);
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: "done", terminal: "done", mediaAbsPaths: paths });
+      const sent = api.sent();
+      expect(sent.filter((m) => m.msgKey === "sampleImageMsg")).toHaveLength(4);
+      const notices = sent.filter((m) => m.msgKey === "sampleText" && String(m.msgParam.content).includes("未发送"));
+      expect(notices).toHaveLength(1);
+      expect(String(notices[0]?.msgParam.content)).toContain("2 张图片未发送");
+    } finally {
+      await im.dispose();
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("counts missing, unreadable, and unsent local images in one notice", async () => {
+    const { host } = ownerHost();
+    const { dir, paths } = await writeImages(3);
+    const missing = path.join(dir, "missing.png");
+    let uploads = 0;
+    const api = richApi({
+      upload: () => (++uploads === 2 ? new Response(JSON.stringify({ errcode: 40004 })) : null),
+      send: (body) => (body.msgKey === "sampleImageMsg" && String(body.msgParam).includes("@media-1") && ++sendFailures === 2
+        ? new Response("{}", { status: 500 })
+        : null),
+    });
+    let sendFailures = 0;
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      await im.commitFinal({
+        userId: "owner-1",
+        text: "done",
+        terminal: "done",
+        mediaAbsPaths: [...paths, missing],
+      });
+      const notices = api.sent().filter((m) => m.msgKey === "sampleText" && String(m.msgParam.content).includes("未发送"));
+      expect(notices).toHaveLength(1);
+      expect(String(notices[0]?.msgParam.content)).toContain("3 张图片未发送");
+    } finally {
+      await im.dispose();
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps remote image failures represented only by their markdown URL", async () => {
+    const { host } = ownerHost();
+    host.media = {
+      getCachedImage: vi.fn(async () => null),
+      cacheImage: vi.fn(async () => { throw new Error("unexpected cache write"); }),
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage: vi.fn(async () => { throw new Error("unavailable"); }),
+    };
+    const api = richApi();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      const text = "done\n\n![remote](https://cdn.example/image.png)";
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      expect(api.sent()).toHaveLength(1);
+      expect(JSON.stringify(api.sent()[0])).toContain("https://cdn.example/image.png");
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("logs only the stage and a controlled code when the notice fails", async () => {
+    const { host } = ownerHost();
+    const warn = vi.fn();
+    host.createLogger = () => ({ trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn, error: vi.fn(), fatal: vi.fn() });
+    const { dir, paths } = await writeImages(5);
+    const api = richApi({
+      send: (body) => {
+        if (body.msgKey === "sampleText" && String(body.msgParam).includes("未发送")) {
+          throw new Error(`[DINGTALK_NETWORK_FAILED] private notice error ${paths[0]}`);
+        }
+        return null;
+      },
+    });
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: "done", terminal: "done", mediaAbsPaths: paths });
+      expect(warn.mock.calls).toEqual([["dingtalk outbound undelivered image notice failed: DINGTALK_NETWORK_FAILED"]]);
+    } finally {
+      await im.dispose();
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a failed notice from failing or resending the reply", async () => {
+    const { host } = ownerHost();
+    const { dir, paths } = await writeImages(5);
+    const api = richApi({
+      send: (body) => (body.msgKey === "sampleText" && String(body.msgParam).includes("未发送")
+        ? new Response("{}", { status: 500 })
+        : null),
+    });
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      await expect(im.commitFinal({
+        userId: "owner-1",
+        text: "done",
+        terminal: "done",
+        mediaAbsPaths: paths,
+      })).resolves.toBeUndefined();
+      const sent = api.sent();
+      expect(sent.filter((m) => m.msgKey === "sampleText" && m.msgParam.content === "done")).toHaveLength(1);
+      expect(sent.filter((m) => m.msgKey === "sampleImageMsg")).toHaveLength(4);
+    } finally {
+      await im.dispose();
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
   });
 });

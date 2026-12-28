@@ -5,10 +5,10 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import ExcelJS from 'exceljs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createCindyDocsMcpServer } from '../cindy_docsMcpServer.js';
-import type { DocsMcpSessionCtx } from '../cindy-docs/types.js';
+import type { DocsMcpDeps, DocsMcpSessionCtx } from '../cindy-docs/types.js';
 
 let workdir: string;
 
@@ -24,8 +24,8 @@ function sessionCtx(): DocsMcpSessionCtx {
   return { agentKind: 'claude-code', workingDir: workdir, sessionId: 'sess-1' };
 }
 
-async function connect(): Promise<Client> {
-  const server = createCindyDocsMcpServer({}, sessionCtx());
+async function connect(deps: DocsMcpDeps = {}): Promise<Client> {
+  const server = createCindyDocsMcpServer(deps, sessionCtx());
   const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'docs-test-client', version: '0.0.0' });
   await Promise.all([server.connect(serverTx), client.connect(clientTx)]);
@@ -69,6 +69,66 @@ describe('read_sheet 公式缓存值', () => {
       ['支出', 120],
       ['差额', 0],
       ['收入大于支出', false],
+    ]);
+  });
+
+  it('无缓存的共享公式按本格位置展开，即使起始格在读取窗口之外', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('明细');
+    sheet.getCell('A1').value = 12;
+    sheet.getCell('A2').value = 18;
+    sheet.getCell('A3').value = 0;
+    sheet.fillFormula('B1:B3', 'A1*2', [24, 36, 0]);
+    sheet.getCell('B2').value = { sharedFormula: 'B1' };
+    sheet.mergeCells('B2:C2');
+    sheet.getCell('C3').value = { formula: 'A3-B3' };
+    await fs.writeFile(
+      path.join(workdir, 'shared-formula.xlsx'),
+      Buffer.from((await workbook.xlsx.writeBuffer()) as ArrayBuffer),
+    );
+
+    const result = await callTool(await connect(), 'read_sheet', {
+      path: 'shared-formula.xlsx',
+      startRow: 2,
+      startColumn: 2,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.rows).toEqual([
+      ['=A2*2', '=A2*2'],
+      [0, '=A3-B3'],
+    ]);
+  });
+
+  it('共享公式超出列范围时只降级对应格，每次反馈数量并合并同类日志', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('明细');
+    sheet.getCell('A1').value = 10;
+    sheet.fillFormula('B1:D1', 'XFD1+A1', [10, 20, 30]);
+    sheet.getCell('C1').value = { sharedFormula: 'B1' };
+    sheet.getCell('D1').value = { sharedFormula: 'B1' };
+    await fs.writeFile(
+      path.join(workdir, 'formula-range.xlsx'),
+      Buffer.from((await workbook.xlsx.writeBuffer()) as ArrayBuffer),
+    );
+
+    const warn = vi.fn().mockImplementationOnce(() => {
+      throw new Error('synthetic logger failure');
+    });
+    const client = await connect({
+      logger: { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() },
+    });
+    const pathArgs = { path: 'formula-range.xlsx' };
+    for (let i = 0; i < 2; i += 1) {
+      const result = await callTool(client, 'read_sheet', pathArgs);
+      expect(result.ok).toBe(true);
+      expect(result.rows).toEqual([[10, 10, null, null]]);
+      expect(result.formulaWarning).toBe('读取范围内有 2 个公式单元格没有缓存值且无法展开，已用 null 表示。');
+    }
+    const cached = await callTool(client, 'read_sheet', { ...pathArgs, maxColumns: 2 });
+    expect(cached).not.toHaveProperty('formulaWarning');
+    expect(warn.mock.calls).toEqual([
+      ['read_sheet', { stage: 'expand_formula', code: 'XLSX_FORMULA_UNAVAILABLE' }],
     ]);
   });
 

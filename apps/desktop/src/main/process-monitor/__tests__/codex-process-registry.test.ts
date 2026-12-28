@@ -1,7 +1,9 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import * as probe from '../../utils/win32NativeProbe.js';
 import {
   _resetCodexProcessRegistryForTests,
+  listRegisteredLocalAgentProcesses,
   normalizeProcessExecutable,
   readInitialTaskHostIdentity,
   registerAgentProcess,
@@ -14,7 +16,28 @@ beforeEach(() => {
   _resetCodexProcessRegistryForTests();
 });
 
+function mockProcessIdentity(result: probe.Win32NativeProcessIdentityResult) {
+  const platform = process.platform;
+  const read = vi.spyOn(probe, 'readWin32ProcessIdentityNative').mockReturnValue(result);
+  onTestFinished(() => {
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+    read.mockRestore();
+  });
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+}
+
 describe('codex process registry', () => {
+  it('Windows 服务登记使用系统解析后的镜像路径', () => {
+    mockProcessIdentity({
+      status: 'ok', creationTimeTicks: '123', executablePath: 'D:\\v2\\codex.exe',
+      commandLine: 'D:\\current\\codex.exe app-server',
+    });
+    registerCodexProcessRole(305, 'control-plane-service');
+    expect(listRegisteredLocalAgentProcesses()).toEqual([
+      { pid: 305, kind: 'codex', executablePath: 'd:\\v2\\codex.exe' },
+    ]);
+  });
+
   it('登记角色并在 disposer 时清理', () => {
     const dispose = registerCodexProcessRole(101, 'task-host');
     expect(resolveCodexProcessRole(101)).toBe('task-host');
@@ -59,6 +82,7 @@ describe('codex process registry', () => {
   });
 
   it('未采集到 OS 身份时不附带 osIdentity 键，并规范化 Windows 可执行路径', () => {
+    mockProcessIdentity({ status: 'missing' });
     const dispose = registerAgentProcess(999_991, 'claude', 'task-host', 'claude-task');
     try {
       const registration = resolveAgentProcessRegistration(999_991);
@@ -96,5 +120,19 @@ describe('codex process registry', () => {
     expect(ok?.start).toBe('639000000000000000');
     expect(ok?.executable).toBe('c:\\tools\\node.exe');
     expect(ok?.commandHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('仅列出未退出的 claude 与 codex 登记进程', () => {
+    mockProcessIdentity({ status: 'missing' });
+    registerAgentProcess(301, 'claude', 'task-host');
+    registerAgentProcess(302, 'pi', 'task-host');
+    registerAgentProcess(303, 'acp', 'task-host');
+    registerCodexProcessRole(304, 'control-plane-service', { exitCode: null, signalCode: null } as never);
+    registerCodexProcessRole(305, 'control-plane-service', { exitCode: 0, signalCode: null } as never);
+    registerCodexProcessRole(306, 'control-plane-service', { exitCode: null, signalCode: 'SIGTERM' } as never);
+    expect(listRegisteredLocalAgentProcesses()).toEqual([
+      { pid: 301, kind: 'claude' },
+      { pid: 304, kind: 'codex' },
+    ]);
   });
 });

@@ -57,6 +57,7 @@ import {
 import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-shared/host-ipc-registry';
 import { wallpaperUploadLimit } from './assembly/appearanceUpload.ts';
 import { readControlStopIntent } from './agent/hostStopCore.ts';
+import { runHostRequest } from './agent/profile-hold.ts';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
@@ -662,7 +663,7 @@ export function createHostServer(input) {
         const body = await readJson(request);
         if (body.instanceId !== deps.instanceId || !deps.instanceId) { send(response, 409, { error: 'host_instance_changed' }); return; }
         if (!deps.remoteControl || logoutFlight || deps.isOwnerReady?.() === false) { send(response, 409, { error: 'owner_runtime_unavailable' }); return; }
-        send(response, 200, await deps.remoteControl(body.action, body));
+        send(response, 200, await runHostRequest(() => deps.remoteControl(body.action, body)));
         return;
       }
       if (request.method === 'POST' && imControl) {
@@ -793,7 +794,7 @@ export function createHostServer(input) {
         return;
       }
 
-      const webRoot = typeof deps.webDir === 'function' ? deps.webDir() : deps.webDir;
+      const readWebRoot = () => (typeof deps.webDir === 'function' ? deps.webDir() : deps.webDir);
       if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/boot.js') {
         const bearer = isAuthorized(request.headers.authorization, deps.token);
         const cookieAuth = !bearer && deps.webAuth.accepts(request.headers.cookie);
@@ -806,7 +807,7 @@ export function createHostServer(input) {
           send(response, 403, { error: 'origin_not_allowed' });
           return;
         }
-        if (!webRoot) {
+        if (!readWebRoot()) {
           send(response, 404, { error: 'not_found' });
           return;
         }
@@ -819,23 +820,26 @@ export function createHostServer(input) {
         response.end(request.method === 'HEAD' ? undefined : serializeBootScript(deps));
         return;
       }
-      if (webRoot && (request.method === 'GET' || request.method === 'HEAD')
+      if ((request.method === 'GET' || request.method === 'HEAD')
         && (url.pathname === '/' || url.pathname === '/shim.js' || url.pathname.startsWith('/assets/'))) {
-        if (url.pathname === '/shim.js') {
-          if (!deps.shimPath || !fs.existsSync(deps.shimPath)) {
-            send(response, 404, { error: 'shim_missing' });
+        const webRoot = readWebRoot();
+        if (webRoot) {
+          if (url.pathname === '/shim.js') {
+            if (!deps.shimPath || !fs.existsSync(deps.shimPath)) {
+              send(response, 404, { error: 'shim_missing' });
+              return;
+            }
+            shimBuild ??= (deps.shimPrebuilt
+              ? fs.promises.readFile(deps.shimPath, 'utf8')
+              : buildWebShim(deps.shimPath)).catch(error => { shimBuild = undefined; throw error; });
+            const shim = await shimBuild;
+            response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            response.end(request.method === 'HEAD' ? undefined : shim);
             return;
           }
-          shimBuild ??= (deps.shimPrebuilt
-            ? fs.promises.readFile(deps.shimPath, 'utf8')
-            : buildWebShim(deps.shimPath)).catch(error => { shimBuild = undefined; throw error; });
-          const shim = await shimBuild;
-          response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
-          response.end(request.method === 'HEAD' ? undefined : shim);
+          serveWebApp(request, response, { ...deps, webDir: webRoot }, url.pathname);
           return;
         }
-        serveWebApp(request, response, { ...deps, webDir: webRoot }, url.pathname);
-        return;
       }
 
       if (request.method === 'POST' && url.pathname.startsWith('/api/')) {
@@ -851,8 +855,10 @@ export function createHostServer(input) {
         ) : undefined;
         const avatarEdit = (url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL)
           || url.pathname === hostIpcPath('maker:chat-server:manage')) && isTrustedNativeClient();
+        const pluginAppCall = url.pathname === hostIpcPath('plugin-ui:views') && isTrustedNativeClient();
         const body = await readJson(request, wallpaperUploadLimit(url.pathname, isTrustedNativeClient)
-          ?? (avatarEdit ? PROFILE_UPDATE_BODY_LIMIT : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096 : undefined));
+          ?? (avatarEdit ? PROFILE_UPDATE_BODY_LIMIT : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096
+            : pluginAppCall ? 4 * 1024 * 1024 + 65536 : undefined));
         if (deletionControl && deps.isOwnerReady?.() === false &&
             body?.operation !== 'retire' && body?.operation !== 'release') {
           logPreAdmissionRefusal('deletion_admission', ownerRuntimeReason(deps.ownerUnavailableReason?.(), 'OWNER_NOT_READY'));
@@ -1176,7 +1182,7 @@ export function createHostServer(input) {
           const written = response.write(`data: ${JSON.stringify({ type: 'host_prompt', channel: event.channel, payload: event.payload })}\n\n`);
           response.flush?.();
           return written || response.writableLength === 0 ||
-            (event.channel === 'ghosts:live-screen-view' && event.payload?.retire === true);
+            (event.channel === 'ghosts:live-screen-view' && event.payload?.retire === true) || event.channel === 'plugin-ui:action';
         };
         const pluginUiFrames = versioned && url.searchParams.get('pluginUi') === '1' && isTrustedNativeClient();
         const disconnectController = confirmationCaller && versioned && url.searchParams.get('confirmations') === '1'
