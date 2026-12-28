@@ -2197,6 +2197,7 @@ function hasActiveTurnStateForOwnerBoundary(state: SessionChatState): boolean {
 
 export function invalidateLiveIngressForDataOwnerBoundary(): void {
   resetIdlePlanDiscovery();
+  releaseAllRemoteHistoryViews();
   clearTextDeltaFlushTimer();
   pendingTextDeltaBatches.clear();
   pendingThinkingDeltaBatches.clear();
@@ -3919,7 +3920,7 @@ function _trimMessagesIfNeeded(): void {
       state.messages.length <= TRIM_THRESHOLD || state.messages.length > WARM_READING_MAX_MESSAGES) continue;
     const anchor = scroll.messageClientId ?? scroll.restoreClientId;
     if (!anchor || !state.messages.some((message) => message.clientId === anchor)) continue;
-    const size = state.messages.reduce((sum, message) => sum + message.content.length, 0);
+    const size = state.messages.reduce((sum, message) => sum + _messageCharacters(message), 0);
     if (characters + size > WARM_READING_MAX_CHARACTERS) continue;
     characters += size;
     retained.add(id);
@@ -4192,7 +4193,7 @@ function _trimSessionMessages(sessionId: string): void {
       if (activeViewCount === 0) {
         _compactLongTurnToolPayloads(sessionId);
       } else {
-        const scroll = readSessionScroll(sessionId);
+        const scroll = readSessionScroll(sessionScrollKey(sessionId, getStickySessionDeviceId(sessionId)));
         const floorIds = scroll?.renderFloorsByView
           ? Object.values(scroll.renderFloorsByView)
           : activeViewCount === 1 && scroll?.windowFloorClientId
@@ -10874,6 +10875,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
 
 function __teardownGlobalListeners(): void {
   resetIdlePlanDiscovery();
+  releaseAllRemoteHistoryViews();
   for (const unsub of ipcUnsubscribers) unsub();
   ipcUnsubscribers.length = 0;
   globalListenersInitialized = false;
@@ -13460,12 +13462,16 @@ const remoteHistoryViews = new Map<string, {
   intentQueue: { tail: Promise<void> };
   isCurrent(): boolean;
   mirrorPaused: boolean;
+  dispose?: () => void;
 }>();
 function releaseRemoteHistoryView(sessionId: string, expected?: HistoryViewController<HistoryChatMessage>): void {
   const entry = remoteHistoryViews.get(sessionId);
   if (!entry?.view || (expected && entry.view !== expected)) return;
   const view = entry.view;
+  const dispose = entry.dispose;
   entry.view = undefined;
+  entry.dispose = undefined;
+  dispose?.();
   view.setActive(false);
   const tail = entry.intentQueue.tail;
   void tail.finally(() => {
@@ -13473,6 +13479,11 @@ function releaseRemoteHistoryView(sessionId: string, expected?: HistoryViewContr
       remoteHistoryViews.delete(sessionId);
     }
   });
+}
+function releaseAllRemoteHistoryViews(): void {
+  for (const sessionId of [...remoteHistoryViews.keys()]) {
+    releaseRemoteHistoryView(sessionId);
+  }
 }
 export function getRemoteHistoryView(sessionId: string) {
   const entry = remoteHistoryViews.get(sessionId);
@@ -13667,9 +13678,15 @@ function createRemoteHistoryView(sessionId: string) {
       void settleRemoteQueueHeadFromHistory(sessionId, available);
     }
   };
-  view.subscribe(() => {
+  const clearPersistTimer = () => {
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = undefined;
+    }
+  };
+  const unsubscribe = view.subscribe(() => {
     if (!view.isActive()) localPages?.deactivate();
-    if (persistTimer) clearTimeout(persistTimer);
+    clearPersistTimer();
     if (!isCurrent() || !sessions.has(sessionId)) return;
     const snapshot = view.getSnapshot();
     if (!snapshot.ready && view.isActive() && isHistoryViewUnavailable(snapshot.error)) {
@@ -13687,13 +13704,21 @@ function createRemoteHistoryView(sessionId: string) {
     if (historyUnavailable) writeCache = undefined;
     else if (snapshot.ready && !snapshot.loading && !snapshot.error && writeCache) {
       const writer = writeCache;
-      persistTimer = setTimeout(() => { if (isCurrent()) writer(snapshot); }, 1200);
+      persistTimer = setTimeout(() => {
+        persistTimer = undefined;
+        if (isCurrent()) writer(snapshot);
+      }, 1200);
     }
     if (mirrorScheduled) return;
     mirrorScheduled = true;
     mirrorEpoch = _messagesEpoch.get(sessionId) ?? 0;
     queueMicrotask(mirrorSnapshot);
   });
+  entry.dispose = () => {
+    clearPersistTimer();
+    unsubscribe();
+    localPages?.deactivate();
+  };
   void view.restoreCachedView(async () => {
     const snapshot = await cached;
     return isCurrent() ? snapshot : null;
