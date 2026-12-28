@@ -56,6 +56,19 @@ import { downloadChatEntry, type ChatDownloadDeps } from './chat-download.js';
 import { isTransientDeviceExportStatusError } from './device-export-status-error.js';
 import { makeSshAbsChunkExecutor, makeSshChunkExecutor } from './ssh-media.js';
 import { getRemoteFileBrowser } from './remote-deps.js';
+import {
+  wslCreateFile,
+  wslCreateFolder,
+  wslDeleteEntry,
+  wslListAllFiles,
+  wslListDir,
+  wslReadFile,
+  wslRenameEntry,
+  wslStartWatch,
+  wslStatEntry,
+  wslStopWatch,
+  wslWriteFile,
+} from '../wsl/wslFileService.desktop.js';
 import { getRemoteWatchRegistry } from './remote-watch.js';
 import { throwRemoteFsIpcError } from './remote.js';
 import { watcherManager, type FileTreeEvent } from './watcher.js';
@@ -964,16 +977,18 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
         throwRemoteFsIpcError(err);
       }
     }
-    const matcher =
-      args.includeIgnored === true
-        ? null
-        : await loadIgnoreMatcher(args.workdir, {
-            hideMetaFiles: args.hideMetaFiles ?? true,
-            honorVcsIgnore: false,
-            showIgnoredDirs: args.showIgnoredDirs === true,
-          });
-    return listDir(args.workdir, args.relPath ?? '', matcher, {
-      docMode: args.includeIgnored === true ? false : args.docMode,
+    return wslListDir(args, async () => {
+      const matcher =
+        args.includeIgnored === true
+          ? null
+          : await loadIgnoreMatcher(args.workdir, {
+              hideMetaFiles: args.hideMetaFiles ?? true,
+              honorVcsIgnore: false,
+              showIgnoredDirs: args.showIgnoredDirs === true,
+            });
+      return listDir(args.workdir, args.relPath ?? '', matcher, {
+        docMode: args.includeIgnored === true ? false : args.docMode,
+      });
     });
   }));
 
@@ -998,8 +1013,10 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
         }
       }
       try {
-        const rgPath = getRipgrepBinaryPath();
-        return await listAllFiles({ workdir: args.workdir, rgPath, cap: args.cap });
+        return await wslListAllFiles(args, () => {
+          const rgPath = getRipgrepBinaryPath();
+          return listAllFiles({ workdir: args.workdir, rgPath, cap: args.cap });
+        });
       } catch (err) {
         log.warn('list-all failed', { workdir: args.workdir, error: String(err) });
         return {
@@ -1019,7 +1036,7 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
             workdir: args.workdir,
             relPath: args.relPath,
           })
-        : await readFile(args.workdir, args.relPath);
+        : await wslReadFile(args, () => readFile(args.workdir, args.relPath));
       return { ok: true as const, data };
     } catch (err) {
       const code = (err as Error & { code?: string }).code;
@@ -1052,7 +1069,7 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
       if (!stat.isDirectory()) throwIpcError('PRECONDITION_FAILED', 'Workdir is not a directory');
       return { relPath: '', type: 'directory' as const, size: 0, mtimeMs: stat.mtimeMs, resolvedPath };
     }
-    return statEntry(args.workdir, args.relPath);
+    return wslStatEntry(args, () => statEntry(args.workdir, args.relPath));
   }));
 
   ipcMain.handle(FILE_BROWSER_INVOKE.WRITE_FILE, admitTreeRequest(options, FILE_BROWSER_INVOKE.WRITE_FILE, async (_event, args: WriteFileArgs) => {
@@ -1064,7 +1081,9 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
             content: args.content,
             expectedResolvedPath: args.expectedResolvedPath,
           })
-        : await writeFile(args.workdir, args.relPath, args.content, args.expectedResolvedPath);
+        : await wslWriteFile(args, () =>
+            writeFile(args.workdir, args.relPath, args.content, args.expectedResolvedPath),
+          );
       return { ok: true as const, ...result };
     } catch (err) {
       log.warn('write-file failed', { relPath: args.relPath, error: String(err) });
@@ -1079,7 +1098,7 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
             workdir: args.workdir,
             relPath: args.relPath,
           })
-        : await createFile(args.workdir, args.relPath);
+        : await wslCreateFile(args, () => createFile(args.workdir, args.relPath));
       return { ok: true as const, stat };
     } catch (err) {
       log.warn('create-file failed', { relPath: args.relPath, error: String(err) });
@@ -1094,7 +1113,7 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
             workdir: args.workdir,
             relPath: args.relPath,
           })
-        : await createFolder(args.workdir, args.relPath);
+        : await wslCreateFolder(args, () => createFolder(args.workdir, args.relPath));
       return { ok: true as const, stat };
     } catch (err) {
       log.warn('create-folder failed', { relPath: args.relPath, error: String(err) });
@@ -1110,7 +1129,7 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
             fromRel: args.fromRel,
             toRel: args.toRel,
           })
-        : await renameEntry(args.workdir, args.fromRel, args.toRel);
+        : await wslRenameEntry(args, () => renameEntry(args.workdir, args.fromRel, args.toRel));
       return { ok: true as const, stat };
     } catch (err) {
       log.warn('rename-entry failed', {
@@ -1130,7 +1149,7 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
           relPath: args.relPath,
         });
       } else {
-        await deleteEntry(args.workdir, args.relPath);
+        await wslDeleteEntry(args, () => deleteEntry(args.workdir, args.relPath));
       }
       return { ok: true as const };
     } catch (err) {
@@ -1159,14 +1178,17 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
       }
       return { ok: true };
     }
-    await watcherManager.start(
-      window,
-      args.workdir,
-      { hideMetaFiles: args.hideMetaFiles ?? true, showIgnoredDirs: args.showIgnoredDirs === true },
-      (fsEvent: FileTreeEvent) => {
-        if (window.isDestroyed()) return;
-        window.webContents.send(FILE_BROWSER_PUSH.EVENT, fsEvent);
-      },
+    const forwardEvent = (fsEvent: FileTreeEvent) => {
+      if (window.isDestroyed()) return;
+      window.webContents.send(FILE_BROWSER_PUSH.EVENT, fsEvent);
+    };
+    await wslStartWatch(window, args, forwardEvent, () =>
+      watcherManager.start(
+        window,
+        args.workdir,
+        { hideMetaFiles: args.hideMetaFiles ?? true, showIgnoredDirs: args.showIgnoredDirs === true },
+        forwardEvent,
+      ),
     );
     return { ok: true };
   }));
@@ -1182,7 +1204,7 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
       );
       return { ok: true };
     }
-    await watcherManager.stop(window.id, args.workdir);
+    await wslStopWatch(window.id, args, () => watcherManager.stop(window.id, args.workdir));
     return { ok: true };
   }));
 
