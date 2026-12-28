@@ -10,7 +10,7 @@ describe('new task remote Agent wiring', () => {
   it('lists remote and shared providers and creates the task with the Agent there', () => {
     const source = readSource('app/sessions/new.tsx');
     expect(source).toContain('const { catalogs: remoteAgentCatalogs, settled: remoteAgentCatalogsSettled } = useRemoteAgentCatalogsWithStatus({');
-    expect(source).toContain('...(remoteAgentSupported && (!collabDraft || workerAgentLocationSupported)');
+    expect(source).toContain('...(remoteAgentSupported && !standaloneHost && (!collabDraft || workerAgentLocationSupported)');
     expect(source).toContain('catalogs: remoteAgentCatalogs,\n                selectedDeviceId: remoteAgentPick?.deviceId ?? null,');
     expect(source).toContain('hostDeviceId: selectedDeviceId,');
     expect(source).toContain('&& (remoteAgentPick === null || workerAgentLocationSupported);');
