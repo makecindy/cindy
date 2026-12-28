@@ -4,6 +4,7 @@ import fsSync, { type BigIntStats } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { assertReadOnlyGitReady, readOnlyStatusArgs } from './readOnlyGit';
 import { gitExec, GitExecError, readCommittedGitResult } from './gitExec';
+import { gitExecSettledWrite } from './gitExecSettledWrite';
 import { gitPathOutput } from './gitPathOutput';
 import { CONSECUTIVE_STATUS_TIMEOUT_LIMIT, createConsecutiveTimeoutBreaker } from './gitProbeBreaker';
 import { fetchCheckoutSource, withBranchMutation } from './branchSync';
@@ -629,20 +630,13 @@ export function createCheckoutService(
             branch.startsWith('refs/remotes/origin/') &&
             !(await optional(repo, 'rev-parse', '--verify', `refs/heads/${target}^{commit}`))
           ) {
-            await write(repo, 'switch', '--no-overwrite-ignore', '-c', target, '--track', branch);
+            await gitExecSettledWrite(['switch', '--no-overwrite-ignore', '-c', target, '--track', branch], repo, writeOpts);
           } else {
-            await write(repo, 'switch', '--no-overwrite-ignore', target);
+            await gitExecSettledWrite(['switch', '--no-overwrite-ignore', target], repo, writeOpts);
           }
           if (branch.startsWith('refs/remotes/origin/')) {
             assertScope();
-            await write(
-              repo,
-              'merge',
-              '--ff-only',
-              '--no-autostash',
-              '--no-overwrite-ignore',
-              branch,
-            );
+            await gitExecSettledWrite(['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', branch], repo, writeOpts);
           }
         } catch {
           if (carrySnapshot)
@@ -726,12 +720,11 @@ export function createCheckoutService(
         }
         try {
           if (receipt.carrySnapshot)
-            await write(repo, 'restore', '--source=HEAD', '--staged', '--worktree', '--', '.');
-          await write(
+            await gitExecSettledWrite(['restore', '--source=HEAD', '--staged', '--worktree', '--', '.'], repo, writeOpts);
+          await gitExecSettledWrite(
+            ['switch', '--no-overwrite-ignore', ...(detached ? ['--detach', receipt.head] : [receipt.from])],
             repo,
-            'switch',
-            '--no-overwrite-ignore',
-            ...(detached ? ['--detach', receipt.head] : [receipt.from]),
+            writeOpts,
           );
           if (
             receipt.from !== receipt.to &&

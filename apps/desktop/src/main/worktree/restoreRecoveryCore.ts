@@ -5,6 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import { GitExecError, gitExec } from './gitExec';
+import { gitExecSettledWrite } from './gitExecSettledWrite';
 import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
 import {
   buildMultiboxGitEnv,
@@ -209,7 +210,7 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
   if (snapshot.headRef && headRef === null) {
     const { stdout: branchHead } = await gitExec(['rev-parse', '--verify', `${snapshot.headRef}^{commit}`], record.meta.baseRepo);
     if (branchHead.trim() !== snapshot.head || !guardHeld()) return false;
-    await gitExec([...restoreGitConfig(record), 'switch', '--no-guess', snapshot.headRef.slice('refs/heads/'.length)], worktreePath, {
+    await gitExecSettledWrite([...restoreGitConfig(record), 'switch', '--no-guess', snapshot.headRef.slice('refs/heads/'.length)], worktreePath, {
       posixUmask: restoreCheckoutUmask(record),
     });
     headRef = await readWorktreeHeadRef(worktreePath);

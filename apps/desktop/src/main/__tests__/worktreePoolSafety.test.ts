@@ -41,7 +41,8 @@ vi.mock('../appSessionState', () => ({
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: currentOwner, ownerGeneration: 1 }),
 }));
 
-vi.mock('../worktree/gitExec', () => ({
+vi.mock('../worktree/gitExec', async (original) => ({
+  ...await original<typeof import('../worktree/gitExec')>(),
   gitExec: (...args: unknown[]) => gitExecMock(...args),
 }));
 
@@ -416,6 +417,7 @@ describe('WorktreePool safety', () => {
     expect(gitExecMock).toHaveBeenCalledWith(
       ['checkout', '--no-track', '-b', 'cindy/reuse-1', 'main'],
       meta.path,
+      { settleAfterExit: true },
     );
     expect(gitExecMock.mock.calls.some((call) => (call[0] as string[]).includes('-B'))).toBe(false);
   });
@@ -443,6 +445,7 @@ describe('WorktreePool safety', () => {
     expect(gitExecMock).toHaveBeenCalledWith(
       ['checkout', '--no-track', '-b', 'cindy/reuse-1-2', 'main'],
       meta.path,
+      { settleAfterExit: true },
     );
   });
 
@@ -513,7 +516,7 @@ describe('WorktreePool safety', () => {
 
     await pool.acquireWorktree({ sessionId: 'next', name: 'next', baseRepo, sourceBranch: 'main', ephemeral: true });
 
-    expect(gitExecMock).toHaveBeenCalledWith(['checkout', 'xdt/previous'], meta.path);
+    expect(gitExecMock).toHaveBeenCalledWith(['checkout', 'xdt/previous'], meta.path, { settleAfterExit: true });
     expect(gitExecMock).toHaveBeenCalledWith(['branch', '-D', 'cindy/next'], meta.path);
     expect(restoreRecordedWorktreeMock).toHaveBeenCalledWith(meta.sessionId, meta.path);
   });

@@ -28,6 +28,9 @@ import { backgroundWorktreeCommand, isWorktreeProbe } from './worktreeProbeQueue
 export { getGitAvailableEpoch };
 
 const log = createLogger('gitExec');
+const EXIT_PIPE_QUIET_MS = 100;
+const EXIT_PIPE_LIMIT_MS = 2_000;
+export const GIT_OUTPUT_INCOMPLETE = 'ERR_GIT_OUTPUT_INCOMPLETE';
 
 type GitScope = { assertCurrent(): void; bindCwd?: (directory: string) => string };
 type GitAdmission = GitScope & { committedRead?: GitScope; readingResult?: boolean };
@@ -85,13 +88,14 @@ export class GitExecError extends Error {
     stderr: string;
     stdout: string;
     cause?: NodeJS.ErrnoException;
+    message?: string;
     timedOut?: boolean;
     aborted?: boolean;
     cleanupUnconfirmed?: boolean;
     developerToolsUnavailable?: boolean;
   }) {
     super(
-      `git ${opts.args.join(' ')} failed${
+      opts.message ?? `git ${opts.args.join(' ')} failed${
         opts.exitCode === null ? ' (spawn error)' : ` with exit code ${opts.exitCode}`
       }: ${opts.stderr.trim() || opts.cause?.message || '<no stderr>'}`,
     );
@@ -109,6 +113,7 @@ export class GitExecError extends Error {
 }
 
 export interface GitExecOpts {
+  settleAfterExit?: boolean;
   disableAutoMaintenance?: boolean;
   enableLongPaths?: boolean;
   disableFsMonitor?: boolean;
@@ -384,6 +389,10 @@ function execSelectedGit(
     let stdioReleased = false;
     let onStdioReleased: (() => void) | undefined;
     let abortListener: (() => void) | undefined;
+    let stopExitSettle: (() => void) | undefined;
+    let finishAfterPipeError: ((cause: Error) => boolean) | undefined;
+    let flushStderrTail: (() => void) | undefined;
+    let settlingAfterExit = false;
     const settle = (fn: () => void) => {
       if (settled) return;
       settled = true;
@@ -393,6 +402,7 @@ function execSelectedGit(
       if (groupPoll !== undefined) clearInterval(groupPoll);
       if (finishWatchdog !== undefined) clearTimeout(finishWatchdog);
       if (abortListener) opts?.signal?.removeEventListener('abort', abortListener);
+      stopExitSettle?.();
       fn();
     };
 
@@ -537,9 +547,10 @@ function execSelectedGit(
       return;
     }
 
-    const handleChildProcessError = (error: unknown) => {
+    const handleChildProcessError = (error: unknown, fromPipe = false) => {
       if (timedOut || settled) return;
       const cause = error instanceof Error ? error : new Error(String(error));
+      if (fromPipe && finishAfterPipeError?.(cause)) return;
       const failure = new GitExecError({
         args,
         exitCode: null,
@@ -552,16 +563,17 @@ function execSelectedGit(
         cause: failure.cause, cleanupUnconfirmed: !treeConfirmedGone,
       }));
     };
+    const handlePipeError = (error: Error) => handleChildProcessError(error, true);
     child.once('error', handleChildProcessError);
-    child.stdout?.once('error', handleChildProcessError);
-    child.stderr?.once('error', handleChildProcessError);
+    child.stdout?.once('error', handlePipeError);
+    child.stderr?.once('error', handlePipeError);
 
     if (opts?.idleTimeoutMs && opts.idleTimeoutMs > 0) {
       const idleMs = opts.idleTimeoutMs;
       let pending = '';
       const counters = new Map<string, { objects: number; bytes: number }>();
       const renew = () => {
-        if (settled || timedOut) return;
+        if (settled || timedOut || settlingAfterExit) return;
         if (idleTimer !== undefined) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => {
           startTreeCleanup((gone) => new GitExecError({
@@ -615,7 +627,7 @@ function execSelectedGit(
           }
         }
       };
-      const onStderrClose = () => {
+      flushStderrTail = () => {
         child.stderr?.removeListener('data', onStderrData);
         const tail = pendingStderr.trim();
         pendingStderr = '';
@@ -627,7 +639,67 @@ function execSelectedGit(
         }
       };
       child.stderr.on('data', onStderrData);
-      child.prependOnceListener('close', onStderrClose);
+      child.prependOnceListener('close', flushStderrTail);
+    }
+
+    if (opts?.settleAfterExit) {
+      let quietTimer: ReturnType<typeof setTimeout> | undefined;
+      let waitForQuiet: (() => void) | undefined;
+      const pipes = [child.stdout, child.stderr];
+      const output = pipes.map((): Buffer[] => []);
+      let outputTooLarge = false;
+      const listeners = output.map((chunks) => {
+        let size = 0;
+        return (chunk: Buffer | string) => {
+          if (settled || timedOut || outputTooLarge) return;
+          const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+          size += bytes.length;
+          outputTooLarge = size > (spawnOptions.maxBuffer ?? DEFAULT_GIT_MAX_BUFFER);
+          if (!outputTooLarge) chunks.push(bytes);
+          waitForQuiet?.();
+        };
+      });
+      pipes.forEach((pipe, i) => pipe?.on('data', listeners[i]!));
+      stopExitSettle = () => {
+        clearTimeout(quietTimer);
+        pipes.forEach((pipe, i) => pipe?.removeListener('data', listeners[i]!));
+        output.forEach((chunks) => { chunks.length = 0; });
+      };
+      child.once('exit', (code, signal) => {
+        if (settled || timedOut) return;
+        settlingAfterExit = true;
+        clearTimeout(timer);
+        clearTimeout(idleTimer);
+        const hasUnreadOutput = () => pipes.some((pipe) => pipe && (pipe.readableLength > 0 || pipe.isPaused()));
+        const complete = (incomplete: boolean, pipeError?: Error): boolean => {
+          if (settled || timedOut || outputTooLarge) return false;
+          if (!incomplete) flushStderrTail?.();
+          if (settled || timedOut) return false;
+          const stdout = Buffer.concat(output[0]!).toString('utf8');
+          const stderr = Buffer.concat(output[1]!).toString('utf8');
+          if (!incomplete && code === 0 && signal === null) {
+            resolveWithResult({ stdout, stderr });
+          } else {
+            const message = incomplete ? `Git exited with ${signal ?? code}, but its output could not be fully read` : undefined;
+            rejectWithGitError(new GitExecError({
+              args, exitCode: code, stdout, stderr, message,
+              cause: Object.assign(new Error(message ?? `Git exited with ${signal ?? code}`, { cause: pipeError }),
+                { code: incomplete ? GIT_OUTPUT_INCOMPLETE : code, signal }) as unknown as NodeJS.ErrnoException,
+            }));
+          }
+          return true;
+        };
+        if (code !== null && signal === null) finishAfterPipeError = (cause) => complete(true, cause);
+        waitForQuiet = () => {
+          clearTimeout(quietTimer);
+          const scheduled = setTimeout(() => setImmediate(() => {
+            if (scheduled === quietTimer && !hasUnreadOutput()) complete(false);
+          }), EXIT_PIPE_QUIET_MS);
+          quietTimer = scheduled;
+        };
+        timer = setTimeout(() => setImmediate(() => complete(hasUnreadOutput())), EXIT_PIPE_LIMIT_MS);
+        waitForQuiet();
+      });
     }
 
     function startTreeCleanup(
@@ -873,7 +945,7 @@ export async function gitExec(
   } catch (err) {
     if (!(err instanceof GitExecError)) throw err;
     if (operation && cwd && err.cleanupUnconfirmed) quarantineGitDirectory(cwd);
-    if (err.cause?.code === 'ENOENT') throw err;
+    if (err.cause?.code === 'ENOENT' || err.cause?.code === GIT_OUTPUT_INCOMPLETE) throw err;
 
     if (opts?.repairSafeDirectory !== false && /dubious ownership/i.test(err.stderr)) {
       const dubiousPath = extractDubiousPath(err.stderr) ?? cwd;

@@ -3,7 +3,8 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { createLogger } from '../logger';
-import { withWorktreeGitAdmission, gitExec, GitExecError, type GitExecResult } from '../worktree/gitExec';
+import { withWorktreeGitAdmission, gitExec, GitExecError } from '../worktree/gitExec';
+import { gitExecSettledWrite } from '../worktree/gitExecSettledWrite';
 import {
   CodexFileRewindExecutionError,
   findBlockedGitOperationMarker,
@@ -36,7 +37,7 @@ export interface CodexFileRestoreExecutionResult {
 
 interface CodexFileRestoreExecutorDeps {
   beforeWrite?: () => void;
-  gitExec: (args: readonly string[], cwd?: string) => Promise<GitExecResult>;
+  gitExec: typeof gitExec;
   createRollbackId: () => string;
   createShadowSavepoint: (
     repoPath: string,
@@ -381,7 +382,7 @@ async function makeWorktreeMatchCommit(
     await withPathspecFile(
       toRestore.map((p) => `:(literal)${p}`),
       (pathspecFile) =>
-        deps.gitExec(
+        gitExecSettledWrite(
           [
             'restore',
             `--source=${targetCommit}`,
@@ -391,6 +392,8 @@ async function makeWorktreeMatchCommit(
             '--pathspec-file-nul',
           ],
           repoRoot,
+          undefined,
+          deps.gitExec,
         ),
     );
   }

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { createCheckoutService, type CheckoutActivity } from '../checkout';
 import {
   inspectWorktreeStatus,
@@ -243,6 +243,58 @@ it('fetches origin/main, fast-forwards local main, and undo retains fetched comm
   expect(unchanged.receipt?.fetchedCommits ?? 0).toBe(0);
 });
 
+// Skipped on Windows: Git for Windows runs hooks in an MSYS shell, so `$!` is not a Windows PID
+// and the background process cannot be checked or cleaned up reliably from here.
+it.skipIf(process.platform === 'win32')(
+  'fast-forwards a behind local branch without waiting for a post-merge background process',
+  async () => {
+    const f = fixture();
+    git(f.repo, 'switch', 'feature');
+    fs.writeFileSync(path.join(f.repo, 'base'), 'remote\n');
+    fs.writeFileSync(path.join(f.repo, 'new'), 'new\n');
+    git(f.repo, 'add', '.');
+    git(f.repo, '-c', 'commit.gpgsign=false', 'commit', '-m', 'remote');
+    const fetched = git(f.repo, 'rev-parse', 'HEAD');
+    const remote = path.join(root, `remote-${sequence}.git`);
+    git(root, 'clone', '--bare', f.repo, remote);
+    git(f.repo, 'remote', 'add', 'origin', remote);
+    git(f.repo, 'fetch', 'origin');
+    git(f.repo, 'switch', 'main');
+    git(f.repo, 'branch', '-f', 'feature', 'main');
+    fs.writeFileSync(path.join(f.repo, 'staged'), 'staged\n');
+    git(f.repo, 'add', 'staged');
+    fs.writeFileSync(path.join(f.repo, 'loose'), 'loose\n');
+    const pidFile = path.join(root, `post-merge-${sequence}.pid`);
+    fs.writeFileSync(
+      path.join(f.repo, '.git', 'hooks', 'post-merge'),
+      `#!/bin/sh\nsleep 20 </dev/null &\necho $! > '${pidFile}'\n`,
+      { mode: 0o755 },
+    );
+    const holderPid = () => Number(fs.readFileSync(pidFile, 'utf8'));
+    onTestFinished(() => {
+      try {
+        process.kill(holderPid(), 'SIGKILL');
+      } catch {
+        // The hook did not run or the process already exited.
+      }
+    });
+
+    const result = await switchTo(f, 'refs/remotes/origin/feature');
+
+    // Signal 0 throws once the process has exited, so this fails if the switch waited for it.
+    expect(() => process.kill(holderPid(), 0)).not.toThrow();
+    expect(result.blocked).toBeUndefined();
+    expect(result.status.current).toBe('feature');
+    expect(git(f.repo, 'branch', '--show-current')).toBe('feature');
+    expect(git(f.repo, 'rev-parse', 'HEAD')).toBe(fetched);
+    expect(fs.readFileSync(path.join(f.repo, 'base'), 'utf8')).toBe('remote\n');
+    expect(fs.readFileSync(path.join(f.repo, 'new'), 'utf8')).toBe('new\n');
+    expect(git(f.repo, 'diff', '--cached', '--name-status')).toBe('A\tstaged');
+    expect(git(f.repo, 'ls-files', '--others', '--exclude-standard')).toBe('loose');
+    expect(fs.readFileSync(path.join(f.repo, 'loose'), 'utf8')).toBe('loose\n');
+  },
+  40_000,
+);
 it('reports optional text counts and new/deleted file kinds for the dialog', async () => {
   const f = fixture();
   fs.writeFileSync(path.join(f.repo, 'base'), 'replacement\n');

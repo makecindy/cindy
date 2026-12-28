@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import path from 'node:path';
 import os from 'node:os';
 import { OperationBudget, SnapshotOperationDeadlineError } from '../../utils/operationBudget';
@@ -45,6 +46,7 @@ import {
   normalizeSafeDirectorySpelling,
   safeDirectorySpellings,
 } from '../gitExec';
+import { gitExecSettledWrite } from '../gitExecSettledWrite';
 import { GIT_LISTING_MAX_BUFFER } from '../gitOutputLimits';
 import { WorktreeProbeQueue } from '../worktreeProbeQueue';
 import { runWithLowPriorityGit } from '../gitPriority';
@@ -195,6 +197,117 @@ afterEach(() => {
   setPlatform(realPlatform);
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+describe('gitExec after Git exits', () => {
+  function installPipeMock() {
+    setPlatform('win32');
+    const state = installExecFileMock();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    Object.assign(state.child, { stdout, stderr });
+    return { state, stdout, stderr };
+  }
+
+  it('waits for delayed read output and close by default', async () => {
+    const { state, stdout, stderr } = installPipeMock();
+    const read = gitExec(['status', '--porcelain'], '/repo');
+    const status = probe(read);
+    stdout.write('first\n');
+    state.child.emit('exit', 0, null);
+    await vi.advanceTimersByTimeAsync(350);
+    expect(status.settled).toBe(false);
+    stdout.write('last\n');
+    stderr.write('diagnostic\n');
+    state.gitCb!(null, 'first\nlast\n', 'diagnostic\n');
+    await expect(read).resolves.toEqual({ stdout: 'first\nlast\n', stderr: 'diagnostic\n' });
+  });
+
+  it('waits for known buffered data before settling an opted-in write', async () => {
+    const { state, stderr } = installPipeMock();
+    const write = gitExec(['checkout', 'HEAD', '--', 'file'], '/repo', { settleAfterExit: true });
+    const status = probe(write);
+    stderr.pause();
+    stderr.write('buffered\n');
+    expect(stderr.readableLength).toBeGreaterThan(0);
+    state.child.emit('exit', 0, null);
+    await vi.advanceTimersByTimeAsync(350);
+    expect(status.settled).toBe(false);
+    stderr.resume();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(status.settled).toBe(true);
+    await expect(write).resolves.toEqual({ stdout: '', stderr: 'buffered\n' });
+  });
+
+  it('reports incomplete output at the deadline even when the paused stream is empty', async () => {
+    const { state, stdout } = installPipeMock();
+    const write = gitExec(['checkout', 'HEAD', '--', 'file'], '/repo', { settleAfterExit: true });
+    const failure = write.catch((error: unknown) => error);
+    const status = probe(write);
+    stdout.pause();
+    expect(stdout.readableLength).toBe(0);
+    state.child.emit('exit', 0, null);
+    await vi.advanceTimersByTimeAsync(1_900);
+    expect(status.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(110);
+    expect(status.settled).toBe(true);
+    expect(await failure).toMatchObject({ exitCode: 0, message: expect.stringContaining('output could not be fully read') });
+    expect(mocks.killProcessTree).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 3])('preserves Git exit %s when an output pipe fails after exit', async (exitCode) => {
+    const { state, stdout, stderr } = installPipeMock();
+    state.psTable = [];
+    mocks.killProcessTree.mockImplementation((_pid, _child, done) => done?.());
+    const args = ['checkout', 'HEAD', '--', 'file'];
+    const write = exitCode === 0
+      ? gitExecSettledWrite(args, '/repo').then(() => null, (error: unknown) => error)
+      : gitExec(args, '/repo', { settleAfterExit: true }).catch((error: unknown) => error);
+    stderr.emit('data', Buffer.from('checkout diagnostic'));
+    state.child.emit('exit', exitCode, null);
+    stdout.emit('error', Object.assign(new Error('read failed'), { code: 'EIO' }));
+    await vi.advanceTimersByTimeAsync(20);
+    state.gitCb!(null, '', '');
+    await vi.advanceTimersByTimeAsync(30);
+    if (exitCode === 0) {
+      expect(await write).toBeNull();
+      expect(mocks.logger.warn).toHaveBeenCalledWith('Git exited with 0, but its output could not be fully read');
+    } else {
+      expect(await write).toMatchObject({
+        exitCode, stderr: 'checkout diagnostic', cause: { code: 'ERR_GIT_OUTPUT_INCOMPLETE' },
+      });
+    }
+    expect(mocks.killProcessTree).not.toHaveBeenCalled();
+  });
+
+  it('does not report success when cancellation happens in the final progress callback', async () => {
+    const { state, stderr } = installPipeMock();
+    state.psTable = [];
+    mocks.killProcessTree.mockImplementation((_pid, _child, done) => done?.());
+    const controller = new AbortController();
+    const write = gitExec(['checkout', 'HEAD', '--', 'file'], '/repo', {
+      settleAfterExit: true, signal: controller.signal, onStderrLine: () => controller.abort(),
+    }).catch((error: unknown) => error);
+    stderr.write('checkout progress without newline');
+    state.child.emit('exit', 0, null);
+    await vi.advanceTimersByTimeAsync(130);
+    state.gitCb!(null, '', '');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(controller.signal.aborted).toBe(true);
+    expect(await write).toMatchObject({ aborted: true });
+  });
+
+  it('lets the checkout caller continue after a successful exit with incomplete output', async () => {
+    const { state, stdout } = installPipeMock();
+    const write = gitExecSettledWrite(['checkout', 'HEAD', '--', 'file'], '/repo');
+    const status = probe(write);
+    stdout.pause();
+    state.child.emit('exit', 0, null);
+    await vi.advanceTimersByTimeAsync(2_010);
+    expect(status.settled).toBe(true);
+    await expect(write).resolves.toBeUndefined();
+    expect(mocks.logger.warn).toHaveBeenCalledWith('Git exited with 0, but its output could not be fully read');
+  });
 });
 
 describe('macOS Git discovery', () => {

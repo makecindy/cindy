@@ -27,6 +27,7 @@ import {
   safeDirectorySpellings,
   withWorktreeGitAdmission,
 } from './gitExec';
+import { gitExecSettledWrite } from './gitExecSettledWrite';
 import { refreshWorktreePackIndex } from './worktreePackIndexCore';
 import { gitPathOutput } from './gitPathOutput';
 import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
@@ -722,7 +723,7 @@ async function needsBatchCheckout(worktreePath: string, deadlineAtMs: number, si
 
 function checkoutPaths(worktreePath: string, paths: readonly string[], options: GitExecOpts) {
   const checkout = ['checkout', '--no-recurse-submodules', 'HEAD', '--', ...paths];
-  return gitExec(checkout, worktreePath, {
+  return gitExecSettledWrite(checkout, worktreePath, {
     ...options,
     enableLongPaths: true,
   });
@@ -745,13 +746,13 @@ async function checkoutRemainingPaths(
     if (precheckedPaths.length > 0 && !splitHook) {
       await checkoutPaths(worktreePath, ['.', ...precheckedPaths.map(name => `:(exclude)${name}`)], gitOptions);
     } else if (precheckedPaths.length > 0) {
-      await gitExec(['read-tree', '-m', '-u', '-v', '--no-recurse-submodules', 'HEAD'], worktreePath, {
+      await gitExecSettledWrite(['read-tree', '-m', '-u', '-v', '--no-recurse-submodules', 'HEAD'], worktreePath, {
         ...gitOptions,
         enableLongPaths: true,
       });
     } else {
       const checkout = ['checkout', '--progress', '--no-recurse-submodules', '--force', 'HEAD'];
-      await gitExec(splitHook ? ['-c', 'core.hooksPath=.git', ...checkout] : checkout, worktreePath, {
+      await gitExecSettledWrite(splitHook ? ['-c', 'core.hooksPath=.git', ...checkout] : checkout, worktreePath, {
         ...gitOptions,
         enableLongPaths: true,
       });
@@ -766,13 +767,13 @@ async function checkoutRemainingPaths(
     const hookOptions = backgroundCheckout && precheckedPaths.length === 0 ? { ...options, enableLongPaths: true } : options;
     if (backgroundCheckout && precheckedPaths.length === 0) {
       try {
-        await gitExec(['hook', 'run', '--ignore-missing', 'post-index-change', '--', '1', '0'], worktreePath, hookOptions);
+        await gitExecSettledWrite(['hook', 'run', '--ignore-missing', 'post-index-change', '--', '1', '0'], worktreePath, hookOptions);
       } catch (error) {
         if (!(error instanceof GitExecError) || error.exitCode === null || error.timedOut || error.aborted || error.cleanupUnconfirmed) throw error;
         log.warn('[worktree] post-index-change hook exited unsuccessfully:', error.exitCode);
       }
     }
-    await gitExec(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, checkoutFlag], worktreePath, hookOptions);
+    await gitExecSettledWrite(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, checkoutFlag], worktreePath, hookOptions);
   }
 }
 
@@ -2181,12 +2182,12 @@ async function createWorktreeInner(
               } else if (sparse || batchPartialCheckout) {
                 const { stdout } = await gitExec(['rev-parse', '--verify', 'HEAD'], worktreePath, gitOptions);
                 const head = stdout.trim();
-                await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', '-v', head], worktreePath, {
+                await gitExecSettledWrite(['read-tree', '-m', '-u', '--no-recurse-submodules', '-v', head], worktreePath, {
                   ...gitOptions,
                   enableLongPaths: true,
                 });
                 snap.checkoutIncomplete = false;
-                await gitExec(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0'], worktreePath, gitOptions);
+                await gitExecSettledWrite(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0'], worktreePath, gitOptions);
               } else {
                 await checkoutRemainingPaths(worktreePath, gitOptions, Boolean(onRollbackConfirmed));
                 snap.checkoutIncomplete = false;

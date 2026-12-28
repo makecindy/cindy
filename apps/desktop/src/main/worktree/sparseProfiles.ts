@@ -8,6 +8,7 @@ import {
 } from '../../shared/worktreeSparseProfile.js';
 import { createLogger } from '../logger';
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec';
+import { gitExecSettledWrite } from './gitExecSettledWrite';
 
 const log = createLogger('WorktreeSparseProfiles');
 
@@ -488,12 +489,12 @@ export async function applyWorktreeSparseProfile(
   };
   const { stdout } = await gitExec(['rev-parse', '--verify', 'HEAD'], worktreePath, checkoutOpts);
   const head = stdout.trim();
-  await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', '-v', head], worktreePath, {
+  await gitExecSettledWrite(['read-tree', '-m', '-u', '--no-recurse-submodules', '-v', head], worktreePath, {
     ...checkoutOpts,
     enableLongPaths: true,
   });
   onCheckoutComplete?.();
-  await gitExec(
+  await gitExecSettledWrite(
     ['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0'],
     worktreePath,
     checkoutOpts,
