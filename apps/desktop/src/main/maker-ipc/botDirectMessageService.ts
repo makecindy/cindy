@@ -7,7 +7,7 @@ import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 
 import { getDbClient } from '../localDb/client/current.js';
 import { createMessage } from '../localDb/ipc/messages.js';
-import { parseStoredContent } from '../localDb/mapper.js';
+import { serializeMessageContent } from '../localDb/mapper.js';
 import { readSessionSenderMessageAnchor } from './senderMessageAnchor.js';
 import type { DataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import {
@@ -183,7 +183,8 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
         if (!target || !current || current.botId !== caller.botId || current.role !== 'group'
           || current.linkArchivedAt !== null || current.botStatus !== 'active' || current.sessionStatus !== 'active')
           return { ok: false as const, errorCode: 'TARGET_CANONICAL_UNAVAILABLE', message: t('groupTools.privateUnavailable') };
-        if (existing) return parseStoredContent('assistant', existing.content) === message
+        const serialized = serializeMessageContent('assistant', message);
+        if (existing) return existing.content === serialized || existing.content === message
           ? { ok: true as const, messageId: existing.id, targetSessionId: existing.sessionId, delivered: true }
           : { ok: false as const, errorCode: 'IDEMPOTENCY_CONFLICT', message: t('groupTools.idempotencyConflict') };
         const senderMessageClientId = await readSessionSenderMessageAnchor(getDbClient().drizzle, input.callerSessionId);

@@ -6721,6 +6721,32 @@ describe('Teammate task delivery and group lane messages', () => {
     } finally { release(); }
   });
 
+  it.each([
+    { message: '"hello"', conflicting: 'hello' },
+    { message: '[{"type":"text","text":"hi"}]', conflicting: 'hi' },
+    { message: '123', conflicting: '123 changed' },
+  ])('preserves raw equality when retrying legacy persisted private text: $message', async ({ message, conflicting }) => {
+    await seedPair(); seedGroupLane();
+    const release = registerGroupToolAuthority('group-lane', { botId: 'bot-a', mode: 'owner',
+      sourceGroup: { groupId: 'fixture' }, isCurrent: () => true, validate: async () => {} });
+    const idempotencyKey = 'legacy-exact-text-fixture';
+    const clientId = `bot-group-private:group-lane:${idempotencyKey}`;
+    h.sqlite!.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run('legacy-msg-1', clientId, 'session-1', 'assistant', message, 100);
+    const service = createBotDirectMessageService({});
+    try {
+      expect(await service.sendToUser({ callerSessionId: 'group-lane', message, idempotencyKey })).toEqual({
+        ok: true,
+        messageId: 'legacy-msg-1',
+        targetSessionId: 'session-1',
+        delivered: true,
+      });
+      expect(await service.sendToUser({ callerSessionId: 'group-lane', message: conflicting, idempotencyKey }))
+        .toMatchObject({ ok: false, errorCode: 'IDEMPOTENCY_CONFLICT' });
+    } finally { release(); }
+  });
+
   it.each(['revoked', 'owner-changed'] as const)('removes an unpublished group private message when %s during persistence', async failure => {
     await seedPair(); seedGroupLane();
     let revoked = false;
