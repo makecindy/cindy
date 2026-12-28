@@ -2729,6 +2729,11 @@
       "deviceUnavailable": "Tidak tersedia"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Laporan Worker",
+        "preview": "Pratinjau",
+        "oneLine": "Satu baris"
+      },
       "userBubble": {
         "title": "Warna balon pesanmu",
         "presets": "Warna",
@@ -14820,6 +14825,12 @@
       "terminateConfirmDescription": "Proses Agent ini akan dihentikan paksa; semua tugas yang memakainya akan terputus. Kirim pesan lagi di salah satu tugas yang terdampak untuk memulai Agent kembali saat dibutuhkan.",
       "terminated": "Proses {{name}} dihentikan",
       "terminateFailed": "Proses ini tidak bisa dihentikan; mungkin sudah keluar sendiri. Daftar akan diperbarui pada pengambilan sampel berikutnya.",
+      "running": "Berjalan",
+      "idle": "Menganggur",
+      "shared": "Layanan bersama",
+      "openSession": "Buka tugas",
+      "unavailable": "Tugas tidak tersedia",
+      "trend": "Puncak 5 menit",
       "sessionDetail": "Tugas: {{title}}"
     }
   },
@@ -15290,6 +15301,7 @@
       "hideFailed": "Gagal mengubah status sembunyi Rekan",
       "moreActions": "Tindakan lain untuk {{name}}",
       "viewIcons": "Ikon",
+      "viewCompact": "Daftar ringkas",
       "showCollapsedTeammateAvatars": "Tampilkan avatar saat diciutkan",
       "sectionExpand": "Bentangkan Rekan",
       "showLess": "Ciutkan",
@@ -15415,6 +15427,7 @@
       "keepMine": "Pertahankan perubahanku",
       "saveFailed": "Gagal disimpan",
       "unsavedTitle": "Ada perubahan yang belum disimpan",
+      "draftRestored": "Perubahan yang belum disimpan dipulihkan",
       "unsavedDescription": "Keluar akan membuang perubahan memori ini.",
       "discard": "Buang perubahan",
       "continueEditing": "Lanjut mengubah"
@@ -19573,7 +19586,6 @@
       "steerNotSent": "Tidak terkirim. Penyisipan pesan sementara tidak tersedia; drafmu tetap disimpan",
       "credentialSwitchApplied": "Pengalihan sumber model sudah berlaku.",
       "credentialSwitchFailed": "Pengalihan sumber model gagal. Pilih model lagi.",
-      "sharedAntigravityMemoryHint": "Antigravity yang dibagikan tidak otomatis mengakses memori proyek di komputer ini. Untuk menggunakannya, beralihlah ke model lokal yang mendukung memori Cindy.",
       "credentialSwitchKeptSettings": "Pergantian kali ini tidak selesai; tugas tetap memakai pengaturan sebelumnya.",
       "modelSwitchContextGuard": {
         "warnToast": "Percakapan ini sudah memakai {{used}}, sekitar {{pct}}% dari kapasitas model baru ({{total}})",
@@ -19979,7 +19991,7 @@
       "setAsDefault": "Jadikan bawaan",
       "isolateOnDemand": "Saat diperlukan",
       "isolateNow": "Segera",
-      "onDemandHint": "Mulai percakapan sekarang. Ruang kerja terpisah akan dibuat saat tugas memerlukan proyek.",
+      "onDemandHint": "Mulai dalam mode hanya baca. Pengeditan, build, pengujian, beberapa kueri, dan tindakan desktop mungkin memerlukan ruang kerja.",
       "immediateHint": "Siapkan ruang kerja terpisah sebelum tugas dimulai.",
       "slowProjectHint": "Persiapan proyek ini lama. Sebaiknya buat ruang kerja saat diperlukan.",
       "globalDefault": "Default global",
@@ -20801,7 +20813,7 @@
       "enablePlugin": "Aktifkan Plugin",
       "dismissTitle": "Tutup pemberitahuan kegagalan sebelumnya"
     },
-    "worktreeCheckoutPending": "Checkout tertunda. Cabang yang dicadangkan, {{branch}}, akan dibuat saat ruang kerja tugas di-checkout. Hingga saat itu, pemanggilan plugin dan akses eksternal terbatas. Alat yang tidak muncul dalam keadaan ini tidak dapat digunakan untuk menilai pemasangan plugin, otorisasi, atau status gateway.",
+    "worktreeCheckoutPending": "Ruang kerja {{workspace}} menunggu checkout. Cabang {{branch}} baru dibuat saat checkout. Snapshot hanya baca membatasi panggilan plugin dan akses eksternal serta memblokir tindakan desktop. Minta Cindy melakukan checkout dan melanjutkan di sini. Tidak munculnya alat saja tidak menunjukkan status pemasangan atau izin plugin maupun kondisi gateway.",
     "worktreeRestoreBanner": {
       "text": "worktree “{{name}}” untuk tugas ini sudah dibersihkan (direktori tidak ada).",
       "textAutoRestoreFailed": "Worktree “{{name}}” tidak bisa dipulihkan otomatis saat pesan dikirim: {{message}}.",
@@ -23690,6 +23702,17 @@
     "feishuConfirm": "Konfirmasi pengiriman hasil berikutnya ke {{name}}",
     "feishuUnavailable": "Hasil tetap di komputer ini. Periksa koneksi Feishu dan percakapan yang ditautkan.",
     "feishuConfirmChanged": "Rencana atau tautannya berubah. Buka kembali detail untuk mengonfirmasi.",
+    "runNotification": {
+      "failed": "Notifikasi {{channel}} tidak terkirim. {{reason}}",
+      "unknown": "Pengiriman notifikasi {{channel}} belum pasti. Periksa {{channel}}.",
+      "feishu": "Feishu",
+      "wecom": "grup WeCom",
+      "NO_OWNER": "Bot belum memiliki penerima. Kirim pesan ke bot di Feishu terlebih dahulu.",
+      "CONNECTION": "Bot tidak terhubung.",
+      "OFF": "Notifikasi grup dimatikan atau URL bot grup belum diatur.",
+      "FAILED": "Terjadi kesalahan saat mengirim.",
+      "code": "Permintaan ditolak ({{code}})."
+    },
     "feishuDelivery": {
       "SILENT": "Mode senyap. Tidak ada yang dikirim.",
       "boundConversation": "Percakapan Feishu yang terhubung ke {{name}}",
@@ -24122,7 +24145,6 @@
         "silentRunTooltip": "Saat dijalankan senyap, hasil yang berhasil secara default tidak memberi notifikasi dan tidak dikirim otomatis ke Feishu, WeCom, atau grup. Jika deskripsi tugas meminta pemberitahuan pada kondisi tertentu, AI dapat meminta notifikasi. Kegagalan tetap diberitahukan sesuai pengaturan notifikasi; error yang sama mungkin tidak diberitahukan lagi sebelum pulih.",
         "finishSendToFeishu": "Kirim hasil ke bot Feishu",
         "finishSendToWecomGroup": "Kirim hasil ke grup WeCom",
-        "hostChatNotifyPaused": "Layanan latar belakang Cindy belum mengirim pesan Feishu atau WeCom. Otomasi tetap berjalan sesuai jadwal",
         "configWecomGroup": "Atur notifikasi grup WeCom",
         "configFeishu": "Atur bot Feishu",
         "finishSendToGroup": "Kirim ke grup Cindy",
@@ -24682,6 +24704,7 @@
       "urlUnavailable": "Alamat penerima sedang tidak tersedia.",
       "unsupportedFormat": "Versi ini belum mendukung format pengirim ini.",
       "quotaNotifyTitle": "Batas penerimaan Webhook sudah habis",
+      "skippedBacklog": "Peristiwa ini tiba sebelum peningkatan versi selesai, jadi tidak dijalankan.",
       "quotaExhausted": "Kuota {{limit}} penerimaan Webhook hari ini sudah habis dan pulih pukul {{time}}. Sebelum itu, peristiwa dari luar tidak akan memicu tugas; proses terjadwal dan penggunaan model tidak terpengaruh.",
       "signedOut": "Penerimaan pulih setelah kamu masuk ke akun Cindy; pengaturannya tetap tersimpan.",
       "serviceUnavailable": "Layanan penerimaan Webhook belum tersedia di lingkungan ini.",
@@ -25430,6 +25453,8 @@
       "usageDiagnosisAgentDescription": "Tugas baru akan dibuat, dan statistik serta indeks obrolan diisi ke kolom input; tidak terkirim otomatis.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "Mesin plugin",
       "usageDiagnosisCancel": "Batal",
       "usageCurrentCount": "Versi saat ini, 30 hari",
       "usageTotalCount": "Penggunaan 30 hari terakhir",
@@ -26074,7 +26099,6 @@
       "schedulePluginEngineUnsupported": "Perangkat ini belum bisa menjalankan Otomasi dengan mesin plugin",
       "scheduleScriptCapabilityUnsupported": "Perangkat ini belum bisa menjalankan skrip Otomasi yang memulai tugas atau membaca pengaturan",
       "schedulePluginAccountUnsupported": "Perangkat ini belum bisa menjalankan Otomasi dari plugin ini",
-      "scheduleEventTriggerUnsupported": "Perangkat ini belum bisa memulai Otomasi dari Webhook atau perubahan PR",
       "scheduleLegacyRoutineUnsupported": "Perangkat ini belum bisa menjalankan rutinitas Rekan dari versi lama",
       "schedulePluginNotReady": "Plugin yang memeriksa Otomasi ini belum siap, jadi Otomasi tidak berjalan kali ini",
       "hostProfileInUseByDesktop": "Data ini sedang dipakai aplikasi desktop Cindy yang berjalan sendiri. Keluar dari aplikasi itu, lalu kirim lagi.",

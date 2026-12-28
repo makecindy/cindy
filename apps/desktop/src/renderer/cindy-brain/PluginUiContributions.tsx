@@ -671,12 +671,15 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
   const Icon = MAIN_VIEW_ICONS[action.icon as keyof typeof MAIN_VIEW_ICONS] ?? Puzzle;
   if (action.position === 'message.actions' && action.iconOnly === true && action.icon && !action.presentation) {
     const ActionIcon = action.icon === 'languages' ? Languages : action.icon === 'sparkles' ? Sparkles : Icon;
-    const waiting = pending || !!state?.message?.busy && !state.message.items.length;
-    return <Tip text={title}><button type="button" className={MESSAGE_ACTION_BUTTON_CLASS}
-      aria-label={title} aria-description={sourceTitle} aria-busy={waiting} disabled={waiting || state?.disabled}
+    const message = state?.message;
+    const expanded = action.messageAccess === 'append' && message ? message.items.length > 0 : undefined;
+    const waiting = pending || !!message?.busy && !message.items.length;
+    const busy = action.messageAccess === 'append' ? pending || !!message?.busy : waiting;
+    return <Tip text={title}><button type="button" className={`${MESSAGE_ACTION_BUTTON_CLASS} aria-expanded:bg-[var(--surface-chip)]`}
+      aria-label={title} aria-description={sourceTitle} aria-busy={busy} aria-expanded={expanded} disabled={waiting || state?.disabled}
       onClick={event => { event.stopPropagation(); void run(); }}>
-      {waiting ? <Spinner size={14} strokeWidth={2} className={MESSAGE_ACTION_ICON_CLASS} />
-        : <ActionIcon size={14} strokeWidth={2} className={MESSAGE_ACTION_ICON_CLASS} />}
+      {busy ? <Spinner size={14} strokeWidth={2} className={MESSAGE_ACTION_ICON_CLASS} />
+        : <ActionIcon size={14} strokeWidth={2} className={expanded ? 'text-[var(--msg-assistant-text)]' : MESSAGE_ACTION_ICON_CLASS} />}
     </button></Tip>;
   }
   if (entry.inlineComposerAction) {

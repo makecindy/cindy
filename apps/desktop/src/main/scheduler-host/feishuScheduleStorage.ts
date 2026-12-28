@@ -8,6 +8,7 @@ import {
   writeGroupScheduleGrant,
 } from './cindyGroupDeliveryStore.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { readRunNotificationSummaries } from './runNotificationStoreCore.js';
 import { DrizzleScheduleStorage as SharedScheduleStorage } from './storage.js';
 
 const ORPHAN_SWEEP_LIMIT = 16;
@@ -141,13 +142,16 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
     if (!owner || owner !== getCurrentDbClientSnapshot()) return rows;
     const readFeishu = readRunDeliveries();
     const readGroup = readGroupRunDeliveries();
+    const readNotification = readRunNotificationSummaries();
     return rows.map(row => {
       const feishuResult = readFeishu(row.id);
       const groupResult = readGroup(row.id);
-      if (!feishuResult && !groupResult) return row;
+      const notification = readNotification(row.id);
+      if (!feishuResult && !groupResult && !notification) return row;
       const summaries = [
         feishuResult ? deliverySummary(feishuResult) : '',
         groupResult ? groupDeliverySummary(groupResult) : '',
+        notification,
       ].filter(Boolean);
       return {
         ...row,

@@ -168,16 +168,82 @@ it('renders an icon only on assistant replies and reads the chosen reply only on
   });
   expect((buttons[2] as HTMLButtonElement).disabled).toBe(true);
   expect(buttons[2].getAttribute('aria-label')).toBe('New lookup');
+  expect(buttons[2].getAttribute('aria-busy')).toBe('true');
+  await act(async () => {
+    await api.ui.updateContribution('lookup', () => ({ title: 'Reading more',
+      message: { version: actions()[2].version, busy: true,
+        items: [{ block: '0.0', position: 'after', text: 'First note' }] } }), target);
+  });
+  const progress = await screen.findByRole('button', { name: 'Reading more' });
+  expect(progress.getAttribute('aria-busy')).toBe('true');
+  expect(progress.getAttribute('aria-expanded')).toBe('true');
+  expect((progress as HTMLButtonElement).disabled).toBe(false);
+  expect(buttons[0].hasAttribute('aria-expanded')).toBe(false);
   await act(async () => {
     await api.ui.updateContribution('lookup', () => ({ message: { version: actions()[2].version,
       items: [{ block: '0.0', position: 'after', text: 'New note' }] } }), target);
   });
+  await waitFor(() => expect(buttons[2].getAttribute('aria-busy')).toBe('false'));
+  expect(buttons[2].getAttribute('aria-expanded')).toBe('true');
   await waitFor(() => expect(edited[2].snapshot().size).toBe(1));
   await act(async () => {
     await api.ui.updateContribution('lookup', () => ({ visible: false,
       message: { version: actions()[0].version, items: [] } }), target);
   });
   expect(edited[2].snapshot().size).toBe(1);
+  await act(async () => {
+    await api.ui.updateContribution('lookup', () => ({ message: { version: actions()[2].version, items: [] } }), target);
+  });
+  await waitFor(() => expect(buttons[2].getAttribute('aria-expanded')).toBe('false'));
+  expect(edited[2].snapshot().size).toBe(0);
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
+it('releases the older button from busy when its final replacement is rejected after takeover', async () => {
+  vi.stubGlobal('crypto', webcrypto);
+  setDataOwnerGeneration('owner');
+  const contributions: GhostHostUiContribution[] = [
+    { id: 'a', title: 'Run A', icon: 'languages', iconOnly: true, tool: 'inspect', position: 'message.actions', messageAccess: 'transform' },
+    { id: 'b', title: 'Run B', icon: 'sparkles', iconOnly: true, tool: 'inspect', position: 'message.actions', messageAccess: 'transform' },
+  ];
+  installed.ghosts = [{ enabled: true, dir: '/fixture', approvedMessageActions: messageActionApproval({ contributions }),
+    approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'notes', name: 'Notes',
+      kind: 'chip', entry: 'main.js', version: '1', tools: [{ name: 'inspect', description: 'Inspect' }], mcpApps: {
+        ui: { resources: [{ uri: 'ui://view', file: 'view.html' }], tools: { inspect: { visibility: ['app'] } } },
+        host: { contributions },
+      } } }];
+  const target = { sessionId: 'task', clientId: 'reply' };
+  const surface = new PluginMessageSurface(target.sessionId, target.clientId, 'Original',
+    () => [{ id: '0.0', text: 'Original', kind: 'paragraph' }], true);
+  render(<PluginUiProvider><MessageActionContext.Provider value={surface}>
+    <PluginUiSlot position="message.actions" role="assistant" {...target} />
+  </MessageActionContext.Provider></PluginUiProvider>);
+  const calls = () => invoke.mock.calls.filter(([, input]) => input.op === 'plugin-action').map(([, input]) =>
+    input as { instanceId: string; input: { version: string } });
+  fireEvent.click(screen.getByRole('button', { name: 'Run A' }));
+  await waitFor(() => expect(calls()).toHaveLength(1));
+  const [{ instanceId, input: { version: aVersion } }] = calls();
+  const publish = async (id: string, state: Parameters<NativePluginUiState['publish']>[3]) => act(async () => {
+    expect(host.publish(instanceId, id, target, state)).toBe(true);
+  });
+  await publish('a', () => ({ title: 'A is working', message: { version: aVersion, busy: true, items: [] } }));
+  const aButton = await screen.findByRole<HTMLButtonElement>('button', { name: 'A is working' });
+  expect(aButton.disabled).toBe(true);
+  expect(aButton.getAttribute('aria-busy')).toBe('true');
+  fireEvent.click(screen.getByRole('button', { name: 'Run B' }));
+  await waitFor(() => expect(calls()).toHaveLength(2));
+  const bVersion = calls()[1].input.version;
+  await publish('b', () => ({ message: { version: bVersion, items: [{ block: '0.0', position: 'replace', text: 'B wins' }] } }));
+  expect(Array.from(surface.snapshot().values(), layer => layer.display.items[0].text)).toEqual(['B wins']);
+
+  await publish('a', () => ({ title: 'A finished', message: { version: aVersion,
+    items: [{ block: '0.0', position: 'replace', text: 'A late' }] } }));
+  expect(Array.from(surface.snapshot().values(), layer => layer.display.items[0].text)).toEqual(['B wins']);
+  expect(screen.queryByRole('button', { name: 'A finished' })).toBeNull();
+  const liveButton = screen.getByRole<HTMLButtonElement>('button', { name: 'A is working' });
+  expect({ busy: liveButton.getAttribute('aria-busy'), disabled: liveButton.disabled }).toEqual({ busy: 'false', disabled: false });
+  fireEvent.click(liveButton);
+  await waitFor(() => expect(calls()).toHaveLength(3));
 });
 
 it('reveals only configured header slots and rejects stale actions across clearing, switching and reopening', async () => {

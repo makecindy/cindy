@@ -2780,6 +2780,11 @@
       "deviceUnavailable": "Indisponível"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Relatórios dos Workers",
+        "preview": "Prévia",
+        "oneLine": "Uma linha"
+      },
       "userBubble": {
         "title": "Cor do balão das minhas mensagens",
         "presets": "Cor",
@@ -15023,6 +15028,12 @@
       "terminateConfirmDescription": "Isso força a parada do processo de Agent. Todas as tarefas que usam este processo serão interrompidas; envie outra mensagem em uma tarefa afetada para iniciar um Agent novamente.",
       "terminated": "Processo {{name}} interrompido",
       "terminateFailed": "Não foi possível interromper este processo — ele pode já ter sido encerrado. A lista será atualizada na próxima amostragem.",
+      "running": "Em execução",
+      "idle": "Ocioso",
+      "shared": "Serviços compartilhados",
+      "openSession": "Abrir tarefa",
+      "unavailable": "Tarefa indisponível",
+      "trend": "Picos em 5 min",
       "sessionDetail": "Tarefa: {{title}}",
       "processCount_many": "Árvore de processos: {{count}} processos"
     }
@@ -15500,6 +15511,7 @@
       "hideFailed": "Não foi possível ocultar ou mostrar o amigo.",
       "moreActions": "Mais ações para {{name}}",
       "viewIcons": "Avatares",
+      "viewCompact": "Lista compacta",
       "showCollapsedTeammateAvatars": "Mostrar avatares quando recolhido",
       "sectionExpand": "Expandir amigos",
       "showLess": "Mostrar menos",
@@ -15625,6 +15637,7 @@
       "keepMine": "Manter minhas alterações",
       "saveFailed": "Não salvo",
       "unsavedTitle": "Alterações não salvas",
+      "draftRestored": "Alterações não salvas restauradas",
       "unsavedDescription": "Sair descartará estas alterações na memória.",
       "discard": "Descartar alterações",
       "continueEditing": "Continuar editando"
@@ -19837,7 +19850,6 @@
       "steerNotSent": "Mensagem não enviada. O encaminhamento está temporariamente indisponível; seu rascunho foi mantido.",
       "credentialSwitchApplied": "A troca de provedor de modelo entrou em vigor.",
       "credentialSwitchFailed": "Falha ao trocar o provedor de modelo. Escolha o modelo novamente.",
-      "sharedAntigravityMemoryHint": "O Antigravity compartilhado não acessa automaticamente a memória local do projeto. Para usá-la, mude para um modelo local compatível com a memória da Cindy.",
       "credentialSwitchKeptSettings": "A troca não foi concluída. A tarefa continuará usando as configurações anteriores.",
       "modelSwitchContextGuard": {
         "warnToast": "Esta conversa já usa {{used}} — cerca de {{pct}}% da capacidade de {{total}} do novo modelo",
@@ -20252,7 +20264,7 @@
       "setAsDefault": "Definir padrão",
       "isolateOnDemand": "Sob demanda",
       "isolateNow": "Imediatamente",
-      "onDemandHint": "Comece a conversar agora. Um espaço separado será criado quando a tarefa precisar do projeto.",
+      "onDemandHint": "Comece no modo somente leitura. Edições, compilações, testes, algumas consultas e ações na área de trabalho podem exigir um espaço de trabalho.",
       "immediateHint": "Prepare um espaço separado antes de iniciar a tarefa.",
       "slowProjectHint": "Este projeto demora para ficar pronto. Recomendamos a criação sob demanda.",
       "globalDefault": "Padrão global",
@@ -21058,7 +21070,7 @@
       "enablePlugin": "Ativar plugin",
       "dismissTitle": "Fechar aviso de falha anterior"
     },
-    "worktreeCheckoutPending": "Checkout pendente. O branch reservado {{branch}} será criado ao fazer checkout do espaço de trabalho da tarefa. Até lá, as chamadas de plugins e o acesso externo são limitados. A ausência de uma ferramenta nesse estado não permite diagnosticar a instalação do plugin, a autorização ou o estado do gateway.",
+    "worktreeCheckoutPending": "O espaço {{workspace}} aguarda checkout. O branch {{branch}} só será criado no checkout. O snapshot somente leitura limita as chamadas de plugins e o acesso externo e bloqueia ações na área de trabalho. Peça à Cindy para fazer checkout e continuar aqui. A ausência de uma ferramenta não indica se o plugin está instalado e autorizado ou se o gateway funciona.",
     "worktreeRestoreBanner": {
       "text": "O worktree “{{name}}” desta tarefa foi removido (diretório ausente).",
       "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree “{{name}}” ao enviar a mensagem: {{message}}.",
@@ -24066,6 +24078,17 @@
     "feishuConfirm": "Confirmar o envio dos próximos resultados para {{name}}",
     "feishuUnavailable": "Os resultados ficam neste computador. Verifique a conexão do Feishu e a conversa vinculada.",
     "feishuConfirmChanged": "O plano ou o vínculo mudou. Reabra os detalhes para confirmar.",
+    "runNotification": {
+      "failed": "Notificação não enviada ({{channel}}). {{reason}}",
+      "unknown": "Entrega não confirmada ({{channel}}). Verifique a conversa.",
+      "feishu": "Feishu",
+      "wecom": "grupo do WeCom",
+      "NO_OWNER": "O bot ainda não tem destinatário. Envie uma mensagem a ele no Feishu primeiro.",
+      "CONNECTION": "O bot não está conectado.",
+      "OFF": "As notificações do grupo estão desativadas ou falta a URL do bot.",
+      "FAILED": "Ocorreu um erro ao enviar.",
+      "code": "A solicitação foi recusada ({{code}})."
+    },
     "feishuDelivery": {
       "SILENT": "Execução silenciosa. Nada foi enviado.",
       "boundConversation": "Conversa do Feishu vinculada a {{name}}",
@@ -24494,7 +24517,6 @@
         "silentRunTooltip": "Em execuções silenciosas, por padrão os resultados bem-sucedidos não geram notificação nem são enviados automaticamente ao Feishu, WeCom ou grupos. Se o prompt da tarefa pedir aviso em condições específicas, a IA pode solicitar uma notificação. Falhas continuam sendo notificadas conforme as configurações de notificação; o mesmo erro pode não ser notificado novamente até ser resolvido.",
         "finishSendToFeishu": "Enviar ao FeishuBot ao concluir",
         "finishSendToWecomGroup": "Enviar resultado ao grupo do WeCom",
-        "hostChatNotifyPaused": "O serviço em segundo plano do Cindy ainda não envia mensagens do Feishu nem do WeCom. As automações continuam sendo executadas no horário",
         "configWecomGroup": "Configurar notificações do grupo do WeCom",
         "configFeishu": "Configurar FeishuBot",
         "finishSendToGroup": "Enviar ao grupo da Cindy",
@@ -25054,6 +25076,7 @@
       "urlUnavailable": "O endereço de recebimento não está disponível agora.",
       "unsupportedFormat": "Esta versão não oferece suporte ao formato deste remetente.",
       "quotaNotifyTitle": "Limite de recebimentos de Webhook atingido",
+      "skippedBacklog": "Esses eventos chegaram antes do fim da atualização e não foram executados.",
       "quotaExhausted": "Os {{limit}} recebimentos de Webhook de hoje acabaram e voltam às {{time}}. Até lá, eventos externos não acionarão tarefas. Execuções agendadas e o uso do modelo não são afetados.",
       "signedOut": "Entre na sua conta Cindy para retomar o recebimento. Suas configurações foram mantidas.",
       "serviceUnavailable": "O recebimento de Webhook não está disponível neste ambiente.",
@@ -25819,6 +25842,8 @@
       "usageDiagnosisAgentDescription": "Isso cria uma nova tarefa e preenche o campo de entrada com estatísticas e índices de transcrições. Não será enviado automaticamente.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "Mecanismo de plugin",
       "usageDiagnosisCancel": "Cancelar",
       "usageCurrentCount": "Versão atual, 30 dias",
       "usageTotalCount": "Últimos 30 dias",
@@ -26474,7 +26499,6 @@
       "schedulePluginEngineUnsupported": "Este dispositivo ainda não pode executar automações com um mecanismo de plugin",
       "scheduleScriptCapabilityUnsupported": "Este dispositivo ainda não pode executar scripts de automação que iniciem tarefas ou leiam configurações",
       "schedulePluginAccountUnsupported": "Este dispositivo ainda não pode executar a automação deste plugin",
-      "scheduleEventTriggerUnsupported": "Este dispositivo ainda não pode iniciar automações por um webhook ou uma mudança em um PR",
       "scheduleLegacyRoutineUnsupported": "Este dispositivo ainda não pode executar rotinas de amigos de uma versão anterior",
       "schedulePluginNotReady": "O plugin que verifica esta automação não estava pronto, então esta execução não começou",
       "hostProfileInUseByDesktop": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho. Feche-o e envie novamente.",

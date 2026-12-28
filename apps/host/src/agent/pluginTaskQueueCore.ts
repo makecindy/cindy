@@ -1,3 +1,4 @@
+import type { MessageSourcePlugin, MessageSourcePluginRelay } from '@cindy/maker-shared/message-source';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { buildPluginMessage } from '../../../desktop/src/shared/pluginMessage.js';
 import type { AgentInputQueuedMessage, AgentInputSerializedFile } from '../../../desktop/src/shared/agentInputQueue.js';
@@ -13,6 +14,7 @@ const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().loca
 
 interface TaskContent {
   context?: string;
+  relay?: MessageSourcePluginRelay;
   files: AgentInputSerializedFile[];
   contextFiles: AgentInputSerializedFile[];
   assertPending(): void;
@@ -47,8 +49,9 @@ function taskInput(clientId: string, original: string, { context, files, context
 
 interface TaskHandoff {
   requireDurable: true;
-  sourcePlugin: { pluginId: string; name?: string };
+  sourcePlugin: MessageSourcePlugin;
   autoReviewUserText?: string | { kind: 'delegated-continuation' };
+  channelGuestInput?: true;
   validateTarget(): Promise<{ ok: true } | { ok: false; errorCode: string; message: string }>;
   assertTaskPending(): void;
   onQueueAcceptanceStarted(): void;
@@ -105,7 +108,7 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
   };
   return {
     async enqueueInput(id: string, clientId: string, text: string, pluginId: string,
-      validate: () => Promise<void>, content: TaskContent) {
+      validate: () => Promise<void>, content: TaskContent & { fromGuest: boolean }) {
       const guard = async () => {
         check();
         await validate();
@@ -117,8 +120,8 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
         onQueueAcceptanceStarted: content.onQueueAcceptanceStarted,
         requireDurable: true,
         inheritTargetPlanMode: true,
-        sourcePlugin: { pluginId },
-        autoReviewUserText: text,
+        sourcePlugin: { pluginId, ...(content.relay ? { relay: content.relay } : {}) },
+        ...(content.fromGuest ? { channelGuestInput: true as const } : { autoReviewUserText: text }),
         async validateTarget() {
           await guard();
           return { ok: true };
