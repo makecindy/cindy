@@ -4368,29 +4368,6 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
       api.call = originalCall;
       vi.useRealTimers();
     }
-
-    const callsBeforeTextHold = api.calls.length;
-    const assertAfterText = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => {
-      throw new Error('HOST_HOLD');
-    });
-    const deliveredText = await im.sendOutboundMarkdown('111', 'hello after hold', {
-      format: 'plain',
-      assertCurrent: assertAfterText,
-    });
-    expect(deliveredText.messageId).toBeTruthy();
-    expect(api.calls.length).toBe(callsBeforeTextHold + 1);
-
-    const callsBeforePollHold = api.calls.length;
-    const assertAfterPoll = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => {
-      throw new Error('HOST_HOLD');
-    });
-    const deliveredPoll = await im.sendOutboundPoll('111', {
-      question: 'Lunch?',
-      options: ['A', 'B'],
-      assertCurrent: assertAfterPoll,
-    });
-    expect(deliveredPoll.messageId).toBeTruthy();
-    expect(api.calls.length).toBe(callsBeforePollHold + 1);
   });
 
   it('downloadFile: getFile + 直链下载落盘, 同名自动加序号, 超限拒绝', async () => {

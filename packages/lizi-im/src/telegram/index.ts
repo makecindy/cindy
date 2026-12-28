@@ -1029,13 +1029,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         throw err;
       }
 
-      let canEcho = true;
-      try {
-        assertLive();
-      } catch {
-        canEcho = false;
-      }
-      if (canEcho) this.recordOwnEcho(userId, chunk, sent);
+      assertLive();
+      this.recordOwnEcho(userId, chunk, sent);
       messageIds.push(encodeMessageId(String(sent.chat.id), String(sent.message_id)));
       modes.push(chunkMode);
     }
@@ -1187,13 +1182,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         : {}),
       ...(opts.isAnonymous !== undefined ? { is_anonymous: opts.isAnonymous } : {}),
     }, assertLive);
-    let canEcho = true;
-    try {
-      assertLive();
-    } catch {
-      canEcho = false;
-    }
-    if (canEcho) this.recordOwnEcho(userId, `[Poll] ${opts.question}`, sent);
+    assertLive();
+    this.recordOwnEcho(userId, `[Poll] ${opts.question}`, sent);
     return {
       messageId: encodeMessageId(String(sent.chat.id), String(sent.message_id)),
       ...(sent.poll?.id ? { pollId: String(sent.poll.id) } : {}),
