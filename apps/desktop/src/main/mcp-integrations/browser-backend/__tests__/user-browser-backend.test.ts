@@ -889,6 +889,141 @@ describe('UserBrowserBackend · 读取与动作', () => {
     }
   });
 
+  it('上传透传 element 选择器（含常规与分块上传）并遵守目标优先级与空白回落', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-upload-target-'));
+    const statSync = fs.statSync;
+    const fakeSizes = new Map<string, number>();
+    const statSpy = vi.spyOn(fs, 'statSync').mockImplementation(((...args: Parameters<typeof statSync>) => {
+      const result = statSync(...args);
+      const size = fakeSizes.get(String(args[0]));
+      if (result && size !== undefined) Object.assign(result, { size });
+      return result;
+    }) as typeof statSync);
+    try {
+      const small = path.join(root, 'id.png');
+      fs.writeFileSync(small, Buffer.from([1, 2, 3]));
+      const big = path.join(root, 'video.mp4');
+      fs.writeFileSync(big, Buffer.from([4, 5, 6]));
+      fakeSizes.set(fs.realpathSync(big), 31_000_000);
+
+      const fake = fakeControl({ version: '0.4.61' });
+      fake.responses.set('upload', (payload) =>
+        payload.op === 'finish'
+          ? { ok: true, files: [{ name: 'video.mp4', size: 31_000_000 }] }
+          : payload.op
+            ? { ok: true }
+            : { ok: true, files: [{ name: 'id.png', size: 3 }] });
+      const b = backend(fake.control, async () => [root]);
+      await call(b, { action: 'tabs' });
+
+      const lastUploadPayload = () => fake.jobs.filter(([kind]) => kind === 'upload').at(-1)?.[1];
+
+      expect(
+        await call(b, {
+          action: 'upload',
+          targetId: 't1',
+          paths: [small],
+          element: '#id-card',
+          __mcpSessionId: 's1',
+        }),
+      ).toMatchObject({ ok: true });
+      expect(lastUploadPayload()).toMatchObject({ tabId: 7, selector: '#id-card' });
+      expect(lastUploadPayload()).not.toHaveProperty('ref');
+
+      expect(
+        await call(b, {
+          action: 'upload',
+          targetId: 't1',
+          paths: [small],
+          element: '  #cover-input  ',
+          __mcpSessionId: 's1',
+        }),
+      ).toMatchObject({ ok: true });
+      expect(lastUploadPayload()).toMatchObject({ selector: '#cover-input' });
+
+      const beforeChunked = fake.jobs.length;
+      expect(
+        await call(b, {
+          action: 'upload',
+          targetId: 't1',
+          paths: [big],
+          element: '#video-upload',
+          __mcpSessionId: 's1',
+        }),
+      ).toMatchObject({ ok: true, data: { files: [{ name: 'video.mp4', size: 31_000_000 }] } });
+      const chunkSteps = fake.jobs
+        .slice(beforeChunked)
+        .filter(([kind]) => kind === 'upload')
+        .map(([, payload]) => payload);
+      expect(chunkSteps.map((step) => step.op)).toEqual(['begin', 'chunk', 'finish']);
+      for (const step of chunkSteps) {
+        expect(step).toMatchObject({ tabId: 7, selector: '#video-upload' });
+        expect(step).not.toHaveProperty('ref');
+      }
+
+      await call(b, {
+        action: 'upload',
+        targetId: 't1',
+        paths: [small],
+        inputRef: 'r9',
+        ref: 'r2',
+        selector: '#sel',
+        element: '#el',
+        __mcpSessionId: 's1',
+      });
+      expect(lastUploadPayload()).toMatchObject({ ref: 'r9' });
+      expect(lastUploadPayload()).not.toHaveProperty('selector');
+
+      await call(b, {
+        action: 'upload',
+        targetId: 't1',
+        paths: [small],
+        inputRef: '   ',
+        ref: 'r2',
+        selector: '#sel',
+        element: '#el',
+        __mcpSessionId: 's1',
+      });
+      expect(lastUploadPayload()).toMatchObject({ ref: 'r2' });
+      expect(lastUploadPayload()).not.toHaveProperty('selector');
+
+      await call(b, {
+        action: 'upload',
+        targetId: 't1',
+        paths: [small],
+        selector: '#sel',
+        element: '#el',
+        __mcpSessionId: 's1',
+      });
+      expect(lastUploadPayload()).toMatchObject({ selector: '#sel' });
+      expect(lastUploadPayload()).not.toHaveProperty('ref');
+
+      await call(b, {
+        action: 'upload',
+        targetId: 't1',
+        paths: [small],
+        selector: '   ',
+        element: '#el',
+        __mcpSessionId: 's1',
+      });
+      expect(lastUploadPayload()).toMatchObject({ selector: '#el' });
+      expect(lastUploadPayload()).not.toHaveProperty('ref');
+
+      await call(b, {
+        action: 'upload',
+        targetId: 't1',
+        paths: [small],
+        element: '   ',
+        __mcpSessionId: 's1',
+      });
+      expect(lastUploadPayload()).toMatchObject({ selector: 'input[type=file]' });
+      expect(lastUploadPayload()).not.toHaveProperty('ref');
+    } finally {
+      statSpy.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('navigate 的显式 targetId 解析不了时报错,不新开页面', async () => {
     const fake = fakeControl({ version: '0.4.56', tabs: { 'client-aaaaaaaa': [{ id: 1, url: 'https://a.test/' }] } });
     const b = backend(fake.control);
