@@ -96,6 +96,8 @@ import {
   type RemoteStartedInfo,
   type SharedReconnectSendEvidence,
 } from './proxyHandle';
+import type { ConfiguredHttpServer } from './execServerDiscovery';
+import { httpServersForTask } from './execServerHttpServers';
 import { ExecServerRelay } from './execServerRelay';
 import type { ManagedSkillOverlay } from './managedSkillOverlay';
 import { createReverseHttpRouter, type LocalMcpTarget } from './router';
@@ -730,13 +732,18 @@ async function prepareAndStartRemoteAgentSession(
     const probe = sharedReconnectQuotaProbe.getStore();
     if (probe && probe.sessionId === opts.sessionId) probe.assertCurrent?.();
   };
+  const codexPath = kind === 'codex' && !hostToolsOnly ? deps.codexPath?.() : undefined;
+  const readingHttpServers = codexPath
+    ? httpServersForTask(opts, { codexPath, cwd: workspace.workingDir, log: deps.log }) : undefined;
   let mcp: PreparedRemoteMcp;
+  let httpServers: ConfiguredHttpServer[] | undefined;
   try {
     assertQuotaProbeCurrent();
     if (signal.aborted) throw signal.reason;
     deps.assertStartupCurrent?.();
     mcp = await startupTiming.measure('mcp-prepare', () => deps.prepareMcp({ kind: builtinKind, opts, vendorOptions }));
     preparedMcp = mcp;
+    httpServers = await readingHttpServers;
     assertQuotaProbeCurrent();
     if (signal.aborted) throw signal.reason;
     deps.assertStartupCurrent?.();
@@ -802,12 +809,12 @@ async function prepareAndStartRemoteAgentSession(
     if (stateNow() === 'closed') throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
   };
   const activeNow = (): RemoteAgentRunClient | null => active;
-  const codexPath = kind === 'codex' && !hostToolsOnly ? deps.codexPath?.() : undefined;
   const relay = codexPath
     ? new ExecServerRelay({
         codexPath,
         cwd: workspace.workingDir,
         workspace,
+        httpServers,
         authorize: (action) => executor.check(action),
         confirm: (...args) => executor.confirm(...args),
         push: async (frames, timing) => {

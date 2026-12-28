@@ -2810,6 +2810,11 @@
         "width": "Largura do conteúdo",
         "hint": "Usa o espaço entre as margens da conversa. Os painéis estreitos ajustam-se automaticamente."
       },
+      "draftInputPosition": {
+        "label": "Posição do campo de escrita nas novas conversas",
+        "center": "Centro",
+        "bottom": "Em baixo"
+      },
       "selectionMenuPlacement": {
         "label": "Posição do menu de seleção de texto",
         "auto": "Automático",
@@ -5076,6 +5081,7 @@
         "deleteConfirm": {
           "title": "Eliminar fornecedor?",
           "description": "Cindy deixará de usar «{{name}}». O histórico de mensagens é mantido e pode voltar a adicionar o fornecedor mais tarde.",
+          "sharedDescription": "Cindy deixará de usar «{{name}}». O histórico de mensagens é mantido e pode voltar a adicionar o fornecedor mais tarde. A partilha com outras pessoas também termina e terá de partilhar novamente depois de voltar a adicioná-lo.",
           "confirm": "Eliminar",
           "cancel": "Cancelar"
         },
@@ -5765,6 +5771,7 @@
         "deleteFromCindy": "Remover do Cindy",
         "deleteConfirmTitle": "Remover o Ollama do Cindy?",
         "deleteConfirmBody": "Esta ação apenas remove a ligação ao Cindy. Os modelos já descarregados no Ollama permanecem no disco e o serviço continua em execução.",
+        "deleteConfirmSharedBody": "Esta ação apenas remove a ligação ao Cindy. Os modelos já descarregados no Ollama permanecem no disco e o serviço continua em execução. A partilha com outras pessoas também termina e terá de partilhar novamente depois de voltar a adicioná-lo.",
         "deleteModel": "Eliminar este modelo",
         "deleteModelConfirmTitle": "Eliminar {{name}}?",
         "deleteModelConfirmBody": "Esta ação elimina os ficheiros do modelo descarregados deste computador e remove-os do Cindy. Pode voltar a descarregar o modelo mais tarde.",
@@ -30295,6 +30302,16 @@
       "routeSettings": "Definições de rota",
       "customEffort": "Personalizado",
       "restoreCustomEffort": "Repor personalizado"
+    },
+    "recovery": {
+      "exhausted": "Nenhum modelo deste grupo pode assumir a tarefa. Experimente outro modelo.",
+      "budget": "A recuperação automática atingiu o limite de tentativas e deixou de mudar de modelo. Pode tentar novamente de forma manual.",
+      "retryLimit": "Limite de tentativas atingido para esta fonte",
+      "visited": "Já foi testado neste turno",
+      "failed": "O pedido falhou",
+      "auth": "Volte a iniciar sessão",
+      "refused": "O modelo recusou o pedido",
+      "location": "Esta tarefa não pode utilizar esta localização"
     },
     "why": {
       "expiringQuota": "Restam {{left}}% da quota, que é reposta {{reset}}, por isso vai primeiro",

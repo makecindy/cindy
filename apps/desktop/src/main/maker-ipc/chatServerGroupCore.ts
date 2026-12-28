@@ -759,6 +759,12 @@ function parseJoinRequestPage(room: string, value: unknown): ChatJoinRequestPage
   };
 }
 
+export async function setGroupAvatar(
+  request: ChatRequest, room: string, expectedRevision: number, avatar: string | null, actor: string | undefined,
+) {
+  await request(`/conversations/${room}`, 'PATCH', { operationId: randomUUID(), expectedRevision, avatar }, actor);
+}
+
 export function createChatGroupManagement(ports: {
   request: ChatRequest;
   snapshot(roomId: string): Promise<Snapshot>;
@@ -836,7 +842,7 @@ export function createChatGroupManagement(ports: {
     },
     async setGroupAvatar(room: string, avatar: string | null) {
       const s = await ports.snapshot(room);
-      await request(`/conversations/${room}`, 'PATCH', { operationId: randomUUID(), expectedRevision: s.room.revision, avatar }, manager(s));
+      await setGroupAvatar(request, room, s.room.revision, avatar, manager(s));
     },
     async delete(room: string, s: Snapshot) {
       const self = ports.selfId();
