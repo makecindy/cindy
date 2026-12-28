@@ -15,6 +15,7 @@ interface ShellCommand {
   stdinRedirected?: boolean;
   dupsStdin?: boolean;
   pipesTo?: ShellCommand;
+  outputProcs?: ShellCommand[];
   feeds?: ShellCommand;
 }
 
@@ -46,10 +47,13 @@ interface ShellFrame {
   arrayStart?: number;
   arrayDepth: number;
   arrayWord?: string;
+  arraySubscript?: boolean;
   arithStart?: number;
   arithDepth: number;
   arithCommands?: ShellCommand[];
   arithPlaceholder?: string;
+  procCommands?: ShellCommand[];
+  deferredCommands?: ShellCommand[];
   groupOut?: ShellCommand;
   braceOutputs: ShellCommand[];
   lastGroupOut?: ShellCommand;
@@ -80,6 +84,7 @@ interface ShellScript {
 
 const MAX_LAUNCHER_DEPTH = 4;
 const UNQUOTED_TEXT = /[^\s\\'"`$&|;()<>]+/y;
+const ARRAY_TEXT = /[^\s\\'"`$&|;()<>\[\]]+/y;
 const DOUBLE_QUOTED_TEXT = /[^\\"`$]+/y;
 const COMMAND_SEPARATOR = /\|\||&&|\|&|[&|;]/y;
 const REDIRECTION = /[<>]+&?/y;
@@ -253,12 +258,13 @@ function parseShellScript(text: string, literal = false): ShellScript {
     groupOut?: ShellCommand,
     incoming?: ShellCommand,
     subStart?: number,
+    procCommands?: ShellCommand[],
   ): ShellFrame => ({
     close, atCommandStart: true, canAssign: true, inDeclaration: false, afterFor: false, afterTime: false,
     caseDepth: 0, patternDepth: 0, condDepth: 0, arrayDepth: 0, arithDepth: 0,
     literal: false, doubleQuoted: false, word: null,
-    command: incoming ?? shellCommand([], piped, feeds), lastWords: [], groupOut, braceOutputs: [],
-    subStart, cmdStart: commands.length,
+    command: incoming ?? shellCommand([], piped, feeds), lastWords: [], groupOut, braceOutputs: [], procCommands,
+    subStart, cmdStart: (procCommands ?? commands).length,
   });
   const frames = [{ ...openFrame(null), literal, doubleQuoted: literal }];
   let frame = frames[0]!;
@@ -278,9 +284,11 @@ function parseShellScript(text: string, literal = false): ShellScript {
     while (scrubs.length && scrubs[scrubs.length - 1]![0] >= start) scrubs.pop();
     if (!scrubs.length || scrubs[scrubs.length - 1]![1] <= start) scrubs.push([start, end, replacement]);
   };
-  const appendCommands = (list: readonly ShellCommand[]) => {
-    for (const item of list) commands.push(item);
+  const pushCommands = (dest: ShellCommand[], list: readonly ShellCommand[]) => {
+    for (const item of list) dest.push(item);
   };
+  const targetCommands = (target: ShellFrame | undefined = frame): ShellCommand[] =>
+    target?.arithCommands ?? target?.procCommands ?? commands;
   const append = (part: string) => { frame.word = (frame.word ?? '') + part; };
   const endWord = () => {
     if (frame.word === null) return;
@@ -324,8 +332,16 @@ function parseShellScript(text: string, literal = false): ShellScript {
     const { command } = frame;
     if (!command.words.length) {
       command.piped ||= pipesOutput;
+      if (frame.deferredCommands?.length) {
+        if (!frame.literal) pushCommands(targetCommands(), frame.deferredCommands);
+        frame.deferredCommands = undefined;
+      }
       if (frame.lastGroupOut) {
         if (command.mayStoreOutput) frame.lastGroupOut.mayStoreOutput = true;
+        if (command.outputProcs?.length) {
+          pushCommands(frame.lastGroupOut.outputProcs ??= [], command.outputProcs);
+          command.outputProcs = undefined;
+        }
         const target = pipesOutput
           ? (frame.command = shellCommand([], true, command.feeds))
           : currentGroupOut();
@@ -339,7 +355,12 @@ function parseShellScript(text: string, literal = false): ShellScript {
       if (end !== undefined) addScrub(end, index, '');
       wordEnds.length = 0;
     }
-    if (!frame.literal) (frame.arithCommands ?? commands).push(command);
+    if (!frame.literal) {
+      const dest = targetCommands();
+      dest.push(command);
+      if (frame.deferredCommands?.length) pushCommands(dest, frame.deferredCommands);
+    }
+    frame.deferredCommands = undefined;
     frame.lastWords = command.words;
     frame.command = shellCommand([], pipesOutput, command.feeds);
     frame.atCommandStart = true;
@@ -358,7 +379,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
   const closeBraceGroup = () => {
     endCommand();
     const closed = frame.braceOutputs.pop()!;
-    if (!frame.literal) (frame.arithCommands ?? commands).push(closed);
+    if (!frame.literal) targetCommands().push(closed);
     frame.lastGroupOut = closed;
   };
   const noteExpansion = (position: number) => {
@@ -366,13 +387,21 @@ function parseShellScript(text: string, literal = false): ShellScript {
       uncertainExpansions.push(position);
     }
   };
-  const enter = (close: ')' | '`', piped = false, feeds?: ShellCommand, groupOut?: ShellCommand, incoming?: ShellCommand, subStart?: number) => {
+  const enter = (
+    close: ')' | '`',
+    piped = false,
+    feeds?: ShellCommand,
+    groupOut?: ShellCommand,
+    incoming?: ShellCommand,
+    subStart?: number,
+    procCommands: ShellCommand[] | undefined = frame.procCommands,
+  ) => {
     if (subStart !== undefined) subDepth += 1;
-    frame = openFrame(close, piped, feeds, groupOut, incoming, subStart);
+    frame = openFrame(close, piped, feeds, groupOut, incoming, subStart, procCommands);
     frames.push(frame);
   };
   const enterArith = (arithStart: number, arithPlaceholder: string, feeds?: ShellCommand) => {
-    frame = { ...openFrame(')', false, feeds), arithStart, arithCommands: [], arithPlaceholder };
+    frame = { ...openFrame(')', false, feeds, undefined, undefined, undefined, frame.procCommands), arithStart, arithCommands: [], arithPlaceholder };
     frames.push(frame);
   };
   const leave = (discardArith = false) => {
@@ -380,27 +409,32 @@ function parseShellScript(text: string, literal = false): ShellScript {
     if (closed.subStart !== undefined) {
       subDepth -= 1;
       if (subDepth === 0 && index > closed.subStart) {
-        for (let i = closed.cmdStart; i < commands.length; i += 1) {
-          if (hasUnresolvedExecutable(commands[i]!)) {
+        const list = closed.procCommands ?? commands;
+        for (let i = closed.cmdStart; i < list.length; i += 1) {
+          if (hasUnresolvedExecutable(list[i]!)) {
             fallbackSnippets.push(text.slice(closed.subStart, index - 1));
             break;
           }
         }
       }
     }
-    if (!discardArith && closed.arithCommands) appendCommands(closed.arithCommands);
     frame = frames[frames.length - 1]!;
+    if (!discardArith && closed.arithCommands) pushCommands(targetCommands(), closed.arithCommands);
     if (!discardArith && !closed.literal) {
       while (closed.braceOutputs.length) {
         const braceOut = closed.braceOutputs.pop()!;
         const outer = closed.braceOutputs[closed.braceOutputs.length - 1] ?? closed.groupOut;
         if (outer) braceOut.pipesTo = outer;
-        (frame?.arithCommands ?? commands).push(braceOut);
+        targetCommands().push(braceOut);
       }
     }
     if (!discardArith && closed.groupOut && frame && !frame.literal) {
-      (frame.arithCommands ?? commands).push(closed.groupOut);
+      targetCommands().push(closed.groupOut);
       frame.lastGroupOut = closed.groupOut;
+    }
+    if (closed.procCommands && closed.procCommands !== frame?.procCommands) {
+      if (frame && !frame.literal) pushCommands(frame.deferredCommands ??= [], closed.procCommands);
+      else if (!frame) pushCommands(commands, closed.procCommands);
     }
     if (frame?.word && frame.condStart === undefined && frame.patternStart === undefined && frame.arrayStart === undefined && !frame.arithCommands) {
       append(printedOptions(closed.lastWords));
@@ -510,30 +544,63 @@ function parseShellScript(text: string, literal = false): ShellScript {
     }
     if (char === '\n') {
       frame.word = null;
+      frame.arraySubscript = false;
       index += 1;
       readHeredocs();
       return;
     }
-    if (char === '(' && frame.word !== null) frame.arrayDepth += 1;
+    if (/\s/.test(char)) {
+      frame.word = null;
+      frame.arraySubscript = false;
+      index += 1;
+      return;
+    }
+    if (char === '(' && frame.word !== null) {
+      frame.arrayDepth += 1;
+      append(char);
+      index += 1;
+      return;
+    }
     if (char === ')') {
       if (!frame.arrayDepth) {
         if (frames.length === 1) addScrub(frame.arrayStart!, index + 1, '()');
         frame.arrayStart = undefined;
+        frame.arraySubscript = false;
         frame.word = `${frame.arrayWord ?? '='}()`;
         frame.arrayWord = undefined;
         index += 1;
         return;
       }
       frame.arrayDepth -= 1;
+      append(char);
+      index += 1;
+      return;
     }
     if ((char === '<' || char === '>') && text[index + 1] === '(') {
-      frame.word = '$';
+      append('$');
       index += 2;
       enter(')', false, frame.command, undefined, undefined, index);
       return;
     }
-    frame.word = /\s/.test(char) ? null : char;
-    index += 1;
+    if (char === '[') {
+      if (frame.word === null) frame.arraySubscript = true;
+      append(char);
+      index += 1;
+      return;
+    }
+    if (char === ']') {
+      if (frame.arraySubscript && (text[index + 1] === '=' || (text[index + 1] === '+' && text[index + 2] === '='))) {
+        const subscript = (frame.word ?? '').slice(1);
+        if (subscript.includes('$(') || subscript.includes('`')) condExprs.push(subscript);
+        frame.arraySubscript = false;
+      }
+      append(char);
+      index += 1;
+      return;
+    }
+    const part = matchAt(ARRAY_TEXT, text, index)?.[0] ?? char;
+    append(part);
+    index += part.length;
   };
   const readHeredocs = () => {
     for (const heredoc of awaitedHeredocs.splice(0)) {
@@ -684,6 +751,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
         frame.arrayStart = index;
         frame.arrayDepth = 0;
         frame.arrayWord = frame.word;
+        frame.arraySubscript = false;
         frame.word = null;
         index += 1;
       } else {
@@ -715,7 +783,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
           for (const item of frame.arithCommands) {
             if (!item.pipesTo) item.pipesTo = groupOut;
           }
-          appendCommands(frame.arithCommands);
+          pushCommands(frame.procCommands ?? commands, frame.arithCommands);
           frame.arithCommands = undefined;
           frame.arithStart = undefined;
           frame.arithPlaceholder = undefined;
@@ -736,7 +804,13 @@ function parseShellScript(text: string, literal = false): ShellScript {
       } else if (text[index + 1] === '(') {
         append('$');
         index += 2;
-        enter(')', false, frame.command, undefined, undefined, index);
+        if (char === '>') {
+          const consumer = shellCommand([], true, frame.command.feeds);
+          (frame.command.outputProcs ??= []).push(consumer);
+          enter(')', true, frame.command.feeds, undefined, consumer, index, []);
+        } else {
+          enter(')', false, frame.command, undefined, undefined, index);
+        }
       } else {
         readRedirection();
       }
@@ -1255,6 +1329,7 @@ function hasHighRiskCommand(commands: readonly ShellCommand[], context: ScanCont
     if (!head) {
       if (receivedFetch) {
         if (command.pipesTo) pipedFetch.add(command.pipesTo);
+        if (command.outputProcs) for (const proc of command.outputProcs) pipedFetch.add(proc);
         if (command.feeds) argFetch.add(command.feeds);
       }
       continue;
@@ -1263,14 +1338,15 @@ function hasHighRiskCommand(commands: readonly ShellCommand[], context: ScanCont
     const fetchedHere = isFetchCommand(name, args);
     if (fetchedHere && savesFetchOutput(name, args, command.mayStoreOutput)) savedFetch = true;
     const passesFetch = (viaPipe && !discardsStdin(command)) || viaArg || fetchedHere
-      || (savedFetch && command.pipesTo !== undefined && name !== 'echo' && name !== 'printf');
+      || (savedFetch && (command.pipesTo !== undefined || Boolean(command.outputProcs?.length)) && name !== 'echo' && name !== 'printf');
     if (passesFetch) {
       if (command.pipesTo) pipedFetch.add(command.pipesTo);
+      if (command.outputProcs) for (const proc of command.outputProcs) pipedFetch.add(proc);
       if (command.feeds) argFetch.add(command.feeds);
     }
     if (onlyChecksSyntax(command)) continue;
     if ((viaPipe && (runsFdAsCode(command, 0) || runsRemoteShell(command))) || (viaArg && consumesArgAsCode(command))) return true;
-    const outputShown = context.outputShown && !command.pipesTo && !command.feeds && !command.mayStoreOutput;
+    const outputShown = context.outputShown && !command.pipesTo && !command.outputProcs?.length && !command.feeds && !command.mayStoreOutput;
     if (isHighRiskInvocation(name, args, command.firstRedirect < Infinity, { ...context, outputShown })) return true;
   }
   return false;
@@ -1394,7 +1470,7 @@ function parsePrintfFlags(flagWidth: string): {
   return { leftAlign, zeroPad, plusSign, spaceSign, altForm, width };
 }
 
-function decodeBackslashEscapes(text: string, bareOctal: boolean): { text: string; stopped: boolean } {
+function decodeBackslashEscapes(text: string, mode: 'echo' | 'printf-b' | 'printf-format'): { text: string; stopped: boolean } {
   if (!text.includes('\\')) return { text, stopped: false };
   const parts: string[] = [];
   let cursor = 0;
@@ -1407,9 +1483,14 @@ function decodeBackslashEscapes(text: string, bareOctal: boolean): { text: strin
     }
     if (slash > cursor) parts.push(text.slice(cursor, slash));
     const next = text[slash + 1]!;
-    if (next === 'c') {
+    if (next === 'c' && mode !== 'printf-format') {
       stopped = true;
       break;
+    }
+    if (mode === 'printf-format' && (next === '"' || next === "'")) {
+      parts.push(next);
+      cursor = slash + 2;
+      continue;
     }
     const simple = ECHO_ESCAPES[next];
     if (simple !== undefined) {
@@ -1417,7 +1498,15 @@ function decodeBackslashEscapes(text: string, bareOctal: boolean): { text: strin
       cursor = slash + 2;
       continue;
     }
-    if (next === '0') {
+    if (mode === 'printf-format' && next >= '0' && next <= '7') {
+      let end = slash + 2;
+      while (end < text.length && end < slash + 4 && text[end]! >= '0' && text[end]! <= '7') end += 1;
+      const value = Number.parseInt(text.slice(slash + 1, end), 8) & 255;
+      if (value > 0) parts.push(String.fromCodePoint(value));
+      cursor = end;
+      continue;
+    }
+    if (mode !== 'printf-format' && next === '0') {
       let end = slash + 2;
       while (end < text.length && end < slash + 5 && text[end]! >= '0' && text[end]! <= '7') end += 1;
       const value = end > slash + 2 ? Number.parseInt(text.slice(slash + 2, end), 8) & 255 : 0;
@@ -1425,7 +1514,7 @@ function decodeBackslashEscapes(text: string, bareOctal: boolean): { text: strin
       cursor = end;
       continue;
     }
-    if (bareOctal && next >= '1' && next <= '7') {
+    if (mode === 'printf-b' && next >= '1' && next <= '7') {
       let end = slash + 2;
       while (end < text.length && end < slash + 4 && text[end]! >= '0' && text[end]! <= '7') end += 1;
       const value = Number.parseInt(text.slice(slash + 1, end), 8) & 255;
@@ -1488,17 +1577,81 @@ function convertPrintfInt(raw: string, conv: string, altForm: boolean): string {
   return altForm && unsigned !== 0n ? `${conv === 'X' ? '0X' : '0x'}${formatted}` : formatted;
 }
 
-function convertPrintfFloat(raw: string): string {
+function parsePrintfFloat(raw: string): number {
   const trimmed = raw.trimStart();
-  if (!trimmed) return '0';
-  if ((trimmed[0] === "'" || trimmed[0] === '"') && trimmed.length >= 2) return String(trimmed.codePointAt(1)!);
-  if (/^[+-]?0[xX]0+(?:\.0*)?(?:[pP][+-]?\d+)?$/.test(trimmed)) return trimmed.startsWith('-') ? '-0' : '0';
+  if (!trimmed) return 0;
+  if ((trimmed[0] === "'" || trimmed[0] === '"') && trimmed.length >= 2) return trimmed.codePointAt(1)!;
+  if (/^[+-]?inf(?:inity)?$/i.test(trimmed)) return trimmed.startsWith('-') ? -Infinity : Infinity;
+  if (/^[+-]?nan$/i.test(trimmed)) return Number.NaN;
+  const hexFloat = /^([+-]?)0[xX]([\da-fA-F]+)(?:\.([\da-fA-F]*))?(?:[pP]([+-]?\d+))?$/.exec(trimmed);
+  if (hexFloat) {
+    const sign = hexFloat[1] === '-' ? -1 : 1;
+    const intHex = hexFloat[2]!.replace(/^0+/, '');
+    const fracHex = (hexFloat[3] ?? '').replace(/0+$/, '');
+    if (!intHex && !fracHex) return sign < 0 ? -0 : 0;
+    const intPart = intHex ? Number.parseInt(intHex.slice(0, 13), 16) * (16 ** Math.max(0, intHex.length - 13)) : 0;
+    const fracPart = fracHex ? Number.parseInt(fracHex.slice(0, 13), 16) / (16 ** Math.min(fracHex.length, 13)) : 0;
+    const exp = hexFloat[4] ? Number(hexFloat[4]) : 0;
+    return sign * (intPart + fracPart) * (2 ** exp);
+  }
   const num = Number(trimmed);
-  return Number.isFinite(num) ? String(num) : '0';
+  return Number.isFinite(num) ? num : 0;
+}
+
+function formatPrintfFloat(
+  raw: string,
+  conv: string,
+  precision: number | null,
+  altForm: boolean,
+): { text: string; extraLength: number; uncertain: boolean } {
+  const num = parsePrintfFloat(raw);
+  const lower = conv.toLowerCase();
+  const upper = conv !== lower;
+  if (!Number.isFinite(num)) {
+    const label = Number.isNaN(num) ? 'nan' : `${num < 0 ? '-' : ''}inf`;
+    return { text: upper ? label.toUpperCase() : label, extraLength: 0, uncertain: false };
+  }
+  const rawPrec = precision ?? 6;
+  const prec = Math.min(rawPrec, 20);
+  const negZero = Object.is(num, -0);
+  let text: string;
+  let extraLength = 0;
+  let uncertain = false;
+  if (lower === 'f') {
+    text = num.toFixed(prec);
+    if (negZero && !text.startsWith('-')) text = `-${text}`;
+    if (altForm && prec === 0 && !text.includes('.')) text += '.';
+    extraLength = Math.max(0, rawPrec - prec);
+  } else if (lower === 'e') {
+    text = num.toExponential(prec).replace(/([eE][+-])(\d)$/, '$10$2');
+    if (negZero && !text.startsWith('-')) text = `-${text}`;
+    if (altForm && prec === 0 && !text.includes('.')) text = text.replace(/[eE]/, '.$&');
+    extraLength = Math.max(0, rawPrec - prec);
+  } else if (lower === 'g') {
+    const sig = Math.max(1, prec);
+    text = num.toPrecision(sig).replace(/([eE][+-])(\d)$/, '$10$2');
+    if (negZero && !text.startsWith('-')) text = `-${text}`;
+    if (!altForm) {
+      text = text.replace(/(\.\d*?[1-9])0+(?=[eE]|$)/, '$1').replace(/\.0+(?=[eE]|$)/, '');
+    } else if (!text.includes('.')) {
+      text = text.replace(/(?=[eE]|$)/, '.');
+    }
+    extraLength = altForm ? Math.max(0, rawPrec - prec) : 0;
+  } else {
+    if (num === 0) {
+      const frac = precision !== null && precision > 0 ? `.${'0'.repeat(Math.min(precision, 20))}` : altForm ? '.' : '';
+      text = `${negZero ? '-' : ''}0x0${frac}p+0`;
+      extraLength = precision !== null && precision > 20 ? precision - 20 : 0;
+    } else {
+      text = num.toExponential(prec);
+      uncertain = true;
+    }
+  }
+  return { text: upper ? text.toUpperCase() : text, extraLength, uncertain };
 }
 
 function formatPrintf(format: string, values: readonly string[]): { rendered: string; stripped: string; uncertain: boolean } {
-  const template = decodeAnsiQuote(format) ?? format;
+  const template = decodeBackslashEscapes(format, 'printf-format').text;
   const literals: string[] = [];
   const specs: {
     conv: string;
@@ -1563,8 +1716,9 @@ function formatPrintf(format: string, values: readonly string[]): { rendered: st
       const spec = specs[i]!;
       let value = argIndex < values.length ? values[argIndex]! : (spec.isNumeric ? '0' : '');
       argIndex += 1;
+      let extraLength = 0;
       if (spec.isB) {
-        const decoded = decodeBackslashEscapes(value, true);
+        const decoded = decodeBackslashEscapes(value, 'printf-b');
         value = decoded.text;
         if (decoded.stopped) {
           if (spec.precision !== null) value = value.slice(0, spec.precision);
@@ -1574,7 +1728,12 @@ function formatPrintf(format: string, values: readonly string[]): { rendered: st
       }
       if (spec.isChar) value = value.slice(0, 1);
       if (spec.isInt) value = convertPrintfInt(value, spec.conv, spec.altForm);
-      else if (spec.isNumeric) value = convertPrintfFloat(value);
+      else if (spec.isNumeric) {
+        const formatted = formatPrintfFloat(value, spec.conv, spec.precision, spec.altForm);
+        value = formatted.text;
+        extraLength = formatted.extraLength;
+        uncertain ||= formatted.uncertain;
+      }
       if (spec.isInt && spec.precision === 0 && value === '0' && !(spec.altForm && spec.conv === 'o')) value = '';
       if (spec.isInt && spec.precision !== null && spec.precision > 0) {
         const sign = value[0] === '-' || value[0] === '+' ? value[0] : '';
@@ -1588,8 +1747,9 @@ function formatPrintf(format: string, values: readonly string[]): { rendered: st
         if (spec.plusSign) value = `+${value}`;
         else if (spec.spaceSign) value = ` ${value}`;
       }
-      if (spec.width > value.length) {
-        const padCount = Math.min(spec.width - value.length, MAX_PRINTF_PADDING);
+      const effectiveLength = value.length + extraLength;
+      if (spec.width > effectiveLength) {
+        const padCount = Math.min(spec.width - effectiveLength, MAX_PRINTF_PADDING);
         const padWithZero = spec.zeroPad && !spec.leftAlign && spec.isNumeric && (!spec.isInt || spec.precision === null);
         const pad = (padWithZero ? '0' : ' ').repeat(padCount);
         if (spec.leftAlign) value = `${value}${pad}`;
@@ -1636,7 +1796,7 @@ function printedPayloads({ words }: ShellCommand): string[] {
     }
     if (start >= args.length) return [];
     const output = args.slice(start).join(' ');
-    return [interpretEscapes ? decodeBackslashEscapes(output, false).text : output];
+    return [interpretEscapes ? decodeBackslashEscapes(output, 'echo').text : output];
   }
   if (name === 'printf') {
     const start = args[0] === '--' ? 1 : 0;
@@ -1744,8 +1904,9 @@ function hasHighRiskFedOutput(commands: readonly ShellCommand[], depth: number):
   const executesArg = new Set<ShellCommand>();
   for (let i = commands.length - 1; i >= 0; i -= 1) {
     const command = commands[i]!;
-    const { pipesTo, feeds } = command;
+    const { pipesTo, outputProcs, feeds } = command;
     const outputExecutes = (pipesTo !== undefined && executesPipe.has(pipesTo))
+      || Boolean(outputProcs?.some((proc) => executesPipe.has(proc)))
       || (feeds !== undefined && executesArg.has(feeds));
     const viaPipe = !overridesStdin(command) && (runsFdAsCode(command, 0) || runsRemoteShell(command)
       || (outputExecutes && !discardsStdin(command)));
@@ -1796,14 +1957,17 @@ function runsHeredocInput({ commands, heredocs, complete }: ShellScript, outputS
   const stdinDiscarded = new Set<ShellCommand>();
   for (let i = commands.length - 1; i >= 0; i -= 1) {
     const command = commands[i]!;
-    const { pipesTo, feeds } = command;
+    const { pipesTo, outputProcs, feeds } = command;
     const discards = complete && discardsStdin(command) && !command.mayStoreOutput;
     if (discards || (complete && overridesStdin(command) && !command.mayStoreOutput)) stdinDiscarded.add(command);
-    if (runsRemoteShell(command)
-      || (!discards && pipesTo && reachesRemoteShell.has(pipesTo) && !stdinDiscarded.has(pipesTo))) {
+    const reachesViaPipe = Boolean(pipesTo && reachesRemoteShell.has(pipesTo) && !stdinDiscarded.has(pipesTo));
+    const reachesViaProc = Boolean(outputProcs?.some((proc) => reachesRemoteShell.has(proc) && !stdinDiscarded.has(proc)));
+    if (runsRemoteShell(command) || (!discards && (reachesViaPipe || reachesViaProc))) {
       reachesRemoteShell.add(command);
     }
-    const outputSafe = pipesTo ? (showsText.has(pipesTo) || stdinDiscarded.has(pipesTo)) : (outputShown && (!feeds || showsText.has(feeds)));
+    const pipeSafe = !pipesTo || showsText.has(pipesTo) || stdinDiscarded.has(pipesTo);
+    const procSafe = !outputProcs?.length || outputProcs.every((proc) => showsText.has(proc) || stdinDiscarded.has(proc));
+    const outputSafe = (pipesTo || outputProcs?.length) ? (pipeSafe && procSafe) : (outputShown && (!feeds || showsText.has(feeds)));
     if (complete && (onlyChecksSyntax(command) || ignoresStdin(command))) showsText.add(command);
     else if (outputSafe && (!command.words.length ? !command.mayStoreOutput : (printsOnly(command) || submitsText(command)))) showsText.add(command);
   }
