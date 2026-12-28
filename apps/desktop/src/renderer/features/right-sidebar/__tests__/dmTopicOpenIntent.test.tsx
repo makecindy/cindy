@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { Link, MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -74,7 +74,11 @@ const sidebarHost = { isCollapsed: () => false, setAvailable: vi.fn(), setSessio
 let detail: PromiseWithResolvers<unknown>;
 
 function Url() {
-  return <output aria-label="url">{useLocation().search}</output>;
+  const location = useLocation();
+  return <>
+    <output aria-label="url">{location.search}</output>
+    <Link to="?thread=history">Open history</Link>
+  </>;
 }
 
 async function openLink(rows = [topic('b', 'Topic B'), topic('c', 'Topic C')]) {
@@ -156,6 +160,17 @@ describe('a topic link that resolves late', () => {
     await finishLink();
     expect(activeThread()).toBe('history');
     expect(threads()).toEqual(['b', 'c', 'history']);
+  });
+
+  it.each(['retry', 'pick again'])('follows the latest choice when the same pending link is clicked again: %s', async (action) => {
+    await openLink();
+    fireEvent.click(screen.getByText('Topic C'));
+    fireEvent.click(screen.getByRole('link', { name: 'Open history' }));
+    if (action === 'pick again') fireEvent.click(screen.getByText('Topic B'));
+    await finishLink();
+    expect(activeThread()).toBe(action === 'retry' ? 'history' : 'b');
+    expect(threads()).toEqual(action === 'retry' ? ['b', 'c', 'history'] : ['b', 'c']);
+    expect(window.electronAPI.localDb.bots.get).toHaveBeenCalledTimes(1);
   });
 
   it.each([['another topic', 'c', 'Topic C'], ['the topic already shown', 'b', 'Topic B']])(

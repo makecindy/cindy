@@ -175,7 +175,8 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   const location = useLocation();
   const jump = parseConversationSearchJump(location.state?.searchJump);
   const focusMessageId = jump && jump.sessionId === linked ? jump.messageClientId : undefined;
-  const linkKey = focusMessageId ? JSON.stringify([linked, focusMessageId, location.key]) : linked;
+  const pendingLinkKey = linked ? JSON.stringify([linked, focusMessageId, location.key]) : null;
+  const linkKey = focusMessageId ? pendingLinkKey : linked;
   const needsDetail = historyAvailable && (indexOpen || Boolean(linked && !topicProjections.some(row => row.id === linked)));
   const [detail, setDetail] = useState<Pick<BotProfile, 'id' | 'sessions'> | null>();
   useEffect(() => {
@@ -198,8 +199,8 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   useEffect(() => {
     if (!linked) { handledLink.current = null; linkIntent.current = null; return; }
     if (!enabled || handledLink.current === linkKey) return;
-    if (linkIntent.current?.key !== linkKey) {
-      linkIntent.current = { key: linkKey, isCurrent: beginDmThreadOpen(rootSessionId, linked) };
+    if (linkIntent.current?.key !== pendingLinkKey) {
+      linkIntent.current = { key: pendingLinkKey, isCurrent: beginDmThreadOpen(rootSessionId, linked) };
     }
     const projection = topicProjections.find(session => session.id === linked)
       ?? (historyAvailable ? detail?.sessions.find(session => session.id === linked && session.role === 'thread' && session.status === 'active' && !session.threadLinkArchived) : undefined);
@@ -229,7 +230,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
       attempt.current += 1;
       showExisting(origin, projection.threadRoot.rootClientId, linked);
     }
-  }, [clearLink, enabled, historyAvailable, ensure, linked, linkKey, focusMessageId, openNativeThread, openSessionId, detail, rootSessionId, showExisting, topicProjections, useNativeSidebar]);
+  }, [clearLink, enabled, historyAvailable, ensure, linked, linkKey, pendingLinkKey, focusMessageId, openNativeThread, openSessionId, detail, rootSessionId, showExisting, topicProjections, useNativeSidebar]);
 
   const inlineOpenRootClientId = open?.rootSessionId === rootSessionId ? open.rootClientId : null;
   const value = useMemo<BotDmThreadsValue | null>(() => enabled ? {
