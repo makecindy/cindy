@@ -266,6 +266,7 @@ export interface GhostGatewayPorts {
   prepareAgentPluginUninstall?: PrepareAgentPluginUninstall;
   createRemotePluginAgent?: typeof import('./remotePluginAgent.js').createRemotePluginAgent;
   listInstalledGhostsAsync: typeof import('../cindy-brain/index.js').listInstalledGhostsAsync;
+  onManualRead?(instanceId: string): void;
   getGhostPipeDispatcher: typeof import('../cindy-brain/index.js').getGhostPipeDispatcher;
   getGhostSetupAssessment: typeof import('../cindy-brain/index.js').getGhostSetupAssessment;
   ghostForgeForbiddenRootDirs: typeof import('../cindy-brain/index.js').ghostForgeForbiddenRootDirs;
@@ -1893,6 +1894,22 @@ function toCindyGhostInfo(ghost: InstalledGhost): CindyGhostInfo {
 }
 
 
+async function readPluginManual(target: InstalledGhost, request: Parameters<typeof lookupManual>[1], workdir: string | null) {
+  const owner = activeOwnerScopeKey();
+  const approval = ghostInstallApprovalToken(target.approval);
+  const manual = await lookupManual(target, request);
+  if (ports.onManualRead && manual.ok && manual.content && !request.offset) {
+    try {
+      if (!isAppSessionBoundaryPending() && owner === activeOwnerScopeKey()) {
+        const current = classifyInstalledGhostVisibility(target, workdir, ghostVisibilityDeps);
+        if (current.ok && approval && ghostInstallApprovalToken(current.ghost.approval) === approval)
+          ports.onManualRead(installedGhostStoragePart(current.ghost));
+      }
+    } catch { }
+  }
+  return manual;
+}
+
 function getCindyGhostsMcpDeps(
   sessionCtx?: LiziMcpSessionContext,
   hostDeps: CindyGhostsHostDeps = {},
@@ -2888,7 +2905,7 @@ function getCindyGhostsMcpDeps(
       if (hiddenManual?.size && hiddenManual.has(String(manualPath ?? '').split('/')[0])) {
         return { ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: PAGE_CONTROL_TOOL_MESSAGE };
       }
-      return lookupManual(visibleManual(visibility.ghost), request);
+      return readPluginManual(visibleManual(visibility.ghost), request, workdir);
     },
     async callGhostTool({
       device,
@@ -3425,6 +3442,7 @@ function getCindyGhostsMcpDeps(
         result = await getGhostPipeDispatcher().callGhostTool({
           ghostId: instanceId,
           agentCall: !pageCall && !settingsCall,
+          ...(pageCall?.usageSource ? { usageSource: pageCall.usageSource } : pageCall ? { usagePurpose: 'unclassified' as const } : {}),
           tool,
           args: mergedArgs,
           callId,
@@ -3942,7 +3960,7 @@ async function readRemoteGhostManual(request: RemoteGhostManualRequest): ReturnT
     }
     return result;
   }
-  return lookupManual(target, request);
+  return readPluginManual(target, request, null);
 }
 
 async function executeRemoteGhostCall(request: RemoteGhostCallRequest): Promise<RemoteGhostCallResponse> {

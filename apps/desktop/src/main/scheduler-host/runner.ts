@@ -53,6 +53,7 @@ import {
   safeTurnContinuationCancellationReason,
   UPSTREAM_OVERLOAD_REASON,
 } from '@cindy/maker-core';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE, isCodexModelAccessDeniedMessage } from '@cindy/maker-shared/model-access-error';
 import { isRemoteAgentResumeRejectedError, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { formatSourceRef } from '@cindy/maker-shared/message-source';
 import {
@@ -5857,7 +5858,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           finish();
         } else if (isTerminalAgentErrorEvent(ev)) {
           if (owner === initialSession && isSharedReconnectPending()) return;
-          let error = formatScheduledTerminalOverloadError(ev.data) ?? this.runtime.terminalErrorText(ev.data);
+          let error = formatScheduledTerminalError(ev.data) ?? this.runtime.terminalErrorText(ev.data);
           if (owner.agentKind === 'pi' && owner.agentDeviceId && error === '404 status code (no body)') {
             error += '\n' + this.runtime.remotePiNotFoundHint();
           }
@@ -6326,7 +6327,7 @@ function buildSchedulerSendContext(
   ].join(' ');
 }
 
-function formatScheduledTerminalOverloadError(data: unknown): string | null {
+function formatScheduledTerminalError(data: unknown): string | null {
   const record = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
   const rawMessage =
     record?.message !== undefined && record.message !== null
@@ -6343,6 +6344,11 @@ function formatScheduledTerminalOverloadError(data: unknown): string | null {
     reason === 'tool_use_loop_detected'
   ) {
     return null;
+  }
+  if (isCodexModelAccessDeniedMessage(rawMessage)) {
+    return errorStatus === 400 || errorStatus === 403 || errorStatus === 404
+      ? `${CODEX_MODEL_ACCESS_DENIED_MESSAGE} (HTTP ${errorStatus})`
+      : rawMessage;
   }
   const isOverload =
     reason === UPSTREAM_OVERLOAD_REASON ||

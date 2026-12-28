@@ -11,6 +11,7 @@ import { findFeatureRetirement } from '../../../shared/featureRetirements';
 import { GhostRuntime, type GhostRuntimeState } from '../runtime/GhostRuntime';
 import { GhostManager } from '../GhostManager';
 import { runGhostSnapshotWorkerRequest } from '../ghostSnapshotWorkerProcess';
+import { PluginUsageBuckets } from '../../plugin-usage/buckets';
 import { PluginInvocations } from '../../plugin-usage/invocations';
 import { writeTestCindyPackage } from './cindyPackageFixture';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture';
@@ -990,17 +991,74 @@ describe('预铸 callId(卡槽③贯通)', () => {
 
 
 describe('dispatch usage observation', () => {
+  it('preserves dispatch counts past the shared 4096 correlation slots and for the next plugin', async () => {
+    const counts = new Map<string, number>();
+    const invocations = new PluginInvocations({
+      scope: id => id,
+      observe: id => ({ isCurrent: () => true, settled() {}, accepted() {
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      } }),
+    });
+    for (const [id, repetitions] of [['art', 4097], ['second', 1]] as const) {
+      const ghost = fakeGhost();
+      ghost.manifest.id = id;
+      const { dispatcher } = makeHarness({ ghost, prepareUsage(install, callId) {
+        const item = invocations.begin(install.manifest.id, 'tool', { id: callId });
+        return { accepted: () => invocations.accept(item), settled: outcome => invocations.settle(item, outcome) };
+      } });
+      for (let i = 0; i < repetitions; i++) {
+        const callId = id + i;
+        const pending = dispatcher.callGhostTool({ ...CALL, ghostId: id, callId });
+        dispatcher.handleToolResult(id, { callId, ok: true, result: {} });
+        await pending;
+      }
+    }
+    expect([...counts]).toEqual([['art', 4097], ['second', 1]]);
+  });
+
+  it('counts 1000 same-task dispatches with their outcomes, preserving ambiguous page traffic separately', async () => {
+    const send = vi.fn<ConstructorParameters<typeof PluginUsageBuckets>[0]['send']>(async (_, rows) =>
+      ({ accepted: rows, duplicate: [], rejected: [] }));
+    const queue = new PluginUsageBuckets({ scope: () => 'owner', send,
+      resolveEncoding: async () => ({ format: 'usage-buckets-v3' }) });
+    const target = { ownerId: 'owner', pluginId: 'p', serverRoot: 'https://market.example', scope: 'public' as const, organizationId: null };
+    const dispatchedAt = Date.now();
+    const invocations = new PluginInvocations({ scope: () => 'owner', now: () => dispatchedAt,
+      observe: (_, source) => {
+        let settle: ReturnType<typeof queue.add>;
+        return { isCurrent: () => true, accepted: (_call, kind, at) => {
+          settle = queue.add(queue.admit(), 's', target, 'r', at, kind, source.origin, undefined, () => {}, source.purpose);
+        }, settled: (_, outcome) => settle?.(outcome === 'failed' ? 1 : 0) };
+      } });
+    const { dispatcher } = makeHarness({ prepareUsage(_ghost, id, _tool, _session, purpose, origin) {
+      const invocation = invocations.begin('art', 'tool', { id, purpose, origin });
+      return { accepted: () => invocations.accept(invocation), settled: result => invocations.settle(invocation, result) };
+    } });
+    for (let i = 0; i < 1001; i++) {
+      const callId = 'dispatch-' + i;
+      const pending = dispatcher.callGhostTool({ ...CALL, sessionId: 'same', callId,
+        ...(i === 1000 ? { usagePurpose: 'unclassified' as const } : {}) });
+      dispatcher.handleToolResult('art', { callId, ok: i !== 0, result: {} });
+      await pending;
+    }
+    await queue.flush();
+    queue.stop();
+    expect(send.mock.calls[0]?.[1]).toMatchObject([
+      { count: 1000, failedCount: 1, purpose: 'functional', source: 'unspecified' },
+      { count: 1, failedCount: 0, purpose: 'unclassified' },
+    ]);
+  });
   it('captures only trusted call metadata and counts dispatch even when the result fails', async () => {
     const accepted=vi.fn(); const settled=vi.fn(); const prepare=vi.fn(() => ({accepted,settled}));
     const h=makeHarness({prepareUsage:prepare});
     const pending=h.dispatcher.callGhostTool({...CALL,callId:'usage',sessionId:'trusted-session'});
-    expect(prepare).toHaveBeenCalledWith(expect.any(Object),'usage','gen_image','trusted-session');
+    expect(prepare).toHaveBeenCalledWith(expect.any(Object),'usage','gen_image','trusted-session',undefined,undefined);
     expect(accepted).toHaveBeenCalledOnce();
     h.dispatcher.handleToolResult('art',{callId:'usage',ok:false,errorCode:'INTERNAL',message:'private result'});
     expect(await pending).toMatchObject({ok:false}); expect(settled).toHaveBeenCalledWith('failed');
     expect(settled).toHaveBeenCalledOnce();
   });
-  it('does not count failed dispatch or debug calls', async () => {
+  it('does not count failed dispatches or maintenance calls', async () => {
     const accepted=vi.fn(); const settled=vi.fn(); const prepare=vi.fn(() => ({accepted,settled}));
     const h=makeHarness({prepareUsage:prepare}); h.deps.sendToGhost.mockReturnValue(false);
     await h.dispatcher.callGhostTool(CALL); expect(accepted).not.toHaveBeenCalled(); expect(settled).not.toHaveBeenCalled();

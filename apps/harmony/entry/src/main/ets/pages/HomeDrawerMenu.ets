@@ -257,6 +257,7 @@ struct DrawerUsageCard {
 
 @Component
 export struct HomeDrawerMenu {
+  @StorageProp('colorBlindFriendly') private colorBlind: boolean = false;
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @Prop @Watch('refresh') active: boolean = false;
   @Prop @Watch('refresh') binding: string = '';
@@ -333,7 +334,7 @@ export struct HomeDrawerMenu {
           Text(title).fontSize(16*this.uiScale).fontWeight(FontWeight.Medium).fontColor(id==='drawer-logout'?$r('app.color.danger'):$r('app.color.ink'))
             .layoutWeight(1).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
           if (id === 'drawer-plugins' && this.unread) {
-            Circle().width(6).height(6).fill($r('app.color.status_done')).id('drawer-plugin-unread')
+            Circle().width(6).height(6).fill((this.colorBlind ? $r('app.color.accessible_done') : $r('app.color.status_done'))).id('drawer-plugin-unread')
               .accessibilityText(managementText(this.locale,'unread'))
           }
         }

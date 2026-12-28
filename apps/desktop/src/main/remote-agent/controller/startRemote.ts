@@ -931,9 +931,9 @@ async function prepareAndStartRemoteAgentSession(
     const capture = reconnectOfferCapture.getStore();
     const captureReconnectOffer = reconnect && deps.recoverSharedReconnect && !!expectedResume
       && capture && capture.sessionId === opts.sessionId && !capture.replacement
-      && payload.acceptsGroupSwitch && !payload.groupAssigned;
+      && payload.acceptsGroupSwitch && (!payload.groupAssigned || kind === 'claude-code');
     const reopenEvidence = reconnect && deps.recoverSharedReconnect && expectedResume && kind === 'claude-code'
-      && capture?.sessionId === opts.sessionId && payload.acceptsGroupSwitch && !payload.groupAssigned
+      && capture?.sessionId === opts.sessionId && payload.acceptsGroupSwitch
       && capture?.evidence?.captureReopenQuota && capture.evidence.captureLiveQuota !== 'replacement'
       ? capture.evidence : undefined;
     const probeScope = sharedReconnectQuotaProbe.getStore();

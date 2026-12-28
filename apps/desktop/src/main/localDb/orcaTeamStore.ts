@@ -942,7 +942,7 @@ export async function setWorkerFocus(teamId: string, workerId: string, leadSessi
   await getDbClient().tx('orca.setWorkerFocus', { teamId, workerId, leadSessionId, now: Date.now() }, [], assertCurrent);
 }
 
-export async function archiveSingleWorkerSession(sessionId: string, beforeMutation?: () => Promise<void>): Promise<void> {
+export async function archiveSingleWorkerSession(sessionId: string, beforeMutation?: () => Promise<void>, assertCurrent?: () => void): Promise<void> {
   const scoped = archiveScope.getStore();
   if (scoped) {
     if (sessionId !== scoped.target.sessionId) throwIpcError('PRECONDITION_FAILED', 'Worker archive target changed');
@@ -962,7 +962,7 @@ export async function archiveSingleWorkerSession(sessionId: string, beforeMutati
   });
   if (changed) {
     output?.broadcastSessionPatch(sessionId, { status: 'archived' });
-    void output?.compactSessionToolResults({ client, sessionId });
+    void output?.compactSessionToolResults(assertCurrent ? { client, sessionId, assertCurrent } : { client, sessionId });
   }
 }
 
