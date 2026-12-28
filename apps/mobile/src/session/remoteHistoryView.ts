@@ -24,5 +24,19 @@ export function useRemoteHistoryView(deviceId: string | null | undefined, sessio
     && !snapshot.ready
     && !isHistoryViewUnavailable(snapshot.error)
     && cacheCheckedEntry !== entry;
-  return { view, snapshot, cacheRestoring, resets: entry.resets };
+  const helpers = useMemo(() => ({
+    isCacheRestoring: () =>
+      entry.cacheRestoreInFlight > 0
+      && !entry.view.getSnapshot().ready
+      && !isHistoryViewUnavailable(entry.view.getSnapshot().error),
+    subscribeCacheState: (listener: () => void) => {
+      entry.cacheListeners.add(listener);
+      return () => { entry.cacheListeners.delete(listener); };
+    },
+    getSyncedActivityMs: () => entry.syncedActivityMs,
+    noteSyncedActivityMs: (ms: number) => {
+      if (Number.isFinite(ms) && ms > entry.syncedActivityMs) entry.syncedActivityMs = ms;
+    },
+  }), [entry]);
+  return { view, snapshot, cacheRestoring, resets: entry.resets, ...helpers };
 }

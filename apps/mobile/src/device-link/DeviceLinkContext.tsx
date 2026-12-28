@@ -462,6 +462,7 @@ export interface DeviceLinkContextValue {
   rosterVersion: number;
   providerShareCatalogVersions?: Readonly<Record<string, number>>;
   getSubscriptionIdentity?(deviceId: string, topics: readonly Topic[]): number | null;
+  onSubscriptionChanged?(listener: () => void): () => void;
   trackSubscriptionWait?(deviceId: string, topics: readonly Topic[]): () => SubscriptionWait | null;
   lastPresenceSnapshot: PresenceSnapshot | null;
   lastPresenceBatch?: readonly PresenceSnapshot[];
@@ -3417,6 +3418,11 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const onSubscriptionChanged = useCallback(
+    (listener: () => void) => remoteSubscribedTopicsRef.current.subscribe(listener),
+    [],
+  );
+
   const trackSubscriptionWait = useCallback((deviceId: string, requested: readonly Topic[]) => {
     const topics = sharedTaskTopics(deviceId, requested);
     const retriesSinceStart = subscriptionWaits.track(deviceId, topics);
@@ -3456,6 +3462,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     getConnectionEpoch: connectionEpochFor,
     getPeerLinkIdentity,
     getSubscriptionIdentity,
+    onSubscriptionChanged,
     trackSubscriptionWait,
     getPresenceAvailability,
     isDeviceConnectionSlow,
@@ -3482,6 +3489,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     connectionEpochFor,
     getPeerLinkIdentity,
     getSubscriptionIdentity,
+    onSubscriptionChanged,
     trackSubscriptionWait,
     getPresenceAvailability,
     isDeviceConnectionSlow,

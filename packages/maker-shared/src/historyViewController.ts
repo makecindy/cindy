@@ -80,6 +80,7 @@ export interface HistoryViewExpansionLoop {
 const EXPANSION_LOOP_RELEASES = 3;
 const HISTORY_GAP_BRIDGE_MAX_RETRIES = 3;
 const HISTORY_GAP_BRIDGE_RETRY_BASE_MS = 800;
+const HISTORY_REFRESH_COALESCE_MS = 100;
 const HISTORY_REFRESH_RETRY_BASE_MS = 500;
 const HISTORY_REFRESH_RETRY_MAX_ATTEMPTS = 3;
 const HISTORY_REFRESH_TERMINAL_ERROR_CODES = new Set([
@@ -231,7 +232,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     if (this.refreshTimer) return;
     const delayMs = retry
       ? HISTORY_REFRESH_RETRY_BASE_MS * 2 ** (this.refreshRetryAttempts - 1)
-      : HISTORY_REFRESH_RETRY_BASE_MS;
+      : HISTORY_REFRESH_COALESCE_MS;
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null;
       const inFlight = this.pagePromise;

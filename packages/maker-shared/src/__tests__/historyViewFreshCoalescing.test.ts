@@ -676,4 +676,48 @@ describe('HistoryViewController scoped fresh-key coalescing', () => {
       expect(view.getSnapshot().items.map((item) => item.key)).toEqual(['m-1', 'm-2']);
     }
   });
+
+  it('coalesces normal invalidations at 100ms while preserving 500ms retry backoff', async () => {
+    vi.useFakeTimers();
+    let view: HistoryViewController<HistoryMessageSource> | undefined;
+    try {
+      const first = deferred<HistoryViewPage<HistoryMessageSource>>();
+      const second = deferred<HistoryViewPage<HistoryMessageSource>>();
+      const third = deferred<HistoryViewPage<HistoryMessageSource>>();
+      const page = vi.fn<(_before?: string) => Promise<HistoryViewPage<HistoryMessageSource>>>()
+        .mockImplementationOnce(() => first.promise)
+        .mockImplementationOnce(() => second.promise)
+        .mockImplementationOnce(() => third.promise);
+      view = new HistoryViewController({
+        page,
+        details: vi.fn(),
+        expanded: vi.fn(async () => undefined),
+        refreshOnResume: false,
+      });
+
+      const initial = view.refreshLatest('owner:1:d1:s1:epoch1:sub10');
+      first.resolve(makeMessagePage([1]));
+      await initial;
+
+      view.invalidate();
+      view.invalidate();
+      await vi.advanceTimersByTimeAsync(99);
+      expect(page).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(page).toHaveBeenCalledTimes(2);
+
+      second.reject(new Error('[INVOKE_TIMEOUT] replacement timed out'));
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(499);
+      expect(page).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(page).toHaveBeenCalledTimes(3);
+
+      third.resolve(makeMessagePage([1, 2]));
+      await vi.waitFor(() => expect(view!.getSnapshot().items.map((item) => item.key)).toEqual(['m-1', 'm-2']));
+    } finally {
+      view?.setActive(false);
+      vi.useRealTimers();
+    }
+  });
 });

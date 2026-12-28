@@ -20,6 +20,12 @@ const LOW_PRIORITY_READ_CHANNELS: ReadonlySet<string> = new Set([
   'sidebar-settings:get-project-order',
   'sidebar-settings:get-project-auto-icon',
   'sidebar-settings:get-project-icon-image',
+  'maker:bot-delegations:list',
+  'maker:side-chat:list:v1',
+  'maker:goal:get-status',
+  'maker:get-session-agent-switch-intent',
+  'maker:provider-share:received-catalogs',
+  'worktree:restore-status',
 ]);
 
 export const LOW_PRIORITY_READ_MAX_ACTIVE = 4;

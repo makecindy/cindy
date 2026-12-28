@@ -155,7 +155,9 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     listMessagesWithPayloadRetry: (read: (limit: number) => unknown) => read(20),
     withTransientRemoteRetry: (read: () => unknown) => read(),
     REOPEN_MESSAGE_WINDOW_LIMITS: [20],
-    getSubscriptionIdentity: (): number | null => null, notificationResponse: null as string | null,
+    getSubscriptionIdentity: (): number | null => null,
+    onSubscriptionChanged: undefined as ((listener: () => void) => () => void) | undefined,
+    notificationResponse: null as string | null,
     syncedNotificationResponseRef: { current: null },
     shouldKeepOlderMessagesAffordance, hasOlderMessagesAfterReopen,
     bridgeLatestMessagePage,
@@ -457,6 +459,132 @@ describe('production session recovery callbacks', () => {
     await refresh;
     expect(read).toHaveBeenCalledTimes(early && ack ? 2 : 1);
     expect(f.bindings.setContentSyncedKey).toHaveBeenCalledWith(ack ? JSON.stringify(['d1', 's1', 1, 12]) : null);
+  });
+
+  it.each(['turn-ended', 'activity'] as const)('starts earlyPage immediately for newer %s without false-triggering after sync', async (kind) => {
+    vi.useFakeTimers();
+    const f = fixture(true);
+    const baseMs = Date.parse(session.updatedAt);
+    const newerMs = baseMs + 5000;
+    let syncedActivityMs = 0;
+    const acks = new SubscriptionAcknowledgements(() => {});
+    const topics = ['sessions', 'session:s1'] as const;
+    f.store.getSessions = () => [{
+      ...session,
+      updatedAt: new Date(newerMs).toISOString(),
+      ...(kind === 'turn-ended' ? { lastTurnEndedAt: newerMs } : { lastActivityAt: new Date(newerMs).toISOString() }),
+    }];
+    const read = vi.fn(async () => ({
+      version: 1 as const,
+      items: projectHistoryView([
+        { id: 'msg', clientId: 'msg', role: 'assistant', content: 'done', createdAt: new Date(baseMs).toISOString() },
+      ], false),
+      hasMore: false,
+      nextCursor: null,
+    }));
+    const view = new HistoryViewController({
+      page: read,
+      refreshOnResume: false,
+      details: async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    await view.restoreCachedView(async () => ({
+      ...view.getSnapshot(),
+      ready: true,
+      items: projectHistoryView([
+        { id: 'old', clientId: 'old', role: 'user', content: 'old', createdAt: session.updatedAt },
+      ], false),
+    }));
+    f.bindings.historyView = {
+      ...f.bindings.historyView,
+      view,
+      getSyncedActivityMs: () => syncedActivityMs,
+      noteSyncedActivityMs: (ms: number) => { if (ms > syncedActivityMs) syncedActivityMs = ms; },
+    } as typeof f.bindings.historyView;
+    f.bindings.waitForCachedSubscription = waitForCachedSubscription;
+    f.bindings.getSubscriptionIdentity = () => acks.identity('d1', topics);
+    f.bindings.onSubscriptionChanged = (listener) => acks.subscribe(listener);
+
+    const coordinator = createRemoteSyncCoordinator(pageCallback('syncSession', f.bindings));
+    coordinator.setContext('d1:s1:open1');
+    const firstSync = coordinator.request({ reason: 'passive-refresh' });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(read).toHaveBeenCalledTimes(1);
+    acks.set('d1', new Set(topics));
+    await firstSync;
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(syncedActivityMs).toBe(newerMs);
+
+    acks.delete('d1');
+    view.setActive(false);
+    view.setActive(true);
+    coordinator.setContext('d1:s1:open2');
+    const secondSync = coordinator.request({ reason: 'passive-refresh' });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(read).toHaveBeenCalledTimes(2);
+    acks.set('d1', new Set(topics));
+    await secondSync;
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('waits for ACK while disk cache restores and satisfies subscription-acked without a duplicate round', async () => {
+    vi.useFakeTimers();
+    const f = fixture(false);
+    f.store.getSessions = () => [session];
+    const acks = new SubscriptionAcknowledgements(() => {});
+    const topics = ['sessions', 'session:s1'] as const;
+    const cacheListeners = new Set<() => void>();
+    let restoring = true;
+    const read = vi.fn(async () => ({
+      version: 1 as const,
+      items: projectHistoryView([
+        { id: 'latest', clientId: 'latest', role: 'assistant', content: 'fresh', createdAt: session.updatedAt },
+      ], false),
+      hasMore: false,
+      nextCursor: null,
+    }));
+    const view = new HistoryViewController({
+      page: read,
+      refreshOnResume: false,
+      details: async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    f.bindings.historyView = {
+      ...f.bindings.historyView,
+      view,
+      isCacheRestoring: () => restoring && !view.getSnapshot().ready,
+      subscribeCacheState: (listener: () => void) => {
+        cacheListeners.add(listener);
+        return () => { cacheListeners.delete(listener); };
+      },
+    } as typeof f.bindings.historyView;
+    f.bindings.waitForCachedSubscription = waitForCachedSubscription;
+    f.bindings.getSubscriptionIdentity = () => acks.identity('d1', topics);
+    f.bindings.onSubscriptionChanged = (listener) => acks.subscribe(listener);
+
+    const coordinator = createRemoteSyncCoordinator(pageCallback('syncSession', f.bindings));
+    coordinator.setContext('d1:s1:disk-cache');
+    const sync = coordinator.request({ reason: 'passive-refresh' });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(read).toHaveBeenCalledTimes(0);
+
+    await view.restoreCachedView(async () => ({
+      ...view.getSnapshot(),
+      ready: true,
+      items: projectHistoryView([
+        { id: 'cached', clientId: 'cached', role: 'user', content: 'cached', createdAt: session.updatedAt },
+      ], false),
+    }));
+    restoring = false;
+    for (const listener of cacheListeners) listener();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(read).toHaveBeenCalledTimes(0);
+
+    acks.set('d1', new Set(topics));
+    void coordinator.request({ reason: 'subscription-acked' });
+    await sync;
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(f.bindings.setContentSyncedKey).toHaveBeenCalledWith(JSON.stringify(['d1', 's1', 1, 1]));
   });
 
   it.each([

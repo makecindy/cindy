@@ -181,6 +181,12 @@ describe('remote invoke policy boundaries', () => {
       'ghosts:composer-list',
       'sidebar-settings:get-project-auto-icon',
       'sidebar-settings:get-project-icon-image',
+      'maker:bot-delegations:list',
+      'maker:side-chat:list:v1',
+      'maker:goal:get-status',
+      'maker:get-session-agent-switch-intent',
+      'maker:provider-share:received-catalogs',
+      'worktree:restore-status',
     ]) {
       expect(isBackgroundInvoke(channel)).toBe(true);
       expect(resolveInvokePriority(channel)).toBe('background');

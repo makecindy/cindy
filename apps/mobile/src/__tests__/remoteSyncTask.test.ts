@@ -171,6 +171,62 @@ describe('remote sync coordinator', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('wakes immediately on ACK event without 50ms polling when subscribed', async () => {
+    vi.useFakeTimers();
+    const acks = new SubscriptionAcknowledgements(() => {});
+    const topics = ['sessions', 'session:s'] as const;
+    const pendingSub = deferred();
+    const controller = new AbortController();
+    let reads = 0;
+    const slow = vi.fn();
+    const waiting = waitForCachedSubscription(
+      { signal: controller.signal },
+      true,
+      pendingSub.promise,
+      () => acks.identity('d', topics) !== null,
+      slow,
+      (listener) => acks.subscribe(listener),
+    ).then(() => { reads++; });
+    await vi.advanceTimersByTimeAsync(123);
+    expect(reads).toBe(0);
+    acks.set('d', new Set(topics));
+    await Promise.resolve();
+    await waiting;
+    expect(reads).toBe(1);
+    expect(slow).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    pendingSub.resolve();
+  });
+
+  it('stops waiting immediately when cache restore settles with a miss', async () => {
+    vi.useFakeTimers();
+    const listeners = new Set<() => void>();
+    const pendingSub = deferred();
+    const controller = new AbortController();
+    let restoring = true;
+    let reads = 0;
+    const waiting = waitForCachedSubscription(
+      { signal: controller.signal },
+      () => restoring,
+      pendingSub.promise,
+      () => false,
+      undefined,
+      (listener) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    ).then(() => { reads++; });
+    await vi.advanceTimersByTimeAsync(15);
+    expect(reads).toBe(0);
+    restoring = false;
+    for (const listener of listeners) listener();
+    await Promise.resolve();
+    await waiting;
+    expect(reads).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+    pendingSub.resolve();
+  });
+
   it.each([false, true])('coalesces cached return but preserves an ACK after snapshot start (%s)', async (lateAck) => {
     vi.useFakeTimers();
     const subscription = deferred();

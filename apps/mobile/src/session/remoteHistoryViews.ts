@@ -29,8 +29,17 @@ function snapshotHasStreamingWork(snapshot: HistoryViewSnapshot<RemoteMessage>):
 }
 
 type Reader = Pick<MobileMakerTransport, 'readHistoryView' | 'readWorkDetails' | 'setHistoryExpanded'>;
-type Entry = { deviceId: string; sessionId: string; reader: Reader;
-  view: HistoryViewController<RemoteMessage>; consumers: number; resets: number };
+type Entry = {
+  deviceId: string;
+  sessionId: string;
+  reader: Reader;
+  view: HistoryViewController<RemoteMessage>;
+  consumers: number;
+  resets: number;
+  cacheRestoreInFlight: number;
+  cacheListeners: Set<() => void>;
+  syncedActivityMs: number;
+};
 const views = new Map<string, Entry>();
 const keyFor = (deviceId: string, sessionId: string) => JSON.stringify([deviceId, sessionId]);
 
@@ -180,7 +189,15 @@ export function getRemoteHistoryView(deviceId: string, sessionId: string, reader
   const key = keyFor(deviceId, sessionId);
   const existing = views.get(key);
   if (existing) return existing;
-  const entry: Entry = { deviceId, sessionId, reader, consumers: 0, resets: 0,
+  const entry: Entry = {
+    deviceId,
+    sessionId,
+    reader,
+    consumers: 0,
+    resets: 0,
+    cacheRestoreInFlight: 0,
+    cacheListeners: new Set(),
+    syncedActivityMs: 0,
     view: new HistoryViewController<RemoteMessage>({
       refreshOnResume: false,
       maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
@@ -216,7 +233,10 @@ export function getRemoteHistoryView(deviceId: string, sessionId: string, reader
         const trace = sessionOpenFor(deviceId, sessionId);
         if (event.source === 'cache') trace?.cached();
         if (event.source === 'latest') trace?.published(entry.view.getSnapshot().readReceipt);
-        if (event.source === 'reset') entry.resets += 1;
+        if (event.source === 'reset') {
+          entry.resets += 1;
+          entry.syncedActivityMs = 0;
+        }
         if (event.source === 'fallback' && event.previousItemCount > 0 && entry.consumers > 0) {
           recordMobileHealth({
             code: 'MOBILE_HISTORY_FALLBACK',
@@ -330,7 +350,13 @@ export function mountRemoteHistoryView(
   onSnapshot();
   if (isHistoryViewUnavailable(entry.view.getSnapshot().error)) entry.view.reset();
   entry.view.setActive(active);
+  const trackingCacheRestore = !entry.view.getSnapshot().ready && !isHistoryViewUnavailable(entry.view.getSnapshot().error);
+  if (trackingCacheRestore) entry.cacheRestoreInFlight += 1;
   void entry.view.restoreCachedView(() => readHistoryViewCache(authority)).finally(() => {
+    if (trackingCacheRestore) {
+      entry.cacheRestoreInFlight = Math.max(0, entry.cacheRestoreInFlight - 1);
+      for (const listener of [...entry.cacheListeners]) listener();
+    }
     if (!entry.consumers && views.get(keyFor(entry.deviceId, entry.sessionId)) === entry) pruneDetachedViews();
     onCacheSettled?.();
   });
@@ -354,7 +380,10 @@ export function resetRemoteHistoryViews(
 ): void {
   if (!options?.keepReadingPosition) clearMessageReadingPositions(deviceId, sessionId, { keepObservers: true });
   for (const entry of views.values()) {
-    if (entry.sessionId === sessionId && (deviceId === undefined || entry.deviceId === deviceId)) entry.view.reset();
+    if (entry.sessionId === sessionId && (deviceId === undefined || entry.deviceId === deviceId)) {
+      entry.syncedActivityMs = 0;
+      entry.view.reset();
+    }
   }
 }
 

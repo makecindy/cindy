@@ -125,44 +125,72 @@ export interface RemoteSyncCoordinator {
 
 export async function waitForCachedSubscription(
   run: Pick<RemoteSyncRun, 'signal'>,
-  cached: boolean,
+  cached: boolean | (() => boolean),
   subscription: Promise<unknown>,
   isSubscribed: () => boolean,
   onSlow?: () => void,
+  subscribeChanged?: (listener: () => void) => () => void,
 ): Promise<void> {
   let failed = false;
   const settled = subscription.then(
     () => undefined,
     () => { failed = true; },
   );
-  if (!cached) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const shouldWait = typeof cached === 'function' ? cached : () => cached;
+  if (!shouldWait()) return;
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let slowTimer: ReturnType<typeof setTimeout> | undefined;
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  let unsubscribe: (() => void) | undefined;
   let stopped = false;
   const startedAt = Date.now();
   const deadline = startedAt + 2000;
+  const clearTimers = () => {
+    if (pollTimer !== undefined) { clearTimeout(pollTimer); pollTimer = undefined; }
+    if (slowTimer !== undefined) { clearTimeout(slowTimer); slowTimer = undefined; }
+    if (deadlineTimer !== undefined) { clearTimeout(deadlineTimer); deadlineTimer = undefined; }
+    if (unsubscribe) {
+      const release = unsubscribe;
+      unsubscribe = undefined;
+      release();
+    }
+  };
   try {
     await waitForRemoteSync(run.signal, () => new Promise<void>((resolve, reject) => {
       const check = () => {
         if (stopped || run.signal.aborted) return;
-        if (timer !== undefined) clearTimeout(timer);
-        if (failed || isSubscribed() || Date.now() >= deadline) {
+        if (pollTimer !== undefined) { clearTimeout(pollTimer); pollTimer = undefined; }
+        if (failed || isSubscribed() || !shouldWait() || Date.now() >= deadline) {
           stopped = true;
+          clearTimers();
           resolve();
           return;
         }
         if (onSlow && Date.now() - startedAt >= 500) {
           const notify = onSlow;
           onSlow = undefined;
-          try { notify(); } catch (error) { stopped = true; reject(error); return; }
+          if (slowTimer !== undefined) { clearTimeout(slowTimer); slowTimer = undefined; }
+          try { notify(); } catch (error) { stopped = true; clearTimers(); reject(error); return; }
         }
-        timer = setTimeout(check, Math.min(50, deadline - Date.now()));
+        if (!subscribeChanged) {
+          pollTimer = setTimeout(check, Math.min(50, Math.max(0, deadline - Date.now())));
+        }
       };
       check();
+      if (stopped) return;
+      if (subscribeChanged) {
+        unsubscribe = subscribeChanged(check);
+        if (onSlow) {
+          slowTimer = setTimeout(check, Math.max(0, 500 - (Date.now() - startedAt)));
+        }
+        deadlineTimer = setTimeout(check, Math.max(0, deadline - Date.now()));
+        check();
+      }
       void settled.then(check);
     }));
   } finally {
     stopped = true;
-    if (timer !== undefined) clearTimeout(timer);
+    clearTimers();
   }
 }
 
