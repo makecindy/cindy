@@ -178,6 +178,7 @@ export interface ChatExecutionRun {
   laneLookupAfter?: number;
   replyQuote?: { messageId: string; members: Member[]; ownerMembers?: Member[]; multiple: boolean; accepts?: (message: Message) => boolean };
   attachmentAfter?: string;
+  deliveredImages?: string[];
   historyImageBatch?: { sourceSeq: string; media: string[] };
   modelNotice?: string;
   noReplyReason?: 'guest-policy-trusted-requester' | 'guest-policy-idle-limit' | 'model-no-reply';
@@ -434,6 +435,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   const metadata = new Map<string, Promise<void>>();
   const importedMaskReports = new Map<string, string>();
   const importingMaskReports = new Set<string>();
+  const maskReportBackoff = new Map<string, { reportId: string; failures: number; retryAt: number }>();
 
   const failureCodes = new Map<string, BotGroupRuntimeFailureCode>();
   const failureDiagnostics = new Map<string, { diagnostic: BotGroupLocalFailureDiagnostic; unsupportedStartEffort?: Running['unsupportedStartEffort'] }>();
@@ -757,6 +759,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (limitReached) return 'ATTACHMENTS_LIMIT_REACHED';
     return undefined;
   }
+  const imageUrls = (files: BotGroupAttachment[]) =>
+    files.flatMap(file => file.category === 'image' && file.url ? [file.url] : []);
   const downloadTaskAttachments = (roomId: string, messages: Pick<Message, 'content'>[], explicitCount = messages.length) =>
     readTaskAttachments(messages.map(message => message.content), mediaId => media.download(roomId, id.parse(mediaId)), explicitCount);
   async function runInCardTask(run: Running, s: Snapshot, sourceRead: Promise<Message | undefined> | undefined): Promise<boolean> {
@@ -1052,7 +1056,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (!live()) throw new Error('STALE_EXECUTOR');
       run.sessionId = sessionId;
       run.releaseToolAuthority = ports.registerToolAuthority(sessionId, {
-        botId: execution.bot_id, mode: 'owner',
+        botId: execution.bot_id, mode: 'owner', requesterId: execution.requester_id,
+        deliveredImages: () => imageUrls(attachments),
         sourceGroup: { groupId: s.room.id, name: s.room.name, messageId: source.id, ...(threadRootId ? { threadRootId } : {}) },
         isCurrent: () => live() && !run.settlement,
         validate: () => validateExecutionAuthority(run),
@@ -1307,7 +1312,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         run.sessionId = lane.sessionId;
         run.workingDir = lane.workingDir;
         run.releaseToolAuthority = ports.registerToolAuthority(lane.sessionId, {
-          botId: bot.id, mode: execution.access_mode,
+          botId: bot.id, mode: execution.access_mode, requesterId: execution.requester_id,
+          deliveredImages: () => run.deliveredImages ?? [],
           sourceGroup: { groupId: s.room.id, name: s.room.name, ...(source?.id ? { messageId: source.id } : {}), ...(threadRootId ? { threadRootId } : {}) },
           isCurrent: () => current() && running.get(execution.id) === run && !run.settlement,
           validate: () => validateExecutionAuthority(run),
@@ -1712,6 +1718,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (!current() || running.get(execution.id) !== run) throw new Error('STALE_EXECUTOR');
       const rootTitleText = !run.plan && lane.name.topic ? await quotes.titleSubject(thread?.root) : '';
       if (!current() || running.get(execution.id) !== run || run.settlement) throw new Error('STALE_EXECUTOR');
+      run.deliveredImages = imageUrls(attachments);
       const stillContinuous = previous && laneContext(lane.sessionId)?.key === runtime?.key;
       const dispatched = await dispatchWithRestartRetry(run, { targetSessionId: lane.sessionId, clientId: run.clientId, message: stillContinuous ? prompt : fullPrompt,
         persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${fullPrompt}`, autoReviewUserText,
@@ -1831,11 +1838,36 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (ports.personalMask && !executionId && !assistant) {
       const masked = await workApi<{execution: Execution | null; privateReportId?: string}>('/mask/executions/claim','POST',{operationId:randomUUID(),executorId:ports.executorId,...(ports.personalMaskTools ? {accessPolicyVersion:1} : {})},actorId);
       const reportId = masked.privateReportId, bot = localBot(actorId);
-      if (reportId && bot && ports.companion && importedMaskReports.get(actorId) !== reportId && !importingMaskReports.has(actorId)) {
+      const backoff = maskReportBackoff.get(actorId);
+      const backoffActive = Boolean(reportId && backoff && backoff.reportId === reportId && Date.now() < backoff.retryAt);
+      if (reportId && bot && ports.companion && importedMaskReports.get(actorId) !== reportId
+        && !importingMaskReports.has(actorId) && !backoffActive) {
         importingMaskReports.add(actorId);
-        void ports.companion.receivePrivateReport(bot.id).then(imported => {
-          if (imported && current()) importedMaskReports.set(actorId, reportId);
-        }).catch(() => undefined).finally(() => importingMaskReports.delete(actorId));
+        const noteMaskReportRetry = (error?: unknown) => {
+          if (!current()) return;
+          const prev = maskReportBackoff.get(actorId);
+          const failures = prev?.reportId === reportId ? prev.failures + 1 : 1;
+          const localRetryAt = Date.now() + Math.min(300_000, 5_000 * 2 ** Math.min(failures - 1, 6));
+          const serverRetryAt = error instanceof ChatResponseError
+            ? Math.max(error.retryAt ?? 0, error.serviceRetryAt ?? 0)
+            : 0;
+          maskReportBackoff.set(actorId, {
+            reportId,
+            failures,
+            retryAt: Math.max(localRetryAt, serverRetryAt),
+          });
+        };
+        void ports.companion.receivePrivateReport(bot.id, reportId).then(imported => {
+          if (!current()) return;
+          if (imported) {
+            importedMaskReports.set(actorId, reportId);
+            maskReportBackoff.delete(actorId);
+          } else {
+            noteMaskReportRetry();
+          }
+        }).catch(error => {
+          noteMaskReportRetry(error);
+        }).finally(() => importingMaskReports.delete(actorId));
       }
       if (masked.execution) return masked.execution;
     }

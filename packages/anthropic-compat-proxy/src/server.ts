@@ -1038,6 +1038,14 @@ function forward(
   }
   const upstreamReq = reqFn(upstreamOptions);
   const upstreamStartedAt = Date.now();
+  let receivedBytes = 0;
+  let lastChunkBytes = 0;
+  let lastChunkAt: number | null = null;
+  const recordUpstreamChunk = (chunk: Buffer, bytes: number): void => {
+    receivedBytes = bytes;
+    lastChunkBytes = chunk.length;
+    lastChunkAt = Date.now();
+  };
   if (forwardLifecycle?.onStart) {
     notifyForwardLifecycle(() => forwardLifecycle.onStart?.());
   }
@@ -1097,6 +1105,10 @@ function forward(
       reqId,
       method,
       path: upstreamPathname,
+      bytes: receivedBytes,
+      lastChunkBytes,
+      lastChunkAt,
+      elapsedMs: Date.now() - upstreamStartedAt,
     });
     upstreamReq.destroy(new Error('client aborted before response completed'));
   });
@@ -1161,7 +1173,10 @@ function forward(
       const abortRecovery = (): void => recoveryAbort.abort();
       clientRes.once('close', abortRecovery);
       const early413Chunks: Buffer[] = [];
-      upstreamRes.on('data', (chunk: Buffer) => early413Chunks.push(chunk));
+      upstreamRes.on('data', (chunk: Buffer) => {
+        recordUpstreamChunk(chunk, receivedBytes + chunk.length);
+        early413Chunks.push(chunk);
+      });
       upstreamRes.once('error', () => undefined);
       upstreamRes.resume();
       setImmediate(() => upstreamReq.destroy());
@@ -1257,6 +1272,7 @@ function forward(
           return;
         }
         bufferedBytes += chunk.length;
+        recordUpstreamChunk(chunk, bufferedBytes);
         chunks.push(chunk);
       };
       const onEnd = async () => {
@@ -1546,8 +1562,6 @@ function forward(
       }
     };
 
-    let lastChunkBytes = 0;
-    let lastChunkAt: number | null = null;
     const failStreamingResponse = (
       reason: 'error' | 'aborted' | 'close',
       rawError?: unknown,
@@ -1771,8 +1785,7 @@ function forward(
     upstreamRes.on('data', (chunk: Buffer) => {
       if (upstreamResponseTerminal !== null) return;
       totalBytes += chunk.length;
-      lastChunkBytes = chunk.length;
-      lastChunkAt = Date.now();
+      recordUpstreamChunk(chunk, totalBytes);
       observerData(chunk);
       scanChunkForTerminalSseEvent(chunk);
       if (collectErrBody && errBufBytes < ERROR_RESPONSE_DUMP_MAX_BYTES) {

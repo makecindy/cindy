@@ -71,6 +71,7 @@ export function createHostCompanionAssembly(ports: {
   handOver?: (...args: [...Parameters<HandOver>, write: () => void, trackReply: (check: () => void) => void]) => ReturnType<HandOver>;
   supportsProjectAutomation(): boolean;
   onProfileChanged?(botId: string): void;
+  hasResidualIm?: RuntimePorts['hasResidualIm'];
   changed(): void;
   accountPreferenceChanged: RuntimePorts['accountPreferenceChanged'];
   peerInboxChanged: RuntimePorts['peerInboxChanged'];
@@ -267,6 +268,7 @@ export function createHostCompanionAssembly(ports: {
           if (!current()) return;
           for (const [id, known] of knownSessions) if (known === botId) knownSessions.delete(id);
         },
+        ...(ports.hasResidualIm ? { hasResidualIm: ports.hasResidualIm } : {}),
         wakeQueued: () => {
           if (!current()) return;
           for (const [id, botId] of knownSessions) {

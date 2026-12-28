@@ -1,6 +1,7 @@
 import { Row } from './workspace';
 export const offlinePreviewCount: number;
 export function managementText(locale: string, key: string, values?: Record<string, string | number>): string;
+export function taskErrorTitle(locale: string, reason: string): string;
 export interface ManagedDevice {
   section: string;
   rawName: string;

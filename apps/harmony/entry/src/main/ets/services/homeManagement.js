@@ -36,7 +36,7 @@ export const offlinePreviewCount = DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT;
 
 function directoryLanguage(locale = '') {
   const tag = locale.replace(/_/g, '-');
-  if (/lzh/i.test(tag)) return 'zh-Hans-x-lzh';
+  if (/lzh/i.test(tag)) return /hant/i.test(tag) ? 'zh-Hant-x-lzh' : 'zh-Hans-x-lzh';
   if (/^zh/i.test(tag)) return /hant|tw|hk|mo/i.test(tag) ? 'zh-TW' : 'zh-CN';
   if (/^pt/i.test(tag)) return /br/i.test(tag) ? 'pt-BR' : 'pt-PT';
   return tag.split('-')[0].toLowerCase();
@@ -47,6 +47,13 @@ export function managementText(locale, key, values = {}) {
   const lookup = (messages) => path.reduce((value, part) => value?.[part], messages);
   const template = lookup(managementMessages[directoryLanguage(locale)]) ?? lookup(managementMessages.en);
   return typeof template === 'string' ? template.replace(/\{\{(\w+)\}\}/g, (match, name) => String(values[name] ?? match)) : '';
+}
+export function taskErrorTitle(locale, reason) {
+  if (reason === 'codex_compaction_not_converging') return managementText(locale, 'taskDetail.codexCompactionNotConverging');
+  if (reason === 'codex_compaction_not_converging_model_switch') {
+    return managementText(locale, 'taskDetail.codexCompactionNotConvergingModelSwitch');
+  }
+  return managementText(locale, 'taskDetail.replyFailed');
 }
 export class HomeManagement {
   constructor(app) {

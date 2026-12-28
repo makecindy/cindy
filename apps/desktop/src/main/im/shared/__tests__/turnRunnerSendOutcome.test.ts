@@ -8366,7 +8366,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         model: 'claude-opus-5-5',
         providerId: 'plugin-engine:claude-acp',
       });
-      expect(createSessionCalls[1]).not.toHaveProperty('fastMode');
+      expect(createSessionCalls[1]).toMatchObject({ fastMode: false });
       const acpWire = String((sentToAcp[0] as { content: unknown }).content);
       expect(acpWire).toContain('IM-REPLAY-HANDOFF-NO-DUP');
       expect(acpWire).toContain('请查运营数据');
@@ -10119,6 +10119,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       mocks.buildPermissionCard.mockReturnValue({
         title: 'Approve Bash',
         body: 'Allow Bash?',
+        verbatim: { text: 'ls', full: 'ls' },
         buttons: [{ id: 'allow', label: '允许' }],
       });
       const decideByRequestId = new Map<string, (decision: InteractionDecision) => void>();
@@ -10161,6 +10162,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         expect(stream1.finalize).toHaveBeenCalledWith('');
         decideByRequestId.get('dm-perm-1')!({ kind: 'permission', behavior: 'allow' });
         await expect(perm1).resolves.toMatchObject({ behavior: 'allow' });
+        await waitForAssertion(() => expect(fakeCards.buildResolvedPermissionCard).toHaveBeenLastCalledWith(
+          expect.objectContaining({ verbatim: { text: 'ls', full: 'ls' } }), expect.any(String),
+        ));
 
         const generatedImage = '/media/generated.png';
         mocks.resolveXdtImageUrl.mockImplementation((url: string) => ({
