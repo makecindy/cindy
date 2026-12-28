@@ -322,7 +322,7 @@ import { pluginGroupExcludedSession } from '../provider-group/pluginGroupSession
 import { PluginGroupStartNotDispatchedError } from '../provider-group/pluginGroupStartFailure.js';
 import { createProviderGroupHeldRecovery, createProviderGroupHeldTurnErrors } from '../provider-group/heldTurnErrors.js';
 import { createProviderGroupHeldWorkerTerminals } from '../provider-group/heldWorkerTerminals.js';
-import { isParkedHistoryStartFailure, mixedPoolRecoveryDisposition, providerGroupSwitchCause } from '../provider-group/failurePolicy.js';
+import { isNativeHistoryUnavailable, mixedPoolRecoveryDisposition, providerGroupSwitchCause } from '../provider-group/failurePolicy.js';
 import { listProviderGroups, readProviderGroup } from '../provider-group/store.js';
 import { providerGroupReshare } from '../provider-group/reshareRuntime.js';
 import {
@@ -11880,8 +11880,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         const vendorOptions = { ...o.vendorOptions };
         delete vendorOptions._cindyRequireNativeResume;
-        if (nativeHistoryResume || nativeRelocation?.nativeId || (parkedHistory && o.resumeSessionId)) {
-          vendorOptions._cindyRequireNativeResume = true;
+        delete vendorOptions._cindyRequireNativeResumeOnce;
+        if (nativeHistoryResume || nativeRelocation?.nativeId) vendorOptions._cindyRequireNativeResume = true;
+        else if (parkedHistory && o.resumeSessionId) {
+          Object.assign(vendorOptions, { _cindyRequireNativeResume: true, _cindyRequireNativeResumeOnce: true });
         }
         o.vendorOptions = vendorOptions;
         const start = () => {
@@ -11968,7 +11970,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           o.resumeSessionId = undefined;
           continue;
         }
-        if (nativeHistoryResume || (parkedHistory && o.resumeSessionId && isParkedHistoryStartFailure(error))) throw error;
+        if (nativeHistoryResume || (parkedHistory && o.resumeSessionId && isNativeHistoryUnavailable(error))) throw error;
         const failedRoute = { agentDeviceId: o.agentDeviceId ?? null, providerId: o.providerId ?? null };
         const next = !reconnect && providerGroupStart && providerGroupService
           ? await (providerGroupStart.agentKind === 'acp'

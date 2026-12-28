@@ -1387,6 +1387,25 @@ describe('remote connection pool with a real host', () => {
     expect(String((lost[0].data as { message: string }).message)).toContain('[REMOTE_AGENT_RESUME_LOST]');
   });
 
+  it.each([true, false])('requires a parked conversation only for its first start (once=%s)', async once => {
+    const pool = newPool();
+    const a = await start(pool, { resumeSessionId: 'native-old', vendorOptions: {
+      _cindyRequireNativeResume: true, ...(once ? { _cindyRequireNativeResumeOnce: true } : {}),
+    } } as Partial<StartSessionOptions>);
+    expect(scenario.started[0].options.requireNativeResume).toBe(true);
+    const events = watch(a);
+    await ask(a, events, 'hello');
+    await sleep(5);
+    await start(pool);
+    await sleep(5);
+    if (once) scenario.failResume = 'silent';
+    await ask(a, events, 'again');
+    expect(scenario.started[2].options.requireNativeResume).toBe(once ? undefined : true);
+    const lost = events.seen.filter(event => event.type === 'error')
+      .map(event => (event.data as { message: string }).message);
+    expect(lost).toEqual(once ? [expect.stringContaining('[REMOTE_AGENT_RESUME_LOST]')] : []);
+  });
+
   it('tells the user when the other computer silently started a different conversation', async () => {
     const pool = newPool();
     const a = await start(pool);

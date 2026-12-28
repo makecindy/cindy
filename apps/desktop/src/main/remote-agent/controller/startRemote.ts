@@ -1394,6 +1394,10 @@ async function prepareAndStartRemoteAgentSession(
     const state = controller.readState();
     const resumeId = hasHistory && isNativeSessionId(controller.handle.id) ? controller.handle.id : undefined;
     const vendor = { ...vendorOptions };
+    if (vendor._cindyRequireNativeResumeOnce === true) {
+      delete vendor._cindyRequireNativeResume;
+      delete vendor._cindyRequireNativeResumeOnce;
+    }
     if (!oneShotPending) {
       delete vendor.resumeSessionAt;
       delete vendor.forkSession;

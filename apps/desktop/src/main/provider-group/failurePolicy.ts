@@ -203,6 +203,8 @@ const TASK_STATE_CODES = new Set([
   'WORKDIR_MISSING',
 ]);
 
+const NATIVE_HISTORY_MISSING_TEXT = /\bthread\/resume error -32600: no rollout found for thread id\b|\bNative history requires a valid Codex thread id\b|\bNative Pi history (?:is unavailable|could not be restored)\b/;
+
 const HOST_SEND_PREFIX = /^\s*[A-Z][A-Z0-9_]+:\s+/;
 
 function errorCodeOf(message: string): string | null {
@@ -331,9 +333,9 @@ export function providerGroupSwitchCause(
   return decision.action === 'switch' ? decision.cause : null;
 }
 
-export function isParkedHistoryStartFailure(error: unknown): boolean {
-  const decision = decideProviderGroupFailure(providerGroupFailureSignals(error), 'start');
-  return decision.action === 'switch' ? decision.cause === 'failed' : decision.why === 'local';
+export function isNativeHistoryUnavailable(error: unknown): boolean {
+  const message = providerGroupFailureSignals(error).message ?? '';
+  return errorCodeOf(message) === 'REMOTE_AGENT_HISTORY_UNAVAILABLE' || NATIVE_HISTORY_MISSING_TEXT.test(message);
 }
 
 export function mixedPoolRecoveryDisposition(

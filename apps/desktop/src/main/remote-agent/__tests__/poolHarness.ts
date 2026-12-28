@@ -37,7 +37,7 @@ import { writeMessageRow, type MessageWriteBody, type MessageWriteOptions } from
 import { messages, sessions } from '../../localDb/schema';
 import { tx as runInprocTx } from '../../localDb/worker/opHandlers/tx';
 import { relocateForFreshStart } from '../../maker-ipc/sessionAgentSwitchHandler';
-import { isParkedHistoryStartFailure } from '../../provider-group/failurePolicy';
+import { isNativeHistoryUnavailable } from '../../provider-group/failurePolicy';
 import { withSharedSessionResumeRecovery } from '../../maker-ipc/sharedSessionResumeRecovery';
 import { enterImBootstrapSession } from '../../maker-ipc/imStartupDiagnostics';
 import { isProviderShareAgentDeviceId, providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
@@ -347,7 +347,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     withRehydrateCloseSuppressed: (_id: string, run: () => unknown) => run(),
     createSessionStartTimer: () => ({ lap: noop, attempt: noop, finish: noop }),
     logSessionStartTiming: noop,
-    enterImBootstrapSession, isParkedHistoryStartFailure,
+    enterImBootstrapSession, isNativeHistoryUnavailable,
     RuntimePluginControlError, SessionCreationCleanupPendingError,
     withSharedSessionResumeRecovery, withSharedReconnectHandoff, runOutsideSharedTaskInvokeContext, isProviderShareAgentDeviceId,
     getDeviceLinkInvokeContext, CREATE_SESSION_AND_ENQUEUE_CHANNEL, admitMobileBoundByokSelection,

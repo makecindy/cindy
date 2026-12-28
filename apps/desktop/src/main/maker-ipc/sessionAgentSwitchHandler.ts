@@ -2218,8 +2218,7 @@ export async function performSessionAgentSwitch(
     let retryPending = false;
     if ((toDbKind !== 'acp' || parked) && !nativeBootstrapReady && (relocatedNativeId || parked || !params.skipBootstrap)) {
       assertSwitchCurrent();
-      const remoteClaude = toDbKind === 'cc' && !!targetAgentDeviceId;
-      const parkedHistory = parked && toDbKind !== 'acp' && !remoteClaude ? 'parked' : false;
+      const parkedHistory = parked && (toDbKind === 'codex' || toDbKind === 'pi') ? 'parked' : false;
       try {
         await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled, relocatedNativeId ? true : parkedHistory, switchWriteAdmission?.assertCurrent);
         if (rebuildingRoute) assertTransferCurrent();

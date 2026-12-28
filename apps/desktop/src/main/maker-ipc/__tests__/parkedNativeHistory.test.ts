@@ -29,12 +29,15 @@ const TASK = 'parked-task';
 const logger: Logger = {
   trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger,
 };
-const appServer = (historyPresent: boolean, resumeError: string) => `
+const appServer = (historyPresent: boolean, resumeError: string, recovers: boolean) => `
 import { createInterface } from 'node:readline';
+import { existsSync, writeFileSync } from 'node:fs';
+const marker = process.env.CODEX_HOME + '/resume-failed';
 for await (const line of createInterface({ input: process.stdin })) {
   const { method, id, params } = JSON.parse(line);
   if (id === undefined) continue;
-  if (method === 'thread/resume' && !${historyPresent}) {
+  if (method === 'thread/resume' && !${historyPresent} && !(${recovers} && existsSync(marker))) {
+    writeFileSync(marker, '');
     process.stdout.write(JSON.stringify({ id, error: { code: -32600,
       message: ${JSON.stringify(resumeError)} } }) + '\\n');
     continue;
@@ -71,11 +74,14 @@ async function switchBack(options: {
   boundaryFails?: boolean;
   remoteDevice?: boolean;
   resumeError?: string;
-  nextAfterStartFailure?: (context: unknown, error: unknown) => Promise<null>;
+  recoverAfterFirstResume?: boolean;
+  nextAfterStartFailure?: (context: unknown, error: unknown) => Promise<unknown>;
+  relocateNativeHistory?: () => Promise<string>;
 } = {}) {
   const script = path.join(root, 'app-server.mjs');
   await writeFile(script, appServer(
     options.historyPresent === true, options.resumeError ?? `no rollout found for thread id ${PARKED}`,
+    options.recoverAfterFirstResume === true,
   ));
   const agent = new CodexAgent({
     binaryPath: process.execPath, logger, runtimeConfig: {},
@@ -136,6 +142,10 @@ async function switchBack(options: {
       applyProviderGroupAssignment: async () => ({ agentKind: 'codex', route: { agentDeviceId: null, providerId: null } }),
       providerGroupService: { nextAfterStartFailure: options.nextAfterStartFailure },
     } : {}),
+    agentSwitchDeps: { relocateNativeHistory: options.relocateNativeHistory },
+    relocateForFreshStart: async (ports: { relocateNativeHistory(): Promise<string> }) => ({
+      nativeId: await ports.relocateNativeHistory(),
+    }),
     createSessionWithRuntimePlugins: (...args: Parameters<Maker['createSession']>) => maker.createSession(...args),
   });
   const bootstrap = wiring.bootstrapSession as unknown as (
@@ -213,6 +223,7 @@ describe('switching back to a parked Codex conversation', () => {
   it.each([
     { resumeError: undefined, asked: 0 },
     { resumeError: "You've hit your usage limit", asked: 1 },
+    { resumeError: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] paused', asked: 1 },
   ])('looks for another account only when the account itself failed ($asked)', async ({ resumeError, asked }) => {
     const nextAfterStartFailure = vi.fn(async () => null);
     const { handoff, resumed, fallbackReason } = await switchBack({ resumeError, nextAfterStartFailure });
@@ -220,6 +231,23 @@ describe('switching back to a parked Codex conversation', () => {
     expect(resumed[0]).toBe(PARKED);
     expect(nextAfterStartFailure).toHaveBeenCalledTimes(asked);
     expect(handoff).toContain(EARLY);
+  });
+
+  it('keeps the saved history when a paused account hands over to another member', async () => {
+    const relocateNativeHistory = vi.fn(async () => PARKED);
+    const nextAfterStartFailure = vi.fn(async () => ({
+      agentKind: 'codex', route: { agentDeviceId: 'backup', providerId: null },
+    }));
+    const { result, handoff, session, resumed, fallbackReason } = await switchBack({
+      resumeError: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] paused', recoverAfterFirstResume: true,
+      nextAfterStartFailure, relocateNativeHistory,
+    });
+    expect(result).toMatchObject({ switched: true, engineReady: true });
+    expect(relocateNativeHistory).toHaveBeenCalledOnce();
+    expect(resumed).toEqual([PARKED, PARKED]);
+    expect(session?.sdkSessionId).toBe(PARKED);
+    expect(handoff).not.toContain(EARLY);
+    expect(fallbackReason).toBeUndefined();
   });
 
   it('does not start an empty conversation when the switch record could not be saved', async () => {

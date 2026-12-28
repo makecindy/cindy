@@ -9,7 +9,7 @@ import type { AgentEvent } from '../../../../../../packages/maker-core/src/types
 import {
   decideProviderGroupFailure,
   describeProviderGroupFailure,
-  isParkedHistoryStartFailure,
+  isNativeHistoryUnavailable,
   mixedPoolRecoveryDisposition,
   PROVIDER_GROUP_SUPERSEDED_ERROR,
   PROVIDER_GROUP_UNAVAILABLE_ERROR,
@@ -359,24 +359,29 @@ describe('describeProviderGroupFailure', () => {
   });
 });
 
-describe('isParkedHistoryStartFailure', () => {
+describe('isNativeHistoryUnavailable', () => {
   it.each([
-    'Failed to resume Codex thread: Error: no rollout found for thread id 019c0000-0000-7000-8000-000000000001',
+    'Failed to resume Codex thread: Error: codex app-server thread/resume error -32600: no rollout found for thread id 019c0000-0000-7000-8000-000000000001',
     'Native Pi history is unavailable; refusing an empty replacement',
-    'Native history resume did not restore the transferred session',
+    'Native Pi history could not be restored: switch_session failed',
+    'Native history requires a valid Codex thread id',
     '[REMOTE_AGENT_HISTORY_UNAVAILABLE] The original conversation could not be resumed.',
   ])('rebuilds the conversation instead of blaming the account: %s', message => {
-    expect(isParkedHistoryStartFailure(new Error(message))).toBe(true);
+    expect(isNativeHistoryUnavailable(new Error(message))).toBe(true);
   });
 
   it.each([
     "You've hit your usage limit",
     'authentication_failed',
+    '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] paused',
+    '[SUBSCRIPTION_ACCOUNT_SIGNING_IN] signing in',
+    '[SUBSCRIPTION_ACCOUNTS_FULL] busy',
+    'Failed to resume Codex thread: Error: transport closed',
     '[REMOTE_AGENT_DEVICE_UNREACHABLE] offline',
     '[REMOTE_AGENT_GROUP_USAGE_LIMIT] usage_limit_reached',
     PROVIDER_GROUP_SUPERSEDED_ERROR,
   ])('leaves account and connection failures to the usual recovery: %s', message => {
-    expect(isParkedHistoryStartFailure(new Error(message))).toBe(false);
+    expect(isNativeHistoryUnavailable(new Error(message))).toBe(false);
   });
 });
 

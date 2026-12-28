@@ -16152,7 +16152,7 @@ test('provider group: missing parked history does not hide why the member itself
   h.maker.createSession = async opts => {
     if (opts.resumeSessionId) {
       resumed.push(opts.vendorOptions?._cindyRequireNativeResume);
-      throw new Error('Native history resume did not restore the transferred session');
+      throw new Error('Failed to resume Codex thread: Error: codex app-server thread/resume error -32600: no rollout found for thread id parked-native');
     }
     throw Object.assign(new Error('rate limited'), { sdkError: 'rate_limit' });
   };

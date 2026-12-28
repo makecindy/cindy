@@ -872,7 +872,7 @@ describe('same-harness native relocation', () => {
   it.each([
     ['codex', 'cc', null, 'parked'], ['codex', 'cc', 'mini', 'parked'],
     ['pi', 'cc', null, 'parked'], ['pi', 'cc', 'mini', 'parked'],
-    ['claude-code', 'codex', null, 'parked'], ['claude-code', 'codex', 'mini', undefined],
+    ['claude-code', 'codex', null, undefined], ['claude-code', 'codex', 'mini', undefined],
   ] as const)('returns to parked %s history from %s on %s with resume mode %s', async (kind, dbKind, agentDeviceId, mode) => {
     const { deps } = makeDeps({
       getSessionRow: vi.fn(async () => makeRow({ agentKind: dbKind, agentDeviceId })),
