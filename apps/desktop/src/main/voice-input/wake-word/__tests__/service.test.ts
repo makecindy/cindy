@@ -1130,6 +1130,110 @@ describe('WakeWordService', () => {
     expect(service.getStatus().listening).toBe(false);
   });
 
+  it.each([
+    ["'/data/private/encoder.onnx' (EACCES) (-13)", "'<path>' (EACCES) (-13)"],
+    [
+      'C:\\Client  Alpha\\Private (Final)\\model.node (ERR_DLOPEN_FAILED)',
+      '<path> (ERR_DLOPEN_FAILED)',
+    ],
+    ['\\\\server\\客户\u2003甲\\private (EIO, -5)', '<path> (EIO, -5)'],
+    ['/data/客户\u00a0甲/device (NotAllowedError)', '<path> (NotAllowedError)'],
+    ["/data/O'Brien (EIO)/private (copy) (-13)", '<path> (-13)'],
+    ['"/data/private (EIO)" (ENOENT) (-2)', '"<path>" (ENOENT) (-2)'],
+    ['/data/private (EACCES) (-13)/tail (CLIENT_NAME)', '<path>'],
+    ['/data/private (token=do-not-log)', '<path>'],
+    ['/data/first to C:\\Second Name\\private (EIO) (-5)', '<path> (EIO) (-5)'],
+    ['C:\\first to D:\\private\\second (ENOENT)', '<path> (ENOENT)'],
+    ['/data/private (2026) (EIO)', '<path> (EIO)'],
+    ['/data/private (2026)', '<path>'],
+    ['/data/private:project/model (NotFoundError, 8)', '<path> (NotFoundError, 8)'],
+    ["'/data/private (EIO)' (EACCES) (-13)  ", "'<path>' (EACCES) (-13)"],
+  ])(
+    'retains only diagnostic suffixes when masking a capture path %s',
+    async (source, expected) => {
+      const service = new WakeWordService();
+      m.dbClient = fakeDbClient(async () => botRows);
+      service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+      await vi.advanceTimersByTimeAsync(250);
+      const message = `Failed to open ${source}`;
+      service.captureFailed(message, service.getStatus().epoch);
+
+      expect(m.logWarn).toHaveBeenCalledWith('wake word unavailable', {
+        error: 'microphone',
+        detail: `Failed to open ${expected}`,
+      });
+      expect(service.getStatus()).not.toHaveProperty('detail');
+      expect(JSON.stringify(m.sent)).not.toMatch(
+        /private|EACCES|ERR_DLOPEN_FAILED|NotAllowedError/,
+      );
+    },
+  );
+
+  it('keeps engine codes on both sides of a masked cause chain', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    const cause = Object.assign(new Error("open '/data/private/file'"), {
+      code: 'EACCES',
+      errno: -13,
+    });
+    m.engineStartError = Object.assign(new Error('load C:\\Client Alpha\\model.node', { cause }), {
+      code: 'ERR_DLOPEN_FAILED',
+    });
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(m.logWarn).toHaveBeenCalledWith('wake word unavailable', {
+      error: 'engine',
+      detail: "load <path> (ERR_DLOPEN_FAILED) <- open '<path>' (EACCES) (-13)",
+    });
+    expect(service.getStatus()).not.toHaveProperty('detail');
+    expect(JSON.stringify(m.sent)).not.toMatch(/Client Alpha|private|EACCES|ERR_DLOPEN_FAILED/);
+  });
+
+  it('retains system codes from aggregate engine failures without exposing file names', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    m.engineStartError = new AggregateError(
+      [
+        Object.assign(new Error("read '/data/private'"), { code: 'EIO', errno: -5 }),
+        Object.assign(new Error('load C:\\Client Alpha\\model.node'), {
+          code: 'ENOENT',
+          errno: -2,
+        }),
+      ],
+      'load failed',
+    );
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+
+    const warning = m.logWarn.mock.calls.find(([message]) => message === 'wake word unavailable');
+    const detail = (warning?.[1] as { detail?: string } | undefined)?.detail ?? '';
+    expect(detail).toContain('(EIO) (-5)');
+    expect(detail).toContain('(ENOENT) (-2)');
+    expect(detail).not.toMatch(/private|Client|Alpha|model\.node/);
+  });
+
+  it('masks a paused capture error without publishing a fault or leaking its cause', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    service.setPaused('dictation', true);
+    const paused = service.getStatus();
+    m.sent.length = 0;
+    service.captureFailed(
+      'open /data/private (NotReadableError) <- read token=do-not-log',
+      paused.epoch,
+    );
+
+    expect(m.logInfo).toHaveBeenCalledWith('wake word capture interrupted while paused', {
+      message: 'open <path> (NotReadableError) <- read token=<redacted:sensitive-field>',
+      paused: ['dictation'],
+    });
+    expect(service.getStatus()).toEqual(paused);
+    expect(m.sent).toHaveLength(0);
+  });
+
   it('keeps diagnostics out of published wake word status', async () => {
     const service = new WakeWordService();
     m.dbClient = fakeDbClient(async () => botRows);

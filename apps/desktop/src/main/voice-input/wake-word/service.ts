@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { getSystemErrorMap } from 'node:util';
 import { app, BrowserWindow, powerMonitor } from 'electron';
 import { asc } from 'drizzle-orm';
 
@@ -46,14 +47,24 @@ const CAPTURE_RETRY_COOLDOWN_MS = 30_000;
 const DETECTION_COOLDOWN_MS = 3000;
 const MAX_AUDIO_BYTES = 32_000;
 const MAX_DIAGNOSTIC_CHARS = 200;
-const PATH_SEGMENT = '[^\\s/\\\\"\x60|<>:*?]+';
-const PATH_GAP = `[\\\\/ \u00a0\s]+`;
-const UNC_PATH_RE = new RegExp(`\\\\\\\\${PATH_SEGMENT}(?:${PATH_GAP}${PATH_SEGMENT})+`, 'g');
-const WINDOWS_DRIVE_PATH_RE = new RegExp(`\\b[A-Za-z]:[\\\\/]${PATH_SEGMENT}(?:${PATH_GAP}${PATH_SEGMENT})*`, 'g');
-const POSIX_ABS_PATH_RE = new RegExp(
-  `(?<![A-Za-z0-9:])\\/${PATH_SEGMENT}(?:${PATH_GAP}${PATH_SEGMENT})*`,
-  'g',
-);
+const DIAGNOSTIC_PATH_RE =
+  /(['"`]?)(?:\\\\|\b[A-Za-z]:[\\/]|(?<![A-Za-z0-9:])\/)[\s\S]*?(?= <- |$)/g;
+const DIAGNOSTIC_FIELDS_RE =
+  / \(([-\w]+(?:, [-\w]+){0,2})\)(?: \((-?\d{1,4})\))?(?=; | \[|\]?\s*$)/g;
+const DIAGNOSTIC_CODES = new Set([
+  ...Array.from(getSystemErrorMap().values(), ([code]) => code),
+  'ERR_DLOPEN_FAILED',
+  'MODULE_NOT_FOUND',
+  'ERR_MODULE_NOT_FOUND',
+  'AbortError',
+  'InvalidStateError',
+  'NotAllowedError',
+  'NotFoundError',
+  'NotReadableError',
+  'NotSupportedError',
+  'OverconstrainedError',
+  'SecurityError',
+]);
 
 type WakeWordTarget = {
   bot: {
@@ -677,11 +688,25 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function maskDiagnosticPath(matched: string, quote: string): string {
+  const fields: string[] = [];
+  for (const [field, group, errno] of matched.matchAll(DIAGNOSTIC_FIELDS_RE)) {
+    const [code, ...details] = group.split(', ');
+    if (
+      DIAGNOSTIC_CODES.has(code) &&
+      details.every((value) => DIAGNOSTIC_CODES.has(value) || /^-?\d{1,4}$/.test(value))
+    ) {
+      fields.push(field.trim());
+    } else if (/^-\d{1,4}$/.test(errno ?? group)) {
+      fields.push(`(${errno ?? group})`);
+    }
+  }
+  const masked = `${quote}<path>${quote}`;
+  return fields.length ? `${masked} ${fields.join('; ')}` : masked;
+}
+
 function sanitizeDiagnostic(raw: string): string {
-  const masked = raw
-    .replace(UNC_PATH_RE, '<path>')
-    .replace(WINDOWS_DRIVE_PATH_RE, '<path>')
-    .replace(POSIX_ABS_PATH_RE, '<path>');
+  const masked = raw.replace(DIAGNOSTIC_PATH_RE, maskDiagnosticPath);
   const redacted = redact(masked);
   const normalized = redacted.replace(/\s+/g, ' ').trim();
   if (normalized.length <= MAX_DIAGNOSTIC_CHARS) return normalized;
