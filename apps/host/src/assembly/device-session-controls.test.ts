@@ -16,6 +16,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { agentInputQueueSnapshots, mediaRefs, sessionGoals, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { SESSION_REWIND_INPUT_LOCK_ID } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
 import { readTaskMoveState, resetTaskMoveFenceForTest, taskMoveInputMessage } from '../../../desktop/src/main/task-migration/moveFence.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -101,18 +102,22 @@ async function harness(input: TestContext, { writer = true, wired = true } = {})
 
   const events = createEventHub();
   const maker = createFakeMaker();
-  const hooks = { afterMaterialize: async () => {}, beforeProvider: async () => {} };
+  const hooks = { afterMaterialize: async () => {}, beforeSession: async () => {}, beforeProvider: async () => {}, afterProvider: async () => {},
+    beforeGoalMessage: async () => {}, afterBoundary: async () => {} };
   const row = { source: 'desktop', status: 'active', agentKind: 'claude-code', model: 'fixture-model', providerId: 'xd',
     workingDir: root, permissionMode: 'ask', planModeEnabled: false };
   const insertMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: events.publish });
   const pendingHandoff = { peek: async () => null, consume() {} };
   const createSession = maker.createSession.bind(maker);
   maker.createSession = async (opts: Parameters<typeof createSession>[0]) => {
+    await hooks.beforeSession();
     const session = await createSession(opts);
     const send = session.send.bind(session);
     session.send = async (message: Parameters<typeof send>[0], options: Parameters<typeof send>[1]) => {
       await hooks.beforeProvider();
-      return send(message, options);
+      const result = await send(message, options);
+      await hooks.afterProvider();
+      return result;
     };
     return session;
   };
@@ -121,7 +126,7 @@ async function harness(input: TestContext, { writer = true, wired = true } = {})
   const queue: ReturnType<typeof createInputQueue> = createInputQueue({
     hub: events, getMaker: () => maker, getOwner: () => disposing ? queueOwner : getCurrentDbClientSnapshot(), readOwnerStamp: getActiveDataOwnerPushStamp,
     readSession: async (id: string) => ({ ...row, id }), readAuthorizationHistory: async () => [], sent() {},
-    admitLocalRoute: async () => {}, persistMessage: insertMessage,
+    admitLocalRoute: async () => {}, persistMessage: insertMessage, markEnded: async () => {},
     sessionControlAdmission: admission,
     loadQueueSnapshot: loadAgentInputQueueSnapshot, persistQueueSnapshot: saveAgentInputQueueSnapshot,
     createAttachments: ({ assertCurrent }: { assertCurrent(): void }) => {
@@ -141,7 +146,8 @@ async function harness(input: TestContext, { writer = true, wired = true } = {})
   const goal = createHostGoalRuntime({
     admission, ...(writer ? {} : { assertStandaloneWrite() {} }),
     input: { ...queue, withGoalTurn: queue.withGoalTurn }, getSession: maker.getSession, getOwner: getCurrentDbClientSnapshot,
-    ownerStamp: getActiveDataOwnerPushStamp, isReady: () => true, logger, insertMessage, pendingHandoff,
+    ownerStamp: getActiveDataOwnerPushStamp, isReady: () => true, logger, pendingHandoff,
+    insertMessage: async (...args: Parameters<typeof insertMessage>) => { await hooks.beforeGoalMessage(); return insertMessage(...args); },
     getDefaults: () => ({ maxTurns: 3, budgetTokens: null, noProgressLimit: 3 }),
     publish: (payload: unknown, ownerStamp: unknown) => events.publish({ type: 'plugin_push', channel: 'maker:goal:status-changed', payload, ownerStamp }),
   } as unknown as Parameters<typeof createHostGoalRuntime>[0]);
@@ -178,7 +184,20 @@ async function harness(input: TestContext, { writer = true, wired = true } = {})
   });
   await once(wss, 'listening');
   const url = `ws://127.0.0.1:${(wss.address() as { port: number }).port}`;
-  if (wired) wireSessions({ inputQueue: queue, hostGoal: goal, sessionControlAdmission: admission, generatedImages: {}, interactionBroker: {},
+  const goalCalls: Promise<unknown>[] = [];
+  const track = <T>(call: Promise<T>) => { goalCalls.push(call.catch(() => {})); return call; };
+  const phoneGoal = { ...goal, set: (...args: Parameters<typeof goal.set>) => track(goal.set(...args)),
+    controls: (...args: Parameters<typeof goal.controls>) => {
+      const controls = goal.controls(...args);
+      return { ...controls, clear: (id: unknown) => track(controls.clear(id)), pause: (id: unknown) => track(controls.pause(id)),
+        resume: (id: unknown) => track(controls.resume(id)) };
+    } };
+  const phoneQueue = { ...queue, assertRemoteInputControlBoundary: async (...args: Parameters<typeof queue.assertRemoteInputControlBoundary>) => {
+    const boundary = await queue.assertRemoteInputControlBoundary(...args);
+    await hooks.afterBoundary();
+    return boundary;
+  } };
+  if (wired) wireSessions({ inputQueue: phoneQueue, hostGoal: phoneGoal, sessionControlAdmission: admission, generatedImages: {}, interactionBroker: {},
     hostSessionStop: { ipc: {} }, hostAuxiliaryModels: { ipc: {} } } as unknown as Parameters<typeof wireSessions>[0]);
   const host = createHostDeviceLink({
     profileHoldGeneration: queue.profileHoldGeneration, profileHold: queue.profileHoldReason, businessWriteHold: queue.profileHoldReason,
@@ -228,7 +247,7 @@ async function harness(input: TestContext, { writer = true, wired = true } = {})
   const goalRow = (db = a) => db.drizzle.select().from(sessionGoals).where(eq(sessionGoals.sessionId, TASK)).get();
   const queueSnapshots = (db = a) => db.drizzle.select({ sessionId: agentInputQueueSnapshots.sessionId, payload: agentInputQueueSnapshots.payload })
     .from(agentInputQueueSnapshots).all();
-  return { a, b, queueSnapshots, connect, send, phone, queue, goal, host, maker, hooks, files, busyWith, live, finishTurn, goalRow,
+  return { a, b, queueSnapshots, connect, send, phone, queue, goal, goalCalls, host, maker, hooks, files, busyWith, live, finishTurn, goalRow,
     pending: async () => (await loadAgentInputQueueSnapshot(TASK)).filter(item => item.clientId !== 'running'),
     mediaRefs: () => a.drizzle.select().from(mediaRefs).all(),
     guest: () => connect('guest', 'darwin'),
@@ -500,12 +519,137 @@ for (const [change, apply] of [
   });
 }
 
+function pauseAt(h: Harness, step: keyof Harness['hooks']) {
+  const reached = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  h.hooks[step] = () => { reached.resolve(); return proceed.promise; };
+  return { reached: reached.promise, release() { h.hooks[step] = async () => {}; proceed.resolve(); } };
+}
+
+const outcome = (h: Harness, channel: string, args: unknown[]) => h.send(channel, args)
+  .then(reply => reply.ok ? 'applied' : reply.error.message, error => String(error));
+
+const pausedGoal = { sessionId: TASK, objective: 'kept', status: 'paused' as const, agentKind: 'claude-code' as const, startedAt: 1, updatedAt: 1 };
+
+for (const [name, channel, args, step, status] of [
+  ['set while its task is being opened', 'maker:goal:set', [{ sessionId: TASK, objective: 'late' }], 'beforeSession', undefined],
+  ['set just before its first message goes out', 'maker:goal:set', [{ sessionId: TASK, objective: 'late' }], 'beforeProvider', undefined],
+  ['resumed while its task is being opened', 'maker:goal:resume', [TASK], 'beforeSession', 'paused'],
+  ['resumed just before its next message goes out', 'maker:goal:resume', [TASK], 'beforeProvider', 'blocked'],
+] as const) {
+  test(`a goal ${name} starts nothing once the phone loses access`, { timeout: 30_000 }, async t => {
+    const h = await harness(t);
+    if (status) h.a.drizzle.insert(sessionGoals).values(pausedGoal).run();
+    const before = h.goalRow();
+    const wait = pauseAt(h, step);
+    const reply = outcome(h, channel, [...args]);
+    await wait.reached;
+    await h.host.revoke('phone');
+    wait.release();
+    assert.notEqual(await reply, 'applied');
+    await Promise.all(h.goalCalls);
+    assert.equal(h.goalRow()?.status, status);
+    if (status !== 'blocked') assert.deepEqual(h.goalRow(), before);
+    assert.deepEqual(h.live()?.sent ?? [], []);
+  });
+}
+
+test('a goal whose first message went out as the phone lost access is stopped and not kept', { timeout: 30_000 }, async t => {
+  const h = await harness(t);
+  const wait = pauseAt(h, 'afterProvider');
+  const reply = outcome(h, 'maker:goal:set', [{ sessionId: TASK, objective: 'late' }]);
+  await wait.reached;
+  await h.host.revoke('phone');
+  wait.release();
+  assert.notEqual(await reply, 'applied');
+  await Promise.all(h.goalCalls);
+  assert.equal(h.goalRow(), undefined);
+  assert.deepEqual([h.live().sent.length, h.live().aborted, h.live().isTurnRunning()], [1, 1, false]);
+});
+
+for (const action of ['pause', 'clear'] as const) {
+  test(`a goal the phone was about to ${action} carries on when the phone loses access first`, { timeout: 30_000 }, async t => {
+    const h = await harness(t);
+    const wait = pauseAt(h, 'beforeGoalMessage');
+    const started = h.goal.set({ sessionId: TASK, objective: 'kept', limits: { maxTurns: 5, budgetTokens: null, noProgressLimit: 5 } },
+      getActiveDataOwnerPushStamp(), new AbortController().signal);
+    await wait.reached;
+    const before = h.goalRow();
+    assert.equal(before?.status, 'active');
+    const reply = outcome(h, `maker:goal:${action}`, [TASK]);
+    await until(() => h.goalCalls.length === 1);
+    await h.host.revoke('phone');
+    wait.release();
+    assert.notEqual(await reply, 'applied');
+    await Promise.all([started, ...h.goalCalls]);
+    assert.deepEqual(h.goalRow(), before);
+    h.finishTurn();
+    await until(() => h.live().sent.length === 2);
+    assert.deepEqual([h.goalRow()?.status, h.goalRow()?.turnsUsed], ['active', 1]);
+  });
+}
+
+test('a goal set from a phone keeps going after that phone loses access', { timeout: 30_000 }, async t => {
+  const h = await harness(t);
+  await h.phone('maker:goal:set', { sessionId: TASK, objective: 'kept' });
+  await h.host.revoke('phone');
+  h.finishTurn();
+  await until(() => h.live().sent.length === 2);
+  assert.deepEqual([h.goalRow()?.status, h.goalRow()?.turnsUsed], ['active', 1]);
+});
+
+test('clearing a goal while its first message is still being recorded removes it', { timeout: 30_000 }, async t => {
+  const h = await harness(t);
+  const wait = pauseAt(h, 'beforeGoalMessage');
+  const started = h.goal.set({ sessionId: TASK, objective: 'kept' }, getActiveDataOwnerPushStamp(), new AbortController().signal);
+  await wait.reached;
+  const cleared = h.phone('maker:goal:clear', TASK);
+  await until(() => h.goalCalls.length === 1);
+  wait.release();
+  assert.deepEqual(await cleared, { ok: true });
+  await started;
+  assert.equal(h.goalRow(), undefined);
+});
+
+test('while the task is going back to an earlier message a phone is told to try again, and the lock stays', { timeout: 30_000 }, async t => {
+  const { h, row, state, before } = await seeded(t);
+  const coordinator = h.queue.orcaCoordinator();
+  const locks = () => h.queue.projection(TASK).queueInteractionLocks;
+  coordinator.setInteractionLock(TASK, SESSION_REWIND_INPUT_LOCK_ID, true, { preserveOnStop: true });
+  const queueEdits = edits(h, row).filter(([channel]) => channel.startsWith('maker:input:'));
+  for (const [channel, args] of queueEdits) {
+    const reply = await h.send(channel, args);
+    assert.equal(reply.ok, false, channel);
+    assert.match(reply.error.message, /SESSION_RUNNING/, channel);
+  }
+  assert.deepEqual([locks(), await state()], [[SESSION_REWIND_INPUT_LOCK_ID], before]);
+  coordinator.setInteractionLock(TASK, SESSION_REWIND_INPUT_LOCK_ID, false);
+  for (const [channel, args] of queueEdits) await h.phone(channel, ...args);
+  assert.equal((await h.pending()).find(item => item.clientId === 'mine')!.text, 'changed');
+});
+
+test('a phone edit or cancelled wait that was checked just before the task was cleared does not reach the new queue', { timeout: 30_000 }, async t => {
+  const h = await harness(t);
+  await h.busyWith({ clientId: 'mine', text: 'mine' });
+  const row = (await h.phone('maker:input:get-projection', TASK)).pendingQueue[0]!;
+  let clearedAt = 1_000;
+  h.hooks.afterBoundary = async () => {
+    h.queue.orcaCoordinator().observeClearBoundary(TASK, clearedAt += 1_000);
+  };
+  for (const [channel, args] of [['maker:input:update-content', [TASK, 'mine', phoneEdit(row, 'changed')]],
+    ['maker:input:cancel-usage-limit-wait', [TASK]]] as Array<[string, unknown[]]>) {
+    const expectedClearBoundaryMs = h.queue.orcaCoordinator().getClearBoundaryMs(TASK);
+    await assert.rejects(h.phone(channel, ...args, { expectedClearBoundaryMs }), /REMOTE_OPTIMISTIC_INPUT_CLEARED/, channel);
+  }
+  assert.equal((await h.pending())[0]!.text, 'mine');
+});
+
 test('a call that outlives its account, takeover or wiring is refused, and a late goal status is not returned', async () => {
   let generation = 0;
   let meanwhile = () => {};
   const handlers = new Map<string, (args: unknown[]) => unknown>();
   const holdGeneration = () => generation;
-  const queue = { profileHoldGeneration: holdGeneration,
+  const queue = { profileHoldGeneration: holdGeneration, projection: () => ({ queueInteractionLocks: [] }),
     moveLocal: async (...args: unknown[]) => { meanwhile(); (args[4] as () => void)(); return 'moved'; } };
   const wire = () => wireDeviceSessionControls({ inputQueue: queue, hostGoal: { getStatus: () => { meanwhile(); return { objective: 'old account' }; } },
     sessionControlAdmission: undefined } as unknown as Parameters<typeof wireDeviceSessionControls>[0]);

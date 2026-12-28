@@ -25,6 +25,7 @@ export interface MakerGoalDeps {
 
 export async function startGoal(
   goal: Pick<HostGoalRuntime, 'set'>, input: SetGoalInput, owner: HostIpcOwnerStamp, signal: AbortSignal,
+  check?: () => void,
 ) {
   if (!input.sessionId.trim() || !input.objective.trim()) {
     throwIpcError('INVALID_PARAMS', 'Goal task and objective are required');
@@ -34,7 +35,7 @@ export async function startGoal(
   }
   assertTaskAcceptsInput(input.sessionId);
   try {
-    return await goal.set(input, owner, signal);
+    return await goal.set(input, owner, signal, check);
   } catch (error) {
     if (error instanceof GoalSessionRestoreError || error instanceof GoalUpdateSupersededError
       || error instanceof GoalControllerDisposedError) {

@@ -1177,12 +1177,14 @@ export function createInputQueue(deps) {
                 throwIpcError('PRECONDITION_FAILED', 'Session wait owner changed');
             };
             const hold = profileHoldGeneration;
+            const expectedClearBoundary = readExpectedClearBoundary(request?.boundary);
             const assertWritable = () => {
               lease();
               assertOwner();
               refuseWhileHeld();
               if (closing || ownerStopping || hold !== profileHoldGeneration)
                 throwIpcError('PRECONDITION_FAILED', 'Session wait writer changed');
+              assertExpectedClearBoundary(id, expectedClearBoundary);
             };
             assertWritable();
             if (!cancelStartupWait) throwIpcError('PRECONDITION_FAILED', 'Startup recovery is unavailable');
@@ -2464,7 +2466,7 @@ export function createInputQueue(deps) {
         const remote = isDeviceLinkInvoke();
         const source = readDeviceLinkInvokeSourceDevice();
         const mobile = isMobileControllerInvoke();
-        const boundary = parseControlBoundary(id);
+        const boundary = parseControlBoundary(id, request?.boundary);
         const assertWriteBoundary = () => {
           checkWriter?.();
           coordinator.assertQueueEditHost(expectedHost);
