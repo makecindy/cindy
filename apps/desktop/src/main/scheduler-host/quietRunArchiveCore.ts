@@ -1,4 +1,6 @@
 import type { Session } from '@cindy/maker-core';
+import { isPriorHeldInput } from '../../shared/agentInputQueue.js';
+import { loadAgentInputQueueSnapshotState } from '../localDb/agentInputQueueSnapshots.js';
 import { pendingTurnEndSnapshot } from '../git-snapshot/turnEndSnapshot.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
@@ -69,6 +71,7 @@ export async function shouldKeepSilentDispatchOpen(row: ArchiveCandidateRow): Pr
 }
 
 export interface QuietRunArchivePorts {
+  priorHeldClientIds?: ReadonlySet<string>;
   assertOwner?(): void;
   getLiveSession(sessionId: string): Session | null | undefined;
   lastUserActionAt(sessionId: string): number | null;
@@ -138,8 +141,15 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
         if (!canArchive()) return;
         const db = getDbClient();
         const row = await db.queryOne<ArchiveCandidateRow>(CANDIDATE_SQL, [id]);
-        if (!row || row.status !== 'active' || row.pinnedAt != null || row.queued
-          || (row.snoozedAt ?? 0) >= since) return;
+        if (!row || row.status !== 'active' || row.pinnedAt != null || (row.snoozedAt ?? 0) >= since) return;
+        if (row.queued) {
+          const held = ports.priorHeldClientIds;
+          if (!held?.size) return;
+          const snapshot = await loadAgentInputQueueSnapshotState(id, { repair: false });
+          ports.assertOwner?.();
+          if (snapshot.orcaReportsStopped || snapshot.queuePausedByUser || !snapshot.items.length
+            || snapshot.items.some(item => item.unsentGeneration || item.pendingEdit || !isPriorHeldInput(item, held))) return;
+        }
         const ownerMessageSql = attempt?.afterCollaboration
           ? OWNER_MESSAGE_SINCE_WITH_WORKER_CHECK_SQL
           : OWNER_MESSAGE_SINCE_SQL;
