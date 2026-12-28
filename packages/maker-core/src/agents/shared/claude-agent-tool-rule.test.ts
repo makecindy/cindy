@@ -236,6 +236,32 @@ describe('parseClaudeAgentToolRule', () => {
       .toEqual({ disallowedTools: ['Write', 'Bash(git commit -m "x: y")'] });
   });
 
+  it.each(['tools', 'disallowedTools', 'disallowed-tools'])('ignores %s inside another field of a readable header', (field) => {
+    for (const lines of [
+      ['{"name":"reviewer","metadata":{', `"${field}":["Write"]`, '}}'],
+      ['{"name":"reviewer","metadata":{', `"${field}": 5`, '}}'],
+      ['{', '"name": "reviewer",', '"metadata": {', `${field}: Write`, '}', '}'],
+    ]) {
+      const rule = ruleOf(['---', ...lines, '---', 'Body'].join('\n'))!;
+      expect(rule).toEqual({});
+      expect(deviceHostedSubagentAllows('reviewer', 'Read', new Map([['reviewer', rule]]))).toBe(true);
+    }
+  });
+
+  it('keeps top-level limits next to a nested field with the same name', () => {
+    const flow = (limit: string) => ['---', '{"name":"reviewer",', limit, '"metadata":{', '"tools":["Read"],', '"disallowedTools":["Edit"]', '}}', '---', 'Body'].join('\n');
+    expect(ruleOf(flow('"disallowedTools":["Write"],'))).toEqual({ disallowedTools: ['Write'] });
+    expect(ruleOf(flow('"disallowed-tools":["Write"],'))).toEqual({ disallowedTools: ['Write'] });
+    expect(ruleOf(flow('"tools":["Glob"],'))).toEqual({ tools: ['Glob'] });
+    expect(ruleOf(flow('"disallowedTools":{"Write":true},'))).toEqual({ unreadable: ['disallowedTools'] });
+  });
+
+  it('stays strict about a nested limit when the header is not valid YAML', () => {
+    const rule = ruleOf(agent('note: a: b', 'metadata: {', '"disallowedTools":["Write"]', '}'))!;
+    expect(rule.unreadable).toEqual(['disallowedTools']);
+    expect(deviceHostedSubagentAllows('reviewer', 'Read', new Map([['reviewer', rule]]))).toBe(false);
+  });
+
   it('reads an unquoted wildcard', () => {
     expect(ruleOf(agent('tools: *'))).toEqual({ tools: ['*'] });
     expect(ruleOf(agent('tools: * # all'))).toEqual({ tools: ['*'] });

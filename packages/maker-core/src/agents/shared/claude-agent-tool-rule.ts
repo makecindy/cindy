@@ -58,7 +58,10 @@ function recoverFields(header: string): HeaderFields {
 function readFields(header: string): HeaderFields {
   const recovered = recoverFields(header);
   try {
-    return { ...recovered, ...loadFields(header) };
+    const loaded = loadFields(header);
+    if (!loaded) return recovered;
+    const joinedKeys = new Set(Object.keys(loaded).map((key) => /^([\w-]+)\s*:/.exec(key)?.[1]));
+    return { ...Object.fromEntries(Object.entries(recovered).filter(([key]) => joinedKeys.has(key))), ...loaded };
   } catch {
     return recovered;
   }
