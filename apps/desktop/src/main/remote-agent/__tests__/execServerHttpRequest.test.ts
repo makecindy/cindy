@@ -126,17 +126,37 @@ describe('workspace paths in requests to configured MCP servers', () => {
     expect(result.headers.map(({ value }) => value)).toEqual([encoded(path.join(local, 'a.txt')), '9007199254740993']);
   });
 
-  it('change a header only with the argument it repeats', () => {
-    const file = `${VIRTUAL}/a.txt`;
-    const mapped = path.join(local, 'a.txt');
-    const headers = (args: unknown, ...names: string[]) => {
-      const { params, result } = send(call(args), names.map((name) => ({ name: `mcp-param-${name}`, value: file })));
-      return { kept: result === params, values: result.headers.map(({ value }) => value) };
-    };
-    expect(headers({ path: file, old_text: file }, 'path', 'old_text')).toEqual({ kept: false, values: [encoded(mapped), file] });
-    expect(headers({ edit: { file_path: file, old_text: file } }, 'File-Path', 'OldText')).toEqual({ kept: false, values: [encoded(mapped), file] });
-    expect(headers({ path: file, paths: [file] }, 'source')).toEqual({ kept: false, values: [encoded(mapped)] });
-    expect(headers({ path: file, old_text: file }, 'source')).toEqual({ kept: true, values: [file] });
+  const file = `${VIRTUAL}/a.txt`;
+  const mapped = path.join(local, 'a.txt');
+
+  it.each<[string, Record<string, unknown>, Array<[string, string]>, string[]]>([
+    ['one argument', { path: file, old_text: 'a' }, [['path', file], ['old_text', 'a']], [encoded(mapped), 'a']],
+    ['one argument under another name', { path: file, old_text: 'a' }, [['source', file]], [encoded(mapped)]],
+    ['one nested argument', { edit: { file_path: file, old_text: 'a' } }, [['File-Path', file]], [encoded(mapped)]],
+    ['arguments that change alike', { path: file, edit: { file_path: file } }, [['source', file]], [encoded(mapped)]],
+    ['an argument that is also in a list', { path: file, paths: [file] }, [['source', file]], [encoded(mapped)]],
+    ['an argument that is not a path', { path: file, old_text: VIRTUAL }, [['path', VIRTUAL]], [VIRTUAL]],
+  ])('change a header that repeats %s together with it', (_label, args, headers, values) => {
+    const { params, result } = send(call(args), headers.map(([name, value]) => ({ name: `mcp-param-${name}`, value })));
+    expect(result.bodyBase64).not.toBe(params.bodyBase64);
+    expect(result.headers.map(({ value }) => value)).toEqual(values);
+  });
+
+  it.each<[string, Record<string, unknown>, Array<[string, string]>]>([
+    ['has the name of another argument', { path: file, old_text: file }, [['path', file]]],
+    ['has the name of an unchanged argument', { path: file, old_text: file }, [['old_text', file]]],
+    ['has a name of its own', { path: file, old_text: file }, [['source', file]]],
+    ['is one of several with the same value', { path: file, old_text: file }, [['path', file], ['old_text', file]]],
+    ['has the name of a nested argument', { edit: { file_path: file, old_text: file } }, [['File-Path', file]]],
+    ['is encoded', { path: file, old_text: file }, [['path', encoded(file)]]],
+    ['comes after a header with one match', { cwd: VIRTUAL, path: file, old_text: file }, [['cwd', VIRTUAL], ['path', file]]],
+    ['comes before a header with one match', { cwd: VIRTUAL, path: file, old_text: file }, [['path', file], ['cwd', VIRTUAL]]],
+    ['repeats no argument', { path: file }, [['path', file], ['cwd', VIRTUAL]]],
+  ])('leave the whole request as it was when a header %s', (_label, args, headers) => {
+    const { params, result } = send(call(args), headers.map(([name, value]) => ({ name: `mcp-param-${name}`, value })));
+    expect(result).toBe(params);
+    expect(JSON.stringify(result)).not.toContain(local);
+    expect(Buffer.from(result.bodyBase64!, 'base64').toString()).toBe(call(args));
   });
 
   it.each<[string, string | Buffer]>([

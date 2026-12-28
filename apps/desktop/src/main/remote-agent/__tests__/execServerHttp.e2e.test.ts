@@ -162,6 +162,19 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
     expect(seen[0].headers).toMatchObject({ 'mcp-param-path': file, 'content-length': String(Buffer.byteLength(call(file))) });
   });
 
+  it('keeps the argument and its header alike when the header could repeat two arguments', { timeout: 30_000 }, async () => {
+    const { http, messages } = await connect('normal', '/host/workspace');
+    const file = '/host/workspace/a.txt';
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'edit', arguments: { path: file, old_text: file } } });
+    const reply = await http(`${origin}/mcp`, {
+      headers: [{ name: 'content-type', value: 'application/json' }, { name: 'mcp-param-path', value: file }],
+      bodyBase64: Buffer.from(body).toString('base64'),
+    });
+    expect(reply.result?.status).toBe(200);
+    expect(seen.map((item) => [item.body, item.headers['mcp-param-path']])).toEqual([[body, file]]);
+    expect(JSON.stringify(messages)).not.toContain(project);
+  });
+
   it('streams a response and ends it with the connection', { timeout: 30_000 }, async () => {
     const { relay, http, deltas } = await connect('normal');
     const reply = await http(`${origin}/mcp`, { method: 'GET', bodyBase64: null, timeoutMs: null, requestId: 'events', streamResponse: true });

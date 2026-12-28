@@ -65,17 +65,13 @@ interface HttpRequestParams {
   streamResponse: boolean;
 }
 
-const headerWord = (name: string) => name.toLowerCase().replace(/[-_]/g, '');
-
-function localParameterHeader(name: string, value: string, texts: readonly TextArgument[]): string | null {
+function localParameterHeader(value: string, texts: readonly TextArgument[], workspace: ExecutorWorkspace): string | null {
   const encoded = ENCODED_HEADER_VALUE.exec(value)?.[1];
   const sent = encoded === undefined ? value : Buffer.from(encoded, 'base64').toString('utf8');
-  const sources = texts.filter(({ before }) => before === sent);
-  const word = headerWord(name.slice(PARAMETER_HEADER_PREFIX.length));
-  const named = sources.filter((source) => headerWord(source.name) === word);
-  const results = [sources, named].map((items) => new Set(items.map(({ after }) => after))).find(({ size }) => size === 1);
-  if (!results) return sources.length ? null : value;
+  const results = new Set(texts.filter(({ before }) => before === sent).map(({ after }) => after));
+  if (results.size > 1) return null;
   const [local] = results;
+  if (local === undefined) return workspace.mapAlias(sent) === sent ? value : null;
   if (local === sent) return value;
   return PLAIN_HEADER_VALUE.test(local) && !ENCODED_HEADER_VALUE.test(local)
     ? local : `=?base64?${Buffer.from(local, 'utf8').toString('base64')}?=`;
@@ -88,7 +84,7 @@ export function withLocalArguments(params: HttpRequestParams, workspace: Executo
   const headers: HttpRequestParams['headers'] = [];
   for (const header of params.headers) {
     const value = header.name.startsWith(PARAMETER_HEADER_PREFIX)
-      ? localParameterHeader(header.name, header.value, call.texts) : header.value;
+      ? localParameterHeader(header.value, call.texts, workspace) : header.value;
     if (value === null) return params;
     headers.push({ ...header, value });
   }

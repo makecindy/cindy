@@ -85,7 +85,6 @@ function mapArguments(
 }
 
 export interface TextArgument {
-  name: string;
   before: string;
   after: string;
 }
@@ -94,7 +93,7 @@ function textArguments(before: unknown, after: unknown): TextArgument[] {
   if (!before || typeof before !== 'object' || Array.isArray(before)) return [];
   return Object.entries(before).flatMap(([name, item]) => {
     const mapped = (after as Record<string, unknown>)[name];
-    return typeof item === 'string' ? [{ name, before: item, after: String(mapped) }] : textArguments(item, mapped);
+    return typeof item === 'string' ? [{ before: item, after: String(mapped) }] : textArguments(item, mapped);
   });
 }
 
