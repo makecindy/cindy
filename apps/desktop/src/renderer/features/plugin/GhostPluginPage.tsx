@@ -3105,6 +3105,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
   item,
   readOnly = false,
   sourceLabel,
+  accountNotice,
   showLocalUnread = true,
   marketItem,
   author,
@@ -3125,6 +3126,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
     Partial<GhostPluginListItem> & { localIconDataUrl?: string };
   readOnly?: boolean;
   sourceLabel?: string;
+  accountNotice?: string;
   showLocalUnread?: boolean;
   marketItem?: PluginMarketItem | null;
   author?: string | null;
@@ -3176,6 +3178,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
     item.oauthAuthorizationExpired ? t('settings.ghosts.page.oauthAuthorizationExpired') : null,
     item.oauthReauthorizationSuggested && enabled !== false && !needsReapproval
       ? oauthReconnectSuggestionText(t, item.oauthReauthorizationSuggested) : null,
+    accountNotice && !needsReapproval ? accountNotice : null,
   ].filter(text => text !== null);
   const compact = !readOnly && !item.retirement && warnings.length === 0;
   const localUnread = useGhostUnread(item.id);

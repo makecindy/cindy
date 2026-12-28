@@ -1,3 +1,4 @@
+import type { PluginAccountReconnect } from '@cindy/device-link';
 import type { InstalledGhost } from './ghost';
 import type { GhostInstallConsentRequest } from './ghostInstallConsent';
 import type { PluginMarketSnapshot } from './pluginMarket';
@@ -24,9 +25,13 @@ export interface PluginManagementProjectState {
   revision: string;
   disabled: string[];
 }
+export interface RemoteInstalledGhost extends InstalledGhost {
+  accountReconnect?: PluginAccountReconnect;
+}
+
 export interface PluginManagementSnapshot {
   version: 1;
-  ghosts: InstalledGhost[];
+  ghosts: RemoteInstalledGhost[];
   market: PluginMarketSnapshot;
   projects?: PluginManagementProject[];
   projectBrowse?: true;
