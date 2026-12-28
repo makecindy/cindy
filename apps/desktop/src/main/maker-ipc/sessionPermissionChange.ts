@@ -43,7 +43,11 @@ export function watchSessionPermissionChanges(sessionId: string) {
   };
 }
 
-export function invalidateSessionPermissionRecoveries(sessionId: string): void {
+export function invalidateSessionPermissionRevision(sessionId: string): void {
   permissionRevisions.delete(sessionId);
+}
+
+export function invalidateSessionPermissionRecoveries(sessionId: string): void {
+  invalidateSessionPermissionRevision(sessionId);
   for (const watch of recoveryWatches.get(sessionId) ?? []) watch.abort();
 }

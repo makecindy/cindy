@@ -26,6 +26,8 @@ import {
   readPersistedLocalTaskActionAuth, readTaskActionDispatchReceipt, taskActionInputGuard, type TaskActionDeliveryGuard,
 } from '../taskActionAuthorization.js';
 import { commitSessionPermissionModeWith, createSetSessionPermissionMode, createSetSessionPlanMode } from '../sessionPermissionSettings.js';
+import { changeSessionPermissionMode } from '../../im/shared/permissionModeControl.js';
+import { readPermissionMode, updatePermissionMode } from '../../im/shared/sessionRepo.js';
 import { tx as runWorkerTx } from '../../localDb/worker/opHandlers/tx.js';
 import { createDesktopTaskActionAuthorizer } from '../taskActionHost.js';
 import { resolveGhostFsSessionSnapshot } from '../ghostFsSessionSnapshot.js';
@@ -1445,7 +1447,7 @@ describe('private topic delivery ownership between bots', () => {
   });
 
   it.each(['unloaded', 'replaced'].flatMap(state => [
-    { state, change: 'permission' }, { state, change: 'plan' },
+    { state, change: 'permission' }, { state, change: 'plan' }, { state, change: 'IM permission' },
   ]))('invalidates queued private returns on $change settings after sender is $state', async ({ state, change }) => {
     const { sqlite, db, harness, setCreator } = privateTopicHarness();
     setCreator(directCreator);
@@ -1478,11 +1480,25 @@ describe('private topic delivery ownership between bots', () => {
     const setPermission = createSetSessionPermissionMode({
       commitSessionPermissionMode: (key, mode, remote) => commitSessionPermissionModeWith(ports, key, mode, remote),
     });
-    const update = (key: string, changed: boolean) => change === 'plan'
-      ? setPlan(key, changed) : setPermission(key, changed ? 'ask' : 'auto');
+    const setFromIm = (key: string, mode: 'ask' | 'auto' | 'bypassPermissions') => changeSessionPermissionMode({
+      sessionId: key, mode,
+      modes: [{ id: 'auto', displayName: 'Auto' }, { id: 'ask', displayName: 'Ask' },
+        { id: 'bypassPermissions', displayName: 'Full access' }],
+      readPreviousMode: () => readPermissionMode(key),
+      getLiveSession: () => ports.maker.getSession(key) ?? null,
+      persist: value => updatePermissionMode(key, value),
+    });
+    const update = async (key: string, changed: boolean) => {
+      if (change === 'plan') return setPlan(key, changed);
+      const mode = changed ? 'ask' : 'auto';
+      if (change === 'permission') return setPermission(key, mode);
+      expect(await setFromIm(key, mode)).toMatchObject({ kind: 'changed' });
+    };
     sqlite.exec("INSERT INTO sessions (id,source,status) VALUES ('other','desktop','active')");
     await update('other', true);
     await update(id, false);
+    if (change === 'IM permission')
+      expect(await setFromIm(id, 'bypassPermissions')).toMatchObject({ kind: 'confirmation-required' });
     await expect(deliver()).resolves.toBeUndefined();
     const read = db.queryOne.getMockImplementation()!;
     db.queryOne.mockImplementationOnce(async (sql, params) => {
