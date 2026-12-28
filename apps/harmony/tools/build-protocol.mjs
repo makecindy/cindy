@@ -76,6 +76,8 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','zh-Hant-x-lzh','de',
     preview: devices.list.preview, viewAllRuns: devices.list.viewAllRuns,
     taskDetail: {
       replyFailed: session.tail.replyFailed,
+      codexCompactionNotConverging: session.tail.codexCompactionNotConverging,
+      codexCompactionNotConvergingModelSwitch: session.tail.codexCompactionNotConvergingModelSwitch,
       showErrorDetails: session.tail.showErrorDetails,
       hideErrorDetails: session.tail.hideErrorDetails,
       continueTask: session.tail.continueTask,

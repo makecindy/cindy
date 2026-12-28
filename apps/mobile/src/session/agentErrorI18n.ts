@@ -224,6 +224,10 @@ export function localizeAgentError(
     message === 'Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.' ||
     message === 'stream disconnected before completion: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.'
   )) return i18n.t('session.tail.codexUnrecoverableToolCall');
+  if (reason === 'codex_compaction_not_converging') return i18n.t('session.tail.codexCompactionNotConverging');
+  if (reason === 'codex_compaction_not_converging_model_switch') {
+    return i18n.t('session.tail.codexCompactionNotConvergingModelSwitch');
+  }
   if (reason === 'codex_reconnect_stalled') {
     const summary = i18n.t('session.tail.codexReconnectStalled');
     if (reconnectHandoff === 'disabled') return `${summary} ${i18n.t('session.tail.reconnectAutoResumeDisabled')}`;

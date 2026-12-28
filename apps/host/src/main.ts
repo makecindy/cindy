@@ -2079,6 +2079,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     },
     current: toolOwnerCurrent, orca: orcaMcp.deps, getGhost: id => plugins?.getGhost(id) ?? null,
     getHostToolGhost: id => plugins?.getHostToolGhost(id) ?? null,
+    onActionAdmitted: id => plugins?.recordPluginCall(id, 'interaction'),
     files: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.fsSlot; },
     storage: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.storage; },
     getSession: id => agentGraph?.maker.getSession(id), confirmations: hostConfirmations, t: i18n.t,
@@ -2492,6 +2493,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       },
       ensureProviderCatalog: () => listProviders({ gateway: currentGateway(), ownerId: runtime.owner }),
       getGhostRosterPrompt: pluginGateway.rosterPrompt,
+      observeEngineTurn: id => {
+        const owner = plugins;
+        return owner?.current() ? source => {
+          if (owner === plugins && owner.current()) owner.recordPluginCall(id, 'engine-turn', source);
+        } : undefined;
+      },
       readInstalledPlugins: pluginGateway.installedPlugins,
       resolveLocalMcpDuplicateChoices: ownerMcpDuplicates.resolveLocalMcpDuplicateChoices,
       getManagedSkills: pluginGateway.managedSkills,
@@ -7142,7 +7149,11 @@ const runStop = (owner: HostStopOwner) => {
   hostAssemblyContext.accountRestoredNotice.dispose();
   endAuthRefreshes();
   let releaseOwnerBoundary = () => {};
-  const shutdown = () => finishHostShutdown(ownerBoundary, server, {
+  const shutdown = async () => {
+    await plugins?.flushPluginCalls().catch(() => undefined);
+    return shutdownAfterUsage();
+  };
+  const shutdownAfterUsage = () => finishHostShutdown(ownerBoundary, server, {
     handoff: () => beginHostOwnerHandoff().then(release => { releaseOwnerBoundary = release; }),
     prepare: async errors => {
       if (upgradeBridge && remoteDaemonBridge === upgradeBridge && cutoverSignal?.aborted !== true &&

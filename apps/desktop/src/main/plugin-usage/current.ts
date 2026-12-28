@@ -245,5 +245,5 @@ export async function flushPluginUsageLifecycle(options?: { quitting: true }): P
   current = null;
   rosterOwner?.metadata.close();
   rosterOwner = undefined;
-  await closing?.service.close();
+  await closing?.service.close(undefined, options?.quitting);
 }
