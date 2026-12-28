@@ -747,6 +747,7 @@ impl NativeEngine {
             }
             let stats = connection.stats();
             let security = connection.security_stats();
+            let send_stalled_ms = connection.send_progress(now).stalled_us / 1000;
             let mut retired = Vec::new();
             let buffered: Vec<Value> = self.local_streams.get(&id).into_iter().flatten()
                 .map(|stream| match connection.stream_progress(now, *stream) {
@@ -757,7 +758,7 @@ impl NativeEngine {
             connections.push(json!({"id":id,"established":connection.is_established(),"dead":connection.is_dead(),
                 "closedByPeer":connection.closed_by_peer(),"remoteKey":encoded(connection.remote_static()),
                 "unacked":connection.connection().has_unacked_data(),
-                "path":path,"events":events,"data":data,"rttUs":stats.srtt_us,"buffered":buffered,
+                "path":path,"events":events,"data":data,"rttUs":stats.srtt_us,"buffered":buffered,"sendStalledMs":send_stalled_ms,
                 "rotations":security.connection_id_rotations,"received":stats.wire_bytes_received,"sent":stats.wire_bytes_sent,
                 "probeRtts":probe_rtts}));
         }

@@ -656,7 +656,8 @@ impl Connection {
         for state in self.send_streams.values() {
             queued[state.priority.value() as usize] += state.pending.len() + state.unacked;
         }
-        let stalled_us = if self.bytes_waiting() { now_us.saturating_sub(self.progress_at) } else { 0 };
+        let transport_waiting = self.in_flight > 0 || self.next_stream().is_some();
+        let stalled_us = if transport_waiting { now_us.saturating_sub(self.progress_at) } else { 0 };
         SendProgress { queued, stalled_us }
     }
 
@@ -1123,9 +1124,16 @@ impl Connection {
                     self.grant_all = true;
                 }
                 Frame::Credit { stream, end } => {
+                    let mut runnable = false;
                     if let Some(state) = self.send_streams.get_mut(&stream) {
-                        state.credit_end = state.credit_end.max(wire::expand(end, state.credit_end, wire::SEQUENCE_BITS));
+                        let credit_end = state.credit_end.max(wire::expand(end, state.credit_end, wire::SEQUENCE_BITS));
+                        if credit_end > state.credit_end {
+                            state.credit_end = credit_end;
+                            runnable = state.has_data();
+                            if runnable { state.progress_at = now_us; }
+                        }
                     }
+                    if runnable { self.progress_at = now_us; }
                 }
                 Frame::Parity { first, count, index, length, payload } => {
                     ack_eliciting = true;
@@ -1215,6 +1223,7 @@ impl Connection {
         let min_limit = self.overhead + wire::PACKET_HEADER_LEN + wire::PARITY_HEADER_LEN + 64;
         let target = size.clamp(min_limit, self.config.send_limit());
         if target == self.send_packet_size {
+            self.max_segment = target - self.overhead - wire::PACKET_HEADER_LEN - wire::PARITY_HEADER_LEN;
             return true;
         }
         let new_max_segment = target - self.overhead - wire::PACKET_HEADER_LEN - wire::PARITY_HEADER_LEN;
@@ -1295,8 +1304,13 @@ impl Connection {
 
         let una = wire::expand(ack.una, self.snd_una, wire::ACK_NUMBER_BITS);
         self.advance_una(una);
+        let window_increased = ack.window > self.peer_window;
         self.peer_una = self.peer_una.max(una);
         self.peer_window = ack.window;
+        if window_increased && self.send_streams.get(&DEFAULT_STREAM).is_some_and(SendStream::has_data) {
+            self.progress_at = now_us;
+            if let Some(state) = self.send_streams.get_mut(&DEFAULT_STREAM) { state.progress_at = now_us; }
+        }
         self.retire_repaired_idle_packets(now_us);
         self.detect_losses(now_us);
 

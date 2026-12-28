@@ -1572,3 +1572,104 @@ fn overlay_mtu_cap_defers_while_oversized_inflight_and_path_reset_preserves_data
     assert!(pair.initiator.try_set_send_packet_size(1326));
     assert_eq!(pair.initiator.active_send_packet_size(), 1326);
 }
+
+#[test]
+fn flow_control_blocked_stream_does_not_report_transport_stall() {
+    let mut pair = Pair::new(903, Config::default(), b"client hello");
+    pair.run_until(
+        2_000_000,
+        &mut |_, packet| Some(packet.to_vec()),
+        &|p| p.initiator.is_established() && p.responder.as_ref().is_some_and(SecureConnection::is_established),
+    );
+    assert!(pair.initiator.is_established());
+    assert!(pair.responder.as_ref().expect("responder").is_established());
+
+    let payload = vec![7u8; 1024 * 1024];
+    assert!(pair.initiator.send(pair.now, &payload) > 0);
+    let mut buffer = [0u8; 2048];
+    for _ in 0..600 {
+        pair.now += 10_000;
+        pair.initiator.tick(pair.now);
+        pair.responder.as_mut().expect("responder").tick(pair.now);
+        while let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+            let _ = pair.responder.as_mut().expect("responder").on_packet(pair.now, &buffer[..size]);
+        }
+        while let Some(size) = pair.responder.as_mut().expect("responder").poll_transmit(pair.now, &mut buffer) {
+            let _ = pair.initiator.on_packet(pair.now, &buffer[..size]);
+        }
+    }
+    let progress = pair.initiator.send_progress(pair.now + 3_000_000);
+    assert!(progress.queued.iter().sum::<usize>() > 0);
+    assert_eq!(progress.stalled_us, 0);
+}
+
+#[test]
+fn cancelling_a_deferred_mtu_shrink_restores_segment_size() {
+    let mut pair = Pair::new(904, Config { max_packet_size: 1400, send_packet_size: 1326, ..Config::default() }, b"client hello");
+    pair.run_until(
+        2_000_000,
+        &mut |_, packet| Some(packet.to_vec()),
+        &|p| p.initiator.is_established() && p.responder.as_ref().is_some_and(SecureConnection::is_established),
+    );
+    let payload: Vec<u8> = (0..48_000).map(|i| (i % 251) as u8).collect();
+    assert_eq!(pair.initiator.send(pair.now, &payload), payload.len());
+    let mut buffer = [0u8; 2048];
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        if let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+            held.push(buffer[..size].to_vec());
+        }
+    }
+    assert!(held.iter().any(|packet| packet.len() > 1100));
+    assert!(!pair.initiator.try_set_send_packet_size(1100));
+    assert!(pair.initiator.try_set_send_packet_size(1326));
+
+    let mut received = Vec::new();
+    let mut recv_buf = [0u8; 4096];
+    for packet in held {
+        let _ = pair.responder.as_mut().expect("responder").on_packet(pair.now, &packet);
+    }
+    for _ in 0..400 {
+        pair.now += 5_000;
+        pair.initiator.tick(pair.now);
+        pair.responder.as_mut().expect("responder").tick(pair.now);
+        while let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+            let _ = pair.responder.as_mut().expect("responder").on_packet(pair.now, &buffer[..size]);
+        }
+        while let Some(size) = pair.responder.as_mut().expect("responder").poll_transmit(pair.now, &mut buffer) {
+            let _ = pair.initiator.on_packet(pair.now, &buffer[..size]);
+        }
+        loop {
+            let n = pair.responder.as_mut().expect("responder").recv(pair.now, &mut recv_buf);
+            if n == 0 { break; }
+            received.extend_from_slice(&recv_buf[..n]);
+        }
+        if received.len() == payload.len() { break; }
+    }
+    assert_eq!(received, payload);
+
+    let next: Vec<u8> = (0..24_000).map(|i| ((i * 7 + 3) % 251) as u8).collect();
+    assert_eq!(pair.initiator.send(pair.now, &next), next.len());
+    let mut next_received = Vec::new();
+    let mut max_packet = 0usize;
+    for _ in 0..400 {
+        pair.now += 5_000;
+        pair.initiator.tick(pair.now);
+        pair.responder.as_mut().expect("responder").tick(pair.now);
+        while let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+            max_packet = max_packet.max(size);
+            let _ = pair.responder.as_mut().expect("responder").on_packet(pair.now, &buffer[..size]);
+        }
+        while let Some(size) = pair.responder.as_mut().expect("responder").poll_transmit(pair.now, &mut buffer) {
+            let _ = pair.initiator.on_packet(pair.now, &buffer[..size]);
+        }
+        loop {
+            let n = pair.responder.as_mut().expect("responder").recv(pair.now, &mut recv_buf);
+            if n == 0 { break; }
+            next_received.extend_from_slice(&recv_buf[..n]);
+        }
+        if next_received.len() == next.len() { break; }
+    }
+    assert_eq!(next_received, next);
+    assert!(max_packet > 1100, "cancelled shrink must restore relay packet sizing, got {max_packet}B");
+}

@@ -28,6 +28,7 @@ interface NativeState {
   data: { stream: number; data: Uint8Array }[];
   rttUs: number; sent: number; received: number; rotations: number;
   buffered?: [number, number, (number | null)?, number?][];
+  sendStalledMs?: number;
   probeRtts?: [Address | { link: number }, number][];
 }
 interface Poll {
@@ -140,6 +141,7 @@ const MAX_IO_WRITES = 512;
 const MAX_RELAYED = 512;
 const RELAY_UDP_DIAL_WAIT_MS = 200;
 const WEBRTC_DIRECT_STREAM_STALL_MS = 2_500;
+const WEBRTC_SEND_PACKET_SIZE = 1_100;
 const now = () => performance.now();
 
 export class NativeTransport implements Transport {
@@ -907,9 +909,7 @@ export class NativeTransport implements Transport {
   private async applyPoll(result: Poll, waitingAtPoll: Map<number, Waiting>, flush: boolean): Promise<void> {
     for (const packet of result.packets) {
       const deviceId = this.deviceForLink.get(packet.link);
-      if (deviceId && !this.webrtcOverlay?.send(deviceId, packet.data)) {
-        this.options.relay?.uplink.send(deviceId, packet.data);
-      }
+      if (deviceId) this.sendLinkPacket(deviceId, packet.data);
     }
     const nextRelayUdpUp = result.relayUdp === true && this.relayUdpFor === this.relayCredentials;
     if (this.relayUdpUp && !nextRelayUdpUp && this.relayUdpFor === this.relayCredentials) {
@@ -1044,6 +1044,10 @@ export class NativeTransport implements Transport {
       || result.connections.some(state => !state.established || state.unacked || state.data.length > 0 || state.events.length > 0
         || state.buffered?.some(([, bytes]) => bytes > 0))) this.activeUntil = now() + ACTIVE_WINDOW_MS;
   }
+  private sendLinkPacket(deviceId: string, data: Uint8Array): void {
+    if (data.byteLength <= WEBRTC_SEND_PACKET_SIZE && this.webrtcOverlay?.send(deviceId, data)) return;
+    this.options.relay?.uplink.send(deviceId, data);
+  }
   admits(remoteId: string): boolean {
     return this.options.admit(remoteId);
   }
@@ -1077,7 +1081,7 @@ export class NativeTransport implements Transport {
         const polled = readPoll(await this.engine.command<WirePoll>({ op: 'poll' }), null);
         for (const packet of polled.packets) {
           const deviceId = this.deviceForLink.get(packet.link);
-          if (deviceId) this.webrtcOverlay?.send(deviceId, packet.data);
+          if (deviceId) this.sendLinkPacket(deviceId, packet.data);
         }
       } catch { }
     }
@@ -1738,17 +1742,13 @@ class NativeChannel implements PeerChannel {
       }
     }
     const beforeSession = this.sessionBufferedAmount();
-    let maxStreamStallMs = 0;
     const core = Array.isArray(state.buffered)
-      ? new Map(state.buffered.map(([stream, bytes, , stalledMs]) => {
-          if (bytes > 0 && typeof stalledMs === 'number' && Number.isFinite(stalledMs) && stalledMs > maxStreamStallMs) {
-            maxStreamStallMs = stalledMs;
-          }
-          return [stream, bytes] as const;
-        }))
+      ? new Map(state.buffered.map(([stream, bytes]) => [stream, bytes] as const))
       : null;
     if (
-      maxStreamStallMs >= WEBRTC_DIRECT_STREAM_STALL_MS
+      typeof state.sendStalledMs === 'number'
+      && Number.isFinite(state.sendStalledMs)
+      && state.sendStalledMs >= WEBRTC_DIRECT_STREAM_STALL_MS
       && !this.events.closed
       && !this.lastUnderlyingDirectUdp
       && this.webrtcDeviceId

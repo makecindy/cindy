@@ -7077,6 +7077,10 @@ it('keeps PathRouter probing native UDP while webrtc(direct) is active and trigg
   let route: 'direct' | 'turn' = 'direct';
   let currentPath: { link: number } | { address: string; port: number } = { link: 1 };
   let buffered: Array<[number, number, number | null, number]> = [];
+  let sendStalledMs = 0;
+  let outboundPackets: Array<{ link: number; data: Uint8Array }> = [];
+  const rtcDatagramSizes: number[] = [];
+  const relaySend = vi.fn();
   let inboundEvents: Array<{ kind: string; stream: number }> = [];
   let inboundData: Array<{ stream: number; data: string }> = [];
   let nextStream = 0;
@@ -7100,6 +7104,7 @@ it('keeps PathRouter probing native UDP while webrtc(direct) is active and trigg
           events.open({ route, pairType: 'srflx-srflx' });
         },
         send: (frame) => {
+          if (frame[0] === 0x00) rtcDatagramSizes.push(frame.byteLength - 1);
           if (frame[0] === 0x01) {
             events.datagram(Uint8Array.of(0x02, ...frame.subarray(1)));
           }
@@ -7145,11 +7150,13 @@ it('keeps PathRouter probing native UDP while webrtc(direct) is active and trigg
       if (command.op === 'poll') {
         const events = inboundEvents;
         const data = [...inboundData, ...pendingControlChunks];
+        const packets = outboundPackets;
         inboundEvents = [];
         inboundData = [];
         pendingControlChunks = [];
+        outboundPackets = [];
         return {
-          packets: [],
+          packets,
           connections: [{
             id: 1,
             established: true,
@@ -7162,6 +7169,7 @@ it('keeps PathRouter probing native UDP while webrtc(direct) is active and trigg
             data,
             rttUs: 20_000,
             buffered,
+            sendStalledMs,
             sent: 0,
             received: 0,
             rotations: 0,
@@ -7192,7 +7200,7 @@ it('keeps PathRouter probing native UDP while webrtc(direct) is active and trigg
       relayIdOf: () => remote.deviceId,
       relay: {
         deviceId: local.deviceId,
-        uplink: { kind: 'agent-net', onDatagram() {}, send() {}, close() {} },
+        uplink: { kind: 'agent-net', onDatagram() {}, send: relaySend, close() {} },
       },
       webrtcRole: 'initiator',
       webrtcRuntime: runtime,
@@ -7205,21 +7213,33 @@ it('keeps PathRouter probing native UDP while webrtc(direct) is active and trigg
     expect(transport.webrtcOverlay?.webrtcRoute(remote.deviceId)).toBe('direct');
     expect(channels[0]!.path?.()).toBe('direct');
 
+    outboundPackets = [
+      { link: 1, data: new Uint8Array(1309) },
+      { link: 1, data: new Uint8Array(1100) },
+    ];
+    await vi.advanceTimersByTimeAsync(100);
+    expect(rtcDatagramSizes).toContain(1100);
+    expect(rtcDatagramSizes).not.toContain(1309);
+    expect(relaySend).toHaveBeenCalledWith(remote.deviceId, expect.objectContaining({ byteLength: 1309 }));
+
     const probesBefore = probes.length;
     await vi.advanceTimersByTimeAsync(20_000);
     expect(probes.length).toBeGreaterThan(probesBefore);
 
     buffered = [[1, 4096, 0, 2_499]];
+    sendStalledMs = 2_499;
     await vi.advanceTimersByTimeAsync(200);
     expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
 
     buffered = [[1, 0, 4096, 5_000]];
+    sendStalledMs = 0;
     await vi.advanceTimersByTimeAsync(200);
     expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
 
     route = 'turn';
     rtcEventsRef.current?.routeChanged?.('turn', { pairType: 'relay-srflx' });
     buffered = [[1, 4096, 0, 3_000]];
+    sendStalledMs = 0;
     await vi.advanceTimersByTimeAsync(200);
     expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
     expect(transport.webrtcOverlay?.webrtcRoute(remote.deviceId)).toBe('turn');
@@ -7227,6 +7247,10 @@ it('keeps PathRouter probing native UDP while webrtc(direct) is active and trigg
     route = 'direct';
     rtcEventsRef.current?.routeChanged?.('direct', { pairType: 'srflx-srflx' });
     buffered = [[1, 4096, 0, 2_500]];
+    sendStalledMs = 0;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
+    sendStalledMs = 2_500;
     await vi.advanceTimersByTimeAsync(200);
     expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(false);
 
