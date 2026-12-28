@@ -8,9 +8,10 @@ import {
   annotationInkMarks,
   type AnnotationBox,
 } from '@cindy/maker-shared/image-annotation-marks';
-import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { memo, useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { Crop, Pen, TriangleAlert, X } from 'lucide-react';
+import { Crop, ImageIcon, Pen, TriangleAlert, X } from 'lucide-react';
+import type { PendingImage } from '@/hooks/useAttachments';
 
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
@@ -24,6 +25,8 @@ import { cn } from '@/lib/utils';
 import type { AttachedFile, ImageAnnotationStroke } from '@/lib/fileTypes';
 import { shouldOpenTextLightbox } from '@/lib/filePreview';
 import { isDangerousAttachmentName } from '../../../shared/attachmentSafety';
+import { composerImagePreviewUrl } from '../../../shared/composerImagePreview';
+import { isLoadableImageSource } from '../../../shared/imageSourcePolicy';
 
 export function AttachmentRejectionStrip({
   rejections,
@@ -68,13 +71,13 @@ export function AttachmentRejectionStrip({
 
 function applyAnnotationEdit(
   file: AttachedFile,
-  result: { strokes: ImageAnnotationStroke[] },
+  result: { strokes: ImageAnnotationStroke[]; imageSize?: ImageSize },
   onUpdate: (id: string, patch: Partial<AttachedFile>) => void,
 ): void {
   if (result.strokes.length === 0) {
-    onUpdate(file.id, { annotationStrokes: undefined });
+    onUpdate(file.id, { annotationStrokes: undefined, annotationImageSize: undefined });
   } else {
-    onUpdate(file.id, { annotationStrokes: result.strokes });
+    onUpdate(file.id, { annotationStrokes: result.strokes, annotationImageSize: result.imageSize });
   }
 }
 
@@ -89,18 +92,20 @@ function croppedThumbStyle(crop: AnnotationBox, size: ImageSize): CSSProperties 
   };
 }
 
-export function ThumbnailStrip({
+export const ThumbnailStrip = memo(function ThumbnailStrip({
   attachments,
+  pendingImages,
   onRemove,
   onUpdate,
 }: {
   attachments: AttachedFile[];
+  pendingImages?: readonly PendingImage[];
   onRemove: (id: string) => void;
   onUpdate: (id: string, patch: Partial<AttachedFile>) => void;
 }) {
   const collection: AttachmentCollectionItem[] = attachments.flatMap((file) => {
     const media = file.category === 'image' && Boolean(file.url || file.base64);
-    const source = media ? (file.url ?? `data:${file.mimeType};base64,${file.base64}`) : file.path;
+    const source = media ? imageSource(file) : file.path;
     return source
       ? [
           {
@@ -113,7 +118,7 @@ export function ThumbnailStrip({
               ? {
                   annotationEdit: {
                     initialStrokes: file.annotationStrokes,
-                    onSave: (result: { strokes: ImageAnnotationStroke[] }) =>
+                    onSave: (result: { strokes: ImageAnnotationStroke[]; imageSize?: ImageSize }) =>
                       applyAnnotationEdit(file, result, onUpdate),
                   },
                 }
@@ -128,8 +133,44 @@ export function ThumbnailStrip({
       {attachments.map((file) => (
         <ThumbnailItem key={file.id} file={file} onRemove={onRemove} onUpdate={onUpdate} />
       ))}
+      {pendingImages?.map(file => (
+        <div key={file.id} data-pending-image="" className="group relative h-14 w-14 shrink-0" title={file.name}>
+          <ImagePlaceholder />
+          <RemoveAttachment file={file} onRemove={onRemove} />
+        </div>
+      ))}
     </div>
     </AttachmentCollectionContext.Provider>
+  );
+});
+
+function imageSource(file: AttachedFile): string | undefined {
+  if (file.url) return isLoadableImageSource(file.url) ? file.url : undefined;
+  return file.base64 ? `data:${file.mimeType};base64,${file.base64}` : undefined;
+}
+
+function ImagePlaceholder({ busy = true }: { busy?: boolean }) {
+  return (
+    <span aria-busy={busy} className="absolute inset-0 flex items-center justify-center rounded-lg bg-[var(--surface-chip)] text-[var(--text-tertiary)]">
+      <ImageIcon className="h-5 w-5" aria-hidden />
+    </span>
+  );
+}
+
+function RemoveAttachment({ file, onRemove }: { file: PendingImage; onRemove: (id: string) => void }) {
+  return (
+    <button
+      type="button"
+      className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full text-10 text-white opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+      style={{ backgroundColor: 'var(--file-remove-bg)' }}
+      onClick={(event) => {
+        event.stopPropagation();
+        onRemove(file.id);
+      }}
+      aria-label={`Remove ${file.name}`}
+    >
+      &times;
+    </button>
   );
 }
 
@@ -172,7 +213,7 @@ function ThumbnailItem({
   const handleOpenPreview = useCallback(async () => {
     setIsHovered(false);
     if (file.category === 'image') {
-      const src = file.url ?? (file.base64 ? `data:${file.mimeType};base64,${file.base64}` : null);
+      const src = imageSource(file);
       if (src) setLightboxSrc(src);
       return;
     }
@@ -183,10 +224,15 @@ function ThumbnailItem({
   }, [file, isDownloadOnly]);
 
   const isImageThumb = file.category === 'image' && Boolean(file.url || file.base64);
-  const thumbSrc = file.url ?? `data:${file.mimeType};base64,${file.base64}`;
+  const annotationSize = file.annotationStrokes?.length ? file.annotationImageSize : undefined;
+  const needsOriginalSize = file.annotationStrokes?.length && !annotationSize;
+  const source = imageSource(file);
+  const imageUnavailable = isImageThumb && !source;
+  const previewDisabled = isDownloadOnly || imageUnavailable;
+  const thumbSrc = source && !needsOriginalSize ? composerImagePreviewUrl(source) : source;
   const thumbSize =
-    thumbNaturalSize?.src === thumbSrc && thumbNaturalSize.width > 0 && thumbNaturalSize.height > 0
-      ? thumbNaturalSize
+    thumbNaturalSize && thumbNaturalSize.src === thumbSrc && thumbNaturalSize.width > 0 && thumbNaturalSize.height > 0
+      ? annotationSize ?? thumbNaturalSize
       : null;
   const thumbCrop =
     thumbSize && file.annotationStrokes ? cropBox(file.annotationStrokes, thumbSize) : null;
@@ -205,6 +251,7 @@ function ThumbnailItem({
         ref={thumbRef}
         className="group relative shrink-0"
         style={isImageThumb ? { width: 56, height: 56 } : { height: 56, maxWidth: 220 }}
+        title={imageUnavailable ? t('chat.imageMissing.unavailable') : undefined}
         onPointerEnter={() => setIsHovered(true)}
         onPointerLeave={() => setIsHovered(false)}
       >
@@ -212,12 +259,14 @@ function ThumbnailItem({
           type="button"
           className={cn(
             'h-full w-full border-0 bg-transparent p-0 text-left',
-            isDownloadOnly ? 'cursor-default' : 'cursor-pointer',
+            previewDisabled ? 'cursor-default' : 'cursor-pointer',
           )}
           onClick={handleOpenPreview}
-          disabled={isDownloadOnly}
+          disabled={previewDisabled}
           aria-label={
-            isDownloadOnly
+            imageUnavailable
+              ? `${file.name}, ${t('chat.imageMissing.unavailable')}`
+              : isDownloadOnly
               ? t('chat.userMessage.attachmentAttachedAria', { name: file.name })
               : `Preview ${file.name}`
           }
@@ -228,11 +277,13 @@ function ThumbnailItem({
                 className="absolute left-0 top-0 block h-full w-full"
                 style={thumbCrop && thumbSize ? croppedThumbStyle(thumbCrop, thumbSize) : undefined}
               >
-                <img
+                {thumbSrc && <img
                   src={thumbSrc}
+                  decoding="async"
                   alt={file.name}
                   className="h-full w-full object-cover"
                   draggable={false}
+                  onError={() => setThumbNaturalSize({ src: thumbSrc, width: 0, height: 0 })}
                   onLoad={(event) => {
                     setThumbNaturalSize({
                       src: thumbSrc,
@@ -240,7 +291,8 @@ function ThumbnailItem({
                       height: event.currentTarget.naturalHeight,
                     });
                   }}
-                />
+                />}
+                {(!thumbSrc || thumbNaturalSize?.src !== thumbSrc) && <ImagePlaceholder busy={Boolean(thumbSrc)} />}
                 {file.annotationStrokes?.length && thumbSize ? (
                   <span className="pointer-events-none absolute inset-0" aria-hidden>
                     <AnnotationStrokesSvg
@@ -292,29 +344,16 @@ function ThumbnailItem({
           )}
         </button>
 
-        <button
-          type="button"
-          className={cn(
-            'absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full text-10 text-white',
-            'opacity-0 transition-opacity group-hover:opacity-100',
-          )}
-          style={{ backgroundColor: 'var(--file-remove-bg)' }}
-          onClick={(e) => {
-            e.stopPropagation();
-            onRemove(file.id);
-          }}
-          aria-label={`Remove ${file.name}`}
-        >
-          &times;
-        </button>
+        <RemoveAttachment file={file} onRemove={onRemove} />
 
-        {file.category === 'image' && (file.url || file.base64) ? (
+        {file.category === 'image' && thumbSrc ? (
           <ImageHoverPreview
             open={isHovered}
             anchorRef={thumbRef}
             src={thumbSrc}
             alt={file.name}
             annotationStrokes={file.annotationStrokes}
+            annotationImageSize={annotationSize}
           />
         ) : null}
         {isHovered &&

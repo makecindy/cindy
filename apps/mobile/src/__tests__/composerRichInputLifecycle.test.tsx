@@ -11,7 +11,7 @@ import { Platform } from 'react-native';
 import { resolveVoiceDraftAtFinish } from '@/session/mobileVoiceInput';
 import { ComposerRichInput, type ComposerRichInputHandle, type ComposerRichInputProps } from '@/session/ComposerRichInput';
 import { composerDocumentProjectedText, composerDocumentQuotes, composerDocumentsEqual, composerDocumentHasContent, normalizeComposerDocument, replaceComposerTextRange, resolveComposerDraftSyncAction, serializeComposerDocument, textComposerDocument, type ComposerDocument } from '@/session/composerDocument';
-import { buildQueuedMessageForEngine, buildQueuedTextMessage, createQueueEditTextState, resolveQueueEditTextSubmission, queuedMessageReplyQuote } from '@/session/inputProjection';
+import { buildQueuedMessageForEngine, buildQueuedTextMessage, createQueueEditTextState, queueEditMessageFileIds, resolveQueueEditTextSubmission, queuedMessageReplyQuote } from '@/session/inputProjection';
 import { acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter } from '@/session/queueEditLifecycle';
 import type { RemoteSession } from '@/session/types';
 import { createComposerDraftSource } from '@/session/composerDraftSource';
@@ -510,7 +510,7 @@ it.each(['cancel', 'switch', 'dictated-save', 'original-dictation'] as const)(
       voiceDictionaryLearningTrackerRef: { current: null }, sendInFlightRef: { current: false },
       syncedComposerDraftRef: { current: null }, composerDocumentProjectedText, composerDocumentHasContent,
       normalizeComposerDocument, composerDocumentsEqual, serializeComposerDocument, resolveComposerDraftSyncAction,
-      createQueueEditTextState, resolveQueueEditTextSubmission, buildQueuedMessageForEngine, queuedMessageReplyQuote,
+      createQueueEditTextState, resolveQueueEditTextSubmission, buildQueuedMessageForEngine, queuedMessageReplyQuote, queueEditMessageFileIds,
       acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter,
       queueAvailabilityReason: null, queueBusy: false, pendingUploads: [], attachments: [],
       setQueueEditing: vi.fn(), setQueueSelectedClientId: vi.fn(), setAttachments: vi.fn(), setAttachmentError: vi.fn(),
@@ -726,9 +726,9 @@ function mountVoiceOverlayEdit(platform: 'ios' | 'android' = 'android') {
   const attachmentsRef = { current: [] as string[] };
   const bindings = {
     ...voiceDictationBindings(), draftRef, composerDocumentRef, composerInputRef: ref, Platform,
-    attachmentsRef, getPendingUploadCount: () => 0, composerDocumentsEqual, deviceId: 'phone',
+    composerDocumentsEqual, deviceId: 'phone',
     getPendingCompanionReplyQuote: () => null, companionReplyQuoteScope: () => 'target',
-    holdToTalkDraftSnapshotRef: { current: { initialDocument, initialAttachments: attachmentsRef.current, initialUploadCount: 0, initialReply: null, initialDraft: 'ab', initialSelection: { start: 1, end: 1 } } },
+    holdToTalkDraftSnapshotRef: { current: { initialDocument, hasNewAttachments: () => attachmentsRef.current.length > 0, initialReply: null, initialDraft: 'ab', initialSelection: { start: 1, end: 1 } } },
     resolveVoiceDraftAtFinish, replaceComposerTextRange,
     applyTypedComposerChange, holdToTalkDriverDepsRef: { current: { applyTypedComposerChange } },
     requestAnimationFrame: nextFrame, sendLatestRef: { current: sendLatest },
@@ -748,15 +748,14 @@ it('preserves edits made while a released voice message is finishing on both scr
   expect(composerDocumentProjectedText(existing.composerDocumentRef.current)).toBe('新输入\n语音');
   expect(existing.sendLatest).not.toHaveBeenCalled();
 
-  const attachmentsRef = { current: [] };
   const holdToTalkCreatePendingRef = { current: null };
   const patchDraft = vi.fn();
   const create = pageCallback('newHoldToTalkAction', {
-    ...voiceDictationBindings(), attachmentsRef, holdToTalkCreatePendingRef, patchDraft, resolveVoiceDraftAtFinish,
-    getPendingUploadCount: () => 0, firstMessageSelectionRef: { current: null }, setFirstMessageSelection: vi.fn(),
+    ...voiceDictationBindings(), holdToTalkCreatePendingRef, patchDraft, resolveVoiceDraftAtFinish,
+    firstMessageSelectionRef: { current: null }, setFirstMessageSelection: vi.fn(),
     firstMessageRef: { current: '新输入' },
     holdToTalkDraftSnapshotRef: { current: { initialDraft: '', initialSelection: { start: 0, end: 0 },
-      initialAttachments: attachmentsRef.current, initialUploadCount: 0 } },
+      hasNewAttachments: () => false } },
   });
   create(action);
   expect(patchDraft).toHaveBeenCalledWith({ firstMessage: '新输入\n语音' });
@@ -772,14 +771,13 @@ it('sends released words together with their polished text on both screens', () 
     documentOverride: textComposerDocument('a语音b'), lateRefinement, clientId: 'voice-bubble',
   });
 
-  const attachmentsRef = { current: [] };
   const holdToTalkCreatePendingRef = { current: null };
   pageCallback('newHoldToTalkAction', {
-    ...voiceDictationBindings(), attachmentsRef, holdToTalkCreatePendingRef, patchDraft: vi.fn(), resolveVoiceDraftAtFinish,
-    getPendingUploadCount: () => 0, firstMessageSelectionRef: { current: null }, setFirstMessageSelection: vi.fn(),
+    ...voiceDictationBindings(), holdToTalkCreatePendingRef, patchDraft: vi.fn(), resolveVoiceDraftAtFinish,
+    firstMessageSelectionRef: { current: null }, setFirstMessageSelection: vi.fn(),
     firstMessageRef: { current: '' },
     holdToTalkDraftSnapshotRef: { current: { initialDraft: '', initialSelection: { start: 0, end: 0 },
-      initialAttachments: attachmentsRef.current, initialUploadCount: 0 } },
+      hasNewAttachments: () => false } },
   })(action);
   expect(holdToTalkCreatePendingRef.current).toEqual({ firstMessage: '语音', transcript: '语音', lateRefinement });
 });
@@ -798,12 +796,24 @@ it('sends an unchanged original draft when a minimized recording heard no speech
   expect(composerDocumentProjectedText(composer.composerDocumentRef.current)).toBe('new draft');
 });
 
-it('keeps a new attachment out of the automatic voice submission', () => {
+it('keeps a new attachment out of the automatic voice submission on both screens', () => {
   const existing = mountVoiceOverlayEdit();
   existing.attachmentsRef.current = ['photo'];
   existing.handle({ type: 'send', text: '语音' });
   expect(existing.sendLatest).not.toHaveBeenCalled();
   expect(composerDocumentProjectedText(existing.composerDocumentRef.current)).toBe('ab\n语音');
+
+  const holdToTalkCreatePendingRef = { current: null };
+  const patchDraft = vi.fn();
+  pageCallback('newHoldToTalkAction', {
+    ...voiceDictationBindings(), holdToTalkCreatePendingRef, patchDraft, resolveVoiceDraftAtFinish,
+    firstMessageSelectionRef: { current: null }, setFirstMessageSelection: vi.fn(),
+    firstMessageRef: { current: 'ab' },
+    holdToTalkDraftSnapshotRef: { current: { initialDraft: 'ab', initialSelection: { start: 2, end: 2 },
+      hasNewAttachments: () => true } },
+  })({ type: 'send', text: '语音' });
+  expect(patchDraft).toHaveBeenCalledWith({ firstMessage: 'ab\n语音' });
+  expect(holdToTalkCreatePendingRef.current).toBeNull();
 });
 
 it.each(['edit', 'focused', 'send', 'restore', 'left'] as const)('opens the iOS composer and recovers focus only for a current voice edit (%s)', action => {

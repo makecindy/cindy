@@ -89,6 +89,10 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
     params: [object(publishedWrite)], result: cloudWriteResult },
   { ...read, channel: 'skillhub:get-folder-hash', params: [object({ absolutePath })],
     result: result({ folderHash: optional(text), manifest: optional(array(object({ path: text, sha256: text }))) }) },
+  { ...read, channel: 'skillhub:get-idle-skills', params: [], result: object({
+    status: choice('ready', 'pending', 'unavailable'), windowDays: number,
+    skills: array(object({ id: text, absolutePath: text, lastUsedAt: nullable(number) })),
+  }) },
   { ...read, channel: 'skillhub:get-my-depts', params: [], result: result({ ids: array(text), names: array(text) }) },
   { ...read, channel: 'skillhub:get-published-files', params: [object(browsePublished)], result: marketResult({
     slug: optional(text), version: optional(text), files: optional(array(object({ ...packageFile, sha256: optional(text) }))),

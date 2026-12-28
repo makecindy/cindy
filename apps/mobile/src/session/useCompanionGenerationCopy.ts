@@ -2,14 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION } from '@cindy/device-link';
 import { hasPublicWorkingSubject, type WorkingPhase } from '@cindy/maker-shared';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useAuth } from '@/auth/AuthContext';
 
 export function useCompanionGenerationCopy({ deviceId, botId, phase, active, turnId }: {
   deviceId: string; botId: string; phase: WorkingPhase | null; active: boolean; turnId: string;
 }) {
   const { t, i18n } = useTranslation();
-  const { invoke, connectionEpoch } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
+  const { connectionEpoch } = useDeviceLinkPeerConnection();
   const { accountGeneration } = useAuth();
   const scope = JSON.stringify([accountGeneration, deviceId, botId, turnId, phase, i18n.language, active]);
   const [caption, setCaption] = useState<{ scope: string; text: string } | null>(null);

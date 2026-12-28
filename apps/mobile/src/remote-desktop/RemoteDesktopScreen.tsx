@@ -131,6 +131,7 @@ import { mobileDebugEnabled, mobileDebugLog } from "@/debug/mobileDebugLog";
 import {
   recordRemoteDesktopMediaFallbackDiagnostic,
   recordTurnConfigDiagnostic,
+  remoteDesktopFallbackReason,
 } from "@/debug/structuredDiagnosticEvents";
 import {
   RTC_DIAGNOSTIC_REVISION,
@@ -891,7 +892,7 @@ export function RemoteDesktopSession({
     if (!fieldTap) return;
     const current = active.current;
     if (!current || fieldTap.lease !== current.lease || !caps?.editableClick || !canInput ||
-        !focused || appState !== "active" || operations || keyboard || handoff || screenPlugin) {
+        !focused || appState !== "active" || operations || keyboard || screenPlugin) {
       setFieldTap(null);
       return;
     }
@@ -911,7 +912,7 @@ export function RemoteDesktopSession({
     }, 90);
     return () => { valid = false; clearTimeout(timer); };
   }, [fieldTap, caps?.editableClick, canInput, focused, appState, operations, keyboard,
-      handoff, screenPlugin, request, lease?.lease]);
+      screenPlugin, request, lease?.lease]);
   const viewerSession = useMemo(
     () => ({ current: new RemoteDesktopViewerSession(request) }),
     [request],
@@ -2797,18 +2798,7 @@ export function RemoteDesktopSession({
           pipActive: actualPresentation.current,
           appState: getSceneAppState(),
           retry: message.retry !== false,
-          reason: [
-            "background",
-            "host",
-            "disconnected",
-            "failed",
-            "closed",
-            "connect-timeout",
-            "answer",
-            "offer",
-          ].includes(String(message.reason))
-            ? String(message.reason)
-            : "other",
+          reason: remoteDesktopFallbackReason(message.reason),
         });
         if (NativeRemoteDesktopView)
           webview.current?.postMessage(

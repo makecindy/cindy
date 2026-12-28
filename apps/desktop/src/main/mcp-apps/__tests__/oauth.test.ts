@@ -7,7 +7,7 @@ import { AppConnection } from '../connection.js';
 
 it.each(['http', 'sse'] as const)('authorizes %s once, renews credentials and requires consent after revocation', async transport => {
   let origin = '', saved = '', opens = 0, challenge = '', refreshes = 0;
-  let mismatch = true;
+  let mismatch = true, requireTenant = false;
   let stream: ServerResponse | undefined;
   const server = createServer(async (req, res) => {
     let body = '';
@@ -33,6 +33,7 @@ it.each(['http', 'sse'] as const)('authorizes %s once, renews credentials and re
       }
       return json({ access_token: 'access', token_type: 'Bearer', refresh_token: 'renew', expires_in: 3600 });
     }
+    if (req.url === '/mcp' && requireTenant && req.headers['x-tenant'] !== 'example') return void res.writeHead(403).end();
     if (req.headers.authorization !== 'Bearer access') {
       res.writeHead(401, { 'WWW-Authenticate': 'Bearer resource_metadata="' + origin + '/metadata"' }).end();
       return;
@@ -102,6 +103,22 @@ it.each(['http', 'sse'] as const)('authorizes %s once, renews credentials and re
       expect((await (await direct.getClient()).listTools()).tools[0]?.name).toBe('assets');
     } finally {
       await direct.close();
+    }
+    const switchAccount = new AppConnection({ ...config, oauth });
+    try {
+      await switchAccount.authorize();
+      expect(opens).toBe(4);
+    } finally {
+      await switchAccount.close();
+    }
+    requireTenant = true;
+    const tenant = new AppConnection({ ...config, headers: { 'X-Tenant': 'example' }, oauth });
+    try {
+      await tenant.authorize();
+      expect(opens).toBe(5);
+      expect((await (await tenant.getClient()).listTools()).tools[0]?.name).toBe('assets');
+    } finally {
+      await tenant.close();
     }
   } finally {
     await connection.close();

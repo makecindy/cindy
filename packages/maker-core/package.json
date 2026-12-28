@@ -61,6 +61,7 @@
     "@cindy/model-providers": "workspace:*",
     "diff": "^8.0.4",
     "gray-matter": "^4.0.3",
+    "js-yaml": "^4.3.3",
     "zod": "4.6.7"
   },
   "peerDependencies": {
@@ -78,6 +79,7 @@
   "devDependencies": {
     "@eslint/js": "^9.0.0",
     "@types/better-sqlite3": "^7.6.0",
+    "@types/js-yaml": "^4.0.9",
     "eslint": "^9.0.0",
     "fast-check": "^4.11.0",
     "typescript": "^5.7.0",

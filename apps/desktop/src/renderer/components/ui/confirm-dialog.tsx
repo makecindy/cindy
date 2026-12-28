@@ -46,6 +46,7 @@ export interface ConfirmDialogProps {
   dontShowAgainLabel?: string;
   checkboxDefaultChecked?: boolean;
   autoFocusConfirm?: boolean;
+  autoFocusDialog?: boolean;
   restoreFocusTarget?: () => HTMLElement | null;
   confirmDisabled?: boolean;
   requireTypedConfirmation?: {
@@ -56,6 +57,8 @@ export interface ConfirmDialogProps {
   contentSelectable?: boolean;
   zIndex?: number;
   confirmVariant?: 'default' | 'destructive';
+  cancelVariant?: 'default' | 'destructive';
+  cancelAlign?: 'end' | 'start';
   checkedOverrides?: ConfirmDialogOverrides;
   checkboxes?: readonly ConfirmDialogCheckboxItem[];
   resolveCheckedOverrides?: (checkedIds: ReadonlySet<string>) => ConfirmDialogOverrides | undefined;
@@ -85,11 +88,14 @@ export function ConfirmDialog({
   dontShowAgainLabel,
   checkboxDefaultChecked = false,
   autoFocusConfirm,
+  autoFocusDialog = false,
   restoreFocusTarget,
   confirmDisabled = false,
   requireTypedConfirmation,
   contentSelectable = false,
   confirmVariant: defaultConfirmVariant = 'default',
+  cancelVariant = 'default',
+  cancelAlign = 'end',
   checkedOverrides,
   checkboxes,
   resolveCheckedOverrides,
@@ -166,6 +172,7 @@ export function ConfirmDialog({
               'modal-panel fixed inset-0 z-modal m-auto h-fit',
               'flex max-h-[85vh] flex-col',
               'w-full p-4',
+              autoFocusDialog && 'outline-none',
               contentSelectable ? 'select-text' : 'select-none',
             )}
             style={{ ...WINDOW_NO_DRAG_STYLE, maxWidth: maxWidth ?? 400, zIndex }}
@@ -180,18 +187,23 @@ export function ConfirmDialog({
             }}
             onCloseAutoFocus={(event) => {
               const trigger = takeConfirmationMenuTrigger(event.target);
-              const target = restoreFocusTarget?.() ?? trigger;
+              const preferred = restoreFocusTarget?.();
+              const target = preferred?.isConnected ? preferred : trigger;
               if (target?.isConnected) {
                 event.preventDefault();
                 target.focus({ preventScroll: true });
               }
             }}
             onOpenAutoFocus={
-              requireTypedConfirmation || autoFocusConfirm
+              requireTypedConfirmation || autoFocusConfirm || autoFocusDialog
                 ? (e) => {
                     e.preventDefault();
                     if (requireTypedConfirmation) {
                       typedConfirmationRef.current?.focus({ preventScroll: true });
+                      return;
+                    }
+                    if (autoFocusDialog) {
+                      (e.currentTarget as HTMLElement).focus({ preventScroll: true });
                       return;
                     }
                     confirmBtnRef.current?.focus({ preventScroll: true });
@@ -344,7 +356,8 @@ export function ConfirmDialog({
                     disabled={loading}
                     onClick={() => onCancel?.()}
                     palette="confirmation"
-                    className={CONFIRM_ACTION_CLASS}
+                    tone={cancelVariant === 'destructive' ? 'danger-surface' : 'default'}
+                    className={cn(CONFIRM_ACTION_CLASS, cancelAlign === 'start' && 'mr-auto')}
                   >
                     {resolvedCancelText}
                   </Button>

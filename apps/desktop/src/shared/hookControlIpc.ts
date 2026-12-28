@@ -7,6 +7,7 @@ export const HOOK_CONTROL_INVOKE = {
   SET_ENABLED: 'maker:hook-control:set-enabled',
   SET_LIFECYCLE_ANNOUNCEMENT: 'maker:hook-control:set-lifecycle-announcement',
   ADD_PROJECT: 'maker:hook-control:add-project',
+  REMOVE_PROJECT: 'maker:hook-control:remove-project',
   SET_PROVIDER_DEFAULT_WORKSPACE: 'maker:hook-control:set-provider-default-workspace',
   SET_X_COMPANION: 'maker:hook-control:set-x-companion',
   SET_PROVIDER_COMPANION: 'maker:hook-control:set-provider-companion',
@@ -172,6 +173,7 @@ export interface SlackHookView {
   lifecycleAnnouncement: boolean;
   url: string;
   workspaces: Record<string, string>;
+  removedProjects?: Record<string, string>;
   status: HookConnectionStatus;
   lastError: string | null;
   binding: HookBindingView | null;
@@ -201,12 +203,15 @@ export interface HookWorkspaceProviderSourceEntry {
   modelGroup?: string;
 }
 
+export type HookWorkspaceWorktreeMode = 'on-demand' | 'direct';
+
 export interface HookWorkspacePrefs {
   workspace: string;
   model: string | null;
   effort: string | null;
   agentKind: string | null;
   permissionMode: string | null;
+  worktreeMode?: HookWorkspaceWorktreeMode | null;
   teamId?: string | null;
 }
 
@@ -255,4 +260,5 @@ export interface HookPrefsPatch {
   effort?: string | null;
   agentKind?: string | null;
   permissionMode?: string | null;
+  worktreeMode?: HookWorkspaceWorktreeMode | null;
 }

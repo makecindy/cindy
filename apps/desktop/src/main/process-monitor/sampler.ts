@@ -1,3 +1,4 @@
+import { localWindowsAgentKind, type ListLocalAgentProcesses } from './localWindowsAgent.js';
 import type {
   ProcessMonitorSample,
   ProcessUsageEntry,
@@ -29,6 +30,7 @@ export interface ProcessMonitorSamplerDeps {
   getMetrics(): ChromiumProcessMetric[];
   scanOsProcesses(): Promise<OsProcessSnapshot>;
   describeRendererProcess(pid: number): string | null;
+  listLocalAgentProcesses?: ListLocalAgentProcesses;
   classify(cmdLineLower: string): MonitoredAgentKind | null;
   isAcpHarnessCommandLine?(cmdLineLower: string): boolean;
   resolveAgentProcessRegistration?(pid: number, purpose: 'sample'): AgentProcessRegistration | null;
@@ -162,13 +164,15 @@ export function createProcessMonitorSampler(
     const { rows, childrenByParent } = cachedSnapshot;
     const rowByPid = new Map(rows.map((r) => [r.pid, r]));
     const entries: ProcessUsageEntry[] = [];
+    const localProcesses = deps.listLocalAgentProcesses?.();
     const liveSessions = new Set<string>();
     const isAcpHarnessCmd = deps.isAcpHarnessCommandLine ?? isElectronNodeUtilityCommandLine;
     for (const row of rows) {
       if (row.ppid !== deps.selfPid) continue;
       const registration = deps.resolveAgentProcessRegistration?.(row.pid, 'sample') ?? null;
+      const localKind = localWindowsAgentKind(row, registration, localProcesses);
       const kind: MonitoredAgentKind | null =
-        deps.classify(row.cmdLineLower) ??
+        localKind ?? deps.classify(row.cmdLineLower) ??
         (registration?.kind === 'acp' && isAcpHarnessCmd(row.cmdLineLower) ? 'acp' : null);
       if (!kind) continue;
       const registrationMatchesKind = registration?.kind === kind;
@@ -185,7 +189,8 @@ export function createProcessMonitorSampler(
         if (!isOsHelperProcess(member)) processCount += 1;
       }
       const terminable =
-        row.startIdentity != null && registrationMatchesKind && registeredRole === 'task-host';
+        row.startIdentity != null && registrationMatchesKind && registeredRole === 'task-host' &&
+        (!localKind || !!registration?.osIdentity);
       const liveSessionId =
         registrationMatchesKind ? registration?.sessionId ?? null : null;
       const sessionLabel = liveSessionId ? cachedSessionLabel(liveSessionId) : null;

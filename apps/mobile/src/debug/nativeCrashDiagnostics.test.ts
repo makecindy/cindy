@@ -47,6 +47,18 @@ describe("native crash diagnostics parsing and storage", () => {
     setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage: null });
   });
 
+  it("keeps every caller frame of a nested update loop across a relaunch", async () => {
+    const launchStorage = memoryLaunchStorage();
+    setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage });
+    persistLaunchWindowJsCrash("render", {
+      name: "Error", component: "group-reading", reason: "react_error_185",
+      line1: 13494, column1: 97, line16: 978500, column16: 19, line17: 1, column17: 1,
+    }, 1_750_000_000_000);
+    const [record] = (await readStoredCrashDiagnostics(1_750_000_001_000)).launchJsCrashes;
+    expect(record).toMatchObject({ component: "group-reading", line1: 13494, line16: 978500, column16: 19 });
+    expect(record).not.toHaveProperty("line17");
+  });
+
   it("parses valid native crash records, drops invalid or expired ones, and redacts trace secrets", () => {
     const now = 1_750_000_000_000;
     const raw = JSON.stringify([
@@ -287,6 +299,13 @@ describe("native crash diagnostics parsing and storage", () => {
     expect(parse({ work: work.replace("thr=net", "thr=private") }).work).toBeUndefined();
     expect(parse({ work: work.replace("|by=native", "") }).work).toBeUndefined();
     expect(parse({ work: work.slice(0, work.indexOf("|thr=")) }).work).toBe(work.slice(0, work.indexOf("|thr=")));
+    for (const kind of ["inherit", "tap", "pool", "kotlin", "expo", "image", "art", "cindy"]) {
+      const detailed = `${work.replace("thr=net", `thr=${kind}`)}|top=75/25`;
+      expect(parse({ work: detailed }).work).toBe(detailed);
+    }
+    expect(parse({ work: `${work}|top=u/u` }).work).toBe(`${work}|top=u/u`);
+    expect(parse({ work: `${work}|top=99/25` }).work).toBeUndefined();
+    expect(parse({ work: `${work}|top=u/25` }).work).toBeUndefined();
   });
 
   it("probes the bridge and tolerates old or failing native builds", () => {

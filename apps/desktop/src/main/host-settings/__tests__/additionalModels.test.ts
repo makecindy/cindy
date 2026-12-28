@@ -63,7 +63,7 @@ import { settingsWebReadResultSchema, settingsWebResultSchema, type SettingsWebC
 import { writeModelGroupsConfig } from '../../model-groups/store.js';
 import { writeAuxiliaryModelSettingsPatch, readAuxiliaryModelSettings } from '../../utility-model/auxiliary-model-settings-store.js';
 import { createDesktopDeviceRemoteSettingsHandler } from '../deviceLinkRuntime.js';
-import { readModelContextLimit } from '../../maker-host/model-context-limit-store.js';
+import { __testing as contextLimits, readModelContextLimit, writeModelContextLimit, writeModelContextLimits } from '../../maker-host/model-context-limit-store.js';
 import { readModelDisableOverrides } from '../../maker-host/model-disable-store.js';
 import { readSubagentModelSettings, writeSubagentModelSettingsPatch } from '../../maker-host/subagent-model-settings-store.js';
 import { createHostImDefaultsStore, readImDefaultSettings } from '../../im/defaultSettingsStore.js';
@@ -136,6 +136,29 @@ describe('model and IM settings native persistence', () => {
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(previous);
     expect(await updateHostSettings(caller, await request('pluginCindy', { set: { inflightLimits: [{ ghostId: 'fixture-plugin', limit: 3 }] } }))).toMatchObject({ saved: true });
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({ ...previous, inflightLimits: { 'fixture-plugin': 3 } });
+  });
+  it.each(['ask', 'bypassPermissions'])('keeps a local-only %s plugin permission while the rest stays editable', async permissionMode => {
+    configureAdditionalNativeOperations({ plugins: nativePluginSettings } as never);
+    const dir = path.join(context.root, 'owners', 'test-first'); fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'ghost-errand-prefs.json');
+    const saved = (id: string) => JSON.parse(fs.readFileSync(file, 'utf8')).errand[id];
+    fs.writeFileSync(file, JSON.stringify({ errand: {
+      'fixture-plugin': { permissionMode, effort: 'high' }, 'other-plugin': { permissionMode: 'plan' },
+    } }));
+    expect(await getHostSettings(caller, 'pluginErrand')).toMatchObject({ status: 'ready', value: {
+      permissions: [{ ghostId: 'other-plugin', permissionMode: 'plan' }],
+      routes: [{ ghostId: 'fixture-plugin', effort: 'high' }],
+    } });
+
+    expect(await updateHostSettings(caller, await request('pluginErrand', { clear: ['routes', 'permissions'] }))).toMatchObject({ saved: true });
+    expect(saved('fixture-plugin')).toEqual({ permissionMode });
+    expect(saved('other-plugin')).toBeUndefined();
+
+    const permissions = (mode: string) => ({ set: { permissions: [{ ghostId: 'fixture-plugin', permissionMode: mode }] } });
+    await expect(request('pluginErrand', permissions(permissionMode)).then(change => updateHostSettings(caller, change))).rejects.toThrow();
+    expect(saved('fixture-plugin')).toEqual({ permissionMode });
+    expect(await updateHostSettings(caller, await request('pluginErrand', permissions('plan')))).toMatchObject({ saved: true });
+    expect(saved('fixture-plugin')).toEqual({ permissionMode: 'plan' });
   });
   it('passive reads do not claim legacy files or create defaults', async () => {
     for (const domain of ['subagentModel', 'auxiliaryModel', 'imGlobal', 'imFeishu', 'imWechat'] as const) {
@@ -341,6 +364,30 @@ describe('model and IM settings native persistence', () => {
   it('reports the removed vision bridge as unavailable and rejects writes', async () => {
     expect(await getHostSettings(caller, 'visionBridge')).toMatchObject({ status: 'unavailable', revision: null });
     await expect(validateModelSettingsChange('visionBridge', { set: { enabled: true }, clear: [] })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  });
+  it('rejects local limits that exceed capacity together with received-share limits', async () => {
+    writeModelContextLimits(Array.from({ length: contextLimits.MAX_ENTRIES }, (_, i) => ({
+      ...route, agent: 'codex' as const, agentDeviceId: `share:${i}`,
+    })), 200_000);
+    const before = await getHostSettings(caller, 'modelContext');
+    expect(before.status).toBe('ready');
+    const entries = [{ ...route, harness: 'codex', limit: 32000 }];
+    expect(await updateHostSettings(caller, await request('modelContext', { set: { entries } }))).toMatchObject({ saved: false, code: 'INVALID_PARAMS' });
+    expect(await getHostSettings(caller, 'modelContext')).toMatchObject({ status: 'ready', revision: before.revision, customizedKeys: [] });
+    writeModelContextLimit('codex', route.providerId, route.modelId, null, 'share:0');
+    expect(await updateHostSettings(caller, await request('modelContext', { set: { entries } }))).toMatchObject({ saved: true });
+    expect(readModelContextLimit('codex', route.providerId, route.modelId)).toBe(32000);
+  });
+  it('keeps modelContext readable and preserves received-share scoped limits when editing local limits', async () => {
+    writeModelContextLimit('claude-code', route.providerId, route.modelId, 200_000, 'share:alpha');
+    expect(await getHostSettings(caller, 'modelContext')).toMatchObject({ status: 'ready', customizedKeys: [] });
+    const target = { ...route, harness: 'codex' };
+    expect(await updateHostSettings(caller, await request('modelContext', { set: { entries: [{ ...target, limit: 32000 }] } }))).toMatchObject({ saved: true });
+    expect(readModelContextLimit('codex', route.providerId, route.modelId)).toBe(32000);
+    expect(readModelContextLimit('claude-code', route.providerId, route.modelId, 'share:alpha')).toBe(200_000);
+    expect(await updateHostSettings(caller, await request('modelContext', { clear: ['entries'] }))).toMatchObject({ saved: true });
+    expect(readModelContextLimit('codex', route.providerId, route.modelId)).toBeNull();
+    expect(readModelContextLimit('claude-code', route.providerId, route.modelId, 'share:alpha')).toBe(200_000);
   });
   it('updates actual context limits and disabled model/provider maps', async () => {
     const target = { ...route, harness: 'codex' };

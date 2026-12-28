@@ -69,6 +69,14 @@ describe('merging copies of Cindy', () => {
     expect(t.importHistory).toHaveBeenCalledOnce();
   });
 
+  it('leaves out source messages that the source copy had already cleared', async () => {
+    const t = setup();
+    t.added.push({ key: 'companion.session-clear.v1', value: { clearedAtMs: 1_500 }, revision: 11 });
+    const summary = await t.run();
+    expect(summary.messages).toBe(1);
+    expect(t.imports[0]!.messages.map(m => [m.authorId, m.createdAt])).toEqual([['actor-keep', new Date(2_000).toISOString()]]);
+  });
+
   it('can run again without duplicating anything', async () => {
     const t = setup();
     await t.run();

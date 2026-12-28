@@ -73,6 +73,14 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
           check();
           if (sources.size === 1) throw error;
           incomplete = true;
+          if (origin) {
+            for (const existing of known) {
+              if (!existing.guest || existing.retired || sourceKey(existing) !== sourceKey(origin)) continue;
+              const latest = routeFor(existing.resourceId);
+              if (!latest || latest.retired || routeAdmission(latest) !== requestedAdmissions.get(existing.resourceId)) continue;
+              if (latest.memberId) pendingGuestPeers.add(sharedTaskHostPeer(latest.resourceId, latest.hostDeviceId));
+            }
+          }
           continue;
         }
         check();

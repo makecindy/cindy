@@ -86,6 +86,7 @@ vi.mock('../../resource-usage-window/window', () => ({
 }));
 
 import { DEVICE_TERMINAL } from '../../../shared/deviceTerminal';
+import type { TerminalOutput } from '../../host-window-adapters/m10TerminalHandoff';
 import { resolveSshProgram } from '../sshCommand';
 import { DeviceTerminalWindows } from '../windows';
 
@@ -456,4 +457,53 @@ it('retries on demand with a fresh ticket, coalesces opens and ignores invalid a
   await expect(start()).rejects.toThrow();
   expect(opens).toBe(2);
   expect(fixture.spawns).toEqual([]);
+});
+
+it('delivers an exit received during attached start before start resolves and keeps a reconnected session live', async () => {
+  const signal = new AbortController().signal;
+  const replies: Array<(instance: string) => void> = [];
+  const writes: unknown[] = [];
+  let emit!: (output: TerminalOutput) => void;
+  const proxy = {
+    retireDocument: vi.fn(),
+    captureEvent: (_entry: unknown, args: readonly unknown[]) => async () => { writes.push(args); },
+    invoke: (entry: { channel: string }) => entry.channel === DEVICE_TERMINAL.OPEN
+      ? Promise.resolve('ticket')
+      : new Promise<string>((resolve) => replies.push(resolve)),
+  };
+  const stream = {
+    streamId: 'stream', signal, subscribe: () => () => {},
+    terminal: (_id: string, _signal: AbortSignal, accept: typeof emit) => { emit = accept; },
+  };
+  setup({ enableSpareReplenish: false, host: {
+    stream: () => stream, proxy: () => proxy,
+    document: sender => ({ id: sender === mainSender ? 'source' : 'terminal', signal }),
+  } });
+  await call(DEVICE_TERMINAL.OPEN, { webContents: mainSender }, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  const { generation } = call(DEVICE_TERMINAL.STATE, win);
+  const exit = { code: 255, signal: null };
+  const exits = () => pushed(win, DEVICE_TERMINAL.EXIT);
+
+  const first = call(DEVICE_TERMINAL.START, win, generation, 80, 24).then(exits);
+  emit({ generation, instance: 'first', chunk: 'refused' });
+  emit({ generation, instance: 'first', exit });
+  expect(exits()).toEqual([]);
+  replies[0]('first');
+  expect(await first).toEqual([{ generation, exit }]);
+  expect(pushed(win, DEVICE_TERMINAL.DATA)).toEqual([{ generation, chunk: 'refused' }]);
+  fire(DEVICE_TERMINAL.WRITE, win, generation, 'late');
+
+  const second = call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  replies[1]('second');
+  await second;
+  emit({ generation, instance: 'first', exit });
+  fire(DEVICE_TERMINAL.WRITE, win, generation, 'live');
+  await vi.waitFor(() => expect(writes).toEqual([[generation, 'second', 'live']]));
+  expect(exits()).toHaveLength(1);
+
+  win.emit('close', { preventDefault: () => {} });
+  expect(proxy.retireDocument).toHaveBeenCalledWith('terminal');
+  expect(win.isDestroyed()).toBe(true);
+  expect(exits()).toHaveLength(1);
 });

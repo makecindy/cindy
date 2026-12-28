@@ -1,5 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { uploadPeerAttachment } from '@cindy/device-link';
+import { buildPeerAttachmentRef, uploadPeerAttachment } from '@cindy/device-link';
+import { uploadNativeMedia } from '@cindy/agent-net/portable';
+import { MEDIA_ENCRYPTED_HEADER_BYTES as HEADER, MEDIA_PLAINTEXT_CHUNK_BYTES as BLOCK } from '@cindy/agent-net-protocol';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import type { apiFetchRaw } from '@/api/client';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { installMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
@@ -91,6 +94,79 @@ const presign = (extra: Record<string, string> = {}) => (async () => ({
 })) as unknown as typeof apiFetchRaw;
 
 describe('pending upload progress across routes', () => {
+  it.each([true, false])('shows only acknowledged plaintext while encrypted batches are pending (valid receipt: %s)', async valid => {
+    const size = BLOCK + 17;
+    const encryptedSize = HEADER + size + 32;
+    const stages: string[] = [];
+    const view = pipeline({}, size);
+    cleanups.push(installMobileAgentNetMedia({
+      available: () => true,
+      requiresEncryption: () => true,
+      upload: async options => {
+        const result = await uploadNativeMedia({
+          async request<T>() { return undefined as T; },
+          async createMedia() { return { id: '1'.repeat(36), chunkBytes: HEADER + BLOCK + 16 }; },
+          async putMediaChunk(_id, offset, body) {
+            stages.push(view.shown());
+            const received = offset + body.length;
+            return { received: !valid && offset ? received - 1 : received, complete: received === encryptedSize };
+          },
+          async withMediaResponse() { throw new Error('unused'); },
+        }, {
+          async command<T>(input: Record<string, unknown>) {
+            if (input.op === 'mediaCreateUpload') return { id: 1, header: Buffer.alloc(HEADER).toString('base64url'),
+              size, encryptedSize, headerSha256: 'a'.repeat(64) } as T;
+            if (input.op === 'mediaEncrypt') {
+              return Buffer.alloc(Buffer.from(String(input.data), 'base64url').length + 16).toString('base64url') as T;
+            }
+            if (input.op === 'mediaFinish') return { sha256: 'b'.repeat(64) } as T;
+            return undefined as T;
+          },
+          async destroy() {},
+        }, 'peer', 'key', size, options.read, options);
+        return { key: 'agent-net-v3/synthetic', sha256: result.sha256 };
+      },
+    }));
+    view.add('synthetic-host');
+    expect(await view.controller.waitForIdle()).toEqual({ failedCount: valid ? 0 : 1 });
+    expect(stages).toEqual(['0%', '99%']);
+    expect(view.trail).toEqual(['preparing', '0%', '99%', ...(valid ? ['processing', 'gone'] : ['failed'])]);
+  });
+
+  it.each(['peer', 'oss', 'encrypted'] as const)('times the composer file stages through delivery via %s', async route => {
+    vi.useFakeTimers();
+    const sink = vi.fn();
+    setMobileDebugSink(sink);
+    cleanups.push(() => setMobileDebugSink(undefined));
+    const size = 512;
+    const advance = (ms: number) => vi.advanceTimersByTime(ms);
+    if (route === 'peer') cleanups.push(installPeerUpload(async (_device, _uri, metadata) => {
+      advance(37);
+      return buildPeerAttachmentRef({ ...metadata, ticket: '22222222-2222-4222-8222-222222222222' });
+    }));
+    if (route === 'encrypted') cleanups.push(installMobileAgentNetMedia({
+      available: () => true, requiresEncryption: () => true,
+      upload: async () => { advance(37); return { key: 'agent-net-v3/synthetic', sha256: 'a'.repeat(64) }; },
+    }));
+    const view = pipeline({
+      snapshotFile: async uri => { advance(11); return { uri, size }; },
+      readFileChunk: async () => { advance(23); return Buffer.alloc(size).toString('base64'); },
+      apiFetch: presign(),
+      uploadFile: async () => { advance(37); return { status: 200 }; },
+    }, size);
+    view.add('synthetic-host');
+    expect(await view.controller.waitForIdle()).toEqual({ failedCount: 0 });
+    const trace = expect.any(Number);
+    expect(sink).toHaveBeenCalledWith('debug', 'files', ['attachment snapshot', { trace, ms: 11 }]);
+    const id = sink.mock.calls.find(([, , args]) => args[0] === 'attachment snapshot')![2][1].trace;
+    if (route !== 'encrypted') expect(sink).toHaveBeenCalledWith('debug', 'files', ['attachment digest', { trace: id, ms: 23 }]);
+    expect(sink).toHaveBeenCalledWith('debug', 'files', ['attachment transfer', { trace: id, route }]);
+    expect(sink).toHaveBeenCalledWith('debug', 'files', ['attachment ready', expect.objectContaining({
+      trace: id, route, transferToReadyMs: 37, totalMs: route === 'encrypted' ? 48 : 71,
+    })]);
+    expect(JSON.stringify(sink.mock.calls)).not.toMatch(/clip\.mp4|file:\/\/|synthetic-host/);
+  });
+
   it('withdraws the direct percentage when the encrypted cloud route takes over', async () => {
     let lateDirect!: Report;
     const cloudStarted = gate();
@@ -122,6 +198,43 @@ describe('pending upload progress across routes', () => {
     cloudDone.resolve();
     expect(await view.controller.waitForIdle()).toEqual({ failedCount: 0 });
     expect(view.trail).toEqual(['preparing', '90%', 'preparing', 'processing', 'gone']);
+  });
+
+  it.each([0.6, 1])('withdraws the encrypted cloud percentage (%s) before falling back to the computer', async (ratio) => {
+    const size = 64 * 1024;
+    let cloudReport!: Report;
+    let peerReport!: Report;
+    const peerStarted = gate();
+    const finish = gate();
+    const failure = Object.assign(new Error('AGENT_NET_NETWORK_ERROR'), { status: 0, code: 'AGENT_NET_NETWORK_ERROR' });
+    cleanups.push(
+      installMobileAgentNetMedia({
+        available: () => true,
+        requiresEncryption: () => true,
+        upload: async (options) => {
+          cloudReport = options.onProgress!;
+          cloudReport(size * ratio, size);
+          throw failure;
+        },
+      }),
+      installPeerStreamTransport(() => true, () => 'relay'),
+      installPeerUpload(async (_device, _uri, metadata, _signal, progress) => {
+        peerReport = progress!;
+        peerStarted.resolve();
+        await finish.promise;
+        return buildPeerAttachmentRef({ ...metadata, ticket: '22222222-2222-4222-8222-222222222222' });
+      }),
+    );
+    const view = pipeline({}, size);
+    view.add('synthetic-host');
+    await peerStarted.promise;
+    expect(view.shown()).toBe('preparing');
+    peerReport(size * 0.2, size);
+    expect(view.shown()).toBe('20%');
+    cloudReport(size * 0.9, size);
+    expect(view.shown()).toBe('20%');
+    finish.resolve();
+    expect(await view.controller.waitForIdle()).toEqual({ failedCount: 0 });
   });
 
   it('withdraws the direct percentage before storage starts and ignores the old route afterwards', async () => {

@@ -13,6 +13,7 @@ interface SharedImageAccess {
   invoke(deviceId: string, channel: string, args: unknown[], options?: {
     liveProviderMetadata?: true;
     preSend?: () => void;
+    onRequestWritten?: () => void;
   }): Promise<InvokeResultPayload>;
 }
 
@@ -79,9 +80,18 @@ export function resolveSharedImageSource(providerId: string) {
   return share?.status === 'active' ? share : null;
 }
 
-export async function invokeSharedImageSource(providerId: string, command: unknown, assertCurrent: () => void): Promise<unknown> {
+export async function invokeSharedImageSource(
+  providerId: string,
+  command: unknown,
+  assertCurrent: () => void,
+  options?: { onRequestWritten?: () => void },
+): Promise<unknown> {
   if (!access) throw new Error('SHARED_IMAGE_UNAVAILABLE');
-  const reply = await access.invoke(providerId, REMOTE_AGENT_CHANNEL, [command], { preSend: assertCurrent });
+  const reply = await access.invoke(providerId, REMOTE_AGENT_CHANNEL, [command], {
+    preSend: assertCurrent,
+    ...(options?.onRequestWritten ? { onRequestWritten: options.onRequestWritten } : {}),
+  });
+  options?.onRequestWritten?.();
   assertCurrent();
   if (!reply.ok) throw new Error('SHARED_IMAGE_UNAVAILABLE');
   return reply.result;

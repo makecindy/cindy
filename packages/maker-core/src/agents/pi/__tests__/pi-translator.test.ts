@@ -895,6 +895,67 @@ describe('pi translator', () => {
     },
   );
 
+  it.each([
+    ['chat', '400: ', true],
+    ['messages', '400 ', true],
+    ['responses', 'opencode-go API error (400): ', true],
+    ['nested responses', 'opencode-go API error (400): ', true],
+    ['pending', 'opencode-go API error (400): ', true],
+    ['wrong provider', 'other API error (400): ', false],
+    ['wrong provider status', 'opencode-go API error (403): ', false],
+    ['wrong status', '403: ', false],
+    ['wrong error type', '400: ', false],
+    ['wrong message', '400: ', false],
+    ['malformed', '400: ', false],
+  ] as const)(
+    'keeps native progress and exposes only confirmed OpenCode Go guidance (%s)',
+    (shape, prefix, confirmed) => {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const guidance = "This Go model requires Global regions. Select Global in your workspace's Privacy settings to use it.";
+      const error = {
+        type: shape === 'wrong error type' ? 'permission_error' : 'invalid_request_error',
+        message: shape === 'wrong message' ? 'Upstream request failed: some other 400' :
+          'Upstream request failed: ' + guidance + ' Authorization: Bearer synthetic-fixture-marker',
+      };
+      const body = shape === 'messages' || shape === 'nested responses' ? { type: 'error', error } : error;
+      const errorMessage = prefix + (shape === 'malformed' ? '{' : JSON.stringify(body));
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      if (shape === 'pending') {
+        translatePiEvent(ev({
+          type: 'message_end',
+          message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: prefix + JSON.stringify({
+            type: 'invalid_request_error', message: 'Upstream request failed: ' + guidance,
+          }) },
+        }), queue, ctx);
+      }
+      for (const attempt of [1, 2]) {
+        translatePiEvent(ev({
+          type: 'auto_retry_start', attempt, maxAttempts: 6,
+          ...(shape === 'pending' ? {} : { errorMessage }),
+        }), queue, ctx);
+        const progress = events.filter(event => event.type === 'error');
+        expect(progress).toHaveLength(attempt);
+        const data = progress.at(-1)?.data;
+        expect(data).toMatchObject({ isTerminal: false, willRetry: true, retryAttempt: attempt, maxRetries: 6 });
+        if (confirmed) {
+          expect(data).toEqual({
+            message: JSON.stringify({ message: guidance }), errorStatus: 400,
+            isTerminal: false, willRetry: true, retryAttempt: attempt, maxRetries: 6,
+          });
+        } else {
+          expect(data).not.toHaveProperty('message', JSON.stringify({ message: guidance }));
+        }
+      }
+      expect(events.some(event => event.type === 'done')).toBe(false);
+      translatePiEvent(ev({ type: 'auto_retry_end', success: true }), queue, ctx);
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      expect(events.filter(event => event.type === 'done')).toEqual([
+        expect.objectContaining({ data: expect.objectContaining({ status: 'completed' }) }),
+      ]);
+    },
+  );
+
   it('drops a pending provider error when Pi auto-retry succeeds', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -1486,6 +1547,25 @@ describe('pi translator', () => {
       .not.toHaveProperty('silentStop');
   });
 
+  it.each([false, true])('reports local window rejection once unless the user stopped (stop: %s)', stopped => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    ctx.requestWindowExceeded = true;
+    if (stopped) markPiHostAbortRequested(ctx);
+    translatePiEvent(ev({
+      type: 'message_end',
+      message: { role: 'assistant', content: [], stopReason: 'aborted', errorMessage: 'Request aborted' },
+    }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    const errors = events.filter(e => e.type === 'error');
+    expect(errors).toHaveLength(stopped ? 0 : 1);
+    if (!stopped) expect(errors[0]?.data).toMatchObject({ reason: 'context-overflow', isTerminal: true });
+    expect(events.find(e => e.type === 'done')?.data).toMatchObject({ status: stopped ? 'cancelled' : 'failed' });
+    expect(ctx.requestWindowExceeded).toBe(false);
+  });
+
   it('tags a terminal xAI prompt-length error as context-overflow', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -1822,6 +1902,19 @@ describe('pi translator', () => {
         segments: [expect.objectContaining({ id: 'pi-compact:1', model: 'claude-sonnet-4-6', modelConfirmed: true })],
       },
     });
+  });
+
+  it('marks a valid zero from idle manual compaction as authoritative', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    try {
+      ctx.contextTokens = 180_000;
+      translatePiEvent(ev({ type: 'compaction_start', reason: 'manual' }), queue, ctx);
+      translatePiEvent(ev({ type: 'compaction_end', reason: 'manual', result: { estimatedTokensAfter: 0 } }), queue, ctx);
+      expect(events.filter(event => event.type === 'status').at(-1)).toMatchObject({
+        turnScope: 'background', data: { isRunning: false, status: 'Done', contextTokens: 0, contextSnapshotAuthoritative: true },
+      });
+    } finally { disposePiTranslateContext(ctx); }
   });
 
   it('marks idle manual compaction status as background so it cannot latch a product turn', () => {
