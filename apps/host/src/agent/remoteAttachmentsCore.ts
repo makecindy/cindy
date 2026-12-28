@@ -162,10 +162,14 @@ export function isPreservedHostAttachmentIpcError(error: unknown): boolean {
   return isIpcError(error) && PRESERVED_IPC_CODES.has(error.code);
 }
 
-export function throwRemoteAttachmentTransferError(cause: unknown, reason: string): never {
-  if (isPreservedHostAttachmentIpcError(cause)) throw cause;
+export function createRemoteAttachmentTransferError(cause: unknown, reason: string): Error {
+  if (isPreservedHostAttachmentIpcError(cause)) return cause as Error;
   const suffix = reason && reason !== 'unknown' ? ` (${reason})` : '';
-  throwIpcError('DEVICE_LINK_MEDIA_TRANSFER_FAILED', `Attachment transfer failed${suffix}`);
+  return createIpcError('DEVICE_LINK_MEDIA_TRANSFER_FAILED', `Attachment transfer failed${suffix}`);
+}
+
+export function throwRemoteAttachmentTransferError(cause: unknown, reason: string): never {
+  throw createRemoteAttachmentTransferError(cause, reason);
 }
 
 export function resolveAttachmentTransfer(port: HostRemoteAttachmentPort | undefined): HostRemoteAttachmentBinding | null {

@@ -1193,5 +1193,6 @@ return {
   materializeQueuedOssAttachmentsDeferred, collectQueuedAttachmentRefs, materializeDirectSendOssAttachments,
   restoreQueuedAttachmentParts,
   cleanupSessionTempAttachments, cleanupOrphanedTempAttachments,
+  attachmentFailureReason,
 };
 }

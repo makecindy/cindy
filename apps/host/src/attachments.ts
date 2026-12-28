@@ -19,9 +19,9 @@ import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.js';
 import {
   assertRemoteAttachmentWithinLimit, authorizeRemoteAttachmentCaller, createRemoteAttachmentDestinationGuard,
-  isPreservedHostAttachmentIpcError, parseHostRemoteAttachmentRef, resolveAttachmentTransfer,
-  throwRemoteAttachmentTransferError, type HostRemoteAttachmentBinding, type HostRemoteAttachmentPort,
-  type HostRemoteAttachmentTransfer,
+  createRemoteAttachmentTransferError, isPreservedHostAttachmentIpcError, parseHostRemoteAttachmentRef,
+  resolveAttachmentTransfer, throwRemoteAttachmentTransferError, type HostRemoteAttachmentBinding,
+  type HostRemoteAttachmentPort, type HostRemoteAttachmentTransfer,
 } from './agent/remoteAttachmentsCore.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
 
@@ -121,6 +121,7 @@ export function createHostAttachments(deps: {
       },
       materializeRemoteAttachment: async (ref, destination, integrity) => {
         const checkOrRecord = () => {
+          if (operation.error) throw operation.error;
           try {
             ensureCallerAuthorized(operation);
             operation.check();
@@ -143,6 +144,9 @@ export function createHostAttachments(deps: {
           await downloadRemote(binding, ref, destination, integrity, operation.signal, checkOrRecord);
         } catch (error) {
           checkOrRecord();
+          if (!operation.error) {
+            operation.error = createRemoteAttachmentTransferError(error, normalizer.attachmentFailureReason(error));
+          }
           throw error;
         }
         checkOrRecord();

@@ -8,6 +8,7 @@ import path from 'node:path';
 import test, { after, type TestContext } from 'node:test';
 import {
   buildAttachmentOssRef,
+  buildLegacyAttachmentOssRef,
   buildPeerAttachmentRef,
 } from '@cindy/device-link';
 import { createBlobStore } from '../../../desktop/src/main/cindy-media/blobStore.js';
@@ -870,7 +871,7 @@ test('refuses peer direct refs, encrypted Agent-Net refs, oversize refs, tampere
   }
 
   h.assembly.clearDeviceLinkTransfer();
-  const legacyRef = 'xdt-oss-attach://cindy/device-link/owner-a/legacy.pdf?name=legacy.pdf&mime=application%2Fpdf';
+  const legacyRef = buildLegacyAttachmentOssRef({ ossKey: 'cindy/device-link/owner-a/legacy.pdf', mimeType: 'application/pdf', originalName: 'legacy.pdf' });
   await assert.rejects(
     runDeviceLinkInvokeContext(sameAccountContext(), () =>
       h.queue.enqueue('s-legacy-unbound', {
@@ -884,4 +885,160 @@ test('refuses peer direct refs, encrypted Agent-Net refs, oversize refs, tampere
     { code: 'UNSUPPORTED_CAPABILITY' },
   );
   assert.equal(h.maker.getSession('s-legacy-unbound'), null);
+});
+
+test('rejects legacy xdt-oss-attach refs without size on bound relay failures across send, enqueue, steer, and updateContent', async t => {
+  const h = await createRemoteAttachmentHarness(t);
+
+  const key503 = 'cindy/device-link/owner-a/legacy-503.pdf';
+  const ref503 = buildLegacyAttachmentOssRef({ ossKey: key503, mimeType: 'application/pdf', originalName: 'legacy-503.pdf' });
+  h.relay.put(key503, SAMPLE_PDF, 'application/pdf', 'legacy-503.pdf');
+  h.relay.overrides.set(key503, { objectStatus: 503, objectBody: Buffer.from('token=sk-secret-leak-token') });
+
+  const siblingKey = 'cindy/device-link/owner-a/legacy-sibling.png';
+  const siblingRef = h.relay.put(siblingKey, SAMPLE_PNG, 'image/png', 'legacy-sibling.png');
+
+  await assert.rejects(
+    runDeviceLinkInvokeContext(sameAccountContext(), () =>
+      h.queue.enqueue('s-legacy-enqueue', {
+        clientId: 'c-legacy-enqueue',
+        text: 'never send text only',
+        chatMessage: { clientId: 'c-legacy-enqueue', role: 'user', content: 'never send text only' },
+        files: [
+          { path: siblingRef, name: 'legacy-sibling.png', category: 'image', ext: '.png', mimeType: 'image/png' },
+          { path: ref503, name: 'legacy-503.pdf', category: 'pdf', ext: '.pdf', mimeType: 'application/pdf' },
+        ],
+        persistedContent: JSON.stringify({
+          text: 'never send text only',
+          images: [{ url: siblingRef }],
+          files: [{ path: ref503, name: 'legacy-503.pdf' }],
+        }),
+      }),
+    ),
+    (err: any) => err?.code === 'DEVICE_LINK_MEDIA_TRANSFER_FAILED'
+      && /download_http_503/.test(err.message)
+      && !err.message.includes('sk-secret-leak-token'),
+  );
+  assert.equal(h.maker.getSession('s-legacy-enqueue'), null);
+  assert.equal(h.refs().length, 0);
+  assert.equal(h.relay.deleted.length, 0);
+
+  await assert.rejects(
+    runDeviceLinkInvokeContext(sameAccountContext(), () =>
+      h.queue.send(
+        's-legacy-direct',
+        { type: 'user', content: [{ type: 'text', text: 'direct legacy' }, { type: 'file', path: ref503, mimeType: 'application/pdf' }] },
+        { id: 's-legacy-direct', workingDir: h.root },
+        {
+          persistUserMessage: {
+            clientId: 'c-legacy-direct',
+            content: JSON.stringify({ text: 'direct legacy', images: [], files: [{ path: ref503, name: 'legacy-503.pdf' }] }),
+          },
+        },
+      ),
+    ),
+    (err: any) => err?.code === 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' && /download_http_503/.test(err.message),
+  );
+  assert.equal(h.maker.getSession('s-legacy-direct')?.sent.length ?? 0, 0);
+  assert.equal(h.persistedMessages.filter(m => m.sessionId === 's-legacy-direct').length, 0);
+
+  await runDeviceLinkInvokeContext(sameAccountContext(), () =>
+    h.queue.send(
+      's-legacy-busy',
+      { type: 'user', content: [{ type: 'text', text: 'start turn' }] },
+      { id: 's-legacy-busy', workingDir: h.root },
+    ),
+  );
+  await assert.rejects(
+    runDeviceLinkInvokeContext(sameAccountContext(), () =>
+      h.queue.steer('s-legacy-busy', {
+        clientId: 'c-legacy-steer',
+        text: 'steer legacy',
+        chatMessage: { clientId: 'c-legacy-steer', role: 'user', content: 'steer legacy' },
+        files: [{ path: ref503, name: 'legacy-503.pdf', category: 'pdf', ext: '.pdf', mimeType: 'application/pdf' }],
+        persistedContent: JSON.stringify({ text: 'steer legacy', images: [], files: [{ path: ref503, name: 'legacy-503.pdf' }] }),
+      }),
+    ),
+    (err: any) => err?.code === 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' && /download_http_503/.test(err.message),
+  );
+  assert.equal(h.maker.getSession('s-legacy-busy').steerMessages.length, 0);
+
+  await runDeviceLinkInvokeContext(sameAccountContext(), () =>
+    h.queue.enqueue('s-legacy-busy', {
+      clientId: 'c-legacy-edit',
+      text: 'queued before edit',
+      chatMessage: { clientId: 'c-legacy-edit', role: 'user', content: 'queued before edit' },
+      files: [],
+      persistedContent: JSON.stringify({ text: 'queued before edit', images: [], files: [] }),
+    }),
+  );
+  await assert.rejects(
+    runDeviceLinkInvokeContext(sameAccountContext(), () =>
+      h.queue.updateContent('s-legacy-busy', 'c-legacy-edit', {
+        text: 'edited legacy',
+        files: [{ path: ref503, name: 'legacy-503.pdf', category: 'pdf', ext: '.pdf', mimeType: 'application/pdf' }],
+        persistedContent: JSON.stringify({ text: 'edited legacy', images: [], files: [{ path: ref503, name: 'legacy-503.pdf' }] }),
+      }),
+    ),
+    (err: any) => err?.code === 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' && /download_http_503/.test(err.message),
+  );
+  assert.equal(h.queue.projection('s-legacy-busy').pendingQueue[0]?.text, 'queued before edit');
+
+  const keyReset = 'cindy/device-link/owner-a/legacy-reset.pdf';
+  const refReset = buildLegacyAttachmentOssRef({ ossKey: keyReset, mimeType: 'application/pdf', originalName: 'legacy-reset.pdf' });
+  h.relay.put(keyReset, SAMPLE_PDF, 'application/pdf', 'legacy-reset.pdf');
+  h.relay.overrides.set(keyReset, {
+    onObjectRequest(req, res) {
+      res.writeHead(200, { 'content-type': 'application/pdf', 'content-length': String(SAMPLE_PDF.length + 1024) });
+      res.write(SAMPLE_PDF.subarray(0, 8));
+      req.socket.destroy();
+    },
+  });
+  await assert.rejects(
+    runDeviceLinkInvokeContext(sameAccountContext(), () =>
+      h.queue.enqueue('s-legacy-reset', {
+        clientId: 'c-legacy-reset',
+        text: 'dropped stream',
+        chatMessage: { clientId: 'c-legacy-reset', role: 'user', content: 'dropped stream' },
+        files: [{ path: refReset, name: 'legacy-reset.pdf', category: 'pdf', ext: '.pdf', mimeType: 'application/pdf' }],
+        persistedContent: JSON.stringify({ text: 'dropped stream', images: [], files: [{ path: refReset, name: 'legacy-reset.pdf' }] }),
+      }),
+    ),
+    { code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' },
+  );
+  assert.equal(h.maker.getSession('s-legacy-reset'), null);
+
+  const keyWriteFail = 'cindy/device-link/owner-a/legacy-write-fail.pdf';
+  const refWriteFail = buildLegacyAttachmentOssRef({ ossKey: keyWriteFail, mimeType: 'application/pdf', originalName: 'legacy-write-fail.pdf' });
+  const writeFailAttachments = createHostAttachments({
+    getOwner: h.owner,
+    assertCurrent: () => {},
+    blobStore: h.blobStore,
+    imageCacheStore: h.imageCacheStore,
+    mediaTransfer: {
+      async downloadToFile() {
+        const err = Object.assign(new Error('ENOSPC: no space left on device /Users/SecretUser/tmp/a.pdf'), { code: 'ENOSPC' });
+        throw err;
+      },
+      async removeRemote() {},
+    },
+  });
+  await assert.rejects(
+    runDeviceLinkInvokeContext(sameAccountContext(), () =>
+      writeFailAttachments.materialize(
+        's-legacy-write-fail',
+        {
+          clientId: 'c-legacy-write-fail',
+          text: 'disk full',
+          chatMessage: { clientId: 'c-legacy-write-fail', role: 'user', content: 'disk full' },
+          files: [{ path: refWriteFail, name: 'legacy-write-fail.pdf', category: 'pdf', ext: '.pdf', mimeType: 'application/pdf' }],
+          persistedContent: JSON.stringify({ text: 'disk full', images: [], files: [{ path: refWriteFail, name: 'legacy-write-fail.pdf' }] }),
+        } as any,
+        () => {},
+      ),
+    ),
+    (err: any) => err?.code === 'DEVICE_LINK_MEDIA_TRANSFER_FAILED'
+      && /local_storage_failed/.test(err.message)
+      && !err.message.includes('SecretUser'),
+  );
 });
