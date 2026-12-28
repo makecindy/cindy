@@ -1143,7 +1143,8 @@ describe('private topic delivery ownership between bots', () => {
         agent_kind TEXT DEFAULT 'cc', scheduled_model_baseline TEXT, updated_at INTEGER DEFAULT 0);
       CREATE TABLE schedules (id TEXT PRIMARY KEY, target_session_id TEXT, created_at INTEGER);
       CREATE TABLE schedule_runs (session_id TEXT, schedule_id TEXT REFERENCES schedules(id));
-      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER,
+        source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT);
       CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT, canonical_session_id TEXT);
       CREATE TABLE bot_session_links (id TEXT PRIMARY KEY, bot_id TEXT, session_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
       CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
