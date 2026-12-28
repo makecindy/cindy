@@ -14,7 +14,6 @@ import {
 
 import {
   MIN_SPLIT_CHILD_FRACTION,
-  tabGroupIdFromPanelKind,
   transferSplitFraction,
   transferSplitFractionRelay,
   type Layout,
@@ -299,12 +298,6 @@ function StaticDivider({ direction, id }: { direction: 'row' | 'column'; id: str
   );
 }
 
-function isParkablePaneNode(node: LayoutNode): boolean {
-  if (node.type !== 'pane') return false;
-  const groupId = tabGroupIdFromPanelKind(node.panelKind);
-  return groupId !== null && groupId !== 'right';
-}
-
 function containsPanelKind(node: LayoutNode, kind: string): boolean {
   if (node.type === 'pane') return node.panelKind === kind;
   return node.children.some((child) => containsPanelKind(child.node, kind));
@@ -385,19 +378,19 @@ function NodeView({
     const collapsed = hiddenByMaximize || entry.parked;
     const childAtWindowTop =
       atWindowTop &&
-      !entry.parked &&
+      !collapsed &&
       (node.direction === 'row' || (maximizedKind !== null ? entryHasMaximized : i === 0));
     const childAtWindowLeft =
       atWindowLeft &&
-      !entry.parked &&
+      !collapsed &&
       (node.direction === 'column' || (maximizedKind !== null ? entryHasMaximized : i === 0));
     const fillsColumn = entryHasMaximized || (chatOnly && rendered.length === 1);
     items.push(
       <div
         key={entry.node.id}
         data-layout-node-id={entry.node.id}
-        aria-hidden={entry.parked || undefined}
-        inert={entry.parked || undefined}
+        aria-hidden={collapsed || undefined}
+        inert={collapsed || undefined}
         className={`flex min-h-0 min-w-0 overflow-hidden ${
           node.direction === 'column' ? 'w-full flex-col' : 'h-full flex-row'
         } ${fillsColumn ? 'flex-1' : 'flex-none'}`}
@@ -1670,80 +1663,18 @@ export function LayoutRoot({
       maximizedKind === null
         ? undefined
         : visible.find((entry) => containsPanelKind(entry.node, maximizedKind));
-    if (maximizedEntry) {
-      body = (
-        <>
-          {rendered.map((entry) =>
-            entry === maximizedEntry ? (
-              <div key={entry.node.id} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-                <NodeView
-                  node={entry.node}
-                  liveFractions={liveFractions}
-                  maximizedKind={maximizedKind}
-                  onLive={setLiveFractions}
-                  onCommitted={handleColumnDividerCommitted}
-                />
-              </div>
-            ) : (
-              <div key={entry.node.id} aria-hidden className="flex w-0 flex-none overflow-hidden">
-                <NodeView
-                  node={entry.node}
-                  atWindowLeft={false}
-                  liveFractions={liveFractions}
-                  maximizedKind={maximizedKind}
-                  onLive={setLiveFractions}
-                  onCommitted={handleColumnDividerCommitted}
-                />
-              </div>
-            ),
-          )}
-        </>
-      );
-      return (
-        <PanelMaximizeContext.Provider value={maximizeCtx}>
-          <PaneWidthProvider value={rootWidths.panelWidths}>
-            <div
-              ref={layoutRootRef}
-              data-testid="layout-root-content"
-              className="flex min-w-0 flex-1 overflow-hidden"
-              style={rootStyle}
-            >
-              <SidebarPresentationContext.Provider value={expandsRight ? sidebarPresentation : null}>
-                {body}
-              </SidebarPresentationContext.Provider>
-            </div>
-          </PaneWidthProvider>
-        </PanelMaximizeContext.Provider>
-      );
-    }
     const items: ReactNode[] = [];
     let prev: SplitChildEntry | null = null;
     let activeIndex = -1;
     rendered.forEach((entry) => {
       if (!entry.parked) activeIndex += 1;
       const i = entry.parked ? -1 : activeIndex;
-      if (entry.parked) {
-        items.push(
-          <div
-            key={entry.node.id}
-            data-layout-root-child-id={entry.node.id}
-            aria-hidden
-            inert
-            className="flex h-full min-h-0 w-0 min-w-0 flex-none overflow-hidden"
-          >
-            <NodeView
-              node={entry.node}
-              atWindowLeft={false}
-              liveFractions={liveFractions}
-              maximizedKind={null}
-              onLive={setLiveFractions}
-              onCommitted={handleColumnDividerCommitted}
-            />
-          </div>,
-        );
-        return;
-      }
-      if (prev !== null) {
+      const isMaximizedEntry = entry === maximizedEntry;
+      const hiddenByMaximize = maximizedEntry !== undefined && !isMaximizedEntry;
+      const collapsed = entry.parked || hiddenByMaximize;
+      const isRowSplit = entry.node.type === 'split' && content.direction === 'row';
+
+      if (prev !== null && !entry.parked && !maximizedEntry) {
         if (content.direction === 'row') {
           items.push(
             <RootDivider
@@ -1782,58 +1713,53 @@ export function LayoutRoot({
           );
         }
       }
-      if (entry.node.type === 'split' && content.direction === 'row') {
+
+      let wrapperClassName: string;
+      let wrapperStyle: CSSProperties | undefined;
+      if (collapsed) {
+        wrapperClassName =
+          content.direction === 'column'
+            ? 'flex h-0 min-h-0 w-full min-w-0 flex-none overflow-hidden'
+            : 'flex h-full min-h-0 w-0 min-w-0 flex-none overflow-hidden';
+      } else if (isMaximizedEntry) {
+        wrapperClassName =
+          content.direction === 'column'
+            ? 'flex w-full min-h-0 min-w-0 flex-1 overflow-hidden'
+            : 'flex h-full min-h-0 min-w-0 flex-1 overflow-hidden';
+      } else if (isRowSplit) {
         const elastic = containsChat(entry.node);
-        items.push(
-          <div
-            key={entry.node.id}
-            data-layout-root-child-id={entry.node.id}
-            className={
-              elastic
-                ? 'flex h-full min-h-0 min-w-[var(--layout-chat-min,min(400px,100%))] flex-1 overflow-hidden'
-                : 'flex h-full min-h-0 min-w-0 shrink overflow-hidden'
-            }
-            style={elastic ? undefined : { width: rootWidths.splitWidths[entry.node.id] }}
-          >
-            <NodeView
-              node={entry.node}
-              fillPane
-              atWindowLeft={i === leftmostIndex}
-              liveFractions={liveFractions}
-              maximizedKind={null}
-              chatOnly={suppressNonChatPanels}
-              onLive={setLiveFractions}
-              onCommitted={handleColumnDividerCommitted}
-            />
-          </div>,
-        );
-      } else if (isParkablePaneNode(entry.node)) {
-        items.push(
-          <div key={entry.node.id} data-layout-root-child-id={entry.node.id} className="contents">
-            <NodeView
-              node={entry.node}
-              atWindowLeft={i === leftmostIndex}
-              liveFractions={liveFractions}
-              maximizedKind={null}
-              onLive={setLiveFractions}
-              onCommitted={handleColumnDividerCommitted}
-            />
-          </div>,
-        );
+        wrapperClassName = elastic
+          ? 'flex h-full min-h-0 min-w-[var(--layout-chat-min,min(400px,100%))] flex-1 overflow-hidden'
+          : 'flex h-full min-h-0 min-w-0 shrink overflow-hidden';
+        wrapperStyle = elastic ? undefined : { width: rootWidths.splitWidths[entry.node.id] };
       } else {
-        items.push(
+        wrapperClassName = 'contents';
+      }
+
+      const childAtWindowLeft = collapsed ? false : isMaximizedEntry ? true : i === leftmostIndex;
+
+      items.push(
+        <div
+          key={entry.node.id}
+          data-layout-root-child-id={entry.node.id}
+          aria-hidden={collapsed || undefined}
+          inert={collapsed || undefined}
+          className={wrapperClassName}
+          style={wrapperStyle}
+        >
           <NodeView
-            key={entry.node.id}
             node={entry.node}
-            atWindowLeft={i === leftmostIndex}
+            fillPane={isRowSplit || isMaximizedEntry}
+            atWindowLeft={childAtWindowLeft}
             liveFractions={liveFractions}
-            maximizedKind={null}
+            maximizedKind={isMaximizedEntry ? maximizedKind : null}
+            chatOnly={isRowSplit ? suppressNonChatPanels : undefined}
             onLive={setLiveFractions}
             onCommitted={handleColumnDividerCommitted}
-          />,
-        );
-      }
-      prev = entry;
+          />
+        </div>,
+      );
+      if (!entry.parked) prev = entry;
     });
     body = <>{items}</>;
   } else {

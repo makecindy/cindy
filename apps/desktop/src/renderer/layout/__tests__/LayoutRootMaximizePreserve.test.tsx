@@ -1,0 +1,419 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { useEffect, useState } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  createDefaultLayout,
+  tabGroupPanelKind,
+  type Layout,
+  type TabGroupId,
+} from '../../../shared/layoutTree';
+import {
+  BuiltinPanelBridgeProvider,
+  type BuiltinPanelBridge,
+} from '../../panels/BuiltinPanelBridge';
+import { __resetBuiltinPanelsForTest } from '../../panels/builtinPanels';
+import { __resetPanelRegistryForTest, registerPanelKind } from '../../panels/registry';
+import { LayoutRoot } from '../LayoutRoot';
+import { usePanelMaximize } from '../panelMaximize';
+import { usePaneAtWindowLeft, usePaneAtWindowTop, usePaneFill } from '../panePlacement';
+
+const ghostPanelSyncMock = vi.hoisted(() => ({ version: 0 }));
+
+vi.mock('../../cindy-brain/ghostPanels', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../cindy-brain/ghostPanels')>();
+  return {
+    ...actual,
+    useGhostPanelsSync: () => ghostPanelSyncMock.version,
+  };
+});
+
+let currentLayout: Layout;
+let changedListeners: Array<(payload: { layout: Layout }) => void>;
+
+function stubElectronLayoutApi(): void {
+  changedListeners = [];
+  (window as unknown as { electronAPI: unknown }).electronAPI = {
+    layout: {
+      getStateSync: () => ({ layout: currentLayout }),
+      onChanged: (cb: (payload: { layout: Layout }) => void) => {
+        changedListeners.push(cb);
+        return () => {
+          changedListeners = changedListeners.filter((l) => l !== cb);
+        };
+      },
+      set: vi.fn(async () => undefined),
+    },
+  };
+}
+
+interface ProbeCounts {
+  mounts: Record<string, number>;
+  unmounts: Record<string, number>;
+}
+
+function createCounts(): ProbeCounts {
+  return { mounts: {}, unmounts: {} };
+}
+
+function StatefulPaneProbe({
+  name,
+  counts,
+  withEditor = false,
+}: {
+  name: string;
+  counts: ProbeCounts;
+  withEditor?: boolean;
+}) {
+  const [draft, setDraft] = useState('initial');
+  const atWindowLeft = usePaneAtWindowLeft();
+  const atWindowTop = usePaneAtWindowTop();
+
+  useEffect(() => {
+    counts.mounts[name] = (counts.mounts[name] ?? 0) + 1;
+    return () => {
+      counts.unmounts[name] = (counts.unmounts[name] ?? 0) + 1;
+    };
+  }, [counts, name]);
+
+  return (
+    <div
+      data-testid={`pane-${name}`}
+      data-window-left={String(atWindowLeft)}
+      data-window-top={String(atWindowTop)}
+    >
+      {withEditor && (
+        <textarea
+          aria-label={`${name}-editor`}
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+        />
+      )}
+    </div>
+  );
+}
+
+function registerMaximizableTabGroup(
+  groupId: Exclude<TabGroupId, 'right'>,
+  counts: ProbeCounts,
+): void {
+  const kind = tabGroupPanelKind(groupId);
+  registerPanelKind({
+    kind,
+    Component: function MaximizableGroupProbe() {
+      const maximize = usePanelMaximize();
+      const fill = usePaneFill();
+      const atWindowLeft = usePaneAtWindowLeft();
+      const atWindowTop = usePaneAtWindowTop();
+      const isMaximized = maximize?.maximizedKind === kind;
+
+      useEffect(() => {
+        counts.mounts[groupId] = (counts.mounts[groupId] ?? 0) + 1;
+        return () => {
+          counts.unmounts[groupId] = (counts.unmounts[groupId] ?? 0) + 1;
+        };
+      }, []);
+
+      return (
+        <section
+          data-testid={`group-${groupId}`}
+          data-maximized={String(isMaximized)}
+          data-fill={String(fill)}
+          data-window-left={String(atWindowLeft)}
+          data-window-top={String(atWindowTop)}
+        >
+          <button
+            type="button"
+            data-testid={`toggle-max-${groupId}`}
+            onClick={() => maximize?.toggle(kind)}
+          >
+            {isMaximized ? 'restore' : 'maximize'}
+          </button>
+        </section>
+      );
+    },
+    collapseMemory: 'none',
+  });
+}
+
+function renderWithProbes(counts: ProbeCounts) {
+  const bridge: BuiltinPanelBridge = {
+    sessionList: <div data-testid="p-sessions" />,
+    chatMain: <StatefulPaneProbe name="chat" counts={counts} />,
+    rightTabs: <StatefulPaneProbe name="right" counts={counts} withEditor />,
+  };
+  return render(
+    <BuiltinPanelBridgeProvider value={bridge}>
+      <LayoutRoot />
+    </BuiltinPanelBridgeProvider>,
+  );
+}
+
+beforeEach(() => {
+  ghostPanelSyncMock.version = 0;
+  currentLayout = createDefaultLayout();
+  stubElectronLayoutApi();
+});
+
+afterEach(() => {
+  cleanup();
+  document.body.classList.remove('resizing-pane');
+  __resetPanelRegistryForTest();
+  __resetBuiltinPanelsForTest();
+});
+
+describe('LayoutRoot · 最大化停靠标签组时保留其他面板实例与未保存编辑状态', () => {
+  it('最大化并还原左侧标签组时，右侧栏与聊天面板零卸载且保留未保存编辑，收起态带 aria-hidden 与 inert', () => {
+    const counts = createCounts();
+    registerMaximizableTabGroup('left', counts);
+    currentLayout = {
+      ...createDefaultLayout(),
+      content: {
+        type: 'split',
+        id: 'root',
+        direction: 'row',
+        children: [
+          { fraction: 0.25, node: { type: 'pane', id: 'tab-group-left', panelKind: 'tab-group:left' } },
+          { fraction: 0.45, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+          { fraction: 0.3, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+        ],
+      },
+    };
+
+    renderWithProbes(counts);
+    const chatEl = screen.getByTestId('pane-chat');
+    const rightEl = screen.getByTestId('pane-right');
+    const editor = screen.getByLabelText<HTMLTextAreaElement>('right-editor');
+    fireEvent.change(editor, { target: { value: 'unsaved-left-edit' } });
+    expect(editor.value).toBe('unsaved-left-edit');
+    expect(screen.getAllByTestId('layout-divider')).toHaveLength(2);
+
+    act(() => {
+      fireEvent.click(screen.getByTestId('toggle-max-left'));
+    });
+
+    expect(counts.mounts.chat).toBe(1);
+    expect(counts.unmounts.chat ?? 0).toBe(0);
+    expect(counts.mounts.right).toBe(1);
+    expect(counts.unmounts.right ?? 0).toBe(0);
+    expect(counts.mounts.left).toBe(1);
+    expect(counts.unmounts.left ?? 0).toBe(0);
+    expect(screen.getByTestId('pane-chat')).toBe(chatEl);
+    expect(screen.getByTestId('pane-right')).toBe(rightEl);
+    expect(screen.getByLabelText<HTMLTextAreaElement>('right-editor').value).toBe('unsaved-left-edit');
+
+    expect(screen.queryAllByTestId('layout-divider')).toHaveLength(0);
+    const leftWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="tab-group-left"]')!;
+    const chatWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="chat"]')!;
+    const rightWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="right"]')!;
+    expect(leftWrapper.getAttribute('aria-hidden')).toBeNull();
+    expect(leftWrapper.hasAttribute('inert')).toBe(false);
+    expect(leftWrapper.className).toContain('flex-1');
+    for (const hidden of [chatWrapper, rightWrapper]) {
+      expect(hidden.getAttribute('aria-hidden')).toBe('true');
+      expect(hidden.hasAttribute('inert')).toBe(true);
+      expect(hidden.className).toContain('w-0');
+      expect(hidden.className).toContain('flex-none');
+      expect(hidden.className).toContain('overflow-hidden');
+    }
+
+    act(() => {
+      fireEvent.click(screen.getByTestId('toggle-max-left'));
+    });
+
+    expect(counts.mounts.chat).toBe(1);
+    expect(counts.unmounts.chat ?? 0).toBe(0);
+    expect(counts.mounts.right).toBe(1);
+    expect(counts.unmounts.right ?? 0).toBe(0);
+    expect(counts.mounts.left).toBe(1);
+    expect(counts.unmounts.left ?? 0).toBe(0);
+    expect(screen.getByTestId('pane-chat')).toBe(chatEl);
+    expect(screen.getByTestId('pane-right')).toBe(rightEl);
+    expect(screen.getByLabelText<HTMLTextAreaElement>('right-editor').value).toBe('unsaved-left-edit');
+    expect(screen.getAllByTestId('layout-divider')).toHaveLength(2);
+    for (const restored of [leftWrapper, chatWrapper, rightWrapper]) {
+      expect(restored.getAttribute('aria-hidden')).toBeNull();
+      expect(restored.hasAttribute('inert')).toBe(false);
+      expect(restored.className).toBe('contents');
+    }
+  });
+
+  it.each(['top', 'bottom'] as const)(
+    '最大化并还原 %s 标签组时，右侧栏与聊天面板零卸载且保留未保存编辑，收起面板带 aria-hidden 与 inert',
+    (groupId) => {
+      const counts = createCounts();
+      registerMaximizableTabGroup(groupId, counts);
+      const groupNode = {
+        fraction: 0.35,
+        node: {
+          type: 'pane' as const,
+          id: `tab-group-${groupId}`,
+          panelKind: tabGroupPanelKind(groupId),
+        },
+      };
+      const chatNode = {
+        fraction: 0.65,
+        node: { type: 'pane' as const, id: 'chat', panelKind: 'chat-main', minWidth: 400 },
+      };
+      currentLayout = {
+        ...createDefaultLayout(),
+        content: {
+          type: 'split',
+          id: 'root',
+          direction: 'row',
+          children: [
+            {
+              fraction: 0.7,
+              node: {
+                type: 'split',
+                id: 'chat-column',
+                direction: 'column',
+                children: groupId === 'top' ? [groupNode, chatNode] : [chatNode, groupNode],
+              },
+            },
+            { fraction: 0.3, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+          ],
+        },
+      };
+
+      renderWithProbes(counts);
+      const chatEl = screen.getByTestId('pane-chat');
+      const rightEl = screen.getByTestId('pane-right');
+      const editor = screen.getByLabelText<HTMLTextAreaElement>('right-editor');
+      fireEvent.change(editor, { target: { value: `unsaved-${groupId}-edit` } });
+      expect(screen.getAllByTestId('layout-divider')).toHaveLength(2);
+
+      act(() => {
+        fireEvent.click(screen.getByTestId(`toggle-max-${groupId}`));
+      });
+
+      expect(counts.mounts.chat).toBe(1);
+      expect(counts.unmounts.chat ?? 0).toBe(0);
+      expect(counts.mounts.right).toBe(1);
+      expect(counts.unmounts.right ?? 0).toBe(0);
+      expect(counts.mounts[groupId]).toBe(1);
+      expect(counts.unmounts[groupId] ?? 0).toBe(0);
+      expect(screen.getByTestId('pane-chat')).toBe(chatEl);
+      expect(screen.getByTestId('pane-right')).toBe(rightEl);
+      expect(screen.getByLabelText<HTMLTextAreaElement>('right-editor').value).toBe(
+        `unsaved-${groupId}-edit`,
+      );
+
+      expect(screen.queryAllByTestId('layout-divider')).toHaveLength(0);
+      const columnWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="chat-column"]')!;
+      const rightWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="right"]')!;
+      const chatCell = document.querySelector<HTMLElement>('[data-layout-node-id="chat"]')!;
+      const groupCell = document.querySelector<HTMLElement>(`[data-layout-node-id="tab-group-${groupId}"]`)!;
+      expect(columnWrapper.getAttribute('aria-hidden')).toBeNull();
+      expect(columnWrapper.hasAttribute('inert')).toBe(false);
+      expect(columnWrapper.className).toContain('flex-1');
+      expect(rightWrapper.getAttribute('aria-hidden')).toBe('true');
+      expect(rightWrapper.hasAttribute('inert')).toBe(true);
+      expect(rightWrapper.className).toContain('w-0');
+      expect(rightWrapper.className).toContain('flex-none');
+      expect(rightWrapper.className).toContain('overflow-hidden');
+      expect(chatCell.getAttribute('aria-hidden')).toBe('true');
+      expect(chatCell.hasAttribute('inert')).toBe(true);
+      expect(chatCell.style.height).toBe('0px');
+      expect(groupCell.getAttribute('aria-hidden')).toBeNull();
+      expect(groupCell.hasAttribute('inert')).toBe(false);
+      expect(groupCell.className).toContain('flex-1');
+      expect(screen.getByTestId(`group-${groupId}`).getAttribute('data-window-top')).toBe('true');
+      expect(screen.getByTestId(`group-${groupId}`).getAttribute('data-window-left')).toBe('true');
+
+      act(() => {
+        fireEvent.click(screen.getByTestId(`toggle-max-${groupId}`));
+      });
+
+      expect(counts.mounts.chat).toBe(1);
+      expect(counts.unmounts.chat ?? 0).toBe(0);
+      expect(counts.mounts.right).toBe(1);
+      expect(counts.unmounts.right ?? 0).toBe(0);
+      expect(counts.mounts[groupId]).toBe(1);
+      expect(counts.unmounts[groupId] ?? 0).toBe(0);
+      expect(screen.getByTestId('pane-chat')).toBe(chatEl);
+      expect(screen.getByTestId('pane-right')).toBe(rightEl);
+      expect(screen.getByLabelText<HTMLTextAreaElement>('right-editor').value).toBe(
+        `unsaved-${groupId}-edit`,
+      );
+      expect(screen.getAllByTestId('layout-divider')).toHaveLength(2);
+      expect(rightWrapper.getAttribute('aria-hidden')).toBeNull();
+      expect(rightWrapper.hasAttribute('inert')).toBe(false);
+      expect(rightWrapper.className).toBe('contents');
+      expect(chatCell.getAttribute('aria-hidden')).toBeNull();
+      expect(chatCell.hasAttribute('inert')).toBe(false);
+      expect(chatCell.style.height).toBe('');
+      expect(chatCell.style.flexBasis).toBe('65%');
+    },
+  );
+
+  it('同时存在左侧与下方标签组时，最大化左侧标签组不卸载聊天列和右侧栏，还原后恢复正常布局', () => {
+    const counts = createCounts();
+    registerMaximizableTabGroup('left', counts);
+    registerMaximizableTabGroup('bottom', counts);
+    currentLayout = {
+      ...createDefaultLayout(),
+      content: {
+        type: 'split',
+        id: 'root',
+        direction: 'row',
+        children: [
+          { fraction: 0.2, node: { type: 'pane', id: 'tab-group-left', panelKind: 'tab-group:left' } },
+          {
+            fraction: 0.5,
+            node: {
+              type: 'split',
+              id: 'chat-column',
+              direction: 'column',
+              children: [
+                { fraction: 0.65, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+                { fraction: 0.35, node: { type: 'pane', id: 'tab-group-bottom', panelKind: 'tab-group:bottom' } },
+              ],
+            },
+          },
+          { fraction: 0.3, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+        ],
+      },
+    };
+
+    renderWithProbes(counts);
+    const editor = screen.getByLabelText<HTMLTextAreaElement>('right-editor');
+    fireEvent.change(editor, { target: { value: 'unsaved-multi-group' } });
+
+    act(() => {
+      fireEvent.click(screen.getByTestId('toggle-max-left'));
+    });
+
+    const columnWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="chat-column"]')!;
+    const rightWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="right"]')!;
+    expect(columnWrapper.getAttribute('aria-hidden')).toBe('true');
+    expect(columnWrapper.hasAttribute('inert')).toBe(true);
+    expect(columnWrapper.className).toContain('w-0');
+    expect(rightWrapper.getAttribute('aria-hidden')).toBe('true');
+    expect(rightWrapper.hasAttribute('inert')).toBe(true);
+    expect(counts.mounts.chat).toBe(1);
+    expect(counts.unmounts.chat ?? 0).toBe(0);
+    expect(counts.mounts.bottom).toBe(1);
+    expect(counts.unmounts.bottom ?? 0).toBe(0);
+    expect(counts.mounts.right).toBe(1);
+    expect(counts.unmounts.right ?? 0).toBe(0);
+
+    act(() => {
+      fireEvent.click(screen.getByTestId('toggle-max-left'));
+    });
+
+    expect(counts.mounts.chat).toBe(1);
+    expect(counts.unmounts.chat ?? 0).toBe(0);
+    expect(counts.mounts.bottom).toBe(1);
+    expect(counts.unmounts.bottom ?? 0).toBe(0);
+    expect(counts.mounts.right).toBe(1);
+    expect(counts.unmounts.right ?? 0).toBe(0);
+    expect(screen.getByLabelText<HTMLTextAreaElement>('right-editor').value).toBe('unsaved-multi-group');
+    expect(columnWrapper.getAttribute('aria-hidden')).toBeNull();
+    expect(columnWrapper.hasAttribute('inert')).toBe(false);
+    expect(columnWrapper.className).toContain('flex-1');
+    expect(rightWrapper.getAttribute('aria-hidden')).toBeNull();
+    expect(rightWrapper.hasAttribute('inert')).toBe(false);
+  });
+});
