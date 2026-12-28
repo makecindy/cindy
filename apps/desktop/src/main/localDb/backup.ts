@@ -9,7 +9,7 @@ import { createBetterSqliteDatabase, restrictDbFilePermissions } from './betterS
 import { betaBackupPinEnabled, findPinnedBetaBackup, parseBackupTimestamp } from './betaBackupPin';
 import { listMigrations } from './migrationRunner';
 import { createLogger } from '../logger';
-import { renameSyncWithRetry } from '../utils/atomicWriteFile';
+import { installRestoreSnapshot } from './restoreSnapshotCore.js';
 
 const log = createLogger('backup');
 
@@ -220,6 +220,7 @@ export function getCleanBackupPath(dbFilePath: string): string {
 export interface RestoreResult {
   source: 'clean' | 'iso';
   mtime: Date;
+  finish: () => void;
 }
 
 export function tryRestoreWithFallback(dbFilePath: string, drizzleDir?: string): RestoreResult | null {
@@ -232,29 +233,26 @@ export function tryRestoreWithFallback(dbFilePath: string, drizzleDir?: string):
       return null;
     }
   }
-  const cleanPath = getCleanBackupPath(dbFilePath);
-  if (fs.existsSync(cleanPath)) {
-    if (tryRestoreFrom(cleanPath, dbFilePath, maxSchema)) {
-      return { source: 'clean', mtime: fs.statSync(cleanPath, { bigint: true }).mtime };
-    }
+  const clean = getCleanBackupPath(dbFilePath);
+  const candidates = [clean, ...listIsoBackups(dbFilePath).reverse()];
+  for (const candidate of candidates) {
+    if (!fs.existsSync(candidate)) continue;
+    const result = tryRestoreFrom(candidate, dbFilePath, maxSchema);
+    if (result === 'install-failed') return null;
+    if (result) return { source: candidate === clean ? 'clean' : 'iso', ...result };
   }
-
-  const isoBackups = listIsoBackups(dbFilePath);
-  for (let i = isoBackups.length - 1; i >= 0; i--) {
-    const candidate = isoBackups[i];
-    if (tryRestoreFrom(candidate, dbFilePath, maxSchema)) {
-      return { source: 'iso', mtime: fs.statSync(candidate, { bigint: true }).mtime };
-    }
-  }
-
   return null;
 }
 
-function compatibleSnapshot(file: string, maxSchema: number): boolean {
+function coldSnapshot(file: string) {
   const before = fs.lstatSync(file, { bigint: true });
-  const cold = () => !['-wal', '-shm', '-journal'].some(suffix =>
-    fs.lstatSync(file + suffix, { bigint: true, throwIfNoEntry: false }));
-  if (!before.isFile() || before.nlink !== 1n || !before.ino || !before.size || !cold()) return false;
+  if (!before.isFile() || before.nlink !== 1n || !before.ino || !before.size ||
+    ['-wal', '-shm', '-journal'].some(suffix =>
+      fs.lstatSync(file + suffix, { bigint: true, throwIfNoEntry: false }))) return null;
+  return before;
+}
+
+function compatibleSnapshot(file: string, maxSchema: number): boolean {
   const probe = new DatabaseSync(pathToFileURL(file).href + '?mode=ro&immutable=1', {
     readOnly: true, allowExtension: false,
   });
@@ -268,67 +266,49 @@ function compatibleSnapshot(file: string, maxSchema: number): boolean {
     const history = probe.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='migration_history'").get();
     if (!history && Number(raw) >= 26) return false;
     if (history && probe.prepare('SELECT 1 FROM migration_history WHERE seq > ? LIMIT 1').get(Number(raw))) return false;
-    if (probe.prepare('PRAGMA quick_check(1)').get()?.quick_check !== 'ok') return false;
+    return true;
   } finally {
     probe.close();
   }
-  const after = fs.lstatSync(file, { bigint: true });
-  return after.isFile() && after.nlink === 1n && before.dev === after.dev && before.ino === after.ino &&
-    before.size === after.size && before.mtimeNs === after.mtimeNs && cold();
 }
 
-function removeRestoreSidecars(dstDb: string): void {
-  for (const suffix of ['-journal', '-wal', '-shm']) {
-    const sidecar = `${dstDb}${suffix}`;
-    try {
-      fs.rmSync(sidecar, { force: true, maxRetries: 3, retryDelay: 20 });
-    } catch (err) {
-      log.warn('[localDb] tryRestoreFrom sidecar cleanup failed', sidecar, err);
-      throw err;
-    }
-  }
-}
-
-function tryRestoreFrom(srcBackup: string, dstDb: string, maxSchema?: number): boolean {
+function tryRestoreFrom(
+  srcBackup: string,
+  dstDb: string,
+  maxSchema?: number,
+): Omit<RestoreResult, 'source'> | 'install-failed' | null {
   const staged = `${dstDb}.restore-${process.pid}-${crypto.randomUUID()}.tmp`;
+  let mtime: Date;
   try {
-    if (maxSchema !== undefined && !compatibleSnapshot(srcBackup, maxSchema)) return false;
-    fs.copyFileSync(srcBackup, staged);
-  } catch (err) {
-    log.warn('[localDb] tryRestoreFrom copy failed', srcBackup, err);
-    cleanupFailedBackupArtifacts(staged);
-    return false;
-  }
-  let probe: Database.Database | null = null;
-  let probeOk = false;
-  try {
-    probe = createBetterSqliteDatabase(staged, { readonly: true });
-    const row = probe.prepare('PRAGMA quick_check').get() as
-      | { quick_check?: string }
-      | undefined;
-    const value = row ? Object.values(row)[0] : undefined;
-    probeOk = value === 'ok';
-  } catch (err) {
-    log.warn('[localDb] tryRestoreFrom probe failed', srcBackup, err);
-    probeOk = false;
-  } finally {
-    try {
-      probe?.close();
-    } catch {
+    const before = coldSnapshot(srcBackup);
+    if (!before) return null;
+    mtime = before.mtime;
+    fs.copyFileSync(srcBackup, staged, fs.constants.COPYFILE_EXCL);
+    const after = coldSnapshot(srcBackup);
+    if (!after || before.dev !== after.dev || before.ino !== after.ino ||
+      before.size !== after.size || before.mtimeNs !== after.mtimeNs ||
+      (maxSchema !== undefined && !compatibleSnapshot(staged, maxSchema))) {
+      cleanupFailedBackupArtifacts(staged);
+      return null;
     }
-  }
-  if (!probeOk) {
+    const probe = createBetterSqliteDatabase(staged, { readonly: true });
+    try {
+      if (probe.pragma('quick_check', { simple: true }) !== 'ok') throw new Error('DB_RESTORE_CHECK_FAILED');
+    } finally {
+      probe.close();
+    }
+  } catch (err) {
+    log.warn('[localDb] tryRestoreFrom staging failed', err);
     cleanupFailedBackupArtifacts(staged);
-    return false;
+    return null;
   }
   try {
-    removeRestoreSidecars(dstDb);
-    renameSyncWithRetry(staged, dstDb, true);
+    const finish = installRestoreSnapshot(staged, dstDb);
     restrictDbFilePermissions(dstDb);
-    return true;
+    return { mtime, finish };
   } catch (err) {
-    log.warn('[localDb] tryRestoreFrom replace failed', srcBackup, err);
-    return false;
+    log.warn('[localDb] tryRestoreFrom replace failed', err);
+    return 'install-failed';
   } finally {
     cleanupFailedBackupArtifacts(staged);
   }
