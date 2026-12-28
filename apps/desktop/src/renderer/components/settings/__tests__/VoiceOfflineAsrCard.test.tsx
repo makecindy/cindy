@@ -50,7 +50,7 @@ describe('VoiceOfflineAsrCard', () => {
     ['offline recognition is off', { modelState: 'ready' as const }, false],
   ])('hides the option when %s', async (_name, status, enabled) => {
     renderCard(status, enabled);
-    if (status.supported === false) await screen.findByText('settings.voiceInput.offlineAsr.unsupported');
+    if ('supported' in status && status.supported === false) await screen.findByText('settings.voiceInput.offlineAsr.unsupported');
     else await vi.waitFor(() => expect(screen.getByRole('switch', { name: ENABLED }).hasAttribute('disabled')).toBe(false));
     expect(screen.queryByRole('switch', { name: ALWAYS_LOCAL })).toBeNull();
   });

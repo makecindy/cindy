@@ -1591,6 +1591,8 @@ export async function prewarmVoiceInputProvider(options?: {
       });
     }
   }
+  const modeAfterRefinerResolution = resolveOfflineVoiceInputMode();
+  if (modeAfterRefinerResolution === 'always' || modeAfterRefinerResolution === 'blocked') return;
   const asrLanguageHint = resolveAsrLanguageHint(sourceLanguage);
   const providerLanguageKey = `${provider}:${asrLanguageHint ?? 'auto'}`;
   const prewarmKey = `${providerLanguageKey}:refine-${refinementEnabled ? `${refinerProfile.id}:${refinerProfile.model}` : 'off'}`;
@@ -1618,6 +1620,8 @@ export async function prewarmVoiceInputProvider(options?: {
         ? prewarmVoiceInputRefiner(refinerPrewarmProfiles)
         : Promise.resolve();
       if (byokMode && profile.mode === 'realtime-websocket' && profile.realtime?.prewarmable && !disableRealtimePreconnect) {
+        const modeBeforeAsrPrewarm = resolveOfflineVoiceInputMode();
+        if (modeBeforeAsrPrewarm === 'always' || modeBeforeAsrPrewarm === 'blocked') return;
         const recognitionHints = readCurrentAsrRecognitionHints();
         if (provider === 'custom-realtime-asr') {
           const customAsr = readActiveVoiceInputModelSelection('custom-asr-prewarm').customAsr;
@@ -1633,7 +1637,8 @@ export async function prewarmVoiceInputProvider(options?: {
           }
         } else if (profile.auth === 'codex') {
           const token = await desktopCodexAuthAdapter.getAccessToken();
-          if (token) {
+          const modeAfterToken = resolveOfflineVoiceInputMode();
+          if (token && modeAfterToken !== 'always' && modeAfterToken !== 'blocked') {
             await prewarmRealtimeAsrWebSocketSession(buildRealtimeAsrProviderOptions(
               profile,
               asrLanguageHint,
@@ -2782,23 +2787,15 @@ export function registerVoiceInputIpc(): void {
       };
     }
     const modeAfterProviderResolution = resolveOfflineVoiceInputMode();
-    if (modeAfterProviderResolution !== initialOfflineMode) {
+    if (modeAfterProviderResolution === 'blocked') {
       discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed_during_start');
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
-      return modeAfterProviderResolution === 'blocked'
-        ? { ok: false, error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE }
-        : invalidStart;
+      return { ok: false, error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE };
     }
     const useCindyVoiceService = !isVoiceInputByokMode();
-    const offlineMode = resolveOfflineVoiceInputMode();
-    if (offlineMode === 'blocked') {
-      discardManagedVoiceInputPressPrewarm('local_model_unavailable');
-      unregisterActiveInlineVoiceInputWebContents(event.sender.id);
-      return {
-        ok: false,
-        error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE,
-      };
-    }
+    const offlineMode = initialOfflineMode === 'always' || modeAfterProviderResolution === 'always'
+      ? 'always'
+      : modeAfterProviderResolution;
     const alwaysLocal = offlineMode === 'always';
     const shouldRefine = payload?.refinementEnabled !== false && !(alwaysLocal && useCindyVoiceService);
     const [
@@ -2818,10 +2815,16 @@ export function registerVoiceInputIpc(): void {
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
       return invalidStart;
     }
-    if (resolveOfflineVoiceInputMode() !== offlineMode) {
+    const modeAfterProviderResolution = resolveOfflineVoiceInputMode();
+    if (modeAfterProviderResolution === 'blocked') {
       discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed_during_provider_resolution');
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
-      return invalidStart;
+      return { ok: false, error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE };
+    }
+    if (modeAfterProviderResolution === 'always' && offlineMode !== 'always') {
+      discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed_during_provider_resolution');
+      unregisterActiveInlineVoiceInputWebContents(event.sender.id);
+      return { ok: false, error: 'Voice input mode changed while starting.' };
     }
     const primaryRefinerProfile = refinerChainProfiles[0] ?? null;
     const primaryRefinerReadiness = refinerReadinessList[0] ?? null;
