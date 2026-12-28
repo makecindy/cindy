@@ -730,7 +730,13 @@ interface QueuedReplayBatch {
   followers: AgentInputQueuedMessage[];
 }
 
+interface QuotaTailResume {
+  waitId: string;
+  isCurrent: () => boolean;
+}
+
 interface ActiveTurn {
+  quotaTailResume?: QuotaTailResume;
   latestSteeringClientId?: string;
   replyInputClientIds?: string[];
   item: AgentInputQueuedMessage | null;
@@ -854,6 +860,7 @@ interface SessionInputState {
     resumeAt: number | null;
     token: number;
     recovery: NonNullable<AgentInputRecovery>;
+    tailPause?: { generation: number; resume: QuotaTailResume };
   } | null;
   networkRecoveryWait: {
     sleepHeld?: boolean;
@@ -1560,6 +1567,8 @@ export class AgentInputCoordinator {
   private readonly orcaBatchDispatch = new WeakMap<AgentInputQueuedMessage, 'preparing' | 'unconfirmed'>();
   private readonly restoredUnconfirmedBatch = new WeakSet<AgentInputQueuedMessage>();
   private readonly restoredQueueItems = new WeakSet<AgentInputQueuedMessage>();
+  private readonly quotaPausedLiveTailWaitIds = new WeakMap<AgentInputQueuedMessage, string>();
+  private readonly quotaTailResumes = new WeakMap<AgentInputQueuedMessage, QuotaTailResume>();
   private readonly queuedRemoteCompatRefusals = new WeakSet<AgentInputQueuedMessage>();
   private readonly manualUiInputs = new WeakMap<AgentInputQueuedMessage, 'local' | 'device-link'>();
   private readonly priorityInputs = new WeakSet<AgentInputQueuedMessage>();
@@ -2477,7 +2486,7 @@ export class AgentInputCoordinator {
     return true;
   }
 
-  private canAutoReleaseRestorePausedQueue(state: SessionInputState): boolean {
+  private canAutoReleaseRestorePausedQueue(state: SessionInputState, resumedQuotaWaitId?: string): boolean {
     const head = this.queueDispatchHead(state) ?? state.pendingQueue[0];
     const now = this.deps.now?.() ?? Date.now();
     return Boolean(
@@ -2492,12 +2501,17 @@ export class AgentInputCoordinator {
       !state.queueAbortPending &&
       state.queueInteractionLocks.length === 0 &&
       state.pendingQueue.every(item => {
-        if (isAutomaticOriginItem(item)) return true;
+        if (isAutomaticOriginItem(item) ||
+          (resumedQuotaWaitId !== undefined && this.quotaPausedLiveTailWaitIds.get(item) === resumedQuotaWaitId)) return true;
         const acceptedAt = item.hostAcceptedAtMs;
         return typeof acceptedAt === 'number' && Number.isSafeInteger(acceptedAt) && acceptedAt > 0 &&
           acceptedAt <= now && now - acceptedAt <= RESTORED_INPUT_AUTO_RESUME_MAX_AGE_MS;
       }),
     );
+  }
+
+  private forgetQuotaPauseOrigins(state: SessionInputState): void {
+    for (const item of state.pendingQueue) this.quotaPausedLiveTailWaitIds.delete(item);
   }
 
   hasActiveTurnForRewind(sessionId: string): boolean {
@@ -2669,6 +2683,7 @@ export class AgentInputCoordinator {
     const liveQuotaSendPending = state.activeTurn?.liveQuotaSendPending === true;
     const automaticOrigin = isAutomaticOriginItem(item)
       || (liveQuotaSendPending && !!item.sourcePlugin && !isManualSchedulerContinuation(item));
+    if (!automaticOrigin && state.queuePausedByRestore) this.forgetQuotaPauseOrigins(state);
     const queuesBehindQuotaReopen = state.activeTurn?.reopenQuotaOfferCaptured === true && !isUiContinuationItem(item);
     const preservesSharedReconnect = liveQuotaSendPending && automaticOrigin;
     const uiContinuation = isUiContinuationItem(item) && !preservesSharedReconnect;
@@ -2807,6 +2822,7 @@ export class AgentInputCoordinator {
     opts?.beforeNewInput?.();
     this.deps.assertNewInputAccepted?.();
     item = stampHostAcceptedAt(item, state.clearBoundaryMs);
+    if (!isAutomaticOriginItem(item) && state.queuePausedByRestore) this.forgetQuotaPauseOrigins(state);
     this.priorityInputs.add(item);
     this.rememberEnqueuedClientId(state, item.clientId);
     this.cancelRemoteStartupLease(state, { clearProjection: true });
@@ -3929,6 +3945,7 @@ export class AgentInputCoordinator {
     state.lastStopPauseQueue = Boolean(preserveQueue && opts?.pauseQueue);
     const startupAdmissionInput = this.pendingStartupAdmissionInput(state);
     if (lifecycle !== 'service-shutdown') {
+      if (opts?.pauseQueue && state.queuePausedByRestore) this.forgetQuotaPauseOrigins(state);
       this.blockAutomaticOrcaReports(state);
       if (state.activeTurn) state.activeTurn.stoppedByUser = true;
     }
@@ -4285,7 +4302,9 @@ export class AgentInputCoordinator {
       confirmedRecoveryClientId?: string;
       expectedQueueHeadClientId?: string;
       expectedSwitchRevision?: number;
-      usageLimitWait?: { token: number; info: AutoResumeInfo; recoveryOwner: 'quota-reset' | 'provider-group' };
+      usageLimitWait?: {
+        token: number; info: AutoResumeInfo; recoveryOwner: 'quota-reset' | 'provider-group'; tailResume?: QuotaTailResume;
+      };
       networkRecoveryWait?: { token: number; info: AutoResumeInfo; scheduledContinuation?: AgentInputQueuedMessage; remoteRun?: RemoteRunResumePin; canClaim?: () => boolean };
       forceContinuationOnly?: boolean;
       beforeRecoveryDispatch?: () => Promise<void>;
@@ -4660,8 +4679,10 @@ export class AgentInputCoordinator {
       && !getDeviceLinkInvokeContext()?.sharedTask;
     const retryRow = recovery.kind === 'queue-head'
       ? this.drainRowAtFront(sessionId, state, recovery.clientId) : undefined;
+    const quotaTailResume = usageWait?.tailResume;
     if (retryRow) {
       const head = retryRow;
+      if (quotaTailResume && state.queuePausedByRestore) this.quotaTailResumes.set(head, quotaTailResume);
       if (expectedHead !== undefined && opts?.expectedSwitchRevision !== undefined) {
         this.retrySwitchRevisions.set(head, opts.expectedSwitchRevision);
       } else {
@@ -4780,6 +4801,7 @@ export class AgentInputCoordinator {
       if (!automatic && isManualUiOrigin(item.origin)) this.manualUiInputs.set(item, retryOrigin);
       if (opts?.beforeDelivery) for (const replayItem of [item, ...replayFollowers]) bindTaskActionInput(sessionId, replayItem, opts.beforeDelivery);
       if ((usageWait || networkWait) && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
+      if (quotaTailResume && state.queuePausedByRestore) this.quotaTailResumes.set(item, quotaTailResume);
       if (retryingByokRevocation) this.byokManualRetryRecoveries.set(item, recovery);
       if (isSafetyRefusalRetry) {
         this.safetyRefusalRetryMeta.set(item, deriveSafetyRefusalRetryIds(item, recovery.item.clientId));
@@ -5186,6 +5208,8 @@ export class AgentInputCoordinator {
       const refreshWait = this.botCapabilityRefreshWaits.get(current);
       if (refreshWait) this.botCapabilityRefreshWaits.set(replacement, refreshWait);
       if (this.restoredQueueItems.has(current)) this.restoredQueueItems.add(replacement);
+      const waitId = this.quotaPausedLiveTailWaitIds.get(current);
+      if (waitId !== undefined) this.quotaPausedLiveTailWaitIds.set(replacement, waitId);
       const manualOrigin = this.manualUiInputs.get(current);
       if (manualOrigin && isManualUiOrigin(replacement.origin) && !syntheticTriggerKind(replacement.text)) {
         this.manualUiInputs.set(replacement, manualOrigin);
@@ -5340,6 +5364,7 @@ export class AgentInputCoordinator {
     const previousHead = state.pendingQueue[0];
     const previousDispatchHead = this.drainQueueHead(sessionId, state);
     state.pendingQueue = next;
+    if (state.queuePausedByRestore) this.forgetQuotaPauseOrigins(state);
     const displaced = this.reconcileDisplacedQueueHeadWaits(sessionId, state);
     if (displaced.queueHeadWait) {
       this.scheduleDrain(sessionId, 'account-wait-head-moved');
@@ -5985,7 +6010,7 @@ export class AgentInputCoordinator {
         }
         this.emit(sessionId);
         if (!takeover && !stoppedByUser && outcome === 'kept' && item) {
-          this.notifyUsageLimitedTurnError(sessionId, item, message, signals);
+          this.notifyUsageLimitedTurnError(sessionId, item, message, signals, undefined, active);
         }
         return;
       }
@@ -6127,7 +6152,10 @@ export class AgentInputCoordinator {
         !active.item.sharedTaskAuthor && !isSchedulerOriginItem(active.item)) {
       state.providerContinuationCandidate = { turn: active, sessionIdentity };
     }
-    if (active && !active.stopped && this.canAutoReleaseRestorePausedQueue(state)) {
+    const quotaTailResume = active?.quotaTailResume;
+    const resumedQuotaWaitId = active && active.generation === state.generation && isActiveTurnDispatched(active) &&
+      quotaTailResume?.isCurrent() ? quotaTailResume.waitId : undefined;
+    if (active && !active.stopped && this.canAutoReleaseRestorePausedQueue(state, resumedQuotaWaitId)) {
       state.queuePaused = false;
       state.queuePausedByRestore = false;
       log.info('released restore-paused queue after turn completed', {
@@ -7498,8 +7526,11 @@ export class AgentInputCoordinator {
     }
     state.recovery = null;
     this.invalidateAbortBoundaryForNewTurn(state);
+    const quotaTailResume = this.quotaTailResumes.get(head);
+    if (quotaTailResume) this.quotaTailResumes.delete(head);
     const active: ActiveTurn = {
       item: head,
+      ...(quotaTailResume ? { quotaTailResume } : {}),
       queueOrderAtPickup,
       skippedDeferredReport,
       ...(bypassQueuePause ? { bypassQueuePause } : {}),
@@ -9381,6 +9412,7 @@ export class AgentInputCoordinator {
     item: AgentInputQueuedMessage,
   ): void {
     this.restoreBatchRows(state, [item], active.queueOrderAtPickup);
+    if (active.quotaTailResume) this.quotaTailResumes.set(item, active.quotaTailResume);
     if (active.bypassQueuePause && this.drainRowAtFront(sessionId, state, item.clientId) === item) this.pauseBypassInputs.add(item);
   }
 
@@ -10993,6 +11025,7 @@ export class AgentInputCoordinator {
     message?: string,
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
     beforeDispatch = signals?.providerGroupUsageLimit !== undefined,
+    active?: ActiveTurn | null,
   ): void {
     const state = this.states.get(sessionId);
     if (!state || !this.willNotifyUsageLimitedTurnError(state, item, beforeDispatch)) return;
@@ -11007,7 +11040,12 @@ export class AgentInputCoordinator {
     state.usageLimitWait = {
       resumeAt: null, token, recovery: state.recovery!,
     };
-    if (isAccountUsageLimitError({ ...signals, message })) this.accountLimitRecoveries.add(state.recovery!);
+    if (isAccountUsageLimitError({ ...signals, message })) {
+      this.accountLimitRecoveries.add(state.recovery!);
+      if (active && active.item === item && active.quotaTailResume && !active.stopped && isActiveTurnDispatched(active)) {
+        state.usageLimitWait.tailPause = { generation: active.generation, resume: active.quotaTailResume };
+      }
+    }
     try {
       this.deps.onUsageLimitedTurnError!(sessionId, { ...(signals ?? {}), message }, item, token,
         ...(this.providerGroupOnlyDirectInputs.has(item) ? [true] as const : []));
@@ -11207,6 +11245,16 @@ export class AgentInputCoordinator {
       this.isDirectAcpLeadRecoveryCurrent(sessionId, state.recovery));
   }
 
+  carryQuotaTailPause(sessionId: string, token: number, waitId: string): void {
+    const state = this.states.get(sessionId);
+    const tail = state?.usageLimitWait?.tailPause;
+    if (!state?.queuePaused || !state.queuePausedByRestore || tail?.generation !== state.generation ||
+      !tail.resume.isCurrent() || !isUsageLimitWaitLive(state, token)) return;
+    for (const item of state.pendingQueue) {
+      if (this.quotaPausedLiveTailWaitIds.get(item) === tail.resume.waitId) this.quotaPausedLiveTailWaitIds.set(item, waitId);
+    }
+  }
+
   hasUsageLimitRecovery(sessionId: string, token?: number): boolean {
     const state = this.states.get(sessionId);
     return Boolean(state?.recovery && this.accountLimitRecoveries.has(state.recovery) && isUsageLimitCandidateCurrent(state, token));
@@ -11245,7 +11293,8 @@ export class AgentInputCoordinator {
   restoreUsageLimitRecovery(sessionId: string, snapshot: UsageLimitRecoverySnapshot, generation: number): number | null {
     const state = this.getState(sessionId);
     if (state.orcaReportsStopped === true || state.generation !== generation || state.activeTurn || state.recovery || state.error || this.isExecutionPaused(sessionId) ||
-      state.pendingQueue.some(item => item.clientId !== snapshot.item.clientId)) return null;
+      state.pendingQueue.some(item => item.clientId !== snapshot.item.clientId &&
+        !this.restoredQueueItems.has(item))) return null;
     const queued = snapshot.kind === 'queue-head'
       ? state.pendingQueue.find(item => item.clientId === snapshot.item.clientId) : undefined;
     const item = { ...sanitizeQueuedMessageForPersistence(queued ?? snapshot.item) };
@@ -11279,9 +11328,26 @@ export class AgentInputCoordinator {
     return token;
   }
 
-  unloadUsageLimitRecovery(sessionId: string, token: number): void {
+  unloadUsageLimitRecovery(sessionId: string, token: number, savedWaitId?: string): void {
     const state = this.states.get(sessionId);
     if (!state || !isUsageLimitCandidateCurrent(state, token)) return;
+    const recovery = state.recovery;
+    const recoveryClientId = recovery?.kind === 'queue-head'
+      ? recovery.clientId
+      : recovery?.kind === 'active-turn' ? recovery.item.clientId : undefined;
+    const preservedTail = state.pendingQueue.filter(item => item.clientId !== recoveryClientId);
+    if (preservedTail.length > 0) {
+      for (const item of preservedTail) {
+        if (savedWaitId !== undefined && !state.queuePaused && !this.restoredQueueItems.has(item)) {
+          this.quotaPausedLiveTailWaitIds.set(item, savedWaitId);
+        }
+        this.restoredQueueItems.add(item);
+      }
+      if (!(state.queuePaused && !state.queuePausedByRestore)) {
+        state.queuePaused = true;
+        state.queuePausedByRestore = true;
+      }
+    }
     state.usageLimitWait = null;
     state.networkRecoveryWait = null;
     state.recovery = null;
@@ -11688,9 +11754,10 @@ export class AgentInputCoordinator {
     sessionId: string,
     token: number,
     info: AutoResumeInfo,
+    tailResume?: QuotaTailResume,
   ): Promise<AutoRetryOutcome> {
     const { outcome } = await this.performRetryLastError(sessionId, {
-      usageLimitWait: { token, info, recoveryOwner: 'quota-reset' },
+      usageLimitWait: { token, info, recoveryOwner: 'quota-reset', tailResume },
     });
     return outcome;
   }
@@ -12258,6 +12325,8 @@ export class AgentInputCoordinator {
           active.item!,
           terminalEvent.message,
           terminalEvent.signals,
+          undefined,
+          active,
         );
       }
       return;

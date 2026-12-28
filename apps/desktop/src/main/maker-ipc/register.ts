@@ -2490,7 +2490,9 @@ export function suspendUsageLimitWaits(): void {
   usageLimitRecoverySuspended = true;
   usageLimitAutoResume.suspend();
   deferredChildTaskFailures.clearAll();
-  for (const [sessionId, pending] of savedUsageLimitWaits) agentInputCoordinatorHolder?.unloadUsageLimitRecovery(sessionId, pending.token);
+  for (const [sessionId, pending] of savedUsageLimitWaits) {
+    agentInputCoordinatorHolder?.unloadUsageLimitRecovery(sessionId, pending.token, pending.record.id);
+  }
   savedUsageLimitWaits.clear();
 }
 
@@ -2689,6 +2691,7 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
       await usageLimitRecoveryStore.take(sessionId, record.id);
       return false;
     }
+    if (!groupQuota && !accountSwitch) agentInputCoordinatorHolder.carryQuotaTailPause(sessionId, token, record.id);
     return true;
   },
   cancel: (sessionId, token) => {
@@ -2716,7 +2719,10 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
     if (scope !== activeOwnerScopeKey() || usageLimitRecoverySuspended) return 'superseded';
     savedUsageLimitWaits.delete(sessionId);
     return agentInputCoordinatorHolder
-      ? agentInputCoordinatorHolder.continueAfterUsageLimitReset(sessionId, token, info)
+      ? agentInputCoordinatorHolder.continueAfterUsageLimitReset(sessionId, token, info, {
+        waitId: saved.record.id,
+        isCurrent: () => scope === activeOwnerScopeKey() && !usageLimitRecoverySuspended,
+      })
       : 'superseded';
   },
   log: (message, fields) => log.info(message, fields),

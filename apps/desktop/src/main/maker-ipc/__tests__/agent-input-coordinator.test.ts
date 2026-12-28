@@ -61,8 +61,13 @@ import { FORWARDED_REQUEST_RECEIPT } from '../../../shared/forwardedRequest.js';
 import { captureAgentRequest } from '../forwardedRequest.js';
 import { BOT_GROUP_CLIENT_ID } from '../../../shared/botGroupChat.js';
 import { authorizeGroupTool, registerGroupToolAuthority } from '../botGroupToolAuthorization.js';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import { resolve } from 'node:path';
+import * as usageLimitAutoResumeExports from '../usageLimitAutoResume.js';
+import { createUsageLimitRecoveryStore } from '../usageLimitRecoveryStore.js';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { AcpConnectionClosedError, AppServerResponseError, AgentStartupCleanupPendingError, AgentStartupStoppedError, ASYNC_QUESTION_ANSWER, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, appendAutoReviewUserIntent } from '@cindy/maker-core';
 import { REPLY_QUOTE_SOURCE_CONTENT } from '../chatReplyQuoteNote';
@@ -26216,6 +26221,719 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
 });
 
 describe('usage-limit wait (ordinary tasks)', () => {
+  const savedQuotaRouteBindings = Object.fromEntries(Object.entries(usageLimitAutoResumeExports)
+    .filter(([key]) => key === 'usageLimitSavedRoute' || key === 'isUsageLimitWaitRowCurrent'));
+
+  function createSavedQuotaRegister(
+    h: ReturnType<typeof createHarness>,
+    store: ReturnType<typeof createUsageLimitRecoveryStore>,
+    row: { status: string; agentKind: string; userSendAt: number; clearedAt?: number },
+    scopeKey: () => string,
+    restoreImpl?: (sessionId: string, token: number, resumeAt: number) => boolean,
+  ) {
+    const log = { info: vi.fn(), warn: vi.fn() };
+    const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
+    const section = (from: string, to: string) => {
+      const start = source.indexOf(from);
+      const end = source.indexOf(to, start);
+      if (start < 0 || end < 0) throw new Error('Missing quota recovery functions');
+      return source.slice(start, end).replace(/^export /gm, '');
+    };
+    const code = section('const savedUsageLimitWaits =', 'export async function flushUsageLimitWaits') +
+      section('async function restoreSavedUsageLimitWait(', 'let activeStartupQueuedInputResumeRunner:') +
+      '\nconst quotaCallbacks = ({\n' +
+      section('  saveWait: async (sessionId, token, resumeAt', '\n  log: (message, fields)') + '\n});';
+    const resume = vi.fn(restoreImpl
+      ?? ((id: string, token: number, at: number) => h.coordinator.armUsageLimitWait(id, token, at)));
+    const ports = {
+      agentInputCoordinatorHolder: h.coordinator, usageLimitRecoveryStore: store, log,
+      ...savedQuotaRouteBindings, randomUUID,
+      pendingSchedulerAutoResumeRunBySession: new Map(), schedulerAutoResumeFailureListeners: new Map(),
+      schedulerAutoResumeRunKey: () => 'ordinary-task',
+      usageLimitAutoResume: { suspend: vi.fn(), restore: resume }, app: { isPackaged: true },
+      getSessionRowSnapshot: async () => row, activeOwnerScopeKey: scopeKey,
+      isUsageLimitAutoResumeEligible: async () => true, parseGeminiInputRateLimit: () => null,
+      deferredChildTaskFailures: { clearAll: vi.fn() }, settleTerminalChildTaskFailure: vi.fn(),
+    };
+    const api = new Function(...Object.keys(ports), transpileModule(code, {
+      compilerOptions: { target: ScriptTarget.ES2022 },
+    }).outputText + '\nreturn {restoreUsageLimitWaits, suspendUsageLimitWaits, restoreSavedUsageLimitWait, usageLimitSavedRoute, ...quotaCallbacks}')
+      (...Object.values(ports)) as {
+        restoreUsageLimitWaits: () => Promise<void>;
+        suspendUsageLimitWaits: () => void;
+        restoreSavedUsageLimitWait: (sessionId: string) => Promise<void>;
+        usageLimitSavedRoute: (snapshot: typeof row) => string;
+        saveWait: (sessionId: string, token: number, resumeAt: number, attempts: number) => Promise<boolean>;
+        continueSession: (sessionId: string, token: number, info: typeof INFO) => Promise<string>;
+      };
+    return { api, resume, log };
+  }
+
+  function savedQuotaRecord(sid: string, kind: 'active-turn' | 'queue-head', route: string, savedAt: number) {
+    return {
+      kind, item: makeItem('limited', 'original'), error: 'weekly limit', id: 'wait', sessionId: sid,
+      resumeAt: savedAt + 60_000, savedAt, attempts: 1, route,
+    };
+  }
+
+  it.each(['active-turn', 'queue-head'] as const)('keeps a saved quota wait across logout and login with %s', async kind => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const { createUsageLimitRecoveryStore } = await import('../usageLimitRecoveryStore.js');
+    const dir = fs.mkdtempSync(resolve(os.tmpdir(), 'quota-wait-'));
+    const sid = 'same-owner';
+    const h = createHarness();
+    const log = {info: vi.fn(), warn: vi.fn()};
+    const opts = {log, filePath: () => resolve(dir, 'waits.json'), scopeKey: () => 'owner'};
+    const store = createUsageLimitRecoveryStore(opts);
+    const row = {status: 'active', agentKind: 'codex', userSendAt: Date.now()-1000};
+    const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
+    const part = (a: string, b: string) => {
+      const start = source.indexOf(a);
+      const end = source.indexOf(b, start);
+      if (start < 0 || end < 0) throw Error('register source changed');
+      return source.slice(start, end).replace(/^export /gm, '');
+    };
+    const code = part('const savedUsageLimitWaits =', 'export async function flushUsageLimitWaits') +
+      part('async function restoreSavedUsageLimitWait(', 'let activeStartupQueuedInputResumeRunner:');
+    const resume = vi.fn((id: string, token: number, at: number) => h.coordinator.armUsageLimitWait(id, token, at));
+    const deps = { agentInputCoordinatorHolder: h.coordinator, usageLimitRecoveryStore: store,
+      ...savedQuotaRouteBindings,
+      usageLimitAutoResume: {suspend: vi.fn(), restore: resume}, app: {isPackaged: true},
+      getSessionRowSnapshot: async () => row, activeOwnerScopeKey: opts.scopeKey, log,
+      isUsageLimitAutoResumeEligible: async () => true, parseGeminiInputRateLimit: () => null,
+      deferredChildTaskFailures: {clearAll: vi.fn()} };
+    const api = new Function(...Object.keys(deps), transpileModule(code, {
+      compilerOptions:{target: ScriptTarget.ES2022}
+    }).outputText + '\nreturn {restoreUsageLimitWaits, suspendUsageLimitWaits, restoreSavedUsageLimitWait, usageLimitSavedRoute}')
+      (...Object.values(deps));
+    try {
+      const record = {kind, item: makeItem('quota-input', 'original'), error:'weekly limit',
+        id:'wait', sessionId:sid, resumeAt:Date.now()+60000, savedAt:Date.now(), attempts:1,
+        route:api.usageLimitSavedRoute(row)};
+      expect(await store.save(record)).toBe(true);
+      h.setLoadQueueSnapshot(async () => {
+        await api.restoreSavedUsageLimitWait(sid);
+        return [makeItem('tail', 'later', {hostAcceptedAtMs:row.userSendAt})];
+      });
+      await api.restoreUsageLimitWaits();
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+      api.suspendUsageLimitWaits();
+      await store.flush();
+      expect(createUsageLimitRecoveryStore(opts).readAll()).toHaveLength(1);
+      expect(h.coordinator.getProjection(sid).recovery).toBeNull();
+      await api.restoreUsageLimitWaits();
+      await store.flush();
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(i => i.clientId)).toContain('tail');
+      expect.soft(createUsageLimitRecoveryStore(opts).readAll().map(i => i.id)).toEqual(['wait']);
+      expect.soft(resume).toHaveBeenCalledTimes(2);
+      expect.soft(h.coordinator.getProjection(sid).recovery).not.toBeNull();
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+    } finally {
+      await store.flush();
+      fs.rmSync(dir, {recursive:true, force:true});
+    }
+  });
+  it.each(['active-turn', 'queue-head', 'different owner', 'new message', 'cleared'] as const)(
+    'revalidates a saved quota wait with a restored tail on login: %s', async scenario => {
+      const fs = await import('node:fs');
+      const { tmpdir } = await import('node:os');
+      const { createUsageLimitRecoveryStore } = await import('../usageLimitRecoveryStore.js');
+      const dir = fs.mkdtempSync(resolve(tmpdir(), 'quota-wait-'));
+      const sid = 'paused-task';
+      const h = createHarness();
+      h.setHasAssistantProgressAfter(async () => false);
+      const log = { info: vi.fn(), warn: vi.fn() };
+      let owner = 'first';
+      const options = { log, filePath: () => resolve(dir, owner + '.json'), scopeKey: () => owner };
+      const store = createUsageLimitRecoveryStore(options);
+      const row = { status: 'active', agentKind: 'codex', userSendAt: Date.now() - 1000, clearedAt: 0 };
+      const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
+      const section = (from: string, to: string) => {
+        const start = source.indexOf(from);
+        const end = source.indexOf(to, start);
+        if (start < 0 || end < 0) throw new Error('Missing quota recovery functions');
+        return source.slice(start, end).replace(/^export /gm, '');
+      };
+      const code = section('const savedUsageLimitWaits =', 'export async function flushUsageLimitWaits') +
+        section('async function restoreSavedUsageLimitWait(', 'let activeStartupQueuedInputResumeRunner:');
+      const restore = vi.fn((id: string, token: number, at: number) => h.coordinator.armUsageLimitWait(id, token, at));
+      const ports = {
+        agentInputCoordinatorHolder: h.coordinator, usageLimitRecoveryStore: store, log,
+        ...savedQuotaRouteBindings,
+        usageLimitAutoResume: { suspend: vi.fn(), restore }, app: { isPackaged: true },
+        getSessionRowSnapshot: async () => row, activeOwnerScopeKey: options.scopeKey,
+        isUsageLimitAutoResumeEligible: async () => true, parseGeminiInputRateLimit: () => null,
+        deferredChildTaskFailures: { clearAll: vi.fn() },
+      };
+      const api = new Function(...Object.keys(ports), transpileModule(code, {
+        compilerOptions: { target: ScriptTarget.ES2022 },
+      }).outputText + '\nreturn {restoreUsageLimitWaits, suspendUsageLimitWaits, restoreSavedUsageLimitWait, usageLimitSavedRoute}')
+        (...Object.values(ports));
+      try {
+        const savedAt = Date.now();
+        expect(await store.save({
+          kind: scenario === 'queue-head' ? 'queue-head' : 'active-turn',
+          item: makeItem('limited', 'original'), error: 'weekly limit', id: 'wait', sessionId: sid,
+          resumeAt: savedAt + 60_000, savedAt, attempts: 1, route: api.usageLimitSavedRoute(row),
+        })).toBe(true);
+        h.setLoadQueueSnapshot(async () => {
+          await api.restoreSavedUsageLimitWait(sid);
+          return ['next', 'last'].map(id => makeItem(id, id, { hostAcceptedAtMs: row.userSendAt }));
+        });
+        await api.restoreUsageLimitWaits();
+        expect(restore).toHaveBeenCalledOnce();
+        expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+        api.suspendUsageLimitWaits();
+        await store.flush();
+        expect(h.coordinator.getProjection(sid).recovery).toBeNull();
+        expect(createUsageLimitRecoveryStore(options).readAll()).toHaveLength(1);
+        if (scenario === 'different owner') owner = 'second';
+        if (scenario === 'cleared') {
+          h.coordinator.clearSession(sid);
+          row.clearedAt = savedAt + 1;
+        }
+        if (scenario === 'new message') {
+          h.setRunning(true);
+          h.coordinator.enqueue(sid, makeItem('new', 'another request'));
+        }
+        await api.restoreUsageLimitWaits();
+        await store.flush();
+        expect(h.sendToAgent).not.toHaveBeenCalled();
+        if (scenario === 'different owner' || scenario === 'new message' || scenario === 'cleared') {
+          expect(restore).toHaveBeenCalledOnce();
+          expect(h.coordinator.getProjection(sid).recovery).toBeNull();
+          expect(store.readAll()).toHaveLength(0);
+          if (scenario === 'different owner') {
+            owner = 'first';
+            expect(createUsageLimitRecoveryStore(options).readAll()).toHaveLength(1);
+          }
+          return;
+        }
+        expect(createUsageLimitRecoveryStore(options).readAll().map(wait => wait.id)).toEqual(['wait']);
+        await api.restoreUsageLimitWaits();
+        expect(restore).toHaveBeenCalledTimes(2);
+        const token = restore.mock.calls[1]![1];
+        expect(await h.coordinator.continueAfterUsageLimitReset(sid, token, INFO)).toBe('resumed');
+        await flush();
+        expect(h.sendToAgent).toHaveBeenCalledOnce();
+        for (const content of ['original', 'next', 'last']) {
+          expect(h.sendToAgent.mock.calls.at(-1)![1]).toMatchObject({ content });
+          h.setRunning(false);
+          h.coordinator.onTurnEvent(sid, 'done');
+          await flush();
+        }
+        expect(h.sendToAgent).toHaveBeenCalledTimes(3);
+        expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+      } finally {
+        await store.flush();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('rejects a saved quota wait from an earlier generation even when the tail was restored', async () => {
+    const h = createHarness();
+    const sid = 'stale-task';
+    h.setLoadQueueSnapshot(async () => [makeItem('tail', 'later', { hostAcceptedAtMs: Date.now() })]);
+    await h.coordinator.ensureQueueRestored(sid);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+    const snapshot = { kind: 'active-turn' as const, item: makeItem('limited', 'original'), error: 'weekly limit' };
+    expect(h.coordinator.restoreUsageLimitRecovery(sid, snapshot, h.coordinator.getGeneration(sid) - 1)).toBeNull();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
+
+  it.each(['active-turn', 'queue-head'] as const)('keeps a live queued tail after logout unloads and restores a %s quota wait', async kind => {
+    const h = createHarness();
+    const sid = `live-quota-tail-${kind}`;
+    let rejectSend: (error: unknown) => void = () => {};
+    if (kind === 'queue-head') {
+      h.sendToAgent.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSend = reject; }));
+    }
+    h.coordinator.enqueue(sid, makeItem('limited', 'original work'));
+    await flush();
+    h.coordinator.enqueue(sid, makeItem('tail', 'later work'));
+    await flush();
+    if (kind === 'active-turn') {
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', 'weekly limit', LIMIT_SIGNALS);
+    } else {
+      rejectSend(new ProviderGroupUsageLimitError({ resetAtMs: 9_000_000 }));
+      await flush();
+    }
+    const token = h.onUsageLimitedTurnError.mock.calls.at(-1)?.[3] as number;
+    expect(token).toBeTypeOf('number');
+    const snapshot = h.coordinator.snapshotUsageLimitRecovery(sid, token);
+    expect(snapshot?.kind).toBe(kind);
+    h.coordinator.unloadUsageLimitRecovery(sid, token);
+    expect(h.coordinator.getProjection(sid).recovery).toBeNull();
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+    const restored = h.coordinator.restoreUsageLimitRecovery(sid, snapshot!, h.coordinator.getGeneration(sid));
+    expect(restored).not.toBeNull();
+    expect(h.coordinator.armUsageLimitWait(sid, restored!, 9_000_000)).toBe(true);
+    expect(await h.coordinator.continueAfterUsageLimitReset(sid, restored!, INFO)).toBe('resumed');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(3);
+    expect(h.sendToAgent.mock.calls[2]![1]).toMatchObject({ content: 'later work' });
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
+
+  it.each([
+    { kind: 'active-turn', minutes: 30, transition: 'resume' },
+    { kind: 'active-turn', minutes: 120, transition: 'resume' },
+    { kind: 'queue-head', minutes: 30, transition: 'resume' },
+    { kind: 'queue-head', minutes: 120, transition: 'resume' },
+    { kind: 'active-turn', minutes: 120, transition: 'second login' },
+    { kind: 'active-turn', minutes: 120, transition: 'manual pause' },
+    { kind: 'active-turn', minutes: 120, transition: 'switch before resume' },
+    { kind: 'active-turn', minutes: 120, transition: 'switch after resume' },
+    { kind: 'active-turn', minutes: 120, transition: 'restart' },
+    { kind: 'active-turn', minutes: 120, transition: 'failed retry' },
+    { kind: 'active-turn', minutes: 120, transition: 'second quota', autoResumes: 2 },
+    { kind: 'active-turn', minutes: 120, transition: 'third quota', autoResumes: 3 },
+    { kind: 'queue-head', minutes: 120, transition: 'third quota', autoResumes: 3 },
+    { kind: 'active-turn', minutes: 120, transition: 'quota exhausted', autoResumes: 3 },
+    { kind: 'active-turn', minutes: 120, transition: 'quota after reorder', autoResumes: 2 },
+    { kind: 'active-turn', minutes: 120, transition: 'quota after new input', autoResumes: 2 },
+    { kind: 'active-turn', minutes: 120, transition: 'quota after second login', autoResumes: 2 },
+    { kind: 'queue-head', minutes: 120, transition: 'temporarily busy' },
+  ])('handles a live logout tail after $minutes minutes with $kind and $transition', async ({ kind, minutes, transition, autoResumes = 0 }) => {
+    const dir = fs.mkdtempSync(resolve(os.tmpdir(), 'quota-live-tail-'));
+    const sid = 'quota-live-tail';
+    let now = Date.now();
+    let owner = 'owner-a:1';
+    const scopeKey = () => owner;
+    const row = { status: 'active', agentKind: 'codex', userSendAt: now - 1000 };
+    const options = {
+      log: { info: vi.fn(), warn: vi.fn() }, scopeKey,
+      filePath: () => resolve(dir, owner.split(':')[0] + '.json'),
+    };
+    const store = createUsageLimitRecoveryStore(options);
+    const retryAt = now + minutes * 60_000;
+    let h = createHarness({ now: () => now });
+    let { api, resume } = createSavedQuotaRegister(h, store, row, scopeKey);
+    try {
+      await h.coordinator.ensureQueueRestored(sid);
+      let rejectSend: (error: unknown) => void = () => {};
+      if (kind === 'queue-head') {
+        h.sendToAgent.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSend = reject; }));
+      }
+
+      const contents = () => h.sendToAgent.mock.calls.map(([, message]) =>
+        typeof message === 'string' ? message : message?.content);
+      const completeTurn = async (type: 'done' | 'error' = 'done') => {
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, type, type === 'error' ? 'retry failed' : undefined);
+        await flush();
+      };
+      const liveTail = ['second', 'third'];
+      h.coordinator.enqueue(sid, makeItem('limited', 'first'));
+      await flush();
+      for (const text of liveTail) h.coordinator.enqueue(sid, makeItem(text, text));
+      await flush();
+      expect(contents()).toEqual(['first']);
+      if (kind === 'queue-head') {
+        rejectSend(new ProviderGroupUsageLimitError({ resetAtMs: retryAt }));
+        await flush();
+      } else {
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, 'error', 'weekly limit', { sdkError: 'rate_limit', usageResetAt: retryAt });
+      }
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.snapshotUsageLimitRecovery(sid, token)).toMatchObject({ kind });
+      expect(h.coordinator.armUsageLimitWait(sid, token, retryAt)).toBe(true);
+      expect(await api.saveWait(sid, token, retryAt, autoResumes ? 0 : 1)).toBe(true);
+      api.suspendUsageLimitWaits();
+      await store.flush();
+      expect(h.coordinator.getProjection(sid)).toMatchObject({ queuePaused: true, recovery: null });
+
+      now = retryAt;
+      owner = transition === 'switch before resume' ? 'owner-b:2' : 'owner-a:2';
+      const restarted = transition === 'restart';
+      if (restarted) {
+        const [, items, orcaReportsStopped, queuePausedByUser] = h.persistQueueSnapshot.mock.calls.at(-1)!;
+        h = createHarness({ now: () => now });
+        h.setLoadQueueSnapshot(async () => ({
+          items: JSON.parse(JSON.stringify(items)), orcaReportsStopped: Boolean(orcaReportsStopped),
+          queuePausedByUser: Boolean(queuePausedByUser),
+        }));
+        ({ api, resume } = createSavedQuotaRegister(h, store, row, scopeKey));
+      }
+
+      await api.restoreUsageLimitWaits();
+      if (transition === 'switch before resume') {
+        expect(resume).not.toHaveBeenCalled();
+        expect(contents()).toEqual(['first']);
+      } else {
+        expect(resume).toHaveBeenCalledOnce();
+        if (transition === 'second login') {
+          api.suspendUsageLimitWaits();
+          await store.flush();
+          owner = 'owner-a:3';
+          await api.restoreUsageLimitWaits();
+          expect(resume).toHaveBeenCalledTimes(2);
+        }
+        const resumedToken = resume.mock.calls.at(-1)![1];
+        if (autoResumes) {
+          let timer: { fire: () => void; due: number } | undefined;
+          let fired = Promise.withResolvers<{ attempt: number; outcome: string }>();
+          const log = vi.fn();
+          const automatic = new usageLimitAutoResumeExports.UsageLimitAutoResume({
+            now: () => now, random: () => 0,
+            setTimer: (fire, delay) => (timer = { fire, due: now + delay }),
+            clearTimer: (handle) => { if (timer === handle) timer = undefined; },
+            isEligible: async () => true, resolveResetAt: async (_id, signals) => signals.usageResetAt ?? null,
+            arm: (id, t, at) => h.coordinator.armUsageLimitWait(id, t, at),
+            isCurrent: (id, t) => h.coordinator.isUsageLimitWaitCurrent(id, t),
+            saveWait: api.saveWait, cancel: (id, t) => { h.coordinator.cancelUsageLimitWait(id, t); }, log,
+            continueSession: async (id, t, info) => {
+              const outcome = await api.continueSession(id, t, info as typeof INFO);
+              fired.resolve({ attempt: info.attempt, outcome });
+              return outcome as usageLimitAutoResumeExports.UsageLimitContinueOutcome;
+            },
+          });
+          let saved = store.readAll()[0]!;
+          let currentToken = resumedToken;
+          expect(automatic.restore(sid, currentToken, saved.resumeAt, saved.attempts)).toBe(true);
+          const sent = ['first'];
+          const exhausted = transition === 'quota exhausted';
+          for (let attempt = 1; attempt <= autoResumes; attempt++) {
+            const scheduled = timer!;
+            expect(scheduled?.fire).toBeTypeOf('function');
+            timer = undefined;
+            now = scheduled.due;
+            scheduled.fire();
+            expect(await fired.promise).toEqual({ attempt, outcome: 'resumed' });
+            fired = Promise.withResolvers();
+            await flush();
+            sent.push('first');
+            expect(contents()).toEqual(sent);
+
+            if (attempt === autoResumes && !exhausted) break;
+            if (transition === 'quota after new input') {
+              const wallTime = vi.spyOn(Date, 'now').mockReturnValue(now);
+              try {
+                h.coordinator.enqueue(sid, makeItem('new', 'new'));
+              } finally {
+                wallTime.mockRestore();
+              }
+              await flush();
+              const queued = h.persistQueueSnapshot.mock.calls.at(-1)?.[1].find(item => item.clientId === 'new');
+              expect(queued?.hostAcceptedAtMs).toBe(now);
+              expect(contents()).toEqual(sent);
+            }
+            h.setRunning(false);
+            h.coordinator.onTurnEvent(sid, 'error', 'weekly limit again', {
+              sdkError: 'rate_limit', usageResetAt: now + 5 * 60_000,
+            });
+            await flush();
+            const [nextSid, signals, , nextToken] = h.onUsageLimitedTurnError.mock.calls.at(-1)!;
+            expect(nextSid).toBe(sid);
+            expect(nextToken).not.toBe(currentToken);
+            expect(h.coordinator.snapshotUsageLimitRecovery(sid, nextToken)).toMatchObject({ kind: 'active-turn' });
+            const armed = await automatic.onTurnError(sid, signals, nextToken);
+            if (exhausted && attempt === autoResumes) {
+              expect(armed).toBe(false);
+              expect(timer).toBeUndefined();
+              expect(log).toHaveBeenCalledWith('usage-limit auto-resume exhausted', { sessionId: sid, used: 3 });
+              const paused = h.coordinator.getProjection(sid);
+              expect(paused.queuePaused).toBe(true);
+              expect(paused.pendingQueue.map(item => item.clientId)).toEqual(liveTail);
+              expect(contents()).toEqual(sent);
+              h.coordinator.resume(sid);
+              expect(await h.coordinator.retryLastErrorWithOutcome(sid)).toMatchObject({ outcome: 'resumed' });
+              await flush();
+              sent.push('first');
+              expect(contents()).toEqual(sent);
+              break;
+            }
+            expect(armed).toBe(true);
+            const nextWait = store.readAll()[0]!;
+            expect(nextWait.id).not.toBe(saved.id);
+            expect(nextWait.attempts).toBe(attempt);
+            saved = nextWait;
+            currentToken = nextToken;
+            if (transition === 'quota after reorder') h.coordinator.move(sid, 'third', 0);
+            if (transition === 'quota after second login') {
+              automatic.suspend();
+              api.suspendUsageLimitWaits();
+              await store.flush();
+              owner = 'owner-a:3';
+              await api.restoreUsageLimitWaits();
+              expect(resume).toHaveBeenCalledTimes(2);
+              currentToken = resume.mock.calls.at(-1)![1];
+              expect(currentToken).not.toBe(nextToken);
+              expect(automatic.restore(sid, currentToken, saved.resumeAt, saved.attempts)).toBe(true);
+            }
+          }
+          await completeTurn();
+          const projection = h.coordinator.getProjection(sid);
+          if (transition === 'quota after reorder' || transition === 'quota after new input') {
+            expect(contents()).toEqual(sent);
+            expect(projection.queuePaused).toBe(true);
+            expect(projection.pendingQueue.map(item => item.clientId))
+              .toEqual(transition === 'quota after reorder' ? ['third', 'second'] : ['second', 'third', 'new']);
+            return;
+          }
+          expect({ sent: contents(), pending: projection.pendingQueue.map(item => item.clientId), paused: projection.queuePaused })
+            .toEqual({ sent: [...sent, 'second'], pending: ['third'], paused: false });
+          await completeTurn();
+          expect(contents()).toEqual([...sent, 'second', 'third']);
+          await completeTurn();
+          expect(contents()).toEqual([...sent, 'second', 'third']);
+          expect(h.coordinator.getProjection(sid)).toMatchObject({ queuePaused: false, pendingQueue: [] });
+          return;
+        }
+        if (transition === 'temporarily busy') {
+          h.sendToAgent.mockImplementationOnce(async () => {
+            vi.useFakeTimers();
+            h.setRunning(true);
+            throw sessionRunningError();
+          });
+        }
+        expect(await api.continueSession(sid, resumedToken, INFO)).toBe('resumed');
+        await flush();
+        let retried = restarted ? ['first'] : ['first', 'first'];
+        if (transition === 'temporarily busy') {
+          expect(contents()).toEqual(retried);
+          expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+          h.setRunning(false);
+          await vi.advanceTimersByTimeAsync(300);
+          await flush();
+          retried = [...retried, 'first'];
+        }
+        expect(contents()).toEqual(retried);
+        if (transition === 'manual pause') {
+          h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+          await flush();
+        }
+        if (transition === 'switch after resume') owner = 'owner-b:3';
+        await completeTurn(transition === 'failed retry' ? 'error' : 'done');
+        if (transition === 'resume' || transition === 'second login' || transition === 'temporarily busy') {
+          for (const text of liveTail) {
+            expect(contents().at(-1)).toBe(text);
+            await completeTurn();
+          }
+          expect(contents()).toEqual([...retried, ...liveTail]);
+          expect(h.coordinator.getProjection(sid)).toMatchObject({ queuePaused: false, pendingQueue: [] });
+          return;
+        }
+        expect(contents()).toEqual(retried);
+      }
+      const projection = h.coordinator.getProjection(sid);
+      expect(projection.queuePaused).toBe(true);
+      expect(projection.pendingQueue.map(item => item.clientId)).toEqual(liveTail);
+    } finally {
+      if (transition === 'temporarily busy') vi.useRealTimers();
+      await store.flush();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['active-turn', 'queue-head'] as const)('continues the queue manually after login when the wait timer is not restored: %s', async kind => {
+    const dir = fs.mkdtempSync(resolve(os.tmpdir(), 'quota-wait-'));
+    const sid = 'manual-continue';
+    const h = createHarness();
+    const row = { status: 'active', agentKind: 'codex', userSendAt: Date.now() - 1000, clearedAt: 0 };
+    const options = { log: { info: vi.fn(), warn: vi.fn() }, filePath: () => resolve(dir, 'waits.json'), scopeKey: () => 'owner' };
+    const store = createUsageLimitRecoveryStore(options);
+    const { api, resume } = createSavedQuotaRegister(h, store, row, options.scopeKey, () => false);
+    try {
+      const savedAt = Date.now();
+      expect(await store.save(savedQuotaRecord(sid, kind, api.usageLimitSavedRoute(row), savedAt))).toBe(true);
+      h.setLoadQueueSnapshot(async () => {
+        await api.restoreSavedUsageLimitWait(sid);
+        return [makeItem('tail', 'later', { hostAcceptedAtMs: row.userSendAt })];
+      });
+      await api.restoreUsageLimitWaits();
+      expect(resume).toHaveBeenCalledOnce();
+      expect(h.coordinator.getProjection(sid).recovery).not.toBeNull();
+      expect(h.coordinator.hasUsageLimitRecovery(sid)).toBe(false);
+      h.coordinator.resume(sid);
+      if (kind === 'active-turn') expect(await h.coordinator.retryLastErrorWithOutcome(sid)).toMatchObject({ outcome: 'resumed' });
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      expect(h.sendToAgent.mock.calls[0]![1]).toMatchObject({ content: 'original' });
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.sendToAgent.mock.calls[1]![1]).toMatchObject({ content: 'later' });
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    } finally {
+      await store.flush();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['active-turn', 'queue-head'] as const)('cancels the wait when new input arrives after logout without losing old or new messages: %s', async kind => {
+    const dir = fs.mkdtempSync(resolve(os.tmpdir(), 'quota-wait-'));
+    const sid = 'new-input';
+    const h = createHarness();
+    const row = { status: 'active', agentKind: 'codex', userSendAt: Date.now() - 1000, clearedAt: 0 };
+    const options = { log: { info: vi.fn(), warn: vi.fn() }, filePath: () => resolve(dir, 'waits.json'), scopeKey: () => 'owner' };
+    const store = createUsageLimitRecoveryStore(options);
+    const { api, resume } = createSavedQuotaRegister(h, store, row, options.scopeKey);
+    try {
+      const savedAt = Date.now();
+      expect(await store.save(savedQuotaRecord(sid, kind, api.usageLimitSavedRoute(row), savedAt))).toBe(true);
+      h.setLoadQueueSnapshot(async () => {
+        await api.restoreSavedUsageLimitWait(sid);
+        return ['tail1', 'tail2'].map(id => makeItem(id, id, { hostAcceptedAtMs: row.userSendAt }));
+      });
+      await api.restoreUsageLimitWaits();
+      expect(resume).toHaveBeenCalledOnce();
+      api.suspendUsageLimitWaits();
+      await store.flush();
+      expect(h.coordinator.getProjection(sid).recovery).toBeNull();
+      expect(createUsageLimitRecoveryStore(options).readAll()).toHaveLength(1);
+      h.coordinator.enqueue(sid, makeItem('new', 'new request'), { resumeRestorePausedQueue: true });
+      row.userSendAt = savedAt + 1;
+      const expected = kind === 'queue-head'
+        ? ['original', 'tail1', 'tail2', 'new request']
+        : ['tail1', 'tail2', 'new request'];
+      expect(h.coordinator.getProjection(sid).queuePaused).toBe(false);
+      for (const content of expected) {
+        await flush();
+        expect(h.sendToAgent.mock.calls.at(-1)![1]).toMatchObject({ content });
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, 'done');
+      }
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(expected.length);
+      await api.restoreUsageLimitWaits();
+      await store.flush();
+      expect(createUsageLimitRecoveryStore(options).readAll()).toEqual([]);
+      expect(resume).toHaveBeenCalledOnce();
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    } finally {
+      await store.flush();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['active-turn', 'queue-head'] as const)('resumes only once in order across repeated logout and login cycles: %s', async kind => {
+    const dir = fs.mkdtempSync(resolve(os.tmpdir(), 'quota-wait-'));
+    const sid = 'repeat-login';
+    const h = createHarness();
+    const row = { status: 'active', agentKind: 'codex', userSendAt: Date.now() - 1000, clearedAt: 0 };
+    const options = { log: { info: vi.fn(), warn: vi.fn() }, filePath: () => resolve(dir, 'waits.json'), scopeKey: () => 'owner' };
+    const store = createUsageLimitRecoveryStore(options);
+    const { api, resume } = createSavedQuotaRegister(h, store, row, options.scopeKey);
+    try {
+      const savedAt = Date.now();
+      expect(await store.save(savedQuotaRecord(sid, kind, api.usageLimitSavedRoute(row), savedAt))).toBe(true);
+      h.setLoadQueueSnapshot(async () => {
+        await api.restoreSavedUsageLimitWait(sid);
+        return ['tail1', 'tail2'].map(id => makeItem(id, id, { hostAcceptedAtMs: row.userSendAt }));
+      });
+      await api.restoreUsageLimitWaits();
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(h.coordinator.getProjection(sid).recovery).not.toBeNull();
+      for (let cycle = 0; cycle < 2; cycle += 1) {
+        api.suspendUsageLimitWaits();
+        await store.flush();
+        expect(h.coordinator.getProjection(sid).recovery).toBeNull();
+        expect(createUsageLimitRecoveryStore(options).readAll()).toHaveLength(1);
+        await api.restoreUsageLimitWaits();
+        await store.flush();
+        expect(h.coordinator.getProjection(sid).recovery).not.toBeNull();
+        expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+      }
+      expect(resume).toHaveBeenCalledTimes(3);
+      const token = resume.mock.calls.at(-1)![1] as number;
+      expect(await h.coordinator.continueAfterUsageLimitReset(sid, token, INFO)).toBe('resumed');
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      expect(h.sendToAgent.mock.calls[0]![1]).toMatchObject({ content: 'original' });
+      for (const content of ['tail1', 'tail2']) {
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, 'done');
+        await flush();
+        expect(h.sendToAgent.mock.calls.at(-1)![1]).toMatchObject({ content });
+      }
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(3);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    } finally {
+      await store.flush();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['active-turn', 'queue-head'] as const)('keeps an originally user-paused queue user-paused through logout and login: %s', async kind => {
+    const dir = fs.mkdtempSync(resolve(os.tmpdir(), 'quota-wait-'));
+    const sid = 'user-paused';
+    const h = createHarness();
+    const row = { status: 'active', agentKind: 'codex', userSendAt: Date.now() - 1000, clearedAt: 0 };
+    const options = { log: { info: vi.fn(), warn: vi.fn() }, filePath: () => resolve(dir, 'waits.json'), scopeKey: () => 'owner' };
+    const store = createUsageLimitRecoveryStore(options);
+    const { api, resume } = createSavedQuotaRegister(h, store, row, options.scopeKey);
+    try {
+      const savedAt = Date.now();
+      expect(await store.save(savedQuotaRecord(sid, kind, api.usageLimitSavedRoute(row), savedAt))).toBe(true);
+      h.setLoadQueueSnapshot(async () => {
+        await api.restoreSavedUsageLimitWait(sid);
+        return {
+          items: ['tail1', 'tail2'].map(id => makeItem(id, id, { hostAcceptedAtMs: row.userSendAt })),
+          orcaReportsStopped: false,
+          queuePausedByUser: true,
+        };
+      });
+      await api.restoreUsageLimitWaits();
+      expect(resume).toHaveBeenCalledOnce();
+      expect(h.coordinator.getProjection(sid)).toMatchObject({ queuePaused: true });
+      expect(h.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+      expect(h.coordinator.getProjection(sid).recovery).not.toBeNull();
+      api.suspendUsageLimitWaits();
+      await store.flush();
+      expect(h.coordinator.getProjection(sid)).toMatchObject({ queuePaused: true });
+      expect(h.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+      expect(h.coordinator.getProjection(sid).recovery).toBeNull();
+      expect(createUsageLimitRecoveryStore(options).readAll()).toHaveLength(1);
+      await api.restoreUsageLimitWaits();
+      await store.flush();
+      expect(h.coordinator.getProjection(sid)).toMatchObject({ queuePaused: true });
+      expect(h.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+      expect(h.coordinator.getProjection(sid).recovery).not.toBeNull();
+      expect(resume).toHaveBeenCalledTimes(2);
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId))
+        .toEqual(kind === 'queue-head' ? ['limited', 'tail1', 'tail2'] : ['tail1', 'tail2']);
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      h.coordinator.cancelUsageLimitWait(sid);
+      h.coordinator.resume(sid);
+      if (kind === 'active-turn') {
+        expect(await h.coordinator.retryLastErrorWithOutcome(sid)).toMatchObject({ outcome: 'resumed' });
+      }
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      expect(h.sendToAgent.mock.calls[0]![1]).toMatchObject({ content: 'original' });
+      for (const content of ['tail1', 'tail2']) {
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, 'done');
+        await flush();
+        expect(h.sendToAgent.mock.calls.at(-1)![1]).toMatchObject({ content });
+      }
+      expect(h.sendToAgent).toHaveBeenCalledTimes(3);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    } finally {
+      await store.flush();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each(['direct', 'script', 'originless', 'cancelled', 'queued'] as const)('recovers %s session input within its original scope', async mode => {
     const sid = 'limited-task';
     const runtime = { instanceId: 'live' };
