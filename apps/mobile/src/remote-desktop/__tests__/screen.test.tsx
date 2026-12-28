@@ -9999,6 +9999,101 @@ describe("remote desktop controls", () => {
   });
 });
 
+describe("view-only remembered display recovery", () => {
+  const rememberedKey = "cindy.mobile.remote-desktop.resolution.v1.computer.display";
+  const enableDisplayCapabilities = async (extra: Record<string, unknown> = {}) => {
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "capabilities")
+        return { ...(await original(...args)), viewerDisplay: true, viewerDisplayRestore: true, resolutionRestore: true, displayModes: true, ...extra };
+      if (request.op === "displayModes")
+        return [
+          { id: "current", width: 1920, height: 1080, current: true },
+          { id: "4k", width: 3840, height: 2160, current: false },
+        ];
+      if (request.op === "control" && request.enabled) return { controlling: true };
+      return original(...args);
+    });
+  };
+
+  it("fit recovery keeps one pending measurement across view-only viewportSize", async () => {
+    await AsyncStorage.setItem(rememberedKey, JSON.stringify({ kind: "fit", width: 986, height: 1920, viewport: { width: 390, height: 760 } }));
+    await enableDisplayCapabilities();
+    await connect();
+    act(() => button("operations").click());
+    await act(async () => button("viewOnly").click());
+    fixture.message!({ nativeEvent: { data: JSON.stringify({ type: "viewportSize", epoch: "lease", width: 390, height: 760 }) } });
+    expect(requests().filter((request) => request.op === "viewerDisplay")).toHaveLength(0);
+    await act(async () => button("viewOnly").click());
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(sent().filter((message) => message.type === "measureViewport").length).toBeGreaterThan(0);
+  });
+
+  it("fixed resolution recovery waits for control after displayModes resolves in view-only", async () => {
+    await AsyncStorage.setItem(rememberedKey, JSON.stringify({ kind: "mode", modeId: "4k", width: 3840, height: 2160 }));
+    await enableDisplayCapabilities();
+    await connect();
+    act(() => button("operations").click());
+    const before = requests().filter((request) => request.op === "resolution").length;
+    await act(async () => button("viewOnly").click());
+    expect(requests().filter((request) => request.op === "resolution")).toHaveLength(before);
+    await act(async () => button("viewOnly").click());
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(requests().filter((request) => request.op === "resolution")).toHaveLength(1);
+  });
+
+  it("reading remembered display while view-only defers recovery until control returns", async () => {
+    await AsyncStorage.setItem(rememberedKey, JSON.stringify({ kind: "mode", modeId: "4k", width: 3840, height: 2160 }));
+    await enableDisplayCapabilities();
+    await connect();
+    act(() => button("operations").click());
+    const before = requests().filter((request) => request.op === "resolution").length;
+    await act(async () => button("viewOnly").click());
+    expect(requests().filter((request) => request.op === "resolution")).toHaveLength(before);
+    await act(async () => button("viewOnly").click());
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(requests().filter((request) => request.op === "resolution")).toHaveLength(1);
+  });
+
+  it("reconnects in view-only without restoring remembered resolution, then restores once", async () => {
+    await AsyncStorage.setItem(rememberedKey, JSON.stringify({ kind: "mode", modeId: "4k", width: 3840, height: 2160 }));
+    await enableDisplayCapabilities();
+    await connect();
+    act(() => button("operations").click());
+    await act(async () => button("viewOnly").click());
+    act(() => fixture.crashed!());
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    const before = requests().filter((request) => request.op === "resolution").length;
+    await connect();
+    expect(requests().filter((request) => request.op === "resolution")).toHaveLength(before);
+    await act(async () => button("viewOnly").click());
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(requests().filter((request) => request.op === "resolution")).toHaveLength(1);
+  });
+
+  it("keeps fitted display state when fitDisplay resolves after entering view-only", async () => {
+    await enableDisplayCapabilities();
+    await connect();
+    act(() => button("operations").click());
+    await act(async () => button("fitViewerDisplay").click());
+    await act(async () => button("viewOnly").click());
+    expect(button("viewOnly").getAttribute("aria-selected")).toBe("true");
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(button("viewOnly").getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("restores the original resolution after leaving a view-only session", async () => {
+    await enableDisplayCapabilities();
+    await connect();
+    act(() => button("operations").click());
+    await act(async () => button("fitViewerDisplay").click());
+    await act(async () => button("viewOnly").click());
+    act(() => button("back").click());
+    expect(requests().some((request) => request.op === "stop")).toBe(true);
+  });
+});
+
 describe("live screen controls", () => {
   const screen = {
     plugin: "_root__baguette-simulator",
