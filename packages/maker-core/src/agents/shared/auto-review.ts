@@ -1800,14 +1800,26 @@ function interpreterInlineCodePayload(tokens: string[]): string | null {
 
 const MAX_EXEC_REVIEW_DEPTH = 6;
 
+function passesShellCommand(option: string): boolean {
+  return option === '--command' || option.startsWith('--command=')
+    || (option.startsWith('-') && option.includes('c') && !option.includes('-', 1));
+}
+
+function programName(token: string): string {
+  let end = token.length;
+  while (end > 0 && (token[end - 1] === '/' || token[end - 1] === '\\')) end -= 1;
+  const start = Math.max(token.lastIndexOf('/', end - 1), token.lastIndexOf('\\', end - 1)) + 1;
+  return executableName(token.slice(start, end));
+}
+
 function runsNestedShell(tokens: readonly string[]): boolean {
-  const program = executableName(tokens[0] ?? '');
+  const program = programName(tokens[0] ?? '');
   if (SAFE_READONLY_BINS.has(program) && program !== 'find') return false;
   let readsShellOptions = false;
   for (const token of tokens) {
     if (token === '--') readsShellOptions = false;
-    else if (readsShellOptions && /^(?:--command(?:=.*)?|-[^-]*c[^-]*)$/s.test(token)) return true;
-    else if (SHELL_EXECUTORS.has(executableName(token))) readsShellOptions = true;
+    else if (readsShellOptions && passesShellCommand(token)) return true;
+    else if (SHELL_EXECUTORS.has(programName(token))) readsShellOptions = true;
   }
   return false;
 }
@@ -1816,7 +1828,7 @@ function onlyPrintsOrReads(command: string): boolean {
   return !command.includes('#') && splitExecutableSegments(command).every(({ text, separatorAfter }) => {
     const program = tokenize(text)[0] ?? '';
     return (program === 'printf' || (SAFE_READONLY_BINS.has(program) && program !== 'find'))
-      && separatorAfter !== 'pipe' && !segmentHasSideEffectRedirectOrSubstitution(text);
+      && separatorAfter !== 'pipe' && !segmentHasSideEffectRedirectOrSubstitution(text.replace(/\d+/g, '0'));
   });
 }
 
@@ -6043,7 +6055,7 @@ const DELETE_COMMANDS: ReadonlySet<string> = new Set([
 function deleteCouldBeUnreadable(tokens: readonly string[]): boolean {
   const program = tokens[0] ?? '';
   return hasUndecodedText(program)
-    || (DELETE_COMMANDS.has(executableName(program)) && tokens.some(hasUndecodedText));
+    || (DELETE_COMMANDS.has(programName(program)) && tokens.some(hasUndecodedText));
 }
 
 function checkCatastrophicDeleteTarget(

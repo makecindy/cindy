@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -60,6 +61,15 @@ describe('shell quoted text', () => {
     expect(deleteReason(nest(S`echo \"a\"`, 10))).toBeUndefined();
     expect(deleteReason(nest(S`echo \"a\"`, 17))).toBe('review-limit');
   });
+
+  it.each([
+    ['option letters', `printf '\\n' sh -${'c'.repeat(400_000)}-`],
+    ['path separators', `printf '\\n' ${'/'.repeat(400_000)}x`],
+    ['digits', `echo $'\\n' ${'1'.repeat(400_000)}`],
+  ])('checks a long run of %s in one pass', (_kind, command) => {
+    const check = () => deleteReason(command) ?? 'none';
+    expect(runInNewContext('check()', { check }, { timeout: 15_000 })).toBe('none');
+  }, 60_000);
 
   it('reports an unconfirmed read when the review limit is reached', () => {
     const find = () => findLinkedReads({ kind: 'exec', command: S`cat $'a b'` }, {
