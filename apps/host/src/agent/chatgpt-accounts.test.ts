@@ -63,7 +63,7 @@ const catalog = ${JSON.stringify({ models: [{ slug: MODEL }] }, null, 2)};
 const record = (kind, extra = {}) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ kind, home, ...extra }) + '\\n');
 const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
 const args = process.argv.slice(2);
-const signedIn = () => { fs.copyFileSync(path.join(process.env.HOME, 'next-login.json'), path.join(home, 'auth.json')); record('other', { settings: fs.existsSync(path.join(home, 'config.toml')) ? fs.readFileSync(path.join(home, 'config.toml'), 'utf8') : '' }); process.exit(0); };
+const signedIn = () => { fs.copyFileSync(path.join(process.env.HOME, 'next-login.json'), path.join(home, 'auth.json')); const own = name => fs.existsSync(path.join(home, name)) ? fs.readFileSync(path.join(home, name), 'utf8') : ''; record('other', { settings: own('config.toml'), environment: own('.env') }); process.exit(0); };
 if (args[0] === 'login') fs.rmSync(path.join(home, 'auth.json'), { force: true });
 if (args[0] === 'login' && fs.existsSync(path.join(process.env.HOME, 'wait-for-login'))) {
   fs.watch(process.env.HOME, () => { if (!fs.existsSync(path.join(process.env.HOME, 'wait-for-login'))) signedIn(); });
@@ -1012,11 +1012,13 @@ test('an expired ChatGPT account signed in again on Host runs its old task with 
   assert.deepEqual([home, token], [f.directoryOf(SECOND), renewed]);
 });
 
-test('the main ChatGPT account kept in the Codex app is signed in again there without touching its settings', unix, async t => {
+test('the main ChatGPT account kept in the Codex app is signed in again there, through its own proxy, without touching its settings', unix, async t => {
   const f = await fixture(t);
   const settings = path.join(f.home, '.codex', 'config.toml');
-  const chosen = 'model = "fixture"\nforced_chatgpt_workspace_id = "workspace-default"\n';
+  const chosen = 'model = "fixture"\nforced_chatgpt_workspace_id = "workspace-default"\n[features]\nrespect_system_proxy = true\n';
+  const proxy = 'HTTPS_PROXY=http://proxy.example.test:8080\n';
   fs.writeFileSync(settings, chosen);
+  fs.writeFileSync(path.join(f.home, '.codex', '.env'), proxy);
   const renewed = f.nextLogin({}, 2);
 
   await f.config.subscriptionAccounts.change({ action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'one' });
@@ -1025,7 +1027,11 @@ test('the main ChatGPT account kept in the Codex app is signed in again there wi
   assert.deepEqual(f.calls('other').map(call => path.dirname(call.home)), [path.join(f.home, '.codex')]);
   assert.equal(f.calls('launch').at(-1)!.token, renewed);
   assert.equal(fs.readFileSync(settings, 'utf8'), chosen);
-  assert.match((f.calls('other')[0] as unknown as { settings: string }).settings, /^forced_chatgpt_workspace_id = "workspace-default"$/m);
+  assert.deepEqual(fs.readdirSync(path.join(f.home, '.codex')).filter(name => name.startsWith('cindy-login-')), []);
+  const used = f.calls('other')[0] as unknown as { settings: string; environment: string };
+  assert.match(used.settings, /^forced_chatgpt_workspace_id = "workspace-default"$/m);
+  assert.match(used.settings, /^respect_system_proxy = true$/m);
+  assert.equal(used.environment, proxy);
 });
 
 for (const [name, settings, reason] of [
