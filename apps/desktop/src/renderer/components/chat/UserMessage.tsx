@@ -169,6 +169,7 @@ interface UserMessageProps {
   allowPrivilegedLinks?: boolean;
   content: string;
   quotesEncoded?: boolean;
+  literalText?: boolean;
   agentReferences?: AgentInputReference[];
   pastedTextRanges?: PastedTextRange[];
   slashCommandRanges?: SlashCommandRange[];
@@ -724,6 +725,7 @@ export function UserMessage({
   allowPrivilegedLinks = true,
   content,
   quotesEncoded,
+  literalText,
   agentReferences,
   pastedTextRanges,
   slashCommandRanges,
@@ -962,6 +964,7 @@ export function UserMessage({
     forkBlocked: shouldBlockUserFork(sessionRunning, delivery),
     draftText: quotesEncoded ? undefined : draftBody,
     draftDocument: quoteDraftDocument,
+    draftLiteralText: literalText,
   });
   const handleDelete = useDeleteMessage({
     sessionId,
@@ -1003,6 +1006,7 @@ export function UserMessage({
         saveComposerDraft(sessionId, {
           text: draftText,
           attachments: draftAttachments,
+          ...(literalText ? { literalText: true } : {}),
         });
       }
       emitSessionPatch(sessionId, {
@@ -1014,7 +1018,7 @@ export function UserMessage({
       });
       makerChatStore.reloadMessages(sessionId, { rewindFromClientId: queuedBatchHeadClientId ?? messageClientId });
     },
-    [sessionId, messageClientId, queuedBatchHeadClientId, draftBody, quoteDraftDocument, images, files],
+    [sessionId, messageClientId, queuedBatchHeadClientId, draftBody, quoteDraftDocument, images, files, literalText],
   );
 
   const canRewindTarget =
@@ -1473,6 +1477,7 @@ export function UserMessage({
                 files={files}
                 workingDir={workingDir}
                 quotesEncoded={quotesEncoded}
+                literalText={literalText}
                 agentReferences={agentReferences}
                 pastedTextRanges={pastedTextRanges}
                 slashCommandRanges={slashCommandRanges}
@@ -1493,6 +1498,7 @@ export function UserMessage({
                           submission.text,
                           {
                             ...(submission.quotesEncoded ? { quotesEncoded: true } : {}),
+                            ...(submission.literalText ? { literalText: true } : {}),
                             ...(submission.agentReferences?.length
                               ? { agentReferences: submission.agentReferences }
                               : {}),

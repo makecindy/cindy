@@ -317,6 +317,50 @@ describe('UserMessageEditBox — idle 发送', () => {
     );
   });
 
+  it('未修改文本时保留 literalText 与空 slashCommandRanges,编辑后清除 literalText', async () => {
+    const unchanged = renderBox({
+      initialText: '/compact explain this command',
+      literalText: true,
+      slashCommandRanges: [],
+    });
+    fireEvent.click(unchanged.sendBtn);
+    await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
+    expect(commitMock.mock.calls[0][0]).toMatchObject({
+      text: '/compact explain this command',
+      literalText: true,
+      slashCommandRanges: [],
+    });
+    unchanged.unmount();
+
+    const edited = renderBox({
+      initialText: '/compact explain this command',
+      literalText: true,
+      slashCommandRanges: [],
+    });
+    fireEvent.change(edited.textarea, { target: { value: '/compact' } });
+    fireEvent.click(edited.sendBtn);
+    await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(2));
+    expect(commitMock.mock.calls[1][0].text).toBe('/compact');
+    expect(commitMock.mock.calls[1][0].literalText).toBeUndefined();
+  });
+
+  it('被拦消息覆盖重发在文本未修改时透传 literalText', async () => {
+    const override = vi.fn(async () => {});
+    const box = renderBox({
+      initialText: '/compact explain this command',
+      literalText: true,
+      onCommitOverride: override,
+    });
+    fireEvent.click(box.sendBtn);
+    await waitFor(() =>
+      expect(override).toHaveBeenCalledWith({
+        text: '/compact explain this command',
+        literalText: true,
+        slashCommandRanges: [],
+      }),
+    );
+  });
+
   it('提交挂起期间重复点发送不会二次提交(同步 ref 防重入)', async () => {
     let release: () => void = () => {};
     commitMock.mockImplementationOnce(

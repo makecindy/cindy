@@ -575,6 +575,7 @@ export interface ChatMessage {
   clientId: string;
   id?: string;
   quotesEncoded?: boolean;
+  literalText?: boolean;
   agentReferences?: AgentInputReference[];
   pastedTextRanges?: PastedTextRange[];
   slashCommandRanges?: SlashCommandRange[];
@@ -9329,6 +9330,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
                     retryFiles,
                     retryMentions,
                     {
+                      ...(lastUser?.literalText === true ? { literalText: true } : {}),
                       agentReferences: lastUser?.agentReferences,
                       pastedTextRanges: lastUser?.pastedTextRanges,
                       slashCommandRanges: lastUser?.slashCommandRanges,
@@ -15504,6 +15506,7 @@ function buildQueuedMessage(
     isStreaming: false,
     createdAt: identity?.createdAt ?? new Date().toISOString(),
     ...(opts?.quotesEncoded === true && { quotesEncoded: true }),
+    ...(opts?.literalText === true && { literalText: true }),
     ...(opts?.agentReferences?.length && { agentReferences: opts.agentReferences }),
     ...(opts?.pastedTextRanges?.length && { pastedTextRanges: opts.pastedTextRanges }),
     ...(opts?.slashCommandRanges !== undefined && {
@@ -17242,6 +17245,7 @@ async function resendBlockedMessage(
   newText: string,
   opts?: {
     quotesEncoded?: boolean;
+    literalText?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
@@ -17274,11 +17278,13 @@ async function resendBlockedMessage(
         msg.retryFiles,
         msg.retryMentions,
         opts?.quotesEncoded ||
+          opts?.literalText === true ||
           opts?.agentReferences?.length ||
           opts?.pastedTextRanges?.length ||
           opts?.slashCommandRanges !== undefined
           ? {
               ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+              ...(opts?.literalText === true ? { literalText: true } : {}),
               ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
               ...(opts?.pastedTextRanges?.length
                 ? { pastedTextRanges: opts.pastedTextRanges }
@@ -21088,6 +21094,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(parsed.images.length > 0 && { images: parsed.images }),
         ...(parsed.files.length > 0 && { files: parsed.files }),
         ...(parsed.quotesEncoded === true && { quotesEncoded: true }),
+        ...(m.agentMeta?.literalText === true && { literalText: true }),
         ...(parsed.replyQuote && { replyQuote: parsed.replyQuote }),
         ...(parsed.agentReferences?.length && {
           agentReferences: parsed.agentReferences,

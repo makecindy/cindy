@@ -3269,4 +3269,42 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
     });
     resetDesktopRemoteOutboxForTest();
   });
+
+  it('hydrates agentMeta.literalText from persisted history onto ChatMessage for edit-and-resend', async () => {
+    const sid = `hydrate-literal-${Math.random().toString(36).slice(2, 8)}`;
+    vi.mocked(listMessages).mockResolvedValueOnce([{
+      id: 'persisted-literal-1',
+      clientId: 'client-literal-1',
+      sessionId: sid,
+      role: 'user',
+      content: '/compact explain this command',
+      createdAt: '2026-12-28T18:00:00.000Z',
+      toolUseId: null,
+      agentMeta: { literalText: true },
+    }]);
+
+    makerChatStore.reloadMessages(sid);
+    await vi.waitFor(() => expect(makerChatStore.getSnapshot(sid).historyLoaded).toBe(true));
+
+    const hydrated = makerChatStore.getSnapshot(sid).messages.find((m) => m.clientId === 'client-literal-1');
+    expect(hydrated?.literalText).toBe(true);
+    expect(hydrated?.content).toBe('/compact explain this command');
+
+    expect(await makerChatStore.sendMessage(
+      sid,
+      hydrated!.content,
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+      undefined,
+      undefined,
+      { literalText: hydrated!.literalText, slashCommandRanges: [] },
+    )).toBe(true);
+
+    const [, enqueued] = input.enqueue.mock.calls.at(-1)!;
+    expect(enqueued.literalText).toBe(true);
+    expect(enqueued.chatMessage.literalText).toBe(true);
+    expect(enqueued.chatMessage.slashCommandRanges).toEqual([]);
+  });
 });

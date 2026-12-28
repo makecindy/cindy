@@ -48,6 +48,7 @@ interface UseForkAtMessageOptions {
   draftText?: string;
   draftDocument?: JSONContent | null;
   draftAttachments?: AttachedFile[];
+  draftLiteralText?: boolean;
   confirmation?: { title: string; description: string; confirmText: string };
 }
 
@@ -62,6 +63,7 @@ export function useForkAtMessage({
   draftText,
   draftDocument,
   draftAttachments,
+  draftLiteralText,
   confirmation,
 }: UseForkAtMessageOptions): (options?: ForkAtMessageRunOptions) => Promise<void> {
   const { t } = useTranslation();
@@ -239,6 +241,7 @@ export function useForkAtMessage({
         saveComposerDraft(newSession.id, {
           text: draftDoc,
           attachments: draftAttachments ?? [],
+          ...(draftLiteralText ? { literalText: true } : {}),
         });
       }
       emitSessionsRefresh();
@@ -294,6 +297,7 @@ export function useForkAtMessage({
     draftText,
     draftDocument,
     draftAttachments,
+    draftLiteralText,
     confirmation,
     confirm,
     confirmThree,

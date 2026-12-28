@@ -571,4 +571,30 @@ describe('意识发送期展开(ghost-summon-card:编辑重发不叠双份指令
     const sendArgs = (deps.sendMessage as unknown as Mock).mock.calls[0];
     expect(sendArgs[1]).toBe('$画图 x');
   });
+
+  it('literalText 重发跳过 expandForSend,透传 literalText 并在失败兜底时保留标记', async () => {
+    const { deps } = makeDeps(fakeSession(), { dispatchResult: false });
+    deps.expandForSend = vi.fn((text: string) => `${text}\n\n[意识指令] fake-directive`);
+    await expect(
+      commitEditAndResend(
+        {
+          sessionId: SESSION_ID,
+          clientId: CLIENT_ID,
+          text: '/compact explain this command',
+          fallbackWorkingDir: '/repo',
+          literalText: true,
+          slashCommandRanges: [],
+        },
+        deps,
+      ),
+    ).resolves.toBe(false);
+
+    expect(deps.expandForSend).not.toHaveBeenCalled();
+    const sendArgs = (deps.sendMessage as unknown as Mock).mock.calls[0];
+    expect(sendArgs[1]).toBe('/compact explain this command');
+    expect(sendArgs[8]).toEqual({ literalText: true, slashCommandRanges: [] });
+    const draftArgs = (deps.saveDraftFallback as unknown as Mock).mock.calls[0];
+    expect(draftArgs[1]).toEqual({ type: 'doc', text: '/compact explain this command' });
+    expect(draftArgs[4]).toEqual({ literalText: true });
+  });
 });

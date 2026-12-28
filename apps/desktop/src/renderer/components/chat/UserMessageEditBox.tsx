@@ -40,6 +40,7 @@ interface UserMessageEditBoxProps {
   files?: readonly FileRef[];
   workingDir: string;
   quotesEncoded?: boolean;
+  literalText?: boolean;
   agentReferences?: readonly AgentInputReference[];
   pastedTextRanges?: readonly PastedTextRange[];
   slashCommandRanges?: readonly SlashCommandRange[];
@@ -54,6 +55,7 @@ interface UserMessageEditBoxProps {
   onCommitOverride?: (submission: {
     text: string;
     quotesEncoded?: boolean;
+    literalText?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
@@ -69,6 +71,7 @@ export function UserMessageEditBox({
   files,
   workingDir,
   quotesEncoded,
+  literalText,
   agentReferences,
   pastedTextRanges,
   slashCommandRanges,
@@ -205,6 +208,7 @@ export function UserMessageEditBox({
         ? originalWireText
         : restoreSlashCommandRuntimeAlias(originalWireText, commitText, slashCommandRanges);
       const preserveQuoteMetadata = quotesEncoded && visibleTextUnchanged;
+      const preserveLiteralText = literalText === true && visibleTextUnchanged;
       const preservedAgentReferences =
         visibleTextUnchanged && agentReferences && agentReferences.length > 0
           ? [...agentReferences]
@@ -219,9 +223,11 @@ export function UserMessageEditBox({
         : false;
       const preservedSlashCommandRanges = visibleTextUnchanged && slashCommandRanges !== undefined
         ? [...slashCommandRanges]
-        : submitTokenIsRuntimeAlias && originalHadConfirmedRange && rebuiltSlashRange
-          ? [rebuiltSlashRange]
-          : undefined;
+        : preserveLiteralText
+          ? []
+          : submitTokenIsRuntimeAlias && originalHadConfirmedRange && rebuiltSlashRange
+            ? [rebuiltSlashRange]
+            : undefined;
       const followStartGeneration = readSendFollowCancelGeneration(sessionId);
       tryRequestFollowLatest({
         sourceSessionId: sessionId,
@@ -232,6 +238,7 @@ export function UserMessageEditBox({
         await onCommitOverride({
           text: submitText,
           ...(preserveQuoteMetadata ? { quotesEncoded: true } : {}),
+          ...(preserveLiteralText ? { literalText: true } : {}),
           ...(preservedAgentReferences ? { agentReferences: preservedAgentReferences } : {}),
           ...(preservedPastedTextRanges ? { pastedTextRanges: preservedPastedTextRanges } : {}),
           ...(preservedSlashCommandRanges !== undefined ? { slashCommandRanges: preservedSlashCommandRanges } : {}),
@@ -245,6 +252,7 @@ export function UserMessageEditBox({
           files,
           fallbackWorkingDir: workingDir,
           ...(preserveQuoteMetadata ? { quotesEncoded: true } : {}),
+          ...(preserveLiteralText ? { literalText: true } : {}),
           ...(preservedAgentReferences ? { agentReferences: preservedAgentReferences } : {}),
           ...(preservedPastedTextRanges ? { pastedTextRanges: preservedPastedTextRanges } : {}),
           ...(preservedSlashCommandRanges !== undefined ? { slashCommandRanges: preservedSlashCommandRanges } : {}),
@@ -276,7 +284,7 @@ export function UserMessageEditBox({
       submittingRef.current = false;
       setSubmitting(false);
     }
-  }, [sessionId, messageClientId, text, initialText, initialSubmitText, images, files, workingDir, quotesEncoded, agentReferences, pastedTextRanges, slashCommandRanges, rollbackHint, onRequestStop, onSent, onCommitOverride, discardDraft, t]);
+  }, [sessionId, messageClientId, text, initialText, initialSubmitText, images, files, workingDir, quotesEncoded, literalText, agentReferences, pastedTextRanges, slashCommandRanges, rollbackHint, onRequestStop, onSent, onCommitOverride, discardDraft, t]);
 
   const handleSend = useCallback(async () => {
     if (!canSend || submittingRef.current) return;

@@ -41,6 +41,7 @@ export interface CommitEditAndResendOptions {
   files?: readonly FileRef[];
   fallbackWorkingDir: string;
   quotesEncoded?: boolean;
+  literalText?: boolean;
   agentReferences?: AgentInputReference[];
   pastedTextRanges?: PastedTextRange[];
   slashCommandRanges?: SlashCommandRange[];
@@ -65,6 +66,7 @@ export interface CommitEditAndResendDeps {
     document: JSONContent | null,
     attachments: AttachedFile[],
     recoveryScope?: DraftRecoveryScope,
+    fallbackOpts?: { literalText?: boolean },
   ) => void;
   hasPendingQueue: (sessionId: string) => boolean;
   isMessagePendingPersist?: (sessionId: string, clientId: string) => boolean;
@@ -104,6 +106,7 @@ function mergeComposerDraftForFallback(
   existing: ComposerDraft | undefined,
   document: JSONContent | null,
   attachments: readonly AttachedFile[],
+  literalText?: boolean,
 ): ComposerDraft {
   const existingText = prependLegacyQuotesToComposerDocument(
     existing?.text ?? null,
@@ -113,22 +116,28 @@ function mergeComposerDraftForFallback(
   const hasRestoredText = tiptapDocHasContent(document);
 
   let nextText: JSONContent | null;
+  let nextLiteralText: boolean;
   if (hasExistingText && hasRestoredText) {
-    nextText =
-      JSON.stringify(existingText) === JSON.stringify(document)
-        ? existingText
-        : insertComposerDocumentForRestore(existingText!, document!).document;
+    const sameDoc = JSON.stringify(existingText) === JSON.stringify(document);
+    nextText = sameDoc
+      ? existingText
+      : insertComposerDocumentForRestore(existingText!, document!).document;
+    nextLiteralText = sameDoc ? Boolean(existing?.literalText || literalText) : false;
   } else if (hasRestoredText) {
     nextText = document;
+    nextLiteralText = Boolean(literalText);
   } else {
     nextText = existingText;
+    nextLiteralText = Boolean(existing?.literalText);
   }
 
+  const { literalText: _existingLiteralText, ...restExisting } = existing ?? {};
   return {
-    ...(existing ?? {}),
+    ...restExisting,
     text: nextText,
     attachments: mergeAttachmentsForFallback(existing?.attachments ?? [], attachments),
     ...(existing?.quotes?.length ? { quotes: [] } : {}),
+    ...(nextLiteralText ? { literalText: true } : {}),
   };
 }
 
@@ -152,14 +161,16 @@ const defaultDeps: CommitEditAndResendDeps = {
     makerChatStore.dropMessagesFromClientId(sessionId, clientId),
   sendMessage: (...args) => makerChatStore.sendMessage(...args),
   captureDraftRecovery: (sessionId) => captureDraftRecoveryScope(sessionId),
-  saveDraftFallback: (sessionId, document, attachments, recoveryScope) => {
+  saveDraftFallback: (sessionId, document, attachments, recoveryScope, fallbackOpts) => {
     const scope = recoveryScope ?? captureDraftRecoveryScope(sessionId);
     scope.flush();
     const existing = scope.get();
     if (!draftHasContent(existing)) {
       scope.clearVoiceDictation();
     }
-    scope.save(mergeComposerDraftForFallback(existing, document, attachments));
+    scope.save(
+      mergeComposerDraftForFallback(existing, document, attachments, fallbackOpts?.literalText),
+    );
   },
   hasPendingQueue: (sessionId) =>
     makerChatStore.getSnapshot(sessionId).pendingQueue.some(
@@ -269,9 +280,12 @@ export async function commitEditAndResend(
   });
   deps.dropMessagesFromClientId(opts.sessionId, opts.clientId);
 
+  const outgoingText = opts.literalText === true
+    ? opts.text
+    : (deps.expandForSend ?? defaultExpandForSend)(opts.text, session.workingDir ?? opts.fallbackWorkingDir ?? null);
   const dispatched = await deps.sendMessage(
     opts.sessionId,
-    (deps.expandForSend ?? defaultExpandForSend)(opts.text, session.workingDir ?? opts.fallbackWorkingDir ?? null),
+    outgoingText,
     session.model,
     session.effort,
     session.permissionMode,
@@ -279,11 +293,13 @@ export async function commitEditAndResend(
     attachments.length > 0 ? attachments : undefined,
     undefined,
     opts.quotesEncoded ||
+    opts.literalText === true ||
     opts.agentReferences?.length ||
     opts.pastedTextRanges?.length ||
     opts.slashCommandRanges !== undefined
       ? {
           ...(opts.quotesEncoded ? { quotesEncoded: true } : {}),
+          ...(opts.literalText === true ? { literalText: true } : {}),
           ...(opts.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
           ...(opts.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
           ...(opts.slashCommandRanges !== undefined ? { slashCommandRanges: opts.slashCommandRanges } : {}),
@@ -296,7 +312,9 @@ export async function commitEditAndResend(
       : opts.text.trim()
         ? plainTextToTiptapDoc(opts.text)
         : null;
-    if (draftRecovery) {
+    if (opts.literalText === true) {
+      deps.saveDraftFallback(opts.sessionId, document, attachments, draftRecovery, { literalText: true });
+    } else if (draftRecovery) {
       deps.saveDraftFallback(opts.sessionId, document, attachments, draftRecovery);
     } else {
       deps.saveDraftFallback(opts.sessionId, document, attachments);

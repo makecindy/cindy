@@ -303,6 +303,35 @@ describe('commitEditAndResend real composerDraftStore fallback', () => {
     }
   });
 
+  it('preserves literalText in empty fallback draft and clears it when merged with different existing text', async () => {
+    clearDraft(SESSION_ID);
+    const emptySent = await commitEditAndResend({
+      sessionId: SESSION_ID,
+      clientId: CLIENT_ID,
+      text: '/compact explain this command',
+      fallbackWorkingDir: '/repo',
+      literalText: true,
+      slashCommandRanges: [],
+    });
+    expect(emptySent).toBe(false);
+    expect(getDraft(SESSION_ID)?.literalText).toBe(true);
+
+    saveDraft(SESSION_ID, {
+      text: plainTextToTiptapDoc('existing draft line'),
+      attachments: [],
+    });
+    const mergedSent = await commitEditAndResend({
+      sessionId: SESSION_ID,
+      clientId: CLIENT_ID,
+      text: '/compact explain this command',
+      fallbackWorkingDir: '/repo',
+      literalText: true,
+      slashCommandRanges: [],
+    });
+    expect(mergedSent).toBe(false);
+    expect(getDraft(SESSION_ID)?.literalText).toBeUndefined();
+  });
+
   it('leaves existing draft untouched when resend succeeds or rewind throws', async () => {
     saveDraft(SESSION_ID, {
       text: plainTextToTiptapDoc('existing untouched'),

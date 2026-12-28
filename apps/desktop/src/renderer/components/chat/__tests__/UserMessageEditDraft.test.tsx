@@ -48,6 +48,8 @@ vi.mock('@/voice-input/useFieldVoiceInput', async (importOriginal) => {
 type MessageOptions = {
   sessionId?: string;
   content?: string;
+  literalText?: boolean;
+  slashCommandRanges?: Array<{ start: number; end: number }>;
   images?: Array<{ base64: string; mimeType: string; originalName?: string }>;
   isLastUserMessage?: boolean;
   sessionRunning?: boolean;
@@ -56,6 +58,8 @@ type MessageOptions = {
 function message({
   sessionId = 'task-a',
   content = 'original text',
+  literalText,
+  slashCommandRanges,
   images,
   isLastUserMessage = true,
   sessionRunning = false,
@@ -68,6 +72,8 @@ function message({
             <UserMessage
               pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
               content={content}
+              literalText={literalText}
+              slashCommandRanges={slashCommandRanges}
               images={images}
               workingDir=""
               sessionId={sessionId}
@@ -273,5 +279,36 @@ describe('UserMessage unsent edits', () => {
     setDataOwnerGeneration('owner-a');
     render(message());
     expect(editor()).toBeNull();
+  });
+
+  it('preserves literalText through UserMessage edit-and-resend when text is unchanged and drops it on edit', async () => {
+    const view = startEditing(undefined, {
+      content: '/compact explain this command',
+      literalText: true,
+      slashCommandRanges: [],
+    });
+    fireEvent.click(button('chat.userMessage.editSend'));
+    await waitFor(() => expect(editor()).toBeNull());
+    expect(commitEditAndResendWithRunningRetry).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionId: 'task-a',
+        clientId: 'message-1',
+        text: '/compact explain this command',
+        literalText: true,
+        slashCommandRanges: [],
+      }),
+    );
+    view.unmount();
+
+    startEditing('/compact', {
+      content: '/compact explain this command',
+      literalText: true,
+      slashCommandRanges: [],
+    });
+    fireEvent.click(button('chat.userMessage.editSend'));
+    await waitFor(() => expect(editor()).toBeNull());
+    const lastCall = vi.mocked(commitEditAndResendWithRunningRetry).mock.calls.at(-1)?.[0];
+    expect(lastCall?.text).toBe('/compact');
+    expect(lastCall?.literalText).toBeUndefined();
   });
 });
