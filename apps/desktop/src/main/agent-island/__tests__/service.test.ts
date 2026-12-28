@@ -10915,6 +10915,105 @@ describe('async questions handed off across a restart', () => {
     expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('other'), () => false)).not.toThrow();
   });
 
+  describe('two devices answering restored cards at almost the same time', () => {
+    const fiveCards: QuestionSource = () => [{ sessionId: 's1', minutes: 120, questions: ['q1', 'q2', 'q3', 'q4', 'q5'].map(card) }];
+    async function world() {
+      const service = await restart(await quitAsking({ source: fiveCards }));
+      const received = new Set<string>();
+      const queued = new Set<string>();
+      const submit = (clientId: string, fromRestoredBar: boolean) => {
+        try {
+          service.claimRestoredQuestionFollowUp('s1', clientId, (other) => queued.has(other), fromRestoredBar);
+        } catch (error) {
+          if (isRestoredQuestionAlreadyAnswered(error)) return 'refused' as const;
+          throw error;
+        }
+        service.noteUserInput('s1', clientId);
+        queued.add(clientId);
+        return 'sent' as const;
+      };
+      const accept = (clientId: string) => {
+        queued.delete(clientId);
+        received.add(clientId);
+        service.noteInputAccepted('s1', clientId);
+      };
+      const fail = (clientId: string) => {
+        queued.delete(clientId);
+        service.releaseRestoredQuestionFollowUp('s1', clientId);
+      };
+      const state = () => ({ received: received.size, cards: cardIds(service).length, dot: view(service).restored.includes('s1') });
+      return { service, submit, accept, fail, state };
+    }
+    const phoneOrDesktop = (outcome: 'sent' | 'refused', accept: (id: string) => void, id: string) => {
+      if (outcome === 'sent') accept(id);
+    };
+
+    it('refuses the later answer while the earlier one is still being sent', async () => {
+      const w = await world();
+      expect(w.submit(followUp('q1', 'good'), true)).toBe('sent');
+      expect(w.submit(followUp('q1', 'bad'), true)).toBe('refused');
+      expect(w.state()).toEqual({ received: 0, cards: 5, dot: true });
+      w.accept(followUp('q1', 'good'));
+      expect(w.state()).toEqual({ received: 1, cards: 4, dot: true });
+    });
+
+    it('refuses the later answer right after the earlier one was accepted, and keeps the other cards', async () => {
+      const w = await world();
+      w.submit(followUp('q1', 'good'), true);
+      w.accept(followUp('q1', 'good'));
+      const later = w.submit(followUp('q1', 'bad'), true);
+      phoneOrDesktop(later, w.accept, followUp('q1', 'bad'));
+      expect(later).toBe('refused');
+      expect(w.state()).toEqual({ received: 1, cards: 4, dot: true });
+    });
+
+    it('refuses the later answer once the card already left the list, and keeps the other cards', async () => {
+      const w = await world();
+      mocks.verifyRestoredAsyncQuestions.mockResolvedValueOnce(['q2', 'q3', 'q4', 'q5'].map((id) => ({ ...card(id), until: until(w.service)! })));
+      await w.service.refreshRestoredQuestions('s1');
+      const later = w.submit(followUp('q1', 'bad'), true);
+      phoneOrDesktop(later, w.accept, followUp('q1', 'bad'));
+      expect(later).toBe('refused');
+      expect(w.state()).toEqual({ received: 0, cards: 4, dot: true });
+    });
+
+    it('lets the later answer through when the earlier one failed, and the card is still there', async () => {
+      const w = await world();
+      w.submit(followUp('q1', 'good'), true);
+      w.fail(followUp('q1', 'good'));
+      expect(w.state()).toEqual({ received: 0, cards: 5, dot: true });
+      expect(w.submit(followUp('q1', 'bad'), true)).toBe('sent');
+      w.accept(followUp('q1', 'bad'));
+      expect(w.state()).toEqual({ received: 1, cards: 4, dot: true });
+    });
+
+    it('still lets the user add more from the history after the card was answered, touching no other card', async () => {
+      const w = await world();
+      w.submit(followUp('q1', 'good'), true);
+      w.accept(followUp('q1', 'good'));
+      expect(w.submit(followUp('q1', 'more'), false)).toBe('sent');
+      w.accept(followUp('q1', 'more'));
+      expect(w.state()).toEqual({ received: 2, cards: 4, dot: true });
+    });
+
+    it('keeps every card when an answer matches none of them', async () => {
+      const w = await world();
+      expect(w.submit(followUp('other', 'more'), false)).toBe('sent');
+      w.accept(followUp('other', 'more'));
+      expect(w.submit(followUp('gone', 'bad'), true)).toBe('refused');
+      expect(w.state()).toEqual({ received: 1, cards: 5, dot: true });
+    });
+
+    it('does not send twice when the same device retries the same answer', async () => {
+      const w = await world();
+      w.submit(followUp('q1', 'good'), true);
+      w.accept(followUp('q1', 'good'));
+      expect(w.submit(followUp('q1', 'good'), true)).toBe('sent');
+      w.accept(followUp('q1', 'good'));
+      expect(w.state()).toEqual({ received: 1, cards: 4, dot: true });
+    });
+  });
+
   it('marks a refused restored answer so the phone can tell it apart from other refusals', async () => {
     const service = await restart(await quitAsking({ source: twoCards }));
     service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'phone'), () => false);

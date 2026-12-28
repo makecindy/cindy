@@ -111,7 +111,7 @@ describe('questions from before restart', () => {
     await act(async () => changed());
     fireEvent.click(await screen.findByText('Answer 0'));
     await act(async () => { fireEvent.click(screen.getByTestId('ask-user-followup-submit')); });
-    expect(store.followUp).toHaveBeenCalledWith('s1', expect.objectContaining({ requestId: 'q0' }));
+    expect(store.followUp).toHaveBeenCalledWith('s1', expect.objectContaining({ requestId: 'q0', restored: true }));
     cards = [1, 2];
     await act(async () => changed());
     expect(await screen.findByText('Question 1?')).toBeTruthy();

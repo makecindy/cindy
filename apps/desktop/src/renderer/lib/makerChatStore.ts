@@ -18298,9 +18298,11 @@ async function followUpExpiredAskUser(
     requestId?: string;
     questions: AskUserQuestionItem[];
     answers: Record<string, string>;
+    restored?: boolean;
   },
 ): Promise<boolean> {
   if (!sessionId || !params.questions.length) return false;
+  const restoredOpts = params.restored ? { restoredQuestion: true } : {};
   const state = getOrCreateState(sessionId);
   if (params.requestId && allPendingQuestions(state).some((q) => q.requestId === params.requestId)) {
     selectAskUserQuestion(sessionId, params.requestId);
@@ -18354,6 +18356,7 @@ async function followUpExpiredAskUser(
       const steered = await operation.api.input.steer(sessionId, queued, {
         touchUserSend: true,
         ...getRemoteInputClearBoundaryOpts(sessionId),
+        ...restoredOpts,
       });
       if (steered === true) return true;
       if (steered !== false) throw new Error('Follow-up receipt unavailable');
@@ -18362,6 +18365,7 @@ async function followUpExpiredAskUser(
     let projection = await operation.api.input.enqueue(sessionId, queued, {
       sendAtMs: Date.now(),
       ...getRemoteInputClearBoundaryOpts(sessionId),
+      ...restoredOpts,
     });
     if (!current()) return false;
     if (projection.queuePaused && (latestState.turnStoppedByUser || latestState.queuePaused)

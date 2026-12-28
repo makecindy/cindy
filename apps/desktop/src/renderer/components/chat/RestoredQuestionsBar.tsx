@@ -37,7 +37,7 @@ export function RestoredQuestionsBar({ sessionId, liveQuestionActive }: { sessio
     }
     const next = restored.cards.slice(restored.cards.findIndex((item) => item.clientId === card.clientId) + 1)
       .find((item) => live.includes(item.clientId));
-    const accepted = await makerChatStore.followUpExpiredAskUser(sessionId, { requestId: card.requestId, questions, answers });
+    const accepted = await makerChatStore.followUpExpiredAskUser(sessionId, { requestId: card.requestId, questions, answers, restored: true });
     if (accepted && next) setSelected(next.clientId);
     return accepted;
   };

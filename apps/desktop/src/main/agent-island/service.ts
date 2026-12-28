@@ -2054,8 +2054,8 @@ export class AgentIslandService {
   noteInputAccepted(sessionId: string, clientId: string): void {
     const requestId = parseAskUserFollowUpClientId(clientId);
     const claim = requestId ? this.restoredQuestionClaims.get(`${sessionId}\u0000${requestId}`) : undefined;
-    if (claim?.clientId === clientId) {
-      claim.committed = true;
+    if (requestId) {
+      if (claim?.clientId === clientId) claim.committed = true;
       this.restoredAwaitingInputs.get(sessionId)?.delete(clientId);
       const card = this.restoredFollowUpCard(sessionId, clientId);
       if (card) this.forgetRestoredQuestion(sessionId, card.clientId);
@@ -2068,21 +2068,20 @@ export class AgentIslandService {
     this.forgetRestoredAwaitingQuestion(sessionId);
   }
 
-  claimRestoredQuestionFollowUp(sessionId: string, clientId: string, isQueued: (clientId: string) => boolean): void {
+  claimRestoredQuestionFollowUp(
+    sessionId: string, clientId: string, isQueued: (clientId: string) => boolean, fromRestoredBar = false,
+  ): void {
     const requestId = parseAskUserFollowUpClientId(clientId);
     if (!requestId) return;
     const key = `${sessionId}\u0000${requestId}`;
-    if (!this.restoredFollowUpCard(sessionId, clientId)) {
-      this.restoredQuestionClaims.delete(key);
-      return;
-    }
     const claimed = this.restoredQuestionClaims.get(key);
-    if (claimed && claimed.clientId !== clientId
-      && (claimed.committed || isQueued(claimed.clientId) || Date.now() - claimed.at < 15_000)) {
+    if (claimed?.clientId === clientId) return;
+    const card = this.restoredFollowUpCard(sessionId, clientId);
+    const answeredElsewhere = !!claimed && (claimed.committed || isQueued(claimed.clientId) || Date.now() - claimed.at < 15_000);
+    if ((fromRestoredBar && !card) || (card && answeredElsewhere)) {
       throwIpcError('PRECONDITION_FAILED', RESTORED_QUESTION_ALREADY_ANSWERED);
     }
-    if (claimed?.clientId === clientId) return;
-    this.restoredQuestionClaims.set(key, { clientId, at: Date.now(), committed: false });
+    if (card) this.restoredQuestionClaims.set(key, { clientId, at: Date.now(), committed: false });
   }
 
   releaseRestoredQuestionFollowUp(sessionId: string, clientId: string): void {
