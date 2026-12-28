@@ -5,6 +5,26 @@ import { PluginUsageSendScheduler } from '../sendScheduler.js';
 
 afterEach(() => vi.useRealTimers());
 
+it('splits a long service pause without waking every millisecond or sending early', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+  const scheduler = new PluginUsageSendScheduler();
+  const root = 'https://market.example';
+  const run = vi.fn();
+  const delay = 30 * 86_400_000;
+  const timer = vi.spyOn(globalThis, 'setTimeout');
+  try {
+    scheduler.pause(root, 0, Date.now() + delay);
+    scheduler.schedule({}, { root, at: performance.now(), run });
+    expect(timer.mock.calls.at(-1)?.[1]).toBe(2_147_483_647);
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(run).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run).toHaveBeenCalledTimes(1);
+  } finally {
+    timer.mockRestore();
+  }
+});
+
 it('coalesces calls by UTC window and release, then drains partial receipts with the same sealed increment', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
   vi.setSystemTime(590_000);

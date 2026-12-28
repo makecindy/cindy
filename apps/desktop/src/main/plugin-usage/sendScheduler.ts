@@ -3,6 +3,7 @@ import {
 } from '@cindy/plugin-protocol';
 
 const SERVICE_INTERVAL_MS = 5000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 const MAX_ITEMS = 4096;
 const MAX_BYTES = 2 * 1024 * 1024;
 
@@ -141,7 +142,7 @@ export class PluginUsageSendScheduler {
         this.timer = undefined;
         this.timerAt = Infinity;
         this.drain();
-      }, Math.max(0, Math.ceil(at - performance.now())));
+      }, Math.min(MAX_TIMEOUT_MS, Math.max(0, Math.ceil(at - performance.now()))));
       this.timer.unref?.();
     }
   }
