@@ -854,6 +854,7 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
   it('keeps the private topic open during editing and composition but allows Escape outside the editor', async () => {
     const state = { botId: 'bot', rootSessionId: 'chat', rootClientId: 'root', threadSessionId: 'one' };
     const tabId = await openDmThreadTab(state);
+    if (tabId === null) throw new Error('Expected the private topic to open');
     const ctx = { sessionId: 'chat', tabId, workdir: '', remoteHostId: null,
       patchState: vi.fn(), onVisibilityChange: () => () => {}, setCloseInterceptor: () => () => {} };
     render(<UnavailableWorktreeProvider><DmThreadTabBody active ctx={ctx} state={state} /></UnavailableWorktreeProvider>);
