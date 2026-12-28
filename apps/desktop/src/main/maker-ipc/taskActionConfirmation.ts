@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { InteractionRequest, Session } from '@cindy/maker-core';
 import { requestHostInteraction } from './interactionRouter.js';
-import type { TaskActionConfirmation } from './taskActionAuthorization.js';
+import { getConfirmationAttachments, type TaskActionConfirmation } from './taskActionAuthorization.js';
 
 export function createTaskActionConfirmation(deps: {
   getSession(id: string): Session | undefined;
@@ -14,11 +14,12 @@ export function createTaskActionConfirmation(deps: {
     const unsubscribe = session.onStatusChange(status => { if (status !== 'active') controller.abort(); });
     const signal = requestSignal ? AbortSignal.any([controller.signal, requestSignal]) : controller.signal;
     const input = structuredClone(args) as Record<string, unknown>;
+    const attachmentSummary = getConfirmationAttachments(args);
     const request: Extract<InteractionRequest, { kind: 'permission' }> = {
       kind: 'permission', requestId: randomUUID(), title: deps.t('taskActionConfirmation.title'),
       description: deps.t('taskActionConfirmation.once'),
       toolName: `mcp__${context?.server ?? 'cindy_helper'}__${tool}`, input,
-      metadata: { hostOwnedConfirmation: 'task_action' },
+      metadata: { hostOwnedConfirmation: 'task_action', ...(attachmentSummary ? { attachmentSummary } : {}) },
     };
     try {
       const result = await session.runHostInteraction(request,
