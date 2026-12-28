@@ -480,6 +480,41 @@ test('usage-recording: ACP turn records model tokens and message turnUsageDetail
   assert.ok(Math.abs(meta.turnCost.amount - 0.00573) < 1e-10);
 });
 
+test('usage-recording: Node Host persists the resolved ACP provider and actual gateway price separately', async () => {
+  const provider = 'acp-plugin:_ns__local__dsh-acp:dsh@xd';
+  const model = 'host-provider-model';
+  const h = harness({ agentKind: 'acp', provider });
+  gatewayPricing = { xd: { [model]: {
+    providerId: 'xd', modelId: model, currency: 'USD', source: 'gateway', approximate: false,
+    inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.5,
+  } } };
+  try {
+    await h.begin();
+    h.reply('acp-provider-reply', 'acp provider done');
+    h.emit({
+      type: 'done', source: 'acp', data: {
+        type: 'acp/prompt_end', status: 'completed', usageModel: model,
+        usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      },
+    });
+    await h.settled();
+    const rows = ownerA.sqlite.prepare(`SELECT model, cost_amount, cost_is_approximate, acp_missing_price
+      FROM daily_model_usage WHERE agent_kind = 'acp'`).all();
+    const row = rows.find(entry => entry.model.includes(model));
+    assert.ok(row, 'the ACP model row was written');
+    const encoded = JSON.parse(row.model.slice('acp-usage-v1:'.length));
+    assert.deepEqual(encoded, [model, provider, null]);
+    assert.equal(round(row.cost_amount), 0.0012);
+    assert.equal(row.cost_is_approximate, 0);
+    assert.equal(row.acp_missing_price, 0);
+    const added = h.added();
+    assert.equal(added.spend, 0.0012);
+    assert.equal(round(added.task.amount), 0.0012);
+  } finally {
+    gatewayPricing = null;
+  }
+});
+
 test('usage-recording: ACP turn and background manual compact receipts persist to the Host owner DB once per generation', async () => {
   const h = harness({ agentKind: 'acp' });
   await h.begin();

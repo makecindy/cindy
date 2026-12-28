@@ -35,6 +35,7 @@ import { ExecutorWorkspace } from '../../remote-agent/executor/workspace.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { handleSessionEvent, type SessionEventDependencies } from '../sessionEventPipeline.js';
+import { recordSessionAcpTurnUsage as recordAcpTurnUsageCore } from '../sessionAcpTurnUsageCore.js';
 import { flushSessionPiTurnUsage, retryPendingPiUsageReceipts } from '../piUsageReceipts.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
@@ -3114,6 +3115,7 @@ describe('usage through the production event pipeline', () => {
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
         agentKind: 'acp',
         model: 'test-model',
+        providerId,
         inputTokensDelta: 1000,
         outputTokensDelta: 100,
         attribution: expect.objectContaining({
@@ -3215,6 +3217,43 @@ describe('usage through the production event pipeline', () => {
         requireMessage: true,
       }));
       expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]).not.toHaveProperty('estimatedAmounts');
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('persists the resolved provider on host-style ACP usage without plugin engine metadata', async () => {
+    const h = harness(undefined, 'acp');
+    const providerId = 'acp-plugin:_ns__local__dsh-acp:dsh@xd';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('getGatewayModelPricingForModel').mockResolvedValue({
+      xd: {
+        'test-model': {
+          providerId: 'xd',
+          modelId: 'test-model',
+          currency: 'USD',
+          source: 'gateway',
+          approximate: false,
+          inputPerMtok: 1,
+          outputPerMtok: 2,
+          cacheReadPerMtok: 0.5,
+        },
+      },
+    });
+    try {
+      recordAcpTurnUsageCore(h.session, event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'test-model',
+        usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 1 }));
+      await microtasks();
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'acp',
+        providerId,
+        model: 'test-model',
+        money: expect.objectContaining({ kind: 'actual-cost', amount: expect.closeTo(0.0012, 10) }),
+      }));
     } finally {
       await h.dispose();
     }

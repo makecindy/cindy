@@ -2205,6 +2205,17 @@ it('adds actual gateway ACP costs to paid usage without inventing an estimate', 
   expect(scope.daily[0].acpMissingPrice).toBe(false);
 });
 
+it('keeps missing-price warnings while booking partially priced actual ACP costs', () => {
+  const paid = { amount: 0.25, currency: 'USD', approximate: false, kind: 'actual-cost' } as const;
+  const zero = { amount: 0, currency: 'USD', approximate: false, kind: 'actual-cost' } as const;
+  const payload = { modelDaily: [
+    { day: '2026-10-11', agentKind: 'acp', model: 'partial', tokens: 300, money: paid,
+      apiMoney: paid, subscriptionEstimateMoney: zero, acpHasEstimate: false, acpMissingPrice: true },
+  ] } as unknown as UsageHistoryPayload;
+  const scope = usageScope(payload, ['2026-10-11'], []);
+  expect(scope.daily[0]).toMatchObject({ paid: 0.25, acpMissingPrice: true });
+});
+
 it('labels usage with catalog display names and folds route variants together', () => {
   const money = (amount: number) => ({ amount, currency: 'USD', approximate: false, kind: 'actual-cost' }) as const;
   const days = dayKeysEndingAt('2026-10-11', 1);

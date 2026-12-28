@@ -434,8 +434,7 @@ export async function readUsageHistoryWith(
       money: toDisplayMoney(row.money),
       acpHasEstimate,
       acpMissingPrice: row.agentKind === 'acp' && (
-        (!acpHasEstimate && !acpHasActualCost) ||
-        (acpHasEstimate && row.acpMissingPrice === true)
+        row.acpMissingPrice === true || (!acpHasEstimate && !acpHasActualCost)
       ),
     };
   });

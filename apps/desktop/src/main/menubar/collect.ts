@@ -964,7 +964,8 @@ export function usageScope(
     const money = finite(row.money?.amount);
     const engine = harness === 'acp' ? resolveEngine(row) : undefined;
     if (harness === 'acp') {
-      const hasActualCost = row.money?.kind === 'actual-cost' && row.acpMissingPrice !== true;
+      const hasActualCost = row.money?.kind === 'actual-cost' &&
+        (money > 0 || row.acpMissingPrice === false);
       const hasPricedUsage = row.acpHasEstimate === true || hasActualCost;
       if (row.acpHasEstimate) daily.acpEstimate = (daily.acpEstimate ?? 0) + money;
       if (hasActualCost) daily.paid += finite(row.apiMoney?.amount ?? money);
@@ -1222,7 +1223,8 @@ async function collectTasks(
     if (row.day !== today) continue;
     const model = usageModelIdentity(row.model);
     if (row.agentKind === 'acp') {
-      const hasActualCost = row.money?.kind === 'actual-cost' && row.acpMissingPrice !== true;
+      const hasActualCost = row.money?.kind === 'actual-cost' &&
+        (finite(row.money?.amount) > 0 || row.acpMissingPrice === false);
       if (row.acpMissingPrice || (!row.acpHasEstimate && !hasActualCost)) continue;
       const acpKey = JSON.stringify([usageEngineKey('acp', row.providerId), model]);
       const acpRate = acpRates.get(acpKey) ?? { money: 0, tokens: 0, harness: 'acp' };

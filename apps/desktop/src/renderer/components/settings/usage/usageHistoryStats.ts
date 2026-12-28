@@ -126,7 +126,7 @@ export function filterUsageHistoryPayload(
     const cacheCreateTokens = row.cacheCreateTokens ?? 0;
     const acpHasEstimate = row.agentKind === 'acp' && row.acpHasEstimate === true;
     const acpHasActualCost = row.agentKind === 'acp' && row.money.kind === 'actual-cost' &&
-      row.acpMissingPrice !== true && (row.money.amount > 0 || row.acpMissingPrice === false);
+      (row.money.amount > 0 || row.acpMissingPrice === false);
     const acpMissingPrice = row.agentKind === 'acp' && (
       row.acpMissingPrice === true || (!acpHasEstimate && !acpHasActualCost)
     );

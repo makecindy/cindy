@@ -226,6 +226,36 @@ describe('actual gateway ACP costs', () => {
     expect(rows[0]).toMatchObject({ actualCost: actualMoney, acpMissingPrice: false });
     expect(rows[0].estimate).toBeNull();
   });
+
+  it('keeps partial-pricing warnings alongside actual costs', () => {
+    const partialRow = {
+      day: '2026-08-22',
+      agentKind: 'acp' as const,
+      model: 'partial-model',
+      providerId: 'acp-plugin:dsh:cli',
+      acpHasEstimate: false,
+      acpMissingPrice: true,
+      money: actualMoney,
+      apiMoney: actualMoney,
+      subscriptionEstimateMoney: { ...actualMoney, amount: 0, approximate: true, kind: 'value-estimate' as const },
+      tokens: 1100,
+      inputTokens: 1000,
+      outputTokens: 100,
+    };
+    const history = payload({
+      modelDaily: [partialRow],
+      models: [model({
+        agentKind: 'acp', model: 'partial-model', providerId: 'acp-plugin:dsh:cli',
+        money: actualMoney, estimatedMoney: null, acpMissingPrice: true, inputTokens: 1000, outputTokens: 100,
+      })],
+    });
+    const filtered = filterUsageHistoryPayload(history, 'today')!;
+    expect(filtered.models[0]).toMatchObject({ acpMissingPrice: true, money: actualMoney });
+    expect(buildModelRows(filtered)[0]).toMatchObject({
+      actualCost: actualMoney,
+      acpMissingPrice: true,
+    });
+  });
 });
 
 describe('buildAgentRows', () => {

@@ -277,7 +277,7 @@ function readSnapshot(scopeKey: string): UsageHistoryPayload | null {
             : legacyActual(row.amountUsd));
         const acpHasEstimate = row.agentKind === 'acp' && row.acpHasEstimate === true;
         const acpHasActualCost = row.agentKind === 'acp' && money.kind === 'actual-cost' &&
-          row.acpMissingPrice !== true && (money.amount > 0 || row.acpMissingPrice === false);
+          (money.amount > 0 || row.acpMissingPrice === false);
         return {
           day: row.day as string,
           agentKind: row.agentKind as UsageHistoryModelDay['agentKind'],

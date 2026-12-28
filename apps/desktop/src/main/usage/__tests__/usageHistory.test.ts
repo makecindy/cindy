@@ -635,6 +635,25 @@ describe('readUsageHistoryWith', () => {
     expect(scope.daily[0].acpEstimate).toBeUndefined();
   });
 
+  it('preserves missing-price flags on partially priced actual gateway ACP rows', async () => {
+    const paid = actual(0.25);
+    const partialRow = {
+      ...modelRow(TODAY, 'acp', 'gemini-4-hydrogen', paid, { inputTokens: 1000, outputTokens: 100 }),
+      acpMissingPrice: true,
+    };
+    const result = await readUsageHistoryWith(makeDeps({
+      getAllSpendDays: async () => [{ day: TODAY, monies: [paid] }],
+      getModelUsageSince: async () => [partialRow],
+    }));
+    expect(result.modelDaily.find(row => row.agentKind === 'acp')).toMatchObject({
+      acpHasEstimate: false,
+      acpMissingPrice: true,
+      money: expect.objectContaining({ amount: 0.25, kind: 'actual-cost' }),
+    });
+    const scope = usageScope(result, [TODAY], []);
+    expect(scope.daily[0]).toMatchObject({ paid: 0.25, acpMissingPrice: true });
+  });
+
   it('keeps media fees in actual totals and model detail without inventing chat tokens', async () => {
     const money = actual(1.25);
     const result = await readUsageHistoryWith(makeDeps({

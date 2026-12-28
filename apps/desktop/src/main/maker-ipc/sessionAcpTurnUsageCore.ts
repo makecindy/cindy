@@ -136,8 +136,9 @@ export function recordSessionAcpTurnUsage(
           billingSource: 'cindy-ai',
         }
       : { provider: OTHER_PLUGIN, billingSource: 'unknown' };
+    const usagePluginEngine = pluginEngine ?? (sessionProviderId ? { providerId: sessionProviderId } : undefined);
     void Promise.all(deltas.map(delta => recordModelTurnUsage({
-      ...delta, ...pluginEngine, agentKind: 'acp', sessionId: session.id,
+      ...delta, ...usagePluginEngine, agentKind: 'acp', sessionId: session.id,
       attribution: session.agentDeviceId ? undefined
         : tokenAttribution?.(delta.model) ?? fallbackAttribution,
     }))).then(() => {
