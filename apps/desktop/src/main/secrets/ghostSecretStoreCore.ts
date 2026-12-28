@@ -10,15 +10,28 @@ export interface GhostSecretStorageIo extends SecretStorageIo {
 
 const STORAGE_ERROR_CODES = new Set([
   'EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'EISDIR', 'EEXIST', 'EBUSY', 'EIO', 'EMFILE', 'ENFILE', 'ENOSPC', 'EDQUOT', 'EROFS',
+  'CREDENTIAL_STORE_UNAVAILABLE',
 ]);
 
-function storageErrorCode(error: unknown): string {
-  const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
-  return code !== undefined && STORAGE_ERROR_CODES.has(code) ? code : 'UNKNOWN';
+const FIXED_MESSAGE_CODES = new Map([
+  ['safeStorage is unavailable', 'CREDENTIAL_STORE_UNAVAILABLE'],
+  ['VAULT_WRITE_FAILED', 'VAULT_WRITE_FAILED'],
+  ['Plugin OAuth mutation lock is busy or unavailable', 'OAUTH_LOCK_UNAVAILABLE'],
+]);
+
+export function credentialErrorCode(error: unknown): string {
+  try {
+    if (!(error instanceof Error)) return 'UNKNOWN';
+    const { code } = error as NodeJS.ErrnoException;
+    if (code !== undefined && STORAGE_ERROR_CODES.has(code)) return code;
+    return FIXED_MESSAGE_CODES.get(error.message) ?? 'UNKNOWN';
+  } catch {
+    return 'UNKNOWN';
+  }
 }
 
-function secretKeyWithoutAccountId(secretKey: string): string {
-  return secretKey.replace(/-(rt|avatar)-.*$/s, '-$1');
+function secretKeyWithoutIds(secretKey: string): string {
+  return secretKey.replace(/-(rt|avatar|token)-.*$/s, '-$1');
 }
 
 export function createGhostSecretStore(io: GhostSecretStorageIo, log: {
@@ -33,7 +46,7 @@ function readGhostSecret(instanceKey: string, secretKey: string): string | null 
     return io.read(ghostSecretStorageKey(instanceKey, secretKey));
   } catch (err) {
     log.warn(
-      { ghostId: instanceKey, secretKey: secretKeyWithoutAccountId(secretKey), stage: 'read', code: storageErrorCode(err) },
+      { ghostId: instanceKey, secretKey: secretKeyWithoutIds(secretKey), stage: 'read', code: credentialErrorCode(err) },
       'read ghost secret failed',
     );
     return null;
@@ -59,7 +72,7 @@ function storeGhostSecret(instanceKey: string, secretKey: string, value: string)
         else io.remove(hintKey);
       } catch (err) {
         log.warn(
-          { ghostId: instanceKey, secretKey: secretKeyWithoutAccountId(secretKey), stage: 'write-tail', code: storageErrorCode(err) },
+          { ghostId: instanceKey, secretKey: secretKeyWithoutIds(secretKey), stage: 'write-tail', code: credentialErrorCode(err) },
           'store ghost secret tail failed',
         );
       }
@@ -67,7 +80,7 @@ function storeGhostSecret(instanceKey: string, secretKey: string, value: string)
     return ok;
   } catch (err) {
     log.warn(
-      { ghostId: instanceKey, secretKey: secretKeyWithoutAccountId(secretKey), stage: 'write', code: storageErrorCode(err) },
+      { ghostId: instanceKey, secretKey: secretKeyWithoutIds(secretKey), stage: 'write', code: credentialErrorCode(err) },
       'store ghost secret failed',
     );
     return false;
@@ -89,7 +102,7 @@ function readGhostSecretTailFromIo(
     return tail;
   } catch (err) {
     log.warn(
-      { ghostId: instanceKey, secretKey: secretKeyWithoutAccountId(secretKey), stage: 'read-tail', code: storageErrorCode(err) },
+      { ghostId: instanceKey, secretKey: secretKeyWithoutIds(secretKey), stage: 'read-tail', code: credentialErrorCode(err) },
       'read ghost secret tail failed',
     );
     return null;
@@ -126,7 +139,7 @@ function removeGhostSecret(instanceKey: string, secretKey: string, options?: { s
     for (const key of keys) io.remove(key);
   } catch (err) {
     log.warn(
-      { ghostId: instanceKey, secretKey: secretKeyWithoutAccountId(secretKey), stage: 'remove', code: storageErrorCode(err) },
+      { ghostId: instanceKey, secretKey: secretKeyWithoutIds(secretKey), stage: 'remove', code: credentialErrorCode(err) },
       'remove ghost secret failed',
     );
   }
@@ -147,7 +160,7 @@ function removeGhostSecrets(instanceKey: string, options?: { requireRemoved: tru
   } catch (err) {
     if (options?.requireRemoved) throw err;
     log.warn(
-      { ghostId: instanceKey, stage: 'remove-all', code: storageErrorCode(err) },
+      { ghostId: instanceKey, stage: 'remove-all', code: credentialErrorCode(err) },
       'remove ghost secrets failed',
     );
   }

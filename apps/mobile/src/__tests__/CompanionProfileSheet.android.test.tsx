@@ -35,6 +35,7 @@ vi.mock('@/session/CompanionSettingsRow', () => ({ CompanionSettingsRow: ({ labe
 vi.mock('@/session/CompanionChoice', () => ({ CompanionChoice: (p: any) => { h.choices.push(p); return <span data-choice={p.label} />; } }));
 vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: (p: any) => { h.sheet = p; return p.visible ? <div data-testid="sheet">{p.trailingAction ? <header><button data-testid={p.trailingAction.testID} disabled={p.trailingAction.disabled || p.trailingAction.busy} onClick={p.trailingAction.onPress}>{p.trailingAction.label}</button></header> : null}<div data-testid="sheet-body">{p.children}</div></div> : null; } }));
 vi.mock('@/session/CompanionProfileArtifacts', () => ({ CompanionProfileArtifacts: () => null }));
+vi.mock('@/session/CompanionChannelTasks', () => ({ CompanionChannelTasks: () => null }));
 vi.mock('@/session/CompanionPortraitPicker', async original => ({ ...await original<object>(), CompanionPortraitPicker: (p: any) => { h.portrait = p; return <span data-testid="portraits" />; } }));
 vi.mock('@/session/CompanionMemoryPage', () => ({ CompanionMemoryPage: () => <div data-testid="memoryPage" /> }));
 vi.mock('@/session/useCompanionMemory', () => ({ useCompanionMemory: () => ({ busy: false, dirty: false, flush: async () => true, back: async () => false }) }));

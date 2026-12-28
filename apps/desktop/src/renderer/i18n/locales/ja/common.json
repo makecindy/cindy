@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "プロファイルのフォルダーまたはバックグラウンドサービスを確認できません。ファイルを残したまま保存場所を確認し、下のコードをサポートにお送りください。",
     "HOST_OFFLINE": "Cindy のバックグラウンドサービスに接続できません。このパソコンでサービスを起動してから Cindy を開いてください。",
     "HOST_BUSY": "Cindy のバックグラウンドサービスは起動中または処理中です。少し待ってから再試行し、応答がない場合は下のコードをサポートにお送りください。",
-    "HANDOVER_PENDING": "プロファイルの引き継ぎが完了していません。同じか新しいバージョンの Cindy バックグラウンドサービスを起動して再開してください。旧版に戻したり、手動でファイルを削除したりしないでください。"
+    "HANDOVER_PENDING": "プロファイルの引き継ぎが完了していません。同じか新しいバージョンの Cindy バックグラウンドサービスを起動して再開してください。旧版に戻したり、手動でファイルを削除したりしないでください。",
+    "ROUTINES_WAITING": "一部の仲間の旧ルーティンが自動化にまだ変換されていないため、Cindy はバックグラウンドサービスに切り替わっていません。ルーティンとデータは元のまま残っています。Cindy を開き直して、もう一度お試しください。このメッセージが再び表示される場合は、下記の仲間の名前をサポートチームに送ってください。"
   },
   "antigravityVerification": {
     "title": "Google アカウントの確認",
@@ -666,7 +667,17 @@
       "loadFailed": "モデルの利用範囲を読み込めませんでした。設定を開き直してください。",
       "saveFailed": "モデルの利用範囲を保存できませんでした。再試行してください。",
       "needsUpdate": "モデルの利用範囲を設定するには、プロバイダーのコンピューターの Cindy を更新してください。",
-      "followsPool": "この接続は「{{pool}}」に統合されたため、リモートで使えるモデルは「{{pool}}」に従います。そちらで変更してください。下の各メンバーの制限はここで設定できます。"
+      "followsPool": "この接続は「{{pool}}」に統合されたため、リモートで使えるモデルは「{{pool}}」に従います。そちらで変更してください。下の各メンバーの制限はここで設定できます。",
+      "shareReserve": {
+        "title": "リモート・共有の最低保留クォータ",
+        "followRouting": "スマートルーティングに従う",
+        "followRoutingValue": "スマートルーティングに従う · {{percent}}%",
+        "hintFollowActive": "既定でローカルのスマートルーティングに従います（残り ≤ {{percent}}% に達すると即座にブロックし、待機や自動リトライは行いません）。ローカルでの直接選択には影響しません。",
+        "hintFollowOff": "既定でローカルのスマートルーティングに従います（現在は 0% でオフ。1〜99% を設定すると閾値到達時に即座にブロックし、待機しません）。ローカルでの直接選択には影響しません。",
+        "hintOff": "0%（オフ）に設定されています。リモート・共有呼び出しはブロックされず、クォータを使い切るまで利用できます。",
+        "hintCustom": "サブスクリプション残りが {{percent}}% 以下に達するとリモート・共有呼び出しを即座にブロックします（代替がない場合は待機せずエラーになります）。ローカルでの直接選択には影響しません。",
+        "presetsAria": "共有の最低保留クォータプリセット"
+      }
     },
     "entry": {
       "label": "リモートと共有",
@@ -1475,7 +1486,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "再接続中…",
     "connectionTimeout": "接続がタイムアウトしました。ネットワークとコンピューターがオンラインであることを確認してから、再接続してください。",
-    "lockScreenServiceRequired": "接続先の Windows コンピューターはロック中で、「ロック画面の操作」が有効になっていません（Cindy のアップデートや再起動後は再承認が必要です）。先にコンピューターのロックを解除し、Cindy の「設定 → リモート接続 → リモートデスクトップ → ロック画面の操作」で再承認してから再接続してください。",
+    "lockScreenServiceRequired": "現在、この Windows パソコンを操作できません。再接続してください。パソコンがロックされている場合は、ロックを解除するか、パソコン側の Cindy の「設定 → リモート接続 → リモートデスクトップ」で「ロック画面の操作」の許可を確認してください。",
     "connectionBusy": "別のデバイスがこのリモートデスクトップに接続しています。そのデバイスでリモートデスクトップを終了してから、もう一度接続してください。",
     "takeoverConnection": "接続を引き継ぐ",
     "connectionBusyTakeover": "別のデバイスが接続中です。接続を引き継ぐと、そのデバイスは切断されます。",
@@ -2683,6 +2694,11 @@
       "deviceUnavailable": "利用不可"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker の報告",
+        "preview": "プレビュー",
+        "oneLine": "1 行のみ"
+      },
       "userBubble": {
         "title": "自分のメッセージの吹き出しの色",
         "presets": "カラー",
@@ -6532,7 +6548,7 @@
       },
       "tidy": {
         "label": "メモリとスキルの整理",
-        "description": "仲間のメモリやスキルをバックグラウンドで定期的に重複整理・簡潔化します。十分な活動があるときだけ実行され、変更がなければコストはかからず、サイドバーに余分なタスクも残りません。",
+        "description": "一定量の活動があると、モデルがバックグラウンドで仲間のメモリとスキルを整理します。クラウドモデルでは、最近の会話の内容がプロバイダーに送信される場合があります。変更がなくてもクォータを消費したり、料金が発生したりする場合があります。",
         "cadenceLabel": "整理の頻度",
         "cadences": {
           "weekly": "毎週",
@@ -6545,7 +6561,7 @@
         "toast": {
           "cadenceSaved": "整理の頻度を更新しました",
           "cadenceFailed": "整理の頻度の更新に失敗しました",
-          "updated": "整理が完了しました（{{count}}件を更新）",
+          "updated": "整理が完了しました（対象の仲間 {{count}} 人）",
           "idle": "整理が必要な項目はありませんでした",
           "skipped": "整理対象の仲間がありません",
           "failed": "メモリの整理に失敗しました"
@@ -7949,7 +7965,7 @@
         },
         "form": {
           "workspacesCardTitle": "プロジェクトとモデル",
-          "workspacesCardDescription": "すべての公式ボットで共通の設定です。プロジェクトはサイドバーのものと同じで、作成・名前変更・削除はサイドバーで行います。チャットで /model から変更した内容もここに反映されます。",
+          "workspacesCardDescription": "すべての公式ボットで共通の設定です。プロジェクトはサイドバーのものと同じで、作成・名前変更はサイドバーで行います。ここで削除してもサイドバーには影響しません。チャットで /model から変更した内容もここに反映されます。",
           "workspacesBoundCount_one": "プロジェクト {{count}} 件",
           "workspacesBoundCount_other": "プロジェクト {{count}} 件",
           "aliasPlaceholder": "エイリアス(例: my-server)",
@@ -7962,7 +7978,26 @@
           "defaultProjectFullAccessWarning": "既定のプロジェクト「{{name}}」の権限はフルアクセスです。どのグループから @ で呼ばれても、この中でフルアクセスで実行されます。",
           "sharedSettingsPointer": "プロジェクト・モデル・権限はすべての公式ボットで共通です。",
           "sharedSettingsPointerAction": "設定を開く",
-          "workspacesCardDescriptionWithPlugins": "すべての公式ボットと IM プラグインで共通の設定です。プロジェクトはサイドバーのものと同じで、作成・名前変更・削除はサイドバーで行います。チャットで /model から変更した内容もここに反映されます。プラグインでチャットごとに変更したモデルと権限は影響を受けません。"
+          "workspacesCardDescriptionWithPlugins": "すべての公式ボットと IM プラグインで共通の設定です。プロジェクトはサイドバーのものと同じで、作成・名前変更はサイドバーで行います。ここで削除してもサイドバーには影響しません。チャットで /model から変更した内容もここに反映されます。プラグインでチャットごとに変更したモデルと権限は影響を受けません。"
+        },
+        "removeProject": {
+          "confirm": "削除",
+          "cancel": "キャンセル",
+          "aria": "IM から「{{name}}」を削除",
+          "title": "IM から「{{name}}」を削除しますか？",
+          "description": "削除すると、メッセージアプリで新しいタスクの場所として選べなくなります。ファイル、タスク、サイドバーのプロジェクトは残り、いつでも戻せます。",
+          "descriptionBuddy": "削除すると、メッセージアプリで新しいタスクの場所として選べなくなります。仲間自身のタスクと自動化はそのまま動き、ファイルも残ります。いつでも戻せます。",
+          "effectDefault": "現在の既定プロジェクトです。削除すると、既定は「{{chat}}」になります。",
+          "effectChosen": "{{places}}がこのプロジェクトを選んでいます。戻すまで、新しいタスクはここに入りません。",
+          "effectChosenMore": "{{places}}とほか {{count}} 件がこのプロジェクトを選んでいます。戻すまで、新しいタスクはここに入りません。",
+          "effectTasks_one": "公式ボットのタスクが {{count}} 件あります。タスクは残りますが、以後のメッセージはそこに続きません。",
+          "effectTasks_other": "公式ボットのタスクが {{count}} 件あります。タスクは残りますが、以後のメッセージはそこに続きません。",
+          "effectChats": "公式ボットや IM プラグインで個別に選んでいたチャットは、プロジェクトを選び直す必要があります。",
+          "ownBot": "自分の {{app}} ボット",
+          "unnamedChat": "名前のないチャット",
+          "removedTitle": "削除したプロジェクト",
+          "restore": "戻す",
+          "restoreAria": "「{{name}}」を戻す"
         },
         "binding": {
           "copyLink": "リンクをコピー",
@@ -7981,7 +8016,8 @@
           "saveFailed": "保存に失敗しました",
           "toggleFailed": "切り替えに失敗しました",
           "actionFailed": "操作に失敗しました",
-          "addProjectFailed": "プロジェクトを追加できませんでした"
+          "addProjectFailed": "プロジェクトを追加できませんでした",
+          "removeProjectFailed": "プロジェクトを削除できませんでした"
         },
         "loginRequired": "先に {{appName}} アカウントにログインしてください。ログイン後、接続は自動的に復旧します。",
         "standbyHint": "このコンピューター上の別の Cindy インスタンスが Slack 接続を使用しています。それを閉じてから、このスイッチをもう一度オンにすると引き継げます。",
@@ -13316,6 +13352,10 @@
     "completeSignIn": "ログインを完了",
     "preparing": "ログインサービスに接続中",
     "preparingSubtitle": "この地域で利用可能な方法を読み込んでいます",
+    "localBlocked": "ローカルデータを利用できません",
+    "stalledInstance": "ローカルデータを使用中の別の Cindy が応答していない可能性があります。そちらを終了してから続行してください。",
+    "quitOtherInstance": "データを使用中の別の Cindy を終了し、再試行してください。",
+    "localRetry": "しばらくしてから再試行してください。",
     "recoveringTitle": "ログイン状態を復元しています",
     "recoveringSubtitle": "保存済みのログイン状態は維持され、接続が回復すると自動で再開します",
     "signInAnotherWay": "別のアカウントでログイン",
@@ -15027,6 +15067,7 @@
       "doneCount_other": "完了 {{count}}",
       "recentTasks": "最近のタスク",
       "silentTasks": "サイレントタスク",
+      "channelSessions": "メッセージのタスク",
       "activeTasksHint": "結果を見てもタスクは完了しません。",
       "unread": "未読の結果",
       "outputs": "成果物",
@@ -15201,6 +15242,7 @@
       "hideFailed": "仲間の表示・非表示を変更できませんでした。",
       "moreActions": "{{name}} のその他の操作",
       "viewIcons": "アバター",
+      "viewCompact": "コンパクトリスト",
       "showCollapsedTeammateAvatars": "折りたたみ時にアバターを表示",
       "sectionExpand": "仲間を展開",
       "showLess": "折りたたむ",
@@ -15326,6 +15368,7 @@
       "keepMine": "自分の変更を残す",
       "saveFailed": "保存できませんでした",
       "unsavedTitle": "未保存の変更があります",
+      "draftRestored": "保存されていない変更を復元しました",
       "unsavedDescription": "移動すると、このメモリへの変更は破棄されます。",
       "discard": "変更を破棄",
       "continueEditing": "編集を続ける"
@@ -15589,6 +15632,7 @@
       "mention": {
         "all": "全員",
         "allHint": "人間のみ",
+        "peopleOnlyNotice": "「@全員」の通知は人間にのみ届きます。仲間全員を呼び出すには「@すべての仲間」を使ってください。",
         "label": "仲間をメンション",
         "allBots": "すべての仲間",
         "groupBuddyTag": "グループの仲間",
@@ -15911,6 +15955,8 @@
         "threadRecent": "スレッドの最近のメッセージ",
         "threadNew": "スレッドの新しいメッセージ",
         "replyingTo": "「{{name}}」への返信：{{text}}",
+        "skippedEmptyFile": "空のためスキップしたファイル",
+        "skippedOversizedFile": "サイズ上限を超えたためスキップしたファイル",
         "filesUnavailable": "フォルダー、空のファイル、または既に存在しないファイルへのリンクがあるため、それらの項目は添付されませんでした。",
         "filesOutsideWorkingDir": "作業ディレクトリ外のファイルは添付されていません。",
         "modelFallback": "デフォルトモデルが未設定か使用できないため、実行コンピューターの {{model}} に切り替えました。",
@@ -16700,6 +16746,7 @@
       "permissionDenied": "読み取りまたは保存の権限がありません。権限を修正して再試行してください。",
       "setupDeferred": "仲間とのチャットでログインと確認を続けられます。",
       "automationInvalid": "自動化の定義を変換できず、作成されていません。",
+      "backgroundServiceUnsupported": "バックグラウンドサービスモードでは、他のアプリからの仲間のインポートはまだ使えません",
       "itemFailed": "この項目は未完了です。再試行するか詳細を確認してください。",
       "chatPartial": "仲間は作成されましたが、一部の情報は完全に保存されていません。以下の項目は対応が必要です。他の情報とチャットは利用できます。",
       "imBotOwnerMissing": "オーナーのユーザー ID が見つかりませんでした。仲間の「メッセージプラットフォーム」ページでこのボットを接続してください。",
@@ -16800,6 +16847,7 @@
       "switchDescription": "今後 {{name}} は「{{device}}」で実行され、チャット履歴も一緒に移ります。作業ディレクトリ、接続、ローカルのファイルは元のパソコンに残ります。",
       "switchAction": "「{{device}}」に移す",
       "switched": "{{name}} は「{{device}}」で実行されるようになりました",
+      "taskListAfterSwitch": "メインのコンピューターを変更しても、サイドバーのタスクは移動しません。元のコンピューターのタスク一覧を更新するには、そのコンピューターへの接続が必要です。",
       "operationResultUnknown": "操作結果を確認できませんでした。もう一度試す前に、仲間の状態を更新してください。",
       "switchConflict": "{{name}} のメインのパソコンはすでに変更されているため、移しませんでした",
       "switchOffline": "接続できません。{{name}} のメインのパソコンは変わっていません",
@@ -16947,6 +16995,8 @@
       "feishuReply": {
         "reactions": "絵文字リアクション",
         "reactionsHint": "メッセージを受信したときに絵文字で自動的に反応します。",
+        "directTopics": "ダイレクトメッセージのスレッド",
+        "directTopicsHint": "新しいダイレクトメッセージごとにスレッドを作成します。会話を続けるにはスレッド内で返信してください。",
         "progressCard": "進捗カード",
         "progressCardHint": "オフにすると進捗を表示しません。返信は通常、タスク完了後に新しいメッセージで届きます。質問や確認の依頼の前に、返信の一部の文章が先に送信される場合があります。",
         "saveFailed": "保存できませんでした。もう一度お試しください。"
@@ -17699,7 +17749,8 @@
           "formDone": "処理済み",
           "formSubmit": "回答を送信",
           "thinking": "考え中…",
-          "uploadedImageAlt": "画像"
+          "uploadedImageAlt": "画像",
+          "imagesUndelivered_other": "⚠️ {{count}} 枚の画像を送信していません（1 回の上限超過、画像を読み込めない、またはアップロード/送信に失敗しました）。"
         },
         "common": {
           "cardExpired": "このカードは期限切れです",
@@ -19573,6 +19624,8 @@
       "mcpCancel": "キャンセル",
       "alwaysAllowScoped": "このタスクでは {{scope}} を常に許可",
       "alwaysAllowScopedHint": "このタスク全体に適用され、ここに挙げた範囲にのみ及びます。",
+      "scopeEditFolder": "「{{path}}」内のファイルの編集",
+      "scopeAccessFolder": "「{{path}}」内のファイルへのアクセス（編集は現在の権限に従う）",
       "alwaysAllowSessionHint": "この 1 回のリクエストだけでなく、このタスク全体に適用されます。",
       "alwaysAllowForgePlugin": "常に許可",
       "alwaysAllowForgePluginHint": "今後、同じフォルダからこのローカル開発プラグインを更新するときは確認を省略します。",
@@ -19854,7 +19907,7 @@
       "setAsDefault": "既定にする",
       "isolateOnDemand": "必要時に作成",
       "isolateNow": "今すぐ作成",
-      "onDemandHint": "すぐに会話を始め、プロジェクトの操作が必要になった時点で専用の作業環境を作成します。",
+      "onDemandHint": "読み取り専用で開始します。編集、ビルド、テスト、一部の照会、デスクトップ操作には作業領域が必要な場合があります。",
       "immediateHint": "タスク開始前に専用の作業環境を準備します。",
       "slowProjectHint": "準備に時間がかかるため、必要時の作成をおすすめします。",
       "globalDefault": "全体の既定値",
@@ -20408,6 +20461,7 @@
       "targetModelLabel": "切り替え先のモデル：{{model}}",
       "companionModelRequired": "このチャットで利用できるモデルを選ぶか、メインのコンピューターで「設定 → モデルプロバイダー → スマートルーティング」から仲間のモデルを設定し、元のメッセージを再試行してください。",
       "companionDefaultModelHint": "{{message}}仲間のデフォルトモデルを変更したばかりの場合は、「プロバイダー → スマートルーティング」で元のモデルに戻せます。それでも切り替えられない場合は、仲間の設定で「仲間を再起動」を選んでコンテキストを再構築してください（会話履歴と送信待ちのメッセージは保持され、失敗した切り替え待ちのモデル選択は削除されます）。再起動後は、利用可能なモデルか、より小さいコンテキストウィンドウのモデルを選んで再送信してください。",
+      "codexCompactProxyLimit": "Codex の圧縮リクエスト（{{observed}} バイト）がローカルプロキシの上限（{{limit}} バイト）を超えました。再開時に Cindy が保存済みの履歴からコンテキストを再構築します。",
       "companionRequestTooLarge": "この相棒との会話がローカルプロキシのリクエストサイズ上限を超えました。テキストの進捗と待機キューを保持したまま圧縮または再構築して続行できます。",
       "requestStillTooLarge": "圧縮または再構築後もリクエストがサイズ上限を超えています。再送信は行っていません。内容を短くするか大きな添付ファイルを外してからお試しください。",
       "compactAndRecoverCompanion": "圧縮して相棒の会話を再開",
@@ -20435,6 +20489,9 @@
       "byokModelRelayRevoked": "組織の BYOK モデルを利用する権限が無効になりました。引き続き利用できることを確認してから、もう一度お試しください。",
       "byokPluginBindingRemoved": "管理者がこのモデルでのプラグインエンジンを無効にしました。続けるには別のモデルを選んでください。",
       "acpModelNotOffered": "プラグインエンジンの起動時に、選択したモデルを利用できませんでした。",
+      "targetModelWindowUnverified": "切り替え先のモデルのコンテキストウィンドウを確認できませんでした。元のモデルか、サイズを確認済みのモデルを選び、送信を再試行してください。",
+      "remoteModelCatalogStale": "リモートのモデルカタログが古くなっています。元のモデルを選ぶか、カタログの更新を待ってから、送信を再試行してください。",
+      "remoteModelCatalogUnchecked": "リモートのモデルカタログを確認できませんでした。元のモデルか、コンテキストウィンドウのサイズを確認済みのモデルを選び、送信を再試行してください。",
       "piModelUnavailable": "選択したモデルは現在 Pi のモデルカタログにありません。別のモデルを選んで再試行してください。",
       "modelToolsUnsupported": "現在のモデルはツール呼び出しに対応していません。対応しているモデルに切り替えて、もう一度お試しください。",
       "turnPolicyUnsupported": "このエンジンは、このチャットで必要なメッセージごとの権限確認に対応していません。Codex など別のエンジンに切り替え、元のチャットから再送してください。",
@@ -20665,7 +20722,7 @@
       "enablePlugin": "プラグインを有効にする",
       "dismissTitle": "過去の失敗通知を閉じる"
     },
-    "worktreeCheckoutPending": "チェックアウト待ちです。予約済みのブランチ {{branch}} は、タスクの作業領域をチェックアウトすると作成されます。それまではプラグインの呼び出しと外部アクセスが制限されます。この状態でツールが表示されなくても、プラグインのインストール状況、認可、ゲートウェイの状態は判断できません。",
+    "worktreeCheckoutPending": "作業領域 {{workspace}} はチェックアウト待ちです。ブランチ {{branch}} はチェックアウト時に作成されます。読み取り専用のスナップショットではプラグイン呼び出しと外部アクセスが制限され、デスクトップ操作はできません。このタスクで Cindy にチェックアウトして続けるよう依頼できます。ツールが表示されないだけでは、プラグインのインストール状況、認可、ゲートウェイの状態は判断できません。",
     "worktreeRestoreBanner": {
       "text": "このタスクの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
       "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",
@@ -25110,6 +25167,7 @@
     }
   },
   "commandPalette": {
+    "issueDescription": "{{appName}} チームにフィードバックを送ります。エージェントが詳細を整理し、あなたの確認後に GitHub に Issue を作成します。使い方：/issue [概要]",
     "buddyNewHint": "仲間の設定で「{{restart}}」を選ぶと、作業コンテキストを再構築し、メッセージ履歴を保持できます。別の話題を話し合うには、メッセージの操作から「{{startTopic}}」を選んでください。",
     "viewSkillDetails": "スキルの詳細を見る",
     "projectSkillNotLoaded": "現在の Pi タスクでは、このプロジェクト Skill はまだ読み込まれていません。新しいタスクでは自動的に読み込みを試みます。",
@@ -25184,6 +25242,28 @@
       "importPickerSubtitle": "{{name}} · {{description}}",
       "importSuccess": "{{name}} をインポートしました{{suffix}}",
       "importFailed": "スキルのインポートに失敗しました"
+    },
+    "idle": {
+      "notice_one": "しばらく使っていないスキルが {{count}} 件あります",
+      "notice_other": "しばらく使っていないスキルが {{count}} 件あります",
+      "noticeDescription": "このコンピュータでは直近 {{days}} 日間の使用記録がありません。",
+      "review": "確認する",
+      "dismiss": "これらのスキルを今後通知しない",
+      "title": "しばらく使っていないスキル",
+      "description": "このコンピュータでは直近 {{days}} 日間の使用記録がありません。それ以前の使用は記録されていない場合があります。無効にしてもスキルは削除されず、スキルの詳細からいつでも有効に戻せます。",
+      "lastUsed": "最終使用：{{date}}",
+      "noRecord": "直近 {{days}} 日は記録なし",
+      "selectAll": "すべて選択",
+      "disable": "無効にする",
+      "disableSelected_one": "{{count}} 件を無効にする",
+      "disableSelected_other": "{{count}} 件を無効にする",
+      "disabled_one": "{{count}} 件のスキルを無効にしました。Agent の起動または再起動後に反映されます",
+      "disabled_other": "{{count}} 件のスキルを無効にしました。Agent の起動または再起動後に反映されます",
+      "undo": "元に戻す",
+      "disableFailed_one": "{{count}} 件のスキルを無効にできませんでした。もう一度お試しください",
+      "disableFailed_other": "{{count}} 件のスキルを無効にできませんでした。もう一度お試しください",
+      "enableFailed_one": "{{count}} 件のスキルを有効に戻せませんでした。もう一度お試しください",
+      "enableFailed_other": "{{count}} 件のスキルを有効に戻せませんでした。もう一度お試しください"
     },
     "builtIn": {
       "official": "公式",
@@ -25891,6 +25971,8 @@
       "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」で選択した Pi のバージョンを使用できません。そのコンピューターで使用できる Pi のバージョンに戻してください。デスクトップ版では「設定 → 情報 → Pi のバージョンを管理」から操作できます。{{appName}} を再起動してから再試行してください。クラウド上のコンピューターの場合は、そのコンピューターの Pi バージョン管理カードを開いてください。",
       "remoteCapabilityUnavailable": "現在のサーバーまたはコンピューターは、この操作にまだ対応していません。",
       "scheduleRemoteAgentLocationUnsupported": "このデバイスでは、スケジュールされたタスクの Agent を別のデバイスで実行できません。",
+      "scheduleBoundModelOtherDevice": "この自動化で選んだモデルは、紐づくタスクとは別のデバイスにあります。タスクと同じデバイスのモデルを選んでください",
+      "scheduleBoundModelPluginCompanion": "この仲間はプラグインエンジンで動作しているため、自動化では仲間自身のモデルだけを使えます。この自動化で選んだモデルを解除してください",
       "scheduleDesktopNotificationUnsupported": "このデバイスはまだデスクトップ通知に対応していません",
       "scheduleBoundModelSelectionUnsupported": "このデバイスでは、既存のタスクに紐づくスケジュール済みタスクのモデル、プロバイダー、推論設定をまだ上書きできません。",
       "schedulePluginEngineUnsupported": "このデバイスは、プラグインエンジンでの自動化の実行にまだ対応していません",
@@ -28459,6 +28541,7 @@
     "invalidCspDomain": "アプリのコンテンツセキュリティポリシーに無効なドメインが含まれているため、プレビューをブロックしました。",
     "pluginCspRejected": "ページが未宣言のドメインを要求したため、読み込みを拒否しました。",
     "openOnPluginComputer": "このプラグインを実行しているパソコンでこのページを開いてください。",
+    "remoteDeviceUnsupported": "ここで開くことにはまだ対応していません。",
     "filesOnExecutionComputer": "ファイルの内容は実行側のコンピューターで確認してください",
     "awaitingApproval": "確認を待っています",
     "pendingApprovals": "{{count}} 件の確認待ち",
@@ -29724,6 +29807,7 @@
       "deleteMergedRouteConfirmDescription": "開始済みのタスクには影響しません。",
       "delete": "削除",
       "cancel": "キャンセル",
+      "saveConflict": "別の場所でルーティングが変更されたため、保存できませんでした。最新の設定を確認してから、もう一度お試しください。",
       "saveFailed": "保存できませんでした。もう一度お試しください。",
       "exceptions": {
         "title": "例外",
@@ -30551,8 +30635,7 @@
     "more": "その他の操作",
     "moreNamed": "{{name}} のその他の操作",
     "openFailed": "「{{name}}」を開けませんでした"
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "閉じる",
     "message": "メモリ不足の後、ウィンドウは自動的に復元されました。実行中のタスクは保持されています。",

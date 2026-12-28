@@ -504,6 +504,7 @@ export function ConnectionLanes(props: {
   pluginCanonicalSessionId?: string | null;
   defaultExpanded?: boolean;
   confirmLayer?: ConfirmOptions['layer'];
+  onLanesSettled?: (connectionId: string, sessionIds: readonly string[]) => void;
 }) {
   const inRouter = useInRouterContext();
   return inRouter ? <ConnectionLanesWithRouter {...props} /> : <ConnectionLanesBody {...props} />;
@@ -518,6 +519,7 @@ function ConnectionLanesWithRouter(props: {
   pluginCanonicalSessionId?: string | null;
   defaultExpanded?: boolean;
   confirmLayer?: ConfirmOptions['layer'];
+  onLanesSettled?: (connectionId: string, sessionIds: readonly string[]) => void;
 }) {
   const navigate = useNavigate();
   return <ConnectionLanesBody {...props} onOpenSession={(route) => navigate(route)} />;
@@ -533,6 +535,7 @@ function ConnectionLanesBody({
   defaultExpanded = false,
   confirmLayer,
   onOpenSession,
+  onLanesSettled,
 }: {
   api: BotImConnectionApi | null;
   connectionId: string;
@@ -543,6 +546,7 @@ function ConnectionLanesBody({
   defaultExpanded?: boolean;
   confirmLayer?: ConfirmOptions['layer'];
   onOpenSession?: (route: string) => void;
+  onLanesSettled?: (connectionId: string, sessionIds: readonly string[]) => void;
 }) {
   const { t } = useBotTranslation();
   const { confirm } = useConfirmDialog();
@@ -561,6 +565,25 @@ function ConnectionLanesBody({
   const loadGeneration = useRef(0);
   const apiRef = useRef(api);
   apiRef.current = api;
+  const onLanesSettledRef = useRef(onLanesSettled);
+  onLanesSettledRef.current = onLanesSettled;
+  const archivedLocallyRef = useRef<Set<string>>(new Set());
+  const lastCoveredIdsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    archivedLocallyRef.current.clear();
+    lastCoveredIdsRef.current = [];
+  }, [connectionId]);
+
+  const reportSettledLanes = useCallback((lanesPayload: { lanes: readonly BotImConnectionLane[] }) => {
+    const visibleIds = lanesPayload.lanes.map((lane) => lane.sessionId);
+    for (const id of visibleIds) archivedLocallyRef.current.delete(id);
+    const covered = new Set<string>(visibleIds);
+    for (const id of archivedLocallyRef.current) covered.add(id);
+    const coveredIds = Array.from(covered);
+    lastCoveredIdsRef.current = coveredIds;
+    onLanesSettledRef.current?.(connectionId, coveredIds);
+  }, [connectionId]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -573,9 +596,14 @@ function ConnectionLanesBody({
           setLanes(payload.lanes);
           setLoadFailed(false);
           setNow(Date.now());
+          reportSettledLanes(payload);
         })
         .catch(() => {
-          if (!cancelled && generation === loadGeneration.current && !mutatingRef.current) setLoadFailed(true);
+          if (!cancelled && generation === loadGeneration.current && !mutatingRef.current) {
+            setLoadFailed(true);
+            const preserved = Array.from(new Set([...lastCoveredIdsRef.current, ...archivedLocallyRef.current]));
+            onLanesSettledRef.current?.(connectionId, preserved);
+          }
         });
     };
     load();
@@ -586,7 +614,7 @@ function ConnectionLanesBody({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [connectionId, expanded, reloadToken]);
+  }, [connectionId, expanded, reloadToken, reportSettledLanes]);
 
   useEffect(() => {
     if (!archivePendingId) return;
@@ -645,8 +673,10 @@ function ConnectionLanesBody({
         connectionId,
         lane.sessionId,
       );
+      if (action === 'archive') archivedLocallyRef.current.add(lane.sessionId);
       setLanes(payload.lanes);
       setNow(Date.now());
+      reportSettledLanes(payload);
       if (action === 'reset') setNotice({ tone: 'done', text: t('bots.channels.lanes.resetDone', { lane: name }) });
     } catch {
       if (action === 'archive') {
