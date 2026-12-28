@@ -1,3 +1,4 @@
+import { isSamePluginEngine } from '../../shared/pluginEngineProviderId.js';
 import type { SessionModelChoiceCommit, StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import { randomUUID } from 'node:crypto';
 import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
@@ -454,11 +455,8 @@ export async function runModelGroupBeforeSend(
       const fallbackFastMode = recoveringScheduledBaseline
         ? savedScheduledBaseline.fastMode
         : (row.fastMode ?? false);
-      const keepsPluginEngine = evaluationCurrent.agentKind === 'acp'
-        && evaluationCurrent.providerId === switchDecision.target.providerId
-        && (evaluationCurrent.agentDeviceId ?? null) === (switchDecision.target.agentDeviceId ?? null);
-      const leavesPluginSpeed = !keepsPluginEngine
-        && (evaluationCurrent.agentKind === 'acp' || switchDecision.target.agentKind === 'acp');
+      const leavesPluginSpeed = (evaluationCurrent.agentKind === 'acp' || switchDecision.target.agentKind === 'acp')
+        && !isSamePluginEngine(evaluationCurrent.providerId, switchDecision.target.providerId);
       const nextFastMode = leavesPluginSpeed
         ? selectedFastMode ?? false
         : (selectedFastMode ?? fallbackFastMode);
