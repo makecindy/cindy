@@ -1277,7 +1277,7 @@ describe('an ended remote run', () => {
         h.unmount();
         return content;
       };
-      const shown = await text(projection.errorReason);
+      const shown = await text(projection.errorReason ?? null);
       expect(shown).not.toContain(zhCN.chat.errorBanner.remoteRunWaiting);
       expect(shown).not.toContain(zhCN.chat.errorBanner.remoteRunEnded);
       expect(shown).toBe(await text(null));
