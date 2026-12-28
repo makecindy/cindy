@@ -70,6 +70,42 @@ describe('参数展开后可能变成多个参数', () => {
   });
 });
 
+const TEXT_WRAPPERS = ['watch', 'watch -n 5', 'flock lock.txt -c', 'flock lock.txt', 'sg staff -c', 'sg staff'];
+
+describe('包装命令交给 shell 的整条文字', () => {
+  it.each(TEXT_WRAPPERS)('%s 保留里层引号', (wrapper) => {
+    for (const text of ['sort "./$FILE"', 'git log "$REF"', 'timeout 5 rg "a\\$" "$DIR"', 'sort {a,b}.txt', 'sort $HOME/in.txt']) {
+      expect(classifyShellCommand(`${wrapper} '${text}'`, roots, opts), text).toBe('auto-approve');
+    }
+  });
+
+  it.each([...TEXT_WRAPPERS, 'script -q /dev/null -c', 'script /dev/null --command'])('%s 的里层文字没有引号或来源不确定时送审', (wrapper) => {
+    for (const text of [
+      "'sort $FILE'", `'sort "a"$FILE'`, `'sort "$@"'`, "'sort {a,-x}'", '"sort $FILE"', '"sort \\$FILE"',
+      `"sort '$FILE'"`, '"sort \\"$FILE\\""', `'sort "'$FILE'"'`, `'sort "'"$FILE"'"'`,
+      `'watch sort "$FILE"'`, `'flock b.txt -c "sort $FILE"'`, `'sort "$FILE" #"'`,
+    ]) {
+      expect(classifyShellCommand(`${wrapper} ${text}`, roots, opts), text).toBe('prompt');
+    }
+  });
+
+  it('分开传的参数由包装命令拼接时送审', () => {
+    for (const command of [
+      'watch sort "$FILE"', `watch sort '"$FILE"'`, 'watch -n 5 git log "$REF"', 'sg staff sort "$FILE"',
+      'flock lock.txt watch sort "$FILE"', `env -u 'sort "$FILE"' watch sort "$FILE"`,
+      `env -u 'sort "$FILE"' watch "sort $FILE"`, `flock 'sort "$FILE"' sort $FILE`,
+      "script --command='sort $FILE' /dev/null",
+    ]) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('prompt');
+    }
+  });
+
+  it('flock 直接执行分开传的参数时按外层引号判断', () => {
+    expect(classifyShellCommand('flock lock.txt sort "$FILE"', roots, opts)).toBe('auto-approve');
+    expect(classifyShellCommand('flock lock.txt sort $FILE', roots, opts)).toBe('prompt');
+  });
+});
+
 describe('参数展开不会多出选项时保持直接放行', () => {
   it.each([
     'ls "$HOME/x"', 'cat "$FILE"', 'ls $HOME/x', 'grep foo $HOME/a.txt', 'cat $FILE', 'grep $PATTERN notes.txt',

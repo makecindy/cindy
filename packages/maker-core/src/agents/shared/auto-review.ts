@@ -3487,10 +3487,38 @@ function classifyGit(
 
 const RESCANNING_WRAPPERS: ReadonlySet<string> = new Set(['watch', 'flock', 'sg', 'script']);
 
-function textReadByShell(segment: string, rawTokens: readonly string[], commandTokens: readonly string[]): string {
-  const rescanned = rawTokens.slice(0, rawTokens.lastIndexOf(commandTokens[0]!))
-    .some((token) => RESCANNING_WRAPPERS.has(executableName(token)));
-  return rescanned ? commandTokens.join(' ') : segment;
+const SHELL_WORDS = /(?:\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\S)+/g;
+const COMMAND_OPTION_PREFIX = /^(?:--command=|-c)/;
+
+function endsWithTokens(tokens: readonly string[], tail: readonly string[]): boolean {
+  const offset = tokens.length - tail.length;
+  return offset >= 0 && tail.every((token, index) => token === tokens[offset + index]);
+}
+
+function rescansText(token: string): boolean {
+  return RESCANNING_WRAPPERS.has(executableName(token));
+}
+
+function textRescannedByShell(
+  segment: string,
+  rawTokens: readonly string[],
+  commandTokens: readonly string[],
+): string | null {
+  const separateArguments = endsWithTokens(rawTokens, commandTokens);
+  const wrapperTokens = separateArguments ? rawTokens.slice(0, -commandTokens.length) : rawTokens;
+  const wrappers = wrapperTokens.filter(rescansText);
+  const executesDirectly = separateArguments
+    && wrappers.every((wrapper) => executableName(wrapper) === 'flock')
+    && !wrapperTokens.some((token) => /^--?c/.test(token));
+  if (wrappers.length === 0 || executesDirectly) return null;
+  const sources = (segment.match(SHELL_WORDS) ?? []).filter((word) =>
+    endsWithTokens(tokenize((tokenize(word)[0] ?? '').replace(COMMAND_OPTION_PREFIX, '')), commandTokens));
+  const text = sources.length === 1 && wrappers.length === 1 && !separateArguments
+    ? /^'([^'#\n]*)'$/.exec(sources[0]!.replace(COMMAND_OPTION_PREFIX, ''))?.[1]
+    : undefined;
+  return text !== undefined && !tokenize(text).some(rescansText)
+    ? text
+    : commandTokens.join(' ').replace(/['"\\]/g, '');
 }
 
 function classifyShellSegment(
@@ -3533,7 +3561,8 @@ function classifyShellSegment(
     || unwrapped.writes.some(({ target }) => !isDiscardedWrite(target))) return 'prompt';
   const bin = executableName(tokens[0]);
   const deQuoted = stripExpansions(segment.replace(/['"\\]/g, ''));
-  if (expansionMayAddOptions(bin, textReadByShell(segment, rawTokens, tokens))) return 'prompt';
+  const rescannedText = textRescannedByShell(segment, rawTokens, tokens);
+  if ([segment, rescannedText ?? ''].some((text) => expansionMayAddOptions(bin, text))) return 'prompt';
   if (segmentHasSideEffectRedirectOrSubstitution(segment)) return 'prompt';
   if (SUBSTITUTION_EXPANSION.test(segment)) return 'prompt';
   if (tokens.some((t, i) => (i === 0 || t.startsWith('-')) && (BRACE_EXPANSION.test(t) || t.includes("$'")))) return 'prompt';
