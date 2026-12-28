@@ -174,8 +174,8 @@ describe('silenced background turns in the companion main chat', () => {
       expect(row('one-letter')).toBeTruthy();
       toggle();
       await act(async () => { vi.advanceTimersByTime(1000); });
-      await act(() => new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()); }));
-      expect(bars()).toHaveLength(1);
+      vi.useRealTimers();
+      await waitFor(() => expect(bars()).toHaveLength(1));
     } finally {
       vi.useRealTimers();
     }
