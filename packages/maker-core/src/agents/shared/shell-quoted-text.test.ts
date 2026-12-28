@@ -216,18 +216,44 @@ describe('shell quoted text', () => {
   it.each([
     S`rm $'\x2dr' -- file`,
     S`rm $'\x2drecursive' file`,
-  ])('keeps an unreadable recursive rm option protected in %s', (command) => {
-    expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })).toBeDefined();
+    S`rm -rf -- $'file\x20name'`,
+  ])('keeps an unreadable recursive rm protected in %s', (command) => {
+    expect(deleteReason(command)).toBe('unreadable-text');
   });
 
-  it('only expands the find action that really runs a shell', () => {
-    const searchThenShell = S`find notes.txt -exec grep -e "\\.ssh" {} \; -exec sh -c 'true' \;`;
-    const shellReadsCredential = S`find notes.txt -exec grep -e "\\.ssh" {} \; -exec sh -c 'cat .env' \;`;
-    expect(classifyShellCommand(searchThenShell, roots)).toBe('prompt');
-    expect(shellCommandReadsCredentials(shellReadsCredential, roots, {
-      gitContentRead: () => false,
-      gitConfigRead: () => false,
-    })).toBe(true);
+  it.each([
+    S`find notes.txt -exec cat .env \;`,
+    S`find notes.txt -exec cat ~/.ssh/id_rsa \;`,
+    S`find notes.txt -exec git config --list \;`,
+    S`find notes.txt -exec grep -r foo . \;`,
+  ])('detects credentials read directly by find exec action in %s', (command) => {
+    expect(sharedCredentialRead(command)).toBe(true);
+  });
+
+  it.each([
+    S`find notes.txt -exec grep -e "\\.ssh" {} \; -exec sh -c 'true' \;`,
+    S`env -C dir find notes.txt -exec grep -e "\\.ssh" {} \; -exec sh -c 'true' \;`,
+  ])('keeps non-shell find search actions intact alongside a shell action in %s', (command) => {
+    expect(classifyShellCommand(command, roots)).toBe('prompt');
+  });
+
+  it.each([
+    S`find notes.txt -exec grep -e "\\.ssh" {} \; -exec sh -c 'cat .env' \;`,
+    S`find notes.txt -exec grep -e "\\.ssh" {} \; -exec sh -c "cat \".env\"" \;`,
+    S`find notes.txt -exec grep -e "\\.ssh" {} \; -exec sh -c "echo \\'; cat .env #'" \;`,
+    S`find notes.txt -exec grep -e "\\.ssh" {} \; -exec sh -c "echo \\'; git config --list #'" \;`,
+  ])('still catches credential reads inside a find shell action in %s', (command) => {
+    expect(sharedCredentialRead(command)).toBe(true);
+  });
+
+  it.each([
+    S`find notes.txt -exec sh -c "rm -rf \"~\"" \;`,
+    S`find notes.txt -exec grep -e "\\.ssh" {} \; -exec sh -c "echo \\'; rm -rf ~ #'" \;`,
+    S`env -C dir find notes.txt -exec grep -e "\\.ssh" {} \; -exec sh -c "echo \\'; rm -rf ~ #'" \;`,
+    S`find notes.txt -exec grep -e "\\.ssh" {} \; -exec sh -c "echo \\'; rm -rf ~ #'"`,
+  ])('still expands escaped quotes inside a find shell action delete in %s', (command) => {
+    expect(deleteReason(command)).toBe('home-dir');
+    expect(classifyShellCommand(command, roots)).toBe('prompt-each-time');
   });
 
   it.each([
@@ -260,6 +286,9 @@ describe('shell quoted text', () => {
     const command = `find . ${Array.from({ length: 40_000 }, () => '-exec grep -e x {} \\;').join(' ')}`;
     const check = () => classifyShellCommand(command, roots);
     expect(runInNewContext('check()', { check }, { timeout: 15_000 })).toBe('prompt');
+    const withShell = `find . ${Array.from({ length: 2_000 }, () => '-exec grep -e x {} \\;').join(' ')} -exec sh -c "rm -rf \\"~\\"" \\;`;
+    const checkWithShell = () => deleteReason(withShell);
+    expect(runInNewContext('checkWithShell()', { checkWithShell }, { timeout: 15_000 })).toBe('home-dir');
   });
 
   it.each([

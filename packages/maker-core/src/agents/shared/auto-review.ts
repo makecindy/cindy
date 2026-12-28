@@ -1882,6 +1882,105 @@ function restoreShellReadingNewlines(value: string): string {
   return value.replaceAll(SHELL_READING_NEWLINE, '\n');
 }
 
+function tokenizeSpans(segment: string): { value: string; start: number; end: number }[] {
+  const tokens: { value: string; start: number; end: number }[] = [];
+  let token = '';
+  let tokenStart = -1;
+  let tokenStarted = false;
+  let endsWithDollar = false;
+  let quote: "'" | '"' | null = null;
+  let substitutionDepth = 0;
+  const markStart = (index: number): void => {
+    if (!tokenStarted) tokenStart = index;
+    tokenStarted = true;
+  };
+  const append = (text: string, index: number): void => {
+    markStart(index);
+    token += text;
+    endsWithDollar = text.endsWith('$');
+  };
+  const flush = (end: number): void => {
+    if (!tokenStarted) return;
+    tokens.push({ value: token, start: tokenStart, end });
+    token = '';
+    tokenStart = -1;
+    tokenStarted = false;
+    endsWithDollar = false;
+  };
+  for (let i = 0; i < segment.length; i++) {
+    const char = segment[i];
+    if (char === '\\' && quote !== "'" && i + 1 < segment.length) {
+      append(char + segment[i + 1], i);
+      i++;
+      continue;
+    }
+    if (quote) {
+      if (char === quote) quote = null;
+      else append(char, i);
+      markStart(i);
+      continue;
+    }
+    if ((char === '$' || char === '<') && segment[i + 1] === '(') {
+      append(`${char}(`, i);
+      substitutionDepth += 1;
+      i++;
+      continue;
+    }
+    if (substitutionDepth > 0) {
+      append(char, i);
+      if (char === '(') substitutionDepth += 1;
+      else if (char === ')') substitutionDepth -= 1;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      if (char === "'" && endsWithDollar) append(char, i);
+      quote = char;
+      markStart(i);
+    } else if (/\s/.test(char)) {
+      flush(i);
+    } else {
+      append(char, i);
+    }
+  }
+  flush(segment.length);
+  return tokens;
+}
+
+function rewriteFindNestedShellActions(
+  text: string,
+  tokens: string[],
+  command: string[],
+  rewrite: (value: string) => string,
+): string {
+  if (normalizeDollarQuotes(text) !== text) return rewrite(text);
+  const spanned = tokenizeSpans(text);
+  const offset = spanned.length - command.length;
+  if (offset < 0 || spanned.length !== tokens.length
+    || command.some((token, index) => spanned[offset + index]?.value !== token)) {
+    return rewrite(text);
+  }
+  let out = '';
+  let cursor = 0;
+  for (let i = 0; i < command.length; i += 1) {
+    if (!FIND_EXEC_FLAG.test(command[i])) continue;
+    let end = i + 1;
+    while (end < command.length && !/^(?:\\?;|\+)$/.test(command[end])) end += 1;
+    const terminated = end < command.length;
+    const argv = command.slice(i + 1, end);
+    const shouldRewrite = !terminated
+      || argv.some((token) => FIND_EXEC_FLAG.test(token))
+      || (argv.length > 0 && runsNestedShell(argv, 1));
+    if (shouldRewrite && i + 1 < end) {
+      const actionStart = spanned[offset + i + 1].start;
+      const actionEnd = terminated ? spanned[offset + end - 1].end : text.length;
+      out += text.slice(cursor, actionStart) + rewrite(text.slice(actionStart, actionEnd));
+      cursor = actionEnd;
+    }
+    i = end;
+  }
+  return out + text.slice(cursor);
+}
+
 function readNestedShellText(command: string): string {
   const source = normalizeDollarQuotes(command);
   const spans = /\\[\s\S]|\$\$|\$?'[^']*'?|"(?:[^"\\]|\\[\s\S])*"?/g;
@@ -1893,8 +1992,13 @@ function readNestedShellText(command: string): string {
   for (const { text } of splitExecutableSegments(source)) {
     const start = source.indexOf(text, cursor);
     const tokens = tokenize(text);
-    const rewritten = runsNestedShell(tokens) && programName(tokens[0] ?? '') !== 'find'
-      ? rewrite(text) : text;
+    let rewritten = text;
+    if (runsNestedShell(tokens)) {
+      const target = executedCommand(tokens);
+      rewritten = target && programName(target[0]) === 'find'
+        ? rewriteFindNestedShellActions(text, tokens, target, rewrite)
+        : rewrite(text);
+    }
     out += source.slice(cursor, start) + rewritten;
     cursor = start + text.length;
   }
@@ -5032,9 +5136,7 @@ function shellReadingReadsDotenv(
       addNestedPayload(rawTokens.slice(1).join(' '));
     }
     if (executableName(rawTokens[0] ?? '') === 'find') {
-      for (const { argv } of findExecCommands(rawTokens)) {
-        if (runsNestedShell(argv)) addNestedPayload(shellQuoteArgvForReview(argv));
-      }
+      for (const { argv } of findExecCommands(rawTokens)) addNestedPayload(shellQuoteArgvForReview(argv));
     }
     const hasGitInvocationText = /\bgit(?:\.exe)?(?:-credential[\w-]*)?\b/i.test(segment);
     const hasNestedGitInvocation = [...nestedCredentialPayloads]
