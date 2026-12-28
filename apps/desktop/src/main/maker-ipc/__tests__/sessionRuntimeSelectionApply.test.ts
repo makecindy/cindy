@@ -316,6 +316,7 @@ describe('Pi model changes under the session lock', () => {
       } as unknown as Maker,
       getDb: () => ({ update: () => ({ set: () => ({ where: vi.fn() }) }) }) as never,
       notifier: { notify: vi.fn() }, logger: { ...f.log, error: vi.fn() },
+      readSessionRuntimeProfile: async () => null,
       applyPiModelSelectionUnderLock: async (sid, nextModel, nextProvider, previous, options) => {
         const result = await f.select(sid, nextModel, nextProvider, undefined, undefined,
           piModelSelectionUnderLockOptions(previous, options));
