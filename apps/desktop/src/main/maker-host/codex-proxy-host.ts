@@ -45,10 +45,11 @@ import {
   type CodexDownshiftModelRejection,
   type CodexUpstreamCapacitySignal,
 } from '@cindy/maker-core';
-import { isAppSessionBoundaryPending } from '../appSessionState.js';
+import { isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 
 import {
   createAnthropicCompatProxy,
+  clearManagedRequestDeltas,
   recoverOversizedMessage,
   createActiveStripTransform,
   createEmptyResponsesAssistantMessageRecoveryRule,
@@ -4929,6 +4930,23 @@ async function createCodexProxyHandle(
   };
   const handle = await createAnthropicCompatProxy({
     upstream: () => buildCodexGatewayBaseUrl(),
+    resolveDeltaContext: ({ request, route }) => {
+      if (isAppSessionBoundaryPending() || guestProviderId || route?.upstreamOverride
+        || isCodexCustomProviderNamespacePath(request.url)) return null;
+      const context = providerContextForRequest(request.headers, '');
+      const threadId = selectedThreadIdFromHeaders(request.headers);
+      const guardianParent = guardianParentThreadIdFromHeaders(request.headers);
+      if (guardianParent && (!headerValue(request.headers, 'thread-id') || threadId === guardianParent)) return null;
+      if (!context.sessionId || threadToSession.get(threadId) !== context.sessionId
+        || guestProviderRouteForSession(context.sessionId)
+        || (context.providerId && context.providerId !== 'xd')) return null;
+      const credential = _readGatewayKey();
+      const gateway = claudeUpstreamEndpoint();
+      return credential && gateway ? {
+        gateway, endpoint: buildCodexGatewayBaseUrl(), credential,
+        identity: JSON.stringify(['codex', context.sessionId, threadId]),
+      } : null;
+    },
     ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
     transformRequest: createTransformRequestChain(frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined,
       ctx => { plaintextCollaborationResponses.add(ctx.headers); }, frozenCustomProviderRoutes).map(
@@ -5203,8 +5221,10 @@ async function createCodexProxyHandle(
     },
   });
   proxyHandle = handle;
+  const unsubscribeDeltaReset = onAppSessionInvalidated(clearManagedRequestDeltas);
   const dispose = handle.dispose.bind(handle);
   handle.dispose = async () => {
+    unsubscribeDeltaReset();
     alive = false;
     proxyAliveAbort.abort();
     await dispose();
@@ -5590,6 +5610,7 @@ function clearSessionThreads(sessionId: string): string[] {
 } function isCodexProxyHandleReady(): boolean {
   return _handle !== null;
 } async function disposeCodexProxy(): Promise<void> {
+  clearManagedRequestDeltas();
   _disposeGeneration += 1;
   desktopAnthropicImageCodec.clear();
   dumpSeq = 0;

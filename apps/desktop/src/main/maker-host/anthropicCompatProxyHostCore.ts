@@ -5,6 +5,7 @@ import { captureClaudeRequestStartedAt, createUsagePricingObserver } from './mod
 import { getSessionSubscriptionAccount } from '../subscription-accounts/session.js';
 import {
   createAnthropicCompatProxy,
+  clearManagedRequestDeltas,
   createActiveStripTransform,
   createDuplicateToolUseIdRecoveryRule,
   createEmptyAssistantMessageRecoveryRule,
@@ -37,6 +38,7 @@ import {
   type RoutingTransform,
 } from '@cindy/anthropic-compat-proxy';
 
+import { onAppSessionInvalidated } from '../appSessionState.js';
 import { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY, anthropicCatalogModelIds, isAnthropicWireModel } from './claude-gateway-config.js';
 import { getActiveCatalog } from './active-catalog.js';
 import { providerModelRecord, modelWithInterface, type Provider, type ProviderModelRecord } from '@cindy/model-providers';
@@ -185,6 +187,8 @@ const requestSizeProviders = new WeakMap<Readonly<Record<string, string>>, strin
 const claudeRequestDispatchedAt = new WeakMap<Readonly<Record<string, string>>, number>();
 
 let _readGatewayKey: () => string | null = () => null;
+const piDeltaRegistrations = new WeakMap<AbortSignal, number>();
+let piDeltaRegistrationSequence = 0;
 
 function attachClaudeProviderBridge(route: RoutingDecision, providerId: string, wireModel: string, ctx: RequestTransformCtx, sessionId?: string): RoutingDecision {
   if (route.localHandler) return route;
@@ -1169,6 +1173,34 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
     };
     const handle = await createAnthropicCompatProxy({
       upstream: () => claudeUpstreamEndpoint(),
+      resolveDeltaContext: ({ request, route }) => {
+        if (route?.upstreamOverride || ownerBoundDispatchUnsafe(request)) return null;
+        const credential = _readGatewayKey();
+        const gateway = claudeUpstreamEndpoint();
+        if (!credential || !gateway) return null;
+        const piSession = headerValue(request.headers, 'x-cindy-pi-session-id');
+        if (piSession) {
+          const token = headerValue(request.headers, 'x-cindy-pi-session-token');
+          const registration = getPiProxySessionSignal(piSession, token);
+          if (!registration || registration.aborted || guestProviderRouteForSession(piSession)
+            || readPoolExecutionRoute(piSession)) return null;
+          const provider = getPiProxySessionProvider(piSession, token);
+          const selected = isPiProxySubagentRoute(piSession, token) ? provider : getSessionProvider(piSession);
+          if ((provider && provider !== 'xd') || (selected && selected !== 'xd')) return null;
+          let registrationId = piDeltaRegistrations.get(registration);
+          if (registrationId === undefined) {
+            registrationId = ++piDeltaRegistrationSequence;
+            piDeltaRegistrations.set(registration, registrationId);
+          }
+          return { gateway, endpoint: gateway, credential, identity: JSON.stringify(['pi', piSession, registrationId]) };
+        }
+        const sdkSession = headerValue(request.headers, 'x-claude-code-session-id');
+        const session = sdkSession && observeCcSessionId(sdkSession);
+        if (!session || guestProviderRouteForSession(session) || readPoolExecutionRoute(session)) return null;
+        const provider = getSessionProvider(session);
+        if (provider && provider !== 'xd') return null;
+        return { gateway, endpoint: gateway, credential, identity: JSON.stringify(['claude', session, sdkSession]) };
+      },
       ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
       resolveWebSocketUpstream: resolvePiWebSocketUpstream,
       prepareWebSocketRequest: createPiWebSocketRequestPreparer(),
@@ -1331,6 +1363,13 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
       await handle.dispose();
       return;
     }
+    const unsubscribeDeltaReset = onAppSessionInvalidated(clearManagedRequestDeltas);
+    const dispose = handle.dispose.bind(handle);
+    handle.dispose = async () => {
+      unsubscribeDeltaReset();
+      clearManagedRequestDeltas();
+      await dispose();
+    };
     _handle = handle;
     log.debug('proxy ready', { url: _handle.url, upstream: claudeUpstreamEndpoint() });
   } catch (err) {

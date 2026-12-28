@@ -139,7 +139,22 @@ export interface InboundRejection {
   message: string;
 }
 
+export interface OutboundDeltaContext {
+  readonly request: RequestTransformCtx;
+  readonly route: RoutingDecision | null;
+  readonly upstreamBase: string;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+export interface ManagedDeltaContext {
+  readonly gateway: string;
+  readonly endpoint: string;
+  readonly credential: string;
+  readonly identity: string;
+}
+
 export interface ProxyOptions {
+  resolveDeltaContext?: (ctx: OutboundDeltaContext) => ManagedDeltaContext | null;
   upstream: string | null | undefined | (() => string | null | undefined);
   transformRequest?: RequestTransform[];
   authorizeInbound?: (ctx: InboundAdmissionCtx) => InboundRejection | null;

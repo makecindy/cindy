@@ -1,3 +1,4 @@
+import { clearManagedRequestDeltas } from '@cindy/anthropic-compat-proxy';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -91,6 +92,8 @@ export function createModelAccessCredentialsStore(
   };
 
   const persist = (state: PersistedState | null): void => {
+    const previous = load();
+    if (previous?.source !== state?.source || previous?.endpoint !== state?.endpoint) clearManagedRequestDeltas();
     cachedOwnerId = resolveOwnerId();
     cached = state;
     try {

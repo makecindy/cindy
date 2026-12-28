@@ -1,0 +1,297 @@
+import { createHash, randomBytes, randomInt } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
+import { setImmediate } from 'node:timers/promises';
+import { sha256HexChunked } from './incremental-hash.js';
+
+const MIN_BODY_BYTES = 1_000_000;
+const MAX_BODY_BYTES = 67_108_864;
+const TTL_MS = 10 * 60 * 1000;
+const MAX_CACHE_BYTES = 128 * 1024 * 1024;
+const MAX_CACHE_ENTRIES = 64;
+const COMPARE_SLICE_BYTES = 64 * 1024;
+const MIN_SAVINGS_BYTES = 1024;
+const YIELD_SLICE_MS = 8;
+const PREFIX = Buffer.from([0, 0x44, 0x45, 0x4c, 0x54, 0x41, 0x31, 0x0a]);
+const PATHS = new Set(['/v1/responses', '/responses', '/v1/messages', '/v1/chat/completions', '/chat/completions']);
+const VERSION = /^1\.([1-9][0-9]{0,12})\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/;
+const RESERVED_HEADERS = new Set(['content-encoding', 'content-digest', 'content-md5', 'digest', 'signature', 'signature-input', 'x-amz-content-sha256']);
+
+export function isDeltaHeader(name: string): boolean {
+  return name.toLowerCase().startsWith('x-delta-');
+}
+
+export function canSendDelta(method: string, path: string, headers: Readonly<Record<string, string>>, body: Buffer): boolean {
+  return method === 'POST' && PATHS.has(path.split('?', 1)[0]!) &&
+    body.length >= MIN_BODY_BYTES && body.length <= MAX_BODY_BYTES &&
+    headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase() === 'application/json' &&
+    !Object.keys(headers).some(name => RESERVED_HEADERS.has(name.toLowerCase())) &&
+    !headers.authorization?.startsWith('AWS4-');
+}
+
+export function managedDeltaRoute(upstream: string, endpoint: string, headers: Readonly<Record<string, string>>, credential: string): boolean {
+  try {
+    const selected = new URL(upstream);
+    const current = new URL(endpoint);
+    return selected.origin === current.origin &&
+      selected.pathname.replace(/\/+$/, '') === current.pathname.replace(/\/+$/, '') &&
+      selected.search === current.search &&
+      (headers.authorization !== undefined || headers['x-api-key'] !== undefined) &&
+      (headers.authorization === undefined || headers.authorization === `Bearer ${credential}`) &&
+      (headers['x-api-key'] === undefined || headers['x-api-key'] === credential);
+  } catch {
+    return false;
+  }
+}
+
+function isContinuation(byte: number): boolean {
+  return (byte & 0xc0) === 0x80;
+}
+
+export async function deltaBoundaries(previous: Buffer, current: Buffer): Promise<{ h: number; t: number }> {
+  const common = Math.min(previous.length, current.length);
+  let head = 0;
+  let tail = 0;
+  let sliceStart = performance.now();
+  const yieldIfNeeded = async (): Promise<void> => {
+    if (performance.now() - sliceStart < YIELD_SLICE_MS) return;
+    await setImmediate();
+    sliceStart = performance.now();
+  };
+  while (head < common) {
+    const end = Math.min(head + COMPARE_SLICE_BYTES, common);
+    if (!previous.subarray(head, end).equals(current.subarray(head, end))) {
+      while (head < end && previous[head] === current[head]) head++;
+      break;
+    }
+    head = end;
+    await yieldIfNeeded();
+  }
+  while (head > 0 && (isContinuation(previous[head]) || isContinuation(current[head]))) head--;
+  while (tail < common - head) {
+    const end = Math.min(tail + COMPARE_SLICE_BYTES, common - head);
+    if (!previous.subarray(previous.length - end, previous.length - tail)
+      .equals(current.subarray(current.length - end, current.length - tail))) {
+      while (tail < end && previous[previous.length - tail - 1] === current[current.length - tail - 1]) tail++;
+      break;
+    }
+    tail = end;
+    await yieldIfNeeded();
+  }
+  while (tail > 0 && (isContinuation(previous[previous.length - tail]) || isContinuation(current[current.length - tail]))) tail--;
+  return { h: head, t: tail };
+}
+
+export async function encodeDelta(body: Buffer, version: string, h: number, t: number): Promise<{ body: Buffer; metadata: string }> {
+  const s = await sha256HexChunked(body);
+  return {
+    body: Buffer.concat([PREFIX, body.subarray(h, body.length - t)]),
+    metadata: JSON.stringify({ v: version, h, t, n: body.length, s }),
+  };
+}
+
+export async function encodeRequestDelta(previous: Buffer, body: Buffer, version: string, minimumSavings: number = MIN_SAVINGS_BYTES) {
+  const { h, t } = await deltaBoundaries(previous, body);
+  if (h + t < minimumSavings + PREFIX.length) return null;
+  const delta = await encodeDelta(body, version, h, t);
+  return delta.metadata.length <= 512 && h + t >= minimumSavings + PREFIX.length + delta.metadata.length ? delta : null;
+}
+
+export function deltaRejection(value: string | string[] | undefined): 'refresh' | 'cooldown' | undefined {
+  switch (value) {
+    case 'miss': case 'mismatch': case 'invalid':
+      return 'refresh';
+    case 'busy': case 'unavailable': case 'disabled':
+      return 'cooldown';
+  }
+  return undefined;
+}
+
+interface DeltaBase {
+  body: Buffer;
+  version: string;
+  expiresAt: number;
+  sequence: number;
+}
+
+interface DeltaScope {
+  session: string;
+  confirmedSequence: number;
+  expiresAt: number;
+  base?: DeltaBase;
+}
+
+export interface DeltaDispatch {
+  scope: string;
+  state: DeltaScope;
+  generation: number;
+  sequence: number;
+  baseSequence?: number;
+  sentDelta: boolean;
+  wireBody?: Buffer;
+  headers: Record<string, string>;
+  confirmed?: true;
+}
+
+export class RequestDeltaStore {
+  private readonly scopes = new Map<string, DeltaScope>();
+  private bytes = 0;
+  private generation = 0;
+  private sequence = 0;
+  private credentialScope = '';
+  private cooldownUntil = 0;
+  private comparing = false;
+  private expiryTimer?: NodeJS.Timeout;
+
+  constructor(private readonly maxBytes = MAX_CACHE_BYTES, private readonly maxEntries = MAX_CACHE_ENTRIES,
+    private readonly now = Date.now) {}
+
+  clear(): void {
+    this.generation++;
+    this.scopes.clear();
+    this.bytes = 0;
+    this.credentialScope = '';
+    this.cooldownUntil = 0;
+    this.scheduleExpiry();
+  }
+
+  async prepare(input: {
+    gateway: string;
+    credential: string;
+    identity: string;
+    upstream: string;
+    path: string;
+    model: string;
+    body: Buffer;
+    forceFull?: boolean;
+  }): Promise<DeltaDispatch | undefined> {
+    const credentialScope = createHash('sha256').update(JSON.stringify([input.gateway, input.credential])).digest('hex');
+    if (this.credentialScope !== credentialScope) {
+      this.clear();
+      this.credentialScope = credentialScope;
+    }
+    const now = this.now();
+    if (now < this.cooldownUntil) return;
+    const scope = JSON.stringify([input.upstream, credentialScope, input.identity, input.path, input.model]);
+    this.evictExpired(now);
+    const state = this.scopes.get(scope) ?? {
+      session: randomBytes(16).toString('base64url'), confirmedSequence: 0, expiresAt: now + TTL_MS,
+    };
+    this.touch(scope, state);
+    const generation = this.generation;
+    const base = state.base;
+    const headers: Record<string, string> = { 'x-delta-accept': '1', 'x-delta-session': state.session };
+    const dispatch: DeltaDispatch = { scope, state, generation, sequence: 0, baseSequence: base?.sequence, sentDelta: false, headers };
+    if (input.forceFull || !base || this.comparing) return dispatch;
+    this.comparing = true;
+    try {
+      const delta = await encodeRequestDelta(base.body, input.body, base.version);
+      if (!this.current(dispatch) || this.now() < this.cooldownUntil) return;
+      if (delta && state.base === base && base.expiresAt > this.now()) {
+        dispatch.headers['x-delta-base'] = delta.metadata;
+        dispatch.wireBody = delta.body;
+        dispatch.sentDelta = true;
+      }
+      return dispatch;
+    } finally {
+      this.comparing = false;
+    }
+  }
+
+  markSent(dispatch: DeltaDispatch): boolean {
+    const now = this.now();
+    if (!this.current(dispatch) || this.cooldownUntil > now || dispatch.state.expiresAt <= now) return false;
+    const base = dispatch.state.base;
+    if (dispatch.sentDelta && (!base || base.expiresAt <= now || base.sequence !== dispatch.baseSequence)) {
+      delete dispatch.headers['x-delta-base'];
+      dispatch.wireBody = undefined;
+      dispatch.sentDelta = false;
+    }
+    dispatch.sequence = ++this.sequence;
+    return true;
+  }
+
+  settle(dispatch: DeltaDispatch, body: Buffer, status: number, version: string | string[] | undefined): void {
+    if (!this.current(dispatch)) return;
+    const { scope, state, sequence } = dispatch;
+    const now = this.now();
+    const match = typeof version === 'string' ? VERSION.exec(version) : null;
+    const expiresAt = match ? Math.min(Number(match[1]) * 1000, now + TTL_MS) : 0;
+    if (status < 200 || status >= 300 || expiresAt <= now || body.length > this.maxBytes || body.length > MAX_BODY_BYTES) {
+      this.invalidate(dispatch);
+      return;
+    }
+    if (sequence <= state.confirmedSequence) return;
+    this.dropBase(state);
+    this.touch(scope, state);
+    while (this.bytes + body.length > this.maxBytes) {
+      this.remove(this.scopes.keys().next().value!);
+    }
+    const owned = Buffer.from(body);
+    state.base = { body: owned, version: version as string, expiresAt, sequence };
+    state.confirmedSequence = sequence;
+    state.expiresAt = expiresAt;
+    dispatch.confirmed = true;
+    this.bytes += owned.length;
+    this.touch(scope, state);
+  }
+
+  invalidate(dispatch: DeltaDispatch): void {
+    if (!this.current(dispatch)) return;
+    const { state, baseSequence, confirmed, sequence } = dispatch;
+    if (state.base && (state.base.sequence === baseSequence || (confirmed && state.base.sequence === sequence))) this.dropBase(state);
+  }
+
+  cooldown(dispatch: DeltaDispatch): void {
+    if (this.current(dispatch)) this.cooldownUntil = this.now() + randomInt(55_000, 65_001);
+  }
+
+  isCurrentGeneration(dispatch: DeltaDispatch): boolean {
+    return this.generation === dispatch.generation;
+  }
+
+  private current(dispatch: DeltaDispatch): boolean {
+    return this.isCurrentGeneration(dispatch) && this.scopes.get(dispatch.scope) === dispatch.state;
+  }
+
+  private touch(key: string, state: DeltaScope): void {
+    this.scopes.delete(key);
+    this.scopes.set(key, state);
+    while (this.bytes > this.maxBytes || this.scopes.size > this.maxEntries) {
+      this.remove(this.scopes.keys().next().value!);
+    }
+    this.scheduleExpiry();
+  }
+
+  private dropBase(state: DeltaScope): void {
+    if (!state.base) return;
+    this.bytes -= state.base.body.length;
+    state.base = undefined;
+  }
+
+  private remove(key: string): void {
+    const state = this.scopes.get(key);
+    if (state) this.dropBase(state);
+    this.scopes.delete(key);
+  }
+
+  private evictExpired(now: number): void {
+    for (const [key, scope] of this.scopes) {
+      if (scope.expiresAt <= now) this.remove(key);
+    }
+  }
+
+  private scheduleExpiry(): void {
+    clearTimeout(this.expiryTimer);
+    this.expiryTimer = undefined;
+    if (this.scopes.size === 0) return;
+    const expiresAt = Math.min(...Array.from(this.scopes.values(), scope => scope.expiresAt));
+    this.expiryTimer = setTimeout(() => {
+      this.evictExpired(this.now());
+      this.scheduleExpiry();
+    }, Math.max(1, expiresAt - this.now()));
+    this.expiryTimer.unref();
+  }
+}
+
+export const requestDeltas = new RequestDeltaStore();
+export const clearManagedRequestDeltas = (): void => requestDeltas.clear();

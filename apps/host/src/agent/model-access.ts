@@ -1,3 +1,4 @@
+import { clearManagedRequestDeltas } from '@cindy/anthropic-compat-proxy';
 import { isProviderDisabled } from '@cindy/model-providers';
 import type { AuthRegion } from '@cindy/auth-client';
 import { createCredentialsSync, type CredentialsPayload, type CredentialsRotationScope } from '../../../desktop/src/main/model-access/credentialsSync.js';
@@ -59,6 +60,7 @@ export function createHostModelAccess(options: {
     const previous = options.readKey();
     assertCommit?.();
     if (!persist(value, assertCommit)) return false;
+    if (previous !== value) clearManagedRequestDeltas();
     if (previous && previous !== value) replaced.add(keyFingerprint(previous));
     try { options.onKeyChanged(); }
     catch { log.warn('Codex refresh could not be scheduled after saving its new gateway key'); }
