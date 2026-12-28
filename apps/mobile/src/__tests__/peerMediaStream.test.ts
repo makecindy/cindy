@@ -218,3 +218,22 @@ it('lets playback finish first, downloads only the hole and shares the completed
   await reader.close();
   expect(peerVideoDownload(url)).toBeUndefined();
 });
+
+it('clears a failed or unavailable cached range so retries re-fetch cleanly', async () => {
+  const fast = Object.assign(
+    vi.fn()
+      .mockResolvedValueOnce(new Uint8Array(128 * 1024))
+      .mockRejectedValueOnce(new Error('RELAY_RESET'))
+      .mockResolvedValueOnce(new Uint8Array(4).fill(5)),
+    { close: vi.fn() },
+  );
+  await openPeerMediaStream('device', 'video', metadata, () => true, undefined, undefined, fast);
+  const reader = await h.bridge.mock.calls[0][2]({});
+  const write = vi.fn();
+  const start = 128 * 1024;
+  await expect(reader.read(start, start + 3, write)).rejects.toThrow('RELAY_RESET');
+  await reader.read(start, start + 3, write);
+  expect(write).toHaveBeenCalledWith(new Uint8Array(4).fill(5), 0);
+  expect(fast).toHaveBeenCalledTimes(3);
+  await reader.close();
+});

@@ -439,10 +439,9 @@ export async function materializeCompanion(input: {
     ...(log ? { log } : {}),
   });
   const inserted = imported.inserted;
-  const [latest] = await host.latestRows(sessionId, 1, { excludeClientIdPrefix: COMPANION_HISTORY_CLIENT_PREFIX });
+  const keepCursor = known?.actorId === actor.id && known.mirror?.sessionId === sessionId;
+  const [latest] = keepCursor ? [] : await host.latestRows(sessionId, 1, { excludeClientIdPrefix: COMPANION_HISTORY_CLIENT_PREFIX });
   const cursor: CompanionMirrorCursor = latest ? { createdAt: latest.createdAt, id: latest.id } : { createdAt: 0, id: '' };
-  const keepCursor = known?.actorId === actor.id && known.mirror?.sessionId === sessionId
-    && (known.mirror.createdAt > cursor.createdAt || (known.mirror.createdAt === cursor.createdAt && known.mirror.id >= cursor.id));
   const needsRebuild = appliedClear || inserted > 0 || state.bot(botId)?.pendingRebuild === true;
   fence.assertCurrent();
   state.update(botId, actor.id, entry => {
@@ -556,14 +555,14 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
   } else {
     const now = input.now ?? Date.now();
     const minCreatedAt = now - (input.maxAgeMs ?? CLOUD_HISTORY_HOT_WINDOW_AGE_MS);
-    const recent = await readRecentRoomMessages(input.api, input.roomId, input.botActorId, {
-      maxMessages: input.maxMessages ?? CLOUD_HISTORY_HOT_WINDOW_MESSAGES,
-      minCreatedAt,
-      maxPages: input.maxPages ?? CLOUD_HISTORY_HOT_WINDOW_MAX_PAGES,
-    });
-    messages = recent.messages;
-    hasMoreOlder = recent.hasMoreOlder;
-    if (recent.truncated) gapBefore = messages[0]?.createdAt ?? minCreatedAt;
+    const maxMessages = Math.max(1, input.maxMessages ?? CLOUD_HISTORY_HOT_WINDOW_MESSAGES);
+    const maxWindow = Math.max(1, input.maxPages ?? CLOUD_HISTORY_HOT_WINDOW_MAX_PAGES) * 100;
+    const all = await readAllRoomMessages(input.api, input.roomId, input.botActorId, { complete: true });
+    const firstRecent = all.findIndex(message => message.createdAt >= minCreatedAt);
+    const start = Math.max(Math.min(firstRecent < 0 ? all.length : firstRecent, all.length - maxMessages), all.length - maxWindow, 0);
+    messages = all.slice(start);
+    hasMoreOlder = start > 0;
+    if (hasMoreOlder) gapBefore = messages[0]?.createdAt;
   }
   const readClearBoundary = () => input.host.sessionClearedAt?.(input.sessionId) ?? Promise.resolve(null);
   const clearFloor = typeof input.minClearedAtMs === 'number' && Number.isSafeInteger(input.minClearedAtMs) && input.minClearedAtMs > 0

@@ -60,6 +60,17 @@ function setup() {
 }
 
 describe('local plugin engine computer groups', () => {
+  it('checks the requested local model before routing or reporting group availability', async () => {
+    const f = setup();
+    f.local.mockImplementation(async (providerId?: string, requested?: string) => [
+      engine('example', providerId === rootId && requested === model ? {} : { models: [] }),
+    ]);
+    expect(await f.pick()).toMatchObject({ kind: 'member', member: { key: 'local' } });
+    f.local.mockClear();
+    await f.router.view(rootId, { model, agentKind: 'acp' });
+    expect(f.local).toHaveBeenCalledWith(rootId, model);
+  });
+
   it('pairs legacy and rooted public installations but excludes other namespaces, variants and ambiguous devices', async () => {
     const f = setup();
     expect(await f.directory.listCandidates(rootId, null)).toMatchObject([{ key: remoteKey }]);

@@ -9,6 +9,8 @@ sources:
   - "apps/desktop/src/renderer/components/new-chat/useByokGroupQuota.ts"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
+  - "apps/desktop/src/main/maker-host/pi-host.ts"
+  - "packages/maker-core/src/agents/pi/index.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
@@ -124,5 +126,7 @@ verifiedRevision: 1e177824a50f7e1bd772e2373bed45a7baf6ba78
 ## 在 Pi 中使用 Google AI Ultra
 
 在 **设置 → 模型供应商** 中点 **添加供应商**，选择 **Google AI Ultra (Pi)**。如果 Cindy 检测到本机 Pi 已有 Ultra 登录，点 **使用本机 Pi 登录**。否则点 **登录**，在浏览器完成 Google 授权。新建 Pi 任务后即可选择 Ultra 订阅模型。
+
+Google AI Ultra 依赖 Pi 的本机登录。如果跨电脑调用或通过 SSH 启动任务时提示无法使用此供应商，请换用其他供应商，或在已登录的电脑上新建本机 Pi 任务。
 
 Cindy 从 `PI_CODING_AGENT_DIR` 指定的 Pi 目录读取 Ultra 登录，默认目录为 `~/.pi/agent`。导入后，Cindy 会为当前用户保存一份独立副本，供 Cindy 的 Pi 运行时自行刷新。授权失效或在命令行切换账号后，可以重新打开连接页并导入目标账号。

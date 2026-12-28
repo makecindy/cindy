@@ -2,7 +2,7 @@ import { useSegments } from 'expo-router';
 import { useEffect, useSyncExternalStore } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkStatus } from '@/device-link/deviceLinkStateStore';
 import { deriveDiagnosticsAuthScope } from './diagnosticsAuthScope';
 import {
   markMobileStartupEndpointsResolved,
@@ -13,7 +13,7 @@ import {
 
 export function StructuredDiagnosticsBridge(): null {
   const { initialized, user } = useAuth();
-  const { status } = useDeviceLink();
+  const status = useDeviceLinkStatus();
   const segments = useSegments();
   const route = '/' + segments.join('/');
   useEffect(() => {

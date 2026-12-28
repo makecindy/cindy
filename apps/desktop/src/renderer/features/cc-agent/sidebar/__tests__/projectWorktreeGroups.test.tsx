@@ -13,6 +13,7 @@ import {
   ProjectsSection,
   type ProjectsSectionProps,
 } from '../sections/ProjectsSection';
+import { SidebarSessionLocationContext } from '../useSidebarSessionLocator';
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
@@ -279,5 +280,32 @@ describe('project / worktree / task sidebar view', () => {
     act(() => vi.advanceTimersByTime(200));
     expect(screen.queryByText('Beta 1')).toBeNull();
     expect(screen.getByText('Main 1')).toBeTruthy();
+  });
+
+  it('opens a collapsed worktree group when locating a task inside it', () => {
+    vi.useFakeTimers();
+    const p = props('worktree');
+    const renderWithLocation = (location: { rowKey: string; pinned: boolean; projectKey?: string } | null) => (
+      <SidebarSessionLocationContext.Provider value={location}>
+        <ProjectsSection {...p} />
+      </SidebarSessionLocationContext.Provider>
+    );
+    const view = render(renderWithLocation(null));
+    const alphaHeader = () => screen.getByText('alpha').closest<HTMLElement>('[role="button"]')!;
+    const betaHeader = () => screen.getByText('beta').closest<HTMLElement>('[role="button"]')!;
+
+    fireEvent.click(alphaHeader());
+    act(() => vi.advanceTimersByTime(200));
+    expect(alphaHeader().getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('Alpha 1')).toBeNull();
+
+    view.rerender(renderWithLocation({ rowKey: ':beta-1', pinned: false, projectKey: 'local:/repo' }));
+    expect(alphaHeader().getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByText('Beta 1')).toBeTruthy();
+
+    view.rerender(renderWithLocation({ rowKey: ':alpha-1', pinned: false, projectKey: 'local:/repo' }));
+    expect(alphaHeader().getAttribute('aria-expanded')).toBe('true');
+    expect(betaHeader().getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Alpha 1')).toBeTruthy();
   });
 });

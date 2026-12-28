@@ -13,6 +13,7 @@ const k = (name: string) => `bots.groupChat.server.settings.${name}`;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.manage.mockReset();
   setDataOwnerGeneration('account', 1);
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
@@ -105,5 +106,49 @@ describe('ChatGroupJoinRequestsView', () => {
     await act(async () => fireEvent.click(screen.getByRole('button', { name: k('joinRequestApprove') })));
     expect(mocks.info).toHaveBeenCalledWith('bots.groupChat.server.joinRequestAlreadyDecided');
     expect(screen.queryByTestId('join-request-req-9')).toBeNull();
+  });
+
+  const pending = {
+    id: 'req-1', groupId: 'room-1', status: 'pending', actorId: 'actor-1', displayName: 'Alex',
+    sourceKind: 'invite_link', createdAt: '2026-12-16T09:00:00.000Z',
+  };
+  const listed = (requests: unknown[]) => ({ ok: true, joinRequests: { requests, hasMore: false, nextBefore: null } });
+
+  it.each([
+    ['a refused read', () => Promise.resolve({ ok: false, errorCode: 'FORBIDDEN' })],
+    ['a rejected call', () => Promise.reject(new Error('offline'))],
+  ])('offers a retry instead of the empty state after %s', async (_name, fail) => {
+    mocks.manage.mockImplementationOnce(fail).mockImplementationOnce(fail).mockResolvedValueOnce(listed([pending]));
+    render(<ChatGroupJoinRequestsView groupId="room-1" />);
+    await screen.findByRole('alert');
+    expect(screen.queryByText(k('joinRequestsEmpty'))).toBeNull();
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' })));
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.queryByText(k('joinRequestsEmpty'))).toBeNull();
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' })));
+    expect(mocks.manage).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId('join-request-req-1')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+  });
+
+  it('keeps the empty state for a successful empty response', async () => {
+    mocks.manage.mockResolvedValueOnce(listed([]));
+    render(<ChatGroupJoinRequestsView groupId="room-1" />);
+    expect(await screen.findByText(k('joinRequestsEmpty'))).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+  });
+
+  it('keeps the list without a reload action when a decision fails', async () => {
+    mocks.manage.mockResolvedValueOnce(listed([pending])).mockResolvedValueOnce({ ok: false, errorCode: 'REQUEST_FAILED' });
+    render(<ChatGroupJoinRequestsView groupId="room-1" />);
+    await screen.findByTestId('join-request-req-1');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: k('joinRequestApprove') })));
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.getByTestId('join-request-req-1')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
   });
 });

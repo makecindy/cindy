@@ -41,6 +41,9 @@ sources:
   - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
+  - "apps/desktop/src/renderer/components/chat/taskWebLink.ts"
+  - "apps/desktop/src/main/loopback-tunnel/webGateway.ts"
+  - "apps/desktop/src/main/loopback-tunnel/webTunnelTarget.ts"
   - "docs/faq.md"
 verified: 2026-12-20
 verifiedRevision: bdc2c163a44e17992dbf82c976bbd92883800808
@@ -68,11 +71,13 @@ If dragging has no effect, click **Copy app path** in the guide and use **+** be
 
 If tasks open but the screen does not appear, check the remote desktop switch and screen permission on the host. If the screen appears but clicks do nothing, check the input permission.
 
-When you connect from another computer, the viewer may show the last frame while it says **Reconnecting**. Mouse and keyboard input pause until the connection recovers. If the host ends the session, another device takes over, or reconnection fails, the viewer clears the screen and shows **Disconnected** with the reason. To connect again, first close the window that says **Disconnected**. Then select the computer in the devices list and open **Remote Desktop**.
+When you connect from another computer, the viewer may show the last frame while it says **Reconnecting**. Mouse and keyboard input pause until the connection recovers. If the host ends the session, disconnects due to inactivity, another device takes over, or reconnection fails, the viewer clears the screen and shows **Disconnected** with the reason. Select **Reconnect** (or **Take over connection** when another device is connected) right in the viewer window to connect again without closing it.
 
 On Windows, if you stop the standby service and disable or delete its scheduled task, Cindy leaves it stopped for the current account. To restore it, turn **Allow remote desktop** off and back on under **Settings → Remote Connection**.
 
 ## Choose whether to enable lock screen control on Windows
+
+If the viewer says it can’t control the Windows PC right now, try reconnecting first. This message can also appear when Cindy can’t tell whether the PC is locked. If the PC is locked, unlock it locally or check the lock screen control permission.
 
 Regular desktop control needs no additional permission. For the lock screen and administrator prompts, open **Settings → Remote connection → Remote desktop → Lock screen control** on the remote PC and approve the administrator request locally. Canceling leaves regular desktop access available. Approve again after restarting or updating Cindy.
 
@@ -139,3 +144,13 @@ Open **Display & Sound** on a computer or **Controls → Display** on a phone:
 4. Describe what to verify. Try “Report the computer name and checked-out commit first. Build the extension, install it and check that the popup opens. List the results, any errors and the output path.” Open the same task on the Mac to read the reply. The path points to a file or folder on Windows.
 
 For Cindy to click or type on Windows, turn on **Computer automation** under **Settings → Automation** on that computer. Follow the driver installation prompts and keep the target window visible. You can also leave automation off, run command-line tests first and use Remote Desktop to check the interface yourself.
+
+## Open a local web page from another computer
+
+When Cindy starts a web service on another computer, its reply includes an address such as `http://localhost:3000`. Open the task on the computer in front of you and click the link. The page opens there, and Remote Desktop can stay off.
+
+1. Sign in to the same account on both computers and update both to a version of Cindy that supports this. On the computer running the web service, enable **Allow same-account devices to control this machine**.
+2. Wait for the reply to finish, then click a link that starts with `http://localhost` or `http://127.0.0.1`. A notice names the computer whose page is opening.
+3. If you see **This page is closed**, go back to the task and click the link again. The connection ends when the task is closed, the device disconnects, remote control is turned off or the page has been idle for 30 minutes.
+
+Each click opens only that address. If the page also relies on another local port, that part may not load. Addresses starting with `https://localhost`, phones and tasks running on an SSH host are not supported yet.

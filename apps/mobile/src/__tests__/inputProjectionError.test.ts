@@ -6,6 +6,7 @@ import {
   inputProjectionErrorI18nKey,
   isModelImageInputUnsupportedProjectionError,
   isPiImageInputUnsupportedProjectionError,
+  workdirBlockedQueueHeadClientId,
 } from '@/session/inputProjectionError';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 
@@ -73,16 +74,22 @@ describe('target model window refusal', () => {
   const unverified = 'The target context window could not be verified in the remote catalog. Select the previous model or one with a known context window.';
   const unchecked = 'The remote catalog could not be checked. Select the previous model or one with a known context window.';
 
-  describe.each([['stale catalog', stale], ['unverified window', unverified], ['unchecked catalog', unchecked]])('%s', (_label, reason) => {
+  describe.each([
+    ['stale catalog', stale, 'message.queue.remoteModelCatalogStale'],
+    ['unverified window', unverified, 'message.queue.targetModelWindowUnverified'],
+    ['unchecked catalog', unchecked, 'message.queue.remoteModelCatalogUnchecked'],
+  ])('%s', (_label, reason, key) => {
     it.each([
       `[PRECONDITION_FAILED] Cannot switch from claude-opus-5-5 to claude-opus-5-6. ${reason}`,
       `[PRECONDITION_FAILED] Cannot switch to gpt-5.5. ${reason}`,
       `[PRECONDITION_FAILED] Cannot switch from [redacted] to [redacted]. ${reason}`,
       `[PRECONDITION_FAILED] Cannot switch from vendor/model_1:free to Vendor.X/model-2. ${reason}`,
+      `[PRECONDITION_FAILED] Cannot switch from siliconflow-cn/Qwen/Qwen3-32B to claude-opus-5-6. ${reason}`,
+      `[PRECONDITION_FAILED] Cannot switch from gemma4:31b to vendor/team/model:free. ${reason}`,
       `PRECONDITION_FAILED: Cannot switch from old to new. ${reason}`,
       `Cannot switch from old to new. ${reason}\n`,
     ])('recognizes the named-model refusal: %s', (error) => {
-      expect(inputProjectionErrorI18nKey(error)).toBe('message.queue.targetModelWindowUnverified');
+      expect(inputProjectionErrorI18nKey(error)).toBe(key);
     });
 
     it.each([
@@ -91,6 +98,8 @@ describe('target model window refusal', () => {
       `Synthetic upstream said: Cannot switch from old to new. ${reason}`,
       `[PRECONDITION_FAILED] Cannot switch from old to new. ${reason} Sign in again.`,
       `[PRECONDITION_FAILED] Cannot switch from old to two words. ${reason}`,
+      `[PRECONDITION_FAILED] Cannot switch from old to vendor//model. ${reason}`,
+      `[PRECONDITION_FAILED] Cannot switch from old to vendor:tag/model. ${reason}`,
       `[PRECONDITION_FAILED] Cannot switch from old. ${reason}`,
       `[PRECONDITION_FAILED] ${reason}`,
     ])('leaves a similar failure on its existing path: %s', (error) => {
@@ -108,6 +117,21 @@ describe('target model window refusal', () => {
     '[PRECONDITION_FAILED] model window switch could not be verified; runtime selection was not changed',
   ])('does not treat another blocked switch as an unverified window: %s', (error) => {
     expect(inputProjectionErrorI18nKey(error)).toBeNull();
+  });
+
+  it('distinguishes stale, unchecked and unverified guidance in every supported language', () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      const t = i18n.getFixedT(locale);
+      const staleMessage = t('message.queue.remoteModelCatalogStale');
+      const uncheckedMessage = t('message.queue.remoteModelCatalogUnchecked');
+      expect(new Set([staleMessage, uncheckedMessage, t('message.queue.targetModelWindowUnverified')]).size, locale).toBe(3);
+      expect(staleMessage, locale).not.toContain('message.queue.');
+      expect(uncheckedMessage, locale).not.toContain('message.queue.');
+      if (locale !== 'en') {
+        expect(staleMessage, locale).not.toBe(i18n.getFixedT('en')('message.queue.remoteModelCatalogStale'));
+        expect(uncheckedMessage, locale).not.toBe(i18n.getFixedT('en')('message.queue.remoteModelCatalogUnchecked'));
+      }
+    }
   });
 
   it('resolves to its own guidance in every supported language without the wire text', () => {
@@ -184,5 +208,23 @@ describe('missing working directory projection error', () => {
     }
     expect(i18n.getFixedT('zh-CN')(key))
       .toBe('该任务的工作目录已不存在，消息未发送。恢复原目录后重试，或新建任务继续。');
+    for (const locale of SUPPORTED_LOCALES) {
+      expect(i18n.getResource(locale, 'common', 'message.queue.workdirMissingStatus'), locale).toBeTypeOf('string');
+    }
+  });
+
+  it('marks only the dispatchable queue head blocked by WORKDIR_MISSING', () => {
+    const row = (clientId: string, held?: true) => ({ clientId, ...(held ? { held: true as const } : {}) }) as never;
+    const base = {
+      pendingQueue: [row('held-1', true), row('blocked-1')],
+      queueHoldPerMessage: true,
+      error: 'WORKDIR_MISSING: working directory is missing for session s1',
+      recovery: { kind: 'queue-head', clientId: 'blocked-1', workdirFailureId: 'f1' },
+    };
+    expect(workdirBlockedQueueHeadClientId(base)).toBe('blocked-1');
+    expect(workdirBlockedQueueHeadClientId({ ...base, recovery: { kind: 'queue-head', clientId: 'held-1' } })).toBeNull();
+    expect(workdirBlockedQueueHeadClientId({ ...base, error: 'LAZY_CREATE_FAILED: other' })).toBeNull();
+    expect(workdirBlockedQueueHeadClientId({ ...base, queueHoldPerMessage: false })).toBeNull();
+    expect(workdirBlockedQueueHeadClientId({ ...base, recovery: { kind: 'active-turn', clientId: 'blocked-1' } })).toBeNull();
   });
 });
