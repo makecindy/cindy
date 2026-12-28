@@ -552,7 +552,7 @@ function logAcpSignInRequired(logger: Logger | undefined, error: AcpRpcError): v
   logger.warn('acp: sign-in required', { method: error.method, code: error.code, reason: reasonCode });
 }
 
-function authAware(error: unknown, init: AcpInitializeResult, logger: Logger | undefined): unknown {
+export function authAware(error: unknown, init: AcpInitializeResult, logger: Logger | undefined): unknown {
   const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
   if (classified?.kind === 'action-required' && error instanceof AcpRpcError && error.method === 'session/new') {
     logAcpActionRequired(logger, classified);
