@@ -52,7 +52,7 @@ export function TopicRenameMenu({ deviceId, session, writable, testID, children 
   return <>
     <RowActionContextMenu testID={testID} action={{
       id: 'rename',
-      label: t('session.menu.renameAction'),
+      label: t('groupChat.thread.renameTopic'),
       image: 'pencil',
       icon: Pencil,
       disabled: !canRename,
@@ -66,6 +66,8 @@ export function TopicRenameMenu({ deviceId, session, writable, testID, children 
       {({ onLongPress }) => children({ title, onLongPress })}
     </RowActionContextMenu>
     <MountOnFirstOpen open={editing !== null}>{() => <RenameSessionModal
+      title={t('groupChat.thread.renameTopicTitle')}
+      placeholder={t('groupChat.thread.renameTopicPlaceholder')}
       draft={draft}
       onChangeDraft={setDraft}
       onCancel={() => setEditing(null)}

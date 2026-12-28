@@ -27,7 +27,7 @@ vi.mock('react-native', async () => {
     View: view,
     Text: view,
     Pressable: view,
-    TextInput: ({ testID, onChangeText, onSubmitEditing, value }: any) => {
+    TextInput: ({ testID, onChangeText, onSubmitEditing, placeholder, value }: any) => {
       if (testID === 'home.renameSession.input') {
         input.onChangeText = onChangeText;
         input.onSubmitEditing = onSubmitEditing;
@@ -35,6 +35,7 @@ vi.mock('react-native', async () => {
       }
       return createElement('input', {
         'data-testid': testID,
+        placeholder,
         value,
         readOnly: true,
         onKeyDown: (event: any) => {
@@ -143,6 +144,24 @@ beforeEach(() => {
   input.onSubmitEditing = undefined;
   input.value = undefined;
   modal.onRequestClose = undefined;
+});
+
+it.each([
+  ['a task', {}, 'devices.list.renameSession.title', 'devices.list.renameSession.placeholder'],
+  ['a topic', { title: 'Rename topic', placeholder: 'Enter topic name' }, 'Rename topic', 'Enter topic name'],
+])('names %s in the dialog', async (_kind, copy, title, placeholder) => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  await act(async () => root.render(createElement(RenameSessionModal, {
+    draft: '', onCancel: vi.fn(), onChangeDraft: vi.fn(), onConfirm: vi.fn(), saving: false, visible: true, ...copy,
+  })));
+  try {
+    expect(host.querySelector('[data-testid="home.renameSession.modal"]')!.textContent).toContain(title);
+    expect(host.querySelector('input')!.placeholder).toBe(placeholder);
+  } finally {
+    await act(async () => root.unmount());
+  }
 });
 
 it('saves the final native keyboard edit before the changed draft is rendered', async () => {
