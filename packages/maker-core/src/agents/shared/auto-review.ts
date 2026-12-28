@@ -24,7 +24,12 @@ import {
 import { parseShellInputRedirections } from './shell-input-redirections.js';
 import { posixBackslashReadings } from './shell-backslash-readings.js';
 import { isShellStartupFileName, shellStartupWriteNeedsConsent } from './shell-startup-guard.js';
-import { isDiscardedWrite, timeOptionConsumesNext, wrapperWrites } from './wrapper-write-options.js';
+import {
+  isDiscardedWrite,
+  timeOptionConsumesNext,
+  wrapperRunsArgumentsDirectly,
+  wrapperWrites,
+} from './wrapper-write-options.js';
 
 export { isSensitiveCredentialPath } from './sensitive-credential-paths.js';
 
@@ -1141,6 +1146,7 @@ function unwrapCommand(
   tokens: string[],
   initialCwd?: string,
   initialCwdUnknown = false,
+  maxDepth = MAX_WRAPPER_UNWRAP_DEPTH,
 ): UnwrappedCommand {
   let toks = stripShellControlTokens(tokens);
   let cwd = initialCwd;
@@ -1154,7 +1160,7 @@ function unwrapCommand(
     cwdUnknown = next.cwdUnknown;
   };
   let depth = 0;
-  for (; depth < MAX_WRAPPER_UNWRAP_DEPTH && toks.length > 0; depth++) {
+  for (; depth < maxDepth && toks.length > 0; depth++) {
     let assignEnd = 0;
     while (assignEnd < toks.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[assignEnd])) assignEnd++;
     if (assignEnd > 0) toks = toks.slice(assignEnd);
@@ -3495,8 +3501,10 @@ function endsWithTokens(tokens: readonly string[], tail: readonly string[]): boo
   return offset >= 0 && tail.every((token, index) => token === tokens[offset + index]);
 }
 
-function rescansText(token: string): boolean {
-  return RESCANNING_WRAPPERS.has(executableName(token));
+function quotedShellText(word: string): string | undefined {
+  const single = /^'([^']*)'$/.exec(word)?.[1];
+  const text = single ?? /^"((?:[^"\\$`]|\\[\s\S])*)"$/.exec(word)?.[1]?.replace(/\\([$`"\\])/g, '$1');
+  return text === undefined || /[#\n]/.test(text) ? undefined : text;
 }
 
 function textRescannedByShell(
@@ -3504,21 +3512,27 @@ function textRescannedByShell(
   rawTokens: readonly string[],
   commandTokens: readonly string[],
 ): string | null {
-  const separateArguments = endsWithTokens(rawTokens, commandTokens);
-  const wrapperTokens = separateArguments ? rawTokens.slice(0, -commandTokens.length) : rawTokens;
-  const wrappers = wrapperTokens.filter(rescansText);
-  const executesDirectly = separateArguments
-    && wrappers.every((wrapper) => executableName(wrapper) === 'flock')
-    && !wrapperTokens.some((token) => /^--?c/.test(token));
-  if (wrappers.length === 0 || executesDirectly) return null;
-  const sources = (segment.match(SHELL_WORDS) ?? []).filter((word) =>
+  let current = stripShellControlTokens([...rawTokens]);
+  let texts = 0;
+  let joinsArguments = false;
+  for (let depth = 0; depth < MAX_WRAPPER_UNWRAP_DEPTH; depth += 1) {
+    const start = current.findIndex((token) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token));
+    const wrapper = executableName(current[start] ?? '');
+    if (!COMMAND_WRAPPERS.has(wrapper)) break;
+    const args = current.slice(start + 1);
+    current = unwrapCommand(current, undefined, false, 1).tokens;
+    if (!endsWithTokens(args, current)) texts += 1;
+    else joinsArguments ||= RESCANNING_WRAPPERS.has(wrapper) && !wrapperRunsArgumentsDirectly(wrapper, args, current);
+  }
+  if (texts === 0 && !joinsArguments) return null;
+  const sources = (segment.replace(/[\s)}]+$/, '').match(SHELL_WORDS) ?? []).filter((word) =>
     endsWithTokens(tokenize((tokenize(word)[0] ?? '').replace(COMMAND_OPTION_PREFIX, '')), commandTokens));
-  const text = sources.length === 1 && wrappers.length === 1 && !separateArguments
-    ? /^'([^'#\n]*)'$/.exec(sources[0]!.replace(COMMAND_OPTION_PREFIX, ''))?.[1]
+  const text = sources.length === 1 && texts === 1 && !joinsArguments
+    ? quotedShellText(sources[0]!.replace(COMMAND_OPTION_PREFIX, ''))
     : undefined;
-  return text !== undefined && !tokenize(text).some(rescansText)
-    ? text
-    : commandTokens.join(' ').replace(/['"\\]/g, '');
+  const wrapsLaterCommand = /[;&|]/.test(text ?? '')
+    && tokenize(text ?? '').some((token) => RESCANNING_WRAPPERS.has(executableName(token)));
+  return text !== undefined && !wrapsLaterCommand ? text : commandTokens.join(' ').replace(/['"\\]/g, '');
 }
 
 function classifyShellSegment(

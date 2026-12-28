@@ -75,14 +75,20 @@ const TEXT_WRAPPERS = ['watch', 'watch -n 5', 'flock lock.txt -c', 'flock lock.t
 describe('包装命令交给 shell 的整条文字', () => {
   it.each(TEXT_WRAPPERS)('%s 保留里层引号', (wrapper) => {
     for (const text of ['sort "./$FILE"', 'git log "$REF"', 'timeout 5 rg "a\\$" "$DIR"', 'sort {a,b}.txt', 'sort $HOME/in.txt']) {
-      expect(classifyShellCommand(`${wrapper} '${text}'`, roots, opts), text).toBe('auto-approve');
+      const escaped = text.replace(/["$\\]/g, '\\$&');
+      for (const command of [
+        `${wrapper} '${text}'`, `${wrapper} "${escaped}"`, `(${wrapper} '${text}')`, `( ${wrapper} "${escaped}" )`,
+        `${wrapper} '${text}' && pwd`, `${wrapper} '${text}' | head -5`,
+      ]) {
+        expect(classifyShellCommand(command, roots, opts), command).toBe('auto-approve');
+      }
     }
   });
 
   it.each([...TEXT_WRAPPERS, 'script -q /dev/null -c', 'script /dev/null --command'])('%s 的里层文字没有引号或来源不确定时送审', (wrapper) => {
     for (const text of [
       "'sort $FILE'", `'sort "a"$FILE'`, `'sort "$@"'`, "'sort {a,-x}'", '"sort $FILE"', '"sort \\$FILE"',
-      `"sort '$FILE'"`, '"sort \\"$FILE\\""', `'sort "'$FILE'"'`, `'sort "'"$FILE"'"'`,
+      `"sort '$FILE'"`, '"sort \\"$FILE\\""', '"sort \\"\\$FILE\\"$FILE"', '"sort \\\\$FILE"', '"sort "\\$FILE', `'sort "'$FILE'"'`, `'sort "'"$FILE"'"'`,
       `'watch sort "$FILE"'`, `'flock b.txt -c "sort $FILE"'`, `'sort "$FILE" #"'`,
     ]) {
       expect(classifyShellCommand(`${wrapper} ${text}`, roots, opts), text).toBe('prompt');
@@ -100,9 +106,47 @@ describe('包装命令交给 shell 的整条文字', () => {
     }
   });
 
-  it('flock 直接执行分开传的参数时按外层引号判断', () => {
-    expect(classifyShellCommand('flock lock.txt sort "$FILE"', roots, opts)).toBe('auto-approve');
-    expect(classifyShellCommand('flock lock.txt sort $FILE', roots, opts)).toBe('prompt');
+  it.each([
+    'watch -x', 'watch --exec', 'watch --exe', 'watch -tx', 'watch -xd', 'watch -d -x', 'watch -x -n 5', 'watch -n 5 -x',
+    'watch -n1 -x', 'watch --interval=5 --exec', 'watch -x --', 'watch -xt -q 3', 'watch --diff --exec',
+    'flock lock.txt', 'flock -n lock.txt', 'flock --close lock.txt', 'flock --clo lock.txt', 'flock -o lock.txt',
+    'flock --conflict-exit-code 75 lock.txt', 'flock --conflict-exit-code=75 lock.txt', 'flock -E 75 lock.txt',
+    'flock -E75 lock.txt', 'flock -nx --timeout 5 lock.txt', 'flock --fcntl lock.txt',
+    'flock /var/lock/watch', 'flock lock.txt watch -x', 'timeout 5 watch -x', 'watch -x flock lock.txt', 'env -u watch',
+  ])('%s 直接执行后面的参数,按外层引号判断', (wrapper) => {
+    for (const command of ['sort "$FILE"', 'rg -c "$PATTERN" src', 'rg -x "$PATTERN" src', 'rg watch "$DIR"']) {
+      expect(classifyShellCommand(`${wrapper} ${command}`, roots, opts), command).toBe('auto-approve');
+    }
+    expect(classifyShellCommand(`${wrapper} sort $FILE`, roots, opts)).toBe('prompt');
+    expect(classifyShellCommand(`${wrapper} sort {a,-x}`, roots, opts)).toBe('prompt');
+  });
+
+  it.each([
+    'watch', 'watch -t', 'watch -dx', 'watch -n1x', 'watch -n 5', 'watch --e', 'watch --ex=1 --unknown', 'watch -n -x',
+    'watch -- ', 'flock lock.txt -c', 'flock lock.txt --command', 'flock lock.txt --command=x', 'flock lock.txt --comm',
+    'flock --unknown lock.txt', 'flock -c lock.txt', 'flock -nc lock.txt', 'flock lock.txt watch',
+    'watch -x watch', 'sg staff', 'sg staff -c', 'sg - staff', 'script /dev/null', 'script -q /dev/null',
+  ])('%s 拼接后面的参数或无法确定时送审', (wrapper) => {
+    for (const command of ['sort "$FILE"', 'rg -x "$PATTERN" src', 'rg -c "$PATTERN" src']) {
+      expect(classifyShellCommand(`${wrapper} ${command}`, roots, opts), command).toBe('prompt');
+    }
+  });
+
+  it('里层命令再包一层时按每层自己的选项判断', () => {
+    for (const command of [
+      `watch 'flock lock.txt sort "$FILE"'`, `watch 'rg watch "$DIR"'`, `flock /var/lock/watch -c 'sort "$FILE"'`,
+      `flock --close lock.txt -c 'sort "$FILE"'`, `flock lock.txt --command 'sort "$FILE"'`,
+      `sg - staff -c 'sort "$FILE"'`, `flock lock.txt -c 'sort "$FILE"' 2>/dev/null`, `watch 'watch -x sort "$FILE"'`,
+    ]) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('auto-approve');
+    }
+    for (const command of [
+      `watch 'watch sort "$FILE"'`, `watch 'sort a.txt; watch sort "$FILE"'`, `watch -x watch 'sort $FILE'`,
+      `flock lock.txt watch 'sort $FILE'`, 'flock --fd 9 sort $FILE', "flock --fd 9 -c 'sort $FILE'",
+      '(watch sort "$FILE")', '( watch sort "$FILE" )', '{ watch sort "$FILE"; }', "(watch 'sort $FILE')", 'LANG=C watch sort "$FILE"',
+    ]) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('prompt');
+    }
   });
 });
 
