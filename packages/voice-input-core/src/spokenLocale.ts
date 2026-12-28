@@ -1,4 +1,4 @@
-export type InferredSpokenLocale = 'zh-CN' | 'zh-TW' | 'ja-JP' | 'ko-KR' | 'en-US';
+export type InferredSpokenLocale = 'zh-CN' | 'zh-TW' | 'ja-JP' | 'ko-KR' | 'th-TH' | 'en-US';
 
 const SPEECH_LOCALE_BY_APP_LANGUAGE: Record<string, string> = {
   'zh-CN': 'zh-CN',
@@ -14,11 +14,13 @@ const SPEECH_LOCALE_BY_APP_LANGUAGE: Record<string, string> = {
   id: 'id-ID',
   'pt-BR': 'pt-BR',
   'pt-PT': 'pt-PT',
+  th: 'th-TH',
 };
 
 const KANA_PATTERN = /[\u3040-\u309f\u30a0-\u30ff]/g;
 const HANGUL_PATTERN = /[\uac00-\ud7af\u1100-\u11ff]/g;
 const HAN_PATTERN = /[\u4e00-\u9fff]/g;
+const THAI_PATTERN = /[\u0e00-\u0e7f]/g;
 const LATIN_FALLBACK_LANGUAGES = new Set(['de', 'es', 'fr', 'id', 'pt']);
 const LATIN_PATTERN = /[A-Za-z]/g;
 
@@ -56,6 +58,8 @@ export function inferSpokenLocaleFromText(
   if (kana >= 2) return 'ja-JP';
   const hangul = trimmed.match(HANGUL_PATTERN)?.length ?? 0;
   if (hangul >= 2) return 'ko-KR';
+  const thai = trimmed.match(THAI_PATTERN)?.length ?? 0;
+  if (thai >= 2) return 'th-TH';
   const han = trimmed.match(HAN_PATTERN)?.length ?? 0;
   if (han >= 2) {
     return prefersTraditionalChinese(options?.appLanguage ?? '', options?.deviceLanguageTag)
@@ -63,7 +67,7 @@ export function inferSpokenLocaleFromText(
       : 'zh-CN';
   }
   const latin = trimmed.match(LATIN_PATTERN)?.length ?? 0;
-  if (latin >= 6 && han === 0 && kana === 0 && hangul === 0) {
+  if (latin >= 6 && han === 0 && kana === 0 && hangul === 0 && thai === 0) {
     return 'en-US';
   }
   return null;

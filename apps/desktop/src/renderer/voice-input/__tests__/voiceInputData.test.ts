@@ -33,6 +33,7 @@ describe('voice input language defaults', () => {
 
   it('persists a dictation language that is not a UI locale and passes it to recognition as-is', () => {
     expect(normalizeVoiceInputSettings({ language: 'es' }, 'darwin', 'global').language).toBe('es');
+    expect(normalizeVoiceInputSettings({ language: 'th' }, 'darwin', 'global').language).toBe('th');
     expect(normalizeVoiceInputSettings({ language: 'xx' }, 'darwin', 'global').language).toBe('auto');
     expect(resolveBrowserVoiceInputLanguage('es')).toBe('es');
   });

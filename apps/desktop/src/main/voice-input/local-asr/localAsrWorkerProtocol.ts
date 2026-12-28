@@ -14,3 +14,18 @@ export type LocalAsrWorkerResponse =
 export function localAsrModelSpecKey(spec: LocalAsrModelSpec, language = ''): string {
   return `${spec.model}|${spec.tokens}|${language}`;
 }
+
+export const SENSE_VOICE_LANGUAGES = new Set(['zh', 'en', 'ja', 'ko', 'yue']);
+
+export function normalizeLanguageHint(language: string | undefined): string {
+  if (!language) return '';
+  const lower = language.trim().toLowerCase();
+  if (!lower || lower === 'auto') return '';
+  const base = lower.split(/[-_]/)[0] ?? '';
+  return base;
+}
+
+export function senseVoiceRecognizesLanguage(language: string | undefined): boolean {
+  const base = normalizeLanguageHint(language);
+  return !base || SENSE_VOICE_LANGUAGES.has(base);
+}
