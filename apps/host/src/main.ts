@@ -492,6 +492,11 @@ import {
 import { RemoteGhostCallTracker } from '../../desktop/src/main/cindy-brain/remoteGhostCallBase.js';
 import { warmRuntimePluginSettings } from '../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import { bindHostSessionRuntimeHooks, createHostRuntimeSelection, hostRuntimeSelectionQueueHooks } from './agent/runtime-selection.ts';
+import { getSessionPathAuthorizer, setSessionPathAuthorizer, type SessionPathAuthorizer } from '@cindy/mcps';
+import { createHostBuiltinDocsProvider } from './assembly/builtin-docs.js';
+import { createHostBuiltinSshProvider } from './assembly/builtin-ssh.js';
+import { assertNoSshSessionReferences } from './assembly/ssh-local-references.js';
+import { ensureHostSshManagement } from './assembly/wiring/remote-ssh.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import type { ContextRecoveryKind } from './agent/context-recovery.ts';
 import { createHostContextRecoveryWiring } from './agent/context-recovery-wiring.ts';
@@ -1513,6 +1518,9 @@ let hostSsh: ReturnType<typeof createHostSshRuntime> | null = null;
 const localModels = wireLlamaCppLifecycle(() => hostWiringServices);
 let platformClient: ReturnType<typeof createPlatformClientBridge> | null = null;
 let platformTools: ReturnType<typeof createHostPlatformTools> | null = null;
+let builtinDocsProvider: ReturnType<typeof createHostBuiltinDocsProvider> | null = null;
+let builtinSshProvider: ReturnType<typeof createHostBuiltinSshProvider> | null = null;
+let activeSessionPathAuthorizer: SessionPathAuthorizer | null = null;
 function publishGhostRoster(ghosts: Awaited<ReturnType<NonNullable<typeof plugins>['list']>>) {
   eventHub.publish({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts: projectGhostRoster(ghosts) },
     ownerStamp: getActiveDataOwnerPushStamp() });
@@ -2391,7 +2399,73 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       return meta?.workDir && !meta.remoteHostId ? [meta.workDir] : [];
     },
   });
+  const gatewayForPathAuth = pluginGateway;
+  const isSharedGuestCaller = (id: string | undefined) =>
+    Boolean(id && (isSessionSharedTaskActive(id) || isSharedGuestTurnActive(id)));
+  const isBuiltinCallerBlocked = (id: string | undefined) =>
+    Boolean(id && (!inputQueue.isActiveInputAccountScoped(id) || isSessionSharedTaskActive(id)));
+  const sessionPathAuthorizer: SessionPathAuthorizer = async (request) => {
+    if (!toolOwnerCurrent() || pluginGateway !== gatewayForPathAuth) {
+      return { allowed: false, reason: '账号状态已变化，不能授权工作目录外路径。' };
+    }
+    if (isBuiltinCallerBlocked(request.sessionId)) {
+      return { allowed: false, reason: '当前会话无权访问工作目录外路径。' };
+    }
+    const holdGen = inputQueue.profileHoldGeneration();
+    if (request.operation === 'write' && inputQueue.isHeldForDesktop()) {
+      return { allowed: false, reason: '当前资料已交由桌面端接管，暂时不能写入工作目录外路径。' };
+    }
+    const auth = await gatewayForPathAuth.authorizeSessionPath(request);
+    if (!auth.allowed) return auth;
+    const innerCurrent = auth.isCurrent;
+    const isCurrent = () =>
+      toolOwnerCurrent()
+      && pluginGateway === gatewayForPathAuth
+      && !isBuiltinCallerBlocked(request.sessionId)
+      && (request.operation !== 'write' || (!inputQueue.isHeldForDesktop() && inputQueue.profileHoldGeneration() === holdGen))
+      && innerCurrent?.() !== false;
+    if (!isCurrent()) {
+      return { allowed: false, reason: '任务权限或资料状态已变化，这次越界路径授权已失效。' };
+    }
+    return { allowed: true, isCurrent };
+  };
+  activeSessionPathAuthorizer = sessionPathAuthorizer;
+  setSessionPathAuthorizer(sessionPathAuthorizer);
+  const docsProvider = createHostBuiltinDocsProvider({
+    current: toolOwnerCurrent,
+    profileHold: inputQueue.profileHoldReason,
+    profileHoldGeneration: inputQueue.profileHoldGeneration,
+    onProfileHold: listener => profileHolds.subscribe(listener),
+    isSharedGuest: isSharedGuestCaller,
+    isCallerBlocked: isBuiltinCallerBlocked,
+    platformClient: () => platformClient,
+  });
+  const sshProvider = createHostBuiltinSshProvider({
+    profileDir: dataDir,
+    current: toolOwnerCurrent,
+    profileHold: inputQueue.profileHoldReason,
+    profileHoldGeneration: inputQueue.profileHoldGeneration,
+    onProfileHold: listener => profileHolds.subscribe(listener),
+    isSharedGuest: isSharedGuestCaller,
+    isCallerBlocked: isBuiltinCallerBlocked,
+    getSshRuntime: () => hostSsh,
+    ensureManagement: () => ensureHostSshManagement({ hostSsh, ownerBoundary, sessionControlAdmission }, assertHostIpcWritable),
+    admission: () => sessionControlAdmission?.current() ?? profileOccupancy.admission,
+    taskWriteAdmission,
+    noSessionReferences: id => assertNoSshSessionReferences(getCurrentDbClientSnapshot(), id,
+      () => throwIpcError('OWNER_CHANGED', 'The local database changed')),
+  });
+  builtinDocsProvider = docsProvider;
+  builtinSshProvider = sshProvider;
+  ownerBoundary.onStop(() => {
+    if (activeSessionPathAuthorizer === sessionPathAuthorizer && getSessionPathAuthorizer() === sessionPathAuthorizer) {
+      setSessionPathAuthorizer(undefined);
+    }
+    docsProvider.close();
+    sshProvider.close();
+  });
   hostTools.providers.push(...platformTools.providers);
+  hostTools.providers.push(...builtinDocsProvider.providers, ...builtinSshProvider.providers);
   hostTools.services.replace(hostTools.providers);
 
   const claudeBinary = harnessBinaryPaths['claude-code'];
@@ -5463,6 +5537,14 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     fileConfirmation.cleanupAll('session_closed');
     wave4Confirmations?.close();
     if (!wave4Confirmations) hostConfirmations?.close();
+    if (activeSessionPathAuthorizer && getSessionPathAuthorizer() === activeSessionPathAuthorizer) {
+      setSessionPathAuthorizer(undefined);
+    }
+    activeSessionPathAuthorizer = null;
+    builtinDocsProvider?.close();
+    builtinDocsProvider = null;
+    builtinSshProvider?.close();
+    builtinSshProvider = null;
     hostTools?.close();
     retireMaintenanceHolder('hostTerminal');
     stopPluginAuthorization?.(); stopPluginAuthorization = null;
@@ -5519,6 +5601,12 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     await attempt(() => closeStorage?.());
   } finally {
     platformTools = null;
+    builtinDocsProvider = null;
+    builtinSshProvider = null;
+    if (activeSessionPathAuthorizer && getSessionPathAuthorizer() === activeSessionPathAuthorizer) {
+      setSessionPathAuthorizer(undefined);
+    }
+    activeSessionPathAuthorizer = null;
     plugins = null;
     pluginEngines = null;
     pluginGateway = null;
