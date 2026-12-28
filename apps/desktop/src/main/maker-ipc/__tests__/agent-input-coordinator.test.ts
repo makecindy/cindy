@@ -5164,13 +5164,24 @@ function latestWarnPayload() {
   return call[1];
 }
 
+const startTimer = globalThis.setTimeout;
+const leftoverTimers = new Set<ReturnType<typeof setTimeout>>();
+
 beforeEach(() => {
   vi.clearAllMocks();
+  globalThis.setTimeout = Object.assign((...args: Parameters<typeof startTimer>) => {
+    const timer = startTimer(...args);
+    leftoverTimers.add(timer);
+    return timer;
+  }, startTimer);
 });
 
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  globalThis.setTimeout = startTimer;
+  for (const timer of leftoverTimers) clearTimeout(timer);
+  leftoverTimers.clear();
 });
 
 describe('AgentInputCoordinator persisted error identity', () => {
