@@ -20079,6 +20079,7 @@
   "voiceInputOverlay": {
     "useOriginal": "采用原文",
     "rateLimited": "语音请求过于频繁，请稍后重试。",
+    "localModelUnavailable": "本机识别模型不可用，请在语音设置中重新下载，或关闭“始终用本机识别”。",
     "status": {
       "listening": "语音输入中",
       "submitting": "正在确认",

@@ -20079,6 +20079,7 @@
   "voiceInputOverlay": {
     "useOriginal": "用原文",
     "rateLimited": "聲請過頻，請稍候再試。",
+    "localModelUnavailable": "本機辨識模型無法使用，請在語音設定中重新下載，或關閉「恆以此機辨識」。",
     "status": {
       "listening": "方聽聲",
       "submitting": "方確認",

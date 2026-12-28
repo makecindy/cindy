@@ -20079,6 +20079,7 @@
   "voiceInputOverlay": {
     "useOriginal": "原文を使う",
     "rateLimited": "音声リクエストが多すぎます。しばらく待ってから再試行してください。",
+    "localModelUnavailable": "このパソコンの認識モデルを利用できません。音声設定でもう一度ダウンロードするか、「常にこのパソコンで認識」をオフにしてください。",
     "status": {
       "listening": "音声入力中",
       "submitting": "確定中",

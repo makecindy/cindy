@@ -20215,6 +20215,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Originaltext Verwenden",
     "rateLimited": "Zu viele Sprachanfragen. Warte kurz und versuche es erneut.",
+    "localModelUnavailable": "Das Erkennungsmodell auf diesem Computer ist nicht verfügbar. Lade es in den Spracheinstellungen erneut herunter oder deaktiviere „Immer auf diesem Computer erkennen“.",
     "status": {
       "listening": "Spracheingabe",
       "submitting": "Wird abgeschlossen",

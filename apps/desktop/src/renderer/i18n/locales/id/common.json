@@ -20160,6 +20160,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Pakai teks asli",
     "rateLimited": "Permintaan suara terlalu sering. Coba lagi nanti.",
+    "localModelUnavailable": "Model pengenalan di perangkat ini tidak tersedia. Unduh lagi di pengaturan suara, atau matikan “Selalu kenali di komputer ini”.",
     "status": {
       "listening": "Input suara",
       "submitting": "Menyelesaikan",

@@ -20435,6 +20435,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Usar Texto Original",
     "rateLimited": "Demasiadas solicitudes de voz. Espera un momento y vuelve a intentarlo.",
+    "localModelUnavailable": "El modelo de reconocimiento del dispositivo no está disponible. Vuelve a descargarlo en los ajustes de voz o desactiva «Reconocer siempre en este ordenador».",
     "status": {
       "listening": "Entrada de voz",
       "submitting": "Finalizando",
