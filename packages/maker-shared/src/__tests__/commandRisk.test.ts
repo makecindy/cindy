@@ -11,6 +11,58 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    'rm -f $(echo -)r dist', 'rm $(echo -)r dist', 'rm -f $(echo -f)r dist',
+    'rm -f $(echo --)recursive dist', 'rm -f $(echo -n -)r dist', 'rm -f $(echo -)$(echo r) dist',
+    'rm -f $(echo -f)$(echo -r) dist', 'rm -f "$(echo -)r" dist', "rm -f $(printf '%s' -f)r dist",
+    'chmod $(echo -)R 755 dir', 'chown $(echo -)R me dir', 'git reset $(echo --)hard',
+  ])('flags printed options joined with word suffixes: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    'rm -f $(echo server) dist', 'rm -f $(echo server)r dist', 'rm -f a$(echo -)r dist',
+    'rm -f $(echo -f) dist', 'rm -f -- $(echo -)r dist',
+  ])('leaves non-recursive joined echo outputs alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    '[[ "$(source /dev/stdin <<< \'true; git push\')" == ok ]]',
+    '[[ "$(. /dev/stdin <<< \'true; git push\')" == ok ]]',
+    '[[ "$(bash <<< \'rm -rf dist\')" == ok ]]',
+    'source /dev/stdin <<< "git push"', '. /dev/stdin <<< "rm -rf dist"',
+    '<<< "git push" source /dev/stdin', "source /dev/stdin <<< $'true\\ngit push'",
+    'cat <<< "sudo a" | bash', 'ssh h bash <<< "rm -rf dist"',
+    "source /dev/stdin <<'EOF'\ngit push\nEOF", 'source /dev/stdin <<< ; sudo a',
+    'bash -n <<< "rm -rf dist" +n',
+  ])('scans executable here-string and sourced heredoc payloads: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(source /dev/stdin <<< \'echo ok\')" == ok ]]',
+    '[[ "$(cat <<< \'sudo make install\')" == ok ]]',
+    'cat <<< "sudo make install"', 'grep -q foo <<< "sudo make install"',
+    'bash -n <<< "rm -rf dist"', 'cat <<< "sudo make install"\nbash -c true',
+  ])('leaves non-executed or syntax-checked here-strings alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    'echo { sudo }', 'echo { rm -rf dist }', "printf '%s\\n' { sudo }", 'echo a { git push }',
+  ])('treats braces after a command name as ordinary arguments: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    '{ sudo a; }', 'echo a && { sudo a; }', 'if { sudo a; }; then echo ok; fi',
+    '! { sudo a; }', 'function f { rm -rf dist; }', 'coproc { sudo a; }',
+    'coproc job { sudo a; }', 'echo { $(git push) }', 'echo { sudo } && git push',
+  ])('still checks brace groups at command positions: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
     '[[ "$(bash -c "eval \'true; git push\'")" == ok ]]',
     "[[ \"$(bash -c 'sh -c \"eval '\''true; git push'\''\"')\" == ok ]]",
     "[[ \"$(bash -c 'eval -- \"git push\"')\" == ok ]]",
@@ -409,6 +461,8 @@ describe('command risk', () => {
     ['nested arithmetic parens', '('.repeat(30_000) + 'a);'.repeat(30_000)],
     ['arithmetic expressions', '(( sudo = 1 )) && '.repeat(10_000) + 'true'],
     ['quoted heredoc delimiters', 'cat <<E"OF"\nsudo make install\nEOF\n'.repeat(5_000)],
+    ['repeated literal braces', 'echo ' + '{ sudo } '.repeat(20_000)],
+    ['repeated here-strings', 'cat <<< "sudo a"\n'.repeat(10_000)],
     ['substitutions and parentheses', "echo $(printf '%s' ok) @(a|b);".repeat(6_700)],
     ['case arms', 'case x in\n' + 'foo|sudo) echo ok ;;\n'.repeat(10_000) + 'esac'],
     ['unused substitutions', 'bash -c true ' + '"$(echo ok)" '.repeat(15_000)],

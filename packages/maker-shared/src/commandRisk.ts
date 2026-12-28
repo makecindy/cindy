@@ -24,6 +24,7 @@ interface ShellFrame {
   command: ShellCommand;
   lastWords: string[];
   redirectTarget?: boolean;
+  hereStringTarget?: boolean;
   atCommandStart: boolean;
   afterFor: boolean;
   caseDepth: number;
@@ -222,7 +223,9 @@ function parseShellScript(text: string, literal = false): ShellScript {
   const append = (part: string) => { frame.word = (frame.word ?? '') + part; };
   const endWord = () => {
     if (frame.word === null) return;
-    if (!frame.redirectTarget) {
+    if (frame.hereStringTarget) {
+      heredocs.push({ reader: frame.command, end: '', indented: false, expands: false, body: frame.word });
+    } else if (!frame.redirectTarget) {
       if (frame.word === '--') frame.command.optionsEnded = true;
       frame.command.words.push(frame.word);
       frame.afterFor = frame.atCommandStart && frame.word === 'for';
@@ -230,10 +233,13 @@ function parseShellScript(text: string, literal = false): ShellScript {
       if (frames.length === 1) wordEnds.push(index);
     }
     frame.redirectTarget = false;
+    frame.hereStringTarget = false;
     frame.word = null;
   };
   const endCommand = (pipesOutput = false) => {
     endWord();
+    frame.redirectTarget = false;
+    frame.hereStringTarget = false;
     const { command } = frame;
     if (!command.words.length) {
       command.piped ||= pipesOutput;
@@ -375,7 +381,8 @@ function parseShellScript(text: string, literal = false): ShellScript {
     }
     const redirection = matchAt(REDIRECTION, text, index)!;
     frame.redirectTarget = true;
-    command.firstRedirect = Math.min(command.firstRedirect, command.words.length);
+    frame.hereStringTarget = redirection[0] === '<<<';
+    if (!frame.hereStringTarget) command.firstRedirect = Math.min(command.firstRedirect, command.words.length);
     command.mayStoreOutput ||= redirection[0].includes('>');
     index += redirection[0].length;
   };
@@ -534,7 +541,10 @@ function parseShellScript(text: string, literal = false): ShellScript {
         continue;
       }
       if (!frame.arithCommands && part === 'esac' && frame.caseDepth && frame.word === null && !words.length) frame.caseDepth -= 1;
-      if (part === '{' && frame.word === null) {
+      const braceStartsGroup = frame.atCommandStart
+        || (words[0] === 'function' && words.length === 2)
+        || (words[0] === 'coproc' && words.length <= 2);
+      if (part === '{' && frame.word === null && braceStartsGroup) {
         grouped = true;
         endCommand();
       } else append(part);
@@ -625,10 +635,23 @@ function changesRecursively(word: string): boolean {
     || optionMayExpand(option);
 }
 
+function joinedPrintedOption(word: string): string | null {
+  if (!word.startsWith('${-')) return null;
+  const close = word.indexOf('}');
+  if (close < 0) return null;
+  const options = word.slice(2, close).split(',');
+  const tail = word.slice(close + 1);
+  if (!tail) return null;
+  if (/^(?:\$\{-[^${}rR]*\})+$/.test(tail)) return null;
+  return `${options[options.length - 1]!}${tail}`;
+}
+
 function hasRiskyOption(args: readonly string[], matches: (word: string) => boolean): boolean {
   for (const word of args) {
     if (word === '--') break;
     if (matches(word)) return true;
+    const joined = joinedPrintedOption(word);
+    if (joined !== null && matches(joined)) return true;
   }
   return false;
 }
@@ -791,7 +814,9 @@ function isHighRiskIgnoringQuotes(text: string, splitLines: boolean, depth: numb
 
 function runsShell({ words }: ShellCommand): boolean {
   const [head] = withoutPrefixes(words);
-  return head !== undefined && POSIX_SHELL.test(commandName(head));
+  if (head === undefined) return false;
+  const name = commandName(head);
+  return POSIX_SHELL.test(name) || name === 'source' || name === '.';
 }
 
 function runsRemoteShell({ words }: ShellCommand): boolean {
