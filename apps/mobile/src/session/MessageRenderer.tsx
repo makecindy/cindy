@@ -1111,7 +1111,7 @@ export function MessageRenderer(incomingProps: {
   const nearBottomRef = useRef(!shouldRestoreSavedPosition);
   const anchoredTurnTopKeyRef = useRef<string | null>(null);
   const anchoredTurnTopTargetIndexRef = useRef<number | null>(null);
-  const disclosureResizePendingRef = useRef(new Map<string, { row: string; step: 'opening' | 'open' | 'closed' }>());
+  const disclosureResizePendingRef = useRef(new Map<string, { row: string; step: 'opening' | 'overflowing' | 'open' | 'closed' }>());
   const disclosureFollowSuspendedRef = useRef(false);
   const disclosureViewportRef = useRef<MessageScrollMetrics | null>(null);
   if (focusedItemKeyRef.current) {
@@ -1685,6 +1685,9 @@ export function MessageRenderer(incomingProps: {
   }, [isUserControllingScroll, markProgrammaticScroll, normalizeMessageScrollMetrics, revealPositionedHistory]);
 
   const resumeDisclosureFollow = useCallback(() => {
+    for (const disclosure of disclosureResizePendingRef.current.values()) {
+      if (disclosure.step === 'overflowing') disclosure.step = 'open';
+    }
     if (nearBottomRef.current || !disclosureFollowSuspendedRef.current || detachedReadingRef.current
       || readingOlderRef.current || processViewport.inspecting.current || inlineEditorCountRef.current > 0
       || focusedItemKeyRef.current) return false;
@@ -4035,7 +4038,7 @@ export function MessageRenderer(incomingProps: {
     const measured = normalizeMessageScrollMetrics(scrollMetricsRef.current);
     const fits = measured.contentHeight > 0 && measured.contentHeight <= measured.viewportHeight;
     for (const disclosure of disclosureResizePendingRef.current.values()) {
-      if (disclosure.row === itemKey && disclosure.step !== 'closed' && size > previous) disclosure.step = fits ? 'open' : 'opening';
+      if (disclosure.row === itemKey && disclosure.step !== 'closed' && size > previous) disclosure.step = fits ? 'open' : 'overflowing';
     }
     if (fits) resumeDisclosureFollow();
     if (followingDisclosureKeyRef.current !== itemKey) {

@@ -1891,6 +1891,100 @@ describe('opening a tool step while a task is running', () => {
       r.unmount();
     });
 
+    describe.each(['ios', 'android'] as const)('on %s when a step opened above the keyboard outgrows the space left', platform => {
+      beforeEach(() => { sim.native = platform; Platform.OS = platform; });
+      afterEach(() => { sim.viewport = 640; });
+      const resizeViewport = async (r: Task, height: number) => {
+        sim.viewport = height;
+        act(() => sim.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: sim.width, height } } }));
+        r.paint(r.shown());
+        await r.play(30);
+      };
+      const openAboveKeyboard = async (options?: Parameters<typeof openTask>[1], toggle = 'message.toolRowToggle') => {
+        const r = await openTask(2, options);
+        await resizeViewport(r, 400);
+        expect(r.view().atLatest).toBe(true);
+        const start = r.groupTop();
+        r.press(toggle); await r.animate(CLOSED, 200); await r.play(30);
+        expect(simLayout().maxOffset).toBeGreaterThan(0);
+        expect(r.groupTop()).toBe(start);
+        expect(jump(r)).not.toBeNull();
+        return { r, start };
+      };
+
+      it('follows output past the screen without a flash of the button once the page fits with the keyboard gone', async () => {
+        const { r } = await openAboveKeyboard();
+        await resizeViewport(r, 640);
+        expect(simLayout().maxOffset).toBe(0);
+        expect(jump(r)).toBeNull();
+        for (const height of [320, 400]) {
+          await r.cardWith(200, height, 0);
+          const flashes: boolean[] = [];
+          for (let count = 0; count < 60; count++) {
+            await r.play(1);
+            flashes.push(jump(r) !== null);
+          }
+          expect(flashes).not.toContain(true);
+          expect(simLayout().maxOffset).toBeGreaterThan(0);
+          expect(r.view()).toMatchObject({ atLatest: true, latestClear: true });
+        }
+        r.unmount();
+      });
+
+      it('follows a growing reply past the screen when the total height is reported late with the keyboard gone', async () => {
+        const { r } = await openAboveKeyboard({
+          props: { conversationHeader: createElement('div') }, after: [row('running', 'assistant', 2.5, 'Reply')],
+        }, 'message.workGroupToggle');
+        await r.resize(key('running'), 40); await r.play(30);
+        const total = simLayout().contentLength;
+        await resizeViewport(r, 640);
+        expect(simLayout()).toMatchObject({ contentLength: total, maxOffset: 0 });
+        expect(total).toBeGreaterThan(400);
+        sim.sizeLag = 3; sim.coalesceSize = true;
+        await r.resize(key('running'), 60);
+        expect(simLayout().maxOffset).toBe(0);
+        expect(jump(r)).toBeNull();
+        for (const height of [400, 480]) {
+          await r.resize(key('running'), height); await r.play(60);
+          expect(simLayout().maxOffset).toBeGreaterThan(0);
+          expect(r.view()).toMatchObject({ atLatest: true, latestClear: true });
+          expect(jump(r)).toBeNull();
+        }
+        r.unmount();
+      });
+
+      it('keeps the title where it was tapped when output lands with the keyboard still up', async () => {
+        const { r, start } = await openAboveKeyboard();
+        await r.cardWith(200, 320);
+        expect(r.groupTop()).toBe(start);
+        expect(jump(r)).not.toBeNull();
+        r.unmount();
+      });
+
+      it('keeps the title where it was tapped when output lands with the keyboard gone before the step is measured', async () => {
+        const r = await openTask(2);
+        await resizeViewport(r, 400);
+        r.tap(); await r.play(6);
+        await resizeViewport(r, 640);
+        await r.cardWith(CLOSED, 700);
+        expect(sim.offset).toBe(0);
+        await r.animate(CLOSED, 200); await r.settle();
+        expect(sim.offset).toBe(0);
+        expect(jump(r)).not.toBeNull();
+        r.unmount();
+      });
+
+      it('holds the title again when the rest of the step loads past the screen with the keyboard gone', async () => {
+        const { r } = await openAboveKeyboard();
+        await resizeViewport(r, 640);
+        await r.animate(200, OPEN); await r.settle();
+        expect(simLayout().maxOffset).toBeGreaterThan(0);
+        expect(sim.offset).toBe(0);
+        expect(jump(r)).not.toBeNull();
+        r.unmount();
+      });
+    });
+
     describe.each([['ios', 1], ['ios', 3], ['ios', 12], ['android', 1], ['android', 3], ['android', 12]] as const)('on %s when new output beside an open step in a short task is measured %s frames after it is estimated', (platform, late) => {
       beforeEach(() => { Platform.OS = platform; sim.trailingGap = platform === 'android' ? 16 : 0; });
       async function landEstimated(room: number, measured: number) {
