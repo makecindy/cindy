@@ -3628,6 +3628,41 @@ describe('completed Bash runtime retention', () => {
     } finally { vi.useRealTimers(); stream.end(); await handle.close(); }
   });
 
+  it('settles once at the interrupt timeout while a confirmed Stop still waits for background work', async () => {
+    const { handle, stream, events, fakeQuery } = await startSessionWithStream();
+    const stopTask = createDeferred<void>();
+    try {
+      await handle.send({ type: 'user', content: 'spawn background work' });
+      stream.emit(taskStarted('task-1', 'local_agent'));
+      await waitFor(() => taskEvents(events).length >= 1, 'task_started observed');
+      stream.emit(turnResult('waiting for task'));
+      await waitFor(() => events.some(event => event.type === 'done'), 'foreground done observed');
+      handle.beginTurnContinuationWait?.(events.find(event => event.type === 'done')!.turnContinuationId!);
+      const terminalsBefore = events.filter(isProductTerminal).length;
+      vi.useFakeTimers();
+      fakeQuery.interrupt.mockImplementationOnce(() => new Promise<void>(() => {}));
+      fakeQuery.stopTask.mockImplementation(() => stopTask.promise);
+      const unanswered = handle.abort();
+      const confirmed = handle.abort();
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(handle.isTurnRunning?.()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      await unanswered;
+      expect(handle.isTurnRunning?.()).toBe(false);
+      expect(handle.wasStopRejected?.()).toBe(false);
+      const stopped = events.filter(isProductTerminal).slice(terminalsBefore);
+      expect(stopped).toHaveLength(1);
+      expect(stopped[0].data).toMatchObject({ replyInterrupted: true });
+      await handle.send({ type: 'user', content: 'second' });
+      const closes = fakeQuery.close.mock.calls.length;
+      stopTask.resolve();
+      await confirmed;
+      expect(handle.isTurnRunning?.()).toBe(true);
+      expect(fakeQuery.close).toHaveBeenCalledTimes(closes);
+      expect(events.filter(isProductTerminal)).toHaveLength(terminalsBefore + 1);
+    } finally { vi.useRealTimers(); stopTask.resolve(); stream.end(); await handle.close(); }
+  });
+
   it('delivers a completed result received with the interrupt receipt by the next tick', async () => {
     const { agent, handle, stream, fakeQuery } = await startSessionWithStream(undefined, { autoCollect: false });
     const session = new Session({ id: 'raced-stop', agentKind: 'claude-code', workDir: 'synthetic-workspace',

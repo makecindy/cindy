@@ -7042,7 +7042,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           stop.confirmed += 1;
           if (superseded()) return;
           const { fulfilledWakeIds } = await settleWakeStopRequests(stopRequests);
-          if (superseded()) return;
+          if (superseded() || canceledBridgeQueries.has(abortingQuery)) return;
           if (lastExplicitSendGeneration === bashStopGeneration) clearPendingBashContinuations();
           const stoppedClaim = markWakeTasksStopped(fulfilledWakeIds, 'user_stop');
           const cancelledContinuation = stoppedClaim ?? cancelActiveContinuation('user_stop');
@@ -7088,7 +7088,10 @@ export class ClaudeCodeAgent extends BaseAgent {
           }
         } catch (e) {
           const errMsg = e instanceof Error ? e.message : String(e);
-          if (confirmedElsewhere() || superseded()) {
+          const settlementTimedOut = errMsg === 'INTERRUPT_TIMEOUT'
+            && !canceledBridgeQueries.has(abortingQuery)
+            && (turnInFlight || activeContinuationClaim()?.state === 'awaiting');
+          if (superseded() || (confirmedElsewhere() && !settlementTimedOut)) {
             log.debug('late Stop failure ignored after the turn was already stopped', { error: errMsg });
             return;
           }
