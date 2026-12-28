@@ -17,6 +17,8 @@ import { classifyRemoteTerminalError } from '../errorClassifier';
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
+  confirm: vi.fn(),
+  nativeDraft: null as string | null,
   clipboardText: 'echo pasted',
   params: { deviceId: 'pc-1', deviceName: 'Work Mac' } as Record<string, string>,
   eventListeners: new Set<(deviceId: string, payload: RemoteTerminalPushPayload) => void>(),
@@ -230,7 +232,7 @@ vi.mock('@/components/AppText', async () => {
           disabled: editable === false,
           value: value ?? '',
           placeholder,
-          onChange: (e: { target: { value: string } }) => onChangeText?.(e.target.value),
+          onChange: (e: { target: { value: string } }) => onChangeText?.(mocks.nativeDraft ?? e.target.value),
           onKeyDown: (e: { key: string }) => {
             onKeyPress?.({ nativeEvent: { key: e.key } });
             if (e.key === 'Enter') onSubmitEditing?.();
@@ -271,6 +273,7 @@ vi.mock('@/components/mobileInteractionStyles', () => ({
 vi.mock('@/platform/chrome', async () => {
   const React = await import('react');
   return {
+    showConfirm: mocks.confirm,
     simpleScreenSafeAreaEdges: () => ['top', 'bottom'],
     SimpleStackHeader: ({
       title,
@@ -419,6 +422,9 @@ describe('RemoteTerminalScreen', () => {
     document.body.appendChild(container);
     root = createRoot(container);
     mocks.invoke.mockReset();
+    mocks.nativeDraft = null;
+    mocks.confirm.mockReset().mockResolvedValue(false);
+    mocks.clipboardText = 'echo pasted';
     mocks.eventListeners.clear();
     mocks.disconnectListeners.clear();
     mocks.params = { deviceId: 'pc-1', deviceName: 'Work Mac' };
@@ -486,6 +492,113 @@ describe('RemoteTerminalScreen', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
   };
+
+  const pressKey = (key: string) => act(async () => {
+    container.querySelector<HTMLButtonElement>('[data-testid="remoteTerminal.key.' + key + '"]')!.click();
+  });
+
+  const terminalWrites = () => mocks.invoke.mock.calls
+    .filter(([, , [request]]) => request.op === 'write')
+    .map(([, , [request]]) => request.data);
+
+  it('writes a cleaned bracketed paste in one request and respects mode changes', async () => {
+    await mountRunningSession('term_paste');
+    await pushOutput('term_paste', 1, '\x1b[?1;20');
+    await pushOutput('term_paste', 2, '04h');
+    mocks.clipboardText = '\x1b[200~echo a\r\n\x1b[201~echo\tb\x03\x7f\x9b201~\n';
+    await pressKey('paste');
+    expect(terminalWrites()).toEqual(['\x1b[200~echo a\recho\tb\r\x1b[201~']);
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    await pushOutput('term_paste', 3, '\x1b[?2004l');
+    await pressKey('paste');
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    expect(terminalWrites()).toHaveLength(1);
+  });
+
+  it.each(['\n', '\r', '\r\n'])('previews a trailing newline %j and keeps the draft on cancel', async (end) => {
+    await mountRunningSession('term_preview');
+    await typeDraft('echo ');
+    mocks.clipboardText = 'a' + end;
+    await pressKey('paste');
+    expect(terminalWrites()).toEqual([]);
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ message: 'echo a\n' }));
+    mocks.confirm.mockResolvedValueOnce(true);
+    await pressKey('paste');
+    expect(terminalWrites()).toEqual(['echo a\r']);
+  });
+
+  it('asks again after reconnecting without fresh mode information', async () => {
+    await mountRunningSession('term_again');
+    await pushOutput('term_again', 1, '\x1b[?2004h');
+    mocks.invoke.mockResolvedValueOnce({ version: 1, enabled: true }).mockResolvedValueOnce({
+      version: 1, sessionId: 'term_again', generation: 'gen-1', cursor: 1,
+      shellId: 'zsh', shellDisplayName: 'zsh', pid: 42, cwd: '/work/app',
+      cols: 80, rows: 24, status: 'running', exit: null, reattached: true,
+    });
+    await act(async () => {
+      for (const disconnect of mocks.disconnectListeners) disconnect('pc-1');
+    });
+    mocks.clipboardText = 'echo a\n';
+    await pressKey('paste');
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    expect(terminalWrites()).toEqual([]);
+    await pushOutput('term_again', 2, '\x1b[?2004h');
+    await pressKey('paste');
+    expect(terminalWrites()).toEqual(['\x1b[200~echo a\r\x1b[201~']);
+  });
+
+  it('forgets paste mode when replay replaces the output', async () => {
+    await mountRunningSession('term_reset');
+    await pushOutput('term_reset', 1, '\x1b[?2004h');
+    mocks.invoke.mockResolvedValueOnce({
+      version: 1, sessionId: 'term_reset', generation: 'gen-1', cursor: 3,
+      chunks: [{ seq: 3, data: 'ready' }], resetRequired: true, truncated: true,
+      hasMore: false, droppedBytes: 10, exit: null,
+    });
+    await pushOutput('term_reset', 3, 'ready');
+    expect(container.textContent).toContain('ready');
+    mocks.clipboardText = 'echo a\n';
+    await pressKey('paste');
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    expect(terminalWrites()).toEqual([]);
+  });
+
+  it('protects a native multiline draft on shortcuts but leaves explicit send unchanged', async () => {
+    await mountRunningSession('term_native');
+    mocks.nativeDraft = 'echo a\necho b';
+    await typeDraft('echo a');
+    await pressKey('tab');
+    expect(terminalWrites()).toEqual([]);
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    await pushOutput('term_native', 1, '\x1b[?2004h');
+    await pressKey('left');
+    expect(terminalWrites()).toEqual(['\x1b[200~echo a\recho b\x1b[201~\x1b[D']);
+    await typeDraft('echo a');
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="remoteTerminal.send"]')!.click());
+    expect(terminalWrites().at(-1)).toBe('echo a\necho b\r');
+  });
+
+  it('masks private input in the multiline preview', async () => {
+    await mountRunningSession('term_private');
+    await pressKey('secret');
+    mocks.clipboardText = 'echo a\n';
+    await pressKey('paste');
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ message: '••••••\n' }));
+    expect(terminalWrites()).toEqual([]);
+  });
+
+  it('drops a paste confirmed after switching computers', async () => {
+    await mountRunningSession('term_switch');
+    let confirm!: (value: boolean) => void;
+    mocks.confirm.mockImplementationOnce(() => new Promise(resolve => { confirm = resolve; }));
+    mocks.clipboardText = 'echo a\n';
+    await pressKey('paste');
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    mocks.params = { deviceId: 'pc-2' };
+    await act(async () => root.render(createElement(RemoteTerminalScreen)));
+    await act(async () => confirm(true));
+    expect(terminalWrites()).toEqual([]);
+  });
 
   it('shows desktop upgrade prompt when older host returns CHANNEL_NOT_ALLOWED', async () => {
     mocks.invoke.mockRejectedValueOnce(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'not allowed'));

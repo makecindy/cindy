@@ -9,6 +9,18 @@ function render(...chunks: string[]): string {
 }
 
 describe('AnsiTerminalBuffer control strings', () => {
+  it('distinguishes a screen clear from a terminal reset when tracking paste mode', () => {
+    const buffer = new AnsiTerminalBuffer();
+    for (const reset of ['\x1bc', '\x1b[!p', '\x1b[?2004;1l']) {
+      buffer.append('\x1b[2004h\x1b[?12004h');
+      expect(buffer.bracketedPaste).toBe(false);
+      buffer.append('\x1b[?2004h\x1b[2J');
+      expect(buffer.bracketedPaste).toBe(true);
+      buffer.append(reset);
+      expect(buffer.bracketedPaste).toBe(false);
+    }
+  });
+
   it('hides the terminal queries sent by vim and fish at startup', () => {
     expect(render('\x1bPzz\x1b\\~ file')).toBe('~ file');
     expect(render('\x1b[>0q\x1bP+q696e646e\x1b\\\x1b[c$ ')).toBe('$ ');
