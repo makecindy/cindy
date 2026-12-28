@@ -85,7 +85,6 @@ const installedGhostSchema = object({
   updatedAt: optional({ type: 'number' }),
   oauthScopeStale: optional({ type: 'json' }),
   oauthAuthorizationExpired: optional({ type: 'json' }),
-  oauthReauthorizationSuggested: optional({ type: 'json' }),
   navIconDataUrl: optional(text),
   navIconStaticDataUrl: optional(text),
   navIconPlaybackDurationMs: optional({ type: 'number' }),

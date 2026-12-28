@@ -99,7 +99,7 @@ const installedGhostFields = {
   instanceKey: 'optional', enabled: 'required', approval: 'required', installedPackageSha256: 'optional',
   approvedSkillRoot: 'optional', trust: 'optional', iconDataUrl: 'optional', builtin: 'optional',
   installedAt: 'optional', updatedAt: 'optional', oauthScopeStale: 'optional',
-  oauthAuthorizationExpired: 'optional', oauthReauthorizationSuggested: 'optional', navIconDataUrl: 'optional', navIconStaticDataUrl: 'optional',
+  oauthAuthorizationExpired: 'optional', navIconDataUrl: 'optional', navIconStaticDataUrl: 'optional',
   navIconPlaybackDurationMs: 'optional', byokManagedBy: 'optional', byokBindingRequired: 'optional',
   defaultSidebarPlacement: 'optional', organizationAdopted: 'optional', installationSource: 'optional',
   publishingSource: 'optional', retirement: 'optional', taskCapabilityApproved: 'optional',
@@ -109,7 +109,7 @@ const installedGhostFields = {
   approvedCindyModelActions: 'optional', approvedHarnesses: 'optional', approvedByokModelRelay: 'optional',
   deferredDownloadHosts: 'optional', approvedRuntimeDefaultOn: 'optional', approvedComposerPet: 'optional',
   approvedFileOpenerExtensions: 'optional', checksCapabilityApproved: 'optional',
-} as const satisfies ResultFields<Omit<InstalledGhost, 'approvedMessageActions'>>;
+} as const satisfies ResultFields<Omit<InstalledGhost, 'approvedMessageActions' | 'oauthReauthorizationSuggested'>>;
 const marketInstallResultFields = {
   'plugin-market:install': {
     result: { ghost: 'required', deferred: 'optional' } satisfies ResultFields<PluginMarketInstallResult>,
