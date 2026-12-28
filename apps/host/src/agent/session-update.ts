@@ -229,7 +229,10 @@ export function createHostSessionUpdate(deps: {
     const snooze = patch.snoozedUntil !== undefined || patch.status === 'active' || patch.status === 'archived' || patch.status === 'deleted'
       ? { snoozedUntil: result.snoozedUntil, snoozedAt: result.snoozedAt } : {};
     const archive = patch.status === 'active' || patch.status === 'archived' || patch.status === 'deleted'
-      ? { archivedAt: result.archivedAt } : {};
+      ? {
+          archivedAt: result.archivedAt,
+          ...(patch.status === 'active' ? { lastTurnInboxPolicy: result.lastTurnInboxPolicy } : {}),
+        } : {};
     const clearedSummary = patch.pinnedAt === null ? { summary: null } : {};
     deps.publish({ type: 'session_changed', action: 'update', sessionId, patch: { ...published, ...clearedSummary, ...snooze, ...archive, ...handled }, status: row.status });
     if (patch.pinnedAt !== undefined && row.pinnedAt !== null) {

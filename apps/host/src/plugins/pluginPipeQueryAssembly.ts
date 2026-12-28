@@ -59,6 +59,7 @@ import {
 } from './pluginPipeQueryCore.js';
 import { createHostPluginTargetDelivery, type HostPluginTargetReview } from './pluginTargetDeliveryCore.js';
 import { createHostPluginTargetProjects } from './pluginTargetProjectCore.js';
+import { createHostPluginTargetWorktrees } from './pluginTargetWorktreeCore.js';
 import { pluginTaskDefaultsOf } from './pluginTaskDefaultRouteCore.js';
 import { createHostPluginCompanionAnswers, type HostPluginCompanionConfirmPrompt } from './pluginCompanionAnswerCore.js';
 import { createHostPluginCompanionDevices } from './pluginCompanionDevicesCore.js';
@@ -585,8 +586,15 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     readLiveSession: deps.getSession,
   });
 
+  const targetWorktrees = createHostPluginTargetWorktrees({
+    execution: deps.execution,
+    captureTaskDb,
+    projects: guard => listTargetCandidates('project', guard),
+  });
+
   const targetDelivery = createHostPluginTargetDelivery({
     projects: targetProjects,
+    worktrees: targetWorktrees,
     ...(deps.invocations ? { invocations: deps.invocations } : {}),
     store(guard) {
       const { client, check } = captureDb(guard);
@@ -1035,6 +1043,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       dispatch.reset();
       permissions.bind(ports);
       targetDelivery.reset();
+      targetWorktrees.interrupt();
       unbind = ports.tasks?.bind({
         ...dispatch.hooks,
         onTargetAccepted: targetDelivery.accepted,
@@ -1043,28 +1052,33 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           targetDelivery.settled(...args);
         },
       });
+      void targetWorktrees.recover();
     },
     recoverTaskWriteAccess: permissions.recover,
     flushTaskWrites(id) {
       const writes = dispatch.flush(id);
       const pending = permissions.flush();
       const targets = targetDelivery.flush();
-      const all = [writes, pending, targets].filter(item => item !== undefined);
+      const cleanup = id === undefined ? targetWorktrees.flush() : undefined;
+      const all = [writes, pending, targets, cleanup].filter(item => item !== undefined);
       return all.length > 1 ? Promise.all(all) : all[0];
     },
     pause() {
       dispatch.reset();
       targetDelivery.hold();
+      targetWorktrees.interrupt();
       queries.pause();
     },
     resume() {
       targetDelivery.resume();
+      void targetWorktrees.recover();
     },
     close() {
       unbind?.();
       unbind = undefined;
       dispatch.reset();
       targetDelivery.reset();
+      targetWorktrees.interrupt();
       permissions.reset();
       queries.close();
     },

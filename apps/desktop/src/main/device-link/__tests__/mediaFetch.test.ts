@@ -1,16 +1,21 @@
 import os from 'node:os';
+import { generateIdentity, uploadEncryptedMedia, type AgentNetClient } from '@cindy/agent-net-relay/client';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const previewEncoder = vi.hoisted(() => vi.fn());
 vi.mock('../mobileVideoPreview.js', () => ({ mobileVideoPreview: previewEncoder }));
+const videoCover = vi.hoisted(() => vi.fn());
+vi.mock('../../cindy-media/videoCover.desktop.js', () => ({ loadVideoCover: videoCover }));
 const imageResolve = vi.hoisted(() => vi.fn());
 const ownerScope = vi.hoisted(() => ({ value: 'owner-a' }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => ownerScope.value }));
 const videoResolve = vi.hoisted(() => vi.fn());
+const blobResolve = vi.hoisted(() => vi.fn());
 vi.mock('../../imageCacheStore.desktop.js', () => ({ resolveSafe: imageResolve }));
 vi.mock('../../videoCacheStore.js', () => ({ resolveSafe: videoResolve }));
+vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ resolveSafe: blobResolve }));
 
 const removeRemote = vi.hoisted(() => vi.fn());
 const access = vi.hoisted(() => ({ revoked: false, revoke: (_scope: 'all' | { deviceId: string }) => {} }));
@@ -49,6 +54,7 @@ vi.mock('node:fs/promises', () => ({ stat: statMock, realpath: realpathMock, ope
 const assertSharedTaskMedia = vi.hoisted(() => vi.fn());
 vi.mock('../sharedTaskMediaAccess.js', () => ({ assertSharedTaskMedia }));
 
+import { createMediaTransfer } from '../mediaTransfer.js';
 import { fetchLocalMediaToOss, resolveAuthorizedMedia, __testing } from '../mediaFetch.js';
 import { runDeviceLinkInvokeContext } from '../invoke-context.js';
 import { sharedTaskMediaId } from '../sharedTaskMediaContext.js';
@@ -119,6 +125,68 @@ describe('same-account absolute file export', () => {
     access.revoked = false;
     statMock.mockResolvedValue({ isFile: () => true, size, mtimeMs: 1000 });
     uploadLocalFile.mockResolvedValue(file);
+  });
+  it.each([
+    { mib: 7, readMs: 10_000, receiptMs: 30_000 },
+    { mib: 20, readMs: 10_000, receiptMs: 30_000 },
+    { mib: 14, readMs: 0, receiptMs: 50_000 },
+  ])('keeps a polled encrypted export alive across slow reads and receipts ($mib MiB)', async ({ mib, readMs, receiptMs }) => {
+    const mb = 1024 * 1024;
+    const total = mib * mb;
+    const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+    statMock.mockResolvedValue({ isFile: () => true, size: total, mtimeMs: 1000 });
+    openMock.mockImplementation(async () => ({
+      stat: () => statMock(), close: vi.fn(),
+      read: async (_bytes: Buffer, _offset: number, length: number) => {
+        await delay(readMs);
+        return { bytesRead: length };
+      },
+    }));
+    uploadLocalFile.mockImplementationOnce(createMediaTransfer({
+      fetch: vi.fn(), uploadFetch: vi.fn(), deviceLinkApiFetch: vi.fn(), officialDeviceLinkApiFetch: vi.fn(),
+      requireAppCapability: vi.fn(), mediaRouteForUpload: vi.fn(),
+    }).uploadLocalFile);
+    const api = {
+      identity: generateIdentity(),
+      createMedia: async () => ({ id: 'video', chunkBytes: 8 * mb }),
+      putMediaChunk: async (_id: string, offset: number, body: Uint8Array) => {
+        await delay(receiptMs);
+        return { received: offset + body.length };
+      },
+      request: vi.fn(async () => {}),
+    };
+    installAgentNetMediaBackend({
+      guard: () => () => {}, available: () => true, cacheScope: () => 'test',
+      async upload(size, contentType, read, options) {
+        const result = await uploadEncryptedMedia(api as unknown as AgentNetClient,
+          'phone', generateIdentity().transportKey, size, read, options);
+        return { size, contentType, key: result.id, sha256: result.sha256 };
+      },
+      open: vi.fn(), remove: vi.fn(),
+    });
+    try {
+      const { id } = await start();
+      let uploaded = 0;
+      let lastProgress = Date.now();
+      for (;;) {
+        const pending = control(id).catch(error => error as Error);
+        await vi.advanceTimersByTimeAsync(5000);
+        const result = await pending;
+        if (result instanceof Error) throw result;
+        if (!result.transferId) {
+          expect(result).toMatchObject({ size: total, ossKey: 'video' });
+          await control(id, 'accept');
+          break;
+        }
+        expect(result.uploaded).toBeGreaterThanOrEqual(uploaded);
+        expect(result.uploaded).toBeLessThan(total);
+        if (result.uploaded! > uploaded) lastProgress = Date.now();
+        uploaded = result.uploaded!;
+        expect(Date.now() - lastProgress).toBeLessThan(90_000);
+      }
+    } finally {
+      installAgentNetMediaBackend(null);
+    }
   });
   it('holds each poll briefly and transfers ownership once, only to the initiating device', async () => {
     uploadLocalFile.mockImplementationOnce(async (_, options) => {
@@ -217,6 +285,45 @@ it('reports a missing Host source without uploading or exposing its filesystem p
   imageResolve.mockReturnValue({ absPath: '/private/missing.png', mimeType: 'image/png' });
   statMock.mockRejectedValueOnce(Object.assign(new Error('ENOENT /private/missing.png'), { code: 'ENOENT' }));
   await expect(fetchLocalMediaToOss({ url: 'xdt-image://s/missing.png' })).rejects.toThrow('[MEDIA_SOURCE_MISSING] Media source is missing on this Host');
+  expect(uploadLocalFile).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['xdt-video://s/missing.mp4', () => videoResolve.mockReturnValue({ absPath: '/private/missing.mp4', mimeType: 'video/mp4' })],
+  [`cindy-media://blobs/${'a'.repeat(64)}.mp4`, () => blobResolve.mockReturnValue({ absPath: '/private/missing-blob.mp4', mimeType: 'video/mp4' })],
+  [`cindy-media://blobs/${'b'.repeat(64)}.mp3`, () => blobResolve.mockReturnValue({ absPath: '/private/missing-blob.mp3', mimeType: 'audio/mpeg' })],
+  [`cindy-media://blobs/${'c'.repeat(64)}.glb`, () => blobResolve.mockReturnValue({ absPath: '/private/missing-blob.glb', mimeType: 'model/gltf-binary' })],
+])('reports missing managed non-image media %s as [MEDIA_SOURCE_MISSING] without uploading or leaking path', async (url, setup) => {
+  setup();
+  const enoent = Object.assign(new Error('ENOENT /private/missing'), { code: 'ENOENT' });
+  statMock.mockRejectedValueOnce(enoent);
+  await expect(fetchLocalMediaToOss({ url, prepareOnly: false })).rejects.toThrow('[MEDIA_SOURCE_MISSING] Media source is missing on this Host');
+  expect(uploadLocalFile).not.toHaveBeenCalled();
+
+  statMock.mockRejectedValueOnce(enoent);
+  const prepareError = await codeOf(() => fetchLocalMediaToOss({ url, prepareOnly: true, metadataOnly: true }));
+  expect(prepareError).toBe('[MEDIA_SOURCE_MISSING] Media source is missing on this Host');
+  expect(prepareError).not.toContain('/private/missing');
+  expect(openMock).not.toHaveBeenCalled();
+
+  statMock.mockResolvedValueOnce({ isFile: () => false, size: 0, mtimeMs: 1000 });
+  await expect(fetchLocalMediaToOss({ url, prepareOnly: false })).rejects.toThrow('[MEDIA_SOURCE_MISSING] Media source is not a file');
+
+  statMock.mockRejectedValueOnce(Object.assign(new Error('EACCES'), { code: 'EACCES' }));
+  await expect(fetchLocalMediaToOss({ url, prepareOnly: false })).rejects.toThrow('EACCES');
+});
+
+it.each(['EACCES', 'EPERM'])('redacts the managed video path when stat fails with %s', async (code) => {
+  const absPath = '/private/blocked.mp4';
+  videoResolve.mockReturnValue({ absPath, mimeType: 'video/mp4' });
+  statMock.mockRejectedValueOnce(Object.assign(new Error(`${code}: stat '${absPath}'`), {
+    code, syscall: 'stat', path: absPath,
+  }));
+  await expect(fetchLocalMediaToOss({ url: 'xdt-video://s/blocked.mp4', prepareOnly: false }))
+    .rejects.toMatchObject({
+      code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED',
+      message: expect.not.stringContaining(absPath),
+    });
   expect(uploadLocalFile).not.toHaveBeenCalled();
 });
 
@@ -715,7 +822,6 @@ describe('fetchLocalMediaToOss — 图片上传去重', () => {
     await fetchLocalMediaToOss({ url: 'xdt-video://sess/v.mp4' });
     expect(uploadLocalFile).toHaveBeenCalledTimes(2);
     expect(__testing.uploadCache.size).toBe(0);
-    expect(statMock).not.toHaveBeenCalled();
   });
 
   it('超出条目上限 FIFO 淘汰最旧', async () => {
@@ -748,6 +854,35 @@ describe('__testing.parsePathQuery', () => {
     expect(__testing.parsePathQuery('xdt-file://local/?path=C%3A%5Cusers%5Cx.pdf')).toMatch(
       /x\.pdf$/,
     );
+  });
+});
+
+describe('video cover', () => {
+  const clip = path.resolve('work/clip.mp4');
+  const request = { url: 'xdt-file://open?path=' + encodeURIComponent(clip), prepareOnly: true, metadataOnly: true, thumbnail: true };
+
+  it('sends only the picture', async () => {
+    videoCover.mockResolvedValue(Buffer.from('jpeg'));
+    expect(await fetchLocalMediaToOss(request)).toEqual({
+      ossKey: '', mimeType: 'image/jpeg', size: 4, inlineBase64: Buffer.from('jpeg').toString('base64'),
+    });
+    expect(videoCover).toHaveBeenCalledExactlyOnceWith(clip);
+  });
+
+  it.each([
+    ['there is no picture', () => videoCover.mockResolvedValue(null)],
+    ['rendering fails', () => videoCover.mockRejectedValue(new Error('boom'))],
+  ])('never sends or uploads the video when %s', async (_reason, prepare) => {
+    prepare();
+    const out = await fetchLocalMediaToOss(request);
+    expect(out).toMatchObject({ ossKey: '', mimeType: 'video/mp4', transferRequired: true });
+    expect(out.inlineBase64).toBeUndefined();
+    expect(uploadLocalFile).not.toHaveBeenCalled();
+  });
+
+  it('leaves ordinary reads of a video alone', async () => {
+    await fetchLocalMediaToOss({ ...request, thumbnail: undefined });
+    expect(videoCover).not.toHaveBeenCalled();
   });
 });
 

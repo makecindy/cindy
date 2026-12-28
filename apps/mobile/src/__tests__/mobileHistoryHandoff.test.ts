@@ -14,6 +14,31 @@ const row = (id: string, streaming = false): RemoteMessage => ({
 const createHandoff = () => new HistoryViewHandoff<RemoteMessage>((row) => row.agentMeta?.isStreaming === true);
 
 describe('mobile history handoff', () => {
+  it('keeps already read messages available and retires their live copies while newer pages are missing', async () => {
+    const at = (id: string, second: number, body = id): RemoteMessage => ({ ...row(id), content: body,
+      createdAt: new Date(Date.parse('2026-09-08T00:00:00Z') + second * 1000).toISOString() });
+    const received = { ...at('read', 1), cacheReceipt: nextHistoryCacheReceipt() };
+    const view = new HistoryViewController<RemoteMessage>({
+      refreshOnResume: false, publishLatestBeforeGap: true, maxGapPages: 4, fallbackOnGapError: true,
+      page: async (before) => {
+        if (before) return new Promise(() => {});
+        return { version: 1, items: projectHistoryView([at('newest', 9)], false), hasMore: true, nextCursor: 'newest' };
+      },
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }), expanded: async () => undefined,
+    });
+    await view.restoreCachedView(async () => ({ ...view.getSnapshot(), ready: true, readReceipt: undefined,
+      items: projectHistoryView([at('user', 0)], false), hasMore: true, nextCursor: 'user' }));
+    const handoff = createHandoff();
+    expect(handoff.reconcile(view.getSnapshot(), [received]).tail.has('read')).toBe(true);
+    await view.restoreCachedView(async () => null);
+    await view.refresh();
+    expect(view.getSnapshot().earlier?.windows).toHaveLength(1);
+    const messages = handoff.reconcile(view.getSnapshot(), [{ ...at('user', 0), cacheReceipt: received.cacheReceipt }]);
+    expect(messages.messages.map((message) => message.clientId)).toEqual(['user', 'newest']);
+    expect(messages.tail.size).toBe(0);
+    view.setActive(false);
+  });
+
   it.each([false, true])('retires a received body after a newer empty page, including reentry (streamed=%s)', async (streamed) => {
     const readReceipt = nextHistoryCacheReceipt();
     let received = { ...row('answer', streamed), cacheReceipt: nextHistoryCacheReceipt() };
