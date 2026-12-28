@@ -98,6 +98,7 @@ export class Workspace {
     this.state = { ...hostView, ...companionDisplayDefaults, shareLabel: '', shareText: '', shareFiles: [], pushStatus: '', pushEnabled: false, ssoWaiting: false, ssoMethods: [], verification: '', accounts: [], account: '', relay: '', devices: [], error: '' };
   }
   show(patch, errorSource) {
+    this.settings.recordChanges(this.state, patch);
     const previousFilter = this.home?.listStatus;
     if ('error' in patch) this.errorSource = errorSource;
     if ('model' in patch || 'provider' in patch || 'agent' in patch || 'agentDeviceId' in patch || 'modelGroupId' in patch) {
@@ -316,6 +317,12 @@ export class Workspace {
   async refreshHome() { await this.home?.sync(true); }
   voiceDictionary(updated) { return this.home.voiceDictionary(updated); }
   homeProject(host, id) { return this.home.projectEditor(host, id); }
+  async setHomeProjectMuted(item, mute) {
+    const row = this.home.peers.get(item.host)?.rows.get(item.id);
+    if (!row || typeof mute !== 'boolean' || homeTask(row).project !== item.project ||
+        (row.remoteHostId || '') !== (item.remoteHostId || '')) throw feedbackError('action_unavailable');
+    await this.homeProject(item.host, item.id).setNotificationsMuted(mute);
+  }
   homeTaskLink(host, id) { return buildTaskDeepLink(id, host); }
   async homeTaskActions(host, id) {
     if (!this.session || !this.available(host)) throw new Error('请连接任务所在的电脑');
@@ -1967,9 +1974,16 @@ export class Workspace {
   }
   async changePrompts(enabled) {
     const prefs = homeDisplayPreferences(this.context);
+    const previous = prefs.getSync('prompt-enabled', true);
     prefs.putSync('prompt-enabled', enabled);
+    try {
+      await prefs.flush();
+    } catch (error) {
+      prefs.putSync('prompt-enabled', previous);
+      await prefs.flush();
+      throw error;
+    }
     this.show({ promptEnabled: enabled });
-    await prefs.flush();
   }
   dismissPrompt() {
     this.suggestion?.consume();

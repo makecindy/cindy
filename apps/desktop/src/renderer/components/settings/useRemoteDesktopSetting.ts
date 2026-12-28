@@ -160,6 +160,9 @@ export function useRemoteDesktopSetting({
     error,
     checkFailed,
     background,
+    standbyHintKey: enabled
+      ? (background ? 'remoteDesktop.backgroundService' : null)
+      : (isWindows ? 'remoteDesktop.windowsStandbyHint' : 'remoteDesktop.standbyHint'),
     daemonSession,
     disconnectFailed,
     windowsSupport,

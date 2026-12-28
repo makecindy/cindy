@@ -719,6 +719,7 @@ import {
   buildQueueRowPresentation,
   confirmedQueueClientIds,
   createQueueEditTextState,
+  queueEditConfirmedRemovals,
   queueEditMessageFileIds,
   queuedMessageHasEncodedQuotes,
   queuedMessageReplyQuote,
@@ -1181,6 +1182,8 @@ interface QueueEditingState {
   stashedDocument: ComposerDocument;
   stashedAttachments: RemoteSerializedAttachment[];
   messageFileIds: ReadonlySet<string>;
+  removedMessageFiles: RemoteSerializedAttachment[];
+  stopTrackingMessageFiles: () => void;
   textState: QueueEditTextState;
 }
 
@@ -7124,7 +7127,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const removeRemoteFileAttachment = useCallback((id: string) => {
     const removed = attachments.find((item) => item.id === id);
-    if (removed) discardMobileUploadedAttachment(removed, { getToken: () => auth.getAccessToken() });
+    const editing = queueEditingRef.current;
+    if (removed && editing?.messageFileIds.has(id)) editing.removedMessageFiles.push(removed);
+    else if (removed) discardMobileUploadedAttachment(removed, { getToken: () => auth.getAccessToken() });
     attachmentsRef.current = attachmentsRef.current.filter((item) => item.id !== id);
     setAttachments((current) => current.filter((item) => item.id !== id));
     setAttachmentPreviews((current) => {
@@ -8714,6 +8719,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               rememberSentAttachmentPreviews(editingQueueItem.clientId, sendAttachments,
                 (attachment) => attachmentPreviews[attachment.id]);
               applyProjectionIfCurrent(projection, projectionEpochAtRequestStart);
+              const latest = remoteSessionStore.getInputProjection(sessionId);
+              for (const removed of queueEditConfirmedRemovals(editingQueueItem, projection, latest, sendAttachments)) {
+                discardMobileUploadedAttachment(removed, { getToken: () => auth.getAccessToken() });
+              }
             } catch (err) {
               if (
                 isChannelNotAllowedError(err)
@@ -9755,6 +9764,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     editing: QueueEditingState,
     attachmentsAtExit: readonly RemoteSerializedAttachment[],
   ) => {
+    editing.stopTrackingMessageFiles();
     const stashedIds = new Set(editing.stashedAttachments.map((item) => item.id));
     const queuedFileIds = new Set(
       (remoteSessionStore.getInputProjection(sessionId).pendingQueue
@@ -10063,10 +10073,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       stashedDocument: previous?.stashedDocument ?? composerDocumentRef.current,
       stashedAttachments: previous?.stashedAttachments ?? [...attachmentsRef.current],
       messageFileIds: new Set((item.files ?? []).map((file) => file.id)),
+      removedMessageFiles: [],
+      stopTrackingMessageFiles: () => undefined,
       textState,
       draftTarget: queueEditDraftScope?.begin(item, textState.document),
       resumed: restored !== undefined,
     };
+    next.stopTrackingMessageFiles = remoteSessionStore.subscribeInputProjection(sessionId, (projection) => {
+      next.messageFileIds = queueEditMessageFileIds(next, projection);
+    });
     queueEditingRef.current = next;
     voiceDictationMarks.clear(voiceDictationScope());
     setQueueEditing(next);
@@ -10083,7 +10098,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     );
     composerInputRef.current?.applyDocumentAndSetSelectionToEnd(document);
   }, [applyComposerDocument, discardQueueEditTransientAttachments, pendingUploads.length,
-    queueAvailabilityReason, queueBusy, queueEditDraftScope, makeQueueEditLockCallback, t, voiceDictationMarks, voiceDictationScope]);
+    queueAvailabilityReason, queueBusy, queueEditDraftScope, makeQueueEditLockCallback, sessionId, t, voiceDictationMarks, voiceDictationScope]);
 
   useEffect(() => {
     if (!queueEditDraftScope || !liveScreensFocused || !composerDraftHydrated || !canUseComposer

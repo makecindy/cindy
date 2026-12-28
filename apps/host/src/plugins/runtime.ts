@@ -515,7 +515,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const cards = new GhostCardService({
     hasCardSlot: id => { const ghost = getGhost(id); return Boolean(ghost?.enabled && ghost.manifest.card); },
     sanitize: sanitizeGhostCardHtml, persist: persistCard,
-    broadcast: payload => { if (canPersistCardFor(payload.ghostId)) publish('ghosts:card-updated', payload); }, log,
+    broadcast: payload => { if (canPersistCardFor(payload.ghostId)) publish('ghosts:card-updated', payload); },
+    onActivity: activity => cardDelivery.noteCardUpdate(activity), log,
   });
   const mailCards = new MailCardService({
     cards,
@@ -645,6 +646,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       ? { owner, revision: ghost.approval.revision } : null; },
     invalidate: id => {
       pipeQueries.cancelMediaPreferences(id);
+      pipeQueries.invalidatePlugin(id);
       options.invalidateFileConfirmations(id);
       options.pluginWindowPrompts?.invalidatePlugin(id);
       agentRequests.invalidatePlugin(id);
@@ -2415,6 +2417,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       if (!ghost?.enabled) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
       return sandbox.openPage(ghost, file);
     },
+    anySessionBusy: cardDelivery.anySessionBusy,
+    anyCindyRequestRunning: cindyRequests.anyInflightWork,
     maintenanceActivity(): { ownerStamp: HostIpcOwnerStamp; ghost: number | null; slot: number | null; settled: boolean } {
       if (closed) {
         return closeSettled

@@ -56,7 +56,7 @@ import {
   validateCaptureTrafficStreams,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-shared/host-ipc-registry';
-import { wallpaperUploadLimit } from './assembly/appearanceUpload.ts';
+import { desktopUploadLimit } from './assembly/appearanceUpload.ts';
 import { readControlStopIntent } from './agent/hostStopCore.ts';
 import { runHostRequest } from './agent/profile-hold.ts';
 import { webRosterEvent } from './plugins/web-roster.ts';
@@ -859,7 +859,7 @@ export function createHostServer(input) {
         const avatarEdit = (url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL)
           || url.pathname === hostIpcPath('maker:chat-server:manage')) && isTrustedNativeClient();
         const pluginAppCall = ['plugin-ui:views', 'plugin-ui:actions'].some(name => url.pathname === hostIpcPath(name)) && isTrustedNativeClient();
-        const body = await readJson(request, wallpaperUploadLimit(url.pathname, isTrustedNativeClient)
+        const body = await readJson(request, desktopUploadLimit(url.pathname, isTrustedNativeClient)
           ?? (avatarEdit ? PROFILE_UPDATE_BODY_LIMIT : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096
             : pluginAppCall ? 4 * 1024 * 1024 + 65536 : undefined));
         if (deletionControl && deps.isOwnerReady?.() === false &&
