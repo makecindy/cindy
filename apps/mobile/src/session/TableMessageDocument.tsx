@@ -109,6 +109,7 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
   const linkActions = useRef({ contentId: '', values: new Map<string, LinkAction>() });
   const view = useRef<WebView>(null);
   const loaded = useRef(false), settled = useRef(false);
+  const injectedHtml = useRef<string | undefined>(undefined);
   const instance = useRef<number | null>(null);
   if (instance.current === null) instance.current = ++nextDocument;
   const contentVersion = useRef({ key: documentKey, text, version: 0 });
@@ -137,7 +138,7 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
   const generation = useRef({ mounted: false, value: 0 });
   if (generation.current.mounted !== mounted) {
     generation.current = { mounted, value: generation.current.value + 1 };
-    loaded.current = false; settled.current = false;
+    loaded.current = false; settled.current = false; injectedHtml.current = undefined;
   }
   const layoutSignature = useMemo(() => JSON.stringify([width, scale, layout, colors, tableSurface, codeCopyEnabled,
     selectable, streaming, Object.values(displayStates)]),
@@ -196,7 +197,12 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
     } catch { }
   }, [runtime, heightKey]);
   const update = useCallback(() => {
-    if (loaded.current && current.current.mounted) view.current?.injectJavaScript(tableMessageUpdateScript(latestPayload.current));
+    if (loaded.current && current.current.mounted) {
+      const next = latestPayload.current;
+      const html = injectedHtml.current === next.html ? undefined : next.html;
+      injectedHtml.current = next.html;
+      view.current?.injectJavaScript(tableMessageUpdateScript({ ...next, html }));
+    }
   }, []);
   useEffect(update, [revision, update]);
   const menuScope = useRef({ callback: quote?.commitQuote, version: 0 });
@@ -222,7 +228,7 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
         onShouldStartLoadWithRequest={request => interceptHtmlNavigation(request, settled.current)}
         onLoadStart={() => {
           if (!isCurrentMount()) return;
-          loaded.current = false; settled.current = false; onReadyChange?.(false);
+          loaded.current = false; settled.current = false; injectedHtml.current = undefined; onReadyChange?.(false);
         }}
         onLoadEnd={() => {
           if (!isCurrentMount()) return;
