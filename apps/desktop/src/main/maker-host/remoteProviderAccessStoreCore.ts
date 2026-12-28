@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { ownerScopedPath as ownerScopedUserDataPath } from '../ownerContext.js';
 import { createOverrideSettingsFile } from './override-settings-file.js';
 import { desktopMakerLogger } from './logger-adapter.js';
@@ -8,14 +10,32 @@ interface RemoteProviderAccessPrefs {
   disabledProviders: Record<string, true>;
   defaultOpen: boolean;
   defaultOpenReverted: boolean;
-  pendingShareRevocations: Record<string, true>;
+  withdrawnShareSources: Record<string, string[]>;
 }
 
 const DEFAULTS: RemoteProviderAccessPrefs = {
   allowedProviders: {}, disabledProviders: {}, defaultOpen: false, defaultOpenReverted: false,
-  pendingShareRevocations: {},
+  withdrawnShareSources: {},
 };
 const MAX_ENTRIES = 4096;
+const MAX_DELETED_ENTRIES = 1024;
+const MAX_WITHDRAWN_SOURCES = 128;
+
+function sourceDigest(source: string): string {
+  return createHash('sha256').update(source).digest('base64url').slice(0, 16);
+}
+
+function withdrawnSources(source: unknown): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  if (source && typeof source === 'object' && !Array.isArray(source)) {
+    for (const [providerId, sources] of Object.entries(source as Record<string, unknown>).slice(0, MAX_DELETED_ENTRIES)) {
+      if (!providerId) continue;
+      out[providerId] = (Array.isArray(sources) ? sources : [])
+        .filter((item): item is string => typeof item === 'string').slice(0, MAX_WITHDRAWN_SOURCES);
+    }
+  }
+  return out;
+}
 
 function providerSet(source: unknown): Record<string, true> {
   const out: Record<string, true> = {};
@@ -38,7 +58,7 @@ export function normalizeRemoteProviderAccessPrefs(raw: unknown): RemoteProvider
     disabledProviders: providerSet(value.disabledProviders),
     defaultOpen: value.defaultOpen === true,
     defaultOpenReverted: value.defaultOpenReverted === true,
-    pendingShareRevocations: providerSet(value.pendingShareRevocations),
+    withdrawnShareSources: withdrawnSources(value.withdrawnShareSources),
   };
 }
 
@@ -71,6 +91,10 @@ export function createRemoteProviderAccessStore(ports: RemoteProviderAccessStore
 
   function accessChanged(providerId: string): void {
     bumpEpoch(providerId);
+    notifyAccessListeners(providerId);
+  }
+
+  function notifyAccessListeners(providerId: string): void {
     for (const listener of accessListeners) {
       try { listener(providerId); } catch { log.warn('remote provider access listener failed'); }
     }
@@ -119,19 +143,32 @@ export function createRemoteProviderAccessStore(ports: RemoteProviderAccessStore
     });
   }
 
-  function isProviderShareInvocationAllowed(providerId: string): boolean {
-    return isRemoteProviderInvocationAllowed(providerId) && !isProviderShareRevocationPending(providerId);
+  function isProviderShareInvocationAllowed(providerId: string, source: () => string): boolean {
+    return isRemoteProviderInvocationAllowed(providerId) && !isProviderShareSourceBlocked(providerId, source);
   }
 
-  function isProviderShareRevocationPending(providerId: string): boolean {
+  function isProviderShareSourceBlocked(providerId: string, source: () => string): boolean {
     store.invalidateIfChanged(60_000);
-    const pending = store.read().pendingShareRevocations;
-    return pending[providerId] === true || pending[remoteAccessProviderId(providerId)] === true;
+    const { withdrawnShareSources } = store.read();
+    const deleted = [...new Set([providerId, remoteAccessProviderId(providerId)])]
+      .flatMap(id => Object.hasOwn(withdrawnShareSources, id) ? [withdrawnShareSources[id]] : []);
+    if (deleted.length === 0) return false;
+    try {
+      const digest = sourceDigest(source());
+      return deleted.some(sources => !sources.includes(digest));
+    } catch {
+      return true;
+    }
   }
 
-  function pendingProviderShareRevocations(): string[] {
+  function blockedProviderShareSources(sources: () => readonly string[]): { providerId: string; source: string }[] {
     store.invalidateIfChanged();
-    return Object.keys(store.read().pendingShareRevocations);
+    const deleted = Object.entries(store.read().withdrawnShareSources);
+    if (deleted.length === 0) return [];
+    const reachable = sources().map(source => ({ source, digest: sourceDigest(source) }));
+    return deleted.flatMap(([providerId, withdrawn]) => reachable
+      .filter(item => !withdrawn.includes(item.digest))
+      .map(item => ({ providerId, source: item.source })));
   }
 
   function stageRemoteProviderAccessClear(providerId: string): () => boolean {
@@ -140,23 +177,23 @@ export function createRemoteProviderAccessStore(ports: RemoteProviderAccessStore
     const before = store.read();
     const wasAllowed = before.allowedProviders[providerId] === true;
     const wasDisabled = before.disabledProviders[providerId] === true;
-    const wasPending = before.pendingShareRevocations[providerId] === true;
     const { [providerId]: _allowed, ...allowedProviders } = before.allowedProviders;
     const { [providerId]: _disabled, ...disabledProviders } = before.disabledProviders;
+    const { [providerId]: withdrawnBefore, ...otherDeleted } = before.withdrawnShareSources;
     store.writePatch({
       allowedProviders, disabledProviders,
-      pendingShareRevocations: { [providerId]: true, ...before.pendingShareRevocations },
+      withdrawnShareSources: { [providerId]: [], ...otherDeleted },
     });
     accessChanged(providerId);
     return () => {
       try {
         store.invalidateIfChanged();
         const current = store.read();
-        const { [providerId]: _pending, ...pendingShareRevocations } = current.pendingShareRevocations;
+        const { [providerId]: _staged, ...withdrawnShareSources } = current.withdrawnShareSources;
         store.writePatch({
           ...(wasAllowed ? { allowedProviders: { ...current.allowedProviders, [providerId]: true as const } } : {}),
           ...(wasDisabled ? { disabledProviders: { ...current.disabledProviders, [providerId]: true as const } } : {}),
-          ...(wasPending ? {} : { pendingShareRevocations }),
+          withdrawnShareSources: withdrawnBefore ? { [providerId]: withdrawnBefore, ...withdrawnShareSources } : withdrawnShareSources,
         });
         accessChanged(providerId);
         return true;
@@ -169,13 +206,17 @@ export function createRemoteProviderAccessStore(ports: RemoteProviderAccessStore
     };
   }
 
-  async function finishProviderShareRevocation(providerId: string): Promise<void> {
+  async function confirmProviderShareSourcesWithdrawn(providerId: string, sources: readonly string[]): Promise<void> {
     return ports.withAvailabilityPolicyMutation(providerId, async () => {
       store.invalidateIfChanged();
-      const { [providerId]: pending, ...pendingShareRevocations } = store.read().pendingShareRevocations;
-      if (!pending) return;
-      store.writePatch({ pendingShareRevocations });
-      accessChanged(providerId);
+      const { withdrawnShareSources } = store.read();
+      const withdrawn = Object.hasOwn(withdrawnShareSources, providerId) ? withdrawnShareSources[providerId] : undefined;
+      const added = sources.map(sourceDigest).filter(digest => !withdrawn?.includes(digest));
+      if (!withdrawn || added.length === 0) return;
+      store.writePatch({ withdrawnShareSources: {
+        ...withdrawnShareSources, [providerId]: [...added, ...withdrawn].slice(0, MAX_WITHDRAWN_SOURCES),
+      } });
+      notifyAccessListeners(providerId);
     });
   }
 
@@ -184,9 +225,9 @@ export function createRemoteProviderAccessStore(ports: RemoteProviderAccessStore
     store.invalidateIfChanged();
     const after = store.read();
     const changed = new Set<string>();
-    for (const key of ['allowedProviders', 'pendingShareRevocations'] as const) {
+    for (const key of ['allowedProviders', 'withdrawnShareSources'] as const) {
       for (const providerId of [...Object.keys(before[key]), ...Object.keys(after[key])]) {
-        if (before[key][providerId] !== after[key][providerId]) changed.add(providerId);
+        if (JSON.stringify(before[key][providerId]) !== JSON.stringify(after[key][providerId])) changed.add(providerId);
       }
     }
     for (const providerId of changed) accessChanged(providerId);
@@ -196,9 +237,9 @@ export function createRemoteProviderAccessStore(ports: RemoteProviderAccessStore
     onRemoteProviderAccessChanged,
     stageRemoteProviderAccessClear,
     isProviderShareInvocationAllowed,
-    isProviderShareRevocationPending,
-    pendingProviderShareRevocations,
-    finishProviderShareRevocation,
+    isProviderShareSourceBlocked,
+    blockedProviderShareSources,
+    confirmProviderShareSourcesWithdrawn,
     syncRemoteProviderAccess,
     remoteProviderAccessEpoch,
     isRemoteProviderInvocationAllowed,

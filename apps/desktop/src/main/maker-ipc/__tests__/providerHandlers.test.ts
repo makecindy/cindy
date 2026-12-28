@@ -7627,7 +7627,7 @@ describe('remote provider access after a connection is deleted', () => {
     '11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', 'guest-device');
   const memberAccess = (providerId: string) => checkOwnedShareGuestAccess({
     selfDeviceId: () => 'this-computer', remoteControlEnabled: () => true,
-    providerRemote: (id: string) => remoteAccess.isProviderShareInvocationAllowed(id),
+    providerRemote: (id: string) => remoteAccess.isProviderShareInvocationAllowed(id, () => 'legacy-source'),
   } as never, {
     events: {}, unavailable: new Set(), continuity: { isUnavailable: () => false }, fetchedAt: 1, complete: true,
     blockedMembers: new Set(), shares: [{ shareId: '11111111-1111-4111-8111-111111111111', providerId,
@@ -7655,7 +7655,7 @@ describe('remote provider access after a connection is deleted', () => {
     await harness.invoke(MAKER_INVOKE.PROVIDER_REMOTE_ACCESS_SET, { providerId: runtimeId, enabled: true });
     expect(remoteAccess.isRemoteProviderInvocationAllowed(runtimeId)).toBe(true);
     expect(memberAccess(runtimeId)).toEqual({ denied: 'provider-not-remote' });
-    await remoteAccess.finishProviderShareRevocation(runtimeId);
+    await remoteAccess.confirmProviderShareSourcesWithdrawn(runtimeId, ['legacy-source']);
     expect(memberAccess(runtimeId)).toMatchObject({ access: { providerId: runtimeId } });
   });
 
@@ -7664,7 +7664,7 @@ describe('remote provider access after a connection is deleted', () => {
     const config = { ...validConfig, id: 'kept-connection' };
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config);
     await harness.invoke(MAKER_INVOKE.PROVIDER_REMOTE_ACCESS_SET, { providerId: config.id, enabled: true });
-    await remoteAccess.finishProviderShareRevocation(config.id);
+    await remoteAccess.confirmProviderShareSourcesWithdrawn(config.id, ['legacy-source']);
     raw!.exec("CREATE TRIGGER refuse BEFORE DELETE ON custom_providers BEGIN SELECT RAISE(ABORT, 'refused'); END");
     await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, config.id)).rejects.toThrow();
     expect(remoteAccess.isRemoteProviderInvocationAllowed(config.id)).toBe(true);
@@ -7677,7 +7677,7 @@ describe('remote provider access after a connection is deleted', () => {
     await remoteAccess.setRemoteProviderInvocationEnabled(config.id, true);
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config);
     expect(remoteAccess.isRemoteProviderInvocationAllowed(config.id)).toBe(false);
-    expect(remoteAccess.pendingProviderShareRevocations()).toContain(config.id);
+    expect(remoteAccess.blockedProviderShareSources(() => ['legacy-source'])).toContainEqual({ providerId: config.id, source: 'legacy-source' });
   });
 
   it('leaves other access alone when there is no such connection to delete', async () => {
@@ -7699,7 +7699,7 @@ describe('remote provider access after a connection is deleted', () => {
     const config = { ...validConfig, id: 'edited-connection' };
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config, { codex: 'fake-old-key' });
     await harness.invoke(MAKER_INVOKE.PROVIDER_REMOTE_ACCESS_SET, { providerId: config.id, enabled: true });
-    await remoteAccess.finishProviderShareRevocation(config.id);
+    await remoteAccess.confirmProviderShareSourcesWithdrawn(config.id, ['legacy-source']);
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, { ...config, name: 'Renamed' });
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, { ...config, name: 'Renamed' }, { codex: 'fake-new-key' });
     expect(stage).toHaveBeenCalledExactlyOnceWith(config.id);

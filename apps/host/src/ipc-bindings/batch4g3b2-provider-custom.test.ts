@@ -385,7 +385,7 @@ test('3. a failed delete restores the key, headers, row and provider order slot'
   assert.ok(orderBefore.includes('fixture-a'));
   const rowsBefore = f.rows();
   await f.remoteAccess.setRemoteProviderInvocationEnabled('fixture-a', true);
-  await f.remoteAccess.finishProviderShareRevocation('fixture-a');
+  await f.remoteAccess.confirmProviderShareSourcesWithdrawn('fixture-a', ['fixture-source']);
 
   const restore = f.failNext('DELETE');
   const error = await captureErrors(f.invoke('maker:provider:custom:delete', 'fixture-a'));
@@ -396,13 +396,14 @@ test('3. a failed delete restores the key, headers, row and provider order slot'
   assert.deepEqual(f.header(), { 'X-Fixture-Auth': HEADER_1 });
   assert.equal(f.rows(), rowsBefore);
   assert.deepEqual(readProviderOrder(), orderBefore);
-  assert.equal(f.remoteAccess.isProviderShareInvocationAllowed('fixture-a'), true);
+  assert.equal(f.remoteAccess.isProviderShareInvocationAllowed('fixture-a', () => 'fixture-source'), true);
   f.assertNoSecretIn(error);
 
   assert.deepEqual(await f.invoke('maker:provider:custom:delete', 'fixture-a'), { ok: true });
   await f.invoke('maker:provider:custom:create', connection(), { codex: KEY_2 });
   assert.equal(f.remoteAccess.isRemoteProviderInvocationAllowed('fixture-a'), false);
-  assert.deepEqual(f.remoteAccess.pendingProviderShareRevocations(), ['fixture-a']);
+  assert.deepEqual(f.remoteAccess.blockedProviderShareSources(() => ['fixture-source']),
+    [{ providerId: 'fixture-a', source: 'fixture-source' }]);
 });
 
 test('4. disconnect clears the stored key and keeps the connection', { timeout: TEST_TIMEOUT_MS }, async t => {

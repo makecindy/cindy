@@ -81,7 +81,8 @@ import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAg
   joinAgentNetSharedTask, agentNetSharingRoute, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
   listAgentNetSharedTasks, rememberAgentNetSharingHost, retireAgentNetSharingGuest, forgetAgentNetSharingRelay,
   waitAgentNetProviderExecutorProof, checkAgentNetProviderExecutor, wakeAgentNetSharing,
-  agentNetSharingMediaTarget, agentNetSharingVaultUnreadable, backupUnreadableAgentNetSharingVaults, takePendingAgentNetProviderShareDiscovery } from '../agentNetSharing.js';
+  agentNetSharingMediaTarget, agentNetSharingVaultUnreadable, backupUnreadableAgentNetSharingVaults, takePendingAgentNetProviderShareDiscovery,
+  legacyProviderShareSource, newProviderShareSource, ownedProviderShareSource, providerShareSourceConfirmed, reachableProviderShareSources } from '../agentNetSharing.js';
 import { checkProviderShareDelegation, isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, resolveAgentNetProviderShareLink, providerShareApi, providerShareLinkFor, providerShareHiddenByEncryptedOnly } from '../providerShareApi.js';
 import { forgetSharedTaskList, sharedTaskApi } from '../sharedTaskApi.js';
 import { executeSharedTaskAccountCommand } from '../sharedTaskAccountCore.js';
@@ -99,6 +100,7 @@ import { MAX_SHARED_TASK_TOPICS } from '../sharedTaskDispatch.js';
 import { TASK_TAG_CHANNEL } from '../../localDb/ipc/taskTagService.js';
 import { RECOVERY_CHECKPOINT_MARKER } from '../../maker-ipc/recoveryCoordinator.js';
 import { canRetrySharedTaskRecovery, sharedTaskFailureReason } from '../../../shared/sharedTaskRecovery.js';
+import { createProviderShareDeletionCleanup } from '../providerShareDeletionCleanupCore.js';
 import { startProviderShareHost, stopProviderShareHost, refreshProviderShareHost, providerShareGuestAccess,
   providerShareGuestDenial, providerShareMemberMatcher, getProviderShareHostCompleteSnapshot, getProviderShareHostLoadedSnapshot, applyLocalMemberChange, verifyProviderShareMemberGeneration } from '../providerShareHost.js';
 const UNIT_CARD_SIGNATURE = 'unit-limited-identity-card';
@@ -4837,4 +4839,77 @@ it('keeps a joined guest task listed while its origin list request fails and fal
   expect(pending.authorityIncomplete).toBe(true);
   expect(pending.sharedTasks).toEqual([]);
   expect(pending.pendingGuestPeers).toEqual(new Set([sharedTaskHostPeer(receipt.resourceId, receipt.hostDeviceId)]));
+});
+
+describe('sharing of a deleted connection across sharing networks', () => {
+  const old = { shareId: 'old-share', providerId: 'team-api', providerLabel: 'Team API', hostDeviceId: 'self-device',
+    createdAt: '2026-12-01T00:00:00Z', requests: [], links: [],
+    members: [{ memberId: 'old-member', displayName: 'Guest', avatarUrl: null, region: 'global', status: 'active', joinedAt: '2026-12-01T00:00:00Z' }] };
+
+  function setup() {
+    let legacyShares = [structuredClone(old)];
+    const legacyReads = vi.fn();
+    state.http.mockImplementation(async (url: string) =>
+      Response.json(String(url).endsWith('/sharing-origins') ? { origins: [] } : { shares: [] }));
+    state.card.mockImplementation(async (path: string) => {
+      if (!path.endsWith('/provider-shares')) return unitIdentityCard();
+      legacyReads();
+      return { shares: legacyShares };
+    });
+    state.api = new AgentNetClient(state.api.base, state.api.identity, state.api.certificate, state.api.rootPublicKey, undefined, { fetch: state.http });
+    const withdrawn = new Set<string>();
+    const cleanup = createProviderShareDeletionCleanup({
+      captureCurrent: () => () => undefined,
+      afterPolicyChanges: work => work(),
+      blocked: () => reachableProviderShareSources().filter(source => !withdrawn.has(source))
+        .map(source => ({ providerId: 'team-api', source })),
+      deviceId: () => 'self-device',
+      async listOwned() {
+        const shares = await providerShareApi.listOwned();
+        return { shares, sourceOf: ownedProviderShareSource,
+          confirmed: source => providerShareSourceConfirmed(source, key => shares.authorityConfirmed?.(key) === true) };
+      },
+      revokeLink: async () => undefined,
+      rejectRequest: async () => undefined,
+      removeMember: async () => { legacyShares = []; },
+      confirm: async (_providerId, sources) => { sources.forEach(source => withdrawn.add(source)); },
+      warn: () => undefined,
+    });
+    return { withdrawn, cleanup, legacyReads, legacyShares: () => legacyShares };
+  }
+
+  it('opens encrypted sharing without vouching for the source that encrypted-only mode does not read', async () => {
+    const f = setup();
+    await f.cleanup.run();
+    expect(f.legacyReads).not.toHaveBeenCalled();
+    expect(f.withdrawn.has(newProviderShareSource())).toBe(true);
+    expect(f.withdrawn.has(legacyProviderShareSource())).toBe(false);
+    expect(ownedProviderShareSource(old.shareId)).toBe(legacyProviderShareSource());
+
+    state.allowLegacy = true;
+    expect(f.withdrawn.has(ownedProviderShareSource(old.shareId))).toBe(false);
+    await f.cleanup.run();
+    expect(f.legacyShares()).toEqual([]);
+    expect(f.withdrawn.has(legacyProviderShareSource())).toBe(true);
+  });
+
+  it('does not vouch for an encrypted network this computer cannot reach right now', async () => {
+    const encrypted = newProviderShareSource();
+    const f = setup();
+    state.allowLegacy = true;
+    state.agentNetActive = false;
+    await f.cleanup.run();
+    expect(f.withdrawn.has(legacyProviderShareSource())).toBe(true);
+    expect(f.withdrawn.has(encrypted)).toBe(false);
+    state.agentNetActive = true;
+    expect(reachableProviderShareSources()).toContain(encrypted);
+  });
+
+  it('recognizes the same sharing services after their addresses change', () => {
+    const before = newProviderShareSource(), legacy = legacyProviderShareSource();
+    state.listEndpoint = 'https://moved-list.example.test';
+    expect(legacyProviderShareSource()).toBe(legacy);
+    state.api = new AgentNetClient('https://moved.example.test', state.api.identity, state.api.certificate, state.api.rootPublicKey);
+    expect(newProviderShareSource()).toBe(before);
+  });
 });

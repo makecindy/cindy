@@ -22,8 +22,8 @@ import {
   resetStandbyUsageBackoff,
 } from './providerShareAvailabilityBackoff.js';
 import { onProviderGroupChanged } from '../provider-group/store.js';
-import { finishProviderShareRevocation, isProviderShareInvocationAllowed, isProviderShareRevocationPending, onRemoteProviderAccessChanged,
-  pendingProviderShareRevocations } from '../maker-host/remote-provider-access-store.js';
+import { blockedProviderShareSources, confirmProviderShareSourcesWithdrawn, isProviderShareInvocationAllowed,
+  isProviderShareSourceBlocked, onRemoteProviderAccessChanged } from '../maker-host/remote-provider-access-store.js';
 import { createProviderShareDeletionCleanup } from './providerShareDeletionCleanupCore.js';
 import { withAvailabilityPolicyLock } from './providerShareAvailabilityPolicy.js';
 import { onDeviceLinkSettingChanged } from './settings-store.desktop.js';
@@ -142,7 +142,8 @@ import {
   withdrawProviderShareRequest,
   getConfirmedReceivedShareIds,
 } from './providerShareGuest.js';
-import { agentNetSharingRoute } from './agentNetSharing.js';
+import { agentNetSharingRoute, newProviderShareSource, ownedProviderShareSource, providerShareSourceConfirmed,
+  reachableProviderShareSources } from './agentNetSharing.js';
 import { handleProviderShareAgentNetLink, linkReceivedProviderShares, reconcileLinkedProviderShares,
   revokeLinkedProviderShareGuests } from './agentNetLinkedShares.js';
 import {
@@ -467,11 +468,12 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
     if (key === 'remoteControlEnabled' || key === 'disabledControlDeviceIds' || key === 'revokedControllers') {
       queuePolicyChangePublish();
     }
+    if (key === 'agentNetOnlyEncrypted' || key === 'agentNetEnabled') void withdrawDeletedProviderShares();
   });
   const timer = setInterval(() => {
     markMainLoopOperation('timer:provider-share-availability');
     queueAvailabilitySync({ publish: true, guests: true, usage: true });
-    void withdrawDeletedProviderShares();
+    void withdrawDeletedProviderShares(true);
   }, 60_000);
   timer.unref?.();
   availabilitySnapshot = undefined;
@@ -811,7 +813,7 @@ export { trimProviderUsageHistory };
 const createLinkPorts: ProviderShareCreateLinkPorts = {
   requireRunning: () => requireRunning(),
   remoteControlEnabled: () => readDeviceLinkSettings().remoteControlEnabled,
-  remoteInvocationAllowed: providerId => isProviderShareInvocationAllowed(providerId),
+  remoteInvocationAllowed: providerId => isProviderShareInvocationAllowed(providerId, () => newProviderShareSource()),
   pluginEngineOffered: providerId => isPluginEngineOfferedToGuests(providerId),
   pluginEngineView: providerId => listPluginEngineViews().find((item) => item.providerId === providerId),
   listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
@@ -828,11 +830,11 @@ async function createLink(
   requireLinkId = false,
 ): Promise<ProviderShareLinkCreated> {
   assertCurrent();
-  if (isProviderShareRevocationPending(providerId)) {
+  if (isProviderShareSourceBlocked(providerId, () => newProviderShareSource())) {
     requireRunning();
     await withdrawDeletedProviderShares();
     assertCurrent();
-    if (isProviderShareRevocationPending(providerId)) {
+    if (isProviderShareSourceBlocked(providerId, () => newProviderShareSource())) {
       throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Earlier sharing of this provider is still being withdrawn');
     }
   }
@@ -864,22 +866,30 @@ const deletionCleanup = createProviderShareDeletionCleanup({
     return () => { assertLegacy(); requireRunning(); assertOwner(); };
   },
   afterPolicyChanges: work => withAvailabilityPolicyLock(work),
-  pending: () => pendingProviderShareRevocations(),
+  blocked: () => blockedReachableShareSources(),
   deviceId: () => getDeviceId(),
-  listOwned: () => providerShareApi.listOwned(),
+  async listOwned() {
+    const shares = await providerShareApi.listOwned();
+    return { shares, sourceOf: shareId => ownedProviderShareSource(shareId),
+      confirmed: source => providerShareSourceConfirmed(source, key => shares.authorityConfirmed?.(key) === true) };
+  },
   revokeLink: (linkId, assertCurrent) =>
     executeProviderShareOwnerWriteCommand({ action: 'revoke-link', linkId }, ownerWritePorts, assertCurrent),
   rejectRequest: (requestId, assertCurrent) =>
     executeProviderShareOwnerWriteCommand({ action: 'reject', requestId }, ownerWritePorts, assertCurrent),
   removeMember: (memberId, assertCurrent) =>
     executeProviderShareOwnerWriteCommand({ action: 'set-member', memberId, status: 'remove' }, ownerWritePorts, assertCurrent),
-  finish: providerId => finishProviderShareRevocation(providerId),
+  confirm: (providerId, sources) => confirmProviderShareSourcesWithdrawn(providerId, sources),
   warn: (message, details) => log.warn(message, details),
 });
 
-function withdrawDeletedProviderShares(): Promise<void> {
-  if (!running || !legacyControl.isActive() || pendingProviderShareRevocations().length === 0) return Promise.resolve();
-  return legacyControl.track(deletionCleanup.run());
+function blockedReachableShareSources(): ReturnType<typeof blockedProviderShareSources> {
+  try { return blockedProviderShareSources(() => reachableProviderShareSources()); } catch { return []; }
+}
+
+function withdrawDeletedProviderShares(periodic = false): Promise<void> {
+  if (!running || !legacyControl.isActive() || blockedReachableShareSources().length === 0) return Promise.resolve();
+  return legacyControl.track(periodic ? deletionCleanup.retry() : deletionCleanup.run());
 }
 
 function requireCompleteProviderShareSnapshot() {

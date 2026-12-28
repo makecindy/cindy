@@ -35,8 +35,8 @@ vi.mock('../../../../main/maker-host/createDesktopProviderService.js', () => ({
 vi.mock('../../../../main/maker-host/remote-provider-access-store.js', () => ({
   isRemoteProviderInvocationAllowed: () => true,
   isProviderShareInvocationAllowed: () => true,
-  isProviderShareRevocationPending: () => false,
-  pendingProviderShareRevocations: () => [],
+  isProviderShareSourceBlocked: () => false,
+  blockedProviderShareSources: () => [],
   onRemoteProviderAccessChanged: () => () => undefined,
 }));
 vi.mock('../../../../main/i18n.desktop.js', () => ({ t: (key: string) => key }));

@@ -13,7 +13,7 @@ import { isProviderShareInvocationAllowed } from '../maker-host/remote-provider-
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { providerShareApi, providerShareOwnerKey } from './providerShareApi.js';
-import type { ProviderShareMemberCommit } from './agentNetSharing.js';
+import { ownedProviderShareSource, type ProviderShareMemberCommit } from './agentNetSharing.js';
 import {
   delegatedProviderShareGuestAccess,
   delegatedProviderShareGuestDenial,
@@ -444,8 +444,9 @@ const ownedPorts: OwnedShareSnapshotPorts<Runtime> = {
     }
   },
   remoteControlEnabled: () => readDeviceLinkSettings(false, 60_000).remoteControlEnabled,
-  providerRemote: providerId => pluginEngineKeyFromProviderId(providerId)
-    ? isPluginEngineOfferedToGuests(providerId) : isProviderShareInvocationAllowed(providerId),
+  providerRemote: (providerId, shareId) => pluginEngineKeyFromProviderId(providerId)
+    ? isPluginEngineOfferedToGuests(providerId)
+    : isProviderShareInvocationAllowed(providerId, () => ownedProviderShareSource(shareId)),
   warn: (message, data) => log.warn(message, data),
 };
 

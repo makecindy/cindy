@@ -13,9 +13,12 @@ function share(shareId: string, providerId: string, hostDeviceId = 'this-compute
   };
 }
 
-function setup(shares: ProviderShareOwned[], deleted: string[]) {
-  const pending = new Set(deleted);
-  const state = { owner: 'a', online: true, incomplete: false };
+const ENCRYPTED = 'encrypted';
+const LEGACY = 'legacy';
+
+function setup(shares: ProviderShareOwned[], deleted: string[], sources: Record<string, string> = {}) {
+  const withdrawn = new Map(deleted.map(id => [id, new Set<string>()]));
+  const state = { owner: 'a', online: true, reachable: [ENCRYPTED], failing: new Set<string>() };
   const removed: string[] = [];
   const drop = (id: string) => {
     if (!state.online) throw new Error('offline');
@@ -26,25 +29,29 @@ function setup(shares: ProviderShareOwned[], deleted: string[]) {
       item.links = item.links?.filter(link => link.linkId !== id);
     }
   };
+  const blocked = () => [...withdrawn].flatMap(([providerId, done]) => state.reachable
+    .filter(source => !done.has(source)).map(source => ({ providerId, source })));
   const ports = {
     captureCurrent: () => {
       const owner = state.owner;
       return () => { if (state.owner !== owner) throw new Error('account changed'); };
     },
     afterPolicyChanges: vi.fn(<T>(work: () => Promise<T>) => work()) as ProviderShareDeletionCleanupPorts['afterPolicyChanges'],
-    pending: () => [...pending],
+    blocked,
     deviceId: () => 'this-computer',
     listOwned: vi.fn(async () => {
       if (!state.online) throw new Error('offline');
-      return Object.assign(structuredClone(shares), state.incomplete ? { authorityIncomplete: true as const } : {}) as ProviderShareListing<ProviderShareOwned>;
+      const sourceOf = (id: string) => sources[id] ?? ENCRYPTED;
+      return { shares: structuredClone(shares).filter(item => state.reachable.includes(sourceOf(item.shareId))), sourceOf,
+        confirmed: (source: string) => state.reachable.includes(source) && !state.failing.has(source) };
     }),
     revokeLink: vi.fn(async (id: string) => drop(id)),
     rejectRequest: vi.fn(async (id: string) => drop(id)),
     removeMember: vi.fn(async (id: string) => drop(id)),
-    finish: vi.fn(async (id: string) => { pending.delete(id); }),
+    confirm: vi.fn(async (id: string, done: readonly string[]) => { done.forEach(source => withdrawn.get(id)?.add(source)); }),
     warn: vi.fn(),
   } satisfies ProviderShareDeletionCleanupPorts;
-  return { ports, pending, state, removed, cleanup: createProviderShareDeletionCleanup(ports) };
+  return { ports, withdrawn, blocked, state, removed, cleanup: createProviderShareDeletionCleanup(ports) };
 }
 
 describe('sharing cleanup after a connection is deleted', () => {
@@ -52,38 +59,59 @@ describe('sharing cleanup after a connection is deleted', () => {
     const f = setup([share('old', 'gone'), share('other', 'kept'), share('elsewhere', 'gone', 'other-computer')], ['gone']);
     await f.cleanup.run();
     expect(f.removed).toEqual(['old-link', 'old-request', 'old-member']);
-    expect([...f.pending]).toEqual([]);
+    expect(f.blocked()).toEqual([]);
     expect(f.ports.warn).not.toHaveBeenCalled();
   });
 
-  it('settles a connection that was never shared', async () => {
+  it('settles a connection that was never shared with one listing', async () => {
     const f = setup([share('other', 'kept')], ['gone']);
     await f.cleanup.run();
     expect(f.removed).toEqual([]);
-    expect(f.ports.finish).toHaveBeenCalledExactlyOnceWith('gone');
+    expect(f.ports.confirm).toHaveBeenCalledExactlyOnceWith('gone', [ENCRYPTED]);
+    expect(f.ports.listOwned).toHaveBeenCalledOnce();
   });
 
-  it('stays pending while offline, reports it once and completes later', async () => {
+  it('confirms only sources it could read, and withdraws the others when they are reachable again', async () => {
+    const f = setup([share('old', 'gone')], ['gone'], { old: LEGACY });
+    await f.cleanup.run();
+    expect([...f.withdrawn.get('gone')!]).toEqual([ENCRYPTED]);
+    expect(f.removed).toEqual([]);
+    f.state.reachable = [ENCRYPTED, LEGACY];
+    await f.cleanup.run();
+    expect(f.removed).toEqual(['old-link', 'old-request', 'old-member']);
+    expect([...f.withdrawn.get('gone')!]).toEqual([ENCRYPTED, LEGACY]);
+  });
+
+  it('leaves later sharing on a confirmed source alone while another source is withdrawn', async () => {
+    const f = setup([share('new', 'gone'), share('old', 'gone')], ['gone'], { old: LEGACY });
+    f.withdrawn.get('gone')!.add(ENCRYPTED);
+    f.state.reachable = [ENCRYPTED, LEGACY];
+    await f.cleanup.run();
+    expect(f.removed).toEqual(['old-link', 'old-request', 'old-member']);
+    expect(f.blocked()).toEqual([]);
+  });
+
+  it('does not confirm a source whose reading failed but still withdraws what it can see there', async () => {
+    const f = setup([share('old', 'gone')], ['gone'], { old: LEGACY });
+    f.state.reachable = [ENCRYPTED, LEGACY];
+    f.state.failing.add(LEGACY);
+    await f.cleanup.run();
+    expect(f.removed).toHaveLength(3);
+    expect(f.blocked()).toEqual([{ providerId: 'gone', source: LEGACY }]);
+    f.state.failing.clear();
+    await f.cleanup.run();
+    expect(f.blocked()).toEqual([]);
+  });
+
+  it('spaces out periodic retries, reports once, and still runs at once when asked', async () => {
     const f = setup([share('old', 'gone')], ['gone']);
     f.state.online = false;
-    await f.cleanup.run();
-    await f.cleanup.run();
-    expect([...f.pending]).toEqual(['gone']);
+    for (let minute = 0; minute < 60; minute += 1) await f.cleanup.retry();
+    expect(f.ports.listOwned).toHaveBeenCalledTimes(6);
     expect(f.ports.warn).toHaveBeenCalledOnce();
     f.state.online = true;
     await f.cleanup.run();
-    expect([...f.pending]).toEqual([]);
-  });
-
-  it('does not settle on an incomplete listing but still withdraws what it can see', async () => {
-    const f = setup([share('old', 'gone')], ['gone']);
-    f.state.incomplete = true;
-    await f.cleanup.run();
-    expect(f.removed).toHaveLength(3);
-    expect([...f.pending]).toEqual(['gone']);
-    f.state.incomplete = false;
-    await f.cleanup.run();
-    expect([...f.pending]).toEqual([]);
+    expect(f.blocked()).toEqual([]);
   });
 
   it('keeps going past a refused step and retries it on the next run', async () => {
@@ -91,15 +119,15 @@ describe('sharing cleanup after a connection is deleted', () => {
     f.ports.revokeLink.mockRejectedValueOnce(new Error('busy'));
     await f.cleanup.run();
     expect(f.removed).toEqual(['old-request', 'old-member']);
-    expect([...f.pending]).toEqual(['gone']);
+    expect(f.blocked()).toHaveLength(1);
     await f.cleanup.run();
     expect(f.removed).toEqual(['old-request', 'old-member', 'old-link']);
-    expect([...f.pending]).toEqual([]);
+    expect(f.blocked()).toEqual([]);
   });
 
   it('withdraws nothing when the deletion it waited for was rolled back', async () => {
     const f = setup([share('old', 'gone')], ['gone']);
-    f.ports.afterPolicyChanges = async work => { f.pending.clear(); return work(); };
+    f.ports.afterPolicyChanges = async work => { f.withdrawn.clear(); return work(); };
     await f.cleanup.run();
     expect(f.ports.listOwned).not.toHaveBeenCalled();
     expect(f.removed).toEqual([]);
@@ -110,18 +138,18 @@ describe('sharing cleanup after a connection is deleted', () => {
     f.ports.revokeLink.mockImplementationOnce(async () => { f.state.owner = 'b'; });
     await f.cleanup.run();
     expect(f.ports.removeMember).not.toHaveBeenCalled();
-    expect(f.ports.finish).not.toHaveBeenCalled();
+    expect(f.ports.confirm).not.toHaveBeenCalled();
   });
 
   it('runs again for a deletion that arrives while it is working', async () => {
     const f = setup([share('old', 'gone'), share('late', 'later')], ['gone']);
-    f.ports.finish.mockImplementationOnce(async id => {
-      f.pending.delete(id);
-      f.pending.add('later');
+    f.ports.confirm.mockImplementationOnce(async (id, done) => {
+      done.forEach(source => f.withdrawn.get(id)!.add(source));
+      f.withdrawn.set('later', new Set());
       void f.cleanup.run();
     });
     await f.cleanup.run();
     expect(f.removed).toEqual(expect.arrayContaining(['old-member', 'late-member']));
-    expect([...f.pending]).toEqual([]);
+    expect(f.blocked()).toEqual([]);
   });
 });

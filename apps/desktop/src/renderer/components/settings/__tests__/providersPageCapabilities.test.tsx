@@ -693,13 +693,14 @@ describe('providers page capabilities', () => {
   ])('says that sharing stops when deleting a %s connection only if it is shared: %s', async (kind, shared, description) => {
     const provider = kind === 'ollama' ? ollama : {
       id: 'team-api', name: 'Team API', source: 'user', agents: ['pi'], auth: { method: 'apiKey' },
-      routing: { pi: { upstream: 'https://team.example.test/v1' } }, models: { pi: [] }, connected: true,
+      routing: { pi: { upstream: 'https://team.example.test/v1' } }, models: { pi: [{ id: 'team-model', name: 'Team Model' }] }, connected: true,
     } as unknown as ProviderView;
     renderPage(provider, true, [], undefined, source => {
-      const list = source.hooks.useOwnRemoteProviderList;
-      source.hooks.useOwnRemoteProviderList = () => ({
-        ...list(), ownedShares: new Map([[null, new Set(shared ? [provider.id] : ['another-connection'])]]),
-      });
+      const list = {
+        ...source.hooks.useOwnRemoteProviderList(),
+        ownedShares: new Map([[null, new Set(shared ? [provider.id] : ['another-connection'])]]),
+      };
+      source.hooks.useOwnRemoteProviderList = () => list;
       const { api } = source;
       const maker = new Proxy(api.maker, {
         get: (target, key) => key === 'listProviders'

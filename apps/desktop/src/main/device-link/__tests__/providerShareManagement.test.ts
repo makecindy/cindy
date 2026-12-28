@@ -107,9 +107,10 @@ vi.mock('../providerShareAvailabilityPolicy.js', () => ({
 vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
   isRemoteProviderInvocationAllowed: () => true,
   isProviderShareInvocationAllowed: (id: string) => !pendingRevocations.has(id),
-  isProviderShareRevocationPending: (id: string) => pendingRevocations.has(id),
-  pendingProviderShareRevocations: () => [...pendingRevocations],
-  finishProviderShareRevocation: async (id: string) => { pendingRevocations.delete(id); },
+  isProviderShareSourceBlocked: (id: string) => pendingRevocations.has(id),
+  blockedProviderShareSources: (sources: () => string[]) => [...pendingRevocations]
+    .flatMap(providerId => sources().map(source => ({ providerId, source }))),
+  confirmProviderShareSourcesWithdrawn: async (id: string) => { pendingRevocations.delete(id); },
   onRemoteProviderAccessChanged: (fn: (providerId: string) => void) => {
     remoteAccessListeners.add(fn);
     return () => { remoteAccessListeners.delete(fn); };
@@ -137,7 +138,11 @@ vi.mock('../providerShareUsageStore.js', async (importOriginal) => ({
     acknowledgeDirectCleanup: usageStores.acknowledgeDirectCleanup }),
   providerUsageLocalDay: () => '2026-10-17',
 }));
-vi.mock('../settings-store.desktop.js', () => ({ onDeviceLinkSettingChanged: () => () => undefined, readDeviceLinkSettings: () => ({ remoteControlEnabled: true }), readLastKnownDeviceNames: () => ({}) }));
+const settingListeners = vi.hoisted(() => new Set<(key: string) => void>());
+vi.mock('../settings-store.desktop.js', () => ({ onDeviceLinkSettingChanged: (listener: (key: string) => void) => {
+  settingListeners.add(listener);
+  return () => { settingListeners.delete(listener); };
+}, readDeviceLinkSettings: () => ({ remoteControlEnabled: true }), readLastKnownDeviceNames: () => ({}) }));
 const legacyAvailability = vi.hoisted(() => ({ allowed: true }));
 vi.mock('../agentNetRuntime.js', () => ({
   agentNetSelectionKey: () => 'test-legacy', isAgentNetActive: () => false, agentNetAllowsLegacy: () => legacyAvailability.allowed,
@@ -147,6 +152,11 @@ vi.mock('../agentNetSharing.js', () => ({
   agentNetSharingRoute: (_kind: string, resourceId: string) => agentNetRoutes.routes.get(resourceId) ?? null,
   hasAgentNetProviderShareInLists: () => false,
   agentNetProviderExecutorProof: () => null,
+  ownedProviderShareSource: () => 'legacy',
+  newProviderShareSource: () => 'legacy',
+  legacyProviderShareSource: () => 'legacy',
+  reachableProviderShareSources: () => legacyAvailability.allowed ? ['legacy'] : [],
+  providerShareSourceConfirmed: () => true,
 }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://share.example.test' }));
 vi.mock('../../serverApiClient.desktop.js', () => ({
@@ -2200,7 +2210,10 @@ describe('sharing of a deleted connection', () => {
     host.snapshot.mockReturnValue([]);
     startProviderShareRuntime(vi.fn());
   };
-  afterEach(() => stopProviderShareRuntime());
+  afterEach(() => {
+    legacyAvailability.allowed = true;
+    stopProviderShareRuntime();
+  });
 
   it('withdraws members, requests and unused links as soon as the connection is deleted', async () => {
     start();
@@ -2212,6 +2225,20 @@ describe('sharing of a deleted connection', () => {
     expect(api.reject).toHaveBeenCalledExactlyOnceWith('request-old');
     expect(api.revokeLink).toHaveBeenCalledExactlyOnceWith(LINK_ID);
     expect(host.member).toHaveBeenCalledWith('member-old', 'removed', fixtureCommit);
+  });
+
+  it('asks nothing while only encrypted sharing hides the source, and withdraws as soon as it is allowed again', async () => {
+    owned();
+    pendingRevocations.add('anthropic');
+    legacyAvailability.allowed = false;
+    start();
+    for (const listener of remoteAccessListeners) listener('anthropic');
+    await Promise.resolve();
+    expect(api.setMember).not.toHaveBeenCalled();
+    legacyAvailability.allowed = true;
+    for (const listener of settingListeners) listener('agentNetOnlyEncrypted');
+    await vi.waitFor(() => expect(pendingRevocations.size).toBe(0));
+    expect(api.setMember).toHaveBeenCalledExactlyOnceWith('member-old', 'remove');
   });
 
   it('finishes an earlier withdrawal when sharing starts', async () => {
