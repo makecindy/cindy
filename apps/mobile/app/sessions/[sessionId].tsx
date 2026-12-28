@@ -718,6 +718,7 @@ import {
   buildQueueRowPresentation,
   confirmedQueueClientIds,
   createQueueEditTextState,
+  queueEditConfirmedRemovals,
   queueEditMessageFileIds,
   queuedMessageHasEncodedQuotes,
   queuedMessageReplyQuote,
@@ -1177,6 +1178,8 @@ interface QueueEditingState {
   stashedDocument: ComposerDocument;
   stashedAttachments: RemoteSerializedAttachment[];
   messageFileIds: ReadonlySet<string>;
+  removedMessageFiles: RemoteSerializedAttachment[];
+  stopTrackingMessageFiles: () => void;
   textState: QueueEditTextState;
 }
 
@@ -7112,7 +7115,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const removeRemoteFileAttachment = useCallback((id: string) => {
     const removed = attachments.find((item) => item.id === id);
-    if (removed) discardMobileUploadedAttachment(removed, { getToken: () => auth.getAccessToken() });
+    const editing = queueEditingRef.current;
+    if (removed && editing?.messageFileIds.has(id)) editing.removedMessageFiles.push(removed);
+    else if (removed) discardMobileUploadedAttachment(removed, { getToken: () => auth.getAccessToken() });
     attachmentsRef.current = attachmentsRef.current.filter((item) => item.id !== id);
     setAttachments((current) => current.filter((item) => item.id !== id));
     setAttachmentPreviews((current) => {
@@ -8688,6 +8693,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId);
               const projection = await maker.input.updateContent(sessionId, editingQueueItem.clientId, updated);
               editingQueueItem.messageFileIds = queueEditMessageFileIds(editingQueueItem, projection);
+              for (const removed of queueEditConfirmedRemovals(editingQueueItem, projection, sendAttachments)) {
+                discardMobileUploadedAttachment(removed, { getToken: () => auth.getAccessToken() });
+              }
               rememberSentAttachmentPreviews(editingQueueItem.clientId, sendAttachments,
                 (attachment) => attachmentPreviews[attachment.id]);
               applyProjectionIfCurrent(projection, projectionEpochAtRequestStart);
@@ -9731,6 +9739,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     editing: QueueEditingState,
     attachmentsAtExit: readonly RemoteSerializedAttachment[],
   ) => {
+    editing.stopTrackingMessageFiles();
     const stashedIds = new Set(editing.stashedAttachments.map((item) => item.id));
     const queuedFileIds = new Set(
       (remoteSessionStore.getInputProjection(sessionId).pendingQueue
@@ -10036,6 +10045,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           stashedDocument: previous.stashedDocument,
           stashedAttachments: previous.stashedAttachments,
           messageFileIds,
+          removedMessageFiles: [],
+          stopTrackingMessageFiles: () => undefined,
           textState,
         }
       : {
@@ -10044,8 +10055,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           stashedDocument: composerDocumentRef.current,
           stashedAttachments: [...attachmentsRef.current],
           messageFileIds,
+          removedMessageFiles: [],
+          stopTrackingMessageFiles: () => undefined,
           textState,
         };
+    next.stopTrackingMessageFiles = remoteSessionStore.subscribeInputProjection(sessionId, (projection) => {
+      next.messageFileIds = queueEditMessageFileIds(next, projection);
+    });
     queueEditingRef.current = next;
     voiceDictationMarks.clear(voiceDictationScope());
     setQueueEditing(next);
@@ -10062,7 +10078,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     );
     composerInputRef.current?.applyDocumentAndSetSelectionToEnd(textState.document);
   }, [applyComposerDocument, discardQueueEditTransientAttachments, pendingUploads.length,
-    queueAvailabilityReason, queueBusy, makeQueueEditLockCallback, t, voiceDictationMarks, voiceDictationScope]);
+    queueAvailabilityReason, queueBusy, makeQueueEditLockCallback, sessionId, t, voiceDictationMarks, voiceDictationScope]);
 
   const reconnectWaitingComputer = useWaitingComputerRecovery(
     deviceId, waitingSend?.clientId, readDeviceList, recoverWaitingPeer,
