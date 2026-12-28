@@ -2785,7 +2785,7 @@ describe('online actions after an offline inbox decision', () => {
   describe('changes made offline while an online reminder is still waiting for a reply', () => {
     const id = 'task-awaiting-reply';
     const queuedHere = () => getMobileOfflineInboxIntent('host', id);
-    async function inFlight(change: 'cancel' | 'complete' | 'reschedule', { lostFirst = false, head = false } = {}) {
+    async function inFlight(change: 'cancel' | 'complete' | 'reschedule', { lostFirst = false, head = false, fromComputerPage = false } = {}) {
       const first = tomorrow();
       const later = new Date(Date.now() + 172_800_000).toISOString();
       const listed = { ...row, id, title: 'Task', pinnedAt: null, snoozedUntil: null, snoozedAt: null,
@@ -2816,11 +2816,12 @@ describe('online actions after an offline inbox decision', () => {
         });
       });
       await hydrateMobileOfflineInboxIntents(scope[0]);
-      function Probe() {
-        actions = useSessionListActions({ preferredRpcDeviceId: 'host', userId: scope[0], inboxMode: true, isDeviceOffline: () => offline });
+      function Probe({ userId }: { userId?: string }) {
+        actions = useSessionListActions({ preferredRpcDeviceId: 'host', userId, inboxMode: true, isDeviceOffline: () => offline });
         return null;
       }
-      act(() => root.render(createElement(Probe)));
+      const page = (userId?: string) => act(() => root.render(createElement(Probe, { key: userId ?? 'computer', userId })));
+      page(fromComputerPage ? undefined : scope[0]);
       const current = () => remoteSessionStore.getSessions().find(item => item.id === id)!;
       const view = () => projectSessionWithOfflineInboxIntent(current(), queuedHere());
       const snooze = async (until: string) => {
@@ -2832,6 +2833,7 @@ describe('online actions after an offline inbox decision', () => {
       await snooze(first);
       await act(async () => { await vi.advanceTimersByTimeAsync(lostFirst ? 10_000 : 1_000); });
       expect(calls).toBe(lostFirst ? 2 : 1);
+      if (fromComputerPage) page(scope[0]);
       offline = true;
       const ahead = { ...listed, id: 'head' };
       if (head) await queueMobileOfflineInboxComplete(scope[0], scope[1], 'head', ahead);
@@ -2891,6 +2893,17 @@ describe('online actions after an offline inbox decision', () => {
       ['complete', 'retry'], ['reschedule', 'late'], ['reschedule', 'retry'],
     ] as const))('applies the queued %s after a %s success', async (change, how) => {
       const flow = await inFlight(change);
+      await flow.settle(how);
+      if (change === 'complete') expect(flow.host().status).toBe('archived');
+      else expect(flow.host().snoozedUntil).toBe(change === 'cancel' ? null : flow.later);
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it.each(([
+      ['cancel', 'late'], ['cancel', 'retry'], ['complete', 'late'],
+      ['complete', 'retry'], ['reschedule', 'late'], ['reschedule', 'retry'],
+    ] as const))('applies the queued %s after a %s reply to a reminder set on the computer page', async (change, how) => {
+      const flow = await inFlight(change, { fromComputerPage: true });
       await flow.settle(how);
       if (change === 'complete') expect(flow.host().status).toBe('archived');
       else expect(flow.host().snoozedUntil).toBe(change === 'cancel' ? null : flow.later);
@@ -3413,6 +3426,97 @@ describe('online actions after an offline inbox decision', () => {
         write.mockRestore();
         erase.mockRestore();
       }
+    });
+  });
+
+  describe('the computer page, which does not pass an account', () => {
+    const storageKey = (userId: string) => `cindy.offlineInboxIntents.v1.${userId}`;
+    const stored = async (userId: string) =>
+      (JSON.parse(await AsyncStorage.getItem(storageKey(userId)) ?? '{"intents":[]}') as { intents: { sessionId: string }[] })
+        .intents.map(intent => intent.sessionId).sort();
+    function ComputerPage({ offline }: { offline: boolean }) {
+      actions = useSessionListActions({ preferredRpcDeviceId: 'host', isDeviceOffline: () => offline });
+      return null;
+    }
+
+    it('saves an offline change for the signed-in account without dropping the saved queue', async () => {
+      await queueMobileOfflineInboxComplete(...scope.slice(0, 2) as [string, string], 'saved-earlier', row);
+      inboxTesting.reset();
+      await act(async () => root.render(createElement(ComputerPage, { offline: true })));
+      await act(async () => { actions.sessionSwipeControls.onComplete?.(row); });
+      await vi.waitFor(async () => expect(await stored(scope[0])).toEqual(['saved-earlier', row.id].sort()));
+    });
+
+    it('clears the superseded offline record once an online change is confirmed', async () => {
+      await hydrateMobileOfflineInboxIntents(scope[0]);
+      await queueMobileOfflineInboxComplete(...scope, row);
+      inboxTesting.reset();
+      const until = tomorrow();
+      mocks.invoke.mockImplementation(async (_device: string, channel: string) =>
+        channel === 'local-db:sessions:patch-meta' ? { ...row, snoozedUntil: until } : undefined);
+      await act(async () => root.render(createElement(ComputerPage, { offline: false })));
+      act(() => actions.sessionSwipeControls.onSnooze?.(row));
+      act(() => actions.confirmSnooze(until));
+      await act(async () => actions.handleSnoozeClosed());
+      await vi.waitFor(() => expect(pending()).toBeUndefined());
+      expect(await stored(scope[0])).toEqual([]);
+    });
+
+    it.each([
+      ['snooze', 'wake', { snoozedUntil: null }],
+      ['snooze', 'archive', { status: 'archived' }],
+      ['snooze', 'delete', { status: 'deleted' }],
+      ['complete', 'restore', { status: 'active' }],
+      ['complete', 'reminder', { snoozedUntil: new Date(Date.now() + 172_800_000).toISOString() }],
+    ] as const)('does not replay a queued %s over a later confirmed %s', async (queuedKind, _name, patch) => {
+      await hydrateMobileOfflineInboxIntents(scope[0]);
+      if (queuedKind === 'complete') await queueMobileOfflineInboxComplete(...scope, row);
+      else await queueMobileOfflineInboxSnooze(...scope, row, tomorrow());
+      let host: RemoteSession = { ...row };
+      mocks.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+        if (channel !== 'local-db:sessions:patch-meta') return undefined;
+        host = { ...host, ...(args as [string, Partial<RemoteSession>])[1] };
+        return { ...host };
+      });
+      remoteSessionStore.upsertDeviceSession('host', 'Computer', row);
+      act(() => root.render(createElement(ComputerPage, { offline: false })));
+      await act(async () => { await actions.patchSession(row, patch); });
+      await replay(host);
+      expect(patchMeta).not.toHaveBeenCalled();
+      expect(pending()).toBeUndefined();
+      expect(await stored(scope[0])).toEqual([]);
+    });
+
+    it('does not queue an offline change for an account that signed in meanwhile', async () => {
+      inboxTesting.reset();
+      act(() => root.render(createElement(ComputerPage, { offline: true })));
+      await act(async () => {
+        actions.sessionSwipeControls.onComplete?.(row);
+        setMobileAuthOwner('user-2');
+        await hydrateMobileOfflineInboxIntents('user-2');
+      });
+      await act(async () => {});
+      expect(pending()).toBeUndefined();
+      expect(await stored('user-2')).toEqual([]);
+    });
+
+    it('does not record a reminder still being sent against an account that signed in meanwhile', async () => {
+      act(() => root.render(createElement(ComputerPage, { offline: false })));
+      await hydrateMobileOfflineInboxIntents(scope[0]);
+      let answer!: (value: unknown) => void;
+      mocks.invoke.mockImplementation((_device: string, channel: string) => channel === 'local-db:sessions:patch-meta'
+        ? new Promise(resolve => { answer = resolve; }) : Promise.resolve(undefined));
+      const until = tomorrow();
+      act(() => actions.sessionSwipeControls.onSnooze?.(row));
+      act(() => actions.confirmSnooze(until));
+      await act(async () => actions.handleSnoozeClosed());
+      setMobileAuthOwner('user-2');
+      await hydrateMobileOfflineInboxIntents('user-2');
+      await queueMobileOfflineInboxComplete('user-2', scope[1], row.id, row);
+      expect(pending()?.sentSnoozedUntil).toBeUndefined();
+      await act(async () => { answer({ ...row, snoozedUntil: until }); });
+      expect(pending()?.sentSnoozedUntil).toBeUndefined();
+      expect(await stored('user-2')).toEqual([row.id]);
     });
   });
 

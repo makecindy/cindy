@@ -10,6 +10,9 @@ import { createLatestWriteGuard, createSessionWriteQueue, pickWriteFields, retry
 import { createDisclosureController, commitRegisteredLevel, detachDisclosureScope, runDisclosure } from '@/session/listDisclosureController';
 import { cacheConfirmedHomeSessionStatus, cacheHomeListSnapshot, getCachedHomeListSnapshot, removeMissingHomeSession } from '@/session/mobileHomeListCache';
 import { remoteSessionStore, sessionPendingWrites } from '@/session/remoteSessionStore';
+import {
+  beginOnlineInboxWrite, getMobileOfflineInboxIntent, hydrateMobileOfflineInboxIntents, queueMobileOfflineInboxComplete,
+} from '@/session/offlineInboxIntents';
 import type { RemoteSession } from '@/session/types';
 
 vi.mock('@react-native-async-storage/async-storage', () => {
@@ -379,6 +382,27 @@ describe('orphan task status actions', () => {
       expect((await getCachedHomeListSnapshot('another'))[0].sessions.map(s => s.id)).toEqual([row.id]);
     }
   });
+
+  it.each(['confirmed', 'failed', 'account-switched'] as const)(
+    'detail restore %s settles the queued offline change', async (outcome) => {
+      await hydrateMobileOfflineInboxIntents('owner');
+      await queueMobileOfflineInboxComplete('owner', 'rpc', session.id, session as RemoteSession);
+      const f = fixture();
+      let current = true;
+      const restore = callback('app/sessions/[sessionId].tsx', 'patchSessionMeta', {
+        ...f.bindings, beginOnlineInboxWrite, isMobileAuthOwnerCurrent: () => current,
+      });
+      restore({ status: 'active' });
+      await tick();
+      if (outcome === 'account-switched') current = false;
+      if (outcome === 'failed') f.reject(new Error('offline'));
+      else f.resolve({ ...session, status: 'active' });
+      await tick();
+      await tick();
+      if (outcome === 'confirmed') expect(getMobileOfflineInboxIntent('rpc', session.id)).toBeUndefined();
+      else expect(getMobileOfflineInboxIntent('rpc', session.id)).toBeDefined();
+    },
+  );
 
   it('persists a detail restore after the pending write masks the host push', async () => {
     const f = fixture();

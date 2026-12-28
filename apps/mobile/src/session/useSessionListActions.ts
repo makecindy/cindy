@@ -28,6 +28,7 @@ import {
   getMobileOfflineInboxIntent,
   isInboxActivityConflict,
   isOfflineInboxTransientError,
+  hydrateMobileOfflineInboxIntents,
   queueMobileOfflineInboxComplete,
   queueMobileOfflineInboxSnooze,
   removeMobileOfflineInboxIntent,
@@ -158,6 +159,10 @@ export function useSessionListActions(options?: {
   isInboxModeRef.current = options?.isInboxMode ?? (() => inboxMode);
   const userIdRef = useRef(options?.userId ?? '');
   userIdRef.current = options?.userId ?? '';
+  const queueToLoad = options?.userId ? '' : getMobileAuthOwner().accountId;
+  useEffect(() => {
+    if (queueToLoad) void hydrateMobileOfflineInboxIntents(queueToLoad);
+  }, [queueToLoad]);
   const isDeviceOfflineRef = useRef(options?.isDeviceOffline);
   isDeviceOfflineRef.current = options?.isDeviceOffline;
   const prepareSessionRemovalAdvanceRef = useRef(options?.prepareSessionRemovalAdvance);
@@ -302,7 +307,7 @@ export function useSessionListActions(options?: {
     };
     const releasePending = sessionPendingWrites.track(session.id, fields);
     const finishInboxWrite = localPatch.snoozedUntil !== undefined
-      ? beginOnlineInboxWrite(userIdRef.current, rpcDeviceId, session.id, localPatch.snoozedUntil)
+      ? beginOnlineInboxWrite(userIdRef.current || cacheUserId, rpcDeviceId, session.id, localPatch.snoozedUntil)
       : undefined;
     let inboxConfirmed = false;
     const restoreSession = (reseed: boolean) => {
@@ -483,21 +488,22 @@ export function useSessionListActions(options?: {
         : null;
     const expectedCompletionToken =
       activityAtComplete?.phase === 'completed' ? activityAtComplete.completionToken : undefined;
+    const userId = userIdRef.current || getMobileAuthOwner().accountId;
     return new Promise<boolean>((resolve) => {
       const run = () => {
         const promise =
           kind === 'undo-complete'
-            ? removeMobileOfflineInboxIntent(userIdRef.current, devices.rpcDeviceId, session.id, { keepSent: true })
+            ? removeMobileOfflineInboxIntent(userId, devices.rpcDeviceId, session.id, { keepSent: true })
             : kind === 'complete'
               ? queueMobileOfflineInboxComplete(
-                  userIdRef.current,
+                  userId,
                   devices.rpcDeviceId,
                   session.id,
                   baseline,
                   expectedCompletionToken ? { expectedCompletionToken } : undefined,
                 )
               : queueMobileOfflineInboxSnooze(
-                  userIdRef.current,
+                  userId,
                   devices.rpcDeviceId,
                   session.id,
                   baseline,

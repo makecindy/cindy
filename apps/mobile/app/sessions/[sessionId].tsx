@@ -963,6 +963,8 @@ import { confirmArchiveWithSchedules, loadActiveBoundScheduleNames } from '@/ses
 import { useTaskAutoArchive } from '@/session/useTaskAutoArchive';
 import { taskAutoArchive } from '@/plugins/taskAutoArchive';
 import { useSessionListActions } from '@/session/useSessionListActions';
+import { beginOnlineInboxWrite, warnOfflineInboxSaveFailed } from '@/session/offlineInboxIntents';
+import { notifyCacheWriteFailure } from '@/session/cacheWriteNotice';
 import { markSessionScheduleRunsRead, unreadRunIdFromProjection } from '@/session/scheduleRunRead';
 import {
   clearMobileRemoteAttentionReplay,
@@ -12912,6 +12914,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const write = sessionMetaWriteGuard.begin(sessionId, writeGuardFields(patch));
     remoteSessionStore.applySessionPatch(shardId, sessionId, patch as Partial<RemoteSession>);
     const releasePending = sessionPendingWrites.track(sessionId, fields);
+    const finishInboxWrite = patch.status === 'active'
+      ? beginOnlineInboxWrite(cacheOwner.accountId, rpcDeviceId, sessionId, null)
+      : undefined;
+    let inboxConfirmed = false;
     void (async () => {
       try {
         const updated = await withNewSessionCreationRemoval(sessionId, rpcDeviceId, patch.status,
@@ -12930,6 +12936,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
           return confirmed;
         })), write.isLatest);
+        inboxConfirmed = !!updated;
         if (updated && write.isLatest()) {
           const currentUpdatedAt = remoteSessionStore.getSessions()
             .find((s) => s.id === sessionId)?.updatedAt ?? null;
@@ -12980,6 +12987,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         Alert.alert(t('session.screen.operationFailed'), humanizeRemoteError(err));
       } finally {
         releasePending();
+        await finishInboxWrite?.(inboxConfirmed && isMobileAuthOwnerCurrent(cacheOwner)).catch(() => {
+          warnOfflineInboxSaveFailed('clear-superseded-intent');
+          notifyCacheWriteFailure();
+        });
       }
     })();
   }, [currentSession, deviceId, goBackToHome, invoke, maker, patchSessionFromList, prepareSessionRemovalAdvance, sessionId, sessionSubscriptionIdentity, t]);
