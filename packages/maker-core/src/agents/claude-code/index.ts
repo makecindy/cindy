@@ -7968,7 +7968,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           }
           log.info('commitRewindFiles ▶', { userUuid, priorAssistantUuid, sdkSessionId });
           beforeDispatch?.();
-          try {
+          if (userUuid) try {
             await q.rewindFiles(userUuid, { dryRun: false });
             log.debug('commitRewindFiles: SDK rewindFiles ok');
           } catch (err) {
@@ -8020,6 +8020,10 @@ export class ClaudeCodeAgent extends BaseAgent {
         await handle.close();
         throw error;
       }
+    }
+    const rewindPoint = vo._cindyNativeRewindPoint as { sdkSessionId: string; uuid: string } | undefined;
+    if (rewindPoint && rewindPoint.sdkSessionId === opts.resumeSessionId) {
+      await handle.commitRewindFiles!('', rewindPoint.uuid);
     }
     return handle;
   }

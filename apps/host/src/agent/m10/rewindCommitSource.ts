@@ -3,7 +3,7 @@ import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext, type HostIpcOwner
 import { isDeepStrictEqual } from 'node:util';
 import type Database from 'better-sqlite3';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
-import { parseClaudeAgentMeta } from '../../../../desktop/src/main/maker-orchestration/claudeTranscriptAnchors.js';
+import { buildNativeContextReset, loadRewindContext, type RewindOrchestrationPorts } from '../../../../desktop/src/main/maker-orchestration/rewind.js';
 import {
   isCodexNativeThreadStart, resolveCodexForkEventTimestamp, resolveCodexTurnAnchor, type CodexNativeBoundaryRow,
 } from '../../../../desktop/src/main/maker-orchestration/fork.js';
@@ -19,12 +19,21 @@ export interface RewindSources {
   readOwner(): HostIpcOwnerStamp | null;
   isDocumentCurrent(document: string): boolean;
   holdGeneration(): number;
-  assertWritable(session: Session): void;
-  drain(session: Session): Promise<void>;
-  publish(session: Session, ids: string[], beforeDelivery: () => void): Promise<void>;
+  assertWritable(session: Session | undefined, id: string): void;
+  drain(session: Session | undefined): Promise<void>;
+  publish(session: Pick<Session, 'id'>, ids: string[], beforeDelivery: () => void): Promise<void>;
   restoreWorkspace?: RestoreWorkspace | ((session: Session, targetClientId: string, beforeWrite: () => void) => Promise<void>);
+  conversation?: ConversationRewindPorts;
 }
 
+export interface ConversationRewindPorts {
+  getSessionMeta: Maker['getSessionMeta'];
+  resolveHandoffWindow: RewindOrchestrationPorts['resolveHandoffWindow'];
+  closeRuntime(session: Session): Promise<unknown>;
+  rewound(id: string, priorAssistantUuid: string | undefined): void;
+}
+
+type Task = Pick<Session, 'id' | 'agentKind' | 'workDir'>;
 type Anchor = { id: string; sdk: string | null; createdAt: number; agentMeta: string | null; clear: number | null };
 type NativePlan = { user: string; prior: string; options?: RewindCommitOptions };
 
@@ -36,7 +45,14 @@ function changed(): never {
   throwIpcError('PRECONDITION_FAILED', 'Rewind target or writer changed');
 }
 
-function readAnchor(db: Database.Database, session: Session, clientId: string): Anchor {
+function readDetachedTask(db: Database.Database, id: string): Task {
+  const row = db.prepare('SELECT agent_kind AS kind, working_dir AS workDir FROM sessions WHERE id = ?').get(id) as
+    { kind: string; workDir: string | null } | undefined;
+  if (!row?.workDir || !['cc', 'codex', 'pi'].includes(row.kind)) return unsupported();
+  return { id, workDir: row.workDir, agentKind: (row.kind === 'cc' ? 'claude-code' : row.kind) as Task['agentKind'] };
+}
+
+function readAnchor(db: Database.Database, session: Task, clientId: string): Anchor {
   const row = db.prepare(`SELECT m.id, s.sdk_session_id AS sdk, m.created_at AS createdAt, m.agent_meta AS agentMeta, s.cleared_at AS clear
     FROM sessions s JOIN messages m ON m.session_id = s.id
     WHERE s.id = ? AND m.client_id = ? AND m.role = 'user' AND s.agent_kind = ?
@@ -46,7 +62,7 @@ function readAnchor(db: Database.Database, session: Session, clientId: string): 
   return row;
 }
 
-function nativePlan(db: Database.Database, session: Session, anchor: Anchor, files: boolean): NativePlan {
+function nativePlan(db: Database.Database, session: Session, anchor: Anchor): NativePlan {
   const rows = db.prepare(`SELECT id, role,
     CASE WHEN role = 'agent_switch' OR (role = 'assistant' AND ? = 'codex') THEN content ELSE '' END AS content,
     agent_meta AS agentMeta, created_at AS createdAt
@@ -71,30 +87,24 @@ function nativePlan(db: Database.Database, session: Session, anchor: Anchor, fil
         isCodexNativeThreadStart(before, session.sdkSessionId);
       return { user: '', prior: '', options: { tailTurnsToDrop, lastTurnId, forkAtTimestampMs, rewindsToNativeThreadStart } };
     },
-    'claude-code': () => {
-      const meta = parseClaudeAgentMeta(anchor.agentMeta);
-      if (!files || !meta.uuid || (meta.sdkSessionId && meta.sdkSessionId !== session.sdkSessionId)) return unsupported();
-      for (const row of before.reverse()) {
-        if (row.role === 'agent_switch' || row.role === 'context_rebuild') break;
-        if (row.role !== 'assistant') continue;
-        const prior = parseClaudeAgentMeta(row.agentMeta);
-        if (!prior.uuid || prior.parentUuid) continue;
-        if (meta.transcriptParentUuid && prior.uuid !== meta.transcriptParentUuid) return unsupported();
-        return { user: meta.uuid, prior: prior.uuid };
-      }
-      return unsupported();
-    },
+    'claude-code': unsupported,
   });
 }
 
+function nativeId(value: string | null | undefined) {
+  return value && value !== '<pending>' ? value : null;
+}
+
 export function bindRewindCommitSource(ports: RewindSources) {
-  return async function commit(args: readonly unknown[], ctx: HostIpcHandlerContext) {
+  return async function commit(args: readonly unknown[], ctx: HostIpcHandlerContext, allowDetached = false) {
     const id = requireString(args[0], 'sessionId');
     const clientId = requireString(args[1], 'clientId');
-    const options = args[2] as { allowFileRestore?: boolean; requireLatestUser?: boolean; workspaceRevision?: unknown } | undefined;
+    const options = args[2] as { allowFileRestore?: boolean; requireLatestUser?: boolean; workspaceRevision?: unknown;
+      confirmedBatchClientIds?: readonly string[] } | undefined;
     if (options?.allowFileRestore !== undefined && typeof options.allowFileRestore !== 'boolean')
       throwIpcError('INVALID_PARAMS', 'allowFileRestore must be a boolean');
     const files = options?.allowFileRestore !== false;
+    const requireLatestUser = options?.requireLatestUser === true;
     const lease = ports.admission();
     const owner = { ...ctx.owner };
     const document = ctx.callerDocument;
@@ -104,11 +114,16 @@ export function bindRewindCommitSource(ports: RewindSources) {
       throwIpcError('OWNER_CHANGED', 'Rewind belongs to another account');
     if (!document || !lease || !maker || !snapshot.client.withMemberDatabase) return unsupported();
     const original = maker.getSession(id);
-    if (!original?.supportsGuardedRewind || original.id !== id) return unsupported();
-    const restore = files && original.agentKind !== 'claude-code';
-    const workspace = ports.restoreWorkspace;
-    if (restore && !workspace) return unsupported();
+    const { conversation } = ports;
+    if (original ? !original.supportsGuardedRewind || original.id !== id : !allowDetached || !conversation) return unsupported();
+    const withDb = snapshot.client.withMemberDatabase.bind(snapshot.client);
+    const task = original ?? withDb(db => readDetachedTask(db, id));
     const hold = ports.holdGeneration();
+    let retired = false;
+    const current = () => {
+      const live = maker.getSession(id);
+      return retired && !live ? original : live;
+    };
     const assertRecipient = () => {
       ctx.signal.throwIfAborted();
       ctx.assertCallerAuthorized?.();
@@ -116,45 +131,97 @@ export function bindRewindCommitSource(ports: RewindSources) {
         throwIpcError('PERMISSION_DENIED', 'Rewind caller changed');
       if (!matchesHostIpcOwnerStamp(ports.readOwner(), owner) || snapshot !== getCurrentDbClientSnapshot())
         throwIpcError('OWNER_CHANGED', 'Rewind account changed');
-      if (ports.admission() !== lease || ports.getMaker() !== maker || maker.getSession(id) !== original) changed();
+      if (ports.admission() !== lease || ports.getMaker() !== maker || !retired && maker.getSession(id) !== original) changed();
       if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
       else lease.assertCurrent();
     };
     const assertWriter = () => {
       assertRecipient();
       lease.assertCurrent();
-      ports.assertWritable(original);
+      ports.assertWritable(original, id);
       if (ports.holdGeneration() !== hold) changed();
     };
     assertWriter();
-    const directory = physicalHistoryDirectory(original.workDir);
-    const sdk = original.sdkSessionId;
-    if (!sdk || sdk === '<pending>') return unsupported();
-    const withDb = snapshot.client.withMemberDatabase.bind(snapshot.client);
-    const anchor = withDb(db => readAnchor(db, original, clientId));
+    const directory = physicalHistoryDirectory(task.workDir);
+    const sdk = nativeId(original?.sdkSessionId);
+    if (conversation) {
+      await ports.drain(original);
+      assertWriter();
+    }
+    const readRevision = (db: Database.Database) => db.prepare(`SELECT count(*) AS total, count(rewind_at) AS rewound,
+      max(rowid) AS latest FROM messages WHERE session_id = ?`).get(id);
+    const revision = withDb(readRevision);
+    const desktop: RewindOrchestrationPorts | undefined = conversation && {
+      getMaker: () => ({ getSession: key => maker.getSession(key), getSessionMeta: conversation.getSessionMeta, closeSession: unsupported }),
+      resolveHandoffWindow: conversation.resolveHandoffWindow,
+      setLastAssistantTranscriptUuid: conversation.rewound,
+    };
+    const repeated = withDb(db => db.prepare(`SELECT CASE WHEN json_valid(agent_meta)
+      THEN json_extract(agent_meta, '$.queuedBatchHeadClientId') END AS head
+      FROM messages WHERE session_id = ? AND client_id = ? AND rewind_at IS NOT NULL`).get(id, clientId)) as { head: string | null } | undefined;
+    const context = repeated ? undefined : desktop && await loadRewindContext(desktop, id, clientId, { requireLatestUser });
+    assertWriter();
+    if (context?.queuedBatchMessages &&
+        !isDeepStrictEqual(context.queuedBatchMessages.map(row => row.clientId), options?.confirmedBatchClientIds))
+      throwIpcError('REWIND_UNSUPPORTED_HISTORY', 'Preview and confirm every message of this queued turn before rewinding');
+    const reset = !!context && (context.rebuildNativeContext === true ||
+      task.agentKind === 'claude-code' && !(sdk && context.assistantUuid));
+    const replayed = reset || task.agentKind === 'claude-code';
+    if (!repeated && (replayed ? !context : !sdk)) return unsupported();
+    const restore = files && !repeated && (task.agentKind !== 'claude-code' || context?.rebuildNativeContext === true);
+    const workspace = ports.restoreWorkspace;
+    if (restore && !workspace) return unsupported();
+    const targetClientId = context?.targetClientId ?? repeated?.head ?? clientId;
+    const anchor = withDb(db => readAnchor(db, task, targetClientId));
     const plan = () => withDb(db => {
-      if (original.getStatus() !== 'active' || original.isTurnRunning())
+      if (original && !retired && (original.getStatus() !== 'active' || original.isTurnRunning()))
         throwIpcError('SESSION_RUNNING', 'Rewind requires an idle session');
-      if (anchor.sdk !== sdk || sdk !== original.sdkSessionId || directory !== physicalHistoryDirectory(original.workDir) ||
-          !isDeepStrictEqual(readAnchor(db, original, clientId), anchor)) return changed();
-      return nativePlan(db, original, anchor, files);
+      if (nativeId(anchor.sdk) !== sdk || sdk !== nativeId(original?.sdkSessionId) ||
+          directory !== physicalHistoryDirectory(task.workDir) ||
+          !isDeepStrictEqual(readAnchor(db, task, targetClientId), anchor)) return changed();
+      if (!replayed) return nativePlan(db, original!, anchor);
+      if (!isDeepStrictEqual(readRevision(db), revision)) return changed();
+      return { user: '', prior: '' };
     });
     const history = bindSessionHistoryRestore(lease.profile, lease, assertRecipient);
     ctx.registerReplyCheck?.(() => {
       try { assertRecipient(); return true; } catch { return false; }
     });
+    const retire = async () => {
+      if (!original || maker.getSession(id) !== original) return;
+      retired = true;
+      await conversation!.closeRuntime(original);
+      if (maker.getSession(id)) changed();
+    };
+    let landed: { prior: string | undefined } | undefined;
+    const rewindConversation = async (guard: () => void) => {
+      const { assistantUuid, userUuid } = context!;
+      const nativeContextReset = reset ? await buildNativeContextReset(desktop!, id, context!) : undefined;
+      const user = original && files && !restore && userUuid && (await original.previewRewindFiles(userUuid)).canRewind
+        ? userUuid : '';
+      if (!reset || user) {
+        await original!.commitRewindFiles(user, reset ? '' : assistantUuid!,
+          reset ? { rewindsToNativeThreadStart: true } : undefined, guard);
+      } else guard();
+      if (reset) await retire();
+      landed = { prior: reset ? undefined : assistantUuid };
+      return {
+        targetMessageUuid: userUuid, preserveMessageUuid: context!.preserveMessageUuid,
+        ...(nativeContextReset ? { nativeContextReset } : { nativeRewindPoint: { sdkSessionId: sdk!, uuid: assistantUuid! } }),
+      };
+    };
     let prepared: NativePlan | undefined;
-    const request: Parameters<typeof history.rewind<Session>>[0] = {
-      args: { sessionId: id, targetClientId: clientId, targetMessageId: anchor.id, targetCreatedAt: anchor.createdAt,
-        expectedClearedAt: anchor.clear, requireLatestUser: options?.requireLatestUser === true, now: Date.now() },
+    const request: Parameters<typeof history.rewind<Session | undefined>>[0] = {
+      args: { sessionId: id, targetClientId, targetMessageId: anchor.id, targetCreatedAt: anchor.createdAt,
+        expectedClearedAt: anchor.clear, requireLatestUser, now: Date.now() },
       allowFileRestore: restore,
-      authority: { original, current: () => maker.getSession(id), assertRecipient, assertWriter,
-        clearBoundary: () => withDb(db => readAnchor(db, original, clientId).clear) },
+      authority: { original, current, assertRecipient, assertWriter,
+        clearBoundary: () => withDb(db => readAnchor(db, task, targetClientId).clear) },
       effects: {
-        restoreWorkspace: restore && typeof workspace === 'function' ? async check => {
+        restoreWorkspace: restore && typeof workspace === 'function' && original ? async check => {
           prepared = plan();
           let checked = false;
-          await workspace.call(ports, original, clientId, () => {
+          await workspace.call(ports, original, targetClientId, () => {
             if (!isDeepStrictEqual(plan(), prepared)) changed();
             check();
             assertWriter();
@@ -168,36 +235,44 @@ export function bindRewindCommitSource(ports: RewindSources) {
             assertRecipient();
             throwIpcError('RESULT_UNKNOWN', 'Native rewind dispatched without confirmed history commit');
           },
+          discard: replayed ? retire : undefined,
           async send(session, check) {
             const native = prepared ?? plan();
             let sent = false;
-            const receipt = await session.commitRewindFiles(native.user, native.prior, native.options, () => {
+            const guard = () => {
               if (!isDeepStrictEqual(plan(), native)) changed();
               check();
               assertWriter();
               sent = true;
-            });
+            };
+            if (replayed) {
+              const result = await rewindConversation(guard);
+              return sent ? result : unsupported();
+            }
+            const receipt = await session!.commitRewindFiles(native.user, native.prior, native.options, guard);
             if (!sent) return unsupported();
             return {
               sdkSessionId: receipt?.sdkSessionId,
-              ...(native.user ? { targetMessageUuid: native.user } : {}),
-              ...(native.prior ? { preserveMessageUuid: native.prior } : {}),
-              ...(original.agentKind === 'codex' && receipt?.sdkSessionId && receipt.sdkSessionId !== sdk
-                ? { nativeForkAnchorSessionMap: [[sdk, receipt.sdkSessionId]] as Array<[string, string]> }
+              ...(task.agentKind === 'codex' && receipt?.sdkSessionId && receipt.sdkSessionId !== sdk
+                ? { nativeForkAnchorSessionMap: [[sdk!, receipt.sdkSessionId]] as Array<[string, string]> }
                 : {}),
             };
           },
         },
-        publish: (ids, check) => ports.publish(original, ids, check),
+        publish: (ids, check) => {
+          if (landed) conversation!.rewound(id, landed.prior);
+          landed = undefined;
+          return ports.publish(task, ids, check);
+        },
       },
     };
     const drain = () => ports.drain(original);
     if (workspace && typeof workspace !== 'function') {
       return workspace.rewind(request, drain, lease, snapshot, () => {
-        const current = plan();
-        if (prepared && !isDeepStrictEqual(prepared, current)) changed();
-        prepared = current;
-      }, options?.workspaceRevision);
+        const next = plan();
+        if (prepared && !isDeepStrictEqual(prepared, next)) changed();
+        prepared = next;
+      }, options?.workspaceRevision, options?.allowFileRestore === true || options?.workspaceRevision !== undefined);
     }
     const result = await history.rewind(request, drain);
     assertRecipient();

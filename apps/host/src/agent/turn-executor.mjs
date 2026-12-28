@@ -1857,6 +1857,10 @@ export function createTurnExecutor(deps) {
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
     drainHistory(id) { return histories.get(id)?.drain(); },
     resetWireNotes: wireNotes.reset,
+    noteRewound(id) {
+      wireNotes.markDeviceForReassertion(id);
+      orcaTeamRosterNotes.forgetLeadContext(id);
+    },
     closeRuntime(id, expected, opts) {
       if (expected === undefined) return closeRuntime(id);
       const maker = deps.getMaker();

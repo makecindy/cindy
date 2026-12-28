@@ -92,6 +92,7 @@ import type { createHostCompanionStart } from './companion-start.js';
 import { createHostStartOptions } from './start-options.js';
 import type { createHostSessionReader } from './companion-assembly.js';
 import { consumeHostReviewerStart } from './create-runtime-session.js';
+import { readNativeRewindPoint } from './m10/nativeRewindPoint.js';
 import { assertHostTaskExecutionSupported, isDeviceAgentTask } from './send-preflight.js';
 import { createBashConcurrencyHooks, mergeClaudeHooks } from '../../../desktop/src/main/maker-host/claude-hooks/bash-concurrency-hook.js';
 import { createReadImageHook } from '../../../desktop/src/main/maker-host/claude-hooks/read-image-hook.js';
@@ -599,6 +600,11 @@ export function createHostMakerLifecycleHooks(
           manager: options.makerMemory,
           warn: (message, fields) => LOGGER.warn(message, fields),
         });
+      }
+      if (opts.agentKind === 'claude-code' && opts.resumeSessionId && !opts.remoteHostId && !opts.agentDeviceId) {
+        const uuid = readNativeRewindPoint(id, opts.resumeSessionId);
+        if (uuid) opts.vendorOptions = { ...opts.vendorOptions,
+          _cindyNativeRewindPoint: { sdkSessionId: opts.resumeSessionId, uuid } };
       }
     },
     onBeforeStart: startOptions.onBeforeStart,
