@@ -934,6 +934,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
       void telegram?.start();
+      if (!telegram) flushScheduleNotifications();
       void orca?.restoreReportQueues();
       startupResume.resumeAfterHold();
       hostLog.info('the desktop left this profile; sends are accepted again');
@@ -2577,6 +2578,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
           },
           ...hostPrFollow.schedulerDeps,
         });
+        if (runtime.state === 'ready' && !inputQueue.isHeldForDesktop() && (!telegram || telegram.isIngressOpen())) {
+          flushScheduleNotifications();
+        }
       } catch (error) {
         hostLog.warn('scheduler startup failed; Host remains available', {
           error: error instanceof Error ? error.message : String(error),
@@ -2653,6 +2657,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
       selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
       feishuCompanions: hostFeishuCompanionPorts(() => companionAssembly),
+      onIngressReady: flushScheduleNotifications,
       isCurrent: telegramCurrent,
       taskDefaults: { owner: getActiveDataOwnerPushStamp, read: (signal, register) => platformClient?.readImTaskDefaults(signal, register) },
       onStatusInvalidated: provider => {
@@ -2727,6 +2732,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   runtime.unavailable = null;
   await telegram?.start();
   if (agentGraph && toolOwnerCurrent()) {
+    if (!telegram) flushScheduleNotifications();
     void ownerOrca.restoreReportQueues();
     stopIdleImMaintenance?.();
     stopBotCanonicalRotation?.();
@@ -3386,6 +3392,10 @@ const publishScheduleEvent: Parameters<typeof createHostScheduler>[0]['publish']
   const stamp = getActiveDataOwnerPushStamp();
   if (!stamp.dataOwnerId) return;
   eventHub.publish({ type: 'schedule_event', event, ownerStamp: stamp });
+};
+const flushScheduleNotifications = () => {
+  void hostScheduler.flushPendingNotifications().catch((error: unknown) =>
+    hostLog.warn('pending schedule notification flush failed', { error }));
 };
 bindHostScheduleChanged(publishScheduleEvent);
 const hostScheduler = createHostScheduler({

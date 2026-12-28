@@ -248,9 +248,10 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
       check, term, start, preserveReply() { heldReceipt = true; },
       handles() { if (!active) deny(); term.assertCurrent(); return { controllers: controllers!, wx: wx! }; },
       promoteActive() {
-        handoff?.markActive(dispatchRegional, whenReady, async markdown => {
+        handoff?.markActive(dispatchRegional, whenReady, async (markdown, check, beforeSend) => {
+          check();
           term.assertCurrent();
-          await wx!.notifications.publishMarkdown(markdown);
+          await wx!.notifications.publishMarkdown(markdown, beforeSend ? async () => { check(); await beforeSend(); } : undefined);
         });
       },
       async stop() {

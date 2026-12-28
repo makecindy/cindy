@@ -9,5 +9,5 @@ export const hostScheduleNotifications = (
   ctx: Pick<HostAssemblyContext, 'publishWecomNotification'>, telegram: () => FeishuNotificationSource | null,
 ): HostScheduleNotificationPorts => ({
   feishu: check => telegram()?.feishuNotifications(check) ?? null,
-  publishWecom: (markdown, check) => ctx.publishWecomNotification(markdown, check),
+  publishWecom: (markdown, check, beforeSend) => ctx.publishWecomNotification(markdown, check, beforeSend),
 });
