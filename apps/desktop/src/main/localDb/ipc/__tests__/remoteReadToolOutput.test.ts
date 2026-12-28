@@ -401,4 +401,67 @@ describe('recovered remote tool output', () => {
     expect(content.startsWith('xxx')).toBe(true);
     expect(resultWrites()).toBe(1);
   });
+
+  describe.each(['codex', 'pi', 'acp'] as const)('%s output that looks like JSON', (engine) => {
+    const label = engine === 'codex' ? 'Exit 0' : 'done';
+    const withoutOutcome = (events: AgentEvent[]) => events.map((event) => {
+      const { isError: _isError, ...data } = event.data as Record<string, unknown>;
+      return { ...event, data } as AgentEvent;
+    });
+    const reopened = async () => {
+      const rows = await readMessagesList('s1', {}, true);
+      const wire: typeof rows = JSON.parse(JSON.stringify(projectMobileMessagePage(rows, {})));
+      return {
+        desktop: mapServerMessages(rows).find((row) => row.role === 'tool_result')?.content,
+        phone: buildMessageToolResultPairing(wire).resultByToolUseId.get('call'),
+      };
+    };
+
+    describe.each(['3', '1e3', 'true', 'null', '12345678901234567890'])('%s', (output) => {
+      it('stays as stored when live output is recovered again', async () => {
+        const events = engineEvents(engine, output);
+        await saveLive(engine, events);
+        expect(results()).toEqual([output]);
+        await recover(engine, [events]);
+        expect(results()).toEqual([output]);
+        await recover(engine, events.map((event) => [event]));
+        expect(results()).toEqual([output]);
+        expect(await reopened()).toEqual({ desktop: output, phone: output });
+      });
+
+      it('is not replaced by a label on the next page when no outcome was reported', async () => {
+        const events = withoutOutcome(engineEvents(engine, output));
+        await recover(engine, [events.slice(0, 2), events.slice(2)]);
+        expect(results()).toEqual([output]);
+        expect(resultWrites()).toBe(1);
+        expect(await reopened()).toEqual({ desktop: output, phone: output });
+      });
+
+      it('is not replaced by a label when it was stored without an outcome', async () => {
+        liveRow(output, null);
+        await recover(engine, [engineEvents(engine, output).slice(2)]);
+        expect(results()).toEqual([output]);
+        expect(resultWrites()).toBe(1);
+      });
+    });
+
+    it('still shows the label when live output was empty', async () => {
+      const events = engineEvents(engine, '');
+      await saveLive(engine, events);
+      await recover(engine, [events]);
+      expect(results()).toEqual([label]);
+      expect(await reopened()).toEqual({ desktop: label, phone: label });
+    });
+  });
+
+  it('keeps output that looks like JSON when a summary covers several calls', async () => {
+    const outputs = ['3', '1e3', 'true', 'null', '12345678901234567890'];
+    const ids = outputs.map((_, index) => `call-${index}`);
+    const full = ids.map((id, index) => fullResult(id, outputs[index]));
+    const summary = status(ids, 'Checked the branch and listed files');
+    await recover('claude-code', [[...full, summary]]);
+    await recover('claude-code', [[summary]]);
+    expect(results()).toEqual(outputs);
+    expect(resultWrites()).toBe(outputs.length);
+  });
 });
