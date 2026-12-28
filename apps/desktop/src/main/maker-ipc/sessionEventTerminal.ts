@@ -277,6 +277,7 @@ export function finishSessionTerminalEvent(
       sessionId: session.id,
       activeInputClientId: groupLaneInputClientId,
       activeInputClientIds: groupLaneInputClientIds,
+      pendingSteerAcceptance: prepared.pendingSteerAcceptance,
       outcome: workerTerminalStatus,
       resultText: workerTerminalFinalText,
       resultMessageClientId: turnAssistantPersistId,
@@ -401,6 +402,7 @@ export function finishSessionTerminalEvent(
           deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal(session.id, {
             sessionId: session.id, activeInputClientId: groupLaneInputClientId,
             activeInputClientIds: groupLaneInputClientIds,
+            pendingSteerAcceptance: prepared.pendingSteerAcceptance,
             outcome: 'error', resultText: '', failureCode: botGroupRuntimeFailureCode(event.data),
             failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),
             readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(event.data),

@@ -440,6 +440,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
       getActiveInputClientId: vi.fn((): string | null => null),
       getAcceptedInputProvenance: vi.fn((): { clientId: string; autoResume?: boolean; retrySourceClientId?: string } | null => null),
       getActiveInputClientIds: vi.fn((): string[] => []),
+      getPendingSteerAcceptance: vi.fn((): Promise<boolean> | undefined => undefined),
       isActiveTaskCoordination: vi.fn(() => false),
       getQueueControlSnapshot: vi.fn(() => ({ pendingQueue: [] as unknown[] })),
       onTurnEvent: vi.fn(),
@@ -5667,6 +5668,24 @@ describe('Bot adapters in the shared event pipeline', () => {
     expect(settleLaneTurn).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'task', activeInputClientId: 'human', activeInputClientIds: ids, outcome: 'done', resultText: '我来补充',
     }));
+    await h.dispose();
+  });
+
+  it('group steering snapshots the late acknowledgement before clearing the turn', async () => {
+    const h = harness();
+    const settleLaneTurn = vi.fn(async (_terminal: BotGroupLaneTerminal) => true);
+    Object.assign(h.deps, { botGroupChatServiceHolder: { settleLaneTurn } });
+    const input = h.deps.agentInputCoordinatorHolder;
+    const ack = Promise.withResolvers<boolean>();
+    input.getActiveInputClientId.mockReturnValue('group-cindy:b:1');
+    input.getActiveInputClientIds.mockReturnValue(['group-cindy:a:1']);
+    input.getPendingSteerAcceptance.mockReturnValue(ack.promise);
+    input.onTurnEvent.mockImplementation(() => { input.getPendingSteerAcceptance.mockReturnValue(undefined); });
+    h.emit(event('done', { result: 'answer' }, { sessionTurnGeneration: 7 }));
+    await microtasks();
+    expect(input.getPendingSteerAcceptance).toHaveBeenCalledExactlyOnceWith('task', 'group-cindy:b:1', 7);
+    expect(settleLaneTurn.mock.calls[0]![0].pendingSteerAcceptance).toBe(ack.promise);
+    ack.resolve(true);
     await h.dispose();
   });
 

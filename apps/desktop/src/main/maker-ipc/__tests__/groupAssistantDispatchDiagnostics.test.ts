@@ -198,11 +198,12 @@ function createHarness(options: { isGroupInputLive?: (id: string, input: string)
 }
 
 describe('group Cindy dispatch diagnostics', () => {
-  it.each(['none', 'success', 'failed', 'blocked', 'expired', 'unauthorized', 'consecutive', 'merged', 'error', 'new turn'])(
+  it.each(['none', 'success', 'failed', 'blocked', 'expired', 'unauthorized', 'consecutive', 'merged', 'error', 'new turn',
+    'late success', 'late error', 'late failure', 'late next turn', 'late cancelled', 'late stopped', 'late queued', 'late replaced'])(
     'group steering settles only accepted inputs once (%s)', async mode => {
       let running = false;
       let generation = 1;
-      const runtime = {};
+      let runtime = {};
 
       const item = (clientId: string, text: string): AgentInputQueuedMessage => ({
         clientId, text, persistedContent: text, model: 'm', effort: 'medium', permissionMode: 'default', workingDir: '/repo',
@@ -211,6 +212,7 @@ describe('group Cindy dispatch diagnostics', () => {
           permissionMode: 'default', userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
       });
       const send = vi.fn(async () => {});
+      const onSteerAccepted = vi.fn();
       const coordinator = new AgentInputCoordinator({
         isTurnRunning: () => running, getTurnGeneration: () => generation, getTurnSessionIdentity: () => runtime,
         getAgentKind: () => 'claude-code', getSdkSessionId: async () => 'sdk', hasPendingInteraction: () => false,
@@ -221,7 +223,7 @@ describe('group Cindy dispatch diagnostics', () => {
           await opts.persistUserMessage?.onPersisted?.();
           return { kind: 'session-dispatch', source: 'test', dispatched: true };
         },
-        steerToAgent: send, abortSession: async () => {}, closeSessionForRebuild: async () => {},
+        onSteerAccepted, steerToAgent: send, abortSession: async () => {}, closeSessionForRebuild: async () => {},
         createUserMessage: vi.fn(), touchUserSend: vi.fn(async () => {}), emitProjection: vi.fn(),
         loadQueueSnapshot: async () => [], persistQueueSnapshot: vi.fn(),
         screenUserMessage: async (_id, text) => mode === 'blocked' && text.includes('private')
@@ -245,6 +247,55 @@ describe('group Cindy dispatch diagnostics', () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(coordinator.getActiveInputClientId(sessionId, generation)).toBe(original);
       const steer = item('human', 'private');
+      if (mode.startsWith('late')) {
+        core.acceptClaim(request('second', MESSAGE_B, '2'));
+        await vi.advanceTimersByTimeAsync(1);
+        const second = core.runLocation('second')!;
+        expect(second.sessionId).toBe(sessionId);
+        const ack = Promise.withResolvers<void>();
+        send.mockImplementationOnce(() => ack.promise);
+        const sending = coordinator.steer(sessionId, item(second.clientId, 'more'));
+        await vi.advanceTimersByTimeAsync(1);
+        expect(send).toHaveBeenCalledOnce();
+        expect(coordinator.getPendingSteerAcceptance(sessionId, second.clientId, generation + 1)).toBeUndefined();
+        expect(coordinator.getPendingSteerAcceptance(sessionId, original, generation)).toBeUndefined();
+        const activeInputClientId = coordinator.getActiveInputClientId(sessionId, generation);
+        const activeInputClientIds = coordinator.getActiveInputClientIds(sessionId, generation);
+        expect(activeInputClientId).toBe(second.clientId);
+        expect(activeInputClientIds).toEqual([original]);
+        const outcome = mode === 'late error' ? 'error' as const : 'done' as const;
+        const ended = { sessionId, activeInputClientId, activeInputClientIds, outcome, resultText: 'Final answer',
+          pendingSteerAcceptance: coordinator.getPendingSteerAcceptance(sessionId, second.clientId, generation) };
+        running = false;
+        coordinator.onTurnEvent(sessionId, outcome);
+        await core.settleLaneTurn(ended);
+        const results = () => executionUpdates.filter(u => u.body.action !== 'heartbeat').map(u => [u.executionId, u.body.action]);
+        const action = outcome === 'done' ? 'complete' : 'fail';
+        expect(results()).toEqual([['first', action]]);
+        if (mode === 'late next turn') generation++;
+        if (mode === 'late replaced') runtime = {};
+        if (mode === 'late stopped') coordinator.stop(sessionId);
+        if (mode === 'late cancelled') await core.abortRoomRuns(ROOM_ID);
+        if (mode === 'late failure') ack.reject(new Error('failed'));
+        else if (mode === 'late queued') ack.reject(new Error('[NO_ACTIVE_TURN] ended'));
+        else ack.resolve();
+        await sending;
+        if (mode === 'late stopped') expect(onSteerAccepted).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(1);
+        const delivered = mode === 'late success' || mode === 'late error';
+        if (delivered) {
+          expect(onSteerAccepted).toHaveBeenCalledOnce();
+          expect(results()).toEqual([['first', action], ['second', action]]);
+          for (let beat = 0; beat < 4; beat++) {
+            core.heartbeat();
+            await vi.advanceTimersByTimeAsync(15_000);
+          }
+          expect(results()).toEqual([['first', action], ['second', action]]);
+          if (outcome === 'done') expect(executionUpdates.find(u => u.executionId === 'second' && u.body.action === 'complete')?.body.content)
+            .toContainEqual({ type: 'text', text: 'Final answer' });
+        } else expect(results()).toEqual([['first', action]]);
+        return;
+      }
       if (mode === 'merged') {
         core.acceptClaim(request('second', MESSAGE_B, '2'));
         await vi.advanceTimersByTimeAsync(1);

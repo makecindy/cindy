@@ -2055,16 +2055,26 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     }
   }
   async function settleLaneTurn(terminal: BotGroupLaneTerminal, fallback?: (terminal: BotGroupLaneTerminal) => Promise<boolean>) {
+    const { pendingSteerAcceptance, ...settledTerminal } = terminal;
     const ids = terminal.activeInputClientIds ?? (terminal.activeInputClientId ? [terminal.activeInputClientId] : null);
-    const runs = [...running.values()].filter(run => run.sessionId === terminal.sessionId
-      && (ids ? ids.includes(run.clientId) || !run.inTask && !!run.sourceClientId && ids.includes(run.sourceClientId)
-        : !deps.isGroupInputLive && !run.inTask));
+    const candidates = [...running.values()].filter(run => run.sessionId === terminal.sessionId);
+    const runs = candidates.filter(run => ids ? ids.includes(run.clientId) || !run.inTask && !!run.sourceClientId && ids.includes(run.sourceClientId)
+      : !deps.isGroupInputLive && !run.inTask);
     if (!ids) runs.splice(1);
-    void taskCards.noteTurn(terminal, runs.some(run => run.inTask))
+    const pending = pendingSteerAcceptance && terminal.activeInputClientId && !ids?.includes(terminal.activeInputClientId)
+      ? candidates.find(run => run.clientId === terminal.activeInputClientId)
+      : undefined;
+    if (pending && pendingSteerAcceptance && !runs.includes(pending)) {
+      void pendingSteerAcceptance.then(accepted => {
+        if (!accepted || !current() || running.get(pending.execution.id) !== pending || pending.settlement) return;
+        return settleMatchedRun(pending, settledTerminal);
+      }).catch(error => deps.log?.warn('Deferred group turn settlement failed', chatErrorDiagnostic(error)));
+    }
+    void taskCards.noteTurn(settledTerminal, pending?.inTask === true || runs.some(run => run.inTask))
       .catch(error => deps.log?.warn('Group task card turn could not be noted', chatErrorDiagnostic(error)));
-    if (!runs.length) return fallback?.(terminal) ?? false;
+    if (!runs.length) return pending ? false : fallback?.(terminal) ?? false;
     if (!ids && !runs[0]!.accepted) return false;
-    await Promise.all(runs.map(run => settleMatchedRun(run, terminal)));
+    await Promise.all(runs.map(run => settleMatchedRun(run, settledTerminal)));
     return true;
   }
   async function settleMatchedRun(run: Running, terminal: BotGroupLaneTerminal) {

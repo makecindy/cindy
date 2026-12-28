@@ -734,6 +734,7 @@ interface QueuedReplayBatch {
 
 interface ActiveTurn {
   latestSteeringClientId?: string;
+  pendingSteerAcceptance?: Promise<boolean>;
   replyInputClientIds?: string[];
   item: AgentInputQueuedMessage | null;
   bypassQueuePause?: boolean;
@@ -1143,6 +1144,7 @@ interface SteerObservation {
   policyBlocked: boolean;
   releaseUnsent?: () => void;
   restoreSteeringId?: () => void;
+  finishAcceptance?: () => void;
 }
 
 interface SteerOptions {
@@ -1639,6 +1641,12 @@ export class AgentInputCoordinator {
     if (vendorGeneration !== undefined && active.vendorTurnGeneration !== null
       && vendorGeneration !== active.vendorTurnGeneration) return null;
     return active.latestSteeringClientId ?? active.item?.clientId ?? null;
+  }
+
+  getPendingSteerAcceptance(sessionId: string, clientId: string, vendorGeneration?: number): Promise<boolean> | undefined {
+    const active = this.states.get(sessionId)?.activeTurn;
+    if (active?.latestSteeringClientId !== clientId || this.getActiveInputClientId(sessionId, vendorGeneration) !== clientId) return;
+    return active.pendingSteerAcceptance;
   }
 
   isActiveTaskCoordination(sessionId: string, vendorGeneration?: number): boolean {
@@ -3199,6 +3207,7 @@ export class AgentInputCoordinator {
       observation.releaseUnsent?.();
       throw error;
     } finally {
+      observation.finishAcceptance?.();
       if (!observation.providerAccepted) observation.restoreSteeringId?.();
     }
     if (observation.providerAccepted) {
@@ -3374,6 +3383,16 @@ export class AgentInputCoordinator {
     }
     const steerAbort = new AbortController();
     const inputBoundarySignal = this.getInputAbortSignal(sessionId, steerGeneration);
+    if (steerOwnerTurn) {
+      const acceptance = Promise.withResolvers<boolean>();
+      steerOwnerTurn.pendingSteerAcceptance = acceptance.promise;
+      observation.finishAcceptance = () => {
+        if (steerOwnerTurn.pendingSteerAcceptance === acceptance.promise) delete steerOwnerTurn.pendingSteerAcceptance;
+        acceptance.resolve(!!observation.providerAccepted && !steerAbort.signal.aborted && !inputBoundarySignal.aborted
+          && steerVendorTurnGeneration !== null && this.deps.getTurnGeneration?.(sessionId) === steerVendorTurnGeneration
+          && this.deps.getTurnSessionIdentity?.(sessionId) === steerRuntime);
+      };
+    }
     let workerRecoverySource: ActiveTurn['workerRecoverySource'];
     let attemptedSteer = false;
     const consumeFreshness = () => {
