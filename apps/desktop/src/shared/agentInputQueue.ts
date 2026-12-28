@@ -305,6 +305,7 @@ export interface AgentInputQueuedMessage {
   clientId: string;
   durableDelivery?: true;
   held?: true;
+  keepQueued?: true;
   mergedDeliveryClientIds?: string[];
   orcaReportDeliveryFence?: true;
   orcaReportDelivery?: {

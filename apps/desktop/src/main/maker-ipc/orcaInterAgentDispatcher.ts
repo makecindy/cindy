@@ -606,7 +606,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
     let steerFallbackReason: OrcaSteerFallbackReason | undefined;
     let steerFallbackNotInserted = false;
     const queuedSteerFallback = (): { steerFallbackReason?: OrcaSteerFallbackReason; steerNotInserted?: true } =>
-      params.delivery === 'steer'
+      params.delivery !== 'queue'
         ? {
             steerFallbackReason: steerFallbackReason ?? 'INPUT_BOUNDARY_BUSY',
             ...(steerFallbackNotInserted ? { steerNotInserted: true as const } : {}),
@@ -624,6 +624,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         ...(imageFiles.length ? { files: imageFiles } : {}),
         ...(params.silent === true ? { silent: true } : {}),
       });
+      if (params.delivery === 'queue' && !params.followUpEvent) queued.keepQueued = true;
       if (params.followUpEvent) {
         queued.durableDelivery = true;
         queued.toolsDisabled = true;
@@ -701,7 +702,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
     const deferAutoBridge = () => params.autoBridge === true && deps.shouldDeferRemoteAutoBridge?.(dbRow) === true;
     if (deferAutoBridge()) return enqueueQueuedMessage('orca automatic report queued until wake');
     const liveTurn = deps.getLiveSession(params.targetSessionId);
-    if (params.delivery === 'steer' && liveTurn?.isTurnRunning?.() === true) {
+    if (params.delivery !== 'queue' && liveTurn?.isTurnRunning?.() === true) {
       if (params.silent === true) {
         steerFallbackReason = 'STEER_UNSUPPORTED';
         return enqueueQueuedMessage('silent orca input queued for its own turn');

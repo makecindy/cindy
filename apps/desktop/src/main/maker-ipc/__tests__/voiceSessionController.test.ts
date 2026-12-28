@@ -333,6 +333,7 @@ describe('createVoiceSessionController', () => {
       makeInspection({ queuedMessageId: 'voice-task:c1:u2', position: 1, consuming: false, source: 'user', content: 'second' }),
     );
     const queued = await h.controller.dispatch({
+      delivery: 'queue',
       targetSessionId: 'sess-1',
       clientId: 'voice-task:c1:u2',
       message: 'second',

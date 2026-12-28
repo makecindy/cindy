@@ -1939,6 +1939,7 @@ function CCAgentSessionContent({
     vendorOptions?: Record<string, unknown>;
     quotesEncoded?: boolean;
     agentReferences?: AgentInputReference[];
+    keepQueued?: boolean;
     voiceDictation?: boolean;
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
@@ -4989,6 +4990,7 @@ function CCAgentSessionContent({
             pending.files,
             pending.mentions,
             pending.quotesEncoded ||
+              pending.keepQueued ||
               pending.voiceDictation ||
               pending.vendorOptions !== undefined ||
               pendingAgentReferences?.length ||
@@ -4999,6 +5001,7 @@ function CCAgentSessionContent({
               ? {
                   ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
                   ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
+                  ...(pending.keepQueued ? { keepQueued: true } : {}),
                   ...(pending.voiceDictation ? { voiceDictation: true } : {}),
                   ...(pendingAgentReferences?.length
                     ? { agentReferences: pendingAgentReferences }
@@ -5163,6 +5166,7 @@ function CCAgentSessionContent({
       builtInSkillIntent?: BuiltInSkillDraftIntent;
       quotesEncoded?: boolean;
       agentReferences?: AgentInputReference[];
+      keepQueued?: boolean;
       voiceDictation?: boolean;
       pastedTextRanges?: PastedTextRange[];
       slashCommandRanges?: SlashCommandRange[];
@@ -5243,6 +5247,7 @@ function CCAgentSessionContent({
         builtInSkillIntent?: BuiltInSkillDraftIntent;
         quotesEncoded?: boolean;
         agentReferences?: AgentInputReference[];
+        keepQueued?: boolean;
         voiceDictation?: boolean;
         pastedTextRanges?: PastedTextRange[];
         slashCommandRanges?: SlashCommandRange[];
@@ -5579,6 +5584,7 @@ function CCAgentSessionContent({
           mentions,
           ...orcaLeadVendorOptions,
           ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+          ...(opts?.keepQueued ? { keepQueued: true } : {}),
           ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
           ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
           ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
@@ -5652,6 +5658,7 @@ function CCAgentSessionContent({
         } : opts?.onInputCreated,
         ...orcaLeadVendorOptions,
         ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+        ...(opts?.keepQueued ? { keepQueued: true } : {}),
         ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
         ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
         ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),

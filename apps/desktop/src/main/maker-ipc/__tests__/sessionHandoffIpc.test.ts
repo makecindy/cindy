@@ -312,7 +312,7 @@ describe('maker:session:handoff (receiving computer)', () => {
     await expect(params[0].taskActionDeliveryGuard!()).rejects.toThrow('AUTHORIZATION_EXPIRED');
   });
 
-  it('delivers to the existing task through the local path, stamped with the authenticated device', async () => {
+  it('keeps ambiguous legacy delivery queued under the authenticated device and original receipt', async () => {
     const s = setup();
     expect(await s.handle('device-A', request)).toEqual({
       ok: true,
@@ -322,7 +322,7 @@ describe('maker:session:handoff (receiving computer)', () => {
       targetLastUserSendAt: null,
     });
     expect(s.send).toHaveBeenCalledWith({
-      clientId: 'remote-task-action:receipt-one', forceQueue: true, taskActionDeliveryGuard: expect.any(Function),
+      clientId: 'remote-task-action:receipt-one', delivery: 'queue', forceQueue: true, taskActionDeliveryGuard: expect.any(Function),
       targetSessionId: 'local-task',
       autoReviewUserText: { kind: 'agent-request', request: { userText: null } },
       message: 'hello',

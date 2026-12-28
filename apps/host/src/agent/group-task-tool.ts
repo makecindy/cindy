@@ -177,7 +177,7 @@ export function createHostGroupTaskTool(ports: {
       const delivery: SessionHandoffSendParams = {
         targetSessionId: id, ...forwarded, clientId: randomUUID(),
         ...(created ? { handoffFirstInput: true as const } : {}),
-        ...(target && requestedDelivery === 'steer' ? { delivery: 'steer' as const } : {}),
+        ...(target ? { delivery: requestedDelivery ?? 'steer' as const } : {}),
         origin: { kind: 'session', senderSessionId: dispatcherSessionId, senderSessionTitle: source.title, displayText: message,
           ...(senderMessageClientId ? { senderMessageClientId } : {}),
           ...(proof?.sourceGroup ? { sourceGroup: proof.sourceGroup } : {}),

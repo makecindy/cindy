@@ -166,7 +166,7 @@ export interface VoiceSessionControllerDeps {
     },
   ): Promise<ControlSteerOutcome>;
   dispatchBotSessionMessage(
-    input: Omit<VoiceTaskDispatchInput, 'delivery'>,
+    input: VoiceTaskDispatchInput,
   ): Promise<DispatchBotResult>;
   stopSessionTurn(params: {
     targetSessionId: string;
@@ -492,7 +492,7 @@ export function createVoiceSessionController(
       };
       let steerFallbackReason: string | undefined;
 
-      if (input.delivery === 'steer') {
+      if (input.delivery !== 'queue') {
         const steerResult = await deps.withSendToSessionLock(
           input.targetSessionId,
           async (): Promise<
@@ -577,7 +577,8 @@ export function createVoiceSessionController(
 
       const wasRunning = Boolean(deps.getLiveSession(input.targetSessionId)?.isTurnRunning());
       const hadQueue = deps.getPendingQueue(input.targetSessionId).length > 0;
-      const dispatchPayload: Omit<VoiceTaskDispatchInput, 'delivery'> = {
+      const dispatchPayload: VoiceTaskDispatchInput = {
+        ...(input.delivery === 'queue' ? { delivery: 'queue' as const } : {}),
         targetSessionId: input.targetSessionId,
         clientId: input.clientId,
         message: input.message,

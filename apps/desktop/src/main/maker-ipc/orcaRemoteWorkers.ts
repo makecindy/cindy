@@ -1470,6 +1470,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
               : undefined;
             const result = await runtime.dispatch({
               proxySessionId: params.targetSessionId,
+              ...(params.delivery === 'queue' ? { keepQueued: true as const } : {}),
               rawContent: params.message,
               initialTask: params.initialTask,
               clientId,

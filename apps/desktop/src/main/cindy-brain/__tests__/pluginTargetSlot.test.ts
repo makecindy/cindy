@@ -813,9 +813,37 @@ describe('plugin target queries and delivery', () => {
     const f = fixture();
     const request = { ...f.request, delivery };
     expect(await f.call(request)).toMatchObject({ accepted: true, delivery: 'queue' });
-    expect(f.send.mock.calls[0]?.[6]).toBe(delivery ?? 'queue');
-    await expect(f.call({ ...request, delivery: delivery === 'steer' ? 'queue' : 'steer' }))
+    const effective = delivery ?? 'steer';
+    expect(f.send.mock.calls[0]?.[6]).toBe(effective);
+    expect(await f.call({ ...request, delivery: effective })).toMatchObject({ accepted: true, delivery: 'queue' });
+    await expect(f.call({ ...request, delivery: effective === 'steer' ? 'queue' : 'steer' }))
       .rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
+    expect(f.send).toHaveBeenCalledOnce();
+  });
+  it.each(['task', 'bot'])('replays default %s steering after restart only for the same effective delivery', async kind => {
+    const f = fixture();
+    const request = { ...f.request, target: { kind, id: 'chosen' } };
+    f.send.mockResolvedValueOnce('steer');
+    const result = await f.call(request);
+    expect(result).toMatchObject({ accepted: true, delivery: 'steer' });
+    expect(f.send.mock.calls[0]?.[6]).toBe('steer');
+    const restarted = new PluginTargetSlot();
+    restarted.adapter = f.slot.adapter;
+    const retry = (delivery: string) => restarted.handle('plugin', { ...request, delivery }, f.guard);
+    await expect(retry('steer')).resolves.toEqual(result);
+    await expect(retry('queue')).rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
+    expect(f.send).toHaveBeenCalledOnce();
+  });
+  it.each(['v2:', ''])('replays omitted delivery against the previous queue default for prefix "%s"', async prefix => {
+    const f = fixture();
+    const queued = { ...f.request, delivery: 'queue' };
+    const result = await f.call(queued);
+    const receipt = receipts.get(key('plugin', f.request.requestKey))!;
+    receipt.hash = receipt.hash!.replace(/^v3:/, prefix);
+    await expect(f.call(f.request)).resolves.toEqual(result);
+    await expect(f.call(queued)).resolves.toEqual(result);
+    await expect(f.call({ ...f.request, delivery: 'steer' })).rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
+    await expect(f.call({ ...f.request, text: 'different' })).rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
     expect(f.send).toHaveBeenCalledOnce();
   });
   it('reports steering and deduplicates an explicit queue retry', async () => {
@@ -823,8 +851,10 @@ describe('plugin target queries and delivery', () => {
     f.send.mockResolvedValueOnce('steer');
     expect(await f.call({ ...f.request, requestKey: 'steer', delivery: 'steer' }))
       .toMatchObject({ accepted: true, delivery: 'steer' });
-    await f.call(f.request);
-    expect(await f.call({ ...f.request, delivery: 'queue' })).toMatchObject({ delivery: 'queue' });
+    const queued = { ...f.request, delivery: 'queue' };
+    await f.call(queued);
+    expect(await f.call(queued)).toMatchObject({ delivery: 'queue' });
+    await expect(f.call(f.request)).rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
     expect(f.send).toHaveBeenCalledTimes(2);
   });
   it.each([

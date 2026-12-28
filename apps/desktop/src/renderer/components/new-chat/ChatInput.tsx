@@ -629,6 +629,7 @@ interface ChatInputProps {
     mentions?: MentionedResource[],
     opts?: {
       deliveryMode?: MessageDeliveryMode;
+      keepQueued?: boolean;
       builtInSkillIntent?: BuiltInSkillDraftIntent;
       providerId?: string | null;
       baselineRecovery?: boolean;
@@ -1320,7 +1321,7 @@ export function ChatInput({
   hasPausedQueueRef.current = hasPausedQueue;
   const deliveryChoiceContext = showStopButton || hasPausedQueue;
   const canSteerInCurrentContext = showStopButton ? Boolean(onQueueSteer) : hasPausedQueue;
-  const runningDeliveryMode: MessageDeliveryMode = canSteerInCurrentContext ? followUpBehavior : 'queue';
+  const runningDeliveryMode: MessageDeliveryMode = canSteerInCurrentContext && !hasPausedQueue ? followUpBehavior : 'queue';
   const alternateDeliveryMode: MessageDeliveryMode = runningDeliveryMode === 'steer' ? 'queue' : 'steer';
   const canSteerRunningTurnRef = useRef(canSteerInCurrentContext);
   canSteerRunningTurnRef.current = canSteerInCurrentContext;
@@ -2571,7 +2572,7 @@ export function ChatInput({
           turnRunning: showStopButtonRef.current,
           queuePaused: hasPausedQueueRef.current,
           platform: window.electronAPI?.platform,
-          followUpBehavior: getComposerFollowUpBehavior(),
+          followUpBehavior: hasPausedQueueRef.current ? 'queue' : getComposerFollowUpBehavior(),
           alternateOnModifier: canSteerRunningTurnRef.current,
           multiline: isMultiline,
         });
@@ -3291,7 +3292,7 @@ export function ChatInput({
         turnRunning: showStopButtonRef.current,
         queuePaused: hasPausedQueueRef.current,
         platform,
-        followUpBehavior: getComposerFollowUpBehavior(),
+        followUpBehavior: hasPausedQueueRef.current ? 'queue' : getComposerFollowUpBehavior(),
         alternateOnModifier: canSteerRunningTurnRef.current,
         multiline:
           event.key === 'Enter' &&
@@ -6161,6 +6162,8 @@ export function ChatInput({
             mentionsToSend,
             {
               deliveryMode,
+              ...(deliveryMode === 'queue' && deliveryChoiceContext && ((!hasPausedQueue && canSteerInCurrentContext) || followUpBehavior === 'queue')
+                ? { keepQueued: true } : {}),
               providerId: sendProviderId,
               ...(captureReviewAction ? { captureReviewAction } : {}),
               ...(managedSourceRecovery ? { managedSourceRecovery: true } : {}),
@@ -6216,6 +6219,10 @@ export function ChatInput({
       makePreflight,
       bindReviewAction,
       waitForFolders,
+      deliveryChoiceContext,
+      hasPausedQueue,
+      canSteerInCurrentContext,
+      followUpBehavior,
       folderTransfers.hasPending,
       sessionId,
       onSend,

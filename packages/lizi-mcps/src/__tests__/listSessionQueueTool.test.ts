@@ -21,6 +21,7 @@ describe("list_session_queue", () => {
     const deps: SessionQueueDeps = {
       listSessionQueue: vi.fn(async () => ({
         ok: true as const,
+        autoSteerManaged: true,
         messages: [
           {
             queuedMessageId: "q-1",
@@ -37,7 +38,7 @@ describe("list_session_queue", () => {
             source: "user" as const,
             sourceLabel: null,
             enqueuedAtMs: null,
-            content: "follow up",
+            content: "follow up", held: true, keepQueued: true,
             consuming: false,
           },
           {
@@ -63,6 +64,7 @@ describe("list_session_queue", () => {
     expect(payload).toMatchObject({
       ok: true,
       session_id: "session-1",
+      auto_steer_managed: true,
       queued_count: 3,
       queue: [
         {
@@ -75,7 +77,7 @@ describe("list_session_queue", () => {
           consuming: true,
         },
         {
-          queued_message_id: "q-2",
+          queued_message_id: "q-2", held: true, keep_queued: true,
           position: 1,
           source: "user",
           enqueued_at: null,

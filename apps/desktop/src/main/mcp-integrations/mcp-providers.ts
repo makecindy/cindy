@@ -535,7 +535,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     if (!svc) return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: 'orca collab service not initialized' };
     try {
       const local = await svc.sendToSession({ targetSessionId, message: request.message,
-        ...(request.delivery === 'steer' ? { delivery: 'steer' as const } : {}),
+        ...(request.delivery ? { delivery: request.delivery } : {}),
         dispatcherSessionId: request.dispatcherSessionId, ...(request.silent === true ? { silent: true } : {}) }, true);
       if (!local.ok) return local;
       if (local.wakeKind === 'created' || local.wakeKind === 'provisioning')
@@ -569,7 +569,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         : remoteSessionHandoff
           ? await remoteSessionHandoff({ deviceId: target.deviceId, sessionId: target.sessionId }, {
               message: request.message,
-              ...(request.delivery === 'steer' ? { delivery: 'steer' as const } : {}),
+              ...(request.delivery ? { delivery: request.delivery } : {}),
               sender: () => remoteHandoffSender(request.dispatcherSessionId),
               ...(request.silent === true ? { silent: true } : {}),
             })
@@ -2211,7 +2211,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             sendToRemoteSession: guardSharedTaskDispatch(params => params.dispatcherSessionId, async ({ deviceId, sessionId, message, delivery, dispatcherSessionId, silent }) => {
               const first = await remoteSessionHandoff({ deviceId, sessionId }, {
                 message,
-                ...(delivery === 'steer' ? { delivery: 'steer' as const } : {}),
+                ...(delivery ? { delivery } : {}),
                 sender: () => remoteHandoffSender(dispatcherSessionId),
                 ...(silent === true ? { silent: true } : {}),
               });
@@ -2397,7 +2397,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
             targetSessionId,
             message,
-            ...(targetSessionId && delivery === 'steer' ? { delivery: 'steer' as const } : {}),
+            ...(targetSessionId && delivery ? { delivery } : {}),
             dispatcherSessionId,
             title,
             useWorktree,

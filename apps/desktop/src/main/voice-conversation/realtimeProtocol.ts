@@ -96,7 +96,7 @@ export const DEFAULT_REALTIME_VAD_SILENCE_MS = 1_200;
 const handoff = {
   name: 'handoff_task',
   description:
-    'Dispatch a NEW user instruction/task to this chat\'s agent (files, commands, logs, plugins, web, cross-task). Use delivery="steer" for a new mid-turn instruction while busy, or "queue" (default). Never use manage_queue for new instructions.',
+    'Dispatch a NEW user instruction/task to this chat\'s agent (files, commands, logs, plugins, web, cross-task). Use delivery="steer" for a new mid-turn instruction while busy, by default, or "queue" when waiting is requested. Never use manage_queue for new instructions.',
   parameters: {
     type: 'object',
     properties: {
@@ -112,7 +112,7 @@ const handoff = {
       delivery: {
         type: 'string',
         enum: ['queue', 'steer'],
-        description: '"steer" injects a new instruction into active turn; "queue" (default) starts or enqueues.',
+        description: '"steer" injects a new instruction into active turn; "queue" explicitly waits for the next turn.',
       },
     },
     required: ['request'],

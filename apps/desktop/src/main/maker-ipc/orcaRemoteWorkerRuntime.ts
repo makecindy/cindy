@@ -893,6 +893,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       rawContent: string;
       clientId: string;
       initialTask?: boolean;
+      keepQueued?: true;
       senderMessageClientId?: string;
       beforeEnqueue?: () => void | Promise<void>;
     }): Promise<RemoteWorkerDispatchResult> {
@@ -927,6 +928,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
           createOpts,
           createdAt: new Date(deps.now()).toISOString(),
         });
+        if (params.keepQueued) item.keepQueued = true;
         prepared = {
           clientIds: [...(state.awaiting?.clientIds ?? []), params.clientId].slice(-64),
           baselineMessageId: baseline,

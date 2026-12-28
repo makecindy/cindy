@@ -287,6 +287,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     isLiveTurnRunning: id => executor.isSettling(id) ? undefined : deps.getMaker()?.getSession(id)?.isTurnRunning?.(),
     isLiveSessionPresent: id => !!deps.getMaker()?.getSession(id),
     supportsSameTurnSteer: id => deps.getMaker()?.getSession(id)?.capabilities?.sameTurnSteer?.supported ?? null,
+    canAutoSteer: id => getPendingSessionRuntimeMutation(id) === null && !executor.isSettling(id),
     isAwaitingBackgroundTasks: id => getPendingSessionRuntimeMutation(id) === null
       && deps.getMaker()?.getSession(id)?.isAwaitingBackgroundTasks?.() === true,
     hasPendingAgentSwitch: id => deps.hasPendingAgentSwitch?.(id) === true,

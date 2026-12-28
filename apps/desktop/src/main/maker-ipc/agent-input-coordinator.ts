@@ -523,6 +523,7 @@ export interface AgentInputCoordinatorDeps {
   supportsSameTurnSteer?: (sessionId: string) => boolean | null | undefined;
   isAwaitingBackgroundTasks?: (sessionId: string) => boolean;
   hasPendingAgentSwitch?: (sessionId: string) => boolean;
+  canAutoSteer?: (sessionId: string, item: AgentInputQueuedMessage) => boolean;
   isLiveTurnRunning?: (sessionId: string) => boolean | undefined;
   isLiveSessionPresent?: (sessionId: string) => boolean | undefined;
   getTurnGeneration?: (sessionId: string) => number | null;
@@ -1235,7 +1236,11 @@ export type ReconcileUncertainPeerSteerResult =
         | 'already-settled';
     };
 
+const MAX_QUEUED_STEER_RETRIES = 2;
+type QueuedSteerState = 'in-flight' | 'settled' | 'uncertain' | number;
+
 interface SteerObservation {
+  blockedBeforeHandoff?: true;
   providerAccepted: AgentInputQueuedMessage | null;
   policyBlocked: boolean;
   attempted: boolean;
@@ -1253,7 +1258,7 @@ interface SteerOptions {
   fallbackToTurn?: boolean;
   expectedTurnSession?: object;
   expectedTurnGeneration?: number;
-  controlInput?: { fromQueue: boolean; touchUserSend?: boolean };
+  controlInput?: { fromQueue: boolean; touchUserSend?: boolean; automatic?: true };
 }
 
 function isSafetyRefusalTurnFailure(
@@ -1643,7 +1648,7 @@ export class AgentInputCoordinator {
   private readonly remoteAccountFallbackUsed = new WeakSet<AgentInputQueuedMessage>();
   private readonly materializedPeerSteerIntents = new WeakMap<AgentInputQueuedMessage, 'drop' | 'keep-pause' | 'keep'>();
   private readonly databaseRetryAttempts = new WeakMap<AgentInputQueuedMessage, number>();
-  private readonly backgroundWaitSteerAttempts = new WeakSet<AgentInputQueuedMessage>();
+  private readonly queuedSteers = new WeakMap<AgentInputQueuedMessage, QueuedSteerState>();
   private readonly botRouteIdleWaits = new WeakMap<AgentInputQueuedMessage, () => boolean>();
   private readonly botCapabilityRefreshWaits = new WeakMap<AgentInputQueuedMessage, {
     waiting: boolean;
@@ -3835,7 +3840,10 @@ export class AgentInputCoordinator {
         this.deps.getTurnSessionIdentity?.(sessionId) === opts.expectedTurnSession) &&
       (opts?.expectedTurnGeneration === undefined ||
         this.deps.getTurnGeneration?.(sessionId) === opts.expectedTurnGeneration);
-    if (!matchesExpectedTurn()) return false;
+    if (!matchesExpectedTurn()) {
+      observation.blockedBeforeHandoff = true;
+      return false;
+    }
     const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
     assertSharedTaskQueueMutation(sharedTask, sessionId, 'input.send');
     const state = this.getState(sessionId);
@@ -3935,6 +3943,7 @@ export class AgentInputCoordinator {
       state.queueAbortPending ||
       state.queueInteractionLocks.length > 0
     ) {
+      observation.blockedBeforeHandoff = true;
       log.warn('steer rejected: session input boundary is locked', {
         sessionId,
         clientId: item.clientId,
@@ -3952,7 +3961,10 @@ export class AgentInputCoordinator {
     if (opts?.touchUserSend) state.orcaReportsStopped = false;
 
     if (!this.isTurnSteerable(sessionId, state)) {
-      if (opts?.fallbackToTurn === false) return false;
+      if (opts?.fallbackToTurn === false) {
+        observation.blockedBeforeHandoff = true;
+        return false;
+      }
       this.fallbackPreparedAsTurn(sessionId, item, opts?.removeFromQueue === true);
       if (opts?.touchUserSend) this.touchUserSend(sessionId);
       return true;
@@ -4061,6 +4073,7 @@ export class AgentInputCoordinator {
         steerRequestToken,
       );
       if (!ownsCurrentRequest || !matchesExpectedTurn()) {
+        if (ownsCurrentRequest) observation.blockedBeforeHandoff = true;
         if (
           ownsCurrentRequest &&
           this.clearSteeringMarker(cur, item.clientId, {
@@ -4176,6 +4189,9 @@ export class AgentInputCoordinator {
       if (!matchesExpectedTurn() || !deliveryRuntimeCurrent || current.queueInteractionLocks.length > 0
         || current.queueAbortPending || inputBoundarySignal.aborted || steerAbort.signal.aborted
         || !this.isCurrentSteerRequest(current, item.clientId, steerGeneration, steerRequestToken)
+        || (opts?.controlInput?.automatic && (this.deps.hasPendingAgentSwitch?.(sessionId) ||
+          this.deps.canAutoSteer?.(sessionId, item) === false || current.activeTurn?.pendingTerminalEvent ||
+          current.activeTurn?.stopped || !current.pendingQueue.some(row => row === storedItem)))
         || (opts?.controlInput !== undefined && this.isControlSteerBlocked(
           sessionId, current, item, { fromQueue: opts.controlInput.fromQueue, ownSteer: true },
         ))
@@ -4186,6 +4202,7 @@ export class AgentInputCoordinator {
           token: steerRequestToken,
         });
         if (clearedHere) {
+          observation.blockedBeforeHandoff = true;
           this.clearDirectSteeringItem(latest, item.clientId);
         }
         const cleanedMaterialized =
@@ -4401,6 +4418,7 @@ export class AgentInputCoordinator {
       }
 
       if (peerFailureClass === 'stale-turn' || (peerFailureClass === null && isStaleTurnError(err))) {
+        if (preEngineHandoff && markerStillPresent) observation.blockedBeforeHandoff = true;
         observation.failureReason = this.deps.isTurnRunning(sessionId)
           ? 'INPUT_BOUNDARY_BUSY'
           : 'NO_ACTIVE_TURN';
@@ -6200,6 +6218,7 @@ export class AgentInputCoordinator {
     if (current.hostAcceptedAtMs === undefined) delete replacement.hostAcceptedAtMs;
     else replacement.hostAcceptedAtMs = current.hostAcceptedAtMs;
     if (current.held === true) replacement.held = true;
+    if (current.keepQueued === true) replacement.keepQueued = true;
     const nextQueue = [...state.pendingQueue];
     nextQueue[index] = this.preserveRestoredQueueProvenance(current, replacement);
     state.pendingQueue = nextQueue;
@@ -8044,6 +8063,7 @@ export class AgentInputCoordinator {
 
   private markActiveTurnDispatched(sessionId: string, active: ActiveTurn): void {
     active.dispatchLifecycle = 'dispatched';
+    if (this.states.get(sessionId)?.pendingQueue.length) this.scheduleDrain(sessionId, 'turn-dispatched');
     this.bindActiveTurnVendorGeneration(sessionId, active);
     active.dispatchedInstanceId = readSessionInstanceId(this.deps.getTurnSessionIdentity?.(sessionId));
     const members = active.batchItems ?? (active.item ? [active.item] : []);
@@ -8531,46 +8551,65 @@ export class AgentInputCoordinator {
       && !item.directSessionRecovery && !item.peerInbox && !item.channelGuestInput && !item.feishuGuestScope;
   }
 
-  private getBackgroundWaitSteerHead(
+  private getAutoSteerCandidate(
     sessionId: string,
     state: SessionInputState,
   ): AgentInputQueuedMessage | null {
-    if (this.deps.isAwaitingBackgroundTasks?.(sessionId) !== true) return null;
-    if (this.deps.hasPendingAgentSwitch?.(sessionId) === true) return null;
-    if (this.deps.supportsSameTurnSteer?.(sessionId) === false) return null;
-    const head = this.drainQueueHead(sessionId, state);
-    if (!head || this.backgroundWaitSteerAttempts.has(head) || !this.isOwnerChatInput(head)) return null;
-    if (this.explainDrainBlockGate(sessionId, state, undefined, head) !== 'dispatch-boundary-busy') return null;
-    if (this.isControlSteerBlocked(sessionId, state, head, { fromQueue: true, ownSteer: false })) return null;
-    if (this.botRouteIdleWaits.has(head) || this.botCapabilityRefreshWaits.has(head)) return null;
-    if (state.pendingCompacts.some((compact) => this.isCompactRunnable(state, compact))) return null;
-    if (state.activeTurn?.pendingTerminalEvent || state.activeTurn?.stopped) return null;
-    if (head.createOpts.planMode === true && state.activeTurn?.item?.createOpts.planMode !== true) return null;
-    return head;
+    if (!state.pendingQueue.length || !this.deps.isTurnRunning(sessionId)) return null;
+    if (this.deps.hasPendingAgentSwitch?.(sessionId) || state.activeTurn?.pendingTerminalEvent ||
+      state.activeTurn?.stopped || state.pendingCompacts.some(compact => this.isCompactRunnable(state, compact))) return null;
+    const supported = this.deps.supportsSameTurnSteer?.(sessionId);
+    if (supported === false) return null;
+    const managed = supported === true;
+    if (!managed && !this.deps.isAwaitingBackgroundTasks?.(sessionId)) return null;
+    return state.pendingQueue.find(item => {
+      const attempt = this.queuedSteers.get(item);
+      if (item.keepQueued || item.held || (attempt !== undefined && typeof attempt !== 'number') ||
+        this.deps.canAutoSteer?.(sessionId, item) === false ||
+        (!managed && !this.isOwnerChatInput(item))) return false;
+      if (item.silent || item.autoResume || item.directSessionRecovery || item.waitingForRemoteAccount ||
+        item.originalSyntheticTrigger || isHostGeneratedSteerItem(item) ||
+        item.botTaskCoordination || item.toolsDisabled || item.feishuCardReply || item.feishuGuestScope ||
+        item.peerInbox || item.channelGuestInput || isHiddenPendingQueueClientId(item.clientId) ||
+        item.retrySourceClientId || item.recoveryCheckpoint || item.pendingBatchDispatch || item.orcaReportDelivery?.steerUnconfirmed ||
+        isSchedulerManagedInput(item) || (item.origin?.kind === 'session' && item.origin.pluginReply) ||
+        this.orcaBatchDispatch.has(item) || this.botRouteIdleWaits.has(item) || this.botCapabilityRefreshWaits.has(item)) return false;
+      if (item.createOpts.planMode === true && state.activeTurn?.item?.createOpts.planMode !== true) return false;
+      return this.explainDrainBlockGate(sessionId, state, undefined, item) === 'dispatch-boundary-busy' &&
+        !this.isControlSteerBlocked(sessionId, state, item, { fromQueue: true, ownSteer: false });
+    }) ?? null;
   }
 
-  private async steerDuringBackgroundWait(
+  private async steerQueuedInput(
     sessionId: string,
     item: AgentInputQueuedMessage,
   ): Promise<void> {
-    this.backgroundWaitSteerAttempts.add(item);
+    const retries = this.queuedSteers.get(item) ?? 0;
+    if (typeof retries !== 'number') return;
+    this.queuedSteers.set(item, 'in-flight');
     const expectedTurnSession = this.deps.getTurnSessionIdentity?.(sessionId) ?? undefined;
     const expectedTurnGeneration = this.deps.getTurnGeneration?.(sessionId) ?? undefined;
-    const accepted = await this.steer(sessionId, item, {
+    const checkAuthority = item.origin?.kind === 'orca' ? this.deps.assertQueuedOrcaAuthority : undefined;
+    const outcome = await this.resumeDrainAfterSteer(sessionId, () => this.steerObserved(sessionId, item, {
+      ...(checkAuthority ? { beforeMutation: () => checkAuthority(sessionId, item) } : {}),
       removeFromQueue: true,
       fallbackToTurn: false,
+      controlInput: { fromQueue: true, automatic: true },
       expectedTurnSession,
       expectedTurnGeneration,
-    }).catch((error: unknown) => {
-      log.warn('background-wait steer failed', {
+    })).catch((error: unknown) => {
+      log.warn('queued auto-steer failed', {
         sessionId,
         clientId: item.clientId,
         error: errorMessage(error),
       });
-      return false;
+      return null;
     });
-    log.info('background-wait steer settled', { sessionId, clientId: item.clientId, accepted });
-    if (!accepted) this.scheduleDrain(sessionId, 'background-wait-steer-not-accepted');
+    const uncertain = !outcome || outcome.failureReason === 'STEER_UNCERTAIN' || outcome.uncertainIsolated;
+    const retry = !uncertain && outcome?.blockedBeforeHandoff && !outcome.providerAccepted && !outcome.policyBlocked &&
+      retries < MAX_QUEUED_STEER_RETRIES && this.states.get(sessionId)?.pendingQueue.includes(item);
+    this.queuedSteers.set(item, retry ? retries + 1 : uncertain ? 'uncertain' : 'settled');
+    if (!outcome?.accepted) this.scheduleDrain(sessionId, 'queued-auto-steer-settled');
   }
 
   private scheduleDrain(sessionId: string, reason: string): void {
@@ -8696,9 +8735,9 @@ export class AgentInputCoordinator {
     }
     const drainHead = this.getDrainableHead(sessionId, state);
     if (!drainHead) {
-      const backgroundWaitHead = this.getBackgroundWaitSteerHead(sessionId, state);
-      if (backgroundWaitHead) {
-        await this.steerDuringBackgroundWait(sessionId, backgroundWaitHead);
+      const steerCandidate = this.getAutoSteerCandidate(sessionId, state);
+      if (steerCandidate) {
+        await this.steerQueuedInput(sessionId, steerCandidate);
         return;
       }
       const hasRunnableWork =

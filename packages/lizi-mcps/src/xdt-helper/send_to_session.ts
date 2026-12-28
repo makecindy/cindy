@@ -189,7 +189,7 @@ export interface SendToSessionDeps {
   canInspectQueue?: (targetSessionId: string) => Promise<boolean>;
   sessionUrl?: (sessionId: string) => string;
   sendToSharedTask?: (params: {
-    target: string; message: string; deliveryId?: string; context: LiziMcpSessionContext;
+    target: string; message: string; keepQueued?: true; deliveryId?: string; context: LiziMcpSessionContext;
   }) => Promise<
     | { ok: true; target_session_id: string; task_link: string; delivery_id: string;
         delivery_state: 'pending' | 'accepted'; wake_kind: 'queued' | 'accepted' }
@@ -234,7 +234,7 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   ] : []),
   "- 不传 target_session_id → create:新建任务并发送首条消息，可用 title 指定简短标题。本机 Agent / model / effort / Fast 缺省继承当前任务" + (supportsRemote ? "；device 指向另一台电脑时采用那台电脑的新任务默认" : "") + "。返回 wake_kind=created、target_session_id、sessionUrl（可直接引用给用户）、project_path、实际 working_dir，以及 provider_device_id(模型实际由哪台电脑提供；local = 任务所在电脑自己)；后续消息用返回的 id。",
   "【派活写清回传】新建任务派活时，在 message 里写清要不要结果、什么时候回来、结果交给谁（本任务、另一个任务或 IM 聊天）；拿不准时写「做完或需要你决定时再回来，不用汇报进度」。派出任务的状态用 history/list_dispatched_tasks 查看，不必让它定时汇报。",
-  "【发前查看与投递方式(delivery)：排队 vs 插话】仅针对已有任务（传 target_session_id），由你按目标当前状态与消息意图自主判断：拿不准目标正在做什么或队列里有没有待处理消息时，先用 history/get_task_digest（看 phase、current_action_summary、last_user_ask、queued_count；queued_count > 0 或可能与之前消息冲突时再调 history/list_session_queue 看排队明细），再决定排队、插话或先改/撤旧排队消息。默认 queue（空闲立即开始，忙碌时排在当前轮后），适用于独立后续需求、下一步工作、结果回传或不急着打断当前执行的补充；传 delivery=\"steer\" 时，若目标正在运行且支持同轮插话则直接注入当前轮（回执 steered=true，wake_kind=already-active），目标已空闲则照常启动，不支持/静默轮次/输入边界忙/旧版目标电脑时自动安全回退排队并附 steer_fallback_reason（不丢消息，勿重发），适用于用户纠偏、及时改方向、制止继续做错、补充目标当前正依赖的关键约束或阻塞信息。若本条落入队列（wake_kind=queued），回执在可读范围内会附带 queue_position、queued_count 与 other_queued_messages（其余未消费消息的 ID、位置、来源与开头预览）；发现前面已有过时或冲突的排队消息时，用 control/update_session_queued_message / cancel_session_queued_message / steer_session_queued_message / move_session_queued_message 处理，不要再叠发「忽略前面消息」。需要彻底放弃当前轮重做时，先用 control/stop_session_turn 停止再发。",
+  "【投递方式】已有任务默认优先插话，不能插话时保留原编号排队。只有明确要等下一轮才传 queue。拿不准时先查 get_task_digest 和 list_session_queue，已入队不要重发。",
   "【回执(receipt_status)】本轮是另一个本机任务派来的工作时，可以把结果发回派单任务：target_session_id 传派单任务的 id（消息来源里的 session_id），可附 receipt_status=done / failed / blocked 标明完成、失败或阻塞。只带 message、delivery、silent、receipt_status 时，宿主只凭这一轮的派单关系放行，不再要求额外授权；只能发回派单任务，不能借此发给其它任务。receipt_status 只能用于这种回执，否则返回 INVALID_ARGS 且不发送。对方收到的回执不能再当作派单原路回复。派单任务已归档时，宿主会自动恢复它并静默送达，回执带 restored_from_archive=true；处理完会重新归档，不需要先调用 unarchive_sessions。",
   "【任务链接】本机" + (supportsRemote ? "与跨电脑" : "") + "投递/新建成功时回执附带 sessionUrl（含所属电脑，支持桌面与手机打开）；回复用户提及该任务时直接写成 [任务标题](sessionUrl)，不要只贴裸 target_session_id。",
   "【静默投递(silent)】传 silent=true 可把目标任务的这一轮预设为静默：静默完成后不发完成通知/不响铃/不亮未读绿点/不顶置列表，且不因本条静默消息放进收件箱「待处理」（新建静默任务完成后若无人介入且无未提交 worktree 改动会自动归档进「已处理」；已稍后处理的任务不会被打断）。目标轮内若发现需要用户关注，可调用 control/notify_current_turn 恢复提醒；失败或需要用户交互时仍照常提醒。共享任务暂不支持 silent=true。",
@@ -498,7 +498,7 @@ export function registerSendToSessionTool(
         .enum(["queue", "steer"])
         .optional()
         .describe(
-          '仅发给已有任务时可选，默认 "queue"。queue = 空闲立即执行、运行中排队（用于独立后续需求、下一步或结果回传）；steer = 目标运行中优先同轮插话（返回 steered=true），目标空闲照常唤醒，不支持或输入边界忙时自动安全回退排队并附 steer_fallback_reason（用于纠偏、改方向、制止做错或补充当前依赖的关键信息）。新建任务传 steer 返 INVALID_ARGS；共享任务暂不支持。',
+          '已有任务默认优先同轮插话，空闲照常唤醒。无法插话时按原编号排队，勿重发。明确要求等待下一轮才传 queue。共享任务由收件端决定是否可插话，回执只表示队列状态。新建任务不能传 steer。',
         ),
       title: z
         .string()
@@ -648,14 +648,12 @@ export function registerSendToSessionTool(
       }
       if (sharedTarget) {
         if (file_paths) return errorPayload('UNSUPPORTED_CAPABILITY', '附件移交仅支持本机已有任务；未发送消息或附件。');
-        if (delivery === "steer") {
-          return errorPayload('UNSUPPORTED_CAPABILITY', '共享任务暂不支持 delivery="steer" 插话投递。');
-        }
         if (silent === true) {
           return errorPayload('UNSUPPORTED_CAPABILITY', '共享任务暂不支持 silent=true 静默投递。');
         }
         if (!deps.sendToSharedTask) return errorPayload('UNSUPPORTED_CAPABILITY', '当前宿主不支持向共享任务投递。');
         const result = await deps.sendToSharedTask({ target: target_session_id, message,
+          ...(delivery === "queue" ? { keepQueued: true as const } : {}),
           deliveryId: typeof delivery_id === 'string' ? delivery_id : undefined, context: ctx });
         if (result.ok) return okPayload(result);
         return errorPayload(result.errorCode, result.message, {
@@ -679,7 +677,7 @@ export function registerSendToSessionTool(
           deviceId: qualified.deviceId,
           sessionId: qualified.sessionId,
           message,
-          ...(delivery === "steer" ? { delivery: "steer" as const } : {}),
+          delivery: delivery ?? "steer",
           dispatcherSessionId: ctx.sessionId,
           ...(silent === true ? { silent: true } : {}),
         });
@@ -722,7 +720,7 @@ export function registerSendToSessionTool(
         ...(expires_at !== undefined ? { expiresAtMs: Date.parse(String(expires_at)) } : {}),
         ...(device !== undefined ? { device } : {}),
         message,
-        ...(localTargetId !== undefined && delivery === "steer" ? { delivery: "steer" as const } : {}),
+        ...(localTargetId !== undefined ? { delivery: delivery ?? "steer" as const } : {}),
         dispatcherSessionId: ctx.sessionId,
         title,
         useWorktree: use_worktree,

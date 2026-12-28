@@ -363,7 +363,7 @@ test('a queue write while paused keeps the user pause', async t => {
   t.after(() => h.queue.dispose());
   const id = 'paused-mutate';
   await enqueue(h, id, { clientId: 'running', text: 'long job' });
-  await h.queue.enqueue(id, { clientId: 'queued', text: 'next job' });
+  await h.queue.enqueue(id, { keepQueued: true, clientId: 'queued', text: 'next job' });
   const coordinator = h.queue.orcaCoordinator();
   coordinator.setExecutionPaused(id, true);
   await h.queue.updateText(id, 'queued', 'next job, edited');
@@ -787,7 +787,7 @@ test('a task a desktop moved to another computer takes no input and starts no tu
   t = lifoCleanup(t);
   const h = createHarness(); t.after(() => h.queue.dispose());
   await enqueue(h, 'moved-input', { clientId: 'running', text: 'before the move' });
-  await h.queue.enqueue('moved-input', { clientId: 'queued', text: 'queued before the move' });
+  await h.queue.enqueue('moved-input', { keepQueued: true, clientId: 'queued', text: 'queued before the move' });
   const record = ownerScopedPath('task-copies', 'records', 'moved-input.json');
   mkdirSync(path.dirname(record), { recursive: true });
   writeFileSync(record, JSON.stringify({ kind: 'outgoing', id: 'move-1', sessionId: 'moved-input',
@@ -1436,11 +1436,11 @@ for (const cold of [false, true]) for (const queuedPlan of [false, true]) {
     t.after(() => h.queue.dispose());
     await enqueue(h, 'settings', { clientId: 'first', text: 'one' });
     const first = h.maker.getSession('settings');
-    await h.queue.enqueue('settings', { clientId: 'second', text: 'two', model: 'model-a', permissionMode: 'bypassPermissions' });
+    await h.queue.enqueue('settings', { keepQueued: true, clientId: 'second', text: 'two', model: 'model-a', permissionMode: 'bypassPermissions' });
     Object.assign(settings, { model: 'model-b', providerId: 'provider-b', permissionMode: 'ask',
       effort: 'high', fastMode: false, planModeEnabled: !queuedPlan });
     await applyLiveSessionSettings(first, { planModeEnabled: settings.planModeEnabled }, settings);
-    await h.queue.enqueue('settings', { clientId: 'third', text: 'three', model: 'model-a', permissionMode: 'bypassPermissions' });
+    await h.queue.enqueue('settings', { keepQueued: true, clientId: 'third', text: 'three', model: 'model-a', permissionMode: 'bypassPermissions' });
     if (cold) await h.maker.closeSession('settings');
     first.emit({ type: 'done' });
     await waitFor(() => h.maker.getSession('settings')?.sent.includes('two'));
@@ -1749,7 +1749,7 @@ test('continuation and nonterminal error events do not release another queued in
   await h.queue.dispose();
 });
 
-test('input queued during a reply reaches a session that only waits for background tasks', async t => {
+test('ordinary input steers during a reply and is not repeated at the background boundary', async t => {
   const h = createHarness();
   t.after(() => h.queue.dispose());
   await enqueue(h, 'background-wait', { clientId: 'a', text: 'first' });
@@ -1762,7 +1762,7 @@ test('input queued during a reply reaches a session that only waits for backgrou
   session.steer = async message => { awaiting = false; steered.push(message.content); return { accepted: true }; };
   await h.queue.enqueue('background-wait', { clientId: 'b', text: 'second' });
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(steered, []);
+  assert.deepEqual(steered, ['second']);
   awaiting = true;
   session.emit({ type: 'done', turnContinuationId: 0 });
   await waitFor(() => steered.length === 1);
@@ -2331,8 +2331,8 @@ test('Host queue edits keep referenced images and release dropped copies only af
     if (failSnapshot) throw new Error('snapshot disk unavailable');
   } });
   await enqueue(h, 'attachments', { clientId: 'running', text: 'first' });
-  await h.queue.enqueue('attachments', h.attached('queued'));
-  await h.queue.enqueue('attachments', h.attached('queued'));
+  await h.queue.enqueue('attachments', { keepQueued: true, ...h.attached('queued') });
+  await h.queue.enqueue('attachments', { keepQueued: true, ...h.attached('queued') });
   assert.equal(h.refs().length, 1);
   const queued = h.queue.projection('attachments').pendingQueue[0];
   await h.queue.updateContent('attachments', 'queued', { ...queued, text: 'keep the picture' });
@@ -2343,7 +2343,7 @@ test('Host queue edits keep referenced images and release dropped copies only af
   assert.equal(h.refs().length, 1);
   assert.equal(existsSync(storedPath), true);
   failSnapshot = false;
-  await h.queue.enqueue('attachments', h.attached('removable'));
+  await h.queue.enqueue('attachments', { keepQueued: true, ...h.attached('removable') });
   assert.equal(h.refs().length, 2);
   await h.queue.updateContent('attachments', 'removable', { text: 'text only', files: [], persistedContent: 'text only' });
   await waitFor(() => h.refs().length === 1);
@@ -2761,7 +2761,7 @@ test('queued composer content stays readable while storage retains its structure
 test('updateContent updates queued item text and preserves metadata', async () => {
   const h = createHarness();
   await enqueue(h, 'task-5', { clientId: 'a', text: 'running' });
-  await enqueue(h, 'task-5', { clientId: 'b', text: 'original text', files: [{ id: 'f1' }] });
+  await enqueue(h, 'task-5', { keepQueued: true, clientId: 'b', text: 'original text', files: [{ id: 'f1' }] });
 
   const proj = await h.queue.updateContent('task-5', 'b', {
     text: 'updated text',
@@ -2797,8 +2797,8 @@ test('queued Worker input is visible to review until the owner withdraws it', as
 test('updateText and move modify pending queue entries', async () => {
   const h = createHarness();
   await enqueue(h, 'task-6', { clientId: 'a', text: 'running' });
-  await enqueue(h, 'task-6', { clientId: 'b', text: 'first queued' });
-  await enqueue(h, 'task-6', { clientId: 'c', text: 'second queued' });
+  await enqueue(h, 'task-6', { keepQueued: true, clientId: 'b', text: 'first queued' });
+  await enqueue(h, 'task-6', { keepQueued: true, clientId: 'c', text: 'second queued' });
 
   const proj1 = await h.queue.updateText('task-6', 'b', 'first queued edited');
   assert.equal(proj1.pendingQueue[0].text, 'first queued edited');
@@ -3055,7 +3055,7 @@ test('concurrent enqueue reserves the turn before asynchronous preparation', asy
   const h = createHarness();
   await Promise.all([
     h.queue.enqueue('task-1', { clientId: 'a', text: 'A' }),
-    h.queue.enqueue('task-1', { clientId: 'b', text: 'B' }),
+    h.queue.enqueue('task-1', { keepQueued: true, clientId: 'b', text: 'B' }),
   ]);
   await waitFor(() => h.maker.getSession('task-1')?.sent.length === 1);
   assert.deepEqual(h.maker.sessions.get('task-1').sent, ['A']);
@@ -3201,7 +3201,7 @@ test('restart restores a paused durable queue and deduplicates accepted input', 
 test('Host only blocks the same unfinished startup dispatch and lets the next head run', async t => {
   const id = 'startup-recovery';
   let rows = ['first', 'second'].map(clientId => ({
-    clientId, text: clientId, persistedContent: clientId, hostAcceptedAtMs: Date.now(),
+    clientId, keepQueued: true, text: clientId, persistedContent: clientId, hostAcceptedAtMs: Date.now(),
     chatMessage: { clientId, role: 'user', content: clientId }, createOpts: startupRow,
   }));
   let beforeAcceptance;
@@ -3265,11 +3265,11 @@ test('startup auto-resume unlocks unpaused pre-restart queue on Host while prese
   const first = createHarness(persistence);
   await first.queue.enqueue('unpaused', { clientId: 'u-1', text: 'running-u' });
   await waitFor(() => first.maker.getSession('unpaused')?.sent.length === 1);
-  await first.queue.enqueue('unpaused', { clientId: 'u-2', text: 'queued-u' });
+  await first.queue.enqueue('unpaused', { keepQueued: true, clientId: 'u-2', text: 'queued-u' });
 
   await first.queue.enqueue('user-stopped', { clientId: 's-1', text: 'running-s' });
   await waitFor(() => first.maker.getSession('user-stopped')?.sent.length === 1);
-  await first.queue.enqueue('user-stopped', { clientId: 's-2', text: 'queued-s' });
+  await first.queue.enqueue('user-stopped', { keepQueued: true, clientId: 's-2', text: 'queued-s' });
   await first.queue.stop('user-stopped', { keepQueue: true, pauseQueue: true });
   await first.queue.dispose();
   const { items } = await loadAgentInputQueueSnapshotState('unpaused');
@@ -3373,7 +3373,7 @@ test('host restores local task-action queued input across restart, revokes clear
         const liveGuard = captureTaskActionDeliveryGuard();
         assert.ok(liveGuard);
         const wrapped = copyLocalTaskActionDeliveryBaseline(async () => { await liveGuard(); }, liveGuard);
-        await first.queue.enqueue(targetId, { clientId, text }, {
+        await first.queue.enqueue(targetId, { keepQueued: true, clientId, text }, {
           validateTarget: async () => ({ ok: true, agentKind: 'claude-code', wakeKind: 'queued' }),
           taskActionDeliveryGuard: wrapped,
           origin: { kind: 'session', senderSessionId: senderId, displayText: text },
@@ -3387,19 +3387,19 @@ test('host restores local task-action queued input across restart, revokes clear
 
   await enqueueBusy('target-revoked');
   await sendLocalHandoff('sender-cleared', 'target-revoked', 'handoff-revoked', 'Should be revoked');
-  await first.queue.enqueue('target-revoked', { clientId: 'owner-revoked', text: 'Owner follow-up' });
+  await first.queue.enqueue('target-revoked', { keepQueued: true, clientId: 'owner-revoked', text: 'Owner follow-up' });
 
   await enqueueBusy('target-group');
   await sendLocalHandoff('sender-ok', 'target-group', 'handoff-group', 'Must not bypass group check');
-  await first.queue.enqueue('target-group', { clientId: 'owner-group', text: 'Owner after group' });
+  await first.queue.enqueue('target-group', { keepQueued: true, clientId: 'owner-group', text: 'Owner after group' });
 
   await enqueueBusy('target-custom');
-  await first.queue.enqueue('target-custom', { clientId: 'handoff-custom', text: 'Custom guard cannot restore' }, {
+  await first.queue.enqueue('target-custom', { keepQueued: true, clientId: 'handoff-custom', text: 'Custom guard cannot restore' }, {
     validateTarget: async () => ({ ok: true, agentKind: 'claude-code', wakeKind: 'queued' }),
     taskActionDeliveryGuard: async () => {},
     origin: { kind: 'session', senderSessionId: 'sender-ok', displayText: 'Custom guard cannot restore' },
   });
-  await first.queue.enqueue('target-custom', { clientId: 'owner-custom', text: 'Owner after custom' });
+  await first.queue.enqueue('target-custom', { keepQueued: true, clientId: 'owner-custom', text: 'Owner after custom' });
 
   await first.queue.dispose();
   sqlite.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(1_700_000_000_000, 'sender-cleared');
@@ -3488,7 +3488,7 @@ test('a rejected queue write hands its dispatch holder back', async t => {
   t.after(() => h.queue.dispose());
   const id = 'write-failure-holder';
   await enqueue(h, id, { clientId: 'running', text: 'long job' });
-  await enqueue(h, id, { clientId: 'queued', text: 'queued job' });
+  await enqueue(h, id, { keepQueued: true, clientId: 'queued', text: 'queued job' });
   fail = true;
   await assert.rejects(h.queue.updateContent(id, 'queued', { text: 'queued job, edited' }), /disk full/);
   fail = false;
@@ -3534,7 +3534,7 @@ test('setHold re-asserts authorization inside the command that lands the hold', 
   const gate = new Promise(resolve => { releaseWrite = resolve; });
   const h = createHarness({ persistQueueSnapshot: async () => { if (armed) await gate; } });
   await enqueue(h, 'auth-fence', { clientId: 'a', text: 'first' });
-  await enqueue(h, 'auth-fence', { clientId: 'b', text: 'second' });
+  await enqueue(h, 'auth-fence', { keepQueued: true, clientId: 'b', text: 'second' });
   await waitFor(() => h.maker.sessions.get('auth-fence')?.sent.length === 1);
   let revoked = false, gateCalls = 0;
   const assertAuthorized = async () => {
@@ -3743,7 +3743,7 @@ test('ordinary queued input settles a lost Host terminal without a steer or anot
   const session = h.maker.getSession(id);
   const generation = session.getTurnGeneration();
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
-  await h.queue.enqueue(id, { clientId: 'second', text: 'second' });
+  await h.queue.enqueue(id, { keepQueued: true, clientId: 'second', text: 'second' });
   await settle();
   t.mock.timers.tick(2_000);
   await settle();
@@ -3857,8 +3857,8 @@ for (const mode of ['history', 'provider', 'locked', 'repeated', 'new-turn', 're
       for (let i = 0; i < 20; i++) { await settle(); t.mock.timers.tick(250); }
       await settle();
     };
-    await h.queue.enqueue(id, { clientId: 'head', text: 'head' });
-    await h.queue.enqueue(id, { clientId: 'tail', text: 'tail' });
+    await h.queue.enqueue(id, { keepQueued: true, clientId: 'head', text: 'head' });
+    await h.queue.enqueue(id, { keepQueued: true, clientId: 'tail', text: 'tail' });
     const coordinator = h.queue.orcaCoordinator();
     const adapter = createQueueReorderAdapter({ getLiveSession: h.maker.getSession,
       hasSendToSessionLock: key => sendToSessionLocks.get(key) ?? false, getCoordinator: h.queue.orcaCoordinator });
@@ -3925,8 +3925,8 @@ for (const boundary of ['resumed', 'unknown-terminal', 'error-terminal', 'old-ge
     const id = `lost-host-terminal-${boundary}`;
     await enqueue(h, id, { clientId: 'first', text: 'first' });
     const session = h.maker.getSession(id);
-    await h.queue.enqueue(id, { clientId: 'head', text: 'head' });
-    await h.queue.enqueue(id, { clientId: 'tail', text: 'tail' });
+    await h.queue.enqueue(id, { keepQueued: true, clientId: 'head', text: 'head' });
+    await h.queue.enqueue(id, { keepQueued: true, clientId: 'tail', text: 'tail' });
     const generation = session.getTurnGeneration();
     session.getObservedCurrentTurnTerminal = () => boundary === 'unknown-terminal' ? { kind: 'none' }
       : boundary === 'error-terminal' ? { kind: 'error', generation, message: 'original error' }
@@ -4057,7 +4057,7 @@ test('remote queue edit unlocks are scoped to the device and edit attempt', asyn
   t.after(() => h.queue.dispose());
   const id = 'edit-recovery';
   await enqueue(h, id, { clientId: 'running', text: 'running' });
-  await h.queue.enqueue(id, { clientId: 'queued', text: 'queued' });
+  await h.queue.enqueue(id, { keepQueued: true, clientId: 'queued', text: 'queued' });
   const lock = (device, editLockId, locked) => runDeviceLinkInvokeContext({
     controllerDeviceId: device, controllerPlatform: 'ios', channel: 'maker:input:set-edit-lock',
   }, () => h.queue.setEditLock(id, 'queued', locked, { editLockId }));
@@ -4218,7 +4218,7 @@ test('a queued Orca row is steered only while its collaboration authority holds'
   session.steer = async text => { steered.push(text); return { accepted: true }; };
   const orca = trustedHandoff({ origin: { kind: 'orca', senderSessionId: 'lead', senderLabel: 'Lead' } });
   for (const clientId of ['revoked', 'released', 'withdrawing', 'current']) {
-    await h.queue.enqueue(id, { clientId, text: `${clientId} report` }, orca);
+    await h.queue.enqueue(id, { keepQueued: true, clientId, text: `${clientId} report` }, orca);
   }
   const steerRow = clientId => h.queue.steer(id, { clientId, text: `${clientId} report` }, undefined, { removeFromQueue: true });
 
@@ -4541,8 +4541,8 @@ test('FB-1022 a lost Host terminal seals the original change record while the qu
   const session = h.maker.getSession(id);
   await f.capture(id);
   writeFileSync(path.join(f.workDir, 'a.txt'), 'two\n');
-  await h.queue.enqueue(id, { clientId: 'head', text: 'head' });
-  await h.queue.enqueue(id, { clientId: 'tail', text: 'tail' });
+  await h.queue.enqueue(id, { keepQueued: true, clientId: 'head', text: 'head' });
+  await h.queue.enqueue(id, { keepQueued: true, clientId: 'tail', text: 'tail' });
   await h.queue.setEditLock(id, 'head', true);
   const generation = session.getTurnGeneration();
   session.getObservedCurrentTurnTerminal = () => ({ kind: 'done', generation });
@@ -7625,7 +7625,7 @@ test('context recovery assembly: input queued while the replayed turn runs waits
   await waitFor(() => { const next = r.h.maker.sessions.get('assembled-next'); return next && next !== first && next.sent.length === 1; });
   const replayed = r.h.maker.sessions.get('assembled-next');
   await waitFor(() => !r.h.queue.projection('assembled-next').error);
-  await r.h.queue.enqueue('assembled-next', { clientId: 'after-replay', text: 'next' });
+  await r.h.queue.enqueue('assembled-next', { keepQueued: true, clientId: 'after-replay', text: 'next' });
   for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve));
   const replay = `${r.marker('assembled-next').handoff}\n\nlong task`;
   assert.deepEqual(replayed.sent, [replay], 'the queued input waits while the replay runs');
@@ -8070,7 +8070,7 @@ for (const { label, writeFails, fullHistory } of [
     if (writeFails) r.db.db.exec(`CREATE TRIGGER reject_input_notice BEFORE UPDATE OF agent_meta ON messages
       WHEN NEW.agent_meta LIKE '%oversized-input-skipped%' BEGIN SELECT RAISE(ABORT, 'notice fixture write failed'); END;`);
     for (const [clientId, text] of [['original', firstText], ['next', 'second'], ['last', 'third']]) {
-      await r.h.queue.enqueue(id, { clientId, text });
+      await r.h.queue.enqueue(id, { keepQueued: true, clientId, text });
       if (clientId === 'original') await waitFor(() => r.h.maker.getSession(id)?.sent.length === 1);
     }
     const live = r.h.maker.getSession(id);
@@ -15802,7 +15802,7 @@ test('successor updateContent, enqueue, durable remove, and queued steer wait fo
   t.after(offSent);
   await h.queue.enqueue(idSteer, { clientId: 'running', text: 'live turn' });
   await turnStarted.promise;
-  await h.queue.enqueue(idSteer, { clientId: 'row', text: 'original' });
+  await h.queue.enqueue(idSteer, { keepQueued: true, clientId: 'row', text: 'original' });
   await holdNextWrite(idSteer, 'previous-steer');
   const steerPromise = h.queue.steer(idSteer, { clientId: 'row', text: 'previous-steer' }, undefined, { removeFromQueue: true });
   try {

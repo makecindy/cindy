@@ -820,6 +820,23 @@ describe('cross-device send_to_session sender', () => {
     expect(newInvoke).toHaveBeenCalledTimes(2);
   });
 
+  it.each([undefined, 'queue', 'steer'] as const)('encodes delivery %s explicitly on capable receivers', async delivery => {
+    const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      const req = args[0] as { action?: string; delivery?: string; taskActionReceipt?: string };
+      if (req.action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, plainRequestBody: 1, steerDelivery: 1 } };
+      }
+      issued.push(req.taskActionReceipt!);
+      return { ok: true, result: { ok: true, agentKind: 'codex', wakeKind: 'queued',
+        queuedMessageId: `remote-task-action:${req.taskActionReceipt}`, targetTitle: null, targetLastUserSendAt: null } };
+    });
+    const send = createRemoteSessionHandoff({ invoke, captureAccess: () => () => {} });
+    const result = await send({ deviceId: 'mbp', sessionId: 's-active' },
+      { message: 'later', delivery, sender: async () => ({ sessionId: 'me' }) });
+    expect(result).toMatchObject({ ok: true, wakeKind: 'queued' });
+    expect(invoke.mock.calls.at(-1)?.[2][0]).toMatchObject({ delivery: delivery ?? 'steer' });
+  });
+
   it('forwards delivery="steer" when steerDelivery=1 is advertised and degrades safely to queue on older peers', async () => {
     const newInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
       const req = args[0] as { action?: string; delivery?: string; taskActionReceipt?: string };
