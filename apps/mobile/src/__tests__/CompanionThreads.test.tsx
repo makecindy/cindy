@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   invoke: vi.fn(), push: vi.fn(), upsert: vi.fn(), alert: vi.fn(),
-  supported: true, online: true, focused: true, generation: 1, ready: true, profileLoading: false,
+  supported: true, online: true, focused: true, generation: 1, ready: true, profileLoading: false, listSettled: 1, listError: false,
 }));
 vi.mock('react-native', () => ({ Alert: { alert: h.alert }, AppState: { currentState: 'active' }, StyleSheet: { create: (v: unknown) => v }, View: 'div' }));
 vi.mock('expo-router', () => ({ useIsFocused: () => h.focused, useRouter: () => ({ push: h.push }) }));
@@ -25,7 +25,7 @@ vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: (
   queryValues.calls.push({ device, channel, args });
   queryValues.options.set(channel, options);
   if (channel === 'local-db:messages:around-client-id') return { value: queryValues.rootMessages, online: h.online };
-  if (channel !== 'local-db:bots:get') return { value: queryValues.topics, online: h.online };
+  if (channel !== 'local-db:bots:get') return { value: queryValues.topics, online: h.online, error: h.listError, settledRevision: h.listSettled };
   if (h.profileLoading) return { value: null, online: h.online };
   if (!queryValues.profiles.has(h.supported)) queryValues.profiles.set(h.supported, { dmThreadsSupported: h.supported, canonicalSessionId: 'main' });
   return { value: queryValues.profiles.get(h.supported), online: h.online };
@@ -47,7 +47,7 @@ function Probe() {
 const message = { source: { id: 'db-root', clientId: 'root' }, body: 'Plan the launch' } as NormalizedRemoteMessage;
 async function render() { await act(async () => root.render(createElement(Probe))); }
 beforeEach(() => {
-  vi.clearAllMocks(); h.supported = true; h.online = true; h.focused = true; h.generation = 1; h.ready = true; h.profileLoading = false;
+  vi.clearAllMocks(); h.supported = true; h.online = true; h.focused = true; h.generation = 1; h.ready = true; h.profileLoading = false; h.listSettled = 1; h.listError = false;
   queryValues.calls = []; queryValues.rootMessages = [];
   root = createRoot(document.createElement('div'));
 });
@@ -106,6 +106,23 @@ it('lists the topics it already knows while the companion profile loads, without
   h.profileLoading = false; h.supported = false;
   await render();
   expect(result).toBeUndefined();
+});
+
+it('waits for this connection to confirm a remembered topic before opening it, and still starts new topics', async () => {
+  h.listSettled = 0;
+  h.invoke.mockResolvedValue({ ok: false });
+  await render();
+  await act(async () => result!.open(message));
+  h.listSettled = 1; h.listError = true;
+  await render();
+  await act(async () => result!.open(message));
+  expect(h.invoke).not.toHaveBeenCalled();
+  await act(async () => result!.open({ ...message, source: { ...message.source, clientId: 'other' } }));
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  h.listSettled = 2; h.listError = false;
+  await render();
+  await act(async () => result!.open(message));
+  expect(h.invoke).toHaveBeenCalledTimes(2);
 });
 
 it('shows a retryable error without navigating when the host rejects the root', async () => {

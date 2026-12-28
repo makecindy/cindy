@@ -188,9 +188,9 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     expect(latest.value).toBeNull();
   });
 
-  it('writes a refreshed list to disk only when it changed', async () => {
-    const written = vi.spyOn(historyDisk, 'writeConversationDisk');
-    h.invoke.mockResolvedValueOnce([{ id: 'a' }]).mockResolvedValueOnce([{ id: 'a' }]).mockResolvedValueOnce([{ id: 'b' }]);
+  it('writes a refreshed list to disk only when it changed or the saved copy is gone', async () => {
+    const written = vi.spyOn(historyDisk, 'writeConversationDiskWithResidency');
+    h.invoke.mockResolvedValueOnce([{ id: 'a' }]).mockResolvedValueOnce([{ id: 'a' }]).mockResolvedValue([{ id: 'b' }]);
     let latest!: ReturnType<typeof useRemoteCompanionQuery<{ id: string }[]>>;
     function Probe() {
       latest = useRemoteCompanionQuery<{ id: string }[]>('pc-1', 'local-db:bots:dm-thread:list', [{ botId: 'bot-1' }],
@@ -199,12 +199,23 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     }
     await act(async () => root.render(createElement(Probe)));
     expect(written).toHaveBeenCalledTimes(1);
+    await act(async () => { await written.mock.results[0]!.value; });
     await act(async () => { latest.refresh(); });
     expect(h.invoke).toHaveBeenCalledTimes(2);
     expect(written).toHaveBeenCalledTimes(1);
     await act(async () => { latest.refresh(); });
     expect(written).toHaveBeenCalledTimes(2);
     expect(latest.value).toEqual([{ id: 'b' }]);
+    await written.mock.results[1]!.value;
+    await historyDisk.clearHistoryDisk('pc-1');
+    await act(async () => { latest.refresh(); });
+    expect(written).toHaveBeenCalledTimes(3);
+    written.mockResolvedValueOnce(null);
+    await act(async () => { await written.mock.results[2]!.value; });
+    await historyDisk.clearHistoryDisk('pc-1');
+    await act(async () => { latest.refresh(); });
+    await act(async () => { latest.refresh(); });
+    expect(written).toHaveBeenCalledTimes(5);
     written.mockRestore();
   });
 

@@ -21,16 +21,17 @@ const ENTERING_EXPIRES_MS = 1000;
 export interface CompanionSilentTurnsControl {
   gate: SilentTurnGate;
   held: boolean;
-  release(): void;
+  setRevealed(revealed: boolean): void;
+  release(beforeFolding?: () => void): void;
 }
 
-export function useCompanionSilentTurns({ items, hiddenTurnStarts, enabled, scope, onScreen, current, accountGeneration, deviceId }: {
+export function useCompanionSilentTurns({ items, hiddenTurnStarts, enabled, scope, onScreen, detached, accountGeneration, deviceId }: {
   items: readonly MobileMessageRenderItem[];
   hiddenTurnStarts: ReadonlySet<string>;
   enabled: boolean;
   scope: string;
   onScreen: boolean;
-  current: false | (() => boolean);
+  detached: boolean;
   accountGeneration: number;
   deviceId?: string;
 }): { items: readonly MobileMessageRenderItem[]; control: CompanionSilentTurnsControl | undefined;
@@ -44,6 +45,7 @@ export function useCompanionSilentTurns({ items, hiddenTurnStarts, enabled, scop
   }), [scope]);
   const gate = useMemo(createSilentTurnGate, [scope]);
   const leftAsOpened = useMemo(() => new Set<string>(), [scope]);
+  const revealedRef = useRef(false);
   const [releases, setReleases] = useState(0);
   const committedRef = useRef(NO_ITEMS);
   const projection = useMemo((): CompanionSilentTurnProjection | null => {
@@ -52,16 +54,24 @@ export function useCompanionSilentTurns({ items, hiddenTurnStarts, enabled, scop
     return { ...next, items: reuseSilentTurns(committedRef.current, next.items) };
   }, [enabled, items, hiddenTurnStarts, topics, gate, releases]);
   const heldRef = useRef(NO_TURNS);
+  const projectionRef = useRef(projection);
+  projectionRef.current = projection;
+  const noteShown = useCallback(() => {
+    const shown = projectionRef.current;
+    if (!shown || !onScreen || detached || !revealedRef.current) return;
+    for (const turnId of shown.shownFinishedTurnIds) if (!gate.keepOpen(turnId)) leftAsOpened.add(turnId);
+    gate.noteShown(shown.shownTurnIds);
+  }, [onScreen, detached, gate, leftAsOpened]);
   useLayoutEffect(() => {
     committedRef.current = projection?.items ?? NO_ITEMS;
     heldRef.current = projection?.heldTurns ?? NO_TURNS;
-    if (!projection || !onScreen || !current || !current()) return;
-    for (const turnId of projection.shownFinishedTurnIds) if (!gate.keepOpen(turnId)) leftAsOpened.add(turnId);
-    gate.noteShown(projection.shownTurnIds);
-  }, [projection, onScreen, current, gate, leftAsOpened]);
+    noteShown();
+  }, [projection, noteShown]);
+  const setRevealed = useCallback((revealed: boolean) => {
+    revealedRef.current = revealed;
+    noteShown();
+  }, [noteShown]);
 
-  const projectionRef = useRef(projection);
-  projectionRef.current = projection;
   useEffect(() => {
     if (onScreen) return;
     const held = new Set(heldRef.current.filter(turn => !leftAsOpened.has(turn.turnId)
@@ -80,11 +90,12 @@ export function useCompanionSilentTurns({ items, hiddenTurnStarts, enabled, scop
       timers.clear();
     };
   }, []);
-  const release = useCallback(() => {
+  const release = useCallback((beforeFolding?: () => void) => {
     const ready = heldRef.current
       .filter(turn => !leftAsOpened.has(turn.turnId) && !silentTurnWasOpened(turn, accountGeneration, deviceId))
       .map(turn => turn.turnId);
     if (!ready.length) return;
+    beforeFolding?.();
     gate.release(ready, true);
     setReleases(count => count + 1);
     const timer = setTimeout(() => {
@@ -94,7 +105,8 @@ export function useCompanionSilentTurns({ items, hiddenTurnStarts, enabled, scop
     expiryTimers.current.add(timer);
   }, [accountGeneration, deviceId, gate, leftAsOpened]);
 
-  const held = Boolean(projection?.heldTurns.length);
-  const control = useMemo(() => enabled ? { gate, held, release } : undefined, [enabled, gate, held, release]);
+  const waiting = projection?.heldTurns.flatMap(turn => leftAsOpened.has(turn.turnId) ? [] : [turn.turnId]).join() ?? '';
+  const control = useMemo(() => enabled ? { gate, held: waiting !== '', setRevealed, release } : undefined,
+    [enabled, gate, waiting, setRevealed, release]);
   return { items: projection?.items ?? items, control, noteTopics };
 }

@@ -992,9 +992,8 @@ describe('silent collaboration turns in a companion chat', () => {
   };
   const rows = (messages: RemoteMessage[]) => companionProcessItems(buildMobileMessageRenderItems(messages, {}), false);
   function SilentTurnsChat({ messages, ...props }: Record<string, unknown> & { messages: RemoteMessage[] }) {
-    const [current] = useState(() => () => true);
     const { items, control } = useCompanionSilentTurns({ items: rows(messages), hiddenTurnStarts: NO_STARTS, enabled: true,
-      scope: 'companion-dm', onScreen: true, current, accountGeneration: 1, deviceId: 'desk' });
+      scope: 'companion-dm', onScreen: true, detached: false, accountGeneration: 1, deviceId: 'desk' });
     return <MessageRenderer {...(props as any)} items={items} silentTurns={control} />;
   }
   const openChat = (messages: RemoteMessage[], props: Record<string, unknown> = {}) =>
@@ -1016,6 +1015,7 @@ describe('silent collaboration turns in a companion chat', () => {
 
   it('folds a turn that was read open only after the reader is back at the latest message and has let go', () => {
     const r = openChat(withTurn('m13', false));
+    act(() => { for (const end of sim.animationEnds.splice(0)) end(); });
     expect(rowKeys()).toContain(key('m13'));
     drag(r, [-600]);
     r.rerender({ messages: withTurn('m13', true) });

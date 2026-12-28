@@ -4815,6 +4815,8 @@ export function MessageRenderer(incomingProps: {
     focusTarget: silentTurnFocusRef.current,
     followOpening: followDisclosureOpening,
   }), [silentTurnGate, companionContinuationKeys, focusedItemKey, focusRunKey, followDisclosureOpening]);
+  const setSilentTurnsRevealed = silentTurns?.setRevealed;
+  useLayoutEffect(() => { setSilentTurnsRevealed?.(listRevealed); }, [setSilentTurnsRevealed, listRevealed]);
   const holdListSizeRef = useRef<(() => void) | null>(null);
   const silentTurnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const queueSilentTurnRelease = useCallback(() => {
@@ -4827,8 +4829,7 @@ export function MessageRenderer(incomingProps: {
         || !nearBottomRef.current || anchoredTurnTopKeyRef.current || isUserControllingScroll()
         || processViewport.inspecting.current || inlineEditorCountRef.current || focusedItemKeyRef.current
         || readingOlderRef.current || readingPositionActiveRef.current?.() === false) return;
-      holdListSizeRef.current?.();
-      silentTurns.release();
+      silentTurns.release(() => holdListSizeRef.current?.());
     }, SILENT_TURN_RELEASE_DELAY_MS);
   }, [silentTurns, isUserControllingScroll, processViewport.inspecting]);
   useEffect(() => {

@@ -7521,7 +7521,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }),
     scope: JSON.stringify([auth.accountGeneration, deviceId, sessionId]),
     onScreen: appStateActive && pluginScreenFocused,
-    current: !detachedReading && readingTailFresh,
+    detached: detachedReading,
     accountGeneration: auth.accountGeneration,
     deviceId,
   });

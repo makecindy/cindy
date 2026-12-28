@@ -37,9 +37,11 @@ function Probe(props: Input) {
   result = useCompanionSilentTurns(props);
   return null;
 }
+let revealed: boolean;
 const render = (patch: Partial<Input>) => {
   input = { ...input, ...patch };
   act(() => root.render(<Probe {...input} />));
+  act(() => result.control?.setRevealed(revealed));
 };
 const folded = () => result.items.flatMap((item: MobileMessageRenderItem) =>
   item.type === 'silent_turns' ? [item.turns.map(entry => entry.turnId)] : []);
@@ -47,8 +49,9 @@ const folded = () => result.items.flatMap((item: MobileMessageRenderItem) =>
 beforeEach(() => {
   vi.useFakeTimers();
   memory.reset();
+  revealed = true;
   root = createRoot(document.createElement('div'));
-  input = { items: [], hiddenTurnStarts: NO_STARTS, enabled: true, scope: 'companion', onScreen: true, current: () => true,
+  input = { items: [], hiddenTurnStarts: NO_STARTS, enabled: true, scope: 'companion', onScreen: true, detached: false,
     accountGeneration: 1, deviceId: 'mac' };
 });
 afterEach(() => {
@@ -120,8 +123,9 @@ describe('a turn that finishes in the background', () => {
     expect(result.control!.gate.isEntering('one')).toBe(false);
   });
 
-  it('folds at once when the screen was covered and never showed it', () => {
-    render({ items: items(['one', false]), current: () => false });
+  it('folds at once when the list was still covered and never showed it', () => {
+    revealed = false;
+    render({ items: items(['one', false]) });
     render({ items: items(['one', true]) });
     expect(folded()).toEqual([['one']]);
   });
@@ -161,6 +165,33 @@ it('leaves a finished turn as it was first shown when the topics arrive later, a
   render({ onScreen: true });
   expect(folded()).toEqual([['person']]);
   expect(result.control!.gate.isEntering('person')).toBe(false);
+});
+
+it('folds a turn at once when the topics arrive before the list is uncovered', () => {
+  revealed = false;
+  render({ items: topicHandoff() });
+  act(() => result.noteTopics(TOPICS));
+  expect(folded()).toEqual([['person']]);
+  revealed = true;
+  render({});
+  expect(folded()).toEqual([['person']]);
+});
+
+it('announces each newly finished turn, but not one that was already open on arrival', () => {
+  const history = topicHandoff();
+  render({ items: [...history, ...items(['one', false])] });
+  act(() => result.noteTopics(TOPICS));
+  expect(result.control!.held).toBe(false);
+  const quiet = result.control;
+  render({ items: [...history, ...items(['one', true])] });
+  expect(result.control!.held).toBe(true);
+  expect(result.control).not.toBe(quiet);
+  const waitingForOne = result.control;
+  render({ items: [...history, ...items(['one', true], ['two', false])] });
+  render({ items: [...history, ...items(['one', true], ['two', true])] });
+  expect(result.control).not.toBe(waitingForOne);
+  act(() => result.control!.release());
+  expect(folded()).toEqual([['one', 'two']]);
 });
 
 it('folds a turn that finished in front of the reader even when its topic is confirmed later', () => {

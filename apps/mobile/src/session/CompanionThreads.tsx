@@ -46,6 +46,15 @@ export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, en
     { enabled: enabled && !!botId && !!sessionId && (supported || profile.value === null), active: active && supported, refreshIntervalMs: 10_000,
       persist: { key: `dm-topics:${sessionId}:${botId}`, validate: isCachedTopicList } });
   const known = supported || (enabled && profile.value === null && query.value !== null);
+  const threads = useMemo(() => new Map((query.value ?? []).map(thread => [thread.rootClientId, thread])), [query.value]);
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
+  const listScope = JSON.stringify([accountGeneration, connectionEpoch, deviceId, botId, sessionId]);
+  const listCheck = useRef({ scope: listScope, settled: 0, confirmed: false });
+  if (listCheck.current.scope !== listScope) listCheck.current = { scope: listScope, settled: query.settledRevision, confirmed: false };
+  if (listCheck.current.settled !== query.settledRevision) {
+    listCheck.current = { scope: listScope, settled: query.settledRevision, confirmed: listCheck.current.confirmed || !query.error };
+  }
   const scope = JSON.stringify([accountGeneration, connectionEpoch, deviceId, botId, sessionId, enabled, controlsReady, query.online, focused, active]);
   const current = useRef(scope); current.current = scope;
   const pending = useRef<string | null>(null);
@@ -54,9 +63,10 @@ export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, en
   useEffect(() => { pending.current = null; setBusyScope(null); return () => { attempt.current += 1; }; }, [scope]);
   const open = useCallback((message: NormalizedRemoteMessage) => {
     if (!supported || !controlsReady || !focused || !active || !query.online || pending.current === scope) return;
+    const rootClientId = message.source.clientId || message.source.id;
+    if (!listCheck.current.confirmed && threadsRef.current.has(rootClientId)) return;
     pending.current = scope; setBusyScope(scope);
     const request = ++attempt.current;
-    const rootClientId = message.source.clientId || message.source.id;
     const valid = () => current.current === scope && attempt.current === request && AppState.currentState === 'active';
     void (async () => {
       try {
@@ -78,7 +88,6 @@ export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, en
       }
     })();
   }, [active, botId, controlsReady, deviceId, deviceName, focused, invoke, query.online, router, scope, sessionId, supported, t]);
-  const threads = useMemo(() => new Map((query.value ?? []).map(thread => [thread.rootClientId, thread])), [query.value]);
   const openRef = useRef(open);
   openRef.current = open;
   const stableOpen = useCallback((message: NormalizedRemoteMessage) => openRef.current(message), []);
