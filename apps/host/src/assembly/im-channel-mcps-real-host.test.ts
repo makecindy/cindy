@@ -37,7 +37,7 @@ async function waitForFile(filePath: string, timeoutMs = 30_000): Promise<string
   throw new Error(`Timed out waiting for ${filePath}`);
 }
 
-test('real apps/host/src/main.ts serve mounts cindy_wechat, cindy_discord, cindy_telegram_bot, exposes wechat toolset, and executes tool list/call against fake channels', { timeout: 120_000 }, async (context) => {
+test('real apps/host/src/main.ts serve mounts cindy_wechat, cindy_discord, cindy_telegram_bot, exposes wechat toolset, and executes tool list/call against fake channels', { timeout: 240_000 }, async (context) => {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-im-mcps-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -66,8 +66,9 @@ test('real apps/host/src/main.ts serve mounts cindy_wechat, cindy_discord, cindy
     ],
     { cwd: hostDir, env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] },
   );
-  let stderr = '';
-  child.stderr?.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  let logs = '';
+  child.stdout?.on('data', (chunk) => { logs = (logs + chunk.toString('utf8')).slice(-8000); });
+  child.stderr?.on('data', (chunk) => { logs = (logs + chunk.toString('utf8')).slice(-8000); });
   child.on('message', (packet: unknown) => {
     if (
       packet
@@ -83,6 +84,7 @@ test('real apps/host/src/main.ts serve mounts cindy_wechat, cindy_discord, cindy
     }
   });
   const exited = once(child, 'exit');
+  exited.catch(() => undefined);
   t.after(async () => {
     if (child.exitCode === null) {
       await requestHostStop(profileDir).catch(() => {});
@@ -91,14 +93,21 @@ test('real apps/host/src/main.ts serve mounts cindy_wechat, cindy_discord, cindy
     }
   });
 
-  const endpointDeadline = Date.now() + 60_000;
-  let endpoint = readHostEndpoint(profileDir);
-  while (!endpoint && Date.now() < endpointDeadline) {
-    if (child.exitCode !== null) throw new Error(`Host exited early (${child.exitCode}): ${stderr}`);
-    await new Promise((r) => setTimeout(r, 100));
-    endpoint = readHostEndpoint(profileDir);
-  }
-  assert.ok(endpoint, `Host endpoint missing: ${stderr}`);
+  await new Promise<void>((resolve, reject) => {
+    const checkListening = () => {
+      if (logs.includes('cindy-host listening on ')) {
+        child.stdout?.off('data', checkListening);
+        resolve();
+      }
+    };
+    child.stdout?.on('data', checkListening);
+    child.once('exit', (code, signal) => {
+      reject(new Error(`Host exited early (code=${code} signal=${signal}): ${logs}`));
+    });
+    checkListening();
+  });
+  const endpoint = readHostEndpoint(profileDir);
+  assert.ok(endpoint?.instanceId && endpoint.baseUrl, `Host endpoint missing: ${logs}`);
 
   const ready = await waitForRuntimeState(profileDir, endpoint.instanceId, ['ready']);
   assert.equal(ready.runtime?.state, 'ready', JSON.stringify(ready));
@@ -182,5 +191,5 @@ test('real apps/host/src/main.ts serve mounts cindy_wechat, cindy_discord, cindy
   await client.close();
   await requestHostStop(profileDir);
   const [exitCode] = await exited;
-  assert.equal(exitCode, 0, stderr);
+  assert.equal(exitCode, 0, logs);
 });

@@ -21,6 +21,7 @@ export function resolve(
   if (
     context.parentURL
     && specifier.startsWith('.')
+    && (specifier.includes('gateway') || specifier.includes('runtime'))
     && !context.parentURL.startsWith('cindy:real-host-im-mcp-probe-')
   ) {
     const requested = new URL(specifier, context.parentURL).href;
