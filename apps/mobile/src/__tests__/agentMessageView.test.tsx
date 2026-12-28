@@ -3,7 +3,7 @@ import { act, createElement, useEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ contentHeight: 0, clamp: 110 }));
+const h = vi.hoisted(() => ({ contentHeight: 0, clamp: 110, oneLineWorkerReports: false }));
 
 vi.mock('react-native', async () => {
   const { createElement: el } = await import('react');
@@ -36,11 +36,11 @@ vi.mock('react-native', async () => {
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
 vi.mock('lucide-react-native', () => ({
   ArrowUpRight: () => null, Bot: () => null, ChevronDown: () => null, Crown: () => null, Forward: () => null,
-  TriangleAlert: () => null, Zap: () => null,
+  TriangleAlert: ({ color }: { color: string }) => <span data-testid="warning" data-color={color} />, Zap: () => null,
 }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
-  return { ...tokens, useTheme: () => ({ colors: tokens.lightColors }),
+  return { ...tokens, useTheme: () => ({ colors: tokens.lightColors, oneLineWorkerReports: h.oneLineWorkerReports }),
     useThemedStyles: (make: (colors: typeof tokens.lightColors) => unknown) => make(tokens.lightColors) };
 });
 vi.mock('@/theme/wallpaper', () => ({ useWallpaper: () => ({ selected: null }) }));
@@ -57,6 +57,7 @@ let root: Root;
 let host: HTMLDivElement;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  h.oneLineWorkerReports = false;
   host = document.createElement('div');
   root = createRoot(host);
 });
@@ -83,6 +84,37 @@ describe('AgentMessageView', () => {
     expect(q('message.agentMessage.toggle')).toBeNull();
     expect(q('message.agentMessage.more')).toBeNull();
     expect(q('message.agentMessage.open')).toBeNull();
+  });
+
+  it('opens a short failed report from its sender in one-line mode and keeps Lead messages visible', () => {
+    h.oneLineWorkerReports = true;
+    h.contentHeight = 40;
+    show({ kind: 'worker', role: 'qa', auto: true }, { text: 'Quota exceeded.', autoReport: 'failed' });
+    expect(host.textContent).toBe('qa');
+    expect(q('message.agentMessage.auto.failed')).toBeTruthy();
+    expect(q('warning')?.dataset.color).toBe(lightColors.statusError);
+    expect(q('message.agentMessage.rail')).toBeNull();
+    act(() => q('message.agentMessage.toggle')!.click());
+    expect(host.textContent).toContain('Quota exceeded.');
+    expect(q('message.agentMessage.rail')?.dataset.bg).toBe(lightColors.statusError);
+    act(() => q('message.agentMessage.toggle')!.click());
+    expect(host.textContent).toBe('qa');
+    show({ kind: 'lead' }, { text: 'Go ahead.' });
+    expect(host.textContent).toContain('Go ahead.');
+    expect(q('message.agentMessage.toggle')).toBeNull();
+  });
+
+  it('expands a merged report without the five-line limit', () => {
+    h.oneLineWorkerReports = true;
+    h.contentHeight = 200;
+    show({ kind: 'workers', count: 2 }, { text: 'both reports' });
+    expect(host.textContent).toBe('interaction.collab.sender.workers:2');
+    act(() => q('message.agentMessage.toggle')!.click());
+    expect(host.textContent).toContain('both reports');
+    expect(q('message.agentMessage.body')?.dataset.maxHeight).toBeUndefined();
+    act(() => q('message.agentMessage.toggle')!.click());
+    expect(q('message.agentMessage.more')).toBeNull();
+    expect(q('message.agentMessage.body.folded')).toBeNull();
   });
 
   it('folds a report taller than five lines and expands it from the sender row or the arrow', () => {

@@ -1,20 +1,209 @@
 import { MemberBudgetEditor, parseBudgetPercent, type MemberBudgetDraft } from './MemberBudgetEditor';
 import { isProviderShareMemberBudget } from '../../../shared/providerShareBudget';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { Minus, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { unifiedModelKeyId } from '@cindy/model-providers';
 import { Button } from '@/components/ui/button';
 import { SearchInput } from '@/components/ui/search-input';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ErrorNotice } from '@/components/ui/error-notice';
-import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { SettingsCard, SettingsField, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
+import { cn } from '@/lib/utils';
 import { isProviderManagementOutdated, providerShareManagementCommand } from '../provider-group/providerManagement';
-import type { RemoteModelAccessView, RemoteModelSelection } from '../../../shared/remoteModelAccess';
+import {
+  MAX_SHARE_RESERVE_PERCENT,
+  type RemoteModelAccessView,
+  type RemoteModelSelection,
+} from '../../../shared/remoteModelAccess';
 import { ProviderShareDialog, ProviderShareDialogFooter, ProviderShareDialogTitle } from './ProviderShareDialog';
 
 const key = 'providerShare.modelAccess.';
+const SHARE_RESERVE_PRESETS = [0, 10, 20, 30, 50] as const;
+
+function clampShareReserve(value: number): number {
+  return Math.max(0, Math.min(MAX_SHARE_RESERVE_PERCENT, Math.round(value)));
+}
+
+function ShareReserveRow({
+  value,
+  inherited,
+  disabled,
+  onChange,
+}: {
+  value: number | null;
+  inherited: number;
+  disabled: boolean;
+  onChange(next: number | null): void;
+}) {
+  const { t } = useTranslation();
+  const inputId = useId();
+  const hintId = useId();
+  const effective = value === null ? inherited : value;
+  const [draft, setDraft] = useState(String(effective));
+  const [editing, setEditing] = useState(false);
+  const skipBlurCommit = useRef(false);
+  const dirty = useRef(false);
+
+  useEffect(() => {
+    if (!editing && !disabled) setDraft(String(effective));
+  }, [disabled, effective, editing]);
+
+  const parsed = draft.trim() === '' ? null : /^\d+$/.test(draft.trim()) ? Number(draft.trim()) : Number.NaN;
+  const outOfRange = parsed !== null && (!Number.isFinite(parsed) || parsed < 0 || parsed > MAX_SHARE_RESERVE_PERCENT);
+
+  const commit = (next: number | null) => {
+    const normalized = next === null ? null : clampShareReserve(next);
+    setDraft(String(normalized === null ? inherited : normalized));
+    if (normalized !== value) onChange(normalized);
+  };
+
+  const commitDraft = () => {
+    if (parsed === null || !Number.isFinite(parsed)) {
+      setDraft(String(effective));
+      return;
+    }
+    commit(clampShareReserve(parsed));
+  };
+
+  const hintText = value === null
+    ? (inherited > 0
+        ? t(`${key}shareReserve.hintFollowActive`, { percent: inherited })
+        : t(`${key}shareReserve.hintFollowOff`))
+    : value === 0
+      ? t(`${key}shareReserve.hintOff`)
+      : t(`${key}shareReserve.hintCustom`, { percent: value });
+
+  return (
+    <div className="border-t border-[var(--settings-theme-card-border)]" data-testid="remote-share-reserve-row">
+      <SettingsField
+        title={<label htmlFor={inputId} className="cursor-pointer">{t(`${key}shareReserve.title`)}</label>}
+        hint={<span id={hintId} className="tabular-nums">{hintText}</span>}
+        action={
+          <div
+            className={cn(
+              'inline-flex h-8 shrink-0 items-center overflow-hidden rounded-lg border bg-[var(--settings-input-bg)] transition-colors duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] focus-within:ring-2',
+              outOfRange
+                ? 'border-[var(--error-border)] focus-within:border-[var(--error-fg)] focus-within:ring-[var(--error-fg)]'
+                : 'border-[var(--settings-input-border)] focus-within:border-[var(--text-tertiary-stone)] focus-within:ring-[var(--focus-ring-soft)]',
+            )}
+          >
+            <button
+              type="button"
+              aria-label={t('modelGroups.settings.reservePercent.decrease')}
+              disabled={disabled || effective <= 0}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => { dirty.current = false; setEditing(false); commit(effective - 1); }}
+              className="flex h-full w-7 items-center justify-center border-r border-[var(--border-default)] text-[var(--text-secondary)] outline-none transition-colors enabled:hover:bg-[var(--surface-chip)] enabled:hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              <Minus size={12} aria-hidden />
+            </button>
+            <input
+              id={inputId}
+              type="text"
+              inputMode="numeric"
+              maxLength={3}
+              disabled={disabled}
+              data-testid="remote-share-reserve-input"
+              aria-invalid={outOfRange || undefined}
+              aria-describedby={hintId}
+              value={draft}
+              onFocus={() => { skipBlurCommit.current = false; dirty.current = false; setEditing(true); }}
+              onChange={(event) => { dirty.current = true; setDraft(event.currentTarget.value); }}
+              onBlur={() => {
+                setEditing(false);
+                const wasDirty = dirty.current;
+                dirty.current = false;
+                if (skipBlurCommit.current) {
+                  skipBlurCommit.current = false;
+                  return;
+                }
+                if (!wasDirty) {
+                  setDraft(String(effective));
+                  return;
+                }
+                commitDraft();
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  skipBlurCommit.current = true;
+                  const wasDirty = dirty.current;
+                  dirty.current = false;
+                  setEditing(false);
+                  if (wasDirty) commitDraft();
+                  else setDraft(String(effective));
+                  event.currentTarget.blur();
+                }
+                if (event.key === 'Escape') {
+                  skipBlurCommit.current = true;
+                  dirty.current = false;
+                  setEditing(false);
+                  setDraft(String(effective));
+                  event.currentTarget.blur();
+                }
+              }}
+              className="h-full w-10 bg-transparent pr-0.5 pl-1 text-right text-13 font-medium tabular-nums text-[var(--text-primary)] outline-none disabled:opacity-50"
+            />
+            <span aria-hidden className="pr-2 pl-0.5 text-12 text-[var(--text-secondary)] select-none">%</span>
+            <button
+              type="button"
+              aria-label={t('modelGroups.settings.reservePercent.increase')}
+              disabled={disabled || effective >= MAX_SHARE_RESERVE_PERCENT}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => { dirty.current = false; setEditing(false); commit(effective + 1); }}
+              className="flex h-full w-7 items-center justify-center border-l border-[var(--border-default)] text-[var(--text-secondary)] outline-none transition-colors enabled:hover:bg-[var(--surface-chip)] enabled:hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              <Plus size={12} aria-hidden />
+            </button>
+          </div>
+        }
+      >
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t(`${key}shareReserve.presetsAria`)}>
+          <button
+            type="button"
+            disabled={disabled}
+            aria-pressed={value === null}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => { dirty.current = false; setEditing(false); commit(null); }}
+            className={cn(
+              'h-7 rounded-full border px-2.5 text-12 font-medium tabular-nums transition-colors disabled:opacity-50',
+              value === null
+                ? 'border-[var(--text-primary)] bg-[var(--text-primary)] text-[var(--bg-primary)]'
+                : 'border-[var(--border-default)] bg-[var(--surface-chip)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+            )}
+          >
+            {inherited > 0
+              ? t(`${key}shareReserve.followRoutingValue`, { percent: inherited })
+              : t(`${key}shareReserve.followRouting`)}
+          </button>
+          {SHARE_RESERVE_PRESETS.map((preset) => {
+            const active = value === preset;
+            return (
+              <button
+                key={preset}
+                type="button"
+                disabled={disabled}
+                aria-pressed={active}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => { dirty.current = false; setEditing(false); commit(preset); }}
+                className={cn(
+                  'h-7 rounded-full border px-2.5 text-12 font-medium tabular-nums transition-colors disabled:opacity-50',
+                  active
+                    ? 'border-[var(--text-primary)] bg-[var(--text-primary)] text-[var(--bg-primary)]'
+                    : 'border-[var(--border-default)] bg-[var(--surface-chip)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+                )}
+              >
+                {preset === 0 ? t('modelGroups.settings.reservePercent.presetOff') : `${preset}%`}
+              </button>
+            );
+          })}
+        </div>
+      </SettingsField>
+    </div>
+  );
+}
 
 function modelAccessRows(models: RemoteModelAccessView['availableModels']) {
   const rows = new Map<string, { id: string; name: string; ids: string[] }>();
@@ -38,22 +227,26 @@ export function RemoteModelAccessSection({ providerId, deviceId, poolName }: {
   const [view, setView] = useState<RemoteModelAccessView | null>(null);
   const [viewOwner, setViewOwner] = useState(owner);
   const [error, setError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [reserveSaving, setReserveSaving] = useState(false);
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
+  const reserveSeq = useRef(0);
   useEffect(() => {
     let active = true;
     let sequence = 0;
     setView(null);
+    setSaveError(null);
     const load = async () => {
       const request = ++sequence;
       try {
         const next = await providerShareManagementCommand({ action: 'get-model-access', providerId }, deviceId);
         if (!active || request !== sequence || !isDataOwnerGenerationCurrent(owner)) return;
-        if (next?.version !== 1) { setError(key + 'needsUpdate'); return; }
-        setView(next); setViewOwner(owner); setError(null);
+        if (next?.version !== 1) { setError(key + 'needsUpdate'); setSaveError(null); return; }
+        setView(next); setViewOwner(owner); setError(null); setSaveError(null);
       } catch (reason) {
         if (active && request === sequence && isDataOwnerGenerationCurrent(owner)) {
-          setView(null); setError(key + (isProviderManagementOutdated(reason) ? 'needsUpdate' : 'loadFailed'));
+          setView(null); setError(key + (isProviderManagementOutdated(reason) ? 'needsUpdate' : 'loadFailed')); setSaveError(null);
         }
       }
     };
@@ -65,6 +258,36 @@ export function RemoteModelAccessSection({ providerId, deviceId, poolName }: {
   const selectedIds = new Set(currentView?.models);
   const excludesModels = !deviceId && poolName === undefined && !error && currentView?.models != null
     && currentView.availableModels.some(({ id }) => !selectedIds.has(id));
+  const saveShareReserve = async (nextReserve: number | null) => {
+    if (!currentView || reserveSaving) return;
+    const request = ++reserveSeq.current;
+    setReserveSaving(true);
+    setSaveError(null);
+    try {
+      const next = await providerShareManagementCommand({
+        action: 'set-model-access',
+        providerId,
+        models: currentView.models,
+        shareReservePercent: nextReserve,
+      }, deviceId);
+      if (request === reserveSeq.current && isDataOwnerGenerationCurrent(owner)) {
+        if (next?.version !== 1) { setError(key + 'needsUpdate'); setSaveError(null); return; }
+        setView(next); setViewOwner(owner); setError(null); setSaveError(null);
+      }
+    } catch (reason) {
+      if (request === reserveSeq.current && isDataOwnerGenerationCurrent(owner)) {
+        if (isProviderManagementOutdated(reason)) {
+          setError(key + 'needsUpdate');
+          setSaveError(null);
+        } else {
+          setSaveError(key + 'saveFailed');
+        }
+      }
+    } finally {
+      if (request === reserveSeq.current) setReserveSaving(false);
+    }
+  };
+  const visibleError = error ?? saveError;
   return (
     <SettingsSection className="mt-6 shrink-0" testId="remote-model-access" headingLevel={3}
       title={t(key + 'title')} description={poolName !== undefined ? t(key + 'followsPool', { pool: poolName }) : t(key + 'description')}>
@@ -74,8 +297,16 @@ export function RemoteModelAccessSection({ providerId, deviceId, poolName }: {
           hint={excludesModels ? t(key + 'selectionExcludesModels') : undefined}
           trailing={<Button ref={trigger} variant="secondary" size="sm" disabled={!currentView || Boolean(error) || poolName !== undefined} onClick={() => setOpen(true)}>{t(key + 'choose')}</Button>}
         />
+        {currentView?.shareReserveSupported && poolName === undefined && (
+          <ShareReserveRow
+            value={currentView.shareReservePercent ?? null}
+            inherited={currentView.inheritedReservePercent ?? 0}
+            disabled={reserveSaving || Boolean(error)}
+            onChange={(next) => { void saveShareReserve(next); }}
+          />
+        )}
       </SettingsCard>
-      {error && <ErrorNotice role="alert" message={t(error)} />}
+      {visibleError && <ErrorNotice role="alert" message={t(visibleError)} />}
       {open && currentView && <RemoteModelAccessDialog providerId={providerId} deviceId={deviceId} returnFocusTo={trigger.current}
         onClose={() => setOpen(false)} onSaved={(next) => { setView(next); setOpen(false); }} />}
     </SettingsSection>

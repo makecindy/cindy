@@ -270,7 +270,8 @@ test('duration refresh reads CI logs with GitHub CLIs that do and do not know --
   const cwd = mkdtempSync(join(tmpdir(), 'host-durations-gh-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const gh = join(cwd, 'gh');
-  writeFileSync(gh, `#!${process.execPath}
+  writeFileSync(gh, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o755 });
+  writeFileSync(`${gh}.cjs`, `
     const args = process.argv.slice(2);
     const modern = process.env.FAKE_GH_MODERN === '1';
     const allow = args.includes('--allow-escape-sequences');
@@ -295,12 +296,12 @@ test('duration refresh reads CI logs with GitHub CLIs that do and do not know --
       '2026-12-20T03:00:02.0000000Z   duration_ms: 250',
       '2026-12-20T03:00:03.0000000Z # duration_ms 1800',
     ].join('\\n'));
-  `, { mode: 0o755 });
+  `);
   const script = durationsScript;
   for (const modern of ['0', '1']) {
     const out = join(cwd, `ci-${modern}.json`);
     const run = spawnSync(process.execPath, ['--experimental-strip-types', script, 'ci', '7', out, 'owner/repo'], {
-      cwd, encoding: 'utf8', env: { ...env, FAKE_GH_MODERN: modern, PATH: `${cwd}:${env.PATH}` },
+      cwd, encoding: 'utf8', env: { ...env, FAKE_GH_MODERN: modern, PATH: cwd },
     });
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), {

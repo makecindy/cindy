@@ -1313,45 +1313,54 @@ it('keeps a single optimistic message during a 429 cooldown and hands it off to 
   }
 });
 
-it.each(['group', 'direct'] as const)('resumes queued %s texts behind a rejected text after restart without retrying it', async kind => {
-  vi.useFakeTimers();
-  const root = mkdtempSync(path.join(tmpdir(), 'cindy-group-text-'));
-  tempRoots.push(root);
-  const owner = { dataOwnerId: 'account-1', generation: 0 };
-  const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
-  const open = () => createBotGroupOutboxStorage({ currentOwner: () => owner, boundaryPending: () => false,
-    ownerRoot: () => root, retain: async () => async () => {}, release: async () => {} });
-  let main = open();
-  mocks.storage = request => main.access(request);
-  mocks.command = request => main.command(sender, request);
-  mocks.mainSend = (input, execution) => main.send(sender, input, execution, mocks.send);
-  mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
-  mocks.send.mockResolvedValueOnce({ ok: false, errorCode: 'INVALID_PARAMS', message: 'refused' })
-    .mockImplementation(async input => ({ ok: true, messageId: input.clientId }));
-  const conversation = kind === 'direct' ? { conversationKind: kind } : {};
-  await enqueueBotGroupSend(draft({ ...conversation, clientId: 'rejected-text' }));
-  await vi.waitFor(() => expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'failed', retryable: false }));
-  for (const clientId of ['first-text', 'second-text']) {
-    await main.command(sender, { action: 'enqueue', owner, enqueueOperationId: clientId,
-      entry: { ...draft({ ...conversation, clientId }), createdAt: 1, status: 'sending', attachments: [], after: 0 } });
-  }
-  resetBotGroupOutboxForTests();
-  main = open();
-  await main.command(sender, { action: 'snapshot', owner });
-  vi.stubGlobal('window', new EventTarget());
-  const stop = startBotGroupOutbox();
-  try {
-    await enqueueBotGroupSend(draft({ ...conversation, groupId: 'g2', clientId: 'control-text' }));
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(visible('g2', [])).toEqual(['control-text:sent']);
-    expect(visible('g1', [])).toEqual(['rejected-text:failed', 'first-text:sent', 'second-text:sent']);
-    expect(mocks.send.mock.calls.filter(([input]) => input.groupId === 'g1').map(([input]) => input.clientId))
-      .toEqual(['rejected-text', 'first-text', 'second-text']);
-  } finally {
-    stop();
-    vi.unstubAllGlobals();
-  }
-});
+it.each([
+  ['group', 'INVALID_PARAMS'],
+  ['group', 'MENTION_UNAVAILABLE'],
+  ['group', 'QUOTE_UNAVAILABLE'],
+  ['group', 'TOPIC_LOCKED'],
+  ['direct', 'INVALID_PARAMS'],
+] as const)(
+  'resumes queued %s texts behind a %s-rejected text after restart without retrying it',
+  async (kind, errorCode) => {
+    vi.useFakeTimers();
+    const root = mkdtempSync(path.join(tmpdir(), 'cindy-group-text-'));
+    tempRoots.push(root);
+    const owner = { dataOwnerId: 'account-1', generation: 0 };
+    const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+    const open = () => createBotGroupOutboxStorage({ currentOwner: () => owner, boundaryPending: () => false,
+      ownerRoot: () => root, retain: async () => async () => {}, release: async () => {} });
+    let main = open();
+    mocks.storage = request => main.access(request);
+    mocks.command = request => main.command(sender, request);
+    mocks.mainSend = (input, execution) => main.send(sender, input, execution, mocks.send);
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+    mocks.send.mockResolvedValueOnce({ ok: false, errorCode, message: 'refused' })
+      .mockImplementation(async input => ({ ok: true, messageId: input.clientId }));
+    const conversation = kind === 'direct' ? { conversationKind: kind } : {};
+    await enqueueBotGroupSend(draft({ ...conversation, clientId: 'rejected-text' }));
+    await vi.waitFor(() => expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'failed', retryable: false }));
+    for (const clientId of ['first-text', 'second-text']) {
+      await main.command(sender, { action: 'enqueue', owner, enqueueOperationId: clientId,
+        entry: { ...draft({ ...conversation, clientId }), createdAt: 1, status: 'sending', attachments: [], after: 0 } });
+    }
+    resetBotGroupOutboxForTests();
+    main = open();
+    await main.command(sender, { action: 'snapshot', owner });
+    vi.stubGlobal('window', new EventTarget());
+    const stop = startBotGroupOutbox();
+    try {
+      await enqueueBotGroupSend(draft({ ...conversation, groupId: 'g2', clientId: 'control-text' }));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(visible('g2', [])).toEqual(['control-text:sent']);
+      expect(visible('g1', [])).toEqual(['rejected-text:failed', 'first-text:sent', 'second-text:sent']);
+      expect(mocks.send.mock.calls.filter(([input]) => input.groupId === 'g1').map(([input]) => input.clientId))
+        .toEqual(['rejected-text', 'first-text', 'second-text']);
+    } finally {
+      stop();
+      vi.unstubAllGlobals();
+    }
+  },
+);
 
 it.each(['group', 'direct'] as const)('durably restores %s sends and reconciles both receipt pages without deleting pending entries', async kind => {
   vi.useFakeTimers();
@@ -1945,6 +1954,8 @@ describe('messages held behind a definite refusal', () => {
     ['head without a reason', [stored('head', 1, { ...refusal, errorKey: undefined }), stored('next', 2)]],
     ['unknown result', [stored('head', 1, { ...refusal, errorKey: 'newChat.remoteOutbox.deliveryUnconfirmed' }), stored('next', 2)]],
     ['refused plain text that lets others pass', [stored('head', 1, { ...refusal, errorKey: 'bots.groupChat.composer.sendFailed' }), stored('next', 2)]],
+    ['refused plain text with mentionUnavailable that lets others pass', [stored('head', 1, { ...refusal, errorKey: 'bots.groupChat.errors.mentionUnavailable' }), stored('next', 2)]],
+    ['refused plain text with quoteUnavailable that lets others pass', [stored('head', 1, { ...refusal, errorKey: 'bots.groupChat.errors.quoteUnavailable' }), stored('next', 2)]],
     ['sending head', [stored('head', 1), stored('refused', 2, refusal), stored('next', 3)]],
     ['head missing from the queue', [stored('next', 2)]],
     ['head without an ordinal', [stored('head', undefined, refusal), stored('next', 2)]],
