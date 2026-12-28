@@ -2930,7 +2930,7 @@ function selectedThreadIdFromObserver(ctx: ResponseObserverCtx): string {
 }
 
 function logProviderServiceTier(
-  ctx: ResponseObserverCtx, body: Record<string, unknown>, request: NonNullable<ResponseObserverCtx['requestMeta']> | ReturnType<typeof readRequestMeta>,
+  ctx: ResponseObserverCtx, body: Record<string, unknown>, request: ReturnType<typeof readRequestMeta>,
 ): boolean {
   const upstream = readProviderResponseMeta(body);
   const threadId = selectedThreadIdFromObserver(ctx);
@@ -3120,7 +3120,9 @@ function createCodexResponseObserver(): ResponseObserver {
       return null;
     }
 
-    const request = ctx.requestMeta ?? readRequestMeta(ctx.requestBody);
+    const request = ctx.requestMeta
+      ? { model: ctx.requestMeta.model || null, requestServiceTier: ctx.requestMeta.requestServiceTier || null }
+      : readRequestMeta(ctx.requestBody);
     const startedAt = Date.now();
     const utf8Decoder = new StringDecoder('utf8');
     let done = false;

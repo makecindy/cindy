@@ -2436,6 +2436,8 @@ function createTransformSettlement(
   };
 }
 
+let managedProxyCount = 0;
+
 export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   const resolveTarget = ((): (() => UpstreamTarget) => {
     const raw = opts.upstream;
@@ -4376,6 +4378,12 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
   });
 
   const port = await listenOnFetchSafeLoopbackPort(server, host, logger);
+  if (opts.resolveDeltaContext) {
+    managedProxyCount++;
+    server.once('close', () => {
+      if (--managedProxyCount === 0) requestDeltas.clear();
+    });
+  }
   const hostInUrl = host.includes(':') ? `[${host}]` : host;
   const url = `http://${hostInUrl}:${port}`;
 

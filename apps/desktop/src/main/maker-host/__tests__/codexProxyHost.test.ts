@@ -9895,6 +9895,28 @@ describe('codex proxy host', () => {
     expect(line).toMatch(/sessionId\s+:\s+session-1/);
   });
 
+  it('keeps missing diagnostic model and service tier null with extracted metadata', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43210', dispose: async () => {} });
+    await host.ensureCodexProxyReady();
+    try {
+      const observer = mockState.createAnthropicCompatProxy.mock.calls[0][0].responseObserver;
+      const sink = observer({
+        reqId: 7, method: 'POST', url: '/v1/responses', upstreamBase: 'https://fixture.invalid',
+        status: 200, requestHeaders: { 'thread-id': 'fixture' },
+        responseHeaders: { 'content-type': 'application/json' },
+        requestMeta: { model: '' }, requestBody: Buffer.from('{"model":"old","service_tier":"old"'),
+      });
+      sink?.onData?.(Buffer.from('{"id":"fixture"}'));
+      sink?.onEnd?.();
+      const line = String(mockState.logger.info.mock.calls.find(call => String(call[0]).includes('codex provider service tier observed'))?.[0] ?? '');
+      expect(line).toMatch(/^  model +: null$/m);
+      expect(line).toMatch(/^  requestServiceTier +: null$/m);
+    } finally {
+      await host.disposeCodexProxy();
+    }
+  });
+
   it('records xAI rate-limit headers from Codex proxy upstream responses', async () => {
     const host = await freshCodexProxyHost();
     const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');

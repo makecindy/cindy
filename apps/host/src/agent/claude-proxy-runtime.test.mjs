@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { requestDeltas } from '../../../../packages/anthropic-compat-proxy/src/delta-request.ts';
 import fs from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -21,7 +21,8 @@ const TEST_TIMEOUT_MS = 120_000;
 const GATEWAY_KEY = 'fake-gateway-key';
 const CLASSIFIER_PREFIX = 'You are a security monitor for autonomous AI coding agents.';
 
-async function fixture(t, owner) {
+async function fixture(t, owner, negotiate = false) {
+  const versions = new Map();
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-claude-proxy-'));
   t.after(() => fs.rm(profile, { recursive: true, force: true }));
   configureHostOwner({ userDataDir: profile, ownerId: owner });
@@ -30,10 +31,30 @@ async function fixture(t, owner) {
   const requests = [];
   let upgrades = 0;
   const upstream = createServer((req, res) => {
-    let body = '';
-    req.on('data', chunk => { body += chunk; });
+    const chunks = [];
+    req.on('data', chunk => { chunks.push(chunk); });
     req.on('end', () => {
-      requests.push({ url: req.url, headers: req.headers, body });
+      const wire = Buffer.concat(chunks);
+      let full = wire;
+      const session = req.headers['x-delta-session'];
+      if (negotiate && req.headers['x-delta-base']) {
+        const { v, h, t, n, s } = JSON.parse(req.headers['x-delta-base']);
+        const prior = versions.get(v);
+        if (!prior || prior.session !== session) { res.writeHead(409, { 'x-delta-result': 'miss' }).end(); return; }
+        full = Buffer.concat([prior.body.subarray(0, h), wire.subarray(8), prior.body.subarray(prior.body.length - t)]);
+        if (full.length !== n || createHash('sha256').update(full).digest('hex') !== s) {
+          res.writeHead(409, { 'x-delta-result': 'mismatch' }).end();
+          return;
+        }
+        res.setHeader('x-delta-result', 'applied');
+      }
+      if (negotiate && req.headers['x-delta-accept'] === '1') {
+        const version = `1.${Math.floor(Date.now() / 1000) + 600}.${randomBytes(16).toString('base64url')}.${randomBytes(32).toString('base64url')}`;
+        versions.set(version, { session, body: full });
+        res.setHeader('x-delta-version', version);
+      }
+      const body = full.toString('utf8');
+      requests.push({ url: req.url, headers: req.headers, body, wireBytes: wire.length });
       const classifier = body.includes(CLASSIFIER_PREFIX);
       res.writeHead(classifier ? 400 : 200, { 'content-type': 'application/json' });
       res.end(classifier ? '{"type":"error","error":{"type":"invalid_request_error","message":"classifier fixture failure"}}'
@@ -214,6 +235,49 @@ test('closing one host proxy preserves another proxy’s managed delta session',
   assert.equal(resumed.status, 200);
   await resumed.text();
   assert.equal(env.requests.at(-1).headers['x-delta-session'], session);
+});
+
+test('Pi host rebuild starts with a full body while a surviving host still sends a delta', { timeout: TEST_TIMEOUT_MS }, async t => {
+  t = lifoCleanup(t);
+  const env = await fixture(t, 'delta-rebuild-isolation', true);
+  const first = await env.start();
+  const active = await env.start();
+  const input = { model: 'claude-sonnet-4-5', max_tokens: 8, messages: [{ role: 'user', content: randomBytes(800_000).toString('base64') }] };
+  const send = async (runtime, id, token) => {
+    const reply = await post(runtime, { 'x-api-key': GATEWAY_KEY, 'x-cindy-pi-session-id': id, 'x-cindy-pi-session-token': token }, input);
+    assert.equal(reply.status, 200);
+    await reply.text();
+    return env.requests.at(-1);
+  };
+  first.registerPiProxySession('rebuilt-task', 'first-token');
+  active.registerPiProxySession('surviving-task', 'active-token');
+  const old = await send(first, 'rebuilt-task', 'first-token');
+  const surviving = await send(active, 'surviving-task', 'active-token');
+  await first.close();
+  const rebuilt = await env.start();
+  rebuilt.registerPiProxySession('rebuilt-task', 'rebuilt-token');
+  const fresh = await send(rebuilt, 'rebuilt-task', 'rebuilt-token');
+  assert.equal(fresh.wireBytes, old.wireBytes, 'new registration must send the full body');
+  assert.notEqual(fresh.headers['x-delta-session'], old.headers['x-delta-session']);
+  const next = await send(active, 'surviving-task', 'active-token');
+  assert.equal(next.wireBytes, 8);
+  assert.equal(next.headers['x-delta-session'], surviving.headers['x-delta-session']);
+  assert.equal(next.body, surviving.body);
+});
+
+test('the last managed host close drops the process-wide delta cache', { timeout: TEST_TIMEOUT_MS }, async t => {
+  t = lifoCleanup(t);
+  const env = await fixture(t, 'delta-last-host-close', true);
+  const runtime = await env.start();
+  const input = { model: 'claude-sonnet-4-5', max_tokens: 8, messages: [{ role: 'user', content: randomBytes(800_000).toString('base64') }] };
+  env.tasks.set('sdk-last', 'task-last');
+  const response = await post(runtime, { 'x-api-key': GATEWAY_KEY, 'x-claude-code-session-id': 'sdk-last' }, input);
+  assert.equal(response.status, 200);
+  await response.text();
+  assert.equal(env.requests.at(-1).headers['x-delta-accept'], '1');
+  const generation = requestDeltas.selectGateway(env.gatewayEndpoint, GATEWAY_KEY);
+  await runtime.close();
+  assert.equal(requestDeltas.isCurrentGeneration(generation), false);
 });
 
 test('the public provider placeholder is not an inbound credential on the Host', { timeout: TEST_TIMEOUT_MS }, async t => {

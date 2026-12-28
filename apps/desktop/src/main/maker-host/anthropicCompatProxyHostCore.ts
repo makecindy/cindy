@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createInlineImagePreprocessor } from './inlineImagePreprocessor.js';
 import { bindHttpModelRequest, observeClaudeModelResponse } from './model-request-usage.js';
 import { captureClaudeRequestStartedAt, createUsagePricingObserver } from './model-usage-pricing.js';
@@ -188,8 +189,7 @@ const requestSizeProviders = new WeakMap<Readonly<Record<string, string>>, strin
 const claudeRequestDispatchedAt = new WeakMap<Readonly<Record<string, string>>, number>();
 
 let _readGatewayKey: () => string | null = () => null;
-const piDeltaRegistrations = new WeakMap<AbortSignal, number>();
-let piDeltaRegistrationSequence = 0;
+const piDeltaRegistrations = new WeakMap<AbortSignal, string>();
 
 function attachClaudeProviderBridge(route: RoutingDecision, providerId: string, wireModel: string, ctx: RequestTransformCtx, sessionId?: string): RoutingDecision {
   if (route.localHandler) return route;
@@ -1190,7 +1190,7 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
           if ((provider && provider !== 'xd') || (selected && selected !== 'xd')) return null;
           let registrationId = piDeltaRegistrations.get(registration);
           if (registrationId === undefined) {
-            registrationId = ++piDeltaRegistrationSequence;
+            registrationId = randomUUID();
             piDeltaRegistrations.set(registration, registrationId);
           }
           return { gateway, endpoint: gateway, credential, identity: JSON.stringify(['pi', piSession, registrationId]) };
