@@ -135,7 +135,7 @@ import {
   useSyncedComposerDraft,
   type UseSyncedComposerDraftResult,
 } from '@/session/useSyncedComposerDraft';
-import { preserveRecoveredLocalDraft, readSyncedComposerDraft } from '@/session/syncedComposerDraftStore';
+import { isSyncedComposerDraftObserved, preserveRecoveredLocalDraft, readSyncedComposerDraft } from '@/session/syncedComposerDraftStore';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
 import {
   ArrowDown,
@@ -13003,7 +13003,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         return;
       case 'sendToSession': {
         const editingOtherMessage = Boolean(queueEditingRef.current || messageEditingRef.current);
-        const persistOptions = editingOtherMessage ? { persist: false } : undefined;
+        const canSyncDraft = !editingOtherMessage && (!deviceId || isSyncedComposerDraftObserved(deviceId, sessionId));
+        const persistOptions = canSyncDraft ? undefined : { persist: false };
         const merged = mergePathIntoComposerDraft(
           sessionId,
           (target.scope ? null : target.relPath) ?? target.absPath,

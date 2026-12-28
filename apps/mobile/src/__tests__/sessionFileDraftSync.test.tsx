@@ -45,6 +45,7 @@ import {
 import { mergePathIntoComposerDraft } from '@/session/fileBrowserActions';
 import {
   hasSyncedComposerDraft,
+  isSyncedComposerDraftObserved,
   preserveRecoveredLocalDraft,
   readSyncedComposerDraft,
   readSyncedComposerDraftSync,
@@ -331,6 +332,7 @@ async function mountSyncedSession(
     readComposerDraftSync,
     saveComposerDocumentDraft,
     saveComposerDraft,
+    isSyncedComposerDraftObserved,
     preserveRecoveredLocalDraft,
     readSyncedComposerDraft,
     useSyncedComposerDraft,
@@ -993,5 +995,110 @@ describe('session file send draft sync', () => {
     await session.reconnect();
     expect(host.drafts.get(sessionId)?.text).toBe('unsent text without attachment');
     expect(session.inputText()).toBe('unsent text without attachment');
+  });
+
+  it('keeps the observation guard when sending a chat file chip on an evicted task reopened offline', async () => {
+    const sessionId = 'evicted-offline-chat-chip-send';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    host.seedDesktopDraft(sessionId, 'desktop important draft');
+
+    const visited = await mountSyncedSession(sessionId, host);
+    expect(visited.inputText()).toBe('desktop important draft');
+    await flushComposerDraftWrites(sessionId);
+    act(() => root?.unmount());
+    root = undefined;
+
+    for (let i = 0; i < 65; i += 1) {
+      const otherId = `evict-chip-other-${i}`;
+      const otherDoc = textComposerDocument(`other draft ${i}`);
+      saveComposerDocumentDraft(otherId, otherDoc);
+      saveComposerDraft(otherId, `other draft ${i}`);
+      await flushComposerDraftWrites(otherId);
+    }
+    expect(readComposerDraftSync(sessionId)).toBeNull();
+
+    host.calls.length = 0;
+    const firstMerged = mergePathIntoComposerDraft(sessionId, 'src/a.ts', 'file', deviceId);
+    expect(firstMerged).toBe('@src/a.ts ');
+
+    const offlineSession = await mountSyncedSession(
+      sessionId,
+      host,
+      { draft: firstMerged, focusComposerRequestKey: 'offline-before-chip' },
+      false,
+    );
+    expect(offlineSession.inputText()).toBe('@src/a.ts ');
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+
+    await offlineSession.longPressChatFile('src/b.ts');
+    expect(offlineSession.inputText()).toBe('@src/a.ts @src/b.ts ');
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.text).toBe('desktop important draft');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.dirtyText).toBeUndefined();
+
+    await offlineSession.reconnect();
+    expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([]);
+    expect(host.drafts.get(sessionId)?.text).toBe('desktop important draft');
+    expect(offlineSession.inputText()).toBe('desktop important draft');
+  });
+
+  it('reloads evicted synchronized attachments from disk instead of overwriting them when sending a file', async () => {
+    const sessionId = 'evicted-synced-cache-keeps-attachments';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    const attachment: ComposerDraftAttachment = {
+      id: 'att-disk-1',
+      name: 'diagram.png',
+      ext: '.png',
+      size: 4096,
+      category: 'image',
+      mimeType: 'image/png',
+      stagedPath: '/tmp/diagram.png',
+      addedAt: 1000,
+    };
+    host.seedDesktopDraft(sessionId, '帮我看看', [attachment]);
+
+    const visited = await mountSyncedSession(sessionId, host);
+    expect(visited.inputText()).toBe('帮我看看');
+    expect(visited.current().attachments).toHaveLength(1);
+    await flushComposerDraftWrites(sessionId);
+    await settleAsync(300);
+    act(() => root?.unmount());
+    root = undefined;
+
+    for (let i = 0; i < 129; i += 1) {
+      writeSyncedComposerDraft(deviceId, `synced-evict-${i}`, {
+        deviceId,
+        sessionKey: `synced-evict-${i}`,
+        text: `dirty-${i}`,
+        attachments: [],
+        revision: 1,
+        updatedAt: 2000 + i,
+        dirtyText: true,
+      }, { immediate: true });
+    }
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(true);
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)).toBeUndefined();
+    expect(readComposerDraftSync(sessionId)).toBe('帮我看看');
+
+    const merged = mergePathIntoComposerDraft(sessionId, 'src/a.ts', 'file', deviceId);
+    expect(merged).toBe('帮我看看 @src/a.ts ');
+
+    const reopenedOffline = await mountSyncedSession(
+      sessionId,
+      host,
+      { draft: merged, focusComposerRequestKey: 'offline-after-synced-evict' },
+      false,
+    );
+    await settleAsync();
+
+    expect(reopenedOffline.inputText()).toBe('帮我看看 @src/a.ts ');
+    expect(reopenedOffline.current().attachments.map((item) => item.id)).toEqual(['att-disk-1']);
+    expect(await readSyncedComposerDraft(deviceId, sessionId)).toMatchObject({
+      text: '帮我看看 @src/a.ts ',
+      dirtyText: true,
+      attachments: [attachment],
+    });
   });
 });

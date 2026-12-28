@@ -32,6 +32,9 @@ const MAX_MUTATION_EPOCH_ENTRIES = 256;
 
 const memoryCache = new Map<string, SyncedComposerDraftCacheEntry>();
 const observedRevisions = new Map<string, number>();
+const evictedKeys = new Set<string>();
+const pendingEvictedTextEdits = new Map<string, { text: string; updatedAt: number; observedRevision: number }>();
+const pendingDiskMerges = new Map<string, Promise<void>>();
 const presenceByOwnerSession = new Map<string, Set<string>>();
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const entryMutationEpochs = new Map<string, number>();
@@ -54,6 +57,7 @@ function trimMemoryCache(protectedKey?: string): void {
       continue;
     }
     memoryCache.delete(key);
+    if (observedRevisions.has(key)) evictedKeys.add(key);
   }
 }
 
@@ -61,7 +65,7 @@ function trimMutationEpochs(protectedKey?: string): void {
   if (entryMutationEpochs.size <= MAX_MUTATION_EPOCH_ENTRIES) return;
   for (const key of [...entryMutationEpochs.keys()]) {
     if (entryMutationEpochs.size <= MAX_MUTATION_EPOCH_ENTRIES) break;
-    if (key === protectedKey || persistTimers.has(key) || memoryCache.has(key)) continue;
+    if (key === protectedKey || persistTimers.has(key) || memoryCache.has(key) || pendingDiskMerges.has(key)) continue;
     entryMutationEpochs.delete(key);
     mutationEpochFloor = ++mutationCounter;
   }
@@ -256,6 +260,9 @@ subscribeMobileAuthOwnerSafe(() => {
   persistTimers.clear();
   memoryCache.clear();
   observedRevisions.clear();
+  evictedKeys.clear();
+  pendingEvictedTextEdits.clear();
+  pendingDiskMerges.clear();
   presenceByOwnerSession.clear();
   entryMutationEpochs.clear();
   storeResetEpoch += 1;
@@ -277,6 +284,14 @@ export async function readSyncedComposerDraft(
   const accountKey = currentAccountKey();
   if (!accountKey || !deviceId || !sessionKey) return undefined;
   const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
+  const resetEpochAtStart = storeResetEpoch;
+  const pendingMerge = pendingDiskMerges.get(cKey);
+  if (pendingMerge) {
+    await pendingMerge;
+    if (currentAccountKey() !== accountKey || storeResetEpoch !== resetEpochAtStart) {
+      return undefined;
+    }
+  }
   const cached = memoryCache.get(cKey);
   if (cached) return cached;
   const resetEpochAtRead = storeResetEpoch;
@@ -292,6 +307,7 @@ export async function readSyncedComposerDraft(
     }
     const parsed = parseStoredEntry(raw);
     if (!parsed) return undefined;
+    evictedKeys.delete(cKey);
     memoryCache.delete(cKey);
     memoryCache.set(cKey, parsed);
     trimMemoryCache(cKey);
@@ -311,6 +327,8 @@ export function writeSyncedComposerDraft(
   const accountKey = currentAccountKey();
   if (!accountKey || !deviceId || !sessionKey) return;
   const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
+  evictedKeys.delete(cKey);
+  pendingEvictedTextEdits.delete(cKey);
   entryMutationEpochs.delete(cKey);
   entryMutationEpochs.set(cKey, ++mutationCounter);
   trimMutationEpochs(cKey);
@@ -380,6 +398,7 @@ export function markSyncedComposerDraftObserved(
     const oldest = observedRevisions.keys().next().value;
     if (oldest === undefined) break;
     observedRevisions.delete(oldest);
+    evictedKeys.delete(oldest);
   }
 }
 
@@ -398,7 +417,10 @@ export function forgetObservedSyncedComposerDraft(
 ): void {
   const accountKey = currentAccountKey();
   if (!accountKey || !deviceId || !sessionKey) return;
-  observedRevisions.delete(makeCacheKey(accountKey, deviceId, sessionKey));
+  const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
+  observedRevisions.delete(cKey);
+  evictedKeys.delete(cKey);
+  pendingEvictedTextEdits.delete(cKey);
 }
 
 export function recordPendingLocalDraftText(
@@ -409,9 +431,62 @@ export function recordPendingLocalDraftText(
   if (!deviceId || !sessionKey) return;
   const accountKey = currentAccountKey();
   if (!accountKey) return;
-  const observedRevision = observedRevisions.get(makeCacheKey(accountKey, deviceId, sessionKey));
+  const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
+  const observedRevision = observedRevisions.get(cKey);
   if (observedRevision === undefined) return;
   const prev = readSyncedComposerDraftSync(deviceId, sessionKey);
+  if (!prev && evictedKeys.has(cKey)) {
+    const previousPending = pendingEvictedTextEdits.get(cKey);
+    pendingEvictedTextEdits.set(cKey, {
+      text,
+      updatedAt: Math.max(Date.now(), (previousPending?.updatedAt ?? 0) + 1),
+      observedRevision: Math.max(observedRevision, previousPending?.observedRevision ?? 0),
+    });
+    if (pendingDiskMerges.has(cKey)) return;
+    const resetEpochAtStart = storeResetEpoch;
+    const entryEpochAtStart = readEntryMutationEpoch(cKey);
+    const mergePromise = (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(makeStorageKey(accountKey, deviceId, sessionKey));
+        if (
+          currentAccountKey() !== accountKey ||
+          storeResetEpoch !== resetEpochAtStart ||
+          readEntryMutationEpoch(cKey) !== entryEpochAtStart
+        ) {
+          return;
+        }
+        const latest = pendingEvictedTextEdits.get(cKey);
+        if (!latest) return;
+        const stored = parseStoredEntry(raw);
+        writeSyncedComposerDraft(
+          deviceId,
+          sessionKey,
+          {
+            deviceId,
+            sessionKey,
+            text: latest.text,
+            attachments: stored?.attachments ?? [],
+            revision: Math.max(stored?.revision ?? 0, latest.observedRevision),
+            updatedAt: Math.max(latest.updatedAt, (stored?.updatedAt ?? 0) + 1),
+            dirtyText: true,
+            ...(stored?.pendingClear ? { pendingClear: stored.pendingClear } : {}),
+            ...(stored?.pendingRemovedAttachmentIds?.length
+              ? { pendingRemovedAttachmentIds: stored.pendingRemovedAttachmentIds }
+              : {}),
+          },
+          { immediate: true },
+        );
+      } catch {
+      } finally {
+        if (pendingDiskMerges.get(cKey) === mergePromise) {
+          pendingDiskMerges.delete(cKey);
+        }
+        pendingEvictedTextEdits.delete(cKey);
+      }
+    })();
+    pendingDiskMerges.set(cKey, mergePromise);
+    return;
+  }
   writeSyncedComposerDraft(
     deviceId,
     sessionKey,
@@ -564,6 +639,9 @@ export function resetSyncedComposerDraftStoreForTest(): void {
   persistTimers.clear();
   memoryCache.clear();
   observedRevisions.clear();
+  evictedKeys.clear();
+  pendingEvictedTextEdits.clear();
+  pendingDiskMerges.clear();
   presenceByOwnerSession.clear();
   entryMutationEpochs.clear();
   storeResetEpoch += 1;
