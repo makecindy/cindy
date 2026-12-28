@@ -444,7 +444,6 @@ import {
   getRsbNativePopupOwnerWebContents,
   hasActiveRsbNativePopupSurfaces,
   registerRsbNativePopupSurfaceIpc,
-  withRsbNativePopupFeedbackSuspended,
 } from './rsb-browser-bridge/native-popup-surfaces.js';
 import { disposeAndroidAdb } from './mcp-integrations/android.js';
 import { shutdownCodexEnvironment } from './mcp-integrations/codexEnvironment.desktop.js';
@@ -4755,7 +4754,6 @@ registerRsbBrowserBridgeIpc({
   registry: rsbBrowserRegistry,
   getHostWebContents: () => rsbWindowController.getHostWebContents(),
   getNativePopupOwnerWebContents: getRsbNativePopupOwnerWebContents,
-  withNativePopupFeedbackSuspended: withRsbNativePopupFeedbackSuspended,
   logger: createLogger('rsb-browser-bridge-bootstrap'),
 });
 setRsbPopupOpenerResolver((webContentsId) => {

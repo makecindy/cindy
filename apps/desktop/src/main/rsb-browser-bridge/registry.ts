@@ -320,10 +320,39 @@ export class TabRegistry {
         this.release(record.tabId);
       }
     };
+    const onStartNavigation = (
+      _event: unknown,
+      _url: string,
+      isSameDocument: boolean,
+      isMainFrame: boolean,
+    ) => {
+      if (!isMainFrame || isSameDocument) return;
+      const current = this.records.get(record.tabId);
+      if (
+        current
+        && current.webContentsId === record.webContentsId
+        && this.automationControlled.has(record.tabId)
+      ) {
+        this.clearAutomationCursor(record.tabId);
+      }
+    };
     wc.once('destroyed', onDestroyed);
+    const hasOn = typeof (wc as unknown as { on?: unknown }).on === 'function';
+    if (hasOn) {
+      (wc as unknown as { on: (event: string, cb: (...args: unknown[]) => void) => void }).on(
+        'did-start-navigation',
+        onStartNavigation as (...args: unknown[]) => void,
+      );
+    }
     this.destroyedCleanup.set(record.tabId, () => {
       try {
         wc.removeListener('destroyed', onDestroyed);
+        if (hasOn) {
+          wc.removeListener(
+            'did-start-navigation',
+            onStartNavigation as (...args: unknown[]) => void,
+          );
+        }
       } catch {
       }
     });

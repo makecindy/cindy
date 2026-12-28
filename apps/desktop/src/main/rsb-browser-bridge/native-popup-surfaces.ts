@@ -10,10 +10,6 @@ import {
 } from 'electron';
 
 import { selectPersistableFavicon } from '../../shared/faviconPersistence.js';
-import type {
-  RsbBrowserAutomationCursorEvent,
-  RsbBrowserAutomationFeedbackEvent,
-} from '../../shared/rsbBrowserBridge.js';
 import {
   RSB_NATIVE_POPUP_CLAIM_CHANNEL,
   RSB_NATIVE_POPUP_CLOSE_CHANNEL,
@@ -29,15 +25,6 @@ import {
 import { createLogger } from '../logger.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireEnum, requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
-import {
-  applyNativePopupFeedback,
-  clearNativePopupFeedback,
-  clearNativePopupFeedbackCursor,
-  resetNativePopupFeedbackForNavigation,
-  resumeNativePopupFeedback,
-  scheduleNativePopupCursorIdleClear,
-  suspendNativePopupFeedback,
-} from './native-popup-feedback.js';
 import type { TabRegistry } from './registry.js';
 
 const log = createLogger('rsb-native-popup-surfaces');
@@ -58,11 +45,6 @@ interface SurfaceRecord {
   popupPinRelease: (() => void) | null;
   claimTimer: ReturnType<typeof setTimeout> | null;
   detachOwnerObservers: (() => void) | null;
-  feedbackControlled: boolean;
-  feedbackCursor: RsbBrowserAutomationCursorEvent | null;
-  feedbackCssKey: string | null;
-  feedbackGeneration: number;
-  feedbackSuspendCount: number;
 }
 
 export const RSB_NATIVE_POPUP_CLAIM_TIMEOUT_MS = 30_000;
@@ -70,7 +52,6 @@ export const RSB_NATIVE_POPUP_CLAIM_TIMEOUT_MS = 30_000;
 const surfaces = new Map<string, SurfaceRecord>();
 const managedWebContentsIds = new Set<number>();
 let registry: TabRegistry | null = null;
-let unsubscribeFeedback: (() => void) | null = null;
 let ipcRegistered = false;
 
 function safeCall<T>(fallback: T, fn: () => T): T {
@@ -152,39 +133,8 @@ function detachView(record: SurfaceRecord): void {
   }
 }
 
-function findSurfaceByTabId(tabId: string): SurfaceRecord | null {
-  for (const record of surfaces.values()) {
-    if (record.tabId === tabId) return record;
-  }
-  return null;
-}
-
-function handleAutomationFeedbackEvent(event: RsbBrowserAutomationFeedbackEvent): void {
-  const record = findSurfaceByTabId(event.tabId);
-  if (!record) return;
-  if (event.kind === 'control-state') {
-    if (event.active) {
-      record.feedbackControlled = true;
-      applyNativePopupFeedback(record);
-    } else {
-      clearNativePopupFeedback(record);
-    }
-    return;
-  }
-  if (event.kind === 'cursor-clear') {
-    clearNativePopupFeedbackCursor(record);
-    return;
-  }
-  if (!record.feedbackControlled) return;
-  if (record.feedbackCursor && event.cursor.seq < record.feedbackCursor.seq) return;
-  record.feedbackCursor = event.cursor;
-  scheduleNativePopupCursorIdleClear(record);
-  applyNativePopupFeedback(record);
-}
-
 function cleanupSurface(record: SurfaceRecord, notifyClosed: boolean): void {
   if (surfaces.get(record.surfaceId) !== record) return;
-  clearNativePopupFeedback(record);
   if (notifyClosed) {
     sendEvent(record, { surfaceId: record.surfaceId, type: 'closed' });
   }
@@ -210,18 +160,6 @@ function installSurfaceObservers(record: SurfaceRecord): void {
     applyVisibility(record);
     publish();
   });
-  wc.on(
-    'did-start-navigation',
-    (_event, _url, isSameDocument: boolean, isMainFrame: boolean) => {
-      if (!isMainFrame || isSameDocument) return;
-      resetNativePopupFeedbackForNavigation(record);
-    },
-  );
-  wc.on('dom-ready', () => {
-    if (record.feedbackControlled && record.crash === null) {
-      applyNativePopupFeedback(record);
-    }
-  });
   wc.on('did-stop-loading', publish);
   wc.on('did-navigate', publish);
   wc.on('did-navigate-in-page', publish);
@@ -233,7 +171,6 @@ function installSurfaceObservers(record: SurfaceRecord): void {
   wc.on('audio-state-changed', publish);
   wc.on('unresponsive', () => {
     record.crash = { reason: 'unresponsive' };
-    resetNativePopupFeedbackForNavigation(record);
     applyVisibility(record);
     publish();
   });
@@ -241,14 +178,10 @@ function installSurfaceObservers(record: SurfaceRecord): void {
     if (record.crash?.reason !== 'unresponsive') return;
     record.crash = null;
     applyVisibility(record);
-    if (record.feedbackControlled) {
-      applyNativePopupFeedback(record);
-    }
     publish();
   });
   wc.on('render-process-gone', (_event, details) => {
     record.crash = { reason: details.reason };
-    resetNativePopupFeedbackForNavigation(record);
     applyVisibility(record);
     publish();
   });
@@ -281,11 +214,6 @@ export function createRsbNativePopupSurface(
     popupPinRelease: null,
     claimTimer: null,
     detachOwnerObservers: null,
-    feedbackControlled: false,
-    feedbackCursor: null,
-    feedbackCssKey: null,
-    feedbackGeneration: 0,
-    feedbackSuspendCount: 0,
   };
   surfaces.set(surfaceId, record);
   managedWebContentsIds.add(popupContents.id);
@@ -373,10 +301,6 @@ function claimSurface(
   if (!record.popupPinRelease && registry) {
     record.popupPinRelease = registry.acquirePinLease(tabId);
   }
-  if (registry?.isAutomationControlled?.(tabId)) {
-    record.feedbackControlled = true;
-    applyNativePopupFeedback(record);
-  }
   return { alive: true, snapshot: snapshot(record) };
 }
 
@@ -439,11 +363,6 @@ function parseBounds(value: unknown): RsbNativePopupBounds {
 
 export function registerRsbNativePopupSurfaceIpc(tabRegistry: TabRegistry): void {
   registry = tabRegistry;
-  unsubscribeFeedback?.();
-  unsubscribeFeedback =
-    typeof tabRegistry.onAutomationFeedback === 'function'
-      ? tabRegistry.onAutomationFeedback(handleAutomationFeedbackEvent)
-      : null;
   if (ipcRegistered) return;
   ipcRegistered = true;
 
@@ -518,26 +437,6 @@ export function getRsbNativePopupOwnerWebContents(webContentsId: number): WebCon
   return null;
 }
 
-export async function withRsbNativePopupFeedbackSuspended<T>(
-  webContentsId: number,
-  body: () => Promise<T>,
-): Promise<T> {
-  let target: SurfaceRecord | null = null;
-  for (const record of surfaces.values()) {
-    if (record.webContents.id === webContentsId) {
-      target = record;
-      break;
-    }
-  }
-  if (!target) return body();
-  await suspendNativePopupFeedback(target);
-  try {
-    return await body();
-  } finally {
-    resumeNativePopupFeedback(target);
-  }
-}
-
 export function isRsbNativePopupWebContentsId(webContentsId: number): boolean {
   return managedWebContentsIds.has(webContentsId);
 }
@@ -547,8 +446,6 @@ export function hasActiveRsbNativePopupSurfaces(): boolean {
 }
 
 export function _resetRsbNativePopupSurfacesForTests(): void {
-  unsubscribeFeedback?.();
-  unsubscribeFeedback = null;
   for (const record of [...surfaces.values()]) {
     cleanupSurface(record, false);
     if (!record.webContents.isDestroyed()) record.webContents.close();

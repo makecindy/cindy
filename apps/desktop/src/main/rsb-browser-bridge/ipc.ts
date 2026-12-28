@@ -49,7 +49,6 @@ export interface RegisterRsbBrowserBridgeOptions {
   registry: TabRegistry;
   getHostWebContents: () => WebContents | null;
   getNativePopupOwnerWebContents?: (webContentsId: number) => WebContents | null;
-  withNativePopupFeedbackSuspended?: <T>(webContentsId: number, body: () => Promise<T>) => Promise<T>;
   captureTimeoutMs?: number;
   logger: IpcLogger;
 }
@@ -67,7 +66,6 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
     registry,
     getHostWebContents,
     getNativePopupOwnerWebContents,
-    withNativePopupFeedbackSuspended,
     logger,
   } = opts;
 
@@ -186,19 +184,15 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
 
     let image: Electron.NativeImage;
     try {
-      const runGuardedCapture = () =>
-        runWebContentsOpWithGuard(
-          target,
-          () => target.capturePage(),
-          {
-            label: 'capturePage',
-            timeoutMs: opts.captureTimeoutMs ?? RSB_CAPTURE_PAGE_TIMEOUT_MS,
-            additionalDestroyedTargets: [event.sender],
-          },
-        );
-      image = await (withNativePopupFeedbackSuspended
-        ? withNativePopupFeedbackSuspended(target.id, runGuardedCapture)
-        : runGuardedCapture());
+      image = await runWebContentsOpWithGuard(
+        target,
+        () => target.capturePage(),
+        {
+          label: 'capturePage',
+          timeoutMs: opts.captureTimeoutMs ?? RSB_CAPTURE_PAGE_TIMEOUT_MS,
+          additionalDestroyedTargets: [event.sender],
+        },
+      );
     } catch (err) {
       logger.warn('RSB browser screenshot capture failed', { tabId, err });
       const msg =

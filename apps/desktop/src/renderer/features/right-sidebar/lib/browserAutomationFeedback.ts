@@ -132,6 +132,10 @@ export function syncControlledBrowserTabs(controlledTabIds: readonly string[]): 
   }
 }
 
+export function clearBrowserAutomationCursor(tabId: string): void {
+  applyBrowserAutomationFeedback({ kind: 'cursor-clear', tabId });
+}
+
 export function clearBrowserAutomationFeedback(tabId: string): void {
   clearCursorHideTimer(tabId);
   if (!feedbackByTab.delete(tabId)) return;

@@ -59,7 +59,6 @@ export interface RsbWebviewBackendOptions {
   pdfTimeoutMs?: number;
   controlIdleMs?: number;
   getNativePopupOwnerWebContents?: (webContentsId: number) => WebContents | null;
-  withNativePopupFeedbackSuspended?: <T>(webContentsId: number, body: () => Promise<T>) => Promise<T>;
   platform?: NodeJS.Platform;
   readClipboardText?: () => string;
 }
@@ -806,16 +805,14 @@ export class RsbWebviewBackend implements BrowserBackend {
         ? req.timeoutMs
         : (this.opts.captureTimeoutMs ?? DEFAULT_CAPTURE_PAGE_TIMEOUT_MS);
     return this.withControlledTabPin(req, tabId, async () => {
-      const image = await this.withFeedbackSuspended(resolved.wc.id, () =>
-        runWebContentsOpWithGuard(
-          resolved.wc,
-          () => resolved.wc.capturePage(),
-          {
-            label: 'capturePage',
-            timeoutMs,
-            signal: this.lifecycleAbort.signal,
-          },
-        ),
+      const image = await runWebContentsOpWithGuard(
+        resolved.wc,
+        () => resolved.wc.capturePage(),
+        {
+          label: 'capturePage',
+          timeoutMs,
+          signal: this.lifecycleAbort.signal,
+        },
       );
       this.assertActive();
       const type = req.type === 'jpeg' ? 'jpeg' : 'png';
@@ -839,16 +836,14 @@ export class RsbWebviewBackend implements BrowserBackend {
         ? req.timeoutMs
         : (this.opts.pdfTimeoutMs ?? DEFAULT_PRINT_TO_PDF_TIMEOUT_MS);
     return this.withControlledTabPin(req, tabId, async () => {
-      const pdf = await this.withFeedbackSuspended(resolved.wc.id, () =>
-        runWebContentsOpWithGuard(
-          resolved.wc,
-          () => resolved.wc.printToPDF({}),
-          {
-            label: 'printToPDF',
-            timeoutMs,
-            signal: this.lifecycleAbort.signal,
-          },
-        ),
+      const pdf = await runWebContentsOpWithGuard(
+        resolved.wc,
+        () => resolved.wc.printToPDF({}),
+        {
+          label: 'printToPDF',
+          timeoutMs,
+          signal: this.lifecycleAbort.signal,
+        },
       );
       this.assertActive();
       return actionOk(req.action, {
@@ -1334,13 +1329,6 @@ export class RsbWebviewBackend implements BrowserBackend {
       return webviewHost;
     }
     return this.opts.getNativePopupOwnerWebContents?.(wc.id) ?? null;
-  }
-
-  private withFeedbackSuspended<T>(webContentsId: number, body: () => Promise<T>): Promise<T> {
-    if (typeof this.opts.withNativePopupFeedbackSuspended === 'function') {
-      return this.opts.withNativePopupFeedbackSuspended(webContentsId, body);
-    }
-    return body();
   }
 
   private ensureTabRegistryControl(tabId: string): void {

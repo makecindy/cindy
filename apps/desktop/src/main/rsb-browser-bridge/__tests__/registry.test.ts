@@ -444,4 +444,33 @@ describe('TabRegistry — pin set', () => {
       { kind: 'control-state', tabId: 't1', active: false },
     ]);
   });
+
+  it('clears cursor on main-frame guest navigation while retaining control state', () => {
+    const { registry, wcMap } = buildRegistry();
+    const wc = fakeWc(101);
+    const navListeners: Array<(...args: unknown[]) => void> = [];
+    Object.assign(wc, {
+      on: (event: string, cb: (...args: unknown[]) => void) => {
+        if (event === 'did-start-navigation') navListeners.push(cb);
+      },
+    });
+    wcMap.set(101, wc);
+    registry.report({ sessionId: 's1', tabId: 't1', webContentsId: 101 });
+
+    const seen: unknown[] = [];
+    registry.onAutomationFeedback((event) => seen.push(event));
+    const release = registry.acquireAutomationControlLease('t1');
+
+    for (const cb of navListeners) cb({}, 'https://example.test/#hash', true, true);
+    for (const cb of navListeners) cb({}, 'https://example.test/frame', false, false);
+    expect(seen).toEqual([{ kind: 'control-state', tabId: 't1', active: true }]);
+
+    for (const cb of navListeners) cb({}, 'https://example.test/next', false, true);
+    expect(seen).toEqual([
+      { kind: 'control-state', tabId: 't1', active: true },
+      { kind: 'cursor-clear', tabId: 't1' },
+    ]);
+    expect(registry.isAutomationControlled('t1')).toBe(true);
+    release();
+  });
 });

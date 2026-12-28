@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   applyBrowserAutomationFeedback,
   BROWSER_AUTOMATION_CURSOR_IDLE_MS,
+  clearBrowserAutomationCursor,
   clearBrowserAutomationFeedback,
   getBrowserTabAutomationFeedback,
   resetBrowserAutomationFeedback,
@@ -160,7 +161,7 @@ describe('browserAutomationFeedback store', () => {
       cursor: { x: 110, y: 210, action: 'click', pressed: false, seq: 5 },
     });
 
-    applyBrowserAutomationFeedback({ kind: 'cursor-clear', tabId: 'tab-1' });
+    clearBrowserAutomationCursor('tab-1');
     expect(getBrowserTabAutomationFeedback('tab-1')).toEqual({
       controlled: true,
       cursor: null,

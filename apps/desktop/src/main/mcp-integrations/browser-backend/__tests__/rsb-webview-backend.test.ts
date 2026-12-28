@@ -3526,7 +3526,7 @@ describe('RsbWebviewBackend — automation visual feedback lifecycle', () => {
     await backend.dispose();
   });
 
-  it('reacquires automation control lease after registry release and suspends native feedback on capture/pdf', async () => {
+  it('reacquires automation control lease after registry release and re-report', async () => {
     const wc1 = withDestroyedLifecycle(fakeWc({ url: 'https://first.test' }));
     const wc2 = withDestroyedLifecycle(fakeWc({ url: 'https://reattached.test' }));
     Object.assign(wc1, { id: 301 });
@@ -3541,17 +3541,12 @@ describe('RsbWebviewBackend — automation visual feedback lifecycle', () => {
     });
     realRegistry.report({ sessionId: 's1', tabId: 't1', webContentsId: 301 });
 
-    const suspendedIds: number[] = [];
     const events: unknown[] = [];
     realRegistry.onAutomationFeedback((event) => events.push(event));
 
     const backend = new RsbWebviewBackend({
       registry: realRegistry,
       getActiveSessionId: () => 's1',
-      withNativePopupFeedbackSuspended: async (webContentsId, body) => {
-        suspendedIds.push(webContentsId);
-        return body();
-      },
       bridge: { getHostWebContents: () => null, logger: logger() },
       controlIdleMs: 5_000,
       logger: logger(),
@@ -3564,7 +3559,6 @@ describe('RsbWebviewBackend — automation visual feedback lifecycle', () => {
     } as never);
     expect(firstShot.ok).toBe(true);
     expect(realRegistry.isAutomationControlled('t1')).toBe(true);
-    expect(suspendedIds).toEqual([301]);
 
     realRegistry.release('t1');
     expect(realRegistry.isAutomationControlled('t1')).toBe(false);
@@ -3577,15 +3571,6 @@ describe('RsbWebviewBackend — automation visual feedback lifecycle', () => {
     } as never);
     expect(secondShot.ok).toBe(true);
     expect(realRegistry.isAutomationControlled('t1')).toBe(true);
-    expect(suspendedIds).toEqual([301, 302]);
-
-    const pdfRes = await backend.call({
-      action: 'pdf',
-      __mcpSessionId: 's1',
-      targetId: 't1',
-    } as never);
-    expect(pdfRes.ok).toBe(true);
-    expect(suspendedIds).toEqual([301, 302, 302]);
 
     await backend.call({
       action: 'act',
@@ -3601,32 +3586,6 @@ describe('RsbWebviewBackend — automation visual feedback lifecycle', () => {
       }),
     );
 
-    let suspensionReleased = false;
-    wc2.capturePage = vi.fn(() => new Promise(() => undefined)) as unknown as typeof wc2.capturePage;
-    const timeoutBackend = new RsbWebviewBackend({
-      registry: realRegistry,
-      getActiveSessionId: () => 's1',
-      captureTimeoutMs: 20,
-      withNativePopupFeedbackSuspended: async (_webContentsId, body) => {
-        try {
-          return await body();
-        } finally {
-          suspensionReleased = true;
-        }
-      },
-      bridge: { getHostWebContents: () => null, logger: logger() },
-      controlIdleMs: 5_000,
-      logger: logger(),
-    });
-    const timedOut = await timeoutBackend.call({
-      action: 'screenshot',
-      __mcpSessionId: 's1',
-      targetId: 't1',
-    } as never);
-    expect(timedOut.ok).toBe(false);
-    expect(suspensionReleased).toBe(true);
-
-    await timeoutBackend.dispose();
     await backend.dispose();
   });
 });
