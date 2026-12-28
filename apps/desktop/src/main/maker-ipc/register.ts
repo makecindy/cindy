@@ -1854,6 +1854,7 @@ import {
 import { refreshXaiModelsFromHttp } from '../maker-host/model-discovery/xai.js';
 import { createSubscriptionModelRediscovery } from './providerModelRefreshCore.js';
 import { refreshBuiltinProviderModels, refreshModelsWithCatalog } from '../maker-host/provider-model-refresh.js';
+import { createCustomProviderModelAutoRefresh } from '../maker-host/custom-provider-model-auto-refresh.js';
 import {
   configureProviderModelAutoRefresh,
   refreshProviderModelsManually,
@@ -1888,6 +1889,7 @@ import {
   updateCustomProviderIfUnchanged,
 } from '../maker-host/custom-provider-store.js';
 import {
+  readCustomProviderHeaders,
   readCustomProviderHeadersForMutation,
   readCustomProviderKey,
   readCustomProviderKeyForMutation,
@@ -10007,6 +10009,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!codexAccountState(providerId).authenticated) return false;
       return maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer', providerId, assertCurrent });
     },
+    refreshCustomProvider: createCustomProviderModelAutoRefresh({
+      getCustomProvider,
+      updateCustomProviderIfUnchanged,
+      fetchProviderModels,
+      readCustomProviderKey,
+      readCustomProviderHeaders,
+      refreshCatalog: async () => {
+        await refreshCustomProvidersIntoCatalog();
+        broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {});
+      },
+      log,
+    }),
     refreshProvider: (providerId, observe) =>
       refreshBuiltinProviderModels(providerId, {
         refreshXd: options.refreshXdGatewayModels,

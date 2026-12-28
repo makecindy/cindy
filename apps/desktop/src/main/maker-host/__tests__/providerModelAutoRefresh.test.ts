@@ -75,6 +75,65 @@ describe('provider model auto-refresh coordinator', () => {
     expect(refreshProvider).toHaveBeenCalledExactlyOnceWith('openai');
   });
 
+  it('refreshes connected custom API-key providers without treating them as builtins', async () => {
+    const refreshProvider = vi.fn(async () => undefined);
+    const refreshCustomProvider = vi.fn(async () => true);
+    const coordinator = createProviderModelRefreshCoordinator({
+      listProviders: async () => [
+        { ...view('magpie', true, 'user'), auth: { method: 'apiKey' }, agents: ['codex'] },
+        { ...view('custom-oauth', true, 'user'), auth: { method: 'oauth' }, agents: ['codex'] },
+        { ...view('cindy-local-ollama', true, 'user'), auth: { method: 'none' }, agents: ['codex'] },
+        { ...view('suspended-custom', true, 'user'), suspended: true, auth: { method: 'apiKey' }, agents: ['codex'] },
+      ],
+      refreshProvider,
+      refreshCustomProvider,
+      now: () => 1_000,
+      log: { debug: vi.fn(), warn: vi.fn() },
+    });
+    await coordinator.requestAutoRefresh('model-selector-open');
+    expect(refreshCustomProvider).toHaveBeenCalledExactlyOnceWith('magpie', expect.any(Function));
+    expect(refreshProvider).not.toHaveBeenCalled();
+  });
+
+  it('cools down a failing custom provider refresh and retries after the failure cooldown', async () => {
+    let now = 1_000;
+    const refreshCustomProvider = vi.fn(async () => false);
+    const coordinator = createProviderModelRefreshCoordinator({
+      listProviders: async () => [
+        { ...view('magpie', true, 'user'), auth: { method: 'apiKey' }, agents: ['codex'] },
+      ],
+      refreshProvider: vi.fn(),
+      refreshCustomProvider,
+      now: () => now,
+      log: { debug: vi.fn(), warn: vi.fn() },
+    });
+    await coordinator.requestAutoRefresh('model-selector-open');
+    now += PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS - 1;
+    await coordinator.requestAutoRefresh('model-selector-open');
+    expect(refreshCustomProvider).toHaveBeenCalledOnce();
+    now += 1;
+    await coordinator.requestAutoRefresh('model-selector-open');
+    expect(refreshCustomProvider).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips custom provider refresh when the caller targets specific builtin providers', async () => {
+    const refreshCustomProvider = vi.fn(async () => true);
+    const refreshProvider = vi.fn(async () => undefined);
+    const coordinator = createProviderModelRefreshCoordinator({
+      listProviders: async () => [
+        { ...view('magpie', true, 'user'), auth: { method: 'apiKey' }, agents: ['codex'] },
+        view('openai', true),
+      ],
+      refreshProvider,
+      refreshCustomProvider,
+      now: () => 1_000,
+      log: { debug: vi.fn(), warn: vi.fn() },
+    });
+    await coordinator.requestAutoRefresh('foreground', ['openai']);
+    expect(refreshProvider).toHaveBeenCalledExactlyOnceWith('openai');
+    expect(refreshCustomProvider).not.toHaveBeenCalled();
+  });
+
   it('retries only the unapplied Codex snapshot on network recovery and cools down after success', async () => {
     let now = 1_000;
     const refresh = vi.fn(async (_id: string) => true).mockResolvedValueOnce(false);
