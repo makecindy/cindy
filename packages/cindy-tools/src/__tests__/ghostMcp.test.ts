@@ -341,8 +341,9 @@ describe("cindy_ghosts · ghost_list(总机接线簿,现查现报)", () => {
 });
 
 describe("cindy_ghosts · ghost_info(单插件精准查询)", () => {
-  it("命中时返回 ghost_list 单条的完整形态", async () => {
-    const ghost = { ...ART_GHOST, setup: READY_WITH_REAUTH_SUGGEST };
+  it("命中时返回当前版本与等待空闲的更新信息", async () => {
+    const ghost = { ...ART_GHOST, setup: READY_WITH_REAUTH_SUGGEST, version: "1.0.0",
+      pendingUpdate: { version: "1.1.0", reason: "plugin-busy" as const } };
     const result = await handleGhostInfo(
       fakeDeps({ getAwakeGhost: async () => ({ ok: true, ghost }) }),
       { ghost_id: "art" },

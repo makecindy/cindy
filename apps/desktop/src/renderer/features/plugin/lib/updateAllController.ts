@@ -24,6 +24,7 @@ import {
   batchSummary,
   buildUpdateAllRows,
   isBatchFinished,
+  isUpdateWaiting,
   updateRow,
   type NamedGithubReleaseUpdate,
   type UpdateAllRow,
@@ -46,7 +47,7 @@ let batchGeneration = 0;
 const listeners = new Set<() => void>();
 
 function emit(next: UpdateAllBatchState): void {
-  state = next;
+  state = next.rows?.length === 0 ? { ...next, rows: null } : next;
   listeners.forEach((listener) => listener());
 }
 
@@ -63,9 +64,10 @@ function isGenerationCurrent(generation: number): boolean {
   return generation === batchGeneration && batchOwnerCurrent();
 }
 
-function patchRow(generation: number, pluginId: string, patch: Partial<UpdateAllRow>): void {
+function patchRow(generation: number, pluginId: string, patch: Partial<UpdateAllRow> | null): void {
   if (!isGenerationCurrent(generation) || state.rows === null) return;
-  emit({ ...state, rows: updateRow(state.rows, pluginId, patch) });
+  const rows = patch ? updateRow(state.rows, pluginId, patch) : state.rows.filter(row => row.pluginId !== pluginId);
+  emit({ ...state, rows });
 }
 
 function voidStaleBatch(): void {
@@ -132,7 +134,7 @@ export function startUpdateAllBatch(
     rows: buildUpdateAllRows(marketUpdates, installedVersionByPluginId, githubUpdates),
     running: false,
   });
-  void runQueue(generation);
+  if (state.rows) void runQueue(generation);
 }
 
 export function githubRowOutcome(
@@ -198,6 +200,11 @@ async function runQueue(generation: number): Promise<void> {
           voidStaleBatch();
           return;
         }
+        if (!state.rows?.some(row => row.pluginId === next.pluginId)) continue;
+        if (isUpdateWaiting(detail)) {
+          patchRow(generation, next.pluginId, null);
+          continue;
+        }
         if (detail.installState === 'installed') {
           patchRow(generation, next.pluginId, { status: 'done' });
           continue;
@@ -229,8 +236,8 @@ async function runQueue(generation: number): Promise<void> {
           voidStaleBatch();
           return;
         }
-        patchRow(generation, next.pluginId, { status: installResult?.deferred ? 'skipped' : 'done' });
-        succeedPluginInstallProgress(next.pluginId);
+        patchRow(generation, next.pluginId, installResult?.deferred ? null : { status: 'done' });
+        if (!installResult?.deferred) succeedPluginInstallProgress(next.pluginId);
       } catch (error) {
         if (generation !== batchGeneration) return;
         if (!batchOwnerCurrent()) {
@@ -271,14 +278,11 @@ export function reconcileUpdateAllBatch(marketItems: readonly PluginMarketItem[]
     voidStaleBatch();
     return;
   }
-  const installStateByPluginId = new Map(
-    marketItems.map((item) => [item.pluginId, item.installState]),
-  );
   const marketByPluginId = new Map(marketItems.map((item) => [item.pluginId, item]));
   const installedGhosts = readInstalledGhostsSnapshot();
-  let rows = state.rows;
-  let changed = false;
-  for (const row of state.rows) {
+  let rows = state.rows.filter(row => row.source === 'github' || !isUpdateWaiting(marketByPluginId.get(row.pluginId)));
+  let changed = rows.length !== state.rows.length;
+  for (const row of rows) {
     if (row.status !== 'pending') continue;
     if (row.source === 'github') {
       const ghost = row.instanceId
@@ -297,9 +301,10 @@ export function reconcileUpdateAllBatch(marketItems: readonly PluginMarketItem[]
       }
       continue;
     }
+    const market = marketByPluginId.get(row.pluginId);
     const installed = findInstalledGhostForMarketItem(
       installedGhosts,
-      marketByPluginId.get(row.pluginId) ?? {
+      market ?? {
         ghostId: row.ghostId,
         ...deliveryNamespaceFields(row),
       },
@@ -307,13 +312,10 @@ export function reconcileUpdateAllBatch(marketItems: readonly PluginMarketItem[]
     if (!installed) {
       rows = updateRow(rows, row.pluginId, { status: 'skipped' });
       changed = true;
-    } else if (installStateByPluginId.get(row.pluginId) === 'installed') {
+    } else if (market?.installState === 'installed') {
       rows = updateRow(rows, row.pluginId, { status: 'done' });
       changed = true;
-    } else if (
-      installStateByPluginId.has(row.pluginId) &&
-      installStateByPluginId.get(row.pluginId) !== 'update-available'
-    ) {
+    } else if (market && market.installState !== 'update-available') {
       rows = updateRow(rows, row.pluginId, { status: 'skipped' });
       changed = true;
     } else if (installed.manifest.version !== row.fromVersion) {

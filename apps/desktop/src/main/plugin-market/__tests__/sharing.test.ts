@@ -35,7 +35,7 @@ vi.mock('../../utils/ipcValidate.js', () => ({
     throw new Error(code);
   },
 }));
-import { preparePluginShare } from '../sharing';
+import { preparePluginShare, readPublicPluginShare } from '../sharing';
 import { isIpcErrorCode } from '../../../shared/ipc-errors';
 import { extractIpcError } from '../../../shared/ipcError';
 import { ServerApiError } from '../../serverApiClient.desktop';
@@ -59,6 +59,19 @@ const response = {
     publishedAt: '2026-10-15T00:00:00.000Z',
   },
 };
+it('reads public plugin previews anonymously and ignores local, mismatched and foreign links', async () => {
+  mocks.fetch.mockResolvedValueOnce(response).mockResolvedValueOnce({ ...response, kind: 'local-plugin' })
+    .mockResolvedValueOnce({ ...response, url: response.url + 'bad' });
+  expect(await readPublicPluginShare(response.url)).toEqual({ pluginId, name: 'Example', description: null });
+  expect(mocks.fetch).toHaveBeenCalledWith('/api/shares/' + shareId, expect.objectContaining({
+    token: null, redirect: 'error', skipAutoRefresh: true, skipSessionInvalidation: true,
+  }));
+  expect(await readPublicPluginShare(response.url)).toBeNull();
+  expect(await readPublicPluginShare(response.url)).toBeNull();
+  expect(await readPublicPluginShare(response.url.replace('example', 'other'))).toBeNull();
+  expect(mocks.fetch).toHaveBeenCalledTimes(3);
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.region = 'global';

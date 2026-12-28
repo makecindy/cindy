@@ -41,6 +41,8 @@ export function ChatGroupNotificationSettings({ groupId, mode, inherited = false
   return <>
     <SettingsRow wrap title={t(key('title'))} hint={t(key(`${shown}Hint`))} trailing={
       <Select label={t(key('title'))} value={shownInherited ? '' : shown} placeholder={shownInherited ? t(key(shown)) : undefined} disabled={disabled || busy} size="compact"
+        className="min-w-[108px]"
+        contentClassName="min-w-[max(var(--radix-select-trigger-width),9rem)]"
         triggerAdornment={busy ? <span role="status">{t(key('saving'))}</span> : undefined}
         options={modes.map(value => ({ value, label: t(key(value)) }))} onValueChange={value => void change(value)} />} />
     {error && <p role="alert" className="px-4 pb-3 text-12 leading-5 text-[var(--error-fg)]">{t(key('saveFailed'))}</p>}

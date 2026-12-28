@@ -1529,6 +1529,30 @@ describe('plugin page return navigation', () => {
     await screen.findByRole('button', { name: 'settings.ghosts.market.install' });
   });
 
+  it('refreshes a prefetched market detail when the same release is waiting to take effect', async () => {
+    const { snapshot, snapshots } = setupInstalledHistory();
+    const update: PluginMarketDetail = { ...installedWithHistory, readme: null, version: '1.1.0', installState: 'update-available' };
+    const pending = { ...update, pendingUpdateVersion: update.version };
+    snapshots.mockResolvedValue(snapshot(update));
+    let changed!: () => void;
+    window.electronAPI.pluginMarket.onUpdateConsentHoldsChanged = listener => {
+      changed = listener;
+      return () => {};
+    };
+    loadDetail.mockResolvedValueOnce(update).mockResolvedValue(pending);
+    render(page('/plugins'));
+    fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
+    const card = await screen.findByRole('button', { name: detail.name });
+    vi.useFakeTimers();
+    fireEvent.pointerEnter(card.closest('article')!);
+    await act(async () => { vi.advanceTimersByTime(250); });
+    expect(loadDetail).toHaveBeenCalledOnce();
+    snapshots.mockResolvedValue(snapshot(pending));
+    await act(async () => { changed(); });
+    await act(async () => { fireEvent.click(card); });
+    expect(screen.getByText(/settings.ghosts.detail.pendingUpdate/)).toBeTruthy();
+  });
+
   it('prefetches only a sustained hover, opens warm details and skips unchanged background renders', async () => {
     const warm = { ...detail, readme: null, updates: [], icon: { mimeType: 'image/png', sha256: 'a'.repeat(64), sizeBytes: 42,
       url: 'https://example.invalid/icon.png?signature=first', expiresAt: new Date(Date.now() + 5 * 60_000).toISOString() } };
@@ -1856,6 +1880,26 @@ describe('plugin page return navigation', () => {
     })));
   });
 
+  it.each([{ pendingUpdateVersion: '1.1.0' }, { updateScheduled: true as const }])(
+    'removes the update banner as soon as the last download is ready (%o)', async waiting => {
+      const { snapshot, snapshots } = setupInstalledHistory();
+      const update: PluginMarketDetail = { ...installedWithHistory, version: '1.1.0', installState: 'update-available' };
+      snapshots.mockResolvedValue(snapshot(update));
+      let changed!: () => void;
+      window.electronAPI.pluginMarket.onUpdateConsentHoldsChanged = listener => {
+        changed = listener;
+        return () => {};
+      };
+      render(page('/plugins'));
+      const banner = await screen.findByText('settings.ghosts.page.updatesAvailable');
+      snapshots.mockResolvedValue(snapshot({ ...update, ...waiting }));
+      act(() => changed());
+      await waitFor(() => expect(banner.isConnected).toBe(false));
+      expect(screen.queryByRole('button', { name: /updateScheduledAria|page\.updateAria/ })).toBeNull();
+      expect(screen.getByRole('button', { name: detail.name })).toBeTruthy();
+    },
+  );
+
   it('shows the prewarmed update notice on first render while revalidation is pending', async () => {
     const { snapshot, snapshots } = setupInstalledHistory();
     const update: PluginMarketDetail = { ...installedWithHistory, version: '1.1.0', installState: 'update-available' };
@@ -1990,6 +2034,30 @@ describe('plugin page return navigation', () => {
     expect(loadDetail.mock.calls).toEqual([
       [detail.pluginId, { includeUpdates: true, includeReadme: true }],
     ]);
+  });
+
+  it('refreshes the waiting notice in an open installed detail without disabling other actions', async () => {
+    const { snapshots, snapshot } = setupInstalledHistory();
+    const next: PluginMarketDetail = {
+      ...installedWithHistory, releaseId: 'next', version: '2.0.0', installState: 'update-available',
+    };
+    let changed!: () => void;
+    window.electronAPI.pluginMarket.onUpdateConsentHoldsChanged = listener => {
+      changed = listener;
+      return () => {};
+    };
+    render(page('/plugins'));
+    fireEvent.click(await screen.findByRole('button', { name: detail.name }));
+    expect(await screen.findByText('Newest release notes')).toBeTruthy();
+    const notice = /settings.ghosts.detail.pendingUpdate/;
+    expect(screen.queryByText(notice)).toBeNull();
+    snapshots.mockResolvedValue(snapshot({ ...next, pendingUpdateVersion: next.version }));
+    act(() => changed());
+    expect(await screen.findByText(notice)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /settings.ghosts.market.updateTo/ })).toBeNull();
+    snapshots.mockResolvedValue(snapshot(installedWithHistory));
+    act(() => changed());
+    await waitFor(() => expect(screen.queryByText(notice)).toBeNull());
   });
 
   it.each(['same release', 'new release in flight', 'older response in flight', 'newer response before snapshot'] as const)(

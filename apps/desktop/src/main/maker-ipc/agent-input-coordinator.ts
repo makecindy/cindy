@@ -10,6 +10,7 @@ import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyH
 import { handOffSendToSessionLock } from './sendToSessionLock.js';
 import type { CapturedLiveQuotaRecovery } from './makerSendTransaction.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { isStructuredUserContentObject } from '../../shared/messageContentShape.js';
 import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
@@ -344,10 +345,9 @@ function stripQueuedMessageAttachments(item: AgentInputQueuedMessage): AgentInpu
   let persistedContent = item.persistedContent;
   try {
     const parsed = JSON.parse(persistedContent) as unknown;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const record = parsed as Record<string, unknown>;
-      const { images: _images, files: _files, ...rest } = record;
-      persistedContent = JSON.stringify(rest);
+    if (isStructuredUserContentObject(parsed)) {
+      const { images: _images, files: _files, ...rest } = parsed;
+      persistedContent = JSON.stringify({ ...rest, images: [], files: [] });
     }
   } catch {
   }
@@ -746,6 +746,7 @@ interface QueuedReplayBatch {
 
 interface ActiveTurn {
   latestSteeringClientId?: string;
+  pendingSteerAcceptance?: Promise<boolean>;
   replyInputClientIds?: string[];
   item: AgentInputQueuedMessage | null;
   bypassQueuePause?: boolean;
@@ -1215,6 +1216,7 @@ interface SteerObservation {
   failureMessage?: string;
   uncertainIsolated?: boolean;
   releaseUnsent?: () => void;
+  finishAcceptance?: () => void;
 }
 
 interface SteerOptions {
@@ -1712,6 +1714,12 @@ export class AgentInputCoordinator {
     if (vendorGeneration !== undefined && active.vendorTurnGeneration !== null
       && vendorGeneration !== active.vendorTurnGeneration) return null;
     return active.latestSteeringClientId ?? active.item?.clientId ?? null;
+  }
+
+  getPendingSteerAcceptance(sessionId: string, clientId: string, vendorGeneration?: number): Promise<boolean> | undefined {
+    const active = this.states.get(sessionId)?.activeTurn;
+    if (active?.latestSteeringClientId !== clientId || this.getActiveInputClientId(sessionId, vendorGeneration) !== clientId) return;
+    return active.pendingSteerAcceptance;
   }
 
   isActiveTaskCoordination(sessionId: string, vendorGeneration?: number): boolean {
@@ -3585,6 +3593,8 @@ export class AgentInputCoordinator {
     } catch (error) {
       observation.releaseUnsent?.();
       throw error;
+    } finally {
+      observation.finishAcceptance?.();
     }
     if (observation.providerAccepted) {
       await this.notifySteerAccepted(sessionId, observation.providerAccepted);
@@ -3756,8 +3766,6 @@ export class AgentInputCoordinator {
       return result;
     };
     const steerOwnerTurn = state.activeTurn;
-    const priorSteeringClientId = steerOwnerTurn?.latestSteeringClientId;
-    if (steerOwnerTurn) steerOwnerTurn.latestSteeringClientId = item.clientId;
     const steerContinuationOwnerClientId = state.activeTurn?.continuationOwnerClientId ?? null;
     const steerVendorTurnGeneration = this.deps.getTurnGeneration?.(sessionId) ?? null;
     const steerRuntime = this.deps.getTurnSessionIdentity?.(sessionId);
@@ -3788,6 +3796,25 @@ export class AgentInputCoordinator {
     }
     const steerAbort = new AbortController();
     const inputBoundarySignal = this.getInputAbortSignal(sessionId, steerGeneration);
+    if (steerOwnerTurn) {
+      const priorSteeringClientId = steerOwnerTurn.pendingSteerAcceptance ? undefined : steerOwnerTurn.latestSteeringClientId;
+      const acceptance = Promise.withResolvers<boolean>();
+      steerOwnerTurn.latestSteeringClientId = item.clientId;
+      steerOwnerTurn.pendingSteerAcceptance = acceptance.promise;
+      observation.finishAcceptance = () => {
+        if (steerOwnerTurn.pendingSteerAcceptance === acceptance.promise) {
+          delete steerOwnerTurn.pendingSteerAcceptance;
+          if (!observation.providerAccepted && this.states.get(sessionId)?.activeTurn === steerOwnerTurn
+            && steerOwnerTurn.latestSteeringClientId === item.clientId) {
+            if (priorSteeringClientId === undefined) delete steerOwnerTurn.latestSteeringClientId;
+            else steerOwnerTurn.latestSteeringClientId = priorSteeringClientId;
+          }
+        }
+        acceptance.resolve(!!observation.providerAccepted && !steerAbort.signal.aborted && !inputBoundarySignal.aborted
+          && steerVendorTurnGeneration !== null && this.deps.getTurnGeneration?.(sessionId) === steerVendorTurnGeneration
+          && this.deps.getTurnSessionIdentity?.(sessionId) === steerRuntime);
+      };
+    }
     let workerRecoverySource: ActiveTurn['workerRecoverySource'];
     let attemptedSteer = false;
     const consumeFreshness = () => {
@@ -3804,11 +3831,6 @@ export class AgentInputCoordinator {
       });
       if (markerStillPresent) {
         this.clearDirectSteeringItem(latest, item.clientId);
-        if (steerOwnerTurn && latest.activeTurn === steerOwnerTurn
-          && steerOwnerTurn.latestSteeringClientId === item.clientId) {
-          if (priorSteeringClientId === undefined) delete steerOwnerTurn.latestSteeringClientId;
-          else steerOwnerTurn.latestSteeringClientId = priorSteeringClientId;
-        }
       }
       this.clearSteerAbortController(sessionId, item.clientId, steerAbort);
       finishSteerRequest(false);
@@ -4125,11 +4147,6 @@ export class AgentInputCoordinator {
         : undefined;
       if (queuedSteerRevocation && ownedQueuedRow && ownedQueuedRow.text === item.text) {
         if (markerStillPresent) this.clearDirectSteeringItem(latest, item.clientId);
-        if (latest.activeTurn && latest.activeTurn === steerOwnerTurn
-          && latest.activeTurn.latestSteeringClientId === item.clientId) {
-          if (priorSteeringClientId === undefined) delete latest.activeTurn.latestSteeringClientId;
-          else latest.activeTurn.latestSteeringClientId = priorSteeringClientId;
-        }
         latest.pendingQueue = latest.pendingQueue.filter((row) => row.clientId !== item.clientId);
         this.removePendingCompactWaitClientId(latest, item.clientId);
         latest.queueEditLocks.delete(item.clientId);
@@ -4644,7 +4661,7 @@ export class AgentInputCoordinator {
     }
     this.supersedePendingAutoResumeRecoveries(sessionId);
     this.cancelRemoteStartupLease(state, { clearProjection: true });
-    if (isStartupTakeoverReason(state.autoResumePending?.reason)) state.autoResumePending = null;
+    state.autoResumePending = null;
     this.cancelPreparedAutoResume(sessionId, state);
     if (state.activeTurn?.reconnectRecovery) state.activeTurn.stopped = true;
     this.cancelLiveQuotaRecovery(sessionId);
@@ -4683,6 +4700,7 @@ export class AgentInputCoordinator {
         state.interactionLocksPreservedOnStop.includes(lockId),
       );
       state.queueEditLocks.clear();
+      state.pendingEdits.clear();
     } else {
       const droppedWakeups = state.pendingQueue.filter((q) => isRemoteExecBackgroundWakeupClientId(q.clientId));
       if (droppedWakeups.length > 0) {
@@ -4695,11 +4713,15 @@ export class AgentInputCoordinator {
       }
       const queuedIds = new Set(state.pendingQueue.map((q) => q.clientId));
       for (const id of state.queueEditLocks.keys()) if (!queuedIds.has(id)) state.queueEditLocks.delete(id);
+      for (const id of state.pendingEdits.keys()) if (!queuedIds.has(id)) state.pendingEdits.delete(id);
     }
     if (preserveQueue && startupAdmissionInput) this.notifyRejectedUserTurn(sessionId, startupAdmissionInput);
     state.error = null;
     clearErrorProjectionSignals(state);
     state.stickyError = null;
+    state.usageLimitWait = null;
+    state.networkRecoveryWait = null;
+    state.providerGroupSwitchHold = null;
     state.recovery = null;
     this.cancelPreSendActiveTurn(sessionId, state, preserveQueue && !opts?.discardActiveInput);
     if (state.activeTurn && state.activeTurn.continuationOwnerClientId !== null) {
@@ -5563,6 +5585,9 @@ export class AgentInputCoordinator {
     state.stickyError = null;
     state.autoResumePending = null;
     state.autoResumeAttemptToken = null;
+    state.usageLimitWait = null;
+    state.networkRecoveryWait = null;
+    state.providerGroupSwitchHold = null;
     if (state.recovery?.kind !== 'queue-head') {
       state.recovery = null;
     }
@@ -5751,7 +5776,8 @@ export class AgentInputCoordinator {
     }
     if (removed) this.removePendingCompactWaitClientId(state, removed.clientId);
     state.queueEditLocks.delete(clientId);
-    const hadStartupTakeover = isStartupTakeoverReason(state.autoResumePending?.reason);
+    state.pendingEdits.delete(clientId);
+    const hadAutoResumePending = state.autoResumePending !== null;
     if (
       state.remoteStartupLease &&
       (state.remoteStartupLease.clientId === clientId || !this.drainRowAtFront(sessionId, state, state.remoteStartupLease.clientId))
@@ -5759,16 +5785,27 @@ export class AgentInputCoordinator {
       this.cancelRemoteStartupLease(state, { clearProjection: true });
     }
     if (state.recovery?.kind === 'queue-head' && state.recovery.clientId === clientId) {
-      if (hadStartupTakeover || isStartupTakeoverReason(state.autoResumePending?.reason)) {
+      if (hadAutoResumePending || state.autoResumePending !== null) {
         this.deps.onUserEnqueue?.(sessionId);
-        state.autoResumePending = null;
-        state.autoResumeAttemptToken = null;
       }
+      state.autoResumePending = null;
+      state.autoResumeAttemptToken = null;
+      state.usageLimitWait = null;
+      state.networkRecoveryWait = null;
+      state.providerGroupSwitchHold = null;
       state.error = null;
       clearErrorProjectionSignals(state);
+      state.stickyError = null;
       state.recovery = null;
     }
-    if (state.pendingQueue.length === 0) state.queuePaused = false;
+    if (removed && state.uncertainDeliveryClientId === clientId) {
+      state.uncertainDeliveryClientId = null;
+    }
+    if (state.pendingQueue.length === 0) {
+      state.queuePaused = false;
+      state.queuePausedByRestore = false;
+      state.uncertainDeliveryClientId = null;
+    }
     if (
       state.pendingQueue.length === 0 ||
       (state.credentialSwitchWait && removed?.clientId === state.credentialSwitchWait.clientId)
@@ -11402,6 +11439,9 @@ export class AgentInputCoordinator {
     state.error = null;
     clearErrorProjectionSignals(state);
     state.stickyError = null;
+    state.usageLimitWait = null;
+    state.networkRecoveryWait = null;
+    state.providerGroupSwitchHold = null;
     state.recovery = null;
   }
 
@@ -11910,7 +11950,7 @@ export class AgentInputCoordinator {
         ? state.recovery.clientId
         : undefined;
     if ((kind !== 'active-turn' && kind !== 'queue-head') || recoveryClientId !== item.clientId ||
-        state.activeTurn || state.usageLimitWait || this.isExecutionPaused(sessionId)) return;
+        state.activeTurn || isUsageLimitCandidateCurrent(state) || this.isExecutionPaused(sessionId)) return;
     this.notifyUsageLimitedTurnError(sessionId, item, signals.message, signals, kind === 'queue-head');
   }
 

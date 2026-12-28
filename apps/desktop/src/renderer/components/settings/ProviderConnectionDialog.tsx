@@ -63,7 +63,10 @@ import {
   type RuntimeKeys,
 } from '@/lib/customProviders';
 import { localProviderSetup, useProviderSetupSource } from './providerSetupSource';
-import type { CodexImageGenerationRestartPolicy } from '@/../shared/customProviderUpdate';
+import type {
+  CodexImageGenerationRestartPolicy,
+  CustomProviderUpdateOptions,
+} from '@/../shared/customProviderUpdate';
 import { uniqueCustomProviderId } from '@/lib/customProviderId';
 import { modelsAfterProviderEndpointEdit } from '@/lib/customProviderEndpointEdit';
 import {
@@ -214,6 +217,7 @@ interface ImageGenerationReloadConfirmation {
   config: CustomProviderConfig;
   keys: RuntimeKeys;
   busyCount: number;
+  mergeExistingHeaderAgents?: AgentKind[];
 }
 
 type ModelRow = ProviderRuntimeModelConfig;
@@ -320,6 +324,18 @@ function emptyRuntime(agent: DialogAgentKind): RuntimeFields {
     piCatalogProviderId: undefined,
     supportsImageGeneration: false,
   };
+}
+
+function runtimeHasHiddenSavedHeaders(
+  rf: Pick<RuntimeFields, 'headersState'>,
+  savedRuntime: CustomProviderConfig['runtimes'][DialogAgentKind] | undefined,
+  authMode: CustomProviderAuthMode,
+): boolean {
+  return (
+    authMode === 'apiKey' &&
+    rf.headersState === 'configured' &&
+    !(savedRuntime?.headers && Object.keys(savedRuntime.headers).length > 0)
+  );
 }
 
 function runtimeHasUnsavedProtocolChoice(
@@ -1546,11 +1562,10 @@ export function ProviderConnectionDialog({
     const requestSig = providerConnectionTestRequestSignature(probeFields, authMode);
     const savedBaseline = savedBaselineFor(agent);
     const reuseSavedHeaders = Boolean(
+      editing &&
       initial?.id &&
       savedBaseline &&
-      initial.runtimes[agent]?.headersState === 'configured' &&
-      Object.keys(requestHeaders).length === 0 &&
-      authMode === 'apiKey' &&
+      runtimeHasHiddenSavedHeaders(rf, initial.runtimes[agent], authMode) &&
       baseUrl.trim() === savedBaseline.baseUrl.trim() &&
       modelFetchCanReuseSavedCredentials(rf, savedBaseline, authMode),
     );
@@ -1658,7 +1673,7 @@ export function ProviderConnectionDialog({
         ...(useSaved ? {} : { modelId: firstModel }) } }));
       if (ipc?.message) toast.error(ipc.message);
     }
-  }, [activeTab, authMode, rt, t, savedBaselineFor, initial, presets, matchesEndpointTemplate, catalogModels, simpleAdding, setRtSynced, picker, draft]);
+  }, [activeTab, authMode, editing, rt, t, savedBaselineFor, initial, presets, matchesEndpointTemplate, catalogModels, simpleAdding, setRtSynced, picker, draft]);
 
   const anyFetching = fetchingModels['claude-code'] || fetchingModels.codex || fetchingModels.pi;
 
@@ -1956,6 +1971,7 @@ export function ProviderConnectionDialog({
     }
     const runtimes: CustomProviderConfig['runtimes'] = {};
     const keys: RuntimeKeys = {};
+    const mergeExistingHeaderAgents: AgentKind[] = [];
     for (const a of VISIBLE_AGENTS) {
       const rf = rt[a];
       if (simpleAdding && activeTab === 'pi' && !rt.pi.catalogPresetId && a !== 'pi'
@@ -2062,6 +2078,19 @@ export function ProviderConnectionDialog({
       const baseUrl = endpointTemplate?.includes('{')
         ? canonicalProviderEndpoint(endpointTemplate, typedBaseUrl) ?? typedBaseUrl
         : typedBaseUrl;
+      const savedRuntime = initial?.runtimes[a];
+      const endpointUnchanged =
+        savedRuntime != null &&
+        baseUrl === savedRuntime.baseUrl.trim() &&
+        rf.modelsUrl.trim() === (savedRuntime.modelsUrl ?? '').trim();
+      if (
+        editing &&
+        runtimeHasHiddenSavedHeaders(rf, savedRuntime, authMode) &&
+        endpointUnchanged &&
+        Object.keys(savedHeaders).length > 0
+      ) {
+        mergeExistingHeaderAgents.push(a);
+      }
       const savedClaude = initial?.runtimes['claude-code'];
       runtimes[a] = {
         baseUrl,
@@ -2205,9 +2234,18 @@ export function ProviderConnectionDialog({
     setSaving(true);
     try {
       if (editing) {
-        const result = await api.updateCustomProvider(config, keys, { source: 'manual-settings' });
+        const updateOptions: CustomProviderUpdateOptions = {
+          source: 'manual-settings',
+          ...(mergeExistingHeaderAgents.length > 0 ? { mergeExistingHeaderAgents } : {}),
+        };
+        const result = await api.updateCustomProvider(config, keys, updateOptions);
         if (result?.ok === false) {
-          setImageGenerationReloadConfirmation({ config, keys, busyCount: result.busyCount });
+          setImageGenerationReloadConfirmation({
+            config,
+            keys,
+            busyCount: result.busyCount,
+            ...(mergeExistingHeaderAgents.length > 0 ? { mergeExistingHeaderAgents } : {}),
+          });
           savingRef.current = false;
           setSaving(false);
           return;
@@ -2263,9 +2301,12 @@ export function ProviderConnectionDialog({
       savingRef.current = true;
       setSaving(true);
       try {
-        const options = {
-          source: 'manual-settings' as const,
+        const options: CustomProviderUpdateOptions = {
+          source: 'manual-settings',
           codexImageGenerationRestartPolicy: policy,
+          ...(editing && pending.mergeExistingHeaderAgents?.length
+            ? { mergeExistingHeaderAgents: pending.mergeExistingHeaderAgents }
+            : {}),
         };
         const result = editing
           ? await api.updateCustomProvider(pending.config, pending.keys, options)
