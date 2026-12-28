@@ -3748,4 +3748,59 @@ describe('RsbWebviewBackend — automation visual feedback lifecycle', () => {
 
     await backend.dispose();
   });
+
+  it('retires already-claimed in-flight navigation control immediately on clearSessionMarks while preserving newer claims', async () => {
+    let markLoadStarted!: () => void;
+    const loadStarted = new Promise<void>((resolve) => { markLoadStarted = resolve; });
+    let resolveLoad!: () => void;
+    const wc = withDestroyedLifecycle(fakeWc({ url: 'https://before.test' }));
+    Object.assign(wc, {
+      id: 305,
+      loadURL: vi.fn(() => {
+        markLoadStarted();
+        return new Promise<void>((resolve) => { resolveLoad = resolve; });
+      }),
+    });
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => (id === 305 ? (wc as unknown as WebContents) : null),
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't-slow', webContentsId: 305 });
+
+    const backend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    const pendingNav = backend.call({
+      action: 'navigate',
+      __mcpSessionId: 's1',
+      targetId: 't-slow',
+      url: 'https://slow.test',
+    } as never);
+    await loadStarted;
+
+    expect(realRegistry.isAutomationControlled('t-slow')).toBe(true);
+
+    backend.clearSessionMarks('s1');
+    expect(realRegistry.isAutomationControlled('t-slow')).toBe(false);
+
+    const newTurnShot = await backend.call({
+      action: 'screenshot',
+      __mcpSessionId: 's1',
+      targetId: 't-slow',
+    } as never);
+    expect(newTurnShot.ok).toBe(true);
+    expect(realRegistry.isAutomationControlled('t-slow')).toBe(true);
+
+    resolveLoad();
+    const navRes = await pendingNav;
+    expect(navRes.ok).toBe(true);
+    expect(realRegistry.isAutomationControlled('t-slow')).toBe(true);
+
+    await backend.dispose();
+  });
 });
