@@ -7,9 +7,8 @@ import {
   filterGuestReviewDiffs,
   filterGuestReviewFileDiff,
   filterGuestReviewStatus,
-  guestReviewReply,
+  guardGuestReviewReply,
   openGuestReviewVisibility,
-  throwGuestReviewError,
   type DeviceReviewAuthority,
   type GuestReviewVisibility,
 } from '../agent/deviceGitReviewCore.js';
@@ -478,6 +477,6 @@ export function assembleDeviceGitReviewReads(
       checkDelivery();
       return result;
     });
-    return origin?.sharedTask ? reply.then(guestReviewReply, error => throwGuestReviewError(error, ctx.signal)) : reply;
+    return origin?.sharedTask ? guardGuestReviewReply(reply, ctx.signal) : reply;
   };
 }

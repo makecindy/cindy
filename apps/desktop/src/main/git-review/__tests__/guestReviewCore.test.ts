@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FileDiff, FileStatus, ReviewFileDiffData, ReviewScope, ReviewStatus } from '../../../shared/gitReviewWire.js';
 import { matchInsidePaths, resolveRealTarget } from '../../device-link/deviceProfileBoundary.js';
 import {
-  createGuestReview, createGuestReviewVisibility, filterGuestReviewFileDiff, filterGuestReviewStatus, type GuestReviewPorts,
+  createGuestReview, createGuestReviewVisibility, filterGuestReviewFileDiff, filterGuestReviewStatus,
+  guardGuestReviewReply, guestReviewReply, throwGuestReviewError, withoutRawDiffErrors, type GuestReviewPorts,
 } from '../guestReviewCore.js';
+import type { GitReviewRemoteOpResult } from '../reviewWriteCommandsCore.js';
 import type { GitReviewDeps } from '../types.js';
 
 const WINDOWS = process.platform === 'win32';
@@ -98,11 +100,51 @@ it('leaves remote reviews and folders without a repository to the computer that 
 });
 
 it('reads through the given dependencies each time and filters what they return', async () => {
-  const deps = { readStatus: async () => ({ scope, files: [changed('src/note.txt'), changed('private/note.txt')] }) } as unknown as GitReviewDeps;
+  const deps = {
+    readStatus: async () => ({ scope, files: [changed('src/note.txt'), changed('private/note.txt')] }),
+    readDiffs: async () => ({
+      staged: [{ path: 'src/note.txt', oldPath: null, kind: 'unrenderable', error: 'fatal: /Users/alice/repo' }],
+      unstaged: [
+        { path: 'src/bin.png', oldPath: null, kind: 'binary', error: 'Binary file' },
+        { path: 'src/bad.txt', oldPath: null, kind: 'unrenderable', error: 'EACCES: /Users/alice/bad.txt' },
+      ],
+    }),
+  } as unknown as GitReviewDeps;
   const review = createGuestReview(ports(true));
   const guarded = review.guardReads(deps);
   expect((await guarded.readStatus(scope)).files.map(file => file.path)).toEqual(['src/note.txt']);
+  const diffs = await guarded.readDiffs(scope, { scope, files: [] } as unknown as ReviewStatus, {});
+  expect(diffs.staged[0]!.error).toBeNull();
+  expect(diffs.unstaged[0]!.error).toBe('Binary file');
+  expect(diffs.unstaged[1]!.error).toBeNull();
   deps.readStatus = async () => ({ scope, files: [changed('private/note.txt')] }) as unknown as ReviewStatus;
   expect((await guarded.readStatus(scope)).files).toEqual([]);
   expect((await review.filterFileDiff({ scope, diff: null } as ReviewFileDiffData, { path: 'private/note.txt' })).diff).toBeNull();
+});
+
+it('keeps fixed messages, OVERSIZE, and non-unrenderable diff errors while sanitizing raw guest errors', async () => {
+  const diffs = withoutRawDiffErrors([
+    { path: 'a.ts', kind: 'unrenderable', error: 'fatal: /Users/alice/a.ts' } as FileDiff,
+    { path: 'b.bin', kind: 'binary', error: 'Binary file' } as FileDiff,
+    { path: 'c.ts', kind: 'too-large', error: 'File is too large to render' } as FileDiff,
+  ]);
+  expect(diffs.map(diff => diff.error)).toEqual([null, 'Binary file', 'File is too large to render']);
+
+  for (const reply of [
+    { ok: true, result: { scope: null } },
+    { ok: true, resultGz: 'gz' },
+    { ok: false, code: 'OVERSIZE' },
+    { ok: false, message: '[NOT_FOUND] Session does not exist' },
+    { ok: false, message: 'SSH workspace review is unavailable on the controlled device' },
+  ] satisfies GitReviewRemoteOpResult[]) {
+    expect(guestReviewReply(reply)).toEqual(reply);
+  }
+  expect(guestReviewReply({ ok: false, message: '[STALE_DIFF] raw /Users/alice/file' }))
+    .toEqual({ ok: false, message: '[STALE_DIFF] Git review could not be read' });
+  expect(guestReviewReply({ ok: false, message: 'fatal: raw /Users/alice/file' }))
+    .toEqual({ ok: false, message: '[INTERNAL] Git review could not be read' });
+  expect(() => throwGuestReviewError(new Error('[PRECONDITION_FAILED] /Users/alice/secret')))
+    .toThrow('[PRECONDITION_FAILED] Git review could not be read');
+  await expect(guardGuestReviewReply(Promise.reject(new Error('[INVALID_PARAMS] path is invalid'))))
+    .rejects.toThrow('[INVALID_PARAMS] path is invalid');
 });

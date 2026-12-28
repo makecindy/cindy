@@ -6,11 +6,12 @@ vi.mock('electron', () => {
 
 describe('git review read core module graph', () => {
   it('loads the read core, scope resolver core and SSH backend core without electron', async () => {
-    const [readCore, scopeCore, sshCore, isolation] = await Promise.all([
+    const [readCore, scopeCore, sshCore, isolation, guestReview] = await Promise.all([
       import('../readCore.js'),
       import('../scopeResolverCore.js'),
       import('../sshReviewBackendCore.js'),
       import('../../git-snapshot/isolatedGitExec.js'),
+      import('../guestReviewCore.js'),
     ]);
 
     expect(typeof readCore.readReviewData).toBe('function');
@@ -18,6 +19,7 @@ describe('git review read core module graph', () => {
     expect(typeof scopeCore.resolveReviewScope).toBe('function');
     expect(typeof sshCore.withSessionReviewExecution).toBe('function');
     expect(typeof isolation.snapshotGitIsolationArgs).toBe('function');
+    expect(typeof guestReview.guardGuestReviewReply).toBe('function');
   });
 
   it('reads a disabled scope through explicit dependencies', async () => {
