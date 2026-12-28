@@ -271,10 +271,10 @@ async function discardUntracked(repoRoot: string, gitPath: string): Promise<void
 async function restoreStaged(repoRoot: string, target: ReviewFileTarget): Promise<void> {
   const pathspecs = pathspecsForTarget(target);
   try {
-    await runGit(['restore', '--staged', '--', ...pathspecs], { cwd: repoRoot });
+    await runGit(['restore', '--staged', '--', ...pathspecs], { cwd: repoRoot, settleAfterExit: true });
   } catch (err) {
     if (!(err instanceof GitRunError)) throw err;
-    await runGit(['reset', '-q', 'HEAD', '--', ...pathspecs], { cwd: repoRoot });
+    await runGit(['reset', '-q', 'HEAD', '--', ...pathspecs], { cwd: repoRoot, settleAfterExit: true });
   }
 }
 
@@ -285,9 +285,10 @@ export async function stageFile(scope: ReviewScope, status: ReviewStatus, target
   if (freshTarget.oldPath) {
     await runGit(['rm', '--cached', '--ignore-unmatch', '-q', '--', literalPathspec(freshTarget.oldPath)], {
       cwd: repoRoot,
+      settleAfterExit: true,
     });
   }
-  await runGit(['add', '--', literalPathspec(freshTarget.path)], { cwd: repoRoot });
+  await runGit(['add', '--', literalPathspec(freshTarget.path)], { cwd: repoRoot, settleAfterExit: true });
 }
 
 export async function unstageFile(scope: ReviewScope, status: ReviewStatus, target: ReviewFileTarget): Promise<void> {
@@ -305,7 +306,10 @@ export async function discardFile(scope: ReviewScope, status: ReviewStatus, targ
     return;
   }
 
-  await runGit(['restore', '--', ...currentPathspecForTarget(targetFromStatus(file, 'unstaged'))], { cwd: repoRoot });
+  await runGit(['restore', '--', ...currentPathspecForTarget(targetFromStatus(file, 'unstaged'))], {
+    cwd: repoRoot,
+    settleAfterExit: true,
+  });
 }
 
 function findStatusForTarget(status: ReviewStatus, source: 'staged' | 'unstaged', diff: FileDiff): FileStatus | null {
@@ -597,7 +601,7 @@ export async function applyHunkSelection(
   if (reverse) args.push('-R');
   args.push('--unidiff-zero', '--whitespace=nowarn', '-');
   try {
-    await runGit(args, { cwd: repoRoot, stdin: raw !== null ? Buffer.from(patch, 'latin1') : patch });
+    await runGit(args, { cwd: repoRoot, stdin: raw !== null ? Buffer.from(patch, 'latin1') : patch, settleAfterExit: true });
   } catch (err) {
     if (err instanceof GitRunError) {
       throw new GitReviewStageError('diff is stale; refresh and retry', err.stderr || err.message, 'stale');

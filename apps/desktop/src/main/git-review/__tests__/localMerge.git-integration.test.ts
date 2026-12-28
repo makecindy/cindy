@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -79,6 +80,56 @@ it('updates an unchecked branch without changing main', async () => {
   expect((await localMerge(deps, 'session', 'other', p.lease)).kind).toBe('merged');
   expect(await git(main, 'rev-parse', 'other')).toBe(tip);
   expect(await git(main, 'rev-parse', 'HEAD')).toBe(base);
+});
+
+it('updates an unchecked branch while a ref hook background process keeps running', async () => {
+  await git(main, 'branch', 'other');
+  const p = await preview('other');
+  const release = join(main, '.git', 'ref-release');
+  const finished = join(main, '.git', 'ref-finished');
+  await writeFile(join(main, '.git', 'hooks', 'reference-transaction'), `#!/bin/sh
+cat >/dev/null
+[ "$1" = committed ] || exit 0
+common=$(git rev-parse --git-common-dir)
+(i=0; while [ ! -f "$common/ref-release" ] && [ $i -lt 40 ]; do sleep 0.1; i=$((i+1)); done
+echo background; touch "$common/ref-finished") &
+`, { mode: 0o755 });
+  try {
+    const result = await localMerge(deps, 'session', 'other', p.lease);
+    expect(result).toMatchObject({ kind: 'merged', pushed: false, removedWorktree: false });
+    await expect(access(finished)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await writeFile(release, '');
+  }
+  await vi.waitFor(() => access(finished), { timeout: 5_000 });
+  expect(await git(main, 'rev-parse', 'other')).toBe(tip);
+});
+
+it('reports an unchecked branch update refused by a ref hook as blocked', async () => {
+  await git(main, 'branch', 'other');
+  const p = await preview('other');
+  await writeFile(join(main, '.git', 'hooks', 'reference-transaction'), `#!/bin/sh
+cat >/dev/null
+[ "$1" = prepared ] || exit 0
+(sleep 2) &
+exit 1
+`, { mode: 0o755 });
+  expect((await localMerge(deps, 'session', 'other', p.lease)).kind).toBe('blocked');
+  expect(await git(main, 'rev-parse', 'other')).toBe(base);
+});
+
+it('reports an unchecked branch moved just before its update as blocked', async () => {
+  await git(main, 'branch', 'other');
+  const p = await preview('other');
+  const theirs = await git(main, 'commit-tree', base + '^{tree}', '-p', base, '-m', 'theirs');
+  let checks = 0;
+  const result = await localMerge({ ...deps, isSessionRunning: () => {
+    if (++checks === 2) execFileSync('git', ['update-ref', 'refs/heads/other', theirs], { cwd: main });
+    return false;
+  } }, 'session', 'other', p.lease);
+  expect(checks).toBe(2);
+  expect(result.kind).toBe('blocked');
+  expect(await git(main, 'rev-parse', 'other')).toBe(theirs);
 });
 
 it.each(['task', 'main', 'draft'])('rejects a changed %s', async change => {
