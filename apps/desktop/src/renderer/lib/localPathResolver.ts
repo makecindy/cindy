@@ -491,9 +491,12 @@ function localMediaUrlPath(url: string): string | null {
 
 export function withWorkingShareKey(url: string, workingDir: string): string {
   const localPath = localMediaUrlPath(url);
-  if (localPath === null || windowsNetworkShare(localPath) === null || isOutsideWorkingShare(localPath, workingDir)) {
-    return url;
-  }
+  return localPath === null || isOutsideWorkingShare(localPath, workingDir) ? url : withOpenedShareKey(url);
+}
+
+export function withOpenedShareKey(url: string): string {
+  const localPath = localMediaUrlPath(url);
+  if (localPath === null || windowsNetworkShare(localPath) === null) return url;
   const keyed = toLocalFileUrl(localPath, new URL(url).searchParams.get('v') ?? undefined);
   return keyed.includes(`&${NETWORK_FILE_KEY_PARAM}=`) ? keyed.replace(/^[^:]+/, url.split(':', 1)[0]) : url;
 }

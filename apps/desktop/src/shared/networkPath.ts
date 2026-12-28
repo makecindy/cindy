@@ -1,4 +1,9 @@
 export const NETWORK_FILE_KEY_PARAM = 'network-key';
+export const NETWORK_FILE_KEY_ARGUMENT = '--cindy-network-file-key=';
+
+export function readNetworkFileKeyFromArgv(argv: readonly string[]): string {
+  return argv.findLast((arg) => arg.startsWith(NETWORK_FILE_KEY_ARGUMENT))?.slice(NETWORK_FILE_KEY_ARGUMENT.length) ?? '';
+}
 
 export const NETWORK_PREFIX_RE = /^(?:[\\/]{2}|[\\/]\?\?[\\/])/;
 const UNKNOWN_SHARE = '';

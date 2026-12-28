@@ -37,6 +37,7 @@ vi.mock('../../windowHiddenBroadcast.js', () => ({
 }));
 
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../../../shared/mcpAppRetentionFlag';
+import { networkFileKeyArguments } from '../../networkFileKey';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../../../shared/windowSlashCommands';
 import {
   createVoiceGlobalShortcutSupportedArgument,
@@ -73,7 +74,7 @@ describe('createRightSidebarWindow window state', () => {
       supportsGlobalVoiceShortcut(process.platform, process.env),
     );
     expect(mocks.options.mock.lastCall?.[0].webPreferences.additionalArguments)
-      .toEqual(client ? [voiceShortcut, HOST_CLIENT_MODE_ARGUMENT] : [voiceShortcut]);
+      .toEqual([voiceShortcut, ...(client ? [HOST_CLIENT_MODE_ARGUMENT] : []), ...networkFileKeyArguments()]);
   });
 
   it.each([false, true])('passes retention v2 to the sidebar and detached tab preloads (%s)', enabled => {
@@ -89,6 +90,7 @@ describe('createRightSidebarWindow window state', () => {
         additionalArguments: [
           createVoiceGlobalShortcutSupportedArgument(supportsGlobalVoiceShortcut(process.platform, process.env)),
           ...(enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []),
+          ...networkFileKeyArguments(),
         ],
       });
     }

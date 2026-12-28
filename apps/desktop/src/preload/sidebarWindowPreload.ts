@@ -3,6 +3,7 @@ import { createComposerClipboardBridge } from './composerClipboard';
 import { createAttachmentSelection } from './attachmentSelectionCore';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag';
+import { readNetworkFileKeyFromArgv } from '../shared/networkPath';
 import { invokeOpenPath } from './openPath';
 import {
   MAIN_CONFIRMATION_ANSWER_CHANNEL,
@@ -141,7 +142,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   hostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT),
   mcpAppRetentionV2: process.argv.includes(MCP_APP_RETENTION_V2_ARGUMENT),
   platform: process.platform,
-  networkFileKey: process.platform === 'win32' ? ipcRenderer.sendSync('get-network-file-key') as string : '',
+  networkFileKey: readNetworkFileKeyFromArgv(process.argv),
   mainConfirmation: {
     onRequest: (listener: (request: MainConfirmationRequest) => void): (() => void) =>
       onPayload(MAIN_CONFIRMATION_REQUEST_CHANNEL, listener),

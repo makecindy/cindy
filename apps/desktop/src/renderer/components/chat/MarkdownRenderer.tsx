@@ -85,6 +85,7 @@ import {
   peekResolveLocalPathSmart,
   toLocalFileUrl,
   unrequestedSharePath,
+  withOpenedShareKey,
   type KnownLocalFileRef,
   type SmartResolveResult,
 } from '@/lib/localPathResolver';
@@ -1204,6 +1205,18 @@ async function activateResolvedLocalTarget(
 }
 
 export function QuestionReferenceText({ text, onPreviewOpenChange }: { text: string; onPreviewOpenChange?: (open: boolean) => void }) {
+  return <FileReferenceParts parts={splitQuestionReferences(text)} fromBarePath onPreviewOpenChange={onPreviewOpenChange} />;
+}
+
+function UnloadedShareMedia({ path }: { path: string }) {
+  return <FileReferenceParts parts={[{ text: path, href: path }]} />;
+}
+
+function FileReferenceParts({ parts, fromBarePath, onPreviewOpenChange }: {
+  parts: ReturnType<typeof splitQuestionReferences>;
+  fromBarePath?: boolean;
+  onPreviewOpenChange?: (open: boolean) => void;
+}) {
   const ctx = useChatSessionFile();
   const [image, setImage] = useState<string | null>(null);
   const [file, setFile] = useState<{ path: string; name: string; line?: number } | null>(null);
@@ -1214,7 +1227,7 @@ export function QuestionReferenceText({ text, onPreviewOpenChange }: { text: str
     return () => onPreviewOpenChange?.(false);
   }, [previewOpen, onPreviewOpenChange]);
   return <>
-    {splitQuestionReferences(text).map((part, index) => part.href ? (
+    {parts.map((part, index) => part.href ? (
       <MarkdownTargetLink
         key={index}
         href={part.href}
@@ -1223,7 +1236,7 @@ export function QuestionReferenceText({ text, onPreviewOpenChange }: { text: str
         remoteMediaOrigin={toRemoteMediaOrigin(ctx.origin, ctx.workingDir)}
         isStreaming={false}
         allowPrivilegedLinks
-        fromBarePath
+        fromBarePath={fromBarePath}
         showFileIcon={false}
         anchorProps={{}}
         setLightboxSrc={setImage}
@@ -1235,10 +1248,6 @@ export function QuestionReferenceText({ text, onPreviewOpenChange }: { text: str
     {file && <TextLightbox filePath={file.path} fileName={file.name} initialLine={file.line} onClose={() => setFile(null)} />}
     {model && <ModelLightbox source={{ kind: 'local', absPath: model }} onClose={() => setModel(null)} />}
   </>;
-}
-
-function UnloadedShareMedia({ path }: { path: string }) {
-  return <QuestionReferenceText text={`\`${path}\``} />;
 }
 
 function readableBareLink(href: string, children: ReactNode): { label: string; github: GithubLinkInfo | null } | null {
@@ -1301,7 +1310,7 @@ function MarkdownTargetLink({
       if (element) element.scrollIntoView({ behavior: 'smooth', block: 'start' });
       else toast.error(t('chat.markdownRenderer.anchorNotFound'));
     } else if (target.kind === 'local-image-url') {
-      setLightboxSrc(rewriteToRemoteMediaOrigin(target.href, remoteMediaOrigin));
+      setLightboxSrc(rewriteToRemoteMediaOrigin(withOpenedShareKey(target.href), remoteMediaOrigin));
     } else if (target.kind === 'local-candidate' && !uncheckedBarePath) {
       try {
         let result: SmartResolveResult;

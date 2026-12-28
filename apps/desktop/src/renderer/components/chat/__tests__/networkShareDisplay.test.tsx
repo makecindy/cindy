@@ -140,6 +140,59 @@ describe('messages that mention a Windows network share', () => {
     expect((await screen.findByTestId('lightbox')).dataset.src).toBe(keyedUrl('//nas/share/a.png'));
   });
 
+  it.each([
+    ['C:\\proj', '//nas/share/photo.png'],
+    ['//nas/share/task', '//nas/share/photo.png'],
+    ['C:\\proj', '\\\\nas\\share\\photo.png'],
+  ])('with the task in %s, opens a clicked image URL for %s with the key', async (workingDir, path) => {
+    install();
+    const { container } = show(`[photo](xdt-file://local/?path=${encodeURIComponent(path)})`, workingDir);
+    await act(async () => {});
+    expect(loaded(container)).toEqual([]);
+    expect(screen.queryByTestId('lightbox')).toBeNull();
+    expect(container.innerHTML).not.toContain(KEY);
+
+    fireEvent.click(screen.getByRole('link', { name: 'photo' }));
+    expect((await screen.findByTestId('lightbox')).dataset.src).toBe(keyedUrl('//nas/share/photo.png'));
+  });
+
+  it.each([
+    ['a # in the name', '![a](//nas/share/plot#1.png)', '//nas/share/plot#1.png'],
+    ['a device prefix', '![a](//?/UNC/nas/share/a.png)', '//?/UNC/nas/share/a.png'],
+    ['a backtick and spaces', '![a](xdt-file://local/?path=%2F%2Fnas%2Fshare%2Fmy%20%60plot%60%20%231.png)', '//nas/share/my `plot` #1.png'],
+    ['a # in an audio file', '[a](xdt-audio://local/?path=%2F%2Fnas%2Fshare%2Ftake%231.mp3)', '//nas/share/take#1.mp3'],
+    ['a # in a rich video', rich('video', '//nas/share/clip#1.mp4'), '//nas/share/clip#1.mp4'],
+  ])('keeps media with %s openable', async (_label, content, path) => {
+    const api = install();
+    const { container } = show(content);
+    await act(async () => {});
+    expect(loaded(container)).toEqual([]);
+    expect(api.resolvePathBatch).not.toHaveBeenCalled();
+    expect(api.resolvePath).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('link', { name: path }));
+    await waitFor(() => expect(api.resolvePath).toHaveBeenCalledWith({ href: path, workingDir: 'C:\\proj', refresh: true }));
+    if (path.endsWith('.png')) {
+      expect((await screen.findByTestId('lightbox')).dataset.src).toBe(keyedUrl(path));
+    }
+  });
+
+  it('opens clicked generated files on another share with the key', async () => {
+    install();
+    render(
+      <ChatSessionFileProvider value={{ sessionId: 's1', workingDir: 'C:/proj', origin: LOCAL, localConfirmed: true }}>
+        <GeneratedFilesCard
+          files={[{ path: '//nas/share/a#1.png', name: 'a#1.png', source: 'tool', delivered: true }]}
+          turnStartMs={1}
+          turnEndMs={20}
+          turnSealed
+        />
+      </ChatSessionFileProvider>,
+    );
+    fireEvent.click(screen.getByText('a#1.png'));
+    expect((await screen.findByTestId('lightbox')).dataset.src).toBe(keyedUrl('//nas/share/a#1.png'));
+  });
+
   it('loads media from the share that holds the task', async () => {
     const api = install();
     const { container } = show('![a](//NAS/Share/a.png) ![b](//nas/share2/b.png) [c](xdt-audio://local/?path=//nas/share/c.mp3)', '//nas/share/task');

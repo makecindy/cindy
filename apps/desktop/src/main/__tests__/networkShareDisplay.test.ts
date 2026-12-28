@@ -59,8 +59,8 @@ const { registerAudioFileProtocolHandler } = await import('../audioFileProtocol'
 const { registerLocalFileProtocolHandler } = await import('../localFileProtocol');
 const { registerImageProtocolHandler } = await import('../imageProtocol');
 const { registerVideoProtocolHandler } = await import('../videoProtocol');
-const { NETWORK_FILE_KEY_PARAM } = await import('../../shared/networkPath');
-const { networkFileKey } = await import('../networkFileKey');
+const { NETWORK_FILE_KEY_PARAM, readNetworkFileKeyFromArgv } = await import('../../shared/networkPath');
+const { networkFileKey, networkFileKeyArguments } = await import('../networkFileKey');
 
 registerAudioFileProtocolHandler();
 registerLocalFileProtocolHandler();
@@ -147,6 +147,11 @@ describe('Windows network shares while a message is displayed', () => {
   it.each([['xdt-file', 'a.png'], ['xdt-audio', 'a.mp3']])('loads a share through %s only with the key issued to the app', async (scheme, name) => {
     await load(`${scheme}://local/?path=${encodeURIComponent(`//nas/share/${name}`)}&${NETWORK_FILE_KEY_PARAM}=${networkFileKey}`);
     expect(touched).toEqual([`realpath \\\\nas\\share\\${name}`]);
+  });
+
+  it('hands the key to app windows through their startup arguments', () => {
+    expect(readNetworkFileKeyFromArgv(['electron', ...networkFileKeyArguments()])).toBe(networkFileKey);
+    expect(readNetworkFileKeyFromArgv(['electron'])).toBe('');
   });
 
   it.each(['C:\\pics\\a.png', '//?/C:/pics/a.png'])('keeps loading the local file %s', async (target) => {
