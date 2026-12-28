@@ -11,6 +11,61 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    '[[ "$(env --unset UNUSED bash -c \'true; git push\')" == ok ]]',
+    '[[ "$(env --unset=UNUSED bash -c \'true; git push\')" == ok ]]',
+    '[[ "$(env --chdir /tmp bash -c \'true; git push\')" == ok ]]',
+    '[[ "$(env -i --unset UNUSED --chdir /tmp bash -c \'true; git push\')" == ok ]]',
+    '[[ "$(env -iu UNUSED bash -c \'true; git push\')" == ok ]]',
+    '[[ "$(env --argv0 sh -- bash -c \'true; git push\')" == ok ]]',
+    '[[ "$(nice --adjustment 10 bash -c \'true; git push\')" == ok ]]',
+    '[[ "$(timeout --signal TERM --kill-after 5 10 bash -c \'true; git push\')" == ok ]]',
+    '[[ "$(time --format %e bash -c \'true; git push\')" == ok ]]',
+    '[[ "$(xargs --max-args 1 --max-procs 2 rm -rf)" == ok ]]',
+    'docker exec app docker exec sub rm -rf /tmp/x',
+  ])('consumes long-form prefix option values before checking wrapped commands: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(env --unset UNUSED bash -c \'echo ok\')" == ok ]]',
+    '[[ "$(env --chdir /tmp echo sudo)" == ok ]]',
+    '[[ "$(nice --adjustment 10 echo sudo)" == ok ]]',
+    '[[ "$(timeout --signal TERM 10 echo git push)" == ok ]]',
+    'docker exec app docker exec sub echo ok',
+  ])('leaves harmless commands wrapped in long-form prefix options alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    'time (( sudo = 1 ))',
+    'time -p (( sudo = 1 ))',
+    'time [[ "$line" =~ ^(sudo)$ ]]',
+    'time -p [[ "$line" =~ ^(sudo)$ ]]',
+    'time ! [[ "$line" =~ ^(sudo)$ ]]',
+    'time -p ! (( sudo = 1 ))',
+    'time for (( sudo = 0; sudo < 3; sudo++ )); do echo "$sudo"; done',
+    'time case "$1" in\nsudo) echo ok ;;\nesac',
+    'time declare -a tools=(sudo pkill)',
+    'time { echo ok; }',
+  ])('preserves compound-command context after time: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    'time rm -rf dist',
+    'time -p rm -rf dist',
+    'time sudo a',
+    'time -p sudo a',
+    'time (( x = $(git push) ))',
+    'time [[ "$(git push)" == ok ]]',
+    'time (( sudo = 1 )) && git push',
+    'time { sudo a; }',
+    'time (echo \'true; git push\') | bash',
+  ])('still flags high-risk commands wrapped in time: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
     '[[ "$(source /dev/fd/3 3<<< \'true; git push\')" == ok ]]',
     '[[ "$(. /dev/fd/3 3<<< \'true; git push\')" == ok ]]',
     '[[ "$(bash /dev/fd/3 3<<< \'true; git push\')" == ok ]]',
@@ -748,7 +803,14 @@ describe('command risk', () => {
     expect(performance.now() - startedAt).toBeLessThan(2_000);
   });
 
-  it('asks for confirmation when launchers are nested too deeply to follow', () => {
-    expect(flagged('bash -c '.repeat(20_000))).toBe(true);
+  it.each([
+    ['nested bash launchers', 'bash -c '.repeat(20_000)],
+    ['nested docker exec runners', 'docker exec c '.repeat(3_000) + 'true'],
+    ['nested podman run runners', 'podman run img '.repeat(3_000) + 'true'],
+    ['nested kubectl exec runners', 'kubectl exec pod -- '.repeat(3_000) + 'true'],
+  ])('asks for confirmation when launchers are nested too deeply to follow: %s', (_label, command) => {
+    const startedAt = performance.now();
+    expect(flagged(command)).toBe(true);
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
   });
 });

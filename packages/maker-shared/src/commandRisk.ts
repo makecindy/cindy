@@ -30,6 +30,8 @@ interface ShellFrame {
   canAssign: boolean;
   inDeclaration: boolean;
   afterFor: boolean;
+  afterTime: boolean;
+  caseWordIndex?: number;
   caseDepth: number;
   patternStart?: number;
   patternDepth: number;
@@ -105,13 +107,13 @@ const STDIN_IGNORING_COMMAND = /^(?:echo|printf|true|false|pwd|cd|ls|mkdir|rmdir
 const PREFIX_COMMANDS = new Map<string, { optionWithValue?: RegExp; operands?: number; lookupOption?: RegExp }>([
   ['builtin', {}],
   ['command', { lookupOption: /^-p*[vV]/ }],
-  ['env', { optionWithValue: /^-[uCP]$/ }],
+  ['env', { optionWithValue: /^(?:-[i0v]*[uCPa]|--(?:unset|chdir|argv0|block-signal|default-signal|ignore-signal))$/ }],
   ['exec', { optionWithValue: /^-a$/ }],
-  ['nice', { optionWithValue: /^-n$/ }],
+  ['nice', { optionWithValue: /^(?:-n|--adjustment)$/ }],
   ['nohup', {}],
-  ['time', { optionWithValue: /^-[fo]$/ }],
-  ['timeout', { optionWithValue: /^-[ks]$/, operands: 1 }],
-  ['xargs', { optionWithValue: /^-[EIJLPRSadns]$/ }],
+  ['time', { optionWithValue: /^(?:-[fo]|--(?:format|output))$/ }],
+  ['timeout', { optionWithValue: /^(?:-[ks]|--(?:kill-after|signal))$/, operands: 1 }],
+  ['xargs', { optionWithValue: /^(?:-[EIJLPRSadns]|--(?:arg-file|delimiter|eof|replace|max-lines|max-args|max-procs|max-chars|process-slot-var))$/ }],
 ]);
 
 function matchAt(pattern: RegExp, text: string, index: number): RegExpExecArray | null {
@@ -230,7 +232,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
     groupOut?: ShellCommand,
     incoming?: ShellCommand,
   ): ShellFrame => ({
-    close, atCommandStart: true, canAssign: true, inDeclaration: false, afterFor: false,
+    close, atCommandStart: true, canAssign: true, inDeclaration: false, afterFor: false, afterTime: false,
     caseDepth: 0, patternDepth: 0, condDepth: 0, arrayDepth: 0, arithDepth: 0,
     literal: false, doubleQuoted: false, word: null,
     command: incoming ?? shellCommand([], piped, feeds), lastWords: [], groupOut, braceOutputs: [],
@@ -261,10 +263,13 @@ function parseShellScript(text: string, literal = false): ShellScript {
     } else if (!frame.redirectTarget) {
       if (frame.word === '--') frame.command.optionsEnded = true;
       frame.command.words.push(frame.word);
+      const continuesStart = LEADING_KEYWORD.test(frame.word) || frame.word === 'time' || (frame.afterTime && frame.word === '-p');
       if (frame.atCommandStart && ARRAY_ASSIGN_BUILTIN.test(frame.word)) frame.inDeclaration = true;
-      frame.canAssign &&= LEADING_KEYWORD.test(frame.word) || ASSIGNMENT.test(frame.word) || frame.inDeclaration;
+      frame.canAssign &&= continuesStart || ASSIGNMENT.test(frame.word) || frame.inDeclaration;
       frame.afterFor = frame.atCommandStart && frame.word === 'for';
-      frame.atCommandStart &&= LEADING_KEYWORD.test(frame.word);
+      if (frame.atCommandStart && frame.word === 'case') frame.caseWordIndex = frame.command.words.length - 1;
+      frame.afterTime = frame.atCommandStart && frame.word === 'time';
+      frame.atCommandStart &&= continuesStart;
       if (frames.length === 1) wordEnds.push(index);
     }
     frame.redirectTarget = false;
@@ -303,6 +308,8 @@ function parseShellScript(text: string, literal = false): ShellScript {
     frame.canAssign = true;
     frame.inDeclaration = false;
     frame.afterFor = false;
+    frame.afterTime = false;
+    frame.caseWordIndex = undefined;
     frame.lastGroupOut = undefined;
     if (pipesOutput) command.pipesTo = frame.command;
     else {
@@ -653,7 +660,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
     } else {
       const part = matchAt(UNQUOTED_TEXT, text, index)![0];
       const words = frame.command.words;
-      if (!frame.arithCommands && part === 'in' && frame.word === null && words.length === 2 && words[0] === 'case') {
+      if (!frame.arithCommands && part === 'in' && frame.word === null && frame.caseWordIndex !== undefined && words.length === frame.caseWordIndex + 2) {
         endCommand();
         frame.caseDepth += 1;
         index += part.length;
@@ -735,7 +742,12 @@ function commandName(word: string): string {
 
 function skipOptions(words: readonly string[], start: number, optionWithValue?: RegExp): number {
   let index = start;
-  while (words[index]?.startsWith('-')) index += optionWithValue?.test(words[index]!) ? 2 : 1;
+  while (index < words.length) {
+    const word = words[index]!;
+    if (word === '--') return index + 1;
+    if (!word.startsWith('-')) break;
+    index += optionWithValue?.test(word) ? 2 : 1;
+  }
   return index;
 }
 
@@ -963,7 +975,7 @@ function isHighRiskInvocation(name: string, args: readonly string[], redirected:
     case 'git':
       return isHighRiskGit(args);
     case 'find':
-      return hasHighRiskCommand(commandsRunByFind(args, redirected), { ...context, outputShown: false });
+      return hasHighRiskCommand(commandsRunByFind(args, redirected), { ...context, depth: context.depth + 1, outputShown: false });
     case 'eval':
       return isHighRiskScript((args[0] === '--' ? args.slice(1) : args).join(' '), { depth: context.depth + 1, outputShown: false });
     case 'ssh':
@@ -1020,6 +1032,7 @@ function savesFetchOutput(name: string, args: readonly string[], mayStoreOutput:
 }
 
 function hasHighRiskCommand(commands: readonly ShellCommand[], context: ScanContext): boolean {
+  if (context.depth > MAX_LAUNCHER_DEPTH) return true;
   const pipedFetch = new Set<ShellCommand>();
   const argFetch = new Set<ShellCommand>();
   let savedFetch = false;
