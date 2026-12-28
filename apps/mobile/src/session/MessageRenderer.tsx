@@ -63,6 +63,7 @@ import { AgentErrorDetails } from './AgentErrorDetails';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import { localizeAgentError } from './agentErrorI18n';
 import { DeliveredFiles } from './DeliveredFiles';
+import { VideoCoverMark } from './VideoCoverMark';
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { CompanionThreadSummary, type CompanionThreads } from './CompanionThreads';
 import { companionTimeGroupRows, companionTurnContinuations } from './companionConversationPresentation';
@@ -101,7 +102,7 @@ import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
 import { usePluginResultCard } from './usePluginResultCard';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from './messageListReveal';
 import { extractPayloadToolResultMedia, managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
-import { attachmentPreviewKind, previewSourceName } from '@cindy/maker-shared/attachment-preview';
+import { attachmentPreviewKind, hasVideoCover, previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { AuthorizationMessageCard } from './AuthorizationMessageCard';
 import { AskUserHistoryCard, type AskUserFollowUpSubmission } from './AskUserHistoryCard';
 import {
@@ -9578,11 +9579,11 @@ function ToolMediaBlock({
         anchoredCallIds={cards.filter(candidate => candidate.sessionId === card.sessionId).map(candidate => candidate.callId)}
         excludedUrls={[...item.tools.flatMap((tool) => extractPayloadToolResultMedia(tool.secondaryBody ?? '').map((entry) => entry.url)), ...files.map((file) => file.url)]} />))}
       {delivered.length > 0 && <DeliveredFiles key={JSON.stringify(delivered.map(file => file.url))} files={delivered}
-        resolve={actions.onResolveRemoteMedia}
+        deviceId={actions.onResolveRemoteMedia ? actions.remoteDeviceId : undefined}
         open={openPayload ? file => openPayload(buildFilePayload(file.name ?? file.title, file.url)) : undefined}
         renderThumbnail={(file, size, fallback) => <MediaPreview label={file.title} layout={contentLayout}
           media={{ kind: 'image', url: file.url, title: file.title, previewable: false }}
-          onResolveRemoteMedia={actions.onResolveRemoteMedia} thumbnail={{ size, fallback }} />} />}
+          onResolveRemoteMedia={actions.onResolveRemoteMedia} thumbnail={{ size, fallback, video: hasVideoCover(file.url) }} />} />}
       {files.filter(file => !file.delivery).map((file) => (
         <FileChip key={file.url} name={file.title} path={file.url} layout={contentLayout}
         onOpen={openPayload ? () => openPayload(buildFilePayload(file.title, file.url)) : undefined}
@@ -9744,7 +9745,7 @@ function MediaPreview({
   presentationOnly?: boolean;
   localPreview?: SentMessageImagePreview;
   tileHeight?: number;
-  thumbnail?: { size: number; fallback: ReactNode };
+  thumbnail?: { size: number; fallback: ReactNode; video: boolean };
   usePreviewState?: MediaPreviewStateHook;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -9906,10 +9907,12 @@ function MediaPreview({
   if (thumbnail) {
     if (phase.kind === 'fallback') return thumbnail.fallback;
     const frame = [styles.deliveredThumbnail, { height: thumbnail.size, width: thumbnail.size }];
-    return thumbUri
-      ? <MessageLoadingImage contentFit="cover" recyclingKey={thumbUri} source={{ uri: thumbUri }}
-          onError={handleImageError} style={frame} />
-      : <MessageImagePlaceholder style={frame} />;
+    if (!thumbUri) return thumbnail.video ? thumbnail.fallback : <MessageImagePlaceholder style={frame} />;
+    return <>
+      <MessageLoadingImage contentFit="cover" recyclingKey={thumbUri} source={{ uri: thumbUri }}
+        onError={handleImageError} style={frame} />
+      {thumbnail.video && <VideoCoverMark />}
+    </>;
   }
 
   if (localUri) {
