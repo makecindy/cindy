@@ -176,6 +176,7 @@
     "restoredTitle": "Questions d’avant le redémarrage · {{count}}",
     "restoredAskedAt": "Posée {{time}}",
     "restoredStale": "Cette question a déjà été traitée ou n’est plus disponible",
+    "restoredVerifyFailed": "Impossible de vérifier cette question pour le moment. Réessayez.",
     "restoredExpand": "Afficher les questions d’avant le redémarrage",
     "restoredCollapse": "Masquer les questions d’avant le redémarrage",
     "restoredDismiss": "Ne plus rappeler",

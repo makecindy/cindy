@@ -176,6 +176,7 @@
     "restoredTitle": "重启前的问题 · {{count}}",
     "restoredAskedAt": "提问于 {{time}}",
     "restoredStale": "这个问题已处理或已失效",
+    "restoredVerifyFailed": "暂时没核对成功，请重试",
     "restoredExpand": "展开重启前的问题",
     "restoredCollapse": "收起重启前的问题",
     "restoredDismiss": "不再提醒",

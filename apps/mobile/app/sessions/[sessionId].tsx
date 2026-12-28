@@ -15410,6 +15410,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               onFollowUp={handleFollowUpAskUser}
               onDismiss={(batch) => maker.dismissRestoredQuestions(sessionId, batch)}
               onStale={() => setError(t('interaction.panel.restoredStale'))}
+              onVerifyFailed={() => setError(t('interaction.panel.restoredVerifyFailed'))}
             />
           ) : null}
           {!shareSelectionActive && !companionInlineInteraction && sessionOperationLayout.pendingInteractionPlacement === 'above-composer' ? (

@@ -72,6 +72,7 @@ function mount(props: Partial<Parameters<typeof RestoredQuestionsBar>[0]> = {}) 
     onFollowUp: vi.fn(async () => true),
     onDismiss: vi.fn(async () => true),
     onStale: vi.fn(),
+    onVerifyFailed: vi.fn(),
   };
   const render = async (overrides: Partial<Parameters<typeof RestoredQuestionsBar>[0]> = {}) => act(async () => root.render(
     <RestoredQuestionsBar sessionId="s1" clientIds={['card-0', 'card-1', 'card-2']} batch="batch-1" liveQuestionActive={false}
@@ -133,6 +134,20 @@ describe('questions from before restart on the phone', () => {
     expect(byTestId('session.restoredQuestions.pager')?.textContent).toContain('2/3');
   });
 
+  it('says the check failed instead of calling the card handled when the computer cannot be asked, and sends on retry', async () => {
+    const { calls, render } = mount();
+    await render();
+    calls.recheck.mockRejectedValueOnce(new Error('offline'));
+    await press(findButton('Answer 0'));
+    await press(byTestId('message.askUserCard.followUpSubmit'));
+    expect(calls.onVerifyFailed).toHaveBeenCalledOnce();
+    expect(calls.onStale).not.toHaveBeenCalled();
+    expect(calls.onFollowUp).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('Question 0?');
+    await press(byTestId('message.askUserCard.followUpSubmit'));
+    expect(calls.onFollowUp).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'q0' }));
+  });
+
   it('stops reminding with the batch it was shown and tells the user when it already changed', async () => {
     const { calls, render } = mount();
     await render();
@@ -174,6 +189,7 @@ describe('questions from before restart on the phone', () => {
     expect(screen).toContain('liveQuestionActive={pending.length > 0}');
     expect(screen).toContain('onFollowUp={handleFollowUpAskUser}');
     expect(screen).toContain('onDismiss={(batch) => maker.dismissRestoredQuestions(sessionId, batch)}');
+    expect(screen).toContain("onVerifyFailed={() => setError(t('interaction.panel.restoredVerifyFailed'))}");
     const transport = readFileSync('src/device-link/mobileMakerTransport.ts', 'utf8');
     expect(transport).toContain('call("agent-island:completion-action", [sessionId, "dismiss-restored-questions", batch])');
   });

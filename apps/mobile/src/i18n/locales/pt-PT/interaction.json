@@ -176,6 +176,7 @@
     "restoredTitle": "Perguntas de antes do reinício · {{count}}",
     "restoredAskedAt": "Perguntado {{time}}",
     "restoredStale": "Esta pergunta já foi tratada ou já não está disponível",
+    "restoredVerifyFailed": "Não foi possível verificar esta pergunta agora. Tente novamente.",
     "restoredExpand": "Mostrar perguntas de antes do reinício",
     "restoredCollapse": "Ocultar perguntas de antes do reinício",
     "restoredDismiss": "Deixar de lembrar",

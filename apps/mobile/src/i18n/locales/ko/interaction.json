@@ -176,6 +176,7 @@
     "restoredTitle": "재시작 전 질문 · {{count}}",
     "restoredAskedAt": "{{time}}에 질문함",
     "restoredStale": "이 질문은 이미 처리되었거나 더 이상 사용할 수 없습니다",
+    "restoredVerifyFailed": "지금은 이 질문을 확인하지 못했습니다. 다시 시도해 주세요.",
     "restoredExpand": "재시작 전 질문 펼치기",
     "restoredCollapse": "재시작 전 질문 접기",
     "restoredDismiss": "더 이상 알리지 않기",

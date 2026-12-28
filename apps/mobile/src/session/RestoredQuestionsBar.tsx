@@ -38,6 +38,7 @@ export function RestoredQuestionsBar({
   onFollowUp,
   onDismiss,
   onStale,
+  onVerifyFailed,
 }: {
   sessionId: string;
   deviceId?: string;
@@ -49,6 +50,7 @@ export function RestoredQuestionsBar({
   onFollowUp: (submission: AskUserFollowUpSubmission) => Promise<boolean>;
   onDismiss: (batch: string) => Promise<boolean>;
   onStale: () => void;
+  onVerifyFailed: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
@@ -84,7 +86,13 @@ export function RestoredQuestionsBar({
   const step = (delta: number) => setSelected(cards[(index + delta + total) % total]!.clientId);
 
   const submit = async (entry: LoadedCard, submission: AskUserFollowUpSubmission) => {
-    const latest = await recheck().catch(() => undefined);
+    let latest: readonly string[] | undefined;
+    try {
+      latest = await recheck();
+    } catch {
+      onVerifyFailed();
+      return false;
+    }
     if (!latest?.includes(entry.clientId)) {
       onStale();
       return false;

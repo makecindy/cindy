@@ -176,6 +176,7 @@
     "restoredTitle": "重启前之问 · {{count}}",
     "restoredAskedAt": "问于 {{time}}",
     "restoredStale": "此问已处置或已失效",
+    "restoredVerifyFailed": "暂未核得，请再试",
     "restoredExpand": "展重启前之问",
     "restoredCollapse": "收重启前之问",
     "restoredDismiss": "勿复提醒",
