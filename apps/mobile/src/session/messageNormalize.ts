@@ -1154,6 +1154,12 @@ function normalizeAskUser(
   };
 }
 
+export function restoredAskUserCard(message: RemoteMessage): NonNullable<NormalizedRemoteMessage['askUserCard']> | null {
+  const content = readRecord(message.content);
+  if (message.role !== 'ask_user' || !content || content.status === 'answered') return null;
+  return normalizeAskUser({ ...message, content: { ...content, status: 'cancelled' } })?.askUserCard ?? null;
+}
+
 function normalizePlanReview(message: RemoteMessage): NormalizedRemoteMessage {
   const content = readRecord(message.content);
   const rawStatus = readString(content?.status);

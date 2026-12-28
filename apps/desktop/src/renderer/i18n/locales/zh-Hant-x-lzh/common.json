@@ -900,7 +900,7 @@
       "detailNote": "Agent 於 {{name}} 之機，或 {{name}} 所排之他機上執行，所用乃彼之登入與限額。言談內容與 Agent 所讀之檔案內容，將經 {{name}} 之機，並存於實際執行差事之機。新開差事時於模型列表中擇之即可用。",
       "credentialConsent": {
         "label": "信 {{name}}",
-        "description": "啟之，則用此分享之差事讀金鑰等敏感資訊時，不再彈出確認，與用自家供方無異。僅及此機。",
+        "description": "啟之，則用此分享之差事讀金鑰等敏感資訊時，不再彈出確認，且許常項用本機專案記憶（不含個人及他項記憶）。僅及此機。",
         "ariaLabel": "信 {{name}}（{{provider}}）",
         "writeFailed": "信任之設未能存"
       },
@@ -1401,6 +1401,9 @@
     "windowsmismatch": "所錄服務與今版不合。",
     "windowsrefused": "服務尚行，未納此連。",
     "windowsinstallRequired": "須先備鎖屏控制元件。",
+    "windowsRegistered": "遠端桌面已閉，鎖屏操控服務猶存。",
+    "windowsPersistentHint": "管理員允之，服務隨 Windows 啟。此 Windows 使用者重啟或尋常更新後，授權猶效，可隨時移除服務。",
+    "windowsPersistentReady": "此 Windows 使用者已獲授權，重啟或尋常更新後猶效。移除服務即可撤權。",
     "windowsSessionHint": "管理員之許可僅限此番執行。重啟或更新 Cindy 後須再授權。",
     "windowsunavailable": "未能確認鎖屏控制狀態，請再查。",
     "windowsEnable": "准而啟之",
@@ -1415,7 +1418,7 @@
     "screenRecording": "螢幕錄製",
     "accessibility": "鍵鼠操控",
     "screenRecordingHelp": "於「螢幕錄製」或「螢幕與系統音訊錄製」許今所用之 {{app}} 錄屏。若 macOS 有請，再啟 {{app}}。",
-    "accessibilityHelp": "於「隱私權與安全性」選系統所示之應用。若見「System & App Protection Override」，選可控之應用；舊版於「輔助使用」開啟。",
+    "accessibilityHelp": "於「隱私權與安全性」選系統所示之應用。若見「覆蓋系統與App防護」，選可控之應用；舊版於「輔助使用」開啟。",
     "permissionChecking": "方察…",
     "permissionGranted": "已授",
     "permissionUnknown": "未明",
@@ -1431,7 +1434,7 @@
     "title": "遠端桌面",
     "allow": "許遠端桌面",
     "allowHint": "許已登門之同名籍裝置，覽並操作此機之一切應用程式。須並啟上方之裝置控制。",
-    "permissionHint": "請於此機之系統設定中許螢幕錄製與輔助使用，而後重連。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
+    "permissionHint": "請於此機之系統設定中許螢幕錄製與輔助使用，而後重連。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「覆蓋系統與App防護」，舊版選「輔助使用」。",
     "inputUnsupported": "Cindy 暫不支援此機目前桌面環境的遠端鍵鼠控制。",
     "controlUnavailable": "遠端鍵鼠控制暫不可用，請重連。",
     "standbyHint": "啟之，雖退 Cindy，仍可於背景待命。斷連僅止此會，關此則罷待命。",
@@ -1542,6 +1545,8 @@
       "routeRelay": "中繼",
       "connectionRouteHint": "自動依網路情形擇路；跨境直連滯澀時可改走中繼。",
       "connectionRouteRelayUnavailable": "今網路未設中繼，已自退為直連。",
+      "floatingWindow": "懸窗",
+      "restoreWindow": "復原窗",
       "fullscreen": "滿屏",
       "exitFullscreen": "出滿屏",
       "fps": "幀率",
@@ -1659,7 +1664,7 @@
     "credentialSigningRequired": "Mac 上之開發版缺簽名設定。請於 Mac 上設簽名並重啟 Cindy，而後再試。",
     "credentialPasswordRejected": "Mac 登入密碼驗證未成，請重新輸入。",
     "credentialIdentityChanged": "不能確認此機之身分，不向未經驗證之裝置傳送密碼。",
-    "credentialAccessibilityRequired": "於受控 Mac 上，驗遠端桌面指引所示之應用可否控鍵鼠，再連。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
+    "credentialAccessibilityRequired": "於受控 Mac 上，驗遠端桌面指引所示之應用可否控鍵鼠，再連。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「覆蓋系統與App防護」，舊版選「輔助使用」。",
     "credentialUnlockUnavailable": "今不能安全解鎖此 Mac。請於鎖定畫面選君之帳號而後重連；若仍未成，請於機上手動解鎖。",
     "disconnecting": "方斷…",
     "loadingDisplayModes": "方讀解析度…",
@@ -2723,6 +2728,11 @@
         "wide": "寬式",
         "width": "內容之寬",
         "hint": "以對談兩旁留白之外為準。欄狹則自調。"
+      },
+      "draftInputPosition": {
+        "label": "新談輸入框之位",
+        "center": "居中",
+        "bottom": "居下"
       },
       "selectionMenuPlacement": {
         "label": "選中文字時之選單位置",
@@ -3985,7 +3995,7 @@
         },
         "accessibility": {
           "label": "自書",
-          "tooltip": "許 Cindy 於所選應用錄入語音所得、讀游標近文、辨其改動。視 Mac 所示，於「輔助使用」或「System & App Protection Override」授權。"
+          "tooltip": "許 Cindy 於所選應用錄入語音所得、讀游標近文、辨其改動。視 Mac 所示，於「輔助使用」或「覆蓋系統與App防護」授權。"
         }
       },
       "interactionSound": {
@@ -4944,6 +4954,7 @@
         "deleteConfirm": {
           "title": "刪供方乎？",
           "description": "刪之，則 Cindy 不復能用「{{name}}」。歷史訊仍留，日後可重增。",
+          "sharedDescription": "刪之，則 Cindy 不復能用「{{name}}」。歷史訊仍留，日後可重增。所分享於人者亦隨之而止，重增之後須再分享。",
           "confirm": "刪",
           "cancel": "罷"
         },
@@ -5626,6 +5637,7 @@
         "deleteFromCindy": "自 Cindy 移除",
         "deleteConfirmTitle": "自 Cindy 移除 Ollama？",
         "deleteConfirmBody": "唯移除 Cindy 中之連線。Ollama 中已取下之模型仍存磁碟，服務亦不止。",
+        "deleteConfirmSharedBody": "唯移除 Cindy 中之連線。Ollama 中已取下之模型仍存磁碟，服務亦不止。所分享於人者亦隨之而止，重增之後須再分享。",
         "deleteModel": "刪此模型",
         "deleteModelConfirmTitle": "刪 {{name}}？",
         "deleteModelConfirmBody": "將自此機刪去已取下之模型卷帙，Cindy 中亦一併移除。如有所需，可再取下。",
@@ -7378,7 +7390,7 @@
         "permissionIntro": {
           "title": "啟代操此機",
           "description": "{{appName}} 將於此機安裝或啟動 Cua Driver，用以讀螢幕並行點選、輸入等操作。請僅於君親自發起代操此機之差事時啟用。",
-          "macosDescription": "{{appName}} 將於此機安裝或啟動 Cua Driver，用以讀螢幕並行點選、輸入等操作。請僅於君親自發起代操此機之差事時啟用。為 CuaDriver 開錄屏。若見「System & App Protection Override」，選其可控之應用；macOS 舊版於「輔助使用」開啟。",
+          "macosDescription": "{{appName}} 將於此機安裝或啟動 Cua Driver，用以讀螢幕並行點選、輸入等操作。請僅於君親自發起代操此機之差事時啟用。為 CuaDriver 開錄屏。若見「覆蓋系統與App防護」，選其可控之應用；macOS 舊版於「輔助使用」開啟。",
           "confirm": "續",
           "cancel": "容後"
         },
@@ -7399,7 +7411,7 @@
         },
         "permissions": {
           "title": "系統權柄",
-          "macosHint": "為 CuaDriver 開錄屏。若見「System & App Protection Override」，選其可控之應用；舊版於「輔助使用」開啟。",
+          "macosHint": "為 CuaDriver 開錄屏。若見「覆蓋系統與App防護」，選其可控之應用；舊版於「輔助使用」開啟。",
           "accessibilityLabel": "鍵鼠操控",
           "screenRecordingLabel": "螢幕錄製",
           "grant": "往授",
@@ -7789,7 +7801,8 @@
           "failed": {
             "deploy": "部署未竟",
             "upgrade": "升級未竟",
-            "uninstall": "移除未竟"
+            "uninstall": "移除未竟",
+            "update": "更新未竟"
           },
           "elapsed": "歷時 {{time}}",
           "logs": "部署之誌",
@@ -7815,7 +7828,9 @@
             "verify": "自此機察能否連上",
             "finish": "畢",
             "remove": "停服務並刪其卷"
-          }
+          },
+          "updateIncompleteHint": "前番更新未竟，伺服器中轉設定或已更動，宜再試更新。",
+          "retryUpdate": "再試更新"
         },
         "server": {
           "inUse": "方用",
@@ -11335,6 +11350,7 @@
         "heroUsage": "總用次",
         "heroWeeklyUsage": "近七日呼叫",
         "heroWeeklyUsageExplanation": "近七日 Cindy 所記各版法器功能呼叫之數，含自動呼叫及執行未成者。",
+        "pendingUpdate": "新版 {{value}} 已備。插件方用，俟閒自更，以免中斷。",
         "heroInstalledVersion": "已裝版本",
         "heroListedVersion": "已刊版本",
         "heroLatestUpdate": "最近更新",
@@ -11675,6 +11691,8 @@
         "managingDeviceCaption": "方遙理",
         "managingCloudCaption": "方理雲端 Cindy",
         "managingDescription": "變更將存於此機。",
+        "accountReconnect": "帳號或須於「{{device}}」重新連線",
+        "accountReconnectInSource": "帳號或須重新連線，請於「{{device}}」供此帳號之法器中為之",
         "viewingTarget": "「{{device}}」已納之法器",
         "unsupported": "「{{device}}」之 Cindy 版本尚不支援遠端管理。今可觀其已納之法器；若欲安裝、升級、解除安裝、啟用、停用、設定或理案，請先於彼機更新 Cindy。",
         "refresh": "重整法器",
@@ -11748,7 +11766,17 @@
         "anonymousAuthor": "匿名使用者",
         "noReviews": "尚無評價",
         "publicName": "將署 {{name}} 公之",
-        "signIn": "登入即可評此法器。"
+        "signIn": "登入即可評此法器。",
+        "mood1": "殊不好用",
+        "mood2": "尚待改進",
+        "mood3": "差強人意",
+        "mood4": "頗為順手",
+        "mood5": "大善",
+        "prompt1": "何處窒礙難行？願聞其詳…",
+        "prompt2": "何處未盡人意？不妨直言…",
+        "prompt3": "大致尚可，何處猶可精進？",
+        "prompt4": "最喜其何處？尚有何期許？",
+        "prompt5": "最妙之用安在？不妨薦與眾人"
       },
       "usage": {
         "downloadExplanation": "累計下載請求次數：每成功取得安裝包下載位址，計一次，含更新、重新安裝及重取位址之重試；非成功安裝之數。",
@@ -15684,6 +15712,16 @@
         "addTopicTitle": "增題名",
         "removeTopicTitle": "去題名",
         "topicPostManagersOnly": "唯群長與管事可啟新題，可入既有之題與議。",
+        "sendPlugin": "發送法器",
+        "searchPlugins": "搜公開法器",
+        "noPlugins": "未得相符法器",
+        "morePlugins": "更多法器",
+        "publicPlugins": "公開法器",
+        "organizationPlugins": "企業法器",
+        "searchOrganizationPlugins": "搜企業法器",
+        "organizationPluginDenied": "企業法器，無權閱之",
+        "pluginDetails": "閱詳情",
+        "removePlugin": "移除法器",
         "newTopic": "新啟一題",
         "closeNewTopic": "斂此撰框",
         "slowmodeActive": "緩發：每 {{duration}} 發一言",
@@ -15696,6 +15734,7 @@
         "failed": "未遣出",
         "edit": "修",
         "editBlocked": "輸入框中尚有內容，先遣出或清空，再修此訊",
+        "awaitingConfirmation": "尚未確知已達，勿重發。",
         "waitingForFailed": "前訊未能遣出，此訊方俟。"
       },
       "quote": {
@@ -16107,6 +16146,8 @@
         "readersFailed": "未能載入閱者",
         "readersHeading": "已閱",
         "readersOfTotal": "已閱 {{read}}/{{total}}",
+        "readersUnreadHeading": "未閱",
+        "readersRelevantNote": "僅示提及、與議及群司",
         "readerUnknown": "不明成員",
         "invite": "邀入群議",
         "groupCreated": "群議已立",
@@ -19603,7 +19644,7 @@
       "sessionApprovalHint": "此差事其後之憑證操作不再額外確認；切換權柄模式、計畫模式或退出 Cindy 後須再確認。",
       "trustHint": "信 {{name}}，此後不復逐次彈出",
       "trustHintWithProvider": "信 {{name}}（{{provider}}），此後不復逐次彈出",
-      "trustScope": "僅及此機之此分享，隨時可於「規制 → 模型供方」閉之。",
+      "trustScope": "並許常項用本機專案記憶（不含個人記憶）。僅及此機之此分享，隨時可於「規制 → 模型供方」閉之。",
       "trustAction": "信任並准許"
     },
     "mediaDownload": {
@@ -19844,7 +19885,8 @@
       "unavailable": "暫不可用",
       "engineMissing": "供此引擎之法器已停用或卸除",
       "worktreeUnsupported": "法器引擎尚不能於 worktree 中新建差事，請先取消勾選 worktree 再發",
-      "modelChangeFailed": "未能易模型"
+      "modelChangeFailed": "未能易模型",
+      "speedChangeFailed": "未能易速"
     },
     "workspaceCapsule": {
       "popoverTitle": "役務工坊",
@@ -20079,6 +20121,7 @@
   "voiceInputOverlay": {
     "useOriginal": "用原文",
     "rateLimited": "聲請過頻，請稍候再試。",
+    "localModelUnavailable": "本機辨識模型無法使用，請在語音設定中重新下載，或關閉「恆以此機辨識」。",
     "status": {
       "listening": "方聽聲",
       "submitting": "方確認",
@@ -20099,7 +20142,7 @@
       "unavailable": "此應用不能自動輸入。君可錄其文，再手自輸入。",
       "unconfirmed": "未能確知是否已自動輸入。君可錄其文，再手自輸入。",
       "permission": "須開輔助使用權柄，方能將聲文自動輸入此應用。授權後可再試。",
-      "appNotAllowed": "{{app}} 未獲准控制此應用，未能自動輸入。可於「System & App Protection Override」為 {{app}} 添此應用，或複製文字後手動貼上。",
+      "appNotAllowed": "{{app}} 未獲准控制此應用，未能自動輸入。可於「覆蓋系統與App防護」為 {{app}} 添此應用，或複製文字後手動貼上。",
       "failed": "未能自動輸入。君可錄其文，再手自輸入。",
       "copiedToClipboard": "請按 Ctrl+V 貼上於當前應用。",
       "clipboardUnconfirmed": "未能確知系統剪貼簿是否已新。請點複製鈕手自錄而貼之。"
@@ -20270,7 +20313,21 @@
       "jumpToSourceContext": "尋原處",
       "followedUpBelow": "下方已補答",
       "followUpSending": "方遣補答…",
-      "addFollowUp": "續補"
+      "addFollowUp": "續補",
+      "restoredTitle": "重啟前之問 · {{count}}",
+      "restoredAskedAt": "問於 {{time}}",
+      "restoredStale": "此問已處置或已失效",
+      "restoredVerifyFailed": "暫未核得，請再試",
+      "restoredDismiss": "勿復提醒",
+      "restoredDismissHint": "不致書於任務，卡仍存於言錄",
+      "restoredFollowUpDisclaimer": "重啟前之問，既呈則由任務自斷其可否。",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "前一",
+      "restoredNext": "後一",
+      "restoredExpand": "展重啟前之問",
+      "restoredCollapse": "收重啟前之問",
+      "restoredLoadFailed": "此問暫不可讀",
+      "restoredRetry": "再試"
     },
     "planReviewBubble": {
       "title": "審方略",
@@ -20489,6 +20546,7 @@
       "byokModelRelayRevoked": "企業 BYOK 模型呼叫之授權已失效。請察尚有呼叫之權，而後再試。",
       "byokPluginBindingRemoved": "管理員已停用此模型之法器引擎。另擇模型以繼續。",
       "acpModelNotOffered": "上次啟動，法器引擎未備所選模型。",
+      "acpSpeedUnavailable": "法器引擎不能以所選之速行此模型。另擇其速，再試。",
       "targetModelWindowUnverified": "所易型號之視窗未能驗。請復擇原型號，或擇視窗已驗之型號，再試遣之。",
       "remoteModelCatalogStale": "遠端模型目錄已舊。請復擇原型號，或俟目錄更新，再試遣之。",
       "remoteModelCatalogUnchecked": "遠端模型目錄未能查驗。請復擇原型號，或擇視窗已驗之型號，再試遣之。",
@@ -20509,6 +20567,9 @@
       "networkRecoveryAutoContinue": "待網路復通後自續",
       "networkRecoveryRemoteDeviceAutoContinue": "待裝置重連後自續",
       "networkRecoveryAutoContinueTitle": "網路復通之時，若君尚未處置，此差事將自續",
+      "remoteRunWaiting": "運行已斷，方待所在之機復原，而後續前對話。",
+      "remoteRunEnded": "運行已斷。若未自續，可手動續前對話。",
+      "remoteRunManual": "運行已斷，不復自續。請先閱已有之果，再手動續前對話。",
       "usageLimitReached": "模型名籍，耗用已達上限",
       "usageLimitReachedWithReset": "模型名籍，耗用已達上限，預計於 {{resetAt}} 恢復。",
       "usageLimitReachedNoReset": "模型名籍，耗用已達上限。請俟上限重置，或易他模型，再試。",
@@ -20744,6 +20805,54 @@
         "unknown": "未知之謬"
       },
       "dismissTitle": "暫不復"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "網路阻滯，未能取遠端新基「{{target}}」，暫沿本機舊本。",
+        "auth": "Git 憑證失驗，未能取遠端新基「{{target}}」，暫沿本機舊本。",
+        "timeout": "取遠端新基「{{target}}」逾時，暫沿本機舊本。",
+        "notOnRemote": "遠端已無「{{target}}」分支，暫沿本機舊本。",
+        "localAhead": "本機分支已先於遠端「{{target}}」，故依本機立樹以存未推之提交。",
+        "noDefaultBranch": "未能辨遠端預設分支，暫沿本機分支。",
+        "unknown": "未能取遠端新基「{{target}}」，暫沿本機舊本。"
+      },
+      "hints": {
+        "network": "請查網路與 Proxy 後重試。",
+        "auth": "請核驗或更新儲存庫憑證及 SSH 金鑰後重試。",
+        "timeout": "遠端應答遲緩，待網路穩妥後再試。",
+        "notOnRemote": "請核實遠端分支是否已刪改，或改擇他支。",
+        "localAhead": "可逕續當前工作，待遠端追齊後再試快進。",
+        "noDefaultBranch": "請核查遠端連通與預設分支後重試。",
+        "unknown": "可展視去敏錯誤摘要，排障後重試。"
+      },
+      "fetchedNotFastForwardedTitle": "遠端「{{target}}」已取新，未自動快進。",
+      "blocked": {
+        "dirty": "工作區尚有未提交之改動或未錄檔案，免覆舊物，仍存原貌。",
+        "unmerged": "工作區尚有未解合併衝突，仍存原貌。",
+        "gitOperationInProgress": "工作區正行合併或變基諸事，仍存原貌。",
+        "localCommits": "此支已有本機新提交，免改史跡，未自動快進。",
+        "diverged": "此支已與遠端分途，未自動快進。",
+        "detachedHead": "工作區處游離 HEAD，未自動快進。",
+        "branchChanged": "工作區已易他支，未自動快進。",
+        "pendingCheckout": "此 worktree 尚待檢出，請先檢出再同步。",
+        "backgroundCheckout": "此 worktree 正於背景檢出，候畢再試。",
+        "busy": "任務方行，候本輪畢再試。",
+        "noRemote": "未覓得此 worktree 所對遠端基線。",
+        "notFastForward": "此支無以快進至遠端新基。",
+        "noWorktree": "此差事現無受管 worktree 可更。",
+        "statusCheckFailed": "未能核驗工作區潔淨與否，為保無虞未自動快進。"
+      },
+      "retryAction": "重試",
+      "retrying": "重試中…",
+      "retryTitle": "復取遠端新基；若工作區潔淨且無新提交則自動快進",
+      "retryDisabledBusy": "任務方行，候畢再試",
+      "retryInvokeFailed": "復取基線未成。",
+      "updated": "已取並快進至最新「{{target}}」。",
+      "updatedWithCount": "已取並快進至最新「{{target}}」（進 {{count}} 提交）。",
+      "upToDate": "基線「{{target}}」本已最新。",
+      "showDetails": "視 Git 錯誤",
+      "hideDetails": "隱 Git 錯誤",
+      "dismissTitle": "掩此示"
     },
     "media": {
       "clickToZoom": "點以放大",
@@ -21711,6 +21820,8 @@
       "mailRemoveAttachment": "除 {{name}}",
       "mailUpdated": "草稿已更（唯讀）",
       "mailLegacy": "舊稿（唯讀）",
+      "mailBodyTooLong": "正文逾限，請刪減後再遣。",
+      "mailBodyInvalidCharacter": "正文含不支援之控制字元，請移除後再遣。",
       "taskAutoArchived": "「{{title}}」已封存",
       "taskAutoArchivedUndo": "撤",
       "taskAutoArchivePending": "離此差事後自封存",
@@ -22447,6 +22558,11 @@
       "taskInfoTip": {
         "tokens": "累計 Token",
         "cost": "累計費用"
+      },
+      "unmergedChanges": {
+        "label": "未合入",
+        "uncommitted": "有改而未提交",
+        "unmerged": "已提交，未合入目標主分支"
       },
       "dateGroup": {
         "today": "今日",
@@ -23342,6 +23458,8 @@
         "menuSave": "存之",
         "menuInsertTable": "插表格",
         "externalChangeBlocked": "卷已為外部所改，自動儲存已暫停。確認後可親手存之以覆蓋。",
+        "externalChangeManualBlocked": "卷已為外部所改。再存將覆外部之改，或重開此卷以載新文。",
+        "accessAcl": "無法保留原檔案的存取權限。請複製草稿，檢查檔案權限和 ACL 工具後重試。",
         "targetChanged": "檔案指向已變更，目前的草稿仍保留在編輯器中。請先複製草稿，再重新開啟檔案",
         "notUtf8": "檔案並非 UTF-8 編碼，保存將損壞原文，故未寫入。請只複製新增之文，再用支援原編碼的編輯器修改",
         "tableMenu": {
@@ -25057,6 +25175,7 @@
       "descriptionOutsideWorkdir": "下列路徑在今差事之工作目錄外。許之，今之工具可讀寫此處。",
       "descriptionOutsideRead": "下列路徑在今差事之工作目錄外。許之，今之工具可讀此處。",
       "descriptionOutsideWrite": "下列路徑在今差事之工作目錄外。許之，今之工具可寫此處。",
+      "sshLocalFiles": "此乃 SSH 差事。下列路徑在運行 Cindy 之機，不在遠端主機。",
       "dirMeta": "{{count}} 卷 · {{size}}",
       "directory": "目錄",
       "allowDirs": "併許此諸卷所在之目錄(本差事內同目錄之媒體卷不復詢問)",
@@ -25088,7 +25207,7 @@
       "expired": "候時過久，代書已終。"
     },
     "failure": {
-      "permission": "Cindy 無法讀取這台 Mac 的介面。請檢查執行中的這份 Cindy 是否有控制權限。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。若只允許 Cindy 控制部分 App，請把這個 App 也加進去。",
+      "permission": "Cindy 無法讀取這台 Mac 的介面。請檢查執行中的這份 Cindy 是否有控制權限。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「覆蓋系統與App防護」，舊版選「輔助使用」。若只允許 Cindy 控制部分 App，請把這個 App 也加進去。",
       "target_gone": "目標視窗已闔。",
       "unreadable": "此界面不可讀。可於主機之機上徑自完成，而後交還 Agent。",
       "action_failed": "方才之操作未生效，請察界面後再試。",
@@ -25939,6 +26058,11 @@
     "noEvents": "尚無事件。新開差事並遣訊，以觀其流。"
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "未見君於此步之明命。",
+      "guestNoRequest": "發起者非君，其言亦未明所求。",
+      "guestMemory": "他人欲閱改君所存之記憶。"
+    },
     "toasts": {
       "googleConnected": "Google 已相通",
       "codexConnected": "ChatGPT 名籍已相通",
@@ -29698,6 +29822,16 @@
       "customEffort": "自定",
       "restoreCustomEffort": "復歸自定"
     },
+    "recovery": {
+      "exhausted": "組中無可接續之模型。可易模型再試。",
+      "budget": "自復已達其限，遂止切換。可手動再試。",
+      "retryLimit": "此源重試已達其限",
+      "visited": "此輪已試",
+      "failed": "請求未成",
+      "auth": "須再登入",
+      "refused": "模型拒此請",
+      "location": "此務不可用此處"
+    },
     "why": {
       "expiringQuota": "限額尚餘 {{left}}%，{{reset}} 重設，故先用之",
       "expiring": "依限額居首",
@@ -30218,11 +30352,11 @@
     }
   },
   "macControlPermission": {
-    "pane": "System & App Protection Override",
-    "selectApp": "在「System & App Protection Override」找到 {{app}}，按右側的 ⓘ。若清單中沒有，可按「＋」依路徑加入。",
+    "pane": "覆蓋系統與App防護",
+    "selectApp": "在「覆蓋系統與App防護」找到 {{app}}，按右側的 ⓘ。若清單中沒有，可按「＋」依路徑加入。",
     "review": "$t(macControlPermission.selectApp)\n系統若提供「選擇 App」，可限定控制範圍。完整控制可存取所有 App 和資料。若同意，請逐項閱讀並按「OK」確認，再按視窗底部的允許按鈕。",
-    "reviewWholeMac": "$t(macControlPermission.selectApp)\n遠端鍵盤和滑鼠會操作整台 Mac：用「＋」加入時選「Override System Protections」；已在清單中的，在 ⓘ 裡打開「Control Your Entire Mac and All Apps」。只允許部分 App 時，macOS 會攔下所有遠端鍵盤和滑鼠操作。允許前請逐項閱讀系統列出的存取範圍。",
-    "chosenAppsOnly": "{{app}} 目前只能控制你選定的 App，macOS 會攔下所有遠端鍵盤和滑鼠操作。如需遠端控制，在「System & App Protection Override」按 {{app}} 右側的 ⓘ，打開「Control Your Entire Mac and All Apps」。"
+    "reviewWholeMac": "$t(macControlPermission.selectApp)\n遠端鍵盤和滑鼠會操作整台 Mac：用「＋」加入時選「覆蓋系統防護」；已在清單中的，在 ⓘ 裡打開「控制整部Mac和所有App」。只允許部分 App 時，macOS 會攔下所有遠端鍵盤和滑鼠操作。允許前請逐項閱讀系統列出的存取範圍。",
+    "chosenAppsOnly": "{{app}} 目前只能控制你選定的 App，macOS 會攔下所有遠端鍵盤和滑鼠操作。如需遠端控制，在「覆蓋系統與App防護」按 {{app}} 右側的 ⓘ，打開「控制整部Mac和所有App」。"
   },
   "shortcuts": {
     "palette": {

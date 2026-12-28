@@ -216,17 +216,20 @@ export function CompanionModelPicker({
     [route?.harness, route?.providerId, route?.agentDeviceId, route?.model, route?.effort],
   );
   const selectPluginEngine = useCallback((selection: MobilePluginEngineSelection) => {
+    const sameModel = route?.harness === 'acp' && route.providerId === selection.providerId
+      && (route.agentDeviceId ?? null) === (selection.deviceId ?? null)
+      && route.model === (selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL);
     const next: CompanionModelRoute = {
       agentDeviceId: selection.deviceId ?? null,
       harness: 'acp',
       model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
       providerId: selection.providerId,
       effort: selection.effort ?? '',
-      fastMode: false,
+      fastMode: sameModel ? route.fastMode : false,
     };
     lastSelectedRouteRef.current = next;
     return onSelect(next);
-  }, [onSelect]);
+  }, [onSelect, route]);
   const select = useCallback(async (config: MobileModelConfiguration, source?: { deviceId: string | null }) => {
     const next: CompanionModelRoute = {
       agentDeviceId: source?.deviceId ?? null,

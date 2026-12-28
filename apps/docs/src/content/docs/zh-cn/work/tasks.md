@@ -10,6 +10,9 @@ sources:
   - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
   - "apps/desktop/src/renderer/features/bots/RemoteBotSessionView.tsx"
   - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
+  - "apps/desktop/src/renderer/features/bots/BotGroupChatView.tsx"
+  - "apps/desktop/src/renderer/features/bots/BotGroupTimelineItem.tsx"
+  - "apps/desktop/src/renderer/features/bots/botGroupOutbox.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
@@ -87,6 +90,7 @@ sources:
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
+  - "apps/desktop/src/main/worktree/sessionUnmergedCore.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
@@ -104,6 +108,8 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 3. 在任务里查看结果，再在同一任务发送修改意见。对于有多步验收条件的工作，可以给出明确目标，例如「直到这三个测试都通过」。
 
 跨项目跟进长期工作时，参见[协调多个并行任务](/docs/zh-cn/work/parallel-tasks/)，了解怎样交件、核收和接手未完成的工作。
+
+桌面端的新建对话输入框默认居中。要让输入框在发送第一条消息前后都留在底部，请在 **设置 → 外观 → 新建对话输入框位置** 选择 **底部**。任务建议或首次使用引导会出现在输入框上方，空间不足时可以滚动查看。
 
 桌面本机新建任务时，Cindy 会记住你主动选择的模型。如果已保存的模型不可用，在输入框下方选择其他可用模型，即可更新之后新建任务使用的默认模型。从「最近」选择模型时，历史推理强度仅用于当前任务。
 
@@ -209,6 +215,14 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 
 如果 Claude Code 提示当前登录无法继续任务，请在运行任务的电脑上切回创建任务时用的账号或 API 密钥，再重试。如果任务是换过电脑后才出现提示，也可以在桌面端点**换回**按钮，回到原来的电脑继续。要保留当前登录，请点**用当前账号在副本里继续**，确认后副本会用当前账号发送此前的对话，原任务不变；也可以新建任务。Cindy 不会把这条消息自动转发给其他账号。
 
+## 找回还没合入的改动
+
+在桌面端，本机的独立副本任务如果没有关联 PR，又留有未提交的改动，或有提交还没合入目标主分支，任务列表会在时间旁显示 **未合入**。归档后仍会显示。把鼠标移到任务上，可以看到是哪一种情况。
+
+Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等网站上合入后，先在项目里拉取一次最新代码，标记稍后会消失。压缩合并（squash）也能识别。判断不了时不显示标记。
+
+标记默认开启。不想看到时，打开 **侧边栏显示设置**，在 **任务信息** 里取消勾选 **未合入**。关闭后，Cindy 也不再为任务列表检查这些改动。
+
 ## 在本地合并任务提交
 
 在桌面端本地工作树任务的分支审查页，单独选择要合入的本地分支。比较基准不会自动成为合并目标。点 **预览合并**，核对两端提交和文件数后点 **确认快进**。未提交的改动仍留在任务里，不会推送远端或删除工作树。
@@ -287,6 +301,10 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 在新任务或已有任务中，点一下消息输入框。macOS 默认使用 **Option+空格**，Windows、Linux X11 和接有外接键盘的手机或平板使用 **Ctrl+Shift+空格**。按住快捷键说话，满 450 毫秒后，松开组合中的任意一个键就会结束录音。想免提录音时，轻点一次开始，再轻点一次结束。转写会填入输入框，你可以先修改，再发送。
 
 桌面端可以在**设置 → 语音输入**中更换快捷键。使用 Wayland 时，请先在那里设置快捷键，再将光标放入 Cindy 输入框中使用。
+
+## 群聊消息一直灰显怎么办
+
+桌面端群聊中，如果灰色消息下方提示「尚未确认送达」，请保留这条消息，先别重复发送。你可以在手机上查看同一个群或话题，核对消息是否已经出现。暂时看不到消息也不能确定发送失败。如果看到「前面的消息未能发出」，先查看前一条失败消息的提示。
 
 ## 从一条消息开始话题
 

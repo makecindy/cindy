@@ -61,6 +61,12 @@ it('roundtrips the project memory locator without requiring it from older sender
   expect(decodeStartOptions({ model: 'm', makerMemoryProjectDir: 7 }).makerMemoryProjectDir).toBeUndefined();
 });
 
+it('carries an Ultrafast plugin engine start to the engine computer', () => {
+  const options = { model: 'm', fastMode: 'ultrafast' } as Parameters<typeof encodeStartOptions>[0];
+  expect(decodeStartOptions(encodeStartOptions(options, 'acp')).fastMode).toBe('ultrafast');
+  expect(encodeStartOptions(options, 'codex')).not.toHaveProperty('fastMode');
+});
+
 it('only enables strict native resume for an explicit request with an original session', () => {
   const base = { model: 'm', workingDir: '/repo', resumeSessionId: 'native-1' };
   const vendorOptions = { _cindyRequireNativeResume: true, unrelated: 'private' };

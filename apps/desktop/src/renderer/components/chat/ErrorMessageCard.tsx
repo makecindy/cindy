@@ -1,6 +1,9 @@
+import { remoteRunInterruptionKey } from '@cindy/maker-shared/synthetic-trigger';
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { ModelGroupRecoveryDetails } from './ModelGroupRecoveryDetails';
 import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
+import type { ModelGroupRecoveryStop } from '../../../shared/modelGroupRecoveryStop';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
@@ -57,6 +60,7 @@ export function ErrorMessageCard({
   providers,
   usageResetAt,
   reconnectHandoff,
+  modelGroupRecoveryStop,
   toolLoop,
   outputLimit,
   actionRequired,
@@ -80,6 +84,7 @@ export function ErrorMessageCard({
   providers?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
   usageResetAt?: number;
   reconnectHandoff?: ReconnectHandoff;
+  modelGroupRecoveryStop?: ModelGroupRecoveryStop;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
   actionRequired?: AcpActionRequiredDetails;
@@ -130,7 +135,9 @@ export function ErrorMessageCard({
   const toolLoopI18nKey = reason === 'tool_use_loop_detected' ? getToolLoopI18nKey(toolLoop) : undefined;
   const toolLoopFailureDetails =
     reason === 'tool_use_loop_detected' ? getToolLoopFailureDetails(toolLoop, t) : undefined;
+  const remoteRunKey = remoteRunInterruptionKey(reason, message);
   const localizedReasonError =
+    remoteRunKey ? t(`chat.errorBanner.${remoteRunKey}`) :
     reason === 'codex_reconnect_stalled' ? localizeReconnectStall(t, reconnectHandoff) :
     reason === 'output-limit'
       ? localizeOutputLimit(t, outputLimit)
@@ -344,6 +351,8 @@ export function ErrorMessageCard({
         ? <AutoReviewRecoveryActions /> : undefined}
       onDiagnose={showRawToggle && onDiagnose ? () => onDiagnose({ message: text, details: message, reason }) : undefined}
       data-testid="error-message-card"
-    />
+    >
+      {modelGroupRecoveryStop && <ModelGroupRecoveryDetails detail={modelGroupRecoveryStop} />}
+    </ErrorNotice>
   );
 }

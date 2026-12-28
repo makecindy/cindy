@@ -21,6 +21,7 @@ import { PAGE_TEXT_NAVIGATION_EVENT } from '@/lib/pageTextAccess';
 export { botProcessItems, simplifyBotRenderItems } from '@/features/bots/botConversationPresentation';
 import { placeBotTaskCardsAfterIntroduction } from '@cindy/maker-shared/botCollaboration';
 import { placeAnsweredAskUserMessages } from './askUserMessagePlacement';
+import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import { describeToolUse, sourcePathCandidatesFromDescriptor } from '@cindy/maker-shared/tool-use-descriptor';
 
 import {
@@ -86,7 +87,6 @@ import {
 import { selectLatestTurnReplySpanFromRenderItems } from './turnTopAnchorDesktop';
 import { useTranslation } from 'react-i18next';
 import { richAnswerMediaSources } from '@cindy/maker-shared/rich-answer';
-import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import {
   findMessageTodoInsertions,
   getLatestMessageTodoState,
@@ -1541,7 +1541,7 @@ function createVisibleMessagesProjection() {
 
 function isRenderTurnBoundary(message: ChatMessage): boolean {
   if (message.role === 'user') {
-    return message.delivery !== 'steer' && !message.isSyntheticTrigger;
+    return message.delivery !== 'steer' && !isContinuationMessage(message);
   }
   return (
     message.role === 'assistant' &&
@@ -4108,6 +4108,7 @@ export function MessageStream({
   const explicitBottomOverrideKeyRef = useRef<string | null>(null);
   const turnTopAnchoredKeyRef = useRef<string | null>(null);
   const turnTopAnchoredTargetKeyRef = useRef<string | null>(null);
+  const turnTopAnchoredWhileCollapsedRef = useRef(false);
   const [isTurnTopAnchored, setIsTurnTopAnchored] = useState(false);
   if (latestTurnReplyKey && (hasTerminalError || latestTurnReplyKey === initialSavedScrollRef.current?.bottomReplyKey)) {
     explicitBottomOverrideKeyRef.current = latestTurnReplyKey;
@@ -5914,6 +5915,7 @@ export function MessageStream({
       if (typeof turnTopAnchoredTargetKeyRef !== 'undefined') {
         turnTopAnchoredTargetKeyRef.current = resolvedAnchorKey;
       }
+      turnTopAnchoredWhileCollapsedRef.current = el.clientWidth === 0;
       const generation = beginProgrammaticScroll();
       suppressScrollbarActivation(el);
       el.scrollTop = pinned.scrollTop;
@@ -6343,6 +6345,10 @@ export function MessageStream({
       return false;
     }
     const el = scrollRef.current;
+    if (el && el.clientWidth > 0 && turnTopAnchoredWhileCollapsedRef.current) {
+      pinToBottom(true);
+      return true;
+    }
     const span = latestTurnReplySpanRef.current;
     if (!el || !itemsRef.current || !span?.questionKey) return false;
     if (turnTopAnchoredTargetKeyRef.current !== span.questionKey) return false;
@@ -8428,6 +8434,7 @@ export const MessageItem = memo(function MessageItem({
           usageResetAt={message.errorUsageResetAt}
           providers={errorProviderDirectory}
           reconnectHandoff={message.reconnectHandoff}
+          modelGroupRecoveryStop={message.modelGroupRecoveryStop}
           toolLoop={message.toolLoop}
           outputLimit={message.outputLimit}
           actionRequired={message.actionRequired}
