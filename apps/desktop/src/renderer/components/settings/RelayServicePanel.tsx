@@ -1796,6 +1796,7 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
               size="xs"
               compact
               disabled={busy}
+              data-settings-search-action="Dismiss the failed update notice for this relay deployment"
               onClick={() => void controller.run({ type: 'dismiss-deploy-job' })}
             >
               {t(`${DEPLOY}.cancel`)}
@@ -1806,6 +1807,7 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
             size="xs"
             compact
             disabled={busy}
+            data-settings-search-action="Open the deployment dialog to retry updating this relay"
             onClick={() =>
               failedUpdateJob
                 ? openDeploy(null, false)
