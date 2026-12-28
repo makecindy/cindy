@@ -371,4 +371,62 @@ describe('review artifact fingerprint', () => {
       }),
     ).rejects.toBeInstanceOf(ReviewArtifactChangedDuringPreparationError);
   });
+
+  it.each([
+    ['claude worktree', ['repo', '.claude', 'worktrees', 'topic']],
+    ['codex worktree', ['.codex', 'worktrees', 'ab12', 'repo']],
+  ])(
+    'fingerprints normal files inside a %s while skipping nested credential paths',
+    async (_label, workspaceSegments) => {
+      const root = await makeTempDir();
+      const workspace = path.join(root, ...workspaceSegments);
+      const sourceFile = path.join(workspace, 'src', 'index.ts');
+      const dotenvFile = path.join(workspace, '.env');
+      const nestedClaude = path.join(workspace, '.claude', 'settings.json');
+      const nestedCodex = path.join(workspace, '.codex', 'auth.json');
+      await fs.mkdir(path.dirname(sourceFile), { recursive: true });
+      await fs.mkdir(path.dirname(nestedClaude), { recursive: true });
+      await fs.mkdir(path.dirname(nestedCodex), { recursive: true });
+      await fs.writeFile(sourceFile, 'export const v = 1;');
+      await fs.writeFile(dotenvFile, 'TOKEN=one');
+      await fs.writeFile(nestedClaude, '{"token":"one"}');
+      await fs.writeFile(nestedCodex, '{"token":"one"}');
+
+      const options = { linkConfinementRoot: workspace };
+      const emptyBefore = await fingerprintReviewArtifacts([], options);
+      const fileBefore = await fingerprintReviewArtifacts([sourceFile], options);
+      const dirBefore = await fingerprintReviewArtifacts([workspace], options);
+
+      expect(emptyBefore).toMatch(/^[a-f0-9]{64}$/);
+      expect(fileBefore).toMatch(/^[a-f0-9]{64}$/);
+      expect(fileBefore).not.toBe(emptyBefore);
+      expect(dirBefore).toMatch(/^[a-f0-9]{64}$/);
+
+      await fs.writeFile(dotenvFile, 'TOKEN=two');
+      await fs.writeFile(nestedClaude, '{"token":"two"}');
+      await fs.writeFile(nestedCodex, '{"token":"two"}');
+      await expect(fingerprintReviewArtifacts([workspace], options)).resolves.toBe(dirBefore);
+
+      await fs.writeFile(sourceFile, 'export const v = 2;');
+      await expect(fingerprintReviewArtifacts([sourceFile], options)).resolves.not.toBe(fileBefore);
+      await expect(fingerprintReviewArtifacts([workspace], options)).resolves.not.toBe(dirBefore);
+    },
+  );
+
+  it('still rejects credential directories and worktree containers as linkConfinementRoot', async () => {
+    const root = await makeTempDir();
+    for (const segments of [
+      ['.claude'],
+      ['.codex'],
+      ['.ssh'],
+      ['.claude', 'worktrees'],
+      ['.codex', 'worktrees'],
+    ]) {
+      const forbidden = path.join(root, ...segments);
+      await fs.mkdir(forbidden, { recursive: true });
+      await expect(
+        fingerprintReviewArtifacts([], { linkConfinementRoot: forbidden }),
+      ).rejects.toBeInstanceOf(ReviewArtifactFingerprintChangedError);
+    }
+  });
 });

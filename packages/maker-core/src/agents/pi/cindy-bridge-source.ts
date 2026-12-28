@@ -2219,6 +2219,143 @@ function isInsideRoot(candidate: string, root: string): boolean {
   return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
 }
 
+const REVIEW_WORKTREE_AGENT_DIRS = new Set(['.claude', '.codex']);
+
+function parseAbsoluteReviewBridgePath(target: string): {
+  prefix: string;
+  segments: string[];
+  ignoreCase: boolean;
+} | null {
+  if (!target || target.includes('\0')) return null;
+  if (/^[A-Za-z]:[\\/]/.test(target)) {
+    return {
+      prefix: target.slice(0, 2).toLowerCase() + '/',
+      segments: target.slice(3).split(/[\\/]+/).filter(Boolean),
+      ignoreCase: true,
+    };
+  }
+  if (target.startsWith('\\\\')) {
+    const parts = target.slice(2).split(/[\\/]+/).filter(Boolean);
+    if (parts.length < 2) return null;
+    return {
+      prefix: '//' + parts[0].toLowerCase() + '/' + parts[1].toLowerCase() + '/',
+      segments: parts.slice(2),
+      ignoreCase: true,
+    };
+  }
+  if (target.startsWith('/')) {
+    return {
+      prefix: '/',
+      segments: target.slice(1).split(/[\\/]+/).filter(Boolean),
+      ignoreCase: false,
+    };
+  }
+  return null;
+}
+
+function normalizeReviewBridgeSegments(segments: string[]): string[] | null {
+  const normalized: string[] = [];
+  for (const segment of segments) {
+    if (segment === '.') continue;
+    if (segment === '..') {
+      if (normalized.length === 0) return null;
+      normalized.pop();
+      continue;
+    }
+    normalized.push(segment);
+  }
+  return normalized;
+}
+
+function relativeSegmentsWithinReviewBridgeRoot(
+  target: string,
+  root: string,
+): { raw: string[]; normalized: string[] } | null {
+  const parsedTarget = parseAbsoluteReviewBridgePath(target);
+  const parsedRoot = parseAbsoluteReviewBridgePath(root);
+  if (!parsedTarget || !parsedRoot || parsedTarget.prefix !== parsedRoot.prefix) return null;
+  const normalizedRoot = normalizeReviewBridgeSegments(parsedRoot.segments);
+  if (!normalizedRoot || parsedTarget.segments.length < normalizedRoot.length) return null;
+  const ignoreCase = parsedTarget.ignoreCase || parsedRoot.ignoreCase;
+  for (let index = 0; index < normalizedRoot.length; index += 1) {
+    const left = parsedTarget.segments[index];
+    const right = normalizedRoot[index];
+    if (ignoreCase ? left.toLowerCase() !== right.toLowerCase() : left !== right) return null;
+  }
+  const raw = parsedTarget.segments.slice(normalizedRoot.length);
+  const normalized = normalizeReviewBridgeSegments(raw);
+  if (!normalized) return null;
+  return { raw, normalized };
+}
+
+function reviewBridgePathIsSensitiveRoot(target: string): boolean {
+  if (!REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(target))) return false;
+  const parsed = parseAbsoluteReviewBridgePath(target);
+  if (!parsed) return true;
+  if (parsed.segments.some((segment) => segment === '.' || segment === '..')) return true;
+  const containerIndex = parsed.segments.findIndex(
+    (segment, index) =>
+      REVIEW_WORKTREE_AGENT_DIRS.has(segment.toLowerCase())
+      && index + 2 < parsed.segments.length
+      && parsed.segments[index + 1].toLowerCase() === 'worktrees',
+  );
+  if (containerIndex === -1) return true;
+  const before = parsed.segments.slice(0, containerIndex);
+  const after = parsed.segments.slice(containerIndex + 2);
+  if (
+    before.length > 0
+    && REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test('/' + before.join('/')))
+  ) {
+    return true;
+  }
+  return REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test('/' + after.join('/')));
+}
+
+function reviewBridgePathIsSensitiveWithinRoot(target: string, root: string | null): boolean {
+  if (!REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(target))) return false;
+  if (!root || reviewBridgePathIsSensitiveRoot(root)) return true;
+  const relative = relativeSegmentsWithinReviewBridgeRoot(target, root);
+  if (!relative) return true;
+  if (relative.raw.length === 0 && relative.normalized.length === 0) return false;
+  if (
+    relative.raw.some((segment) =>
+      REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test('/' + segment)),
+    )
+    || (
+      relative.raw.length > 0
+      && REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test('/' + relative.raw.join('/')))
+    )
+  ) {
+    return true;
+  }
+  return (
+    relative.normalized.length > 0
+    && REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test('/' + relative.normalized.join('/')))
+  );
+}
+
+function reviewBridgeAllowedDirectoryRoots(allowedPaths: string[]): string[] {
+  const roots: string[] = [];
+  for (const allowedPath of allowedPaths) {
+    try {
+      const resolved = path.resolve(allowedPath);
+      const real = realpathSync(resolved);
+      const stat = statSync(real);
+      if (
+        stat.isDirectory()
+        && !reviewBridgePathIsSensitiveRoot(resolved)
+        && !reviewBridgePathIsSensitiveRoot(real)
+      ) {
+        roots.push(resolved);
+        if (real !== resolved) roots.push(real);
+      }
+    } catch {
+      continue;
+    }
+  }
+  return roots;
+}
+
 /**
  * 解析结构化写工具真正会触碰的路径。目标尚不存在时解析最近存在的父目录，
  * 因而仍能看穿授权目录内部的 symlink / Windows junction。无法证明则返回 null，
@@ -2368,7 +2505,7 @@ function reviewFileLinkLayoutIsSafe(
     }
   }
   for (const candidate of candidates) {
-    if (!REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(candidate))) continue;
+    if (!reviewBridgePathIsSensitiveWithinRoot(candidate, confinementRoot)) continue;
     try {
       const candidateStat = lstatSync(candidate);
       if (
@@ -2383,7 +2520,7 @@ function reviewFileLinkLayoutIsSafe(
       if (
         path.resolve(realCandidate) !== path.resolve(target)
         && isInsideRoot(realCandidate, confinementRoot)
-        && REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(realCandidate))
+        && reviewBridgePathIsSensitiveWithinRoot(realCandidate, confinementRoot)
       ) {
         return true;
       }
@@ -2397,9 +2534,14 @@ function reviewFileLinkLayoutIsSafe(
 function resolveReviewReadPath(candidate: string, allowedPaths: string[]): string | null {
   try {
     const requested = path.resolve(process.cwd(), candidate);
-    if (REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(requested))) return null;
+    const allowedDirectoryRoots = reviewBridgeAllowedDirectoryRoots(allowedPaths);
+    const requestedSensitive =
+      REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(requested))
+      && !allowedDirectoryRoots.some(
+        (root) => !reviewBridgePathIsSensitiveWithinRoot(requested, root),
+      );
+    if (requestedSensitive) return null;
     const target = realpathSync(requested);
-    if (REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(target))) return null;
     const targetStat = statSync(target);
     const allowed = allowedPaths.some((allowedPath) => {
       try {
@@ -2408,11 +2550,17 @@ function resolveReviewReadPath(candidate: string, allowedPaths: string[]): strin
         if (stat.isFile() && stat.nlink > 1) return false;
         if (stat.isDirectory()) {
           return (
-            isInsideRoot(target, allowed)
+            !reviewBridgePathIsSensitiveRoot(allowed)
+            && isInsideRoot(target, allowed)
+            && !reviewBridgePathIsSensitiveWithinRoot(target, allowed)
             && reviewFileLinkLayoutIsSafe(target, targetStat, allowed)
           );
         }
-        return targetStat.nlink <= 1 && target === allowed;
+        return (
+          !REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(target))
+          && targetStat.nlink <= 1
+          && target === allowed
+        );
       } catch {
         return false;
       }
@@ -2756,16 +2904,54 @@ function normalizeReviewReadInput(
   return true;
 }
 
-function reviewSearchPathTouchesCredential(candidate: string, baseDir = process.cwd()): boolean {
+function reviewSearchPathTouchesCredential(
+  candidate: string,
+  baseDir = process.cwd(),
+  allowedPaths: string[] = [],
+): boolean {
   const requested = path.resolve(baseDir, candidate);
-  const normalized = requested.split(path.sep).join('/');
-  if (REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(requested))) return true;
+  const pathsToCheck = [requested];
   try {
-    return REVIEW_CREDENTIAL_GLOB_PATTERNS.some((pattern) =>
-      path.matchesGlob(normalized, pattern));
+    const resolved = realpathSync(requested);
+    if (resolved !== requested) pathsToCheck.push(resolved);
   } catch {
-    return true;
   }
+  const allowedDirectoryRoots = reviewBridgeAllowedDirectoryRoots(allowedPaths);
+  for (const currentPath of pathsToCheck) {
+    let matchedAllowedRoot = false;
+    for (const root of allowedDirectoryRoots) {
+      const relative = relativeSegmentsWithinReviewBridgeRoot(currentPath, root);
+      if (!relative) continue;
+      matchedAllowedRoot = true;
+      if (reviewBridgePathIsSensitiveWithinRoot(currentPath, root)) return true;
+      const relativeNormalized = '/' + relative.normalized.join('/');
+      try {
+        if (
+          REVIEW_CREDENTIAL_GLOB_PATTERNS.some((pattern) =>
+            path.matchesGlob(relativeNormalized, pattern))
+        ) {
+          return true;
+        }
+      } catch {
+        return true;
+      }
+      break;
+    }
+    if (matchedAllowedRoot) continue;
+    const normalized = currentPath.split(path.sep).join('/');
+    if (REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(currentPath))) return true;
+    try {
+      if (
+        REVIEW_CREDENTIAL_GLOB_PATTERNS.some((pattern) =>
+          path.matchesGlob(normalized, pattern))
+      ) {
+        return true;
+      }
+    } catch {
+      return true;
+    }
+  }
+  return false;
 }
 
 function reviewSearchPathHasUnsafeLinkLayout(
@@ -2810,7 +2996,7 @@ function reviewSearchPathIsVisible(
   baseDir = process.cwd(),
 ): boolean {
   return (
-    !reviewSearchPathTouchesCredential(candidate, baseDir)
+    !reviewSearchPathTouchesCredential(candidate, baseDir, allowedPaths)
     && !reviewSearchPathHasUnsafeLinkLayout(candidate, allowedPaths, baseDir)
   );
 }

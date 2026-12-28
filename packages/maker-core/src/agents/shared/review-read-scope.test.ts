@@ -369,4 +369,79 @@ describe("review read scope", () => {
       ).rejects.toThrow(/refused/i);
     });
   });
+
+  describe("agent worktree workspaces", () => {
+    it.each([
+      ["claude worktree", ["repo", ".claude", "worktrees", "topic"]],
+      ["codex worktree", [".codex", "worktrees", "ab12", "repo"]],
+    ])(
+      "allows source files inside a %s while keeping internal credentials and symlink escapes blocked",
+      async (_label, workspaceSegments) => {
+        const root = await makeTempDir();
+        const workspace = path.join(root, ...workspaceSegments);
+        const sourceFile = path.join(workspace, "src", "index.ts");
+        const dotenvFile = path.join(workspace, ".env");
+        const claudeSettings = path.join(workspace, ".claude", "settings.json");
+        const codexAuth = path.join(workspace, ".codex", "auth.json");
+        const outsideCredDir = path.join(root, ".claude");
+        const outsideCred = path.join(outsideCredDir, "credentials.json");
+        await fs.mkdir(path.dirname(sourceFile), { recursive: true });
+        await fs.mkdir(path.dirname(claudeSettings), { recursive: true });
+        await fs.mkdir(path.dirname(codexAuth), { recursive: true });
+        await fs.mkdir(outsideCredDir, { recursive: true });
+        await fs.writeFile(sourceFile, "export const ok = true;");
+        await fs.writeFile(dotenvFile, "SECRET=1");
+        await fs.writeFile(claudeSettings, '{"token":"secret"}');
+        await fs.writeFile(codexAuth, '{"token":"secret"}');
+        await fs.writeFile(outsideCred, '{"token":"outside"}');
+
+        const grants = await buildReviewReadGrants(workspace, [sourceFile]);
+        const realSource = await fs.realpath(sourceFile);
+        const realWorkspace = await fs.realpath(workspace);
+
+        expect(await resolveReviewReadPath("src/index.ts", workspace, grants)).toBe(realSource);
+        expect(await resolveReviewReadPath(sourceFile, workspace, grants)).toBe(realSource);
+        expect(await resolveReviewReadPath(realSource, workspace, grants)).toBe(realSource);
+        expect(await resolveReviewReadPath(".", workspace, grants)).toBe(realWorkspace);
+
+        expect(await resolveReviewReadPath(".env", workspace, grants)).toBeNull();
+        expect(await resolveReviewReadPath(dotenvFile, workspace, grants)).toBeNull();
+        expect(await resolveReviewReadPath(".claude/settings.json", workspace, grants)).toBeNull();
+        expect(await resolveReviewReadPath(claudeSettings, workspace, grants)).toBeNull();
+        expect(await resolveReviewReadPath(".codex/auth.json", workspace, grants)).toBeNull();
+        expect(await resolveReviewReadPath(codexAuth, workspace, grants)).toBeNull();
+        expect(await resolveReviewReadPath(outsideCred, workspace, grants)).toBeNull();
+
+        await expect(buildReviewReadGrants(workspace, [dotenvFile])).rejects.toThrow(/sensitive/i);
+        await expect(buildReviewReadGrants(workspace, [claudeSettings])).rejects.toThrow(/sensitive/i);
+        await expect(buildReviewReadGrants(workspace, [codexAuth])).rejects.toThrow(/sensitive/i);
+        await expect(buildReviewReadGrants(workspace, [outsideCred])).rejects.toThrow(/sensitive/i);
+
+        if (canLink) {
+          const escapeLink = path.join(workspace, "src", "escape.json");
+          await fs.symlink(outsideCred, escapeLink);
+          expect(await resolveReviewReadPath(escapeLink, workspace, grants)).toBeNull();
+          await expect(buildReviewReadGrants(workspace, [escapeLink])).rejects.toThrow(/sensitive/i);
+        }
+      },
+    );
+
+    it("rejects credential roots and worktree containers themselves as workingDir or extraPaths", async () => {
+      const root = await makeTempDir();
+      const safeWorkspace = path.join(root, "workspace");
+      const forbiddenDirs = [
+        path.join(root, ".claude"),
+        path.join(root, ".codex"),
+        path.join(root, ".ssh"),
+        path.join(root, ".claude", "worktrees"),
+        path.join(root, ".codex", "worktrees"),
+      ];
+      await fs.mkdir(safeWorkspace, { recursive: true });
+      for (const dir of forbiddenDirs) {
+        await fs.mkdir(dir, { recursive: true });
+        await expect(buildReviewReadGrants(dir, [])).rejects.toThrow(/sensitive/i);
+        await expect(buildReviewReadGrants(safeWorkspace, [dir])).rejects.toThrow(/sensitive/i);
+      }
+    });
+  });
 });

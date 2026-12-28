@@ -183,6 +183,160 @@ export function isReviewSensitiveCredentialPath(target: string): boolean {
   );
 }
 
+const REVIEW_WORKTREE_AGENT_DIRS: ReadonlySet<string> = new Set([
+  ".claude",
+  ".codex",
+]);
+
+interface ParsedAbsoluteReviewPath {
+  readonly prefix: string;
+  readonly segments: readonly string[];
+  readonly ignoreCase: boolean;
+}
+
+function parseAbsoluteReviewPath(
+  target: string,
+): ParsedAbsoluteReviewPath | null {
+  if (typeof target !== "string" || !target || target.includes("\0")) {
+    return null;
+  }
+  let prefix = "";
+  let rest = "";
+  let ignoreCase = false;
+  if (/^[A-Za-z]:[\\/]/.test(target)) {
+    prefix = `${target.slice(0, 2).toLowerCase()}/`;
+    rest = target.slice(3);
+    ignoreCase = true;
+  } else if (target.startsWith("\\\\")) {
+    const parts = target.slice(2).split(/[\\/]+/).filter(Boolean);
+    if (parts.length < 2) return null;
+    return {
+      prefix: `//${parts[0]!.toLowerCase()}/${parts[1]!.toLowerCase()}/`,
+      segments: parts.slice(2),
+      ignoreCase: true,
+    };
+  } else if (target.startsWith("/")) {
+    prefix = "/";
+    rest = target.slice(1);
+  } else {
+    return null;
+  }
+  return {
+    prefix,
+    segments: rest.split(/[\\/]+/).filter(Boolean),
+    ignoreCase,
+  };
+}
+
+function normalizeReviewPathSegments(
+  segments: readonly string[],
+): string[] | null {
+  const normalized: string[] = [];
+  for (const segment of segments) {
+    if (segment === ".") continue;
+    if (segment === "..") {
+      if (normalized.length === 0) return null;
+      normalized.pop();
+      continue;
+    }
+    normalized.push(segment);
+  }
+  return normalized;
+}
+
+function relativeSegmentsWithinReviewRoot(
+  target: string,
+  root: string,
+): { raw: readonly string[]; normalized: readonly string[] } | null {
+  const parsedTarget = parseAbsoluteReviewPath(target);
+  const parsedRoot = parseAbsoluteReviewPath(root);
+  if (!parsedTarget || !parsedRoot || parsedTarget.prefix !== parsedRoot.prefix) {
+    return null;
+  }
+  const normalizedRoot = normalizeReviewPathSegments(parsedRoot.segments);
+  if (!normalizedRoot || parsedTarget.segments.length < normalizedRoot.length) {
+    return null;
+  }
+  const ignoreCase = parsedTarget.ignoreCase || parsedRoot.ignoreCase;
+  for (let index = 0; index < normalizedRoot.length; index += 1) {
+    const left = parsedTarget.segments[index]!;
+    const right = normalizedRoot[index]!;
+    if (
+      ignoreCase
+        ? left.toLowerCase() !== right.toLowerCase()
+        : left !== right
+    ) {
+      return null;
+    }
+  }
+  const raw = parsedTarget.segments.slice(normalizedRoot.length);
+  const normalized = normalizeReviewPathSegments(raw);
+  if (!normalized) return null;
+  return { raw, normalized };
+}
+
+export function isReviewSensitiveCredentialRoot(target: string): boolean {
+  if (!isReviewSensitiveCredentialPath(target)) return false;
+  const parsed = parseAbsoluteReviewPath(target);
+  if (!parsed) return true;
+  const { segments } = parsed;
+  if (segments.some((segment) => segment === "." || segment === "..")) {
+    return true;
+  }
+  const containerIndex = segments.findIndex(
+    (segment, index) =>
+      REVIEW_WORKTREE_AGENT_DIRS.has(segment.toLowerCase()) &&
+      index + 2 < segments.length &&
+      segments[index + 1]!.toLowerCase() === "worktrees",
+  );
+  if (containerIndex === -1) return true;
+  const before = segments.slice(0, containerIndex);
+  const after = segments.slice(containerIndex + 2);
+  if (
+    before.length > 0 &&
+    isReviewSensitiveCredentialPath(`/${before.join("/")}`)
+  ) {
+    return true;
+  }
+  return isReviewSensitiveCredentialPath(`/${after.join("/")}`);
+}
+
+export function isReviewSensitiveCredentialPathWithinRoot(
+  target: string,
+  root: string | null | undefined,
+): boolean {
+  if (!isReviewSensitiveCredentialPath(target)) return false;
+  if (!root || isReviewSensitiveCredentialRoot(root)) return true;
+  const relative = relativeSegmentsWithinReviewRoot(target, root);
+  if (!relative) return true;
+  if (relative.raw.length === 0 && relative.normalized.length === 0) {
+    return false;
+  }
+  if (
+    relative.raw.some((segment) =>
+      isReviewSensitiveCredentialPath(`/${segment}`),
+    ) ||
+    (relative.raw.length > 0 &&
+      isReviewSensitiveCredentialPath(`/${relative.raw.join("/")}`))
+  ) {
+    return true;
+  }
+  return (
+    relative.normalized.length > 0 &&
+    isReviewSensitiveCredentialPath(`/${relative.normalized.join("/")}`)
+  );
+}
+
+export function isReviewSensitiveCredentialPathWithinAnyRoot(
+  target: string,
+  roots: readonly (string | null | undefined)[],
+): boolean {
+  if (!isReviewSensitiveCredentialPath(target)) return false;
+  return !roots.some(
+    (root) => !!root && !isReviewSensitiveCredentialPathWithinRoot(target, root),
+  );
+}
+
 export function isReviewSensitiveCredentialSelector(selector: string): boolean {
   if (typeof selector !== "string") return false;
   const candidates = [selector, ...selector.split(/[{},|]/)];

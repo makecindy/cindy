@@ -2,7 +2,13 @@ import { createHash } from 'node:crypto';
 import { constants, promises as fs, type Stats } from 'node:fs';
 import path from 'node:path';
 
-import { isReviewSensitiveCredentialPath, reviewFileLinkLayoutIsSafe } from '@cindy/maker-core';
+import {
+  isReviewSensitiveCredentialPath,
+  isReviewSensitiveCredentialPathWithinAnyRoot,
+  isReviewSensitiveCredentialPathWithinRoot,
+  isReviewSensitiveCredentialRoot,
+  reviewFileLinkLayoutIsSafe,
+} from '@cindy/maker-core';
 
 import { reviewArtifactPathIdentityMatches } from './reviewArtifactAuthorization.js';
 
@@ -78,7 +84,7 @@ async function resolveFingerprintRoot(rawPath: string): Promise<string> {
 }
 
 async function resolveLinkConfinementRoot(rawPath: string): Promise<string> {
-  if (!path.isAbsolute(rawPath) || isSensitive(rawPath)) {
+  if (!path.isAbsolute(rawPath) || isReviewSensitiveCredentialRoot(rawPath)) {
     throw new ReviewArtifactFingerprintChangedError(
       'Review artifact link confinement root is invalid',
     );
@@ -87,7 +93,7 @@ async function resolveLinkConfinementRoot(rawPath: string): Promise<string> {
   const stat = canonicalPath ? await fs.lstat(canonicalPath).catch(() => null) : null;
   if (
     !canonicalPath ||
-    isSensitive(canonicalPath) ||
+    isReviewSensitiveCredentialRoot(canonicalPath) ||
     !stat ||
     stat.isSymbolicLink() ||
     !stat.isDirectory()
@@ -103,9 +109,13 @@ function addRecord(state: FingerprintState, ...parts: Array<string | number>): v
   state.hash.update(parts.join('\0')).update('\n');
 }
 
-function isSensitive(rawPath: string, relativePath = ''): boolean {
+function isSensitive(
+  rawPath: string,
+  relativePath = '',
+  confinementRoot: string | null = null,
+): boolean {
   return (
-    isReviewSensitiveCredentialPath(rawPath) ||
+    isReviewSensitiveCredentialPathWithinRoot(rawPath, confinementRoot) ||
     (!!relativePath && isReviewSensitiveCredentialPath(relativePath))
   );
 }
@@ -204,7 +214,7 @@ async function walk(
   linkConfinementRoot: string,
   state: FingerprintState,
 ): Promise<void> {
-  if (isSensitive(absolutePath, relativePath)) return;
+  if (isSensitive(absolutePath, relativePath, linkConfinementRoot)) return;
   if (state.entries >= state.maxDirectoryEntries) {
     throw new ReviewArtifactFingerprintLimitError(
       `Review artifact directory exceeds the ${state.maxDirectoryEntries.toLocaleString('en-US')}-entry fingerprint limit`,
@@ -290,11 +300,26 @@ export async function fingerprintReviewArtifacts(
   const linkConfinementRoot = options.linkConfinementRoot
     ? await resolveLinkConfinementRoot(options.linkConfinementRoot)
     : null;
+  const allowedRoots = linkConfinementRoot
+    ? [
+        ...(options.linkConfinementRoot ? [path.normalize(options.linkConfinementRoot)] : []),
+        linkConfinementRoot,
+      ]
+    : [];
   const canonicalRoots = new Set<string>();
   for (const rawPath of paths) {
-    if (!path.isAbsolute(rawPath) || isSensitive(rawPath)) continue;
+    if (!path.isAbsolute(rawPath)) continue;
+    const rawSensitive =
+      allowedRoots.length > 0
+        ? isReviewSensitiveCredentialPathWithinAnyRoot(rawPath, allowedRoots)
+        : isReviewSensitiveCredentialRoot(rawPath);
+    if (rawSensitive) continue;
     const canonical = await resolveFingerprintRoot(rawPath);
-    if (!isSensitive(canonical)) canonicalRoots.add(canonical);
+    const canonicalSensitive =
+      linkConfinementRoot !== null
+        ? isReviewSensitiveCredentialPathWithinRoot(canonical, linkConfinementRoot)
+        : isReviewSensitiveCredentialRoot(canonical);
+    if (!canonicalSensitive) canonicalRoots.add(canonical);
   }
   const effectiveRoots: string[] = [];
   for (const root of [...canonicalRoots].sort(

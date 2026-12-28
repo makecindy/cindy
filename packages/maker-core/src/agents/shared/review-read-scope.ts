@@ -3,7 +3,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { UserContentBlock, UserMessage } from "../../types/common.js";
-import { isReviewSensitiveCredentialPath } from "./sensitive-credential-paths.js";
+import {
+  isReviewSensitiveCredentialPath,
+  isReviewSensitiveCredentialPathWithinAnyRoot,
+  isReviewSensitiveCredentialPathWithinRoot,
+  isReviewSensitiveCredentialRoot,
+} from "./sensitive-credential-paths.js";
 
 export interface ReviewReadGrant {
   realPath: string;
@@ -147,7 +152,7 @@ export async function reviewFileLinkLayoutIsSafe(
   }
 
   for (const candidate of candidates) {
-    if (!isReviewSensitiveCredentialPath(candidate)) continue;
+    if (!isReviewSensitiveCredentialPathWithinRoot(candidate, confinementRoot)) continue;
     const candidateStat = await fs.lstat(candidate).catch(() => null);
     if (
       !candidateStat ||
@@ -163,7 +168,7 @@ export async function reviewFileLinkLayoutIsSafe(
       realCandidate &&
       path.resolve(realCandidate) !== path.resolve(realPath) &&
       isPathWithin(confinementRoot, realCandidate) &&
-      isReviewSensitiveCredentialPath(realCandidate)
+      isReviewSensitiveCredentialPathWithinRoot(realCandidate, confinementRoot)
     ) {
       return true;
     }
@@ -202,17 +207,38 @@ export async function buildReviewReadGrants(
   extraPaths: readonly string[],
 ): Promise<ReviewReadGrant[]> {
   const grants: ReviewReadGrant[] = [];
-  for (const rawPath of new Set([workingDir, ...extraPaths])) {
+  let workingDirectoryRoots: string[] = [];
+  let workingRealDirectoryRoot: string | null = null;
+  for (const [index, rawPath] of [...new Set([workingDir, ...extraPaths])].entries()) {
+    const isWorkingRoot = index === 0;
     const candidate = normalizeReviewPath(rawPath, workingDir);
+    const rawToCheck = /^file:/i.test(rawPath.trim()) ? candidate : rawPath;
     if (
       !candidate ||
-      isReviewSensitiveCredentialPath(rawPath) ||
-      isReviewSensitiveCredentialPath(candidate)
+      !rawToCheck ||
+      (isWorkingRoot
+        ? isReviewSensitiveCredentialRoot(rawToCheck) ||
+          isReviewSensitiveCredentialRoot(candidate)
+        : isReviewSensitiveCredentialPathWithinAnyRoot(
+            rawToCheck,
+            workingDirectoryRoots,
+          ) ||
+          isReviewSensitiveCredentialPathWithinAnyRoot(
+            candidate,
+            workingDirectoryRoots,
+          ))
     ) {
       throw new Error("Review refused a sensitive or invalid local path");
     }
     const realPath = await fs.realpath(candidate);
-    if (isReviewSensitiveCredentialPath(realPath)) {
+    if (
+      isWorkingRoot
+        ? isReviewSensitiveCredentialRoot(realPath)
+        : isReviewSensitiveCredentialPathWithinRoot(
+            realPath,
+            workingRealDirectoryRoot,
+          )
+    ) {
       throw new Error("Review refused a sensitive local path");
     }
     const stat = await fs.stat(realPath);
@@ -235,6 +261,10 @@ export async function buildReviewReadGrants(
         throw new Error("Review refused a multiply linked local file");
       }
     }
+    if (isWorkingRoot && stat.isDirectory()) {
+      workingDirectoryRoots = [candidate, realPath];
+      workingRealDirectoryRoot = realPath;
+    }
     if (!grants.some((grant) => grant.realPath === realPath)) {
       grants.push({ realPath, directory: stat.isDirectory() });
     }
@@ -248,10 +278,24 @@ export async function resolveReviewReadPath(
   grants: readonly ReviewReadGrant[],
 ): Promise<string | null> {
   const candidate = normalizeReviewPath(rawPath, workingDir);
+  const allowedDirectoryRoots = [
+    ...(workingDir ? [path.resolve(workingDir)] : []),
+    ...grants
+      .filter((grant) => grant.directory)
+      .map((grant) => grant.realPath),
+  ];
+  const rawToCheck = /^file:/i.test(rawPath.trim()) ? candidate : rawPath;
   if (
     !candidate ||
-    isReviewSensitiveCredentialPath(rawPath) ||
-    isReviewSensitiveCredentialPath(candidate)
+    !rawToCheck ||
+    isReviewSensitiveCredentialPathWithinAnyRoot(
+      rawToCheck,
+      allowedDirectoryRoots,
+    ) ||
+    isReviewSensitiveCredentialPathWithinAnyRoot(
+      candidate,
+      allowedDirectoryRoots,
+    )
   ) {
     return null;
   }
@@ -261,7 +305,6 @@ export async function resolveReviewReadPath(
   } catch {
     return null;
   }
-  if (isReviewSensitiveCredentialPath(realPath)) return null;
   const stat = await fs.stat(realPath).catch(() => null);
   if (!stat || (!stat.isDirectory() && !stat.isFile())) {
     return null;
@@ -270,6 +313,18 @@ export async function resolveReviewReadPath(
     pathIsWithinReviewGrant(realPath, grant),
   );
   if (matchingGrants.length === 0) return null;
+  const matchingDirectoryRoots = matchingGrants
+    .filter((grant) => grant.directory)
+    .map((grant) => grant.realPath);
+  if (
+    matchingDirectoryRoots.length > 0
+      ? matchingDirectoryRoots.some((root) =>
+          isReviewSensitiveCredentialPathWithinRoot(realPath, root),
+        )
+      : isReviewSensitiveCredentialPath(realPath)
+  ) {
+    return null;
+  }
   if (stat.isFile() && stat.nlink > 1) {
     for (const grant of matchingGrants) {
       if (

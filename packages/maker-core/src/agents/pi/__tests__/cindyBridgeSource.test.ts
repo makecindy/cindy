@@ -3808,6 +3808,86 @@ describe('cindy-bridge extension source', () => {
       ).toContain(sourcePath);
     },
   );
+
+  it.each([
+    ["claude worktree", ["repo", ".claude", "worktrees", "topic"]],
+    ["codex worktree", [".codex", "worktrees", "ab12", "repo"]],
+  ])(
+    "allows Pi review reads and search inside a %s while keeping nested credentials and escapes blocked",
+    (_label, workspaceSegments) => {
+      const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+      const helperStart = source.indexOf("function isInsideRoot");
+      const helperEnd = source.indexOf("function reviewGrepOutputPath");
+      const patternStart = source.indexOf("const REVIEW_CREDENTIAL_PATH_PATTERNS");
+      const patternEnd = source.indexOf("const CREDENTIAL_SELECTOR_GLOBS");
+      expect(helperStart).toBeGreaterThan(-1);
+      expect(helperEnd).toBeGreaterThan(helperStart);
+      expect(patternStart).toBeGreaterThan(-1);
+      expect(patternEnd).toBeGreaterThan(patternStart);
+
+      const executableSource = [
+        source.slice(patternStart, patternEnd),
+        source.slice(helperStart, helperEnd),
+        "(globalThis as any).normalizeReviewReadInput = normalizeReviewReadInput;",
+        "(globalThis as any).reviewSearchPathIsVisible = reviewSearchPathIsVisible;",
+      ].join("\n");
+      const compiled = ts.transpileModule(executableSource, {
+        compilerOptions: {
+          module: ts.ModuleKind.None,
+          target: ts.ScriptTarget.ES2022,
+        },
+      }).outputText;
+
+      const tempRoot = mkdtempSync(path.join(tmpdir(), "cindy-pi-worktree-review-"));
+      try {
+        const workingDir = path.join(tempRoot, ...workspaceSegments);
+        const sourceFile = path.join(workingDir, "src", "index.ts");
+        const dotenvFile = path.join(workingDir, ".env");
+        const nestedClaude = path.join(workingDir, ".claude", "settings.json");
+        const nestedCodex = path.join(workingDir, ".codex", "auth.json");
+        const outsideCred = path.join(tempRoot, ".claude", "credentials.json");
+        mkdirSync(path.dirname(sourceFile), { recursive: true });
+        mkdirSync(path.dirname(nestedClaude), { recursive: true });
+        mkdirSync(path.dirname(nestedCodex), { recursive: true });
+        mkdirSync(path.dirname(outsideCred), { recursive: true });
+        writeFileSync(sourceFile, "export const piOk = true;");
+        writeFileSync(dotenvFile, "SECRET=1");
+        writeFileSync(nestedClaude, '{"token":"secret"}');
+        writeFileSync(nestedCodex, '{"token":"secret"}');
+        writeFileSync(outsideCred, '{"token":"outside"}');
+
+        const context: Record<string, any> = {
+          path,
+          process: { cwd: () => workingDir, platform: process.platform },
+          Buffer,
+          lstatSync,
+          readFileSync,
+          realpathSync,
+          statSync,
+        };
+        runInNewContext(compiled, context);
+
+        const readInput = { path: "src/index.ts" };
+        expect(context.normalizeReviewReadInput("read", readInput, [workingDir])).toBe(true);
+        expect(readInput.path).toBe(realpathSync(sourceFile));
+        expect(context.reviewSearchPathIsVisible("src/index.ts", [workingDir], workingDir)).toBe(true);
+
+        for (const denied of [".env", ".claude/settings.json", ".codex/auth.json", outsideCred]) {
+          expect(context.normalizeReviewReadInput("read", { path: denied }, [workingDir])).toBe(false);
+          expect(context.reviewSearchPathIsVisible(denied, [workingDir], workingDir)).toBe(false);
+        }
+
+        if (canLinkFile) {
+          const escapeLink = path.join(workingDir, "src", "escape.json");
+          symlinkSync(outsideCred, escapeLink);
+          expect(context.normalizeReviewReadInput("read", { path: escapeLink }, [workingDir])).toBe(false);
+          expect(context.reviewSearchPathIsVisible(escapeLink, [workingDir], workingDir)).toBe(false);
+        }
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 it('re-surfaces the disclosure set once after compaction instead of editing every run prompt', () => {

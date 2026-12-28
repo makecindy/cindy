@@ -1669,4 +1669,142 @@ describe('loadReviewEvidence attachment boundaries', () => {
     expect(readReviewBranchDiffMock).not.toHaveBeenCalled();
     expect(evidence.branch).toBeNull();
   });
+
+  it.each([
+    ['claude worktree', ['repo', '.claude', 'worktrees', 'topic']],
+    ['codex worktree', ['.codex', 'worktrees', 'ab12', 'repo']],
+  ])(
+    'prepares review evidence inside a %s while still rejecting internal credentials and symlink escapes',
+    async (_label, workspaceSegments) => {
+      const root = await tempDir();
+      const workingDir = path.join(root, ...workspaceSegments);
+      const sourceFile = path.join(workingDir, 'src', 'index.ts');
+      const dotenvFile = path.join(workingDir, '.env');
+      const nestedClaude = path.join(workingDir, '.claude', 'settings.json');
+      const nestedCodex = path.join(workingDir, '.codex', 'auth.json');
+      const outsideCredDir = path.join(root, '.claude');
+      const outsideCred = path.join(outsideCredDir, 'credentials.json');
+      await fs.mkdir(path.dirname(sourceFile), { recursive: true });
+      await fs.mkdir(path.dirname(nestedClaude), { recursive: true });
+      await fs.mkdir(path.dirname(nestedCodex), { recursive: true });
+      await fs.mkdir(outsideCredDir, { recursive: true });
+      await fs.writeFile(sourceFile, 'export const ready = true;');
+      await fs.writeFile(dotenvFile, 'SECRET=value');
+      await fs.writeFile(nestedClaude, '{"token":"secret"}');
+      await fs.writeFile(nestedCodex, '{"token":"secret"}');
+      await fs.writeFile(outsideCred, '{"token":"outside"}');
+
+      const realSource = await fs.realpath(sourceFile);
+      const makePorts = () => ({
+        owner: {
+          instanceId: 'worktree-review-test',
+          processId: process.pid,
+          liveness: { version: 1 as const, port: 1, token: 'worktree-review-fixture' },
+        },
+        evidence: desktopReviewEvidence,
+        confirmArtifacts: async () => {
+          throw new Error('unexpected external confirmation for in-worktree source file');
+        },
+        selectWorkspace: async () => {
+          throw new Error('unexpected workspace selection');
+        },
+        inReviewWorkspace: <T,>(_dir: string, task: () => Promise<T>) => task(),
+        resolveRepoRoot: async () => workingDir,
+        listTouchedDirs: async () => [],
+        loadAdditionalRepositories: async () => ({ repos: [], skipped: [], uncheckedDirs: 0 }),
+      });
+
+      const prepared = await prepareReviewEvidence(
+        {
+          sourceSessionId: 'source',
+          workingDir,
+          focus: 'src/index.ts',
+          attachments: [],
+          deviceLinkInvoke: false,
+          releaseInputAttachments: null,
+        },
+        makePorts(),
+      );
+      try {
+        expect(prepared.authorizedArtifactPaths).toEqual([realSource]);
+        expect(prepared.evidence.focusPath).toBe(realSource);
+        expect(prepared.evidence.artifactExcerpts[0]?.content).toContain('export const ready = true;');
+      } finally {
+        await prepared.cleanup?.();
+      }
+
+      for (const deniedFocus of ['.env', '.claude/settings.json', '.codex/auth.json', outsideCred]) {
+        await expect(
+          prepareReviewEvidence(
+            {
+              sourceSessionId: 'source',
+              workingDir,
+              focus: deniedFocus,
+              attachments: [],
+              deviceLinkInvoke: false,
+              releaseInputAttachments: null,
+            },
+            makePorts(),
+          ),
+        ).rejects.toThrow('[PERMISSION_DENIED]');
+      }
+
+      if (process.platform !== 'win32') {
+        const escapeLink = path.join(workingDir, 'src', 'escape-cred.json');
+        await fs.symlink(outsideCred, escapeLink);
+        await expect(
+          prepareReviewEvidence(
+            {
+              sourceSessionId: 'source',
+              workingDir,
+              focus: 'src/escape-cred.json',
+              attachments: [],
+              deviceLinkInvoke: false,
+              releaseInputAttachments: null,
+            },
+            makePorts(),
+          ),
+        ).rejects.toThrow('[PERMISSION_DENIED]');
+      }
+    },
+  );
+
+  it('rejects credential directories and worktree containers as prepareReviewEvidence workingDir', async () => {
+    const root = await tempDir();
+    for (const segments of [
+      ['.claude'],
+      ['.codex'],
+      ['.ssh'],
+      ['.claude', 'worktrees'],
+      ['.codex', 'worktrees'],
+    ]) {
+      const forbidden = path.join(root, ...segments);
+      await fs.mkdir(forbidden, { recursive: true });
+      await expect(
+        prepareReviewEvidence(
+          {
+            sourceSessionId: 'source',
+            workingDir: forbidden,
+            attachments: [],
+            deviceLinkInvoke: false,
+            releaseInputAttachments: null,
+          },
+          {
+            owner: {
+              instanceId: 'forbidden-worktree-test',
+              processId: process.pid,
+              liveness: { version: 1, port: 1, token: 'forbidden-worktree-fixture' },
+            },
+            evidence: desktopReviewEvidence,
+            confirmArtifacts: async () => false,
+            selectWorkspace: async () => null,
+            inReviewWorkspace: (_dir, task) => task(),
+            resolveRepoRoot: async () => null,
+            listTouchedDirs: async () => [],
+            loadAdditionalRepositories: async () => ({ repos: [], skipped: [], uncheckedDirs: 0 }),
+          },
+        ),
+      ).rejects.toThrow(/confinement root is invalid/i);
+    }
+  });
 });
