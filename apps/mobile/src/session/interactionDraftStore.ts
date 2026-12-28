@@ -102,6 +102,45 @@ export function clearAskUserDraft(requestId: string): void {
   askUserDrafts.delete(requestId);
 }
 
+export interface AskFollowUpDraft {
+  draftAnswers: Record<string, string>;
+  multiSelections: Record<string, string[]>;
+  customTexts: Record<string, string>;
+}
+
+interface AskFollowUpDraftRevision extends AskFollowUpDraft {
+  revision: symbol;
+}
+
+type AskFollowUpDraftClearListener = (revision: symbol | null) => void;
+const askFollowUpDrafts = new Map<string, AskFollowUpDraftRevision>();
+const askFollowUpDraftClearListeners = new Map<string, Set<AskFollowUpDraftClearListener>>();
+
+export function readAskFollowUpDraft(key: string): AskFollowUpDraftRevision | null {
+  const saved = askFollowUpDrafts.get(key);
+  return saved ? { ...cloneAskFollowUpDraft(saved), revision: saved.revision } : null;
+}
+export function saveAskFollowUpDraft(key: string, draft: AskFollowUpDraft): symbol {
+  const revision = Symbol();
+  setBoundedDraft(askFollowUpDrafts, key, { ...cloneAskFollowUpDraft(draft), revision });
+  return revision;
+}
+export function subscribeAskFollowUpDraftClear(key: string, listener: AskFollowUpDraftClearListener): () => void {
+  const listeners = askFollowUpDraftClearListeners.get(key) ?? new Set<AskFollowUpDraftClearListener>();
+  listeners.add(listener);
+  askFollowUpDraftClearListeners.set(key, listeners);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) askFollowUpDraftClearListeners.delete(key);
+  };
+}
+export function clearAskFollowUpDraftIfRevision(key: string, revision: symbol | undefined): void {
+  if (revision !== undefined && askFollowUpDrafts.get(key)?.revision === revision) {
+    askFollowUpDrafts.delete(key);
+    askFollowUpDraftClearListeners.get(key)?.forEach((listener) => listener(revision));
+  }
+}
+
 export function readPlanReviewDraft(requestId: string): PlanReviewDraft | null {
   const draft = planReviewDrafts.get(requestId);
   return draft ? clonePlanReviewDraft(draft) : null;
@@ -118,9 +157,23 @@ export function clearPlanReviewDraft(requestId: string): void {
 
 export function clearAllInteractionDrafts(): void {
   askUserDrafts.clear();
+  askFollowUpDrafts.clear();
   planReviewDrafts.clear();
   issueConfirmDrafts.clear();
   publishDrafts.clear();
+  for (const listeners of askFollowUpDraftClearListeners.values()) {
+    listeners.forEach((listener) => listener(null));
+  }
+}
+
+function cloneAskFollowUpDraft(draft: AskFollowUpDraft): AskFollowUpDraft {
+  const multiSelections: Record<string, string[]> = {};
+  for (const [key, labels] of Object.entries(draft.multiSelections)) multiSelections[key] = [...labels];
+  return {
+    draftAnswers: { ...draft.draftAnswers },
+    multiSelections,
+    customTexts: { ...draft.customTexts },
+  };
 }
 
 function cloneDraft(draft: AskUserDraft): AskUserDraft {
