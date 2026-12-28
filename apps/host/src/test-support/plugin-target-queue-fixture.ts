@@ -160,6 +160,11 @@ export async function createMigratedDb(dbPath: string, onStatement?: (sql: strin
   return db;
 }
 
+type TaskControls = (db: Database.Database) => Parameters<typeof createHostPluginRuntime>[0]['taskControls'];
+type ExtraPlugins = Array<{
+  id: string; manifest: Record<string, unknown>; approve?: { tasks?: true; targets?: true; observe?: true; companions?: true };
+}>;
+
 export async function createQueryRuntimeFixture(
   t: TestContext,
   opts: {
@@ -189,7 +194,8 @@ export async function createQueryRuntimeFixture(
     delegation?: true | 'unapproved';
     approve?: { tasks?: true; targets?: true; observe?: true; companions?: true; delegation?: true };
     capabilityPrompt?: CapabilityPrompt;
-    extraPlugins?: Array<{ id: string; manifest: Record<string, unknown> }>;
+    extraPlugins?: ExtraPlugins;
+    taskControls?: TaskControls;
   } = {},
 ) {
   const cleanup = lifoCleanup(t);
@@ -305,6 +311,7 @@ export async function createQueryRuntimeFixture(
     chromiumExecutable: '/fixture/chromium',
     ...(pluginWindowPrompts ? { pluginWindowPrompts } : {}),
     ...(opts.pipeInteractions ? { pipeInteractions: opts.pipeInteractions } : {}),
+    ...(opts.taskControls ? { taskControls: opts.taskControls(db) } : {}),
   });
   active = runtime;
   cleanup.after(() => runtime.close());
@@ -363,8 +370,10 @@ export type CapabilityPrompt = (id: string, facts: GhostInstallConsentFacts, isC
 export async function boundTargetQueue(t: TestContext, extra: {
   taskTitle?: TaskTitle; delegation?: true | 'unapproved'; companions?: string[];
   approve?: { tasks?: true; targets?: true; observe?: true; companions?: true }; capabilityPrompt?: CapabilityPrompt;
-  extraPlugins?: Array<{ id: string; manifest: Record<string, unknown> }>;
+  extraPlugins?: ExtraPlugins; confirmWindow?: boolean;
+  taskControls?: TaskControls;
   worktrees?: (lifecycle: HostWorktreeLifecycle) => HostWorktreeLifecycle;
+  publish?: (event: object) => void;
 } = {}) {
   const maker = createFakeMaker();
   const { catalog, views } = localTaskCatalog();
@@ -401,6 +410,8 @@ export async function boundTargetQueue(t: TestContext, extra: {
     ...(extra.delegation ? { delegation: extra.delegation } : {}),
     ...(extra.approve ? { approve: extra.approve } : {}),
     ...(extra.capabilityPrompt ? { capabilityPrompt: extra.capabilityPrompt } : {}),
+    ...(extra.confirmWindow ? { confirmWindow: true } : {}),
+    ...(extra.taskControls ? { taskControls: extra.taskControls } : {}),
   });
   const getOwner = getCurrentDbClientSnapshot;
   const storage = new OwnerSessionStorage({ db: () => f.dbClient });
@@ -432,6 +443,7 @@ export async function boundTargetQueue(t: TestContext, extra: {
     ...(worktrees ? { getWorktreeLifecycle: () => worktrees } : {}),
     ...(title ? { agentGraph: { maker } as never, hostAutoTitle: { schedulePluginTaskTitle: title } as never } : {}),
     taskWriteAdmission,
+    ...(extra.publish ? { eventHub: { publish: extra.publish } as never } : {}),
   }, { current: () => true, plugins: () => f.runtime, sessionCreated() {} });
   bind();
   const page = f.pages.get('query-full')!;

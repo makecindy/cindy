@@ -1,0 +1,184 @@
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
+import { expect, it, vi } from 'vitest';
+import {
+  composerDocumentHasContent,
+  composerDocumentProjectedText,
+  composerDocumentsEqual,
+  normalizeComposerDocument,
+  serializeComposerDocument,
+  textComposerDocument,
+  type ComposerDocument,
+} from '@/session/composerDocument';
+import {
+  buildQueuedMessageForEngine,
+  buildQueuedTextMessage,
+  createQueueEditTextState,
+  queueEditMessageFileIds,
+  queuedMessageHasEncodedQuotes,
+  queuedMessageReplyQuote,
+  resolveQueueEditTextSubmission,
+} from '@/session/inputProjection';
+import { createQueueEditDraftScope } from '@/session/queueEditDraft';
+import { acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter } from '@/session/queueEditLifecycle';
+import type { QueuedRemoteMessage, RemoteSerializedAttachment, RemoteSession } from '@/session/types';
+
+const page = ts.createSourceFile(
+  'session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8').replaceAll('\r\n', '\n'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX,
+);
+const callbacks = new Map<string, string>();
+const names = new Set([
+  'discardQueueEditTransientAttachmentResources', 'discardQueueEditTransientAttachments',
+  'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit',
+]);
+const keep = (name: string, node: ts.Node) => callbacks.set(name, ts.transpileModule(`(${node.getText(page)})`, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText);
+const collect = (node: ts.Node): void => {
+  if (ts.isFunctionDeclaration(node) && node.name?.text === 'send') keep('send', node);
+  if (ts.isVariableDeclaration(node) && names.has(node.name.getText(page))
+    && node.initializer && ts.isCallExpression(node.initializer)) {
+    keep(node.name.getText(page), node.initializer.arguments[0]!);
+  }
+  if (ts.isBinaryExpression(node) && ts.isArrowFunction(node.right)
+    && node.left.getText(page) === 'discardSessionComposerAttachmentStateRef.current') keep('leaveComposer', node.right);
+  if (ts.isCallExpression(node) && node.expression.getText(page) === 'useEffect'
+    && node.arguments[0]!.getText(page).startsWith('() => () => {\n    const editing = queueEditingRef.current;')) {
+    keep('leaveQueueEdit', node.arguments[0]!);
+  }
+  ts.forEachChild(node, collect);
+};
+collect(page);
+
+const image = (id: string) => ({
+  id, name: `${id}.png`, ext: 'png', size: 1, category: 'image', mimeType: 'image/png', path: `cindy-oss-attach://${id}`,
+}) as RemoteSerializedAttachment;
+
+function editPage() {
+  const session = { id: 'task', agentKind: 'cc', workingDir: '/repo', permissionMode: 'ask' } as RemoteSession;
+  const row = (clientId: string, files: RemoteSerializedAttachment[]) => (
+    { ...buildQueuedTextMessage(session, clientId, new Date(), clientId), files }
+  );
+  const original = row('queued', [image('original')]);
+  const other = row('other', [image('other-original')]);
+  const store = { pendingQueue: [original, other] };
+  const deleted: string[] = [];
+  const released: string[] = [];
+  const draft = textComposerDocument('');
+  const composerDocumentRef = { current: draft };
+  const attachmentsRef = { current: [image('draft')] };
+  const noop = () => undefined;
+  const bindings: Record<string, unknown> = {
+    sessionId: 'task', deviceId: 'device', currentSession: session, t: (key: string) => key,
+    queueEditDraftScope: createQueueEditDraftScope({ accountKey: 'account', accountId: 'account', generation: 1 }, 'device', 'task'),
+    composerDocumentRef, attachmentsRef, draftRef: { current: '' }, messageEditingRef: { current: null },
+    queueEditingRef: { current: null }, queueEditLockOwnerRef: { current: null }, queueEditSaveOwnerRef: { current: null },
+    queueEditSaveInFlightRef: { current: null }, queueEditScopeExitAttachmentsRef: { current: null },
+    discardQueueEditTransientAttachmentResourcesRef: { current: null },
+    composerAnnotationsRef: { current: null }, voiceDictionaryLearningTrackerRef: { current: null },
+    composerInputRef: { current: { blur: noop, applyDocumentAndSetSelection: noop, applyDocumentAndSetSelectionToEnd: noop } },
+    pendingSkillSelectionRef: { current: null }, sendInFlightRef: { current: false },
+    voiceDictationMarks: { clear: noop, has: () => false, mark: noop }, voiceDictationScope: () => 'task',
+    applyComposerDocument: (value: ComposerDocument) => { composerDocumentRef.current = value; },
+    composerDocumentHasContent, composerDocumentProjectedText, composerDocumentsEqual, normalizeComposerDocument,
+    serializeComposerDocument, createQueueEditTextState, resolveQueueEditTextSubmission, buildQueuedMessageForEngine,
+    queuedMessageReplyQuote, queuedMessageHasEncodedQuotes, queueEditMessageFileIds, acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter,
+    makeQueueEditLockCallback: () => noop, queueAvailabilityReason: null, queueBusy: false, pendingUploads: [],
+    auth: { getAccessToken: async () => 'token' }, releaseUploadedSources: (ids: string[]) => { released.push(...ids); }, discardAllPendingUploads: noop,
+    discardMobileUploadedAttachment: (attachment: RemoteSerializedAttachment) => { deleted.push(attachment.id); },
+    remoteSessionStore: {
+      getInputProjection: () => store, captureInputProjectionAuthorityEpoch: () => 1, getSessions: () => [session],
+      acquireSessionMessageWork: () => ({ release: noop }),
+    },
+    ...Object.fromEntries([
+      'setError', 'setQueueEditing', 'setQueueSelectedClientId', 'setAttachments', 'setAttachmentError',
+      'setAttachmentPreviews', 'setMediaAssetAttachments', 'setComposerPreviewAttachmentId', 'setSending',
+    ].map(name => [name, noop])),
+  };
+  const callback = (name: string, extra: Record<string, unknown> = {}) => {
+    const compiled = callbacks.get(name);
+    if (!compiled) throw new Error(`Missing page callback: ${name}`);
+    return runInNewContext(compiled, { boundByokNeedsReselection: false, ...bindings, ...extra });
+  };
+  for (const name of names) bindings[name] = callback(name);
+  bindings.discardQueueEditTransientAttachmentResourcesRef = {
+    current: bindings.discardQueueEditTransientAttachmentResources,
+  };
+  const begin = (item: QueuedRemoteMessage) => (bindings.beginQueueEdit as (value: QueuedRemoteMessage) => void)(item);
+  return {
+    original, other, store, deleted, released, begin,
+    addImage: (id: string) => { attachmentsRef.current = [...attachmentsRef.current, image(id)]; },
+    cancel: () => (bindings.cancelQueueEdit as () => void)(),
+    leavePage: () => { callback('leaveComposer')(); callback('leaveQueueEdit')()(); },
+    save: (updateContent: (item: QueuedRemoteMessage) => Promise<{ pendingQueue: QueuedRemoteMessage[] }>) => callback('send', {
+      maker: { input: { updateContent: (_session: string, _client: string, item: QueuedRemoteMessage) => updateContent(item) } },
+      getCurrentMobileOutboxRecords: () => [], hasUncreatedHostSession: () => false,
+      messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, voiceState: 'idle', sending: false,
+      getMobileAuthOwner: () => ({ accountKey: 'account' }), isMobileAuthOwnerCurrent: () => true,
+      beginSendHandoff: noop, params: {}, readRouteParam: noop, slashCommandsRef: { current: [] },
+      canUseComposer: true, deviceIdRef: { current: 'device' }, outboxSessionAliveRef: { current: 'task' },
+      outboxConnectionBlockedNow: () => false, invalidateHistoryRecoveryNavigation: noop,
+      parseMobileLocalSystemCommand: () => null, parseMobileDesktopCommand: () => null,
+      canConfigureSessionModel: false, readSessionRowNow: () => session, commandNeedsRemoteSession: () => false,
+      outboxDispatchBlockedNow: () => false, runtimeOptions: { planModeSupported: true }, outboxRef: { current: [] },
+      setComposerVoiceHoldArmed: noop, Keyboard: { dismiss: noop }, dismissPromptRecommendation: noop,
+      emptyComposerDocument: () => textComposerDocument(''), requestMessageListFollowLatest: noop, exitQuestionReading: noop,
+      waitForPendingUploads: async () => ({ failedCount: 0 }), prepareMobileQueuedSessionReferences: async (value: unknown) => value,
+      invoke: noop, rememberSentAttachmentPreviews: noop, attachmentPreviews: {}, applyProjectionIfCurrent: noop,
+      attachments: attachmentsRef.current, formatRemoteError: String,
+    })() as Promise<unknown>,
+  };
+}
+
+const departures = {
+  queued: (edit: ReturnType<typeof editPage>) => [edit.original, edit.other],
+  sent: (edit: ReturnType<typeof editPage>) => [edit.other],
+  merged: (edit: ReturnType<typeof editPage>) => [
+    { ...edit.other, files: [...(edit.other.files ?? []), ...(edit.original.files ?? [])] },
+  ],
+  deleted: () => [],
+};
+
+it.each((['cancel', 'switch', 'leave'] as const).flatMap(exit => (
+  (Object.keys(departures) as Array<keyof typeof departures>).map(state => [exit, state] as const)
+)))('keeps the original image and removes only the new upload (%s, %s)', (exit, state) => {
+  const edit = editPage();
+  edit.begin(edit.original);
+  edit.addImage('new-upload');
+  edit.store.pendingQueue = departures[state](edit);
+  if (exit === 'cancel') edit.cancel();
+  else if (exit === 'switch') edit.begin(edit.other);
+  else edit.leavePage();
+  expect(edit.deleted).not.toContain('original');
+  expect(edit.deleted).toContain('new-upload');
+  expect(edit.released).toContain('new-upload');
+  expect(edit.released.includes('original')).toBe(exit === 'leave' || state !== 'queued');
+});
+
+it.each(['finish', 'leave'] as const)('keeps a new image that the computer accepted before the message left (%s)', async (exit) => {
+  const edit = editPage();
+  edit.begin(edit.original);
+  edit.addImage('new-upload');
+  await edit.save(async (item) => {
+    const accepted = { pendingQueue: [item, edit.other] };
+    edit.store.pendingQueue = [edit.other];
+    if (exit === 'leave') edit.leavePage();
+    return accepted;
+  });
+  await vi.waitFor(() => {
+    expect(edit.deleted).toEqual(exit === 'leave' ? ['draft'] : []);
+    expect(edit.released).toEqual(expect.arrayContaining(['original', 'new-upload']));
+  });
+});
+
+it('removes a new upload when the message left before the computer applied the edit', async () => {
+  const edit = editPage();
+  edit.begin(edit.original);
+  edit.addImage('new-upload');
+  await edit.save(async () => {
+    edit.store.pendingQueue = [edit.other];
+    return { pendingQueue: [edit.other] };
+  });
+  expect(edit.deleted).toEqual(['new-upload']);
+});

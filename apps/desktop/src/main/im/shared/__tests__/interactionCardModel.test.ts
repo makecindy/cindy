@@ -453,6 +453,28 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
     expect(buildPermissionAllowAlwaysDecision(request)).toEqual({ kind: 'permission', behavior: 'allow' });
   });
 
+  it('hides always-allow on IM and Hook cards for one-time ACP permission requests', () => {
+    const request: PermissionRequest = {
+      ...PERMISSION_RICH,
+      requestId: 'acp-permission-once',
+      metadata: {
+        permissionScope: 'once',
+        acpToolKind: 'execute',
+        acpOptions: [
+          { name: 'Allow once', kind: 'allow_once' },
+          { name: 'Always allow', kind: 'allow_always' },
+          { name: 'Reject', kind: 'reject_once' },
+        ],
+      },
+    };
+    expect(cards.buildPermissionCard(request).buttons.map((button) => button.id))
+      .toEqual(['permission:allow:once', 'permission:deny']);
+    const hook = composeInteractionCard(request);
+    expect(hook?.card.buttons.map((button) => button.id)).toEqual(['perm:allow', 'perm:deny']);
+    expect(hook?.decisions.has('perm:always')).toBe(false);
+    expect(buildPermissionAllowAlwaysDecision(request)).toEqual({ kind: 'permission', behavior: 'allow' });
+  });
+
   it('offers always-allow only for Forge plugin install requests carrying the Forge suggestion', () => {
     const forgeRequest: PermissionRequest = {
       kind: 'permission',

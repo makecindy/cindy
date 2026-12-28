@@ -289,6 +289,7 @@ export interface DurableOutboxRecord {
   chat?: {
     roomId: string;
     input: import('../chat/chatServerClient').ChatSendInput;
+    attachmentRejected?: true;
     body?: import('../chat/chatServerClient').ChatSendBody;
     messageId?: string;
     shareToMain?: {
@@ -531,13 +532,14 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       const current = records.find((r) => keyFor(r) === keyFor(record));
       const editing = typeof change === 'function';
       if (editing && !current) return null;
-      if (editing ? (!current || current.item.sessionId !== record.item.sessionId || !isDurableCreationDraft(current))
+      if (editing ? (!current || current.item.sessionId !== record.item.sessionId)
         : adding ? current !== undefined : current !== record)
         throw new Error("OUTBOX_STALE_WRITE");
       const next = editing ? change(current!)
         : adding && change ? Object.assign(change, { localSeq: ++lastSequence }) : change;
       if (expectedRecords.some((expected) => !records.includes(expected)))
         throw new Error("OUTBOX_STALE_WRITE");
+      if (editing && next === current) return current;
       if (next && keyFor(next) !== keyFor(record)) throw new Error("OUTBOX_IDENTITY_CHANGED");
       if (next && next.item.sessionId !== record.item.sessionId
         && (!record.creation?.cancelled || !next.creation || record.prepared)) {
@@ -716,7 +718,28 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
         cancelRequested: undefined, error: undefined });
     },
     editCreationDraft: (record: DurableOutboxRecord, edit: (current: DurableOutboxRecord) => DurableOutboxRecord | null) =>
-      mutate(record, edit),
+      mutate(record, current => {
+        if (!isDurableCreationDraft(current)) throw new Error("OUTBOX_STALE_WRITE");
+        return edit(current);
+      }),
+    async cancelPending(
+      record: DurableOutboxRecord,
+      decide: (current: DurableOutboxRecord) => 'remove' | 'settle' | 'keep',
+    ): Promise<DurableOutboxRecord | undefined> {
+      let cancelled: DurableOutboxRecord | undefined;
+      await mutate(record, current => {
+        if (current.localSeq !== record.localSeq || current.createdAt !== record.createdAt
+          || current.chat?.roomId !== record.chat?.roomId
+          || current.chat?.input.threadRootId !== record.chat?.input.threadRootId) throw new Error("OUTBOX_STALE_WRITE");
+        const action = decide(current);
+        if (action === 'keep') return current;
+        cancelled = current;
+        if (action === 'remove') return null;
+        return { ...current, state: 'host-owned', cleanupOutcome: 'cancelled',
+          historyConfirmation: undefined, retryAfterConfirmedMiss: undefined, error: undefined };
+      });
+      return cancelled;
+    },
     ready: (): Promise<void> => store.activate(accountId),
   };
   return store;

@@ -328,3 +328,41 @@ describe('quoteSourceDisplayLabel', () => {
     expect(quoteSourceDisplayLabel({ text: 'a' })).toBeNull();
   });
 });
+
+describe('CRLF quote recognition', () => {
+  const marker = '> <!-- cindy-composer-quote -->';
+  const quote = { text: 'one\n\ntwo', sourcePath: 'a.ts', startLine: 2, endLine: 4 };
+  const encoded = formatQuoteForSend(quote).replaceAll('\n', '\r\n');
+
+  it('decodes source ranges and blank quote lines without rewriting the body', () => {
+    const body = 'answer\r\nnext line';
+    const wire = encoded + '\r\n\r\n' + body;
+    expect(parseChatQuoteSegments(wire)).toEqual([{ kind: 'quote', quote }, { kind: 'text', text: body }]);
+    expect(parseLeadingBlockquotes(wire)).toEqual({ quotes: [quote], body });
+  });
+
+  it('removes only the indented marker and preserves mixed separators around it', () => {
+    const wire = 'first\r\nsecond\n  ' + marker + '\r\n  > selected\r\n\r\nend';
+    expect(stripChatQuoteMarkerLines(wire)).toBe('first\r\nsecond\n  > selected\r\n\r\nend');
+    expect(parseChatQuoteSegments(wire)).toEqual([
+      { kind: 'text', text: 'first\r\nsecond' },
+      { kind: 'quote', quote: { text: 'selected' } },
+      { kind: 'text', text: 'end' },
+    ]);
+  });
+
+  it('keeps manually written examples and non-delimiter carriage returns verbatim', () => {
+    const body = ['intro', 'prefix ' + marker, marker + ' trailing', marker + ' ', '\\' + marker, marker + '\r'].join('\r\n');
+    expect(stripChatQuoteMarkerLines(body)).toBe(body);
+    expect(parseChatQuoteSegments(body)).toEqual([{ kind: 'text', text: body }]);
+  });
+
+  it('separates consecutive quotes and keeps manual Markdown after prose', () => {
+    const wire = encoded + '\r\n\r\n' + marker + '\r\n> second\r\n\r\nbody\r\n> manual';
+    const quotes = [quote, { text: 'second' }];
+    expect(parseLeadingBlockquotes(wire)).toEqual({ quotes, body: 'body\r\n> manual' });
+    expect(parseChatQuoteSegments(wire)).toEqual([
+      { kind: 'quote', quote }, { kind: 'quote', quote: quotes[1] }, { kind: 'text', text: 'body\r\n> manual' },
+    ]);
+  });
+});

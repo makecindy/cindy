@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { readDisabledSkillPathsForListing, skillActivationKey } from '../skillhub/activationPreferences.js';
 import fs, { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 import {
   activeOwnerScopeKey,
   isAppSessionBoundaryPending,
@@ -14,9 +14,25 @@ import type { GhostFirstPartyFactsLoad, GhostFirstPartyFactsPurpose } from '../c
 import { installedGhostStoragePart, pluginInstallStoragePart } from '../../shared/pluginIdentity.js';
 import type { ApprovedPluginSkillSnapshot } from '../cindy-brain/ghostInstallReceipt.js';
 import type { InstalledGhost } from '../../shared/ghost.js';
+import { createLogger } from '../logger.js';
 import { getAppDataDir, getUserDataDir } from '../userDataPath.js';
 
+const log = createLogger('managed-skills');
 const MANAGED_SKILL_IO_CONCURRENCY = 4;
+const MAX_REPORTED_INVALID_HEADERS = 256;
+const reportedInvalidHeaders = new Set<string>();
+
+function reportInvalidSkillHeader(file: string): void {
+  if (reportedInvalidHeaders.has(file) || reportedInvalidHeaders.size > MAX_REPORTED_INVALID_HEADERS) return;
+  reportedInvalidHeaders.add(file);
+  log.warn('managed skill degraded', {
+    operation: 'list-managed-skills',
+    stage: 'parse-frontmatter',
+    code: reportedInvalidHeaders.size > MAX_REPORTED_INVALID_HEADERS
+      ? 'SKILL_FRONTMATTER_REPORT_LIMIT'
+      : 'SKILL_FRONTMATTER_INVALID',
+  });
+}
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -103,7 +119,14 @@ interface ManagedSkillCandidate {
 async function readManagedSkillCandidate(candidate: ManagedSkillCandidate): Promise<ManagedSkill | null> {
   try {
     const file = await fsp.realpath(path.join(candidate.directory, 'SKILL.md'));
-    const { data } = matter(await fsp.readFile(file, 'utf8'));
+    const raw = await fsp.readFile(file, 'utf8');
+    let data: Record<string, unknown> = {};
+    try {
+      data = parseFrontmatterDocument(raw, {}).data;
+      reportedInvalidHeaders.delete(file);
+    } catch {
+      reportInvalidSkillHeader(file);
+    }
     return {
       kind: 'agent-skill',
       cindyOfficial: candidate.cindyOfficial,

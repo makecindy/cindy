@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { subscribeChatServer, type ChatSocket } from '@/chat/chatServerSubscription';
 const actorId = '00000000-0000-4000-8000-000000000001';
 type MockSocket = ChatSocket & { send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> };
@@ -41,7 +41,7 @@ it('waits for reset state before resubscribing and ignores completion after disp
   stop(); finish(); await Promise.resolve(); await Promise.resolve();
   expect(ws.send).not.toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `actor:${actorId}`, after: '50' }));
 });
-afterEach(() => { stop(); sockets.length = 0; vi.useRealTimers(); });
+afterEach(() => { stop(); sockets.length = 0; vi.useRealTimers(); vi.restoreAllMocks(); });
 it('authenticates inside the socket, acknowledges string cursors and reconnects without replaying writes', async () => {
   vi.useFakeTimers(); const changed = vi.fn(); const token = vi.fn(async () => 'fixture-token');
   const ready = vi.fn(async () => ({ scope: `actor:${actorId}`, cursor: '9007199254740993' }));
@@ -218,6 +218,7 @@ it('ignores duplicate ready frames on the same socket before and after initializ
 
 it('bounds hung detail initialization, retries and rejects the late old completion', async () => {
   vi.useFakeTimers();
+  vi.spyOn(Math, 'random').mockReturnValue(1);
   let finish!: () => void;
   let firstCurrent!: () => boolean;
   const scope = `actor:${actorId}`;
@@ -353,6 +354,7 @@ it.each([1, 2, 3])('retries timed-out initialization when native close arrives l
 
 it.each(['resolved', 'rejected'] as const)('retires a closing socket whose pending initialization %s before the deadline', async outcome => {
   vi.useFakeTimers();
+  vi.spyOn(Math, 'random').mockReturnValue(1);
   let resolve!: () => void;
   let reject!: (error: Error) => void;
   const scope = `actor:${actorId}`;
@@ -381,4 +383,174 @@ it.each(['resolved', 'rejected'] as const)('retires a closing socket whose pendi
   first.onclose?.({} as CloseEvent);
   expect(unavailable).toHaveBeenCalledOnce();
   expect(sockets[1].send).toHaveBeenLastCalledWith(JSON.stringify({ type: 'subscribe', scope, after: '2' }));
+});
+
+describe('reconnect pacing', () => {
+  const scope = `actor:${actorId}`;
+  const subscribe = (ready: () => Promise<{ scope: string; cursor: string }> = async () => ({ scope, cursor: '0' })) => {
+    const dispose = subscribeChatServer({ baseUrl: 'https://chat.example.invalid', token: async () => 'fixture', current: () => true,
+      socket, ready, changed: vi.fn(), unavailable: vi.fn() });
+    stop = dispose;
+    return dispose;
+  };
+  const drop = (ws: ChatSocket, code: number) => ws.onclose?.({ code } as CloseEvent);
+  const reconnectsAfter = async (waitMs: number) => {
+    const before = sockets.length;
+    await vi.advanceTimersByTimeAsync(waitMs - 1);
+    expect(sockets).toHaveLength(before);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sockets).toHaveLength(before + 1);
+  };
+  const connected = async () => { await receive(sockets.at(-1)!, { type: 'ready', actorId }); };
+
+  it.each([[0, 500], [1, 1_000]])('spreads an ordinary drop without making it slower (random %d)', async (random, waitMs) => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(random);
+    subscribe();
+    await vi.advanceTimersByTimeAsync(0);
+    await connected();
+    await vi.advanceTimersByTimeAsync(30_000);
+    drop(sockets[0], 1006);
+    await reconnectsAfter(waitMs);
+  });
+
+  it.each([[0, 1_000], [0.5, 5_500], [1, 10_000]])('spreads a service restart over one to ten seconds (random %d)', async (random, waitMs) => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(random);
+    subscribe();
+    await vi.advanceTimersByTimeAsync(0);
+    await connected();
+    await vi.advanceTimersByTimeAsync(30_000);
+    drop(sockets[0], 1012);
+    await reconnectsAfter(waitMs);
+  });
+
+  it.each([[9_999, 2_000], [10_000, 1_000]])('resets the backoff only after a stable connection (%d ms)', async (stableMs, waitMs) => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(1);
+    subscribe();
+    await vi.advanceTimersByTimeAsync(0);
+    drop(sockets[0], 1006);
+    await reconnectsAfter(1_000);
+    await connected();
+    await vi.advanceTimersByTimeAsync(stableMs);
+    drop(sockets[1], 1006);
+    await reconnectsAfter(waitMs);
+  });
+
+  it('does not count time spent initializing as stable', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(1);
+    subscribe(() => new Promise(resolve => setTimeout(() => resolve({ scope, cursor: '0' }), 60_000)));
+    await vi.advanceTimersByTimeAsync(0);
+    drop(sockets[0], 1006);
+    await reconnectsAfter(1_000);
+    await connected();
+    await vi.advanceTimersByTimeAsync(60_000);
+    drop(sockets[1], 1006);
+    await reconnectsAfter(2_000);
+  });
+
+  it('connects at once after returning to the foreground during a service restart wait', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(1);
+    const dispose = subscribe();
+    await vi.advanceTimersByTimeAsync(0);
+    await connected();
+    drop(sockets[0], 1012);
+    await vi.advanceTimersByTimeAsync(2_000);
+    dispose();
+    subscribe();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sockets).toHaveLength(2);
+  });
+
+  describe('when the close code arrives after the socket was retired', () => {
+    const retire = async (cause: 'failed' | 'timed out', failure: object = { status: 503 }, random = 1) => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, 'random').mockReturnValue(random);
+      let isCurrent = true, holdToken = false;
+      const unavailable = vi.fn();
+      const token = vi.fn(async () => { if (holdToken) await new Promise<void>(() => {}); return 'fixture'; });
+      const ready = vi.fn(async () => {
+        if (ready.mock.calls.length > 1) return { scope, cursor: '0' };
+        if (cause === 'failed') throw Object.assign(new Error('UNAVAILABLE'), failure);
+        return new Promise<never>(() => {});
+      });
+      stop = subscribeChatServer({ baseUrl: 'https://chat.example.invalid', token, current: () => isCurrent,
+        socket, ready, readyTimeoutMs: 20_000, changed: vi.fn(), unavailable });
+      await vi.advanceTimersByTimeAsync(0);
+      const retired = sockets[0];
+      retired.close.mockImplementation(() => {});
+      await connected();
+      if (cause === 'timed out') await vi.advanceTimersByTimeAsync(20_000);
+      expect(retired.close).toHaveBeenCalledOnce();
+      expect(unavailable).toHaveBeenCalledOnce();
+      return { retired, token, unavailable, switchAccount: () => { isCurrent = false; }, holdToken: () => { holdToken = true; } };
+    };
+
+    it.each([['failed', 0, 1_000], ['failed', 1, 10_000], ['timed out', 0, 1_000], ['timed out', 1, 10_000]] as const)(
+      'spreads the pending retry once after initialization %s (random %d)', async (cause, random, waitMs) => {
+        const { retired, unavailable } = await retire(cause, undefined, random);
+        await vi.advanceTimersByTimeAsync(100);
+        drop(retired, 1012);
+        await reconnectsAfter(waitMs);
+        expect(unavailable).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(sockets).toHaveLength(2);
+        drop(sockets[1], 1006);
+        await reconnectsAfter(random ? 2_000 : 1_000);
+      });
+
+    it.each([[60_000, 59_900], [5_000, 10_000]])('never reconnects before a Retry-After of %d ms', async (retryAfterMs, waitMs) => {
+      vi.useFakeTimers();
+      const { retired } = await retire('failed', { status: 503, retryAt: Date.now() + retryAfterMs });
+      await vi.advanceTimersByTimeAsync(100);
+      drop(retired, 1012);
+      await reconnectsAfter(waitMs);
+    });
+
+    it.each([undefined, 1000, 1006])('keeps the pending retry for an ordinary close code (%s)', async code => {
+      const { retired } = await retire('failed');
+      await vi.advanceTimersByTimeAsync(100);
+      retired.onclose?.({ code } as CloseEvent);
+      await reconnectsAfter(900);
+    });
+
+    it('leaves a retry that has already started alone', async () => {
+      const { retired, token, holdToken } = await retire('failed');
+      holdToken();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(token).toHaveBeenCalledTimes(2);
+      drop(retired, 1012);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(token).toHaveBeenCalledTimes(2);
+      expect(sockets).toHaveLength(1);
+    });
+
+    it('does not disturb the replacement connection or its own retry', async () => {
+      const { retired, unavailable } = await retire('failed');
+      await reconnectsAfter(1_000);
+      await connected();
+      drop(retired, 1012);
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(sockets).toHaveLength(2);
+      expect(unavailable).toHaveBeenCalledOnce();
+      drop(sockets[1], 1006);
+      drop(retired, 1012);
+      await reconnectsAfter(2_000);
+    });
+
+    it.each(['disposal', 'account switch'])('stays disconnected after %s', async reason => {
+      const { retired, token, switchAccount } = await retire('failed');
+      if (reason === 'disposal') stop(); else switchAccount();
+      drop(retired, 1012);
+      expect(vi.getTimerCount()).toBe(reason === 'disposal' ? 0 : 1);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(token).toHaveBeenCalledOnce();
+      expect(sockets).toHaveLength(1);
+    });
+  });
 });

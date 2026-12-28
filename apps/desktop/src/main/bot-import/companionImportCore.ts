@@ -66,6 +66,8 @@ export function setCompanionImportPorts(next: CompanionImportPorts): void {
   ports = next;
 }
 
+export const companionImportEnvironment = () => ports.environment;
+
 export function captureCompanionImportOwner(write = true) {
   const scope = activeOwnerScopeKey();
   const root = ownerScopedUserDataPath();
