@@ -8,6 +8,7 @@ import path from 'node:path';
 import { ScriptTarget, transpileModule } from 'typescript';
 import type { AgentIslandLiveActivity } from '../liveActivity.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isRestoredQuestionAlreadyAnswered } from '@cindy/maker-shared/interaction';
 import type { BrowserWindow } from 'electron';
 import { SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
 import type { AgentEvent, InteractionRequest } from '@cindy/maker-core';
@@ -10904,7 +10905,7 @@ describe('async questions handed off across a restart', () => {
   it('accepts only one answer per restored card across devices, releases a failed one, and lets the timeline add more once the card is gone', async () => {
     const service = await restart(await quitAsking({ source: twoCards }));
     service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'phone'), () => false);
-    expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'desktop'), () => false)).toThrow(/already answered/);
+    expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'desktop'), () => false)).toThrow(/\[PRECONDITION_FAILED\] RESTORED_QUESTION_ALREADY_ANSWERED/);
     expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'phone'), () => false)).not.toThrow();
     service.releaseRestoredQuestionFollowUp('s1', followUp('q1', 'phone'));
     service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'desktop'), () => false);
@@ -10912,6 +10913,16 @@ describe('async questions handed off across a restart', () => {
     expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'phone'), () => false)).not.toThrow();
     expect(cardIds(service)).toEqual(['card-q2']);
     expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('other'), () => false)).not.toThrow();
+  });
+
+  it('marks a refused restored answer so the phone can tell it apart from other refusals', async () => {
+    const service = await restart(await quitAsking({ source: twoCards }));
+    service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'phone'), () => false);
+    let refused: unknown;
+    try { service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'desktop'), () => false); } catch (error) { refused = error; }
+    expect(refused).toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(isRestoredQuestionAlreadyAnswered(refused)).toBe(true);
+    expect(isRestoredQuestionAlreadyAnswered(new Error('[PRECONDITION_FAILED] Account is changing'))).toBe(false);
   });
 
   it('keeps a queued answer authoritative and lets a stale unqueued claim give way', async () => {
@@ -10922,7 +10933,7 @@ describe('async questions handed off across a restart', () => {
       clock.mockReturnValue(start);
       service.claimRestoredQuestionFollowUp('s1', followUp('q2', 'first'), () => false);
       clock.mockReturnValue(start + 20_000);
-      expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q2', 'second'), (id) => id === followUp('q2', 'first'))).toThrow(/already answered/);
+      expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q2', 'second'), (id) => id === followUp('q2', 'first'))).toThrow(/\[PRECONDITION_FAILED\] RESTORED_QUESTION_ALREADY_ANSWERED/);
       expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q2', 'second'), () => false)).not.toThrow();
     } finally {
       clock.mockRestore();

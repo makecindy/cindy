@@ -12,7 +12,7 @@ import { getCurrentDbClientSnapshot, onCurrentDbClientInstalled } from '../local
 import { readSessionInboxFacts, readSessionInboxFactsBatch } from '../localDb/sessionInboxFacts.js';
 import { verifyRestoredAsyncQuestions } from '../localDb/restoredAsyncQuestions.js';
 import { notifyRestoredQuestionsChanged } from './restoredQuestionEvents.js';
-import { parseAskUserFollowUpClientId } from '@cindy/maker-shared/interaction';
+import { parseAskUserFollowUpClientId, RESTORED_QUESTION_ALREADY_ANSWERED } from '@cindy/maker-shared/interaction';
 import { InboxFactsCache } from './inboxFactsCache.js';
 import { SESSION_ACTIVITY_CHANNEL, type SessionActivityPayload } from '@cindy/device-link';
 import {
@@ -2079,7 +2079,7 @@ export class AgentIslandService {
     const claimed = this.restoredQuestionClaims.get(key);
     if (claimed && claimed.clientId !== clientId
       && (claimed.committed || isQueued(claimed.clientId) || Date.now() - claimed.at < 15_000)) {
-      throwIpcError('PRECONDITION_FAILED', 'Restored question was already answered');
+      throwIpcError('PRECONDITION_FAILED', RESTORED_QUESTION_ALREADY_ANSWERED);
     }
     if (claimed?.clientId === clientId) return;
     this.restoredQuestionClaims.set(key, { clientId, at: Date.now(), committed: false });

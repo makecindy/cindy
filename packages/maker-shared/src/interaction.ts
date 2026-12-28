@@ -1880,6 +1880,16 @@ export function normalizeAndStampAskUserDecision<
   } as T & { dismissed?: boolean; answeredBy?: AskQuestionResponder };
 }
 
+export const RESTORED_QUESTION_ALREADY_ANSWERED = 'RESTORED_QUESTION_ALREADY_ANSWERED';
+
+export function isRestoredQuestionAlreadyAnswered(error: unknown): boolean {
+  const message = error instanceof Error ? error.message
+    : typeof error === 'string' ? error
+      : error && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string'
+        ? (error as { message: string }).message : '';
+  return /\[PRECONDITION_FAILED\]/.test(message) && new RegExp(`\\b${RESTORED_QUESTION_ALREADY_ANSWERED}\\b`).test(message);
+}
+
 export function parseAskUserFollowUpClientId(clientId: unknown): string | null {
   if (typeof clientId !== 'string' || !clientId.startsWith(ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX)) {
     return null;
