@@ -124,6 +124,14 @@ describe('virtual workspace', () => {
     await executor.close();
   });
 
+  it('projects Windows text paths across spaced directory names without swallowing prose', () => {
+    const aliases = [{ from: 'C:\\Users\\runneradmin', to: '/runs/task/fs/home' }];
+    expect(projectPathText(
+      'Read C:\\Users\\runneradmin\\Library\\Application Support\\Cindy\\skills\\pr\\SKILL.md next',
+      aliases,
+    )).toBe('Read /runs/task/fs/home/Library/Application Support/Cindy/skills/pr/SKILL.md next');
+  });
+
   it('keeps closing quotes outside mapped command paths', async () => {
     const { workspace, project, executor } = setup('/Users/agent/workspace');
     const real = project.replace(/\\/g, '/');

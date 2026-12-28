@@ -642,6 +642,25 @@ function nextAliasPrefix<T extends ExecutorPathAlias>(
 
 const PATH_SUFFIX = /[/\\][^\s\x60'";:|&)<>}\]*?$%]*/y;
 
+function pathSuffixAt(text: string, start: number, windowsPath: boolean): string {
+  PATH_SUFFIX.lastIndex = start;
+  const initial = PATH_SUFFIX.exec(text)?.[0] ?? '';
+  if (!windowsPath || !initial) return initial;
+  let end = start + initial.length;
+  while (/\s/.test(text[end] ?? '') && !/[\r\n]/.test(text[end] ?? '')) {
+    const nextSeparator = text.slice(end).search(/[\\/]/);
+    if (nextSeparator < 0) break;
+    const spacedSegment = text.slice(end, end + nextSeparator);
+    if (/[\x60'";:|&)<>}]/.test(spacedSegment)) break;
+    end += nextSeparator;
+    PATH_SUFFIX.lastIndex = end;
+    const next = PATH_SUFFIX.exec(text)?.[0] ?? '';
+    if (!next) break;
+    end += next.length;
+  }
+  return text.slice(start, end);
+}
+
 export type SeparatorStyle = 'target' | 'source';
 
 function joinMapped(to: string, matched: string, suffix: string, style: SeparatorStyle, escapedSeparators = false): string {
@@ -808,8 +827,7 @@ export function projectPathText(
     let position = 0;
     for (let hit = nextAliasPrefix(value, 0, prefixes, options.continuesName); hit;
       hit = nextAliasPrefix(value, position, prefixes, options.continuesName)) {
-      PATH_SUFFIX.lastIndex = hit.end;
-      const suffix = PATH_SUFFIX.exec(value)?.[0] ?? '';
+      const suffix = pathSuffixAt(value, hit.end, WINDOWS_PATH.test(hit.alias.from));
       const input = value.slice(hit.index, hit.end + suffix.length);
       const { to } = hit.alias;
       result += value.slice(position, hit.index) + replace(input, () => joinMapped(to, input, suffix, options.separators ?? 'target', options.escapedSeparators), offset === null ? null : offset + hit.index);
