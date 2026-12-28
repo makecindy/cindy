@@ -1418,7 +1418,7 @@
     "screenRecording": "画面収録",
     "accessibility": "キーボードとマウスの操作",
     "screenRecordingHelp": "「画面収録」または「画面収録とシステムオーディオ録音」で、現在起動中の {{app}} に画面収録を許可してください。macOS に求められた場合は {{app}} を開き直してください。",
-    "accessibilityHelp": "「プライバシーとセキュリティ」で、システムの案内に表示されたアプリを選択します。「System & App Protection Override」がある場合は操作を許可するアプリを選び、以前のバージョンでは「アクセシビリティ」を有効にしてください。",
+    "accessibilityHelp": "「プライバシーとセキュリティ」で、システムの案内に表示されたアプリを選択します。「システムとアプリの保護の上書き」がある場合は操作を許可するアプリを選び、以前のバージョンでは「アクセシビリティ」を有効にしてください。",
     "permissionChecking": "確認中…",
     "permissionGranted": "許可済み",
     "permissionUnknown": "未確認",
@@ -1434,7 +1434,7 @@
     "title": "リモートデスクトップ",
     "allow": "リモートデスクトップを許可",
     "allowHint": "同じアカウントのデバイスから、このコンピューターの全アプリの表示と操作を許可します。上のデバイス操作も有効にしてください。",
-    "permissionHint": "コンピューターのシステム設定で画面収録とアクセシビリティを許可し、再接続してください。操作の許可は macOS 27.3 以降では「System & App Protection Override」、以前のバージョンでは「アクセシビリティ」で確認できます。",
+    "permissionHint": "コンピューターのシステム設定で画面収録とアクセシビリティを許可し、再接続してください。操作の許可は macOS 27.3 以降では「システムとアプリの保護の上書き」、以前のバージョンでは「アクセシビリティ」で確認できます。",
     "inputUnsupported": "このパソコンの現在のデスクトップ環境では、Cindy によるキーボードとマウスの遠隔操作に対応していません。",
     "controlUnavailable": "キーボードとマウスの遠隔操作を現在利用できません。再接続してください。",
     "standbyHint": "オンにすると、Cindy の終了後もバックグラウンドで接続を待機できます。切断で終了するのは現在の接続だけです。待機を停止するにはオフにしてください。",
@@ -1664,7 +1664,7 @@
     "credentialSigningRequired": "Mac の開発版に署名設定がありません。Mac で署名を設定して Cindy を再起動し、もう一度お試しください。",
     "credentialPasswordRejected": "Mac のログインパスワードを確認できませんでした。もう一度入力してください。",
     "credentialIdentityChanged": "コンピュータの識別情報を確認できません。未確認のデバイスにはパスワードを送信しません。",
-    "credentialAccessibilityRequired": "接続先の Mac で、リモートデスクトップのガイドに表示されたアプリの操作権限を確認し、再接続してください。操作の許可は macOS 27.3 以降では「System & App Protection Override」、以前のバージョンでは「アクセシビリティ」で確認できます。",
+    "credentialAccessibilityRequired": "接続先の Mac で、リモートデスクトップのガイドに表示されたアプリの操作権限を確認し、再接続してください。操作の許可は macOS 27.3 以降では「システムとアプリの保護の上書き」、以前のバージョンでは「アクセシビリティ」で確認できます。",
     "credentialUnlockUnavailable": "この Mac を安全にロック解除できませんでした。ロック画面で自分のアカウントを選んで再接続してください。解決しない場合は Mac で手動解除してください。",
     "disconnecting": "切断中…",
     "loadingDisplayModes": "解像度を読み込み中…",
@@ -3995,7 +3995,7 @@
         },
         "accessibility": {
           "label": "自動入力",
-          "tooltip": "選択したアプリへの音声入力、文章の推敲に使うカーソル付近の文字の読み取り、辞書用の修正検出を Cindy に許可します。Mac に表示される「アクセシビリティ」または「System & App Protection Override」で許可してください。"
+          "tooltip": "選択したアプリへの音声入力、文章の推敲に使うカーソル付近の文字の読み取り、辞書用の修正検出を Cindy に許可します。Mac に表示される「アクセシビリティ」または「システムとアプリの保護の上書き」で許可してください。"
         }
       },
       "interactionSound": {
@@ -7390,7 +7390,7 @@
         "permissionIntro": {
           "title": "コンピュータ自動操作を有効化",
           "description": "{{appName}} は Cua Driver をローカルにインストールまたは起動し、画面の読み取りやクリック、入力などを行います。自分でコンピュータ自動操作タスクを開始した場合にのみ有効にしてください。",
-          "macosDescription": "{{appName}} は Cua Driver をローカルにインストールまたは起動し、画面の読み取りやクリック、入力などを行います。自分でコンピュータ自動操作タスクを開始した場合にのみ有効にしてください。 CuaDriver に画面収録を許可してください。「System & App Protection Override」で操作を許可するアプリを選びます。以前の macOS では「アクセシビリティ」を有効にしてください。",
+          "macosDescription": "{{appName}} は Cua Driver をローカルにインストールまたは起動し、画面の読み取りやクリック、入力などを行います。自分でコンピュータ自動操作タスクを開始した場合にのみ有効にしてください。 CuaDriver に画面収録を許可してください。「システムとアプリの保護の上書き」で操作を許可するアプリを選びます。以前の macOS では「アクセシビリティ」を有効にしてください。",
           "confirm": "続行",
           "cancel": "後で"
         },
@@ -7411,7 +7411,7 @@
         },
         "permissions": {
           "title": "システム権限",
-          "macosHint": "CuaDriver に画面収録を許可してください。「System & App Protection Override」で操作を許可するアプリを選びます。以前のバージョンでは「アクセシビリティ」を有効にしてください。",
+          "macosHint": "CuaDriver に画面収録を許可してください。「システムとアプリの保護の上書き」で操作を許可するアプリを選びます。以前のバージョンでは「アクセシビリティ」を有効にしてください。",
           "accessibilityLabel": "キーボードとマウスの操作",
           "screenRecordingLabel": "画面収録",
           "grant": "許可する",
@@ -7801,7 +7801,8 @@
           "failed": {
             "deploy": "デプロイが完了しませんでした",
             "upgrade": "更新が完了しませんでした",
-            "uninstall": "削除が完了しませんでした"
+            "uninstall": "削除が完了しませんでした",
+            "update": "更新が完了しませんでした"
           },
           "elapsed": "経過時間 {{time}}",
           "logs": "デプロイログ",
@@ -7827,7 +7828,9 @@
             "verify": "このコンピュータから接続を確認",
             "finish": "完了",
             "remove": "サービスを停止してファイルを削除"
-          }
+          },
+          "updateIncompleteHint": "前回の更新が完了していません。サーバー上の中継設定が変更されている可能性があるため、更新を再試行してください。",
+          "retryUpdate": "更新を再試行"
         },
         "server": {
           "inUse": "使用中",
@@ -15709,6 +15712,16 @@
         "addTopicTitle": "トピックタイトルを追加",
         "removeTopicTitle": "トピックタイトルを削除",
         "topicPostManagersOnly": "新しいトピックを投稿できるのはグループオーナーと管理者のみです。既存のトピックを開いて返信できます。",
+        "sendPlugin": "プラグインを送信",
+        "searchPlugins": "公開プラグインを検索",
+        "noPlugins": "該当するプラグインはありません",
+        "morePlugins": "さらに表示",
+        "publicPlugins": "公開プラグイン",
+        "organizationPlugins": "組織のプラグイン",
+        "searchOrganizationPlugins": "組織のプラグインを検索",
+        "organizationPluginDenied": "組織のプラグインへのアクセス権がありません",
+        "pluginDetails": "詳細を見る",
+        "removePlugin": "プラグインを外す",
         "newTopic": "新しいトピック",
         "closeNewTopic": "作成欄を閉じる",
         "slowmodeActive": "低速モード：{{duration}}ごとに 1 件",
@@ -20138,7 +20151,7 @@
       "unavailable": "現在のアプリでは自動入力できません。認識テキストをコピーして手動で入力してください。",
       "unconfirmed": "自動入力が成功したか確認できません。必要に応じて認識テキストをコピーしてください。",
       "permission": "現在のアプリへ音声入力するにはアクセシビリティ権限が必要です。権限を許可してから再試行してください。",
-      "appNotAllowed": "{{app}} はこのアプリの制御を許可されていないため、自動入力できませんでした。「System & App Protection Override」で {{app}} にこのアプリを追加するか、テキストをコピーして手動で貼り付けてください。",
+      "appNotAllowed": "{{app}} はこのアプリの制御を許可されていないため、自動入力できませんでした。「システムとアプリの保護の上書き」で {{app}} にこのアプリを追加するか、テキストをコピーして手動で貼り付けてください。",
       "failed": "自動入力に失敗しました。認識テキストをコピーして手動で入力してください。",
       "copiedToClipboard": "Ctrl+V を押して現在のアプリに貼り付けてください。",
       "clipboardUnconfirmed": "システムのクリップボードが更新されたか確認できませんでした。コピーをクリックして手動でコピーしてください。"
@@ -25197,7 +25210,7 @@
       "expired": "待ち時間が長すぎたため、代理入力は終了しました。"
     },
     "failure": {
-      "permission": "この Mac の画面を読み取れません。実行中の Cindy に操作の許可があるか確認してください。操作の許可は macOS 27.3 以降では「System & App Protection Override」、以前のバージョンでは「アクセシビリティ」で確認できます。Cindy に一部のアプリだけを許可している場合は、このアプリも追加してください。",
+      "permission": "この Mac の画面を読み取れません。実行中の Cindy に操作の許可があるか確認してください。操作の許可は macOS 27.3 以降では「システムとアプリの保護の上書き」、以前のバージョンでは「アクセシビリティ」で確認できます。Cindy に一部のアプリだけを許可している場合は、このアプリも追加してください。",
       "target_gone": "対象のウィンドウが閉じられました。",
       "unreadable": "この画面を読み取れません。ホストのコンピュータで直接完了してから Agent に戻してください。",
       "action_failed": "直前の操作が反映されませんでした。画面を確認してもう一度お試しください。",
@@ -30342,11 +30355,11 @@
     }
   },
   "macControlPermission": {
-    "pane": "System & App Protection Override",
-    "selectApp": "「System & App Protection Override」で {{app}} の右の ⓘ をクリックします。一覧にない場合は「＋」で実行中のアプリを追加します。",
+    "pane": "システムとアプリの保護の上書き",
+    "selectApp": "「システムとアプリの保護の上書き」で {{app}} の右の ⓘ をクリックします。一覧にない場合は「＋」で実行中のアプリを追加します。",
     "review": "$t(macControlPermission.selectApp)\n「アプリを選択」が表示された場合は、制御できるアプリを限定できます。Mac 全体の制御を許可すると、すべてのアプリとデータにアクセスできます。同意する場合は各項目を読んで確認し、最後に画面下部で許可します。",
-    "reviewWholeMac": "$t(macControlPermission.selectApp)\nリモートのキーボードとマウスは Mac 全体を操作するため、Mac 全体の制御が必要です。「＋」で追加するときは「Override System Protections」を選び、一覧にある場合は ⓘ で「Control Your Entire Mac and All Apps」をオンにします。一部のアプリだけを許可していると、macOS はリモートのキーボードとマウス操作をすべてブロックします。許可する前に、macOS が示すアクセス範囲を確認してください。",
-    "chosenAppsOnly": "{{app}} は選択したアプリしか制御できないため、macOS がリモートのキーボードとマウス操作をすべてブロックしています。リモート操作するには、「System & App Protection Override」で {{app}} の右の ⓘ をクリックし、「Control Your Entire Mac and All Apps」をオンにします。"
+    "reviewWholeMac": "$t(macControlPermission.selectApp)\nリモートのキーボードとマウスは Mac 全体を操作するため、Mac 全体の制御が必要です。「＋」で追加するときは「システム保護を上書き」を選び、一覧にある場合は ⓘ で「このMac全体とすべてのアプリを制御」をオンにします。一部のアプリだけを許可していると、macOS はリモートのキーボードとマウス操作をすべてブロックします。許可する前に、macOS が示すアクセス範囲を確認してください。",
+    "chosenAppsOnly": "{{app}} は選択したアプリしか制御できないため、macOS がリモートのキーボードとマウス操作をすべてブロックしています。リモート操作するには、「システムとアプリの保護の上書き」で {{app}} の右の ⓘ をクリックし、「このMac全体とすべてのアプリを制御」をオンにします。"
   },
   "shortcuts": {
     "palette": {

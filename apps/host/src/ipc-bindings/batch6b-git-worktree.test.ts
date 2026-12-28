@@ -951,6 +951,11 @@ test('Host measures only the registered local session worktree and shares the si
   }
   assert.deepEqual(responses[0].body.result, responses[1].body.result);
   assert.deepEqual((await request('session-a', 'own-size-cached')).body.result, responses[0].body.result);
+  assert.equal('approximate' in responses[0].body.result, false);
+  const precise = await invoke('worktree:current-size:v2', [{ sessionId: 'session-a', viewId: 'own-size-v2' }]);
+  assert.equal(precise.status, 200);
+  assert.deepEqual(precise.body.result, { ...responses[0].body.result, approximate: false });
+  assert.equal((await invoke('worktree:current-size:v2', [{ sessionId: 'session-a', viewId: 'with-path', path: foreign }])).status, 400);
   assert.deepEqual(worktreeProbeMetrics.snapshot().map(({ key, count }) => [key, count]),
     [[process.platform === 'win32' ? 'current-size:robocopy' : 'current-size:du', 1]]);
   if (process.platform === 'darwin') assert.deepEqual(priorityCommands, ['du']);

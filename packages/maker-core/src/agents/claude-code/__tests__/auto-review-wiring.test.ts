@@ -1,4 +1,4 @@
-import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_USER_INTENT, type DeviceHostedSession } from '../../base-agent.js';
+import { ASYNC_QUESTION_ANSWER, AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_USER_INTENT, type DeviceHostedSession } from '../../base-agent.js';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1956,6 +1956,351 @@ describe('Plan selections made while a message is entering Plan', () => {
     await changing;
     expect(modes(fakeQuery).at(-1)).toBe('plan');
     expect(handle.getExecutionPlanMode?.()).toBe(true);
+    await handle.close();
+  });
+});
+
+describe('Auto-review wiring: confirmation answers last for the whole user request', () => {
+  const COMMAND = 'npm install left-pad';
+  const allow: InteractionDecision = { kind: 'permission', behavior: 'allow' };
+  const deny = (reason?: string): InteractionDecision => ({ kind: 'permission', behavior: 'deny', reason });
+
+  async function open(mode: PermissionMode = 'auto', deviceHosted?: DeviceHostedSession) {
+    const verdicts: Array<'allow' | 'ask' | 'block'> = [];
+    const answers: Array<() => Promise<InteractionDecision>> = [];
+    const reviewer = vi.fn(async () => ({ verdict: verdicts.shift() ?? 'allow' as const }));
+    const session = await startSession(mode, {
+      reviewer,
+      deviceHosted,
+      interactionResolver: () => (answers.shift() ?? (async () => allow))(),
+    });
+    let calls = 0;
+    const run = (input: Record<string, unknown> = {}, toolName = 'Bash') => {
+      calls += 1;
+      return session.canUseTool(
+        toolName,
+        toolName.endsWith('Bash') ? { command: COMMAND, description: `Attempt ${calls}`, ...input } : input,
+        { toolUseID: `call-${calls}`, suggestions: SESSION_SUGGESTION },
+      );
+    };
+    const prompts = () => permissionRequests(session.seen).length;
+    const declineOnce = async (answer: () => Promise<InteractionDecision> = async () => deny('User denied')) => {
+      verdicts.push('ask');
+      answers.push(answer);
+      expect((await run()).behavior).toBe('deny');
+      expect(prompts()).toBe(1);
+    };
+    const oneTimePrompts = () => permissionRequests(session.seen)
+      .filter((request) => request.metadata?.permissionScope === 'once').length;
+    return { ...session, reviewer, verdicts, answers, run, prompts, oneTimePrompts, declineOnce };
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => { resolve = done; });
+    return { promise, resolve };
+  }
+
+  it.each([
+    ['declined', async () => deny('User denied')],
+    ['declined without a reason', async () => deny()],
+    ['timed out', async () => deny('timeout')],
+    ['failed', async () => { throw new Error('surface disconnected'); }],
+  ] as const)('asks for one-time confirmation after a confirmation %s', async (_label, answer) => {
+    const { handle, run, prompts, declineOnce, seen } = await open();
+    await declineOnce(answer);
+    expect((await run()).behavior).toBe('allow');
+    expect(prompts()).toBe(2);
+    expect(permissionRequests(seen)[1]).toMatchObject({ metadata: { permissionScope: 'once' } });
+    expect(permissionRequests(seen)[1]?.suggestions).toBeUndefined();
+    await handle.close();
+  });
+
+  it('applies the latest answer to a review that is still running', async () => {
+    const { handle, reviewer, run, prompts, declineOnce } = await open();
+    const review = deferred<{ verdict: 'allow' }>();
+    reviewer.mockImplementationOnce(() => review.promise);
+    const first = run();
+    await vi.waitFor(() => expect(reviewer).toHaveBeenCalledOnce());
+    await declineOnce();
+    review.resolve({ verdict: 'allow' });
+    expect((await first).behavior).toBe('allow');
+    expect(prompts()).toBe(2);
+    await handle.close();
+  });
+
+  it('applies the latest answer over an earlier review result', async () => {
+    const { handle, reviewer, verdicts, answers, run, prompts, oneTimePrompts } = await open();
+    const first = { description: 'First' };
+    expect((await run(first)).behavior).toBe('allow');
+    verdicts.push('ask');
+    answers.push(async () => deny('User denied'));
+    expect((await run({ description: 'Second' })).behavior).toBe('deny');
+    expect(reviewer).toHaveBeenCalledTimes(2);
+    await run(first);
+    expect(reviewer).toHaveBeenCalledTimes(2);
+    expect(prompts()).toBe(2);
+    expect(oneTimePrompts()).toBe(1);
+    await handle.close();
+  });
+
+  it('keeps a one-time approval out of the session grants', async () => {
+    const { handle, answers, run, oneTimePrompts, declineOnce } = await open();
+    await declineOnce();
+    answers.push(async () => ({ ...allow, permissionUpdates: SESSION_SUGGESTION }) as InteractionDecision);
+    const result = await run();
+    expect(result.behavior).toBe('allow');
+    expect(result).not.toHaveProperty('updatedPermissions');
+    expect(oneTimePrompts()).toBe(1);
+    await handle.close();
+  });
+
+  it('returns to automatic review after an approval with no earlier refusal', async () => {
+    const { handle, verdicts, run, prompts } = await open();
+    verdicts.push('ask');
+    expect((await run()).behavior).toBe('allow');
+    expect((await run()).behavior).toBe('allow');
+    expect(prompts()).toBe(1);
+    await handle.close();
+  });
+
+  it('keeps asking after one approval that follows a refusal', async () => {
+    const { handle, run, prompts, declineOnce } = await open();
+    await declineOnce();
+    await run();
+    await run();
+    expect(prompts()).toBe(3);
+    await handle.close();
+  });
+
+  it.each([false, true])('does not take a Full access switch as a user answer (earlier refusal: %s)', async (refused) => {
+    const { handle, verdicts, answers, run, prompts, declineOnce } = await open();
+    if (refused) await declineOnce();
+    const before = prompts();
+    verdicts.push('ask');
+    answers.push(() => new Promise<InteractionDecision>(() => {}));
+    const waiting = run();
+    await vi.waitFor(() => expect(prompts()).toBe(before + 1));
+    await handle.setPermissionMode!('bypassPermissions');
+    expect((await waiting).behavior).toBe('allow');
+    expect((await run()).behavior).toBe('allow');
+    expect(prompts()).toBe(before + 1);
+    await handle.setPermissionMode!('auto');
+    expect((await run()).behavior).toBe('allow');
+    expect(prompts()).toBe(before + (refused ? 2 : 1));
+    await handle.close();
+  });
+
+  it('keeps an answer given in Ask after switching to Auto', async () => {
+    const { handle, answers, run, prompts } = await open('ask');
+    answers.push(async () => deny('User denied'));
+    expect((await run()).behavior).toBe('deny');
+    await handle.setPermissionMode!('auto');
+    await run();
+    expect(prompts()).toBe(2);
+    await handle.close();
+  });
+
+  it('asks again for a confirmation that was open while switching to Auto', async () => {
+    const { handle, answers, run, prompts, oneTimePrompts } = await open('ask');
+    answers.push(() => new Promise<InteractionDecision>(() => {}));
+    const waiting = run();
+    await vi.waitFor(() => expect(prompts()).toBe(1));
+    await handle.setPermissionMode!('auto');
+    expect((await waiting).behavior).toBe('deny');
+    await run();
+    expect(oneTimePrompts()).toBe(1);
+    await handle.close();
+  });
+
+  it.each(['interaction_timeout', 'User denied'])('ignores a late answer to a withdrawn confirmation after a new message (%s)', async (reason) => {
+    const { handle, answers, run, prompts } = await open('ask');
+    await handle.send({ type: 'user', content: 'Set up the project.' });
+    const answer = deferred<InteractionDecision>();
+    answers.push(() => answer.promise);
+    const waiting = run();
+    await vi.waitFor(() => expect(prompts()).toBe(1));
+    await handle.setPermissionMode!('auto');
+    expect((await waiting).behavior).toBe('deny');
+    await handle.steer!({ type: 'user', content: 'Go ahead.' });
+    answer.resolve(deny(reason));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect((await run()).behavior).toBe('allow');
+    expect(prompts()).toBe(1);
+    await handle.close();
+  });
+
+  it.each(['interaction_timeout', 'User denied'])('keeps an answer given after a new message to a confirmation that was already open (%s)', async (reason) => {
+    const { handle, verdicts, answers, run, prompts, oneTimePrompts } = await open();
+    await handle.send({ type: 'user', content: 'Set up the project.' });
+    const answer = deferred<InteractionDecision>();
+    verdicts.push('ask');
+    answers.push(() => answer.promise);
+    const waiting = run();
+    await vi.waitFor(() => expect(prompts()).toBe(1));
+    await handle.steer!({ type: 'user', content: 'Also update the notes.' });
+    answer.resolve(deny(reason));
+    expect((await waiting).behavior).toBe('deny');
+    await run();
+    expect(oneTimePrompts()).toBe(1);
+    await handle.close();
+  });
+
+  it.each(['send', 'steer'] as const)('starts over once a new user message is delivered by %s', async (method) => {
+    const { handle, run, prompts, declineOnce } = await open();
+    await handle.send({ type: 'user', content: 'Set up the project.' });
+    await declineOnce();
+    await handle[method]!({ type: 'user', content: 'Go ahead.' });
+    expect((await run()).behavior).toBe('allow');
+    expect(prompts()).toBe(1);
+    await handle.close();
+  });
+
+  it.each([
+    ['send', 'continuation', { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true }],
+    ['steer', 'continuation', { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true }],
+    ['send', 'question answer', { [ASYNC_QUESTION_ANSWER]: true }],
+    ['steer', 'question answer', { [ASYNC_QUESTION_ANSWER]: true }],
+  ] as const)('keeps the answer when %s delivers a %s for the same request', async (method, _label, sendOptions) => {
+    const { handle, run, prompts, declineOnce } = await open();
+    await handle.send({ type: 'user', content: 'Set up the project.' });
+    await declineOnce();
+    await handle[method]!({ type: 'user', content: 'Continue.' }, sendOptions);
+    await run();
+    expect(prompts()).toBe(2);
+    await handle.close();
+  });
+
+  it('keeps the answer when a new message is not delivered', async () => {
+    const { handle, run, prompts, declineOnce } = await open();
+    await handle.send({ type: 'user', content: 'Set up the project.' });
+    await declineOnce();
+    await expect(handle.steer!({ type: 'user', content: 'Go ahead.' }, { signal: AbortSignal.abort() })).rejects.toThrow('cancelled');
+    await run();
+    expect(prompts()).toBe(2);
+    await handle.close();
+  });
+
+  it('keeps an answer given while a new message is being prepared', async () => {
+    const { handle, workingDir, verdicts, answers, run, prompts } = await open();
+    await handle.send({ type: 'user', content: 'Set up the project.' });
+    const image = path.join(workingDir, 'image.png');
+    await fs.writeFile(image, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+    const answer = deferred<InteractionDecision>();
+    verdicts.push('ask');
+    answers.push(() => answer.promise);
+    const waiting = run();
+    await vi.waitFor(() => expect(prompts()).toBe(1));
+    const delivery = handle.steer!({ type: 'user', content: [{ type: 'text', text: 'See this.' }, { type: 'image', path: image, mimeType: 'image/png' }] } as never);
+    answer.resolve(deny('User denied'));
+    expect((await waiting).behavior).toBe('deny');
+    await delivery;
+    await run();
+    expect(prompts()).toBe(2);
+    await handle.close();
+  });
+
+  it('matches a file by its location and leaves other actions alone', async () => {
+    const { handle, verdicts, answers, run, prompts, oneTimePrompts } = await open();
+    verdicts.push('ask');
+    answers.push(async () => deny('User denied'));
+    expect((await run({ file_path: '/tmp/cindy-a.conf', content: 'one' }, 'Write')).behavior).toBe('deny');
+    await run({ file_path: '/tmp/cindy-b.conf', content: 'one' }, 'Write');
+    await run();
+    expect(prompts()).toBe(1);
+    await run({ file_path: '/tmp/./cindy-a.conf', content: 'two' }, 'Write');
+    expect(oneTimePrompts()).toBe(1);
+    await run({ file_path: '/tmp/x/../cindy-a.conf', old_string: 'one', new_string: 'two' }, 'Edit');
+    expect(oneTimePrompts()).toBe(2);
+    await handle.close();
+  });
+
+  it.each([false, true])('matches the same file in Ask and Auto (hosted=%s)', async (hosted) => {
+    const { handle, answers, run, prompts, oneTimePrompts } = await open('ask', hosted ? {
+      workingDir: '/repo', extraDirs: [], writableDirs: [], platform: 'darwin', shell: '/bin/zsh',
+      isGitRepo: true, tunnelUrl: 'http://127.0.0.1:1', tunnelToken: 'test-only', mcpServers: [],
+    } : undefined);
+    const write = hosted ? 'mcp__cindy_exec__Write' : 'Write';
+    answers.push(async () => deny('User denied'));
+    expect((await run({ file_path: '/tmp/cindy-a.conf', content: 'one' }, write)).behavior).toBe('deny');
+    await handle.setPermissionMode!('auto');
+    await run({ file_path: '/tmp/cindy-b.conf', content: 'one' }, write);
+    expect(prompts()).toBe(1);
+    await run({ file_path: '/tmp/cindy-a.conf', content: 'one' }, write);
+    expect(oneTimePrompts()).toBe(1);
+    await handle.close();
+  });
+
+  it.each([
+    ['ask', 'linked', 'real'],
+    ['ask', 'real', 'linked'],
+    ['auto', 'linked', 'real'],
+    ['auto', 'real', 'linked'],
+  ] as const)('matches a file by its real location (%s, %s then %s)', async (mode, first, second) => {
+    const base = await makeTempDir();
+    const folders = { real: path.join(base, 'real'), linked: path.join(base, 'linked') };
+    await fs.mkdir(folders.real);
+    await fs.symlink(folders.real, folders.linked, process.platform === 'win32' ? 'junction' : 'dir');
+    await fs.writeFile(path.join(folders.real, 'existing.conf'), 'one');
+    const { handle, verdicts, answers, run, prompts, oneTimePrompts } = await open(mode);
+    for (const name of ['existing.conf', 'nested/new.conf']) {
+      if (mode === 'auto') verdicts.push('ask');
+      answers.push(async () => deny('User denied'));
+      expect((await run({ file_path: path.join(folders[first], name), content: 'two' }, 'Write')).behavior).toBe('deny');
+    }
+    await handle.setPermissionMode!('auto');
+    await run({ file_path: path.join(folders[second], 'other.conf'), content: 'two' }, 'Write');
+    expect(prompts()).toBe(2);
+    await run({ file_path: path.join(folders[second], 'existing.conf'), content: 'two' }, 'Write');
+    expect(oneTimePrompts()).toBe(1);
+    await run({ file_path: path.join(folders[second], 'nested/new.conf'), content: 'two' }, 'Write');
+    expect(oneTimePrompts()).toBe(2);
+    await handle.close();
+  });
+
+  it.skipIf(!canLink).each(['ask', 'auto'] as const)('matches a file that has not been created yet by its real location (%s)', async (mode) => {
+    const base = await makeTempDir();
+    await fs.mkdir(path.join(base, 'real'));
+    await fs.symlink('real/new.conf', path.join(base, 'first.conf'));
+    await fs.symlink('first.conf', path.join(base, 'second.conf'));
+    const { handle, verdicts, answers, run, prompts, oneTimePrompts } = await open(mode);
+    if (mode === 'auto') verdicts.push('ask');
+    answers.push(async () => deny('User denied'));
+    expect((await run({ file_path: path.join(base, 'second.conf'), content: 'one' }, 'Write')).behavior).toBe('deny');
+    await handle.setPermissionMode!('auto');
+    await run({ file_path: path.join(base, 'real/other.conf'), content: 'one' }, 'Write');
+    expect(prompts()).toBe(1);
+    await run({ file_path: path.join(base, 'real/new.conf'), content: 'one' }, 'Write');
+    expect(oneTimePrompts()).toBe(1);
+    await handle.close();
+  });
+
+  it('still matches a file by its path after the folder link changes', async () => {
+    const base = await makeTempDir();
+    const linked = path.join(base, 'linked');
+    const type = process.platform === 'win32' ? 'junction' : 'dir';
+    for (const name of ['one', 'two']) await fs.mkdir(path.join(base, name));
+    await fs.symlink(path.join(base, 'one'), linked, type);
+    const { handle, verdicts, answers, run, oneTimePrompts } = await open();
+    const write = { file_path: path.join(linked, 'a.conf'), content: 'one' };
+    verdicts.push('ask');
+    answers.push(async () => deny('User denied'));
+    expect((await run(write, 'Write')).behavior).toBe('deny');
+    await fs.rm(linked, { recursive: true });
+    await fs.symlink(path.join(base, 'two'), linked, type);
+    await run(write, 'Write');
+    expect(oneTimePrompts()).toBe(1);
+    await handle.close();
+  });
+
+  it('keeps reviewer blocks and Full access unchanged after a refusal', async () => {
+    const { handle, verdicts, run, prompts, declineOnce } = await open();
+    await declineOnce();
+    verdicts.push('block');
+    expect(await run()).toMatchObject({ behavior: 'deny', message: expect.stringContaining('Auto-review denied') });
+    await handle.setPermissionMode!('bypassPermissions');
+    expect((await run()).behavior).toBe('allow');
+    expect(prompts()).toBe(1);
     await handle.close();
   });
 });

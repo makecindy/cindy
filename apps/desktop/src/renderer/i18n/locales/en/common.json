@@ -7862,7 +7862,8 @@
           "failed": {
             "deploy": "Deployment did not complete",
             "upgrade": "Upgrade did not complete",
-            "uninstall": "Removal did not complete"
+            "uninstall": "Removal did not complete",
+            "update": "Update did not complete"
           },
           "elapsed": "Elapsed {{time}}",
           "logs": "Deployment log",
@@ -7888,7 +7889,9 @@
             "verify": "Check this computer can reach it",
             "finish": "Done",
             "remove": "Stop the service and delete files"
-          }
+          },
+          "updateIncompleteHint": "The last update did not complete. The relay configuration on the server may have changed; retry the update.",
+          "retryUpdate": "Retry Update"
         },
         "server": {
           "inUse": "In use",
@@ -15811,6 +15814,16 @@
         "addTopicTitle": "Add topic title",
         "removeTopicTitle": "Remove topic title",
         "topicPostManagersOnly": "Only the group owner and admins can start new topics. Open any existing topic to join the discussion.",
+        "sendPlugin": "Send plugin",
+        "searchPlugins": "Search public plugins",
+        "noPlugins": "No matching plugins",
+        "morePlugins": "More plugins",
+        "publicPlugins": "Public plugins",
+        "organizationPlugins": "Organization plugins",
+        "searchOrganizationPlugins": "Search organization plugins",
+        "organizationPluginDenied": "Organization plugin · No access",
+        "pluginDetails": "View details",
+        "removePlugin": "Remove plugin",
         "newTopic": "New topic",
         "closeNewTopic": "Close topic composer",
         "slowmodeActive": "Slowmode: 1 message every {{duration}}",

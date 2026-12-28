@@ -1,4 +1,6 @@
+import { isValidPluginResourceId } from "@cindy/plugin-protocol";
 import { pluginUiApprovalNotice } from "./pluginUiApprovalNotice";
+import { groupPluginShareUrl } from "./groupPluginShare";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -6,6 +8,7 @@ import {
   BackHandler,
   Image,
   Keyboard,
+  Linking,
   Pressable,
   Platform,
   RefreshControl,
@@ -119,7 +122,10 @@ function PluginDirectory() {
     focused = useIsFocused();
   const push = useGuardedPush();
   const { t, i18n } = useTranslation();
-  const { preview, market: marketPreview, checks: checksPreview } = useLocalSearchParams<{
+  const { preview, market: marketPreview, checks: checksPreview, sharedPlugin, sharedPluginShareId, sharedOrganizationPlugin } = useLocalSearchParams<{
+    sharedPlugin?: string;
+    sharedPluginShareId?: string;
+    sharedOrganizationPlugin?: string;
     preview?: string;
     market?: string;
     checks?: string;
@@ -156,7 +162,9 @@ function PluginDirectory() {
     && targets.some(host => !list.errorForDevice(host.deviceId));
   const directoryLoading = Boolean(devices.loading || list.loading);
   const [query, setQuery] = useState("");
-  const [segment, setSegment] = useState<PluginDirectorySegment>("installed");
+  const organizationShare = isValidPluginResourceId(sharedOrganizationPlugin);
+  const initialPlugin = organizationShare ? sharedOrganizationPlugin : isValidPluginResourceId(sharedPlugin) ? sharedPlugin : undefined;
+  const [segment, setSegment] = useState<PluginDirectorySegment>(initialPlugin ? "market" : "installed");
   useEffect(() => {
     if (setPluginMarketVisualScenario(marketPreview, pluginVisualDemosEnabled()))
       setSegment("market");
@@ -236,6 +244,9 @@ function PluginDirectory() {
     deviceId: row.host.deviceId, deviceName: row.host.deviceName, instanceKey: row.item.ref.id, rowKey: row.key,
     ...(row.key === selected?.row.key && managed ? { ghostId: managed.manifest.id } : {}) });
   const market = usePluginMarket({
+    initialPlugin,
+    organizationShare,
+    onInitialPluginError: () => showSettingsNotice(t("plugins.market.readFailed")),
     visible: focused && (segment === "market" || !!query.trim()) && (wide || !selected),
     focused,
     targets,
@@ -251,6 +262,8 @@ function PluginDirectory() {
     !!management.state.snapshot &&
     management.state.online;
   const managementAvailable = managementReady && !managementLocked;
+  const publicShareUrl = initialPlugin && !organizationShare && !devices.loading
+    && ["noComputer", "offline", "outdated", "failed"].includes(market.status) ? groupPluginShareUrl(sharedPluginShareId) : undefined;
   const marketDetail = selected ? null : market.detail;
   const marketView = {
     ...market,
@@ -734,6 +747,12 @@ function PluginDirectory() {
   const pageNotice = noticeInList ? holderNoticeProps : undefined;
   const showInstalled = !!query.trim() || segment === "installed";
   const showMarket = !!query.trim() || segment === "market";
+  const publicShareLink = showMarket && publicShareUrl ? (
+    <Pressable testID="plugins.openGroupShare" accessibilityRole="link" style={styles.button}
+      onPress={() => void Linking.openURL(publicShareUrl).catch(() => showSettingsNotice(t("plugins.settingsLinkUnavailable")))}>
+      <Text style={styles.controlText}>{t("plugins.openLinkHost", { host: new URL(publicShareUrl).host })}</Text>
+    </Pressable>
+  ) : null;
   const installedDirectory = (
     <>
       {androidDirectoryLoading && !items.length ? (
@@ -795,6 +814,7 @@ function PluginDirectory() {
   const directory =
     Platform.OS === "ios" ? (
       <View style={[styles.directory, wide && styles.sidebar]}>
+        {publicShareLink}
         <PluginDirectoryView
           targets={targets}
           deviceId={deviceId}
@@ -887,6 +907,7 @@ function PluginDirectory() {
             ) : null}
           </View>
           {showInstalled ? installedDirectory : null}
+          {publicShareLink}
           {showMarket ? (
             <PluginMarketSection
               market={marketView}
