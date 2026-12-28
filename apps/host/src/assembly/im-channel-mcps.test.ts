@@ -19,6 +19,7 @@ import type { CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import type { PluginRegistry } from '../../../desktop/src/main/maker-host/plugins/plugin-registry.js';
 import type { ProfileHold } from '../agent/profile-hold.js';
+import { bindHostProfileServices } from '../agent/profile-services.js';
 import {
   createHostImChannelCaller,
   HostImCallerError,
@@ -880,4 +881,44 @@ test('cindy_telegram_bot on Host enforces active scope, guest/owner-only pin/del
   assert.equal(tgOwner.mediaCalls.length, mediaBeforeHoldRelease);
   beforeSendMediaHook = null;
   releaseReply();
+});
+
+test('bindHostProfileServices.tools wires live profileHold into imChannels and blocks calls started while held', async (t) => {
+  t.after(() => resetChannelToolScopeForTests());
+  const h = createHarness();
+  let holdReason: ProfileHold | null = 'profile-in-use-by-desktop';
+  const services = bindHostProfileServices({
+    profileHoldReason: () => holdReason,
+    profileHoldGeneration: () => h.ports.holdGeneration(),
+  });
+  const hostTools = services.tools({
+    profileDir: os.tmpdir(),
+    ownerId: 'owner-1',
+    owner: () => ({ dataOwnerId: 'owner-1', ownerGeneration: 1 }),
+    current: () => true,
+    getGhost: () => null,
+    getSession: h.ports.getSession,
+    confirmations: {} as never,
+    t: (k) => k,
+    imChannels: {
+      holdGeneration: h.ports.holdGeneration,
+      getInputState: h.ports.getInputState,
+      isActiveInputAccountScoped: h.ports.isActiveInputAccountScoped,
+      isSharedGuestTurnActive: h.ports.isSharedGuestTurnActive,
+      isSessionSharedTaskActive: h.ports.isSessionSharedTaskActive,
+      getDb: h.ports.getDb,
+      getActiveOwnerScopeKey: h.ports.getActiveOwnerScopeKey,
+      isBoundaryPending: h.ports.isBoundaryPending,
+      loadSessionRow: h.ports.loadSessionRow,
+      authorizePath: h.ports.authorizePath,
+      getPluginRegistry: h.pluginRegistry,
+    },
+  });
+  assert.ok(hostTools.imChannelCaller);
+  assert.throws(
+    () => hostTools.imChannelCaller!.captureHostBoundary(),
+    (err: unknown) => err instanceof HostImCallerError && err.code === 'HOST_HOLD',
+  );
+  holdReason = null;
+  hostTools.imChannelCaller!.captureHostBoundary().assertCurrent();
 });

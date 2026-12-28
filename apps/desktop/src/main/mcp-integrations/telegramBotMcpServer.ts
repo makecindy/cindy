@@ -521,8 +521,9 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
         }
       }
       let destDir: string;
+      let workDirReal: string;
       try {
-        const workDirReal = await fs.realpath(workingDir);
+        workDirReal = await fs.realpath(workingDir);
         const candidateDest = path.join(workDirReal, DOWNLOAD_SUBDIR);
         try {
           const destLstat = await fs.lstat(candidateDest, { bigint: true });
@@ -544,7 +545,10 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
       }
       try {
         assertCurrent();
-        const saved = await scope.im.downloadFile(file_id, destDir, file_name, { assertCurrent });
+        const saved = await scope.im.downloadFile(file_id, destDir, file_name, {
+          assertCurrent,
+          allowedRootDir: workDirReal,
+        });
         assertCurrent();
         return result({ ok: true, absPath: saved.absPath, fileName: saved.fileName, size: saved.size });
       } catch (err) {

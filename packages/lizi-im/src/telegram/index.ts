@@ -303,6 +303,49 @@ export interface TelegramOutboundMedia {
   disableNotification?: boolean;
 }
 
+function ensureSafeDownloadDir(
+  destDir: string,
+  allowedRootDir?: string,
+): { dirPath: string; dev: bigint; ino: bigint } {
+  if (allowedRootDir) {
+    const rootReal = fs.realpathSync(allowedRootDir);
+    const resolvedDest = path.resolve(destDir);
+    const rel = path.relative(rootReal, resolvedDest);
+    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      throw new Error('PERMISSION_DENIED');
+    }
+    let current = rootReal;
+    for (const part of rel ? rel.split(path.sep) : []) {
+      current = path.join(current, part);
+      try {
+        const st = fs.lstatSync(current, { bigint: true });
+        if (st.isSymbolicLink() || !st.isDirectory()) throw new Error('PERMISSION_DENIED');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw err;
+        try {
+          fs.mkdirSync(current);
+        } catch (mkErr) {
+          if ((mkErr as NodeJS.ErrnoException | null)?.code !== 'EEXIST') throw mkErr;
+          const st = fs.lstatSync(current, { bigint: true });
+          if (st.isSymbolicLink() || !st.isDirectory()) throw new Error('PERMISSION_DENIED');
+        }
+      }
+    }
+    const dirLstat = fs.lstatSync(current, { bigint: true });
+    if (dirLstat.isSymbolicLink() || !dirLstat.isDirectory()) throw new Error('PERMISSION_DENIED');
+    const dirReal = fs.realpathSync(current);
+    const realRel = path.relative(rootReal, dirReal);
+    if (realRel === '..' || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
+      throw new Error('PERMISSION_DENIED');
+    }
+    return { dirPath: dirReal, dev: dirLstat.dev, ino: dirLstat.ino };
+  }
+  fs.mkdirSync(destDir, { recursive: true });
+  const dirLstat = fs.lstatSync(destDir, { bigint: true });
+  if (dirLstat.isSymbolicLink() || !dirLstat.isDirectory()) throw new Error('PERMISSION_DENIED');
+  return { dirPath: destDir, dev: dirLstat.dev, ino: dirLstat.ino };
+}
+
 async function readVerifiedLocalMediaBytes(
   absPath: string,
   expectedFileIdentity?: { realPath: string; dev: bigint; ino: bigint },
@@ -1512,7 +1555,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     fileId: string,
     destDir: string,
     fileName?: string,
-    opts?: { assertCurrent?: () => void },
+    opts?: { assertCurrent?: () => void; allowedRootDir?: string },
   ): Promise<{ absPath: string; size: number; fileName: string }> {
     const api = this.requireApi();
     opts?.assertCurrent?.();
@@ -1532,16 +1575,55 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     const bytes = Buffer.from(await res.arrayBuffer());
     opts?.assertCurrent?.();
     if (bytes.byteLength > MAX_BOT_DOWNLOAD_BYTES) throw new Error('TOO_LARGE');
-    fs.mkdirSync(destDir, { recursive: true });
+    const safeDir = ensureSafeDownloadDir(destDir, opts?.allowedRootDir);
     const base = safeFileName(fileName || path.basename(file.file_path)) || 'telegram-file';
-    let candidate = path.join(destDir, base);
     const ext = path.extname(base);
     const stem = base.slice(0, base.length - ext.length);
-    for (let n = 1; fs.existsSync(candidate); n += 1) {
-      candidate = path.join(destDir, `${stem}-${n}${ext}`);
+    const openFlags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
+    let candidate = '';
+    let fd: number | null = null;
+    for (let n = 0; n < 10_000; n += 1) {
+      const name = n === 0 ? base : `${stem}-${n}${ext}`;
+      candidate = path.join(safeDir.dirPath, name);
+      const checkDir = fs.lstatSync(safeDir.dirPath, { bigint: true });
+      if (
+        checkDir.isSymbolicLink()
+        || !checkDir.isDirectory()
+        || checkDir.dev !== safeDir.dev
+        || checkDir.ino !== safeDir.ino
+      ) {
+        throw new Error('PERMISSION_DENIED');
+      }
+      try {
+        fd = fs.openSync(candidate, openFlags, 0o600);
+        break;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException | null)?.code === 'EEXIST') continue;
+        throw err;
+      }
     }
-    opts?.assertCurrent?.();
-    fs.writeFileSync(candidate, bytes);
+    if (fd === null) throw new Error('DOWNLOAD_FAILED');
+    try {
+      const postDir = fs.lstatSync(safeDir.dirPath, { bigint: true });
+      const fdStat = fs.fstatSync(fd, { bigint: true });
+      if (
+        postDir.isSymbolicLink()
+        || !postDir.isDirectory()
+        || postDir.dev !== safeDir.dev
+        || postDir.ino !== safeDir.ino
+        || !fdStat.isFile()
+      ) {
+        throw new Error('PERMISSION_DENIED');
+      }
+      opts?.assertCurrent?.();
+      fs.writeFileSync(fd, bytes);
+    } catch (err) {
+      try { fs.closeSync(fd); } catch {}
+      fd = null;
+      try { fs.unlinkSync(candidate); } catch {}
+      throw err;
+    }
+    fs.closeSync(fd);
     return { absPath: candidate, size: bytes.byteLength, fileName: path.basename(candidate) };
   }
 

@@ -4348,6 +4348,20 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
       expect(path.dirname(named.absPath)).toBe(dest);
       expect(named.fileName).toBe('x.txt');
       await expect(im.downloadFile('big', dest)).rejects.toThrow('TOO_LARGE');
+
+      const workRoot = path.join(tmpDir, 'work-root');
+      const outside = path.join(tmpDir, 'outside-escape');
+      fs.mkdirSync(workRoot, { recursive: true });
+      fs.mkdirSync(outside, { recursive: true });
+      const racedDest = path.join(workRoot, 'telegram-downloads');
+      vi.stubGlobal('fetch', async () => {
+        fs.symlinkSync(outside, racedDest, process.platform === 'win32' ? 'junction' : 'dir');
+        return new Response(Buffer.from('escaped-bytes'));
+      });
+      await expect(
+        im.downloadFile('f1', racedDest, 'escape.txt', { allowedRootDir: workRoot }),
+      ).rejects.toThrow('PERMISSION_DENIED');
+      expect(fs.readdirSync(outside)).toEqual([]);
     } finally {
       vi.unstubAllGlobals();
     }
