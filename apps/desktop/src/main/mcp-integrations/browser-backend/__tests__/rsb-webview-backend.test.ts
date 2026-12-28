@@ -3244,3 +3244,135 @@ describe('RsbWebviewBackend — early console capture', () => {
     expect((con.data as { messages: unknown[] }).messages).toEqual([]);
   });
 });
+
+describe('RsbWebviewBackend — automation visual feedback lifecycle', () => {
+  const withDestroyedLifecycle = (wc: ReturnType<typeof fakeWc>) => {
+    let attached = false;
+    return Object.assign(wc, {
+      once: vi.fn(),
+      removeListener: vi.fn(),
+      executeJavaScript: vi.fn(async () => ({ ok: true })),
+      debugger: {
+        isAttached: () => attached,
+        attach: () => {
+          attached = true;
+        },
+        detach: () => {
+          attached = false;
+        },
+        sendCommand: vi.fn(async () => ({})),
+        on: vi.fn(),
+        removeListener: vi.fn(),
+      },
+    });
+  };
+
+  it('activates control glow, switches targets cleanly, clears cursor on navigate, and clears on session end or dispose', async () => {
+    const wc1 = withDestroyedLifecycle(fakeWc({ url: 'https://one.test' }));
+    const wc2 = withDestroyedLifecycle(fakeWc({ url: 'https://two.test' }));
+    const wcById = new Map<number, WebContents>([
+      [101, wc1 as unknown as WebContents],
+      [102, wc2 as unknown as WebContents],
+    ]);
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => wcById.get(id) ?? null,
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't1', webContentsId: 101 });
+    realRegistry.report({ sessionId: 's1', tabId: 't2', webContentsId: 102 });
+
+    const events: unknown[] = [];
+    realRegistry.onAutomationFeedback((event) => events.push(event));
+
+    const backend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    await backend.call({
+      action: 'act',
+      __mcpSessionId: 's1',
+      targetId: 't1',
+      request: { kind: 'clickCoords', x: 42, y: 84 },
+    } as never);
+
+    expect(realRegistry.isAutomationControlled('t1')).toBe(true);
+    expect(events).toContainEqual({ kind: 'control-state', tabId: 't1', active: true });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        kind: 'cursor',
+        tabId: 't1',
+        cursor: expect.objectContaining({ x: 42, y: 84, action: 'click', pressed: true }),
+      }),
+    );
+
+    await backend.call({
+      action: 'navigate',
+      __mcpSessionId: 's1',
+      targetId: 't1',
+      url: 'https://next.test',
+    } as never);
+    expect(events).toContainEqual({ kind: 'cursor-clear', tabId: 't1' });
+    expect(realRegistry.isAutomationControlled('t1')).toBe(true);
+
+    await backend.call({
+      action: 'navigate',
+      __mcpSessionId: 's1',
+      targetId: 't2',
+      url: 'https://two-next.test',
+    } as never);
+    expect(realRegistry.isAutomationControlled('t1')).toBe(false);
+    expect(realRegistry.isAutomationControlled('t2')).toBe(true);
+
+    backend.clearSessionMarks('s1');
+    expect(realRegistry.isAutomationControlled('t2')).toBe(false);
+
+    await backend.call({
+      action: 'navigate',
+      __mcpSessionId: 's1',
+      targetId: 't2',
+      url: 'https://two-final.test',
+    } as never);
+    expect(realRegistry.isAutomationControlled('t2')).toBe(true);
+
+    await backend.dispose();
+    expect(realRegistry.isAutomationControlled('t2')).toBe(false);
+  });
+
+  it('auto-clears control state after controlIdleMs when no session turn-end arrives', async () => {
+    vi.useFakeTimers();
+    try {
+      const wc = withDestroyedLifecycle(fakeWc({ url: 'https://idle.test' }));
+      const realRegistry = new TabRegistry({
+        lookupWebContents: (id) => (id === 101 ? (wc as unknown as WebContents) : null),
+        logger: logger(),
+      });
+      realRegistry.report({ sessionId: 's1', tabId: 't1', webContentsId: 101 });
+
+      const backend = new RsbWebviewBackend({
+        registry: realRegistry,
+        getActiveSessionId: () => 's1',
+        bridge: { getHostWebContents: () => null, logger: logger() },
+        controlIdleMs: 500,
+        logger: logger(),
+      });
+
+      await backend.call({
+        action: 'navigate',
+        __mcpSessionId: 's1',
+        targetId: 't1',
+        url: 'https://idle-next.test',
+      } as never);
+      expect(realRegistry.isAutomationControlled('t1')).toBe(true);
+
+      vi.advanceTimersByTime(500);
+      expect(realRegistry.isAutomationControlled('t1')).toBe(false);
+      await backend.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

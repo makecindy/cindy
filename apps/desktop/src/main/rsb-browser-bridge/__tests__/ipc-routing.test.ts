@@ -17,9 +17,12 @@ vi.mock('electron', () => {
 
 import { app, ipcMain, webContents, type WebContents } from 'electron';
 import {
+  RSB_BROWSER_BRIDGE_AUTOMATION_FEEDBACK_CHANNEL,
   RSB_BROWSER_BRIDGE_PIN_CHANNEL,
   RSB_BROWSER_BRIDGE_UNPIN_CHANNEL,
   RSB_BROWSER_BRIDGE_RELEASE_CHANNEL,
+  RSB_BROWSER_BRIDGE_REPORT_CHANNEL,
+  RSB_BROWSER_BRIDGE_SNAPSHOT_CHANNEL,
   RSB_FILE_PREVIEW_OPENER_CHANNEL,
   RSB_BROWSER_BRIDGE_RESOURCE_EVENT_CHANNEL,
 } from '../../../shared/rsbBrowserBridge.js';
@@ -177,5 +180,57 @@ describe('RSB browser bridge ownership routing', () => {
         { tabId: 'tab-a', webContentsId: guest.id },
       ),
     ).toEqual({ ok: true });
+  });
+
+  it('routes automation feedback to the tab owner and delivers clear after guest destruction', () => {
+    const owner = { id: 7, send: vi.fn(), isDestroyed: () => false };
+    const mockGuest = { ...fakeGuest(7), hostWebContents: owner, once: vi.fn() };
+    vi.mocked(webContents.fromId).mockReturnValue(mockGuest as unknown as WebContents);
+    const registry = new TabRegistry({
+      lookupWebContents: webContents.fromId,
+      logger: { info: vi.fn(), warn: vi.fn() },
+    });
+    register(registry);
+
+    handler(RSB_BROWSER_BRIDGE_REPORT_CHANNEL)(
+      { sender: owner },
+      { sessionId: 's1', tabId: 'tab-glow', webContentsId: 101 },
+    );
+    registry.setAutomationControl('tab-glow', true);
+    registry.emitAutomationCursor('tab-glow', {
+      x: 120,
+      y: 240,
+      action: 'click',
+      pressed: true,
+      seq: 1,
+    });
+
+    expect(owner.send).toHaveBeenCalledWith(RSB_BROWSER_BRIDGE_AUTOMATION_FEEDBACK_CHANNEL, {
+      kind: 'control-state',
+      tabId: 'tab-glow',
+      active: true,
+    });
+    expect(owner.send).toHaveBeenCalledWith(RSB_BROWSER_BRIDGE_AUTOMATION_FEEDBACK_CHANNEL, {
+      kind: 'cursor',
+      tabId: 'tab-glow',
+      cursor: { x: 120, y: 240, action: 'click', pressed: true, seq: 1 },
+    });
+
+    const snap = handler(RSB_BROWSER_BRIDGE_SNAPSHOT_CHANNEL)(
+      { sender: owner },
+      { liveTabIds: ['tab-glow'] },
+    );
+    expect(snap).toMatchObject({ ok: true, controlledTabIds: ['tab-glow'] });
+
+    mockGuest.isDestroyed = () => true;
+    const destroyedCb = mockGuest.once.mock.calls.find(([event]) => event === 'destroyed')?.[1];
+    destroyedCb?.();
+
+    expect(owner.send).toHaveBeenLastCalledWith(RSB_BROWSER_BRIDGE_AUTOMATION_FEEDBACK_CHANNEL, {
+      kind: 'control-state',
+      tabId: 'tab-glow',
+      active: false,
+    });
+    vi.mocked(webContents.fromId).mockReset();
   });
 });

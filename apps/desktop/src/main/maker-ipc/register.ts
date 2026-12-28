@@ -652,6 +652,7 @@ import {
   type RenameSessionsConfirmInteractionSnapshot,
 } from '../session-title-rename/index.js';
 import {
+  clearEmbeddedBrowserMarksForSession,
   clearUserBrowserMarksForSession,
   getBrowserAvailability,
   openBrowserForLogin,
@@ -14675,6 +14676,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   sessionTurnActivityTracker.setSessionTurnChangeListener((sessionId) => leaseReporter.notify(sessionId));
   sessionTurnActivityTracker.addSessionTurnObserver((sessionId) => {
     if (sessionTurnActivityTracker.isSessionInTurn(sessionId)) return;
+    clearEmbeddedBrowserMarksForSession(sessionId);
     const settle = setTimeout(() => {
       if (!sessionTurnActivityTracker.isSessionInTurn(sessionId)) clearUserBrowserMarksForSession(sessionId);
     }, 1500);

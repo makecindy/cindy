@@ -14213,6 +14213,7 @@
     "browser": {
       "newTab": "Tab baru",
       "audible": "Memutar audio",
+      "agentControlling": "Agen sedang mengendalikan tab ini",
       "urlPlaceholder": "Masukkan URL atau kata kunci",
       "goBack": "Kembali",
       "goForward": "Maju",

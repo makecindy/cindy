@@ -1,5 +1,10 @@
 import type { WebContents } from 'electron';
 
+import type {
+  RsbBrowserAutomationCursorEvent,
+  RsbBrowserAutomationFeedbackEvent,
+} from '../../shared/rsbBrowserBridge.js';
+
 interface RegistryLogger {
   info(message: string, ...args: unknown[]): void;
   warn(message: string, ...args: unknown[]): void;
@@ -19,6 +24,7 @@ export interface TabRegistryOptions {
 }
 
 export type PinChangeListener = (tabId: string, pinned: boolean) => void;
+export type AutomationFeedbackListener = (event: RsbBrowserAutomationFeedbackEvent) => void;
 
 export class TabRegistry {
   private readonly previewOpeners = new WeakMap<WebContents, TabRecord>();
@@ -27,8 +33,10 @@ export class TabRegistry {
   private readonly pinned = new Set<string>();
   private readonly manualPins = new Set<string>();
   private readonly pinLeases = new Map<string, Set<symbol>>();
+  private readonly automationControlled = new Set<string>();
   private readonly destroyedCleanup = new Map<string, () => void>();
   private readonly pinListeners = new Set<PinChangeListener>();
+  private readonly automationFeedbackListeners = new Set<AutomationFeedbackListener>();
   private readonly reportListeners = new Set<(record: TabRecord) => void>();
 
   constructor(private readonly opts: TabRegistryOptions) {}
@@ -85,6 +93,10 @@ export class TabRegistry {
       });
       return;
     }
+    const wasControlled = this.automationControlled.delete(tabId);
+    if (wasControlled) {
+      this.fireAutomationFeedback({ kind: 'control-state', tabId, active: false });
+    }
     this.detachDestroyedListener(tabId);
     this.records.delete(tabId);
     this.manualPins.delete(tabId);
@@ -94,7 +106,9 @@ export class TabRegistry {
     }
   }
 
-  reconcile(liveTabIds: string[]): { dropped: string[]; kept: number; pinnedTabIds: string[] } {
+  reconcile(
+    liveTabIds: string[],
+  ): { dropped: string[]; kept: number; pinnedTabIds: string[]; controlledTabIds: string[] } {
     const liveSet = new Set(liveTabIds);
     const dropped: string[] = [];
     for (const [tabId, record] of this.records) {
@@ -111,6 +125,7 @@ export class TabRegistry {
       dropped,
       kept: this.records.size,
       pinnedTabIds: [...this.pinned],
+      controlledTabIds: [...this.automationControlled],
     };
   }
 
@@ -212,6 +227,50 @@ export class TabRegistry {
   onPinChange(listener: PinChangeListener): () => void {
     this.pinListeners.add(listener);
     return () => this.pinListeners.delete(listener);
+  }
+
+  setAutomationControl(tabId: string, active: boolean): boolean {
+    if (active) {
+      if (this.automationControlled.has(tabId)) return false;
+      this.automationControlled.add(tabId);
+      this.fireAutomationFeedback({ kind: 'control-state', tabId, active: true });
+      return true;
+    }
+    if (!this.automationControlled.delete(tabId)) return false;
+    this.fireAutomationFeedback({ kind: 'control-state', tabId, active: false });
+    return true;
+  }
+
+  emitAutomationCursor(tabId: string, cursor: RsbBrowserAutomationCursorEvent): void {
+    if (!this.automationControlled.has(tabId)) return;
+    this.fireAutomationFeedback({ kind: 'cursor', tabId, cursor });
+  }
+
+  clearAutomationCursor(tabId: string): void {
+    this.fireAutomationFeedback({ kind: 'cursor-clear', tabId });
+  }
+
+  isAutomationControlled(tabId: string): boolean {
+    return this.automationControlled.has(tabId);
+  }
+
+  listAutomationControlled(): string[] {
+    return [...this.automationControlled];
+  }
+
+  onAutomationFeedback(listener: AutomationFeedbackListener): () => void {
+    this.automationFeedbackListeners.add(listener);
+    return () => this.automationFeedbackListeners.delete(listener);
+  }
+
+  private fireAutomationFeedback(event: RsbBrowserAutomationFeedbackEvent): void {
+    for (const listener of this.automationFeedbackListeners) {
+      try {
+        listener(event);
+      } catch (err) {
+        this.opts.logger.warn('automation feedback listener threw (ignored)', err);
+      }
+    }
   }
 
   private attachDestroyedListener(record: TabRecord): void {

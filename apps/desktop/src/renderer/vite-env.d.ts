@@ -6566,6 +6566,7 @@ interface ElectronAPI {
       dropped: string[];
       kept: number;
       pinnedTabIds: string[];
+      controlledTabIds?: string[];
     }>;
     /** 工具栏截图按钮:main 端 capturePage 后写入系统剪贴板。失败抛 IPC error。 */
     captureScreenshot: (input: { tabId: string }) => Promise<{ ok: true }>;
@@ -6597,6 +6598,9 @@ interface ElectronAPI {
     /** main → renderer:资源看门狗事件(evict-request / kill-notice / cpu-alert)。 */
     onResourceEvent: (
       cb: (event: import('../shared/rsbBrowserBridge').RsbBrowserBridgeResourceEvent) => void,
+    ) => () => void;
+    onAutomationFeedback: (
+      cb: (event: import('../shared/rsbBrowserBridge').RsbBrowserAutomationFeedbackEvent) => void,
     ) => () => void;
   };
 

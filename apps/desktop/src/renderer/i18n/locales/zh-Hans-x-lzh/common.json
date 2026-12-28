@@ -14166,6 +14166,7 @@
     "browser": {
       "newTab": "新分页",
       "audible": "方奏音频",
+      "agentControlling": "代工方御此页",
       "urlPlaceholder": "输网址或寻之关键词",
       "goBack": "退",
       "goForward": "进",

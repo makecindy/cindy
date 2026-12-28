@@ -14404,6 +14404,7 @@
     "browser": {
       "newTab": "Novo separador",
       "audible": "A reproduzir áudio",
+      "agentControlling": "O agente está a controlar este separador",
       "urlPlaceholder": "Introduzir URL ou pesquisar",
       "goBack": "Voltar",
       "goForward": "Avançar",

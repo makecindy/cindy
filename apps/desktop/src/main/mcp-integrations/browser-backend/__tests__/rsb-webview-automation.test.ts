@@ -824,4 +824,73 @@ describe('RsbWebviewAutomation act', () => {
       expect.anything(),
     );
   });
+
+  it('emits zoom-scaled cursor signals for click, clickCoords, hover, type, and drag', async () => {
+    const harness = debuggerHarness(async (method) => {
+      if (method === 'Accessibility.getFullAXTree') {
+        return {
+          nodes: [
+            { nodeId: '1', role: { value: 'button' }, name: { value: 'Action' }, backendDOMNodeId: 11 },
+            { nodeId: '2', role: { value: 'textbox' }, name: { value: 'Query' }, backendDOMNodeId: 12 },
+          ],
+        };
+      }
+      if (method === 'Runtime.evaluate') {
+        return { result: { value: { resources: [] } } };
+      }
+      if (method === 'DOM.resolveNode') {
+        return { object: { objectId: 'obj-cursor' } };
+      }
+      if (method === 'Runtime.callFunctionOn') {
+        return { result: { value: { ok: true } } };
+      }
+      if (method === 'DOM.getBoxModel') {
+        return { model: { content: [20, 40, 60, 40, 60, 80, 20, 80] } };
+      }
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssVisualViewport: { clientWidth: 800, clientHeight: 600 } };
+      }
+      return {};
+    });
+    (harness.wc as unknown as { getZoomFactor?: () => number }).getZoomFactor = () => 1.5;
+
+    const auto = automation();
+    await auto.snapshot('tab-1', harness.wc, { action: 'snapshot' });
+
+    const clickSignals: unknown[] = [];
+    await auto.act('tab-1', harness.wc, { kind: 'click', ref: 'e1' }, {
+      onCursor: (signal) => clickSignals.push(signal),
+    });
+    expect(clickSignals).toEqual([
+      { x: 60, y: 90, action: 'click', pressed: true },
+      { x: 60, y: 90, action: 'click', pressed: false },
+    ]);
+
+    const coordsSignals: unknown[] = [];
+    await auto.act('tab-1', harness.wc, { kind: 'clickCoords', x: 100, y: 200 }, {
+      onCursor: (signal) => coordsSignals.push(signal),
+    });
+    expect(coordsSignals).toEqual([
+      { x: 150, y: 300, action: 'click', pressed: true },
+      { x: 150, y: 300, action: 'click', pressed: false },
+    ]);
+
+    const hoverSignals: unknown[] = [];
+    await auto.act('tab-1', harness.wc, { kind: 'hover', ref: 'e1' }, {
+      onCursor: (signal) => hoverSignals.push(signal),
+    });
+    expect(hoverSignals).toEqual([{ x: 60, y: 90, action: 'hover', pressed: false }]);
+
+    const dragSignals: unknown[] = [];
+    await auto.act('tab-1', harness.wc, { kind: 'drag', startRef: 'e1', endRef: 'e2' }, {
+      onCursor: (signal) => dragSignals.push(signal),
+    });
+    expect(dragSignals[0]).toEqual({ x: 60, y: 90, action: 'drag', pressed: true });
+    expect(dragSignals[dragSignals.length - 1]).toEqual({
+      x: 60,
+      y: 90,
+      action: 'drag',
+      pressed: false,
+    });
+  });
 });

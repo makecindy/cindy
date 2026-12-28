@@ -61,6 +61,7 @@ export const setUserBrowserPageControlProvider: DesktopRuntime['setUserBrowserPa
   runtime?.setUserBrowserPageControlProvider(...args);
 };
 export const clearUserBrowserMarksForSession: DesktopRuntime['clearUserBrowserMarksForSession'] = id => runtime?.clearUserBrowserMarksForSession(id);
+export const clearEmbeddedBrowserMarksForSession: DesktopRuntime['clearEmbeddedBrowserMarksForSession'] = id => runtime?.clearEmbeddedBrowserMarksForSession(id);
 export const disposeBrowserRuntime = () => {
   disposed = true;
   return runtime?.disposeBrowserRuntime() ?? Promise.resolve();

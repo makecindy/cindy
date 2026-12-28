@@ -14166,6 +14166,7 @@
     "browser": {
       "newTab": "새 탭",
       "audible": "오디오 재생 중",
+      "agentControlling": "에이전트가 이 탭을 제어 중",
       "urlPlaceholder": "URL 입력 또는 검색",
       "goBack": "뒤로",
       "goForward": "앞으로",

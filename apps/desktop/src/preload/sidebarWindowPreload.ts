@@ -679,6 +679,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('rsb-browser-bridge:force-kill', input),
     onResourceEvent: (cb: (event: unknown) => void): (() => void) =>
       onPayload('rsb-browser-bridge:resource-event', cb),
+    onAutomationFeedback: (cb: (event: unknown) => void): (() => void) =>
+      onPayload('rsb-browser-bridge:automation-feedback', cb),
   },
 
   localDb: {

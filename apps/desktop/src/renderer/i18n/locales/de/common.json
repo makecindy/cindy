@@ -14262,6 +14262,7 @@
     "browser": {
       "newTab": "Neuer Tab",
       "audible": "Audio wird wiedergegeben",
+      "agentControlling": "Agent steuert diesen Tab",
       "urlPlaceholder": "URL oder Suchbegriff eingeben",
       "goBack": "Zurück",
       "goForward": "Vorwärts",

@@ -372,4 +372,46 @@ describe('TabRegistry — pin set', () => {
     releaseNext();
     expect(registry.isPinned('t1')).toBe(false);
   });
+
+  it('tracks automation control, emits cursor only while controlled, and clears before dropping on release', () => {
+    const { registry, wcMap } = buildRegistry();
+    const wc = fakeWc(101);
+    wcMap.set(101, wc);
+    registry.report({ sessionId: 's1', tabId: 't1', webContentsId: 101 });
+
+    const seen: Array<{ event: unknown; hadWebContents: boolean }> = [];
+    registry.onAutomationFeedback((event) => {
+      seen.push({ event, hadWebContents: registry.getWebContentsByTabId(event.tabId) !== null });
+    });
+
+    registry.emitAutomationCursor('t1', { x: 10, y: 20, action: 'click', pressed: true, seq: 1 });
+    expect(seen).toHaveLength(0);
+
+    expect(registry.setAutomationControl('t1', true)).toBe(true);
+    expect(registry.setAutomationControl('t1', true)).toBe(false);
+    expect(registry.isAutomationControlled('t1')).toBe(true);
+    expect(registry.listAutomationControlled()).toEqual(['t1']);
+
+    registry.emitAutomationCursor('t1', { x: 50, y: 60, action: 'click', pressed: true, seq: 2 });
+    registry.clearAutomationCursor('t1');
+
+    const snapshot = registry.reconcile(['t1']);
+    expect(snapshot.controlledTabIds).toEqual(['t1']);
+
+    registry.release('t1');
+    expect(registry.isAutomationControlled('t1')).toBe(false);
+    expect(seen).toEqual([
+      { event: { kind: 'control-state', tabId: 't1', active: true }, hadWebContents: true },
+      {
+        event: {
+          kind: 'cursor',
+          tabId: 't1',
+          cursor: { x: 50, y: 60, action: 'click', pressed: true, seq: 2 },
+        },
+        hadWebContents: true,
+      },
+      { event: { kind: 'cursor-clear', tabId: 't1' }, hadWebContents: true },
+      { event: { kind: 'control-state', tabId: 't1', active: false }, hadWebContents: true },
+    ]);
+  });
 });

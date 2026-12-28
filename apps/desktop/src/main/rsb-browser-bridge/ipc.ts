@@ -8,6 +8,7 @@ import {
 } from 'electron';
 
 import {
+  RSB_BROWSER_BRIDGE_AUTOMATION_FEEDBACK_CHANNEL,
   RSB_BROWSER_BRIDGE_CAPTURE_SCREENSHOT_CHANNEL,
   RSB_BROWSER_BRIDGE_CAPTURE_SCREENSHOT_DATA_CHANNEL,
   RSB_BROWSER_BRIDGE_FORCE_KILL_CHANNEL,
@@ -155,6 +156,7 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
       dropped: result.dropped,
       kept: result.kept,
       pinnedTabIds: result.pinnedTabIds,
+      controlledTabIds: result.controlledTabIds,
     };
   });
 
@@ -306,10 +308,37 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
     });
   });
 
+  const lastFeedbackOwner = new Map<string, WebContents>();
+  const unsubscribeFeedback =
+    typeof registry.onAutomationFeedback === 'function'
+      ? registry.onAutomationFeedback((event) => {
+          const target =
+            registry.getWebContentsByTabId(event.tabId) ?? registry.getPreviewGuest?.(event.tabId);
+          const resolvedOwner = target ? resolveOwner(target) : null;
+          const wc =
+            resolvedOwner && !resolvedOwner.isDestroyed()
+              ? resolvedOwner
+              : (lastFeedbackOwner.get(event.tabId) ?? null);
+          if (resolvedOwner && !resolvedOwner.isDestroyed()) {
+            lastFeedbackOwner.set(event.tabId, resolvedOwner);
+          }
+          if (event.kind === 'control-state' && !event.active) {
+            lastFeedbackOwner.delete(event.tabId);
+          }
+          if (!wc || wc.isDestroyed()) {
+            lastFeedbackOwner.delete(event.tabId);
+            return;
+          }
+          wc.send(RSB_BROWSER_BRIDGE_AUTOMATION_FEEDBACK_CHANNEL, event);
+        })
+      : () => undefined;
+
   logger.info('RSB browser bridge IPC handlers registered');
 
   return () => {
     unsubscribe();
+    unsubscribeFeedback();
+    lastFeedbackOwner.clear();
     watchdog.stop();
   };
 }

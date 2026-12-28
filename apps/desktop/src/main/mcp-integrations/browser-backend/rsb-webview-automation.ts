@@ -7,6 +7,15 @@ import {
 } from '@cindy/browser-control-runtime';
 import type { WebContents } from 'electron';
 
+import type { RsbBrowserAutomationActionKind } from '../../../shared/rsbBrowserBridge.js';
+
+export interface RsbAutomationCursorSignal {
+  x: number;
+  y: number;
+  action: RsbBrowserAutomationActionKind;
+  pressed?: boolean;
+}
+
 interface AutomationLogger {
   warn(message: string, ...args: unknown[]): void;
 }
@@ -2383,8 +2392,45 @@ export class RsbWebviewAutomation {
       platform?: NodeJS.Platform;
       readClipboardText?: () => string;
       waitForNetworkIdle?: (timeoutMs: number) => Promise<void>;
+      onCursor?: (signal: RsbAutomationCursorSignal) => void;
     },
   ): Promise<RsbActResult> {
+    const emitCursor = (
+      x: number,
+      y: number,
+      action: RsbBrowserAutomationActionKind,
+      pressed?: boolean,
+    ): void => {
+      if (!options?.onCursor) return;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      let zoom = 1;
+      try {
+        const rawZoom = (wc as unknown as { getZoomFactor?: () => number }).getZoomFactor?.();
+        if (typeof rawZoom === 'number' && Number.isFinite(rawZoom) && rawZoom > 0) {
+          zoom = rawZoom;
+        }
+      } catch {
+      }
+      options.onCursor({
+        x: Math.max(0, x * zoom),
+        y: Math.max(0, y * zoom),
+        action,
+        ...(pressed !== undefined ? { pressed } : {}),
+      });
+    };
+    const emitCursorForNode = async (
+      send: DebuggerTransport['sendCommand'],
+      node: ResolvedNode,
+      action: RsbBrowserAutomationActionKind,
+      pressed?: boolean,
+    ): Promise<void> => {
+      if (!options?.onCursor) return;
+      try {
+        const point = await centerOfNode(send, node, { focus: false });
+        emitCursor(point.x, point.y, action, pressed);
+      } catch {
+      }
+    };
     return this.withDebugger(wc, async (send) => {
       const dispatchInput: InputDispatcher = async (method, params, targetTicket) => {
         this.assertActive();
@@ -2419,14 +2465,24 @@ export class RsbWebviewAutomation {
             await waitForActionable(send, target, { timeoutMs: request.timeoutMs });
             const ticket = await stampActionTarget(send, target);
             const point = await centerOfNode(send, target);
-            await dispatchClick(dispatchInput, point.x, point.y, request, ticket);
+            emitCursor(point.x, point.y, 'click', true);
+            try {
+              await dispatchClick(dispatchInput, point.x, point.y, request, ticket);
+            } finally {
+              emitCursor(point.x, point.y, 'click', false);
+            }
             return { tabId, kind: request.kind, ...point };
           });
         }
         case 'clickCoords': {
           const x = finiteNonNegative(request.x, 'clickCoords.x');
           const y = finiteNonNegative(request.y, 'clickCoords.y');
-          await dispatchClick(dispatchInput, x, y, request);
+          emitCursor(x, y, 'click', true);
+          try {
+            await dispatchClick(dispatchInput, x, y, request);
+          } finally {
+            emitCursor(x, y, 'click', false);
+          }
           return { tabId, kind: request.kind, x, y };
         }
         case 'fill': {
@@ -2446,6 +2502,7 @@ export class RsbWebviewAutomation {
                 () => resolveTarget(fieldRef, undefined, undefined),
                 async (target) => {
                   await waitForActionable(send, target, { timeoutMs: request.timeoutMs });
+                  await emitCursorForNode(send, target, 'fill', false);
                   await fillNode(
                     send,
                     target,
@@ -2464,6 +2521,7 @@ export class RsbWebviewAutomation {
               timeoutMs: request.timeoutMs,
             });
             await focusNode(send, target, true);
+            await emitCursorForNode(send, target, 'fill', false);
             if (typeof request.text !== 'string') throw new Error('fill.text required');
             await fillNode(send, target, request.text);
             if (request.submit === true) {
@@ -2480,6 +2538,7 @@ export class RsbWebviewAutomation {
               timeoutMs: request.timeoutMs,
             });
             await focusNode(send, target, true);
+            await emitCursorForNode(send, target, 'type', false);
             const ticket = await stampActionTarget(send, target);
             if (typeof request.text !== 'string') throw new Error('type.text required');
             const structured = await callOnNode<boolean>(
@@ -2550,7 +2609,10 @@ export class RsbWebviewAutomation {
           const { direction, deltaX, deltaY } = resolveScrollDelta(request);
           const located = Boolean(request.ref || request.selector || request.query);
           const scrolled = located
-            ? await withReleasedNode(send, resolveTarget, (target) => scrollWithinPage(send, target, deltaX, deltaY))
+            ? await withReleasedNode(send, resolveTarget, async (target) => {
+                await emitCursorForNode(send, target, 'scroll', false);
+                return scrollWithinPage(send, target, deltaX, deltaY);
+              })
             : await scrollWithinPage(send, undefined, deltaX, deltaY);
           return {
             tabId,
@@ -2566,6 +2628,7 @@ export class RsbWebviewAutomation {
             await waitForActionable(send, target, { timeoutMs: request.timeoutMs });
             const ticket = await stampActionTarget(send, target);
             const point = await centerOfNode(send, target, { focus: false });
+            emitCursor(point.x, point.y, 'hover', false);
             await dispatchInput(
               'Input.dispatchMouseEvent',
               {
@@ -2590,6 +2653,7 @@ export class RsbWebviewAutomation {
             const start = await centerOfNode(send, resolvedStart);
             const end = await centerOfNode(send, resolvedEnd);
             await assertNonZeroGuestViewport(send);
+            emitCursor(start.x, start.y, 'drag', true);
             await send('Input.dispatchMouseEvent', {
               type: 'mouseMoved',
               x: start.x,
@@ -2602,23 +2666,32 @@ export class RsbWebviewAutomation {
               button: 'left',
               clickCount: 1,
             });
-            for (let step = 1; step <= 8; step += 1) {
-              const ratio = step / 8;
+            try {
+              for (let step = 1; step <= 8; step += 1) {
+                const ratio = step / 8;
+                const nextX = start.x + (end.x - start.x) * ratio;
+                const nextY = start.y + (end.y - start.y) * ratio;
+                if (step === 4 || step === 8) {
+                  emitCursor(nextX, nextY, 'drag', true);
+                }
+                await send('Input.dispatchMouseEvent', {
+                  type: 'mouseMoved',
+                  x: nextX,
+                  y: nextY,
+                  button: 'left',
+                  buttons: 1,
+                });
+              }
               await send('Input.dispatchMouseEvent', {
-                type: 'mouseMoved',
-                x: start.x + (end.x - start.x) * ratio,
-                y: start.y + (end.y - start.y) * ratio,
+                type: 'mouseReleased',
+                x: end.x,
+                y: end.y,
                 button: 'left',
-                buttons: 1,
+                clickCount: 1,
               });
+            } finally {
+              emitCursor(end.x, end.y, 'drag', false);
             }
-            await send('Input.dispatchMouseEvent', {
-              type: 'mouseReleased',
-              x: end.x,
-              y: end.y,
-              button: 'left',
-              clickCount: 1,
-            });
             return { tabId, kind: request.kind, start, end };
           } finally {
             await releaseObject(send, startTarget?.objectId);
@@ -2628,6 +2701,7 @@ export class RsbWebviewAutomation {
         case 'select': {
           return withReleasedNode(send, resolveTarget, async (target) => {
             await waitForActionable(send, target, { timeoutMs: request.timeoutMs });
+            await emitCursorForNode(send, target, 'select', false);
             const values = Array.isArray(request.values)
               ? request.values.filter((value): value is string => typeof value === 'string')
               : [];
