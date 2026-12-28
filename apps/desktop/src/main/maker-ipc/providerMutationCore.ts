@@ -7,6 +7,7 @@ import { z } from 'zod';
 import {
   buildUserProvider,
   canonicalProviderEndpoint,
+  defaultWireProtocol,
   isByokProviderId,
   PI_MODEL_APIS,
   runtimeCustomProviderId,
@@ -68,6 +69,7 @@ const routeSchema = z.strictObject({
   wireProtocol: z.enum(['anthropic-messages', 'openai-responses', 'openai-chat', 'google-generative-ai']),
 });
 const endpointSchema = z.partialRecord(z.enum(['claude-code', 'codex', 'pi']), routeSchema.extend({
+  noAuth: z.literal(true).optional(),
   modelsUrl: z.string(), routes: z.record(z.string(), routeSchema.nullable()),
   modelApis: z.record(z.string(), z.strictObject({
     api: z.enum(PI_MODEL_APIS).optional(),
@@ -136,7 +138,7 @@ function keepUneditedEndpoints(
   replacedHeaders: ReadonlySet<AgentKind>, presets: readonly ProviderPreset[],
 ): CustomProviderConfig {
   const next = structuredClone(config);
-  const shown = buildUserProvider(previous, { presets }).routing;
+  const shown = buildUserProvider(previous, { presets });
   const agents = VALID_AGENTS as readonly AgentKind[];
   const googleKey = agents.some(agent => keys[agent]?.trim() && isGeminiChatEndpoint(config.runtimes[agent]?.baseUrl));
   for (const agent of agents) {
@@ -146,7 +148,7 @@ function keepUneditedEndpoints(
       || (googleKey && isGeminiChatEndpoint(saved.baseUrl));
     const current = connectionSettings(saved, agent);
     const submitted = connectionSettings(runtime, agent);
-    const shownRuntime = shown[agent];
+    const shownRuntime = shown.routing[agent];
     const displayed = {
       ...current,
       baseUrl: writtenAddress(shownRuntime?.upstream),
@@ -163,8 +165,8 @@ function keepUneditedEndpoints(
       ? { ...route, baseUrl: canonicalProviderEndpoint(presetBase, route.baseUrl) ?? route.baseUrl }
       : route;
     type Snapshot = NonNullable<CustomProviderEndpoints[AgentKind]>;
-    const comparable = ({ routes, modelApis, protocolCapabilities, ...settings }: Snapshot) => ({
-      ...settings,
+    const comparable = ({ baseUrl, modelsUrl, requestPath, wireProtocol, routes, modelApis, protocolCapabilities }: Snapshot) => ({
+      baseUrl, modelsUrl, requestPath, wireProtocol,
       routes: ids.map(id => displayedRoute(routeAt(routes, id))),
       ...(original.modelApis && { modelApis: ids.map(id => modelApis && Object.hasOwn(modelApis, id) ? modelApis[id] : {}) }),
       ...(original.protocolCapabilities && { protocolCapabilities }),
@@ -187,12 +189,32 @@ function keepUneditedEndpoints(
     runtime.requestPath = saved.requestPath;
     runtime.wireProtocol = saved.wireProtocol;
     runtime.supportsDeferredTools = saved.supportsDeferredTools;
-    runtime.supportsImageGeneration = saved.supportsImageGeneration;
     runtime.models = models.map(model => {
       if (!Object.hasOwn(original.routes, model.id)) return model;
       const latest = savedModels.get(model.id);
       return { ...model, route: latest?.route, api: latest?.api, piApi: latest?.piApi, interfaceId: latest?.interfaceId };
     });
+    const supportsResponses = (runtime.wireProtocol ?? defaultWireProtocol(agent)) === 'openai-responses'
+      || runtime.models.some(model => model.route?.wireProtocol === 'openai-responses');
+    runtime.supportsImageGeneration = supportsResponses ? saved.supportsImageGeneration : undefined;
+  }
+  const activeAgents = agents.filter(agent => config.runtimes[agent]);
+  if (config.auth?.method === 'none' && (previous.auth?.method ?? 'apiKey') === 'apiKey'
+    && activeAgents.some(agent => originals[agent]?.noAuth)) {
+    const merged = buildUserProvider(next, { presets });
+    const keepsSavedEndpoints = activeAgents.every(agent => {
+      const runtime = next.runtimes[agent]!, saved = previous.runtimes[agent];
+      return originals[agent]?.noAuth && saved && runtime.baseUrl === saved.baseUrl && runtime.modelsUrl === saved.modelsUrl
+        && runtime.catalogPresetId === saved.catalogPresetId && runtime.piCatalogProviderId === saved.piCatalogProviderId
+        && isDeepStrictEqual(connectionSettings(runtime, agent), connectionSettings(saved, agent))
+        && isDeepStrictEqual(merged.models[agent]?.map(({ id, route }) => ({ id, route })),
+          shown.models[agent]?.map(({ id, route }) => ({ id, route })));
+    });
+    if (!keepsSavedEndpoints || activeAgents.length !== Object.keys(previous.runtimes).length
+      || Object.values(keys).some(key => key?.trim())
+      || activeAgents.some(agent => Object.keys(config.runtimes[agent]!.headers ?? {}).length))
+      throwIpcError('PRECONDITION_FAILED', PROVIDER_CONNECTION_CHANGED);
+    next.auth = previous.auth;
   }
   return next;
 }

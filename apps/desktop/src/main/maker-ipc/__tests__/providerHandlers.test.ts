@@ -8056,7 +8056,10 @@ describe('saving a connection keeps the addresses the user did not edit', () => 
   });
   const ownRelay = stored('deepseek', relay, `${relay}/models`);
 
-  async function openEditor(runtime: ReturnType<typeof stored>) {
+  async function openEditor(
+    runtime: NonNullable<CustomProviderConfig['runtimes']['codex']>,
+    auth?: CustomProviderConfig['auth'],
+  ) {
     mountDb();
     const keys = new Map<string, string>([['codex', 'fake-old-key']]);
     const harness = new IpcHarness();
@@ -8066,7 +8069,7 @@ describe('saving a connection keeps the addresses the user did not edit', () => 
       storeCustomProviderKey: vi.fn((_id, agent, key) => { keys.set(agent, key); return true; }),
       removeCustomProviderKey: vi.fn((_id, agent) => { keys.delete(agent); return { success: true }; }),
     }));
-    await createCustomProvider({ id: 'mine', name: 'Mine', runtimes: { codex: runtime } });
+    await createCustomProvider({ id: 'mine', name: 'Mine', auth, runtimes: { codex: runtime } });
     const view = buildUserProvider((await getCustomProvider('mine'))!, { presets: BUNDLED_CATALOG.presets });
     const opened = providerViewToCustomProviderConfig({ ...view, connected: true } as ProviderView);
     const save = (
@@ -8116,6 +8119,54 @@ describe('saving a connection keeps the addresses the user did not edit', () => 
     await save({ [field]: url });
     expect((await saved()).runtimes.codex![field]).toBe(url);
     expect(keys.has('codex')).toBe(false);
+  });
+
+  it.each([
+    ['baseUrl', stored(undefined, `${relay}/models?namespace=team/`), `${relay}/models?namespace=team`],
+    ['modelsUrl', stored(undefined, relay, `${relay}/models?namespace=team/#part/`), `${relay}/models?namespace=team#part/`],
+  ] as const)('saves a query value edit that removes a slash from %s', async (field, runtime, url) => {
+    const { keys, save, saved } = await openEditor(runtime);
+    await expect(save({ [field]: url })).resolves.toEqual({ ok: true });
+    expect((await saved()).runtimes.codex![field]).toBe(url);
+    expect(keys.has('codex')).toBe(false);
+  });
+
+  it('keeps the remote API key connection while renaming a stale no-auth connection', async () => {
+    const { harness, opened, keys, save, saved } = await openEditor(
+      stored(undefined, 'http://127.0.0.1:14567/v1'), { method: 'none' },
+    );
+    expect(opened.auth?.method).toBe('none');
+    const moved = stored(undefined, relay, `${relay}/models`);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE,
+      { id: 'mine', name: 'Mine', auth: { method: 'apiKey' }, runtimes: { codex: moved } },
+      { codex: 'fake-remote-key' });
+    const remote = await saved();
+    await expect(save({}, { codex: 'fake-stale-key' })).rejects.toThrow(/provider-connection-changed/);
+    await expect(save({ headers: { Authorization: 'Bearer fake-stale-header' } })).rejects.toThrow(/provider-connection-changed/);
+    await expect(save({ baseUrl: 'http://127.0.0.1:14568/v1' })).rejects.toThrow(/provider-connection-changed/);
+    expect(await saved()).toEqual(remote);
+    expect(keys.get('codex')).toBe('fake-remote-key');
+    await expect(save()).resolves.toEqual({ ok: true });
+    expect(await saved()).toMatchObject({ name: 'Renamed', runtimes: { codex: moved } });
+    expect((await saved()).auth?.method ?? 'apiKey').toBe('apiKey');
+    expect(keys.get('codex')).toBe('fake-remote-key');
+  });
+
+  it('renames a stale connection when the merged models no longer support image generation', async () => {
+    const initial = { ...stored(undefined, relay), wireProtocol: 'openai-chat' as const };
+    const { harness, opened, save, saved } = await openEditor(initial);
+    expect(opened.runtimes.codex!.wireProtocol).toBe('openai-chat');
+    const responses = { id: 'responses', name: 'Responses',
+      route: { baseUrl: relay, wireProtocol: 'openai-responses' as const } };
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+      id: 'mine', name: 'Mine', runtimes: { codex: {
+        ...initial, models: [...initial.models, responses], supportsImageGeneration: true,
+      } },
+    });
+    expect((await saved()).runtimes.codex!.supportsImageGeneration).toBe(true);
+    await expect(save()).resolves.toEqual({ ok: true });
+    expect(await saved()).toMatchObject({ name: 'Renamed', runtimes: { codex: initial } });
+    expect((await saved()).runtimes.codex!.supportsImageGeneration).not.toBe(true);
   });
 
   it('keeps an address and key saved elsewhere while this editor was open', async () => {

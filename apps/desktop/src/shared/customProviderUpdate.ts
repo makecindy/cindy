@@ -8,7 +8,9 @@ type ConnectionSettings = ReturnType<typeof connectionSettings>;
 type ProtocolSnapshotFields = 'modelApis' | 'protocolCapabilities';
 
 export type CustomProviderEndpoints = Partial<Record<AgentKind,
-  Omit<ConnectionSettings, ProtocolSnapshotFields> & Partial<Pick<ConnectionSettings, ProtocolSnapshotFields>>>>;
+  Omit<ConnectionSettings, ProtocolSnapshotFields> & Partial<Pick<ConnectionSettings, ProtocolSnapshotFields>> & {
+    noAuth?: true;
+  }>>;
 export const PROVIDER_CONNECTION_CHANGED = 'provider-connection-changed';
 export function isProviderConnectionChanged(error: unknown) {
   const ipc = extractIpcError(error);
@@ -28,7 +30,12 @@ export interface CustomProviderUpdateOptions {
 }
 
 type Runtime = NonNullable<CustomProviderConfig['runtimes'][AgentKind]>;
-export const writtenAddress = (url?: string) => (url ?? '').trim().replace(/\/+$/, '');
+export const writtenAddress = (url?: string) => {
+  const address = (url ?? '').trim();
+  const suffixAt = address.search(/[?#]/);
+  if (suffixAt === -1) return address.replace(/\/+$/, '');
+  return address.slice(0, suffixAt).replace(/\/+$/, '') + address.slice(suffixAt);
+};
 
 export function connectionSettings(runtime: Runtime, agent: AgentKind) {
   const { baseUrl, modelsUrl, requestPath, wireProtocol, models } = runtime;
@@ -50,7 +57,7 @@ export function connectionSettings(runtime: Runtime, agent: AgentKind) {
 
 export function customProviderEndpoints(config: CustomProviderConfig): CustomProviderEndpoints {
   return Object.fromEntries(Object.entries(config.runtimes).map(([agent, runtime]) =>
-    [agent, connectionSettings(runtime!, agent as AgentKind)]));
+    [agent, { ...connectionSettings(runtime!, agent as AgentKind), ...(config.auth?.method === 'none' ? { noAuth: true } : {}) }]));
 }
 
 export const MODEL_DISCOVERY_CONTEXT_CHANGED = 'model discovery context changed';
