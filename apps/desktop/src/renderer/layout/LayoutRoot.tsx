@@ -1664,6 +1664,15 @@ export function LayoutRoot({
       maximizedKind === null
         ? undefined
         : visible.find((entry) => containsPanelKind(entry.node, maximizedKind));
+    const isCollapsedColumnRightTabs = (entry: SplitChildEntry): boolean =>
+      isColumnRoot &&
+      rightTabsCollapsed &&
+      entry.node.type === 'pane' &&
+      entry.node.panelKind === 'right-tabs';
+    const activeColumnEntries = isColumnRoot
+      ? rendered.filter((entry) => !entry.parked && !isCollapsedColumnRightTabs(entry))
+      : [];
+    const activeColumnScale = activeColumnEntries.reduce((sum, entry) => sum + entry.fraction, 0);
     const items: ReactNode[] = [];
     let prev: SplitChildEntry | null = null;
     let activeIndex = -1;
@@ -1672,10 +1681,12 @@ export function LayoutRoot({
       const i = entry.parked ? -1 : activeIndex;
       const isMaximizedEntry = entry === maximizedEntry;
       const hiddenByMaximize = maximizedEntry !== undefined && !isMaximizedEntry;
-      const collapsed = entry.parked || hiddenByMaximize;
+      const collapsedRightTabs = isCollapsedColumnRightTabs(entry);
+      const hiddenFromFlow = entry.parked || collapsedRightTabs;
+      const collapsed = hiddenFromFlow || hiddenByMaximize;
       const isRowSplit = entry.node.type === 'split' && content.direction === 'row';
 
-      if (prev !== null && !entry.parked && !maximizedEntry) {
+      if (prev !== null && !hiddenFromFlow && !maximizedEntry) {
         if (content.direction === 'row') {
           items.push(
             <RootDivider
@@ -1715,9 +1726,15 @@ export function LayoutRoot({
         }
       }
 
-      const share = liveFractions?.[entry.node.id] ?? entry.share;
+      const columnShare =
+        isColumnRoot && !hiddenFromFlow
+          ? activeColumnScale > 0
+            ? entry.fraction / activeColumnScale
+            : 1 / Math.max(1, activeColumnEntries.length)
+          : entry.share;
+      const share = liveFractions?.[entry.node.id] ?? columnShare;
       const fillsColumnRoot =
-        isColumnRoot && (isMaximizedEntry || (suppressNonChatPanels && rendered.length === 1));
+        isColumnRoot && !hiddenFromFlow && (isMaximizedEntry || activeColumnEntries.length === 1);
       let wrapperClassName: string;
       let wrapperStyle: CSSProperties | undefined;
       if (collapsed) {
@@ -1748,7 +1765,7 @@ export function LayoutRoot({
         : isColumnRoot
           ? isMaximizedEntry
             ? true
-            : i === 0
+            : i === leftmostIndex
           : true;
       const childAtWindowLeft = collapsed
         ? false
@@ -1778,7 +1795,7 @@ export function LayoutRoot({
           />
         </div>,
       );
-      if (!entry.parked) prev = entry;
+      if (!hiddenFromFlow) prev = entry;
     });
     body = <>{items}</>;
   } else {
