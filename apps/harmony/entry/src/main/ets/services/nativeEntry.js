@@ -171,6 +171,7 @@ export function installInputs(workspace) {
       const allowed = await notification.isNotificationEnabled();
       if (!current()) return;
       if (!allowed) {
+        stopRotation();
         await this.disablePush(owner, ws.access);
         throw feedbackError('push_permission');
       }
@@ -220,14 +221,21 @@ export function installInputs(workspace) {
       return tasks && chat ? 'push_enabled' : tasks ? 'push_task_only' : 'push_chat_only';
     },
     async disablePush(owner, access) {
-      if (activeWorkspace === workspace && rotation?.owner === owner) stopRotation();
+      const watching = activeWorkspace === workspace && rotation?.owner === owner ? rotation : undefined;
+      const replaced = () => rotation && rotation !== watching && rotation.owner === owner;
       const stored = await readSession(setting(owner));
-      if (!stored) return;
-      const removed = await unbindPush(stored.token, access);
-      let invalidated = false;
-      try { await pushService.deleteToken(); invalidated = true; } catch {}
-      if (stored.token && !removed && !invalidated) throw feedbackError('push_retry');
-      await saveSession(null, setting(owner));
+      let retry = false;
+      if (stored) {
+        if (replaced()) return;
+        const removed = await unbindPush(stored.token, access);
+        if (replaced()) return;
+        try { await pushService.deleteToken(); }
+        catch { retry = !!stored.token && !removed; }
+        if (replaced()) return;
+      }
+      if (watching && rotation === watching && (!retry || pushRegistration(stored) !== 'enabled')) stopRotation();
+      if (retry) throw feedbackError('push_retry');
+      if (stored) await saveSession(null, setting(owner));
     }
   };
 }
