@@ -1456,6 +1456,16 @@ export class AgentIslandService {
     this.clearSilencedRunForSession(sessionId);
     this.sessionHadAttentionAtRunStart.delete(sessionId);
     this.deletePermissionRequestsForSession(sessionId);
+    if (session.backgroundWorkSignal) {
+      session.running = false;
+      session.currentToolUseId = null;
+      session.toolDetailUntil = null;
+      session.detail = '';
+      session.detailSource = null;
+      resumeAgentIslandBackgroundWork(this.state, Date.now());
+      this.publish();
+      return true;
+    }
     removeAgentIslandSession(this.state, sessionId);
     this.publish();
     return true;

@@ -1653,4 +1653,45 @@ describe('shared provider revocation during continuation and background tasks', 
       await fRevoked.session.close();
     }
   });
+
+  it('preserves a settled codex continuation claim across queued status and done boundary events', async () => {
+    const f = remoteSubagentFixture([], 'codex');
+    const observedAtIntermediateDone: Array<{ state: string | null; terminal: ReturnType<typeof f.session.getObservedCurrentTurnTerminal> }> = [];
+    const unsubscribe = f.session.onEvent((event) => {
+      if (event.type === 'done' && event.turnContinuationId === 31) {
+        observedAtIntermediateDone.push({
+          state: f.session.beginTurnContinuationWait(31),
+          terminal: f.session.getObservedCurrentTurnTerminal(),
+        });
+      }
+    });
+    try {
+      expect(await f.session.send('codex continuation burst')).toMatchObject({ accepted: true });
+      const burst = [
+        { t: 'event', event: { type: 'status', source: 'codex', turnContinuationId: 31, data: { status: 'Done', isRunning: false } } },
+        { t: 'event', event: { type: 'done', source: 'codex', turnContinuationId: 31, data: { result: 'intermediate' } } },
+        { t: 'event', event: { type: 'text', source: 'codex', data: { text: 'final answer', final: true } } },
+        { t: 'event', event: { type: 'error', source: 'codex', data: { message: 'continuation failed', isTerminal: true } } },
+      ];
+      f.client.onData(Buffer.from(burst.map((item) => JSON.stringify(item) + '\n').join('')), false);
+
+      await vi.waitFor(() =>
+        expect(f.seen.some((e) => e.type === 'error' && (e.data as { message?: string }).message === 'continuation failed')).toBe(true),
+      );
+      expect(observedAtIntermediateDone).toEqual([
+        { state: 'active', terminal: { kind: 'none' } },
+      ]);
+      expect(f.seen).toContainEqual(
+        expect.objectContaining({
+          type: 'text',
+          data: expect.objectContaining({ text: 'final answer' }),
+        }),
+      );
+      expect(f.session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'error' });
+      expect(f.session.beginTurnContinuationWait(31)).toBeNull();
+    } finally {
+      unsubscribe();
+      await f.session.close();
+    }
+  });
 });

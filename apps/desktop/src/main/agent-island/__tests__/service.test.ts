@@ -12243,4 +12243,28 @@ describe('AgentIslandService.reconcileSessionIdle', () => {
       expect.objectContaining({ sessionId: 'deferred-ready', phase: 'completed', attention: true }),
     ]);
   });
+
+  it('promotes active backgroundWorkSignal to background work during idle reconciliation and clears when it ends', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+    });
+    const meta = { sessionId: 'bg-signal-task', agentKind: 'claude-code' as const };
+    service.handleUserPrompt(meta, 'foreground work');
+    service.setSessionBackgroundWork(meta, true);
+
+    expect(service.reconcileSessionIdle('bg-signal-task')).toBe(true);
+    expect(service.getForegroundTaskActivity()).toMatchObject({ runningCount: 1, unreadCount: 0 });
+    expect(service.getLocalTaskActivitySnapshots().find((row) => row.sessionId === 'bg-signal-task')).toMatchObject({
+      sessionId: 'bg-signal-task',
+      phase: 'running',
+    });
+
+    expect(service.reconcileSessionIdle('bg-signal-task')).toBe(false);
+
+    service.setSessionBackgroundWork(meta, false);
+    expect(service.getForegroundTaskActivity()).toMatchObject({ runningCount: 0, unreadCount: 0 });
+    expect(service.getLocalTaskActivitySnapshots().find((row) => row.sessionId === 'bg-signal-task')).toBeUndefined();
+  });
 });

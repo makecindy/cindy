@@ -393,6 +393,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     settled: boolean;
   };
   const continuationClaims = new Map<number, RemoteContinuationClaim>();
+  const countedBoundaryEvents = new WeakSet<AgentEvent>();
   const continuationCancellationReasons = new Map<number, TurnContinuationCancellationReason>();
   const continuationListeners = new Set<(
     continuationId: number,
@@ -452,6 +453,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     releaseSettledContinuationClaim(claim);
   };
   const queue = new EventQueue((event) => {
+    if (!countedBoundaryEvents.delete(event)) return;
     if (typeof event.turnContinuationId !== 'number') return;
     const claim = continuationClaims.get(event.turnContinuationId);
     if (!claim) return;
@@ -567,7 +569,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     let typed = input;
     const currentTerminal = terminalOwnership.observe(typed);
     const productProgress = startsRemoteProductTurn(typed);
-    const continuationId = typed.type === 'done'
+    const continuationId = (typed.type === 'done' || typed.type === 'status')
       && typed.turnScope !== 'background'
       && typeof typed.turnContinuationId === 'number'
       ? typed.turnContinuationId
@@ -607,9 +609,16 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     if (currentTerminal) activeTurn = false;
     if (currentTerminal && typed.type === 'done') rewindPending = false;
     for (const projected of projection.project(deps.mapEvent ? deps.mapEvent(typed) : typed)) {
-      if (typeof projected.turnContinuationId === 'number') {
+      if (
+        (projected.type === 'done' || projected.type === 'status')
+        && projected.turnScope !== 'background'
+        && typeof projected.turnContinuationId === 'number'
+      ) {
         const claim = continuationClaims.get(projected.turnContinuationId);
-        if (claim) claim.pendingBoundaryEvents += 1;
+        if (claim) {
+          claim.pendingBoundaryEvents += 1;
+          countedBoundaryEvents.add(projected);
+        }
       }
       queue.push(projected);
     }
