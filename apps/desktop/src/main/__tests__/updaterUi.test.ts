@@ -136,6 +136,7 @@ describe('updater failure retry UI', () => {
     ]) {
       const copy = context.retryCopy(locale);
       expect(copy.retry).toBe(label);
+      expect(Object.keys(copy).sort()).toEqual(Object.keys(context.retryCopy('en')).sort());
       expect(Object.values(copy).every((text) => typeof text === 'string' && text.length > 0)).toBe(
         true,
       );
@@ -240,6 +241,21 @@ describe('updater failure retry UI', () => {
     await pending;
     expect(ui.elements.get('error-text')!.textContent).toBe(message);
     expect(ui.elements.get('btn-retry')!.hidden).toBe(false);
+  });
+
+  it.each([
+    ['zh-CN', 'host_not_stopped', true, '可以照常使用'],
+    ['zh-CN', 'host_restart_required', false, '请重启电脑'],
+    ['en-US', 'host_not_stopped', true, 'keep using the current version'],
+    ['en-US', 'host_restart_required', false, 'Restart your computer'],
+  ])('explains in %s what to do after %s', async (language, error, canRetry, advice) => {
+    const ui = createUi(language);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    ui.status({ phase: 'failed', can_retry: canRetry, error });
+    expect(ui.elements.get('error-text')!.textContent).toContain(advice);
+    expect(ui.elements.get('error-details')!.hidden).toBe(true);
+    expect(ui.elements.get('btn-retry')!.hidden).toBe(!canRetry);
+    expect(ui.elements.get('btn-quit')!.hidden).toBe(false);
   });
 
   it('does not restore retry when the latest status no longer permits it', async () => {

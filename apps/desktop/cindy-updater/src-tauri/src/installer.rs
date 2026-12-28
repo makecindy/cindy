@@ -4,10 +4,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use sysinfo::System;
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::args::{CliArgs, ThemeArg};
-use crate::{logger, pid_wait};
+use crate::{host_stop, logger, pid_wait};
 
 #[cfg(test)]
 #[path = "retry_tests.rs"]
@@ -70,6 +70,7 @@ struct AttemptState {
     app_stopped: bool,
     rollback_failed: bool,
     invalid_archive: bool,
+    host_unconfirmed: bool,
     lock_written: bool,
 }
 
@@ -94,8 +95,16 @@ pub(crate) fn retry_args(args: &CliArgs) -> CliArgs {
 
 pub(crate) fn ensure_retry_processes_closed(args: &CliArgs) -> Result<(), String> {
     let mut sys = System::new();
-    let processes = collect_appdir_processes(&mut sys, &args.app_dir, std::process::id());
+    let mut processes = collect_appdir_processes(&mut sys, &args.app_dir, std::process::id());
     ensure_no_other_updater(args, &sys)?;
+    if background_host_running(&args.app_dir) {
+        let host = collect_appdir_processes(
+            &mut sys,
+            &host_stop::host_root(&args.app_dir),
+            std::process::id(),
+        );
+        processes.retain(|process| !host.contains(process));
+    }
     if processes.is_empty() {
         Ok(())
     } else {
@@ -184,7 +193,7 @@ fn finish_failed_attempt(args: &CliArgs, attempt: &AttemptState) -> bool {
     if !attempt.rollback_failed {
         let _ = fs::remove_dir_all(&backup_dir);
     }
-    if !attempt.rollback_failed && !attempt.invalid_archive {
+    if !attempt.rollback_failed && !attempt.invalid_archive && !attempt.host_unconfirmed {
         match prepare_retry_archive(args) {
             Ok(()) if retry_available(&retry_archive(args)) => return true,
             Ok(()) => {}
@@ -255,7 +264,9 @@ fn run_inner<F: FnMut(InstallerEvent)>(
             attempt.app_stopped = false;
             return Err(anyhow::Error::msg(error));
         }
-    } else {
+    }
+    let host_stopped = stop_background_host(args, attempt, emit)?;
+    if !is_retry || host_stopped {
         terminate_appdir_processes(&args.app_dir, emit)?;
     }
 
@@ -717,6 +728,50 @@ fn collect_appdir_processes(sys: &mut System, app_dir: &Path, self_pid: u32) -> 
         .collect()
 }
 
+fn background_host_running(app_dir: &Path) -> bool {
+    let mut sys = System::new();
+    let programs = host_stop::host_program_dir(app_dir);
+    let pids: Vec<_> = collect_appdir_processes(&mut sys, &programs, std::process::id())
+        .into_iter()
+        .map(|(pid, _)| Pid::from_u32(pid))
+        .collect();
+    if pids.is_empty() {
+        return false;
+    }
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&pids),
+        true,
+        ProcessRefreshKind::new().with_cmd(UpdateKind::Always),
+    );
+    pids.iter()
+        .filter_map(|pid| sys.process(*pid))
+        .any(|process| host_stop::is_host_command(process.cmd()))
+}
+
+fn stop_background_host<F: FnMut(InstallerEvent)>(
+    args: &CliArgs,
+    attempt: &mut AttemptState,
+    emit: &mut F,
+) -> anyhow::Result<bool> {
+    host_stop::clear_running_host(
+        args.elevated,
+        || background_host_running(&args.app_dir),
+        || {
+            emit(InstallerEvent::Phase(
+                Phase::Waiting,
+                "waitProcesses".into(),
+            ));
+            let code = host_stop::request_stop(&args.app_dir);
+            logger::info(format!("[host-stop] stop command finished: {code:?}"));
+            code
+        },
+    )
+    .map_err(|code| {
+        attempt.host_unconfirmed = code == host_stop::RESTART_REQUIRED;
+        anyhow::Error::msg(code)
+    })
+}
+
 fn terminate_appdir_processes<F: FnMut(InstallerEvent)>(
     app_dir: &Path,
     emit: &mut F,
@@ -748,6 +803,9 @@ fn terminate_appdir_processes<F: FnMut(InstallerEvent)>(
         return Ok(());
     }
 
+    if background_host_running(app_dir) {
+        anyhow::bail!(host_stop::STILL_IN_USE);
+    }
     emit(InstallerEvent::Phase(
         Phase::Waiting,
         "stopProcesses".into(),

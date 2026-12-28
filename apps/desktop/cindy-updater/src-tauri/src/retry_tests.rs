@@ -7,12 +7,11 @@ struct Fixture {
     args: CliArgs,
 }
 
+static FIXTURE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 impl Fixture {
     fn new() -> Self {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let unique = FIXTURE_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let root =
             std::env::temp_dir().join(format!("cindy-retry-test-{}-{unique}", std::process::id()));
         fs::create_dir(&root).unwrap();
@@ -167,6 +166,65 @@ fn missing_backup_is_not_reported_as_a_successful_rollback() {
         fs::read(moved_backup.join("Cindy.exe")).unwrap(),
         b"old exe"
     );
+}
+
+#[test]
+fn a_background_host_without_a_confirmed_stop_is_neither_killed_nor_replaced() {
+    let fixture = Fixture::new();
+    let programs = host_stop::host_program_dir(&fixture.args.app_dir);
+    fs::create_dir_all(&programs).unwrap();
+    let node = programs.join("node.exe");
+    fs::copy(std::env::current_exe().unwrap(), &node).unwrap();
+    struct Child(std::process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut host = Child(
+        std::process::Command::new(&node)
+            .arg(programs.join("host.mjs"))
+            .args([
+                "--exact",
+                "installer::retry_tests::retry_process_fixture",
+                "--ignored",
+            ])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !background_host_running(&fixture.args.app_dir) {
+        assert!(std::time::Instant::now() < deadline, "host did not appear");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let retry = retry_args(&fixture.args);
+    let mut elevated = retry_args(&fixture.args);
+    elevated.zip = fixture.args.zip.clone();
+    elevated.elevated = true;
+    for (args, code, can_retry) in [
+        (&elevated, host_stop::STILL_IN_USE, true),
+        (&retry, host_stop::RESTART_REQUIRED, false),
+    ] {
+        let mut attempt = AttemptState::default();
+        let error = stop_background_host(args, &mut attempt, &mut |_| {}).unwrap_err();
+        assert_eq!(error.to_string(), code);
+        assert_eq!(!attempt.host_unconfirmed, can_retry);
+        assert_eq!(finish_failed_attempt(args, &attempt), can_retry);
+        assert_eq!(retry.zip.exists(), can_retry);
+    }
+    assert!(ensure_retry_processes_closed(&fixture.args).is_ok());
+    let error = terminate_appdir_processes(&fixture.args.app_dir, &mut |_| {}).unwrap_err();
+    assert_eq!(error.to_string(), host_stop::STILL_IN_USE);
+    assert!(host.0.try_wait().unwrap().is_none(), "the host must survive");
+    fixture.assert_old_app();
+
+    host.0.kill().unwrap();
+    host.0.wait().unwrap();
+    let mut attempt = AttemptState::default();
+    assert!(!stop_background_host(&fixture.args, &mut attempt, &mut |_| {}).unwrap());
 }
 
 #[test]
