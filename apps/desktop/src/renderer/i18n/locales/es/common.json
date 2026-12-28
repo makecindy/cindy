@@ -15501,6 +15501,7 @@
       "hideFailed": "No se pudo ocultar ni mostrar el amigo.",
       "moreActions": "Otras acciones para {{name}}",
       "viewIcons": "Avatares",
+      "viewCompact": "Lista compacta",
       "showCollapsedTeammateAvatars": "Mostrar avatares al contraer",
       "sectionExpand": "Expandir amigos",
       "showLess": "Mostrar menos",
@@ -15626,6 +15627,7 @@
       "keepMine": "Mantener mis cambios",
       "saveFailed": "No guardado",
       "unsavedTitle": "Cambios sin guardar",
+      "draftRestored": "Cambios sin guardar restaurados",
       "unsavedDescription": "Si sales, se descartarán estos cambios en el recuerdo.",
       "discard": "Descartar cambios",
       "continueEditing": "Seguir editando"
@@ -20253,7 +20255,7 @@
       "setAsDefault": "Usar siempre",
       "isolateOnDemand": "Bajo demanda",
       "isolateNow": "De inmediato",
-      "onDemandHint": "Empieza a chatear. Se creará un espacio independiente cuando la tarea necesite el proyecto.",
+      "onDemandHint": "Empieza en modo de solo lectura. Editar, compilar, probar, hacer ciertas consultas o controlar el escritorio puede requerir un espacio de trabajo.",
       "immediateHint": "Se preparará un espacio independiente antes de iniciar la tarea.",
       "slowProjectHint": "Este proyecto tarda en prepararse. Recomendamos crearlo bajo demanda.",
       "globalDefault": "Opción predeterminada global",
@@ -21059,7 +21061,7 @@
       "enablePlugin": "Activar complemento",
       "dismissTitle": "Cerrar aviso de error anterior"
     },
-    "worktreeCheckoutPending": "Extracción pendiente. La rama reservada {{branch}} se creará al extraer el espacio de trabajo de la tarea. Hasta entonces, las llamadas a complementos y el acceso externo son limitados. La ausencia de una herramienta en este estado no permite diagnosticar la instalación, la autorización ni el estado de la puerta de enlace.",
+    "worktreeCheckoutPending": "El espacio {{workspace}} está pendiente de extracción. La rama {{branch}} se creará al extraerlo. La instantánea de solo lectura limita las llamadas a complementos y el acceso externo e impide controlar el escritorio. Pide a Cindy que extraiga el espacio y continúe aquí. La ausencia de herramientas no indica si el complemento está instalado o autorizado ni si la puerta de enlace funciona.",
     "worktreeRestoreBanner": {
       "text": "Se eliminó el worktree «{{name}}» de esta tarea (falta el directorio).",
       "textAutoRestoreFailed": "No se pudo restaurar automáticamente el worktree «{{name}}» al enviar el mensaje: {{message}}.",
