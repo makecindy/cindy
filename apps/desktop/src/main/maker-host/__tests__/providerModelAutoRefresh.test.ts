@@ -116,6 +116,30 @@ describe('provider model auto-refresh coordinator', () => {
     expect(refreshCustomProvider).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps the custom target kind for forced follow-up refreshes', async () => {
+    const first = deferred();
+    const refreshCustomProvider = vi.fn(async () => true)
+      .mockImplementationOnce(() => first.promise.then(() => true));
+    const refreshStandaloneCodex = vi.fn(async () => true);
+    const coordinator = createProviderModelRefreshCoordinator({
+      listProviders: async () => [
+        { ...view('magpie', true, 'user'), auth: { method: 'apiKey' }, agents: ['codex'] },
+      ],
+      refreshProvider: vi.fn(),
+      refreshStandaloneCodex,
+      refreshCustomProvider,
+      now: () => 1_000,
+      log: { debug: vi.fn(), warn: vi.fn() },
+    });
+    const running = coordinator.requestAutoRefresh('model-selector-open');
+    await vi.waitFor(() => expect(refreshCustomProvider).toHaveBeenCalledTimes(1));
+    const forced = coordinator.requestAutoRefresh('startup');
+    first.resolve();
+    await Promise.all([running, forced]);
+    expect(refreshCustomProvider).toHaveBeenCalledTimes(2);
+    expect(refreshStandaloneCodex).not.toHaveBeenCalled();
+  });
+
   it('skips custom provider refresh when the caller targets specific builtin providers', async () => {
     const refreshCustomProvider = vi.fn(async () => true);
     const refreshProvider = vi.fn(async () => undefined);

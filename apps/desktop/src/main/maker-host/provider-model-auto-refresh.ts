@@ -325,7 +325,7 @@ export function createProviderModelRefreshCoordinator(
       if (!force || existing.forced) {
         return existing.promise.catch(error => {
           if (!existing.retired() || (providerGenerations.get(providerId) ?? 0) !== providerGeneration) throw error;
-          return refresh(providerId, force, false, retryFailed || existing.retryFailed, execution);
+          return refresh(providerId, force, false, retryFailed || existing.retryFailed, execution, undefined, kind);
         });
       }
       const pendingFollowUp = forcedFollowUp.get(providerId);
@@ -334,7 +334,7 @@ export function createProviderModelRefreshCoordinator(
         .catch(() => undefined)
         .then(() => {
           assertCurrent();
-          return refresh(providerId, true, true, false, execution, observe);
+          return refresh(providerId, true, true, false, execution, observe, kind);
         })
         .finally(() => {
           if (forcedFollowUp.get(providerId) === followUp) forcedFollowUp.delete(providerId);

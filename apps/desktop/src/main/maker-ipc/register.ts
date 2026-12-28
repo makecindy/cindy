@@ -1846,6 +1846,7 @@ import {
   setAccountUsageProviderReader,
 } from '../maker-host/provider-account-usage.js';
 import { fetchProviderModels, fetchSavedOAuthProviderModels } from '../maker-host/provider-model-fetch.js';
+import { probeGlmFlash } from '../voice-conversation/glmFlashProbe.js';
 import { detectProviderDeployment } from '../maker-host/provider-detection.js';
 import {
   beginProviderRouteMutation,
@@ -10015,6 +10016,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       fetchProviderModels,
       readCustomProviderKey,
       readCustomProviderHeaders,
+      probeGlmFlash,
       refreshCatalog: async () => {
         await refreshCustomProvidersIntoCatalog();
         broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {});

@@ -60,6 +60,63 @@ describe('syncCustomProviderModelDiscovery', () => {
     expect(next?.runtimes.codex?.models.find((model) => model.id === 'gone')?.missingUpstream).toBeUndefined();
   });
 
+  it('does not mark GLM Flash missing when the realtime probe result is unknown', () => {
+    const flash = {
+      id: 'glm-realtime-flash',
+      name: 'GLM Flash',
+      listedUpstream: true,
+      discoveredMetadata: {
+        mode: 'realtime' as const,
+        modalities: { input: ['text', 'audio'], output: ['audio'] },
+      },
+    } as ProviderRuntimeModelConfig;
+    const existing: CustomProviderConfig = {
+      id: 'glm',
+      name: 'GLM',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+          catalogPresetId: 'zhipu-glm-cn',
+          models: [flash],
+        },
+      },
+    };
+    const next = syncCustomProviderModelDiscovery(existing, new Map<AgentKind, { models: DiscoveredModel[]; complete?: boolean; glmFlashProbe?: 'unavailable' | 'unknown' }>([
+      ['codex', { models: discovered(['glm-5']), complete: true, glmFlashProbe: 'unknown' }],
+    ]));
+    const flashNext = next?.runtimes.codex?.models.find((model) => model.id === 'glm-realtime-flash');
+    expect(flashNext).toBeDefined();
+    expect(flashNext?.missingUpstream).toBeUndefined();
+  });
+
+  it('clears GLM Flash realtime metadata when the probe reports unavailable', () => {
+    const flash = {
+      id: 'glm-realtime-flash',
+      name: 'GLM Flash',
+      listedUpstream: true,
+      discoveredMetadata: {
+        mode: 'realtime' as const,
+        modalities: { input: ['text', 'audio'], output: ['audio'] },
+      },
+    } as ProviderRuntimeModelConfig;
+    const existing: CustomProviderConfig = {
+      id: 'glm',
+      name: 'GLM',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+          catalogPresetId: 'zhipu-glm-cn',
+          models: [flash],
+        },
+      },
+    };
+    const next = syncCustomProviderModelDiscovery(existing, new Map<AgentKind, { models: DiscoveredModel[]; complete?: boolean; glmFlashProbe?: 'unavailable' | 'unknown' }>([
+      ['codex', { models: discovered(['glm-5']), complete: true, glmFlashProbe: 'unavailable' }],
+    ]));
+    const flashNext = next?.runtimes.codex?.models.find((model) => model.id === 'glm-realtime-flash');
+    expect(flashNext?.discoveredMetadata?.modalities).toBeUndefined();
+  });
+
   it('returns null when the discovered catalog matches the stored models', () => {
     const discovery = new Map<AgentKind, { models: DiscoveredModel[]; complete?: boolean }>([
       ['codex', { models: discovered(['kept']), complete: true }],
@@ -143,6 +200,74 @@ describe('createCustomProviderModelAutoRefresh', () => {
       if (!current) throw new Error('owner changed');
     })).rejects.toThrow('owner changed');
     expect(deps.updateCustomProviderIfUnchanged).not.toHaveBeenCalled();
+  });
+
+  it('forwards the saved catalog preset and GLM realtime probe into discovery', async () => {
+    const flash = {
+      id: 'glm-realtime-flash',
+      name: 'GLM Flash',
+      listedUpstream: true,
+      discoveredMetadata: {
+        mode: 'realtime' as const,
+        modalities: { input: ['text', 'audio'], output: ['audio'] },
+      },
+    } as ProviderRuntimeModelConfig;
+    const initial: CustomProviderConfig = {
+      id: 'glm',
+      name: 'GLM',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+          catalogPresetId: 'zhipu-glm-cn',
+          models: [flash],
+        },
+      },
+    };
+    const probe = vi.fn(async () => 'unknown' as const);
+    let saved: CustomProviderConfig | null = null;
+    const { deps, refresh } = setup({
+      getCustomProvider: vi.fn(async () => initial),
+      probeGlmFlash: probe,
+      updateCustomProviderIfUnchanged: async (...args: [string, CustomProviderConfig, CustomProviderConfig]) => {
+        saved = args[2];
+        return true;
+      },
+      fetchProviderModels: vi.fn(async () => ({
+        ok: true,
+        models: discovered(['glm-5']),
+        complete: true,
+        glmFlashProbe: 'unknown' as const,
+      })),
+    });
+    await expect(refresh('glm', () => undefined)).resolves.toBe(true);
+    expect(deps.fetchProviderModels).toHaveBeenCalledWith(expect.objectContaining({
+      catalogPresetId: 'zhipu-glm-cn',
+      probeGlmFlash: expect.any(Function),
+    }));
+    const next = saved as CustomProviderConfig | null;
+    expect(next?.runtimes.codex?.models.find((model) => model.id === 'glm-realtime-flash')?.missingUpstream).toBeUndefined();
+  });
+
+  it('forwards the saved catalog preset into discovery', async () => {
+    const initial: CustomProviderConfig = {
+      id: 'sub2api',
+      name: 'Sub2API',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://gateway.example/v1',
+          catalogPresetId: 'sub2api',
+          models: [],
+        },
+      },
+    };
+    const { deps, refresh } = setup({
+      getCustomProvider: vi.fn(async () => initial),
+      fetchProviderModels: vi.fn(async () => ({ ok: true, models: discovered(['new-model']), complete: true })),
+    });
+    await expect(refresh('sub2api', () => undefined)).resolves.toBe(true);
+    expect(deps.fetchProviderModels).toHaveBeenCalledWith(expect.objectContaining({
+      catalogPresetId: 'sub2api',
+    }));
   });
 
   it('skips OAuth and managed local providers', async () => {

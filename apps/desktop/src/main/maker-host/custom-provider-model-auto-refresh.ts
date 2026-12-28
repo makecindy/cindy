@@ -8,8 +8,16 @@ import {
   type ProviderRuntimeModelConfig,
 } from '@cindy/model-providers';
 
+import {
+  clearGlmFlashDiscovery,
+  GLM_REALTIME_FLASH,
+  isGlmApiBase,
+  isGlmPresetRoute,
+} from '../../shared/glmRealtimeDiscovery.js';
 import { isManagedLocalProviderId } from '../../shared/localModelRuntime.js';
 import type { Logger } from '../logger.js';
+import { realtimeHeaders } from '../voice-conversation/realtimeProtocol.js';
+import type { GlmFlashAccess } from '../voice-conversation/glmFlashProbe.js';
 import { bindModelSourceSnapshot } from './model-source-snapshots.js';
 import type {
   ProviderModelsFetchResult,
@@ -28,6 +36,7 @@ function withoutMissingUpstream(model: ProviderRuntimeModelConfig): ProviderRunt
 export interface CustomProviderAgentDiscovery {
   models: DiscoveredModel[];
   complete?: boolean;
+  glmFlashProbe?: Exclude<GlmFlashAccess, 'available'>;
 }
 
 export function syncCustomProviderModelDiscovery(
@@ -42,26 +51,33 @@ export function syncCustomProviderModelDiscovery(
     if (!runtime || !discovery) continue;
     const catalog = openRouterDiscoveryCatalogUrl(runtime.baseUrl, config.auth?.oauth?.modelsDiscoveryUrl);
     const listed = new Set(discovery.models.map((model) => model.id));
-    const merged: ProviderRuntimeModelConfig[] = mergeDiscoveredRuntimeModels(runtime.models, discovery.models, false, !!catalog)
+    const baseModels = discovery.glmFlashProbe === 'unavailable'
+      ? runtime.models.map(clearGlmFlashDiscovery)
+      : runtime.models;
+    const merged: ProviderRuntimeModelConfig[] = mergeDiscoveredRuntimeModels(baseModels, discovery.models, false, !!catalog)
       .map((model): ProviderRuntimeModelConfig => {
         if (!listed.has(model.id)) return model;
         const rest = withoutMissingUpstream(model);
         return !rest.nameExplicit && !rest.route ? { ...rest, listedUpstream: true as const } : rest;
       });
-    const nextModels = discovery.complete === true
-      ? merged.map((model): ProviderRuntimeModelConfig => {
+    let nextModels = merged;
+    if (discovery.complete === true) {
+      const absentCandidates = discovery.glmFlashProbe === 'unknown'
+        ? merged.filter((model) => model.id !== GLM_REALTIME_FLASH)
+        : merged;
+      const absent = new Set(absentCandidates
+        .filter((model) =>
+          model.listedUpstream === true &&
+          !model.nameExplicit &&
+          !model.route &&
+          !listed.has(model.id))
+        .map((model) => model.id));
+      nextModels = merged.map((model): ProviderRuntimeModelConfig => {
         const rest = withoutMissingUpstream(model);
-        if (
-          rest.listedUpstream === true &&
-          !rest.nameExplicit &&
-          !rest.route &&
-          !listed.has(rest.id)
-        ) {
-          return { ...rest, missingUpstream: true as const };
-        }
+        if (absent.has(rest.id)) return { ...rest, missingUpstream: true as const };
         return rest;
-      })
-      : merged;
+      });
+    }
     if (JSON.stringify(nextModels) === JSON.stringify(runtime.models)) continue;
     runtimes[agent] = { ...runtime, models: nextModels };
     changed = true;
@@ -79,6 +95,7 @@ export interface CustomProviderModelRefreshDeps {
   fetchProviderModels(spec: ProviderModelsFetchSpec): Promise<ProviderModelsFetchResult>;
   readCustomProviderKey(providerId: string, agent: AgentKind): string | null;
   readCustomProviderHeaders?(providerId: string, agent: AgentKind): Record<string, string> | null;
+  probeGlmFlash?(headers: Record<string, string>, current: () => boolean): Promise<GlmFlashAccess>;
   refreshCatalog(): Promise<unknown>;
   log?: Pick<Logger, 'warn'>;
 }
@@ -115,14 +132,27 @@ export function createCustomProviderModelAutoRefresh(
       assertCurrent();
       const apiKey = authMethod === 'apiKey' ? deps.readCustomProviderKey(storageProviderId, agent) : null;
       const headers = deps.readCustomProviderHeaders?.(storageProviderId, agent) ?? undefined;
+      const catalogPresetId = runtime.catalogPresetId;
+      const isGlmRoute = authMethod === 'apiKey' && !!apiKey?.trim() &&
+        (isGlmApiBase(runtime.baseUrl) || isGlmPresetRoute(runtime.baseUrl, catalogPresetId));
+      const probeGlmFlash = isGlmRoute
+        ? () => deps.probeGlmFlash
+          ? deps.probeGlmFlash(
+            realtimeHeaders(apiKey!.trim(), catalogPresetId === 'zhipu-glm-cn' ? undefined : headers),
+            isCurrent,
+          )
+          : Promise.resolve('unknown' as const)
+        : undefined;
       const result = await deps.fetchProviderModels({
         agent,
         baseUrl: runtime.baseUrl,
         authMethod,
         ...(runtime.wireProtocol ? { wireProtocol: runtime.wireProtocol } : {}),
+        ...(catalogPresetId ? { catalogPresetId } : {}),
         modelsUrl: runtime.modelsUrl ?? null,
         apiKey,
         headers,
+        ...(probeGlmFlash ? { probeGlmFlash } : {}),
         savedProviderId: storageProviderId,
         isCurrent,
       });
@@ -137,7 +167,11 @@ export function createCustomProviderModelAutoRefresh(
       }
       succeeded += 1;
       bindModelSourceSnapshot(result.models, storageProviderId, isCurrent);
-      discovered.set(agent, { models: result.models, complete: result.complete });
+      discovered.set(agent, {
+        models: result.models,
+        complete: result.complete,
+        ...(result.glmFlashProbe ? { glmFlashProbe: result.glmFlashProbe } : {}),
+      });
     }
     if (attempted === 0) return true;
     if (succeeded === 0) return false;
