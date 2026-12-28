@@ -34,6 +34,7 @@ import {
   resolveRemoteBotDmThreadSession,
   useRemoteBotDmThreadProfile,
 } from '@/features/bots/remoteBotDmThreads';
+import { isTabPinned } from '../../tabPins';
 import { closeTab } from '../../store';
 import type { TabKindBodyProps } from '../../types';
 
@@ -42,6 +43,12 @@ const DM_TOPIC_TITLE_LIMIT = 60;
 function dmEnsureTitle(text: string | undefined): string {
   const line = text?.replace(/\s+/g, ' ').trim() ?? '';
   return line.length > DM_TOPIC_TITLE_LIMIT ? `${line.slice(0, DM_TOPIC_TITLE_LIMIT - 1)}…` : line;
+}
+
+function useCloseDmThreadTab(sessionId: string, tabId: string) {
+  return useCallback(() => {
+    if (!isTabPinned(sessionId, tabId)) void closeTab(sessionId, tabId).catch(() => undefined);
+  }, [sessionId, tabId]);
 }
 
 export function DmThreadTabBody(props: TabKindBodyProps<DmThreadTabState>) {
@@ -198,9 +205,7 @@ function RemoteDmThreadTabBody({
     };
   }, [capability, ensureThread, ownerKey, state.threadSessionId, visible]);
 
-  const handleClose = useCallback(() => {
-    void closeTab(ctx.sessionId, ctx.tabId).catch(() => undefined);
-  }, [ctx.sessionId, ctx.tabId]);
+  const handleClose = useCloseDmThreadTab(ctx.sessionId, ctx.tabId);
 
   if (!bot || !rootSessionId || !state.rootClientId) {
     return (
@@ -394,9 +399,7 @@ function LocalDmThreadTabBody({
     };
   }, [ensureThread, ownerKey, state.threadSessionId]);
 
-  const handleClose = useCallback(() => {
-    void closeTab(ctx.sessionId, ctx.tabId).catch(() => undefined);
-  }, [ctx.sessionId, ctx.tabId]);
+  const handleClose = useCloseDmThreadTab(ctx.sessionId, ctx.tabId);
 
   if (!bot || !rootSessionId || !state.rootClientId) {
     return (
