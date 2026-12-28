@@ -212,6 +212,7 @@ async function setupFixture(t: TestContext, opts: {
       return { ok: true, status: 'applied' } as never;
     },
     readPendingSwitch: () => undefined,
+    async applyPendingSwitch() {},
     readRuntimeProfiles: async () => null,
   };
 
@@ -837,7 +838,7 @@ test('G3 a hidden background task runs on the real queue while every other way i
     VALUES ('desktop-hidden', 'cc', 'Desktop Hidden', 'claude-sonnet-4-6', 'medium', 0, 'ask', 0, 'xd', 'desktop', 'active', 1000, 1000, 1000)
   `).run();
   assert.deepEqual(await queue.enqueueInput('desktop-hidden', 'plugin-task:forged', 'x', 'query-full', async () => {}, {
-    ...refuseAcceptance, files: [], contextFiles: [],
+    ...refuseAcceptance, files: [], contextFiles: [], fromGuest: false,
   }), { ok: false, message: 'Session does not exist' });
   assert.equal(written(), before);
   assert.equal(live()?.running, true);
