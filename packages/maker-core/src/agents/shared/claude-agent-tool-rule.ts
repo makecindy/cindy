@@ -9,11 +9,7 @@ const RULE_FIELDS = ['name', 'tools', 'disallowedTools', 'disallowed-tools'] as 
 const TOOL_ENTRY = /^(?:\*|[A-Za-z_][\w.*:-]*)(?:\([\s\S]*\))?$/;
 const SCOPE_MAY_END = /\)[\s,]/;
 const SCOPE_START = /[\s,]["']?[A-Za-z_][\w.*:-]*\(/;
-const PLAIN_TEXT = '[^"\'\\\\#`<()]|"[^"\\\\]*"|\'[^\'\\\\]*\'';
-const PLAIN_ENTRY = new RegExp(
-  `[\\s,]*["']?((?:\\*|[A-Za-z_][\\w.*:-]*)(?:\\((?:${PLAIN_TEXT}|\\((?:${PLAIN_TEXT})*\\))*\\))?)["']?(?=[\\s,]|$)`,
-  'y',
-);
+const PLAIN_SCOPES = /\([\w .*:/@=,+~-]*\)/g;
 const UNREADABLE = {};
 
 type HeaderFields = Partial<Record<(typeof RULE_FIELDS)[number], unknown>>;
@@ -96,27 +92,12 @@ function splitOutsideScopes(text: string, scopes: 'nested' | 'shortest'): ToolEn
   return depth === 0 ? validateEntries(parts) : { ...validateEntries(parts.slice(0, -1)), readable: false };
 }
 
-function plainEntries(value: string): string[] | null {
-  const text = value.replace(/[\s,]+$/, '');
-  const entries: string[] = [];
-  PLAIN_ENTRY.lastIndex = 0;
-  while (PLAIN_ENTRY.lastIndex < text.length) {
-    const match = PLAIN_ENTRY.exec(text);
-    if (!match) return null;
-    entries.push(match[1]!);
-  }
-  return entries;
-}
-
 function allowedEntries(value: string): ToolEntries {
-  const plain = plainEntries(value);
-  if (plain) return { entries: plain, readable: true };
-  const start = /[^\s,(]*\(/.exec(value)?.index ?? value.length;
-  const before = splitOutsideScopes(value.slice(0, start), 'nested');
-  const rest = validateEntries([value.slice(start)]);
-  const nested = splitOutsideScopes(value, 'nested');
-  const entries = [...before.entries, ...rest.entries];
-  return { entries, readable: nested.readable && nested.entries.length === entries.length };
+  const scoped = splitOutsideScopes(value, 'nested');
+  if (scoped.readable && !/[()]/.test(value.replace(PLAIN_SCOPES, ''))) return scoped;
+  const [, before = '', rest = ''] = /^([^(]*[\s,])?([\s\S]*)$/.exec(value) ?? [];
+  const { entries } = validateEntries([...before.split(/[\s,]/), rest]);
+  return { entries, readable: scoped.readable && scoped.entries.length === entries.length };
 }
 
 function mayHoldAnotherScope(entry: string): boolean {
