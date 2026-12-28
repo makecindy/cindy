@@ -23,6 +23,8 @@ export interface HostWorktreeWritePorts extends HostTaskWriteAdmissionDeps {
   hasLiveSession(sessionId: string): boolean;
   publishProgress?(payload: { sessionId: string; progress: WorktreeProvisioningProgress; document: string },
     owner: HostIpcHandlerContext['owner']): void;
+  isWorktreePathBusy?(sessionId: string, worktreePath: string): boolean | Promise<boolean>;
+  publishWorktreeChanged?(sessionId: string, owner: HostIpcHandlerContext['owner']): void;
 }
 
 const discardResult = { result: { discarded: 'required', branchDeleted: 'optional' } } as const;
@@ -44,6 +46,7 @@ function sanitizeCreatedWorktreeMeta(meta: WorktreeMeta): HostCreatedWorktreeMet
     activatingBranch: _activatingBranch,
     longPathRecovery: _longPathRecovery,
     checkoutTimeoutRecovery: _checkoutTimeoutRecovery,
+    baseStale: _baseStale,
     ...wire
   } = meta;
   return wire;

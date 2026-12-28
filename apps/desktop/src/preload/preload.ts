@@ -1221,14 +1221,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     status: (requestId: string) => ipcRenderer.invoke('companion-packages:status', requestId),
   } satisfies import('../shared/botMarket').BotMarketApi,
   companionImport: {
-    sources: () => ipcRenderer.invoke('companion-import', 'sources'),
-    preview: (sourceId: string) => ipcRenderer.invoke('companion-import', 'preview', sourceId),
-    start: (selection: CompanionImportSelection) => ipcRenderer.invoke('companion-import', 'start', selection),
-    status: (requestId: string) => ipcRenderer.invoke('companion-import', 'status', requestId),
-    grokBotGuide: () => ipcRenderer.invoke('companion-import', 'grok-bot-guide'),
-    openGrokBotApp: () => ipcRenderer.invoke('companion-import', 'open-grok-bot'),
-    pickGrokBotExportFile: () => ipcRenderer.invoke('companion-import', 'pick-grok-bot-file'),
-    importGrokBotExportText: (text: string) => ipcRenderer.invoke('companion-import', 'import-grok-bot-text', text),
+    sources: () => ipcRenderer.invoke('companion-import:sources'),
+    preview: (sourceId: string) => ipcRenderer.invoke('companion-import:preview', sourceId),
+    start: (selection: CompanionImportSelection) => ipcRenderer.invoke('companion-import:start', selection),
+    status: (requestId: string) => ipcRenderer.invoke('companion-import:status', requestId),
+    grokBotGuide: () => ipcRenderer.invoke('companion-import:grok-bot-guide'),
+    openGrokBotApp: () => ipcRenderer.invoke('companion-import:open-grok-bot'),
+    pickGrokBotExportFile: () => ipcRenderer.invoke('companion-import:pick-grok-bot-file'),
+    importGrokBotExportText: (text: string) => ipcRenderer.invoke('companion-import:import-grok-bot-text', text),
   } satisfies CompanionImportApi,
   platform: process.platform,
   accessibilitySupport: createAccessibilitySupportBridge(),
@@ -5789,6 +5789,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     baseRepo: string;
   }): Promise<import('../shared/worktreeSparseProfile').ListSparseProfilesResp> =>
     ipcRenderer.invoke('worktree:list-sparse-profiles', req),
+  worktreeBaseStatus: (
+    sessionId: string,
+  ): Promise<import('../shared/worktreeBaseRefresh').WorktreeBaseStatus> =>
+    ipcRenderer.invoke('worktree:base-status', sessionId),
+  worktreeRefreshBase: (
+    sessionId: string,
+  ): Promise<import('../shared/worktreeBaseRefresh').WorktreeBaseRefreshResult> =>
+    ipcRenderer.invoke('worktree:refresh-base', sessionId),
   worktreeRemovalPreview: (sessionId: string): Promise<import('../shared/worktreeRecycle').WorktreeRemovalPreview> =>
     ipcRenderer.invoke('worktree:removal-preview', sessionId),
   worktreeRestoreStatus: (sessionId: string): Promise<unknown> =>

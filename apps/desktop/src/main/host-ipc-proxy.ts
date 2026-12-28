@@ -21,6 +21,7 @@ import { invokeCardActionWithMailPicker } from './host-window-adapters/cardMailA
 import { invokeSessionShareImport, isSessionShareWindowChannel } from './session-share/sessionShareWindowCore.js';
 import { withAtResourceRequest } from './maker-ipc/atResourceRequests.js';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
+import { marketUpdateCandidates, type PendingUpdate } from './plugin-market/pendingUpdateCore.js';
 import { MODEL_PAGE, CANCEL_MODEL_PAGE, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_SEQUENCE_HEADER,
   isModelPageChannel, type ModelPageConnection } from '../shared/officialModelPaging.js';
 import { isProfileReleaseFailure } from '../shared/ipc-errors.js';
@@ -64,7 +65,7 @@ import {
 } from '@cindy/maker-shared/host-ipc-registry';
 
 import { isDataOwnerPushStamp } from '../shared/dataOwnerPush.js';
-import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
+import { createIpcError, isIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 import { verifyHostAttachmentRelease, type CutoverReleaseIdentity } from './hostReleaseIdentityCore.js';
 import { CONTRIBUTION_EXECUTION_CHANNELS, type ContributionHandoffCall, type ContributionHandoffClient } from './plugin-contributions/contributionHandoffClientCore.js';
 
@@ -165,15 +166,13 @@ const unsupported = (entry: HostIpcEntry) => createIpcError(
   'UNSUPPORTED_CAPABILITY', `Capability ${entry.channel} is not supported in host client mode`,
 );
 
-const PLUGIN_APPROVAL_PATHS = new Set([
-  hostIpcPath('ghosts:github-release'),
-  hostIpcPath('ghosts:install'),
-  hostIpcPath('ghosts:install-github-release'),
-  hostIpcPath('ghosts:update'),
-  hostIpcPath('ghosts:request-task-approval'),
-  hostIpcPath('ghosts:request-ui-approval'),
-  hostIpcPath('plugin-ui:actions'),
-]);
+const FETCH_DEFAULT_TIMEOUT_MS = 300_000;
+
+function isHttpTimeout(error: unknown): boolean {
+  const failure = error as { code?: unknown; cause?: { code?: unknown } } | null;
+  const code = failure?.cause?.code ?? failure?.code;
+  return code === 'UND_ERR_HEADERS_TIMEOUT' || code === 'UND_ERR_BODY_TIMEOUT';
+}
 
 const SCHEDULE_V2_CHANNELS = new Set([
   'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
@@ -271,7 +270,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         body: payload,
       };
       const url = deps.baseUrl + path;
-      const response = (options.timeoutMs === null || PLUGIN_APPROVAL_PATHS.has(path)) && !deps.fetch
+      const response = (options.timeoutMs === null || options.timeoutMs >= FETCH_DEFAULT_TIMEOUT_MS) && !deps.fetch
         ? await requestHttp(url, {
             ...init, method: 'POST', headersTimeout: options.timeoutMs ?? 0, bodyTimeout: options.timeoutMs ?? 0,
           })
@@ -288,7 +287,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
         document.signal.throwIfAborted();
       }
-      if (controller.signal.aborted) {
+      if (controller.signal.aborted || isHttpTimeout(error)) {
         if (options.acceptedWork) {
           throw createIpcError('RESULT_UNKNOWN', 'The Host took the request; its answer never arrived');
         }
@@ -1078,6 +1077,25 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       caller?.signal.throwIfAborted();
       try {
         const result = interpret(entry, reply, instance, acceptedWork);
+        if (entry.channel.startsWith('plugin-market:')) {
+          const items = marketUpdateCandidates(entry.channel, result);
+          const pending = findHostIpcEntry('plugin-market:pending-updates')!;
+          if (items.length && offered.get(pending.channel) === hostIpcFingerprint(pending) && !mismatched.has(pending.channel)) {
+            const updates = await attempt(pending, [], owner, caller, instance, isCurrent).catch(error => {
+              if (!isIpcError(error) || !['UNSUPPORTED_CAPABILITY', 'CONNECTION_TIMEOUT', 'INTERNAL'].includes(error.code)) throw error;
+              caller?.signal.throwIfAborted();
+              if (stream?.signal.aborted || deps.modelConnection?.() !== stream || instance !== instanceId ||
+                  deps.isOwnerBoundaryPending?.() || !matchesHostIpcOwnerStamp(owner, deps.readOwner())) throw error;
+              return [];
+            });
+            if (!checkHostIpcValue(pending.result, updates)) {
+              for (const item of items) {
+                const update = (updates as PendingUpdate[]).find(row => row.pluginId === item.pluginId && row.releaseId === item.releaseId);
+                if (update) item.pendingUpdateVersion = update.version;
+              }
+            }
+          }
+        }
         return entry.channel === 'maker:provider:models-fetch' ? legacyProviderCatalogResult(wireArgs[0], result) : result;
       } catch (error) {
         if (handoff) await handoff.client.recover(error, handoff.call);

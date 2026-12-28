@@ -58,6 +58,7 @@ import {
   subscribeProvisionalDraftTaskId,
 } from './lib/provisionalDraftTaskId';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
+import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
 import { parseSessionPluginEngineDisplay, parseSessionRemoteModelDisplay } from '@cindy/maker-shared';
 import {
   GOOGLE_GEMINI_MARK_DATA_URL,
@@ -86,7 +87,9 @@ import {
   isSamePluginEngineChoice,
   pluginEngineModelName,
   remotePluginEngineChoices,
+  resolvePluginEngineFastMode,
   resolvePluginEngineSessionSwitchEffort,
+  resolvePluginEngineSessionSwitchFastMode,
   type PluginEngineChoice,
   type PluginEngineSelection,
   type PluginEngineSource,
@@ -292,6 +295,7 @@ import { refreshPendingAlerts, useInterruptedAskClientId } from '@/hooks/usePend
 import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWaitBanner';
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
 import { SessionRecapCard } from '@/components/chat/SessionRecapCard';
+import { WorktreeBaseStaleBanner } from '@/components/chat/WorktreeBaseStaleBanner';
 import { WorktreeCheckoutNotice } from '@/components/chat/WorktreeCheckoutNotice';
 import { WorktreeDependenciesBanner } from '@/components/chat/WorktreeDependenciesBanner';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
@@ -701,6 +705,7 @@ function parseOrcaWorkersRevealState(state: unknown): OrcaWorkersRevealState | n
 
 interface PluginEngineSwitchOptions {
   alreadyLocked?: boolean;
+  fastMode?: boolean | 'ultrafast';
   onFailure?: (reason: string) => void;
 }
 
@@ -2899,6 +2904,10 @@ function CCAgentSessionContent({
   );
   const boundAcpQuota = error && errorPersistId && errorTailMsg?.clientId === errorPersistId
     && errorTailMsg.errorReason === 'acp-usage-limit' ? errorTailMsg : null;
+  const liveRecoveryStop = error && errorPersistId
+    ? errorTailMsg?.clientId === errorPersistId ? errorTailMsg.modelGroupRecoveryStop
+      : liveErrorPersistedRow?.clientId === errorPersistId ? liveErrorPersistedRow.modelGroupRecoveryStop : undefined
+    : undefined;
   const liveErrorReason = errorReason ?? boundAcpQuota?.errorReason ?? null;
   const liveErrorSourceProviderId = liveErrorReason === 'acp-usage-limit'
     ? errorSourceProviderId ?? boundAcpQuota?.errorProviderId ?? null : legacyLiveErrorSourceProviderId;
@@ -3120,6 +3129,7 @@ function CCAgentSessionContent({
           modelId: offer.model,
           ...(offer.agentDeviceId ? { deviceId: offer.agentDeviceId } : {}),
           ...(isPluginEngineEffort(offer.effort) ? { effort: offer.effort } : {}),
+          ...(offer.fastMode !== undefined ? { fastMode: offer.fastMode } : {}),
         }, { alreadyLocked: true });
       } else {
         const pick = sessionModelPickRef.current;
@@ -3340,6 +3350,7 @@ function CCAgentSessionContent({
           modelId: result.route.model,
           ...(result.route.agentDeviceId ? { deviceId: result.route.agentDeviceId } : {}),
           ...(isPluginEngineEffort(result.route.effort) ? { effort: result.route.effort } : {}),
+          ...(result.route.fastMode !== undefined ? { fastMode: result.route.fastMode } : {}),
         }, {
           alreadyLocked: true,
           onFailure: reason => { failureReason = reason; },
@@ -4220,7 +4231,7 @@ function CCAgentSessionContent({
           expectedRevision,
           {
             effort: (effort || null) as Effort | null,
-            fastMode: false,
+            fastMode: options?.fastMode ?? resolvePluginEngineFastMode(pluginEngine, modelId, session.fastMode),
             ...(options?.taskChoice ? { taskChoice: true as const } : {}),
           },
         );
@@ -4241,8 +4252,28 @@ function CCAgentSessionContent({
         finish?.();
       }
     },
-    [sessionId, session?.providerId, pluginEngineOnTaskComputer, readOnly, remoteWritesBlocked,
+    [sessionId, session?.providerId, session?.fastMode, pluginEngine, pluginEngineOnTaskComputer, readOnly, remoteWritesBlocked,
       pluginEngineDeviceId, refreshServerSession, noteSafetyRefusalModelSwitched, t],
+  );
+  const handlePluginEngineSpeedSelect = useCallback(
+    async (nextFastMode: FastMode): Promise<boolean> => {
+      if (!sessionId || !pluginEngineOnTaskComputer || readOnly || remoteWritesBlocked) return false;
+      if (hasPendingAgentSendDispatch(sessionId) || hasPendingAgentSwitchOperation(sessionId)) return false;
+      const finish = beginAgentSwitchOperation(sessionId);
+      try {
+        const api = pluginEngineDeviceId ? makerApiForDevice(pluginEngineDeviceId) : makerApiFor(sessionId);
+        await api.setFastMode(sessionId, nextFastMode);
+        if (!pluginEngineDeviceId) void refreshServerSession();
+        return true;
+      } catch (err) {
+        log.warn('plugin engine set-speed failed', err);
+        toast.error(modelSwitchErrorText(err, t, 'newChat.pluginEngines.speedChangeFailed'));
+        return false;
+      } finally {
+        finish();
+      }
+    },
+    [sessionId, pluginEngineOnTaskComputer, readOnly, remoteWritesBlocked, pluginEngineDeviceId, refreshServerSession, t],
   );
   const handlePluginEngineEffortSelect = useCallback(
     (effort: PluginEngineEffort): Promise<boolean> =>
@@ -4291,9 +4322,14 @@ function CCAgentSessionContent({
         ...(fallbackIconDataUrl ? { iconDataUrl: fallbackIconDataUrl } : {}),
         ...(sharedPluginEngineDisplay?.effort ? { resolvedEffort: sharedPluginEngineDisplay.effort } : {}),
         effort: session.effort,
+        fastMode: session.fastMode ?? false,
+        speedConfigurable: true,
         bindingRemoved: byokBindingRemoved,
-        onSelectModel: handlePluginEngineModelSelect,
+        onSelectModel: (modelId, effort, fastMode) => handlePluginEngineModelSelect(
+          modelId, effort, undefined, fastMode === undefined ? undefined : { fastMode },
+        ),
         onSelectEffort: handlePluginEngineEffortSelect,
+        onSelectSpeed: handlePluginEngineSpeedSelect,
         readCatalogue: pluginEngineAgentDeviceId
           ? (pluginEngineAgentIsThisComputer ? undefined : refreshAgentPluginCatalogue)
           : refreshPluginEngineCatalogue,
@@ -4303,7 +4339,7 @@ function CCAgentSessionContent({
       };
     },
     [pluginEngineTask, session, pluginEngine, pluginEngineChoiceLabel, handlePluginEngineModelSelect, byokBindingRemoved,
-      handlePluginEngineEffortSelect, refreshPluginEngineCatalogue,
+      handlePluginEngineEffortSelect, handlePluginEngineSpeedSelect, refreshPluginEngineCatalogue,
       pluginEngineDeviceId, remotePluginCatalogue.engines, pluginEngineAgentDeviceId, pluginEngineAgentIsThisComputer,
       refreshAgentPluginCatalogue, agentDevicePluginEngines, sharedPluginEngineDisplay, t],
   );
@@ -4315,6 +4351,7 @@ function CCAgentSessionContent({
       ...(pluginEngineAgentDeviceId ? { deviceId: pluginEngineAgentDeviceId } : {}),
       modelId: session.model || PLUGIN_ENGINE_DEFAULT_MODEL,
       ...(isPluginEngineEffort(session.effort) ? { effort: session.effort } : {}),
+      ...(session.fastMode ? { fastMode: session.fastMode } : {}),
     };
   }, [session, pluginEngineTask, pluginEngineAgentDeviceId]);
 
@@ -4329,6 +4366,7 @@ function CCAgentSessionContent({
         ...(intentDeviceId ? { deviceId: intentDeviceId } : {}),
         modelId: pluginEngineSwitchIntent.model,
         ...(isPluginEngineEffort(pluginEngineSwitchIntent.effort) ? { effort: pluginEngineSwitchIntent.effort } : {}),
+        ...(pluginEngineSwitchIntent.fastMode ? { fastMode: pluginEngineSwitchIntent.fastMode } : {}),
       };
     }
     return agentSwitchIntent ? null : runningSessionPluginEngineChoice;
@@ -4352,10 +4390,16 @@ function CCAgentSessionContent({
       runningSessionPluginEngineChoice,
       activeSessionPluginEngineChoice,
     );
+    const resolvedFastMode = resolvePluginEngineSessionSwitchFastMode(
+      selection,
+      targetEngine,
+      runningSessionPluginEngineChoice,
+      activeSessionPluginEngineChoice,
+    );
     const switchTo = () => {
       const api = pluginEngineDeviceId ? makerApiForDevice(pluginEngineDeviceId) : makerApiFor(sessionId);
       return api.switchSessionAgent(
-        sessionId, 'acp', selection.modelId, selection.providerId, resolvedEffort ?? '', false,
+        sessionId, 'acp', selection.modelId, selection.providerId, resolvedEffort ?? '', resolvedFastMode,
         pluginEngineDeviceId && !selection.deviceId && !pluginEngineAgentDeviceId
           ? undefined : { agentDeviceId: selection.deviceId ?? null },
       );
@@ -4370,7 +4414,7 @@ function CCAgentSessionContent({
           revision = result.sameEngineRevision;
           if (!pluginEngineDeviceId) makerChatStore.clearAgentSwitchIntent(sessionId);
         }
-        return await handlePluginEngineModelSelect(selection.modelId, resolvedEffort, revision, { ...options, alreadyLocked: true });
+        return await handlePluginEngineModelSelect(selection.modelId, resolvedEffort, revision, { ...options, fastMode: resolvedFastMode, alreadyLocked: true });
       }
       if ((await switchTo()).sameEngineSuperseded) return false;
       noteSafetyRefusalModelSwitched(selection.modelId);
@@ -4420,12 +4464,14 @@ function CCAgentSessionContent({
       engines: switchablePluginEngines,
       active: activeSessionPluginEngineChoice,
       running: runningSessionPluginEngineChoice,
+      speedConfigurable: true,
       onSelect: handlePluginEngineSwitchSelect,
+      onSelectSpeed: handlePluginEngineSpeedSelect,
       readCatalogue: readSessionPluginEngines,
     };
   }, [pluginEngineSwitchEligible, pluginEngineDeviceId, switchablePluginEngines, switchPluginEngineDevices.length,
     session, activeSessionPluginEngineChoice, runningSessionPluginEngineChoice, pluginEngineTask,
-    handlePluginEngineSwitchSelect, readSessionPluginEngines]);
+    handlePluginEngineSwitchSelect, handlePluginEngineSpeedSelect, readSessionPluginEngines]);
 
   const handleEffortDidChange = useCallback(
     (newEffort: Effort, sourceSessionId?: string, sourceRemoteDeviceId?: string) => {
@@ -7077,6 +7123,7 @@ function CCAgentSessionContent({
                   errorCreatedAt={errorTailMsg?.createdAt}
                   usageResetAt={errorTailMsg?.errorUsageResetAt}
                   reconnectHandoff={errorTailMsg?.reconnectHandoff}
+                  modelGroupRecoveryStop={errorTailMsg?.modelGroupRecoveryStop}
                   toolLoop={errorTailMsg?.toolLoop}
                   outputLimit={errorTailMsg?.outputLimit}
                   actionRequired={errorTailMsg?.actionRequired}
@@ -7164,6 +7211,7 @@ function CCAgentSessionContent({
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                 errorReason={liveErrorReason}
                 reconnectHandoff={reconnectHandoff}
+                modelGroupRecoveryStop={liveRecoveryStop}
                 toolLoop={toolLoop}
                 outputLimit={outputLimit}
                 actionRequired={actionRequired}
@@ -7840,6 +7888,15 @@ function CCAgentSessionContent({
             )}
 
             {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
+              <WorktreeBaseStaleBanner
+                key={sessionId}
+                sessionId={sessionId}
+                busy={isStreaming || agentStatus.isRunning}
+                style={{ width: inputWidth }}
+              />
+            )}
+
+            {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
               <WorktreeDependenciesBanner sessionId={sessionId} style={{ width: inputWidth }} />
             )}
 
@@ -7984,6 +8041,7 @@ function CCAgentSessionContent({
                     pending={pendingGhostGrantConfirm}
                     onRespond={respondToGhostGrantConfirm}
                     readOnly={readOnly}
+                    sshTask={isRemoteSession}
                     shortcutsEnabled={!readOnly && viewVisible && ownsHardwareTaskActions}
                   />
                 ) : pendingInputHandoff && sessionId && !isSharedTaskPeer(remoteDeviceId ?? '') ? (

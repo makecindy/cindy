@@ -1,4 +1,5 @@
 import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import type { ModelGroupRecoveryStop } from '../../../shared/modelGroupRecoveryStop';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 
 import type { OutputLimitDetails } from '@cindy/maker-shared';
@@ -104,6 +105,7 @@ export function ErrorTailErrorBanner({
   errorCreatedAt,
   usageResetAt,
   reconnectHandoff,
+  modelGroupRecoveryStop,
   toolLoop,
   outputLimit,
   actionRequired,
@@ -146,6 +148,7 @@ export function ErrorTailErrorBanner({
   errorCreatedAt?: string | number | null;
   usageResetAt?: number;
   reconnectHandoff?: ReconnectHandoff;
+  modelGroupRecoveryStop?: ModelGroupRecoveryStop;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
   actionRequired?: AcpActionRequiredDetails;
@@ -188,6 +191,7 @@ export function ErrorTailErrorBanner({
       retryAsContinuation
       errorReason={errorReason}
       reconnectHandoff={reconnectHandoff}
+      modelGroupRecoveryStop={modelGroupRecoveryStop}
       toolLoop={toolLoop}
       outputLimit={outputLimit}
       actionRequired={actionRequired}

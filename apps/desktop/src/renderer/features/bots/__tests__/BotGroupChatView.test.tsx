@@ -3800,6 +3800,65 @@ describe('BotGroupChatView', () => {
       expect(screen.queryByText('bots.groupChat.outbox.sending')).toBeNull();
     });
 
+    it('keeps the sending status screen-reader only during an ordinary slow send', async () => {
+      const send = pendingSend();
+      renderView();
+      const input = await screen.findByRole('textbox');
+      fireEvent.change(input, { target: { value: '稍等一下' } });
+      vi.useFakeTimers();
+      onTestFinished(() => { vi.useRealTimers(); });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      const row = screen.getByTestId('bot-group-outbox');
+      for (const elapsed of [700, 800]) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(elapsed); });
+        const status = within(row).getByRole('status');
+        expect.soft(status.classList.contains('sr-only')).toBe(true);
+        expect.soft(status.textContent).toBe('bots.groupChat.outbox.sending');
+      }
+      mocks.getBotGroup.mockImplementation(() => new Promise(() => {}));
+      await send.resolve({ ok: true, messageId: 'confirmed' });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(within(row).queryByRole('status')).toBeNull();
+      expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['standard', 'topic'] as const)('shows pending delivery and clears the busy state on receipt before history arrives (%s)', async chatMode => {
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode, topicPostPermission: 'all' }) });
+      const send = pendingSend();
+      renderView();
+      if (chatMode === 'topic') {
+        fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
+        fireEvent.change(screen.getByTestId('bot-group-topic-title-input'), { target: { value: '进度' } });
+      }
+      const input = (await screen.findAllByRole('textbox')).at(-1)!;
+      const text = chatMode === 'topic' ? '@咪咪 收到吗' : '收到吗';
+      fireEvent.change(input, { target: { value: text } });
+      vi.useFakeTimers();
+      onTestFinished(() => { vi.useRealTimers(); });
+      if (chatMode === 'topic') fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+      else fireEvent.keyDown(input, { key: 'Enter' });
+      const row = screen.getByTestId('bot-group-outbox');
+      expect(row.getAttribute('aria-busy')).toBe('true');
+      expect(within(row).queryByRole('status')).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
+      expect.soft(within(row).getByRole('status').classList.contains('sr-only')).toBe(true);
+      expect.soft(within(row).queryByText('bots.groupChat.outbox.awaitingConfirmation')).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      const status = within(row).getByRole('status');
+      expect.soft(status.closest('.sr-only')).toBeNull();
+      expect.soft(within(status).queryByText('bots.groupChat.outbox.awaitingConfirmation')).toBeTruthy();
+      expect(within(row).queryByRole('button')).toBeNull();
+      expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1);
+
+      mocks.getBotGroup.mockImplementation(() => new Promise(() => {}));
+      await send.resolve({ ok: true, messageId: 'confirmed' });
+      expect(row.getAttribute('data-status')).toBe('sent');
+      expect(within(row).queryByRole('status')).toBeNull();
+      expect.soft(row.getAttribute('aria-busy')).toBeNull();
+      expect.soft(within(row).getByText(text).closest('.opacity-60')).toBeNull();
+      expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1);
+    });
+
     it('does not show the message twice when a push re-read lands before the receipt', async () => {
       const send = pendingSend();
       renderView();
@@ -12575,8 +12634,12 @@ it.each(['standard', 'topic'] as const)('explains a group message held behind a 
   const input = { groupId: 'g1', clientId: 'waiting', text: 'waiting', mentions: { all: false, botIds: [] } };
   await enqueueBotGroupSend({ input, signature: 'waiting', draft: 'waiting', tracked: [], files: [],
     attachmentScope: botGroupAttachmentScope('g1') });
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
   renderView();
-  const hint = await screen.findByText('bots.groupChat.outbox.waitingForFailed', {}, { timeout: 2000 });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+  const hint = screen.getByText('bots.groupChat.outbox.waitingForFailed');
   const [failed, waiting] = screen.getAllByTestId('bot-group-outbox');
   expect(waiting!.contains(hint)).toBe(true);
   expect(within(waiting!).getByRole('status').contains(hint)).toBe(true);
@@ -12593,14 +12656,24 @@ it.each(['standard', 'topic'] as const)('explains a group message held behind a 
   expect(faded(waitingBody)).not.toBeNull();
   expect(faded(faded(waitingBody)!.parentElement)).toBeNull();
   expect(faded(within(failed!).getByTestId(waitingBody.dataset.testid!))).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(within(waiting!).getByText('bots.groupChat.outbox.waitingForFailed')).toBeTruthy();
   await act(async () => discardFailedBotGroupSend(getBotGroupOutbox('g1')[0]!, mocks.ownerGeneration));
-  await waitFor(() => expect(screen.queryByText('bots.groupChat.outbox.waitingForFailed')).toBeNull());
+  expect(screen.queryByText('bots.groupChat.outbox.waitingForFailed')).toBeNull();
   expect(screen.getByTestId('bot-group-outbox').getAttribute('aria-busy')).toBe('true');
   expect(screen.getByText('bots.groupChat.outbox.sending')).toBeTruthy();
   expect(faded(body())).not.toBeNull();
   expect(faded(faded(body())!.parentElement)).toBeNull();
   expect(faded(screen.getByText('bots.groupChat.outbox.sending'))).toBe(faded(body()));
   expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+  const status = () => within(screen.getByTestId('bot-group-outbox')).getByRole('status');
+  expect(status().classList.contains('sr-only')).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
+  expect(status().classList.contains('sr-only')).toBe(true);
+  expect(screen.queryByText('bots.groupChat.outbox.awaitingConfirmation')).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(status().classList.contains('sr-only')).toBe(false);
+  expect(within(status()).getByText('bots.groupChat.outbox.awaitingConfirmation')).toBeTruthy();
 });
 
 it('keeps the pasted ordered list start when the document has content outside the selected list', async () => {

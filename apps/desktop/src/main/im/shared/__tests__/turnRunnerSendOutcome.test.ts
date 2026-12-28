@@ -116,6 +116,8 @@ const mocks = vi.hoisted(() => ({
 const taskMove = vi.hoisted(() => ({ notice: vi.fn((_sessionId: string): string | null => null) }));
 vi.mock('../orchestrator', () => ({ createImOrchestrator: (adapter: ImChannelAdapter) => adapter }));
 vi.mock('../taskMoveNotice.js', () => ({ taskMoveImNotice: taskMove.notice }));
+const restoredReminder = vi.hoisted(() => ({ noteAcceptedUserInput: vi.fn() }));
+vi.mock('../../../agent-island/current.js', () => ({ getAgentIslandService: () => restoredReminder }));
 vi.mock('../../../logger', () => ({
   createLogger: () => mocks.logger,
 }));
@@ -220,6 +222,8 @@ vi.mock('../fbotTitle', () => ({
 
 import { getActiveInteractionRoute } from '../../../maker-ipc/interactionRouter';
 import { readChannelToolScope, type ChannelToolScope } from '../channelToolScope';
+import { isOwnerChannelQuestionAnswer } from '../../../maker-ipc/telegramQuestionReply';
+import { createAsyncQuestionInputDispatcher } from '../../../maker-ipc/asyncQuestionInput';
 import * as control from '../../../maker-ipc/register';
 import { getMaker } from '../../../maker-host';
 import { readXdGatewayApiKey } from '../apiKey';
@@ -1345,6 +1349,81 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     h.emit({ type: 'done', data: {} });
     await flushMicrotasks();
     expect(readChannelToolScope({ sessionId: h.session.id, sessionInstanceId: h.session.instanceId })).toBeNull();
+  });
+
+  it.each([
+    ['group', false],
+    ['direct', true],
+  ] as const)('clears the restored question reminder for an accepted owner message only in a private chat (%s)', async (chatKind, clears) => {
+    restoredReminder.noteAcceptedUserInput.mockClear();
+    const h = setupSession(async () => ({ accepted: true }));
+    const scope: ChannelToolScope = {
+      channel: 'discord', botId: 'bot', laneUserId: 'lane', chatId: 'chat',
+      chatKind, requesterIsOwner: true, companion: true,
+    };
+
+    await runDefaultTurn(vi.fn(), { channelToolScope: scope });
+
+    if (clears) expect(restoredReminder.noteAcceptedUserInput).toHaveBeenCalledWith(h.session.id);
+    else expect(restoredReminder.noteAcceptedUserInput).not.toHaveBeenCalled();
+    h.emit({ type: 'done', data: {} });
+    await flushMicrotasks();
+  });
+
+  it.each([
+    ['group', false],
+    ['direct', true],
+  ] as const)('treats a Telegram owner question answer as the owner\'s only in a private chat (%s)', async (chatKind, owner) => {
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'telegram' }, fakeRepo, fakeCards);
+    const h = setupSession(async () => ({ accepted: true }));
+    const scope: ChannelToolScope = {
+      channel: 'telegram', botId: 'bot', laneUserId: 'lane', chatId: 'chat',
+      chatKind, requesterIsOwner: true, companion: true,
+    };
+
+    await runDefaultTurn(vi.fn(), { channelToolScope: scope });
+
+    const origin = h.send.mock.calls.at(-1)?.[1]?.origin;
+    expect(origin).toBeDefined();
+    expect(isOwnerChannelQuestionAnswer(origin)).toBe(owner);
+    h.emit({ type: 'done', data: {} });
+    await flushMicrotasks();
+  });
+
+  async function answerCountsAsOwner(origin: unknown): Promise<boolean> {
+    const questionSession = { id: 'task', getTurnGeneration: () => 1, getCurrentTurnOrigin: () => null };
+    const noteUserAnswer = vi.fn();
+    const answer = createAsyncQuestionInputDispatcher({
+      maker: { getSessionMeta: async () => ({}), getSession: () => questionSession } as never,
+      inputCoordinator: {
+        ensureQueueRestored: async () => {}, isExecutionPaused: () => false, getProjection: () => ({ queuePaused: false }),
+        getGeneration: () => 1, getInputAbortSignal: () => new AbortController().signal, isPausedForUncertainDelivery: () => false,
+        steerControlInput: async () => 'queued', enqueue: vi.fn(), resume: vi.fn(),
+      } as never,
+      buildSessionControlInputItem: (async (params: { message: string }) => ({ ...params, text: params.message })) as never,
+      noteAsyncQuestionReplyClientId: vi.fn(), noteUserAnswer,
+    });
+    await answer(questionSession as never, 'Answer', new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin as never);
+    return noteUserAnswer.mock.calls.length > 0;
+  }
+
+  it.each(['discord', 'dingtalk', 'wecom', 'feishu', 'imessage', 'telegram'].flatMap(channel => [
+    [channel, 'group', false],
+    [channel, 'direct', true],
+  ] as const))('counts a %s %s question answer as the owner\'s only in a private chat', async (channel, chatKind, owner) => {
+    runner = createTurnRunner({ ...fakeAdapter, channel: channel as never }, fakeRepo, fakeCards);
+    const h = setupSession(async () => ({ accepted: true }));
+    const scope = { channel, botId: 'bot', laneUserId: 'lane', chatId: 'chat', chatKind, requesterIsOwner: true, companion: true } as unknown as ChannelToolScope;
+
+    await runDefaultTurn(vi.fn(), { channelToolScope: scope });
+
+    expect(await answerCountsAsOwner(h.send.mock.calls.at(-1)?.[1]?.origin)).toBe(owner);
+    h.emit({ type: 'done', data: {} });
+    await flushMicrotasks();
+  });
+
+  it('does not count an IM question answer whose origin carries no owner mark', async () => {
+    expect(await answerCountsAsOwner({ kind: 'user', surface: 'im' })).toBe(false);
   });
 
   it('uses the adapter service identity for both early persistence and accepted enrichment', async () => {
@@ -2588,7 +2667,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     mocks.getMaker.mockReturnValue(createMakerHarness(h.session));
     const localAdapter = {
       ...fakeAdapter,
-      turnPolicyOptionalForMode: (mode: string) => mode === 'bypassPermissions',
+      isCompanionBot: () => true,
     } as unknown as ImChannelAdapter;
     const localRunner = createTurnRunner(localAdapter, fakeRepo, fakeCards, {});
 
@@ -2625,7 +2704,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     mocks.getMaker.mockReturnValue(createMakerHarness(h.session));
     const localAdapter = {
       ...fakeAdapter,
-      turnPolicyOptionalForMode: () => true,
+      isCompanionBot: () => true,
     } as unknown as ImChannelAdapter;
     const localRunner = createTurnRunner(localAdapter, fakeRepo, fakeCards, { personalGuests: { queueLimit: 5 } });
     const policy = {
@@ -2903,9 +2982,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
   });
 
   it('keeps a non-optional group policy in Full access so the turn fails closed', async () => {
-    mocks.peekSessionById.mockImplementationOnce(async () => ({
-      permissionMode: 'bypassPermissions',
-    } as unknown as ImSessionRow));
+    mocks.peekSessionById.mockClear();
     const h = createSessionHarness(
       async () => {
         throw new TurnPermissionPolicyUnsupportedError('pi', 'bypassPermissions');
@@ -2926,10 +3003,9 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       confirmationSurface: 'channel',
       forceConfirmToolCall: () => false,
     };
-    const optionalForMode = vi.fn(() => false);
     const localAdapter = {
       ...fakeAdapter,
-      turnPolicyOptionalForMode: optionalForMode,
+      isCompanionBot: () => false,
     } as unknown as ImChannelAdapter;
     const localRunner = createTurnRunner(localAdapter, fakeRepo, fakeCards, {});
 
@@ -2945,17 +3021,17 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         turnPermissionPolicy,
       });
 
-      expect(optionalForMode).toHaveBeenCalledWith('bypassPermissions', turnPermissionPolicy);
       expect(dispatch).toEqual({
         kind: 'rejected',
         reason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:mode:bypassPermissions',
       });
+      expect(mocks.peekSessionById).not.toHaveBeenCalled();
     } finally {
       localRunner.disposeAllSessions();
     }
   });
 
-  it('keeps the turn policy for other modes even with the optional-mode hook', async () => {
+  it('keeps the turn policy for other modes even for a companion bot', async () => {
     mocks.peekSessionById.mockImplementationOnce(
       async () => ({ permissionMode: 'auto' } as unknown as ImSessionRow),
     );
@@ -2976,7 +3052,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     mocks.getMaker.mockReturnValue(createMakerHarness(h.session));
     const localAdapter = {
       ...fakeAdapter,
-      turnPolicyOptionalForMode: (mode: string) => mode === 'bypassPermissions',
+      isCompanionBot: () => true,
     } as unknown as ImChannelAdapter;
     const localRunner = createTurnRunner(localAdapter, fakeRepo, fakeCards, {});
 
@@ -8366,7 +8442,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         model: 'claude-opus-5-5',
         providerId: 'plugin-engine:claude-acp',
       });
-      expect(createSessionCalls[1]).not.toHaveProperty('fastMode');
+      expect(createSessionCalls[1]).toMatchObject({ fastMode: false });
       const acpWire = String((sentToAcp[0] as { content: unknown }).content);
       expect(acpWire).toContain('IM-REPLAY-HANDOFF-NO-DUP');
       expect(acpWire).toContain('请查运营数据');
@@ -10119,6 +10195,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       mocks.buildPermissionCard.mockReturnValue({
         title: 'Approve Bash',
         body: 'Allow Bash?',
+        verbatim: { text: 'ls', full: 'ls' },
         buttons: [{ id: 'allow', label: '允许' }],
       });
       const decideByRequestId = new Map<string, (decision: InteractionDecision) => void>();
@@ -10161,6 +10238,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         expect(stream1.finalize).toHaveBeenCalledWith('');
         decideByRequestId.get('dm-perm-1')!({ kind: 'permission', behavior: 'allow' });
         await expect(perm1).resolves.toMatchObject({ behavior: 'allow' });
+        await waitForAssertion(() => expect(fakeCards.buildResolvedPermissionCard).toHaveBeenLastCalledWith(
+          expect.objectContaining({ verbatim: { text: 'ls', full: 'ls' } }), expect.any(String),
+        ));
 
         const generatedImage = '/media/generated.png';
         mocks.resolveXdtImageUrl.mockImplementation((url: string) => ({
