@@ -60,6 +60,7 @@ async function setup() {
   };
   let sequence = 0;
   const checks: number[] = [];
+  const targets: unknown[][] = [];
   const sent: string[] = [];
   const projection = () => ({
     sessionId, pendingQueue: [...host.queue], steeringQueueClientIds: [], queuePaused: false, queueExpanded: false,
@@ -69,9 +70,10 @@ async function setup() {
       queueSnapshot: { host: 'host', sequence: ++sequence, dispatchClientId: host.dispatchClientId },
     }),
   });
-  const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[] = []) => {
+  const invoke = vi.fn(async (deviceId: string, channel: string, args: unknown[] = []) => {
     if (channel === 'local-db:messages:around-client-id') {
       checks.push((Date.now() - start) / SECOND);
+      targets.push([deviceId, ...args]);
       const answer = host.persisted;
       if (host.readGate) await host.readGate;
       if (!host.reachable) throw new Error('[DEVICE_LINK_NOT_CONNECTED] offline');
@@ -94,11 +96,11 @@ async function setup() {
   const noop = () => () => {};
   vi.stubGlobal('electronAPI', {
     maker: {
-      onInputProjection: push.on, input: { getProjection: vi.fn(async () => null) },
+      onInputProjection: noop, input: { getProjection: vi.fn(async () => null) },
       onEvent: noop, onStatusChanged: noop, onInteractionRequest: noop, onInteractionDismissed: noop,
     },
     localDb: { messages: { onCreated: noop } },
-    deviceLink: { invoke, onRemotePush: noop, onPresenceChanged: presence.on, onStatusChanged: status.on },
+    deviceLink: { invoke, onRemotePush: push.on, onPresenceChanged: presence.on, onStatusChanged: status.on },
     remoteOutbox: { list: async () => [], upsert: async () => {}, remove: async () => {}, removeSession: async () => {} },
   });
   makerChatStore.__teardownGlobalListeners();
@@ -112,22 +114,25 @@ async function setup() {
   await vi.advanceTimersByTimeAsync(0);
   await sending;
   const item = host.queue[0];
-  const pushProjection = () => push.emit(projection());
+  const pushProjection = () => push.emit({ deviceId: DEVICE, channel: 'maker:input:projection', payload: projection() });
   const leaveQueue = () => { host.queue = []; pushProjection(); };
-  const t = {
-    host, status, presence, sent, item, pushProjection, leaveQueue,
+  return {
+    sessionId, host, status, presence, sent, item, pushProjection, leaveQueue,
     returnToQueue: () => { host.queue = [item]; pushProjection(); },
     persist: () => {
       host.persisted = { id: 'row', clientId: item.clientId, sessionId, role: 'user', content: 'hello', toolUseId: null,
         agentMeta: null, createdAt: '2026-06-15T00:00:03.000Z' };
     },
     advance: (ms: number) => vi.advanceTimersByTimeAsync(ms),
-    checksSince: (at: number) => checks.filter((time) => time > at).map((time) => time - at),
-    now: () => (Date.now() - start) / SECOND,
+    targets,
+    trackChecks: () => {
+      const from = checks.length;
+      const at = (Date.now() - start) / SECOND;
+      return () => checks.slice(from).map((time) => time - at);
+    },
     rows: () => makerChatStore.getSnapshot(sessionId).messages
       .map(({ clientId, isPendingPersist }) => ({ clientId, pending: isPendingPersist === true })),
   };
-  return t;
 }
 
 const FIRST_HOUR = [10, 20, 40, 80, 160, 320, 620, 920, 1220, 1520, 1820, 2120, 2420, 2720, 3020, 3320];
@@ -143,22 +148,25 @@ afterEach(() => {
 describe('delivery checks for an accepted remote message', () => {
   it('spaces out checks while the Host never reports the message, even when projections repeat', async () => {
     const t = await setup();
+    const checks = t.trackChecks();
     t.leaveQueue();
     for (let minute = 0; minute < 60; minute += 1) {
       await t.advance(MINUTE);
       t.pushProjection();
     }
-    expect(t.checksSince(0)).toEqual(FIRST_HOUR);
+    expect(checks()).toEqual(FIRST_HOUR);
+    expect(t.targets).toEqual(FIRST_HOUR.map(() => [DEVICE, t.sessionId, t.item.clientId, { radius: 0 }]));
     expect(t.rows()).toEqual([{ clientId: t.item.clientId, pending: true }]);
     expect(t.sent).toEqual([t.item.clientId]);
   });
 
   it('spaces out failed reads the same way', async () => {
     const t = await setup();
+    const checks = t.trackChecks();
     t.leaveQueue();
     t.host.reachable = false;
     await t.advance(60 * MINUTE);
-    expect(t.checksSince(0)).toEqual(FIRST_HOUR);
+    expect(checks()).toEqual(FIRST_HOUR);
     expect(t.rows()).toHaveLength(1);
   });
 
@@ -168,13 +176,13 @@ describe('delivery checks for an accepted remote message', () => {
     t.leaveQueue();
     await t.advance(15 * MINUTE);
     expect(t.rows()).toHaveLength(1);
-    const reportedAt = t.now();
+    const checksAfterReport = t.trackChecks();
     t.host.dispatchClientId = null;
     t.pushProjection();
     await t.advance(5 * SECOND);
     t.pushProjection();
     await t.advance(5 * SECOND);
-    expect(t.checksSince(reportedAt)).toEqual([10]);
+    expect(checksAfterReport()).toEqual([10]);
     expect(t.rows()).toEqual([]);
     expect(t.sent).toEqual([t.item.clientId]);
   });
@@ -183,14 +191,14 @@ describe('delivery checks for an accepted remote message', () => {
     const t = await setup();
     t.leaveQueue();
     await t.advance(15 * MINUTE);
-    const requeuedAt = t.now();
+    const checksWhileQueued = t.trackChecks();
     t.returnToQueue();
     await t.advance(60 * MINUTE);
-    expect(t.checksSince(requeuedAt)).toEqual([]);
-    const leftAt = t.now();
+    expect(checksWhileQueued()).toEqual([]);
+    const checksAfterLeaving = t.trackChecks();
     t.leaveQueue();
     await t.advance(40 * SECOND);
-    expect(t.checksSince(leftAt)).toEqual([10, 20, 40]);
+    expect(checksAfterLeaving()).toEqual([10, 20, 40]);
   });
 
   it('starts over when the message was requeued during a check', async () => {
@@ -199,17 +207,19 @@ describe('delivery checks for an accepted remote message', () => {
     await t.advance(315 * SECOND);
     const gate = Promise.withResolvers<void>();
     t.host.readGate = gate.promise;
+    const checksBeforeRequeue = t.trackChecks();
     await t.advance(5 * SECOND);
+    expect(checksBeforeRequeue()).toEqual([5]);
     t.returnToQueue();
+    const checksWhileQueued = t.trackChecks();
     gate.resolve();
     t.host.readGate = undefined;
-    const requeuedAt = t.now();
     await t.advance(60 * MINUTE);
-    expect(t.checksSince(requeuedAt)).toEqual([]);
-    const leftAt = t.now();
+    expect(checksWhileQueued()).toEqual([]);
+    const checksAfterLeaving = t.trackChecks();
     t.leaveQueue();
     await t.advance(20 * SECOND);
-    expect(t.checksSince(leftAt)).toEqual([10, 20]);
+    expect(checksAfterLeaving()).toEqual([10, 20]);
   });
 
   it('keeps a prompt check that comes due while a slow one is still running', async () => {
@@ -217,6 +227,7 @@ describe('delivery checks for an accepted remote message', () => {
     t.host.dispatchClientId = t.item.clientId;
     t.leaveQueue();
     await t.advance(319 * SECOND);
+    const checks = t.trackChecks();
     const gate = Promise.withResolvers<void>();
     t.host.readGate = gate.promise;
     await t.advance(2 * SECOND);
@@ -226,10 +237,10 @@ describe('delivery checks for an accepted remote message', () => {
     gate.resolve();
     t.host.readGate = undefined;
     await t.advance(7 * SECOND);
-    expect(t.checksSince(319)).toEqual([1]);
+    expect(checks()).toEqual([1]);
     expect(t.rows()).toHaveLength(1);
     await t.advance(1 * SECOND);
-    expect(t.checksSince(319)).toEqual([1, 22]);
+    expect(checks()).toEqual([1, 22]);
     expect(t.rows()).toEqual([]);
   });
 
@@ -242,8 +253,9 @@ describe('delivery checks for an accepted remote message', () => {
     expect(t.rows()).toEqual([{ clientId: t.item.clientId, pending: true }]);
     await t.advance(1 * SECOND);
     expect(t.rows()).toEqual([{ clientId: t.item.clientId, pending: false }]);
+    const checks = t.trackChecks();
     await t.advance(60 * MINUTE);
-    expect(t.checksSince(320)).toEqual([]);
+    expect(checks()).toEqual([]);
     expect(t.sent).toEqual([t.item.clientId]);
   });
 
@@ -255,18 +267,19 @@ describe('delivery checks for an accepted remote message', () => {
     else t.status.emit({ status: 'offline' });
     await t.advance(15 * MINUTE);
     t.host.reachable = true;
-    const returnedAt = t.now();
+    const checksAfterReturn = t.trackChecks();
     if (path === 'device') t.presence.emit({ deviceId: DEVICE, online: true });
     else if (path === 'relay') t.status.emit({ status: 'online' });
     else t.status.emit({ status: 'offline', directDataDeviceIds: [DEVICE], dataPathChangedDeviceId: DEVICE });
     await t.advance(5 * MINUTE);
-    expect(t.checksSince(returnedAt)).toEqual([10]);
+    expect(checksAfterReturn()).toEqual([10]);
     await t.advance(10 * SECOND);
-    expect(t.checksSince(returnedAt)).toEqual([10, 310]);
+    expect(checksAfterReturn()).toEqual([10, 310]);
   });
 
   it('ignores another device returning and path changes while this device stays reachable', async () => {
     const t = await setup();
+    const checks = t.trackChecks();
     t.leaveQueue();
     t.status.emit({ status: 'online', directDataDeviceIds: [DEVICE] });
     for (let minute = 0; minute < 60; minute += 1) {
@@ -276,6 +289,6 @@ describe('delivery checks for an accepted remote message', () => {
       t.status.emit({ status: 'online', directDataDeviceIds: [DEVICE], dataPathChangedDeviceId: DEVICE });
       await t.advance(MINUTE / 2);
     }
-    expect(t.checksSince(0)).toEqual(FIRST_HOUR);
+    expect(checks()).toEqual(FIRST_HOUR);
   });
 });
