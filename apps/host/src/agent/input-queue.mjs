@@ -685,6 +685,7 @@ export function createInputQueue(deps) {
       getAutoResume: () => autoResume,
       productTurn,
       isAutoResumeHeld,
+      activeInputClientIds: id => coordinator.getActiveInputClientIds(id),
       silentStopCoordinator: {
         hasPendingQueuedWork: id => coordinator.hasPendingQueuedWork(id),
         noteHostTurnContinuation: (id, generation) => coordinator.noteHostTurnContinuation(id, generation),

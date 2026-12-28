@@ -20381,6 +20381,10 @@
         }
       }
     },
+    "silentTurns": {
+      "title_one": "Handled {{count}} background exchange",
+      "title_other": "Handled {{count}} background exchanges"
+    },
     "imageDelivery": {
       "stored": "Image delivered",
       "failed": "Image delivery failed. Retry transferring the existing image.",

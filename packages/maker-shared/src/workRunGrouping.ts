@@ -411,6 +411,7 @@ export function groupTeammateProcess<T extends { key: string }>(
     isReply?(item: T): boolean;
     isBoundaryStart?(item: T): boolean;
     isHiddenBoundary?(item: T): boolean;
+    onHiddenTurnStart?(first: T): void;
   },
 ): T[] {
   const result: T[] = [];
@@ -418,6 +419,12 @@ export function groupTeammateProcess<T extends { key: string }>(
   let previousEnd: number | null = null;
   let anchor: string | undefined;
   let boundaryStart: number | null = null;
+  let hiddenTurnStart = false;
+  const emit = (item: T) => {
+    if (hiddenTurnStart) adapter.onHiddenTurnStart?.(item);
+    hiddenTurnStart = false;
+    result.push(item);
+  };
   const firstKey = (item: T): string => item.key.replace(/^work-(?:summary-)?/, '').replace(/^(?:msg|thinking|tools)-/, '');
   const flush = (nextReplyStart: number | null = null) => {
     if (!pending.length) return;
@@ -431,7 +438,7 @@ export function groupTeammateProcess<T extends { key: string }>(
     if (nextReplyStart !== null && (minStart === null || nextReplyStart >= minStart)) {
       ends.push(nextReplyStart);
     }
-    result.push(adapter.create(
+    emit(adapter.create(
       pending,
       `work-journal-${anchor ?? firstKey(pending[0]!)}`,
       pending.some(adapter.streaming),
@@ -453,7 +460,8 @@ export function groupTeammateProcess<T extends { key: string }>(
       pending.push(item);
     } else {
       flush(!hiddenBoundary && adapter.isReply?.(item) ? start : null);
-      if (!hiddenBoundary) result.push(item);
+      if (hiddenBoundary) hiddenTurnStart = true;
+      else emit(item);
       anchor = item.key;
       boundaryStart = hiddenBoundary || adapter.isBoundaryStart?.(item) ? start : null;
     }

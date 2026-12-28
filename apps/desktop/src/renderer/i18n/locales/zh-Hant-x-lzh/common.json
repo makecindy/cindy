@@ -20238,6 +20238,9 @@
         }
       }
     },
+    "silentTurns": {
+      "title_other": "已理後台協作 {{count}} 輪"
+    },
     "imageDelivery": {
       "stored": "圖已交付",
       "failed": "圖交付未成，可再遣已有之圖。",

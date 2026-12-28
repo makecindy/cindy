@@ -183,6 +183,7 @@ export interface CcMeta {
   botGroupLane?: boolean;
   silentInput?: boolean;
   silentCompletion?: boolean;
+  turnSilenced?: boolean;
   turnInboxPolicy?: 'silent' | 'notify';
   quietArchivePending?: boolean;
   botAuthorization?: import('../../shared/botAuthorization').BotAuthorizationCard;

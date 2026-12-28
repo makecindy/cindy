@@ -20246,6 +20246,9 @@
         }
       }
     },
+    "silentTurns": {
+      "title_other": "已處理 {{count}} 輪背景協作"
+    },
     "imageDelivery": {
       "stored": "圖片已交付",
       "failed": "圖片交付失敗，可重試傳輸已有圖片。",

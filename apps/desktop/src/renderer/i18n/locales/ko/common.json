@@ -20246,6 +20246,9 @@
         }
       }
     },
+    "silentTurns": {
+      "title_other": "백그라운드 협업 {{count}}건 처리됨"
+    },
     "imageDelivery": {
       "stored": "이미지 전달 완료",
       "failed": "이미지 전달에 실패했습니다. 기존 이미지 전송을 다시 시도할 수 있습니다.",

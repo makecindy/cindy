@@ -22280,6 +22280,11 @@
       },
       "failed_many": "Fallaron {{count}} llamadas"
     },
+    "silentTurns": {
+      "title_one": "{{count}} intercambio en segundo plano gestionado",
+      "title_many": "{{count}} intercambios en segundo plano gestionados",
+      "title_other": "{{count}} intercambios en segundo plano gestionados"
+    },
     "botStartedTasks": {
       "started": "Tareas iniciadas",
       "handedTo": "Tareas encargadas",

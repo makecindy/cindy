@@ -77,6 +77,7 @@
     "./goal-command": "./src/goalCommand.ts",
     "./goal-verdict": "./src/goalVerdict.ts",
     "./history-gap": "./src/historyGap.ts",
+    "./silent-turn-fold": "./src/silentTurnFold.ts",
     "./image-annotation": "./src/imageAnnotation.ts",
     "./image-annotation-marks": "./src/imageAnnotationMarks.ts",
     "./upload-image-resize": "./src/uploadImageResize.ts",
