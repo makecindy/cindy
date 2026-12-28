@@ -5378,7 +5378,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       </View>
 
       {residentList.enabled ? (
-        <ResidentHomeList focused={screenFocused && active} top={chromeHeight}
+        <ResidentHomeList focused={screenFocused && active} column={embedded} top={chromeHeight}
           left={embedded ? 0 : edgePadding.paddingLeft} right={embedded ? 0 : edgePadding.paddingRight}>
           <HomeActiveSelectionProvider value={activeSelection}>
               <View pointerEvents="box-none" style={{ flex: 1, paddingLeft: embedded ? 0 : edgePadding.paddingLeft, paddingRight: embedded ? 0 : edgePadding.paddingRight }}>

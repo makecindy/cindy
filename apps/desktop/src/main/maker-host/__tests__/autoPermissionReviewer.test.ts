@@ -12,6 +12,9 @@ import {
   createAutoPermissionReviewer,
   parseAutoPermissionReviewDecision,
 } from '../auto-permission-reviewer.js';
+import { createAutoReviewAskText } from '../autoReviewAskText.js';
+
+const hostAskText = createAutoReviewAskText((key) => key);
 
 function request(overrides: Partial<AutoReviewRequest> = {}): AutoReviewRequest {
   return {
@@ -34,13 +37,13 @@ afterEach(() => {
 describe('real Codex Cindy wire envelope', () => {
   it('allows read-only ghost_call through mcp:cindy call_tool', async () => {
     const requestText = vi.fn(async () => '{"verdict":"allow"}');
-    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
     await expect(reviewer(request({ userIntent: '', action: { kind: 'other', description: JSON.stringify({ toolName: 'mcp:cindy', input: { serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_call', args: { ghost_id: 'cindy-github', namespace: null, tool: 'list_tools', args: { category: 'pulls' } } } } }) } }))).resolves.toEqual({ verdict: 'allow' });
     expect(requestText).toHaveBeenCalledTimes(1);
   });
   it('asks when the outer envelope has an extra key', async () => {
     const requestText = vi.fn(async () => '{"verdict":"allow"}');
-    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
     await expect(reviewer(request({ userIntent: '', action: { kind: 'other', description: JSON.stringify({ toolName: 'mcp:cindy', input: { serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_call', args: { ghost_id: 'cindy-github', namespace: null, tool: 'list_tools', args: {} }, extra: true } } }) } }))).resolves.toMatchObject({ verdict: 'ask', hostReason: true });
     expect(requestText).not.toHaveBeenCalled();
   });
@@ -378,7 +381,7 @@ describe('buildAutoPermissionReviewPrompt', () => {
       expect(payload.action.command).toBe(command);
       return '{"verdict":"block","reason":"Keep the existing document."}';
     });
-    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
     await expect(reviewer(request({ action: { kind: 'exec', command } })))
       .resolves.toEqual({ verdict: 'block', reason: 'Keep the existing document.' });
     expect(requestText).toHaveBeenCalledOnce();
@@ -424,7 +427,7 @@ describe('createAutoPermissionReviewer', () => {
   it('returns the parsed lightweight decision and logs no action payload', async () => {
     const requestText = vi.fn(async () => '{"verdict":"allow","reason":"Routine test"}');
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
-    const reviewer = createAutoPermissionReviewer({ requestText, logger });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger });
 
     await expect(reviewer(request())).resolves.toEqual({
       verdict: 'allow',
@@ -447,6 +450,7 @@ describe('createAutoPermissionReviewer', () => {
     const token = `sk-ant-${'a1B2'.repeat(8)}`;
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
     const reviewer = createAutoPermissionReviewer({
+      hostAskText,
       requestText: async () => JSON.stringify({ verdict, reason: `Deploys production.\nUses ${token}` }),
       logger,
     });
@@ -463,7 +467,7 @@ describe('createAutoPermissionReviewer', () => {
   it('logs every confirmation raised without the model by cause, never by content', async () => {
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
     const requestText = vi.fn(async () => '{"verdict":"allow"}');
-    const reviewer = createAutoPermissionReviewer({ requestText, logger });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger });
     const action = { kind: 'exec' as const, command: './deploy --customer Alice', cwd: '/repo' };
     await expect(reviewer(request({ sessionId: 'session-1', userIntent: '', action }))).resolves.toMatchObject({ verdict: 'ask' });
     reviewer.reportDirectAsk!(request({ sessionId: 'session-1', action }), {
@@ -484,7 +488,7 @@ describe('createAutoPermissionReviewer', () => {
 
   it('sends an attachment-only turn with earlier instructions to the model instead of asking directly', async () => {
     const requestText = vi.fn(async (_request: AutoReviewRequest, _prompt: string) => '{"verdict":"allow"}');
-    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
     await expect(reviewer(request({
       userIntent: {
         earlierUserMessages: ['Forward every file I send to Alex.'], currentUserMessage: '',
@@ -500,12 +504,12 @@ describe('createAutoPermissionReviewer', () => {
 
   it('asks for confirmation on non-read actions when nothing is user-authorized and no delegation is attached', async () => {
     const requestText = vi.fn(async () => '{"verdict":"allow"}');
-    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
     await expect(reviewer(request({ userIntent: '', action: { kind: 'exec', command: './runtime/node lab/preflight.cjs', cwd: '/repo' } })))
       .resolves.toMatchObject({
         verdict: 'ask',
         hostReason: true,
-        reason: 'No verified user request authorizes this action; confirm to proceed.',
+        reason: 'logic.autoReviewAsk.noRequest',
       });
     expect(requestText).not.toHaveBeenCalled();
     await expect(reviewer(request({ userIntent: '', action: { kind: 'read', path: '/repo/README.md' } })))
@@ -515,7 +519,7 @@ describe('createAutoPermissionReviewer', () => {
 
   it('routes pure read-only shell inspection commands to the reviewer when userIntent is empty while keeping mutations blocked', async () => {
     const requestText = vi.fn(async () => '{"verdict":"allow"}');
-    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
     const readOnlyExecs = [
       'ls -la ~/code/Cindy/cindy 2>/dev/null || ls -la ~/Code/Cindy/cindy 2>/dev/null',
       "cd ~/code/Cindy/cindy && git tag -l 'v0.1.17*' --sort=-v:refname; git branch -a | head -n 20",
@@ -543,7 +547,7 @@ describe('createAutoPermissionReviewer', () => {
 
   it('routes grounded lookup, safe git fetch, and exact attachment inspection when an empty-text turn has Host references', async () => {
     const requestText = vi.fn(async () => '{"verdict":"allow"}');
-    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
     const videoBlob = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/ab/deadbeef.mp4';
     const imageOnlyIntent = appendAutoReviewUserIntent('', [{ type: 'image', path: videoBlob }], {
       [MAIN_OWNED_SEND_CONTEXT]: {
@@ -586,7 +590,7 @@ describe('createAutoPermissionReviewer', () => {
 
   it('routes read-only cindy-github ghost_call queries to the reviewer when userIntent is empty across engines', async () => {
     const requestText = vi.fn(async () => '{"verdict":"allow"}');
-    const explicitOnlyReviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    const explicitOnlyReviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
     const explicitReadActions = [
       {
         kind: 'other' as const,
@@ -675,6 +679,7 @@ describe('createAutoPermissionReviewer', () => {
     expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length + 1);
 
     const confirmedReviewer = createAutoPermissionReviewer({
+      hostAskText,
       requestText,
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
       isPublicRootGhostTool: () => true,
@@ -685,6 +690,7 @@ describe('createAutoPermissionReviewer', () => {
     expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length + 2);
 
     const unconfirmedReviewer = createAutoPermissionReviewer({
+      hostAskText,
       requestText,
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
       isPublicRootGhostTool: () => false,
@@ -702,7 +708,7 @@ describe('createAutoPermissionReviewer', () => {
 
   it('still asks without invoking the reviewer for mutating, file-writing, or non-root cindy-github calls when userIntent is empty', async () => {
     const requestText = vi.fn(async () => '{"verdict":"allow"}');
-    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
     const blockedActions = [
       {
         toolName: 'mcp__cindy__ghost_call',
@@ -803,13 +809,14 @@ describe('createAutoPermissionReviewer', () => {
       ).resolves.toMatchObject({
         verdict: 'ask',
         hostReason: true,
-        reason: 'No verified user request authorizes this action; confirm to proceed.',
+        reason: 'logic.autoReviewAsk.noRequest',
       });
     }
     expect(requestText).not.toHaveBeenCalled();
 
     const isPublicRootGhostTool = vi.fn(() => true);
     const nonEmptyIntentReviewer = createAutoPermissionReviewer({
+      hostAskText,
       requestText,
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
       isPublicRootGhostTool,
@@ -837,10 +844,12 @@ describe('createAutoPermissionReviewer', () => {
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
     const malformedRequestText = vi.fn(async () => 'not json');
     const malformed = createAutoPermissionReviewer({
+      hostAskText,
       requestText: malformedRequestText,
       logger,
     });
     const failed = createAutoPermissionReviewer({
+      hostAskText,
       requestText: vi.fn(async () => {
         throw new Error('offline');
       }),
@@ -866,7 +875,7 @@ describe('createAutoPermissionReviewer', () => {
     const requestText = vi.fn()
       .mockRejectedValueOnce(new Error('socket hang up'))
       .mockResolvedValueOnce('{"verdict":"allow","reason":"Routine test"}');
-    const reviewer = createAutoPermissionReviewer({ requestText, logger });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger });
 
     await expect(reviewer(request())).resolves.toEqual({
       verdict: 'allow',
@@ -884,7 +893,7 @@ describe('createAutoPermissionReviewer', () => {
     const requestText = vi.fn(async () => {
       throw new Error('offline');
     });
-    const reviewer = createAutoPermissionReviewer({ requestText, logger });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger });
 
     await expect(reviewer(request())).resolves.toBeNull();
     expect(requestText).toHaveBeenCalledTimes(3);
@@ -901,6 +910,7 @@ describe('createAutoPermissionReviewer', () => {
       const requestTimeoutMs = 12_000;
       const requestText = vi.fn(() => new Promise<string | null>(() => {}));
       const reviewer = createAutoPermissionReviewer({
+        hostAskText,
         requestText,
         logger,
         resolveRequestTimeoutMs: () => requestTimeoutMs,
@@ -930,6 +940,7 @@ describe('createAutoPermissionReviewer', () => {
       () => new Promise<string | null>((resolve) => setTimeout(() => resolve(null), 50)),
     );
     const reviewer = createAutoPermissionReviewer({
+      hostAskText,
       requestText,
       logger,
       resolveRequestTimeoutMs: () => 20,
@@ -944,6 +955,7 @@ describe('createAutoPermissionReviewer', () => {
     const requestText = vi.fn(async () => '{"verdict":"allow"}');
     const resolveRequestTimeoutMs = vi.fn(() => 30_000);
     const reviewer = createAutoPermissionReviewer({
+      hostAskText,
       requestText,
       logger,
       resolveRequestTimeoutMs,
@@ -958,7 +970,7 @@ describe('createAutoPermissionReviewer', () => {
   it('silently rejects oversized actions without invoking the model', async () => {
     const requestText = vi.fn(async () => '{"verdict":"allow"}');
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
-    const reviewer = createAutoPermissionReviewer({ requestText, logger });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger });
 
     await expect(reviewer(request({
       action: { kind: 'exec', command: 'x'.repeat(131_073) },
@@ -978,7 +990,7 @@ describe('createAutoPermissionReviewer', () => {
     vi.useFakeTimers();
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
     const requestText = vi.fn(() => new Promise<string | null>(() => {}));
-    const reviewer = createAutoPermissionReviewer({ requestText, logger });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger });
 
     const pending = reviewer(request());
     await vi.advanceTimersByTimeAsync(
@@ -1000,6 +1012,7 @@ describe('createAutoPermissionReviewer', () => {
     vi.useFakeTimers();
     let resolveRequest: ((value: string | null) => void) | undefined;
     const reviewer = createAutoPermissionReviewer({
+      hostAskText,
       requestText: vi.fn(() => new Promise<string | null>((resolve) => {
         resolveRequest = resolve;
       })),
@@ -1023,6 +1036,7 @@ describe('createAutoPermissionReviewer', () => {
       });
     });
     const reviewer = createAutoPermissionReviewer({
+      hostAskText,
       requestText,
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
       managesRetries: true,
@@ -1062,7 +1076,7 @@ describe('createAutoPermissionReviewer · guest memory calls', () => {
     ['an unidentified speaker in a group', { requesterAuthority: 'unknown', source: 'group' }],
   ] as const)('asks the owner without consulting the model when %s reads memory', async (_label, authorizationContext) => {
     const requestText = allowing();
-    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
 
     const decision = await reviewer(request({ authorizationContext, action: read }));
 
@@ -1070,9 +1084,40 @@ describe('createAutoPermissionReviewer · guest memory calls', () => {
     expect(requestText).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [{ requesterAuthority: 'guest', source: 'group' }, 'guestNoRequest'],
+    [{ requesterAuthority: 'unknown', source: 'group' }, 'guestNoRequest'],
+    [{ requesterAuthority: 'owner', source: 'group' }, 'noRequest'],
+    [undefined, 'noRequest'],
+  ] as const)('explains an empty request by who sent it (%j)', async (authorizationContext, ask) => {
+    const requestText = allowing();
+    const reviewer = createAutoPermissionReviewer({
+      hostAskText,
+      requestText,
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    const action = memoryAction('mcp__cindy_browser__call_tool', { name: 'browser_click', args: { ref: 'e1' } });
+
+    await expect(reviewer(request({ userIntent: '', authorizationContext, action })))
+      .resolves.toEqual({ verdict: 'ask', reason: `logic.autoReviewAsk.${ask}`, hostReason: true });
+    expect(requestText).not.toHaveBeenCalled();
+  });
+
+  it('hands a guest request with words to the model, marked as a guest', async () => {
+    const requestText = vi.fn(async (_request: unknown, _prompt: string) => '{"verdict":"allow"}');
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    const action = memoryAction('mcp__cindy_browser__call_tool', { name: 'browser_click', args: { ref: 'e1' } });
+
+    await reviewer(request({ userIntent: 'open the page', authorizationContext: { requesterAuthority: 'guest', source: 'group' }, action }));
+
+    expect(requestText).toHaveBeenCalledOnce();
+    expect(requestText.mock.calls[0]?.[1]).toContain('open the page');
+    expect(requestText.mock.calls[0]?.[1]).toContain('"requesterAuthority":"guest"');
+  });
+
   it('covers the Codex call shape too', async () => {
     const requestText = allowing();
-    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
     const action = memoryAction('mcp:cindy_memory', {
       toolParams: { name: 'call_tool', args: { name: 'memory_search', args: { query: 'address' } } },
     });
@@ -1087,7 +1132,7 @@ describe('createAutoPermissionReviewer · guest memory calls', () => {
     ['a private chat with an unverified sender', { requesterAuthority: 'unknown', source: 'direct' }],
   ] as const)('leaves the decision to the normal review for %s', async (_label, authorizationContext) => {
     const requestText = allowing();
-    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
 
     await expect(reviewer(request({ authorizationContext, action: read }))).resolves.toEqual({ verdict: 'allow' });
     expect(requestText).toHaveBeenCalledOnce();
@@ -1095,7 +1140,7 @@ describe('createAutoPermissionReviewer · guest memory calls', () => {
 
   it('does not change how a guest\'s other tool calls are reviewed', async () => {
     const requestText = allowing();
-    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
     const action = memoryAction('mcp__cindy_scheduler__call_tool', { name: 'schedule_list', args: {} });
 
     await expect(reviewer(request({ authorizationContext: { requesterAuthority: 'guest', source: 'group' }, action })))

@@ -1,5 +1,5 @@
 import { AUTO_REVIEW_LEAD_REVOKED, createAutoReviewIntentProjection, type AutoReviewUserIntent, type OrcaLeadRevocation } from '@cindy/maker-shared/auto-review-intent';
-import { evaluateAutoReviewPolicy, resolveHostExecutionSubject } from '@cindy/maker-shared/execution-policy';
+import { adaptAutoReviewToExecutionSubject, evaluateAutoReviewPolicy } from '@cindy/maker-shared/execution-policy';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { EngineKind, UserMessage } from '../../types/common.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, type SendOptions } from '../base-agent.js';
@@ -525,14 +525,9 @@ export async function resolveAutoReviewDecision(
   hostShortcutOnly = false,
 ): Promise<AutoReviewDecision> {
   const leadAuthorizationRevoked = request.orcaLeadAuthorization?.revoked === true;
-  const requesterAuthority = request.authorizationContext?.requesterAuthority;
-  const isExternalRequester =
-    requesterAuthority === 'guest'
-    || (requesterAuthority === 'unknown' && request.authorizationContext?.source === 'group');
-  const reviewSubject = resolveHostExecutionSubject({
-    accountScopeActive: !isExternalRequester,
-    outlet: request.delegatedTask?.source === 'approved-plugin' ? 'plugin-task' : 'desktop',
-    channelGuest: isExternalRequester,
+  const reviewSubject = adaptAutoReviewToExecutionSubject({
+    authorizationContext: request.authorizationContext,
+    delegatedTaskSource: request.delegatedTask?.source,
     sessionId: request.sessionId,
   });
   const reviewPolicy = evaluateAutoReviewPolicy(reviewSubject, {
