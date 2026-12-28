@@ -11,7 +11,7 @@ import {
 } from '../agent/wave4/providerGroup/continuityGrantCore.js';
 
 export const HOST_PROVIDER_GROUP_CONTINUITY_INBOUND_NOTES = {
-  dormant: '休眠适配：没有生产模块加载。D7 接入时把返回的 prepareContinuity 和 continuity 原样并进 createProviderGroupInbound 的来源，并把分组变更、远端许可变更接到 invalidateGroup，远端控制权变更接到 invalidateDevice，hold 开始和换属主（属主键变化之前）接到 invalidateAll，属主退役时 close。',
+  dormant: '休眠适配：生产代码尚未接入（provider-group-continuity-ports 同样保持休眠）。属主接线时调用一次 createHostProviderGroupContinuity 并 attach，把 prepareContinuity、continuity、runningTurns 原样并进 provider-group:remote 入站来源；分组变更、远端许可变更作废该分组，远端控制权变更作废该设备，hold 开始前（input-queue 的 beforeProfileHold，随 X3-1 提供）和换属主（属主键变化之前）作废全部；属主退役时先释放订阅，排空后 close。',
   retire: PROVIDER_GROUP_CONTINUITY_GRANT_NOTES.retire,
   grants: PROVIDER_GROUP_CONTINUITY_GRANT_NOTES.gate,
   executor: PROVIDER_GROUP_CONTINUITY_EXECUTOR_NOTES.gate,
@@ -34,7 +34,7 @@ export interface HostProviderGroupContinuityAccess {
 export interface HostProviderGroupContinuityInboundDeps {
   link(): HostProviderGroupContinuityLink | null;
   access?: HostProviderGroupContinuityAccess;
-  providerAccessEpoch?(providerId: string): number;
+  providerAccessEpoch?(providerId: string): string | number;
   ownerKey(): string;
   holdGeneration(): number;
   isProfileHeld(): boolean;
@@ -54,6 +54,7 @@ export interface HostProviderGroupContinuityInbound {
   invalidateGroup(group: string): void;
   invalidateDevice(deviceId: string): void;
   invalidateAll(): void;
+  retireStale(): void;
   close(): void;
 }
 
@@ -145,6 +146,10 @@ export function createHostProviderGroupContinuityInbound(deps: HostProviderGroup
     invalidateAll() {
       grants?.invalidateAll();
       executor?.invalidateAll();
+    },
+    retireStale() {
+      grants?.retireStale();
+      executor?.retireStale();
     },
     close() {
       grants?.close();

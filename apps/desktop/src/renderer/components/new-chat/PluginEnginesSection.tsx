@@ -244,48 +244,15 @@ function pickerQuotaUsage(engine: PluginEngineChoice, usage: GhostHarnessUsage |
   return changed ? { ...usage, windows } : usage;
 }
 
-function usePluginEngineUsage(
-  engine: PluginEngineChoice,
-  usageScope: ProviderUsageScope | null | undefined,
+function usePluginUsageNow(
+  usage: GhostHarnessUsage | null,
   disabled = false,
-): { usage: GhostHarnessUsage | null; now: number } {
+): number {
   const { t } = useTranslation();
   const contextNow = useModelSourceNow();
-  const selfDeviceId = useOptionalAuthDeviceId();
-  const scopedDeviceId = engine.deviceId ?? usageScope?.deviceId ?? null;
-  const targetDeviceId = scopedDeviceId && scopedDeviceId === selfDeviceId ? null : scopedDeviceId;
-  const enabled =
-    !disabled &&
-    isPluginEngineSelectable(engine) &&
-    !!engine.reportsUsage &&
-    usageScope !== null &&
-    !isProviderShareAgentDeviceId(targetDeviceId);
-  const ownerForPeek = getDataOwnerGeneration();
-  const targetKey = enabled ? `${ownerForPeek.dataOwnerId ?? ''}:${ownerForPeek.generation}:${targetDeviceId ?? ''}:${engine.key}` : '';
-  const [reading, setReading] = useState<{ targetKey: string; usage: GhostHarnessUsage } | null>(() => {
-    if (!enabled) return null;
-    const cached = peekPluginEngineUsage(ownerForPeek, targetDeviceId, engine.key);
-    return cached ? { targetKey, usage: cached } : null;
-  });
   const [localNow, setLocalNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!enabled) return;
-    const owner = getDataOwnerGeneration();
-    let active = true;
-    void readPluginEngineUsage(owner, targetDeviceId, engine.key).result.then((usage) => {
-      if (!active || !isDataOwnerGenerationCurrent(owner)) return;
-      setReading(usage ? { targetKey, usage } : null);
-      setLocalNow(Date.now());
-    });
-    return () => { active = false; };
-  }, [enabled, engine.key, targetDeviceId, targetKey]);
-  const usage = enabled
-    ? (reading?.targetKey === targetKey
-        ? reading.usage
-        : peekPluginEngineUsage(ownerForPeek, targetDeviceId, engine.key))
-    : null;
   const now = contextNow || localNow;
-  const hasTimedWindow = !!usage?.windows?.some(
+  const hasTimedWindow = !disabled && !!usage?.windows?.some(
     (row) => typeof row.resetsAt === 'number' && row.resetsAt > now,
   );
   const clockSnapshot = useRef({ usage, now: localNow, t });
@@ -304,6 +271,7 @@ function usePluginEngineUsage(
         setLocalNow(nextNow);
       }
     };
+    syncClock();
     const timer = window.setInterval(syncClock, 1000);
     const onVisibility = () => {
       if (!document.hidden) syncClock();
@@ -318,7 +286,45 @@ function usePluginEngineUsage(
       }
     };
   }, [hasTimedWindow, contextNow]);
-  return { usage, now };
+  return now;
+}
+
+function usePluginEngineUsage(
+  engine: PluginEngineChoice,
+  usageScope: ProviderUsageScope | null | undefined,
+  disabled = false,
+): GhostHarnessUsage | null {
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const scopedDeviceId = engine.deviceId ?? usageScope?.deviceId ?? null;
+  const targetDeviceId = scopedDeviceId && scopedDeviceId === selfDeviceId ? null : scopedDeviceId;
+  const enabled =
+    !disabled &&
+    isPluginEngineSelectable(engine) &&
+    !!engine.reportsUsage &&
+    usageScope !== null &&
+    !isProviderShareAgentDeviceId(targetDeviceId);
+  const ownerForPeek = getDataOwnerGeneration();
+  const targetKey = enabled ? `${ownerForPeek.dataOwnerId ?? ''}:${ownerForPeek.generation}:${targetDeviceId ?? ''}:${engine.key}` : '';
+  const [reading, setReading] = useState<{ targetKey: string; usage: GhostHarnessUsage } | null>(() => {
+    if (!enabled) return null;
+    const cached = peekPluginEngineUsage(ownerForPeek, targetDeviceId, engine.key);
+    return cached ? { targetKey, usage: cached } : null;
+  });
+  useEffect(() => {
+    if (!enabled) return;
+    const owner = getDataOwnerGeneration();
+    let active = true;
+    void readPluginEngineUsage(owner, targetDeviceId, engine.key).result.then((usage) => {
+      if (!active || !isDataOwnerGenerationCurrent(owner)) return;
+      setReading(usage ? { targetKey, usage } : null);
+    });
+    return () => { active = false; };
+  }, [enabled, engine.key, targetDeviceId, targetKey]);
+  return enabled
+    ? (reading?.targetKey === targetKey
+        ? reading.usage
+        : peekPluginEngineUsage(ownerForPeek, targetDeviceId, engine.key))
+    : null;
 }
 
 function formatPluginQuotaExhaustedLine(
@@ -811,12 +817,14 @@ function EngineBlockContent({
   const mixed = useMixedBalanceLookup()(engine.providerId);
   const localAccount = useAccountPoolPreview(engine.providerId, engine.deviceId ?? usageScope?.deviceId);
   const account = sharedAccount === undefined ? localAccount : sharedAccount;
-  const { usage: defaultUsage, now } = usePluginEngineUsage(engine, usageScope, previewAccounts && !!account);
+  const defaultUsage = usePluginEngineUsage(engine, usageScope, previewAccounts && !!account);
   const members = account?.members;
   const rawUsage = previewAccounts && account
     ? (members ? (members.length === 1 ? members[0].usage?.plugin ?? null : null) : account.usage?.plugin ?? null)
     : defaultUsage;
   const usage = pickerQuotaUsage(engine, rawUsage);
+  const selectable = isPluginEngineSelectable(engine);
+  const now = usePluginUsageNow(selectable && engine.reportsUsage ? usage : null);
   const [flyout, setFlyout] = useState<{ rowId: string; anchor: HTMLElement } | null>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
   const quickMenu = useEffortQuickMenuState<string>((a, b) => a === b, {
@@ -828,7 +836,6 @@ function EngineBlockContent({
   };
   const flyoutRow = flyout ? rows.find((row) => row.id === flyout.rowId) : undefined;
   const quickMenuRow = quickMenu.active ? rows.find((row) => row.id === quickMenu.active!.key) : undefined;
-  const selectable = isPluginEngineSelectable(engine);
   const usesMixedBalance = !!mixed && !engine.deviceId;
   const quotaPools = selectable && engine.reportsUsage ? pickPluginEngineQuotaPools(usage, now) : null;
   const configurationEnabled = configurationEnabledProp ?? favorites?.configurationEnabled ?? true;
@@ -1329,13 +1336,14 @@ export function PluginEngineFavoriteRow({
   const targetDevice = scopedDevice === selfDeviceId ? null : scopedDevice;
   const account = usePluginAccountPreview(resolved.engine.providerId, targetDevice);
   const pooled = !!resolved.engine.accounts;
-  const { usage: defaultUsage, now } = usePluginEngineUsage(resolved.engine, usageScope,
+  const defaultUsage = usePluginEngineUsage(resolved.engine, usageScope,
     measurementOnly || (pooled && account !== null));
   const members = account?.members;
   const rawUsage = pooled && account
     ? (members ? (members.length === 1 ? members[0].usage?.plugin ?? null : null) : account.usage?.plugin ?? null)
     : defaultUsage;
   const usage = pickerQuotaUsage(resolved.engine, rawUsage);
+  const now = usePluginUsageNow(usage, measurementOnly || !resolved.engine.reportsUsage);
   const label = labelOf(resolved.row);
   const adjustable = configurationEnabled && resolved.row.efforts.length > 1;
   const rootProps = measurementOnly
@@ -1714,6 +1722,7 @@ export function PluginEngineSessionPanel({
         effortOf={(row) => resolvePluginEngineEffort(engine, row.id, pending?.effort ?? picker.effort, 'session')}
         onChooseEffort={chooseEffort}
         usageScope={usageScope ?? { deviceId: deviceId ?? null }}
+        previewAccounts
         showsSourceRow={false}
         interactionDisabled={!!disabled}
         {...(favoritesController ? { favorites: favoritesController } : {})}

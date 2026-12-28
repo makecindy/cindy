@@ -12,6 +12,7 @@ import {
 } from '@cindy/maker-shared/botGroupPresentation';
 import {
   botGroupOwnWords,
+  stripBotGroupAttachmentLinks,
   type BotGroupMemberView,
   type BotGroupMessageView,
   type BotGroupThreadRootKind,
@@ -44,7 +45,6 @@ export interface GroupThreadTabState {
   focusMessageId?: string;
   focusNonce?: number;
   focusMentionNonce?: number;
-  focusReadingIntent?: number;
 }
 
 export interface GroupThreadListTabState {
@@ -79,7 +79,6 @@ export function hydrateGroupThreadTabState(raw: unknown): GroupThreadTabState {
       ? { focusNonce: obj.focusNonce }
       : {}),
     ...(typeof obj.focusMentionNonce === 'number' && Number.isFinite(obj.focusMentionNonce) ? { focusMentionNonce: obj.focusMentionNonce } : {}),
-    ...(typeof obj.focusReadingIntent === 'number' && Number.isSafeInteger(obj.focusReadingIntent) ? { focusReadingIntent: obj.focusReadingIntent } : {}),
   };
 }
 
@@ -186,7 +185,7 @@ function clipAuthorName(raw: string, maxWeight = AUTHOR_WEIGHT_LIMIT): string {
 
 function cleanTopicTitleText(text: string | undefined): string {
   if (!text) return '';
-  return text
+  return stripBotGroupAttachmentLinks(text)
     .replace(MARKDOWN_LINK_RE, '$1')
     .replace(INLINE_BOLD_RE, '$1')
     .replace(/\s+/g, ' ')

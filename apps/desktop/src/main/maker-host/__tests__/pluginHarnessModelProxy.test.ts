@@ -1,7 +1,9 @@
+import { request as httpRequest } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId } from '@cindy/maker-core';
 import { BUNDLED_CATALOG, mergeWithBundled, parseCatalog, providerPresetOAuth, providerPresetOAuthRuntimes, type CustomProviderConfig } from '@cindy/model-providers';
 import { presetConnectionRuntime } from '../../../shared/presetConnectionRuntime.js';
+import { isAcpInlineMediaLimit } from '../../../shared/inputError.js';
 
 import {
   pluginEngineHostProviderIdFromProviderId,
@@ -11,12 +13,166 @@ import { parsePluginEngineProviderId } from '../../plugin-engine-accounts/ids.js
 import { getBaseOfficialCatalog, setActiveCatalog } from '../active-catalog.js';
 import {
   createPluginHarnessModelProxyOpener,
+  geminiMediaExplainsBodyLimit,
   openPluginHarnessModelProxy,
   resolveHostModelProxyRoute,
   type PluginHarnessModelProxyRoute,
 } from '../pluginHarnessModelProxy.js';
 
 describe('pluginHarnessModelProxy', () => {
+  async function openGeminiTestProxy() {
+    const outboundFetch = vi.fn<typeof fetch>().mockImplementation(async () => new Response('{}'));
+    const proxy = await openPluginHarnessModelProxy({
+      providerId: 'fixture-google', protocol: 'google-generative-ai',
+      upstreamBaseUrl: 'https://fixture.example/v1beta', upstreamModelId: 'gemini-fixture',
+      resolveUpstreamHeaders: async () => ({}),
+    }, { outboundFetch });
+    const request = (contents: unknown[], chunked = false) => new Promise<Response>((resolve, reject) => {
+      const body = JSON.stringify({ contents });
+      const req = httpRequest(`${proxy.url}/v1beta/models/gemini-fixture:generateContent`, {
+        method: 'POST', agent: false,
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': proxy.token,
+          ...(chunked ? { 'transfer-encoding': 'chunked' } : { 'content-length': Buffer.byteLength(body) }) },
+      }, res => {
+        const chunks: Buffer[] = [];
+        res.on('data', chunk => chunks.push(chunk));
+        res.on('end', () => resolve(new Response(Buffer.concat(chunks), { status: res.statusCode })));
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+      req.end(body);
+    });
+    return { proxy, request, outboundFetch };
+  }
+
+  it('delivers the media rejection while a closing Gemini connection is still uploading history', async () => {
+    const { proxy, request, outboundFetch } = await openGeminiTestProxy();
+    const image = { inlineData: { mimeType: 'image/jpeg', data: 'A'.repeat(299_500) } };
+    const turn = { role: 'user', parts: Array.from({ length: 5 }, () => image) };
+    const history = Array.from({ length: 22 }, () => turn);
+    try {
+      expect((await request(history)).status).toBe(200);
+      history.push(turn);
+      for (const contents of [history, [...history, { role: 'user', parts: [{ text: 'continue' }] }]]) {
+        const response = await request(contents);
+        expect(response.status).toBe(413);
+        const body = await response.json() as { error: { message: string } };
+        expect(isAcpInlineMediaLimit(`ACP session/prompt failed (-32603): agent executor error: generating and executing: Error 0, Message: ${body.error.message}, Status: , Details: []`)).toBe(true);
+      }
+      expect(outboundFetch).toHaveBeenCalledOnce();
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it.each([
+    ['tool previews across turns', 'image/png', 40, 1, true],
+    ['PDFs across turns', 'application/pdf', 40, 1, false],
+    ['page images in one turn', 'image/png', 1, 40, false],
+    ['page images in one tool result', 'image/jpeg', 1, 40, true],
+    ['one large PDF in a tool result', 'application/pdf', 1, 1, true],
+  ] as const)('recognizes the Gemini media limit for %s followed by text', async (_, mimeType, turns, pages, tool) => {
+    const { proxy, request, outboundFetch } = await openGeminiTestProxy();
+    const page = { inlineData: { mimeType, data: 'A'.repeat(40 * 1024 * 1024 / turns / pages) } };
+    const parts = Array.from({ length: pages }, () => page);
+    const turn = { role: 'user', parts: tool ? [{ functionResponse: { name: 'preview', response: {}, parts } }] : parts };
+    try {
+      const response = await request([...Array.from({ length: turns }, () => turn), { role: 'user', parts: [{ text: 'continue' }] }]);
+      expect(response.status).toBe(413);
+      const body = await response.json() as { error: { message: string } };
+      expect(isAcpInlineMediaLimit(`ACP session/prompt failed (-32603): agent executor error: ${body.error.message}`)).toBe(true);
+      expect(outboundFetch).not.toHaveBeenCalled();
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it('keeps confirmed Gemini media when tool data is cut inside a Unicode escape', () => {
+    const history = { parts: [{ inlineData: { mimeType: 'image/png', data: 'AAAA' } }] };
+    const tool = { parts: [{ functionResponse: { name: 'preview', response: { data: '\u0001' } } }] };
+    const body = JSON.stringify({ contents: [history, tool] });
+    const escapeStart = body.indexOf('\\u0001');
+    for (let length = 1; length < 6; length++) {
+      const prefix = Buffer.from(body.slice(0, escapeStart + length));
+      expect(geminiMediaExplainsBodyLimit([prefix], String(32 * 1024 * 1024 + 4))).toBe(true);
+      expect(geminiMediaExplainsBodyLimit([prefix], String(32 * 1024 * 1024 + 5))).toBe(false);
+    }
+  });
+
+  function geminiImageTurn() {
+    return { role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: 'A'.repeat(1024 * 1024) } }] };
+  }
+
+  it.each([
+    ['text alone', () => [{ role: 'user', parts: [{ text: 'x'.repeat(33 * 1024 * 1024) }] }]],
+    ['oversized text after an image', () => [geminiImageTurn(), { role: 'user', parts: [{ text: 'x'.repeat(33 * 1024 * 1024) }] }]],
+    ['serialized media in text', () => [{ role: 'user', parts: [{ text: JSON.stringify(geminiImageTurn()).repeat(33) }] }]],
+    ['media in tool response metadata', () => [{
+      role: 'user', parts: [{ functionResponse: { name: 'preview', response: { parts: Array(33).fill(geminiImageTurn().parts[0]) } } }],
+    }]],
+    ['a non-PDF MIME type', () => [{
+      role: 'user', parts: [{ inlineData: { mimeType: 'application/pdfx', data: 'A'.repeat(33 * 1024 * 1024) } }],
+    }]],
+  ] as const)('keeps the general Gemini body limit for %s', async (_, contents) => {
+    const { proxy, request, outboundFetch } = await openGeminiTestProxy();
+    try {
+      const rejected = await request(contents());
+      expect(rejected.status).toBe(413);
+      expect(await rejected.json()).toEqual({ error: { message: 'Request body exceeds maximum allowed size' } });
+      expect(outboundFetch).not.toHaveBeenCalled();
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it('offers text continuation only for a local Gemini body limit explained by confirmed inline media', async () => {
+    const { proxy, request, outboundFetch } = await openGeminiTestProxy();
+    const media = geminiImageTurn();
+    try {
+      const response = await request([...Array.from({ length: 33 }, () => media), { role: 'user', parts: [{ text: 'continue' }] }]);
+      expect(response.status).toBe(413);
+      const body = await response.json() as { error: { message: string } };
+      expect(isAcpInlineMediaLimit(`ACP session/prompt failed (-32603): agent executor error: ${body.error.message}`)).toBe(true);
+      expect(outboundFetch).not.toHaveBeenCalled();
+
+      const unknownLength = await request(Array.from({ length: 33 }, () => media), true);
+      expect(unknownLength.status).toBe(413);
+      expect(await unknownLength.json()).toEqual({ error: { message: 'Request body exceeds maximum allowed size' } });
+      expect(outboundFetch).not.toHaveBeenCalled();
+      const resumed = await request([{ role: 'user', parts: [{ text: 'completed work; last requirement' }] }]);
+      expect(resumed.status).toBe(200);
+      await resumed.text();
+      expect(JSON.parse(String(outboundFetch.mock.calls[0]?.[1]?.body))).toEqual({
+        contents: [{ role: 'user', parts: [{ text: 'completed work; last requirement' }] }],
+      });
+      const belowLimit = await request(Array.from({ length: 31 }, () => media));
+      expect(belowLimit.status).toBe(200);
+      await belowLimit.text();
+      expect(JSON.parse(String(outboundFetch.mock.calls[1]?.[1]?.body)).contents).toHaveLength(31);
+      outboundFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'Request body exceeds maximum allowed size' } }), { status: 413 }));
+      const upstreamRejection = await request([media]);
+      expect(upstreamRejection.status).toBe(413);
+      expect(await upstreamRejection.json()).toEqual({ error: { message: 'Request body exceeds maximum allowed size' } });
+      expect(outboundFetch).toHaveBeenCalledTimes(3);
+      let finishUpload!: () => void;
+      const rejectedBodyClosed = new Promise<void>(resolve => { finishUpload = resolve; });
+      const unfinishedResponse = new Promise<number | undefined>((resolve, reject) => {
+        const req = httpRequest(`${proxy.url}/v1beta/models/gemini-fixture:generateContent`, {
+          method: 'POST', agent: false,
+          headers: { 'x-goog-api-key': proxy.token, 'transfer-encoding': 'chunked' },
+        }, res => { res.resume(); res.once('end', () => resolve(res.statusCode)); });
+        req.once('error', reject);
+        req.once('close', finishUpload);
+        req.write('x'.repeat(32 * 1024 * 1024 + 1));
+      });
+      expect(await unfinishedResponse).toBe(413);
+      await proxy.close();
+      await rejectedBodyClosed;
+    } finally {
+      await proxy.close();
+    }
+  });
+
   it('reports published MiniMax plan limits to the harness and restores the offline fallback', async () => {
     const previous = getBaseOfficialCatalog();
     const preset = BUNDLED_CATALOG.presets!.find(entry => entry.id === 'minimax-cn')!;
@@ -1273,6 +1429,177 @@ describe('pluginHarnessModelProxy', () => {
       expect(forwarded[1].body).not.toHaveProperty('model');
     } finally {
       await proxy.close();
+    }
+  });
+
+  it('sets reasoning_effort to none for GPT-6 Luna Chat tool requests through the plugin harness proxy', async () => {
+    const forwarded: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const customProvider: CustomProviderConfig = {
+      id: 'custom-luna-acp',
+      name: 'Custom Luna',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://supplier.example/v1',
+          wireProtocol: 'openai-chat',
+          models: [
+            { id: 'gpt-6-luna', name: 'GPT-6 Luna' },
+            { id: 'GPT-6-Luna', name: 'GPT-6 Luna Upper' },
+            { id: 'openai.gpt-6-luna', name: 'GPT-6 Luna Dot' },
+            { id: 'gpt-6-sol', name: 'GPT-6 Sol' },
+          ],
+        },
+        codex: {
+          baseUrl: 'https://supplier.example/v1',
+          wireProtocol: 'openai-responses',
+          models: [{ id: 'gpt-6-luna', name: 'GPT-6 Luna Responses' }],
+        },
+      },
+    };
+    const openOpener = (
+      protocols: readonly ('openai-chat' | 'openai-responses')[],
+      prepareModelRequest?: Parameters<typeof createPluginHarnessModelProxyOpener>[0]['prepareModelRequest'],
+    ) => createPluginHarnessModelProxyOpener({
+      getHarness: () => ({ name: 'Fixture ACP', hostModelRouting: { protocols } }),
+      getOwnerScope: () => 'owner-1',
+      isBoundaryPending: () => false,
+      routeDeps: {
+        isXaiSubscriptionProviderId: () => false,
+        hasGrokOAuthLogin: () => false,
+        getGrokAccessToken: async () => '',
+        getCustomProvider: async (id) => (id === 'custom-luna-acp' ? customProvider : null),
+        readCustomProviderKey: () => 'fixture-key',
+      },
+      prepareModelRequest,
+      outboundFetch: async (input, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        forwarded.push({ url: String(input), body });
+        const hasFnTool = Array.isArray(body.tools)
+          && body.tools.some((tool) => tool && typeof tool === 'object' && (tool as { type?: unknown }).type === 'function');
+        if (String(input).endsWith('/chat/completions')
+            && typeof body.model === 'string' && /(^|[/.])gpt-6-luna$/i.test(body.model)
+            && hasFnTool && body.reasoning_effort !== undefined && body.reasoning_effort !== 'none') {
+          return new Response(JSON.stringify({
+            error: {
+              message: "Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.",
+            },
+          }), { status: 400, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    });
+    const tools = [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }];
+    const post = (proxyUrl: string, token: string, path: string, body: Record<string, unknown>) =>
+      fetch(`${proxyUrl}${path}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    const chatOpen = openOpener(['openai-chat']);
+    for (const modelId of ['gpt-6-luna', 'GPT-6-Luna', 'openai.gpt-6-luna']) {
+      const proxy = await chatOpen('acp-plugin:fixture:engine@custom-luna-acp', {
+        providerId: 'custom-luna-acp',
+        model: modelId,
+      });
+      try {
+        const res = await post(proxy.url, proxy.token, '/chat/completions', {
+          model: modelId,
+          messages: [{ role: 'user', content: 'hi' }],
+          tools,
+          reasoning_effort: 'max',
+        });
+        expect(res.status).toBe(200);
+        expect(forwarded.at(-1)?.body).toMatchObject({
+          model: modelId,
+          tools,
+          reasoning_effort: 'none',
+        });
+      } finally {
+        await proxy.close();
+      }
+    }
+
+    const lunaNoToolsProxy = await chatOpen('acp-plugin:fixture:engine@custom-luna-acp', {
+      providerId: 'custom-luna-acp',
+      model: 'gpt-6-luna',
+    });
+    try {
+      const res = await post(lunaNoToolsProxy.url, lunaNoToolsProxy.token, '/chat/completions', {
+        model: 'gpt-6-luna',
+        messages: [{ role: 'user', content: 'hi' }],
+        reasoning_effort: 'max',
+      });
+      expect(res.status).toBe(200);
+      expect(forwarded.at(-1)?.body.reasoning_effort).toBe('max');
+    } finally {
+      await lunaNoToolsProxy.close();
+    }
+
+    const solProxy = await chatOpen('acp-plugin:fixture:engine@custom-luna-acp', {
+      providerId: 'custom-luna-acp',
+      model: 'gpt-6-sol',
+    });
+    try {
+      const res = await post(solProxy.url, solProxy.token, '/chat/completions', {
+        model: 'gpt-6-sol',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools,
+        reasoning_effort: 'max',
+      });
+      expect(res.status).toBe(200);
+      expect(forwarded.at(-1)?.body.reasoning_effort).toBe('max');
+    } finally {
+      await solProxy.close();
+    }
+
+    const transformedOpen = openOpener(['openai-chat'], async (_identity, request) => ({
+      kind: 'transformed',
+      request: { ...request, tools, reasoning_effort: 'high' },
+    }));
+    const transformedProxy = await transformedOpen('acp-plugin:fixture:engine@custom-luna-acp', {
+      providerId: 'custom-luna-acp',
+      model: 'gpt-6-luna',
+    }, 'sess-1');
+    try {
+      const res = await post(transformedProxy.url, transformedProxy.token, '/chat/completions', {
+        model: 'gpt-6-luna',
+        messages: [{ role: 'user', content: 'hi' }],
+      });
+      expect(res.status).toBe(200);
+      expect(forwarded.at(-1)?.body).toMatchObject({
+        model: 'gpt-6-luna',
+        tools,
+        reasoning_effort: 'none',
+      });
+    } finally {
+      await transformedProxy.close();
+    }
+
+    const responsesOpen = openOpener(['openai-responses']);
+    const responsesProxy = await responsesOpen('acp-plugin:fixture:engine@custom-luna-acp', {
+      providerId: 'custom-luna-acp',
+      model: 'gpt-6-luna',
+    });
+    try {
+      const res = await post(responsesProxy.url, responsesProxy.token, '/responses', {
+        model: 'gpt-6-luna',
+        input: 'hi',
+        tools,
+        reasoning: { effort: 'max' },
+        reasoning_effort: 'max',
+      });
+      expect(res.status).toBe(200);
+      expect(forwarded.at(-1)?.body).toMatchObject({
+        model: 'gpt-6-luna',
+        reasoning: { effort: 'max' },
+        reasoning_effort: 'max',
+      });
+    } finally {
+      await responsesProxy.close();
     }
   });
 });

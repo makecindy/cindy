@@ -1,3 +1,4 @@
+import { admitRemotePluginEngineSwitchTarget } from '../pluginEngineSessionAdmission';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +13,7 @@ import {
   capturePendingAgentSwitchForClear,
   clearPendingAgentSwitchIfUnchanged,
   createPendingAgentSwitchRegistry,
+  withdrawFailedAgentSwitch,
   performSessionAgentSwitch,
   prepareCleanSafetyRebuildForSession,
   prepareFailedLocalModelChoiceWithdrawal,
@@ -1716,6 +1718,7 @@ describe('same-engine selection at send', () => {
       row = { ...row, model: intent.model, providerId: intent.providerId ?? null };
     });
     const { deps, calls } = makeDeps({
+      enableFailedSwitchWithdrawal: true,
       pendingSwitches: pending,
       getSessionRow: async () => row,
       selectSameAgentModel: async (id, intent, applyNow) => {
@@ -1938,13 +1941,63 @@ describe('same-engine selection at send', () => {
     expect(h.pending.get('s1')).toBeUndefined();
   });
 
+  it.each([true, false])('withdraws only the observed context failure (same engine: %s)', async (sameAgentSelection) => {
+    const h = selectionHarness();
+    const targetAgentKind = sameAgentSelection ? 'codex' : 'pi';
+    const onPendingSwitchChanged = h.deps.onPendingSwitchChanged = vi.fn();
+    const failure = createIpcError('MODEL_CONTEXT_USAGE_UNKNOWN', 'current context usage is unknown');
+    await performSessionAgentSwitch(h.deps, {
+      ...validParams, targetAgentKind, providerId: 'B', model: 'target-model',
+    });
+    expect(!!h.pending.get('s1')?.sameAgentSelection).toBe(sameAgentSelection);
+    if (sameAgentSelection) {
+      h.apply.mockRejectedValueOnce(failure);
+    } else {
+      h.deps.resolveProviderGroupTarget = vi.fn().mockRejectedValueOnce(failure);
+    }
+
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1')).rejects.toHaveProperty('code', failure.code);
+    const failed = h.pending.get('s1');
+    expect(failed).toBeDefined();
+    const token = onPendingSwitchChanged.mock.lastCall?.[1]?.withdrawalToken;
+    expect(token).toEqual(expect.any(String));
+    expect(h.row()).toMatchObject({ agentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai' });
+
+    const publish = vi.fn();
+    expect(await withdrawFailedAgentSwitch(h.pending, 's1', token, publish)).toBe(true);
+    expect(h.pending.get('s1')).toBeUndefined();
+    expect(publish).toHaveBeenCalledOnce();
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1')).resolves.toBeUndefined();
+    expect(h.deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+    expect(h.row()).toMatchObject({ agentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai' });
+
+    expect(await withdrawFailedAgentSwitch(h.pending, 's1', token, publish)).toBe(false);
+    expect(publish).toHaveBeenCalledOnce();
+  });
+
+  it('does not withdraw a failed switch after the user replaces it', async () => {
+    const h = selectionHarness();
+    const onPendingSwitchChanged = h.deps.onPendingSwitchChanged = vi.fn();
+    await performSessionAgentSwitch(h.deps, { ...validParams, providerId: 'B', model: 'rejected-choice' });
+    h.apply.mockRejectedValueOnce(createIpcError('MODEL_CONTEXT_USAGE_UNKNOWN', 'unknown usage'));
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1')).rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+    const token = onPendingSwitchChanged.mock.lastCall?.[1]?.withdrawalToken;
+    expect(token).toEqual(expect.any(String));
+
+    await performSessionAgentSwitch(h.deps, { ...validParams, providerId: 'C', model: 'new-choice' });
+    const publish = vi.fn();
+    expect(await withdrawFailedAgentSwitch(h.pending, 's1', token, publish)).toBe(false);
+    expect(h.pending.get('s1')).toMatchObject({ model: 'new-choice', providerId: 'C' });
+    expect(publish).not.toHaveBeenCalled();
+  });
+
   it('holds a rejected selection after unknown context usage without retrying the same apply', async () => {
     const h = selectionHarness();
     h.pending.set('s1', {
       sameAgentSelection: true, targetAgentKind: 'pi', model: 'a', providerId: 'B',
     });
     h.apply.mockRejectedValueOnce(Object.assign(
-      new Error('current context usage is unknown'),
+      new Error('private detail models=["Current","Pool target"]'),
       { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' },
     ));
     await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
@@ -1954,7 +2007,10 @@ describe('same-engine selection at send', () => {
       reselectionFailureCode: 'MODEL_CONTEXT_USAGE_UNKNOWN',
     });
     await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
-      .rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+      .rejects.toMatchObject({
+        code: 'MODEL_CONTEXT_USAGE_UNKNOWN',
+        message: expect.stringMatching(/^(?!.*private detail).* models=\["Current","Pool target"\]$/),
+      });
     expect(h.apply).toHaveBeenCalledTimes(1);
   });
 
@@ -4664,6 +4720,56 @@ it.each(['cancel', 'owner'] as const)('does not mutate a local session after plu
   })).rejects.toThrow(cause === 'cancel' ? 'switch cancelled' : 'signed-in account changed');
   expect(beforeMutation).not.toHaveBeenCalled();
   expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+});
+
+it.each(['available', 'missing', 'disabled'])('rechecks scheduled ACP on the current remote computer when the plugin is %s', async state => {
+  const providerId = 'acp-plugin:_root__example:ag';
+  const engine = {
+    key: '_root__example:ag', providerId, ghostId: '_root__example', harnessId: 'ag', name: 'Example',
+    availability: { state: 'available' }, models: [{ id: 'test', displayName: 'Test' }],
+    remoteUse: { supported: true, enabled: true },
+  };
+  let row = makeRow({ source: 'desktop', agentKind: 'codex', providerId: 'openai', agentDeviceId: 'studio' });
+  const listEngines = vi.fn(async (_deviceId: string) => ({ ok: true, result: [engine] }));
+  const admitRemote = (deviceId: string, target: Parameters<typeof admitRemotePluginEngineSwitchTarget>[2]) =>
+    admitRemotePluginEngineSwitchTarget({ listEngines, unreachableCode: 'PRECONDITION_FAILED' }, deviceId, target);
+  const { deps } = makeDeps({
+    getSessionRow: async () => ({ ...row }),
+    admitRemotePluginEngineTarget: admitRemote,
+    admitPluginEngineTarget: vi.fn(() => {
+      if (state === 'available') throw new Error('Plugin missing locally');
+      return { model: 'test', effort: '', permissionMode: 'default', engineName: 'Example' };
+    }),
+    applyAgentSwitchToDb: async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; },
+  });
+  const run = applyScheduledModelSelection({ agentKind: 'acp', providerId, model: 'test', effort: null, fastMode: false }, {
+    getTarget: async () => ({ agentKind: row.agentKind === 'acp' ? 'acp' : 'codex', status: 'active', agentDeviceId: row.agentDeviceId }),
+    isBusy: () => false,
+    resolveSelection: async route => {
+      await admitRemote(route.agentDeviceId!, route);
+      if (state === 'missing') listEngines.mockResolvedValue({ ok: true, result: [] });
+      if (state === 'disabled') listEngines.mockResolvedValue({ ok: true, result: [{ ...engine, remoteUse: { supported: true, enabled: false } }] });
+      return route;
+    },
+    switchHarness: route => performSessionAgentSwitch(deps, {
+      sessionId: 's1', targetAgentKind: route.agentKind, agentDeviceId: route.agentDeviceId,
+      providerId: route.providerId, model: route.model, effort: route.effort, fastMode: route.fastMode,
+      applyNow: true, configStaged: true, scheduledModelSwitch: true,
+    }),
+    applyModel: vi.fn(),
+  });
+  if (state === 'available') {
+    const expected = { agentKind: 'acp', agentDeviceId: 'studio', providerId, model: 'test' };
+    await expect(run).resolves.toMatchObject(expected);
+    expect(row).toMatchObject(expected);
+  } else {
+    await expect(run).rejects.toThrow('停用或卸载');
+    expect(row.agentKind).toBe('codex');
+    expect(deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+  }
+  expect(listEngines.mock.calls).toEqual(state === 'available'
+    ? [['studio'], ['studio'], ['studio']] : [['studio'], ['studio']]);
+  expect(deps.admitPluginEngineTarget).not.toHaveBeenCalled();
 });
 
 it.each([true, false])('switches a plugin engine to another computer with an explicit handoff (keeps group: %s)', async group => {

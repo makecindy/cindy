@@ -2,6 +2,7 @@ import {
   AcpAgent,
   AgentStartupStoppedError,
   NATIVE_SUBSCRIPTION_ACCOUNT,
+  acpProviderIdForHarness,
   isTerminalTurnEvent,
   type AcpAgentDeps,
   type AgentDeps,
@@ -10,6 +11,7 @@ import {
   type Logger,
   type StartSessionOptions,
 } from '@cindy/maker-core';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import type { PluginUsageSource } from '@cindy/plugin-protocol';
 import {
   observePluginEngineContextWindow,
@@ -142,7 +144,8 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig,
     clientInfo: { name: 'cindy', title: 'Cindy', version: opts.appVersion },
     endpoints: {
-      imagePromptByteLimit: key => key === '_root__cindy-antigravity-acp:agy' ? 16 * 1024 * 1024 : undefined,
+      imagePromptByteLimit: key => isAntigravityProviderId(acpProviderIdForHarness(key))
+        ? 16 * 1024 * 1024 : undefined,
       connect: async (key, options) => {
         let modelProxy: PluginHarnessModelProxyHandle | undefined;
         if (options?.hostModelRoute) {

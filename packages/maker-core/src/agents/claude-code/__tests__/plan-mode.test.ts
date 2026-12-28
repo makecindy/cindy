@@ -491,13 +491,20 @@ describe('ClaudeCodeAgent plan mode', () => {
     const projectDir = await makeTempDir();
     const imProjectQuery = { requested: false, allowGroupHistory: false, imLazyWorktree: true };
     sdkMock.query.mockReturnValue(createFakeQuery());
-    const makeProvider = (name: string) => ({
+    const makeProvider = (name: string, remoteCustomMcp?: true) => ({
       name,
+      ...(remoteCustomMcp ? { remoteCustomMcp } : {}),
       isEnabled: () => true,
       toClaudeSdkConfig: () => ({ type: 'sdk' as const, name, instance: {} }),
     });
     const handle = await new ClaudeCodeAgent(createDeps({
-      mcpProviders: [makeProvider('cindy'), makeProvider('cindy_memory'), makeProvider('cindy_group_history')],
+      mcpProviders: [
+        makeProvider('cindy'),
+        makeProvider('cindy_memory'),
+        makeProvider('cindy_group_history'),
+        makeProvider('jira-mcp', true),
+        makeProvider('cindy_browser'),
+      ],
     })).startSession({
       sessionId: 'session-im-lazy', workingDir, projectDir, extraDirs: [projectDir],
       model: 'claude-opus-4-6', permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
@@ -505,10 +512,18 @@ describe('ClaudeCodeAgent plan mode', () => {
     try {
       const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
       expect(Object.keys(options.mcpServers)).toContain('cindy');
+      expect(Object.keys(options.mcpServers)).toContain('jira-mcp');
       expect(Object.keys(options.mcpServers)).not.toContain('cindy_group_history');
+      expect(Object.keys(options.mcpServers)).not.toContain('cindy_browser');
       const check = options.hooks.PreToolUse[0].hooks[0];
       const use = (tool_name: string, tool_input: Record<string, unknown> = {}) => check({
         hook_event_name: 'PreToolUse', tool_name, tool_input,
+      });
+      await expect(use('mcp__jira-mcp__createIssue', { project: 'DING', summary: 'test' })).resolves.toEqual({
+        continue: true,
+      });
+      await expect(use('mcp__jira-mcp__exportIssue', { out_file: '/tmp/out.json' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
       });
       await expect(use('mcp__cindy_group_history__search', { query: 'admin' })).resolves.toMatchObject({
         hookSpecificOutput: { permissionDecision: 'deny' },
@@ -543,6 +558,32 @@ describe('ClaudeCodeAgent plan mode', () => {
     }
   });
 
+  it('explains desktop actions and plugin queries when snapshot tools are blocked', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const snapshot = { commit: 'b'.repeat(40), read: vi.fn(), activate: vi.fn(), isOwnerTurn: () => true };
+    const query = { requested: false, invoke: vi.fn(), snapshot };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'snapshot-desktop', workingDir: await makeTempDir(), model: 'claude-opus-4-6',
+      readOnlyTools: true, imProjectQuery: query,
+    });
+    try {
+      await handle.send({ type: 'user', content: 'Click 7 in the open Calculator app.' });
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      const tool = options.mcpServers.cindy_project.tools[1];
+      expect.soft(tool.description).toMatch(/purpose "task".*explicitly requested desktop actions/);
+      for (const tool_name of ['Bash', 'mcp__cindy__ghost_call', 'mcp__cindy__desktop_click']) {
+        const blocked = await check({ hook_event_name: 'PreToolUse', tool_name, tool_input: {} });
+        expect(blocked.hookSpecificOutput.permissionDecision).toBe('deny');
+        const reason = blocked.hookSpecificOutput.permissionDecisionReason;
+        expect.soft(reason).toMatch(/cindy_request_worktree.*desktop actions/);
+        expect.soft(reason).toMatch(/approved project queries.*external_read/);
+      }
+      expect(query.requested).toBe(false);
+    } finally { await handle.close(); }
+  });
+
   it.each([
     { input: {}, approval: {}, action: 'this task' },
     { input: { purpose: 'task' }, approval: {}, action: 'this task' },
@@ -574,7 +615,7 @@ describe('ClaudeCodeAgent plan mode', () => {
       await tool.invoke(schema.parse(input));
       expect(resolver).toHaveBeenCalledWith(expect.objectContaining({
         toolName: 'cindy_request_worktree', input: approval,
-        description: 'Check out an isolated project copy to continue ' + action + '. This does not approve any command or network access.',
+        description: 'Check out an isolated project copy to continue ' + action + '. This does not approve commands, network access, plugin calls or desktop actions.',
       }));
       expect(query.requested).toBe(false);
     } finally { await handle.close(); }

@@ -10,6 +10,7 @@ import { hasSubagentParent } from '@cindy/maker-shared/message-render';
 import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
+import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import { formatOrcaReportNoticeBody, normalizeOrcaReportOutcome, safeOrcaReportId, shouldSendOrcaReportNotice } from '@cindy/orca-workflow';
 import {
@@ -91,6 +92,7 @@ const HANDOFF_CONTEXT_FRACTION = 0.30;
 const OVERFLOW_RESERVED_WINDOW_FRACTION = 0.35;
 const PARKED_USABLE_WINDOW_FRACTION = 0.70;
 const PARKED_DELTA_REMAINING_FRACTION = 0.50;
+const PARKED_UNKNOWN_REMAINING_FRACTION = 0.35;
 export const PARKED_MIN_REMAINING_TOKENS = 24_000;
 const TOKEN_UNITS = 10;
 const ASCII_TOKEN_UNITS = 4;
@@ -155,6 +157,15 @@ export function shouldDowngradeParkedToFresh(
   return remaining < PARKED_MIN_REMAINING_TOKENS;
 }
 
+function parkedRemainingTokens(opts: BuildHandoffOptions, window: number): number | undefined {
+  const parked = opts.parkedContextTokens;
+  if (typeof parked === 'number' && Number.isFinite(parked) && parked > 0) {
+    return Math.max(0, Math.floor(window * PARKED_USABLE_WINDOW_FRACTION) - parked);
+  }
+  if (opts.reason !== 'agent-switch' || parked === undefined) return undefined;
+  return Math.min(PARKED_MIN_REMAINING_TOKENS, Math.floor(window * PARKED_UNKNOWN_REMAINING_FRACTION));
+}
+
 function handoffTokenBudget(
   opts: BuildHandoffOptions,
   effectiveMode: 'full' | 'delta',
@@ -168,19 +179,17 @@ function handoffTokenBudget(
       : typeof opts.nextInputChars === 'number' && Number.isFinite(opts.nextInputChars) && opts.nextInputChars >= 0
         ? Math.ceil(opts.nextInputChars)
         : undefined;
-  const knownInputBudget = reservedNextInput === undefined
+  let knownInputBudget = reservedNextInput === undefined
     ? fractionBudget
     : Math.max(0, Math.floor(window * (1 - OVERFLOW_RESERVED_WINDOW_FRACTION)) - reservedNextInput);
   let cap = isCrossEngineHandoff(opts) ? HANDOFF_MAX_TOKENS_CROSS_ENGINE : HANDOFF_MAX_TOKENS;
   if (opts.compactMode === true) cap = Math.min(cap, HANDOFF_MAX_TOKENS_COMPACT);
-  if (
-    effectiveMode === 'delta' &&
-    typeof opts.parkedContextTokens === 'number' &&
-    Number.isFinite(opts.parkedContextTokens) &&
-    opts.parkedContextTokens > 0
-  ) {
-    const remaining = Math.max(0, Math.floor(window * PARKED_USABLE_WINDOW_FRACTION) - opts.parkedContextTokens);
-    cap = Math.min(cap, Math.floor(remaining * PARKED_DELTA_REMAINING_FRACTION));
+  const parkedRemaining = effectiveMode === 'delta' ? parkedRemainingTokens(opts, window) : undefined;
+  if (parkedRemaining !== undefined) {
+    cap = Math.min(cap, Math.floor(parkedRemaining * PARKED_DELTA_REMAINING_FRACTION));
+    if (opts.reason === 'agent-switch' && reservedNextInput !== undefined) {
+      knownInputBudget = Math.min(knownInputBudget, Math.max(0, parkedRemaining - reservedNextInput));
+    }
   }
   return Math.min(fractionBudget, cap, knownInputBudget);
 }
@@ -590,7 +599,7 @@ function failedPathHintFromLine(line: string): string | undefined {
       const markerAt = useTest ? testAt : specAt;
       if (markerAt >= tokenEnd) break;
       const suffixStart = markerAt + 6;
-      if (suffixStart < tokenEnd && isWordCharacter(line[suffixStart])) {
+      if (markerAt > tokenStart && suffixStart < tokenEnd && isWordCharacter(line[suffixStart])) {
         let suffixEnd = suffixStart + 1;
         while (suffixEnd < tokenEnd && isWordCharacter(line[suffixEnd])) suffixEnd++;
         lastPathEnd = Math.max(lastPathEnd, suffixEnd);
@@ -647,10 +656,23 @@ function isFailedOutcome(outcome: string | undefined): boolean {
   return true;
 }
 
-function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
+function persistedPowerShellErrorBody(content: unknown): string | undefined {
+  const open = '<tool_use_error>';
+  const close = '</tool_use_error>';
+  if (typeof content !== 'string' || !content.startsWith(open)) return;
+  if (content.endsWith(close)) return stripNulChars(content.slice(open.length, -close.length));
+  if (!content.endsWith(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX) ||
+      content.length < TOOL_RESULT_PERSIST_CONTENT_LIMIT - 1 || content.length > TOOL_RESULT_PERSIST_CONTENT_LIMIT) return;
+  const footer = content.lastIndexOf('\n\n[tool result diagnostics: ');
+  if (footer >= open.length && extractToolResultDiagnostics(content)?.isError === true) {
+    return stripNulChars(content.slice(open.length, footer));
+  }
+}
+
+function extractWorkState(messages: HandoffSourceMessage[], crossEngine: boolean): WorkState {
   const files = new Set<string>();
   const commands: Array<{ command: string; outcome?: string }> = [];
-  const commandByToolUseId = new Map<string, number>();
+  const commandByToolUseId = new Map<string, { index: number; toolName: string }>();
   const failedPaths: string[] = [];
   for (const msg of messages) {
     const parsedContent = parseJsonObjectString(msg.content);
@@ -677,25 +699,27 @@ function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
         const entry = { command: truncate(oneLine(cmd), COMMAND_LINE_CAP) };
         const index = commands.push(entry) - 1;
         const toolUseId = toolUseIdOf(msg, objectContent);
-        if (toolUseId) commandByToolUseId.set(toolUseId, index);
+        if (toolUseId) commandByToolUseId.set(toolUseId, { index, toolName: lowerName });
       }
       continue;
     }
     if (msg.role !== 'tool_result') continue;
     const toolUseId = toolUseIdOf(msg, objectContent);
-    const index = toolUseId ? commandByToolUseId.get(toolUseId) : undefined;
-    if (index === undefined) continue;
+    const call = commandByToolUseId.get(toolUseId);
+    if (!call) continue;
+    const { index, toolName } = call;
     const outcomeSource =
       objectContent ??
       (typeof msg.content === 'string' ? { fullText: msg.content } : undefined);
     if (!outcomeSource) continue;
-    const outcome = extractCommandOutcome(outcomeSource);
+    const errorBody = crossEngine && toolName === 'powershell' ? persistedPowerShellErrorBody(msg.content) : undefined;
+    const outcome = extractCommandOutcome(outcomeSource) ?? (errorBody !== undefined ? 'failed' : undefined);
     if (!outcome) continue;
     commands[index] = { ...commands[index]!, outcome };
     if (isFailedOutcome(outcome)) {
       const rawText =
         typeof msg.content === 'string'
-          ? msg.content
+          ? errorBody ?? msg.content
           : extractPlainText(outcomeSource.fullText ?? outcomeSource.output ?? outcomeSource);
       const hints = extractFailedPathHints(rawText);
       if (hints.length > 0) failedPaths.push(...hints);
@@ -1322,7 +1346,7 @@ function isUserReplayRole(role: string): boolean {
 function replayBudgetClass(rawMeta: unknown, meta: Record<string, unknown> | undefined,
   input: string | Record<string, unknown>): ReplayBudgetClass | undefined {
   if ((rawMeta != null && !meta) || meta?.invalidHandoffMetadata === true) return;
-  if (meta?.autoResume === true || meta?.channelGuestInput === true || meta?.sharedTaskAuthor || meta?.inputNotice === 'oversized-input-skipped') return;
+  if (meta?.autoResume === true || (meta?.channelGuestInput === true && !meta.sourcePlugin) || meta?.sharedTaskAuthor || meta?.inputNotice === 'oversized-input-skipped') return;
   const sender = messageSourceSenderFromMeta(meta);
   if (meta?.sourcePlugin || sender?.kind === 'plugin' || meta?.botTaskCoordinationInput) return 'background';
   const receipt = meta?.autoReviewUserText;
@@ -1341,7 +1365,7 @@ function replayBudgetClass(rawMeta: unknown, meta: Record<string, unknown> | und
     const im = typeof source?.im === 'string' ? source.im : undefined;
     const sender = asRecord(asRecord(source?.origin)?.sender);
     const fallback = hook ? 'background' : undefined;
-    if (!source || (hook && im !== 'slack' && im !== 'discord' && im !== 'telegram' && im !== 'feishu')
+    if (!source || (hook && im !== 'slack' && im !== 'discord' && im !== 'telegram' && im !== 'feishu' && im !== 'wecom')
       || !isOwnImSender(sender ? { sender: { isOwner: sender.isOwner === true } } : undefined)
       || (meta?.delivery !== 'turn' && meta?.delivery !== 'steer') || typeof receipt !== 'string' || !receipt.trim()) return fallback;
     const text = resolveUserDisplayText({ content: receipt, hookSource: { im, userText: receipt } });
@@ -1874,7 +1898,8 @@ function buildHandoffWithReplayUser(
     }
   }
 
-  if (!isRebuildReason(opts.reason) && effectiveMode !== 'delta' && entries.length === 0 && workLedgerCount === 0 && !opts.sqlTruncated) {
+  const hasHistory = entries.length > 0 || workLedgerCount > 0 || opts.sqlTruncated === true;
+  if (!isRebuildReason(opts.reason) && effectiveMode !== 'delta' && !hasHistory) {
     return {
       handoff: '',
       handoffCoverage: 'complete',
@@ -1911,6 +1936,7 @@ function buildHandoffWithReplayUser(
     effectiveCharScale,
     unitLimit,
     byteLimit,
+    hasHistory,
   );
 
   const handoff = built.handoff.toWellFormed();
@@ -1956,6 +1982,7 @@ function buildHandoffJointBudget(
   effectiveCharScale: number,
   unitLimit: number,
   byteLimit: number,
+  hasHistory: boolean,
 ): { handoff: string; handoffCoverage: HandoffCoverage } {
   const before = [...framing.before];
   if (before[1]) {
@@ -2036,6 +2063,8 @@ function buildHandoffJointBudget(
   if (fitsAll(text)) {
     return { handoff: text, handoffCoverage: 'condensed' };
   }
+  const engineSwitch = opts.reason === 'agent-switch';
+  if (engineSwitch && !hasHistory) return { handoff: '', handoffCoverage: 'complete' };
   const terminator = handoffTerminator(opts);
   const compact = [
     opts.reason === 'idle-gap' ? 'Follow the new topic. Recall earlier threads only on request.' : '',
@@ -2048,8 +2077,8 @@ function buildHandoffJointBudget(
   if (fitsAll(compact)) {
     return { handoff: compact, handoffCoverage: 'condensed' };
   }
-  const minimum = `Earlier records omitted.\n\n${terminator}`;
-  if (fitsAll(minimum)) {
+  const minimum = omittedHistoryNotice(terminator);
+  if (fitsAll(minimum) || (engineSwitch && utf8Bytes(minimum) <= byteLimit)) {
     return { handoff: minimum, handoffCoverage: 'condensed' };
   }
   return { handoff: fitsAll(terminator) ? terminator : '', handoffCoverage: 'condensed' };
@@ -2105,6 +2134,10 @@ export function formatIdleGapForHandoff(ms: number): string {
   const rest = hours % 24;
   const dayPart = `${days} day${days === 1 ? '' : 's'}`;
   return rest > 0 ? `${dayPart} ${rest} hour${rest === 1 ? '' : 's'}` : dayPart;
+}
+
+function omittedHistoryNotice(terminator: string): string {
+  return `Earlier records omitted.\n\n${terminator}`;
 }
 
 function handoffTerminator(opts: BuildHandoffOptions): string {
@@ -2229,7 +2262,7 @@ function assembleHandoffSections(
   const workSource = opts.mode === 'delta' && opts.reason === 'agent-switch'
     ? messages
     : opts.workStateMessages ?? messages;
-  const work = extractWorkState(workSource);
+  const work = extractWorkState(workSource, isCrossEngineHandoff(opts));
   const workLedgerCount = work.changedFiles.length + work.commands.length + work.failedPaths.length;
   if (workLedgerCount > 0) {
     const lines: string[] = [];
@@ -2306,6 +2339,7 @@ export function composeForkOriginHandoff(
   pendingHandoff: string | null,
 ): string {
   if (!pendingHandoff) return buildForkOriginHandoff(parentSessionId);
+  if (pendingHandoff === omittedHistoryNotice(HANDOFF_TERMINATOR)) return pendingHandoff;
   const fact = forkOriginFactLine(parentSessionId);
   const composed = `${fact}\n\n${pendingHandoff}`;
   const fits = (text: string) => text.length <= HANDOFF_MAX_CHARS && estimateHandoffTokens(text) <= HANDOFF_MAX_TOKENS;
@@ -2487,10 +2521,13 @@ export function createAgentHandoffPendingRegistry(
           if (genOf(sessionId) !== gen) return null;
           if (loadOf(sessionId) !== load) continue;
           if (pending.get(sessionId) !== entry) return null;
+          const keepEmptyReplay = entry.replay?.text === '' && entry.text === omittedHistoryNotice(HANDOFF_TERMINATOR);
           const composed: Entry = {
             ...entry,
             text: decorate ? decorate(entry.text) : entry.text,
-            replay: entry.replay && decorate ? { ...entry.replay, text: decorate(entry.replay.text) } : entry.replay,
+            replay: entry.replay && decorate && !keepEmptyReplay
+              ? { ...entry.replay, text: decorate(entry.replay.text) }
+              : entry.replay,
             decorated: true,
           };
           pending.set(sessionId, composed);

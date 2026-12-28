@@ -196,8 +196,8 @@ function normalizedStatus(diff: FileDiff): FileDiff['status'] {
   return diff.hunks.length > 0 || diff.isBinary ? 'modified' : 'unknown';
 }
 
-function parseDiffs(idPrefix: string, unifiedDiff: string): FileDiff[] {
-  return parseGitDiffs(unifiedDiff, { source: 'turn', idPrefix })
+function parseDiffs(idPrefix: string, unifiedDiff: string, storedTurnFiles?: readonly TurnChangeFileSummary[]): FileDiff[] {
+  return parseGitDiffs(unifiedDiff, { source: 'turn', idPrefix, storedTurnFiles })
     .map((diff) => ({ ...diff, status: normalizedStatus(diff) }));
 }
 
@@ -1571,7 +1571,7 @@ export async function getTurnChangeSets(
       details.push({
         ...summary,
         isReversible: isReversiblePatch(value),
-        diffs: parseDiffs(value.id, value.unifiedDiff),
+        diffs: parseDiffs(value.id, value.unifiedDiff, value.files),
       });
     } catch (error) {
       log.warn('turn change-set detail read failed', { sessionId, id, error });
