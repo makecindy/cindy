@@ -1,11 +1,13 @@
 import type { RepositoryTrustReply } from '../../shared/repositoryTrust.js';
 import {
-  canTrustWithoutConfirmation,
   readDubiousRepositoryPath,
   requireRepositoryConfirmation,
   saveConfirmedRepository,
+  trustManagedRepository,
 } from './gitExec.js';
 import { createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from './readOnlyGit.js';
+
+const MAX_MANAGED_TRUST_STEPS = 3;
 
 async function findUntrustedRepository(cwd: string, budget: ReadOnlyGitBudget): Promise<string | null> {
   try {
@@ -21,18 +23,22 @@ export async function resolveRepositoryTrust(cwd: string, confirmedRepository?: 
   const gitOptions = {
     timeoutMs: budget.timeoutMs, deadlineAtMs: budget.deadlineAtMs, avoidMacGitInstallPrompt: true,
   };
-  const repository = await findUntrustedRepository(cwd, budget);
+  let repository = await findUntrustedRepository(cwd, budget);
   if (!repository) return { status: 'settled' };
-  if (repository !== confirmedRepository) return askUnlessManaged(repository);
-  await saveConfirmedRepository(repository, gitOptions);
-  const remaining = await findUntrustedRepository(cwd, budget);
-  if (!remaining) return { status: 'trusted' };
-  if (remaining === repository) throw new Error('Git still rejects the confirmed repository');
-  return askUnlessManaged(remaining);
-
-  async function askUnlessManaged(target: string): Promise<RepositoryTrustReply> {
-    if (await canTrustWithoutConfirmation(target, gitOptions).catch(() => false)) return { status: 'settled' };
-    requireRepositoryConfirmation(target);
-    return { status: 'confirm', repository: target };
+  if (repository === confirmedRepository) {
+    await saveConfirmedRepository(repository, gitOptions);
+    const remaining = await findUntrustedRepository(cwd, budget);
+    if (!remaining) return { status: 'trusted' };
+    if (remaining === repository) throw new Error('Git still rejects the confirmed repository');
+    repository = remaining;
   }
+  for (let steps = 0; steps < MAX_MANAGED_TRUST_STEPS; steps += 1) {
+    if (!(await trustManagedRepository(repository, gitOptions))) break;
+    const remaining = await findUntrustedRepository(cwd, budget);
+    if (!remaining) return { status: 'trusted' };
+    if (remaining === repository) throw new Error('Git still rejects the managed repository');
+    repository = remaining;
+  }
+  requireRepositoryConfirmation(repository);
+  return { status: 'confirm', repository };
 }

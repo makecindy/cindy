@@ -25,9 +25,25 @@ describe('askRepositoryTrust', () => {
   it('does not interrupt when the folder needs no confirmation', async () => {
     invoke.mockResolvedValue({ status: 'settled' });
     const beforePrompt = vi.fn();
+    const refreshed = vi.fn();
+    const stop = onRepositoryTrusted(refreshed);
     await askRepositoryTrust('/work', beforePrompt);
+    stop();
     expect(confirm).not.toHaveBeenCalled();
     expect(beforePrompt).not.toHaveBeenCalled();
+    expect(refreshed).not.toHaveBeenCalled();
+  });
+
+  it('refreshes folder details without asking when a managed worktree is trusted automatically', async () => {
+    invoke.mockResolvedValue({ status: 'trusted' });
+    const beforePrompt = vi.fn();
+    const refreshed = vi.fn();
+    const stop = onRepositoryTrusted(refreshed);
+    await askRepositoryTrust('/work/.cindy-worktrees/calm-lake', beforePrompt);
+    stop();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(beforePrompt).not.toHaveBeenCalled();
+    expect(refreshed).toHaveBeenCalledOnce();
   });
 
   it('asks once and changes nothing when the user declines', async () => {

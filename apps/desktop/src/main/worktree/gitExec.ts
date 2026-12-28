@@ -843,9 +843,10 @@ export async function saveConfirmedRepository(repository: string, opts?: SafeDir
   confirmationRequired.delete(repositoryKey(repository));
 }
 
-export async function canTrustWithoutConfirmation(repository: string, opts?: SafeDirectoryGitOpts): Promise<boolean> {
-  if (confirmationRequired.has(repositoryKey(repository))) return false;
-  return isManagedWorktreeOfTrustedRepository(repository, async (repo) => {
+export async function trustManagedRepository(repository: string, opts?: SafeDirectoryGitOpts): Promise<boolean> {
+  const key = repositoryKey(repository);
+  if (confirmationRequired.has(key)) return false;
+  const managed = await isManagedWorktreeOfTrustedRepository(repository, async (repo) => {
     try {
       return (await execFileOnce(['rev-parse', '--git-common-dir'], repo, opts)).stdout;
     } catch (cause) {
@@ -853,6 +854,9 @@ export async function canTrustWithoutConfirmation(repository: string, opts?: Saf
       throw cause;
     }
   });
+  if (!managed || confirmationRequired.has(key)) return false;
+  await ensureGlobalSafeDirectory(repository, opts);
+  return true;
 }
 
 export async function gitExec(
@@ -916,8 +920,7 @@ export async function gitExec(
         avoidMacGitInstallPrompt: opts?.avoidMacGitInstallPrompt,
       };
       try {
-        if (await canTrustWithoutConfirmation(dubiousPath, repairOptions)) {
-          await ensureGlobalSafeDirectory(dubiousPath, repairOptions);
+        if (await trustManagedRepository(dubiousPath, repairOptions)) {
           return await execute();
         }
       } catch (cause) {

@@ -23,6 +23,8 @@ import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-pr
 import { worktreeProbeQueue } from '../../../desktop/src/main/worktree/worktreeProbeQueue.ts';
 import { worktreeProbeMetrics } from '../../../desktop/src/main/worktree/worktreeProbeDemand.ts';
 import { createHandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.ts';
+import { normalizeSafeDirectorySpelling } from '../../../desktop/src/main/worktree/gitExec.ts';
+import { resolveRepositoryTrust } from '../../../desktop/src/main/worktree/repositoryTrustCore.ts';
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../../desktop/src/shared/sessionSource.ts';
 import { holdError } from '../agent/profile-hold.ts';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.ts';
@@ -304,6 +306,40 @@ test('Host treats a repository of another account as an ordinary folder and neve
   assert.equal(detected.gitInstalled, true);
   assert.equal('dubiousOwnership' in detected, false);
   assert.equal(fs.readFileSync(globalConfig, 'utf8'), '');
+});
+
+test('Host detects a managed worktree once local trust selection saves its trust', { timeout: 30_000 }, async t => {
+  const { root, repo, linked, read } = await fixture(t);
+  const globalConfig = path.join(root, 'global.gitconfig');
+  fs.writeFileSync(globalConfig, '');
+  const overrides = { GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: '1', GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' };
+  for (const [name, value] of Object.entries(overrides)) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+  }
+  const repoEntry = normalizeSafeDirectorySpelling(repo);
+  const worktreeEntry = normalizeSafeDirectorySpelling(linked);
+  execFileSync('git', ['config', '--global', '--add', 'safe.directory', repoEntry], {
+    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  const before = await read('detect-cwd', { cwd: linked });
+  assert.equal(before.isGitRepo, false);
+  assert.equal(before.gitInstalled, true);
+
+  const reply = await resolveRepositoryTrust(linked);
+  const trusted = execFileSync('git', ['config', '--global', '--get-all', 'safe.directory'], {
+    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim().split('\n');
+  assert.deepEqual(trusted, [repoEntry, worktreeEntry]);
+
+  const after = await read('detect-cwd', { cwd: linked });
+  assert.equal(after.isGitRepo, true);
+  assert.equal(after.isInsideWorktree, true);
+  assert.equal(after.currentBranch, 'cindy/linked');
+  assert.deepEqual(reply, { status: 'trusted' });
+  assert.deepEqual(await resolveRepositoryTrust(linked), { status: 'settled' });
 });
 
 test('Host volume, obsolete follow-up and cancellation never spawn a probe process', { timeout: 15_000 }, async t => {

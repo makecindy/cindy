@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ensureProjectGitInitialized } from '../../git-snapshot/projectGitBootstrap';
-import { detectCwd, resetDetectCwdGitAvailabilityCacheForTests } from '../detectCwd';
+import { detectCwd, detectCwdForHostRead, resetDetectCwdGitAvailabilityCacheForTests } from '../detectCwd';
 import { gitExec, normalizeSafeDirectorySpelling } from '../gitExec';
 import { resolveRepositoryTrust } from '../repositoryTrustCore';
 
@@ -143,15 +143,24 @@ describe('worktrees that Cindy manages', () => {
     expect(trustedDirectories()).toEqual([spelled(repo), spelled(worktree)]);
   });
 
-  it('are not asked about when they can already be trusted automatically', async () => {
+  it('are trusted immediately during selection so read-only host probes succeed without asking', async () => {
     const repo = createRepository('repo');
     const worktree = addWorktree(repo, path.join(repo, '.cindy-worktrees', 'calm-lake'));
+    const chosen = path.join(worktree, 'packages', 'app');
+    fs.mkdirSync(chosen, { recursive: true });
     git(root, 'config', '--global', '--add', 'safe.directory', spelled(repo));
     actAsAnotherAccount();
 
-    await expect(resolveRepositoryTrust(worktree)).resolves.toEqual({ status: 'settled' });
-    await expect(detectCwd(worktree)).resolves.toMatchObject({ isGitRepo: true, currentBranch: 'calm-lake' });
+    await expect(detectCwdForHostRead(chosen, {})).resolves.toMatchObject({ isGitRepo: false, dubiousOwnership: true });
+    expect(trustedDirectories()).toEqual([spelled(repo)]);
+
+    const reply = await resolveRepositoryTrust(chosen);
     expect(trustedDirectories()).toEqual([spelled(repo), spelled(worktree)]);
+    await expect(detectCwdForHostRead(chosen, {})).resolves.toMatchObject({
+      isGitRepo: true, isInsideWorktree: true, currentBranch: 'calm-lake',
+    });
+    expect(reply).toEqual({ status: 'trusted' });
+    await expect(resolveRepositoryTrust(chosen)).resolves.toEqual({ status: 'settled' });
   });
 
   it('stay untrusted after the user was asked, until the user agrees', async () => {
