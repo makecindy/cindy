@@ -70,7 +70,15 @@ export interface GroupMessageWriteGuard {
   acceptResponse?: () => boolean;
 }
 
+export interface GroupAvatarPorts {
+  api: ChatRequest;
+  upload(image: { type: 'set'; data: Uint8Array; mimeType: string }, check: () => void, signal: AbortSignal): Promise<string>;
+  patch<T>(route: string, method: string, data: unknown, actor: string | undefined, guard: GroupMessageWriteGuard): Promise<T>;
+  changed(roomId: string): void;
+}
+
 export interface ChatServerAgentToolsPorts {
+  groupAvatar?: Pick<GroupAvatarPorts, 'upload' | 'patch'>;
   ensureReady(): Promise<void>;
   selfId(): string;
   supportsMessageSearch(): boolean;
@@ -147,6 +155,7 @@ export type GroupActorTargetLookup =
     };
 
 export interface GroupChatAgentService {
+  groupAvatar?: GroupAvatarPorts;
   defaultGroupForSession(sessionId: string): string | undefined;
   canPostAsGroupBuddy?(actorId: string, botId: string): boolean;
   resolveSessionGroupBinding(sessionId: string): { groupId: string; threadRootId?: string; sender: 'assistant' } | undefined;
@@ -739,6 +748,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
   }
 
   return {
+    ...(ports.groupAvatar ? { groupAvatar: { ...ports.groupAvatar, api: ports.api, changed: ports.changed } } : {}),
     defaultGroupForSession,
     canPostAsGroupBuddy,
     resolveSessionGroupBinding,

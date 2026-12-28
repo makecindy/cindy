@@ -164,6 +164,7 @@ import {
   buildAllSessionActivitySnapshots,
   readSessionActivityFlags,
   buildDeviceSessionActivitySnapshots,
+  canResolveOnAgentIsland,
   closeAgentIslandSessionPreservingUnread,
   completeAgentIslandSessionWithoutAttention,
   createAgentIslandUserPromptRollbackToken,
@@ -643,6 +644,7 @@ export class AgentIslandService {
       log.warn('Agent Island permission action ignored: request not found', { requestId, action: action.action });
       return;
     }
+    if (!canResolveOnAgentIsland(entry.request)) return;
     if (!this.permissionResolver) {
       log.warn('Agent Island permission action ignored: resolver not registered', { requestId, action: action.action });
       return;

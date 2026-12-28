@@ -1,3 +1,4 @@
+import { changeGroupAvatar, type GroupAvatarDeps } from './groupAvatar.js';
 import { and, eq, isNull } from 'drizzle-orm';
 import type { GroupChatToolCallbacks, GroupToolOutcome } from '@cindy/mcps';
 import type { MessageSourceGroup } from '@cindy/maker-shared/message-source';
@@ -23,6 +24,7 @@ export interface GroupChatToolCallbackDeps {
   readLiveGroupSource?(sessionId: string): MessageSourceGroup | undefined;
   replyFollows?: GroupReplyFollowPort;
   pluginMarket?: GroupPluginMarket;
+  avatar?: GroupAvatarDeps;
 }
 
 function mapAccessError(error: unknown): GroupToolOutcome {
@@ -209,6 +211,17 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
   }
 
   return {
+    async setAvatar({ callerSessionId, image }) {
+      if (!callerSessionId) return { ok: false, errorCode: 'GROUP_REQUIRED', message: '请在当前云端群聊中更换群头像。' };
+      try {
+        return await deps.withAccountDataAccess(callerSessionId, check =>
+          changeGroupAvatar(deps.avatar, deps.getService()?.groupAvatar, callerSessionId, image, check));
+      } catch (error) {
+        if (error instanceof TaskActionAuthorizationError) return mapAccessError(error);
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: '请确认当前登录账号，并在云端群内使用群助手或自己的伙伴。' };
+      }
+    },
+
     listGroups: ({ callerSessionId, ...rest }) =>
       execute(callerSessionId, false, service => service.listGroups(rest)),
 

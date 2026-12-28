@@ -4946,6 +4946,7 @@
         "deleteConfirm": {
           "title": "제공자를 삭제할까요?",
           "description": "Cindy에서 “{{name}}”을(를) 사용할 수 없게 됩니다. 메시지 기록은 유지되며 나중에 다시 추가할 수 있습니다.",
+          "sharedDescription": "Cindy에서 “{{name}}”을(를) 사용할 수 없게 됩니다. 메시지 기록은 유지되며 나중에 다시 추가할 수 있습니다. 다른 사람과의 공유도 중지되며, 다시 추가한 뒤에는 새로 공유해야 합니다.",
           "confirm": "삭제",
           "cancel": "취소"
         },
@@ -5626,6 +5627,7 @@
         "deleteFromCindy": "Cindy에서 제거",
         "deleteConfirmTitle": "Cindy에서 Ollama를 제거할까요?",
         "deleteConfirmBody": "Cindy 연결만 제거합니다. Ollama에 이미 받은 모델은 디스크에 남고 서비스도 멈추지 않습니다.",
+        "deleteConfirmSharedBody": "Cindy 연결만 제거합니다. Ollama에 이미 받은 모델은 디스크에 남고 서비스도 멈추지 않습니다. 다른 사람과의 공유도 중지되며, 다시 추가한 뒤에는 새로 공유해야 합니다.",
         "deleteModel": "이 모델 삭제",
         "deleteModelConfirmTitle": "{{name}}을(를) 삭제할까요?",
         "deleteModelConfirmBody": "이 컴퓨터에서 받은 모델 파일을 삭제하고 Cindy에서도 제거합니다. 필요하면 나중에 다시 받을 수 있습니다.",
