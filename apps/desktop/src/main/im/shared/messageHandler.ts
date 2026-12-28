@@ -109,7 +109,7 @@ export function createMessageHandler(
 
     if (options.guestGate && event.speaker) {
       if (event.speaker.isOwner === true) {
-        options.guestGate.ownerSpoke(event);
+        await options.guestGate.ownerSpoke(event);
       } else if (!(await options.guestGate.admit(event, async (text) => {
         await im.sendMarkdownText(event.senderId, text, { threadTs: event.scopeKey });
       }))) {

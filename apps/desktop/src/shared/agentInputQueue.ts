@@ -447,6 +447,8 @@ export interface AgentInputProjection extends InputDeliveryProjection {
 export type AgentInputMakerMessage =
   string | { type: 'user'; content: string | Array<{ type: string; [k: string]: unknown }> };
 
+export const LOCAL_IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
+
 export function getAgentInputAttachmentBlockType(
   category: AgentInputFileCategory,
   ext: string,
@@ -545,6 +547,13 @@ export function sanitizeQueuedMessageForPersistence(
   if (!item.agentReferences) delete sanitized.agentReferences;
   if (item.trustedSessionReferenceContexts) delete sanitized.trustedSessionReferenceContexts;
   return sanitized;
+}
+
+export function isPriorHeldInput(
+  item: Pick<AgentInputQueuedMessage, 'clientId' | 'held'>,
+  priorHeldClientIds?: ReadonlySet<string>,
+): boolean {
+  return item.held === true && priorHeldClientIds?.has(item.clientId) === true;
 }
 
 export function queueDispatchRow<Row extends { held?: boolean }>(
@@ -1031,17 +1040,30 @@ function stripMentionTokens(text: string, queued: AgentInputQueuedMessage): stri
   return rest;
 }
 
+const INLINE_REFERENCE_LABEL_MAX_CHARS = 16;
+
+function inlineReferenceLabel(reference: AgentInputReference): string | null {
+  if (reference.kind === 'bot') return null;
+  const label = describeAgentInputReference(reference);
+  if (!label) return null;
+  const chars = Array.from(label);
+  if (chars.length <= INLINE_REFERENCE_LABEL_MAX_CHARS) return label;
+  return `${chars.slice(0, INLINE_REFERENCE_LABEL_MAX_CHARS).join('').trimEnd()}…`;
+}
+
 export function deriveAutoTitleSeed(
   queued: AgentInputQueuedMessage,
   labels: AutoTitleFallbackLabels,
 ): AutoTitleSeed | null {
-  const literal = projectLiteralUserText({
+  const source = {
     text: queued.text,
     quotesEncoded: queued.chatMessage.quotesEncoded === true,
     agentReferences: queued.agentReferences,
-  });
-  const prose = stripMentionTokens(literal, queued);
-  if (prose) return { text: prose, isUserText: true };
+  };
+  if (stripMentionTokens(projectLiteralUserText(source), queued)) {
+    const labeled = projectLiteralUserText(source, inlineReferenceLabel);
+    return { text: stripMentionTokens(labeled, queued), isUserText: true };
+  }
 
   const described =
     describeFileName(queued) ??

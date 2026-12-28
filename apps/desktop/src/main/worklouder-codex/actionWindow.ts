@@ -8,16 +8,20 @@ export interface WorkLouderCodexActionWindowLike {
   };
 }
 
-export type WorkLouderCodexActionWindowTarget = 'task-switch' | 'active-window' | 'system-frontmost';
+export type WorkLouderCodexActionWindowTarget = 'task-switch' | 'active-window' | 'focused-window' | 'system-frontmost';
 
 const TASK_SWITCH_COMMANDS = new Set(['session.selectPrevious', 'session.selectNext']);
 const SYSTEM_FRONTMOST_COMMANDS = new Set(['composer.submit']);
+const FOCUSED_WINDOW_COMMANDS = new Set(['approval.approve', 'approval.decline']);
 
 export function workLouderCodexActionWindowTarget(
   action: WorkLouderCodexRendererAction,
 ): WorkLouderCodexActionWindowTarget {
   if (action.type === 'command' && TASK_SWITCH_COMMANDS.has(action.commandId)) {
     return 'task-switch';
+  }
+  if (action.type === 'command' && FOCUSED_WINDOW_COMMANDS.has(action.commandId)) {
+    return 'focused-window';
   }
   if (
     action.type === 'voice' ||
@@ -100,6 +104,7 @@ export function createWorkLouderCodexActiveWindowRouter<
         const main = deps.getMainWindow();
         return isSendableWorkLouderCodexWindow(main) ? main : null;
       }
+      if (target === 'focused-window') return resolveFocusedCindyWindow();
 
       const stayOnCindy = target !== 'system-frontmost';
       const gesture = heldGestureFor(action);

@@ -537,7 +537,7 @@
     "tabOwned": "Shared by Me",
     "startIntro": "Invite a collaborator to read everything in this session and work with the same Agent.",
     "runsOnThisDevice": "Runs on this device",
-    "inviteNotice": "Anyone holding the invitation link can join after signing in, with the same Agent access as the host. Guests can review current changes across the entire Git repository, even when sharing a subfolder.",
+    "inviteNotice": "Anyone holding the invitation link can join after signing in. Guest messages use the permission level the host selected here, including Full access. Guest messages cannot trigger Worker assignments. Ask the host to send the request. Guests can review current changes across the entire Git repository, even when sharing a subfolder.",
     "offlineAutoClose": "Sharing ends automatically if the host computer stays offline.",
     "inviteBoxHint": "Send the link to your collaborator. They can open it to join, or paste it into Join Shared Session in Cindy.",
     "invitationMessage": "You’re invited to join “{{title}}”\n{{link}}\nOpen the link to join. If Cindy doesn’t open, choose Join Shared Session in Cindy and paste this link.",
@@ -1446,6 +1446,8 @@
     "permissionHint": "On the computer, allow screen recording and accessibility in system settings, then reconnect. On macOS 27.3 or later, control access is in System & App Protection Override. On earlier versions, use Accessibility.",
     "inputUnsupported": "This computer’s current desktop environment does not support remote keyboard and mouse control in Cindy.",
     "controlUnavailable": "Remote keyboard and mouse control is temporarily unavailable. Reconnect to try again.",
+    "standbyHint": "When enabled, the service can wait for connections in the background after you quit Cindy. Devices can reconnect after you disconnect. Turn this off to stop standby.",
+    "windowsStandbyHint": "When enabled, the background service can start when you sign in to Windows and wait for connections after you quit Cindy. Devices can reconnect after you disconnect. Turn this off to stop standby.",
     "backgroundService": "Remote Desktop runs in the background, even after you quit Cindy. Turn this off to stop the service.",
     "beingControlled": "Your desktop is being controlled",
     "beingViewed": "Your desktop is being viewed",
@@ -2732,6 +2734,11 @@
       "deviceUnavailable": "Unavailable"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker reports",
+        "preview": "Preview",
+        "oneLine": "One line"
+      },
       "userBubble": {
         "title": "My message bubble color",
         "presets": "Color",
@@ -6684,6 +6691,7 @@
       },
       "emptySlot": "Not selected",
       "customHint": "Models are tried in your chosen order and also back up Auto-review when its built-in models are unavailable. Selected providers receive review context: messages and references, the agent's public text (reference only), task and action details (including blocked actions), identity and permissions, file paths, and operating system.",
+      "singleCandidateHint": "Only one auxiliary candidate is selected. If the built-in reviewers and this candidate cannot decide, this action needs your confirmation. Add a backup to give Auto-review another option.",
       "autoReviewBillingHint": "Cindy's app Auto-review tries its built-in review models before auxiliary models: the paid Cindy AI review model first, then available built-in OpenAI subscription review models. Changing only the auxiliary model therefore does not stop reviews from using your Cindy AI balance. A custom auxiliary chain is tried only after those built-in candidates are unavailable. An engine's own native review is separate from this app Auto-review.",
       "autoReviewDisableCindyHint": "To use no Cindy AI at all, disable the Cindy AI provider in Model providers and, under Custom, choose models from other providers. Disabling a provider is global: that provider's models are unavailable everywhere, not only for review or auxiliary features, and the Automatic recommendations will not be available. Even then, available OpenAI subscription review models are still tried before your custom fallback.",
       "compatibilityHint": "Only compatible text models are listed. Image-only sources and unsupported protocols, including native Google, are omitted. For Gemini text, add the Google Gemini API connection with OpenAI Chat.",
@@ -10598,6 +10606,8 @@
         "manageAction": "Manage",
         "manageAria": "Manage {{name}}",
         "oauthAuthorizationExpired": "Authorization expired — reconnect required",
+        "oauthReconnectSuggested": "Account may need to be reconnected",
+        "oauthReconnectSuggestedInSource": "Account may need to be reconnected in {{name}}",
         "installAria": "Install {{name}}"
       },
       "market": {
@@ -11400,8 +11410,8 @@
         "includesHighRisk": "High risk",
         "heroDownloads": "Total downloads",
         "heroUsage": "Total uses",
-        "heroWeeklyUsage": "Uses in the last 7 days",
-        "heroWeeklyUsageExplanation": "Tool calls in the past 7 days across all releases in the authorized audience.",
+        "heroWeeklyUsage": "Calls in the last 7 days",
+        "heroWeeklyUsageExplanation": "Plugin function calls recorded by Cindy across all versions in the last 7 days, including automated and failed calls.",
         "heroInstalledVersion": "Installed version",
         "heroListedVersion": "Published version",
         "heroLatestUpdate": "Last updated",
@@ -14867,6 +14877,12 @@
       "terminateConfirmDescription": "This force-stops the Agent process. Every session using this process will be interrupted; send another message in an affected session to start an Agent again.",
       "terminated": "Stopped the {{name}} process",
       "terminateFailed": "Couldn't stop this process — it may have already exited. The list updates with the next sample.",
+      "running": "Running",
+      "idle": "Idle",
+      "shared": "Shared services",
+      "openSession": "Open session",
+      "unavailable": "Session unavailable",
+      "trend": "5 min peaks",
       "sessionDetail": "Session: {{title}}"
     }
   },
@@ -15338,6 +15354,7 @@
       "hideFailed": "Couldn’t change whether the buddy is hidden.",
       "moreActions": "More actions for {{name}}",
       "viewIcons": "Avatars",
+      "viewCompact": "Compact list",
       "showCollapsedTeammateAvatars": "Show avatars when collapsed",
       "sectionExpand": "Expand buddies",
       "showLess": "Show less",
@@ -15463,6 +15480,7 @@
       "keepMine": "Keep my changes",
       "saveFailed": "Not saved",
       "unsavedTitle": "Unsaved Changes",
+      "draftRestored": "Unsaved changes restored",
       "unsavedDescription": "Leaving will discard these changes to the memory.",
       "discard": "Discard Changes",
       "continueEditing": "Keep Editing"
@@ -16262,7 +16280,7 @@
           "member": "Member",
           "guest": "Guest",
           "companionOf": "{{name}}’s buddy",
-          "toolsHint": "Members may use this buddy’s existing tools and private information. Results are visible to everyone. Existing approval rules still apply. Revoking stops active requests, but cannot undo completed actions.",
+          "toolsHint": "Members may use this buddy’s existing tools and private information. Results are visible to everyone. Existing approval rules still apply. Revoking stops active requests, but cannot undo completed actions. When other members ask, the buddy cannot send messages to other sessions, even with tool access.",
           "ownerOnly": "Only this buddy’s owner can change this grant.",
           "authorizeTitle": "Allow this group to use {{name}}’s tools and information?",
           "makeAdmin": "Make admin",
@@ -16373,12 +16391,12 @@
           "accessChatTitle": "Group conversation only",
           "accessChatHint": "Answers from group messages only. No access to your memory or private info, and no tools.",
           "accessToolsTitle": "Tools and information",
-          "accessToolsHint": "Can use {{name}}'s existing tools and your private info. Results are visible to everyone. Approvals still apply; finished actions can't be undone after you revoke access.",
+          "accessToolsHint": "Can use {{name}}'s existing tools and your private info. Results are visible to everyone. Approvals still apply; finished actions can't be undone after you revoke access. When other members ask, the buddy cannot send messages to other sessions, even with tool access.",
           "ownedMemberAccessChatHint": "When other members ask, answers from group messages only. No access to your memory or private info, and no tools.",
-          "ownedMemberAccessToolsHint": "When other members ask, can use {{name}}’s existing tools and your private info. Results are visible to everyone. Approvals still apply; finished actions can’t be undone after you revoke access.",
+          "ownedMemberAccessToolsHint": "When other members ask, can use {{name}}’s existing tools and your private info. Results are visible to everyone. Approvals still apply; finished actions can’t be undone after you revoke access. When other members ask, the buddy cannot send messages to other sessions, even with tool access.",
           "memberAccessNoneHint": "Only its owner can ask it to respond here.",
           "memberAccessChatHint": "When other members ask, answers from group messages only. No access to its owner’s memory or private info, and no tools.",
-          "memberAccessToolsHint": "When other members ask, can use its existing tools and its owner’s private info. Results are visible to everyone. Existing approval rules still apply.",
+          "memberAccessToolsHint": "When other members ask, can use its existing tools and its owner’s private info. Results are visible to everyone. Existing approval rules still apply. When other members ask, the buddy cannot send messages to other sessions, even with tool access.",
           "capabilitiesRow": "{{name}}'s tools and access",
           "accessMenu": "Permissions here",
           "botControls": {
@@ -16440,23 +16458,23 @@
               "chatTitle": "Chat only",
               "chatHint": "Replies using buddy persona, rules, and group prompt without calling tools or reading files.",
               "readOnlyTitle": "Read-only bound project",
-              "readOnlyHint": "Can read and search bound project files and docs to answer accurately. Writing files, mutating commands, and private tools are blocked.",
+              "readOnlyHint": "Can read and search bound project files and docs to answer accurately. Writing files, mutating commands, and private tools are blocked. When other members ask, the buddy cannot send messages to other sessions, even with tool access.",
               "readOnlyNoProjectHint": "No bound project is available yet. Choose a project above or link a project to this buddy; otherwise replies fall back to chat only.",
               "autoTitle": "Up to Auto approval",
-              "autoHint": "Can use {{name}}'s tools within Auto approval limits; destructive actions stay guarded and your private profile stays hidden.",
+              "autoHint": "Can use {{name}}'s tools within Auto approval limits; destructive actions stay guarded and your private profile stays hidden. When other members ask, the buddy cannot send messages to other sessions, even with tool access.",
               "sameAsOwnerTitle": "Same access as me",
-              "sameAsOwnerHint": "Requests from allowed group members run with {{name}}'s own permission tier, just like your own requests.",
+              "sameAsOwnerHint": "Requests from allowed group members run with {{name}}'s own permission tier. When other members ask, the buddy cannot send messages to other sessions, even with tool access.",
               "sameAsOwnerWarning": "Warning: allowed group members can make {{name}} run commands or edit files on this computer according to its own permission tier."
             },
             "permissionConfirm": {
               "confirm": "Allow access",
               "auto": {
                 "title": "Allow group members to use {{name}}'s tools?",
-                "description": "Group members will be able to invoke {{name}}'s tools within Auto approval limits, and results are visible to the whole group."
+                "description": "Group members will be able to invoke {{name}}'s tools within Auto approval limits, and results are visible to the whole group. When other members ask, the buddy cannot send messages to other sessions, even with tool access."
               },
               "same-as-owner": {
                 "title": "Give group members your own permission tier?",
-                "description": "Requests from allowed group members will run with {{name}}'s full permission tier on this computer (including reading/writing files or running commands without asking you again if {{name}} is in Full access)."
+                "description": "Requests from allowed group members will run with {{name}}'s full permission tier on this computer (including reading/writing files or running commands without asking you again if {{name}} is in Full access). When other members ask, the buddy cannot send messages to other sessions, even with tool access."
               }
             },
             "idleLimit": {
@@ -16843,7 +16861,6 @@
       "permissionDenied": "Permission to read or save this item is missing. Fix permissions, then retry.",
       "setupDeferred": "Continue sign-in and verification in the buddy chat.",
       "automationInvalid": "The automation definition could not be converted; it was not created.",
-      "backgroundServiceUnsupported": "Not available yet in background service mode: importing buddies from other apps",
       "itemFailed": "This item is unfinished. Retry or view import details.",
       "chatPartial": "Your buddy is created, but some content was not fully saved. The items below still need attention; other content and chat remain available.",
       "imBotOwnerMissing": "No owner user ID was found. Finish connecting this bot on the buddy’s Messaging platforms page.",
@@ -18046,8 +18063,8 @@
         "retry": {
           "autoReviewQuotaExhausted": "An automatic review provider has exhausted its quota. Check its usage or billing, or customize Auxiliary models in Settings on the computer running the Agent. Actions that need review still require your confirmation.",
           "autoReviewNoAvailableModel": "No automatic review model is available. On the computer running the Agent, enable and connect a review provider in Model providers, or customize Auxiliary models in Settings. Actions that need review still require your confirmation.",
-          "autoReviewUnavailable": "Auto-review could not reach a decision, so actions that need review now need your confirmation. Switch this session to Full access if you would rather not be interrupted. That mode is higher risk.",
-          "autoReviewUnavailableWechat": "Auto-review is currently unavailable, so actions that need review now need your confirmation. Personal WeChat sessions may not support Full access. Confirm this action directly only if a request is pending and you want to allow it.",
+          "autoReviewUnavailable": "Auto-review could not reach a decision, so this action needs your confirmation. Switch this session to Full access if you would rather not be interrupted. That mode is higher risk.",
+          "autoReviewUnavailableWechat": "Auto-review is currently unavailable, so this action needs your confirmation. Personal WeChat sessions may not support Full access. Confirm this action directly only if a request is pending and you want to allow it.",
           "autoReviewConfirmUndelivered": "Auto-review didn't finish, and the confirmation either wasn't delivered or wasn't answered. This denial didn't come from you.",
           "rateLimitRetrying": "Rate limited. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "The model service is busy. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
@@ -18198,6 +18215,7 @@
           "allowOnce": "Allow once",
           "alwaysAllowForSession": "Always allow for this session",
           "deny": "Deny",
+          "permissionIncomplete": "The full content of this action isn’t shown here. Review it and respond in Cindy.",
           "permissionTimeout": "Timed out waiting for approval. The permission request was denied."
         },
         "run": {
@@ -19625,7 +19643,6 @@
       "steerNotSent": "Message not sent. Steer is temporarily unavailable; your draft has been kept.",
       "credentialSwitchApplied": "Model provider switch is now in effect.",
       "credentialSwitchFailed": "Model provider switch failed. Choose the model again.",
-      "sharedAntigravityMemoryHint": "Shared Antigravity doesn’t automatically access this computer’s project memory. To use it, switch to a local model that supports Cindy memory.",
       "credentialSwitchKeptSettings": "The switch didn’t complete. The session will keep using its previous settings.",
       "modelSwitchContextGuard": {
         "warnToast": "This conversation already uses {{used}} — about {{pct}}% of the new model's {{total}} capacity",
@@ -20031,7 +20048,7 @@
       "setAsDefault": "Set as default",
       "isolateOnDemand": "On demand",
       "isolateNow": "Immediately",
-      "onDemandHint": "Start with read-only access. Create a workspace for edits, builds or tests.",
+      "onDemandHint": "Start read-only. Edits, builds, tests, some queries and desktop actions may require a workspace.",
       "immediateHint": "Prepare a separate workspace before the session starts.",
       "slowProjectHint": "This project takes time to prepare. We recommend creating the workspace on demand.",
       "globalDefault": "Global default",
@@ -20853,7 +20870,7 @@
       "enablePlugin": "Turn on plugin",
       "dismissTitle": "Dismiss past failure notice"
     },
-    "worktreeCheckoutPending": "Checkout pending. The reserved branch {{branch}} will be created when the workspace is checked out. Until then, plugin calls and external access are limited. A missing tool in this state cannot diagnose plugin installation, authorization, or gateway health.",
+    "worktreeCheckoutPending": "Workspace {{workspace}} is pending checkout. Git creates branch {{branch}} at checkout. The read-only snapshot limits plugin calls and web access and blocks desktop actions. Ask Cindy to check out the workspace and continue here. Missing tools alone say nothing about plugin installation, permissions or gateway status.",
     "worktreeRestoreBanner": {
       "text": "This session's worktree “{{name}}” has been cleaned up (directory missing).",
       "textAutoRestoreFailed": "Worktree “{{name}}” couldn't be restored automatically when your message was sent: {{message}}.",
@@ -21021,6 +21038,7 @@
       "loading": "Loading file…",
       "oversizeTitle": "File too large to preview",
       "oversizeBody": "This file is {{size}}, exceeding the {{limit}}MB preview limit. Open it with the system default application.",
+      "oversizeDownloadBody": "This file is {{size}}, exceeding the {{limit}}MB preview limit. Download it to view it.",
       "openInSystem": "Open in system",
       "closeHint": "or click the backdrop to close"
     },
@@ -21646,8 +21664,8 @@
       "REMOTE_LOCAL_ATTACHMENT_UNSUPPORTED": "Local file/image attachments aren't accessible in remote sessions. Paste the content directly instead.",
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "An automatic review provider has exhausted its quota. Check its usage or billing, or customize Auxiliary models in Settings on the computer running the Agent. Actions that need review still require your confirmation.",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "No automatic review model is available. On the computer running the Agent, enable and connect a review provider in Model providers, or customize Auxiliary models in Settings. Actions that need review still require your confirmation.",
-      "AUTO_REVIEW_UNAVAILABLE": "Auto-review could not reach a decision, so actions that need review now need your confirmation. Switch this session to Full access if you would rather not be interrupted. That mode is higher risk.",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "Auto-review is currently unavailable, so actions that need review now need your confirmation. Personal WeChat sessions may not support Full access. Confirm this action directly only if a request is pending and you want to allow it.",
+      "AUTO_REVIEW_UNAVAILABLE": "Auto-review could not reach a decision, so this action needs your confirmation. Switch this session to Full access if you would rather not be interrupted. That mode is higher risk.",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "Auto-review is currently unavailable, so this action needs your confirmation. Personal WeChat sessions may not support Full access. Confirm this action directly only if a request is pending and you want to allow it.",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "Automatic review was unavailable, and the confirmation request was not completed. This is not a user rejection.",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "Remote sessions cannot use this computer’s compatibility route. Switch to Cindy AI, or continue in a local session.",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI credentials are not ready yet (issued automatically after sign-in). Try again shortly; if this persists, check the Cindy AI status in Settings → Model Providers.",
@@ -23071,9 +23089,11 @@
           "automationMultiPrCheckAuthTitle_other": "{{count}} automations failed GitHub auth checks",
           "automationMultiPrecheckTitle_one": "{{count}} automation was blocked by its pre-run check",
           "automationMultiPrecheckTitle_other": "{{count}} automations were blocked by pre-run checks",
+          "automationMultiModelAccessDeniedTitle_one": "{{count}} automation was denied access to its model",
           "automationMultiModelUnavailableTitle_one": "{{count}} automation has an unavailable model route",
           "automationMultiSessionRebuildTitle_one": "{{count}} automation needs its session rebuilt",
           "automationMultiPluginEngineTitle_one": "{{count}} automation can’t run on a plugin engine",
+          "automationMultiModelAccessDeniedTitle_other": "{{count}} automations were denied access to their models",
           "automationMultiModelUnavailableTitle_other": "{{count}} automations have unavailable model routes",
           "automationMultiSessionRebuildTitle_other": "{{count}} automations need their sessions rebuilt",
           "automationMultiPluginEngineTitle_other": "{{count}} automations can’t run on a plugin engine",
@@ -23090,9 +23110,11 @@
             "prCheckAuth_other": "{{count}} GitHub auth",
             "precheck_one": "{{count}} pre-run check",
             "precheck_other": "{{count}} pre-run checks",
+            "modelAccessDenied_one": "{{count}} denied model access",
             "modelUnavailable_one": "{{count}} model route",
             "sessionRebuild_one": "{{count}} session rebuild",
             "pluginEngine_one": "{{count}} plugin engine",
+            "modelAccessDenied_other": "{{count}} denied model access",
             "modelUnavailable_other": "{{count}} model routes",
             "sessionRebuild_other": "{{count}} session rebuilds",
             "pluginEngine_other": "{{count}} plugin engines",
@@ -23474,6 +23496,7 @@
         "remoteNotSupported": "This file lives on the remote machine and cannot be previewed yet",
         "remoteOversize": "File is too large to preview in a remote session",
         "cachedLocally": "Fetched to this device — open it with a local app",
+        "cachedProgram": "Fetched to this device. Programs and scripts from remote sessions aren't opened directly",
         "openInSystem": "Open in system",
         "revealFolder": "Show in folder"
       },
@@ -23759,6 +23782,17 @@
     "feishuConfirm": "Confirm sending future results to {{name}}",
     "feishuUnavailable": "Results stay on this computer. Check the original Feishu connection and chat binding.",
     "feishuConfirmChanged": "The plan or its Feishu binding changed. Reopen the details to confirm.",
+    "runNotification": {
+      "failed": "{{channel}} notification not sent. {{reason}}",
+      "unknown": "{{channel}} notification delivery is unconfirmed. Check {{channel}}.",
+      "feishu": "Feishu",
+      "wecom": "WeCom group",
+      "NO_OWNER": "The bot has no recipient yet. Send it a message in Feishu first.",
+      "CONNECTION": "The bot is not connected.",
+      "OFF": "Group notifications are off, or the group bot URL is not set.",
+      "FAILED": "Sending failed.",
+      "code": "The request was rejected ({{code}})."
+    },
     "feishuDelivery": {
       "SILENT": "Silent run. Nothing sent.",
       "boundConversation": "Feishu chat linked to {{name}}",
@@ -24187,7 +24221,6 @@
         "silentRunTooltip": "In silent runs, successful results don't notify or auto-post to Feishu, WeCom, or groups by default. If the task prompt asks to notify under specific conditions, AI can request a notification. Failures still follow your notification settings; the same error may not notify again until it recovers.",
         "finishSendToFeishu": "Send result to Feishu bot",
         "finishSendToWecomGroup": "Send result to WeCom group",
-        "hostChatNotifyPaused": "The Cindy background service does not send Feishu or WeCom messages yet. Automations still run on schedule",
         "configWecomGroup": "Configure WeCom group notifications",
         "configFeishu": "Configure Feishu bot",
         "finishSendToGroup": "Post to Cindy group",
@@ -24747,6 +24780,7 @@
       "urlUnavailable": "The receiving address is unavailable right now.",
       "unsupportedFormat": "This version doesn't support this sender's format.",
       "quotaNotifyTitle": "Webhook delivery limit reached",
+      "skippedBacklog": "These events arrived before the upgrade finished, so they were not run.",
       "quotaExhausted": "Today's {{limit}} Webhook deliveries are used up and resume at {{time}}. Until then, outside events won't trigger tasks. Scheduled runs and model usage aren't affected.",
       "signedOut": "Sign in to your Cindy account to resume receiving. Your settings are kept.",
       "serviceUnavailable": "Webhook receiving isn't available in this environment.",
@@ -25124,6 +25158,7 @@
   },
   "issueAgent": {
     "command": {
+      "description": "Send feedback or suggestions to the {{appName}} team. {{appName}} helps organize the details, then submits a GitHub issue after you confirm.\n\nUsage: /issue [brief description]",
       "instruction": "I'd like to file feedback for {{appName}}. Help me turn it into a clear GitHub issue: figure out whether it is a bug or a suggestion, and ask only what is actually missing—do not run a fixed questionnaire. Ordinary suggestions do not need a bug checklist; skip Harness, model, and Effort questions when they are unrelated. Summarize or generalize user-provided quotes and examples by default instead of copying information that could identify a person, conversation, or business context. Screenshots in this chat are not uploaded to GitHub—never write that screenshots were attached; describe what they showed instead. With my consent, include redacted diagnostic summaries; never include passwords, tokens, email addresses, personal paths, or unrelated files. For feature requests, write the visible use case and ask; do not write repo paths, implementation plans, or acceptance checklists unless I ask. Once the information is sufficient, submit it with the submit_github_issue tool via cindy_helper call_tool (category=feedback; you can run list_tools first to check the parameters; a confirmation card will be shown to me before submitting). No GitHub plugin or account setup is required: Cindy's official bot is the default, and a working GitHub account appears only as an optional identity in the confirmation card. After creation, tell me the issue number and link, explain that Cindy is open source, and offer to help me reproduce, fix, test, or extend it from source. If the submission fails, tell me the reason honestly.{{details}}",
       "detailsPrefix": "\nMy initial description: {{details}}"
     },
@@ -25500,6 +25535,8 @@
       "usageDiagnosisAgentDescription": "This creates a new session and fills the input with stats and transcript indexes. It will not send automatically.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "Plugin engine",
       "usageDiagnosisCancel": "Cancel",
       "usageCurrentCount": "Current version, 30 days",
       "usageTotalCount": "Last 30 days",
@@ -26145,7 +26182,6 @@
       "schedulePluginEngineUnsupported": "This device cannot run automations on a plugin engine yet",
       "scheduleScriptCapabilityUnsupported": "This device cannot run automation scripts that start sessions or read settings yet",
       "schedulePluginAccountUnsupported": "This device cannot run this plugin’s automation yet",
-      "scheduleEventTriggerUnsupported": "This device cannot start automations from a webhook or a PR change yet",
       "scheduleLegacyRoutineUnsupported": "This device cannot run buddy routines from an earlier version yet",
       "schedulePluginNotReady": "The plugin that checks this automation was not ready, so this run did not start",
       "hostProfileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",

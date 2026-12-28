@@ -64,7 +64,8 @@ export async function resolveSessionUsageReset(
         providerId ??= route.modelId
           ? effectiveSourceIdForModel(views, null, route.modelId, route.agentKind) : null;
         const provider = views.find(view => view.id === providerId);
-        const subscription = provider?.auth.method === 'oauth'
+        if (!provider) return null;
+        const subscription = provider.auth.method === 'oauth'
           && (!provider.access || provider.access.kind === 'subscription');
         family = subscription
           ? provider.auth.native
@@ -89,11 +90,11 @@ export async function resolveSessionUsageReset(
     }
     family = deps.localFamilyOf(route.agentKind, providerId);
   }
-  if (scope !== deps.scopeKey()) return null;
+  if (!isCurrent()) return null;
   const local = !route.remoteHostId && !route.agentDeviceId;
-  const localCodexLimit = local && providerId && route.agentKind === 'codex'
-    && signals.codexErrorInfo === 'usageLimitExceeded';
-  if (!family && !localCodexLimit) return null;
+  const codexLimit = Boolean(providerId && route.agentKind === 'codex'
+    && signals.codexErrorInfo === 'usageLimitExceeded');
+  if (!family && !codexLimit) return null;
   const fromError = readTurnUsageResetAt(signals, deps.now(), {
     localTimeZoneTrusted: local,
   });

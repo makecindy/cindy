@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import { isCommandCodeProviderView, type CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { COMMAND_CODE_WINDOW_LABELS } from '../status/usageCardModel';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
@@ -98,6 +99,13 @@ export type ProviderGroupUsageOf = (
   directoryDeviceId: string | null,
   providerId: string,
 ) => ProviderGroupUsage | null;
+
+export function providerGroupUsageNote(group: ProviderGroupUsage, t: TFunction) {
+  if (group.kind === 'unassigned') return t('newChat.modelSelector.unified.providerGroupUnassigned');
+  return group.deviceName === null
+    ? t('newChat.modelSelector.unified.providerGroupRunningHere')
+    : t('newChat.modelSelector.unified.providerGroupRunningOn', { device: group.deviceName });
+}
 
 type CodexBucket = MobileCodexRateLimitsResult['rateLimits'];
 
