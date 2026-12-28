@@ -39,6 +39,53 @@ export function debianArch(nodeArch) {
   }
 }
 
+const STARTUP_DOC = 'docs/dev-rules/environment-setup.md「发版启动检查」';
+export const LINUX_STARTUP_PACKAGES = 'xvfb xauth dbus dpkg coreutils';
+
+export const SKIP_SMOKE_REJECTED = [
+  '有版本的包不能跳过启动检查:请从打包命令或共用打包脚本里去掉 --skip-smoke。',
+  '启动检查已改到签名公证之后,从最终安装包里取出 App 启动两次,通过后 build-info.json 才会列出可发布文件。',
+  '去掉参数前先备好打包机:',
+  '  - Apple 芯片 Mac 打 x64:softwareupdate --install-rosetta --agree-to-license',
+  `  - Linux:sudo apt-get install -y ${LINUX_STARTUP_PACKAGES}(不需要桌面环境,自带虚拟显示和总超时)`,
+  '  - Windows:在已登录的桌面会话里打包',
+  `只想在本地快速打包,可以不传 --version。详见 ${STARTUP_DOC}。`,
+].join('\n');
+
+export const MANAGED_HOST_UNVERIFIED = [
+  '内置 Host 的包还不能做启动检查,所以不会标为可发布。',
+  '它第二次启动会把数据交给后台 Host,再由 Host 重新打开 App,现有检查跟不到这一步。',
+  '产物已保留,文件列在 build-info.json 的 unverifiedFiles;要正式发布,先让启动检查支持这个交接过程。',
+].join('\n');
+
+/**
+ * 判断这台机器能否真正启动目标包。hostArch 必须是物理架构(Rosetta 下 process.arch 会是 x64)。
+ * @param {{ platform: string, arch: string }} target
+ * @param {{ platform: string, arch: string, rosetta: boolean, missingTools: string[], fixedAppData: boolean }} host
+ * @returns {{ ok: true, translated: boolean } | { ok: false, reason: string }}
+ */
+export function startupHostSupport(target, host) {
+  const targetKey = `${target.platform}-${target.arch}`;
+  if (target.platform !== host.platform) {
+    return { ok: false, reason: `${targetKey} 的包不能在 ${host.platform}-${host.arch} 上启动,请换到 ${target.platform} 机器。` };
+  }
+  if (host.missingTools.length) {
+    return { ok: false, reason: `启动检查缺少 ${host.missingTools.join('、')}。请先执行:sudo apt-get install -y ${LINUX_STARTUP_PACKAGES}` };
+  }
+  if (host.fixedAppData) {
+    return { ok: false, reason: '这台 Windows 把「应用数据」文件夹重定向到了固定位置,启动检查会碰到真实的 Cindy 数据。请换一台没有重定向的机器打包。' };
+  }
+  if (target.arch === host.arch) return { ok: true, translated: false };
+  if (target.platform === 'darwin' && target.arch === 'x64') {
+    if (host.rosetta) return { ok: true, translated: true };
+    return {
+      ok: false,
+      reason: '这台 Apple 芯片 Mac 没装 Rosetta,启动不了 x64 包。请先执行:softwareupdate --install-rosetta --agree-to-license;或换到 Intel Mac 上检查。',
+    };
+  }
+  return { ok: false, reason: `${targetKey} 的包不能在 ${host.platform}-${host.arch} 上启动,请换到 ${target.arch} 机器。` };
+}
+
 export function isExplicitVersion(value) {
   return /^\d+\.\d+\.\d+$/.test(value);
 }
@@ -160,6 +207,7 @@ export function parsePackageArgs(argv, defaults = {}) {
       throw new Error('--managed-host 与 --managed-host-key 要求正式版本、区域和单一架构，不接受未签名或 CI 测试包');
     }
   }
+  if (out.skipSmoke && out.versionSpec !== null && !out.ciArtifact) throw new Error(SKIP_SMOKE_REJECTED);
   out.vendors ??= out.versionSpec !== null ? 'pinned' : null;
   if (out.ciArtifact && (!isCiArtifactVersion(out.versionSpec) || out.region === 'dev' || archFlag === null || !out.skipSmoke || !out.noSign || out.vendors !== 'pinned')) {
     throw new Error('--ci-artifact 需要显式非零版本、cn 或 global、显式 --arch、--skip-smoke、--no-sign 和 --vendors pinned');
@@ -264,7 +312,8 @@ export function packagedDesktopLayout(platform, appName) {
  *   files: Array<{ role: string, name: string, sha256: string, size: number }>,
  *   signing: Record<string, unknown>,
  *   mcpAppsManual?: { sha256: string, size: number } | null,
- * }} ctx
+ *   awaitingStartup?: boolean,
+ * }} ctx  awaitingStartup:正式包先不列入 files,启动检查通过后由 startupVerifiedBuildInfo 移入
  */
 export function buildBuildInfo(ctx) {
   return {
@@ -282,7 +331,9 @@ export function buildBuildInfo(ctx) {
     electronVersion: ctx.electronVersion,
     schemaVersionMax: ctx.schemaVersionMax,
     migrationFiles: ctx.migrationFiles,
-    files: ctx.files,
+    files: ctx.awaitingStartup ? [] : ctx.files,
+    unverifiedFiles: ctx.awaitingStartup ? ctx.files : [],
+    startup: ctx.awaitingStartup ? { status: 'pending' } : null,
     signing: ctx.signing,
     mcpAppsManual: ctx.versionless ? null : (ctx.mcpAppsManual ?? null),
     vendors: ctx.vendors ?? null,
@@ -348,9 +399,77 @@ export function signedBuildInfo(pending, { files, teamId }) {
   const known = Object.keys(buildBuildInfo({ files: [], signing: {} }));
   return {
     ...Object.fromEntries(known.filter((key) => key in pending).map((key) => [key, pending[key]])),
-    files,
+    files: [],
+    unverifiedFiles: files,
+    startup: { status: 'pending' },
     signing: { mode: 'developer-id+notarized', signedAt: new Date().toISOString(), signedFrom: unsigned },
   };
+}
+
+/**
+ * 启动检查与发布前核对的入口校验。build-info 可能来自另一台机器,拼路径用到的字段都必须是固定格式。
+ * @param {Record<string, any>} info
+ */
+export function startupSubject(info) {
+  const { platform, arch, region, version } = info;
+  if (info.product !== 'cindy-desktop' || info.purpose || info.versionless || typeof version !== 'string' || !isExplicitVersion(version)) {
+    throw new Error('只有正式版本的 build-info 需要启动检查');
+  }
+  if (!SUPPORTED_PLATFORMS.includes(platform) || !PLATFORM_ARCHS[platform].includes(arch)) {
+    throw new Error(`build-info 的平台非法: ${JSON.stringify(`${platform}-${arch}`)}`);
+  }
+  if (!SUPPORTED_REGIONS.includes(region)) throw new Error(`build-info 的 region 非法: ${JSON.stringify(region)}`);
+  if (info.signing?.mode === 'pending') throw new Error('这是还没签名的包:先在签名机执行 release:sign,再检查签名后的包');
+  const status = info.startup?.status;
+  if (status !== 'pending' && status !== 'passed') {
+    throw new Error('build-info 没有启动检查状态(旧版打包脚本产出),请用当前脚本重新打包');
+  }
+  const files = status === 'passed' ? info.files : info.unverifiedFiles;
+  if (!Array.isArray(files) || !files.length || (status === 'pending' && info.files?.length)) {
+    throw new Error('build-info 的文件清单与启动检查状态不符');
+  }
+  for (const file of files) {
+    if (typeof file?.name !== 'string' || !/^[\w.-]+$/.test(file.name) || file.name.startsWith('.') ||
+        !/^[0-9a-f]{64}$/.test(file.sha256 ?? '') || !Number.isSafeInteger(file.size)) {
+      throw new Error(`build-info 的文件记录非法: ${JSON.stringify(file?.name)}`);
+    }
+  }
+  return { platform, arch, region, version, status, files };
+}
+
+export function startupPayload({ platform, files }) {
+  const role = platform === 'win32' ? 'hotfix' : 'installer';
+  const matches = files.filter((file) => file.role === role);
+  if (matches.length !== 1) throw new Error(`build-info 应只有一个 ${role} 文件`);
+  return matches[0];
+}
+
+export function startupVerifiedBuildInfo(info, record) {
+  const { status, files } = startupSubject(info);
+  if (status !== 'pending') throw new Error('这个包已经通过启动检查');
+  return {
+    ...info,
+    files,
+    unverifiedFiles: [],
+    startup: { status: 'passed', ...record, files: files.map(({ name, sha256 }) => ({ name, sha256 })) },
+  };
+}
+
+/**
+ * 发布前核对:已通过启动检查,且磁盘上的文件就是当时检查的那一份。
+ * @param {Record<string, any>} info
+ * @param {(name: string) => { sha256: string, size: number }} actual
+ */
+export function assertPublishable(info, actual) {
+  const { status, files } = startupSubject(info);
+  if (status !== 'passed') throw new Error('这个包还没通过启动检查,不能发布');
+  const checked = new Map((info.startup.files ?? []).map((file) => [file.name, file.sha256]));
+  for (const file of files) {
+    const found = actual(file.name);
+    if (found.sha256 !== file.sha256 || found.size !== file.size || checked.get(file.name) !== file.sha256) {
+      throw new Error(`${file.name} 与启动检查时的文件不一致,不能发布`);
+    }
+  }
 }
 
 function escapePowerShellSingleQuoted(value) {
@@ -385,6 +504,36 @@ function windowsSystemRoot(env = process.env) {
 export function resolveWindowsSystemTar(env = process.env, exists = fs.existsSync) {
   const candidate = path.win32.join(windowsSystemRoot(env), 'System32', 'tar.exe');
   return exists(candidate) ? candidate : null;
+}
+
+export function extractWindowsHotfixZip({
+  zipPath,
+  destination,
+  env = process.env,
+  existsSync = fs.existsSync,
+  execFileSyncImpl = execFileSync,
+  warn = console.warn,
+}) {
+  const tarPath = resolveWindowsSystemTar(env, existsSync);
+  if (tarPath) {
+    try {
+      execFileSyncImpl(tarPath, ['-xf', zipPath, '-C', destination], { stdio: 'inherit', windowsHide: true });
+      return { method: 'tar', executable: tarPath };
+    } catch (err) {
+      warn(`WARN: native tar.exe failed (${err?.message ?? err}); falling back to PowerShell Expand-Archive`);
+    }
+  }
+  execFileSyncImpl(
+    'powershell',
+    [
+      '-NoProfile',
+      '-Command',
+      "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; " +
+        `Expand-Archive -LiteralPath '${escapePowerShellSingleQuoted(zipPath)}' -DestinationPath '${escapePowerShellSingleQuoted(destination)}' -Force`,
+    ],
+    { stdio: 'inherit', windowsHide: true },
+  );
+  return { method: 'powershell', executable: 'powershell' };
 }
 
 export function createWindowsHotfixZip({

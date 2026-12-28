@@ -2251,32 +2251,6 @@ function CCAgentSessionContent({
     return subscribeWorkLouderCodexAction((action) => {
       if (action.type !== 'command') return false;
       if (!sessionId || !ownsHardwareTaskActions) return false;
-      if (action.commandId === 'approval.approve' || action.commandId === 'composer.submit') {
-        if (pendingPermission) {
-          respondToPermission({ behavior: 'allow' });
-          return true;
-        }
-        if (pendingPlanReview) {
-          respondToPlanReview(pendingPlanReview.requestId, true);
-          return true;
-        }
-        return false;
-      }
-      if (action.commandId === 'approval.decline' || action.commandId === 'navigateBack') {
-        if (pendingPermission) {
-          respondToPermission({
-            behavior: 'deny',
-            message: 'User denied',
-            decisionClassification: 'user_reject',
-          });
-          return true;
-        }
-        if (pendingPlanReview) {
-          cancelPlanReview(pendingPlanReview.requestId);
-          return true;
-        }
-        return false;
-      }
       if (action.commandId === 'forkTask') {
         if (!canNavigateSession) return false;
         void forkCurrentTaskFromKeyboard(sessionId, {
@@ -2302,13 +2276,8 @@ function CCAgentSessionContent({
   }, [
     archive,
     canNavigateSession,
-    cancelPlanReview,
     ownsHardwareTaskActions,
     navigate,
-    pendingPermission,
-    pendingPlanReview,
-    respondToPermission,
-    respondToPlanReview,
     sessionId,
     t,
     togglePin,
@@ -3617,7 +3586,18 @@ function CCAgentSessionContent({
     worktreeCreation?.status === 'handing-off-first-input' ||
     (worktreeCreation?.status === 'failed' && worktreeCreation.canRetry === true);
 
-  const [remoteHandoffPreparing, setRemoteHandoffPreparing] = useState(false);
+  const [remoteHandoffPreparingSessionIds, setRemoteHandoffPreparingSessionIds] = useState<ReadonlySet<string>>(() => new Set());
+  const remoteHandoffPreparing = !!sessionId && remoteHandoffPreparingSessionIds.has(sessionId);
+  const setRemoteHandoffPreparing = useCallback((targetSessionId: string | null, preparing: boolean) => {
+    if (!targetSessionId) return;
+    setRemoteHandoffPreparingSessionIds((prev) => {
+      if (prev.has(targetSessionId) === preparing) return prev;
+      const next = new Set(prev);
+      if (preparing) next.add(targetSessionId);
+      else next.delete(targetSessionId);
+      return next;
+    });
+  }, []);
   const sessionHandoffPreparing = worktreePreparing || remoteHandoffPreparing || !!creationPreview;
 
   useEffect(() => {
@@ -6294,7 +6274,7 @@ function CCAgentSessionContent({
       let deferredUiAssignment = pending.deferredUiAssignment;
       const holdComposer = !!(pending.remoteCollab || newTaskTeam);
       const releaseLocalTeamHandoff = localTeamHandoff ? worktreeCreationStore.holdFirstInputHandoff(sessionId) : undefined;
-      if (holdComposer) setRemoteHandoffPreparing(true);
+      if (holdComposer) setRemoteHandoffPreparing(sessionId, true);
       const restorePendingHandoff = async (requireBuiltInSkillIntent: boolean) => {
         if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
         if (requireBuiltInSkillIntent && !pending.builtInSkillIntent) return;
@@ -6489,7 +6469,7 @@ function CCAgentSessionContent({
         await restorePendingHandoff(true);
         throw err;
       } finally {
-        if (holdComposer) setRemoteHandoffPreparing(false);
+        if (holdComposer) setRemoteHandoffPreparing(sessionId, false);
         releaseLocalTeamHandoff?.();
         if (localTeamHandoff && !sentFirstMessage && isDataOwnerGenerationCurrent(handoffOwner)) {
           restoreRecoverableHandoff('message');
@@ -6526,7 +6506,7 @@ function CCAgentSessionContent({
     const handoffOwner = getDataOwnerGeneration();
     void (async () => {
       let deferredUiAssignment: DeferredUiAssignment | undefined;
-      setRemoteHandoffPreparing(true);
+      setRemoteHandoffPreparing(sessionId, true);
       const deviceId = getStickySessionDeviceId(sessionId);
       const goalSubscription = deviceId
         ? createRemoteSessionSubscription(deviceId, sessionId)
@@ -6594,7 +6574,7 @@ function CCAgentSessionContent({
           toast.error(t('newChat.collaboration.assignmentFailed'));
         }
       } finally {
-        setRemoteHandoffPreparing(false);
+        setRemoteHandoffPreparing(sessionId, false);
         goalSubscription?.release();
       }
     })();
@@ -7108,6 +7088,7 @@ function CCAgentSessionContent({
                   deviceLinkDeviceId={remoteDeviceId}
                 agentDeviceId={session?.agentDeviceId}
                   modelId={session?.model}
+                  pendingModelId={storedAgentSwitchIntent?.model}
                   providerId={session?.providerId}
                   sessionSource={session?.source}
                   onViewBalance={canAccessBilling ? handleViewBalance : undefined}
@@ -7208,6 +7189,7 @@ function CCAgentSessionContent({
                 deviceLinkDeviceId={remoteDeviceId}
                 agentDeviceId={session?.agentDeviceId}
                 modelId={session?.model}
+                pendingModelId={storedAgentSwitchIntent?.model}
                 providerId={session?.providerId}
                 sessionSource={session?.source}
                 onSwitchToClaudeSubscription={
@@ -7935,12 +7917,14 @@ function CCAgentSessionContent({
                     onCancel={cancelPlanReview}
                     onRespond={respondToPlanReview}
                     keyboardShortcutsEnabled={ownsHardwareTaskActions}
+                    inputDeviceActionsEnabled={ownsHardwareTaskActions}
                   />
                 ) : pendingPermission ? (
                   <PermissionPrompt
                     permission={pendingPermission}
                     allowPersistentGrant={!remoteDeviceId || (!isSharedTaskPeer(remoteDeviceId) && !isScopedPeer(remoteDeviceId))}
                     keyboardShortcutsEnabled={ownsHardwareTaskActions}
+                    inputDeviceActionsEnabled={ownsHardwareTaskActions}
                     companion={botChatIdentity}
                     onRespond={respondToPermission}
                   />
@@ -8110,8 +8094,6 @@ function CCAgentSessionContent({
                   runtimePending={session?.runtimePending}
                   sessionOrcaRole={session ? (session.orcaRole ?? null) : undefined}
                   sessionOrcaRemoteWorker={!!session?.orcaRemoteLead}
-                  sessionSource={session?.source}
-                  workspaceKind={collabWorkspaceKind}
                   initialWorkingDir={session?.workingDir}
                   remoteHostId={session?.remoteHostId ?? null}
                   deviceLinkDeviceId={rightSidebarDeviceLinkDeviceId}

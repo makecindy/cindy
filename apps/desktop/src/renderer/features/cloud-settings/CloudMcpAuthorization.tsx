@@ -43,7 +43,7 @@ export function CloudMcpAuthorization({
   const [loading, setLoading] = useState(false);
   const [operation, setOperation] = useState<Operation>();
   const operationRef = useRef<Operation | undefined>(undefined);
-  const publish = (next: Operation) => {
+  const publish = (next: Operation | undefined) => {
     operationRef.current = next;
     setOperation(next);
   };
@@ -61,7 +61,9 @@ export function CloudMcpAuthorization({
       seq.current++;
     };
   }, [client]);
-  const load = async () => {
+  const isUnknown = (id: string) =>
+    operationRef.current?.operationId === id && operationRef.current.phase === 'unknown';
+  const load = async (recoveryId?: string) => {
     if (!current() || !client.manage) return;
     const version = ++seq.current;
     setLoading(true);
@@ -72,6 +74,7 @@ export function CloudMcpAuthorization({
       for (let n = 0; n < 128; n++) {
         const page = await client.manage({ operation: 'list', section: 'mcp', offset });
         if (!current() || version !== seq.current) return;
+        if (recoveryId && !isUnknown(recoveryId)) return;
         if (page.kind !== 'page' || page.section !== 'mcp' || (page.offset ?? 0) !== offset)
           throw Error('INVALID_PAGE');
         all.push(...page.items.filter((item) => !!getAction(item, 'management.setToken')));
@@ -83,14 +86,14 @@ export function CloudMcpAuthorization({
           setItems(all);
           setCreateItem(create);
           setFailure(undefined);
-          return;
+          return true;
         }
         if (page.nextOffset <= offset) throw Error('INVALID_PAGE');
         offset = page.nextOffset;
       }
       throw Error('INVALID_PAGE');
     } catch (error) {
-      if (current() && version === seq.current) {
+      if (!recoveryId && current() && version === seq.current) {
         setFailure('readFailed');
         setReadCode(errorCode(error));
         setReadFailures((count) => count + 1);
@@ -100,26 +103,50 @@ export function CloudMcpAuthorization({
     }
   };
   useEffect(() => {
-    if (active && online && !locked.current) void load();
-  }, [client, active, online, refresh]);
-  useEffect(() => {
     if (!active || !online) setSelected(undefined);
   }, [active, online]);
   const unknown = useSettleUnknown<string>({
     delays: SETTLE_DELAYS_MS.authorization,
-    check: async (id) => {
-      if (!current() || !client.manage) throw Error('SCOPE_CHANGED');
-      accept(await client.manage({ operation: 'status', operationId: id }), id);
-      return 'done';
+    check: async (id, manual) => {
+      if (!current() || !client.manage || !isUnknown(id)) throw Error('SCOPE_CHANGED');
+      const status = await client.manage({ operation: 'status', operationId: id });
+      if (!current() || !isUnknown(id)) return 'pending';
+      const result = accept(status, id);
+      if (result.phase !== 'unknown') return 'done';
+      if (!manual || !current() || !isUnknown(id)) return 'pending';
+      return (await load(id)) ? 'notDone' : 'pending';
     },
-    onSettled: () => {},
+    canSettle: (verdict, id) => verdict !== 'notDone' || (current() && isUnknown(id)),
+    onSettled: (verdict, id) => {
+      if (verdict !== 'notDone') return;
+      fromRow.current.delete(id);
+      publish(undefined);
+    },
   });
   const settle = (id: string) => {
-    publish({ kind: 'operation', operationId: id, phase: 'unknown' });
-    void unknown.start(id);
+    if (operationRef.current?.operationId === id)
+      publish({ kind: 'operation', operationId: id, phase: 'unknown' });
   };
-  useEffect(() => () => unknown.stop(), [client]);
   const fromRow = useRef(new Set<string>());
+  useEffect(() => {
+    locked.current = false;
+    setPending(false);
+    publish(undefined);
+    setSelected(undefined);
+    setDialog(undefined);
+    setItems([]);
+    setCreateItem(undefined);
+    setFailure(undefined);
+    fromRow.current.clear();
+    return unknown.stop;
+  }, [client]);
+  useEffect(() => {
+    if (active && online && !locked.current) void load();
+  }, [client, active, online, refresh]);
+  useEffect(() => {
+    if (!pending && operation?.phase === 'unknown' && isUnknown(operation.operationId))
+      void unknown.start(operation.operationId);
+  }, [pending, operation?.phase, operation?.operationId]);
   const accept = (result: ManagementResult, id: string) => {
     if (result.kind !== 'operation' || result.operationId !== id) throw Error('SCOPE_CHANGED');
     if (current() && operationRef.current?.operationId === id) {
@@ -133,7 +160,7 @@ export function CloudMcpAuthorization({
     return result;
   };
   const run = async (item: ManagementItem, action: Action, values: Record<string, string>) => {
-    if (!current() || locked.current || !client.manage) return;
+    if (!current() || locked.current || !client.manage || operationRef.current?.phase === 'unknown') return;
     locked.current = true;
     setPending(true);
     setFailure(undefined);
@@ -162,8 +189,10 @@ export function CloudMcpAuthorization({
       }
     } finally {
       values = {};
-      locked.current = false;
-      if (current()) setPending(false);
+      if (scope.current.client === client) {
+        locked.current = false;
+        setPending(false);
+      }
     }
   };
   const running = operation && ['running', 'waiting'].includes(operation.phase);
@@ -179,7 +208,8 @@ export function CloudMcpAuthorization({
     }
   };
   const runAndWait = async (item: ManagementItem, action: Action, values: Record<string, string>) => {
-    if (!current() || locked.current || !client.manage) throw Error('BUSY');
+    if (!current() || locked.current || !client.manage || operationRef.current?.phase === 'unknown')
+      throw Error('BUSY');
     locked.current = true;
     setPending(true);
     setFailure(undefined);
@@ -202,10 +232,10 @@ export function CloudMcpAuthorization({
       throw error;
     } finally {
       values = {};
-      locked.current = false;
-      if (current()) {
+      if (scope.current.client === client) {
+        locked.current = false;
         setPending(false);
-        void load();
+        if (current()) void load();
       }
     }
   };
@@ -258,18 +288,11 @@ export function CloudMcpAuthorization({
       void load();
       return;
     }
-    if (!running) return;
+    if (!running || pending) return;
     const timer = setTimeout(() => void check(), 800);
     return () => clearTimeout(timer);
-  }, [client, online, operation]);
+  }, [client, online, operation, pending]);
   const busy = pending || !!running || operation?.phase === 'unknown';
-  const unreadableNow = unknown.state === 'unreadable';
-  useEffect(() => {
-    if (!unreadableNow) return;
-    toast.warning(t('settings.ghosts.remote.unknown'), {
-      action: { label: t('cloudSettings.authCheck'), onClick: () => void unknown.reload() },
-    });
-  }, [unreadableNow]);
   const readRetry = useBlockRetry({
     failed: failure === 'readFailed' && active && online,
     failures: readFailures,
@@ -290,6 +313,14 @@ export function CloudMcpAuthorization({
         <p role="alert" className="text-13 text-[var(--text-secondary)]">
           {t(`cloudSettings.${failure}`)}
         </p>
+      )}
+      {unknown.state === 'unreadable' && (
+        <CloudRequestError
+          message={t('settings.ghosts.remote.unknown')}
+          retryLabel={t('cloudSettings.authCheck')}
+          onRetry={unknown.reload}
+          disabled={!online || loading}
+        />
       )}
       {readRetry.exhausted && (
         <CloudRequestError

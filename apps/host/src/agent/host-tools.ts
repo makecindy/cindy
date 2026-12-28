@@ -64,6 +64,7 @@ interface Options {
   deviceId?(): string;
   onProjectsChanged?(catalogChanged: boolean): void;
   getGhost(id: string): InstalledGhost | null;
+  onActionAdmitted?(id: string): void;
   getHostToolGhost?(id: string): PluginHostToolGhost | null;
   getSession(id: string): Session | undefined;
   confirmations: ReturnType<typeof createHostConfirmations>;
@@ -442,6 +443,7 @@ export function createHostToolService(options: Options) {
     },
     request(id: string, payload: unknown, pageCurrent: () => boolean) {
       return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), withPluginSchedulerApproval(id, {
+        onActionAdmitted: options.onActionAdmitted,
         owner: options.owner, getGhost: options.getHostToolGhost ?? options.getGhost,
         modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
         modelPriceOverrides: hostModelPriceOverrides,

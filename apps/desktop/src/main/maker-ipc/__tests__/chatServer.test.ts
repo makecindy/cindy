@@ -1558,6 +1558,27 @@ describe('Chat Server result delivery and refresh', () => {
     expect(JSON.stringify(fields)).not.toContain(roomId);
   });
 
+  it('preserves the originating caller on a malformed response after a 401 replay', async () => {
+    deps.log = { warn: vi.fn() };
+    let attempts = 0;
+    fixture.handle.mockImplementation((route, method) => {
+      if (route.endsWith('/members')) return { body: [] };
+      if (route.endsWith('/messages') && method === 'POST') {
+        if (++attempts === 1) return { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } };
+        return { status: 400, body: { error: { code: 'INVALID_INPUT', message: 'secret text', details: [{ path: [], code: 'invalid_format' }] } } };
+      }
+      return response(route);
+    });
+    await service.sendMessage({ groupId: roomId, text: 'private body', clientId: 'send-401-400-test', mentions: { all: false, botIds: [] } });
+    const failures = vi.mocked(deps.log.warn).mock.calls.filter(([name]) => name === 'Chat request failed');
+    expect(attempts).toBe(2);
+    expect(failures).toHaveLength(1);
+    const fields = failures[0]![1] as Record<string, unknown>;
+    expect(fields).toMatchObject({ route: '/conversations/:id/messages', status: 400, code: 'INVALID_INPUT' });
+    expect(fields.caller).toMatch(/^[\w$<>]*@chatGroupSend\.ts:\d+( < [\w$<>]*@[\w.$-]+:\d+)?$/);
+    expect(JSON.stringify(fields)).not.toContain(roomId);
+  });
+
   it.each([
     { header: '12', delay: 12_000 },
     { header: 'Mon, 23 Nov 2026 07:00:12 GMT', delay: 12_000 },
@@ -5687,6 +5708,76 @@ describe('Chat Server result delivery and refresh', () => {
     }
   });
 
+  it.each([
+    ['dispatch-return', 'conversation', 'complete'],
+    ['dispatch-throw', 'conversation', 'complete'],
+    ['settle-undispatched', 'conversation', 'complete'],
+    ['settle-undispatched', 'talk', 'fail'],
+  ] as const)('posts READ_ONLY_ENGINE_UNSUPPORTED notice when %s fails in %s', async (mode, kind, action) => {
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    deps.ensureLane = vi.fn(async () => ({ ok: true as const, sessionId: 'lane-ro' }));
+    deps.onStepSettled = vi.fn();
+    let capturedClientId = '';
+    if (mode === 'dispatch-return') {
+      deps.dispatch = vi.fn(async () => ({
+        ok: false as const,
+        errorCode: 'UNSUPPORTED_CAPABILITY',
+        message: 'READ_ONLY_ENGINE_UNSUPPORTED: Read-only project access requires a supported local engine',
+      }));
+    } else if (mode === 'dispatch-throw') {
+      deps.dispatch = vi.fn(async () => {
+        throw new Error('READ_ONLY_ENGINE_UNSUPPORTED: Read-only project access requires a supported local engine');
+      });
+    } else {
+      deps.dispatch = vi.fn(async (input) => {
+        capturedClientId = input.clientId ?? '';
+        await input.onAccepted?.();
+        return { ok: true as const, targetSessionId: input.targetSessionId, wakeKind: 'queued' };
+      });
+    }
+    if (kind !== 'conversation') {
+      const planId = '70000000-0000-4000-8000-000000000002';
+      const plan = { id: planId, kind, revision: 1, source_message_id: execution.source_message_id,
+        request_text: 'Read the project', organizer_id: botId, creator_id: selfId, status: 'running', current_step: 0,
+        steps: [{ position: 0, botId, botName: 'Bot', task: 'Read', status: 'running' }],
+        created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+      const source = { id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' },
+        origin: 'user', deleted: false, threadRootId: null, content: [{ type: 'text', text: 'Read the project' }] };
+      fixture.handle.mockImplementation((route, _method, body) => {
+        if (body?.action === 'fail') plan.status = 'waiting';
+        if (route === '/executions/claim') {
+          const next = claimed ? null : { ...execution, plan_id: planId, plan_step: 0 };
+          claimed = true;
+          return { body: { execution: next } };
+        }
+        if (route.includes('/plans')) return { body: [plan] };
+        if (route.endsWith(`/messages/${execution.source_message_id}`)) return { body: source };
+        return response(route);
+      });
+    }
+    await vi.advanceTimersByTimeAsync(2000);
+    if (mode === 'settle-undispatched') {
+      expect(deps.dispatch).toHaveBeenCalledOnce();
+      await settleUndispatchedBotGroupTurn(
+        service,
+        'lane-ro',
+        capturedClientId,
+        'failed',
+        'LAZY_CREATE_FAILED: Read-only project access is not supported by plugin engines',
+      );
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    const notices = fixture.handle.mock.calls.filter(([route, method, body]) => route === `/conversations/${roomId}/messages` && method === 'POST'
+      && body?.content?.some((block: { namespace?: string }) => block.namespace === 'cindy.capability-notice'));
+    expect(notices).toHaveLength(1);
+    expect(notices[0][2]).toMatchObject({
+      operationId: `capability:${execution.id}:${execution.epoch}:READ_ONLY_ENGINE_UNSUPPORTED`,
+      content: [{ type: 'card', namespace: 'cindy.capability-notice', data: { code: 'READ_ONLY_ENGINE_UNSUPPORTED' } }],
+    });
+    const settlements = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail' || body?.action === 'complete');
+    expect(settlements.map(([, , body]) => body.action)).toEqual([action]);
+  });
+
   it.each(['conversation', 'work'] as const)('explains a chat-only engine refusal and settles %s', async kind => {
     fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
     deps.onStepSettled = vi.fn();
@@ -9113,20 +9204,23 @@ describe('Chat Server result delivery and refresh', () => {
           await vi.advanceTimersByTimeAsync(0);
           return { socket, closedAt: () => closedAt };
         }
-        async function nextSocketDelay(closedAt: number) {
+        async function expectNextSocket(closedAt: number, delay: number) {
           const count = fixture.sockets.length;
-          while (fixture.sockets.length === count && Date.now() - closedAt < 60_000) await vi.advanceTimersByTimeAsync(1);
+          const remaining = closedAt + delay - Date.now();
+          expect(remaining).toBeGreaterThan(0);
+          await vi.advanceTimersByTimeAsync(remaining - 1);
+          expect(fixture.sockets).toHaveLength(count);
+          await vi.advanceTimersByTimeAsync(1);
           expect(fixture.sockets).toHaveLength(count + 1);
-          return Date.now() - closedAt;
+          expect(Date.now() - closedAt).toBe(delay);
         }
-        async function failSyncs(times: number) {
-          const delays: number[] = [];
-          for (let round = 0; round < times; round += 1) {
+        const initialRetryDelays = [500, 1_000, 2_000];
+        async function failSyncs(delays: readonly number[]) {
+          for (const delay of delays) {
             const { closedAt } = await acceptSocket();
             expect(closedAt()).toBeDefined();
-            delays.push(await nextSocketDelay(closedAt()!));
+            await expectNextSocket(closedAt()!, delay);
           }
-          return delays;
         }
 
         it.each([
@@ -9135,7 +9229,7 @@ describe('Chat Server result delivery and refresh', () => {
         ])('keeps backing off when every ready connection fails its list sync (random %s)', async (value, expected) => {
           random.mockReturnValue(value);
           await vi.advanceTimersByTimeAsync(2_000);
-          expect(await failSyncs(expected.length)).toEqual(expected);
+          await failSyncs(expected);
         });
 
         it.each([
@@ -9143,18 +9237,18 @@ describe('Chat Server result delivery and refresh', () => {
           ['has been stable', 10_000, 500],
         ])('continues or restarts the backoff when a synced connection %s', async (_name, uptime, expected) => {
           await vi.advanceTimersByTimeAsync(2_000);
-          await failSyncs(3);
+          await failSyncs(initialRetryDelays);
           listState = synced;
           const { socket, closedAt } = await acceptSocket();
           await vi.advanceTimersByTimeAsync(uptime);
           expect(closedAt()).toBeUndefined();
           socket.emit('close', 1006);
-          expect(await nextSocketDelay(closedAt()!)).toBe(expected);
+          await expectNextSocket(closedAt()!, expected);
         });
 
         it('does not count uptime spent on a list sync that finally fails', async () => {
           await vi.advanceTimersByTimeAsync(2_000);
-          await failSyncs(3);
+          await failSyncs(initialRetryDelays);
           let fail!: () => void;
           listState = () => new Promise(resolve => { fail = () => resolve(failed()); });
           const { closedAt } = await acceptSocket();
@@ -9162,7 +9256,7 @@ describe('Chat Server result delivery and refresh', () => {
           expect(closedAt()).toBeUndefined();
           fail();
           await vi.advanceTimersByTimeAsync(0);
-          expect(await nextSocketDelay(closedAt()!)).toBe(4_000);
+          await expectNextSocket(closedAt()!, 4_000);
         });
 
         it.each([[0, 1_000], [1, 10_000]])('spreads reconnects after a service restart close (random %s)', async (value, expected) => {
@@ -9172,17 +9266,17 @@ describe('Chat Server result delivery and refresh', () => {
           await vi.advanceTimersByTimeAsync(30_000);
           random.mockReturnValue(value);
           socket.emit('close', 1012);
-          expect(await nextSocketDelay(closedAt()!)).toBe(expected);
+          await expectNextSocket(closedAt()!, expected);
         });
 
         it.each([[0, 2_000], [1, 10_000]])('never shortens an earned backoff after a service restart close (random %s)', async (value, expected) => {
           await vi.advanceTimersByTimeAsync(2_000);
-          await failSyncs(3);
+          await failSyncs(initialRetryDelays);
           listState = synced;
           const { socket, closedAt } = await acceptSocket();
           random.mockReturnValue(value);
           socket.emit('close', 1012);
-          expect(await nextSocketDelay(closedAt()!)).toBe(expected);
+          await expectNextSocket(closedAt()!, expected);
         });
 
         it('restarts the backoff after a long connection whose best-effort room check failed', async () => {
@@ -9190,7 +9284,7 @@ describe('Chat Server result delivery and refresh', () => {
           await vi.advanceTimersByTimeAsync(2_000);
           expect((await service.getGroup(roomId)).ok).toBe(true);
           listState = failed;
-          await failSyncs(3);
+          await failSyncs(initialRetryDelays);
           listState = synced;
           rooms = failed;
           fixture.handle.mockClear();
@@ -9199,7 +9293,7 @@ describe('Chat Server result delivery and refresh', () => {
           expect(fixture.handle.mock.calls.some(([route]) => route.startsWith('/conversations?'))).toBe(true);
           expect(closedAt()).toBeUndefined();
           socket.emit('close', 1006);
-          expect(await nextSocketDelay(closedAt()!)).toBe(500);
+          await expectNextSocket(closedAt()!, 500);
         });
 
         it('serves a manual refresh and a network change at once during the service restart wait', async () => {
@@ -11288,6 +11382,7 @@ describe('Chat Server directed sends', () => {
   const humanId = '40000000-0000-4000-8000-000000000001';
   const rootId = '50000000-0000-4000-8000-000000000001';
   let service: BotGroupChatService;
+  let warn: ReturnType<typeof vi.fn>;
   let responseMode: 'all' | 'mentioned';
   let nextSendId: number;
   let mentionAudiences = false, allowAllBots = false;
@@ -11295,6 +11390,7 @@ describe('Chat Server directed sends', () => {
   let members: Array<{ id: string; kind: string; state: string }>;
   beforeEach(() => {
     vi.useFakeTimers();
+    warn = vi.fn();
     fixture.packaged = true; roomKind = 'group'; responseMode = 'all'; nextSendId = 0; mentionAudiences = false; allowAllBots = false;
     fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', status: 'active' }];
     members = [{ id: selfId, kind: 'human', state: 'joined' },
@@ -11308,7 +11404,7 @@ describe('Chat Server directed sends', () => {
       return { body: [] };
     });
     service = withChatServer({ listGroups: async () => ({ ok: true, groups: [] }), dispose: vi.fn() } as unknown as BotGroupChatService,
-      { dispatch: vi.fn(), onChanged: vi.fn() } as unknown as BotGroupChatServiceDeps);
+      { dispatch: vi.fn(), onChanged: vi.fn(), log: { warn } } as unknown as BotGroupChatServiceDeps);
   });
   afterEach(() => { service.dispose(); vi.useRealTimers(); vi.clearAllMocks(); });
   const posts = () => fixture.handle.mock.calls.filter(([route, method]) => route.endsWith('/messages') && method === 'POST');
@@ -11418,6 +11514,14 @@ describe('Chat Server directed sends', () => {
         ? { ok: false, errorCode: 'BOT_UNAVAILABLE' }
         : { ok: true, author_actor_id: botId });
       expect(posts()).toHaveLength(revoked ? 1 : 2);
+      const failures = warn.mock.calls.filter(([name]) => name === 'Chat request failed');
+      expect(failures).toHaveLength(revoked ? 1 : 0);
+      if (revoked) {
+        expect(failures[0]?.[1]).toMatchObject({
+          route: '/conversations/:id/messages',
+          method: 'POST',
+        });
+      }
     } finally {
       fixture.token = 'isolated-test-token';
       fixture.refresh.mockReset().mockResolvedValue(true);

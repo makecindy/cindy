@@ -93,6 +93,7 @@ interface HostTelegramRuntimePorts extends Pick<HostTelegramPorts,
   official?: OfficialTelegramPorts;
   onStatusInvalidated?(provider: 'telegram' | 'feishu' | 'discord'): void;
   feishuCompanions?: FeishuCompanionPorts;
+  onIngressReady?: () => void;
   createFeishuIm?: HostFeishuPorts['createIm'];
   discordMakeRequest?: HostDiscordPorts['makeRequest'];
 }
@@ -109,7 +110,7 @@ function safeInitializationFailure(error: unknown): string {
 export const hostImModelVisibilityPort = async (
 ): Promise<typeof readHostModelVisibility> => readHostModelVisibility;
 
-type OfficialConnection = Pick<ReturnType<typeof createHostOfficialTelegramRuntime>, 'officialSettings' | 'projectsChanged'>;
+type OfficialConnection = Pick<ReturnType<typeof createHostOfficialTelegramRuntime>, 'officialSettings' | 'projectsChanged' | 'setProjectRemoved'>;
 
 function checkedMethods<T extends object>(target: T & { [K in keyof T]: (...args: never[]) => unknown }, check: () => void): T {
   return Object.fromEntries(Object.keys(target).map(key => [key, (...args: unknown[]) => {
@@ -155,6 +156,11 @@ export function createOfficialConnectionProjection(connection: ActiveOfficialCon
       },
       officialSettings() { check(); return settings; },
       projectsChanged(change: Parameters<OfficialConnection['projectsChanged']>[0]) { check(); runtime.projectsChanged(change); },
+      async setProjectRemoved(directory: string, removed: boolean, assertRequest?: () => void) {
+        const guard = () => { check(); assertRequest?.(); };
+        guard();
+        await runtime.setProjectRemoved(directory, removed, guard);
+      },
       manager(): OfficialBindingManager { check(); return manager; },
     } satisfies OfficialConnection & { manager(): OfficialBindingManager; assertHookIdentity(): void; syncSharedPrefs(assertRequest?: () => void): Promise<void> };
   }
@@ -617,6 +623,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
           },
         };
       },
+      feishuNotifications: (check: () => void) => feishu?.notifications(() => { personalCurrent(); check(); }) ?? null,
       captureOfficialConnection: officialProjection.connection,
       bindingWrites,
       hasFeishuConnection: () => ports.isCurrent() && (feishu?.isConnected() === true || official?.hasFeishuConnection() === true),
@@ -674,6 +681,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
             officialProjection.start();
             registerChatSources();
             bindingChanges.refresh();
+            ports.onIngressReady?.();
           } catch (error) {
             stopIngress();
             throw error;
@@ -681,6 +689,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
         });
       },
       stopIngress,
+      isIngressOpen: () => Boolean(boundary),
       async pause() {
         if (closing) return closing;
         stopIngress();

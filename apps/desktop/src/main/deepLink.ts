@@ -632,9 +632,13 @@ function isWindowsSlashSwitch(value: string): boolean {
   return /^\/[A-Za-z][A-Za-z0-9_-]*(?::|=)/.test(value);
 }
 
+export function mayRegisterWithOs(): boolean {
+  return app.isPackaged && !process.argv.includes('--smoke-test')
+    && !process.argv.includes('--no-protocol-registration');
+}
+
 export function registerDeepLinkProtocol(region: CindyRegion = CURRENT_CINDY_REGION): void {
-  if (!app.isPackaged || process.argv.includes('--smoke-test')
-    || process.argv.includes('--no-protocol-registration')) return;
+  if (!mayRegisterWithOs()) return;
 
   for (const scheme of osRegisteredDeepLinkSchemes(region)) {
     const registered = app.setAsDefaultProtocolClient(scheme);

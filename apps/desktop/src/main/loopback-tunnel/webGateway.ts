@@ -20,6 +20,7 @@ const OPEN_PATH = '/__cindy/open/';
 const TOKEN_MS = 60_000;
 const SWEEP_MS = 30_000;
 const EXPIRED_PAGE_MS = 5 * 60_000;
+const FALLBACK_COOKIE_HEADER_RESERVE_BYTES = 8 * 1024;
 const ID = /^[A-Za-z0-9._:-]{1,256}$/;
 const ENDED = new Set<WebTunnelErrorCode>([
   'WEB_TUNNEL_CLOSED', 'WEB_TUNNEL_TASK_UNAVAILABLE', 'WEB_TUNNEL_PORT_BLOCKED', 'WEB_TUNNEL_RUNS_ELSEWHERE', 'WEB_TUNNEL_UNAVAILABLE',
@@ -172,7 +173,8 @@ export function createWebGateways(ports: WebGatewayPorts) {
       return site === undefined || site === 'none' || site === 'same-origin';
     };
 
-    const server = http.createServer({ requestTimeout: 0 }, (req, res) => {
+    const maxHeaderSize = http.maxHeaderSize + (isolatedCookies ? 0 : FALLBACK_COOKIE_HEADER_RESERVE_BYTES);
+    const server = http.createServer({ requestTimeout: 0, maxHeaderSize }, (req, res) => {
       const deny = (status: number) => {
         res.writeHead(status, { 'Cache-Control': 'no-store' });
         res.end();
