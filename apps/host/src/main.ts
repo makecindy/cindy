@@ -919,7 +919,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       publishMemorySettingsChanged();
       void agentGraph?.refreshNativeMemoryAfterHold().catch(error => hostLog.warn('native memory reapply postponed', { error }));
       refreshCompanionRuntime?.();
-      void resumeCompanionInvitations();
+      resumeCompanionInvitations();
       usageRecording.onProfileReleased();
       recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
       modelAccess?.resumeAfterProfileHold();
@@ -2835,7 +2835,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         accountVaultKey(accountRealm, ownerId), !hostWriteRefusal() && !accountSwitcher.isBusy()) };
   }, current: originalRuntimeCurrent });
   selfHostedRelayOwner.bindOwnerRuntime({ credentials, current: originalRuntimeCurrent });
-  void resumeCompanionInvitations();
+  resumeCompanionInvitations();
 }
 
 function projectWorktreeProtected(id: string) {
