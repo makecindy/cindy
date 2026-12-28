@@ -27,6 +27,7 @@ let initialToolId,firstToolStartUntil,initialToolActive=false;
 let windowPaused=false,hiddenActivityReported=false,hiddenContextDelivered=false,resumePolling,pollBackoff,resumeVersion=0;
 let pendingVisibleContext,pendingTeardown;
 let closingRetained=false,teardownId,finalSaveId,pausedSave,inFlightSaveId;
+let teardownReply,pausedSaveTimer;
 const viewStateSave=message=>['cindy/view-state/set','ui/set-view-state'].includes(message?.method)&&'id' in message;
 const rejectUnavailable=id=>frame.contentWindow.postMessage({jsonrpc:'2.0',id,error:{code:-32000,message:'MCP_APP_VIEW_UNAVAILABLE'}},resourceOrigin);
 const forwardMessage=message=>{
@@ -53,7 +54,8 @@ const wakePolling=()=>{
 };
 const stop=()=>{
  stopped=true;
- pendingVisibleContext=pendingTeardown=pausedSave=inFlightSaveId=undefined;
+ pendingVisibleContext=pendingTeardown=pausedSave=inFlightSaveId=teardownReply=undefined;
+ clearTimeout(pausedSaveTimer);
  clearTimeout(initializationTimer);
  wakePolling();
 };
@@ -63,20 +65,39 @@ const relay=reply=>{
  state(reply,true);
  frame.contentWindow.postMessage(reply,resourceOrigin);
 };
+const finishTeardown=reply=>{
+ stop();
+ void forwardMessage(reply).catch(fail);
+};
+const finalSaveReply=reply=>{
+ if(stopped||finalSaveId===undefined||reply?.method!==undefined||reply?.id!==finalSaveId||!('result' in reply||'error' in reply))return;
+ if(!pausedSave)return relay(reply);
+ // The page has already released this request. Only the Host is waiting for teardown.
+ pausedSave=undefined;
+ if(teardownReply)finishTeardown(teardownReply);
+};
+const sendFinalSave=message=>{
+ clearTimeout(pausedSaveTimer);
+ finalSaveId=message.id;
+ void forwardMessage(message).then(receipt=>finalSaveReply(receipt?.reply),fail);
+};
 const releaseSaves=()=>{
  if(stopped||windowPaused&&(!closingRetained||teardownId===undefined))return;
- if(closingRetained&&inFlightSaveId!==undefined){
-  if(!pausedSave)rejectUnavailable(inFlightSaveId);
-  inFlightSaveId=undefined;
- }
+ if(pausedSave&&pausedSave.generation!==generation)pausedSave=undefined;
  const save=pausedSave;
+ if(closingRetained){
+  // The SDK serializes saves. Unblock its teardown flush before spending the Host's
+  // only write on a snapshot that may have been superseded while still visible.
+  if(save){
+   rejectUnavailable(save.message.id);
+   // A page that never answers teardown still gets a best-effort save at the SDK's deadline.
+   pausedSaveTimer=setTimeout(()=>sendFinalSave(save.message),900);
+  }else if(inFlightSaveId!==undefined)rejectUnavailable(inFlightSaveId);
+  inFlightSaveId=undefined;
+  return;
+ }
  if(!save)return;
  pausedSave=undefined;
- if(save.generation!==generation)return;
- if(closingRetained){
-  if(finalSaveId!==undefined)return;
-  finalSaveId=save.message.id;
- }
  void forwardMessage(save.message).then(receipt=>{
   if(receipt?.reply&&!stopped&&save.generation===generation)relay(receipt.reply);
  },fail);
@@ -159,15 +180,17 @@ window.addEventListener('message',event=>{
    if(!pausedSave&&viewStateSave(message))pausedSave={message,generation};
    return;
   }
-  if(!('id' in message))return;
+  if(teardownReply||!('id' in message))return;
   if(typeof message.method==='string'){
-   if(finalSaveId!==undefined||!['cindy/view-state/set','ui/set-view-state'].includes(message.method))return;
-   finalSaveId=message.id;
+   if(finalSaveId!==undefined||!viewStateSave(message))return;
+   pausedSave=undefined;
+   sendFinalSave(message);
   }else{
    if(message.id!==teardownId||!('result' in message||'error' in message))return;
-   stop();
+   if(!pausedSave)return finishTeardown(message);
+   teardownReply=message;
+   if(finalSaveId===undefined)sendFinalSave(pausedSave.message);
   }
-  void forwardMessage(message).catch(fail);
   return;
  }
  if(windowPaused){
@@ -196,8 +219,8 @@ window.addEventListener('message',event=>{
   if(stopped||!handshake&&generation!==current)return;
   if(windowPaused){
    if(viewStateSave(message)){
-    if(!pausedSave)pausedSave={message,generation};
-    else rejectUnavailable(message.id);
+    if(pausedSave||finalSaveId!==undefined)return rejectUnavailable(message.id);
+    pausedSave={message,generation};
     releaseSaves();
    }
    return;
@@ -234,10 +257,10 @@ async function poll(){
    if(event.generation!==undefined&&event.generation!==generation)continue;
    if(closingRetained){
     const reply=event.message;
-    if(reply?.method==='ui/resource-teardown'&&'id' in reply&&teardownId===undefined)teardownId=reply.id;
-    else if(finalSaveId===undefined||reply?.method!==undefined||reply?.id!==finalSaveId)continue;
-    frame.contentWindow.postMessage(reply,resourceOrigin);
-    releaseSaves();
+    if(reply?.method==='ui/resource-teardown'&&'id' in reply&&teardownId===undefined){
+     pendingTeardown=reply;
+     deliverPendingTeardown();
+    }else finalSaveReply(reply);
     continue;
    }
    if(event.openLink){

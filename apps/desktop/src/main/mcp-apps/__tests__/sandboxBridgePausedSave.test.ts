@@ -230,6 +230,87 @@ it.each(sdks)('flushes the second edit from the %s SDK when retained close disca
   expect(f.parent.postMessage).not.toHaveBeenCalledWith(hiddenActivity, '*');
 });
 
+it.each(sdks.flatMap(([sdk, load]) => [
+  { sdk, load, delay: 'page message' },
+  { sdk, load, delay: 'handshake receipt' },
+]))('saves the newest edit from the $sdk SDK on retained close after a delayed $delay', async ({ load, delay }) => {
+  const f = wrapper();
+  const state = load()(page(f), { version: 1, note: 'initial' });
+  const initialized = { jsonrpc: '2.0', method: 'ui/notifications/initialized' };
+  const teardown = { jsonrpc: '2.0', method: 'ui/resource-teardown', id: 41, params: {} };
+  const latest = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 101, params: { state: { version: 1, note: 'latest' } } };
+  f.fromPage(initialized);
+  if (delay === 'page message') {
+    await f.acknowledge();
+    const deliver = f.fromPage;
+    vi.spyOn(f, 'fromPage').mockImplementationOnce(message => { setTimeout(() => deliver(message), 120); });
+  }
+  state.set({ version: 1, note: 'earlier' });
+  await vi.advanceTimersByTimeAsync(510);
+  state.set(latest.params.state);
+  await vi.advanceTimersByTimeAsync(99);
+  f.pause(true);
+  await vi.advanceTimersByTimeAsync(11);
+  if (delay === 'handshake receipt') await f.acknowledge();
+  await vi.advanceTimersByTimeAsync(280);
+  f.closeRetained();
+  await vi.advanceTimersByTimeAsync(20);
+  expect(f.forwarded()).toEqual([initialized]);
+  await f.poll([{ seq: 1, generation: 0, message: teardown }]);
+  expect(f.forwarded()).toEqual([initialized, latest]);
+  await f.acknowledge();
+  await f.poll([{ seq: 2, generation: 0, message: { jsonrpc: '2.0', id: latest.id, result: {} } }]);
+  const closed = [initialized, latest, { jsonrpc: '2.0', id: teardown.id, result: {} }];
+  expect(f.forwarded()).toEqual(closed);
+  await vi.advanceTimersByTimeAsync(901);
+  expect(f.forwarded()).toEqual(closed);
+  expect(f.parent.postMessage).not.toHaveBeenCalledWith(hiddenActivity, '*');
+});
+
+it.each(['poll', 'busy POST'] as const)('waits for the held save receipt via %s before forwarding a teardown reply', async channel => {
+  const f = wrapper();
+  const save = { jsonrpc: '2.0', method: 'ui/set-view-state', id: 'draft', params: { state: { note: 'only' } } };
+  const teardown = { jsonrpc: '2.0', method: 'ui/resource-teardown', id: 41, params: {} };
+  const closed = { jsonrpc: '2.0', id: teardown.id, result: {} };
+  f.pause(true);
+  f.fromPage(save);
+  await f.poll([{ seq: 1, generation: 0, message: teardown }]);
+  f.closeRetained();
+  f.fromPage({ ...closed, id: 40 });
+  expect(f.forwarded()).toEqual([]);
+  f.fromPage(closed);
+  f.fromPage(closed);
+  f.fromPage({ ...save, id: 'extra' });
+  expect(f.forwarded()).toEqual([save]);
+  if (channel === 'poll') {
+    await f.acknowledge();
+    const receipt = { jsonrpc: '2.0', id: save.id, result: {} };
+    await f.poll([{ seq: 2, generation: 1, message: receipt }, { seq: 3, message: { ...receipt, id: 4 } }]);
+    expect(f.forwarded()).toEqual([save]);
+    await f.poll([{ seq: 4, generation: 0, message: receipt }]);
+  } else {
+    await f.acknowledge({ reply: { jsonrpc: '2.0', id: save.id, error: { code: -32000, message: 'MCP_APP_HOST_BUSY' } } });
+  }
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(f.forwarded()).toEqual([save, closed]);
+});
+
+it('still sends the held state if a page never responds to teardown', async () => {
+  const f = wrapper();
+  const save = { jsonrpc: '2.0', method: 'ui/set-view-state', id: 0, params: { state: null } };
+  f.pause(true);
+  f.fromPage(save);
+  f.closeRetained();
+  await f.poll([{ seq: 1, message: { jsonrpc: '2.0', method: 'ui/resource-teardown', id: 41, params: {} } }]);
+  expect(f.forwarded()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(900);
+  expect(f.forwarded()).toEqual([save]);
+  await f.acknowledge();
+  await f.poll([{ seq: 2, message: { jsonrpc: '2.0', id: save.id, result: {} } }]);
+  f.fromPage({ ...save, id: 1 });
+  expect(f.forwarded()).toEqual([save]);
+});
+
 it('abandons only the resumed save still waiting for a receipt when teardown arrives before close', async () => {
   const f = wrapper();
   const save = { jsonrpc: '2.0', method: 'ui/set-view-state', id: 0, params: { state: { note: 'first' } } };
