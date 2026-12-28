@@ -1654,9 +1654,10 @@ async function sendForward(
 
     releaseRetryClosures();
     let observerSink: ResponseObserverSink | null = null;
+    let releaseObserverBody: (() => void) | undefined;
     if (responseObserver) {
       try {
-        observerSink = responseObserver({
+        const observerContext = {
           reqId,
           method,
           url: path,
@@ -1666,7 +1667,9 @@ async function sendForward(
           outboundHeaders: actualHeaders,
           responseHeaders: flattenResponseHeaders(upstreamRes.headers),
           requestBody: pendingBody ?? Buffer.alloc(0),
-        }) ?? null;
+        };
+        observerSink = responseObserver(observerContext) ?? null;
+        releaseObserverBody = () => { observerContext.requestBody = Buffer.alloc(0); };
       } catch (err) {
         observerSink = null;
         logger.warn?.('responseObserver threw on response start', { reqId, err: String(err) });
@@ -1796,11 +1799,14 @@ async function sendForward(
     const commitStreamResponse = (): void => {
       if (streamGateCommitted || upstreamFailureHandled || clientAborted || clientRes.destroyed) return;
       let responseBodyTransform: Transform | null = null;
+      const releaseStreamBody = !!validateDeltaContext && status >= 200 && status < 300 && (isSse || gateStreamValidity);
+      if (releaseStreamBody) releaseObserverBody?.();
+      releaseObserverBody = undefined;
       if (transformResponse && status >= 200 && status < 300) {
         const requestBodyForTransform = pendingBody ?? Buffer.alloc(0);
         releasePendingBody();
         try {
-          responseBodyTransform = transformResponse({
+          const transformContext = {
             reqId,
             method,
             url: path,
@@ -1810,7 +1816,9 @@ async function sendForward(
             outboundHeaders: actualHeaders,
             responseHeaders: flattenResponseHeaders(respHeaders),
             requestBody: requestBodyForTransform,
-          }) ?? null;
+          };
+          responseBodyTransform = transformResponse(transformContext) ?? null;
+          if (releaseStreamBody) transformContext.requestBody = Buffer.alloc(0);
         } catch (err) {
           upstreamResponseTerminal = 'error';
           const responseError = err instanceof Error ? err : new Error(String(err));

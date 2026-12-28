@@ -2929,8 +2929,9 @@ function selectedThreadIdFromObserver(ctx: ResponseObserverCtx): string {
   return selectedThreadIdFromHeaders(ctx.requestHeaders);
 }
 
-function logProviderServiceTier(ctx: ResponseObserverCtx, body: Record<string, unknown>): boolean {
-  const request = readRequestMeta(ctx.requestBody);
+function logProviderServiceTier(
+  ctx: ResponseObserverCtx, body: Record<string, unknown>, request: ReturnType<typeof readRequestMeta>,
+): boolean {
   const upstream = readProviderResponseMeta(body);
   const threadId = selectedThreadIdFromObserver(ctx);
   const sessionId = sessionIdFromHeaders(ctx.requestHeaders) ?? null;
@@ -3119,6 +3120,7 @@ function createCodexResponseObserver(): ResponseObserver {
       return null;
     }
 
+    const request = readRequestMeta(ctx.requestBody);
     const startedAt = Date.now();
     const utf8Decoder = new StringDecoder('utf8');
     let done = false;
@@ -3140,7 +3142,6 @@ function createCodexResponseObserver(): ResponseObserver {
     let lastFrameKeys: string[] | null = null;
 
     const buildSseDiagnosticFields = () => {
-      const request = readRequestMeta(ctx.requestBody);
       const upstreamHeaders = collectSafeUpstreamTraceHeaders(ctx.responseHeaders);
       return {
         reqId: ctx.reqId,
@@ -3207,7 +3208,7 @@ function createCodexResponseObserver(): ResponseObserver {
       if (terminalEvent) {
         seenTerminalEvent = true;
         if (terminalEvent === 'response.completed') {
-          done = logProviderServiceTier(ctx, evt.data);
+          done = logProviderServiceTier(ctx, evt.data, request);
         } else {
           if (terminalEvent === 'response.failed' || terminalEvent === 'error') {
             const failureTags = extractSafeSseFailureTags(evt.data);
@@ -3234,7 +3235,7 @@ function createCodexResponseObserver(): ResponseObserver {
       const serviceTier = responseStringField(response, 'service_tier') ?? responseStringField(response, 'serviceTier');
       if (!serviceTier) return;
       seenTerminalEvent = true;
-      done = logProviderServiceTier(ctx, evt.data);
+      done = logProviderServiceTier(ctx, evt.data, request);
     };
 
     const warnOversized = () => {
@@ -3316,7 +3317,7 @@ function createCodexResponseObserver(): ResponseObserver {
         }
         const body = parseJsonObject(text + utf8Decoder.end());
         if (!body) return;
-        done = logProviderServiceTier(ctx, body);
+        done = logProviderServiceTier(ctx, body, request);
       },
       onError: (err) => {
         if (done) return;
@@ -5221,7 +5222,7 @@ async function createCodexProxyHandle(
     },
   });
   proxyHandle = handle;
-  const unsubscribeDeltaReset = onAppSessionInvalidated(clearManagedRequestDeltas);
+  const unsubscribeDeltaReset = onAppSessionInvalidated(() => clearManagedRequestDeltas());
   const dispose = handle.dispose.bind(handle);
   handle.dispose = async () => {
     unsubscribeDeltaReset();

@@ -364,10 +364,17 @@ describe('managed delta HTTP forwarding', () => {
   it('releases both confirmed and current request buffers while a response is still streaming', async () => {
     const prior: WeakRef<Buffer>[] = [];
     const current: WeakRef<Buffer>[] = [];
+    const observedLengths: Array<() => number> = [];
     let stream: ServerResponse | undefined;
     const { post } = await setup([{}, { holdStream: res => { stream = res; } }], () => ({
-      responseObserver: ctx => { current.push(new WeakRef(ctx.requestBody)); },
-      transformResponse: () => null,
+      responseObserver: ctx => {
+        current.push(new WeakRef(ctx.requestBody));
+        observedLengths.push(() => ctx.requestBody.length);
+      },
+      transformResponse: ctx => {
+        observedLengths.push(() => ctx.requestBody.length);
+        return null;
+      },
     }));
     const seeded = await post(body('seed'));
     await seeded.text();
@@ -381,6 +388,7 @@ describe('managed delta HTTP forwarding', () => {
     try {
       expect(stream?.writableEnded).toBe(false);
       expect(current).toHaveLength(2);
+      expect(observedLengths.slice(2).map(read => read())).toEqual([0, 0]);
       const confirmed = cachedBodies();
       expect(confirmed).toHaveLength(1);
       clearManagedRequestDeltas();

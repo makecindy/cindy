@@ -182,6 +182,7 @@ const log = createMakerLogger('cc-proxy');
 let _handle: ProxyHandle | null = null;
 let _startPromise: Promise<void> | null = null;
 let _stopPromise: Promise<void> | null = null;
+let _unsubscribeDeltaReset: (() => void) | undefined;
 let _disposeGeneration = 0;
 const requestSizeProviders = new WeakMap<Readonly<Record<string, string>>, string>();
 const claudeRequestDispatchedAt = new WeakMap<Readonly<Record<string, string>>, number>();
@@ -1363,13 +1364,7 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
       await handle.dispose();
       return;
     }
-    const unsubscribeDeltaReset = onAppSessionInvalidated(clearManagedRequestDeltas);
-    const dispose = handle.dispose.bind(handle);
-    handle.dispose = async () => {
-      unsubscribeDeltaReset();
-      clearManagedRequestDeltas();
-      await dispose();
-    };
+    _unsubscribeDeltaReset = onAppSessionInvalidated(() => clearManagedRequestDeltas());
     _handle = handle;
     log.debug('proxy ready', { url: _handle.url, upstream: claudeUpstreamEndpoint() });
   } catch (err) {
@@ -1409,6 +1404,9 @@ async function disposeAnthropicCompatProxy(): Promise<void> {
   _disposeGeneration += 1;
   const h = _handle;
   _handle = null;
+  _unsubscribeDeltaReset?.();
+  _unsubscribeDeltaReset = undefined;
+  if (h) clearManagedRequestDeltas();
   const starting = _startPromise;
   const stop = Promise.resolve().then(async () => {
     await starting;
