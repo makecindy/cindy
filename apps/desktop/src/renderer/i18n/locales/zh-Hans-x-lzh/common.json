@@ -20257,6 +20257,7 @@
       "restoredTitle": "重启前之问 · {{count}}",
       "restoredAskedAt": "问于 {{time}}",
       "restoredStale": "此问已处置或已失效",
+      "restoredVerifyFailed": "暂未核得，请再试",
       "restoredDismiss": "勿复提醒",
       "restoredDismissHint": "不致书于任务，卡仍存于言录",
       "restoredFollowUpDisclaimer": "重启前之问，既呈则由任务自断其可否。",

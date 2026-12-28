@@ -20348,6 +20348,7 @@
       "restoredTitle": "Pertanyaan sebelum mulai ulang · {{count}}",
       "restoredAskedAt": "Ditanyakan {{time}}",
       "restoredStale": "Pertanyaan ini sudah ditangani atau tidak tersedia lagi",
+      "restoredVerifyFailed": "Pertanyaan ini belum bisa diperiksa. Coba lagi.",
       "restoredDismiss": "Jangan ingatkan lagi",
       "restoredDismissHint": "Tidak ada pesan yang dikirim ke tugas; kartu tetap ada di riwayat obrolan",
       "restoredFollowUpDisclaimer": "Pertanyaan sebelum mulai ulang. Tugas akan memeriksa apakah jawabanmu masih berlaku.",

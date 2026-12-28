@@ -24,8 +24,13 @@ async function loadCard(sessionId: string, clientId: string, requestId: string):
   return { clientId, requestId, askedAt: new Date(row.createdAt).getTime(), message: { ...message, askUserStatus: 'expired' } };
 }
 
-export async function readRestoredQuestionCards(sessionId: string, verify = false): Promise<RestoredQuestionCards | null> {
-  const restored = await window.electronAPI?.agentIsland?.listRestoredQuestionCards?.(sessionId, verify ? { verify } : undefined);
+export async function verifyRestoredQuestionIds(sessionId: string): Promise<string[]> {
+  const restored = await window.electronAPI?.agentIsland?.listRestoredQuestionCards?.(sessionId, { verify: true });
+  return restored?.cards.map((card) => card.clientId) ?? [];
+}
+
+export async function readRestoredQuestionCards(sessionId: string): Promise<RestoredQuestionCards | null> {
+  const restored = await window.electronAPI?.agentIsland?.listRestoredQuestionCards?.(sessionId);
   if (!restored?.cards.length) return null;
   const cards = await Promise.all(restored.cards.map((card) => loadCard(sessionId, card.clientId, card.requestId)
     .catch(() => ({ clientId: card.clientId, requestId: card.requestId, askedAt: null, message: null }))));
@@ -35,13 +40,13 @@ export async function readRestoredQuestionCards(sessionId: string, verify = fals
 
 export function useRestoredQuestionCards(sessionId: string | null | undefined): {
   restored: RestoredQuestionCards | null;
-  refresh: (verify?: boolean) => Promise<RestoredQuestionCards | null>;
+  refresh: () => Promise<RestoredQuestionCards | null>;
 } {
   const [state, setState] = useState<{ sessionId: string | null | undefined; restored: RestoredQuestionCards | null }>({ sessionId, restored: null });
-  const refresh = useCallback(async (verify = false) => {
+  const refresh = useCallback(async () => {
     if (!sessionId) return null;
     const owner = getDataOwnerGeneration();
-    const restored = await readRestoredQuestionCards(sessionId, verify).catch(() => null);
+    const restored = await readRestoredQuestionCards(sessionId).catch(() => null);
     if (isDataOwnerGenerationCurrent(owner)) setState({ sessionId, restored });
     return restored;
   }, [sessionId]);

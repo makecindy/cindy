@@ -15,7 +15,8 @@ vi.mock('@/lib/makerChatStore', () => ({
     askUserQuestions: row.content.questions, askUserStatus: 'expired', askUserAnswers: {},
   })),
 }));
-vi.mock('@/lib/toast', () => ({ toast: { info: vi.fn(), warning: vi.fn() } }));
+const toasts = vi.hoisted(() => ({ info: vi.fn(), warning: vi.fn() }));
+vi.mock('@/lib/toast', () => ({ toast: toasts }));
 
 const row = (index: number) => ({
   clientId: `card-${index}`,
@@ -136,6 +137,23 @@ describe('questions from before restart', () => {
     fireEvent.click(screen.getByText('Answer 0'));
     await act(async () => { fireEvent.click(screen.getByTestId('ask-user-followup-submit')); });
     expect(list).toHaveBeenCalledWith('s1', { verify: true });
+  });
+
+  it('keeps the bar and the chosen answer when the check before sending fails, and sends on retry', async () => {
+    mount();
+    await screen.findByText('Question 0?');
+    const list = vi.mocked(window.electronAPI.agentIsland.listRestoredQuestionCards!);
+    list.mockRejectedValueOnce(new Error('database busy'));
+    toasts.info.mockClear();
+    fireEvent.click(screen.getByText('Answer 0'));
+    await act(async () => { fireEvent.click(screen.getByTestId('ask-user-followup-submit')); });
+    expect(store.followUp).not.toHaveBeenCalled();
+    expect(toasts.warning).toHaveBeenCalledWith(i18n.t('chat.askUserQuestion.restoredVerifyFailed'));
+    expect(toasts.info).not.toHaveBeenCalledWith(i18n.t('chat.askUserQuestion.restoredStale'));
+    expect(screen.getByTestId('restored-questions-bar')).toBeTruthy();
+    expect(screen.getByText('Question 0?')).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByTestId('ask-user-followup-submit')); });
+    expect(store.followUp).toHaveBeenCalledWith('s1', expect.objectContaining({ requestId: 'q0' }));
   });
 
   it('keeps a card it could not read in the bar, says so and can retry', async () => {

@@ -20586,6 +20586,7 @@
       "restoredTitle": "Questions d’avant le redémarrage · {{count}}",
       "restoredAskedAt": "Posée {{time}}",
       "restoredStale": "Cette question a déjà été traitée ou n’est plus disponible",
+      "restoredVerifyFailed": "Impossible de vérifier cette question pour le moment. Réessayez.",
       "restoredDismiss": "Ne plus rappeler",
       "restoredDismissHint": "Aucun message n’est envoyé à la tâche ; les cartes restent dans l’historique",
       "restoredFollowUpDisclaimer": "Question d’avant le redémarrage. La tâche vérifiera si ta réponse s’applique encore.",

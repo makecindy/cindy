@@ -4,7 +4,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react'
 import { Button } from '@/components/ui/button';
 import { Tooltip } from '@/components/ui/tooltip';
 import { makerChatStore, type AskUserQuestionItem } from '@/lib/makerChatStore';
-import { useRestoredQuestionCards, type RestoredQuestionCard } from '@/lib/restoredQuestionCards';
+import { useRestoredQuestionCards, verifyRestoredQuestionIds, type RestoredQuestionCard } from '@/lib/restoredQuestionCards';
 import { toast } from '@/lib/toast';
 import { AskUserQuestionBubble } from './AskUserQuestionBubble';
 
@@ -23,12 +23,20 @@ export function RestoredQuestionsBar({ sessionId, liveQuestionActive }: { sessio
   const step = (delta: number) => setSelected(restored.cards[(index + delta + total) % total]!.clientId);
 
   const submit = async (card: RestoredQuestionCard, questions: AskUserQuestionItem[], answers: Record<string, string>) => {
-    const latest = await refresh(true);
-    if (!latest?.cards.some((item) => item.clientId === card.clientId)) {
-      toast.info(t('chat.askUserQuestion.restoredStale'));
+    let live: string[];
+    try {
+      live = await verifyRestoredQuestionIds(sessionId);
+    } catch {
+      toast.warning(t('chat.askUserQuestion.restoredVerifyFailed'));
       return false;
     }
-    const next = latest.cards[latest.cards.findIndex((item) => item.clientId === card.clientId) + 1];
+    if (!live.includes(card.clientId)) {
+      toast.info(t('chat.askUserQuestion.restoredStale'));
+      void refresh();
+      return false;
+    }
+    const next = restored.cards.slice(restored.cards.findIndex((item) => item.clientId === card.clientId) + 1)
+      .find((item) => live.includes(item.clientId));
     const accepted = await makerChatStore.followUpExpiredAskUser(sessionId, { requestId: card.requestId, questions, answers });
     if (accepted && next) setSelected(next.clientId);
     return accepted;

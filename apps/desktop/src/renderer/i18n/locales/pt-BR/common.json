@@ -20586,6 +20586,7 @@
       "restoredTitle": "Perguntas de antes de reiniciar · {{count}}",
       "restoredAskedAt": "Perguntado {{time}}",
       "restoredStale": "Esta pergunta já foi tratada ou não está mais disponível",
+      "restoredVerifyFailed": "Não foi possível verificar esta pergunta agora. Tente novamente.",
       "restoredDismiss": "Parar de lembrar",
       "restoredDismissHint": "Nenhuma mensagem é enviada à tarefa; os cartões continuam no histórico do chat",
       "restoredFollowUpDisclaimer": "Pergunta de antes de reiniciar. A tarefa vai verificar se sua resposta ainda vale.",

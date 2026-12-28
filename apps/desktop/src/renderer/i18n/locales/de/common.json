@@ -20366,6 +20366,7 @@
       "restoredTitle": "Fragen vor dem Neustart · {{count}}",
       "restoredAskedAt": "Gefragt {{time}}",
       "restoredStale": "Diese Frage wurde bereits bearbeitet oder ist nicht mehr verfügbar",
+      "restoredVerifyFailed": "Diese Frage konnte gerade nicht geprüft werden. Bitte erneut versuchen.",
       "restoredDismiss": "Nicht mehr erinnern",
       "restoredDismissHint": "Es wird keine Nachricht an die Aufgabe gesendet; die Karten bleiben im Chatverlauf",
       "restoredFollowUpDisclaimer": "Vor dem Neustart gefragt. Die Aufgabe prüft, ob deine Antwort noch passt.",

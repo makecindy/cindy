@@ -20401,6 +20401,7 @@
       "restoredTitle": "Questions from before restart · {{count}}",
       "restoredAskedAt": "Asked {{time}}",
       "restoredStale": "This question was already handled or is no longer available",
+      "restoredVerifyFailed": "Couldn't check this question right now. Try again.",
       "restoredDismiss": "Stop reminding",
       "restoredDismissHint": "No message is sent to the session; the cards stay in the chat history",
       "restoredFollowUpDisclaimer": "Asked before the restart. The session will check whether your answer still applies.",

@@ -20266,6 +20266,7 @@
       "restoredTitle": "重启前的问题 · {{count}}",
       "restoredAskedAt": "提问于 {{time}}",
       "restoredStale": "这个问题已处理或已失效",
+      "restoredVerifyFailed": "暂时没核对成功，请重试",
       "restoredDismiss": "不再提醒",
       "restoredDismissHint": "不会给任务发消息，卡片仍在对话记录里",
       "restoredFollowUpDisclaimer": "重启前的问题，提交后由任务判断是否还适用。",
