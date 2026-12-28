@@ -308,3 +308,20 @@ it('delivers the paid result at the token limit but blocks another dispatch and 
   access.allows.mockReturnValueOnce(false);
   await expect(host.handle('a', read)).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
 });
+
+it('counts unfinished generation but not retained text during maintenance drain', async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const host = setup(async () => {
+    await pending;
+    return { ok: true, text: 'retained' };
+  });
+  await host.handle('a', start);
+  expect(host.maintenanceActiveCount()).toBe(1);
+  finish();
+  expect(await host.handle('a', read)).toEqual({ text: 'retained', done: true });
+  expect(host.maintenanceActiveCount()).toBe(0);
+  expect(await host.handle('a', read)).toEqual({ text: 'retained', done: true });
+  await host.handle('a', release);
+  await expect(host.handle('a', read)).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+});

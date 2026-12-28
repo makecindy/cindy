@@ -184,7 +184,7 @@ export function createRemoteTextJobs(deps: RemoteAgentHostDeps) {
 
   return {
     handle, cancel, available: (controller: string) => Boolean(generator(controller)),
-    activeCount: () => jobs.size,
+    activeCount: () => [...jobs.values()].filter(job => !job.done).length,
     revalidate() {
       for (const [key, job] of jobs) if (!job.allowed()) release(key, job);
     },
