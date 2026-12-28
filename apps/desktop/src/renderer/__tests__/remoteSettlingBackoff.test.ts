@@ -48,7 +48,7 @@ function emitter<T>() {
   };
 }
 
-async function setup() {
+async function setup(firstEnqueue?: () => Promise<void>) {
   const sessionId = `settling-${serial++}`;
   const start = Date.now();
   const host = {
@@ -57,11 +57,13 @@ async function setup() {
     persisted: undefined as Message | undefined,
     dispatchClientId: undefined as string | null | undefined,
     readGate: undefined as Promise<void> | undefined,
+    enqueue: firstEnqueue,
   };
   let sequence = 0;
   const checks: number[] = [];
   const targets: unknown[][] = [];
   const sent: string[] = [];
+  let item!: Queued;
   const projection = () => ({
     sessionId, pendingQueue: [...host.queue], steeringQueueClientIds: [], queuePaused: false, queueExpanded: false,
     queueInteractionLocks: [], queueEditLocks: [], queueAbortPending: false, error: null, recovery: null,
@@ -82,8 +84,10 @@ async function setup() {
     }
     if (!host.reachable) throw new Error('[DEVICE_LINK_NOT_CONNECTED] offline');
     if (channel === 'maker:input:enqueue') {
-      sent.push((args[1] as Queued).clientId);
-      host.queue.push(args[1] as Queued);
+      item = args[1] as Queued;
+      sent.push(item.clientId);
+      await host.enqueue?.();
+      host.queue.push(item);
       return projection();
     }
     if (channel.startsWith('maker:input:')) return projection();
@@ -113,11 +117,10 @@ async function setup() {
   const sending = makerChatStore.sendMessage(sessionId, 'hello', 'm', 'medium' as never, 'default' as never, '/w');
   await vi.advanceTimersByTimeAsync(0);
   await sending;
-  const item = host.queue[0];
   const pushProjection = () => push.emit({ deviceId: DEVICE, channel: 'maker:input:projection', payload: projection() });
   const leaveQueue = () => { host.queue = []; pushProjection(); };
   return {
-    sessionId, host, status, presence, sent, item, pushProjection, leaveQueue,
+    sessionId, host, status, presence, sent, get item() { return item; }, pushProjection, leaveQueue,
     returnToQueue: () => { host.queue = [item]; pushProjection(); },
     persist: () => {
       host.persisted = { id: 'row', clientId: item.clientId, sessionId, role: 'user', content: 'hello', toolUseId: null,
@@ -130,6 +133,9 @@ async function setup() {
       const at = (Date.now() - start) / SECOND;
       return () => checks.slice(from).map((time) => time - at);
     },
+    retry: () => makerChatStore.retryRemotePendingMessage(sessionId, item.clientId),
+    queued: () => makerChatStore.getSnapshot(sessionId).pendingQueue
+      .map(({ clientId, remoteDelivery }) => ({ clientId, delivery: remoteDelivery?.state })),
     rows: () => makerChatStore.getSnapshot(sessionId).messages
       .map(({ clientId, isPendingPersist }) => ({ clientId, pending: isPendingPersist === true })),
   };
@@ -215,11 +221,57 @@ describe('delivery checks for an accepted remote message', () => {
     gate.resolve();
     t.host.readGate = undefined;
     await t.advance(60 * MINUTE);
-    expect(checksWhileQueued()).toEqual([]);
+    expect(checksWhileQueued()).toEqual([300, 600, 900, 1200, 1500, 1800, 2100, 2400, 2700, 3000, 3300, 3600]);
     const checksAfterLeaving = t.trackChecks();
     t.leaveQueue();
     await t.advance(20 * SECOND);
     expect(checksAfterLeaving()).toEqual([10, 20]);
+  });
+
+  it('confirms a message requeued during a check when its departure is never pushed', async () => {
+    const t = await setup();
+    const checks = t.trackChecks();
+    t.leaveQueue();
+    const gate = Promise.withResolvers<void>();
+    t.host.readGate = gate.promise;
+    await t.advance(10 * SECOND);
+    expect(checks()).toEqual([10]);
+    t.returnToQueue();
+    gate.resolve();
+    t.host.readGate = undefined;
+    t.host.queue = [];
+    t.persist();
+    await t.advance(10 * SECOND);
+    expect(checks()).toEqual([10, 20]);
+    expect(t.queued()).toEqual([]);
+    expect(t.rows()).toEqual([{ clientId: t.sent[0], pending: false }]);
+    expect(t.sent).toHaveLength(1);
+  });
+
+  it('confirms a retried message the Host accepted before the retry reported a failure', async () => {
+    const t = await setup(async () => { throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] input'); });
+    expect(t.queued()).toEqual([{ clientId: t.sent[0], delivery: expect.stringMatching(/^(failed|unconfirmed)$/) }]);
+    const retryReply = Promise.withResolvers<void>();
+    t.host.enqueue = () => retryReply.promise;
+    const retrying = t.retry();
+    await t.advance(0);
+    expect(t.sent).toEqual([t.sent[0], t.sent[0]]);
+    t.returnToQueue();
+    const checks = t.trackChecks();
+    t.leaveQueue();
+    retryReply.reject(new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline'));
+    await retrying;
+    const queuedAfterFailure = t.queued();
+    await t.advance(10 * SECOND);
+    t.persist();
+    await t.advance(10 * SECOND);
+    expect(checks()).toEqual([10, 20]);
+    expect(t.rows()).toEqual([{ clientId: t.sent[0], pending: false }]);
+    expect(t.queued()).toEqual([]);
+    await t.advance(60 * MINUTE);
+    expect(checks()).toEqual([10, 20]);
+    expect(t.sent).toHaveLength(2);
+    expect(queuedAfterFailure).toEqual([]);
   });
 
   it('keeps a prompt check that comes due while a slow one is still running', async () => {

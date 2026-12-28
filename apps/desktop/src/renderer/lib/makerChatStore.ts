@@ -1938,8 +1938,7 @@ async function reconcileRemoteOptimisticSettling(
     }
   } finally {
     const current = remoteOptimisticSendRecords(sessionId)?.get(clientId);
-    const requeued = sessions.get(sessionId)?.pendingQueue.some((item) => item.clientId === clientId);
-    if (!settled && current === record && record.accepted && !requeued) {
+    if (!settled && current === record && record.accepted) {
       scheduleRemoteOptimisticSettlingRetirement(sessionId, clientId);
     }
   }
@@ -5388,12 +5387,12 @@ function applyInputProjection(
   for (const queued of projectedQueue) {
     markRemoteOptimisticSendAccepted(projection.sessionId, queued.clientId, queued);
     cancelRemoteOptimisticSettlingRetirement(projection.sessionId, queued.clientId);
-    const requeued = optimisticRecords?.get(queued.clientId);
-    if (requeued) requeued.settlingAttempt = undefined;
   }
   if (optimisticRecords) {
     for (const record of optimisticRecords.values()) {
+      const wasQueued = record.currentlyQueued;
       record.currentlyQueued = projectedIds.has(record.queued.clientId);
+      if (wasQueued && !record.currentlyQueued) record.settlingAttempt = undefined;
       const id = record.queued.clientId;
       if (record.accepted && !record.currentlyQueued && snapshot?.dispatchClientId !== undefined
         && snapshot.dispatchClientId !== id && !projection.steeringQueueClientIds.includes(id)
@@ -12871,6 +12870,7 @@ async function dispatchRemoteOptimisticSend(
       }
       if (isDefinitelyUndeliveredRemoteMutationError(error)) {
         if (record.needsDeliveryProof) {
+          if (record.accepted) return { kind: 'accepted' };
           showRemoteQueueDelivery(sessionId, record, { state: 'unconfirmed' });
           if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
           return { kind: 'deferred' };
