@@ -3111,6 +3111,80 @@ test('a flushed inline image stays accepted when an unrelated attachment conflic
   assert.equal(f.current().attachments.some((file) => file.filename === 'b.png'), true);
 });
 
+test('a flushed inline image stays accepted when a successful save hits a quote mismatch', async () => {
+  let armRender = false;
+  let holdRender = false;
+  const renderHeld = Promise.withResolvers();
+  const heldRender = [];
+  let gateWrite = false;
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (armRender) {
+        armRender = false;
+        holdRender = true;
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (!holdRender) return;
+      holdRender = false;
+      renderHeld.resolve();
+      await new Promise((resolve) => heldRender.push(resolve));
+    },
+    write: async (request) => {
+      if (request.send) return null;
+      if (gateWrite && request.attachments.some((a) => a.filename === 'b.png')) {
+        gateWrite = false;
+        writeStarted.resolve();
+        await releaseWrite.promise;
+        return {
+          ok: true,
+          data: {
+            readBack: {
+              ...f.current(),
+              fingerprint: 'quote-mismatch-saved',
+              headers: { ...f.current().headers, 'in-reply-to': 'other-parent' },
+              editor: { ...f.current().editor, bodyHtml: request.fields.bodyHtml, quote: '', quoteHtml: '' },
+              attachments: [{ key: 'new', filename: 'b.png', bytes: 6, contentId: 'cid-b' }],
+            },
+          },
+        };
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', {
+    ...f.cardValues(),
+    quote: 'Quoted text',
+    quoteHtml: '<p>Quoted text</p>',
+  });
+  armRender = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-quote-mismatch',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'b.png', bytes: 6, contentId: 'cid-b' },
+  });
+  await renderHeld.promise;
+  gateWrite = true;
+  const flushing = f.tool('get');
+  await writeStarted.promise;
+  releaseWrite.resolve();
+  await flushing;
+  heldRender.shift()();
+  await pending;
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-quote-mismatch')?.status, 'accepted');
+  assert.equal(f.cardValues().bodyHtml.includes('cid-b'), true);
+});
+
 test('a rejected attachment is removed from a newer edit and does not duplicate on retry', async () => {
   const renderHeld = Promise.withResolvers();
   const held = [];

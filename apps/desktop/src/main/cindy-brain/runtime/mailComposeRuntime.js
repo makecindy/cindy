@@ -976,13 +976,13 @@ var cindyMail = (function () {
             }
           }
           const lostQuote = hasQuote(fields) && (!sameParent || (fields.quote && !observed.quote) || (fields.quoteHtml && !observed.quoteHtml));
+          for (const file of additions) edit.savedAttachments?.add(file);
           if (attachmentConflict || lostQuote || (clearingQuote && hasQuote(observed))) {
             record.fingerprint = edit.readBack.fingerprint;
             record.locator = edit.readBack.locator;
             record.state = 'draft';
             await mailRecords(records => { records[key] = record; }, key);
             if (attachmentConflict) {
-              for (const file of additions) edit.savedAttachments?.add(file);
               edit.additions = (edit.additions || []).filter(a => !additions.includes(a));
               edit.conflictBase = fields;
               const err = await conflictError(['attachmentItems']);
@@ -993,7 +993,6 @@ var cindyMail = (function () {
             if (!quoteRepaired && sameParent && !edit.readBack.editor.quoteInBody && comparable('body', fields.body) === comparable('body', observed.body) &&
                 (!adapter.richText || comparable('bodyHtml', fields.bodyHtml) === comparable('bodyHtml', observed.bodyHtml))) {
               quoteRepaired = true;
-              for (const file of additions) edit.savedAttachments?.add(file);
               edit.additions = (edit.additions || []).filter(a => !additions.includes(a));
               if (adapter.richText && edit.fields.attachmentItems === fields.attachmentItems) edit.fields.attachmentItems = observed.attachmentItems;
               continue;
@@ -1008,7 +1007,6 @@ var cindyMail = (function () {
             await showMailDraft({ callId: record.callId, sourceCallId }, selected, edit.readBack, err.message, key, observed, true, false, undefined, () => canPublishActive() && edit.error === err);
             return err;
           }
-          for (const file of additions) edit.savedAttachments?.add(file);
           if (adapter.richText) {
             edit.additions = (edit.additions || []).filter(a => !additions.includes(a));
             if (edit.fields.attachmentItems === fields.attachmentItems) edit.fields.attachmentItems = observed.attachmentItems;
