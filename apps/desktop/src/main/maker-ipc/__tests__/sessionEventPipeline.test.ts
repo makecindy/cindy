@@ -5658,10 +5658,14 @@ describe('Bot adapters in the shared event pipeline', () => {
     expect(h.deps.broadcastToAllWindows).toHaveBeenLastCalledWith('maker:event', expect.objectContaining({
       event: expect.objectContaining({ agentMeta: expect.objectContaining({ botPrivateReply: true, botGroupLane: true }) }),
     }));
-    h.emit(event('done', { result: '我来补充' }));
+    const ids = ['bot-group:g1:turn:bot-a', 'human'];
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue(ids);
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('human');
+    h.emit(event('done', { result: '我来补充' }, { sessionTurnGeneration: 7 }));
     await microtasks();
+    expect(h.deps.agentInputCoordinatorHolder.getActiveInputClientIds).toHaveBeenCalledExactlyOnceWith('task', 7);
     expect(settleLaneTurn).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'task', activeInputClientId: 'bot-group:g1:turn:bot-a', outcome: 'done', resultText: '我来补充',
+      sessionId: 'task', activeInputClientId: 'human', activeInputClientIds: ids, outcome: 'done', resultText: '我来补充',
     }));
     await h.dispose();
   });
@@ -5688,12 +5692,14 @@ describe('Bot adapters in the shared event pipeline', () => {
     (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
     const clientId = 'bot-group:g1:turn:bot-a';
     h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue(clientId);
+    const activeInputClientIds = ['group-task:other:1', clientId];
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue(activeInputClientIds);
     h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(pending);
     h.emit(event('error', {
       isTerminal: true, willRetry: false, reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.',
     }));
     await microtasks();
-    const terminal = expect.objectContaining({ activeInputClientId: clientId, outcome: 'error', failureCode: 'QUOTA_EXCEEDED' });
+    const terminal = expect.objectContaining({ activeInputClientId: clientId, activeInputClientIds, outcome: 'error', failureCode: 'QUOTA_EXCEEDED' });
     if (pending) {
       expect(h.deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal).toHaveBeenCalledWith('task', terminal);
       expect(settleLaneTurn).not.toHaveBeenCalled();

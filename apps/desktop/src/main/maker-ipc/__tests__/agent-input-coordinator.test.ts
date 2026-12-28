@@ -18238,6 +18238,7 @@ describe('AgentInputCoordinator steer transaction', () => {
       }
     ).getState(sid);
     expect(currentState.activeTurn?.item?.clientId).toBe('new-turn');
+    expect(h.coordinator.getActiveInputClientId(sid)).toBe('reused-steer');
     expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
     expect(latestProjection(h.projections).steeringQueueClientIds).toEqual(['reused-steer']);
 

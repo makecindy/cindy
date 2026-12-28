@@ -186,6 +186,7 @@ export function finishSessionTerminalEvent(
     isRemoteAuthRetry,
     isGatewayProxyTokenRecovery,
     groupLaneInputClientId,
+    groupLaneInputClientIds,
   } = prepared;
   const { persistId, workerTerminalCapture, providerGroupHoldId } = delivery;
   const childTaskFailureKind =
@@ -275,6 +276,7 @@ export function finishSessionTerminalEvent(
     const groupTerminal: BotGroupLaneTerminal | null = deps.botGroupChatServiceHolder ? {
       sessionId: session.id,
       activeInputClientId: groupLaneInputClientId,
+      activeInputClientIds: groupLaneInputClientIds,
       outcome: workerTerminalStatus,
       resultText: workerTerminalFinalText,
       resultMessageClientId: turnAssistantPersistId,
@@ -395,9 +397,10 @@ export function finishSessionTerminalEvent(
             capture: workerTerminalCapture,
           },
         );
-        if (groupLaneInputClientId) {
+        if (groupLaneInputClientId || groupLaneInputClientIds?.length) {
           deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal(session.id, {
             sessionId: session.id, activeInputClientId: groupLaneInputClientId,
+            activeInputClientIds: groupLaneInputClientIds,
             outcome: 'error', resultText: '', failureCode: botGroupRuntimeFailureCode(event.data),
             failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),
             readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(event.data),

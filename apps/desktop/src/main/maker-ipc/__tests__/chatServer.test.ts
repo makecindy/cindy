@@ -3639,7 +3639,7 @@ describe('Chat Server result delivery and refresh', () => {
     expect(buildMessageSourceNote(messageSourceSenderFromMeta({ origin: input.origin })))
       .toContain(`在群聊「Room」(group_id: ${roomId})的话题里发送`);
     expect(await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: 'owner-typed', resultText: 'Owner turn' })).toBe(false);
-    expect(await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: input.clientId, resultText: 'Docs updated' })).toBe(true);
+    expect(await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: 'steer', activeInputClientIds: [input.clientId, 'steer'], resultText: 'Docs updated' })).toBe(true);
     expect(deliveries()).toHaveLength(1);
     expect(deliveries()[0][2].content[0]).toEqual({ type: 'text', text: 'Docs updated' });
     expect(deps.abortLane).not.toHaveBeenCalled();
@@ -4923,7 +4923,7 @@ describe('Chat Server result delivery and refresh', () => {
     expect(await settleClosedBotGroupTurn(service, 'lane', inputId, true)).toBe(false);
     expect(await settleClosedBotGroupTurn(service, 'lane', 'bot-group:old-input', false)).toBe(false);
     expect(failures()).toHaveLength(0);
-    expect(await settleClosedBotGroupTurn(service, 'lane', inputId, false)).toBe(true);
+    expect(await settleClosedBotGroupTurn(service, 'lane', 'human', false, [inputId, 'human'])).toBe(true);
     expect(failures()).toHaveLength(1);
     expect(failures()[0][2]).toMatchObject({ action: 'fail', detail: 'cindy-runtime-error:RUNTIME_ERROR', epoch: execution.epoch });
     const heartbeats = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'heartbeat').length;

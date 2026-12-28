@@ -512,7 +512,7 @@ describe('botGroupChatService', () => {
     for (const call of [...harness.dispatches]) {
       await harness.service.settleLaneTurn({
         sessionId: call.sessionId,
-        activeInputClientId: call.clientId,
+        activeInputClientId: 'steer', activeInputClientIds: [call.clientId, 'steer'],
         outcome: 'done',
         resultText: replies[call.botId]!.shift()!,
       });

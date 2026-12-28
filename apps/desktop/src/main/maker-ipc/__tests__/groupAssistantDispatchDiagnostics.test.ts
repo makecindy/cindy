@@ -1,5 +1,7 @@
+import { AgentInputCoordinator } from '../agent-input-coordinator.js';
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { createHash } from 'node:crypto';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createChatExecutionCore, type ChatExecutionCorePorts, type Execution } from '../chatExecutionCore.js';
 import type { Member, Message, Room, Snapshot } from '../chatServerGroupCore.js';
 import type { ChatAssistantSessionRecord, ChatLiveTaskCardRecord, ChatPendingTaskCardRecord, ChatPrivateTaskReturnRecord } from '../chatServerWorkspaces.js';
@@ -36,7 +38,7 @@ function request(id: string, sourceMessageId: string, contextSeq: string, extra:
     access_revision: 1, ...extra };
 }
 
-function createHarness(options: { chatMode?: 'standard' | 'topic'; cards?: Record<string, ChatLiveTaskCardRecord> } = {}) {
+function createHarness(options: { isGroupInputLive?: (id: string, input: string) => boolean; chatMode?: 'standard' | 'topic'; cards?: Record<string, ChatLiveTaskCardRecord> } = {}) {
   const chatMode = options.chatMode ?? 'standard';
   const history: Message[] = [];
   let assistantSessions: Record<string, ChatAssistantSessionRecord> = {};
@@ -107,6 +109,7 @@ function createHarness(options: { chatMode?: 'standard' | 'topic'; cards?: Recor
     workRequest: requestApi,
     runtime: {
       dispatch,
+      isGroupInputLive: options.isGroupInputLive,
       abortLane: vi.fn(async () => {}),
       closeLanes: vi.fn(async () => {}),
       syncLanePermission: vi.fn(async () => {}),
@@ -195,6 +198,110 @@ function createHarness(options: { chatMode?: 'standard' | 'topic'; cards?: Recor
 }
 
 describe('group Cindy dispatch diagnostics', () => {
+  it.each(['none', 'success', 'failed', 'blocked', 'expired', 'unauthorized', 'consecutive', 'merged', 'error', 'new turn'])(
+    'group steering settles only accepted inputs once (%s)', async mode => {
+      let running = false;
+      let generation = 1;
+      const runtime = {};
+
+      const item = (clientId: string, text: string): AgentInputQueuedMessage => ({
+        clientId, text, persistedContent: text, model: 'm', effort: 'medium', permissionMode: 'default', workingDir: '/repo',
+        chatMessage: { clientId, role: 'user', content: text, isStreaming: false, createdAt: new Date().toISOString() },
+        createOpts: { agentKind: 'claude-code', workingDir: '/repo', model: 'm', effort: 'medium',
+          permissionMode: 'default', userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
+      });
+      const send = vi.fn(async () => {});
+      const coordinator = new AgentInputCoordinator({
+        isTurnRunning: () => running, getTurnGeneration: () => generation, getTurnSessionIdentity: () => runtime,
+        getAgentKind: () => 'claude-code', getSdkSessionId: async () => 'sdk', hasPendingInteraction: () => false,
+        sendToAgent: async (_id, _message, _opts, opts) => {
+          running = true;
+          opts.onVendorTurnReserved?.(generation);
+          opts.persistUserMessage?.onPersisting?.();
+          await opts.persistUserMessage?.onPersisted?.();
+          return { kind: 'session-dispatch', source: 'test', dispatched: true };
+        },
+        steerToAgent: send, abortSession: async () => {}, closeSessionForRebuild: async () => {},
+        createUserMessage: vi.fn(), touchUserSend: vi.fn(async () => {}), emitProjection: vi.fn(),
+        loadQueueSnapshot: async () => [], persistQueueSnapshot: vi.fn(),
+        screenUserMessage: async (_id, text) => mode === 'blocked' && text.includes('private')
+          ? { action: 'block', ghostId: 'test', ghostName: 'test', reason: 'blocked' } : { action: 'allow' },
+      });
+      vi.useFakeTimers();
+      const { core, history, executionUpdates } = createHarness({
+        isGroupInputLive: (id, input) => coordinator.isInputLive(id, input),
+      });
+      onTestFinished(() => {
+        core.dispose();
+        vi.useRealTimers();
+      });
+      history.push(message(MESSAGE_A, 1, 'summary'), message(MESSAGE_B, 2, 'more'));
+      core.acceptClaim(request('first', MESSAGE_A, '1'));
+      await vi.advanceTimersByTimeAsync(1);
+      const { sessionId, clientId: original } = core.runLocation('first')!;
+      let expectedId = original;
+      await coordinator.ensureQueueRestored(sessionId);
+      coordinator.enqueue(sessionId, item(original, 'summary'));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(coordinator.getActiveInputClientId(sessionId, generation)).toBe(original);
+      const steer = item('human', 'private');
+      if (mode === 'merged') {
+        core.acceptClaim(request('second', MESSAGE_B, '2'));
+        await vi.advanceTimersByTimeAsync(1);
+        const second = core.runLocation('second')!;
+        expect(second.sessionId).toBe(sessionId);
+        expectedId = second.clientId;
+        expect(await core.settleLaneTurn({
+          sessionId, activeInputClientId: second.clientId, activeInputClientIds: [],
+          outcome: 'done', resultText: 'Unaccepted turn',
+        })).toBe(false);
+        expect(await coordinator.steer(sessionId, item(second.clientId, 'more'))).toBe(true);
+      } else if (mode === 'consecutive') {
+        send.mockRejectedValueOnce(new Error('failed'));
+        expect(await coordinator.steer(sessionId, item('earlier', 'first'))).toBe(false);
+        expect(await coordinator.steer(sessionId, steer)).toBe(true);
+      } else if (mode === 'unauthorized') {
+        await expect(coordinator.steer(sessionId, steer, { beforeMutation: async () => { throw new Error('denied'); } }))
+          .rejects.toThrow('denied');
+      } else if (mode !== 'none') {
+        if (mode === 'failed') send.mockRejectedValueOnce(new Error('failed'));
+        if (mode === 'new turn') send.mockImplementationOnce(async () => { generation++; });
+        const accepted = await coordinator.steer(sessionId, steer, mode === 'expired'
+          ? { expectedTurnGeneration: 1, beforeMutation: async () => { generation++; } } : {});
+        if (mode === 'expired') generation = 1;
+        expect(accepted).toBe(!['failed', 'expired'].includes(mode));
+      }
+      const activeInputClientId = coordinator.getActiveInputClientId(sessionId, generation);
+      const activeInputClientIds = coordinator.getActiveInputClientIds(sessionId, generation);
+      const ended = { sessionId, activeInputClientId, activeInputClientIds,
+        outcome: mode === 'error' ? 'error' as const : 'done' as const, resultText: 'Final answer' };
+      expect(await core.settleLaneTurn({ ...ended, sessionId: 'other' })).toBe(false);
+      if (mode === 'new turn') {
+        expect(activeInputClientIds).not.toContain(original);
+        expect(await core.settleLaneTurn(ended)).toBe(false);
+        expect(executionUpdates.filter(u => u.body.action !== 'heartbeat')).toEqual([]);
+        return;
+      }
+      expect.soft(activeInputClientId).toBe(['success', 'consecutive', 'error'].includes(mode) ? 'human' : expectedId);
+      running = false;
+      coordinator.onTurnEvent(sessionId, ended.outcome);
+      const settled = await core.settleLaneTurn(ended);
+      if (mode === 'merged') expect(executionUpdates.filter(u => u.body.action === 'complete')).toHaveLength(2);
+      expect(await core.settleLaneTurn(ended)).toBe(false);
+      for (let beat = 0; beat < 4; beat++) {
+        await vi.advanceTimersByTimeAsync(15_000);
+        core.heartbeat();
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      const failures = executionUpdates.filter(u => u.body.action === 'fail');
+      expect(failures).toHaveLength(mode === 'error' ? 1 : 0);
+      if (mode === 'error') expect(failures[0]!.body.detail).toBe('cindy-runtime-error:RUNTIME_ERROR');
+      expect(settled).toBe(true);
+      const replies = executionUpdates.filter(u => u.body.action === 'complete');
+      expect(replies.map(u => u.executionId).sort()).toEqual(mode === 'error' ? [] : mode === 'merged' ? ['first', 'second'] : ['first']);
+      for (const reply of replies) expect(reply.body.content).toEqual(expect.arrayContaining([{ type: 'text', text: 'Final answer' }]));
+    });
+
   it('keeps same-group topic tasks reused and isolated while correlating redacted dispatch diagnostics', async () => {
     const harness = createHarness({ chatMode: 'topic' });
     const { history, dispatchAndWait, reply, diagnostics, warnings, executionUpdates } = harness;

@@ -1142,6 +1142,7 @@ interface SteerObservation {
   providerAccepted: AgentInputQueuedMessage | null;
   policyBlocked: boolean;
   releaseUnsent?: () => void;
+  restoreSteeringId?: () => void;
 }
 
 interface SteerOptions {
@@ -3197,6 +3198,8 @@ export class AgentInputCoordinator {
     } catch (error) {
       observation.releaseUnsent?.();
       throw error;
+    } finally {
+      if (!observation.providerAccepted) observation.restoreSteeringId?.();
     }
     if (observation.providerAccepted) {
       await this.notifySteerAccepted(sessionId, observation.providerAccepted);
@@ -3342,7 +3345,15 @@ export class AgentInputCoordinator {
     };
     const steerOwnerTurn = state.activeTurn;
     const priorSteeringClientId = steerOwnerTurn?.latestSteeringClientId;
-    if (steerOwnerTurn) steerOwnerTurn.latestSteeringClientId = item.clientId;
+    if (steerOwnerTurn) {
+      steerOwnerTurn.latestSteeringClientId = item.clientId;
+      observation.restoreSteeringId = () => {
+        if (this.states.get(sessionId)?.activeTurn !== steerOwnerTurn
+          || steerOwnerTurn.latestSteeringClientId !== item.clientId) return;
+        if (priorSteeringClientId === undefined) delete steerOwnerTurn.latestSteeringClientId;
+        else steerOwnerTurn.latestSteeringClientId = priorSteeringClientId;
+      };
+    }
     const steerContinuationOwnerClientId = state.activeTurn?.continuationOwnerClientId ?? null;
     const steerVendorTurnGeneration = this.deps.getTurnGeneration?.(sessionId) ?? null;
     const steerRuntime = this.deps.getTurnSessionIdentity?.(sessionId);
@@ -3379,11 +3390,6 @@ export class AgentInputCoordinator {
       });
       if (markerStillPresent) {
         this.clearDirectSteeringItem(latest, item.clientId);
-        if (steerOwnerTurn && latest.activeTurn === steerOwnerTurn
-          && steerOwnerTurn.latestSteeringClientId === item.clientId) {
-          if (priorSteeringClientId === undefined) delete steerOwnerTurn.latestSteeringClientId;
-          else steerOwnerTurn.latestSteeringClientId = priorSteeringClientId;
-        }
       }
       this.clearSteerAbortController(sessionId, item.clientId, steerAbort);
       finishSteerRequest(false);
@@ -3670,11 +3676,6 @@ export class AgentInputCoordinator {
         : undefined;
       if (queuedSteerRevocation && ownedQueuedRow && ownedQueuedRow.text === item.text) {
         if (markerStillPresent) this.clearDirectSteeringItem(latest, item.clientId);
-        if (latest.activeTurn && latest.activeTurn === steerOwnerTurn
-          && latest.activeTurn.latestSteeringClientId === item.clientId) {
-          if (priorSteeringClientId === undefined) delete latest.activeTurn.latestSteeringClientId;
-          else latest.activeTurn.latestSteeringClientId = priorSteeringClientId;
-        }
         latest.pendingQueue = latest.pendingQueue.filter((row) => row.clientId !== item.clientId);
         this.removePendingCompactWaitClientId(latest, item.clientId);
         latest.queueEditLocks.delete(item.clientId);

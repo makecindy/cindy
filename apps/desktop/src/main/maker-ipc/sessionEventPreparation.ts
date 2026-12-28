@@ -503,6 +503,7 @@ export function prepareSessionEvent(
     pluginTargetInputIds,
     activeInputId,
     groupLaneInputClientId,
+    groupLaneInputClientIds: terminalInputIds,
     broadcastEvent,
     eventAgentMeta,
     pendingContextSnapshot,
