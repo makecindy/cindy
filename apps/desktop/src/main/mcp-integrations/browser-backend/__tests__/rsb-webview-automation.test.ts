@@ -895,7 +895,7 @@ describe('RsbWebviewAutomation act', () => {
   });
 
   it('converts cursor coordinates using guestZoom / ownerZoom for host window zoom', async () => {
-    const harness = fakeHarness(async (method) => {
+    const harness = debuggerHarness(async (method) => {
       if (method === 'Page.getLayoutMetrics') {
         return { cssVisualViewport: { clientWidth: 800, clientHeight: 600 } };
       }
