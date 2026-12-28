@@ -729,7 +729,8 @@
         },
         "estimateNote": "Les montants sont estimés à partir des prix unitaires locaux et ne reflètent pas la facture réelle du fournisseur.",
         "moreAria": "Plus d'actions pour {{name}}",
-        "statusRunning_many": "Actif · {{count}} tâches en cours d'exécution"
+        "statusRunning_many": "Actif · {{count}} tâches en cours d'exécution",
+        "statusPendingAcceptance": "En attente"
       },
       "removeConfirm": {
         "title": "Retirer le partage avec {{name}} ?",
@@ -959,7 +960,10 @@
       "rejectedTitle": "Demande de partage refusée",
       "rejectedBody": "{{name}} a refusé de partager {{provider}}",
       "reshareTitle": "Nouvelle demande d'utilisation",
-      "reshareBody": "{{name}} souhaite utiliser votre {{provider}} partagé via le groupe d'ordinateurs de {{owner}}"
+      "reshareBody": "{{name}} souhaite utiliser votre {{provider}} partagé via le groupe d'ordinateurs de {{owner}}",
+      "invitationTitle": "{{name}} vous invite à utiliser {{provider}}",
+      "invitationMultipleTitle": "{{count}} fournisseurs distants attendent d’être activés",
+      "invitationBody": "Cliquez pour ouvrir Paramètres → Fournisseurs de modèles afin d’activer"
     },
     "runLimits": {
       "title": "Limites de tâches à distance",
@@ -1016,6 +1020,56 @@
       "updated": "Mis à jour {{time}}",
       "usageTitle": "Détail de la consommation",
       "allowUsageDescription": "Lorsque cette option est activée, toutes les personnes qui utilisent ce fournisseur partagé peuvent voir les noms d'affichage et l'historique détaillé de consommation de la personne qui partage et de tous les autres utilisateurs."
+    },
+    "custody": {
+      "title": "Gestion via la console d’entreprise",
+      "rowTitle": "Gérer dans la console d’entreprise",
+      "disabledHint": "Une fois activée, vous seul pouvez gérer ce partage dans la console par défaut. Vous pouvez ajouter directement des membres de l’organisation ou inviter des collègues en tant que collaborateurs.",
+      "activeSummaryEmpty": "Aucun collaborateur ajouté · Synchronise uniquement la marge restante locale",
+      "activeSummaryOne": "Collaborateur : {{name}} · Synchronise uniquement la marge restante locale",
+      "activeSummaryMany": "Collaborateurs : {{name}} ({{count}} au total) · Synchronise uniquement la marge restante locale",
+      "remoteOnlyHint": "Activez ou désactivez la gestion sur « {{deviceName}} ».",
+      "openConsole": "Ouvrir la console d’entreprise",
+      "enableFailed": "Impossible d’activer la gestion. Réessayez.",
+      "disableFailed": "Impossible d’arrêter la gestion. Réessayez.",
+      "openConsoleFailed": "Impossible d’ouvrir la console d’entreprise. Réessayez.",
+      "stopConfirm": {
+        "title": "Arrêter la gestion en console d’entreprise pour « {{provider}} » ?",
+        "description": "Les collaborateurs perdront l’accès et l’instantané de disponibilité de la console sera effacé. Les membres déjà ajoutés seront conservés. Si cet ordinateur n’est plus utilisé, retirez d’abord les membres.",
+        "confirm": "Arrêter la gestion"
+      },
+      "legacyDisabledHint": "La gestion dans la console d’entreprise n’est pas disponible dans le mode de connexion actuel. Autorisez les connexions compatibles.",
+      "legacyDisabledActiveHint": "Les connexions compatibles sont désactivées dans le mode actuel ; l’ajout de membres et les nouveaux liens sont indisponibles. Arrêtez la gestion ou autorisez les connexions compatibles.",
+      "legacyDisabledError": "Ce mode de connexion bloque la gestion en console d’entreprise et les liens compatibles pour les fournisseurs gérés. Autorisez d’abord les connexions compatibles.",
+      "desktopDeviceRequired": "Activez la gestion depuis un ordinateur de bureau enregistré.",
+      "featureDisabled": "La gestion en console d’entreprise n’est pas activée pour cette organisation.",
+      "alreadyStopped": "La gestion en console d’entreprise est déjà arrêtée.",
+      "rateLimited": "Trop de requêtes. Réessayez plus tard.",
+      "permissionDenied": "Vous n’avez pas l’autorisation de modifier ce paramètre.",
+      "unavailable": "Le service de gestion est indisponible pour le moment. Réessayez.",
+      "loadFailed": "Impossible de charger l’état de la gestion en console d’entreprise.",
+      "retry": "Réessayer",
+      "existingMembersHint": "{{count}} utilisateurs existants restent inchangés et apparaissent ensemble dans votre liste d’administration."
+    },
+    "invitation": {
+      "title": "{{name}} vous invite à utiliser {{provider}}. L’activer ?",
+      "factAutoRoute": "Une fois activé, il apparaît dans la liste des modèles et peut être sélectionné automatiquement ; vous pouvez quitter à tout moment",
+      "factAutoRouteDetail": "Si vous passez pour l’instant, il reste désactivé jusqu’à son activation dans Paramètres → Fournisseurs de modèles.",
+      "ownerPausedHint": "Ce partage est en pause. Une fois activé, il sera disponible dès sa reprise.",
+      "decline": "Refuser",
+      "later": "Plus tard",
+      "enable": "Activer",
+      "pendingBadge": "En attente",
+      "detailHeading": "Pas encore activé",
+      "detailDescription": "Désactivé par défaut tant qu’il n’est pas activé — il n’apparaît pas dans la liste des modèles et n’est pas choisi automatiquement. Une fois activé, les tâches s’exécutent sur l’ordinateur de {{name}}, et les conversations ainsi que les fichiers lus par l’IA y transitent et y sont enregistrés.",
+      "donePausedTitle": "{{provider}} de {{name}} activé",
+      "donePausedDescription": "Ce partage est en pause. Il apparaîtra dans la liste des modèles dès sa reprise.",
+      "enabledToast": "{{provider}} de {{name}} activé",
+      "enabledPausedToast": "{{provider}} de {{name}} activé — disponible dès la reprise",
+      "declinedToast": "Invitation à {{provider}} de {{name}} refusée",
+      "toastMultiple": "{{count}} fournisseurs distants en attente d’activation",
+      "toastAction": "Voir",
+      "revokedToast": "Cette invitation n’est plus disponible."
     }
   },
   "providerGroup": {

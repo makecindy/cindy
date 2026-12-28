@@ -721,7 +721,8 @@
           "amount": "Perkiraan biaya"
         },
         "estimateNote": "Jumlah diperkirakan dari harga satuan lokal dan tidak mencerminkan tagihan penyedia yang sebenarnya.",
-        "moreAria": "Tindakan lain untuk {{name}}"
+        "moreAria": "Tindakan lain untuk {{name}}",
+        "statusPendingAcceptance": "Menunggu"
       },
       "removeConfirm": {
         "title": "Hapus berbagi dengan {{name}}?",
@@ -949,7 +950,10 @@
       "rejectedTitle": "Permintaan berbagi ditolak",
       "rejectedBody": "{{name}} menolak membagikan {{provider}}",
       "reshareTitle": "Permintaan penggunaan baru",
-      "reshareBody": "{{name}} ingin memakai {{provider}} yang kamu bagikan lewat grup penyedia milik {{owner}}"
+      "reshareBody": "{{name}} ingin memakai {{provider}} yang kamu bagikan lewat grup penyedia milik {{owner}}",
+      "invitationTitle": "{{name}} mengundang Anda menggunakan {{provider}}",
+      "invitationMultipleTitle": "{{count}} penyedia jarak jauh menunggu diaktifkan",
+      "invitationBody": "Klik untuk membuka Pengaturan → Penyedia Model untuk mengaktifkan"
     },
     "runLimits": {
       "title": "Batas tugas jarak jauh",
@@ -1006,6 +1010,56 @@
       "updated": "Diperbarui {{time}}",
       "usageTitle": "Detail penggunaan",
       "allowUsageDescription": "Saat aktif, semua pengguna dari berbagi ini bisa melihat nama panggilan dan rincian riwayat penggunaan pemilik serta semua pengguna lain."
+    },
+    "custody": {
+      "title": "Pengelolaan di Konsol Perusahaan",
+      "rowTitle": "Kelola di Konsol Perusahaan",
+      "disabledHint": "Saat diaktifkan, secara bawaan hanya Anda yang dapat mengelola berbagi ini di konsol. Anda dapat menambahkan anggota organisasi secara langsung atau mengundang rekan sebagai kolaborator.",
+      "activeSummaryEmpty": "Belum ada kolaborator · Hanya menyinkronkan sisa jatah lokal",
+      "activeSummaryOne": "Kolaborator: {{name}} · Hanya menyinkronkan sisa jatah lokal",
+      "activeSummaryMany": "Kolaborator: {{name}} (total {{count}}) · Hanya menyinkronkan sisa jatah lokal",
+      "remoteOnlyHint": "Aktifkan atau nonaktifkan pengelolaan di “{{deviceName}}”.",
+      "openConsole": "Buka Konsol Perusahaan",
+      "enableFailed": "Gagal mengaktifkan pengelolaan. Coba lagi.",
+      "disableFailed": "Gagal menghentikan pengelolaan. Coba lagi.",
+      "openConsoleFailed": "Tidak dapat membuka Konsol Perusahaan. Coba lagi.",
+      "stopConfirm": {
+        "title": "Hentikan pengelolaan konsol perusahaan untuk “{{provider}}”?",
+        "description": "Kolaborator tidak akan dapat mengelola lagi dan cuplikan jatah di konsol akan dihapus. Anggota yang sudah bergabung tetap dipertahankan. Hapus anggota terlebih dahulu jika komputer ini tidak lagi digunakan.",
+        "confirm": "Hentikan Pengelolaan"
+      },
+      "legacyDisabledHint": "Pengelolaan di Konsol Perusahaan tidak tersedia dalam mode koneksi saat ini. Izinkan koneksi kompatibel untuk mengaktifkannya.",
+      "legacyDisabledActiveHint": "Koneksi kompatibel nonaktif dalam mode koneksi saat ini, sehingga anggota baru dan tautan berbagi tidak tersedia. Hentikan pengelolaan atau izinkan koneksi kompatibel.",
+      "legacyDisabledError": "Mode koneksi ini memblokir pengelolaan Konsol Perusahaan dan tautan kompatibel untuk penyedia yang dikelola. Izinkan koneksi kompatibel terlebih dahulu.",
+      "desktopDeviceRequired": "Aktifkan pengelolaan dari komputer desktop yang terdaftar.",
+      "featureDisabled": "Pengelolaan Konsol Perusahaan belum diaktifkan untuk organisasi ini.",
+      "alreadyStopped": "Pengelolaan Konsol Perusahaan sudah dihentikan.",
+      "rateLimited": "Terlalu banyak permintaan. Coba lagi nanti.",
+      "permissionDenied": "Anda tidak memiliki izin untuk mengubah pengaturan ini.",
+      "unavailable": "Layanan pengelolaan sedang tidak tersedia. Coba lagi.",
+      "loadFailed": "Tidak dapat memuat status pengelolaan Konsol Perusahaan.",
+      "retry": "Coba lagi",
+      "existingMembersHint": "{{count}} pengguna yang ada tetap tidak terpengaruh dan tampil bersama di daftar admin Anda."
+    },
+    "invitation": {
+      "title": "{{name}} mengundang Anda menggunakan {{provider}}. Aktifkan?",
+      "factAutoRoute": "Setelah diaktifkan, penyedia muncul di daftar model dan dapat dipilih otomatis; Anda bisa keluar kapan saja",
+      "factAutoRouteDetail": "Jika dilewati sekarang, statusnya tetap nonaktif hingga Anda mengaktifkannya di Pengaturan → Penyedia Model.",
+      "ownerPausedHint": "Berbagi ini sedang dijeda. Setelah diaktifkan, akses tersedia segera setelah dilanjutkan.",
+      "decline": "Tolak",
+      "later": "Nanti saja",
+      "enable": "Aktifkan",
+      "pendingBadge": "Menunggu",
+      "detailHeading": "Belum diaktifkan",
+      "detailDescription": "Nonaktif secara bawaan sebelum diaktifkan — tidak muncul di daftar model dan tidak dipilih otomatis. Setelah diaktifkan, tugas berjalan di komputer {{name}}, dan percakapan serta file yang dibaca AI melewati dan disimpan di sana.",
+      "donePausedTitle": "{{provider}} milik {{name}} diaktifkan",
+      "donePausedDescription": "Berbagi ini sedang dijeda. Akan muncul di daftar model setelah dilanjutkan.",
+      "enabledToast": "{{provider}} milik {{name}} diaktifkan",
+      "enabledPausedToast": "{{provider}} milik {{name}} diaktifkan — tersedia setelah dilanjutkan",
+      "declinedToast": "Undangan {{provider}} dari {{name}} ditolak",
+      "toastMultiple": "{{count}} penyedia jarak jauh menunggu untuk diaktifkan",
+      "toastAction": "Tinjau",
+      "revokedToast": "Undangan ini tidak lagi tersedia."
     }
   },
   "providerGroup": {

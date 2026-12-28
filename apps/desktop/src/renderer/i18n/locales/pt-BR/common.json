@@ -729,7 +729,8 @@
         },
         "estimateNote": "Os valores são estimados com base nos preços unitários locais e não refletem a cobrança real do provedor.",
         "moreAria": "Mais ações para {{name}}",
-        "statusRunning_many": "Ativo · {{count}} tarefas em execução"
+        "statusRunning_many": "Ativo · {{count}} tarefas em execução",
+        "statusPendingAcceptance": "Pendente"
       },
       "removeConfirm": {
         "title": "Remover compartilhamento com {{name}}?",
@@ -959,7 +960,10 @@
       "rejectedTitle": "Solicitação de compartilhamento recusada",
       "rejectedBody": "{{name}} recusou compartilhar {{provider}}",
       "reshareTitle": "Nova solicitação de uso",
-      "reshareBody": "{{name}} quer usar seu {{provider}} compartilhado pelo grupo de computadores de {{owner}}"
+      "reshareBody": "{{name}} quer usar seu {{provider}} compartilhado pelo grupo de computadores de {{owner}}",
+      "invitationTitle": "{{name}} convidou você para usar {{provider}}",
+      "invitationMultipleTitle": "{{count}} provedores remotos aguardando ativação",
+      "invitationBody": "Clique para abrir Configurações → Provedores de modelo e ativar"
     },
     "runLimits": {
       "title": "Limites de tarefas remotas",
@@ -1016,6 +1020,56 @@
       "updated": "Atualizada {{time}}",
       "usageTitle": "Detalhes de uso",
       "allowUsageDescription": "Quando ativado, todos que usam este provedor compartilhado podem ver os nomes de exibição e o histórico detalhado de uso de quem compartilhou e de todos os outros usuários."
+    },
+    "custody": {
+      "title": "Gerenciamento no Console Empresarial",
+      "rowTitle": "Gerenciar no Console Empresarial",
+      "disabledHint": "Ao ativar, somente você pode gerenciar este compartilhamento no console por padrão. Você pode adicionar membros da organização diretamente ou convidar outros membros como colaboradores.",
+      "activeSummaryEmpty": "Nenhum colaborador adicionado · Sincroniza apenas o limite restante local",
+      "activeSummaryOne": "Colaborador: {{name}} · Sincroniza apenas o limite restante local",
+      "activeSummaryMany": "Colaboradores: {{name}} ({{count}} no total) · Sincroniza apenas o limite restante local",
+      "remoteOnlyHint": "Ative ou desative o gerenciamento em “{{deviceName}}”.",
+      "openConsole": "Abrir Console Empresarial",
+      "enableFailed": "Não foi possível ativar o gerenciamento. Tente novamente.",
+      "disableFailed": "Não foi possível interromper o gerenciamento. Tente novamente.",
+      "openConsoleFailed": "Não foi possível abrir o Console Empresarial. Tente novamente.",
+      "stopConfirm": {
+        "title": "Interromper o gerenciamento no console empresarial para “{{provider}}”?",
+        "description": "Os colaboradores perderão o acesso e o instantâneo de limite do console será apagado. Os membros já adicionados permanecerão. Remova os membros antes se este computador não estiver mais em uso.",
+        "confirm": "Interromper gerenciamento"
+      },
+      "legacyDisabledHint": "O gerenciamento no Console Empresarial não está disponível no modo de conexão atual. Permita conexões compatíveis para ativá-lo.",
+      "legacyDisabledActiveHint": "Conexões compatíveis estão desativadas no modo atual, portanto novos membros e links de compartilhamento ficam indisponíveis. Interrompa o gerenciamento ou permita conexões compatíveis.",
+      "legacyDisabledError": "Este modo de conexão bloqueia o gerenciamento no Console Empresarial e links compatíveis para provedores hospedados. Permita conexões compatíveis primeiro.",
+      "desktopDeviceRequired": "Ative o gerenciamento em um computador desktop registrado.",
+      "featureDisabled": "O gerenciamento no Console Empresarial não está ativado para esta organização.",
+      "alreadyStopped": "O gerenciamento no Console Empresarial já está interrompido.",
+      "rateLimited": "Muitas solicitações. Tente novamente mais tarde.",
+      "permissionDenied": "Você não tem permissão para alterar esta configuração.",
+      "unavailable": "O serviço de gerenciamento está indisponível no momento. Tente novamente.",
+      "loadFailed": "Não foi possível carregar o status do gerenciamento no Console Empresarial.",
+      "retry": "Tentar novamente",
+      "existingMembersHint": "{{count}} usuários existentes não são afetados e aparecem juntos na sua lista do painel."
+    },
+    "invitation": {
+      "title": "{{name}} convidou você para usar {{provider}}. Ativar?",
+      "factAutoRoute": "Após ativar, aparece na lista de modelos e pode ser escolhido automaticamente; você pode sair quando quiser",
+      "factAutoRouteDetail": "Se pular agora, permanece desativado até você ativar em Configurações → Provedores de modelos.",
+      "ownerPausedHint": "Este compartilhamento está pausado. Após ativar, ficará disponível assim que for retomado.",
+      "decline": "Recusar",
+      "later": "Agora não",
+      "enable": "Ativar",
+      "pendingBadge": "Pendente",
+      "detailHeading": "Ainda não ativado",
+      "detailDescription": "Desativado por padrão até ser ativado — não aparece na lista de modelos nem é selecionado automaticamente. Após ativar, as tarefas rodam no computador de {{name}}, e as conversas e arquivos lidos pela IA passam e ficam salvos lá.",
+      "donePausedTitle": "{{provider}} de {{name}} ativado",
+      "donePausedDescription": "Este compartilhamento está pausado. Aparecerá na lista de modelos assim que for retomado.",
+      "enabledToast": "{{provider}} de {{name}} ativado",
+      "enabledPausedToast": "{{provider}} de {{name}} ativado — disponível quando for retomado",
+      "declinedToast": "Convite para {{provider}} de {{name}} recusado",
+      "toastMultiple": "{{count}} provedores remotos aguardando ativação",
+      "toastAction": "Ver",
+      "revokedToast": "Este convite não está mais disponível."
     }
   },
   "providerGroup": {

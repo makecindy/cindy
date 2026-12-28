@@ -719,7 +719,8 @@
           "amount": "推定金額"
         },
         "estimateNote": "金額はローカルの単価に基づく推定で、プロバイダーの実際の請求額ではありません。",
-        "moreAria": "{{name}} の他の操作"
+        "moreAria": "{{name}} の他の操作",
+        "statusPendingAcceptance": "有効化待ち"
       },
       "removeConfirm": {
         "title": "{{name}} との共有を削除しますか？",
@@ -945,7 +946,10 @@
       "rejectedTitle": "共有の申請は承認されませんでした",
       "rejectedBody": "{{name}} は {{provider}} の共有を承認しませんでした",
       "reshareTitle": "新しい利用リクエスト",
-      "reshareBody": "{{name}} が {{owner}} のコンピューターグループ経由で、あなたの共有した {{provider}} を使いたいと希望しています"
+      "reshareBody": "{{name}} が {{owner}} のコンピューターグループ経由で、あなたの共有した {{provider}} を使いたいと希望しています",
+      "invitationTitle": "{{name}} が {{provider}} の利用に招待しました",
+      "invitationMultipleTitle": "{{count}} 件のリモートプロバイダーが有効化待ちです",
+      "invitationBody": "クリックして「設定 → モデルプロバイダー」を開いて有効化"
     },
     "runLimits": {
       "title": "リモートタスク数",
@@ -1002,6 +1006,56 @@
       "updated": "更新：{{time}}",
       "usageTitle": "使用量の詳細",
       "allowUsageDescription": "オンにすると、この共有のすべての利用者が、共有元と他のすべての利用者の表示名および過去の使用量の詳細を閲覧できます。"
+    },
+    "custody": {
+      "title": "企業コンソール管理",
+      "rowTitle": "企業コンソールに委託管理",
+      "disabledHint": "有効にすると、既定ではあなたのみがコンソールで管理できます。組織メンバーを直接追加したり、同僚を共同管理者として招待できます。",
+      "activeSummaryEmpty": "共同管理者は未追加 · このコンピュータの残り利用枠のみ同期",
+      "activeSummaryOne": "共同管理者：{{name}} · このコンピュータの残り利用枠のみ同期",
+      "activeSummaryMany": "共同管理者：{{name}} ほか計 {{count}} 名 · このコンピュータの残り利用枠のみ同期",
+      "remoteOnlyHint": "「{{deviceName}}」上で委託管理のオン・オフを切り替えてください。",
+      "openConsole": "企業コンソールで管理",
+      "enableFailed": "委託管理を有効にできませんでした。しばらくしてから再試行してください。",
+      "disableFailed": "委託管理を停止できませんでした。しばらくしてから再試行してください。",
+      "openConsoleFailed": "企業コンソールを開けませんでした。しばらくしてから再試行してください。",
+      "stopConfirm": {
+        "title": "「{{provider}}」の企業コンソール委託管理を停止しますか？",
+        "description": "停止すると、共同管理者は管理できなくなり、コンソールの利用枠スナップショットも消去されます。参加済みメンバーは維持されます。このコンピュータを使用しない場合は先にメンバーを削除してください。",
+        "confirm": "委託管理を停止"
+      },
+      "legacyDisabledHint": "現在の接続モードでは企業コンソール委託管理を利用できません。互換接続を許可してください。",
+      "legacyDisabledActiveHint": "現在の接続モードでは互換接続が無効なため、メンバー追加や新規共有リンクを利用できません。委託管理を停止するか、互換接続を許可してください。",
+      "legacyDisabledError": "現在の接続モードでは企業コンソール委託管理および委託済みプロバイダーの互換リンクを利用できません。互換接続を許可してください。",
+      "desktopDeviceRequired": "登録済みのデスクトップコンピュータから委託管理を有効にしてください。",
+      "featureDisabled": "この組織では企業コンソール委託管理が有効になっていません。",
+      "alreadyStopped": "企業コンソール委託管理はすでに停止しています。",
+      "rateLimited": "リクエストが多すぎます。しばらくしてから再試行してください。",
+      "permissionDenied": "この委託管理設定を変更する権限がありません。",
+      "unavailable": "委託管理サービスは現在利用できません。しばらくしてから再試行してください。",
+      "loadFailed": "企業コンソール委託管理の状態を読み込めませんでした。",
+      "retry": "再試行",
+      "existingMembersHint": "既存の {{count}} 人の利用者には影響せず、管理画面の一覧にも一緒に表示されます。"
+    },
+    "invitation": {
+      "title": "{{name}} が {{provider}} の利用に招待しました。有効にしますか？",
+      "factAutoRoute": "有効にするとモデル一覧に表示され、自動選択される場合があります。いつでも退出できます",
+      "factAutoRouteDetail": "今は有効にしない場合は無効のまま保持され、「設定 → モデルプロバイダー」からいつでも有効にできます。",
+      "ownerPausedHint": "所有者が現在この共有を一時停止しています。有効化後、相手が再開すると利用できるようになります。",
+      "decline": "辞退",
+      "later": "今はしない",
+      "enable": "有効にする",
+      "pendingBadge": "有効化待ち",
+      "detailHeading": "まだ有効になっていません",
+      "detailDescription": "有効にするまでデフォルトで無効になっており、モデル一覧への表示や自動選択は行われません。有効にするとタスクは {{name}} のコンピューターで実行され、会話内容と AI が読み込んだファイルは相手のコンピューターを経由して保存されます。",
+      "donePausedTitle": "{{name}} の {{provider}} を有効にしました",
+      "donePausedDescription": "所有者が共有を一時停止しているため、再開後にモデル一覧から利用できます。",
+      "enabledToast": "{{name}} の {{provider}} を有効にしました",
+      "enabledPausedToast": "{{name}} の {{provider}} を有効にしました（再開後に利用可能）",
+      "declinedToast": "{{name}} の {{provider}} を辞退しました",
+      "toastMultiple": "有効化待ちのリモートプロバイダーが {{count}} 件あります",
+      "toastAction": "確認する",
+      "revokedToast": "この招待は現在利用できません。"
     }
   },
   "providerGroup": {

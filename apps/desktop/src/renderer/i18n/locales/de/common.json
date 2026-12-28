@@ -721,7 +721,8 @@
           "amount": "Geschätzte Kosten"
         },
         "estimateNote": "Die Beträge werden anhand lokaler Einheitspreise geschätzt und spiegeln nicht die tatsächliche Rechnung des Anbieters wider.",
-        "moreAria": "Weitere Aktionen für {{name}}"
+        "moreAria": "Weitere Aktionen für {{name}}",
+        "statusPendingAcceptance": "Ausstehend"
       },
       "removeConfirm": {
         "title": "Freigabe für {{name}} entfernen?",
@@ -949,7 +950,10 @@
       "rejectedTitle": "Freigabeanfrage abgelehnt",
       "rejectedBody": "{{name}} hat die Freigabe von {{provider}} abgelehnt",
       "reshareTitle": "Neue Nutzungsanfrage",
-      "reshareBody": "{{name}} möchte deinen freigegebenen Anbieter {{provider}} über die Computergruppe von {{owner}} nutzen"
+      "reshareBody": "{{name}} möchte deinen freigegebenen Anbieter {{provider}} über die Computergruppe von {{owner}} nutzen",
+      "invitationTitle": "{{name}} hat dich eingeladen, {{provider}} zu nutzen",
+      "invitationMultipleTitle": "{{count}} Remote-Anbieter warten auf Aktivierung",
+      "invitationBody": "Klicken, um Einstellungen → Modellanbieter zum Aktivieren zu öffnen"
     },
     "runLimits": {
       "title": "Limits für Remote-Aufgaben",
@@ -1006,6 +1010,56 @@
       "updated": "Aktualisiert {{time}}",
       "usageTitle": "Nutzungsdetails",
       "allowUsageDescription": "Wenn diese Option aktiviert ist, können alle, die diesen freigegebenen Anbieter nutzen, die Anzeigenamen der freigebenden Person und aller anderen Benutzer sowie deren detaillierten Nutzungsverlauf sehen."
+    },
+    "custody": {
+      "title": "Verwaltung über die Unternehmenskonsole",
+      "rowTitle": "In der Unternehmenskonsole verwalten",
+      "disabledHint": "Standardmäßig kannst nach dem Aktivieren nur du diese Freigabe in der Konsole verwalten. Du kannst Organisationsmitglieder direkt hinzufügen oder Kolleginnen und Kollegen als Mitverwaltende einladen.",
+      "activeSummaryEmpty": "Keine Mitverwaltenden hinzugefügt · Synchronisiert nur das lokal verbleibende Kontingent",
+      "activeSummaryOne": "Mitverwaltend: {{name}} · Synchronisiert nur das lokal verbleibende Kontingent",
+      "activeSummaryMany": "Mitverwaltende: {{name}} ({{count}} insgesamt) · Synchronisiert nur das lokal verbleibende Kontingent",
+      "remoteOnlyHint": "Aktiviere oder deaktiviere die Konsolenverwaltung auf „{{deviceName}}“.",
+      "openConsole": "Unternehmenskonsole öffnen",
+      "enableFailed": "Konsolenverwaltung konnte nicht aktiviert werden. Erneut versuchen.",
+      "disableFailed": "Konsolenverwaltung konnte nicht beendet werden. Erneut versuchen.",
+      "openConsoleFailed": "Unternehmenskonsole konnte nicht geöffnet werden. Erneut versuchen.",
+      "stopConfirm": {
+        "title": "Konsolenverwaltung für „{{provider}}“ beenden?",
+        "description": "Mitverwaltende verlieren den Zugriff und der Kontingent-Schnappschuss in der Konsole wird gelöscht. Bestehende Mitglieder bleiben erhalten. Entferne Mitglieder zuerst, falls dieser Computer nicht mehr verwendet wird.",
+        "confirm": "Verwaltung beenden"
+      },
+      "legacyDisabledHint": "Die Verwaltung über die Unternehmenskonsole ist im aktuellen Verbindungsmodus nicht verfügbar. Erlaube kompatible Verbindungen.",
+      "legacyDisabledActiveHint": "Kompatible Verbindungen sind im aktuellen Verbindungsmodus deaktiviert, daher sind neue Mitglieder und Freigabelinks nicht verfügbar. Beende die Verwaltung oder erlaube kompatible Verbindungen.",
+      "legacyDisabledError": "Dieser Verbindungsmodus blockiert die Verwaltung über die Unternehmenskonsole und kompatible Links für gehostete Anbieter. Erlaube zuerst kompatible Verbindungen.",
+      "desktopDeviceRequired": "Aktiviere die Konsolenverwaltung auf einem registrierten Desktop-Computer.",
+      "featureDisabled": "Die Verwaltung über die Unternehmenskonsole ist für diese Organisation nicht aktiviert.",
+      "alreadyStopped": "Die Verwaltung über die Unternehmenskonsole ist bereits beendet.",
+      "rateLimited": "Zu viele Anfragen. Später erneut versuchen.",
+      "permissionDenied": "Keine Berechtigung zum Ändern dieser Einstellung.",
+      "unavailable": "Der Verwaltungsdienst ist derzeit nicht verfügbar. Erneut versuchen.",
+      "loadFailed": "Status der Konsolenverwaltung konnte nicht geladen werden.",
+      "retry": "Erneut versuchen",
+      "existingMembersHint": "{{count}} bestehende Nutzende bleiben unberührt und erscheinen zusammen in deiner Verwaltungsliste."
+    },
+    "invitation": {
+      "title": "{{name}} hat dich eingeladen, {{provider}} zu nutzen. Aktivieren?",
+      "factAutoRoute": "Nach dem Aktivieren erscheint der Anbieter in der Modellliste und kann automatisch gewählt werden; du kannst jederzeit austreten",
+      "factAutoRouteDetail": "Wenn du jetzt überspringst, bleibt er deaktiviert, bis du ihn unter Einstellungen → Modellanbieter aktivierst.",
+      "ownerPausedHint": "Die Freigabe wurde pausiert. Nach dem Aktivieren steht sie bereit, sobald sie fortgesetzt wird.",
+      "decline": "Ablehnen",
+      "later": "Nicht jetzt",
+      "enable": "Aktivieren",
+      "pendingBadge": "Ausstehend",
+      "detailHeading": "Noch nicht aktiviert",
+      "detailDescription": "Standardmäßig deaktiviert, bis du aktivierst — erscheint nicht in der Modellliste und wird nicht automatisch gewählt. Nach dem Aktivieren laufen Aufgaben auf dem Computer von {{name}}, und Unterhaltungen sowie von der KI gelesene Dateien werden dort verarbeitet und gespeichert.",
+      "donePausedTitle": "{{provider}} von {{name}} aktiviert",
+      "donePausedDescription": "Die Freigabe ist derzeit pausiert. Sobald sie fortgesetzt wird, erscheint sie in der Modellliste.",
+      "enabledToast": "{{provider}} von {{name}} aktiviert",
+      "enabledPausedToast": "{{provider}} von {{name}} aktiviert — verfügbar nach Fortsetzung",
+      "declinedToast": "{{provider}} von {{name}} abgelehnt",
+      "toastMultiple": "{{count}} Remote-Anbieter warten auf Aktivierung",
+      "toastAction": "Ansehen",
+      "revokedToast": "Diese Einladung ist nicht mehr verfügbar."
     }
   },
   "providerGroup": {

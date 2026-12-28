@@ -16,6 +16,7 @@ export interface ToastAction {
 }
 
 export interface ToastOptions {
+  id?: string;
   placement?: 'top-right';
   pauseOnHover?: boolean;
   title?: string;
@@ -60,6 +61,7 @@ const queue: ToastItem[] = [];
 const listeners = new Set<() => void>();
 
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
+const exitTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 const expireAtMs = new Map<string, number>();
 
@@ -144,6 +146,12 @@ function addItem(item: ToastItem) {
   notify();
 }
 
+function clearExitTimer(id: string) {
+  const handle = exitTimers.get(id);
+  if (handle) clearTimeout(handle);
+  exitTimers.delete(id);
+}
+
 function beginExit(id: string) {
   const idx = activeItems.findIndex((t) => t.id === id);
   if (idx === -1) {
@@ -167,12 +175,18 @@ function beginExit(id: string) {
   ];
   notify();
 
-  setTimeout(() => {
-    finalizeRemove(id);
-  }, EXIT_ANIMATION_MS);
+  clearExitTimer(id);
+  exitTimers.set(
+    id,
+    setTimeout(() => {
+      exitTimers.delete(id);
+      finalizeRemove(id);
+    }, EXIT_ANIMATION_MS),
+  );
 }
 
 function finalizeRemove(id: string) {
+  clearExitTimer(id);
   const idx = activeItems.findIndex((t) => t.id === id);
   if (idx === -1) return;
   const removed = activeItems[idx];
@@ -224,14 +238,15 @@ function createItem(variant: ToastVariant, rawMessage: string, options?: ToastOp
       return duplicate.id;
     }
   }
-  const id = generateId();
+  const id = options?.id || generateId();
+  const duration =
+    options?.duration ??
+    (variant === 'error' || variant === 'warning' ? DEFAULT_ALERT_DURATION : DEFAULT_DURATION);
   const item: ToastItem = {
     id,
     variant,
     message,
-    duration:
-      options?.duration ??
-      (variant === 'error' || variant === 'warning' ? DEFAULT_ALERT_DURATION : DEFAULT_DURATION),
+    duration,
     ...(options?.source ? { source: options.source } : {}),
     ...(options?.action ? { action: options.action } : {}),
     celebrate: options?.celebrate,
@@ -245,6 +260,29 @@ function createItem(variant: ToastVariant, rawMessage: string, options?: ToastOp
     createdAt: Date.now(),
     exiting: false,
   };
+  if (options?.id) {
+    const activeIdx = activeItems.findIndex((existing) => existing.id === id);
+    if (activeIdx !== -1) {
+      const existing = activeItems[activeIdx];
+      clearExitTimer(id);
+      clearItemTimer(id);
+      if (existing.exiting) {
+        activeItems = [...activeItems.slice(0, activeIdx), item, ...activeItems.slice(activeIdx + 1)];
+        existing.onClose?.();
+      } else {
+        activeItems = [...activeItems.slice(0, activeIdx), item, ...activeItems.slice(activeIdx + 1)];
+      }
+      startTimer(id, duration);
+      notify();
+      return id;
+    }
+    const queueIdx = queue.findIndex((existing) => existing.id === id);
+    if (queueIdx !== -1) {
+      queue[queueIdx] = item;
+      notify();
+      return id;
+    }
+  }
   addItem(item);
   return id;
 }

@@ -729,7 +729,8 @@
         },
         "estimateNote": "Os montantes são estimados com base nos preços unitários locais e não refletem a fatura real do fornecedor.",
         "moreAria": "Mais ações para {{name}}",
-        "statusRunning_many": "Ativo · {{count}} tarefas em execução"
+        "statusRunning_many": "Ativo · {{count}} tarefas em execução",
+        "statusPendingAcceptance": "Pendente"
       },
       "removeConfirm": {
         "title": "Remover partilha com {{name}}?",
@@ -959,7 +960,10 @@
       "rejectedTitle": "Pedido de partilha recusado",
       "rejectedBody": "{{name}} recusou partilhar {{provider}}",
       "reshareTitle": "Novo pedido de utilização",
-      "reshareBody": "{{name}} quer utilizar o seu {{provider}} partilhado através do grupo de computadores de {{owner}}"
+      "reshareBody": "{{name}} quer utilizar o seu {{provider}} partilhado através do grupo de computadores de {{owner}}",
+      "invitationTitle": "{{name}} convidou-o a usar {{provider}}",
+      "invitationMultipleTitle": "{{count}} fornecedores remotos a aguardar ativação",
+      "invitationBody": "Clique para abrir Definições → Fornecedores de modelo para ativar"
     },
     "runLimits": {
       "title": "Limites de tarefas remotas",
@@ -1016,6 +1020,56 @@
       "updated": "Atualizado {{time}}",
       "usageTitle": "Detalhes de utilização",
       "allowUsageDescription": "Quando ativado, todos os que utilizam este fornecedor partilhado podem ver os nomes de apresentação e o histórico de utilização detalhado de quem o partilha e de todos os outros utilizadores."
+    },
+    "custody": {
+      "title": "Gestão na Consola Empresarial",
+      "rowTitle": "Gerir na Consola Empresarial",
+      "disabledHint": "Quando ativada, apenas pode gerir esta partilha na consola por predefinição. Pode adicionar membros da organização diretamente ou convidar outros membros como colaboradores.",
+      "activeSummaryEmpty": "Sem colaboradores adicionados · Sincroniza apenas o limite restante local",
+      "activeSummaryOne": "Colaborador: {{name}} · Sincroniza apenas o limite restante local",
+      "activeSummaryMany": "Colaboradores: {{name}} ({{count}} no total) · Sincroniza apenas o limite restante local",
+      "remoteOnlyHint": "Ative ou desative a gestão em «{{deviceName}}».",
+      "openConsole": "Abrir Consola Empresarial",
+      "enableFailed": "Não foi possível ativar a gestão. Tente novamente.",
+      "disableFailed": "Não foi possível terminar a gestão. Tente novamente.",
+      "openConsoleFailed": "Não foi possível abrir a Consola Empresarial. Tente novamente.",
+      "stopConfirm": {
+        "title": "Terminar a gestão na consola empresarial para «{{provider}}»?",
+        "description": "Os colaboradores deixarão de poder gerir e o registo de limite da consola será limpo. Os membros já adicionados mantêm-se. Remova primeiro os membros se este computador deixar de ser utilizado.",
+        "confirm": "Terminar gestão"
+      },
+      "legacyDisabledHint": "A gestão na Consola Empresarial não está disponível no modo de ligação atual. Permita ligações compatíveis para a ativar.",
+      "legacyDisabledActiveHint": "As ligações compatíveis estão desativadas no modo atual, pelo que novos membros e ligações de partilha não estão disponíveis. Termine a gestão ou permita ligações compatíveis.",
+      "legacyDisabledError": "Este modo de ligação bloqueia a gestão na Consola Empresarial e ligações compatíveis para fornecedores alojados. Permita primeiro ligações compatíveis.",
+      "desktopDeviceRequired": "Ative a gestão num computador de secretária registado.",
+      "featureDisabled": "A gestão na Consola Empresarial não está ativada para esta organização.",
+      "alreadyStopped": "A gestão na Consola Empresarial já foi terminada.",
+      "rateLimited": "Demasiados pedidos. Tente novamente mais tarde.",
+      "permissionDenied": "Não tem permissão para alterar esta definição.",
+      "unavailable": "O serviço de gestão está indisponível de momento. Tente novamente.",
+      "loadFailed": "Não foi possível carregar o estado da gestão na Consola Empresarial.",
+      "retry": "Tentar novamente",
+      "existingMembersHint": "{{count}} utilizadores existentes não são afetados e aparecem juntos na sua lista de gestão."
+    },
+    "invitation": {
+      "title": "{{name}} convidou-o a usar {{provider}}. Ativar?",
+      "factAutoRoute": "Após ativar, aparece na lista de modelos e pode ser escolhido automaticamente; pode sair a qualquer momento",
+      "factAutoRouteDetail": "Se ignorar agora, mantém-se desativado até ativar em Definições → Fornecedores de modelos.",
+      "ownerPausedHint": "Esta partilha está em pausa. Após ativar, ficará disponível assim que for retomada.",
+      "decline": "Recusar",
+      "later": "Agora não",
+      "enable": "Ativar",
+      "pendingBadge": "Pendente",
+      "detailHeading": "Ainda não ativado",
+      "detailDescription": "Desativado por predefinição até ser ativado — não aparece na lista de modelos nem é selecionado automaticamente. Após ativar, as tarefas correm no computador de {{name}}, e as conversas e ficheiros lidos pela IA passam e ficam guardados lá.",
+      "donePausedTitle": "{{provider}} de {{name}} ativado",
+      "donePausedDescription": "Esta partilha está em pausa. Aparecerá na lista de modelos assim que for retomada.",
+      "enabledToast": "{{provider}} de {{name}} ativado",
+      "enabledPausedToast": "{{provider}} de {{name}} ativado — disponível quando for retomada",
+      "declinedToast": "Convite para {{provider}} de {{name}} recusado",
+      "toastMultiple": "{{count}} fornecedores remotos a aguardar ativação",
+      "toastAction": "Ver",
+      "revokedToast": "Este convite já não está disponível."
     }
   },
   "providerGroup": {

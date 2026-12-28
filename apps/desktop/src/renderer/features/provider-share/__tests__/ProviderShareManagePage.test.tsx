@@ -1122,6 +1122,58 @@ describe('ProviderShareManagePage', () => {
     expect(screen.queryByTestId('provider-share-unused-link-row')).toBeNull();
     expect(screen.queryByText('providerShare.manage.unusedLinks.title')).toBeNull();
   });
+
+  it('shows pending badge and toggles pause or resume by ownerPaused for pendingAcceptance members', async () => {
+    const defaultCommand = command.getMockImplementation()!;
+    command.mockImplementation(async (cmd) => {
+      if (cmd.action === 'owned') {
+        const snapshot = owned();
+        snapshot.shares[0]!.members = [
+          {
+            ...snapshot.shares[0]!.members[0]!,
+            memberId: 'mem-pending',
+            displayName: 'PendingColleague',
+            status: 'paused',
+            pendingAcceptance: true,
+            ownerPaused: false,
+          },
+          {
+            ...snapshot.shares[0]!.members[0]!,
+            memberId: 'mem-pending-paused',
+            displayName: 'PausedPending',
+            status: 'paused',
+            pendingAcceptance: true,
+            ownerPaused: true,
+          },
+        ];
+        return snapshot;
+      }
+      if (cmd.action === 'set-member') return { ok: true };
+      return defaultCommand(cmd);
+    });
+
+    renderPage();
+    await waitFor(() => expect(screen.getAllByTestId('provider-share-member-pending')).toHaveLength(2));
+    const rows = screen.getAllByTestId('provider-usage-row');
+    const pendingRow = rows.find((row) => row.textContent?.includes('PendingColleague'))!;
+    const pausedPendingRow = rows.find((row) => row.textContent?.includes('PausedPending'))!;
+
+    expect(within(pendingRow).queryByRole('button', { name: 'providerShare.manage.members.resume' })).toBeNull();
+    expect(within(pendingRow).getByRole('button', { name: 'providerShare.manage.members.pause' })).toBeTruthy();
+    expect(within(pendingRow).getByRole('button', { name: 'providerShare.manage.members.remove' })).toBeTruthy();
+    fireEvent.click(within(pendingRow).getByRole('button', { name: 'providerShare.manage.members.pause' }));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith({ action: 'set-member', memberId: 'mem-pending', status: 'pause' }),
+    );
+
+    expect(within(pausedPendingRow).queryByRole('button', { name: 'providerShare.manage.members.pause' })).toBeNull();
+    expect(within(pausedPendingRow).getByRole('button', { name: 'providerShare.manage.members.resume' })).toBeTruthy();
+    expect(within(pausedPendingRow).getByRole('button', { name: 'providerShare.manage.members.remove' })).toBeTruthy();
+    fireEvent.click(within(pausedPendingRow).getByRole('button', { name: 'providerShare.manage.members.resume' }));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith({ action: 'set-member', memberId: 'mem-pending-paused', status: 'resume' }),
+    );
+  });
 });
 
 describe('share visibility switches', () => {

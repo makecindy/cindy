@@ -1,4 +1,5 @@
 import { deviceDisplayName } from '@/lib/deviceName';
+import { ProviderShareCustodySection } from './ProviderShareCustodySection';
 import { ProviderShareVisibilitySection } from './ProviderShareVisibilitySection';
 import { SubscriptionFastSetting } from './SubscriptionFastSetting';
 import { RemoteModelAccessSection, RemoteModelAccessDialog } from './RemoteModelAccessSection';
@@ -364,7 +365,13 @@ export function ProviderShareManagePage({
   const memberActions = useMemo<ProviderShareMemberActions>(() => ({
     busy: (id) => loadFailed || busy.has(id),
     canApproveReshare: providerClassificationReady,
-    onTogglePause: (member) => void setMember(member, member.status === 'paused' ? 'resume' : 'pause'),
+    onTogglePause: (member) => {
+      if (member.pendingAcceptance) {
+        void setMember(member, member.ownerPaused ? 'resume' : 'pause');
+        return;
+      }
+      void setMember(member, member.status === 'paused' ? 'resume' : 'pause');
+    },
     onRemove: (member) => void removeMember(member),
     onEditNote: (member, trigger) => { noteTriggerRef.current = trigger; setNoteMemberId(member.memberId); },
     onModelAccess: (member, trigger) => { modelTriggerRef.current = trigger; setModelMemberId(member.memberId); },
@@ -603,6 +610,21 @@ export function ProviderShareManagePage({
           </SettingsCard>
         </SettingsSection>
       )}
+
+      <ProviderShareCustodySection
+        key={`custody:${deviceId ?? 'local'}:${providerId}`}
+        providerId={providerId}
+        providerName={providerName}
+        gate={gate}
+        deviceId={deviceId}
+        selfDeviceName={selfDeviceName}
+        existingMembersCount={members.length}
+        onCustodyChanged={() => {
+          loadSeq.current += 1;
+          remoteLoading.current = false;
+          void load();
+        }}
+      />
 
       {!isPluginEngine && deviceId && providerForApproval?.subscriptionFastPolicy && (
         <div className="mt-6 shrink-0">

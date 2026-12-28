@@ -161,6 +161,7 @@ import { ProviderShareEntryButton } from '@/features/provider-share/ProviderShar
 import { ProviderSharePasteButton } from '@/features/provider-share/ProviderSharePasteDialog';
 import { useProviderShareDisplayNames } from '@/features/provider-share/providerShareNames';
 import {
+  ProviderShareInvitationDetail,
   ProviderShareReceivedCatalogRetry,
   ProviderShareReceivedDetail,
   ProviderShareReceivedRailGroup,
@@ -174,7 +175,13 @@ import {
   PROVIDER_SHARE_RECEIVED_PARAM,
 } from '@/features/provider-share/providerShareNavigation';
 
+import type { ProviderShareInvitation } from '@cindy/device-link';
 import { isBuiltinRefreshableProviderId } from '../../../shared/providerModelRefresh';
+
+const EMPTY_PROVIDER_SHARE_INVITATIONS: readonly ProviderShareInvitation[] = [];
+function useEmptyProviderShareInvitations(): readonly ProviderShareInvitation[] {
+  return EMPTY_PROVIDER_SHARE_INVITATIONS;
+}
 import { SettingsPageHeader } from '@/components/ui/settings-rows';
 import { LocalProviderImportButton } from './LocalProviderImportButton';
 import { providerGroupDeviceCount } from '../../../shared/providerGroup';
@@ -2603,11 +2610,31 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedShareId, setSelectedShareId] = useState<string | null>(null);
+  const [selectedInvitationId, setSelectedInvitationId] = useState<string | null>(null);
+  const [retainingInvitation, setRetainingInvitation] = useState<{
+    invitation: ProviderShareInvitation;
+    epoch: number;
+  } | null>(null);
+  const [pendingAcceptedShare, setPendingAcceptedShare] = useState<{
+    shareId: string;
+    epoch: number;
+  } | null>(null);
+  const selectionEpochRef = useRef(0);
+  const retainingInvitationRef = useRef<{ invitation: ProviderShareInvitation; epoch: number } | null>(null);
+  retainingInvitationRef.current = retainingInvitation;
   const [selectedRemoteKey, setSelectedRemoteKey] = useState<string | null>(null);
   const { received: receivedShares, loaded: receivedSharesLoaded, retryCatalogShareIds } = pageHooks.useProviderShareReceived();
+  const receivedSharesRef = useRef(receivedShares);
+  receivedSharesRef.current = receivedShares;
+  const useShareInvitations = pageHooks.useProviderShareInvitations ?? useEmptyProviderShareInvitations;
+  const receivedInvitations = useShareInvitations();
   const retryCatalogShareId = selectedShareId && retryCatalogShareIds?.has(selectedShareId) ? selectedShareId : null;
   const selectedShare = selectedShareId
     ? receivedShares.find((share) => share.shareId === selectedShareId) ?? null
+    : null;
+  const selectedInvitation = selectedInvitationId
+    ? receivedInvitations.find((invitation) => invitation.memberId === selectedInvitationId)
+      ?? (retainingInvitation?.invitation.memberId === selectedInvitationId ? retainingInvitation.invitation : null)
     : null;
   const providerGroups = pageHooks.useLocalProviderGroupsState();
   const {
@@ -2645,32 +2672,103 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const selectedRemoteEngine = selectedEngineKey
     ? remotePluginEngines.find((entry) => entry.key === selectedEngineKey) ?? null
     : null;
-  const otherDeviceSelected = selectedShare !== null || retryCatalogShareId !== null || selectedRemote !== null || selectedEngine !== null
+  const otherDeviceSelected = selectedShare !== null || selectedInvitation !== null || retryCatalogShareId !== null || selectedRemote !== null || selectedEngine !== null
     || selectedRemoteEngine !== null;
   const selectProvider = useCallback((providerId: string) => {
+    selectionEpochRef.current += 1;
     setRailOpen(false);
     setSelectedShareId(null);
+    setSelectedInvitationId(null);
+    setRetainingInvitation(null);
+    setPendingAcceptedShare(null);
     setSelectedRemoteKey(null);
     setSelectedEngineKey(null);
     setSelectedId(providerId);
   }, []);
   const selectShare = useCallback((shareId: string) => {
+    selectionEpochRef.current += 1;
     setRailOpen(false);
+    setSelectedInvitationId(null);
+    setRetainingInvitation(null);
+    setPendingAcceptedShare(null);
     setSelectedRemoteKey(null);
     setSelectedEngineKey(null);
     setSelectedShareId(shareId);
   }, []);
-  const selectRemote = useCallback((key: string) => {
+  const selectInvitation = useCallback((memberId: string) => {
+    selectionEpochRef.current += 1;
     setRailOpen(false);
     setSelectedShareId(null);
+    setRetainingInvitation(null);
+    setPendingAcceptedShare(null);
+    setSelectedRemoteKey(null);
+    setSelectedEngineKey(null);
+    setSelectedInvitationId(memberId);
+  }, []);
+  const selectRemote = useCallback((key: string) => {
+    selectionEpochRef.current += 1;
+    setRailOpen(false);
+    setSelectedShareId(null);
+    setSelectedInvitationId(null);
+    setRetainingInvitation(null);
+    setPendingAcceptedShare(null);
     setSelectedEngineKey(null);
     setSelectedRemoteKey(key);
   }, []);
   const selectEngine = useCallback((key: string) => {
+    selectionEpochRef.current += 1;
     setRailOpen(false);
     setSelectedShareId(null);
+    setSelectedInvitationId(null);
+    setRetainingInvitation(null);
+    setPendingAcceptedShare(null);
     setSelectedRemoteKey(null);
     setSelectedEngineKey(key);
+  }, []);
+  useEffect(() => {
+    setRetainingInvitation(null);
+    setPendingAcceptedShare(null);
+  }, [dataOwnerId, ownerGeneration]);
+  useEffect(() => {
+    if (!pendingAcceptedShare) return;
+    if (selectionEpochRef.current !== pendingAcceptedShare.epoch) {
+      setPendingAcceptedShare(null);
+      return;
+    }
+    if (receivedShares.some((share) => share.shareId === pendingAcceptedShare.shareId)) {
+      selectShare(pendingAcceptedShare.shareId);
+    }
+  }, [pendingAcceptedShare, receivedShares, selectShare]);
+  const handleInvitationActionStart = useCallback((invitation: ProviderShareInvitation) => {
+    setPendingAcceptedShare(null);
+    setRetainingInvitation({ invitation, epoch: selectionEpochRef.current });
+  }, []);
+  const handleInvitationActionEnd = useCallback((invitation: ProviderShareInvitation) => {
+    setRetainingInvitation((current) => (current?.invitation.memberId === invitation.memberId ? null : current));
+  }, []);
+  const handleInvitationAccepted = useCallback((shareId: string, invitation: ProviderShareInvitation) => {
+    const retained = retainingInvitationRef.current;
+    const sameSelection = retained?.invitation.memberId === invitation.memberId
+      && selectionEpochRef.current === retained.epoch;
+    if (!sameSelection) {
+      setRetainingInvitation((current) => (current?.invitation.memberId === invitation.memberId ? null : current));
+      return;
+    }
+    if (receivedSharesRef.current.some((share) => share.shareId === shareId)) {
+      selectShare(shareId);
+      return;
+    }
+    setPendingAcceptedShare({ shareId, epoch: retained.epoch });
+  }, [selectShare]);
+  const handleInvitationDeclined = useCallback((invitation: ProviderShareInvitation) => {
+    const retained = retainingInvitationRef.current;
+    const sameSelection = retained?.invitation.memberId === invitation.memberId
+      && selectionEpochRef.current === retained.epoch;
+    setRetainingInvitation((current) => (current?.invitation.memberId === invitation.memberId ? null : current));
+    setPendingAcceptedShare(null);
+    if (sameSelection) {
+      setSelectedInvitationId((current) => (current === invitation.memberId ? null : current));
+    }
   }, []);
   const [pendingProviderOrder, setPendingProviderOrder] = useState<{
     dataOwnerId: string | null;
@@ -2965,7 +3063,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     next.delete('buddyDevice');
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams, routing]);
-  const selectionKey = `${selectedId ?? ''}\n${selectedShareId ?? ''}\n${selectedRemoteKey ?? ''}\n${selectedEngineKey ?? ''}`;
+  const selectionKey = `${selectedId ?? ''}\n${selectedShareId ?? ''}\n${selectedRemoteKey ?? ''}\n${selectedEngineKey ?? ''}${selectedInvitationId ? `\n${selectedInvitationId}` : ''}`;
   const smartRouting = can('smartRouting');
   const [openOnRouting, setOpenOnRouting] = useState(() => smartRouting && !routing && Boolean(onRoutingChange)
     && searchEntry?.tab !== 'providers'
@@ -3978,9 +4076,15 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               {can('shareReceived') && <ProviderShareReceivedRailGroup
                 selectedShareId={railSelectedShareId}
                 hiddenShareIds={groupedShareIds}
+                invitations={receivedInvitations}
+                selectedInvitationId={hideProviderSelection ? null : selectedInvitation?.memberId ?? null}
                 onSelect={(shareId) => {
                   setFocusedModel(null);
                   selectShare(shareId);
+                }}
+                onSelectInvitation={(memberId) => {
+                  setFocusedModel(null);
+                  selectInvitation(memberId);
                 }}
               />}
               {renderRailStateGroup('hidden', hiddenLocalProviders, hiddenRemoteProviders, hiddenEngines, hiddenRemoteEngines)}
@@ -4036,7 +4140,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           <Activity mode={hideProviderSelection ? 'hidden' : 'visible'}>
           <div
             key={
-              selectedShare || retryCatalogShareId
+              selectedInvitation
+                ? `invitation:${selectedInvitation.memberId}`
+                : selectedShare || retryCatalogShareId
                 ? `share:${selectedShare?.shareId ?? retryCatalogShareId}`
                 : selectedRemote
                   ? `remote:${selectedRemote.key}`
@@ -4057,7 +4163,15 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 </Button>
               </div>
             )}
-            {selectedShare ? (
+            {selectedInvitation ? (
+              <ProviderShareInvitationDetail
+                invitation={selectedInvitation}
+                onActionStart={handleInvitationActionStart}
+                onActionEnd={handleInvitationActionEnd}
+                onAccepted={handleInvitationAccepted}
+                onDeclined={handleInvitationDeclined}
+              />
+            ) : selectedShare ? (
               <ProviderShareReceivedDetail share={selectedShare} taskUsage={selectedTaskUsage} />
             ) : retryCatalogShareId ? (
               <ProviderShareReceivedCatalogRetry shareId={retryCatalogShareId} />

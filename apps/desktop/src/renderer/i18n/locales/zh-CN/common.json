@@ -719,7 +719,8 @@
           "amount": "估算金额"
         },
         "estimateNote": "金额按本地单价估算，不代表供应商实际账单。",
-        "moreAria": "{{name}} 的更多操作"
+        "moreAria": "{{name}} 的更多操作",
+        "statusPendingAcceptance": "待启用"
       },
       "removeConfirm": {
         "title": "删除对 {{name}} 的分享？",
@@ -945,7 +946,10 @@
       "rejectedTitle": "分享申请未通过",
       "rejectedBody": "{{name}} 没有同意分享 {{provider}}",
       "reshareTitle": "新的使用请求",
-      "reshareBody": "{{name}} 想经 {{owner}} 的电脑组使用你分享的 {{provider}}"
+      "reshareBody": "{{name}} 想经 {{owner}} 的电脑组使用你分享的 {{provider}}",
+      "invitationTitle": "{{name}} 邀请你使用 {{provider}}",
+      "invitationMultipleTitle": "有 {{count}} 个远程供应商等你启用",
+      "invitationBody": "点击前往「设置 → 模型供应商」启用"
     },
     "runLimits": {
       "title": "远程任务上限",
@@ -1002,6 +1006,56 @@
       "updated": "更新于 {{time}}",
       "usageTitle": "用量明细",
       "allowUsageDescription": "开启后，此分享的所有使用者都能查看分享者及其他所有使用者的昵称和历史用量明细。"
+    },
+    "custody": {
+      "title": "托管给企业后台",
+      "rowTitle": "托管给企业后台",
+      "disabledHint": "开启后默认仅你可在后台管理，可直接添加企业成员使用，或邀请同事作为协作者共同管理。",
+      "activeSummaryEmpty": "尚未添加协作者 · 仅同步本机剩余额度",
+      "activeSummaryOne": "协作者：{{name}} · 仅同步本机剩余额度",
+      "activeSummaryMany": "协作者：{{name}}等 {{count}} 人 · 仅同步本机剩余额度",
+      "remoteOnlyHint": "请在「{{deviceName}}」上开启或关闭托管。",
+      "openConsole": "前往企业后台管理",
+      "enableFailed": "开启托管失败，请稍后重试。",
+      "disableFailed": "停止托管失败，请稍后重试。",
+      "openConsoleFailed": "无法打开企业后台，请稍后重试。",
+      "stopConfirm": {
+        "title": "停止「{{provider}}」的企业后台托管？",
+        "description": "停止后，协作者将不能再管理，后台额度快照也会清空；已加入的成员会保留。如果这台电脑不再使用，请先移出成员。",
+        "confirm": "停止托管"
+      },
+      "legacyDisabledHint": "当前连接模式不支持企业后台托管，需允许兼容连接。",
+      "legacyDisabledActiveHint": "当前连接模式未允许兼容连接，后台新增成员与新分享链接暂不可用；你可以关闭托管或允许兼容连接。",
+      "legacyDisabledError": "当前连接模式不支持企业后台托管或已托管供应商的兼容链接，需允许兼容连接。",
+      "desktopDeviceRequired": "请在已登记的桌面端电脑上开启托管。",
+      "featureDisabled": "当前企业尚未开启后台托管功能。",
+      "alreadyStopped": "企业后台托管已停止。",
+      "rateLimited": "操作过于频繁，请稍后重试。",
+      "permissionDenied": "无权更改此企业后台托管设置。",
+      "unavailable": "托管服务暂时不可用，请稍后重试。",
+      "loadFailed": "未能加载企业后台托管状态。",
+      "retry": "重试",
+      "existingMembersHint": "现有 {{count}} 位使用者不受影响，会一起显示在你的后台名单里。"
+    },
+    "invitation": {
+      "title": "{{name}} 邀请你使用 {{provider}}，是否启用？",
+      "factAutoRoute": "启用后会出现在模型列表，也可能被自动选用；你可以随时退出",
+      "factAutoRouteDetail": "暂不启用时默认保持禁用，随时可在「设置 → 模型供应商」开启。",
+      "ownerPausedHint": "拥有者当前已暂停此分享，启用后待对方恢复即可使用。",
+      "decline": "拒绝",
+      "later": "暂不启用",
+      "enable": "启用",
+      "pendingBadge": "待启用",
+      "detailHeading": "还没有启用",
+      "detailDescription": "启用前默认已禁用，不会出现在模型列表，也不会被自动选用。启用后任务将在 {{name}} 的电脑上运行，对话内容和 AI 读取的文件内容会经过并保存在对方电脑。",
+      "donePausedTitle": "已启用 {{name}} 的 {{provider}}",
+      "donePausedDescription": "拥有者当前已暂停分享，恢复后即可在模型列表中使用。",
+      "enabledToast": "已启用 {{name}} 的 {{provider}}",
+      "enabledPausedToast": "已启用 {{name}} 的 {{provider}}，待对方恢复后可用",
+      "declinedToast": "已拒绝使用 {{name}} 的 {{provider}}",
+      "toastMultiple": "有 {{count}} 个远程供应商等你启用",
+      "toastAction": "去查看",
+      "revokedToast": "这条邀请已失效"
     }
   },
   "providerGroup": {

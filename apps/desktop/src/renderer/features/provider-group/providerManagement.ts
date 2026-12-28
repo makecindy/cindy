@@ -24,7 +24,16 @@ export function isProviderManagementOutdated(error: unknown): boolean {
 }
 
 export function providerManagementErrorKey(error: unknown, remote: boolean): string {
-  const code = extractIpcError(error)?.code;
-  if (remote && code === 'UNSUPPORTED_CAPABILITY') return 'providerGroup.management.unsupported';
+  const ipc = extractIpcError(error);
+  if (remote && ipc?.code === 'UNSUPPORTED_CAPABILITY') return 'providerGroup.management.unsupported';
+  if (
+    ipc?.code === 'REMOTE_AGENT_SHARE_LEGACY_DISABLED'
+    && ipc.message.replace(/^\[[A-Z0-9_]+\]\s*/, '').trim() === 'PROVIDER_SHARE_CUSTODY_LEGACY_DISABLED'
+  ) {
+    return 'providerShare.custody.legacyDisabledError';
+  }
+  if (ipc?.code === 'SHARE_READ_FAILED') {
+    return 'providerShare.custody.unavailable';
+  }
   return mapIpcErrorToI18nKey(error);
 }

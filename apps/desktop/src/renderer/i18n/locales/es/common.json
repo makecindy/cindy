@@ -729,7 +729,8 @@
         },
         "estimateNote": "Los montos se estiman a partir de los precios unitarios locales y no reflejan la factura real del proveedor.",
         "moreAria": "Otras acciones para {{name}}",
-        "statusRunning_many": "Activo · Tareas {{count}} en ejecución"
+        "statusRunning_many": "Activo · Tareas {{count}} en ejecución",
+        "statusPendingAcceptance": "Pendiente"
       },
       "removeConfirm": {
         "title": "¿Quitar el uso compartido con {{name}}?",
@@ -959,7 +960,10 @@
       "rejectedTitle": "Solicitud de compartir rechazada",
       "rejectedBody": "{{name}} se negó a compartir {{provider}}",
       "reshareTitle": "Nueva solicitud de uso",
-      "reshareBody": "{{name}} quiere usar tu {{provider}} compartido a través del grupo de equipos de {{owner}}"
+      "reshareBody": "{{name}} quiere usar tu {{provider}} compartido a través del grupo de equipos de {{owner}}",
+      "invitationTitle": "{{name}} te invitó a usar {{provider}}",
+      "invitationMultipleTitle": "{{count}} proveedores remotos esperan ser activados",
+      "invitationBody": "Haz clic para abrir Configuración → Proveedores de modelos y activarlo"
     },
     "runLimits": {
       "title": "Límites de tarea remota",
@@ -1016,6 +1020,56 @@
       "updated": "Actualizado {{time}}",
       "usageTitle": "Detalles de uso",
       "allowUsageDescription": "Cuando está habilitado, todos los que usan este proveedor compartido pueden ver los nombres para mostrar del que comparte y de todos los demás usuarios y el historial de uso detallado."
+    },
+    "custody": {
+      "title": "Gestión en la consola empresarial",
+      "rowTitle": "Gestionar en la consola empresarial",
+      "disabledHint": "Al activarlo, solo tú podrás gestionar esta compartición en la consola por defecto. Puedes añadir miembros de la organización directamente o invitar a colegas como colaboradores.",
+      "activeSummaryEmpty": "Sin colaboradores añadidos · Solo sincroniza el saldo restante local",
+      "activeSummaryOne": "Colaborador: {{name}} · Solo sincroniza el saldo restante local",
+      "activeSummaryMany": "Colaboradores: {{name}} ({{count}} en total) · Solo sincroniza el saldo restante local",
+      "remoteOnlyHint": "Activa o desactiva la gestión en «{{deviceName}}».",
+      "openConsole": "Abrir consola empresarial",
+      "enableFailed": "No se pudo activar la gestión. Inténtalo de nuevo.",
+      "disableFailed": "No se pudo detener la gestión. Inténtalo de nuevo.",
+      "openConsoleFailed": "No se pudo abrir la consola empresarial. Inténtalo de nuevo.",
+      "stopConfirm": {
+        "title": "¿Detener la gestión en consola empresarial para «{{provider}}»?",
+        "description": "Los colaboradores perderán el acceso y se borrará la instantánea de disponibilidad en la consola. Los miembros actuales permanecerán. Si ya no vas a usar este equipo, elimina primero a los miembros.",
+        "confirm": "Detener gestión"
+      },
+      "legacyDisabledHint": "La gestión en la consola empresarial no está disponible en el modo de conexión actual. Permite las conexiones compatibles.",
+      "legacyDisabledActiveHint": "Las conexiones compatibles están desactivadas en el modo actual, por lo que no se pueden añadir nuevos miembros ni crear nuevos enlaces. Detén la gestión o permite las conexiones compatibles.",
+      "legacyDisabledError": "Este modo de conexión bloquea la gestión en la consola empresarial y los enlaces compatibles para proveedores gestionados. Permite primero las conexiones compatibles.",
+      "desktopDeviceRequired": "Activa la gestión desde un ordenador de escritorio registrado.",
+      "featureDisabled": "La gestión en la consola empresarial no está activada para esta organización.",
+      "alreadyStopped": "La gestión en la consola empresarial ya está detenida.",
+      "rateLimited": "Demasiadas solicitudes. Inténtalo más tarde.",
+      "permissionDenied": "No tienes permiso para cambiar este ajuste de gestión.",
+      "unavailable": "El servicio de gestión no está disponible ahora mismo. Inténtalo de nuevo.",
+      "loadFailed": "No se pudo cargar el estado de la gestión en la consola empresarial.",
+      "retry": "Reintentar",
+      "existingMembersHint": "{{count}} usuarios existentes no se verán afectados y aparecerán juntos en tu lista de administración."
+    },
+    "invitation": {
+      "title": "{{name}} te invitó a usar {{provider}}. ¿Activarlo?",
+      "factAutoRoute": "Al activarlo aparecerá en la lista de modelos y podrá seleccionarse automáticamente; puedes salir en cualquier momento",
+      "factAutoRouteDetail": "Si lo omites ahora, permanecerá desactivado hasta que lo actives en Configuración → Proveedores de modelos.",
+      "ownerPausedHint": "Esta compartición está en pausa. Una vez activada, estará disponible en cuanto se reanude.",
+      "decline": "Rechazar",
+      "later": "Ahora no",
+      "enable": "Activar",
+      "pendingBadge": "Pendiente",
+      "detailHeading": "Aún no activado",
+      "detailDescription": "Desactivado por defecto hasta activarlo: no aparecerá en la lista de modelos ni se elegirá automáticamente. Al activarlo, las tareas se ejecutarán en el ordenador de {{name}}, y las conversaciones y archivos leídos por la IA pasarán y se guardarán allí.",
+      "donePausedTitle": "{{provider}} de {{name}} activado",
+      "donePausedDescription": "Esta compartición está en pausa. Aparecerá en la lista de modelos en cuanto se reanude.",
+      "enabledToast": "{{provider}} de {{name}} activado",
+      "enabledPausedToast": "{{provider}} de {{name}} activado; disponible cuando se reanude",
+      "declinedToast": "Invitación a {{provider}} de {{name}} rechazada",
+      "toastMultiple": "Hay {{count}} proveedores remotos esperando activación",
+      "toastAction": "Revisar",
+      "revokedToast": "Esta invitación ya no está disponible."
     }
   },
   "providerGroup": {

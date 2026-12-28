@@ -721,7 +721,8 @@
           "amount": "Est. Cost"
         },
         "estimateNote": "Amounts are estimated from local unit prices and don’t reflect the provider’s actual bill.",
-        "moreAria": "More actions for {{name}}"
+        "moreAria": "More actions for {{name}}",
+        "statusPendingAcceptance": "Pending"
       },
       "removeConfirm": {
         "title": "Remove Sharing with {{name}}?",
@@ -949,7 +950,10 @@
       "rejectedTitle": "Share Request Declined",
       "rejectedBody": "{{name}} declined to share {{provider}}",
       "reshareTitle": "New Usage Request",
-      "reshareBody": "{{name}} wants to use your shared {{provider}} through {{owner}}’s computer group"
+      "reshareBody": "{{name}} wants to use your shared {{provider}} through {{owner}}’s computer group",
+      "invitationTitle": "{{name}} invited you to use {{provider}}",
+      "invitationMultipleTitle": "{{count}} remote providers are waiting to be enabled",
+      "invitationBody": "Click to open Settings → Model Providers to enable"
     },
     "runLimits": {
       "title": "Remote session limits",
@@ -1006,6 +1010,56 @@
       "updated": "Updated {{time}}",
       "usageTitle": "Usage Details",
       "allowUsageDescription": "When enabled, everyone using this shared provider can view the sharer’s and every other user’s display names and detailed usage history."
+    },
+    "custody": {
+      "title": "Enterprise Console Custody",
+      "rowTitle": "Manage in Enterprise Console",
+      "disabledHint": "When enabled, only you can manage this share in the console by default. You can add organization members directly or invite colleagues as collaborators.",
+      "activeSummaryEmpty": "No collaborators added · Syncs local remaining allowance only",
+      "activeSummaryOne": "Collaborator: {{name}} · Syncs local remaining allowance only",
+      "activeSummaryMany": "Collaborators: {{name}} and {{count}} total · Syncs local remaining allowance only",
+      "remoteOnlyHint": "Turn custody on or off on “{{deviceName}}”.",
+      "openConsole": "Open Enterprise Console",
+      "enableFailed": "Could not enable custody. Try again.",
+      "disableFailed": "Could not stop custody. Try again.",
+      "openConsoleFailed": "Could not open the Enterprise Console. Try again.",
+      "stopConfirm": {
+        "title": "Stop Enterprise Console custody for “{{provider}}”?",
+        "description": "Collaborators will lose access and the console allowance snapshot will be cleared. Existing members will stay. Remove members first if this computer is no longer in use.",
+        "confirm": "Stop Custody"
+      },
+      "legacyDisabledHint": "Enterprise Console custody is unavailable in the current connection mode. Allow compatible connections to enable it.",
+      "legacyDisabledActiveHint": "Compatible connections are off in the current connection mode, so new members and share links are unavailable. Stop custody or allow compatible connections.",
+      "legacyDisabledError": "This connection mode blocks Enterprise Console custody and compatible links for hosted providers. Allow compatible connections first.",
+      "desktopDeviceRequired": "Enable custody from a registered desktop computer.",
+      "featureDisabled": "Enterprise Console custody is not enabled for this organization.",
+      "alreadyStopped": "Enterprise Console custody is already stopped.",
+      "rateLimited": "Too many requests. Try again later.",
+      "permissionDenied": "You do not have permission to change this custody setting.",
+      "unavailable": "Custody service is unavailable right now. Try again.",
+      "loadFailed": "Could not load Enterprise Console custody status.",
+      "retry": "Retry",
+      "existingMembersHint": "{{count}} existing users stay unaffected and appear together in your admin roster."
+    },
+    "invitation": {
+      "title": "{{name}} invited you to use {{provider}}. Enable it?",
+      "factAutoRoute": "Once enabled, it appears in the model list and may be auto-selected; you can leave anytime",
+      "factAutoRouteDetail": "If you skip for now, it stays disabled until you enable it in Settings → Model Providers.",
+      "ownerPausedHint": "The owner paused this share. Once enabled, it becomes available as soon as they resume it.",
+      "decline": "Decline",
+      "later": "Not now",
+      "enable": "Enable",
+      "pendingBadge": "Pending",
+      "detailHeading": "Not enabled yet",
+      "detailDescription": "Disabled by default until enabled — it won’t appear in the model list or be auto-selected. Once enabled, the agent runs on {{name}}’s computer, and conversations plus files read by AI pass through and are stored there.",
+      "donePausedTitle": "Enabled {{name}}’s {{provider}}",
+      "donePausedDescription": "The owner paused this share. It will appear in the model list as soon as they resume it.",
+      "enabledToast": "Enabled {{name}}’s {{provider}}",
+      "enabledPausedToast": "Enabled {{name}}’s {{provider}} — available once they resume it",
+      "declinedToast": "Declined {{name}}’s {{provider}}",
+      "toastMultiple": "{{count}} remote providers waiting to be enabled",
+      "toastAction": "Review",
+      "revokedToast": "This invitation is no longer available."
     }
   },
   "providerGroup": {

@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { pluginEngineProviderIconDataUrl } from '@cindy/maker-shared/branding';
-import { readProviderShareGroupSize, type ProviderShareReceived } from '@cindy/device-link';
+import { readProviderShareGroupSize, type ProviderShareInvitation, type ProviderShareReceived } from '@cindy/device-link';
 
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { hasProviderLogo, ProviderLogoMark } from '@/components/icons/ProviderLogoMark';
@@ -24,13 +24,18 @@ import { useRemotePluginEngines } from '@/hooks/usePluginEngines';
 import { providerMonogram } from '@/lib/providerModels';
 import { retryProviderShareCatalog } from '@/lib/remoteCatalogSnapshot';
 import { toast } from '@/lib/toast';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { cn } from '@/lib/utils';
 import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 
 import { providerShareAgentDeviceId } from './providerShareFormat';
 import { useProviderShareDisplayNames } from './providerShareNames';
-import { useProviderShareReceived } from './providerShareStore';
+import {
+  refreshProviderShareReceived,
+  useProviderShareInvitations,
+  useProviderShareReceived,
+} from './providerShareStore';
 import { ReceivedShareNoteButton } from './ReceivedShareNoteButton';
 import { useReceivedShareNoteOwner } from './receivedShareNotes';
 import { useProviderShareSource } from './providerShareSource';
@@ -65,14 +70,87 @@ function StatusDot({ status }: { status: ReceivedStatus }) {
   );
 }
 
+const EMPTY_INVITATIONS: readonly ProviderShareInvitation[] = [];
+
 export function ProviderShareReceivedRailGroup({
   selectedShareId,
   onSelect,
   hiddenShareIds,
+  invitations,
+  selectedInvitationId,
+  onSelectInvitation,
 }: {
   selectedShareId: string | null;
   onSelect: (shareId: string) => void;
   hiddenShareIds?: ReadonlySet<string>;
+  invitations?: readonly ProviderShareInvitation[];
+  selectedInvitationId?: string | null;
+  onSelectInvitation?: (memberId: string) => void;
+}) {
+  const source = useProviderShareSource();
+  if (invitations === undefined && !source) {
+    return (
+      <LocalProviderShareReceivedRailGroup
+        selectedShareId={selectedShareId}
+        onSelect={onSelect}
+        hiddenShareIds={hiddenShareIds}
+        selectedInvitationId={selectedInvitationId}
+        onSelectInvitation={onSelectInvitation}
+      />
+    );
+  }
+  return (
+    <ProviderShareReceivedRailGroupBody
+      selectedShareId={selectedShareId}
+      onSelect={onSelect}
+      hiddenShareIds={hiddenShareIds}
+      invitations={invitations ?? EMPTY_INVITATIONS}
+      selectedInvitationId={selectedInvitationId}
+      onSelectInvitation={onSelectInvitation}
+    />
+  );
+}
+
+function LocalProviderShareReceivedRailGroup({
+  selectedShareId,
+  onSelect,
+  hiddenShareIds,
+  selectedInvitationId,
+  onSelectInvitation,
+}: {
+  selectedShareId: string | null;
+  onSelect: (shareId: string) => void;
+  hiddenShareIds?: ReadonlySet<string>;
+  selectedInvitationId?: string | null;
+  onSelectInvitation?: (memberId: string) => void;
+}) {
+  const invitations = useProviderShareInvitations();
+  return (
+    <ProviderShareReceivedRailGroupBody
+      selectedShareId={selectedShareId}
+      onSelect={onSelect}
+      hiddenShareIds={hiddenShareIds}
+      invitations={invitations}
+      selectedInvitationId={selectedInvitationId}
+      onSelectInvitation={onSelectInvitation}
+    />
+  );
+}
+
+function ProviderShareReceivedRailGroupBody({
+  selectedShareId,
+  onSelect,
+  hiddenShareIds,
+  invitations,
+  selectedInvitationId,
+  onSelectInvitation,
+}: {
+  selectedShareId: string | null;
+  onSelect: (shareId: string) => void;
+  hiddenShareIds?: ReadonlySet<string>;
+  invitations: readonly ProviderShareInvitation[];
+  selectedInvitationId?: string | null;
+  onSelectInvitation?: (memberId: string) => void;
 }) {
   const { t } = useTranslation();
   const source = useProviderShareSource();
@@ -82,7 +160,7 @@ export function ProviderShareReceivedRailGroup({
     ? all.filter((share) => share.shareId === selectedShareId || !hiddenShareIds.has(share.shareId))
     : all;
   const names = useProviderShareDisplayNames(all, t);
-  if (received.length === 0) return null;
+  if (received.length === 0 && invitations.length === 0) return null;
 
   return (
     <div data-testid="provider-share-received" className="flex flex-col gap-0.5">
@@ -92,6 +170,46 @@ export function ProviderShareReceivedRailGroup({
       >
         {t('providerShare.received.title')}
       </span>
+      {invitations.map((invitation) => {
+        const owner = t('providerShare.received.fromOwner', { name: invitation.owner.displayName });
+        const selected = selectedInvitationId === invitation.memberId;
+        const badge = t('providerShare.invitation.pendingBadge');
+        return (
+          <Tip
+            key={invitation.memberId}
+            text={owner}
+            side="right"
+            contentClassName="max-w-[360px] break-words"
+          >
+            <button
+              type="button"
+              data-testid="provider-share-invitation-row"
+              aria-current={selected}
+              aria-label={`${invitation.providerLabel} · ${owner} · ${badge}`}
+              onClick={() => onSelectInvitation?.(invitation.memberId)}
+              className={cn(
+                'flex w-full items-center gap-2.5 rounded-lg py-2 pl-3 pr-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)]',
+                selected
+                  ? 'bg-[var(--settings-menu-bg-selected)]'
+                  : 'hover:bg-[var(--settings-menu-bg-hover)]',
+              )}
+            >
+              <ShareAvatar displayName={invitation.owner.displayName} avatarUrl={invitation.owner.avatarUrl} size="sm" />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate text-13 font-medium" style={{ color: 'var(--settings-section-title)' }}>
+                  {invitation.providerLabel}
+                </span>
+                <span className="truncate text-11" style={{ color: 'var(--text-tertiary)' }}>
+                  {owner}
+                </span>
+              </span>
+              <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 font-medium text-[var(--text-secondary)]">
+                {badge}
+              </span>
+            </button>
+          </Tip>
+        );
+      })}
       {received.map((share) => {
         const status = receivedStatus(share);
         const owner = names.get(share.shareId) ?? '';
@@ -221,6 +339,160 @@ export function ProviderShareReceivedCatalogRetry({ shareId }: { shareId: string
         </Button>
       )}
     />
+  );
+}
+
+export function ProviderShareInvitationDetail({
+  invitation,
+  onActionStart,
+  onActionEnd,
+  onAccepted,
+  onDeclined,
+}: {
+  invitation: ProviderShareInvitation;
+  onActionStart?: (invitation: ProviderShareInvitation) => void;
+  onActionEnd?: (invitation: ProviderShareInvitation) => void;
+  onAccepted?: (shareId: string, invitation: ProviderShareInvitation) => void;
+  onDeclined?: (invitation: ProviderShareInvitation) => void;
+}) {
+  const { t } = useTranslation();
+  const source = useProviderShareSource();
+  const [busy, setBusy] = useState<'accept' | 'decline' | null>(null);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const owner = invitation.owner.displayName;
+  const provider = invitation.providerLabel;
+  const isPluginEngine = pluginEngineKeyFromProviderId(invitation.providerId) !== null;
+  const command = source?.command ?? window.electronAPI.providerShare.command;
+
+  const accept = async () => {
+    if (busy) return;
+    const ownerAtStart = getDataOwnerGeneration();
+    setBusy('accept');
+    onActionStart?.(invitation);
+    let succeeded = false;
+    try {
+      const result = await command({ action: 'accept-invitation', memberId: invitation.memberId });
+      refreshProviderShareReceived();
+      if (!isDataOwnerGenerationCurrent(ownerAtStart)) return;
+      succeeded = true;
+      toast.success(
+        result.status === 'paused' || result.ownerPaused
+          ? t('providerShare.invitation.enabledPausedToast', { name: owner, provider })
+          : t('providerShare.invitation.enabledToast', { name: owner, provider }),
+      );
+      onAccepted?.(result.shareId, invitation);
+    } catch (error) {
+      if (!isDataOwnerGenerationCurrent(ownerAtStart)) return;
+      toast.error(t(mapIpcErrorToI18nKey(error)));
+    } finally {
+      if (!succeeded) onActionEnd?.(invitation);
+      if (mounted.current) setBusy(null);
+    }
+  };
+
+  const decline = async () => {
+    if (busy) return;
+    const ownerAtStart = getDataOwnerGeneration();
+    setBusy('decline');
+    onActionStart?.(invitation);
+    let succeeded = false;
+    try {
+      await command({ action: 'leave', memberId: invitation.memberId });
+      refreshProviderShareReceived();
+      if (!isDataOwnerGenerationCurrent(ownerAtStart)) return;
+      succeeded = true;
+      toast.info(t('providerShare.invitation.declinedToast', { name: owner, provider }));
+      onDeclined?.(invitation);
+    } catch (error) {
+      if (!isDataOwnerGenerationCurrent(ownerAtStart)) return;
+      toast.error(t(mapIpcErrorToI18nKey(error)));
+    } finally {
+      if (!succeeded) onActionEnd?.(invitation);
+      if (mounted.current) setBusy(null);
+    }
+  };
+
+  const icon = isPluginEngine ? (
+    <PluginEngineIcon
+      size={18}
+      iconDataUrl={pluginEngineProviderIconDataUrl({ providerId: invitation.providerId, name: provider })}
+    />
+  ) : hasProviderLogo(invitation.providerId) ? (
+    <ProviderLogoMark providerId={invitation.providerId} size={18} />
+  ) : (
+    <span className="text-15 font-medium leading-none">{providerMonogram(provider)}</span>
+  );
+
+  return (
+    <div
+      data-testid="provider-share-invitation-detail"
+      className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto"
+    >
+      <ProviderAccountHeader
+        icon={icon}
+        title={provider}
+        badges={isPluginEngine ? <PluginHarnessTag engine={{ providerId: invitation.providerId, name: provider }} /> : undefined}
+        subtitle={t('providerShare.received.fromOwner', { name: owner })}
+        actions={(
+          <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--surface-chip)] px-2.5 py-0.5 text-12 font-medium text-[var(--text-secondary)]">
+            {t('providerShare.invitation.pendingBadge')}
+          </span>
+        )}
+      />
+
+      <div
+        className="flex flex-1 flex-col items-start gap-4 border-t px-6 py-6"
+        style={{ borderColor: 'var(--settings-theme-card-border)' }}
+      >
+        <div className="flex items-start gap-3">
+          <ShareAvatar displayName={owner} avatarUrl={invitation.owner.avatarUrl} size="md" />
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <h3 className="text-15 font-medium text-[var(--text-primary)]">
+              {t('providerShare.invitation.detailHeading')}
+            </h3>
+            <p className="max-w-[540px] text-13 leading-[1.6]" style={{ color: 'var(--settings-section-desc)' }}>
+              {t('providerShare.invitation.detailDescription', { name: owner })}
+            </p>
+            {invitation.ownerPaused && (
+              <p className="mt-1 rounded-lg bg-[var(--surface-chip)] px-3 py-2 text-12 leading-[1.5] text-[var(--text-secondary)]">
+                {t('providerShare.invitation.ownerPausedHint')}
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 pl-11">
+          <Button
+            variant="cta"
+            size="md"
+            data-testid="provider-share-invitation-detail-enable"
+            loading={busy === 'accept'}
+            disabled={busy !== null}
+            onClick={() => void accept()}
+          >
+            {t('providerShare.invitation.enable')}
+          </Button>
+          <Button
+            variant="secondary"
+            size="md"
+            data-testid="provider-share-invitation-detail-decline"
+            loading={busy === 'decline'}
+            disabled={busy !== null}
+            onClick={() => void decline()}
+          >
+            {t('providerShare.invitation.decline')}
+          </Button>
+        </div>
+      </div>
+    </div>
   );
 }
 

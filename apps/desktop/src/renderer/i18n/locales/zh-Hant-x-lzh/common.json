@@ -719,7 +719,8 @@
           "amount": "估額"
         },
         "estimateNote": "金額依此機單價估算，非供方實際帳單。",
-        "moreAria": "{{name}} 之餘者操作"
+        "moreAria": "{{name}} 之餘者操作",
+        "statusPendingAcceptance": "待啟"
       },
       "removeConfirm": {
         "title": "刪對 {{name}} 之分享乎？",
@@ -945,7 +946,10 @@
       "rejectedTitle": "分享之請未准",
       "rejectedBody": "{{name}} 未許分享 {{provider}}",
       "reshareTitle": "新使用之請",
-      "reshareBody": "{{name}} 欲經 {{owner}} 之機組，用君所分享之 {{provider}}"
+      "reshareBody": "{{name}} 欲經 {{owner}} 之機組，用君所分享之 {{provider}}",
+      "invitationTitle": "{{name}} 邀君共用 {{provider}}",
+      "invitationMultipleTitle": "有 {{count}} 處遠程供應商待啟",
+      "invitationBody": "點擊赴「設定 → 模型供應商」啟用"
     },
     "runLimits": {
       "title": "遠端差事之數",
@@ -1002,6 +1006,56 @@
       "updated": "新於 {{time}}",
       "usageTitle": "耗用明細",
       "allowUsageDescription": "啟之，則此分享之一切使用者，皆可覽分享者及其餘使用者之暱稱與歷史耗用明細。"
+    },
+    "custody": {
+      "title": "託付企業臺署",
+      "rowTitle": "託付企業臺署",
+      "disabledHint": "既啟，惟君自理於臺署，可徑增企業成員取用，亦可邀同儕共理。",
+      "activeSummaryEmpty": "尚未添協理 · 惟同步此機餘額度",
+      "activeSummaryOne": "協理：{{name}} · 惟同步此機餘額度",
+      "activeSummaryMany": "協理：{{name}}等 {{count}} 人 · 惟同步此機餘額度",
+      "remoteOnlyHint": "請於「{{deviceName}}」啟閉託付。",
+      "openConsole": "赴企業臺署治理",
+      "enableFailed": "啟託未成，少頃再試。",
+      "disableFailed": "止託未成，少頃再試。",
+      "openConsoleFailed": "未能啟企業臺署，少頃再試。",
+      "stopConfirm": {
+        "title": "止「{{provider}}」之企業臺署託付乎？",
+        "description": "既止，協理不可復治，臺署額度錄亦盡刪；既入之員仍留。若此機不再用，宜先除員。",
+        "confirm": "停止託付"
+      },
+      "legacyDisabledHint": "今連制不納企業臺署託付，須許兼容連路。",
+      "legacyDisabledActiveHint": "今連制未許兼容連路，臺署增員與新契暫不可行；可止託付或許兼容連路。",
+      "legacyDisabledError": "今連制不納企業臺署託付或已託供方之兼容契，須許兼容連路。",
+      "desktopDeviceRequired": "請於既錄之桌面機啟託。",
+      "featureDisabled": "此企業尚未啟臺署託付。",
+      "alreadyStopped": "企業臺署託付已止。",
+      "rateLimited": "操作過頻，少頃再試。",
+      "permissionDenied": "無權改此企業臺署託付。",
+      "unavailable": "託付服務暫不可用，少頃再試。",
+      "loadFailed": "未能載入企業臺署託付狀。",
+      "retry": "重試",
+      "existingMembersHint": "今有 {{count}} 位用者皆如故，並將並列於君之名冊。"
+    },
+    "invitation": {
+      "title": "{{name}} 邀君共承 {{provider}}，可啟之乎？",
+      "factAutoRoute": "既啟則列於模型之目，或亦自動擇用；君可隨時辭去",
+      "factAutoRouteDetail": "暫不啟則仍止用，後可於「設定 → 模型供應商」隨時啟之。",
+      "ownerPausedHint": "彼方暫止此享，既啟則俟其復通即可用。",
+      "decline": "辭卻",
+      "later": "暫不啟用",
+      "enable": "啟用",
+      "pendingBadge": "待啟",
+      "detailHeading": "尚未啟用",
+      "detailDescription": "未啟之先皆止用，不列模型之目，亦不自動擇用。既啟則事行於 {{name}} 之機，問答與 AI 所閱卷宗皆經並存彼機。",
+      "donePausedTitle": "已啟 {{name}} 之 {{provider}}",
+      "donePausedDescription": "彼方暫止此享，復通後即現於模型之目。",
+      "enabledToast": "已啟 {{name}} 之 {{provider}}",
+      "enabledPausedToast": "已啟 {{name}} 之 {{provider}}，俟彼方復通可用",
+      "declinedToast": "已辭 {{name}} 之 {{provider}}",
+      "toastMultiple": "有 {{count}} 處遠端供應商待君啟用",
+      "toastAction": "前往察看",
+      "revokedToast": "此邀已失效"
     }
   },
   "providerGroup": {

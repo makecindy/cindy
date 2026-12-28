@@ -719,7 +719,8 @@
           "amount": "估算金額"
         },
         "estimateNote": "金額按本機單價估算，不代表供應商實際帳單。",
-        "moreAria": "{{name}} 的更多操作"
+        "moreAria": "{{name}} 的更多操作",
+        "statusPendingAcceptance": "待啟用"
       },
       "removeConfirm": {
         "title": "刪除對 {{name}} 的分享？",
@@ -945,7 +946,10 @@
       "rejectedTitle": "分享申請未通過",
       "rejectedBody": "{{name}} 沒有同意分享 {{provider}}",
       "reshareTitle": "新的使用請求",
-      "reshareBody": "{{name}} 想經 {{owner}} 的電腦組使用你分享的 {{provider}}"
+      "reshareBody": "{{name}} 想經 {{owner}} 的電腦組使用你分享的 {{provider}}",
+      "invitationTitle": "{{name}} 邀請你使用 {{provider}}",
+      "invitationMultipleTitle": "有 {{count}} 個遠端供應商等你啟用",
+      "invitationBody": "點擊前往「設定 → 模型供應商」啟用"
     },
     "runLimits": {
       "title": "遠端任務數量",
@@ -1002,6 +1006,56 @@
       "updated": "更新於 {{time}}",
       "usageTitle": "用量明細",
       "allowUsageDescription": "開啟後，此分享的所有使用者都能查看分享者及其他所有使用者的暱稱和歷史用量明細。"
+    },
+    "custody": {
+      "title": "託管至企業後台",
+      "rowTitle": "託管至企業後台",
+      "disabledHint": "開啟後預設僅你可在後台管理，可直接新增企業成員使用，或邀請同事作為協作者共同管理。",
+      "activeSummaryEmpty": "尚未新增協作者 · 僅同步本機剩餘額度",
+      "activeSummaryOne": "協作者：{{name}} · 僅同步本機剩餘額度",
+      "activeSummaryMany": "協作者：{{name}}等 {{count}} 人 · 僅同步本機剩餘額度",
+      "remoteOnlyHint": "請在「{{deviceName}}」上開啟或關閉託管。",
+      "openConsole": "前往企業後台管理",
+      "enableFailed": "開啟託管失敗，請稍後重試。",
+      "disableFailed": "停止託管失敗，請稍後重試。",
+      "openConsoleFailed": "無法開啟企業後台，請稍後重試。",
+      "stopConfirm": {
+        "title": "停止「{{provider}}」的企業後台託管？",
+        "description": "停止後，協作者將無法再管理，後台額度快照也會清空；已加入的成員會保留。若此電腦不再使用，請先移除成員。",
+        "confirm": "停止託管"
+      },
+      "legacyDisabledHint": "目前連線模式不支援企業後台託管，需允許相容連線。",
+      "legacyDisabledActiveHint": "目前連線模式未允許相容連線，後台新增成員與新分享連結暫時無法使用；你可以關閉託管或允許相容連線。",
+      "legacyDisabledError": "目前連線模式不支援企業後台託管或已託管供應商的相容連結，需允許相容連線。",
+      "desktopDeviceRequired": "請在已登記的桌面端電腦上開啟託管。",
+      "featureDisabled": "目前企業尚未開啟後台託管功能。",
+      "alreadyStopped": "企業後台託管已停止。",
+      "rateLimited": "操作過於頻繁，請稍後重試。",
+      "permissionDenied": "無權更改此企業後台託管設定。",
+      "unavailable": "託管服務暫時無法使用，請稍後重試。",
+      "loadFailed": "未能載入企業後台託管狀態。",
+      "retry": "重試",
+      "existingMembersHint": "現有 {{count}} 位使用者不受影響，會一起顯示在你的後台名單裡。"
+    },
+    "invitation": {
+      "title": "{{name}} 邀請你使用 {{provider}}，是否啟用？",
+      "factAutoRoute": "啟用後會出現在模型列表，也可能被自動選用；你可以隨時退出",
+      "factAutoRouteDetail": "暫不啟用時預設保持停用，隨時可在「設定 → 模型供應商」開啟。",
+      "ownerPausedHint": "擁有者目前已暫停此分享，啟用後待對方恢復即可使用。",
+      "decline": "拒絕",
+      "later": "暫不啟用",
+      "enable": "啟用",
+      "pendingBadge": "待啟用",
+      "detailHeading": "還沒有啟用",
+      "detailDescription": "啟用前預設已停用，不會出現在模型列表，也不會被自動選用。啟用後任務將在 {{name}} 的電腦上執行，對話內容和 AI 讀取的檔案內容會經過並儲存在對方電腦。",
+      "donePausedTitle": "已啟用 {{name}} 的 {{provider}}",
+      "donePausedDescription": "擁有者目前已暫停分享，恢復後即可在模型列表中使用。",
+      "enabledToast": "已啟用 {{name}} 的 {{provider}}",
+      "enabledPausedToast": "已啟用 {{name}} 的 {{provider}}，待對方恢復後可用",
+      "declinedToast": "已拒絕使用 {{name}} 的 {{provider}}",
+      "toastMultiple": "有 {{count}} 個遠端供應商等你啟用",
+      "toastAction": "去檢視",
+      "revokedToast": "這條邀請已失效"
     }
   },
   "providerGroup": {

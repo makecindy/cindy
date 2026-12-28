@@ -58,6 +58,35 @@ vi.mock('../../../../main/device-link/providerShareApi.js', () => ({
   isAgentNetProviderShare: () => false,
   fetchIdentityCard: vi.fn(),
   sha256Hex: (v: string) => v,
+  setProviderShareForceLegacyPredicate: () => undefined,
+}));
+vi.mock('../../../../main/device-link/providerShareCustody.js', () => ({
+  createDesktopProviderShareCustodyService: () => ({
+    start: () => undefined,
+    stop: () => undefined,
+    ensureLoaded: async () => undefined,
+    shouldForceV1: async () => false,
+    isEverHosted: () => false,
+    recordActivity: () => undefined,
+    getCustody: async () => ({
+      enabled: false,
+      legacyAllowed: true,
+      consoleUrl: null,
+      consoleUrlPath: '/personal/provider-shares',
+      item: null,
+    }),
+    setCustody: async () => ({
+      enabled: false,
+      legacyAllowed: true,
+      consoleUrl: null,
+      consoleUrlPath: '/personal/provider-shares',
+      item: null,
+    }),
+    reportQuotaNow: async () => false,
+  }),
+  startDesktopProviderShareCustody: () => undefined,
+  stopDesktopProviderShareCustody: () => undefined,
+  isProviderEverHostedInCustody: () => false,
 }));
 vi.mock('../../../../main/authManager.js', () => ({
   getDeviceId: () => 'isolated-host',
