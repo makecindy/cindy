@@ -49,7 +49,8 @@ vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: (
     ? { dmThreadsSupported: true, canonicalSessionId: 's1', sessions }
     : { id: args[0], source: 'bot', status: 'active', title: args[0] } };
 } }));
-vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { upsertDeviceSession: vi.fn() } }));
+vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { upsertDeviceSession: vi.fn(),
+  subscribeSessionCatalog: () => () => {}, getSessions: () => [], getDeviceSessions: () => [] } }));
 vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: ({ children, visible, onClosed }: any) => {
   h.sheetClosed = onClosed;
   return visible ? children : null;

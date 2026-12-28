@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useIsFocused, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
@@ -23,12 +23,17 @@ function TopicRow({ deviceId, thread, onSelect }: {
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
+  const cachedTitle = useSyncExternalStore(remoteSessionStore.subscribeSessionCatalog, () => {
+    const merged = remoteSessionStore.getSessions().find(session => session.id === thread.id);
+    return merged?.deviceLinkDeviceId === deviceId ? merged.title
+      : remoteSessionStore.getDeviceSessions(deviceId).find(session => session.id === thread.id)?.title;
+  });
   const task = useRemoteCompanionQuery<RemoteSession>(deviceId, 'local-db:sessions:get', [thread.id]);
   const session = task.value;
   const available = task.online && !task.error && session?.id === thread.id && session.source === 'bot' && session.status === 'active';
   return <Pressable accessibilityRole="button" disabled={!available} style={styles.row}
     onPress={() => { if (available) onSelect(session); }}>
-    <Text numberOfLines={2} style={styles.title}>{session?.title || t('groupChat.thread.title')}</Text>
+    <Text numberOfLines={2} style={styles.title}>{session?.title || cachedTitle || t('groupChat.thread.title')}</Text>
     {session?.updatedAt && <Text style={styles.meta}>{new Date(session.updatedAt).toLocaleDateString()}</Text>}
   </Pressable>;
 }
