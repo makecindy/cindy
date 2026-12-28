@@ -10,16 +10,23 @@ export interface HostSharedModelScope {
   writable(): boolean;
   held(): boolean;
   holdGeneration(): number;
+  credentialConsentSkipped?: (shareId: string) => boolean;
+  canInheritProjectMemory?: (sessionId: string) => Promise<boolean>;
 }
 
 export type HostSharedModelTaskDeps = Pick<HostShareGuestExecutionDeps,
   | 'deviceStarter' | 'readProviderGroupBinding' | 'rgPath' | 'codexPath' | 'mcpProviders' | 'prepareMcpBridge'
+  | 'makerMemory' | 'canInheritProjectMemory' | 'skipCredentialConsent'
   | 'managedSkills' | 'disabledSkillPaths' | 'ghostRoster' | 'webFetch'>;
 
 export function createHostSharedModelTasks(scope: HostSharedModelScope, deps: HostSharedModelTaskDeps) {
   const { source } = scope;
+  const skipCredentialConsent = deps.skipCredentialConsent ?? scope.credentialConsentSkipped;
+  const canInheritProjectMemory = deps.canInheritProjectMemory ?? scope.canInheritProjectMemory;
   const guest = createHostShareGuestExecution({
     ...deps,
+    ...(skipCredentialConsent ? { skipCredentialConsent } : {}),
+    ...(canInheritProjectMemory ? { canInheritProjectMemory } : {}),
     writable: scope.writable, held: scope.held, holdGeneration: scope.holdGeneration, realm: scope.realm,
     session: () => source.session,
     deviceLink: source.deviceLink,

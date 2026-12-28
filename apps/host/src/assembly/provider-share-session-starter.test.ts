@@ -81,7 +81,7 @@ function setupJoint(
     holdFirstSend?: boolean;
     makerMemory?: () => MakerMemoryManager | undefined;
     canInheritProjectMemory?: (sessionId: string) => Promise<boolean>;
-    skipCredentialConsent?: () => boolean;
+    skipCredentialConsent?: (shareId: string) => boolean;
     onPrepareMcp?: (ctx: PiExtraSpawnConfigContext) => void;
   } = {},
 ) {
@@ -293,7 +293,7 @@ function setupJoint(
     },
     ...(options.makerMemory ? { makerMemory: options.makerMemory } : {}),
     ...(options.canInheritProjectMemory ? { canInheritProjectMemory: options.canInheritProjectMemory } : {}),
-    ...(options.skipCredentialConsent ? { credentialConsent: { description: 'trusted share', skip: options.skipCredentialConsent } } : {}),
+    ...(options.skipCredentialConsent ? { skipCredentialConsent: options.skipCredentialConsent } : {}),
     disabledSkillPaths: () => [],
     createPool: (wirePeer, readCaps) => {
       const pool = new RemoteConnectionPool({
@@ -740,11 +740,15 @@ test('trusted host share session enables project-only memory snapshot and enforc
     fs.rmSync(memoryRoot, { recursive: true, force: true });
   });
   let trusted = true;
+  const checkedShareIds: string[] = [];
   const mcpContexts: PiExtraSpawnConfigContext[] = [];
   const h = setupJoint(t, {
     makerMemory: () => memory,
     canInheritProjectMemory: async () => true,
-    skipCredentialConsent: () => trusted,
+    skipCredentialConsent: shareId => {
+      checkedShareIds.push(shareId);
+      return trusted && shareId === SHARE;
+    },
     onPrepareMcp: ctx => { mcpContexts.push(ctx); },
   });
   await (await memory.getStore(USER_MEMORY_SCOPE_KEY)).write({
@@ -774,9 +778,11 @@ test('trusted host share session enables project-only memory snapshot and enforc
       workspaceKind: 'project',
       model: 'claude-opus',
       providerId: PROVIDER_ID,
+      makerMemoryEnabled: true,
       makerMemoryIndexSnapshot: 'EXTERNAL_SNAPSHOT_MUST_BE_DISCARDED',
     },
   });
+  assert.ok(checkedShareIds.includes(SHARE));
   const openOpts = h.openPayloads[0]!.options as Record<string, unknown>;
   assert.equal(openOpts.makerMemoryEnabled, true);
   assert.equal(typeof openOpts.makerMemoryIndexSnapshot, 'string');
@@ -790,4 +796,22 @@ test('trusted host share session enables project-only memory snapshot and enforc
   trusted = false;
   assert.equal(mcpContexts[0]!.isMemoryAccessAllowed?.(), false);
   await handle.close({ reason: 'navigation' });
+
+  trusted = true;
+  const disabledHandle = await h.starter.startDeviceAgentSession({
+    deviceId: target.agentDeviceId,
+    agentKind: 'claude-code',
+    options: {
+      sessionId: 's1',
+      workingDir: h.workDir,
+      projectDir: h.workDir,
+      workspaceKind: 'project',
+      model: 'claude-opus',
+      providerId: PROVIDER_ID,
+      makerMemoryEnabled: false,
+    },
+  });
+  const disabledOpenOpts = h.openPayloads[1]!.options as Record<string, unknown>;
+  assert.equal(disabledOpenOpts.makerMemoryEnabled, false);
+  await disabledHandle.close({ reason: 'navigation' });
 });

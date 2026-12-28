@@ -281,8 +281,15 @@ const requestAdmission = new AsyncLocalStorage<{ check?: MemoryRequestAdmission 
 
 export class MakerMemoryManager {
   static async withRequestAdmission<T>(check: MemoryRequestAdmission, run: () => Promise<T>): Promise<T> {
-    const admission: { check?: typeof check } = { check };
-    check();
+    const outer = requestAdmission.getStore()?.check;
+    const combined: MemoryRequestAdmission = outer
+      ? (directory, opening) => {
+          outer(directory, opening);
+          check(directory, opening);
+        }
+      : check;
+    const admission: { check?: MemoryRequestAdmission } = { check: combined };
+    combined();
     try { return await requestAdmission.run(admission, run); }
     finally { admission.check = undefined; }
   }

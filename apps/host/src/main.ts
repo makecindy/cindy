@@ -202,6 +202,10 @@ import { createBotDmThreadToolCallbacks } from '../../desktop/src/main/localDb/b
 import { createBotPermissionSync } from '../../desktop/src/main/maker-ipc/botPermissionSyncCore.js';
 import { isSharedGuestTurnActive } from '../../desktop/src/main/maker-host/sharedGuestTurnRegistry.js';
 import { resolveHelperSurface } from '../../desktop/src/main/mcp-integrations/helperSurface.js';
+import {
+  dropProviderShareGuestPrefsReadCache,
+  isProviderShareCredentialConsentSkipped,
+} from '../../desktop/src/main/device-link/providerShareGuestPrefs.js';
 import { MODEL_FAVORITES_CHANGED } from '@cindy/device-link';
 import { MODEL_PRICING_CHANGED_CHANNEL } from '../../desktop/src/main/usage/modelPricingCore.js';
 import { notifyUsagePricingChanged } from '../../desktop/src/main/usage/pricingChanges.js';
@@ -2431,6 +2435,17 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         writable: () => account.authenticated && !isAppSessionBoundaryPending() && !hostWriteRefusal(),
         held: () => inputQueue.isHeldForDesktop(),
         holdGeneration: () => inputQueue.profileHoldGeneration(),
+        credentialConsentSkipped: (shareId) => {
+          if (!account.authenticated || isAppSessionBoundaryPending()) return false;
+          dropProviderShareGuestPrefsReadCache();
+          return isProviderShareCredentialConsentSkipped(shareId);
+        },
+        canInheritProjectMemory: async (sessionId) => {
+          const db = getCurrentDbClientSnapshot();
+          if (!db || isAppSessionBoundaryPending()) return false;
+          const surface = await resolveHelperSurface(db.client, sessionId).catch(() => 'restricted');
+          return surface === 'default' && db === getCurrentDbClientSnapshot() && !isAppSessionBoundaryPending();
+        },
       },
       readProviderGroupBinding: id => hostProviderBindings.readProviderGroupBinding(id),
       isProviderGroupTask,

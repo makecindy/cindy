@@ -292,4 +292,40 @@ describe('cindy_memory projectOnly shared-provider isolation', () => {
     expect(afterSessionSearch.isError).toBe(true);
     expect(parseToolText(afterSessionSearch).code).toBe('MAKER_MEMORY_NOT_READY');
   });
+
+  it('aborts mutations before writing to disk when trust is revoked while opening the store', async () => {
+    let trusted = true;
+    const { registry, writeReceipt } = setupRegistry({ allowed: () => trusted });
+    const origGetStore = manager.getStore.bind(manager);
+    let releaseOpen!: () => void;
+    const openPaused = new Promise<void>((resolve) => { releaseOpen = resolve; });
+    let markEntered!: () => void;
+    const enteredOpen = new Promise<void>((resolve) => { markEntered = resolve; });
+    vi.spyOn(manager, 'getStore').mockImplementationOnce((async (
+      absWorkdir: string,
+      opts?: { skipDisabledCheck?: boolean; createIfMissing?: boolean },
+    ) => {
+      markEntered();
+      await openPaused;
+      return origGetStore(absWorkdir, opts);
+    }) as typeof manager.getStore);
+
+    const writePromise = registry.call('memory_write', {
+      type: 'project',
+      name: 'revoked-mid-open',
+      title: 'Revoked Mid Open',
+      description: 'Must not persist after revocation',
+      body: 'SHOULD_NOT_PERSIST',
+    });
+    await enteredOpen;
+    trusted = false;
+    releaseOpen();
+
+    const writeRes = await writePromise;
+    expect(writeRes.isError).toBe(true);
+    expect(parseToolText(writeRes).code).toBe('MAKER_MEMORY_NOT_READY');
+    expect(writeReceipt).not.toHaveBeenCalled();
+    const projectEntries = await (await origGetStore(projectDir)).list();
+    expect(projectEntries.some((entry) => entry.filename === 'project_revoked-mid-open.md')).toBe(false);
+  });
 });

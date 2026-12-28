@@ -69,6 +69,7 @@ export interface HostShareSessionStarterDeps {
   ): Promise<PiExtraSpawnConfig | null>;
   makerMemory?: () => MakerMemoryManager | undefined;
   canInheritProjectMemory?: (sessionId: string) => Promise<boolean>;
+  skipCredentialConsent?: (shareId: string) => boolean;
   managedSkills?: AgentDeps['getManagedSkills'];
   disabledSkillPaths(): readonly string[] | Promise<readonly string[]>;
   ghostRoster?: AgentDeps['getGhostRosterPrompt'];
@@ -104,6 +105,7 @@ export function createHostShareSessionStarter(deps: HostShareSessionStarterDeps)
     ...(deps.onDiagnostic ? { onDiagnostic: deps.onDiagnostic } : {}),
     log,
     async startRemoteSession({
+      shareId,
       agentKind,
       options,
       transport,
@@ -120,7 +122,9 @@ export function createHostShareSessionStarter(deps: HostShareSessionStarterDeps)
         makerMemorySwitchOwned: _makerMemorySwitchOwned,
         ...safeOptions
       } = options;
-      const sharedTrusted = () => deps.credentialConsent?.skip?.() === true;
+      const sharedTrusted = () => deps.skipCredentialConsent
+        ? deps.skipCredentialConsent(shareId) === true
+        : deps.credentialConsent?.skip?.() === true;
       let inheritsProjectMemory = false;
       const requireMemoryCurrent = () => {
         assertStartupCurrent();
@@ -133,7 +137,7 @@ export function createHostShareSessionStarter(deps: HostShareSessionStarterDeps)
         makerMemoryEnabled: false,
       };
       if (
-        options.makerMemoryEnabled === undefined
+        options.makerMemoryEnabled !== false
         && options.sessionId
         && sharedTrusted()
         && !options.botRuntimeProfile
@@ -191,6 +195,7 @@ export function createHostShareSessionStarter(deps: HostShareSessionStarterDeps)
         ...(deps.webFetch ? { webFetch: deps.webFetch } : {}),
         credentialConsent: deps.credentialConsent ?? {
           description: SHARED_PROVIDER_CREDENTIAL_NOTICE,
+          ...(deps.skipCredentialConsent ? { skip: sharedTrusted } : {}),
         },
         prepareMcp: async ({ kind, opts: startOpts, vendorOptions }) => {
           const extra = await deps.prepareMcpBridge(deps.mcpProviders, {
