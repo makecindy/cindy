@@ -10541,6 +10541,8 @@
         "manageAction": "管理",
         "manageAria": "管理 {{name}}",
         "oauthAuthorizationExpired": "授權已失效，需重新連線",
+        "oauthReconnectSuggested": "帳號可能需要重新連線",
+        "oauthReconnectSuggestedInSource": "帳號可能需要重新連線，請到「{{name}}」中操作",
         "installAria": "安裝 {{name}}"
       },
       "market": {
