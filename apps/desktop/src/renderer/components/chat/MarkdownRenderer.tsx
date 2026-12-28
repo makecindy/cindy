@@ -1209,25 +1209,43 @@ async function activateResolvedLocalTarget(
   });
 }
 
-function useInlineFilePreviews(sessionId?: string) {
+type PreviewOpenReport = (open: boolean) => void;
+
+function usePreviewOpenCounter(onChange?: PreviewOpenReport): PreviewOpenReport | undefined {
+  return useMemo(() => {
+    if (!onChange) return undefined;
+    let openCount = 0;
+    return (open) => {
+      openCount += open ? 1 : -1;
+      onChange(openCount > 0);
+    };
+  }, [onChange]);
+}
+
+function useReportPreviewOpen(open: boolean, report?: PreviewOpenReport): void {
+  useEffect(() => {
+    if (!open || !report) return;
+    report(true);
+    return () => report(false);
+  }, [open, report]);
+}
+
+function useInlineFilePreviews(sessionId?: string, onPreviewOpenChange?: PreviewOpenReport) {
   const [image, setImage] = useState<string | null>(null);
   const [file, setFile] = useState<{ path: string; name: string; line?: number } | null>(null);
   const [model, setModel] = useState<string | null>(null);
+  useReportPreviewOpen(Boolean(image || file || model), onPreviewOpenChange);
   const previews = <>
     {image && <ImageLightbox src={image} sessionId={sessionId} onClose={() => setImage(null)} />}
     {file && <TextLightbox filePath={file.path} fileName={file.name} initialLine={file.line} onClose={() => setFile(null)} />}
     {model && <ModelLightbox sessionId={sessionId} source={{ kind: 'local', absPath: model }} onClose={() => setModel(null)} />}
   </>;
-  return { previews, previewOpen: !!(image || file || model), setImage, setFile, setModel };
+  return { previews, setImage, setFile, setModel };
 }
 
 export function QuestionReferenceText({ text, onPreviewOpenChange }: { text: string; onPreviewOpenChange?: (open: boolean) => void }) {
   const ctx = useChatSessionFile();
-  const { previews, previewOpen, setImage, setFile, setModel } = useInlineFilePreviews();
-  useEffect(() => {
-    onPreviewOpenChange?.(previewOpen);
-    return () => onPreviewOpenChange?.(false);
-  }, [previewOpen, onPreviewOpenChange]);
+  const { previews, setImage, setFile, setModel } = useInlineFilePreviews(undefined, onPreviewOpenChange);
   return <>
     {splitQuestionReferences(text).map((part, index) => part.href ? (
       <MarkdownTargetLink
@@ -1250,19 +1268,28 @@ export function QuestionReferenceText({ text, onPreviewOpenChange }: { text: str
   </>;
 }
 
-function UnloadedShareMedia({ path, local, sessionId }: { path: string; local: boolean; sessionId?: string }) {
+function UnloadedShareMedia({ path, local, sessionId, onPreviewOpenChange }: {
+  path: string;
+  local: boolean;
+  sessionId?: string;
+  onPreviewOpenChange?: PreviewOpenReport;
+}) {
   const ctx = useChatSessionFile();
   const fileCtx = useMemo(() => local ? { ...ctx, workingDir: '', origin: LOCAL_FILE_ORIGIN } : ctx, [ctx, local]);
   return (
     <ChatSessionFileProvider value={fileCtx}>
-      <ShareMediaLink path={path} sessionId={sessionId} />
+      <ShareMediaLink path={path} sessionId={sessionId} onPreviewOpenChange={onPreviewOpenChange} />
     </ChatSessionFileProvider>
   );
 }
 
-function ShareMediaLink({ path, sessionId }: { path: string; sessionId?: string }) {
+function ShareMediaLink({ path, sessionId, onPreviewOpenChange }: {
+  path: string;
+  sessionId?: string;
+  onPreviewOpenChange?: PreviewOpenReport;
+}) {
   const ctx = useChatSessionFile();
-  const { previews, setImage, setFile, setModel } = useInlineFilePreviews(sessionId);
+  const { previews, setImage, setFile, setModel } = useInlineFilePreviews(sessionId, onPreviewOpenChange);
   const localKind = localKindFromAbsPath(path, 'text');
   const open = () => activateResolvedLocalTarget(
     { kind: 'resolved-local', href: path, absPath: path, localKind }, ctx, setImage, setFile, setModel,
@@ -1305,6 +1332,7 @@ function MarkdownTargetLink({
   sessionId,
   showFileIcon,
   githubChip,
+  onPreviewOpenChange,
 }: {
   href?: string;
   children: ReactNode;
@@ -1321,6 +1349,7 @@ function MarkdownTargetLink({
   remoteMediaOrigin?: RemoteMediaOrigin;
   sessionId?: string;
   githubChip?: GithubLinkInfo | null;
+  onPreviewOpenChange?: PreviewOpenReport;
 }) {
   const { t } = useTranslation();
   const openWith = useOpenWithMenu({ sessionId });
@@ -1416,7 +1445,7 @@ function MarkdownTargetLink({
     const { normalized, sharePath, shareIsLocal } = markdownImageAddress(target.href, {
       workingDir, allowPrivilegedLinks, remoteMediaOrigin, ownershipPending: Boolean(sessionId) && fileCtx.localConfirmed !== true,
     });
-    if (sharePath) return <UnloadedShareMedia path={sharePath} local={shareIsLocal} sessionId={sessionId} />;
+    if (sharePath) return <UnloadedShareMedia path={sharePath} local={shareIsLocal} sessionId={sessionId} onPreviewOpenChange={onPreviewOpenChange} />;
     return normalized ? <InlineXdtAudioPlayer src={rewriteToRemoteMediaOrigin(normalized, remoteMediaOrigin)} sessionId={sessionId} /> : null;
   }
 
@@ -1846,11 +1875,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   } | null>(null);
   const [modelLightboxPath, setModelLightboxPath] = useState<string | null>(null);
   const previewOpen = Boolean(lightbox || textLightboxFile || modelLightboxPath);
-  useEffect(() => {
-    if (!onPreviewOpenChange) return;
-    onPreviewOpenChange(previewOpen);
-    return () => onPreviewOpenChange(false);
-  }, [previewOpen, onPreviewOpenChange]);
+  useReportPreviewOpen(previewOpen, onPreviewOpenChange);
   const components = useMemo<Components>(
     () => ({
       ...baseComponents,
@@ -1967,7 +1992,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
                 ownershipPending: Boolean(currentSessionId) && sessionFileCtx.localConfirmed !== true,
               });
               if (!allowPrivilegedLinks && !normalized) return alt || null;
-              if (sharePath) return <UnloadedShareMedia path={sharePath} local={shareIsLocal} sessionId={currentSessionId} />;
+              if (sharePath) return <UnloadedShareMedia path={sharePath} local={shareIsLocal} sessionId={currentSessionId} onPreviewOpenChange={onPreviewOpenChange} />;
               if (isManagedMarkdownVideoUrl(normalized)) {
                 return (
                   <ChatVideoView
@@ -2143,6 +2168,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
               fromBarePath={fromBarePath}
               remoteMediaOrigin={remoteMediaOrigin}
               sessionId={currentSessionId}
+              onPreviewOpenChange={onPreviewOpenChange}
             >
               {bare ? bare.label : children}
             </MarkdownTargetLink>
@@ -2276,9 +2302,10 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
   const reveal = useStreamingReveal(incoming.content, streaming, !reducedMotion && streamFadeEnabled,
     content => endsWithLongOpenFence(content, DEFER_STREAMING_CODE_LENGTH));
   const source = reveal.text;
+  const onPreviewOpenChange = usePreviewOpenCounter(incoming.onPreviewOpenChange);
   const props = useMemo(
-    () => (reveal.draining ? { ...incoming, isStreaming: true } : incoming),
-    [incoming, reveal.draining],
+    () => ({ ...incoming, onPreviewOpenChange, ...(reveal.draining ? { isStreaming: true } : {}) }),
+    [incoming, reveal.draining, onPreviewOpenChange],
   );
   const section = (partKey: number, nodeId?: string) =>
     props.galleryMessageKey === undefined ? undefined : replySectionId(props.galleryMessageKey, partKey, nodeId);
@@ -2294,7 +2321,7 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
             remoteMediaOrigin: props.currentSessionId ? toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir) : undefined,
             ownershipPending: Boolean(props.currentSessionId) && sessionFileCtx.localConfirmed !== true,
           });
-          if (sharePath) return <UnloadedShareMedia path={sharePath} local={shareIsLocal} sessionId={props.currentSessionId} />;
+          if (sharePath) return <UnloadedShareMedia path={sharePath} local={shareIsLocal} sessionId={props.currentSessionId} onPreviewOpenChange={props.onPreviewOpenChange} />;
           if (!normalized) return null;
           const playable = kind === 'audio' ? normalized.replace(/^xdt-file:/, 'xdt-audio:') : normalized;
           return render(rewriteToRemoteMediaOrigin(playable, mediaOrigin), Boolean(mediaOrigin));
