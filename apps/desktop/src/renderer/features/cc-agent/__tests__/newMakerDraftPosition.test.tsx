@@ -43,7 +43,13 @@ beforeEach(async () => {
     ghosts: { listSync: () => ({ ghosts: [] }), listPickerModels: async () => [], uiPrompts: async () => [], onChanged: subscribe },
     localDb: {
       sessions: { list: async () => [] },
-      projectAliases: { list: async () => [], onChanged: subscribe },
+      projectAliases: {
+        list: async () => [], onChanged: subscribe,
+        snapshot: async () => ({
+          aliases: [], icons: {}, directories: {}, settingsSupported: true, settingsVersion: 12, platform: 'linux',
+          ownerStamp: { dataOwnerId: owner, ownerGeneration: 1 },
+        }),
+      },
       recentWorkdirs: { list: async () => [], onChanged: subscribe },
     },
     onNewMakerWorktreeBranchChanged: subscribe,
@@ -143,4 +149,22 @@ it('lets the header scroll with suggestions when the bottom editor grows in a sh
   expect(composer().closest('.overflow-y-auto')).toBe(shell);
   expect(shell.classList).toContain('flex-col-reverse');
   expect(screen.getByTestId('create-agent-main').classList).toContain('justify-end');
+});
+
+it('keeps an open project dialog and its edits when the position changes from another window', async () => {
+  localStorage.setItem('featureIntro.project.seen', '1');
+  await openDraft();
+  fireEvent.click(screen.getByTestId('create-agent-mode-pill'));
+  fireEvent.click(await screen.findByRole('button', { name: 'New project' }));
+  const dialog = await screen.findByRole('dialog');
+  const name = within(dialog).getByRole<HTMLInputElement>('textbox', { name: 'Display name' });
+  fireEvent.change(name, { target: { value: 'Unsaved project' } });
+  act(() => {
+    localStorage.setItem(positionKey, 'bottom');
+    window.dispatchEvent(new StorageEvent('storage', { key: positionKey }));
+  });
+  expect(composer().classList.contains('min-h-[86px]')).toBe(true);
+  expect(screen.getByRole('dialog')).toBe(dialog);
+  expect(within(dialog).getByRole('textbox', { name: 'Display name' })).toBe(name);
+  expect(name.value).toBe('Unsaved project');
 });

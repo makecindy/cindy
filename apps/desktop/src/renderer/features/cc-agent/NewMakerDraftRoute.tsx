@@ -10378,38 +10378,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             wtCreating || wtCheckoutBusy || sendInFlight || directoryRecoverySelecting
           }
         />
-        {projectSettingsMode && (
-          <ProjectSettingsDialog
-            key={`${effectiveDeviceLinkDeviceId}:${projectSettingsMode}:${effectiveWorkingDir}`}
-            create={projectSettingsMode === 'create'}
-            navigate={navigate}
-            project={{
-              projectKey: effectiveRemoteHostId
-                ? `remote:${encodeURIComponent(effectiveRemoteHostId)}:${effectiveWorkingDir}`
-                : `local:${effectiveWorkingDir ?? ''}`,
-              scope:
-                effectiveDeviceLinkDeviceId || effectiveRemoteHostId ? 'remote' : 'local',
-              workingDir:
-                projectSettingsMode === 'create' ? '' : (effectiveWorkingDir ?? ''),
-              remoteHostId: effectiveRemoteHostId ?? null,
-              deviceLinkDeviceId: effectiveDeviceLinkDeviceId ?? null,
-              deviceLinkDeviceName: draft.deviceLinkDeviceName ?? null,
-              deviceLinkConnectionStatus: null,
-              displayName: projectSettingsMode === 'create' ? '' : createAgentModeLabel,
-              segments: 1,
-              sessions: [],
-              latestActivityAt: '',
-            }}
-            onClose={() => setProjectSettingsMode(null)}
-            onCreated={handleWorkingDirChange}
-            onImportStarted={(job) => {
-              pendingImportRef.current = {
-                id: job.id,
-                deviceId: effectiveDeviceLinkDeviceId ?? null,
-              };
-            }}
-          />
-        )}
         <FolderPickerPopover
           onCreateProject={canCreateProject ? () => setProjectSettingsMode('create') : undefined}
           open={folderPickerOpen}
@@ -10888,6 +10856,39 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             </div>
           </main>
         </div>
+
+        {projectSettingsMode && (
+          <ProjectSettingsDialog
+            key={`${effectiveDeviceLinkDeviceId}:${projectSettingsMode}:${effectiveWorkingDir}`}
+            create={projectSettingsMode === 'create'}
+            navigate={navigate}
+            project={{
+              projectKey: effectiveRemoteHostId
+                ? `remote:${encodeURIComponent(effectiveRemoteHostId)}:${effectiveWorkingDir}`
+                : `local:${effectiveWorkingDir ?? ''}`,
+              scope:
+                effectiveDeviceLinkDeviceId || effectiveRemoteHostId ? 'remote' : 'local',
+              workingDir:
+                projectSettingsMode === 'create' ? '' : (effectiveWorkingDir ?? ''),
+              remoteHostId: effectiveRemoteHostId ?? null,
+              deviceLinkDeviceId: effectiveDeviceLinkDeviceId ?? null,
+              deviceLinkDeviceName: draft.deviceLinkDeviceName ?? null,
+              deviceLinkConnectionStatus: null,
+              displayName: projectSettingsMode === 'create' ? '' : createAgentModeLabel,
+              segments: 1,
+              sessions: [],
+              latestActivityAt: '',
+            }}
+            onClose={() => setProjectSettingsMode(null)}
+            onCreated={handleWorkingDirChange}
+            onImportStarted={(job) => {
+              pendingImportRef.current = {
+                id: job.id,
+                deviceId: effectiveDeviceLinkDeviceId ?? null,
+              };
+            }}
+          />
+        )}
 
         <CrossAgentConvertDialog
           open={crossAgentDialog.open}
