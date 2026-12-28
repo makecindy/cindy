@@ -2589,6 +2589,47 @@ test('an attachment pick is rejected when an in-flight autosave fails during its
   assert.equal(f.current().attachments.length, 0);
 });
 
+test('a failed pending-attachment persist cleans the card and keeps earlier autosave armed', async () => {
+  let failRecordMutate = false;
+  const f = fixture({
+    richText: true,
+    sendCard: (card) => {
+      if (failRecordMutate && card.type === 'mail-draft-records' && card.op === 'mutate') {
+        failRecordMutate = false;
+        throw new Error('record storage unavailable');
+      }
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-first',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'first.txt', bytes: 5 },
+  });
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-first')?.status, 'accepted');
+  failRecordMutate = true;
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:image:' + key,
+    callId: 'card-call',
+    clickId: 'attach-image-fails',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'b.png', bytes: 6, contentId: 'cid-b' },
+  });
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-image-fails')?.status, 'rejected');
+  assert.equal(f.cardValues().bodyHtml.includes('cid-b'), false);
+  await f.advance(2000);
+  assert.equal(f.writes.length, 1);
+  assert.deepEqual(f.writes[0].attachments.map((file) => file.filename), ['first.txt']);
+  assert.equal(f.current().attachments.some((file) => file.filename === 'first.txt'), true);
+});
+
 test('a rejected attachment admission fails a waiting send', async () => {
   const selectStarted = Promise.withResolvers();
   const releaseSelect = Promise.withResolvers();

@@ -1588,6 +1588,7 @@ var cindyMail = (function () {
           return { ok: false, execution: 'not_executed', message: copy.failed };
         try {
           await mailRecords(function (records) {
+            if (mailEdits.get(key) !== edit) return;
             const current = records[key];
             if (!current || current.callId !== record.callId || current.state !== 'draft') return;
             const pending = Array.isArray(current.pendingAttachments) ? current.pendingAttachments : [];
@@ -1595,13 +1596,20 @@ var cindyMail = (function () {
               current.pendingAttachments = [...pending, message.mailAttachment];
           });
         } catch (error) {
+          if (!liveForAttachment())
+            return { ok: false, execution: 'not_executed', message: copy.failed };
           if (edit.revision === attachmentRevision) edit.revision = Math.max(previousRevision, edit.savedRevision);
           edit.additions = (edit.additions || []).filter(a => a !== message.mailAttachment);
           if (edit.fields.bodyHtml === nextBodyHtml) edit.fields.bodyHtml = previousBodyHtml;
           if (attachmentImagePattern && typeof edit.fields.bodyHtml === 'string')
             edit.fields.bodyHtml = edit.fields.bodyHtml.replace(attachmentImagePattern, '');
+          if (!edit.syncing && edit.savedRevision !== edit.revision && !edit.error)
+            scheduleMailSave(key, record.callId, copy.failed);
+          await showMailDraft({ callId: record.callId }, selected, edit.readBack, copy.failed, key, edit.fields, true, false, undefined, () => liveForAttachment(), copy);
           return { ok: false, execution: 'not_executed', message: copy.failed };
         }
+        if (!liveForAttachment())
+          return { ok: false, execution: 'not_executed', message: copy.failed };
         scheduleMailSave(key, record.callId, copy.failed);
         return { ok: true, accepted: true };
       }
