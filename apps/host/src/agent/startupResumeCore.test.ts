@@ -484,7 +484,10 @@ test('an update that was cancelled, did not install or happened long ago continu
   assert.deepEqual(await restart(), LEFT_TO_USER);
 
   requestStartupInterruptedResumeMarker(root, { ...UPDATED, version: '9.9.10' });
-  assert.deepEqual(await restart(), LEFT_TO_USER);
+  const logs: Array<{ message: string; fields?: Record<string, unknown> }>[] = [];
+  assert.deepEqual(await restart(h => { logs.push(h.logs); }), LEFT_TO_USER);
+  assert.deepEqual(logs[0].filter(({ message }) => message.startsWith('update resume skipped')).map(({ fields }) => fields),
+    [{ requested: '9.9.10', running: '9.9.9' }]);
   assert.equal(fs.existsSync(marker), false);
 
   requestStartupInterruptedResumeMarker(root, UPDATED);
@@ -523,6 +526,32 @@ for (const [away, leave] of [
     assert.equal((await settledBeforeDrain(core.summary())).mode, 'disabled');
   });
 }
+
+test('the update grants one batch even while the same account stays signed in', { timeout: 10_000 }, async (t) => {
+  const { root, open } = await updatedWithAutoResumeOff(t);
+  requestStartupInterruptedResumeMarker(root, UPDATED);
+  const h = harness(root, new Map());
+  const core = h.create();
+  core.start();
+  assert.equal((await settledBeforeDrain(core.summary())).mode, 'resumed');
+  h.timers.flushStagger();
+  await settledBeforeDrain(core.settled());
+  assert.equal(h.calls.resume.length, 1);
+
+  h.state.held = true;
+  h.state.holdGeneration += 1;
+  h.state.held = false;
+  core.resumeAfterHold();
+  seed(await open('owner-a'), 'later-task', 2_000);
+  core.resumeAfterHold();
+  core.start();
+  assert.equal((await settledBeforeDrain(core.summary())).mode, 'disabled');
+  h.timers.flushStagger();
+  await settledBeforeDrain(core.settled());
+  assert.equal(h.calls.resume.length, 1);
+  assert.deepEqual((await core.candidates()).map(row => row.sessionId).sort(), ['later-task', 'task']);
+  core.cancel();
+});
 
 test('a Host that is signed in only long after the update continues nothing', { timeout: 10_000 }, async (t) => {
   const { root, marker } = await updatedWithAutoResumeOff(t);

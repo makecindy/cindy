@@ -2843,8 +2843,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         accountVaultKey(accountRealm, ownerId), !hostWriteRefusal() && !accountSwitcher.isBusy()) };
   }, current: originalRuntimeCurrent });
   selfHostedRelayOwner.bindOwnerRuntime({ credentials, current: originalRuntimeCurrent });
-  resumeCompanionInvitations();
   if (localOwner) startupResume.start();
+  resumeCompanionInvitations();
 }
 
 function projectWorktreeProtected(id: string) {

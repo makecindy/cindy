@@ -57,12 +57,15 @@ export function consumeStartupInterruptedResumeMarker(userDataDir: string): bool
   return takeResumeRequest(userDataDir) !== null;
 }
 
-export function consumeUpdateResume(userDataDir: string, version: string): { ownerId: string; isRecent(): boolean } | null {
+export function consumeUpdateResume(userDataDir: string) {
   const request = takeResumeRequest(userDataDir);
-  if (!request || request.version !== version) return null;
-  const { ownerId, at } = request;
-  if (typeof ownerId !== 'string' || typeof at !== 'number') return null;
-  return { ownerId, isRecent: () => Math.abs(Date.now() - at) <= UPDATE_RESUME_MAX_AGE_MS };
+  if (!request) return null;
+  const { version, ownerId, at } = request;
+  return {
+    version,
+    ownerId,
+    isRecent: () => typeof at === 'number' && Math.abs(Date.now() - at) <= UPDATE_RESUME_MAX_AGE_MS,
+  };
 }
 
 export function latchStartupInterruptedResumeMarker(userDataDir: string): boolean {

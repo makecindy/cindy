@@ -44,6 +44,8 @@ export interface StartupResumeCorePorts {
   isHeld(): boolean;
   holdGeneration(): number;
   isEnabled(): boolean;
+  hasUpdateResume(): boolean;
+  takeUpdateResume(): boolean;
   isDeclared(): boolean;
   canStart(): boolean;
   listCandidates(): Promise<StartupResumeCandidate[]>;
@@ -74,6 +76,7 @@ type Kind = 'online' | 'offline';
 type StartupResumeGroup = 'ordinary' | 'companion';
 
 interface Batch {
+  readonly afterUpdate: boolean;
   readonly scope: string;
   readonly db: unknown;
   deciding: boolean;
@@ -117,22 +120,19 @@ export async function listHostInterruptedCandidates(
 export function hostStartupResumePorts(sources: HostStartupResumeSources): StartupResumeCorePorts {
   const autoResumeEnabled = () => readInterruptedTurnAutoResumeSettingsFrom(sources.profileDir).enabled;
   let update: ReturnType<typeof consumeUpdateResume> | undefined;
-  let updateScope: string | null = null;
-  const resumesAfterUpdate = (): boolean => {
+  const hasUpdateResume = (): boolean => {
     if (update === undefined) {
       if (!sources.isDeclared() || sources.isHeld()) return false;
-      const requested = consumeUpdateResume(sources.profileDir, sources.version);
-      update = autoResumeEnabled() ? null : requested;
+      update = consumeUpdateResume(sources.profileDir);
+      if (update && update.version !== sources.version) {
+        sources.log.info('update resume skipped: another version is running', { requested: update.version, running: sources.version });
+        update = null;
+      }
+      if (autoResumeEnabled()) update = null;
     }
-    if (update === null) return false;
     const { dataOwnerId } = getActiveAppSession();
-    const scope = activeOwnerScopeKey();
-    if (updateScope === null && update.isRecent()) {
-      if (dataOwnerId === null) return false;
-      if (dataOwnerId === update.ownerId) updateScope = scope;
-    }
-    if (updateScope !== scope) update = null;
-    return update !== null;
+    if (!update?.isRecent() || (dataOwnerId !== null && dataOwnerId !== update.ownerId)) update = null;
+    return update !== null && dataOwnerId !== null;
   };
   return {
     dispatcher: sources.dispatcher,
@@ -140,7 +140,13 @@ export function hostStartupResumePorts(sources: HostStartupResumeSources): Start
     db: () => getCurrentDbClientSnapshot()?.client ?? null,
     isHeld: () => sources.isHeld(),
     holdGeneration: () => sources.holdGeneration(),
-    isEnabled: () => resumesAfterUpdate() || autoResumeEnabled(),
+    isEnabled: autoResumeEnabled,
+    hasUpdateResume,
+    takeUpdateResume() {
+      const granted = hasUpdateResume();
+      if (granted) update = null;
+      return granted;
+    },
     isDeclared: () => sources.isDeclared(),
     canStart: () => sources.isReady() && (sources.hasDeviceLink() || getActiveAppSession().mode === 'local'),
     listCandidates: () => listHostInterruptedCandidates(sources.companionShadow()),
@@ -168,10 +174,11 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
   let batch: Batch | null = null;
   const latched = new Set<string>();
   const starts = new Set<(b: Batch) => void>();
-  const enabled = () => dispatcher !== null && ports.isEnabled();
+  const enabled = () => dispatcher !== null && (ports.hasUpdateResume() || ports.isEnabled());
+  const enabledFor = (b: Batch | null) => b?.afterUpdate === true || enabled();
   const markers = new StartupAutoContinuePending({
     currentScope: () => ports.scope(),
-    isEnabled: enabled,
+    isEnabled: () => enabledFor(batch),
     readBootInterruption: sessionId => ports.readInterruption(sessionId),
     broadcastPatch: (sessionId, patch) => {
       try {
@@ -377,7 +384,7 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
       markers.decide(b.scope, [...b.restored, ...scheduled], group === 'companion');
     };
     const runner = new StartupInterruptedAutoResumeRunner({
-      isAutoResumeEnabled: enabled,
+      isAutoResumeEnabled: () => enabledFor(b),
       listCandidates: () => reconcile(b, group),
       isEligible: sessionId => dispatcher!.isEligible(sessionId),
       isAutoResumeStopped: sessionId => dispatcher!.isStopped(sessionId),
@@ -442,13 +449,14 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
   const start = (): void => {
     if (!enabled() || !ports.isDeclared() || !ports.canStart() || latched.has(ports.scope()) || current()) return;
     cancel();
+    const db = ports.db();
+    if (db === null) return;
     const b: Batch = {
-      scope: ports.scope(), db: ports.db(), deciding: true, runners: [], reconciled: new Set(),
+      afterUpdate: ports.takeUpdateResume(), scope: ports.scope(), db, deciding: true, runners: [], reconciled: new Set(),
       kinds: new Map(), covered: new Map(), unknown: new Set(), itemIds: new Map(), restored: new Set(),
       reconciledUnknown: new Set(), rechecks: new Map(), failures: new Map(), abandoned: new Set(), stopped: new Set(),
       waiters: [], ordinarySummary: NONE, summary: Promise.resolve(NONE),
     };
-    if (b.db === null) return;
     batch = b;
     b.summary = run(b);
     for (const started of [...starts]) started(b);

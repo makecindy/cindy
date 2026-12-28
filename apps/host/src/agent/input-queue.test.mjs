@@ -15800,7 +15800,8 @@ for (const timing of ['scheduled', 'in-flight']) {
     const timers = new Map();
     const resume = createStartupResumeCore({
       dispatcher, scope: () => 'test', db: () => unitDatabase, isHeld: () => false, holdGeneration: () => 0,
-      isEnabled: () => true, isDeclared: () => true, canStart: () => true, listCandidates: async () => [],
+      isEnabled: () => true, hasUpdateResume: () => false, takeUpdateResume: () => false,
+      isDeclared: () => true, canStart: () => true, listCandidates: async () => [],
       listStartupCandidates: async group => group === 'ordinary'
         ? [id, other].map((sessionId, index) => ({ sessionId, interruptedAt: 10 - index, activity: null })) : [],
       readInterruption: async () => 10, publishPatch() {}, log() {},
