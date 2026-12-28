@@ -55,6 +55,25 @@ describe('opening a linked message before the history is ready', () => {
     expect(latest.step).toBe('done');
   });
 
+  it('lets the screen focus a target that is already on screen without reading anything', async () => {
+    const { calls, render } = harness();
+    await render({ inTimeline: true });
+    expect(latest.step).toBe('done');
+    await render({ inTimeline: true, historyReady: true });
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_HISTORY_WAIT_MS); });
+    expect(calls.jump).not.toHaveBeenCalled();
+    expect(latest.step).toBe('done');
+  });
+
+  it('goes straight to the old lookup when the history view fails, without waiting or jumping', async () => {
+    const { calls, render } = harness();
+    await render({ historyFailed: true });
+    expect(latest.step).toBe('legacy');
+    await render({ historyFailed: false, historyReady: true });
+    expect(calls.jump).not.toHaveBeenCalled();
+    expect(latest.step).toBe('legacy');
+  });
+
   it('falls back to the old lookup after waiting about 15 seconds', async () => {
     const { calls, render } = harness();
     await render();
