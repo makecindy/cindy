@@ -537,7 +537,7 @@
     "tabOwned": "Von mir geteilt",
     "startIntro": "Lade jemanden ein, alles in dieser Aufgabe zu lesen und mit demselben Agent zu arbeiten.",
     "runsOnThisDevice": "Läuft auf diesem Gerät",
-    "inviteNotice": "Alle, die den Einladungslink haben, können nach der Anmeldung beitreten und erhalten denselben Agent-Zugriff wie der Host. Gäste können die aktuellen Änderungen im gesamten Git-Repository einsehen, auch wenn nur ein Unterordner geteilt wird.",
+    "inviteNotice": "Alle, die den Einladungslink haben, können nach der Anmeldung beitreten. Für Gastnachrichten gilt die vom Host für diese Aufgabe gewählte Berechtigungsstufe, auch bei Vollzugriff. Gäste können per Nachricht keine Aufträge an Worker auslösen. Der Host muss die Anfrage senden. Gäste können die aktuellen Änderungen im gesamten Git-Repository einsehen, auch wenn nur ein Unterordner geteilt wird.",
     "offlineAutoClose": "Die Freigabe endet automatisch, wenn der Host-Computer offline bleibt.",
     "inviteBoxHint": "Sende den Link an dein Teammitglied. Es kann ihn zum Beitreten öffnen oder in Cindy unter „Geteilter Aufgabe beitreten“ einfügen.",
     "invitationMessage": "Du bist eingeladen, „{{title}}“ beizutreten\n{{link}}\nÖffne den Link, um beizutreten. Falls Cindy nicht geöffnet wird, wähle in Cindy „Geteilter Aufgabe beitreten“ und füge diesen Link ein.",
@@ -10604,6 +10604,8 @@
         "manageAction": "Verwalten",
         "manageAria": "{{name}} verwalten",
         "oauthAuthorizationExpired": "Autorisierung abgelaufen — erneute Verbindung erforderlich",
+        "oauthReconnectSuggested": "Konto muss möglicherweise erneut verbunden werden",
+        "oauthReconnectSuggestedInSource": "Konto muss möglicherweise in {{name}} erneut verbunden werden",
         "installAria": "{{name}} installieren"
       },
       "market": {
@@ -16262,7 +16264,7 @@
           "member": "Mitglied",
           "guest": "Gast",
           "companionOf": "Freund von {{name}}",
-          "toolsHint": "Mitglieder dürfen die vorhandenen Tools und privaten Informationen dieses Freundes nutzen. Ergebnisse sind für alle sichtbar. Bestehende Genehmigungsregeln gelten weiterhin. Ein Widerruf stoppt aktive Anfragen, kann aber abgeschlossene Aktionen nicht rückgängig machen.",
+          "toolsHint": "Mitglieder dürfen die vorhandenen Tools und privaten Informationen dieses Freundes nutzen. Ergebnisse sind für alle sichtbar. Bestehende Genehmigungsregeln gelten weiterhin. Ein Widerruf stoppt aktive Anfragen, kann aber abgeschlossene Aktionen nicht rückgängig machen. Bei Anfragen anderer Mitglieder kann der Freund auch mit Toolzugriff keine Nachrichten an andere Aufgaben senden.",
           "ownerOnly": "Nur der Eigentümer dieses Freundes kann diese Freigabe ändern.",
           "authorizeTitle": "Dieser Gruppe erlauben, die Tools und Informationen von {{name}} zu nutzen?",
           "makeAdmin": "Zum Admin machen",
@@ -16373,12 +16375,12 @@
           "accessChatTitle": "Nur Gruppenunterhaltung",
           "accessChatHint": "Antwortet nur auf Grundlage der Gruppennachrichten. Kein Zugriff auf deine Erinnerungen oder privaten Informationen und keine Tools.",
           "accessToolsTitle": "Tools und Informationen",
-          "accessToolsHint": "Kann die vorhandenen Tools von {{name}} und deine privaten Informationen nutzen. Ergebnisse sind für alle sichtbar. Bisherige Freigaberegeln gelten weiter; ein Widerruf des Zugriffs macht bereits ausgeführte Aktionen nicht rückgängig.",
+          "accessToolsHint": "Kann die vorhandenen Tools von {{name}} und deine privaten Informationen nutzen. Ergebnisse sind für alle sichtbar. Bisherige Freigaberegeln gelten weiter; ein Widerruf des Zugriffs macht bereits ausgeführte Aktionen nicht rückgängig. Bei Anfragen anderer Mitglieder kann der Freund auch mit Toolzugriff keine Nachrichten an andere Aufgaben senden.",
           "ownedMemberAccessChatHint": "Bei Anfragen anderer Mitglieder: Antwortet nur auf Grundlage der Gruppennachrichten. Kein Zugriff auf deine Erinnerungen oder privaten Informationen und keine Tools.",
-          "ownedMemberAccessToolsHint": "Bei Anfragen anderer Mitglieder: Kann die vorhandenen Tools von {{name}} und deine privaten Informationen nutzen. Ergebnisse sind für alle sichtbar. Bisherige Freigaberegeln gelten weiter; ein Widerruf des Zugriffs macht bereits ausgeführte Aktionen nicht rückgängig.",
+          "ownedMemberAccessToolsHint": "Bei Anfragen anderer Mitglieder: Kann die vorhandenen Tools von {{name}} und deine privaten Informationen nutzen. Ergebnisse sind für alle sichtbar. Bisherige Freigaberegeln gelten weiter; ein Widerruf des Zugriffs macht bereits ausgeführte Aktionen nicht rückgängig. Bei Anfragen anderer Mitglieder kann der Freund auch mit Toolzugriff keine Nachrichten an andere Aufgaben senden.",
           "memberAccessNoneHint": "Nur der Inhaber kann hier eine Antwort anfordern.",
           "memberAccessChatHint": "Bei Anfragen anderer Mitglieder: Antwortet nur auf Grundlage der Gruppennachrichten. Kein Zugriff auf Erinnerungen oder private Informationen des Inhabers und keine Tools.",
-          "memberAccessToolsHint": "Bei Anfragen anderer Mitglieder: Kann vorhandene Tools und private Informationen des Inhabers nutzen. Ergebnisse sind für alle sichtbar. Bestehende Genehmigungsregeln gelten weiterhin.",
+          "memberAccessToolsHint": "Bei Anfragen anderer Mitglieder: Kann vorhandene Tools und private Informationen des Inhabers nutzen. Ergebnisse sind für alle sichtbar. Bestehende Genehmigungsregeln gelten weiterhin. Bei Anfragen anderer Mitglieder kann der Freund auch mit Toolzugriff keine Nachrichten an andere Aufgaben senden.",
           "capabilitiesRow": "Tools und Zugriffsrechte von {{name}}",
           "accessMenu": "Berechtigungen in dieser Gruppe",
           "assistantComputer": "Ausführender Computer",
@@ -16454,23 +16456,23 @@
               "chatTitle": "Nur Chat",
               "chatHint": "Antwortet anhand von Persona und Regeln des Freundes sowie dem Gruppen-Prompt, ohne Tools aufzurufen oder Dateien zu lesen.",
               "readOnlyTitle": "Verknüpftes Projekt (nur Lesen)",
-              "readOnlyHint": "Kann Dateien und Dokumente des verknüpften Projekts lesen und durchsuchen, um präzise zu antworten. Das Schreiben von Dateien, ändernde Befehle und private Tools sind blockiert.",
+              "readOnlyHint": "Kann Dateien und Dokumente des verknüpften Projekts lesen und durchsuchen, um präzise zu antworten. Das Schreiben von Dateien, ändernde Befehle und private Tools sind blockiert. Bei Anfragen anderer Mitglieder kann der Freund auch mit Toolzugriff keine Nachrichten an andere Aufgaben senden.",
               "readOnlyNoProjectHint": "Es ist noch kein verknüpftes Projekt verfügbar. Wähle oben ein Projekt aus oder verknüpfe ein Projekt mit diesem Freund; andernfalls wird nur im reinen Chat-Modus geantwortet.",
               "autoTitle": "Maximal Automatische Genehmigung",
-              "autoHint": "Kann die Tools von {{name}} innerhalb der Grenzen der automatischen Genehmigung nutzen; destruktive Aktionen bleiben geschützt und dein privates Profil bleibt verborgen.",
+              "autoHint": "Kann die Tools von {{name}} innerhalb der Grenzen der automatischen Genehmigung nutzen; destruktive Aktionen bleiben geschützt und dein privates Profil bleibt verborgen. Bei Anfragen anderer Mitglieder kann der Freund auch mit Toolzugriff keine Nachrichten an andere Aufgaben senden.",
               "sameAsOwnerTitle": "Gleicher Zugriff wie ich",
-              "sameAsOwnerHint": "Anfragen von zugelassenen Gruppenmitgliedern laufen mit der eigenen Berechtigungsstufe von {{name}}, genau wie deine eigenen Anfragen.",
+              "sameAsOwnerHint": "Anfragen von zugelassenen Gruppenmitgliedern laufen mit der eigenen Berechtigungsstufe von {{name}}. Bei Anfragen anderer Mitglieder kann der Freund auch mit Toolzugriff keine Nachrichten an andere Aufgaben senden.",
               "sameAsOwnerWarning": "Warnung: Zugelassene Gruppenmitglieder können {{name}} gemäß der eigenen Berechtigungsstufe Befehle auf diesem Computer ausführen oder Dateien bearbeiten lassen."
             },
             "permissionConfirm": {
               "confirm": "Confirm",
               "auto": {
                 "title": "Gruppenmitgliedern erlauben, die Tools von {{name}} zu nutzen?",
-                "description": "Gruppenmitglieder können die Tools von {{name}} innerhalb der Grenzen der automatischen Genehmigung aufrufen, und die Ergebnisse sind für die gesamte Gruppe sichtbar."
+                "description": "Gruppenmitglieder können die Tools von {{name}} innerhalb der Grenzen der automatischen Genehmigung aufrufen, und die Ergebnisse sind für die gesamte Gruppe sichtbar. Bei Anfragen anderer Mitglieder kann der Freund auch mit Toolzugriff keine Nachrichten an andere Aufgaben senden."
               },
               "same-as-owner": {
                 "title": "Gruppenmitgliedern deine eigene Berechtigungsstufe geben?",
-                "description": "Anfragen von zugelassenen Gruppenmitgliedern laufen auf diesem Computer mit der vollen Berechtigungsstufe von {{name}} (einschließlich Lesen/Schreiben von Dateien oder Ausführen von Befehlen ohne erneute Rückfrage, wenn {{name}} Vollzugriff hat)."
+                "description": "Anfragen von zugelassenen Gruppenmitgliedern laufen auf diesem Computer mit der vollen Berechtigungsstufe von {{name}} (einschließlich Lesen/Schreiben von Dateien oder Ausführen von Befehlen ohne erneute Rückfrage, wenn {{name}} Vollzugriff hat). Bei Anfragen anderer Mitglieder kann der Freund auch mit Toolzugriff keine Nachrichten an andere Aufgaben senden."
               }
             },
             "idleLimit": {
@@ -16857,7 +16859,6 @@
       "permissionDenied": "Die Berechtigung zum Lesen oder Speichern dieses Eintrags fehlt. Passe die Berechtigungen an und versuch es erneut.",
       "setupDeferred": "Setze Anmeldung und Verifizierung im Chat des Freundes fort.",
       "automationInvalid": "Die Automatisierungsdefinition konnte nicht konvertiert werden. Die Automatisierung wurde nicht erstellt.",
-      "backgroundServiceUnsupported": "Im Hintergrunddienst-Modus noch nicht verfügbar: Freunde aus anderen Apps importieren",
       "itemFailed": "Dieser Eintrag ist noch nicht fertig. Versuch es erneut oder sieh dir die Importdetails an.",
       "chatPartial": "Dein Freund wurde erstellt, aber einige Inhalte wurden nicht vollständig gespeichert. Die folgenden Einträge erfordern noch deine Aufmerksamkeit. Andere Inhalte und der Chat bleiben verfügbar.",
       "imBotOwnerMissing": "Keine Benutzer-ID des Eigentümers gefunden. Schließe die Verbindung dieses Bots auf der Seite „Messaging-Plattformen“ des Freundes ab.",
@@ -18212,6 +18213,7 @@
           "allowOnce": "Einmal erlauben",
           "alwaysAllowForSession": "Für diese Aufgabe immer erlauben",
           "deny": "Ablehnen",
+          "permissionIncomplete": "Der vollständige Inhalt dieser Aktion wird hier nicht angezeigt. Prüfe ihn in Cindy und antworte dort.",
           "permissionTimeout": "Zeitüberschreitung beim Warten auf die Freigabe. Die Berechtigungsanfrage wurde abgelehnt."
         },
         "run": {
@@ -19640,7 +19642,6 @@
       "steerNotSent": "Nachricht nicht gesendet. Das Einbringen ist vorübergehend nicht verfügbar; dein Entwurf wurde beibehalten.",
       "credentialSwitchApplied": "Der Wechsel des Modellanbieters ist jetzt wirksam.",
       "credentialSwitchFailed": "Wechsel des Modellanbieters fehlgeschlagen. Wähle das Modell erneut.",
-      "sharedAntigravityMemoryHint": "Geteiltes Antigravity greift nicht automatisch auf den lokalen Projektspeicher zu. Wechsle dazu zu einem lokalen Modell, das den Cindy-Speicher unterstützt.",
       "credentialSwitchKeptSettings": "Dieser Wechsel konnte nicht abgeschlossen werden. Die Aufgabe verwendet weiterhin die bisherigen Einstellungen.",
       "modelSwitchContextGuard": {
         "warnToast": "Diese Unterhaltung nutzt bereits {{used}} — etwa {{pct}} % der Kapazität von {{total}} des neuen Modells",
@@ -23086,9 +23087,11 @@
           "automationMultiPrCheckAuthTitle_other": "{{count}} Automatisierungen scheiterten an der GitHub-Anmeldung",
           "automationMultiPrecheckTitle_one": "{{count}} Automatisierung durch Vorabprüfung blockiert",
           "automationMultiPrecheckTitle_other": "{{count}} Automatisierungen durch Vorabprüfungen blockiert",
+          "automationMultiModelAccessDeniedTitle_one": "{{count}} Automatisierung hat keinen Zugriff auf das gewählte Modell",
           "automationMultiModelUnavailableTitle_one": "{{count}} Automatisierung hat eine nicht verfügbare Modellroute",
           "automationMultiSessionRebuildTitle_one": "{{count}} Automatisierung erfordert einen Neuaufbau der Aufgabe",
           "automationMultiPluginEngineTitle_one": "{{count}} Automatisierung kann nicht auf einer Plugin-Engine ausgeführt werden",
+          "automationMultiModelAccessDeniedTitle_other": "{{count}} Automatisierungen haben keinen Zugriff auf das gewählte Modell",
           "automationMultiModelUnavailableTitle_other": "{{count}} Automatisierungen haben nicht verfügbare Modellrouten",
           "automationMultiSessionRebuildTitle_other": "{{count}} Automatisierungen erfordern einen Neuaufbau der Aufgabe",
           "automationMultiPluginEngineTitle_other": "{{count}} Automatisierungen können nicht auf einer Plugin-Engine ausgeführt werden",
@@ -23105,9 +23108,11 @@
             "prCheckAuth_other": "{{count}} GitHub-Anmeldungen",
             "precheck_one": "{{count}} Vorabprüfung",
             "precheck_other": "{{count}} Vorabprüfungen",
+            "modelAccessDenied_one": "{{count}} ohne Modellzugriff",
             "modelUnavailable_one": "{{count}} Modellroute",
             "sessionRebuild_one": "{{count}} Aufgaben-Neuaufbau",
             "pluginEngine_one": "{{count}} Plugin-Engine",
+            "modelAccessDenied_other": "{{count}} ohne Modellzugriff",
             "modelUnavailable_other": "{{count}} Modellrouten",
             "sessionRebuild_other": "{{count}} Aufgaben-Neuaufbauten",
             "pluginEngine_other": "{{count}} Plugin-Engines",
@@ -25150,6 +25155,7 @@
   },
   "issueAgent": {
     "command": {
+      "description": "Sende dem {{appName}}-Team Probleme oder Vorschläge. {{appName}} hilft beim Ordnen der Angaben und reicht sie nach deiner Bestätigung als GitHub-Issue ein.\n\nVerwendung: /issue [Kurzbeschreibung]",
       "instruction": "Ich möchte Feedback zu {{appName}} einreichen. Hilf mir, daraus ein klares GitHub-Issue zu machen: Kläre, ob es ein Fehler oder ein Vorschlag ist, und frage nur nach tatsächlich fehlenden Angaben – arbeite keinen festen Fragebogen ab. Für normale Vorschläge ist keine Fehler-Checkliste nötig; überspringe Fragen zu Harness, Modell und Denkintensität, wenn sie nicht relevant sind. Fasse vom Benutzer bereitgestellte Zitate und Beispiele standardmäßig zusammen oder verallgemeinere sie, statt Informationen zu kopieren, die eine Person, ein Gespräch oder einen geschäftlichen Kontext identifizieren könnten. Screenshots in diesem Chat werden nicht auf GitHub hochgeladen – schreibe niemals, dass Screenshots angehängt wurden; beschreibe stattdessen, was darauf zu sehen war. Nimm mit meiner Zustimmung bereinigte Diagnosezusammenfassungen auf; füge niemals Passwörter, Tokens, E-Mail-Adressen, persönliche Pfade oder nicht relevante Dateien ein. Beschreibe bei Funktionswünschen den sichtbaren Anwendungsfall und den Wunsch; schreibe keine Repository-Pfade, Implementierungspläne oder Abnahme-Checklisten, außer ich bitte darum. Sobald genügend Informationen vorliegen, reiche das Issue mit dem Tool submit_github_issue über cindy_helper call_tool ein (category=feedback; du kannst zuerst list_tools ausführen, um die Parameter zu prüfen; vor dem Absenden wird mir eine Bestätigungskarte angezeigt). Es muss kein GitHub-Plugin und kein Konto eingerichtet werden: Standardmäßig wird der offizielle Bot von Cindy verwendet; ein funktionierendes GitHub-Konto erscheint auf der Bestätigungskarte nur als optionale Identität. Nenne mir nach dem Erstellen die Issue-Nummer und den Link, erkläre, dass Cindy Open Source ist, und biete mir an, beim Reproduzieren, Beheben, Testen oder Erweitern anhand des Quellcodes zu helfen. Wenn das Einreichen fehlschlägt, nenne mir ehrlich den Grund.{{details}}",
       "detailsPrefix": "\nMeine erste Beschreibung: {{details}}"
     },

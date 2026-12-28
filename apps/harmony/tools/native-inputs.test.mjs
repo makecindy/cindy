@@ -4,6 +4,8 @@ import test from 'node:test';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import { AbortController as BundledAbortController } from './abort-controller.mjs';
+import traditionalStrings from '../entry/src/main/resources/lzh/element/string.json' with { type: 'json' };
+import simplifiedStrings from '../entry/src/main/resources/lzh_CN/element/string.json' with { type: 'json' };
 
 test('drawer content avoids the innermost edge of overlapping window obstructions at display density', async () => {
   const source = new URL('../entry/src/main/ets/pages/homeDrawerInsets.ts', import.meta.url);
@@ -59,8 +61,9 @@ test('report companion playback when AudioKit renders PCM, and retire its progre
     } }],
   });
   const { callAudio } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
-  const events = [];
+  const events = [], captured = [];
   const call = await callAudio({
+    onChunk: chunk => captured.push(chunk),
     sampleRate: 16000, playbackSampleRate: 24000, canStart: () => true,
     onPlaybackLevel: event => events.push({ type: 'playing', ...event }),
     onPlaybackFinished: event => events.push({ type: 'finished', ...event }),
@@ -72,6 +75,20 @@ test('report companion playback when AudioKit renders PCM, and retire its progre
   const render = () => callbacks.get('writeData')(output.buffer);
 
   render();
+  await call.playCue('connected');
+  render();
+  assert.ok(output.some(v => v !== 0));
+  const speak = () => callbacks.get('readData')(samples.buffer);
+  speak();
+  await call.setCaptureMuted(true);
+  speak();
+  await call.setCaptureMuted(false);
+  for (let i = 0; i < 6; i++) render();
+  speak();
+  assert.deepEqual(captured.map(({ trace }) => [trace.chunkIndex, trace.durationMs]), [[0, 15], [1, 15]]);
+  assert.deepEqual(new Int16Array(captured[0].pcm16), samples);
+  assert.ok(output.every(v => v === 0));
+  assert.deepEqual(events, []);
   await call.enqueuePlayback('reply', encoded, 24000, true);
   assert.deepEqual(events, []);
   render();
@@ -212,6 +229,12 @@ test('register, rotate and unbind one device and import only granted share URIs'
     await restarted.native.disablePush('owner','access');
     assert.deepEqual(calls.slice(-2), [tasks,chat].map(url=>({url,method:'DELETE',body:{token:'one'}})));
     assert.equal(await restarted.native.restorePush('owner'), 'disabled');
+    ws.settings = { relays: { route: { name: 'Studio' } } };
+    assert.equal(await ws.native.enablePush(ws,'owner',true),'push_chat_only');
+    assert.deepEqual(calls.slice(-2).map(c => [c.url, c.method]), [[tasks, 'DELETE'], [chat, 'PUT']]);
+    ws.settings.relays.route = undefined;
+    launch({ uri: 'cindycn://relay/join?test' }, ability);
+    assert.deepEqual(events.pop(), { relayInvitation: 'cindycn://relay/join?test' });
     failures.add(chat);
     assert.equal(await ws.native.enablePush(ws,'owner',true),'push_task_only');
     failures.clear();
@@ -770,4 +793,118 @@ test('uploadFile forwards sharedTaskId to presign-put and isolates presign ticke
   } finally {
     delete globalThis.uploadTest;
   }
+});
+
+test('settings cache cleanup preserves unsent work, preferences, offline directory and unrelated accounts', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => { sqlite.close(); delete globalThis.harmonyCacheStore; });
+  globalThis.harmonyCacheStore = {
+    executeSql: (sql, args = []) => sqlite.prepare(sql).run(...args),
+    beginTransaction: () => sqlite.exec('BEGIN'),
+    commit: () => sqlite.exec('COMMIT'),
+    rollBack: () => sqlite.exec('ROLLBACK'),
+    querySql(sql, args) {
+      const rows = sqlite.prepare(sql).all(...args);
+      let index = -1;
+      return { goToNextRow: () => ++index < rows.length, getString: () => rows[index].body, close() {} };
+    },
+  };
+  const bundle = await build({
+    entryPoints: [fileURLToPath(new URL('../entry/src/main/ets/services/cache.js', import.meta.url))],
+    bundle: true, write: false, format: 'esm',
+    plugins: [{ name: 'local-cache', setup(builder) {
+      builder.onResolve({ filter: /^@ohos\.data\.relationalStore$/ }, args => ({ path: args.path, namespace: 'port' }));
+      builder.onLoad({ filter: /.*/, namespace: 'port' }, () => ({
+        contents: 'export default {SecurityLevel:{S3:3},getRdbStore:async()=>globalThis.harmonyCacheStore}',
+      }));
+    } }],
+  });
+  const { openCache } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  const cache = await openCache({});
+  const rows = ['history', 'companion-avatar', 'draft', 'attachments', 'outbox', 'creation', 'devices', 'tasks-v2',
+    'model-favorites', 'voice-dictionary', 'future-setting'];
+  const data = 'draft'.repeat(4000);
+  for (const owner of ['one', 'two']) for (const host of ['mac', 'pc']) {
+    for (const name of rows) await cache.write([owner, host, 'task', name], data);
+  }
+  await cache.clearRebuildable('one');
+  const reopened = await openCache({});
+  for (const owner of ['one', 'two']) for (const host of ['mac', 'pc']) {
+    for (const name of rows) {
+      const cleared = owner === 'one' && ['history', 'companion-avatar'].includes(name);
+      assert.equal(await reopened.read([owner, host, 'task', name]), cleared ? null : data);
+    }
+  }
+  await reopened.forget('one', 'pc');
+  assert.equal(await reopened.read(['one', 'pc', 'task', 'draft']), null);
+  assert.equal(await reopened.read(['one', 'mac', 'task', 'draft']), data);
+  await reopened.forget('one');
+  assert.equal(await reopened.read(['one', 'mac', 'task', 'draft']), null);
+});
+
+test('settings appearance, classical script, voice and diagnostics restore saved values and roll back failed writes', async t => {
+  const source = new URL('../entry/src/main/ets/services/interfacePreferences.ets', import.meta.url);
+  const values = new Map(), storage = new Map(), applied = [];
+  let fail = false;
+  const ctx = { config: {}, getApplicationContext: () => ({ setColorMode() {}, setLanguage: lang => applied.push(lang) }) };
+  globalThis.AppStorage = { get: key => storage.get(key), setOrCreate: (key, value) => storage.set(key, value) };
+  globalThis.settingsTestStore = {
+    getSync: (key, fallback) => values.get(key) ?? fallback,
+    putSync: (key, value) => values.set(key, value),
+    flush: async () => { if (fail) { fail = false; throw new Error('flush failed'); } },
+  };
+  t.after(() => { delete globalThis.AppStorage; delete globalThis.settingsTestStore; });
+  const modules = {
+    '@kit.AbilityKit': 'export const ConfigurationConstant = {ColorMode:{COLOR_MODE_DARK:0,COLOR_MODE_LIGHT:1,COLOR_MODE_NOT_SET:-1}};',
+    '@kit.ArkData': 'export const preferences = { getPreferencesSync: () => globalThis.settingsTestStore };',
+    '@kit.LocalizationKit': 'export const i18n = {System:{getSystemLanguage:()=>"en-US"}};',
+    './userBubble': 'export const parseUserBubblePreference=()=>"default", bubblePalette=()=>null;',
+  };
+  const bundle = await build({
+    entryPoints: [fileURLToPath(source)], loader: { '.ets': 'ts' },
+    bundle: true, write: false, format: 'esm',
+    plugins: [{ name: 'settings-test', setup(builder) {
+      builder.onResolve({ filter: /.*/ }, arg => modules[arg.path] ? { path: arg.path, namespace: 'settings' } : undefined);
+      builder.onLoad({ filter: /.*/, namespace: 'settings' }, arg => ({ contents: modules[arg.path] }));
+    } }],
+  });
+  const prefs = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  prefs.restoreInterface(ctx);
+  assert.equal(storage.get('voiceAutoSend'), false);
+  assert.equal(storage.get('diagnosticsEnabled'), false);
+  await prefs.changeInterfaceLanguage(ctx, 'lzh');
+  assert.equal(applied.at(-1), 'lzh');
+  await prefs.changeClassicalScript(ctx, 'simplified');
+  assert.equal(applied.at(-1), 'lzh-CN');
+  const original = new Map(traditionalStrings.string.map(row => [row.name, row.value]));
+  const simplified = simplifiedStrings.string;
+  const overrides = new Map(simplified.map(row => [row.name, row.value]));
+  assert.equal(overrides.get('settings'), '规制');
+  assert.equal(overrides.get('feedback_resume_neutral'), '复连');
+  assert.equal(overrides.get('feedback_resume_succeeded'), '已复连');
+  assert.equal(overrides.get('feedback_resume_failed'), '复连未成');
+  for (const row of simplified) {
+    assert.ok(original.has(row.name), row.name);
+    assert.deepEqual(row.value.match(/%[0-9$]*[dsf]/g), original.get(row.name).match(/%[0-9$]*[dsf]/g), row.name);
+  }
+  await prefs.changeStringPreference(ctx, 'appWallpaper', 'none', 'aurora');
+  await prefs.changeStringPreference(ctx, 'wallpaperMotion', 'subtle', 'still');
+  const toggles = ['colorBlindFriendly', 'voiceAutoSend', 'diagnosticsEnabled'];
+  for (const key of toggles) await prefs.changeBooleanPreference(ctx, key, true);
+  storage.clear();
+  prefs.restoreInterface(ctx);
+  assert.equal(storage.get('interfaceLocale'), 'zh-Hans-x-lzh');
+  assert.equal(storage.get('wallpaperMotion'), 'still');
+  assert.equal(storage.get('appWallpaper'), 'aurora');
+  for (const key of toggles) {
+    assert.equal(storage.get(key), true);
+    fail = true;
+    await assert.rejects(prefs.changeBooleanPreference(ctx, key, false), /flush failed/);
+    assert.equal(storage.get(key), true);
+    assert.equal(values.get(key), 'true');
+  }
+  await prefs.changeClassicalScript(ctx, 'traditional');
+  assert.equal(storage.get('interfaceLocale'), 'zh-Hant-x-lzh');
+  assert.equal(applied.at(-1), 'lzh');
 });

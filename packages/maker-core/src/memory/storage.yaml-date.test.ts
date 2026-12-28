@@ -42,6 +42,15 @@ describe('memory files with unquoted YAML dates', () => {
     );
   }
 
+  it('parses memory headers as plain data only', async () => {
+    const fields = JSON.stringify({ title: 'Release', description: 'Release notes', type: 'project' });
+    await fs.writeFile(path.join(dir, filename), `---js\n${fields}\n---\nshippedkeyword\n`, 'utf8');
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      expect((await store.list()).map((record) => record.filename)).toEqual([neighbor]);
+      await expect(store.read(filename)).rejects.toMatchObject({ code: 'invalid-frontmatter' });
+    }
+  });
+
   it.each(['title', 'description'] as const)('opens, lists and searches the project when %s is a date', async (field) => {
     await writeShard(filename, { [field]: '2026-05-01' });
 

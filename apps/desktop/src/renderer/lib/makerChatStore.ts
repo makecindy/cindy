@@ -1,3 +1,4 @@
+import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { LocalHistoryPageRead } from './localHistoryPageRead';
 import type { PlanAnnotation } from '@/components/new-chat/planAnnotations';
 import { omittedImageName } from './omittedImageName';
@@ -95,7 +96,6 @@ import {
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
   parseAgentErrorCode,
-  localizeSubscriptionAccountError,
   localizeUnavailableModelGroup,
 } from '@cindy/maker-shared/error-redaction';
 import {
@@ -454,7 +454,7 @@ export function remoteErrorI18nKey(msg: string): string | undefined {
   const remoteTargetKey = hostRemoteTargetErrorI18nKey(msg);
   if (remoteTargetKey) return remoteTargetKey;
   const parsed = parseAgentErrorCode(msg);
-  return parsed ? chatRemoteErrorGuidanceKey(parsed.code, null) : undefined;
+  return parsed ? chatRemoteErrorGuidanceKey(parsed.code, null, msg) : undefined;
 }
 
 export function decodeRemoteErrorMessage(msg: string): string {
@@ -462,7 +462,7 @@ export function decodeRemoteErrorMessage(msg: string): string {
   if (held) return i18n.t(held);
   const routeGuidance = localizeUnavailableModelGroup(msg, i18n.t);
   if (routeGuidance) return routeGuidance;
-  const subscriptionGuidance = localizeSubscriptionAccountError(msg, i18n.t, i18n.resolvedLanguage ?? i18n.language);
+  const subscriptionGuidance = localizeSubscriptionSelectionError(msg, i18n.t, i18n.resolvedLanguage ?? i18n.language);
   if (subscriptionGuidance) return subscriptionGuidance;
   const recovery = sharedTaskRecoveryReason(msg);
   if (recovery) return i18n.t(`sharedTaskRecovery.reason.${recovery}`);
@@ -472,7 +472,7 @@ export function decodeRemoteErrorMessage(msg: string): string {
   if (remoteTargetKey) return i18n.t(remoteTargetKey);
   const parsed = parseAgentErrorCode(msg);
   return parsed
-    ? i18n.t(chatRemoteErrorGuidanceKey(parsed.code, null)!, { defaultValue: parsed.fallback })
+    ? i18n.t(chatRemoteErrorGuidanceKey(parsed.code, null, msg)!, { defaultValue: parsed.fallback })
     : msg;
 }
 
@@ -495,7 +495,7 @@ export function remoteErrorMessageForBanner(error: unknown): string {
   if (maintenanceInputRefused(error)) return i18n.t('newChat.remoteOutbox.maintenanceRetry');
   const held = hostProfileHoldI18nKey(msg, 'send');
   if (held) return i18n.t(held);
-  if (localizeSubscriptionAccountError(msg, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return msg;
+  if (localizeSubscriptionSelectionError(msg, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return msg;
   if (isMemberTokenLimitPaused(msg)) return msg;
   const key = remoteErrorI18nKey(msg);
   return key && i18n.exists(key) ? msg : decodeRemoteErrorMessage(msg);

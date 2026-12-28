@@ -371,6 +371,37 @@ function shareQuotaAccountSnapshot(raw: unknown, now: number): ProviderGroupShar
     : null;
 }
 
+function sharedClaudeAccountState(account: ProviderGroupShareQuotaAccount, model: string | null | undefined, now: number) {
+  const scoped = matchScopedWindowForModel(account.scoped, model);
+  const limit = accountUsageLimitFromWindows([
+    ...account.windows.map(window => ({ usedPercent: window.usedPercent,
+      resetsAtSec: window.resetAtMs === null ? null : window.resetAtMs / 1000 })),
+    ...(scoped ? [{ usedPercent: scoped.utilization, resetsAtSec: scoped.resetsAt }] : []),
+  ], now);
+  const state = quotaWindowsScheduleState(account.windows, now);
+  const scopedLeft = scoped ? liveWindowLeft(scoped.utilization, scoped.resetsAt ? scoped.resetsAt * 1000 : null, now) : null;
+  const minWindowLeft = tightestLeft([state.minWindowLeft ?? null, scopedLeft]);
+  return { ...state, ...(minWindowLeft !== null ? { minWindowLeft } : {}), ...limit };
+}
+
+export function sharedClaudeQuotaConfirmsReplacement(
+  raw: ProviderGroupShareQuotaSnapshot | null | undefined, model: string, now: number, resetAtMs: number, reportedAt: number,
+): boolean {
+  const snapshot = providerGroupShareQuotaSnapshot(raw, now);
+  if (snapshot?.providerKind !== 'claude' || !snapshot.otherAccounts?.length) return false;
+  let matched = false;
+  let replacement = false;
+  for (const account of [snapshot, ...snapshot.otherAccounts]) {
+    if (account.updatedAt <= reportedAt || account.updatedAt > now) continue;
+    const state = sharedClaudeAccountState(account, model, now);
+    if (state.limited && state.resetAtMs === resetAtMs) matched = true;
+    if (!state.limited && (state.minWindowLeft ?? 0) > 0
+      && account.windows.some(w => !isShortWindowMs(w.windowMs) && (w.resetAtMs === null || w.resetAtMs > now))) replacement = true;
+    if (matched && replacement) return true;
+  }
+  return false;
+}
+
 export function providerGroupMemberUsageState(
   member: {
     claudeUsage?: ClaudeSubscriptionUsageSnapshot | null;
@@ -389,22 +420,16 @@ export function providerGroupMemberUsageState(
       || (snapshot?.providerKind !== 'openai' && (agentKind === 'claude-code' || claudeModelFamily(model) !== null));
     if (!isClaudeShare || !snapshot) return { ...state, limited: false, resetAtMs: null };
     let nextReset: number | null = null;
+    let best: typeof state | undefined;
     for (const account of [snapshot, ...(snapshot.otherAccounts ?? [])]) {
-      const scoped = matchScopedWindowForModel(account.scoped, model);
-      const limit = accountUsageLimitFromWindows([
-        ...account.windows.map(window => ({ usedPercent: window.usedPercent,
-          resetsAtSec: window.resetAtMs === null ? null : window.resetAtMs / 1000 })),
-        ...(scoped ? [{ usedPercent: scoped.utilization, resetsAtSec: scoped.resetsAt }] : []),
-      ], now);
-      if (!limit.limited) {
-        const accountState = quotaWindowsScheduleState(account.windows, now);
-        const scopedLeft = scoped ? liveWindowLeft(scoped.utilization, scoped.resetsAt ? scoped.resetsAt * 1000 : null, now) : null;
-        const minWindowLeft = tightestLeft([accountState.minWindowLeft ?? null, scopedLeft]);
-        return { ...accountState, ...(minWindowLeft !== null ? { minWindowLeft } : {}), ...limit };
+      const candidate = sharedClaudeAccountState(account, model, now);
+      if (!candidate.limited) {
+        if (!best || (candidate.minWindowLeft ?? -1) > (best.minWindowLeft ?? -1)) best = candidate;
+      } else if (candidate.resetAtMs !== null) {
+        nextReset = Math.min(nextReset ?? candidate.resetAtMs, candidate.resetAtMs);
       }
-      if (limit.resetAtMs !== null) nextReset = Math.min(nextReset ?? limit.resetAtMs, limit.resetAtMs);
     }
-    return { ...state, limited: true, resetAtMs: nextReset };
+    return best ?? { ...state, limited: true, resetAtMs: nextReset };
   }
   return member.codexUsage
     ? codexUsageState(member.codexUsage, model, now, agentKind, member.codexResetCreditExpiries ?? [])
