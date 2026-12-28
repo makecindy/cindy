@@ -1432,6 +1432,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   > | null>(null);
   const messageScreenFocusedRef = useRef(false);
   const messageAppActiveRef = useRef(getEffectiveAppState() === 'active');
+  const [appStateActive, setAppStateActive] = useState(messageAppActiveRef.current);
   const isReadingPositionActive = useCallback(
     () => messageScreenFocusedRef.current && messageAppActiveRef.current, []);
   const handledMessageReloadRevisionRef = useRef(0);
@@ -1440,6 +1441,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     useCallback(() => {
       const releaseRecoveryFocus = focusRecoverySession(deviceId, sessionId);
       messageScreenFocusedRef.current = true;
+      messageAppActiveRef.current = getEffectiveAppState() === 'active';
+      setAppStateActive(messageAppActiveRef.current);
       if (messageAppActiveRef.current) {
         messageAuthorityRef.current = remoteSessionStore.enterSessionMessageDetail(sessionId);
         setMessageReloadRevision((value) => value + 1);
@@ -1458,9 +1461,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }, [deviceId, notificationResponse, sessionId]),
   );
   useEffect(() => {
-    const subscription = subscribeAppForegroundState((nextState) => {
-      const active = nextState === 'active';
+    const updateActive = (active: boolean) => {
+      if (active === messageAppActiveRef.current) return;
       messageAppActiveRef.current = active;
+      setAppStateActive(active);
       if (!active) {
         sessionOpenFor(deviceId, sessionId)?.leave();
         findRemoteHistoryView(deviceId, sessionId)?.setActive(false);
@@ -1475,7 +1479,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       messageAuthorityRef.current = remoteSessionStore.enterSessionMessageDetail(sessionId);
       findRemoteHistoryView(deviceId, sessionId)?.setActive(true);
       setMessageReloadRevision((value) => value + 1);
-    });
+    };
+    const subscription = subscribeAppForegroundState(state => updateActive(state === 'active'));
+    updateActive(getEffectiveAppState() === 'active');
     return () => subscription.remove();
   }, [deviceId, sessionId]);
   const auth = useAuth();
@@ -2744,19 +2750,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     deviceId, deviceName, sessionId, currentSession?.source, remoteSessionRunning,
   );
   const composerBackdropTop = sessionResourceCards.blocked ? 0 : composerInputTop;
-  const [appStateActive, setAppStateActive] = useState(getEffectiveAppState() === 'active');
   useSharedTaskAccess(deviceId, sessionId, appStateActive);
   const sharedTaskExit = useLeaveSharedTask({
     deviceId, enabled: settingsOpen && !isSharedTaskAccessRevoked,
     onLeft: () => { setSettingsOpen(false); router.replace('/devices'); },
     onError: (message) => { setSettingsOpen(false); setError(message); },
   });
-  useEffect(() => {
-    const subscription = subscribeAppForegroundState((nextState) => {
-      setAppStateActive(nextState === 'active');
-    });
-    return () => subscription.remove();
-  }, []);
   useFocusEffect(useCallback(() => {
     if (!appStateActive || !deviceId || !sessionId || !remoteHistoryAvailable) return;
     const owner = getMobileAuthOwner();
@@ -5091,7 +5090,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!historyView.view.isActive() || !/UNSUPPORTED_CAPABILITY/.test(String(historyView.snapshot.error))) return;
     void requestSync({ reason: 'manual', replaceMessages: true });
   }, [historyView.snapshot.error, historyView.view, requestSync]);
-  useEffect(() => {
+  useEffect(function syncAfterSubscription() {
     if (!contentRecoveryKey || status !== 'online') return;
     if (contentSyncedKey === contentRecoveryKey) return;
     if (!messageScreenFocusedRef.current || !messageAppActiveRef.current) return;
