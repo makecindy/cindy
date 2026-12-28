@@ -6002,7 +6002,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const routeFocusJump = useRouteFocusJump({
     focusKey: deviceId && sessionId ? routeFocusKey : null,
     clientId: routeFocusClientId,
-    inTimeline: Boolean(routeFocusClientId && findMobileRenderItemKeyByClientId(renderItems, routeFocusClientId)),
+    inTimeline: Boolean(routeFocusClientId && !detachedReading && findMobileRenderItemKeyByClientId(renderItems, routeFocusClientId)),
     historyReady: historyView.snapshot.ready,
     historyFailed: historyView.snapshot.error != null,
     active: creationScreenFocused && routeFocusForeground,
