@@ -16105,6 +16105,8 @@
         "readersFailed": "既読リストを読み込めません",
         "readersHeading": "既読",
         "readersOfTotal": "既読 {{read}}/{{total}}",
+        "readersUnreadHeading": "未読",
+        "readersRelevantNote": "メンション・参加者・管理者のみ表示",
         "readerUnknown": "不明なメンバー",
         "invite": "グループに招待",
         "groupCreated": "グループチャットを作成しました",

@@ -253,6 +253,20 @@ export default {
       data: { ...base, sidebar: false, readReceipts: true, readReceiptsFill: true,
         members: [{ botId: 'g', actorId: 'g', name: 'Ada' }] },
     },
+    'read-receipts-large-group': {
+      about: 'Bot group 消息已读 in a large group (listed=false): shows total count plus read/unread sections for mentioned members, participants, and group admins, with legacy fallback when relevant is absent',
+      viewport: { width: 900, height: 640 },
+      data: { ...base, sidebar: false, readReceipts: true, readReceiptsLargeGroup: true,
+        members: [{ botId: 'g', actorId: 'g', name: 'Ada' }, { botId: 'h', actorId: 'h', name: 'Kai' }, { botId: 'c', actorId: 'c', name: 'Leo' },
+          { botId: 'd', actorId: 'd', name: 'Mira' }] },
+    },
+    'read-receipts-large-group-thread': {
+      about: 'Bot group 消息已读 in a large group Thread panel: root and replies share the same relevant read/unread popover without clipping near the viewport edge',
+      viewport: { width: 1080, height: 700 },
+      data: { ...base, sidebar: false, readReceipts: true, readReceiptsLargeGroup: true, threadPanel: true,
+        members: [{ botId: 'g', actorId: 'g', name: 'Ada' }, { botId: 'h', actorId: 'h', name: 'Kai' }, { botId: 'c', actorId: 'c', name: 'Leo' },
+          { botId: 'd', actorId: 'd', name: 'Mira' }] },
+    },
     'read-receipts-thread': {
       about: 'Bot group 消息已读 in the Thread panel: my replies end in a check inside the bubble, level with the last line',
       viewport: { width: 1100, height: 760 },
@@ -1083,6 +1097,81 @@ export default {
         'group share actions keep the same bottom inset as the session composer');
       const shared = await page.evaluate(() => [...document.querySelectorAll('[data-testid=read-receipt]')].map(node => [node.tagName, node.hasAttribute('data-share-exclude')]));
       assert.ok(shared.length === 11 && shared.every(([tag, excluded]) => tag === 'SPAN' && excluded), `checks are not clickable while sharing: ${JSON.stringify(shared)}`);
+      return;
+    }
+    if (ui.case === 'read-receipts-large-group') {
+      await page.locator('[data-bot-group-message-id="rrl-mixed"]').getByTestId('read-receipt').click();
+      const mixed = page.getByRole('dialog');
+      await mixed.getByText('37/180').waitFor();
+      await mixed.getByText(await ui.t('bots.groupChat.server.readersRelevantNote'), { exact: true }).waitFor();
+      await mixed.getByText(await ui.t('bots.groupChat.server.readersHeading'), { exact: true }).waitFor();
+      await mixed.getByText(await ui.t('bots.groupChat.server.readersUnreadHeading'), { exact: true }).waitFor();
+      assert.equal(await mixed.getByRole('listitem').count(), 4, 'shows both relevant read and unread members');
+      await ui.capture('relevant-mixed');
+      await page.keyboard.press('Escape');
+      await mixed.waitFor({ state: 'detached' });
+
+      await page.locator('[data-bot-group-message-id="rrl-all-unread"]').getByTestId('read-receipt').click();
+      const unreadOnly = page.getByRole('dialog');
+      await unreadOnly.getByText('12/180').waitFor();
+      await unreadOnly.getByText(await ui.t('bots.groupChat.server.readersUnreadHeading'), { exact: true }).waitFor();
+      assert.equal(await unreadOnly.getByRole('heading').count(), 1, 'omits empty read section');
+      assert.equal(await unreadOnly.getByRole('listitem').count(), 2, 'lists the two unread key members');
+      await ui.capture('relevant-all-unread');
+      await page.keyboard.press('Escape');
+      await unreadOnly.waitFor({ state: 'detached' });
+
+      await page.locator('[data-bot-group-message-id="rrl-all-read"]').getByTestId('read-receipt').click();
+      const readOnly = page.getByRole('dialog');
+      await readOnly.getByText('84/180').waitFor();
+      await readOnly.getByText(await ui.t('bots.groupChat.server.readersHeading'), { exact: true }).waitFor();
+      assert.equal(await readOnly.getByRole('heading').count(), 1, 'omits empty unread section');
+      assert.equal(await readOnly.getByRole('listitem').count(), 2, 'lists the two read key members');
+      await ui.capture('relevant-all-read');
+      await page.keyboard.press('Escape');
+      await readOnly.waitFor({ state: 'detached' });
+
+      await page.locator('[data-bot-group-message-id="rrl-legacy"]').getByTestId('read-receipt').click();
+      const legacy = page.getByRole('dialog');
+      await legacy.getByText('37/180').waitFor();
+      await legacy.getByText(await ui.t('bots.groupChat.server.readersTooLarge'), { exact: true }).waitFor();
+      assert.equal(await legacy.getByRole('listitem').count(), 0, 'legacy server without relevant keeps count-only fallback');
+      await ui.capture('legacy-fallback');
+      await page.keyboard.press('Escape');
+      await legacy.waitFor({ state: 'detached' });
+      return;
+    }
+    if (ui.case === 'read-receipts-large-group-thread') {
+      await page.locator('[data-thread-preview="rrl-mixed"]').click();
+      const panel = page.locator('aside');
+      await panel.locator('[data-bot-group-message-id="rrl-t-self"]').waitFor();
+      await page.mouse.move(0, 0);
+
+      await panel.locator('[data-bot-group-message-id="rrl-mixed"]').getByTestId('read-receipt').click();
+      const rootDialog = page.getByRole('dialog');
+      await rootDialog.getByText('37/180').waitFor();
+      await rootDialog.getByText(await ui.t('bots.groupChat.server.readersRelevantNote'), { exact: true }).waitFor();
+      await rootDialog.getByText(await ui.t('bots.groupChat.server.readersHeading'), { exact: true }).waitFor();
+      await rootDialog.getByText(await ui.t('bots.groupChat.server.readersUnreadHeading'), { exact: true }).waitFor();
+      assert.equal(await rootDialog.getByRole('listitem').count(), 4, 'thread root shows relevant read and unread members');
+      const rootBox = await rootDialog.boundingBox();
+      assert.ok(rootBox && rootBox.x >= 8 && rootBox.x + rootBox.width <= 1080 - 8, `thread root popover stays within viewport: ${JSON.stringify(rootBox)}`);
+      await ui.capture('thread-root-relevant');
+      await page.keyboard.press('Escape');
+      await rootDialog.waitFor({ state: 'detached' });
+
+      await panel.locator('[data-bot-group-message-id="rrl-t-self"]').getByTestId('read-receipt').click();
+      const replyDialog = page.getByRole('dialog');
+      await replyDialog.getByText('19/180').waitFor();
+      await replyDialog.getByText(await ui.t('bots.groupChat.server.readersRelevantNote'), { exact: true }).waitFor();
+      await replyDialog.getByText(await ui.t('bots.groupChat.server.readersHeading'), { exact: true }).waitFor();
+      await replyDialog.getByText(await ui.t('bots.groupChat.server.readersUnreadHeading'), { exact: true }).waitFor();
+      assert.equal(await replyDialog.getByRole('listitem').count(), 4, 'thread reply shows relevant read and unread members');
+      const replyBox = await replyDialog.boundingBox();
+      assert.ok(replyBox && replyBox.x >= 8 && replyBox.x + replyBox.width <= 1080 - 8, `thread reply popover stays within viewport: ${JSON.stringify(replyBox)}`);
+      await ui.capture('thread-reply-relevant');
+      await page.keyboard.press('Escape');
+      await replyDialog.waitFor({ state: 'detached' });
       return;
     }
     if (ui.case === 'read-receipts-mask-corner-row') {

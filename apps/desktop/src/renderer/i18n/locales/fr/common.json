@@ -16386,6 +16386,8 @@
         "readersFailed": "Impossible de charger qui a lu ce message",
         "readersHeading": "Lu",
         "readersOfTotal": "Lu {{read}}/{{total}}",
+        "readersUnreadHeading": "Non lu",
+        "readersRelevantNote": "Mentions, participants et admins uniquement",
         "readerUnknown": "Membre inconnu",
         "invite": "Inviter dans le groupe",
         "groupCreated": "Conversation de groupe créée",

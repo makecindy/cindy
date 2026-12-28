@@ -16105,6 +16105,8 @@
         "readersFailed": "无法加载已读名单",
         "readersHeading": "已读",
         "readersOfTotal": "已读 {{read}}/{{total}}",
+        "readersUnreadHeading": "未读",
+        "readersRelevantNote": "仅显示提及、参与及群管理",
         "readerUnknown": "未知成员",
         "invite": "邀请加入群聊",
         "groupCreated": "群聊已创建",

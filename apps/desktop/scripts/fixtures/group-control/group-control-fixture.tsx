@@ -78,6 +78,7 @@ interface GroupData {
   readReceiptsFill?: boolean;
   readReceiptsMask?: boolean;
   readReceiptsTeammates?: boolean;
+  readReceiptsLargeGroup?: boolean;
   topicMode?: 'open' | 'managers-only' | 'v2-manager' | 'v2-slowmode';
 }
 
@@ -160,6 +161,29 @@ function teammateReadMessages() {
     mine('tr-read', 1, '帮我整理一下周五评审前要确认的事。', true),
     mine('tr-sent', 2, '再补一条：设计稿也一起看。', false),
     mine('tr-mixed', 3, '评审会的结论我整理好了，大家看一下。', true),
+  ];
+}
+
+function largeGroupReadMessages(withThread = false) {
+  const mine = (id: string, sequence: number, content: string, readByOthers: boolean, extra: Record<string, unknown> = {}) =>
+    message({ id, sequence, isSelf: true, content, readByOthers, serverSequence: String(sequence), createdAt: T0 + sequence * MINUTE, ...extra });
+  return [
+    mine('rrl-mixed', 1, '@Ada @Kai 帮确认一下发版说明，抄送群管理。', true, {
+      mentions: { all: false, botIds: ['g', 'h'] },
+      ...(withThread ? {
+        replyCount: 2,
+        threadPreview: {
+          replies: [
+            { id: 'rrl-t-peer', authorKind: 'user', authorBotId: 'g', authorName: 'Ada', isSelf: false, text: '我这边已核对主干改动，没问题。', attachments: [], createdAt: T0 + 2 * MINUTE },
+            { id: 'rrl-t-self', authorKind: 'user', authorBotId: null, authorName: 'You', isSelf: true, text: '@Kai 补充了回滚预案，群管理也确认一下。', attachments: [], createdAt: T0 + 3 * MINUTE },
+          ],
+          responders: [{ id: 'rrl-t-peer', authorKind: 'user', authorBotId: 'g', authorName: 'Ada' }],
+        },
+      } : {}),
+    }),
+    mine('rrl-all-unread', 2, '@Kai 这个设计稿有空看一下。', true, { mentions: { all: false, botIds: ['h'] } }),
+    mine('rrl-all-read', 3, '群公告已经同步到共享文档里了。', true),
+    mine('rrl-legacy', 4, '旧版服务端仅返回已读总数的兼容回退。', true),
   ];
 }
 
@@ -385,7 +409,7 @@ function threadSummaries() {
 
 function groupFrom(data: GroupData) {
   const bubbles = data.reactionHover ? reactionHoverMessages() : data.narrowBubbles ? narrowBubbleMessages() : data.bubbles ? bubbleMessages(data.wrappedReactions) : null;
-  const receipts = data.readReceipts ? (data.readReceiptsTeammates ? teammateReadMessages() : data.readReceiptsMask ? maskReceiptMessages() : readReceiptMessages(data.readReceiptsFill)) : null;
+  const receipts = data.readReceipts ? (data.readReceiptsLargeGroup ? largeGroupReadMessages(Boolean(data.threadPanel)) : data.readReceiptsTeammates ? teammateReadMessages() : data.readReceiptsMask ? maskReceiptMessages() : readReceiptMessages(data.readReceiptsFill)) : null;
   const planKind = data.workMentioned ? 'work' : 'talk';
   return {
     id: 'fixture-group', supportsOwnedStop: true,
@@ -714,7 +738,11 @@ void mountPage({
         authorName: reply.authorName, isSelf: reply.isSelf, content: reply.text, createdAt: reply.createdAt,
       }));
       const receipts = (data as GroupData).readReceipts;
-      const marked = receipts ? replies.map((reply, index) => ({ ...reply, readByOthers: index === 0, serverSequence: String(100 + index) })) : replies;
+      const marked = receipts ? replies.map((reply, index) => ({
+        ...reply,
+        readByOthers: data.readReceiptsLargeGroup ? reply.isSelf === true : index === 0,
+        serverSequence: String(100 + index),
+      })) : replies;
       return { ok: true, root: receipts ? { ...root, readByOthers: true } : root, replies: marked, hasMore: false, following };
     };
     return {
@@ -784,7 +812,45 @@ void mountPage({
             if (input.messageId === 'tr-mixed') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 3, readCount: 2, listed: true,
               readers: [{ actorId: 'g', name: 'Ada', readAt: T0 + 5 * MINUTE, formerMember: false }, { actorId: 'a', name: 'Aster', readAt: null, formerMember: false }] } };
             if (input.messageId === 'tr-sent') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 2, readCount: 0, listed: true, readers: [] } };
-            if (input.messageId === 'rr-list') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 180, readCount: 37, listed: false, readers: [] } };
+            if (input.messageId === 'rr-list' || input.messageId === 'rrl-legacy') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 180, readCount: 37, listed: false, readers: [] } };
+            if (input.messageId === 'rrl-mixed') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 180, readCount: 37, listed: false, readers: [],
+              relevant: {
+                readers: [
+                  { actorId: 'g', name: 'Ada', readAt: T0 + 5 * MINUTE, formerMember: false },
+                  { actorId: 'c', name: 'Leo', readAt: T0 + 6 * MINUTE, formerMember: false },
+                ],
+                unread: [
+                  { actorId: 'h', name: 'Kai', readAt: null, formerMember: false },
+                  { actorId: 'd', name: 'Mira', readAt: null, formerMember: false },
+                ],
+              } } };
+            if (input.messageId === 'rrl-all-unread') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 180, readCount: 12, listed: false, readers: [],
+              relevant: {
+                readers: [],
+                unread: [
+                  { actorId: 'h', name: 'Kai', readAt: null, formerMember: false },
+                  { actorId: 'c', name: 'Leo', readAt: null, formerMember: false },
+                ],
+              } } };
+            if (input.messageId === 'rrl-all-read') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 180, readCount: 84, listed: false, readers: [],
+              relevant: {
+                readers: [
+                  { actorId: 'g', name: 'Ada', readAt: T0 + 5 * MINUTE, formerMember: false },
+                  { actorId: 'c', name: 'Leo', readAt: T0 + 7 * MINUTE, formerMember: false },
+                ],
+                unread: [],
+              } } };
+            if (input.messageId === 'rrl-t-self') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 180, readCount: 19, listed: false, readers: [],
+              relevant: {
+                readers: [
+                  { actorId: 'g', name: 'Ada', readAt: T0 + 6 * MINUTE, formerMember: false },
+                ],
+                unread: [
+                  { actorId: 'h', name: 'Kai', readAt: null, formerMember: false },
+                  { actorId: 'c', name: 'Leo', readAt: null, formerMember: false },
+                  { actorId: 'd', name: 'Mira', readAt: null, formerMember: false },
+                ],
+              } } };
             const readers = input.messageId === 'rr-many' || input.messageId === 'mk-long'
               ? ['g', 'h', 'c', 'd'].map((actorId, index) => ({ actorId, name: ['Ada', 'Kai', 'Leo', 'Mira'][index]!, readAt: T0 + (5 + index) * MINUTE, formerMember: false }))
               : input.messageId.endsWith('short-sent') ? [] : [{ actorId: 'g', name: 'Ada', readAt: T0 + 5 * MINUTE, formerMember: false }];

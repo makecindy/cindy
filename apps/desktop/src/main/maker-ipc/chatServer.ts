@@ -2814,6 +2814,7 @@ function createChatServer(
     };
     await ensureRegistered();
     const cache = writableHistory(i.groupId);
+    if (cache && !i.before && othersRead.stale(i.groupId, OTHERS_READ_RECHECK_MS)) cache.invalidate(i.groupId, true);
     let bypassQueue = false;
     try {
       let s: Snapshot;
