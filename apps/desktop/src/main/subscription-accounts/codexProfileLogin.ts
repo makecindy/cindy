@@ -96,6 +96,8 @@ export async function replaceCodexProfileLogin(binary: string, directory: string
     await mkdir(staging, { recursive: true, mode: 0o700 });
     await writeFile(path.join(staging, 'config.toml'), stringify({ cli_auth_credentials_store: store,
       ...(method === undefined ? {} : { forced_login_method: method }), ...(workspace === undefined ? {} : { forced_chatgpt_workspace_id: workspace }) }), { mode: 0o600 });
+    const environment = await readFile(path.join(directory, '.env')).catch(() => null);
+    if (environment) await writeFile(path.join(staging, '.env'), environment, { mode: 0o600 });
     await runCodexProfileLogin(binary, staging, signal, codexFailure);
     await confirm(staging);
     renameSync(path.join(staging, 'auth.json'), path.join(directory, 'auth.json'));

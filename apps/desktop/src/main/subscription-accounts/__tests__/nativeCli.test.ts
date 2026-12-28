@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -949,12 +949,19 @@ describe('renewing a ChatGPT login that is already saved', () => {
   });
 
   it('replaces the saved login once the new one is confirmed', async () => {
+    const proxy = 'HTTPS_PROXY=http://proxy.example.test:8080\n';
+    await writeFile(path.join(directory, '.env'), proxy);
+    let proxyDuringLogin = 'missing';
     finishLogin = (child, authPath) => {
+      if (existsSync(path.join(homes[0], '.env'))) proxyDuringLogin = readFileSync(path.join(homes[0], '.env'), 'utf8');
       writeFileSync(authPath, login('fixture-token-new'));
       child.emit('close', 0);
     };
     await expect(renew()).resolves.toBeUndefined();
-    expect(await saved()).toEqual({ files: ['auth.json', 'config.toml'], auth: login('fixture-token-new'), settings });
+    expect(homes[0]).not.toBe(directory);
+    expect(proxyDuringLogin).toBe(proxy);
+    expect(await saved()).toEqual({ files: ['.env', 'auth.json', 'config.toml'], auth: login('fixture-token-new'), settings });
+    expect(await readFile(path.join(directory, '.env'), 'utf8')).toBe(proxy);
   });
 
   it('still signs a new account in inside its own folder', async () => {
