@@ -25,6 +25,7 @@ import { supportsCodexPersistentEffort } from './version-gates.js';
 import { CodexForkError } from './fork-error.js';
 import { COMPACTION_STORM_MAX_SKIPPED_USAGE } from './compaction-storm.js';
 import { MANUAL_ABORT_RECOVERY_GRACE_MS, Session } from '../../session.js';
+import { withProjectCheckout } from '../shared/project-checkout.js';
 import { withFastModePolicy } from '../shared/fast-mode-policy.js';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
 import { AUTO_REVIEW_CONTINUATION_POLICY } from '../shared/continuation-policy.js';
@@ -2375,6 +2376,7 @@ type ImProjectQuery = NonNullable<StartSessionOptions['imProjectQuery']>;
 type ImProjectSnapshot = NonNullable<ImProjectQuery['snapshot']>;
 
 async function startCodexSnapshotSession(options: {
+  message?: string;
   snapshot?: Partial<ImProjectSnapshot> | null;
   query?: Partial<Pick<ImProjectQuery, 'requested' | 'invoke' | 'allowGroupHistory' | 'imLazyWorktree'>>;
   deps?: Partial<AgentDeps>;
@@ -2416,7 +2418,7 @@ async function startCodexSnapshotSession(options: {
     readOnlyTools: true,
     imProjectQuery: query,
   });
-  await handle.send({ type: 'user', content: 'Inspect the project.' }, options.sendOptions);
+  await handle.send({ type: 'user', content: options.message ?? 'Inspect the project.' }, options.sendOptions);
   const handlers = host.getThreadHandlers()!;
   const callTool = (
     tool: string,
@@ -3110,7 +3112,7 @@ describe('CodexAgent permissions', () => {
       if (mode === 'ordinary') {
         expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
           kind: 'permission', toolName: 'cindy_request_worktree', input: {},
-          description: 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+          description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
         }));
       }
       expect(imProjectQuery.requested).toBe(true);
@@ -3165,30 +3167,153 @@ describe('CodexAgent permissions', () => {
     }
   });
 
+  it('explains blocked Windows snapshot tools without suggesting checkout for invalid review reads', async () => {
+    const session = await startCodexSnapshotSession();
+    try {
+      vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+      for (const namespace of [null, 'cindy']) {
+        expect.soft(await session.callTool('ghost_call', {}, { namespace })).toMatchObject({
+          success: false, contentItems: [{ text: expect.stringMatching(/cindy_request_worktree.*desktop actions.*external_read/) }],
+        });
+      }
+      expect(await session.callTool('review_read_file', {})).toMatchObject({
+        success: false, contentItems: [{ text: expect.stringContaining('Review refused this read') }],
+      });
+      expect(session.query.requested).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      await session.handle.close();
+    }
+  });
+
+  it('explains blocked snapshot tools and restores the plugin catalog for the original query after checkout', async () => {
+    const agent = new CodexAgent(createDeps());
+    const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const snapshot = { commit: 'b'.repeat(40), read: vi.fn(), activate: vi.fn(), isOwnerTurn: () => true };
+    const query = { requested: false, snapshot, invoke: vi.fn() };
+    const opts = { sessionId: 'query', sessionInstanceId: 'query-instance', model: 'gpt-5.5',
+      workingDir: await fs.mkdtemp(path.join(os.tmpdir(), 'codex-query-')) };
+    tempRoots.push(opts.workingDir);
+    let turns = 0;
+    const buildSessionMcpConfig = vi.fn(() => ({ 'mcp_servers.cindy.command': 'fixture' }));
+    const host = installFakeHost(agent, method => {
+      if (method === Method.ThreadStart || method === Method.ThreadResume) return { thread: { id: threadId }, model: opts.model };
+      if (method === Method.TurnStart) return { turn: { id: 'turn-' + ++turns } };
+      if (method === Method.McpServerStatusList) return { data: !buildSessionMcpConfig.mock.calls.length ? [] : [
+        { name: 'cindy', runtimeStatus: 'connected', tools: { ghost_info: {}, ghost_call: {} } },
+      ], nextCursor: null };
+    }, { userAgent: 'mock-codex/0.156.0', buildSessionMcpConfig });
+    const initial = await agent.startSession({ ...opts, readOnlyTools: true, imProjectQuery: query });
+    const handle = withProjectCheckout(initial, query, previous => agent.startSession({ ...opts, resumeSessionId: previous.id }));
+    const results: unknown[] = [];
+    const events = (async () => {
+      for await (const event of handle.events()) {
+        if (event.type === 'error') throw new Error(JSON.stringify(event.data));
+        if (event.type === 'tool_result_full') results.push(event.data);
+      }
+    })();
+    try {
+      const message = 'Read local request history with the plugin.';
+      handle.setInteractionResolver(async () => ({ kind: 'permission', behavior: 'allow' }));
+      await handle.send({ type: 'user', content: message });
+      const starts = () => host.request.mock.calls.filter(([method]) => method === Method.TurnStart).map(([, params]) => params);
+      expect.soft(starts()[0]).toMatchObject({ input: [expect.objectContaining({ text: expect.stringContaining('desktop actions') })] });
+      expect(host.getSessionMcpConfig).not.toHaveBeenCalled();
+      const handlers = host.getThreadHandlers()!;
+      const call = (tool: string, args: unknown) => handlers.dynamicToolCall!({
+        threadId, turnId: 'turn-1', callId: tool, namespace: null, tool, arguments: args,
+      }, { requestId: tool });
+      for (const tool of ['ghost_call', 'desktop_click']) {
+        expect.soft(await call(tool, {})).toMatchObject({
+          success: false, contentItems: [{ text: expect.stringMatching(/cindy_request_worktree.*desktop actions.*external_read/) }],
+        });
+      }
+      expect(query.requested).toBe(false);
+      expect(await call('cindy_request_worktree', { purpose: 'external_read' })).toMatchObject({ success: true });
+      handlers.turnCompleted!({ threadId, turn: { id: 'turn-1', status: 'completed' } });
+      await vi.waitFor(() => expect(starts()).toHaveLength(2));
+      expect(snapshot.activate).toHaveBeenCalledOnce();
+      expect(host.getSessionMcpConfig).toHaveBeenCalled();
+      expect(starts()[1]).toMatchObject({ threadId, input: [expect.objectContaining({ text: expect.stringContaining(message) })] });
+      expect((await handle.readMcpServerTools!('cindy'))?.tools).toEqual([{ name: 'ghost_info' }, { name: 'ghost_call' }]);
+      const resumed = host.getThreadHandlers()!;
+      const item = { type: 'mcpToolCall', id: 'history', server: 'cindy', tool: 'ghost_call',
+        arguments: { ghost_id: 'fixture', tool: 'get_gemini_requests', args: {} } };
+      resumed.itemStarted!({ threadId, turnId: 'turn-2', item });
+      resumed.itemCompleted!({ threadId, turnId: 'turn-2', item: {
+        ...item, status: 'completed', result: { content: [{ type: 'text', text: 'one request' }] },
+      } });
+      await vi.waitFor(() => expect(results).toContainEqual(expect.objectContaining({
+        toolUseId: 'history', isError: false, fullText: 'one request',
+      })));
+      resumed.turnCompleted!({ threadId, turn: { id: 'turn-2', status: 'completed' } });
+    } finally {
+      await handle.close();
+      await events;
+      await agent.dispose();
+    }
+  });
+
+  it.each(['allow', 'deny', 'cancel'] as const)('requires checkout confirmation for a desktop action from a snapshot: %s', async outcome => {
+    const session = await startCodexSnapshotSession({ message: 'Click 7 in the open Calculator app.' });
+    try {
+      const start = session.host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1];
+      expect(start).toMatchObject({
+        permissions: 'cindy-review-readonly',
+        dynamicTools: expect.arrayContaining([expect.objectContaining({
+          name: 'cindy_request_worktree',
+          description: expect.stringMatching(/purpose "task" for .*explicitly requested desktop actions .*snapshot cannot perform/),
+          inputSchema: expect.objectContaining({
+            properties: { purpose: expect.objectContaining({ description: expect.stringMatching(/"task".*desktop actions/) }) },
+          }),
+        })]),
+      });
+      const decision = deferred<InteractionDecision>();
+      const resolve = vi.fn((_request: InteractionRequest) => decision.promise);
+      session.handle.setInteractionResolver(resolve);
+      const pending = session.callTool('cindy_request_worktree', { purpose: 'task' });
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'permission', toolName: 'cindy_request_worktree', input: {},
+        description: expect.stringContaining('continue this task'),
+      })));
+      expect(session.query.requested).toBe(false);
+      if (outcome === 'cancel') await session.handle.abort();
+      decision.resolve({ kind: 'permission', behavior: outcome === 'deny' ? 'deny' : 'allow' });
+      await expect(pending).resolves.toMatchObject({
+        success: outcome === 'allow',
+        contentItems: [{ text: expect.stringContaining(outcome === 'allow' ? 'continue the request' : 'Stay in the snapshot') }],
+      });
+      expect(session.query.requested).toBe(outcome === 'allow');
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
   it.each([
     {
       label: 'empty',
       input: {},
       approval: {},
-      description: 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+      description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
     },
     {
       label: 'missing',
       input: undefined,
       approval: {},
-      description: 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+      description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
     },
     {
       label: 'task',
       input: { purpose: 'task' },
       approval: {},
-      description: 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+      description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
     },
     {
       label: 'external_read',
       input: { purpose: 'external_read' },
       approval: { purpose: 'external_read' },
-      description: 'Check out an isolated project copy to continue the external query. This does not approve any command or network access.',
+      description: 'Check out an isolated project copy to continue the external query. This does not approve commands, network access, plugin calls or desktop actions.',
     },
   ])('routes a snapshot checkout request to the expected permission card for $label input', async ({ input, approval, description }) => {
     const session = await startCodexSnapshotSession();
