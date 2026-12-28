@@ -24,9 +24,12 @@ export class GitReviewCommitError extends Error {
 function commitErrorFromGit(err: GitRunError): GitReviewCommitError {
   const timedOut = err.timeoutMs !== undefined;
   const ranCommit = err.args[0] === 'commit' && (timedOut || err.exitCode !== null);
-  const output = err.stderr.trim() ? err.stderr : err.stdout.trim() ? err.stdout : err.message;
+  const output = [timedOut ? err.message : '', err.stdout, err.stderr]
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join('\n');
   return new GitReviewCommitError(
-    timedOut ? err.message : output,
+    output || err.message,
     err.stderr,
     ranCommit ? 'commit-failed' : 'generic',
   );
