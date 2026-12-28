@@ -784,10 +784,7 @@ fn stop_background_host<F: FnMut(InstallerEvent)>(
         args.elevated,
         || background_host_running(&args.app_dir),
         || {
-            emit(InstallerEvent::Phase(
-                Phase::Waiting,
-                "waitProcesses".into(),
-            ));
+            emit(InstallerEvent::Phase(Phase::Waiting, "stopHost".into()));
             let code = host_stop::request_stop(&args.app_dir);
             logger::info(format!("[host-stop] stop command finished: {code:?}"));
             code

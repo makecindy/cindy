@@ -286,7 +286,7 @@ fn an_update_that_cannot_be_prepared_fails_before_the_host_is_asked_to_stop() {
         let mut failure = None;
         let lock = retry.lock.clone();
         run(retry, |event| match event {
-            InstallerEvent::Phase(Phase::Waiting, message) if message == "waitProcesses" => {
+            InstallerEvent::Phase(Phase::Waiting, message) if message == "stopHost" => {
                 asked = true;
                 locks.push(fs::read_to_string(&lock).unwrap());
             }
