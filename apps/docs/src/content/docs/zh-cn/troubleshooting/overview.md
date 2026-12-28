@@ -24,6 +24,8 @@ sources:
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/inputProjectionError.ts"
+  - "apps/mobile/src/session/agentErrorI18n.ts"
+  - "apps/desktop/src/main/maker-ipc/contextOverflowRollover.ts"
 verified: 2026-12-26
 verifiedRevision: 55b55c13da9f95ce8efc3b33b938f44cba037845
 ---
@@ -36,6 +38,7 @@ verifiedRevision: 55b55c13da9f95ce8efc3b33b938f44cba037845
 - **任务因共享权限变更而中断**。先核对已经生成的文件、提交或发出的消息，避免重复操作。等共享恢复，或在原任务里切换到可用模型，再点错误提示中的 **重试**。
 - **插件引擎启动时提示所选模型不可用**。如果桌面端显示 **换个模型**，点它为当前任务选择可用模型，再点 **重试** 发送队首的原消息。只打开选择器不会发送消息。
 - 当 Codex 显示“本次请求超出可用预算。”时，可以等额度调整或重置后再试，也可以手动选择还有可用额度的模型连接。
+- **引擎无法读取对话中的文件或媒体**。先在运行任务的电脑上发送一条纯文字消息，例如「继续整理已完成的部分」。如果仍然报错，请新建任务，检查文件能否正常打开后再添加。
 - **模型返回 400**：先在原任务中记下模型和来源。在模型连接设置核对服务地址、接口协议和模型 ID，然后在新任务里用一条纯文字消息重试。供应商返回的说明可以区分模型不支持某项输入和请求参数错误。
 - **手机找不到电脑**：核对账号和版本，检查电脑是否在线以及是否开启同账号设备控制。[手机连接步骤](/docs/zh-cn/devices/mobile/)
 - **SSH 密钥代理不可用**：打开远端机器的 **管理密钥**，检查所选密钥对应的代理。[SSH 连接步骤](/docs/zh-cn/devices/ssh/)
