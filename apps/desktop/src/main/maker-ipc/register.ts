@@ -1846,6 +1846,8 @@ import {
   setAccountUsageProviderReader,
 } from '../maker-host/provider-account-usage.js';
 import { fetchProviderModels, fetchSavedOAuthProviderModels } from '../maker-host/provider-model-fetch.js';
+import { createProviderModelFetch } from '../maker-host/providerModelFetchCore.js';
+import { createGenericOAuthService } from '../maker-host/generic-oauth.js';
 import { probeGlmFlash } from '../voice-conversation/glmFlashProbe.js';
 import { detectProviderDeployment } from '../maker-host/provider-detection.js';
 import {
@@ -10017,6 +10019,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       updateCustomProviderIfUnchanged: (id, expected, next, options) =>
         updateCustomProviderIfUnchanged(id, expected, next, undefined, options),
       fetchProviderModels,
+      createFetchProviderModels: (assertCurrent) => {
+        const guardedFetch: typeof fetch = (url, init) =>
+          outboundFetch(url, { ...init, redirect: 'error' }, () => assertCurrent());
+        const oauth = createGenericOAuthService({ fetchImpl: guardedFetch });
+        return createProviderModelFetch({ ...oauth, outboundFetch: guardedFetch }).fetchProviderModels;
+      },
       readCustomProviderKey,
       readCustomProviderHeaders,
       probeGlmFlash,

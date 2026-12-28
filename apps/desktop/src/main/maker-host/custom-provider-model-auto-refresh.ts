@@ -94,6 +94,7 @@ export interface CustomProviderModelRefreshDeps {
     options?: { assertWritable?: () => void },
   ): Promise<boolean>;
   fetchProviderModels(spec: ProviderModelsFetchSpec): Promise<ProviderModelsFetchResult>;
+  createFetchProviderModels?(assertCurrent: () => void): (spec: ProviderModelsFetchSpec) => Promise<ProviderModelsFetchResult>;
   readCustomProviderKey(providerId: string, agent: AgentKind): string | null;
   readCustomProviderHeaders?(providerId: string, agent: AgentKind): Record<string, string> | null;
   probeGlmFlash?(headers: Record<string, string>, current: () => boolean): Promise<GlmFlashAccess>;
@@ -140,6 +141,7 @@ export function createCustomProviderModelAutoRefresh(
     if (config.auth?.native) return true;
     const authMethod = config.auth?.method ?? 'apiKey';
     if (authMethod !== 'apiKey' && authMethod !== 'none') return true;
+    const fetchProviderModels = deps.createFetchProviderModels?.(assertRefreshCurrent) ?? deps.fetchProviderModels;
     const discovered = new Map<AgentKind, CustomProviderAgentDiscovery>();
     let attempted = 0;
     let succeeded = 0;
@@ -161,7 +163,7 @@ export function createCustomProviderModelAutoRefresh(
           )
           : Promise.resolve('unknown' as const)
         : undefined;
-      const result = await deps.fetchProviderModels({
+      const result = await fetchProviderModels({
         agent,
         baseUrl: runtime.baseUrl,
         authMethod,
@@ -175,6 +177,13 @@ export function createCustomProviderModelAutoRefresh(
         isCurrent,
       });
       assertRefreshCurrent();
+      if (result.glmFlashProbe === 'unavailable') {
+        discovered.set(agent, {
+          models: result.models ?? [],
+          complete: false,
+          glmFlashProbe: 'unavailable',
+        });
+      }
       if (!result.ok || !result.models) {
         deps.log?.warn('custom provider model auto-refresh fetch failed', {
           providerId: storageProviderId,
@@ -192,9 +201,9 @@ export function createCustomProviderModelAutoRefresh(
       });
     }
     if (attempted === 0) return true;
-    if (succeeded === 0) return false;
+    if (succeeded === 0 && discovered.size === 0) return false;
     const next = syncCustomProviderModelDiscovery(config, discovered);
-    if (!next) return true;
+    if (!next) return succeeded > 0;
     const previousSignature = deps.codexCustomProviderConfigSignature?.(config) ?? '';
     const nextSignature = deps.codexCustomProviderConfigSignature?.(next) ?? '';
     const signatureChanged = previousSignature !== nextSignature;

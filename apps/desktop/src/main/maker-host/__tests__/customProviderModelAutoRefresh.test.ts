@@ -172,6 +172,56 @@ describe('createCustomProviderModelAutoRefresh', () => {
     expect(deps.refreshCatalog).toHaveBeenCalledOnce();
   });
 
+  it('uses a per-refresh guarded fetch factory when provided', async () => {
+    const factoryFetch = vi.fn(async () => ({ ok: true, models: discovered(['old', 'new']), complete: true }));
+    const createFetchProviderModels = vi.fn(() => factoryFetch);
+    const { deps, refresh } = setup({ createFetchProviderModels });
+    await expect(refresh('magpie', () => undefined)).resolves.toBe(true);
+    expect(createFetchProviderModels).toHaveBeenCalledWith(expect.any(Function));
+    expect(factoryFetch).toHaveBeenCalledOnce();
+    expect(deps.fetchProviderModels).not.toHaveBeenCalled();
+  });
+
+  it('applies GLM Flash revocation when the catalog fetch fails with an unavailable probe', async () => {
+    const flash = {
+      id: 'glm-realtime-flash',
+      name: 'GLM Flash',
+      listedUpstream: true,
+      discoveredMetadata: {
+        mode: 'realtime' as const,
+        modalities: { input: ['text', 'audio'], output: ['audio'] },
+      },
+    } as ProviderRuntimeModelConfig;
+    const initial: CustomProviderConfig = {
+      id: 'glm',
+      name: 'GLM',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+          catalogPresetId: 'zhipu-glm-cn',
+          models: [flash],
+        },
+      },
+    };
+    let saved: CustomProviderConfig | null = null;
+    const { deps, refresh } = setup({
+      getCustomProvider: vi.fn(async () => initial),
+      updateCustomProviderIfUnchanged: async (...args: [string, CustomProviderConfig, CustomProviderConfig]) => {
+        saved = args[2];
+        return true;
+      },
+      fetchProviderModels: vi.fn(async () => ({
+        ok: false,
+        code: 'UPSTREAM_UNREACHABLE' as const,
+        glmFlashProbe: 'unavailable' as const,
+      })),
+    });
+    await expect(refresh('glm', () => undefined)).resolves.toBe(true);
+    const next = saved as CustomProviderConfig | null;
+    expect(next?.runtimes.codex?.models.find((model) => model.id === 'glm-realtime-flash')?.discoveredMetadata?.modalities).toBeUndefined();
+    expect(deps.refreshCatalog).toHaveBeenCalledOnce();
+  });
+
   it('returns a failure result when every agent fetch fails without writing config', async () => {
     const { deps, refresh } = setup({
       fetchProviderModels: vi.fn(async () => ({ ok: false, code: 'UPSTREAM_UNREACHABLE' as const })),
