@@ -604,19 +604,25 @@ describe('remembering a local model', () => {
   );
 });
 
-describe('automatic selection with unknown usage on a phone send', () => {
+describe('pending selection with unknown usage at send', () => {
   const automatic = { targetAgentKind: 'pi' as const, providerId: 'openai', model: target,
     sameAgentSelection: true, fastMode: false, configStaged: true };
 
-  async function phoneFixture(origin: 'automatic' | 'user' | 'agent' = 'automatic') {
+  async function usageFixture(origin: 'automatic' | 'user' | 'agent' | 'tool' = 'automatic') {
     limits.target = 240_000;
     const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
     const { id } = f.row;
     Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
     Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
     const { configStaged: _automatic, ...explicit } = automatic;
-    await f.pendingSwitches.set(id, origin === 'automatic' ? { ...automatic }
-      : origin === 'agent' ? { ...explicit, runtimeSource: 'agent' } : explicit);
+    if (origin === 'tool') {
+      await f.select(id, target, 'openai', undefined, { effort: null, fastMode: false }, {
+        source: 'user', runtimeSource: 'agent', routeChangeAttribution: { by: 'agent', reason: 'explicit' },
+      });
+    } else {
+      await f.pendingSwitches.set(id, origin === 'automatic' ? { ...automatic }
+        : origin === 'agent' ? { ...explicit, runtimeSource: 'agent' } : explicit);
+    }
     const selectSameAgentModel = vi.fn(createSelectSameAgentModel({
       applySessionRuntimeSelection: (task, next, source, selection, options) =>
         f.select(task, next, source, undefined, selection, options),
@@ -630,8 +636,14 @@ describe('automatic selection with unknown usage on a phone send', () => {
       send: () => phone(() => applyPendingAgentSwitchIfIdle(deps, id)) };
   }
 
-  it('lets the next phone send through after one failed send without replaying or switching', async () => {
-    const f = await phoneFixture();
+  it.each(['phone', 'desktop'] as const)('delivers a retried %s input once on the original model after rejecting a switch', async entry => {
+    const mobile = entry === 'phone';
+    const f = await usageFixture(mobile ? 'automatic' : 'tool');
+    const invoke = mobile ? f.phone : <T,>(run: () => T) => run();
+    if (!mobile) {
+      expect((await f.choices.read(f.id))?.choice.kind).toBe('manual');
+      f.pendingSwitches.forget(f.id);
+    }
     const outcomes: { controller: string | undefined; error: unknown }[] = [];
     const delivered = vi.fn();
     const coordinator = new AgentInputCoordinator({
@@ -653,22 +665,25 @@ describe('automatic selection with unknown usage on a phone send', () => {
       getSdkSessionId: async () => 'native-history', emitProjection: vi.fn(), touchUserSend: async () => {},
       createUserMessage: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(),
     });
-    const { enqueue } = createInputEnqueueHarness(coordinator, { mobile: true, controllerDeviceId: 'phone' });
-    const clientId = 'phone-input';
-    await f.phone(() => enqueue({}, f.id, { clientId, text: 'hello', persistedContent: 'hello', model: current,
+    const { enqueue } = createInputEnqueueHarness(coordinator, mobile ? { mobile, controllerDeviceId: 'phone' } : { remote: false });
+    const clientId = `${entry}-input`;
+    await invoke(() => enqueue({}, f.id, { clientId, text: 'hello', persistedContent: 'hello', model: current,
       effort: '', permissionMode: 'default', workingDir: '/fixture',
       chatMessage: { clientId, role: 'user', content: 'hello', createdAt: new Date(0).toISOString() },
       createOpts: { agentKind: 'pi', model: current, workingDir: '/fixture' },
     } as Parameters<typeof enqueue>[2]));
     await vi.waitFor(() => expect(coordinator.getProjection(f.id).recovery).toMatchObject({ kind: 'queue-head', clientId }));
-    expect(outcomes).toEqual([{ controller: 'phone', error: expect.objectContaining({ code: 'PRECONDITION_FAILED',
-      message: '[PRECONDITION_FAILED] current context usage is unknown and the target window cannot be verified to retain it' }) }]);
+    expect(outcomes).toEqual([{ controller: mobile ? 'phone' : undefined, error: expect.objectContaining(mobile
+      ? { code: 'PRECONDITION_FAILED',
+        message: '[PRECONDITION_FAILED] current context usage is unknown and the target window cannot be verified to retain it' }
+      : { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' }) }]);
     expect(Reflect.ownKeys(outcomes[0]!.error as object).sort()).toEqual(['code', 'message', 'stack']);
     expect(f.pendingSwitches.get(f.id)).toBeUndefined();
+    expect(await f.choices.read(f.id)).toBeNull();
     expect(f.onPendingSwitchChanged).toHaveBeenLastCalledWith(f.id, null);
     expect(delivered).not.toHaveBeenCalled();
 
-    await f.phone(() => coordinator.retryLastError(f.id, clientId));
+    await invoke(() => coordinator.retryLastError(f.id, clientId));
     await vi.waitFor(() => expect(delivered).toHaveBeenCalledExactlyOnceWith(clientId));
     expect(outcomes).toHaveLength(2);
     expect(f.selectSameAgentModel).toHaveBeenCalledOnce();
@@ -677,8 +692,8 @@ describe('automatic selection with unknown usage on a phone send', () => {
     expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
   });
 
-  it.each(['user', 'agent'] as const)('keeps the %s choice when phone usage is unknown', async origin => {
-    const f = await phoneFixture(origin);
+  it.each(['user', 'agent', 'tool'] as const)('keeps the %s choice when phone usage is unknown', async origin => {
+    const f = await usageFixture(origin);
     const staged = f.pendingSwitches.get(f.id);
     await expect(f.send()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect(f.pendingSwitches.get(f.id)).toBe(staged);
@@ -689,15 +704,15 @@ describe('automatic selection with unknown usage on a phone send', () => {
     'app session changed during runtime selection; request dropped',
     'current context usage is unknown and the target window cannot be verified to retain it',
   ])('keeps an automatic choice after an unidentified precondition failure (%s)', async message => {
-    const f = await phoneFixture();
+    const f = await usageFixture();
     const staged = f.pendingSwitches.get(f.id);
     f.selectSameAgentModel.mockRejectedValueOnce(createIpcError('PRECONDITION_FAILED', message));
     await expect(f.send()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect(f.pendingSwitches.get(f.id)).toBe(staged);
   });
 
-  it.each(['phone', 'desktop'] as const)('keeps a user choice still being saved when a %s send fails', async entry => {
-    const f = await phoneFixture();
+  it.each(['phone', 'desktop', 'desktop-tool'] as const)('keeps a user choice still being saved when a %s send fails', async entry => {
+    const f = await usageFixture(entry === 'desktop-tool' ? 'tool' : 'automatic');
     const select = f.selectSameAgentModel.getMockImplementation()!;
     const next = { targetAgentKind: 'pi' as const, providerId: 'openai', model: current, sameAgentSelection: true,
       targetAgentDeviceId: null, rememberLocalSelection: true as const };
@@ -721,7 +736,7 @@ describe('automatic selection with unknown usage on a phone send', () => {
   });
 
   it('still applies an automatic choice when earlier usage is available', async () => {
-    const f = await phoneFixture();
+    const f = await usageFixture();
     Object.assign(f.row, { contextTokens: 147_988 });
     await f.send();
     expect(f.pendingSwitches.get(f.id)).toBeUndefined();
