@@ -353,11 +353,14 @@ export function createLiziMcpProviders(
   }
 
   if (opts.orca && selected(enabled, 'cindy_orca')) {
-    const codexDirectOrcaTools = ['update_worker', 'save_team', 'delete_saved_team'] as const;
+    const compactWhenClaudeToolSearchDisabled = opts.orca.progressiveDisclosure === undefined && !opts.orca.workerOnly;
+    const directOrcaTools = ['update_worker', 'save_team', 'delete_saved_team'] as const;
     providers.push({
       name: 'cindy_orca',
+      compactWhenClaudeToolSearchDisabled,
       toClaudeSdkConfig: (ctx) => {
-        const progressiveDisclosure = opts.orca!.progressiveDisclosure ?? ctx.agentKind === 'codex';
+        const hybrid = (ctx.agentKind === 'codex' && opts.orca!.progressiveDisclosure === undefined)
+          || (ctx.agentKind === 'claude-code' && compactWhenClaudeToolSearchDisabled && ctx.claudeToolSearch === 'false');
         return {
           type: 'sdk',
           name: 'cindy_orca',
@@ -369,10 +372,8 @@ export function createLiziMcpProviders(
             sessionInstanceId: ctx.sessionInstanceId,
             vendorOptions: ctx.vendorOptions,
           }, {
-            progressiveDisclosure,
-            ...(progressiveDisclosure && ctx.agentKind === 'codex' && opts.orca!.progressiveDisclosure === undefined
-              ? { directTools: codexDirectOrcaTools }
-              : {}),
+            progressiveDisclosure: opts.orca!.progressiveDisclosure ?? hybrid,
+            ...(hybrid ? { directTools: directOrcaTools } : {}),
           }),
         };
       },
