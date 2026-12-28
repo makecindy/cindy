@@ -1,5 +1,6 @@
 import type { ProviderGroupRemoteLease } from '../../shared/providerGroup.js';
 import type { ProviderGroupBinding } from './bindings.desktop.js';
+import { PROVIDER_GROUP_LEASE_TTL_MS } from './externalLoad.js';
 
 export const PROVIDER_GROUP_LEASE_DEBOUNCE_MS = 1_000;
 export const PROVIDER_GROUP_LEASE_HEARTBEAT_MS = 60_000;
@@ -29,6 +30,7 @@ export function createProviderGroupLeaseReporter(deps: ProviderGroupLeaseReporte
   const cancel = deps.clearTimeout ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
   const lastSent = new Map<string, string>();
   const latestSeq = new Map<string, number>();
+  const activeLeases = new Map<string, { seq: number; acknowledgedAt?: number }>();
   const retryPending = new Map<string, string>();
   let counter = 0;
   let lastSeq = 0;
@@ -43,6 +45,18 @@ export function createProviderGroupLeaseReporter(deps: ProviderGroupLeaseReporte
     const seq = candidate > lastSeq ? candidate : lastSeq + 1;
     lastSeq = seq;
     return seq;
+  }
+
+  function forgetOwner(owner: string): void {
+    lastSent.delete(owner);
+    latestSeq.delete(owner);
+    activeLeases.delete(owner);
+    retryPending.delete(owner);
+  }
+
+  function releaseExpired(owner: string): boolean {
+    const acknowledgedAt = activeLeases.get(owner)?.acknowledgedAt;
+    return acknowledgedAt !== undefined && performance.now() - acknowledgedAt > PROVIDER_GROUP_LEASE_TTL_MS;
   }
 
   function scheduleRetry(): void {
@@ -76,6 +90,10 @@ export function createProviderGroupLeaseReporter(deps: ProviderGroupLeaseReporte
       if (entries.length) anyRunning = true;
       const previous = lastSent.get(owner);
       if (previous === undefined && !entries.length) continue;
+      if (!entries.length && retryPending.has(owner) && releaseExpired(owner)) {
+        forgetOwner(owner);
+        continue;
+      }
       if (!force && previous === serialized) continue;
       if (reason === 'notify' && retryPending.get(owner) === serialized) continue;
       retryPending.delete(owner);
@@ -83,15 +101,22 @@ export function createProviderGroupLeaseReporter(deps: ProviderGroupLeaseReporte
       else lastSent.set(owner, serialized);
       const seq = nextSeq();
       latestSeq.set(owner, seq);
+      if (entries.length) activeLeases.set(owner, { seq });
       void deps.send(owner, seq, entries).then(
         () => {
-          if (!lastSent.has(owner) && latestSeq.get(owner) === seq) latestSeq.delete(owner);
+          const lease = activeLeases.get(owner);
+          if (lease?.seq === seq) lease.acknowledgedAt = performance.now();
+          if (!entries.length && latestSeq.get(owner) === seq) forgetOwner(owner);
         },
         (error) => {
           if (!disposed && latestSeq.get(owner) === seq) {
-            lastSent.set(owner, '');
-            retryPending.set(owner, serialized);
-            scheduleRetry();
+            if (!entries.length && releaseExpired(owner)) {
+              forgetOwner(owner);
+            } else {
+              lastSent.set(owner, '');
+              retryPending.set(owner, serialized);
+              scheduleRetry();
+            }
           }
           deps.log.warn('provider group: reporting running tasks failed', {
             error: error instanceof Error ? error.message : String(error),
