@@ -213,6 +213,8 @@ describe('permission ceiling', () => {
   it.each([
     (next: string) => `echo $'\\''; ${next} #'`,
     (next: string) => `echo $'\\'; ${next} #'`,
+    (next: string) => `echo a\\ #; ${next}`,
+    (next: string) => `echo $(echo a)#; ${next}`,
   ])('splits commands by shell quote rules before full access checks (%#)', (build) => {
     const workspace = new ExecutorWorkspace({ workingDir: project });
     const gate = new ExecutorGate(workspace, 'full', Date.now, { confirmCredentials: true, homeDir: outside });

@@ -8,6 +8,7 @@ import {
   alternateDollarQuoteReadings,
   dollarQuoteEnd,
   normalizeDollarQuotes,
+  startsShellComment,
   type ShellQuoteOptions,
 } from './shell-input-redirections.js';
 import {
@@ -1438,7 +1439,7 @@ function splitExecutableSegments(
     if (char === "'" && !doubleQuoted) { singleQuoted = !singleQuoted; continue; }
     if (char === '"' && !singleQuoted) { doubleQuoted = !doubleQuoted; continue; }
     if (singleQuoted || doubleQuoted) continue;
-    if (char === '#' && (i === 0 || /[\s;|&(]/.test(command[i - 1] ?? ''))) {
+    if (startsShellComment(command, i, splitOpts)) {
       const newline = command.indexOf('\n', i);
       if (newline === -1) break;
       i = newline - 1;
@@ -1885,7 +1886,7 @@ function substitutionBodies(text: string): string[] {
         if (sq || dq) continue;
         const dollarEnd = dollarQuoteEnd(text, j);
         if (dollarEnd > j) { j = dollarEnd - 1; continue; }
-        if (c === '#' && (j === i + 2 || /[\s(){}<>;&|]/.test(text[j - 1]))) {
+        if (startsShellComment(text, j)) {
           while (j + 1 < text.length && text[j + 1] !== '\n') j++;
           continue;
         }
@@ -5023,7 +5024,7 @@ function deterministicScanVariants(command: string): {
 } {
   const scannable = stripDataLiterals(command);
   const deEscaped = scannable.replace(/['"\\]/g, '');
-  const quotesOnly = scannable.replace(/['"]/g, '');
+  const quotesOnly = scannable.replace(/['"](?=#)/g, '\\').replace(/['"]/g, '');
   const deGlobbed = deEscaped.replace(/[[\]{}*?]/g, '');
   const deExpanded = stripExpansions(deEscaped);
   const deExpandedGlob = deExpanded.replace(/[[\]{}*?]/g, '');

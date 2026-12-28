@@ -6,6 +6,20 @@ export type ParsedShellInputRedirections = {
   hasUnresolvedTarget: boolean;
 };
 
+export function startsShellComment(command: string, index: number, opts?: ShellQuoteOptions): boolean {
+  if (command[index] !== '#') return false;
+  if (opts?.powerShellQuotes) return index === 0 || /[\s;|&(]/.test(command[index - 1]);
+  let before = index - 1;
+  while (before > 0 && command[before] === '\n' && isBackslashEscaped(command, before)) before -= 2;
+  return before < 0 || (/[ \t\n;&|(]/.test(command[before]) && !isBackslashEscaped(command, before));
+}
+
+function isBackslashEscaped(command: string, index: number): boolean {
+  let start = index;
+  while (command[start - 1] === '\\') start -= 1;
+  return (index - start) % 2 === 1;
+}
+
 export function dollarQuoteEnd(command: string, start: number): number {
   if (command[start] !== '$') return start;
   if (command[start + 1] === '$') return start + 2;
@@ -35,7 +49,7 @@ function rewriteDollarQuotes(command: string, reading: DollarQuoteReading, opts?
       quote = null;
     } else if (quote === null && (char === "'" || char === '"')) {
       quote = char;
-    } else if (quote === null && char === '#' && (index === 0 || /[\s;|&(]/.test(command[index - 1]))) {
+    } else if (quote === null && startsShellComment(command, index, opts)) {
       const newline = command.indexOf('\n', index);
       end = newline < 0 ? command.length : newline;
     } else if (reading === 'literal') {
@@ -67,6 +81,7 @@ export function alternateDollarQuoteReadings(command: string, opts?: ShellQuoteO
   ]);
   readings.delete(primary);
   readings.delete(command);
+  if (command.includes(')#')) readings.add(command.replaceAll(')#', ') #'));
   return [...readings];
 }
 
@@ -172,7 +187,7 @@ export function parseShellInputRedirections(
       index += 1;
       continue;
     }
-    if (char === '#' && (index === 0 || /[\s;&|()]/.test(command[index - 1] ?? ''))) {
+    if (startsShellComment(command, index)) {
       const newline = command.indexOf('\n', index);
       if (newline < 0) break;
       stripped += '\n';
@@ -240,6 +255,8 @@ export function shellInputRedirectionParserSource(): string {
   const embedded = {
     readShellRedirectionTarget,
     parseShellInputRedirections,
+    startsShellComment,
+    isBackslashEscaped,
     dollarQuoteEnd,
     rewriteDollarQuotes,
     normalizeDollarQuotes,

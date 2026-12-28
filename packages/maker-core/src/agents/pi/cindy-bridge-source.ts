@@ -410,7 +410,7 @@ function bashStaticCommandSegments(command: string): string[][] {
       cursor += 2;
       continue;
     }
-    if (command[cursor] === '#') {
+    if (startsShellComment(command, cursor)) {
       const newline = command.indexOf('\n', cursor);
       if (newline < 0) break;
       flush();
@@ -1228,7 +1228,7 @@ function bashOperatorAfterRedirections(command: string, start: number): BashPost
       }
       break;
     }
-    if (command[cursor] === '#') {
+    if (startsShellComment(command, cursor)) {
       const newline = command.indexOf('\n', cursor);
       if (newline < 0) {
         return { operator: '', end: command.length, unresolved: false, hadRedirection };
@@ -1519,7 +1519,7 @@ function bashOpaqueEvaluatorCompletesBeforeRead(
       continue;
     }
     if (inBacktick) continue;
-    if (char === '#' && (index === 0 || /[\s;&|()]/.test(codeMask.charAt(index - 1)))) {
+    if (startsShellComment(command, index)) {
       const newline = codeMask.indexOf('\n', index + 1);
       if (newline < 0) return false;
       index = newline - 1;
@@ -1557,7 +1557,7 @@ function bashStaticArguments(command: string, start: number): BashStaticArgument
   let unresolved = false;
   while (cursor < command.length) {
     cursor = bashInlinePaddingEnd(command, cursor);
-    if (/[;&|(){}\n]/.test(command[cursor] ?? '') || command[cursor] === '#') break;
+    if (/[;&|(){}\n]/.test(command[cursor] ?? '') || startsShellComment(command, cursor)) break;
     const redirection = bashLeadingRedirectionAt(command, cursor);
     if (redirection) {
       unresolved ||= redirection.unresolved;
