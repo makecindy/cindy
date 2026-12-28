@@ -9,7 +9,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
 import * as cindyImport from '@/cindy-brain/importCindyFile';
 import { toast } from '@/lib/toast';
-import { useLayoutEffect, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, type ComponentProps, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/react';
 import type { ProviderView } from '@cindy/model-providers';
 import { sshNativeCodexProvider, sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
@@ -630,12 +630,8 @@ it('keeps freshly typed text when a card immediately adds a composer attachment'
   }
 });
 
-it('restores the saved draft when the first editor expires before mount effects run', async () => {
-  const sessionId = 'composer-regression';
-  const saved = plainTextToTiptapDoc('unsent draft');
-  saveDraft(sessionId, { text: saved, attachments: [] });
-  const expired: Editor[] = [];
-  function LateMountEffects({ children }: { children: ReactNode }) {
+function expireFirstEditor(expired: Editor[]) {
+  return function LateMountEffects({ children }: { children: ReactNode }) {
     useLayoutEffect(() => {
       const first = h.editor!;
       expect(first.isDestroyed).toBe(false);
@@ -644,10 +640,17 @@ it('restores the saved draft when the first editor expires before mount effects 
       expired.push(first);
     }, []);
     return children;
-  }
+  };
+}
+
+it('restores the saved draft when the first editor expires before mount effects run', async () => {
+  const sessionId = 'composer-regression';
+  const saved = plainTextToTiptapDoc('unsent draft');
+  saveDraft(sessionId, { text: saved, attachments: [] });
+  const expired: Editor[] = [];
   vi.useFakeTimers();
   try {
-    const view = renderComposer({}, false, LateMountEffects);
+    const view = renderComposer({}, false, expireFirstEditor(expired));
     expect(expired).toHaveLength(1);
     expect(h.editor).not.toBe(expired[0]);
     expect(h.editor!.isDestroyed).toBe(false);
@@ -661,6 +664,99 @@ it('restores the saved draft when the first editor expires before mount effects 
     expect(getDraft(sessionId)?.text).toEqual(plainTextToTiptapDoc('continued draft'));
   } finally {
     vi.useRealTimers();
+  }
+});
+
+function draftFile(id: string, extra: Partial<AttachedFile> = {}): AttachedFile {
+  return { id, name: `${id}.txt`, path: `/local/${id}.txt`, ext: 'txt', size: 4, category: 'file', mimeType: 'text/plain', ...extra };
+}
+
+function DeviceDraftComposer({ onSend, switchTo, shown }: {
+  onSend: ComponentProps<typeof ChatInput>['onSend'];
+  switchTo?: string;
+  shown: (files: AttachedFile[]) => void;
+}) {
+  const draftKey = remoteNewMakerDraftKey(useNewMakerDraft().deviceLinkDeviceId!);
+  const attachmentState = useAttachments(undefined, draftKey);
+  shown(attachmentState.attachments);
+  useEffect(() => {
+    if (switchTo) patchDraft({ deviceLinkDeviceId: switchTo, deviceLinkDeviceName: switchTo });
+  }, [switchTo]);
+  return <ChatInput draftKey={draftKey} deviceLinkDeviceId={null} attachmentState={attachmentState}
+    moveDraftOnStorageKeyChange hideRuntimeControls showFolderPicker={false} disableAutofocus onSend={onSend} />;
+}
+
+it('moves an attachment-only draft when the device changes as the first editor expires', async () => {
+  const source = remoteNewMakerDraftKey('device-a');
+  const target = remoteNewMakerDraftKey('device-b');
+  const local = draftFile('local-shot', { name: 'shot.png', path: 'clipboard://shot.png', ext: '.png',
+    category: 'image', mimeType: 'image/png', url: 'cindy-media://blobs/shot.png' });
+  const remoteOnly = draftFile('from-phone', { name: 'phone.png', path: '/remote/phone.png', ext: '.png',
+    category: 'image', mimeType: 'image/png', url: rewriteToRemoteMedia('cindy-media://blobs/phone.png', 'device-a'),
+    remoteTargetDeviceId: 'device-a', remoteStagedPath: '/remote/phone.png' });
+  patchDraft({ deviceLinkDeviceId: 'device-a', deviceLinkDeviceName: 'device-a' });
+  saveDraft(source, { text: null, attachments: [local, remoteOnly] });
+  saveDraft(target, { text: plainTextToTiptapDoc('Earlier note'), attachments: [draftFile('target-file')] });
+  const expired: Editor[] = [];
+  const shown = vi.fn<(files: AttachedFile[]) => void>();
+  const onSend = vi.fn<ComponentProps<typeof ChatInput>['onSend']>().mockResolvedValue(true);
+  vi.useFakeTimers();
+  try {
+    render(<DeviceDraftComposer onSend={onSend} switchTo="device-b" shown={shown} />, { wrapper: expireFirstEditor(expired) });
+    expect(expired).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+  try {
+    const moved = ['target-file', 'local-shot'];
+    expect(h.editor!.getText()).toBe('Earlier note');
+    expect(shown.mock.lastCall![0].map(file => file.id)).toEqual(moved);
+    expect(getDraft(target)?.attachments.map(file => file.id)).toEqual(moved);
+    expect(getDraft(source)?.attachments.map(file => file.id)).toEqual(['from-phone']);
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    const sent = onSend.mock.calls[0]!;
+    expect(sent[0]).toBe('Earlier note');
+    expect(sent[4]?.map(file => file.id)).toEqual(moved);
+  } finally {
+    clearDraft(target);
+  }
+});
+
+it('keeps both device drafts intact when the device changes as the first editor expires', () => {
+  const source = remoteNewMakerDraftKey('device-a');
+  const target = remoteNewMakerDraftKey('device-b');
+  const sourceDraft = { text: plainTextToTiptapDoc('unsent on A'), attachments: [draftFile('source-file')] };
+  const targetDraft = { text: plainTextToTiptapDoc('unsent on B'), attachments: [draftFile('target-file')] };
+  patchDraft({ deviceLinkDeviceId: 'device-a', deviceLinkDeviceName: 'device-a' });
+  saveDraft(source, sourceDraft);
+  saveDraft(target, targetDraft);
+  const expired: Editor[] = [];
+  const shown = vi.fn<(files: AttachedFile[]) => void>();
+  const onSend = vi.fn<ComponentProps<typeof ChatInput>['onSend']>().mockResolvedValue(true);
+  const expectBothIntact = () => {
+    expect(getDraft(source)).toMatchObject(sourceDraft);
+    expect(getDraft(target)).toMatchObject(targetDraft);
+  };
+  vi.useFakeTimers();
+  try {
+    const view = render(<DeviceDraftComposer onSend={onSend} switchTo="device-b" shown={shown} />, { wrapper: expireFirstEditor(expired) });
+    expect(expired).toHaveLength(1);
+    expect(h.editor!.isDestroyed).toBe(false);
+    expect(h.editor!.getText()).toBe('unsent on B');
+    expect(shown.mock.lastCall![0].map(file => file.id)).toEqual(['target-file']);
+    expectBothIntact();
+    view.unmount();
+    expectBothIntact();
+
+    patchDraft({ deviceLinkDeviceId: 'device-a', deviceLinkDeviceName: 'device-a' });
+    render(<DeviceDraftComposer onSend={onSend} shown={shown} />);
+    expect(h.editor!.getText()).toBe('unsent on A');
+    expect(shown.mock.lastCall![0].map(file => file.id)).toEqual(['source-file']);
+    expectBothIntact();
+  } finally {
+    vi.useRealTimers();
+    clearDraft(target);
   }
 });
 

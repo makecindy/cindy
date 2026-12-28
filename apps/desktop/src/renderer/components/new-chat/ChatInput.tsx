@@ -3791,7 +3791,7 @@ export function ChatInput({
   ]);
 
   useEffect(() => {
-    if (!editor || editor.isDestroyed) return;
+    if (!editor) return;
     const dataOwnerAtTransition = getDataOwnerGeneration();
     latestStorageKeyRef.current = storageKey;
     const prevEditorKey = editorStorageKeyRef.current;
@@ -3805,6 +3805,7 @@ export function ChatInput({
         const draft = getComposerDraft(storageKey);
         const draftDocument = draft?.text && tiptapDocHasContent(draft.text) ? draft.text : null;
         if (draftDocument && composerDocIsEmpty(editor.state.doc)) {
+          if (editor.isDestroyed) return;
           isRestoringRef.current = true;
           try {
             editor.commands.setContent(normalizeRestoredComposerDraft(draftDocument));
