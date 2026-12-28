@@ -41,6 +41,7 @@ export const SETUP_MIGRATION_RENDERER_PREF_KEYS: readonly string[] = [
   'chat.runningIndicatorSparkleColor',
   'chat.runningIndicatorMatrixColor',
   'chat.messageNavRail.enabled',
+  'chat.sessionRecap.enabled',
   'chat.sendShortcutPreference',
   'chat.followUpBehavior',
   'chat.linkOpenPreference',

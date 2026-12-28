@@ -1,3 +1,5 @@
+import { pathToFileURL } from 'node:url';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 interface MockSecondaryWindowInstance {
@@ -30,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   browserWindowOptions: [] as Array<Record<string, unknown>>,
   readWindowThemeSnapshot: vi.fn<() => { mode: string; needsTransparentWindow?: boolean } | null>(() => null),
   createdWindows: [] as MockSecondaryWindowInstance[],
+  openExternal: vi.fn(async () => undefined),
 }));
 vi.mock('electron', () => ({
   BrowserWindow: class {
@@ -85,7 +88,7 @@ vi.mock('electron', () => ({
   ipcMain: { on: vi.fn(), handle: vi.fn() },
   nativeTheme: { shouldUseDarkColors: false },
   screen: {},
-  shell: {},
+  shell: { openExternal: mocks.openExternal },
 }));
 vi.mock('../mcp-apps/retentionV2Flag.js', () => ({
   get mcpAppRetentionV2Enabled() { return mocks.retentionV2Enabled; },
@@ -214,6 +217,27 @@ describe('session window link targets', () => {
       secondaryWindow: '1',
       bootSession: 'local-task',
     });
+  });
+
+  it.each([
+    ['packaged', undefined],
+    ['development', 'http://localhost:5173/'],
+  ])('keeps a %s session window on Cindy pages', (_mode, devServerUrl) => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', devServerUrl);
+    openSessionInNewWindow('task', null);
+    const navigate = (url: string) => {
+      const event = { preventDefault: vi.fn() };
+      mocks.createdWindows[0]!.emitWebContents('will-navigate', event, url);
+      return event.preventDefault.mock.calls.length > 0;
+    };
+
+    if (devServerUrl) expect(navigate(mocks.loadURL.mock.calls[0]![0])).toBe(false);
+    for (const url of [new URL('other.html', pathToFileURL(__filename)).toString(), 'data:text/html,x', 'about:blank', 'custom-app://open', 'not a url']) {
+      expect(navigate(url), url).toBe(true);
+    }
+    expect(mocks.openExternal).not.toHaveBeenCalled();
+    expect(navigate('https://example.com/docs')).toBe(true);
+    expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith('https://example.com/docs');
   });
 
   it('installs zoom restoration for the boot-route in-page navigation', () => {

@@ -58,6 +58,7 @@ import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/se
 import { createHostRuntimeSelection } from './runtime-selection.ts';
 import { readAcpSessionRuntimeProfiles } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionLanding.ts';
 import { Maker, PiByomRouteAbsentError } from '@cindy/maker-core';
+import { createMainI18n } from '../../../desktop/src/main/i18n.ts';
 import { ColdPiRehydrationError } from '../../../desktop/src/main/maker-ipc/coldPiRehydrationFailure.ts';
 import { createCustomProvider, deleteCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
 import { getSessionLastLiveUsage, _resetSessionLastLiveUsageForTests } from '../../../desktop/src/main/maker-ipc/sessionLastLiveUsage.ts';
@@ -118,7 +119,8 @@ async function fixture(t, opts = {}) {
       return window(previous) !== window(next);
     },
     codexProxyAuthInjectionState: () => null,
-    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, sessionDbAgentKind: () => opts.dbAgentKind ?? 'cc', isTurnRunning: () => false,
+    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, scheduledQuotaOrigin: opts.scheduledQuotaOrigin ?? (() => undefined),
+      sessionDbAgentKind: () => opts.dbAgentKind ?? 'cc', isTurnRunning: () => false,
       isHeldForDesktop: () => false, profileRouteStartupSignal: () => new AbortController().signal, wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
     log: quiet,
   });
@@ -578,7 +580,7 @@ function closeFixture(t) {
     resolveConfiguredContextWindow: () => null, readStoredSessionContextWindowBudget: () => null,
     contextWindowBudgetChangesEffectiveWindow: () => false,
     codexProxyAuthInjectionState: () => null,
-    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
+    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, scheduledQuotaOrigin: () => undefined, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
       isHeldForDesktop: () => false, profileRouteStartupSignal: () => new AbortController().signal, wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
     log: quiet,
   });
@@ -746,7 +748,7 @@ test('deleted custom provider: Node Host recovers explicit user switch on cold P
     codexProxyAuthInjectionState: () => null,
     inputQueue: {
       contextRecoveryRollover: () => rollover,
-      accountSelectionReplay: () => undefined,
+      accountSelectionReplay: () => undefined, scheduledQuotaOrigin: () => undefined,
       sessionDbAgentKind: () => 'pi',
       isTurnRunning: () => false,
       isHeldForDesktop: () => false,
@@ -1626,6 +1628,44 @@ test('scheduled baseline clear on Host forwards publishRowRoute and publishes ex
   assert.equal(Object.hasOwn(f.selection.sessionRuntimeProjector(await f.row(id)), 'modelGroupBinding'), false);
 });
 
+test('a task an automation left on another model returns to its own before a person sends, unless they picked one', { timeout: 30_000 }, async t => {
+  const f = await fixture(t, { scheduledQuotaOrigin: (_id, clientId) => clientId === 'automation-resumed' ? { kind: 'scheduler' } : undefined });
+  const baseline = JSON.stringify({ scopeId: 'automation', agentKind: 'claude-code', agentDeviceId: null, model: 'big',
+    providerId: 'prov-a', effort: 'high', fastMode: false });
+  for (const [id, inputs, pick, expected] of [
+    ['automation-input', [{ scheduled: true, clientId: 'automation' }, { clientId: 'automation-resumed' }], undefined, ['small', 'prov-b', baseline]],
+    ['person-input', [{ clientId: 'person' }], undefined, ['big', 'prov-a', null]],
+    ['person-input-without-id', [undefined], undefined, ['big', 'prov-a', null]],
+    ['person-pick', [{ clientId: 'person' }], { model: 'huge', providerId: 'prov-b' }, ['huge', 'prov-b', null]],
+    ['person-pick-saved-first', [{ clientId: 'person' }], { model: 'huge', providerId: 'prov-b' }, ['huge', 'prov-b', null]],
+  ]) {
+    await f.task(id, { model: 'small' });
+    if (id === 'person-pick-saved-first') {
+      await f.update(id, pick);
+      assert.ok((await f.row(id)).pendingModelChoice, 'the pick is saved to the task');
+    }
+    await f.database.drizzle.update(sessions).set({ providerId: 'prov-b', effort: 'high', scheduledModelBaseline: baseline }).where(eq(sessions.id, id));
+    setSessionProvider(id, 'prov-b');
+    f.runtime(id, { model: 'small', usage: { contextTokens: 0, contextWindow: 100_000 } });
+    if (pick && id === 'person-pick') await f.update(id, pick);
+    for (const input of inputs) await f.selection.applyPendingAgentSwitch(id, input);
+    const row = await f.row(id);
+    assert.deepEqual([row.model, row.providerId, row.scheduledModelBaseline], expected, id);
+    assert.equal(getSessionProvider(id), expected[1], id);
+  }
+});
+
+test('an automation cannot move a plugin-engine companion to another model', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const id = 'plugin-companion';
+  await f.task(id);
+  await f.database.drizzle.update(sessions).set({ source: 'bot', agentKind: 'acp', providerId: 'acp-plugin:fixture:engine' }).where(eq(sessions.id, id));
+  const before = await f.row(id);
+  await assert.rejects(f.selection.useScheduledModel(id, { agentKind: 'claude-code', model: 'small', providerId: 'prov-b', effort: 'low', fastMode: false },
+    { check() {} }), { message: createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]).t('logic.errors.scheduleBoundModelPluginCompanion') });
+  assert.deepEqual(await f.row(id), before);
+});
+
 test('Host smart-route recovery normalizes an offline scheduled baseline permission for the landed engine', { timeout: 30_000 }, async t => {
   const id = 'host-sched-permission';
   const rawBaseline = JSON.stringify({ scopeId: 'scheduled-permission', agentKind: 'claude-code',
@@ -1640,8 +1680,9 @@ test('Host smart-route recovery normalizes an offline scheduled baseline permiss
     modelGroups: readTask => ({
       projectBinding: () => null,
       readBeforeSendSessionRow: readTask,
-      evaluateTurnRouting: async (_sessionId, current) => {
+      evaluateTurnRouting: async (_sessionId, current, turn) => {
         assert.equal(current.agentDeviceId, 'remote-mac');
+        if (turn?.hardDisabledOnly) return { action: 'keep', reason: 'no-alternative' };
         return { action: 'switch', cause: 'preflight-unavailable', selection: { type: 'route', id: 'recover' },
           groupName: 'Recover', fromLabel: 'Claude', toLabel: 'Codex', crossEngine: true, crossLocation: true,
           target: { agentKind: 'codex', providerId: 'prov-a', model: 'big', agentDeviceId: null } };
