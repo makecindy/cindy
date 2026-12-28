@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 
 import type { SessionSearchOptions, SessionSearchHit } from '@cindy/mcps';
+import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
-import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 
 import { buildSessionDeepLink } from '../sessionDeepLink.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { buildMessagesFtsMatch, extractMessagesFtsTokens } from '../localDb/chatHistorySearch.pure.js';
+import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
 import {
   buildRecallExcerpt,
   buildSnippetFromContent,
@@ -25,19 +26,19 @@ const RECALL_VISIBLE_FTS_PREFIX = 'recall_visible_fts_';
 const HIGHLIGHT_START = '\u0001';
 const HIGHLIGHT_END = '\u0002';
 
-const RECALL_TEXT_SQL = `CASE
-  WHEN NOT json_valid(m.content) THEN m.content
-  WHEN json_type(m.content) NOT IN ('array', 'object') THEN CAST(json_extract(m.content, '$') AS TEXT)
-  WHEN json_type(m.content) = 'object' AND json_type(m.content, '$.text') = 'text'
-    THEN json_extract(m.content, '$.text')
-  WHEN json_type(m.content) = 'array' THEN (
-    SELECT group_concat(block.value ->> '$.text', char(10, 10))
-      FROM json_each(m.content) AS block
-     WHERE CASE WHEN block.type = 'object' THEN
-       block.value ->> '$.type' = 'text' AND json_type(block.value, '$.text') = 'text'
-     END
-  )
-END`;
+function recallVisibleText(role: string, content: string): string {
+  let parsed: unknown = content;
+  if (content.startsWith('"')) {
+    try {
+      parsed = JSON.parse(content);
+    } catch {
+      parsed = content;
+    }
+  }
+  const visible = visibleMessageText(role, parsed);
+  return role === 'assistant' ? stripGoalVerdictBlock(visible) : visible;
+}
+
 function isInternalRecallRow(agentMeta: string | null): boolean {
   if (!agentMeta) return false;
   try {
@@ -115,7 +116,7 @@ export async function searchSessionsWithBotScopeCore(
            m.session_id AS sessionId,
            m.role AS role,
            m.created_at AS ts,
-           ${recall ? RECALL_TEXT_SQL : 'substr(m.content, 1, ?)'} AS content,
+           ${recall ? 'm.content' : 'substr(m.content, 1, ?)'} AS content,
            ${recall ? 'm.agent_meta AS agentMeta,' : ''}
            bm25(${TABLE}) AS score
     FROM ${TABLE}
@@ -144,6 +145,10 @@ export async function searchSessionsWithBotScopeCore(
         m.role = 'user'
         AND COALESCE(json_valid(m.agent_meta), 0) = 1
         AND COALESCE(json_extract(m.agent_meta, '$.autoResume'), 0) = 1
+      )
+      AND NOT (
+        COALESCE(json_valid(m.agent_meta), 0) = 1
+        AND COALESCE(json_extract(m.agent_meta, '$.botPrivateReply'), 0) = 1
       )
       AND EXISTS (
         SELECT 1 FROM sessions s WHERE s.id = m.session_id
@@ -182,15 +187,17 @@ export async function searchSessionsWithBotScopeCore(
     }>(sql, params);
     const deviceId = scopeOptions.readDeviceId();
     const candidates = recall
-      ? rows.filter(r => r.content !== null
-        && !isInternalRecallRow(r.agentMeta ?? null)
-        && !(r.role === 'user' && isSyntheticTriggerText(r.content)))
+      ? rows.flatMap((r) => {
+        if (!r.content || isInternalRecallRow(r.agentMeta ?? null)) return [];
+        const visible = recallVisibleText(r.role, r.content);
+        return visible ? [{ ...r, visible }] : [];
+      })
       : [];
     const anchors = recall
-      ? await matchRecallVisibleText(candidates.map(r => r.content!), escapedQuery)
+      ? await matchRecallVisibleText(candidates.map(c => c.visible), escapedQuery)
       : new Map<number, number>();
     const visibleRows = recall
-      ? candidates.flatMap((r, i) => anchors.has(i + 1) ? [{ ...r, anchor: anchors.get(i + 1)! }] : []).slice(0, limit)
+      ? candidates.flatMap((c, i) => anchors.has(i + 1) ? [{ ...c, anchor: anchors.get(i + 1)! }] : []).slice(0, limit)
       : rows;
     return visibleRows.map((r) => ({
       messageId: r.messageId,
@@ -199,7 +206,7 @@ export async function searchSessionsWithBotScopeCore(
       role: r.role,
       ts: r.ts,
       ...(recall
-        ? { snippet: '', excerpt: buildRecallExcerpt(r.content, r.anchor ?? -1) }
+        ? { snippet: '', excerpt: buildRecallExcerpt(r.visible, r.anchor ?? -1) }
         : { snippet: buildSnippetFromContent(r.content, queryTokens) }),
       score: r.score,
     }));

@@ -404,6 +404,22 @@ test('recall_current_session searches retained original messages beyond the comp
   assert.ok(anchorHit);
   assert.ok(anchorHit.excerpt.includes('running'));
   assert.equal(anchorHit.excerpt.includes('brunch'), false);
+
+  const extra5 = f.db.prepare(`INSERT INTO messages(id,client_id,session_id,role,content,agent_meta,created_at)
+    VALUES (?,?,'task-memory','assistant',?,?,80)`);
+  extra5.run('literal', 'literal', JSON.stringify({ name: 'Ada' }), null);
+  extra5.run('verdict', 'verdict', JSON.stringify('Done.\n{"goal_status":"complete","reason":"checkpointmetadata"}'), null);
+  extra5.run('private', 'private', JSON.stringify('hiddenprose bot-lane'), '{"botPrivateReply":true}');
+  const literalHits = body(await call('recall_current_session', { query: 'Ada' })).data.hits;
+  assert.equal(literalHits.length, 1);
+  assert.equal(literalHits[0].messageId, 'literal');
+  assert.ok(literalHits[0].excerpt.includes('Ada'));
+  assert.deepEqual(body(await call('recall_current_session', { query: 'checkpointmetadata' })).data.hits, []);
+  const doneHits = body(await call('recall_current_session', { query: 'Done' })).data.hits;
+  assert.equal(doneHits.length, 1);
+  assert.equal(doneHits[0].messageId, 'verdict');
+  assert.equal(doneHits[0].excerpt.includes('checkpointmetadata'), false);
+  assert.deepEqual(body(await call('recall_current_session', { query: 'hiddenprose' })).data.hits, []);
 });
 
 test('a memory call from a task outside the current account is refused, as on the desktop', async t => {
