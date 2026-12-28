@@ -79,12 +79,15 @@ export type CallHierarchyPrepareResult = CallHierarchyItem[] | null;
 export type CallHierarchyIncomingResult = CallHierarchyIncomingCall[] | null;
 export type CallHierarchyOutgoingResult = CallHierarchyOutgoingCall[] | null;
 
+const DEFAULT_SHUTDOWN_REQUEST_TIMEOUT_MS = 2_000;
+
 export interface LspServerProcessOptions {
   command: string;
   args: string[];
   cwd: string;
   env?: NodeJS.ProcessEnv;
   logger: LiziMcpLogger;
+  shutdownTimeoutMs?: number;
 }
 
 export class LspServerProcess {
@@ -111,6 +114,14 @@ export class LspServerProcess {
 
   spawn(): void {
     this.rpc.spawnProcess();
+  }
+
+  isUsable(): boolean {
+    return this.rpc.isUsable();
+  }
+
+  describeFailure(fallback: string): string {
+    return this.rpc.describeFailure(fallback);
   }
 
   async initialize(rootUri: string): Promise<void> {
@@ -144,6 +155,9 @@ export class LspServerProcess {
   }
 
   async ensureFileOpen(absPath: string): Promise<string> {
+    if (!this.rpc.isUsable()) {
+      throw new Error('LSP textDocument/didOpen: language server unavailable');
+    }
     const normalized = path.resolve(absPath);
     const uri = pathToFileURL(normalized).toString();
     if (this.openUris.has(uri)) return uri;
@@ -157,6 +171,9 @@ export class LspServerProcess {
     }
 
     const text = await fs.readFile(normalized, 'utf8');
+    if (!this.rpc.isUsable()) {
+      throw new Error('LSP textDocument/didOpen: language server unavailable');
+    }
     this.rpc.notify('textDocument/didOpen', {
       textDocument: {
         uri,
@@ -165,7 +182,9 @@ export class LspServerProcess {
         text,
       },
     });
-    this.openUris.add(uri);
+    if (this.rpc.isUsable()) {
+      this.openUris.add(uri);
+    }
     return uri;
   }
 
@@ -206,18 +225,22 @@ export class LspServerProcess {
   }
 
   async shutdown(): Promise<void> {
-    if (this.initialized) {
+    if (this.initialized && this.rpc.isUsable()) {
       try {
-        await this.rpc.request('shutdown', null);
+        await this.rpc.request(
+          'shutdown',
+          null,
+          this.opts.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_REQUEST_TIMEOUT_MS,
+        );
       } catch (err) {
         this.opts.logger.warn('LSP shutdown request failed', {
           message: err instanceof Error ? err.message : String(err),
         });
       }
       this.rpc.notify('exit');
-      this.initialized = false;
-      this.openUris.clear();
     }
+    this.initialized = false;
+    this.openUris.clear();
     await this.rpc.close('LspServerProcess.shutdown()');
   }
 }

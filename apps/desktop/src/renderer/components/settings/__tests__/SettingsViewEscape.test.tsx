@@ -29,6 +29,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
     'settings.voiceInput.speakerFilter.strictness.label': 'Voice match strictness',
     'settings.agentIsland.skins.whitesnow.name': 'Apple Girl',
     'settings.agentIsland.soundOptions.startup-chime': 'Startup chime',
+    'settings.taskEditor.label': 'Task editor picker',
     'settings.language.classical.label': 'Classical script and style',
     'settings.appearance.wallpaper.motionDynamic': 'Dynamic wallpaper',
   }[key] ?? key) }),
@@ -102,7 +103,15 @@ vi.mock('../ProvidersSection', async () => {
   return { ProvidersSection };
 });
 vi.mock('../McpServersSection', () => ({ McpServersSection: Stub }));
-vi.mock('../RemoteControlSection', () => ({ RemoteControlSection: Stub }));
+vi.mock('../RemoteControlSection', async () => {
+  const { useRemoteDevicesDeepLink } = await import('../useRemoteDevicesDeepLink');
+  return {
+    RemoteControlSection() {
+      const { devicesOpen, toggleDevices } = useRemoteDevicesDeepLink();
+      return <button aria-expanded={devicesOpen} onClick={toggleDevices}>Devices</button>;
+    },
+  };
+});
 vi.mock('../LocalAgentSection', () => ({ LocalAgentSection: Stub }));
 vi.mock('@/features/device-link/SharedTaskDialog', () => ({ SharedTaskDialog: Stub }));
 vi.mock('../NotificationSection', () => ({ NotificationSection: Stub }));
@@ -111,6 +120,14 @@ vi.mock('../AwayFromComputerSection', () => ({ AwayFromComputerSection: Stub }))
 vi.mock('../ComposerSendShortcutSection', () => ({ ComposerSendShortcutSection: Stub }));
 vi.mock('../KeyboardShortcutsSection', () => ({ KeyboardShortcutsSection: Stub }));
 vi.mock('../AgentIslandSection', () => ({ AgentIslandSection: Stub }));
+const editorPage = vi.hoisted(() => ({ real: false }));
+vi.mock('../TaskEditorSection', async (importOriginal) => {
+  const { TaskEditorSection } = await importOriginal<typeof import('../TaskEditorSection')>();
+  return {
+    TaskEditorSection: (props: Parameters<typeof TaskEditorSection>[0]) =>
+      editorPage.real ? <TaskEditorSection {...props} /> : null,
+  };
+});
 vi.mock('../LanguageSection', () => ({ LanguageSection: Stub }));
 vi.mock('../LogoutSection', () => ({ LogoutSection: Stub }));
 vi.mock('../AboutSection', () => ({ AboutSection: Stub }));
@@ -243,6 +260,7 @@ function pressEscape() {
 const location = () => screen.getByTestId('location').textContent;
 
 beforeEach(() => {
+  editorPage.real = false;
   voicePage.real = false;
   memoryPanel.leave.mockReset();
   memoryPanel.back.mockReset();
@@ -299,6 +317,67 @@ describe('SettingsView Escape', () => {
     await waitFor(() => expect(location()).toBe('/task/team?kept=1'));
     expect(screen.getByTestId('location-state').textContent).toBe(JSON.stringify(returnState));
   });
+
+  it('returns to the team after collapsing devices opened from settings search', async () => {
+    auth.mode = 'cloud';
+    auth.user = { name: '小鱼', membershipKind: 'personal' };
+    const owner = getDataOwnerGeneration();
+    const returnState = { restoreOrcaTeam: { kind: 'enable-team', leadSessionId: 'team', owner } };
+    renderSettings({
+      pathname: '/settings',
+      state: { returnTo: '/task/team?kept=1', returnState, returnOwner: owner },
+    });
+    fireEvent.change(screen.getByRole('combobox', { name: 'settings.search.ariaLabel' }), {
+      target: { value: '我的设备' },
+    });
+    fireEvent.click(await screen.findByRole('option'));
+    await waitFor(() => expect(location()).toContain('section=remoteControl.devices'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Devices', expanded: true }));
+    await waitFor(() => expect(location()).toBe('/settings?tab=remote-control'));
+
+    pressEscape();
+    await waitFor(() => expect(location()).toBe('/task/team?kept=1'));
+    expect(screen.getByTestId('location-state').textContent).toBe(JSON.stringify(returnState));
+  });
+
+  it.each(['manageProviders', 'openAuxiliary'] as const)(
+    'returns to the team after navigating from voice input (%s)', async action => {
+      voicePage.real = true;
+      const owner = getDataOwnerGeneration();
+      const returnState = { restoreOrcaTeam: { kind: 'enable-team', leadSessionId: 'team', owner }, retained: true };
+      const snapshot = {
+        selection: { serviceMode: 'byok', asrProvider: 'openai',
+          refinerProviderChainSource: 'configured', refinerProviderChain: [] as string[] },
+        asrProfiles: [], refinerProfiles: [],
+        readiness: { ok: false, provider: 'openai', auth: 'api-key' },
+      };
+      const permissions = { microphone: { ok: true, status: 'granted' } };
+      Object.assign(window.electronAPI.voiceInput, {
+        getModelSelection: vi.fn(async () => structuredClone(snapshot)),
+        getDataSnapshot: () => ({ settings: getDefaultVoiceInputSettings('darwin') }),
+        getHistory: () => [],
+        setGlobalShortcut: vi.fn(async () => ({ ok: true })),
+        getSystemPermissionsCached: () => permissions,
+        getSystemPermissions: async () => permissions,
+      });
+      await act(async () => {
+        renderSettings({
+          pathname: '/settings', search: '?tab=voice-input',
+          state: { returnTo: '/task/team?kept=1', returnState, returnOwner: owner },
+        });
+      });
+      const label = action === 'manageProviders'
+        ? 'settings.voiceInput.serviceSource.manageProviders'
+        : 'settings.voiceInput.serviceSource.refiner.openAuxiliary';
+      const targetSearch = action === 'manageProviders' ? 'tab=providers' : 'tab=personalization';
+      fireEvent.click(await screen.findByRole('button', { name: label }, { timeout: 5000 }));
+      await waitFor(() => expect(location()).toContain(targetSearch));
+
+      pressEscape();
+      await waitFor(() => expect(location()).toBe('/task/team?kept=1'));
+      expect(screen.getByTestId('location-state').textContent).toBe(JSON.stringify(returnState));
+    },
+  );
 
   it.each(['escape', 'back'] as const)('returns to the team after opening and closing saved memories (%s)', async action => {
     const owner = getDataOwnerGeneration();
@@ -372,6 +451,15 @@ describe('SettingsView Escape', () => {
     await waitFor(() => expect(location()).toBe('/task/team'));
   });
 
+  it('distinguishes the settings search from the task editor picker on macOS', async () => {
+    editorPage.real = true;
+    await act(async () => { renderSettings('/settings'); });
+    const search = screen.getByRole('combobox', { name: 'settings.search.ariaLabel' });
+    const editor = screen.getByRole('combobox', { name: 'Task editor picker' });
+    expect(search).not.toBe(editor);
+    fireEvent.change(search, { target: { value: 'Task editor picker' } });
+    expect(screen.getByRole('option').id).toBe('settings-search-result-general.taskEditor');
+  });
   it('refreshes voice credentials and refinement after returning from their settings tabs', async () => {
     voicePage.real = true;
     const snapshot = {

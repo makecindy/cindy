@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => {
   let authStateListener: ((state: unknown) => void) | undefined;
   let activityListener: ((payload: { sessionId: string; busy: boolean }) => void) | undefined;
+  let expiredListener: ((payload: { message?: string }) => void) | undefined;
   const service = {
     initialize: vi.fn(),
     getLoginState: vi.fn(),
@@ -53,8 +54,14 @@ const mocks = vi.hoisted(() => {
     emitActivity(payload: { sessionId: string; busy: boolean }) {
       activityListener?.(payload);
     },
-    registerExpired() {
-      return () => {};
+    registerExpired(listener: (payload: { message?: string }) => void) {
+      expiredListener = listener;
+      return () => {
+        expiredListener = undefined;
+      };
+    },
+    emitExpired(payload: { message?: string } = {}) {
+      expiredListener?.(payload);
     },
   };
 });
@@ -158,6 +165,8 @@ async function renderBusyPluginSession() {
 describe('plugin session activity across account switches', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.confirm.mockReset();
+    mocks.confirm.mockResolvedValue(true);
     dataOwnerGenerationTesting.reset();
     __resetGhostSessionActivityForTest();
     mocks.service.initialize.mockResolvedValue(authState('account-a'));
@@ -166,7 +175,7 @@ describe('plugin session activity across account switches', () => {
     (
       window as unknown as {
         electronAPI: {
-          onAuthSessionExpired: () => () => void;
+          onAuthSessionExpired: typeof mocks.registerExpired;
           ghosts: { onSessionActivity: typeof mocks.registerActivity };
         };
       }
@@ -242,5 +251,50 @@ describe('plugin session activity across account switches', () => {
     });
 
     expect(view.result.current.busy).toBe(false);
+  });
+
+  it('keeps the plugin session busy when logout fails', async () => {
+    mocks.service.logout.mockRejectedValueOnce(new Error('logout failed'));
+    const view = await renderBusyPluginSession();
+
+    await act(async () => {
+      await expect(view.result.current.auth.logout()).rejects.toThrow('logout failed');
+    });
+
+    expect(view.result.current.auth.dataOwnerId).toBe('account-a');
+    expect(getDataOwnerGeneration().dataOwnerId).toBe('account-a');
+    expect(view.result.current.busy).toBe(true);
+  });
+
+  it('clears the plugin session busy state when session expiration signs out', async () => {
+    const view = await renderBusyPluginSession();
+
+    await act(async () => {
+      mocks.emitExpired();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(view.result.current.auth.dataOwnerId).toBeNull());
+    expect(view.result.current.busy).toBe(false);
+  });
+
+  it('keeps the newer sign-in busy state when an older expiration prompt resolves', async () => {
+    let resolveConfirm!: (confirmed: boolean) => void;
+    mocks.confirm.mockImplementationOnce(
+      () => new Promise<boolean>((resolve) => { resolveConfirm = resolve; }),
+    );
+    const view = await renderBusyPluginSession();
+
+    act(() => mocks.emitExpired());
+    expect(view.result.current.busy).toBe(true);
+    act(() => mocks.emitAuth({ ...authState('account-a'), ownerGeneration: 3 }));
+    await waitFor(() => expect(getDataOwnerGeneration().generation).toBe(3));
+    await act(async () => {
+      resolveConfirm(true);
+      await Promise.resolve();
+    });
+
+    expect(view.result.current.auth.dataOwnerId).toBe('account-a');
+    expect(view.result.current.busy).toBe(true);
   });
 });

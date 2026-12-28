@@ -4,6 +4,8 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ModelSwitchFailure } from '@/session/ModelSwitchFailure';
 import { UnifiedModelPickerSheet } from '@/session/UnifiedModelPickerSheet';
+import { boundByokPickerEngines } from '@/session/pluginEngines';
+import { ModelComputerUnresponsiveError } from '@/session/modelSelectionCapabilities';
 import { mobileWeeklyQuota } from '@/session/mobileModelRowPresentation';
 import {
   commitAgentCapabilities,
@@ -62,7 +64,8 @@ vi.mock('@/session/providerModelSections', () => ({buildMobileModelSections:(inp
 vi.mock('@/session/modelPickerRows',()=>({budgetRowDisabled:()=>false,presentPickerPrice:()=>null}));
 vi.mock('@/session/unifiedMobileModels',async importOriginal=>({...await importOriginal<any>(),mobileUnifiedEntries:(providers:any[],agents?:any,overrides?:any)=>test.entriesFor?test.entriesFor(providers,agents,overrides):test.entries}));
 vi.mock('react-i18next',()=>({useTranslation:()=>({i18n:{language:'en'},t:(key:string, options?: { provider?: string; device?: string }) =>
-  key === 'models.unified.remoteCopyUnavailableOn' ? `${options?.provider} on ${options?.device} is unavailable` : key})}));
+  key === 'models.unified.remoteCopyUnavailableOn' ? `${options?.provider} on ${options?.device} is unavailable`
+    : key === 'models.unified.computerUnresponsive' ? `${options?.device} did not respond` : key})}));
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let root:ReturnType<typeof createRoot>;
 beforeEach(async ()=>{
@@ -941,7 +944,7 @@ const studioCatalog = {
   providers:[{id:'account',name:'Studio Provider',models:{},connected:true,logoKind:'anthropic',subscriptionAccountKeys:['studio-login']}],
 };
 const remoteId = 'remote:["device-studio-mac","account"]';
-async function mountRemote(selectedDeviceId:string|null,onSelect=vi.fn(async()=>true),catalog:any=studioCatalog,visible=true) {
+async function mountRemote(selectedDeviceId:string|null,onSelect=vi.fn(async()=>true),catalog:any=studioCatalog,visible=true,extra:Record<string,unknown>={}) {
   const onClose=vi.fn();
   const modelMemory={getEffort:()=>undefined,getFast:()=>undefined,setEffort:vi.fn(),setFast:vi.fn(),clearEffort:vi.fn(),clearFast:vi.fn()};
   await act(async()=>root.render(createElement(UnifiedModelPickerSheet,{
@@ -950,6 +953,7 @@ async function mountRemote(selectedDeviceId:string|null,onSelect=vi.fn(async()=>
     existingSessionRoute:true,modelMemory,
     unified:{scope:'user-device',agents:['codex','claude-code'],loadCapabilities:async()=>({hasFastMode:true}),onSelect,
       remote:{catalogs:[catalog],selectedDeviceId}},
+    ...extra,
   } as any)));
   if (visible && selectedDeviceId === null && test.view?.filter && test.view.filter !== 'all') {
     await act(async()=>test.view.onFilter('all'));
@@ -973,6 +977,18 @@ it('lists another computer\'s providers after the controlled computer\'s own',as
   expect(test.view.groups.map((g:any)=>g.key)).toEqual(['account']);
   await act(async()=>test.view.onFilter(remoteId));
   expect(test.view.groups.map((g:any)=>g.key)).toEqual([remoteId]);
+});
+it.each(['pick', 'effort'])('names the computer that did not respond after a failed %s', async action => {
+  const onSelect = vi.fn(async (): Promise<boolean> => { throw new ModelComputerUnresponsiveError('device-studio-mac'); });
+  const picked = action === 'effort' ? 'device-studio-mac' : null;
+  const { onClose } = await mountRemote(picked, onSelect, studioCatalog, true, {
+    ...(picked ? { selectedProviderId: studioCatalog.providers[0].id } : {}),
+  });
+  const row = test.view.groups.find((group: any) => group.key === remoteId).rows[0];
+  await act(async () => action === 'pick' ? test.view.onSelect(row) : test.view.rowQuick.onChange(row, { ...row.config, effort: 'high' }));
+  expect(onSelect).toHaveBeenCalledOnce();
+  expect(test.view.error).toBe('Studio Mac did not respond');
+  expect(onClose).not.toHaveBeenCalled();
 });
 it('passes the computer of the picked row with the selection',async()=>{
   const {onSelect}=await mountRemote(null);
@@ -1571,6 +1587,48 @@ it('keeps a listed share in the Source page while it has no models, and explains
   expect(test.view.filters.some((filter: any) => filter.id === shareFilter)).toBe(true);
   await act(async () => test.view.onFilter(shareFilter));
   expect(test.view.emptyHint).toBe('models.picker.noResults');
+});
+
+it.each([
+  { models: ['claude-sonnet-4-6', 'gpt-5.5', 'gemini-3-pro'], brands: ['anthropic', 'openai', 'google'] },
+  { models: ['gpt-5.5', 'gemini-3-pro'], brands: ['anthropic', 'openai', 'google'] },
+  { models: ['gpt-5.5', 'gemini-3-pro', 'llama-3'], brands: ['anthropic', 'openai', 'google', 'meta'] },
+])('keeps a resolved host-routed plugin favorite under its provider and matching brand with $models', async ({ models, brands }) => {
+  const providerId = 'byok-fixture';
+  const routeProviderId = 'acp-plugin:mock-engine:droid@byok-fixture';
+  const modelId = 'claude-sonnet-4-6';
+  const engines = boundByokPickerEngines('computer', { version: 1, routes: [{
+    providerId, routeProviderId, modelId, modelName: 'Sonnet', engineName: 'Droid',
+    efforts: ['low', 'high'], defaultEffort: 'high', permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+    defaultPermissionMode: 'ask', pluginOwnLogin: true,
+  }] });
+  const selectPlugin = vi.fn(async () => true);
+  test.prefs.favorites = [{ uid: 'saved', providerId: routeProviderId, modelId, agent: 'claude-code', effort: 'low', fast: false }];
+  const entry = test.entries[0];
+  test.entries = [entry, ...models.map(id => ({
+    ...entry, providerId, modelId: id, displayName: id,
+    capabilities: { ...entry.capabilities, codex: { ...entry.capabilities.codex, wireModelId: id } },
+  }))];
+  await mount(undefined, {
+    providers: ['account', providerId].map(id => ({ id, name: id, models: {}, connected: true })),
+    unified: {
+      scope: 'user-device', agents: ['codex'], loadCapabilities: async () => ({}), onSelect: vi.fn(),
+      pluginEngines: { engines, active: null, onSelect: selectPlugin },
+    },
+  });
+  const favorites = () => test.view.groups.find((group: any) => group.key === 'favorites')?.items;
+  expect(favorites()).toHaveLength(1);
+  await act(async () => test.view.onFilter('account'));
+  expect(favorites()).toBeUndefined();
+  await act(async () => test.view.onFilter(providerId));
+  expect(favorites()).toHaveLength(1);
+  expect(test.view.subTabs?.tabs.map((tab: any) => tab.key)).toEqual(['all', ...brands]);
+  await act(async () => test.view.subTabs.onSelect('openai'));
+  expect(favorites()).toBeUndefined();
+  await act(async () => test.view.subTabs.onSelect('anthropic'));
+  expect(favorites()).toHaveLength(1);
+  await act(async () => test.view.pluginEngines.onSelect(favorites()[0].row));
+  expect(selectPlugin).toHaveBeenCalledExactlyOnceWith({ providerId: routeProviderId, modelId, effort: 'low' });
 });
 
 it('favorites, edits, selects, and removes plugin engine models in UnifiedModelPickerSheet', async () => {

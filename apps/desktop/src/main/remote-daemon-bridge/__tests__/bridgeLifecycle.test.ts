@@ -3,12 +3,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
+import { DaemonApiChannel } from '../../../../../remote-daemon/src/bridgeAuth.js';
 import { RemoteDaemonBridgeClient } from '../../../../../remote-daemon/src/bridgeClient.js';
 import { RemoteDaemonServer } from '../../../../../remote-daemon/src/edge/daemonServer.js';
+import { MacStandbyRecovery } from '../../../../../remote-daemon/src/service/macStandby.js';
 import { computeDirectorySha256, VersionedDaemonStore } from '../../../../../remote-daemon/src/upgrade/versionedStore.js';
 import {
-  installPlatformService, migrateWindowsDaemonTask, spawnDetachedCurrentDaemon, uninstallPlatformService, type ServiceCommandRunner,
+  installPlatformService, migrateWindowsDaemonTask, restartPlatformService, spawnDetachedCurrentDaemon, uninstallPlatformService, type ServiceCommandRunner,
 } from '../../../../../remote-daemon/src/service/serviceManager.js';
+import { WINDOWS_TASK_LAUNCHER, WINDOWS_TASK_RETRY_EXIT_CODE } from '../../../../../remote-daemon/src/service/platformService.js';
 import { stageRemoteDaemonExtraResource } from '../../../../forge-remote-daemon.js';
 import { createDeviceLinkSettingsStore, type DeviceLinkSettingsStorePorts } from '../../device-link/settings-store.js';
 
@@ -58,13 +61,10 @@ vi.mock('electron', () => ({
   },
 }));
 
+const desktopLog = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
+
 vi.mock('../../logger.js', () => ({
-  createLogger: () => ({
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    debug: vi.fn(),
-  }),
+  createLogger: () => desktopLog,
 }));
 
 vi.mock('../../../../../remote-daemon/src/service/serviceManager.js', async (importOriginal) => ({
@@ -73,6 +73,7 @@ vi.mock('../../../../../remote-daemon/src/service/serviceManager.js', async (imp
   installPlatformService: vi.fn(),
   uninstallPlatformService: vi.fn(),
   migrateWindowsDaemonTask: vi.fn(async () => {}),
+  restartPlatformService: vi.fn(async () => false),
 }));
 
 describe('Desktop remote-daemon-bridge lifecycle', () => {
@@ -80,6 +81,11 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
   let daemon: RemoteDaemonServer | null = null;
 
   beforeEach(async () => {
+    desktopLog.info.mockClear();
+    desktopLog.warn.mockClear();
+    desktopLog.error.mockClear();
+    desktopLog.debug.mockClear();
+    vi.mocked(restartPlatformService).mockClear();
     tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-desktop-rd-bridge-'));
     mockedUserDataDir = path.join(tmpRoot, 'userData');
     await fs.mkdir(mockedUserDataDir, { recursive: true });
@@ -171,6 +177,129 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     }
   });
 
+  it.runIf(process.platform === 'darwin')('reconnects when launchd is still unloading the crashing legacy Node job during migration', async () => {
+    const mod = await import('../index.desktop.js');
+    const manager = await vi.importActual<typeof import('../../../../../remote-daemon/src/service/serviceManager.js')>(
+      '../../../../../remote-daemon/src/service/serviceManager.js',
+    );
+    mockedPackagedExecutable = path.join(tmpRoot, 'Cindy.app/Contents/MacOS/Cindy');
+    await fs.mkdir(path.dirname(mockedPackagedExecutable), { recursive: true });
+    const release = await writeBundleFixture(tmpRoot);
+    const rootDir = path.join(mockedUserDataDir, 'remote-desktop-service');
+    const appBundleExecutable = path.join(rootDir, 'current/CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon');
+    const { spec } = await manager.installPlatformService({
+      daemonRoot: rootDir, release, registerWithOs: false, homeDir: tmpRoot, brandSlug: 'cindycn', appBundleExecutable,
+    });
+    await fs.chmod(appBundleExecutable, 0o755);
+    await fs.writeFile(spec.unitPath, spec.content.replace('<integer>60</integer>', '<integer>2</integer>'));
+    const commands: string[] = [];
+    let unloading = true;
+    let runs = 1;
+    const runCommand: ServiceCommandRunner = async (file, args) => {
+      if (file.endsWith('/codesign')) return { stdout: 'designated => identifier "test"', stderr: '' };
+      commands.push(args[0]!);
+      if (args[0] === 'print') return {
+        stdout: [
+          '\tpath = ' + spec.unitPath, '\tprogram = ' + path.join(rootDir, 'state/node'), '\tstate = spawn scheduled',
+          '\tminimum runtime = 2', '\truns = ' + runs, '\tlast terminating signal = Trace/BPT trap: 5',
+        ].join('\n'), stderr: '',
+      };
+      if (args[0] === 'bootstrap') {
+        if (unloading) {
+          unloading = false;
+          throw Object.assign(new Error('busy'), { code: 5 });
+        }
+        daemon = new RemoteDaemonServer({
+          rootDir, version: release.version,
+          adapter: { platform: 'darwin', listDisplays: async () => [], canControl: async () => true },
+        });
+        await daemon.start();
+      }
+      return { stdout: '', stderr: '' };
+    };
+    vi.mocked(installPlatformService).mockImplementation(options => manager.installPlatformService({
+      ...options, homeDir: tmpRoot, runCommand, getUid: () => 501,
+    }));
+    const authorized = () => true;
+    const macStandby = { recovery: new MacStandbyRecovery(), authorized };
+    const attach = () => mod.ensureAndAttachIndependentRemoteDaemon({
+      rootDir, bundledRelease: release, desktopStandby: true, serviceName: 'cindycn',
+      registerService: true, macStandby, authorized, onInvoke: async () => null,
+    });
+    try {
+      expect(await attach()).toBe(false);
+      expect(mod.isRemoteDesktopDelegatedToDaemon()).toBe(false);
+      runs++;
+      const attached = await attach();
+      expect(commands).toEqual(['print', 'print', 'print', 'bootout', 'bootstrap', 'bootstrap']);
+      expect(attached).toBe(true);
+      expect(mod.getActiveRemoteDaemonBridge()?.isDesktopStandby).toBe(true);
+      expect(await fs.readFile(spec.unitPath, 'utf8')).toContain('<integer>60</integer>');
+    } finally {
+      vi.mocked(installPlatformService).mockReset();
+    }
+  });
+
+  it.runIf(process.platform === 'darwin')('logs the standby launchd state code without paths or launch details', async () => {
+    const { startDesktopStandby } = await import('../standby.js');
+    const bridge = await import('../index.desktop.js');
+    const manager = await vi.importActual<typeof import('../../../../../remote-daemon/src/service/serviceManager.js')>(
+      '../../../../../remote-daemon/src/service/serviceManager.js',
+    );
+    const release = await writeBundleFixture(path.join(tmpRoot, 'remote-daemon', 'dist', 'release'));
+    const rootDir = path.join(mockedUserDataDir, 'remote-desktop-service');
+    const installed = await manager.installPlatformService({
+      daemonRoot: rootDir, release, registerWithOs: false, homeDir: tmpRoot, nodeExecutable: process.execPath,
+    });
+    const node = await fs.realpath(process.execPath);
+    let prints = 0;
+    const runCommand: ServiceCommandRunner = async (file, args) => {
+      if (file.endsWith('/codesign')) return { stdout: 'designated => identifier "test"', stderr: '' };
+      if (args[0] !== 'print') return { stdout: '', stderr: '' };
+      prints++;
+      return {
+        stdout: [
+          '\tpath = ' + installed.spec.unitPath, '\tprogram = ' + node, '\tstate = spawn scheduled',
+          '\tminimum runtime = 2', '\truns = 7', '\tlast terminating signal = Trace/BPT trap: 5',
+        ].join('\n'),
+        stderr: '',
+      };
+    };
+    const isolated = { homeDir: tmpRoot, runCommand, getUid: () => 501 };
+    vi.mocked(installPlatformService).mockImplementation(options => manager.installPlatformService({ ...options, ...isolated }));
+    vi.mocked(uninstallPlatformService).mockImplementation(options => manager.uninstallPlatformService({ ...options, ...isolated }));
+    const settings = { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] };
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const attach = vi.spyOn(bridge, 'ensureAndAttachIndependentRemoteDaemon');
+    const stop = startDesktopStandby({
+      profile: mockedUserDataDir, installDir: tmpRoot, serviceName: 'cindy', scope: () => 'owner',
+      settings: () => settings, config: async () => null, loadIce: async () => ({ kind: 'stun' }),
+      onActivity: vi.fn(), onChange: () => () => {},
+    });
+    try {
+      vi.advanceTimersByTime(30_000);
+      await vi.waitFor(() => expect(prints).toBe(4));
+      expect(attach).toHaveBeenCalledTimes(4);
+      await Promise.all(attach.mock.results.map(result => result.value));
+      const stateLogs = desktopLog.warn.mock.calls.filter(([message]) => message === 'macOS remote desktop standby state');
+      expect(stateLogs).toEqual([[
+        'macOS remote desktop standby state',
+        { stage: 'standby-state', code: 'failed-legacy-node' },
+      ]]);
+      const serialized = JSON.stringify(stateLogs);
+      expect(serialized).not.toContain(tmpRoot);
+      expect(serialized).not.toContain(node);
+      expect(serialized).not.toContain('runs');
+      expect(serialized).not.toContain('Trace/BPT');
+    } finally {
+      stop();
+      attach.mockRestore();
+      vi.useRealTimers();
+      vi.mocked(installPlatformService).mockReset();
+      vi.mocked(uninstallPlatformService).mockReset();
+    }
+  });
+
   it('starts one detached supervisor and attaches both callers when cold starts overlap', async () => {
     const mod = await import('../index.desktop.js');
     const rootDir = path.join(tmpRoot, 'cold-daemon');
@@ -215,6 +344,155 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     } finally {
       observeConnect.mockRestore();
       spawn.mockReset();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('does not prepare or send standby configuration until the service confirms its identity', async () => {
+    const { WebSocketServer } = await import('ws');
+    const { startDesktopStandby } = await import('../standby.js');
+    const mod = await import('../index.desktop.js');
+    const token = 'fake-token-'.repeat(6);
+    const received: string[] = [];
+    const contacted = Promise.withResolvers<void>();
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    server.on('connection', (socket, request) => {
+      received.push(JSON.stringify(request.rawHeaders));
+      if (request.headers.authorization) contacted.resolve();
+      socket.on('message', (raw) => received.push(String(raw)));
+      socket.once('close', () => contacted.resolve());
+      socket.send(JSON.stringify({
+        type: 'welcome', desktopSession: 'session', revokeScope: 'scope', protocolVersion: 1, daemonVersion: '2.1.0',
+        instanceId: 'recorded-instance', activeRemoteDesktop: null, upgrade: {},
+      }));
+    });
+    const { port } = server.address() as { port: number };
+    const { paths } = new VersionedDaemonStore(path.join(mockedUserDataDir, 'remote-desktop-service'));
+    await fs.mkdir(paths.stateDir, { recursive: true });
+    await fs.writeFile(paths.tokenFile, token);
+    await fs.writeFile(paths.endpointFile, JSON.stringify({
+      protocolVersion: 1, daemonVersion: '2.1.0', instanceId: 'recorded-instance', pid: process.pid, mutualAuth: true,
+      url: `http://127.0.0.1:${port}`, wsUrl: `ws://127.0.0.1:${port}/ws/upstream`,
+    }));
+    const config = vi.fn(async () => {
+      contacted.resolve();
+      return { mode: 'delegated-relay' as const, deviceName: 'fake', wsUrl: 'ws://127.0.0.1:9', accessToken: 'FAKE-ACCESS-TOKEN' };
+    });
+    const stop = startDesktopStandby({
+      profile: mockedUserDataDir, installDir: tmpRoot, serviceName: 'cindy', scope: () => 'owner', config,
+      settings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }),
+      loadIce: async () => ({ kind: 'stun' }), onActivity: vi.fn(), onChange: () => () => {},
+    });
+    try {
+      await contacted.promise;
+      expect(received.join()).not.toContain(token);
+      expect(received.join()).not.toContain('FAKE-ACCESS-TOKEN');
+      expect(config).not.toHaveBeenCalled();
+      expect(mod.getActiveRemoteDaemonBridge()?.isConnected ?? false).toBe(false);
+    } finally {
+      stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  async function recordOlderDaemon(rootDir: string, version = '0.1.0') {
+    const { WebSocketServer } = await import('ws');
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    let connections = 0;
+    server.on('connection', () => { connections++; });
+    const { port } = server.address() as { port: number };
+    const older = path.join(tmpRoot, 'older-release');
+    await fs.mkdir(older, { recursive: true });
+    await fs.writeFile(path.join(older, 'daemon.mjs'), '// older release\n');
+    const store = new VersionedDaemonStore(rootDir);
+    await store.stageVersion({
+      version, sourceDir: older, expectedSha256: await computeDirectorySha256(older), runningVersion: '0.0.0',
+    });
+    await store.activateStagedVersion('0.0.0');
+    await store.commitRunningVersion(version);
+    await fs.writeFile(store.paths.tokenFile, 'fake-token-'.repeat(6));
+    await fs.writeFile(store.paths.endpointFile, JSON.stringify({
+      protocolVersion: 1, daemonVersion: version, instanceId: 'older-instance', pid: process.pid,
+      url: `http://127.0.0.1:${port}`, wsUrl: `ws://127.0.0.1:${port}/ws/upstream`,
+    }));
+    return { store, connections: () => connections, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+  }
+
+  it.each([
+    ['0.1.0', '0.2.0'],
+    ['0.2.0', expect.stringMatching(/^0\.2\.0\.r[0-9a-f]{12}$/)],
+    ['0.3.0', '0.2.0'],
+  ])('replaces an older background service recorded as %s without contacting it, then attaches to the new one', async (recorded, installed) => {
+    const mod = await import('../index.desktop.js');
+    const rootDir = path.join(tmpRoot, 'older-daemon');
+    const bundle = await writeBundleFixture(path.join(tmpRoot, 'bundled'));
+    const older = await recordOlderDaemon(rootDir, recorded);
+    const restart = vi.mocked(restartPlatformService).mockImplementation(async () => {
+      const version = await older.store.readActiveVersion();
+      expect(version).toEqual(installed);
+      expect(await computeDirectorySha256(path.join(older.store.paths.versionsDir, version!))).toBe(bundle.sha256);
+      expect(await fs.readFile(path.join(older.store.paths.versionsDir, recorded, 'daemon.mjs'), 'utf8')).toBe('// older release\n');
+      daemon = new RemoteDaemonServer({
+        rootDir, version: version!,
+        adapter: { platform: process.platform, listDisplays: async () => [], canControl: async () => true },
+      });
+      await daemon.start();
+      return true;
+    });
+    try {
+      expect(await mod.ensureAndAttachIndependentRemoteDaemon({
+        rootDir, desktopStandby: true, registerService: true, serviceName: 'cindy', bundledRelease: bundle,
+        authorized: () => true, onInvoke: async () => null,
+      })).toBe(true);
+      expect(restart).toHaveBeenCalledExactlyOnceWith({ daemonRoot: rootDir, brandSlug: 'cindy' });
+      expect(older.connections()).toBe(0);
+      expect(installPlatformService).not.toHaveBeenCalled();
+      expect(mod.getActiveRemoteDaemonBridge()?.connectedDaemonVersion).toEqual(installed);
+      expect(await older.store.readUpgradeRecord()).toMatchObject({ previousVersion: recorded, stagedVersion: null });
+    } finally {
+      restart.mockReset();
+      restart.mockResolvedValue(false);
+      await older.close();
+    }
+  });
+
+  it('does not restart an older background service again while its replacement is still starting', async () => {
+    const mod = await import('../index.desktop.js');
+    const rootDir = path.join(tmpRoot, 'slow-daemon');
+    const bundle = await writeBundleFixture(path.join(tmpRoot, 'bundled'));
+    const older = await recordOlderDaemon(rootDir);
+    const install = vi.mocked(installPlatformService).mockResolvedValue({ deferred: true } as never);
+    try {
+      const options = {
+        rootDir, registerService: true, serviceName: 'cindy', bundledRelease: bundle, onInvoke: async () => null,
+      };
+      expect(await mod.ensureAndAttachIndependentRemoteDaemon(options)).toBe(false);
+      expect(await mod.ensureAndAttachIndependentRemoteDaemon(options)).toBe(false);
+      expect(restartPlatformService).toHaveBeenCalledTimes(1);
+      expect(install).toHaveBeenCalledTimes(1);
+      expect(older.connections()).toBe(0);
+    } finally {
+      install.mockReset();
+      await older.close();
+    }
+  });
+
+  it('prepares the new release but leaves a running unregistered service alone', async () => {
+    const mod = await import('../index.desktop.js');
+    const rootDir = path.join(tmpRoot, 'unregistered-daemon');
+    const bundle = await writeBundleFixture(path.join(tmpRoot, 'bundled'));
+    const older = await recordOlderDaemon(rootDir);
+    try {
+      expect(await mod.ensureAndAttachIndependentRemoteDaemon({
+        rootDir, bundledRelease: bundle, onInvoke: async () => null,
+      })).toBe(false);
+      expect(await older.store.readActiveVersion()).toBe(bundle.version);
+      expect(restartPlatformService).not.toHaveBeenCalled();
+      expect(spawnDetachedCurrentDaemon).not.toHaveBeenCalled();
+      expect(older.connections()).toBe(0);
+    } finally {
+      await older.close();
     }
   });
 
@@ -317,6 +595,63 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     });
     expect(spawnDetachedCurrentDaemon).not.toHaveBeenCalled();
     expect(mod.getActiveRemoteDaemonBridge()?.isConnected).toBe(true);
+  });
+
+  it.each([true, false])('reports exhausted task retries once with writable migration log: %s', async (writable) => {
+    const mod = await import('../index.desktop.js');
+    const rootDir = path.join(tmpRoot, 'running-task-update');
+    const bundledRelease = await writeBundleFixture(tmpRoot);
+    const connect = vi.spyOn(RemoteDaemonBridgeClient.prototype, 'connect').mockResolvedValue({
+      daemonVersion: bundledRelease.version,
+      instanceId: 'existing-instance',
+      activeRemoteDesktop: null,
+      connectionEpoch: 1,
+      inboundLinks: [],
+      presenceSnapshots: [],
+      upgrade: {
+        runningVersion: bundledRelease.version, stagedVersion: null, previousVersion: null,
+        status: 'idle', blockReasons: [], stagedAt: null, lastBusyAt: null, disconnectGraceMs: 0, applyAttempts: 0,
+      },
+    });
+    const service = await vi.importActual<typeof import('../../../../../remote-daemon/src/service/serviceManager.js')>(
+      '../../../../../remote-daemon/src/service/serviceManager.js',
+    );
+    await fs.mkdir(path.join(rootDir, 'state'), { recursive: true });
+    await fs.writeFile(path.join(rootDir, 'state', WINDOWS_TASK_LAUNCHER), 'launcher');
+    const logs = path.join(rootDir, 'logs');
+    if (!writable) await fs.writeFile(logs, 'blocked');
+    const runCommand = vi.fn(async () => {
+      throw Object.assign(new Error('scheduler busy'), { code: WINDOWS_TASK_RETRY_EXIT_CODE });
+    });
+    vi.mocked(migrateWindowsDaemonTask).mockImplementationOnce(options => {
+      platform.mockRestore();
+      return service.migrateWindowsDaemonTask({ ...options, runCommand });
+    });
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    try {
+      expect(await mod.ensureAndAttachIndependentRemoteDaemon({
+        rootDir, bundledRelease, authorized: () => true, desktopStandby: true, registerService: true, serviceName: 'cindycn',
+        onInvoke: async () => null,
+      })).toBe(true);
+      expect(runCommand).toHaveBeenCalledTimes(2);
+      const failure = { stage: 'command', code: 'RETRY_EXHAUSTED' };
+      const warning = 'could not update the Windows remote desktop task action';
+      if (writable) {
+        const log = await fs.readFile(path.join(logs, 'task-migration.log'), 'utf8');
+        const record = JSON.parse(log) as Record<string, unknown>;
+        expect(Object.keys(record)).toEqual(['stage', 'code']);
+        expect(record).toEqual(failure);
+        expect(desktopLog.warn.mock.calls.filter(([message]) => message === warning)).toEqual([]);
+      } else {
+        expect(desktopLog.warn).toHaveBeenCalledWith(warning, failure);
+        const warnings = desktopLog.warn.mock.calls.filter(([message]) => message === warning);
+        expect(warnings).toHaveLength(1);
+        expect(Object.keys(warnings[0]![1] as Record<string, unknown>)).toEqual(['stage', 'code']);
+      }
+    } finally {
+      platform.mockRestore();
+      connect.mockRestore();
+    }
   });
 
   it('reattaches to a restarted daemon and sends current settings without restarting Desktop', async () => {
@@ -573,7 +908,7 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
       const client = mod.getActiveRemoteDaemonBridge()!;
       const legacyRevoke = vi.spyOn(client, 'revokeEdge');
       const revoke = vi.spyOn(client, 'revokeEdgeAndWait');
-      const conflict = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 409 }));
+      const conflict = vi.spyOn(DaemonApiChannel.prototype, 'request').mockResolvedValueOnce({ status: 409, body: null });
       try {
         await mod.revokeRemoteDaemonEdge('account-switch');
         expect(conflict).toHaveBeenCalledOnce();

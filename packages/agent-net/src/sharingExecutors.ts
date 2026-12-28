@@ -33,7 +33,7 @@ async function prepare(options: Options, input: SharingExecutorInput) {
 }
 async function update(options: Options, previous: Delegation, executors: NonNullable<Delegation['executors']>): Promise<void> {
   options.assertCurrent(); const api = options.client;
-  const plain = { ...previous, issuedAt: Math.max(Date.now(), previous.issuedAt), executors };
+  const plain = { ...previous, issuedAt: Math.max(Math.min(api.proofNow(), Date.now()), previous.issuedAt), executors };
   const delegation = { ...plain, signature: signature(api.identity.signingPrivateKey, delegationPayload(plain)) };
   if (!verifyDelegation(api.rootPublicKey, delegation)) throw new Error('INVALID_AGENT_NET_EXECUTOR_GRANT');
   const result = await api.request<{ delegation: Delegation }>('POST', '/grants', { delegation, previousSignature: previous.signature }); options.assertCurrent();

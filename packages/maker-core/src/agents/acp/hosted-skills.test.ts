@@ -197,6 +197,43 @@ describe('listHostedPluginEngineSkills', () => {
     );
   });
 
+  it('deduplicates hosted symlinks pointing to the same physical Skill across directories', async () => {
+    const shadow = await makeTempDir('cindy-hosted-symlink-dedup-');
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const managedDir = path.join(shadow, '.agents', 'skills', 'cindy-pr-abc12345');
+    const repoDir = path.join(shadow, '.agents', 'skills', 'project-flow');
+    const claudeDir = path.join(shadow, '.claude', 'skills');
+
+    await mkdir(managedDir, { recursive: true });
+    await writeFile(path.join(managedDir, 'SKILL.md'), '---\nname: pr\ndescription: Managed PR.\n---\n');
+    await mkdir(repoDir, { recursive: true });
+    await writeFile(path.join(repoDir, 'SKILL.md'), '---\nname: project-flow\ndescription: Repo flow.\n---\n');
+    await mkdir(claudeDir, { recursive: true });
+    await symlink(managedDir, path.join(claudeDir, 'pr-alias'), linkType);
+    await symlink(repoDir, path.join(claudeDir, 'flow-alias'), linkType);
+
+    const skills = await listHostedPluginEngineSkills(shadow, {
+      managedSkillDirs: ['.agents/skills/cindy-pr-abc12345'],
+    });
+    expect(skills).toEqual([
+      {
+        name: 'pr',
+        aliases: ['pr-alias'],
+        description: 'Managed PR.',
+        path: path.join(managedDir, 'SKILL.md'),
+        scope: 'user',
+        managed: true,
+      },
+      {
+        name: 'project-flow',
+        aliases: ['flow-alias'],
+        description: 'Repo flow.',
+        path: path.join(repoDir, 'SKILL.md'),
+        scope: 'repo',
+      },
+    ]);
+  });
+
   it.each([
     { allowed: true, resume: false },
     { allowed: false, resume: false },

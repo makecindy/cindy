@@ -851,4 +851,116 @@ describe('PR status synchronization, push updates and periodic refresh clock', (
       vi.useRealTimers();
     }
   });
+
+  it('preserves PR status pushes and hydrated values when an in-flight Home PR refresh is cancelled', async () => {
+    const scope = '1';
+    const deviceId = 'mac-cancel';
+    const sessionId = 's-cancel';
+    const key = homeSessionPrCacheKey(scope, deviceId, sessionId, false);
+    const openStatus = {
+      ok: true as const,
+      owner: ref.owner,
+      repo: ref.repo,
+      prNumber: ref.prNumber,
+      status: 'open' as const,
+      title: 'PR 1',
+      htmlUrl: ref.url,
+      branch: 'main',
+      unresolvedCount: 1,
+      observedAt: 100,
+    };
+    const mergedStatus = {
+      ...openStatus,
+      status: 'merged' as const,
+      unresolvedCount: 0,
+      observedAt: 200,
+    };
+
+    refreshHomeSessionPr(
+      key,
+      async () => ({ ref: { ...ref, sessionId }, status: openStatus }),
+      { now: 1_000 },
+    );
+    await vi.waitFor(() => expect(readHomeSessionPr(key)?.status).toMatchObject({ status: 'open', observedAt: 100 }));
+
+    let releaseRefresh!: () => void;
+    let cancelled = false;
+    const waitRefresh = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+    refreshHomeSessionPr(
+      key,
+      (previous) => Object.assign(
+        waitRefresh.then(() => previous),
+        {
+          cancel: () => {
+            cancelled = true;
+            releaseRefresh();
+          },
+          isCancelled: () => cancelled,
+        },
+      ),
+      { now: 10_000, bypassMinRefetch: true },
+    );
+
+    expect(applyHomeSessionPrStatus(scope, deviceId, mergedStatus)).toBe(true);
+    expect(readHomeSessionPr(key)?.status).toMatchObject({ status: 'merged', observedAt: 200 });
+
+    cancelled = true;
+    releaseRefresh();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(readHomeSessionPr(key)?.status).toMatchObject({ status: 'merged', observedAt: 200 });
+
+    let resumed = false;
+    refreshHomeSessionPr(
+      key,
+      async (previous) => {
+        resumed = true;
+        return previous;
+      },
+      { now: 11_000, eventful: true },
+    );
+    await vi.waitFor(() => expect(resumed).toBe(true));
+
+    const coldKey = homeSessionPrCacheKey(scope, deviceId, 's-cold-hydrate', false);
+    const hydratedValue: HomeSessionPrInfo = {
+      ref: { ...ref, id: 'pr-cold', sessionId: 's-cold-hydrate' },
+      status: openStatus,
+    };
+    const readStorage = vi.spyOn(AsyncStorage, 'getItem').mockResolvedValueOnce(JSON.stringify({
+      version: 1,
+      rows: [{ deviceId, sessionId: 's-cold-hydrate', related: false, value: hydratedValue }],
+    }));
+    try {
+      let releaseCold!: () => void;
+      let coldCancelled = false;
+      const waitCold = new Promise<void>((resolve) => { releaseCold = resolve; });
+      refreshHomeSessionPr(
+        coldKey,
+        (previous) => Object.assign(
+          waitCold.then(() => previous),
+          {
+            cancel: () => {
+              coldCancelled = true;
+              releaseCold();
+            },
+            isCancelled: () => coldCancelled,
+          },
+        ),
+        { now: 12_000 },
+      );
+
+      await hydrateHomeSessionPr(scope, 'user-hydrate');
+      expect(readHomeSessionPr(coldKey)?.ref.id).toBe('pr-cold');
+
+      coldCancelled = true;
+      releaseCold();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(readHomeSessionPr(coldKey)?.ref.id).toBe('pr-cold');
+    } finally {
+      readStorage.mockRestore();
+    }
+  });
 });

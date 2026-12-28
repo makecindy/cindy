@@ -388,7 +388,7 @@ it('completes source replacement and another plugin uninstall without reversing 
   const noOp = () => undefined;
   const dependencies = {
     manager,
-    pluginRetirement: new PluginRetirement({ identity: id => {
+    pluginRetirement: new PluginRetirement({ log: { warn() {} }, identity: id => {
       const ghost = manager.findInstalledInstance(id);
       return ghost?.approval.state === 'approved' ? { owner: 'fixture', revision: ghost.approval.revision } : null;
     }, invalidate() {}, revoke: async () => {} }),

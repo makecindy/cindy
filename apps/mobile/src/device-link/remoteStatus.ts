@@ -14,6 +14,7 @@ import { i18n } from '@/i18n';
 import { knownMobileDeviceName } from './deviceName';
 import { isExpoAndroidDnsFailure } from '@/api/expoAndroidDnsFailure';
 import { isBlockingConnectionIssue } from '@/components/connectionBannerVisibility';
+import { isCodexModelAccessDeniedMessage } from '@cindy/maker-shared/model-access-error';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import type { OutboxCreationFailureKind } from '@/session/durableOutbox';
 
@@ -63,6 +64,7 @@ export function connectionHealthCopy(input: {
   status: DeviceLinkStatus;
   issue: DeviceLinkConnectionIssue | null;
   deviceDisconnected?: boolean;
+  deviceSlow?: boolean;
   deviceUnresponsive?: boolean;
 }): { title: string; hint: string } | null {
   if (input.network === 'unavailable') return null;
@@ -75,6 +77,7 @@ export function connectionHealthCopy(input: {
   if (input.deviceDisconnected) {
     return { title: i18n.t('deviceLink.cachedHistory.title'), hint: i18n.t('deviceLink.cachedHistory.hint') };
   }
+  if (input.deviceSlow) return { title: i18n.t('deviceLink.slow.title'), hint: i18n.t('deviceLink.slow.hint') };
   return null;
 }
 
@@ -133,6 +136,7 @@ function localizedRuntimeErrorCopy(error: unknown): string | null {
   if (formatted.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED');
   const attachmentKey = attachmentTransferErrorI18nKey(formatted);
   if (attachmentKey) return i18n.t(attachmentKey);
+  if (isCodexModelAccessDeniedMessage(formatted)) return i18n.t('session.tail.modelAccessDenied');
   const agentCode = parseAgentErrorCode(formatted)?.code;
   if (agentCode && i18n.exists(`session.remoteError.${agentCode}`)) return i18n.t(`session.remoteError.${agentCode}`);
   if (formatted.includes('DEVICE_OFFLINE')) return i18n.t('session.menu.aiRenameOffline');

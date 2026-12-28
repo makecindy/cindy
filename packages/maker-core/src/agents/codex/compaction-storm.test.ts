@@ -9,11 +9,15 @@ import {
 } from './compaction-storm.js';
 
 type Step =
-  | { kind: 'usage'; tokens: number }
-  | { kind: 'compaction' };
+  | { kind: 'usage'; tokens: number; window?: number; output?: number }
+  | { kind: 'compaction' }
+  | { kind: 'tool'; signature: string };
 
-const u = (tokens: number): Step => ({ kind: 'usage', tokens });
+const u = (tokens: number, opts?: { window?: number; output?: number }): Step => ({
+  kind: 'usage', tokens, window: opts?.window, output: opts?.output,
+});
 const compact = (): Step => ({ kind: 'compaction' });
+const tool = (signature: string): Step => ({ kind: 'tool', signature });
 
 const HEALTHY_COMPACTION: Step[] = [
   u(236_640), u(241_972), compact(), u(0), u(30_738), u(41_455),
@@ -35,7 +39,11 @@ function run(
   const out: Array<ReturnType<CompactionStormTracker['noteUsage']>> = [];
   steps.forEach((s, i) => {
     if (s.kind === 'compaction') tracker.noteCompaction();
-    else out.push(tracker.noteUsage(s.tokens, startMs + i * stepMs));
+    else if (s.kind === 'tool') tracker.noteToolCompletion(s.signature);
+    else out.push(tracker.noteUsage(s.tokens, startMs + i * stepMs, {
+      reportedContextWindow: s.window,
+      outputTokens: s.output,
+    }));
   });
   return out;
 }
@@ -194,12 +202,208 @@ describe('CompactionStormTracker', () => {
 
     let acc = 0;
     const healthyAsTotal: Step[] = HEALTHY_COMPACTION.map((s) => {
-      if (s.kind === 'compaction') return s;
+      if (s.kind !== 'usage') return s;
       acc += s.tokens;
       return u(acc);
     });
     const repeated = [...healthyAsTotal, ...healthyAsTotal, ...healthyAsTotal];
     expect(run(new CompactionStormTracker(), repeated).some((d) => d?.escalate)).toBe(true);
+  });
+});
+
+describe('CompactionStormTracker 产品化长轮次局部压缩', () => {
+  const WINDOW = 244_800;
+  const READINGS = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+  const SEGMENT_TOOLS = [
+    'commandExecution:whisper --start 0 --end 60 seg-0-60.wav',
+    'commandExecution:whisper --start 60 --end 120 seg-60-120.wav',
+    'commandExecution:whisper --start 120 --end 180 seg-120-180.wav',
+    'commandExecution:whisper --start 180 --end 240 seg-180-240.wav',
+  ] as const;
+  const SEGMENT_OUTPUTS = [820, 910, 1_040, 1_130] as const;
+
+  function replay(opts?: {
+    window?: number;
+    tools?: readonly string[];
+    outputs?: readonly number[];
+  }): Step[] {
+    const window = opts?.window ?? WINDOW;
+    const tools = opts?.tools ?? SEGMENT_TOOLS;
+    const outputs = opts?.outputs ?? SEGMENT_OUTPUTS;
+    const steps: Step[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      steps.push(
+        tool(tools[i]!),
+        u(READINGS[i]!, { window, output: outputs[i] }),
+        compact(),
+        u(0, { window, output: 0 }),
+        u(READINGS[i + 1]!, { window, output: outputs[i] }),
+      );
+    }
+    return steps;
+  }
+
+  it('回放 244800 窗口下略涨的四段处理不熔断: 每段不同音频区间与输出推进', () => {
+    const decisions = run(new CompactionStormTracker(), replay());
+    expect(decisions.some((d) => d?.escalate)).toBe(false);
+    expect(decisions.filter((d) => d !== null)).toHaveLength(0);
+  });
+
+  it('重复相似工具调用不豁免: 同一签名每段重复仍熔断', () => {
+    const decisions = run(new CompactionStormTracker(), replay({
+      tools: SEGMENT_TOOLS.map(() => SEGMENT_TOOLS[0]!),
+    }));
+    expect(decisions.some((d) => d?.escalate)).toBe(true);
+  });
+
+  it('没有可验证工具完成不豁免: 只有窗口余量仍熔断', () => {
+    const steps = replay();
+    const decisions = run(
+      new CompactionStormTracker(),
+      steps.filter((s) => s.kind !== 'tool'),
+    );
+    expect(decisions.some((d) => d?.escalate)).toBe(true);
+  });
+
+  it('工具签名只在首段不同、后续重复上一段时不持续豁免', () => {
+    const decisions = run(new CompactionStormTracker(), replay({
+      tools: [SEGMENT_TOOLS[0]!, SEGMENT_TOOLS[1]!, SEGMENT_TOOLS[1]!, SEGMENT_TOOLS[1]!],
+    }));
+    const judged = decisions.filter((d) => d !== null);
+    expect(judged.map((d) => d?.ineffectiveCount)).toEqual([1, 2]);
+    expect(decisions.some((d) => d?.escalate)).toBe(false);
+  });
+
+  it('没有上游窗口证据不豁免', () => {
+    const steps: Step[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      steps.push(
+        tool(SEGMENT_TOOLS[i]!),
+        u(READINGS[i]!, { output: SEGMENT_OUTPUTS[i] }),
+        compact(),
+        u(0),
+        u(READINGS[i + 1]!, { output: SEGMENT_OUTPUTS[i] }),
+      );
+    }
+    expect(run(new CompactionStormTracker(), steps).some((d) => d?.escalate)).toBe(true);
+  });
+
+  it('没有输出推进不豁免', () => {
+    const decisions = run(new CompactionStormTracker(), replay({
+      outputs: SEGMENT_OUTPUTS.map(() => 0),
+    }));
+    expect(decisions.some((d) => d?.escalate)).toBe(true);
+  });
+
+  it('交替重复两个固定签名不能轮流冒充新工作: 无新增签名后仍熔断', () => {
+    const steps: Step[] = [];
+    for (let i = 0; i < 10; i += 1) {
+      steps.push(
+        tool(i % 2 === 0 ? 'commandExecution:cat 0.log' : 'commandExecution:cat 1.log'),
+        u(170_000 + 100 * i, { window: WINDOW, output: 40 }),
+        compact(),
+        u(0, { window: WINDOW, output: 0 }),
+        u(170_100 + 100 * i, { window: WINDOW, output: 20 }),
+      );
+    }
+    const decisions = run(new CompactionStormTracker(), steps, 0, 1_000);
+    const judged = decisions.filter((d) => d !== null);
+    expect(judged.slice(0, 3).map((d) => d?.ineffectiveCount)).toEqual([1, 2, 3]);
+    expect(decisions.some((d) => d?.escalate)).toBe(true);
+  });
+
+  it('窗口只在首段上报、后续段压缩前后读数均无窗口时不豁免', () => {
+    const steps: Step[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const window = i === 0 ? WINDOW : undefined;
+      steps.push(
+        tool(SEGMENT_TOOLS[i]!),
+        u(170_000 + 100 * i, { window, output: 40 }),
+        compact(),
+        u(0),
+        u(170_100 + 100 * i, { window, output: 20 }),
+      );
+    }
+    const decisions = run(new CompactionStormTracker(), steps, 0, 1_000);
+    const judged = decisions.filter((d) => d !== null);
+    expect(judged.map((d) => d?.ineffectiveCount)).toEqual([1, 2, 3]);
+    expect(decisions.some((d) => d?.escalate)).toBe(true);
+  });
+
+  it('只有压缩前读数上报窗口、压缩后读数无窗口时不豁免', () => {
+    const steps: Step[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      steps.push(
+        tool(SEGMENT_TOOLS[i]!),
+        u(170_000 + 100 * i, { window: WINDOW, output: 40 }),
+        compact(),
+        u(0),
+        u(170_100 + 100 * i, { output: 20 }),
+      );
+    }
+    const decisions = run(new CompactionStormTracker(), steps, 0, 1_000);
+    const judged = decisions.filter((d) => d !== null);
+    expect(judged.map((d) => d?.ineffectiveCount)).toEqual([1, 2, 3]);
+    expect(decisions.some((d) => d?.escalate)).toBe(true);
+  });
+
+  it('只有压缩后读数上报窗口、压缩前读数无窗口时不豁免', () => {
+    const steps: Step[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      steps.push(
+        tool(SEGMENT_TOOLS[i]!),
+        u(170_000 + 100 * i, { output: 40 }),
+        compact(),
+        u(0),
+        u(170_100 + 100 * i, { window: WINDOW, output: 20 }),
+      );
+    }
+    const decisions = run(new CompactionStormTracker(), steps, 0, 1_000);
+    const judged = decisions.filter((d) => d !== null);
+    expect(judged.map((d) => d?.ineffectiveCount)).toEqual([1, 2, 3]);
+    expect(decisions.some((d) => d?.escalate)).toBe(true);
+  });
+
+  it('同一段里更早读数的窗口不替无窗口的压缩前读数作证据', () => {
+    const steps: Step[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      steps.push(
+        tool(SEGMENT_TOOLS[i]!),
+        u(169_000 + 100 * i, { window: WINDOW, output: 10 }),
+        u(170_000 + 100 * i, { output: 40 }),
+        compact(),
+        u(0),
+        u(170_100 + 100 * i, { window: WINDOW, output: 20 }),
+      );
+    }
+    const decisions = run(new CompactionStormTracker(), steps, 0, 1_000);
+    const judged = decisions.filter((d) => d !== null);
+    expect(judged.map((d) => d?.ineffectiveCount)).toEqual([1, 2, 3]);
+    expect(decisions.some((d) => d?.escalate)).toBe(true);
+  });
+
+  it('切模型沿用旧小窗口时不豁免: 读数贴近上游小窗口仍熔断', () => {
+    const decisions = run(new CompactionStormTracker(), replay({ window: 190_000 }));
+    expect(decisions.some((d) => d?.escalate)).toBe(true);
+  });
+
+  it('压缩后读数暴涨不是略涨不豁免: 低位快照跳到数倍仍熔断', () => {
+    const steps: Step[] = [];
+    const rounds: ReadonlyArray<readonly [number, number]> = [
+      [32_283, 325_868],
+      [30_544, 325_922],
+      [30_513, 327_909],
+    ];
+    rounds.forEach(([pre, post], i) => {
+      steps.push(
+        tool(SEGMENT_TOOLS[i]!),
+        u(pre, { window: 500_000, output: 900 + i }),
+        compact(),
+        u(0, { window: 500_000, output: 0 }),
+        u(post, { window: 500_000, output: 900 + i }),
+      );
+    });
+    expect(run(new CompactionStormTracker(), steps).some((d) => d?.escalate)).toBe(true);
   });
 });
 

@@ -211,6 +211,14 @@ describe('fork from the task options sheet', () => {
     },
   );
 
+  it('keeps every row action stable when another task becomes the open one or the link reconnects', () => {
+    render('["host","task-1"]');
+    const { sessionSwipeControls, showSessionOptions } = actions;
+    render('["host","task-2"]');
+    expect(actions.showSessionOptions).toBe(showSessionOptions);
+    expect(actions.sessionSwipeControls).toBe(sessionSwipeControls);
+  });
+
   it('hides unsupported rows and an offline host, and rechecks connectivity at confirmation', async () => {
     for (const fields of [
       { status: 'archived' }, { remoteHostId: 'ssh' }, { source: 'bot' }, { source: 'side-chat' },
@@ -348,6 +356,60 @@ describe('home AI rename', () => {
     expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta').map(call => call.slice(0, 3)))
       .toEqual([['host', 'local-db:sessions:patch-meta', ['task', { title: 'Generated title' }]]]);
     expect(remoteSessionStore.getSessions().find(item => item.id === 'task')?.title).toBe('Generated title');
+  });
+  it('uses the final title passed by the rename modal before the draft rerenders', async () => {
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    mocks.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:sessions:patch-meta'
+      ? { ...row, title: 'Final title' } : undefined);
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', row);
+    mount();
+    choose('rename');
+    expect(actions.renameSessionTarget?.id).toBe(row.id);
+    act(() => actions.confirmRenameSession('  Final title  '));
+    await act(async () => {});
+    expect(actions.renameSessionTarget).toBeNull();
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta').map(call => call.slice(0, 3)))
+      .toEqual([['host', 'local-db:sessions:patch-meta', ['task', { title: 'Final title' }]]]);
+  });
+  it('ignores a stale rename confirmation after close and after another task opens', async () => {
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    mocks.invoke.mockImplementation(async (_device, channel, args) => channel === 'local-db:sessions:patch-meta'
+      ? { ...row, id: (args as [string])[0], title: 'Changed' } : undefined);
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', row);
+    mount();
+    choose('rename');
+    const staleConfirm = actions.confirmRenameSession;
+    await act(async () => {
+      actions.closeRenameSession();
+      staleConfirm('  Old pane immediate  ');
+    });
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta')).toHaveLength(0);
+    const other = { ...row, id: 'task-b', title: 'Task B' };
+    choose('rename', other);
+    expect(actions.renameSessionTarget?.id).toBe('task-b');
+    await act(async () => staleConfirm('  Old pane late  '));
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta')).toHaveLength(0);
+    act(() => actions.confirmRenameSession('  Valid B title  '));
+    await act(async () => {});
+    expect(actions.renameSessionTarget).toBeNull();
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta').map(call => call.slice(0, 3)))
+      .toEqual([['host', 'local-db:sessions:patch-meta', ['task-b', { title: 'Valid B title' }]]]);
+  });
+  it('confirms one rename when the same batch confirms twice', async () => {
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    mocks.invoke.mockImplementation(async (_device, channel, args) => channel === 'local-db:sessions:patch-meta'
+      ? { ...row, id: (args as [string])[0], title: 'First title' } : undefined);
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', row);
+    mount();
+    choose('rename');
+    act(() => {
+      actions.confirmRenameSession('  First title  ');
+      actions.confirmRenameSession('  Second title  ');
+    });
+    await act(async () => {});
+    expect(actions.renameSessionTarget).toBeNull();
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta').map(call => call.slice(0, 3)))
+      .toEqual([['host', 'local-db:sessions:patch-meta', ['task', { title: 'First title' }]]]);
   });
   it('keeps an offline task manually editable without offering a host generation', () => {
     mocks.online = false;
@@ -1738,6 +1800,145 @@ describe('swipe action dispatch haptics', () => {
   });
 });
 
+describe('delete confirmation for a collaboration lead', () => {
+  const row = { id: 'lead-delete', deviceLinkDeviceId: 'lead-shard', title: 'Lead', status: 'active' as const, deviceLinkDeviceName: 'Mac' } as RemoteSession;
+  const plain = 'devices.list.alert.deleteMessage';
+  const hinted = `${plain}\n\nsession.menu.deleteCollabHint`;
+  const seed = (orcaRole?: string | null) => remoteSessionStore.setDeviceSessions('lead-shard', 'Mac', [{ ...row, orcaRole }]);
+  function ask(source: RemoteSession, between?: () => void) {
+    act(() => actions.showSessionOptions(source));
+    act(() => actions.handleSessionSheetAction('delete'));
+    between?.();
+    act(() => actions.handleSessionSheetClosed());
+    return vi.mocked(Alert.alert).mock.lastCall!;
+  }
+
+  it('is backed by a store row', () => {
+    seed('lead');
+    expect(remoteSessionStore.getSessions().map(item => item.id)).toContain(row.id);
+  });
+
+  it.each([['lead', hinted], ['worker', plain], [null, plain], [undefined, plain]] as const)(
+    'mentions collaboration only for an explicit lead (%s)', (orcaRole, message) => {
+      seed(orcaRole);
+      mount();
+      const [title, body, buttons] = ask({ ...row, orcaRole });
+      expect([title, body]).toEqual(['devices.list.alert.deleteTitle', message]);
+      expect(buttons!.map(button => [button.style, button.text])).toEqual([
+        ['cancel', 'devices.common.cancel'], ['destructive', 'devices.common.delete'],
+      ]);
+      expect(mocks.invoke).not.toHaveBeenCalled();
+    });
+
+  it.each([[null, 'lead', hinted], ['lead', null, plain]] as const)(
+    'follows the role when it changes from %s to %s while the options are open', (before, after, message) => {
+      seed(before);
+      mount();
+      const [, body] = ask({ ...row, orcaRole: before }, () => act(() => {
+        remoteSessionStore.applySessionPatch('lead-shard', row.id, { orcaRole: after });
+      }));
+      expect(body).toBe(message);
+    });
+
+  it('keeps the captured role when the row has left the store', () => {
+    mount();
+    expect(ask({ ...row, orcaRole: 'lead' })[1]).toBe(hinted);
+  });
+
+  it.each([[null, 'lead', plain], ['lead', null, hinted]] as const)(
+    'ignores a newer peer row sharing the same session id (%s vs %s)', (targetRole, peerRole, message) => {
+      const targetRow = { ...row, orcaRole: targetRole, updatedAt: '2026-12-20T00:00:00.000Z' };
+      const peerRow = {
+        ...row,
+        deviceLinkDeviceId: 'peer-shard',
+        deviceLinkDeviceName: 'Mini',
+        orcaRole: peerRole,
+        updatedAt: '2026-12-21T00:00:00.000Z',
+      };
+      remoteSessionStore.setDeviceSessions('lead-shard', 'Mac', [targetRow]);
+      remoteSessionStore.setDeviceSessions('peer-shard', 'Mini', [peerRow]);
+      expect(remoteSessionStore.getSessions().find(item => item.id === row.id)?.deviceLinkDeviceId).toBe('peer-shard');
+      mount();
+      const [, body] = ask(targetRow, () => act(() => {
+        remoteSessionStore.setDeviceSessions('peer-shard', 'Mini', [{
+          ...peerRow,
+          orcaRole: peerRole,
+          updatedAt: '2026-12-22T00:00:00.000Z',
+        }]);
+      }));
+      expect(body).toBe(message);
+    });
+
+  it('keeps the captured role when the target row leaves while a peer row remains', () => {
+    const targetRow = { ...row, orcaRole: null, updatedAt: '2026-12-20T00:00:00.000Z' };
+    const peerRow = {
+      ...row,
+      deviceLinkDeviceId: 'peer-shard',
+      deviceLinkDeviceName: 'Mini',
+      orcaRole: 'lead',
+      updatedAt: '2026-12-21T00:00:00.000Z',
+    };
+    remoteSessionStore.setDeviceSessions('lead-shard', 'Mac', [targetRow]);
+    remoteSessionStore.setDeviceSessions('peer-shard', 'Mini', [peerRow]);
+    mount();
+    const [, body] = ask(targetRow, () => act(() => {
+      remoteSessionStore.setDeviceSessions('lead-shard', 'Mac', []);
+    }));
+    expect(body).toBe(plain);
+  });
+
+  it('uses preferredRpcDeviceId when resolving the live row for the write target', () => {
+    remoteSessionStore.setDeviceSessions('preferred-shard', 'Preferred', [{
+      ...row,
+      deviceLinkDeviceId: 'preferred-shard',
+      deviceLinkDeviceName: 'Preferred',
+      orcaRole: null,
+      updatedAt: '2026-12-20T00:00:00.000Z',
+    }]);
+    remoteSessionStore.setDeviceSessions('peer-shard', 'Mini', [{
+      ...row,
+      deviceLinkDeviceId: 'peer-shard',
+      deviceLinkDeviceName: 'Mini',
+      orcaRole: 'lead',
+      updatedAt: '2026-12-21T00:00:00.000Z',
+    }]);
+    mount('preferred-shard');
+    const [, body] = ask({
+      ...row,
+      deviceLinkDeviceId: 'peer-shard',
+      canonicalDeviceId: 'peer-shard',
+      orcaRole: 'lead',
+    });
+    expect(body).toBe(plain);
+  });
+
+  it('resolves a retired shard alias mapped to the canonical write target', () => {
+    remoteSessionStore.setDeviceDirectory([{ deviceId: 'canonical-mac', name: 'Studio', online: true }], true);
+    remoteSessionStore.setDeviceSessions('retired-mac', 'Studio', [{
+      ...row,
+      deviceLinkDeviceId: 'retired-mac',
+      deviceLinkDeviceName: 'Studio',
+      orcaRole: 'lead',
+      updatedAt: '2026-12-20T00:00:00.000Z',
+    }]);
+    remoteSessionStore.setDeviceSessions('peer-shard', 'Mini', [{
+      ...row,
+      deviceLinkDeviceId: 'peer-shard',
+      deviceLinkDeviceName: 'Mini',
+      orcaRole: null,
+      updatedAt: '2026-12-21T00:00:00.000Z',
+    }]);
+    mount();
+    const [, body] = ask({
+      ...row,
+      deviceLinkDeviceId: 'retired-mac',
+      canonicalDeviceId: 'canonical-mac',
+      orcaRole: null,
+    });
+    expect(body).toBe(hinted);
+  });
+});
+
 describe('inbox Done in-place removal (no bounce-back)', () => {
   it('hides pinned and active-automation inbox rows optimistically in place without closing back, clears local attention on settle, and rolls back cleanly on error', async () => {
     const pinnedTask = {
@@ -2469,6 +2670,32 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     });
     expect(remoteSessionStore.isManualUnreadHeld('unread-cold', 'host')).toBe(false);
     unregisterViewed();
+  });
+
+  it('hides mark-as-unread and rejects manual unread apply when a session has pending interactions without liveActivity', async () => {
+    mount('host');
+    const waitingSession = {
+      ...task,
+      id: 'unread-pending-interaction',
+      deviceLinkDeviceId: 'host',
+      canonicalDeviceId: 'host',
+      status: 'active',
+      title: 'Waiting for answer',
+      userSendAt: '2026-12-10T00:00:00.000Z',
+    } as RemoteSession;
+    remoteSessionStore.setDeviceSessions('host', 'Host', [waitingSession]);
+    remoteSessionStore.setPendingInteractions('unread-pending-interaction', [{
+      request: { kind: 'ask_user_question', requestId: 'ask-1' },
+    }], { deviceId: 'host' });
+
+    act(() => {
+      actions.showSessionOptions(waitingSession);
+    });
+    expect(actions.allowMenuMarkUnread).toBe(false);
+
+    mocks.invoke.mockResolvedValueOnce({ marked: true, completionToken: 'manual:pending-1' });
+    await expect(actions.markSessionUnread(waitingSession)).resolves.toBe(false);
+    expect(remoteSessionStore.getSessionLiveActivity('unread-pending-interaction', 'host')).toBeNull();
   });
 });
 

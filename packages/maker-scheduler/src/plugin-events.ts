@@ -85,6 +85,7 @@ function filterMatches(
   filter: SchedulePluginEventFilter,
   fields: ScheduleWebhookEvent['fields'],
   omittedFields?: readonly string[],
+  fieldsTruncated = false,
 ): boolean {
   const actual = fields && Object.hasOwn(fields, filter.field) ? fields[filter.field] : undefined;
   if (actual === undefined) {
@@ -93,7 +94,9 @@ function filterMatches(
   }
   const text = String(actual);
   if (filter.operator === 'not-equals') return text !== filter.value;
-  return filter.operator === 'equals' ? text === filter.value : text.toLowerCase().includes(filter.value.toLowerCase());
+  if (filter.operator === 'equals') return text === filter.value;
+  return text.toLowerCase().includes(filter.value.toLowerCase())
+    || (fieldsTruncated && text.length === PLUGIN_EVENT_LIMITS.persistedFieldValueChars);
 }
 
 export function pluginPublishedEventMatches(
@@ -109,7 +112,7 @@ export function pluginPublishedEventMatches(
 export function pluginEventMatches(sources: readonly SchedulePluginEventSource[], event: ScheduleWebhookEvent): boolean {
   return sources.some((source) => event.source === pluginEventSourceId(source.plugin)
     && (!source.events?.length || source.events.includes(event.event))
-    && (source.filters ?? []).every((filter) => filterMatches(filter, event.fields, event.omittedFields)));
+    && (source.filters ?? []).every((filter) => filterMatches(filter, event.fields, event.omittedFields, event.fieldsTruncated)));
 }
 
 export function samePluginEventScope(

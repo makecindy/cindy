@@ -201,11 +201,11 @@
     padding-inline: 0;
   }
 
-  .plugin-detail-identity-enable > label:has([role="switch"]) > span {
+  .plugin-detail-identity-enable > label > .plugin-detail-enable-label {
     display: none;
   }
 
-  .plugin-detail-hero-container:has(> [role="tablist"]) .plugin-detail-identity-enable > label:has([role="switch"]) > span {
+  .plugin-detail-hero-container:has(> [role="tablist"]) .plugin-detail-identity-enable > label > .plugin-detail-enable-label {
     display: inline;
   }
 }

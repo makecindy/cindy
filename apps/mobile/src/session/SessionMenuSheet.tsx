@@ -2,6 +2,8 @@ import { startForegroundInterval } from '@/platform/startForegroundInterval';
 import { useRemoteProjectAliases } from './remoteProjectAliases';
 import { ProjectSettingsSheet } from "./ProjectSettingsSheet";
 import { resolveProjectNotificationsMuted } from "@cindy/maker-shared/project-alias-sync";
+import { parseSessionPluginEngineDisplay, parseSessionRemoteModelDisplay } from "@cindy/maker-shared";
+import { GOOGLE_GEMINI_PROVIDER_NAME, isAntigravityProviderId } from "@cindy/maker-shared/branding";
 import { sessionProjectDirectory } from "@cindy/maker-shared/worktree-paths";
 import {
   sessionAllowsProjectMove,
@@ -243,8 +245,23 @@ export function SessionMenuSheet({
     session.agentKind === 'acp' ? session.providerId : null,
     session.agentKind === 'acp' ? session.agentDeviceId : null,
   );
-  const effectiveProviderName = providerName?.trim() || pluginEngine?.name;
-  const effectiveModelLabel = modelLabel ?? pluginEngineModelName(pluginEngine, session.model) ?? null;
+  const sharedPluginDisplay = !pluginEngine && session.agentKind === 'acp'
+    ? parseSessionPluginEngineDisplay(session.pluginEngineDisplay)
+    : null;
+  const effectiveProviderName = providerName?.trim()
+    || pluginEngine?.name
+    || sharedPluginDisplay?.engineName
+    || (!pluginEngine && session.agentKind === 'acp' && isAntigravityProviderId(session.providerId)
+      ? GOOGLE_GEMINI_PROVIDER_NAME
+      : undefined);
+  const sharedRemoteModelDisplay = session.agentKind !== 'acp'
+    ? parseSessionRemoteModelDisplay(session.remoteModelDisplay)
+    : null;
+  const effectiveModelLabel = modelLabel
+    ?? pluginEngineModelName(pluginEngine, session.model)
+    ?? sharedPluginDisplay?.modelName
+    ?? sharedRemoteModelDisplay?.modelName
+    ?? null;
   const menuUsage = useSessionMenuUsage(
     session,
     usageReader,
@@ -501,7 +518,8 @@ export function SessionMenuSheet({
   }, [onRegenerateTitle, renamePresentation, setTitleDraft, t]);
 
   const confirmDelete = useCallback(() => {
-    Alert.alert(t('session.menu.deleteConfirmTitle'), t('session.menu.deleteConfirmBody'), [
+    const message = t('session.menu.deleteConfirmBody');
+    Alert.alert(t('session.menu.deleteConfirmTitle'), session.orcaRole === 'lead' ? `${message}\n\n${t('session.menu.deleteCollabHint')}` : message, [
       { style: 'cancel', text: t('session.common.cancel') },
       {
         onPress: () => {
@@ -512,7 +530,7 @@ export function SessionMenuSheet({
         text: t('session.common.delete'),
       },
     ]);
-  }, [onClose, onDelete, t]);
+  }, [onClose, onDelete, session.orcaRole, t]);
 
   const handleAction = useCallback((action: SessionMenuAction) => {
     if (action.disabled) return;
@@ -630,6 +648,7 @@ export function SessionMenuSheet({
     !sharedGuest && !workerMode && sessionInfoShowsExtraDirs(session);
 
   const lifecycleHidden = sharedGuest || session.orcaRole === 'worker';
+  const sideChatEntryLabel = t(session.source === 'side-chat' ? 'session.sideChat.list' : 'session.sideChat.title');
   const sideChatCloseMode = !messageOnly
     && !lifecycleHidden
     && session.source === 'side-chat'
@@ -800,9 +819,9 @@ export function SessionMenuSheet({
 
           {onOpenSideChats ? (
             Platform.OS === 'ios' ? <SessionDetailsNativeActions actions={[{
-              icon: MessageSquarePlus, label: t('session.sideChat.title'), onPress: onOpenSideChats, testID: 'session.sideChat.entry',
+              icon: MessageSquarePlus, label: sideChatEntryLabel, onPress: onOpenSideChats, testID: 'session.sideChat.entry',
             }]} /> : <View style={styles.actionGroup}>
-              <MenuActionRow icon={MessageSquarePlus} label={t('session.sideChat.title')} onPress={onOpenSideChats} testID="session.sideChat.entry" />
+              <MenuActionRow icon={MessageSquarePlus} label={sideChatEntryLabel} onPress={onOpenSideChats} testID="session.sideChat.entry" />
             </View>
           ) : null}
           {Platform.OS === 'ios' ? (

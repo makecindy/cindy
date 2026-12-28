@@ -737,6 +737,13 @@ describe("cindy_helper MCP server", () => {
       expect(listed.tools).toEqual(expect.arrayContaining([
         expect.objectContaining({ name: 'create_shared_task_invitation' }), expect.objectContaining({ name: 'get_shared_task_state' }),
       ]));
+      const invitation = (listed.tools as Array<{ name: string; description: string }>)
+        .find(tool => tool.name === 'create_shared_task_invitation');
+      expect.soft(invitation?.description).toContain('Guest messages cannot trigger Worker assignments');
+      const product = await call('get_capabilities', { key: 'self-management' });
+      expect.soft(product).toMatchObject({
+        capability: { detail: expect.stringContaining('访客消息不能触发 Worker 派活') },
+      });
       expect(await call('create_shared_task_invitation')).toMatchObject({ ok: true, sessionId: 'current-task', sharedTaskId: 'share', invitationLink });
       expect(sharedTask).toHaveBeenLastCalledWith(context, 'invite');
       expect(await call('get_shared_task_state')).toMatchObject({ ok: true, sharedTaskId: 'share' });
@@ -1206,6 +1213,7 @@ describe("cindy_helper MCP server", () => {
       const matchingEntries = topLevelTools.tools.filter((tool) => tool.description?.includes("send_to_session"));
       expect(matchingEntries.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
       expect(matchingEntries[0].description).toContain("仅本机");
+      expect(matchingEntries[1].description).not.toContain("可带 device");
       const list = async (args: Record<string, string>) => parsePayload(
         await client.callTool({ name: "list_tools", arguments: args }),
       );
@@ -2175,10 +2183,17 @@ it('discovers native app settings in all three harnesses and rejects invalid or 
       const guideTarget = { providerId: 'relay', agent: 'pi', modelId: 'new-image' };
       await call('manage_media_guide', { target: guideTarget, change: { action: 'get' } });
       expect(models).toHaveBeenLastCalledWith({ callerSessionId: 'settings-owner', operation: 'mediaGuide', target: guideTarget, change: { action: 'get' } }, expect.any(AbortSignal));
+      for (const expectedRevision of [null, '']) {
+        expect((await call('manage_media_guide', { target: guideTarget, change: { action: 'clear', expectedRevision } })).isError).toBe(true);
+      }
+      const clearChange = { action: 'clear', expectedRevision: 'revision-1' };
+      expect((await call('manage_media_guide', { target: guideTarget, change: clearChange })).isError).not.toBe(true);
+      expect(models).toHaveBeenLastCalledWith({ callerSessionId: 'settings-owner', operation: 'mediaGuide', target: guideTarget, change: clearChange }, expect.any(AbortSignal));
       restricted = true;
       expect(parsePayload(await call('configure_model_connection', { change: { action: 'presets' } })).ok).toBe(false);
       expect(parsePayload(await call('manage_media_guide', { target: guideTarget, change: { action: 'save', guide: {}, expectedRevision: null } })).ok).toBe(false);
-      expect(models).toHaveBeenCalledTimes(3);
+      expect(parsePayload(await call('manage_media_guide', { target: guideTarget, change: clearChange })).ok).toBe(false);
+      expect(models).toHaveBeenCalledTimes(4);
       expect(parsePayload(await call('update_app_settings', { section: 'appearance', patch: { uiSize: 17 } })).ok).toBe(false);
       expect(settings).toHaveBeenCalledTimes(1);
     } finally { await client.close(); await server.close(); }
@@ -2333,6 +2348,27 @@ it.each(['default', 'bot-main'] as const)('discovers controls from the root and 
       expect(settings).toHaveBeenCalledTimes(1);
     } finally { await client.close(); await server.close(); }
   }
+});
+
+it('在协同任务的静默操作摘要中保留最后一步和最终交付前恢复提醒的指引', async () => {
+  const ctx = { agentKind: 'acp', workingDir: '/fixture', sessionId: 'lead' };
+  const server = createXdtHelperMcpServer({
+    turnNotification: { setCurrentTurnNotification: vi.fn() },
+  }, { ...ctx, agentKind: 'claude-code', getSessionContext: () => ctx });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'turn-notification-discovery', version: '1' });
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  try {
+    const search = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: 'silence_current_turn' } }));
+    const [item] = search.items as Array<{ key: string; next: { tool: string; args: Record<string, unknown> } }>;
+    expect(item!.key).toBe('tasks.turn-notification');
+    const detail = parsePayload(await client.callTool({ name: item!.next.tool, arguments: item!.next.args }));
+    const { operations } = detail.control as { operations: Array<{ name: string; description: string }> };
+    const silence = operations.find(op => op.name === 'silence_current_turn')!;
+    expect(silence.description).toMatch(/最终交付.*notify_current_turn 恢复提醒/);
+    expect(silence.description).toMatch(/最后一步/);
+    expect(silence.description).toMatch(/Lead.*Worker.*提前静默/);
+  } finally { await client.close(); await server.close(); }
 });
 
 it('keeps the control directory compact and reports gaps and invalid continuations', async () => {
@@ -2770,6 +2806,10 @@ describe('cindy_helper groups progressive tools', () => {
           idempotencyKey: 'idem-send-0001',
         },
       });
+      const followed = await call('send_group_message', { group_id: SAMPLE_GROUP_ID, text: '选 A 还是 B？', follow_replies: true });
+      expect(followed).toMatchObject({ ok: true, echoed: { groupId: SAMPLE_GROUP_ID, text: '选 A 还是 B？', followReplies: true } });
+      const plain = await call('send_group_message', { group_id: SAMPLE_GROUP_ID, text: '普通消息', follow_replies: false });
+      expect((plain as { echoed: Record<string, unknown> }).echoed).not.toHaveProperty('followReplies');
       expect(
         await call('reply_group_thread', {
           target_message_id: SAMPLE_MSG_ID,

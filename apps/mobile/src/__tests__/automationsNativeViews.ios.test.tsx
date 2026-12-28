@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   props: new Map<string, any>(),
   stackOptions: null as any,
   toolbarButtons: [] as any[],
+  sheetStaysWhileClosing: false,
   searchBarCommands: {
     clearText: vi.fn(),
     blur: vi.fn(),
@@ -169,7 +170,9 @@ vi.mock('@expo/ui/swift-ui', async () => {
     Host: capture('Host'),
     BottomSheet: (p: any) => {
       h.props.set('bottomSheet', p);
-      return p.isPresented ? createElement('div', { 'data-native': 'BottomSheet' }, p.children) : null;
+      return p.isPresented || h.sheetStaysWhileClosing
+        ? createElement('div', { 'data-native': 'BottomSheet' }, p.children)
+        : null;
     },
     Button: (p: any) => {
       if (p.testID) h.props.set(p.testID, p);
@@ -281,6 +284,21 @@ const sampleItem: HostedAutomationItem = {
   },
 };
 
+const optionsSchedule: RemoteSchedule = {
+  id: 'options',
+  name: 'Options',
+  prompt: 'Check',
+  kind: 'cron',
+  cronExpr: '0 9 * * *',
+  timezone: 'Asia/Shanghai',
+  recurring: true,
+  status: 'active',
+  workspaceKind: 'project',
+  workingDir: '/repo/example',
+  persistentSession: true,
+  silentWhenIdle: true,
+} as RemoteSchedule;
+
 describe('iOS native automations views', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -290,6 +308,7 @@ describe('iOS native automations views', () => {
     h.props.clear();
     h.stackOptions = null;
     h.toolbarButtons = [];
+    h.sheetStaysWhileClosing = false;
     vi.clearAllMocks();
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -525,6 +544,36 @@ describe('iOS native automations views', () => {
     expect(container.textContent).not.toContain('automations.expiredRetention');
   });
 
+  it.each([
+    { executionMode: 'script' as const, shown: false },
+    { executionMode: 'agent' as const, shown: true },
+  ])('shows reuse and silent options only when they apply ($executionMode)', async ({ executionMode, shown }) => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    await act(async () => root.render(
+      <AutomationFormSheet
+        visible
+        mode="edit"
+        initialDeviceId="mac-1"
+        initialSchedule={{ ...optionsSchedule, executionMode }}
+        targets={[{ deviceId: 'mac-1', deviceName: 'MacBook', online: true }]}
+        onSubmit={onSubmit}
+        onClose={vi.fn()}
+      />,
+    ));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(container.querySelector('[data-testid="automations.form.persistent"]') !== null).toBe(shown);
+    expect(container.querySelector('[data-testid="automations.form.silentWhenIdle"]') !== null).toBe(shown);
+    expect(container.textContent?.includes('automations.form.optionsHint')).toBe(shown);
+
+    await act(async () => h.props.get('automations.form.submit').onPress());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(onSubmit).toHaveBeenCalledWith('mac-1', expect.objectContaining({
+      persistentSession: shown,
+      silentWhenIdle: shown,
+    }));
+  });
+
   it('submits create form using native Picker, DatePicker (exact minute), and IME-safe native TextField state', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     const onClose = vi.fn();
@@ -634,6 +683,136 @@ describe('iOS native automations views', () => {
     }
   });
 
+  it('clears an explicit model route when switching to follow task in the native iOS form', async () => {
+    vi.useFakeTimers();
+    try {
+      const onSubmit = vi.fn().mockResolvedValue(undefined);
+      const configured = {
+        id: 'sched-ios-model',
+        name: 'Bound model check',
+        prompt: 'Check status',
+        kind: 'cron',
+        cronExpr: '0 9 * * *',
+        timezone: 'UTC',
+        recurring: true,
+        agentKind: 'codex',
+        targetSessionId: 'sess-1',
+        modelAgentKind: 'codex',
+        model: 'gpt-5.5',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: true,
+        modelAgentDeviceId: '',
+        workspaceKind: 'dialogue',
+        status: 'active',
+      } as RemoteSchedule;
+      await act(async () => {
+        root.render(
+          <AutomationFormSheet
+            visible
+            mode="edit"
+            initialDeviceId="mac-1"
+            initialSchedule={configured}
+            targets={[{ deviceId: 'mac-1', deviceName: 'MacBook', online: true }]}
+            onSubmit={onSubmit}
+            onClose={vi.fn()}
+          />,
+        );
+      });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      await act(async () => h.props.get('automations.form.model').onPress());
+      await act(async () => vi.advanceTimersByTime(260));
+      await act(async () => {
+        const sheet = h.props.get('automations.form.modelSheet');
+        sheet.onChange({
+          model: '',
+          providerId: '',
+          effort: '',
+          fastMode: false,
+          modelGroup: null,
+          modelAgentKind: undefined,
+          modelAgentDeviceId: '',
+        });
+        sheet.onClose();
+      });
+      await act(async () => vi.advanceTimersByTime(350));
+      await act(async () => {
+        h.props.get('automations.form.submit').onPress();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+      const wire = JSON.parse(JSON.stringify(onSubmit.mock.calls[0]![1]));
+      expect(wire).toMatchObject({
+        targetSessionId: 'sess-1',
+        modelAgentKind: null,
+        model: null,
+        providerId: null,
+        effort: null,
+        modelAgentDeviceId: null,
+        fastMode: false,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a script automation model route when renaming in the native iOS form', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const configured = {
+      id: 'sched-ios-script',
+      name: 'Dispatch',
+      prompt: '',
+      executionMode: 'script',
+      scriptConfig: { command: 'echo ok', capabilities: [] },
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'UTC',
+      recurring: true,
+      agentKind: 'codex',
+      modelAgentKind: 'codex',
+      model: 'gpt-5.5',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: true,
+      modelGroup: 'group-worker',
+      workspaceKind: 'project',
+      workingDir: '/repo/example',
+      status: 'active',
+    } as RemoteSchedule;
+    await act(async () => {
+      root.render(
+        <AutomationFormSheet
+          visible
+          mode="edit"
+          initialDeviceId="mac-1"
+          initialSchedule={configured}
+          targets={[{ deviceId: 'mac-1', deviceName: 'MacBook', online: true }]}
+          onSubmit={onSubmit}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => {
+      const nameField = h.props.get('automations.form.name');
+      nameField.text.set('Renamed dispatch');
+      nameField.onTextChange('Renamed dispatch');
+    });
+    await act(async () => {
+      h.props.get('automations.form.submit').onPress();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const wire = JSON.parse(JSON.stringify(onSubmit.mock.calls[0]![1]));
+    expect(wire).toMatchObject({ name: 'Renamed dispatch' });
+    expect(wire).not.toHaveProperty('modelGroup');
+    for (const key of ['model', 'providerId', 'modelAgentKind', 'effort', 'fastMode', 'modelAgentDeviceId']) {
+      expect(wire).not.toHaveProperty(key);
+    }
+  });
+
   describe('form computer selection', () => {
     const mac = { deviceId: 'mac-1', deviceName: 'MacBook', online: true };
     const pc = { deviceId: 'pc-2', deviceName: 'Office PC', online: true };
@@ -716,6 +895,14 @@ describe('iOS native automations views', () => {
       await renderForm(false, 'pc-2', [mac, pc]);
       await renderForm(true, 'pc-2', [mac, pc]);
       expect(await submitTargets()).toEqual(['pc-2']);
+    });
+
+    it.each(['create', 'edit'] as const)('ignores a save tap while the %s form is closing', async (mode) => {
+      h.sheetStaysWhileClosing = true;
+      await renderForm(true, 'mac-1', [mac, pc], mode);
+      expect(await submitTargets()).toEqual(['mac-1']);
+      await renderForm(false, 'mac-1', [mac, pc]);
+      expect(await submitTargets(false)).toEqual([]);
     });
 
     it('keeps an edit on its own computer while that computer is offline', async () => {

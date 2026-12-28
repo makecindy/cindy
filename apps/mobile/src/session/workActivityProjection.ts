@@ -38,6 +38,7 @@ export function sameMobileWorkToolActivity(
     && previous.message.normalized === next.message.normalized
     && previous.status === next.status
     && previous.toolResult === next.toolResult
+    && previous.toolResultIsError === next.toolResultIsError
     && previous.repeatCount === next.repeatCount
     && previous.intentOverride?.action === next.intentOverride?.action
     && previous.intentOverride?.target === next.intentOverride?.target
@@ -81,14 +82,18 @@ function projectableChild(
   if (child.type === 'tool_group') {
     const toolCalls = child.tools.map((tool) => activityMessage(tool));
     const resultMap = new Map<string, string>();
+    const resultIsErrorMap = new Map<string, boolean>();
     const settledIds = new Set<string>();
     for (const message of toolCalls) {
       if (message.normalized.secondaryBody !== undefined) {
         resultMap.set(message.clientId, message.normalized.secondaryBody);
       }
+      if (message.normalized.toolResultIsError !== undefined) {
+        resultIsErrorMap.set(message.clientId, message.normalized.toolResultIsError);
+      }
       if (message.normalized.toolSettled === true) settledIds.add(message.clientId);
     }
-    return { kind: 'tools', key: child.key, toolCalls, resultMap, settledIds };
+    return { kind: 'tools', key: child.key, toolCalls, resultMap, resultIsErrorMap, settledIds };
   }
   if (child.type === 'thinking') {
     return {

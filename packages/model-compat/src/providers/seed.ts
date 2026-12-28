@@ -55,13 +55,14 @@ export function sanitizeByteDanceSeedTools(body: Record<string, unknown>): Recor
 
 export function stripEmptyResponseMessage(item: unknown): { item: unknown; changed: boolean } | null {
   if (!isPlainObject(item) || item.type !== 'message') return { item, changed: false };
-  if (item.content === '') return null;
+  if (typeof item.content === 'string' && item.content.trim().length === 0) return null;
   if (!Array.isArray(item.content)) return { item, changed: false };
 
   const content = item.content.filter((part) => !(
     isPlainObject(part) &&
     (part.type === 'input_text' || part.type === 'output_text') &&
-    part.text === ''
+    typeof part.text === 'string' &&
+    part.text.trim().length === 0
   ));
   if (content.length === 0) return null;
   return content.length === item.content.length

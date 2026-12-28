@@ -2602,6 +2602,18 @@ export class PluginMarketService {
     return { serverRoot, token: owner.mode === 'cloud' ? this.ports.getAccessToken() : null, currentToken: () => this.ports.getAccessToken(), assertCurrent };
   }
 
+  async authorUsage(pluginId: string) {
+    this.checkReadScope();
+    if (!isValidPluginResourceId(pluginId)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
+    return this.runForOwner(async owner => {
+      const context = this.reviewContext(owner);
+      if (!context.token) return null;
+      return this.api.authorUsage(pluginId, {
+        ...context, token: context.token, ownerScope: this.reviewOwnerKey(owner),
+      });
+    });
+  }
+
   async reviewTarget(request: PluginReviewTargetRequest): Promise<PluginReviewTarget> {
     this.checkReadScope();
     return this.runForOwner(async (owner) => {
@@ -2635,12 +2647,17 @@ export class PluginMarketService {
     });
   }
 
-  async reviews(target: PluginReviewTarget, cursor: string | null = null) {
+  async reviews(target: PluginReviewTarget, cursor: string | null = null, textOnly?: boolean) {
+    const page = await this.reviewsV3(target, cursor, textOnly);
+    return { ...page, items: page.items.map(({ isMine: _isMine, ...item }) => item) };
+  }
+
+  async reviewsV3(target: PluginReviewTarget, cursor: string | null = null, textOnly?: boolean) {
     this.checkReadScope();
     return this.runForOwner(async owner => {
       const context = this.reviewContext(owner, target);
       if (!isValidPluginResourceId(target.pluginId) || (cursor !== null && (typeof cursor !== 'string' || !cursor || cursor.length > 4096))) throwIpcError('INVALID_PARAMS', 'Invalid reviews request');
-      return this.api.reviews(target.pluginId, cursor, context);
+      return this.api.reviews(target.pluginId, cursor, context, textOnly);
     });
   }
 

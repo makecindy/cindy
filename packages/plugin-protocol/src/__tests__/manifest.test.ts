@@ -1,5 +1,5 @@
 import { getPluginHostUi, getPluginToolUi, parseGhostUi, pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '../toolUi.js';
-import { hostUiApprovalSubjects, isInlineComposerAction, isDynamicComposerContribution, type GhostHostUiContribution } from '../hostUi.js';
+import { hostUiApprovalSubjects, isHostUiPosition, isInlineComposerAction, isDynamicComposerContribution, type GhostHostUi, type GhostHostUiContribution } from '../hostUi.js';
 import {
   GHOST_HARNESS_GUEST_WORKSPACE_ARG,
   GHOST_HARNESS_REMOTE_WORKSPACE_ARG,
@@ -2711,6 +2711,40 @@ describe('interactive page declarations', () => {
     expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps, host } }).ok).toBe(true);
     expect(hostUiApprovalSubjects(host)).toContainEqual(expect.objectContaining({ key: 'contribution:help-menu' }));
   });
+  it('accepts message.selection contributions with role matching, views and tools', () => {
+    const host = { views: [{ id: 'task-board', title: 'Task', resourceUri: 'ui://planner', scope: 'task' }],
+      contributions: [
+        { id: 'selection-view', title: 'Inspect', position: 'message.selection', view: 'task-board', match: { roles: ['assistant'] } },
+        { id: 'selection-tool', title: 'Annotate', position: 'message.selection', tool: 'help', arguments: { scope: 'fixed' } },
+      ] } satisfies GhostHostUi;
+    expect(isHostUiPosition('message.selection')).toBe(true);
+    const raw = { ...base, mcpApps: { ...base.mcpApps, host } };
+    expect(validateGhostManifest(raw)).toMatchObject({ ok: true, manifest: { mcpApps: { host } } });
+    expect(hostUiApprovalSubjects(host).find(subject => subject.key === 'contribution:selection-view')?.detail)
+      .toContain('"position":"message.selection"');
+    expect(hostUiApprovalSubjects(host).map(subject => subject.key))
+      .toEqual(expect.arrayContaining(['contribution:selection-view', 'contribution:selection-tool']));
+    for (const contribution of [
+      { id: 'bad-status', title: 'Bad', position: 'message.selection', kind: 'status' },
+      { id: 'bad-select', title: 'Bad', position: 'message.selection', kind: 'select', tool: 'help', options: [{ label: 'One', value: 'one' }] },
+      { id: 'bad-view', title: 'Bad', position: 'message.selection', view: 'missing' },
+      { id: 'bad-popover', title: 'Bad', position: 'message.selection', view: 'task-board', presentation: 'popover' },
+      { id: 'bad-role', title: 'Bad', position: 'message.selection', tool: 'help', match: { roles: ['system'] } },
+    ]) {
+      expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps,
+        host: { views: host.views, contributions: [contribution] } } }).ok).toBe(false);
+    }
+    const invalidStored = { ...base, mcpApps: { ...base.mcpApps, host: {
+      contributions: [{ id: 'old', title: 'Old toolbar', position: 'composer.toolbar', tool: 'help' },
+        { id: 'selection', title: 'Invalid selection', position: 'message.selection', kind: 'select', tool: 'help',
+          options: [{ label: 'One', value: 'one' }] }],
+    } } };
+    const stored = validateStoredGhostManifest(invalidStored);
+    expect(stored.ok).toBe(true);
+    expect(getPluginHostUi(stored.ok ? stored.manifest : {} as never)?.contributions).toEqual([
+      { id: 'old', title: 'Old toolbar', position: 'composer.toolbar', tool: 'help' },
+    ]);
+  });
   it('keeps all eight legacy subjects unchanged when old packages contain previously unknown provider metadata', () => {
     const positions = ['composer.toolbar', 'session.header', 'statusbar', 'message.actions', 'message.menu', 'turn.footer', 'message.body', 'tool.body'];
     const host = { views: [{ id: 'page', title: 'Page', resourceUri: 'ui://planner' }],
@@ -2776,6 +2810,28 @@ describe('interactive page declarations', () => {
       { views: [{ id: 'page', title: 'Page', resourceUri: 'ui://planner', scope: 'task' }],
         contributions: [{ id: 'settings', title: 'Settings', position: 'settings.section', view: 'page' }] },
     ]) expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps, host } }).ok).toBe(false);
+  });
+  it('limits message access to local assistant action tools and separates it from icon styling', () => {
+    const item = { id: 'explain', title: 'Explain', position: 'message.actions', tool: 'help' };
+    const parse = (fields: Record<string, unknown>) => validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps,
+      host: { contributions: [{ ...item, ...fields }] } } });
+    const old = hostUiApprovalSubjects({ contributions: [item] });
+    for (const tools of [{}, { help: { visibility: ['model'] } }]) {
+      const mcpApps = { ui: { ...base.mcpApps.ui, tools },
+        host: { contributions: [{ ...item, messageAccess: 'read' }] } };
+      expect(validateGhostManifest({ ...base, mcpApps }).ok).toBe(false);
+      expect(validateGhostManifest({ ...base, mcpApps: { ...mcpApps, host: { contributions: [item] } } }).ok).toBe(true);
+    }
+    expect(hostUiApprovalSubjects({ contributions: [{ ...item, icon: 'languages', iconOnly: true }] })).toEqual(old);
+    for (const messageAccess of ['read', 'append', 'transform'] as const) {
+      expect(parse({ messageAccess, icon: 'languages', iconOnly: true }).ok).toBe(true);
+      expect(hostUiApprovalSubjects({ contributions: [{ ...item, messageAccess }] }))
+        .toContainEqual(expect.objectContaining({ key: 'messageAccess:' + messageAccess }));
+    }
+    for (const fields of [{ messageAccess: 'all' }, { messageAccess: 'read', position: 'composer.toolbar' },
+      { messageAccess: 'read', match: { roles: ['user'] } }, { messageAccess: 'append', remoteSessions: true },
+      { messageAccess: 'read', kind: 'select', options: [{ label: 'A', value: 'a' }] }, { iconOnly: true }])
+      expect(parse(fields).ok).toBe(false);
   });
   it('approves attachment matching and a sidebar view as distinct contributions', () => {
     const host = { views: [{ id: 'section', title: 'Section', resourceUri: 'ui://planner' }], contributions: [
