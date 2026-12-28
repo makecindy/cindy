@@ -123,6 +123,8 @@
     "resume": "Reprendre la conversation annexe",
     "list": "Liste des conversations annexes",
     "summary": "Annexes · {{count}}",
+    "running": "Annexes · {{count}} en cours",
+    "runningSummary": "Annexes · {{count}} · {{running}} en cours",
     "fromMain": "Depuis « {{title}} »",
     "mainTask": "Tâche principale",
     "commandDescription": "Ouvrir une conversation annexe ; ajoutez une question après /side",

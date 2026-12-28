@@ -1952,6 +1952,7 @@ function applyMessageWriteRetention(sessionId: string): void {
 let mergedSessions: RemoteSession[] = [];
 let visibleSessions: RemoteSession[] = [];
 const mergedSessionById = new Map<string, RemoteSession>();
+const sideChatIdsByParent = new Map<string, string[]>();
 const visibleSessionById = new Map<string, RemoteSession>();
 const mergedSessionBySource = new WeakMap<RemoteSession, RemoteSession>();
 let homeSessions: RemoteSession[] = [];
@@ -2642,7 +2643,14 @@ function recomputeSessions(): void {
     mergedSessions = next;
     sessionCatalogNotifyPending = true;
     mergedSessionById.clear();
-    for (const session of mergedSessions) mergedSessionById.set(session.id, session);
+    sideChatIdsByParent.clear();
+    for (const session of mergedSessions) {
+      mergedSessionById.set(session.id, session);
+      if (session.source !== 'side-chat' || !session.parentSessionId) continue;
+      const ids = sideChatIdsByParent.get(session.parentSessionId);
+      if (ids) ids.push(session.id);
+      else sideChatIdsByParent.set(session.parentSessionId, [session.id]);
+    }
   }
   reconcileVisibleSessions();
   if (previousSubscribedUsage) {
@@ -7421,6 +7429,7 @@ export const remoteSessionStore = {
     inboxCompletePreviewCounts = new Map();
     inboxCompletePreviewIdsSnapshot = EMPTY_INBOX_COMPLETE_PREVIEWS;
     mergedSessions = [];
+    sideChatIdsByParent.clear();
     visibleSessions = [];
     mergedSessionById.clear();
     visibleSessionById.clear();
@@ -7468,6 +7477,24 @@ export const remoteSessionStore = {
   onSessionRemoved(listener: (deviceId: string, sessionId: string) => void): () => void {
     sessionRemovalListeners.add(listener);
     return () => { sessionRemovalListeners.delete(listener); };
+  },
+
+  addRunningSideChat(deviceId: string, row: RemoteSession): void {
+    if (row.source !== 'side-chat' || row.status !== 'active' || row.sideChatPromoted || !row.parentSessionId
+      || sessionById(row.id) || !this.isSessionRunning(row.id, deviceId)) return;
+    const parent = sessionById(row.parentSessionId);
+    if (!parent || parent.userId !== row.userId || parent.status !== 'active'
+      || !sessionStateWriteAllowed(parent.id, deviceId)) return;
+    this.upsertDeviceSession(deviceId, parent.deviceLinkDeviceName ?? '', row);
+  },
+
+  unlistedRunningSessions(): Map<string, string> {
+    const missing = new Map<string, string>();
+    for (const id of sessionRunning.keys()) {
+      const deviceId = sessionRuntimeSources.get(id);
+      if (deviceId && !sessionById(id)) missing.set(id, deviceId);
+    }
+    return missing;
   },
 
   getSessionDeviceId(sessionId: string): string | undefined {
@@ -8459,6 +8486,42 @@ function linkedTaskStatus(sessionId: string, deviceId: string | undefined, sessi
   if (phase === 'running' || remoteSessionStore.isSessionRunning(sessionId, deviceId)) return 'running';
   if (phase === 'error' || (session && sameDevice && remoteSessionStore.getSessionRunStatus(sessionId).hasTerminalError)) return 'error';
   return session?.status === 'active' || phase === 'completed' ? 'idle' : null;
+}
+
+function subscribeSideChatActivity(notify: () => void): () => void {
+  const offStatus = remoteSessionStore.subscribeHomeStatus(notify);
+  const offCatalog = remoteSessionStore.subscribeSessionCatalog(notify);
+  return () => { offStatus(); offCatalog(); };
+}
+
+export function runningSideChatIds(
+  deviceId: string, parentId: string, candidates?: ReadonlySet<string>,
+): string[] {
+  const ids: string[] = [];
+  const parent = sessionById(parentId);
+  if (!deviceId || !parentId || (parent && (parent.status !== 'active'
+    || (parent.deviceLinkDeviceId !== deviceId && parent.canonicalDeviceId !== deviceId)))) return ids;
+  for (const id of candidates ?? sideChatIdsByParent.get(parentId) ?? []) {
+    const row = sessionById(id);
+    if (!row && !candidates) continue;
+    if (row && (row.source !== 'side-chat' || row.parentSessionId !== parentId || row.sideChatPromoted
+      || row.pendingLocalCreation || row.status !== 'active' || (parent && row.userId !== parent.userId)
+      || (row.deviceLinkDeviceId !== deviceId && row.canonicalDeviceId !== deviceId))) continue;
+    if (linkedTaskStatus(id, deviceId, row) === 'running') ids.push(id);
+  }
+  return ids;
+}
+
+export function useRunningSideChatIds(
+  deviceId: string, parentId: string, candidates?: ReadonlySet<string>,
+): readonly string[] {
+  const last = useRef<readonly string[]>([]);
+  const read = useCallback(() => {
+    const ids = runningSideChatIds(deviceId, parentId, candidates);
+    if (!sameElementRefs(last.current, ids)) last.current = ids;
+    return last.current;
+  }, [deviceId, parentId, candidates]);
+  return usePausableRemoteSessionStoreSnapshot(read, read, parentId ? subscribeSideChatActivity : NOOP_SUBSCRIBE);
 }
 
 export function useLinkedSession(sessionId: string | undefined, deviceId: string | undefined, showStatus: boolean) {

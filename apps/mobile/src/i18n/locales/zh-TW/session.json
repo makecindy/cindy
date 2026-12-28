@@ -120,6 +120,8 @@
     "resume": "繼續追問",
     "list": "追問列表",
     "summary": "側邊追問 · {{count}} 個",
+    "running": "側邊追問 · {{count}} 個執行中",
+    "runningSummary": "側邊追問 · {{count}} 個 · {{running}} 個執行中",
     "fromMain": "來自「{{title}}」",
     "mainTask": "主任務",
     "commandDescription": "開啟側邊追問，可在 /side 後寫問題",

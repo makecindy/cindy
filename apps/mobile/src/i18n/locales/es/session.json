@@ -123,6 +123,8 @@
     "resume": "Continuar conversación secundaria",
     "list": "Lista de conversaciones secundarias",
     "summary": "Conversaciones secundarias · {{count}}",
+    "running": "Secundarias · {{count}} en curso",
+    "runningSummary": "Secundarias · {{count}} · {{running}} en curso",
     "fromMain": "De “{{title}}”",
     "mainTask": "Tarea principal",
     "commandDescription": "Abre una conversación secundaria; añade una pregunta después de /side",

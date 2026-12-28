@@ -123,6 +123,8 @@
     "resume": "Continuar conversa paralela",
     "list": "Lista de conversas paralelas",
     "summary": "Conversas paralelas · {{count}}",
+    "running": "Conversas paralelas · {{count}} em andamento",
+    "runningSummary": "Conversas paralelas · {{count}} · {{running}} em andamento",
     "fromMain": "De “{{title}}”",
     "mainTask": "Tarefa principal",
     "commandDescription": "Abra uma conversa paralela; adicione uma pergunta após /side",

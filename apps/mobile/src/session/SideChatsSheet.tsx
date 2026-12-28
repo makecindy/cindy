@@ -11,6 +11,7 @@ import { SessionDetailsNative, SessionDetailsNativeActions, type SessionDetailsA
 import { SheetModal } from './SheetModal';
 import { SheetSurface } from './SheetSurface';
 import { computeContextSheetSnapHeights, type ContextSheetSnap } from './contextSheetModel';
+import { useRunningSideChatIds } from './remoteSessionStore';
 import { sideChatsCache, type SideChatsCacheScope } from './sideChatsCache';
 import type { SideChatCloseOutcome } from './sideChatClose';
 import type { RemoteSession } from './types';
@@ -225,6 +226,9 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
       }
     }
   };
+  const activeIds = useMemo(() => new Set(rows.filter(row => row.status === 'active'
+    && !row.pendingLocalCreation && !row.sideChatPromoted).map(row => row.id)), [rows]);
+  const runningIds = useRunningSideChatIds(cacheDeviceId, visible && remoteAvailable ? parentId ?? '' : '', activeIds);
   const busy = creating || closingId !== null;
   const actions: SessionDetailsAction[] = [
     ...(session.source === 'side-chat' ? [] : [{
@@ -233,9 +237,10 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
     }]),
     ...rows.map((row, index) => {
       const itemTitle = t('session.sideChat.item', { index: index + 1 });
+      const runningLabel = runningIds.includes(row.id) ? ` · ${t('devices.list.a11y.running')}` : '';
       const canCloseRow = !!onCloseSideChat && (row.pendingLocalCreation || remoteAvailable);
       return {
-        label: `${itemTitle}${row.status === 'archived' ? ` · ${t('session.menu.chipArchived')}` : ''}${row.id === session.id ? ` · ${t('session.sideChat.current')}` : ''}`,
+        label: `${itemTitle}${runningLabel}${row.status === 'archived' ? ` · ${t('session.menu.chipArchived')}` : ''}${row.id === session.id ? ` · ${t('session.sideChat.current')}` : ''}`,
         testID: `session.sideChat.open.${row.id}`,
         disabled: row.id === session.id || busy,
         onPress: () => choose(row),

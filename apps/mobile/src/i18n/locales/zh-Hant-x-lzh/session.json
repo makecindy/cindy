@@ -120,6 +120,8 @@
     "resume": "續旁問",
     "list": "旁問錄",
     "summary": "旁問 · {{count}} 則",
+    "running": "旁問 · {{count}} 則進行中",
+    "runningSummary": "旁問 · {{count}} 則 · {{running}} 則進行中",
     "fromMain": "出自「{{title}}」",
     "mainTask": "主差事",
     "commandDescription": "啟旁問，可於 /side 後書所問",

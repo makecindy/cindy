@@ -48,6 +48,7 @@ import { useRetainedHomeState, getHomeViewSession } from './homeViewSession';
 import { collectHomeListSnapshot, HOME_SCHEDULE_INDEX_KEY } from './homeListSnapshot';
 import { projectOrcaLeadInboxSignals } from './offlineInboxSignals';
 import { rememberRecentTask } from './recentTasks';
+import { observeUnlistedSideChats } from './runningSideChats';
 import { homeListStyles, MobilePluginSessionCatalog, SESSION_ROW_LONG_PRESS_MS, SessionStatusMark, SessionStatusPulse, useMobilePluginSessionIdentity } from '@/session/HomeListVisuals';
 import { homeSessionRowMetrics, type HomeSessionRowMetrics } from '@/session/homeSessionRowMetrics';
 import { AnimationVisibilityProvider } from '@/hooks/useLoopingAnimation';
@@ -434,6 +435,7 @@ import {
   useRemoteSessionMessagePreview,
   useRemoteHomeSessions,
   useSessionRunningOrStarting,
+  useRunningSideChatIds,
 } from '@/session/remoteSessionStore';
 import { mapContentEqual } from '@/utils/valueEquality';
 import { useHomeDeviceModels } from './homeDeviceModels';
@@ -1227,6 +1229,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       )
     );
   }, []);
+
+  useEffect(() => {
+    if (!screenFocused || !homeAppActive) return;
+    return observeUnlistedSideChats(invoke, isCurrentHomeSyncTarget);
+  }, [screenFocused, homeAppActive, accountGeneration, homeRelayRouteGeneration, connectionEpoch, invoke, isCurrentHomeSyncTarget]);
 
   const advanceHomeSyncGeneration = useCallback((deviceId: string) => {
     const next = (homeSyncGenerationByDeviceRef.current.get(deviceId) ?? 0) + 1;
@@ -6919,6 +6926,7 @@ function HomeSessionRowInner({
     || item.liveActivity?.attention === true;
   const group = onToggleAutomationGroup ? item.automationGroup : undefined;
   const groupExpanded = !!group && !!expandedAutomationGroups?.includes(group.key);
+  const runningSideChats = useRunningSideChatIds(projectDeviceId ?? '', group || remoteDisconnected ? '' : item.session.id).length;
   const highlightSidebarSelection = useHomeActiveSelectionValue(selection => selection.highlightSidebarSelection === true);
   const active = useHomeActiveSelectionValue(selection => isSessionRowActive(selection, {
     sessionId: item.session.id,
@@ -6989,7 +6997,9 @@ function HomeSessionRowInner({
     if (primary) onOpenSession(primary);
   };
   const groupRowOpensPrimary = !!group && (attention || rightStatus === 'error') && !groupExpanded;
-  const accessibilityTitle = [item.title, pluginName, sharedRole === 'owned' ? t('sharedTask.roleHost') : undefined]
+  const accessibilityTitle = [item.title, pluginName,
+    runningSideChats ? t('session.sideChat.running', { count: runningSideChats }) : undefined,
+    sharedRole === 'owned' ? t('sharedTask.roleHost') : undefined]
     .filter(Boolean).join(', ');
   const attributedTo = !group && taskTeammate
     ? ', ' + t((latestItem.session as RemoteSession).companion ? 'devices.list.a11y.ownedBy' : 'devices.list.a11y.createdBy', { name: taskTeammate.name }) : '';
@@ -7109,7 +7119,7 @@ function HomeSessionRowInner({
           <View style={[styles.sessionTitleRow, groupChevronVisible && styles.sessionTitleRowGroupHit]}>
             <View style={[styles.sessionTitleCluster, groupChevronVisible && styles.sessionTitleClusterGroupHit]}>
               <Text
-                style={[styles.sessionTitle, !groupChevronVisible && !item.session.tags?.length && styles.sessionTitleFill]}
+                style={[styles.sessionTitle, !runningSideChats && !groupChevronVisible && !item.session.tags?.length && styles.sessionTitleFill]}
                 ellipsizeMode="tail"
                 numberOfLines={1}
                 testID={titleTestIDPrefix === 'deviceDetail.sessionRowTitle'
@@ -7118,6 +7128,10 @@ function HomeSessionRowInner({
               >
                 {item.title}
               </Text>
+              {runningSideChats > 0 ? (
+                <MessagesSquare accessible={false} size={iconSize.md} color={colors.statusAccent} strokeWidth={iconStroke.regular}
+                  testID={`home.sideChatRunning.${item.session.id}`} />
+              ) : null}
               <TaskTagDots tags={item.session.tags} surfaceColor={colors.surface} />
             </View>
             {group && groupChevronVisible ? (

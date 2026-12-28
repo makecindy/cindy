@@ -1041,6 +1041,7 @@ import {
   useSessionRunStatus,
   useSessionMakerTurnRunning,
   useSessionRunning,
+  useRunningSideChatIds,
   useSessionTaskUpdates,
 } from '@/session/remoteSessionStore';
 import { useFailedCreationReturnToEdit } from '@/session/useFailedCreationReturnToEdit';
@@ -6370,13 +6371,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     (hostIds?: ReadonlySet<string>) => readPendingSideChatIds(deviceId, sideChatMainId, hostIds),
     [deviceId, sideChatMainId],
   );
-  const sideChatCount = useSideChatCount({ deviceId, sessionId: sideChatMainId, maker, owner: outboxOwner,
+  const { count: sideChatCount, confirmedHostIds } = useSideChatCount({ deviceId, sessionId: sideChatMainId, maker, owner: outboxOwner,
     enabled: !!sideChatMainId && (insideSideChat ? supportsSideChats : !creationBlocksReads && canUseSideChats),
     remoteAvailable: remoteHistoryAvailable,
     refreshKey: `${connectionEpoch}:${sideChatsOpen}`,
     readPendingIds: readSideChatDraftIds,
     subscribePending: subscribePendingSideChats,
   });
+  const sideChatRunning = useRunningSideChatIds(deviceId,
+    !insideSideChat && remoteHistoryAvailable && sideChatCount ? sideChatMainId : '', confirmedHostIds).length;
+  const sideChatSummary = sideChatRunning
+    ? t('session.sideChat.runningSummary', { count: sideChatCount, running: sideChatRunning })
+    : t('session.sideChat.summary', { count: sideChatCount });
   const cleanupDiscardedSideChat = useCallback((childId: string) =>
     patchSessionWithDeleteTarget({ status: 'deleted' }, 'side-chat', (body) =>
       invoke<RemoteSession>(deviceId, 'local-db:sessions:patch-meta', [childId, body]),
@@ -15927,15 +15933,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 </View>
               ) : null}
               {sideChatCount > 0 && !insideSideChat && sideChatSummaryAvailable ? (
-                <Pressable accessibilityRole="button" accessibilityLabel={t('session.sideChat.summary', { count: sideChatCount })}
+                <Pressable accessibilityRole="button" accessibilityLabel={sideChatSummary}
                   accessibilityState={{ busy: sideChatEntering }}
                   onPress={enterSideChat}
                   style={({ pressed }) => [styles.queueEditBar,
                     { marginHorizontal: composerTouchLayout.composerPaddingHorizontal },
                     pressed && styles.collabBarPressed]}
                   testID="session.sideChat.bar">
-                  <MessagesSquare size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
-                  <Text numberOfLines={1} style={styles.queueEditBarText}>{t('session.sideChat.summary', { count: sideChatCount })}</Text>
+                  <MessagesSquare size={iconSize.sm} color={sideChatRunning ? colors.statusAccent : colors.textTertiary} strokeWidth={iconStroke.regular} />
+                  <Text numberOfLines={1} style={[styles.queueEditBarText, sideChatRunning > 0 && { color: colors.statusAccent }]}>
+                    {sideChatSummary}
+                  </Text>
                   {sideChatEntering
                     ? <ActivityIndicator color={colors.textTertiary} size="small" />
                     : <ChevronRight size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />}

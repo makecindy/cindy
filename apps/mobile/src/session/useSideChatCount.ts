@@ -21,7 +21,7 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
   refreshKey: string;
   readPendingIds?: (hostIds?: ReadonlySet<string>) => Promise<readonly string[]>;
   subscribePending?: (listener: () => void) => () => void;
-}): number {
+}): { count: number; confirmedHostIds?: ReadonlySet<string> } {
   const [snapshot, setSnapshot] = useState<{
     deviceId: string;
     sessionId: string;
@@ -122,13 +122,16 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
     refresh();
     return () => { active = false; unsubscribe(); unsubscribeReseed?.(); unsubscribePending?.(); };
   }, [deviceId, sessionId, maker, owner, enabled, remoteAvailable, refreshKey, readPendingIds, subscribePending]));
-  if (!enabled) return 0;
+  if (!enabled) return { count: 0 };
   if (snapshot?.deviceId === deviceId && snapshot.sessionId === sessionId && snapshot.owner === owner) {
-    return snapshot.count;
+    return snapshot;
   }
   if (owner.accountKey.trim() && !owner.switching) {
     const cached = getCachedSideChats(deviceId, sessionId);
-    if (cached) return cached.count ?? cached.rows.length;
+    if (cached) return {
+      count: cached.count ?? cached.rows.length,
+      confirmedHostIds: cached.confirmedHostIds ? new Set(cached.confirmedHostIds) : undefined,
+    };
   }
-  return 0;
+  return { count: 0 };
 }

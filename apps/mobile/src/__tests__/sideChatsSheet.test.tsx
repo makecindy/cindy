@@ -43,7 +43,9 @@ if (!component) throw new Error('SideChatsSheet production component is missing'
 const sheet = { props: null as any };
 const native = ({ children }: any) => <div>{children}</div>;
 const translate = (key: string) => key;
+const useRunningSideChatIds = vi.fn((_device: string, _parent: string, _ids: Set<string>): string[] => []);
 const bindings = {
+  useRunningSideChatIds,
   sideChatsCache, useLayoutEffect: React.useLayoutEffect,
   React, useCallback: React.useCallback, useEffect: React.useEffect, useMemo: React.useMemo,
   useRef: React.useRef, useState: React.useState, useTranslation: () => ({ t: translate }),
@@ -175,6 +177,24 @@ describe('side chat picker', () => {
       button => button.getAttribute('data-testid')!.slice('session.sideChat.open.'.length));
     return { host, maker, readPending, render, entries, close: () => act(() => root.unmount()) };
   }
+
+  it('marks running side chats and keeps archived rows out of the running count', async () => {
+    const ui = mountCachedPicker();
+    const archived = { ...child, id: 'old', status: 'archived' };
+    ui.maker.listSideChats.mockResolvedValue([child, archived]);
+    ui.maker.getSession.mockImplementation(async id => id === 'old' ? archived : child);
+    useRunningSideChatIds.mockImplementation((_device, _parent, ids) => [...ids]);
+    try {
+      await ui.render(true, true);
+      expect(ui.host.querySelector('[data-testid="session.sideChat.open.child"]')?.textContent)
+        .toBe('session.sideChat.item · devices.list.a11y.running');
+      expect(ui.host.querySelector('[data-testid="session.sideChat.open.old"]')?.textContent)
+        .toBe('session.sideChat.item · session.menu.chipArchived');
+      useRunningSideChatIds.mockReturnValue([]);
+      await ui.render(true, true);
+      expect(ui.host.textContent).not.toContain('devices.list.a11y.running');
+    } finally { useRunningSideChatIds.mockReturnValue([]); ui.close(); }
+  });
 
   it('keeps the last host rows when reopened offline until a successful empty refresh', async () => {
     const ui = mountCachedPicker();
@@ -841,7 +861,7 @@ describe('side chat summary count', () => {
     summaryStore.rows = [];
     const host = document.createElement('div'), root = createRoot(host);
     const Probe = (props: { sessionId: string; enabled: boolean; remoteAvailable: boolean; refreshKey: string }) =>
-      <output>{useSideChatCount({ ...props, deviceId: 'device', maker, owner: getMobileAuthOwner(), readPendingIds, subscribePending })}</output>;
+      <output>{useSideChatCount({ ...props, deviceId: 'device', maker, owner: getMobileAuthOwner(), readPendingIds, subscribePending }).count}</output>;
     return {
       count: () => Number(host.textContent),
       render: async ({ sessionId = 'main', enabled = true, remoteAvailable = true, focused = true, refreshKey = '' } = {}) => act(async () => {

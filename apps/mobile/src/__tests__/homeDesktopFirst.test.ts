@@ -732,7 +732,7 @@ describe('mobile home desktop-first surface', () => {
     const titleClusterStart = sessionRowSource.indexOf('<View style={[styles.sessionTitleCluster, groupChevronVisible && styles.sessionTitleClusterGroupHit]}>');
     expect(titleClusterStart).toBeGreaterThan(-1);
     const titleCluster = sessionRowSource.slice(titleClusterStart, sessionRowSource.indexOf('{sourceLabel ? (', titleClusterStart));
-    expect(titleCluster).toMatch(/\{item\.title\}\s*<\/Text>\s*<TaskTagDots tags=\{item\.session\.tags\} surfaceColor=\{colors\.surface\} \/>\s*<\/View>/);
+    expect(titleCluster).toMatch(/\{item\.title\}\s*<\/Text>\s*\{runningSideChats > 0 \? \(\s*<MessagesSquare accessible=\{false\} size=\{iconSize\.md\} color=\{colors\.statusAccent\}[^>]+\/>\s*\) : null\}\s*<TaskTagDots tags=\{item\.session\.tags\} surfaceColor=\{colors\.surface\} \/>\s*<\/View>/);
     const groupChevron = titleCluster.slice(titleCluster.indexOf('</View>'));
     expect(groupChevron).toContain('testID={`${testID}.automationGroupChevron`}');
     expect(groupChevron).toContain('style={styles.sessionGroupChevronCell}');
