@@ -48,7 +48,7 @@ function fakePeer() {
   const stored = new Map<string, Buffer>();
   const state = {
     refusal: undefined as { action: 'caps' | 'preflight' | 'receive' | 'receipt' | 'cancel-receive'; error: object; stage?: 'receiving' | 'active' | 'unavailable' } | undefined,
-    calls: [] as string[], uploads: 0, revoked: false, loseReceive: false, dropReceive: false, failAfterFinish: 0, providers: [providerId], plan: {}, projects: [] as string[],
+    calls: [] as string[], uploads: 0, revoked: false, loseReceive: false, dropReceive: false, failAfterFinish: 0, providers: [providerId], plan: {}, projects: [] as string[], taskMove: true as unknown, peerMove: 1 as unknown,
     onUpload: undefined as ((signal: AbortSignal, size: number, progress: (bytes: number) => void) => void | Promise<void>) | undefined,
     onInvoke: undefined as ((action: TaskMigrationRequest['action']) => void | Promise<void>) | undefined,
     onReceive: undefined as (() => Promise<void>) | undefined, received: undefined as Receive | undefined,
@@ -78,7 +78,9 @@ function fakePeer() {
       if (refusal?.action === request.action && refusal.stage !== 'active') return { ok: false as const, error: refusal.error };
       if (request.action === 'caps') {
         if (state.capsError) throw state.capsError;
-        return ok({ copyEstimate: true, agents: ['acp'], acpProviders: state.providers, projects: state.projects, taskMove: true });
+        return ok({ copyEstimate: true, agents: ['acp'], acpProviders: state.providers, projects: state.projects,
+          ...(state.taskMove !== undefined && { taskMove: state.taskMove }),
+          ...(state.peerMove !== undefined && { peerMove: state.peerMove }) });
       }
       if (request.action === 'preflight') return ok(state.plan);
       if (request.action === 'receive') {
@@ -238,6 +240,7 @@ test('Host copies a plain ACP task into a real peer Host over Device Link and se
   assert.deepEqual((await call(null, { action: 'estimate', sessionId: 'task' })).estimate, { fileCount: 1, bytes: 7 });
   const caps = await call('peer', { action: 'caps' });
   assert.equal(caps.deviceId, 'peer');
+  assert.equal(caps.taskMove, true);
   assert.deepEqual(caps.acpProviders, [f.providerId]);
   const result = await call(null, f.start);
   const id = result.targetSessionId as string;
@@ -1172,8 +1175,23 @@ test('Host refuses moves to peers that do not negotiate them and moves outside t
   const f = await copyFixture(t);
   const call = f.open();
   const caps = await call(null, { action: 'caps' });
-  assert.equal('taskMove' in caps, false);
+  assert.equal(caps.taskMove, true);
+  assert.equal((await call('peer', { action: 'caps' })).taskMove, true);
+  assert.equal('peerMove' in await call('peer', { action: 'caps' }), false);
+  f.remote.peerMove = undefined;
   assert.equal('taskMove' in await call('peer', { action: 'caps' }), false);
+  for (const invalidPeerMove of [false, true, '1', 2]) {
+    f.remote.peerMove = invalidPeerMove;
+    assert.equal('taskMove' in await call('peer', { action: 'caps' }), false);
+  }
+  f.remote.peerMove = 1;
+  f.remote.taskMove = undefined;
+  assert.equal('taskMove' in await call('peer', { action: 'caps' }), false);
+  for (const nonTrue of [false, 1, 'true']) {
+    f.remote.taskMove = nonTrue;
+    assert.equal('taskMove' in await call('peer', { action: 'caps' }), false);
+  }
+  f.remote.taskMove = true;
   const move = (extra: object = {}, autoContinue = true) => ({ ...f.start, move: { autoContinue }, ...extra });
   const refused = async (request: object, pattern = /MIGRATION_UNSUPPORTED/) => assert.rejects(f.open()(null, request), pattern);
   for (const plan of [{}, { peerCopy: 1 }, { peerCopy: 1, peerMove: 1 }, { peerMove: 1, peerArrival: 1 }, { peerCopy: '1', peerMove: 1, peerArrival: 1 }]) {
@@ -1215,6 +1233,12 @@ test('Host refuses moves to peers that do not negotiate them and moves outside t
   f.busy.delete('task');
   assert.deepEqual([f.remote.uploads, f.remote.calls.includes('preflight'), f.record()], [0, false, null]);
   assert.deepEqual((await f.open()(null, { action: 'move-info', sessionId: 'task' })).moveInfo, { running: false, bindings: [] });
+});
+
+test('Host omits taskMove from local caps while task link is unavailable', async t => {
+  const unready = await sourceHost(t, await taskCopyHost(t, {}, { taskLink: () => null }));
+  const caps = await unready.open()(null, { action: 'caps' });
+  assert.deepEqual(caps, { supported: true, deviceId: 'self', copyEstimate: true });
 });
 
 async function interruptedMove(t: TestContext) {

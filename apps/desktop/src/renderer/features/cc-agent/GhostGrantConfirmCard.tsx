@@ -101,7 +101,7 @@ export function GhostGrantConfirmCard({
       disabled={actionsDisabled}
       aria-busy={pending.submitting}
       className={cn(
-        'w-full max-w-[914px] rounded-xl border p-4',
+        'w-full min-w-0 max-w-[914px] rounded-xl border p-4',
         'border-[var(--chat-input-border)] bg-[var(--chat-input-bg)]',
       )}
     >
@@ -172,7 +172,7 @@ export function GhostGrantConfirmCard({
         </label>
       ) : null}
 
-      <div className="mt-4 flex items-center justify-end gap-2">
+      <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
         <Button
           variant="secondary"
           size="md"

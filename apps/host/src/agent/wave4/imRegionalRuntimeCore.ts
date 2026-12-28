@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { readImRuntimePorts } from '../../../../desktop/src/main/im/shared/runtimePorts.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
@@ -181,7 +182,7 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
       }
       if (channel.startsWith('wechatBot:') || channel.startsWith('wecomGroupNotification:')) {
         const wechatRuntime = wx;
-        return wechatRuntime ? args => wechatRuntime.invoke(request, channel as Parameters<typeof wechatRuntime.invoke>[1], args) : null;
+        return wechatRuntime ? args => wechatRuntime.invoke(request, channel as Parameters<typeof wechatRuntime.invoke>[1], args, randomUUID()) : null;
       }
       return null;
     };
@@ -246,7 +247,12 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
       whenReady,
       check, term, start, preserveReply() { heldReceipt = true; },
       handles() { if (!active) deny(); term.assertCurrent(); return { controllers: controllers!, wx: wx! }; },
-      promoteActive() { handoff?.markActive(dispatchRegional, whenReady); },
+      promoteActive() {
+        handoff?.markActive(dispatchRegional, whenReady, async markdown => {
+          term.assertCurrent();
+          await wx!.notifications.publishMarkdown(markdown);
+        });
+      },
       async stop() {
         let resolveDrained!: () => void;
         let rejectDrained!: (error: unknown) => void;
@@ -433,11 +439,19 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
         host.retireCleanly(prior);
       } else {
         try {
-          ports.admission()?.assertCurrent();
           host.retireCleanly(prior);
         } catch {
           host.releaseRetired();
         }
+      }
+    } else if (previous?.phase === 'take') {
+      const prior = previous;
+      previous = undefined;
+      previousConnectionLost = false;
+      try {
+        if (!host.retireCleanly(prior)) host.releaseRetired();
+      } catch {
+        host.releaseRetired();
       }
     } else {
       host.releaseRetired();

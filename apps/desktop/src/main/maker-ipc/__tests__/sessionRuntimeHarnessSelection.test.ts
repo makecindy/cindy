@@ -15,6 +15,7 @@ import {
 } from '../sessionRuntimeHarnessSelection';
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter';
 import {
+  acceptSessionRuntimeMutation,
   clearAllSessionRuntimeControlStates,
   getSessionRuntimeControlSnapshot,
   type SessionRuntimeProfile,
@@ -1155,6 +1156,80 @@ describe('runtime harness selection', () => {
       ]) {
         expect(projectAcpRuntimeProfiles({ model: 'grok-4', providerId: malformed }).effective.providerId).toBeNull();
       }
+    } finally {
+      rowSpy.mockRestore();
+      clearAllSessionRuntimeControlStates();
+    }
+  });
+
+  it('projects user-staged switches ahead of deferred control updates when reading ACP runtime profiles', async () => {
+    clearAllSessionRuntimeControlStates();
+    const sessionRow = {
+      id: 'acp-user-staged-s1',
+      source: 'desktop',
+      agentKind: 'acp',
+      agentDeviceId: null,
+      model: 'acp-model-1',
+      providerId: 'acp-plugin:sample:engine',
+      effort: 'low',
+      permissionMode: 'ask',
+      status: 'active',
+      remoteHostId: null,
+      orcaRole: null,
+      sdkSessionId: 'native-acp-user-staged-1',
+    };
+    const rowSpy = vi.spyOn(sessionDispatchSnapshot, 'getSessionRowSnapshotStrict')
+      .mockImplementation(async (id) => (id === 'acp-user-staged-s1' ? sessionRow as never : null));
+    const userIntent = {
+      targetAgentKind: 'claude-code' as const,
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+      targetAgentDeviceId: null,
+    };
+
+    try {
+      const stagedOnly = await readAcpSessionRuntimeProfiles('acp-user-staged-s1', () => undefined, userIntent);
+      expect(stagedOnly?.pendingMutation).toEqual({
+        generation: 0,
+        source: 'user',
+        profile: {
+          agentKind: 'claude-code',
+          agentDeviceId: null,
+          model: 'claude-sonnet-4-6',
+          providerId: 'anthropic',
+          effort: 'high',
+          fastMode: false,
+        },
+      });
+
+      const generation = acceptSessionRuntimeMutation({
+        sessionId: 'acp-user-staged-s1',
+        source: 'agent',
+        deferred: true,
+        profile: {
+          agentKind: 'acp',
+          agentDeviceId: null,
+          providerId: 'acp-plugin:sample:engine',
+          model: 'acp-model-2',
+          effort: 'medium',
+          fastMode: false,
+        },
+      });
+      const stagedOverDeferred = await readAcpSessionRuntimeProfiles('acp-user-staged-s1', () => undefined, userIntent);
+      expect(stagedOverDeferred?.pendingMutation).toEqual({
+        generation,
+        source: 'user',
+        profile: {
+          agentKind: 'claude-code',
+          agentDeviceId: null,
+          model: 'claude-sonnet-4-6',
+          providerId: 'anthropic',
+          effort: 'high',
+          fastMode: false,
+        },
+      });
     } finally {
       rowSpy.mockRestore();
       clearAllSessionRuntimeControlStates();

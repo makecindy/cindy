@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { findHostIpcEntry, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcProxy } from '../host-ipc-proxy';
+import { GHOST_PIPE_CALL_MAX_TOTAL_MS } from '../../shared/ghost';
 import { HOST_CONFIRM_TIMEOUT_MS } from '../maker-ipc/hostConfirmTiming';
 
 const transport = vi.hoisted(() => vi.fn());
@@ -240,6 +241,33 @@ it('keeps injected deps.fetch in charge for long-timeout channels', async () => 
     ).resolves.toBeUndefined();
     expect(transport).not.toHaveBeenCalled();
     expect(injectedFetch).toHaveBeenCalled();
+  } finally {
+    document.abort();
+  }
+});
+
+it('keeps a plugin action connected for as long as the plugin may run', async () => {
+  vi.useFakeTimers();
+  const entry = findHostIpcEntry('plugin-ui:actions')!;
+  const owner = { dataOwnerId: 'account', ownerGeneration: 1, canEnterApp: true };
+  const document = new AbortController();
+  const stream = { id: 'connection', owner, instance: 'host', signal: document.signal };
+  vi.stubGlobal('fetch', async (url: string) => url.endsWith('ipc-manifest')
+    ? Response.json({ protocol: 1, instanceId: 'host', entries: [{ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) }] })
+    : Response.json({ ok: true, result: 'ticket' }));
+  transport.mockImplementation((_url: string, { signal }: { signal: AbortSignal }) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    setTimeout(() => resolve({ statusCode: 200, body: Response.json({ ok: true, result: 'done' }) }), GHOST_PIPE_CALL_MAX_TOTAL_MS);
+  }));
+  const proxy = createHostIpcProxy({ baseUrl: 'http://127.0.0.1', token: 'fixture', instanceId: 'host',
+    modelConnection: () => stream, readOwner: () => owner, applyAuthState: vi.fn() });
+  try {
+    const pending = proxy.invoke(entry, [{ action: 'plugin-action', sessionId: null, input: {}, sideWindow: false,
+      environment: { region: 'global', window: { visible: true, focused: true } } }], { id: 'window', signal: document.signal }).catch(error => error);
+    await vi.advanceTimersByTimeAsync(GHOST_PIPE_CALL_MAX_TOTAL_MS);
+    await expect(pending).resolves.toBe('done');
+    expect(entry.timeoutMs).toBeGreaterThan(GHOST_PIPE_CALL_MAX_TOTAL_MS);
+    expect(transport.mock.calls[0]![1]).toMatchObject({ headersTimeout: entry.timeoutMs, bodyTimeout: entry.timeoutMs });
   } finally {
     document.abort();
   }

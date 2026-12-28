@@ -65,8 +65,11 @@ export function VideoPreviewControls({
     return () => { progress.remove(); player.timeUpdateEventInterval = 0; };
   }, [player, shown]);
   useEffect(() => {
-    if (!isPlaying || screenReader || menuOpen) setShown(true);
-  }, [isPlaying, screenReader, menuOpen]);
+    if (!isPlaying || screenReader) setShown(true);
+  }, [isPlaying, screenReader]);
+  useEffect(() => {
+    if (menuOpen) setShown(true);
+  }, [menuOpen]);
   useEffect(() => {
     if (screenReader || !shown || !isPlaying || drag !== null || menuOpen) return;
     const timer = setTimeout(() => setShown(false), 3200);

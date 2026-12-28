@@ -441,6 +441,8 @@ async function createAccountSwitchDaemonHarness(
     configureUserDataDir,
     readGhostSkillProjectionBoundaryState,
     server: { freezeOwnerRequests: () => {}, pauseOwnerRequests: async () => {}, resumeOwnerRequests: () => {} },
+    cloudGuestCommands: { stop: () => {} },
+    startCloudGuestCommands: () => {},
     endAuthRefreshes: () => {},
     beginHostOwnerHandoff: async () => beginAppSessionBoundary(),
     runOwnerBoundary,
