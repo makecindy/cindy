@@ -799,9 +799,16 @@ export function ScheduleFormDialog({
     t,
   ]);
 
+  const hookTestRun = useRef<symbol | null>(null);
+  useLayoutEffect(() => () => {
+    hookTestRun.current = null;
+  }, [open, initialId, initial, initialValues, isProjectAutomationMode, projectWorkingDir, initialWorkingDir]);
+
   const runHookTest = useCallback(async () => {
     const command = form.preRunHookCommand.trim();
-    if (!command || hookTesting) return;
+    if (!command || hookTesting || hookTestRun.current) return;
+    const run = Symbol();
+    hookTestRun.current = run;
     setHookTesting(true);
     setHookTestResult(null);
     try {
@@ -812,11 +819,14 @@ export function ScheduleFormDialog({
         targetSessionId: hasRealBinding(form) ? form.targetSessionId.trim() : undefined,
         scheduleName: form.name.trim() || undefined,
       });
-      setHookTestResult(result);
+      if (hookTestRun.current === run) setHookTestResult(result);
     } catch (err) {
-      showHookErrorToast(err, t);
+      if (hookTestRun.current === run) showHookErrorToast(err, t);
     } finally {
-      setHookTesting(false);
+      if (hookTestRun.current === run) {
+        hookTestRun.current = null;
+        setHookTesting(false);
+      }
     }
   }, [form.preRunHookCommand, form.preRunHookTimeoutSec, form.workingDir, form.targetSessionId, form.name, hookTesting, t]);
 
@@ -1339,6 +1349,9 @@ export function ScheduleFormDialog({
                     setSelectedTemplate(null);
                     setParamValues({});
                     setPromptDirty(false);
+                    hookTestRun.current = null;
+                    setHookTesting(false);
+                    setHookTestResult(null);
                     reset(null);
                   }
                   setMode(next);

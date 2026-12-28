@@ -14,6 +14,7 @@ import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
+  resolveHostRoutedPluginProviderModel,
   supportsPluginEngineHostModel,
   type PluginEngineEffort,
 } from '../../shared/pluginEngines';
@@ -173,6 +174,10 @@ export function resolvePluginEngineFavorite(
         (id) => isHostModelXaiSubscription(id, provider?.id === id ? provider : undefined),
       )) continue;
       if (!provider || !hostProviderModelIds(provider).has(candidate.modelId)) continue;
+      if (hostProviderId.startsWith('byok-') && engine.boundByokModels === undefined) {
+        const resolvedHostModel = resolveHostRoutedPluginProviderModel(engine, provider, candidate.modelId);
+        if (!resolvedHostModel || resolvedHostModel.model?.upstreamAccess?.state === 'requires_application') continue;
+      }
       const byokEffort = engine.boundByokModels !== undefined
         ? boundByokPluginEffort(engine, provider, candidate.modelId, item.effort)
         : null;

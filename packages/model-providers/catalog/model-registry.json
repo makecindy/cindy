@@ -22553,6 +22553,27 @@
       ]
     },
     {
+      "id": "tencent/hy4.1-flash",
+      "aliases": [],
+      "defaults": {
+        "name": "Hy4.1 Flash",
+        "contextWindow": 1048576,
+        "supportsImageInput": true,
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "officialDocs": "https://github.com/Tencent-Hunyuan/Hy4.1-flash",
+        "supportsToolCalls": true,
+        "mode": "chat"
+      }
+    },
+    {
       "id": "moonshotai/kimi-k3.2-flash",
       "aliases": [
         "kimi-k3.2-flash",

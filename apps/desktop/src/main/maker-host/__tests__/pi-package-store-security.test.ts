@@ -765,6 +765,69 @@ describe('Pi package executable-code boundary', () => {
     }
   });
 
+  it('retries a failed command inspection for the paired forced skill read', async () => {
+    const pkg = await createSkillOnlyPackage('npm:paired-retry');
+    const store = await import('../pi-package-store.js');
+    runtime.listOutcomes.push({ stderr: 'list unavailable', exitCode: 1 });
+    const options = { forceReload: true, paletteRefreshId: 'retry' };
+    await store.listManagedPiPromptCommands(options);
+    await expect(store.resolveManagedPiPackageResources(options)).resolves.toMatchObject({
+      packageRoots: [await fs.realpath(pkg.root)],
+    });
+    expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(2);
+  });
+
+  it('shares one fresh inspection per forced palette pair in either order', async () => {
+    await createSkillOnlyPackage('npm:paired-refresh');
+    const store = await import('../pi-package-store.js');
+    const listSpawns = () => runtime.spawns.filter(({ args }) => args.includes('list')).length;
+    await store.resolveManagedPiPackageResources({ palettePreview: true });
+    const first = { forceReload: true, paletteRefreshId: 'first' };
+    await Promise.all([
+      store.listManagedPiPromptCommands(first),
+      store.resolveManagedPiPackageResources(first),
+    ]);
+    expect(listSpawns()).toBe(2);
+    const second = { forceReload: true, paletteRefreshId: 'second' };
+    await store.resolveManagedPiPackageResources(second);
+    await store.listManagedPiPromptCommands(second);
+    expect(listSpawns()).toBe(3);
+  });
+
+  it('re-inspects for a forced resource resolution inside the palette window', async () => {
+    const first = await createSkillOnlyPackage('npm:forced-resolution-first');
+    const second = await createSkillOnlyPackage('npm:forced-resolution-second');
+    const store = await import('../pi-package-store.js');
+    const firstRoot = await fs.realpath(first.root);
+    const secondRoot = await fs.realpath(second.root);
+    runtime.listOutcomes.push(
+      { stdout: `User packages:\n  ${first.source}\n    ${firstRoot}\n`, exitCode: 0 },
+      {
+        stdout: `User packages:\n  ${first.source}\n    ${firstRoot}\n  ${second.source}\n    ${secondRoot}\n`,
+        exitCode: 0,
+      },
+    );
+    const listSpawns = () => runtime.spawns.filter(({ args }) => args.includes('list')).length;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      await expect(store.resolveManagedPiPackageResources({ palettePreview: true })).resolves.toMatchObject({
+        packageRoots: [firstRoot],
+      });
+      expect(listSpawns()).toBe(1);
+      clock.mockReturnValue(now + 5_000);
+      await expect(store.resolveManagedPiPackageResources({
+        palettePreview: false,
+        forceReload: true,
+      })).resolves.toMatchObject({
+        packageRoots: [firstRoot, secondRoot],
+      });
+      expect(listSpawns()).toBe(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('keeps the palette reuse window out of session startup metadata', async () => {
     const { root } = await createSkillOnlyPackage('npm:palette-warm-startup-metadata');
     const store = await import('../pi-package-store.js');

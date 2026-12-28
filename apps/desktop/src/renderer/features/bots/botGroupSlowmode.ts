@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { TFunction } from 'i18next';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   BOT_GROUP_SLOWMODE_PRESET_SECONDS,
   computeBotGroupSlowmodeCooldownMs,
@@ -18,7 +19,8 @@ const listeners = new Set<() => void>();
 let snapshotVersion = 0;
 
 function keyOf(groupId: string, scope: BotGroupSlowmodeScope): string {
-  return `${groupId}:${scope}`;
+  const { dataOwnerId, generation } = getDataOwnerGeneration();
+  return JSON.stringify([dataOwnerId ?? generation, groupId, scope]);
 }
 
 function notify(): void {
@@ -93,11 +95,11 @@ export function useBotGroupSlowmodeCooldown(input: {
   selfLastSentAt?: number | null;
 }): { remainingMs: number; remainingSeconds: number; active: boolean } {
   const version = useSyncExternalStore(subscribe, getVersion);
+  const key = useSyncExternalStore(subscribeDataOwnerGeneration, () => keyOf(input.groupId, input.scope));
   const interval = normalizeBotGroupSlowmodeSeconds(input.intervalSeconds);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
-    const key = keyOf(input.groupId, input.scope);
     const current = buckets.get(key);
     if (!current) return;
     if (interval <= 0) {
@@ -114,9 +116,9 @@ export function useBotGroupSlowmodeCooldown(input: {
     } else if (current.knownIntervalSeconds !== interval) {
       buckets.set(key, { ...current, knownIntervalSeconds: interval });
     }
-  }, [input.groupId, input.scope, interval]);
+  }, [key, interval]);
 
-  const bucket = buckets.get(keyOf(input.groupId, input.scope));
+  const bucket = buckets.get(key);
   const lastSentAt = Math.max(
     bucket?.lastSentAt ?? 0,
     typeof input.selfLastSentAt === 'number' && Number.isFinite(input.selfLastSentAt) ? input.selfLastSentAt : 0,

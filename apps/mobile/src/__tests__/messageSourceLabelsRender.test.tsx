@@ -2864,6 +2864,81 @@ it('preserves a collapsed scheduled automation request body in mobile conversati
   }
 });
 
+it('keeps a folded plugin directive out of mobile conversation share image export', () => {
+  const text = '$art cat';
+  const history = expandGhostCommand(text, [
+    { manifest: { id: 'art', name: 'Art', command: 'art' }, enabled: true },
+  ]);
+  const rawMessages: RemoteMessage[] = [msg('artifact-share-1', history, null)];
+  const items = buildMobileMessageRenderItems(rawMessages, { isSessionStreaming: false });
+  const shareColors: ConversationShareWebViewColors = {
+    background: palettes.light.surface,
+    border: palettes.light.border,
+    codeSurface: palettes.light.chatCodeSurface,
+    dark: false,
+    inlineCode: palettes.light.chatInlineCodeText,
+    surfaceChip: palettes.light.surfaceChip,
+    surfaceElevated: palettes.light.surfaceElevated,
+    syntax: {
+      comment: palettes.light.syntaxComment,
+      function: palettes.light.syntaxFunction,
+      keyword: palettes.light.syntaxKeyword,
+      number: palettes.light.syntaxNumber,
+      property: palettes.light.syntaxProperty,
+      string: palettes.light.syntaxString,
+    },
+    textPrimary: palettes.light.textPrimary,
+    textSecondary: palettes.light.textSecondary,
+    textTertiary: palettes.light.textTertiary,
+  };
+  shareSelectionStore.enter('s');
+  const mounted = mount(rawMessages, { shareSelectionActive: true });
+  try {
+    expect(mounted.host.textContent).toContain(text);
+    expect(mounted.host.textContent).not.toContain('ghost_call');
+
+    const checkbox = mounted.host.querySelector<HTMLElement>('[data-testid="session.shareImage.checkbox.artifact-share-1"]');
+    expect(checkbox).not.toBeNull();
+    act(() => checkbox!.click());
+
+    const shareMessages = collectConversationShareMessages(items, () => false);
+    expect(shareMessages).toHaveLength(1);
+    const allShareableIds = shareMessages.map((message) => message.clientId);
+    const selectedMessages = shareSelectionStore
+      .getSelectedIdsInOrder(allShareableIds)
+      .map((clientId) => shareMessages.find((message) => message.clientId === clientId))
+      .filter((message): message is NonNullable<typeof message> => message !== undefined);
+
+    expect(selectedMessages).toHaveLength(1);
+    expect(selectedMessages[0]?.body).toBe(text);
+    expect(JSON.stringify(selectedMessages)).not.toContain('ghost_call');
+
+    const html = buildConversationShareHtml({
+      allShareableIds,
+      colors: shareColors,
+      contentWidth: 390,
+      selectedMessages,
+    });
+    expect(html).toContain(text);
+    expect(html).not.toContain('ghost_call');
+
+    const svgLayout = buildConversationShareSvgLayout({
+      allShareableIds,
+      colors: shareColors,
+      messages: selectedMessages,
+      width: 390,
+    });
+    const svgText = svgLayout.bubbles
+      .flatMap((bubble) => bubble.textBlocks.flatMap((block) => block.lines))
+      .join('');
+    expect(svgText).toContain(text);
+    expect(svgText).not.toContain('ghost_call');
+  } finally {
+    mounted.unmount();
+    shareSelectionStore.exit();
+  }
+});
+
 it('renders companion started tasks in the reply footer and standalone card with live status', () => {
   const onOpenOriginSession = vi.fn();
   const onOpenSessionLink = vi.fn();

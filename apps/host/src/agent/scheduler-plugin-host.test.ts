@@ -258,6 +258,6 @@ test('Host keeps plugin primary-computer tasks closed while the remote daemon ow
   const { engine } = await (await setupHost(t)).start(account);
   await assert.rejects(
     engine.create(scheduleInput({ primaryHostKey: KEY }) as Parameters<typeof engine.create>[0]),
-    /plugin-owned tasks/,
+    /SCHEDULE_UNSUPPORTED:plugin-account/,
   );
 });

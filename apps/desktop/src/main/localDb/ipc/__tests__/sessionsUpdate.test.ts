@@ -2,7 +2,7 @@ import { closeIdleDesktopSessionForMove } from '../sessionWorkingDirMove.desktop
 import { notifyGhostSessionEvent } from '../../../cindy-brain/index.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { createSessionAutoTitleCore } from '../../../maker-ipc/sessionAutoTitleCore.js';
-import { maybeGenerateSessionTaskSummary, setPinnedSectionCardMode } from '../../../sessionTaskSummary.js';
+import { maybeGenerateSessionTaskSummary, requestSessionRecap, setPinnedSectionCardMode } from '../../../sessionTaskSummary.js';
 import { configureUserDataDir } from '../../../userDataPath.js';
 import { configureOwnerContext } from '../../../ownerContext.js';
 import { _setStoreForTests, set as setWorktree } from '../../../worktree/worktreeStore.js';
@@ -231,6 +231,7 @@ import {
   createSessionRuntimeProjector,
   createUpdateScheduledPreference,
 } from '../../../maker-ipc/sessionRuntimeProjection.js';
+import type { ScheduledModelBaseline } from '../../../../shared/scheduledModelBaseline.js';
 import { projectModelGroupSessionListBinding } from '../../../model-groups/sessionBindings.js';
 import { readAgentSwitchSessionRow } from '../../../maker-ipc/agentSwitchDepsCore.js';
 import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState } from '../../../maker-ipc/sessionRuntimeControl.js';
@@ -287,7 +288,7 @@ import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../archiveBusyGuard.js';
 import * as sessionQueries from '../../sessionQueries';
 import { getDbClient } from '../../client/current';
 import { sessionToCamel, setSessionRuntimeProjector } from '../../mapper';
-import { readSessionInboxFacts } from '../../sessionInboxFacts';
+import { readSessionInboxFacts, readSessionInboxFactsBatch } from '../../sessionInboxFacts';
 import { keepInboxCountedTasks, projectHostTaskActivity } from '../../../device-link/taskActivity';
 import type { AgentIslandSessionSnapshot } from '../../../../shared/agentIsland';
 
@@ -443,10 +444,10 @@ async function invokeUpdate(id: string, patch: Record<string, unknown>): Promise
   return handler({}, id, patch);
 }
 
-async function invokePatchMeta(id: string, patch: Record<string, unknown>): Promise<unknown> {
+async function invokePatchMeta(id: string, patch: Record<string, unknown>, ...options: unknown[]): Promise<unknown> {
   const handler = h.handlers.get('local-db:sessions:patch-meta');
   if (!handler) throw new Error('patch-meta handler not registered');
-  return handler({}, id, patch);
+  return handler({}, id, patch, ...options);
 }
 
 async function invokeCreate(body: Record<string, unknown>): Promise<unknown> {
@@ -1122,6 +1123,41 @@ describe('local-db:sessions:update handler wiring', () => {
       h.sqlite!.prepare("UPDATE sessions SET title = 'New Maker' WHERE id = 'codex-local'").run();
       vi.mocked(notifyGhostSessionEvent).mockClear();
       h.tapWindowBroadcast.mockClear();
+    });
+
+    const remoteRename = (title: string, ...options: unknown[]) => runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'peer', channel: 'local-db:sessions:patch-meta' },
+      () => invokePatchMeta('codex-local', { title }, ...options),
+    );
+
+    it('withholds remote automatic titles before the first message is stored', async () => {
+      const placeholder = opening.slice(0, 40).trimEnd();
+      await remoteRename(placeholder, { titleRepeatsInput: true });
+      await remoteRename('Reply: Celadon lighthouse', { titleRepeatsInput: true });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe('Reply: Celadon lighthouse');
+      expect(windowTitles()).toEqual([placeholder, 'Reply: Celadon lighthouse']);
+      expect(pluginTitles()).toEqual([]);
+    });
+
+    it('recognizes a legacy remote automatic title from the stored opening message', async () => {
+      h.sqlite!.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('opening', 'opening', 'codex-local', 'user', ?, 1000)").run(opening);
+      const placeholder = opening.slice(0, 40).trimEnd();
+      await remoteRename(placeholder);
+      await remoteRename('Reply: Celadon lighthouse');
+      await remoteRename('Release notes');
+      await remoteRename('Celadon lighthouse');
+      await vi.dynamicImportSettled();
+      expect(windowTitles()).toEqual([placeholder, 'Reply: Celadon lighthouse', 'Release notes', 'Celadon lighthouse']);
+      expect(pluginTitles()).toEqual(['Release notes', 'Celadon lighthouse']);
+    });
+
+    it('reports a remote manual rename even when it repeats the stored opening message', async () => {
+      h.sqlite!.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('opening', 'opening', 'codex-local', 'user', ?, 1000)").run(opening);
+      await remoteRename('Celadon lighthouse', { titleRepeatsInput: false });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe('Celadon lighthouse');
+      expect(pluginTitles()).toEqual(['Celadon lighthouse']);
     });
 
     it.each([
@@ -2160,9 +2196,23 @@ describe('local-db:sessions:update handler wiring', () => {
     expect(persisted.archivedAt).toBeNull();
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'codex-local',
-      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null },
+      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null, lastTurnInboxPolicy: null },
     });
     expect(h.compactSessionToolResultsBestEffort).not.toHaveBeenCalled();
+  });
+
+  it('announces the cleared silent turn policy when unarchiving locally', async () => {
+    h.sqlite!.prepare("UPDATE sessions SET status = 'archived', archived_at = 1700000000000, last_turn_inbox_policy = 'silent' WHERE id = ?").run('codex-local');
+
+    await invokeUpdate('codex-local', { status: 'active' });
+    await vi.dynamicImportSettled();
+
+    expect(h.sqlite!.prepare('SELECT status, last_turn_inbox_policy AS policy FROM sessions WHERE id = ?').get('codex-local'))
+      .toEqual({ status: 'active', policy: null });
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'codex-local',
+      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null, lastTurnInboxPolicy: null },
+    });
   });
 
   it('broadcasts local archive status patches with the unpin merge (#3175)', async () => {
@@ -3087,6 +3137,25 @@ describe('local-db:sessions:set-pinned-card-summaries', () => {
   });
 });
 
+describe('maker:session-recap', () => {
+  const invoke = async (body: unknown) => h.handlers.get('maker:session-recap')!({}, body);
+
+  it('checks the sender and passes a valid request on', async () => {
+    vi.mocked(requestSessionRecap).mockResolvedValueOnce({ recap: { revision: 'm1', text: 'Done.' } });
+    await expect(invoke({ sessionId: 's', mode: 'generate' })).resolves.toEqual({ recap: { revision: 'm1', text: 'Done.' } });
+    expect(assertTrustedAppRendererEvent).toHaveBeenCalledTimes(1);
+    expect(requestSessionRecap).toHaveBeenCalledWith({ sessionId: 's', mode: 'generate' });
+  });
+
+  it('rejects malformed requests and untrusted senders', async () => {
+    vi.mocked(requestSessionRecap).mockClear();
+    await expect(invoke({ sessionId: 's', mode: 'dismiss' })).rejects.toThrow(/INVALID_PARAMS/);
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('UNTRUSTED_RENDERER'); });
+    await expect(invoke({ sessionId: 's', mode: 'cached' })).rejects.toThrow('UNTRUSTED_RENDERER');
+    expect(requestSessionRecap).not.toHaveBeenCalled();
+  });
+});
+
 it.each([
   { source: 'codex', alias: false },
   { source: 'cursor', alias: false },
@@ -3791,6 +3860,23 @@ it('reads the next automatic run of a task unless its last turn explicitly notif
   expect(await readSessionInboxFacts('codex-local')).not.toHaveProperty('autoRuns');
 });
 
+it('reads several tasks together with the same facts as one by one', async () => {
+  h.sqlite!.exec('CREATE TABLE schedules (id TEXT, status TEXT, manual INTEGER, target_session_id TEXT, next_fire_at INTEGER)');
+  h.sqlite!.exec('CREATE TABLE schedule_runs (id TEXT, schedule_id TEXT, session_id TEXT, fired_at INTEGER, status TEXT, read_at INTEGER, pre_run_hook_result TEXT, error_msg TEXT, result_text TEXT, cost_attribution TEXT)');
+  h.sqlite!.exec("INSERT INTO schedules VALUES ('a', 'active', 0, 'codex-local', 5000), ('b', 'active', 0, 'pi-local', 6000)");
+  h.sqlite!.exec("UPDATE sessions SET last_turn_inbox_policy = 'notify' WHERE id = 'pi-local'");
+  h.sqlite!.exec("UPDATE sessions SET snoozed_until = 9000000000000000 WHERE id = 'cc-local'");
+  const ids = ['codex-local', 'cc-local', 'pi-local'];
+  const absent = Array.from({ length: 400 }, (_, index) => `absent-${index}`);
+  const together = await readSessionInboxFactsBatch([...absent, ...ids]);
+  expect([...together.keys()].sort()).toEqual([...ids].sort());
+  for (const id of ids) expect(together.get(id)).toEqual(await readSessionInboxFacts(id));
+  expect(together.get('codex-local')?.autoRuns).toEqual([{ nextFireAt: 5_000 }]);
+  expect(together.get('pi-local')).not.toHaveProperty('autoRuns');
+  expect(together.get('cc-local')?.snoozedUntil).toBeNull();
+  expect(await readSessionInboxFacts('absent-0')).toBeNull();
+});
+
 it('counts an unread teammate main conversation without counting its channel result', async () => {
   h.sqlite!.exec('CREATE TABLE schedules (id TEXT, status TEXT, manual INTEGER, target_session_id TEXT, next_fire_at INTEGER)');
   h.sqlite!.exec('CREATE TABLE schedule_runs (id TEXT, schedule_id TEXT, session_id TEXT, fired_at INTEGER, status TEXT, read_at INTEGER, pre_run_hook_result TEXT, error_msg TEXT, result_text TEXT, cost_attribution TEXT)');
@@ -4064,6 +4150,27 @@ describe('task snooze persistence', () => {
       JSON.stringify((lastBroadcast?.[1] as { patch: Record<string, unknown> }).patch),
     ) as Record<string, unknown>;
     expect(serializedPatch).toMatchObject(example.expectedPatch);
+  });
+
+  it('releases a removed account only when the user picks a model again', async () => {
+    const baseline = { scopeId: 'sched-removed', agentKind: 'claude-code', agentDeviceId: null, model: 'claude-opus-5-5',
+      providerId: 'anthropic', priorTaskAccounts: { anthropic: 'gone' }, effort: 'high', fastMode: false };
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, model, provider_id, scheduled_model_baseline, created_at, updated_at)
+       VALUES ('sched-removed', 'Removed account', 'active', 'cc', 'claude-opus-5-5', 'anthropic', ?, 1, 1)`,
+    ).run(JSON.stringify(baseline));
+    const releaseRemovedAccount = vi.fn((_previous: ScheduledModelBaseline, next: ScheduledModelBaseline) => ({ ...next, priorTaskAccounts: { anthropic: null } }));
+    const update = createUpdateScheduledPreference({
+      broadcastSessionRuntimeProjection: createSessionRuntimeProjection({ broadcastSessionPatched }).broadcastSessionRuntimeProjection,
+      releaseRemovedAccount,
+    });
+    const saved = () => JSON.parse((h.sqlite!.prepare('SELECT scheduled_model_baseline AS value FROM sessions WHERE id = ?')
+      .get('sched-removed') as { value: string }).value) as ScheduledModelBaseline;
+    await update('sched-removed', { model: 'claude-opus-5-5', effort: 'low' });
+    expect(releaseRemovedAccount).not.toHaveBeenCalled();
+    expect(saved()).toEqual({ ...baseline, effort: 'low' });
+    await update('sched-removed', { model: 'claude-sonnet-5-6', providerId: 'anthropic' }, undefined, true);
+    expect(saved()).toMatchObject({ model: 'claude-sonnet-5-6', priorTaskAccounts: { anthropic: null } });
   });
 
   it.each([

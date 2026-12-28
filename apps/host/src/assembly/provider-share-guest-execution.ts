@@ -23,7 +23,7 @@ import {
 } from './provider-share-cross-region-executor-link.js';
 
 export const HOST_SHARE_GUEST_EXECUTION_NOTES = {
-  dormant: 'Host 作为来宾发起、继续、停止同区与跨区分享对话的休眠出站装配：零生产导入者，不注册通道、不改 main.ts 与任务执行接线、不起定时器。',
+  wiring: 'Host 作为来宾发起、继续、停止分享对话的出站装配：由 shared-model-tasks 接入普通任务，只传同区端口；跨区端口未接入时直接拒绝。装配本身不注册通道、不起定时器。',
   reuse: '直接组合既有 createHostProviderGroupShareOutbound、deviceLink.createShareExecutorLink 与 createHostCrossRegionShareExecutorLink，通过稳定链路实例缓存与动态会话订阅桥接接入本机分享域。',
   failClosed: '同区与跨区严格按当前已收名单与账号所在区判定，跨区缺失、断开、换代或失权时不回退同区；换号、hold、断连与属主撤权同步中止在途与活跃对话。',
   dispose: 'dispose 幂等：先等待组合出站在原作用域有效窗口内完成有界名额归还，再关闭绑定并撤除全部动态监听。',

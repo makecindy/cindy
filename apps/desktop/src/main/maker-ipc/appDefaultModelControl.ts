@@ -11,7 +11,7 @@ import {
 } from '@cindy/model-providers';
 import type { resolveNewMakerDefaultTuple } from '../../shared/newMakerDefaultTuple.js';
 import type { CompanionModelRoute, ModelRoute } from '@cindy/maker-shared/model-route';
-import { listPluginEngineViews, listPluginEngineViewsForAdmission } from './pluginEnginesIpc.js';
+import { listPluginEngineViews, listPluginEngineViewsForAdmission, type PluginModelTarget } from './pluginEnginesIpc.js';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineEffort,
@@ -373,7 +373,10 @@ async function readLocationsSafe(): Promise<AppDefaultModelLocation[]> {
   return locationDeps.listLocations().catch(() => []);
 }
 
-async function readLocalSelection(options: { includeLocations?: boolean; includePlugins?: boolean } = {}) {
+async function readLocalSelection(options: {
+  includeLocations?: boolean;
+  selection?: false | 'all' | readonly PluginModelTarget[];
+} = {}) {
   const owner = activeOwnerScopeKey();
   const assertOwner = () => {
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('账号已变化，请重新查询');
@@ -383,7 +386,9 @@ async function readLocalSelection(options: { includeLocations?: boolean; include
   const [providers, locations, engines] = await Promise.all([
     getDesktopProviderService().listProviders({ allowSideEffects: false }),
     options.includeLocations ? readLocationsSafe() : Promise.resolve(undefined),
-    options.includePlugins === false ? [] : listPluginEngineViewsForAdmission(),
+    options.selection === false ? [] : listPluginEngineViewsForAdmission(
+      options.selection ? { selection: options.selection } : undefined,
+    ),
   ]);
   assertOwner();
   const current = getSelectedAppDefaultRoute(owner) ?? null;
@@ -592,7 +597,7 @@ export async function inspectAppDefaultModel(options: {
       ...(state.pluginEngineCatalogUnavailable ? { pluginEngineCatalogUnavailable: true as const } : {}),
     };
   }
-  const state = await readLocalSelection({ includeLocations: options.includeLocations });
+  const state = await readLocalSelection({ includeLocations: options.includeLocations, selection: 'all' });
   const customChoices = options.includeCustomRoutes
     ? await customRouteModelChoices(state.inputs.providers, state.assertOwner)
     : [];
@@ -606,6 +611,7 @@ export async function inspectAppDefaultModel(options: {
 }
 
 export async function inspectTeammateModelChoices(options: {
+  localTargets?: readonly PluginModelTarget[];
   agentDeviceId?: string | null;
   includeLocations?: boolean;
   live?: boolean;
@@ -615,7 +621,10 @@ export async function inspectTeammateModelChoices(options: {
   if (targetDeviceId) {
     return inspectAppDefaultModel(options);
   }
-  const state = await readLocalSelection({ includeLocations: options.includeLocations });
+  const state = await readLocalSelection({
+    includeLocations: options.includeLocations,
+    selection: options.localTargets ?? 'all',
+  });
   const customChoices = await customRouteModelChoices(state.inputs.providers, state.assertOwner);
   state.assertOwner();
   return {
@@ -632,6 +641,7 @@ export async function resolveTeammateModelSelections(
 ): Promise<{ ok: true; routes: BotModelRoute[] } | { ok: false; reason: 'unavailable' | 'effort'; message: string }> {
   if (!selections.length || selections.length > 5) return { ok: false, reason: 'unavailable', message: 'Invalid model chain' };
   const locationIds = new Set<string | null>();
+  const localTargets: PluginModelTarget[] = [];
   for (const selection of selections) {
     if (selection.id.startsWith(APP_DEFAULT_MODEL_GROUP_ID_PREFIX)) {
       locationIds.add(null);
@@ -639,6 +649,7 @@ export async function resolveTeammateModelSelections(
     }
     const parsed = parseAppDefaultModelChoiceId(selection.id);
     if (!parsed) return { ok: false, reason: 'unavailable', message: 'Model route or settings are unavailable' };
+    if (!parsed.agentDeviceId && parsed.harness === 'acp') localTargets.push(parsed);
     locationIds.add(parsed.agentDeviceId);
   }
   const catalogByLocation = new Map<string | null, AppDefaultModelInspection['available']>();
@@ -647,7 +658,10 @@ export async function resolveTeammateModelSelections(
     guards.preSend?.();
   };
   for (const agentDeviceId of locationIds) {
-    const { available } = await (guards.inspect ?? inspectTeammateModelChoices)({ agentDeviceId, live: Boolean(agentDeviceId), preSend });
+    const { available } = await (guards.inspect ?? inspectTeammateModelChoices)({
+      agentDeviceId, live: Boolean(agentDeviceId), preSend,
+      ...(!agentDeviceId ? { localTargets } : {}),
+    });
     guards.assertOwner();
     catalogByLocation.set(agentDeviceId, available);
   }
@@ -680,7 +694,7 @@ export interface TaskModelSelection {
 }
 
 export async function resolveTaskModelSelection(selection: TaskModelSelection): Promise<ModelRoute> {
-  const { builtinAvailable } = await readLocalSelection({ includePlugins: false });
+  const { builtinAvailable } = await readLocalSelection({ selection: false });
   const option = builtinAvailable.find(entry => entry.id === selection.id);
   if (!option) throw new Error('任务模型已不可用，请重新查询可用模型');
   if (selection.effort !== undefined && !option.efforts.some(effort => effort === selection.effort)) {
@@ -702,9 +716,18 @@ export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[
   };
   let localPromise: Promise<Awaited<ReturnType<typeof readLocalSelection>>> | null = null;
   const readLocal = () => (localPromise ??= readLocalSelection());
-  const localEngines = routes.some(route => route.harness === 'acp' && !route.agentDeviceId)
-    ? await listPluginEngineViewsForAdmission() : [];
-  const remoteEngineCatalogs = new Map<string, Promise<typeof localEngines>>();
+  const localEngineCatalogs = new Map<string, Promise<ReturnType<typeof listPluginEngineViews>>>();
+  const readLocalEngines = (providerId: string | null, model: string) => {
+    const key = `${providerId ?? ''}\0${model}`;
+    let pending = localEngineCatalogs.get(key);
+    if (!pending) {
+      assertOwner();
+      pending = listPluginEngineViewsForAdmission(providerId, model);
+      localEngineCatalogs.set(key, pending);
+    }
+    return pending;
+  };
+  const remoteEngineCatalogs = new Map<string, Promise<ReturnType<typeof listPluginEngineViews>>>();
   const readEngines = (deviceId: string) => {
     let pending = remoteEngineCatalogs.get(deviceId);
     if (!pending) {
@@ -746,7 +769,9 @@ export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[
         if (route.effort && (!isPluginEngineEffort(route.effort) || !choice.efforts.includes(route.effort))) return null;
         return route;
       }
-      const engines = route.agentDeviceId ? await readEngines(route.agentDeviceId) : localEngines;
+      const engines = route.agentDeviceId
+        ? await readEngines(route.agentDeviceId)
+        : await readLocalEngines(route.providerId, route.model);
       assertOwner();
       const engine = engines.find(item => item.providerId === route.providerId
         && item.availability.state !== 'unavailable' && !item.suspended);
@@ -812,7 +837,7 @@ export async function changeAppDefaultModel(
       live: true,
       preSend,
     })
-    : await readLocalSelection({ includePlugins: parsed?.harness === 'acp' });
+    : await readLocalSelection({ selection: parsed?.harness === 'acp' ? [parsed] : false });
   await assertCaller();
   let choice: AppDefaultModelChoice | undefined = state.available.find(item => item.id === id);
   if (!choice && isCustomRouteId && 'inputs' in state) {
