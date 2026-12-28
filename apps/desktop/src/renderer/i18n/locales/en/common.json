@@ -2762,6 +2762,11 @@
         "width": "Content width",
         "hint": "A share of the space between the chat margins. Narrow panes adjust automatically."
       },
+      "draftInputPosition": {
+        "label": "New chat input position",
+        "center": "Center",
+        "bottom": "Bottom"
+      },
       "selectionMenuPlacement": {
         "label": "Text selection menu position",
         "auto": "Automatic",
