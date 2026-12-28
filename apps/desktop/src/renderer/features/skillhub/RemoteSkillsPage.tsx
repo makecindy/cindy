@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
@@ -7,6 +16,7 @@ import {
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { Button } from '@/components/ui/button';
@@ -61,6 +71,9 @@ interface RemoteSkillOperation {
   kind: RemoteSkillMutation;
   name: string;
   version?: string;
+  item?: Pick<RemoteSkillItem, 'id' | 'revision'>;
+  market?: { name: string; scope: 'market' | 'team' };
+  projectId?: string;
   startedAt: number;
   accepted: boolean;
   sequence: number;
@@ -88,17 +101,33 @@ function resetFailures(operation: RemoteSkillOperation) {
   operation.missing = 0;
 }
 
-type Detail = { localId?: string; market?: MarketSkill; showingMarket: boolean };
+function matchesResult(snapshot: RemoteSkillsSnapshot, operation: RemoteSkillOperation): boolean {
+  const matchesCopy = (item: RemoteSkillItem) =>
+    !!operation.market &&
+    item.market?.name === operation.market.name &&
+    (item.market?.catalogScope ?? 'market') === operation.market.scope &&
+    item.version === operation.version;
+  if (operation.kind === 'install')
+    return snapshot.items.some(
+      (item) =>
+        matchesCopy(item) &&
+        item.projectId === operation.projectId &&
+        (!!operation.projectId || item.scope === 'global'),
+    );
+  const item = snapshot.items.find((entry) => entry.id === operation.item?.id);
+  if (operation.kind === 'uninstall') return !item;
+  if (operation.kind === 'update') return !!item && matchesCopy(item);
+  return item?.enabled === (operation.kind === 'enable');
+}
 
-export function RemoteSkillsPage({
-  device,
-  online,
-  embedded,
-  active = true,
-  deviceControl,
-  onSelectCatalogTab,
-  hideManagingNotice = false,
-}: {
+type Detail = {
+  local?: SkillhubSkill;
+  market?: MarketSkill;
+  showingMarket: boolean;
+  uninstalled?: boolean;
+};
+
+interface RemoteSkillsPageProps {
   device: CatalogDevice;
   online: boolean;
   embedded?: boolean;
@@ -106,7 +135,23 @@ export function RemoteSkillsPage({
   deviceControl?: CatalogDeviceControl;
   onSelectCatalogTab?: (tab: 'plugins' | 'skills') => void;
   hideManagingNotice?: boolean;
-}) {
+}
+
+export function RemoteSkillsPage(props: RemoteSkillsPageProps) {
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const key = JSON.stringify([owner.dataOwnerId, owner.generation, props.device.deviceId]);
+  return <RemoteSkillsDevicePage key={key} {...props} />;
+}
+
+function RemoteSkillsDevicePage({
+  device,
+  online,
+  embedded,
+  active = true,
+  deviceControl,
+  onSelectCatalogTab,
+  hideManagingNotice = false,
+}: RemoteSkillsPageProps) {
   const { t } = useTranslation();
   const [snapshot, setSnapshot] = useState<RemoteSkillsSnapshot | null>(null);
   const [capabilities, setCapabilities] = useState({ management: false, catalog: false });
@@ -127,6 +172,7 @@ export function RemoteSkillsPage({
   activeRef.current = active;
   const operation = useRef<RemoteSkillOperation | null>(null);
   const released = useRef(new Map<string, RemoteSkillOperation>());
+  const confirmedUninstalls = useRef(new Map<string, { root: string }>());
   const checkingReleased = useRef(false);
   const translate = useRef(t);
   translate.current = t;
@@ -141,7 +187,7 @@ export function RemoteSkillsPage({
     [device.deviceId],
   );
   const rootFor = useCallback(
-    (item: RemoteSkillItem) =>
+    (item: Pick<RemoteSkillItem, 'id' | 'revision'>) =>
       `remote-skill/${encodeURIComponent(device.deviceId)}/${owner.generation}/${item.id}/${item.revision}`,
     [device.deviceId, owner],
   );
@@ -190,10 +236,15 @@ export function RemoteSkillsPage({
     },
     [rootFor],
   );
+  const confirmUninstall = useCallback((operation: RemoteSkillOperation) => {
+    if (operation.kind !== 'uninstall' || !operation.item) return;
+    confirmedUninstalls.current.set(operation.item.id, { root: rootFor(operation.item) });
+  }, [rootFor]);
   const readSnapshot = useCallback(async (): Promise<RemoteSkillsSnapshot | null> => {
     if (!writable()) return null;
     const read = ++revision.current;
     const succeeded = [...released.current.values()].filter((entry) => entry.succeeded);
+    const confirmed = [...confirmedUninstalls.current];
     try {
       const nextCapabilities = await remoteSkillsCapabilities(device.deviceId);
       if (!writable() || read !== revision.current) return null;
@@ -204,15 +255,32 @@ export function RemoteSkillsPage({
       if (!writable() || read !== revision.current) return null;
       setSnapshot(next);
       snapshotRef.current = next;
+      const removed = new Map<string, string>();
+      for (const [id, proof] of confirmed) {
+        if (confirmedUninstalls.current.get(id) !== proof) continue;
+        const item = next.items.find((entry) => entry.id === id);
+        if (item && rootFor(item) === proof.root) continue;
+        if (!item) removed.set(id, proof.root);
+        confirmedUninstalls.current.delete(id);
+      }
+      setDetail((previous) => {
+        if (!previous?.local) return previous;
+        const local = previous.local;
+        const item = next.items.find((entry) => entry.id === local.id);
+        if (item) return { ...previous, local: toSkill(item), uninstalled: false };
+        if (removed.get(local.id) === local.absolutePath) return { ...previous, uninstalled: true };
+        return previous;
+      });
       for (const entry of succeeded)
-        if (released.current.get(entry.key) === entry) released.current.delete(entry.key);
+        if (released.current.get(entry.key) === entry && matchesResult(next, entry))
+          released.current.delete(entry.key);
       setStatus((previous) => (previous === 'readFailed' ? null : previous));
       return next;
     } catch {
       if (writable() && read === revision.current) setStatus('readFailed');
       return null;
     }
-  }, [device.deviceId, invoke, writable]);
+  }, [device.deviceId, invoke, rootFor, toSkill, writable]);
   const refresh = useCallback(
     async () => ((await readSnapshot())?.items ?? []).map(toSkill),
     [readSnapshot, toSkill],
@@ -234,10 +302,18 @@ export function RemoteSkillsPage({
         operation.current = null;
         pending.resolve(next);
         setStatus(null);
-        if (next.phase === 'succeeded') void refresh();
+        if (next.phase === 'succeeded') {
+          if (pending.kind === 'uninstall') {
+            pending.succeeded = true;
+            released.current.set(pending.key, pending);
+            setReleases((count) => count + 1);
+            confirmUninstall(pending);
+          }
+          void refresh();
+        }
       } else setStatus((previous) => (previous === 'unknown' ? null : previous));
     },
-    [current, refresh],
+    [confirmUninstall, current, refresh],
   );
   const release = useCallback(
     async (pending: RemoteSkillOperation, forgotten = false) => {
@@ -250,9 +326,10 @@ export function RemoteSkillsPage({
       setReceipt(null);
       pending.resolve({ operationId: pending.id, phase: 'unconfirmed' });
       const read = (await readSnapshot()) ?? (await readSnapshot());
-      if (!current() || pending.succeeded || released.current.get(pending.key) !== pending) return;
+      if (!current()) return;
+      if (!operation.current) setStatus((previous) => (previous === 'unknown' ? null : previous));
+      if (pending.succeeded || released.current.get(pending.key) !== pending) return;
       if (read && forgotten) released.current.delete(pending.key);
-      setStatus((previous) => (previous === 'unknown' ? null : previous));
       setUnconfirmed(pending.kind);
       toast.warning(
         translate.current(
@@ -275,8 +352,10 @@ export function RemoteSkillsPage({
         released.current.get(late.key) !== late
       )
         return;
-      if (next.phase === 'succeeded') late.succeeded = true;
-      else released.current.delete(late.key);
+      if (next.phase === 'succeeded') {
+        late.succeeded = true;
+        confirmUninstall(late);
+      } else released.current.delete(late.key);
       confirming.current.delete(late.id);
       setReleases((count) => count + 1);
       if ([...released.current.values()].every((entry) => entry.succeeded)) setUnconfirmed(null);
@@ -295,7 +374,7 @@ export function RemoteSkillsPage({
       else toast.error(translate.current(keys[late.kind][1], values));
       await refreshed;
     },
-    [readSnapshot],
+    [confirmUninstall, readSnapshot],
   );
   const poll = useCallback(async () => {
     const pending = operation.current;
@@ -476,9 +555,13 @@ export function RemoteSkillsPage({
         });
       const previous = released.current.get(key);
       if (previous) {
-        const same = previous.kind === kind && previous.version === version;
+        const same =
+          previous.kind === kind &&
+          previous.version === version &&
+          (!skill || (!!previous.item && rootFor(previous.item) === skill.absolutePath));
+        const wasConfirmed = previous.succeeded;
         const unknown = () => {
-          if (current())
+          if (current() && activeRef.current)
             toast.warning(
               translate.current(
                 previous.succeeded
@@ -506,31 +589,23 @@ export function RemoteSkillsPage({
             accept(earlier);
             return completion;
           }
+          if (earlier?.phase === 'succeeded') {
+            previous.succeeded = true;
+            confirmUninstall(previous);
+          }
           const read = await readSnapshot();
           if (!read || !writable()) return unknown();
-          const item = skill && read.items.find((entry) => entry.id === skill.id);
-          const done =
-            earlier?.phase === 'succeeded' ||
-            (kind === 'install'
-              ? read.items.some(
-                  (entry) =>
-                    entry.market?.name === market?.name &&
-                    (entry.market?.catalogScope ?? 'market') === scope &&
-                    entry.version === version &&
-                    entry.projectId === project?.id &&
-                    (!!project || entry.scope === 'global'),
-                )
-              : kind === 'uninstall'
-                ? !item
-                : kind === 'update'
-                  ? item?.version === version
-                  : item?.enabled === (kind === 'enable'));
+          const matches = matchesResult(read, previous);
+          const done = matches && (kind !== 'uninstall' || previous.succeeded);
           released.current.delete(key);
           confirming.current.delete(previous.id);
           setReleases((count) => count + 1);
-          setUnconfirmed(null);
-          if (same && previous.succeeded) {
-            if (!done && activeRef.current)
+          if ([...released.current.values()].every((entry) => entry.succeeded)) setUnconfirmed(null);
+          setStatus((previous) => (previous === 'unknown' ? null : previous));
+          if (same && done && !wasConfirmed)
+            return { operationId: previous.id, phase: 'succeeded' as const };
+          if (previous.succeeded || (same && matches)) {
+            if ((!same || !done) && activeRef.current)
               toast.warning(
                 translate.current(
                   kind === 'install' ? 'skillhub.remote.unconfirmedInstall' : 'skillhub.remote.unconfirmed',
@@ -538,7 +613,6 @@ export function RemoteSkillsPage({
               );
             return { operationId: previous.id, phase: 'unconfirmed' as const };
           }
-          if (same && done) return { operationId: previous.id, phase: 'succeeded' as const };
         } finally {
           checkingReleased.current = false;
         }
@@ -546,7 +620,7 @@ export function RemoteSkillsPage({
       const item = skill
         ? snapshotRef.current?.items.find((entry) => entry.id === skill.id)
         : undefined;
-      if (skill && !item) throw new Error('STALE_TARGET');
+      if (skill && (!item || rootFor(item) !== skill.absolutePath)) throw new Error('STALE_TARGET');
       const id = crypto.randomUUID();
       const completion = adopt({
         id,
@@ -554,6 +628,9 @@ export function RemoteSkillsPage({
         kind,
         name: skill?.name ?? market?.name ?? '',
         version,
+        item: item && { id: item.id, revision: item.revision },
+        market: market && { name: market.name, scope },
+        projectId: project?.id,
         startedAt: Date.now(),
         accepted: false,
         sequence: 0,
@@ -612,7 +689,7 @@ export function RemoteSkillsPage({
       })();
       return completion;
     },
-    [accept, capabilities.management, current, invoke, query, readSnapshot, refresh, writable],
+    [accept, capabilities.management, confirmUninstall, current, invoke, query, readSnapshot, refresh, rootFor, writable],
   );
   const api = useMemo<SkillhubBrowseApi>(() => {
     const catalog = async <T,>(method: string, input: Record<string, unknown>): Promise<T> => {
@@ -697,7 +774,7 @@ export function RemoteSkillsPage({
       refresh,
       current,
       mutate,
-      openLocal: (skill) => setDetail({ localId: skill.id, showingMarket: false }),
+      openLocal: (skill) => setDetail({ local: skill, showingMarket: false }),
       openMarket: (market) => setDetail({ market, showingMarket: true }),
       openMarketList: () => {
         setVisitedMarket(true);
@@ -812,7 +889,7 @@ export function RemoteSkillsPage({
         )}
         {detail && (
           <RemoteSkillDetail
-            key={detail.localId ?? `${detail.market?.catalogScope}:${detail.market?.name}`}
+            key={detail.local?.id ?? `${detail.market?.catalogScope}:${detail.market?.name}`}
             detail={detail}
             onChange={setDetail}
           />
@@ -827,18 +904,20 @@ function RemoteSkillDetail({
   onChange,
 }: {
   detail: Detail;
-  onChange(value: Detail): void;
+  onChange: Dispatch<SetStateAction<Detail | null>>;
 }) {
   const target = useSkillhubTarget()!;
   const { t } = useTranslation();
-  const explicit = target.state.skills.find((skill) => skill.id === detail.localId);
+  const explicit = target.state.skills.find((skill) => skill.id === detail.local?.id);
+  const local = explicit ?? (detail.uninstalled ? undefined : detail.local);
+  const stale = !!local && !explicit;
   const [market, setMarket] = useState<MarketSkill | null>(detail.market ?? null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const update = useMarketSkillUpdate();
-  const reference = explicit?.registryEntry
+  const reference = local?.registryEntry
     ? {
-        name: explicit.registrySkillName ?? explicit.name,
-        catalogScope: explicit.registryEntry.catalogScope,
+        name: local.registrySkillName ?? local.name,
+        catalogScope: local.registryEntry.catalogScope,
       }
     : detail.market;
   useEffect(() => {
@@ -848,7 +927,7 @@ function RemoteSkillDetail({
       .info(reference.name, reference.catalogScope)
       .then((result) => {
         if (!cancelled && result.success && result.info)
-          setMarket(marketInfoViewModel(result.info, explicit ?? null, reference.catalogScope));
+          setMarket(marketInfoViewModel(result.info, local ?? null, reference.catalogScope));
       })
       .catch(() => {
         if (!cancelled) toast.error(t('skillhub.unifiedDetail.marketUnavailable'));
@@ -861,15 +940,21 @@ function RemoteSkillDetail({
     reference?.catalogScope,
     target.api,
     target.ready,
-    explicit?.registryEntry?.version,
+    local?.registryEntry?.version,
     t,
   ]);
   const copies = market
     ? marketLocalCopies(target.state.skills, market)
-    : explicit
-      ? [explicit]
+    : local
+      ? [local]
       : [];
-  const selected = explicit ?? copies[0];
+  const selected = local ?? copies[0];
+  useEffect(() => {
+    if (!detail.uninstalled) return;
+    onChange((previous) =>
+      previous === detail ? (market ? { market, showingMarket: true } : null) : previous,
+    );
+  }, [detail, market, onChange]);
   const navigation = (
     <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--border-default)] px-4 py-2">
       <div
@@ -881,7 +966,7 @@ function RemoteSkillDetail({
           <Button
             variant={detail.showingMarket ? 'secondary' : 'primary'}
             aria-pressed={!detail.showingMarket}
-            onClick={() => onChange({ ...detail, localId: selected.id, showingMarket: false })}
+            onClick={() => onChange({ ...detail, local: selected, showingMarket: false, uninstalled: false })}
           >
             {t('skillhub.unifiedDetail.local')}
           </Button>
@@ -901,7 +986,10 @@ function RemoteSkillDetail({
           label={t('skillhub.sidebar.marketInstalledHeading')}
           value={selected?.id ?? ''}
           className="max-w-sm"
-          onValueChange={(id) => onChange({ ...detail, localId: id })}
+          onValueChange={(id) => {
+            const copy = copies.find((entry) => entry.id === id);
+            if (copy) onChange({ ...detail, local: copy, uninstalled: false });
+          }}
           options={copies.map((copy) => ({
             value: copy.id,
             label: `${
@@ -925,17 +1013,15 @@ function RemoteSkillDetail({
   );
   if (!detail.showingMarket && selected)
     return (
-      <SkillhubDetailView
-        entryOverride={selected}
-        renderNavigation={() => navigation}
-        onUninstalled={target.back}
-      />
+      <SkillhubTargetContext.Provider value={stale ? { ...target, writable: false } : target}>
+        <SkillhubDetailView entryOverride={selected} renderNavigation={() => navigation} />
+      </SkillhubTargetContext.Provider>
     );
   if (!market)
     return (
       <SkillDetailPage>
         <SkillDetailHeader
-          title={explicit?.name ?? detail.market?.name ?? ''}
+          title={local?.name ?? detail.market?.name ?? ''}
           backLabel={t('skillhub.detail.backToSkillhub')}
           onBack={target.back}
         />
@@ -952,11 +1038,11 @@ function RemoteSkillDetail({
         primaryAction="clone"
         onClone={() => setPickerOpen(true)}
         learnSkillEnabled={false}
-        onUpdate={update.update}
+        onUpdate={stale ? undefined : update.update}
         updating={update.updatingNames.has(market.name)}
         localActions={
           selected ? (
-            <LocalSkillControls key={selected.id} skill={selected} disabled={!target.writable} />
+            <LocalSkillControls key={selected.id} skill={selected} disabled={stale || !target.writable} />
           ) : null
         }
       />

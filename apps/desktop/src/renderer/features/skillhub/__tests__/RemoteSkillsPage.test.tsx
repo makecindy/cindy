@@ -538,7 +538,7 @@ describe('remote skill operations without a final result', () => {
   const lost = () => new Error('[DEVICE_LINK_TIMEOUT] Response lost');
   const missing = () => new Error('[NOT_FOUND] Skill management request is unavailable');
   let reply: Reply;
-  let installed: boolean;
+  let installed: boolean | 'version' | 'scope';
 
   const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
   const pickProject = async () => {
@@ -580,6 +580,8 @@ describe('remote skill operations without a final result', () => {
           name: 'public-skill',
           scope: 'project',
           projectId: 'project-b',
+          version: installed === 'version' ? '2.0.0' : '1.0.0',
+          market: { name: 'public-skill', catalogScope: installed === 'scope' ? 'team' : 'market' },
         });
       return response;
     });
@@ -654,14 +656,11 @@ describe('remote skill operations without a final result', () => {
     if (first === 'poll') await advance(16_000);
     await pickProject();
     expect(screen.queryByText('skillhub.remote.readFailed')).toBeNull();
-    if (first === 'click') {
-      expect(requests('begin')).toHaveLength(1);
-      expect(screen.queryByRole('dialog')).toBeNull();
-      expect(toast.warning).toHaveBeenCalledExactlyOnceWith('skillhub.remote.unconfirmedInstall');
-      await pickProject();
-    } else {
-      expect(toast.warning).not.toHaveBeenCalled();
-    }
+    expect(requests('begin')).toHaveLength(1);
+    expect(mocks.confirm).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith('skillhub.remote.unconfirmedInstall');
+    await pickProject();
     expect(requests('begin')).toHaveLength(2);
     expect(screen.getByRole('dialog')).toBeTruthy();
   });
@@ -1026,6 +1025,318 @@ describe('remote skill operations without a final result', () => {
     expect(toast.warning).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
   });
+
+  const holdFirstSnapshot = () => {
+    const gate = Promise.withResolvers<void>();
+    let held = false;
+    holdSnapshot(() => {
+      if (held) return undefined;
+      held = true;
+      return gate.promise;
+    });
+    return gate;
+  };
+  const openUninstallDetail = async () => {
+    const list = { removed: false, revision: 'r1' };
+    const original = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (device, channel, args) => {
+      const response = await original(device, channel, args);
+      if (args[0].actionId === 'management:snapshot') {
+        const { market: _market, version: _version, ...local } = snapshot(device).items[0];
+        response.result.items = [
+          ...(list.removed ? [] : [{ ...local, revision: list.revision }]),
+          { ...local, id: 'other-instance', name: 'B other' },
+        ];
+      }
+      return response;
+    });
+    const ui = render(page());
+    fireEvent.click(screen.getByRole('radio', { name: 'skillhub.home.local' }));
+    fireEvent.click(await screen.findByText('B installed'));
+    await screen.findByText('# Target local content');
+    vi.useFakeTimers();
+    return { list, ui };
+  };
+  const clickUninstall = async () => {
+    fireEvent.keyDown(screen.getByRole('button', { name: 'skillhub.management.moreLabel' }), {
+      key: 'Enter',
+    });
+    await advance(0);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'skillhub.detail.uninstall' }));
+    await advance(0);
+  };
+  const startUninstall = async () => {
+    const result = await openUninstallDetail();
+    await clickUninstall();
+    expect(requests('begin')).toHaveLength(1);
+    return result;
+  };
+  const listShown = () => !!screen.queryByRole('radio', { name: 'skillhub.home.local' });
+
+  it('clears the unknown notice when a repeat click confirms during the first refresh', async () => {
+    await startInstall();
+    const gate = holdFirstSnapshot();
+    reply = lost();
+    await advance(130_000);
+    expect(screen.getByText('settings.ghosts.remote.unknown')).toBeTruthy();
+    installed = true;
+    reply = 'succeeded';
+    await pickProject();
+    expect(screen.queryByText('settings.ghosts.remote.unknown')).toBeNull();
+    gate.resolve();
+    await advance(0);
+    expect(screen.queryByText('settings.ghosts.remote.unknown')).toBeNull();
+    expect(screen.queryByText('settings.ghosts.remote.retry')).toBeNull();
+    expect(requests('begin')).toHaveLength(1);
+  });
+
+  it('clears the unknown notice when the operation is forgotten during the first refresh', async () => {
+    await startInstall();
+    const gate = holdFirstSnapshot();
+    reply = lost();
+    await advance(130_000);
+    reply = missing();
+    for (let click = 0; click < 3; click++) {
+      fireEvent.click(screen.getByText('settings.ghosts.remote.retry'));
+      await advance(0);
+    }
+    gate.resolve();
+    await advance(0);
+    expect(screen.queryByText('settings.ghosts.remote.unknown')).toBeNull();
+  });
+
+  it.each(['waiting', 'released'])(
+    'returns to the list when a %s uninstall succeeds',
+    async (state) => {
+      const { list } = await startUninstall();
+      if (state === 'released') {
+        reply = lost();
+        await advance(160_000);
+        expect(listShown()).toBe(false);
+      }
+      list.removed = true;
+      reply = 'succeeded';
+      await advance(16_000);
+      expect(toast.success).toHaveBeenCalledOnce();
+      expect(listShown()).toBe(true);
+      expect(screen.queryByText('skillhub.detail.backToSkillhub')).toBeNull();
+    },
+  );
+
+  it('returns to the list once it can be read again after a late uninstall', async () => {
+    const { list } = await startUninstall();
+    reply = lost();
+    await advance(160_000);
+    let readable = false;
+    holdSnapshot(() => (readable ? undefined : Promise.reject(lost())));
+    list.removed = true;
+    reply = 'succeeded';
+    await advance(16_000);
+    expect(listShown()).toBe(false);
+    readable = true;
+    await advance(16_000);
+    expect(listShown()).toBe(true);
+  });
+
+  it.each(['waiting', 'released'])(
+    'leaves another open item alone when a %s uninstall succeeds',
+    async (state) => {
+      const { list } = await startUninstall();
+      if (state === 'released') {
+        reply = lost();
+        await advance(160_000);
+      }
+      fireEvent.click(screen.getByText('B other'));
+      await advance(0);
+      list.removed = true;
+      reply = 'succeeded';
+      await advance(16_000);
+      expect(toast.success).toHaveBeenCalledOnce();
+      expect(listShown()).toBe(false);
+      expect(screen.getByText('# Target local content')).toBeTruthy();
+    },
+  );
+
+  it('keeps a local detail and freezes its actions during a partial read without an uninstall', async () => {
+    const { list } = await openUninstallDetail();
+    list.removed = true;
+    fireEvent(window, new Event('focus'));
+    await advance(0);
+    expect(listShown()).toBe(false);
+    expect(screen.getByText('# Target local content')).toBeTruthy();
+    expect(screen.getByRole('switch')).toHaveProperty('disabled', true);
+    expect(requests('begin')).toHaveLength(0);
+
+    list.removed = false;
+    list.revision = 'r2';
+    fireEvent(window, new Event('focus'));
+    await advance(0);
+    expect(screen.getByText('# Target local content')).toBeTruthy();
+    expect(screen.getByRole('switch')).toHaveProperty('disabled', false);
+    expect(requests('read-file').at(-1)?.[2][0].input.expectedRevision).toBe('r2');
+  });
+
+  it('keeps the detail while a running uninstall is missing from one snapshot and then returns', async () => {
+    const { list } = await startUninstall();
+    list.removed = true;
+    fireEvent(window, new Event('focus'));
+    await advance(0);
+    expect(listShown()).toBe(false);
+    expect(screen.getByText('# Target local content')).toBeTruthy();
+    expect(screen.getByRole('switch')).toHaveProperty('disabled', true);
+
+    list.removed = false;
+    fireEvent(window, new Event('focus'));
+    await advance(0);
+    expect(listShown()).toBe(false);
+    expect(screen.getByText('# Target local content')).toBeTruthy();
+    expect(requests('begin')).toHaveLength(1);
+  });
+
+  it.each(['receipt first', 'snapshot first'])(
+    'closes only after both the uninstall receipt and the missing item arrive: %s',
+    async (order) => {
+      const { list } = await startUninstall();
+      if (order === 'receipt first') {
+        reply = 'succeeded';
+        await advance(2_000);
+        expect(toast.success).toHaveBeenCalledOnce();
+      } else {
+        list.removed = true;
+        fireEvent(window, new Event('focus'));
+        await advance(0);
+        expect(toast.success).not.toHaveBeenCalled();
+      }
+      expect(listShown()).toBe(false);
+      expect(screen.getByText('# Target local content')).toBeTruthy();
+      if (order === 'receipt first') {
+        list.removed = true;
+        fireEvent(window, new Event('focus'));
+      } else {
+        reply = 'succeeded';
+      }
+      await advance(2_000);
+      expect(listShown()).toBe(true);
+      expect(toast.success).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('keeps the detail until a post-confirmation read can distinguish a new revision', async () => {
+    const { list } = await startUninstall();
+    list.removed = true;
+    fireEvent(window, new Event('focus'));
+    await advance(0);
+
+    let readable = false;
+    holdSnapshot(() => (readable ? undefined : Promise.reject(lost())));
+    reply = 'succeeded';
+    await advance(2_000);
+    expect(toast.success).toHaveBeenCalledOnce();
+    expect(listShown()).toBe(false);
+    expect(screen.getByText('# Target local content')).toBeTruthy();
+
+    list.removed = false;
+    list.revision = 'r2';
+    readable = true;
+    await advance(16_000);
+    expect(listShown()).toBe(false);
+    expect(screen.getByRole('switch')).toHaveProperty('disabled', false);
+    expect(requests('read-file').at(-1)?.[2][0].input.expectedRevision).toBe('r2');
+
+    list.removed = true;
+    fireEvent(window, new Event('focus'));
+    await advance(0);
+    expect(listShown()).toBe(false);
+    expect(screen.getByText('# Target local content')).toBeTruthy();
+    expect(screen.getByRole('switch')).toHaveProperty('disabled', true);
+  });
+
+  it.each(['device', 'account'])(
+    'ignores an uninstall confirmation from the previous %s',
+    async (changed) => {
+      const { list, ui } = await startUninstall();
+      const oldId = requests('begin')[0]![2][0].input.operationId;
+      const gate = Promise.withResolvers<void>();
+      const original = mocks.invoke.getMockImplementation()!;
+      mocks.invoke.mockImplementation(async (device, channel, args) => {
+        if (args[0].actionId === 'management:operation' && args[0].input.operationId === oldId)
+          await gate.promise;
+        return original(device, channel, args);
+      });
+      await advance(1_300);
+      expect(requests('operation')).toHaveLength(1);
+      list.removed = true;
+      if (changed === 'account') act(() => setDataOwnerGeneration('another-owner'));
+      else ui.rerender(page('C'));
+      expect(listShown()).toBe(true);
+      await advance(0);
+      fireEvent.click(screen.getByRole('radio', { name: 'skillhub.home.local' }));
+      fireEvent.click(screen.getByText('B other'));
+      await advance(0);
+      reply = 'succeeded';
+      gate.resolve();
+      await advance(0);
+      expect(listShown()).toBe(false);
+      expect(screen.getByText('# Target local content')).toBeTruthy();
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(requests('begin')).toHaveLength(1);
+    },
+  );
+
+  it('shows the new revision before allowing another uninstall of the same item', async () => {
+    const { list } = await startUninstall();
+    reply = lost();
+    await advance(160_000);
+    vi.mocked(toast.warning).mockClear();
+    list.revision = 'r2';
+    reply = 'succeeded';
+    await clickUninstall();
+    expect(requests('begin')).toHaveLength(1);
+    expect(mocks.confirm).toHaveBeenCalledTimes(1);
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith('skillhub.remote.unconfirmed');
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(listShown()).toBe(false);
+    expect(requests('read-file').at(-1)?.[2][0].input.expectedRevision).toBe('r2');
+
+    reply = 'running';
+    await clickUninstall();
+    expect(requests('begin')).toHaveLength(2);
+    expect(requests('begin').at(-1)?.[2][0].input.expectedRevision).toBe('r2');
+    expect(mocks.confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, 'version', 'scope'] as const)(
+    'consumes earlier install success on the click with a mismatched copy: %s',
+    async (copy) => {
+      await startInstall();
+      reply = lost();
+      await advance(160_000);
+      vi.mocked(toast.warning).mockClear();
+      installed = copy;
+      reply = 'succeeded';
+      await pickProject();
+      expect(requests('begin')).toHaveLength(1);
+      expect(mocks.confirm).toHaveBeenCalledTimes(1);
+      expect(toast.warning).toHaveBeenCalledExactlyOnceWith('skillhub.remote.unconfirmedInstall');
+      expect(toast.success).not.toHaveBeenCalled();
+
+      if (copy === 'version') {
+        fireEvent.click(screen.getByRole('button', { name: 'skillhub.marketCard.clone' }));
+        await advance(0);
+        expect(within(screen.getByRole('dialog')).getByRole('button', { name: /Target project/ }))
+          .toHaveProperty('disabled', true);
+        installed = false;
+        fireEvent(window, new Event('focus'));
+        await advance(0);
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /Target project/ }));
+        await advance(0);
+      } else {
+        await pickProject();
+      }
+      expect(requests('begin')).toHaveLength(2);
+      expect(mocks.confirm).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it.each(['waiting', 'released'])('stops polling after closing a %s install', async (state) => {
     const ui = await startInstall();

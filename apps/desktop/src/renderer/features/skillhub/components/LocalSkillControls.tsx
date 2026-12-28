@@ -65,8 +65,6 @@ export function LocalSkillControls({ skill, disabled = false, onUninstalled }: {
         if (!target.current() || result.phase === 'cancelled' || result.phase === 'unconfirmed') return;
         if (result.phase !== 'succeeded') throw new Error('UNAVAILABLE');
         toast.success(t('skillhub.detail.uninstalledToast', { name: skill.name }));
-        await target.refresh();
-        if (target.current()) onUninstalled?.();
         return;
       }
       const result = await window.electronAPI.skillhub.uninstall(skill.absolutePath, skill.id);
