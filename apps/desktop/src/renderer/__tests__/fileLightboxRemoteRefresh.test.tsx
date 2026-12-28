@@ -162,6 +162,8 @@ beforeEach(() => {
       },
       fileBrowser: {
         chatFetch,
+        chatCancel: async () => {},
+        onTransferProgress: () => () => {},
         readFile,
         stat,
         onEvent: () => () => {},
