@@ -39,6 +39,7 @@ import { createRemoteAgentHandle } from '../../remote-agent/controller/proxyHand
 import { ExecutorWorkspace } from '../../remote-agent/executor/workspace.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import { beginChannelToolScope, readChannelEventInputClientId, readChannelToolScope } from '../../im/shared/channelToolScope.js';
 import { handleSessionEvent, type SessionEventDependencies } from '../sessionEventPipeline.js';
 import { flushSessionPiTurnUsage, retryPendingPiUsageReceipts } from '../piUsageReceipts.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
@@ -5551,6 +5552,40 @@ describe('usage through the production event pipeline', () => {
 
 
 describe('Bot adapters in the shared event pipeline', () => {
+  it.each([
+    ['done', { status: 'cancelled' }],
+    ['done', { status: 'completed' }],
+    ['error', { message: 'disconnected', isTerminal: true }],
+  ] as const)('settles %s %j after Feishu revocation without restoring tool access', async (type, data) => {
+    const h = harness();
+    const identity = { sessionId: h.session.id, sessionInstanceId: h.session.instanceId };
+    let granted = true;
+    const release = beginChannelToolScope({ ...identity, scope: {
+      channel: 'feishu', im: {} as never, botId: 'bot', laneUserId: 'group', chatId: 'group', threadId: '',
+      chatKind: 'group', requesterIsOwner: false, triggerMessageId: 'message', companion: false,
+      memberFullAccess: { current: () => granted, watch: () => () => {} }, inputClientId: 'original-input',
+    } });
+    const usage = vi.fn();
+    try {
+      h.activity.setSessionInTurn('task', true);
+      expect(readChannelToolScope(identity)?.channel).toBe('feishu');
+      granted = false;
+      handleSessionEvent({ ...h.dependencies, recordProviderPartyUsage: usage }, h.session, event(type, data));
+      expect(h.deps.broadcastToAllWindows).toHaveBeenCalledWith('maker:event', expect.objectContaining({
+        event: expect.objectContaining({ type, agentMeta: expect.objectContaining({ replyToClientId: 'original-input' }) }),
+      }));
+      expect(effects.fn('flushAssistantBlock')).toHaveBeenCalledOnce();
+      expect(h.activity.isSessionInTurn('task')).toBe(false);
+      expect(usage).toHaveBeenCalledOnce();
+      expect(() => readChannelToolScope(identity)).toThrow('FEISHU_MEMBER_ACCESS_CHANGED');
+      expect(readChannelEventInputClientId({ ...identity, sessionInstanceId: 'replacement' })).toBeUndefined();
+    } finally {
+      release();
+      await h.dispose();
+    }
+    expect(readChannelEventInputClientId(identity)).toBeUndefined();
+  });
+
   it('keeps peer replies private in persistence and broadcast before done clears the input', () => {
     const h = harness();
     h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('bot-dm:thread:delivery');

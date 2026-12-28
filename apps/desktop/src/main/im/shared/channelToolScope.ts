@@ -163,14 +163,24 @@ export function beginChannelToolScope(args: {
   };
 }
 
-export function readChannelToolScope(args: {
+interface ChannelScopeIdentity {
   sessionId?: string;
   sessionInstanceId?: string;
-}): ChannelToolScope | null {
+}
+
+function findChannelScope(args: ChannelScopeIdentity): ChannelToolScope | null {
   if (!args.sessionId || !args.sessionInstanceId) return null;
   const active = activeBySession.get(args.sessionId);
-  if (!active || active.sessionInstanceId !== args.sessionInstanceId) return null;
-  const scope = active.scope;
+  return active?.sessionInstanceId === args.sessionInstanceId ? active.scope : null;
+}
+
+export function readChannelEventInputClientId(args: ChannelScopeIdentity): string | undefined {
+  return findChannelScope(args)?.inputClientId;
+}
+
+export function readChannelToolScope(args: ChannelScopeIdentity): ChannelToolScope | null {
+  const scope = findChannelScope(args);
+  if (!scope) return null;
   if (scope.channel === 'feishu' && scope.memberFullAccess && !scope.memberFullAccess.current()) {
     throw new Error('FEISHU_MEMBER_ACCESS_CHANGED');
   }

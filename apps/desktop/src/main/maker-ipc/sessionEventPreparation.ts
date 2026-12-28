@@ -10,7 +10,7 @@ import { beginCompanyTurn } from '../usage/companyTokenFacts.js';
 import { NATIVE_HISTORY_CHECKPOINT } from '../remote-agent/nativeHistoryTransfer.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '@cindy/maker-core';
 import { taskResultClientIdForInput } from '../../shared/botCollaboration.js';
-import { readChannelToolScope } from '../im/shared/channelToolScope.js';
+import { readChannelEventInputClientId } from '../im/shared/channelToolScope.js';
 import { isQuietScheduledOutput, revealScheduledOutput } from '../scheduler-host/silent-output.js';
 import {
   stampTurnCompletionPolicy,
@@ -211,7 +211,7 @@ export function prepareSessionEvent(
       }
     : event;
   if (!activeInputId && event.turnScope !== 'background') {
-    const inputClientId = readChannelToolScope({ sessionId: session.id, sessionInstanceId: session.instanceId })?.inputClientId;
+    const inputClientId = readChannelEventInputClientId({ sessionId: session.id, sessionInstanceId: session.instanceId });
     if (inputClientId) attributedEvent = {
       ...attributedEvent, agentMeta: { ...attributedEvent.agentMeta, replyToClientId: inputClientId },
     };
