@@ -422,15 +422,17 @@ test('a process in another directory cannot overlap the only slot, and exiting w
   assert.deepEqual(await fs.readdir(options.lockDir), []);
 });
 
-test('child scripts under Vitest do not wait for the parent lease and CI leaves no files', async t => {
+test('child scripts under Vitest and Node tests do not wait for the parent lease and CI leaves no files', async t => {
   const options = await isolatedBudget(t, 1);
   const ci = await acquireLocalWorkBudget({ ...options, env: { CI: 'true' } });
   assert.equal(ci.workers, options.requested);
   assert.deepEqual(await fs.readdir(options.lockDir), []);
   const parent = await acquireLocalWorkBudget(options);
-  const child = await acquireLocalWorkBudget({ ...options, env: { VITEST_WORKER_ID: '1' }, signal: AbortSignal.timeout(3000) });
-  assert.equal(child.workers, 1);
-  await child.release();
+  for (const env of [{ VITEST_WORKER_ID: '1' }, { NODE_TEST_CONTEXT: 'child-v8' }]) {
+    const child = await acquireLocalWorkBudget({ ...options, env, signal: AbortSignal.timeout(3000) });
+    assert.equal(child.workers, 1);
+    await child.release();
+  }
   assert.deepEqual(await fs.readdir(options.lockDir), ['0']);
   await parent.release();
 });

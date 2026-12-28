@@ -4,6 +4,7 @@
 > **适用路径**：`pnpm-workspace.yaml`、`.npmrc`、`.nvmrc`、`scripts/ensure-deps.mjs`、`scripts/run-isolated-test.mjs`
 
 - 环境版本以根 `package.json` `engines`/`packageManager` 为准；新 worktree 独立执行 `pnpm install`（勿加 `--ignore-scripts`，勿跨 checkout 复制 `node_modules`）。
+- 本机执行 `pnpm --filter @cindy/host test`、`test:shard`、`test:files` 时，每批最多用 3 个测试进程，与同一用户、同一系统临时目录下的 Vitest、类型检查和构建共享自动计算的额度。通过 `pnpm test:isolated -- pnpm --filter @cindy/host test` 运行时，外层先申请额度再创建隔离环境。CI 沿用原并发策略。
 - 隔离测试统一使用 `pnpm test:isolated -- <命令>`（`scripts/run-isolated-test.mjs`），不要各任务手写临时包装脚本：默认拒收继承的 `GIT_*` 环境变量（防子进程误写宿主 `.git` 元数据），把 `HOME`/`TMPDIR`/`XDG_*`/`NODE_COMPILE_CACHE` 隔离进独占临时目录；macOS 同卷复用离线依赖优先用 APFS 写时复制克隆（`cloneDirectoryCow`），禁止反复物理解压大型依赖归档。
 - 隔离测试默认设 `TSX_DISABLE_CACHE=1`（防共享 `/tmp/tsx-<uid>` 缓存溢出）。只有 `node --test` 的文件数多于实际并发（通配符或不写文件按多算），或运行 `pnpm test` 这类没点名测试文件的包脚本时，才改用本轮 `TMPDIR` 里的缓存，任何 `--cleanup` 模式结束时都会删除。用 `bash -c` 包一层时启动器看不到文件数，一律关闭；切目录请用 `--cwd`。测试给子进程自建环境变量时须带上 `TMPDIR`（Windows 为 `TEMP`），否则会写回共享目录。
 - 隔离测试需要保留失败现场时默认执行 `--cleanup slim`：删除能重建的 `node_modules`、`offline-deps`、`deps.tar`、tsx 缓存与 Node 编译缓存（`tmp/node-compile-cache`），仅保留轻量日志、脚本与回执。`all` 删除整个沙箱，`none` 只删 tsx 缓存。反复使用同一个 `--sandbox` 时，`slim` 之后的下一轮要重新编译；想复用编译缓存就用 `--cleanup none`，用完自行删除沙箱。

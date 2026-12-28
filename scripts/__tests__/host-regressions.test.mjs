@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { load } from 'js-yaml';
 import { tsImport } from 'tsx/esm/api';
 import { HOST_SHARD_COUNTS } from '../ci-changes.mjs';
+import { acquireLocalWorkBudget } from '../shared/local-work-budget.mjs';
 
 const { HOST_PACKAGE_PR_INPUTS } = await tsImport('../../apps/host/scripts/host-package-inputs.ts', import.meta.url);
 
@@ -39,11 +40,65 @@ function fixture(t) {
   for (const name of ['test-region', 'register-raw']) writeFileSync(join(cwd, `src/loaders/${name}.mjs`), '');
   return cwd;
 }
+function copyRunner(cwd) {
+  const scripts = join(cwd, 'apps/host/scripts');
+  const shared = join(cwd, 'scripts/shared');
+  mkdirSync(scripts, { recursive: true });
+  mkdirSync(shared, { recursive: true });
+  const entry = join(scripts, 'test-regressions.mts');
+  copyFileSync(runner, entry);
+  copyFileSync(shardPlan, join(scripts, 'host-shard-plan.ts'));
+  for (const name of ['node-test-budget.mjs', 'local-work-budget.mjs']) {
+    copyFileSync(new URL('../shared/' + name, import.meta.url), join(shared, name));
+  }
+  return entry;
+}
 function selected(cwd, childEnv, ...args) {
   const result = spawnSync(process.execPath, args, { cwd, env: childEnv, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   return [...result.stdout.matchAll(/^# FILE (.+)$/gm)].map(match => match[1]);
 }
+
+test('Host package tests use remaining build slots, release on failure and preserve CI defaults', async t => {
+  const cwd = fixture(t);
+  const lockDir = join(cwd, 'cindy-work-v1-' + (process.getuid?.() ?? 'local'));
+  const build = await acquireLocalWorkBudget({ lockDir, capacity: () => 9, env: {}, label: 'build', requested: 7 });
+  t.after(() => build.release());
+  const probe = join(cwd, 'probe.cjs');
+  writeFileSync(probe, `
+    const os = require('node:os');
+    os.availableParallelism = () => 10;
+    os.loadavg = () => [0, 0, 0];
+    os.freemem = os.totalmem = () => 32 * 1024 ** 3;
+    if (process.execArgv.includes('--test')) {
+      console.log(JSON.stringify([...process.execArgv, ...process.argv.slice(1)]));
+      process.exit(23);
+    }
+  `);
+  const host = resolve(dirname(runner), '..');
+  const { scripts } = JSON.parse(readFileSync(join(host, 'package.json'), 'utf8'));
+  const [node, ...args] = scripts.test.split(' ');
+  assert.equal(node, 'node');
+  const local = { ...env, CI: '', GITHUB_ACTIONS: '', VITEST_WORKER_ID: '', TMPDIR: cwd, TEMP: cwd, TMP: cwd,
+    NODE_OPTIONS: `--require="${probe}"` };
+  const run = (extraEnv, ...flags) => {
+    const result = spawnSync(process.execPath, [...args, ...flags], {
+      cwd: host, env: { ...local, ...extraEnv }, encoding: 'utf8', timeout: 10000,
+    });
+    assert.equal(result.status, 23, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const expected = (...flags) => ['--import', './src/loaders/test-region.mjs', '--import', 'tsx',
+    '--import', './src/loaders/register-raw.mjs', '--test', ...flags, 'src/**/*.test.mjs', 'src/**/*.test.ts'];
+  assert.deepEqual(run({}), expected('--test-concurrency=1'));
+  assert.deepEqual(readdirSync(lockDir).sort(), ['1', '2', '3', '4', '5', '6', '7']);
+  await build.release();
+  assert.deepEqual(run({}), expected('--test-concurrency=3'));
+  assert.deepEqual(run({}, '--test-concurrency=9'), expected('--test-concurrency=3'));
+  assert.deepEqual(run({}, '--', '--test-concurrency', '2'), expected('--test-concurrency=2'));
+  assert.deepEqual(run({ CI: '1' }), expected());
+  assert.deepEqual(readdirSync(lockDir), []);
+});
 
 test('Host shards cover each file in the real unsharded suite exactly once', t => {
   const probe = join(fixture(t), 'inventory.cjs');
@@ -71,11 +126,9 @@ test('Host shards cover each file in the real unsharded suite exactly once', t =
 
 test('Host shards balance each platform by its own measured weights and assign new files deterministically', t => {
   const cwd = fixture(t);
-  const entry = join(cwd, 'test-regressions.mts');
-  copyFileSync(runner, entry);
-  copyFileSync(shardPlan, join(cwd, 'host-shard-plan.ts'));
-  writeFileSync(join(cwd, 'host-regression-durations.tsv'), 'src/b.test.mjs\t8000\t2000\t8000\nsrc/c.test.ts\t9000\t9000\t3000\nsrc/d.test.ts\t500\n');
-  writeFileSync(join(cwd, 'host-windows-startup-mutex-tests.txt'), '# listed suites only change the Windows plan\nsrc/a.test.mjs\nsrc/c.test.ts\nsrc/g.test.ts\n');
+  const entry = copyRunner(cwd);
+  writeFileSync(join(dirname(entry), 'host-regression-durations.tsv'), 'src/b.test.mjs\t8000\t2000\t8000\nsrc/c.test.ts\t9000\t9000\t3000\nsrc/d.test.ts\t500\n');
+  writeFileSync(join(dirname(entry), 'host-windows-startup-mutex-tests.txt'), '# listed suites only change the Windows plan\nsrc/a.test.mjs\nsrc/c.test.ts\nsrc/g.test.ts\n');
   for (const file of ['a.test.mjs', 'b.test.mjs', 'c.test.ts', 'd.test.ts', 'e.test.ts', 'f.test.mjs', 'g.test.ts']) {
     writeFileSync(join(cwd, 'src', file), `console.log('FILE src/${file}')`);
   }
@@ -100,11 +153,9 @@ test('Host shards balance each platform by its own measured weights and assign n
 
 test('a Host shard starts its files alphabetically, the order its plan is timed in, however long they are', t => {
   const cwd = fixture(t);
-  const entry = join(cwd, 'test-regressions.mts');
-  copyFileSync(runner, entry);
-  copyFileSync(shardPlan, join(cwd, 'host-shard-plan.ts'));
-  writeFileSync(join(cwd, 'host-windows-startup-mutex-tests.txt'), '');
-  writeFileSync(join(cwd, 'host-regression-durations.tsv'), 'src/a.test.mjs\t1000\nsrc/b.test.ts\t5000\nsrc/c.test.mjs\t9000\n');
+  const entry = copyRunner(cwd);
+  writeFileSync(join(dirname(entry), 'host-windows-startup-mutex-tests.txt'), '');
+  writeFileSync(join(dirname(entry), 'host-regression-durations.tsv'), 'src/a.test.mjs\t1000\nsrc/b.test.ts\t5000\nsrc/c.test.mjs\t9000\n');
   const journal = join(cwd, 'started.txt');
   for (const file of ['a.test.mjs', 'b.test.ts', 'c.test.mjs']) {
     writeFileSync(join(cwd, 'src', file), `(await import('node:fs')).appendFileSync(${JSON.stringify(journal)}, '${file} ');`);
@@ -204,7 +255,7 @@ test('Windows runs each startup-mutex suite once in a serial batch and balances 
   for (const shard of shardArgs(ciHostShards.windows)) {
     const result = spawnSync(process.execPath, ['--experimental-strip-types', '--import', pathToFileURL(windows).href,
       runner, '--test-shard', shard, '--test-reporter=tap'], {
-      cwd, encoding: 'utf8', env: { ...env, NODE_OPTIONS: `--import=${pathToFileURL(probe).href}` },
+      cwd, encoding: 'utf8', env: { ...env, CI: '1', NODE_OPTIONS: `--import=${pathToFileURL(probe).href}` },
     });
     assert.equal(result.status, 0, result.stderr);
     const modes = new Map([...result.stdout.matchAll(/^BATCH (\d+) (\S+)$/gm)].map(match => [match[1], match[2]]));
@@ -243,7 +294,9 @@ test('Host shard wrapper propagates SIGINT and SIGTERM in both directions', {
       process.exit(23);
     }
   `);
-  const signalEnv = { ...env, NODE_OPTIONS: `--require="${latch}"` };
+  const signalEnv = { ...env, CI: '', GITHUB_ACTIONS: '', VITEST_WORKER_ID: '', TMPDIR: cwd,
+    NODE_OPTIONS: `--require="${latch}"` };
+  const lockDir = join(cwd, 'cindy-work-v1-' + process.getuid());
   for (const signal of ['SIGINT', 'SIGTERM']) {
     for (const destination of ['wrapper', 'runner']) {
       const wrapper = spawn(process.execPath, ['--experimental-strip-types', runner, '--test-shard', '1/1'], { cwd, env: signalEnv, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -257,9 +310,11 @@ test('Host shard wrapper propagates SIGINT and SIGTERM in both directions', {
         break;
       }
       assert.ok(runnerPid > 0);
+      assert.equal(readdirSync(lockDir).length, 1);
       t.after(() => { try { process.kill(runnerPid, 'SIGKILL'); } catch { } });
       process.kill(destination === 'wrapper' ? wrapper.pid : runnerPid, signal);
       assert.deepEqual(await exited, [null, signal], destination);
+      assert.deepEqual(readdirSync(lockDir), []);
       assert.throws(() => process.kill(runnerPid, 0), { code: 'ESRCH' });
     }
   }
@@ -387,11 +442,9 @@ test('slow Host shards annotate CI without failing the test job', t => {
 
 test('Host targeted mode runs only requested files, keeps Windows serial isolation and fails closed on invalid input', t => {
   const cwd = fixture(t);
-  const entry = join(cwd, 'test-regressions.mts');
-  copyFileSync(runner, entry);
-  copyFileSync(shardPlan, join(cwd, 'host-shard-plan.ts'));
-  writeFileSync(join(cwd, 'host-regression-durations.tsv'), 'src/a.test.mjs\t1000\t1000\t1000\n');
-  writeFileSync(join(cwd, 'host-windows-startup-mutex-tests.txt'), 'src/mutex.test.ts\n');
+  const entry = copyRunner(cwd);
+  writeFileSync(join(dirname(entry), 'host-regression-durations.tsv'), 'src/a.test.mjs\t1000\t1000\t1000\n');
+  writeFileSync(join(dirname(entry), 'host-windows-startup-mutex-tests.txt'), 'src/mutex.test.ts\n');
   for (const name of ['a.test.mjs', 'b.test.ts', 'mutex.test.ts']) {
     writeFileSync(join(cwd, 'src', name), `console.log('RAN', '${name}');\n`);
   }

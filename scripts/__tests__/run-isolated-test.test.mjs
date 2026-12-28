@@ -561,6 +561,24 @@ test("node test worker limits respect file counts, explicit caps and the option 
   }
 });
 
+test("isolation budgets Host package scripts before the sandbox sets CI and replaces TMPDIR", async () => {
+  const host = ["pnpm", "--filter", "@cindy/host"];
+  for (const [prefix, flags, requested] of [
+    [[...host, "test"], [], Math.min(3, Math.max(1, os.availableParallelism() - 1))],
+    [[...host, "test"], ["--test-concurrency=12"], 3],
+    [[...host, "run", "test:shard", "1/2"], ["--test-concurrency", "2"], 2],
+    [["pnpm.cmd", "--filter=@cindy/host", "test:files", "--"], ["--test-concurrency=1"], 1],
+  ]) {
+    const command = [...prefix, ...flags, "--test-reporter=tap"];
+    const result = await withNodeTestBudget(command, {}, args => args, async options => {
+      assert.equal(options.requested, requested);
+      return { workers: 1, async release() {} };
+    });
+    assert.deepEqual(result, [...prefix, "--test-concurrency=1", "--test-reporter=tap"]);
+    assert.equal(await withNodeTestBudget(command, { CI: "true" }, args => args, assert.fail), command);
+  }
+});
+
 test("isolation leaves CI, nested tests, script arguments and invalid options to the original runner", async () => {
   for (const [env, command] of [
     [{ CI: "1" }, ["node", "--test"]],
@@ -570,6 +588,8 @@ test("isolation leaves CI, nested tests, script arguments and invalid options to
     [{}, ["node", "tool.mjs", "--test"]],
     [{}, ["node", "--", "--test"]],
     [{}, ["pnpm", "--test"]],
+    [{}, ["pnpm", "--filter", "@cindy/host", "build"]],
+    [{}, ["pnpm", "--filter", "@cindy/other", "test"]],
     [{}, ["node", "--test", "--watch"]],
     [{}, ["node", "--test", "--watch-path=tests"]],
     [{}, ["node", "--test", "--eval=1"]],
