@@ -220,6 +220,12 @@ function oauthRuntimeEndpointSignature(config: CustomProviderConfig | null): str
 
 export type ProviderMutationCore = ReturnType<typeof createProviderMutationCore>;
 
+export interface ProviderListing {
+  complete: boolean;
+  ids: ReadonlySet<string>;
+  superseded?: AbortSignal;
+}
+
 export function createProviderMutationCore(deps: ProviderMutationDeps, env: ProviderMutationEnvironment) {
   const {
     store,
@@ -242,13 +248,24 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
   } = env;
 
   const modelSourceConfigGenerations = new Map<string, symbol>();
+  const withdrawalReviews = new Map<string, {
+    revision: number; owner: ReturnType<typeof captureProviderOwnerSession>; superseded: AbortSignal[];
+  }>();
   const listingReceipts = new Map<string, { providerId: string; agent: AgentKind; revision: number; configGeneration: symbol | undefined;
-    owner: ReturnType<typeof captureProviderOwnerSession> }>();
+    owner: ReturnType<typeof captureProviderOwnerSession>; listing: ProviderListing }>();
   const listingReceiptIssuer = randomUUID();
-  const issueListingReceipt = (providerId: string, agent: AgentKind, revision: number, configGeneration: symbol | undefined) => {
+  const invalidateListing = (providerId: string, agent: AgentKind) => {
+    withdrawalReviews.delete(providerId);
+    for (const [receipt, entry] of listingReceipts) {
+      if (entry.providerId === providerId && entry.agent === agent) listingReceipts.delete(receipt);
+    }
+  };
+  const issueListingReceipt = (providerId: string, agent: AgentKind, revision: number, configGeneration: symbol | undefined,
+    listing: ProviderListing) => {
     const owner = captureProviderOwnerSession();
     const receipt = [listingReceiptIssuer, owner?.generation ?? '', randomUUID()].join('.');
-    listingReceipts.set(receipt, { providerId, agent, revision, configGeneration, owner });
+    invalidateListing(providerId, agent);
+    listingReceipts.set(receipt, { providerId, agent, revision, configGeneration, owner, listing });
     while (listingReceipts.size > 64) listingReceipts.delete(listingReceipts.keys().next().value!);
     return receipt;
   };
@@ -258,18 +275,19 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     assertProviderMutationOwner(listingReceipts.get(receipt)?.owner
       ?? (current && issuer === listingReceiptIssuer ? { ...current, generation: Number(generation) } : undefined));
   };
-  const consumeListingReceipt = (receipt: string, providerId: string, agent: AgentKind): boolean => {
+  const consumeListingReceipt = (receipt: string, providerId: string, agent: AgentKind): ProviderListing | undefined => {
     const entry = listingReceipts.get(receipt);
     const id = storedCustomProviderId(providerId);
-    return !!entry && entry.providerId === id && entry.agent === agent
+    return !!entry && !entry.listing.superseded?.aborted && entry.providerId === id && entry.agent === agent
       && getProviderRouteCredentialRevision(id) === entry.revision
-      && modelSourceConfigGenerations.get(id) === entry.configGeneration;
+      && modelSourceConfigGenerations.get(id) === entry.configGeneration ? entry.listing : undefined;
   };
   const sanitizeModelSources = (
     config: CustomProviderConfig, previous: CustomProviderConfig | null,
     keys: Record<string, string>, headers: CustomProviderHeaderSecrets,
     credentialAgents: ReadonlySet<string> = new Set(),
-    markerAgents: ReadonlySet<string> | 'all' = new Set(),
+    listings: ReadonlyMap<string, ProviderListing> = new Map(),
+    complete = false,
     freshSourceModels?: Map<AgentKind, Set<string>>,
   ): CustomProviderConfig => ({ ...config, runtimes: Object.fromEntries(
     Object.entries(config.runtimes).map(([agent, runtime]) => {
@@ -321,16 +339,19 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           (model.route?.requestPath ?? runtime.requestPath ?? '') === (runtime.requestPath ?? '')) {
           freshIds.add(model.id);
         }
-        const proven = markerAgents === 'all' || markerAgents.has(agent);
-        const listedUpstream = sameContext && ((proven && submittedListed === true) || (priorModel?.listedUpstream === true
+        const listing = listings.get(agent);
+        const listedUpstream = sameContext && ((listing && submittedListed === true) || (priorModel?.listedUpstream === true
           && JSON.stringify(priorModel.route ?? null) === JSON.stringify(model.route ?? null)));
+        const missingUpstream = listedUpstream && !listing?.ids.has(model.id) && (complete
+          ? submittedMissing === true
+          : priorModel?.missingUpstream && (listings.size > 0 || submittedMissing === true));
         const glmRow = model.id === GLM_REALTIME_FLASH && (isGlmApiBase(runtime.baseUrl) || isGlmPresetRoute(runtime.baseUrl, runtime.catalogPresetId)
           || (prior && (isGlmApiBase(prior.baseUrl) || isGlmPresetRoute(prior.baseUrl, prior.catalogPresetId))));
         const savedModel = glmRow && !(accepted && signatures.length) && !hasGlmFlashDiscovery(priorModel)
           ? clearGlmFlashDiscovery(rest) : rest;
         return { ...savedModel, ...((accepted ? source : old) ? { discoveredSource: accepted ? source : old } : {}),
           ...(listedUpstream ? { listedUpstream: true as const } : {}),
-          ...(listedUpstream && proven && submittedMissing === true ? { missingUpstream: true as const } : {}) };
+          ...(missingUpstream ? { missingUpstream: true as const } : {}) };
       }) }];
     }),
   ) });
@@ -933,8 +954,12 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
         const previous = await store.getCustomProvider(config.id);
         assertProviderMutationOwner(ownerAtIngress);
         if (!previous) throwIpcError('NOT_FOUND', `custom provider '${config.id}' not found`);
+        const review = options.removeWithdrawnModels ? withdrawalReviews.get(config.id) : undefined;
         if (options.removeWithdrawnModels) {
           if (Object.keys(keys).length) throwIpcError('INVALID_PARAMS', 'withdrawal removal cannot change credentials');
+          if (!review || review.superseded.some(signal => signal.aborted)
+            || !providerMutationOwnerMatches(review.owner) || review.revision !== getProviderRouteCredentialRevision(config.id))
+            return { ok: true, withdrawnRemoved: [], withdrawnGoneIds: [] };
           const result = removeConfirmedWithdrawnModels(previous, options.removeWithdrawnModels);
           config = result.config;
           withdrawnResult = { removed: result.removed, goneIds: result.goneIds };
@@ -999,12 +1024,15 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           config.id,
           planProviderHeaderMutations(config, separated.headers, 'update', previous),
         );
-        const markerAgents = options.removeWithdrawnModels ? 'all' as const : new Set(
-          Object.entries(options.listingReceipts ?? {}).flatMap(([agent, receipt]) =>
-            receipt && consumeListingReceipt(receipt, config.id, agent as AgentKind) ? [agent] : []));
+        const listings = new Map<string, ProviderListing>();
+        for (const [agent, receipt] of Object.entries(options.listingReceipts ?? {})) {
+          const listing = consumeListingReceipt(receipt, config.id, agent as AgentKind);
+          if (listing) listings.set(agent, listing);
+        }
+        const complete = listings.size > 0 && Object.keys(config.runtimes).every(agent => listings.get(agent)?.complete);
         const freshSourceModels = new Map<AgentKind, Set<string>>();
         separated.config = sanitizeModelSources(separated.config, previous, keys, separated.headers,
-          new Set([...keyMutations, ...headerMutations].map(mutation => mutation.agent)), markerAgents, freshSourceModels);
+          new Set([...keyMutations, ...headerMutations].map(mutation => mutation.agent)), listings, complete, freshSourceModels);
         const codexCredentialGenerationChanged =
           keyMutations.some((mutation) => mutation.agent === 'codex') ||
           headerMutations.some((mutation) => mutation.agent === 'codex') ||
@@ -1119,6 +1147,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           }
         }
         modelSourceConfigGenerations.set(config.id, Symbol(config.id));
+        withdrawalReviews.delete(config.id);
         await afterChange(
           codexHostPrepared,
           codexHostChangeRequired || stopped || rollbackFailed ? commitRouteMutation : undefined,
@@ -1127,6 +1156,10 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
         if (stopped) throwIpcError('PRECONDITION_FAILED', PROVIDER_CREDENTIALS_NOT_WRITTEN);
         assertProviderMutationOwner(ownerAtIngress);
         if (credentialFailure) throwIpcError('INTERNAL', 'provider credential update failed and could not be rolled back');
+        if ((complete || review) && Object.values(updated.runtimes).some(runtime => runtime?.models.some(model => model.missingUpstream))) {
+          const superseded = review?.superseded ?? [...listings.values()].flatMap(listing => listing.superseded ?? []);
+          withdrawalReviews.set(config.id, { revision: getProviderRouteCredentialRevision(config.id), owner: ownerAtIngress, superseded });
+        }
         return { ok: true, ...(speechReferenceAdded ? { speechReferenceAdded: true as const } : {}),
           ...(withdrawnResult ? { withdrawnRemoved: withdrawnResult.removed, withdrawnGoneIds: withdrawnResult.goneIds } : {}) };
       } finally {
@@ -1374,6 +1407,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     providerConfigMutationCounts: providerConfigMutationCounts as ReadonlyMap<string, number>,
     oauthMutationGeneration: oauthMutationGeneration as ReadonlyMap<string, symbol>,
     modelSourceConfigGenerations,
+    invalidateListing,
     issueListingReceipt,
     beginOAuthMutation,
     isOAuthMutationCurrent,

@@ -7,6 +7,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/RelayServicePanel.tsx"
   - "apps/desktop/src/main/device-link/selfHostedRelayRuntime.ts"
   - "apps/harmony/entry/src/main/ets/pages/SettingsPage.ets"
+  - "apps/harmony/entry/src/main/ets/pages/TaskContent.ets"
+  - "apps/harmony/entry/src/main/ets/services/homeManagement.js"
   - "apps/harmony/entry/src/main/ets/services/nativeEntry.js"
   - "apps/harmony/entry/src/main/ets/services/workspace.js"
   - "apps/desktop/src/renderer/components/sidebar/MobileDownloadDialog.tsx"
@@ -24,6 +26,7 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
+  - "apps/mobile/src/session/agentErrorI18n.ts"
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
   - "apps/mobile/src/session/DeliveredFiles.tsx"
@@ -49,7 +52,7 @@ sources:
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-28
-verifiedRevision: e16da686a543b357fcfb82e7dd4ad8febfd17680
+verifiedRevision: 1f6492169c74d10e41896b7d9512f748a41d41c9
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -66,6 +69,10 @@ Tap the device name above the task list to change which tasks you see. A checkma
 ## Paste multiple lines in a remote terminal
 
 Tap **Paste** in the shortcut bar on your phone. If the terminal has bracketed paste enabled, the text appears on the input line for you to review. Otherwise, your phone shows a preview. Tap **Cancel** to keep your draft or **Send** to send the text. Commands may run immediately when you send them.
+
+## What to do if Codex stops after repeated context compaction
+
+Tap **Error Details** to see the input size Codex reported. That number can’t tell you whether an external action went through. Before continuing, check the original session’s queued messages and the last step with a confirmed result. For orders or payments, check the service’s records first. Don’t resubmit while the status is unclear.
 
 ## Continue a voice conversation in CarPlay
 
