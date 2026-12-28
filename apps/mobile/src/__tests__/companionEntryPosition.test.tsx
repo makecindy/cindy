@@ -540,6 +540,61 @@ describe('opening a companion chat whose first unread reply is on an earlier pag
   });
 });
 
+describe('already read messages above pages that are still missing', () => {
+  const gap = (loading: boolean) => ({ type: 'history_gap' as const, key: 'history-gap-m20', loading });
+  const all = conversation(80);
+  const items = (from: number, to: number) => buildMobileMessageRenderItems(all.slice(from - 1, to), {});
+  const split = (from: number, loading = true) => [...items(1, 20), gap(loading), ...items(from, 80)];
+
+  it('pages back through the missing part to the first unread reply', () => {
+    const onLoadEarlier = vi.fn();
+    const r = open(all, { ...entry(at('m20')), items: split(61, false), onLoadEarlier, canLoadEarlier: true, loadEarlierProgressKey: 'm61' });
+    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+    r.rerender({ items: split(41, false), loadEarlierProgressKey: 'm41' });
+    expect(onLoadEarlier).toHaveBeenCalledTimes(2);
+    r.rerender({ items: items(1, 80), loadEarlierProgressKey: 'm01', canLoadEarlier: true });
+    expect(onLoadEarlier).toHaveBeenCalledTimes(2);
+    expect(r.top('m22')).toBe(TOP_BAR + 64);
+    r.unmount();
+  });
+
+  it('does not page back when the latest messages already contain a read reply', () => {
+    const onLoadEarlier = vi.fn();
+    const r = open(all, { ...entry(at('m70')), items: split(61), onLoadEarlier, canLoadEarlier: true, loadEarlierProgressKey: 'm61' });
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+    r.unmount();
+  });
+
+  it.each(['task', 'companion'])('stays at the latest message while newer messages arrive and the missing part is filled (%s)', async (kind) => {
+    const companion = kind === 'companion';
+    const r = open(all.slice(0, 20), { companion, ...(companion ? entry(at('m80')) : {}), canLoadEarlier: true, loadEarlierProgressKey: 'm01' });
+    await act(async () => {});
+    expect(r.view().atLatest).toBe(true);
+    for (const next of [split(61), split(41), split(41, false), items(1, 80)]) {
+      r.rerender({ items: next, readingTail: { clientId: 'm80' }, loadEarlierProgressKey: next[21]!.key });
+      await act(async () => {});
+      expect(r.view()).toMatchObject({ atLatest: true, latestClear: true, lastVisible: key('m80') });
+    }
+    r.unmount();
+  });
+
+  it('does not move what is being read when newer messages arrive and the missing part is filled', async () => {
+    const r = open(all.slice(0, 20), { companion: false, canLoadEarlier: true, loadEarlierProgressKey: 'm01' });
+    await act(async () => {});
+    drag(r, [-300, -300]);
+    const reading = r.view().firstVisible!;
+    const id = reading.slice('message-'.length);
+    const before = r.top(id);
+    for (const next of [split(61), split(41), split(41, false), items(1, 80)]) {
+      r.rerender({ items: next, readingTail: { clientId: 'm80' }, loadEarlierProgressKey: next[21]!.key });
+      await act(async () => {});
+      expect(r.view().firstVisible).toBe(reading);
+      expect(r.top(id)).toBe(before);
+    }
+    r.unmount();
+  });
+});
+
 describe('late information while opening a companion chat', () => {
   it('moves to an earlier unread reply that background history fills in before the user scrolls', () => {
     const all = conversation(60);

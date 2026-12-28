@@ -995,7 +995,15 @@ export function saveDraft(
 export function captureDraftRecoveryScope(sessionId: string) {
   const token = captureDraftDiscardToken(sessionId);
   return {
+    flush: () => {
+      if (!isDraftDiscardTokenCurrent(token)) return;
+      draftFlushers.get(token.ownerScopedKey)?.();
+    },
     get: () => drafts.get(token.ownerScopedKey),
+    clearVoiceDictation: () => {
+      if (!isDraftDiscardTokenCurrent(token)) return;
+      voiceDictatedDraftKeys.delete(token.ownerScopedKey);
+    },
     save: (draft: ComposerDraft) => {
       if (!isDraftDiscardTokenCurrent(token)) return;
       saveDraftAtKey(sessionId, token.ownerScopedKey, draft, {
