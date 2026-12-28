@@ -38,6 +38,7 @@ it('ignores scheduled turns while retaining human replies, malformed origins and
   expect(await hasConversationChanges(0, 100)).toBe(false);
   add('human', 'user', 20);
   add('human-answer', 'assistant', 21);
+  add('compact-marker', 'assistant', 25, JSON.stringify({ compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565 } }));
   expect(await hasConversationChanges(20, 21)).toBe(true);
   expect(await hasConversationChanges(21, 22)).toBe(true);
   expect(await hasConversationChanges(22, 100)).toBe(false);

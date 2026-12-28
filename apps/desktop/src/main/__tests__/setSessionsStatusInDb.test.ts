@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1157,6 +1158,44 @@ describe('archiveSessionsSafely', () => {
       hostDrafts = [];
     } finally {
       subscriptions.__testing.reset();
+    }
+  });
+
+  it('skips archiving a failed task when a background compactBoundary is persisted after the error', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec(`
+        CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT);
+        INSERT INTO messages VALUES ('errored', 'error', '{"message":"boom"}', 100, NULL, NULL);
+        INSERT INTO messages VALUES ('errored', 'assistant', '""', 110, NULL, '{"compactBoundary":{"trigger":"auto","turnScope":"background"}}');
+      `);
+      configureTaskArchiveRuntime({
+        busy: () => false,
+        waiting: () => false,
+        pending: async () => false,
+      });
+      configureTaskArchivePlatform({
+        canRun: () => true,
+        protection: () => ({ ready: true, viewed: new Set(), drafts: new Set(), remoteUnknown: false }),
+        notice: vi.fn(),
+        settingsChanged: vi.fn(),
+      });
+      h.queryOne.mockImplementation(async (sql: string, params: unknown[]) => {
+        const id = String(params?.[0] ?? '');
+        if (sql.includes('FROM sessions s')) return baseRow(id);
+        if (sql.includes('SELECT role FROM messages')) {
+          return sqlite.prepare(sql).get(...params);
+        }
+        return undefined;
+      });
+      h.query.mockResolvedValue([{ agentMeta: JSON.stringify({ origin: { kind: 'session', senderSessionId: 'bot-main' } }) }]);
+
+      const result = await archiveSessionsSafely(['errored']);
+      expect(result.changed).toEqual([]);
+      expect(result.skipped).toEqual([{ sessionId: 'errored', reason: 'error' }]);
+      expect(h.tx).not.toHaveBeenCalled();
+    } finally {
+      sqlite.close();
     }
   });
 });

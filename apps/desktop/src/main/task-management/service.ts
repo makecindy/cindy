@@ -10,6 +10,7 @@ import {
   type SessionStatusChangeRow,
 } from '../localDb/ipc/sessions.js';
 import { isProvisionalSession } from '../localDb/provisionalSessions.js';
+import { nonTerminalBoundaryMessageSql } from '../localDb/sessionTerminal.js';
 import { createLogger } from '../logger.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { isHandoffTakenOverByUser, loadBotCreatedIds } from './botArchiveContext.js';
@@ -60,7 +61,7 @@ export async function isTaskWaitingOrPendingForArchive(id: string): Promise<bool
 
 async function hasActiveErrorTail(sessionId: string): Promise<boolean> {
   const row = await getDbClient().queryOne<{ role: string }>(
-    'SELECT role FROM messages WHERE session_id = ? AND rewind_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1',
+    `SELECT m.role FROM messages m WHERE m.session_id = ? AND m.rewind_at IS NULL AND ${nonTerminalBoundaryMessageSql('m')} ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`,
     [sessionId],
   );
   return row?.role === 'error';

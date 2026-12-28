@@ -318,12 +318,17 @@ describe('agent input queue snapshot durability boundary', () => {
         .run('task', JSON.stringify([queued('follow-up')]));
       mocks.getDbClient.mockReturnValue({ query: async (text: string, args: unknown[]) => sqlite.prepare(text).all(...args) });
       expect(await listResumableQueuedSessionIds()).toEqual([]);
-      sqlite.prepare('UPDATE messages SET content = ?').run(JSON.stringify({ dismissed: true }));
+      sqlite.prepare(
+        'INSERT INTO messages (session_id, role, content, created_at, rewind_at, agent_meta) VALUES (?, ?, ?, ?, NULL, ?)',
+      ).run('task', 'assistant', '""', 205, JSON.stringify({ compactBoundary: { trigger: 'auto', turnScope: 'background' } }));
+      expect(await hasPendingStartupQueueError('task')).toBe(true);
+      expect(await listResumableQueuedSessionIds()).toEqual([]);
+      sqlite.prepare('UPDATE messages SET content = ? WHERE role = ?').run(JSON.stringify({ dismissed: true }), 'error');
       expect(await listResumableQueuedSessionIds()).toEqual(['task']);
-      sqlite.prepare('UPDATE messages SET content = ?').run('{}');
-      sqlite.exec("INSERT INTO messages (session_id, role, content, created_at, rewind_at) VALUES ('task', 'assistant', '', 200, NULL)");
+      sqlite.prepare('UPDATE messages SET content = ? WHERE role = ?').run('{}', 'error');
+      sqlite.exec("INSERT INTO messages (session_id, role, content, created_at, rewind_at) VALUES ('task', 'assistant', '', 206, NULL)");
       expect(await listResumableQueuedSessionIds()).toEqual(['task']);
-      sqlite.exec("UPDATE messages SET rewind_at = 220 WHERE role = 'assistant'");
+      sqlite.exec("UPDATE messages SET rewind_at = 220 WHERE role = 'assistant' AND agent_meta IS NULL");
       expect(await hasPendingStartupQueueError('task')).toBe(true);
       expect(await listResumableQueuedSessionIds()).toEqual([]);
       sqlite.exec('UPDATE sessions SET cleared_at = 200');
