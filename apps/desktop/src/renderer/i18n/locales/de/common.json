@@ -2732,6 +2732,11 @@
       "deviceUnavailable": "Nicht verfügbar"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker-Berichte",
+        "preview": "Vorschau",
+        "oneLine": "Eine Zeile"
+      },
       "userBubble": {
         "title": "Farbe meiner Nachrichtenblasen",
         "presets": "Farbe",
@@ -10599,6 +10604,8 @@
         "manageAction": "Verwalten",
         "manageAria": "{{name}} verwalten",
         "oauthAuthorizationExpired": "Autorisierung abgelaufen — erneute Verbindung erforderlich",
+        "oauthReconnectSuggested": "Konto muss möglicherweise erneut verbunden werden",
+        "oauthReconnectSuggestedInSource": "Konto muss möglicherweise in {{name}} erneut verbunden werden",
         "installAria": "{{name}} installieren"
       },
       "market": {
@@ -14868,6 +14875,12 @@
       "terminateConfirmDescription": "Dadurch wird der Agent-Prozess zwangsweise beendet. Alle Aufgaben, die diesen Prozess verwenden, werden unterbrochen. Sende eine weitere Nachricht in einer betroffenen Aufgabe, um wieder einen Agent zu starten.",
       "terminated": "Prozess {{name}} gestoppt",
       "terminateFailed": "Dieser Prozess konnte nicht gestoppt werden – möglicherweise wurde er bereits beendet. Die Liste wird bei der nächsten Erfassung aktualisiert.",
+      "running": "Aktiv",
+      "idle": "Inaktiv",
+      "shared": "Gemeinsame Dienste",
+      "openSession": "Aufgabe öffnen",
+      "unavailable": "Aufgabe nicht verfügbar",
+      "trend": "Spitzen in 5 Min.",
       "sessionDetail": "Aufgabe: {{title}}"
     }
   },
@@ -15339,6 +15352,7 @@
       "hideFailed": "Der Freund konnte nicht aus- oder eingeblendet werden.",
       "moreActions": "Weitere Aktionen für {{name}}",
       "viewIcons": "Avatare",
+      "viewCompact": "Kompakte Liste",
       "showCollapsedTeammateAvatars": "Avatare im eingeklappten Zustand anzeigen",
       "sectionExpand": "Freunde ausklappen",
       "showLess": "Weniger anzeigen",
@@ -15464,6 +15478,7 @@
       "keepMine": "Meine Änderungen behalten",
       "saveFailed": "Nicht gespeichert",
       "unsavedTitle": "Ungespeicherte Änderungen",
+      "draftRestored": "Ungespeicherte Änderungen wiederhergestellt",
       "unsavedDescription": "Beim Verlassen gehen diese Änderungen an der Erinnerung verloren.",
       "discard": "Änderungen verwerfen",
       "continueEditing": "Weiter bearbeiten"
@@ -19627,7 +19642,6 @@
       "steerNotSent": "Nachricht nicht gesendet. Das Einbringen ist vorübergehend nicht verfügbar; dein Entwurf wurde beibehalten.",
       "credentialSwitchApplied": "Der Wechsel des Modellanbieters ist jetzt wirksam.",
       "credentialSwitchFailed": "Wechsel des Modellanbieters fehlgeschlagen. Wähle das Modell erneut.",
-      "sharedAntigravityMemoryHint": "Geteiltes Antigravity greift nicht automatisch auf den lokalen Projektspeicher zu. Wechsle dazu zu einem lokalen Modell, das den Cindy-Speicher unterstützt.",
       "credentialSwitchKeptSettings": "Dieser Wechsel konnte nicht abgeschlossen werden. Die Aufgabe verwendet weiterhin die bisherigen Einstellungen.",
       "modelSwitchContextGuard": {
         "warnToast": "Diese Unterhaltung nutzt bereits {{used}} — etwa {{pct}} % der Kapazität von {{total}} des neuen Modells",
@@ -20033,7 +20047,7 @@
       "setAsDefault": "Als Standard",
       "isolateOnDemand": "Bei Bedarf",
       "isolateNow": "Sofort",
-      "onDemandHint": "Starte den Chat direkt. Ein separater Arbeitsbereich entsteht erst, wenn die Aufgabe das Projekt benötigt.",
+      "onDemandHint": "Starte schreibgeschützt. Änderungen, Builds, Tests, manche Abfragen und Desktop-Aktionen können einen Arbeitsbereich erfordern.",
       "immediateHint": "Ein separater Arbeitsbereich wird vor Aufgabenbeginn eingerichtet.",
       "slowProjectHint": "Dieses Projekt braucht Zeit. Wir empfehlen die Einrichtung bei Bedarf.",
       "globalDefault": "Globaler Standard",
@@ -20818,7 +20832,7 @@
       "enablePlugin": "Plugin aktivieren",
       "dismissTitle": "Hinweis auf früheren Fehler schließen"
     },
-    "worktreeCheckoutPending": "Checkout ausstehend. Der reservierte Branch {{branch}} wird beim Checkout des Aufgabenarbeitsbereichs erstellt. Bis dahin sind Plugin-Aufrufe und externe Zugriffe eingeschränkt. Ein fehlendes Werkzeug gibt in diesem Zustand keinen Aufschluss über Installation, Autorisierung oder Gateway-Status.",
+    "worktreeCheckoutPending": "Checkout für {{workspace}} steht aus. Erst dabei wird der Branch {{branch}} erstellt. Der schreibgeschützte Snapshot beschränkt Plugin-Aufrufe und externe Zugriffe und blockiert Desktop-Aktionen. Bitte Cindy, den Checkout durchzuführen und hier fortzufahren. Fehlende Tools allein geben keinen Aufschluss über Plugin-Installation, Berechtigungen oder Gateway-Status.",
     "worktreeRestoreBanner": {
       "text": "Der Worktree „{{name}}“ dieser Aufgabe wurde bereinigt (Verzeichnis fehlt).",
       "textAutoRestoreFailed": "Der Worktree „{{name}}“ konnte beim Senden nicht automatisch wiederhergestellt werden: {{message}}.",
@@ -23761,6 +23775,17 @@
     "feishuConfirm": "Künftige Ergebnisse an {{name}} senden",
     "feishuUnavailable": "Ergebnisse bleiben auf diesem Computer. Prüfe die Feishu-Verbindung und den zugeordneten Chat.",
     "feishuConfirmChanged": "Plan oder Zuordnung geändert. Öffne die Details erneut.",
+    "runNotification": {
+      "failed": "Benachrichtigung nicht gesendet ({{channel}}). {{reason}}",
+      "unknown": "Zustellung unklar ({{channel}}). Prüfe den Chat.",
+      "feishu": "Feishu",
+      "wecom": "WeCom-Gruppe",
+      "NO_OWNER": "Der Bot hat noch keinen Empfänger. Schreibe ihm zuerst in Feishu.",
+      "CONNECTION": "Der Bot ist nicht verbunden.",
+      "OFF": "Gruppenbenachrichtigungen sind aus oder die Bot-URL fehlt.",
+      "FAILED": "Beim Senden ist ein Fehler aufgetreten.",
+      "code": "Die Anfrage wurde abgelehnt ({{code}})."
+    },
     "feishuDelivery": {
       "SILENT": "Stiller Durchlauf. Nichts gesendet.",
       "boundConversation": "Mit {{name}} verknüpfter Feishu-Chat",
@@ -24189,7 +24214,6 @@
         "silentRunTooltip": "Bei stillen Ausführungen werden Erfolge standardmäßig weder gemeldet noch automatisch an Feishu, WeCom oder Gruppen gesendet. Verlangt der Aufgaben-Prompt eine Benachrichtigung unter bestimmten Bedingungen, kann die KI eine Benachrichtigung anfordern. Fehler werden weiterhin gemäß den Benachrichtigungseinstellungen gemeldet; derselbe noch nicht behobene Fehler wird möglicherweise nicht erneut gemeldet.",
         "finishSendToFeishu": "Ergebnis an FeishuBot senden",
         "finishSendToWecomGroup": "Ergebnis an WeCom-Gruppe senden",
-        "hostChatNotifyPaused": "Der Cindy-Hintergrunddienst sendet noch keine Feishu- oder WeCom-Nachrichten. Automatisierungen laufen weiter nach Plan",
         "configWecomGroup": "WeCom-Gruppenbenachrichtigungen konfigurieren",
         "configFeishu": "FeishuBot konfigurieren",
         "finishSendToGroup": "An Cindy-Gruppe senden",
@@ -24749,6 +24773,7 @@
       "urlUnavailable": "Die Empfangsadresse ist derzeit nicht verfügbar.",
       "unsupportedFormat": "Diese Version unterstützt das Format dieses Absenders nicht.",
       "quotaNotifyTitle": "Webhook-Empfangslimit erreicht",
+      "skippedBacklog": "Diese Ereignisse kamen vor Abschluss des Upgrades an und wurden nicht ausgeführt.",
       "quotaExhausted": "Die heutigen {{limit}} Webhook-Empfänge sind aufgebraucht. Fortsetzung um {{time}}. Bis dahin lösen externe Ereignisse keine Aufgaben aus. Geplante Ausführungen und die Modellnutzung sind nicht betroffen.",
       "signedOut": "Melde dich bei deinem Cindy-Konto an, um den Empfang fortzusetzen. Deine Einstellungen bleiben erhalten.",
       "serviceUnavailable": "Webhook-Empfang ist in dieser Umgebung nicht verfügbar.",
@@ -25502,6 +25527,8 @@
       "usageDiagnosisAgentDescription": "Dadurch wird eine neue Aufgabe erstellt und die Eingabe mit Statistiken und Transkriptindizes gefüllt. Sie wird nicht automatisch gesendet.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "Plugin-Engine",
       "usageDiagnosisCancel": "Abbrechen",
       "usageCurrentCount": "Aktuelle Version, 30 Tage",
       "usageTotalCount": "Letzte 30 Tage",
@@ -26146,7 +26173,6 @@
       "schedulePluginEngineUnsupported": "Dieses Gerät kann Automatisierungen noch nicht mit einer Plugin-Engine ausführen",
       "scheduleScriptCapabilityUnsupported": "Dieses Gerät kann Automatisierungsskripte, die Aufgaben starten oder Einstellungen lesen, noch nicht ausführen",
       "schedulePluginAccountUnsupported": "Dieses Gerät kann die Automatisierung dieses Plugins noch nicht ausführen",
-      "scheduleEventTriggerUnsupported": "Dieses Gerät kann Automatisierungen noch nicht durch einen Webhook oder eine PR-Änderung starten",
       "scheduleLegacyRoutineUnsupported": "Dieses Gerät kann Routinen von Freunden aus einer früheren Version noch nicht ausführen",
       "schedulePluginNotReady": "Das Plugin für die Vorabprüfung dieser Automatisierung war nicht bereit, daher wurde diese Ausführung nicht gestartet",
       "hostProfileInUseByDesktop": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet. Beende sie und sende dann erneut.",
