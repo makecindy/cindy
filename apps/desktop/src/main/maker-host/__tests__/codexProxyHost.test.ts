@@ -12114,6 +12114,92 @@ describe('Codex gateway rejection observer', () => {
   });
 });
 
+it('omits unaddressable function outputs only on the XD Kimi Flash Responses route', async () => {
+  const host = await freshCodexProxyHost(true);
+  const { buildUserProvider } = await import('@cindy/model-providers');
+  const { setCustomProviderKeyReader } = await import('../provider-route.js');
+  const { setCustomProviders, setXdGatewayModels } = await import('../active-catalog.js');
+  const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+  const real = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+  const model = 'moonshotai/kimi-k3.2-flash';
+  const other = 'gpt-5.6-sol';
+  const call = { type: 'function_call', name: 'lookup', call_id: 'call_inventory', arguments: '{}' };
+  const result = { type: 'function_call_output', call_id: call.call_id, output: 'in stock' };
+  const standalone = { type: 'function_call_output', call_id: 'call_previous', output: 'preserve' };
+  const user = { role: 'user', content: 'Continue' };
+  const context = { type: 'function_call_output', output: 'saved context' };
+  const history = [context, call, result, { ...context, call_id: '  ' }, { ...context, call_id: null }, standalone, user];
+  const received: Array<{ path: string | undefined; model: string; input: unknown[] }> = [];
+  const upstream = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    received.push({ path: req.url, model: body.model, input: body.input });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ output: [] }));
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  mockState.gatewayBaseUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  host.setCodexProxyAuthInjection('env-key');
+  host.setCodexProxyGatewayKeyReader(() => 'fixture-key');
+  setXdGatewayModels([{ id: model, agents: ['codex'] }, { id: other, agents: ['codex'] }]);
+  const custom = buildUserProvider({
+    id: 'cprov-kimi-history', name: 'Independent',
+    runtimes: { codex: {
+      baseUrl: mockState.gatewayBaseUrl + '/independent/v1',
+      wireProtocol: 'openai-responses', models: [{ id: model, name: model }],
+    } },
+  });
+  setCustomProviders([custom]);
+  setCustomProviderKeyReader(() => 'fixture-key');
+  host.registerComposed('session-kimi-custom', 'thread-kimi-custom', 'fixture');
+  setSessionProvider('session-kimi-custom', custom.id);
+  host.registerComposed('session-kimi-history', 'thread-kimi-history', 'fixture');
+  setSessionProvider('session-kimi-history', 'xd');
+  mockState.createAnthropicCompatProxy.mockImplementationOnce(options => real.createAnthropicCompatProxy({
+    ...options, resolveOutboundProxy: () => null,
+  }));
+  try {
+    await host.ensureCodexProxyReady();
+    const send = async (target: string, path: string, input: unknown[], thread = 'thread-kimi-history') => {
+      const response = await fetch(`${host.getCodexProxyEndpoint()}${path}`, {
+        method: 'POST',
+        headers: { 'thread-id': thread, 'content-type': 'application/json', authorization: 'Bearer fixture-key' },
+        body: JSON.stringify({ model: target, input }),
+      });
+      await response.text();
+      expect(response.status).toBe(200);
+    };
+    await send(other, '/responses', history);
+    await send(model, '/responses', history);
+    await send(model, '/responses/compact', history);
+    await send(model, '/responses', [call, result, user]);
+    await send(model, '/responses', history, 'thread-kimi-custom');
+    expect(received).toEqual([
+      { path: '/v1/responses', model: other, input: history },
+      { path: '/v1/responses', model, input: [call, result, standalone, user] },
+      { path: '/v1/responses/compact', model, input: [call, result, standalone, user] },
+      { path: '/v1/responses', model, input: [call, result, user] },
+      { path: '/independent/v1/responses', model, input: history },
+    ]);
+  } finally {
+    await host.disposeCodexProxy();
+    clearSessionProvider('session-kimi-history');
+    host.unregister('session-kimi-history');
+    host.unregister('session-kimi-custom');
+    clearSessionProvider('session-kimi-custom');
+    setCustomProviderKeyReader(() => null);
+    setCustomProviders([]);
+    host.clearCodexProxyAuthInjection();
+    host.setCodexProxyGatewayKeyReader(() => null);
+    setXdGatewayModels([]);
+    mockState.gatewayBaseUrl = '';
+    upstream.closeAllConnections();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+  }
+});
+
 it('downgrades only tool images on XD text-only Responses routes', async () => {
   const host = await freshCodexProxyHost(true);
   const { buildUserProvider } = await import('@cindy/model-providers');

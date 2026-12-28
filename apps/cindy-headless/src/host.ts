@@ -461,7 +461,7 @@ export function extractProviderUsage(events: AgentEvent[], agentBackend: AgentKi
     const normalizedUsage = sumNormalizedUsage(doneRecords.map(({ usage }) => ({
       inputTokens: usageNumber(usage, 'promptTokens'),
       cacheReadTokens: usageNumber(usage, 'cachedTokens'),
-      cacheCreationTokens: 0,
+      cacheCreationTokens: usageNumber(usage, 'cacheCreationTokens'),
       outputTokens: usageNumber(usage, 'completionTokens'),
       costUsd: 0,
     })));

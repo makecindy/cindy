@@ -177,6 +177,17 @@ describe('Headless result classification', () => {
     expect(usage.rawProviderUsage).toMatchObject({ aggregation: 'per-turn', turns: [{ turnAttemptToken: 1 }, { turnAttemptToken: 2 }] });
   });
 
+  it('counts Codex cache writes once alongside uncached input and cache reads', () => {
+    const usage = extractProviderUsage([
+      { type: 'done', data: { usage: { promptTokens: 80_000, cachedTokens: 15_000, cacheCreationTokens: 20_000, completionTokens: 11 } } },
+      { type: 'done', data: { usage: { promptTokens: 3, cachedTokens: 2, cacheCreationTokens: 0, completionTokens: 1 } } },
+    ], 'codex');
+    const totals = usage.normalizedUsage;
+    expect(totals).toEqual({ inputTokens: 80_003, cacheReadTokens: 15_002, cacheCreationTokens: 20_000, outputTokens: 12, costUsd: 0 });
+    expect(totals.inputTokens + totals.cacheReadTokens + totals.cacheCreationTokens).toBe(115_005);
+    expect(usage.rawProviderUsage).toMatchObject({ totals });
+  });
+
   it('normalizes Pi per-turn usage and cost', () => {
     const usage = extractProviderUsage([{ type: 'done', data: { usage: { inputTokens: 11, cacheReadTokens: 13, cacheCreationTokens: 2, outputTokens: 17 }, totalCostUsd: 0.42 } }], 'pi');
     expect(usage.normalizedUsage).toEqual({ inputTokens: 11, cacheReadTokens: 13, cacheCreationTokens: 2, outputTokens: 17, costUsd: 0.42 });

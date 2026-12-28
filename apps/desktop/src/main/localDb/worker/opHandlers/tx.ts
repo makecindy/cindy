@@ -95,6 +95,7 @@ import type {
   BotsCreateChannelLaneArgs,
   BotsCreateThreadLaneArgs,
 } from '../../client/tx/types.js';
+import { carryForwardSkillUsageSources } from '../../skillUsageCarryForward.js';
 
 const MAX_ATTEMPTS = 5;
 const RETRY_BACKOFF_MS = [1_000, 5_000, 30_000, 5 * 60_000, 30 * 60_000];
@@ -2215,6 +2216,15 @@ function skillUsageApplyMutation(db: Database.Database, args: unknown): void {
           AND raw_file_path NOT IN (SELECT raw_file_path FROM skill_usage_exposures)
       `).run(analyzerVersion, recentSince);
     })();
+    return;
+  }
+
+  if (kind === 'carryForward') {
+    const fromVersion = expectString(payload.fromVersion, 'fromVersion');
+    const toVersion = expectString(payload.toVersion, 'toVersion');
+    const rawFilePaths = expectArray(payload.rawFilePaths, 'rawFilePaths')
+      .map((value, index) => expectString(value, `rawFilePaths.${index}`));
+    carryForwardSkillUsageSources(db, fromVersion, toVersion, rawFilePaths);
     return;
   }
 
