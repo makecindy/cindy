@@ -159,6 +159,9 @@
       "stale": "마지막으로 가져온 할당량입니다. 최신 조회가 완료되지 않았습니다."
     },
     "openDashboard": "DeepSeek 사용량 페이지 열기",
+    "openDesign": {
+      "usage": "Open Design 콘솔 사용량 보기"
+    },
     "deepSeek": {
       "refresh": "잔액 새로고침",
       "lastSuccessfulRead": "마지막으로 조회한 시간: {{time}}",

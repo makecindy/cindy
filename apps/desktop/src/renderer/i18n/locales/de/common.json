@@ -159,6 +159,9 @@
       "stale": "Das zuletzt verfügbare Kontingent wird angezeigt. Die letzte Aktualisierung ist fehlgeschlagen."
     },
     "openDashboard": "DeepSeek-Nutzungsübersicht öffnen",
+    "openDesign": {
+      "usage": "Open Design-Konsolennutzung anzeigen"
+    },
     "deepSeek": {
       "refresh": "Guthaben aktualisieren",
       "lastSuccessfulRead": "Letzte erfolgreiche Abfrage: {{time}}",

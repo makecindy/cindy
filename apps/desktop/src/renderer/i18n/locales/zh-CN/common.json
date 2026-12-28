@@ -159,6 +159,9 @@
       "stale": "显示上次获取的配额，最近一次更新失败"
     },
     "openDashboard": "打开 DeepSeek 用量页",
+    "openDesign": {
+      "usage": "在 Open Design 控制台查看用量"
+    },
     "deepSeek": {
       "refresh": "刷新余额",
       "lastSuccessfulRead": "上次成功查询：{{time}}",

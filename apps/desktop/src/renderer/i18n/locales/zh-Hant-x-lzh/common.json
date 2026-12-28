@@ -159,6 +159,9 @@
       "stale": "所示乃前次所得限額，最新查詢未竟"
     },
     "openDashboard": "啟 DeepSeek 耗用頁",
+    "openDesign": {
+      "usage": "察 Open Design 控制台耗用"
+    },
     "deepSeek": {
       "refresh": "更新餘款",
       "lastSuccessfulRead": "前次查得：{{time}}",

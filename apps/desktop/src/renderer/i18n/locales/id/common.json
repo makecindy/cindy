@@ -159,6 +159,9 @@
       "stale": "Menampilkan kuota terakhir yang didapat; pembaruan terakhir gagal"
     },
     "openDashboard": "Buka halaman penggunaan DeepSeek",
+    "openDesign": {
+      "usage": "Lihat penggunaan konsol Open Design"
+    },
     "deepSeek": {
       "refresh": "Muat ulang saldo",
       "lastSuccessfulRead": "Pemeriksaan terakhir berhasil: {{time}}",

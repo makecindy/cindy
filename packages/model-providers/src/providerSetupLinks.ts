@@ -18,7 +18,7 @@ const links: Record<string, ProviderSetupLink> = {
   openhubs: key('https://openhubs.zhidemai.com/console/api-keys'),
   hinoki: account('https://app.hinoki.security'),
   'iflytek-maas': key('https://maas.xfyun.cn/apikey'),
-  'open-design': account('https://open-design.ai/'),
+  'open-design': account('https://open-design.ai/cloud/dashboard'),
   'ollama-cloud': key('https://ollama.com/settings/keys'),
   agnes: account('https://platform.agnes-ai.com/'),
   'ainestra-cloud': key('https://api.ainestracloud.com/keys'),

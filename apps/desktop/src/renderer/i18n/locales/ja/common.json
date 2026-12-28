@@ -159,6 +159,9 @@
       "stale": "前回取得したクォータを表示しています。最新の取得は完了していません。"
     },
     "openDashboard": "DeepSeek の使用量ページを開く",
+    "openDesign": {
+      "usage": "Open Design コンソールの使用量を表示"
+    },
     "deepSeek": {
       "refresh": "残高を更新",
       "lastSuccessfulRead": "最後に取得した時刻：{{time}}",

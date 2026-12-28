@@ -159,6 +159,9 @@
       "stale": "Affichage du dernier quota disponible. La dernière mise à jour a échoué."
     },
     "openDashboard": "Ouvrir le tableau de bord de consommation DeepSeek",
+    "openDesign": {
+      "usage": "Voir la consommation de la console Open Design"
+    },
     "deepSeek": {
       "refresh": "Actualiser le solde",
       "lastSuccessfulRead": "Dernière consultation réussie : {{time}}",

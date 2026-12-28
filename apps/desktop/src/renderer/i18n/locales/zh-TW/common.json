@@ -159,6 +159,9 @@
       "stale": "顯示上次取得的配額，最新查詢未完成"
     },
     "openDashboard": "開啟 DeepSeek 用量頁",
+    "openDesign": {
+      "usage": "在 Open Design 控制台查看用量"
+    },
     "deepSeek": {
       "refresh": "重新整理餘額",
       "lastSuccessfulRead": "上次成功查詢：{{time}}",

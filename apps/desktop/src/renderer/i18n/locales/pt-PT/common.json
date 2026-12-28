@@ -159,6 +159,9 @@
       "stale": "A mostrar a última quota disponível. A última atualização falhou."
     },
     "openDashboard": "Abrir painel de utilização do DeepSeek",
+    "openDesign": {
+      "usage": "Ver utilização da consola do Open Design"
+    },
     "deepSeek": {
       "refresh": "Atualizar saldo",
       "lastSuccessfulRead": "Última consulta bem-sucedida: {{time}}",

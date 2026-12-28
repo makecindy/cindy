@@ -159,6 +159,9 @@
       "stale": "Exibindo a última cota disponível. A atualização mais recente falhou."
     },
     "openDashboard": "Abrir painel de uso do DeepSeek",
+    "openDesign": {
+      "usage": "Ver uso do console do Open Design"
+    },
     "deepSeek": {
       "refresh": "Atualizar saldo",
       "lastSuccessfulRead": "Última consulta bem-sucedida: {{time}}",

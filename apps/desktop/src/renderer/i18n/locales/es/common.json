@@ -159,6 +159,9 @@
       "stale": "Mostrando la última cuota disponible. La última actualización falló."
     },
     "openDashboard": "Abrir el panel de uso de DeepSeek",
+    "openDesign": {
+      "usage": "Ver el uso de la consola de Open Design"
+    },
     "deepSeek": {
       "refresh": "Actualizar saldo",
       "lastSuccessfulRead": "Última consulta correcta: {{time}}",

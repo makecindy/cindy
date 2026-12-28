@@ -159,6 +159,9 @@
       "stale": "Showing the last available quota. The latest update failed."
     },
     "openDashboard": "Open DeepSeek usage dashboard",
+    "openDesign": {
+      "usage": "View Open Design console usage"
+    },
     "deepSeek": {
       "refresh": "Refresh balance",
       "lastSuccessfulRead": "Last successful check: {{time}}",
