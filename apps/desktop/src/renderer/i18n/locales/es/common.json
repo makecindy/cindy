@@ -20192,7 +20192,8 @@
       "unavailable": "No disponible",
       "engineMissing": "El complemento que proporciona este motor está desactivado o desinstalado.",
       "worktreeUnsupported": "Los motores de complementos aún no pueden iniciar tareas en un worktree. Desactiva worktree para enviar.",
-      "modelChangeFailed": "No se pudo cambiar el modelo"
+      "modelChangeFailed": "No se pudo cambiar el modelo",
+      "speedChangeFailed": "No se pudo cambiar la velocidad"
     },
     "workspaceCapsule": {
       "popoverTitle": "Espacio de tarea",
@@ -20830,6 +20831,7 @@
       "byokModelRelayRevoked": "La autorización para usar los modelos BYOK de la empresa ya no es válida. Comprueba que sigues teniendo acceso y vuelve a intentarlo.",
       "byokPluginBindingRemoved": "Tu administrador desactivó este motor de complemento para el modelo. Elige otro modelo para continuar.",
       "acpModelNotOffered": "El motor del complemento no ofrecía el modelo seleccionado al iniciarse.",
+      "acpSpeedUnavailable": "El motor del complemento no puede ejecutar este modelo a la velocidad seleccionada. Elige otra velocidad e inténtalo de nuevo.",
       "targetModelWindowUnverified": "No se pudo verificar la ventana de contexto del modelo de destino. Elige el modelo anterior o uno con una ventana verificada y vuelve a enviar el mensaje.",
       "remoteModelCatalogStale": "El catálogo de modelos remoto está desactualizado. Elige el modelo anterior o espera a que se actualice el catálogo y vuelve a enviar el mensaje.",
       "remoteModelCatalogUnchecked": "No se pudo consultar el catálogo de modelos remoto. Elige el modelo anterior o uno con una ventana de contexto verificada y vuelve a enviar el mensaje.",

@@ -379,6 +379,16 @@ export interface GhostHarnessModel {
   group?: string;
   efforts?: GhostHarnessEffort[];
   defaultEffort?: GhostHarnessEffort;
+  speeds?: GhostHarnessSpeed[];
+}
+
+export const GHOST_HARNESS_SPEEDS = ['standard', 'fast', 'ultrafast'] as const;
+export type GhostHarnessSpeed = (typeof GHOST_HARNESS_SPEEDS)[number];
+
+export function normalizeGhostHarnessSpeeds(raw: unknown): GhostHarnessSpeed[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const speeds = GHOST_HARNESS_SPEEDS.filter((speed) => raw.includes(speed));
+  return speeds.some((speed) => speed !== 'standard') ? speeds : undefined;
 }
 
 export const GHOST_HARNESS_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -386,6 +396,7 @@ export type GhostHarnessEffort = (typeof GHOST_HARNESS_EFFORTS)[number];
 
 export const GHOST_HARNESS_MODELS_MAX = 200;
 const MODEL_EFFORTS_MAX = 16;
+const MODEL_SPEEDS_MAX = 16;
 const REASON_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MESSAGE_MAX = 200;
 const VERSION_MAX = 64;
@@ -513,12 +524,18 @@ function parseHarnessModels(raw: unknown): { ok: true; models: GhostHarnessModel
     }
     const efforts = parseModelEfforts(entry.efforts, entry.defaultEffort);
     if (!efforts.ok) return { ok: false, reason: `model ${entry.id} ${efforts.reason}` };
+    if (entry.speeds !== undefined && (!Array.isArray(entry.speeds) || entry.speeds.length > MODEL_SPEEDS_MAX
+      || !entry.speeds.every((value) => typeof value === 'string' && value.length > 0 && value.length <= 32))) {
+      return { ok: false, reason: `model ${entry.id} speeds must be an array of at most ${MODEL_SPEEDS_MAX} speed ids` };
+    }
+    const speeds = normalizeGhostHarnessSpeeds(entry.speeds);
     models.push({
       id: entry.id,
       name: entry.name,
       ...(entry.description !== undefined ? { description: entry.description as string } : {}),
       ...(entry.group !== undefined ? { group: entry.group as string } : {}),
       ...efforts.fields,
+      ...(speeds ? { speeds } : {}),
     });
   }
   return { ok: true, models };

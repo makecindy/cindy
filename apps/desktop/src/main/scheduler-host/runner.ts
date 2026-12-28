@@ -420,10 +420,11 @@ export interface MakerScheduleRunnerDeps {
     providerId: string | null;
     model: string;
     effort?: string | null;
+    carriedFastMode?: boolean | 'ultrafast';
     agentDeviceId?: string | null;
   }) =>
-    | { model: string; effort: string; permissionMode?: string }
-    | Promise<{ model: string; effort: string; permissionMode?: string }>;
+    | { model: string; effort: string; fastMode?: boolean | 'ultrafast'; permissionMode?: string }
+    | Promise<{ model: string; effort: string; fastMode?: boolean | 'ultrafast'; permissionMode?: string }>;
 }
 
 class QueuedRouteDisabledError extends Error {}
@@ -844,7 +845,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
   private async admitScheduledPluginEngine(
     schedule: Schedule,
     agentDeviceId?: string | null,
-  ): Promise<{ model: string; effort: string }> {
+  ): Promise<{ model: string; effort: string; fastMode?: boolean | 'ultrafast' }> {
     const hasBoundTarget = Boolean(schedule.targetSessionId);
     const resolvedDeviceId = agentDeviceId !== undefined
       ? (agentDeviceId?.trim() || null)
@@ -861,6 +862,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         providerId: schedule.providerId?.trim() || null,
         model: schedule.model?.trim() || 'default',
         effort: schedule.effort ?? null,
+        ...(schedule.fastMode ? { carriedFastMode: schedule.fastMode } : {}),
         ...(resolvedDeviceId ? { agentDeviceId: resolvedDeviceId } : {}),
       });
     } catch (error) {
@@ -1263,7 +1265,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const routedAgentKind: EngineKind = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
     return {
       ...schedule,
-      fastMode: routedAgentKind === 'acp' ? false : (route.fastMode ?? false),
+      fastMode: route.fastMode ?? false,
       ...(routedAgentKind === 'acp' ? { agentKind: 'acp' } : {}),
       modelAgentKind: routedAgentKind,
       model: route.model,
@@ -1375,9 +1377,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         : {}),
       ...(holder.boundModelGroupId ? { modelGroupId: holder.boundModelGroupId } : {}),
       effort: (schedule.effort as Effort | undefined) ?? null,
-      fastMode: schedule.modelAgentKind === 'acp'
-        ? false
-        : (schedule.fastMode === 'ultrafast' ? 'ultrafast' : schedule.fastMode === true),
+      fastMode: schedule.fastMode === 'ultrafast' ? 'ultrafast' : schedule.fastMode === true,
     };
   }
 
@@ -1610,7 +1610,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     return {
       ...route,
       effort: (row.effort as Effort | null | undefined) || null,
-      fastMode: route.agentKind === 'acp' ? false : (row.fastMode ?? false),
+      fastMode: row.fastMode ?? false,
     };
   }
 
@@ -2595,6 +2595,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           providerId: schedule.providerId?.trim() || heartbeatProviderId || undefined,
           model: schedule.model?.trim() || heartbeatModel || 'default',
           effort: schedule.effort ?? heartbeatEffort,
+          fastMode: schedule.modelAgentKind ? schedule.fastMode : (schedule.fastMode || heartbeatFastMode),
         }, pluginEngineDeviceId);
       } catch (error) {
         if (canRetryNewModelGroupStart && startAttempt + 1 < maxModelGroupStartAttempts) {
@@ -2705,7 +2706,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         ? isHeartbeat && !schedule.modelAgentKind
           ? (schedule.fastMode || heartbeatFastMode)
           : schedule.fastMode
-        : undefined;
+        : pluginEngineRoute?.fastMode;
     createProviderId =
       explicitProviderId ??
       (isHeartbeat ? heartbeatProviderId : null) ??
@@ -4408,7 +4409,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
                 providerId: nextProviderId,
                 model: refreshedModel,
                 effort: (refreshedEffort as Effort | undefined) ?? null,
-                fastMode: refreshedAgentKind === 'acp' ? false : (refreshedFastMode ?? false),
+                fastMode: refreshedFastMode ?? false,
               }
             : routingBaseline.resolvedSelection;
           routingBaseline = {

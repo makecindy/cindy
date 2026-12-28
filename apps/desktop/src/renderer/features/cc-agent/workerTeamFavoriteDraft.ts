@@ -60,6 +60,7 @@ export function snapshotWorkerTeamMember(values: WorkerDraftValues, companion?: 
   const providerId = pluginEngine?.providerId ?? values.providerSource;
   const companionDefaults = !!botId && !values.modelSelectionChosen && !values.modelGroup && !pluginEngine;
   const effort = values.modelGroup ? values.routeTaskEffort : pluginEngine ? pluginEngine.effort : values.effort;
+  const fast = pluginEngine ? pluginEngine.fastMode : values.fast;
   const localDirectory = project.target && 'directory' in project.target ? project.target.directory : undefined;
   const workingDir = executionDeviceId
     ? values.remoteDirMode === 'path' ? values.remoteDir.trim() || undefined : undefined
@@ -71,7 +72,7 @@ export function snapshotWorkerTeamMember(values: WorkerDraftValues, companion?: 
     model: companionDefaults ? '' : pluginEngine?.modelId ?? values.model,
     ...(values.modelGroup ? { modelGroup: values.modelGroup } : {}),
     ...(!companionDefaults && effort ? { effort } : {}),
-    ...(!companionDefaults && !pluginEngine && values.fast ? { fast: values.fast } : {}),
+    ...(!companionDefaults && fast ? { fast } : {}),
     providerId: companionDefaults || (botId && providerId === '') ? null : providerId,
     ...(values.permissionChosen
       ? { workerPermissionMode: values.selectedWorkerPermissionMode }
@@ -93,6 +94,7 @@ export function restoreWorkerTeamFavoriteMember(snapshot: OrcaTeamFavoriteMember
     providerId: snapshot.providerId ?? '',
     modelId: snapshot.model,
     ...(snapshot.effort ? { effort: snapshot.effort as PluginEngineEffort } : {}),
+    ...(snapshot.fast ? { fastMode: snapshot.fast } : {}),
     ...(snapshot.agentDeviceId ? { deviceId: snapshot.agentDeviceId } : {}),
   } : null;
   return {
@@ -103,7 +105,7 @@ export function restoreWorkerTeamFavoriteMember(snapshot: OrcaTeamFavoriteMember
     agent: snapshot.agent === 'acp' ? defaults.agent : snapshot.agent,
     model: snapshot.model,
     effort: (snapshot.effort ?? '') as WorkerDraftValues['effort'],
-    fast: snapshot.fast ?? false,
+    fast: snapshot.agent === 'acp' ? false : snapshot.fast ?? false,
     providerSource: snapshot.providerId,
     agentDeviceId: snapshot.agentDeviceId ?? null,
     modelGroup: snapshot.modelGroup ?? null,

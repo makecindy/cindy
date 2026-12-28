@@ -171,6 +171,7 @@ export function workerDraftFromSavedModel(selection: WorkerSavedModelRoute): Par
         modelId: selection.model,
         ...(selection.agentDeviceId ? { deviceId: selection.agentDeviceId } : {}),
         ...(selection.effort ? { effort: selection.effort as PluginEngineEffort } : {}),
+        ...(selection.fast ? { fastMode: selection.fast } : {}),
       },
       pluginEngineOrigin: 'restored',
       agentDeviceId: selection.agentDeviceId,
@@ -249,6 +250,7 @@ export function workerDraftFromLeadModel(
         modelId: lead.model,
         ...(leadLocation ? { deviceId: leadLocation } : {}),
         ...(lead.effort ? { effort: lead.effort as PluginEngineEffort } : {}),
+        ...(lead.fast ? { fastMode: lead.fast } : {}),
       }
     : null;
   const modelGroup = (lead.agent !== 'acp' || pluginEngine) && canUseLeadModelGroup ? leadSourceRoute : null;
@@ -477,12 +479,14 @@ export function buildWorkerRequest(draft: WorkerDraftValues, context: WorkerRequ
     const modelGroup = modelGroupsAllowed && (sourceRoute || (botId && !executionDevice))
       ? draft.modelGroup : null;
     const effort = modelGroup && !sourceRoute ? undefined : activePluginEngine.effort;
+    const fast = modelGroup && !sourceRoute ? undefined : activePluginEngine.fastMode;
     return {
       ...shared,
       agent: 'acp',
       model: activePluginEngine.modelId,
       ...(modelGroup ? { modelGroup, ...routeTaskEffort } : {}),
       ...(effort ? { effort } : {}),
+      ...(fast ? { fast } : {}),
       providerId: activePluginEngine.engine.providerId,
       ...(agentLocationSelectable ? { agentDeviceId: activePluginEngine.engine.deviceId ?? null } : {}),
     };

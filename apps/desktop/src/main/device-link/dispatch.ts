@@ -7355,9 +7355,9 @@ async function projectProviderShareRead(
     const engines = parseOfferedPluginEngines(result)
       .filter((engine) => engine.providerId === providerId && engine.remoteUse?.shareSupported === true)
       .map(({ reportsUsage: _reportsUsage, ...engine }) => {
-        const models = providerShareAccess?.modelAllowed
+        const models = (providerShareAccess?.modelAllowed
           ? engine.models.filter((model) => providerShareAccess!.modelAllowed!(src, providerId, model.id))
-          : engine.models;
+          : engine.models).map(({ speeds: _speeds, ...model }) => model);
         const defaultModelAllowed = providerShareAccess?.modelAllowed
           ? providerShareAccess.modelAllowed(src, providerId, PLUGIN_ENGINE_DEFAULT_MODEL)
           : true;

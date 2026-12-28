@@ -360,6 +360,18 @@ export function isAcpModelNotOfferedStartupError(message: string): boolean {
   return detail === ACP_MODEL_NOT_OFFERED_MESSAGE || /^The agent does not offer model "[^"\r\n]+"$/.test(detail ?? '');
 }
 
+export const ACP_SPEED_UNAVAILABLE_CODE = '[ACP_SPEED_UNAVAILABLE]';
+
+export const ACP_SPEED_NOT_OFFERED_MESSAGE = `${ACP_SPEED_UNAVAILABLE_CODE} The plugin engine does not offer`;
+
+export function isAcpSpeedNotOfferedError(message: string): boolean {
+  return message.includes(ACP_SPEED_NOT_OFFERED_MESSAGE);
+}
+
+export function isAcpSpeedUnavailableError(message: string): boolean {
+  return message.includes(ACP_SPEED_UNAVAILABLE_CODE);
+}
+
 export function isAcpSignInRequiredStartupError(message: string): boolean {
   return message.trimEnd().endsWith(ACP_SIGN_IN_REQUIRED_MESSAGE);
 }

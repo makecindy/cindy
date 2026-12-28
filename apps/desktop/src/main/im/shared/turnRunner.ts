@@ -3018,7 +3018,7 @@ export function createTurnRunner(
         model: row.model,
         ...(row.effort ? { effort: row.effort } : {}),
         permissionMode: row.permissionMode,
-        ...(agentKind === 'acp' ? {} : { fastMode: row.fastMode }),
+        fastMode: row.fastMode,
         providerId: row.providerId,
         agentDeviceId: row.agentDeviceId ?? undefined,
         remoteHostId: row.remoteHostId ?? undefined,

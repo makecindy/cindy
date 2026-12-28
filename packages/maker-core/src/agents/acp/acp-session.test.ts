@@ -3508,6 +3508,114 @@ describe('AcpSession stop and failure', () => {
   });
 });
 
+describe('AcpSession speed', () => {
+  type SpeedId = 'standard' | 'fast' | 'ultrafast';
+  const speedAgent = (
+    speedsOf: Record<string, readonly SpeedId[]>,
+    { reject, ignore = false, option = { id: 'speed', category: 'speed' } }: {
+      reject?: string; ignore?: boolean; option?: { id: string; category?: string };
+    } = {},
+  ) => {
+    let model = Object.keys(speedsOf)[0]!;
+    let speed: SpeedId = speedsOf[model]![0] ?? 'standard';
+    const build = () => [
+      { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model,
+        options: Object.keys(speedsOf).map((value) => ({ value, name: value })) },
+      ...(speedsOf[model]!.length > 0 ? [{ ...option, name: 'Speed', type: 'select', currentValue: speed,
+        options: speedsOf[model]!.map((value) => ({ value, name: value })) }] : []),
+    ];
+    const agent = createFakeAgent({ handlers: {
+      'session/new': () => ({ sessionId: 'sess-1', configOptions: build() }),
+      'session/set_config_option': (params) => {
+        if (params.configId === 'model') {
+          model = String(params.value);
+          speed = speedsOf[model]![0] ?? 'standard';
+        } else {
+          if (reject) throw new Error(reject);
+          if (!ignore) speed = params.value as SpeedId;
+        }
+        return { configOptions: build() };
+      },
+    } });
+    const changes = () => agent.sent.filter((message) => message.method === 'session/set_config_option')
+      .map((message) => [(message.params as AcpRecord).configId, (message.params as AcpRecord).value]);
+    return { agent, changes };
+  };
+
+  it.each([
+    [['standard', 'fast'], true, false],
+    [['standard', 'fast', 'ultrafast'], true, true],
+    [['standard', 'ultrafast'], false, true],
+  ] as const)('reports exactly the speeds the active model offers: %j', async (speeds, fast, ultrafast) => {
+    const { session } = await open(speedAgent({ active: speeds, other: ['standard'] }).agent);
+    expect(session.capabilities.hasFastMode).toBe(true);
+    expect(session.capabilities.availableModels).toMatchObject([
+      { id: 'active', supportsFastMode: fast, supportsUltrafastMode: ultrafast, speeds },
+      { id: 'other', supportsFastMode: false, supportsUltrafastMode: false, speedsUnknown: true },
+    ]);
+    expect(session.getFastMode()).toBe(false);
+  });
+
+  it('treats an engine without a speed option as standard only', async () => {
+    const { agent, changes } = speedAgent({ plain: [] });
+    const { session } = await open(agent, { fastMode: false });
+    expect(session.capabilities.hasFastMode).toBe(false);
+    expect(session.capabilities.availableModels[0]).not.toHaveProperty('speeds');
+    await session.setFastMode(false);
+    await expect(session.setFastMode(true)).rejects.toThrow('[ACP_SPEED_UNAVAILABLE]');
+    expect(changes()).toEqual([]);
+  });
+
+  it('starts on the requested model before its speed and switches later in the same order', async () => {
+    const { agent, changes } = speedAgent({ slow: ['standard'], quick: ['standard', 'fast', 'ultrafast'] });
+    const { session } = await open(agent, { model: 'quick', fastMode: 'ultrafast' });
+    expect(changes()).toEqual([['model', 'quick'], ['speed', 'ultrafast']]);
+    expect(session.getFastMode()).toBe('ultrafast');
+    await session.setFastMode(true);
+    expect(session.getFastMode()).toBe(true);
+    await session.setFastMode(false);
+    expect(changes().slice(2)).toEqual([['speed', 'fast'], ['speed', 'standard']]);
+    await session.setFastMode(false);
+    expect(changes()).toHaveLength(4);
+  });
+
+  it('matches the speed category first and falls back to the option id', async () => {
+    const byCategory = speedAgent({ model: ['standard', 'fast'] }, { option: { id: 'tempo', category: 'speed' } });
+    await (await open(byCategory.agent)).session.setFastMode(true);
+    expect(byCategory.changes()).toEqual([['tempo', 'fast']]);
+    const byId = speedAgent({ model: ['standard', 'fast'] }, { option: { id: 'speed' } });
+    await (await open(byId.agent)).session.setFastMode(true);
+    expect(byId.changes()).toEqual([['speed', 'fast']]);
+  });
+
+  it('still starts on the engine default when a saved model with a faster speed is gone', async () => {
+    const { agent, changes } = speedAgent({ base: ['standard'] });
+    const { session } = await open(agent, { model: 'retired', fastMode: true });
+    expect(session.model).toBe('base');
+    expect(session.getFastMode()).toBe(false);
+    expect(changes().filter(([id]) => id === 'speed')).toEqual([]);
+  });
+
+  it('surfaces a speed the model does not offer without asking the engine', async () => {
+    const { agent, changes } = speedAgent({ model: ['standard', 'ultrafast'] });
+    const { session } = await open(agent);
+    await expect(session.setFastMode(true)).rejects.toMatchObject({ name: 'AcpSpeedUnavailableError', why: 'not-offered' });
+    expect(changes()).toEqual([]);
+    await expect(open(speedAgent({ model: ['standard'] }).agent, { fastMode: true })).rejects.toThrow('[ACP_SPEED_UNAVAILABLE]');
+  });
+
+  it.each([
+    ['rejects', { reject: 'Quota does not include fast' }, 'Quota does not include fast'],
+    ['ignores', { ignore: true }, 'did not switch to Fast speed'],
+  ] as const)('surfaces a request the engine %s at start and in the session', async (_label, behavior, message) => {
+    const { session } = await open(speedAgent({ model: ['standard', 'fast'] }, behavior).agent);
+    await expect(session.setFastMode(true)).rejects.toThrow(message);
+    expect(session.getFastMode()).toBe(false);
+    await expect(open(speedAgent({ model: ['standard', 'fast'] }, behavior).agent, { fastMode: true }))
+      .rejects.toThrow('[ACP_SPEED_UNAVAILABLE]');
+  });
+});
+
 describe('AcpSession model and effort', () => {
   const configOptions = [
     {

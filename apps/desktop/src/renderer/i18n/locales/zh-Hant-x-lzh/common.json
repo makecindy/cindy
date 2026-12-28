@@ -19840,7 +19840,8 @@
       "unavailable": "暫不可用",
       "engineMissing": "供此引擎之法器已停用或卸除",
       "worktreeUnsupported": "法器引擎尚不能於 worktree 中新建差事，請先取消勾選 worktree 再發",
-      "modelChangeFailed": "未能易模型"
+      "modelChangeFailed": "未能易模型",
+      "speedChangeFailed": "未能易速"
     },
     "workspaceCapsule": {
       "popoverTitle": "役務工坊",
@@ -20485,6 +20486,7 @@
       "byokModelRelayRevoked": "企業 BYOK 模型呼叫之授權已失效。請察尚有呼叫之權，而後再試。",
       "byokPluginBindingRemoved": "管理員已停用此模型之法器引擎。另擇模型以繼續。",
       "acpModelNotOffered": "上次啟動，法器引擎未備所選模型。",
+      "acpSpeedUnavailable": "法器引擎不能以所選之速行此模型。另擇其速，再試。",
       "targetModelWindowUnverified": "所易型號之視窗未能驗。請復擇原型號，或擇視窗已驗之型號，再試遣之。",
       "remoteModelCatalogStale": "遠端模型目錄已舊。請復擇原型號，或俟目錄更新，再試遣之。",
       "remoteModelCatalogUnchecked": "遠端模型目錄未能查驗。請復擇原型號，或擇視窗已驗之型號，再試遣之。",

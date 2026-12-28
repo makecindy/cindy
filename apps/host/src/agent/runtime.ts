@@ -30,6 +30,7 @@ import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 import { Maker, PiAgent } from '@cindy/maker-core';
 import { scanPiCustomizations } from '@cindy/maker-core/customization-scanner';
 import type { AgentDeps, AgentKind, AuthAdapter, AuthAdapterOptions, AuthLoginOptions, AuthState, ClaudeCommandGateAdapter, EngineKind, MakerDeps, MakerMemoryManager } from '@cindy/maker-core';
+import { pluginEngineStartFastMode } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { installPluginEnginesCore } from '../../../desktop/src/main/maker-host/acpHostCore.js';
 import { getPluginHarnessRegistry } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import { createPluginHarnessModelProxyOpener } from '../../../desktop/src/main/maker-host/pluginHarnessModelProxy.js';
@@ -1091,6 +1092,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     },
     getGhostRosterPrompt: options.getGhostRosterPrompt,
     listSessionSkills: listPluginEngineSkills,
+    resolveStartFastMode: pluginEngineStartFastMode,
     preparePiExtraSpawnConfig: options.mcpRuntime.piDeps.preparePiExtraSpawnConfig,
     reviewAutoPermissionAction: autoReview.reviewAutoPermissionAction,
     getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,

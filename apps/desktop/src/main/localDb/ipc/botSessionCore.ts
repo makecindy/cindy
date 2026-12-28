@@ -55,7 +55,7 @@ export function botSessionRouteFields(config: Record<string, unknown>, primaryRo
             ? NEW_BOT_DEFAULT_PI_PROVIDER
             : undefined),
     effort: primaryRoute?.effort || (primaryRoute?.agentDeviceId ? '' : undefined),
-    fastMode: agentKind === 'acp' ? false : (primaryRoute?.fastMode ?? config.fastMode === true),
+    fastMode: primaryRoute?.fastMode ?? (agentKind !== 'acp' && config.fastMode === true),
     agentDeviceId: primaryRoute?.agentDeviceId ?? null,
     agentKind,
     permissionMode: botSessionPermissionMode(config),

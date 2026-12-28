@@ -19840,7 +19840,8 @@
       "unavailable": "사용할 수 없음",
       "engineMissing": "이 엔진을 제공하는 플러그인이 꺼져 있거나 제거되었습니다.",
       "worktreeUnsupported": "플러그인 엔진은 아직 worktree에서 작업을 시작할 수 없습니다. worktree를 끈 뒤 보내세요",
-      "modelChangeFailed": "모델을 전환하지 못했습니다"
+      "modelChangeFailed": "모델을 전환하지 못했습니다",
+      "speedChangeFailed": "속도를 변경하지 못했습니다"
     },
     "workspaceCapsule": {
       "popoverTitle": "작업 공간",
@@ -20494,6 +20495,7 @@
       "byokModelRelayRevoked": "기업 BYOK 모델 사용 권한이 더 이상 유효하지 않습니다. 계속 사용할 수 있는지 확인한 후 다시 시도하세요.",
       "byokPluginBindingRemoved": "관리자가 이 모델의 플러그인 엔진을 비활성화했습니다. 계속하려면 다른 모델을 선택하세요.",
       "acpModelNotOffered": "플러그인 엔진을 시작할 때 선택한 모델을 사용할 수 없었습니다.",
+      "acpSpeedUnavailable": "플러그인 엔진이 선택한 속도로 이 모델을 실행할 수 없습니다. 다른 속도를 선택한 후 다시 시도하세요.",
       "targetModelWindowUnverified": "대상 모델의 컨텍스트 창 크기를 확인할 수 없습니다. 이전 모델이나 창 크기가 확인된 모델을 선택한 후 다시 보내세요.",
       "remoteModelCatalogStale": "원격 모델 카탈로그가 오래되었습니다. 이전 모델을 선택하거나 카탈로그가 갱신될 때까지 기다린 후 다시 보내세요.",
       "remoteModelCatalogUnchecked": "원격 모델 카탈로그를 확인할 수 없습니다. 이전 모델이나 컨텍스트 창 크기가 확인된 모델을 선택한 후 다시 보내세요.",

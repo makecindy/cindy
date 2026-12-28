@@ -3,6 +3,7 @@ import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '
 import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
 import type { IpcMainInvokeEvent } from 'electron';
 import { ACP_PERMISSION_MODES, supportsAcpAutoReview } from '@cindy/maker-core';
+import { convergeFastMode, type FastMode } from '@cindy/maker-shared/agent-capabilities';
 import { redactDiagnosticText } from '@cindy/maker-shared/diagnostic-events';
 import {
   isAntigravityEngine,
@@ -64,11 +65,11 @@ function engineModels(
 ): PluginEngineView['models'] {
   if (harness.models?.length) {
     const accounts = Boolean(harness.accounts?.methods.length && accountProvidersAccess);
-    const missingEfforts = harness.models.some((model) => !model.efforts?.length);
-    const discovered = accounts || missingEfforts
+    const incomplete = harness.models.some((model) => !model.efforts?.length || !model.speeds?.length);
+    const discovered = accounts || incomplete
       ? discoveredModelsFor(harness, key, allowStaleModels)
       : [];
-    const published = publishedModelsWithDiscoveredEfforts(harness.models, discovered);
+    const published = publishedModelsWithDiscoveredOptions(harness.models, discovered);
     const ids = new Set(published.map((model) => model.id));
     const extra = accounts
       ? discovered.flatMap((model) => {
@@ -82,6 +83,7 @@ function engineModels(
           ...(model.group ? { group: model.group } : {}),
           ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
           ...(defaultEffort ? { defaultEffort } : {}),
+          ...(model.speeds?.length ? { speeds: [...model.speeds] } : {}),
         }];
       })
       : [];
@@ -92,6 +94,7 @@ function engineModels(
       ...(model.group ? { group: model.group } : {}),
       ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
       ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
+      ...(model.speeds?.length ? { speeds: [...model.speeds] } : {}),
     }));
   }
   const cached = discoveredModelsFor(harness, key, allowStaleModels);
@@ -102,7 +105,16 @@ function engineModels(
     ...(model.group ? { group: model.group } : {}),
     ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
     ...(validDefaultEffort(model.efforts, model.defaultEffort) ? { defaultEffort: model.defaultEffort } : {}),
+    ...(model.speeds?.length ? { speeds: [...model.speeds] } : {}),
   }));
+}
+
+export function pluginEngineStartFastMode(providerId: string, modelId: string | undefined, fastMode: FastMode): FastMode {
+  if (pluginEngineHostProviderIdFromProviderId(providerId)) return false;
+  const key = pluginEngineKeyFromProviderId(providerId);
+  const harness = key ? getPluginHarnessRegistry().list().find((item) => item.key === key.replace(/~[a-z0-9]{8}$/, '')) : undefined;
+  const model = harness && engineModels(harness, key!, true).find((item) => item.id === modelId);
+  return model ? convergeFastMode(model.speeds, fastMode) : fastMode;
 }
 
 export function pluginEngineModelsOf(harness: PluginHarness, key = harness.key): PluginEngineView['models'] {
@@ -129,19 +141,22 @@ function validDefaultEffort(
     : undefined;
 }
 
-function publishedModelsWithDiscoveredEfforts(
+function publishedModelsWithDiscoveredOptions(
   published: NonNullable<PluginHarness['models']>,
   discovered: readonly PluginEngineView['models'][number][],
 ): NonNullable<PluginHarness['models']> {
   const discoveredById = new Map(discovered.map((model) => [model.id, model]));
   return published.map((model) => {
-    const source = model.efforts?.length ? model : discoveredById.get(model.id);
+    const seen = discoveredById.get(model.id);
+    const source = model.efforts?.length ? model : seen;
+    const speeds = model.speeds?.length ? model.speeds : seen?.speeds;
     const { efforts: _efforts, defaultEffort: _defaultEffort, ...base } = model;
     const defaultEffort = validDefaultEffort(source?.efforts, source?.defaultEffort);
     return {
       ...base,
       ...(source?.efforts?.length ? { efforts: [...source.efforts] } : {}),
       ...(defaultEffort ? { defaultEffort } : {}),
+      ...(speeds?.length ? { speeds: [...speeds] } : {}),
     };
   });
 }
@@ -502,7 +517,7 @@ export function pluginEngineDescriptors(
   name: string;
   available: boolean;
   message?: string;
-  models: Array<{ id: string; label: string; efforts?: string[]; defaultEffort?: string }>;
+  models: Array<{ id: string; label: string; efforts?: string[]; defaultEffort?: string; speeds?: string[] }>;
 }> {
   const standalone = views.filter((view) => !isPureHostRoutedPluginEngine(view)).map((view) => ({
     providerId: view.providerId,
@@ -518,6 +533,7 @@ export function pluginEngineDescriptors(
         id: model.id,
         label: model.displayName,
         ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
+        ...(model.speeds?.length ? { speeds: [...model.speeds] } : {}),
       })),
     ],
   }));

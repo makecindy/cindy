@@ -1844,7 +1844,7 @@ describe('local-db:sessions:update handler wiring', () => {
       model: 'gemini-4',
       providerId: 'acp-plugin:agy:agy',
       effort: 'high',
-      fastMode: false,
+      fastMode: 'ultrafast',
       permissionMode: 'bypassPermissions',
     });
     expect(projector({
@@ -1861,7 +1861,7 @@ describe('local-db:sessions:update handler wiring', () => {
       model: 'gemini-4',
       providerId: 'acp-plugin:agy:agy',
       effort: 'high',
-      fastMode: false,
+      fastMode: 'ultrafast',
       permissionMode: 'bypassPermissions',
       runtimeBaseline: null,
       runtimeEffective: null,

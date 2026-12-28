@@ -823,6 +823,28 @@ describe('orca remote worker host', () => {
     });
   });
 
+  it('treats a companion saved speed as a preference, not a request', async () => {
+    const resolveAgentSelection = vi.fn(async () => { throw new Error('stop'); });
+    const opener = createOrcaRemoteWorkerSessionOpener({
+      ...localModelReaders,
+      openSession: vi.fn() as never,
+      insertSession: vi.fn(async () => {}),
+      bootstrapSession: vi.fn(async () => {}),
+      broadcastSessionCreated: vi.fn(),
+      resolveAgentSelection,
+      linkBotToCollabSession: vi.fn(async () => true),
+      resolveBotWorkerSpec: vi.fn(async (botId: string) => ({
+        ok: true as const, botId, displayName: 'QA', agent: 'acp' as const, providerId: 'acp-plugin:example:engine', model: 'm', fast: true as const,
+      })),
+    });
+    await expect(opener(
+      { ...request, agentKind: 'claude-code', permissionMode: 'auto', sessionId: 'w_speed', botId: 'bot_speed', useCompanionModelDefaults: true },
+      { leadDeviceId: 'dev-mac', leadDeviceName: 'Mac', leadSessionId: 'lead-1', leadTitle: 'T', workerLabel: 'w' },
+    )).rejects.toThrow('stop');
+    expect(resolveAgentSelection).toHaveBeenCalledWith(expect.objectContaining({ agentKind: 'acp', carriedFastMode: true }));
+    expect(resolveAgentSelection.mock.calls[0]).not.toHaveProperty('0.fastMode');
+  });
+
   it('unlinks companion collab binding when remote Worker bootstrap fails', async () => {
     const unlinkBotCollabSession = vi.fn(async () => {});
     const opener = createOrcaRemoteWorkerSessionOpener({

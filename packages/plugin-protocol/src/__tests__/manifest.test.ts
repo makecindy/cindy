@@ -248,6 +248,25 @@ describe('Ghost manifest contract', () => {
       });
     });
 
+    it('normalizes per-model speeds and stays compatible with engines that never declare them', () => {
+      const read = (speeds?: unknown) => parseGhostHarnessAvailability({
+        harnesses: [{ id: 'engine', available: true, models: [{ id: 'model', name: 'Model', ...(speeds === undefined ? {} : { speeds }) }] }],
+      }, ['engine']);
+      const speedsOf = (speeds?: unknown) => {
+        const parsed = read(speeds);
+        return parsed.ok ? parsed.harnesses[0]?.models?.[0]?.speeds : parsed.reason;
+      };
+      expect(speedsOf()).toBeUndefined();
+      expect(speedsOf(['ultrafast', 'standard', 'fast', 'fast'])).toEqual(['standard', 'fast', 'ultrafast']);
+      expect(speedsOf(['ultrafast', 'standard'])).toEqual(['standard', 'ultrafast']);
+      expect(speedsOf(['standard'])).toBeUndefined();
+      expect(speedsOf(['standard', 'future-speed'])).toBeUndefined();
+      expect(speedsOf(['fast', 'future-speed'])).toEqual(['fast']);
+      for (const malformed of ['fast', [1], [''], Array.from({ length: 17 }, () => 'fast')]) {
+        expect(read(malformed)).toMatchObject({ ok: false, reason: expect.stringContaining('speeds') });
+      }
+    });
+
     it('parses hostModelRouting when available, skips unknown protocols, and rejects malformed shapes', () => {
       const parsed = parseGhostHarnessAvailability({
         harnesses: [

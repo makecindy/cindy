@@ -8366,7 +8366,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         model: 'claude-opus-5-5',
         providerId: 'plugin-engine:claude-acp',
       });
-      expect(createSessionCalls[1]).not.toHaveProperty('fastMode');
+      expect(createSessionCalls[1]).toMatchObject({ fastMode: false });
       const acpWire = String((sentToAcp[0] as { content: unknown }).content);
       expect(acpWire).toContain('IM-REPLAY-HANDOFF-NO-DUP');
       expect(acpWire).toContain('请查运营数据');

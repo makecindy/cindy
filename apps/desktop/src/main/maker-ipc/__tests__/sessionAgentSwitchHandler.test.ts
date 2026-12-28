@@ -1426,6 +1426,7 @@ describe('same-harness native relocation', () => {
       engineName: 'Antigravity',
       model: target.model,
       effort: target.effort ?? '',
+      fastMode: false,
       permissionMode: target.permissionMode ?? 'ask',
     }));
     const { deps } = makeDeps({
@@ -4711,7 +4712,7 @@ it.each(['cancel', 'owner'] as const)('does not mutate a local session after plu
       await Promise.resolve();
       if (cause === 'cancel') controller.abort(new Error('switch cancelled'));
       else owner++;
-      return { model: 'test', effort: 'high', permissionMode: 'default', engineName: 'Example' };
+      return { model: 'test', effort: 'high', permissionMode: 'default', fastMode: false, engineName: 'Example' };
     },
   });
   await expect(performSessionAgentSwitch(deps, {
@@ -4738,7 +4739,7 @@ it.each(['available', 'missing', 'disabled'])('rechecks scheduled ACP on the cur
     admitRemotePluginEngineTarget: admitRemote,
     admitPluginEngineTarget: vi.fn(() => {
       if (state === 'available') throw new Error('Plugin missing locally');
-      return { model: 'test', effort: '', permissionMode: 'default', engineName: 'Example' };
+      return { model: 'test', effort: '', permissionMode: 'default', fastMode: false, engineName: 'Example' };
     }),
     applyAgentSwitchToDb: async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; },
   });
@@ -4780,7 +4781,7 @@ it.each([true, false])('switches a plugin engine to another computer with an exp
       agentDeviceId: null, sdkSessionId: 'native-local',
     })),
     admitRemotePluginEngineTarget: vi.fn(async () => ({
-      model: 'test', effort: '', permissionMode: 'default', engineName: 'Example',
+      model: 'test', effort: '', permissionMode: 'default', fastMode: false, engineName: 'Example',
     })),
     listMessagesForHandoff: vi.fn(async () => [
       { role: 'user', content: 'Sort the fruit names.', createdAt: 1 },
