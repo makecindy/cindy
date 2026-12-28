@@ -5182,4 +5182,85 @@ describe('OpenAI removed-account relay and local switch recovery', () => {
       await Promise.all(Object.values(env.members).map(member => member.dispose()));
     }
   });
+
+  it('falls back to cross-member planning when the source member is paused while its account probe awaits', async () => {
+    const OPENAI_MEMBER_STUDIO: GroupRelayMember = {
+      memberKey: 'device:studio:openai',
+      agentDeviceId: 'studio',
+      providerId: 'openai',
+      sameAccount: true,
+    };
+    let miniAllowed = true;
+    const canSwitchMemberAccount = vi.fn(async () => {
+      miniAllowed = false;
+      return true;
+    });
+    let firstSendRejected = false;
+    const env = setup({
+      plans: [
+        { kind: 'member', ...OPENAI_MEMBER_MINI },
+        { kind: 'member', ...OPENAI_MEMBER_STUDIO },
+        { kind: 'member', ...OPENAI_MEMBER_STUDIO },
+      ],
+      canSwitchMemberAccount,
+      isMemberAllowed: (_providerId, memberKey) => (memberKey === OPENAI_MEMBER_MINI.memberKey ? miniAllowed : true),
+      switchWorthy: () => true,
+      owner: { resolveProvider: async () => 'openai' },
+      mini: {
+        onSend: () => {
+          if (!firstSendRejected) {
+            firstSendRejected = true;
+            throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
+          }
+        },
+      },
+    });
+    const first = await openAsGuest(
+      env,
+      GUEST_A,
+      openPayload(SESSION, { acceptsGroupSwitch: true, options: { model: 'gpt-5.4', providerId: 'openai' } }),
+      undefined,
+      undefined,
+      'codex',
+    );
+    try {
+      await expect(first.client.call('send', [{ type: 'user', content: 'status check' }]))
+        .rejects.toThrow('The task subscription account is disabled; retry to switch accounts');
+      const token = switchTokenIn(first.stream);
+      expect(token).toEqual(expect.any(String));
+      expect(canSwitchMemberAccount).toHaveBeenCalledTimes(1);
+      expect(env.relay.noteRunFailure).toHaveBeenCalledTimes(1);
+      expect(env.relay.plan).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'codex',
+        providerId: 'openai',
+        exclude: new Set([OPENAI_MEMBER_MINI.memberKey]),
+      }));
+      await first.client.close('close', 'navigation');
+
+      const replacement = await openAsGuest(
+        env,
+        GUEST_A,
+        openPayload(SESSION, {
+          acceptsGroupSwitch: true,
+          groupSwitchToken: token,
+          options: { model: 'gpt-5.4', providerId: 'openai' },
+        }),
+        undefined,
+        undefined,
+        'codex',
+      );
+      try {
+        await replacement.client.call('send', [{ type: 'user', content: 'status check' }]);
+        expect(env.memberStarted.mini).toHaveLength(1);
+        expect(env.memberStarted.studio).toHaveLength(1);
+        expect(env.memberStarted.studio[0]?.sends).toEqual([{ type: 'user', content: 'status check' }]);
+      } finally {
+        await replacement.client.close('close', 'navigation');
+      }
+    } finally {
+      await first.client.close('close', 'navigation');
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
 });

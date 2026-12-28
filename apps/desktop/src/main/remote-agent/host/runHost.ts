@@ -3422,15 +3422,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         : deps.providerAccess?.isAllowed(run.providerId, run.controller, model, run.sessionId) === true;
       const memberStillAllowed = isLocalMember
         ? relayDeps?.isMemberAllowed?.(providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY) !== false
-        : run.relay === currentRelay && relayedSwitchAllowed();
+        : relayedSwitchAllowed();
       if (run.closing || run.abortRequested || run.lastSendCallId !== sendCallId
         || run.authorizedModel !== authorizedModel || run.providerId !== providerId
+        || (!isLocalMember && run.relay !== currentRelay)
         || !deps.isOwnerCurrent(run.owner) || !deps.isControllerAuthorized(run.controller)
-        || !routeStillAllowed || !memberStillAllowed) {
+        || !routeStillAllowed) {
         logDecision('not-issued', 'probe-invalidated');
         return null;
       }
-      if (available) {
+      if (available && memberStillAllowed) {
         if (retry) {
           if (!round || groupSwitchRounds.get(key(run.controller, run.hostSessionId)) !== round
             || round.pendingPluginQuota !== retry || !takeGroupSwitchToken(run.controller, run.hostSessionId, retry.token)) {
@@ -3451,7 +3452,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         return token;
       }
-      unavailableReason = probeTimedOut ? 'probe-timeout' : 'blocked';
+      unavailableReason = !memberStillAllowed ? 'probe-invalidated' : probeTimedOut ? 'probe-timeout' : 'blocked';
     }
     if (isPlugin || run.localAccountSwitchOnly || !relayDeps) {
       logDecision('not-issued', !acceptsSwitch ? 'not-accepted'
