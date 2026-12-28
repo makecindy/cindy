@@ -44,6 +44,7 @@ import { createHostDeviceLink } from '../device-link.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { LOCAL, owner as FIXTURE_OWNER, providerGroupFixture } from '../test-support/provider-group-fixture.js';
 import { waitFor } from '../test-support/share-guest-outbound-owner.js';
+import { createHostSharedModelTasks } from './shared-model-tasks.js';
 import {
   createHostShareGuestExecution,
   HOST_SHARE_GUEST_EXECUTION_NOTES,
@@ -673,6 +674,7 @@ async function setupLoopbackWorld(
     fixture,
     workDir,
     state,
+    shareSession,
     sameRelay,
     crossRelay,
     sameLedger,
@@ -693,7 +695,7 @@ async function setupLoopbackWorld(
   };
 }
 
-test('guest execution assembly and core stay dormant with zero production importers and lazy construction', () => {
+test('guest execution reaches tasks only through the shared model assembly and is built lazily', () => {
   const repoRoot = path.resolve(import.meta.dirname, '../../../..');
   const scanRoots = [
     path.join(repoRoot, 'apps/host/src'),
@@ -701,7 +703,7 @@ test('guest execution assembly and core stay dormant with zero production import
     path.join(repoRoot, 'apps/remote-daemon/src'),
     path.join(repoRoot, 'packages'),
   ];
-  const offenders: string[] = [];
+  const importers: string[] = [];
   const pattern = /provider-share-guest-execution|providerShareGuestExecutionCore|createHostShareGuestExecution|createProviderShareGuestExecutionBindings/;
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -712,14 +714,17 @@ test('guest execution assembly and core stay dormant with zero production import
         const rel = path.relative(repoRoot, full).replaceAll('\\', '/');
         if (rel === 'apps/host/src/assembly/provider-share-guest-execution.ts'
           || rel === 'apps/host/src/agent/wave4/providerShareGuestExecutionCore.ts') continue;
-        if (pattern.test(fs.readFileSync(full, 'utf8'))) offenders.push(rel);
+        if (pattern.test(fs.readFileSync(full, 'utf8'))) importers.push(rel);
       }
     }
   };
   for (const root of scanRoots) if (fs.existsSync(root)) walk(root);
-  assert.deepEqual(offenders, []);
+  assert.deepEqual(importers.sort(), [
+    'apps/host/src/assembly/shared-model-source.ts',
+    'apps/host/src/assembly/shared-model-tasks.ts',
+  ]);
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
-  assert.match(HOST_SHARE_GUEST_EXECUTION_NOTES.dormant, /休眠/);
+  assert.match(HOST_SHARE_GUEST_EXECUTION_NOTES.wiring, /shared-model-tasks/);
 
   const eager = () => { throw new Error('eager'); };
   assert.doesNotThrow(() => createHostShareGuestExecution({
@@ -771,6 +776,108 @@ test('same-region two-peer loopback starts, continues, and cleanly stops a share
   await w.execution.handoff.release(SESSION_ID, admission);
   await waitFor(() => w.sameLedger.releases.length === 1, 'same-region release reached owner');
   assert.equal(w.sameLedger.slots.size, 0);
+});
+
+test('an ordinary Host task runs on a shared model, keeps one place across turns, and gives it back when it is archived', async t => {
+  const w = await setupLoopbackWorld(t, { withCrossRegion: false });
+  const access = { prepared: 0, rechecked: [] as string[], refusal: null as Error | null };
+  const tasks = createHostSharedModelTasks({
+    source: {
+      session: w.shareSession,
+      deviceLink: () => w.deviceLink,
+      onChanged: listener => w.deviceLink.relay.onChanged(listener),
+      async recheckAccess(agentDeviceId) {
+        access.rechecked.push(agentDeviceId);
+        if (access.refusal) throw access.refusal;
+      },
+      location: {
+        captureAccess: () => () => {},
+        async prepareAccess(agentDeviceId) {
+          access.prepared++;
+          const directory = w.shareSession.access.shareDirectory()!;
+          const captured = directory.captureShareGuestAccess(agentDeviceId.slice('share:'.length));
+          return () => captured.assertCurrent();
+        },
+        readRuntimeCatalog: async () => { throw new Error('unused'); },
+      },
+    },
+    realm: () => w.state.realm,
+    writable: () => w.state.writable,
+    held: () => w.state.held,
+    holdGeneration: () => w.state.holdGeneration,
+  }, {
+    deviceStarter: async () => { throw new Error('a shared task never uses the account device starter'); },
+    readProviderGroupBinding: () => null,
+    rgPath: () => path.join(w.workDir, 'rg'),
+    mcpProviders: [],
+    prepareMcpBridge: async () => null,
+    disabledSkillPaths: () => [],
+  });
+  t.after(() => tasks.dispose());
+  const start = (agentDeviceId: string) => tasks.startDeviceAgentSession({
+    deviceId: agentDeviceId,
+    agentKind: 'claude-code',
+    options: { sessionId: SESSION_ID, workingDir: w.workDir, model: MODEL, providerId: PROVIDER_ID },
+  });
+  const handle = await start(`share:${SAME_SHARE}`);
+  t.after(() => handle.close());
+  assert.equal(w.sameLedger.allocations.length, 1);
+  const first = await collectTurn(handle, 'hello');
+  assert.ok(first.some(e => e.type === 'text' && (e.data as { text?: string }).text === `echo:${SAME_EXEC_DEV}:hello`));
+
+  const route = { sessionId: SESSION_ID, agentDeviceId: `share:${SAME_SHARE}`, providerId: PROVIDER_ID, agentKind: 'claude-code', model: MODEL };
+  assert.equal(await tasks.renew(route, { check() {} }), false);
+  assert.equal(w.sameLedger.allocations.length, 1);
+  await collectTurn(handle, 'again');
+  assert.deepEqual(w.sameLedger.sends, [`${SAME_EXEC_DEV}:hello`, `${SAME_EXEC_DEV}:again`]);
+  assert.equal(access.prepared, 2);
+
+  assert.deepEqual(access.rechecked, []);
+  const stopped = () => { throw new Error('turn failed'); };
+  await assert.rejects(tasks.renew(route, { check: stopped }), /turn failed/);
+  access.refusal = new Error('[REMOTE_AGENT_SHARE_PAUSED] paused');
+  await assert.rejects(tasks.renew(route, { check: stopped }), /REMOTE_AGENT_SHARE_PAUSED/);
+  assert.deepEqual(access.rechecked, [route.agentDeviceId, route.agentDeviceId]);
+  await assert.rejects(tasks.renew(route, { signal: AbortSignal.abort(new Error('user stopped')), check() {} }), /user stopped/);
+  assert.equal(access.rechecked.length, 2);
+
+  await handle.close();
+  tasks.release(SESSION_ID);
+  await waitFor(() => w.sameLedger.releases.length === 1, 'the shared computer gets its place back');
+  assert.equal(w.sameLedger.slots.size, 0);
+});
+
+test('an ordinary Host task on a cross-region share is refused without using the same-region relay', async t => {
+  const w = await setupLoopbackWorld(t, { withCrossRegion: false });
+  const tasks = createHostSharedModelTasks({
+    source: {
+      session: w.shareSession,
+      deviceLink: () => w.deviceLink,
+      onChanged: () => () => {},
+      recheckAccess: async () => {},
+      location: {
+        captureAccess: () => () => {},
+        prepareAccess: async () => () => {},
+        readRuntimeCatalog: async () => { throw new Error('unused'); },
+      },
+    },
+    realm: () => w.state.realm, writable: () => true, held: () => false, holdGeneration: () => w.state.holdGeneration,
+  }, {
+    deviceStarter: async () => { throw new Error('unused'); },
+    readProviderGroupBinding: () => null,
+    rgPath: () => path.join(w.workDir, 'rg'),
+    mcpProviders: [],
+    prepareMcpBridge: async () => null,
+    disabledSkillPaths: () => [],
+  });
+  t.after(() => tasks.dispose());
+  await assert.rejects(tasks.startDeviceAgentSession({
+    deviceId: `share:${CROSS_SHARE}`,
+    agentKind: 'claude-code',
+    options: { sessionId: SESSION_ID, workingDir: w.workDir, model: MODEL, providerId: PROVIDER_ID },
+  }), /REMOTE_AGENT_SHARE_UNAVAILABLE/);
+  assert.equal(w.sameRelay.countGuestTraffic(), 0);
+  assert.equal(w.sameLedger.allocations.length + w.crossLedger.allocations.length, 0);
 });
 
 test('cross-region two-peer loopback starts, continues, and stops a shared conversation with zero same-region traffic', async t => {

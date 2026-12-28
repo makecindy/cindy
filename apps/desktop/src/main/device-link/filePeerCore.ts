@@ -606,10 +606,11 @@ async function streamReceive(conn: Connection, c: { connection: string; ticket: 
     if (!window || window.path !== path) window = createFileStreamReadWindow(path, streamRtt(conn.peer));
     const active = window;
     while (pending.length < active.limit && !queuedEnd && !conn.abort.signal.aborted) {
+      const { limit } = active;
       const bytes = Math.min(active.bytes, c.size - next);
       const started = performance.now();
       const data = read(next, Math.max(1, bytes)).then(result => {
-        active.observe(bytes, performance.now() - started);
+        active.observe(bytes, performance.now() - started, limit);
         return result;
       });
       data.catch(() => undefined);

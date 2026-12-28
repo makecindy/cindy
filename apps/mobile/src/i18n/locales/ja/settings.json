@@ -95,6 +95,11 @@
       "followAppHint": "この仲間を開いている間、アプリ全体に適用されます。現在はアプリの壁紙に従っています：{{name}}。",
       "companionHint": "この仲間を開いている間、アプリ全体に適用されます。「アプリに従う」を選ぶとアプリの壁紙に戻ります。"
     },
+    "workerReports": {
+      "title": "Worker の報告",
+      "preview": "プレビュー",
+      "oneLine": "1 行のみ"
+    },
     "userBubble": {
       "title": "自分のメッセージの吹き出しの色",
       "presets": "カラー",
