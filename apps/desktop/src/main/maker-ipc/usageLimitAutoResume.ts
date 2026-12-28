@@ -85,6 +85,7 @@ export class UsageLimitAutoResume {
   }>();
   private readonly consecutive = new Map<string, number>();
   private readonly generations = new Map<string, number>();
+  private suspendEpoch = 0;
   private disposed = false;
 
   constructor(private readonly deps: UsageLimitAutoResumeDeps) {}
@@ -110,16 +111,21 @@ export class UsageLimitAutoResume {
       return false;
     }
     const generation = this.bumpGeneration(sessionId);
+    const suspendEpoch = this.suspendEpoch;
     try {
       const armed = await this.schedule(sessionId, signals, candidateToken, generation, options, retryAt);
-      if (!armed) this.deps.cancel(sessionId, candidateToken);
+      if (!armed && !this.disposed && this.suspendEpoch === suspendEpoch) {
+        this.deps.cancel(sessionId, candidateToken);
+      }
       return armed;
     } catch (err) {
       this.deps.log('usage-limit auto-resume scheduling failed', {
         sessionId,
         error: err instanceof Error ? err.message : String(err),
       });
-      this.deps.cancel(sessionId, candidateToken);
+      if (!this.disposed && this.suspendEpoch === suspendEpoch) {
+        this.deps.cancel(sessionId, candidateToken);
+      }
       return false;
     }
   }
@@ -195,6 +201,9 @@ export class UsageLimitAutoResume {
     const pending = this.timers.get(sessionId);
     if (pending?.token !== token) return;
     const generation = this.generations.get(sessionId);
+    const suspendEpoch = this.suspendEpoch;
+    const isStale = () =>
+      this.disposed || this.suspendEpoch !== suspendEpoch || this.generations.get(sessionId) !== generation;
     this.timers.delete(sessionId);
     if (this.disposed) return;
     if (!this.deps.isCurrent(sessionId, token)) {
@@ -204,15 +213,16 @@ export class UsageLimitAutoResume {
     if (!(pending.accountSwitch
       ? await this.deps.isEligible(sessionId, { accountSwitch: true })
       : await this.deps.isEligible(sessionId))) {
-      this.deps.cancel(sessionId, token);
+      if (!isStale()) this.deps.cancel(sessionId, token);
       return;
     }
+    if (isStale()) return;
     if (pending.liveAcpGuard && this.deps.isLiveAcpWaitValid &&
         !await this.deps.isLiveAcpWaitValid(sessionId, pending.liveAcpGuard)) {
-      this.deps.cancel(sessionId, token);
+      if (!isStale()) this.deps.cancel(sessionId, token);
       return;
     }
-    if (this.disposed || this.generations.get(sessionId) !== generation) return;
+    if (isStale()) return;
     if (!this.deps.isCurrent(sessionId, token)) {
       if (pending.liveOnly) this.deps.cancel(sessionId, token);
       return;
@@ -233,11 +243,12 @@ export class UsageLimitAutoResume {
         sessionId,
         error: err instanceof Error ? err.message : String(err),
       });
-      this.deps.cancel(sessionId, token);
+      if (!isStale()) this.deps.cancel(sessionId, token);
       return;
     }
+    if (isStale()) return;
     if (outcome === 'capacity-wait') {
-      if (this.disposed || !this.deps.isCurrent(sessionId, token)) return;
+      if (!this.deps.isCurrent(sessionId, token)) return;
       this.consecutive.set(sessionId, attempt - 1);
       const resumeAt = this.deps.now() + USAGE_LIMIT_RESUME_BUFFER_MS;
       if (!this.deps.arm(sessionId, token, resumeAt)) return;
@@ -246,6 +257,7 @@ export class UsageLimitAutoResume {
           const saved = pending.accountSwitch
             ? await this.deps.saveWait(sessionId, token, resumeAt, attempt - 1, pending.groupQuota, true)
             : await this.deps.saveWait(sessionId, token, resumeAt, attempt - 1, pending.groupQuota);
+          if (isStale()) return;
           if (!saved) {
             this.deps.cancel(sessionId, token);
             return;
@@ -255,10 +267,11 @@ export class UsageLimitAutoResume {
         this.deps.log('usage-limit capacity wait save failed', {
           sessionId, error: err instanceof Error ? err.message : String(err),
         });
-        this.deps.cancel(sessionId, token);
+        if (!isStale()) this.deps.cancel(sessionId, token);
         return;
       }
-      if (this.disposed || !this.deps.isCurrent(sessionId, token)) return;
+      if (isStale() || !this.deps.isCurrent(sessionId, token)) return;
+      this.clear(sessionId);
       const handle = this.deps.setTimer(() => { void this.fire(sessionId, token); }, USAGE_LIMIT_RESUME_BUFFER_MS);
       this.timers.set(sessionId, { ...pending, handle });
       return;
@@ -288,6 +301,7 @@ export class UsageLimitAutoResume {
   }
 
   suspend(): void {
+    this.suspendEpoch += 1;
     for (const id of this.generations.keys()) this.bumpGeneration(id);
     for (const { handle } of this.timers.values()) this.deps.clearTimer(handle);
     this.timers.clear();
@@ -327,7 +341,6 @@ export class UsageLimitAutoResume {
 
   dispose(): void {
     this.disposed = true;
-    for (const { handle } of this.timers.values()) this.deps.clearTimer(handle);
-    this.timers.clear();
+    this.suspend();
   }
 }

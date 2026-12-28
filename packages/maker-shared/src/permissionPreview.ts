@@ -10,6 +10,7 @@ export interface PermissionFileChange {
 export interface PermissionPreviewSource {
   preview: string;
   files?: readonly PermissionFileChange[];
+  patch?: string;
 }
 
 export interface PermissionPreviewOptions {
@@ -73,7 +74,7 @@ export function formatPermissionPreview(
   const files = source.files ?? [];
   if (files.length < 2) {
     const file = files[0];
-    const whole = file ? [fileLine(file, localizer), file.diff].filter(Boolean).join('\n') : source.preview;
+    const whole = file ? [fileLine(file, localizer), file.diff, source.patch].filter(Boolean).join('\n') : source.preview;
     return { ...clipText(whole, maxLength), hiddenFiles: 0 };
   }
   const fileLines = files.map((file) => fileLine(file, localizer));
@@ -81,7 +82,10 @@ export function formatPermissionPreview(
     permissionText(localizer, 'fileCount', `共 ${files.length} 个文件：`, { total: files.length }),
     ...fileLines,
   ];
-  const changes = files.flatMap((file, index) => file.diff ? [`${fileLines[index]}\n${file.diff}`] : []).join('\n\n');
+  const changes = [
+    ...files.flatMap((file, index) => file.diff ? [`${fileLines[index]}\n${file.diff}`] : []),
+    ...(source.patch ? [source.patch] : []),
+  ].join('\n\n');
   const shownLines = listAllFiles ? list.length : Math.max(1, countFittingLines(list, maxLength));
   const head = list.slice(0, shownLines).join('\n');
   const hiddenFiles = list.length - shownLines;

@@ -1,3 +1,4 @@
+import { assertStandardSpeedHonored } from '../pluginEngineSessionAdmission';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
@@ -147,7 +148,7 @@ function axisCatalogBindings(row: object = {}) {
   const providers = [{ id: 'provider', connected: true, agents: ['codex', 'pi'], routing: { codex: {}, pi: {} },
     models: { codex: models, pi: models } }] as unknown as ProviderView[];
   return {
-    effectiveSourceIdForModel, findCatalogModel, resolveSessionRuntimeAxes,
+    effectiveSourceIdForModel, findCatalogModel, resolveSessionRuntimeAxes, assertStandardSpeedHonored,
     getActiveCatalog: () => ({}),
     getDesktopProviderService: () => ({ listProviders: async () => providers }),
     readUsableAgentDeviceProviders: vi.fn(async () => providers),
@@ -263,7 +264,7 @@ describe('owner settings during an automatic turn', () => {
     expect(updateScheduledPreference).toHaveBeenCalledExactlyOnceWith('s1', patch);
   });
 
-  it('updates effort and refuses Fast against a saved plugin-engine baseline', async () => {
+  it('updates effort and admits speed against a saved plugin-engine baseline', async () => {
     const baseline = { scopeId: 'run', agentKind: 'acp', model: 'gemini-4', providerId: 'acp-plugin:agy:agy',
       effort: 'low', fastMode: false };
     const updateScheduledPreference = vi.fn(async () => {});
@@ -273,12 +274,20 @@ describe('owner settings during an automatic turn', () => {
       ...axisCatalogBindings(), parseScheduledModelBaseline,
       getDbClient: () => ({ drizzle: { select: () => query } }),
       sessions: {}, eq: vi.fn(), updateScheduledPreference,
-      admitPluginEngineTarget: (target: { effort?: unknown }) => ({ effort: target.effort === 'high' ? 'high' : '' }),
+      admitPluginEngineTarget: (target: { effort?: unknown; fastMode?: unknown }) => {
+        if (target.fastMode === true) throw new Error('[ACP_SPEED_UNAVAILABLE] not offered');
+        return { effort: target.effort === 'high' ? 'high' : '', fastMode: target.fastMode ?? false };
+      },
     });
     expect(await update('s1', { effort: 'high' }, assertCurrent)).toBe(true);
     expect(assertCurrent).toHaveBeenCalledOnce();
     expect(updateScheduledPreference).toHaveBeenCalledExactlyOnceWith('s1', { effort: 'high' });
-    await expect(update('s1', { fastMode: true }, assertCurrent)).rejects.toThrow(/Fast is unavailable for plugin engines/);
+    await expect(update('s1', { fastMode: true }, assertCurrent)).rejects.toThrow('[ACP_SPEED_UNAVAILABLE]');
+    expect(updateScheduledPreference).toHaveBeenCalledOnce();
+    expect(await update('s1', { fastMode: 'ultrafast' }, assertCurrent)).toBe(true);
+    expect(updateScheduledPreference).toHaveBeenLastCalledWith('s1', { fastMode: 'ultrafast' });
+    expect(await update('s1', { fastMode: false }, assertCurrent)).toBe(true);
+    expect(updateScheduledPreference).toHaveBeenLastCalledWith('s1', { fastMode: false });
   });
 
   it('admits effort updates against a remote plugin-engine baseline and pending switch via remote admission', async () => {
