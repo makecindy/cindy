@@ -76,7 +76,7 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); __resetCompanionGlanceSectionPrefsForTests(); vi.useRealTimers(); });
 
-async function expandSections(host: HTMLElement, ...sections: Array<'active' | 'snoozed' | 'archived' | 'outputs'>) {
+async function expandSections(host: HTMLElement, ...sections: Array<'active' | 'channels' | 'snoozed' | 'archived' | 'outputs'>) {
   for (const section of sections) {
     const button = host.querySelector(`[data-testid="companion.glance.section.${section}.toggle"]`) as HTMLButtonElement | null;
     if (button?.getAttribute('aria-expanded') === 'false') {
@@ -277,6 +277,50 @@ it('mixes PRs and files by time and expands all outputs together', async () => {
   expect(rows()).toEqual(['PR title 4', 'file-3.pdf', 'PR title 2', 'file-1.pdf']);
   await act(async () => more().click());
   expect(rows()).toHaveLength(3);
+});
+
+it('shows idle Feishu channel sessions in a default-collapsed channels group even past 30 scheduler runs and keeps pinned ones in active', async () => {
+  const host = document.createElement('div');
+  await act(async () => root.unmount()); root = createRoot(host);
+  const schedulerRuns = Array.from({ length: 35 }, (_, index) => ({
+    id: `sched-${index}`,
+    title: `Scheduled run ${index}`,
+    source: 'scheduler',
+    status: 'active',
+    workingDir: '/Users/alice/Library/Application Support/Cindy/owners/o1/bots/cindy-default/workspace',
+    updatedAt: new Date(Date.UTC(2026, 11, 27, 8, 50 - Math.floor(index / 2), 59 - (index % 60))).toISOString(),
+  }));
+  h.queried = [
+    ...schedulerRuns,
+    {
+      id: 'feishu-idle',
+      title: 'Feishu · Enterprise QA',
+      source: 'bot',
+      status: 'active',
+      updatedAt: '2026-12-26T10:00:00Z',
+      companion: { id: 'cindy-default', role: 'channel', channel: 'feishu' },
+    },
+    {
+      id: 'feishu-pinned',
+      title: 'Feishu · Pinned QA',
+      source: 'bot',
+      status: 'active',
+      pinnedAt: '2026-12-26T09:00:00Z',
+      updatedAt: '2026-12-26T09:30:00Z',
+      companion: { id: 'cindy-default', role: 'channel', channel: 'feishu' },
+    },
+  ];
+  await act(async () => root.render(<CompanionGlanceSheet visible onClose={() => {}} name="Cindy" avatar={undefined} botId="cindy-default"
+    deviceId="pc" deviceName="PC" sessionId="chat" online cloudHome={false} onOpenTask={() => {}}
+    onOpenCindy={() => {}} onSwitchHome={() => {}} />));
+  const channelsSection = host.querySelector('[data-testid="companion.glance.section.channels"]')!;
+  expect(channelsSection).toBeTruthy();
+  expect(channelsSection.textContent).not.toContain('Feishu · Enterprise QA');
+  await expandSections(host, 'active', 'channels');
+  expect(host.querySelector('[data-testid="companion.glance.section.channels"]')?.textContent).toContain('Feishu · Enterprise QA');
+  expect(host.querySelector('[data-testid="companion.glance.section.channels"]')?.textContent).not.toContain('Feishu · Pinned QA');
+  expect(host.querySelector('[data-testid="companion.glance.section.active"]')?.textContent).toContain('Feishu · Pinned QA');
+  expect(host.querySelector('[data-testid="companion.glance.section.active"]')?.textContent).not.toContain('Feishu · Enterprise QA');
 });
 
 it('refreshes tasks in an open sheet and stops querying after closing it', async () => {

@@ -32,16 +32,37 @@ function refStartsAt(text: string, openBracket: number): boolean {
     : text.startsWith('xdt-file://', schemeStart);
 }
 
+function scanBareUrl(text: string, from: number): { urlEnd: number; recovery: number } {
+  let depth = 0;
+  let firstClose = -1;
+  let multiline = false;
+  for (let index = from; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === '(') {
+      depth += 1;
+    } else if (char === ')') {
+      if (depth === 0 || multiline) return { urlEnd: index, recovery: -1 };
+      if (firstClose === -1) firstClose = index;
+      depth -= 1;
+    } else if (char === '\n' || char === '\r') {
+      if (firstClose !== -1) break;
+      multiline = true;
+    } else if (char === '[' && refStartsAt(text, index)) {
+      return firstClose === -1
+        ? { urlEnd: -1, recovery: index }
+        : { urlEnd: firstClose, recovery: -1 };
+    }
+  }
+  return { urlEnd: firstClose, recovery: -1 };
+}
+
 function parseXdtRefs(text: string): ParsedXdtRef[] {
   const refs: ParsedXdtRef[] = [];
   let cursor = 0;
-  const cachedEnds = { ')': -2, '>': -2 };
-  const nextEnd = (delimiter: keyof typeof cachedEnds, from: number): number => {
-    const cached = cachedEnds[delimiter];
-    if (cached === -1 || cached >= from) return cached;
-    const end = text.indexOf(delimiter, from);
-    cachedEnds[delimiter] = end;
-    return end;
+  let cachedAngleEnd = -2;
+  const nextAngleEnd = (from: number): number => {
+    if (cachedAngleEnd !== -1 && cachedAngleEnd < from) cachedAngleEnd = text.indexOf('>', from);
+    return cachedAngleEnd;
   };
 
   while (cursor < text.length) {
@@ -84,27 +105,32 @@ function parseXdtRefs(text: string): ParsedXdtRef[] {
     }
 
     const contentStart = schemeStart + scheme.length;
-    const urlEnd = nextEnd(angled ? '>' : ')', contentStart);
-    if (urlEnd === -1) {
-      if (!angled) break;
-      cursor = urlStart;
-      continue;
-    }
+    let urlEnd: number;
     let recovery = -1;
-    for (
-      let bracket = text.indexOf('[', contentStart);
-      bracket !== -1 && bracket < urlEnd;
-      bracket = text.indexOf('[', bracket + 1)
-    ) {
-      if (refStartsAt(text, bracket)) {
-        recovery = bracket;
-        break;
+    if (angled) {
+      urlEnd = nextAngleEnd(contentStart);
+      if (urlEnd === -1) {
+        cursor = urlStart;
+        continue;
       }
+      for (
+        let bracket = text.indexOf('[', contentStart);
+        bracket !== -1 && bracket < urlEnd;
+        bracket = text.indexOf('[', bracket + 1)
+      ) {
+        if (refStartsAt(text, bracket)) {
+          recovery = bracket;
+          break;
+        }
+      }
+    } else {
+      ({ urlEnd, recovery } = scanBareUrl(text, contentStart));
     }
     if (recovery !== -1) {
       cursor = recovery;
       continue;
     }
+    if (urlEnd === -1) break;
     const url = text.slice(schemeStart, urlEnd);
     if (angled && (text[urlEnd + 1] !== ')' || /[<\r\n]/.test(url))) {
       cursor = urlStart;

@@ -102,6 +102,7 @@ export interface RegionalChannelsPorts {
   holdGeneration(): number;
   telegram(): TelegramRuntime | null;
   credentials(authorize: Check): Codec | null;
+  readCredentials?(authorize: Check): Pick<Codec, 'decrypt'> | null;
   publish(event: {
     readonly type: 'plugin_push';
     readonly channel: string;
@@ -369,6 +370,19 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
       isAvailable: () => { guard(); return true; },
       readOnlyRecovery: true,
       encrypt: value => { guard(); return codec.encrypt(value); },
+      decrypt: value => { guard(); return codec.decrypt(value); },
+    }).secrets;
+  }
+
+  function openReadSecrets(storageKey: string, guard: Check) {
+    const codec = ports.readCredentials?.(guard) ?? ports.credentials(guard);
+    if (!codec) unavailable('Owner credentials unavailable');
+    return createOwnerScopedImSecretStore({
+      userDataDir: () => ports.profileDir,
+      ownerStorageKey: () => { guard(); return storageKey; },
+      isAvailable: () => { guard(); return true; },
+      readOnlyRecovery: true,
+      encrypt: () => { throw new Error('IM_SECRET_READ_ONLY'); },
       decrypt: value => { guard(); return codec.decrypt(value); },
     }).secrets;
   }
@@ -965,7 +979,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
 
   function readOfflineDingTalkState(storageKey: string, delivery: Check): DingTalkPublicState {
     delivery();
-    const secrets = openSecrets(storageKey, delivery);
+    const secrets = openReadSecrets(storageKey, delivery);
     const appKey = secrets.read('dingtalk-bot-app-key')?.trim() || null;
     const hasSecret = Boolean(secrets.read('dingtalk-bot-app-secret')?.trim());
     const ownerUserId = secrets.read('dingtalk-bot-owner-user-id')?.trim() || null;
@@ -1019,7 +1033,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
 
       if (channel === 'wecomGroupNotification:get-state') {
         requestDelivery();
-        const codec = ports.credentials(requestDelivery);
+        const codec = ports.readCredentials?.(requestDelivery) ?? ports.credentials(requestDelivery);
         if (!codec) unavailable('Owner credentials unavailable');
         const realm = requireRealm(ports.readRealm());
         const reader = createImRegionalReadRuntime({
@@ -1236,8 +1250,30 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
     };
   }
 
+  async function publishWecom(markdown: string, check: Check): Promise<void> {
+    const { lease, assertOwner } = captureOwnerContext();
+    const hold = ports.holdGeneration();
+    const deliveryCheck = () => { check(); assertOwner(); };
+    const writeCheck = () => {
+      deliveryCheck();
+      if (ports.holdGeneration() !== hold) unavailable('IM writer changed');
+      lease.assertCurrent();
+      ports.assertWritable();
+    };
+    const session = await acquireSession({ deliveryCheck, writeCheck, hold });
+    await enqueue(session, async () => {
+      writeCheck();
+      const live = ensureNotification(session);
+      await notificationScope.run({
+        owner: session.stamp.dataOwnerId!, holdGeneration: hold, signal: session.transportLife.signal,
+        assertCurrent: writeCheck, assertDelivery: deliveryCheck,
+      }, () => live.service.publishMarkdown(markdown));
+    });
+  }
+
   return {
     invoke,
+    publishWecom,
     async retire(): Promise<void> {
       if (closeScope.getStore()) unavailable('IM_TRANSPORT_CLOSE_REENTRANT');
       delegatedOwner = null;

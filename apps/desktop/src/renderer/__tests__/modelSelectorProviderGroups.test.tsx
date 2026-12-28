@@ -1377,6 +1377,105 @@ describe('ModelSelector composer pill 引擎小标', () => {
   });
 
   it.each([
+    {
+      providerId: 'openai',
+      parentId: 'auto:openai',
+      parentName: 'OpenAI',
+      parentModel: 'gpt-6.3-astra',
+      wireModel: 'chatgpt/gpt-6.3-astra',
+      displayName: 'GPT-6.3 Astra',
+      sources: ['openai', 'byok'],
+    },
+    {
+      providerId: 'xai',
+      parentId: 'auto:xai',
+      parentName: 'xAI',
+      parentModel: 'grok-4',
+      wireModel: 'xai/grok-4',
+      displayName: 'Grok 4',
+      sources: ['xai', 'byok'],
+    },
+  ])('shows the smart routing source count for bridge-prefixed route model $wireModel', async ({
+    providerId,
+    parentId,
+    parentName,
+    parentModel,
+    wireModel,
+    displayName,
+    sources,
+  }) => {
+    const providers = [
+      {
+        id: providerId,
+        name: `${parentName} subscription`,
+        source: 'builtin' as const,
+        agents: ['claude-code' as const],
+        connected: true,
+        auth: { method: 'oauth' as const },
+        routing: { 'claude-code': {} },
+        models: {
+          'claude-code': [
+            { id: wireModel, name: displayName, contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' },
+          ],
+        },
+      },
+      {
+        id: 'byok',
+        name: 'BYOK fixture',
+        source: 'user' as const,
+        agents: ['claude-code' as const],
+        connected: true,
+        auth: { method: 'api-key' as const },
+        routing: { 'claude-code': {} },
+        models: {
+          'claude-code': [
+            { id: `byok/${parentModel}`, name: displayName, contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' },
+          ],
+        },
+      },
+    ];
+    providersRef.providers = providers;
+    const parent = { id: parentId, name: parentName, model: parentModel };
+    const selection = { type: 'route', id: `src:${parentModel}` } as const;
+    const config: ModelGroupsConfig = {
+      sourceRoutes: [
+        {
+          id: parent.id,
+          name: parent.name,
+          strategy: 'order',
+          auto: true,
+          sources: sources.map((id) => ({ providerId: id })),
+        },
+      ],
+      routes: [
+        {
+          id: selection.id,
+          name: displayName,
+          strategy: 'order',
+          parent,
+          candidates: [
+            { agentKind: 'cc', providerId, model: wireModel },
+            { agentKind: 'cc', providerId: 'byok', model: `byok/${parentModel}` },
+          ],
+        },
+      ],
+    };
+    renderSelector({
+      modelId: wireModel,
+      vendorKey: 'cc',
+      currentProviderId: providerId,
+      unifiedPanel: true,
+      onUnifiedSelect: vi.fn(),
+      modelGroups: { config, active: selection, onSelect: vi.fn(), onPickMerged: vi.fn() },
+    });
+    await openDropdown();
+    const row = screen.getAllByRole('option').find((item) =>
+      item.getAttribute('data-unified-anchor')?.includes(`sroute:${parentId}`));
+    expect(row).toBeDefined();
+    expect(within(row!).getByText(`智能路由 · ${sources.length} 个来源`)).toBeTruthy();
+  });
+
+  it.each([
     { name: 'explicit edit without memory', configure: true, remembered: false, optedIn: true },
     { name: 'explicit edit in another caller', configure: true, remembered: false, optedIn: false },
     { name: 'catalog default with no memory', configure: false, remembered: false, optedIn: true },

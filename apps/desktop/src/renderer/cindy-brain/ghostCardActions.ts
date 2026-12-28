@@ -52,8 +52,11 @@ export async function dispatchGhostCardAction(
     const args: unknown[] = [input.prompt, input.formValues, input.formChange, input.modelSelection];
     while (args.length && args[args.length - 1] === undefined) args.pop();
     const result = await (api.dispatchCardAction as (...values: unknown[]) => Promise<{ ok: boolean }>)(callId, actionId, ...args);
-    if (result.ok === false && input.recoverPending && isDataOwnerGenerationCurrent(owner) && await refreshGhostCardPending(callId))
-      return { ok: false, pending: true };
+    if (result.ok === false && input.recoverPending && isDataOwnerGenerationCurrent(owner)) {
+      const retryAfter = refreshGhostCardPending(callId);
+      if (await retryAfter) return { ok: false, pending: true };
+      if (input.prompt !== undefined) return { ok: false, retryAfter };
+    }
     return result;
   } catch (error) {
     if (input.recoverPending && !(entry?.status === 'ready' && entry.remote)

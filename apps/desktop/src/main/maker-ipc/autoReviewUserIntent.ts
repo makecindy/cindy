@@ -14,6 +14,7 @@ import { FORWARDED_REQUEST_RECEIPT, readForwardedRequestSource } from '../../sha
 
 export { AUTO_REVIEW_DELEGATED_CONTINUATION };
 export const AUTO_REVIEW_INTERRUPTED_CONTINUATION = Symbol('autoReviewInterruptedContinuation');
+export const AUTO_REVIEW_COMPOSER_QUOTES = Symbol('autoReviewComposerQuotes');
 
 export type { AutoReviewHistoryMessage } from '@cindy/maker-shared/auto-review-intent';
 export type AutoReviewHistory =

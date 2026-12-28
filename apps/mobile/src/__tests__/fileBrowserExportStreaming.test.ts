@@ -72,6 +72,27 @@ describe('file browser playback and download', () => {
     }
   });
 
+  it.each([true, false])('keeps spaces in folder and file names distinct when reusing a stream (fresh URL: %s)', async fresh => {
+    const deviceId = `stream-spaces-${fresh}`;
+    const maker = createMobileMakerTransport({ deviceId, invoke: vi.fn() });
+    const read = vi.spyOn(maker.fileBrowser, 'readBytes')
+      .mockResolvedValueOnce({ ossKey: 'first', mimeType: 'video/mp4', size: 10 })
+      .mockResolvedValueOnce({ ossKey: 'second', mimeType: 'video/mp4', size: 20 });
+    const presignGet = vi.fn(async (key: string) => ({
+      getUrl: `https://example.test/${key}`,
+      expiresAt: new Date(Date.now() + (fresh ? 3_600_000 : 1_000)).toISOString(),
+    }));
+    const deps = { maker, deviceId, stream: true, openLink: vi.fn(), presignGet };
+    const first = () => exportRemoteFileToUrl(deps, '/clips live', 'demo.mp4', 42);
+    const second = () => exportRemoteFileToUrl(deps, '/clips', 'live demo.mp4', 42);
+    expect(await first()).toBe('https://example.test/first');
+    expect(await second()).toBe('https://example.test/second');
+    expect(await first()).toBe('https://example.test/first');
+    expect(await second()).toBe('https://example.test/second');
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(presignGet).toHaveBeenCalledTimes(fresh ? 2 : 4);
+  });
+
   it('reports host upload progress while a video is staged for streaming', async () => {
     const statuses = [
       { ok: true, state: 'uploading', uploaded: 0 },

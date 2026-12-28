@@ -1,4 +1,4 @@
-import { resolveActiveRegionalImOperation } from '../../agent/wave4/imAccountBoundaryOwners.js';
+import { activeRegionalWecomPublisher, resolveActiveRegionalImOperation } from '../../agent/wave4/imAccountBoundaryOwners.js';
 import {
   createRegionalChannelsRuntime,
   type RegionalChannelsOverrides,
@@ -22,7 +22,7 @@ export type Wave4ImRegionalServices = Pick<
   | 'profileDir'
   | 'profileHolds'
   | 'taskWriteAdmission'
-> & Pick<ImServices, 'telegram'> & Wave4ImRegionalProductionServices;
+> & Partial<Pick<SharedWiringServices, 'captureOwnerDecrypt'>> & Pick<ImServices, 'telegram'> & Wave4ImRegionalProductionServices;
 
 export function wireWave4ImRegional(
   ports: Wave4ImRegionalServices,
@@ -44,6 +44,7 @@ export function wireWave4ImRegional(
     holdGeneration: () => ports.taskWriteAdmission.profileHoldGeneration(),
     telegram: () => ports.telegram,
     credentials: authorize => ports.captureOwnerCredentials('codec', authorize),
+    readCredentials: authorize => ports.captureOwnerDecrypt?.(authorize) ?? null,
     publish: event => ports.eventHub.publish(event),
     captureScope: request => ports.captureWave4(request)?.scope ?? null,
     delegateRegional: (request, channel) => resolveActiveRegionalImOperation(
@@ -66,6 +67,11 @@ export function wireWave4ImRegional(
     captureRegionalImChannel(request, channel: RegionalImChannel) {
       return runtime().invoke(request, channel);
     },
+    async publishWecomNotification(markdown, check) {
+      check();
+      const publish = activeRegionalWecomPublisher(ports.profileDir, ports.taskWriteAdmission.readOwnerStamp());
+      await (publish ? publish(markdown) : runtime().publishWecom(markdown, check));
+    },
     ...production,
-  } satisfies Pick<HostAssemblySources, 'captureRegionalImChannel' | 'captureRegionalRegistration' | 'imRegionalProduction'>;
+  } satisfies Pick<HostAssemblySources, 'captureRegionalImChannel' | 'publishWecomNotification' | 'captureRegionalRegistration' | 'imRegionalProduction'>;
 }

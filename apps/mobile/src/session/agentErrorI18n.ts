@@ -1,3 +1,4 @@
+import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
@@ -19,12 +20,12 @@ import {
   parseGeminiInputRateLimit,
   isRemoteAgentResumeRejectedError,
   isResponsesLiteParallelToolCallsError,
-  localizeSubscriptionAccountError,
   localizeUnavailableModelGroup,
   parseAgentErrorCode,
   isRemoteCompactEncryptedContentError,
 } from '@cindy/maker-shared/error-redaction';
 import { requiresAgentErrorConfigurationChange as requiresConfigurationChange } from '@cindy/maker-shared/error-redaction';
+import { isCodexModelAccessDeniedMessage } from '@cindy/maker-shared/model-access-error';
 import { i18n } from '@/i18n';
 import { attachmentTransferErrorI18nKey } from '@/device-link/attachmentTransferError';
 import { describeAgentAuthError, isCodexSharedAuthLinkUnavailableError } from '@/device-link/remoteStatus';
@@ -60,7 +61,7 @@ export function isTransientRetryableAgentError(message: string, reason?: unknown
   const reasonStr = typeof reason === 'string' ? reason : undefined;
   if (isProviderSafetyRefusalError(message, reasonStr)) return false;
   if (parseGeminiInputRateLimit(message) !== null) return false;
-  if (localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return false;
+  if (localizeSubscriptionSelectionError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return false;
   return reasonStr === UPSTREAM_SERVER_ERROR_REASON || reasonStr === 'UPSTREAM_OVERLOADED' || reasonStr === 'acp-overloaded'
     || isAcpTransientExecutorStepErrorMessage(message, reasonStr)
     || isTlsCertificateError(message, reasonStr)
@@ -131,7 +132,7 @@ export function parseMobileToolLoopErrorDetails(value: unknown): MobileToolLoopE
 }
 
 export function thirdPartyLimitKind(message: string, reason?: unknown): 'gemini-suggested' | 'limit' | null {
-  const match = /^third[- ]party quota reached\b(\. (?:please )?switch to gemini models\b)?/i.exec(message.trim());
+  const match = /^(?:ACP [^\n:]+ failed \(-?\d+\): )?third[- ]party quota (?:reached|exhausted)\b(\. (?:please )?switch to gemini models\b)?/i.exec(message.trim());
   if (!match || (reason !== 'acp-usage-limit' && !isAccountUsageLimitReachedText(message))) return null;
   return match[1] ? 'gemini-suggested' : 'limit';
 }
@@ -148,6 +149,7 @@ export function localizeAgentError(
     retry?: boolean;
     actionRequired?: unknown;
     pluginEngineName?: string;
+    queuedModelUnavailable?: boolean;
   },
 ): string | null {
   if (reason === ACP_ACTION_REQUIRED_REASON) {
@@ -182,8 +184,8 @@ export function localizeAgentError(
     ? 'chat.geminiRateLimit.exhausted' : 'chat.geminiRateLimit.title');
   const routeGuidance = unavailableModelGroupGuidance(message);
   if (routeGuidance) return routeGuidance;
-  const subscriptionGuidance = localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language);
-  if (subscriptionGuidance) return subscriptionGuidance;
+  const subscriptionGuidance = localizeSubscriptionSelectionError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language);
+  if (subscriptionGuidance && !providerCtx?.queuedModelUnavailable) return subscriptionGuidance;
   if (isRemoteCompactEncryptedContentError(message, reason)) return i18n.t('session.tail.remoteCompactEncryptedContent');
   if (isRequestContextOverflow(message, reason)) {
     return i18n.t('session.tail.contextOverflow');
@@ -289,6 +291,7 @@ export function autoReviewUnavailableGuidanceCode(sessionSource: unknown): strin
 }
 
 export function unclassifiedAgentErrorI18nKey(message: string, sessionSource?: unknown): string {
+  if (isCodexModelAccessDeniedMessage(message)) return 'session.tail.modelAccessDenied';
   if (isRemoteAgentResumeRejectedError(message)) return 'session.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE';
   if (message.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED';
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
@@ -309,6 +312,7 @@ export function unclassifiedAgentErrorI18nKey(message: string, sessionSource?: u
 }
 
 export function remoteActionErrorI18nKey(message: string): string | null {
+  if (isCodexModelAccessDeniedMessage(message)) return 'session.tail.modelAccessDenied';
   if (isRemoteAgentResumeRejectedError(message)) return 'session.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE';
   if (message.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED';
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
@@ -321,6 +325,6 @@ export function remoteActionErrorI18nKey(message: string): string | null {
 
 export function localizeUnclassifiedAgentError(message: string, sessionSource?: unknown): string {
   return unavailableModelGroupGuidance(message)
-    ?? localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language)
+    ?? localizeSubscriptionSelectionError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language)
     ?? i18n.t(unclassifiedAgentErrorI18nKey(message, sessionSource));
 }

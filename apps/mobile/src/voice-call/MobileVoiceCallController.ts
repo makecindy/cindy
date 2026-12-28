@@ -60,6 +60,7 @@ export type MobileVoiceCallSnapshot = {
   transcript: string;
   callRecord: RemoteVoiceCallRecord | null;
   modelName: string;
+  serverModel?: string;
   voice: string;
   reconnecting: { attempt: number; maxAttempts: number } | null;
   speakerFiltered: boolean;
@@ -90,6 +91,7 @@ export type MobileVoiceCallControllerDeps = {
   startAudio(options: {
     sampleRate: number;
     playbackSampleRate: number;
+    captureState?: () => { muted: boolean; round: number };
     canStart?: () => boolean;
     signal?: AbortSignal;
     onChunk: (chunk: MobileRealtimeAudioChunk) => void;
@@ -118,6 +120,7 @@ const AUDIO_STARTUP_TIMEOUT_MS = 60_000;
 const MIC_RECOVERY_MAX_ATTEMPTS = 2;
 const MIC_RECOVERY_DEFAULT_DELAY_MS = 350;
 const MIC_HEALTHY_RESET_MS = 10_000;
+const CAPTURE_ALIGN_TIMEOUT_MS = 5_000;
 const FAREWELL_COUNTDOWN_SECONDS = 5;
 const ENTRY_CUE_GREETING_DELAY_MS = 180;
 const LEVEL_UPDATE_INTERVAL_MS = 60;
@@ -138,6 +141,12 @@ const INITIAL_SNAPSHOT: MobileVoiceCallSnapshot = {
   exitCountdown: null,
   error: null,
 };
+
+function normalizeServerModel(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= 128 ? trimmed : undefined;
+}
 
 function encodeBytesBase64(bytes: Uint8Array): string {
   const table = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -229,6 +238,7 @@ export class MobileVoiceCallController {
   private unsubPush: (() => void) | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private audioStartup: { controller: AbortController; finish(): void } | null = null;
+  private cancelAudioRestart: (() => void) | null = null;
   private speakerFilteredTimer: ReturnType<typeof setTimeout> | null = null;
   private farewellTimer: ReturnType<typeof setInterval> | null = null;
   private micRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -241,6 +251,8 @@ export class MobileVoiceCallController {
   private micFailure: { first: VoiceCallAudioFailure; last: VoiceCallAudioFailure } | null = null;
   private capturedAudioMs = 0;
   private audioGeneration = 0;
+  private captureRound = 0;
+  private captureAlignment: { audio: MobileVoiceCallAudioHandle; round: number; settled: Promise<void> } | null = null;
   private micHealthySince = 0;
   private activePlaybackItemId: string | null = null;
   private activePlaybackPlayedMs = 0;
@@ -351,6 +363,7 @@ export class MobileVoiceCallController {
       muted: false,
       level: 0,
       transcript: '',
+      serverModel: undefined,
       reconnecting: null,
       speakerFiltered: false,
       exitCountdown: null,
@@ -383,6 +396,8 @@ export class MobileVoiceCallController {
     this.micRecoveryAttempts = 0;
     this.micFailure = null;
     this.capturedAudioMs = 0;
+    this.captureRound = 0;
+    this.captureAlignment = null;
     this.micHealthySince = 0;
     this.activePlaybackItemId = null;
     this.activePlaybackPlayedMs = 0;
@@ -452,6 +467,7 @@ export class MobileVoiceCallController {
       callId,
       mode: started.mode ?? 'realtime',
       modelName: started.modelName,
+      serverModel: normalizeServerModel(started.serverModel),
       voice: started.voice,
     });
     if (!isCurrent()) return;
@@ -504,9 +520,10 @@ export class MobileVoiceCallController {
   private async openNativeAudio(
     epoch: number,
     canStart = () => this.epoch === epoch,
+    signal = this.audioStartup?.controller.signal,
   ): Promise<void> {
     const generation = ++this.audioGeneration;
-    const isCurrent = () => this.epoch === epoch && this.audioGeneration === generation;
+    const isCurrent = () => this.epoch === epoch && this.audioGeneration === generation && !signal?.aborted;
     let failed = false;
     let lostWhileMuted = false;
     let playbackFailed = false;
@@ -516,13 +533,15 @@ export class MobileVoiceCallController {
     const handle = await this.deps.startAudio({
       sampleRate: PCM_SAMPLE_RATE,
       playbackSampleRate: PLAYBACK_SAMPLE_RATE,
+      captureState: () => ({ muted: this.snapshot.muted, round: this.captureRound }),
       canStart,
-      signal: this.audioStartup?.controller.signal,
+      signal,
       onChunk: (chunk) => {
         receivedAudio = true;
         if (failed || !isCurrent()) return;
         this.capturedAudioMs += chunk.trace.durationMs;
         if (this.snapshot.muted || this.snapshot.reconnecting) return;
+        if (chunk.captureRound !== undefined && chunk.captureRound !== this.captureRound) return;
         const now = Date.now();
         if (this.micHealthySince === 0) {
           this.micHealthySince = now;
@@ -628,8 +647,8 @@ export class MobileVoiceCallController {
     if (this.allowBackground !== null) {
       await handle.setAllowBackground?.(this.allowBackground)?.catch(() => undefined);
     }
-    if (this.snapshot.muted) {
-      await handle.setCaptureMuted(true).catch(() => undefined);
+    if (handle.captureRound === undefined ? this.snapshot.muted : handle.captureRound !== this.captureRound) {
+      await this.alignCapture(epoch);
     }
     if (isCurrent() && !failed && this.callId && this.audioStartup) {
       this.audioStartup.finish();
@@ -637,6 +656,30 @@ export class MobileVoiceCallController {
       const cuePlayed = this.playCue('connected');
       this.scheduleOpeningGreeting(epoch, this.callId, cuePlayed);
     }
+  }
+
+  private alignCapture(epoch: number): Promise<void> {
+    const audio = this.audio;
+    if (!audio) return Promise.resolve();
+    const round = this.captureRound;
+    const muted = this.snapshot.muted;
+    if (audio.captureRound === undefined) return audio.setCaptureMuted(muted).catch(() => undefined);
+    if (this.captureAlignment?.audio === audio && this.captureAlignment.round === round) {
+      return this.captureAlignment.settled;
+    }
+    let timer: ReturnType<typeof setTimeout>;
+    const settled = Promise.race([
+      audio.setCaptureMuted(muted, round),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Realtime audio capture mute timed out.')), CAPTURE_ALIGN_TIMEOUT_MS);
+      }),
+    ]).catch((error: unknown) => {
+      if (this.epoch !== epoch || this.audio !== audio || this.captureRound !== round) return;
+      logMobileVoice('warn', 'voice call capture mute failed', { reason: this.noteMicFailure(error), muted });
+      this.scheduleMicRecovery(epoch);
+    }).finally(() => clearTimeout(timer));
+    this.captureAlignment = { audio, round, settled };
+    return settled;
   }
 
   setAllowBackground(allow: boolean): void {
@@ -657,6 +700,7 @@ export class MobileVoiceCallController {
       this.micRecoveryDeferred = true;
       return;
     }
+    this.cancelAudioRestart?.();
     this.micRecoveryDeferred = false;
     if (this.micRecoveryAttempts >= MIC_RECOVERY_MAX_ATTEMPTS) {
       this.fail('microphone', 'recovery_exhausted');
@@ -684,13 +728,24 @@ export class MobileVoiceCallController {
         this.micRecoveryDeferred = true;
         return;
       }
+      const controller = new AbortController();
       let startSkipped = false;
       const canStart = () => {
-        startSkipped = this.epoch === epoch && blockedByMute();
-        return this.epoch === epoch && !startSkipped;
+        if (this.epoch !== epoch || controller.signal.aborted) return false;
+        startSkipped = blockedByMute();
+        return !startSkipped;
       };
-      void this.openNativeAudio(epoch, canStart).catch((error) => {
-        if (this.epoch !== epoch) return;
+      const finish = () => {
+        clearTimeout(timeout);
+        if (this.cancelAudioRestart === cancel) this.cancelAudioRestart = null;
+      };
+      const cancel = () => {
+        finish();
+        controller.abort();
+      };
+      const failed = (error: unknown) => {
+        if (this.epoch !== epoch || this.cancelAudioRestart !== cancel) return;
+        cancel();
         if (startSkipped) {
           this.micRecoveryAttempts -= 1;
         } else {
@@ -700,7 +755,12 @@ export class MobileVoiceCallController {
           });
         }
         this.scheduleMicRecovery(epoch, playbackFailed);
-      });
+      };
+      const timeout = setTimeout(() => {
+        failed(new Error('Realtime audio capture start timed out.'));
+      }, AUDIO_STARTUP_TIMEOUT_MS);
+      this.cancelAudioRestart = cancel;
+      void this.openNativeAudio(epoch, canStart, controller.signal).then(finish, failed);
     }, delayMs);
   }
 
@@ -930,6 +990,7 @@ export class MobileVoiceCallController {
         if (ev.attempt === 1) this.playCue('disconnect');
         this.patch({
           phase: 'connecting',
+          serverModel: undefined,
           reconnecting: { attempt: ev.attempt, maxAttempts: ev.maxAttempts },
           level: 0,
         });
@@ -946,6 +1007,7 @@ export class MobileVoiceCallController {
         return;
       }
       case 'realtime-model':
+        this.patch({ serverModel: normalizeServerModel(ev.serverModel) });
         return;
       case 'speaker-filtered':
         this.showSpeakerFiltered();
@@ -976,9 +1038,10 @@ export class MobileVoiceCallController {
     if (nextMuted) {
       this.blockOpeningGreeting();
       this.unmutingInFlight = false;
+      this.captureRound += 1;
       this.patch({ muted: true, level: 0 });
       this.clearUplink();
-      await this.audio?.setCaptureMuted(true).catch(() => undefined);
+      await this.alignCapture(epoch);
       if (!isCurrentToggle()) return;
       try {
         const result = await this.deps.invoke<RemoteVoiceCallSetMutedResult>(
@@ -1007,12 +1070,17 @@ export class MobileVoiceCallController {
       if (typeof result?.inputGeneration === 'number') {
         this.inputGeneration = result.inputGeneration;
       }
-      if (!this.micRecoveryDeferred) {
-        await this.audio?.setCaptureMuted(false).catch(() => undefined);
+      const audio = this.audio;
+      const resumesFirst = audio !== null && audio.captureRound === undefined;
+      if (resumesFirst && !this.micRecoveryDeferred) {
+        await audio.setCaptureMuted(false).catch(() => undefined);
         if (!isCurrentToggle()) return;
       }
+      this.captureRound += 1;
       this.patch({ muted: false });
-      if (isCurrentToggle() && this.micRecoveryDeferred) this.scheduleMicRecovery(epoch);
+      if (!isCurrentToggle()) return;
+      if (this.micRecoveryDeferred) this.scheduleMicRecovery(epoch);
+      else if (!resumesFirst) await this.alignCapture(epoch);
     } catch (error) {
       if (!isCurrentToggle()) return;
       const msg = error instanceof Error ? error.message : String(error ?? '');
@@ -1099,6 +1167,7 @@ export class MobileVoiceCallController {
     ++this.epoch;
     this.patch({
       phase: 'paused',
+      serverModel: undefined,
       level: 0,
       reconnecting: null,
       exitCountdown: null,
@@ -1129,6 +1198,7 @@ export class MobileVoiceCallController {
       muted: false,
       level: 0,
       transcript: '',
+      serverModel: undefined,
       reconnecting: null,
       speakerFiltered: false,
       exitCountdown: null,
@@ -1193,6 +1263,7 @@ export class MobileVoiceCallController {
     void this.teardownResources(code === 'microphone');
     this.patch({
       phase: 'error',
+      serverModel: undefined,
       level: 0,
       reconnecting: null,
       exitCountdown: null,
@@ -1226,6 +1297,7 @@ export class MobileVoiceCallController {
     const startup = this.audioStartup;
     startup?.finish();
     startup?.controller.abort();
+    this.cancelAudioRestart?.();
     ++this.muteToggleEpoch;
     this.unmutingInFlight = false;
     this.micRecoveryDeferred = false;

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
+import { MODEL_GROUP_LIMITS } from '../../../shared/modelGroups.js';
 import type { AgentEvent } from '@cindy/maker-core';
 import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
 import { newCodexRuntimeState, translateErrorNotification } from '../../../../../../packages/maker-core/src/agents/codex/translator.js';
@@ -675,6 +676,22 @@ describe('model group failure handling', () => {
   ] as const;
 
   it.each([
+    'Your entire account has exhausted its quota.',
+    'The provider group has exhausted its quota.',
+    'The plugin engine account has reached its usage limit.',
+  ])('excludes and cools the whole ACP connection for %s', (message) => {
+    const signals = { reason: 'acp-usage-limit', usageLimit: true, message };
+    expect(modelGroupFailureScope(signals)).toBe('connection');
+    expect(modelGroupFailureCooldown(signals)?.kind).toBe('connection');
+  });
+
+  it('cools only the failed ACP model for a quota error with no connection-wide evidence', () => {
+    const signals = { reason: 'acp-usage-limit', usageLimit: true,
+      message: 'ACP session/prompt failed (-32003): Quota exceeded: 429 个人额度已耗尽' };
+    expect(modelGroupFailureCooldown(signals)).toEqual({ kind: 'model' });
+  });
+
+  it.each([
     ['a gateway 503', { errorStatus: 503 }, 'transient'],
     ['an embedded 410 number in an upstream message', { reason: 'turn-failed', message: 'The provider reports 410 generated tokens.' }, 'transient'],
     ['a leading token count', { message: '410 tokens remaining' }, 'transient'],
@@ -706,6 +723,14 @@ describe('model group failure handling', () => {
     ['a Claude account on hold', { sdkError: 'account_on_hold',
       message: "Your account is on hold and can't use Claude Code. View details or appeal: https://claude.ai/restricted" }, 'connection'],
     ['an unauthorized key', { errorStatus: 401 }, 'connection'],
+    ['an ACP model or pool quota', { reason: 'acp-usage-limit', usageLimit: true,
+      message: 'ACP session/prompt failed (-32003): Quota exceeded: 429 个人额度已耗尽' }, 'model'],
+    ['an ACP request failure with explicit quota exhaustion', { reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32003): Quota exceeded: 429 个人额度已耗尽' }, 'model'],
+    ['an ACP account quota', { reason: 'acp-usage-limit', message: 'Account quota exhausted' }, 'connection'],
+    ['an ACP billing failure classified as quota', { reason: 'acp-usage-limit', message: '402 Payment Required' }, 'connection'],
+    ['an ACP login failure classified as quota', { reason: 'acp-usage-limit', errorStatus: 401 }, 'connection'],
+    ['an ACP unreachable connection classified as quota', { reason: 'acp-usage-limit', message: 'connect ECONNREFUSED' }, 'connection'],
     ['an ACP agent quota', { reason: 'acp-usage-limit' }, 'connection'],
     ['a dead key reported only as text', { sdkError: '401: {"code":"","message":"Invalid token (request id: x)","type":"AgnesAI_error"}',
       message: '401: {"code":"","message":"Invalid token (request id: x)","type":"AgnesAI_error"}' }, 'connection'],
@@ -989,6 +1014,7 @@ describe('model group failure handling', () => {
 
   it.each([
     ['an unclassified provider error', { message: 'weird upstream boom' }, 'failed'],
+    ['a transient ACP request failure', { reason: 'acp-request-failed', message: 'Temporary upstream failure' }, 'failed'],
     ['translator-classified malformed tool markup', malformedToolMarkup, 'failed'],
     ['an interrupted stream', { reason: 'upstream-stream-interrupted', message: 'Response API in-stream error' }, 'failed'],
     ['a verified upstream server error', { reason: 'upstream-server-error', message: 'The upstream model service returned a server error.' }, 'overload'],
@@ -1005,6 +1031,20 @@ describe('model group failure handling', () => {
     expect(h.resume.mock.calls.at(-1)).toEqual(['s', 3, {
       agentSwitch: { from: 'Model · A', to: 'Model · B', cause: expectedCause },
     }]);
+  });
+
+  it('records budget exhaustion before trying another model-group candidate', async () => {
+    const h = groupHarness();
+    const quota = { reason: 'acp-usage-limit', message: 'Quota exceeded: 429 个人额度已耗尽' };
+    const budget = MODEL_GROUP_LIMITS.candidates * 3;
+    for (let index = 0; index < budget; index++) {
+      h.fallback.mockResolvedValueOnce({ session: null, outcome: 'switched' });
+      expect(await h.fail(quota)).toMatchObject({ requireRouteChange: true, recovery: { accountUnavailable: false } });
+    }
+    expect(await h.fail(quota)).toBeNull();
+    expect(h.fallback).toHaveBeenCalledTimes(budget);
+    expect(h.log.debug).toHaveBeenCalledWith('interrupted-turn auto-resume not granted',
+      expect.objectContaining({ stop: 'recovery-budget-exhausted', budget: 'episode' }));
   });
 
   it('recognizes upstream-server-error for companion bot fallback and bounds disabled-group consecutive retries to 2', async () => {
