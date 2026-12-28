@@ -103,6 +103,53 @@ describe('htmlToText', () => {
     expect(htmlToText('<template><script>"</template>"</script>hidden</template>Tail').text).toBe('Tail');
   });
 
+  it('skips XHTML processing instructions before the root and inside the body', () => {
+    const page = '<html><head><title>Guide</title></head><body><p>Article</p></body></html>';
+    const instruction = '<?note <script> ?>';
+    const expected = { title: 'Guide', text: 'Article' };
+    expect(htmlToText(instruction + page, undefined, true)).toEqual(expected);
+    expect(htmlToText(page.replace('<body>', '<body>' + instruction), undefined, true)).toEqual(expected);
+    expect(htmlToText('<?xml version="1.0"?>' + page, undefined, true)).toEqual(expected);
+  });
+
+  it('skips quoted identifiers and the internal subset of an XHTML doctype', () => {
+    const doctype = [
+      '<!DOCTYPE html SYSTEM "a>b" [',
+      '<!-- ]> --><?note ]> ?>',
+      '<!ENTITY sample "]> <script>">',
+      "<!ENTITY other '<style>'>",
+      ']>',
+    ].join('');
+    const page = '<html><head><title>Guide</title></head><body>Article</body></html>';
+    expect(htmlToText(doctype + page, undefined, true)).toEqual({ title: 'Guide', text: 'Article' });
+  });
+
+  it('ends HTML bogus comments and doctypes at the first greater-than sign', () => {
+    expect(htmlToText('<?php echo "<script>" ?>正文').text).toBe('" ?>正文');
+    expect(htmlToText('<!foo <script>>正文').text).toBe('>正文');
+    expect(htmlToText('</ <script>>正文').text).toBe('>正文');
+    expect(htmlToText('<!DOCTYPE html SYSTEM "a>b">正文').text).toBe('b">正文');
+  });
+
+  it('keeps declarations separate from raw text and hidden elements', () => {
+    expect(htmlToText('<script>if (a <? b) {}</script>正文').text).toBe('正文');
+    expect(htmlToText('<style>body::before { content: "<!" }</style>正文').text).toBe('正文');
+    for (const prefix of ['<?note>', '<!note>', '</ ?>']) {
+      const hidden = '<script>secret</script><style>secret</style><template>secret</template>';
+      expect(htmlToText(prefix + hidden + '正文').text).toBe('正文');
+    }
+    expect(htmlToText('<template><?note </template> ?>secret</template>正文', undefined, true).text).toBe('正文');
+  });
+
+  it('stops at EOF for unfinished declarations and instructions', () => {
+    for (const tail of ['<?note', '<!unknown', '</ ']) {
+      expect(htmlToText('Before' + tail).text).toBe('Before');
+    }
+    for (const tail of ['<?note >secret', '<!DOCTYPE html [<!ENTITY x "secret">', '<!DOCTYPE html SYSTEM "secret>']) {
+      expect(htmlToText('Before' + tail, undefined, true).text).toBe('Before');
+    }
+  });
+
   it('respects CDATA and self-closing elements throughout XHTML', () => {
     const script = '<script><![CDATA[const s = "<!--<script>";]]></script>';
     expect(htmlToText(`${script}<p>Article</p>`, undefined, true).text).toBe('Article');
@@ -216,6 +263,7 @@ describe('htmlToText', () => {
       fill('<svg></canvas>'),
       fill('<svg><foreignObject data-x=y/><![CDATA[<!--]]></foreignObject></svg>'),
       fill('<![CDATA['),
+      ...['<?', '<!', '</ '].flatMap((part) => [fill(part), fill(part) + '>']),
       fill('<svg><script>"<!--"</script></svg>'),
       fill('<div title="a > b">'),
       fill('<div title="unfinished>'),
@@ -227,6 +275,8 @@ describe('htmlToText', () => {
     const longBase = new URL(`https://example.com/${'d/'.repeat(8_000)}`);
     const run = () => {
       for (const page of pages) htmlToText(page);
+      htmlToText(fill('<?'), undefined, true);
+      htmlToText(fill('<?') + '?>', undefined, true);
       return htmlToText(fill('<a href=x>x</a>'), longBase).text.length;
     };
     expect(vm.runInNewContext('run()', { run }, { timeout: 15_000 })).toBeLessThan(40 * 1024 * 1024);

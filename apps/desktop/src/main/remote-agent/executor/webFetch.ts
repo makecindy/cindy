@@ -246,8 +246,31 @@ function popOpening(current: Opening, latest: Map<string, Opening>): Opening | u
   return current.parent;
 }
 
+function afterDelimiter(html: string, from: number, delimiter: string): number {
+  const index = html.indexOf(delimiter, from);
+  return index < 0 ? html.length : index + delimiter.length;
+}
+
+function xmlDoctypeEnd(html: string, from: number): number {
+  const boundary = /<!--|<\?|["'\[\]>]/g;
+  boundary.lastIndex = from;
+  let inSubset = false;
+  for (let part = boundary.exec(html); part; part = boundary.exec(html)) {
+    const token = part[0];
+    if (token === '[') inSubset = true;
+    else if (token === ']') inSubset = false;
+    else if (token === '>') {
+      if (!inSubset) return boundary.lastIndex;
+    } else {
+      const delimiter = token === '<!--' ? '-->' : token === '<?' ? '?>' : token;
+      boundary.lastIndex = afterDelimiter(html, boundary.lastIndex, delimiter);
+    }
+  }
+  return html.length;
+}
+
 function dropHidden(html: string, xhtml: boolean): string {
-  const marker = /<!--|<!\[CDATA\[|<(\/?)([a-zA-Z][^\t\n\f\r />]*)/g;
+  const marker = /<!--|<!\[CDATA\[|<\?|<!|<\/(?![a-zA-Z])|<(\/?)([a-zA-Z][^\t\n\f\r />]*)/g;
   const output: string[] = [];
   const latest = new Map<string, Opening>();
   const lastCommentClose = Math.max(html.lastIndexOf('-->'), html.lastIndexOf('--!>'));
@@ -267,16 +290,19 @@ function dropHidden(html: string, xhtml: boolean): string {
       continue;
     }
     const space: Namespace = top?.children ?? 'html';
-    if (match[0] === '<![CDATA[') {
-      if (xhtml || space !== 'html') {
-        const end = html.indexOf(']]>', marker.lastIndex);
-        output.push(escapeAngles(html.slice(marker.lastIndex, end < 0 ? html.length : end)));
-        kept = marker.lastIndex = end < 0 ? html.length : end + 3;
+    if (match[0] === '<![CDATA[' && (xhtml || space !== 'html')) {
+      const end = html.indexOf(']]>', marker.lastIndex);
+      output.push(escapeAngles(html.slice(marker.lastIndex, end < 0 ? html.length : end)));
+      kept = marker.lastIndex = end < 0 ? html.length : end + 3;
+      continue;
+    }
+    if (!match[2]) {
+      if (xhtml && match[0] === '<!' && html.startsWith('DOCTYPE', marker.lastIndex)) {
+        kept = xmlDoctypeEnd(html, marker.lastIndex);
       } else {
-        const end = html.indexOf('>', marker.lastIndex);
-        output.push(' ');
-        kept = marker.lastIndex = end < 0 ? html.length : end + 1;
+        kept = afterDelimiter(html, marker.lastIndex, xhtml && match[0] === '<?' ? '?>' : '>');
       }
+      marker.lastIndex = kept;
       continue;
     }
 
