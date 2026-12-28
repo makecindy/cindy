@@ -153,15 +153,13 @@ export async function executeContributionSubmit(value: Submission, ports: Submit
   assertCurrent();
   const operationId = value.operation!.operationId;
   value.stage = 'processing';
-  if (previous) {
-    await assertWrite();
-  } else {
+  if (!previous) {
     const values = pendingCommits(entry.owner).filter(item => item.operationId !== operationId);
     values.push({ operationId, request: value.request, instanceId: entry.summary.instanceId,
       installationDir: entry.installationDir, approvalToken: entry.approvalToken, contentSha256: entry.contentSha256 });
     writePendingCommits(entry.owner, values);
-    await writer.commit(operationId);
   }
+  await writer.commit(operationId);
   for (let attempt = 0; attempt < 8; attempt++) {
     assertCurrent();
     accept(await api.operation(operationId), operationId);
