@@ -548,6 +548,18 @@ describe('historical schedule failure notice', () => {
     expect(classifyScheduleFailureReason(input, 1_000_000)).toEqual(expected);
   });
 
+  it.each(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'])('keeps subscription guidance for a Pi pool miss wrapped by auto-resume, IPC, and %s', code => {
+    const miss = "Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog.";
+    const errorMsg = `scheduled task auto-resume failed: [IPC_ERROR] ${code}: ${miss}`;
+    const t = (key: string) => key;
+    expect(classifyScheduleFailureReason({ errorMsg })).toEqual({ category: 'subscription-auth' });
+    expect(localizeScheduleSubscriptionError({ errorMsg }, t)).toBe('chat.subscriptionAccountError.poolUnavailable');
+    for (const other of [miss.replace('chatgpt/', 'xai/'), 'Upstream said: ' + miss, miss + ' More details']) {
+      expect(classifyScheduleFailureReason({ errorMsg: other })).toEqual({ category: 'execution' });
+      expect(localizeScheduleSubscriptionError({ errorMsg: other }, t)).toBeNull();
+    }
+  });
+
   it('localizes subscription errors on execution runs but ignores precheck output', () => {
     const t = (key: string, opts?: { resetAt: string }) =>
       opts?.resetAt ? `${key}:${opts.resetAt}` : key;

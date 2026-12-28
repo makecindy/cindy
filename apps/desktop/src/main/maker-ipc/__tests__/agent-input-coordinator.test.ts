@@ -5164,13 +5164,24 @@ function latestWarnPayload() {
   return call[1];
 }
 
+const startTimer = globalThis.setTimeout;
+const leftoverTimers = new Set<ReturnType<typeof setTimeout>>();
+
 beforeEach(() => {
   vi.clearAllMocks();
+  globalThis.setTimeout = Object.assign((...args: Parameters<typeof startTimer>) => {
+    const timer = startTimer(...args);
+    leftoverTimers.add(timer);
+    return timer;
+  }, startTimer);
 });
 
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  globalThis.setTimeout = startTimer;
+  for (const timer of leftoverTimers) clearTimeout(timer);
+  leftoverTimers.clear();
 });
 
 describe('AgentInputCoordinator persisted error identity', () => {
@@ -31956,6 +31967,9 @@ describe('session-running retry ownership', () => {
       },
       compact: async () => { await h.coordinator.compact(sid, makeItem('compact', 'ignored').createOpts); await flush(); },
       wait: async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await flush(); },
+      waitMinutes: async (minutes: number) => {
+        for (let i = 0; i < minutes; i += 1) { vi.advanceTimersByTime(60_000); await flush(); }
+      },
       sent: () => h.sendToAgent.mock.calls.map(call => String((call[1] as { content: unknown }).content)),
     };
   }
@@ -32199,7 +32213,7 @@ describe('session-running retry ownership', () => {
     await t.finish();
     await t.wait(1_000);
     t.idle();
-    await t.wait(45 * 60_000);
+    await t.waitMinutes(45);
     expect(t.sent()).toEqual(['a', 'b']);
     t.h.setRunning(false);
     t.h.setObservedCurrentTurnTerminal({ kind: 'error', generation: 2, message: 'stalled', reason: info.reason });

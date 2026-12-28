@@ -10541,6 +10541,8 @@
         "manageAction": "管理",
         "manageAria": "管理 {{name}}",
         "oauthAuthorizationExpired": "授权已失效，需重新连接",
+        "oauthReconnectSuggested": "账号可能需要重新连接",
+        "oauthReconnectSuggestedInSource": "账号可能需要重新连接，请到「{{name}}」中操作",
         "installAria": "安装 {{name}}"
       },
       "market": {
@@ -16170,7 +16172,7 @@
           "member": "成员",
           "guest": "访客",
           "companionOf": "{{name}} 的伙伴",
-          "toolsHint": "本群成员可以使用伙伴已有的工具与私人资料，结果对全群可见。原有操作审批仍有效；撤回会停止进行中的请求，已执行的操作无法撤销。",
+          "toolsHint": "本群成员可以使用伙伴已有的工具与私人资料，结果对全群可见。原有操作审批仍有效；撤回会停止进行中的请求，已执行的操作无法撤销。即使允许使用工具，其他成员提问时，伙伴不能向其他任务发消息。",
           "ownerOnly": "只有该伙伴的所属成员可以修改此授权。",
           "authorizeTitle": "授权本群使用 {{name}} 的工具与资料？",
           "makeAdmin": "设为管理员",
@@ -16281,12 +16283,12 @@
           "accessChatTitle": "只在群里交流",
           "accessChatHint": "只根据群里的消息回答，不读你的记忆和私人资料，也不调用工具。",
           "accessToolsTitle": "可以用工具和资料",
-          "accessToolsHint": "可以使用 {{name}} 已有的工具和你的私人资料，结果全群可见。原有的操作审批照常；撤回后，已经做完的操作不能撤销。",
+          "accessToolsHint": "可以使用 {{name}} 已有的工具和你的私人资料，结果全群可见。原有的操作审批照常；撤回后，已经做完的操作不能撤销。即使允许使用工具，其他成员提问时，伙伴不能向其他任务发消息。",
           "ownedMemberAccessChatHint": "其他成员提问时，只根据群里的消息回答，不读你的记忆和私人资料，也不调用工具。",
-          "ownedMemberAccessToolsHint": "其他成员提问时，可以使用 {{name}} 已有的工具和你的私人资料，结果全群可见。原有的操作审批照常；撤回后，已经做完的操作不能撤销。",
+          "ownedMemberAccessToolsHint": "其他成员提问时，可以使用 {{name}} 已有的工具和你的私人资料，结果全群可见。原有的操作审批照常；撤回后，已经做完的操作不能撤销。即使允许使用工具，其他成员提问时，伙伴不能向其他任务发消息。",
           "memberAccessNoneHint": "群里只有所属成员能让它回应。",
           "memberAccessChatHint": "其他成员提问时，只根据群里的消息回答，不读所属成员的记忆和私人资料，也不调用工具。",
-          "memberAccessToolsHint": "其他成员提问时，可以使用它已有的工具和所属成员的私人资料，结果全群可见。原有的操作审批照常。",
+          "memberAccessToolsHint": "其他成员提问时，可以使用它已有的工具和所属成员的私人资料，结果全群可见。原有的操作审批照常。即使允许使用工具，其他成员提问时，伙伴不能向其他任务发消息。",
           "capabilitiesRow": "{{name}} 的工具与授权",
           "accessMenu": "在本群的权限",
           "botControls": {
@@ -16348,23 +16350,23 @@
               "chatTitle": "仅对话",
               "chatHint": "只按伙伴人设、规则与本群提示词回答，不调用工具或读取文件。",
               "readOnlyTitle": "只读绑定项目",
-              "readOnlyHint": "可只读查阅已绑定的项目代码和文档来准确答疑；禁止修改文件、执行写命令或访问私人工具与目录。",
+              "readOnlyHint": "可只读查阅已绑定的项目代码和文档来准确答疑；禁止修改文件、执行写命令或访问私人工具与目录。即使允许使用工具，其他成员提问时，伙伴不能向其他任务发消息。",
               "readOnlyNoProjectHint": "当前没有可用的绑定项目。请在上方选择项目，或先给伙伴绑定项目，否则将按纯对话模式回复。",
               "autoTitle": "最高自动审批",
-              "autoHint": "可使用 {{name}} 的工具，权限上限为自动审批；高风险操作仍受拦截，且不暴露你的个人资料。",
+              "autoHint": "可使用 {{name}} 的工具，权限上限为自动审批；高风险操作仍受拦截，且不暴露你的个人资料。即使允许使用工具，其他成员提问时，伙伴不能向其他任务发消息。",
               "sameAsOwnerTitle": "所有群成员都和我一样",
-              "sameAsOwnerHint": "允许提问的群成员都按 {{name}} 自身的权限档执行，和你自己提问一样。",
+              "sameAsOwnerHint": "允许提问的群成员都按 {{name}} 自身的权限档执行。即使允许使用工具，其他成员提问时，伙伴不能向其他任务发消息。",
               "sameAsOwnerWarning": "注意：开启后，允许提问的群成员都能让 {{name}} 按自身权限在这台电脑上读写文件或运行命令。"
             },
             "permissionConfirm": {
               "confirm": "确认开启",
               "auto": {
                 "title": "允许群成员使用 {{name}} 的工具？",
-                "description": "群成员将可在自动审批上限内调用 {{name}} 的工具，执行结果对全群可见。"
+                "description": "群成员将可在自动审批上限内调用 {{name}} 的工具，执行结果对全群可见。即使允许使用工具，其他成员提问时，伙伴不能向其他任务发消息。"
               },
               "same-as-owner": {
                 "title": "让群成员拥有和你一样的权限？",
-                "description": "允许提问的群成员将按 {{name}} 自身的权限档在这台电脑上执行操作（若 {{name}} 为完全访问，将不再经你确认）。"
+                "description": "允许提问的群成员将按 {{name}} 自身的权限档在这台电脑上执行操作（若 {{name}} 为完全访问，将不再经你确认）。即使允许使用工具，其他成员提问时，伙伴不能向其他任务发消息。"
               }
             },
             "idleLimit": {
@@ -19515,7 +19517,6 @@
       "steerNotSent": "未发送，暂时无法插话，草稿已保留",
       "credentialSwitchApplied": "模型来源切换已生效。",
       "credentialSwitchFailed": "模型来源切换失败，请重新选择。",
-      "sharedAntigravityMemoryHint": "共享的 Antigravity 不会自动接入本机项目记忆。如需使用，请切换到本机支持 Cindy 记忆的模型。",
       "credentialSwitchKeptSettings": "本次切换未完成，任务会继续使用原来的设置。",
       "modelSwitchContextGuard": {
         "warnToast": "这段对话已经用了 {{used}}，换过去大约会占新模型容量（{{total}}）的 {{pct}}%",
@@ -23600,6 +23601,17 @@
     "feishuConfirm": "确认后，将此计划的结果发到「{{name}}」",
     "feishuUnavailable": "结果保留在这台电脑。请检查原飞书连接和对话绑定。",
     "feishuConfirmChanged": "计划或飞书绑定已变化，请重新打开详情确认。",
+    "runNotification": {
+      "failed": "{{channel}}通知没有发出。{{reason}}",
+      "unknown": "{{channel}}通知是否送达未知，请到{{channel}}查看。",
+      "feishu": "飞书",
+      "wecom": "企业微信群",
+      "NO_OWNER": "机器人还没有绑定接收人，请先在飞书给机器人发一条消息。",
+      "CONNECTION": "机器人未连接。",
+      "OFF": "群通知已关闭，或还没有设置群机器人地址。",
+      "FAILED": "发送时出错。",
+      "code": "对方拒绝了请求（{{code}}）。"
+    },
     "feishuDelivery": {
       "SILENT": "静默，未发送",
       "boundConversation": "{{name}}绑定的飞书对话",
@@ -24028,7 +24040,6 @@
         "silentRunTooltip": "静默运行时，成功结果默认不提醒，也不自动发到飞书、企业微信或群聊。任务说明要求在特定情况提醒时，AI 可申请通知。失败仍按通知设置提醒，相同错误未恢复前可能不再提醒。",
         "finishSendToFeishu": "完成时发送到飞书机器人",
         "finishSendToWecomGroup": "完成时发送到企业微信群",
-        "hostChatNotifyPaused": "由 Cindy 后台服务运行时，暂不发送飞书和企业微信消息，自动化照常运行",
         "configWecomGroup": "配置企业微信群通知",
         "configFeishu": "配置飞书机器人",
         "finishSendToGroup": "发到群聊",
@@ -24588,6 +24599,7 @@
       "urlUnavailable": "接收地址暂时不可用。",
       "unsupportedFormat": "当前版本不支持这个发送方的格式。",
       "quotaNotifyTitle": "Webhook 接收次数已用完",
+      "skippedBacklog": "这些事件在升级完成之前就已收到，没有补跑。",
       "quotaExhausted": "今天的 {{limit}} 次 Webhook 接收次数已用完，{{time}} 恢复。在此之前外部事件不会触发任务；定时运行和模型用量不受影响。",
       "signedOut": "登录 Cindy 账号后恢复接收，配置已保留。",
       "serviceUnavailable": "当前环境暂不提供 Webhook 接收服务。",
@@ -25986,7 +25998,6 @@
       "schedulePluginEngineUnsupported": "这台设备暂不支持用插件引擎运行自动化",
       "scheduleScriptCapabilityUnsupported": "这台设备暂不支持会派发任务或读取设置的脚本自动化",
       "schedulePluginAccountUnsupported": "这台设备暂不支持运行这个插件的自动化",
-      "scheduleEventTriggerUnsupported": "这台设备暂不支持由 Webhook 或 PR 变化触发的自动化",
       "scheduleLegacyRoutineUnsupported": "这台设备暂不支持旧版的伙伴例行任务",
       "schedulePluginNotReady": "负责前置检查的插件还没有准备好，这次没有运行",
       "hostProfileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",

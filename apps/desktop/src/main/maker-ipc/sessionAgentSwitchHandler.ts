@@ -2664,8 +2664,10 @@ export function applyPendingAgentSwitchIfIdle(
       throwIfAgentSwitchAborted(opts?.signal);
     } catch (err) {
       const applyFailureCode = isIpcError(err) ? err.code : undefined;
-      const automaticContextUsageUnknown = intent.configStaged === true
-        && (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' || isContextUsageUnknownError(err));
+      const rejectedToolSelection = intent.sameAgentSelection && isExplicitAgentSwitchIntent(intent)
+        && !isDeviceLinkInvoke() && !opts?.signal?.aborted && applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN';
+      const clearRejectedSelection = rejectedToolSelection || (intent.configStaged === true
+        && (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' || isContextUsageUnknownError(err)));
       const withdrawableContextFailure = deps.enableFailedSwitchWithdrawal && !opts?.signal?.aborted
         && applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' && isUserPendingAgentSwitchIntent(intent);
       if (withdrawableContextFailure && intentRevision !== undefined
@@ -2694,15 +2696,15 @@ export function applyPendingAgentSwitchIfIdle(
           deps.log.warn('agent-switch: could not save the blocked queued input', { sessionId });
         }
       }
-      if (automaticContextUsageUnknown || (intent.sameAgentSelection && requiresReselection)) {
+      if (clearRejectedSelection || (intent.sameAgentSelection && requiresReselection)) {
         if (!isUserPendingAgentSwitchIntent(intent) && deps.pendingSwitches?.get(sessionId) === intent) {
-          const revision = deps.pendingSwitches.revision?.(sessionId);
-          if (automaticContextUsageUnknown && deps.pendingSwitches.clearIfRevision && revision !== undefined) {
+          if (clearRejectedSelection && deps.pendingSwitches.clearIfRevision && intentRevision !== undefined) {
             try {
-              const cleared = await deps.pendingSwitches.clearIfRevision(sessionId, revision);
-              if (cleared !== null && !deps.pendingSwitches.get(sessionId)) deps.onPendingSwitchChanged?.(sessionId, null);
+              if (await clearPendingAgentSwitchIfUnchanged(deps.pendingSwitches, sessionId, { intent, revision: intentRevision })) {
+                deps.onPendingSwitchChanged?.(sessionId, null);
+              }
             } catch {
-              deps.log.warn('agent-switch: could not clear the rejected automatic selection', { sessionId });
+              deps.log.warn('agent-switch: could not clear the rejected model selection', { sessionId });
             }
           } else {
             try {
