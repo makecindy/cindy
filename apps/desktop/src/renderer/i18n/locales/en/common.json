@@ -2732,6 +2732,11 @@
       "deviceUnavailable": "Unavailable"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker reports",
+        "preview": "Preview",
+        "oneLine": "One line"
+      },
       "userBubble": {
         "title": "My message bubble color",
         "presets": "Color",
@@ -10598,6 +10603,8 @@
         "manageAction": "Manage",
         "manageAria": "Manage {{name}}",
         "oauthAuthorizationExpired": "Authorization expired — reconnect required",
+        "oauthReconnectSuggested": "Account may need to be reconnected",
+        "oauthReconnectSuggestedInSource": "Account may need to be reconnected in {{name}}",
         "installAria": "Install {{name}}"
       },
       "market": {
@@ -14867,6 +14874,12 @@
       "terminateConfirmDescription": "This force-stops the Agent process. Every session using this process will be interrupted; send another message in an affected session to start an Agent again.",
       "terminated": "Stopped the {{name}} process",
       "terminateFailed": "Couldn't stop this process — it may have already exited. The list updates with the next sample.",
+      "running": "Running",
+      "idle": "Idle",
+      "shared": "Shared services",
+      "openSession": "Open session",
+      "unavailable": "Session unavailable",
+      "trend": "5 min peaks",
       "sessionDetail": "Session: {{title}}"
     }
   },
@@ -15338,6 +15351,7 @@
       "hideFailed": "Couldn’t change whether the buddy is hidden.",
       "moreActions": "More actions for {{name}}",
       "viewIcons": "Avatars",
+      "viewCompact": "Compact list",
       "showCollapsedTeammateAvatars": "Show avatars when collapsed",
       "sectionExpand": "Expand buddies",
       "showLess": "Show less",
@@ -15463,6 +15477,7 @@
       "keepMine": "Keep my changes",
       "saveFailed": "Not saved",
       "unsavedTitle": "Unsaved Changes",
+      "draftRestored": "Unsaved changes restored",
       "unsavedDescription": "Leaving will discard these changes to the memory.",
       "discard": "Discard Changes",
       "continueEditing": "Keep Editing"
@@ -16262,7 +16277,7 @@
           "member": "Member",
           "guest": "Guest",
           "companionOf": "{{name}}’s buddy",
-          "toolsHint": "Members may use this buddy’s existing tools and private information. Results are visible to everyone. Existing approval rules still apply. Revoking stops active requests, but cannot undo completed actions.",
+          "toolsHint": "Members may use this buddy’s existing tools and private information. Results are visible to everyone. Existing approval rules still apply. Revoking stops active requests, but cannot undo completed actions. When other members ask, the buddy cannot send messages to other sessions, even with tool access.",
           "ownerOnly": "Only this buddy’s owner can change this grant.",
           "authorizeTitle": "Allow this group to use {{name}}’s tools and information?",
           "makeAdmin": "Make admin",
@@ -16373,12 +16388,12 @@
           "accessChatTitle": "Group conversation only",
           "accessChatHint": "Answers from group messages only. No access to your memory or private info, and no tools.",
           "accessToolsTitle": "Tools and information",
-          "accessToolsHint": "Can use {{name}}'s existing tools and your private info. Results are visible to everyone. Approvals still apply; finished actions can't be undone after you revoke access.",
+          "accessToolsHint": "Can use {{name}}'s existing tools and your private info. Results are visible to everyone. Approvals still apply; finished actions can't be undone after you revoke access. When other members ask, the buddy cannot send messages to other sessions, even with tool access.",
           "ownedMemberAccessChatHint": "When other members ask, answers from group messages only. No access to your memory or private info, and no tools.",
-          "ownedMemberAccessToolsHint": "When other members ask, can use {{name}}’s existing tools and your private info. Results are visible to everyone. Approvals still apply; finished actions can’t be undone after you revoke access.",
+          "ownedMemberAccessToolsHint": "When other members ask, can use {{name}}’s existing tools and your private info. Results are visible to everyone. Approvals still apply; finished actions can’t be undone after you revoke access. When other members ask, the buddy cannot send messages to other sessions, even with tool access.",
           "memberAccessNoneHint": "Only its owner can ask it to respond here.",
           "memberAccessChatHint": "When other members ask, answers from group messages only. No access to its owner’s memory or private info, and no tools.",
-          "memberAccessToolsHint": "When other members ask, can use its existing tools and its owner’s private info. Results are visible to everyone. Existing approval rules still apply.",
+          "memberAccessToolsHint": "When other members ask, can use its existing tools and its owner’s private info. Results are visible to everyone. Existing approval rules still apply. When other members ask, the buddy cannot send messages to other sessions, even with tool access.",
           "capabilitiesRow": "{{name}}'s tools and access",
           "accessMenu": "Permissions here",
           "botControls": {
@@ -16440,23 +16455,23 @@
               "chatTitle": "Chat only",
               "chatHint": "Replies using buddy persona, rules, and group prompt without calling tools or reading files.",
               "readOnlyTitle": "Read-only bound project",
-              "readOnlyHint": "Can read and search bound project files and docs to answer accurately. Writing files, mutating commands, and private tools are blocked.",
+              "readOnlyHint": "Can read and search bound project files and docs to answer accurately. Writing files, mutating commands, and private tools are blocked. When other members ask, the buddy cannot send messages to other sessions, even with tool access.",
               "readOnlyNoProjectHint": "No bound project is available yet. Choose a project above or link a project to this buddy; otherwise replies fall back to chat only.",
               "autoTitle": "Up to Auto approval",
-              "autoHint": "Can use {{name}}'s tools within Auto approval limits; destructive actions stay guarded and your private profile stays hidden.",
+              "autoHint": "Can use {{name}}'s tools within Auto approval limits; destructive actions stay guarded and your private profile stays hidden. When other members ask, the buddy cannot send messages to other sessions, even with tool access.",
               "sameAsOwnerTitle": "Same access as me",
-              "sameAsOwnerHint": "Requests from allowed group members run with {{name}}'s own permission tier, just like your own requests.",
+              "sameAsOwnerHint": "Requests from allowed group members run with {{name}}'s own permission tier. When other members ask, the buddy cannot send messages to other sessions, even with tool access.",
               "sameAsOwnerWarning": "Warning: allowed group members can make {{name}} run commands or edit files on this computer according to its own permission tier."
             },
             "permissionConfirm": {
               "confirm": "Allow access",
               "auto": {
                 "title": "Allow group members to use {{name}}'s tools?",
-                "description": "Group members will be able to invoke {{name}}'s tools within Auto approval limits, and results are visible to the whole group."
+                "description": "Group members will be able to invoke {{name}}'s tools within Auto approval limits, and results are visible to the whole group. When other members ask, the buddy cannot send messages to other sessions, even with tool access."
               },
               "same-as-owner": {
                 "title": "Give group members your own permission tier?",
-                "description": "Requests from allowed group members will run with {{name}}'s full permission tier on this computer (including reading/writing files or running commands without asking you again if {{name}} is in Full access)."
+                "description": "Requests from allowed group members will run with {{name}}'s full permission tier on this computer (including reading/writing files or running commands without asking you again if {{name}} is in Full access). When other members ask, the buddy cannot send messages to other sessions, even with tool access."
               }
             },
             "idleLimit": {
@@ -16843,7 +16858,6 @@
       "permissionDenied": "Permission to read or save this item is missing. Fix permissions, then retry.",
       "setupDeferred": "Continue sign-in and verification in the buddy chat.",
       "automationInvalid": "The automation definition could not be converted; it was not created.",
-      "backgroundServiceUnsupported": "Not available yet in background service mode: importing buddies from other apps",
       "itemFailed": "This item is unfinished. Retry or view import details.",
       "chatPartial": "Your buddy is created, but some content was not fully saved. The items below still need attention; other content and chat remain available.",
       "imBotOwnerMissing": "No owner user ID was found. Finish connecting this bot on the buddy’s Messaging platforms page.",
@@ -19625,7 +19639,6 @@
       "steerNotSent": "Message not sent. Steer is temporarily unavailable; your draft has been kept.",
       "credentialSwitchApplied": "Model provider switch is now in effect.",
       "credentialSwitchFailed": "Model provider switch failed. Choose the model again.",
-      "sharedAntigravityMemoryHint": "Shared Antigravity doesn’t automatically access this computer’s project memory. To use it, switch to a local model that supports Cindy memory.",
       "credentialSwitchKeptSettings": "The switch didn’t complete. The session will keep using its previous settings.",
       "modelSwitchContextGuard": {
         "warnToast": "This conversation already uses {{used}} — about {{pct}}% of the new model's {{total}} capacity",
@@ -20031,7 +20044,7 @@
       "setAsDefault": "Set as default",
       "isolateOnDemand": "On demand",
       "isolateNow": "Immediately",
-      "onDemandHint": "Start with read-only access. Create a workspace for edits, builds or tests.",
+      "onDemandHint": "Start read-only. Edits, builds, tests, some queries and desktop actions may require a workspace.",
       "immediateHint": "Prepare a separate workspace before the session starts.",
       "slowProjectHint": "This project takes time to prepare. We recommend creating the workspace on demand.",
       "globalDefault": "Global default",
@@ -20853,7 +20866,7 @@
       "enablePlugin": "Turn on plugin",
       "dismissTitle": "Dismiss past failure notice"
     },
-    "worktreeCheckoutPending": "Checkout pending. The reserved branch {{branch}} will be created when the workspace is checked out. Until then, plugin calls and external access are limited. A missing tool in this state cannot diagnose plugin installation, authorization, or gateway health.",
+    "worktreeCheckoutPending": "Workspace {{workspace}} is pending checkout. Git creates branch {{branch}} at checkout. The read-only snapshot limits plugin calls and web access and blocks desktop actions. Ask Cindy to check out the workspace and continue here. Missing tools alone say nothing about plugin installation, permissions or gateway status.",
     "worktreeRestoreBanner": {
       "text": "This session's worktree “{{name}}” has been cleaned up (directory missing).",
       "textAutoRestoreFailed": "Worktree “{{name}}” couldn't be restored automatically when your message was sent: {{message}}.",
@@ -23759,6 +23772,17 @@
     "feishuConfirm": "Confirm sending future results to {{name}}",
     "feishuUnavailable": "Results stay on this computer. Check the original Feishu connection and chat binding.",
     "feishuConfirmChanged": "The plan or its Feishu binding changed. Reopen the details to confirm.",
+    "runNotification": {
+      "failed": "{{channel}} notification not sent. {{reason}}",
+      "unknown": "{{channel}} notification delivery is unconfirmed. Check {{channel}}.",
+      "feishu": "Feishu",
+      "wecom": "WeCom group",
+      "NO_OWNER": "The bot has no recipient yet. Send it a message in Feishu first.",
+      "CONNECTION": "The bot is not connected.",
+      "OFF": "Group notifications are off, or the group bot URL is not set.",
+      "FAILED": "Sending failed.",
+      "code": "The request was rejected ({{code}})."
+    },
     "feishuDelivery": {
       "SILENT": "Silent run. Nothing sent.",
       "boundConversation": "Feishu chat linked to {{name}}",
@@ -24187,7 +24211,6 @@
         "silentRunTooltip": "In silent runs, successful results don't notify or auto-post to Feishu, WeCom, or groups by default. If the task prompt asks to notify under specific conditions, AI can request a notification. Failures still follow your notification settings; the same error may not notify again until it recovers.",
         "finishSendToFeishu": "Send result to Feishu bot",
         "finishSendToWecomGroup": "Send result to WeCom group",
-        "hostChatNotifyPaused": "The Cindy background service does not send Feishu or WeCom messages yet. Automations still run on schedule",
         "configWecomGroup": "Configure WeCom group notifications",
         "configFeishu": "Configure Feishu bot",
         "finishSendToGroup": "Post to Cindy group",
@@ -24747,6 +24770,7 @@
       "urlUnavailable": "The receiving address is unavailable right now.",
       "unsupportedFormat": "This version doesn't support this sender's format.",
       "quotaNotifyTitle": "Webhook delivery limit reached",
+      "skippedBacklog": "These events arrived before the upgrade finished, so they were not run.",
       "quotaExhausted": "Today's {{limit}} Webhook deliveries are used up and resume at {{time}}. Until then, outside events won't trigger tasks. Scheduled runs and model usage aren't affected.",
       "signedOut": "Sign in to your Cindy account to resume receiving. Your settings are kept.",
       "serviceUnavailable": "Webhook receiving isn't available in this environment.",
@@ -25124,6 +25148,7 @@
   },
   "issueAgent": {
     "command": {
+      "description": "Send feedback or suggestions to the {{appName}} team. {{appName}} helps organize the details, then submits a GitHub issue after you confirm.\n\nUsage: /issue [brief description]",
       "instruction": "I'd like to file feedback for {{appName}}. Help me turn it into a clear GitHub issue: figure out whether it is a bug or a suggestion, and ask only what is actually missing—do not run a fixed questionnaire. Ordinary suggestions do not need a bug checklist; skip Harness, model, and Effort questions when they are unrelated. Summarize or generalize user-provided quotes and examples by default instead of copying information that could identify a person, conversation, or business context. Screenshots in this chat are not uploaded to GitHub—never write that screenshots were attached; describe what they showed instead. With my consent, include redacted diagnostic summaries; never include passwords, tokens, email addresses, personal paths, or unrelated files. For feature requests, write the visible use case and ask; do not write repo paths, implementation plans, or acceptance checklists unless I ask. Once the information is sufficient, submit it with the submit_github_issue tool via cindy_helper call_tool (category=feedback; you can run list_tools first to check the parameters; a confirmation card will be shown to me before submitting). No GitHub plugin or account setup is required: Cindy's official bot is the default, and a working GitHub account appears only as an optional identity in the confirmation card. After creation, tell me the issue number and link, explain that Cindy is open source, and offer to help me reproduce, fix, test, or extend it from source. If the submission fails, tell me the reason honestly.{{details}}",
       "detailsPrefix": "\nMy initial description: {{details}}"
     },
@@ -25500,6 +25525,8 @@
       "usageDiagnosisAgentDescription": "This creates a new session and fills the input with stats and transcript indexes. It will not send automatically.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "Plugin engine",
       "usageDiagnosisCancel": "Cancel",
       "usageCurrentCount": "Current version, 30 days",
       "usageTotalCount": "Last 30 days",
@@ -26145,7 +26172,6 @@
       "schedulePluginEngineUnsupported": "This device cannot run automations on a plugin engine yet",
       "scheduleScriptCapabilityUnsupported": "This device cannot run automation scripts that start sessions or read settings yet",
       "schedulePluginAccountUnsupported": "This device cannot run this plugin’s automation yet",
-      "scheduleEventTriggerUnsupported": "This device cannot start automations from a webhook or a PR change yet",
       "scheduleLegacyRoutineUnsupported": "This device cannot run buddy routines from an earlier version yet",
       "schedulePluginNotReady": "The plugin that checks this automation was not ready, so this run did not start",
       "hostProfileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",

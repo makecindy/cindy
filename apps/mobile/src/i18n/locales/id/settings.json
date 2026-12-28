@@ -95,6 +95,11 @@
       "followAppHint": "Berlaku di seluruh aplikasi saat kamu melihat rekan ini. Saat ini mengikuti wallpaper aplikasi: {{name}}.",
       "companionHint": "Berlaku di seluruh aplikasi saat kamu melihat rekan ini. Pilih Ikuti aplikasi untuk memulihkan wallpaper aplikasi."
     },
+    "workerReports": {
+      "title": "Laporan Worker",
+      "preview": "Pratinjau",
+      "oneLine": "Satu baris"
+    },
     "userBubble": {
       "title": "Warna balon pesanmu",
       "presets": "Warna",
