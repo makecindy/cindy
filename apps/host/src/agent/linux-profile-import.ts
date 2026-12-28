@@ -9,6 +9,7 @@ import type { MigrationRuntimeManifest } from '../../../desktop/src/main/localDb
 import {
   AdmissionError, isHostProfileAdopted, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE,
 } from '@cindy/maker-core/handover-gate';
+import { readManagedSkillLinks, type ManagedSkillLinks } from './managedSkillLinksCore.js';
 
 const run = promisify(execFile);
 const sourceTransient = new Set(['.dev-instances', 'SingletonLock', 'SingletonCookie', 'SingletonSocket',
@@ -85,7 +86,18 @@ async function verifySourceLogPointer(directory: string) {
   if (before.key !== after.key || before.revision !== after.revision) return refuse();
 }
 
-async function snapshotEntry(source: string, destination: string | undefined, check: () => void, sourceLogRoot = false): Promise<string> {
+export async function snapshotLinuxImportEntry(
+  source: string,
+  destination: string | undefined,
+  check: () => void,
+  options?: {
+    sourceLogRoot?: boolean;
+    managedLinks?: ManagedSkillLinks;
+    anchorDirectory?: (fd: number, directory: string) => string;
+  },
+): Promise<string | null> {
+  const sourceLogRoot = options?.sourceLogRoot ?? false;
+  const managedLinks = sourceLogRoot ? undefined : options?.managedLinks;
   const before = await identity(source);
   const hash = createHash('sha256');
   if (sourceLogRoot && !before.stat.isDirectory()) return refuse();
@@ -97,13 +109,23 @@ async function snapshotEntry(source: string, destination: string | undefined, ch
       const pinned = await handle.stat({ bigint: true });
       if (pinned.dev !== before.stat.dev || pinned.ino !== before.stat.ino) return refuse();
       if (destination) await mkdir(destination, { mode: 0o700 });
-      const anchored = '/proc/self/fd/' + handle.fd;
+      const anchored = process.platform === 'linux' || !options?.anchorDirectory
+        ? '/proc/self/fd/' + handle.fd
+        : options.anchorDirectory(handle.fd, source);
       for (const name of (await readdir(anchored)).sort()) {
         if (sourceLogRoot && name === 'current.log') {
           await verifySourceLogPointer(anchored);
           continue;
         }
-        const digest = await snapshotEntry(join(anchored, name), destination && join(destination, name), check);
+        const digest = await snapshotLinuxImportEntry(
+          join(anchored, name),
+          destination && join(destination, name),
+          check,
+          managedLinks || options?.anchorDirectory
+            ? { managedLinks, anchorDirectory: options?.anchorDirectory }
+            : undefined,
+        );
+        if (digest === null) continue;
         hash.update(JSON.stringify([name, digest]));
       }
       if (destination) await syncDirectory(destination);
@@ -136,10 +158,27 @@ async function snapshotEntry(source: string, destination: string | undefined, ch
         }
       } finally { await output?.close(); }
     } finally { await input.close(); }
+  } else if (managedLinks && before.stat.isSymbolicLink()) {
+    if (await managedLinks.verify(source, before.stat) === null) return refuse();
+    const after = await identity(source);
+    if (after.key !== before.key || after.revision !== before.revision) return refuse();
+    return null;
   } else return refuse();
   const after = await identity(source);
   if (after.key !== before.key || after.revision !== before.revision) return refuse();
   return hash.digest('hex');
+}
+
+async function snapshotEntry(
+  source: string,
+  destination: string | undefined,
+  check: () => void,
+  sourceLogRoot = false,
+  managedLinks?: ManagedSkillLinks,
+): Promise<string> {
+  const digest = await snapshotLinuxImportEntry(source, destination, check, { sourceLogRoot, managedLinks });
+  if (digest === null) return refuse();
+  return digest;
 }
 
 function validName(name: unknown): name is string {
@@ -259,6 +298,7 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
     let recorded = false;
     try {
       await chmod(stage, 0o700);
+      const managedLinks = await readManagedSkillLinks(source);
       const entries: ImportEntry[] = [];
       const names = new Set((await readdir(source)).sort());
       for (const name of names) {
@@ -278,7 +318,7 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
         const from = join(source, name);
         const to = join(stage, name);
         const digest = /^cindy-.+\.db$/.test(name) ? await copyAccount(from, to, check)
-          : await snapshotEntry(from, to, check, name === 'logs');
+          : await snapshotEntry(from, to, check, name === 'logs', name === 'logs' ? undefined : managedLinks);
         entries.push({ name, digest, key: (await identity(join(stage, name))).key });
       }
       if ((await identity(source)).revision !== original.revision) return refuse();

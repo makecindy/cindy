@@ -10,7 +10,7 @@ import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-l
 import { stageExclusiveFileSync } from './utils/atomicWriteFile.js';
 import { recoveryFailure, recoveryStage, unavailableHost } from './profileHandoverRecovery.js';
 import {
-  evaluateAdoptedReboot, evaluateFirstStartRollback, exitRebootError, isManagedStartFailure, profileWitnessScope,
+  evaluateAdoptedReboot, evaluateFirstStartRollback, exitRebootError, exitUnadoptedError, isManagedStartFailure, profileWitnessScope,
   sameCheckpointRecord, spawnNotStartedError, verifyAdoptedRebootRoute, type RecoveryWitness,
 } from './profileHandoverRecoveryCore.js';
 import { AdmissionError, admissionDiagnosticCode, isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
@@ -397,6 +397,7 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
               guard();
               const endpointFile = join(target, 'host-endpoint.json');
               const snap = platform === 'linux' ? null : ports.readMacReceipt(join(source, 'handover-reboot.sqlite'));
+              const linuxSealed = platform === 'linux' ? present(join(paths.receipt, 'registry', 'sealed')) : undefined;
               const rollback = evaluateFirstStartRollback({
                 failure: error,
                 platform,
@@ -409,12 +410,14 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
                 expectedWitnessBoot: checkpoint.witnessBoot ?? checkpoint.boot,
                 expectedFingerprint: checkpoint.fingerprint,
                 witness: snap?.reboot ?? null,
+                linuxTargetSealed: linuxSealed,
               });
               if (rollback !== 'block') {
                 verify(true);
                 await publish({ ...checkpoint, started: false });
                 verify(true);
-                requireMatch(ports.hostState(plan) === 'absent' && !present(endpointFile) && !isHostProfileAdopted(target));
+                requireMatch(ports.hostState(plan) === 'absent' && !present(endpointFile) && !isHostProfileAdopted(target) &&
+                  (platform !== 'linux' || !present(join(paths.receipt, 'registry', 'sealed'))));
                 return { stage: rollback === 'reboot' ? 'awaiting_system_reboot' : 'endpoint' };
               }
               stage = 'startup';
@@ -807,6 +810,10 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
             const staleOnly = !present(endpointFile) || (!!stale && sameEndpoint(readEndpoint(target), stale));
             requireMatch(staleOnly);
             throw exitRebootError(75);
+          }
+          if (input.platform === 'linux' && launched && launched.exitCode !== null && launched.exitCode !== 0 &&
+            !launched.signalCode && !present(endpointFile)) {
+            throw exitUnadoptedError(launched.exitCode);
           }
           requireMatch(launched && launched.exitCode === null && !launched.signalCode);
           await delay(100, undefined, { signal });
