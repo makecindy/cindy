@@ -47,6 +47,24 @@ export function resolveProviderCompatibilityProfile(route: CompatibilityRoute): 
       medium: 'enabled', high: 'enabled', xhigh: 'enabled', max: 'enabled',
     }])),
   };
+  const modelscopeBase = route.protocol === 'openai-chat'
+    && servesEndpoint('https://api-inference.modelscope.cn/v1', route.upstreamBase)
+    ? 'https://api-inference.modelscope.cn/v1' : undefined;
+  if (modelscopeBase) {
+    const qwen38 = { none: 'none', minimal: 'low', low: 'low', medium: 'medium', high: 'medium', xhigh: 'xhigh', max: 'xhigh' };
+    const qwen4 = { none: 'none', minimal: 'low', low: 'low', medium: 'high', high: 'high', xhigh: 'xhigh', max: 'xhigh' };
+    const deepseek = { none: 'none', minimal: 'low', low: 'low', medium: 'high', high: 'high', xhigh: 'max', max: 'max' };
+    return {
+      id: 'cindy-modelscope-chat', baseUrl: modelscopeBase, adapter: 'openai-chat',
+      modelReasoningEffortMap: {
+        'Qwen/Qwen3.8-27B': qwen38,
+        'Qwen/Qwen3.8-Flash-Next': qwen38,
+        'Qwen/Qwen4-35B-A3B': qwen4,
+        'deepseek-ai/DeepSeek-V4.1-Flash-1214': deepseek,
+        'deepseek-ai/DeepSeek-V4.1-Flash-1017': deepseek,
+      },
+    };
+  }
   if (isXaiSchemaTarget({ baseUrl: route.upstreamBase })) {
     return (profiles as ProviderCompatibilityProfile[]).find(profile => profile.id === 'xai') ?? null;
   }

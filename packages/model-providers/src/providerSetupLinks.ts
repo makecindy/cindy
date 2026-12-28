@@ -42,6 +42,7 @@ const links: Record<string, ProviderSetupLink> = {
   'aliyun-bailian-token-plan-team-cn': key('https://bailian.console.aliyun.com/cn-beijing?tab=plan#/efm/subscription/token-plan/enterprise'),
   'qwen-token-plan': account('https://modelstudio.console.alibabacloud.com/'),
   'qwen-token-plan-individual': account('https://modelstudio.console.alibabacloud.com/'),
+  modelscope: key('https://www.modelscope.cn/my/myaccesstoken'),
   xiaomi: account('https://platform.xiaomimimo.com/'),
   'xiaomi-token-plan-cn': key('https://platform.xiaomimimo.com/token-plan'),
   'xiaomi-token-plan-ams': key('https://platform.xiaomimimo.com/token-plan'),

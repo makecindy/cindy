@@ -1782,6 +1782,123 @@
       }
     },
     {
+      "id": "modelscope",
+      "name": "魔搭社区 ModelScope",
+      "nameEn": "ModelScope",
+      "nameZhTW": "魔搭社區 ModelScope",
+      "docsUrl": "https://www.modelscope.cn/docs/model-service/API-Inference/intro",
+      "regionHint": "cn",
+      "models": [
+        {
+          "id": "Qwen/Qwen3.8-27B",
+          "name": "Qwen3.8-27B",
+          "contextWindow": 1000000,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": [
+                "low",
+                "medium",
+                "xhigh"
+              ],
+              "reasoningDefaultEffort": "medium"
+            }
+          }
+        },
+        {
+          "id": "Qwen/Qwen3.8-Flash-Next",
+          "name": "Qwen3.8-Flash-Next",
+          "contextWindow": 1000000,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": [
+                "low",
+                "medium",
+                "xhigh"
+              ],
+              "reasoningDefaultEffort": "medium"
+            }
+          }
+        },
+        {
+          "id": "Qwen/Qwen4-35B-A3B",
+          "name": "Qwen4-35B-A3B",
+          "contextWindow": 1000000,
+          "maxOutputTokens": 262144,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": [
+                "low",
+                "high",
+                "xhigh"
+              ],
+              "reasoningDefaultEffort": "high"
+            }
+          }
+        },
+        {
+          "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+          "name": "DeepSeek V4.1 Flash (1214)",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 384000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": [
+                "low",
+                "high",
+                "max"
+              ],
+              "reasoningDefaultEffort": "high"
+            }
+          }
+        },
+        {
+          "id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "name": "DeepSeek V4.1 Flash (1017)",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 384000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": [
+                "low",
+                "high",
+                "max"
+              ],
+              "reasoningDefaultEffort": "high"
+            }
+          }
+        }
+      ],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api-inference.modelscope.cn",
+          "modelsUrl": "https://api-inference.modelscope.cn/v1/models",
+          "wireProtocol": "anthropic-messages"
+        },
+        "codex": {
+          "baseUrl": "https://api-inference.modelscope.cn/v1",
+          "modelsUrl": "https://api-inference.modelscope.cn/v1/models",
+          "wireProtocol": "openai-chat"
+        },
+        "pi": {
+          "baseUrl": "https://api-inference.modelscope.cn/v1",
+          "modelsUrl": "https://api-inference.modelscope.cn/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
       "id": "google-gemini-api",
       "name": "Google Gemini API",
       "docsUrl": "https://ai.google.dev/gemini-api/docs/openai",
