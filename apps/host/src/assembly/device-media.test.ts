@@ -172,6 +172,10 @@ test('a phone of the account gets original pictures, attachments, videos and lar
   const metadata = await phone({ url: byPath(w.large), prepareOnly: true });
   assert.deepEqual([metadata.transferRequired, metadata.supportsFileExport, metadata.inlineBase64], [true, true, undefined]);
   assert.ok((await uploaded({ url: byPath(w.large) })).body?.equals(fs.readFileSync(w.large)));
+  const clip = path.join(w.plain, 'clip.mp4'), sent = state.requests.length;
+  fs.writeFileSync(clip, 'a clip');
+  const cover = await phone({ url: byPath(clip), prepareOnly: true, metadataOnly: true, thumbnail: true });
+  assert.deepEqual([cover.inlineBase64, cover.mimeType, cover.size, state.requests.length], [undefined, 'video/mp4', 6, sent]);
 });
 
 test('a large file is handed over once, only to the device that asked for it', async t => {
@@ -258,7 +262,8 @@ test('files that arrived for a task open, but not in another account', async t =
   };
   const files = [attachment.absPath, saved(w.profile, 'cc-agent', 'shared-media', 'task', 'spec.pdf'), saved(w.profile, 'hook-attachments', 'task', 'order.pdf'),
     saved(botGroupAttachmentsPath(ownerScopedPath(w.profile, 'A'), 'group'), 'one', 'plan.pdf')];
-  for (const file of files) w.say('task', `[document](${byPath(file)})`);
+  for (const file of files.slice(0, 3)) w.say('task', `[document](${byPath(file)})`);
+  w.say('task', JSON.stringify({ text: 'see plan', files: [{ path: files[3] }] }), 'user');
   for (const ask of [phone, visitor]) for (const file of files) assert.equal(inline(await ask({ url: byPath(file), prepareOnly: true })), w.pdf.toString(), file);
   w.b.signIn();
   w.b.insert('sessions', { id: 'other', working_dir: w.plain, source: 'desktop', status: 'idle' });
@@ -278,7 +283,7 @@ test('no Cindy profile on this computer opens because a task was started in or a
     return file;
   };
   const hosts = path.dirname(w.profile);
-  const files = [path.join(hosts, 'cn'), path.join(hosts, 'global'), path.join(w.root, 'Cindy'), path.join(w.root, 'CindyGlobal')]
+  const files = [path.join(hosts, 'cn'), path.join(hosts, 'global'), path.join(w.root, 'Cindy'), path.join(w.root, 'CindyGlobal'), path.join(w.root, 'CindyClient', 'global')]
     .flatMap(profile => [put(profile, 'cindy-A.db'), put(profile, 'codex-home', 'auth.json'), put(ownerScopedPath(profile, 'B', 'dialogues', '2026-12-27', 'theirs'), 'plan.txt')]);
   const owned = ownerScopedPath(w.profile, 'A');
   files.push(put(owned, 'bots', 'one', 'environment.json'), put(owned, 'bot-groups', 'group', 'state.json'), put(w.profile, 'bot-groups', 'group', 'attachments', 'one', 'plan.pdf'), put(w.profile, 'dialogues', '2026-12-27', 'plan.txt'),
@@ -291,6 +296,7 @@ test('no Cindy profile on this computer opens because a task was started in or a
   for (const folder of [ownerScopedPath(path.join(w.root, 'Cindy'), 'A', 'bots', 'one', 'workspace'), path.join(owned, 'task-copies', 'project-one'), botGroupFolderPath(owned, 'group')]) {
     const kept = put(folder, 'result.txt');
     w.a.insert('sessions', { id: folder, working_dir: normalizeWorkingDirForStorage(folder), source: 'desktop', status: 'idle' });
+    guest.sessionId = folder;
     for (const ask of [phone, visitor]) assert.equal(inline(await ask({ url: byPath(kept), prepareOnly: true })), 'private', folder);
   }
 });

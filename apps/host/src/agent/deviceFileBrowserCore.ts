@@ -113,8 +113,10 @@ async function sessionFolders(files: string[]) {
 }
 
 async function sensitivePaths() {
+  const sensitive = getSensitiveMediaBlocklist();
   const homes = [homedir(), await resolveRealTarget(homedir())].map(fold);
-  return [...getSensitiveMediaBlocklist().filter(entry => !homes.includes(fold(entry))), ...SYSTEM_ALIASES];
+  const real = await Promise.all(sensitive.map(entry => resolveRealTarget(entry).catch(() => entry)));
+  return [...new Set([...sensitive, ...real])].filter(entry => !homes.includes(fold(entry))).concat(SYSTEM_ALIASES);
 }
 
 async function hiddenFolders() {

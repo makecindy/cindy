@@ -370,6 +370,32 @@ test('path escapes, sensitive files, the Cindy profile and hidden companion fold
   assert.deepEqual(await names(w.root, 'team'), ['companion']);
 });
 
+test('a sensitive folder that becomes a link while Host is running stays closed at its new place', async t => {
+  const w = setup(t);
+  const { call } = routed(t, w);
+  await refused(call('readFile', { workdir: home, relPath: '.ssh/note.txt' }));
+  const notes = path.join(home, 'notes'), moved = path.join(notes, 'moved');
+  fs.mkdirSync(notes, { recursive: true });
+  fs.writeFileSync(path.join(notes, 'plan.md'), PRIVATE);
+  fs.renameSync(w.ssh, moved);
+  fs.symlinkSync(moved, w.ssh, 'junction');
+  t.after(() => {
+    fs.unlinkSync(w.ssh);
+    fs.renameSync(moved, w.ssh);
+    fs.rmSync(notes, { recursive: true });
+  });
+  for (const [workdir, relPath] of [[home, 'notes/moved/note.txt'], [notes, 'moved/note.txt'], [moved, 'note.txt']] as const) {
+    for (const op of ['readFile', 'stat', 'thumbnail', 'exportFileStart', 'deleteEntry']) await refused(call(op, { workdir, relPath }));
+    await refused(call('writeFile', { workdir, relPath, content: 'late' }));
+  }
+  await refused(call('renameEntry', { workdir: home, fromRel: 'notes', toRel: 'open' }));
+  const names = (await call('listDir', { workdir: home, relPath: 'notes', includeIgnored: true }) as { name: string }[]).map(entry => entry.name);
+  assert.deepEqual(names, ['plan.md']);
+  assert.equal(fs.readFileSync(path.join(moved, 'note.txt'), 'utf8'), PRIVATE);
+  for (const [workdir, relPath] of [[home, 'notes/plan.md'], [w.plain, 'note.txt'], [w.repo, 'note.txt']] as const)
+    assert.match(JSON.stringify(await call('readFile', { workdir, relPath })), new RegExp(PRIVATE));
+});
+
 test('a large or binary file is uploaded for the device that asked, and only that device can follow it', async t => {
   const w = setup(t);
   commitVolatileAppSession('cloud', 'A', true);
