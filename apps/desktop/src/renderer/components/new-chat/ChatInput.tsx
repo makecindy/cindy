@@ -4087,7 +4087,7 @@ export function ChatInput({
   }, [editor, storageKey]);
 
   useEffect(() => {
-    if (!editor || !storageKey || !hasHydratedRef.current || composerTypingLocked || !editor.isEditable) return;
+    if (!editor || editor.isDestroyed || !storageKey || !hasHydratedRef.current || composerTypingLocked || !editor.isEditable) return;
     const draft = getComposerDraft(storageKey);
     if (!draft) return;
 

@@ -15,6 +15,8 @@ import type { ProviderView } from '@cindy/model-providers';
 import { sshNativeCodexProvider, sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { ChatInput } from '../ChatInput';
+import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
+import type { InstalledGhost } from '../../../../shared/ghost';
 import { invalidateSlashCommandCache } from '@/lib/slashCommands';
 import { getComposerVimSnapshot, setComposerVimEnabled } from '../composerVim';
 import { shouldBrowserCommentHandleHostEscape } from '@/features/right-sidebar/plugins/web-browser/lib/browserCommentEscape';
@@ -23,6 +25,7 @@ import type { SlashCommandPalette } from '../SlashCommandPalette';
 import { resolveBotChatIdentity } from '@/features/bots/botChatPresentation';
 import { useTaskBotMentions } from '@/features/cc-agent/hooks/useTaskBotMentions';
 import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
+import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 import { rewriteToRemoteMedia } from '../../../../shared/remoteMediaUrl';
 import { clearDraft, discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import {
@@ -662,6 +665,70 @@ it('restores the saved draft when the first editor expires before mount effects 
     expect(getDraft(sessionId)?.text).toEqual(plainTextToTiptapDoc('continued draft'));
     view.unmount();
     expect(getDraft(sessionId)?.text).toEqual(plainTextToTiptapDoc('continued draft'));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+function installNotesPlugin() {
+  const notes: InstalledGhost = {
+    manifest: { schemaVersion: 1, id: 'notes', name: 'Notes', version: '1.0.0', command: 'notes' },
+    dir: '/plugins/notes', enabled: true, approval: { state: 'approved' },
+  } as InstalledGhost;
+  const ghosts = Object.create(api, { listSync: { value: () => ({ ghosts: [notes] }) } });
+  window.electronAPI = Object.create(api, { ghosts: { value: ghosts } });
+  __resetInstalledGhostsStoreForTest();
+  return installedGhostStoragePart(notes);
+}
+
+it.each([
+  ['the first editor expires', true, null, '$notes '],
+  ['the first editor stays alive', false, null, '$notes '],
+  ['the first editor expires with saved text', true, 'unsent draft', '$notes unsent draft'],
+])('places a pending plugin exactly once when %s', async (_case, expires, text, expected) => {
+  supplyRangeGeometry();
+  const sessionId = 'composer-regression';
+  const pendingGhostId = installNotesPlugin();
+  saveDraft(sessionId, { text: text ? plainTextToTiptapDoc(text) : null, attachments: [], pendingGhostId, focusAtEnd: true });
+  const expired: Editor[] = [];
+  vi.useFakeTimers();
+  try {
+    const view = renderComposer({}, false, expires ? expireFirstEditor(expired) : undefined);
+    expect(expired).toHaveLength(expires ? 1 : 0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(h.editor!.getText()).toBe(expected);
+    const placed = getDraft(sessionId)!;
+    expect(placed.text).toEqual(plainTextToTiptapDoc(expected));
+    expect(placed.pendingGhostId).toBeUndefined();
+    expect(placed.focusAtEnd).toBeFalsy();
+    view.unmount();
+
+    const reopened = renderComposer();
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(h.editor!.getText()).toBe(expected);
+    reopened.unmount();
+  } finally {
+    vi.useRealTimers();
+    __resetInstalledGhostsStoreForTest();
+  }
+});
+
+it.each([
+  ['expires', true],
+  ['stays alive', false],
+])('focuses a draft that asked for focus when the first editor %s', async (_case, expires) => {
+  supplyRangeGeometry();
+  const sessionId = 'composer-regression';
+  saveDraft(sessionId, { text: null, attachments: [], focusAtEnd: true });
+  const expired: Editor[] = [];
+  vi.useFakeTimers();
+  try {
+    const view = renderComposer({}, false, expires ? expireFirstEditor(expired) : undefined);
+    expect(expired).toHaveLength(expires ? 1 : 0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(document.activeElement).toBe(view.container.querySelector('.ProseMirror'));
+    expect(getDraft(sessionId)?.focusAtEnd).toBeFalsy();
+    view.unmount();
   } finally {
     vi.useRealTimers();
   }
