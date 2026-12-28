@@ -217,8 +217,11 @@ const HARNESS_MODES_MAX = 16;
 export interface GhostHarnessUsage {
   updatedAt: number;
   windows?: { label: string; remainingPercent: number; resetsAt?: number; windowMinutes?: number; models?: string[] }[];
+  windowsTruncated?: true;
   balances?: { currency: string; amount: string }[];
 }
+
+export const GHOST_HARNESS_USAGE_WINDOWS_MAX = 24;
 
 function validTimestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 8.64e15;
@@ -228,9 +231,10 @@ export function parseGhostHarnessUsage(raw: unknown): GhostHarnessUsage | undefi
   if (!isRecord(raw) || !validTimestamp(raw.updatedAt)) return undefined;
   const usage: GhostHarnessUsage = { updatedAt: raw.updatedAt };
   if (raw.windows !== undefined) {
-    if (!Array.isArray(raw.windows) || raw.windows.length > 24) return undefined;
+    if (!Array.isArray(raw.windows)) return undefined;
     usage.windows = [];
-    for (const row of raw.windows) {
+    if (raw.windowsTruncated === true || raw.windows.length > GHOST_HARNESS_USAGE_WINDOWS_MAX) usage.windowsTruncated = true;
+    for (const row of raw.windows.slice(0, GHOST_HARNESS_USAGE_WINDOWS_MAX)) {
       if (!isRecord(row) || !plainText(row.label, 120)
         || typeof row.remainingPercent !== 'number' || !Number.isFinite(row.remainingPercent)
         || row.remainingPercent < 0 || row.remainingPercent > 100
@@ -254,6 +258,11 @@ export function parseGhostHarnessUsage(raw: unknown): GhostHarnessUsage | undefi
     }
   }
   return usage.windows?.length || usage.balances?.length ? usage : undefined;
+}
+
+export function routableHarnessUsage(usage: GhostHarnessUsage | null | undefined): GhostHarnessUsage | null | undefined {
+  if (!usage?.windowsTruncated) return usage;
+  return { updatedAt: usage.updatedAt, ...(usage.balances ? { balances: usage.balances } : {}) };
 }
 
 export function isGhostHarnessModelId(value: unknown): value is string {

@@ -14,7 +14,7 @@ import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
 import { kimiUsageWindowMinutes } from '../../shared/kimiCodingUsage.js';
 import { opencodeGoUsageWindowMinutes } from '../../shared/opencodeGoUsage.js';
 
-import { parseGhostHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { parseGhostHarnessUsage, routableHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { GENERIC_BUCKET_KEYS, isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
@@ -1457,7 +1457,7 @@ export function pluginEnginePoolRoutingAccounts(
   if (pool.providerId !== engine.providerId) return [];
   return pool.accounts.map((account) => {
     const signedIn = !account.paused && (account.status === 'ready' || account.status === 'limited');
-    const usage = signedIn ? parseGhostHarnessUsage(account.usage?.plugin) : null;
+    const usage = signedIn ? routableHarnessUsage(parseGhostHarnessUsage(account.usage?.plugin)) : null;
     const source = usage ? pluginEngineSource(engine, usage, nowMs, scopeKey) : null;
     const coolingScopes = signedIn ? normalizeCoolingScopes(account.coolingScopes, nowMs) : undefined;
     return {
@@ -1571,6 +1571,7 @@ export function pluginEngineSource(
     account: null,
     plan: null,
     windows,
+    ...(usage?.windowsTruncated ? { windowsTruncated: true as const } : {}),
     ...(balances.length > 0 ? { balances } : {}),
     ...(!windows.length && !balances.length && usage?.windows?.length ? { quotaReadStatus: 'stale' as const } : {}),
     credits: null,

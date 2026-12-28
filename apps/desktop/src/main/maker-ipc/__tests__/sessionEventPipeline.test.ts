@@ -188,6 +188,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   onAssistantAttemptFailure: effects.fn('onAssistantAttemptFailure'),
   onAssistantSamplingAccepted: effects.fn('onAssistantSamplingAccepted'),
   onStandaloneTextEvent: effects.fn('onStandaloneTextEvent'),
+  onEngineUserMessage: effects.fn('onEngineUserMessage'),
   onAgentTaskUpdateEvent: effects.fn('onAgentTaskUpdateEvent'),
   onThinkingEvent: effects.fn('onThinkingEvent'),
   onToolResultEvent: effects.fn('onToolResultEvent'),
@@ -6549,6 +6550,16 @@ describe('claude turn model mismatch detection', () => {
         ...(expectedProviderName ? { providerName: expectedProviderName } : {}),
       },
     });
+  });
+
+  it('stores a user message reported by the engine without sending it as an agent event', () => {
+    const h = harness(undefined, 'acp');
+    const data = { text: 'remote question', receivedAt: 1, sourcePlugin: { pluginId: 'sample-plugin' } };
+
+    h.emit(event('user_message', data, { source: undefined }));
+
+    expect(effects.fn('onEngineUserMessage')).toHaveBeenCalledExactlyOnceWith('task', data);
+    expect(h.deps.broadcastToAllWindows).not.toHaveBeenCalled();
   });
 
   it('forwards ACP persistedOnly input patches to observePluginEngineEvent without re-broadcasting tool_use', () => {

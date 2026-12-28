@@ -129,6 +129,7 @@ export interface MenubarSubscriptionInput {
   plan: string | null;
   capacityPlan?: string | null;
   windows: MenubarWindowInput[];
+  windowsTruncated?: true;
   localPoolAccountId?: string;
   quotaReadStatus?: 'stale';
   codexBuckets?: Readonly<Record<string, MenubarCodexBucketInput>>;

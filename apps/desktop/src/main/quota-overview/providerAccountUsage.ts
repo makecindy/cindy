@@ -24,7 +24,7 @@ export function projectProviderAccountUsage(
       const displayLabel = (bucket.limitName?.trim() || key).slice(0, 256);
       return bucket.windows.map(window => ({ ...window, displayLabel }));
     }) : [];
-    const allWindows = source.windows.concat(scopedWindows);
+    const allWindows = source.windowsTruncated ? [] : source.windows.concat(scopedWindows);
     const liveWindows = allWindows.filter(window => isLiveQuotaWindow(window, nowMs));
     const windows = liveWindows.map(window => ({
       kind: window.kind,
