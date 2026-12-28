@@ -7003,7 +7003,6 @@ export function ChatInput({
       ) {
         return false;
       }
-      if (remoteHostId && agentStatus.isRunning) return false;
       if (
         !requireDestructiveConfirmation &&
         hasVerifiedWindows &&
