@@ -651,17 +651,37 @@ function withCurrentAttachments(
     : intent;
 }
 
+function delegatedAuthorizationMessages(intent: AutoReviewUserIntent | undefined): string[] {
+  if (intent === undefined) return [];
+  if (typeof intent === 'string') return intent.trim() ? [intent] : [];
+  return [...intent.earlierUserMessages, intent.currentUserMessage].filter((message) => message.trim().length > 0);
+}
+
+function restoredExtendsLiveAuthorization(
+  previous: AutoReviewUserIntent | undefined,
+  restored: AutoReviewUserIntent,
+): boolean {
+  const live = delegatedAuthorizationMessages(previous);
+  if (live.length === 0) return false;
+  const latest = delegatedAuthorizationMessages(restored);
+  return live.length <= latest.length && live.every((message, index) => message === latest[index]);
+}
+
 export function appendAutoReviewUserIntent(previous: AutoReviewUserIntent | undefined, content: UserMessage['content'], sendOpts?: SendOptions): AutoReviewUserIntent {
   const restored = sendOpts?.[AUTO_REVIEW_USER_INTENT];
-  if (sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]) {
-    if (leadAuthorizationRevoked(restored)) return restored;
-    if (previous !== undefined) return leadAuthorizationRevoked(previous) ? previous : normalizeAutoReviewUserIntent(previous);
-  }
   const channelReferences = sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences;
   const sourceContent = sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT] ?? content;
   const attachReferences = (intent: AutoReviewUserIntent): AutoReviewUserIntent => channelReferences
     ? intentProjection.withReferences(intent, channelReferences)
     : withCurrentAttachments(intent, typeof content === 'string' ? sourceContent : content);
+  if (sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]) {
+    if (leadAuthorizationRevoked(restored)) return restored;
+    if (leadAuthorizationRevoked(previous)) return previous;
+    if (restored !== undefined && restoredExtendsLiveAuthorization(previous, restored)) {
+      return attachReferences(normalizeAutoReviewUserIntent(restored));
+    }
+    if (previous !== undefined) return normalizeAutoReviewUserIntent(previous);
+  }
   if (restored !== undefined) return attachReferences(normalizeAutoReviewUserIntent(restored));
   const latest = userIntentText(sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.rawChannelText ?? sourceContent);
   const hasAttachments = channelReferences
