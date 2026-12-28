@@ -568,6 +568,7 @@ import {
 import { isCindyPackageFilePath } from '../shared/cindyFile';
 import { posixDrivePathToWin32 } from '../shared/pathText';
 import { handleOpenFileInBrowser } from './openFileInBrowser';
+import { revealRemoteProgramCopy } from './remoteProgramCopy';
 import { createWindowsFileUrlOpener } from './windowsFileUrlOpener';
 import { createDesktopReadyInitializer, showStartupErrorBox } from './desktopStartupLifecycle.js';
 import { fetchReleaseNotes, fetchReleaseNotesIndex } from './releaseNotesService';
@@ -10100,6 +10101,11 @@ const registerIpcHandlers = () => {
           requestIsCurrent,
         );
         if (cindyResult !== 'not-package') return cindyResult;
+        const revealed = await revealRemoteProgramCopy(filePath, getRemoteFileCacheRoot(), {
+          requestIsCurrent,
+          showItemInFolder: (target) => shell.showItemInFolder(target),
+        });
+        if (revealed) return revealed;
         const pluginPath = await resolveLocalOriginalForPluginOpen(
           filePathOrUrl, filePath, [getRemoteFileCacheRoot(), getChatAttachmentCacheRoot()], isPathAllowed,
         );

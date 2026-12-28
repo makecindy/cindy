@@ -20887,6 +20887,7 @@
       "loading": "方载卷…",
       "oversizeTitle": "卷过大，不能先览",
       "oversizeBody": "此卷大小为 {{size}}，逾 {{limit}}MB 先览之限。请以系统预设应用开之。",
+      "oversizeDownloadBody": "此卷大小为 {{size}}，逾 {{limit}}MB 先览之限。请取下至此机而后观之。",
       "openInSystem": "以系统应用开",
       "closeHint": "或点背景以阖"
     },
@@ -23315,6 +23316,7 @@
         "remoteNotSupported": "远程差事之卷在远方之机，此类暂不支持先览",
         "remoteOversize": "卷过大，远程差事暂不支持先览",
         "cachedLocally": "已取回此机，可以系统应用启之",
+        "cachedProgram": "已取回此机。远程差事之程序与脚本，不径启之",
         "openInSystem": "于系统中启",
         "revealFolder": "示所在卷匣"
       },

@@ -92,7 +92,7 @@ describe('remote file transfer toasts', () => {
   describe.each([origin, { kind: 'ssh' as const, remoteHostId: 'ssh-host' }])(
     'default application safety (%j)',
     (remote) => {
-      it.each(['/remote/file.js', '/remote/file.bat', 'C:\\remote\\file.PS1'])(
+      it.each(['/remote/file.js', '/remote/file.bat', 'C:\\remote\\file.PS1', '/remote/file.terminal', '/remote/file.exe.'])(
         'downloads dangerous file %s without opening it',
         async (path) => {
           chatDownload.mockResolvedValue({ ok: true, path: '/downloads/file', stale: false, skipped: 0 });

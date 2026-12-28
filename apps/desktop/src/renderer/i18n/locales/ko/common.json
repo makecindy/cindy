@@ -20896,6 +20896,7 @@
       "loading": "파일을 불러오는 중…",
       "oversizeTitle": "파일이 너무 커서 미리 볼 수 없습니다",
       "oversizeBody": "이 파일은 {{size}}이며 {{limit}}MB 미리보기 한도를 초과합니다. 시스템 기본 앱으로 열어주세요.",
+      "oversizeDownloadBody": "이 파일은 {{size}}이며 {{limit}}MB 미리보기 한도를 초과합니다. 다운로드하여 확인해 주세요.",
       "openInSystem": "시스템 앱으로 열기",
       "closeHint": "또는 배경을 클릭해 닫기"
     },
@@ -23315,6 +23316,7 @@
         "remoteNotSupported": "이 파일은 원격 머신에 있으며 이 형식은 아직 미리보기를 지원하지 않습니다",
         "remoteOversize": "파일이 너무 커서 원격 작업에서는 미리 볼 수 없습니다",
         "cachedLocally": "로컬로 가져왔습니다 — 시스템 앱으로 열 수 있습니다",
+        "cachedProgram": "로컬로 가져왔습니다. 원격 작업의 프로그램과 스크립트는 바로 열지 않습니다",
         "openInSystem": "시스템에서 열기",
         "revealFolder": "폴더에서 보기"
       },

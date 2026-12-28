@@ -21035,6 +21035,7 @@
       "loading": "Loading file…",
       "oversizeTitle": "File too large to preview",
       "oversizeBody": "This file is {{size}}, exceeding the {{limit}}MB preview limit. Open it with the system default application.",
+      "oversizeDownloadBody": "This file is {{size}}, exceeding the {{limit}}MB preview limit. Download it to view it.",
       "openInSystem": "Open in system",
       "closeHint": "or click the backdrop to close"
     },
@@ -23488,6 +23489,7 @@
         "remoteNotSupported": "This file lives on the remote machine and cannot be previewed yet",
         "remoteOversize": "File is too large to preview in a remote session",
         "cachedLocally": "Fetched to this device — open it with a local app",
+        "cachedProgram": "Fetched to this device. Programs and scripts from remote sessions aren't opened directly",
         "openInSystem": "Open in system",
         "revealFolder": "Show in folder"
       },
