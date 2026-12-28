@@ -914,7 +914,7 @@
       "detailNote": "O Agent é executado no computador de {{name}} ou em outro computador providenciado por {{name}}, usando o login e a cota dessa pessoa. O conteúdo da conversa e os arquivos lidos pelo Agent passam pelo computador de {{name}} e são salvos no computador que executa a tarefa. Para usar, selecione-o na lista de modelos ao iniciar uma tarefa.",
       "credentialConsent": {
         "label": "Confiar em {{name}}",
-        "description": "Quando ativado, as tarefas que usam este compartilhamento não pedem mais confirmação antes de ler chaves ou outras informações confidenciais, assim como seus próprios provedores. Aplica-se apenas a este computador.",
+        "description": "Quando ativado, as tarefas que usam este compartilhamento não pedem mais confirmação antes de ler chaves ou outras informações confidenciais, e projetos comuns podem usar a memória local do projeto (sem memórias pessoais ou de outros projetos). Aplica-se apenas a este computador.",
         "ariaLabel": "Confiar em {{name}} ({{provider}})",
         "writeFailed": "Não foi possível salvar a configuração de confiança"
       },
@@ -11528,6 +11528,7 @@
         "heroUsage": "Usos totais",
         "heroWeeklyUsage": "Chamadas em 7 dias",
         "heroWeeklyUsageExplanation": "Chamadas às funções do plugin registradas pela Cindy em todas as versões nos últimos 7 dias, incluindo chamadas automáticas e com falha.",
+        "pendingUpdate": "A versão {{value}} foi baixada. Para evitar interrupções, o plugin será atualizado automaticamente assim que você terminar de usá-lo.",
         "heroInstalledVersion": "Versão instalada",
         "heroListedVersion": "Versão publicada",
         "heroLatestUpdate": "Última atualização",
@@ -11868,6 +11869,8 @@
         "managingDeviceCaption": "Gerenciando remotamente",
         "managingCloudCaption": "Gerenciando o Cloud Cindy",
         "managingDescription": "As alterações são salvas neste computador.",
+        "accountReconnect": "Talvez seja necessário reconectar a conta em {{device}}",
+        "accountReconnectInSource": "Talvez seja necessário reconectar a conta em {{device}}, no plugin que a fornece",
         "viewingTarget": "Instalado em {{device}}",
         "unsupported": "A versão do Cindy em {{device}} ainda não oferece suporte ao gerenciamento remoto. Você pode ver os plugins instalados aqui. Para instalar, atualizar, desinstalar, ativar, desativar ou configurar plugins e gerenciar configurações de projetos, atualize o Cindy nesse computador.",
         "refresh": "Atualizar plugins",
@@ -16396,6 +16399,8 @@
         "readersFailed": "Não foi possível carregar quem leu",
         "readersHeading": "Lida",
         "readersOfTotal": "Lida {{read}}/{{total}}",
+        "readersUnreadHeading": "Não lida",
+        "readersRelevantNote": "Exibindo menções, participantes e admins",
         "readerUnknown": "Membro desconhecido",
         "invite": "Convidar para o grupo",
         "groupCreated": "Conversa em grupo criada",
@@ -19945,7 +19950,7 @@
       "sessionApprovalHint": "Dispensa novas confirmações de credenciais nesta tarefa. Alterar o modo de permissão, o modo de planejamento ou sair do Cindy exige confirmação novamente.",
       "trustHint": "Confiar em {{name}} para não perguntar sempre",
       "trustHintWithProvider": "Confiar em {{name}} ({{provider}}) para não perguntar sempre",
-      "trustScope": "Aplica-se apenas a este compartilhamento neste computador. Você pode desativar em Configurações → Provedores.",
+      "trustScope": "Também permite usar a memória local do projeto em projetos comuns (memórias pessoais continuam isoladas). Aplica-se apenas a este compartilhamento neste computador; você pode desativar em Configurações → Provedores.",
       "trustAction": "Confiar e permitir"
     },
     "mediaDownload": {
@@ -20444,6 +20449,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Usar Texto Original",
     "rateLimited": "Muitas solicitações de voz. Aguarde um momento e tente novamente.",
+    "localModelUnavailable": "O modelo de reconhecimento neste computador não está disponível. Baixe-o novamente nas configurações de voz ou desative “Sempre reconhecer neste computador”.",
     "status": {
       "listening": "Entrada por voz",
       "submitting": "Finalizando",
@@ -26457,6 +26463,11 @@
     "noEvents": "Nenhum evento ainda. Crie uma tarefa e envie uma mensagem para ver o fluxo."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "Nenhum pedido seu cobre esta etapa.",
+      "guestNoRequest": "Outra pessoa iniciou isto, e a mensagem não diz o que fazer.",
+      "guestMemory": "Outra pessoa quer ler ou alterar sua memória salva."
+    },
     "toasts": {
       "googleConnected": "Google conectado",
       "codexConnected": "Conta ChatGPT conectada",

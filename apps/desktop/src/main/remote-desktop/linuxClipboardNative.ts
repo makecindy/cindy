@@ -48,6 +48,15 @@ export function stopLinuxClipboardWriter(): void {
   writer = null;
   stopGnomeClipboard();
 }
+export async function releaseLinuxClipboard(): Promise<boolean> {
+  const owner = writer;
+  if (!owner || isX11Clipboard()) return false;
+  await new Promise<void>((resolve) => {
+    owner.once('exit', () => resolve());
+    owner.kill();
+  });
+  return true;
+}
 export async function writeLinuxClipboard(
   content: RemoteClipboardContent,
   current: () => boolean,

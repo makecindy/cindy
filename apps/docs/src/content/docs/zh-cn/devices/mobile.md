@@ -22,6 +22,7 @@ sources:
   - "apps/mobile/app/sessions/[sessionId].tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
+  - "apps/mobile/src/remote-terminal/**"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
@@ -50,8 +51,8 @@ sources:
   - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-26
-verifiedRevision: ee2764b810c016c605d0d2b609db45071d8e0b80
+verified: 2026-12-28
+verifiedRevision: c869ae4ed739730f71d0091dce8d5693b8a955d4
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -64,6 +65,10 @@ verifiedRevision: ee2764b810c016c605d0d2b609db45071d8e0b80
 用手机控制 Windows 电脑时，轻点普通输入框，Cindy 识别到它可以编辑后会自动打开键盘面板。如果点的是密码框，或键盘没有出现，先确认光标在要输入的位置，再点远程桌面工具栏的键盘图标。
 
 在手机任务列表顶部点设备名称，可以切换查看范围。当前设备旁显示勾，其他设备显示各自的图标。要换图标，打开菜单底部的 **管理设备**，选择电脑，点 **编辑图标**。可以选预设、从相册选图，或恢复自动识别。修改保存在这部手机的当前账号下。
+
+## 在远程终端粘贴多行文字
+
+在手机远程终端的快捷键栏点「粘贴」。如果终端已开启多行粘贴保护，文字会先放进输入行。否则，手机会先显示待发送的内容。点「取消」可保留原来的输入，点「发送」后命令可能立即执行。
 
 ## Codex 反复压缩上下文后停止了怎么办
 

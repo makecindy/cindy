@@ -81,7 +81,7 @@ async function fixture(t: TestContext) {
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
   process.env.CINDY_HOST_APP_DATA_DIR = root;
   const state = { held: false, generation: 0, device: false, current: true, entered() {}, afterCommit() {}, beforeWrite() {},
-    generatedScript: 'process.stdout.write("generated");',
+    generatedScript: 'process.stdout.write("generated");', clearedHandoffs: [] as string[],
     request: undefined as HostIpcHandlerContext | undefined };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource, assertCurrent() { assert.ok(state.current, 'cutover'); },
@@ -201,6 +201,7 @@ async function fixture(t: TestContext) {
     agentGraph: { maker }, currentGateway: () => ({ endpoint, credential: 'fixture' }), listProviders: async () => ({ providers: [] }),
     layout, hostLog: logger, hostSessionStop: { ipc: {} }, hostAuxiliaryModels: auxiliary, generatedImages: {},
     interactionBroker: {}, profileHolds: {}, ownerBoundary: {}, assertHostIpcWritable: lease.assertCurrent,
+    pendingHandoff: { clear: (id: string) => state.clearedHandoffs.push(id) },
   } as unknown as Parameters<typeof hostAssemblySources>[0] & Parameters<typeof batchTwoSources>[0];
   const batch = batchOneSources(services as unknown as Parameters<typeof batchOneSources>[0], {
     current,
@@ -515,6 +516,34 @@ test('all mounted actions reject missing streams, wrong windows, web, device and
   assert.equal((await a.retire()).status, 200);
   assert.equal((await a.renew()).status, 403);
   assert.equal((await a.send(dirs, ['lead', []])).status, 403);
+});
+
+test('the rewind writer refuses a busy or replaced task and admits the one its own rewind stopped or closed', async t => {
+  const f = await fixture(t);
+  const engine = f.second.engine()!;
+  const maker = engine.getMaker()!;
+  engine.assertWritable(undefined, 'lead');
+  const start = () => (maker as Maker).createSession({ id: 'lead', agentKind: 'codex', workingDir: f.workDir, model: 'local' });
+  const session = await start();
+  engine.assertWritable(session, 'lead');
+  assert.throws(() => engine.assertWritable(undefined, 'lead'));
+  const running = t.mock.method(session, 'isTurnRunning', () => true);
+  assert.throws(() => engine.assertWritable(session, 'lead'), { code: 'SESSION_RUNNING' });
+  running.mock.restore();
+  await f.queue.ensureQueueRestored('lead');
+  f.queue.orcaCoordinator().setInteractionLock('lead', 'editing', true);
+  await f.queue.enqueue('lead', { clientId: 'waiting', text: 'waiting' });
+  assert.equal(f.queue.hasPendingQueuedWork('lead'), true);
+  assert.throws(() => engine.assertWritable(session, 'lead'), { code: 'SESSION_RUNNING' });
+  await f.queue.historyExecutor().withInputStopped('lead', () => {}, async () => engine.assertWritable(session, 'lead'));
+  assert.throws(() => engine.assertWritable(session, 'lead'), { code: 'SESSION_RUNNING' });
+  await f.queue.remove('lead', 'waiting');
+  await maker.getSession('lead')!.close();
+  engine.assertWritable(session, 'lead');
+  await engine.publish(session, ['waiting'], () => {});
+  assert.deepEqual(f.state.clearedHandoffs, ['lead']);
+  await start();
+  assert.throws(() => engine.assertWritable(session, 'lead'));
 });
 
 test('a transient hold before the guarded directory update prevents any persistence', async t => {
