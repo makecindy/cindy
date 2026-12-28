@@ -212,7 +212,7 @@ describe('a turn the user started and the companion answered in a topic', () => 
   });
 
   it('keeps the entry the companion posted, without the duplicate task link', () => {
-    const { items } = project([person(), row(ANCHOR, 'assistant', 'Demo notes'), ...sentTo('topic'), ...silence()], { topics: { [ANCHOR]: 'topic' } });
+    const { items } = project([person(), row(ANCHOR, 'assistant', 'Demo notes', { turnCompleted: true }), ...sentTo('topic'), ...silence()], { topics: { [ANCHOR]: 'topic' } });
     expect(names(items)).toEqual(['person', ANCHOR, 'silent_turns']);
     const entry = items[1]!;
     if (entry.type !== 'message') throw new Error('expected the topic entry');
@@ -251,7 +251,7 @@ describe('a turn the user started and the companion answered in a topic', () => 
 
 describe('what a silenced background turn never hides', () => {
   it('keeps topic entries and shows a turn that started a new task', () => {
-    expect(names(project([letter('l'), row(ANCHOR, 'assistant', 'Demo notes'), ...sentTo('topic')], { topics: { [ANCHOR]: 'topic' } }).items))
+    expect(names(project([letter('l'), row(ANCHOR, 'assistant', 'Demo notes', { turnCompleted: true }), ...sentTo('topic')], { topics: { [ANCHOR]: 'topic' } }).items))
       .toEqual(['silent_turns', ANCHOR]);
     expect(foldedIds([letter('l'), ...sentTo('existing'), ...silence()])).toEqual([['l']]);
     expect(foldedIds([letter('l'), ...sentTo('fresh', 'created'), ...silence()])).toEqual([]);
@@ -264,10 +264,13 @@ describe('what a silenced background turn never hides', () => {
   });
 
   it('keeps the time and the first unread reply in the order they were sent around a topic entry', () => {
-    const messages = [...silentTurn('l').slice(0, 2), row(ANCHOR, 'assistant', 'Demo notes'), ...sentTo('topic')];
+    const messages = [letter('l'), ...call('look', 'memory_read', { ok: true }), row(ANCHOR, 'assistant', 'Demo notes', { turnCompleted: true }), ...sentTo('topic'), reply('closing')];
     const { items, unfolded } = project(messages, { topics: { [ANCHOR]: 'topic' } });
     expect(names(items)).toEqual(['silent_turns', ANCHOR]);
     expect(unfoldSilentTurns(items)).toEqual(unfolded);
+    const before = Date.parse(messages[0]!.createdAt);
+    expect(findFirstUnreadCompanionReplyIndex(items, before)).toBe(1);
+    expect(findFirstUnreadCompanionReplyIndex(items, Date.parse(messages[3]!.createdAt))).toBe(0);
     const groups = new Map([[unfolded[0]!.key, 1], [items[1]!.key, 2]]);
     expect([...silentTurnTimeGroups(items, groups)]).toEqual([[items[1]!.key, 2], [items[0]!.key, 1]]);
   });

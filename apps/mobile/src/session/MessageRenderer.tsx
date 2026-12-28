@@ -2813,12 +2813,14 @@ export function MessageRenderer(incomingProps: {
     let offsetY = 0;
     let shownHeight = 0;
     let shifted = 0;
+    let generation = programmaticScrollGenerationRef.current;
     const follow = () => {
-      if (!edges || !historyActiveRef.current || isUserControllingScroll() || Date.now() - startedAt > DISCLOSURE_OPENING_FOLLOW_MS) return;
+      if (!edges || generation !== programmaticScrollGenerationRef.current || !historyActiveRef.current || isUserControllingScroll() || Date.now() - startedAt > DISCLOSURE_OPENING_FOLLOW_MS) return;
       const shift = disclosureOpeningShift({ ...edges, shownHeight });
       if (shift - shifted < 1) return;
       shifted = shift;
       scrollToOffsetProgrammatically(offsetY + shift, false);
+      generation = programmaticScrollGenerationRef.current;
     };
     void Promise.all([measureInWindow(listRef.current?.getNativeScrollRef()), measureInWindow(header)]).then(([frame, rect]) => {
       if (!frame || !rect) return;

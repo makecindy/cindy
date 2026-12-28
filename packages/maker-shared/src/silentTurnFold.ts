@@ -65,7 +65,9 @@ export function silentTurnTimeGroupRows<T extends { key: string }>(
     }
     if (!laterKeys.some(key => groups.has(key))) return;
     const shownInTurn = new Set(turns.flatMap(turn => turn.rows?.map(row => row.key) ?? []));
-    const next = items.slice(index + 1).find(row => !shownInTurn.has(row.key));
+    let nextIndex = index + 1;
+    while (nextIndex < items.length && shownInTurn.has(items[nextIndex]!.key)) nextIndex += 1;
+    const next = items[nextIndex];
     if (!next || result.has(next.key)) return;
     const at = Date.parse(sentAt(next) ?? '');
     if (Number.isFinite(at)) result.set(next.key, at);

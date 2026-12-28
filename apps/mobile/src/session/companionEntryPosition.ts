@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { CHAT_LOAD_MAX_BACKFILL_PAGES } from '@/chat/chatServerClient';
-import { silentTurnItems, unfoldSilentTurns } from './companionSilentTurns';
+import { mobileRowIndexForItemKey, silentTurnItems, unfoldSilentTurns } from './companionSilentTurns';
 import type { MobileMessageRenderItem } from './messageRenderModel';
 
 export const COMPANION_FIRST_UNREAD_CONTEXT_PX = 64;
@@ -42,7 +42,8 @@ export function findFirstUnreadCompanionReplyIndex(
   readAt: number | undefined,
 ): number {
   if (readAt === undefined || !Number.isFinite(readAt)) return -1;
-  return items.findIndex((item) => (companionReplyTime(item) ?? Number.NEGATIVE_INFINITY) > readAt);
+  const unread = unfoldSilentTurns(items).find((item) => (companionReplyTime(item) ?? Number.NEGATIVE_INFINITY) > readAt);
+  return mobileRowIndexForItemKey(items, unread?.key);
 }
 
 export function companionUnreadMayPrecedeLoaded(

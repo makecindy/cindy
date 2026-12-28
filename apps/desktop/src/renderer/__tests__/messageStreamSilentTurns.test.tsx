@@ -139,6 +139,7 @@ describe('silenced background turns in the companion main chat', () => {
       expect(row('one-letter')).toBeTruthy();
       toggle();
       await act(async () => { vi.advanceTimersByTime(1000); });
+      await act(() => new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()); }));
       expect(bars()).toHaveLength(1);
     } finally {
       vi.useRealTimers();
@@ -177,7 +178,7 @@ describe('silenced background turns in the companion main chat', () => {
   });
 
   it('keeps the entry of a topic the companion opened itself', () => {
-    render(streamWithTopics([...ask, person(), said(ANCHOR, 'Demo notes', 3), ...sentTo('topic'), ...silence], { [ANCHOR]: 'topic' }));
+    render(streamWithTopics([...ask, person(), said(ANCHOR, 'Demo notes', 3, { turnCompleted: true }), ...sentTo('topic'), ...silence], { [ANCHOR]: 'topic' }));
     expect(row('person')).toBeTruthy();
     expect(row(ANCHOR)!.textContent).toContain('Demo notes');
     expect(topicEntry(ANCHOR)).toBeTruthy();
@@ -213,7 +214,7 @@ describe('silenced background turns in the companion main chat', () => {
   });
 
   it('keeps a topic entry that a background turn posted', () => {
-    render(streamWithTopics([...ask, turn('one')[0]!, said(ANCHOR, 'Demo notes', 3), ...sentTo('topic'), ...silence], { [ANCHOR]: 'topic' }));
+    render(streamWithTopics([...ask, turn('one')[0]!, said(ANCHOR, 'Demo notes', 3, { turnCompleted: true }), ...sentTo('topic'), ...silence], { [ANCHOR]: 'topic' }));
     expect(topicEntry(ANCHOR)).toBeTruthy();
     expect(bars()).toHaveLength(1);
     expect(taskCards()).toBe(0);

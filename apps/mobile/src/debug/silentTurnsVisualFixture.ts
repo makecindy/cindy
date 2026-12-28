@@ -156,7 +156,7 @@ export function silentTurnsTopicVisualMessages(now: number): RemoteMessage[] {
     send('topic-ask', asked.sessionId, asked.title);
     startTurn(now - 3 * TURN_MS);
     append('topic-plan', 'user', '再排一下下周的试玩。', silenced);
-    append(opened.rootClientId, 'assistant', '下周试玩安排');
+    append(opened.rootClientId, 'assistant', '下周试玩安排', { agentMeta: { turnCompleted: true } });
     appendSteps(append, 'topic-plan', 3);
     send('topic-plan', opened.sessionId, opened.title);
     startTurn(now - 2 * TURN_MS);

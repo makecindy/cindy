@@ -115,16 +115,26 @@ describe('history reading projection', () => {
   it.each([
     ['a refused send', { name: 'send_to_session' }, JSON.stringify({ ok: false, errorCode: 'NOT_FOUND' }), true],
     ['an outlined failure', { name: 'send_to_session' }, '<tool_use_error>', true],
-    ['an outlined success', { name: 'send_to_session' }, '', false],
+    ['an outcome the outline left out', { name: 'send_to_session' }, '', true],
+    ['a send without a result', { name: 'send_to_session' }, null, true],
     ['another failed tool', { name: 'memory_read' }, JSON.stringify({ ok: false, errorCode: 'NOT_FOUND' }), false],
-  ])('keeps %s outside deferred work only when the dispatch failed', (_name, input, content, shown) => {
+  ])('keeps %s outside deferred work only when it was not confirmed', (_name, input, content, shown) => {
     const rows = [row(0, 'user', 'Pass it on'), row(1, 'thinking', 'plan'),
       row(2, 'tool_use', { toolName: 'mcp__cindy_helper__call_tool', toolUseId: 'send', input }),
-      { ...row(3, 'tool_result', content), toolUseId: 'send' },
+      ...(content === null ? [] : [{ ...row(3, 'tool_result', content), toolUseId: 'send' }]),
       { ...row(4, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }];
     const visible = historyViewLeaves(projectHistoryView(rows, false, true))
       .flatMap(item => item.type === 'messages' ? item.messages : []).map(message => message.id);
-    expect(visible.includes('3')).toBe(shown);
+    expect(visible.includes('2')).toBe(shown);
+    expect(visible.includes('3')).toBe(shown && content !== null);
+  });
+  it('waits for the result of a send while its turn is running, and keeps it once a later turn runs', () => {
+    const rows = [row(0, 'user', 'Pass it on'), row(1, 'thinking', 'plan'),
+      row(2, 'tool_use', { toolName: 'mcp__cindy_helper__call_tool', toolUseId: 'send', input: { name: 'send_to_session' } })];
+    const shows = (items: HistoryMessageSource[]) => historyViewLeaves(projectHistoryView(items, true, true))
+      .some(item => item.type === 'messages' && item.messages.some(message => message.id === '2'));
+    expect(shows(rows)).toBe(false);
+    expect(shows([...rows, row(3, 'user', 'And now?'), row(4, 'thinking', 'look')])).toBe(true);
   });
   it.each([false, true])('archives interrupted progress in recoverable history ranges (streaming=%s)', (streaming) => {
     const rows = [row(0, 'user', 'Work'), row(1, 'assistant', 'Checking the build'),

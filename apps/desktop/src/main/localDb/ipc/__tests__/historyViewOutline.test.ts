@@ -48,7 +48,12 @@ describe('SQLite history outline', () => {
       source(3, 'tool_result', outline('tool_result', JSON.stringify(result))), { ...source(4, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }], false, true)
       .flatMap(item => item.type === 'messages' ? item.messages.map(message => message.id) : []);
     expect(shown({ ok: false, errorCode: 'NOT_FOUND' })).toEqual(expect.arrayContaining(['2', '3']));
-    expect(shown({ ok: true, name: 'noted' })).not.toContain('3');
+    expect(shown('timed out')).toEqual(expect.arrayContaining(['2', '3']));
+    const ordinary = projectHistoryView([source(0, 'user', 'Pass it on'), source(1, 'thinking', 'plan'),
+      source(2, 'tool_use', outline('tool_use', { toolName: 'mcp__cindy_helper__call_tool', toolUseId: 'send', input: { name: 'memory_read' } })),
+      source(3, 'tool_result', outline('tool_result', 'timed out')), { ...source(4, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }], false, true)
+      .flatMap(item => item.type === 'messages' ? item.messages.map(message => message.id) : []);
+    expect(ordinary).not.toContain('3');
   });
   it.each(['mcp:cindy:ghost_call', 'mcp__cindy_ghosts__ghost_call', 'cindy_mcp_call_tool'])(
     'keeps only the plugin target of %s, preserving missing versus null namespace', (toolName) => {

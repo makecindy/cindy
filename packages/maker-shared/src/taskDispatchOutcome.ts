@@ -63,10 +63,6 @@ export function dispatchNeedsAttention(content: unknown): boolean {
   return Array.isArray(receipt.results) && receipt.results.some(failedPart);
 }
 
-export function isFailedDispatchResult(toolName: string, input: unknown, content: unknown): boolean {
-  return isTaskDispatchCall(toolName, input) && content !== '' && content != null && dispatchNeedsAttention(content);
-}
-
 export function toolCallNeedsAttention(call: {
   toolName: string;
   input: unknown;
