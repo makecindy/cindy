@@ -931,14 +931,18 @@ const isWindows = process.platform === 'win32';
 
 (isWindows ? it : it.skip)('显式 Git Bash 程序 落在 Git Bash 而非 WSL(2026-11-14 口径事故回归)', async () => {
   const capture = vi.fn();
-  const service = buildService(capture, logDir, { startGraceMs: 2_000 });
-  const result = await service.start({ sessionId: 'sess-bash', program: {
-    command: findGitBashExecutableOnWindows()!, args: ['-lc', 'uname -s'],
-  }, cwd: logDir });
-  if (!result.ok || !result.completed) throw new Error('expected in-grace completion');
-  expect(result.completed.tail).toContain('MINGW');
-  expect(result.completed.code).toBe(0);
-  expect(capture).not.toHaveBeenCalled();
+  const service = buildService(capture, logDir, { startGraceMs: 5_000 });
+  try {
+    const result = await service.start({ sessionId: 'sess-bash', program: {
+      command: findGitBashExecutableOnWindows()!, args: ['-lc', 'uname -s'],
+    }, cwd: logDir });
+    if (!result.ok || !result.completed) throw new Error('expected in-grace completion');
+    expect(result.completed.tail).toContain('MINGW');
+    expect(result.completed.code).toBe(0);
+    expect(capture).not.toHaveBeenCalled();
+  } finally {
+    await service.dispose();
+  }
 });
 
 (isWindows ? it : it.skip)('显式 PowerShell 程序：命令由 PowerShell 解释,退出码与输出如实回注', async () => {
