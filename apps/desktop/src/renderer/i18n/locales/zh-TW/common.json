@@ -24974,6 +24974,7 @@
   },
   "issueAgent": {
     "command": {
+      "description": "向 {{appName}} 團隊回報問題或建議。{{appName}} 會先幫你整理內容，等你確認後再提交到 GitHub。\n\n用法：/issue [簡要描述]",
       "instruction": "我想給 {{appName}} 提交一則回饋。請協助我整理成一個清楚的 GitHub issue：先弄清這是缺陷還是建議，缺什麼問什麼，不要套固定問卷。普通建議不必按缺陷清單追問，和環境無關時不必追問 Harness、模型或推理強度。整理時預設概括或泛化使用者提供的原話與範例，不要直接複製可識別個人、對話或業務的資訊。對話裡的圖不會傳到 GitHub，不要寫「已提供截圖」，用文字描述圖上內容即可；經我同意後再納入脫敏的診斷摘要，禁止提交密碼、Token、電子郵件地址、個人路徑或無關檔案內容。功能建議寫使用者看得到的場景與訴求，除非我要求，不要寫倉庫路徑、實作方案或驗收清單。資訊足夠後用 cindy_helper 的 call_tool 呼叫 submit_github_issue 工具提交(category=feedback，可先 list_tools 檢視參數要求；提交前系統會彈出確認卡片給我看)。這不需要安裝或設定 GitHub 插件：預設由 Cindy 官方 Bot 提交；若目前有可用的 GitHub 帳號，確認卡片會額外提供本人帳號選項。建立成功後告訴我 issue 編號和連結，並說明 Cindy 是開源軟體，詢問我是否希望透過原始碼一起重現、修復 Bug、開發功能或準備 PR。如果提交失敗，如實告訴我原因。{{details}}",
       "detailsPrefix": "\n我的初始描述：{{details}}"
     },
