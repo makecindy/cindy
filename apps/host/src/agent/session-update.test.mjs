@@ -495,6 +495,28 @@ test('restore: both routes record the restore, so later idle archiving keeps the
   }
 });
 
+test('restore: an update whose write authority ends before the status write leaves the task archived', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  await f.task('restore-revoked');
+  await f.database.drizzle.update(sessions).set({ status: 'archived' }).where(eq(sessions.id, 'restore-revoked'));
+  let checks = 0;
+  const revoked = Object.assign(new Error('revoked'), { code: 'PERMISSION_DENIED' });
+  const assertAllowed = limit => () => { if (++checks > limit) throw revoked; };
+  await f.update('restore-revoked', { status: 'active' }, undefined, assertAllowed(Infinity));
+  const full = checks;
+  for (let limit = 0; limit < full; limit += 1) {
+    await f.database.drizzle.update(sessions).set({ status: 'archived' }).where(eq(sessions.id, 'restore-revoked'));
+    checks = 0;
+    await assert.rejects(f.update('restore-revoked', { status: 'active' }, undefined, assertAllowed(limit)), { code: 'PERMISSION_DENIED' });
+    assert.equal((await f.row('restore-revoked')).status, 'archived', `after ${limit} of ${full} checks`);
+  }
+  const before = f.restoreCalls.length;
+  await assert.rejects(f.update('restore-revoked', { status: 'active' }, undefined, () => {
+    if (f.restoreCalls.length > before) throw revoked;
+  }), { code: 'PERMISSION_DENIED' });
+  assert.equal((await f.row('restore-revoked')).status, 'archived', 'authority lost once the restore itself has begun');
+});
+
 test('restore: a deleted task stays deleted on both routes', { timeout: 30_000 }, async t => {
   const f = await fixture(t);
   await archivedTask(f, 'restore-deleted', { status: 'deleted' });
@@ -805,6 +827,17 @@ test('deleted custom provider: Node Host recovers explicit user switch on cold P
     error => error.code === 'MODEL_CONTEXT_USAGE_UNKNOWN',
   );
   assert.equal((await f.row(blockedId)).providerId, storedId);
+});
+
+test('model change: a control caller lands the pending pick at once, but not after its authority ended', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  await f.task('control-pick');
+  f.runtime('control-pick', { usage: { contextTokens: 0, contextWindow: 200_000 } });
+  await f.update('control-pick', { model: 'small' });
+  await assert.rejects(f.selection.applyPendingAgentSwitchForControl('control-pick', () => { throw new Error('revoked'); }), /revoked/);
+  assert.deepEqual([(await f.row('control-pick')).model, f.selection.projectIntent('control-pick')?.model], ['big', 'small']);
+  await f.selection.applyPendingAgentSwitchForControl('control-pick', () => {});
+  assert.deepEqual([(await f.row('control-pick')).model, f.selection.projectIntent('control-pick')], ['small', null]);
 });
 
 test('effort: with no pick pending, the change applies to the task\'s runtime and row at once', { timeout: 30_000 }, async t => {

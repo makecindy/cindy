@@ -38,6 +38,7 @@ import { createHostBuiltinRemoteHosting } from '../agent/remote-agent-builtin-ho
 import { createEventHub } from '../events.mjs';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostServerApi } from '../server-api.ts';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 import {
   DELEGATION_PARITY_ENDPOINT,
   attachDelegationHoldSync,
@@ -51,6 +52,7 @@ import {
   makeDelegationProviderView,
   pollUntil,
   readRecordedTurns,
+  runCleanupSteps,
   waitUntil,
 } from '../test-support/provider-share-owner-delegation.fixture.js';
 import { createShareConfirmations, serveShareEntry } from '../test-support/provider-share-window.js';
@@ -125,10 +127,10 @@ async function createIntegratedOwnerNode(t: TestContext, opts: OwnerNodeOptions)
   const db = new Database(':memory:');
   const dbClient = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
   setCurrentDbClient(dbClient, owner);
-  t.after(() => {
-    clearCurrentDbClient(dbClient);
-    db.close();
-  });
+  t.after(() => runCleanupSteps([
+    () => clearCurrentDbClient(dbClient),
+    () => db.close(),
+  ]));
 
   const state = {
     current: true,
@@ -292,6 +294,7 @@ async function createIntegratedOwnerNode(t: TestContext, opts: OwnerNodeOptions)
     owner: () => owner,
     pushes: { providerChanged() {}, catalogChanged() {} },
   });
+  t.after(() => localDomain.close());
 
   const builtinHosting = createHostBuiltinRemoteHosting({
     getMaker: () => fakeMaker.maker as never,
@@ -535,6 +538,9 @@ async function createIntegratedOwnerNode(t: TestContext, opts: OwnerNodeOptions)
     },
     cleanup: { maxRetries: 2, retryDelayMs: 15 },
   });
+  t.after(async () => {
+    await domain.close();
+  });
 
   remoteAgentHost = createRemoteAgentHost({
     checkHostedReserve: builtinHosting.checkHostedReserve,
@@ -547,6 +553,10 @@ async function createIntegratedOwnerNode(t: TestContext, opts: OwnerNodeOptions)
     log: { info: () => {}, warn: (m: string, meta?: unknown) => { state.warnings.push(`host:${m}:${JSON.stringify(meta)}`); }, debug: () => {} },
   });
   domain.attachRunHost(remoteAgentHost);
+  t.after(() => runCleanupSteps([
+    () => domain.attachRunHost(null),
+    () => remoteAgentHost.dispose(),
+  ]));
 
   const dispatch = createDelegationDispatch({
     dispatchDelegationPorts: domain.inbound.dispatchDelegationPorts as unknown as Record<string, unknown>,
@@ -558,6 +568,10 @@ async function createIntegratedOwnerNode(t: TestContext, opts: OwnerNodeOptions)
     isCurrent: () => state.current,
     isRemoteControlEnabled: () => state.remoteControlEnabled,
   });
+  t.after(() => runCleanupSteps([
+    () => dispatch.setRemoteAgentHandler(null),
+    () => dispatch.setProviderShareAccess(null),
+  ]));
   const detachHoldSync = attachDelegationHoldSync({
     boundaries,
     isHeld: () => state.held,
@@ -565,10 +579,16 @@ async function createIntegratedOwnerNode(t: TestContext, opts: OwnerNodeOptions)
     syncOnHold: () => domain.syncGeneration(),
     syncOnUnhold: () => domain.syncAccess(),
   });
+  t.after(detachHoldSync);
   const ownerClient = relay.spawnClient(ownerDevice);
   const unbind = dispatch.wireInboundDispatch(ownerClient);
+  t.after(() => runCleanupSteps([
+    () => unbind(),
+    () => dispatch.dropAllControllers(ownerClient, 'shutdown', []),
+  ]));
 
   const confirmations = createShareConfirmations();
+  t.after(() => confirmations.close());
   const hub = createEventHub();
   const entry = createHostProviderShareEntry({
     service: () => domain.service,
@@ -578,6 +598,7 @@ async function createIntegratedOwnerNode(t: TestContext, opts: OwnerNodeOptions)
     sessionControl: { profile: profileDir, current: () => lease },
     captureDocument: confirmations.captureDocument,
   });
+  t.after(() => entry.close());
   const family = createProviderShareFamily(() => entry);
   const openWindow = await serveShareEntry(t, {
     confirmations,
@@ -587,20 +608,6 @@ async function createIntegratedOwnerNode(t: TestContext, opts: OwnerNodeOptions)
     entry: { entries: entry.entries, bindings: family.bind() },
   });
   const shareWindow = await openWindow();
-
-  t.after(async () => {
-    detachHoldSync();
-    entry.close();
-    confirmations.close();
-    unbind();
-    dispatch.dropAllControllers(ownerClient, 'shutdown', []);
-    dispatch.setRemoteAgentHandler(null);
-    dispatch.setProviderShareAccess(null);
-    domain.attachRunHost(null);
-    await domain.close().catch(() => undefined);
-    localDomain.close();
-    await remoteAgentHost.dispose();
-  });
 
   await waitUntil(() => ownerClient.getStatus() === 'online', `owner client ${ownerDevice} online`);
 
@@ -704,9 +711,13 @@ async function setupProfileEnv(t: TestContext) {
   configureUserDataDir(profileDir);
   configureAppDataDir(path.join(profileDir, 'app-data'));
   t.after(() => {
-    configureProviderShareApprovalWindows(null);
-    commitVolatileAppSession('signed-out', null, true);
     fs.rmSync(profileDir, { recursive: true, force: true });
+  });
+  t.after(() => {
+    commitVolatileAppSession('signed-out', null, true);
+  });
+  t.after(() => {
+    configureProviderShareApprovalWindows(null);
   });
   const ownedSharesByOwner = new Map<string, ProviderShareOwned[]>();
   t.mock.method(hostOutbound, 'outboundFetch', async (url: string, request: RequestInit, dispatch?: () => void) => {
@@ -722,7 +733,8 @@ async function setupProfileEnv(t: TestContext) {
   return { profileDir, relay, ownedSharesByOwner };
 }
 
-test('local domain + owner domain + real delegation factory: hold blocks rebuild and rejects paused B11 write before atomic write with zero disk writes', async t => {
+test('local domain + owner domain + real delegation factory: hold blocks rebuild and rejects paused B11 write before atomic write with zero disk writes', async context => {
+  const t = lifoCleanup(context);
   const env = await setupProfileEnv(t);
   const owner = `handover-hold-${randomUUID().slice(0, 8)}`;
   commitVolatileAppSession('cloud', owner, true);
@@ -802,7 +814,8 @@ test('local domain + owner domain + real delegation factory: hold blocks rebuild
   assert.equal(providerShareMemberNotes.read()[MEMBER_A], 'after-unhold');
 });
 
-test('local domain + owner domain + real delegation factory: handover blocks paused B11 write and late gen-1 cleanup/usage/delegation while gen-2 takes over cleanly', async t => {
+test('local domain + owner domain + real delegation factory: handover blocks paused B11 write and late gen-1 cleanup/usage/delegation while gen-2 takes over cleanly', async context => {
+  const t = lifoCleanup(context);
   const env = await setupProfileEnv(t);
   const owner = `handover-gen-${randomUUID().slice(0, 8)}`;
   commitVolatileAppSession('cloud', owner, true);
@@ -902,7 +915,8 @@ test('local domain + owner domain + real delegation factory: handover blocks pau
   assert.equal(node.writerInstances(), 1);
 });
 
-test('local domain + owner domain + real delegation factory: old owner authority loss and late cleanup cannot wipe new owner index/usage or resurrect delegation, and shutdown drains once', async t => {
+test('local domain + owner domain + real delegation factory: old owner authority loss and late cleanup cannot wipe new owner index/usage or resurrect delegation, and shutdown drains once', async context => {
+  const t = lifoCleanup(context);
   const env = await setupProfileEnv(t);
   const ownerA = `handover-owner-a-${randomUUID().slice(0, 8)}`;
   const ownerB = `handover-owner-b-${randomUUID().slice(0, 8)}`;

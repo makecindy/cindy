@@ -217,7 +217,8 @@ for (const release of ['after the import stops', 'while the import is still runn
     assert.ok(installation);
     if (invited) assert.equal(installation.botId, invited.botId);
     if (release === 'after the import stops') {
-      await until(async () => !fs.readdirSync(host.profileDir, { recursive: true }).some(name => String(name).endsWith('.tmp')), 'the interrupted write to be cleaned up');
+      await until(async () => !fs.readdirSync(host.profileDir, { recursive: true, withFileTypes: true })
+        .some(entry => entry.isFile() && entry.name.endsWith('.tmp')), 'the interrupted write to be cleaned up');
       const held = tree(host.profileDir);
       assert.equal((await host.status(installation.requestId))?.status, 'running');
       await assert.rejects(host.invite());

@@ -61,8 +61,9 @@ test('report companion playback when AudioKit renders PCM, and retire its progre
     } }],
   });
   const { callAudio } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
-  const events = [];
+  const events = [], captured = [];
   const call = await callAudio({
+    onChunk: chunk => captured.push(chunk),
     sampleRate: 16000, playbackSampleRate: 24000, canStart: () => true,
     onPlaybackLevel: event => events.push({ type: 'playing', ...event }),
     onPlaybackFinished: event => events.push({ type: 'finished', ...event }),
@@ -74,6 +75,20 @@ test('report companion playback when AudioKit renders PCM, and retire its progre
   const render = () => callbacks.get('writeData')(output.buffer);
 
   render();
+  await call.playCue('connected');
+  render();
+  assert.ok(output.some(v => v !== 0));
+  const speak = () => callbacks.get('readData')(samples.buffer);
+  speak();
+  await call.setCaptureMuted(true);
+  speak();
+  await call.setCaptureMuted(false);
+  for (let i = 0; i < 6; i++) render();
+  speak();
+  assert.deepEqual(captured.map(({ trace }) => [trace.chunkIndex, trace.durationMs]), [[0, 15], [1, 15]]);
+  assert.deepEqual(new Int16Array(captured[0].pcm16), samples);
+  assert.ok(output.every(v => v === 0));
+  assert.deepEqual(events, []);
   await call.enqueuePlayback('reply', encoded, 24000, true);
   assert.deepEqual(events, []);
   render();
@@ -214,6 +229,12 @@ test('register, rotate and unbind one device and import only granted share URIs'
     await restarted.native.disablePush('owner','access');
     assert.deepEqual(calls.slice(-2), [tasks,chat].map(url=>({url,method:'DELETE',body:{token:'one'}})));
     assert.equal(await restarted.native.restorePush('owner'), 'disabled');
+    ws.settings = { relays: { route: { name: 'Studio' } } };
+    assert.equal(await ws.native.enablePush(ws,'owner',true),'push_chat_only');
+    assert.deepEqual(calls.slice(-2).map(c => [c.url, c.method]), [[tasks, 'DELETE'], [chat, 'PUT']]);
+    ws.settings.relays.route = undefined;
+    launch({ uri: 'cindycn://relay/join?test' }, ability);
+    assert.deepEqual(events.pop(), { relayInvitation: 'cindycn://relay/join?test' });
     failures.add(chat);
     assert.equal(await ws.native.enablePush(ws,'owner',true),'push_task_only');
     failures.clear();
@@ -858,7 +879,11 @@ test('settings appearance, classical script, voice and diagnostics restore saved
   assert.equal(applied.at(-1), 'lzh-CN');
   const original = new Map(traditionalStrings.string.map(row => [row.name, row.value]));
   const simplified = simplifiedStrings.string;
-  assert.equal(simplified.find(row => row.name === 'settings').value, '规制');
+  const overrides = new Map(simplified.map(row => [row.name, row.value]));
+  assert.equal(overrides.get('settings'), '规制');
+  assert.equal(overrides.get('feedback_resume_neutral'), '复连');
+  assert.equal(overrides.get('feedback_resume_succeeded'), '已复连');
+  assert.equal(overrides.get('feedback_resume_failed'), '复连未成');
   for (const row of simplified) {
     assert.ok(original.has(row.name), row.name);
     assert.deepEqual(row.value.match(/%[0-9$]*[dsf]/g), original.get(row.name).match(/%[0-9$]*[dsf]/g), row.name);

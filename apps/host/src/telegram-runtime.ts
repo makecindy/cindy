@@ -622,6 +622,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
           },
         };
       },
+      feishuNotifications: (check: () => void) => feishu?.notifications(() => { personalCurrent(); check(); }) ?? null,
       captureOfficialConnection: officialProjection.connection,
       bindingWrites,
       hasFeishuConnection: () => ports.isCurrent() && (feishu?.isConnected() === true || official?.hasFeishuConnection() === true),
