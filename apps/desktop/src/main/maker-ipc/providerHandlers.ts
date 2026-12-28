@@ -43,6 +43,7 @@ import { canWriteReasoningOverride, isReasoningOverride, type ReasoningOverride 
 import type { LocalCliDetection } from '../../shared/localCliDetect.js';
 import {
   MODEL_DISCOVERY_CONTEXT_CHANGED,
+  isCompleteModelListing,
   type CustomProviderUpdateOptions,
   type CustomProviderUpdateResult,
 } from '../../shared/customProviderUpdate.js';
@@ -1903,6 +1904,7 @@ export function registerProviderHandlers(
       const batch = parsed.refreshBatch ? JSON.stringify([owner, id, revision, parsed.refreshBatch]) : undefined;
       parsed.probeGlmFlash = () => current() ? probeGlmFlash(headers, current, batch) : Promise.resolve('unknown');
     }
+    if (id) providerMutations.invalidateListing(id, parsed.agent);
     let result = await deps.fetchModels(parsed);
     if (!current()) return { ok: false, code: 'UNKNOWN', detail: MODEL_DISCOVERY_CONTEXT_CHANGED };
     const knownGateway = id && (deps.getModelCatalog().providers ?? []).some(provider =>
@@ -1924,7 +1926,9 @@ export function registerProviderHandlers(
     }
     bindModelSourceSnapshot(result.models, id ?? undefined, current);
     return id && result.ok
-      ? { ...result, listingReceipt: issueListingReceipt(id, parsed.agent, revision, configGeneration) }
+      ? { ...result, listingReceipt: issueListingReceipt(id, parsed.agent, revision, configGeneration, {
+        complete: isCompleteModelListing(result), ids: new Set(result.models?.map(model => model.id)),
+      }) }
       : result;
   };
   registry.handle(MAKER_INVOKE.PROVIDER_MODELS_FETCH, fetchModelsFromInput);
