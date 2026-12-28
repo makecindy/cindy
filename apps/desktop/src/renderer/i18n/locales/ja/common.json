@@ -16115,6 +16115,8 @@
         "readersFailed": "既読リストを読み込めません",
         "readersHeading": "既読",
         "readersOfTotal": "既読 {{read}}/{{total}}",
+        "readersUnreadHeading": "未読",
+        "readersRelevantNote": "メンション・参加者・管理者のみ表示",
         "readerUnknown": "不明なメンバー",
         "invite": "グループに招待",
         "groupCreated": "グループチャットを作成しました",
@@ -23352,6 +23354,7 @@
         "menuSave": "保存",
         "menuInsertTable": "表を挿入",
         "externalChangeBlocked": "ファイルが外部で変更されました。自動保存を停止しました。手動保存で上書きできます。",
+        "accessAcl": "ファイルのアクセス権を保持できません。下書きをコピーし、アクセス権と ACL ツールを確認してから再試行してください。",
         "targetChanged": "ファイルの参照先が変わりました。下書きはエディターに残っています。下書きをコピーしてから、ファイルを開き直してください。",
         "notUtf8": "ファイルが UTF-8 ではないため、内容の破損を防ぐために保存しませんでした。追加した内容だけをコピーし、元の文字コードに対応したエディターで編集してください",
         "tableMenu": {
