@@ -308,7 +308,7 @@ export function createInputQueue(deps) {
         attachmentLog.warn('attachment settlement deferred', { sessionId: id, error: errorText(error) });
       }); });
     }
-    async function prepareAttachments(id, item, admission, sshEdit, assertWrite = undefined) {
+    async function prepareAttachments(id, item, admission, sshEdit, assertWrite = undefined, keepRemoteRefs = undefined) {
       const check = () => {
         assertWrite?.();
         assertCurrent();
@@ -321,7 +321,7 @@ export function createInputQueue(deps) {
       check();
       assertSshQueuedInput(sshEdit ? updateQueuedMessageContent(sshEdit.old, item) : item, sshEdit?.remoteHostId);
       const signal = attachmentSignal(id);
-      const materialized = attachments ? await attachments.materialize(id, item, check, signal) : { item };
+      const materialized = attachments ? await attachments.materialize(id, item, check, signal, keepRemoteRefs) : { item };
       try { check(); }
       catch (error) { await materialized.cleanupBeforeAcceptance?.(); throw error; }
       let remoteCleanupAllowed = false;
@@ -2659,6 +2659,7 @@ export function createInputQueue(deps) {
             admission,
             remoteHostId ? { old, remoteHostId } : undefined,
             request ? assertEditAdmitted : checkWriter,
+            attachments?.collectRefs(old),
           );
           let accepted = false;
           let pausedBeforeWrite;

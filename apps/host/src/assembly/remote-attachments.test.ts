@@ -1393,3 +1393,72 @@ test('reconciles pending updateContent attachments against reloaded db snapshot 
   assert.ok(sentFile);
   assert.deepEqual(readFileSync(sentFile.path), committedBytes);
 });
+
+async function restoredRelayImage(t: TestContext) {
+  const h = await createRemoteAttachmentHarness(t);
+  const id = 's-restored';
+  const clientId = 'c-restored';
+  const key = 'cindy/device-link/owner-a/original.png';
+  const ref = h.relay.put(key, SAMPLE_PNG, 'image/png', 'original.png');
+  const message = (text: string) => ({
+    clientId,
+    text,
+    workingDir: h.root,
+    model: 'test-model',
+    permissionMode: 'ask',
+    chatMessage: { clientId, role: 'user', content: text, createdAt: new Date(0).toISOString() },
+    files: [{ id: 'image', path: ref, url: ref, name: 'original.png', category: 'image', ext: '.png', size: SAMPLE_PNG.length, mimeType: 'image/png' }],
+    persistedContent: JSON.stringify({ text, images: [{ url: ref, mimeType: 'image/png', originalName: 'original.png' }], files: [] }),
+    createOpts: { agentKind: 'claude-code', model: 'test-model', workingDir: h.root },
+  });
+  h.queueSnapshots.set(id, { items: [message('Look')], queuePausedByUser: true });
+  await h.queue.ensureQueueRestored(id);
+  const pending = () => h.queue.projection(id).pendingQueue;
+  assert.equal(pending()[0]?.files?.[0]?.url, ref);
+  return {
+    ...h, id, clientId, key, ref, pending,
+    edit: () => h.queue.updateContent(id, clientId, message('Look closer')),
+    async deliver() {
+      await h.queue.resume(id);
+      await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+      const image = h.maker.getSession(id).sent[0].find((block: any) => block.type === 'image');
+      return readFileSync(image.path);
+    },
+  };
+}
+
+test('an incomplete download while editing a queued message keeps the image that message still needs', async t => {
+  const h = await restoredRelayImage(t);
+  h.relay.overrides.set(h.key, { objectStatus: 200, objectBody: SAMPLE_PNG.subarray(0, 20) });
+  await assert.rejects(h.edit(), (error: any) => error?.code === 'DEVICE_LINK_MEDIA_TRANSFER_FAILED');
+  await flushEventLoop();
+  assert.equal(h.pending()[0]?.text, 'Look');
+  assert.deepEqual(h.relay.deleted, []);
+  h.relay.overrides.delete(h.key);
+  assert.deepEqual(await h.deliver(), SAMPLE_PNG);
+});
+
+test('an edit refused after its download keeps the image the queued message still needs', async t => {
+  const h = await restoredRelayImage(t);
+  const holder = {
+    document: 'document', desktopInstance: 'desktop', desktopGeneration: 1, ownerGeneration: 1,
+    pid: process.pid, startedAt: 1, acquisition: 'acquisition', revision: 1,
+  };
+  const handle = await h.queue.acquirePendingEdit(h.id, h.clientId, holder);
+  await h.edit();
+  await flushEventLoop();
+  assert.deepEqual(h.relay.downloaded, [h.key]);
+  assert.equal(h.pending()[0]?.text, 'Look');
+  assert.deepEqual(h.relay.deleted, []);
+  await h.queue.confirmPendingEdit(h.id, h.clientId, handle, undefined);
+  assert.deepEqual(await h.deliver(), SAMPLE_PNG);
+});
+
+test('an applied edit removes the original image once the queued message has its own copy', async t => {
+  const h = await restoredRelayImage(t);
+  await h.edit();
+  assert.equal(h.pending()[0]?.text, 'Look closer');
+  assert.notEqual(h.pending()[0]?.files?.[0]?.url, h.ref);
+  await waitFor(() => h.relay.deleted.includes(h.key));
+  assert.deepEqual(await h.deliver(), SAMPLE_PNG);
+});
