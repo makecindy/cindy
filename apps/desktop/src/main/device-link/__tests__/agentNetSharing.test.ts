@@ -2651,6 +2651,116 @@ it('migrates loopback provider-share list cache without route conflicts when pub
     expect(cipher).not.toContain('127.0.0.1');
   }
 });
+it('marks ephemeral loopback host tasks unavailable when the local relay transiently fails alongside an empty legacy list', async () => {
+  const old = state.api;
+  state.api = new AgentNetClient('http://127.0.0.1:3348', old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
+  state.relay = { relayId: old.certificate.networkId.slice('private:'.length) };
+  state.config = { active: { origin: 'host' }, host: { enabled: true, listenAll: false, port: 3348, externalUrl: null } };
+  state.allowLegacy = true;
+
+  const ownerSubject = agentNetSharingSubject('account-owner-a', 'global', 'global');
+  let localMode: 'ok' | 'outage' | 'incomplete' = 'ok';
+  state.card.mockImplementation(async (path: string) => {
+    if (path === '/api/device-link/shared-tasks') return { sharedTasks: [] };
+    return unitIdentityCard();
+  });
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname.endsWith('/sharing-origins')) return Response.json({ origins: [] });
+    if (parsed.hostname === '127.0.0.1' && parsed.pathname.endsWith('/shared-tasks') && (!init?.method || init.method === 'GET')) {
+      if (localMode === 'outage') return Response.json({ error: { code: 'UNAVAILABLE' } }, { status: 503 });
+      if (localMode === 'incomplete') return Response.json({ sharedTasks: [], authorityIncomplete: true });
+      return Response.json({
+        sharedTasks: [{
+          sharedTaskId: 'local-transient-task', sessionId: 'sess-transient-1', title: 'Local Transient Task', hostDeviceId: 'self-device',
+          ownerAccountId: ownerSubject, role: 'host', status: 'active', revision: 1,
+          createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+        }],
+      });
+    }
+    throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url}`);
+  });
+
+  forgetSharedTaskList();
+  const initial = await sharedTaskApi.list();
+  expect(initial.map(row => row.sharedTaskId)).toEqual(['local-transient-task']);
+  expect(agentNetSharingRoute('shared-task', 'local-transient-task')?.server).toBe('http://127.0.0.1:3348');
+
+  localMode = 'outage';
+  forgetSharedTaskList();
+  const duringOutage = await sharedTaskApi.list();
+  expect(duringOutage.authorityIncomplete).toBe(true);
+  expect(duringOutage.unavailableSharedTaskIds).toContain('local-transient-task');
+
+  localMode = 'incomplete';
+  forgetSharedTaskList();
+  const duringIncomplete = await sharedTaskApi.list();
+  expect(duringIncomplete.authorityIncomplete).toBe(true);
+  expect(duringIncomplete.unavailableSharedTaskIds).toContain('local-transient-task');
+  expect(agentNetSharingRoute('shared-task', 'local-transient-task')?.server).toBe('http://127.0.0.1:3348');
+
+  for (const cipher of state.files.values()) {
+    expect(cipher).not.toContain('127.0.0.1');
+    expect(cipher).not.toContain('localhost');
+    expect(cipher).not.toContain('local-transient-task');
+  }
+});
+it.each([true, false])('clears nonpersistent loopback list caches when switching away so healthy shares keep complete authority (stopFirst: %s)', async (stopFirst) => {
+  const localIdentity = state.api.identity;
+  const localNet = createPrivateNetwork('Loopback relay', localIdentity).bootstrap;
+  const loopbackClient = new AgentNetClient('http://127.0.0.1:3348', localIdentity, localNet.ownerCertificate, localNet.rootPublicKey, undefined, { fetch: state.http });
+  const targetNet = createPrivateNetwork('Target relay', localIdentity).bootstrap;
+  const targetClient = new AgentNetClient('https://target.example.test', localIdentity, targetNet.ownerCertificate, targetNet.rootPublicKey, undefined, { fetch: state.http });
+
+  state.api = loopbackClient;
+  state.relay = { relayId: localNet.networkId.slice('private:'.length) };
+  state.config = { active: { origin: 'host' }, host: { enabled: true, listenAll: false, port: 3348, externalUrl: null } };
+  state.allowLegacy = true;
+
+  const loopbackOwnedRow = {
+    shareId: 'loopback-only-share', providerId: 'claude', providerLabel: 'Loopback Claude', hostDeviceId: 'self-device',
+    createdAt: '2026-12-01T00:00:00.000Z', requests: [], links: [], members: [],
+  };
+  const legacyOwnedRow = {
+    shareId: 'official-legacy-share', providerId: 'openai', providerLabel: 'Legacy OpenAI', hostDeviceId: 'self-device',
+    createdAt: '2026-12-01T00:00:00.000Z', requests: [], links: [], members: [],
+  };
+  const targetOwnedRow = {
+    shareId: 'target-agent-net-share', providerId: 'claude', providerLabel: 'Target Claude', hostDeviceId: 'self-device',
+    createdAt: '2026-12-01T00:00:00.000Z', requests: [], links: [], members: [],
+  };
+
+  state.card.mockImplementation(async (path: string) => {
+    if (path === '/api/device-link/provider-shares') return { shares: [legacyOwnedRow] };
+    return unitIdentityCard();
+  });
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname.endsWith('/sharing-origins')) return Response.json({ origins: [] });
+    if (parsed.hostname === '127.0.0.1' && parsed.pathname.endsWith('/provider-shares') && (!init?.method || init.method === 'GET')) {
+      return Response.json({ shares: [loopbackOwnedRow] });
+    }
+    if (parsed.hostname === 'target.example.test' && parsed.pathname.endsWith('/provider-shares') && (!init?.method || init.method === 'GET')) {
+      return Response.json({ shares: [targetOwnedRow] });
+    }
+    throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url}`);
+  });
+
+  const onLoopback = await providerShareApi.listOwned();
+  expect(onLoopback.map(row => row.shareId)).toEqual(expect.arrayContaining(['loopback-only-share', 'official-legacy-share']));
+  expect(onLoopback.authorityIncomplete).toBeUndefined();
+
+  if (stopFirst) stopAgentNetSharing();
+  state.relay = stopFirst ? null : { relayId: targetNet.networkId.slice('private:'.length) };
+  state.config = { active: stopFirst ? null : { origin: 'join' }, host: { enabled: false, listenAll: false, port: 3348, externalUrl: null } };
+  state.api = targetClient;
+  state.selection = stopFirst ? 'official' : 'other-relay';
+
+  const afterSwitch = await providerShareApi.listOwned();
+  expect(afterSwitch.map(row => row.shareId)).toEqual(expect.arrayContaining(['target-agent-net-share', 'official-legacy-share']));
+  expect(afterSwitch.map(row => row.shareId)).not.toContain('loopback-only-share');
+  expect(afterSwitch.authorityIncomplete).toBeUndefined();
+});
 it('avoids duplicate origin conflicts when a previously published local relay clears its external address', async () => {
   const old = state.api;
   state.api = new AgentNetClient('http://127.0.0.1:3348', old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
