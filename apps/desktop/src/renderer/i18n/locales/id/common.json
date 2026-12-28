@@ -904,7 +904,7 @@
       "detailNote": "Agent berjalan di komputer {{name}} atau komputer lain yang {{name}} atur, memakai login dan kuota orang itu. Isi obrolan dan berkas yang dibaca Agent melewati komputer {{name}}, lalu disimpan di komputer yang benar-benar menjalankan tugas itu. Untuk memakainya, pilih model itu di daftar model ketika membuat tugas baru.",
       "credentialConsent": {
         "label": "Percayai {{name}}",
-        "description": "Saat aktif, tugas yang memakai berbagi ini tidak lagi menampilkan konfirmasi sebelum membaca kunci atau informasi sensitif lain, sama seperti penyedia milikmu sendiri. Hanya berlaku di komputer ini.",
+        "description": "Saat aktif, tugas yang memakai berbagi ini tidak lagi menampilkan konfirmasi sebelum membaca kunci atau informasi sensitif lain, dan proyek biasa dapat memakai memori proyek lokal (tanpa memori pribadi atau lintas proyek). Hanya berlaku di komputer ini.",
         "ariaLabel": "Percayai {{name}} ({{provider}})",
         "writeFailed": "Gagal menyimpan pengaturan kepercayaan"
       },
@@ -11404,6 +11404,7 @@
         "heroUsage": "Total pemakaian",
         "heroWeeklyUsage": "Panggilan 7 hari terakhir",
         "heroWeeklyUsageExplanation": "Panggilan fungsi plugin yang dicatat Cindy pada semua versi dalam 7 hari terakhir, termasuk panggilan otomatis dan yang gagal.",
+        "pendingUpdate": "Versi {{value}} telah diunduh. Agar tidak mengganggu pekerjaan, plugin akan diperbarui otomatis setelah selesai digunakan.",
         "heroInstalledVersion": "Versi terpasang",
         "heroListedVersion": "Versi terbit",
         "heroLatestUpdate": "Terakhir diperbarui",
@@ -11744,6 +11745,8 @@
         "managingDeviceCaption": "Mengelola dari jarak jauh",
         "managingCloudCaption": "Mengelola Cindy cloud",
         "managingDescription": "Perubahan disimpan di komputer ini.",
+        "accountReconnect": "Akun mungkin perlu dihubungkan ulang di {{device}}",
+        "accountReconnectInSource": "Akun mungkin perlu dihubungkan ulang di {{device}}, melalui Plugin yang menyediakannya",
         "viewingTarget": "Plugin terpasang di “{{device}}”",
         "unsupported": "Versi Cindy di {{device}} belum mendukung pengelolaan dari jarak jauh. Di sini kamu bisa melihat Plugin yang terpasang di sana. Untuk memasang, memperbarui, menghapus, mengaktifkan, menonaktifkan, atau mengonfigurasi Plugin serta mengelola pengaturan proyek, perbarui Cindy di komputer tersebut.",
         "refresh": "Muat ulang Plugin",
@@ -16168,6 +16171,8 @@
         "readersFailed": "Gagal memuat daftar pembaca",
         "readersHeading": "Dibaca",
         "readersOfTotal": "Dibaca {{read}}/{{total}}",
+        "readersUnreadHeading": "Belum dibaca",
+        "readersRelevantNote": "Menampilkan sebutan, peserta, dan admin",
         "readerUnknown": "Anggota tidak dikenal",
         "invite": "Undang ke obrolan grup",
         "groupCreated": "Obrolan grup dibuat",
@@ -19690,7 +19695,7 @@
       "sessionApprovalHint": "Melewati konfirmasi kredensial berikutnya di tugas ini. Mengganti mode izin, mode Rencana, atau keluar dari Cindy akan meminta konfirmasi lagi.",
       "trustHint": "Percayai {{name}} agar tidak ditanya setiap kali",
       "trustHintWithProvider": "Percayai {{name}} ({{provider}}) agar tidak ditanya setiap kali",
-      "trustScope": "Hanya berlaku untuk berbagi ini di komputer ini. Bisa dimatikan kapan saja di Pengaturan → Penyedia model.",
+      "trustScope": "Juga mengizinkan memori proyek lokal untuk proyek biasa (memori pribadi tetap terisolasi). Hanya berlaku untuk berbagi ini di komputer ini; bisa dimatikan kapan saja di Pengaturan → Penyedia model.",
       "trustAction": "Percayai & izinkan"
     },
     "mediaDownload": {
@@ -20178,6 +20183,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Pakai teks asli",
     "rateLimited": "Permintaan suara terlalu sering. Coba lagi nanti.",
+    "localModelUnavailable": "Model pengenalan di perangkat ini tidak tersedia. Unduh lagi di pengaturan suara, atau matikan “Selalu kenali di komputer ini”.",
     "status": {
       "listening": "Input suara",
       "submitting": "Menyelesaikan",
@@ -20858,6 +20864,54 @@
         "unknown": "Error tidak dikenal"
       },
       "dismissTitle": "Nanti saja"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "Gagal mengambil basis terbaru “{{target}}” karena gangguan jaringan; menggunakan salinan lokal.",
+        "auth": "Gagal mengambil basis terbaru “{{target}}” karena autentikasi Git gagal; menggunakan salinan lokal.",
+        "timeout": "Pengambilan basis terbaru “{{target}}” melebihi batas waktu; menggunakan salinan lokal.",
+        "notOnRemote": "Cabang basis “{{target}}” tidak lagi ada di remote; menggunakan salinan lokal.",
+        "localAhead": "Worktree ini dibuat dari cabang lokal yang lebih maju dari “{{target}}” agar commit yang belum di-push tetap terjaga.",
+        "noDefaultBranch": "Gagal menentukan cabang default remote; menggunakan cabang lokal.",
+        "unknown": "Gagal mengambil basis terbaru “{{target}}”; menggunakan salinan lokal."
+      },
+      "hints": {
+        "network": "Periksa koneksi jaringan, Proxy, atau VPN ke remote, lalu coba lagi.",
+        "auth": "Perbarui kredensial Git atau kunci SSH untuk repositori ini, lalu coba lagi.",
+        "timeout": "Remote tidak merespons tepat waktu. Coba lagi saat koneksi stabil.",
+        "notOnRemote": "Pastikan apakah cabang remote dihapus atau diganti namanya, atau pilih cabang basis lain.",
+        "localAhead": "Lanjutkan pekerjaan atau push commit lokal; coba lagi untuk fast-forward setelah remote selaras.",
+        "noDefaultBranch": "Periksa koneksi remote dan konfigurasi cabang default, lalu coba lagi.",
+        "unknown": "Periksa ringkasan kesalahan Git yang telah disanitasi, lalu coba lagi."
+      },
+      "fetchedNotFastForwardedTitle": "“{{target}}” berhasil diambil, namun worktree tidak di-fast-forward otomatis.",
+      "blocked": {
+        "dirty": "Ruang kerja memiliki perubahan yang belum di-commit atau berkas tidak terlacak sehingga dibiarkan apa adanya.",
+        "unmerged": "Ruang kerja memiliki konflik merge yang belum diselesaikan sehingga dibiarkan apa adanya.",
+        "gitOperationInProgress": "Operasi Git (merge, rebase, atau cherry-pick) sedang berlangsung sehingga dibiarkan apa adanya.",
+        "localCommits": "Cabang worktree ini sudah memiliki commit lokal sehingga tidak di-fast-forward otomatis.",
+        "diverged": "Cabang worktree ini telah menyimpang dari basis remote sehingga tidak di-fast-forward otomatis.",
+        "detachedHead": "Worktree berada dalam status detached HEAD sehingga tidak di-fast-forward otomatis.",
+        "branchChanged": "Worktree telah berpindah ke cabang lain sehingga tidak di-fast-forward otomatis.",
+        "pendingCheckout": "Worktree ini masih menunggu checkout; lakukan checkout terlebih dahulu.",
+        "backgroundCheckout": "Checkout latar belakang masih berlangsung; tunggu selesai lalu coba lagi.",
+        "busy": "Giliran tugas sedang berjalan di worktree ini; tunggu selesai lalu coba lagi.",
+        "noRemote": "Tidak ditemukan cabang basis remote untuk worktree ini.",
+        "notFastForward": "Cabang saat ini tidak dapat di-fast-forward ke basis remote.",
+        "noWorktree": "Tugas ini tidak lagi memiliki worktree terkelola yang aktif.",
+        "statusCheckFailed": "Tidak dapat memverifikasi status ruang kerja sehingga dibiarkan apa adanya."
+      },
+      "retryAction": "Coba lagi",
+      "retrying": "Mencoba lagi…",
+      "retryTitle": "Ambil ulang basis remote dan fast-forward jika worktree bersih dan tanpa commit lokal",
+      "retryDisabledBusy": "Tunggu giliran saat ini selesai sebelum mencoba lagi",
+      "retryInvokeFailed": "Gagal mencoba ulang pengambilan basis worktree.",
+      "updated": "Worktree di-fast-forward ke “{{target}}” terbaru.",
+      "updatedWithCount": "Worktree di-fast-forward ke “{{target}}” terbaru (+{{count}} commit).",
+      "upToDate": "Basis worktree “{{target}}” sudah paling baru.",
+      "showDetails": "Lihat error Git",
+      "hideDetails": "Sembunyikan error Git",
+      "dismissTitle": "Tutup pemberitahuan"
     },
     "media": {
       "clickToZoom": "Klik untuk memperbesar",
@@ -23462,6 +23516,7 @@
         "menuSave": "Simpan",
         "menuInsertTable": "Sisipkan tabel",
         "externalChangeBlocked": "Berkas diubah dari luar, simpan otomatis dijeda. Setelah dikonfirmasi, simpan manual untuk menimpa.",
+        "accessAcl": "Izin berkas tidak dapat dipertahankan. Salin draf, periksa izin berkas dan alat ACL, lalu coba lagi.",
         "targetChanged": "Lokasi berkas sudah berubah; draf saat ini tetap tersimpan di editor. Salin draf dulu, lalu buka ulang berkasnya",
         "notUtf8": "Berkas ini tidak berenkode UTF-8, jadi tidak disimpan agar isinya tidak rusak. Salin hanya teks yang Anda tambahkan, lalu edit berkas dengan editor yang mendukung enkodenya",
         "tableMenu": {
@@ -26061,6 +26116,11 @@
     "noEvents": "Belum ada peristiwa. Buat tugas dan kirim pesan untuk melihat alirannya."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "Tidak ada permintaan darimu yang mencakup langkah ini.",
+      "guestNoRequest": "Orang lain memulai ini, dan pesannya tidak menyebutkan apa yang harus dilakukan.",
+      "guestMemory": "Orang lain ingin membaca atau mengubah memori tersimpanmu."
+    },
     "toasts": {
       "googleConnected": "Google tersambung",
       "codexConnected": "Akun ChatGPT tersambung",

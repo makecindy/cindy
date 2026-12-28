@@ -2,9 +2,10 @@ import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction'
 import {
   adaptImBotToExecutionSubject,
   type ImBotAdapterChannel,
+  type ImBotAdapterInput,
 } from '@cindy/maker-shared/execution-policy';
 import { AcpActionRequiredError, AgentStartupStoppedError, AgentStartupCleanupPendingError } from '@cindy/maker-core';
-import { shouldHardDenyChannelDestructive } from '../../policy/executionPolicyBridgeCore.js';
+import { evaluateImBotTurn, shouldHardDenyChannelDestructive } from '../../policy/executionPolicyBridgeCore.js';
 import { readTopicBindingCreatedAt } from '../feishu/topicBinding.js';
 import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
 
@@ -133,7 +134,7 @@ import {
 import { peekGoalInactiveNote } from '../../goal-host/inactiveNote';
 import { isSilencedTurnEvent } from '../../maker-ipc/turnNotificationState';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
-import { guestImQuestionOrigin, telegramQuestionOrigin } from '../../maker-ipc/telegramQuestionReply.js';
+import { guestImQuestionOrigin, ownerDirectImOrigin, telegramQuestionOrigin } from '../../maker-ipc/telegramQuestionReply.js';
 import { ChannelReplyUnavailableError, isRelayedChannelTurnSource, type ChannelReplyRequest, type ChannelTurnSource } from '../../maker-ipc/channelTurnSignal';
 import { listMessagesForAgentHandoff } from '../../localDb/agentHandoffHistory.js';
 import {
@@ -253,6 +254,7 @@ import {
 import { adoptStagedInboundFiles } from './inboundFileStaging';
 import { enqueueAskCardPatch } from './askCardPatchQueue';
 import { isAlwaysAllowPermissionDecision, needsAskMultiCard } from './interactionCardModel';
+import { getAgentIslandService } from '../../agent-island/current.js';
 
 function askMultiExtras(req: InteractionRequest) {
   if (req.kind !== 'ask_user_question' || !needsAskMultiCard(req)) return undefined;
@@ -2021,6 +2023,16 @@ export function createTurnRunner(
     };
   }
 
+  function imBotPolicyInput(item: QueuedSend, isOwner: boolean): ImBotAdapterInput {
+    return {
+      channel: channel as ImBotAdapterChannel,
+      isOwner,
+      chatKind: item.channelToolScope?.chatKind ?? 'group',
+      companion: adapter.isCompanionBot?.() === true,
+      guestCapped: item.guestCapped === true,
+    };
+  }
+
   function companionGroupPermission(
     userId: string,
     item: QueuedSend,
@@ -2033,8 +2045,10 @@ export function createTurnRunner(
     const companionSettingsBotId = imCompanionChatSettingsBotId(groupChannel, botId);
     const groupMode = () => {
       const configured = readImChatSettings(groupChannel, companionSettingsBotId, chatId)?.permissionMode;
-      if (configured === 'ask' || configured === 'auto') return configured;
-      return item.guestCapped ? 'auto' : undefined;
+      return evaluateImBotTurn({
+        ...imBotPolicyInput(item, resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)),
+        configuredPermissionMode: configured === 'ask' || configured === 'auto' ? configured : undefined,
+      }).permissionModeCap;
     };
     const mode = groupMode();
     return {
@@ -2054,15 +2068,14 @@ export function createTurnRunner(
   async function resolveEffectiveTurnPolicy(
     item: QueuedSend,
   ): Promise<TurnPermissionPolicy | undefined> {
-    if (!item.turnPermissionPolicy || !adapter.turnPolicyOptionalForMode || item.guestCapped === true) {
+    const keepsPolicyIn = (taskPermissionMode: string) =>
+      evaluateImBotTurn({ ...imBotPolicyInput(item, false), taskPermissionMode }).attachTurnPolicy;
+    if (!item.turnPermissionPolicy || keepsPolicyIn('bypassPermissions')) {
       return item.turnPermissionPolicy;
     }
     try {
       const row = await repo.peekSessionById(item.rowId);
-      if (
-        row &&
-        adapter.turnPolicyOptionalForMode(row.permissionMode, item.turnPermissionPolicy)
-      ) {
+      if (row && !keepsPolicyIn(row.permissionMode)) {
         log.info(
           `turn policy skipped by channel (mode=${row.permissionMode}) session=${item.rowId.slice(-8)}`,
         );
@@ -2494,13 +2507,7 @@ export function createTurnRunner(
           const liveRequesterIsOwner = resolveLiveTurnRequesterIsOwner(item);
           const shouldHardDenyDestructive = () =>
             shouldHardDenyChannelDestructive(
-              adaptImBotToExecutionSubject({
-                channel: channel as ImBotAdapterChannel,
-                isOwner: resolveLiveTurnRequesterIsOwner(item),
-                chatKind: item.channelToolScope?.chatKind ?? 'group',
-                companion: Boolean(item.companionGroup),
-                guestCapped: item.guestCapped === true,
-              }),
+              adaptImBotToExecutionSubject(imBotPolicyInput(item, resolveLiveTurnRequesterIsOwner(item))),
             );
           const interactionStateChange =
             item.onInteractionStateChange ?? effectiveTurnPolicy?.onInteractionStateChange;
@@ -2602,6 +2609,9 @@ export function createTurnRunner(
       if (sendResult.accepted) {
         flushPreWireSourceSwitchNotice(state, item);
         autoReviewSend.markSeededIfAccepted?.();
+        if ((item.channelToolScope?.chatKind ?? 'group') === 'direct' && resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) {
+          try { getAgentIslandService()?.noteAcceptedUserInput(rowId); } catch (err) { log.warn(`restored question reminder update failed: ${err instanceof Error ? err.message : String(err)}`); }
+        }
       }
       if (pendingHandoff && sendResult.accepted) {
         agentHandoffPending.consume(rowId);
@@ -3081,15 +3091,16 @@ export function createTurnRunner(
       item.channelToolScope,
     );
     if (channel === 'telegram' && ownsChannelOutput(state) && !notificationReply) {
-      return telegramOriginForTurn(state, userId, scopeKey, turnRequesterIsOwner, policy) as { kind: 'user'; surface: 'im' };
+      return telegramOriginForTurn(state, userId, scopeKey, turnRequesterIsOwner, policy, (item.channelToolScope?.chatKind ?? 'group') !== 'direct') as { kind: 'user'; surface: 'im' };
     }
     if (!turnRequesterIsOwner) {
       return guestImQuestionOrigin(policy ? { session: state.makerSession, policy } : undefined) as { kind: 'user'; surface: 'im' };
     }
-    return { kind: 'user', surface: 'im' };
+    const origin = { kind: 'user', surface: 'im' } as const;
+    return (item.channelToolScope?.chatKind ?? 'group') === 'direct' ? ownerDirectImOrigin(origin) : origin;
   }
 
-  function telegramOriginForTurn(state: SessionState, userId: string, scopeKey: string | undefined, requesterIsOwner: boolean, policy?: TurnPermissionPolicy) {
+  function telegramOriginForTurn(state: SessionState, userId: string, scopeKey: string | undefined, requesterIsOwner: boolean, policy?: TurnPermissionPolicy, group = false) {
     const session = state.makerSession;
     const account = captureImAccountGeneration();
     const connected = im.getStatus?.();
@@ -3102,7 +3113,7 @@ export function createTurnRunner(
       state.replyRequesterIsOwner = requesterIsOwner;
       state.relayedTurn = true;
       updateReplyMediaScope(state);
-    }, policy ? { session, policy } : undefined, { guest: !requesterIsOwner });
+    }, policy ? { session, policy } : undefined, { guest: !requesterIsOwner, group });
   }
 
   function ownsChannelOutput(state: SessionState): boolean {
@@ -5686,13 +5697,7 @@ export function createTurnRunner(
           const retryLiveRequesterIsOwner = resolveLiveTurnRequesterIsOwner(item);
           const shouldRetryHardDenyDestructive = () =>
             shouldHardDenyChannelDestructive(
-              adaptImBotToExecutionSubject({
-                channel: channel as ImBotAdapterChannel,
-                isOwner: resolveLiveTurnRequesterIsOwner(item),
-                chatKind: item.channelToolScope?.chatKind ?? 'group',
-                companion: Boolean(item.companionGroup),
-                guestCapped: item.guestCapped === true,
-              }),
+              adaptImBotToExecutionSubject(imBotPolicyInput(item, resolveLiveTurnRequesterIsOwner(item))),
             );
           const retryInteractionStateChange =
             item.onInteractionStateChange ?? effectiveTurnPolicy?.onInteractionStateChange;

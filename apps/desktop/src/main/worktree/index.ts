@@ -35,12 +35,16 @@ import { getUserDataDir } from '../userDataPath';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 
-import { ipcMain as ipcMainType, type IpcMain, shell } from 'electron';
+import { BrowserWindow, ipcMain as ipcMainType, type IpcMain, shell } from 'electron';
 import './WorktreeManagerPorts.desktop.js';
 configureWorktreeCleanupFs(originalFs.promises);
 configureWorktreeCleanupRuntimeGuard(withLegacyWorktreeRuntimeGuard);
 import * as WorktreeManager from './WorktreeManager';
 import * as worktreeStore from './worktreeStore';
+import {
+  readWorktreeBaseStatusFromMeta,
+  refreshWorktreeBaseForSession,
+} from './baseRefreshCore.js';
 import { getWorktreeRestoreStatus, restoreWorktreeForSession } from './restore';
 import { captureLocalSshDocument, generateDocumentWorktreeName } from '../remote-ssh/sshConnectedPathCore.js';
 import { createLogger } from '../logger';
@@ -68,11 +72,20 @@ export * as WorktreeManager from './WorktreeManager';
 export * as WorktreePool from './WorktreePool';
 export * as worktreeStore from './worktreeStore';
 export {
+  fetchRemoteBranchDetailed,
+  refreshSelectedDefaultSourceDetailed,
   resolveExplicitSourceRef,
   resolveFreshSourceBranch,
   type ExplicitSourceResolution,
+  type FetchRemoteBranchOutcome,
   type FreshSourceResolution,
 } from './freshBase';
+export {
+  getWorktreeBaseStatusForSession,
+  readWorktreeBaseStatusFromMeta,
+  refreshWorktreeBaseForSession,
+  type RefreshWorktreeBasePorts,
+} from './baseRefreshCore.js';
 export {
   recycleWorktreeForRemovedSession,
   reconcileWorktreesForDeletedSessions,
@@ -415,6 +428,99 @@ export function registerWorktreeIpc(
       throwIpcError('INVALID_PARAMS', 'Invalid repository path');
     }
     return WorktreeManager.listWorktreeSparseProfiles(baseRepo);
+  });
+
+  const isSameOrNestedWorktreePath = (worktreePath: string, candidatePath: string): boolean => {
+    const normalize = (raw: string): string => {
+      let resolved: string;
+      try {
+        resolved = originalFs.realpathSync.native(raw);
+      } catch {
+        resolved = path.resolve(raw);
+      }
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    };
+    const rel = path.relative(normalize(worktreePath), normalize(candidatePath));
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  };
+
+  ipcMain.handle('worktree:base-status', (event, sessionId: unknown) => {
+    if (isDeviceLinkInvoke()) {
+      throwIpcError('PERMISSION_DENIED', 'worktree:base-status is local only');
+    }
+    assertTrustedAppRendererEvent(event);
+    const id = requireString(sessionId, 'sessionId');
+    if (id.length > 512) {
+      throwIpcError('INVALID_PARAMS', 'Invalid sessionId');
+    }
+    const owner = getCurrentDbClientSnapshot();
+    const stamp = getActiveDataOwnerPushStamp();
+    if (!owner || !stamp.dataOwnerId || stamp.dataOwnerId !== owner.userId || isAppSessionBoundaryPending()) {
+      return { state: 'fresh' as const };
+    }
+    const meta = worktreeStore.getForRead(id);
+    if (meta?.ownerStamp?.dataOwnerId && meta.ownerStamp.dataOwnerId !== stamp.dataOwnerId) {
+      return { state: 'fresh' as const };
+    }
+    return readWorktreeBaseStatusFromMeta(meta);
+  });
+
+  ipcMain.handle('worktree:refresh-base', async (event, sessionId: unknown) => {
+    if (isDeviceLinkInvoke()) {
+      throwIpcError('PERMISSION_DENIED', 'worktree:refresh-base is local only');
+    }
+    assertTrustedAppRendererEvent(event);
+    const id = requireString(sessionId, 'sessionId');
+    if (id.length > 512) {
+      throwIpcError('INVALID_PARAMS', 'Invalid sessionId');
+    }
+    const owner = getCurrentDbClientSnapshot();
+    const stamp = getActiveDataOwnerPushStamp();
+    if (!owner || !stamp.dataOwnerId || stamp.dataOwnerId !== owner.userId || isAppSessionBoundaryPending()) {
+      throwIpcError('PRECONDITION_FAILED', 'Account session boundary is changing');
+    }
+    const assertWriteAllowed = () => {
+      const currentOwner = getCurrentDbClientSnapshot();
+      const currentStamp = getActiveDataOwnerPushStamp();
+      if (
+        isAppSessionBoundaryPending()
+        || currentOwner !== owner
+        || !currentStamp.dataOwnerId
+        || currentStamp.dataOwnerId !== stamp.dataOwnerId
+        || currentStamp.ownerGeneration !== stamp.ownerGeneration
+      ) {
+        throwIpcError('PRECONDITION_FAILED', 'Account session changed during worktree base refresh');
+      }
+    };
+    const initialMeta = worktreeStore.getForRead(id);
+    if (
+      initialMeta?.ownerStamp?.dataOwnerId
+      && initialMeta.ownerStamp.dataOwnerId !== stamp.dataOwnerId
+    ) {
+      return {
+        ok: false as const,
+        status: 'fetched-not-fast-forwarded' as const,
+        blockedReason: 'no-worktree' as const,
+      };
+    }
+    return refreshWorktreeBaseForSession(id, {
+      captureOwnerStamp: () => stamp,
+      assertWriteAllowed,
+      isTurnRunning: async (_targetId, worktreePath) => {
+        assertWriteAllowed();
+        const runningPaths = await readRunningSessionPaths();
+        assertWriteAllowed();
+        if (!runningPaths) return true;
+        return runningPaths.some((p) => isSameOrNestedWorktreePath(worktreePath, p));
+      },
+      onWorktreeChanged: (targetId) => {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed()) {
+            win.webContents.send('worktree:changed', { sessionId: targetId });
+          }
+        }
+      },
+    });
   });
 
   ipcMain.handle('worktree:removal-preview', (_e, sessionId: unknown) => {
