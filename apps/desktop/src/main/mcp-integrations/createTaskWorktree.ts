@@ -3,7 +3,8 @@ import type { XdtHelperMcpDeps } from '@cindy/mcps';
 import { sessions } from '../localDb/schema.js';
 import { broadcastWorktreeChanged, recycleSessionWorktreeForStatusChange } from '../localDb/ipc/sessions.js';
 import { prepareTaskWorktree } from '../maker-ipc/handoffWorktree.js';
-import { WorktreeManager } from '../worktree/index.js';
+import { hasAppliedTaskSnapshot } from '../worktree/appliedTaskSnapshot.js';
+import { hasNothingToRestore, restoreWorktreeForSession, WorktreeManager } from '../worktree/index.js';
 import { handoffSourceResolvers } from '../maker-ipc/handoffSourceResolvers.js';
 import { isInSystemTemporaryDirectory } from '../worktree/temporaryLocation.js';
 import { withLocalProjectContext } from './createProject.js';
@@ -28,9 +29,9 @@ export function createTaskWorktreeHost(): CreateTaskWorktree {
     if (pending) return pending;
     const run = withLocalProjectContext<Omit<Extract<CreateTaskWorktreeResult, { ok: true }>, 'ok'>>(
       callerSessionId,
-      async ({ client, assertCurrent }) => {
+      async ({ client, owner, assertCurrent }) => {
         const [caller] = await client.drizzle
-          .select({ workingDir: sessions.workingDir, status: sessions.status, source: sessions.source })
+          .select({ workingDir: sessions.workingDir, worktreePath: sessions.worktreePath, status: sessions.status, source: sessions.source })
           .from(sessions)
           .where(eq(sessions.id, callerSessionId))
           .limit(1);
@@ -38,19 +39,29 @@ export function createTaskWorktreeHost(): CreateTaskWorktree {
         if (!caller) {
           return { ok: false, errorCode: 'NO_SESSION_CONTEXT', message: 'The calling task is not available in this account.' };
         }
-        const result = await prepareTaskWorktree(worktree, {
+        const result = await prepareTaskWorktree({
+          ...worktree,
+          hasAppliedTaskSnapshot,
+          restore: id => restoreWorktreeForSession(id, { task: { owner, assertCurrent, path: caller.worktreePath! } }),
+          nothingToRestore: async id => {
+            assertCurrent();
+            const missing = await hasNothingToRestore(id);
+            assertCurrent();
+            return missing;
+          },
+        }, {
           sessionId: callerSessionId,
           caller,
           ...(repoDir ? { repoDir } : {}),
           ...(baseRef ? { baseRef } : {}),
         });
         if (!result.ok) return result;
-        if (result.created) {
-          let accountChanged = false;
-          try { assertCurrent(); } catch { accountChanged = true; }
-          if (accountChanged) {
-            await WorktreeManager.removeWorktreeForSession(callerSessionId).catch(() => undefined);
+        if (result.created || result.restored) {
+          try {
             assertCurrent();
+          } catch (error) {
+            if (result.created) await WorktreeManager.removeWorktreeForSession(callerSessionId).catch(() => undefined);
+            throw error;
           }
           const [after] = await client.drizzle
             .select({ status: sessions.status })
@@ -59,12 +70,15 @@ export function createTaskWorktreeHost(): CreateTaskWorktree {
             .limit(1);
           assertCurrent();
           if (after?.status !== 'active') {
+            if (result.restored) {
+              return { ok: false, errorCode: 'PRECONDITION_FAILED', message: 'The task ended while restoring its worktree.' };
+            }
             await recycleSessionWorktreeForStatusChange(callerSessionId, after?.status ?? 'deleted');
             if (!after) await WorktreeManager.removeWorktreeForSession(callerSessionId).catch(() => undefined);
             return { ok: false, errorCode: 'PRECONDITION_FAILED', message: 'The task ended while its worktree was being created.' };
           }
         }
-        if (result.created) broadcastWorktreeChanged(callerSessionId);
+        if (result.created || result.restored) broadcastWorktreeChanged(callerSessionId);
         return {
           ok: true,
           worktreePath: result.meta.path,

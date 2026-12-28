@@ -1,3 +1,7 @@
+import fs from 'node:fs/promises';
+import { applyTaskSnapshot, hasAppliedTaskSnapshot, taskSnapshotCopies } from './appliedTaskSnapshot';
+import { formatDirectoryIdentity } from './resourceSafety';
+import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import {
   clearSnapshotRef,
   getRestorableAutoStashSha,
@@ -91,7 +95,7 @@ async function addRestoredWorktree(
   sparseProfile?: ResolvedWorktreeSparseProfile,
 ): Promise<RestoredWorktreeExtras> {
   assertWritable();
-  await ensureManagedWorktreeExcluded(baseRepo, worktreePath);
+  await ensureManagedWorktreeExcluded(baseRepo, worktreePath, assertWritable);
   if (sparseProfile) {
     const addArgs = ['-c', 'core.longpaths=true', 'worktree', 'add', '--no-checkout', worktreePath, branch];
     try {
@@ -154,18 +158,32 @@ async function applyPendingSnapshot(
   sessionId: string,
   worktreeName: string,
   assertWritable: () => void,
-): Promise<boolean> {
-  const pending = await findPendingSnapshot({ getRestorableSnapshotSha, getRestorableAutoStashSha }, baseRepo, sessionId, worktreeName);
-  if (!pending) return true;
+  taskOwner?: DataOwnerPushStamp,
+): Promise<boolean | (() => Promise<void>)> {
+  const pending = await findPendingSnapshot(
+    { getRestorableSnapshotSha, getRestorableAutoStashSha }, baseRepo, sessionId, worktreeName, taskOwner ? { strict: true } : undefined,
+  );
+  if (!pending) return !hasAppliedTaskSnapshot(worktreePath);
   try {
     assertWritable();
-    await gitExec(['stash', 'apply', pending.sha], worktreePath);
-    if (pending.source === 'snapshot') {
+    const consume = async () => {
+      if (pending.source === 'snapshot') {
+        assertWritable();
+        await clearSnapshotRef(baseRepo, sessionId);
+      }
       assertWritable();
-      await clearSnapshotRef(baseRepo, sessionId);
+      await markSnapshotConsumed(baseRepo, sessionId, pending.sha);
+    };
+    if (taskOwner) {
+      const applied = await applyTaskSnapshot(worktreePath, sessionId, taskOwner, pending, assertWritable);
+      if (!applied) return false;
+      return async () => {
+        await consume();
+        applied.complete();
+      };
     }
-    assertWritable();
-    await markSnapshotConsumed(baseRepo, sessionId, pending.sha);
+    await gitExec(['stash', 'apply', pending.sha], worktreePath);
+    await consume();
     return true;
   } catch (err) {
     log.warn(
@@ -198,6 +216,15 @@ function restoredWorktreeMeta(
   };
 }
 
+async function removeCleanCheckout(baseRepo: string, checkout: string, branch: string, identity: string): Promise<void> {
+  const head = await gitExec(['symbolic-ref', '--quiet', 'HEAD'], checkout);
+  if (head.stdout.trim() !== localBranchRef(branch)) return;
+  const status = await gitExec(['status', '--porcelain', '--ignored', '--untracked-files=all'], checkout);
+  const current = await fs.lstat(checkout, { bigint: true });
+  if (status.stdout || !current.isDirectory() || formatDirectoryIdentity(current) !== identity) return;
+  await gitExec(['worktree', 'remove', '--', checkout], baseRepo);
+}
+
 async function finishRestoredWorktree(
   sessionId: string,
   parsed: ParsedManagedPath,
@@ -205,10 +232,13 @@ async function finishRestoredWorktree(
   branch: string,
   extras: RestoredWorktreeExtras | undefined,
   assertWritable: () => void,
+  taskOwner?: DataOwnerPushStamp,
 ): Promise<void> {
   assertWritable();
+  const snapshotCopies = taskOwner && taskSnapshotCopies(worktreePath, assertWritable);
   await copyClaudeSiviDirs(parsed.baseRepo, worktreePath, {
     overwriteExisting: false,
+    ...(taskOwner && { assertWriteAllowed: assertWritable, snapshotCopies }),
   }).catch((err) => {
     log.warn(
       `[restore] copy .claude/.sivi failed for ${worktreePath}:`,
@@ -218,6 +248,7 @@ async function finishRestoredWorktree(
   assertWritable();
   await applyWorktreeIncludeFile(parsed.baseRepo, worktreePath, {
     overwriteExisting: false,
+    ...(taskOwner && { assertWriteAllowed: assertWritable, snapshotCopies }),
   }).catch((err) => {
     log.warn(
       `[restore] apply worktree include files failed for ${worktreePath}:`,
@@ -225,7 +256,10 @@ async function finishRestoredWorktree(
     );
   });
   assertWritable();
-  await store.set(sessionId, restoredWorktreeMeta(sessionId, parsed, worktreePath, branch, extras), assertWritable);
+  const meta = restoredWorktreeMeta(sessionId, parsed, worktreePath, branch, extras);
+  if (taskOwner) {
+    await store.set(sessionId, meta, assertWritable, { owner: taskOwner, assertWriteAllowed: assertWritable, expectedGeneration: null });
+  } else await store.set(sessionId, meta, assertWritable);
 }
 
 export async function restoreWorktreeFromPlan(
@@ -233,8 +267,14 @@ export async function restoreWorktreeFromPlan(
   restoreRecordedWorktree: (sessionId: string, worktreePath: string) => Promise<RecordedWorktreeRestoreResult>,
   owner = '',
   assertWritable: () => void = () => {},
+  task?: { owner: DataOwnerPushStamp; rollback?: () => Promise<void> },
 ): Promise<WorktreeRestoreResult & { rebuilt?: true }> {
   const { status } = plan;
+  const taskOwner = task?.owner;
+  if ('worktreePath' in status && hasAppliedTaskSnapshot(status.worktreePath)
+    && (!taskOwner || status.state !== 'present' || !status.hasSnapshot || plan.recordUnreadable)) {
+    return { ok: false, reason: 'state-changed' };
+  }
   if ('worktreePath' in status && !plan.recordUnreadable) {
     try {
       const restored = await restoreRecordedWorktree(sessionId, status.worktreePath);
@@ -263,7 +303,7 @@ export async function restoreWorktreeFromPlan(
     if (!status.hasSnapshot) {
       if (!store.get(sessionId) && plan.branch) {
         const extras = pendingRestoredExtras.get(extrasKey);
-        await finishRestoredWorktree(sessionId, parsed, status.worktreePath, plan.branch, extras, assertWritable);
+        await finishRestoredWorktree(sessionId, parsed, status.worktreePath, plan.branch, extras, assertWritable, taskOwner);
         pendingRestoredExtras.delete(extrasKey);
       }
       return { ok: true, snapshotApplied: true };
@@ -281,25 +321,34 @@ export async function restoreWorktreeFromPlan(
       sessionId,
       parsed.name,
       assertWritable,
+      taskOwner,
     );
     if (!snapshotApplied) {
       assertWritable();
-      await store.del(sessionId, undefined, assertWritable);
+      if (!task) await store.del(sessionId, undefined, assertWritable);
       return { ok: true, snapshotApplied: false };
     }
-    if (!store.get(sessionId) && plan.branch) {
+    assertWritable();
+    const registered = store.get(sessionId);
+    if (registered && taskOwner && (registered.sessionId !== sessionId
+      || pathKey(registered.path) !== pathKey(status.worktreePath)
+      || registered.ownerStamp?.dataOwnerId !== taskOwner.dataOwnerId)) {
+      return { ok: false, reason: 'state-changed' };
+    }
+    if (!registered && plan.branch) {
       const extras = pendingRestoredExtras.get(extrasKey);
-      await finishRestoredWorktree(sessionId, parsed, status.worktreePath, plan.branch, extras, assertWritable);
+      await finishRestoredWorktree(sessionId, parsed, status.worktreePath, plan.branch, extras, assertWritable, taskOwner);
       pendingRestoredExtras.delete(extrasKey);
     }
-    return { ok: true, snapshotApplied };
+    if (typeof snapshotApplied === 'function') await snapshotApplied();
+    return { ok: true, snapshotApplied: true };
   }
   if (status.state !== 'restorable') {
     return { ok: false, reason: status.state === 'gone' ? 'gone' : 'no-worktree' };
   }
   const parsed = plan.parsed!;
   const branch = plan.branch!;
-  let snapshotApplied: boolean;
+  let snapshotApplied: boolean | (() => Promise<void>);
 
   try {
     const sparseProfile = plan.sparseProfile === undefined
@@ -317,6 +366,11 @@ export async function restoreWorktreeFromPlan(
       assertWritable,
       sparseProfile,
     );
+    if (task) {
+      const identity = formatDirectoryIdentity(await fs.lstat(status.worktreePath, { bigint: true }));
+      task.rollback = () => removeCleanCheckout(parsed.baseRepo, status.worktreePath, branch, identity);
+    }
+    assertWritable();
     const extrasKey = pendingExtrasKey(sessionId, status.worktreePath, owner);
     snapshotApplied = await applyPendingSnapshot(
       parsed.baseRepo,
@@ -324,6 +378,7 @@ export async function restoreWorktreeFromPlan(
       sessionId,
       parsed.name,
       assertWritable,
+      taskOwner,
     );
     if (!snapshotApplied) {
       if (
@@ -337,20 +392,23 @@ export async function restoreWorktreeFromPlan(
         pendingRestoredExtras.delete(extrasKey);
       }
       assertWritable();
-      await store.del(sessionId, undefined, assertWritable);
+      if (!task) await store.del(sessionId, undefined, assertWritable);
       return { ok: true, snapshotApplied: false };
     }
-    await finishRestoredWorktree(sessionId, parsed, status.worktreePath, branch, restoredExtras, assertWritable);
+    await finishRestoredWorktree(sessionId, parsed, status.worktreePath, branch, restoredExtras, assertWritable, taskOwner);
+    if (task) task.rollback = undefined;
+    if (typeof snapshotApplied === 'function') await snapshotApplied();
     pendingRestoredExtras.delete(extrasKey);
     clearBackgroundCheckoutFailure(sessionId);
   } catch (err) {
+    assertWritable();
     const msg = err instanceof Error ? err.message : String(err);
     log.warn(`[restore] worktree add failed for ${status.worktreePath}:`, msg);
     return { ok: false, reason: 'git-error', detail: msg };
   }
 
   log.info(
-    `[restore] worktree restored at ${status.worktreePath} (session ${sessionId}, snapshotApplied=${snapshotApplied})`,
+    `[restore] worktree restored at ${status.worktreePath} (session ${sessionId}, snapshotApplied=true)`,
   );
-  return { ok: true, snapshotApplied, rebuilt: true };
+  return { ok: true, snapshotApplied: true, rebuilt: true };
 }

@@ -2,9 +2,10 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { and, eq, isNull, ne } from 'drizzle-orm';
 
+import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { getRestorableAutoStashSha, getRestorableSnapshotSha } from './dirty';
 import { readAttachedWorktreeBranch } from './attachedBranch';
-import { gitExec } from './gitExec';
+import { gitExec, withWorktreeGitAdmission } from './gitExec';
 import { pathKey } from './liveSessionRefs';
 import {
   getWorktreeRestoreMutation,
@@ -14,8 +15,9 @@ import {
 import { refreshMergedTaskBranch } from './mergedBranchRefresh';
 import { restoreRecordedWorktreeOutcome } from './restoreRecovery';
 import { InvalidRecycleRecordError, readRecycleRecord, recycleJournalRoot, type WorktreeRecycleRecord } from './recycleJournal';
-import { isPendingExplicitHibernationRecord } from './recycleRecordCore';
+import { hasRecordedRecovery, isPendingExplicitHibernationRecord } from './recycleRecordCore';
 import {
+  findPendingSnapshot,
   getWorktreeRestorePlan,
   localBranchRef,
   originBranchRef,
@@ -152,9 +154,50 @@ export async function getWorktreeRestoreStatus(sessionId: string): Promise<Workt
   return { ...status, autoRestoreFailed: !!reason, ...(reason && { autoRestoreFailureReason: reason }) };
 }
 
-async function restoreWorktreeForSessionOnce(sessionId: string): Promise<RestoreAttempt> {
+interface TaskRestore {
+  owner: DataOwnerPushStamp;
+  assertCurrent: () => void;
+  path: string;
+}
+
+async function ownsTaskPath(sessionId: string, task: TaskRestore): Promise<boolean> {
+  const key = pathKey(task.path);
+  if (!key || !task.owner.dataOwnerId) return false;
+  const record = await readRecycleRecord(task.path);
+  task.assertCurrent();
+  if (store.getAll().some(meta => meta.sessionId !== sessionId && pathKey(meta.path) === key)) return false;
+  if (record) {
+    return record.meta.sessionId === sessionId && pathKey(record.meta.path) === key
+      && (!record.meta.ownerStamp || record.meta.ownerStamp.dataOwnerId === task.owner.dataOwnerId);
+  }
+  const rows = await getDbClient().drizzle
+    .select({ id: sessions.id, worktreePath: sessions.worktreePath })
+    .from(sessions)
+    .where(and(ne(sessions.status, 'deleted'), isNull(sessions.remoteHostId)));
+  const matches = rows.filter(row => pathKey(row.worktreePath) === key);
+  return matches.length === 1 && matches[0].id === sessionId;
+}
+
+async function restoreWorktreeForSessionOnce(sessionId: string, task?: TaskRestore): Promise<RestoreAttempt> {
+  if (task && !(await ownsTaskPath(sessionId, task))) return { ok: false, reason: 'state-changed' };
+  task?.assertCurrent();
   const plan = await getWorktreeRestorePlan(sessionId, restorePlanReads);
-  return restoreWorktreeFromPlan(sessionId, plan, restoreRecordedWorktreeOutcome);
+  if (!task) return restoreWorktreeFromPlan(sessionId, plan, restoreRecordedWorktreeOutcome);
+  task.assertCurrent();
+  if (!('worktreePath' in plan.status) || pathKey(plan.status.worktreePath) !== pathKey(task.path)
+    || plan.recordUnreadable) {
+    return { ok: false, reason: 'state-changed' };
+  }
+  const attempt: { owner: DataOwnerPushStamp; rollback?: () => Promise<void> } = { owner: task.owner };
+  try {
+    return await withWorktreeGitAdmission(task.assertCurrent, () => restoreWorktreeFromPlan(
+      sessionId, plan, (id, checkout) => restoreRecordedWorktreeOutcome(id, checkout, task),
+      task.owner.dataOwnerId!, task.assertCurrent, attempt,
+    ));
+  } catch (error) {
+    await attempt.rollback?.().catch(() => undefined);
+    throw error;
+  }
 }
 
 export interface WorktreeFreshStartNotice {
@@ -214,27 +257,31 @@ async function startFreshIfMerged(sessionId: string, canMoveBranch: () => boolea
 
 export function restoreWorktreeForSession(
   sessionId: string,
-  options?: { startFreshWhenMerged?: boolean },
+  options?: { startFreshWhenMerged?: boolean; task?: TaskRestore },
 ): Promise<WorktreeRestoreResult> {
+  const task = options?.task;
   const existing = restoreInFlight.get(sessionId);
   if (existing) {
+    if (task) return Promise.resolve({ ok: false, reason: 'state-changed' });
     if (!options?.startFreshWhenMerged) existing.allowFreshStart = false;
     return existing.result;
   }
   const tracked = withWorktreeRestoreMutation(sessionId, async () => {
-    const worktreePath = store.get(sessionId)?.path ?? (await readSessionWorktreeBinding(sessionId))?.worktreePath;
+    task?.assertCurrent();
+    const worktreePath = task?.path ?? store.get(sessionId)?.path ?? (await readSessionWorktreeBinding(sessionId))?.worktreePath;
     let preserveBranch = false;
-    const runRestoreOnce = async () => {
-      if (worktreePath) {
+    const runRestoreOnce = async (): Promise<RestoreAttempt> => {
+      if (task && !parseManagedWorktreePath(task.path)) return { ok: false, reason: 'no-worktree' };
+      if (worktreePath && !task) {
         const pendingRecord = await readRecycleRecord(worktreePath, sessionId).catch(() => null);
         if (pendingRecord?.losslessVerify?.preserveBranch === true) {
           preserveBranch = true;
         }
       }
-      return restoreWorktreeForSessionOnce(sessionId);
+      return restoreWorktreeForSessionOnce(sessionId, task);
     };
     const { rebuilt, ...result } = await (worktreePath
-      ? withWorktreeResourceLock(worktreePath, runRestoreOnce)
+      ? withWorktreeResourceLock(worktreePath, runRestoreOnce, undefined, task?.assertCurrent)
       : runRestoreOnce());
     if (result.ok) autoRestoreFailures.delete(sessionId);
     if (!preserveBranch && attempt.allowFreshStart && result.ok && rebuilt && result.snapshotApplied !== false) {
@@ -346,6 +393,18 @@ async function confirmedMissingWorktree(worktreePath: string, probeScope: string
   } catch {
     return false;
   }
+}
+
+export async function hasNothingToRestore(sessionId: string): Promise<boolean> {
+  const worktreePath = (await readSessionWorktreeBinding(sessionId))?.worktreePath;
+  if (!worktreePath) return false;
+  if (!parseManagedWorktreePath(worktreePath)) return true;
+  const { status, parsed, recordUnreadable } = await getWorktreeRestorePlan(sessionId, restorePlanReads);
+  if (status.state !== 'gone' || recordUnreadable || !parsed) return false;
+  if (hasRecordedRecovery(await readRecycleRecord(worktreePath, sessionId))) return false;
+  const worktreeKey = pathKey(worktreePath);
+  if (!worktreeKey || !(await confirmedMissingWorktree(worktreePath, worktreeSendProbeScope(sessionId, worktreeKey)))) return false;
+  return (await findPendingSnapshot(restorePlanReads, parsed.baseRepo, sessionId, parsed.name, { strict: true })) === null;
 }
 
 function noteAutoRestoreOutcome(ownerSessionId: string, result: WorktreeRestoreResult): void {

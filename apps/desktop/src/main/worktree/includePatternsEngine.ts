@@ -21,6 +21,7 @@ export type IncludeFileStatus =
   | 'failed';
 
 export interface CopyWorktreeIncludeOptions {
+  snapshotCopies?: import('./appliedTaskSnapshot').TaskSnapshotCopies;
   overwriteExisting?: boolean;
   assertWriteAllowed?: () => void;
 }
@@ -564,17 +565,20 @@ async function copyMatchedFiles(
       results.push({ relpath: rel, status: 'copied-symlink' });
     } else if (stat.isFile()) {
       assertWrite?.();
-      await runFsStep(() => fsPromises.mkdir(path.dirname(destAbs), { recursive: true }));
+      await runFsStep(async () => {
+        const dir = path.dirname(destAbs);
+        const first = await fsPromises.mkdir(dir, { recursive: true });
+        if (first) await options.snapshotCopies?.directory(dir, first);
+      });
       if (didFail) {
         pushFailed();
         continue;
       }
       assertWrite?.();
-      await runFsStep(() =>
-        noOverwrite
-          ? fsPromises.copyFile(srcAbs, destAbs, fs.constants.COPYFILE_EXCL)
-          : fsPromises.copyFile(srcAbs, destAbs),
-      );
+      await runFsStep(() => {
+        if (noOverwrite && options.snapshotCopies) return options.snapshotCopies.copyFile(srcAbs, destAbs);
+        return fsPromises.copyFile(srcAbs, destAbs, noOverwrite ? fs.constants.COPYFILE_EXCL : 0);
+      });
       if (didFail) {
         if (noOverwrite && (failedError as NodeJS.ErrnoException)?.code === 'EEXIST') {
           results.push({ relpath: rel, status: 'skipped-existing' });

@@ -19,7 +19,7 @@ export interface WorktreeRecoveryArchive {
   files: Record<string, FileEvidence>;
 }
 
-function restorableMode(mode: number): number {
+export function restorableMode(mode: number): number {
   return mode & (process.platform === 'win32' ? 0o666 : 0o777);
 }
 

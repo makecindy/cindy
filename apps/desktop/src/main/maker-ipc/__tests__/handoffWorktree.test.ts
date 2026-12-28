@@ -309,6 +309,24 @@ describe('shouldRecycleHandoffWorktreeOnFailure', () => {
 
 describe('prepareTaskWorktree', () => {
   const caller = { workingDir: BASE, status: 'active', source: 'desktop' };
+  it.each(['restored', 'failed', 'partial', 'missing', 'mismatch', 'exception'])('protects the archived binding when recovery is %s', async phase => {
+    const original = meta({ sessionId: 'task-1' });
+    const getForSession = vi.fn<() => WorktreeMeta | null>(() => null);
+    const restore = vi.fn(async () => {
+      if (phase === 'exception') throw new Error('offline');
+      if (phase === 'restored' || phase === 'partial') getForSession.mockReturnValue(original);
+      if (phase === 'mismatch') getForSession.mockReturnValue({ ...original, path: WT + '-other' });
+      return { ok: phase !== 'failed', snapshotApplied: phase !== 'partial' };
+    });
+    const deps = { ...makeDeps({ getForSession }), restore };
+    const bound = { ...caller, worktreePath: WT };
+    const res = await prepareTaskWorktree(deps, { sessionId: 'task-1', caller: bound, baseRef: 'main' });
+    expect(deps.createWorktree).not.toHaveBeenCalled();
+    expect(restore).toHaveBeenCalledWith('task-1');
+    if (phase === 'restored') expect(res).toEqual({ ok: true, created: false, restored: true, meta: original });
+    else expect(res).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+  });
+
 
   it('binds a new worktree to the calling task, branched from the fresh remote default', async () => {
     const resolveFreshSource = vi.fn(async () => ({ sourceBranch: 'refs/remotes/origin/main', fetched: true }));

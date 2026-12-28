@@ -1193,6 +1193,7 @@ async function failedCreateResidueGeneration(
 const CLAUDE_COPY_EXCLUDED_TOP_LEVEL_DIRS = new Set(['worktrees']);
 
 export interface CopyClaudeSiviDirsOptions {
+  snapshotCopies?: import('./appliedTaskSnapshot').TaskSnapshotCopies;
   overwriteExisting?: boolean;
   assertWriteAllowed?: () => void;
 }
@@ -1348,9 +1349,11 @@ export async function copyDirIfExists(
       if (!prior) {
         assertWrite();
         await fs.mkdir(target, { mode: stat.mode });
+        await opts?.snapshotCopies?.directory(target);
       }
       for (const entry of await fs.readdir(source)) await copy(path.join(source, entry), path.join(target, entry));
     } else if (stat.isSymbolicLink() || stat.isFile()) {
+      if (prior && opts?.overwriteExisting === false) return;
       if (prior && !prior.isFile() && !prior.isSymbolicLink()) throw new Error('Worktree destination is not a file');
       if (prior?.isSymbolicLink() || (stat.isSymbolicLink() && prior)) {
         assertWrite();
@@ -1362,7 +1365,8 @@ export async function copyDirIfExists(
         await createCopiedSymlink(link, target, source);
       } else {
         assertWrite();
-        await fs.copyFile(source, target);
+        if (opts?.snapshotCopies) await opts.snapshotCopies.copyFile(source, target);
+        else await fs.copyFile(source, target);
       }
     }
   };
@@ -1420,12 +1424,14 @@ export async function copyClaudeSiviDirs(
     excludeTopLevelDirs: CLAUDE_COPY_EXCLUDED_TOP_LEVEL_DIRS,
     overwriteExisting: options.overwriteExisting,
     assertWriteAllowed: options.assertWriteAllowed,
+    snapshotCopies: options.snapshotCopies,
     skipRepoRelPaths: tracked,
     repoRoot: baseRepo,
   });
   await copyDirIfExists(path.join(baseRepo, '.sivi'), path.join(worktreePath, '.sivi'), {
     overwriteExisting: options.overwriteExisting,
     assertWriteAllowed: options.assertWriteAllowed,
+    snapshotCopies: options.snapshotCopies,
     skipRepoRelPaths: tracked,
     repoRoot: baseRepo,
   });
