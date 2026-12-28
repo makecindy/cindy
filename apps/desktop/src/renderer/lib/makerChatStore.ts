@@ -13010,9 +13010,6 @@ async function dispatchRemoteOptimisticSend(
       if (freshHasQueue || freshHasSteeringMarker) {
         markRemoteOptimisticSendAccepted(sessionId, record.queued.clientId);
         reconciled = true;
-      } else {
-        const current = remoteOptimisticSendRecords(sessionId)?.get(record.queued.clientId);
-        if (current) current.currentlyQueued = false;
       }
       applyInputProjectionOperationResponse(sessionId, operation, fresh);
     } catch (projectionError) {
