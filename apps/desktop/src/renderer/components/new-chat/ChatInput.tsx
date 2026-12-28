@@ -7016,6 +7016,10 @@ export function ChatInput({
       ) {
         return false;
       }
+      if (remoteHostId && agentStatus.isRunning) {
+        toast.error(t('ipcError.MODEL_SWITCH_TASK_RUNNING'), { duration: 5000 });
+        return false;
+      }
       if (
         !requireDestructiveConfirmation &&
         hasVerifiedWindows &&

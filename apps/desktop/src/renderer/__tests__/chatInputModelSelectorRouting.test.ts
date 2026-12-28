@@ -253,6 +253,7 @@ describe('ChatInput model source switching wiring', () => {
     const catalogTargetResolution = guard.indexOf('const targetRouteProviderId =');
     const remoteGuard = guard.indexOf('const hasVerifiedWindows =');
     const legacyPiGuard = guard.indexOf('shouldBlockLegacyRemotePiModelWindowSwitch({');
+    const runningGuard = guard.indexOf('if (remoteHostId && agentStatus.isRunning)');
     const sshHostGuard = guard.indexOf("if (remoteHostId && runtimeAgentKind === 'codex' && !requireDestructiveConfirmation) return true;");
     const zeroUsagePass = guard.indexOf(
       'if (!requireDestructiveConfirmation && (!trustedContextTokens || trustedContextTokens <= 0))',
@@ -274,6 +275,11 @@ describe('ChatInput model source switching wiring', () => {
     expect(legacyPiGuard).toBeGreaterThan(remoteGuard);
     expect(legacyPiGuard).toBeLessThan(zeroUsagePass);
     expect(guard.slice(legacyPiGuard, zeroUsagePass)).toContain('return false;');
+    expect(runningGuard).toBeGreaterThan(legacyPiGuard);
+    expect(runningGuard).toBeLessThan(zeroUsagePass);
+    expect(guard).toMatch(
+      /if \(remoteHostId && agentStatus\.isRunning\) \{\s*toast\.error\(t\('ipcError\.MODEL_SWITCH_TASK_RUNNING'\), \{ duration: 5000 \}\);\s*return false;\s*\}/,
+    );
     expect(sshHostGuard).toBeGreaterThan(-1);
     expect(sshHostGuard).toBeLessThan(catalogTargetResolution);
     expect(guard).toMatch(

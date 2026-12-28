@@ -2458,17 +2458,18 @@ describe('Claude Code model picker during a running turn', () => {
     remoteHostId: string | null,
     contextWindow: number,
     provider: ProviderView = codeagentClaudeProvider(),
+    running = true,
   ) {
     h.renderRealModelSelector = true;
     h.remoteStatus = 'error';
     h.localProviders = [provider];
     makerChatStore.__applyStatusUpdateForTest(sessionId, {
-      sessionId, status: 'Working', isRunning: true, tokenUsage: 0, contextTokens: 5_000, contextWindow,
+      sessionId, status: running ? 'Working' : 'Done', isRunning: running, tokenUsage: 0, contextTokens: 5_000, contextWindow,
     });
     const view = render(<ChatInput {...props} sessionId={sessionId} runtimeAgentKind="claude-code" vendorKey="cc"
       deviceLinkDeviceId={null} remoteHostId={remoteHostId} sessionOrcaRole={null}
-      hideRuntimeControls={false} isStreaming isAgentBusy onStop={vi.fn()}
-      messages={[{ role: 'assistant', content: 'Working' }]}
+      hideRuntimeControls={false} isStreaming={running} isAgentBusy={running} onStop={vi.fn()}
+      messages={[{ role: 'assistant', content: running ? 'Working' : 'Done' }]}
       initialModel="codeagent/maas-qwen4-max-aliyun-codeagent" initialProviderId="codeagent"
       initialEffort="high" onSend={vi.fn()} />);
     const trigger = view.container.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!;
@@ -2503,10 +2504,22 @@ describe('Claude Code model picker during a running turn', () => {
     ]);
   });
 
-  it.each([0, 200_000])('submits and confirms the local choice over SSH with a reported window of %i', async contextWindow => {
-    h.setModel.mockResolvedValueOnce({ deferred: true, superseded: false });
-    await checkDeferredChoice('builder', contextWindow);
+  it.each([0, 200_000])('explains why the switch is blocked over SSH while the turn is running with a reported window of %i', async contextWindow => {
+    const { trigger, option } = await openPicker('builder', contextWindow);
+    await act(async () => { fireEvent.click(option); });
+    expect(h.setModel).not.toHaveBeenCalled();
+    expect(getToastSnapshot()).toContainEqual(expect.objectContaining({
+      variant: 'error', message: 'ipcError.MODEL_SWITCH_TASK_RUNNING',
+    }));
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('commits the local choice over SSH once the turn is idle', async () => {
+    h.setModel.mockResolvedValueOnce({ deferred: false });
+    const { trigger, option } = await openPicker('builder', 200_000, codeagentClaudeProvider(), false);
+    await act(async () => { fireEvent.click(option); });
     expect(h.setModel.mock.calls.map(call => call.slice(0, 3))).toEqual([[sessionId, target, 'codeagent']]);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
   });
 
   function codeagentProviderWith(models: ReturnType<typeof sshModel>[]): ProviderView {
@@ -2517,9 +2530,9 @@ describe('Claude Code model picker during a running turn', () => {
     };
   }
 
-  it('explains the blocked switch over SSH when the running session\'s current window is unknown', async () => {
+  it('explains the blocked switch over SSH when the session\'s current window is unknown', async () => {
     const provider = codeagentProviderWith([sshModel(target, { name: 'Claude Sonnet 4.6', contextWindow: 200_000 })]);
-    const { trigger, option } = await openPicker('builder', 0, provider);
+    const { trigger, option } = await openPicker('builder', 0, provider, false);
     expect(option.getAttribute('aria-disabled')).not.toBe('true');
     await act(async () => { fireEvent.click(option); });
     expect(h.setModel).not.toHaveBeenCalled();
@@ -2529,12 +2542,12 @@ describe('Claude Code model picker during a running turn', () => {
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
   });
 
-  it('explains the blocked switch over SSH when the running session\'s target window is unknown', async () => {
+  it('explains the blocked switch over SSH when the session\'s target window is unknown', async () => {
     const provider = codeagentProviderWith([
       sshModel('codeagent/maas-qwen4-max-aliyun-codeagent', { name: 'Qwen4 Max', contextWindow: 200_000 }),
       sshModel(target, { name: 'Claude Sonnet 4.6', contextWindow: 0 }),
     ]);
-    const { trigger, option } = await openPicker('builder', 200_000, provider);
+    const { trigger, option } = await openPicker('builder', 200_000, provider, false);
     expect(option.getAttribute('aria-disabled')).not.toBe('true');
     await act(async () => { fireEvent.click(option); });
     expect(h.setModel).not.toHaveBeenCalled();
