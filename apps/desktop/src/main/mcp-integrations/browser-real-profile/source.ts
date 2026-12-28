@@ -227,15 +227,8 @@ export function parseDefaultHandler(
   if (!text) return null;
 
   if (platform === 'darwin') {
-    const blocks = [...text.matchAll(/\{[\s\S]*?\}/g)].map((m) => m[0]);
-    let last: DefaultBrowserKind = null;
-    for (const block of blocks) {
-      if (!/LSHandlerURLScheme\s*=\s*"?https"?/i.test(block)) continue;
-      const idMatch = block.match(/LSHandlerRoleAll\s*=\s*"?([^";\s]+)"?/i);
-      if (!idMatch) continue;
-      last = mapBundleId(idMatch[1]);
-    }
-    if (last) return last;
+    const bundleId = darwinDefaultHandlerBundleId(text);
+    if (bundleId) return mapBundleId(bundleId);
     return mapBundleId(text);
   }
 
@@ -246,6 +239,63 @@ export function parseDefaultHandler(
 
   const desktop = text.split('/').pop()?.toLowerCase() ?? text.toLowerCase();
   return DESKTOP_TO_KIND[desktop] ?? 'other';
+}
+
+function darwinTopLevelDictBodies(text: string): string[] {
+  const bodies: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let quote = '';
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (quote) {
+      if (char === '\\') {
+        index += 1;
+        continue;
+      }
+      if (char === quote) quote = '';
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (char === '{') {
+      if (depth === 0) start = index;
+      depth += 1;
+      continue;
+    }
+    if (char === '}' && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        bodies.push(text.slice(start + 1, index));
+        start = -1;
+      }
+    }
+  }
+  return bodies;
+}
+
+function darwinHandlerRole(body: string): string | null {
+  for (const match of body.matchAll(/LSHandlerRole(?:All|Viewer|Editor)\s*=\s*"?([^";\s]+)"?/gi)) {
+    const role = match[1];
+    if (role && role !== '-') return role;
+  }
+  return null;
+}
+
+function darwinDefaultHandlerBundleId(text: string): string | null {
+  let httpsBundleId: string | null = null;
+  let httpBundleId: string | null = null;
+  for (const body of darwinTopLevelDictBodies(text)) {
+    const scheme = /LSHandlerURLScheme\s*=\s*"?([^";\s]+)"?/i.exec(body)?.[1]?.toLowerCase();
+    if (scheme !== 'https' && scheme !== 'http') continue;
+    const bundleId = darwinHandlerRole(body);
+    if (!bundleId) continue;
+    if (scheme === 'https') httpsBundleId = bundleId;
+    else httpBundleId = bundleId;
+  }
+  return httpsBundleId ?? httpBundleId;
 }
 
 function mapBundleId(id: string): DefaultBrowserKind {
@@ -314,6 +364,7 @@ export function detectDefaultHandlerFromOs(options?: {
         return execFileSync(command, args, {
           encoding: 'utf8',
           timeout: 4000,
+          maxBuffer: 5 * 1024 * 1024,
           stdio: ['ignore', 'pipe', 'ignore'],
         });
       } catch {
@@ -417,7 +468,7 @@ export async function detectDefaultHandlerFromOsAsync(options?: {
         const { stdout } = await execFileAsync(command, args, {
           encoding: 'utf8',
           timeout: 4000,
-          maxBuffer: 16_384,
+          maxBuffer: 5 * 1024 * 1024,
           windowsHide: true,
         });
         return stdout;

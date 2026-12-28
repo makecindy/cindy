@@ -22,6 +22,23 @@ const edge: InstalledChromium = {
   userDataDir: '/Users/x/Library/Application Support/Microsoft Edge',
 };
 
+function launchServicesDump(entries: Array<{ scheme: string; bundleId: string }>): string {
+  const blocks = entries.map(
+    (entry) => `    {
+        LSHandlerModificationDate = 820119406;
+        LSHandlerPreferredVersions =         {
+            LSHandlerRoleAll = "-";
+        };
+        LSHandlerRoleAll = "${entry.bundleId}";
+        LSHandlerURLScheme = ${entry.scheme};
+    }`,
+  );
+  return `(\n${blocks.join(',\n')}\n)\n`;
+}
+
+const macChromeExe = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const macEdgeExe = '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge';
+
 describe('parseDefaultHandler', () => {
   it('preserves OS selection when a known pairing is absent or its installation was removed', () => {
     const options = {
@@ -63,6 +80,69 @@ describe('parseDefaultHandler', () => {
   it('treats beta/canary channels as other', () => {
     expect(parseDefaultHandler('darwin', 'com.google.Chrome.canary')).toBe('other');
     expect(parseDefaultHandler('linux', 'google-chrome-beta.desktop')).toBe('other');
+  });
+
+  it('reads Edge, Chrome and Safari from handlers that nest LSHandlerPreferredVersions', () => {
+    expect(
+      parseDefaultHandler(
+        'darwin',
+        launchServicesDump([{ scheme: 'https', bundleId: 'com.microsoft.edgemac' }]),
+      ),
+    ).toBe('edge');
+    expect(
+      parseDefaultHandler(
+        'darwin',
+        launchServicesDump([{ scheme: 'https', bundleId: 'com.google.Chrome' }]),
+      ),
+    ).toBe('chrome');
+    expect(
+      parseDefaultHandler(
+        'darwin',
+        launchServicesDump([{ scheme: 'https', bundleId: 'com.apple.Safari' }]),
+      ),
+    ).toBe('other');
+  });
+
+  it('keeps the last https handler and falls back to the http handler', () => {
+    expect(
+      parseDefaultHandler(
+        'darwin',
+        launchServicesDump([
+          { scheme: 'https', bundleId: 'com.google.Chrome' },
+          { scheme: 'http', bundleId: 'com.microsoft.edgemac' },
+          { scheme: 'https', bundleId: 'com.microsoft.edgemac' },
+        ]),
+      ),
+    ).toBe('edge');
+    expect(
+      parseDefaultHandler(
+        'darwin',
+        launchServicesDump([{ scheme: 'http', bundleId: 'com.microsoft.edgemac' }]),
+      ),
+    ).toBe('edge');
+  });
+});
+
+describe('resolveSourceBrowserFromOs', () => {
+  it('copies Edge instead of Chrome when macOS defaults to Edge', () => {
+    const resolved = resolveSourceBrowserFromOs({
+      platform: 'darwin',
+      home: '/Users/x',
+      exists: (filePath) => filePath === macChromeExe || filePath === macEdgeExe,
+      run: () => launchServicesDump([{ scheme: 'https', bundleId: 'com.microsoft.edgemac' }]),
+    });
+    expect(resolved.kind).toBe('edge');
+    expect(resolved.executablePath).toBe(macEdgeExe);
+  });
+
+  it('falls back to Chrome when macOS defaults to Safari', () => {
+    const resolved = resolveSourceBrowserFromOs({
+      platform: 'darwin',
+      home: '/Users/x',
+      exists: (filePath) => filePath === macChromeExe || filePath === macEdgeExe,
+      run: () => launchServicesDump([{ scheme: 'https', bundleId: 'com.apple.Safari' }]),
+    });
+    expect(resolved.kind).toBe('chrome');
   });
 });
 
@@ -209,6 +289,18 @@ describe('userDataDirFor', () => {
 });
 
 describe('resolveSourceBrowserFromOsAsync', () => {
+  it('selects Edge when macOS defaults to Edge with nested LaunchServices handlers', async () => {
+    const resolved = await resolveSourceBrowserFromOsAsync({
+      platform: 'darwin',
+      home: '/Users/x',
+      exists: async (filePath) => filePath === macChromeExe || filePath === macEdgeExe,
+      run: async () =>
+        launchServicesDump([{ scheme: 'https', bundleId: 'com.microsoft.edgemac' }]),
+    });
+    expect(resolved.kind).toBe('edge');
+    expect(resolved.executablePath).toBe(macEdgeExe);
+  });
+
   it('selects native Edge over Snap Brave on Linux using the fixed /usr/bin/xdg-settings path', async () => {
     const calls: Array<{ command: string; args: string[] }> = [];
     const resolved = await resolveSourceBrowserFromOsAsync({
