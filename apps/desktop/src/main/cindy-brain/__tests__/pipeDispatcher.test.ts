@@ -111,16 +111,21 @@ describe('tool dispatch while a real sandbox is starting', () => {
   it('holds two overlapping calls until running, then starts their execution timers', async () => {
     const h = coldHarness();
     const startup = h.runtime.spawn(h.ghost);
+    expect(h.dispatcher.hasPendingCallsFor('art')).toBe(false);
     const calls = [h.dispatcher.callGhostTool(CALL), h.dispatcher.callGhostTool(CALL)];
     await vi.advanceTimersByTimeAsync(1000);
     expect(h.runtime.stateOf('art')).toBe('starting');
+    expect(h.dispatcher.hasPendingCallsFor('art')).toBe(true);
+    expect(h.dispatcher.hasPendingCallsFor('other')).toBe(false);
     expect(h.sent).toHaveLength(0);
     h.loads[0].resolve(); await startup; await vi.advanceTimersByTimeAsync(0);
     expect(h.sent).toHaveLength(2);
+    expect(h.dispatcher.hasPendingCallsFor('art')).toBe(true);
     await vi.advanceTimersByTimeAsync(329999);
     expect(h.dispatcher.pendingCount()).toBe(2);
     for (const payload of h.sent) h.dispatcher.handleToolResult('art', { callId: payload.callId, ok: true, result: 'done' });
     expect(await Promise.all(calls)).toEqual([{ ok: true, result: 'done' }, { ok: true, result: 'done' }]);
+    expect(h.dispatcher.hasPendingCallsFor('art')).toBe(false);
     await vi.advanceTimersByTimeAsync(330000);
     expect(vi.getTimerCount()).toBe(0);
     h.runtime.destroyAll();
@@ -140,6 +145,7 @@ describe('tool dispatch while a real sandbox is starting', () => {
       }
       if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(30000);
       expect(await call).toMatchObject({ ok: false, errorCode: 'GHOST_CRASHED' });
+      expect(h.dispatcher.hasPendingCallsFor('art')).toBe(false);
       expect(h.sent).toHaveLength(0);
       h.loads[0].resolve();
       if (replacement) { h.loads[1].resolve(); await replacement; expect(h.runtime.stateOf('art')).toBe('running'); }

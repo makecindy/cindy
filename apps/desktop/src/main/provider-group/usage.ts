@@ -16,6 +16,7 @@ import { accountUsageLimitFromWindows, claudeAccountUsageLimit } from '../../sha
 import type { ProviderGroupMember, ProviderGroupMemberQuota } from '../../shared/providerGroup.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { parseProviderShareInsights } from '../../shared/providerShareInsights.js';
+import { PROVIDER_GROUP_FAILURE_COOLDOWN_MS } from './cooling.js';
 
 export const PROVIDER_GROUP_USAGE_MAX_AGE_MS = 10 * 60_000;
 export const PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS = 1_500;
@@ -381,7 +382,7 @@ function sharedClaudeAccountState(account: ProviderGroupShareQuotaAccount, model
   const state = quotaWindowsScheduleState(account.windows, now);
   const scopedLeft = scoped ? liveWindowLeft(scoped.utilization, scoped.resetsAt ? scoped.resetsAt * 1000 : null, now) : null;
   const minWindowLeft = tightestLeft([state.minWindowLeft ?? null, scopedLeft]);
-  return { ...state, ...(minWindowLeft !== null ? { minWindowLeft } : {}), ...limit };
+  return { state: { ...state, ...(minWindowLeft !== null ? { minWindowLeft } : {}), ...limit }, scopedLeft };
 }
 
 export function sharedClaudeQuotaConfirmsReplacement(
@@ -391,12 +392,22 @@ export function sharedClaudeQuotaConfirmsReplacement(
   if (snapshot?.providerKind !== 'claude' || !snapshot.otherAccounts?.length) return false;
   let matched = false;
   let replacement = false;
+  const longCooldown = resetAtMs - reportedAt > PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
+  let healthyAccounts = 0;
   for (const account of [snapshot, ...snapshot.otherAccounts]) {
     if (account.updatedAt <= reportedAt || account.updatedAt > now) continue;
-    const state = sharedClaudeAccountState(account, model, now);
-    if (state.limited && state.resetAtMs === resetAtMs) matched = true;
-    if (!state.limited && (state.minWindowLeft ?? 0) > 0
-      && account.windows.some(w => !isShortWindowMs(w.windowMs) && (w.resetAtMs === null || w.resetAtMs > now))) replacement = true;
+    const { state, scopedLeft } = sharedClaudeAccountState(account, model, now);
+    if (state.limited) {
+      if (state.resetAtMs === resetAtMs) matched = true;
+    } else if ((state.minWindowLeft ?? 0) > 0) {
+      const live = account.windows.filter(w => w.resetAtMs === null || w.resetAtMs > now);
+      if (!live.some(w => !isShortWindowMs(w.windowMs))) continue;
+      replacement = true;
+      if (longCooldown && live.some(w => isShortWindowMs(w.windowMs))) {
+        healthyAccounts++;
+        if ((scopedLeft ?? 0) > 0 || healthyAccounts >= 2) return true;
+      }
+    }
     if (matched && replacement) return true;
   }
   return false;
@@ -422,7 +433,7 @@ export function providerGroupMemberUsageState(
     let nextReset: number | null = null;
     let best: typeof state | undefined;
     for (const account of [snapshot, ...(snapshot.otherAccounts ?? [])]) {
-      const candidate = sharedClaudeAccountState(account, model, now);
+      const candidate = sharedClaudeAccountState(account, model, now).state;
       if (!candidate.limited) {
         if (!best || (candidate.minWindowLeft ?? -1) > (best.minWindowLeft ?? -1)) best = candidate;
       } else if (candidate.resetAtMs !== null) {
