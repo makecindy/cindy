@@ -12,6 +12,7 @@ import {
   cleanupRemovedLinuxAutostart,
   isLinuxInstallMissing,
   resolveLinuxManagedInstall,
+  resolveMacosManagedInstall,
   startLinuxInstallWatch,
   type LinuxInstallWatchFs,
 } from './linuxInstallWatchCore.js';
@@ -366,4 +367,116 @@ test('non-uninstall stop (e.g. SIGTERM) disposes watch and never removes autosta
   assert.equal(await watcher.cleanupAutostartIfUninstalled(), false);
   assert.equal(fs.existsSync(autoFile), true);
   assert.ok(delayedOps >= 2 && totalDelayMs >= slowDelayMs, `expected real slow-fs delay witness (ops=${delayedOps}, ms=${totalDelayMs})`);
+});
+
+test('macOS App Translocation stays inactive while dragging Cindy.app to Trash or another folder triggers clean Host stop', async (t) => {
+  const translocated = '/private/var/folders/xx/yy/T/AppTranslocation/11111111-2222-3333-4444-555555555555/d/Cindy.app/Contents/Resources/cindy-host/bin/host.mjs';
+  assert.equal(resolveMacosManagedInstall(translocated, { realpathSync: p => p }), null);
+  assert.equal(startLinuxInstallWatch({
+    packaged: true,
+    managed: true,
+    platform: 'darwin',
+    scriptPath: translocated,
+    realpathSync: p => p,
+    onUninstall: () => {},
+  }).target, null);
+
+  const root = makeTempDir(t, 'macos-watch-trash-');
+  const appsDir = path.join(root, 'Applications');
+  const trashDir = path.join(root, 'Trash');
+  const appBundle = path.join(appsDir, 'Cindy.app');
+  const scriptPath = path.join(appBundle, 'Contents', 'Resources', 'cindy-host', 'bin', 'host.mjs');
+  writeFile(scriptPath, 'export const v = 1;\n');
+  fs.mkdirSync(trashDir, { recursive: true });
+
+  const events: string[] = [];
+  let hostStopDone: Promise<unknown> | undefined;
+  let watcher: ReturnType<typeof startLinuxInstallWatch> | undefined;
+  const signalTarget = new EventEmitter();
+  const hostStop = assembleHostStop((owner) => {
+    events.push(`stop:${owner.source}`);
+    watcher?.dispose();
+    hostStopDone = finishHostStop(owner, {
+      shutdown: async () => { events.push('shutdown'); },
+      finishClean: async () => { events.push('finishClean'); },
+      closeAfter: async () => { events.push('closeAfter'); },
+      ownershipLost: () => false,
+    }, { error: () => {}, fail: () => {} });
+  }, signalTarget as unknown as Parameters<typeof assembleHostStop>[1]);
+
+  watcher = startLinuxInstallWatch({
+    packaged: true,
+    managed: true,
+    platform: 'darwin',
+    scriptPath,
+    intervalMs: 60_000,
+    requiredMisses: 3,
+    onUninstall: () => hostStop.stop(),
+  });
+  t.after(() => watcher?.dispose());
+
+  assert.equal(watcher.target?.kind, 'macos');
+  assert.equal(watcher.target?.appBundlePath, appBundle);
+  assert.equal(watcher.target?.autostart, null);
+
+  fs.renameSync(appBundle, path.join(trashDir, 'Cindy.app'));
+  assert.equal(await watcher.tick(), false);
+  assert.equal(await watcher.tick(), false);
+  assert.deepEqual(events, []);
+  assert.equal(await watcher.tick(), true);
+  await hostStopDone;
+
+  assert.deepEqual(events, ['stop:internal', 'shutdown', 'finishClean', 'closeAfter']);
+  assert.equal(await watcher.cleanupAutostartIfUninstalled(), false);
+});
+
+test('macOS watch never false-stops during in-app update swap, manual Finder replace, or external disk disconnect', async (t) => {
+  const root = makeTempDir(t, 'macos-watch-guards-');
+  const appsDir = path.join(root, 'Applications');
+  const appBundle = path.join(appsDir, 'Cindy.app');
+  const scriptPath = path.join(appBundle, 'Contents', 'Resources', 'cindy-host', 'bin', 'host.mjs');
+  writeFile(scriptPath, 'export const v = 1;\n');
+
+  let stopped = 0;
+  const watcher = startLinuxInstallWatch({
+    packaged: true,
+    managed: true,
+    platform: 'darwin',
+    scriptPath,
+    intervalMs: 60_000,
+    requiredMisses: 3,
+    onUninstall: () => { stopped++; },
+  });
+  t.after(() => watcher.dispose());
+
+  const swapPrev = path.join(appsDir, '.Cindy.app.cindy-update-999-previous');
+  fs.renameSync(appBundle, swapPrev);
+  for (let i = 0; i < 5; i++) assert.equal(await watcher.tick(), false);
+  assert.equal(stopped, 0);
+  fs.renameSync(swapPrev, appBundle);
+
+  fs.rmSync(scriptPath);
+  for (let i = 0; i < 5; i++) assert.equal(await watcher.tick(), false);
+  assert.equal(stopped, 0);
+  writeFile(scriptPath, 'export const v = 2;\n');
+
+  const extScript = '/Volumes/ExternalSSD/Apps/Cindy.app/Contents/Resources/cindy-host/bin/host.mjs';
+  const extTarget = resolveMacosManagedInstall(extScript, { realpathSync: p => p });
+  assert.ok(extTarget);
+  assert.equal(extTarget.volumeRoot, '/Volumes/ExternalSSD');
+
+  let diskMounted = false;
+  const extFs: LinuxInstallWatchFs = {
+    lstat: async targetPath => {
+      if (targetPath === '/Volumes/ExternalSSD' && diskMounted) return { isFile: () => false, uid: 501 };
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    },
+    stat: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
+    readFile: async () => '',
+    rm: async () => {},
+    readdir: async () => [],
+  };
+  assert.equal(await isLinuxInstallMissing(extTarget, extFs), false);
+  diskMounted = true;
+  assert.equal(await isLinuxInstallMissing(extTarget, extFs), true);
 });

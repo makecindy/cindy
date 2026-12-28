@@ -9,9 +9,13 @@ export const DEFAULT_LINUX_INSTALL_WATCH_INTERVAL_MS = 30_000, DEFAULT_LINUX_INS
 export type LinuxInstallWatchFs = {
   lstat(target: string): Promise<{ isFile(): boolean; uid: number }>; stat(target: string): Promise<unknown>;
   readFile(target: string, encoding: 'utf8'): Promise<string>; rm(target: string, opts?: { force?: boolean }): Promise<void>;
+  readdir?(target: string): Promise<string[]>;
 };
 export type LinuxAutostartTarget = Readonly<{ file: string; exec: string }>;
-export type LinuxManagedInstall = Readonly<{ kind: 'user' | 'deb' | 'other'; scriptPath: string; userMarkerPath?: string; userCurrentScriptPath?: string; autostart: LinuxAutostartTarget | null }>;
+export type LinuxManagedInstall = Readonly<{
+  kind: 'user' | 'deb' | 'macos' | 'other'; scriptPath: string; userMarkerPath?: string; userCurrentScriptPath?: string;
+  appBundlePath?: string; volumeRoot?: string; updateSwapPrefix?: string; autostart: LinuxAutostartTarget | null;
+}>;
 export type LinuxInstallWatchOptions = {
   packaged: boolean; managed: boolean; scriptPath?: string; platform?: NodeJS.Platform; home?: string; uid?: number; env?: NodeJS.ProcessEnv; intervalMs?: number; requiredMisses?: number;
   fs?: LinuxInstallWatchFs; realpathSync?: (target: string) => string; recognizeUser?: typeof recognizeLinuxUserInstallation; recognizeDeb?: typeof recognizeLinuxDebDesktopName;
@@ -39,8 +43,26 @@ export function resolveLinuxManagedInstall(scriptPath: string | undefined, opts:
     ? { kind: 'deb', scriptPath: resolved, autostart: { file: path.join(autoDir, deb), exec: `/usr/bin/${deb.slice(0, -8)}` } }
     : { kind: 'other', scriptPath: resolved, autostart: null };
 }
+export function resolveMacosManagedInstall(scriptPath: string | undefined, opts: Pick<LinuxInstallWatchOptions, 'realpathSync'> = {}): LinuxManagedInstall | null {
+  if (!scriptPath || !path.isAbsolute(scriptPath)) return null;
+  let resolved: string; try { resolved = (opts.realpathSync ?? fs.realpathSync)(scriptPath); } catch { return null; }
+  if (resolved.includes('/AppTranslocation/')) return null;
+  const binDir = path.dirname(resolved), hostDir = path.dirname(binDir), resDir = path.dirname(hostDir), contentsDir = path.dirname(resDir), appBundle = path.dirname(contentsDir);
+  if (path.basename(resolved) !== 'host.mjs' || path.basename(binDir) !== 'bin' || path.basename(hostDir) !== 'cindy-host' || path.basename(resDir) !== 'Resources' || path.basename(contentsDir) !== 'Contents' || !path.basename(appBundle).endsWith('.app')) return null;
+  const vol = /^\/Volumes\/([^/]+)\//.exec(appBundle);
+  return { kind: 'macos', scriptPath: resolved, appBundlePath: appBundle, volumeRoot: vol ? `/Volumes/${vol[1]}` : undefined, updateSwapPrefix: `.${path.basename(appBundle)}.cindy-update-`, autostart: null };
+}
 export async function isLinuxInstallMissing(target: LinuxManagedInstall, fsApi: LinuxInstallWatchFs = fs.promises): Promise<boolean> {
   if (await probe(() => fsApi.lstat(target.scriptPath)) !== 'missing') return false;
+  if (target.kind === 'macos' && target.appBundlePath) {
+    if (await probe(() => fsApi.lstat(target.appBundlePath!)) !== 'missing') return false;
+    if (target.volumeRoot && await probe(() => fsApi.lstat(target.volumeRoot!)) !== 'present') return false;
+    try {
+      const entries = await (fsApi.readdir ?? fs.promises.readdir)(path.dirname(target.appBundlePath));
+      if (target.updateSwapPrefix && entries.some(name => name.startsWith(target.updateSwapPrefix!))) return false;
+    } catch (e) { if ((e as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') return false; }
+    return true;
+  }
   if (target.kind !== 'user' || !target.userMarkerPath || !target.userCurrentScriptPath) return true;
   const [marker, current] = await Promise.all([probe(() => fsApi.lstat(target.userMarkerPath!)), probe(() => fsApi.stat(target.userCurrentScriptPath!))]);
   return marker !== 'error' && current !== 'error' && (marker === 'missing' || current === 'missing');
@@ -64,7 +86,8 @@ export async function cleanupRemovedLinuxAutostart(target: LinuxAutostartTarget 
   } catch { return false; }
 }
 export function startLinuxInstallWatch(opts: LinuxInstallWatchOptions) {
-  const target = (opts.platform ?? process.platform) === 'linux' && opts.packaged && opts.managed ? resolveLinuxManagedInstall(opts.scriptPath, opts) : null;
+  const platform = opts.platform ?? process.platform;
+  const target = opts.packaged && opts.managed ? (platform === 'linux' ? resolveLinuxManagedInstall(opts.scriptPath, opts) : platform === 'darwin' ? resolveMacosManagedInstall(opts.scriptPath, opts) : null) : null;
   if (!target) return { target: null, tick: async () => false, dispose() {}, cleanupAutostartIfUninstalled: async () => false };
   const fsApi = opts.fs ?? fs.promises, uid = opts.uid ?? process.getuid?.() ?? -1, required = Math.max(2, opts.requiredMisses ?? DEFAULT_LINUX_INSTALL_WATCH_MISSES);
   let misses = 0, disposed = false, inFlight = false, confirmed = false;
@@ -76,7 +99,7 @@ export function startLinuxInstallWatch(opts: LinuxInstallWatchOptions) {
       const missing = await isLinuxInstallMissing(target, fsApi);
       if (disposed) return false;
       if ((misses = missing ? misses + 1 : 0) < required) return false;
-      confirmed = true; dispose(); opts.log?.info?.('Managed Linux installation removed; stopping Host cleanly', { kind: target.kind }); opts.onUninstall(); return true;
+      confirmed = true; dispose(); opts.log?.info?.('Managed installation removed; stopping Host cleanly', { kind: target.kind }); opts.onUninstall(); return true;
     } finally { inFlight = false; }
   };
   const timer = setInterval(() => { void tick().catch(e => opts.log?.warn('Linux install watch failed', { error: String(e) })); }, Math.max(10, opts.intervalMs ?? DEFAULT_LINUX_INSTALL_WATCH_INTERVAL_MS));
