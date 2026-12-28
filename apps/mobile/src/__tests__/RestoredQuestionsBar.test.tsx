@@ -38,7 +38,7 @@ vi.mock('@/theme', async () => {
 import { i18n } from '@/i18n';
 import { normalizeInputProjection } from '@/session/inputProjection';
 import { restoredAskUserCard } from '@/session/messageNormalize';
-import { RestoredQuestionsBar } from '@/session/RestoredQuestionsBar';
+import { readRestoredQuestionRow, RestoredQuestionsBar } from '@/session/RestoredQuestionsBar';
 import type { RemoteMessage } from '@/session/types';
 
 const row = (index: number, status = 'cancelled'): RemoteMessage => ({
@@ -145,11 +145,32 @@ describe('questions from before restart on the phone', () => {
     expect(calls.onFollowUp).not.toHaveBeenCalled();
   });
 
+  it('replaces a local copy of the original card with the fetched one, but never inserts an old card into the timeline', async () => {
+    const around = vi.fn(async () => [row(0, 'pending'), row(1)]);
+    const merge = vi.fn();
+    expect(await readRestoredQuestionRow({ sessionId: 's1', clientId: 'card-0', around, hasLocalRow: () => false, merge })).toMatchObject({ clientId: 'card-0' });
+    expect(merge).not.toHaveBeenCalled();
+    await readRestoredQuestionRow({ sessionId: 's1', clientId: 'card-0', around, hasLocalRow: (id) => id === 'card-0', merge });
+    expect(merge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientId: 'card-0' }));
+    expect(around).toHaveBeenCalledWith('s1', 'card-0', { radius: 0 });
+  });
+
+  it('keeps a card it could not read in the bar, says so and can retry', async () => {
+    const { calls, render } = mount();
+    calls.load.mockRejectedValueOnce(new Error('offline'));
+    await render();
+    expect(byTestId('session.restoredQuestions.unavailable')?.textContent).toContain(i18n.t('interaction.panel.restoredLoadFailed'));
+    expect(byTestId('session.restoredQuestions.pager')?.textContent).toContain('1/3');
+    await press(byTestId('session.restoredQuestions.retry'));
+    expect(host.textContent).toContain('Question 0?');
+  });
+
   it('is wired to the owner task detail, replaces the cached card with the fetched one, and closes through the computer', () => {
     const screen = readFileSync('app/sessions/[sessionId].tsx', 'utf8');
     expect(screen).toContain('(inputProjection.restoredQuestionClientIds?.length ?? 0) > 0 && canUseComposer && !shareSelectionActive && !isSharedTaskPeer(deviceId)');
-    expect(screen).toContain("const rows = await maker.aroundMessagesByClientId(sessionId, clientId, { radius: 0 });");
-    expect(screen).toContain('if (row) remoteSessionStore.mergeMessages(sessionId, [{ ...row, cacheReceipt: nextHistoryCacheReceipt() }], { authority });');
+    expect(screen).toContain('sessionId, clientId, around: maker.aroundMessagesByClientId,');
+    expect(screen).toContain('hasLocalRow: (id) => remoteSessionStore.getMessages(sessionId).some((item) => item.clientId === id),');
+    expect(screen).toContain('merge: (row) => remoteSessionStore.mergeMessages(sessionId, [{ ...row, cacheReceipt: nextHistoryCacheReceipt() }], { authority }),');
     expect(screen).toContain('liveQuestionActive={pending.length > 0}');
     expect(screen).toContain('onFollowUp={handleFollowUpAskUser}');
     expect(screen).toContain('onDismiss={(batch) => maker.dismissRestoredQuestions(sessionId, batch)}');

@@ -183,7 +183,9 @@
     "restoredFollowUpDisclaimer": "Pergunta de antes de reiniciar. A tarefa vai verificar se sua resposta ainda vale.",
     "restoredPage": "{{index}}/{{total}}",
     "restoredPrevious": "Anterior",
-    "restoredNext": "Próxima"
+    "restoredNext": "Próxima",
+    "restoredLoadFailed": "Não foi possível carregar esta pergunta agora",
+    "restoredRetry": "Tentar novamente"
   },
   "kinds": {
     "permission": {

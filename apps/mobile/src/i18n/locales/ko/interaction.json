@@ -183,7 +183,9 @@
     "restoredFollowUpDisclaimer": "재시작 전 질문입니다. 보낸 뒤 아직 유효한지는 작업이 판단합니다.",
     "restoredPage": "{{index}}/{{total}}",
     "restoredPrevious": "이전",
-    "restoredNext": "다음"
+    "restoredNext": "다음",
+    "restoredLoadFailed": "지금은 이 질문을 불러올 수 없습니다",
+    "restoredRetry": "다시 시도"
   },
   "kinds": {
     "permission": {

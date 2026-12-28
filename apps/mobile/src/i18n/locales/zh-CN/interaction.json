@@ -183,7 +183,9 @@
     "restoredFollowUpDisclaimer": "重启前的问题，提交后由任务判断是否还适用。",
     "restoredPage": "{{index}}/{{total}}",
     "restoredPrevious": "上一张",
-    "restoredNext": "下一张"
+    "restoredNext": "下一张",
+    "restoredLoadFailed": "暂时读不到这个问题",
+    "restoredRetry": "重试"
   },
   "kinds": {
     "permission": {

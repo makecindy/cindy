@@ -183,7 +183,9 @@
     "restoredFollowUpDisclaimer": "重启前之问，既呈则由任务自断其可否。",
     "restoredPage": "{{index}}/{{total}}",
     "restoredPrevious": "前一",
-    "restoredNext": "后一"
+    "restoredNext": "后一",
+    "restoredLoadFailed": "此问暂不可读",
+    "restoredRetry": "再试"
   },
   "kinds": {
     "permission": {

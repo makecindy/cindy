@@ -954,7 +954,7 @@ import { deriveMyQuestions, currentMyQuestion } from '@/session/myQuestions';
 import { mergeLoadedWithIndexedQuestions } from '@/session/mobileNavIndex';
 import { useMobileNavIndex } from '@/session/useMobileNavIndex';
 import { useMobileQuestionJump, useMobileQuestionReading } from '@/session/useMobileQuestionJump';
-import { RestoredQuestionsBar } from '@/session/RestoredQuestionsBar';
+import { readRestoredQuestionRow, RestoredQuestionsBar } from '@/session/RestoredQuestionsBar';
 import { messageReadingPosition } from '@/session/messageReadingPosition';
 import {
   commitMobileStreamingPrefixItems,
@@ -15395,12 +15395,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               clientIds={inputProjection.restoredQuestionClientIds ?? []}
               batch={inputProjection.restoredQuestionBatch}
               liveQuestionActive={pending.length > 0}
-              load={async (clientId) => {
+              load={(clientId) => {
                 const authority = remoteSessionStore.captureSessionMessageAuthority(sessionId);
-                const rows = await maker.aroundMessagesByClientId(sessionId, clientId, { radius: 0 });
-                const row = rows.find((item) => item.sessionId === sessionId && item.clientId === clientId && item.role === 'ask_user');
-                if (row) remoteSessionStore.mergeMessages(sessionId, [{ ...row, cacheReceipt: nextHistoryCacheReceipt() }], { authority });
-                return row ?? null;
+                return readRestoredQuestionRow({
+                  sessionId, clientId, around: maker.aroundMessagesByClientId,
+                  hasLocalRow: (id) => remoteSessionStore.getMessages(sessionId).some((item) => item.clientId === id),
+                  merge: (row) => remoteSessionStore.mergeMessages(sessionId, [{ ...row, cacheReceipt: nextHistoryCacheReceipt() }], { authority }),
+                });
               }}
               recheck={async () => {
                 const projection = normalizeInputProjection(await maker.input.getProjection(sessionId), sessionId);

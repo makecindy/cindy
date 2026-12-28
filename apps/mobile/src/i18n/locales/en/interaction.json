@@ -183,7 +183,9 @@
     "restoredFollowUpDisclaimer": "Asked before the restart. The session will check whether your answer still applies.",
     "restoredPage": "{{index}}/{{total}}",
     "restoredPrevious": "Previous",
-    "restoredNext": "Next"
+    "restoredNext": "Next",
+    "restoredLoadFailed": "Couldn't load this question right now",
+    "restoredRetry": "Retry"
   },
   "kinds": {
     "permission": {

@@ -10,9 +10,22 @@ import type { RemoteMessage } from './types';
 
 type LoadedCard = {
   clientId: string;
-  askedAt: string;
-  card: NonNullable<ReturnType<typeof restoredAskUserCard>>;
+  askedAt: string | null;
+  card: NonNullable<ReturnType<typeof restoredAskUserCard>> | null;
 };
+
+export async function readRestoredQuestionRow({ sessionId, clientId, around, hasLocalRow, merge }: {
+  sessionId: string;
+  clientId: string;
+  around: (sessionId: string, clientId: string, opts: { radius: number }) => Promise<RemoteMessage[]>;
+  hasLocalRow: (clientId: string) => boolean;
+  merge: (row: RemoteMessage) => void;
+}): Promise<RemoteMessage | null> {
+  const rows = await around(sessionId, clientId, { radius: 0 });
+  const row = rows.find((item) => item.sessionId === sessionId && item.clientId === clientId && item.role === 'ask_user');
+  if (row && hasLocalRow(clientId)) merge(row);
+  return row ?? null;
+}
 
 export function RestoredQuestionsBar({
   sessionId,
@@ -45,19 +58,21 @@ export function RestoredQuestionsBar({
   const [selected, setSelected] = useState<string | null>(null);
   const [closing, setClosing] = useState(false);
   const [cards, setCards] = useState<LoadedCard[]>([]);
+  const [attempt, setAttempt] = useState(0);
   const key = clientIds.join('\u0000');
 
   useEffect(() => {
     let current = true;
     void Promise.all(clientIds.map(async (clientId): Promise<LoadedCard | null> => {
-      const message = await load(clientId).catch(() => null);
+      const message = await load(clientId).catch(() => undefined);
+      if (message === undefined) return { clientId, askedAt: null, card: null };
       const card = message ? restoredAskUserCard(message) : null;
       return message && card ? { clientId, askedAt: message.createdAt, card } : null;
     })).then((loaded) => {
       if (current) setCards(loaded.filter((card): card is LoadedCard => card !== null));
     });
     return () => { current = false; };
-  }, [key, sessionId]);
+  }, [key, sessionId, attempt]);
 
   if (!cards.length) return null;
   const expanded = collapsed === null ? !liveQuestionActive : !collapsed;
@@ -128,7 +143,7 @@ export function RestoredQuestionsBar({
         >
           <View style={styles.metaRow}>
             <Text numberOfLines={1} style={styles.askedAt}>
-              {t('interaction.panel.restoredAskedAt', { time: timeFormat.format(new Date(current.askedAt)) })}
+              {current.askedAt === null ? '' : t('interaction.panel.restoredAskedAt', { time: timeFormat.format(new Date(current.askedAt)) })}
             </Text>
             {total > 1 ? (
               <View style={styles.pager} testID="session.restoredQuestions.pager">
@@ -145,15 +160,25 @@ export function RestoredQuestionsBar({
             ) : null}
           </View>
           <View testID="session.restoredQuestions.card">
-            <AskUserHistoryCard
-              key={current.clientId}
-              sessionId={sessionId}
-              deviceId={deviceId}
-              requestId={current.card.requestId}
-              classification={current.card.classification}
-              restored
-              onFollowUp={(submission) => submit(current, submission)}
-            />
+            {current.card ? (
+              <AskUserHistoryCard
+                key={current.clientId}
+                sessionId={sessionId}
+                deviceId={deviceId}
+                requestId={current.card.requestId}
+                classification={current.card.classification}
+                restored
+                onFollowUp={(submission) => submit(current, submission)}
+              />
+            ) : (
+              <View style={styles.unavailable} testID="session.restoredQuestions.unavailable">
+                <Text style={styles.unavailableText}>{t('interaction.panel.restoredLoadFailed')}</Text>
+                <Pressable accessibilityRole="button" onPress={() => setAttempt((value) => value + 1)}
+                  style={styles.retry} testID="session.restoredQuestions.retry">
+                  <Text style={styles.closeText}>{t('interaction.panel.restoredRetry')}</Text>
+                </Pressable>
+              </View>
+            )}
           </View>
           {batch ? <Text style={styles.hint}>{t('interaction.panel.restoredDismissHint')}</Text> : null}
         </ScrollView>
@@ -229,6 +254,14 @@ const makeStyles = (colors: ThemeColors) =>
       fontVariant: ['tabular-nums'],
       lineHeight: lineHeight.caption,
     },
+    unavailable: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm, justifyContent: 'space-between' },
+    unavailableText: {
+      color: colors.textSecondary,
+      flex: 1,
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
+    },
+    retry: { justifyContent: 'center', minHeight: 44, paddingHorizontal: spacing.sm },
     hint: {
       color: colors.textTertiary,
       fontSize: typeScale.caption,

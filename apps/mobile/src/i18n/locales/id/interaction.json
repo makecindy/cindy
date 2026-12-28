@@ -183,7 +183,9 @@
     "restoredFollowUpDisclaimer": "Pertanyaan sebelum mulai ulang. Tugas akan memeriksa apakah jawabanmu masih berlaku.",
     "restoredPage": "{{index}}/{{total}}",
     "restoredPrevious": "Sebelumnya",
-    "restoredNext": "Berikutnya"
+    "restoredNext": "Berikutnya",
+    "restoredLoadFailed": "Pertanyaan ini belum bisa dimuat",
+    "restoredRetry": "Coba lagi"
   },
   "kinds": {
     "permission": {
