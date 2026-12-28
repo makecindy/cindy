@@ -814,6 +814,8 @@
     "codexUnrecoverableToolCall": "Das Modell hat einen nicht wiederherstellbaren Werkzeugaufruf zurückgegeben. Prüfe vor dem Fortfahren die vorhandenen Ergebnisse. Führe bereits übermittelte Werkzeugaufrufe nicht erneut aus.",
     "worktreeReservationConflict": "Zusätzliche Dateien oder Ordner haben den Checkout blockiert. Alles blieb erhalten. Nur wenn der Checkout für diesen Arbeitsbereich noch aussteht, prüfe auch versteckte Einträge auf dem ausführenden Computer. Lass .git an Ort und Stelle, verschiebe nur eindeutig zusätzliche Einträge und versuche es erneut.",
     "unexecutedToolMarkup": "Das Modell hat einen Werkzeugaufruf als Text ausgegeben. Die Ausführung konnte nicht bestätigt werden, daher wurde dieser Durchgang nicht abgeschlossen.",
+    "codexCompactionNotConverging": "Codex hat diese Runde automatisch gestoppt. Trotz mehrfacher Komprimierung sank die gemeldete Kontextgröße kaum. Die Ursache ist unklar. Prüfe vor dem Fortfahren die Nachrichten in der Warteschlange und den Status externer Aktionen im Lesemodus. Sende bei unklarem Status nichts erneut.",
+    "codexCompactionNotConvergingModelSwitch": "Codex hat diese Runde nach mehrfacher Kontextkomprimierung gestoppt. Das Modell wurde gewechselt. Du kannst zum ursprünglichen Modell zurückkehren. Prüfe vor dem Fortfahren die Nachrichten in der Warteschlange und den Status externer Aktionen im Lesemodus. Sende bei unklarem Status nichts erneut.",
     "codexReconnectStalled": "Die Modellverbindung konnte innerhalb von 2 Minuten nicht wiederhergestellt werden.",
     "reconnectAutoResumeDisabled": "Die automatische Fortsetzung ist deaktiviert.",
     "reconnectAutoResumeExhausted": "Die maximale Anzahl automatischer Fortsetzungsversuche ist erreicht.",

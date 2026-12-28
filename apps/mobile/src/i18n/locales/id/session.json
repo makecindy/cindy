@@ -814,6 +814,8 @@
     "codexUnrecoverableToolCall": "Model mengembalikan panggilan alat yang tidak dapat dipulihkan. Periksa hasil yang sudah ada sebelum melanjutkan, dan jangan jalankan ulang panggilan alat yang telah dikirim.",
     "worktreeReservationConflict": "File atau folder tambahan menghalangi checkout. Semuanya tetap tersimpan. Hanya jika ruang kerja tugas ini masih menunggu checkout, periksa juga item tersembunyi di komputer yang menjalankan tugas. Biarkan .git di tempatnya, pindahkan hanya item yang dipastikan tambahan, lalu coba lagi.",
     "unexecutedToolMarkup": "Model menulis panggilan tool sebagai teks; hasil eksekusinya tidak dapat dipastikan dan ronde ini belum selesai.",
+    "codexCompactionNotConverging": "Codex menghentikan giliran ini karena ukuran konteks yang dilaporkan hampir tidak berkurang setelah beberapa kali pemadatan. Penyebabnya belum diketahui. Sebelum melanjutkan, periksa antrean pesan dan lihat status tindakan eksternal dalam mode baca saja. Jangan kirim ulang jika statusnya belum jelas.",
+    "codexCompactionNotConvergingModelSwitch": "Codex menghentikan giliran ini setelah berulang kali memadatkan konteks. Model berubah selama tugas ini. Anda bisa kembali ke model awal. Sebelum melanjutkan, periksa antrean pesan dan lihat status tindakan eksternal dalam mode baca saja. Jangan kirim ulang jika statusnya belum jelas.",
     "codexReconnectStalled": "Koneksi model tidak pulih dalam 2 menit.",
     "reconnectAutoResumeDisabled": "Lanjutan otomatis dimatikan.",
     "reconnectAutoResumeExhausted": "Lanjutan otomatis mencapai batas percobaannya.",

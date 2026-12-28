@@ -814,6 +814,8 @@
     "codexUnrecoverableToolCall": "The model returned an unrecoverable tool call. Check existing results before continuing. Do not repeat tool calls that were already delivered.",
     "worktreeReservationConflict": "Extra files or folders blocked checkout. All were kept. Only if this session’s workspace is still awaiting checkout, check hidden items on the computer running the session. Leave .git in place, move only confirmed extras out and retry.",
     "unexecutedToolMarkup": "The model wrote a tool call as text. Execution could not be confirmed, so this turn did not complete.",
+    "codexCompactionNotConverging": "Codex stopped this turn after repeated compaction didn’t reduce the reported context size enough. The cause is unknown. Before continuing, review queued messages and check external actions in read-only mode. Don’t resubmit if their status is unclear.",
+    "codexCompactionNotConvergingModelSwitch": "Codex stopped this turn after repeated context compaction. The model changed during this session. Consider switching back. Before continuing, review queued messages and check external actions in read-only mode. Don’t resubmit if their status is unclear.",
     "codexReconnectStalled": "The model connection did not recover within 2 minutes.",
     "reconnectAutoResumeDisabled": "Automatic continuation is turned off.",
     "reconnectAutoResumeExhausted": "Automatic continuation reached its retry limit.",
