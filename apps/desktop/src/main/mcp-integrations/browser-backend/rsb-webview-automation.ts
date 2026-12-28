@@ -2676,25 +2676,29 @@ export class RsbWebviewAutomation {
             const start = await centerOfNode(send, resolvedStart);
             const end = await centerOfNode(send, resolvedEnd);
             await assertNonZeroGuestViewport(send);
+            let lastCursorX = start.x;
+            let lastCursorY = start.y;
             emitCursor(start.x, start.y, 'drag', true);
-            await send('Input.dispatchMouseEvent', {
-              type: 'mouseMoved',
-              x: start.x,
-              y: start.y,
-            });
-            await send('Input.dispatchMouseEvent', {
-              type: 'mousePressed',
-              x: start.x,
-              y: start.y,
-              button: 'left',
-              clickCount: 1,
-            });
             try {
+              await send('Input.dispatchMouseEvent', {
+                type: 'mouseMoved',
+                x: start.x,
+                y: start.y,
+              });
+              await send('Input.dispatchMouseEvent', {
+                type: 'mousePressed',
+                x: start.x,
+                y: start.y,
+                button: 'left',
+                clickCount: 1,
+              });
               for (let step = 1; step <= 8; step += 1) {
                 const ratio = step / 8;
                 const nextX = start.x + (end.x - start.x) * ratio;
                 const nextY = start.y + (end.y - start.y) * ratio;
                 if (step === 4 || step === 8) {
+                  lastCursorX = nextX;
+                  lastCursorY = nextY;
                   emitCursor(nextX, nextY, 'drag', true);
                 }
                 await send('Input.dispatchMouseEvent', {
@@ -2705,6 +2709,8 @@ export class RsbWebviewAutomation {
                   buttons: 1,
                 });
               }
+              lastCursorX = end.x;
+              lastCursorY = end.y;
               await send('Input.dispatchMouseEvent', {
                 type: 'mouseReleased',
                 x: end.x,
@@ -2713,7 +2719,7 @@ export class RsbWebviewAutomation {
                 clickCount: 1,
               });
             } finally {
-              emitCursor(end.x, end.y, 'drag', false);
+              emitCursor(lastCursorX, lastCursorY, 'drag', false);
             }
             return { tabId, kind: request.kind, start, end };
           } finally {

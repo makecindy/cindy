@@ -936,4 +936,61 @@ describe('RsbWebviewAutomation act', () => {
       { x: 120, y: 240 },
     ]);
   });
+
+  it('releases drag cursor pressed state when initial mouse dispatch rejects', async () => {
+    for (const failOnType of ['mouseMoved', 'mousePressed'] as const) {
+      const harness = debuggerHarness(async (method, params) => {
+        if (method === 'Accessibility.getFullAXTree') {
+          return {
+            nodes: [
+              { nodeId: '1', role: { value: 'button' }, name: { value: 'Start' }, backendDOMNodeId: 10 },
+              { nodeId: '2', role: { value: 'button' }, name: { value: 'End' }, backendDOMNodeId: 11 },
+            ],
+          };
+        }
+        if (method === 'Runtime.evaluate') {
+          return { result: { value: { resources: [] } } };
+        }
+        if (method === 'DOM.resolveNode') {
+          return { object: { objectId: `obj-${String(params?.backendNodeId ?? '1')}` } };
+        }
+        if (method === 'Runtime.callFunctionOn') {
+          return { result: { value: { ok: true } } };
+        }
+        if (method === 'DOM.getBoxModel') {
+          return {
+            model: {
+              content:
+                params?.backendNodeId === 10
+                  ? [20, 40, 60, 40, 60, 80, 20, 80]
+                  : [120, 140, 160, 140, 160, 180, 120, 180],
+            },
+          };
+        }
+        if (method === 'Page.getLayoutMetrics') {
+          return { cssVisualViewport: { clientWidth: 800, clientHeight: 600 } };
+        }
+        if (method === 'Input.dispatchMouseEvent' && params?.type === failOnType) {
+          throw new Error(`debugger detached during ${failOnType}`);
+        }
+        return {};
+      });
+      (harness.wc as unknown as { getZoomFactor?: () => number }).getZoomFactor = () => 1.5;
+
+      const auto = automation();
+      await auto.snapshot('tab-1', harness.wc, { action: 'snapshot' });
+
+      const dragSignals: unknown[] = [];
+      await expect(
+        auto.act('tab-1', harness.wc, { kind: 'drag', startRef: 'e1', endRef: 'e2' }, {
+          onCursor: (signal) => dragSignals.push(signal),
+        }),
+      ).rejects.toThrow(`debugger detached during ${failOnType}`);
+
+      expect(dragSignals).toEqual([
+        { x: 60, y: 90, action: 'drag', pressed: true },
+        { x: 60, y: 90, action: 'drag', pressed: false },
+      ]);
+    }
+  });
 });
