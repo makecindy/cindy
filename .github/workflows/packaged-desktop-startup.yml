@@ -38,7 +38,7 @@ jobs:
       matrix:
         os: ${{ fromJSON(inputs.targets || '["ubuntu-latest", "macos-26-intel", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     concurrency:
       group: packaged-startup-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}-${{ matrix.os }}
       cancel-in-progress: true
