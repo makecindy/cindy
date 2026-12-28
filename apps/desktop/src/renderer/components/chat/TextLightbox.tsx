@@ -19,7 +19,9 @@ import {
 import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
 import { FocusScope } from '@radix-ui/react-focus-scope';
 import { isFileUrlHostHref, normalizeMarkdownImageSrc, toLocalFileUrl } from '@/lib/localPathResolver';
+import { initialDownloadProgress } from '../../../shared/downloadProgress';
 import { rewriteToRemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
+import { RemoteFileWaiting } from './RemoteFileWaiting';
 import { AttachmentCollectionContext } from './AttachmentCollectionContext';
 import { ImageGalleryContext, ImageGalleryScopeContext, type GalleryImage } from './ImageGalleryContext';
 import {
@@ -39,6 +41,7 @@ import {
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { isRemoteFileOpenBlocked } from '../../../shared/remoteFileOpenSafety';
 import { toWorkdirRel } from '../../../shared/workdirPath';
 import type { DocumentGitTarget } from './DocumentGitChanges';
 import {
@@ -50,7 +53,7 @@ import { createPortal } from 'react-dom';
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { acquireFindInPage, isPreviewPopupKeyEvent } from '@/components/find-in-page/findInPageOwnership';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
-import { ArrowLeft, Copy, GitCompareArrows, Search, WrapText, ListOrdered, ExternalLink, TriangleAlert } from 'lucide-react';
+import { ArrowLeft, Copy, Download, GitCompareArrows, Search, WrapText, ListOrdered, ExternalLink, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn, basename } from '@/lib/utils';
@@ -59,7 +62,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { toast } from '@/lib/toast';
 import { detectRenderable } from '@/lib/textPreview';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
-import { observeFileTransferProgressText } from '@/lib/fileTransferProgress';
+import { createDownloadProgressTracker, observeFileTransferProgress } from '@/lib/fileTransferProgress';
 import {
   chatFileErrorText,
   downloadRemoteChatEntry,
@@ -219,7 +222,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     [remoteOrigin, sessionFileCtx.origin, sessionFileCtx.workingDir],
   );
   const [remoteCopy, setRemoteCopy] = useState<{ cachePath: string; stale: boolean } | null>(null);
-  const [fetchProgressText, setFetchProgressText] = useState<string | null>(null);
+  const [fetchProgress, setFetchProgress] = useState(initialDownloadProgress);
   const isClosingRef = useRef(false);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
@@ -423,8 +426,10 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     }
     seenRefreshTokenRef.current = refreshToken;
     setLoadState({ phase: 'loading' });
-    setFetchProgressText(null);
-    const progress = remoteOrigin ? observeFileTransferProgressText(setFetchProgressText) : null;
+    setFetchProgress(initialDownloadProgress());
+    const track = createDownloadProgressTracker();
+    const progress = remoteOrigin ? observeFileTransferProgress((event) => setFetchProgress(track(event))) : null;
+    let fetching = remoteOrigin !== null;
     const reportRefresh = (fresh: boolean) => {
       if (refreshToken <= 0) return;
       if (pendingRefreshTokenRef.current === refreshToken) {
@@ -439,6 +444,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           const fetched = await fetchChatFileToCache(
             remoteOrigin, sessionFileCtx.workingDir, filePath, progress?.requestId,
           );
+          fetching = false;
           progress?.dispose();
           if (cancelled) return;
           if (!fetched.ok) {
@@ -502,6 +508,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     return () => {
       cancelled = true;
       progress?.dispose();
+      if (progress && fetching) void window.electronAPI.fileBrowser.chatCancel(progress.requestId).catch(() => {});
     };
   }, [filePath, remoteOrigin, sessionFileCtx.workingDir, t, retry, refreshToken]);
 
@@ -589,6 +596,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
         : null;
 
   const showOversize = loadState.phase === 'oversize';
+  const openBlocked =
+    remoteOrigin !== null && [filePath, remoteCopy?.cachePath ?? ''].some(isRemoteFileOpenBlocked);
   const oversizeSizeText = showOversize ? formatBytes(loadState.size) : '';
   const oversizeLimitMb = showOversize ? loadState.limitMb : OVERSIZE_LIMIT_MB;
 
@@ -776,7 +785,11 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           </div>
         ) : null}
         {!contentReady &&
-          (showSpinner ? (
+          (remoteOrigin ? (
+            <div className="min-h-0 flex-1">
+              <RemoteFileWaiting name={displayName} progress={fetchProgress} />
+            </div>
+          ) : showSpinner ? (
             <div
               className={cn(
                 'flex flex-1 flex-col items-center justify-center gap-3',
@@ -784,11 +797,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
               )}
             >
               <Spinner size={32} className="text-[var(--msg-tool-card-chevron)]" />
-              <div>
-                {remoteOrigin
-                  ? (fetchProgressText ?? t('chat.remoteFile.fetching'))
-                  : t('chat.textLightbox.loading')}
-              </div>
+              <div>{t('chat.textLightbox.loading')}</div>
             </div>
           ) : (
             <div className="flex-1" />
@@ -829,20 +838,37 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
               className="text-13 leading-[1.6] text-[var(--msg-tool-card-chevron)]"
               style={{ maxWidth: 480 }}
             >
-              {t('chat.textLightbox.oversizeBody', { size: oversizeSizeText, limit: oversizeLimitMb })}
+              {openBlocked
+                ? t('chat.textLightbox.oversizeDownloadBody', { size: oversizeSizeText, limit: oversizeLimitMb })
+                : t('chat.textLightbox.oversizeBody', { size: oversizeSizeText, limit: oversizeLimitMb })}
             </div>
-            <Button
-              variant="cta"
-              size="lg"
-              compact
-              type="button"
-              onClick={openInSystem}
-              disabled={!localActionsReady}
-              className="mt-2"
-            >
-              <ExternalLink size={14} />
-              {t('chat.textLightbox.openInSystem')}
-            </Button>
+            {openBlocked ? (
+              <Button
+                variant="cta"
+                size="lg"
+                compact
+                type="button"
+                onClick={showInFolder}
+                disabled={!localActionsReady}
+                className="mt-2"
+              >
+                <Download size={14} />
+                {t('chat.remoteFile.downloadToLocal')}
+              </Button>
+            ) : (
+              <Button
+                variant="cta"
+                size="lg"
+                compact
+                type="button"
+                onClick={openInSystem}
+                disabled={!localActionsReady}
+                className="mt-2"
+              >
+                <ExternalLink size={14} />
+                {t('chat.textLightbox.openInSystem')}
+              </Button>
+            )}
           </div>
         )}
 
@@ -930,6 +956,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
                         workingDir={fileParentDir}
                         content={loadState.content}
                         emitSourceLines={initialLine != null}
+                        sourceLineAnchor={targetLine ?? undefined}
                         remoteMediaOrigin={previewRemoteMediaOrigin}
                         enableDocumentGallery
                         gallerySection={filePath}

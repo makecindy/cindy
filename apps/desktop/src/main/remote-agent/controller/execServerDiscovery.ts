@@ -177,6 +177,36 @@ function configResult(value: unknown): JsonRecord {
   };
 }
 
+export interface ConfiguredHttpServer {
+  name: string;
+  url: string;
+  tokenVariable?: string;
+}
+
+function meetsRequirement(requirement: unknown, url: string): boolean {
+  if (!isUrlRequirement(requirement)) return false;
+  const expected = ((requirement as JsonRecord).identity as JsonRecord).url;
+  if (!isRecord(expected)) return expected === url;
+  if (expected.match === 'exact') return expected.value === url;
+  return expected.match === 'prefix' && url.startsWith(textOf(expected.value));
+}
+
+export function configuredHttpServers(value: unknown): ConfiguredHttpServer[] {
+  const merged = new Map<string, JsonRecord>();
+  for (const { servers } of readLayers(configResult(value).config).layers) {
+    for (const [name, server] of Object.entries(servers ?? {})) merged.set(name, { ...merged.get(name), ...recordOf(server) });
+  }
+  const requirements = readLayers(recordOf(value).requirements).layers.flatMap(({ servers }): JsonRecord[] => (servers ? [servers] : []));
+  return [...merged].flatMap(([name, server]) => {
+    const url = textOf(server.url);
+    const required = requirements.filter((layer) => Object.hasOwn(layer, name));
+    const permitted = requirements.length === 0
+      || (required.length > 0 && required.every((layer) => meetsRequirement(layer[name], url)));
+    if (server.enabled === false || !permitted) return [];
+    return [{ name, url, ...(server.bearer_token_env_var === undefined ? {} : { tokenVariable: textOf(server.bearer_token_env_var) }) }];
+  });
+}
+
 class DiscoveredFiles {
   private readonly directories: string[];
   omitted = false;

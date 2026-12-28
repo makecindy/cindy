@@ -118,7 +118,7 @@ const secondaryActionClass = cn(
 );
 const allowActionClass = cn(actionClass, '[--button-face-border:var(--chat-input-border)]');
 
-const initialInteraction = { pointerId: null as number | null, spaceDown: false, reviewed: false, showAll: false, linkOpenFailed: false };
+const initialInteraction = { pointerId: null as number | null, spaceDown: false, reviewed: false, avatarLoaded: false, showAll: false, linkOpenFailed: false };
 
 export function PermissionPrompt({
   permission,
@@ -164,6 +164,10 @@ export function PermissionPrompt({
   const { toolName, input, description, suggestions, autoReviewUnavailable,
     autoReviewReason, submitting, submissionFailed } = permission;
   const isMcpUrl = toolName === 'mcp_url' && typeof input.url === 'string' && /^https?:\/\//i.test(input.url);
+  const avatar = toolName === 'cindy.group.avatar';
+  const preview = avatar && typeof input.preview === 'string' && input.preview.startsWith('data:image/jpeg;base64,')
+    ? input.preview : null;
+  const awaitingPreview = avatar && !interaction.avatarLoaded;
   const isMediaDownload = toolName === 'cindy.media.download';
   const isPluginInstallConsent = toolName === GHOST_INSTALL_CONSENT_TOOL_NAME;
   const isFirstInstall = isPluginInstallConsent && input.operation === 'install';
@@ -185,6 +189,7 @@ export function PermissionPrompt({
       : t(key.replace('interaction.presentation.permission.', 'newChat.permissionPrompt.'), { defaultValue: fallback, ...values }),
   });
   const { codeContent, hiddenNotice } = useMemo(() => {
+    if (avatar) return { codeContent: '', hiddenNotice: null };
     const localizer: PresentationLocalizer = {
       translate: (key, fallback, values) =>
         t(key.replace('interaction.presentation.permission.', 'newChat.permissionPrompt.'), { defaultValue: fallback, ...values }),
@@ -193,7 +198,7 @@ export function PermissionPrompt({
     const notice = permissionHiddenNotice(collapsed, localizer);
     const shown = notice && showAll ? previewToolInput(toolName, input, { showAll, localizer }) : collapsed;
     return { codeContent: notice && !showAll ? `${shown.text}…` : shown.text, hiddenNotice: notice };
-  }, [toolName, input, showAll, t]);
+  }, [avatar, toolName, input, showAll, t]);
   const sessionSuggestions = useMemo(() => filterSessionScopedSuggestions(suggestions), [suggestions]);
   const canAlwaysAllowForSession = !isPluginInstallConsent && sessionSuggestions.length > 0;
   const canAlwaysAllowForgePlugin =
@@ -216,13 +221,13 @@ export function PermissionPrompt({
   const allowScope = scopeLabels?.join(t('newChat.permissionPrompt.ruleSeparator')) ?? null;
 
   const handleAllowOnce = useCallback(() => {
-    if (submitting) return;
+    if (submitting || awaitingPreview) return;
     if (showInstallSummary && !isFirstInstall) {
       updateInteraction({ reviewed: true });
       return;
     }
-    onRespond({ behavior: 'allow' });
-  }, [onRespond, updateInteraction, showInstallSummary, isFirstInstall, submitting]);
+    onRespond({ behavior: 'allow', ...(avatar ? { updatedInput: { groupAvatarPreview: requestId } } : {}) });
+  }, [avatar, awaitingPreview, requestId, onRespond, updateInteraction, showInstallSummary, isFirstInstall, submitting]);
 
   const handleAlwaysAllow = useCallback(() => {
     if (submitting) return;
@@ -340,7 +345,9 @@ export function PermissionPrompt({
         </p>
       )}
 
-      {!showInstallSummary && <div
+      {preview && <img key={requestId} src={preview} alt={description || displayTitle}
+        className="mt-3 size-28 rounded-full" onLoad={() => updateInteraction({ avatarLoaded: true })} />}
+      {!avatar && !showInstallSummary && <div
         className={cn(
           'mt-3 overflow-auto rounded-lg border px-3.5 py-2.5',
           'border-[var(--perm-code-border)] bg-[var(--perm-code-bg)]',
@@ -515,7 +522,7 @@ export function PermissionPrompt({
           palette="permission"
           size="lg"
           onClick={handleAllowOnce}
-          disabled={submitting}
+          disabled={submitting || awaitingPreview}
           className={allowActionClass}
         >
           <span>{t(isFirstInstall ? 'settings.ghosts.installConsent.confirmInstall' : showInstallSummary ? 'settings.ghosts.contribution.viewDetails' : isMcpUrl ? 'newChat.permissionPrompt.mcpComplete' : isMediaDownload ? 'newChat.mediaDownload.allow' : 'agentIsland.native.allowOnce')}</span>

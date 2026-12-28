@@ -125,6 +125,36 @@ vi.mock('@/lib/toast', () => ({
   toast: { success: mocks.toastSuccess, error: mocks.toastError },
 }));
 
+it.each(['live', 'tail', 'history'])('shows the ordered recovery stop alongside the original %s error', surface => {
+  const message = 'ACP session/prompt failed (-32603): Temporary upstream failure';
+  const modelGroupRecoveryStop = {
+    stop: 'candidates-exhausted',
+    candidates: [
+      { modelName: 'DeepSeek', reason: 'limited' },
+      { modelName: 'OpenCode', reason: 'retryLimit' },
+      { modelName: 'Go', reason: 'unavailable' },
+      { modelName: 'HY4', reason: 'limited' },
+    ],
+  } as const;
+  const retry = vi.fn();
+  const { rerender } = render(surface === 'live'
+    ? <ErrorBanner agentKind="acp" error={message} modelGroupRecoveryStop={modelGroupRecoveryStop} retryText="original" onRetry={retry} />
+    : surface === 'tail'
+      ? <ErrorTailErrorBanner errorText={message} modelGroupRecoveryStop={modelGroupRecoveryStop} onContinue={retry} onDismiss={vi.fn()} />
+      : <ErrorMessageCard message={message} modelGroupRecoveryStop={modelGroupRecoveryStop} />);
+  expect(screen.getByText('modelGroups.recovery.exhausted')).toBeTruthy();
+  expect(screen.getAllByRole('listitem').map(row => row.textContent)).toEqual([
+    '1. DeepSeek · modelGroups.why.limited', '2. OpenCode · modelGroups.recovery.retryLimit',
+    '3. Go · modelGroups.why.unavailable', '4. HY4 · modelGroups.why.limited',
+  ]);
+  fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+  expect(screen.getByText(message)).toBeTruthy();
+  rerender(<ErrorMessageCard message={message} modelGroupRecoveryStop={{ stop: 'recovery-budget-exhausted', budget: 'episode' }} />);
+  expect(screen.getByText('modelGroups.recovery.budget')).toBeTruthy();
+  expect(screen.queryByText('modelGroups.recovery.exhausted')).toBeNull();
+  expect(screen.queryByRole('listitem')).toBeNull();
+});
+
 describe('ErrorBanner OpenAI connection recovery', () => {
   it('offers model selection for an empty companion chain without leaking the refusal code', () => {
     const select = vi.fn();

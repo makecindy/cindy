@@ -42,7 +42,7 @@ type TaskLocation = 'local' | 'ssh' | 'unknown';
 export interface AttachmentNormalizerPorts extends AttachmentNormalizerIO {
   getTempDir(): string;
   getTaskLocation?(sessionId: string): Promise<TaskLocation>;
-  rejectAttachment?(cause: unknown): never;
+  rejectAttachment?(cause: unknown, reason: string): never;
   isRemoteAttachmentRef: typeof import('../device-link/remoteAttachment.js').isRemoteAttachmentRef;
   parseRemoteAttachmentRef: typeof import('../device-link/remoteAttachment.js').parseRemoteAttachmentRef;
   captureIO?(sessionId: string): AttachmentNormalizerIO;
@@ -397,7 +397,7 @@ function attachmentFailureReason(cause: unknown): string {
 function rejectAttachmentTransfer(cause?: unknown, event = 'attachment normalization rejected'): never {
   const reason = attachmentFailureReason(cause);
   log.warn(event, { reason });
-  if (ports.rejectAttachment) return ports.rejectAttachment(cause);
+  if (ports.rejectAttachment) return ports.rejectAttachment(cause, reason);
   if ((cause as { code?: string })?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED') throw cause;
   const suffix = reason === 'unknown' ? '' : ` (${reason})`;
   throwIpcError('DEVICE_LINK_MEDIA_TRANSFER_FAILED', `Attachment transfer failed${suffix}`);
@@ -1198,5 +1198,6 @@ return {
   materializeQueuedOssAttachmentsDeferred, collectQueuedAttachmentRefs, materializeDirectSendOssAttachments,
   restoreQueuedAttachmentParts,
   cleanupSessionTempAttachments, cleanupOrphanedTempAttachments,
+  attachmentFailureReason,
 };
 }
