@@ -1,3 +1,4 @@
+import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { LocalHistoryPageRead } from './localHistoryPageRead';
 import type { PlanAnnotation } from '@/components/new-chat/planAnnotations';
 import { omittedImageName } from './omittedImageName';
@@ -96,7 +97,6 @@ import {
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
   parseAgentErrorCode,
-  localizeSubscriptionAccountError,
   localizeUnavailableModelGroup,
 } from '@cindy/maker-shared/error-redaction';
 import {
@@ -267,6 +267,7 @@ import {
 } from '@/lib/remoteDataOwnerPushFence';
 import {
   buildUserMessageAttachmentPayload,
+  countPathsFromOtherDevice,
   type RenderImageAttachment,
 } from '@/lib/messageAttachmentPayload';
 import {
@@ -454,7 +455,7 @@ export function remoteErrorI18nKey(msg: string): string | undefined {
   const remoteTargetKey = hostRemoteTargetErrorI18nKey(msg);
   if (remoteTargetKey) return remoteTargetKey;
   const parsed = parseAgentErrorCode(msg);
-  return parsed ? chatRemoteErrorGuidanceKey(parsed.code, null) : undefined;
+  return parsed ? chatRemoteErrorGuidanceKey(parsed.code, null, msg) : undefined;
 }
 
 export function decodeRemoteErrorMessage(msg: string): string {
@@ -462,7 +463,7 @@ export function decodeRemoteErrorMessage(msg: string): string {
   if (held) return i18n.t(held);
   const routeGuidance = localizeUnavailableModelGroup(msg, i18n.t);
   if (routeGuidance) return routeGuidance;
-  const subscriptionGuidance = localizeSubscriptionAccountError(msg, i18n.t, i18n.resolvedLanguage ?? i18n.language);
+  const subscriptionGuidance = localizeSubscriptionSelectionError(msg, i18n.t, i18n.resolvedLanguage ?? i18n.language);
   if (subscriptionGuidance) return subscriptionGuidance;
   const recovery = sharedTaskRecoveryReason(msg);
   if (recovery) return i18n.t(`sharedTaskRecovery.reason.${recovery}`);
@@ -472,7 +473,7 @@ export function decodeRemoteErrorMessage(msg: string): string {
   if (remoteTargetKey) return i18n.t(remoteTargetKey);
   const parsed = parseAgentErrorCode(msg);
   return parsed
-    ? i18n.t(chatRemoteErrorGuidanceKey(parsed.code, null)!, { defaultValue: parsed.fallback })
+    ? i18n.t(chatRemoteErrorGuidanceKey(parsed.code, null, msg)!, { defaultValue: parsed.fallback })
     : msg;
 }
 
@@ -495,7 +496,7 @@ export function remoteErrorMessageForBanner(error: unknown): string {
   if (maintenanceInputRefused(error)) return i18n.t('newChat.remoteOutbox.maintenanceRetry');
   const held = hostProfileHoldI18nKey(msg, 'send');
   if (held) return i18n.t(held);
-  if (localizeSubscriptionAccountError(msg, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return msg;
+  if (localizeSubscriptionSelectionError(msg, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return msg;
   if (isMemberTokenLimitPaused(msg)) return msg;
   const key = remoteErrorI18nKey(msg);
   return key && i18n.exists(key) ? msg : decodeRemoteErrorMessage(msg);
@@ -12618,6 +12619,25 @@ function discardRemotePendingMessage(
   pumpRemoteOptimisticSendsAfterCurrent(sessionId);
 }
 
+const messagesCheckedForForeignPaths = new WeakSet<QueuedMessage>();
+
+function recordPathsFromOtherDevice(
+  sessionId: string,
+  queued: QueuedMessage,
+  mode: MessageDeliveryMode,
+  toDevice: boolean,
+): void {
+  if (messagesCheckedForForeignPaths.has(queued)) return;
+  messagesCheckedForForeignPaths.add(queued);
+  const target = toDevice ? 'device' : queued.createOpts.remoteHostId ? 'ssh' : 'local';
+  const count = countPathsFromOtherDevice(queued.files, queued.chatMessage.retryFiles, target);
+  if (count === 0) return;
+  const entry = mode === 'steer'
+    ? 'steer'
+    : sessions.get(sessionId)?.pendingQueue.some((item) => item.clientId === queued.clientId) ? 'queue' : 'send';
+  log.warn('attachment path from another device', { entry, count });
+}
+
 async function dispatchRemoteOptimisticSend(
   sessionId: string,
   record: RemoteOptimisticSendRecord,
@@ -12636,6 +12656,7 @@ async function dispatchRemoteOptimisticSend(
       if (record.steerDispatchUncertain) {
         return await reconcileUncertainRemoteSteer(sessionId, record, operation);
       }
+      recordPathsFromOtherDevice(sessionId, record.queued, 'steer', true);
       const accepted = await operation.api.input.steer(sessionId, record.queued, {
         touchUserSend: true,
         ...(record.expectedClearBoundaryMs !== undefined
@@ -12672,6 +12693,7 @@ async function dispatchRemoteOptimisticSend(
     if (!retryProof && probe && isRemoteInputProjectionProbeStateCurrent(sessionId, probe, record.deviceId)) {
       record.retrySafe = probe.inputDeliveryVersion === 1;
     }
+    recordPathsFromOtherDevice(sessionId, record.queued, 'queue', true);
     const projection = await operation.api.input.enqueue(sessionId,
       record.retrySafe ? { ...record.queued, durableDelivery: true } : record.queued, {
       sendAtMs: Date.now(),
@@ -16567,6 +16589,7 @@ async function sendMessageCore(
   }
 
   const operation = beginInputProjectionOperation(sessionId);
+  recordPathsFromOtherDevice(sessionId, queued, 'queue', Boolean(operation.origin));
   return operation.api.input
     .enqueue(sessionId, queued, { sendAtMs: Date.now() })
     .then((projection) => {
@@ -16958,6 +16981,7 @@ async function steerMessageCore(
   const steerApi = remoteDeviceId ? makerApiForDevice(remoteDeviceId) : makerApiFor(sessionId);
   const localImages = !remoteDeviceId && isDataOwnerGenerationCurrent(imageOwner) &&
     (rendererClearGenerationBySession.get(sessionId) ?? 0) === clearGenerationAtStart;
+  recordPathsFromOtherDevice(sessionId, queued, 'steer', Boolean(remoteDeviceId ?? getStickySessionDeviceId(sessionId)));
   return withSteerImageNames(sessionId, localImages ? queued.chatMessage : undefined, () =>
     steerApi.input.steer(sessionId, queued, { touchUserSend: true }))
     .then(async (ok) => {
