@@ -88,6 +88,8 @@ import { createInboundDispatch, type InboundDispatchPorts } from '../../desktop/
 import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { registerDeviceFileBrowser } from './assembly/device-file-browser.js';
 import { registerDeviceGitReview } from './assembly/device-git-review.js';
+import { assembleDeviceMedia } from './assembly/device-media.js';
+import { registerDeviceSessionControls } from './assembly/device-session-controls.js';
 import { liveDevicePublication } from './assembly/wave4-contribution-live.js';
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
 import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
@@ -328,7 +330,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   assertSharedTaskInvoke: 'read',
   sharedTaskMetadataTopic: 'read',
   sharedTaskAccessFailure: 'read',
-  fetchLocalMediaToOss: 'unbound',
+  fetchLocalMediaToOss: 'read',
   MAX_SHARED_TASK_TOPICS: 'read',
   refreshSharedTaskPeer: 'read',
   releaseSharedTaskWatchesOnWorkdirChange: 'read',
@@ -1507,6 +1509,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     };
   }
   const captureResourceAccess = (peer: string, write: boolean) => captureControllerAccess(peer, write, assertResourceAccess);
+  const sessionControls = registerDeviceSessionControls({
+    registry, holdGeneration: deps.profileHoldGeneration, controller: remoteResourceContext, captureAccess: captureResourceAccess,
+  });
   if (deps.botProfiles) {
     const profiles = deps.botProfiles;
     const bindProfile = (channel: keyof typeof profiles, write: boolean) => async (args: unknown[]) => {
@@ -2239,7 +2244,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     dispatchLocalInvoke: invoke,
     hasLocalChannel: (channel, args) => {
       if (!current()) return undefined;
-      if (channel !== SESSION_BATCH_CHANNEL) return registry.has(channel);
+      if (channel !== SESSION_BATCH_CHANNEL) return registry.has(channel) && sessionControls.offers(channel);
       const request = args?.[0];
       return !!request && typeof request === 'object' && 'projection' in request && request.projection === SESSION_STATUS_PROJECTION;
     },
@@ -2257,6 +2262,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     refreshSharedTaskPeer: sharedTasks.refreshSharedTaskPeer,
     releaseSharedTaskWatchesOnWorkdirChange: sharedTasks.releaseSharedTaskWatchesOnWorkdirChange,
     admitSharedTaskFsWatchTopics,
+    fetchLocalMediaToOss: assembleDeviceMedia({
+      access, profileDir: deps.profileDir, hostWriteRefusal: deps.businessWriteHold, inspectDeviceLinkSettings: settings.inspectDeviceLinkSettings,
+    }),
     setBroadcastTapListener: broadcastTap.setBroadcastTapListener,
     broadcastTap,
     requestPluginOauth: async (peer: string, raw: unknown) => {

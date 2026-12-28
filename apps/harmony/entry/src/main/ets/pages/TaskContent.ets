@@ -13,7 +13,7 @@ import { TaskTodoCard } from './TaskTodoCard';
 import { TaskQuestionHistory } from './TaskQuestionHistory';
 import { TaskWorkActivity } from './TaskWorkActivity';
 import { AnswerImageActions, TaskAnswerCards } from '../services/richCards';
-import { managementText } from '../services/homeManagement';
+import { managementText, taskErrorTitle } from '../services/homeManagement';
 import { workElapsed, messageBlocks, messageSpans, MessageBlock, MessageSpan, redactErrorDetails, userMessageCollapseInfo, UserMessageCollapseInfo } from '../services/taskModel';
 
 @Component
@@ -207,7 +207,7 @@ export struct TaskErrorCard {
           .fontSize(16)
           .fontColor([(this.colorBlind ? $r('app.color.accessible_error') : $r('app.color.status_error'))])
           .margin({ top: 2 })
-        Text(managementText(this.interfaceLocale, 'taskDetail.replyFailed'))
+        Text(taskErrorTitle(this.interfaceLocale, this.reason))
           .id(this.cardId + '-title')
           .fontSize(14 * this.uiScale)
           .lineHeight(20 * this.uiScale)

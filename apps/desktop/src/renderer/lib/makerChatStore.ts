@@ -31,6 +31,7 @@ import {
   type AskQuestionResponder,
 } from '@cindy/maker-shared/interaction';
 import { clearComposerTypingActivity, isComposerTypingRecently } from './composerTypingActivity';
+import { readModelGroupRecoveryStop, type ModelGroupRecoveryStop } from '../../shared/modelGroupRecoveryStop';
 import { findErrorTailMessage } from './errorTailMessage';
 import { receiveTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { remotePluginSetupErrorCode, type PluginSetupCommandError } from './pluginSetupCommandError';
@@ -675,6 +676,7 @@ export interface ChatMessage {
   planReviewFilePath?: string;
   planReviewFeedback?: string;
   errorReason?: string;
+  modelGroupRecoveryStop?: ModelGroupRecoveryStop;
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
@@ -954,6 +956,7 @@ interface RemoteOptimisticSendRecord {
   clearGeneration: number;
   clearBoundaryProbeInFlight: boolean;
   clearBoundaryProbeCompleted: boolean;
+  timeoutRecovery?: 'ready' | 'stopped' | 'released';
   clearBoundaryRecoveryAttempted: boolean;
   forceClearBoundaryProbe: boolean;
   deliveryMode: MessageDeliveryMode;
@@ -1059,6 +1062,7 @@ type RemoteInputProjectionProbeState = {
 };
 
 type RemoteInputProjectionRequest = {
+  interrupted?: boolean;
   restartHost?: string;
   epoch: number;
   deviceId: string;
@@ -1093,6 +1097,11 @@ const remoteOptimisticPumps = new Map<string, Promise<void>>();
 const remoteOptimisticRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const remotePresenceOnlineByDevice = new Map<string, boolean>();
 let remoteOutboxRelayUnavailable = false;
+let remoteOutboxDirectDevices = new Set<string>();
+
+function isRemoteOutboxTransportDown(deviceId: string): boolean {
+  return remoteOutboxRelayUnavailable && !remoteOutboxDirectDevices.has(deviceId) && !isScopedPeer(deviceId);
+}
 const remoteClearInFlight = new Set<string>();
 interface RemoteClearFence {
   sessionId: string;
@@ -1732,6 +1741,7 @@ function markRemoteOptimisticSendAccepted(
   record.accepted = true;
   record.currentlyQueued = true;
   record.phase = 'accepted';
+  record.timeoutRecovery = undefined;
   record.preflightCompleted = true;
   if (queued) record.queued = queued;
   remoteProjectsStore.settleOutboxOrigin(sessionId, clientId);
@@ -2169,6 +2179,7 @@ export function invalidateLiveIngressForDataOwnerBoundary(): void {
   pendingDeferredLightSessions.clear();
   remotePresenceOnlineByDevice.clear();
   remoteOutboxRelayUnavailable = false;
+  remoteOutboxDirectDevices = new Set();
   resetRemoteDataOwnerPushFence();
 }
 
@@ -3435,6 +3446,36 @@ function noteRemoteInputProjectionSuccess(
   });
 }
 
+function setTimeoutRecoveryState(sessionId: string, next: 'ready' | 'stopped' | 'released'): void {
+  let pauseChanged = false;
+  for (const record of remoteOptimisticSendRecords(sessionId)?.values() ?? []) {
+    if (!record.timeoutRecovery) continue;
+    pauseChanged ||= (record.timeoutRecovery === 'stopped') !== (next === 'stopped');
+    record.timeoutRecovery = next;
+  }
+  if (!pauseChanged) return;
+  lightSnapshotCache.delete(sessionId);
+  shellLightSnapshotCache.delete(sessionId);
+  emitStateNotifications(sessionId);
+  emitLightStateNotifications(sessionId);
+  markStatusSnapshotDirty();
+  globalListeners.forEach(listener => listener());
+}
+
+function withTimeoutRecoveryPause(sessionId: string, state: SessionChatState): SessionChatState {
+  if (state.queuePaused) return state;
+  const records = remoteOptimisticSendRecords(sessionId);
+  return records && state.pendingQueue.some(item => records.get(item.clientId)?.timeoutRecovery === 'stopped')
+    ? { ...state, queuePaused: true }
+    : state;
+}
+
+function markInterruptedInputQueries(deviceId?: string): void {
+  for (const request of remoteInputProjectionRequests.values()) {
+    if (!deviceId || request.deviceId === deviceId) request.interrupted = true;
+  }
+}
+
 function noteRemoteInputProjectionFailure(
   sessionId: string,
   deviceId: string,
@@ -3447,6 +3488,17 @@ function noteRemoteInputProjectionFailure(
     getStickySessionDeviceId(sessionId) !== deviceId ||
     (rendererClearGenerationBySession.get(sessionId) ?? 0) !== clearGeneration
   ) {
+    return;
+  }
+  const request = remoteInputProjectionRequests.get(sessionId);
+  if (request?.interrupted && request.epoch === _inputProjectionEpoch.get(sessionId)
+    && !isRemoteOutboxTransportDown(deviceId) && remotePresenceOnlineByDevice.get(deviceId) !== false
+    && /\b(?:DEVICE_LINK_TIMEOUT|(?:DEVICE_LINK_)?INVOKE_TIMEOUT|REQUEST_TIMEOUT)\b/.test(formatRemoteError(error))) {
+    for (const record of remoteOptimisticSendRecords(sessionId)?.values() ?? []) {
+      if (!record.accepted && !record.needsDeliveryProof && record.deviceId === deviceId && !record.clearBoundaryProbeCompleted) {
+        record.timeoutRecovery ??= 'ready';
+      }
+    }
     return;
   }
   remoteInputProjectionProbeStateBySession.set(sessionId, {
@@ -3583,6 +3635,7 @@ function _purgeSession(
   _lastViewedAt.delete(sessionId);
   _lastInboundEventAt.delete(sessionId);
   _pendingErrorClearOnLeave.delete(sessionId);
+  _activeErrorReads.delete(sessionId);
   _deferredTurnErrorPersist.delete(sessionId);
   _liveErrorEpoch.delete(sessionId);
   _staleDeferredErrorPersistIds.delete(sessionId);
@@ -4227,6 +4280,7 @@ const _locallyEngagedSessions = new Set<string>();
 const _activeViewSessions = new Map<string, number>();
 
 const _pendingErrorClearOnLeave = new Set<string>();
+const _activeErrorReads = new Map<string, { isCurrent(): boolean; persisted: boolean }>();
 const _deferredTurnErrorPersist = new Map<string, {
   epoch: number;
   promise: Promise<string | undefined>;
@@ -4302,7 +4356,7 @@ function enterView(sessionId: string): () => void {
   _ensureSoftEvictionTimer();
   const activeState = sessions.get(sessionId);
   if (activeState?.error && activeState.errorPersistId) {
-    loadActivePiPersistedErrorRow(sessionId, activeState.errorPersistId);
+    loadActivePersistedErrorRow(sessionId, activeState.errorPersistId);
   }
   if (resumingHistory) {
     void reconcileRemoteMessages(sessionId, {
@@ -4414,34 +4468,48 @@ function applyErrorPersistedDirtySignal(sessionId: string, persistId?: string, i
   }));
 }
 
-function loadActivePiPersistedErrorRow(sessionId: string, persistId: string): void {
+function loadActivePersistedErrorRow(sessionId: string, persistId: string, persisted = false): void {
   const state = sessions.get(sessionId);
-  if (!state || !_activeViewSessions.has(sessionId) || state.agentKind !== 'pi'
+  if (!state || !_activeViewSessions.has(sessionId)
     || state.remoteHostId || getStickySessionDeviceId(sessionId) || !state.error) return;
   if (state.errorPersistId !== persistId) {
     const pending = _deferredTurnErrorPersist.get(sessionId);
     if (pending && !state.errorPersistId) {
       void pending.promise.then(id => {
-        if (id === persistId) loadActivePiPersistedErrorRow(sessionId, persistId);
+        if (id === persistId) loadActivePersistedErrorRow(sessionId, persistId, persisted);
       });
     }
     return;
   }
   if (state.liveErrorPersistedRow?.clientId === persistId) return;
+  const pending = _activeErrorReads.get(sessionId);
+  if (pending?.isCurrent()) {
+    pending.persisted ||= persisted;
+    return;
+  }
   const owner = getDataOwnerGeneration();
   const incarnation = sessionIncarnations.get(sessionId);
   const epoch = _liveErrorEpoch.get(sessionId) ?? 0;
-  void messageService.aroundClientId(sessionId, persistId, { radius: 0 }).then(rows => {
+  const isCurrent = () => {
     const current = sessions.get(sessionId);
-    if (!isDataOwnerGenerationCurrent(owner) || sessionIncarnations.get(sessionId) !== incarnation
-      || (_liveErrorEpoch.get(sessionId) ?? 0) !== epoch || !_activeViewSessions.has(sessionId)
-      || current?.agentKind !== 'pi' || current.remoteHostId || getStickySessionDeviceId(sessionId)
-      || !current.error || current.errorPersistId !== persistId) return;
+    return isDataOwnerGenerationCurrent(owner) && sessionIncarnations.get(sessionId) === incarnation
+      && (_liveErrorEpoch.get(sessionId) ?? 0) === epoch && _activeViewSessions.has(sessionId)
+      && current?.agentKind === state.agentKind && !current.remoteHostId && !getStickySessionDeviceId(sessionId)
+      && !!current.error && current.errorPersistId === persistId;
+  };
+  const read = { isCurrent, persisted };
+  _activeErrorReads.set(sessionId, read);
+  void messageService.aroundClientId(sessionId, persistId, { radius: 0 }).then(rows => {
+    if (_activeErrorReads.get(sessionId) !== read || !isCurrent()) return;
     const row = rows.find(item => item.sessionId === sessionId && item.clientId === persistId && item.role === 'error');
     const mapped = row ? mapServerMessages([row])[0] : undefined;
     if (!mapped || mapped.role !== 'error') return;
     setState(sessionId, s => ({ ...s, liveErrorPersistedRow: mapped }));
-  }).catch((err: unknown) => log.warn('read active persisted error row failed:', err));
+  }).catch((err: unknown) => log.warn('read active persisted error row failed:', err)).finally(() => {
+    if (_activeErrorReads.get(sessionId) !== read) return;
+    _activeErrorReads.delete(sessionId);
+    if (!persisted && read.persisted && isCurrent()) loadActivePersistedErrorRow(sessionId, persistId, true);
+  });
 }
 
 function leaveView(sessionId: string): void {
@@ -4452,6 +4520,7 @@ function leaveView(sessionId: string): void {
     return;
   }
   _activeViewSessions.delete(sessionId);
+  _activeErrorReads.delete(sessionId);
   const entry = remoteHistoryViews.get(sessionId);
   if (entry) entry.mirrorPaused = true;
   const view = getRemoteHistoryView(sessionId);
@@ -5563,7 +5632,7 @@ function applyInputProjection(
   const projectedState = sessions.get(projection.sessionId);
   syncProjectedSteerImageNames(projection.sessionId, projectedState);
   if (projectedState?.error && projectedState.errorPersistId) {
-    loadActivePiPersistedErrorRow(projection.sessionId, projectedState.errorPersistId);
+    loadActivePersistedErrorRow(projection.sessionId, projectedState.errorPersistId);
   }
   logAutoResumeHandoffBanner(projection.sessionId, beforeProjection, sessions.get(projection.sessionId));
   if (deferredPersistFromProjection.payload) {
@@ -10399,9 +10468,17 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       ) {
         return;
       }
-      const change = raw as { status?: string; dataPathChangedDeviceId?: string } | null;
+      const change = raw as {
+        status?: string; dataPathChangedDeviceId?: string; directDataDeviceIds?: string[];
+      } | null;
       if (remoteOutboxRelayUnavailable && change?.status === 'online') remoteQueueHistoryReconnects += 1;
+      if (!remoteOutboxRelayUnavailable && change?.status !== 'online') markInterruptedInputQueries();
+      const previousDirectDevices = remoteOutboxDirectDevices;
       remoteOutboxRelayUnavailable = change?.status !== 'online';
+      remoteOutboxDirectDevices = new Set(change?.directDataDeviceIds);
+      for (const deviceId of previousDirectDevices) {
+        if (isRemoteOutboxTransportDown(deviceId)) markInterruptedInputQueries(deviceId);
+      }
       if (change?.status !== 'online' || change.dataPathChangedDeviceId) {
         invalidateRemoteQueueConfirmations(change?.dataPathChangedDeviceId);
       }
@@ -10437,6 +10514,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       if (wasOnline !== presence.online) {
         invalidateRemoteQueueConfirmations(presence.deviceId);
       }
+      if (wasOnline !== false && presence.online !== true) markInterruptedInputQueries(presence.deviceId);
       if (presence.online !== true) return;
       if (wasOnline !== true) resetRemoteDataOwnerPushFence(presence.deviceId);
       for (const [sessionId, records] of remoteOptimisticSends) {
@@ -10499,7 +10577,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       if (typeof p.persistId === 'string' && p.persistId
         && (!hostErrorReceiptRequired(p.sessionId) || (p.errorInstanceId
           && p.errorInstanceId === sessions.get(p.sessionId)?.errorInstanceId))) {
-        loadActivePiPersistedErrorRow(p.sessionId, p.persistId);
+        loadActivePersistedErrorRow(p.sessionId, p.persistId, true);
       }
     },
     'local-db-session-error-persisted',
@@ -10770,12 +10848,14 @@ function __teardownGlobalListeners(): void {
   pendingDeferredStateNotifications.clear();
   pendingDeferredLightSessions.clear();
   _pendingErrorClearOnLeave.clear();
+  _activeErrorReads.clear();
   _deferredTurnErrorPersist.clear();
   _liveErrorEpoch.clear();
   _staleDeferredErrorPersistIds.clear();
   _disposedLiveErrorIntents.clear();
   remotePresenceOnlineByDevice.clear();
   remoteOutboxRelayUnavailable = false;
+  remoteOutboxDirectDevices = new Set();
   resetRemoteDataOwnerPushFence();
   const remoteOptimisticSessionIds = new Set([
     ...remoteOptimisticSends.keys(),
@@ -10946,7 +11026,7 @@ function visibleAskUser(state: SessionChatState): PendingAskUser | null {
   return presentation;
 }
 
-function selectLightState(state: SessionChatState): SessionChatLightState {
+function selectLightState(state: SessionChatState, sessionId: string): SessionChatLightState {
   const queueHead = state.inputRecovery?.kind === 'queue-head'
     ? queueRowAtFront(state.pendingQueue, state.inputRecovery.clientId, state.queueHoldPerMessage) : undefined;
   return {
@@ -11016,7 +11096,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     steeringQueueClientIds: state.steeringQueueClientIds,
     steerUnsupported: state.steerUnsupported,
     queueHoldPerMessage: state.queueHoldPerMessage,
-    queuePaused: state.queuePaused,
+    queuePaused: withTimeoutRecoveryPause(sessionId, state).queuePaused,
     queueEditLocks: state.queueEditLocks,
     queueInteractionLocks: state.queueInteractionLocks,
     queueAbortPending: state.queueAbortPending,
@@ -11142,7 +11222,7 @@ function getLightSnapshot(sessionId: string): SessionChatLightState {
   const state = getOrCreateState(sessionId);
   const cached = lightSnapshotCache.get(sessionId);
   if (cached && cached.source === state) return cached.snapshot;
-  const next = selectLightState(state);
+  const next = selectLightState(state, sessionId);
   if (cached && lightStateEquals(cached.snapshot, next)) {
     cached.source = state;
     return cached.snapshot;
@@ -11155,7 +11235,7 @@ function getShellLightSnapshot(sessionId: string): SessionChatLightState {
   const state = getOrCreateState(sessionId);
   const cached = shellLightSnapshotCache.get(sessionId);
   if (cached && cached.source === state) return cached.snapshot;
-  const next = selectLightState(state);
+  const next = selectLightState(state, sessionId);
   if (cached && shellLightStateEquals(cached.snapshot, next)) {
     cached.source = state;
     return cached.snapshot;
@@ -11219,7 +11299,7 @@ function getSnapshot(sessionId: string): SessionChatState {
 
 function hasPausedQueue(sessionId: string): boolean {
   const state = sessions.get(sessionId);
-  return state ? isQueuePausedWithPending(state) : false;
+  return state ? isQueuePausedWithPending(withTimeoutRecoveryPause(sessionId, state)) : false;
 }
 
 function hasQueuedInput(sessionId: string): boolean {
@@ -11229,7 +11309,7 @@ function hasQueuedInput(sessionId: string): boolean {
     ? queueRowAtFront(state.pendingQueue, state.inputRecovery.clientId, state.queueHoldPerMessage) : undefined;
   return hasUnpausedQueuedInput({
     queuedCount: state.pendingQueue.filter((item) => !isHiddenPendingQueueClientId(item.clientId)).length,
-    queuePaused: state.queuePaused,
+    queuePaused: withTimeoutRecoveryPause(sessionId, state).queuePaused,
     queueInteractionLocks: state.queueInteractionLocks,
     queueHeadBlocked: resolveWorkdirBlockedQueueHeadClientId({
       inputRecovery: state.inputRecovery,
@@ -12644,6 +12724,13 @@ async function dispatchRemoteOptimisticSend(
   if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
   if (record.accepted) return { kind: 'accepted' };
   if (record.dispatching) return { kind: 'deferred' };
+  const recoveryBlocked = () => record.timeoutRecovery && (record.timeoutRecovery === 'stopped' || isRemoteOutboxTransportDown(record.deviceId)
+    || remotePresenceOnlineByDevice.get(record.deviceId) === false
+    || (record.timeoutRecovery !== 'released' && isQueueEffectivelyPaused(getOrCreateState(sessionId))));
+  if (recoveryBlocked()) {
+    markRemoteOptimisticSendWaiting(sessionId, record.queued.clientId);
+    return { kind: 'deferred' };
+  }
   record.dispatching = true;
   record.phase = 'dispatching';
   traceRemoteSendDispatching(record.queued.clientId);
@@ -12691,6 +12778,12 @@ async function dispatchRemoteOptimisticSend(
     const probe = remoteInputProjectionProbeStateBySession.get(sessionId);
     if (!retryProof && probe && isRemoteInputProjectionProbeStateCurrent(sessionId, probe, record.deviceId)) {
       record.retrySafe = probe.inputDeliveryVersion === 1;
+    }
+    if (recoveryBlocked()) {
+      await persistRemoteDispatchState(sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'queued');
+      if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
+      markRemoteOptimisticSendWaiting(sessionId, record.queued.clientId);
+      return { kind: 'deferred' };
     }
     recordPathsFromOtherDevice(sessionId, record.queued, 'queue', true);
     const projection = await operation.api.input.enqueue(sessionId,
@@ -12915,7 +13008,7 @@ async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
     while (true) {
       if (isRemoteCreationBlockingSend(sessionId)) return;
       const record = firstUnacceptedRemoteOptimisticSend(sessionId);
-      if (!record || record.dispatching || record.localDelivery) return;
+      if (!record || record.dispatching || record.localDelivery || record.timeoutRecovery === 'stopped') return;
       const prepared = await prepareRemoteOptimisticSend(sessionId, record);
       if (prepared.kind === 'deferred') return;
       if (prepared.kind === 'cancelled') {
@@ -15138,6 +15231,20 @@ function commitAroundWindow(
   });
 }
 
+async function awaitHistoryViewFirstPage(sessionId: string, isCurrent: () => boolean = () => true) {
+  const view = getRemoteHistoryView(sessionId);
+  const settled = () => !view || view.getSnapshot().ready || Boolean(view.getSnapshot().error)
+    || getRemoteHistoryView(sessionId) !== view || !isCurrent();
+  if (view && !settled()) {
+    await new Promise<void>((resolve) => {
+      const stop = view.subscribe(() => { if (settled()) done(); });
+      const timer = setTimeout(done, 15_000);
+      function done() { clearTimeout(timer); stop(); resolve(); }
+    });
+  }
+  return getRemoteHistoryView(sessionId);
+}
+
 async function loadAroundMessage(
   sessionId: string,
   messageId: string,
@@ -15145,7 +15252,8 @@ async function loadAroundMessage(
 ): Promise<ChatMessage | null> {
   if (currentLocalHistoryClear(sessionId)?.pending) return null;
   const epochAtStart = _messagesEpoch.get(sessionId) ?? 0;
-  const view = getRemoteHistoryView(sessionId);
+  const view = await awaitHistoryViewFirstPage(sessionId);
+  if ((_messagesEpoch.get(sessionId) ?? 0) !== epochAtStart) return null;
   const rows = visibleHistoryRows(sessionId,
     await aroundMessagesFor(sessionId, messageId, view?.getSnapshot().ready ? { radius: 0 } : opts));
   if (view?.getSnapshot().ready) {
@@ -15203,7 +15311,8 @@ async function loadAroundMessageClientId(
 ): Promise<ChatMessage | null> {
   if (currentLocalHistoryClear(sessionId)?.pending) return null;
   const epochAtStart = _messagesEpoch.get(sessionId) ?? 0;
-  const view = getRemoteHistoryView(sessionId);
+  const view = await awaitHistoryViewFirstPage(sessionId, isCurrent);
+  if ((isCurrent && !isCurrent()) || (_messagesEpoch.get(sessionId) ?? 0) !== epochAtStart) return null;
   const aroundOpts = opts?.radius !== undefined ? { radius: opts.radius } : undefined;
   const rows = visibleHistoryRows(sessionId,
     await aroundMessagesByClientIdFor(sessionId, clientId, view?.getSnapshot().ready ? { radius: 0 } : aroundOpts));
@@ -15550,6 +15659,7 @@ function setQueueExpanded(sessionId: string, expanded: boolean): void {
 
 function resumeQueue(sessionId: string): void {
   if (!sessionId) return;
+  setTimeoutRecoveryState(sessionId, 'ready');
   const preResumeState = sessions.get(sessionId);
   const preResumeHeadClientId =
     preResumeState && isQueueEffectivelyPaused(preResumeState)
@@ -16469,6 +16579,7 @@ async function sendMessageCore(
       )
     : undefined;
   if (deviceLinkRemote && !remoteRecord) return false;
+  if (remoteRecord) setTimeoutRecoveryState(sessionId, 'released');
   if (remoteRecord?.outboxPersistence) {
     const persisted = await remoteRecord.outboxPersistence;
     if (!persisted || !isRemoteOptimisticSendRegistered(sessionId, remoteRecord) ||
@@ -16919,6 +17030,7 @@ async function steerMessageCore(
       )
     : undefined;
   if (deviceLinkRemote && !remoteRecord) return false;
+  if (remoteRecord) setTimeoutRecoveryState(sessionId, 'released');
   if (remoteRecord?.outboxPersistence) {
     const persisted = await remoteRecord.outboxPersistence;
     if (!persisted || !isRemoteOptimisticSendRegistered(sessionId, remoteRecord) ||
@@ -17189,6 +17301,11 @@ function stopSession(
   const clearBoundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
   const stopRequestId = crypto.randomUUID().slice(0, 8);
   const stopOpts = { ...opts, ...clearBoundaryOpts, stopRequestId };
+  if (remoteDeviceId) {
+    setTimeoutRecoveryState(sessionId, 'stopped');
+    const head = firstUnacceptedRemoteOptimisticSend(sessionId);
+    if (head?.timeoutRecovery === 'stopped' && !head.localDelivery) showRemoteQueueDelivery(sessionId, head);
+  }
   log.info('explicit stop sent', { request: stopRequestId });
   operation.api.input
     .stop(sessionId, stopOpts)
@@ -20623,6 +20740,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       const message = typeof c.message === 'string' ? c.message : '';
       const reason = typeof c.reason === 'string' ? c.reason : undefined;
       const reconnectHandoff = parseReconnectHandoff(reason, c.reconnectHandoff);
+      const modelGroupRecoveryStop = readModelGroupRecoveryStop(c.modelGroupRecoveryStop);
       const toolLoop = parseToolLoopErrorDetails(c.toolLoop);
       const outputLimit = parseOutputLimitDetails(c.outputLimit);
       const acpQuota = readAcpUsageLimitAttribution(c);
@@ -20636,6 +20754,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...replyToFields,
         ...(reason ? { errorReason: reason } : {}),
         ...(reconnectHandoff ? { reconnectHandoff } : {}),
+        ...(modelGroupRecoveryStop ? { modelGroupRecoveryStop } : {}),
         ...(toolLoop ? { toolLoop } : {}),
         ...(outputLimit ? { outputLimit } : {}),
         ...(errorProviderId ? { errorProviderId } : {}),
@@ -20780,6 +20899,11 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     }
     if (m.role === 'user') {
       if (isSyntheticTriggerRow(m)) {
+        const syntheticDelivery = m.agentMeta?.delivery;
+        const deliveryField =
+          syntheticDelivery === 'turn' || syntheticDelivery === 'steer'
+            ? { delivery: syntheticDelivery }
+            : {};
         const handoffRecord = m.agentMeta?.autoResume === true ? null : readInputHandoffEndRecord(m);
         if (handoffRecord) {
           return {
@@ -20789,6 +20913,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
             isStreaming: false,
             isSyntheticTrigger: true,
             isContinuationTrigger: isContinuationMessage(m),
+            ...deliveryField,
             systemCardType: 'input-handoff' as const,
             systemCardData: { ...handoffRecord },
           };
@@ -20801,6 +20926,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           isStreaming: false,
           isSyntheticTrigger: true,
           isContinuationTrigger: isContinuationMessage(m),
+          ...deliveryField,
           ...(succeededBackgroundCommandIds ? { succeededBackgroundCommandIds } : {}),
           ...(m.agentMeta?.autoResume === true
             ? {
