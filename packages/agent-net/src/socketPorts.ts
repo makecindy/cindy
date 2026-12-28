@@ -27,7 +27,13 @@ export interface SocketClient {
   directorySnapshot?(signal?: AbortSignal): Promise<{ devices: DeviceView[]; delegations?: Delegation[] }>;
   resetMediaRoutes?(): void;
 }
-export interface SocketDiscovery { start(): void; updatePort?(port: number): void; close(): void; }
+export interface SocketDiscovery {
+  start(): void;
+  syncPeers?(): void;
+  networkChanged?(): void;
+  updatePort?(port: number): void;
+  close(): void;
+}
 export interface PeerRule {
   allowed: readonly string[] | null;
   refused: readonly string[];
@@ -35,6 +41,7 @@ export interface PeerRule {
 export interface DiscoveryOptions {
   networkId: string;
   port: number;
+  peers(): ReadonlyMap<string, 'direct' | 'online' | 'offline'>;
   certificateFor(deviceId: string): DeviceCertificate | undefined;
   onCandidate(deviceId: string, candidate: { address: string; port: number }): void;
 }
