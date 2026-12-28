@@ -635,7 +635,8 @@ class MarkdownTableWidget extends WidgetType {
     });
     tableDraftFlush.set(wrapper, () => {
       const active = getTableCellFromTarget(wrapper, document.activeElement);
-      const selection = active && getCellSelectionOffsets(active);
+      const offsets = active && getCellSelectionOffsets(active);
+      const selection = active && offsets ? toCommittedSelection(getCellText(active), offsets) : null;
       const tableIndex = getTableWidgetIndex(view, wrapper);
       this.commitTable(view, wrapper, { preserveFocus: true });
       if (active) {
@@ -800,8 +801,8 @@ class MarkdownTableWidget extends WidgetType {
         event.preventDefault();
         event.stopPropagation();
         cell.dataset.sourceText = getCellEditingText(cell);
-        this.commitTable(view, cell.closest('.cm-md-table-widget'), { preserveFocus: true });
-        runHistoryCommandPreservingScroll(view, isUndoShortcut(event, isMac) ? undo : redo);
+        const reverted = this.commitTable(view, cell.closest('.cm-md-table-widget'), { preserveFocus: true });
+        if (!reverted) runHistoryCommandPreservingScroll(view, isUndoShortcut(event, isMac) ? undo : redo);
         return;
       }
       if (mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'b') {
@@ -970,10 +971,11 @@ class MarkdownTableWidget extends WidgetType {
     view: EditorView,
     root: Element | null,
     opts?: { preserveFocus?: boolean },
-  ): void {
-    if (!root) return;
+  ): boolean {
+    if (!root) return false;
     const changes: Array<{ from: number; to: number; insert: string }> = [];
     let needsFullSerialize = false;
+    let reverted = false;
 
     for (const cell of root.querySelectorAll<HTMLTableCellElement>('th, td')) {
       const row = Number(cell.dataset.row);
@@ -986,30 +988,42 @@ class MarkdownTableWidget extends WidgetType {
         needsFullSerialize = true;
         continue;
       }
+      const insert = escapeTableCell(nextText);
+      if (insert === original.text) {
+        if (!isComposingTableCell(cell)) {
+          restoreSavedCellText(cell, original.text);
+          reverted = true;
+        }
+        continue;
+      }
       changes.push({
         from: this.block.from + original.sourceFrom,
         to: this.block.from + original.sourceTo,
-        insert: escapeTableCell(nextText),
+        insert,
       });
     }
 
     if (needsFullSerialize) {
       const nextModel = readTableModelFromDom(root, this.block.model);
       const serialized = serializeMarkdownTable(nextModel, nextModel.sourceWidths);
-      if (serialized === this.block.text) return;
+      if (serialized === this.block.text) return false;
       dispatchTableChange(view, {
         changes: { from: this.block.from, to: this.block.to, insert: serialized },
         selection: opts?.preserveFocus ? undefined : { anchor: this.block.from },
       });
-      return;
+      return false;
     }
 
-    if (changes.length === 0) return;
+    if (changes.length === 0) {
+      if (reverted) notifyTableDraftChange(view);
+      return reverted;
+    }
     changes.sort((a, b) => b.from - a.from);
     dispatchTableChange(view, {
       changes,
       selection: opts?.preserveFocus ? undefined : { anchor: this.block.from },
     });
+    return false;
   }
 }
 
@@ -1357,6 +1371,22 @@ function updateTableMenuItemStates(root: HTMLElement, cell: HTMLTableCellElement
     const action = button.dataset.action as TableAction | undefined;
     button.disabled = action ? disabledActions.has(action) : false;
   }
+}
+
+function toCommittedSelection(text: string, selection: { from: number; to: number }): { from: number; to: number } {
+  const leading = text.length - text.trimStart().length;
+  const length = escapeTableCell(text).trim().length;
+  const toCommitted = (offset: number) => clamp(escapeTableCell(text.slice(0, offset)).length - leading, 0, length);
+  return { from: toCommitted(selection.from), to: toCommitted(selection.to) };
+}
+
+function restoreSavedCellText(cell: HTMLTableCellElement, savedText: string): void {
+  const offsets = getCellSelectionOffsets(cell);
+  const selection = offsets ? toCommittedSelection(getCellText(cell), offsets) : null;
+  cell.dataset.sourceText = savedText;
+  cell.removeAttribute('data-draft');
+  renderInlineMarkdown(cell, savedText, [], parseSearchRanges(cell.dataset.searchHighlights));
+  if (selection) renderActiveCell(cell, selection);
 }
 
 function getCellText(cell: HTMLTableCellElement): string {

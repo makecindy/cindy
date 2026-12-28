@@ -113,7 +113,10 @@ describe('markdown table pending edits in FileBodyView', () => {
         truncated: false,
       },
     });
-    const view = render(<FileBodyView ref={handleRef} {...makeProps(initialText, 1)} />);
+    const onSaved = ({ content, mtimeMs }: { content: string; mtimeMs: number }): void => {
+      view.rerender(<FileBodyView ref={handleRef} onSaved={onSaved} {...makeProps(content, mtimeMs)} />);
+    };
+    const view = render(<FileBodyView ref={handleRef} onSaved={onSaved} {...makeProps(initialText, 1)} />);
     const metaKey = getAppShortcutPlatform() === 'darwin';
     const triggerSave = (target: Element) =>
       fireEvent.keyDown(target, { key: 's', code: 'KeyS', metaKey, ctrlKey: !metaKey });
@@ -337,6 +340,202 @@ describe('markdown table pending edits in FileBodyView', () => {
     await waitFor(() => expect(document.activeElement).toBe(rebuilt));
     await waitFor(() => expect(window.getSelection()!.focusOffset).toBe(3));
     expect(rebuilt.contains(window.getSelection()!.focusNode)).toBe(true);
+  });
+
+  it.each([
+    { name: 'caret after a newly escaped pipe', typed: 'a|b', escaped: 'a\\|b', rebuilt: 'a\\|b', from: 3, to: 3, expectedFrom: 4, expectedTo: 4 },
+    { name: 'selection endpoints across two escaped pipes', typed: 'a|b|c', escaped: 'a\\|b\\|c', rebuilt: 'a\\|b\\|c', from: 2, to: 5, expectedFrom: 3, expectedTo: 7 },
+    { name: 'selection after trimmed leading whitespace', typed: ' a|b', escaped: ' a\\|b', rebuilt: 'a\\|b', from: 1, to: 4, expectedFrom: 0, expectedTo: 4 },
+    { name: 'caret after a pipe following two backslashes', typed: 'a\\\\|b', escaped: 'a\\\\\\|b', rebuilt: 'a\\\\\\|b', from: 5, to: 5, expectedFrom: 6, expectedTo: 6 },
+    { name: 'caret after an already escaped pipe', typed: 'a\\|b', escaped: 'a\\|b', rebuilt: 'a\\|b', from: 3, to: 3, expectedFrom: 3, expectedTo: 3 },
+  ])('maps the saved cell selection for $name', async ({ typed, escaped, rebuilt, from, to, expectedFrom, expectedTo }) => {
+    await i18n.changeLanguage('en');
+    makeCellsFocusable();
+    const { view, writeFile, triggerSave } = setupMarkdownFileBody('| A | B |\n| --- | --- |\n| alpha | ready |\n');
+    const cell = view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
+    act(() => {
+      cell.focus();
+      cell.textContent = typed;
+      const range = document.createRange();
+      range.setStart(cell.firstChild!, from);
+      range.setEnd(cell.firstChild!, to);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      cell.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    });
+    await act(async () => triggerSave(cell));
+    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(1));
+    expect(writeFile.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
+      content: `| A | B |\n| --- | --- |\n| ${escaped} | ready |\n`,
+    }));
+
+    await waitFor(() => {
+      const active = document.activeElement;
+      expect(active).toBeInstanceOf(HTMLTableCellElement);
+      expect((active as HTMLElement).textContent).toBe(rebuilt);
+      const selection = window.getSelection()!;
+      expect(selection.anchorOffset).toBe(expectedFrom);
+      expect(selection.focusOffset).toBe(expectedTo);
+      expect((active as HTMLElement).contains(selection.focusNode)).toBe(true);
+    });
+  });
+
+  it('maps the saved caret after a typed pipe in a cell with a line break', async () => {
+    await i18n.changeLanguage('en');
+    makeCellsFocusable();
+    const { view, writeFile, triggerSave } = setupMarkdownFileBody('| A | B |\n| --- | --- |\n| a<br>b | ready |\n');
+    const cell = view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
+    act(() => {
+      cell.focus();
+      const lastText = cell.lastChild as Text;
+      expect(lastText.textContent).toBe('b');
+      lastText.appendData('|');
+      const range = document.createRange();
+      range.setStart(lastText, 2);
+      range.collapse(true);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      cell.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    });
+    await act(async () => triggerSave(cell));
+    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(1));
+    expect(writeFile.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
+      content: '| A | B |\n| --- | --- |\n| a<br>b\\| | ready |\n',
+    }));
+
+    await waitFor(() => {
+      const active = document.activeElement;
+      expect(active).toBeInstanceOf(HTMLTableCellElement);
+      const selection = window.getSelection()!;
+      expect(selection.isCollapsed).toBe(true);
+      expect(selection.focusNode).toBe((active as HTMLElement).lastChild);
+      expect(selection.focusOffset).toBe(3);
+    });
+  });
+
+  it('clears the dirty marker when a committed cell edit normalizes back to the saved text', async () => {
+    await i18n.changeLanguage('en');
+    makeCellsFocusable();
+    const { view, handleRef, writeFile } = setupMarkdownFileBody('| A | B |\n| --- | --- |\n| a\\|b | ready |\n');
+    const cell = view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
+    act(() => {
+      cell.focus();
+      cell.textContent = 'a|b';
+      window.getSelection()!.collapse(cell.firstChild, 3);
+      cell.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    });
+    expect(handleRef.current?.isDirty()).toBe(true);
+
+    let saved: boolean | undefined;
+    await act(async () => { saved = await handleRef.current!.save(); });
+    expect(saved).toBe(true);
+    await waitFor(() => expect(handleRef.current?.isDirty()).toBe(false));
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(view.container.querySelector('[data-draft]')).toBeNull();
+    expect(view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!.textContent).toBe('a\\|b');
+    await waitFor(() => expect(window.getSelection()!.focusOffset).toBe(4));
+  });
+
+  it('keeps the dirty marker when a committed cell edit really changes the saved text', async () => {
+    await i18n.changeLanguage('en');
+    makeCellsFocusable();
+    const { view, handleRef, writeFile } = setupMarkdownFileBody('| A | B |\n| --- | --- |\n| a\\|b | ready |\n');
+    const cell = view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
+    act(() => {
+      cell.focus();
+      cell.textContent = 'a|bc';
+      cell.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    });
+    expect(handleRef.current?.isDirty()).toBe(true);
+    writeFile.mockResolvedValueOnce({ ok: false, message: 'disk full' });
+
+    let saved: boolean | undefined;
+    await act(async () => { saved = await handleRef.current!.save(); });
+    expect(saved).toBe(false);
+    await waitFor(() => expect(handleRef.current?.isDirty()).toBe(true));
+    expect(writeFile).toHaveBeenCalledWith(expect.objectContaining({
+      content: '| A | B |\n| --- | --- |\n| a\\|bc | ready |\n',
+    }));
+    expect(view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!.textContent).toBe('a\\|bc');
+  });
+
+  it('clears the dirty marker when leaving a cell that normalizes back to the saved text', async () => {
+    await i18n.changeLanguage('en');
+    makeCellsFocusable();
+    const { view, handleRef, writeFile } = setupMarkdownFileBody('| A | B |\n| --- | --- |\n| a\\|b | ready |\n');
+    const cell = view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
+    act(() => {
+      cell.focus();
+      cell.textContent = 'a|b';
+      cell.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    });
+    expect(handleRef.current?.isDirty()).toBe(true);
+
+    act(() => cell.blur());
+
+    await waitFor(() => expect(handleRef.current?.isDirty()).toBe(false));
+    expect(view.container.querySelector('[data-draft]')).toBeNull();
+    expect(view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!.textContent).toBe('a\\|b');
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps earlier edits when undo only takes back a draft that normalizes to the saved text', async () => {
+    await i18n.changeLanguage('en');
+    makeCellsFocusable();
+    const { view } = setupMarkdownFileBody('| A | B |\n| --- | --- |\n| a\\|b | ready |\n');
+    const editor = EditorView.findFromDOM(view.container.querySelector<HTMLElement>('.cm-editor')!)!;
+    const cells = () => view.container.querySelectorAll<HTMLTableCellElement>('.cm-md-table-widget td');
+    act(() => {
+      cells()[1].focus();
+      cells()[1].textContent = 'done';
+      cells()[1].dispatchEvent(new InputEvent('input', { bubbles: true }));
+    });
+    act(() => cells()[1].blur());
+    expect(editor.state.doc.toString()).toContain('done');
+
+    const cell = cells()[0];
+    act(() => {
+      cell.focus();
+      cell.textContent = 'a|b';
+      window.getSelection()!.collapse(cell.firstChild, 3);
+      cell.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    });
+    act(() => { fireEvent.keyDown(cell, { key: 'z', ctrlKey: true }); });
+
+    expect(editor.state.doc.toString()).toContain('done');
+    expect(cell.textContent).toBe('a\\|b');
+    expect(window.getSelection()!.focusOffset).toBe(4);
+    expect(view.container.querySelector('[data-draft]')).toBeNull();
+  });
+
+  it('leaves a composing cell alone on save even when its draft would normalize back', async () => {
+    await i18n.changeLanguage('en');
+    makeCellsFocusable();
+    const { view, handleRef, writeFile, triggerSave } = setupMarkdownFileBody('| A | B |\n| --- | --- |\n| a\\|b | ready |\n');
+    const cell = view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
+    act(() => {
+      cell.focus();
+      cell.textContent = 'a|b';
+      cell.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      cell.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      cell.textContent = 'a|bni';
+    });
+
+    await act(async () => triggerSave(cell));
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(cell.dataset.composing).toBe('true');
+    expect(cell.textContent).toBe('a|bni');
+    expect(handleRef.current?.isDirty()).toBe(true);
+
+    act(() => {
+      cell.textContent = 'a|b';
+      cell.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+    });
+    await act(async () => triggerSave(cell));
+    await waitFor(() => expect(handleRef.current?.isDirty()).toBe(false));
+    expect(writeFile).not.toHaveBeenCalled();
   });
 
   it('autosaves earlier edits without committing the cell being typed in', async () => {
