@@ -474,6 +474,7 @@ import { createHostScheduleAgentLocation } from './agent/scheduler-agent-locatio
 import { createHostTaskAgentLocation } from './agent/agent-location.js';
 import { sessionLeavingShare, type ShareTaskRoute, type ShareTaskSessionChange, type ShareTaskTurnScope } from './agent/shareTaskLeaseCore.js';
 import { createHostSharedModelSource } from './assembly/shared-model-source.js';
+import { withPlacesReturned } from './assembly/shared-model-tasks.js';
 import { createHostSchedulerScriptBroker } from './agent/scheduler-script-broker.js';
 import { createHostSessionActivity } from './agent/session-activity.ts';
 import { readClaudeIdleMinutesFrom } from '../../desktop/src/main/maker-host/claudeIdleReleaseSettingsCore.js';
@@ -935,6 +936,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
       void telegram?.start();
+      if (!telegram) flushScheduleNotifications();
       void orca?.restoreReportQueues();
       startupResume.resumeAfterHold();
       hostLog.info('the desktop left this profile; sends are accepted again');
@@ -2578,6 +2580,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
           },
           ...hostPrFollow.schedulerDeps,
         });
+        if (runtime.state === 'ready' && !inputQueue.isHeldForDesktop() && (!telegram || telegram.isIngressOpen())) {
+          flushScheduleNotifications();
+        }
       } catch (error) {
         hostLog.warn('scheduler startup failed; Host remains available', {
           error: error instanceof Error ? error.message : String(error),
@@ -2654,6 +2659,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
       selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
       feishuCompanions: hostFeishuCompanionPorts(() => companionAssembly),
+      onIngressReady: flushScheduleNotifications,
       isCurrent: telegramCurrent,
       taskDefaults: { owner: getActiveDataOwnerPushStamp, read: (signal, register) => platformClient?.readImTaskDefaults(signal, register) },
       onStatusInvalidated: provider => {
@@ -2728,6 +2734,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   runtime.unavailable = null;
   await telegram?.start();
   if (agentGraph && toolOwnerCurrent()) {
+    if (!telegram) flushScheduleNotifications();
     void ownerOrca.restoreReportQueues();
     stopIdleImMaintenance?.();
     stopBotCanonicalRotation?.();
@@ -3388,6 +3395,10 @@ const publishScheduleEvent: Parameters<typeof createHostScheduler>[0]['publish']
   if (!stamp.dataOwnerId) return;
   eventHub.publish({ type: 'schedule_event', event, ownerStamp: stamp });
 };
+const flushScheduleNotifications = () => {
+  void hostScheduler.flushPendingNotifications().catch((error: unknown) =>
+    hostLog.warn('pending schedule notification flush failed', { error }));
+};
 bindHostScheduleChanged(publishScheduleEvent);
 const hostScheduler = createHostScheduler({
   maintenance, automationAccount: pluginAutomationAccount,
@@ -3408,7 +3419,7 @@ const hostScheduler = createHostScheduler({
   workingDirectory: hostSchedulerWorkingDirectoryPorts(() => inputQueue.workingDirectoryRecovery()),
   getGroupChatService: () => groupEntry?.agentTools,
   listScheduleGroupRooms: async () => await groupEntry?.listScheduleGroupRooms() ?? [],
-  notifications: () => hostScheduleNotifications(hostAssemblyContext, () => telegram),
+  notifications: () => hostScheduleNotifications(hostAssemblyContext, () => telegram, () => runtime.state !== 'ready'),
   githubEventsHealthy: url => wiredMaintenance.githubEventsHealthy(url),
   resolvePluginSkillProjection: readPluginSkillProjection,
   pluginEventSources: async () => hostPluginEventSources(plugins),
@@ -3830,14 +3841,16 @@ async function withNativeSkillHandoff<T>(transition: () => T, kind: 'owner' | 'p
   return transition();
 }
 async function beginHostOwnerHandoff(): Promise<() => void> {
-  const release = beginAppSessionBoundary();
-  try {
-    await withNativeSkillHandoff(() => {});
-    return release;
-  } catch (error) {
-    release();
-    throw error;
-  }
+  return withPlacesReturned(agentGraph?.sharedModelTasks, 'handoff', async () => {
+    const release = beginAppSessionBoundary();
+    try {
+      await withNativeSkillHandoff(() => {});
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  });
 }
 const reportSkillRecoveryError = () => hostLog.warn('Skill install or uninstall recovery remains pending');
 
@@ -4667,12 +4680,12 @@ const hostRelaunchActivity = createHostRelaunchActivity({
   resolveSources: () => ({
     anySessionInTurn: hostSessionStop.anySessionInTurn,
     listClaudeBackgroundSessions: () => listActiveClaudeBackgroundActivitySessions(),
-    anyGhostSessionBusy: () => false,
+    anyGhostSessionBusy: () => plugins?.anySessionBusy() ?? false,
     anyBackgroundBashRunning: () => {
       if (!agentGraph) return true;
       return agentGraph.maker.listActiveSessions().some(session => session.listBackgroundTasks().length > 0);
     },
-    anyCindySlotJobRunning: () => false,
+    anyCindySlotJobRunning: () => plugins?.anyCindyRequestRunning() ?? false,
     anyPiSubagentRunning: () => hasActivePiSubagentRunsSync(
       path.join(resolveHostDataDir(), 'pi-agent-home'),
       { hostPid: process.pid },
@@ -5370,8 +5383,11 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   groupTaskHandoff = null;
   hostWorktreeProvisioning?.onOwnerChanged();
   stopMultiboxAutoUpdate();
-  const remote = deviceLink;
-  deviceLink = null;
+  const remote = await withPlacesReturned(agentGraph?.sharedModelTasks, 'close', () => {
+    const link = deviceLink;
+    deviceLink = null;
+    return link;
+  });
   hostSettingsObservation.retire();
   retireMaintenanceHolder('deviceLink');
   configureHostComposerDraftAttachmentDownloader(null);
@@ -5435,7 +5451,6 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     await attempt(() => closingConnections);
     await attempt(() => inputQueue.dispose());
     await attempt(() => (agentGraph?.maker as { shutdown?: () => Promise<void> } | undefined)?.shutdown?.());
-    await attempt(() => agentGraph?.sharedModelTasks?.dispose());
     await attempt(() => inputQueue.drainHistories());
     await attempt(() => agentGraph?.piPackages.close());
     await attempt(() => codexRuntime?.close());

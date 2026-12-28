@@ -1441,17 +1441,21 @@ describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
     const wechat = locales[locale].chat.remoteError.AUTO_REVIEW_UNAVAILABLE_WECHAT;
     const renderSurface = (sessionSource?: string) => {
       cleanup();
-      render(<I18nextProvider i18n={i18n}>{surface === 'live'
+      render(<MemoryRouter><I18nextProvider i18n={i18n}>{surface === 'live'
         ? <ErrorBanner error={bannerError} sessionSource={sessionSource} onRetry={vi.fn()} />
         : surface === 'tail'
           ? <ErrorTailErrorBanner errorText={bannerError} sessionSource={sessionSource} onContinue={vi.fn()} onDismiss={vi.fn()} />
-          : <ErrorMessageCard message={rawRemoteError} sessionSource={sessionSource} />}</I18nextProvider>);
+          : <ErrorMessageCard message={rawRemoteError} sessionSource={sessionSource} canConfigureAutoReview />}</I18nextProvider></MemoryRouter>);
     };
     renderSurface('desktop');
     expect(screen.getByText(generic)).toBeTruthy();
+    expect(screen.getByRole('button', { name: locales[locale].settings.tabs.providers })).toBeTruthy();
+    expect(screen.getByRole('button', { name: locales[locale].settings.sections.auxiliaryModels })).toBeTruthy();
     expect(screen.queryByText(wechat)).toBeNull();
     renderSurface('wechat');
     expect(screen.getByText(wechat)).toBeTruthy();
+    expect(screen.getByRole('button', { name: locales[locale].settings.tabs.providers })).toBeTruthy();
+    expect(screen.getByRole('button', { name: locales[locale].settings.sections.auxiliaryModels })).toBeTruthy();
     expect(screen.queryByText(generic)).toBeNull();
     expect(screen.queryByText(/Switch this task/)).toBeNull();
   });
@@ -1461,14 +1465,35 @@ it.each(['live', 'tail', 'history'] as const)('localizes quota exhaustion on %s 
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
   const message = '[AUTO_REVIEW_UNAVAILABLE_QUOTA] PRIVATE_UPSTREAM_BODY';
-  render(<I18nextProvider i18n={i18n}>{surface === 'live'
+  render(<MemoryRouter><I18nextProvider i18n={i18n}>{surface === 'live'
     ? <ErrorBanner error={message} onRetry={vi.fn()} />
     : surface === 'tail'
       ? <ErrorTailErrorBanner errorText={message} onContinue={vi.fn()} onDismiss={vi.fn()} />
-      : <ErrorMessageCard message={message} />}</I18nextProvider>);
+      : <ErrorMessageCard message={message} canConfigureAutoReview />}</I18nextProvider></MemoryRouter>);
   expect(screen.getByText(zhCN.chat.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA)).toBeTruthy();
+  expect(screen.getByRole('button', { name: zhCN.settings.tabs.providers })).toBeTruthy();
+  expect(screen.getByRole('button', { name: zhCN.settings.sections.auxiliaryModels })).toBeTruthy();
   expect(screen.queryByText(/PRIVATE_UPSTREAM_BODY|完全访问/)).toBeNull();
 });
+
+it.each(['AUTO_REVIEW_UNAVAILABLE', 'AUTO_REVIEW_UNAVAILABLE_QUOTA'] as const)(
+  'keeps local settings out of remote and shared %s notices', async code => {
+    const i18n = createInstance();
+    await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+    const message = `[${code}] PRIVATE_UPSTREAM_BODY`;
+    render(<MemoryRouter><I18nextProvider i18n={i18n}>
+      <ErrorBanner error={message} remoteHostId="host" onRetry={vi.fn()} />
+      <ErrorBanner error={message} agentDeviceId="agent" onRetry={vi.fn()} />
+      <ErrorTailErrorBanner errorText={message} deviceLinkDeviceId={sharedTaskHostPeer('shared-task', 'desktop')}
+        onContinue={vi.fn()} onDismiss={vi.fn()} />
+      <ErrorMessageCard message={message} />
+    </I18nextProvider></MemoryRouter>);
+    expect(screen.getAllByText(en.chat.remoteError[code])).toHaveLength(4);
+    expect(screen.queryByText(en.settings.tabs.providers)).toBeNull();
+    expect(screen.queryByText(en.settings.sections.auxiliaryModels)).toBeNull();
+    expect(screen.queryByText(/PRIVATE_UPSTREAM_BODY/)).toBeNull();
+  },
+);
 
 it('distinguishes a refused response from the unavailable fallback in live and saved errors', async () => {
   const i18n = createInstance();
