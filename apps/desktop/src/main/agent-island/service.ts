@@ -2033,6 +2033,8 @@ export class AgentIslandService {
     this.restoredAwaitingInputs.delete(sessionId);
     this.handoffPendingQuestions?.delete(sessionId);
     if (!this.restoredAwaitingQuestions.delete(sessionId)) return;
+    const session = this.state.sessions.get(sessionId);
+    if (session?.phase === 'completed') session.completionNotification = 'silent';
     this.replaySessionActivity(undefined, sessionId);
     this.restoredQuestionsChanged(sessionId);
   }

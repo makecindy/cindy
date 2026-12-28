@@ -32,6 +32,7 @@ import {
   computeAgentIslandContentHeight,
   type AgentIslandDisplayState,
   type AgentIslandSessionActivity,
+  type AgentIslandSessionPhase,
   type AgentIslandSoundChoice,
   type AgentIslandSoundSettings,
 } from '../../../shared/agentIsland.js';
@@ -10869,7 +10870,7 @@ describe('async questions handed off across a restart', () => {
     const twoCards: QuestionSource = () => [{ sessionId: 's1', minutes: 120, questions: [card('q1'), card('q2')] }];
     const lastPush = () => mocks.tapWindowBroadcast.mock.calls
       .filter(([channel, payload]) => channel === SESSION_ACTIVITY_CHANNEL && (payload as { sessionId?: string }).sessionId === 's1')
-      .map(([, payload]) => payload as { phase: string; attention: boolean; completionToken?: string }).at(-1);
+      .map(([, payload]) => payload as { phase: string; attention: boolean; completionToken?: string; completionNotification?: string }).at(-1);
     const answer = (service: AgentIslandService, requestId: string) => {
       const clientId = followUp(requestId);
       service.claimRestoredQuestionFollowUp('s1', clientId, () => false, true);
@@ -10970,6 +10971,101 @@ describe('async questions handed off across a restart', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    async function watchingComputer() {
+      const { AgentIslandService } = await import('../service.js');
+      const done: string[] = [];
+      const controller = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined, playSound: vi.fn(() => true) },
+        playSoundWithoutHelper: vi.fn(),
+        onDeviceSessionEvent: (event) => { if (event.kind === 'done') done.push(event.sessionId); },
+      });
+      controller.setEnabled(false);
+      let seen = 0;
+      const follow = () => {
+        const pushes = mocks.tapWindowBroadcast.mock.calls.slice(seen);
+        seen = mocks.tapWindowBroadcast.mock.calls.length;
+        for (const [channel, raw] of pushes) {
+          const payload = raw as { sessionId?: string; phase: AgentIslandSessionPhase; attention?: boolean; compactDetail?: string; completionToken?: string; completionNotification?: 'silent' };
+          if (channel !== SESSION_ACTIVITY_CHANNEL || payload.sessionId !== 's1') continue;
+          const kept = payload.phase !== 'completed' || payload.attention === true;
+          controller.setDeviceSessions(kept ? [{
+            sessionId: 's1', deviceId: 'host', deviceName: 'Host', title: 'Weekly report', workingDir: null, workspaceKind: null, agentKind: null,
+            phase: payload.phase, detail: payload.compactDetail ?? '',
+            ...(payload.completionToken ? { completionToken: payload.completionToken } : {}),
+            ...(payload.completionNotification ? { completionNotification: payload.completionNotification } : {}),
+          }] : []);
+        }
+      };
+      const miss = () => { seen = mocks.tapWindowBroadcast.mock.calls.length; };
+      return { done, follow, miss };
+    }
+
+    it.each(['dismissed', 'own message', 'expired'] as const)('does not tell another computer watching the task that it just finished when the cards are %s', async (how) => {
+      const fake = how === 'expired';
+      const dir = await quitAsking({ source: () => [{ sessionId: 's1', minutes: fake ? 1 : 120, questions: [card('q1'), card('q2')] }] });
+      if (fake) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        const host = await restart(dir);
+        const watcher = await watchingComputer();
+        answer(host, 'q1');
+        host.handleUserPrompt(meta, followUp('q1'));
+        host.handleAgentEvent(meta, doneEvent());
+        if (fake) vi.advanceTimersByTime(2_000);
+        else await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'needs-interaction' }), { timeout: 3_000 });
+        watcher.follow();
+        watcher.done.length = 0;
+        if (how === 'dismissed') host.dismissRestoredQuestions('s1', host.listRestoredQuestions('s1')!.batch);
+        else if (how === 'own message') {
+          host.noteUserInput('s1', 'user-typed');
+          host.noteInputAccepted('s1', 'user-typed');
+        } else vi.advanceTimersByTime(61_000);
+        expect(host.listRestoredAwaitingQuestions()).toEqual([]);
+        watcher.follow();
+        expect(watcher.done).toEqual([]);
+        expect(lastPush()).toMatchObject({ phase: 'completed', attention: true, completionNotification: 'silent' });
+        host.replaySessionActivity();
+        watcher.follow();
+        expect(watcher.done).toEqual([]);
+      } finally {
+        if (fake) vi.useRealTimers();
+      }
+    });
+
+    it('does not tell a computer that missed the clearing push it just finished once it sees the reconnect snapshot', async () => {
+      const host = await endTurnLeavingOneCard();
+      const watcher = await watchingComputer();
+      host.replaySessionActivity();
+      watcher.follow();
+      expect(lastPush()).toMatchObject({ phase: 'needs-interaction' });
+      host.dismissRestoredQuestions('s1', host.listRestoredQuestions('s1')!.batch);
+      watcher.miss();
+      host.replaySessionActivity();
+      watcher.follow();
+      expect(watcher.done).toEqual([]);
+    });
+
+    it('still tells another computer when the run after the last answer really finishes', async () => {
+      const host = await restart(await quitAsking({ source: twoCards }));
+      const watcher = await watchingComputer();
+      answer(host, 'q1');
+      host.handleUserPrompt(meta, followUp('q1'));
+      host.handleAgentEvent(meta, doneEvent());
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'needs-interaction' }), { timeout: 3_000 });
+      watcher.follow();
+      answer(host, 'q2');
+      host.handleUserPrompt(meta, followUp('q2'));
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'running' }), { timeout: 3_000 });
+      watcher.follow();
+      watcher.done.length = 0;
+      host.handleAgentEvent(meta, textEvent('Both answered.', true));
+      host.handleAgentEvent(meta, doneEvent());
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'completed', attention: true }), { timeout: 3_000 });
+      expect(lastPush()?.completionNotification).toBeUndefined();
+      watcher.follow();
+      expect(watcher.done).toEqual(['s1']);
     });
 
     it('keeps the waiting state after an automatic run ends on a task with restored cards', async () => {
