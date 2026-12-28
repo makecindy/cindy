@@ -4,9 +4,11 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const electronPaths = vi.hoisted(() => ({ userDataDir: '' }));
+
 vi.mock('electron', () => ({
   protocol: { handle: vi.fn(), registerSchemesAsPrivileged: vi.fn() },
-  app: { getPath: () => os.tmpdir(), getAppPath: () => os.tmpdir() },
+  app: { getPath: () => electronPaths.userDataDir || os.tmpdir(), getAppPath: () => os.tmpdir() },
 }));
 vi.mock('../remote-deps.js', () => ({ getRemoteFileBrowser: vi.fn() }));
 vi.mock('../../logger', () => ({
@@ -507,10 +509,12 @@ describe('fetchChatFile — device file outside the workdir, real disk cache', (
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(os.tmpdir(), 'chat-file-cache-'));
+    electronPaths.userDataDir = root;
     configureUserDataDir(root);
   });
   afterEach(async () => {
     await rm(root, { recursive: true, force: true });
+    electronPaths.userDataDir = '';
   });
 
   function device(wire: 'inline' | 'oss') {
@@ -535,6 +539,14 @@ describe('fetchChatFile — device file outside the workdir, real disk cache', (
     };
     return { remote, deps, downloadToFile, open };
   }
+
+  it('stores the disk cache under the per-test temporary directory', async () => {
+    const { deps } = device('inline');
+    const result = await fetchChatFile(args, noop, deps);
+    if (!result.ok) throw new Error(result.message);
+    expect(result.cachePath.startsWith(root + path.sep)).toBe(true);
+    expect(await readFile(result.cachePath, 'utf8')).toBe(before);
+  });
 
   it.each(['inline', 'oss'] as const)('reopen shows a rewrite with the same byte count (%s)', async (wire) => {
     const { remote, open } = device(wire);
