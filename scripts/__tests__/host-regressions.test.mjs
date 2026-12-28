@@ -129,6 +129,42 @@ test('a Host shard that runs CI steps after its tests gets fewer tests on the pl
   }
 });
 
+test('Host shards keep the heaviest files apart and off the shards whose CI steps are already heavy', t => {
+  const cwd = fixture(t);
+  const entry = join(cwd, 'test-regressions.mts');
+  copyFileSync(runner, entry);
+  copyShardPlan(cwd, [
+    { step: 'heavy', shard: 1, ms: { ubuntu: 3000 } },
+    { step: 'light', shard: 2, ms: { ubuntu: 20 } },
+  ]);
+  writeFileSync(join(cwd, 'host-windows-startup-mutex-tests.txt'), '');
+  const heavy = { 'src/x.test.mjs': 5000, 'src/y.test.mjs': 4990, 'src/z.test.mjs': 2500 };
+  const light = Array.from({ length: 200 }, (_, index) => `src/${String(index).padStart(3, '0')}.test.mjs`);
+  const files = [...light, ...Object.keys(heavy)];
+  for (const file of files) writeFileSync(join(cwd, file), '');
+  writeFileSync(join(cwd, 'host-regression-durations.tsv'), files.map(file => `${file}\t${heavy[file] ?? 100}\n`).join(''));
+  const probe = join(cwd, 'skip.cjs');
+  writeFileSync(probe, "if (process.env.NODE_TEST_CONTEXT === 'child-v8') process.exit(0);");
+  const plan = platform => {
+    const preload = join(cwd, `${platform}.mjs`);
+    writeFileSync(preload, `Object.defineProperty(process, 'platform', { value: '${platform}' });`);
+    return shardArgs(3).map(shard => {
+      const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, entry, '--test-shard', shard],
+        { cwd, encoding: 'utf8', env: { ...env, NODE_OPTIONS: `--experimental-strip-types --require="${probe}"` } });
+      assert.equal(result.status, 0, result.stderr);
+      return [...result.stdout.matchAll(/^Host shard file: (\S+)$/gm)].map(match => match[1]);
+    });
+  };
+  const linux = plan('linux');
+  assert.deepEqual(plan('linux'), linux);
+  const mac = plan('darwin');
+  for (const shards of [linux, mac]) assert.deepEqual(shards.flat().sort(), files);
+  const shardOf = (shards, file) => shards.findIndex(shard => shard.includes(file)) + 1;
+  assert.deepEqual(['src/x.test.mjs', 'src/y.test.mjs'].map(file => shardOf(linux, file)).sort(), [2, 3]);
+  assert.notEqual(shardOf(linux, 'src/z.test.mjs'), 1);
+  assert.deepEqual(Object.keys(heavy).map(file => shardOf(mac, file)).sort(), [1, 2, 3]);
+});
+
 test('every CI step after the Host tests is listed with its shard and a time on exactly the platforms that run it', () => {
   const { jobs } = load(readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8'));
   const { steps } = jobs['host-regressions'];
