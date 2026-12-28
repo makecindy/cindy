@@ -147,7 +147,7 @@ describe('local-themes IPC broadcasts to detached windows', () => {
   async function overlapWithSyncRead(
     order: 'readLate' | 'readEarly',
     start: () => Promise<unknown>,
-    during: () => void,
+    during: () => void | Promise<void>,
   ) {
     const read = themesLoader.loadLocalThemes;
     const ready = Promise.withResolvers<void>();
@@ -161,7 +161,7 @@ describe('local-themes IPC broadcasts to detached windows', () => {
     const pending = start();
     try {
       await ready.promise;
-      during();
+      await during();
       gate.resolve();
       return await pending;
     } finally {
@@ -853,6 +853,172 @@ describe('local-themes IPC broadcasts to detached windows', () => {
     } finally {
       scan.mockRestore();
     }
+  });
+
+  for (const hasBrokenFile of [false, true]) {
+    it('publishes an older scan that matches a sync read taken after the last broadcast, broken file ' + hasBrokenFile, async () => {
+      saveEditableTheme('#111111');
+      if (hasBrokenFile) fs.writeFileSync(path.join(getLocalThemesDir(), 'broken.json'), '{', 'utf8');
+      const result = await overlapWithSyncRead('readLate', () => state.handlers.get('local-themes:list')!(event), async () => {
+        await state.handlers.get('local-themes:list')!(event);
+        expect(pushedSurfaces(state.sidebarSend)).toEqual(['#111111']);
+        saveEditableTheme('#222222');
+        expect(themeSurface(invokeListSync())).toBe('#222222');
+      });
+      expect(themeSurface(result)).toBe('#222222');
+      expect(pushedSurfaces(state.mainSend)).toEqual(['#111111', '#222222']);
+      expect(pushedSurfaces(state.sidebarSend)).toEqual(['#111111', '#222222']);
+    });
+  }
+
+  it('keeps a still older scan from replacing the list published after a sync read', async () => {
+    saveEditableTheme('#111111');
+    const read = themesLoader.loadLocalThemes;
+    const firstStarted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    const staleCaptured = Promise.withResolvers<void>();
+    const releaseStale = Promise.withResolvers<void>();
+    const syncSurfaces = ['#222222', '#333333'];
+    let calls = 0;
+    let first: Promise<unknown> | undefined;
+    let stale: Promise<unknown> | undefined;
+    const scan = vi.spyOn(themesLoader, 'loadLocalThemes').mockImplementation(async () => {
+      const call = ++calls;
+      if (call === 1) {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+      } else if (call <= 3) {
+        saveEditableTheme(syncSurfaces[call - 2]!);
+        invokeListSync();
+        saveEditableTheme('#111111');
+      } else if (call === 4) {
+        const captured = await read();
+        staleCaptured.resolve();
+        await releaseStale.promise;
+        return captured;
+      }
+      return await read();
+    });
+    try {
+      const list = state.handlers.get('local-themes:list')!;
+      first = list(event);
+      await firstStarted.promise;
+      stale = list(event);
+      await staleCaptured.promise;
+      saveEditableTheme('#444444');
+      expect(themeSurface(await list(event))).toBe('#444444');
+      saveEditableTheme('#555555');
+      invokeListSync();
+      releaseFirst.resolve();
+      expect(themeSurface(await first)).toBe('#555555');
+      releaseStale.resolve();
+      expect(themeSurface(await stale)).toBe('#555555');
+      await vi.waitFor(() => expect(state.sidebarSend).toHaveBeenCalledTimes(3));
+      expect(pushedSurfaces(state.sidebarSend)).toEqual(['#444444', '#555555', '#555555']);
+    } finally {
+      releaseFirst.resolve();
+      releaseStale.resolve();
+      await Promise.allSettled([first, stale]);
+      scan.mockRestore();
+    }
+  });
+
+  it('keeps a later disk result broadcast after the sync read that an older scan matches', async () => {
+    saveEditableTheme('#111111');
+    const read = themesLoader.loadLocalThemes;
+    const captured = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let calls = 0;
+    let pending: Promise<unknown> | undefined;
+    const scan = vi.spyOn(themesLoader, 'loadLocalThemes').mockImplementation(async () => {
+      calls++;
+      if (calls === 1) {
+        const old = await read();
+        captured.resolve();
+        await release.promise;
+        return old;
+      }
+      if (calls <= 4) {
+        saveEditableTheme('#111111');
+        expect(themeSurface(invokeListSync())).toBe('#111111');
+        saveEditableTheme('#222222');
+      }
+      return await read();
+    });
+    try {
+      const list = state.handlers.get('local-themes:list')!;
+      pending = list(event);
+      await captured.promise;
+      expect(themeSurface(await list(event))).toBe('#222222');
+      release.resolve();
+      expect(themeSurface(await pending)).toBe('#222222');
+      expect(pushedSurfaces(state.sidebarSend)).toEqual(['#222222']);
+      await vi.waitFor(() => expect(state.sidebarSend).toHaveBeenCalledTimes(2));
+      expect(pushedSurfaces(state.sidebarSend)).toEqual(['#222222', '#222222']);
+    } finally {
+      release.resolve();
+      await pending?.catch(() => undefined);
+      scan.mockRestore();
+    }
+  });
+
+  for (const hasOlderBroadcast of [false, true]) {
+    it('lets an in-flight complete scan replace a matching incomplete list, older broadcast ' + hasOlderBroadcast, async () => {
+      saveEditableTheme('#111111');
+      const list = state.handlers.get('local-themes:list')!;
+      if (hasOlderBroadcast) await list(event);
+      const read = themesLoader.loadLocalThemes;
+      const fullStarted = Promise.withResolvers<void>();
+      const partialCaptured = Promise.withResolvers<void>();
+      const releaseFull = Promise.withResolvers<void>();
+      const releasePartial = Promise.withResolvers<void>();
+      let full: Promise<unknown> | undefined;
+      let partial: Promise<unknown> | undefined;
+      const scan = vi.spyOn(themesLoader, 'loadLocalThemes').mockImplementationOnce(async () => {
+        fullStarted.resolve();
+        await releaseFull.promise;
+        return await read();
+      }).mockImplementationOnce(async () => {
+        const captured = await read();
+        partialCaptured.resolve();
+        await releasePartial.promise;
+        return captured;
+      });
+      try {
+        full = list(event);
+        await fullStarted.promise;
+        fs.writeFileSync(path.join(getLocalThemesDir(), 'editable.json'), '{', 'utf8');
+        partial = list(event);
+        await partialCaptured.promise;
+        const sync = invokeListSync();
+        expect(sync).toMatchObject({ themes: [], diagnostics: [{ file: 'editable.json' }] });
+        releasePartial.resolve();
+        expect(await partial).toEqual(sync);
+        saveEditableTheme('#222222');
+        releaseFull.resolve();
+        expect(themeSurface(await full)).toBe('#222222');
+        expect(pushedSurfaces(state.sidebarSend).at(-1)).toBe('#222222');
+      } finally {
+        releaseFull.resolve();
+        releasePartial.resolve();
+        await Promise.allSettled([full, partial]);
+        scan.mockRestore();
+      }
+    });
+  }
+
+  it('keeps a complete broadcast when an older incomplete scan matches a sync read', async () => {
+    saveEditableTheme('#111111');
+    const theme = path.join(getLocalThemesDir(), 'editable.json');
+    fs.writeFileSync(theme, '{', 'utf8');
+    const result = await overlapWithSyncRead('readEarly', () => state.handlers.get('local-themes:list')!(event), async () => {
+      saveEditableTheme('#222222');
+      await state.handlers.get('local-themes:list')!(event);
+      fs.writeFileSync(theme, '{', 'utf8');
+      expect(invokeListSync()).toMatchObject({ themes: [], diagnostics: [{ file: 'editable.json' }] });
+    });
+    expect(themeSurface(result)).toBe('#222222');
+    expect(pushedSurfaces(state.sidebarSend)).toEqual(['#222222']);
   });
 
   it('refreshes a sidebar that opened on a temporary edit before the file was restored', async () => {

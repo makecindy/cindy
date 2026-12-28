@@ -18,12 +18,19 @@ const MAX_SYNC_REREADS = 2;
 let scanSeq = 0;
 let syncSeq = 0;
 let lastSync: { seq: number; payload: LocalThemesResult } | undefined;
-let lastBroadcast: { seq: number; payload: LocalThemesResult } | undefined;
+let lastBroadcast: { seq: number; sentSeq: number; payload: LocalThemesResult } | undefined;
 let catchUpScheduled = false;
 let catchUpTimer: ReturnType<typeof setTimeout> | undefined;
 
 function sameLocalThemesResult(left: LocalThemesResult, right: LocalThemesResult): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function matchesSyncReadAfterBroadcast(payload: LocalThemesResult): boolean {
+  if (!lastSync || !lastBroadcast || lastSync.seq < lastBroadcast.sentSeq) return false;
+  const known = new Set(lastBroadcast.payload.diagnostics.map(({ file }) => file));
+  return payload.diagnostics.every(({ file }) => known.has(file))
+    && sameLocalThemesResult(payload, lastSync.payload);
 }
 
 function scheduleCatchUp(): void {
@@ -64,9 +71,11 @@ async function loadAndBroadcastLocalThemes(check?: () => void): Promise<LocalThe
     seq = ++scanSeq;
     payload = await loadLocalThemes();
   }
-  if (lastBroadcast && seq < lastBroadcast.seq) return lastBroadcast.payload;
+  if (lastBroadcast && seq < lastBroadcast.seq && !matchesSyncReadAfterBroadcast(payload)) {
+    return lastBroadcast.payload;
+  }
   check?.();
-  lastBroadcast = { seq, payload };
+  lastBroadcast = { seq: Math.max(seq, lastBroadcast?.seq ?? 0), sentSeq: ++scanSeq, payload };
   for (const window of BrowserWindow.getAllWindows()) {
     if (!isTrustedCindyRendererWindow(window)) continue;
     check?.();
