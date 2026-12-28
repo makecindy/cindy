@@ -156,7 +156,7 @@ describe('worktree:detect-cwd IPC contract', () => {
     const response = { isGitRepo: false, isInsideWorktree: false, gitInstalled: true };
     detectCwdMock.mockResolvedValue(response);
     await expect(runDeviceLinkInvokeContext(
-      { sourceDeviceId: 'phone', controllerPlatform: 'ios' },
+      { controllerDeviceId: 'phone', channel: 'worktree:detect-cwd', controllerPlatform: 'ios' },
       () => callDetectCwd({ cwd }),
     )).resolves.toEqual(response);
     expect(detectCwdMock).toHaveBeenCalledExactlyOnceWith(cwd, { repairSafeDirectory: false });
