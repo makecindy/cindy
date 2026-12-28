@@ -145,28 +145,31 @@ export function useRemoteBotDmTopicIndex(
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const [index, setIndex] = useState(LOADING_INDEX);
   const readNow = useRef<(() => void) | null>(null);
-  useEffect(() => open ? () => setIndex(LOADING_INDEX) : undefined, [botId, deviceId, open, owner, rootSessionId]);
+  const listedIds = useRef<ReadonlySet<string> | null>(null);
+  useEffect(() => open ? () => {
+    listedIds.current = null;
+    setIndex(LOADING_INDEX);
+  } : undefined, [botId, deviceId, open, owner, rootSessionId]);
   useEffect(() => {
     if (!open || !visible) return;
     let cancelled = false;
     let reading = false;
     let pending: 'topics' | 'all' | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let topicIds: ReadonlySet<string> | null = null;
     const changedWhileReading = new Set<string>();
     const isCurrent = () => !cancelled && isDataOwnerGenerationCurrent(owner);
     const run = async () => {
       clearTimeout(timer);
       timer = undefined;
       if (reading || !pending || !isCurrent()) return;
-      const knownIds = pending === 'topics' ? topicIds : null;
+      const knownIds = pending === 'topics' ? listedIds.current : null;
       pending = null;
       reading = true;
       changedWhileReading.clear();
       try {
         const result = await readRemoteBotDmTopicIndex(deviceId, botId, rootSessionId, knownIds, isCurrent);
         if (result && isCurrent()) {
-          topicIds = result.topicIds;
+          listedIds.current = result.topicIds;
           setIndex({ status: 'ready', rows: result.rows });
           if ([...changedWhileReading].some(id => result.topicIds.has(id))) pending = 'all';
         }
@@ -190,7 +193,7 @@ export function useRemoteBotDmTopicIndex(
       if (!payload || !sessionId) return;
       if (push.channel === 'local-db:sessions:created') {
         if (payload.source && payload.source !== 'bot') return;
-        if (!topicIds?.has(sessionId)) { request('topics'); return; }
+        if (!listedIds.current?.has(sessionId)) { request('topics'); return; }
       } else if (push.channel === 'local-db:messages:created') {
         if (sessionId === rootSessionId && payload.message?.clientId?.startsWith(BOT_DM_THREAD_ANCHOR_PREFIX)) {
           request('topics');
@@ -198,7 +201,7 @@ export function useRemoteBotDmTopicIndex(
         }
       } else if (push.channel !== 'local-db:sessions:patched' || !payload.patch
         || !('title' in payload.patch || 'status' in payload.patch)) return;
-      if (topicIds?.has(sessionId)) request('all');
+      if (listedIds.current?.has(sessionId)) request('all');
       else if (reading) changedWhileReading.add(sessionId);
     });
     readNow.current = () => { pending = 'all'; void run(); };
