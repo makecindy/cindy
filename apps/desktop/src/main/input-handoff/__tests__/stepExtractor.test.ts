@@ -341,7 +341,7 @@ describe('extractStep', () => {
       expect(primaryOf(node('0.2', 'AXButton', { title: label }))).toEqual([label.trim()]);
     }
 
-    for (const label of ['NextGen', 'Confirming', 'LoginHelp', 'login_help', 'Donee', '取消提交', '暂不登录', '拒绝授权']) {
+    for (const label of ['NextGen', 'Confirming', 'LoginHelp', 'login_help', 'Donee', 'Agreement', 'Agreeing', '取消提交', '暂不登录', '拒绝授权']) {
       expect(primaryOf(node('0.2', 'AXButton', { title: label }))).toEqual([]);
     }
 
@@ -491,6 +491,44 @@ describe('extractStep', () => {
       expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
     }
   });
+
+  it.each([
+    ['Phone', 'Send code', 'Continue with password'],
+    ['Email', 'Send verification code', 'Continue with password'],
+    ['手机号', '发送验证码', '继续使用密码登录'],
+  ])(
+    'keeps code-sending submit %s -> %s on initial phone-only OTP step over alternate %s',
+    (fieldLabel, sendLabel, alternateLabel) => {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: fieldLabel, frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXButton', { title: sendLabel, frame: [100, 260, 160, 36] }),
+        node('0.3', 'AXButton', { title: alternateLabel, frame: [100, 310, 220, 36] }),
+      ]));
+      expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([sendLabel]);
+    },
+  );
+
+  it.each([
+    ['同意用户协议并登录', '发送验证码', '手机号', '验证码'],
+    ['同意隐私政策并注册', '发送验证码', '手机号', '验证码'],
+    ['确认协议并提交', '发送验证码', '手机号', '验证码'],
+    ['同意《用户协议》并继续', '发送验证码', '手机号', '验证码'],
+    ['Agree and sign in', 'Send code', 'Phone', 'Verification code'],
+    ['Accept terms and continue', 'Send code', 'Phone', 'Verification code'],
+  ])(
+    'preserves consent-and-submit button %s over code-sending helper %s',
+    (submitLabel, helperLabel, accountLabel, codeLabel) => {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: accountLabel, frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXTextField', { title: codeLabel, frame: [100, 250, 300, 30] }),
+        node('0.3', 'AXButton', { title: helperLabel, frame: [420, 250, 140, 30] }),
+        node('0.4', 'AXButton', { title: submitLabel, frame: [100, 310, 240, 36] }),
+      ]));
+      expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([submitLabel]);
+    },
+  );
 });
 
 describe('contentTypeFor', () => {
