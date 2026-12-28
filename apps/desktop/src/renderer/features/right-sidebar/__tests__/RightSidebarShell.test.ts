@@ -465,6 +465,36 @@ describe('RightSidebarShell empty state', () => {
     );
   });
 
+  it.each([true, false])('closes the displayed global fallback before the window (unifiedTopbar=%s)', async (unifiedTopbar) => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html' } }, enabled: true },
+      { manifest: { id: 'beta', name: 'Beta', panel: { html: 'p.html' } }, enabled: true },
+    ];
+    const alpha = addGlobalPluginTab('alpha')!;
+    const beta = addGlobalPluginTab('beta')!;
+    const sessionId = 'global-fallback-' + unifiedTopbar;
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [{ id: 'files', kind: 'file-browser', state: null }],
+      activeTabId: 'files',
+    });
+    let displayed: string | null = null;
+    const onError = vi.fn();
+    const pressClose = () => closeSidebarTabShortcut(sessionId, displayed, onError);
+    render(createElement(RightSidebarShell, {
+      sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null, isMac: true, unifiedTopbar,
+      onActiveTabChange: (id: string | null) => { displayed = id; },
+    }));
+    for (const expected of ['files', beta.id, alpha.id]) {
+      await waitFor(() => expect(displayed).toBe(expected));
+      if (expected === alpha.id) expect(getActiveGlobalTabId()).toBeNull();
+      await act(async () => { expect(pressClose()).toBe(true); });
+    }
+    expect(getGlobalTabs()).toEqual([]);
+    expect(tabsIpc.close).toHaveBeenCalledTimes(1);
+    expect(pressClose()).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it('selects an adjacent global tab after closing the active task tab', async () => {
     installedGhostsMock.list = [
       { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html' } }, enabled: true },

@@ -9,8 +9,11 @@ export function closeSidebarTabShortcut(
   displayedTabId: string | null,
   onError: (error: unknown) => void,
 ): boolean {
-  const globalId = getActiveGlobalTabId();
-  if (globalId && getDisplayedGlobalTabs().some((tab) => tab.id === globalId)) {
+  const globals = getDisplayedGlobalTabs();
+  const activeGlobalId = getActiveGlobalTabId();
+  const globalId = globals.find(tab => tab.id === activeGlobalId)?.id
+    ?? globals.find(tab => tab.id === displayedTabId)?.id;
+  if (globalId) {
     removeGlobalTab(globalId);
     return true;
   }
