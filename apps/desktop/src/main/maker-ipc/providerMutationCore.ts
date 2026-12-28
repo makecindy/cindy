@@ -343,6 +343,12 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
   const withdrawalReviews = new Map<string, {
     revision: number; owner: ReturnType<typeof captureProviderOwnerSession>; superseded: AbortSignal[];
   }>();
+  const currentWithdrawalReview = (providerId: string) => {
+    const review = withdrawalReviews.get(providerId);
+    return review && !review.superseded.some(signal => signal.aborted)
+      && providerMutationOwnerMatches(review.owner) && review.revision === getProviderRouteCredentialRevision(providerId)
+      ? review : undefined;
+  };
   const listingReceipts = new Map<string, { providerId: string; agent: AgentKind; revision: number; configGeneration: symbol | undefined;
     owner: ReturnType<typeof captureProviderOwnerSession>; listing: ProviderListing }>();
   const listingReceiptIssuer = randomUUID();
@@ -381,6 +387,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     listings: ReadonlyMap<string, ProviderListing> = new Map(),
     complete = false,
     freshSourceModels?: Map<AgentKind, Set<string>>,
+    preserveMissingOnRename = false,
   ): CustomProviderConfig => ({ ...config, runtimes: Object.fromEntries(
     Object.entries(config.runtimes).map(([agent, runtime]) => {
       if (!runtime) return [agent, runtime];
@@ -436,7 +443,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           && JSON.stringify(priorModel.route ?? null) === JSON.stringify(model.route ?? null)));
         const missingUpstream = listedUpstream && !listing?.ids.has(model.id) && (complete
           ? submittedMissing === true
-          : priorModel?.missingUpstream && (listings.size > 0 || submittedMissing === true));
+          : priorModel?.missingUpstream && (listings.size > 0 || submittedMissing === true || preserveMissingOnRename));
         const glmRow = model.id === GLM_REALTIME_FLASH && (isGlmApiBase(runtime.baseUrl) || isGlmPresetRoute(runtime.baseUrl, runtime.catalogPresetId)
           || (prior && (isGlmApiBase(prior.baseUrl) || isGlmPresetRoute(prior.baseUrl, prior.catalogPresetId))));
         const savedModel = glmRow && !(accepted && signatures.length) && !hasGlmFlashDiscovery(priorModel)
@@ -1046,12 +1053,10 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
         const previous = await store.getCustomProvider(config.id);
         assertProviderMutationOwner(ownerAtIngress);
         if (!previous) throwIpcError('NOT_FOUND', `custom provider '${config.id}' not found`);
-        const review = options.removeWithdrawnModels ? withdrawalReviews.get(config.id) : undefined;
+        const review = options.removeWithdrawnModels ? currentWithdrawalReview(config.id) : undefined;
         if (options.removeWithdrawnModels) {
           if (Object.keys(keys).length) throwIpcError('INVALID_PARAMS', 'withdrawal removal cannot change credentials');
-          if (!review || review.superseded.some(signal => signal.aborted)
-            || !providerMutationOwnerMatches(review.owner) || review.revision !== getProviderRouteCredentialRevision(config.id))
-            return { ok: true, withdrawnRemoved: [], withdrawnGoneIds: [] };
+          if (!review) return { ok: true, withdrawnRemoved: [], withdrawnGoneIds: [] };
           const result = removeConfirmedWithdrawnModels(previous, options.removeWithdrawnModels);
           config = result.config;
           withdrawnResult = { removed: result.removed, goneIds: result.goneIds };
@@ -1094,6 +1099,12 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
             speechReferenceAdded = true;
           }
         }
+        const listings = new Map<string, ProviderListing>();
+        for (const [agent, receipt] of Object.entries(options.listingReceipts ?? {})) {
+          const listing = consumeListingReceipt(receipt, config.id, agent as AgentKind);
+          if (listing) listings.set(agent, listing);
+          else if (options.originalEndpoints) throwIpcError('PRECONDITION_FAILED', PROVIDER_CONNECTION_CHANGED);
+        }
         generation = beginOAuthMutation(config.id);
         const authMethodChanged =
           (previous.auth?.method ?? 'apiKey') !== (config.auth?.method ?? 'apiKey');
@@ -1120,15 +1131,11 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           config.id,
           planProviderHeaderMutations(config, separated.headers, 'update', previous),
         );
-        const listings = new Map<string, ProviderListing>();
-        for (const [agent, receipt] of Object.entries(options.listingReceipts ?? {})) {
-          const listing = consumeListingReceipt(receipt, config.id, agent as AgentKind);
-          if (listing) listings.set(agent, listing);
-        }
         const complete = listings.size > 0 && Object.keys(config.runtimes).every(agent => listings.get(agent)?.complete);
         const freshSourceModels = new Map<AgentKind, Set<string>>();
         separated.config = sanitizeModelSources(separated.config, previous, keys, separated.headers,
-          new Set([...keyMutations, ...headerMutations].map(mutation => mutation.agent)), listings, complete, freshSourceModels);
+          new Set([...keyMutations, ...headerMutations].map(mutation => mutation.agent)), listings, complete, freshSourceModels,
+          options.originalEndpoints !== undefined && config.name !== previous.name);
         const codexCredentialGenerationChanged =
           keyMutations.some((mutation) => mutation.agent === 'codex') ||
           headerMutations.some((mutation) => mutation.agent === 'codex') ||
@@ -1243,7 +1250,11 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           }
         }
         modelSourceConfigGenerations.set(config.id, Symbol(config.id));
-        withdrawalReviews.delete(config.id);
+        const preserveReview = !stopped && !credentialFailure && !codexHostChangeRequired
+          && !options.listingReceipts && !keyMutations.length && !headerMutations.length
+          && updated.name !== previous.name && isDeepStrictEqual(updated, { ...previous, name: updated.name })
+          && currentWithdrawalReview(config.id) !== undefined;
+        if (!preserveReview) withdrawalReviews.delete(config.id);
         await afterChange(
           codexHostPrepared,
           codexHostChangeRequired || stopped || rollbackFailed ? commitRouteMutation : undefined,

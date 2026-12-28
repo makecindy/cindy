@@ -2445,7 +2445,10 @@ describe('provider:custom:* CRUD handlers', () => {
     const fetch = () => harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
       agent: 'codex', baseUrl: runtime.baseUrl, authMethod: 'apiKey', savedProviderId: config.id,
     }) as Promise<{ listingReceipt: string }>;
-    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, { listingReceipts: { codex: (await fetch()).listingReceipt } });
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, {
+      originalEndpoints: customProviderEndpoints(config),
+      listingReceipts: { codex: (await fetch()).listingReceipt },
+    });
     const remove = (modelId: string) => harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, {
       removeWithdrawnModels: [{ agent: 'codex', modelId }],
     });
@@ -2487,6 +2490,81 @@ describe('provider:custom:* CRUD handlers', () => {
     if (change === 'headers') runtime.headers = { 'X-Project': 'another' };
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, change === 'key' ? { codex: 'new-key' } : {});
     expect(await status()).toBeUndefined();
+  });
+
+  it('discards a refresh saved after the provider endpoint changed', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const config = structuredClone(validConfig);
+    const runtime = config.runtimes.codex!;
+    await createCustomProvider(config);
+    registerProviderHandlers(harness, makeDeps({
+      fetchModels: async () => ({ ok: true, complete: true, models: [{ id: 'old-only', name: 'Old only' }] }),
+    }));
+    const result = await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'codex', baseUrl: runtime.baseUrl, authMethod: 'apiKey', savedProviderId: config.id,
+    }) as { listingReceipt: string };
+    const originalEndpoints = customProviderEndpoints(config);
+    const latest = structuredClone(config);
+    latest.runtimes.codex!.baseUrl = 'https://other.example/v1';
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, latest, {});
+    const saved = await getCustomProvider(config.id);
+    runtime.models.push({ id: 'old-only', name: 'Old only', listedUpstream: true });
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, {
+      originalEndpoints, listingReceipts: { codex: result.listingReceipt },
+    })).rejects.toThrow(/provider-connection-changed/);
+    expect(await getCustomProvider(config.id)).toEqual(saved);
+  });
+
+  it.each([
+    'name only', 'partial refresh', 'account switch', 'address', 'headers', 'key', 'model edit',
+  ] as const)('checks the withdrawal review when renaming an open connection after %s', async (change) => {
+    mountDb();
+    const harness = new IpcHarness();
+    const initial = structuredClone(validConfig);
+    const runtime = initial.runtimes.codex!;
+    runtime.models[0]!.listedUpstream = true;
+    runtime.models.push({ id: 'other', name: 'Other' });
+    await createCustomProvider(initial);
+    let owner = { dataOwnerId: 'owner-a', generation: 1 };
+    let complete = true;
+    registerProviderHandlers(harness, makeDeps({
+      currentOwnerSession: () => owner,
+      readCustomProviderKeyForMutation: () => 'old-key',
+      beginRouteMutation: beginProviderRouteMutation,
+      fetchModels: async () => ({ ok: true, complete, models: [{ id: 'other', name: 'Other' }] }),
+    }));
+    const fetchModels = () => harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'codex', baseUrl: runtime.baseUrl, authMethod: 'apiKey', savedProviderId: initial.id,
+    }) as Promise<{ listingReceipt: string }>;
+    const result = await fetchModels();
+    const refreshed = structuredClone(initial);
+    refreshed.runtimes.codex!.models[0]!.missingUpstream = true;
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, refreshed, {}, {
+      listingReceipts: { codex: result.listingReceipt },
+    });
+    expect((await getCustomProvider(initial.id))?.runtimes.codex!.models[0]!.missingUpstream).toBe(true);
+    if (change === 'partial refresh') {
+      complete = false;
+      await fetchModels();
+    }
+    if (change === 'account switch') owner = { dataOwnerId: 'owner-b', generation: 2 };
+    const renamed = { ...structuredClone(initial), name: 'Renamed' };
+    if (change === 'address') renamed.runtimes.codex!.baseUrl = 'https://other.example/v1';
+    if (change === 'headers') renamed.runtimes.codex!.headers = { 'X-Project': 'another' };
+    if (change === 'model edit') renamed.runtimes.codex!.models[1]!.name = 'Edited model';
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, renamed, change === 'key' ? { codex: 'new-key' } : {}, {
+      source: 'manual-settings', originalEndpoints: customProviderEndpoints(initial),
+    })).resolves.toEqual({ ok: true });
+    const saved = await getCustomProvider(initial.id);
+    expect(saved?.name).toBe('Renamed');
+    expect(saved?.runtimes.codex!.models[0]!.missingUpstream)
+      .toBe(['address', 'headers', 'key'].includes(change) ? undefined : true);
+    const targets = [{ agent: 'codex', modelId: runtime.models[0]!.id }];
+    expect(await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, saved, {}, { removeWithdrawnModels: targets }))
+      .toMatchObject({ withdrawnRemoved: change === 'name only' ? targets : [] });
+    expect((await getCustomProvider(initial.id))?.runtimes.codex!.models.map(model => model.id))
+      .toEqual(change === 'name only' ? ['other'] : runtime.models.map(model => model.id));
   });
 
   it('cannot renew a withdrawal with an older listing after a newer partial response', async () => {
