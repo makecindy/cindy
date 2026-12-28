@@ -23901,6 +23901,7 @@
         "menuSave": "Guardar",
         "menuInsertTable": "Insertar tabla",
         "externalChangeBlocked": "El archivo cambió en el disco. El guardado automático está en pausa; guarda manualmente para sobrescribirlo.",
+        "externalChangeManualBlocked": "El archivo cambió en el disco. Guarda de nuevo para sobrescribirlo o vuelve a abrir el archivo para cargar el contenido más reciente.",
         "accessAcl": "No se pueden conservar los permisos del archivo. Copia el borrador, comprueba los permisos y las herramientas de ACL y vuelve a intentarlo.",
         "targetChanged": "El archivo ahora apunta a otra ubicación. Tu borrador sigue en el editor. Cópialo antes de volver a abrir el archivo.",
         "notUtf8": "El archivo no está codificado en UTF-8, así que no se guardó para no dañar su contenido. Copia solo el texto que agregaste y edita el archivo en un editor compatible con su codificación.",
