@@ -35,6 +35,7 @@ export function createHostShareLifecycle(input: HostShareLifecycleSources,
   type RouteSource = 'legacy' | 'agent-net' | 'unknown';
   let latest: {
     raw: ReturnType<typeof createHostShareSnapshot>['owned']; runtime: ScopedShareRuntime; key: string; listSource(shareId: string): RouteSource; lastReadFinished(): number;
+    confirmed: ReturnType<typeof createHostShareSnapshot>['ownedConfirmed'];
   } | null = null;
   let generation = 0;
   const emit = () => {
@@ -72,6 +73,7 @@ export function createHostShareLifecycle(input: HostShareLifecycleSources,
           owned: snapshot.owned,
         } satisfies ScopedShareRuntime,
         listSource: snapshot.ownedListSource,
+        confirmed: snapshot.ownedConfirmed,
         lastReadFinished: () => snapshot.owned.lastReadFinished(),
       };
       latest = entry;
@@ -107,8 +109,9 @@ export function createHostShareLifecycle(input: HostShareLifecycleSources,
       if (!rows) return null;
       const sequence = entry.lastReadFinished();
       const revision = entry.raw.revision();
+      const confirmed = entry.confirmed();
       return Object.freeze({
-        sequence, revision, key: entry.key,
+        sequence, revision, key: entry.key, confirmed,
         complete: () => live() === entry && entry.raw.revision() === revision && entry.lastReadFinished() === sequence
           && entry.raw.complete() === rows ? structuredClone(rows) : null,
       });

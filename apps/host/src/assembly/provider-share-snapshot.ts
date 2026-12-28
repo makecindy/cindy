@@ -13,8 +13,14 @@ export function createHostShareSnapshot(sources: HostShareSnapshotSources) {
   const { lists } = sources;
   const authority = createHostReceivedShareAuthority(lists);
   const receivedShares = createHostProviderShareGuest(lists, authority);
+  let ownedConfirmed: ((listKey: string) => boolean) | undefined;
   const owned = createHostOwnedShareSnapshot({
-    ...sources.owned, listOwned: authority.listOwned,
+    ...sources.owned,
+    async listOwned() {
+      const shares = await authority.listOwned();
+      ownedConfirmed = shares.authorityConfirmed;
+      return shares;
+    },
     ownerScopeKey: lists.ownerScopeKey, ownerLifetime: lists.ownerLifetime, shareOwnerKey: lists.shareOwnerKey,
     isAuthenticated: lists.isAuthenticated, isBoundaryPending: lists.isBoundaryPending, isProfileHeld: lists.isProfileHeld,
   });
@@ -24,6 +30,7 @@ export function createHostShareSnapshot(sources: HostShareSnapshotSources) {
   });
   return {
     receivedShares, owned, shareDirectory, captureMemberCommit: authority.captureMemberCommit, ownedListSource: authority.ownedListSource,
+    ownedConfirmed: () => ownedConfirmed ?? (() => false),
     stop() {
       receivedShares.stop();
       owned.stop();

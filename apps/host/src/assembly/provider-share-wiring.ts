@@ -111,6 +111,7 @@ export interface ShareAssemblyInputs<W extends ServiceWriter, G extends AccountG
     owner: string; device: string; signal: AbortSignal;
   }): Standby;
   recovery?: Pick<ShareRecoveryRetryOptions, 'timers' | 'delaysMs' | 'maxSignalRetries'>;
+  ready?(): void;
 }
 
 interface ServiceInputs<W extends ServiceWriter, G extends AccountGrant, P, C extends ServiceCommand>
@@ -389,7 +390,10 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
         return false;
       }).then(ok => {
         if (token !== revision) return ok;
-        if (ok) retry.succeeded();
+        if (ok) {
+          retry.succeeded();
+          deps.ready?.();
+        }
         else if (!fromRetry) retry.failed();
         return ok;
       }).finally(() => {

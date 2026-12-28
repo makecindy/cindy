@@ -113,7 +113,8 @@ export interface HostProviderShareCommandDeps {
   ownerView?: Omit<HostProviderShareOwnerLocalDeps, 'captureOwner' | 'assertCurrent'>;
   agentNet?: NonNullable<HostProviderShareOwnerWriteDeps['agentNet']>;
   ownerWrite?: Omit<HostProviderShareOwnerWriteDeps,
-    'lifecycle' | 'lists' | 'profileHoldGeneration' | 'agentNet' | 'listSource' | 'captureOwner' | 'assertCurrent'>;
+    'lifecycle' | 'lists' | 'profileHoldGeneration' | 'agentNet' | 'listSource' | 'captureOwner' | 'assertCurrent'>
+    & { beforeCreate?(providerId: string, loadRoute: () => Promise<void>): Promise<void> };
   policy?: Omit<HostProviderShareLocalPolicyDeps, 'captureOwner' | 'assertCurrent'>;
   guestRequest?: Omit<HostProviderShareGuestLocalDeps,
     'receivedShares' | 'serverApi' | 'endpoint' | 'encryptedSharing' | 'holdGeneration' | 'writable' | 'assertCurrent'>;
@@ -164,6 +165,22 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
     const grant = authority.capture();
     return () => { management(); grant.check(); };
   };
+  async function freshOwned(check: () => void) {
+    const mark = providerShareOwnedReadSequence();
+    await lifecycle.refresh('management');
+    check();
+    let raw = lifecycle.rawOwned();
+    if (raw && raw.sequence <= mark) {
+      await lifecycle.refresh('management');
+      check();
+      raw = lifecycle.rawOwned();
+    }
+    return () => {
+      const shares = raw && raw.sequence > mark && lifecycle.complete() ? raw.complete() : null;
+      if (!raw || !shares) throwIpcError('PRECONDITION_FAILED', 'Fresh owner list unavailable');
+      return { shares, confirmed: raw.confirmed };
+    };
+  }
   const writable = () => authority.assertCurrent();
   const guestNetwork = services?.guestNetwork ?? deps.guestNetwork ?? createGuestReceiptNetwork(lists.serverApi);
   const guestRequest = deps.guestRequest && createHostProviderShareGuestLocal({
@@ -352,24 +369,14 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
               return 'commit' in prepared ? prepared.commit(check) : prepared.result;
             };
             if (action === 'set-member-note') return run(guarded.owner);
+            if (action === 'create-link') {
+              const providerId = String(request.providerId);
+              await config.beforeCreate?.(providerId, async () => { await custodyService?.shouldForceV1(providerId, check); });
+              check();
+            }
             return withOwnerPost({
               action, check, owner: guarded.owner, view: () => gate.requestView(), vault, onPending, refresh,
-              async fresh() {
-                const mark = providerShareOwnedReadSequence();
-                await lifecycle.refresh('management');
-                check();
-                let raw = lifecycle.rawOwned();
-                if (raw && raw.sequence <= mark) {
-                  await lifecycle.refresh('management');
-                  check();
-                  raw = lifecycle.rawOwned();
-                }
-                return () => {
-                  if (!raw || raw.sequence <= mark || !raw.complete() || !lifecycle.complete()) {
-                    throwIpcError('PRECONDITION_FAILED', 'Fresh owner list unavailable');
-                  }
-                };
-              },
+              fresh: () => freshOwned(check),
             }, run);
           } };
         },
@@ -514,7 +521,8 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
     local,
     guestReceive,
     routes: Object.freeze(Object.keys(ports)),
-    owner: { capture: captureOwner, assertCurrent },
+    owner: { capture: captureOwner, assertCurrent, list: async () => (await freshOwned(assertCurrent))(),
+      forcesLegacy: (providerId: string) => custodyService?.isEverHosted(providerId) === true },
     availability: {
       gate,
       running: () => sync?.running() ?? false,

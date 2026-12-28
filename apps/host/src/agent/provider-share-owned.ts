@@ -28,7 +28,7 @@ export interface HostOwnedSharesDeps {
   profileHoldGeneration(): number;
   selfDeviceId(): string | null;
   remoteControlEnabled(): boolean;
-  providerRemote(providerId: string): boolean;
+  providerRemote(providerId: string, shareId: string): boolean;
   memberReady(member: OwnedShareMemberRef & { joinedAt: string }): boolean;
 }
 
