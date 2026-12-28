@@ -528,3 +528,62 @@ fn missing_archive_and_existing_retry_are_not_silently_reused() {
     fs::create_dir(&retry).unwrap();
     assert!(!retry_available(&retry));
 }
+
+#[test]
+fn the_update_lock_stays_held_while_the_elevated_copy_takes_over() {
+    let fixture = Fixture::new();
+    let mut attempt = AttemptState::default();
+    write_update_lock(&fixture.args, &mut attempt).unwrap();
+    let holder = |pid: u32| format!("updating {pid}");
+    let current = || fs::read_to_string(&fixture.args.lock).unwrap();
+    hand_lock_to_elevated_copy(&fixture.args, &attempt, |_| {
+        assert_eq!(current(), holder(std::process::id()));
+        Ok(Some(4242))
+    })
+    .unwrap();
+    assert_eq!(current(), holder(4242));
+
+    let elevated = CliArgs {
+        elevated: true,
+        ..fixture.args.clone()
+    };
+    let mut elevated_attempt = AttemptState::default();
+    take_over_update_lock(&elevated, &mut elevated_attempt).unwrap();
+    assert_eq!(current(), holder(std::process::id()));
+    assert!(elevated_attempt.lock_written);
+}
+
+#[test]
+fn a_refused_elevation_leaves_the_lock_to_the_updater_that_wrote_it() {
+    let fixture = Fixture::new();
+    let mut attempt = AttemptState::default();
+    write_update_lock(&fixture.args, &mut attempt).unwrap();
+    assert!(hand_lock_to_elevated_copy(&fixture.args, &attempt, |_| Err(
+        ElevateError::UserCancelled
+    ))
+    .is_err());
+    assert_eq!(
+        fs::read_to_string(&fixture.args.lock).unwrap(),
+        format!("updating {}", std::process::id())
+    );
+    assert!(attempt.lock_written);
+}
+
+#[test]
+fn elevation_without_a_stopped_host_and_retries_leave_the_lock_alone() {
+    let fixture = Fixture::new();
+    let mut attempt = AttemptState::default();
+    hand_lock_to_elevated_copy(&fixture.args, &attempt, |_| Ok(Some(4242))).unwrap();
+    let elevated = CliArgs {
+        elevated: true,
+        ..fixture.args.clone()
+    };
+    take_over_update_lock(&elevated, &mut attempt).unwrap();
+    assert!(!fixture.args.lock.exists());
+
+    fs::write(&fixture.args.lock, b"updating 4242").unwrap();
+    take_over_update_lock(&fixture.args, &mut attempt).unwrap();
+    take_over_update_lock(&retry_args(&elevated), &mut attempt).unwrap();
+    assert_eq!(fs::read(&fixture.args.lock).unwrap(), b"updating 4242");
+    assert!(!attempt.lock_written);
+}

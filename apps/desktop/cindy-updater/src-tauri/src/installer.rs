@@ -238,8 +238,33 @@ fn write_update_lock(args: &CliArgs, attempt: &mut AttemptState) -> io::Result<(
     if let Some(parent) = args.lock.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    fs::write(&args.lock, format!("updating {}", std::process::id()))?;
+    write_lock_holder(&args.lock, std::process::id())?;
     attempt.lock_written = true;
+    Ok(())
+}
+
+fn write_lock_holder(lock: &Path, pid: u32) -> io::Result<()> {
+    fs::write(lock, format!("updating {pid}"))
+}
+
+fn hand_lock_to_elevated_copy(
+    args: &CliArgs,
+    attempt: &AttemptState,
+    elevate: impl FnOnce(&CliArgs) -> Result<Option<u32>, ElevateError>,
+) -> Result<(), ElevateError> {
+    let elevated_pid = elevate(args)?;
+    if let (true, Some(pid)) = (attempt.lock_written, elevated_pid) {
+        if let Err(error) = write_lock_holder(&args.lock, pid) {
+            logger::warn(format!("[elevate] update lock not handed over: {error}"));
+        }
+    }
+    Ok(())
+}
+
+fn take_over_update_lock(args: &CliArgs, attempt: &mut AttemptState) -> io::Result<()> {
+    if args.elevated && args.zip != retry_archive(args) && args.lock.exists() {
+        write_update_lock(args, attempt)?;
+    }
     Ok(())
 }
 
@@ -310,6 +335,7 @@ fn run_inner<F: FnMut(InstallerEvent)>(
         args.pid
     ));
 
+    take_over_update_lock(args, attempt)?;
     emit(InstallerEvent::Phase(
         Phase::Waiting,
         format!("等待 PID {} 退出…", args.pid),
@@ -348,10 +374,7 @@ fn run_inner<F: FnMut(InstallerEvent)>(
                 Phase::RequestingElevation,
                 "需要管理员权限，请在弹出的 UAC 提示中点击「是」…".into(),
             ));
-            if std::mem::take(&mut attempt.lock_written) {
-                let _ = fs::remove_file(&args.lock);
-            }
-            match self_elevate(args) {
+            match hand_lock_to_elevated_copy(args, attempt, self_elevate) {
                 Ok(()) => {
                     logger::info("[elevate] elevated child spawned, exiting original updater");
                     std::process::exit(0);
@@ -974,10 +997,11 @@ impl std::fmt::Display for ElevateError {
 }
 
 #[cfg(target_os = "windows")]
-fn self_elevate(args: &CliArgs) -> Result<(), ElevateError> {
+fn self_elevate(args: &CliArgs) -> Result<Option<u32>, ElevateError> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::System::Threading::GetProcessId;
     use windows_sys::Win32::UI::Shell::{
         ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
     };
@@ -1019,10 +1043,12 @@ fn self_elevate(args: &CliArgs) -> Result<(), ElevateError> {
 
     let ok = unsafe { ShellExecuteExW(&mut info) };
     if ok != 0 {
-        if !info.hProcess.is_null() {
-            unsafe { CloseHandle(info.hProcess) };
+        if info.hProcess.is_null() {
+            return Ok(None);
         }
-        Ok(())
+        let pid = unsafe { GetProcessId(info.hProcess) };
+        unsafe { CloseHandle(info.hProcess) };
+        Ok((pid != 0).then_some(pid))
     } else {
         let err = unsafe { GetLastError() };
         if err == ERROR_CANCELLED {
@@ -1037,7 +1063,7 @@ fn self_elevate(args: &CliArgs) -> Result<(), ElevateError> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn self_elevate(_args: &CliArgs) -> Result<(), ElevateError> {
+fn self_elevate(_args: &CliArgs) -> Result<Option<u32>, ElevateError> {
     Err(ElevateError::Other(
         "self-elevation is only supported on Windows".into(),
     ))
