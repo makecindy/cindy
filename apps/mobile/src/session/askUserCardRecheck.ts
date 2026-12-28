@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '../auth/authOwnerGeneration';
+import { remoteSessionStore } from './remoteSessionStore';
 import type { RemoteMessage } from './types';
 
 type Around = (sessionId: string, clientId: string, opts?: { radius?: number }) => Promise<RemoteMessage[]>;
@@ -22,18 +23,27 @@ export function uncertainAskUserCardClientIds(
   });
 }
 
-export async function recheckAskUserCards({ sessionId, clientIds, around, merge }: {
+function sessionClearedAtMs(sessionId: string): number | null {
+  const clearedAt = Date.parse(remoteSessionStore.getSessions().find((session) => session.id === sessionId)?.clearedAt ?? '');
+  return Number.isFinite(clearedAt) ? clearedAt : null;
+}
+
+export async function recheckAskUserCards({ sessionId, clientIds, around, merge, clearedAtMs = () => sessionClearedAtMs(sessionId) }: {
   sessionId: string;
   clientIds: readonly string[];
   around: Around;
   merge: (rows: RemoteMessage[]) => void;
+  clearedAtMs?: () => number | null;
 }): Promise<void> {
   for (const clientId of clientIds) {
     const owner = getMobileAuthOwner();
     const rows = await around(sessionId, clientId, { radius: 0 }).catch(() => null);
     if (!isMobileAuthOwnerCurrent(owner)) return;
     const fresh = Array.isArray(rows) ? rows.find((row) => row.sessionId === sessionId && row.clientId === clientId) : undefined;
-    if (fresh && storedCard(fresh)?.status !== 'pending') merge([{ ...fresh, cacheReceipt: nextHistoryCacheReceipt() }]);
+    const clearedAt = clearedAtMs();
+    if (fresh && storedCard(fresh)?.status !== 'pending' && (clearedAt === null || Date.parse(fresh.createdAt) > clearedAt)) {
+      merge([{ ...fresh, cacheReceipt: nextHistoryCacheReceipt() }]);
+    }
   }
 }
 

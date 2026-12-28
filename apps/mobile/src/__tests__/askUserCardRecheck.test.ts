@@ -121,6 +121,25 @@ describe('ask_user card recheck', () => {
     }
   });
 
+  it('does not bring a card back when the conversation is cleared while its reread is in flight', async () => {
+    remoteSessionStore.clear();
+    const session = { id: sessionId, title: 'Cleared task', status: 'active', updatedAt: at(0) };
+    remoteSessionStore.upsertDeviceSession('pc', 'PC', session as never);
+    const write = vi.fn();
+    try {
+      await recheckAskUserCards({ sessionId, clientIds: ['ask-cold-0'], merge: write, around: vi.fn(async () => {
+        remoteSessionStore.upsertDeviceSession('pc', 'PC', { ...session, clearedAt: at(500), updatedAt: at(500) } as never);
+        return [card(0, 'answered')];
+      }) });
+      expect(write).not.toHaveBeenCalled();
+      const afterClear = { ...card(0, 'answered'), createdAt: at(600) };
+      await recheckAskUserCards({ sessionId, clientIds: ['ask-cold-0'], merge: write, around: vi.fn(async () => [afterClear]) });
+      expect(write).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ clientId: 'ask-cold-0', createdAt: at(600) })]);
+    } finally {
+      remoteSessionStore.clear();
+    }
+  });
+
   it('drops a reread that returns after the account switched', async () => {
     remoteSessionStore.clear();
     const { view, askBodies } = await coldStartFromCache();
