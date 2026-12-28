@@ -25,8 +25,9 @@ export interface ImportReceipt {
   creationRejected?: 'IMPORT_NAME_EXISTS';
   handoverMarkers?: true;
   cancelled?: boolean;
-  routines: Record<string, { id: string; phase: 'created' | 'verified' | 'pausing-source' | 'source-paused' | 'complete'; sourceRestored?: boolean }>;
+  routines: Record<string, { id: string; restoreAttempts?: number; phase: 'created' | 'verified' | 'pausing-source' | 'source-paused' | 'complete'; sourceRestored?: boolean }>;
   bots?: Record<string, ImportBotRecord>;
+  awaitingChat?: string[];
 }
 
 export interface TransferDeps {
@@ -263,27 +264,44 @@ export async function transferCompanion(snapshot: ImportSnapshot, selection: Com
     receipt.environmentSaved = true;
     await save();
   }
+  const { takeOverImBot, connectImBot } = deps;
+  const awaitingChat = new Set(receipt.awaitingChat);
+  const viaChat = async (id: string, run: () => Promise<string | undefined>) => {
+    try {
+      const issue = await run();
+      awaitingChat.delete(id);
+      return issue;
+    } catch (error) {
+      deps.assertOwner();
+      if (!(error instanceof CompanionImportError) || error.code !== 'IMPORT_IM_UNAVAILABLE') throw error;
+      awaitingChat.add(id);
+      receipt.awaitingChat = [...awaitingChat];
+      return 'IMPORT_IM_BOT_CONNECT_FAILED';
+    }
+  };
   for (const item of items.filter(item => item.view.category === 'connections' || item.view.category === 'bots')) {
     let issue = item.view.dependsOn?.some(id => !selected.has(id)) ? 'AUTOMATION_DEPENDENCY_NOT_SELECTED' : item.view.issues?.[0];
     const id = item.view.id;
     const index = checkIndexes.get(id);
     const prior = index === undefined ? undefined : receipt.result.checks[index]?.message;
-    if (!issue && item.view.category === 'bots' && deps.takeOverImBot) {
-      issue = reconcileOnly && prior ? prior : await deps.takeOverImBot(botId, item, receipt.bots?.[id], async record => {
+    if (!issue && item.view.category === 'bots' && takeOverImBot) {
+      issue = reconcileOnly && prior && !awaitingChat.has(id) ? prior : await viaChat(id, () => takeOverImBot(botId, item, receipt.bots?.[id], async record => {
         receipt.bots ??= {};
         if (record) receipt.bots[id] = record; else delete receipt.bots[id];
         await save();
-      });
+      }));
       deps.assertOwner();
       check(id, issue ? 'needs-attention' : 'taken-over', issue);
       continue;
     }
-    if (!issue && item.view.category === 'connections' && deps.connectImBot && IM_BOT_FORMATS.has(item.credential?.format ?? '')) {
-      issue = reconcileOnly && prior && IMPORT_IM_BOT_ISSUES.has(prior) ? prior : await deps.connectImBot(botId, item);
+    if (!issue && item.view.category === 'connections' && connectImBot && IM_BOT_FORMATS.has(item.credential?.format ?? '')) {
+      issue = reconcileOnly && prior && IMPORT_IM_BOT_ISSUES.has(prior) && !awaitingChat.has(id) ? prior
+        : await viaChat(id, () => connectImBot(botId, item));
       deps.assertOwner();
     }
     check(id, issue ? 'needs-attention' : 'copied', issue);
   }
+  receipt.awaitingChat = awaitingChat.size ? [...awaitingChat] : undefined;
   receipt.result.canonicalSessionId = await deps.createConversation(botId);
   await save();
   const byId = new Map(items.map(item => [item.view.id, item]));

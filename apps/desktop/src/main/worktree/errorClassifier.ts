@@ -52,9 +52,29 @@ function redactLocalPathText(text: string): string {
     .trim();
 }
 
+const GIT_EXTRA_TOKEN_RE =
+  /\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{12,})\b/g;
+const GIT_QUERY_SECRET_RE =
+  /([?&](?:api[-_]?key|access[-_]?token|refresh[-_]?token|private[-_]?token|auth[-_]?token|token|auth|sig|signature|secret|password|passwd|pass|key)=)[^&#\s'"`<>)]+/gi;
+const GIT_BASIC_AUTH_RE = /\b(Basic)\s+[A-Za-z0-9+/=]{8,}/gi;
+const GIT_EXTRAHEADER_RE = /(http(?:\.[^=\s]+)?\.extraheader\s*=\s*)[^\r\n]+/gi;
+
 export function sanitizeWorktreeErrorSummary(raw: string, max = 200): string {
-  const withoutUserinfo = redactSensitiveText(raw).replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s?#]+@/gi, '$1[REDACTED]@');
-  return redactLocalPathText(withoutUserinfo).replace(/\s+/gu, ' ').trim().slice(0, max);
+  const withoutSecrets = redactSensitiveText(raw)
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s?#]+@/gi, '$1[REDACTED]@')
+    .replace(GIT_QUERY_SECRET_RE, '$1[REDACTED]')
+    .replace(GIT_EXTRA_TOKEN_RE, '[REDACTED]')
+    .replace(GIT_BASIC_AUTH_RE, '$1 [REDACTED]')
+    .replace(GIT_EXTRAHEADER_RE, '$1[REDACTED]');
+  return redactLocalPathText(withoutSecrets).replace(/\s+/gu, ' ').trim().slice(0, max);
+}
+
+export function formatWorktreeError(error: WorktreeError): string {
+  const message = sanitizeWorktreeErrorSummary(error.message ?? '') || '操作失败';
+  const detail = error.rawStderr ? sanitizeWorktreeErrorSummary(error.rawStderr) : '';
+  const hint = error.hint ? sanitizeWorktreeErrorSummary(error.hint) : '';
+  const headline = detail && detail !== message ? `${message}（${detail}）` : message;
+  return hint && hint !== detail ? `${headline}；${hint}` : headline;
 }
 
 function summarize(stderr: string, max = 200): string {

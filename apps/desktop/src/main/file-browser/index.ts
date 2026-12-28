@@ -490,10 +490,9 @@ function admitTreeRequest<A>(
   channel: string,
   listener: (event: IpcMainInvokeEvent, args: A) => unknown,
 ): (event: IpcMainInvokeEvent, args: A) => unknown {
-  if (options.hostClientMode !== true) return listener;
   return async (event, args) => {
     assertTrustedAppRendererEvent(event);
-    if (routesToDesktopSsh(channel, args)) {
+    if (options.hostClientMode === true && routesToDesktopSsh(channel, args)) {
       throwIpcError('UNSUPPORTED_CAPABILITY', `Capability ${channel} over SSH is not supported in host client mode`);
     }
     return listener(event, args);
@@ -637,7 +636,7 @@ export function registerFileBrowserIpc(): void {
     fetchBigFile: fetchRemoteBigFile,
     fetchSshAbsFile: fetchRemoteSshAbsFile,
     deviceMediaFetch: async (deviceId, url, signal, onProgress) => {
-      return readRemoteDeviceFile(deviceId, url, remoteInvoke, { signal, onProgress });
+      return readRemoteDeviceFile(deviceId, url, remoteInvoke, { signal, onProgress, yieldsToReads: true });
     },
     downloadToFile,
     removeRemote: (key) => void removeRemote(key),
@@ -1065,10 +1064,12 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
             content: args.content,
             expectedResolvedPath: args.expectedResolvedPath,
           })
-        : await writeFile(args.workdir, args.relPath, args.content, args.expectedResolvedPath);
+        : await writeFile(args.workdir, args.relPath, args.content, args.expectedResolvedPath, undefined, { preserveAccessAcl: true });
       return { ok: true as const, ...result };
     } catch (err) {
-      log.warn('write-file failed', { relPath: args.relPath, error: String(err) });
+      if (args.remoteHostId || !(err instanceof Error && 'aclFailureLogged' in err && err.aclFailureLogged === true)) {
+        log.warn('write-file failed', { relPath: args.relPath, error: String(err) });
+      }
       return { ok: false as const, message: String(err) };
     }
   }));

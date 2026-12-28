@@ -37,6 +37,16 @@ export const hostSessionPrRef = object({
   associationSource: optional(text),
   associationOrigin: optional(nullable(text)),
 });
+const worktreeBaseStale = object({
+  code: choice('network', 'auth', 'timeout', 'not-on-remote', 'local-ahead', 'no-default-branch', 'unknown'),
+  legacyReason: optional(text),
+  remote: optional(text),
+  remoteBranch: optional(text),
+  targetRef: optional(text),
+  baseCommit: optional(text),
+  errorSummary: optional(text),
+  recordedAt: text,
+});
 const worktreeMeta = object({
   sessionId: text,
   name: text,
@@ -164,15 +174,31 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
   }) },
   { ...read, channel: 'git-context:pr-refs:list', params: [sessionId], result: array(hostSessionPrRef) },
   { ...read, channel: 'git-context:pr-refs:list-all', params: [], result: nullable(array(hostSessionPrRef)) },
+  { ...read, channel: 'worktree:base-status', params: [sessionId], result: {
+    type: 'oneOf', variants: [
+      object({ state: choice('fresh') }),
+      object({
+        state: choice('stale'),
+        staleBase: worktreeBaseStale,
+        sourceBranch: text,
+        branch: text,
+        name: text,
+        pendingCommit: optional(boolean),
+      }),
+    ],
+  } },
   { ...read, channel: 'worktree:branch-sync-status', params: [object({
     baseRepo: absolutePath,
     branch: bounded(1024),
     strategy: optional(choice('ff-only', 'rebase')),
   })], result: branchSyncStatus },
+  { ...read, timeoutMs: 150_000, channel: 'worktree:candidate-size:v1', params: [object({ viewId: bounded(64), path: absolutePath, refresh: optional(boolean) })],
+    result: nullable(object({ bytes: number, approximate: boolean, measuredAt: number })) },
   { ...read, channel: 'worktree:cleanup-candidates', params: [object({ baseRepo: absolutePath })], result: cleanupCandidates },
   { ...read, channel: 'worktree:cleanup-candidates:v2', params: [object({ baseRepo: absolutePath, refreshSizes: optional(boolean), sizesStale: optional(boolean), cacheOnly: optional(boolean) })], result: object({ ...cleanupCandidates.properties, sizeMeasuredAt: optional(number), probesPending: optional(boolean) }) },
   { ...read, channel: 'worktree:cleanup-candidates:v3', params: [object({ baseRepo: absolutePath, refreshSizes: optional(boolean), sizesStale: optional(boolean), cacheOnly: optional(boolean), viewId: optional(bounded(64)), ...worktreeStoragePage.properties })], result: object({ ...cleanupCandidates.properties, items: array(object({ ...candidate.properties, unchecked: optional(boolean), sizeMeasuredAt: optional(number) })), nextCursor: optional(text), retryLater: optional(boolean), sizeMeasuredAt: optional(number), probesPending: optional(boolean), measuredCount: optional(number), candidateCount: optional(number) }) },
   { ...read, channel: 'worktree:current-size:v1', params: [object({ sessionId, viewId: bounded(64), cancel: optional(boolean) })], result: nullable(object({ bytes: number, measuredAt: number })) },
+  { ...read, channel: 'worktree:current-size:v2', params: [object({ sessionId, viewId: bounded(64), cancel: optional(boolean) })], result: nullable(object({ bytes: number, approximate: boolean, measuredAt: number })) },
   { ...read, channel: 'worktree:detect-cwd', params: [detectCwd], result: object({
     isGitRepo: boolean,
     isInsideWorktree: boolean,
@@ -214,6 +240,38 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     error: optional(text),
     interruptedOnRestart: optional(boolean),
   })) },
+  { ...read, access: 'write', timeoutMs: 300_000, awaitsAcceptedWork: true, channel: 'worktree:refresh-base', params: [sessionId], result: {
+    type: 'oneOf', variants: [
+      object({
+        ok: yes,
+        status: choice('updated', 'up-to-date'),
+        previousCommit: optional(text),
+        currentCommit: optional(text),
+        updatedCommits: optional(number),
+        targetRef: optional(text),
+      }),
+      object({
+        ok: no,
+        status: choice('fetch-failed'),
+        staleBase: worktreeBaseStale,
+      }),
+      object({
+        ok: no,
+        status: choice('fetched-not-fast-forwarded'),
+        blockedReason: choice(
+          'no-worktree', 'pending-checkout', 'background-checkout', 'no-remote',
+          'dirty', 'unmerged', 'git-operation-in-progress', 'local-commits',
+          'diverged', 'detached-head', 'branch-changed', 'not-fast-forward',
+          'busy', 'status-check-failed',
+        ),
+        targetRef: optional(text),
+        remoteCommit: optional(text),
+        currentCommit: optional(text),
+        behindCommits: optional(number),
+        aheadCommits: optional(number),
+      }),
+    ],
+  } },
   { ...read, channel: 'worktree:removal-preview', params: [sessionId], result: removalPreview },
   { ...read, access: 'write', timeoutMs: 300_000, awaitsAcceptedWork: true, channel: 'worktree:restore-for-session', params: [sessionId], result: object({
     ok: boolean, snapshotApplied: optional(boolean), reason: optional(choice('gone', 'no-worktree', 'git-error')),
@@ -230,6 +288,7 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'worktree:storage-overview:v2', params: [boolean, optional(boolean)], result: object({ ...storageOverview.properties, sizeMeasuredAt: optional(number), probesPending: optional(boolean) }) },
   { ...read, channel: 'worktree:storage-overview:v3', params: [boolean, optional(boolean), optional(bounded(64)), optional(nullable(absolutePath)), optional(worktreeStoragePage)], result: object({ ...storageOverview.properties, repos: array(object({ ...repoStorageOverview.properties, nextCursor: optional(text), retryLater: optional(boolean), measuredCount: optional(number), candidateCount: optional(number) })), sizeMeasuredAt: optional(number), probesPending: optional(boolean) }) },
   { ...read, channel: 'worktree:suggest-name', params: [object({ baseRepo: absolutePath })], result: object({ name: text }) },
+  { ...read, channel: 'worktree:unmerged-status:v1', params: [object({ sessionIds: array(sessionId, 8), refresh: optional(boolean) })], result: object({ items: array(object({ sessionId: text, state: choice('uncommitted', 'unmerged', 'none', 'unknown') })) }) },
   { ...read, channel: 'worktree:workspace-clutter-summary', params: [object({ baseRepo: absolutePath })], result: clutterSummary },
   { ...read, channel: 'worktree:workspace-clutter-summary:v2', params: [object({ baseRepo: absolutePath })], result: object({ ...clutterSummary.properties, sizeMeasuredAt: optional(number) }) },
   { ...read, channel: 'worktree:workspace-clutter-summary:v3', params: [object({ baseRepo: absolutePath })], result: object({ ...clutterSummary.properties, countsPartial: optional(boolean), sizeMeasuredAt: optional(number), measuredCount: optional(number) }) },

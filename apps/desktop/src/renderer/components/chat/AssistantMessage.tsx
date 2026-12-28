@@ -16,6 +16,8 @@ import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from './ChatBubble';
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2 } from 'lucide-react';
+import { isDeliveryProseText } from '@cindy/maker-shared/message-render';
+import { ProgressDisclosure } from './ProgressDisclosure';
 import { cn } from '@/lib/utils';
 import { FailedSamplingNotice } from './FailedSamplingNotice';
 import { ModelMismatchNotice } from './ModelMismatchNotice';
@@ -123,8 +125,10 @@ interface AssistantMessageProps {
   agentKind?: RendererAgentKind | 'acp';
   remoteHostId?: string | null;
   forkBlocked?: boolean;
+  cloudOnly?: boolean;
   sessionRunning?: boolean;
   showActionBar?: boolean;
+  progressDisclosure?: 'available' | 'reveal';
   simplifiedBotConversation?: boolean;
   failedSamplingAttempt?: boolean;
   botLearning?: unknown;
@@ -163,8 +167,10 @@ export const AssistantMessage = memo(function AssistantMessage({
   agentKind,
   remoteHostId,
   forkBlocked,
+  cloudOnly = false,
   sessionRunning,
   showActionBar = false,
+  progressDisclosure,
   simplifiedBotConversation = false,
   botTaskResults,
   botStartedTasks,
@@ -221,6 +227,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   });
   const navigationMode = useSessionNavigationMode();
   const canFork =
+    !cloudOnly &&
     isInteractiveSessionNavigationMode(navigationMode) &&
     Boolean(currentSessionId && messageClientId) &&
     forkSupported;
@@ -247,8 +254,9 @@ export const AssistantMessage = memo(function AssistantMessage({
     insertSessionLinkIntoComposer({
       targetSessionId: currentSessionId,
       href: messageDeepLink,
+      ...(cloudOnly ? { messageText: content } : {}),
     });
-  }, [botQuote, content, currentSessionId, messageClientId, messageDeepLink]);
+  }, [botQuote, cloudOnly, content, currentSessionId, messageClientId, messageDeepLink]);
 
   const displayContent = assistantDisplayContent(content, botStarterOptions);
   const messageBody = useRef<HTMLDivElement>(null);
@@ -272,7 +280,7 @@ export const AssistantMessage = memo(function AssistantMessage({
     && Boolean(content.trim() || failedSamplingAttempt || ghostRenderCard);
   const dmThread = useBotDmThreadForMessage(simplifiedBotConversation && !sharedGuest ? currentSessionId : undefined, messageClientId);
 
-  const copyText = !isStreaming && showActionBar ? richAnswerText(content) : '';
+  const copyText = !isStreaming && showActionBar ? richAnswerText(stripGoalVerdictBlock(content)) : '';
   const actionBar = !isStreaming && showActionBar ? (
     <MessageActionBar
       pluginUi={pluginUi}
@@ -297,7 +305,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       onFork={!sharedGuest && canFork ? handleFork : undefined}
       onAddToChat={messageDeepLink ? handleAddToChat : undefined}
       onShareAsImage={handleShareAsImage}
-      onDelete={!sharedGuest && currentSessionId && messageClientId ? handleDelete : undefined}
+      onDelete={!cloudOnly && !sharedGuest && currentSessionId && messageClientId ? handleDelete : undefined}
       turnMoney={turnMoney}
       turnCostUsd={turnCostUsd}
       turnCostIsEstimate={turnCostIsEstimate}
@@ -307,6 +315,27 @@ export const AssistantMessage = memo(function AssistantMessage({
       turnUsageDetails={userTurnUsageDetails ?? turnUsageDetails}
     />
   ) : null;
+
+  const disclosureKey = progressDisclosure && currentSessionId && messageClientId && !isStreaming &&
+    !ghostReplyPending && !ghostRenderCard && !hasRichAnswer(displayContent) && !hasDraftFrame(displayContent) &&
+    !displayContent.includes('![') && !/<img\b/i.test(displayContent) && isDeliveryProseText(displayContent)
+    ? `collapsed-prose:${currentSessionId}\u0000${messageClientId}`
+    : undefined;
+  const markdown = (
+    <MarkdownRenderer
+      messageSnapshot={syntaxSnapshot}
+      renderRichAnswers
+      workingDir={workingDir}
+      content={displayContent}
+      isStreaming={isStreaming}
+      streamFadeKey={streamFadeKey}
+      galleryMessageKey={messageClientId}
+      localFileRefs={localFileRefs}
+      currentSessionId={currentSessionId}
+      currentSessionTitle={currentSessionTitle}
+      allowPrivilegedLinks={allowPrivilegedLinks}
+    />
+  );
 
   return (
     <MessageActionContext.Provider value={surface}><div
@@ -325,7 +354,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           <BotChatReplyTarget message={{ clientId: messageClientId, replyToClientId }} context={botQuote} />
         ) : null}
         {failedSamplingAttempt && <FailedSamplingNotice />}
-        <div data-selection-quote-body="" className="contents" ref={messageBody}>
+        <div data-selection-quote-body="" data-selection-quote-role="assistant" className="contents" ref={messageBody}>
           <PluginMessageBody surface={surface}>
           {renderPluginUiBody(pluginUi.messageBody ? { position: 'message.body', role: 'assistant', sessionId: currentSessionId, clientId: messageClientId,
             disabled: !!ghostRenderCard || !!remoteHostId,
@@ -352,19 +381,9 @@ export const AssistantMessage = memo(function AssistantMessage({
               allowPrivilegedLinks={allowPrivilegedLinks}
             />
           ) : (
-            <MarkdownRenderer
-              messageSnapshot={syntaxSnapshot}
-              renderRichAnswers
-              workingDir={workingDir}
-              content={displayContent}
-              isStreaming={isStreaming}
-              streamFadeKey={streamFadeKey}
-              galleryMessageKey={messageClientId}
-              localFileRefs={localFileRefs}
-              currentSessionId={currentSessionId}
-              currentSessionTitle={currentSessionTitle}
-              allowPrivilegedLinks={allowPrivilegedLinks}
-            />
+            <ProgressDisclosure blockId={disclosureKey} reveal={progressDisclosure === 'reveal'}>
+              {markdown}
+            </ProgressDisclosure>
           ))}
           </PluginMessageBody>
         </div>

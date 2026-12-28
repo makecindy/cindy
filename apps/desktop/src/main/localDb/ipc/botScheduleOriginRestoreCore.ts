@@ -58,8 +58,11 @@ async function resolveMovedInput(ports: Ports, move: OriginMove, original: strin
   ports.assertCurrent();
   if (!row) return undefined;
   if (original === null) return move.messageId === null && move.inputDigest === null ? null : undefined;
-  if (!move.messageId || !row.meta || createHash('sha256').update(row.meta).digest('hex') !== move.inputDigest ||
-      !['feishu', 'lark', 'wecom', 'telegram'].includes(JSON.parse(row.meta)?.imSource?.im)) return undefined;
+  if (!move.messageId || !row.meta || createHash('sha256').update(row.meta).digest('hex') !== move.inputDigest) {
+    return undefined;
+  }
+  const im = JSON.parse(row.meta)?.imSource?.im;
+  if (typeof im !== 'string' || !im.trim()) return undefined;
   if (row.clientId !== original && row.clientId !== `restored:${move.previousSessionId}:${move.messageId}:${original}`) {
     return undefined;
   }

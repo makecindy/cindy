@@ -16,7 +16,7 @@ import { errorPayload, okPayload } from './_payload.js';
 import { decodeUnicodeText } from './_textEncoding.js';
 import { delimiterForExtension, parseDelimitedWindow } from './csv.js';
 import { READ_SHEET_RUNTIME_PACKAGES } from './readSheetRuntimeDeps.js';
-import type { DocsMcpSessionCtx } from './types.js';
+import type { DocsMcpDeps, DocsMcpSessionCtx } from './types.js';
 
 const DEFAULT_MAX_ROWS = 200;
 const HARD_MAX_ROWS = 5000;
@@ -58,6 +58,7 @@ interface SheetRead {
   endColumn: number;
   sheetName?: string;
   sheetNames?: string[];
+  unavailableFormulaCells?: number;
 }
 
 function xlsxTooLarge(bytes: number): DocsPathError {
@@ -155,6 +156,20 @@ async function assertSafeXlsxArchive(archive) {
   }
 }
 
+function readCell(cell, unavailable) {
+  const master = cell.master || cell;
+  if (master.type !== ExcelJS.ValueType.Formula) return normalizeCell(cell.value);
+  const result = master.result;
+  if (result !== undefined && result !== null) return normalizeCell(result);
+  let formula;
+  try {
+    formula = master.formula;
+  } catch {
+    return unavailable();
+  }
+  return formula ? normalizeCell({ formula }) : unavailable();
+}
+
 function normalizeCell(value) {
   if (value === null || value === undefined) return null;
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return value;
@@ -207,6 +222,11 @@ function normalizeCell(value) {
       const totalRows = Math.max(worksheet.rowCount || 0, worksheet.actualRowCount || 0);
       const totalColumns = Math.max(worksheet.columnCount || 0, worksheet.actualColumnCount || 0);
       const rows = [];
+      let unavailableFormulaCells = 0;
+      const unavailable = () => {
+        unavailableFormulaCells += 1;
+        return null;
+      };
       const firstRow = task.startRow;
       const lastRow = Math.min(totalRows, firstRow + task.maxRows - 1);
       const firstColumn = task.startColumn;
@@ -214,12 +234,15 @@ function normalizeCell(value) {
       for (let r = firstRow; r <= lastRow; r += 1) {
         const row = worksheet.getRow(r);
         const cells = [];
-        for (let c = firstColumn; c <= lastColumn; c += 1) cells.push(normalizeCell(row.getCell(c).value));
+        for (let c = firstColumn; c <= lastColumn; c += 1) {
+          cells.push(readCell(row.getCell(c), unavailable));
+        }
         rows.push(cells);
       }
       parentPort.postMessage({
         id: task.id,
         rows,
+        unavailableFormulaCells,
         totalRows,
         totalColumns,
         startColumn: firstColumn,
@@ -535,7 +558,19 @@ async function readTextTable(
 export function registerReadSheetTool(
   registry: DocsToolRegistry,
   sessionCtx: DocsMcpSessionCtx,
+  logger?: DocsMcpDeps['logger'],
 ): void {
+  let nextFormulaWarningAt = 0;
+  const warnUnavailableFormula = () => {
+    const now = Date.now();
+    if (!logger || now < nextFormulaWarningAt) return;
+    nextFormulaWarningAt = now + 60_000;
+    try {
+      logger.warn('read_sheet', { stage: 'expand_formula', code: 'XLSX_FORMULA_UNAVAILABLE' });
+    } catch {
+      return;
+    }
+  };
   registry.register({
     name: 'read_sheet',
     category: 'read',
@@ -612,12 +647,15 @@ export function registerReadSheetTool(
 
         const endRow = result.rows.length > 0 ? startRow + result.rows.length - 1 : startRow - 1;
         const truncated = endRow < result.totalRows;
+        const unavailable = result.unavailableFormulaCells ?? 0;
+        if (unavailable) warnUnavailableFormula();
         return okPayload({
           path: abs,
           format: ext.replace('.', ''),
           ...(result.sheetName !== undefined ? { sheet: result.sheetName } : {}),
           ...(result.sheetNames !== undefined ? { sheetNames: result.sheetNames } : {}),
           rows: result.rows,
+          ...(unavailable ? { formulaWarning: `读取范围内有 ${unavailable} 个公式单元格没有缓存值且无法展开，已用 null 表示。` } : {}),
           startRow,
           endRow,
           returnedRows: result.rows.length,

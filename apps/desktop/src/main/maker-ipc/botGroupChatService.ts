@@ -34,6 +34,7 @@ import {
   BOT_GROUP_CLIENT_ID,
   BOT_GROUP_MESSAGE_MAX_CHARS,
   BOT_GROUP_PAGE_SIZE,
+  botGroupOwnWords,
   isBotGroupNoReplyText,
   isBotGroupPlanOpen,
   type BotGroupAttachment,
@@ -90,14 +91,18 @@ interface TurnExecution {
 export interface BotGroupLaneTerminal {
   sessionId: string;
   activeInputClientId: string | null;
+  activeInputClientIds?: readonly string[];
+  pendingSteerAcceptance?: Promise<boolean>;
   outcome: 'done' | 'error';
   resultText: string;
   resultMessageClientId?: string | null;
   failureCode?: BotGroupRuntimeFailureCode;
   failureDiagnostic?: import('../../shared/botGroupChat.js').BotGroupLocalFailureDiagnostic;
+  capabilityNotice?: import('../../shared/botGroupChat.js').BotGroupCapabilityNoticeCode;
   undispatched?: boolean;
   workdirUnavailable?: boolean;
   imageBudgetRejected?: boolean;
+  readOnlyEngineUnsupported?: boolean;
 }
 
 export async function settleBotGroupLaneTerminal(
@@ -1822,7 +1827,17 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
   const settleLaneTurn = async (terminal: BotGroupLaneTerminal): Promise<boolean> => {
     const waiter = waiters.get(terminal.sessionId);
     if (!waiter || waiter.state !== 'active') return false;
-    if (terminal.activeInputClientId !== null) {
+    if (terminal.activeInputClientIds) {
+      if (!terminal.activeInputClientIds.includes(waiter.clientId)) {
+        if (terminal.activeInputClientId === waiter.clientId && terminal.pendingSteerAcceptance) {
+          void terminal.pendingSteerAcceptance.then(accepted => {
+            if (!accepted || waiters.get(terminal.sessionId) !== waiter) return;
+            return settleLaneTurn({ ...terminal, activeInputClientIds: [waiter.clientId], pendingSteerAcceptance: undefined });
+          }).catch(() => deps.log?.warn('Deferred group lane settlement failed'));
+        }
+        return false;
+      }
+    } else if (terminal.activeInputClientId !== null) {
       if (terminal.activeInputClientId !== waiter.clientId) return false;
     } else if (!waiter.accepted) {
       return false;
@@ -2019,7 +2034,7 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
           mentions,
           parallelFirstCircle: isParallelBroadcast(group, mentions, responders),
           scope,
-          subject: stripLeadingBotGroupMentions(text, { members, allLabels: BOT_GROUP_BROADCAST_MENTION_LABELS }),
+          subject: stripLeadingBotGroupMentions(botGroupOwnWords(text), { members, allLabels: BOT_GROUP_BROADCAST_MENTION_LABELS }),
         });
         if (!division && ((mentions.all && !mentions.botIds.length) || (group.replyMode === 'mentioned' && !mentions.botIds.length))) {
           return { ok: true, messageId: appended.id } as const;

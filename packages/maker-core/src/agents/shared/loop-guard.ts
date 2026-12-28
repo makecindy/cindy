@@ -1,5 +1,10 @@
 import { createHash, type Hash } from 'node:crypto';
 import { normalizeDisplayCommand } from '@cindy/maker-shared/command-display';
+import {
+  parseToolLoopInvalidArgsDetails,
+  type ToolLoopInvalidArgsDetails,
+} from '@cindy/maker-shared/tool-loop-error';
+import { parseToolName } from '@cindy/maker-shared/tool-use-descriptor';
 
 const DEFAULT_CONSECUTIVE_LIMIT = 4;
 const DEFAULT_WINDOW_SIZE = 12;
@@ -73,26 +78,51 @@ export function classifyToolContractError(
   return null;
 }
 
-function isSchedulerArgumentRejection(output: string): boolean {
+function readInvalidArgsReceipt(output: string): { missing: unknown } | null {
+  if (output.length === 0) return null;
+  let receipt: unknown;
   try {
-    const receipt = JSON.parse(output);
-    return receipt?.ok === false && receipt.errorCode === 'INVALID_ARGS'
-      && Array.isArray(receipt.data?.validation_errors) && receipt.data.validation_errors.length > 0;
+    receipt = JSON.parse(output);
   } catch {
-    return false;
+    return null;
   }
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return null;
+  const record = receipt as { ok?: unknown; errorCode?: unknown; data?: unknown };
+  if (record.ok !== false || record.errorCode !== 'INVALID_ARGS') return null;
+  if (!record.data || typeof record.data !== 'object' || Array.isArray(record.data)) return null;
+  const data = record.data as { validation_errors?: unknown; missing?: unknown };
+  if (!Array.isArray(data.validation_errors) || data.validation_errors.length === 0) return null;
+  return { missing: data.missing };
 }
 
-function isRepeatedIdenticalError(recent: readonly ToolLoopEvidence[]): boolean {
-  const latest = recent[recent.length - 1];
-  if (!latest) return false;
-  const latestInputFingerprint = fingerprintToolCall(latest.toolName, latest.input, null);
-  return recent.every(call =>
-    call.isError
-    && call.toolName === latest.toolName
-    && call.output === latest.output
-    && fingerprintToolCall(call.toolName, call.input, null) === latestInputFingerprint,
-  );
+function isSchedulerArgumentRejection(output: string): boolean {
+  return readInvalidArgsReceipt(output) !== null;
+}
+
+function invalidArgsTargetKey(toolName: string, input: unknown): string {
+  const parsed = parseToolName(toolName);
+  const leaf = parsed.kind === 'plain' ? parsed.name : parsed.tool;
+  const record = input && typeof input === 'object' && !Array.isArray(input)
+    ? input as Record<string, unknown>
+    : null;
+  const device = record && typeof record.device === 'string' ? record.device.trim() : '';
+  if (leaf === 'call_tool' || leaf === 'run_tool' || leaf === 'describe_tool') {
+    const innerName = record && typeof record.name === 'string' ? record.name : '';
+    return JSON.stringify([toolName, 'name', innerName, device]);
+  }
+  if (leaf === 'ghost_call') {
+    const ghostId = record && typeof record.ghost_id === 'string' ? record.ghost_id : '';
+    const innerTool = record && typeof record.tool === 'string' ? record.tool : '';
+    const ns = typeof record?.namespace === 'string' && record.namespace.length > 0
+      ? record.namespace
+      : '';
+    return JSON.stringify([toolName, 'ghost_call', ghostId, ns, innerTool, device]);
+  }
+  if (leaf === 'ghost_info' || leaf === 'ghost_manual') {
+    const ghostId = record && typeof record.ghost_id === 'string' ? record.ghost_id : '';
+    return JSON.stringify([toolName, leaf, ghostId, device]);
+  }
+  return toolName;
 }
 
 const LOOP_GUARD_EXEMPT_TOOL_NAMES = new Set([
@@ -171,6 +201,7 @@ export type ToolLoopGuardVerdict =
     contractCategory?: ToolContractErrorCategory;
     repeatedInvalidArgs?: true;
     repeatedIdenticalError?: true;
+    invalidArgs?: ToolLoopInvalidArgsDetails;
     final: boolean;
   };
 
@@ -195,14 +226,21 @@ export class ToolLoopGuard {
   private lastOrdinaryStartedAt: number | null = null;
   private lastOrdinaryFinishedAt: number | null = null;
   private evidence: ToolLoopEvidence[] = [];
+  private evidenceSequence = 0;
   private suspicionGraceResults = 0;
 
   private lastFullFingerprint: string | null = null;
   private consecutiveStreak = 0;
+  private consecutiveErrorStreak = 0;
   private streakResults = 0;
   private streakStartedAt = 0;
 
-  private callWindow: string[] = [];
+  private callWindow: {
+    fingerprint: string;
+    sequence: number;
+    invalidArgs?: ToolLoopInvalidArgsDetails;
+    invalidArgsKey?: string;
+  }[] = [];
   private stableReadWindow: string[] = [];
   private lastStartByCall = new Map<string, number>();
 
@@ -293,6 +331,38 @@ export class ToolLoopGuard {
     this.lastResultObservedValue = true;
 
     const finishedAt = this.now();
+    const sequence = ++this.evidenceSequence;
+    const invalidArgsReceipt = isError && output !== null ? readInvalidArgsReceipt(output) : null;
+    const currentDetails = invalidArgsReceipt ? parseToolLoopInvalidArgsDetails({
+      toolName: toolUse.name,
+      errorCode: 'INVALID_ARGS',
+      missing: invalidArgsReceipt.missing,
+    }) : undefined;
+    const invalidArgsKey = invalidArgsTargetKey(toolUse.name, toolUse.input);
+    if (!isError) {
+      for (const call of this.callWindow) {
+        if (call.invalidArgs && call.invalidArgsKey === invalidArgsKey) {
+          delete call.invalidArgs;
+          delete call.invalidArgsKey;
+        }
+      }
+    }
+    const withInvalidArgs = (verdict: ToolLoopGuardVerdict): ToolLoopGuardVerdict => {
+      if (verdict.kind !== 'hard') return verdict;
+      let invalidArgs = currentDetails;
+      if (!invalidArgs && !verdict.final && (verdict.reason === 'pingpong' || verdict.reason === 'rotation')) {
+        const start = Math.max(0, this.callWindow.length - verdict.count);
+        for (let i = this.callWindow.length - 1; i >= start; i--) {
+          const call = this.callWindow[i]!;
+          if (sequence - call.sequence >= EVIDENCE_SIZE) break;
+          if (call.invalidArgs) {
+            invalidArgs = call.invalidArgs;
+            break;
+          }
+        }
+      }
+      return invalidArgs ? { ...verdict, invalidArgs } : verdict;
+    };
     const paced = (this.lastOrdinaryStartedAt !== null
       && toolUse.startedAt - this.lastOrdinaryStartedAt >= this.pacedIntervalMs)
       || (this.lastOrdinaryFinishedAt !== null
@@ -304,6 +374,7 @@ export class ToolLoopGuard {
     if (output === null) {
       this.lastFullFingerprint = null;
       this.consecutiveStreak = 0;
+      this.consecutiveErrorStreak = 0;
       this.streakResults = 0;
       this.streakStartedAt = 0;
       this.stableReadWindow = [];
@@ -315,15 +386,15 @@ export class ToolLoopGuard {
     if (inGrace && !burstRepeat) this.suspicionGraceResults -= 1;
     if (paced) {
       if (!READ_ONLY_TOOL_NAMES.has(toolUse.name)) this.stableReadWindow = [];
-      if (fullFingerprint !== null) this.observeStreak(fullFingerprint, false);
-      return this.finalVerdict(toolUse.name);
+      if (fullFingerprint !== null) this.observeStreak(fullFingerprint, false, isError);
+      return withInvalidArgs(this.finalVerdict(toolUse.name));
     }
     if (burstRepeat) {
       this.lastResultObservedValue = false;
       if (!READ_ONLY_TOOL_NAMES.has(toolUse.name)) this.stableReadWindow = [];
       if (fullFingerprint === null || fullFingerprint !== this.lastFullFingerprint) return { kind: 'ok' };
-      this.observeStreak(fullFingerprint, false);
-      return this.finalVerdict(toolUse.name);
+      this.observeStreak(fullFingerprint, false, isError);
+      return withInvalidArgs(this.finalVerdict(toolUse.name));
     }
     const suspect = (verdict: ToolLoopGuardVerdict, pattern: Iterable<string>): ToolLoopGuardVerdict => {
       if (inGrace) return { kind: 'ok' };
@@ -343,14 +414,14 @@ export class ToolLoopGuard {
             : 1;
           this.contractStreakByKey.set(contractKey, streak);
           if (streak >= this.contractConsecutiveLimit) {
-            return suspect({
+            return withInvalidArgs(suspect({
               kind: 'hard',
               reason: 'contract',
               count: streak,
               toolName: toolUse.name,
               contractCategory,
               final: false,
-            }, [callFingerprint]);
+            }, [callFingerprint]));
           }
         }
       }
@@ -361,14 +432,14 @@ export class ToolLoopGuard {
         this.contractStreak = contractKey === this.lastContractKey ? this.contractStreak + 1 : 1;
         this.lastContractKey = contractKey;
         if (this.contractStreak >= this.contractConsecutiveLimit) {
-          return suspect({
+          return withInvalidArgs(suspect({
             kind: 'hard',
             reason: 'contract',
             count: this.contractStreak,
             toolName: toolUse.name,
             contractCategory,
             final: false,
-          }, [callFingerprint]);
+          }, [callFingerprint]));
         }
       } else {
         this.lastContractKey = null;
@@ -388,32 +459,31 @@ export class ToolLoopGuard {
           sum + (count >= STABLE_READ_MIN_REPEATS ? count : 0), 0);
         if (counts.size <= STABLE_READ_DISTINCT_LIMIT &&
           repeated >= Math.ceil(STABLE_READ_WINDOW_SIZE * 0.9)) {
-          return {
+          return withInvalidArgs({
             kind: 'hard', reason: 'rotation', count: STABLE_READ_WINDOW_SIZE, toolName: toolUse.name, final: true,
-          };
+          });
         }
       }
     } else {
       this.stableReadWindow = [];
     }
 
-    if (fullFingerprint !== null) this.observeStreak(fullFingerprint, true);
+    if (fullFingerprint !== null) this.observeStreak(fullFingerprint, true, isError);
     const final = this.finalVerdict(toolUse.name);
-    if (final.kind === 'hard') return final;
+    if (final.kind === 'hard') return withInvalidArgs(final);
     if (this.consecutiveStreak >= this.consecutiveLimit) {
       let repeatedInvalidArgs = false;
       let repeatedIdenticalError = false;
-      if (!inGrace && isError && output !== null && this.consecutiveLimit <= this.evidence.length) {
+      if (!inGrace && isError && output !== null) {
         const isSchedulerTool = toolUse.name === 'mcp__cindy_scheduler__call_tool'
           || toolUse.name === 'mcp:cindy_scheduler:call_tool';
-        const recentEvidence = this.evidence.slice(-this.consecutiveLimit);
+        const repeatedError = this.consecutiveErrorStreak >= this.consecutiveLimit;
         repeatedInvalidArgs = isSchedulerTool
-          && recentEvidence.every(call => call.isError)
+          && repeatedError
           && isSchedulerArgumentRejection(output);
-        repeatedIdenticalError = !isSchedulerTool
-          && isRepeatedIdenticalError(recentEvidence);
+        repeatedIdenticalError = !isSchedulerTool && repeatedError;
       }
-      return suspect({
+      return withInvalidArgs(suspect({
         ...(repeatedInvalidArgs ? { repeatedInvalidArgs: true as const } : {}),
         ...(repeatedIdenticalError ? { repeatedIdenticalError: true as const } : {}),
         kind: 'hard',
@@ -421,38 +491,42 @@ export class ToolLoopGuard {
         count: this.consecutiveStreak,
         toolName: toolUse.name,
         final: false,
-      }, [callFingerprint]);
+      }, [callFingerprint]));
     }
 
-    this.callWindow.push(callFingerprint);
+    this.callWindow.push({
+      fingerprint: callFingerprint,
+      sequence,
+      ...(currentDetails ? { invalidArgs: currentDetails, invalidArgsKey } : {}),
+    });
     const bufferSize = Math.max(this.windowSize, this.rotationWindowSize);
     if (this.callWindow.length > bufferSize) this.callWindow.shift();
 
     if (this.callWindow.length >= this.windowSize) {
-      const recent = this.callWindow.slice(-this.windowSize);
+      const recent = this.callWindow.slice(-this.windowSize).map(call => call.fingerprint);
       const distinct = new Set(recent).size;
       if (distinct <= this.windowDistinctLimit) {
-        return suspect({
+        return withInvalidArgs(suspect({
           kind: 'hard',
           reason: 'pingpong',
           count: recent.length,
           toolName: toolUse.name,
           final: false,
-        }, recent);
+        }, recent));
       }
     }
 
     if (this.callWindow.length >= this.rotationWindowSize) {
-      const recent = this.callWindow.slice(-this.rotationWindowSize);
+      const recent = this.callWindow.slice(-this.rotationWindowSize).map(call => call.fingerprint);
       const distinct = new Set(recent).size;
       if (distinct <= this.rotationDistinctLimit) {
-        return suspect({
+        return withInvalidArgs(suspect({
           kind: 'hard',
           reason: 'rotation',
           count: recent.length,
           toolName: toolUse.name,
           final: false,
-        }, recent);
+        }, recent));
       }
     }
 
@@ -476,14 +550,20 @@ export class ToolLoopGuard {
       && startedAt - previous < this.burstRepeatGapMs;
   }
 
-  private observeStreak(fingerprint: string, counted: boolean): void {
+  private observeStreak(fingerprint: string, counted: boolean, isError = false): void {
     if (fingerprint === this.lastFullFingerprint) {
-      if (counted) this.consecutiveStreak += 1;
+      if (counted) {
+        this.consecutiveStreak += 1;
+        this.consecutiveErrorStreak = isError ? this.consecutiveErrorStreak + 1 : 0;
+      } else if (!isError) {
+        this.consecutiveErrorStreak = 0;
+      }
       this.streakResults += 1;
       return;
     }
     this.lastFullFingerprint = fingerprint;
     this.consecutiveStreak = counted ? 1 : 0;
+    this.consecutiveErrorStreak = counted && isError ? 1 : 0;
     this.streakResults = 1;
     this.streakStartedAt = this.now();
   }
@@ -513,11 +593,13 @@ export class ToolLoopGuard {
   private resetPatternState(): void {
     this.lastFullFingerprint = null;
     this.consecutiveStreak = 0;
+    this.consecutiveErrorStreak = 0;
     this.streakResults = 0;
     this.streakStartedAt = 0;
     this.lastOrdinaryStartedAt = null;
     this.lastOrdinaryFinishedAt = null;
     this.evidence = [];
+    this.evidenceSequence = 0;
     this.suspicionGraceResults = 0;
     this.callWindow = [];
     this.stableReadWindow = [];

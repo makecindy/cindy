@@ -26,7 +26,9 @@ import { isBotGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSessi
 import { usePrLinkAdd } from './PrLinkAddScope';
 import { activePrRefs, resolvePrHeaderPlacement } from './prHeaderPlacement';
 import { linkMenuPosition } from './linkInteraction';
+import { useChatSessionFile } from './ChatSessionFileContext';
 import { openInSidebar } from './messageLinkActions';
+import { resolveTaskWebUrl } from './taskWebLink';
 
 export {
   activateMessageUrl,
@@ -51,6 +53,9 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
     owner: ReturnType<typeof getDataOwnerGeneration>;
   } | null>(null);
   const sidebarTargetSessionId = useSidebarTargetSessionId(sessionId);
+  const fileCtx = useChatSessionFile();
+  const resolveUrl = (url: string) =>
+    resolveTaskWebUrl(url, { origin: fileCtx.origin, sessionId: sessionId ?? fileCtx.sessionId }, t);
   const prRefSessionId =
     sessionId && !isBotGroupSidebarSessionId(sessionId) ? sessionId : undefined;
   const triggerRef = useRef<HTMLElement | null>(null);
@@ -182,7 +187,8 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
     const target = state;
     setState(null);
     if (!target || !sidebarTargetSessionId) return;
-    await openInSidebar(sidebarTargetSessionId, target.url, t);
+    const url = await resolveUrl(target.url);
+    if (url !== null) await openInSidebar(sidebarTargetSessionId, url, t);
   }
 
   async function handleOpenInDefaultBrowser(): Promise<void> {
@@ -190,7 +196,9 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
     setState(null);
     if (!target) return;
     try {
-      const res = await window.electronAPI.openExternal(target.url);
+      const url = await resolveUrl(target.url);
+      if (url === null) return;
+      const res = await window.electronAPI.openExternal(url);
       if (!res.success) toast.error(t('chat.markdownRenderer.openLinkFailed'));
     } catch {
       toast.error(t('chat.markdownRenderer.openLinkFailed'));

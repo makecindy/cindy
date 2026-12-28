@@ -10,6 +10,7 @@ export * from './botGroupSelectionQuote.js';
 export * from './botGroupTask';
 export * from './botGroupMessageEdit';
 export * from './botGroupAttachmentLinks.js';
+export * from './botGroupPluginShare.js';
 export { isOwnBotGroupSpeaker };
 
 export const BOT_GROUP_PERSONAL_REPLIES_ENABLED: boolean = false;
@@ -131,7 +132,7 @@ export const BOT_GROUP_CAPABILITY_NOTICE_CODES = [
   'GROUP_AUTHORIZATION_REQUIRED', 'GROUP_AUTHORIZATION_UNAVAILABLE', 'ATTACHMENTS_UNAVAILABLE',
   'ATTACHMENTS_DOWNLOAD_FAILED', 'ATTACHMENTS_LIMIT_REACHED', 'ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED',
   'GROUP_ASSISTANT_UNAVAILABLE', 'GROUP_ASSISTANT_DEVICE_REQUIRED', 'GROUP_ASSISTANT_DEVICE_OFFLINE',
-  'READ_ONLY_ENGINE_UNSUPPORTED',
+  'READ_ONLY_ENGINE_UNSUPPORTED', 'CHAT_ONLY_ENGINE_UNSUPPORTED',
 ] as const;
 export type BotGroupCapabilityNoticeCode = typeof BOT_GROUP_CAPABILITY_NOTICE_CODES[number];
 export const BOT_GROUP_PICTURE_AVATAR_KIND = 'image';
@@ -1595,12 +1596,18 @@ export interface ChatMaskOriginal {
 }
 export interface ChatReactor { actorId: string; name: string | null; isSelf: boolean; formerMember: boolean }
 export interface BotGroupMessageReader { actorId: string; name: string | null; readAt: number | null; formerMember: boolean }
+export interface BotGroupMessageRelevantReaders {
+  readers: BotGroupMessageReader[];
+  unread: BotGroupMessageReader[];
+  truncated?: boolean;
+}
 export interface BotGroupMessageReaders {
   messageId: string;
   eligibleCount: number;
   readCount: number;
   listed: boolean;
   readers: BotGroupMessageReader[];
+  relevant?: BotGroupMessageRelevantReaders;
 }
 export interface ChatInvitePreview {
   groupId: string; name: string; expiresAt: string | null; joined: boolean;
