@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import {
   supportsRemoteDesktopPrivacyStart,
+  type clipboardWriteDigests,
   type ClipboardSyncIntent,
   type RemoteDesktopCapabilities,
   type RemoteDesktopLease,
@@ -345,28 +346,29 @@ export function useRemoteDesktopSafety(
     await triggerSync.current?.(intent);
   }, []);
   const withClipboardSyncPaused = useCallback(
-    async <T,>(work: () => Promise<T>): Promise<T> => {
+    async (work: () => Promise<ReturnType<typeof clipboardWriteDigests> | void>) => {
+      const baseline = syncBaseline.current;
       manualDepth.current++;
       cancelPollTimer.current?.();
       try {
         await inFlightTick.current;
-        const result = await work();
+        const digests = await work();
+        if (baseline !== syncBaseline.current) return;
         localPermissionDenied.current = false;
         setClipboardNotice((value) =>
           value === "clipboardSyncPermission" ? null : value,
         );
-        Object.assign(syncBaseline.current.value, {
-          local: "",
-          remote: "",
-          localDigest: undefined,
-          remoteDigest: undefined,
-            remoteEchoDigest: undefined,
+        Object.assign(baseline.value, {
+          local: digests ? baseline.value.local : "",
+          remote: digests ? baseline.value.remote : "",
+          localDigest: digests?.localDigest,
+          remoteDigest: digests?.remoteDigest,
+          remoteEchoDigest: digests?.remoteEchoDigest,
           localWritten: undefined,
           remoteWritten: undefined,
           localDenied: undefined,
           initial: undefined,
         });
-        return result;
       } finally {
         manualDepth.current = Math.max(0, manualDepth.current - 1);
         if (manualDepth.current === 0) resumeSync.current?.();

@@ -1139,8 +1139,10 @@ export function RemoteDesktopSession({
         remotePresentation?.readClipboard &&
         remotePresentation?.writeClipboard
       ) {
-        await transferClipboardContent(action, current!.lease, request, check);
-        return;
+        return transferClipboardContent(
+          action, current!.lease, request, check,
+          safety.clipboardSyncSupported ? caps.platform : undefined,
+        );
       }
       if (action === "paste" && (await Clipboard.hasImageAsync()))
         throw new Error("CLIPBOARD_UPGRADE");
