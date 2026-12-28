@@ -416,4 +416,93 @@ describe('LayoutRoot · 最大化停靠标签组时保留其他面板实例与�
     expect(rightWrapper.getAttribute('aria-hidden')).toBeNull();
     expect(rightWrapper.hasAttribute('inert')).toBe(false);
   });
+
+  it('根 split 为 column 方向时，根容器沿列轴排列，最大化与还原标签组时按列轴收起且不卸载其他面板', () => {
+    const counts = createCounts();
+    registerMaximizableTabGroup('bottom', counts);
+    currentLayout = {
+      ...createDefaultLayout(),
+      content: {
+        type: 'split',
+        id: 'root',
+        direction: 'column',
+        children: [
+          { fraction: 0.45, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+          { fraction: 0.3, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+          { fraction: 0.25, node: { type: 'pane', id: 'tab-group-bottom', panelKind: 'tab-group:bottom' } },
+        ],
+      },
+    };
+
+    renderWithProbes(counts);
+    const rootContent = screen.getByTestId('layout-root-content');
+    expect(rootContent.className).toContain('flex-col');
+    const chatEl = screen.getByTestId('pane-chat');
+    const rightEl = screen.getByTestId('pane-right');
+    expect(chatEl.getAttribute('data-window-top')).toBe('true');
+    expect(screen.getByTestId('group-bottom').getAttribute('data-window-top')).toBe('false');
+    expect(screen.getByTestId('group-bottom').getAttribute('data-window-left')).toBe('true');
+    const editor = screen.getByLabelText<HTMLTextAreaElement>('right-editor');
+    fireEvent.change(editor, { target: { value: 'unsaved-column-root-edit' } });
+    expect(screen.getAllByTestId('layout-divider')).toHaveLength(2);
+
+    act(() => {
+      fireEvent.click(screen.getByTestId('toggle-max-bottom'));
+    });
+
+    expect(rootContent.className).toContain('flex-col');
+    expect(counts.mounts.chat).toBe(1);
+    expect(counts.unmounts.chat ?? 0).toBe(0);
+    expect(counts.mounts.right).toBe(1);
+    expect(counts.unmounts.right ?? 0).toBe(0);
+    expect(counts.mounts.bottom).toBe(1);
+    expect(counts.unmounts.bottom ?? 0).toBe(0);
+    expect(screen.getByTestId('pane-chat')).toBe(chatEl);
+    expect(screen.getByTestId('pane-right')).toBe(rightEl);
+    expect(screen.getByLabelText<HTMLTextAreaElement>('right-editor').value).toBe(
+      'unsaved-column-root-edit',
+    );
+    expect(screen.queryAllByTestId('layout-divider')).toHaveLength(0);
+
+    const chatWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="chat"]')!;
+    const rightWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="right"]')!;
+    const bottomWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="tab-group-bottom"]')!;
+    expect(bottomWrapper.getAttribute('aria-hidden')).toBeNull();
+    expect(bottomWrapper.hasAttribute('inert')).toBe(false);
+    expect(bottomWrapper.className).toContain('flex-1');
+    expect(bottomWrapper.className).toContain('w-full');
+    expect(screen.getByTestId('group-bottom').getAttribute('data-window-top')).toBe('true');
+    expect(screen.getByTestId('group-bottom').getAttribute('data-window-left')).toBe('true');
+    for (const hidden of [chatWrapper, rightWrapper]) {
+      expect(hidden.getAttribute('aria-hidden')).toBe('true');
+      expect(hidden.hasAttribute('inert')).toBe(true);
+      expect(hidden.className).toContain('h-0');
+      expect(hidden.className).toContain('flex-none');
+      expect(hidden.className).toContain('overflow-hidden');
+    }
+
+    act(() => {
+      fireEvent.click(screen.getByTestId('toggle-max-bottom'));
+    });
+
+    expect(counts.mounts.chat).toBe(1);
+    expect(counts.unmounts.chat ?? 0).toBe(0);
+    expect(counts.mounts.right).toBe(1);
+    expect(counts.unmounts.right ?? 0).toBe(0);
+    expect(counts.mounts.bottom).toBe(1);
+    expect(counts.unmounts.bottom ?? 0).toBe(0);
+    expect(screen.getByTestId('pane-chat')).toBe(chatEl);
+    expect(screen.getByTestId('pane-right')).toBe(rightEl);
+    expect(screen.getByLabelText<HTMLTextAreaElement>('right-editor').value).toBe(
+      'unsaved-column-root-edit',
+    );
+    expect(screen.getAllByTestId('layout-divider')).toHaveLength(2);
+    expect(screen.getByTestId('pane-chat').getAttribute('data-window-top')).toBe('true');
+    expect(screen.getByTestId('group-bottom').getAttribute('data-window-top')).toBe('false');
+    for (const restored of [chatWrapper, rightWrapper, bottomWrapper]) {
+      expect(restored.getAttribute('aria-hidden')).toBeNull();
+      expect(restored.hasAttribute('inert')).toBe(false);
+      expect(restored.className).toBe('contents');
+    }
+  });
 });

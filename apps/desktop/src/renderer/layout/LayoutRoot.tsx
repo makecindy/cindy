@@ -1651,6 +1651,7 @@ export function LayoutRoot({
   }, [layout, ghostSyncVersion, maximizedKind, suppressNonChatPanels]);
 
   const content = layout.content;
+  const isColumnRoot = content.type === 'split' && content.direction === 'column';
   let body: ReactNode;
   if (content.type === 'split') {
     const ledger = activeSplitLedger(content.children);
@@ -1736,7 +1737,18 @@ export function LayoutRoot({
         wrapperClassName = 'contents';
       }
 
-      const childAtWindowLeft = collapsed ? false : isMaximizedEntry ? true : i === leftmostIndex;
+      const childAtWindowTop = collapsed
+        ? false
+        : isColumnRoot
+          ? isMaximizedEntry
+            ? true
+            : i === 0
+          : true;
+      const childAtWindowLeft = collapsed
+        ? false
+        : isMaximizedEntry || isColumnRoot
+          ? true
+          : i === leftmostIndex;
 
       items.push(
         <div
@@ -1750,6 +1762,7 @@ export function LayoutRoot({
           <NodeView
             node={entry.node}
             fillPane={isRowSplit || isMaximizedEntry}
+            atWindowTop={childAtWindowTop}
             atWindowLeft={childAtWindowLeft}
             liveFractions={liveFractions}
             maximizedKind={isMaximizedEntry ? maximizedKind : null}
@@ -1779,7 +1792,11 @@ export function LayoutRoot({
         <div
           ref={layoutRootRef}
           data-testid="layout-root-content"
-          className="flex min-w-0 flex-1 overflow-hidden"
+          className={
+            isColumnRoot
+              ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
+              : 'flex min-w-0 flex-1 overflow-hidden'
+          }
           style={rootStyle}
         >
           <SidebarPresentationContext.Provider value={expandsRight ? sidebarPresentation : null}>
