@@ -342,6 +342,49 @@ describe('shadowAliases', () => {
     const uncDepth1 = shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, '\\\\server\\share\\proj', []);
     expect(uncDepth1.some((alias) => /^\\\\server\\share\\?$/i.test(alias.to))).toBe(false);
   });
+
+  it('projects home and tmp paths through mirrorRoot/home and mirrorRoot/tmp instead of deep ancestor segments', () => {
+    const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
+    const previousMirrorRoot = '/runs/old/fs';
+    const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    const home = os.homedir();
+    const project = path.join(home, 'work', 'repo-a', 'worktree-b');
+    const skillPath = path.join(home, 'Library', 'Application Support', 'Cindy', 'skills', 'pr', 'SKILL.md');
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    workspace.setAliases(shadowAliases({
+      shadowDir,
+      mirrorRoot,
+      previousMirrorRoots: [previousMirrorRoot],
+      virtualWorkspace: true,
+    }, project, []));
+    workspace.setVirtualRoot(mirrorRoot, [previousMirrorRoot]);
+
+    const expectedHomeSkill = path.posix.join(mirrorRoot, 'home', 'Library', 'Application Support', 'Cindy', 'skills', 'pr', 'SKILL.md');
+    expect(workspace.toAgentPath(skillPath)).toBe(expectedHomeSkill);
+    expect(workspace.mapTextForAgent(`Read ${skillPath}`)).toBe(`Read ${expectedHomeSkill}`);
+    expect(workspace.localPathFromAgent(expectedHomeSkill)).toBe(skillPath);
+
+    const legacyAncestorSkill = path.posix.join(
+      mirrorRoot,
+      'workspace',
+      ...LEGACY_WORKSPACE_SEGMENTS.slice(0, -3),
+      'Library',
+      'Application Support',
+      'Cindy',
+      'skills',
+      'pr',
+      'SKILL.md',
+    );
+    expect(workspace.localPathFromAgent(legacyAncestorSkill)).toBe(skillPath);
+    expect(workspace.toAgentPath(path.join(project, 'src', 'app.ts'))).toBe(path.posix.join(shadowDir, 'src', 'app.ts'));
+    expect(workspace.toAgentPath(path.join(os.tmpdir(), 'probe.log'))).toBe(path.posix.join(mirrorRoot, 'tmp', 'probe.log'));
+
+    const homeWorkspace = new ExecutorWorkspace({ workingDir: home });
+    homeWorkspace.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, home, []));
+    homeWorkspace.setVirtualRoot(mirrorRoot);
+    expect(homeWorkspace.toAgentPath(skillPath)).toBe(path.posix.join(shadowDir, 'Library', 'Application Support', 'Cindy', 'skills', 'pr', 'SKILL.md'));
+    expect(homeWorkspace.localPathFromAgent(expectedHomeSkill)).toBe(skillPath);
+  });
 });
 
 describe('collectAncestorInstructionFiles', () => {
