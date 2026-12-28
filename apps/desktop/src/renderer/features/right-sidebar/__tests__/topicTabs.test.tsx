@@ -542,6 +542,33 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       expect(getActiveGlobalTabId()).toBe(plugin.id);
     });
 
+    it.each(['restore', 'manual', 'leave'])('finishes a failed activation cleanup after the other insert rolls back: %s', async (action) => {
+      setActiveSidebarSessionId('chat');
+      const plugin = addGlobalPluginTab('demo')!;
+      setActiveGlobalTabId(plugin.id);
+      const activation = Promise.withResolvers<never>();
+      const cleanupRow = Promise.withResolvers<never>();
+      const api = tabsApi();
+      vi.mocked(api.setActive).mockImplementationOnce(() => activation.promise);
+      vi.mocked(api.close).mockImplementationOnce(() => cleanupRow.promise);
+      const first = expect(openDmThreadTab(topicA)).rejects.toThrow('activation failed');
+      await waitFor(() => expect(api.setActive).toHaveBeenCalled());
+      const insert = Promise.withResolvers<never>();
+      vi.mocked(api.upsert).mockImplementationOnce(() => insert.promise);
+      const second = expect(openDmThreadTab(topicB)).rejects.toThrow('insert failed');
+      await waitFor(() => expect(api.upsert).toHaveBeenCalledTimes(2));
+      activation.reject(new Error('activation failed'));
+      await waitFor(() => expect(api.close).toHaveBeenCalled());
+      insert.reject(new Error('insert failed'));
+      await second;
+      const picked = action === 'manual' ? addGlobalPluginTab('other')!.id : null;
+      if (picked) setActiveGlobalTabId(picked);
+      if (action === 'leave') setActiveSidebarSessionId('other-chat');
+      cleanupRow.resolve({ ok: true } as never);
+      await first;
+      expect(getActiveGlobalTabId()).toBe(action === 'restore' ? plugin.id : picked);
+    });
+
     it('keeps the previous tab when replacing a remote route with a local one fails', async () => {
       const remote = { ...topicA, deviceId: 'home', threadSessionId: 'remote-thread' };
       const a = await openDmThreadTab(remote);

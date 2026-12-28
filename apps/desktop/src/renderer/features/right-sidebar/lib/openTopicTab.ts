@@ -294,6 +294,7 @@ interface PendingPluginSelection {
   pluginId: string;
   isCurrent: () => boolean;
   pending: number;
+  rollbackTabId?: string | null;
 }
 
 let pendingPluginSelection: PendingPluginSelection | null = null;
@@ -335,7 +336,6 @@ export async function openDmThreadTab(opts: {
     requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
   };
   let selection: PendingPluginSelection | null = null;
-  let rolledBack = false;
   const revealOptimistically = () => {
     const pluginId = getActiveGlobalTabId();
     if (pluginId) pendingPluginSelection = { sessionId, pluginId, isCurrent, pending: 0 };
@@ -343,7 +343,9 @@ export async function openDmThreadTab(opts: {
     if (selection) selection.pending += 1;
     reveal();
   };
-  const markRollback = () => { rolledBack = true; };
+  const markRollback = () => {
+    if (selection) selection.rollbackTabId = getBucket(sessionId).activeTabId;
+  };
   const trackActivation = async <T>(activation: Promise<T>): Promise<T> => {
     const origin = selection;
     if (!origin) return activation;
@@ -355,7 +357,12 @@ export async function openDmThreadTab(opts: {
       origin.pending -= 1;
       if (!origin.pending && pendingPluginSelection === origin) {
         pendingPluginSelection = null;
-        if (rolledBack && origin.isCurrent() && getActiveGlobalTabId() === null && !isTabPoppedOut(origin.pluginId)) {
+        if (
+          origin.rollbackTabId === getBucket(sessionId).activeTabId &&
+          origin.isCurrent() &&
+          getActiveGlobalTabId() === null &&
+          !isTabPoppedOut(origin.pluginId)
+        ) {
           setActiveGlobalTabId(origin.pluginId);
         }
       }
