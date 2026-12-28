@@ -172,7 +172,18 @@
     "jumpToSourceContext": "Ir para a pergunta original",
     "followedUpBelow": "Respondido abaixo",
     "followUpSending": "A enviar resposta…",
-    "addFollowUp": "Complementar"
+    "addFollowUp": "Complementar",
+    "restoredTitle": "Perguntas de antes do reinício · {{count}}",
+    "restoredAskedAt": "Perguntado {{time}}",
+    "restoredStale": "Esta pergunta já foi tratada ou já não está disponível",
+    "restoredExpand": "Mostrar perguntas de antes do reinício",
+    "restoredCollapse": "Ocultar perguntas de antes do reinício",
+    "restoredDismiss": "Deixar de lembrar",
+    "restoredDismissHint": "Nenhuma mensagem é enviada à tarefa; os cartões continuam no histórico do chat",
+    "restoredFollowUpDisclaimer": "Pergunta de antes do reinício. A tarefa vai verificar se a tua resposta ainda se aplica.",
+    "restoredPage": "{{index}}/{{total}}",
+    "restoredPrevious": "Anterior",
+    "restoredNext": "Seguinte"
   },
   "kinds": {
     "permission": {

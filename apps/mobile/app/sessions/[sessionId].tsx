@@ -284,7 +284,7 @@ import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { focusRecoverySession } from '@/device-link/foregroundRecovery';
 import { sessionOpenFor } from '@/debug/sessionOpen';
 import { buildRemoteHistoryFreshnessKey, findRemoteHistoryView, useRemoteHistoryView } from '@/session/remoteHistoryView';
-import { HistoryViewHandoff, earlierHistoryAfter, historyAfter, historyViewEndMs, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
+import { HistoryViewHandoff, earlierHistoryAfter, historyAfter, historyViewEndMs, isHistoryViewUnavailable, nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import {
   consumePendingSideChatMenuAction,
@@ -718,6 +718,7 @@ import {
   buildQueueRowPresentation,
   confirmedQueueClientIds,
   createQueueEditTextState,
+  normalizeInputProjection,
   queueEditMessageFileIds,
   queuedMessageHasEncodedQuotes,
   queuedMessageReplyQuote,
@@ -953,6 +954,7 @@ import { deriveMyQuestions, currentMyQuestion } from '@/session/myQuestions';
 import { mergeLoadedWithIndexedQuestions } from '@/session/mobileNavIndex';
 import { useMobileNavIndex } from '@/session/useMobileNavIndex';
 import { useMobileQuestionJump, useMobileQuestionReading } from '@/session/useMobileQuestionJump';
+import { RestoredQuestionsBar } from '@/session/RestoredQuestionsBar';
 import { messageReadingPosition } from '@/session/messageReadingPosition';
 import {
   commitMobileStreamingPrefixItems,
@@ -15386,6 +15388,29 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           <PluginUiEnablePrompt deviceId={deviceId} deviceName={deviceName} sessionId={sessionId}
             online={!remoteRealtimeControlsUnavailable} active={creationScreenFocused && !shareSelectionActive} />
           </RenderDiagnosticBoundary>
+          {(inputProjection.restoredQuestionClientIds?.length ?? 0) > 0 && canUseComposer && !shareSelectionActive && !isSharedTaskPeer(deviceId) ? (
+            <RestoredQuestionsBar
+              sessionId={sessionId}
+              deviceId={deviceId}
+              clientIds={inputProjection.restoredQuestionClientIds ?? []}
+              batch={inputProjection.restoredQuestionBatch}
+              liveQuestionActive={pending.length > 0}
+              load={async (clientId) => {
+                const authority = remoteSessionStore.captureSessionMessageAuthority(sessionId);
+                const rows = await maker.aroundMessagesByClientId(sessionId, clientId, { radius: 0 });
+                const row = rows.find((item) => item.sessionId === sessionId && item.clientId === clientId && item.role === 'ask_user');
+                if (row) remoteSessionStore.mergeMessages(sessionId, [{ ...row, cacheReceipt: nextHistoryCacheReceipt() }], { authority });
+                return row ?? null;
+              }}
+              recheck={async () => {
+                const projection = normalizeInputProjection(await maker.input.getProjection(sessionId), sessionId);
+                return projection.restoredQuestionClientIds;
+              }}
+              onFollowUp={handleFollowUpAskUser}
+              onDismiss={(batch) => maker.dismissRestoredQuestions(sessionId, batch)}
+              onStale={() => setError(t('interaction.panel.restoredStale'))}
+            />
+          ) : null}
           {!shareSelectionActive && !companionInlineInteraction && sessionOperationLayout.pendingInteractionPlacement === 'above-composer' ? (
             <RenderDiagnosticBoundary name="session-interaction">
             <CollapsedAskBarDragWrap

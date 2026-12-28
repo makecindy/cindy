@@ -1,0 +1,237 @@
+import { useEffect, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { useTranslation } from 'react-i18next';
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react-native';
+import { Text } from '@/components/AppText';
+import { iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { AskUserHistoryCard, type AskUserFollowUpSubmission } from './AskUserHistoryCard';
+import { restoredAskUserCard } from './messageNormalize';
+import type { RemoteMessage } from './types';
+
+type LoadedCard = {
+  clientId: string;
+  askedAt: string;
+  card: NonNullable<ReturnType<typeof restoredAskUserCard>>;
+};
+
+export function RestoredQuestionsBar({
+  sessionId,
+  deviceId,
+  clientIds,
+  batch,
+  liveQuestionActive,
+  load,
+  recheck,
+  onFollowUp,
+  onDismiss,
+  onStale,
+}: {
+  sessionId: string;
+  deviceId?: string;
+  clientIds: readonly string[];
+  batch?: string;
+  liveQuestionActive: boolean;
+  load: (clientId: string) => Promise<RemoteMessage | null>;
+  recheck: () => Promise<readonly string[] | undefined>;
+  onFollowUp: (submission: AskUserFollowUpSubmission) => Promise<boolean>;
+  onDismiss: (batch: string) => Promise<boolean>;
+  onStale: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const { height } = useWindowDimensions();
+  const [collapsed, setCollapsed] = useState<boolean | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [closing, setClosing] = useState(false);
+  const [cards, setCards] = useState<LoadedCard[]>([]);
+  const key = clientIds.join('\u0000');
+
+  useEffect(() => {
+    let current = true;
+    void Promise.all(clientIds.map(async (clientId): Promise<LoadedCard | null> => {
+      const message = await load(clientId).catch(() => null);
+      const card = message ? restoredAskUserCard(message) : null;
+      return message && card ? { clientId, askedAt: message.createdAt, card } : null;
+    })).then((loaded) => {
+      if (current) setCards(loaded.filter((card): card is LoadedCard => card !== null));
+    });
+    return () => { current = false; };
+  }, [key, sessionId]);
+
+  if (!cards.length) return null;
+  const expanded = collapsed === null ? !liveQuestionActive : !collapsed;
+  const total = cards.length;
+  const index = Math.max(0, cards.findIndex((entry) => entry.clientId === selected));
+  const current = cards[index]!;
+  const timeFormat = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' });
+  const Chevron = expanded ? ChevronUp : ChevronDown;
+  const step = (delta: number) => setSelected(cards[(index + delta + total) % total]!.clientId);
+
+  const submit = async (entry: LoadedCard, submission: AskUserFollowUpSubmission) => {
+    const latest = await recheck().catch(() => undefined);
+    if (!latest?.includes(entry.clientId)) {
+      onStale();
+      return false;
+    }
+    const next = cards[cards.findIndex((item) => item.clientId === entry.clientId) + 1];
+    const accepted = await onFollowUp(submission);
+    if (accepted && next) setSelected(next.clientId);
+    return accepted;
+  };
+
+  const close = async () => {
+    if (!batch || closing) return;
+    setClosing(true);
+    try {
+      if (!await onDismiss(batch)) onStale();
+    } finally {
+      setClosing(false);
+    }
+  };
+
+  return (
+    <View style={styles.container} testID="session.restoredQuestions">
+      <View style={styles.header}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={expanded ? t('interaction.panel.restoredCollapse') : t('interaction.panel.restoredExpand')}
+          accessibilityState={{ expanded }}
+          onPress={() => setCollapsed(expanded)}
+          style={styles.toggle}
+          testID="session.restoredQuestions.toggle"
+        >
+          <Chevron color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+          <Text numberOfLines={1} style={styles.title}>{t('interaction.panel.restoredTitle', { count: total })}</Text>
+          <View style={styles.dot} testID="session.restoredQuestions.dot" />
+        </Pressable>
+        {batch ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('interaction.panel.restoredDismiss')}
+            accessibilityHint={t('interaction.panel.restoredDismissHint')}
+            disabled={closing}
+            onPress={() => { void close(); }}
+            style={styles.close}
+            testID="session.restoredQuestions.close"
+          >
+            <Text style={styles.closeText}>{t('interaction.panel.restoredDismiss')}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {expanded ? (
+        <ScrollView
+          style={[styles.body, { maxHeight: Math.max(200, Math.round(height * 0.45)) }]}
+          contentContainerStyle={styles.bodyContent}
+          keyboardShouldPersistTaps="handled"
+          nestedScrollEnabled
+        >
+          <View style={styles.metaRow}>
+            <Text numberOfLines={1} style={styles.askedAt}>
+              {t('interaction.panel.restoredAskedAt', { time: timeFormat.format(new Date(current.askedAt)) })}
+            </Text>
+            {total > 1 ? (
+              <View style={styles.pager} testID="session.restoredQuestions.pager">
+                <Pressable accessibilityRole="button" accessibilityLabel={t('interaction.panel.restoredPrevious')}
+                  hitSlop={8} onPress={() => step(-1)} style={styles.pageButton}>
+                  <ChevronLeft color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                </Pressable>
+                <Text style={styles.pageText}>{t('interaction.panel.restoredPage', { index: index + 1, total })}</Text>
+                <Pressable accessibilityRole="button" accessibilityLabel={t('interaction.panel.restoredNext')}
+                  hitSlop={8} onPress={() => step(1)} style={styles.pageButton}>
+                  <ChevronRight color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                </Pressable>
+              </View>
+            ) : null}
+          </View>
+          <View testID="session.restoredQuestions.card">
+            <AskUserHistoryCard
+              key={current.clientId}
+              sessionId={sessionId}
+              deviceId={deviceId}
+              requestId={current.card.requestId}
+              classification={current.card.classification}
+              restored
+              onFollowUp={(submission) => submit(current, submission)}
+            />
+          </View>
+          {batch ? <Text style={styles.hint}>{t('interaction.panel.restoredDismissHint')}</Text> : null}
+        </ScrollView>
+      ) : null}
+    </View>
+  );
+}
+
+const makeStyles = (colors: ThemeColors) =>
+  StyleSheet.create({
+    container: {
+      backgroundColor: colors.surfaceElevated,
+      borderColor: colors.border,
+      borderRadius: radius.container,
+      borderWidth: StyleSheet.hairlineWidth,
+      marginBottom: spacing.sm,
+      marginHorizontal: spacing.md,
+    },
+    header: {
+      alignItems: 'center',
+      flexDirection: 'row',
+      gap: spacing.sm,
+      minHeight: 44,
+      paddingHorizontal: spacing.sm,
+    },
+    toggle: {
+      alignItems: 'center',
+      flex: 1,
+      flexDirection: 'row',
+      gap: spacing.xs,
+      minHeight: 44,
+      minWidth: 0,
+    },
+    title: {
+      color: colors.textPrimary,
+      flexShrink: 1,
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
+    },
+    dot: {
+      backgroundColor: colors.statusAwaiting,
+      borderRadius: radius.pill,
+      height: 8,
+      width: 8,
+    },
+    close: {
+      justifyContent: 'center',
+      minHeight: 44,
+      paddingHorizontal: spacing.sm,
+    },
+    closeText: {
+      color: colors.textSecondary,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+    },
+    body: {
+      borderTopColor: colors.border,
+      borderTopWidth: StyleSheet.hairlineWidth,
+    },
+    bodyContent: { gap: spacing.sm, padding: spacing.sm },
+    metaRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm, justifyContent: 'space-between' },
+    askedAt: {
+      color: colors.textTertiary,
+      flexShrink: 1,
+      fontSize: typeScale.caption,
+      lineHeight: lineHeight.caption,
+    },
+    pager: { alignItems: 'center', flexDirection: 'row', gap: spacing.xs },
+    pageButton: { alignItems: 'center', justifyContent: 'center', minHeight: 32, minWidth: 32 },
+    pageText: {
+      color: colors.textSecondary,
+      fontSize: typeScale.caption,
+      fontVariant: ['tabular-nums'],
+      lineHeight: lineHeight.caption,
+    },
+    hint: {
+      color: colors.textTertiary,
+      fontSize: typeScale.caption,
+      lineHeight: lineHeight.caption,
+    },
+  });

@@ -1,0 +1,159 @@
+// @vitest-environment jsdom
+import { act, createElement, type ReactNode } from 'react';
+import { readFileSync } from 'node:fs';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('react-native', () => {
+  const element = (tag: string) => ({ children, onPress, disabled, testID, accessibilityLabel, accessibilityState }: {
+    children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityLabel?: string;
+    accessibilityState?: { expanded?: boolean };
+  }) => createElement(tag, {
+    onClick: disabled ? undefined : onPress, disabled, 'data-testid': testID, 'aria-label': accessibilityLabel,
+    'aria-expanded': accessibilityState?.expanded,
+  }, children);
+  return {
+    View: element('div'),
+    ScrollView: element('div'),
+    Pressable: element('button'),
+    Text: element('span'),
+    TextInput: ({ value, onChangeText, testID }: { value?: string; onChangeText?: (value: string) => void; testID?: string }) =>
+      createElement('input', { value, 'data-testid': testID, onChange: (event: { target: { value: string } }) => onChangeText?.(event.target.value) }),
+    StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
+    useWindowDimensions: () => ({ width: 390, height: 844 }),
+    Platform: { OS: 'ios', select: (value: { ios?: unknown }) => value.ios },
+  };
+});
+vi.mock('lucide-react-native', () => ({ ArrowUpRight: () => null, Check: () => null, ChevronDown: () => null, ChevronLeft: () => null, ChevronRight: () => null, ChevronUp: () => null, Sparkles: () => null }));
+vi.mock('@/components/AppText', () => ({
+  Text: ({ children, testID }: { children?: ReactNode; testID?: string }) => createElement('span', { 'data-testid': testID }, children),
+  TextInput: ({ value, onChangeText, testID }: { value?: string; onChangeText?: (value: string) => void; testID?: string }) =>
+    createElement('input', { value, 'data-testid': testID, onChange: (event: { target: { value: string } }) => onChangeText?.(event.target.value) }),
+}));
+vi.mock('@/theme', async () => {
+  const tokens = await import('@/theme/tokens');
+  return { ...tokens, useTheme: () => ({ colors: tokens.lightColors }), useThemedStyles: (make: (colors: unknown) => unknown) => make(tokens.lightColors) };
+});
+
+import { i18n } from '@/i18n';
+import { normalizeInputProjection } from '@/session/inputProjection';
+import { restoredAskUserCard } from '@/session/messageNormalize';
+import { RestoredQuestionsBar } from '@/session/RestoredQuestionsBar';
+import type { RemoteMessage } from '@/session/types';
+
+const row = (index: number, status = 'cancelled'): RemoteMessage => ({
+  id: `m${index}`, clientId: `card-${index}`, sessionId: 's1', role: 'ask_user',
+  content: { requestId: `q${index}`, status, delivery: 'async', questions: [{ question: `Question ${index}?`, options: [{ label: `Answer ${index}` }] }] },
+  createdAt: new Date(Date.UTC(2026, 11, 27, 13, index)).toISOString(),
+} as unknown as RemoteMessage);
+
+let host: HTMLDivElement;
+let root: Root;
+beforeEach(async () => {
+  await i18n.changeLanguage('en');
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+const byTestId = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+const press = async (element: Element | null) => { await act(async () => { (element as HTMLElement).click(); }); };
+const label = (text: string) => host.querySelector<HTMLElement>(`[aria-label="${text}"]`);
+const findButton = (text: string) => [...host.querySelectorAll('button')].find((item) => item.textContent?.includes(text)) ?? null;
+
+function mount(props: Partial<Parameters<typeof RestoredQuestionsBar>[0]> = {}) {
+  const calls = {
+    load: vi.fn(async (clientId: string) => [0, 1, 2].map((index) => row(index)).find((item) => item.clientId === clientId) ?? null),
+    recheck: vi.fn(async () => ['card-0', 'card-1', 'card-2'] as readonly string[]),
+    onFollowUp: vi.fn(async () => true),
+    onDismiss: vi.fn(async () => true),
+    onStale: vi.fn(),
+  };
+  const render = async (overrides: Partial<Parameters<typeof RestoredQuestionsBar>[0]> = {}) => act(async () => root.render(
+    <RestoredQuestionsBar sessionId="s1" clientIds={['card-0', 'card-1', 'card-2']} batch="batch-1" liveQuestionActive={false}
+      {...calls} {...props} {...overrides} />,
+  ));
+  return { calls, render };
+}
+
+describe('questions from before restart on the phone', () => {
+  it('reads the restored card ids from the task detail, and leaves older computers without the field alone', () => {
+    expect(normalizeInputProjection({ sessionId: 's1', pendingQueue: [], restoredQuestionClientIds: ['card-0', 7], restoredQuestionBatch: 'b' }))
+      .toMatchObject({ restoredQuestionClientIds: ['card-0'], restoredQuestionBatch: 'b' });
+    expect(normalizeInputProjection({ sessionId: 's1', pendingQueue: [], restoredQuestionClientIds: [] }).restoredQuestionClientIds).toEqual([]);
+    expect(normalizeInputProjection({ sessionId: 's1', pendingQueue: [] })).not.toHaveProperty('restoredQuestionClientIds');
+  });
+
+  it('shows the latest original card even when the local copy still says it is waiting', () => {
+    expect(restoredAskUserCard(row(0, 'pending'))?.classification.unansweredQuestions).toHaveLength(1);
+    expect(restoredAskUserCard(row(0, 'answered'))).toBeNull();
+  });
+
+  it('opens on the first card with a waiting dot and pages through the others', async () => {
+    const { render } = mount();
+    await render();
+    expect(host.textContent).toContain('Question 0?');
+    expect(byTestId('session.restoredQuestions.dot')).not.toBeNull();
+    expect(host.textContent).toContain(i18n.t('interaction.panel.restoredTitle', { count: 3 }));
+    expect(byTestId('session.restoredQuestions.pager')?.textContent).toContain('1/3');
+    await press(label(i18n.t('interaction.panel.restoredNext')));
+    expect(host.textContent).toContain('Question 1?');
+    expect(host.textContent).not.toContain(i18n.t('interaction.panel.cancelFollowUp'));
+    expect(host.textContent).not.toContain(i18n.t('interaction.panel.questionUnanswered'));
+    expect(host.textContent).toContain(i18n.t('interaction.panel.restoredFollowUpDisclaimer'));
+    expect(host.textContent).toContain(i18n.t('interaction.panel.restoredDismissHint'));
+  });
+
+  it('starts collapsed behind a live question, opens on tap, and keeps a user collapse', async () => {
+    const { render } = mount();
+    await render({ liveQuestionActive: true });
+    expect(host.textContent).not.toContain('Question 0?');
+    await press(byTestId('session.restoredQuestions.toggle'));
+    expect(host.textContent).toContain('Question 0?');
+    await press(byTestId('session.restoredQuestions.toggle'));
+    await render({ liveQuestionActive: false });
+    expect(host.textContent).not.toContain('Question 0?');
+  });
+
+  it('checks the card again before sending and only sends cards that are still restored', async () => {
+    const { calls, render } = mount();
+    await render();
+    calls.recheck.mockResolvedValueOnce(['card-1', 'card-2']);
+    await press(findButton('Answer 0'));
+    await press(byTestId('message.askUserCard.followUpSubmit'));
+    expect(calls.onStale).toHaveBeenCalledOnce();
+    expect(calls.onFollowUp).not.toHaveBeenCalled();
+    await press(findButton('Answer 0'));
+    await press(byTestId('message.askUserCard.followUpSubmit'));
+    expect(calls.onFollowUp).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'q0' }));
+    expect(byTestId('session.restoredQuestions.pager')?.textContent).toContain('2/3');
+  });
+
+  it('stops reminding with the batch it was shown and tells the user when it already changed', async () => {
+    const { calls, render } = mount();
+    await render();
+    expect(byTestId('session.restoredQuestions.close')?.textContent).toBe(i18n.t('interaction.panel.restoredDismiss'));
+    await press(byTestId('session.restoredQuestions.close'));
+    expect(calls.onDismiss).toHaveBeenCalledWith('batch-1');
+    calls.onDismiss.mockResolvedValueOnce(false);
+    await press(byTestId('session.restoredQuestions.close'));
+    expect(calls.onStale).toHaveBeenCalledOnce();
+    expect(calls.onFollowUp).not.toHaveBeenCalled();
+  });
+
+  it('is wired to the owner task detail, replaces the cached card with the fetched one, and closes through the computer', () => {
+    const screen = readFileSync('app/sessions/[sessionId].tsx', 'utf8');
+    expect(screen).toContain('(inputProjection.restoredQuestionClientIds?.length ?? 0) > 0 && canUseComposer && !shareSelectionActive && !isSharedTaskPeer(deviceId)');
+    expect(screen).toContain("const rows = await maker.aroundMessagesByClientId(sessionId, clientId, { radius: 0 });");
+    expect(screen).toContain('if (row) remoteSessionStore.mergeMessages(sessionId, [{ ...row, cacheReceipt: nextHistoryCacheReceipt() }], { authority });');
+    expect(screen).toContain('liveQuestionActive={pending.length > 0}');
+    expect(screen).toContain('onFollowUp={handleFollowUpAskUser}');
+    expect(screen).toContain('onDismiss={(batch) => maker.dismissRestoredQuestions(sessionId, batch)}');
+    const transport = readFileSync('src/device-link/mobileMakerTransport.ts', 'utf8');
+    expect(transport).toContain('call("agent-island:completion-action", [sessionId, "dismiss-restored-questions", batch])');
+  });
+});
