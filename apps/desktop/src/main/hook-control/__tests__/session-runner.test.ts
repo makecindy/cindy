@@ -1,6 +1,7 @@
 import { createHookQuestionPublisher } from '../questionPublisher';
 import { createCardReplySender } from '../taskCards';
 import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRouter';
+import { isOwnerChannelQuestionAnswer } from '../../maker-ipc/telegramQuestionReply';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMainLocale } from '../../i18n.desktop';
@@ -4753,6 +4754,36 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
     });
     if (matching) await expect(sent).resolves.toBeUndefined();
     else await expect(sent).rejects.toThrow('CARD_DELIVERY_UNKNOWN');
+  });
+
+  it.each([
+    ['group', false],
+    ['dm', true],
+  ] as const)('treats an official Feishu async answer as the owner\'s only outside group chats (%s)', async (laneKind, owner) => {
+    vi.useFakeTimers();
+    try {
+      const session = makeInteractiveSession('sess-new');
+      let settle!: (decision: import('@cindy/maker-core').InteractionDecision) => void;
+      let routed: import('@cindy/maker-core').InteractionDecision | undefined;
+      installDesktopInteractionHandler(session, () => new Promise(resolve => { settle = resolve; }), undefined, (_id, decision) => { routed = decision; settle(decision); });
+      fakeMaker.createSession.mockResolvedValueOnce(session);
+      const onQuestion = vi.fn(async (_question: InteractionRequest, _controls: import('../../maker-ipc/interactionRouter').QuestionControls) => undefined);
+      const run = createMakerHookSessionRunner({ log }).run(baseReq({
+        source: { im: 'feishu', userText: 'Choose a format' }, laneKind, onQuestion,
+        sendQuestionReply: vi.fn(async () => undefined),
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      const pending = h.interactionListeners.get('sess-new')!({
+        kind: 'ask_user_question', requestId: 'async-feishu', delivery: 'async', questions: [{ question: 'Any constraints?' }],
+      });
+      h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+      await run;
+      onQuestion.mock.calls[0][1].answer({ kind: 'ask_user_question', answers: { 'Any constraints?': 'Keep it short' } });
+      await pending;
+      const reply = routed ? Object.getOwnPropertySymbols(routed).map(key => (routed as unknown as Record<symbol, unknown>)[key]).find(Boolean) as { origin?: import('@cindy/maker-core').SendOrigin } | undefined : undefined;
+      expect(reply?.origin).toBeDefined();
+      expect(isOwnerChannelQuestionAnswer(reply?.origin)).toBe(owner);
+    } finally { vi.useRealTimers(); }
   });
 
   it.each(['async', 'blocking'] as const)('routes %s Telegram questions through the shared App answer gate', async mode => {
