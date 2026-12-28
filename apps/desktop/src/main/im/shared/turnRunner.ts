@@ -3474,6 +3474,7 @@ export function createTurnRunner(
     turn: TurnState,
     finalView: string,
     options?: StreamingFinalizeOptions,
+    behavior?: { rethrow?: boolean },
   ): Promise<void> {
     const handle = turn.streamingHandle;
     if (!handle) return;
@@ -3490,6 +3491,7 @@ export function createTurnRunner(
         turn.terminalKind = 'error';
         turn.terminalErrorCode = 'terminal_output_commit_failed';
       }
+      if (behavior?.rethrow) throw err;
       log.warn(
         `streamingHandle.finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -5037,7 +5039,7 @@ export function createTurnRunner(
             });
           } else if (failure.turn.streamingHandle) {
             deliveryStage = 'stream_finalize';
-            await finalizeTurnStream(failure.turn, message);
+            await finalizeTurnStream(failure.turn, message, undefined, { rethrow: true });
           } else {
             deliveryStage = 'send_text';
             await sendTextClaimingOpener(userId, message, failure.turn.scopeKey);

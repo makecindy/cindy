@@ -11453,5 +11453,131 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         await localRunner.disposeAllSessions();
       }
     });
+
+    it.each([
+      {
+        channel: 'feishu' as const,
+        rejection: Object.assign(new Error('Bearer SECRET_STREAM_TOKEN_777 private feishu body'), { code: 'ETIMEDOUT' }),
+        expectedCode: 'ETIMEDOUT',
+        forbiddenTokens: ['SECRET_STREAM_TOKEN_777', 'private feishu body', 'streamingHandle.finalize failed'],
+      },
+      {
+        channel: 'telegram' as const,
+        rejection: new Error('Bearer SECRET_STREAM_TOKEN_666 private telegram body'),
+        expectedCode: 'DELIVERY_ERROR',
+        forbiddenTokens: ['SECRET_STREAM_TOKEN_666', 'private telegram body', 'streamingHandle.finalize failed'],
+      },
+    ])('routes stream finalize failure through controlled diagnostics without leaking raw text ($channel)', async ({ channel, rejection, expectedCode, forbiddenTokens }) => {
+      const handles: Array<ReturnType<typeof makeStreamHandle>> = [];
+      mocks.feishuIm.startStreamingText.mockImplementation(async () => {
+        const handle = makeStreamHandle(`stream-finalize-${channel}-${handles.length + 1}`);
+        if (handles.length === 1) {
+          handle.finalize.mockRejectedValueOnce(rejection);
+        }
+        handles.push(handle);
+        return handle;
+      });
+
+      const channelAdapter: ImChannelAdapter = {
+        ...fakeAdapter,
+        channel,
+      };
+
+      let firstSendCount = 0;
+      const firstHarness = createSessionHarness(async () => {
+        firstSendCount += 1;
+        if (firstSendCount === 2) throw new Error('401: invalid api key');
+        return { accepted: true };
+      }, SESSION_ID);
+      const thirdHarness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+
+      let activeSession: Session | undefined = firstHarness.session;
+      let createCalls = 0;
+      mocks.getMaker.mockReturnValue({
+        getSession: vi.fn(() => activeSession),
+        createSession: vi.fn(async () => {
+          createCalls += 1;
+          if (createCalls === 1) return firstHarness.session;
+          if (createCalls === 2) throw new Error('backup runtime failed to start');
+          activeSession = thirdHarness.session;
+          return thirdHarness.session;
+        }),
+        recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+        on: vi.fn((listener: (event: MakerEvent) => void) => {
+          makerEventListeners.push(listener);
+          return () => {
+            makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+          };
+        }),
+      });
+
+      const localRunner = createTurnRunner(channelAdapter, fakeRepo, fakeCards, {
+        canSwitchAccount: vi.fn(async () => false),
+        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+        tryModelGroupOverloadFallback: vi.fn(async () => {
+          activeSession = undefined;
+          emitMakerEvent({ type: 'session:closed', sessionId: SESSION_ID, session: firstHarness.session, reason: 'agent-switch' });
+          return { outcome: 'switched' as const, sourceSwitch: { from: 'Primary', to: 'Backup' } };
+        }),
+      });
+
+      const complete2 = vi.fn();
+      const complete3 = vi.fn();
+
+      try {
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: 'stream finalize first',
+          attachments: [],
+          userMessageId: `msg-sf-${channel}-1`,
+        });
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: 'stream finalize second',
+          attachments: [],
+          userMessageId: `msg-sf-${channel}-2`,
+          onTurnComplete: complete2,
+        });
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: 'stream finalize third',
+          attachments: [],
+          userMessageId: `msg-sf-${channel}-3`,
+          onTurnComplete: complete3,
+        });
+
+        firstHarness.emit({ type: 'text', data: { text: 'first ok', isFinal: true } });
+        firstHarness.emit({ type: 'done', data: {} });
+
+        await vi.waitFor(() => expect(thirdHarness.send).toHaveBeenCalledTimes(1));
+
+        expect(handles[1]?.finalize).toHaveBeenCalledTimes(1);
+        expect(complete2).toHaveBeenCalledTimes(1);
+        expect(mocks.feishuIm.removeMessageReaction).toHaveBeenCalledWith(`msg-sf-${channel}-2`, `rx-msg-sf-${channel}-2`);
+        expect(mocks.logger.warn).toHaveBeenCalledWith(
+          'pre-dispatch failure notice delivery failed',
+          expect.objectContaining({
+            operation: 'im.pre_dispatch_failure_notice',
+            stage: 'stream_finalize',
+            diagnosticCode: expectedCode,
+            channel,
+            sessionId: expect.stringMatching(/^session:[a-f0-9]{12}$/),
+          }),
+        );
+        const loggedWarnings = JSON.stringify(mocks.logger.warn.mock.calls);
+        for (const token of forbiddenTokens) {
+          expect(loggedWarnings).not.toContain(token);
+        }
+
+        thirdHarness.emit({ type: 'text', data: { text: 'third ok', isFinal: true } });
+        thirdHarness.emit({ type: 'done', data: {} });
+        await vi.waitFor(() => expect(complete3).toHaveBeenCalledTimes(1));
+      } finally {
+        await localRunner.disposeAllSessions();
+      }
+    });
   });
 });
