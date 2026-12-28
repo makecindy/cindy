@@ -963,6 +963,7 @@ interface RemoteOptimisticSendRecord {
   accepted: boolean;
   currentlyQueued: boolean;
   absentFromHostQueue?: symbol;
+  settlingAttempt?: number;
   phase: 'preflight' | 'dispatching' | 'waiting-for-connection' | 'accepted';
   dispatching: boolean;
   nextRetryDelayMs?: number;
@@ -1086,10 +1087,12 @@ const remoteOptimisticMaterializationRecoveries = new Map<
 const remoteOptimisticLocallyRemoved = new Map<string, Set<string>>();
 const remoteOptimisticSettlingTimers = new Map<
   string,
-  Map<string, ReturnType<typeof setTimeout>>
+  Map<string, { timer: ReturnType<typeof setTimeout>; dueAt: number }>
 >();
 const remoteOptimisticSettlingChecks = new Set<string>();
-const REMOTE_OPTIMISTIC_SETTLING_TIMEOUT_MS = 10_000;
+const REMOTE_SETTLING_FIRST_DELAY_MS = 10_000;
+const REMOTE_SETTLING_MAX_DELAY_MS = 300_000;
+const REMOTE_SETTLING_DELAYS_MS = [REMOTE_SETTLING_FIRST_DELAY_MS, 10_000, 20_000, 40_000, 80_000, 160_000];
 const REMOTE_OUTBOX_RETRY_DELAY_MS = 1_500;
 const REMOTE_OUTBOX_MAX_RETRY_DELAY_MS = 30_000;
 const REMOTE_OUTBOX_RECHECK_WINDOW_MS = 5 * 60_000;
@@ -1855,24 +1858,50 @@ function firstUnacceptedRemoteOptimisticSend(
   return first;
 }
 
-function scheduleRemoteOptimisticSettlingRetirement(sessionId: string, clientId: string): void {
-  let timers = remoteOptimisticSettlingTimers.get(sessionId);
-  if (!timers) {
-    timers = new Map();
-    remoteOptimisticSettlingTimers.set(sessionId, timers);
-  }
-  if (timers.has(clientId)) return;
+function scheduleRemoteOptimisticSettlingRetirement(
+  sessionId: string,
+  clientId: string,
+  delayMs = REMOTE_SETTLING_DELAYS_MS[
+    remoteOptimisticSendRecords(sessionId)?.get(clientId)?.settlingAttempt ?? 0
+  ] ?? REMOTE_SETTLING_MAX_DELAY_MS,
+): void {
+  const dueAt = performance.now() + delayMs;
+  const scheduled = remoteOptimisticSettlingTimers.get(sessionId)?.get(clientId);
+  if (scheduled && scheduled.dueAt <= dueAt) return;
+  cancelRemoteOptimisticSettlingRetirement(sessionId, clientId);
+  const timers = remoteOptimisticSettlingTimers.get(sessionId) ?? new Map();
+  remoteOptimisticSettlingTimers.set(sessionId, timers);
   const timer = setTimeout(() => {
-    timers!.delete(clientId);
-    if (timers!.size === 0) remoteOptimisticSettlingTimers.delete(sessionId);
+    cancelRemoteOptimisticSettlingRetirement(sessionId, clientId);
     const checkKey = `${sessionId}\u0000${clientId}`;
-    if (remoteOptimisticSettlingChecks.has(checkKey)) return;
+    if (remoteOptimisticSettlingChecks.has(checkKey)) {
+      scheduleRemoteOptimisticSettlingRetirement(sessionId, clientId, REMOTE_SETTLING_FIRST_DELAY_MS);
+      return;
+    }
     remoteOptimisticSettlingChecks.add(checkKey);
     void reconcileRemoteOptimisticSettling(sessionId, clientId).finally(() => {
       remoteOptimisticSettlingChecks.delete(checkKey);
     });
-  }, REMOTE_OPTIMISTIC_SETTLING_TIMEOUT_MS);
-  timers.set(clientId, timer);
+  }, delayMs);
+  timers.set(clientId, { timer, dueAt });
+}
+
+function isRemoteSettlingDeviceReachable(deviceId: string): boolean {
+  return !isRemoteOutboxTransportDown(deviceId) && remotePresenceOnlineByDevice.get(deviceId) !== false;
+}
+
+function captureUnreachableRemoteSettling(): () => void {
+  const unreachable = [...remoteOptimisticSends].flatMap(([sessionId, records]) =>
+    [...records.values()]
+      .filter((record) => record.accepted && record.settlingAttempt && !isRemoteSettlingDeviceReachable(record.deviceId))
+      .map((record) => ({ sessionId, record })));
+  return () => {
+    for (const { sessionId, record } of unreachable) {
+      if (isRemoteSettlingDeviceReachable(record.deviceId) && isRemoteOptimisticSendRegistered(sessionId, record)) {
+        scheduleRemoteOptimisticSettlingRetirement(sessionId, record.queued.clientId, REMOTE_SETTLING_FIRST_DELAY_MS);
+      }
+    }
+  };
 }
 
 async function reconcileRemoteOptimisticSettling(
@@ -1882,6 +1911,7 @@ async function reconcileRemoteOptimisticSettling(
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
   if (!record || !record.accepted || !isDataOwnerGenerationCurrent(record.dataOwner)) return;
 
+  record.settlingAttempt = (record.settlingAttempt ?? 0) + 1;
   const absentAtStart = record.absentFromHostQueue;
   let settled = false;
   try {
@@ -1908,7 +1938,8 @@ async function reconcileRemoteOptimisticSettling(
     }
   } finally {
     const current = remoteOptimisticSendRecords(sessionId)?.get(clientId);
-    if (!settled && current === record && record.accepted) {
+    const requeued = sessions.get(sessionId)?.pendingQueue.some((item) => item.clientId === clientId);
+    if (!settled && current === record && record.accepted && !requeued) {
       scheduleRemoteOptimisticSettlingRetirement(sessionId, clientId);
     }
   }
@@ -1949,8 +1980,7 @@ function settleRemoteOptimisticHistory(sessionId: string, clientId: string, pers
 
 function cancelRemoteOptimisticSettlingRetirement(sessionId: string, clientId: string): void {
   const timers = remoteOptimisticSettlingTimers.get(sessionId);
-  const timer = timers?.get(clientId);
-  if (timer) clearTimeout(timer);
+  clearTimeout(timers?.get(clientId)?.timer);
   timers?.delete(clientId);
   if (timers?.size === 0) remoteOptimisticSettlingTimers.delete(sessionId);
 }
@@ -2011,7 +2041,7 @@ function clearRemoteOptimisticSendsForSession(
   remoteOptimisticPumps.delete(sessionId);
   const timers = remoteOptimisticSettlingTimers.get(sessionId);
   if (timers) {
-    for (const timer of timers.values()) clearTimeout(timer);
+    for (const { timer } of timers.values()) clearTimeout(timer);
     remoteOptimisticSettlingTimers.delete(sessionId);
   }
   for (const key of remoteOptimisticSettlingChecks) {
@@ -5358,6 +5388,8 @@ function applyInputProjection(
   for (const queued of projectedQueue) {
     markRemoteOptimisticSendAccepted(projection.sessionId, queued.clientId, queued);
     cancelRemoteOptimisticSettlingRetirement(projection.sessionId, queued.clientId);
+    const requeued = optimisticRecords?.get(queued.clientId);
+    if (requeued) requeued.settlingAttempt = undefined;
   }
   if (optimisticRecords) {
     for (const record of optimisticRecords.values()) {
@@ -5366,6 +5398,7 @@ function applyInputProjection(
       if (record.accepted && !record.currentlyQueued && snapshot?.dispatchClientId !== undefined
         && snapshot.dispatchClientId !== id && !projection.steeringQueueClientIds.includes(id)
         && !snapshot.pendingSteerClientIds?.includes(id)) {
+        if (!record.absentFromHostQueue) record.settlingAttempt = undefined;
         record.absentFromHostQueue ??= Symbol();
       } else {
         record.absentFromHostQueue = undefined;
@@ -10473,9 +10506,11 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       } | null;
       if (remoteOutboxRelayUnavailable && change?.status === 'online') remoteQueueHistoryReconnects += 1;
       if (!remoteOutboxRelayUnavailable && change?.status !== 'online') markInterruptedInputQueries();
+      const recheckRecovered = captureUnreachableRemoteSettling();
       const previousDirectDevices = remoteOutboxDirectDevices;
       remoteOutboxRelayUnavailable = change?.status !== 'online';
       remoteOutboxDirectDevices = new Set(change?.directDataDeviceIds);
+      recheckRecovered();
       for (const deviceId of previousDirectDevices) {
         if (isRemoteOutboxTransportDown(deviceId)) markInterruptedInputQueries(deviceId);
       }
@@ -10510,7 +10545,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       const presence = raw as { deviceId?: string; online?: boolean } | null;
       if (!presence?.deviceId) return;
       const wasOnline = remotePresenceOnlineByDevice.get(presence.deviceId);
+      const recheckRecovered = captureUnreachableRemoteSettling();
       remotePresenceOnlineByDevice.set(presence.deviceId, presence.online === true);
+      recheckRecovered();
       if (wasOnline !== presence.online) {
         invalidateRemoteQueueConfirmations(presence.deviceId);
       }
