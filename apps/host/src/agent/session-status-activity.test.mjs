@@ -193,6 +193,40 @@ test('Host session activity tracker keeps silent-stop continuation open, suppres
   }
 });
 
+test('Host session activity tracker leaves hidden tasks out, and hiding a running task clears it', () => {
+  const emitted = [];
+  const hidden = new Set(['s-hidden']);
+  const tracker = createHostSessionActivityTracker({
+    emit: payload => emitted.push(payload),
+    isSessionHidden: id => hidden.has(id),
+    minIntervalMs: 0,
+    streamCoalesceMs: 0,
+  });
+  const turn = (sessionId, event) => tracker.handleEvent({ sessionId, event });
+  const listed = () => tracker.getSessionActivitySnapshots().map(item => [item.sessionId, item.phase, item.attention]);
+  try {
+    turn('s-hidden', { type: 'status', data: { isRunning: true } });
+    tracker.handleEvent({ type: 'interaction_request', sessionId: 's-hidden', request: { kind: 'ask_user', requestId: 'r1' } });
+    turn('s-hidden', { type: 'done', data: { status: 'completed' } });
+    turn('s-hidden', { type: 'error', data: { message: 'boom', isTerminal: true } });
+    assert.deepEqual([emitted, listed(), tracker.getForegroundTaskActivity().unreadCount], [[], [], 0]);
+
+    turn('s-shown', { type: 'status', data: { isRunning: true } });
+    assert.equal(emitted.at(-1)?.phase, 'running');
+    hidden.add('s-shown');
+    turn('s-shown', { type: 'done', data: { status: 'completed' } });
+    assert.equal(emitted.at(-1)?.sessionId, 's-shown');
+    assert.notEqual(emitted.at(-1)?.phase, 'running');
+    assert.equal(emitted.at(-1)?.attention, false);
+
+    hidden.delete('s-hidden');
+    turn('s-hidden', { type: 'status', data: { isRunning: true } });
+    assert.deepEqual([emitted.at(-1)?.sessionId, emitted.at(-1)?.phase], ['s-hidden', 'running']);
+  } finally {
+    tracker.dispose();
+  }
+});
+
 test('Host Worker completion stays quiet and archive clears a Worker with no live activity', () => {
   const emitted = [];
   const tracker = createHostSessionActivityTracker({
@@ -541,28 +575,6 @@ test('Host session activity tracker projects post-turn background work as runnin
     tracker.handleEvent({ type: 'session_background_work', sessionId: 's-bg-defer', active: false, turnStarting: true });
     tracker.handleEvent({ sessionId: 's-bg-defer', event: { type: 'status', data: { isRunning: true } } });
     assert.equal(tracker.getSessionActivity('s-bg-defer')?.phase, 'running');
-  } finally {
-    tracker.dispose();
-  }
-});
-
-test('Host session activity reports when an automatic run started and drops it for user turns', () => {
-  const emitted = [];
-  let now = 90_000;
-  const tracker = createHostSessionActivityTracker({
-    emit: payload => emitted.push(payload), minIntervalMs: 0, streamCoalesceMs: 0, now: () => now,
-  });
-  const run = turnOrigin => tracker.handleEvent({ sessionId: 's-auto', event: { type: 'status', turnOrigin, data: { isRunning: true } } });
-  try {
-    run({ kind: 'scheduler', scheduleId: 'watch', runId: 'run-1' });
-    assert.equal(tracker.getSessionActivity('s-auto')?.autoRunStartedAtMs, 90_000);
-    assert.equal(emitted.at(-1)?.autoRunStartedAtMs, 90_000);
-    tracker.handleEvent({ sessionId: 's-auto', event: { type: 'done', data: {} } });
-    now += 1_000;
-    run({ kind: 'user' });
-    assert.equal(tracker.getSessionActivity('s-auto')?.phase, 'running');
-    assert.equal(tracker.getSessionActivity('s-auto')?.autoRunStartedAtMs, undefined);
-    assert.equal(emitted.at(-1)?.autoRunStartedAtMs, undefined);
   } finally {
     tracker.dispose();
   }

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import type { BrowserWindow } from 'electron';
-import type { Schedule, ScheduleRun } from '@cindy/maker-scheduler';
+import { ScheduleRemoteSourceError, type Schedule, type ScheduleRun } from '@cindy/maker-scheduler';
 import type { FeishuIM } from '@cindy/im';
 
 import { showDesktopSessionEvent } from '../../notificationService';
@@ -180,6 +181,18 @@ describe('DesktopNotifier desktop status mapping', () => {
     expect(publishMarkdown).toHaveBeenCalled();
   });
 
+  it('localizes Codex model access denial in desktop, mobile and external notifications', async () => {
+    const { notifier, publishMarkdown, sendMarkdownText } = createNotifier();
+    await notifier.notify({ ...schedule, notify: { desktop: true, feishu: true, wecomGroup: true } }, {
+      ...run('failed'), errorMsg: CODEX_MODEL_ACCESS_DENIED_MESSAGE + ' (HTTP 403)',
+    });
+    const message = t('chat.errorBanner.modelAccessDenied', getResolvedMainLocale());
+    expect(showDesktopSessionEvent).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ body: message }));
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({ detail: message }));
+    expect(publishMarkdown).toHaveBeenCalledWith(expect.stringContaining(message));
+    expect(sendMarkdownText.mock.calls[0][1]).toContain(message);
+  });
+
   it('maps a successful run to done', async () => {
     const { notifier } = createNotifier();
 
@@ -343,6 +356,20 @@ describe('DesktopNotifier desktop status mapping', () => {
     await expect(notifier.notify(groupSchedule, run('failed'))).resolves.toBeUndefined();
     expect(warn).toHaveBeenCalledWith('WeCom group notify failed', sendError);
     expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+  });
+
+  it('keeps the name of the refusing source out of WeCom group notifications', async () => {
+    const publishMarkdown = vi.fn().mockResolvedValue(undefined);
+    const { notifier } = createNotifier({ publishMarkdown });
+    const reason = '[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] this provider is not allowed for remote use on this computer';
+
+    await notifier.notify(
+      { ...schedule, notify: { desktop: false, feishu: false, wecomGroup: true } } as Schedule,
+      { ...run('failed'), errorMsg: new ScheduleRemoteSourceError(reason, 'Shared by Alex').message },
+    );
+
+    expect(publishMarkdown).toHaveBeenCalledWith(expect.stringContaining(reason));
+    expect(publishMarkdown).not.toHaveBeenCalledWith(expect.stringContaining('Alex'));
   });
 
   it('does not expose local attachment references in WeCom group notifications', async () => {

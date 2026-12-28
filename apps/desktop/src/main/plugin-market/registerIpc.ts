@@ -35,7 +35,7 @@ import {
 } from './service.desktop.js';
 import type { PluginMarketRateLimitEvent } from './rateLimit.js';
 
-import { preparePluginShare } from './sharing.js';
+import { preparePluginShare, readPublicPluginShare } from './sharing.js';
 import { installLocalPluginShare, readLocalPluginShare, prepareLocalPluginShare, releaseLocalPluginShare, releaseLocalPluginSharesForCaller } from './localSharing.js';
 
 const log = createLogger('plugin-market-ipc');
@@ -300,6 +300,8 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
   ipcMain.handle('plugin-market:recommendations', scoped((event, pluginIds?: unknown) => {
     return invokePluginMarket(() => service().recommendations(pluginIds, 'public'));
   }));
+  ipcMain.handle('plugin-market:organization-previews', scoped((_event, ids: string[]) =>
+    invokePluginMarket(() => service().organizationPreviews(ids))));
   ipcMain.handle('plugin-market:lookup', scoped((event, ghostIds: unknown) => {
     if (!Array.isArray(ghostIds)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin identities');
     return invokePluginMarket(() => service().lookup(ghostIds));
@@ -385,6 +387,8 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(() => service().deleteMyReview(reviewTarget(target)));
   });
+  ipcMain.handle('plugin-market:public-share-preview', scoped((_event, url: unknown) =>
+    readPublicPluginShare(requireString(url, 'url')).catch(() => null)));
   ipcMain.handle('plugin-market:prepare-share', scoped((event, pluginId: unknown, options: unknown) => {
     return preparePluginShare(pluginId, options);
   }));

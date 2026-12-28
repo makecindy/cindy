@@ -114,6 +114,8 @@ export interface CindyGhostSetupPlan {
 
 export interface CindyGhostInfo {
   id: string;
+  version?: string;
+  pendingUpdate?: { version: string; reason: "plugin-busy" };
   namespace?: string | null;
   name: string;
   command?: string;
@@ -393,6 +395,7 @@ export type CindyMediaCapability =
   | 'image.edit'
   | 'video.generate'
   | 'video.image_to_video'
+  | 'video.draft_to_video'
   | 'audio.generate';
 
 export type CindyMediaToolRequest =

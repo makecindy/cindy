@@ -86,3 +86,46 @@ it('does not leave the hover preview floating after the opened image is closed',
   fireEvent.pointerOut(thumbnail, { relatedTarget: document.body });
   expect(floatingPreview()).toBeNull();
 });
+
+it('disables the preview of an attachment that points at a transfer address until its address is loadable', () => {
+  const url = 'cindy-oss-attach://m/pending';
+  const props = { onRemove: vi.fn(), onUpdate: vi.fn() };
+  const view = render(
+    <ConfirmDialogProvider><ThumbnailStrip {...props} attachments={[{ ...FILE, url, path: url }]} /></ConfirmDialogProvider>,
+  );
+  const unavailable = i18n.t('chat.imageMissing.unavailable');
+  const thumbnail = screen.getByRole<HTMLButtonElement>('button', { name: `hover.png, ${unavailable}` });
+  expect(thumbnail.disabled).toBe(true);
+  expect(screen.queryByRole('button', { name: 'Preview hover.png' })).toBeNull();
+  fireEvent.pointerOver(thumbnail, { relatedTarget: document.body });
+  fireEvent.click(thumbnail);
+  expect(document.querySelector('img')).toBeNull();
+  expect(document.querySelector('[data-lightbox-layer]')).toBeNull();
+  expect(thumbnail.querySelector('[aria-busy]')?.getAttribute('aria-busy')).toBe('false');
+  fireEvent.click(screen.getByRole('button', { name: 'Remove hover.png' }));
+  expect(props.onRemove).toHaveBeenCalledWith(FILE.id);
+
+  view.rerender(<ConfirmDialogProvider><ThumbnailStrip {...props} attachments={[FILE]} /></ConfirmDialogProvider>);
+  const loaded = screen.getByRole<HTMLButtonElement>('button', { name: 'Preview hover.png' });
+  expect(loaded.disabled).toBe(false);
+  expect(loaded.querySelector('img')?.getAttribute('src')).toContain(SRC);
+  fireEvent.click(loaded);
+  expect(document.querySelector('[data-lightbox-layer]')).not.toBeNull();
+});
+
+it('skips a transfer address when stepping between attachments', async () => {
+  const transfer = { ...FILE, id: 'transfer', name: 'transfer.png', url: 'cindy-oss-attach://m/pending', path: 'cindy-oss-attach://m/pending' };
+  const last = { ...FILE, id: 'last', name: 'last.png', url: 'cindy-media://blobs/last.png' };
+  render(
+    <ConfirmDialogProvider>
+      <ThumbnailStrip onRemove={vi.fn()} onUpdate={vi.fn()} attachments={[FILE, transfer, last]} />
+    </ConfirmDialogProvider>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Preview hover.png' }));
+  await screen.findByRole('button', { name: i18n.t('chat.lightbox.close') });
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'ArrowRight' });
+  await vi.waitFor(() => expect(
+    document.querySelector('[data-lightbox-layer]')?.querySelector(`img[src="${last.url}"]`),
+  ).not.toBeNull());
+  expect(document.querySelector(`img[src="${transfer.url}"]`)).toBeNull();
+});

@@ -246,6 +246,7 @@ test('Node Host hibernates managed worktree, blocks under profileHold, and auto-
     },
     resolveBoundModelGroup: async () => ({ kind: 'missing' as const }),
     commitBoundModelGroupDecision: () => {},
+    remoteSourceName: () => null,
     applyPiModelSelectionUnderLock: async () => ({ status: 'applied' as const }),
     readAutoReviewHistory: async () => [],
     scriptBroker: {
@@ -673,6 +674,7 @@ test('Node Host reports gone for a missing unowned managed worktree and falls ba
     },
     resolveBoundModelGroup: async () => ({ kind: 'missing' as const }),
     commitBoundModelGroupDecision: () => {},
+    remoteSourceName: () => null,
     applyPiModelSelectionUnderLock: async () => ({ status: 'applied' as const }),
     readAutoReviewHistory: async () => [],
     scriptBroker: { call: async () => ({ ok: true, data: {} }) } as never,
@@ -762,4 +764,73 @@ test('Node Host reports gone for a missing unowned managed worktree and falls ba
 
   fs.rmSync(f.repo, { recursive: true, force: true });
   assert.equal(await ensureReady('unowned-host-target', unownedWorktree), 'retry');
+});
+
+test('Node Host reports gone when worktrees.json only references a missing owner session row', async (t) => {
+  const f = await createHostFixture(t);
+  const missingWorktree = path.join(f.repo, '.cindy-worktrees', 'stale-missing-owner');
+  const otherAccountWorktree = path.join(f.repo, '.cindy-worktrees', 'stale-other-account');
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  await store.set('hard-deleted-owner', {
+    sessionId: 'hard-deleted-owner',
+    name: 'stale-missing-owner',
+    path: missingWorktree,
+    baseRepo: f.repo,
+    branch: 'cindy/stale-missing-owner',
+    sourceBranch: 'main',
+    createdAt: nowIso,
+    ownerStamp: { dataOwnerId: OWNER },
+  }, undefined, { syncDb: false });
+  const registryPath = path.join(f.profile, 'worktrees.json');
+  const registry = JSON.parse(fs.readFileSync(registryPath, 'utf8')) as { worktrees: Record<string, WorktreeMeta> };
+  registry.worktrees['other-account-owner'] = {
+    sessionId: 'other-account-owner',
+    name: 'stale-other-account',
+    path: otherAccountWorktree,
+    baseRepo: f.repo,
+    branch: 'cindy/stale-other-account',
+    sourceBranch: 'main',
+    createdAt: nowIso,
+    ownerStamp: { dataOwnerId: 'different-account' },
+  };
+  fs.writeFileSync(registryPath, JSON.stringify(registry));
+
+  await f.db.insert(schema.sessions).values([
+    {
+      id: 'target-missing-owner',
+      title: 'target missing owner',
+      agentKind: 'claude-code',
+      workingDir: missingWorktree,
+      projectDir: f.repo,
+      worktreePath: null,
+      status: 'active',
+      source: 'desktop',
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    },
+    {
+      id: 'target-other-account',
+      title: 'target other account',
+      agentKind: 'claude-code',
+      workingDir: otherAccountWorktree,
+      projectDir: f.repo,
+      worktreePath: null,
+      status: 'active',
+      source: 'desktop',
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    },
+  ]);
+
+  const admission = {
+    owner: { dataOwnerId: OWNER, ownerGeneration: 1 },
+    client: getCurrentDbClientSnapshot(),
+    assertWritable: () => {},
+    profileHoldGeneration: () => 0,
+  };
+
+  assert.equal(await f.lifecycle.ensureReadyForSend('target-missing-owner', missingWorktree, admission), 'gone');
+  assert.equal(await f.lifecycle.ensureReadyForSend('target-other-account', otherAccountWorktree, admission), 'gone');
 });

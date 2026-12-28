@@ -229,13 +229,42 @@ const waylandPortalHoldController = new ShortcutHoldPhaseController({
 });
 let disposeWaylandPortalShortcut: (() => void) | null = null;
 
-let pendingHyprlandClipboardRestoreTimer: ReturnType<typeof setTimeout> | null = null;
+type PendingHyprlandClipboardRestore = {
+  timer: ReturnType<typeof setTimeout>;
+  snapshot: WaylandSystemClipboardSnapshot;
+  expectedTemporaryText: string;
+};
+
+let pendingHyprlandClipboardRestore: PendingHyprlandClipboardRestore | null = null;
 
 function clearPendingHyprlandClipboardRestore(): void {
-  if (pendingHyprlandClipboardRestoreTimer) {
-    clearTimeout(pendingHyprlandClipboardRestoreTimer);
-    pendingHyprlandClipboardRestoreTimer = null;
+  if (pendingHyprlandClipboardRestore) {
+    clearTimeout(pendingHyprlandClipboardRestore.timer);
+    pendingHyprlandClipboardRestore = null;
   }
+}
+
+function takePendingHyprlandClipboardRestore(): PendingHyprlandClipboardRestore | null {
+  const pending = pendingHyprlandClipboardRestore;
+  if (!pending) return null;
+  clearTimeout(pending.timer);
+  pendingHyprlandClipboardRestore = null;
+  return pending;
+}
+
+function isPendingHyprlandTemporaryTextSnapshot(
+  snapshot: WaylandSystemClipboardSnapshot,
+  pending: PendingHyprlandClipboardRestore | null,
+): boolean {
+  return Boolean(
+    pending &&
+    snapshot.kind === 'native' &&
+    snapshot.content.text === pending.expectedTemporaryText &&
+    !snapshot.content.html &&
+    !snapshot.content.rtf &&
+    !snapshot.content.png &&
+    !snapshot.content.url,
+  );
 }
 
 function scheduleHyprlandClipboardRestore(
@@ -245,8 +274,10 @@ function scheduleHyprlandClipboardRestore(
 ): void {
   clearPendingHyprlandClipboardRestore();
   if (snapshot.kind === 'unsupported') return;
-  pendingHyprlandClipboardRestoreTimer = setTimeout(() => {
-    pendingHyprlandClipboardRestoreTimer = null;
+  const timer = setTimeout(() => {
+    if (pendingHyprlandClipboardRestore?.timer === timer) {
+      pendingHyprlandClipboardRestore = null;
+    }
     void waylandVoiceClipboard
       .restoreSystemSnapshot(snapshot, expectedTemporaryText)
       .catch((error) => {
@@ -255,7 +286,8 @@ function scheduleHyprlandClipboardRestore(
         });
       });
   }, delayMs);
-  pendingHyprlandClipboardRestoreTimer.unref?.();
+  timer.unref?.();
+  pendingHyprlandClipboardRestore = { timer, snapshot, expectedTemporaryText };
 }
 
 export function releaseActiveGlobalVoiceInputShortcut(): void {
@@ -3002,13 +3034,25 @@ async function pasteTextToLinuxHyprlandTarget(
   text: string,
   pasteTarget: MacPasteTarget | null,
 ): Promise<'pasted' | 'fallbackToClipboard'> {
-  clearPendingHyprlandClipboardRestore();
+  const previousRestore = takePendingHyprlandClipboardRestore();
   const pasteStartedAt = Date.now();
   const result = await executeLinuxHyprlandGuardedPaste({
     text,
     target: pasteTarget,
     client: linuxHyprlandTextInsertionClient,
-    clipboard: waylandVoiceClipboard,
+    clipboard: {
+      captureSystemSnapshot: async () => {
+        const snapshot = await waylandVoiceClipboard.captureSystemSnapshot();
+        if (isPendingHyprlandTemporaryTextSnapshot(snapshot, previousRestore)) {
+          return previousRestore!.snapshot;
+        }
+        return snapshot;
+      },
+      writeAndVerifyText: (value, options) =>
+        waylandVoiceClipboard.writeAndVerifyText(value, options),
+      restoreSystemSnapshot: (snapshot, expectedTemporaryText) =>
+        waylandVoiceClipboard.restoreSystemSnapshot(snapshot, expectedTemporaryText),
+    },
     beforePaste: () => hideOverlayWindow({ preservePasteTarget: true }),
     scheduleSnapshotRestore: (snapshot, expectedTemporaryText) =>
       scheduleHyprlandClipboardRestore(snapshot, expectedTemporaryText, LINUX_X11_CLIPBOARD_RESTORE_DELAY_MS),

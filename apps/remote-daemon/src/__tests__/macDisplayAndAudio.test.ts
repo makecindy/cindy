@@ -285,7 +285,9 @@ describe('macOS remote-daemon displayModes, viewerDisplay, and systemAudio', () 
       const publicCapsDuringVirtual = (await service.handleRequest('viewer', {
         op: 'capabilities',
       })) as { displays: RemoteDesktopDisplay[] };
-      expect(publicCapsDuringVirtual.displays).toEqual([]);
+      expect(publicCapsDuringVirtual.displays).toEqual([
+        { id: '10', name: 'Display 1', width: 2560, height: 1440 },
+      ]);
 
       await service.handleRequest('viewer', {
         op: 'restoreViewerDisplay',

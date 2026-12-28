@@ -35,9 +35,9 @@ function promptForDisplay(prompt: string): string {
 }
 
 function contentTypeFor(prompt: string, program: TerminalProgram): InputHandoffContentType {
-  if (/verification code|one[- ]time|\botp\b|authenticator|token code|验证码/i.test(prompt)) return 'one-time-code';
-  if (/^\s*username\b|\buser ?name for\b|^\s*login:/i.test(prompt)) return 'username';
-  if (/pass(word|phrase)|\bpin\b|密码|口令/i.test(prompt) || program === 'sudo') return 'password';
+  const fieldPrompt = program === 'git' ? prompt.replace(/'https?:\/\/.*'|\bhttps?:\/\/\S+/gi, '') : prompt;
+  if (/verification code|one[- ]time|\botp\b|authenticator|token code|验证码/i.test(fieldPrompt)) return 'one-time-code';
+  if (/^\s*username\b|\buser ?name for\b|^\s*login:/i.test(fieldPrompt)) return 'username';
   return 'password';
 }
 

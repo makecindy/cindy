@@ -30,8 +30,22 @@ import {
   TURN_CHANGE_SET_DETAIL_ID_LIMIT,
 } from '../turn-change-set/store.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
+import { matchInsidePaths, resolveRealTarget } from '../device-link/deviceProfileBoundary.js';
+import { openSharedTaskPathScope } from '../device-link/sharedTaskPathScope.js';
+import { createGuestReview } from './guestReviewCore.js';
+
+const guestReview = createGuestReview({
+  openPlaces: async ({ repoRoot, workingDir }) => {
+    const [{ hides }, root] = await Promise.all([openSharedTaskPathScope(workingDir ?? repoRoot), resolveRealTarget(repoRoot)]);
+    return { repoRoot: root, hides };
+  },
+  resolveRealTarget, matchInsidePaths, showsGitOnlyChanges: true,
+});
+const guestReadDeps = guestReview.guardReads(panelReadDeps);
 
 async function dispatchRemoteOp(op: string, payload: unknown): Promise<unknown> {
+  const guest = !!getDeviceLinkInvokeContext()?.sharedTask;
   switch (op) {
     case 'turn-list':
       return listTurnChangeSets(parseSessionId(payload));
@@ -49,7 +63,7 @@ async function dispatchRemoteOp(op: string, payload: unknown): Promise<unknown> 
     }
     case 'get': {
       const { sessionId, options } = parseReviewDataPayload(payload);
-      return withSessionReviewExecution(sessionId, () => readReviewData(sessionId, options, panelReadDeps));
+      return withSessionReviewExecution(sessionId, () => readReviewData(sessionId, options, guest ? guestReadDeps : panelReadDeps));
     }
     case 'summary': {
       const sessionId = parseSessionId(payload);
@@ -69,7 +83,10 @@ async function dispatchRemoteOp(op: string, payload: unknown): Promise<unknown> 
     }
     case 'file-diff': {
       const { sessionId, request } = parseFileDiffPayload(payload);
-      return withSessionReviewExecution(sessionId, () => readReviewFileDiff(sessionId, request));
+      return withSessionReviewExecution(sessionId, async () => {
+        const result = await readReviewFileDiff(sessionId, request);
+        return guest ? guestReview.filterFileDiff(result, request) : result;
+      });
     }
     case 'image-preview': {
       const { sessionId, request } = parseImagePreviewPayload(payload);
