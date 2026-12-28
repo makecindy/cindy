@@ -1097,31 +1097,137 @@ test('8. commitAnalyticsPreference notifies company token reporting before post-
   }
 });
 
-test('9. Signed-out Host beside Desktop never purges the shared outbox on the 12h timer until it owns the profile', { timeout: 30_000 }, async () => {
-  const ownerScope = { owner: JSON.stringify(['cn', 'org-desktop', 'org-member-desktop']), orgRevision: 1, memberRevision: 1 };
-  const outboxHeldByDesktop = (held: boolean) => {
-    mock.timers.enable({ apis: ['setTimeout'] });
-    // A signed-out Host never starts ensureRuntime(), so no queue hold is set; only the coexistence state is known.
-    const fixture = createHostFixture('http://127.0.0.1:1', { authenticated: false, user: null, token: null, realm: null, deviceId: null });
-    try {
-      fixture.state.held = held;
-      new CompanyTokenQueue(fixture.outboxFile).add(ownerScope, [
-        { day: '2025-01-04', model: 'gpt-5', input: 20, output: 5, cacheRead: 0, cacheWrite: 0 },
-      ]);
-      mock.timers.tick(12 * 60 * 60_000 + 1_000);
-      return fs.existsSync(fixture.outboxFile);
-    } finally {
-      fixture.dispose();
-      mock.timers.reset();
-    }
+test('9. Stale coexistence state after logout never purges Desktop outbox on 12h timer, while active-monitor logout purges and cross-account leftovers never upload', { timeout: 30_000 }, async () => {
+  assert.equal(isHostProfileWriteBlocked({ holdReason: null, coexistenceState: 'desktop-running', monitorActive: true }), true);
+  assert.equal(isHostProfileWriteBlocked({ holdReason: null, coexistenceState: undefined, monitorActive: true }), true);
+  assert.equal(isHostProfileWriteBlocked({ holdReason: null, coexistenceState: 'clear', monitorActive: false }), true);
+  assert.equal(isHostProfileWriteBlocked({ holdReason: 'desktop', coexistenceState: 'clear', monitorActive: true }), true);
+  assert.equal(isHostProfileWriteBlocked({ holdReason: null, coexistenceState: 'clear', monitorActive: true }), false);
+
+  const receiptA = '11111111-1111-4111-8111-111111111111';
+  const receiptDesktop = '22222222-2222-4222-8222-222222222222';
+  const ownerA = { owner: JSON.stringify(['cn', 'org-a', 'org-member-a']), orgRevision: 1, memberRevision: 1 };
+  const ownerDesktop = { owner: JSON.stringify(['cn', 'org-desktop', 'org-member-desktop']), orgRevision: 1, memberRevision: 1 };
+
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const fixture = createHostFixture('http://127.0.0.1:1', {
+    authenticated: true,
+    user: makeOrgUser('org-member-a', 'org-a'),
+    token: 'tok-a',
+    realm: 'cn',
+    deviceId: 'dev-a',
+  });
+  let monitorActive = true;
+  let coexistenceState: string | undefined = 'clear';
+  let holdReason: string | null = null;
+  const syncHeld = () => {
+    fixture.state.held = isHostProfileWriteBlocked({ holdReason, coexistenceState, monitorActive });
   };
+  try {
+    syncHeld();
+    new CompanyTokenQueue(fixture.outboxFile).add(ownerA, [
+      { day: '2025-01-04', model: 'gpt-5', input: 20, output: 5, cacheRead: 0, cacheWrite: 0 },
+    ]);
+    fs.mkdirSync(fixture.delegatedDir, { recursive: true, mode: 0o700 });
+    new CompanyTokenQueue(path.join(fixture.delegatedDir, receiptA)).add(ownerA, [
+      { day: '2025-01-04', model: 'gpt-5', input: 10, output: 2, cacheRead: 0, cacheWrite: 0 },
+    ]);
 
-  assert.equal(isHostProfileWriteBlocked({ holdReason: null, coexistenceState: 'desktop-running' }), true);
-  assert.equal(isHostProfileWriteBlocked({ holdReason: null, coexistenceState: undefined }), true, 'unverified ownership must block');
-  assert.equal(isHostProfileWriteBlocked({ holdReason: 'desktop', coexistenceState: 'clear' }), true);
-  assert.equal(isHostProfileWriteBlocked({ holdReason: null, coexistenceState: 'clear' }), false);
+    fixture.state.authClosed = true;
+    fixture.state.authenticated = false;
+    fixture.state.user = null;
+    fixture.state.token = null;
+    fixture.service.refresh();
+    assert.equal(fs.existsSync(fixture.outboxFile), false);
+    assert.equal(fs.existsSync(path.join(fixture.delegatedDir, receiptA)), false);
 
-  const blocked = isHostProfileWriteBlocked({ holdReason: null, coexistenceState: 'desktop-running' });
-  assert.equal(outboxHeldByDesktop(blocked), true, 'Desktop-held profile: timer-driven refresh must not delete the outbox');
-  assert.equal(outboxHeldByDesktop(false), false, 'control: a Host that owns the profile purges the signed-out outbox');
+    monitorActive = false;
+    syncHeld();
+    fixture.service.suspend();
+
+    new CompanyTokenQueue(fixture.outboxFile).add(ownerDesktop, [
+      { day: '2025-01-05', model: 'gpt-5', input: 30, output: 6, cacheRead: 0, cacheWrite: 0 },
+    ]);
+    fs.mkdirSync(fixture.delegatedDir, { recursive: true, mode: 0o700 });
+    new CompanyTokenQueue(path.join(fixture.delegatedDir, receiptDesktop)).add(ownerDesktop, [
+      { day: '2025-01-05', model: 'gpt-5', input: 15, output: 3, cacheRead: 0, cacheWrite: 0 },
+    ]);
+
+    fixture.service.refresh();
+    mock.timers.tick(12 * 60 * 60_000 + 1_000);
+    assert.equal(fs.existsSync(fixture.outboxFile), true);
+    assert.equal(fs.existsSync(path.join(fixture.delegatedDir, receiptDesktop)), true);
+  } finally {
+    fixture.dispose();
+    mock.timers.reset();
+  }
+
+  const userB = makeOrgUser('org-member-b', 'org-b');
+  const uploadedBatches: Array<{ url: string; body: unknown }> = [];
+  const checkedReceipts: string[][] = [];
+  const server = await startFakeCompanyServer((req, _rawReq, res) => {
+    if (req.url === '/api/me') {
+      sendJson(res, 200, makeMePayload(userB, {
+        participating: true,
+        orgRevision: 1,
+        memberRevision: 1,
+        models: ['gpt-5'],
+      }));
+      return;
+    }
+    if (req.url.endsWith('/receipts/check')) {
+      const parsed = req.body as { receipts: string[] };
+      checkedReceipts.push(parsed.receipts);
+      sendJson(res, 200, { receipts: [] });
+      return;
+    }
+    if (req.url.includes('/batches')) {
+      uploadedBatches.push({ url: req.url, body: req.body });
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+    sendJson(res, 404);
+  });
+
+  const fixtureCross = createHostFixture(server.baseUrl, {
+    authenticated: true,
+    user: makeOrgUser('org-member-a', 'org-a'),
+    token: 'tok-a',
+    realm: 'cn',
+    deviceId: 'dev-cross',
+  });
+  try {
+    fs.writeFileSync(fixtureCross.settingsFile, JSON.stringify({ enabled: true }));
+    new CompanyTokenQueue(fixtureCross.outboxFile).add(ownerA, [
+      { day: '2025-01-01', model: 'gpt-5', input: 99, output: 11, cacheRead: 0, cacheWrite: 0 },
+    ]);
+    fs.mkdirSync(fixtureCross.delegatedDir, { recursive: true, mode: 0o700 });
+    new CompanyTokenQueue(path.join(fixtureCross.delegatedDir, receiptA)).add(ownerA, [
+      { day: '2025-01-01', model: 'gpt-5', input: 44, output: 7, cacheRead: 0, cacheWrite: 0 },
+    ]);
+
+    fixtureCross.state.held = true;
+    fixtureCross.state.authClosed = true;
+    fixtureCross.state.authenticated = false;
+    fixtureCross.state.user = null;
+    fixtureCross.state.token = null;
+    fixtureCross.service.refresh();
+    assert.equal(fs.existsSync(fixtureCross.outboxFile), true);
+    assert.equal(fs.existsSync(path.join(fixtureCross.delegatedDir, receiptA)), true);
+
+    fixtureCross.state.authClosed = false;
+    fixtureCross.state.authenticated = true;
+    fixtureCross.state.user = userB;
+    fixtureCross.state.token = 'tok-b';
+    fixtureCross.state.generation += 1;
+    fixtureCross.state.held = false;
+    fixtureCross.service.refresh();
+
+    await waitFor(() => !fs.existsSync(fixtureCross.outboxFile) && !fs.existsSync(path.join(fixtureCross.delegatedDir, receiptA)));
+    assert.deepEqual(uploadedBatches, []);
+    assert.deepEqual(checkedReceipts, []);
+  } finally {
+    fixtureCross.dispose();
+    await server.close();
+  }
 });

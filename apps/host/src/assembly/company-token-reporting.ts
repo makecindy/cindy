@@ -47,19 +47,12 @@ export function createHostAnalyticsPreferenceNotifier() {
   };
 }
 
-/**
- * Company reporting may write (and purge) the shared profile files only once this Host process has
- * verified it owns the profile. A queue hold reason, a detected Desktop, or a coexistence state that
- * was never checked keeps it suspended (`waiting-for-turns` is covered by the hold reason). This also
- * covers a signed-out Host that skipped the runtime/coexistence monitor: its 12h timer must not
- * purge Desktop's `company-token-outbox.json`.
- */
 export function isHostProfileWriteBlocked(input: {
   holdReason: string | null | undefined;
   coexistenceState: string | null | undefined;
+  monitorActive: boolean;
 }): boolean {
-  return Boolean(input.holdReason) || input.coexistenceState === undefined ||
-    input.coexistenceState === null || input.coexistenceState === 'desktop-running';
+  return Boolean(input.holdReason) || !input.monitorActive || input.coexistenceState !== 'clear';
 }
 
 export interface HostCompanyTokenReportingPorts {

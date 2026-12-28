@@ -5437,7 +5437,9 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   remoteIdentityReady = false;
   cloudGuestCommands.stop();
   endAuthRefreshes();
-  coexistenceMonitor?.stop(); coexistenceMonitor = null;
+  hostCompanyTokenReporting.refresh();
+  coexistenceMonitor?.stop(); coexistenceMonitor = null; runtime.coexistence = undefined;
+  hostCompanyTokenReporting.suspend();
   const errors: unknown[] = [];
   const attempt = async (operation: () => unknown) => {
     try { await operation(); } catch (error) { errors.push(error); }
@@ -7109,9 +7111,6 @@ server.listen(PORT, '127.0.0.1', async () => {
       reconcileOwner: reconcileHostSkillProjectionOwner,
     });
     if (resolved.mode === 'signed-out') {
-      if (!shuttingDown && !(await checkHostProfileHeldForAuth())) {
-        hostCompanyTokenReporting.refresh();
-      }
       warnIfNoAgentBinaries(await (harnessBinaries.readStatus?.() ?? harnessBinaries.status()));
       runtime.detail = resolved.reason;
       return;
@@ -7172,7 +7171,9 @@ const hostCompanyTokenReporting = wireHostCompanyTokenReporting({
   profileDir, fetch: hostAuthFetch, projectAuthState, getAccessToken: () => currentSessionToken,
   getRealm: () => account.realm, isAuthClosed: () => authClosed, isShuttingDown: () => shuttingDown,
   isProfileHeld: () => isHostProfileWriteBlocked({
-    holdReason: inputQueue.profileHoldReason(), coexistenceState: runtime.coexistence?.state,
+    holdReason: inputQueue.profileHoldReason(),
+    coexistenceState: runtime.coexistence?.state,
+    monitorActive: coexistenceMonitor !== null,
   }), refreshAuth: refreshAuthSession,
   eventHub, profileHolds, profileWritableListeners, subscribePreference: analyticsPreferenceChanges.subscribe,
 });

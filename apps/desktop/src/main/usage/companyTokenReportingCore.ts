@@ -458,7 +458,26 @@ export function createCompanyTokenReportingCore(ports: CompanyTokenReportingPort
       const files = existsSync(delegatedDir)
         ? readdirSync(delegatedDir).filter((id) => receiptId.test(id))
         : [];
-      const ids = [...new Set([...liveReceipts.keys(), ...files])];
+      const removeReceipt = (id: string) => {
+        liveReceipts.delete(id);
+        quarantinedReceipts.delete(id);
+        pausedReceipts.delete(id);
+        if (writable()) delegated(id).clear();
+      };
+      const foreign = new Set<string>();
+      for (const id of files) {
+        if (!sameOwner()) break;
+        if (quarantinedReceipts.has(id)) continue;
+        try {
+          if (delegated(id).scope().owner !== who.owner) {
+            foreign.add(id);
+            removeReceipt(id);
+          }
+        } catch (error) {
+          if (error instanceof SyntaxError) quarantinedReceipts.add(id);
+        }
+      }
+      const ids = [...new Set([...liveReceipts.keys(), ...files])].filter((id) => !foreign.has(id));
       const check = async (receipts: string[]) => {
         const checked = await (await request(who, base + '/receipts/check', 'POST', { receipts })).json();
         if (!sameOwner()) return;
@@ -467,12 +486,6 @@ export function createCompanyTokenReportingCore(ports: CompanyTokenReportingPort
           throw new Error('Invalid company receipt check response');
         }
         return new Set<string>(checked.receipts);
-      };
-      const removeReceipt = (id: string) => {
-        liveReceipts.delete(id);
-        quarantinedReceipts.delete(id);
-        pausedReceipts.delete(id);
-        if (writable()) delegated(id).clear();
       };
       const recheck: string[] = [];
       for (let i = 0; i < ids.length && sameOwner(); i += 256) {
@@ -757,6 +770,7 @@ export function createCompanyTokenReportingCore(ports: CompanyTokenReportingPort
 
   return {
     refresh: () => onOwner(true),
+    suspend,
     dispose() {
       disposed = true;
       clearTimeout(timer);
