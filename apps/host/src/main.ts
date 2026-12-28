@@ -7,6 +7,7 @@ import { createHostOfficialModelPages } from './plugins/official-model-pages.js'
 import { createMigrationProgress } from './assembly/migration-progress.js';
 import { finishHostShutdown } from './finish-host-shutdown.ts';
 import { assembleHostStop, finishHostStop } from './assembly/host-stop.ts';
+import { startLinuxInstallWatch } from './agent/linuxInstallWatchCore.ts';
 import { remoteEdgeHandoffAllowed, type HostStopIntent, type HostStopOwner } from './agent/hostStopCore.ts';
 import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRecoveryCore.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
@@ -7112,6 +7113,7 @@ const stopMemoryLog = startMemoryLog({
   intervalMs: 10 * 60_000,
 });
 let shuttingDown = false;
+let linuxInstallWatch: ReturnType<typeof startLinuxInstallWatch> | undefined;
 const runStop = (owner: HostStopOwner) => {
   if (shuttingDown) return;
   const upgradeBridge = remoteEdgeHandoffAllowed(owner, { authClosed, authenticated: account.authenticated,
@@ -7119,6 +7121,7 @@ const runStop = (owner: HostStopOwner) => {
     ownershipLost: cutoverSignal?.aborted === true }) ? remoteDaemonBridge : null;
   shuttingDown = true;
   cloudGuestCommands.stop();
+  linuxInstallWatch?.dispose();
   maintenanceLifecycle.onBoundary();
   stopMemoryLog();
   authClosed = true;
@@ -7166,8 +7169,14 @@ const runStop = (owner: HostStopOwner) => {
     finishClean: () => profileOccupancy.finishCleanShutdown(removeEndpoint),
     closeAfter: () => profileOccupancy.closeAfterShutdown(releaseService),
     ownershipLost: () => cutoverSignal?.aborted === true,
-  }, { error: message => console.error(message), fail: () => { process.exitCode = 1; } });
+  }, { error: message => console.error(message), fail: () => { process.exitCode = 1; } })
+    .finally(() => { void linuxInstallWatch?.cleanupAutostartIfUninstalled(); });
 };
 const hostStop = assembleHostStop(runStop, process, cutoverSignal);
 const stop = hostStop.stop;
+if (!shuttingDown) {
+  linuxInstallWatch = startLinuxInstallWatch({
+    packaged: layout.packaged, managed: managedPhase === 'start', scriptPath: process.argv[1], onUninstall: stop, log: hostLog,
+  });
+}
 }
