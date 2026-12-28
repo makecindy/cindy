@@ -5113,6 +5113,10 @@ describe('streaming response validity gate (#2242)', () => {
     { name: 'HTML containing an SSE line', body: '<html>\ndata: fake\n</html>', headers: {} },
     { name: 'explicit HTML MIME with SSE bytes', body: SSE_BODY, headers: { 'content-type': 'text/html' } },
     { name: 'comment-only body without MIME', body: ': keepalive\n\n', headers: {} },
+    { name: 'metadata without data', body: 'retry: 3000\n\nid: 42\n\n', headers: {} },
+    { name: 'invalid retry before data', body: 'retry: later\ndata: {}\n\n', headers: {} },
+    { name: 'an ID containing a null byte', body: 'id: a\0b\ndata: {}\n\n', headers: {} },
+    { name: 'an ID before unfinished data', body: 'id: 42\ndata: {}\n', headers: {} },
     { name: 'truncated data field', body: 'data: upstream timeout', headers: {} },
     { name: 'data line without event boundary', body: 'data: upstream timeout\n', headers: {} },
     { name: 'event-only block', body: 'event: response.created\n\n', headers: {} },
@@ -5131,8 +5135,12 @@ describe('streaming response validity gate (#2242)', () => {
     expect(transformResponse).not.toHaveBeenCalled();
   });
 
-  it.each(['\n', '\r\n'])('infers a complete data event across chunk boundaries (%j)', async (newline) => {
-    const body = `: keepalive${newline}${newline}event: response.created${newline}data: {}${newline}${newline}`;
+  it.each([
+    { name: 'LF', body: ': keepalive\n\nevent: response.created\ndata: {}\n\n' },
+    { name: 'CRLF', body: ': keepalive\r\n\r\nevent: response.created\r\ndata: {}\r\n\r\n' },
+    { name: 'leading ID', body: 'id: 42\ndata: {}\n\n' },
+    { name: 'retry block', body: 'retry: 3000\r\n\r\n: ping\r\nevent: response.created\r\ndata: {}\r\n\r\n' },
+  ])('infers a complete data event across chunk boundaries ($name)', async ({ body }) => {
     const upstream = await startFakeUpstream((_idx, _body, res) => {
       res.writeHead(200);
       const chunks = [...Buffer.from(body)];
