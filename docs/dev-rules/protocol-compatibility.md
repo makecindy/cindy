@@ -390,6 +390,12 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - `worktree:create` 请求追加可选字段 `sparseProfile?: string`（匹配 `/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/`），`WorktreeMeta` 追加可选字段 `sparseProfile?: string`。选中档位时，被控端跳过 Multibox 整仓克隆，改用 `git worktree add --no-checkout` 加工作树级 `config.worktree`（`lfs.fetchinclude`、`lfs.fetchexclude` 与 `git sparse-checkout set --cone`）完成轻量检出，不影响主仓库与其他工作树。
 - 旧被控端未注册 `worktree:list-sparse-profiles` 时，新控制端静默降级为空列表、不展示档位选择器、也不在 `worktree:create` 上附带 `sparseProfile`；旧控制端不发送 `sparseProfile` 时，新宿主照旧执行完整检出。自建中转（`@cindy/device-link-relay`）经原通道透传，无需修改中转帧格式。
 
+## 超大群消息已读名单（关键相关人）
+
+- `GET /conversations/:room/messages/:messageId/readers` 对主群消息、话题模式首帖、话题（Thread）首帖与话题回复统一生效：在 `listed: false`（超过大群人数上限）时追加可选 append-only 字段 `relevant?: { readers: Array<{ actorId: string; readAt: string | null }>; unread: Array<{ actorId: string }>; truncated?: boolean }`。服务端按消息所属读位（主群与首帖按 `thread_key = 'main'`，话题回复按 `thread_key = threadRootId.toLowerCase()`）结合消息显式 `@` 对象（不含 `@所有人` / `@所有伙伴`）、参与对象（引用原作者、话题首帖作者与近期话题发言者）及群管理（群主 / 管理员）取并集去重（排除消息作者本人与无读资格成员）并返回已读与未读分组；小群（`listed: true`）行为不变，外层 `othersRead` 与单/双勾回执逻辑不变。
+- 滚动兼容：`listed: false`、`readers: []`、`readCount`、`eligibleCount` 保持原样，Host IPC `maker:chat-server:readers` 响应同步声明可选 `relevant` 字段。旧客户端的 Zod schema 忽略未知字段，继续展示「已读 N/总人数 + 群成员太多」；新客户端连接未返回 `relevant` 的旧服务端（或 `409 GROUP_TOO_LARGE`）时自动回退至同一提示，不增加额外 HTTP 请求或中转帧。
+
+
 ## Agent-Net 供应商分享按账号查成员身份
 
 - 官方 Agent-Net 服务在 `/api/agent-net/info` 的 `features` 追加 `provider-share-memberships-v1`，并新增 `GET /api/agent-net/sharing/provider-shares/memberships`，返回 `{ memberships: Array<{ shareId, networkId, rootPublicKey }> }`（最多 512 项）。只列出调用账号在本服务上状态为 active 或 paused 的成员身份，以及分享所在网络。同账号的任一设备不需要加入哪个网络、也不需要开启 Agent-Net，就能查到分享在哪；之后照旧用该网络的 `/provider-shares/received` 与 `/transport` 接入。

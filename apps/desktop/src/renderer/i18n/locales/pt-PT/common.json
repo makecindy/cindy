@@ -16396,6 +16396,8 @@
         "readersFailed": "Não foi possível carregar quem leu",
         "readersHeading": "Lida",
         "readersOfTotal": "Lida {{read}}/{{total}}",
+        "readersUnreadHeading": "Não lida",
+        "readersRelevantNote": "A mostrar menções, participantes e admins",
         "readerUnknown": "Membro desconhecido",
         "invite": "Convidar para o grupo",
         "groupCreated": "Conversa de grupo criada",
