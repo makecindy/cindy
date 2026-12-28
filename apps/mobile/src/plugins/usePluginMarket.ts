@@ -575,7 +575,6 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
     setDetail(null);
   }, [cacheScope, options.initialPlugin, options.organizationShare]);
   useEffect(() => {
-    // Invalidate only a pending share lookup, never a detail chosen by the user.
     if (initialPluginRead.current === detailRead.current) {
       detailRead.current += 1;
       initialPluginRead.current = null;

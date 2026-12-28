@@ -488,7 +488,6 @@ export function BotGroupComposer({
       if (!isDataOwnerGenerationCurrent(owner)) return;
       const saved = getDraft(draftKey);
       if (groupAttemptRef.current?.editSource && !saved?.botGroupEdit) groupAttemptRef.current = null;
-      // An enqueue started before navigation can finish after this composer remounts.
       if (restored?.botGroupPlugin && pluginRef.current === restored.botGroupPlugin && !saved?.botGroupPlugin
         && !saved?.text && !saved?.botGroupTopicTitle && textRef.current === botGroupDraftText(restored.text)
         && topicTitleRef.current === (restored.botGroupTopicTitle ?? '')) {
