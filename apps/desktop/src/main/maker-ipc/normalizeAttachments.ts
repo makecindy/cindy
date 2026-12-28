@@ -676,10 +676,11 @@ async function materializeQueuedOssAttachmentsInternal(
   sessionId: string,
   item: unknown,
   replay?: typeof ACCEPTED_ATTACHMENT_REPLAY,
-  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string; reportMissingSource?: boolean },
+  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string; reportMissingSource?: boolean; keepRemoteRefs?: ReadonlySet<string> },
 ): Promise<{
   item: unknown;
   cleanupAfterAcceptance?: () => void;
+  cleanupRemoteAfterRejection?: () => void;
   cleanupBeforeAcceptance?: () => Promise<void>;
   cleanupLocalMaterialization?: () => Promise<void>;
   materializedParts?: MaterializedAttachmentPart[];
@@ -739,11 +740,13 @@ async function materializeQueuedOssAttachmentsInternal(
 
   const byRef = new Map<string, MaterializedRef>();
   const ossKeys = new Set<string>();
+  const keptKeys = new Set([...(options?.keepRemoteRefs ?? [])]
+    .flatMap(ref => isRemoteAttachmentRef(ref) ? parseRemoteAttachmentRef(ref)?.ossKey ?? [] : []));
   let cleanedUp = false;
-  const cleanupOss = () => {
+  const cleanupOss = (keep?: ReadonlySet<string>) => {
     if (cleanedUp) return;
     cleanedUp = true;
-    for (const key of ossKeys) void removeRemote(key);
+    for (const key of ossKeys) if (!keep?.has(key)) void removeRemote(key);
   };
   const localParts: MaterializedAttachmentPart[] = [];
   const addLocalPart = (refs: string[], receipt: QueuedAttachmentReceipt, cleanup: MaterializedCleanup): void => {
@@ -876,7 +879,7 @@ async function materializeQueuedOssAttachmentsInternal(
       if (ref.ossKey) ossKeys.add(ref.ossKey);
       return entry;
     } catch (e) {
-      if (ref.ossKey && isIntegrityMismatch(e)) void removeRemote(ref.ossKey);
+      if (ref.ossKey && !keptKeys.has(ref.ossKey) && isIntegrityMismatch(e)) void removeRemote(ref.ossKey);
       rejectAttachmentTransfer(e, 'materialize queued oss attachment failed');
     } finally {
       if (tmp) await fs.rm(tmp, { force: true }).catch(() => {});
@@ -929,7 +932,8 @@ async function materializeQueuedOssAttachmentsInternal(
       item: materializedItem,
       ...(ossKeys.size > 0 || localParts.length > 0
         ? {
-            cleanupAfterAcceptance: cleanupOss,
+            cleanupAfterAcceptance: () => cleanupOss(),
+            cleanupRemoteAfterRejection: () => cleanupOss(keptKeys),
             cleanupBeforeAcceptance,
             ...(localParts.length > 0
               ? {
@@ -949,10 +953,11 @@ async function materializeQueuedOssAttachmentsInternal(
 async function materializeQueuedOssAttachmentsDeferred(
   sessionId: string,
   item: unknown,
-  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string; reportMissingSource?: boolean },
+  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string; reportMissingSource?: boolean; keepRemoteRefs?: ReadonlySet<string> },
 ): Promise<{
   item: unknown;
   cleanupAfterAcceptance?: () => void;
+  cleanupRemoteAfterRejection?: () => void;
   cleanupBeforeAcceptance?: () => Promise<void>;
   cleanupLocalMaterialization?: () => Promise<void>;
   materializedParts?: MaterializedAttachmentPart[];
