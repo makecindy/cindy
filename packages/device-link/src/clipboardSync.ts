@@ -87,10 +87,28 @@ export interface ClipboardSyncBaseline {
   remote: string;
   localDigest?: string;
   remoteDigest?: string;
+  remoteEchoDigest?: string;
   localWritten?: RemoteClipboardContent;
   remoteWritten?: RemoteClipboardContent;
   localDenied?: boolean;
   initial?: boolean;
+}
+
+export function clipboardWriteDigests(
+  json: string,
+  digest: ClipboardSyncDeps["digest"],
+  remotePlatform?: string,
+  localDigest = digest(json),
+) {
+  const content = remotePlatform === "darwin" ? parseClipboardContent(json) : undefined;
+  const remoteDigest = content?.text && Object.keys(content).length > 1
+    ? digest(JSON.stringify({ text: content.text }))
+    : localDigest;
+  return {
+    localDigest,
+    remoteDigest,
+    remoteEchoDigest: remoteDigest === localDigest ? undefined : localDigest,
+  };
 }
 
 export class ClipboardSync {
@@ -111,6 +129,7 @@ export class ClipboardSync {
       remote,
       localDigest: undefined,
       remoteDigest: undefined,
+      remoteEchoDigest: undefined,
       localWritten: undefined,
       remoteWritten: undefined,
       localDenied: false,
@@ -354,6 +373,7 @@ export class ClipboardSync {
         Boolean(
           content &&
             (content.digest === this.baseline.remoteDigest ||
+              content.digest === this.baseline.remoteEchoDigest ||
               isNormalizedEcho(content.json, this.baseline.remoteWritten)),
         );
       if (intent === "copy" && remoteChanged) {
@@ -439,23 +459,12 @@ export class ClipboardSync {
       const remoteDigest = remoteChanged
         ? remoteContent?.digest
         : this.baseline.remoteDigest;
-      if (localChanged && !localContent) localChanged = false;
-      if (remoteChanged && !remoteContent) remoteChanged = false;
-      if (
-        !cleared &&
-        !initialPaste &&
-        localContent &&
-        (localContent.digest === this.baseline.localDigest ||
-          isNormalizedEcho(localContent.json, this.baseline.localWritten))
-      )
+      if (!localContent || (!cleared && isLocalUnchanged(localContent)))
         localChanged = false;
-      if (
-        !cleared &&
-        remoteContent &&
-        (remoteContent.digest === this.baseline.remoteDigest ||
-          isNormalizedEcho(remoteContent.json, this.baseline.remoteWritten))
-      )
+      if (!remoteContent || (!cleared && isRemoteUnchanged(remoteContent)))
         remoteChanged = false;
+      const keepLocalWrite = !cleared && !localDenied && !localChanged;
+      const keepRemoteWrite = !cleared && !remoteChanged;
       if (localDigest && localDigest === remoteDigest) {
         localChanged = false;
         remoteChanged = false;
@@ -466,13 +475,12 @@ export class ClipboardSync {
         else this.conflict(local, remote);
       }
       if (localChanged && localContent) {
-        const content = this.deps.remotePlatform === "darwin"
-          ? parseClipboardContent(localContent.json)
-          : undefined;
-        const writtenDigest =
-          content?.text && Object.keys(content).length > 1
-            ? this.deps.digest(JSON.stringify({ text: content.text }))
-            : localContent.digest;
+        const digests = clipboardWriteDigests(
+          localContent.json,
+          this.deps.digest,
+          this.deps.remotePlatform,
+          localContent.digest,
+        );
         const version = await this.writeRemote(
           localContent.json,
           local,
@@ -481,8 +489,7 @@ export class ClipboardSync {
         Object.assign(this.baseline, {
           local,
           remote: version,
-          localDigest: localContent.digest,
-          remoteDigest: writtenDigest,
+          ...digests,
           localWritten: undefined,
           remoteWritten: echoSnapshot(localContent.json),
           localDenied: false,
@@ -512,6 +519,7 @@ export class ClipboardSync {
           remote,
           localDigest: writtenDigest,
           remoteDigest: remoteContent.digest,
+          remoteEchoDigest: undefined,
           localWritten: localSnapshot,
           remoteWritten: undefined,
           localDenied: false,
@@ -524,9 +532,13 @@ export class ClipboardSync {
           remote,
           localDigest: cleared || localDenied ? undefined : localDigest,
           remoteDigest: cleared ? undefined : remoteDigest,
-          localWritten:
-            cleared || localDenied ? undefined : this.baseline.localWritten,
-          remoteWritten: cleared ? undefined : this.baseline.remoteWritten,
+          remoteEchoDigest: !keepRemoteWrite
+            ? undefined
+            : remoteDigest && remoteDigest === this.baseline.remoteEchoDigest
+              ? this.baseline.remoteDigest
+              : this.baseline.remoteEchoDigest,
+          localWritten: keepLocalWrite ? this.baseline.localWritten : undefined,
+          remoteWritten: keepRemoteWrite ? this.baseline.remoteWritten : undefined,
           localDenied: localDenied
             ? true
             : localContent || cleared
@@ -570,6 +582,10 @@ export class ClipboardSync {
             cleared || remote !== this.baseline.remote
               ? undefined
               : this.baseline.remoteWritten,
+          remoteEchoDigest:
+            cleared || remote !== this.baseline.remote
+              ? undefined
+              : this.baseline.remoteEchoDigest,
           localDenied:
             cleared || local !== this.baseline.local
               ? false

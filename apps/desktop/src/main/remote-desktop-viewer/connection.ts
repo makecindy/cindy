@@ -35,6 +35,11 @@ import type { ViewerCredentials } from './credentials.js';
 const CLIPBOARD_GRACE_MS = 1000;
 const CLOSE_STOP_WAIT_MS = 1500;
 
+type PendingClipboard = {
+  macTransfer: boolean;
+  file?: { cancelled: boolean; progress?: number };
+};
+
 export class RemoteViewerConnection {
   target: RemoteViewerTarget | null = null;
   active = false;
@@ -53,10 +58,9 @@ export class RemoteViewerConnection {
   private wantsControl = false;
   private controlGeneration = 0;
   private controlPending = false;
-  private clipboardPending: { macTransfer: boolean } | null = null;
+  private clipboardPending: PendingClipboard | null = null;
   private pausedFiles?: DesktopFileCheckpoint;
   private pauseExpiry?: NodeJS.Timeout;
-  private fileTransfer: { cancelled: boolean; progress?: number } | null = null;
   private lifecycle: Promise<void> | null = null;
   private caps: RemoteDesktopCapabilities | null = null;
   private currentDisplayValue: { id: string; name: string } | null = null;
@@ -317,7 +321,6 @@ export class RemoteViewerConnection {
     this.controlPending = false;
     this.controlGeneration++;
     this.clipboardPending = null;
-    this.fileTransfer = null;
     this.starting = null;
     for (const settle of [...this.channelRequests.values()])
       settle({ kind: 'error', code: 'INVOKE_TIMEOUT' });
@@ -535,7 +538,7 @@ export class RemoteViewerConnection {
     Promise<boolean | 'cancelled' | 'paused' | 'downloaded'> {
     this.check(generation);
     if (action === 'cancel') {
-      const active = this.fileTransfer;
+      const active = this.clipboardPending?.file;
       if (!active && this.pausedFiles) {
         const { id } = this.pausedFiles;
         this.clearFileCheckpoint();
@@ -560,13 +563,12 @@ export class RemoteViewerConnection {
         !fileClipboardSupported) throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
     if ((action === 'copy' || action === 'paste') && !this.preferencesValue.clipboardSync)
       throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
-    if (this.clipboardPending) throw new Error('DESKTOP_CLIPBOARD_BUSY');
     const stream = this.caps.desktopFileStream === true;
     const resume = action === 'resume' ? this.pausedFiles : undefined;
     if (action === 'resume' && (!resume || !stream)) throw new Error('CLIPBOARD_EXPIRED');
     if (this.pausedFiles && (action === 'download' || typeof action === 'object'))
       throw new Error('DESKTOP_CLIPBOARD_BUSY');
-    const transfer = { cancelled: false, progress: undefined as number | undefined, macTransfer: false };
+    const transfer = { cancelled: false, progress: undefined as number | undefined };
     const checkSession = () => {
       this.check(generation);
       if (lease !== this.lease || this.leaseRetired || target !== this.target)
@@ -582,11 +584,12 @@ export class RemoteViewerConnection {
     if (typeof action === 'string' && !this.focused()) throw new Error('DESKTOP_VIEW_ONLY');
     const owner = this.owner;
     const direct = () => this.caps?.desktopFileDirect === true && this.deps.directFiles?.(target.deviceId) === true;
-    this.clipboardPending = this.fileTransfer = transfer;
+    const pending = this.reserveClipboard(transfer);
     try {
       await this.safetyState.idle();
+      if (pending.macTransfer) await this.safetyState.pendingClipboard();
+      check();
       if (resume) {
-        check();
         if (resume !== this.pausedFiles) throw new Error('CLIPBOARD_EXPIRED');
         if (resume.direct && !direct()) return 'paused';
         this.clearFileCheckpoint(true);
@@ -617,17 +620,14 @@ export class RemoteViewerConnection {
           return this.deps.request(target.deviceId, { op: 'desktopFiles', lease, ...request }, verify);
         },
       });
-      if (done === true && this.fileTransfer === transfer) this.safetyState.resetClipboardBaseline();
+      if (done === true && this.clipboardPending === pending) this.safetyState.resetClipboardBaseline();
       if (done === true && resume?.sink) return 'downloaded';
       return done;
     } catch (error) {
       if (transfer.cancelled) return 'cancelled';
       throw error;
     } finally {
-      if (this.clipboardPending === transfer) {
-        this.clipboardPending = null;
-        this.fileTransfer = null;
-      }
+      this.releaseClipboard(pending);
     }
   }
   private macClipboardPeers(): RemoteViewerConnection[] {
@@ -639,18 +639,26 @@ export class RemoteViewerConnection {
     return !!this.clipboardPending?.macTransfer ||
       this.macClipboardPeers().some(peer => peer.clipboardPending?.macTransfer);
   }
+  private reserveClipboard(file?: PendingClipboard['file']): PendingClipboard {
+    const macTransfer = this.caps?.platform === 'darwin' && this.caps.clipboardSync === true;
+    if (this.clipboardPending || (macTransfer && this.macClipboardBusy()))
+      throw new Error('DESKTOP_CLIPBOARD_BUSY');
+    this.clipboardPending = { macTransfer, file };
+    return this.clipboardPending;
+  }
+  private releaseClipboard(pending: PendingClipboard): void {
+    if (this.clipboardPending !== pending) return;
+    this.clipboardPending = null;
+    this.clipboardProgress = null;
+  }
   async clipboard(generation: number, action: unknown): Promise<RemoteViewerReply> {
-    const transfer = {
-      macTransfer: this.caps?.platform === 'darwin' && this.caps.clipboardSync === true,
-    };
+    let transfer: PendingClipboard | undefined;
     try {
       this.check(generation);
       const lease = this.lease;
       if (!lease) throw new Error('DESKTOP_LEASE_EXPIRED');
       if (!this.controlling) throw new Error('DESKTOP_VIEW_ONLY');
-      if (this.clipboardPending || (transfer.macTransfer && this.macClipboardBusy()))
-        throw new Error('DESKTOP_CLIPBOARD_BUSY');
-      this.clipboardPending = transfer;
+      transfer = this.reserveClipboard();
       const controlGeneration = this.controlGeneration;
       const check = () => {
         this.check(generation);
@@ -659,6 +667,10 @@ export class RemoteViewerConnection {
           throw new Error('DESKTOP_VIEW_ONLY');
       };
       if (action !== 'copy' && action !== 'paste') throw new Error('INVALID_REQUEST');
+      if (transfer.macTransfer) {
+        await this.safetyState.pendingClipboard();
+        check();
+      }
       if (this.caps?.clipboardContent && this.deps.clipboard) {
         const current = () => {
           try {
@@ -668,8 +680,7 @@ export class RemoteViewerConnection {
             return false;
           }
         };
-        if (transfer.macTransfer) await this.safetyState.pendingClipboard();
-        else await this.safetyState.pause();
+        if (!transfer.macTransfer) await this.safetyState.pause();
         check();
         this.clipboardProgress = 0;
         let pasted: string | undefined;
@@ -725,10 +736,7 @@ export class RemoteViewerConnection {
     } catch (error) {
       return viewerFailure(error);
     } finally {
-      if (this.clipboardPending === transfer) {
-        this.clipboardPending = null;
-        this.clipboardProgress = null;
-      }
+      if (transfer) this.releaseClipboard(transfer);
     }
   }
   async preferences(
@@ -909,12 +917,13 @@ export class RemoteViewerConnection {
           })
         : this.safetyState.snapshot();
     this.check(generation);
+    const fileTransfer = this.clipboardPending?.file;
     return {
       ...value,
       privacyActive: this.protectedLease ? current() : value.privacyActive,
       clipboardProgress: this.clipboardProgress,
-      ...(this.fileTransfer?.progress !== undefined ? { fileProgress: this.fileTransfer.progress } : {}),
-      ...(this.pausedFiles && !this.fileTransfer && this.caps?.desktopFileStream && current()
+      ...(fileTransfer?.progress !== undefined ? { fileProgress: fileTransfer.progress } : {}),
+      ...(this.pausedFiles && !fileTransfer && this.caps?.desktopFileStream && current()
         ? { filePaused: this.pausedFiles.progress, ...(this.pausedFiles.direct ? { filePausedDirect: true as const } : {}) } : {}),
     };
   }

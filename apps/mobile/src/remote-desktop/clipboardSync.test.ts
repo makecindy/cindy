@@ -243,6 +243,51 @@ describe("automatic clipboard synchronization", () => {
       );
     },
   );
+  it.each([undefined, "copy"] as const)(
+    "sends a newer local copy when a Mac repeats a large rich write (%s)",
+    async intent => {
+      const h = harness();
+      const baseline = { local: "", remote: "" };
+      const deps = { ...h.deps, inline: true, remotePlatform: "darwin" };
+      const engine = new ClipboardSync(deps, baseline);
+      await engine.tick();
+      const text = "a".repeat(40 * 1024);
+      const rich = JSON.stringify({ text, html: `<b>${text}</b>` });
+      h.local("2", rich);
+      await engine.tick();
+      const resumed = new ClipboardSync(deps, baseline);
+      h.remote("4", rich);
+      h.local("5", '{"text":"newer"}');
+      await resumed.tick(intent);
+      expect(h.write).not.toHaveBeenCalled();
+      expect(h.request).toHaveBeenCalledWith(expect.objectContaining({
+        action: "paste", data: '{"text":"newer"}', version: "4",
+      }));
+      h.remote("6", rich);
+      await resumed.tick();
+      expect(h.write).toHaveBeenCalledWith(rich, "5");
+    },
+  );
+  it("retires both Mac echoes when both sides independently copy the same new text", async () => {
+    const h = harness();
+    const engine = new ClipboardSync({ ...h.deps, inline: true, remotePlatform: "darwin" });
+    await engine.tick();
+    const text = "a".repeat(40 * 1024);
+    const rich = JSON.stringify({ text, html: `<b>${text}</b>` });
+    h.local("2", rich);
+    await engine.tick();
+    h.remote("4", rich);
+    await engine.tick();
+    h.remote("5", JSON.stringify({ text }));
+    await engine.tick();
+    expect(h.write).not.toHaveBeenCalled();
+    h.local("6", '{"text":"same"}');
+    h.remote("6", '{"text":"same"}');
+    await engine.tick();
+    h.remote("7", rich);
+    await engine.tick();
+    expect(h.write).toHaveBeenCalledExactlyOnceWith(rich, "6");
+  });
   it("ignores key order but preserves different rich representations in its digest", () => {
     expect(clipboardDigest('{"text":"a","html":"<b>a</b>"}')).toBe(
       clipboardDigest('{"html":"<b>a</b>","text":"a"}'),

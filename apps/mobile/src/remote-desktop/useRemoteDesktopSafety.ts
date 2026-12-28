@@ -360,6 +360,7 @@ export function useRemoteDesktopSafety(
           remote: "",
           localDigest: undefined,
           remoteDigest: undefined,
+            remoteEchoDigest: undefined,
           localWritten: undefined,
           remoteWritten: undefined,
           localDenied: undefined,

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   ClipboardSync,
+  clipboardWriteDigests,
   clipboardSyncErrorCode,
   clipboardSyncFailure,
   parseClipboardContent,
@@ -8,7 +9,6 @@ import {
   type ClipboardSyncFailure,
   type ClipboardSyncIntent,
   type LocalClipboardReadCache,
-  type RemoteClipboardContent,
   type RemoteDesktopCapabilities,
   type RemoteDesktopRequest,
 } from '@cindy/device-link';
@@ -23,7 +23,8 @@ export interface ViewerClipboard {
 
 const VIEWER_CLIPBOARD_UNAVAILABLE = 'DESKTOP_VIEWER_CLIPBOARD_UNAVAILABLE';
 
-function clipboardDigest(c: RemoteClipboardContent): string {
+function clipboardDigest(json: string): string {
+  const c = parseClipboardContent(json);
   return createHash('sha256')
     .update(JSON.stringify([c.text, c.html, c.rtf, c.url, c.png]))
     .digest('hex');
@@ -86,11 +87,8 @@ export class ViewerSafety {
     this.localReadCache = {};
   }
   recordMacPaste(json: string): void {
-    const content = parseClipboardContent(json);
-    const localDigest = clipboardDigest(content);
-    const remoteDigest = content.text ? clipboardDigest({ text: content.text }) : localDigest;
     const { local, remote } = this.baseline;
-    this.baseline = { local, remote, localDigest, remoteDigest };
+    this.baseline = { local, remote, ...clipboardWriteDigests(json, clipboardDigest, 'darwin') };
     this.shareClipboardWrite('manual');
   }
   private shareClipboardWrite(source: 'manual' | 'sync'): void {
@@ -232,6 +230,7 @@ export class ViewerSafety {
       if (previous) {
         baseline.localDigest = previous.localDigest;
         baseline.remoteDigest = previous.remoteDigest;
+        baseline.remoteEchoDigest = previous.remoteEchoDigest;
       }
     }
     const current = () => baseline === this.baseline && valid() && options.clipboardCurrent();
@@ -280,7 +279,7 @@ export class ViewerSafety {
               this.notices.delete('clipboardSync');
           }
         },
-        digest: (json) => clipboardDigest(parseClipboardContent(json)),
+        digest: clipboardDigest,
         remotePlatform: caps.platform,
       },
       baseline,
