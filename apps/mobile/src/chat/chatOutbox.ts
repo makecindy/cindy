@@ -314,7 +314,7 @@ export function createChatOutboxDelivery(deps: {
   const revoking = new Set<string>();
   const newlyShared = new WeakSet<DurableOutboxRecord>();
   const settlingReceipts = new Set<string>();
-  const roomRetry = new Map<string, { attempts: number; nextRetryAt: number }>();
+  const roomRetry = new Map<string, { attempts: number; nextRetryAt: number; uploadId?: string }>();
 
   const handleRoomError = async (
     row: DurableOutboxRecord,
@@ -359,7 +359,9 @@ export function createChatOutboxDelivery(deps: {
       const serverDeadline = chatRateLimitDeadline(error) ?? (status === 503 ? retryAt : undefined);
       retryWaitMs = Math.max(RETRY_BACKOFF_MS[Math.min(attempt - 1, RETRY_BACKOFF_MS.length - 1)]!,
         chatRetryWaitMs(serverDeadline, now), accountWaitMs());
-      roomRetry.set(room, { attempts: attempt, nextRetryAt: now + retryWaitMs });
+      roomRetry.set(room, { attempts: attempt, nextRetryAt: now + retryWaitMs,
+        ...(stage === 'uploads' && serverDeadline == null && status !== 429 ? { uploadId: row.item.clientId } : {}),
+      });
       deps.onRetryScheduled?.(retryWaitMs);
     }
     mobileDebugLog('warn', 'network', 'chat-outbox-send-failed', {
@@ -637,6 +639,17 @@ export function createChatOutboxDelivery(deps: {
         stage = 'prep';
         const prepStart = Date.now();
         let input = row.chat!.input;
+        if (!row.chat!.body) {
+          const slots = row.item.attachmentSlots;
+          const files = input.attachments ?? [];
+          if (slots.length !== files.length || slots.some((file, index) => !file?.id || file.id !== files[index]?.id)) {
+            if (!deps.canRun()) {
+              failures.add(room);
+              return;
+            }
+            throw new Error('ATTACHMENT_UNAVAILABLE');
+          }
+        }
         let fetchedMembers: ChatMember[] | undefined;
         const hasMentions = input.mentions.all || input.mentions.allBots || input.mentions.botIds.length > 0;
         if (!row.chat!.body && hasMentions) {
@@ -924,6 +937,9 @@ export function createChatOutboxDelivery(deps: {
   return {
     send,
     confirm,
+    releaseUploadRetry(roomId: string, clientId: string) {
+      return roomRetry.get(roomId)?.uploadId === clientId && roomRetry.delete(roomId);
+    },
     clearBackoff(roomId?: string) {
       if (roomId) roomRetry.delete(roomId);
       else roomRetry.clear();

@@ -611,6 +611,11 @@ export function PendingSendBubble({
             </View>
             </MessageBodyTapBoundary>
           ) : null}
+          {waiting && item.uploadKey && item.attachmentCount === 1 && item.uploadedCount === 0 ? (
+            <OutboxUploadStatus uploadKey={item.uploadKey} renderActive={label => (
+              <Text style={styles.attachmentLineText}>{label}</Text>
+            )} />
+          ) : null}
           {(item.fileCount > 0 && !item.fileNames?.length) || (uploadsPending && (item.thumbs.length === 0 || item.attachmentCount === 1)) ? (
             <View style={styles.attachmentLine}>
               <Paperclip color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
@@ -687,7 +692,7 @@ export function PendingSendBubble({
               <StatusAction busy={actions.busy} label={t('message.queue.reconnectComputer')}
                 onPress={actions.onReconnectComputer} testID={`pendingSend.reconnect.${item.clientId}`} />
             ) : null}
-            {outbox && item.canCancel !== false && (item.waitingFor !== 'previous' || selected) ? (
+            {outbox && item.canCancel !== false && (item.waitingFor !== 'previous' || item.attachmentCount > 0 || selected) ? (
               <>
                 <View style={styles.statusDivider} />
                 <StatusAction busy={actions.busy} label={t('message.queue.cancel')}

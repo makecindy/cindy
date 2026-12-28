@@ -7246,6 +7246,11 @@ it('distinguishes a local upload from a receipt outside the chat page', async ()
     upload.onProgress(21, 42);
   });
   expect(status()).toContain('21 B / 42 B');
+  h.chat.pendingBlocker = { clientId: 'previous' };
+  await render(data, 'ready', undefined, '');
+  expect.soft(status()).toContain('21 B / 42 B');
+  expect(status()).toContain('message.queue.waitingForPrevious');
+  h.chat.pendingBlocker = undefined;
   await act(async () => upload.finish());
   expect(status()).toContain('message.queue.cancelSend');
   h.chat.pending = [{ ...row, state: 'failed', error: 'ATTACHMENT_TOO_LARGE' }];
@@ -7258,6 +7263,40 @@ it('distinguishes a local upload from a receipt outside the chat page', async ()
   expect(status()).not.toContain('message.queue.cancelSend');
   await click('botGroup.pending.dismiss.video');
   expect(h.chat.pendingAction).toHaveBeenCalledExactlyOnceWith('video', 'dismiss-receipt');
+  const receipt = message('receipt', 1, { isSelf: true, content: 'caption' });
+  await render(group({ serverBacked: true, messages: [receipt] }), 'ready', undefined, '');
+  expect(byId('botGroup.pending.video')).toBeNull();
+  expect(byId('botGroup.row.receipt')).not.toBeNull();
+  h.chat.pending = [];
+  await render(group({ id: 'other', serverBacked: true, messages: [] }), 'ready', undefined, '', 'other');
+  await render(group({ serverBacked: true, messages: [receipt] }), 'ready', undefined, '');
+  expect(byId('botGroup.pending.video')).toBeNull();
+  expect(byId('botGroup.row.receipt')).not.toBeNull();
+});
+
+it.each(['ready', 'uploading'] as const)('protects the caption when cancelling a %s attachment and copying fails', async stage => {
+  const clipboard = vi.mocked((await import('expo-clipboard')).setStringAsync);
+  h.chat.server = true;
+  h.chat.pendingAction = vi.fn(async () => {});
+  const file = { id: 'uploaded', name: 'clip.mp4', mimeType: 'video/mp4', size: 42, category: 'file' };
+  h.chat.pending = [{ item: { clientId: 'clip', attachmentSlots: [stage === 'ready' ? file : null] },
+    uploads: stage === 'ready' ? [] : [{ ...file, slot: 0, kind: 'file' }], createdAt: 10, state: 'queued',
+    chat: { after: 1, input: { text: 'keep my caption', attachments: stage === 'ready' ? [file] : [],
+      mentions: { all: false, botIds: [] } } } }];
+  await render(group({ serverBacked: true, messages: [] }), 'ready', undefined, '');
+  const cancel = () => act(async () => byId('botGroup.pending.clip')!.querySelector('button')!.click());
+  await cancel();
+  expect(h.chat.pendingAction).not.toHaveBeenCalled();
+  const buttons = h.alert.mock.calls.at(-1)![2];
+  expect(buttons[2].text).toContain('message.queue.copyAndCancel');
+  clipboard.mockResolvedValueOnce(false);
+  await act(async () => buttons[2].onPress());
+  expect(clipboard).toHaveBeenCalledWith('keep my caption');
+  expect(h.chat.pendingAction).not.toHaveBeenCalled();
+  await cancel();
+  clipboard.mockResolvedValueOnce(true);
+  await act(async () => h.alert.mock.calls.at(-1)![2][2].onPress());
+  expect(h.chat.pendingAction).toHaveBeenCalledExactlyOnceWith('clip', 'cancel');
 });
 
 it('distinguishes a lost receipt from a refusal and locates the send that blocks later messages', async () => {

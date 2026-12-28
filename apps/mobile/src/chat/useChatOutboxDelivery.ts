@@ -161,6 +161,11 @@ export function useChatOutboxDelivery(accountId: string) {
         if (!foreground && delivery.controller.signal.aborted) delivery = start();
       }
       if (!current()) return;
+      let send = false, confirm = false;
+      for (const [item, row] of before) {
+        if (row.state === 'queued' && row.chat && !previous.has(item) && row.uploads.length
+          && delivery.runner.releaseUploadRetry(row.chat.roomId, row.item.clientId)) send = true;
+      }
       watchDelivery(previous.size > 0);
       if (hasPendingChatWork()) {
         if (foreground || hasActiveBackgroundLease()) ensureBackgroundLease(false);
@@ -180,7 +185,6 @@ export function useChatOutboxDelivery(accountId: string) {
         if (restoredTransferAdded) resume();
         if (!restoredTransferAdded && ![...previous.values()].some(row => hasOutboxBackgroundSend(row))) return;
       }
-      let send = false, confirm = false;
       for (const [item, row] of previous) {
         const old = before.get(item);
         if (row === old) continue;

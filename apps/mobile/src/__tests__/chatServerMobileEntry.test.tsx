@@ -42,7 +42,7 @@ vi.mock('expo-file-system/legacy', () => ({
   deleteAsync: vi.fn(async () => {}),
   makeDirectoryAsync: vi.fn(async () => {}),
   copyAsync: vi.fn(async () => {}),
-  getInfoAsync: async (uri: string) => ({ exists: true, isDirectory: false, size: uri.includes('/large/') ? 225 * 1024 ** 2 : 42 }),
+  getInfoAsync: async (uri: string) => ({ exists: true, isDirectory: false, size: uri.includes('/large/') ? 225 * 1024 ** 2 : uri.includes('/clip/') ? 90 * 1024 ** 2 : 42 }),
 }));
 vi.mock('@/session/mobileAttachmentUpload', () => ({ putMobileAttachmentUploadFromFile: (...args: unknown[]) => h.put(...args) }));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, AppRegistry: {}, AppState: { get currentState() { return h.appState; }, addEventListener: (_: string, fn: (state: string) => void) => { h.foreground.add(fn); return { remove: () => h.foreground.delete(fn) }; } } }));
@@ -1381,6 +1381,80 @@ it('rejects a 225 MiB video before handing its caption to the chat outbox', asyn
   expect(committed).not.toHaveBeenCalled();
   expect(mobileDurableOutbox.getSnapshot()).toHaveLength(0);
   expect(h.put).not.toHaveBeenCalled();
+});
+
+it.each(['cancel', 'send-after-cancel', 'retry', 'limited'] as const)('handles a queued video after a transient PUT failure (%s)', async action => {
+  vi.useFakeTimers();
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const posts: Array<{ operationId: string; content: unknown[] }> = [];
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/media')) return { id, uploadUrl: 'https://upload.example.invalid/test' };
+    if (path.endsWith('/complete')) return {};
+    if (path.endsWith('/messages') && options.method === 'POST') {
+      posts.push(options.body);
+      return { id: options.body.operationId === 'clip' ? id : self };
+    }
+    const result = await original(path, options);
+    if (action === 'retry' && path.endsWith('/snapshot')) return { ...result, room: { ...room, kind: 'direct' } };
+    return result;
+  });
+  const total = 90 * 1024 ** 2;
+  let late!: (loaded: number, total: number) => void;
+  h.put.mockImplementationOnce(async (...args) => {
+    late = (args[4] as { onProgress: typeof late }).onProgress;
+    late(total / 2, total);
+    if (action === 'limited') throw Object.assign(new Error('BUSY'), { status: 503, retryAt: Date.now() + 4000 });
+    throw new Error('CONNECTION_LOST');
+  });
+  const account = getMobileAuthOwner().accountKey;
+  function Mounted() {
+    useChatOutboxDelivery(account);
+    chat = useBotGroupChat(host, id);
+    return null;
+  }
+  await render(Mounted);
+  const mentions = { all: false, botIds: [] };
+  await act(async () => {
+    await chat.act('send', { clientId: 'clip', text: 'keep caption', mentions,
+      pendingUploads: [{ localId: 'file', source: { kind: 'file', name: 'clip.mp4', mimeType: 'video/mp4',
+        size: total, uri: 'file:///clip.mp4' } }] });
+    if (action !== 'send-after-cancel') await chat.act('send', { clientId: 'next', text: 'follow up', mentions });
+  });
+  const head = mobileDurableOutbox.getSnapshot().find(row => row.item.clientId === 'clip')!;
+  expect(head.chat?.input.text).toBe('keep caption');
+  const key = outboxUploadAdoptionKey(head, 0);
+  expect(posts).toHaveLength(0);
+  expect(h.put).toHaveBeenCalledOnce();
+  if (action === 'retry') {
+    expect(head.chat?.input.conversationKind).toBe('direct');
+    let observed;
+    h.put.mockImplementationOnce(async (...args) => {
+      const { onProgress } = args[4] as { onProgress: typeof late };
+      onProgress(total / 4, total);
+      late(total, total);
+      observed = readOutboxUpload(key)?.bytes;
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(observed).toEqual({ loaded: total / 4, total });
+    expect(posts[0]?.content).toEqual([{ type: 'text', text: 'keep caption' }, { type: 'media', mediaId: id, caption: 'clip.mp4' }]);
+  } else {
+    await act(async () => chat.pendingAction!('clip', 'cancel'));
+    late(total, total);
+    if (action === 'send-after-cancel') {
+      await act(async () => { await chat.act('send', { clientId: 'next', text: 'follow up', mentions }); });
+    }
+    if (action === 'limited') {
+      await act(async () => { await vi.advanceTimersByTimeAsync(3999); });
+      expect(posts).toHaveLength(0);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    }
+  }
+  const expected = action === 'retry' ? ['clip', 'next'] : ['next'];
+  expect(posts.map(row => row.operationId)).toEqual(expected);
+  expect(readOutboxUpload(key)).toBeUndefined();
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(posts.map(row => row.operationId)).toEqual(expected);
+  expect(h.put).toHaveBeenCalledTimes(action === 'retry' ? 2 : 1);
 });
 
 it('aborts a slow chat outbox PUT and releases the next text even before the PUT settles', async () => {

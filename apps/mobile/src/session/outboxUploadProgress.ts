@@ -58,7 +58,7 @@ export function beginOutboxUpload(key: string, signal?: AbortSignal) {
       bytes = { loaded, total };
       lastAdvance = Date.now();
       const delay = lastPublished + REFRESH_MS - lastAdvance;
-      if (!entry.snapshot.bytes || entry.snapshot.stalled || delay <= 0) publish();
+      if (!entry.snapshot.bytes || entry.snapshot.stalled || loaded === total || delay <= 0) publish();
       else if (!refreshPending) {
         refreshPending = true;
         clearTimeout(timer);

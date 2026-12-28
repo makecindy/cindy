@@ -370,13 +370,26 @@ it('shows real bytes through stalls, cancellation, late callbacks and a new vide
   expect(host.textContent).toContain('2.0 MB / 225.0 MB');
   act(() => {
     retry.onProgress(total, total);
-    vi.advanceTimersByTime(250);
   });
   expect(host.textContent).toContain('composer.attachments.processing');
   expect(host.textContent).not.toContain('message.queue.sent');
   act(() => retry.finish());
   show({ ...video, attachmentCount: 2, uploadedCount: 1 });
   expect(host.textContent).toContain('message.queue.uploadingAttachments');
+});
+
+it.each(['previous', 'computer'] as const)('keeps active upload bytes and cancellation visible while waiting for %s', waitingFor => {
+  const uploadKey = 'adopted-video';
+  const run = beginOutboxUpload(uploadKey);
+  const pending = { actions: null, phase: 'waiting' as const, waitingFor, queueIndex: null,
+    fileCount: 1, fileNames: ['clip.mp4'], attachmentCount: 1, uploadedCount: 0, uploadKey };
+  show(pending);
+  expect(host.textContent).not.toContain('message.queue.awaitingUpload');
+  act(() => run.onProgress(90 * 1024 ** 2, 225 * 1024 ** 2));
+  expect.soft(host.textContent).toContain('90.0 MB / 225.0 MB');
+  expect.soft(host.querySelector('[data-testid="pendingSend.outboxRemove.a"]')).not.toBeNull();
+  act(() => run.finish());
+  expect(host.textContent).not.toContain('90.0 MB');
 });
 
 it('offers cancellation for an uploading video without selecting the bubble first', () => {
@@ -574,7 +587,9 @@ it.each([
       expect(active()).toBe(true);
       act(() => messageRow.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRemove.a"]')!.click());
       const [title, , buttons] = outbox.alert.mock.calls[0]!;
-      expect(title).toBe(creating ? '删除任务？' : '删除这条消息？');
+      expect(title).toBe(creating ? '删除任务？' : uploading ? '取消发送' : '删除这条消息？');
+      if (uploading && !creating) expect(buttons.map((button: { text: string }) => button.text))
+        .toEqual([i18n.t('shared.back'), '取消发送', '复制文字并取消']);
       const other = ledger.getSnapshot()[1];
       onPersist = record => {
         const expectedState = refusal ? 'failed' : starting ? 'sending' : 'host-owned';

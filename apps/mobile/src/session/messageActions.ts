@@ -84,8 +84,7 @@ export async function writeClipboardText(text: string): Promise<void> {
   try {
     const clipboard = await import('expo-clipboard');
     if (typeof clipboard.setStringAsync === 'function') {
-      await clipboard.setStringAsync(text);
-      return;
+      if (await clipboard.setStringAsync(text) !== false) return;
     }
   } catch (err) {
     nativeError = err;

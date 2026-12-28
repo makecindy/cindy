@@ -76,7 +76,8 @@ export function usePendingOutboxActions({
       const confirmRemove = () => {
         if (!isCurrentScreen()) return;
         const latest = findDurableOutboxRecord(clientId);
-        if (!latest || latest.historyConfirmation === 'requested' || isDurableCreationDraft(latest)) return;
+        if (!latest || latest.localSeq !== candidate.localSeq || latest.createdAt !== candidate.createdAt
+          || latest.historyConfirmation === 'requested' || isDurableCreationDraft(latest)) return;
         const latestUncreated = hasUncreatedHostSession(latest);
         const latestUnconfirmed = latest.historyConfirmation === 'unconfirmed';
         if (latestUncreated !== uncreatedSession || latestUnconfirmed !== unconfirmed) {
@@ -195,7 +196,7 @@ export function usePendingOutboxActions({
         confirmRemove();
         return;
       }
-      if (!uncreatedSession && !unconfirmed && isDurableOutboxUnsent(candidate) && candidate.uploads.length) {
+      if (!uncreatedSession && !unconfirmed && isDurableOutboxUnsent(candidate) && candidate.item.attachmentSlots.length) {
         const caption = candidate.item.quotesEncoded ? stripChatQuoteMarkerLines(candidate.item.text) : candidate.item.text;
         if (caption.trim()) {
           confirmCancelUpload(t, caption, isCurrentScreen, confirmRemove);

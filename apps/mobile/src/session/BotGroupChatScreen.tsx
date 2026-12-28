@@ -1399,7 +1399,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     };
     const row = action === 'cancel' ? chat.pending.find(entry => entry.item.clientId === id) : undefined;
     const caption = row?.chat?.input.text;
-    if (row?.uploads?.length && caption?.trim()) {
+    if ((row?.uploads?.length || row?.chat?.input.attachments?.length) && caption?.trim()) {
       confirmCancelUpload(t, caption, () => hideScope.current === currentHideScope && focusedRef.current, perform);
     } else perform();
   }, [chat.pendingAction, chat.pending, currentHideScope, report, t]);
@@ -3183,6 +3183,10 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
               onPress: () => onPendingAction?.(queued.item.clientId, 'dismiss-receipt'),
             }} />}
           </> : <>
+            {blocker && missingUploads > 0 && queued.item.attachmentSlots.length === 1 && (
+              <OutboxUploadStatus uploadKey={outboxUploadAdoptionKey(queued, queued.uploads[0]!.slot)}
+                renderActive={label => <Text style={styles.pendingText}>{label}</Text>} />
+            )}
             {blocker ? <>
               {!sameThread && <Text style={styles.pendingText}>{t('message.queue.waitingForPrevious')}</Text>}
               <MainWindowActionButton density="compact" action={{

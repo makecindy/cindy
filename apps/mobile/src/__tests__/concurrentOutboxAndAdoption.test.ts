@@ -419,6 +419,61 @@ describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
     expect(discard).toHaveBeenCalledWith(late);
   });
 
+  it.each(['group', 'direct'] as const)('never posts a %s video caption alone across a paused upload and restart', async kind => {
+    setMobileAuthOwner('alice', 'cn');
+    const storage = memoryStorage();
+    const store = createDurableOutbox(storage);
+    await store.activate('alice:cn');
+    const file = { ...makeUpload(0, 'clip.mp4'), kind: 'file' as const, fileName: 'slot-0.mp4',
+      mimeType: 'video/mp4', size: 90 * 1024 ** 2 };
+    const input = { clientId: 'video', text: 'caption', mentions: { all: false, botIds: [] },
+      ...(kind === 'direct' ? { conversationKind: 'direct' as const } : {}) };
+    const item = buildOutboxItem({ ...input, sessionId: 'room', permissionModeAtSend: 'default',
+      readyAttachments: [], claimedUploads: [{ localId: 'movie', kind: 'file', name: file.name, failed: false }] });
+    await enqueueChatMessage(store, 'alice:cn', 'room', input, 0, undefined, undefined, { uploads: [file], item });
+    const posts: Array<{ text: string; attachments?: RemoteSerializedAttachment[] }> = [];
+    const delivery = (source: typeof store, foreground: boolean) => createChatOutboxDelivery({
+      store: source, current: () => true, canRun: row => foreground || !!row, accessLost: async () => {},
+      client: {
+        syncListState: async () => {}, personalList: { hidden: () => false },
+        send: async (_room: string, body: typeof input) => { posts.push(body); return { id: 'receipt' }; },
+      } as never,
+      upload: async () => {
+        if (!foreground) throw new Error('CONNECTION_LOST');
+        return { ...makeAttachment('media', file.name), ...file, category: 'file', ext: '.mp4' };
+      },
+    });
+    await delivery(store, false).send(true);
+    expect(posts).toEqual([]);
+    const restored = createDurableOutbox(storage);
+    await restored.activate('alice:cn');
+    expect(restored.getSnapshot()[0]).toMatchObject({ state: 'queued', enqueueStarted: false, item: { text: 'caption' } });
+    const resumed = delivery(restored, true);
+    await resumed.send(true);
+    await resumed.send(true);
+    expect(posts).toMatchObject([{ text: 'caption', attachments: [{ id: 'media', name: 'clip.mp4' }] }]);
+  });
+
+  it('keeps a mismatched uploaded file out of a new post', async () => {
+    setMobileAuthOwner('alice', 'cn');
+    const store = createDurableOutbox(memoryStorage());
+    await store.activate('alice:cn');
+    const row = await enqueueChatMessage(store, 'alice:cn', 'room', {
+      clientId: 'video', text: 'caption', mentions: { all: false, botIds: [] },
+      attachments: [makeAttachment('original', 'file.jpg')],
+    }, 0);
+    await store.update(row, { chat: { ...row.chat!, input: {
+      ...row.chat!.input, attachments: [makeAttachment('different', 'file.jpg')],
+    } } });
+    const send = vi.fn(async () => ({ id: 'receipt' }));
+    await createChatOutboxDelivery({
+      store, current: () => true, canRun: () => true, accessLost: async () => {},
+      client: { syncListState: async () => {}, personalList: { hidden: () => false }, send } as never,
+    }).send(true);
+    expect(send).not.toHaveBeenCalled();
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false, item: { text: 'caption' } });
+  });
+
   it('uploads chat outbox attachments concurrently (3-way), shows previews in pendingChatMessage, and sends with full attachments', async () => {
     setMobileAuthOwner('alice', 'cn');
     const store = createDurableOutbox(memoryStorage());
