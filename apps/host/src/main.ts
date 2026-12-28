@@ -6245,7 +6245,10 @@ function initHostUsageRuntime(ownerScope: string): void {
       codexRateLimits: {
         readRateLimits: (providerId) => {
           if (!agentGraph) throw new Error('Agent runtime is unavailable');
-          return agentGraph.maker.readAgentAccountRateLimits('codex', providerId);
+          const read = () => agentGraph!.maker.readAgentAccountRateLimits('codex', providerId);
+          return providerId && providerId !== 'openai'
+            ? read()
+            : agentGraph.verifyCodexRecoveryWithAccountRpc(read);
         },
         consumeResetCredit: (params, providerId) => {
           if (!agentGraph) throw new Error('Agent runtime is unavailable');
