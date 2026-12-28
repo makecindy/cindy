@@ -22,7 +22,7 @@ import { applyRouteWeightStep, fiveHourTightFor, pickRouteMember, routeMembersFu
 import { createGuestSupportReader } from './sharedStatus.js';
 import { providerGroupMemberUsageState, providerGroupRebalanceTarget, providerGroupUsageMatches, PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS,
   sharedClaudeQuotaConfirmsReplacement, type ProviderGroupUsageInvalidation } from './usage.js';
-import { coolingScope, currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, type ProviderGroupPersistedCooling } from './cooling.js';
+import { coolingScope, currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, type ProviderGroupCoolingRecovery, type ProviderGroupPersistedCooling } from './cooling.js';
 export { PROVIDER_GROUP_FAILURE_COOLDOWN_MS, type ProviderGroupPersistedCooling } from './cooling.js';
 
 export function providerGroupImageModelId(
@@ -59,7 +59,7 @@ export interface ProviderGroupRouterDeps {
   externalResident?(providerId: string, memberKey: string): number;
   coolingStore?: {
     read(): ProviderGroupPersistedCooling;
-    write(value: ProviderGroupPersistedCooling): void;
+    write(value: ProviderGroupPersistedCooling, recovered?: ProviderGroupCoolingRecovery): void;
   };
   now(): number;
 }
@@ -134,7 +134,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
   } catch {
   }
 
-  function persistCooling(): void {
+  function persistCooling(recovered?: ProviderGroupCoolingRecovery): void {
     if (!deps.coolingStore) return;
     const now = deps.now();
     const value: ProviderGroupPersistedCooling = {};
@@ -145,7 +145,8 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
       (value[key.slice(0, split)] ??= {})[key.slice(split + 1)] = scopes;
     }
     try {
-      deps.coolingStore.write(value);
+      if (recovered) deps.coolingStore.write(value, recovered);
+      else deps.coolingStore.write(value);
     } catch {
     }
   }
@@ -173,7 +174,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
         delete next[scope];
         coolingReportedAt.set(next, coolingReportedAt.get(remembered) ?? deps.now());
         cooling.set(key, next);
-        persistCooling();
+        persistCooling({ providerId, memberKey: member.key, scope, until: remembered[scope] });
       }
     };
     if (member.kind === 'share') {

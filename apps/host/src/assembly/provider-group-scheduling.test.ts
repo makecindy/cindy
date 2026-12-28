@@ -78,4 +78,10 @@ test('cooling is merged into the owner cooling file under the owner check, and a
   assert.deepEqual(readProviderGroupCooling().anthropic, { local: { '': until } });
   await assert.rejects(s.scheduling.writeCooling({ anthropic: { backup: { '': until } } }, refused), /Profile held/);
   assert.deepEqual(readProviderGroupCooling().anthropic, { local: { '': until } });
+  await s.scheduling.writeCooling({ anthropic: { local: { 'claude:opus': until } } }, () => {});
+  const recovered = { providerId: 'anthropic', memberKey: 'local', scope: 'claude:opus', until };
+  await assert.rejects(s.scheduling.writeCooling({}, refused, recovered), /Profile held/);
+  assert.deepEqual(readProviderGroupCooling().anthropic, { local: { '': until, 'claude:opus': until } });
+  await s.scheduling.writeCooling({}, () => {}, recovered);
+  assert.deepEqual(readProviderGroupCooling().anthropic, { local: { '': until } });
 });
