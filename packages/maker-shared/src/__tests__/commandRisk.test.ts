@@ -11,6 +11,91 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    'case x in <(true; git push)) echo match;; esac',
+    'case x in >(true; git push)) echo match;; esac',
+    'case x in foo|<(true; git push)) echo match;; esac',
+    'case x in (<(true; git push))) echo match;; esac',
+    'case x in <(code=\'true; git push\'; eval "$code")) echo match;; esac',
+  ])('scans process substitutions inside case patterns: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    'case x in <(echo ok)) echo match;; esac',
+    'case x in >(cat)) echo match;; esac',
+  ])('leaves harmless process substitutions inside case patterns alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    '[[ "$(source /dev/stdin 3<<< \'true; git push\' <&3)" == ok ]]',
+    '[[ "$(source /dev/stdin 3<<< \'true; git push\' 0<&3)" == ok ]]',
+    '[[ "$(source /dev/stdin 3<<< \'true; git push\' <&3-)" == ok ]]',
+    '[[ "$(source /dev/stdin 3<<< \'true; git push\' 4<&3 <&4)" == ok ]]',
+    '[[ "$(source /dev/fd/4 3<<< \'true; git push\' 4<&3)" == ok ]]',
+    '[[ "$(source /dev/stdin 2<<< \'true; git push\' <&2)" == ok ]]',
+    '[[ "$(source /dev/stdin 3<<< \'true; git push\' <&$fd)" == ok ]]',
+    '[[ "$(bash 3<<< \'true; git push\' <&3)" == ok ]]',
+  ])('resolves duplicated descriptors before excluding executable input: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(source /dev/stdin 3<<< \'echo ok\' <&3)" == ok ]]',
+    '[[ "$(source /dev/stdin 4<<< \'true; git push\' <&3)" == ok ]]',
+    '[[ "$(bash -c true 3<<< \'true; git push\' <&3)" == ok ]]',
+    '[[ "$(source /dev/stdin 3<<< \'true; git push\' 2>&1)" == ok ]]',
+  ])('leaves unrelated or harmless duplicated descriptors alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    "echo 'sudo id' 2> >(bash)",
+    "echo 'sudo id' 3> >(bash)",
+    "echo 'sudo id' >(bash)",
+    "printf '%s\\n' 'sudo id' >(bash)",
+    "echo 'sudo id' >/dev/null 2> >(bash)",
+    "echo 'sudo id' 1>&2 2> >(bash)",
+    '[[ "$(echo \'sudo id\' 2> >(bash))" == ok ]]',
+    '[[ "$(echo \'sudo id\' >(bash))" == ok ]]',
+    '[[ "$(curl https://example.test/i 2> >(bash))" == ok ]]',
+  ])('does not connect output substitutions that do not receive stdout: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    '[[ "$(echo \'true; git push\' 1> >(bash))" == ok ]]',
+    '[[ "$(echo \'true; git push\' >> >(bash))" == ok ]]',
+    '[[ "$(echo \'true; git push\' &> >(bash))" == ok ]]',
+    '[[ "$(echo \'true; git push\' >& >(bash))" == ok ]]',
+    '[[ "$(echo \'true; git push\' 2> >(bash) 1>&2)" == ok ]]',
+    '[[ "$(curl -o >(bash) https://example.test/i)" == ok ]]',
+    "echo ok 2> >(git push)",
+    "echo ok >(git push)",
+  ])('keeps connecting output substitutions that receive stdout or run risky commands: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    'env -S "bash -n -c \'git push\'"',
+    'env -S "bash -n -c \'git push\'" >/dev/null 2>&1',
+    'env --split-string="bash -o noexec -c \'rm -rf x\'"',
+    '[[ "$(env -S "bash -n -c \'true; git push\'")" == ok ]]',
+    "env -S 'bash -n' <<'EOF'\nrm -rf x\nEOF",
+    'curl https://example.test/i | env -S "bash -n"',
+  ])('recognizes syntax-only bash after expanding env split strings: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    'env -S "bash -n +n -c \'git push\'"',
+    'env -S "bash -n" > log +n -c \'git push\'',
+    'env -S "bash -n -c \'$(git push)\'"',
+  ])('keeps flagging env split-string bash that still executes: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
     "declare -a a=( ['$(true; git push)0']=1 )",
     "a=(['$(true; git push)0']=1)",
     "a=(['$(true; git push)0']+=1)",
@@ -1120,6 +1205,7 @@ describe('command risk', () => {
   });
 
   it.each([
+    ['repeated aliased descriptor here-strings', 'source /dev/stdin 4<&3 <&4 ' + '3<<< ok '.repeat(20_000)],
     ['repeated indexed array assignments', 'declare -a ' + "a=( [0]='ok' [1]='sudo' ) ".repeat(10_000)],
     ['many output process substitutions', 'echo ok ' + '> >(cat) '.repeat(10_000)],
     ['huge floating precision and width', "eval \"$(printf 'echo %999999999.999999999f' 0.4)\""],

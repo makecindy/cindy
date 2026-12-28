@@ -14,8 +14,11 @@ interface ShellCommand {
   mayStoreOutput: boolean;
   stdinRedirected?: boolean;
   dupsStdin?: boolean;
+  fdAliases?: Map<number, Set<number | null>>;
   pipesTo?: ShellCommand;
   outputProcs?: ShellCommand[];
+  stderrProcs?: ShellCommand[];
+  outputProcArgs?: ShellCommand[];
   feeds?: ShellCommand;
 }
 
@@ -31,6 +34,7 @@ interface ShellFrame {
   hereStringFd?: number | null;
   stdinTarget?: 'file' | 'dup';
   stdinDupFd?: number | null;
+  outputRedirectFd?: number | null;
   atCommandStart: boolean;
   canAssign: boolean;
   inDeclaration: boolean;
@@ -149,6 +153,17 @@ function matchAt(pattern: RegExp, text: string, index: number): RegExpExecArray 
 
 function shellCommand(words: string[], piped = false, feeds?: ShellCommand): ShellCommand {
   return { words, piped, feeds, firstRedirect: Infinity, mayStoreOutput: false };
+}
+
+function addFdAlias(command: ShellCommand, targetFd: number | null, sourceFd: number | null): void {
+  if (targetFd === null) return;
+  const aliases = command.fdAliases ??= new Map();
+  let set = aliases.get(targetFd);
+  if (!set) {
+    set = new Set();
+    aliases.set(targetFd, set);
+  }
+  set.add(sourceFd);
 }
 
 function printedOptions([name, ...args]: readonly string[]): string {
@@ -299,7 +314,10 @@ function parseShellScript(text: string, literal = false): ShellScript {
         if (matchesFdPath(frame.word, 0)) frame.command.dupsStdin = true;
         else frame.command.stdinRedirected = true;
       } else if (frame.stdinTarget === 'dup') {
-        if (frame.word === '0' || frame.word === '0-' || EXPANSION.test(frame.word)) frame.command.dupsStdin = true;
+        const dupDigits = /^(\d+)-?$/.exec(frame.word);
+        const srcFd = dupDigits ? Number.parseInt(dupDigits[1]!, 10) : (EXPANSION.test(frame.word) ? null : undefined);
+        if (srcFd !== undefined) addFdAlias(frame.command, frame.stdinDupFd ?? 0, srcFd);
+        if (srcFd === 0 || EXPANSION.test(frame.word)) frame.command.dupsStdin = true;
         else if (frame.stdinDupFd === 0) frame.command.stdinRedirected = true;
       }
     } else {
@@ -319,6 +337,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
     frame.hereStringFd = undefined;
     frame.stdinTarget = undefined;
     frame.stdinDupFd = undefined;
+    frame.outputRedirectFd = undefined;
     frame.word = null;
   };
   const currentGroupOut = () => frame.braceOutputs[frame.braceOutputs.length - 1] ?? frame.groupOut;
@@ -329,6 +348,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
     frame.hereStringFd = undefined;
     frame.stdinTarget = undefined;
     frame.stdinDupFd = undefined;
+    frame.outputRedirectFd = undefined;
     const { command } = frame;
     if (!command.words.length) {
       command.piped ||= pipesOutput;
@@ -456,6 +476,12 @@ function parseShellScript(text: string, literal = false): ShellScript {
       frame.caseDepth -= 1;
       frame.patternStart = undefined;
       index += 4;
+      return;
+    }
+    if ((char === '<' || char === '>') && text[index + 1] === '(') {
+      frame.word = '$';
+      index += 2;
+      enter(')', false, frame.command, undefined, undefined, index);
       return;
     }
     if (char === '(' && frame.word !== null) frame.patternDepth += 1;
@@ -628,19 +654,31 @@ function parseShellScript(text: string, literal = false): ShellScript {
   };
   const readRedirection = () => {
     let fd: number | null = 0;
+    let explicitFd = false;
     if (frame.word !== null && /^\d+$/.test(frame.word)) {
       fd = Number.parseInt(frame.word, 10);
+      explicitFd = true;
       frame.word = null;
     } else if (frame.word !== null && /^\{[A-Za-z_]\w*\}$/.test(frame.word)) {
       fd = null;
+      explicitFd = true;
       frame.word = null;
     }
     endWord();
     const { command } = frame;
     const discarded = matchAt(DISCARDED_OUTPUT, text, index);
     if (discarded) {
-      if (fd === 0 && discarded[0].startsWith('<')) command.stdinRedirected = true;
-      index += discarded[0].length;
+      const token = discarded[0];
+      const isInput = token.startsWith('<');
+      const effFd = explicitFd ? fd : (isInput ? 0 : 1);
+      if (isInput) {
+        if (effFd === 0) command.stdinRedirected = true;
+        const dupMatch = /^<&([12])$/.exec(token);
+        if (dupMatch) addFdAlias(command, effFd, Number(dupMatch[1]));
+      } else if (effFd === 1 && token === '>&2' && command.stderrProcs?.length) {
+        pushCommands(command.outputProcs ??= [], command.stderrProcs);
+      }
+      index += token.length;
       return;
     }
     const heredoc = heredocsClose ? parseHeredocStart(text, index) : null;
@@ -652,16 +690,20 @@ function parseShellScript(text: string, literal = false): ShellScript {
     }
     const redirection = matchAt(REDIRECTION, text, index)!;
     const op = redirection[0];
+    const isOutput = op.includes('>') && op !== '<>';
+    const effFd = explicitFd ? fd : (isOutput ? 1 : 0);
     frame.redirectTarget = true;
     frame.hereStringTarget = op === '<<<';
-    frame.hereStringFd = frame.hereStringTarget ? fd : undefined;
+    frame.hereStringFd = frame.hereStringTarget ? effFd : undefined;
     if (frame.hereStringTarget) {
-      if (fd === 0) command.stdinRedirected = true;
+      if (effFd === 0) command.stdinRedirected = true;
     } else if (op === '<' || op === '<>') {
-      if (fd === 0) frame.stdinTarget = 'file';
+      if (effFd === 0) frame.stdinTarget = 'file';
     } else if (op === '<&') {
       frame.stdinTarget = 'dup';
-      frame.stdinDupFd = fd;
+      frame.stdinDupFd = effFd;
+    } else if (isOutput) {
+      frame.outputRedirectFd = effFd;
     }
     if (!frame.hereStringTarget) command.firstRedirect = Math.min(command.firstRedirect, command.words.length);
     command.mayStoreOutput ||= op.includes('>');
@@ -806,7 +848,12 @@ function parseShellScript(text: string, literal = false): ShellScript {
         index += 2;
         if (char === '>') {
           const consumer = shellCommand([], true, frame.command.feeds);
-          (frame.command.outputProcs ??= []).push(consumer);
+          if (frame.redirectTarget) {
+            if (frame.outputRedirectFd === 1) (frame.command.outputProcs ??= []).push(consumer);
+            else if (frame.outputRedirectFd === 2) (frame.command.stderrProcs ??= []).push(consumer);
+          } else {
+            (frame.command.outputProcArgs ??= []).push(consumer);
+          }
           enter(')', true, frame.command.feeds, undefined, consumer, index, []);
         } else {
           enter(')', false, frame.command, undefined, undefined, index);
@@ -819,7 +866,13 @@ function parseShellScript(text: string, literal = false): ShellScript {
       index += text.startsWith(';;&', index) ? 3 : 2;
       startPattern();
     } else if (char === '&' || char === '|' || char === ';') {
-      if (char === '&' && text[index + 1] === '>') markRedirected();
+      if (char === '&' && text[index + 1] === '>') {
+        markRedirected();
+        frame.redirectTarget = true;
+        frame.outputRedirectFd = 1;
+        index += text[index + 2] === '>' ? 3 : 2;
+        continue;
+      }
       const separator = matchAt(COMMAND_SEPARATOR, text, index)![0];
       endCommand(separator === '|' || separator === '|&');
       index += separator.length;
@@ -977,9 +1030,13 @@ function splitEnvString(input: string): string[] {
   return words;
 }
 
-function stripPrefixes(words: readonly string[]): { words: string[]; viaXargs: boolean; start: number; tooDeep: boolean } {
+function stripPrefixes(
+  words: readonly string[],
+  firstRedirect = Infinity,
+): { words: string[]; viaXargs: boolean; start: number; redirectAt: number; tooDeep: boolean } {
   let current = words;
   let index = 0;
+  let redirect = firstRedirect;
   let viaXargs = false;
   let envSplits = 0;
   while (index < current.length) {
@@ -1023,8 +1080,11 @@ function stripPrefixes(words: readonly string[]): { words: string[]; viaXargs: b
       }
       if (splitRaw !== undefined) {
         envSplits += 1;
-        if (envSplits > MAX_LAUNCHER_DEPTH) return { words: [], viaXargs, start: -1, tooDeep: true };
-        current = ['env'].concat(splitEnvString(splitRaw), current.slice(optIndex));
+        if (envSplits > MAX_LAUNCHER_DEPTH) return { words: [], viaXargs, start: -1, redirectAt: 0, tooDeep: true };
+        const splitArgs = splitEnvString(splitRaw);
+        if (redirect < optIndex) redirect = 0;
+        else if (redirect < Infinity) redirect = redirect - optIndex + 1 + splitArgs.length;
+        current = ['env'].concat(splitArgs, current.slice(optIndex));
         index = 0;
         continue;
       }
@@ -1033,11 +1093,12 @@ function stripPrefixes(words: readonly string[]): { words: string[]; viaXargs: b
     }
     index = skipOptions(current, optionsStart, prefix.optionWithValue);
     if (prefix.lookupOption && current.slice(optionsStart, index).some((option) => prefix.lookupOption!.test(option))) {
-      return { words: [], viaXargs, start: -1, tooDeep: false };
+      return { words: [], viaXargs, start: -1, redirectAt: Infinity, tooDeep: false };
     }
     index += prefix.operands ?? 0;
   }
-  return { words: current.slice(index), viaXargs, start: envSplits ? -1 : index, tooDeep: false };
+  const redirectAt = redirect < Infinity ? Math.max(0, redirect - index) : Infinity;
+  return { words: current.slice(index), viaXargs, start: envSplits ? -1 : index, redirectAt, tooDeep: false };
 }
 
 function withoutPrefixes(words: readonly string[]): string[] {
@@ -1103,15 +1164,15 @@ function commandsRunByFind(args: readonly string[], redirected: boolean): ShellC
 }
 
 function onlyChecksSyntax({ words, firstRedirect }: ShellCommand): boolean {
-  const { start, viaXargs } = stripPrefixes(words);
-  if (start < 0 || viaXargs) return false;
-  const head = words[start];
-  if (head === undefined || EXPANSION.test(head) || !/^bash(?:-[\w.]+)?$/.test(commandName(head))) return false;
+  const { words: stripped, viaXargs, redirectAt, tooDeep } = stripPrefixes(words, firstRedirect);
+  if (tooDeep || viaXargs || !stripped.length) return false;
+  const head = stripped[0]!;
+  if (EXPANSION.test(head) || !/^bash(?:-[\w.]+)?$/.test(commandName(head))) return false;
   let checksOnly = false;
-  let index = start + 1;
-  for (; index < words.length; index += 1) {
-    const option = words[index]!;
-    if (index >= firstRedirect || /^[$`{*?[]/.test(option)) return false;
+  let index = 1;
+  for (; index < stripped.length; index += 1) {
+    const option = stripped[index]!;
+    if (index >= redirectAt || /^[$`{*?[]/.test(option)) return false;
     if (option === '-' || option === '--' || !/^[-+]/.test(option)) break;
     if (BASH_LONG_OPTION.test(option)) continue;
     if (!BASH_SHORT_OPTIONS.test(option)) return false;
@@ -1120,12 +1181,12 @@ function onlyChecksSyntax({ words, firstRedirect }: ShellCommand): boolean {
       if (letter === 'n') checksOnly = enables;
       if (letter !== 'o' && letter !== 'O') continue;
       index += 1;
-      const value = words[index];
-      if (value === undefined || index >= firstRedirect || !/^[a-z_-]+$/.test(value)) return false;
+      const value = stripped[index];
+      if (value === undefined || index >= redirectAt || !/^[a-z_-]+$/.test(value)) return false;
       if (letter === 'o' && value === 'noexec') checksOnly = enables;
     }
   }
-  return checksOnly && (index < words.length || firstRedirect > words.length);
+  return checksOnly && (index < stripped.length || redirectAt > stripped.length);
 }
 
 function posixScriptIndex(args: readonly string[]): number {
@@ -1314,6 +1375,18 @@ function overridesStdin(command: ShellCommand): boolean {
   return Boolean(command.stdinRedirected && !command.dupsStdin);
 }
 
+function forwardedOutputProcs(command: ShellCommand): readonly ShellCommand[] {
+  const procs = command.outputProcs;
+  const argProcs = command.outputProcArgs;
+  if (!argProcs?.length) return procs ?? [];
+  const [head, ...args] = withoutPrefixes(command.words);
+  const name = head ? commandName(head) : '';
+  const forwardsArgs = name === 'tee'
+    || ((name === 'curl' || name === 'wget') && !isFetchInfoProbe(name, args) && savesFetchOutput(name, args, false));
+  if (!forwardsArgs) return procs ?? [];
+  return procs?.length ? procs.concat(argProcs) : argProcs;
+}
+
 function hasHighRiskCommand(commands: readonly ShellCommand[], context: ScanContext): boolean {
   if (context.depth > MAX_LAUNCHER_DEPTH) return true;
   const pipedFetch = new Set<ShellCommand>();
@@ -1326,10 +1399,11 @@ function hasHighRiskCommand(commands: readonly ShellCommand[], context: ScanCont
     const { words: stripped, tooDeep } = stripPrefixes(command.words);
     if (tooDeep) return true;
     const [head, ...args] = stripped;
+    const outputProcs = forwardedOutputProcs(command);
     if (!head) {
       if (receivedFetch) {
         if (command.pipesTo) pipedFetch.add(command.pipesTo);
-        if (command.outputProcs) for (const proc of command.outputProcs) pipedFetch.add(proc);
+        for (const proc of outputProcs) pipedFetch.add(proc);
         if (command.feeds) argFetch.add(command.feeds);
       }
       continue;
@@ -1338,15 +1412,15 @@ function hasHighRiskCommand(commands: readonly ShellCommand[], context: ScanCont
     const fetchedHere = isFetchCommand(name, args);
     if (fetchedHere && savesFetchOutput(name, args, command.mayStoreOutput)) savedFetch = true;
     const passesFetch = (viaPipe && !discardsStdin(command)) || viaArg || fetchedHere
-      || (savedFetch && (command.pipesTo !== undefined || Boolean(command.outputProcs?.length)) && name !== 'echo' && name !== 'printf');
+      || (savedFetch && (command.pipesTo !== undefined || outputProcs.length > 0) && name !== 'echo' && name !== 'printf');
     if (passesFetch) {
       if (command.pipesTo) pipedFetch.add(command.pipesTo);
-      if (command.outputProcs) for (const proc of command.outputProcs) pipedFetch.add(proc);
+      for (const proc of outputProcs) pipedFetch.add(proc);
       if (command.feeds) argFetch.add(command.feeds);
     }
     if (onlyChecksSyntax(command)) continue;
     if ((viaPipe && (runsFdAsCode(command, 0) || runsRemoteShell(command))) || (viaArg && consumesArgAsCode(command))) return true;
-    const outputShown = context.outputShown && !command.pipesTo && !command.outputProcs?.length && !command.feeds && !command.mayStoreOutput;
+    const outputShown = context.outputShown && !command.pipesTo && !outputProcs.length && !command.feeds && !command.mayStoreOutput;
     if (isHighRiskInvocation(name, args, command.firstRedirect < Infinity, { ...context, outputShown })) return true;
   }
   return false;
@@ -1904,9 +1978,10 @@ function hasHighRiskFedOutput(commands: readonly ShellCommand[], depth: number):
   const executesArg = new Set<ShellCommand>();
   for (let i = commands.length - 1; i >= 0; i -= 1) {
     const command = commands[i]!;
-    const { pipesTo, outputProcs, feeds } = command;
+    const { pipesTo, feeds } = command;
+    const outputProcs = forwardedOutputProcs(command);
     const outputExecutes = (pipesTo !== undefined && executesPipe.has(pipesTo))
-      || Boolean(outputProcs?.some((proc) => executesPipe.has(proc)))
+      || outputProcs.some((proc) => executesPipe.has(proc))
       || (feeds !== undefined && executesArg.has(feeds));
     const viaPipe = !overridesStdin(command) && (runsFdAsCode(command, 0) || runsRemoteShell(command)
       || (outputExecutes && !discardsStdin(command)));
@@ -1949,6 +2024,23 @@ function onlyWritesFiles(command: ShellCommand): boolean {
   return PRINTING_COMMAND.test(head) || HARMLESS_COMMAND.test(head) || onlyChecksSyntax(command);
 }
 
+function resolveAliasedFds(command: ShellCommand, startFd: number): Set<number | null> {
+  const visited = new Set<number | null>([startFd]);
+  const aliases = command.fdAliases;
+  if (!aliases?.size) return visited;
+  const queue: number[] = [startFd];
+  for (let i = 0; i < queue.length; i += 1) {
+    const sources = aliases.get(queue[i]!);
+    if (!sources) continue;
+    for (const src of sources) {
+      if (visited.has(src)) continue;
+      visited.add(src);
+      if (src !== null) queue.push(src);
+    }
+  }
+  return visited;
+}
+
 function runsHeredocInput({ commands, heredocs, complete }: ShellScript, outputShown: boolean): (heredoc: Heredoc) => boolean {
   if (!heredocs.length) return () => false;
   const startsShell = commands.some(runsShell) && !(outputShown && commands.every(onlyWritesFiles));
@@ -1957,36 +2049,56 @@ function runsHeredocInput({ commands, heredocs, complete }: ShellScript, outputS
   const stdinDiscarded = new Set<ShellCommand>();
   for (let i = commands.length - 1; i >= 0; i -= 1) {
     const command = commands[i]!;
-    const { pipesTo, outputProcs, feeds } = command;
+    const { pipesTo, feeds } = command;
+    const outputProcs = forwardedOutputProcs(command);
     const discards = complete && discardsStdin(command) && !command.mayStoreOutput;
     if (discards || (complete && overridesStdin(command) && !command.mayStoreOutput)) stdinDiscarded.add(command);
     const reachesViaPipe = Boolean(pipesTo && reachesRemoteShell.has(pipesTo) && !stdinDiscarded.has(pipesTo));
-    const reachesViaProc = Boolean(outputProcs?.some((proc) => reachesRemoteShell.has(proc) && !stdinDiscarded.has(proc)));
+    const reachesViaProc = outputProcs.some((proc) => reachesRemoteShell.has(proc) && !stdinDiscarded.has(proc));
     if (runsRemoteShell(command) || (!discards && (reachesViaPipe || reachesViaProc))) {
       reachesRemoteShell.add(command);
     }
     const pipeSafe = !pipesTo || showsText.has(pipesTo) || stdinDiscarded.has(pipesTo);
-    const procSafe = !outputProcs?.length || outputProcs.every((proc) => showsText.has(proc) || stdinDiscarded.has(proc));
-    const outputSafe = (pipesTo || outputProcs?.length) ? (pipeSafe && procSafe) : (outputShown && (!feeds || showsText.has(feeds)));
+    const procSafe = !outputProcs.length || outputProcs.every((proc) => showsText.has(proc) || stdinDiscarded.has(proc));
+    const outputSafe = (pipesTo || outputProcs.length) ? (pipeSafe && procSafe) : (outputShown && (!feeds || showsText.has(feeds)));
     if (complete && (onlyChecksSyntax(command) || ignoresStdin(command))) showsText.add(command);
     else if (outputSafe && (!command.words.length ? !command.mayStoreOutput : (printsOnly(command) || submitsText(command)))) showsText.add(command);
   }
-  const fdCache = new Map<ShellCommand, { rule: FdReaderRule; safeNonZero: boolean; dynamic?: Map<number | null, boolean> }>();
+  const fdCache = new Map<ShellCommand, {
+    rule: FdReaderRule;
+    safeNonZero: boolean;
+    resolved?: Set<number | null>;
+    dynamic?: Map<number | null, boolean>;
+  }>();
   const runsNonZeroFd = (reader: ShellCommand, fd: number | null): { runs: boolean; safeNonZero: boolean } => {
     let entry = fdCache.get(reader);
     if (!entry) {
-      entry = classifyFdReader(reader);
+      const classified = classifyFdReader(reader);
+      const resolved = classified.rule.kind === 'stdin'
+        ? resolveAliasedFds(reader, 0)
+        : classified.rule.kind === 'exact'
+          ? resolveAliasedFds(reader, classified.rule.fd)
+          : undefined;
+      entry = { ...classified, resolved };
       fdCache.set(reader, entry);
     }
-    const { rule, safeNonZero } = entry;
+    const { rule, safeNonZero, resolved } = entry;
     if (rule.kind === 'none') return { runs: false, safeNonZero };
     if (rule.kind === 'all') return { runs: true, safeNonZero };
-    if (rule.kind === 'stdin') return { runs: fd === null, safeNonZero };
-    if (rule.kind === 'exact') return { runs: fd === null || fd === rule.fd, safeNonZero };
+    if (resolved) return { runs: fd === null || resolved.has(null) || resolved.has(fd), safeNonZero };
     entry.dynamic ??= new Map();
     const cached = entry.dynamic.get(fd);
     if (cached !== undefined) return { runs: cached, safeNonZero };
-    const runs = runsFdAsCode(reader, fd);
+    let runs = runsFdAsCode(reader, fd);
+    if (!runs && reader.fdAliases?.size) {
+      for (const dst of reader.fdAliases.keys()) {
+        const sources = resolveAliasedFds(reader, dst);
+        if ((fd === null || sources.has(null) || sources.has(fd)) && runsFdAsCode(reader, dst)) {
+          runs = true;
+          break;
+        }
+      }
+    }
     entry.dynamic.set(fd, runs);
     return { runs, safeNonZero };
   };
