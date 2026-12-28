@@ -8391,6 +8391,7 @@ export const MessageItem = memo(function MessageItem({
           usageResetAt={message.errorUsageResetAt}
           providers={errorProviderDirectory}
           reconnectHandoff={message.reconnectHandoff}
+          modelGroupRecoveryStop={message.modelGroupRecoveryStop}
           toolLoop={message.toolLoop}
           outputLimit={message.outputLimit}
           actionRequired={message.actionRequired}

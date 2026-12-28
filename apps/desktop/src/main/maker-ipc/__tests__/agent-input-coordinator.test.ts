@@ -99,7 +99,7 @@ import { AutoResumeBookkeeping } from '../autoResumeBookkeeping.js';
 import { createInterruptedTurnAutoResumeHooks } from '../interruptedTurnAutoResumeHooks.js';
 import { ProviderGroupMemberBlockedError, ProviderGroupUsageLimitError, providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
 import { Session, SUPERSEDE_ASYNC_QUESTIONS } from '@cindy/maker-core';
-import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
+import { readTerminalTurnErrorSignals, recoveryStopForError } from '../terminalTurnErrorSignals.js';
 import { ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_MODEL_NOT_OFFERED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { classifyNetworkRecoveryReason } from '../networkRecoveryAutoResume.js';
 import { createSessionBindingLifecycle, createSessionCloseTeardown } from '../sessionBindingLifecycle.js';
@@ -8428,6 +8428,35 @@ describe('AgentInputCoordinator send transaction', () => {
 
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'original long task' });
+  });
+
+  it.each([false, true])('keeps manual ACP retry content after a model-group stop (partial reply %s)', async partial => {
+    const h = createHarness();
+    const sid = 'retry-acp-group-stop';
+    h.setAgentKind('acp');
+    h.setHasAssistantProgressAfter(async () => partial);
+    const text = 'summarize this request';
+    const error = { message: 'Quota exceeded: 429 个人额度已耗尽', reason: 'acp-usage-limit' };
+    const modelGroupRecoveryStop = { stop: 'candidates-exhausted', candidates: [{ modelName: 'Model', reason: 'limited' }] } as const;
+    const persist = vi.fn((_id: string, _data: object) => 'persisted-error');
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: persist, markOutcome: vi.fn(), rollbackGuardPendingResume: vi.fn(),
+      abandonTakeover: (id, message, token, persistId) => h.coordinator.abandonAutoResume(id, message, token, persistId),
+    });
+    h.onResumableTurnError.mockReturnValueOnce({ error: error.message, attempt: 1, maxAttempts: 5, sessionTotal: 1 });
+    h.coordinator.enqueue(sid, makeItem('next', text, { model: 'one', createOpts: { agentKind: 'acp', model: 'one', workingDir: '/repo' } }));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', error.message, { reason: error.reason });
+    book.beginAttempt(sid, 1);
+    book.stashSuppressedError(sid, error, 1);
+    book.finalizeSuppressedError(sid, 1, { surfaceBanner: true, modelGroupRecoveryStop });
+    expect(h.coordinator.getProjection(sid)).toMatchObject({ error: error.message, errorPersistId: 'persisted-error' });
+    await h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: partial ? CONTINUE_AFTER_ERROR_PROMPT : text });
+    expect(persist).toHaveBeenCalledExactlyOnceWith(sid, error);
+    expect(recoveryStopForError(persist.mock.calls[0][1])).toEqual(modelGroupRecoveryStop);
   });
 
   it('active-turn retry with snapshot builds a checkpoint continuation', async () => {

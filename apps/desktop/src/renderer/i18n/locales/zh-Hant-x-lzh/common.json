@@ -29671,6 +29671,16 @@
       "customEffort": "自定",
       "restoreCustomEffort": "復歸自定"
     },
+    "recovery": {
+      "exhausted": "組中無可接續之模型。可易模型再試。",
+      "budget": "自復已達其限，遂止切換。可手動再試。",
+      "retryLimit": "此源重試已達其限",
+      "visited": "此輪已試",
+      "failed": "請求未成",
+      "auth": "須再登入",
+      "refused": "模型拒此請",
+      "location": "此務不可用此處"
+    },
     "why": {
       "expiringQuota": "限額尚餘 {{left}}%，{{reset}} 重設，故先用之",
       "expiring": "依限額居首",

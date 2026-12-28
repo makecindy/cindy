@@ -27,6 +27,7 @@ import { beginScheduledGroupOutput, projectScheduledGroupOutput } from '../sched
 import type { AgentEvent } from '@cindy/maker-core';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AutoResumeBookkeeping } from '../maker-ipc/autoResumeBookkeeping.js';
+import { readTerminalTurnErrorSignals } from '../maker-ipc/terminalTurnErrorSignals.js';
 import { listSessionTasks } from '../../renderer/features/right-sidebar/plugins/background-tasks/listSessionTasks';
 import { findUnconfirmedCommands } from '../../renderer/features/right-sidebar/plugins/background-tasks/unconfirmedCommands';
 import { mapServerMessages } from '../../renderer/lib/makerChatStore';
@@ -4640,6 +4641,62 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     await flushWrites();
     const [, body] = vi.mocked(createMessage).mock.calls[0];
     expect(body.content).toEqual({ ...expected, occurredAtMs: expect.any(Number) });
+  });
+
+  function historyError(row: { clientId: string; content: unknown }): Message {
+    return {
+      id: row.clientId, sessionId: SESSION, clientId: row.clientId, role: 'error', content: row.content,
+      toolUseId: null, agentMeta: null, createdAt: '2026-12-21T08:00:00.000Z',
+    };
+  }
+
+  it.each([false, true])('persists a recovery budget stop on the original ACP error (deferred %s)', async deferred => {
+    const data = { message: 'ACP session/prompt failed (-32603): Internal error', reason: 'acp-request-failed' };
+    const event = { type: 'error' as const, data };
+    const { signals } = readTerminalTurnErrorSignals(event, event);
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: onTurnErrorEvent, markOutcome: vi.fn(),
+      rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    const owner = { clientId: 'u', generation: 1 };
+    if (deferred) book.stashSuppressedError(SESSION, data, null, owner);
+    signals.recordRecoveryBudgetExhausted?.('episode');
+    if (deferred) book.surfaceSuppressedError(SESSION, { deferredOwner: owner });
+    else onTurnErrorEvent(SESSION, data);
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledOnce();
+    const [, row] = vi.mocked(createMessage).mock.calls[0];
+    const modelGroupRecoveryStop = { stop: 'recovery-budget-exhausted', budget: 'episode' };
+    expect(row).toMatchObject({ role: 'error', content: { message: data.message, reason: data.reason, modelGroupRecoveryStop } });
+    expect(mapServerMessages([historyError(row)])[0]).toMatchObject({ content: data.message, modelGroupRecoveryStop });
+  });
+
+  it('keeps model-group stop details bounded and ignores unrecognized history data', async () => {
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: onTurnErrorEvent, markOutcome: vi.fn(),
+      rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    const data = { message: 'limit', reason: 'acp-usage-limit', providerId: 'acp-plugin:one:one', usageResetAt: 12345 };
+    book.beginAttempt(SESSION, 2);
+    book.stashSuppressedError(SESSION, data, 2);
+    const modelGroupRecoveryStop = { stop: 'candidates-exhausted', candidates: [
+      { modelName: '/private/user/file', reason: 'limited', sourceName: 'private account' },
+      { modelName: 'Model 2', reason: 'retryLimit', raw: 'private message' },
+    ] } as const;
+    expect(book.finalizeSuppressedError(SESSION, 1, { surfaceBanner: true, modelGroupRecoveryStop })).toBe(false);
+    expect(book.finalizeSuppressedError(SESSION, 2, { surfaceBanner: true, modelGroupRecoveryStop })).toBe(true);
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledOnce();
+    const [, row] = vi.mocked(createMessage).mock.calls[0];
+    expect(row.content).toEqual({ ...data, occurredAtMs: expect.any(Number), modelGroupRecoveryStop: {
+      stop: 'candidates-exhausted', candidates: [{ modelName: '', reason: 'limited' }, { modelName: 'Model 2', reason: 'retryLimit' }],
+    } });
+    const history = [row, { ...row, content: 'legacy' }, { ...row, content: {
+      message: 'legacy', modelGroupRecoveryStop: { stop: 'candidates-exhausted', candidates: [{ reason: 'unknown' }] },
+    } }];
+    const mapped = mapServerMessages(history.map(historyError));
+    expect(mapped[0].modelGroupRecoveryStop).toEqual(expect.objectContaining({ stop: 'candidates-exhausted' }));
+    expect(mapped.slice(1).map(item => item.modelGroupRecoveryStop)).toEqual([undefined, undefined]);
   });
 
   it('persists only bounded output-limit usage for later history rendering', async () => {

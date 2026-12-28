@@ -2929,6 +2929,10 @@ function CCAgentSessionContent({
   );
   const boundAcpQuota = error && errorPersistId && errorTailMsg?.clientId === errorPersistId
     && errorTailMsg.errorReason === 'acp-usage-limit' ? errorTailMsg : null;
+  const liveRecoveryStop = error && errorPersistId
+    ? errorTailMsg?.clientId === errorPersistId ? errorTailMsg.modelGroupRecoveryStop
+      : liveErrorPersistedRow?.clientId === errorPersistId ? liveErrorPersistedRow.modelGroupRecoveryStop : undefined
+    : undefined;
   const liveErrorReason = errorReason ?? boundAcpQuota?.errorReason ?? null;
   const liveErrorSourceProviderId = liveErrorReason === 'acp-usage-limit'
     ? errorSourceProviderId ?? boundAcpQuota?.errorProviderId ?? null : legacyLiveErrorSourceProviderId;
@@ -7107,6 +7111,7 @@ function CCAgentSessionContent({
                   errorCreatedAt={errorTailMsg?.createdAt}
                   usageResetAt={errorTailMsg?.errorUsageResetAt}
                   reconnectHandoff={errorTailMsg?.reconnectHandoff}
+                  modelGroupRecoveryStop={errorTailMsg?.modelGroupRecoveryStop}
                   toolLoop={errorTailMsg?.toolLoop}
                   outputLimit={errorTailMsg?.outputLimit}
                   actionRequired={errorTailMsg?.actionRequired}
@@ -7194,6 +7199,7 @@ function CCAgentSessionContent({
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                 errorReason={liveErrorReason}
                 reconnectHandoff={reconnectHandoff}
+                modelGroupRecoveryStop={liveRecoveryStop}
                 toolLoop={toolLoop}
                 outputLimit={outputLimit}
                 actionRequired={actionRequired}

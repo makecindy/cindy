@@ -30265,6 +30265,16 @@
       "customEffort": "Personnalisé",
       "restoreCustomEffort": "Revenir au personnalisé"
     },
+    "recovery": {
+      "exhausted": "Aucun modèle de ce groupe ne peut prendre le relais. Essayez un autre modèle.",
+      "budget": "La récupération automatique a atteint la limite de tentatives et a cessé de changer de modèle. Vous pouvez réessayer manuellement.",
+      "retryLimit": "Limite de tentatives atteinte pour cette source",
+      "visited": "Déjà essayé pendant ce tour",
+      "failed": "Échec de la demande",
+      "auth": "Reconnectez-vous",
+      "refused": "Le modèle a refusé la demande",
+      "location": "Cet emplacement est indisponible pour cette tâche"
+    },
     "why": {
       "expiringQuota": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} : elle passe en premier",
       "expiring": "Première selon le quota",

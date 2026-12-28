@@ -22,7 +22,7 @@ import {
 import {
   MODEL_GROUP_SAME_SOURCE_RETRIES, canResumeAfterRuntimeFallback, isBotCandidateUnavailable,
   isConnectionUnreachableError, isRemoteLocationUnavailableError, isStartupTakeoverReason,
-  modelGroupFailureScope, modelGroupSwitchCause, type ModelGroupRecovery, type ModelGroupSwitchCause, type RuntimeFallbackResult,
+  modelGroupFailureScope, modelGroupSwitchCause, recoveryCandidateFailure, type ModelGroupRecovery, type ModelGroupSwitchCause, type RuntimeFallbackResult,
 } from './botCandidateRecovery.js';
 import {
   UPSTREAM_SERVER_ERROR_REASON,
@@ -235,6 +235,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
             ? { stop: 'recovery-budget-exhausted', budget: decision.reason }
             : {}),
         });
+        if (groupRecovery && decision.action === 'exhausted') signals.recordRecoveryBudgetExhausted?.(decision.reason);
         if (signals.reason === 'codex_reconnect_stalled') {
           if (decision.action === 'exhausted') signals.recordReconnectHandoff?.('exhausted');
           else if (decision.why === 'disabled') signals.recordReconnectHandoff?.('disabled');
@@ -326,6 +327,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                     : isCurrent,
                   modelGroupPolicy !== undefined ? {
                     retrySameSource: !groupSwitch,
+                    ...(groupSwitch ? { failureReason: recoveryCandidateFailure(fallbackReason, !groupSwitchesNow) } : {}),
                     accountUnavailable: groupScope === 'connection' || connectionUnreachable,
                     ...(connectionUnreachable ? { connectionUnreachable: true as const } : {}),
                     ...(groupScope === 'safety-refusal' ? {
@@ -347,6 +349,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
                 const released = autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, {
                   surfaceBanner: true,
+                  ...(fallback.modelGroupRecoveryStop ? { modelGroupRecoveryStop: fallback.modelGroupRecoveryStop } : {}),
                 });
                 if (released && groupSwitch && fallback.outcome === 'exhausted' && isAccountUsageLimitError(signals)) {
                   resumeQuotaWait?.(sessionId, item, signals);

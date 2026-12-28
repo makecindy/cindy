@@ -29792,6 +29792,16 @@
       "customEffort": "Kustom",
       "restoreCustomEffort": "Kembali ke kustom"
     },
+    "recovery": {
+      "exhausted": "Tidak ada model dalam grup ini yang bisa melanjutkan tugas. Coba model lain.",
+      "budget": "Pemulihan otomatis mencapai batas percobaan dan berhenti mengganti model. Anda bisa mencoba lagi secara manual.",
+      "retryLimit": "Batas percobaan ulang untuk sumber ini tercapai",
+      "visited": "Sudah dicoba pada giliran ini",
+      "failed": "Permintaan gagal",
+      "auth": "Masuk kembali",
+      "refused": "Model menolak permintaan",
+      "location": "Lokasi ini tidak tersedia untuk tugas ini"
+    },
     "why": {
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",
       "expiring": "Teratas menurut kuota",

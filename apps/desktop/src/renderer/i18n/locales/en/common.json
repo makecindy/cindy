@@ -29877,6 +29877,16 @@
       "customEffort": "Custom",
       "restoreCustomEffort": "Reset to custom"
     },
+    "recovery": {
+      "exhausted": "No model in this group can take over. Try another model.",
+      "budget": "Automatic recovery reached its retry limit and stopped switching models. You can retry manually.",
+      "retryLimit": "Retry limit reached for this source",
+      "visited": "Already tried this turn",
+      "failed": "Request failed",
+      "auth": "Sign in again",
+      "refused": "The model declined the request",
+      "location": "This task can’t use this location"
+    },
     "why": {
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",
       "expiring": "First by quota",

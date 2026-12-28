@@ -30,6 +30,7 @@ import {
   type AskQuestionResponder,
 } from '@cindy/maker-shared/interaction';
 import { clearComposerTypingActivity, isComposerTypingRecently } from './composerTypingActivity';
+import { readModelGroupRecoveryStop, type ModelGroupRecoveryStop } from '../../shared/modelGroupRecoveryStop';
 import { findErrorTailMessage } from './errorTailMessage';
 import { receiveTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { remotePluginSetupErrorCode, type PluginSetupCommandError } from './pluginSetupCommandError';
@@ -674,6 +675,7 @@ export interface ChatMessage {
   planReviewFilePath?: string;
   planReviewFeedback?: string;
   errorReason?: string;
+  modelGroupRecoveryStop?: ModelGroupRecoveryStop;
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
@@ -4301,7 +4303,7 @@ function enterView(sessionId: string): () => void {
   _ensureSoftEvictionTimer();
   const activeState = sessions.get(sessionId);
   if (activeState?.error && activeState.errorPersistId) {
-    loadActivePiPersistedErrorRow(sessionId, activeState.errorPersistId);
+    loadActivePersistedErrorRow(sessionId, activeState.errorPersistId);
   }
   if (resumingHistory) {
     void reconcileRemoteMessages(sessionId, {
@@ -4413,15 +4415,15 @@ function applyErrorPersistedDirtySignal(sessionId: string, persistId?: string, i
   }));
 }
 
-function loadActivePiPersistedErrorRow(sessionId: string, persistId: string): void {
+function loadActivePersistedErrorRow(sessionId: string, persistId: string): void {
   const state = sessions.get(sessionId);
-  if (!state || !_activeViewSessions.has(sessionId) || state.agentKind !== 'pi'
+  if (!state || !_activeViewSessions.has(sessionId) || (state.agentKind !== 'pi' && state.agentKind !== 'acp')
     || state.remoteHostId || getStickySessionDeviceId(sessionId) || !state.error) return;
   if (state.errorPersistId !== persistId) {
     const pending = _deferredTurnErrorPersist.get(sessionId);
     if (pending && !state.errorPersistId) {
       void pending.promise.then(id => {
-        if (id === persistId) loadActivePiPersistedErrorRow(sessionId, persistId);
+        if (id === persistId) loadActivePersistedErrorRow(sessionId, persistId);
       });
     }
     return;
@@ -4434,7 +4436,7 @@ function loadActivePiPersistedErrorRow(sessionId: string, persistId: string): vo
     const current = sessions.get(sessionId);
     if (!isDataOwnerGenerationCurrent(owner) || sessionIncarnations.get(sessionId) !== incarnation
       || (_liveErrorEpoch.get(sessionId) ?? 0) !== epoch || !_activeViewSessions.has(sessionId)
-      || current?.agentKind !== 'pi' || current.remoteHostId || getStickySessionDeviceId(sessionId)
+      || current?.agentKind !== state.agentKind || current.remoteHostId || getStickySessionDeviceId(sessionId)
       || !current.error || current.errorPersistId !== persistId) return;
     const row = rows.find(item => item.sessionId === sessionId && item.clientId === persistId && item.role === 'error');
     const mapped = row ? mapServerMessages([row])[0] : undefined;
@@ -5562,7 +5564,7 @@ function applyInputProjection(
   const projectedState = sessions.get(projection.sessionId);
   syncProjectedSteerImageNames(projection.sessionId, projectedState);
   if (projectedState?.error && projectedState.errorPersistId) {
-    loadActivePiPersistedErrorRow(projection.sessionId, projectedState.errorPersistId);
+    loadActivePersistedErrorRow(projection.sessionId, projectedState.errorPersistId);
   }
   logAutoResumeHandoffBanner(projection.sessionId, beforeProjection, sessions.get(projection.sessionId));
   if (deferredPersistFromProjection.payload) {
@@ -10498,7 +10500,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       if (typeof p.persistId === 'string' && p.persistId
         && (!hostErrorReceiptRequired(p.sessionId) || (p.errorInstanceId
           && p.errorInstanceId === sessions.get(p.sessionId)?.errorInstanceId))) {
-        loadActivePiPersistedErrorRow(p.sessionId, p.persistId);
+        loadActivePersistedErrorRow(p.sessionId, p.persistId);
       }
     },
     'local-db-session-error-persisted',
@@ -20599,6 +20601,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       const message = typeof c.message === 'string' ? c.message : '';
       const reason = typeof c.reason === 'string' ? c.reason : undefined;
       const reconnectHandoff = parseReconnectHandoff(reason, c.reconnectHandoff);
+      const modelGroupRecoveryStop = readModelGroupRecoveryStop(c.modelGroupRecoveryStop);
       const toolLoop = parseToolLoopErrorDetails(c.toolLoop);
       const outputLimit = parseOutputLimitDetails(c.outputLimit);
       const acpQuota = readAcpUsageLimitAttribution(c);
@@ -20612,6 +20615,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...replyToFields,
         ...(reason ? { errorReason: reason } : {}),
         ...(reconnectHandoff ? { reconnectHandoff } : {}),
+        ...(modelGroupRecoveryStop ? { modelGroupRecoveryStop } : {}),
         ...(toolLoop ? { toolLoop } : {}),
         ...(outputLimit ? { outputLimit } : {}),
         ...(errorProviderId ? { errorProviderId } : {}),

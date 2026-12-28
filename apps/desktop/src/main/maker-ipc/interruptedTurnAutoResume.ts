@@ -4,6 +4,7 @@ import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isGatewayBudgetRejection } from '../../shared/usageLimitRecovery.js';
 import { hasUserVisibleText } from '../../shared/visibleText.js';
 import type { AgentInputToolLoopDetails, ReconnectHandoff } from '../../shared/agentInputQueue.js';
+import type { RecoveryBudget } from '../../shared/modelGroupRecoveryStop.js';
 import type { ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
 
 import {
@@ -30,6 +31,7 @@ export interface InterruptedTurnErrorSignals {
   unreadableMedia?: boolean;
   pendingToolCount?: number;
   recordReconnectHandoff?: (reason: ReconnectHandoff) => void;
+  recordRecoveryBudgetExhausted?: (budget: RecoveryBudget) => void;
   toolLoop?: AgentInputToolLoopDetails;
   outputLimit?: OutputLimitDetails;
   usageLimit?: boolean;

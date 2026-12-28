@@ -30265,6 +30265,16 @@
       "customEffort": "Personalizado",
       "restoreCustomEffort": "Volver a personalizado"
     },
+    "recovery": {
+      "exhausted": "Ningún modelo de este grupo puede continuar. Prueba con otro modelo.",
+      "budget": "La recuperación automática alcanzó el límite de reintentos y dejó de cambiar de modelo. Puedes volver a intentarlo manualmente.",
+      "retryLimit": "Se alcanzó el límite de reintentos para esta fuente",
+      "visited": "Ya se probó en este turno",
+      "failed": "La solicitud falló",
+      "auth": "Vuelve a iniciar sesión",
+      "refused": "El modelo rechazó la solicitud",
+      "location": "Esta tarea no puede usar esta ubicación"
+    },
     "why": {
       "expiringQuota": "Le queda un {{left}}% de cuota y se restablece el {{reset}}, así que va primero",
       "expiring": "Primera por cuota",

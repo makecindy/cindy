@@ -30266,6 +30266,16 @@
       "customEffort": "Personalizado",
       "restoreCustomEffort": "Voltar ao personalizado"
     },
+    "recovery": {
+      "exhausted": "Nenhum modelo deste grupo pode assumir a tarefa. Tente outro modelo.",
+      "budget": "A recuperação automática atingiu o limite de tentativas e parou de trocar de modelo. Você pode tentar de novo manualmente.",
+      "retryLimit": "Limite de tentativas atingido para esta fonte",
+      "visited": "Já foi testado neste turno",
+      "failed": "Falha na solicitação",
+      "auth": "Entre novamente",
+      "refused": "O modelo recusou a solicitação",
+      "location": "Esta tarefa não pode usar este local"
+    },
     "why": {
       "expiringQuota": "Restam {{left}}% da cota, que é redefinida {{reset}}, por isso vai primeiro",
       "expiring": "Primeira pela cota",

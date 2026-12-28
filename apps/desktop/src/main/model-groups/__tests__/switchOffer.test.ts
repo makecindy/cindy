@@ -238,6 +238,26 @@ describe('automatic recovery and preflight routing', () => {
 });
 
 describe('computeModelGroupSwitchOffer', () => {
+  it('explains an exhausted route even when every entry is excluded before checking quota', async () => {
+    const one = { agentKind: 'acp' as const, providerId: 'acp-plugin:a:a', model: 'one' };
+    const two = { ...one, model: 'two' };
+    const three = { ...one, model: 'three', off: true };
+    const d = deps({
+      config: { routes: [{ ...route('order'), candidates: [one, two, three] }] },
+      row: two, pickedKey: modelGroupCandidateKey(two),
+    });
+    const recordStop = vi.fn();
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      current: two, visited: new Set([modelGroupCandidateKey(one)]),
+      accountUnavailable: false, recordUnavailable: vi.fn(),
+      diagnostics: { failureReason: 'retryLimit', failures: new Map([[modelGroupCandidateKey(one), 'limited']]), recordStop },
+    })).toBeNull();
+    expect(d.candidateFacts).not.toHaveBeenCalled();
+    expect(recordStop).toHaveBeenCalledExactlyOnceWith({ stop: 'candidates-exhausted', candidates: [
+      { modelName: 'one', reason: 'limited' }, { modelName: 'two', reason: 'retryLimit' }, { modelName: 'three', reason: 'off' },
+    ] });
+  });
+
   it('reports why each ordered candidate was skipped when recovery runs out of candidates', async () => {
     const current = { agentKind: 'acp' as const, providerId: 'acp-plugin:a:a', model: 'one' };
     const visited = { ...current, providerId: 'acp-plugin:b:b', model: 'two' };

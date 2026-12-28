@@ -29879,6 +29879,16 @@
       "customEffort": "Benutzerdefiniert",
       "restoreCustomEffort": "Auf benutzerdefiniert zurücksetzen"
     },
+    "recovery": {
+      "exhausted": "Kein Modell in dieser Gruppe kann übernehmen. Versuche es mit einem anderen Modell.",
+      "budget": "Die automatische Wiederherstellung hat das Versuchslimit erreicht und wechselt das Modell nicht mehr. Du kannst es manuell erneut versuchen.",
+      "retryLimit": "Versuchslimit für diese Quelle erreicht",
+      "visited": "In dieser Runde bereits versucht",
+      "failed": "Anfrage fehlgeschlagen",
+      "auth": "Erneut anmelden",
+      "refused": "Das Modell hat die Anfrage abgelehnt",
+      "location": "Dieser Speicherort ist für diese Aufgabe nicht verfügbar"
+    },
     "why": {
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",
       "expiring": "Nach Kontingent an erster Stelle",

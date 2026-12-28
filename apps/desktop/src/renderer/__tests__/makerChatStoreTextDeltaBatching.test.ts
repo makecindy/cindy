@@ -4163,6 +4163,36 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).historyLoaded).toBe(true);
   }
 
+  it('binds the local ACP recovery stop only to the matching visible error', async () => {
+    vi.mocked(sessionService.get).mockResolvedValueOnce({
+      agentKind: 'acp', remoteHostId: null, sdkSessionId: null,
+      fastMode: false, contextTokens: 0, contextWindow: 0, totalCostUsd: 0,
+    } as Session);
+    await reloadHistory([errorTailUserRow]);
+    const leave = makerChatStore.enterView(SESSION_ID);
+    const message = 'ACP session/prompt failed (-32603): Internal error';
+    const modelGroupRecoveryStop = { stop: 'candidates-exhausted', candidates: [{ modelName: 'Model', reason: 'retryLimit' }] };
+    vi.mocked(messageService.aroundClientId).mockResolvedValueOnce([
+      persistedErrorRow('acp-error', message, { reason: 'acp-request-failed', modelGroupRecoveryStop }),
+    ]);
+    const fail = (persistId: string) => onEvent?.({ sessionId: SESSION_ID, persistId, event: {
+      type: 'error', data: { isTerminal: true, message, reason: 'acp-request-failed' },
+    } });
+    fail('acp-error');
+    onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'stale' });
+    onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'acp-error' });
+    await flushPromises();
+    expect(makerChatStore.getShellLightSnapshot(SESSION_ID).liveErrorPersistedRow).toMatchObject({
+      clientId: 'acp-error', content: message, modelGroupRecoveryStop,
+    });
+    expect(messageService.aroundClientId).toHaveBeenCalledExactlyOnceWith(SESSION_ID, 'acp-error', { radius: 0 });
+    fail('new');
+    expect(makerChatStore.getShellLightSnapshot(SESSION_ID).liveErrorPersistedRow).toBeNull();
+    leave();
+    onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'new' });
+    expect(messageService.aroundClientId).toHaveBeenCalledOnce();
+  });
+
   it.each([false, true])('identifies a saved Pi reply after persistence (host %s)', async hostClientMode => {
     Object.assign(window.electronAPI, { hostClientMode });
     vi.mocked(sessionService.get).mockResolvedValueOnce({
