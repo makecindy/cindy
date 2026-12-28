@@ -4,6 +4,21 @@ import { sameQueueBatchDispatchOptions } from './queuedTurnBatch.js';
 import { queuedAppMessageGuard } from '../mcp-apps/message.js';
 import { LOCAL_TASK_ACTION_INPUT_AUTH, TASK_ACTION_INPUT_GUARD } from './taskActionAuthorization.js';
 
+type MessageAttachments = Pick<AgentInputQueuedMessage['chatMessage'], 'images' | 'files'>;
+
+function savedAttachments(item: AgentInputQueuedMessage): Required<MessageAttachments> {
+  let saved: MessageAttachments | null = null;
+  try {
+    saved = JSON.parse(item.persistedContent) as MessageAttachments | null;
+  } catch {
+    saved = null;
+  }
+  return {
+    images: Array.isArray(saved?.images) ? saved.images : item.chatMessage.images ?? [],
+    files: Array.isArray(saved?.files) ? saved.files : item.chatMessage.files ?? [],
+  };
+}
+
 export function mergeManualQueueContent(items: readonly AgentInputQueuedMessage[]): AgentInputQueuedMessage | null {
   const first = items[0];
   if (!first || items.some(item => !canManuallyMergePair(first, item) || !sameQueueBatchDispatchOptions(first, item) ||
@@ -14,6 +29,7 @@ export function mergeManualQueueContent(items: readonly AgentInputQueuedMessage[
   const files = items.flatMap(item => item.files ?? []);
   const images = items.flatMap(item => item.chatMessage.images ?? []);
   const displayedFiles = items.flatMap(item => item.chatMessage.files ?? []);
+  const saved = items.map(savedAttachments);
   const parts: string[] = [];
   const sections: NonNullable<AgentInputQueuedMessage['manualMergeSections']> = [];
   let offset = 0;
@@ -29,7 +45,12 @@ export function mergeManualQueueContent(items: readonly AgentInputQueuedMessage[
   }
   const text = parts.join('\n\n');
   const quotesEncoded = items.some(item => item.chatMessage.quotesEncoded);
-  const content = { text, images, files: displayedFiles, ...(quotesEncoded && { quotesEncoded }) };
+  const content = {
+    text,
+    images: saved.flatMap(item => item.images),
+    files: saved.flatMap(item => item.files),
+    ...(quotesEncoded && { quotesEncoded }),
+  };
   const chatMessage = { ...first.chatMessage, content: text, images, files: displayedFiles, quotesEncoded, retryFiles: files };
   return {
     ...first,
