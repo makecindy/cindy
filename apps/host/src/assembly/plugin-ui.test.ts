@@ -334,6 +334,8 @@ async function createFixture(context: TestContext) {
       }] }, document),
       subscribe: (epoch: string, interests: unknown[], document?: string, extra?: Record<string, string>) =>
         post(CHANNEL, { args: [{ epoch, entries: interests }], documentTicket: ticket }, document, extra),
+      subscribeV2: (epoch: string, interests: unknown[]) =>
+        post(`${CHANNEL}:v2`, { args: [{ epoch, entries: interests }], documentTicket: ticket }),
       retire: () => post(lifetime, { operation: 'retire', ticket }),
       disconnect: () => events.stop(),
       leaveDocument() { documentCurrent = false; },
@@ -476,6 +478,16 @@ test('the Host relays badge deadlines and tones only to the requested session', 
   await f.until(() => b.received.length === 1, 'the subscribed session received its deadline');
   assert.deepEqual(b.received[0]!.updates.map(update => update.state), [state]);
   assert.equal(a.received.length, 0);
+  const cachedV2 = await b.subscribeV2('2', [{ ...badge, sessionId: 'sess-b' }]);
+  assert.equal(cachedV2.status, 200, JSON.stringify(cachedV2.body));
+  assert.deepEqual(cachedV2.body.result?.updates.map(update => update.state), [state],
+    'a v2 resubscription replays the cached badge deadline and tone');
+  assert.equal(checkHostIpcValue(entries.find(entry => entry.channel === `${CHANNEL}:v2`)!.result, cachedV2.body.result), null);
+  const cachedV1 = await b.subscribe('3', [{ ...badge, sessionId: 'sess-b' }]);
+  assert.equal(cachedV1.status, 200, JSON.stringify(cachedV1.body));
+  assert.deepEqual(cachedV1.body.result?.updates.map(update => update.state), [{}],
+    'a v1 resubscription keeps the older result contract');
+  assert.equal(checkHostIpcValue(entries.find(entry => entry.channel === CHANNEL)!.result, cachedV1.body.result), null);
 });
 
 test('a subscribed original window receives only its own control state through the Host page bridge and event stream', async t => {
