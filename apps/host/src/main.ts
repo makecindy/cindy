@@ -47,7 +47,6 @@ import type { HostStartFailureReason } from '../../desktop/src/shared/hostStartF
 import { classifyHostStartFailure, HostAccountMismatchError, HostSignInRequiredError } from './start-failure.js';
 import { AuthRefreshBackoff } from '../../desktop/src/main/authRefreshBackoff.js';
 import { AUTH_ACCOUNT_VAULT_LOCK_FILE } from '../../desktop/src/main/authRefreshCommit.js';
-import { createUserSession } from '../../desktop/src/main/localDb/ipc/createUserSession.js';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.js';
 import { resolveSessionExecutionSelection } from '../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
 import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
@@ -56,7 +55,7 @@ import { commitProvisionalSession, discardProvisionalSessionRow } from '../../de
 import { createRosterChanged, listGhostRoster, projectGhostRoster } from './plugins/roster-changed.ts';
 import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { getRemoteControlAccountForSession } from '../../desktop/src/main/device-link/settings-store.js';
-import { statWorkingDirectory, workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
+import { workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
 import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop/src/shared/authUser.js';
 import { resolveAccountUser as readHostAccountUser } from './auth/resolve-account-user.js';
 import { resolveSessionDevice } from './auth/device-identity.mjs';
@@ -132,7 +131,8 @@ import {
   type CoexistenceMonitor, type CoexistenceState,
 } from './agent/profile-coexistence.js';
 import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck, createProviderGroupTaskCheck } from './agent/send-preflight.js';
-import { assertCreateRemoteTargetSupported, remoteTargetKindOf } from './agent/remoteTargetCore.js';
+import { assertCreateRemoteTargetSupported } from './agent/remoteTargetCore.js';
+import { createHostTaskCreate } from './agent/taskCreateCore.js';
 import { createDedicatedScheduleSessionProvisioner } from '../../desktop/src/main/maker-ipc/dedicatedScheduleSession.js';
 import { setTaskResponsibility } from '../../desktop/src/main/maker-ipc/botTaskResponsibility.js';
 import { assertTaskActionCurrent } from '../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
@@ -432,12 +432,15 @@ import { createHostChromiumRuntime, type HostChromiumReadiness } from './plugins
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
 import { createHostPluginGateway } from './plugins/gateway.js';
+import { createHostRemotePluginUi } from './plugins/remotePluginUiCore.js';
 import { assertGhostComposerOwner, createHostGhostsIpcService } from './plugins/ghosts-ipc-service.js';
 import { assertSavedRemotePluginTaskRouteUnchanged } from './agent/plugin-task-route.js';
 import { isPluginTaskAgentDeviceId } from '../../desktop/src/shared/pluginTasks.js';
 import { createHostAuxiliaryModelChain } from './agent/auxiliary-model-chain.js';
 import { createHostPluginMarketFetcher, createHostPluginMarketReads } from './plugins/plugin-market-reads.js';
 import { PluginMarketApi } from '../../desktop/src/main/plugin-market/api.js';
+import { prepareMarketShare } from '../../desktop/src/main/plugin-market/stage5MarketShareCore.js';
+import { ServerApiError } from '../../desktop/src/main/serverApiClient.js';
 import { getPluginHarnessRegistry } from '../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import { pluginEngineModelsOf, pluginEngineSettingsOf } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { isPluginEngineKind } from '../../desktop/src/shared/pluginEngines.js';
@@ -498,6 +501,11 @@ import {
 import { RemoteGhostCallTracker } from '../../desktop/src/main/cindy-brain/remoteGhostCallBase.js';
 import { warmRuntimePluginSettings } from '../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import { bindHostSessionRuntimeHooks, createHostRuntimeSelection, hostRuntimeSelectionQueueHooks } from './agent/runtime-selection.ts';
+import { getSessionPathAuthorizer, setSessionPathAuthorizer, type SessionPathAuthorizer } from '@cindy/mcps';
+import { createHostBuiltinDocsProvider } from './assembly/builtin-docs.js';
+import { createHostBuiltinSshProvider } from './assembly/builtin-ssh.js';
+import { assertNoSshSessionReferences } from './assembly/ssh-local-references.js';
+import { ensureHostSshManagement } from './assembly/wiring/remote-ssh.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import type { ContextRecoveryKind } from './agent/context-recovery.ts';
 import { createHostContextRecoveryWiring } from './agent/context-recovery-wiring.ts';
@@ -1520,6 +1528,9 @@ let hostSsh: ReturnType<typeof createHostSshRuntime> | null = null;
 const localModels = wireLlamaCppLifecycle(() => hostWiringServices);
 let platformClient: ReturnType<typeof createPlatformClientBridge> | null = null;
 let platformTools: ReturnType<typeof createHostPlatformTools> | null = null;
+let builtinDocsProvider: ReturnType<typeof createHostBuiltinDocsProvider> | null = null;
+let builtinSshProvider: ReturnType<typeof createHostBuiltinSshProvider> | null = null;
+let activeSessionPathAuthorizer: SessionPathAuthorizer | null = null;
 function publishGhostRoster(ghosts: Awaited<ReturnType<NonNullable<typeof plugins>['list']>>) {
   eventHub.publish({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts: projectGhostRoster(ghosts) },
     ownerStamp: getActiveDataOwnerPushStamp() });
@@ -2070,6 +2081,21 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     hibernateTaskWorktree: createHibernateTaskWorktreeService(hibernation),
     groupChat: {
       getService: () => groupEntry?.agentTools,
+      pluginMarket: {
+        async lookup(id) {
+          const { results } = await pluginMarketApi.resolve([{ key: '0', pluginId: id }]);
+          const row = results[0];
+          return row?.status === 'available' && row.plugin.id === id ? row.plugin.scope : null;
+        },
+        share: async id => (await prepareMarketShare({
+          serverError: ServerApiError, request: serverApi, token: () => currentSessionToken, refresh: refreshAuthSession,
+          realm: pluginMarketRealm, region: pluginMarketRealm(),
+          baseUrl: () => readAuthEndpoints(pluginMarketRealm()).shareBaseUrl ?? '',
+          session: () => ({ mode: getActiveAppSession().mode, ownerGeneration: getActiveAppSession().generation,
+            isAuthenticated: account.authenticated }),
+          allowClipboard: () => {},
+        }, id, { includeAttribution: false })).url,
+      },
       avatar: {
         getSession: id => agentGraph?.maker.getSession(id), t: i18n.t,
         async authorize(id) {
@@ -2216,13 +2242,19 @@ async function ensureRuntime(ownerId: string): Promise<void> {
 
   if (!plugins.pluginPauseFailure() && pluginManager.hasPendingMutationRecovery()) await pluginManager.retryInterruptedMutationsAfterDbReady();
 
-  pluginGateway = createHostPluginGateway({ maintenance, runtime: plugins, profileDir: dataDir, ownerId,
+  const pluginRuntime = plugins;
+  pluginGateway = createHostPluginGateway({ maintenance, runtime: pluginRuntime, profileDir: dataDir, ownerId,
     version: layout.version, credentials, fileConfirmation,
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     assertWritable: () => assertHostIpcWritable(),
     getSession: id => agentGraph?.maker.getSession(id),
     restoreSession: (id, check) => inputQueue.restoreSession(id, check),
+    remotePluginUi: createHostRemotePluginUi({
+      link: () => deviceLink,
+      canUseDeviceLink: () => account.authenticated && !isAppSessionBoundaryPending(),
+      isCurrent: () => pluginRuntime.current(),
+    }),
     remotePlugins: {
       tracker: remoteGhostCallTracker,
       getService: () => deviceLink?.remotePluginCallService ?? null,
@@ -2399,7 +2431,73 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       return meta?.workDir && !meta.remoteHostId ? [meta.workDir] : [];
     },
   });
+  const gatewayForPathAuth = pluginGateway;
+  const isSharedGuestCaller = (id: string | undefined) =>
+    Boolean(id && (isSessionSharedTaskActive(id) || isSharedGuestTurnActive(id)));
+  const isBuiltinCallerBlocked = (id: string | undefined) =>
+    Boolean(id && (!inputQueue.isActiveInputAccountScoped(id) || isSessionSharedTaskActive(id)));
+  const sessionPathAuthorizer: SessionPathAuthorizer = async (request) => {
+    if (!toolOwnerCurrent() || pluginGateway !== gatewayForPathAuth) {
+      return { allowed: false, reason: '账号状态已变化，不能授权工作目录外路径。' };
+    }
+    if (isBuiltinCallerBlocked(request.sessionId)) {
+      return { allowed: false, reason: '当前会话无权访问工作目录外路径。' };
+    }
+    const holdGen = inputQueue.profileHoldGeneration();
+    if (request.operation === 'write' && inputQueue.isHeldForDesktop()) {
+      return { allowed: false, reason: '当前资料已交由桌面端接管，暂时不能写入工作目录外路径。' };
+    }
+    const auth = await gatewayForPathAuth.authorizeSessionPath(request);
+    if (!auth.allowed) return auth;
+    const innerCurrent = auth.isCurrent;
+    const isCurrent = () =>
+      toolOwnerCurrent()
+      && pluginGateway === gatewayForPathAuth
+      && !isBuiltinCallerBlocked(request.sessionId)
+      && (request.operation !== 'write' || (!inputQueue.isHeldForDesktop() && inputQueue.profileHoldGeneration() === holdGen))
+      && innerCurrent?.() !== false;
+    if (!isCurrent()) {
+      return { allowed: false, reason: '任务权限或资料状态已变化，这次越界路径授权已失效。' };
+    }
+    return { allowed: true, isCurrent };
+  };
+  activeSessionPathAuthorizer = sessionPathAuthorizer;
+  setSessionPathAuthorizer(sessionPathAuthorizer);
+  const docsProvider = createHostBuiltinDocsProvider({
+    current: toolOwnerCurrent,
+    profileHold: inputQueue.profileHoldReason,
+    profileHoldGeneration: inputQueue.profileHoldGeneration,
+    onProfileHold: listener => profileHolds.subscribe(listener),
+    isSharedGuest: isSharedGuestCaller,
+    isCallerBlocked: isBuiltinCallerBlocked,
+    platformClient: () => platformClient,
+  });
+  const sshProvider = createHostBuiltinSshProvider({
+    profileDir: dataDir,
+    current: toolOwnerCurrent,
+    profileHold: inputQueue.profileHoldReason,
+    profileHoldGeneration: inputQueue.profileHoldGeneration,
+    onProfileHold: listener => profileHolds.subscribe(listener),
+    isSharedGuest: isSharedGuestCaller,
+    isCallerBlocked: isBuiltinCallerBlocked,
+    getSshRuntime: () => hostSsh,
+    ensureManagement: () => ensureHostSshManagement({ hostSsh, ownerBoundary, sessionControlAdmission }, assertHostIpcWritable),
+    admission: () => sessionControlAdmission?.current() ?? profileOccupancy.admission,
+    taskWriteAdmission,
+    noSessionReferences: id => assertNoSshSessionReferences(getCurrentDbClientSnapshot(), id,
+      () => throwIpcError('OWNER_CHANGED', 'The local database changed')),
+  });
+  builtinDocsProvider = docsProvider;
+  builtinSshProvider = sshProvider;
+  ownerBoundary.onStop(() => {
+    if (activeSessionPathAuthorizer === sessionPathAuthorizer && getSessionPathAuthorizer() === sessionPathAuthorizer) {
+      setSessionPathAuthorizer(undefined);
+    }
+    docsProvider.close();
+    sshProvider.close();
+  });
   hostTools.providers.push(...platformTools.providers);
+  hostTools.providers.push(...builtinDocsProvider.providers, ...builtinSshProvider.providers);
   hostTools.services.replace(hostTools.providers);
 
   const claudeBinary = harnessBinaryPaths['claude-code'];
@@ -4938,6 +5036,7 @@ const serverDeps = {
     options,
     deviceLink ? () => deviceLink!.getSessionActivityMap() : undefined,
     () => hostWorktreeProvisioning?.listSnapshots() ?? [],
+    deviceLink ? () => deviceLink!.getPublishableActivityMap() : undefined,
   ),
   refreshAuth: async () => {
     const ok = await refreshAuthSession();
@@ -5174,39 +5273,11 @@ const serverDeps = {
     return { discarded, remaining: Boolean(await sessionStorage?.get(sessionId)) };
   }),
   commitProvisionalSession: commitClientProvisionalSession,
-  createSession: async (input: Record<string, unknown>, guard?: {
-    assertCurrent(): void; beforeInsert(): void; didInsert(): void; expectedWorkspaceKind?: 'project' | 'dialogue';
-  }) => {
-    guard?.assertCurrent();
-    assertCreateRemoteTargetSupported(input);
-    if (agentGraph && !remoteTargetKindOf(input) && agentGraph.maker.listAvailableAgents().length === 0 && !agentGraph.hasEngine('acp')
-      && sessionStorage && runtime.state === 'ready') throwHostEngineUnavailable(harnessBinaries.isPiSelectionInvalid());
-    if (!agentGraph || !sessionStorage) throw new Error('agent runtime is not ready');
-    const allowed: Record<string, true> = {
-      id: true, title: true, workingDir: true, model: true, effort: true, permissionMode: true,
-      fastMode: true, planModeEnabled: true, agentKind: true, providerId: true, provisional: true,
-      workspaceKind: true, projectDir: true, extraDirs: true, writableDirs: true, agentDeviceId: true,
-    };
-    if (Object.keys(input).some((key) => allowed[key] !== true)) throw new Error('unsupported session field');
-    if (typeof input.workingDir === 'string' && input.workingDir.trim()) {
-      if (!path.isAbsolute(input.workingDir) || !(await statWorkingDirectory(input.workingDir)).isDirectory()) {
-        throw new Error('working directory must exist and be absolute');
-      }
-    } else if (input.workspaceKind !== 'dialogue') {
-      throw new Error('choose a project directory or create a dialogue task');
-    }
-    guard?.assertCurrent();
-    const row = await createUserSession({ ...input, agentKind: input.agentKind === 'claude-code' ? 'cc' : input.agentKind }, {
-      senderId: 0, userDataDir: profileDir, assertCurrent: guard?.assertCurrent,
-      expectedWorkspaceKind: guard?.expectedWorkspaceKind, assertBeforeInsert: guard?.beforeInsert, didInsert: guard?.didInsert,
-      notifyPluginSessionCreated: sessionDraftPorts.notifyPluginSessionCreated,
-    });
-    guard?.assertCurrent();
-    if (input.provisional !== true) {
-      eventHub.publish({ type: 'session_changed', action: 'create', session: row, sessionId: row.id });
-    }
-    return row;
-  },
+  createSession: createHostTaskCreate({
+    getAgentGraph: () => agentGraph, hasStorage: () => Boolean(sessionStorage), isOwnerReady: () => runtime.state === 'ready',
+    isPiSelectionInvalid: harnessBinaries.isPiSelectionInvalid, userDataDir: profileDir,
+    notifyPluginSessionCreated: sessionDraftPorts.notifyPluginSessionCreated, publish: event => { eventHub.publish(event); },
+  }),
   chat: createChatHandler({
     readSession: (id: string) => sessionStorage?.get(id),
     profileHold: inputQueue.profileHoldReason,
@@ -5483,6 +5554,15 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     fileConfirmation.cleanupAll('session_closed');
     wave4Confirmations?.close();
     if (!wave4Confirmations) hostConfirmations?.close();
+    if (activeSessionPathAuthorizer && getSessionPathAuthorizer() === activeSessionPathAuthorizer) {
+      setSessionPathAuthorizer(undefined);
+    }
+    activeSessionPathAuthorizer = null;
+    const closingBuiltinDocs = builtinDocsProvider?.close();
+    builtinDocsProvider = null;
+    builtinSshProvider?.close();
+    builtinSshProvider = null;
+    await attempt(() => closingBuiltinDocs);
     hostTools?.close();
     retireMaintenanceHolder('hostTerminal');
     stopPluginAuthorization?.(); stopPluginAuthorization = null;
@@ -5539,6 +5619,12 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     await attempt(() => closeStorage?.());
   } finally {
     platformTools = null;
+    builtinDocsProvider = null;
+    builtinSshProvider = null;
+    if (activeSessionPathAuthorizer && getSessionPathAuthorizer() === activeSessionPathAuthorizer) {
+      setSessionPathAuthorizer(undefined);
+    }
+    activeSessionPathAuthorizer = null;
     plugins = null;
     pluginEngines = null;
     pluginGateway = null;
@@ -7223,7 +7309,7 @@ const runStop = (owner: HostStopOwner) => {
       } else if ((await retireRemoteDaemon('user'))?.status === 'failed') {
         errors.push(new Error('Remote daemon revocation failed'));
       }
-      const settled = await Promise.allSettled([startup, authRefreshFlight, hostReviewPdf.dispose()]);
+      const settled = await Promise.allSettled([startup, authRefreshFlight, hostReviewPdf.dispose(), builtinDocsProvider?.close()]);
       errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
     },
     dispose: async () => {

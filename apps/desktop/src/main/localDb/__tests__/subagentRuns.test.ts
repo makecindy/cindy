@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { DbClient } from '../client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current.js';
+import { messageCreateToRow, safeStringify } from '../mapper.js';
 import * as schema from '../schema.js';
 import {
   getSubagentRunDetail,
@@ -309,6 +310,34 @@ describe('durable Subagent runs', () => {
       expect((await service.transcript({ ...input, cursor: page.tailCursor })).entries.map(entry => entry.content)).toEqual(['结果']);
       expect((await service.transcript(input)).entries.map(entry => entry.content)).toEqual(['进度', '结果']);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('preserves legacy and newly encoded literal text in Claude transcripts', async () => {
+    insertMessage('launch', 'tool_use', '{}', 'spawn', 1);
+    await persistSubagentTaskUpdate('session-1', observed({ provider: 'claude-code', taskId: 'child', parentToolUseId: 'spawn', status: 'running' }));
+    const insert = rawDb.prepare(`
+      INSERT INTO messages(id, client_id, session_id, role, content, agent_meta, agent_kind, created_at)
+      VALUES (@id, @clientId, @sessionId, @role, @content, @agentMeta, @agentKind, @createdAt)
+    `);
+    const add = (id: string, role: 'assistant' | 'user', content: unknown, legacy = false) => {
+      const row = messageCreateToRow(id, 'session-1', {
+        clientId: id, role, content, agentKind: 'cc', agentMeta: { parentUuid: 'spawn' },
+      }, 2);
+      insert.run(legacy ? { ...row, content: safeStringify(content) } : row);
+    };
+    const json = '{\n  "text": "partial",\n  "id": 7\n}';
+    add('large', 'assistant', '1234567890123456789', true);
+    add('decimal', 'user', '1.10', true);
+    add('json', 'assistant', json, true);
+    add('encoded', 'assistant', '1.10');
+    add('envelope', 'user', json);
+    add('blocks', 'assistant', [{ type: 'text', text: 'one' }, { type: 'image' }, { type: 'text', text: 'two' }]);
+    const service = createSubagentReadService({ getUserDataDir: () => '', activeOwnerScopeKey: () => 'owner' });
+    const page = await service.transcript({ sessionId: 'session-1', provider: 'claude-code', runIdOrAlias: 'spawn' });
+    expect(page.entries.map(({ role, content }) => [role, content])).toEqual([
+      ['subagent', '1234567890123456789'], ['parent', '1.10'], ['subagent', json],
+      ['subagent', '1.10'], ['parent', json], ['subagent', 'one\ntwo'],
+    ]);
   });
 
   it('paginates only the Claude messages and tool results under the selected spawn', async () => {

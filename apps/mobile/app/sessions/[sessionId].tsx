@@ -112,6 +112,7 @@ import { collectCompanionPluginInvocations, companionPluginSourceMessages } from
 import { COMPANION_STATUS_AVATAR_SIZE, CompanionWorkingStatus, useCompanionDisplayResource, useCompanionWorkingLabel } from '@/session/CompanionWorkingStatus';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { useRemoteResourceSession } from '@/session/useRemoteResourceSession';
+import { companionReadThrough } from '@/session/teammateUnread';
 import { SharedTaskEndedState } from '@/session/SharedTaskEndedState';
 import { useSessionResourceCards } from '@/session/useSessionResourceCards';
 import { SessionResourceCards } from '@/session/SessionResourceCards';
@@ -288,7 +289,7 @@ import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { focusRecoverySession } from '@/device-link/foregroundRecovery';
 import { sessionOpenFor } from '@/debug/sessionOpen';
 import { buildRemoteHistoryFreshnessKey, findRemoteHistoryView, useRemoteHistoryView } from '@/session/remoteHistoryView';
-import { HistoryViewHandoff, earlierHistoryAfter, historyAfter, historyViewEndMs, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
+import { HistoryViewHandoff, earlierHistoryAfter, historyAfter, historyViewEndMs, isHistoryViewUnavailable, nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import {
   consumePendingSideChatMenuAction,
@@ -723,6 +724,7 @@ import {
   buildQueueRowPresentation,
   confirmedQueueClientIds,
   createQueueEditTextState,
+  normalizeInputProjection,
   queueEditConfirmedRemovals,
   queueEditMessageFileIds,
   queuedMessageHasEncodedQuotes,
@@ -960,6 +962,9 @@ import { deriveMyQuestions, currentMyQuestion } from '@/session/myQuestions';
 import { mergeLoadedWithIndexedQuestions } from '@/session/mobileNavIndex';
 import { useMobileNavIndex } from '@/session/useMobileNavIndex';
 import { useMobileQuestionJump, useMobileQuestionReading } from '@/session/useMobileQuestionJump';
+import {
+  readRestoredQuestionRow, RestoredQuestionsBar, restoredFailureStillNeedsNotice, settleRestoredFollowUpFailure, type RestoredFollowUpFailure,
+} from '@/session/RestoredQuestionsBar';
 import { useRouteFocusForeground, useRouteFocusJump } from '@/session/useRouteFocusJump';
 import { classifyRouteFocusFailure } from '@/session/routeFocusFailure';
 import { messageReadingPosition } from '@/session/messageReadingPosition';
@@ -1623,6 +1628,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const pending = useSessionPendingInteractions(sessionId);
   const pendingInteractionsAuthoritative = useSessionPendingInteractionsAuthoritative(sessionId);
   const inputProjection = useSessionInputProjection(sessionId);
+  const restoredQuestionIdsRef = useRef<readonly string[] | undefined>(undefined);
+  restoredQuestionIdsRef.current = inputProjection.restoredQuestionClientIds;
   const remoteSessionRunning = useSessionRunning(sessionId);
   const makerTurnRunning = useSessionMakerTurnRunning(sessionId);
   const recommendationSession = currentSession;
@@ -2637,6 +2644,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const preserveShareForCanonicalRedirect = useCallback((resource: NonNullable<Parameters<typeof incomingShareDestination>[2]>) => {
     canonicalShareRedirect.current = incomingShareDestination(deviceId, sessionId, resource);
   }, [deviceId, sessionId]);
+  const [companionTopicsCovering, setCompanionTopicsCovering] = useState(false);
   const companionEntry = useRemoteResourceSession(deviceId, deviceName, sessionId,
     currentSession?.id === sessionId && hasRenderedMessages
       && readAckSyncedKey === `${sessionId}:${connectionEpoch}` &&
@@ -10327,7 +10335,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     [],
   );
 
-  const handleFollowUpAskUser = useCallback(async (submission: AskUserFollowUpSubmission): Promise<boolean> => {
+  const handleFollowUpAskUser = useCallback(async (submission: AskUserFollowUpSubmission, report?: (failure: RestoredFollowUpFailure) => void): Promise<boolean> => {
     if (!sessionId || !canUseComposer) return false;
     if (submission.requestId) {
       const liveMatch = pending.find((item) => readRequestId(item) === submission.requestId);
@@ -10367,11 +10375,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       );
       queued.text = modelText;
       const shouldSteer = remoteSessionRunning && !inputProjection.queuePaused;
+      const restoredOpts = report ? { restoredQuestion: true } : {};
       const steered = shouldSteer
-        ? await maker.input.steer(sessionId, queued, { touchUserSend: true })
+        ? await maker.input.steer(sessionId, queued, { touchUserSend: true, ...restoredOpts })
         : false;
       if (!steered) {
-        let projection = await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now() });
+        let projection = await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now(), ...restoredOpts });
         if (projection.queuePaused && inputProjection.queuePaused && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
           projection = await maker.input.resume(sessionId, { resumeExecution: false });
         }
@@ -10379,7 +10388,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       return true;
     } catch (err) {
-      setError(formatRemoteError(err));
+      if (report) settleRestoredFollowUpFailure(err, () => report('handled'), () => report('refused'), () => report('unconfirmed'));
+      else setError(formatRemoteError(err));
       return false;
     }
   }, [
@@ -14087,7 +14097,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         nativeHeader={horizontalSystemHeader}
         sidebarToggle={sidebarToggle}
         resource={companionResource} deviceId={deviceId} deviceName={deviceName} online={companionOnline} avatarOnline={companionAvatarOnline}
-        topicsEnabled={companionThreadOptions.enabled}
+        topicsEnabled={companionThreadOptions.enabled} onTopicsCoverChange={setCompanionTopicsCovering}
         beginDeletion={companionEntry.beginDeletion}
         settingsRequest={companionSettingsRequest?.sessionId === sessionId ? companionSettingsRequest : undefined}
         working={!!companionWorkingLabel}
@@ -15143,7 +15153,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     companionThreadOptions={companionThreadOptions} conversationHeader={companionThreadRoot}
                     onOpenCompanionSettings={openCompanionSettings}
                     onOpenMemoryEntry={deviceId && !isSharedTaskPeer(deviceId) ? openMemoryEntry : undefined}
-                    onCompanionReadThrough={companionChat ? companionEntry.markReadThrough : undefined}
+                    onCompanionReadThrough={companionReadThrough(companionChat, companionTopicsCovering, companionEntry.markReadThrough)}
                     companionEntry={companionHistoryEntry} companionWorkingLabel={companionWorkGroupLabel}
                     companionAttentionLabel={activePendingKind ? (companionWorkGroupLabel ?? undefined)
                               : undefined}
@@ -15512,6 +15522,35 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           <PluginUiEnablePrompt deviceId={deviceId} deviceName={deviceName} sessionId={sessionId}
             online={!remoteRealtimeControlsUnavailable} active={creationScreenFocused && !shareSelectionActive} />
           </RenderDiagnosticBoundary>
+          {(inputProjection.restoredQuestionClientIds?.length ?? 0) > 0 && canUseComposer && !shareSelectionActive && !isSharedTaskPeer(deviceId) ? (
+            <RestoredQuestionsBar
+              sessionId={sessionId}
+              deviceId={deviceId}
+              clientIds={inputProjection.restoredQuestionClientIds ?? []}
+              batch={inputProjection.restoredQuestionBatch}
+              liveQuestionActive={pending.length > 0}
+              load={(clientId) => {
+                const authority = remoteSessionStore.captureSessionMessageAuthority(sessionId);
+                return readRestoredQuestionRow({
+                  sessionId, clientId, around: maker.aroundMessagesByClientId,
+                  hasLocalRow: (id) => remoteSessionStore.getMessages(sessionId).some((item) => item.clientId === id),
+                  merge: (row) => remoteSessionStore.mergeMessages(sessionId, [{ ...row, cacheReceipt: nextHistoryCacheReceipt() }], { authority }),
+                });
+              }}
+              recheck={async () => {
+                const projection = normalizeInputProjection(await maker.input.getProjection(sessionId), sessionId);
+                return projection.restoredQuestionClientIds;
+              }}
+              onFollowUp={handleFollowUpAskUser}
+              onDismiss={(batch) => maker.dismissRestoredQuestions(sessionId, batch)}
+              onNotice={(message) => showTransientNotice(message, SESSION_TRANSIENT_NOTICE_READ_MS)}
+              onDetachedFailure={(clientId) => {
+                if (!restoredFailureStillNeedsNotice(restoredQuestionIdsRef.current, clientId)) return;
+                showTransientNotice(t('interaction.panel.restoredSendUnconfirmed'), SESSION_TRANSIENT_NOTICE_READ_MS);
+              }}
+              onDismissed={() => showTransientNotice(t('interaction.panel.restoredDismissHint'), SESSION_TRANSIENT_NOTICE_READ_MS)}
+            />
+          ) : null}
           {!shareSelectionActive && !companionInlineInteraction && sessionOperationLayout.pendingInteractionPlacement === 'above-composer' ? (
             <RenderDiagnosticBoundary name="session-interaction">
             <CollapsedAskBarDragWrap

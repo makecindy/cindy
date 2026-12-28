@@ -21,8 +21,8 @@ const renderer = source.statements.find((node): node is ts.FunctionDeclaration =
 ));
 const callbackNames = [
   'markProgrammaticScroll', 'clearProgrammaticScroll', 'markMobileMvcpSettle',
-  'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
-  'repinAfterViewportExpand', 'checkTurnTopAnchor', 'reconcileDisclosureViewportShrink', 'normalizeMessageScrollMetrics', 'releaseDisclosureForNewTail',
+  'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'resumeDisclosureFollow', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
+  'repinAfterViewportExpand', 'checkTurnTopAnchor', 'reconcileDisclosureViewportShrink', 'normalizeMessageScrollMetrics', 'holdForOpenDisclosure',
   'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
   'saveCurrentReadingPosition', 'refreshReadingPositionAfterResize', 'takeOverEntryPosition',
   'scrollToBottom', 'handleScroll', 'handleHistoryTouchStart', 'maybeTriggerHistoryTouch',
@@ -63,13 +63,12 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
   const nativeScrollTo = vi.fn();
   const listData = [{ key: 'saved', type: 'message', message: { role: 'user', content: 'Question' } }];
   const state = {
-    onUserScrollBeginRef: ref<(() => void) | undefined>(undefined),
+    onUserScrollBeginRef: ref<(() => void) | undefined>(undefined), releaseYieldingHome: vi.fn(),
     historyActiveRef: ref(true),
     historyPositioningRef: ref(true),
     nearBottomRef: ref(true), readingOlderRef: ref(false),
     focusedItemKeyRef: ref<string | null>(null),
-    disclosureResizePendingRef: ref(new Map<string, boolean>()),
-    disclosureUnmeasuredRef: ref(new Set<string>()),
+    disclosureResizePendingRef: ref(new Map<string, { row: string; step: 'opening' | 'open' | 'closed' }>()),
     disclosureFollowSuspendedRef: ref(false),
     disclosureViewportRef: ref<scrollModel.MessageScrollMetrics | null>(null),
     inlineEditorCountRef: ref(0),
@@ -376,9 +375,11 @@ describe('streaming follow yields to the reader', () => {
     h.state.initialRevealAnimationRef.current = null;
     h.handleScroll(h.scrollEvent(500));
     expect(h.state.reopeningAnchorRef.current).not.toBeNull();
+    expect(h.state.releaseYieldingHome).not.toHaveBeenCalled();
     h.reconcileReopeningAnchor();
     h.handleScroll(h.scrollEvent(600));
     expect(h.state.reopeningAnchorRef.current).toBeNull();
+    expect(h.state.releaseYieldingHome).toHaveBeenCalledTimes(focused ? 1 : 0);
     h.handleContentSize(400, 2600);
     settle();
     expect(h.tailScroll).not.toHaveBeenCalled();
@@ -399,11 +400,23 @@ describe('streaming follow yields to the reader', () => {
     expect(h.nativeScrollTo).not.toHaveBeenCalled();
     vi.advanceTimersByTime(16);
     expect(h.nativeScrollTo).toHaveBeenCalledExactlyOnceWith({ y: 600, animated: false });
+    expect(h.state.releaseYieldingHome).not.toHaveBeenCalled();
     h.handleScroll(h.scrollEvent(600));
     settle();
+    expect(h.state.releaseYieldingHome).toHaveBeenCalledOnce();
     expect(h.state.reopeningAnchorRef.current).toBeNull();
     expect(h.nativeScrollTo).toHaveBeenCalledOnce();
     expect(h.tailScroll).not.toHaveBeenCalled();
+  });
+  it('lets the sidebar go once the wait finds the list already at the reply top', () => {
+    const h = openAtReplyTop();
+    h.handleScroll(h.scrollEvent(960));
+    h.state.scrollMetricsRef.current.offsetY = 600;
+    vi.advanceTimersByTime(32);
+    expect(h.state.releaseYieldingHome).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(16);
+    expect(h.state.releaseYieldingHome).toHaveBeenCalledOnce();
+    expect(h.nativeScrollTo).not.toHaveBeenCalled();
   });
   it('does not scroll again when the native list reaches the reply top within the same frame', () => {
     const h = openAtReplyTop();

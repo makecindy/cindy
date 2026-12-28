@@ -40,7 +40,7 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 
-import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
+import { PI_GOOGLE_AI_ULTRA_PROVIDER, supportsRemoteProviderInvocation } from '../../shared/piGoogleAiUltra.js';
 import { canWriteReasoningOverride, isReasoningOverride, type ReasoningOverride } from '../../shared/modelReasoningOverride.js';
 import type { LocalCliDetection } from '../../shared/localCliDetect.js';
 import {
@@ -89,7 +89,11 @@ import type {
   ProviderTestInput,
   ProviderTestResult,
 } from '../maker-host/provider-diagnostics.js';
-import { mergeStoredProbeHeaders } from '../../shared/providerConnectionTest.js';
+import {
+  createProbeDiagnosticThrottle,
+  mergeStoredProbeHeaders,
+  probeSavedKeyReadDiagnosticCode,
+} from '../../shared/providerConnectionTest.js';
 import {
   beginProviderImportConfirm,
   assertProviderImportModels,
@@ -1198,6 +1202,9 @@ export function registerProviderHandlers(
     const provider = providers.find((item) => item.id === value.providerId);
     if (!provider) throwIpcError('INVALID_PARAMS', `unknown providerId "${value.providerId}"`);
     if (provider.subscriptionPoolAlias) throwIpcError('PRECONDITION_FAILED', 'provider is merged into an account pool');
+    if (value.enabled && !supportsRemoteProviderInvocation(provider.id)) {
+      throwIpcError('PRECONDITION_FAILED', 'provider does not support remote access');
+    }
     assertProviderMutationOwner(ownerAtIngress, 'active account changed before persisting remote provider access');
     try {
       await deps.setRemoteProviderInvocationEnabled(value.providerId, value.enabled);
@@ -1786,6 +1793,18 @@ export function registerProviderHandlers(
   });
 
   const connectionTests = new Map<ProviderOAuthRendererSender, { id: string; controller: AbortController }>();
+  const shouldWarnProbeKeyRead = createProbeDiagnosticThrottle();
+  const warnProbeKeyReadFailure = (agent: AgentKind, code: string) => {
+    const decision = shouldWarnProbeKeyRead(`probe-saved-key-check:${agent}:${code}`);
+    if (!decision.emit) return;
+    log.warn('read saved custom provider key for connection probe failed', {
+      operation: 'provider-connection-probe',
+      stage: 'probe-saved-key-check',
+      agent,
+      code,
+      ...(decision.suppressed ? { suppressed: decision.suppressed } : {}),
+    });
+  };
   registry.handle(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, async (event, input: unknown) => {
     assertTrustedProviderMutationSender(event);
     const sender = providerOAuthRendererSender(event);
@@ -1817,7 +1836,25 @@ export function registerProviderHandlers(
         storedHeaders = null;
       }
       if (storedHeaders && typeof storedHeaders === 'object' && Object.keys(storedHeaders).length > 0) {
-        const merged = mergeStoredProbeHeaders(storedHeaders, parsed.spec.headers);
+        let retainCredentialHeaders = false;
+        if (!parsed.spec.apiKey?.trim()) {
+          try {
+            const savedKey = deps.readCustomProviderKeyForMutation(
+              storedCustomProviderId(parsed.savedProviderId),
+              parsed.spec.agent,
+            );
+            retainCredentialHeaders =
+              savedKey === null || (typeof savedKey === 'string' && !savedKey.trim());
+          } catch (error) {
+            if (!(error instanceof Error && error.message === 'existing provider credential is unreadable')) {
+              warnProbeKeyReadFailure(parsed.spec.agent, probeSavedKeyReadDiagnosticCode(error));
+            }
+            retainCredentialHeaders = false;
+          }
+        }
+        const merged = mergeStoredProbeHeaders(storedHeaders, parsed.spec.headers, {
+          retainCredentialHeaders,
+        });
         if (merged) parsed.spec.headers = merged;
       }
     }

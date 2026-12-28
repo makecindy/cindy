@@ -124,6 +124,7 @@ const mobileGuardInclude = [
   'src/__tests__/statusBarVcMigration.test.ts',
 ];
 const desktopGuardInclude = [
+  'scripts/windows-installer-host-stop.guard.test.mjs',
   'src/main/cindy-brain/__tests__/pluginStorageLock.guard.test.ts',
   'src/main/file-browser/__tests__/fileBrowserClientMode.guard.test.ts',
   'src/main/security/__tests__/appWindowNavigation.guard.test.ts',

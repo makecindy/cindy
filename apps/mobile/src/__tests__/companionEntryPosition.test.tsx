@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement, useContext, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Platform } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-native-reanimated', async () => ({ default: { View: (await import('react-native')).View } }));
@@ -27,27 +28,46 @@ vi.mock('@/platform/gestureHandler', () => {
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null, requireNativeViewManager: () => () => null }));
 vi.mock('react-native', async () => {
   const React = await import('react');
-  const view = ({ children, testID, onTouchStart }: any) => {
+  const view = ({ children, testID, onPress, onTouchStart, onTouchEnd, onTouchCancel }: any) => {
     if (onTouchStart) sim.touch = onTouchStart;
-    return React.createElement('div', { 'data-testid': testID }, children);
+    return React.createElement('div', { 'data-testid': testID, onClick: onPress, onTouchStart, onTouchEnd, onTouchCancel }, children);
   };
   class Value {
     constructor(public value: number) {}
     interpolate() { return 0; }
-    setValue() {}
+    setValue(value: number) { this.value = value; }
     stopAnimation() {}
   }
   const idle = () => ({ start() {}, stop() {} });
+  const timing = (value: Value, { toValue, duration }: { toValue: number; duration: number }) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled: ((result: { finished: boolean }) => void) | undefined;
+    const end = (finished: boolean) => {
+      clearTimeout(timer);
+      if (finished) value.value = toValue;
+      const done = settled;
+      settled = undefined;
+      done?.({ finished });
+    };
+    return {
+      start(done?: typeof settled) {
+        settled = done;
+        if (duration === 0) end(true);
+        else timer = setTimeout(() => React.act(() => end(true)), duration);
+      },
+      stop() { end(false); },
+    };
+  };
   const window = { width: 320, height: 640, scale: 3, fontScale: 1 };
   return {
     View: view, Text: view, Pressable: view, ScrollView: view, ActivityIndicator: view, Modal: () => null,
     Image: Object.assign(view, { getSize() {} }),
     Animated: { Value, View: view, Text: view, createAnimatedComponent: (component: unknown) => component,
-      timing: () => ({ start(end?: () => void) { if (end) sim.animationEnds.push(end); }, stop() {} }), loop: idle, sequence: idle },
+      timing, loop: idle, sequence: idle },
     AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
     Platform: { OS: 'ios', select: (options: any) => options.ios ?? options.default },
     StyleSheet: { create: (styles: unknown) => styles, flatten: (style: unknown) => style, hairlineWidth: 1, absoluteFill: {} },
-    Easing: { linear: (n: number) => n, bezier: () => (n: number) => n, step1: (n: number) => n },
+    Easing: { linear: (n: number) => n, quad: (n: number) => n, out: (curve: unknown) => curve, bezier: () => (n: number) => n, step1: (n: number) => n },
     AccessibilityInfo: {
       isScreenReaderEnabled: () => Promise.resolve(false),
       isReduceMotionEnabled: () => Promise.resolve(false),
@@ -59,14 +79,12 @@ vi.mock('react-native', async () => {
   };
 });
 const sim = vi.hoisted(() => ({
-  animationEnds: [] as Array<() => void>,
   holdListSize: () => {},
   viewport: 640,
   width: 320,
   offset: 0,
   believed: null as number | null,
   losing: 0,
-  virtualGap: 0,
   short: Number.POSITIVE_INFINITY,
   queueing: false,
   queued: null as (() => void) | null,
@@ -74,9 +92,20 @@ const sim = vi.hoisted(() => ({
   props: null as any,
   data: [] as any[],
   heights: new Map<string, number>(),
-  pending: [] as Array<() => void>,
+  frames: 0,
+  lag: 0,
+  sizeLag: 0,
+  coalesceSize: false,
+  sizeReports: 0,
+  trailingGap: 0,
+  reports: [] as Array<{ due: number; deliver: () => void }>,
   log: [] as string[],
+  glide: null as ReturnType<typeof setInterval> | null,
+  glided: null as (() => void) | null,
+  native: 'ios' as 'ios' | 'android',
+  reduceMotion: true as boolean | null,
   inspectProcess: null as ((shrinkingBy: number) => void) | null,
+  reveal: null as ((rect: { top: number; bottom: number }) => void) | null,
 }));
 function simStyle() {
   return Object.assign({}, ...[sim.props?.contentContainerStyle].flat(Infinity).filter(Boolean)) as { paddingTop?: number; paddingBottom?: number };
@@ -95,22 +124,103 @@ function simLayout() {
     cursor += sim.heights.get(item.key) ?? 120;
   }
   const dataLength = cursor;
-  const contentLength = top + dataLength + simFooterHeight() + (style.paddingBottom ?? 0);
-  return { top, positions, contentLength, maxOffset: Math.max(0, contentLength - sim.viewport) };
+  const rawLength = top + dataLength + simFooterHeight() + (style.paddingBottom ?? 0);
+  const fill = sim.props?.alignItemsAtEnd ? Math.max(0, sim.viewport - sim.trailingGap - rawLength) : 0;
+  const contentLength = rawLength + fill;
+  return { top: top + fill, positions, contentLength, maxOffset: Math.max(0, contentLength - sim.viewport) };
 }
-function simEmit() {
-  const { contentLength } = simLayout();
-  sim.props?.onScroll?.({ nativeEvent: {
+function simEvent(name: string, lag = sim.lag) {
+  const nativeEvent = {
     contentOffset: { y: sim.offset, x: 0 },
-    contentSize: { height: contentLength, width: sim.width },
+    contentSize: { height: simLayout().contentLength, width: sim.width },
     layoutMeasurement: { height: sim.viewport, width: sim.width },
+  };
+  sim.reports.push({ due: sim.frames + lag, deliver: () => {
+    if (name === 'onScroll') sim.believed = null;
+    sim.props?.[name]?.({ nativeEvent });
   } });
 }
-function simRequest(next: number, reason: string) {
+function simDeliver() {
+  const due = sim.reports.filter(report => report.due <= sim.frames);
+  sim.reports = sim.reports.filter(report => report.due > sim.frames);
+  if (due.length) act(() => { for (const report of due) report.deliver(); });
+}
+function simEmit() {
+  simEvent('onScroll', 0);
+  simDeliver();
+}
+function simFrame() {
+  sim.frames++;
+  simDeliver();
+}
+const simPixel = (y: number) => Math.round(y * 4) / 4;
+const simReachable = (y: number) => Math.max(0, Math.min(simLayout().maxOffset, y));
+function simResolveScroll() {
+  const done = sim.glided;
+  sim.glided = null;
+  done?.();
+}
+function simStopGlide() {
+  if (!sim.glide) return;
+  clearInterval(sim.glide);
+  sim.glide = null;
+  if (sim.native === 'android') simEvent('onMomentumScrollEnd');
+}
+function simNativeScrollTo({ y, animated }: { y: number; animated?: boolean }, reason = 'native') {
+  if (sim.losing > 0) {
+    sim.losing -= 1;
+    sim.believed = simReachable(y);
+    sim.log.push('lost:' + Math.round(sim.believed));
+    return;
+  }
+  if (y > sim.short) {
+    sim.believed = simReachable(y);
+    sim.offset = sim.short;
+    sim.log.push('short:' + sim.short);
+    simEvent('onScroll');
+    return;
+  }
+  sim.believed = null;
+  const target = simPixel(simReachable(y));
+  if (!animated) sim.log.push(reason + ':' + Math.round(target));
+  if (target === sim.offset) return;
+  if (!animated) {
+    if (sim.native === 'ios') simStopGlide();
+    sim.offset = target;
+    simEvent('onScroll');
+    if (sim.native === 'ios' && sim.lag) { simEvent('onScroll'); simEvent('onMomentumScrollEnd'); }
+    return;
+  }
+  simStopGlide();
+  sim.log.push('glide');
+  sim.glide = setInterval(() => act(() => {
+    const left = Math.min(target, simLayout().maxOffset) - sim.offset;
+    sim.offset = simPixel(sim.offset + (Math.abs(left) > 1 ? Math.sign(left) * Math.max(1, Math.abs(left) * 0.2) : left));
+    simEvent('onScroll');
+    if (Math.abs(left) > 1) return;
+    clearInterval(sim.glide!);
+    sim.glide = null;
+    simEvent('onMomentumScrollEnd');
+    requestAnimationFrame(simResolveScroll);
+  }), 16);
+  if (sim.native === 'android') simEvent('onMomentumScrollBegin');
+}
+function simDropQueued() {
   sim.queued = null;
-  if (!sim.queueing) return simSetOffset(next, reason);
-  sim.log.push('queued:' + Math.round(next));
-  sim.queued = () => simSetOffset(next, reason);
+  simResolveScroll();
+}
+function simScroll(y: number, animated: boolean | undefined, reason: string) {
+  simDropQueued();
+  return new Promise<void>(done => {
+    sim.glided = done;
+    const send = () => {
+      simNativeScrollTo({ y, animated }, reason);
+      if (!sim.glide) requestAnimationFrame(() => { if (sim.glided === done) simResolveScroll(); });
+    };
+    if (!sim.queueing) return send();
+    sim.log.push('queued:' + Math.round(y));
+    sim.queued = send;
+  });
 }
 function simRelease() {
   const run = sim.queued;
@@ -118,35 +228,16 @@ function simRelease() {
   sim.queued = null;
   run?.();
 }
-function simSetOffset(next: number, reason: string) {
-  const { maxOffset } = simLayout();
-  const previous = sim.offset;
-  if (sim.losing > 0) {
-    sim.losing -= 1;
-    sim.believed = Math.max(0, Math.min(maxOffset, next));
-    sim.log.push('lost:' + Math.round(sim.believed));
-    return;
-  }
-  if (next > sim.short) {
-    sim.believed = Math.max(0, Math.min(maxOffset, next));
-    sim.offset = sim.short;
-    sim.log.push('short:' + sim.short);
-    sim.pending.push(() => { sim.believed = null; simEmit(); });
-    return;
-  }
-  sim.believed = null;
-  sim.offset = Math.max(0, Math.min(maxOffset, next));
-  sim.log.push(reason + ':' + Math.round(sim.offset));
-  if (sim.offset !== previous) sim.pending.push(simEmit);
-}
 const holdSimListSize = () => sim.holdListSize();
 vi.mock("@legendapp/list/react-native", () => ({
   useSyncLayout: () => holdSimListSize,
   LegendList: ({ data, renderItem, ref, ...props }: any) => {
     const previous = useRef<{ keys: string[]; positions: number[]; top: number } | null>(null);
+    const reported = useRef<number | null>(null);
     sim.props = props;
     sim.data = data;
     sim.inspectProcess = useContext(ProcessDisclosureViewport);
+    sim.reveal = useContext(MessageListRevealContext);
     const layout = simLayout();
     const keys = data.map((item: any) => item.key);
     const before = previous.current;
@@ -161,17 +252,17 @@ vi.mock("@legendapp/list/react-native", () => ({
     previous.current = { keys, positions: layout.positions, top: layout.top };
     useImperativeHandle(ref, () => ({
       getNativeScrollRef: () => ({
+        scrollTo: (options: { y: number; animated?: boolean }) => simNativeScrollTo(options),
         getBoundingClientRect: () => ({ top: 0, bottom: sim.viewport }),
-        scrollTo: ({ y }: { y: number }) => simSetOffset(y, 'native'),
+        measureInWindow: (done: (...frame: number[]) => void) => done(0, 0, sim.width, sim.viewport),
       }),
-      scrollItemIntoView() { sim.queued = null; return Promise.resolve(); },
-      scrollToEnd() { simRequest(Number.POSITIVE_INFINITY, 'end'); return Promise.resolve(); },
-      scrollToOffset({ offset }: { offset: number }) { simRequest(offset, 'offset'); return Promise.resolve(); },
+      scrollItemIntoView() { simDropQueued(); return Promise.resolve(); },
+      scrollToEnd({ animated }: { animated?: boolean } = {}) { return simScroll(Number.POSITIVE_INFINITY, animated, 'end'); },
+      scrollToOffset({ offset, animated }: { offset: number; animated?: boolean }) { return simScroll(offset, animated, 'offset'); },
       scrollToIndex({ index, viewOffset = 0, viewPosition = 0 }: { index: number; viewOffset?: number; viewPosition?: number }) {
         const current = simLayout();
         const size = sim.heights.get(sim.data[index]?.key) ?? 120;
-        simRequest(current.top + (current.positions[index] ?? 0) - viewOffset - viewPosition * (sim.viewport - size), 'index' + index);
-        return Promise.resolve();
+        return simScroll(current.top + (current.positions[index] ?? 0) - viewOffset - viewPosition * (sim.viewport - size), false, 'index' + index);
       },
       getState() {
         const current = simLayout();
@@ -179,7 +270,7 @@ vi.mock("@legendapp/list/react-native", () => ({
         const sizes = new Map<string, number>(sim.data.map((item: any) => [item.key, sim.heights.get(item.key) ?? 120]));
         const start = current.positions.findIndex((position, index) => current.top + position + (sizes.get(sim.data[index].key) ?? 0) > scroll);
         return {
-          data: sim.data, contentLength: current.contentLength + sim.virtualGap, scrollLength: sim.viewport, scroll,
+          data: sim.data, contentLength: current.contentLength + sim.trailingGap, scrollLength: sim.viewport, scroll,
           start, end: sim.data.length - 1, isAtEnd: scroll >= current.maxOffset - 1, isAtStart: scroll <= 1,
           sizes,
           positionAtIndex: (index: number) => current.positions[index],
@@ -194,8 +285,30 @@ vi.mock("@legendapp/list/react-native", () => ({
     useLayoutEffect(() => {
       props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: sim.width, height: sim.viewport } } });
     }, []);
+    const measured = useRef(new Map<string, number>());
     useLayoutEffect(() => {
-      props.onContentSizeChange?.(sim.width, layout.contentLength);
+      const last = measured.current;
+      measured.current = new Map(sim.data.map((item: any) => [item.key, sim.heights.get(item.key) ?? 120]));
+      for (const [itemKey, size] of measured.current) {
+        const previous = last.get(itemKey);
+        if (previous !== undefined && previous !== size) sim.props?.onItemSizeChanged?.({ itemKey, size, previous });
+      }
+    });
+    useLayoutEffect(() => {
+      const { maxOffset } = simLayout();
+      if (sim.offset > maxOffset) {
+        sim.offset = maxOffset;
+        simEvent('onScroll');
+      }
+      const deliver = () => {
+        const height = sim.coalesceSize ? simLayout().contentLength : layout.contentLength;
+        if (sim.coalesceSize && height === reported.current) return;
+        reported.current = height;
+        sim.sizeReports++;
+        sim.props?.onContentSizeChange?.(sim.width, height);
+      };
+      if (sim.sizeLag) sim.reports.push({ due: sim.frames + sim.sizeLag, deliver });
+      else deliver();
     }, [layout.contentLength]);
     return [createElement("header", { key: "list-header" }, props.ListHeaderComponent), ...data.map((item: any, index: number) =>
       createElement("section", { key: item.key, "data-row": item.key }, renderItem({ item, index })))];
@@ -233,7 +346,8 @@ vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock('@/session/usePluginResultCard', () => ({ usePluginResultCard: () => ({}), useSessionPluginResource: () => ({ title: 'Art' }) }));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ downloadRemoteMediaShareTemp: vi.fn() }));
-vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
+vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => sim.reduceMotion }));
+vi.mock('@/components/LoopMotion', () => ({ LoopMotion: ({ children }: any) => children, LoopClock: ({ children }: any) => children }));
 vi.mock('@/platform/chrome', () => ({
   NativePullDownMenu: ({ children }: any) => children,
   showActionMenu: vi.fn(),
@@ -255,9 +369,9 @@ for (const [module, name] of [
 ] as const) vi.doMock(module, () => ({ [name]: () => null }));
 
 const { MessageRenderer } = await import("@/session/MessageRenderer");
-import { Platform } from "react-native";
 import { spacing } from "@/theme/tokens";
 import { ProcessDisclosureViewport } from "@/session/useProcessDisclosureViewport";
+import { MessageListRevealContext } from "@/session/messageListReveal";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
 import { messageReadingPosition, clearMessageReadingPositions } from "@/session/messageReadingPosition";
 import { MessageHistoryActive, MessageHistoryPositioning } from "@/session/messageHistoryActivity";
@@ -293,14 +407,17 @@ function open(
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const items = buildMobileMessageRenderItems(messages, {});
   sim.offset = 0;
+  sim.reports = [];
   sim.believed = null;
   sim.losing = losing;
-  sim.virtualGap = Platform.OS === 'android' ? spacing.lg : 0;
+  sim.trailingGap = Platform.OS === 'android' ? spacing.lg : 0;
   sim.short = Number.POSITIVE_INFINITY;
   sim.queueing = false;
   sim.queued = null;
-  sim.pending = [];
   sim.log = [];
+  if (sim.glide) clearInterval(sim.glide);
+  sim.glide = null;
+  sim.glided = null;
   sim.heights = new Map(items.map(item => [item.key, heights[item.key] ?? (item.type === 'message' && String((item as any).message?.body ?? '').length > 1000 ? 1400 : 96)]));
   const host = document.createElement('div');
   const root = createRoot(host);
@@ -323,8 +440,7 @@ function open(
   const settle = (times = 20) => {
     for (let round = 0; round < times; round++) {
       act(() => { vi.advanceTimersByTime(50); });
-      const queued = sim.pending.splice(0);
-      if (queued.length) act(() => { for (const run of queued) run(); });
+      simFrame();
     }
   };
   settle(rounds);
@@ -343,7 +459,12 @@ function open(
     const index = sim.data.findIndex(item => item.key === key(id));
     return layout.top + layout.positions[index]! - sim.offset;
   };
-  return { items, host, view, top, settle, rerender: (extra: Record<string, unknown>) => { act(() => root.render(element(extra))); settle(); }, unmount: () => act(() => root.unmount()) };
+  const paint = (extra: Record<string, unknown>) => act(() => root.render(element(extra)));
+  const frame = () => {
+    act(() => { vi.advanceTimersByTime(16); });
+    simFrame();
+  };
+  return { items, host, view, top, settle, paint, frame, rerender: (extra: Record<string, unknown>) => { act(() => root.render(element(extra))); settle(); }, unmount: () => act(() => root.unmount()) };
 }
 
 afterEach(() => {
@@ -356,16 +477,21 @@ const key = (id: string) => 'message-' + id;
 const tall = (ids: string[], height = 420) => Object.fromEntries(ids.map(id => [key(id), height]));
 const ids = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => 'm' + String(from + i).padStart(2, '0'));
 
+function touch(r: ReturnType<typeof open>, type: string, pageY: number) {
+  act(() => { r.host.querySelector('[data-testid="message.workGroupToggle"]')!.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { pageY })); });
+}
 function drag(r: ReturnType<typeof open>, deltas: number[]) {
   const metrics = () => ({ contentOffset: { y: sim.offset }, contentSize: { height: simLayout().contentLength }, layoutMeasurement: { height: sim.viewport } });
-  act(() => { sim.props.onScrollBeginDrag?.({ nativeEvent: metrics() }); });
+  simStopGlide();
+  simEvent('onScrollBeginDrag', 0);
+  simDeliver();
   sim.believed = null;
   for (const delta of deltas) {
     sim.offset = Math.max(0, Math.min(simLayout().maxOffset, sim.offset + delta));
-    act(() => simEmit());
+    simEmit();
   }
   act(() => { sim.props.onScrollEndDrag?.({ nativeEvent: { ...metrics(), velocity: { y: 0 } } }); });
-  r.settle();
+  return r.settle();
 }
 
 const TOP_BAR = 56;
@@ -538,7 +664,7 @@ describe('a scroll the screen never carried out while the list believes it did',
   const frames = (count: number) => {
     for (let frame = 0; frame < count; frame++) {
       act(() => { vi.advanceTimersByTime(16); });
-      act(() => { for (const run of sim.pending.splice(0)) run(); });
+      simFrame();
     }
   };
 
@@ -567,7 +693,7 @@ describe('a scroll the screen never carried out while the list believes it did',
     try {
       const onCompanionReadThrough = vi.fn();
       const r = open(conversation(30), { ...entry(at('m28')), onCompanionReadThrough }, {}, 2);
-      expect(sim.virtualGap).toBeGreaterThan(0);
+      expect(sim.trailingGap).toBeGreaterThan(0);
       expect(r.view().atLatest).toBe(true);
       expect(jump(r)).toBeNull();
       for (const id of ids(31, 32)) sim.heights.set(key(id), 96);
@@ -594,7 +720,7 @@ describe('a scroll the screen never carried out while the list believes it did',
     expect(sim.offset).toBe(0);
     act(() => simRelease());
     act(() => {
-      for (const run of sim.pending.splice(0)) run();
+      simDeliver();
       sim.props.onViewableItemsChanged({ viewableItems: [{ item: sim.data.at(-1), key: key('m30'), index: 29, isViewable: true }], changed: [] });
     });
     expect(r.view().atLatest).toBe(true);
@@ -1015,7 +1141,7 @@ describe('silent collaboration turns in a companion chat', () => {
 
   it('folds a turn that was read open only after the reader is back at the latest message and has let go', () => {
     const r = openChat(withTurn('m13', false));
-    act(() => { for (const end of sim.animationEnds.splice(0)) end(); });
+    r.settle();
     expect(rowKeys()).toContain(key('m13'));
     drag(r, [-600]);
     r.rerender({ messages: withTurn('m13', true) });
@@ -1035,7 +1161,7 @@ describe('silent collaboration turns in a companion chat', () => {
 
   it('folds a turn that was read open at the latest message without waiting for a gesture', () => {
     const r = openChat(withTurn('m13', false));
-    act(() => { for (const end of sim.animationEnds.splice(0)) end(); });
+    r.settle();
     const rowsWhenHeld: string[][] = [];
     sim.holdListSize = () => { rowsWhenHeld.push(rowKeys()); };
     r.rerender({ messages: withTurn('m13', true) });
@@ -1056,6 +1182,1031 @@ describe('opening a topic from a companion chat', () => {
     expect(r.view()).toMatchObject({ lastVisible: key('m60'), latestClear: true, atLatest: true });
     expect(onLoadEarlier).not.toHaveBeenCalled();
     r.unmount();
+  });
+});
+
+describe('opening a tool step while a task is running', () => {
+  const row = (id: string, role: string, minute: number, content: unknown, extra: object = {}) => ({
+    id, clientId: id, sessionId: 'task', role, toolUseId: null, agentMeta: null, content,
+    createdAt: new Date(BASE + minute * 60_000).toISOString(), ...extra,
+  }) as unknown as RemoteMessage;
+  const step = (id: string, minute: number) => [
+    row(id, 'tool_use', minute, { toolName: 'Bash', toolUseId: id, input: { command: 'echo ' + id } }, { toolUseId: id }),
+    row(id + '-result', 'tool_result', minute + 0.01, 'line '.repeat(50), { toolUseId: id }),
+  ];
+  const thinking = (id: string, minute: number) => [row(id, 'thinking', minute, { text: 'First thought\nSecond thought' })];
+  const card = (minute: number) => [row('card', 'tool_use', minute,
+    { toolName: 'TodoWrite', toolUseId: 'card', input: { todos: [{ content: 'Next', status: 'pending' }] } }, { toolUseId: 'card' })];
+  const answer = (minute: number) => [row('reply', 'assistant', minute, 'Reply')];
+  const CLOSED = 96;
+  const OPEN = 900;
+  const CARD = 'todo-card';
+
+  beforeEach(() => { sim.reduceMotion = false; sim.lag = 2; });
+  afterEach(() => { sim.reduceMotion = true; sim.native = 'ios'; sim.lag = 0; sim.sizeLag = 0; sim.coalesceSize = false; sim.trailingGap = 0; Platform.OS = 'ios'; });
+
+  let opened = 0;
+  async function openTask(count: number, { work = step, streaming = true, after = [] as RemoteMessage[], props = {} as Record<string, unknown> } = {}) {
+    const run = ++opened;
+    let messages = [...conversation(count), ...work('work-' + run, count), ...after];
+    const build = () => buildMobileMessageRenderItems(messages, { isSessionStreaming: streaming });
+    const group = build().find(item => item.type === 'work_group')!.key;
+    const shown = () => ({ items: build(), isSessionStreaming: streaming, ...props });
+    const r = open(messages, { companion: false, ...shown() });
+    const frame = async () => { r.frame(); await act(async () => {}); };
+    const settle = async () => { for (let count = 0; count < 60; count++) await frame(); };
+    sim.heights.set(group, CLOSED);
+    r.paint(shown());
+    await settle();
+    const groupTop = () => {
+      const layout = simLayout();
+      return layout.top + layout.positions[sim.data.findIndex(item => item.key === group)]! - sim.offset;
+    };
+    const press = (id: string, index = 0) =>
+      act(() => r.host.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)[index]!.click());
+    const animate = async (from: number, to: number, extra: Record<string, unknown> = {}) => {
+      const tops: number[] = [];
+      for (const progress of [0.1, 0.3, 0.6, 0.9, 1]) {
+        sim.heights.set(group, from + (to + 1 - from) * progress);
+        r.paint({ ...shown(), ...extra });
+        for (let count = 0; count < 3; count++) await frame();
+        tops.push(groupTop());
+      }
+      sim.heights.set(group, to);
+      r.paint({ ...shown(), ...extra });
+      return [...tops, groupTop()];
+    };
+    const play = async (frames: number) => {
+      let largest = 0;
+      for (let count = 0; count < frames; count++) {
+        const before = sim.offset;
+        await frame();
+        largest = Math.max(largest, Math.abs(sim.offset - before));
+      }
+      return largest;
+    };
+    const add = async (more: RemoteMessage[], tail: string, height: number) => {
+      if (!messages.includes(more[0]!)) messages = [...messages, ...more];
+      sim.heights.set(tail, height);
+      r.paint({ ...shown(), readingTail: { clientId: more[0]!.clientId! } });
+      await settle();
+    };
+    const later = card(count + 1);
+    const reply = answer(count + 2);
+    return {
+      ...r, group, groupTop, press, animate, play, settle, shown,
+      grow(height: number) { sim.heights.set(CARD, height); r.paint(shown()); },
+      async resize(item: string, height: number) {
+        sim.heights.set(item, height);
+        messages = [...messages];
+        r.paint(shown());
+        await play(1);
+      },
+      dropDetails() {
+        messages = messages.filter(message => message.role !== 'tool_result');
+        r.paint(shown());
+      },
+      tap: (index = 0) => press('message.toolRowToggle', index),
+      async openStep(index = 0) { this.tap(index); const tops = await animate(CLOSED, OPEN); await settle(); return tops; },
+      closeStep(index = 0, height = CLOSED) {
+        this.tap(index);
+        sim.heights.set(group, height);
+        r.paint(shown());
+        return groupTop();
+      },
+      async cardWith(groupHeight: number, height: number, frames = 60) {
+        sim.heights.set(group, groupHeight).set(CARD, height);
+        messages = [...messages, ...later];
+        r.paint({ ...shown(), readingTail: { clientId: 'card' } });
+        await play(frames);
+      },
+      newCard: (height: number) => add(later, CARD, height),
+      reply: (height: number) => add(reply, key('reply'), height),
+    };
+  }
+  const LATEST = '[data-testid="message.jumpToLatestButton"], [data-testid="message.newMessageButton"]';
+  const scrolls = () => sim.log.filter(entry => !entry.startsWith('index'));
+  const following = async (r: Awaited<ReturnType<typeof openTask>>) => {
+    const seen: boolean[] = [];
+    for (const height of [40, 120, 280]) {
+      await r.reply(height);
+      const { atLatest, latestClear } = r.view();
+      seen.push(atLatest && latestClear);
+    }
+    return seen;
+  };
+  const still = (count: number, value: number) => Array.from({ length: count }, () => value);
+
+  const jumpToLatest = async (r: Awaited<ReturnType<typeof openTask>>) => {
+    act(() => r.host.querySelector<HTMLElement>(LATEST)!.click());
+    await r.play(120);
+    expect(r.view()).toMatchObject({ atLatest: true, latestClear: true });
+    expect(r.host.querySelector(LATEST)).toBeNull();
+  };
+
+  it.each([60, 400, 2560])('leaves the title where it was tapped when the step closes with %s pt of output below it, and follows again from the button', async height => {
+    const r = await openTask(12);
+    const start = r.groupTop();
+    expect(r.view().atLatest).toBe(true);
+    expect(await r.openStep()).toEqual(still(6, start));
+    await r.newCard(height);
+    expect(r.groupTop()).toBe(start);
+    sim.log = [];
+    expect(r.closeStep()).toBe(start);
+    expect(await r.play(60)).toBe(0);
+    await r.newCard(height + 200);
+    expect(r.groupTop()).toBe(start);
+    expect(scrolls()).toEqual([]);
+    expect(r.host.querySelector(LATEST)).not.toBeNull();
+    await jumpToLatest(r);
+    if (height + 200 < sim.viewport) expect(await following(r)).toEqual([true, true, true]);
+    r.unmount();
+  });
+
+  it.each([3, 12, 20, 24])('rests at the end in one step, keeps the title on screen and keeps following when the closed step ends %s pt from the end', async distance => {
+    const r = await openTask(12);
+    const start = r.groupTop();
+    await r.openStep(); await r.newCard(distance);
+    sim.log = [];
+    expect(r.closeStep()).toBe(start - distance);
+    expect(sim.offset).toBe(simLayout().maxOffset);
+    expect(await r.play(130)).toBe(0);
+    tapList(r);
+    expect(await r.play(60)).toBe(0);
+    expect(sim.log).not.toContain('glide');
+    expect(r.host.querySelector(LATEST)).toBeNull();
+    await r.newCard(200);
+    expect(r.view()).toMatchObject({ atLatest: true, latestClear: true });
+    expect(await following(r)).toEqual([true, true, true]);
+    r.unmount();
+  });
+
+  it.each(['ios', 'android'] as const)('rests at the end in one step on %s when the content left after closing is too short to hold the title', async native => {
+    sim.native = native;
+    const r = await openTask(12);
+    await r.openStep(); await r.newCard(60);
+    await drag(r, [200, 200]);
+    const before = sim.offset;
+    expect(r.view().atLatest).toBe(false);
+    r.closeStep();
+    expect(sim.offset).toBe(simLayout().maxOffset);
+    expect(sim.offset).toBeLessThan(before);
+    expect(await r.play(60)).toBe(0);
+    expect(sim.log).not.toContain('glide');
+    r.unmount();
+  });
+
+  describe.each([1, 3, 12, 40])('when the list reports its new height %s frames late', late => {
+    it.each([
+      ['output lands, then the step grows', { output: 2, grows: 3, refresh: 8, more: 12 }],
+      ['the step grows, then output lands', { output: 4, grows: 3, refresh: 8, more: 12 }],
+      ['both land together', { output: 3, grows: 3, refresh: 8, more: 12 }],
+      ['output keeps landing back to back', { output: 3, grows: 3, refresh: 4, more: 5 }],
+    ])('keeps an opened step above a running reply in place: %s', async (_, at) => {
+      const running = [...step('work-' + (opened + 1), 12), row('running', 'assistant', 12.5, 'Reply')];
+      const r = await openTask(12, { work: () => running });
+      const cards = (count: number, end = '') => Array.from({ length: count }, (_, i) =>
+        row('late' + i, 'assistant', 13 + i * 0.1, 'Card ' + i + (i === 3 ? end : '')));
+      let shown: RemoteMessage[] = [];
+      const show = (messages = shown) => {
+        shown = messages;
+        for (const message of messages) sim.heights.set(key(message.clientId!), 200);
+        r.paint({ ...r.shown(), items: buildMobileMessageRenderItems([...conversation(12), ...running, ...messages], { isSessionStreaming: true }) });
+      };
+      r.press('message.workGroupToggle');
+      await r.settle();
+      const start = r.groupTop();
+      sim.sizeLag = late;
+      r.tap();
+      const tops = new Set<number>();
+      for (let frame = 1; frame <= late + 20; frame++) {
+        if (frame === at.grows) { sim.heights.set(r.group, OPEN); show(); }
+        if (frame === at.output) show(cards(4));
+        if (frame === at.refresh) show(cards(4, '.'));
+        if (frame === at.more) show(cards(8, '.'));
+        await r.play(1);
+        tops.add(r.groupTop());
+      }
+      expect([...tops]).toEqual([start]);
+      expect(r.host.querySelector(LATEST)).not.toBeNull();
+      r.unmount();
+    });
+  });
+
+  it('keeps the newest rows laid out only while an open step holds the list back', async () => {
+    const r = await openTask(12);
+    expect(sim.props.alwaysRender?.bottom).toBeUndefined();
+    await r.openStep();
+    expect(sim.props.alwaysRender?.bottom).toBe(6);
+    await r.newCard(400);
+    expect(sim.props.alwaysRender?.bottom).toBe(6);
+    r.closeStep();
+    await r.newCard(430);
+    expect(sim.props.alwaysRender?.bottom).toBeUndefined();
+    r.unmount();
+  });
+
+  it('keeps following when nothing arrived while the step was open', async () => {
+    const r = await openTask(12);
+    const start = r.groupTop();
+    await r.openStep();
+    sim.log = [];
+    expect(r.closeStep()).toBe(start);
+    await r.settle();
+    expect(scrolls()).toEqual([]);
+    expect(r.groupTop()).toBe(start);
+    expect(await following(r)).toEqual([true, true, true]);
+    r.unmount();
+  });
+
+  it('ends where a task ends whose steps were never opened, also when the reply outgrows the screen', async () => {
+    const heights = [40, 120, 280, 700, 1500];
+    const positions = async (r: Awaited<ReturnType<typeof openTask>>) => {
+      const seen: { offset: number; atLatest: boolean }[] = [];
+      for (const height of heights) {
+        await r.reply(height);
+        seen.push({ offset: sim.offset, atLatest: r.view().atLatest });
+      }
+      return seen;
+    };
+    const r = await openTask(12);
+    await r.openStep(); r.closeStep(); await r.settle();
+    const touched = await positions(r);
+    r.unmount();
+    clearMessageReadingPositions();
+    const untouched = await openTask(12);
+    expect(touched).toEqual(await positions(untouched));
+    expect(touched.at(-1)!.atLatest).toBe(false);
+    untouched.unmount();
+  });
+
+  it('stays where it was when the reader was not at the latest output before opening the step', async () => {
+    const r = await openTask(12);
+    await drag(r, [-60, -60]);
+    const before = sim.offset;
+    await r.openStep(); await r.newCard(60); r.closeStep(); await r.settle();
+    expect(sim.offset).toBe(before);
+    await r.reply(200);
+    expect(sim.offset).toBe(before);
+    r.unmount();
+  });
+
+  it('stays where the reader scrolled to while the step was open', async () => {
+    const r = await openTask(12);
+    await r.openStep(); await r.newCard(60);
+    await drag(r, [-60, -60]);
+    const before = sim.offset;
+    r.closeStep(); await r.settle();
+    expect(sim.offset).toBe(before);
+    await r.reply(200);
+    expect(sim.offset).toBe(before);
+    r.unmount();
+  });
+
+  it('follows again when the reader scrolled away and then back to the end while the step was open', async () => {
+    const r = await openTask(12);
+    await r.openStep(); await r.newCard(60);
+    await drag(r, [-60, -60]);
+    await drag(r, Array(12).fill(300));
+    expect(r.view().atLatest).toBe(true);
+    r.closeStep(); await r.settle();
+    expect(r.view().atLatest).toBe(true);
+    expect(await following(r)).toEqual([true, true, true]);
+    r.unmount();
+  });
+
+  it.each([[0, 1], [1, 0]])('leaves the titles where they are when two open steps close, step %s first', async (first, second) => {
+    const r = await openTask(12, { work: (id, minute) => [...step(id + 'a', minute), ...step(id + 'b', minute + 0.1)] });
+    const start = r.groupTop();
+    r.tap(0); await r.animate(CLOSED, 500); await r.settle();
+    r.tap(1); await r.animate(500, OPEN); await r.settle();
+    await r.newCard(60);
+    sim.log = [];
+    r.tap(first); await r.animate(OPEN, 500); await r.settle();
+    await r.newCard(90);
+    expect(r.groupTop()).toBe(start);
+    r.tap(second); await r.animate(500, CLOSED); await r.settle();
+    expect(r.groupTop()).toBe(start);
+    expect(scrolls()).toEqual([]);
+    await jumpToLatest(r);
+    expect(await following(r)).toEqual([true, true, true]);
+    r.unmount();
+  });
+
+  describe.each(['work group', 'thinking line'])('with a %s', kind => {
+    async function openLine() {
+      if (kind === 'work group') return { r: await openTask(12, { streaming: false, after: [row('done', 'assistant', 12.5, 'Done', { agentMeta: { turnCompleted: true } })] }), toggle: 'message.workGroupToggle' };
+      const r = await openTask(12, { work: (id, minute) => [...step(id, minute), ...thinking(id + '-thought', minute + 0.1)] });
+      r.press('message.workGroupToggle'); await r.animate(CLOSED, CLOSED); await r.settle();
+      await drag(r, [-60, 300]);
+      return { r, toggle: 'message.workThinkingToggle' };
+    }
+    const openAndClose = async ({ r, toggle }: Awaited<ReturnType<typeof openLine>>, between: () => unknown) => {
+      expect(r.view().atLatest).toBe(true);
+      r.press(toggle); await r.animate(OPEN, OPEN); await r.settle();
+      await r.newCard(60);
+      await between();
+      sim.log = [];
+      const before = sim.offset;
+      r.press(toggle); await r.animate(CLOSED, CLOSED);
+      return { before, largest: await r.play(60) };
+    };
+
+    it('does not move when it closes', async () => {
+      const line = await openLine();
+      const { before, largest } = await openAndClose(line, () => {});
+      expect(largest).toBe(0);
+      expect(sim.offset).toBe(before);
+      expect(scrolls()).toEqual([]);
+      await jumpToLatest(line.r);
+      expect(await following(line.r)).toEqual([true, true, true]);
+      line.r.unmount();
+    });
+
+    it('stays where the reader scrolled to', async () => {
+      const line = await openLine();
+      const { before } = await openAndClose(line, () => drag(line.r, [-60, -60]));
+      expect(sim.offset).toBe(before);
+      await line.r.reply(200);
+      expect(sim.offset).toBe(before);
+      line.r.unmount();
+    });
+  });
+
+  type Task = Awaited<ReturnType<typeof openTask>>;
+  const tapList = (r: Task) => { touch(r, 'touchstart', 300); touch(r, 'touchend', 300); };
+  async function staysThroughNewOutput(r: Task, shown = 400) {
+    await r.play(100);
+    const before = sim.offset;
+    for (const more of [30, 60, 120, 300]) { r.grow(shown + more); await r.play(30); }
+    await r.play(100);
+    r.grow(shown + 360);
+    await r.play(30);
+    await r.reply(200);
+    expect(sim.offset).toBe(before);
+    expect(r.host.querySelector(LATEST)).not.toBeNull();
+    return before;
+  }
+
+  describe.each(['ios', 'android'] as const)('with a list that scrolls like %s', native => {
+    beforeEach(() => { sim.native = native; });
+
+    async function closedTask() {
+      const r = await openTask(12);
+      await r.openStep(); await r.newCard(400); r.closeStep();
+      expect(r.view().atLatest).toBe(false);
+      return r;
+    }
+
+    it('stays where the reader drags to right after the step closed, and follows again from the button or the end', async () => {
+      const r = await closedTask();
+      await drag(r, [-60, -60]);
+      await staysThroughNewOutput(r);
+      await jumpToLatest(r);
+      await drag(r, [-60, -60]);
+      await staysThroughNewOutput(r, 800);
+      await drag(r, Array(12).fill(300));
+      expect(r.host.querySelector(LATEST)).toBeNull();
+      expect(await following(r)).toEqual([true, true, true]);
+      r.unmount();
+    });
+
+    it('does not move under a tap or a resting finger right after the step closed', async () => {
+      const r = await closedTask();
+      sim.log = [];
+      tapList(r);
+      touch(r, 'touchstart', 300);
+      expect(await r.play(30)).toBe(0);
+      touch(r, 'touchend', 300);
+      expect(await r.play(30)).toBe(0);
+      expect(scrolls()).toEqual([]);
+      expect(r.host.querySelector(LATEST)).not.toBeNull();
+      r.unmount();
+    });
+
+    it('does nothing more once the task is closed', async () => {
+      const r = await closedTask();
+      sim.log = [];
+      r.unmount();
+      await r.play(100);
+      expect(sim.log).toEqual([]);
+    });
+
+    it('keeps following after an ordinary tap at the latest output', async () => {
+      const r = await openTask(12);
+      await r.newCard(60);
+      sim.log = [];
+      const before = sim.offset;
+      tapList(r);
+      await r.play(30);
+      expect(sim.log).toEqual([]);
+      expect(sim.offset).toBe(before);
+      expect(await following(r)).toEqual([true, true, true]);
+      r.unmount();
+    });
+
+    it('stays where the reader scrolled to by hand', async () => {
+      const r = await openTask(12);
+      await r.newCard(400);
+      await drag(r, [-120, -120]);
+      const before = sim.offset;
+      sim.log = [];
+      await r.reply(200);
+      expect(sim.offset).toBe(before);
+      expect(scrolls()).toEqual([]);
+      expect(r.host.querySelector(LATEST)).not.toBeNull();
+      r.unmount();
+    });
+
+    it('returns to the latest output when the reader sends a message', async () => {
+      const r = await openTask(12);
+      await r.newCard(400);
+      await drag(r, [-120, -120]);
+      r.paint({ ...r.shown(), followLatestRequestKey: 'sent' });
+      await r.play(120);
+      expect(r.view().atLatest).toBe(true);
+      expect(r.host.querySelector(LATEST)).toBeNull();
+      r.unmount();
+    });
+
+    it('returns to the latest output from the button, and a tap on the way does not add a scroll', async () => {
+      const r = await openTask(12);
+      await r.newCard(400);
+      await drag(r, [-120, -120]);
+      await jumpToLatest(r);
+      await drag(r, [-120, -120]);
+      act(() => r.host.querySelector<HTMLElement>(LATEST)!.click());
+      await r.play(3);
+      sim.log = [];
+      touch(r, 'touchstart', 300);
+      await r.play(3);
+      expect(sim.log).toEqual([]);
+      touch(r, 'touchend', 300);
+      await r.play(120);
+      expect(await following(r)).toEqual([true, true, true]);
+      r.unmount();
+    });
+  });
+
+  it.each(['touchend', 'touchcancel'])('does not move under a finger resting while the step closes, nor after %s', async lift => {
+    const r = await openTask(12);
+    await r.openStep(); await r.newCard(400);
+    touch(r, 'touchstart', 300);
+    const before = sim.offset;
+    r.closeStep();
+    await r.play(40);
+    touch(r, lift, 300);
+    await r.play(20);
+    await r.newCard(430);
+    expect(sim.offset).toBe(before);
+    expect(r.host.querySelector(LATEST)).not.toBeNull();
+    r.unmount();
+  });
+
+  it('stays put and keeps the way back to the latest output when a finger lifts while another step is still open', async () => {
+    const r = await openTask(12, { work: (id, minute) => [...step(id + 'a', minute), ...step(id + 'b', minute + 0.1)] });
+    r.tap(0); await r.animate(CLOSED, 500); await r.settle();
+    r.tap(1); await r.animate(500, OPEN); await r.settle();
+    await r.newCard(400);
+    touch(r, 'touchstart', 300);
+    r.closeStep(0, 500);
+    await r.newCard(700);
+    const before = sim.offset;
+    touch(r, 'touchend', 300);
+    await r.play(40);
+    expect(sim.offset).toBe(before);
+    expect(r.host.querySelector(LATEST)).not.toBeNull();
+    r.unmount();
+  });
+
+  it('does not move when the step closes while earlier messages load', async () => {
+    const r = await openTask(12);
+    await r.openStep(); await r.newCard(400);
+    let loaded = () => {};
+    const onLoadEarlier = vi.fn(() => new Promise<void>(done => { loaded = done; }));
+    const history = { onLoadEarlier, canLoadEarlier: true, loadEarlierProgressKey: 'page-1' };
+    r.paint({ ...r.shown(), ...history });
+    act(() => { simEmit(); });
+    await r.play(20);
+    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+    const before = sim.offset;
+    r.tap(); await r.animate(CLOSED, CLOSED, history);
+    await r.play(40);
+    expect(sim.offset).toBe(before);
+    await act(async () => { loaded(); });
+    await r.play(120);
+    await r.newCard(430);
+    expect(sim.offset).toBe(before);
+    r.unmount();
+  });
+
+  it('keeps the title where it is when the step is opened and closed again right after closing', async () => {
+    const r = await openTask(12);
+    const start = r.groupTop();
+    await r.openStep(); await r.newCard(400);
+    sim.log = [];
+    r.closeStep();
+    await r.play(3);
+    r.tap(); await r.play(12);
+    expect(await r.animate(CLOSED, OPEN)).toEqual(still(6, start));
+    r.closeStep(); await r.settle();
+    expect(r.groupTop()).toBe(start);
+    expect(scrolls()).toEqual([]);
+    r.unmount();
+  });
+
+  it('does not scroll a task the reader has left', async () => {
+    const r = await openTask(12);
+    await r.openStep(); await r.newCard(400); r.closeStep();
+    await r.play(3);
+    const before = sim.offset;
+    sim.log = [];
+    r.paint({ ...r.shown(), active: false });
+    await r.play(60);
+    sim.heights.set(CARD, 700);
+    r.paint({ ...r.shown(), active: false });
+    await r.play(60);
+    expect(scrolls()).toEqual([]);
+    expect(sim.offset).toBe(before);
+    r.unmount();
+  });
+
+  it('does not move when the details of an open step disappear', async () => {
+    const r = await openTask(12, { work: (id, minute) => [
+      row(id, 'tool_use', minute, { toolName: 'collab:wait', toolUseId: id, input: {} }, { toolUseId: id }),
+      row(id + '-result', 'tool_result', minute + 0.01, 'Waiting for the helper', { toolUseId: id }),
+    ] });
+    await r.openStep(); await r.newCard(400);
+    expect(r.host.textContent).toContain('Waiting for the helper');
+    r.dropDetails();
+    expect(r.host.textContent).not.toContain('Waiting for the helper');
+    expect(r.host.querySelectorAll('[data-testid="message.toolRowToggle"]')).toHaveLength(1);
+    const before = sim.offset;
+    await r.animate(CLOSED, CLOSED);
+    expect(await r.play(80)).toBe(0);
+    expect(sim.offset).toBe(before);
+    expect(r.host.querySelector(LATEST)).not.toBeNull();
+    r.unmount();
+  });
+
+  it('leaves the title where it was tapped with reduce motion', async () => {
+    sim.reduceMotion = true;
+    const r = await openTask(12);
+    const start = r.groupTop();
+    r.tap(); await r.animate(OPEN, OPEN); await r.settle();
+    await r.newCard(400);
+    sim.log = [];
+    expect(r.closeStep()).toBe(start);
+    await r.settle();
+    expect(r.groupTop()).toBe(start);
+    expect(scrolls()).toEqual([]);
+    r.unmount();
+  });
+
+  it.each([OPEN, 180])('follows new output again after a step opened to %s pt closes in a task shorter than the screen', async height => {
+    const arriving = [40, 120, 200, 280, 700, 1500];
+    const views = async (task: Task) => {
+      const seen: { offset: number; atLatest: boolean; latestClear: boolean }[] = [];
+      for (const size of arriving) {
+        await task.reply(size);
+        const { atLatest, latestClear } = task.view();
+        seen.push({ offset: sim.offset, atLatest, latestClear });
+      }
+      return seen;
+    };
+    const r = await openTask(2);
+    r.tap(); await r.animate(CLOSED, height); await r.settle();
+    r.tap(); await r.animate(height, CLOSED); await r.settle();
+    const afterClosing = await views(r);
+    r.unmount();
+    clearMessageReadingPositions();
+    const neverOpened = await openTask(2);
+    expect(afterClosing).toEqual(await views(neverOpened));
+    expect(afterClosing.slice(0, 4).every(view => view.atLatest && view.latestClear)).toBe(true);
+    neverOpened.unmount();
+  });
+
+  it.each([12, 2])('leaves an open step where it is until the reader returns to the end of a task with %s messages', async count => {
+    const r = await openTask(count);
+    await r.openStep();
+    const start = r.groupTop();
+    await r.newCard(200); await r.newCard(500);
+    expect(r.groupTop()).toBe(start);
+    await drag(r, [-60, -60]);
+    const away = r.groupTop();
+    await r.newCard(800);
+    expect(r.groupTop()).toBe(away);
+    await drag(r, Array(12).fill(300));
+    for (const height of [1000, 1400]) {
+      await r.newCard(height);
+      expect(r.view()).toMatchObject({ atLatest: true, latestClear: true });
+    }
+    r.unmount();
+  });
+
+  describe('when the first new output lands with the step', () => {
+    const jump = (r: Awaited<ReturnType<typeof openTask>>) => r.host.querySelector<HTMLElement>('[data-testid="message.jumpToLatestButton"], [data-testid="message.newMessageButton"]');
+
+    it.each([OPEN, 200, CLOSED])('keeps the step where it was tapped when it is %s pt tall as the output lands, and the button returns to the end', async height => {
+      const r = await openTask(12);
+      const start = r.groupTop();
+      r.tap(); await r.play(3); await r.cardWith(height, 104, 8);
+      expect(r.groupTop()).toBe(start);
+      await r.animate(height, OPEN); await r.newCard(400);
+      expect(r.groupTop()).toBe(start);
+      expect(r.view().atLatest).toBe(false);
+      expect(jump(r)).not.toBeNull();
+      act(() => jump(r)!.click()); await r.settle();
+      expect(r.view()).toMatchObject({ atLatest: true, latestClear: true });
+      expect(jump(r)).toBeNull();
+      expect(await following(r)).toEqual([true, true, true]);
+      r.unmount();
+    });
+
+    it.each([['refreshes without growing', 40], ['grows', 80]])('keeps the step where it was tapped when the running reply %s before the step opens', async (_, to) => {
+      const r = await openTask(12, { after: [row('running', 'assistant', 12.5, 'Reply')] });
+      await r.resize(key('running'), 40); await r.settle();
+      const start = r.groupTop();
+      expect(r.view().atLatest).toBe(true);
+      r.press('message.workGroupToggle'); await r.play(6);
+      await r.resize(key('running'), to); await r.play(24);
+      await r.cardWith(CLOSED, 900, 30);
+      expect(r.groupTop()).toBe(start);
+      await r.animate(CLOSED, OPEN); await r.settle();
+      expect(r.groupTop()).toBe(start);
+      expect(jump(r)).not.toBeNull();
+      act(() => jump(r)!.click()); await r.settle();
+      expect(r.view()).toMatchObject({ atLatest: true, latestClear: true });
+      expect(await following(r)).toEqual([true, true, true]);
+      r.unmount();
+    });
+
+    it('does not scroll a task that fit the screen when the running reply grows and the output lands before the step opens', async () => {
+      const r = await openTask(1, { after: [row('running', 'assistant', 1.5, 'Reply')] });
+      await r.resize(key('running'), 40); await r.settle();
+      expect(simLayout().maxOffset).toBe(0);
+      r.press('message.workGroupToggle'); await r.play(6);
+      await r.resize(key('running'), 80); await r.play(24);
+      expect(simLayout().maxOffset).toBe(0);
+      await r.cardWith(CLOSED, 900, 30); await r.animate(CLOSED, OPEN); await r.settle();
+      expect(sim.offset).toBe(0);
+      expect(r.groupTop()).toBeGreaterThan(0);
+      expect(jump(r)).not.toBeNull();
+      act(() => jump(r)!.click()); await r.settle();
+      expect(r.view()).toMatchObject({ atLatest: true, latestClear: true });
+      r.unmount();
+    });
+
+    it('keeps the step where it was tapped when the output arrives a while later', async () => {
+      const r = await openTask(12);
+      const start = r.groupTop();
+      await r.openStep(); await r.newCard(104); await r.newCard(400);
+      expect(r.groupTop()).toBe(start);
+      expect(jump(r)).not.toBeNull();
+      r.unmount();
+    });
+
+    it('keeps the step where it was tapped when the output lands 1070 ms after the tap and before the step opens', async () => {
+      const r = await openTask(12);
+      const start = r.groupTop();
+      r.tap(); await r.play(66); await r.cardWith(CLOSED, 900, 8);
+      expect(r.groupTop()).toBe(start);
+      await r.animate(CLOSED, OPEN); await r.settle();
+      expect(r.groupTop()).toBe(start);
+      expect(jump(r)).not.toBeNull();
+      r.unmount();
+    });
+
+    it('offers the way back to the end when opening the step changed no height and output lands right after', async () => {
+      const r = await openTask(12);
+      const start = r.groupTop();
+      r.tap(); await r.play(6); await r.cardWith(CLOSED, 900);
+      expect(r.groupTop()).toBe(start);
+      expect(r.view().atLatest).toBe(false);
+      expect(jump(r)).not.toBeNull();
+      act(() => jump(r)!.click()); await r.settle();
+      expect(r.view()).toMatchObject({ atLatest: true, latestClear: true });
+      expect(jump(r)).toBeNull();
+      expect(await following(r)).toEqual([true, true, true]);
+      r.unmount();
+    });
+
+    it.each([6, 130])('keeps the step of a short task where it was tapped when only the total height was reported %s frames before output lands', async wait => {
+      const r = await openTask(2);
+      r.tap(); act(() => sim.props.onContentSizeChange(sim.width, simLayout().contentLength)); await r.play(wait);
+      await r.cardWith(CLOSED, 400);
+      expect(sim.offset).toBe(0);
+      expect(jump(r)).not.toBeNull();
+      r.unmount();
+    });
+
+    it.each([1, 3, 12])('keeps the step of a short task where it was tapped when the list reports %s frames late that the step outgrew the screen', async late => {
+      const r = await openTask(2);
+      sim.sizeLag = late;
+      r.tap(); await r.cardWith(OPEN, 60, late + 30);
+      expect(simLayout().maxOffset).toBeGreaterThan(0);
+      expect(sim.offset).toBe(0);
+      expect(jump(r)).not.toBeNull();
+      r.unmount();
+    });
+
+    it('keeps the step where it was tapped when nothing was measured for longer than the opening and output lands first', async () => {
+      const r = await openTask(12);
+      const start = r.groupTop();
+      r.tap(); await r.play(130); await r.cardWith(CLOSED, 400, 8);
+      expect(r.groupTop()).toBe(start);
+      await r.animate(CLOSED, OPEN); await r.settle();
+      expect(r.groupTop()).toBe(start);
+      expect(jump(r)).not.toBeNull();
+      r.unmount();
+    });
+
+    it('leaves the title where it was tapped when the step closed in the same update', async () => {
+      const r = await openTask(12);
+      await r.openStep();
+      const start = r.groupTop();
+      r.tap(); await r.play(20); await r.cardWith(CLOSED, 104);
+      expect(r.groupTop()).toBe(start);
+      expect(jump(r)).not.toBeNull();
+      r.unmount();
+    });
+
+    it.each([200, CLOSED])('returns a reader at the end to the latest output when it lands with the closing step at %s pt', async height => {
+      const r = await openTask(12);
+      r.tap(); await r.animate(CLOSED, 300); await r.newCard(104);
+      act(() => jump(r)!.click()); await r.settle();
+      expect(r.view().atLatest).toBe(true);
+      r.tap(); await r.play(2); sim.heights.set(r.group, height); await r.reply(200);
+      if (height !== CLOSED) await r.animate(height, CLOSED);
+      await r.settle();
+      expect(r.view()).toMatchObject({ atLatest: true, latestClear: true });
+      expect(jump(r)).toBeNull();
+      await r.reply(280);
+      expect(r.view()).toMatchObject({ atLatest: true, latestClear: true });
+      r.unmount();
+    });
+
+    it.each([['within the opening', 0, 0], ['later', 45, 60]])('keeps following a short task whose new output fit beside the open step and outgrows the screen %s', async (_when, before, after) => {
+      const r = await openTask(2);
+      r.tap(); await r.animate(CLOSED, 140); await r.play(before);
+      await r.cardWith(140, 80, after);
+      expect(simLayout().maxOffset).toBe(0);
+      expect(r.view().atLatest).toBe(true);
+      await r.play(10);
+      for (const height of [160, 200, 240, 280]) {
+        await r.newCard(height);
+        expect(simLayout().maxOffset).toBeGreaterThan(0);
+        expect(sim.offset).toBe(simLayout().maxOffset);
+        expect(r.view()).toMatchObject({ atLatest: true, latestClear: true });
+        expect(jump(r)).toBeNull();
+      }
+      r.unmount();
+    });
+
+    describe.each(['ios', 'android'] as const)('on %s when a step opened above the keyboard outgrows the space left', platform => {
+      beforeEach(() => { sim.native = platform; Platform.OS = platform; });
+      afterEach(() => { sim.viewport = 640; });
+      const resizeViewport = async (r: Task, height: number) => {
+        sim.viewport = height;
+        act(() => sim.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: sim.width, height } } }));
+        r.paint(r.shown());
+        await r.play(30);
+      };
+      const openAboveKeyboard = async (options?: Parameters<typeof openTask>[1], toggle = 'message.toolRowToggle') => {
+        const r = await openTask(2, options);
+        await resizeViewport(r, 400);
+        expect(r.view().atLatest).toBe(true);
+        const start = r.groupTop();
+        r.press(toggle); await r.animate(CLOSED, 200); await r.play(30);
+        expect(simLayout().maxOffset).toBeGreaterThan(0);
+        expect(r.groupTop()).toBe(start);
+        expect(jump(r)).not.toBeNull();
+        return { r, start };
+      };
+
+      it('follows output past the screen without a flash of the button once the page fits with the keyboard gone', async () => {
+        const { r } = await openAboveKeyboard();
+        await resizeViewport(r, 640);
+        expect(simLayout().maxOffset).toBe(0);
+        expect(jump(r)).toBeNull();
+        for (const height of [320, 400]) {
+          await r.cardWith(200, height, 0);
+          const flashes: boolean[] = [];
+          for (let count = 0; count < 60; count++) {
+            await r.play(1);
+            flashes.push(jump(r) !== null);
+          }
+          expect(flashes).not.toContain(true);
+          expect(simLayout().maxOffset).toBeGreaterThan(0);
+          expect(r.view()).toMatchObject({ atLatest: true, latestClear: true });
+        }
+        r.unmount();
+      });
+
+      it('follows a growing reply past the screen when the total height is reported late with the keyboard gone', async () => {
+        const { r } = await openAboveKeyboard({
+          props: { conversationHeader: createElement('div') }, after: [row('running', 'assistant', 2.5, 'Reply')],
+        }, 'message.workGroupToggle');
+        await r.resize(key('running'), 40); await r.play(30);
+        const total = simLayout().contentLength;
+        await resizeViewport(r, 640);
+        expect(simLayout()).toMatchObject({ contentLength: total, maxOffset: 0 });
+        expect(total).toBeGreaterThan(400);
+        sim.sizeLag = 3; sim.coalesceSize = true;
+        await r.resize(key('running'), 60);
+        expect(simLayout().maxOffset).toBe(0);
+        expect(jump(r)).toBeNull();
+        for (const height of [400, 480]) {
+          await r.resize(key('running'), height); await r.play(60);
+          expect(simLayout().maxOffset).toBeGreaterThan(0);
+          expect(r.view()).toMatchObject({ atLatest: true, latestClear: true });
+          expect(jump(r)).toBeNull();
+        }
+        r.unmount();
+      });
+
+      it('keeps the title where it was tapped when output lands with the keyboard still up', async () => {
+        const { r, start } = await openAboveKeyboard();
+        await r.cardWith(200, 320);
+        expect(r.groupTop()).toBe(start);
+        expect(jump(r)).not.toBeNull();
+        r.unmount();
+      });
+
+      it('keeps the title where it was tapped when output lands with the keyboard gone before the step is measured', async () => {
+        const r = await openTask(2);
+        await resizeViewport(r, 400);
+        r.tap(); await r.play(6);
+        await resizeViewport(r, 640);
+        await r.cardWith(CLOSED, 700);
+        expect(sim.offset).toBe(0);
+        await r.animate(CLOSED, 200); await r.settle();
+        expect(sim.offset).toBe(0);
+        expect(jump(r)).not.toBeNull();
+        r.unmount();
+      });
+
+      it('holds the title again when the rest of the step loads past the screen with the keyboard gone', async () => {
+        const { r } = await openAboveKeyboard();
+        await resizeViewport(r, 640);
+        await r.animate(200, OPEN); await r.settle();
+        expect(simLayout().maxOffset).toBeGreaterThan(0);
+        expect(sim.offset).toBe(0);
+        expect(jump(r)).not.toBeNull();
+        r.unmount();
+      });
+    });
+
+    describe.each([['ios', 1], ['ios', 3], ['ios', 12], ['android', 1], ['android', 3], ['android', 12]] as const)('on %s when new output beside an open step in a short task is measured %s frames after it is estimated', (platform, late) => {
+      beforeEach(() => { Platform.OS = platform; sim.trailingGap = platform === 'android' ? 16 : 0; });
+      async function landEstimated(room: number, measured: number) {
+        const props = { itemsStructureKey: 'before' };
+        const r = await openTask(2, { props });
+        const space = simLayout().top - (simStyle().paddingTop ?? 0);
+        r.tap(); await r.play(6);
+        sim.heights.set(r.group, CLOSED + space + sim.trailingGap - room); r.paint(r.shown()); await r.play(6);
+        expect(simLayout().maxOffset).toBe(0);
+        sim.sizeLag = late + 1;
+        sim.coalesceSize = true;
+        props.itemsStructureKey = 'card';
+        const shown = [jump(r) !== null];
+        const watch = async (frames: number) => {
+          for (let count = 0; count < frames; count++) {
+            await r.play(1);
+            if (shown.at(-1) !== (jump(r) !== null)) shown.push(jump(r) !== null);
+          }
+        };
+        await r.cardWith(sim.heights.get(r.group)!, 100, 0);
+        await watch(late);
+        const reports = sim.sizeReports;
+        sim.heights.set(CARD, measured);
+        r.paint(r.shown());
+        await watch(60);
+        return Object.assign(r, { buttons: shown, reports: sim.sizeReports - reports });
+      }
+
+      it.each([[3, 87], [30, 60], [60, 30], [30, 70], [4, 96], [30, 40]])('keeps following when the estimate overflowed by %s pt but the output is %s pt and fits', async (over, measured) => {
+        const r = await landEstimated(100 - over, measured);
+        expect(simLayout().maxOffset).toBe(0);
+        expect(r.buttons).toEqual([false]);
+        if (measured === 40) expect(r.reports).toBe(0);
+        await r.play(130);
+        for (const height of [160, 240, 400]) {
+          await r.newCard(height);
+          expect(r.view()).toMatchObject({ atLatest: true, latestClear: true });
+          expect(jump(r)).toBeNull();
+        }
+        r.unmount();
+      });
+
+      it.each([[70, 74], [70, 90], [96, 104]])('keeps following without a flash of the button when %s pt are free and the output is %s pt', async (room, measured) => {
+        const r = await landEstimated(room, measured);
+        expect(simLayout().maxOffset).toBeGreaterThan(0);
+        expect(sim.offset).toBe(simLayout().maxOffset);
+        expect(r.buttons).toEqual([false]);
+        r.unmount();
+      });
+
+      it.each([6, 130])('keeps following when the first output lands past the screen at once, %s frames after the step', async wait => {
+        const r = await openTask(2);
+        r.tap(); await r.animate(CLOSED, 140); await r.play(wait);
+        expect(simLayout().maxOffset).toBe(0);
+        await r.cardWith(140, 520, 0);
+        for (const height of [520, 900]) {
+          await r.newCard(height);
+          expect(r.view()).toMatchObject({ atLatest: true, latestClear: true });
+        }
+        expect(jump(r)).toBeNull();
+        r.unmount();
+      });
+
+      it('does not hold output that is estimated and measured to end exactly at the end of the screen', async () => {
+        const r = await landEstimated(100, 100);
+        expect(simLayout().maxOffset).toBe(0);
+        expect(r.buttons).toEqual([false]);
+        r.unmount();
+      });
+
+      it('keeps following when the estimate fit but the output does not', async () => {
+        const r = await landEstimated(130, 220);
+        expect(simLayout().maxOffset).toBeGreaterThan(0);
+        expect(sim.offset).toBe(simLayout().maxOffset);
+        expect(r.buttons).toEqual([false]);
+        expect(r.view()).toMatchObject({ atLatest: true, latestClear: true });
+        r.unmount();
+      });
+    });
+
+    it.each([8, 130])('keeps following a short task when the second of two open steps closes and the page fits again, output landing %s frames later', async wait => {
+      const r = await openTask(1, { work: (id, minute) => [...step(id + 'a', minute), ...step(id + 'b', minute + 0.1)] });
+      r.tap(0); await r.resize(r.group, 200); await r.settle();
+      expect(simLayout().maxOffset).toBe(0);
+      r.tap(1); await r.resize(r.group, OPEN); await r.settle();
+      expect(simLayout().maxOffset).toBeGreaterThan(0);
+      expect(sim.offset).toBe(0);
+      expect(jump(r)).not.toBeNull();
+      r.tap(1); await r.resize(r.group, 200); await r.play(wait);
+      expect(simLayout().maxOffset).toBe(0);
+      expect(jump(r)).toBeNull();
+      await r.cardWith(200, 520, 0);
+      expect(jump(r)).toBeNull();
+      for (const height of [520, 900]) {
+        await r.newCard(height);
+        expect(sim.offset).toBe(simLayout().maxOffset);
+        expect(sim.offset).toBeGreaterThan(0);
+        expect(jump(r)).toBeNull();
+      }
+      r.unmount();
+    });
+
+    it.each([8, 130])('keeps the step where it was tapped when its first part fits and the rest loads %s frames later and outgrows the screen', async wait => {
+      const r = await openTask(1);
+      r.tap(); await r.resize(r.group, 200); await r.play(wait);
+      expect(simLayout().maxOffset).toBe(0);
+      await r.resize(r.group, OPEN); await r.settle();
+      expect(simLayout().maxOffset).toBeGreaterThan(0);
+      expect(sim.offset).toBe(0);
+      expect(r.groupTop()).toBeGreaterThan(0);
+      expect(jump(r)).not.toBeNull();
+      r.unmount();
+    });
+
+    it.each([['bit by bit', 8], ['at once, long after the tap', 130]])('keeps the step where it was tapped when a short reply landed first and the step then outgrows the screen %s', async (_how, wait) => {
+      const r = await openTask(1);
+      r.tap(); await r.play(6); await r.cardWith(CLOSED, 40, wait);
+      expect(simLayout().maxOffset).toBe(0);
+      if (wait === 8) await r.animate(CLOSED, OPEN);
+      else await r.resize(r.group, OPEN);
+      await r.settle();
+      expect(simLayout().maxOffset).toBeGreaterThan(0);
+      expect(sim.offset).toBe(0);
+      expect(r.groupTop()).toBeGreaterThan(0);
+      expect(jump(r)).not.toBeNull();
+      r.unmount();
+    });
+
+    it.each([6, 130])('keeps following a short task when the reply already below the open step starts growing past the screen %s frames later', async wait => {
+      const r = await openTask(1, { after: [row('running', 'assistant', 1.5, 'Reply')] });
+      await r.resize(key('running'), 40); r.press('message.workGroupToggle'); await r.settle();
+      r.tap(); await r.animate(CLOSED, 300); await r.play(wait);
+      for (const height of [80, 160, 240]) {
+        await r.resize(key('running'), height); await r.play(8);
+        expect(sim.offset).toBe(simLayout().maxOffset);
+      }
+      expect(sim.offset).toBeGreaterThan(0);
+      expect(jump(r)).toBeNull();
+      r.unmount();
+    });
+
+    it('does not move a reader who was not at the end', async () => {
+      const r = await openTask(12);
+      await drag(r, [-60, -60]);
+      const before = sim.offset;
+      r.tap(); await r.cardWith(OPEN, 104); await r.newCard(400);
+      expect(sim.offset).toBe(before);
+      expect(jump(r)).not.toBeNull();
+      r.unmount();
+    });
   });
 });
 

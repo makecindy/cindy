@@ -220,6 +220,15 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     return !isHistoryViewUnavailable(error)
       && !HISTORY_REFRESH_TERMINAL_ERROR_CODES.has(historyViewErrorCode(error));
   }
+  private clearRefreshTimer(): void {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = null;
+  }
+  private clearLoopReleaseTimer(): void {
+    if (this.loopReleaseTimer) clearTimeout(this.loopReleaseTimer);
+    this.loopReleaseTimer = null;
+    this.loopReleases.clear();
+  }
   private scheduleRefresh(retry = false): void {
     if (!this.isActive() || isHistoryViewUnavailable(this.state.error)) return;
     if (this.refreshRetryEpoch !== this.invalidationEpoch) this.resetRefreshRetry();
@@ -237,9 +246,9 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       const inFlight = this.pagePromise;
       if (inFlight) {
         void inFlight.finally(() => {
-          if (this.hasPendingInvalidation()) this.scheduleRefresh();
+          if (this.isActive() && this.hasPendingInvalidation()) this.scheduleRefresh();
         });
-      } else if (this.hasPendingInvalidation() && !isHistoryViewUnavailable(this.state.error)) {
+      } else if (this.isActive() && this.hasPendingInvalidation() && !isHistoryViewUnavailable(this.state.error)) {
         void this.refresh();
       }
     }, delayMs);
@@ -259,9 +268,9 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     this.resetRefreshRetry();
     this.cancelGapBridge();
     if (available) this.resumePausedGap(true);
+    else this.clearLoopReleaseTimer();
     this.detailRuns.clear();
-    if (this.refreshTimer) clearTimeout(this.refreshTimer);
-    this.refreshTimer = null;
+    this.clearRefreshTimer();
     this.publish({ loading: false, ...(available ? {} : { stale: this.state.ready }),
       details: new Map([...this.state.details].map(([key, detail]) =>
         [key, detail.loading ? { ...detail, loading: false } : detail])) });
@@ -1272,8 +1281,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       if (active && !this.state.ready && this.transport.refreshOnResume !== false) void this.refresh();
       return;
     }
-    if (this.refreshTimer) clearTimeout(this.refreshTimer);
-    this.refreshTimer = null;
+    this.clearRefreshTimer();
     this.active = active;
     this.generation++;
     this.pageFreshKey = null;
@@ -1281,7 +1289,10 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     this.resetRefreshRetry();
     this.cancelGapBridge();
     if (active) this.resumePausedGap(true);
-    else this.cacheGeneration++;
+    else {
+      this.cacheGeneration++;
+      this.clearLoopReleaseTimer();
+    }
     this.detailRuns.clear();
     this.publish({ loading: false, ...(active ? {} : { stale: this.state.ready }) });
     this.sendIntent();
@@ -1293,6 +1304,8 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     this.pageFreshKey = null;
     this.clearFreshCommit();
     this.resetRefreshRetry();
+    this.clearRefreshTimer();
+    this.clearLoopReleaseTimer();
     this.cancelGapBridge();
     this.pendingGap = null;
     this.detailRuns.clear();

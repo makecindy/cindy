@@ -9,7 +9,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/c
 import { createChatGroupQuote } from '../chatGroupQuote.js';
 import { ChatResponseError } from '../chatServerErrors.js';
 import { createChatGroupProjection, type ChatRequest, type Member, type Message, type Room, type Snapshot } from '../chatServerGroupCore.js';
-import { createChatServerAgentTools } from '../chatServerAgentTools.js';
+import { createChatServerAgentTools, type GroupPluginMarket } from '../chatServerAgentTools.js';
 import { createGroupToolAuthorityRegistry, GroupToolDenial } from '../botGroupToolAuthorizationCore.js';
 import { createGroupChatToolCallbacks } from '../../mcp-integrations/groupChatToolCallbacks.js';
 import { buildWireMessageSourceNote } from '../messageSourceNote.js';
@@ -194,6 +194,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
   function createHarness(
     opts: {
       supportsMessageSearch?: boolean;
+      pluginMarket?: GroupPluginMarket;
       canPostAsBot?: (actorId: string) => boolean;
       ensureAssistantSessionsReady?: () => Promise<void>;
       assistantSessions?: () => Record<string, { sessionId: string }>;
@@ -456,6 +457,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
 
     const callbacks = createGroupChatToolCallbacks({
       getService: () => service,
+      pluginMarket: opts.pluginMarket,
       withAccountDataAccess: async (_sessionId, op) => op(async () => undefined),
       authorizeGroupLane: (sessionId, botId) =>
         authorityRegistry.authorizeGroupTool(sessionId, botId, 'owner-action'),
@@ -1090,6 +1092,79 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     expect(conflictAttempt).toMatchObject({ ok: false, errorCode: 'QUOTE_UNAVAILABLE' });
   });
 
+  it.each(['main', 'thread'])('sends a public plugin as the teammate and retries the same %s payload', async lane => {
+    const pluginId = 'c' + 'a'.repeat(24);
+    const url = 'https://share.example/s/' + 'a'.repeat(32);
+    const lookup = vi.fn().mockResolvedValue('public');
+    const share = vi.fn().mockResolvedValue(url);
+    const posts: Record<string, unknown>[] = [];
+    const h = createHarness({ pluginMarket: { lookup, share }, onPostMessage: (_room, payload) => {
+      posts.push(payload);
+      if (posts.length === 1) throw Error('ECONNRESET');
+    } });
+    const input = { callerSessionId: 'bot-private', asTeammate: true, groupId: ROOM_ALPHA, pluginId, text: '试试这个', idempotencyKey: 'retry-card' };
+    const send = () => lane === 'main' ? h.callbacks.sendMessage(input) : h.callbacks.replyThread({ ...input, targetMessageId: MSG_THREAD_REPLY_1 });
+    expect((await send()).ok).toBe(false);
+    expect((await send()).ok).toBe(true);
+    expect(posts).toHaveLength(2);
+    expect(posts[0]).toMatchObject({ content: [{ type: 'text', text: '试试这个\n' + url }] });
+    expect(posts[1]).toEqual(posts[0]);
+    expect(share).toHaveBeenCalledExactlyOnceWith(pluginId);
+    expect(h.requests.filter(req => req.method === 'POST').map(req => req.actorId)).toEqual([BOT_ACTOR_ID, BOT_ACTOR_ID]);
+  });
+
+  it.each(['main', 'thread'])('coalesces concurrent %s plugin shares while checking both callers', async lane => {
+    const pluginId = 'c' + 'a'.repeat(24);
+    let finish!: (url: string) => void;
+    const pending = new Promise<string>(resolve => { finish = resolve; });
+    const lookup = vi.fn().mockResolvedValue('public');
+    const share = vi.fn().mockReturnValueOnce(pending).mockResolvedValue('https://share.example/s/' + 'b'.repeat(32));
+    const h = createHarness({ pluginMarket: { lookup, share } });
+    const input = { groupId: ROOM_ALPHA, asBotId: 'bot-nova', pluginMarket: { lookup, share }, pluginId, text: '试试这个', idempotencyKey: 'concurrent-card' };
+    const send = () => lane === 'main' ? h.service.sendMessage(input) : h.service.replyThread({ ...input, targetMessageId: MSG_MAIN_USER });
+    const first = send();
+    await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+    const second = send();
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(2));
+    finish('https://share.example/s/' + 'a'.repeat(32));
+    expect((await Promise.all([first, second])).map(result => result.ok)).toEqual([true, true]);
+    expect(share).toHaveBeenCalledTimes(1);
+    const posts = h.requests.filter(req => req.method === 'POST');
+    expect(posts).toHaveLength(2);
+    expect(posts[1].body).toEqual(posts[0].body);
+  });
+
+  it.each(['main', 'thread'])('rechecks enterprise access before a plugin-only %s retry and never creates a public share', async lane => {
+    const pluginId = 'c' + 'b'.repeat(24);
+    const lookup = vi.fn().mockResolvedValueOnce('organization').mockResolvedValue(null);
+    const share = vi.fn();
+    const h = createHarness({ pluginMarket: { lookup, share } });
+    const input = { callerSessionId: 'bot-private', asTeammate: true, groupId: ROOM_ALPHA, pluginId, text: '', idempotencyKey: 'enterprise-retry' };
+    const send = () => lane === 'main' ? h.callbacks.sendMessage(input) : h.callbacks.replyThread({ ...input, targetMessageId: MSG_THREAD_REPLY_1 });
+    expect((await send()).ok).toBe(true);
+    expect((await send()).ok).toBe(false);
+    expect(h.requests.filter(req => req.method === 'POST')).toMatchObject([{ actorId: BOT_ACTOR_ID,
+      body: { content: [{ type: 'text', text: '[[cindy:org-plugin:' + pluginId + ']]' }] } }]);
+    expect(share).not.toHaveBeenCalled();
+  });
+
+  it('rejects local and inaccessible plugins, invalid targets and stale teammate grants before sharing', async () => {
+    const pluginId = 'c' + 'a'.repeat(24);
+    const lookup = vi.fn().mockResolvedValue(null);
+    const share = vi.fn();
+    let claimable = true;
+    const h = createHarness({ pluginMarket: { lookup, share }, canPostAsBot: () => claimable });
+    const input = { callerSessionId: 'bot-private', asTeammate: true, groupId: ROOM_ALPHA, text: '推荐', pluginId };
+    expect((await h.callbacks.sendMessage({ ...input, pluginId: 'local:dev' })).ok).toBe(false);
+    expect((await h.callbacks.replyThread({ ...input, targetMessageId: 'no' })).ok).toBe(false);
+    expect(lookup).not.toHaveBeenCalled();
+    expect((await h.callbacks.sendMessage(input)).ok).toBe(false);
+    lookup.mockImplementation(async () => { claimable = false; return 'public'; });
+    expect((await h.callbacks.sendMessage(input)).ok).toBe(false);
+    expect(share).not.toHaveBeenCalled();
+    expect(h.requests.filter(req => req.method === 'POST')).toHaveLength(0);
+  });
+
   it.each(['quoted main message', 'thread reply', 'cached main retry', 'reaction'] as const)(
     'blocks a companion %s if this installation loses eligibility during the final guard',
     async entry => {
@@ -1158,7 +1233,8 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     }));
     for (const entry of ['private', 'forwarded', 'group'] as const) {
       const sessionId = entry === 'group' ? 'lane-owner' : 'bot-private';
-      const h = createHarness();
+      const pluginId = 'c' + 'k'.repeat(24);
+      const h = createHarness({ pluginMarket: { lookup: async () => 'organization', share: vi.fn() } });
       const authorizeCall = createDesktopTaskActionAuthorizer({
         input: () => ({
           key: entry, boundary: 'active-turn', ownerInput: entry === 'private', automatic: entry !== 'private',
@@ -1188,6 +1264,14 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         expect(h.requests.filter(r => r.method === 'POST'), entry).toEqual([expect.objectContaining({
           route: `/conversations/${ROOM_BETA}/messages`, actorId: BOT_ACTOR_ID, body: expect.objectContaining({ mentions: [PEER_HUMAN_ID] }),
         })]);
+        const card = await client.callTool({ name: 'call_tool', arguments: { name: 'send_group_message', args: {
+          as_teammate: true, group_id: ROOM_BETA, plugin_id: pluginId,
+        } } });
+        const [sent] = card.content as Array<{ text: string }>;
+        expect(JSON.parse(sent.text), entry).toMatchObject({ ok: true, author_actor_id: BOT_ACTOR_ID });
+        expect(h.requests.at(-1)).toMatchObject({ actorId: BOT_ACTOR_ID, body: {
+          content: [{ type: 'text', text: '[[cindy:org-plugin:' + pluginId + ']]' }],
+        } });
       } finally {
         await client.close();
         await server.close();

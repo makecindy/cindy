@@ -62,6 +62,7 @@ export type FilterLastActivity = 'all' | '1d' | '3d' | '7d' | '30d';
 export type FilterSortBy = 'recency' | 'created' | 'priority';
 export type FilterProjectOrder = 'activity' | 'custom';
 export type TaskInfoField =
+  | 'unmerged'
   | 'time'
   | 'pr'
   | 'worktree'
@@ -925,6 +926,7 @@ const LEGACY_V2_DEFAULT_SET: ReadonlySet<string> = new Set([
 ]);
 const LEGACY_V3_DEFAULT_SET: ReadonlySet<string> = new Set(['time', 'project']);
 const TASK_INFO_VALUES: ReadonlySet<string> = new Set<TaskInfoField>([
+  'unmerged',
   'time',
   'pr',
   'worktree',
@@ -932,7 +934,14 @@ const TASK_INFO_VALUES: ReadonlySet<string> = new Set<TaskInfoField>([
   'cost',
   ...ROW_IDENTITY_FIELDS,
 ]);
-export const DEFAULT_TASK_INFO_FIELDS: readonly TaskInfoField[] = ['time'];
+export const DEFAULT_TASK_INFO_FIELDS: readonly TaskInfoField[] = ['unmerged', 'time'];
+const TASK_INFO_VERSION = 5;
+
+function withUnmergedField(fields: readonly TaskInfoField[]): TaskInfoField[] {
+  if (fields.length === 0 || fields.includes('unmerged')) return [...fields];
+  const position = Math.max(fields.indexOf('time'), 0);
+  return [...fields.slice(0, position), 'unmerged', ...fields.slice(position)];
+}
 
 function matchesFieldSet(fields: readonly TaskInfoField[], expected: ReadonlySet<string>): boolean {
   return fields.length === expected.size && fields.every((field) => expected.has(field));
@@ -953,7 +962,7 @@ export function loadTaskInfoFields(mode: TaskListMode = 'tasks'): TaskInfoField[
     const parsed = JSON.parse(raw);
     const legacy = Array.isArray(parsed);
     const version = legacy ? 0 : parsed?.version;
-    if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4) {
+    if (![0, 1, 2, 3, 4, TASK_INFO_VERSION].includes(version)) {
       return [...DEFAULT_TASK_INFO_FIELDS];
     }
     const values = legacy ? parsed : parsed.fields;
@@ -971,7 +980,7 @@ export function loadTaskInfoFields(mode: TaskListMode = 'tasks'): TaskInfoField[
     ) {
       return [...DEFAULT_TASK_INFO_FIELDS];
     }
-    return cleaned;
+    return version === TASK_INFO_VERSION ? cleaned : withUnmergedField(cleaned);
   } catch (err) {
     log.warn('[useSidebarFilter] failed to parse taskInfo JSON:', err);
     return [...DEFAULT_TASK_INFO_FIELDS];
@@ -982,7 +991,7 @@ export function persistTaskInfoFields(fields: readonly TaskInfoField[], mode: Ta
   const storage = safeStorage();
   if (!storage) return;
   try {
-    storage.setItem(sidebarModeKey(TASK_INFO_KEY, mode), JSON.stringify({ version: 4, fields }));
+    storage.setItem(sidebarModeKey(TASK_INFO_KEY, mode), JSON.stringify({ version: TASK_INFO_VERSION, fields }));
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist taskInfo:', err);
   }
