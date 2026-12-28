@@ -27328,6 +27328,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const releaseRestoredQuestionFollowUp = (sessionId: string, clientId: unknown) => {
     if (typeof clientId === 'string') getAgentIslandService()?.releaseRestoredQuestionFollowUp(sessionId, clientId);
   };
+  const settleRestoredQuestionFollowUp = (sessionId: string, clientId: unknown) => {
+    if (typeof clientId === 'string') {
+      getAgentIslandService()?.settleRestoredQuestionFollowUp(sessionId, clientId, (other) => inputCoordinator.hasKnownClientId(sessionId, other));
+    }
+  };
   setRestoredQuestionsNotifier((sessionId) => {
     broadcastToAllWindows(MAKER_PUSH.INPUT_PROJECTION, { ...inputCoordinator.getProjection(sessionId), ...restoredQuestionProjection(sessionId) });
   });
@@ -28066,7 +28071,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           : deviceLinkInvoke
             ? { peerDeviceId: getDeviceLinkInvokeContext()?.controllerDeviceId }
             : { reportMissingSource: true },
-      );
+      ).catch((error: unknown) => {
+        settleRestoredQuestionFollowUp(sid, parsed.clientId);
+        throw error;
+      });
       const attachmentOwnerId = registerQueuedAttachmentOwnership(
         sid,
         parsed.clientId,
@@ -28275,6 +28283,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
         } else markQueuedAttachmentDurableAfterSnapshot(sid, parsed.clientId, attachmentOwnerId);
         throw err;
+      } finally {
+        settleRestoredQuestionFollowUp(sid, parsed.clientId);
       }
     },
   );
@@ -28407,7 +28417,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             sid,
             parsed,
             deviceLinkInvoke ? { peerDeviceId: getDeviceLinkInvokeContext()?.controllerDeviceId } : { reportMissingSource: true },
-          );
+          ).catch((error: unknown) => {
+            settleRestoredQuestionFollowUp(sid, parsed.clientId);
+            throw error;
+          });
       const attachmentOwnerId = steeringStoredQueueItem
         ? null
         : registerQueuedAttachmentOwnership(
@@ -28539,6 +28552,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
         }
         throw err;
+      } finally {
+        settleRestoredQuestionFollowUp(sid, parsed.clientId);
       }
     },
   );

@@ -516,7 +516,7 @@ export class AgentIslandService {
   private readonly restoredAwaitingInputs = new Map<string, Set<string>>();
   private readonly restoredQuestionChecks = new Map<string, number>();
   private readonly restoredQuestionDbWaits = new Map<string, () => void>();
-  private readonly restoredQuestionClaims = new Map<string, { clientId: string; at: number; committed: boolean }>();
+  private readonly restoredQuestionClaims = new Map<string, { clientId: string; preparing: boolean; committed: boolean }>();
   private restoredQuestionCheckSeq = 0;
   private readonly orcaWorkerLeads = new Map<string, string | null>();
   private readonly orcaWorkerLeadsLoading = new Set<string>();
@@ -2077,11 +2077,19 @@ export class AgentIslandService {
     const claimed = this.restoredQuestionClaims.get(key);
     if (claimed?.clientId === clientId) return;
     const card = this.restoredFollowUpCard(sessionId, clientId);
-    const answeredElsewhere = !!claimed && (claimed.committed || isQueued(claimed.clientId) || Date.now() - claimed.at < 15_000);
+    const answeredElsewhere = !!claimed && (claimed.committed || claimed.preparing || isQueued(claimed.clientId));
     if ((fromRestoredBar && !card) || (card && answeredElsewhere)) {
       throwIpcError('PRECONDITION_FAILED', RESTORED_QUESTION_ALREADY_ANSWERED);
     }
-    if (card) this.restoredQuestionClaims.set(key, { clientId, at: Date.now(), committed: false });
+    if (card) this.restoredQuestionClaims.set(key, { clientId, preparing: true, committed: false });
+  }
+
+  settleRestoredQuestionFollowUp(sessionId: string, clientId: string, isQueued: (clientId: string) => boolean): void {
+    const key = `${sessionId}\u0000${parseAskUserFollowUpClientId(clientId)}`;
+    const claimed = this.restoredQuestionClaims.get(key);
+    if (claimed?.clientId !== clientId || claimed.committed) return;
+    if (isQueued(clientId)) claimed.preparing = false;
+    else this.restoredQuestionClaims.delete(key);
   }
 
   releaseRestoredQuestionFollowUp(sessionId: string, clientId: string): void {

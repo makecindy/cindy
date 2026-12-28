@@ -10930,7 +10930,16 @@ describe('async questions handed off across a restart', () => {
         }
         service.noteUserInput('s1', clientId);
         queued.add(clientId);
+        service.settleRestoredQuestionFollowUp?.('s1', clientId, (other) => queued.has(other));
         return 'sent' as const;
+      };
+      const prepare = (clientId: string, fromRestoredBar: boolean) => {
+        service.claimRestoredQuestionFollowUp('s1', clientId, (other) => queued.has(other), fromRestoredBar);
+        service.noteUserInput('s1', clientId);
+      };
+      const settle = (clientId: string) => service.settleRestoredQuestionFollowUp('s1', clientId, (other) => queued.has(other));
+      const withdraw = (clientId: string) => {
+        queued.delete(clientId);
       };
       const accept = (clientId: string) => {
         queued.delete(clientId);
@@ -10942,7 +10951,7 @@ describe('async questions handed off across a restart', () => {
         service.releaseRestoredQuestionFollowUp('s1', clientId);
       };
       const state = () => ({ received: received.size, cards: cardIds(service).length, dot: view(service).restored.includes('s1') });
-      return { service, submit, accept, fail, state };
+      return { service, submit, prepare, settle, withdraw, accept, fail, state };
     }
     const phoneOrDesktop = (outcome: 'sent' | 'refused', accept: (id: string) => void, id: string) => {
       if (outcome === 'sent') accept(id);
@@ -10975,6 +10984,43 @@ describe('async questions handed off across a restart', () => {
       phoneOrDesktop(later, w.accept, followUp('q1', 'bad'));
       expect(later).toBe('refused');
       expect(w.state()).toEqual({ received: 0, cards: 4, dot: true });
+    });
+
+    it('refuses the later answer while the earlier one is still being prepared, even after 16 seconds', async () => {
+      const w = await world();
+      const clock = vi.spyOn(Date, 'now');
+      try {
+        const start = Date.now();
+        clock.mockReturnValue(start);
+        w.prepare(followUp('q1', 'good'), true);
+        clock.mockReturnValue(start + 16_000);
+        expect(w.submit(followUp('q1', 'bad'), true)).toBe('refused');
+        expect(w.state()).toEqual({ received: 0, cards: 5, dot: true });
+      } finally {
+        clock.mockRestore();
+      }
+      expect(w.submit(followUp('q1', 'good'), true)).toBe('sent');
+      w.accept(followUp('q1', 'good'));
+      expect(w.state()).toEqual({ received: 1, cards: 4, dot: true });
+    });
+
+    it('lets the later answer through when preparing the earlier one threw before it was queued', async () => {
+      const w = await world();
+      w.prepare(followUp('q1', 'good'), true);
+      w.settle(followUp('q1', 'good'));
+      expect(w.submit(followUp('q1', 'bad'), true)).toBe('sent');
+      w.accept(followUp('q1', 'bad'));
+      expect(w.state()).toEqual({ received: 1, cards: 4, dot: true });
+    });
+
+    it('lets the card be answered again after the queued answer was withdrawn', async () => {
+      const w = await world();
+      expect(w.submit(followUp('q1', 'good'), true)).toBe('sent');
+      expect(w.submit(followUp('q1', 'bad'), true)).toBe('refused');
+      w.withdraw(followUp('q1', 'good'));
+      expect(w.submit(followUp('q1', 'bad'), true)).toBe('sent');
+      w.accept(followUp('q1', 'bad'));
+      expect(w.state()).toEqual({ received: 1, cards: 4, dot: true });
     });
 
     it('lets the later answer through when the earlier one failed, and the card is still there', async () => {
@@ -11024,7 +11070,7 @@ describe('async questions handed off across a restart', () => {
     expect(isRestoredQuestionAlreadyAnswered(new Error('[PRECONDITION_FAILED] Account is changing'))).toBe(false);
   });
 
-  it('keeps a queued answer authoritative and lets a stale unqueued claim give way', async () => {
+  it('keeps an answer that is still being prepared authoritative however long it takes, until it settles without being queued', async () => {
     const service = await restart(await quitAsking({ source: twoCards }));
     const clock = vi.spyOn(Date, 'now');
     try {
@@ -11032,7 +11078,8 @@ describe('async questions handed off across a restart', () => {
       clock.mockReturnValue(start);
       service.claimRestoredQuestionFollowUp('s1', followUp('q2', 'first'), () => false);
       clock.mockReturnValue(start + 20_000);
-      expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q2', 'second'), (id) => id === followUp('q2', 'first'))).toThrow(/\[PRECONDITION_FAILED\] RESTORED_QUESTION_ALREADY_ANSWERED/);
+      expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q2', 'second'), () => false)).toThrow(/\[PRECONDITION_FAILED\] RESTORED_QUESTION_ALREADY_ANSWERED/);
+      service.settleRestoredQuestionFollowUp('s1', followUp('q2', 'first'), () => false);
       expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q2', 'second'), () => false)).not.toThrow();
     } finally {
       clock.mockRestore();

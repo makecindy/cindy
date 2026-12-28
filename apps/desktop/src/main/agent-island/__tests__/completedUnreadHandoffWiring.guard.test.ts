@@ -86,14 +86,18 @@ describe('completed unread handoff wiring', () => {
 
   it('claims a restored card answer before tracking the input on both send paths, and releases it when the send is not accepted', () => {
     const source = readFileSync(new URL('../../maker-ipc/register.ts', import.meta.url), 'utf8');
-    const claim = '        if (userInput) claimRestoredQuestionFollowUp(sid, parsed.clientId);\n        if (userInput) noteStartupUserInput(sid, parsed.text, parsed.clientId);';
+    const claim = '        if (userInput) claimRestoredQuestionFollowUp(sid, parsed.clientId, opts);\n        if (userInput) noteStartupUserInput(sid, parsed.text, parsed.clientId);';
     expect(source.split(claim)).toHaveLength(3);
     for (const handler of ['MAKER_INVOKE.INPUT_ENQUEUE,', 'MAKER_INVOKE.INPUT_STEER,']) {
       const body = source.slice(source.indexOf(handler), source.indexOf('\n  );\n', source.indexOf(handler)));
+      expect(body, handler).toContain('async (event, sessionId: unknown, item: unknown, opts?: unknown) => {');
       expect(body, handler).toContain('releaseRestoredQuestionFollowUp(sid, parsed.clientId);');
-      expect(body.indexOf('claimRestoredQuestionFollowUp(sid, parsed.clientId)'), handler).toBeLessThan(body.indexOf('releaseRestoredQuestionFollowUp(sid, parsed.clientId)'));
+      expect(body.indexOf('claimRestoredQuestionFollowUp(sid, parsed.clientId, opts)'), handler).toBeLessThan(body.indexOf('releaseRestoredQuestionFollowUp(sid, parsed.clientId)'));
+      expect(body, handler).toContain('      } finally {\n        settleRestoredQuestionFollowUp(sid, parsed.clientId);\n      }\n    },');
+      expect(body.split('settleRestoredQuestionFollowUp(sid, parsed.clientId);'), handler).toHaveLength(3);
     }
-    expect(source).toContain('getAgentIslandService()?.claimRestoredQuestionFollowUp(sessionId, clientId, (other) => inputCoordinator.hasKnownClientId(sessionId, other));');
+    expect(source).toContain('getAgentIslandService()?.claimRestoredQuestionFollowUp(sessionId, clientId, (other) => inputCoordinator.hasKnownClientId(sessionId, other),\n        (opts as { restoredQuestion?: unknown } | undefined)?.restoredQuestion === true);');
+    expect(source).toContain('getAgentIslandService()?.settleRestoredQuestionFollowUp(sessionId, clientId, (other) => inputCoordinator.hasKnownClientId(sessionId, other));');
   });
 
   it('gives owners the restored card ids in the task detail read and every projection push, and records card ids at quit', () => {
