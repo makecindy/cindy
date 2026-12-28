@@ -1073,6 +1073,7 @@ interface LayoutRootProps {
   onInstalledGhostsChange?: (ghosts: InstalledGhost[]) => void;
   suppressNonChatPanels?: boolean;
   rightTabsCollapsed?: boolean;
+  rightTabsMaximized?: boolean;
   rightTabsWidthScope?: RightTabsWidthScope;
   sidebarExpansionReady?: boolean;
   onRightTabsAutoCollapse?: () => void;
@@ -1082,6 +1083,7 @@ export function LayoutRoot({
   onInstalledGhostsChange,
   suppressNonChatPanels = false,
   rightTabsCollapsed = false,
+  rightTabsMaximized = false,
   rightTabsWidthScope = 'default',
   sidebarExpansionReady = true,
   onRightTabsAutoCollapse,
@@ -1660,10 +1662,15 @@ export function LayoutRoot({
     const leftmostIndex = visible.findIndex(
       ({ node }) => !(rightTabsCollapsed && node.type === 'pane' && node.panelKind === 'right-tabs'),
     );
+    const effectiveMaximizedKind =
+      maximizedKind ??
+      (isColumnRoot && rightTabsMaximized && !rightTabsCollapsed && !suppressNonChatPanels
+        ? 'right-tabs'
+        : null);
     const maximizedEntry =
-      maximizedKind === null
+      effectiveMaximizedKind === null
         ? undefined
-        : visible.find((entry) => containsPanelKind(entry.node, maximizedKind));
+        : visible.find((entry) => containsPanelKind(entry.node, effectiveMaximizedKind));
     const isCollapsedColumnRightTabs = (entry: SplitChildEntry): boolean =>
       isColumnRoot &&
       rightTabsCollapsed &&
@@ -1788,7 +1795,7 @@ export function LayoutRoot({
             atWindowTop={childAtWindowTop}
             atWindowLeft={childAtWindowLeft}
             liveFractions={liveFractions}
-            maximizedKind={isMaximizedEntry ? maximizedKind : null}
+            maximizedKind={isMaximizedEntry ? effectiveMaximizedKind : null}
             chatOnly={isRowSplit || isColumnRoot ? suppressNonChatPanels : undefined}
             onLive={setLiveFractions}
             onCommitted={handleColumnDividerCommitted}

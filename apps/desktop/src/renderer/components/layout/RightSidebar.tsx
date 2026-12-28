@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { RightSidebarShell } from '@/features/right-sidebar/RightSidebarShell';
+import { usePaneFill } from '@/layout/panePlacement';
 import { SidebarPresentationContext } from '@/layout/sidebarPresentation';
 import { usePanelWidth } from '@/layout/paneWidths';
 import { CHAT_AREA_MIN_WIDTH } from '@/hooks/useRightSidebarResize';
@@ -66,8 +67,10 @@ export const RightSidebar = forwardRef<RightSidebarHandle, RightSidebarProps>(fu
 ) {
   const { t } = useTranslation();
   const presentation = useContext(SidebarPresentationContext);
+  const fill = usePaneFill();
   const isCollapsed = presentation?.collapsed ?? requestedCollapsed;
   const instant = presentation?.instant ?? false;
+  const skipWidthAnimation = instant || fill;
 
   const [displayCollapsed, setDisplayCollapsed] = useState(isCollapsed);
   const [animating, setAnimating] = useState(false);
@@ -92,7 +95,7 @@ export const RightSidebar = forwardRef<RightSidebarHandle, RightSidebarProps>(fu
   );
 
   useEffect(() => {
-    if (instant || !animateNextRef.current) {
+    if (skipWidthAnimation || !animateNextRef.current) {
       animateNextRef.current = false;
       setAnimating(false);
       setAnimationWidthSnapshot(null);
@@ -112,13 +115,14 @@ export const RightSidebar = forwardRef<RightSidebarHandle, RightSidebarProps>(fu
       window.cancelAnimationFrame(raf);
       window.clearTimeout(timer);
     };
-  }, [isCollapsed, instant]);
+  }, [isCollapsed, skipWidthAnimation]);
 
-  const visibleCollapsed = instant ? isCollapsed : displayCollapsed;
-  const visibleAnimating = !instant && animating;
+  const fillCell = fill || Boolean(isMaximized);
+  const visibleCollapsed = skipWidthAnimation ? isCollapsed : displayCollapsed;
+  const visibleAnimating = !skipWidthAnimation && animating;
 
   const expandedSidebarStyle: CSSProperties | undefined =
-    !visibleCollapsed && !isMaximized
+    !visibleCollapsed && !fillCell
       ? {
           width: effectiveWidth,
           flexShrink: 1,
@@ -126,7 +130,7 @@ export const RightSidebar = forwardRef<RightSidebarHandle, RightSidebarProps>(fu
         }
       : undefined;
   const contentStyle: CSSProperties | undefined =
-    !isMaximized && visibleAnimating && animationWidthSnapshot !== null
+    !fillCell && visibleAnimating && animationWidthSnapshot !== null
       ? { width: animationWidthSnapshot }
       : undefined;
 
@@ -141,10 +145,10 @@ export const RightSidebar = forwardRef<RightSidebarHandle, RightSidebarProps>(fu
         'relative flex flex-col bg-content-area',
         visibleAnimating &&
           'transition-[width] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:duration-0',
-        isMaximized ? 'flex-1' : 'shrink',
+        fill ? 'h-full w-full flex-1' : isMaximized ? 'flex-1' : 'shrink',
         'min-w-0 max-w-full',
         'overflow-hidden',
-        visibleCollapsed && 'w-0',
+        visibleCollapsed && !fill && 'w-0',
       )}
       style={expandedSidebarStyle}
       aria-hidden={isCollapsed || undefined}

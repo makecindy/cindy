@@ -147,21 +147,27 @@ function registerMaximizableTabGroup(
   });
 }
 
-function renderWithProbes(counts: ProbeCounts, rightTabsCollapsed = false) {
+function renderWithProbes(
+  counts: ProbeCounts,
+  rightTabsCollapsed = false,
+  rightTabsMaximized = false,
+) {
   const bridge: BuiltinPanelBridge = {
     sessionList: <div data-testid="p-sessions" />,
     chatMain: <StatefulPaneProbe name="chat" counts={counts} />,
     rightTabs: <StatefulPaneProbe name="right" counts={counts} withEditor />,
   };
-  const renderTree = (collapsed: boolean) => (
+  const renderTree = (collapsed: boolean, maximized: boolean) => (
     <BuiltinPanelBridgeProvider value={bridge}>
-      <LayoutRoot rightTabsCollapsed={collapsed} />
+      <LayoutRoot rightTabsCollapsed={collapsed} rightTabsMaximized={maximized} />
     </BuiltinPanelBridgeProvider>
   );
-  const rendered = render(renderTree(rightTabsCollapsed));
+  const rendered = render(renderTree(rightTabsCollapsed, rightTabsMaximized));
   return {
     ...rendered,
-    rerenderCollapsed: (collapsed: boolean) => rendered.rerender(renderTree(collapsed)),
+    rerenderCollapsed: (collapsed: boolean) => rendered.rerender(renderTree(collapsed, rightTabsMaximized)),
+    rerenderState: (collapsed: boolean, maximized: boolean) =>
+      rendered.rerender(renderTree(collapsed, maximized)),
   };
 }
 
@@ -661,5 +667,76 @@ describe('LayoutRoot · 最大化停靠标签组时保留其他面板实例与�
     expect(screen.getAllByTestId('layout-divider')).toHaveLength(2);
     expect(counts.mounts.right).toBe(1);
     expect(counts.unmounts.right ?? 0).toBe(0);
+  });
+
+  it('根 split 为 column 方向时，右侧栏自身最大化占满整列并按列轴收起聊天区，还原后恢复比例且零卸载', () => {
+    const counts = createCounts();
+    currentLayout = {
+      ...createDefaultLayout(),
+      content: {
+        type: 'split',
+        id: 'root',
+        direction: 'column',
+        children: [
+          { fraction: 0.5, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+          { fraction: 0.5, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+        ],
+      },
+    };
+
+    const { rerenderState } = renderWithProbes(counts, false, false);
+    const chatEl = screen.getByTestId('pane-chat');
+    const rightEl = screen.getByTestId('pane-right');
+    const chatWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="chat"]')!;
+    const rightWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="right"]')!;
+    fireEvent.change(screen.getByLabelText<HTMLTextAreaElement>('right-editor'), {
+      target: { value: 'unsaved-right-max-column' },
+    });
+    expect(chatWrapper.style.flexBasis).toBe('50%');
+    expect(rightWrapper.style.flexBasis).toBe('50%');
+    expect(screen.getAllByTestId('layout-divider')).toHaveLength(1);
+
+    rerenderState(false, true);
+
+    expect(counts.mounts.chat).toBe(1);
+    expect(counts.unmounts.chat ?? 0).toBe(0);
+    expect(counts.mounts.right).toBe(1);
+    expect(counts.unmounts.right ?? 0).toBe(0);
+    expect(screen.getByTestId('pane-chat')).toBe(chatEl);
+    expect(screen.getByTestId('pane-right')).toBe(rightEl);
+    expect(screen.getByLabelText<HTMLTextAreaElement>('right-editor').value).toBe(
+      'unsaved-right-max-column',
+    );
+    expect(rightWrapper.getAttribute('aria-hidden')).toBeNull();
+    expect(rightWrapper.hasAttribute('inert')).toBe(false);
+    expect(rightWrapper.className).toContain('flex-1');
+    expect(rightWrapper.className).toContain('w-full');
+    expect(rightWrapper.style.flexBasis).toBe('');
+    expect(screen.getByTestId('pane-right').getAttribute('data-window-top')).toBe('true');
+    expect(screen.getByTestId('pane-right').getAttribute('data-window-left')).toBe('true');
+    expect(chatWrapper.getAttribute('aria-hidden')).toBe('true');
+    expect(chatWrapper.hasAttribute('inert')).toBe(true);
+    expect(chatWrapper.className).toContain('h-0');
+    expect(chatWrapper.className).toContain('flex-none');
+    expect(chatWrapper.className).toContain('overflow-hidden');
+    expect(chatWrapper.style.flexBasis).toBe('');
+    expect(screen.queryAllByTestId('layout-divider')).toHaveLength(0);
+
+    rerenderState(false, false);
+
+    expect(counts.mounts.chat).toBe(1);
+    expect(counts.unmounts.chat ?? 0).toBe(0);
+    expect(counts.mounts.right).toBe(1);
+    expect(counts.unmounts.right ?? 0).toBe(0);
+    expect(screen.getByLabelText<HTMLTextAreaElement>('right-editor').value).toBe(
+      'unsaved-right-max-column',
+    );
+    expect(chatWrapper.getAttribute('aria-hidden')).toBeNull();
+    expect(chatWrapper.hasAttribute('inert')).toBe(false);
+    expect(chatWrapper.style.flexBasis).toBe('50%');
+    expect(rightWrapper.style.flexBasis).toBe('50%');
+    expect(screen.getByTestId('pane-chat').getAttribute('data-window-top')).toBe('true');
+    expect(screen.getByTestId('pane-right').getAttribute('data-window-top')).toBe('false');
+    expect(screen.getAllByTestId('layout-divider')).toHaveLength(1);
   });
 });
