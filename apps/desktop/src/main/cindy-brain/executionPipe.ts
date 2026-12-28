@@ -15,13 +15,22 @@ export interface GhostExecutionPipePorts {
 export function createGhostExecutionPipe(ports: GhostExecutionPipePorts) {
   return (id: string, payload: unknown, current: () => boolean): Promise<unknown> | undefined => {
     const type = (payload as { type?: unknown } | null)?.type;
-    if (!['tool-result', 'tool-progress', 'fetch-request', 'network-request', 'fs-request', 'library-request', 'download-request', 'node-request', 'host-tool-request'].includes(String(type))) return undefined;
+    if (!['tool-ack', 'tool-result', 'tool-progress', 'fetch-request', 'network-request', 'fs-request', 'library-request', 'download-request', 'node-request', 'host-tool-request'].includes(String(type))) return undefined;
     if (!current()) return Promise.reject(new Error('PLUGIN_PAGE_UNAVAILABLE'));
     if (type === 'host-tool-request') return ports.hostTools?.(id, payload, current) ?? Promise.reject(new Error('UNSUPPORTED_CAPABILITY'));
+    if (type === 'tool-ack') {
+      const ack = payload as {callId?:unknown; executionId?:unknown};
+      const dispatcher = ports.dispatcher();
+      if (typeof ack.callId !== 'string' || !dispatcher.acceptEvidence(id,ack.callId,ack.executionId)) return Promise.resolve({ok:false});
+      return dispatcher.flushReceipt(ack.callId).then(() => ({ok:true}));
+    }
     if (type === 'tool-result' || type === 'tool-progress') {
       const dispatcher = ports.dispatcher();
       const outcome = type === 'tool-result' ? dispatcher.handleToolResult(id, payload) : dispatcher.handleToolProgress(id, payload);
       if (!outcome.accepted) ports.warn(`ghost ${type} rejected`, { id, reason: outcome.reason });
+      const callId = (payload as {callId?:unknown}).callId;
+      if (outcome.accepted && typeof callId === 'string' && dispatcher.flushReceipt)
+        return dispatcher.flushReceipt(callId).then(() => ({ok:true}));
       return Promise.resolve({ ok: true });
     }
     if (type === 'fetch-request') return ports.fetch(id, payload);

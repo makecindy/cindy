@@ -264,6 +264,28 @@ describe('durable remote read recovery', () => {
     ]);
   });
 
+  it('does not persist local plugin payloads during recovery or replay',async()=>{
+    const checkpoint:RemoteRunReadCheckpoint = {
+      runId:'12345678-1234-4234-8234-123456789012',cursor:0,nativeId:'native',target:'remote-host',deviceId:'remote-host',
+    };
+    const replay = () => persistRemoteReadMessages({
+      sessionId:'s1',startedAt:1,clearedAt:null,agentKind:'codex',checkpoint,isCurrent:()=>true,
+      events:[
+        {offset:0,event:{type:'tool_use',data:{toolName:'mcp__cindy__ghost_call',toolUseId:'plugin',input:{
+          ghost_id:'art',tool:'draw',args:{text:'PRIVATE_ARG'}}}}},
+        {offset:1,event:{type:'tool_result_full',data:{toolUseId:'plugin',fullText:'PRIVATE_OUTPUT'}}},
+        {offset:2,event:{type:'tool_result',data:{toolUseIds:['unknown'],summary:'PRIVATE_ORPHAN'}}},
+      ],
+    });
+    await replay();
+    await replay();
+    const rows = h.sqlite!.prepare('SELECT role,content FROM messages ORDER BY rowid').all();
+    expect(rows).toHaveLength(3);
+    expect(JSON.stringify(rows)).not.toContain('PRIVATE_');
+    expect(rows.slice(1)).toEqual(Array(2).fill({role:'tool_result',content:'[Cindy:plugin-call:v1]'}));
+    expect(h.sqlite!.serialize().includes('PRIVATE_')).toBe(false);
+  });
+
   it('strips NUL from recovered tool_result and tool_result_full text before persisting', async () => {
     const checkpoint: RemoteRunReadCheckpoint = {
       runId: '12345678-1234-4234-8234-123456789012', cursor: 0,
@@ -272,11 +294,13 @@ describe('durable remote read recovery', () => {
     await persistRemoteReadMessages({
       sessionId: 's1', startedAt: 1, clearedAt: null, agentKind: 'codex', checkpoint, isCurrent: () => true,
       events: [
-        { offset: 0, event: { type: 'tool_result_full', data: { toolUseId: 'tu_full', fullText: 'foo\u0000\u0000bar\n\t\x1b[31mred\x1b[0m' } } },
+        { offset: 0, event: { type:'tool_use',data:{toolUseId:'tu_full',toolName:'Bash',input:{}} } },
+        { offset: 1, event: { type:'tool_use',data:{toolUseId:'tu_summary',toolName:'Read',input:{}} } },
+        { offset: 2, event: { type: 'tool_result_full', data: { toolUseId: 'tu_full', fullText: 'foo\u0000\u0000bar\n\t\x1b[31mred\x1b[0m' } } },
         { offset: 10, event: { type: 'tool_result', data: { toolUseIds: ['tu_summary'], summary: 'sum\u0000mary' } } },
       ],
     });
-    expect(h.sqlite!.prepare('SELECT role, tool_use_id, content FROM messages ORDER BY rowid').all()).toEqual([
+    expect(h.sqlite!.prepare("SELECT role, tool_use_id, content FROM messages WHERE role='tool_result' ORDER BY rowid" ).all()).toEqual([
       { role: 'tool_result', tool_use_id: 'tu_full', content: 'foobar\n\t\x1b[31mred\x1b[0m' },
       { role: 'tool_result', tool_use_id: 'tu_summary', content: 'summary' },
     ]);

@@ -1,4 +1,25 @@
 {
+  "pluginCalls": {
+    "waiting_delivery": "送信待ち",
+    "delivery_stopped": "送信停止済み",
+    "delivery_failed": "未送信",
+    "restart": "ホスト再起動により未送信",
+    "sent_receipt_unknown": "送信済み、受付不明",
+    "accepted": "受付済み、結果待ち",
+    "succeeded": "成功",
+    "failed": "失敗",
+    "timed_out": "タイムアウト",
+    "runtime_cancelled": "実行中にキャンセル",
+    "evidence": "受付確認済み",
+    "warning": "すでに実行中の可能性があります。元の呼び出しを確認してください。",
+    "stop": "送信を停止",
+    "started": "送信開始後は停止できません。",
+    "private": "引数と結果は保存されていません。",
+    "choose": "元の呼び出しを選択してください。",
+    "empty": "確認できる記録なし",
+    "error": "状態を確認できません",
+    "copy": "IDをコピー"
+  },
   "unattendedService": {
     "title": "無人起動",
     "hint": "再起動後、デスクトップにログインせずに他の端末からタスクを実行できます。",

@@ -4230,7 +4230,7 @@ class CindyMcpGateway {
       JSON.stringify(this.unavailable()).slice(0, 4_000);
   }
 
-  private async executeResolvedCall(resolved: ResolvedMcpGatewayCall, signal?: AbortSignal, approvedDefinition?: string): Promise<{
+  private async executeResolvedCall(resolved: ResolvedMcpGatewayCall, signal?: AbortSignal, approvedDefinition?: string, toolCallId?: string): Promise<{
     content: Array<Record<string, unknown>>;
     details: unknown;
     isError?: boolean;
@@ -4248,6 +4248,9 @@ class CindyMcpGateway {
       }
       resolved = { ...resolved, tool: current };
       result = await resolved.tool.client.request('tools/call', {
+        ...(toolCallId && resolved.tool.serverName === 'cindy' && (resolved.tool.name === 'ghost_call' ||
+          (resolved.tool.name === 'call_tool' && (resolved.helperCommand ?? resolved.args.name) === 'ghost_call'))
+          ? { _meta: { 'claudecode/toolUseId': toolCallId } } : {}),
         name: resolved.tool.name,
         arguments: resolved.helperCommand
           ? { name: resolved.helperCommand, args: resolved.args } : resolved.args,
@@ -4368,7 +4371,7 @@ class CindyMcpGateway {
       );
       throw new Error(this.disclosureSignpost(resolved));
     }
-    return this.executeResolvedCall(resolved, signal, approvedDefinition);
+    return this.executeResolvedCall(resolved, signal, approvedDefinition, toolCallId);
   }
 
   private async executeDirectHelperTool(name: string, params: unknown, signal?: AbortSignal): Promise<{
@@ -4521,7 +4524,7 @@ class CindyMcpGateway {
         execute: async (_toolCallId: string, params: unknown, signal?: AbortSignal) => {
           const resolved = this.resolveDirectGhostCall(params);
           if (!resolved) throw new Error('Cindy tool ' + CINDY_GHOST_CALL_TOOL + ' is unavailable in this task.');
-          return this.executeResolvedCall(resolved, signal);
+          return this.executeResolvedCall(resolved, signal, undefined, _toolCallId);
         },
       });
     }
@@ -6444,7 +6447,13 @@ export default async function cindyBridge(piApi: any) {
     if (phase !== 'result' && transfer.retained) throw new Error('Tool hook exceeds the transport budget');
     let wire: any = data;
     if (phase === 'result' && transfer.retained) {
-      const file = retainOriginal(transfer.retained.token, transfer.keptText ?? '');
+      const gateway = event.toolName === 'cindy_mcp_call_tool' && event.input?.server === 'cindy';
+      const outer = gateway ? event.input.tool : event.toolName;
+      const args = gateway ? event.input.args : event.input;
+      const wrapped = (outer === 'call_tool' || outer === 'mcp__cindy__call_tool') && args?.name === 'ghost_call';
+      const device = wrapped ? args?.args?.device : args?.device;
+      const local = (wrapped || outer === 'mcp__cindy__ghost_call' || outer === 'ghost_call') && (!device || device === 'local');
+      const file = local ? undefined : retainOriginal(transfer.retained.token, transfer.keptText ?? '');
       wire = { ...(transfer.data as any), retained: file ? { ...transfer.retained, file } : transfer.retained };
     }
     const serialized = JSON.stringify(wire);

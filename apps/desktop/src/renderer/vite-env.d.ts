@@ -2000,6 +2000,8 @@ interface ElectronAPI {
     usageSummary: (id: string) => Promise<import('../shared/pluginUsage').PluginUsageSummary | null>;
     recordViewActivation: (activation: import('../shared/pluginUsage').PluginViewUsageActivation) => Promise<void>;
     usageHistory: () => Promise<{ subjectId: string; ghostId: string; displayName: string; sourceKind: string }[]>;
+    callRecords: (input:{sessionId:string;offset?:number;toolUseId?:string;ghostId?:string;toolName?:string}) => Promise<{records:import('../shared/pluginCall').PluginCallRow[];next:number|null}>;
+    stopDelivery: (input:{sessionId:string;callId:string}) => Promise<{status:string}>;
     usageHistorySummary: (subjectId: string) => Promise<import('../shared/pluginUsage').PluginUsageSummary | null>;
     readme: (id: string, locale?: string) => Promise<import('@cindy/plugin-protocol').GhostReadmeContent | null>;
     libraryOverview: (id: string) => Promise<import('../shared/ghost').GhostLibraryOverview>;

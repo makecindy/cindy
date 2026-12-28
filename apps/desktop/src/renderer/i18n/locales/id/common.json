@@ -1,4 +1,25 @@
 {
+  "pluginCalls": {
+    "waiting_delivery": "Menunggu pengiriman",
+    "delivery_stopped": "Pengiriman dihentikan",
+    "delivery_failed": "Belum dikirim",
+    "restart": "Tidak dikirim setelah mulai ulang",
+    "sent_receipt_unknown": "Terkirim, penerimaan belum pasti",
+    "accepted": "Diterima, menunggu hasil",
+    "succeeded": "Berhasil",
+    "failed": "Gagal",
+    "timed_out": "Waktu habis",
+    "runtime_cancelled": "Eksekusi dibatalkan",
+    "evidence": "Penerimaan dikonfirmasi",
+    "warning": "Plugin mungkin sudah mulai. Periksa panggilan awal.",
+    "stop": "Hentikan pengiriman",
+    "started": "Pengiriman sudah dimulai dan tidak dapat dihentikan.",
+    "private": "Parameter dan hasil tidak disimpan.",
+    "choose": "Pilih panggilan awal.",
+    "empty": "Tidak ada catatan terverifikasi",
+    "error": "Status belum pasti",
+    "copy": "Salin ID"
+  },
   "unattendedService": {
     "title": "Mulai tanpa pengawasan",
     "hint": "Setelah komputer dimulai ulang, jalankan tugas dari perangkat lain sebelum masuk ke desktop.",

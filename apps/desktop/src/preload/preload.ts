@@ -1800,6 +1800,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     usageSummary: (id: string): Promise<import('../shared/pluginUsage').PluginUsageSummary | null> => ipcRenderer.invoke('ghosts:usage-summary', id),
     recordViewActivation: (activation: import('../shared/pluginUsage').PluginViewUsageActivation): Promise<void> =>
       ipcRenderer.invoke('ghosts:record-view-activation', activation),
+    callRecords: (input: {sessionId:string;offset?:number;toolUseId?:string;ghostId?:string;toolName?:string}): Promise<{
+      records:import('../shared/pluginCall').PluginCallRow[];next:number|null;
+    }> => ipcRenderer.invoke('ghosts:call-records:list', input),
+    stopDelivery: (input:{sessionId:string;callId:string}):Promise<{status:string}> => ipcRenderer.invoke('ghosts:call-records:stop',input),
     usageHistory: (): Promise<{ subjectId: string; ghostId: string; displayName: string; sourceKind: string }[]> => ipcRenderer.invoke('ghosts:usage-history'),
     usageHistorySummary: (subjectId: string): Promise<import('../shared/pluginUsage').PluginUsageSummary | null> => ipcRenderer.invoke('ghosts:usage-history-summary', subjectId),
     readme: (id: string, locale?: string): Promise<import('@cindy/plugin-protocol').GhostReadmeContent | null> =>

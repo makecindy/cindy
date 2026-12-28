@@ -75,6 +75,7 @@ export interface GhostCardPush {
 }
 
 export interface GhostCardServiceDeps {
+  accepted?(ghostId:string,callId:string):void;
   hasCardSlot(ghostId: string): boolean;
   sanitize(html: string): SanitizeCardResult;
   persist(row: GhostCardRow): Promise<void>;
@@ -96,6 +97,7 @@ const GRACE_MS = 10_000;
 const SWEEP_MIN_INTERVAL_MS = 30_000;
 
 interface CallEntry {
+  volatile?: boolean;
   ghostId: string;
   logicalGhostId?: string;
   tool?: string;
@@ -149,6 +151,7 @@ export class GhostCardService {
   registerCall(
     callId: string,
     info: {
+      volatile?: boolean;
       ghostId: string;
       logicalGhostId?: string;
       tool?: string;
@@ -164,6 +167,7 @@ export class GhostCardService {
   ): void {
     this.sweep();
     this.calls.set(callId, {
+      volatile:info.volatile,
       ghostId: info.ghostId,
       ...(info.logicalGhostId !== undefined ? { logicalGhostId: info.logicalGhostId } : {}),
       ...(info.tool !== undefined ? { tool: info.tool } : {}),
@@ -235,6 +239,8 @@ export class GhostCardService {
     if (!source || source.ghostId !== sender || target.ghostId !== sender ||
         source.channel !== 'session' || !source.sessionId || source.sessionId !== target.sessionId) return false;
     this.reopenForAction(callId, target);
+    const anchor = this.calls.get(callId);
+    if (anchor && this.calls.get(sourceCallId)?.volatile) anchor.volatile = true;
     return true;
   }
 
@@ -347,7 +353,8 @@ export class GhostCardService {
       v: cardVersion,
       updatedAt: now,
     };
-    const pending = this.deps.persist(row).catch((err) => {
+    this.deps.accepted?.(senderGhostId, typeof p.sourceCallId === 'string' ? p.sourceCallId : p.callId);
+    const pending = (entry.volatile ? Promise.resolve() : this.deps.persist(row)).catch((err) => {
       this.deps.log?.warn('ghost card persist failed', {
         callId: p.callId,
         error: err instanceof Error ? err.message : String(err),

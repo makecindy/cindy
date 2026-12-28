@@ -1175,7 +1175,7 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     }, 'plugins', 'correct plugin gateway arguments', false, 'plugin-correction-' + mode);
     expect(pluginWireCalls).toEqual([
       { name: 'ghost_info', arguments: { ghost_id: 'calendar', namespace: null } },
-      { name: 'ghost_call', arguments: {
+      { name: 'ghost_call', _meta: { 'claudecode/toolUseId': 'toolu_7' }, arguments: {
         ghost_id: 'calendar', tool: 'call_tool', args: { name: 'list_calendars', args: { include_hidden: false } },
       } },
     ]);
@@ -1255,7 +1255,7 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     const promptedTool = system.match(/When the top-level tool (\S+) is available, call plugin tools with it directly/)?.[1];
     expect(toolNames).toContain(promptedTool);
     expect(system).not.toContain('not top-level Pi tools');
-    expect(pluginWireCalls).toEqual([{ name: 'ghost_call', arguments: call }]);
+    expect(pluginWireCalls).toEqual([{ name: 'ghost_call', _meta: { 'claudecode/toolUseId': 'toolu_1' }, arguments: call }]);
     expect(approvals).toEqual([{ toolName: 'mcp__cindy__ghost_call', input: call }]);
     expect(latestToolResultContent(requests.at(-1)!)).toContain('CALENDARS[primary]');
     expect(requests).toHaveLength(2);

@@ -483,6 +483,7 @@ export interface CindyGhostsMcpDeps {
     saveDir?: string;
     setupPlan?: CindyGhostSetupPlan;
     agentToolUseId?: string;
+    taskGhostCall?: true;
   }): Promise<CindyGhostCallResult>;
   getRosterItems?(): GhostRosterItem[];
   getRosterOptions?(): GhostRosterOptions | undefined;

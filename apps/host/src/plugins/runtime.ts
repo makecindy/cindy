@@ -160,6 +160,7 @@ import type { HostPluginTaskFocus } from '../agent/wave4/pluginTaskFocusCore.js'
 import { createHostPluginPipeQueries } from './pluginPipeQueryAssembly.js';
 import { pluginTaskApprovalGate } from './pluginTaskApprovalGates.js';
 import { readLocalMachineStatusCore } from '../../../desktop/src/main/machines/localStatusCore.js';
+import { currentCallStore, initializeCallStore } from '../../../desktop/src/main/cindy-brain/pluginCallStore.js';
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { sniffMediaMime } from '../../../desktop/src/main/cindy-media/sniffMediaMime.js';
 import type { HostPluginPipeInteractions } from './pluginPipeQueryAssembly.js';
@@ -494,6 +495,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     return work;
   };
   const cards = new GhostCardService({
+      accepted: (id, callId) => dispatcher.acceptEvidence(id,callId),
     hasCardSlot: id => { const ghost = getGhost(id); return Boolean(ghost?.enabled && ghost.manifest.card); },
     sanitize: sanitizeGhostCardHtml,
     persist: row => {
@@ -1242,12 +1244,18 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return !result.ok && signal.aborted && current() ? unknownDelivery : result;
     }
   }
+  if (canWritePluginProjection() && getCurrentDbClientSnapshot()?.userId === options.ownerId) initializeCallStore();
   const dispatcher: HostGhostPipeDispatcher = new HostGhostPipeDispatcher({ getGhost, runtimeStateOf: id => runtime.stateOf(id),
+    records: () => {
+      if (!canWritePluginProjection() || getCurrentDbClientSnapshot()?.userId !== options.ownerId) throw new Error('OWNER_CHANGED');
+      initializeCallStore();
+      return currentCallStore();
+    },
     spawn: ghost => runtime.spawnForTool(ghost), ownerScope, onActivity: noteInteractiveActivity, log,
     prepareUsage: invocations.prepareTool,
-    sendToGhost(id, payload) {
+    sendToGhost(id, payload, tracked) {
       if (payload.type === 'tool-call') taskOrigins.sent(dispatcher, id, payload.callId);
-      return sandbox.deliver(id, payload);
+      return sandbox.deliver(id, payload, {failOnUncertain:tracked});
     },
   });
   configurePluginHarnessRegistry({

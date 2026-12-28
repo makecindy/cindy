@@ -320,7 +320,12 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
       if (ports.profileHoldMessage?.()) return false;
       const target = logic.get(id);
       if (!target?.partition.current() || target.page.isClosed()) return false;
-      try { await target.bridge.evaluate((bridge, payload) => bridge.deliver(payload), message); return target.partition.current(); }
+      try {
+        await target.bridge.evaluate((bridge, payload) => bridge.deliver(payload), message);
+        const active = target.partition.current();
+        if (!active && options.failOnUncertain) throw new Error('PLUGIN_DELIVERY_UNKNOWN');
+        return active;
+      }
       catch { if (options.failOnUncertain) throw new Error('PLUGIN_DELIVERY_UNKNOWN'); return false; }
     },
     async openPage(ghost: InstalledGhost, pathname: string): Promise<Page> {

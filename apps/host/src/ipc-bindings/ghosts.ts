@@ -154,6 +154,10 @@ export const GHOSTS_RESULT_FIELDS: HostIpcResultFields = {
   'ghosts:background-tasks:reveal': {
     result: { ok: 'required' },
   },
+  'ghosts:call-records:stop': { result:{status:'required'} },
+  'ghosts:call-records:list': { result:{records:'required',next:'required'},'result.records[]':{
+callId:'required', sessionId:'required', ghostId:'required', logicalGhostId:'required', pluginName:'required', toolName:'required', toolUseId:'required', status:'required', executionId:'required', errorCode:'required', createdAt:'required', dispatchedAt:'required', acceptedAt:'required', cancelledAt:'required', settledAt:'required', updatedAt:'required'
+  }},
   'ghosts:usage-history': {
     'result[]': { subjectId: 'required', ghostId: 'required', displayName: 'required', sourceKind: 'required' } satisfies ResultFields<PluginUsageHistoryItem>,
   },

@@ -2890,6 +2890,7 @@ function getCindyGhostsMcpDeps(
       dir,
       saveDir,
       agentToolUseId,
+      taskGhostCall,
       grantOnly,
       setupPlan,
       signal,
@@ -3391,7 +3392,16 @@ function getCindyGhostsMcpDeps(
       }
       const cardService = getGhostCardService();
       const callSessionContext = settingsCall?.context ?? resolveSessionContext();
+      const tracked = taskGhostCall && !startupToolName && !pageCall && !settingsCall;
+      if (tracked && (!sessionIdForConfirm || callSessionContext?.sessionId !== sessionIdForConfirm ||
+          (callSessionContext.sessionInstanceId ?? null) !== sessionInstanceIdForGrant)) {
+        try {
+          for (const file of handoffFiles) await getGhostHandoffStore().delete(instanceId,file.ref,handoffRoot);
+        } finally { releaseHandoff(); }
+        return {ok:false,errorCode:'INTERNAL',message:'Plugin task unavailable'};
+      }
       cardService.registerCall(callId, {
+        volatile:tracked,
         ghostId: instanceId,
         logicalGhostId: pluginStoragePart(installedGhostLogicalIdentity(target)),
         tool,
@@ -3414,12 +3424,13 @@ function getCindyGhostsMcpDeps(
         result = await getGhostPipeDispatcher().callGhostTool({
           ghostId: instanceId,
           agentCall: !pageCall && !settingsCall,
+          ...(tracked ? {record:{logicalGhostId:pluginStoragePart(installedGhostLogicalIdentity(target)),toolUseId:agentToolUseId}} : {}),
           tool,
           args: mergedArgs,
           callId,
           signal,
           sessionId: callSessionContext?.sessionId,
-          ...(startupTarget || settingsCall ? { isCurrent: grantTarget.isCurrent } : {}),
+          ...(tracked || startupTarget || settingsCall ? { isCurrent: grantTarget.isCurrent } : {}),
           ...(settingsCall?.timeoutMs !== undefined ? { timeoutMs: settingsCall.timeoutMs } : {}),
           onProgress: pageCall?.onProgress,
         });
@@ -3446,7 +3457,7 @@ function getCindyGhostsMcpDeps(
         return result;
       }
       if (result.ok && callSessionContext?.sessionId && !callSessionContext.remoteHostId) {
-        await publishPluginAppResult(target, callSessionContext.sessionId, tool, publishArgs, result.result, pageAttachmentHashes, handoffFiles)
+        await publishPluginAppResult(target, callSessionContext.sessionId, tool, publishArgs, result.result, pageAttachmentHashes, handoffFiles, tracked)
           .catch(() => log.warn('Plugin App card could not be stored'));
       }
       if (result.ok && hasViewOnlyResult) {

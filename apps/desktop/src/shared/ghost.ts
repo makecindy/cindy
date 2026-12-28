@@ -6069,13 +6069,16 @@ export interface GhostPipeToolCall {
   args: Record<string, unknown>;
 }
 
+export type GhostPipeToolAck = { type: 'tool-ack'; callId: string; executionId?: string };
+
 export type GhostPipeToolResult =
-  | { type: 'tool-result'; callId: string; ok: true; result: unknown }
-  | { type: 'tool-result'; callId: string; ok: false; errorCode?: string; message: string };
+  | { type: 'tool-result'; callId: string; executionId?: string; ok: true; result: unknown }
+  | { type: 'tool-result'; callId: string; executionId?: string; ok: false; errorCode?: string; message: string };
 
 export interface GhostPipeToolProgress {
   type: 'tool-progress';
   callId: string;
+  executionId?: string;
   progress?: number;
   total?: number;
   message?: string;

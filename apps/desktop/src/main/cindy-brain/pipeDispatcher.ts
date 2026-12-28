@@ -1,3 +1,4 @@
+import type { Delivery, PluginCallRecords } from './pluginCallRecordsCore.js';
 import { randomUUID } from 'node:crypto';
 import { getPluginToolUi, pluginToolVisible } from '@cindy/plugin-protocol';
 
@@ -22,10 +23,11 @@ export interface GhostCallUsageObserver {
 }
 
 export interface PipeDispatcherDeps {
+  records?(): PluginCallRecords;
   getGhost(id: string, namespace?: string | null): InstalledGhost | null;
   runtimeStateOf(id: string): GhostRuntimeState;
   spawn(ghost: InstalledGhost): Promise<{ ok: true } | { ok: false; reason: string }>;
-  sendToGhost(ghostId: string, payload: GhostPipeToolCall): boolean | Promise<boolean>;
+  sendToGhost(ghostId: string, payload: GhostPipeToolCall, tracked?:boolean): boolean | Promise<boolean>;
   ownerScope?: GhostOwnerScope;
   prepareUsage?(ghost: InstalledGhost, callId: string, toolName: string, sessionId?: string): GhostCallUsageObserver | null;
   onActivity?(ghostId: string): void;
@@ -49,6 +51,8 @@ interface PendingBindingClaim {
 export type GhostToolProgress = Pick<GhostPipeToolProgress, 'progress' | 'total' | 'message'> & { progress: number };
 
 interface PendingCall {
+  delivery?: Delivery;
+  hasEvidence?: boolean;
   agentCall: boolean;
   onProgress?: (progress: GhostToolProgress) => void;
   progressHighWater?: number;
@@ -107,6 +111,21 @@ export function toolNotFoundMessage(
 }
 
 export class GhostPipeDispatcher {
+  private readonly receipts = new Map<string,Promise<unknown>>();
+
+  async flushReceipt(callId:string) {
+    await this.receipts.get(callId);
+  }
+
+  private recordReceipt(id:string, write:Promise<unknown>) {
+    this.receipts.set(id,write);
+    const clear = () => {
+      if (this.receipts.get(id) === write) this.receipts.delete(id);
+    };
+    void write.then(clear,clear);
+    return this.observeRecord(write);
+  }
+
   private readonly pending = new Map<string, PendingCall>();
   private readonly sessionCalls = new Map<string, Set<AbortController>>();
 
@@ -188,6 +207,7 @@ export class GhostPipeDispatcher {
 
   private async dispatchCall(request: {
     ghostId: string;
+    record?: { logicalGhostId: string; toolUseId?: string };
     agentCall?: boolean;
     namespace?: string | null;
     tool: string;
@@ -226,23 +246,53 @@ export class GhostPipeDispatcher {
     }
 
     const callId = request.callId && request.callId.length > 0 ? request.callId : randomUUID();
-    if (this.deps.runtimeStateOf(storagePart) !== 'running') {
-      this.deps.log?.info('ghost tool waiting for sandbox readiness', {
-        ghostId: storagePart, tool, callId, state: this.deps.runtimeStateOf(storagePart),
-      });
-      const spawned = await this.deps.spawn(ghost);
-      if (!spawned.ok) {
-        return { ok: false, errorCode: 'GHOST_CRASHED', message: `插件启动失败:${spawned.reason}` };
+    let delivery: Delivery | undefined;
+    const cancelled = {ok:false, errorCode:'CANCELLED', message:'Delivery stopped'} as const;
+    const unavailable = {ok:false, errorCode:'INTERNAL', message:'Plugin delivery unavailable'} as const;
+    const current = () => this.ownerScopeUsable(storagePart, ownerScopeSnapshot) &&
+      (!request.isCurrent || request.isCurrent()) && this.deps.runtimeStateOf(storagePart) === 'running';
+    try {
+      if (request.record) {
+        if (!request.sessionId || !this.deps.records) return unavailable;
+        delivery = await this.deps.records().register({
+          callId, sessionId:request.sessionId, ghostId:storagePart, pluginName:ghost.manifest.name,
+          toolName:tool, logicalGhostId:request.record.logicalGhostId, toolUseId:request.record.toolUseId,
+        });
+        delivery.check();
       }
-    }
-    if (!this.ownerScopeUsable(storagePart, ownerScopeSnapshot)) {
-      return this.ownerBoundaryResult();
-    }
-    if (request.isCurrent && !request.isCurrent()) {
-      return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'The plugin tool authorization changed before dispatch.' };
-    }
-    if (this.deps.runtimeStateOf(storagePart) !== 'running') {
-      return { ok: false, errorCode: 'GHOST_CRASHED', message: '插件就绪前已停止' };
+      if (this.deps.runtimeStateOf(storagePart) !== 'running') {
+        const startup = this.deps.spawn(ghost);
+        const spawned = delivery ? await Promise.race([startup, delivery.stopped]) : await startup;
+        if (!spawned) return cancelled;
+        if (!spawned.ok) {
+          if (delivery && (await delivery.update('delivery_failed')).status === 'delivery_stopped') return cancelled;
+          return {ok:false,errorCode:'GHOST_CRASHED',message:delivery ? 'Plugin startup failed' : '插件启动失败:'+spawned.reason};
+        }
+      }
+      if (!current()) {
+        if (delivery && (await delivery.update('delivery_failed')).status === 'delivery_stopped') return cancelled;
+        if (!this.ownerScopeUsable(storagePart,ownerScopeSnapshot)) return this.ownerBoundaryResult();
+        if (request.isCurrent && !request.isCurrent())
+          return {ok:false,errorCode:'PERMISSION_DENIED',message:'The plugin tool authorization changed before dispatch.'};
+        return {ok:false,errorCode:'GHOST_CRASHED',message:'插件就绪前已停止'};
+      }
+      if (delivery) {
+        const decision = await delivery.update('dispatch');
+        if (!decision.changed) return decision.status === 'delivery_stopped' ? cancelled : unavailable;
+        delivery.check();
+        if (!current()) {
+          await delivery.update('delivery_failed');
+          return unavailable;
+        }
+      }
+    } catch (error) {
+      if (!request.record) throw error;
+      try {
+        if ((await delivery?.update('delivery_failed'))?.status === 'delivery_stopped') return cancelled;
+      } catch { this.deps.log?.warn('PLUGIN_RECORD_FAILED'); }
+      return unavailable;
+    } finally {
+      delivery?.release();
     }
 
     let toolArgs = args;
@@ -260,6 +310,7 @@ export class GhostPipeDispatcher {
       const startedAt = Date.now();
       const baseTimeoutMs = this.baseTimeoutMs(request.timeoutMs);
       const entry: PendingCall = {
+        delivery,
         agentCall: request.agentCall === true,
         sessionId: request.sessionId,
         ghostId: storagePart,
@@ -288,13 +339,14 @@ export class GhostPipeDispatcher {
         this.settle(callId, this.ownerBoundaryResult());
         return;
       }
-      const delivered = (accepted: boolean, deliveryErrorCode?: SafeTransportErrorCode) => {
+      const delivered = (accepted: boolean, deliveryErrorCode?: SafeTransportErrorCode, uncertain = false) => {
+        if (delivery) void this.observeRecord(delivery.update(accepted || uncertain ? 'sent' : 'delivery_failed'));
         if (!this.ownerScopeUsable(storagePart, ownerScopeSnapshot)) {
           this.settle(callId, this.ownerBoundaryResult());
           return;
         }
         if (!accepted) {
-          this.settle(callId, { ok: false, errorCode: 'GHOST_CRASHED', message: '电子脑离线,派发失败' }, 'failed', deliveryErrorCode);
+          this.settle(callId, { ok: false, errorCode: 'GHOST_CRASHED', message: '电子脑离线,派发失败' }, 'failed', deliveryErrorCode, undefined, uncertain);
         } else {
           entry.usageAccepted = true;
           this.observeUsage(() => entry.usage?.accepted(Date.now()));
@@ -302,11 +354,11 @@ export class GhostPipeDispatcher {
         }
       };
       const deliveryFailed = (error: unknown) => delivered(false,
-        error instanceof Error && error.name === 'AbortError' ? undefined : extractSafeTransportErrorCode(error));
+        error instanceof Error && error.name === 'AbortError' ? undefined : extractSafeTransportErrorCode(error), true);
       try {
-        const delivery = this.deps.sendToGhost(storagePart, payload);
-        if (typeof delivery === 'boolean') delivered(delivery);
-        else void delivery.then(delivered, deliveryFailed);
+        const transport = delivery ? this.deps.sendToGhost(storagePart, payload,true) : this.deps.sendToGhost(storagePart, payload);
+        if (typeof transport === 'boolean') delivered(transport);
+        else void transport.then(delivered, deliveryFailed);
       } catch (error) { deliveryFailed(error); }
     });
   }
@@ -354,6 +406,7 @@ export class GhostPipeDispatcher {
     if (!entry || entry.ghostId !== ghostId || entry.tool !== callerTool) return false;
     const existing = entry.claimedBindings.get(binding);
     if (!existing) {
+      this.acceptEvidence(ghostId,callId);
       entry.claimedBindings.set(binding, {
         callerTool,
         requestKey,
@@ -372,6 +425,7 @@ export class GhostPipeDispatcher {
     ) {
       return false;
     }
+    this.acceptEvidence(ghostId,callId);
     existing.attempts += 1;
     existing.active = true;
     return true;
@@ -425,11 +479,13 @@ export class GhostPipeDispatcher {
           callId,
           totalMs: Date.now() - entry.startedAt,
         });
-        entry.resolve({
+        const finish = () => entry.resolve({
           ok: false,
           errorCode: 'TIMEOUT',
           message: `工具 ${entry.tool} 执行超时(任务可能仍在后台继续,稍后重试或许能直接取回已完成的结果)`,
         });
+        if (entry.delivery) void this.observeRecord(entry.delivery.update("timed_out")).then(finish);
+        else finish();
       }
     }, Math.max(0, entry.deadlineAt - Date.now()));
   }
@@ -462,7 +518,21 @@ export class GhostPipeDispatcher {
     }
   }
 
-  handleToolProgress(senderGhostId: string, payload: unknown): { accepted: boolean; reason?: string } {
+  private async observeRecord(write: Promise<unknown>) {
+    try { await write; } catch { this.deps.log?.warn('PLUGIN_RECORD_FAILED'); }
+  }
+
+  acceptEvidence(ghostId: string, callId: string, executionId?: unknown) {
+    const entry = this.pending.get(callId);
+    if (!entry || entry.ghostId !== ghostId || !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)) return false;
+    if (entry.delivery && (!entry.hasEvidence || executionId !== undefined)) {
+      entry.hasEvidence = true;
+      void this.recordReceipt(callId,entry.delivery.update('accepted', true, executionId));
+    }
+    return true;
+  }
+
+  handleToolProgress(senderGhostId: string, payload: unknown, synthetic = false): { accepted: boolean; reason?: string } {
     const p = payload as { callId?: unknown; progress?: unknown; total?: unknown; message?: unknown };
     if (typeof p?.callId !== 'string') {
       return { accepted: false, reason: 'tool-progress 载荷形状不合法' };
@@ -488,6 +558,7 @@ export class GhostPipeDispatcher {
       try { entry.onProgress?.({ progress: p.progress, ...(typeof p.total === 'number' ? { total: p.total } : {}),
         ...(typeof p.message === 'string' ? { message: p.message } : {}) }); } catch { }
     }
+    if (!synthetic) this.acceptEvidence(senderGhostId,p.callId,(payload as {executionId?:unknown}).executionId);
     if (entry.timeoutExtensionsAllowed) {
       this.extendDeadline(p.callId, entry, Date.now() + entry.baseTimeoutMs);
     }
@@ -506,7 +577,7 @@ export class GhostPipeDispatcher {
       this.handleToolProgress(ghostId, { callId, progress,
         ...(total !== undefined && bytes !== undefined ? { total: progress + Math.max(0, total - bytes) } : {}),
         message: bytes === undefined ? message : `${message} (${bytes}${total === undefined ? '' : ` / ${total}`} bytes)`,
-      });
+      }, true);
     };
   }
 
@@ -549,7 +620,7 @@ export class GhostPipeDispatcher {
           errorCode: isGhostPluginErrorCode(p.errorCode) ? p.errorCode : 'PLUGIN_TOOL_ERROR',
           message: typeof p.message === 'string' ? p.message : '插件执行失败',
         };
-    this.settle(p.callId, result);
+    this.settle(p.callId, result, undefined, undefined, {executionId:(payload as {executionId?:unknown}).executionId});
     return { accepted: true };
   }
 
@@ -570,7 +641,7 @@ export class GhostPipeDispatcher {
 
   private settle(
     callId: string, result: GhostToolCallResult,
-    outcome: PluginUsageOutcome = result.ok ? 'succeeded' : 'failed', deliveryErrorCode?: SafeTransportErrorCode,
+    outcome: PluginUsageOutcome = result.ok ? 'succeeded' : 'failed', deliveryErrorCode?: SafeTransportErrorCode, receipt?: {executionId?:unknown}, uncertain = false,
   ): void {
     const entry = this.pending.get(callId);
     if (!entry) return;
@@ -592,7 +663,10 @@ export class GhostPipeDispatcher {
         totalMs: Date.now() - entry.startedAt,
       });
     }
-    entry.resolve(result);
+    if (entry.delivery) {
+      const status = uncertain ? 'sent' : result.ok ? 'succeeded' : outcome === 'cancelled' ? 'runtime_cancelled' : 'failed';
+      void this.recordReceipt(callId,entry.delivery.update(status, !!receipt, receipt?.executionId)).then(() => entry.resolve(result));
+    } else entry.resolve(result);
   }
 
   private noteUsageOutcome(entry: PendingCall, outcome: PluginUsageOutcome): void {

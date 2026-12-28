@@ -2,6 +2,8 @@ import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { generatedImageStepImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia } from '@cindy/maker-shared/tool-process-media';
 import type { WorkStepState } from '@cindy/maker-shared/work-activity-projection';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { PluginCallDetails } from './PluginCallDetails';
+import { localCallInput, PRIVATE_PLUGIN_RESULT, isPrivateCall } from '../../../shared/pluginCallMessage';
 import { Button } from '@/components/ui/button';
 import { ChatVideoView } from './ChatVideoView';
 import { ChatImageView } from './ChatImageView';
@@ -708,6 +710,7 @@ export function AgentActionRow({
   const toolName = message.toolName ?? '';
   const inp = (message.toolInput as Record<string, unknown> | null) ?? null;
 
+  const localPlugin = localCallInput(toolName,inp,message.mcpToolName);
   const installedGhosts = useInstalledGhosts();
   const ghostInfo = useMemo(() => {
     if (!isGhostCallToolName(toolName) || !inp) return null;
@@ -1133,11 +1136,15 @@ export function AgentActionRow({
       )}
       {chipFilePath ? fileChipMenu.menu : null}
 
+      {expanded && localPlugin && fileCtx.localConfirmed && fileCtx.origin.kind === 'local' && fileCtx.sessionId &&
+        <PluginCallDetails key={JSON.stringify([fileCtx.sessionId,message.clientId])} sessionId={fileCtx.sessionId}
+          toolUseId={message.toolUseId} input={localPlugin} />}
       {renderPluginUiBody(pluginUi.toolBody ? { position: 'tool.body', sessionId: fileCtx.sessionId, clientId: message.clientId, tool: toolName,
         disabled: isRemoteFileOrigin(fileCtx.origin), plugin: message.sourcePlugin?.pluginId,
         context: () => ({ tool: { clientId: message.clientId, name: toolName, input: message.toolInput, result: toolResult, status } }) } : undefined,
       isInlineExpand && expanded && (
-        <ToolActivityDetails input={inlineInputText} output={userFacingToolResult}
+        <ToolActivityDetails input={isPrivateCall(inp) ? null : inlineInputText}
+          output={toolResult === PRIVATE_PLUGIN_RESULT || isPrivateCall(inp) ? t('pluginCalls.private') : userFacingToolResult}
           empty={resultUnconfirmed ? t('chat.agentActionRow.status.resultUnknown') : descriptor.kind === 'collab'
             ? t(status === 'running' ? 'chat.agentActionRow.status.running' : 'chat.agentActionRow.status.done')
             : t('chat.agentActionRow.noContent')} />

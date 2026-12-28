@@ -1,4 +1,25 @@
 {
+  "pluginCalls": {
+    "waiting_delivery": "等待投递",
+    "delivery_stopped": "已停止投递",
+    "delivery_failed": "未投递",
+    "restart": "未投递（宿主已重启）",
+    "sent_receipt_unknown": "已发送，受理未知",
+    "accepted": "已有受理证据，结果未回传",
+    "succeeded": "成功",
+    "failed": "失败",
+    "timed_out": "等待超时",
+    "runtime_cancelled": "运行中取消",
+    "evidence": "已有受理证据",
+    "warning": "法器可能已开始执行，请先核对原执行。",
+    "stop": "停止投递",
+    "started": "投递已开始，无法停止。",
+    "private": "未保存调用参数和结果。",
+    "choose": "请核对并选择原调用。",
+    "empty": "无可核实记录",
+    "error": "状态无法确认",
+    "copy": "复制编号"
+  },
   "unattendedService": {
     "title": "无人值守启动",
     "hint": "开机毋须登入桌面，即可自他机办事。",

@@ -28,6 +28,7 @@ import { fastModeToStorage } from '@cindy/maker-shared';
 import { extractToolResultDiagnostics, projectToolResultPresentation, sanitizeToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import { runChatCacheTransaction } from '../worker/opHandlers/chatCacheTx.js';
 import { runPluginUsageTransaction } from '../worker/opHandlers/pluginUsageTx.js';
+import { runPluginCallTransaction } from '../worker/opHandlers/pluginCallTx.js';
 import { runPruneCompanionHotWindow } from '../worker/opHandlers/companionHotWindowPruneTx.js';
 import { runSessionImportTransaction } from '../worker/opHandlers/sessionImportTx.js';
 import { commitGoalEdit } from '../../goal-host/goalEditCore.js';
@@ -144,6 +145,7 @@ const ACTIVE_REMOTE_WORKER_PROXY_SQL = ${JSON.stringify(ACTIVE_REMOTE_WORKER_PRO
 const ATTACHED_OWNED_REMOTE_WORKER_SQL = ${JSON.stringify(ATTACHED_OWNED_REMOTE_WORKER_SQL)};
 const activeRemoteWorkerArchiveError = ${activeRemoteWorkerArchiveError.toString()};
 const runChatCacheTransaction = ${runChatCacheTransaction.toString()};
+const runPluginCallTransaction = ${runPluginCallTransaction.toString()};
 const runPluginUsageTransaction = ${runPluginUsageTransaction.toString()};
 const runPruneCompanionHotWindow = ${runPruneCompanionHotWindow.toString()};
 const runSessionImportTransaction = ${runSessionImportTransaction.toString()};
@@ -684,6 +686,7 @@ function dispatchTransaction(readyDb, payload, admitted) {
     case 'recentWorkdirs.removeWindowsIdentity':
       return recentWorkdirsRemoveWindowsIdentity(readyDb, request.args);
     case 'pluginUsage.execute': return runPluginUsageTransaction(readyDb, request.args);
+    case 'pluginCall.execute': return runPluginCallTransaction(readyDb, request.args);
     case 'sessionImport.execute': return runSessionImportTransaction(readyDb, request.args);
     case 'taskTags.execute': return runTaskTagsTransaction(readyDb, request.args);
     case 'projectAliases.replaceIdentity':

@@ -1,0 +1,87 @@
+/** @vitest-environment jsdom */
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { PluginCallDetails, PluginCardCallDetails } from '../PluginCallDetails';
+import { localCallInput } from '../../../../shared/pluginCallMessage';
+
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const input = localCallInput('mcp__cindy__ghost_call', { ghost_id: 'art', tool: 'draw' })!;
+const row = {
+  sessionId: 'task',
+  ghostId: 'art',
+  logicalGhostId: 'art',
+  pluginName: 'Art',
+  toolName: 'draw',
+  createdAt: 0,
+  acceptedAt: null,
+  dispatchedAt: null,
+  status: 'waiting_delivery',
+  toolUseId: null,
+};
+
+it('reads all pages before allowing a stop and selects the exact tool event', async () => {
+  const stopDelivery = vi.fn(async () => ({ status: 'dispatching' }));
+  const callRecords = vi.fn(async ({ offset }: { offset: number }) =>
+    offset === 0
+      ? {
+          records: [
+            { ...row, callId: 'unbound' },
+            { ...row, callId: 'other', toolUseId: 'neighbor' },
+          ],
+          next: 2,
+        }
+      : { records: [{ ...row, callId: 'exact', toolUseId: 'selected' }], next: null },
+  );
+  vi.stubGlobal('electronAPI', { ghosts: { callRecords, stopDelivery } });
+  render(<PluginCallDetails sessionId="task" toolUseId="selected" input={input} />);
+  const button = await screen.findByRole('button', { name: 'pluginCalls.stop' });
+  expect(screen.queryByText(/unbound|other/)).toBeNull();
+  fireEvent.click(button);
+  expect(stopDelivery).toHaveBeenCalledWith({ sessionId: 'task', callId: 'exact' });
+  await screen.findByText('pluginCalls.started');
+  await waitFor(() => expect(callRecords.mock.calls.length).toBeGreaterThanOrEqual(4));
+});
+
+it('keeps adjacent calls separate without a tool event id and excludes remote routes', async () => {
+  expect(localCallInput('mcp:cindy:ghost_call', { device: 'peer' })).toBeNull();
+  expect(localCallInput('cindy_mcp_call_tool', { server: 'other', tool: 'ghost_call' })).toBeNull();
+  const stopDelivery = vi.fn(async () => ({ status: 'delivery_stopped' }));
+  vi.stubGlobal('electronAPI', {
+    ghosts: {
+      stopDelivery,
+      callRecords: async () => ({
+        records: [
+          { ...row, callId: 'first' },
+          { ...row, callId: 'second', status: stopDelivery.mock.calls.length ? 'delivery_stopped' : row.status },
+        ],
+        next: null,
+      }),
+    },
+  });
+  render(<PluginCallDetails sessionId="task" input={input} />);
+  const buttons = await screen.findAllByRole('button', { name: 'pluginCalls.stop' });
+  expect(buttons).toHaveLength(2);
+  fireEvent.click(buttons[1]);
+  await screen.findByText('pluginCalls.delivery_stopped');
+  expect(screen.getAllByRole('button', {name: 'pluginCalls.stop'})).toHaveLength(1);
+  expect(stopDelivery).toHaveBeenCalledExactlyOnceWith({ sessionId: 'task', callId: 'second' });
+});
+
+it('keeps the original call accessible in an expanded plugin card', async () => {
+  const callRecords = vi.fn(async () => ({ records: [{ ...row, callId: 'card-id' }], next: null }));
+  vi.stubGlobal('electronAPI', { ghosts: { callRecords } });
+  render(<PluginCardCallDetails sessionId='task' input={input} />);
+  expect(callRecords).not.toHaveBeenCalled();
+  const summary = screen.getByText(/chat.ghostCall.verb/);
+  fireEvent.click(summary);
+  await screen.findByRole('button', { name: 'pluginCalls.stop' });
+  expect(screen.getByText(/card-id/)).toBeTruthy();
+  fireEvent.click(summary);
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'pluginCalls.stop' })).toBeNull());
+});

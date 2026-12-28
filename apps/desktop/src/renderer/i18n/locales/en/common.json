@@ -1,4 +1,25 @@
 {
+  "pluginCalls": {
+    "waiting_delivery": "Waiting for delivery",
+    "delivery_stopped": "Delivery stopped",
+    "delivery_failed": "Not delivered",
+    "restart": "Not delivered after host restart",
+    "sent_receipt_unknown": "Sent, acceptance unknown",
+    "accepted": "Accepted, awaiting result",
+    "succeeded": "Succeeded",
+    "failed": "Failed",
+    "timed_out": "Timed out",
+    "runtime_cancelled": "Runtime cancelled",
+    "evidence": "Acceptance confirmed",
+    "warning": "The plugin may have started. Check the original run first.",
+    "stop": "Stop delivery",
+    "started": "Delivery has started and cannot be stopped.",
+    "private": "Arguments and results were not saved.",
+    "choose": "Select the original call.",
+    "empty": "No verifiable record",
+    "error": "Unable to verify status",
+    "copy": "Copy ID"
+  },
   "unattendedService": {
     "title": "Unattended startup",
     "hint": "After a restart, access sessions from another device before signing in to the desktop.",

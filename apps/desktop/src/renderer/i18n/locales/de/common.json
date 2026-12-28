@@ -1,4 +1,25 @@
 {
+  "pluginCalls": {
+    "waiting_delivery": "Wartet auf Versand",
+    "delivery_stopped": "Versand gestoppt",
+    "delivery_failed": "Nicht zugestellt",
+    "restart": "Nach Neustart nicht zugestellt",
+    "sent_receipt_unknown": "Gesendet, Annahme unklar",
+    "accepted": "Angenommen, Ergebnis ausstehend",
+    "succeeded": "Erfolgreich",
+    "failed": "Fehlgeschlagen",
+    "timed_out": "Zeitüberschreitung",
+    "runtime_cancelled": "Lauf abgebrochen",
+    "evidence": "Annahme bestätigt",
+    "warning": "Das Plugin läuft möglicherweise bereits. Prüfe zuerst den ursprünglichen Aufruf.",
+    "stop": "Versand stoppen",
+    "started": "Versand bereits gestartet. Stoppen nicht möglich.",
+    "private": "Parameter und Ergebnisse wurden nicht gespeichert.",
+    "choose": "Ursprünglichen Aufruf auswählen.",
+    "empty": "Kein bestätigter Eintrag",
+    "error": "Status unklar",
+    "copy": "ID kopieren"
+  },
   "unattendedService": {
     "title": "Unbeaufsichtigter Start",
     "hint": "Nach einem Neustart schon vor der Desktop-Anmeldung von anderen Geräten aus arbeiten.",

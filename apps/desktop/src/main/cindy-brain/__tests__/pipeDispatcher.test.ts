@@ -1,3 +1,7 @@
+import Database from 'better-sqlite3';
+import { PluginCallRecords } from '../pluginCallRecordsCore.js';
+import { runPluginCallTransaction } from '../../localDb/worker/opHandlers/pluginCallTx.js';
+import type { DbClient } from '../../localDb/client/DbClient.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1430,4 +1434,155 @@ describe('production callGhostTool usage hot path and fail-closed boundaries', (
       await fs.promises.rm(workDir, { recursive: true, force: true });
     }
   });
+});
+
+it('stops only the selected waiting call and preserves accepted evidence across restart', async () => {
+  const db = new Database(':memory:');
+  try {
+    db.exec("CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT DEFAULT 'active',remote_host_id TEXT); INSERT INTO sessions(id) VALUES ('task')");
+    db.exec(fs.readFileSync('drizzle/0184_plugin_call_records.sql', 'utf8'));
+    const client = {
+      tx: async (_name:string, raw:unknown) => runPluginCallTransaction(db,raw),
+      query: async (sql:string, params:unknown[]) => db.prepare(sql).all(...params),
+    } as Pick<DbClient,'tx'|'query'>;
+    const records = new PluginCallRecords(client, () => {});
+    const gate = deferred();
+    const waiting = deferred();
+    const sent:string[] = [];
+    let ready = false;
+    let starts = 0;
+    const dispatcher = new GhostPipeDispatcher({
+      records:() => records, getGhost:() => fakeGhost(),
+      runtimeStateOf:() => ready ? 'running' : 'off',
+      spawn:async () => {
+        if (++starts === 2) waiting.resolve();
+        await gate.promise;
+        ready = true;
+        return {ok:true};
+      },
+      sendToGhost:(id,call) => {
+        sent.push(call.callId);
+        dispatcher.handleToolResult(id,{callId:call.callId,ok:true,result:'private-result',executionId:'job-2'});
+        return true;
+      },
+    });
+    const invoke = (callId:string) => dispatcher.callGhostTool({
+      callId,sessionId:'task',ghostId:'art',tool:'gen_image',args:{text:'private-input'},record:{logicalGhostId:'art'},
+    });
+    const a = invoke('a');
+    const b = invoke('b');
+    await waiting.promise;
+    dispatcher.cancelSessionCalls('task');
+    for (let i=0;i<2;i++) expect((await records.stop({sessionId:'task',callId:'a'})).status).toBe('delivery_stopped');
+    expect(await a).toMatchObject({errorCode:'CANCELLED'});
+    expect(sent).toEqual([]);
+    gate.resolve();
+    expect(await b).toMatchObject({ok:true});
+    expect((await records.stop({sessionId:'task',callId:'b'})).status).toBe('succeeded');
+    expect(sent).toEqual(['b']);
+    for (let i=0;i<2;i++) {
+      const reopened = new PluginCallRecords(client,() => {});
+      expect((await reopened.list('task',0)).records).toMatchObject([
+        {callId:'a',status:'delivery_stopped'}, {callId:'b',status:'succeeded',executionId:'job-2'},
+      ]);
+    }
+    expect(db.serialize().includes('private-')).toBe(false);
+  } finally { db.close(); }
+});
+
+it('gives exactly one winner when dispatch and stop overlap a blocked commit', async () => {
+  const db = new Database(':memory:');
+  try {
+    db.exec("CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT DEFAULT 'active',remote_host_id TEXT); INSERT INTO sessions(id) VALUES ('task')");
+    db.exec(fs.readFileSync('drizzle/0184_plugin_call_records.sql','utf8'));
+    for (let round=0; round<20; round++) {
+      const callId = 'race-'+round;
+      const stopFirst = round%2 === 0;
+      const entered = deferred();
+      const commit = deferred();
+      const spawned = deferred();
+      const start = deferred();
+      const client = {
+        tx: async (_name:string, raw:unknown) => {
+          const {action} = raw as {action:string};
+          if (action === (stopFirst ? 'stop':'dispatch')) {
+            entered.resolve();
+            await commit.promise;
+          }
+          return runPluginCallTransaction(db,raw);
+        },
+        query: async (sql:string, params:unknown[]) => db.prepare(sql).all(...params),
+      } as Pick<DbClient,'tx'|'query'>;
+      const records = new PluginCallRecords(client,()=>{});
+      let ready = false;
+      let count = 0;
+      const dispatcher = new GhostPipeDispatcher({
+        records:()=>records, getGhost:()=>fakeGhost(), runtimeStateOf:()=>ready?'running':'off',
+        spawn:async()=>{spawned.resolve();await start.promise;ready=true;return {ok:true};},
+        sendToGhost:(id,call)=>{
+          count++;
+          expect(dispatcher.acceptEvidence('other',call.callId,'wrong')).toBe(false);
+          dispatcher.acceptEvidence(id,call.callId,'job-id');
+          dispatcher.handleToolResult(id,{callId:call.callId,ok:true,result:{}});
+          return true;
+        },
+      });
+      const result = dispatcher.callGhostTool({sessionId:'task',ghostId:'art',tool:'gen_image',callId,
+        args:{},record:{logicalGhostId:'art'}});
+      await spawned.promise;
+      const stop = () => records.stop({sessionId:'task',callId});
+      const first = stopFirst ? stop() : undefined;
+      if (!stopFirst) start.resolve();
+      await entered.promise;
+      const decision = first ?? stop();
+      start.resolve();
+      expect(count).toBe(0);
+      commit.resolve();
+      expect((await decision).changed).toBe(stopFirst);
+      expect((await result).ok).toBe(!stopFirst);
+      expect(count).toBe(stopFirst?0:1);
+      expect(dispatcher.pendingCount()).toBe(0);
+    }
+  } finally {db.close();}
+});
+
+it('fails closed when registration, cancellation or the dispatch commit fails',async()=>{
+  const db = new Database(':memory:');
+  try {
+    db.exec("CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT DEFAULT 'active',remote_host_id TEXT); INSERT INTO sessions(id) VALUES ('task')");
+    db.exec(fs.readFileSync('drizzle/0184_plugin_call_records.sql','utf8'));
+    db.exec(`
+      CREATE TRIGGER reject_registration BEFORE INSERT ON plugin_call_records
+        WHEN NEW.call_id='bad' BEGIN SELECT RAISE(ABORT,'write refused'); END;
+      CREATE TRIGGER reject_dispatch BEFORE UPDATE ON plugin_call_records
+        WHEN NEW.status='dispatching' BEGIN SELECT RAISE(ABORT,'write refused'); END;
+      CREATE TRIGGER reject_cancel BEFORE UPDATE ON plugin_call_records
+        WHEN NEW.status='delivery_stopped' BEGIN SELECT RAISE(ABORT,'write refused'); END;`);
+    const client = {
+      tx: async (_name:string, raw:unknown) => runPluginCallTransaction(db,raw),
+      query: async (sql:string, params:unknown[]) => db.prepare(sql).all(...params),
+    } as Pick<DbClient,'tx'|'query'>;
+    const records = new PluginCallRecords(client,()=>{});
+    const waiting = deferred();
+    const gate = deferred();
+    let running = false;
+    let sent = 0;
+    let spawned = 0;
+    const dispatcher = new GhostPipeDispatcher({
+      records:()=>records,getGhost:()=>fakeGhost(),runtimeStateOf:()=>running?'running':'off',
+      spawn:async()=>{spawned++;waiting.resolve();await gate.promise;running=true;return {ok:true};},
+      sendToGhost:()=>{sent++;return false;},
+    });
+    const call = (callId:string)=>dispatcher.callGhostTool({ghostId:'art',sessionId:'task',callId,tool:'gen_image',args:{},record:{logicalGhostId:'art'}});
+    expect(await call('bad')).toMatchObject({ok:false,errorCode:'INTERNAL'});
+    expect(spawned).toBe(0);
+    const result = call('blocked');
+    await waiting.promise;
+    await expect(records.stop({sessionId:'task',callId:'blocked'})).rejects.toThrow('write refused');
+    expect((await records.list('task',0)).records[0].status).toBe('waiting_delivery');
+    gate.resolve();
+    expect(await result).toMatchObject({ok:false,errorCode:'INTERNAL'});
+    expect((await records.list('task',0)).records[0].status).toBe('delivery_failed');
+    expect(sent).toBe(0);
+  } finally { db.close(); }
 });

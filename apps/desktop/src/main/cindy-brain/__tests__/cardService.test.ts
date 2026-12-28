@@ -505,3 +505,15 @@ describe('parseCardHeightReport(report-height IPC 校验 + clamp 纯函数)', ()
     expect(parseCardHeightReport('c1', '300').ok).toBe(false);
   });
 });
+
+it('broadcasts live plugin HTML without persisting it on the originating card or an older anchor',()=>{
+  const accepted=vi.fn();
+  const {svc,persist,broadcast}=makeService({accepted});
+  svc.registerCall('source',{ghostId:'art',toolUseId:'a',sessionId:'task',volatile:true});
+  expect(svc.handleCardUpdate('art',update('source','PRIVATE_CARD')).accepted).toBe(true);
+  expect(svc.reopenForTool('art','old','source',{ghostId:'art',sessionId:'task'})).toBe(true);
+  expect(svc.handleCardUpdate('art',update('old','PRIVATE_ANCHOR',{sourceCallId:'source'})).accepted).toBe(true);
+  expect(accepted.mock.calls).toEqual([['art','source'],['art','source']]);
+  expect(broadcast).toHaveBeenCalledTimes(2);
+  expect(persist).not.toHaveBeenCalled();
+});

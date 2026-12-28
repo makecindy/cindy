@@ -1,3 +1,4 @@
+import { localCallInput, PRIVATE_PLUGIN_RESULT, isPrivateCall } from '../shared/pluginCallMessage.js';
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import {
   persistAnnotationMarks,
@@ -1005,7 +1006,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     input: unknown,
     mcpToolName?: string,
   ): unknown {
-    if (toolName === 'update_plan') return input;
+    if (toolName === 'update_plan' || isPrivateCall(input)) return input;
     const isMcpTool =
       Boolean(mcpToolName) ||
       toolName.startsWith('mcp__') ||
@@ -1055,7 +1056,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (!map) return;
     for (const id of toolUseIds) {
       const info = map.get(id);
-      if (info && info.input !== undefined && info.toolName !== 'update_plan') {
+      if (info && !isPrivateCall(info.input) && info.input !== undefined && info.toolName !== 'update_plan') {
         info.input = undefined;
       }
     }
@@ -1489,6 +1490,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     idMap.set(toolUseId, persistId);
   }
 
+  const livePluginInputs = new WeakMap<object,unknown>();
   function onToolUseEvent(
     sessionId: string,
     data: {
@@ -1515,12 +1517,14 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (acpPlan && settledAcpPlanKeysBySession.get(sessionId)?.has(toolUseId)) return undefined;
     const mcpToolName = acpTool && typeof data.mcpToolName === 'string' ? data.mcpToolName : undefined;
     const acpKind = acpTool && typeof data.acpKind === 'string' ? data.acpKind : undefined;
-    const persistedInput = redactToolInputForUntrustedBoundary(toolName, data.input);
+    const privateInput = localCallInput(toolName,data.input,data.mcpToolName);
+    const persistedInput = privateInput ?? redactToolInputForUntrustedBoundary(toolName, data.input);
+    if (privateInput) { livePluginInputs.set(privateInput,data.input); agentMeta = null; }
     const content = {
       toolUseId, toolName, input: persistedInput,
       ...(mcpToolName ? { mcpToolName } : {}),
       ...(acpKind ? { acpKind } : {}),
-      ...(acpTool && Array.isArray(data.acpLocations) ? { acpLocations: data.acpLocations } : {}),
+      ...(!privateInput && acpTool && Array.isArray(data.acpLocations) ? { acpLocations: data.acpLocations } : {}),
     };
 
     if (acpTool && data.acpInputPatch === true) {
@@ -2094,6 +2098,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const contentMap =
       backgroundState?.toolResultContentByClientId ??
       getOrCreateSessionMap(toolResultContentByClientId, sessionId);
+    const info = backgroundState?.toolUseInfo ?? toolUseInfoBySession.get(sessionId);
+    const protect = !ids.length || ids.some(id => !info?.has(id) || isPrivateCall(info.get(id)?.input));
+    if (protect) agentMeta = null;
     const createdAtMap =
       backgroundState?.toolUseCreatedAt ?? toolUseCreatedAtBySession.get(sessionId);
     let createdAt = Date.now();
@@ -2125,8 +2132,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       }
     }
 
+    if (protect && existing && toolResultMetaByContentMap.get(contentMap)?.get(existing)?.capped !== PRIVATE_PLUGIN_RESULT) existing = undefined;
     if (existing) {
-      for (const id of ids) idMap.set(id, existing);
+      if (!protect) for (const id of ids) idMap.set(id, existing);
       releaseToolUseInputOnResult(sessionId, ids);
       const prev = contentMap.get(existing);
       const prevMeta = toolResultMetaByContentMap.get(contentMap)?.get(existing);
@@ -2156,7 +2164,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         };
       }
       const cappedPrev = prevMeta?.capped ?? capToolResultTextForPersist(prev!);
-      const capped = persistableToolResultContent(sessionId, content);
+      const capped = protect ? PRIVATE_PLUGIN_RESULT : persistableToolResultContent(sessionId, content);
       storeToolResultContent(contentMap, existing, content, capped, bufferedIsError);
       if (capped !== cappedPrev) {
         enqueueWrite(sessionId, `tool_result_update:${sessionId}:${existing}`, () =>
@@ -2177,9 +2185,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     }
 
     const persistId = createId();
-    for (const id of ids) idMap.set(id, persistId);
+    for (const id of ids) {
+      if (!protect || !info?.has(id) || isPrivateCall(info.get(id)?.input)) idMap.set(id,persistId);
+    }
     if (usedBufferedContent) releaseToolUseInputOnResult(sessionId, ids);
-    const capped = persistableToolResultContent(sessionId, content);
+    const capped = protect ? PRIVATE_PLUGIN_RESULT : persistableToolResultContent(sessionId, content);
     storeToolResultContent(contentMap, persistId, content, capped, bufferedIsError);
     enqueueVisibleDbMessage(`tool_result:${sessionId}:${persistId}`, sessionId, {
       clientId: persistId,
@@ -2210,6 +2220,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     scope: 'turn' | 'background' = 'turn',
   ): Promise<void> {
     if (!items.length) return;
+    const source = scope === 'background'
+      ? backgroundTurnPersistStatesBySession.get(sessionId)?.find(state => state.toolResultContentByClientId.has(persistId))?.toolResultContentByClientId
+      : toolResultContentByClientId.get(sessionId);
+    if (!source || toolResultMetaByContentMap.get(source)?.get(persistId)?.capped === PRIVATE_PLUGIN_RESULT) return;
     const ownerScope = captureOwnerScope();
     const assertStillValid = () => {
       if (!isOwnerScopeCurrent(ownerScope)) throw ownerScopeSupersededError();
@@ -2291,13 +2305,16 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       ? commandImageSource(toolInfo.commandImages, rawText, startedAt)
       : undefined;
     if (toolInfo) delete toolInfo.commandImages;
+    const protect = !toolInfo || isPrivateCall(toolInfo.input);
+    if (protect) agentMeta = null;
     const recoveredText =
       recoverHostMcpPresentationResult({
         sessionId,
         toolUseId,
         toolName: toolInfo?.toolName,
         mcpToolName: toolInfo?.mcpToolName,
-        input: toolInfo?.input,
+        input: toolInfo?.input && typeof toolInfo.input === 'object'
+          ? livePluginInputs.get(toolInfo.input) ?? toolInfo.input : toolInfo?.input,
         content: rawText,
         isError,
       }) ?? rawText;
@@ -2321,7 +2338,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         idMap.set(toolUseId, persistId);
         releaseToolUseInputOnResult(sessionId, [toolUseId]);
         pending.delete(toolUseId);
-        const capped = persistableToolResultContent(sessionId, fullText);
+        const capped = protect ? PRIVATE_PLUGIN_RESULT : persistableToolResultContent(sessionId, fullText);
         storeToolResultContent(contentMap, persistId, fullText, capped, explicitIsError);
         enqueueVisibleDbMessage(`tool_result_eager:${sessionId}:${persistId}`, sessionId, {
           clientId: persistId,
@@ -2375,7 +2392,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     } else {
       const cappedPrev =
         prevMeta?.capped ?? (prev === undefined ? undefined : capToolResultTextForPersist(prev));
-      const capped = persistableToolResultContent(sessionId, fullText);
+      const capped = protect ? PRIVATE_PLUGIN_RESULT : persistableToolResultContent(sessionId, fullText);
       storeToolResultContent(contentMap, target, fullText, capped, nextStatus);
       if (capped !== cappedPrev) {
         enqueueWrite(sessionId, `tool_result_full:${sessionId}:${target}`, () =>
@@ -2647,7 +2664,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       const persistId = createId();
       idMap.set(toolUseId, persistId);
       releaseToolUseInputOnResult(sessionId, [toolUseId]);
-      const capped = persistableToolResultContent(sessionId, text);
+      const info = toolUseInfoBySession.get(sessionId)?.get(toolUseId);
+      const capped = !info || isPrivateCall(info.input) ? PRIVATE_PLUGIN_RESULT : persistableToolResultContent(sessionId, text);
       storeToolResultContent(contentMap, persistId, text, capped, explicitIsError);
       enqueueVisibleDbMessage(`tool_result_orphan:${sessionId}:${persistId}`, sessionId, {
         clientId: persistId,

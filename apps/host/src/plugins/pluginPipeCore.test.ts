@@ -16,6 +16,7 @@ import {
   ownerScopedUserDataPath,
 } from '../../../desktop/src/main/appSessionState.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
+import { currentCallStore } from '../../../desktop/src/main/cindy-brain/pluginCallStore.js';
 import { getGhostCard, upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import { readGhostRecommendationEntries } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
@@ -213,13 +214,15 @@ async function createRuntimeFixture(
       id TEXT PRIMARY KEY,
       status TEXT,
       source TEXT,
-      orca_role TEXT
+      orca_role TEXT,
+      remote_host_id TEXT
     );
     INSERT INTO sessions (id, status, source, orca_role)
       VALUES ('sess-active', 'active', 'desktop', NULL),
              ('sess-archived', 'archived', 'desktop', NULL),
              ('sess-worker', 'active', 'desktop', 'worker');
   `);
+  db.exec(fsSync.readFileSync(new URL('../../../desktop/drizzle/0184_plugin_call_records.sql',import.meta.url),'utf8'));
   if (opts.media) db.exec(MEDIA_TABLES);
   const dbClient = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
   setCurrentDbClient(dbClient, ownerId);
@@ -2786,4 +2789,67 @@ test('a Host pick-request blocks protected profile directories, ancestors, subdi
   assert.equal(allowed.ok, true);
   assert.ok(allowed.dir_deposit && getDirDepositVault().take(f.id, allowed.dir_deposit.token));
   assert.equal(isGhostPickedDir(f.id, target), true);
+});
+
+test('host records authenticated plugin ack before result without treating transport as receipt', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t);
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const sessionId = 'sess-active';
+  const callId = 'recorded-call';
+  const result = f.runtime.dispatcher.callGhostTool({
+    ghostId:f.id, sessionId,callId,tool:'echo',args:{text:'PRIVATE_ARGS_21364'},record:{logicalGhostId:f.id},
+  });
+  await waitFor(()=>browser.delivered.some(item=>item.callId===callId),'recorded call delivery');
+  const store = currentCallStore();
+  const read = async () => (await store.list(sessionId,0)).records[0];
+  assert.equal((await read()).acceptedAt,null);
+  assert.equal((await store.stop({sessionId,callId})).changed,false);
+  await page.send('send',{type:'tool-ack',callId,executionId:'test-1'});
+  assert.equal((await read()).status,'accepted');
+  await page.send('send',{type:'tool-result',callId,ok:true,result:'PRIVATE_RESULT_21364'});
+  assert.deepEqual(await result,{ok:true,result:'PRIVATE_RESULT_21364'});
+  const row = await read();
+  assert.equal(row.executionId,'test-1');
+  assert.equal(row.status,'succeeded');
+  assert.equal(browser.delivered.filter(item=>item.callId===callId).length,1);
+  assert.equal(JSON.stringify(row).includes('PRIVATE_'),false);
+});
+
+test('host stop wins before sandbox entry without aborting a sibling call', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t);
+  const entry = browser.holdEntryScripts();
+  const loaded = browser.waitForPage(1);
+  const starting = f.runtime.reconcile();
+  const sessionId = 'sess-active';
+  const { dispatcher } = f.runtime;
+  const run = (callId: string) => dispatcher.callGhostTool({
+    callId, sessionId, ghostId: f.id, tool: 'echo', args: {}, record: { logicalGhostId: f.id },
+  });
+  await settleWithin(entry.held, 5000);
+  const first = run('cancel-me');
+  const second = run('sibling');
+  try {
+    const store = currentCallStore();
+    await waitFor(() => f.db.prepare("SELECT COUNT(*) AS n FROM plugin_call_records WHERE status='waiting_delivery'")
+      .pluck().get() === 2, 'both calls must register');
+    dispatcher.cancelSessionCalls(sessionId);
+    const decision = await store.stop({ sessionId, callId: 'cancel-me' });
+    assert.equal(decision.status, 'delivery_stopped');
+    const stopped = await settleWithin(first, 5000);
+    assert.equal(stopped.ok, false);
+    if (!stopped.ok) assert.equal(stopped.errorCode,'CANCELLED');
+    assert.equal(browser.delivered.some(item => item.type === 'tool-call'), false);
+  } finally {
+    entry.release();
+  }
+  await starting;
+  const page = await loaded;
+  await waitFor(() => browser.delivered.some(item => item.callId === 'sibling'), 'sibling delivery');
+  await page.send('send', { type: 'tool-result', callId: 'sibling', ok: true, result: 'done' });
+  assert.deepEqual(await second, { ok: true, result: 'done' });
+  assert.deepEqual(browser.delivered.filter(item => item.type === 'tool-call').map(item => item.callId), ['sibling']);
 });

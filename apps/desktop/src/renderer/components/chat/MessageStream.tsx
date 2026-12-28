@@ -57,6 +57,8 @@ import {
   type HistoryReadSource,
 } from '@/lib/makerChatStore';
 import { isCindyMakeCompletionMessage, isCindyMakePreparationMessage } from '@/lib/cindyMakeComposer';
+import { PluginCardCallDetails } from "./PluginCallDetails";
+import { localCallInput } from '../../../shared/pluginCallMessage';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createPortal, flushSync } from 'react-dom';
 import { GitFork } from 'lucide-react';
@@ -7821,12 +7823,18 @@ export function MessageStream({
                       const entry = ghostCardSnapshot.byCallId.get(item.callId);
                       if (!entry || entry.status !== 'ready') return null;
                       if (readGhostCardSupersededBy(entry.html)) return null;
+                      const localInput = sessionFileValue.localConfirmed && sessionFileValue.origin.kind === "local"
+                        ? localCallInput(item.toolCall.toolName, item.toolCall.toolInput, item.toolCall.mcpToolName)
+                        : null;
                       const card = (
                         <div
                           key={item.key}
                           {...(botReplyColumnSpacer ? {} : { 'data-render-item-key': item.key })}
                           className="flex flex-col gap-2"
                         >
+                          {sessionId && localInput && <PluginCardCallDetails
+                            sessionId={sessionId} input={localInput} toolUseId={item.toolCall.toolUseId}
+                          />}
                           <GhostToolCard
                             callId={item.callId}
                             ghostId={item.ghostId}

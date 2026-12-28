@@ -3855,7 +3855,7 @@ it('registers the host ghost_call as mcp__cindy__ghost_call with the gateway ide
   const args = { ghost_id: 'x-manager', namespace: null, tool: 'x_status', args: { probe: true } };
   const controller = new AbortController();
   await tool.execute('call-1', args, controller.signal);
-  expect(calls).toEqual([{ method: 'tools/call', params: { name: 'ghost_call', arguments: args }, signal: controller.signal }]);
+  expect(calls).toEqual([{ method: 'tools/call', params: { name: 'ghost_call', arguments: args, _meta: { 'claudecode/toolUseId': 'call-1' } }, signal: controller.signal }]);
 
   const direct = gateway.resolveHookedCall('mcp__cindy__ghost_call', args);
   const viaGateway = gateway.resolveHookedCall('cindy_mcp_call_tool', { server: 'cindy', tool: 'ghost_call', args });

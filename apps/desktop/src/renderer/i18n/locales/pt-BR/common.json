@@ -1,4 +1,25 @@
 {
+  "pluginCalls": {
+    "waiting_delivery": "Aguardando envio",
+    "delivery_stopped": "Envio interrompido",
+    "delivery_failed": "Não enviado",
+    "restart": "Não enviado após reinício",
+    "sent_receipt_unknown": "Enviado, aceitação incerta",
+    "accepted": "Aceito, aguardando resultado",
+    "succeeded": "Sucesso",
+    "failed": "Falha",
+    "timed_out": "Tempo esgotado",
+    "runtime_cancelled": "Execução cancelada",
+    "evidence": "Aceitação confirmada",
+    "warning": "O plugin pode ter iniciado. Verifique a chamada original.",
+    "stop": "Parar envio",
+    "started": "O envio já começou e não pode ser interrompido.",
+    "private": "Os parâmetros e resultados não foram salvos.",
+    "choose": "Selecione a chamada original.",
+    "empty": "Sem registro verificável",
+    "error": "Estado não confirmado",
+    "copy": "Copiar ID"
+  },
   "unattendedService": {
     "title": "Inicialização autônoma",
     "hint": "Após reiniciar, execute tarefas de outro dispositivo antes de entrar na área de trabalho.",

@@ -1,4 +1,25 @@
 {
+  "pluginCalls": {
+    "waiting_delivery": "En attente d’envoi",
+    "delivery_stopped": "Envoi arrêté",
+    "delivery_failed": "Non envoyé",
+    "restart": "Non envoyé après redémarrage",
+    "sent_receipt_unknown": "Envoyé, acceptation inconnue",
+    "accepted": "Accepté, résultat en attente",
+    "succeeded": "Réussi",
+    "failed": "Échec",
+    "timed_out": "Délai dépassé",
+    "runtime_cancelled": "Exécution annulée",
+    "evidence": "Acceptation confirmée",
+    "warning": "Le module a peut-être démarré. Vérifiez l’appel initial.",
+    "stop": "Arrêter l’envoi",
+    "started": "Envoi commencé, arrêt impossible.",
+    "private": "Paramètres et résultats non enregistrés.",
+    "choose": "Sélectionnez l’appel initial.",
+    "empty": "Aucun enregistrement vérifiable",
+    "error": "État non vérifié",
+    "copy": "Copier l’ID"
+  },
   "unattendedService": {
     "title": "Démarrage sans session",
     "hint": "Après un redémarrage, lancez des tâches depuis un autre appareil sans vous connecter au bureau.",

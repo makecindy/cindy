@@ -1,4 +1,25 @@
 {
+  "pluginCalls": {
+    "waiting_delivery": "等待傳送",
+    "delivery_stopped": "已停止傳送",
+    "delivery_failed": "未傳送",
+    "restart": "未傳送（主機已重新啟動）",
+    "sent_receipt_unknown": "已傳送，受理未知",
+    "accepted": "已受理，尚未回傳結果",
+    "succeeded": "成功",
+    "failed": "失敗",
+    "timed_out": "等待逾時",
+    "runtime_cancelled": "執行中取消",
+    "evidence": "已有受理證據",
+    "warning": "插件可能已開始執行，請先核對原執行。",
+    "stop": "停止傳送",
+    "started": "已開始傳送，無法停止。",
+    "private": "未儲存呼叫參數和結果。",
+    "choose": "請核對並選擇原呼叫。",
+    "empty": "無可核實紀錄",
+    "error": "無法確認狀態",
+    "copy": "複製編號"
+  },
   "unattendedService": {
     "title": "無人值守啟動",
     "hint": "開機後無須登入桌面，即可從其他裝置處理任務。",

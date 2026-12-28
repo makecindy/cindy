@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { GhostCardActionDispatcher, type CardActionDispatchDeps } from '../cardActionDispatch';
 import { CardActionPendingTracker, type CardActionPendingChange } from '../cardActionPending';
+import { GhostPipeDispatcher } from '../pipeDispatcher';
 import { GhostCardService } from '../cardService';
 import { sanitizeGhostCardHtml } from '../cardSanitizer';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture';
@@ -79,7 +80,14 @@ describe('card click lifecycle', () => {
     const remoteChange = vi.fn();
     const persist = Promise.withResolvers<void>();
     let ids = 0;
+    const dispatcher = new GhostPipeDispatcher({
+      getGhost: () => null,
+      runtimeStateOf: () => 'off',
+      spawn: async () => ({ ok: false, reason: 'offline' }),
+      sendToGhost: () => false,
+    });
     const api = load({
+      getGhostPipeDispatcher: () => dispatcher,
       getActiveAppSession: () => owner,
       isSameAppSession: (left: typeof owner, right: typeof owner) => left === right,
       isSameGhostMutationOwner: (expected: typeof owner) => owner === expected,

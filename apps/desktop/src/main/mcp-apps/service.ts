@@ -42,6 +42,7 @@ export interface McpAppsServicePorts {
 
 export function createMcpAppsService(ports: McpAppsServicePorts) {
   const { currentOwner, readAppServer, getMcpAppRevisionKey, request, review, allowPendingPage, send } = ports;
+  const liveCards = new WeakMap<CurrentDbClientSnapshot,Map<string, Parameters<McpAppsHost['updateResult']>[2]>>();
   const assertSession = async (sessionId: string) => {
     const owner = currentOwner();
     if (!owner) throw new Error('MCP_APP_OWNER_UNAVAILABLE');
@@ -201,6 +202,7 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
     viewState: (captured, sessionId, clientId, record) => {
       const owner = currentOwner();
       if (!owner || owner !== captured) throw new Error('MCP_APP_OWNER_CHANGED');
+      if (clientId.startsWith('mcp-app:live:')) return undefined;
       const pluginInstance = readAppServer(record.serverId)?.plugin?.instance ?? null;
       return createViewStateStorage(owner.client, {
         sessionId, clientId, serverId: record.serverId, serverRevision: record.serverRevision,
@@ -232,7 +234,8 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
         .limit(1);
       if (currentOwner() !== owner || !row) throw new Error('MCP_APP_CARD_UNAVAILABLE');
       const meta = row.meta ? JSON.parse(row.meta) : null;
-      const record = parseMcpAppRecord(row.content ? JSON.parse(row.content) : null);
+      const record = clientId.startsWith('mcp-app:live:') ? liveCards.get(owner)?.get(clientId)
+        : parseMcpAppRecord(row.content ? JSON.parse(row.content) : null);
       if (!record || meta?.mcpApp !== true) throw new Error('MCP_APP_CARD_UNAVAILABLE');
       const plugin = readAppServer(record.serverId)?.plugin;
       if (plugin && session.remoteHostId) throw new Error('MCP_PLUGIN_UNAVAILABLE');
@@ -247,6 +250,31 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
         .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)))
         .limit(1);
       assertMcpAppSessionOwner(currentOwner(), owner);
+      if (clientId.startsWith('mcp-app:live:')) {
+        const cache = liveCards.get(owner) ?? new Map<string,typeof record>();
+        const existing = cache.get(clientId);
+        if (row ? row.rewindAt || row.role !== 'assistant' || (session.clearedAt && row.createdAt <= session.clearedAt) ||
+          !existing || existing.serverRevision !== record.serverRevision : record.result !== undefined || record.cancelled !== undefined)
+          throw new Error('MCP_APP_CARD_UNAVAILABLE');
+        const plugin = readAppServer(record.serverId)?.plugin;
+        if (!plugin || session.remoteHostId) throw new Error('MCP_PLUGIN_UNAVAILABLE');
+        plugin.assertCurrent(sessionId);
+        if (!row) {
+          await ports.writeMessage(owner,sessionId,{clientId,role:'assistant',content:{},agentMeta:{mcpApp:true}},
+            {beforePublish:async () => {
+              const latest = await assertSession(sessionId);
+              if (latest.owner !== owner || latest.session.clearedAt !== session.clearedAt) throw new Error('MCP_APP_CARD_UNAVAILABLE');
+            }});
+        }
+        const [saved] = await owner.client.drizzle.select().from(messages)
+          .where(and(eq(messages.sessionId,sessionId),eq(messages.clientId,clientId),isNull(messages.rewindAt))).limit(1);
+        if (!saved || currentOwner() !== owner) throw new Error('MCP_APP_CARD_UNAVAILABLE');
+        plugin.assertCurrent(sessionId);
+        cache.set(clientId,record);
+        liveCards.set(owner,cache);
+        ports.publishMessage(owner,sessionId,messageToCamel({...saved,content:JSON.stringify({mcpApp:record})}));
+        return;
+      }
       if (row) {
         if (row.rewindAt || (session.clearedAt && row.createdAt <= session.clearedAt))
           throw new Error('MCP_APP_CARD_UNAVAILABLE');

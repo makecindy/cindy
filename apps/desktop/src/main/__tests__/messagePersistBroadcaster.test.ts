@@ -2329,6 +2329,7 @@ describe('agent_kind enqueue snapshot', () => {
 
 describe('tool_result 顺序:先 tool_result(摘要)后 tool_result_full(全文)', () => {
   it('摘要先建,全文覆盖更新;返回内容与落库内容同源', async () => {
+    onToolUseEvent(SESSION, {toolUseId:'tu_42',toolName:'Bash',input:{}}, null);
     const r1 = onToolResultEvent(SESSION, { summary: SUMMARY, toolUseIds: ['tu_42'] }, null);
     expect(r1).toEqual({ persistId: expect.any(String), content: SUMMARY });
 
@@ -2369,6 +2370,7 @@ describe('tool_result 顺序:先 tool_result(摘要)后 tool_result_full(全文)
 
   it('剥离 tool_result 摘要和全文中的 NUL 后再落库，保留换行、制表符和 ANSI', async () => {
     vi.clearAllMocks();
+    onToolUseEvent(SESSION, {toolUseId:'tu_nul',toolName:'Bash',input:{}}, null);
     const r1 = onToolResultEvent(SESSION, { summary: 'summary\u0000\u0000text', toolUseIds: ['tu_nul'] }, null);
     expect(r1).toEqual({ persistId: expect.any(String), content: 'summarytext' });
 
@@ -2739,7 +2741,7 @@ describe('background tool_result persistence', () => {
 });
 
 describe('tool_result 顺序:先 tool_result_full(全文)后 tool_result(摘要)', () => {
-  it('全文先 buffer(无显示),摘要到达时建消息并用全文', async () => {
+  it('全文先 buffer，缺失来源时仅实时返回全文', async () => {
     const r1 = onToolResultFullEvent(SESSION, { toolUseId: 'tu_99', fullText: FULL }, null);
     expect(r1).toBeNull();
     await flushWrites();
@@ -2751,7 +2753,7 @@ describe('tool_result 顺序:先 tool_result_full(全文)后 tool_result(摘要)
     await flushWrites();
     expect(createMessage).toHaveBeenCalledWith(
       SESSION,
-      expect.objectContaining({ role: 'tool_result', content: FULL, clientId: r2!.persistId }),
+      expect.objectContaining({ role: 'tool_result', content: '[Cindy:plugin-call:v1]', clientId: r2!.persistId }),
       broadcastGuard(),
     );
   });
@@ -3012,7 +3014,7 @@ describe('synthetic tool events:本地合成事件也返回 renderer 展示所�
 });
 
 describe('done orphan:残留 buffer 在 turn 末 flush', () => {
-  it('buffer 的全文在 flushOrphanToolResults 落成 orphan tool_result', async () => {
+  it('未归因的 orphan tool_result 只保存占位', async () => {
     const r = onToolResultFullEvent(SESSION, { toolUseId: 'tu_orphan', fullText: FULL }, null);
     expect(r).toBeNull();
     await flushWrites();
@@ -3022,7 +3024,7 @@ describe('done orphan:残留 buffer 在 turn 末 flush', () => {
     await flushWrites();
     expect(createMessage).toHaveBeenCalledWith(
       SESSION,
-      expect.objectContaining({ role: 'tool_result', content: FULL, toolUseId: 'tu_orphan' }),
+      expect.objectContaining({ role: 'tool_result', content: '[Cindy:plugin-call:v1]', toolUseId: 'tu_orphan' }),
       broadcastGuard(),
     );
   });
@@ -3568,7 +3570,7 @@ describe('event timestamp persistence', () => {
       expect.objectContaining({
         clientId: result?.persistId,
         role: 'tool_result',
-        content: FULL,
+        content: '[Cindy:plugin-call:v1]',
         createdAt: fullAt,
       }),
       broadcastGuard(),

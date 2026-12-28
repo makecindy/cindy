@@ -1,4 +1,25 @@
 {
+  "pluginCalls": {
+    "waiting_delivery": "En espera de envío",
+    "delivery_stopped": "Envío detenido",
+    "delivery_failed": "Sin enviar",
+    "restart": "Sin enviar tras el reinicio",
+    "sent_receipt_unknown": "Enviado, aceptación desconocida",
+    "accepted": "Aceptado, resultado pendiente",
+    "succeeded": "Completado",
+    "failed": "Error",
+    "timed_out": "Tiempo agotado",
+    "runtime_cancelled": "Ejecución cancelada",
+    "evidence": "Aceptación confirmada",
+    "warning": "El complemento podría estar en ejecución. Comprueba la llamada original.",
+    "stop": "Detener envío",
+    "started": "El envío ya comenzó y no se puede detener.",
+    "private": "No se guardaron los parámetros ni el resultado.",
+    "choose": "Selecciona la llamada original.",
+    "empty": "Sin registro verificable",
+    "error": "Estado sin confirmar",
+    "copy": "Copiar ID"
+  },
   "unattendedService": {
     "title": "Inicio desatendido",
     "hint": "Tras reiniciar, ejecuta tareas desde otro dispositivo sin entrar en el escritorio.",

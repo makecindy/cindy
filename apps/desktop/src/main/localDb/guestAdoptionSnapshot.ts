@@ -108,6 +108,7 @@ const GROUP_CHAT_LANES = "id IN (SELECT session_id FROM bot_session_links WHERE 
 const NOT_ACCOUNT_CONTENT_MEDIA_REF_KINDS = ['integration-cache', 'profile-avatar'] as const;
 
 const TASK_ORIGIN_COLUMNS: readonly (readonly [string, string, string | null])[] = [
+  ['plugin_call_records', 'session_id', null],
   ['media_refs', 'origin_session_id', `ref_kind NOT IN (${sqlList(PARTNER_MEDIA_REF_KINDS)})`],
   ['ghost_cards', 'session_id', null],
   ['im_notification_origins', 'session_id', null],

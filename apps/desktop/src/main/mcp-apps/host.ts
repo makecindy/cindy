@@ -151,7 +151,7 @@ export interface McpAppsHostDeps {
   owner(): object | undefined;
   config(id: string): AppServerConfig | undefined;
   revisionKey?(): string;
-  viewState?(owner: object, sessionId: string, clientId: string, record: McpAppRecord): ViewStateStorage;
+  viewState?(owner: object, sessionId: string, clientId: string, record: McpAppRecord): ViewStateStorage | undefined;
   readCard(sessionId: string, clientId: string, localComposer?: boolean): Promise<McpAppRecord>;
   writeCard(sessionId: string, clientId: string, record: McpAppRecord): Promise<void>;
   authorizeTool(

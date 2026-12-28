@@ -1061,6 +1061,7 @@ export async function handleGhostCall(
   },
   agentToolUseId?: string,
   signal?: AbortSignal,
+  taskGhostCall = false,
 ): Promise<McpGhostCallResult> {
   try {
     const device = typeof input.device === "string" && input.device.trim() ? input.device.trim() : undefined;
@@ -1085,6 +1086,7 @@ export async function handleGhostCall(
         ? { setupPlan: toHostSetupPlan(input.setup_plan) }
         : {}),
       ...(agentToolUseId ? { agentToolUseId } : {}),
+      ...(taskGhostCall && (!device || device === "local") ? {taskGhostCall:true as const} : {}),
     });
     if (!result.ok) {
       deps.logger?.warn("ghost_call rejected", {
@@ -1948,7 +1950,7 @@ export function createCindyGhostsMcpServer(
   registerGhostTool(
     "ghost_call",
     { description: D_GHOST_CALL, inputSchema: GHOST_CALL_INPUT_SCHEMA },
-    (input, extra) => handleGhostCall(deps, input, extractAgentToolUseId(extra), extra.signal),
+    (input, extra) => handleGhostCall(deps, input, extractAgentToolUseId(extra), extra.signal, true),
   );
 
   const callEvaluation = async (request: CindyEvaluateToolRequest, signal: AbortSignal) => {
