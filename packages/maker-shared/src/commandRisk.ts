@@ -24,6 +24,7 @@ interface ShellFrame {
   command: ShellCommand;
   lastWords: string[];
   redirectTarget?: boolean;
+  atCommandStart: boolean;
   caseDepth: number;
   patternStart?: number;
   patternDepth: number;
@@ -134,7 +135,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
   const heredocs: Heredoc[] = [];
   const awaitedHeredocs: Heredoc[] = [];
   const openFrame = (close: ShellFrame['close'], piped = false, feeds?: ShellCommand): ShellFrame =>
-    ({ close, caseDepth: 0, patternDepth: 0, condDepth: 0, literal: false, doubleQuoted: false, word: null, command: shellCommand([], piped, feeds), lastWords: [] });
+    ({ close, atCommandStart: true, caseDepth: 0, patternDepth: 0, condDepth: 0, literal: false, doubleQuoted: false, word: null, command: shellCommand([], piped, feeds), lastWords: [] });
   const frames = [{ ...openFrame(null), literal, doubleQuoted: literal }];
   let frame = frames[0]!;
   let grouped = false;
@@ -153,6 +154,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
     if (!frame.redirectTarget) {
       if (frame.word === '--') frame.command.optionsEnded = true;
       frame.command.words.push(frame.word);
+      frame.atCommandStart &&= LEADING_KEYWORD.test(frame.word);
       if (frames.length === 1) wordEnds.push(index);
     }
     frame.redirectTarget = false;
@@ -176,6 +178,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
     if (!frame.literal) commands.push(command);
     frame.lastWords = command.words;
     frame.command = shellCommand([], pipesOutput, command.feeds);
+    frame.atCommandStart = true;
     if (pipesOutput) command.pipesTo = frame.command;
   };
   const noteExpansion = (position: number) => {
@@ -367,7 +370,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
       endCommand();
       index += 1;
       grouped = true;
-      enter(')', frame.command.piped);
+      enter(')', frame.command.piped, frame.command.feeds);
     } else if (char === ')') {
       endCommand();
       index += 1;
@@ -401,7 +404,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
         startPattern();
         continue;
       }
-      if (part === '[[' && frame.word === null && words.every((word) => LEADING_KEYWORD.test(word))
+      if (part === '[[' && frame.word === null && frame.atCommandStart
         && (text[index + 2] === '(' || /\s/.test(text[index + 2] ?? ''))) {
         endCommand();
         frame.condStart = index;

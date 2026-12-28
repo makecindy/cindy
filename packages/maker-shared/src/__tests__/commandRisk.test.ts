@@ -41,6 +41,9 @@ describe('command risk', () => {
     'if ! [[ "$line" =~ ^(sudo)$ ]]; then echo ok; fi',
     '[[ "$a" == 1 &&\n  # comment ]]\n  "$line" =~ ^(sudo)$ ]]',
     '[[ "$line" =~ ^(foo|sudo$(printf \'%s\' ok))$ ]]', "bash -c '[[ \"$line\" =~ ^(sudo)$ ]]'",
+    '! ! [[ "$line" =~ ^(sudo)$ ]]',
+    '[[ "$( (eval \'echo ok\') )" == ok ]]', '[[ "$( { eval \'echo ok\'; } )" == ok ]]',
+    '[[ "`(eval \'echo ok\')`" == ok ]]', '[[ -e <( (eval \'echo ok\') ) ]]',
   ])('excludes conditional regex groups from executable commands: %s', (command) => {
     expect(flagged(command)).toBe(false);
   });
@@ -52,6 +55,15 @@ describe('command risk', () => {
     '[[ "$line" =~ ^(sudo)$ ]];git push', 'if [[ "$line" =~ ^(sudo)$ ]]; then rm -rf dist; fi',
     '[[ "$line" =~ ^(sudo)$\nrm -rf dist', "[[ \"$line\" =~ ^($(eval 'true; git push'))$ ]]",
     "bash <<'EOF' && [[ \"$a\" == 1\nrm -rf x\nEOF\n\"$b\" == 2 ]]",
+    '[[ "$( (eval \'true; git push\') )" == ok ]]',
+    '[[ "$( ( ( (eval \'true; git push\') ) ) )" == ok ]]',
+    '[[ "$( { eval \'true; git push\'; } )" == ok ]]',
+    '[[ "$( { (eval \'true; git push\'); } )" == ok ]]',
+    '[[ "`(eval \'true; git push\')`" == ok ]]',
+    '[[ -e <( (eval \'true; git push\') ) ]]',
+    '[[ -e >( (eval \'true; git push\') ) ]]',
+    "bash -c 'true' \"$( (eval 'true; git push') )\"",
+    'case x in $( (eval \'true; git push\') )) true ;; esac',
   ])('checks executable commands inside and after conditional expressions: %s', (command) => {
     expect(flagged(command)).toBe(true);
   });
@@ -340,6 +352,7 @@ describe('command risk', () => {
     ['zsh indirect flags', "zsh -c '" + '${(P)'.repeat(30_000) + "' _ " + 'x'.repeat(60_000)],
     ['repeated zsh indirect flags', "zsh -c '${(" + 'P'.repeat(50_000) + "' _ x"],
     ['conditional regex groups', '[[ "$x" =~ ^(sudo|pkill)$ ]] && '.repeat(6_000) + 'true'],
+    ['repeated conditional tokens after command', '! '.repeat(8_000) + 'echo ' + '[[ '.repeat(32_000)],
     ['substitutions and parentheses', "echo $(printf '%s' ok) @(a|b);".repeat(6_700)],
     ['case arms', 'case x in\n' + 'foo|sudo) echo ok ;;\n'.repeat(10_000) + 'esac'],
     ['unused substitutions', 'bash -c true ' + '"$(echo ok)" '.repeat(15_000)],
