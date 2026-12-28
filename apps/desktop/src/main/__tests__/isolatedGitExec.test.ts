@@ -274,19 +274,43 @@ describe('isolatedGitExec', () => {
       'filter.My.Filter.smudge\ncat',
       'filter.reqOnly.required',
       'filter.reqFalse.required\nfalse',
+      'filter.reqNo.required\nno',
+      'filter.reqOff.required\noff',
+      'filter.reqEmpty.required\n',
+      'filter.reqZero.required\n0',
+      'filter.reqSignedZero.required\n-0x0k',
+      'filter.reqTwo.required\n2',
+      'filter.reqNeg.required\n-1',
+      'filter.reqHex.required\n0x1',
+      'filter.reqUnit.required\n1k',
+      'filter.reqInvalid.required\nbogus',
+      'filter.reqTrailingSpace.required\nfalse ',
+      'filter.reqDisabledLater.required\n2',
+      'filter.reqDisabledLater.required\n0',
+      'filter.reqEnabledLater.required\nfalse',
+      'filter.reqEnabledLater.required\n2',
       'user.name\nTester',
     ].join('\0');
 
-    expect([...parseConfiguredFilterDrivers(stdout)].sort()).toEqual([
+    const expectedActive = [
       '',
       'My.Filter',
       'b64',
+      'reqEnabledLater',
+      'reqHex',
+      'reqInvalid',
+      'reqNeg',
       'reqOnly',
-    ]);
+      'reqTrailingSpace',
+      'reqTwo',
+      'reqUnit',
+    ];
+
+    expect([...parseConfiguredFilterDrivers(stdout)].sort()).toEqual(expectedActive);
 
     gitExecMock.mockResolvedValueOnce({ stdout, stderr: '' });
     const active = await readConfiguredFilterDrivers('/repo');
-    expect([...active].sort()).toEqual(['', 'My.Filter', 'b64', 'reqOnly']);
+    expect([...active].sort()).toEqual(expectedActive);
     const args = gitExecMock.mock.calls[0][0] as string[];
     expect(args.slice(-3)).toEqual(['config', '--null', '--list']);
     expect(args).not.toContain('filter.lfs.clean=');

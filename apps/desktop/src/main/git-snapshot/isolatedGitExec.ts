@@ -185,6 +185,10 @@ export function gitDriverIsolationArgs(stdout: string): string[] {
   return args;
 }
 
+function isExplicitlyDisabledGitBool(value: string): boolean {
+  return /^(?:|false|no|off|[ \t\r\n\v\f]*[+-]?(?:0+|0x0+)[kmg]?)$/i.test(value);
+}
+
 export function parseConfiguredFilterDrivers(stdout: string): ReadonlySet<string> {
   const driverFields = new Map<string, Map<string, string>>();
   for (const entry of stdout.split('\0')) {
@@ -209,7 +213,8 @@ export function parseConfiguredFilterDrivers(stdout: string): ReadonlySet<string
       (fields.get('clean')?.trim().length ?? 0) > 0
       || (fields.get('smudge')?.trim().length ?? 0) > 0
       || (fields.get('process')?.trim().length ?? 0) > 0;
-    const required = /^(?:true|yes|on|1)$/i.test((fields.get('required') ?? '').trim());
+    const requiredValue = fields.get('required');
+    const required = requiredValue !== undefined && !isExplicitlyDisabledGitBool(requiredValue);
     if (hasCommand || required) {
       active.add(driver);
     }

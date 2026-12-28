@@ -716,6 +716,24 @@ describe('executeCodexFileRewindPlan', () => {
     expect(await fs.readFile(path.join(repoPath, '.gitattributes'), 'utf8')).toBe('*.dat -filter\n');
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
+  it('treats nonzero integer filter.required values as active before rewinding', async () => {
+    await commitFile('.gitattributes', '*.dat filter=enc\n', 'configure enc attribute');
+    await commitFile('document.dat', 'baseline\n', 'seed document');
+    const savepoint = await commitFile('document.dat', 'edited\n', 'edit document');
+    await gitExec(['config', 'filter.enc.required', '2'], repoPath);
+    const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+    const commitThreadRollback = vi.fn();
+
+    await expect(executeCodexFileRewindPlanWithThreadRollback(
+      await plan(savepoint), 'sess-1', { commitThreadRollback },
+    )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('document.dat') });
+
+    expect(commitThreadRollback).not.toHaveBeenCalled();
+    expect(await head()).toBe(savepoint);
+    expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+    expect(await fs.readFile(path.join(repoPath, 'document.dat'), 'utf8')).toBe('edited\n');
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it.each(['current', 'legacy'] as const)('protects an empty linked system config before replay on %s Git', async (version) => {
     const configFile = 'config/system';
     await writeFile(configFile, '[fixture]\n\tvalue = before\n');
