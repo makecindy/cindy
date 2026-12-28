@@ -24,6 +24,19 @@ export interface BotGroupOutboxStoredEntry {
 export const BOT_GROUP_OUTBOX_DELIVERY_UNCONFIRMED = 'newChat.remoteOutbox.deliveryUnconfirmed';
 export const BOT_GROUP_OUTBOX_SEND_FAILED = 'bots.groupChat.composer.sendFailed';
 
+const REJECTED_GROUP_TEXT_ERROR_KEYS: ReadonlySet<string> = new Set([
+  BOT_GROUP_OUTBOX_SEND_FAILED,
+  'bots.groupChat.errors.mentionUnavailable',
+  'bots.groupChat.errors.allBotsMentionDisabled',
+  'bots.groupChat.errors.allHumansMentionForbidden',
+  'bots.groupChat.errors.quoteUnavailable',
+  'bots.groupChat.errors.topicPostForbidden',
+  'bots.groupChat.errors.topicLocked',
+  'bots.groupChat.errors.topicLockForbidden',
+  'bots.groupChat.errors.topicRenameForbidden',
+  'bots.groupChat.errors.topicTitleRequired',
+]);
+
 export function requiresBotGroupOutboxManualRetry(row: { status: BotGroupOutboxStoredEntry['status']; errorKey?: unknown }): boolean {
   return row.status === 'failed' && row.errorKey === BOT_GROUP_OUTBOX_DELIVERY_UNCONFIRMED;
 }
@@ -41,7 +54,7 @@ export function isBotGroupOutboxSendPending(row: {
   if (requiresBotGroupOutboxManualRetry(row)) return false;
   if (row.input.conversationKind !== undefined || !Array.isArray(row.files)
     || row.retryable !== false || row.retryAt !== undefined) return true;
-  if (row.files.length === 0) return row.errorKey !== BOT_GROUP_OUTBOX_SEND_FAILED;
+  if (row.files.length === 0) return typeof row.errorKey !== 'string' || !REJECTED_GROUP_TEXT_ERROR_KEYS.has(row.errorKey);
   if (!Array.isArray(row.prepared) || !row.prepared.length) return true;
   return row.errorKey !== 'bots.groupChat.composer.attachmentsFailed'
     && row.errorKey !== 'bots.groupChat.errors.invalidAttachment'

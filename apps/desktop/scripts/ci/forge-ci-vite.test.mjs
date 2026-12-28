@@ -232,6 +232,53 @@ describe('forge-ci-vite', () => {
     await expect(bundle(['main_window', 'desktop_capture'])).resolves.toBeDefined();
   });
 
+  it('loads the production automation host when the server client imports it before initializing fetch', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(tempRoot, 'automation-cycle-')));
+    const entry = path.join(root, 'client.ts');
+    const adapter = fileURLToPath(new URL('../../src/main/device-link/pluginAutomationHost.desktop.ts', import.meta.url));
+    fs.writeFileSync(entry, [
+      'import { pluginAutomationAccount } from "automation-adapter";',
+      'export const serverApiFetch = async (url, options) => [url, options.baseUrl()];',
+      'export function getClientEndpoint(key) { return key; }',
+      'export function getDeviceId() { return "device"; }',
+      'export const activeOwnerScopeKey = () => "owner";',
+      'export const getActiveAppSession = () => ({ mode: "cloud" });',
+      'export const isAppSessionBoundaryPending = () => false;',
+      'export const onAppSessionInvalidated = () => () => {};',
+      'export const read = () => pluginAutomationAccount("public/example").read();',
+    ].join('\n'));
+    const plugin = new VitePlugin({
+      build: [{ entry, target: 'main', config: fileURLToPath(new URL('../../vite.main.config.ts', import.meta.url)) }],
+      renderer: [],
+    });
+    plugin.setDirectories(root);
+    plugin.isProd = true;
+    const [cfg] = await plugin.configGenerator.getBuildConfigs();
+    await build({
+      ...cfg,
+      configFile: false,
+      logLevel: 'silent',
+      resolve: {
+        ...cfg.resolve,
+        alias: [
+          ...cfg.resolve.alias,
+          { find: 'automation-adapter', replacement: adapter },
+          { find: /^\.\.\/(serverApiClient\.desktop|clientEndpointsService|authManager|appSessionState)\.js$/, replacement: entry },
+        ],
+      },
+      build: { ...cfg.build, outDir: path.join(root, 'out') },
+    });
+    const requireEntry = createRequire(import.meta.url);
+    const output = path.join(root, 'out', 'client.js');
+    try {
+      await expect(requireEntry(output).read()).resolves.toEqual([
+        '/api/device-link/plugin-automation-host?key=public%2Fexample', 'deviceLinkApiBaseUrl',
+      ]);
+    } finally {
+      delete requireEntry.cache[output];
+    }
+  });
+
   it.each([false, true])('loads the same Node entry, CommonJS dependency and lazy module (isProd=%s)', async (isProd) => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(tempRoot, 'main-')));
     const entry = path.join(root, 'entry.ts');

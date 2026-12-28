@@ -189,7 +189,8 @@ interface ImportMessage {
   sourceId: string; authorId: string; createdAt: string; content: Array<{ type: string; text?: string; mediaId?: string; caption?: string }>;
 }
 
-export type CompanionMediaUpload = (roomId: string, source: string, attachments: CompanionMirrorAttachment[], authorId: string) =>
+export type CompanionMediaUpload = (roomId: string, source: string, attachments: CompanionMirrorAttachment[], authorId: string,
+  assertCurrent?: () => void | Promise<void>) =>
   Promise<Array<{ type: string; mediaId?: string; caption?: string }>>;
 
 class CompanionMirrorStopped extends Error {
@@ -275,10 +276,10 @@ export function createCompanionMirror(deps: {
         await guard();
         try {
           const attachment = { ...file, name: mirrorUploadText(file.name) };
-          media.push(...await deps.uploadMedia!(roomId, sourceId, [attachment], authorId));
+          media.push(...await deps.uploadMedia!(roomId, sourceId, [attachment], authorId, ...(guard === unguarded ? [] : [guard])));
           uploaded.push(file.name);
         } catch (error) {
-          if (isTransientAttachmentFailure(error)) throw error;
+          if (error instanceof CompanionMirrorStopped || isTransientAttachmentFailure(error)) throw error;
           if (file.delivered) unavailable.add(file.name);
           deps.log?.warn('Companion attachment upload skipped; name only', { code: errorCode(error) });
         }

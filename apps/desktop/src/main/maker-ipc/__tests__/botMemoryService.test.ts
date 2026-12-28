@@ -705,4 +705,74 @@ describe('cloud companion restore', () => {
       await fs.rm(v2Dir, { recursive: true, force: true });
     }
   });
+
+  it('restores V2 project_*.md shards verbatim over local files with incomplete or missing frontmatter', async () => {
+    const v2Dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-memory-v2-restore-'));
+    try {
+      const v2Storage = new MemoryStorage(v2Dir, DEFAULT_MEMORY_CONFIG, undefined, true);
+      const v2Store = {
+        list: () => v2Storage.list(),
+        readCoreMemory: () => v2Storage.readCoreMemory(),
+        read: (filename: string) => v2Storage.read(filename),
+        search: vi.fn(async () => []),
+        write: (input: Parameters<MemoryStorage['write']>[0]) => v2Storage.write(input),
+        writeRaw: (filename: string, raw: string) => v2Storage.writeRaw(filename, raw),
+        update: (...args: Parameters<MemoryStorage['update']>) => v2Storage.update(...args),
+        delete: (...args: Parameters<MemoryStorage['delete']>) => v2Storage.delete(...args),
+      } as unknown as MakerMemoryStore;
+      const service = createBotMemoryService({
+        readBot: async () => ({ scopeKey: 'proj:v2-bot', canonicalSessionId: 'session-v2' }),
+        getStore: async () => v2Store,
+        requestRefresh: vi.fn(async () => true),
+      });
+
+      await fs.writeFile(path.join(v2Dir, 'project_roadmap.md'), '---\ntitle: Local draft\n---\nlocal body\n', 'utf8');
+      await fs.writeFile(path.join(v2Dir, 'project_plain.md'), '# Plain local\nno frontmatter\n', 'utf8');
+
+      const cloudFull = '---\ntitle: Roadmap\ndescription: Q4 plan\ntype: project\nupdatedAt: "2026-12-24T00:00:00.000Z"\n---\nSynced from computer A\n';
+      const cloudPartial = '---\ntitle: Historical\n---\nMissing description and type\n';
+      const cloudMalformedYaml = '---\ntitle: a: b: c\n---\nMalformed yaml body\n';
+      const cloudFrontmatterOnly = '---\ntitle: Meta only\ndescription: Kept metadata\n---\n';
+
+      await service.restoreRaw('bot-v2', 'project_roadmap.md', cloudFull);
+      await service.restoreRaw('bot-v2', 'project_plain.md', cloudPartial);
+      await service.restoreRaw('bot-v2', 'project_malformed.md', cloudMalformedYaml);
+      await service.restoreRaw('bot-v2', 'project_meta_only.md', cloudFrontmatterOnly);
+
+      expect(await fs.readFile(path.join(v2Dir, 'project_roadmap.md'), 'utf8')).toBe(cloudFull);
+      expect(await fs.readFile(path.join(v2Dir, 'project_plain.md'), 'utf8')).toBe(cloudPartial);
+      expect(await fs.readFile(path.join(v2Dir, 'project_malformed.md'), 'utf8')).toBe(cloudMalformedYaml);
+      expect(await fs.readFile(path.join(v2Dir, 'project_meta_only.md'), 'utf8')).toBe(cloudFrontmatterOnly);
+      expect(await service.read('bot-v2', 'project_roadmap.md')).toMatchObject({ title: 'Roadmap', body: 'Synced from computer A' });
+      expect(await service.read('bot-v2', 'project_plain.md')).toMatchObject({ title: 'Historical', body: 'Missing description and type' });
+      expect((await service.read('bot-v2', 'project_malformed.md')).body).toContain('Malformed yaml body');
+    } finally {
+      await fs.rm(v2Dir, { recursive: true, force: true });
+    }
+  });
+
+  it('restores V1 shards over corrupt local frontmatter and tolerates malformed YAML, multiline descriptions, and frontmatter-only snapshots', async () => {
+    const { service } = setup();
+    await fs.writeFile(path.join(dir, 'project_roadmap.md'), '---\ntitle: Incomplete local\n---\nold local\n', 'utf8');
+    await fs.writeFile(path.join(dir, 'project_broken_local.md'), '---\ntitle: bad: yaml: here\n---\nold broken\n', 'utf8');
+
+    const validCloud = '---\ntitle: Roadmap\ndescription: Valid cloud\ntype: project\nupdatedAt: "2026-12-24T00:00:00.000Z"\n---\nCloud body\n';
+    await service.restoreRaw('bot-1', 'project_roadmap.md', validCloud);
+    await service.restoreRaw('bot-1', 'project_broken_local.md', validCloud);
+    expect((await storage.read('project_roadmap.md')).body).toBe('Cloud body');
+    expect((await storage.read('project_broken_local.md')).body).toBe('Cloud body');
+
+    await service.restoreRaw('bot-1', 'project_bad_yaml.md', '---\ntitle: a: b: c\n---\nRecovered body');
+    expect((await storage.read('project_bad_yaml.md')).body).toContain('Recovered body');
+
+    await service.restoreRaw('bot-1', 'project_multiline_desc.md', '---\ntitle: Multi\ndescription: |\n  line one\n  line two\ntype: project\n---\nBody text');
+    const multiline = await storage.read('project_multiline_desc.md');
+    expect(multiline.frontmatter.description).toBe('line one line two');
+    expect(multiline.body).toBe('Body text');
+
+    await service.restoreRaw('bot-1', 'project_meta_only.md', '---\ntitle: Meta Only\ndescription: Preserved\n---\n');
+    const metaOnly = await storage.read('project_meta_only.md');
+    expect(metaOnly.frontmatter.title).toBe('Meta Only');
+    expect(metaOnly.body).toContain('title: Meta Only');
+  });
 });
