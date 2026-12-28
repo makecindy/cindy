@@ -602,7 +602,11 @@ export class NativeTransport implements Transport {
   }
   networkChanged(options?: NetworkChangedOptions): void {
     if (this.closed || !this.enhanced) return;
-    this.webrtcOverlay?.networkChanged({ resetBackoff: options?.resetWebRtcBackoff !== false });
+    const resetWebRtcBackoff = options?.resetWebRtcBackoff !== false;
+    if (resetWebRtcBackoff) {
+      for (const channel of this.channels.values()) channel.markNetworkReset();
+    }
+    this.webrtcOverlay?.networkChanged({ resetBackoff: resetWebRtcBackoff });
     const genBeforeMigrate = this.lastRebindGen;
     const migrate = this.call<{ udpPort?: unknown; udpPortV6?: unknown; rebound?: unknown }>({ op: 'migrate' });
     if (this.supports('udp-rebind')) {
@@ -1161,6 +1165,7 @@ class NativeChannel implements PeerChannel {
   private webrtcDeviceId: string | null = null;
   private webrtcPort: AgentNetRtcPeerPort | null = null;
   private lastUnderlyingDirectUdp = false;
+  private networkResetPending = false;
   private controlReady = false;
   private adopted = false;
   private earlyRtcControls: Record<string, unknown>[] = [];
@@ -1734,10 +1739,14 @@ class NativeChannel implements PeerChannel {
     if (!this.events.closed && state.path) {
       const isLink = 'link' in state.path;
       const isDirectUdp = !isLink;
+      const networkResetPending = this.networkResetPending;
+      this.networkResetPending = false;
       if (isDirectUdp !== this.lastUnderlyingDirectUdp) {
         this.lastUnderlyingDirectUdp = isDirectUdp;
         if (this.webrtcDeviceId && this.webrtcPort) {
-          this.owner.webrtcOverlay?.setDirectUdp(this.webrtcDeviceId, isDirectUdp, this.webrtcPort);
+          this.owner.webrtcOverlay?.setDirectUdp(this.webrtcDeviceId, isDirectUdp, this.webrtcPort, {
+            bypassFallbackGrace: networkResetPending && !isDirectUdp,
+          });
         }
       }
       this.router?.observePath(isLink ? 'relay' : 'direct');
@@ -1848,6 +1857,9 @@ class NativeChannel implements PeerChannel {
         void this.owner.call({ op: 'probe', id: this.id, address }).catch(() => undefined);
       }
     }
+  }
+  markNetworkReset(): void {
+    this.networkResetPending = true;
   }
   private hasPendingInboundData(): boolean {
     for (const stream of this.streams.values()) {

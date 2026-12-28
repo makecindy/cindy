@@ -22,6 +22,7 @@ import {
   AGENT_NET_WEBRTC_RESPONDER_CAPABILITY,
   AgentNetWebRtcOverlay,
   parseAgentNetRtcSignal,
+  type AgentNetRtcPeerPort,
   type AgentNetRtcRuntime,
 } from '../webrtcOverlay.js';
 
@@ -284,6 +285,81 @@ it('keeps WebRTC backoff on native recovery hints until the local addresses chan
     expect(transport.candidates()).toContainEqual({ address: '192.168.2.2', port: 42000 });
   } finally {
     await transport.close();
+    vi.useRealTimers();
+  }
+});
+
+it('clears the network-reset grace bypass on the first successful UDP observation', async () => {
+  vi.useFakeTimers();
+  const local = generateIdentity('phone'), remote = generateIdentity('desktop');
+  const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  let directUdp = true;
+  const pathState = () => ({ id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
+    remoteKey: remote.transportKey, events: [], data: [], rttUs: 5_000, sent: 0, received: 0, rotations: 0,
+    path: directUdp ? { address: '192.0.2.10', port: 42000 } : { link: 1 } });
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>) {
+      let value: unknown;
+      if (command.op === 'identity') value = { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: 42000 };
+      if (command.op === 'poll') value = { packets: [], connections: [pathState()] };
+      if (command.op === 'openStream') value = 1;
+      if (command.op === 'write') value = Buffer.from(command.data as string, 'base64url').length;
+      return value as T;
+    },
+    async destroy() {},
+  };
+  const offers: string[] = [];
+  const runtime: AgentNetRtcRuntime = { create(id) { return {
+    async offer() { offers.push(id); return 'v=0'; }, async accept() { return 'v=0'; },
+    async answer() {}, send: () => true, close() {},
+  }; } };
+  let channel: PeerChannel | undefined;
+  let transport: NativeTransport | undefined;
+  try {
+    transport = await NativeTransport.create(engine, {
+      admit: () => true,
+      admittedPeers: () => [{ id: key, relayId: remote.deviceId }],
+      relayIdOf: () => remote.deviceId,
+      onIncoming: (incoming) => { channel = incoming; },
+      webrtcRole: 'initiator',
+      webrtcRuntime: runtime,
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(channel).toBeDefined();
+    const nativeChannel = channel as unknown as {
+      webrtcDeviceId: string | null;
+      webrtcPort: AgentNetRtcPeerPort | null;
+      receive(state: never): void;
+    };
+    const port: AgentNetRtcPeerPort = {
+      sendControl() {}, deliverDatagram() {}, relayRttMs: () => 5,
+      isDirectUdp: () => directUdp,
+    };
+    nativeChannel.webrtcDeviceId = remote.deviceId;
+    nativeChannel.webrtcPort = port;
+    transport.webrtcOverlay!.attachPeer(remote.deviceId, port);
+    transport.webrtcOverlay!.onControl(remote.deviceId,
+      { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] }, port);
+
+    transport.networkChanged();
+    directUdp = true;
+    nativeChannel.receive(pathState() as never);
+    directUdp = false;
+    nativeChannel.receive(pathState() as never);
+    await vi.advanceTimersByTimeAsync(2_499);
+    expect(offers).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(offers).toHaveLength(1);
+
+    directUdp = true;
+    nativeChannel.receive(pathState() as never);
+    transport.networkChanged();
+    directUdp = false;
+    nativeChannel.receive(pathState() as never);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(offers).toHaveLength(2);
+  } finally {
+    await transport?.close();
     vi.useRealTimers();
   }
 });

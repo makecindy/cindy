@@ -3737,12 +3737,14 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
           initiator.networkChanged({ resetBackoff: true });
           await advance(0);
           lanDirect = false;
-          initiator.setDirectUdp('lan-peer', false);
+          initiator.setDirectUdp('lan-peer', false, undefined, { bypassFallbackGrace: true });
           await advance(0);
           expect(offers).toHaveLength(3);
 
           lanDirect = true;
           initiator.setDirectUdp('lan-peer', true);
+          initiator.networkChanged({ resetBackoff: true });
+          await advance(0);
           lanDirect = false;
           initiator.setDirectUdp('lan-peer', false);
           await advance(2_499);
