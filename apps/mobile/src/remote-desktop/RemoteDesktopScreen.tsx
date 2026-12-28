@@ -1914,7 +1914,6 @@ export function RemoteDesktopSession({
     returnToSource();
   };
   const changePrivacy = (enabled: boolean) => {
-    if (viewOnlyRef.current) return;
     if (windowsDesktop) {
       if (enabled && !safety.privacyAvailable) return;
       protectedWindowsDevice.current = enabled ? deviceId : null;
@@ -4962,7 +4961,9 @@ export function RemoteDesktopSession({
                             privacy: safety.privacy,
                             privacyActive: safety.privacyActive,
                             privacyAvailable: safety.privacyAvailable,
-                            onPrivacy: changePrivacy,
+                            onPrivacy: (enabled) => {
+                              if (!viewOnlyRef.current) changePrivacy(enabled);
+                            },
                             hostMute: safety.hostMute,
                             hostMuteAvailable: safety.hostMuteAvailable,
                             onHostMute: safety.onHostMute,

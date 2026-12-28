@@ -106,7 +106,7 @@ export function RemoteDesktopDisplaySettings({
       active = false;
     };
   }, [connected, video.modesSupported, video.displayGeometry, reload]);
-  const disabled = !connected || !controlling || !video.supported;
+  const disabled = !connected || !video.supported;
   const title = {
     color: colors.textPrimary,
     fontSize: typeScale.body,
