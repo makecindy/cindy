@@ -310,26 +310,37 @@ export function shadowAliases(
   }
   const realPath = /^[A-Za-z]:|^\\\\/.test(workingDir) ? path.win32 : path.posix;
   const sameLocalPlatform = (realPath === path.win32) === (process.platform === 'win32');
-  const workingDirKeys = localAliasKeys(workingDir, realPath);
   const dedicatedAncestorKeys = new Set<string>();
   const equivalentWorkspaceAliases: ExecutorPathAlias[] = [];
   if (started.virtualWorkspace && started.mirrorRoot) {
     const native = /^[A-Za-z]:|^\\\\/.test(started.mirrorRoot) ? path.win32 : path.posix;
     for (const [name, target] of [['home', os.homedir()], ['tmp', os.tmpdir()]] as const) {
       const targetKeys = sameLocalPlatform ? localAliasKeys(target, realPath) : new Set<string>();
-      const matchesWorkingDir = [...targetKeys].some((key) => workingDirKeys.has(key));
-      aliases.push({
-        from: native.join(started.mirrorRoot, name),
-        to: target,
-        ...(matchesWorkingDir ? { inbound: true as const } : {}),
-      });
-      if (matchesWorkingDir) {
-        if (path.resolve(target) !== path.resolve(workingDir)) {
+      let workspaceAncestor: string | undefined;
+      if (targetKeys.size > 0) {
+        for (let ancestor = realPath.resolve(workingDir); ; ancestor = realPath.dirname(ancestor)) {
+          if ([...localAliasKeys(ancestor, realPath)].some((key) => targetKeys.has(key))) {
+            workspaceAncestor = ancestor;
+            break;
+          }
+          const parent = realPath.dirname(ancestor);
+          if (parent === ancestor) break;
+        }
+      }
+      const isWorkspaceRoot = workspaceAncestor !== undefined && realPath.resolve(workspaceAncestor) === realPath.resolve(workingDir);
+      const shortRoot = native.join(started.mirrorRoot, name);
+      if (workspaceAncestor) {
+        aliases.push({ from: shortRoot, to: workspaceAncestor, ...(isWorkspaceRoot ? { inbound: true as const } : {}) });
+        if (realPath.resolve(target) !== realPath.resolve(workspaceAncestor)) {
+          aliases.push({ from: shortRoot, to: target, ...(isWorkspaceRoot ? { inbound: true as const } : {}) });
+        }
+        if (isWorkspaceRoot && realPath.resolve(target) !== realPath.resolve(workingDir)) {
           for (const { dir, ...direction } of workspaces) equivalentWorkspaceAliases.push({ from: dir, to: target, ...direction });
         }
       } else {
-        for (const key of targetKeys) dedicatedAncestorKeys.add(key);
+        aliases.push({ from: shortRoot, to: target });
       }
+      for (const key of targetKeys) dedicatedAncestorKeys.add(key);
     }
   }
   const mirrorRoot = started.mirrorRoot?.replace(/\\/g, '/').replace(/\/+$/, '');

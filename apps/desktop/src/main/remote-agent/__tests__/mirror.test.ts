@@ -406,6 +406,39 @@ describe('shadowAliases', () => {
       tmpdir.mockRestore();
     }
   });
+
+  it('preserves both short-root projection and working-directory spelling when the workspace is below a symlinked tmpdir', () => {
+    const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
+    const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    const tmpLink = path.join(root, 'tmp-link');
+    const project = path.join(root, 'project');
+    linkDir(root, tmpLink);
+    write(path.join(project, 'probe.log'), 'probe');
+    write(path.join(root, 'shared.log'), 'shared');
+    const tmpdir = vi.spyOn(os, 'tmpdir');
+    try {
+      tmpdir.mockReturnValue(root);
+      const symlinkWorkspace = new ExecutorWorkspace({ workingDir: path.join(tmpLink, 'project') });
+      symlinkWorkspace.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, path.join(tmpLink, 'project'), []));
+      symlinkWorkspace.setVirtualRoot(mirrorRoot);
+      const shortShared = path.posix.join(mirrorRoot, 'tmp', 'shared.log');
+      expect(symlinkWorkspace.toAgentPath(path.join(tmpLink, 'shared.log'))).toBe(shortShared);
+      expect(symlinkWorkspace.mapTextForAgent(`Read ${path.join(tmpLink, 'shared.log')}`)).toBe(`Read ${shortShared}`);
+      expect(symlinkWorkspace.localPathFromAgent(path.posix.join(mirrorRoot, 'tmp', 'project', 'probe.log')))
+        .toBe(path.join(tmpLink, 'project', 'probe.log'));
+
+      tmpdir.mockReturnValue(tmpLink);
+      const canonicalWorkspace = new ExecutorWorkspace({ workingDir: project });
+      canonicalWorkspace.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, project, []));
+      canonicalWorkspace.setVirtualRoot(mirrorRoot);
+      expect(canonicalWorkspace.toAgentPath(path.join(root, 'shared.log'))).toBe(shortShared);
+      expect(canonicalWorkspace.localPathFromAgent(shortShared)).toBe(path.join(root, 'shared.log'));
+      expect(canonicalWorkspace.localPathFromAgent(path.posix.join(mirrorRoot, 'tmp', 'project', 'probe.log')))
+        .toBe(path.join(root, 'project', 'probe.log'));
+    } finally {
+      tmpdir.mockRestore();
+    }
+  });
 });
 
 describe('collectAncestorInstructionFiles', () => {
