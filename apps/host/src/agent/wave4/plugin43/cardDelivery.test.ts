@@ -178,6 +178,37 @@ test('real dispatch locks the persisted card, ACK and validated updates release 
   assert.equal((await getGhostCard(card.callId))?.html, card.html);
 });
 
+test('a card that says it is still working keeps its task busy until it finishes or its plugin goes away', async t => {
+  const { runtime, id, pages, sent } = await fixture(t);
+  const { receiver: { dispatch, pending } } = connect(runtime);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const busy = () => [runtime.anySessionBusy(), runtime.isPluginBusy(id)];
+  const startWorking = async () => {
+    assert.ok((await dispatch()).ok);
+    const card = { ...update(sent.at(-1)!.spawnCallId), state: 'working' };
+    assert.deepEqual(await pages.at(-1)!.send(card), { ok: true });
+    assert.deepEqual(pending.snapshot(), {});
+    assert.deepEqual(busy(), [true, true]);
+    return card;
+  };
+  assert.deepEqual(busy(), [false, false]);
+  const card = await startWorking();
+  t.mock.timers.tick(1000);
+  assert.deepEqual(await pages[0].send({ ...card, html: '<p>Halfway</p>' }), { ok: true });
+  assert.deepEqual(busy(), [true, true]);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(await pages[0].send({ ...card, state: 'done' }), { ok: true });
+  assert.deepEqual(busy(), [false, false]);
+
+  await startWorking();
+  pages[0].crash();
+  assert.deepEqual(busy(), [false, false]);
+
+  await startWorking();
+  await runtime.builtinChanges.stop(id);
+  assert.deepEqual(busy(), [false, false]);
+});
+
 test('a plugin stop without a call origin never exempts a task whose card is busy', async t => {
   const { runtime, id, ghost, pages, sent, toolCalls } = await fixture(t);
   const { receiver: { dispatch } } = connect(runtime);
