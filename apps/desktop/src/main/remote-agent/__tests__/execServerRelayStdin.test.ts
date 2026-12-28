@@ -60,7 +60,7 @@ describe.each([
 
   it.skipIf(process.platform === 'win32')('closes the connection when exec-server stops reading but keeps running', async () => {
     const warn = await writeLargeFile(STOP_READING, needsApproval);
-    expect(warn).toHaveBeenCalledWith('remote agent: exec-server stdin error', { connId: 'c1', code: 'EPIPE' });
+    expect(warn).toHaveBeenCalledWith('remote agent: exec-server input closed', { connId: 'c1', code: 'EPIPE' });
     expect(warn).toHaveBeenCalledWith('remote agent: exec-server exited', expect.objectContaining({ signal: 'SIGTERM' }));
   });
 });

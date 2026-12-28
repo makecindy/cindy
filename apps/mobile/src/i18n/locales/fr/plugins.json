@@ -104,6 +104,7 @@
   "computerAuthorization": "Rappel sur l'ordinateur requis",
   "oauthUpdateRequired": "Mettez à jour Cindy sur ce téléphone pour terminer l'autorisation dans le navigateur.",
   "computerAuthorizationHint": "Cette méthode de connexion utilise un rappel sur l'ordinateur. Terminez-la via l'accès ordinateur de cette carte, puis revenez vérifier son état.",
+  "authorizationDisconnected": "La connexion à l’ordinateur a été interrompue. Impossible de confirmer l’autorisation. Reconnectez-vous et réessayez.",
   "authorizationCheckHint": "Vérifiez l'état de cette étape de configuration. Les actions non confirmées ne sont pas rejouées automatiquement.",
   "connectionHost": "Hôte de connexion (domaine HTTPS)",
   "connectionToken": "Jeton de connexion",
@@ -153,6 +154,10 @@
     "computerSettings": "Pour configurer ce plugin, ouvrez ses détails dans Cindy → Plugins sur votre ordinateur.",
     "computerSettingsTitle": "Terminez la configuration sur l’ordinateur",
     "runtimeIssue": "Le plugin s'est arrêté de manière inattendue. Essayez de l'ouvrir à nouveau ou de l'utiliser dans une tâche.",
+    "accountReconnect": {
+      "here": "Ouvrez ce plugin dans Cindy sur {{device}} pour le reconnecter, ou réessayez plus tard.",
+      "source": "Ce compte est fourni par un autre plugin. Reconnectez-le dans ce plugin, dans Cindy sur {{device}}, ou réessayez plus tard."
+    },
     "runtimeFused": "Le plugin s'est arrêté après des échecs répétés. Désactivez-le puis réactivez-le pour réessayer.",
     "status": {
       "offline": "Ordinateur hors ligne. Reconnectez-le pour utiliser ce plugin.",
@@ -370,6 +375,7 @@
       "resultUnknown": "Résultat non confirmé",
       "writeFailed": "Échec de l'opération sur les paramètres",
       "readFailed": "Impossible de charger les paramètres",
+      "accountReconnect": "Le compte doit peut-être être reconnecté",
       "managementFailed": "Échec de l'opération",
       "confirmation": "Autorisations du plugin"
     },

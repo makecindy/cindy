@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +16,17 @@ import {
 
 import { readExistingTextSync } from '../executor/files';
 import type { ExecutorAction, ExecutorGateDecision } from '../executor/gate';
+import {
+  configuredHttpServers,
+  discoveryActions,
+  discoveryReply,
+  discoveryRequest,
+  isDiscoveryMethod,
+  type ConfiguredHttpServer,
+  type DiscoveryRequest,
+} from './execServerDiscovery';
+import { configuredHttpRequest, HTTP_REQUEST_METHOD, withForwardedHeaders, withLocalArguments } from './execServerHttpRequest';
+import { httpServersRequest } from './execServerHttpServers';
 import { resolveExecutorShell } from '../executor/shell';
 import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
 import type { CatastrophicDeleteShell } from '@cindy/maker-core';
@@ -34,6 +46,7 @@ export interface ExecServerRelayDeps {
   codexPath: string;
   cwd: string;
   workspace: ExecutorWorkspace;
+  httpServers?: readonly ConfiguredHttpServer[];
   authorize(action: ExecutorAction): ExecutorGateDecision;
   confirm?(action: ExecutorAction, signal: AbortSignal, onPrompt?: () => void): Promise<boolean>;
   push(frames: RemoteAgentPushFrame[], timing: PushTiming): Promise<void>;
@@ -84,6 +97,8 @@ interface Connection {
   starting: Map<string, string>;
   overlays: Map<string, ManagedSkillOverlayRequest>;
   batchReassembly: Map<string, BatchMetadataReassembly>;
+  discoveries: Map<string, DiscoveryRequest>;
+  configReads: Map<string, (reply: JsonRecord | null) => void>;
 }
 
 function fromFileUrl(value: unknown, base: string): string | null {
@@ -203,6 +218,9 @@ export function mapExecServerParams(value: unknown, workspace: ExecutorWorkspace
   });
   if (typeof result.command === 'string') result.command = workspace.mapCommand(result.command, resolveExecutorShell().dialect);
   if (result.sandbox !== undefined) result.sandbox = mapExecServerSandbox(result.sandbox, workspace);
+  if (method === 'capabilityRoots/discoverV1' && Array.isArray(result.roots)) {
+    result.roots = result.roots.map((root) => mapExecServerParams(root, workspace));
+  }
   return mapFileData ? mapExecServerFileData(result, workspace, method) : result;
 }
 
@@ -475,6 +493,7 @@ export class ExecServerRelay {
   private maxPushTiming?: ReturnType<PushTiming['snapshot']>;
   private closed = false;
   private readonly unsupportedMethods = new Set<string>();
+  private configReadFailure?: 'unreadable' | 'error-reply';
   private readonly counts = { requests: 0, rejected: 0, pushes: 0, pushTotalMs: 0, pushMaxMs: 0, slowPushes: 0 };
 
   constructor(private readonly deps: ExecServerRelayDeps) {}
@@ -566,6 +585,8 @@ export class ExecServerRelay {
       reads: new Map(),
       readsByMethod: new Map(),
       lastReadStallLogAt: new Map(),
+      discoveries: new Map(),
+      configReads: new Map(),
     };
     this.connections.set(connId, connection);
     const now = this.deps.now ?? Date.now;
@@ -585,7 +606,7 @@ export class ExecServerRelay {
         if (index < 0) break;
         const line = connection.buffer.slice(0, index);
         connection.buffer = connection.buffer.slice(index + 1);
-        if (line.trim()) {
+        if (line.trim() && !this.takeConfigReply(connection, line)) {
           this.trackOutbound(connection, line);
           this.enqueueOutput(connId, connection, line);
         }
@@ -599,9 +620,8 @@ export class ExecServerRelay {
       stderrBytes += chunk.length;
     });
     child.stdin.on('error', (error) => {
-      if (!connection.closed) {
-        this.deps.log?.warn('remote agent: exec-server stdin error', { connId, code: (error as NodeJS.ErrnoException).code ?? 'unknown' });
-      }
+      if (connection.closed) return;
+      this.deps.log?.warn('remote agent: exec-server input closed', { connId, code: (error as NodeJS.ErrnoException).code ?? 'unknown' });
       child.kill();
     });
     child.on('error', (error) => {
@@ -635,6 +655,10 @@ export class ExecServerRelay {
     if (message.method !== undefined && message.id !== undefined) {
       this.counts.requests += 1;
       const key = JSON.stringify(message.id);
+      if (message.method === HTTP_REQUEST_METHOD) {
+        void this.forwardHttpRequest(connId, connection, message);
+        return;
+      }
       if (!FORWARDED_REQUEST_METHODS.has(message.method)) {
         this.rejectUnsupportedMethod(connId, message.id, message.method);
         return;
@@ -668,15 +692,24 @@ export class ExecServerRelay {
         const processId = (message.params as { processId?: unknown } | undefined)?.processId;
         if (typeof processId === 'string') connection.starting.set(key, processId);
       }
+      if (isDiscoveryMethod(message.method)) {
+        const discovery = connection.discoveries.has(key) ? null : discoveryRequest(message.method, message.params);
+        if (!discovery) {
+          this.rejectInvalidPath(connId, message.id, 'invalid discovery request');
+          return;
+        }
+        connection.discoveries.set(key, discovery);
+        actions = discoveryActions(discovery);
+      }
     }
     const id = message.id;
-    const line = () => {
+    const write = () => {
       if (read) read.phase = 'awaiting-child-reply';
       const params = mapExecServerFileData(message.params, this.deps.workspace, message.method);
-      return JSON.stringify({ ...message, params }) + '\n';
+      connection.child.stdin.write(JSON.stringify({ ...message, params }) + '\n');
     };
     if (connection.queue) {
-      this.enqueue(connection, () => this.deliver(connId, connection, id, line, actions));
+      this.enqueue(connection, () => this.deliver(connId, connection, id, write, actions));
       return;
     }
     for (const [index, action] of actions.entries()) {
@@ -687,10 +720,61 @@ export class ExecServerRelay {
         return;
       }
       const rest = actions.slice(index);
-      this.enqueue(connection, () => this.deliver(connId, connection, id, line, rest));
+      this.enqueue(connection, () => this.deliver(connId, connection, id, write, rest));
       return;
     }
-    connection.child.stdin.write(line());
+    write();
+  }
+
+  private async forwardHttpRequest(connId: string, connection: Connection, message: ForwardedMessage): Promise<void> {
+    const current = await this.readConfiguredServers(connection);
+    if (!current || connection.closed) return;
+    const servers = current.filter((server) => this.deps.httpServers?.some(({ url, tokenVariable }) => (
+      url === server.url && tokenVariable === server.tokenVariable
+    )));
+    const params = configuredHttpRequest(message.params, servers);
+    if (!params) {
+      this.reject(connId, message.id, {
+        ok: false, reason: 'This request is not covered by the Codex MCP configuration on the computer where the task runs.',
+      });
+      return;
+    }
+    const local = withLocalArguments(params, this.deps.workspace);
+    connection.child.stdin.write(JSON.stringify({ ...message, params: local }) + '\n');
+  }
+
+  private async readConfiguredServers(connection: Connection): Promise<ConfiguredHttpServer[] | null> {
+    const id = `cindy-config-${randomUUID()}`;
+    const reply = await new Promise<JsonRecord | null>((resolve) => {
+      connection.configReads.set(id, resolve);
+      connection.child.stdin.write(JSON.stringify(httpServersRequest(id, this.deps.cwd)) + '\n');
+    });
+    if (!reply) return null;
+    try {
+      const servers = configuredHttpServers(reply.result);
+      this.configReadFailure = undefined;
+      return servers;
+    } catch {
+      const code = reply.error === undefined ? 'unreadable' : 'error-reply';
+      if (this.configReadFailure !== code) {
+        this.configReadFailure = code;
+        this.deps.log?.warn('remote agent: exec-server MCP configuration could not be read', { stage: 'read-config', code });
+      }
+      return [];
+    }
+  }
+
+  private takeConfigReply(connection: Connection, line: string): boolean {
+    for (const [id, resolve] of connection.configReads) {
+      if (!line.includes(id)) continue;
+      let reply: JsonRecord | null = null;
+      try { reply = asJsonRecord(JSON.parse(line)); } catch { return false; }
+      if (reply?.id !== id) continue;
+      connection.configReads.delete(id);
+      resolve(reply);
+      return true;
+    }
+    return false;
   }
 
   private startParams(connection: Connection, params: unknown): Record<string, unknown> {
@@ -751,7 +835,7 @@ export class ExecServerRelay {
     });
   }
 
-  private async deliver(connId: string, connection: Connection, id: unknown, line: () => string, actions: ExecutorAction[]): Promise<void> {
+  private async deliver(connId: string, connection: Connection, id: unknown, write: () => void, actions: ExecutorAction[]): Promise<void> {
     for (const action of actions) {
       if (connection.closed) return;
       let decision = this.deps.authorize(action);
@@ -772,7 +856,7 @@ export class ExecServerRelay {
         return;
       }
     }
-    if (!connection.closed) connection.child.stdin.write(line());
+    if (!connection.closed) write();
   }
 
   private trackOutbound(connection: Connection, line: string): void {
@@ -900,6 +984,10 @@ export class ExecServerRelay {
       });
       error.message += '. Check sandbox support and the Codex version on the executing computer before retrying with the requested restrictions.';
     }
+    const discovery = reply && reply.method === undefined ? connection.discoveries.get(JSON.stringify(reply.id)) : undefined;
+    const result = reply?.method === undefined ? asJsonRecord(reply?.result) : undefined;
+    if (discovery) value = this.limitDiscovery(discovery, reply!);
+    else if (result) value = { ...reply, result: withForwardedHeaders(result) };
     const projected = await mapExecServerResult(value, this.deps.workspace);
     const key = reply && reply.method === undefined && reply.id !== undefined ? JSON.stringify(reply.id) : undefined;
     let outbound = projected;
@@ -915,6 +1003,14 @@ export class ExecServerRelay {
     return JSON.stringify(await applyManagedSkillOverlay(overlay, outbound as Record<string, unknown>));
   }
 
+  private limitDiscovery(discovery: DiscoveryRequest, reply: JsonRecord): JsonRecord {
+    const limited = discoveryReply(discovery, reply, (action) => this.deps.authorize(action));
+    if (limited.error !== undefined && reply.error === undefined) {
+      this.deps.log?.warn('remote agent: exec-server discovery reply not recognized', { method: discovery.method });
+    }
+    return limited;
+  }
+
   private dropConnection(connId: string, notifyRemote: boolean): void {
     const connection = this.connections.get(connId);
     if (!connection || connection.closed) return;
@@ -925,7 +1021,10 @@ export class ExecServerRelay {
     connection.lastReadStallLogAt.clear();
     connection.overlays.clear();
     connection.batchReassembly.clear();
+    connection.discoveries.clear();
     connection.closed = true;
+    for (const resolve of connection.configReads.values()) resolve(null);
+    connection.configReads.clear();
     connection.abort.abort();
     this.connections.delete(connId);
     try {

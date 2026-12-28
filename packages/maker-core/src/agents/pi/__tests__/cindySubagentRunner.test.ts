@@ -72,7 +72,7 @@ async function projectedContents(root: string, runId: string): Promise<string[]>
 
 async function readCommandsIfPresent(
   file: string,
-): Promise<Array<{ type?: string; message?: string; id?: string }> | null> {
+): Promise<Array<{ type?: string; message?: string; id?: string; value?: string }> | null> {
   let text: string;
   try {
     text = await readFile(file, 'utf8');
@@ -82,7 +82,7 @@ async function readCommandsIfPresent(
   }
   const trimmed = text.trim();
   if (!trimmed) return null;
-  return trimmed.split('\n').map((line) => JSON.parse(line) as { type?: string; message?: string; id?: string });
+  return trimmed.split('\n').map((line) => JSON.parse(line) as { type?: string; message?: string; id?: string; value?: string });
 }
 
 async function publishControlsAtomically(
@@ -1562,6 +1562,81 @@ describe('Cindy durable PI Subagent runner', () => {
       expect.objectContaining({ type: 'extension_ui_response', id: 'approval-1' }),
     );
     await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it('expires unanswered child hooks and clears the pending batch', { timeout: 15000 }, async () => {
+    const fixture = await makeFixture({
+      approval: true, approvalMethod: 'input', approvalTitle: 'cindy:tool-lifecycle', timeoutMs: 12000,
+    });
+    const request = await waitFor(async () => (await listPiSubagentRuns(fixture.root))[0]?.tasks[0]?.pendingInternalRequests?.[0] ?? null);
+    expect(request.expiresAt).toBeGreaterThan(Date.now());
+    await waitForClose(fixture.child, fixture.stderr);
+    expect(await readCommandsIfPresent(fixture.commandsFile)).toContainEqual({
+      type: 'extension_ui_response', id: 'approval-1', value: '{"error":"Internal request expired"}',
+    });
+    expect((await listPiSubagentRuns(fixture.root))[0]?.tasks[0]?.pendingInternalRequests).toBeUndefined();
+  });
+
+  it('publishes complete internal requests in batches within the shared budget', async () => {
+    const approvalPayload = { phase: 'result', toolName: 'read', input: {}, result: 'x'.repeat(280000) };
+    const fixture = await makeFixture({ approvalIds: ['one', 'two'], approvalTitle: 'cindy:tool-lifecycle', approvalMethod: 'input', approvalPayload });
+    for (const id of ['one', 'two']) {
+      const task = await waitFor(async () => {
+        const t = (await listPiSubagentRuns(fixture.root))[0]?.tasks[0];
+        return t?.pendingInternalRequests?.[0]?.id === id || t?.pendingApproval ? t : null;
+      });
+      expect(task.pendingApproval?.id).toBeUndefined();
+      expect(task.pendingInternalRequests).toHaveLength(1);
+      expect(task.pendingInternalRequests![0]!.placeholder === JSON.stringify(approvalPayload)).toBe(true);
+      expect(await controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', { approvalId: id, value: '{}' })).toBe(1);
+    }
+    await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it('rejects oversized tool hooks without publishing a partial request', async () => {
+    const fixture = await makeFixture({
+      approval: true, approvalMethod: 'input', approvalTitle: 'cindy:tool-lifecycle',
+      approvalPayload: { phase: 'call', toolName: 'read', toolCallId: 'call', input: { path: 'x'.repeat(600000) } },
+    });
+    await waitForClose(fixture.child, fixture.stderr);
+    expect(await readCommandsIfPresent(fixture.commandsFile)).toContainEqual({
+      type: 'extension_ui_response', id: 'approval-1', value: '{"error":"Internal request too large"}',
+    });
+  });
+
+  it('cancels oversized ordinary answers through the host mailbox', async () => {
+    const fixture = await makeFixture({ approval: true, approvalMethod: 'input', approvalTitle: '请描述需求' });
+    const pending = await waitFor(async () => (await listPiSubagentRuns(fixture.root))[0]?.tasks[0]?.pendingApproval ?? null);
+    expect(await controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', {
+      approvalId: pending.id, value: 'x'.repeat(1024 * 1024 + 1),
+    })).toBe(1);
+    await waitForClose(fixture.child, fixture.stderr);
+    expect(await readCommandsIfPresent(fixture.commandsFile)).toContainEqual({
+      type: 'extension_ui_response', id: pending.id, cancelled: true,
+    });
+  });
+
+  it.each([
+    ['cindy:permission', 'user-deny:' + '拒'.repeat(240), true],
+    ['cindy:permission', 'allow:invalid', false],
+    ['cindy:permission', '任意文本'.repeat(1000), false],
+    ['请描述需求', '中文回答\n'.repeat(100), true],
+    ['cindy:tool-lifecycle', JSON.stringify({ input: { path: 'x'.repeat(40000) } }), true],
+    ['cindy:tool-lifecycle', 'x'.repeat(1048577), false],
+  ] as const)('finishes a bounded mailbox reply for %s (#%#)', async (approvalTitle, value, valid) => {
+    const approvalPayload = approvalTitle === '请描述需求' ? {} : { phase: 'call', toolName: 'read', toolCallId: 'read', input: { path: 'p'.repeat(40000) } };
+    const fixture = await makeFixture({ approval: true, approvalMethod: 'input', approvalTitle, approvalPayload });
+    const pending = await waitFor(async () => {
+      const task = (await listPiSubagentRuns(fixture.root))[0]?.tasks[0];
+      return task?.pendingApproval ?? task?.pendingInternalRequests?.[0] ?? null;
+    });
+    expect(pending.placeholder === JSON.stringify(approvalPayload)).toBe(true);
+    await expect(controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', { approvalId: pending.id, value })).resolves.toBe(1);
+    await waitForClose(fixture.child, fixture.stderr);
+    const commands = await readCommandsIfPresent(fixture.commandsFile);
+    expect(commands?.find(command => command.type === 'extension_ui_response')?.value).toEqual(
+      valid ? value : approvalTitle === 'cindy:permission' ? 'system-deny' : '{"error":"Invalid internal response"}',
+    );
   });
 
   it('forwards a source-aware child approval value through the durable mailbox', async () => {

@@ -562,9 +562,10 @@ test('maker-model-settings: model-disable, image-input, price-override, visibili
   });
   await firstEnteredPromise;
   const secondCall = h.invoke('maker:model-disable:set', {
-    kind: 'provider',
+    kind: 'model',
     providerId: h.nonXdProvider.id,
-    disabled: false,
+    modelIds: [h.sampleModel.id],
+    disabled: true,
   });
   await secondEnteredPromise;
   h.setHeld(true);
@@ -575,6 +576,7 @@ test('maker-model-settings: model-disable, image-input, price-override, visibili
   assert.equal(r2.status, 'rejected');
   assert.equal(r2.reason?.code, 'PRECONDITION_FAILED');
   assert.equal(readModelDisableOverrides().disabledProviders?.[h.nonXdProvider.id], undefined);
+  assert.equal(readModelDisableOverrides().disabledModels?.[`${h.nonXdProvider.id}:${h.sampleModel.id}`], undefined);
   h.setHeld(false);
 
   const target = { providerId: h.nonXdProvider.id, agent: h.sampleAgent, modelId: h.sampleModel.id };
@@ -1193,6 +1195,82 @@ test('review regressions: createHostDeferredCodexRestart aborts on stale owner (
   assert.equal(recovered.codexRestartDeferred, false);
   assert.equal(finalizedCount, 1);
   assert.equal(afterFinalizeCount, 1);
+});
+
+test('review regressions: model-disable enable/reset bypass standby availability revocation and resist slow disable races', { timeout: TEST_TIMEOUT_MS }, async t => {
+  let failAvailability = false;
+  let blockAvailability = false;
+  let enteredAvailability;
+  let releaseAvailability;
+  const enteredPromise = new Promise(resolve => { enteredAvailability = resolve; });
+  const releasePromise = new Promise(resolve => { releaseAvailability = resolve; });
+  const h = await setupBatch3Harness(t, {
+    onAvailabilityPolicyMutation: async (_providerId, run) => {
+      if (failAvailability) throw new Error('Shared standby registrations could not be read');
+      if (blockAvailability) {
+        blockAvailability = false;
+        enteredAvailability();
+        await releasePromise;
+      }
+      return await run();
+    },
+  });
+
+  assert.deepEqual(await h.invoke('maker:model-disable:set', {
+    kind: 'provider',
+    providerId: h.nonXdProvider.id,
+    disabled: true,
+  }), { ok: true });
+  assert.equal(readModelDisableOverrides().disabledProviders?.[h.nonXdProvider.id], true);
+
+  failAvailability = true;
+  const beforeMutations = h.availabilityMutations.length;
+  await assert.rejects(
+    h.invoke('maker:model-disable:set', {
+      kind: 'model',
+      providerId: h.nonXdProvider.id,
+      modelIds: [h.sampleModel.id],
+      disabled: true,
+    }),
+    err => err.code === 'INTERNAL',
+  );
+  assert.equal(h.availabilityMutations.length, beforeMutations + 1);
+
+  assert.deepEqual(await h.invoke('maker:model-disable:set', {
+    kind: 'provider',
+    providerId: h.nonXdProvider.id,
+    disabled: false,
+  }), { ok: true });
+  assert.deepEqual(await h.invoke('maker:model-disable:set', {
+    kind: 'model',
+    providerId: h.nonXdProvider.id,
+    modelIds: [h.sampleModel.id],
+    disabled: false,
+  }), { ok: true });
+  assert.deepEqual(await h.invoke('maker:model-disable:set', {
+    kind: 'reset',
+    providerId: h.nonXdProvider.id,
+  }), { ok: true });
+  assert.equal(h.availabilityMutations.length, beforeMutations + 1);
+  assert.equal(readModelDisableOverrides().disabledProviders?.[h.nonXdProvider.id], undefined);
+
+  failAvailability = false;
+  blockAvailability = true;
+  const slowDisable = h.invoke('maker:model-disable:set', {
+    kind: 'provider',
+    providerId: h.nonXdProvider.id,
+    disabled: true,
+  });
+  await enteredPromise;
+  assert.deepEqual(await h.invoke('maker:model-disable:set', {
+    kind: 'provider',
+    providerId: h.nonXdProvider.id,
+    disabled: false,
+  }), { ok: true });
+  releaseAvailability();
+  assert.deepEqual(await slowDisable, { ok: true });
+  assert.equal(readModelDisableOverrides().disabledProviders?.[h.nonXdProvider.id], undefined);
+  h.assertNoResultMismatch();
 });
 
 test('PR #15677 regressions: usage history honors peer device scopes, caches reads, and marks read errors stale', { timeout: TEST_TIMEOUT_MS }, async t => {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import { listedSourceFolds, type ProviderView } from '@cindy/model-providers';
 import { collectRemoteProviderGroups } from '@/lib/remoteProviderGroups';
 import type { ProviderGroupConfig } from '../../../../shared/providerGroup';
@@ -512,6 +513,8 @@ describe('provider tasks in use', () => {
   it.each([
     { name: 'a completed retry', endedAt: 400, running: false, expected: 'idle' },
     { name: 'a running retry', endedAt: 100, running: true, expected: 'running' },
+    { name: 'a retry after Codex denied model access', endedAt: 100, running: true, errorMsg: CODEX_MODEL_ACCESS_DENIED_MESSAGE, expected: 'running' },
+    { name: 'a clean turn after Codex denied model access', endedAt: 400, running: false, errorMsg: CODEX_MODEL_ACCESS_DENIED_MESSAGE, expected: 'idle' },
     { name: 'an unresolved precheck', endedAt: 100, running: true, preRunBlocked: true as const, expected: 'error' },
     { name: 'an unread execution failure', endedAt: 200, running: false, expected: 'error' },
     { name: 'a read execution failure', endedAt: 200, running: false, read: true, expected: 'idle' },

@@ -10,6 +10,7 @@ import { WORKING_PHASES } from '../../../shared/workingStatus.js';
 import { resolveSystemLocale } from '../../../shared/locale.js';
 import type { botRemoteManagement } from './botRemoteManagement.js';
 import { editorCopy } from './botRemoteEditors.js';
+import { COMPANION_IMPORT_OPEN_ACTION, openCompanionImport } from '../../bot-import/remoteResourceCore.js';
 import { createTeammatesCollection } from './botRemoteManagementCore.js';
 import { BOT_SETTINGS_ACTION_ID } from '../../../shared/botRemoteSettings.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../device-link/broadcast-tap.js';
@@ -112,7 +113,7 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
 
       if (management && (request.ref.id === 'create' || request.ref.id.startsWith('settings:'))) {
         const resource = await management.getEditor(context, request.ref.id, request.client.locale, { query: request.query, primitives: request.client.primitives });
-        if (request.ref.id === 'create') resource.actions = [...(resource.actions ?? []), { id: 'open-agent-import', label: { fallback: 'Import an Agent', translations: { 'zh-CN': '从其他 Agent 导入', 'zh-TW': '從其他 Agent 匯入', ja: 'Agent からインポート', ko: 'Agent에서 가져오기' , "es":"Importar un Agent","fr":"Importer un Agent","de":"Agent importieren","pt-PT":"Importar um Agent","pt-BR":"Importar um Agent","id":"Impor Agent","zh-Hant-x-lzh":"自他 Agent 納入","zh-Hans-x-lzh":"自他 Agent 纳入"} } }];
+        if (request.ref.id === 'create') resource.actions = [...(resource.actions ?? []), COMPANION_IMPORT_OPEN_ACTION];
         return resource;
       }
       if (request.ref.id.startsWith('working:')) {
@@ -196,9 +197,7 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
         return { effects: [{ kind: 'refresh-collection', collectionId: TEAMMATES_REMOTE_COLLECTION_ID }], pinned, pinnedAt };
       }
       if (management && request.actionId === BOT_SETTINGS_ACTION_ID) return management.settingsHost.invoke(context, request);
-      if (management && request.actionId === 'open-agent-import' && request.resourceRef?.id === 'create') return {
-        effects: [{ kind: 'navigate', target: { kind: 'resource', ref: { collectionId: 'companion-import', kind: 'import', id: 'sources' } } }],
-      };
+      if (management && request.actionId === COMPANION_IMPORT_OPEN_ACTION.id && request.resourceRef?.id === 'create') return openCompanionImport();
       if (management) return management.invoke(context, request);
       throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Unknown buddy action');
     },

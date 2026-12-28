@@ -31,6 +31,7 @@ import { existsSync, mkdirSync, promises as fsPromises, readFileSync, rmSync, wr
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BOT_TEMPLATE_PRESET_IDENTITIES } from '../../../../shared/botTemplatePreset';
+import * as previews from '../../../../shared/markdownPreviewText.js';
 import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir';
 import { buildDefaultBotIdentity } from '../../../../shared/botProfileDefaults';
 import { createBotModelRouteReconciler } from '../../../maker-ipc/botModelRouteReconciler';
@@ -3347,6 +3348,38 @@ describe('Bot canonical Session lifecycle', () => {
     })).resolves.toMatchObject({ ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' });
   });
 
+  it.each([
+    ['acp', { harness: 'acp', model: 'default', providerId: 'acp-plugin:gemini:gemini' }],
+    ['remote', { harness: 'codex', model: 'gpt-5-primary', providerId: 'openai', agentDeviceId: 'device-2' }],
+  ])('refuses an existing local read-only guest lane when the buddy default switches to %s without a per-group override', async (_label, nextCapabilities) => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ harness: 'pi', model: 'glm-5', providerId: 'xd' }));
+    const input = {
+      botId: 'bot-1', groupId: 'room', title: 'Group RO', projectDir: '/development',
+      chatAccess: { mode: 'tools' as const, revision: 2, guestPolicy: 'ro' as const },
+    };
+    const roLane = await ensureBotGroupLaneSession(input);
+    if (!roLane.ok) throw new Error(roLane.message);
+    expect(roLane.created).toBe(true);
+
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify(nextCapabilities));
+
+    await expect(ensureBotGroupLaneSession(input)).resolves.toMatchObject({
+      ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED',
+    });
+    expect(h.sqlite!.prepare('SELECT status, agent_kind, agent_device_id FROM sessions WHERE id = ?').get(roLane.sessionId))
+      .toMatchObject({ status: 'active', agent_kind: 'pi', agent_device_id: null });
+
+    await expect(ensureBotGroupLaneSession({ ...input, modelRoute: null })).resolves.toMatchObject({
+      ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED',
+    });
+    await expect(ensureBotGroupLaneSession({
+      ...input, modelRoute: { agentKind: 'pi', model: 'glm-5', providerId: 'xd' },
+    })).resolves.toMatchObject({ ok: true, created: false, sessionId: roLane.sessionId, permissionSynced: true });
+  });
+
   it('resolves Bot history ids in main and never accepts a renderer-owned search scope', async () => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1',
@@ -6404,6 +6437,45 @@ describe('Bots list unread projection', () => {
     expect(await unreadFor('bot-1', readState)).toBe(1);
     expect(await unreadFor('bot-2', readState)).toBe(2);
     expect(await unreadFor('bot-2', { 'bot-1': 9_000 })).toBe(0);
+  });
+
+  it.each(['thread', 'unread', 'latest'])('lets queued callbacks run during a bot preview scan (%s)', async mode => {
+    const rootSessionId = await canonicalFor('bot-1');
+    const body = { botId: 'bot-1', rootSessionId };
+    let sessionId = rootSessionId;
+    if (mode === 'thread') {
+      insertMessage(rootSessionId, { id: 'root', role: 'user', content: 'Root', createdAt: 1 });
+      sessionId = (await invoke('local-db:bots:dm-thread:ensure', { ...body, rootClientId: 'root' })).sessionId;
+    }
+    const size = mode === 'thread' ? 500 : 100;
+    for (let i = 0; i < size; i++) {
+      insertMessage(sessionId, {
+        id: `m${i}`, role: 'assistant', createdAt: 2000 + i,
+        content: mode === 'latest' && i > 0 ? `<!-- hidden ${i} -->` : `**${mode} reply ${i}**`,
+      });
+    }
+    const render = previews.markdownPreviewText;
+    let formatted = 0;
+    let atCallback = 0;
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementation((text, options) => {
+      if (++formatted === 10) setImmediate(() => { atCallback = formatted; });
+      return render(text, options);
+    });
+    try {
+      if (mode === 'thread') {
+        expect(await invoke('local-db:bots:dm-thread:list', body))
+          .toMatchObject([{ sessionId, replyCount: 500, lastReplyAt: 2499, lastAssistantAt: 2499 }]);
+      } else if (mode === 'unread') {
+        expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(100);
+      } else {
+        expect(await invoke('local-db:bots:list', undefined))
+          .toMatchObject([{ lastMessagePreview: 'latest reply 0', lastMessageAt: 2000 }]);
+      }
+      expect(atCallback).toBeGreaterThan(0);
+      expect(atCallback).toBeLessThan(formatted);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('stops counting at the badge cap instead of scanning the whole task', async () => {

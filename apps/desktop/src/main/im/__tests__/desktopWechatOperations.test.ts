@@ -25,11 +25,9 @@ vi.mock('../ownerScopedStorage', () => ({
   assertOwnerScopeSettledForWrite: (owner: string) => { if (owner !== h.owner) throw Error('owner changed'); },
   ownerScopedImUserDataPath: (...parts: string[]) => path.join(h.root, h.owner, ...parts),
 }));
-vi.mock('../../hook-control/projectCatalog', () => ({ loadImProjectCatalog: vi.fn() }));
 vi.mock('../../cindy-brain/index.js', () => ({ getGhostManager: vi.fn(), isGhostAvailableForActiveSession: vi.fn() }));
 vi.mock('../../cindy-brain/taskCapability.js', () => ({ hasPluginTargetApproval: vi.fn() }));
 vi.mock('../../cindy-brain/runtime/electronSandboxAdapter.js', () => ({ sendToCurrentGhostLogic: vi.fn() }));
-vi.mock('../shared/controlProjects', () => ({ setControlProjectCatalogSource: vi.fn() }));
 vi.mock('../../maker-ipc/sessionRuntimeControl.js', () => ({}));
 vi.mock('../imessage/adapter', () => ({}));
 vi.mock('../feishu/legacySessionBackfill', () => ({}));

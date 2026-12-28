@@ -11,7 +11,7 @@ import type {
   PiManagedCommandFailure,
   PiNativePackageEntry,
 } from '@cindy/maker-core';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import {
@@ -1798,7 +1798,7 @@ async function collectSkills(
     let name = path.basename(file, path.extname(file));
     let description: string | undefined;
     try {
-      const parsed = matter(await readInspectionMetadata(file, budget, confinementRoot));
+      const parsed = parseFrontmatterDocument(await readInspectionMetadata(file, budget, confinementRoot));
       if (typeof parsed.data.name === 'string' && parsed.data.name.trim()) name = parsed.data.name.trim();
       if (typeof parsed.data.description === 'string' && parsed.data.description.trim()) {
         description = parsed.data.description.trim();
@@ -1903,7 +1903,7 @@ async function promptCommand(
     MAX_DISPLAY_NAME_BYTES,
   );
   try {
-    const parsed = matter(await readInspectionMetadata(file, budget, confinementRoot));
+    const parsed = parseFrontmatterDocument(await readInspectionMetadata(file, budget, confinementRoot));
     const description = typeof parsed.data.description === 'string'
       ? parsed.data.description.trim()
       : '';

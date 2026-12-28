@@ -17,6 +17,7 @@ import { ensureBotProjectAutomations, ensureTeammateProjectIgnored, ensureTeamma
 import { nameBotProject, prepareBotProjectWorkspace } from './botProjectMode.desktop.js';
 import { TEAMMATE_V2_RECEIPT_FILE, teammateWorkspaceDir } from './botProjectMemory.js';
 import { writeRoutineAutomations } from './botRoutineAutomations.js';
+import { readWorkspaceText } from './workspaceTextFile.js';
 import { readV1NeverDispatchedSessionIds, readV1RoutineSlice, removeV1Routine } from './botV1Routines.js';
 import {
   BOT_V2_CARRYOVER_FILE,
@@ -130,11 +131,19 @@ async function migrateRoutines(botId: string, ownerRoot: string, workingDir: str
   return [...new Set([...savedNotes, ...notes])];
 }
 
-async function pointRulesToCarryover(workingDir: string): Promise<void> {
+async function pointRulesToCarryover(workingDir: string, file: string): Promise<void> {
   const rules = path.join(workingDir, 'AGENTS.md');
-  const current = await fs.readFile(rules, 'utf8').catch(() => null);
-  if (current !== null && !current.includes(BOT_V2_CARRYOVER_FILE)) {
-    await writeAtomic(rules, `${current.replace(/\s*$/, '')}\n${carryoverPointer()}\n`);
+  const current = await readWorkspaceText(rules).catch(() => null);
+  if (current?.state === 'text' && !current.text.includes(file)) {
+    await writeAtomic(rules, `${current.text.replace(/\s*$/, '')}\n${carryoverPointer(file)}\n`);
+  }
+}
+
+async function readCarryoverTarget(workingDir: string): Promise<{ file: string; current: string | null }> {
+  for (let index = 1; ; index++) {
+    const file = index === 1 ? BOT_V2_CARRYOVER_FILE : BOT_V2_CARRYOVER_FILE.replace(/\.md$/, `-${index}.md`);
+    const existing = await readWorkspaceText(path.join(workingDir, file));
+    if (existing.state !== 'not-utf8') return { file, current: existing.state === 'text' ? existing.text : null };
   }
 }
 
@@ -146,17 +155,15 @@ export async function carryLegacyTodos(botId: string, ownerRoot: string, items: 
   await migrateTeammateToV2(botId, ownerRoot, assertCurrent);
   assertCurrent();
   const workingDir = await ensureBotWorkspaceDir(ownerRoot, botId, app.getPath('userData'));
-  const target = path.join(workingDir, BOT_V2_CARRYOVER_FILE);
-  const current = await fs.readFile(target, 'utf8').catch(() => null);
+  const { file, current } = await readCarryoverTarget(workingDir);
   const missing = current === null ? content : missingCarryover(content, current);
   if (!missing) return;
   assertCurrent();
-  await writeAtomic(target, current ? `${current.replace(/\s*$/, '')}\n\n${missing}` : missing);
-  await pointRulesToCarryover(workingDir);
+  await writeAtomic(path.join(workingDir, file), current ? `${current.replace(/\s*$/, '')}\n\n${missing}` : missing);
+  await pointRulesToCarryover(workingDir, file);
 }
 
 async function writeCarryover(home: string, workingDir: string, routineNotes: string[], upgradeNotes: string[]): Promise<boolean> {
-  const target = path.join(workingDir, BOT_V2_CARRYOVER_FILE);
   const files = ['todos.v1.json', 'workbench.json', 'working-memory.json'] as const;
   const [todos, workbench, workingMemory] = await Promise.all(files.map((name) => readJsonFile<never>(path.join(home, name))));
   const notes = [...upgradeNotes];
@@ -165,15 +172,12 @@ async function writeCarryover(home: string, workingDir: string, routineNotes: st
   });
   const content = buildCarryover({ todos: todos.value, workbench: workbench.value, workingMemory: workingMemory.value,
     routineNotes, upgradeNotes: notes }, (key: CarryoverLabel) => t(`bots.homeFolder.projectMode.carryover.${key}`));
-  const current = await fs.readFile(target, 'utf8').catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
-  if (!content) return current !== null;
+  const { file, current } = await readCarryoverTarget(workingDir);
+  if (!content) return current !== null || file !== BOT_V2_CARRYOVER_FILE;
   const missing = current === null ? content : missingCarryover(content, current);
   if (!missing) return true;
-  await writeAtomic(target, current ? `${current.replace(/\s*$/, '')}\n\n${missing}` : missing);
-  await pointRulesToCarryover(workingDir);
+  await writeAtomic(path.join(workingDir, file), current ? `${current.replace(/\s*$/, '')}\n\n${missing}` : missing);
+  await pointRulesToCarryover(workingDir, file);
   return true;
 }
 

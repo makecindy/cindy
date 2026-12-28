@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:hook-control:remove-project",
+  "row": "| `maker:hook-control:remove-project` | invoke | contract | — | 0 | `hook-control/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}
