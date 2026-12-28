@@ -2,7 +2,6 @@ export const LIST_ITEM_DEGRADE_THRESHOLD = 10_000;
 export const PLAIN_TEXT_FALLBACK_CHUNK_LINES = 200;
 export const MAX_BLOCKQUOTE_NESTING_DEPTH = 200;
 
-const LIST_ITEM_MARKER_RE = /^(?:[-+*]|\d{1,9}[.)])[\t ]/;
 const UNICODE_LIST_MARKER_RE = /^\u2003*[•◦▪][\t ]+\S/;
 
 export interface PlainTextChunk {
@@ -209,20 +208,10 @@ function popExitedListContainers(
   }
 }
 
-function isMarkdownListItemLine(rest: string): boolean {
-  if (rest.length < 2) return false;
-  const code = rest.charCodeAt(0);
-  if (code === 45 || code === 43 || code === 42) {
-    const next = rest.charCodeAt(1);
-    return next === 32 || next === 9;
-  }
-  if (code >= 48 && code <= 57) {
-    return LIST_ITEM_MARKER_RE.test(rest);
-  }
-  if (code >= 128) {
-    return UNICODE_LIST_MARKER_RE.test(rest);
-  }
-  return false;
+function isUnicodeListItemLine(text: string, pos: number): boolean {
+  if (pos + 2 >= text.length) return false;
+  if (text.charCodeAt(pos) < 128) return false;
+  return UNICODE_LIST_MARKER_RE.test(pos > 0 ? text.slice(pos) : text);
 }
 
 export function shouldDegradeMarkdownToPlainText(
@@ -335,7 +324,11 @@ export function shouldDegradeMarkdownToPlainText(
               }
             }
 
-            if (!matchedCommonMarkList && isMarkdownListItemLine(afterQuotes.slice(pos))) {
+            if (
+              !matchedCommonMarkList &&
+              col <= currentContainerIndent + 3 &&
+              isUnicodeListItemLine(afterQuotes, pos)
+            ) {
               listItems += 1;
               if (listItems > listItemThreshold) return true;
             }

@@ -95,6 +95,25 @@ describe('markdownGuard', () => {
     expect(shouldDegradeMarkdownToPlainText(outdentedExitThenRealList)).toBe(true);
   });
 
+  it('ignores list-like lines inside indented code blocks', () => {
+    const topLevelIndentedCode = makeList(LIST_ITEM_DEGRADE_THRESHOLD + 10, '    - ');
+    expect(shouldDegradeMarkdownToPlainText(topLevelIndentedCode)).toBe(false);
+
+    const tabIndentedCode = makeList(LIST_ITEM_DEGRADE_THRESHOLD + 10, '\t- ');
+    expect(shouldDegradeMarkdownToPlainText(tabIndentedCode)).toBe(false);
+
+    const blockquotedIndentedCode = makeList(LIST_ITEM_DEGRADE_THRESHOLD + 10, '>     - ');
+    expect(shouldDegradeMarkdownToPlainText(blockquotedIndentedCode)).toBe(false);
+
+    const listContainedIndentedCode =
+      '- item\n\n' + makeList(LIST_ITEM_DEGRADE_THRESHOLD + 10, '      - ');
+    expect(shouldDegradeMarkdownToPlainText(listContainedIndentedCode)).toBe(false);
+
+    const nestedListUnderParent =
+      '- item\n\n' + makeList(LIST_ITEM_DEGRADE_THRESHOLD + 1, '    - ');
+    expect(shouldDegradeMarkdownToPlainText(nestedListUnderParent)).toBe(true);
+  });
+
   it('degrades pathological deeply nested blockquotes outside code fences', () => {
     const safeQuotes = '> '.repeat(MAX_BLOCKQUOTE_NESTING_DEPTH) + 'ok';
     const extremeQuotes = '>'.repeat(MAX_BLOCKQUOTE_NESTING_DEPTH + 1) + 'boom';
