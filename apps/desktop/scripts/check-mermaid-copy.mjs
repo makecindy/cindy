@@ -223,7 +223,7 @@ try {
         .getByRole('menuitem', { name: await label('chat.media.copyImage'), exact: true })
         .click();
       await copyCount(2);
-      await page.getByRole('menuitem').waitFor({ state: 'hidden' });
+      await page.locator('[role=menuitem]:visible').first().waitFor({ state: 'hidden' });
       await validatePng(diagram, 1);
       if (evidence && simplified) {
         const suffix = dark ? 'dark' : 'light';
@@ -250,6 +250,34 @@ try {
       await page.keyboard.press('Escape');
       await page.waitForFunction(() => document.body.style.overflow !== 'hidden');
     }
+  }
+  for (const dark of [false, true]) {
+    await mount(false, dark, 'zh-CN', 'flowchart TD\n A[Start] --> B{Ready?}');
+    await page.getByRole('button', { name: await label('chat.mermaid.zoom'), exact: true }).click();
+    await page.evaluate(() => {
+      window.savedDiagram = null;
+      window.electronAPI.saveMediaAs = async ({ url }) => {
+        window.savedDiagram = url;
+        return { canceled: false };
+      };
+    });
+    await page.getByRole('button', { name: await label('chat.media.saveAs'), exact: true }).click();
+    const url = await page.waitForFunction(() => window.savedDiagram);
+    const saved = await browser.newPage();
+    await saved.goto(await url.jsonValue());
+    const diagramColors = (root) =>
+      root.evaluate((svg) => ({
+        fill: window.getComputedStyle(svg.querySelector('.decision')).fill,
+        stroke: window.getComputedStyle(svg.querySelector('.flowchart-link')).stroke,
+        text: window.getComputedStyle(svg.querySelector('.nodeLabel')).color,
+      }));
+    assert.deepEqual(
+      await diagramColors(saved.locator('svg.flowchart')),
+      await diagramColors(page.locator(diagram)),
+    );
+    await saved.close();
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.body.style.overflow !== 'hidden');
   }
   for (const locale of ['zh-CN', 'zh-TW', 'en', 'ja', 'ko']) {
     await mount(true, false, locale);

@@ -535,7 +535,7 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     }
   });
 
-  it('marks only the fallback original after refreshing the workspace thumbnail', async () => {
+  it('marks a cached original fallback only until the workspace image is known to have changed', async () => {
     const peer = installDesktopPeerMock('modern');
     const url = 'xdt-file://open?path=%2Fworkspace%2Fchanged.png';
     const maker = createMobileMakerTransport({ deviceId: 'desktop-1', invoke: h.rpc as RemoteInvoke });
@@ -552,6 +552,25 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     expect(h.fsFiles.get((await first.queue.request(original)).url)).toEqual(PNG_BYTES);
     first.releaseAll();
 
+    const online = h.rpc.getMockImplementation()!;
+    h.rpc.mockRejectedValue(new Error('DEVICE_OFFLINE'));
+    const unchanged = openChat();
+    try {
+      const preview = await unchanged.queue.request(thumbnail);
+      expect(h.fsFiles.get(preview.url)).toEqual(WEBP_PREVIEW_BYTES);
+      expect(preview.cachedOriginalFallback).toBeUndefined();
+      const fallback = await unchanged.queue.request(original);
+      expect(h.fsFiles.get(fallback.url)).toEqual(PNG_BYTES);
+      expect(fallback.cachedOriginalFallback).toBe(true);
+
+      h.rpc.mockImplementation(online);
+      const current = await unchanged.queue.request(original, { forceRefresh: true });
+      expect(h.fsFiles.get(current.url)).toEqual(PNG_BYTES);
+      expect(current.cachedOriginalFallback).toBeUndefined();
+    } finally {
+      unchanged.releaseAll();
+    }
+
     const nextOriginal = PNG_BYTES.map((byte, index) => index === 4 ? byte + 1 : byte);
     const nextPreview = WEBP_PREVIEW_BYTES.map((byte, index) => index === 12 ? byte + 1 : byte);
     peer.replaceImage(nextOriginal, nextPreview);
@@ -559,16 +578,13 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     expect(h.fsFiles.get((await refreshed.queue.request(thumbnail)).url)).toEqual(nextPreview);
     refreshed.releaseAll();
 
-    const online = h.rpc.getMockImplementation()!;
     h.rpc.mockRejectedValue(new Error('DEVICE_OFFLINE'));
     const reopened = openChat();
     try {
       const preview = await reopened.queue.request(thumbnail);
       expect(h.fsFiles.get(preview.url)).toEqual(nextPreview);
       expect(preview.cachedOriginalFallback).toBeUndefined();
-      const fallback = await reopened.queue.request(original);
-      expect(h.fsFiles.get(fallback.url)).toEqual(PNG_BYTES);
-      expect(fallback.cachedOriginalFallback).toBe(true);
+      await expect(reopened.queue.request(original)).rejects.toThrow('DEVICE_OFFLINE');
 
       h.rpc.mockImplementation(online);
       const current = await reopened.queue.request(original, { forceRefresh: true });

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setMainLocale } from '../../../i18n.desktop';
+import { buildWecomTemplateCard } from '@cindy/im';
 
 import { SESSION_PERMISSION_DESTINATION, type InteractionRequest } from '@cindy/maker-core';
 import { PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE } from '@cindy/maker-shared/interaction';
@@ -666,5 +667,30 @@ describe('权限卡写明没有显示完的内容', () => {
     for (const toolName of ['mcp__db__run', 'custom_tool']) {
       expect(render(request(toolName, { sql: 'x'.repeat(3000) }))).toMatch(/还有 2\d{3} 个字没有显示/);
     }
+  });
+});
+
+describe('企业微信授权卡片原样显示命令', () => {
+  const build = (command: string) => {
+    const request: PermissionRequest = { kind: 'permission', requestId: 'req-wecom', toolName: 'Bash', input: { command } };
+    return buildWecomTemplateCard(cards.buildPermissionCard(request), 'card');
+  };
+
+  it.each([
+    'rm -rf **/dist/**',
+    'echo `cat token.txt`',
+    'python tools/__main__.py',
+    'echo "[完成]($(date))"',
+    'cat <<E\n```\n**a**\n```\nE',
+  ])('卡片上的命令与实际执行的一致 %#', (command) => {
+    expect(build(command).card.sub_title_text?.endsWith(`\n${command}`)).toBe(true);
+  });
+
+  it.each([
+    ['文字消息', `echo ${'x'.repeat(3000)} **end**`],
+    ['文件', `echo ${'x'.repeat(3000)} \`\`\` **end**`],
+  ])('卡片放不下时用%s给出完整命令', (_name, command) => {
+    const built = build(command);
+    expect(built.verbatimFileText ?? built.longBodyMarkdown).toContain(command);
   });
 });

@@ -15,6 +15,7 @@ import {
   applyPastedTextChipEdit,
   replacePastedTextChipWithPlainText,
 } from '@/components/new-chat/PastedTextChipNode';
+import { ComposerClipboardOrigin } from '@/components/new-chat/ComposerClipboardOrigin';
 import { composerDocIsMultiline } from '@/components/new-chat/composerDocState';
 import {
   ComposerBulletList,
@@ -174,6 +175,7 @@ export function BotGroupTextEditor({
       HardBreak,
       History,
       PastedTextChipNode,
+      ComposerClipboardOrigin,
       Placeholder.configure({ placeholder: () => latest.current.placeholder }),
     ],
     content,

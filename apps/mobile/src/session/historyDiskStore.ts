@@ -1,5 +1,5 @@
 import { observeHistoryPending } from '../debug/androidCrashWork';
-import { utf8ByteLength } from './utf8ByteLength';
+import { LOOP_COUNT_MAX_CHARS, nativeEscapedJsonBytes, utf8ByteLength } from './utf8ByteLength';
 
 export const HISTORY_DISK_BUDGET_BYTES = Infinity;
 export const HISTORY_DISK_DOCUMENT_BUDGET_BYTES = 512 * 1024 * 1024;
@@ -9,6 +9,8 @@ const INDEX_ACCESS_FLUSH_INTERVAL_MS = 5 * 60_000;
 function stringJsonBytes(value: string, limit: number): number {
   let bytes = 2;
   if (value.length + bytes > limit) return Infinity;
+  const nativeBytes = value.length > LOOP_COUNT_MAX_CHARS ? nativeEscapedJsonBytes(value, limit) : null;
+  if (nativeBytes !== null) return nativeBytes > limit ? Infinity : nativeBytes;
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
     if (code < 0x20 || code === 0x2028 || code === 0x2029) {
