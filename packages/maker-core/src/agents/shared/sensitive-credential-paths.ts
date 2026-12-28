@@ -275,13 +275,18 @@ function relativeSegmentsWithinReviewRoot(
   return { raw, normalized };
 }
 
-export function isReviewSensitiveCredentialRoot(target: string): boolean {
-  if (!isReviewSensitiveCredentialPath(target)) return false;
+interface AllowedReviewWorktreeRoot {
+  readonly afterContainer: readonly string[];
+}
+
+function parseAllowedReviewWorktreeRoot(
+  target: string,
+): AllowedReviewWorktreeRoot | null {
   const parsed = parseAbsoluteReviewPath(target);
-  if (!parsed) return true;
+  if (!parsed) return null;
   const { segments } = parsed;
   if (segments.some((segment) => segment === "." || segment === "..")) {
-    return true;
+    return null;
   }
   const containerIndex = segments.findIndex(
     (segment, index) =>
@@ -289,16 +294,24 @@ export function isReviewSensitiveCredentialRoot(target: string): boolean {
       index + 2 < segments.length &&
       segments[index + 1]!.toLowerCase() === "worktrees",
   );
-  if (containerIndex === -1) return true;
+  if (containerIndex === -1) return null;
   const before = segments.slice(0, containerIndex);
   const after = segments.slice(containerIndex + 2);
   if (
     before.length > 0 &&
     isReviewSensitiveCredentialPath(`/${before.join("/")}`)
   ) {
-    return true;
+    return null;
   }
-  return isReviewSensitiveCredentialPath(`/${after.join("/")}`);
+  if (isReviewSensitiveCredentialPath(`/${after.join("/")}`)) {
+    return null;
+  }
+  return { afterContainer: after };
+}
+
+export function isReviewSensitiveCredentialRoot(target: string): boolean {
+  if (!isReviewSensitiveCredentialPath(target)) return false;
+  return parseAllowedReviewWorktreeRoot(target) === null;
 }
 
 export function isReviewSensitiveCredentialPathWithinRoot(
@@ -306,24 +319,29 @@ export function isReviewSensitiveCredentialPathWithinRoot(
   root: string | null | undefined,
 ): boolean {
   if (!isReviewSensitiveCredentialPath(target)) return false;
-  if (!root || isReviewSensitiveCredentialRoot(root)) return true;
+  if (!root || !isReviewSensitiveCredentialPath(root)) return true;
+  const worktreeRoot = parseAllowedReviewWorktreeRoot(root);
+  if (!worktreeRoot) return true;
   const relative = relativeSegmentsWithinReviewRoot(target, root);
   if (!relative) return true;
   if (relative.raw.length === 0 && relative.normalized.length === 0) {
     return false;
   }
+  const rawAfterContainer = [...worktreeRoot.afterContainer, ...relative.raw];
+  const normalizedAfterContainer = [
+    ...worktreeRoot.afterContainer,
+    ...relative.normalized,
+  ];
   if (
     relative.raw.some((segment) =>
       isReviewSensitiveCredentialPath(`/${segment}`),
     ) ||
-    (relative.raw.length > 0 &&
-      isReviewSensitiveCredentialPath(`/${relative.raw.join("/")}`))
+    isReviewSensitiveCredentialPath(`/${rawAfterContainer.join("/")}`)
   ) {
     return true;
   }
-  return (
-    relative.normalized.length > 0 &&
-    isReviewSensitiveCredentialPath(`/${relative.normalized.join("/")}`)
+  return isReviewSensitiveCredentialPath(
+    `/${normalizedAfterContainer.join("/")}`,
   );
 }
 

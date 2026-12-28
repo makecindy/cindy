@@ -2288,49 +2288,58 @@ function relativeSegmentsWithinReviewBridgeRoot(
   return { raw, normalized };
 }
 
-function reviewBridgePathIsSensitiveRoot(target: string): boolean {
-  if (!REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(target))) return false;
+function parseAllowedReviewBridgeWorktreeRoot(
+  target: string,
+): { afterContainer: string[] } | null {
   const parsed = parseAbsoluteReviewBridgePath(target);
-  if (!parsed) return true;
-  if (parsed.segments.some((segment) => segment === '.' || segment === '..')) return true;
+  if (!parsed) return null;
+  if (parsed.segments.some((segment) => segment === '.' || segment === '..')) return null;
   const containerIndex = parsed.segments.findIndex(
     (segment, index) =>
       REVIEW_WORKTREE_AGENT_DIRS.has(segment.toLowerCase())
       && index + 2 < parsed.segments.length
       && parsed.segments[index + 1].toLowerCase() === 'worktrees',
   );
-  if (containerIndex === -1) return true;
+  if (containerIndex === -1) return null;
   const before = parsed.segments.slice(0, containerIndex);
   const after = parsed.segments.slice(containerIndex + 2);
   if (
     before.length > 0
     && REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test('/' + before.join('/')))
   ) {
-    return true;
+    return null;
   }
-  return REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test('/' + after.join('/')));
+  if (REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test('/' + after.join('/')))) {
+    return null;
+  }
+  return { afterContainer: after };
+}
+
+function reviewBridgePathIsSensitiveRoot(target: string): boolean {
+  if (!REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(target))) return false;
+  return parseAllowedReviewBridgeWorktreeRoot(target) === null;
 }
 
 function reviewBridgePathIsSensitiveWithinRoot(target: string, root: string | null): boolean {
   if (!REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(target))) return false;
-  if (!root || reviewBridgePathIsSensitiveRoot(root)) return true;
+  if (!root || !REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(root))) return true;
+  const worktreeRoot = parseAllowedReviewBridgeWorktreeRoot(root);
+  if (!worktreeRoot) return true;
   const relative = relativeSegmentsWithinReviewBridgeRoot(target, root);
   if (!relative) return true;
   if (relative.raw.length === 0 && relative.normalized.length === 0) return false;
+  const rawAfterContainer = [...worktreeRoot.afterContainer, ...relative.raw];
+  const normalizedAfterContainer = [...worktreeRoot.afterContainer, ...relative.normalized];
   if (
     relative.raw.some((segment) =>
       REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test('/' + segment)),
     )
-    || (
-      relative.raw.length > 0
-      && REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test('/' + relative.raw.join('/')))
-    )
+    || REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test('/' + rawAfterContainer.join('/')))
   ) {
     return true;
   }
-  return (
-    relative.normalized.length > 0
-    && REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test('/' + relative.normalized.join('/')))
+  return REVIEW_CREDENTIAL_PATH_PATTERNS.some(
+    (re) => re.test('/' + normalizedAfterContainer.join('/')),
   );
 }
 
@@ -2918,17 +2927,20 @@ function reviewSearchPathTouchesCredential(
   }
   const allowedDirectoryRoots = reviewBridgeAllowedDirectoryRoots(allowedPaths);
   for (const currentPath of pathsToCheck) {
-    let matchedAllowedRoot = false;
+    let matchedWorktreeRoot = false;
     for (const root of allowedDirectoryRoots) {
+      const worktreeRoot = parseAllowedReviewBridgeWorktreeRoot(root);
+      if (!worktreeRoot) continue;
       const relative = relativeSegmentsWithinReviewBridgeRoot(currentPath, root);
       if (!relative) continue;
-      matchedAllowedRoot = true;
+      matchedWorktreeRoot = true;
       if (reviewBridgePathIsSensitiveWithinRoot(currentPath, root)) return true;
-      const relativeNormalized = '/' + relative.normalized.join('/');
+      const afterContainerNormalized =
+        '/' + [...worktreeRoot.afterContainer, ...relative.normalized].join('/');
       try {
         if (
           REVIEW_CREDENTIAL_GLOB_PATTERNS.some((pattern) =>
-            path.matchesGlob(relativeNormalized, pattern))
+            path.matchesGlob(afterContainerNormalized, pattern))
         ) {
           return true;
         }
@@ -2937,7 +2949,7 @@ function reviewSearchPathTouchesCredential(
       }
       break;
     }
-    if (matchedAllowedRoot) continue;
+    if (matchedWorktreeRoot) continue;
     const normalized = currentPath.split(path.sep).join('/');
     if (REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(currentPath))) return true;
     try {

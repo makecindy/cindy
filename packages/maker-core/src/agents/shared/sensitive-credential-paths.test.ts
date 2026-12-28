@@ -246,4 +246,21 @@ describe("credential path policy", () => {
       ),
     ).toBe(true);
   });
+
+  it("preserves full-path credential matches that span the review root", () => {
+    for (const [root, target] of [
+      ["/home/alice/.config", "/home/alice/.config/gh/hosts.yml"],
+      ["/home/alice/.cargo", "/home/alice/.cargo/credentials.toml"],
+      ["/home/alice/.m2", "/home/alice/.m2/settings.xml"],
+      ["/home/alice/.gemini", "/home/alice/.gemini/antigravity-cli/antigravity-oauth-token"],
+      ["/repo/apps", "/repo/apps/claude-code-bin/darwin-arm64/claude"],
+      ["/repo/.claude/worktrees/topic/.config", "/repo/.claude/worktrees/topic/.config/gh/hosts.yml"],
+      ["/repo/.claude/worktrees/topic/.cargo", "/repo/.claude/worktrees/topic/.cargo/credentials.toml"],
+      ["/repo/.claude/worktrees/topic/.m2", "/repo/.claude/worktrees/topic/.m2/settings.xml"],
+    ] as const) {
+      expect(isReviewSensitiveCredentialPathWithinRoot(target, root), `${root} -> ${target}`).toBe(
+        true,
+      );
+    }
+  });
 });

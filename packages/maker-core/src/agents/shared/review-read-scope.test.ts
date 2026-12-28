@@ -443,5 +443,37 @@ describe("review read scope", () => {
         await expect(buildReviewReadGrants(safeWorkspace, [dir])).rejects.toThrow(/sensitive/i);
       }
     });
+
+    it.each([
+      [".config", ["gh", "hosts.yml"]],
+      [".cargo", ["credentials.toml"]],
+      [".m2", ["settings.xml"]],
+    ])(
+      "preserves root-spanning credential denials when workingDir ends in %s",
+      async (parentName, childSegments) => {
+        const root = await makeTempDir();
+        const plainDir = path.join(root, parentName);
+        const plainSecret = path.join(plainDir, ...childSegments);
+        const worktreeSubdir = path.join(root, "repo", ".claude", "worktrees", "topic", parentName);
+        const worktreeSecret = path.join(worktreeSubdir, ...childSegments);
+        await fs.mkdir(path.dirname(plainSecret), { recursive: true });
+        await fs.mkdir(path.dirname(worktreeSecret), { recursive: true });
+        await fs.writeFile(plainSecret, "secret");
+        await fs.writeFile(worktreeSecret, "secret");
+
+        const relativeSecret = path.join(...childSegments);
+        const plainGrants = await buildReviewReadGrants(plainDir, []);
+        expect(await resolveReviewReadPath(relativeSecret, plainDir, plainGrants)).toBeNull();
+        expect(await resolveReviewReadPath(plainSecret, plainDir, plainGrants)).toBeNull();
+        await expect(buildReviewReadGrants(plainDir, [plainSecret])).rejects.toThrow(/sensitive/i);
+
+        const worktreeGrants = await buildReviewReadGrants(worktreeSubdir, []);
+        expect(await resolveReviewReadPath(relativeSecret, worktreeSubdir, worktreeGrants)).toBeNull();
+        expect(await resolveReviewReadPath(worktreeSecret, worktreeSubdir, worktreeGrants)).toBeNull();
+        await expect(buildReviewReadGrants(worktreeSubdir, [worktreeSecret])).rejects.toThrow(
+          /sensitive/i,
+        );
+      },
+    );
   });
 });

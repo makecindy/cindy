@@ -3888,6 +3888,65 @@ describe('cindy-bridge extension source', () => {
       }
     },
   );
+
+  it.each([
+    [".config", ["gh", "hosts.yml"]],
+    [".cargo", ["credentials.toml"]],
+    [".m2", ["settings.xml"]],
+  ])(
+    "preserves root-spanning credential denials in Pi review reads and search for %s",
+    (parentName, childSegments) => {
+      const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+      const helperStart = source.indexOf("function isInsideRoot");
+      const helperEnd = source.indexOf("function reviewGrepOutputPath");
+      const patternStart = source.indexOf("const REVIEW_CREDENTIAL_PATH_PATTERNS");
+      const patternEnd = source.indexOf("const CREDENTIAL_SELECTOR_GLOBS");
+      const executableSource = [
+        source.slice(patternStart, patternEnd),
+        source.slice(helperStart, helperEnd),
+        "(globalThis as any).normalizeReviewReadInput = normalizeReviewReadInput;",
+        "(globalThis as any).reviewSearchPathIsVisible = reviewSearchPathIsVisible;",
+      ].join("\n");
+      const compiled = ts.transpileModule(executableSource, {
+        compilerOptions: {
+          module: ts.ModuleKind.None,
+          target: ts.ScriptTarget.ES2022,
+        },
+      }).outputText;
+
+      const tempRoot = mkdtempSync(path.join(tmpdir(), "cindy-pi-root-span-review-"));
+      try {
+        for (const workingDir of [
+          path.join(tempRoot, parentName),
+          path.join(tempRoot, "repo", ".claude", "worktrees", "topic", parentName),
+        ]) {
+          const secretFile = path.join(workingDir, ...childSegments);
+          mkdirSync(path.dirname(secretFile), { recursive: true });
+          writeFileSync(secretFile, "secret");
+          const relativeSecret = path.join(...childSegments);
+          const context: Record<string, any> = {
+            path,
+            process: { cwd: () => workingDir, platform: process.platform },
+            Buffer,
+            lstatSync,
+            readFileSync,
+            realpathSync,
+            statSync,
+          };
+          runInNewContext(compiled, context);
+
+          expect(context.normalizeReviewReadInput("read", { path: relativeSecret }, [workingDir])).toBe(
+            false,
+          );
+          expect(context.reviewSearchPathIsVisible(relativeSecret, [workingDir], workingDir)).toBe(
+            false,
+          );
+        }
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 it('re-surfaces the disclosure set once after compaction instead of editing every run prompt', () => {

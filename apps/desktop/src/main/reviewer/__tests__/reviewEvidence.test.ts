@@ -1807,4 +1807,45 @@ describe('loadReviewEvidence attachment boundaries', () => {
       ).rejects.toThrow(/confinement root is invalid/i);
     }
   });
+
+  it('still rejects root-spanning credential paths when workingDir is .config, .cargo, or .m2', async () => {
+    const root = await tempDir();
+    for (const [parentName, childSegments] of [
+      ['.config', ['gh', 'hosts.yml']],
+      ['.cargo', ['credentials.toml']],
+      ['.m2', ['settings.xml']],
+    ] as const) {
+      const workingDir = path.join(root, parentName);
+      const secretFile = path.join(workingDir, ...childSegments);
+      await fs.mkdir(path.dirname(secretFile), { recursive: true });
+      await fs.writeFile(secretFile, 'secret');
+
+      await expect(
+        prepareReviewEvidence(
+          {
+            sourceSessionId: 'source',
+            workingDir,
+            focus: path.join(...childSegments),
+            attachments: [],
+            deviceLinkInvoke: false,
+            releaseInputAttachments: null,
+          },
+          {
+            owner: {
+              instanceId: 'root-span-review-test',
+              processId: process.pid,
+              liveness: { version: 1, port: 1, token: 'root-span-review-fixture' },
+            },
+            evidence: desktopReviewEvidence,
+            confirmArtifacts: async () => false,
+            selectWorkspace: async () => null,
+            inReviewWorkspace: (_dir, task) => task(),
+            resolveRepoRoot: async () => null,
+            listTouchedDirs: async () => [],
+            loadAdditionalRepositories: async () => ({ repos: [], skipped: [], uncheckedDirs: 0 }),
+          },
+        ),
+      ).rejects.toThrow('[PERMISSION_DENIED]');
+    }
+  });
 });
