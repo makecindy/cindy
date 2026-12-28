@@ -537,7 +537,7 @@
     "tabOwned": "Yang kamu bagikan",
     "startIntro": "Undang rekanmu untuk melihat seluruh isi tugas ini dan bekerja bersama Agent yang sama.",
     "runsOnThisDevice": "Berjalan di perangkat ini",
-    "inviteNotice": "Siapa pun yang memegang tautan undangan bisa bergabung setelah masuk, dengan akses Agent yang sama seperti host.",
+    "inviteNotice": "Siapa pun yang memegang tautan undangan bisa bergabung setelah masuk. Pesan tamu mengikuti tingkat izin yang dipilih host untuk tugas ini, termasuk akses penuh. Pesan tamu tidak dapat memicu penugasan ke Worker. Minta host mengirim permintaan tersebut.",
     "offlineAutoClose": "Berbagi berakhir otomatis bila komputer host terus offline.",
     "inviteBoxHint": "Kirim tautannya ke rekanmu; mereka bisa membukanya untuk bergabung, atau menempelkannya di “Gabung tugas bersama” di Cindy.",
     "invitationMessage": "Undangan untuk bergabung ke “{{title}}”\n{{link}}\nBuka tautannya untuk bergabung; bila Cindy tidak terbuka, pilih “Gabung tugas bersama” di Cindy lalu tempel tautan ini.",
