@@ -115,7 +115,7 @@ describe.each(['normal', 'plan', 'readonly'] as const)('exec-server relay reques
   });
 
   it.each([
-    'http/request', 'fs/unlisted', 'process/unlisted', 'unlisted', '', 'constructor', 'FS/readFile', 'initialized', 'process/output',
+    'http/request/bodyDelta', 'fs/unlisted', 'process/unlisted', 'unlisted', '', 'constructor', 'FS/readFile', 'initialized', 'process/output',
   ])('answers %j with an error and keeps the connection', async (method) => {
     const { send, sentMethods, frames, replies, confirm, close } = setup(mode);
     try {
@@ -134,12 +134,12 @@ describe('exec-server relay unsupported request log', () => {
     const { relay, send, replies, warn, close } = setup('normal');
     try {
       const long = 'x'.repeat(200);
-      for (const [id, method] of ['http/request', 'http/request', 'two\nlines', long].entries()) {
+      for (const [id, method] of ['http/unlisted', 'http/unlisted', 'two\nlines', long].entries()) {
         send({ id, method, params: { detail: 'fixture-detail' } });
       }
       await vi.waitFor(() => expect(replies()).toHaveLength(4));
       expect(warn.mock.calls).toEqual([
-        ['remote agent: exec-server request method not supported', { method: 'http/request' }],
+        ['remote agent: exec-server request method not supported', { method: 'http/unlisted' }],
         ['remote agent: exec-server request method not supported', { method: 'invalid' }],
       ]);
       expect(relay.stats()).toMatchObject({ requests: 4, rejected: 4 });

@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'vitest';
+
+import { configuredHttpServers } from '../controller/execServerDiscovery';
+import { configuredHttpRequest } from '../controller/execServerHttpRequest';
+
+const URL_DOCS = 'https://docs.example/mcp';
+const docs = { url: URL_DOCS };
+const keyed = { url: 'https://keyed.example/mcp', tokenVariable: 'DOCS_KEY' };
+const bearer = { name: 'Authorization', value: 'Bearer ', valueEnvVar: 'DOCS_KEY' };
+
+function request(extra: Record<string, unknown> = {}) {
+  return { method: 'POST', url: URL_DOCS, headers: [], bodyBase64: 'e30=', timeoutMs: 1000, redirectPolicy: 'stop', requestId: 'http-1', streamResponse: true, ...extra };
+}
+
+function config(layers: string[], requirements: string[] = []) {
+  const stack = (items: string[]) => ({ layers: items.map((toml) => ({ source: 'user', baseDir: 'file:///home', toml })), cloudInsertionIndex: 0 });
+  return { userHomeDir: null, codexHomeDir: 'file:///home/codex', hostname: null, config: stack(layers), requirements: stack(requirements) };
+}
+
+const server = (name: string, ...lines: string[]) => [`[mcp_servers.${name}]`, ...lines].join('\n');
+const requirement = (name: string, url: string) => `[mcp_servers.${name}.identity]\nurl=${url}`;
+
+describe('requests to configured MCP servers', () => {
+  it('keeps the fields an MCP client needs', () => {
+    const headers = [
+      ['accept', 'text/event-stream, application/json'], ['content-type', 'application/json'], ['user-agent', 'codex-mcp-client/0.180.0'],
+      ['mcp-session-id', 's'], ['mcp-protocol-version', '2025-06-18'], ['last-event-id', '1'], ['mcp-method', 'tools/call'], ['mcp-name', 'a'], ['mcp-param-region', 'b'],
+    ].map(([name, value]) => ({ name, value }));
+    expect(configuredHttpRequest(request({ headers, extra: true }), [keyed, docs])).toEqual(request({ headers }));
+    for (const method of ['GET', 'DELETE']) {
+      expect(configuredHttpRequest({ method, url: URL_DOCS, requestId: 'r' }, [docs])).toEqual({
+        method, url: URL_DOCS, headers: [], bodyBase64: null, timeoutMs: null, redirectPolicy: 'stop', requestId: 'r', streamResponse: false,
+      });
+    }
+  });
+
+  it('leaves out other headers and never follows redirects', () => {
+    const headers = ['host', 'cookie', 'proxy-authorization', 'x-other', 'origin'].map((name) => ({ name, value: 'a' }));
+    expect(configuredHttpRequest(request({ headers, redirectPolicy: 'follow' }), [docs])).toEqual(request());
+  });
+
+  it('uses the configured token variable only for its own server', () => {
+    const send = (url: string, header: object) => configuredHttpRequest(request({ url, headers: [header] }), [docs, keyed]);
+    expect(send(keyed.url, bearer)?.headers).toEqual([{ ...bearer, name: 'authorization' }]);
+    expect(send(URL_DOCS, bearer)).toBeNull();
+    for (const header of [
+      { ...bearer, valueEnvVar: 'OTHER_KEY' }, { ...bearer, value: '' }, { name: 'authorization', value: 'Bearer a' },
+      { ...bearer, name: 'mcp-session-id' },
+    ]) expect(send(keyed.url, header)).toBeNull();
+    expect(configuredHttpRequest(request({ url: keyed.url, headers: [bearer, bearer] }), [keyed])).toBeNull();
+  });
+
+  it.each([
+    'http://docs.example/mcp', 'https://docs.example:8443/mcp', 'https://docs.example.other/mcp', 'https://other.example/mcp',
+    'https://docs.example/mcp/', 'https://docs.example/mcp2', 'https://docs.example/mcp/../admin', 'https://docs.example/MCP',
+    'https://docs.example/mcp?a=1', 'https://docs.example/mcp?source=codex', 'https://docs.example/mcp#a', 'https://user@docs.example/mcp', 'mcp', '', null,
+  ])('refuses %j', (url) => {
+    expect(configuredHttpRequest(request({ url }), [docs, keyed])).toBeNull();
+  });
+
+  it('sends the configured address for an equivalent spelling', () => {
+    expect(configuredHttpRequest(request({ url: 'HTTPS://DOCS.example:443/mcp' }), [docs])?.url).toBe(URL_DOCS);
+  });
+
+  it('accepts the source Codex adds to the OpenAI documentation server', () => {
+    const url = 'https://developers.openai.com/mcp';
+    expect(configuredHttpRequest(request({ url: `${url}?source=codex` }), [{ url }])?.url).toBe(`${url}?source=codex`);
+    expect(configuredHttpRequest(request({ url: `${url}?source=other` }), [{ url }])).toBeNull();
+  });
+
+  it.each([
+    { method: 'PUT' }, { method: 'post' }, { method: undefined }, { requestId: undefined }, { requestId: 'x'.repeat(129) }, { streamResponse: 'yes' },
+    { timeoutMs: -1 }, { timeoutMs: '1' }, { bodyBase64: 1 }, { bodyBase64: 'a'.repeat(12 * 1024 * 1024) }, { headers: {} }, { headers: [null] }, { headers: [{ name: 'accept' }] },
+  ])('refuses an unexpected request %#', (extra) => {
+    expect(configuredHttpRequest(request(extra), [docs])).toBeNull();
+  });
+
+  it.each([undefined, null, 'text', []])('refuses parameters %j', (params) => {
+    expect(configuredHttpRequest(params, [docs])).toBeNull();
+  });
+});
+
+describe('MCP servers available to requests', () => {
+  it('uses the last layer for each server', () => {
+    expect(configuredHttpServers(config([
+      [server('docs', 'url="https://old.example/mcp"', 'bearer_token_env_var="DOCS_KEY"'), server('off', `url="${URL_DOCS}"`)].join('\n'),
+      [server('docs', `url="${URL_DOCS}"`), server('off', 'enabled=false')].join('\n'),
+    ]))).toEqual([{ url: URL_DOCS, tokenVariable: 'DOCS_KEY' }]);
+  });
+
+  it('leaves out servers with other settings', () => {
+    expect(configuredHttpServers(config([[
+      server('command', 'command="node"'), server('headed', `url="${URL_DOCS}"`, 'http_headers={A="b"}'), server('query', `url="${URL_DOCS}?key=a"`),
+    ].join('\n')]))).toEqual([]);
+  });
+
+  it('applies the requirements on this computer', () => {
+    const available = (...requirements: string[]) => configuredHttpServers(config([server('docs', `url="${URL_DOCS}"`)], requirements)).length;
+    expect(available('model="a"')).toBe(1);
+    expect(available(requirement('docs', `"${URL_DOCS}"`))).toBe(1);
+    expect(available(requirement('docs', '{match="prefix",value="https://docs.example/"}'))).toBe(1);
+    expect(available(requirement('docs', `{match="exact",value="${URL_DOCS}"}`))).toBe(1);
+    expect(available('[mcp_servers]')).toBe(0);
+    expect(available(requirement('other', `"${URL_DOCS}"`))).toBe(0);
+    expect(available(requirement('docs', '"https://other.example/mcp"'))).toBe(0);
+    expect(available(requirement('docs', '{match="regex",expression=".*"}'))).toBe(0);
+    expect(available(requirement('docs', `"${URL_DOCS}"`), requirement('docs', '{match="regex",expression=".*"}'))).toBe(0);
+  });
+
+  it.each([undefined, {}, { config: { layers: [{}] } }])('does not accept %j', (value) => {
+    expect(() => configuredHttpServers(value)).toThrow();
+  });
+});
