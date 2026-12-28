@@ -170,6 +170,19 @@ describe('htmlToText', () => {
     expect(htmlToText(`${nested}<p>Article</p>`).text).toBe('Article');
   });
 
+  it('tracks HTML descendants inside SVG and MathML HTML integration points', () => {
+    for (const page of [
+      '<svg><desc><desc></desc><textarea><!--</textarea></desc></svg><p>Article</p>',
+      '<svg><foreignObject><foreignObject></foreignObject><textarea><!--</textarea></foreignObject></svg><p>Article</p>',
+      '<svg><desc><span><desc></desc><textarea><!--</textarea></span></desc></svg><p>Article</p>',
+      '<svg><desc><canvas><desc></desc><textarea><!--</textarea></canvas></desc></svg><p>Article</p>',
+      '<svg><desc><p><button><desc>x</p></desc><textarea><!--</textarea></button></p></desc></svg><p>Article</p>',
+      '<math><annotation-xml encoding="text/html"><annotation-xml></annotation-xml><textarea><!--</textarea></annotation-xml></math><p>Article</p>',
+    ]) {
+      expect(htmlToText(page).text).toBe('Article');
+    }
+  });
+
   it('keeps the paragraph after a CDATA declaration at an HTML integration point', () => {
     const page = '<svg><foreignObject><![CDATA[<!--]]></foreignObject></svg><p>Article</p>';
     expect(htmlToText(page).text).toBe('Article');
@@ -377,6 +390,8 @@ describe('htmlToText', () => {
       '<math><annotation-xml encoding="text&#' + '0'.repeat(200_000) + '47;html"><textarea><!--</textarea></annotation-xml></math>',
       fill('<math><mtext><p><span>a<p>b</p><mglyph><script/></mglyph></mtext></math>'),
       '<math><mtext><p><button>' + '<div>'.repeat(80_000),
+      fill('<svg><desc><desc></desc><textarea><!--</textarea></desc></svg>'),
+      '<svg><desc>' + '<desc>'.repeat(40_000) + '</x>'.repeat(60_000),
       fill('<svg><font color=red><textarea><!--</textarea>'),
       '<plaintext>' + fill('<script>&amp;'),
       fill('<svg><foreignObject data-x=y/><![CDATA[<!--]]></foreignObject></svg>'),

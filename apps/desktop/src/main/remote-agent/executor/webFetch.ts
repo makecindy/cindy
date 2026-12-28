@@ -294,6 +294,7 @@ interface Opening {
   start: number;
   children: Namespace;
   direct?: DirectRule;
+  trackChildren?: boolean;
   childTop?: ChildNode;
   childLatest?: Map<string, ChildNode>;
   parent?: Opening;
@@ -489,7 +490,7 @@ function dropHidden(html: string, xhtml: boolean): string {
       continue;
     }
     if (closing) {
-      if (currentSpace === 'html' && name === 'p' && top?.direct) {
+      if (currentSpace === 'html' && name === 'p' && top?.trackChildren) {
         if (top.childTop?.pInScope) popChildThrough(top, top.childTop.pInScope);
       } else if (top?.childLatest?.has(name)) {
         popChildTo(top, name);
@@ -522,12 +523,13 @@ function dropHidden(html: string, xhtml: boolean): string {
                 ? 'annotation-xml'
                 : undefined
             : undefined;
-          top = { name, children, direct, start: output.length, parent: top, previous: latest.get(name) };
+          const trackChildren = !xhtml && (integration || mathAnnotation || (children === 'html' && Boolean(top?.trackChildren)));
+          top = { name, children, direct, trackChildren, start: output.length, parent: top, previous: latest.get(name) };
           latest.set(name, top);
         }
         continue;
       }
-      if (top?.direct && !empty) {
+      if (top?.trackChildren && !empty) {
         if (currentSpace !== 'html' || !HTML_VOID_ELEMENTS.has(name)) pushChild(top, name);
       }
     }
