@@ -5437,6 +5437,12 @@ interface ElectronAPI {
       }
     | { state: 'gone'; worktreePath: string }
   >;
+  worktreeBaseStatus?: (
+    sessionId: string,
+  ) => Promise<import('../shared/worktreeBaseRefresh').WorktreeBaseStatus>;
+  worktreeRefreshBase?: (
+    sessionId: string,
+  ) => Promise<import('../shared/worktreeBaseRefresh').WorktreeBaseRefreshResult>;
   worktreeRestoreForSession: (sessionId: string) => Promise<{
     ok: boolean;
     snapshotApplied?: boolean;

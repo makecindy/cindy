@@ -20856,6 +20856,54 @@
       },
       "dismissTitle": "Nanti saja"
     },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "Gagal mengambil basis terbaru “{{target}}” karena gangguan jaringan; menggunakan salinan lokal.",
+        "auth": "Gagal mengambil basis terbaru “{{target}}” karena autentikasi Git gagal; menggunakan salinan lokal.",
+        "timeout": "Pengambilan basis terbaru “{{target}}” melebihi batas waktu; menggunakan salinan lokal.",
+        "notOnRemote": "Cabang basis “{{target}}” tidak lagi ada di remote; menggunakan salinan lokal.",
+        "localAhead": "Worktree ini dibuat dari cabang lokal yang lebih maju dari “{{target}}” agar commit yang belum di-push tetap terjaga.",
+        "noDefaultBranch": "Gagal menentukan cabang default remote; menggunakan cabang lokal.",
+        "unknown": "Gagal mengambil basis terbaru “{{target}}”; menggunakan salinan lokal."
+      },
+      "hints": {
+        "network": "Periksa koneksi jaringan, Proxy, atau VPN ke remote, lalu coba lagi.",
+        "auth": "Perbarui kredensial Git atau kunci SSH untuk repositori ini, lalu coba lagi.",
+        "timeout": "Remote tidak merespons tepat waktu. Coba lagi saat koneksi stabil.",
+        "notOnRemote": "Pastikan apakah cabang remote dihapus atau diganti namanya, atau pilih cabang basis lain.",
+        "localAhead": "Lanjutkan pekerjaan atau push commit lokal; coba lagi untuk fast-forward setelah remote selaras.",
+        "noDefaultBranch": "Periksa koneksi remote dan konfigurasi cabang default, lalu coba lagi.",
+        "unknown": "Periksa ringkasan kesalahan Git yang telah disanitasi, lalu coba lagi."
+      },
+      "fetchedNotFastForwardedTitle": "“{{target}}” berhasil diambil, namun worktree tidak di-fast-forward otomatis.",
+      "blocked": {
+        "dirty": "Ruang kerja memiliki perubahan yang belum di-commit atau berkas tidak terlacak sehingga dibiarkan apa adanya.",
+        "unmerged": "Ruang kerja memiliki konflik merge yang belum diselesaikan sehingga dibiarkan apa adanya.",
+        "gitOperationInProgress": "Operasi Git (merge, rebase, atau cherry-pick) sedang berlangsung sehingga dibiarkan apa adanya.",
+        "localCommits": "Cabang worktree ini sudah memiliki commit lokal sehingga tidak di-fast-forward otomatis.",
+        "diverged": "Cabang worktree ini telah menyimpang dari basis remote sehingga tidak di-fast-forward otomatis.",
+        "detachedHead": "Worktree berada dalam status detached HEAD sehingga tidak di-fast-forward otomatis.",
+        "branchChanged": "Worktree telah berpindah ke cabang lain sehingga tidak di-fast-forward otomatis.",
+        "pendingCheckout": "Worktree ini masih menunggu checkout; lakukan checkout terlebih dahulu.",
+        "backgroundCheckout": "Checkout latar belakang masih berlangsung; tunggu selesai lalu coba lagi.",
+        "busy": "Giliran tugas sedang berjalan di worktree ini; tunggu selesai lalu coba lagi.",
+        "noRemote": "Tidak ditemukan cabang basis remote untuk worktree ini.",
+        "notFastForward": "Cabang saat ini tidak dapat di-fast-forward ke basis remote.",
+        "noWorktree": "Tugas ini tidak lagi memiliki worktree terkelola yang aktif.",
+        "statusCheckFailed": "Tidak dapat memverifikasi status ruang kerja sehingga dibiarkan apa adanya."
+      },
+      "retryAction": "Coba lagi",
+      "retrying": "Mencoba lagi…",
+      "retryTitle": "Ambil ulang basis remote dan fast-forward jika worktree bersih dan tanpa commit lokal",
+      "retryDisabledBusy": "Tunggu giliran saat ini selesai sebelum mencoba lagi",
+      "retryInvokeFailed": "Gagal mencoba ulang pengambilan basis worktree.",
+      "updated": "Worktree di-fast-forward ke “{{target}}” terbaru.",
+      "updatedWithCount": "Worktree di-fast-forward ke “{{target}}” terbaru (+{{count}} commit).",
+      "upToDate": "Basis worktree “{{target}}” sudah paling baru.",
+      "showDetails": "Lihat error Git",
+      "hideDetails": "Sembunyikan error Git",
+      "dismissTitle": "Tutup pemberitahuan"
+    },
     "media": {
       "clickToZoom": "Klik untuk memperbesar",
       "audioProgress": "Posisi pemutaran",
