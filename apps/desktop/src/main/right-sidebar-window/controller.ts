@@ -165,7 +165,7 @@ export class RsbWindowController {
     }
     if (
       revealSessionId &&
-      (userInitiated === false || this.lastContext?.sessionId !== revealSessionId)
+      (!reveal || this.lastContext?.sessionId !== revealSessionId)
     ) {
       void this.waitForHostSession(revealSessionId).catch(() => {
       });

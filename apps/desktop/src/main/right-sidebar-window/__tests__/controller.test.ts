@@ -194,6 +194,23 @@ it('focuses an open detached sidebar host for explicit plugin view navigation', 
   ]);
 });
 
+it('preserves the adopted host pin for explicit navigate opens on the current host', async () => {
+  const h = makeHarness({ detached: true });
+  h.controller.setContext({ ...ctx, sessionId: 's1' });
+  h.controller.setContext({ ...ctx, sessionId: 's2' });
+  h.controller.open();
+  markReady(h.controller, h.windows[0]);
+  const command = { type: 'open-plugin-task' as const, sessionId: 's1', instanceId: 'sim', navigate: true };
+  await expect(h.controller.routeCommand({ command, allowOpen: true, userInitiated: false })).resolves.toBe('routed');
+  expect(h.controller.getContext()?.sessionId).toBe('s1');
+  h.controller.open({ userInitiated: false, navigate: true, sessionId: 's1' });
+  h.controller.setContext({ ...ctx, sessionId: 's3' });
+  expect(h.controller.getContext()?.sessionId).toBe('s1');
+  h.controller.setContext({ ...ctx, sessionId: 's1' });
+  h.controller.setContext({ ...ctx, sessionId: 's3' });
+  expect(h.controller.getContext()?.sessionId).toBe('s3');
+});
+
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
