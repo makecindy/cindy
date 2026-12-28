@@ -2780,6 +2780,11 @@
       "deviceUnavailable": "Indisponible"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Rapports des Workers",
+        "preview": "Aperçu",
+        "oneLine": "Une ligne"
+      },
       "userBubble": {
         "title": "Couleur de mes bulles",
         "presets": "Couleur",
@@ -10701,6 +10706,8 @@
         "manageAction": "Gérer",
         "manageAria": "Gérer {{name}}",
         "oauthAuthorizationExpired": "Autorisation expirée : reconnexion requise",
+        "oauthReconnectSuggested": "Le compte doit peut-être être reconnecté",
+        "oauthReconnectSuggestedInSource": "Le compte doit peut-être être reconnecté dans {{name}}",
         "installAria": "Installer {{name}}"
       },
       "market": {
@@ -15022,6 +15029,12 @@
       "terminateConfirmDescription": "Cette action force l'arrêt du processus de l'Agent. Toutes les tâches qui utilisent ce processus seront interrompues ; envoyez un nouveau message dans une tâche concernée pour relancer un Agent.",
       "terminated": "Processus {{name}} arrêté",
       "terminateFailed": "Impossible d'arrêter ce processus : il s'est peut-être déjà terminé. La liste sera actualisée au prochain relevé.",
+      "running": "En cours",
+      "idle": "Inactif",
+      "shared": "Services partagés",
+      "openSession": "Ouvrir la tâche",
+      "unavailable": "Tâche indisponible",
+      "trend": "Pics sur 5 min",
       "sessionDetail": "Tâche : {{title}}",
       "processCount_many": "Arborescence : {{count}} processus"
     }
@@ -15499,6 +15512,7 @@
       "hideFailed": "Impossible de masquer ou d’afficher l’ami.",
       "moreActions": "Plus d'actions pour {{name}}",
       "viewIcons": "Avatars",
+      "viewCompact": "Liste compacte",
       "showCollapsedTeammateAvatars": "Afficher les avatars en mode réduit",
       "sectionExpand": "Développer les amis",
       "showLess": "Afficher moins",
@@ -16425,7 +16439,7 @@
           "member": "Membre",
           "guest": "Invité",
           "companionOf": "Ami de {{name}}",
-          "toolsHint": "Les membres peuvent utiliser les outils existants et les informations privées de cet ami. Les résultats sont visibles par tous. Les règles d'approbation existantes s'appliquent toujours. La révocation arrête les requêtes en cours, mais ne peut pas annuler les actions déjà effectuées.",
+          "toolsHint": "Les membres peuvent utiliser les outils existants et les informations privées de cet ami. Les résultats sont visibles par tous. Les règles d'approbation existantes s'appliquent toujours. La révocation arrête les requêtes en cours, mais ne peut pas annuler les actions déjà effectuées. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres.",
           "ownerOnly": "Seul le propriétaire de cet ami peut modifier cette autorisation.",
           "authorizeTitle": "Autoriser ce groupe à utiliser les outils et les informations de {{name}} ?",
           "makeAdmin": "Nommer administrateur",
@@ -16536,12 +16550,12 @@
           "accessChatTitle": "Conversation de groupe uniquement",
           "accessChatHint": "Répond uniquement à partir des messages du groupe. Aucun accès à votre mémoire ni à vos informations privées, et aucun outil.",
           "accessToolsTitle": "Outils et informations",
-          "accessToolsHint": "Peut utiliser les outils existants de {{name}} et vos informations privées. Les résultats sont visibles par tous. Les règles d’approbation restent applicables ; révoquer l’accès n’annule pas les actions déjà effectuées.",
+          "accessToolsHint": "Peut utiliser les outils existants de {{name}} et vos informations privées. Les résultats sont visibles par tous. Les règles d’approbation restent applicables ; révoquer l’accès n’annule pas les actions déjà effectuées. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres.",
           "ownedMemberAccessChatHint": "Lorsque d’autres membres posent une question, répond uniquement à partir des messages du groupe. Aucun accès à votre mémoire ni à vos informations privées, et aucun outil.",
-          "ownedMemberAccessToolsHint": "Lorsque d’autres membres posent une question, peut utiliser les outils existants de {{name}} et vos informations privées. Les résultats sont visibles par tous. Les règles d’approbation restent applicables ; révoquer l’accès n’annule pas les actions déjà effectuées.",
+          "ownedMemberAccessToolsHint": "Lorsque d’autres membres posent une question, peut utiliser les outils existants de {{name}} et vos informations privées. Les résultats sont visibles par tous. Les règles d’approbation restent applicables ; révoquer l’accès n’annule pas les actions déjà effectuées. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres.",
           "memberAccessNoneHint": "Seul son propriétaire peut lui demander de répondre ici.",
           "memberAccessChatHint": "Lorsque d’autres membres posent une question, répond uniquement à partir des messages du groupe. Aucun accès à la mémoire ni aux informations privées de son propriétaire, et aucun outil.",
-          "memberAccessToolsHint": "Lorsque d’autres membres posent une question, peut utiliser ses outils existants et les informations privées de son propriétaire. Les résultats sont visibles par tous. Les règles d’approbation existantes continuent de s’appliquer.",
+          "memberAccessToolsHint": "Lorsque d’autres membres posent une question, peut utiliser ses outils existants et les informations privées de son propriétaire. Les résultats sont visibles par tous. Les règles d’approbation existantes continuent de s’appliquer. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres.",
           "capabilitiesRow": "Outils et accès de {{name}}",
           "accessMenu": "Autorisations ici",
           "assistantComputer": "Ordinateur d’exécution",
@@ -16617,23 +16631,23 @@
               "chatTitle": "Conversation uniquement",
               "chatHint": "Répond uniquement selon la personnalité et les règles de l’ami ainsi que le prompt du groupe, sans appeler d’outils ni lire de fichiers.",
               "readOnlyTitle": "Projet lié en lecture seule",
-              "readOnlyHint": "Peut lire et rechercher les fichiers et la documentation du projet lié pour répondre avec précision. L’écriture de fichiers, les commandes modificatrices et les outils privés sont bloqués.",
+              "readOnlyHint": "Peut lire et rechercher les fichiers et la documentation du projet lié pour répondre avec précision. L’écriture de fichiers, les commandes modificatrices et les outils privés sont bloqués. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres.",
               "readOnlyNoProjectHint": "Aucun projet lié n’est encore disponible. Choisissez un projet ci-dessus ou liez un projet à cet ami ; sinon, les réponses basculeront en mode conversation uniquement.",
               "autoTitle": "Jusqu’à l’approbation automatique",
-              "autoHint": "Peut utiliser les outils de {{name}} dans les limites de l’approbation automatique ; les actions destructrices restent protégées et votre profil privé reste masqué.",
+              "autoHint": "Peut utiliser les outils de {{name}} dans les limites de l’approbation automatique ; les actions destructrices restent protégées et votre profil privé reste masqué. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres.",
               "sameAsOwnerTitle": "Même accès que moi",
-              "sameAsOwnerHint": "Les demandes des membres autorisés du groupe s’exécutent avec le niveau d’autorisation propre à {{name}}, comme vos propres demandes.",
+              "sameAsOwnerHint": "Les demandes des membres autorisés du groupe s’exécutent avec le niveau d’autorisation propre à {{name}}. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres.",
               "sameAsOwnerWarning": "Attention : les membres autorisés du groupe peuvent amener {{name}} à exécuter des commandes ou à modifier des fichiers sur cet ordinateur selon son propre niveau d’autorisation."
             },
             "permissionConfirm": {
               "confirm": "Confirm",
               "auto": {
                 "title": "Autoriser les membres du groupe à utiliser les outils de {{name}} ?",
-                "description": "Les membres du groupe pourront appeler les outils de {{name}} dans les limites de l’approbation automatique, et les résultats seront visibles par tout le groupe."
+                "description": "Les membres du groupe pourront appeler les outils de {{name}} dans les limites de l’approbation automatique, et les résultats seront visibles par tout le groupe. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres."
               },
               "same-as-owner": {
                 "title": "Donner aux membres du groupe votre propre niveau d’autorisation ?",
-                "description": "Les demandes des membres autorisés du groupe s’exécuteront avec le niveau d’autorisation complet de {{name}} sur cet ordinateur (y compris la lecture/écriture de fichiers ou l’exécution de commandes sans nouvelle confirmation si {{name}} est en Accès complet)."
+                "description": "Les demandes des membres autorisés du groupe s’exécuteront avec le niveau d’autorisation complet de {{name}} sur cet ordinateur (y compris la lecture/écriture de fichiers ou l’exécution de commandes sans nouvelle confirmation si {{name}} est en Accès complet). Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres."
               }
             },
             "idleLimit": {
@@ -17024,7 +17038,6 @@
       "permissionDenied": "Autorisation manquante pour lire ou enregistrer cet élément. Corrigez les autorisations, puis réessayez.",
       "setupDeferred": "Poursuivez la connexion et la vérification dans la conversation avec l’ami.",
       "automationInvalid": "Impossible de convertir la définition de l'automatisation ; elle n'a pas été créée.",
-      "backgroundServiceUnsupported": "Pas encore disponible en mode service d’arrière-plan : import d’amis depuis d’autres apps",
       "itemFailed": "Cet élément n'est pas terminé. Réessayez ou consultez les détails de l'import.",
       "chatPartial": "Votre ami est créé, mais une partie du contenu n'a pas été entièrement enregistrée. Les éléments ci-dessous nécessitent encore votre attention ; le reste du contenu et la conversation restent disponibles.",
       "imBotOwnerMissing": "Aucun ID d'utilisateur propriétaire n'a été trouvé. Terminez la connexion de ce bot sur la page Plateformes de messagerie de l’ami.",
@@ -19837,7 +19850,6 @@
       "steerNotSent": "Message non envoyé. La réorientation est temporairement indisponible ; votre brouillon a été conservé.",
       "credentialSwitchApplied": "Le changement de fournisseur de modèles est désormais effectif.",
       "credentialSwitchFailed": "Échec du changement de fournisseur de modèles. Choisissez à nouveau le modèle.",
-      "sharedAntigravityMemoryHint": "Antigravity partagé n’accède pas automatiquement à la mémoire locale du projet. Pour l’utiliser, choisissez un modèle local compatible avec la mémoire de Cindy.",
       "credentialSwitchKeptSettings": "Le changement n’a pas abouti. La tâche continuera d’utiliser ses paramètres précédents.",
       "modelSwitchContextGuard": {
         "warnToast": "Cette conversation utilise déjà {{used}}, soit environ {{pct}} % de la capacité de {{total}} du nouveau modèle",
@@ -20252,7 +20264,7 @@
       "setAsDefault": "Définir par défaut",
       "isolateOnDemand": "À la demande",
       "isolateNow": "Immédiatement",
-      "onDemandHint": "Commencez à discuter. Un espace distinct sera créé dès que la tâche nécessitera le projet.",
+      "onDemandHint": "Démarrez en lecture seule. Les modifications, compilations, tests, certaines requêtes et les actions sur le bureau peuvent nécessiter un espace de travail.",
       "immediateHint": "Un espace distinct sera préparé avant le début de la tâche.",
       "slowProjectHint": "Ce projet prend du temps à préparer. Privilégiez la création à la demande.",
       "globalDefault": "Réglage par défaut",
@@ -21058,7 +21070,7 @@
       "enablePlugin": "Activer le plugin",
       "dismissTitle": "Fermer l'avis d'échec passé"
     },
-    "worktreeCheckoutPending": "Extraction en attente. La branche réservée {{branch}} sera créée lors de l’extraction de l’espace de travail de la tâche. D’ici là, les appels aux extensions et les accès externes sont limités. L’absence d’un outil dans cet état ne permet pas de diagnostiquer l’installation, les autorisations ou l’état de la passerelle.",
+    "worktreeCheckoutPending": "L’espace {{workspace}} est en attente d’extraction. La branche {{branch}} sera créée à l’extraction. L’instantané en lecture seule limite les appels aux extensions et les accès externes et bloque les actions sur le bureau. Demandez à Cindy d’extraire l’espace et de poursuivre ici. L’absence d’un outil ne permet pas de vérifier l’installation de l’extension, ses autorisations ou l’état de la passerelle.",
     "worktreeRestoreBanner": {
       "text": "Le worktree « {{name}} » de cette tâche a été nettoyé (répertoire manquant).",
       "textAutoRestoreFailed": "Le worktree « {{name}} » n'a pas pu être restauré automatiquement à l'envoi du message : {{message}}.",
@@ -24064,6 +24076,17 @@
     "feishuConfirm": "Confirmer l’envoi des prochains résultats à {{name}}",
     "feishuUnavailable": "Les résultats restent sur cet ordinateur. Vérifiez la connexion Feishu et la conversation associée.",
     "feishuConfirmChanged": "Le plan ou son association a changé. Rouvrez les détails.",
+    "runNotification": {
+      "failed": "Notification non envoyée ({{channel}}). {{reason}}",
+      "unknown": "Livraison incertaine ({{channel}}). Vérifiez la conversation.",
+      "feishu": "Feishu",
+      "wecom": "groupe WeCom",
+      "NO_OWNER": "Le bot n’a pas encore de destinataire. Écrivez-lui d’abord dans Feishu.",
+      "CONNECTION": "Le bot n’est pas connecté.",
+      "OFF": "Les notifications de groupe sont désactivées ou l’URL du bot manque.",
+      "FAILED": "Une erreur est survenue lors de l’envoi.",
+      "code": "La demande a été refusée ({{code}})."
+    },
     "feishuDelivery": {
       "SILENT": "Exécution silencieuse. Aucun envoi.",
       "boundConversation": "Conversation Feishu liée à {{name}}",
@@ -24492,7 +24515,6 @@
         "silentRunTooltip": "En exécution silencieuse, les résultats réussis ne sont par défaut ni notifiés ni envoyés automatiquement à Feishu, WeCom ou aux groupes. Si le prompt de la tâche demande une notification dans certaines conditions, l'IA peut demander une notification. Les échecs restent notifiés selon les réglages de notification ; une même erreur peut ne pas être signalée à nouveau tant qu'elle n'est pas résolue.",
         "finishSendToFeishu": "Envoyer le résultat à FeishuBot",
         "finishSendToWecomGroup": "Envoyer le résultat au groupe WeCom",
-        "hostChatNotifyPaused": "Le service d’arrière-plan de Cindy n’envoie pas encore de messages Feishu ou WeCom. Les automatisations continuent de s’exécuter comme prévu",
         "configWecomGroup": "Configurer les notifications du groupe WeCom",
         "configFeishu": "Configurer FeishuBot",
         "finishSendToGroup": "Envoyer au groupe Cindy",
@@ -25052,6 +25074,7 @@
       "urlUnavailable": "L'adresse de réception n'est pas disponible pour le moment.",
       "unsupportedFormat": "Cette version ne prend pas en charge le format de cet expéditeur.",
       "quotaNotifyTitle": "Limite de réceptions Webhook atteinte",
+      "skippedBacklog": "Ces événements sont arrivés avant la fin de la mise à niveau et n’ont pas été exécutés.",
       "quotaExhausted": "Les {{limit}} réceptions Webhook du jour sont épuisées. Reprise à {{time}}. D'ici là, les événements externes ne déclencheront pas de tâches. Les exécutions planifiées et la consommation des modèles ne sont pas affectées.",
       "signedOut": "Connectez-vous à votre compte Cindy pour reprendre la réception. Vos réglages sont conservés.",
       "serviceUnavailable": "La réception Webhook n'est pas disponible dans cet environnement.",
@@ -25431,6 +25454,7 @@
   },
   "issueAgent": {
     "command": {
+      "description": "Envoyez un problème ou une suggestion à l'équipe {{appName}}. {{appName}} vous aide à organiser les détails, puis soumet une issue GitHub après votre confirmation.\n\nUtilisation : /issue [description brève]",
       "instruction": "Je souhaite envoyer un retour sur {{appName}}. Aide-moi à en faire une issue GitHub claire : détermine s'il s'agit d'un bug ou d'une suggestion, et ne demande que ce qui manque réellement ; ne suis pas un questionnaire figé. Les suggestions ordinaires n'ont pas besoin d'une checklist de bug ; ignore les questions sur le Harness, le modèle et l'effort de raisonnement lorsqu'elles ne sont pas pertinentes. Par défaut, résume ou généralise les citations et exemples que je fournis au lieu de recopier des informations permettant d'identifier une personne, une conversation ou un contexte professionnel. Les captures d'écran de cette conversation ne sont pas envoyées sur GitHub. N'écris jamais que des captures d'écran sont jointes ; décris plutôt ce qu'elles montraient. Avec mon accord, inclus des résumés de diagnostic expurgés ; n'inclus jamais de mots de passe, de jetons, d'adresses e-mail, de chemins personnels ni de fichiers sans rapport. Pour les demandes de fonctionnalité, décris le cas d'usage visible et la demande ; n'écris pas de chemins du dépôt, de plans d'implémentation ni de checklists d'acceptation, sauf si je le demande. Une fois les informations suffisantes, soumets-les avec l'outil submit_github_issue via cindy_helper call_tool (category=feedback ; tu peux d'abord lancer list_tools pour vérifier les paramètres ; une carte de confirmation me sera présentée avant l'envoi). Aucun plugin ni compte GitHub n'est nécessaire : le bot officiel de Cindy est utilisé par défaut, et un compte GitHub fonctionnel n'apparaît que comme identité facultative dans la carte de confirmation. Après la création, indique-moi le numéro et le lien de l'issue, explique que Cindy est open source et propose de m'aider à la reproduire, la corriger, la tester ou l'étendre à partir du code source. Si l'envoi échoue, indique-m'en honnêtement la raison.{{details}}",
       "detailsPrefix": "\nMa description initiale : {{details}}"
     },
@@ -25817,6 +25841,8 @@
       "usageDiagnosisAgentDescription": "Une nouvelle tâche sera créée et le champ de saisie sera prérempli avec les statistiques et les index de transcriptions. Rien ne sera envoyé automatiquement.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "Moteur de plugin",
       "usageDiagnosisCancel": "Annuler",
       "usageCurrentCount": "Version actuelle, 30 jours",
       "usageTotalCount": "30 derniers jours",
@@ -26472,7 +26498,6 @@
       "schedulePluginEngineUnsupported": "Cet appareil ne peut pas encore exécuter d’automatisations avec un moteur de plugin",
       "scheduleScriptCapabilityUnsupported": "Cet appareil ne peut pas encore exécuter de scripts d’automatisation qui lancent des tâches ou lisent les réglages",
       "schedulePluginAccountUnsupported": "Cet appareil ne peut pas encore exécuter l’automatisation de ce plugin",
-      "scheduleEventTriggerUnsupported": "Cet appareil ne peut pas encore lancer d’automatisations à partir d’un webhook ou d’un changement de PR",
       "scheduleLegacyRoutineUnsupported": "Cet appareil ne peut pas encore exécuter les routines d’amis d’une version antérieure",
       "schedulePluginNotReady": "Le plugin chargé de vérifier cette automatisation n’était pas prêt : cette exécution n’a pas démarré",
       "hostProfileInUseByDesktop": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule. Quittez-la, puis renvoyez le message.",

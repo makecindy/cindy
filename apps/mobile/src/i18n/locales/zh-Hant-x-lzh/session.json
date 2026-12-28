@@ -612,7 +612,7 @@
     "useWorktree": "用 worktree",
     "isolateOnDemand": "需時乃建",
     "isolateNow": "即建",
-    "onDemandHint": "先交談，及需用專案，乃建獨立工作區。",
+    "onDemandHint": "先閱唯讀快照。若編輯、建置、測試、外查或操控桌面，或須建工作區。",
     "immediateHint": "先備獨立工作區，再啟任務。",
     "slowProjectHint": "此專案備之甚久，宜需時乃建。",
     "worktreeShortLabel": "worktree",
