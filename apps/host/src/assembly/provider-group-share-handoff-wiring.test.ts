@@ -96,8 +96,16 @@ interface JointOptions {
   readonly ignoreCleanupCloseError?: boolean;
 }
 
+const retireJointFixture = new WeakMap<TestContext, () => Promise<void>>();
+
 async function createJointFixture(t: TestContext, options: JointOptions) {
-  const cleanup = lifoCleanup(t);
+  await retireJointFixture.get(t)?.();
+  const cleanup = lifoCleanup({
+    after(retire: () => Promise<void>) {
+      retireJointFixture.set(t, retire);
+      t.after(retire);
+    },
+  });
   const ownerId = `owner-share-wiring-${++seq}`;
   const profileDir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'pg-share-wiring-'));
   cleanup.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
@@ -403,7 +411,8 @@ async function createJointFixture(t: TestContext, options: JointOptions) {
     return { result, dispatchedRoute: captured.route };
   }
 
-  return { db, profileDir, owner, store, peers, outbound, state, profileHolds, hostShare, attachedSources: () => attachedSources, seedSession, runTurn };
+  return { db, profileDir, owner, store, peers, outbound, state, profileHolds, hostShare, attachedSources: () => attachedSources,
+    shareListReads: () => parity.hits, seedSession, runTurn };
 }
 
 test('wired shareHandoff and shareAccess route shared members cleanly on first and continue turns without ordinary device dispatch or fast-policy binding', async t => {
@@ -456,6 +465,18 @@ test('wired shareHandoff and shareAccess route shared members cleanly on first a
   assert.equal(f.state.starterCalls.length, 2);
 });
 
+test('opening another joint fixture retires the previous owner first, so it never reads the share list for the next account', async t => {
+  const first = await createJointFixture(t, { members: [SHARE_MEMBER], routeReady: () => true });
+  assert.equal(first.shareListReads(), 1);
+  const second = await createJointFixture(t, { members: [SHARE_MEMBER], routeReady: () => true });
+  assert.equal(first.shareListReads(), 1, 'the previous owner must not read shares after the account changed');
+  assert.equal(second.shareListReads(), 1, 'only the current owner reads its share list');
+  await second.seedSession('share-second-fixture');
+  const turn = await second.runTurn('share-second-fixture', 'first');
+  assert.deepEqual(turn.result, { accepted: true });
+  assert.equal(second.peers.ledger.allocations.length, 1);
+});
+
 test('missing shareExecution, missing route proof, null executor, or missing shareAccess refuse dispatch with zero sends and clean release', async t => {
   const noInject = await createJointFixture(t, {
     members: [SHARE_MEMBER],
@@ -474,8 +495,9 @@ test('missing shareExecution, missing route proof, null executor, or missing sha
     routeReady: (_target, _sessionId, executorDeviceId) => executorDeviceId === null,
   });
   await postGrantUnroutable.seedSession('share-no-route-after-grant');
-  await assert.rejects(postGrantUnroutable.runTurn('share-no-route-after-grant', 'first'), /no proven session route|unavailable|PRECONDITION_FAILED/i);
+  await assert.rejects(postGrantUnroutable.runTurn('share-no-route-after-grant', 'first'), /no proven session route/i);
   assert.equal(postGrantUnroutable.state.starterCalls.length, 0, 'zero starter sends when post-grant route proof fails');
+  assert.equal(postGrantUnroutable.peers.ledger.allocations.length, 1, 'a share slot was allocated before the route proof failed');
   assert.equal(postGrantUnroutable.peers.ledger.releases.length, 1, 'allocated share slot was explicitly released');
   assert.equal(postGrantUnroutable.peers.ledger.slots.size, 0, 'no leaked share slot');
   assert.deepEqual(postGrantUnroutable.state.captureRemoteAccessCalls, []);
@@ -517,8 +539,9 @@ test('revoking share authorization or bumping share epoch post-handoff before se
           else f.peers.share.epoch += 1;
         },
       }),
-      /share changed|not shared|unavailable|PERMISSION_DENIED|PRECONDITION_FAILED/i,
+      /share changed/i,
     );
+    assert.equal(f.peers.ledger.allocations.length, 1, `${mode}: a share slot was allocated before the revocation`);
     assert.equal(f.state.starterCalls.length, 0, `${mode}: zero sends after share revocation`);
     assert.deepEqual(f.state.captureRemoteAccessCalls, []);
     assert.deepEqual(f.state.fastPolicyCalls, []);
@@ -550,6 +573,7 @@ test('owner change or profile hold post-handoff before send refuses share dispat
   assert.equal(ownerSwitch.state.starterCalls.length, 0, 'owner switch: zero sends');
   assert.deepEqual(ownerSwitch.state.captureRemoteAccessCalls, []);
   assert.deepEqual(ownerSwitch.state.fastPolicyCalls, []);
+  assert.equal(ownerSwitch.peers.ledger.allocations.length, 1, 'owner switch: a share slot was allocated');
   assert.equal(ownerSwitch.peers.ledger.releases.length, 1, 'owner switch: share lease released cleanly');
   assert.equal(ownerSwitch.peers.ledger.slots.size, 0, 'owner switch: zero leaked slots');
 
@@ -571,6 +595,7 @@ test('owner change or profile hold post-handoff before send refuses share dispat
   assert.equal(profileHold.state.starterCalls.length, 0, 'profile hold: zero sends');
   assert.deepEqual(profileHold.state.captureRemoteAccessCalls, []);
   assert.deepEqual(profileHold.state.fastPolicyCalls, []);
+  assert.equal(profileHold.peers.ledger.allocations.length, 1, 'profile hold: a share slot was allocated');
   assert.equal(profileHold.peers.ledger.releases.length, 1, 'profile hold: share lease released cleanly');
   assert.equal(profileHold.peers.ledger.slots.size, 0, 'profile hold: zero leaked slots');
 });

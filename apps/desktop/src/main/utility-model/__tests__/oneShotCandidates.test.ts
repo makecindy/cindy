@@ -1,6 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPromptRecommendationCore } from '../../maker-ipc/promptRecommendationCore.js';
+import { generatePromptPredictionCore } from '../../maker-ipc/promptPredictionCore.js';
+
+let predictionRow: Record<string, unknown>;
+vi.mock('../../localDb/client/current.js', () => ({
+  getDbClient: () => ({
+    drizzle: {
+      select: () => ({ from: () => ({ where: () => Object.assign([predictionRow], { limit: () => [predictionRow] }) }) }),
+    },
+  }),
+}));
+vi.mock('../../localDb/latestMessageText.js', () => ({
+  regenerateTitleMaterial: async () => ({ recent: [{ role: 'assistant', text: 'Done' }] }),
+}));
+
 const usageSink = vi.hoisted(() => ({ record: vi.fn(async () => {}), close: vi.fn(), begin: vi.fn() }));
-const utilityLog = vi.hoisted(() => ({ warn: vi.fn(), debug: vi.fn() }));
+const utilityLog = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn() }));
 vi.mock('../../logger.js', async (original) => {
   const logger = await original<typeof import('../../logger.js')>();
   return {
@@ -28,7 +43,10 @@ const acquireAccount = vi.hoisted(() => vi.fn(async (): Promise<import('../../su
 const poolMembership = vi.hoisted(() => ({ provider: 'pool-a' }));
 const projectedCatalog = vi.hoisted(() => vi.fn<() => import('@cindy/model-providers').Catalog | undefined>());
 vi.mock('../../subscription-accounts/placement.js', () => ({ accountProviderId: () => poolMembership.provider }));
-vi.mock('../../subscription-accounts/runtime.js', () => ({ acquireSubscriptionAccount: acquireAccount }));
+vi.mock('../../subscription-accounts/runtime.js', () => ({
+  acquireSubscriptionAccount: acquireAccount,
+  readLegacySubscriptionBelowReserve: vi.fn(async () => undefined),
+}));
 vi.mock('../../maker-host/createDesktopProviderService.js', async () => {
   const { getActiveCatalog } = await import('../../maker-host/active-catalog.js');
   return { getDesktopSelectableCatalog: () => projectedCatalog() ?? getActiveCatalog() };
@@ -156,6 +174,9 @@ import { readCustomProviderKey } from '../../secrets/providerSecretStore.js';
 import { reportCindyGatewayKeyRejected } from '../../model-access/gatewayKeyRejection.js';
 import { getUtilityModelChainProfiles } from '../UtilityModelSelection.js';
 import { parseAutoPermissionReviewDecision } from '../../maker-host/auto-permission-reviewer.js';
+import { createUtilityTransportTrace } from '../utilityTransportTrace.js';
+import { createAutoReviewModelRouter as createDesktopAutoReviewModelRouter } from '../../maker-host/auto-review-model-router.js';
+import { createAutoReviewModelRouter } from '../../maker-host/autoReviewModelRouterCore.js';
 import { decodeCatalogPin } from '../textOneshotPinOptions.js';
 import {
   DEDICATED_AUTO_REVIEW_CANDIDATES,
@@ -1171,6 +1192,63 @@ describe('utility one-shot candidates', () => {
       expect(utilityLog.debug).toHaveBeenCalledExactlyOnceWith('utility text chain stopped', { stopped: 'caller_signal', attempts: 1 });
     });
 
+    it.each(['auth skip', 'catalog dispatch', 'profile dispatch', '429 backoff'])(
+      'refreshes prediction material after a session write during %s', async stage => {
+        vi.useFakeTimers();
+        predictionRow = {
+          source: 'desktop', agentKind: 'codex', status: 'active', workingDir: null,
+          updatedAt: 200, lastTurnEndedAt: 200,
+        };
+        const write = () => { predictionRow = { ...predictionRow, updatedAt: 201 }; };
+        const maker = makerMock(false);
+        chainState.source = 'auto';
+        chainState.refs.length = 1;
+        if (stage === 'auth skip') {
+          chainState.refs.unshift('codex-gpt-5.4-mini');
+          vi.mocked(maker.getAgentAuthState).mockImplementationOnce(async () => {
+            write();
+            return { authenticated: false, errorReason: 'no_key' };
+          });
+        }
+        if (stage === 'profile dispatch') {
+          chainState.refs = ['litellm-gpt-5.4-mini'];
+          readKey.mockReturnValue('test-key');
+        }
+        const backoff = stage === '429 backoff';
+        if (backoff) fetchMock.mockResolvedValueOnce(new Response('Slow down', { status: 429 }) as never);
+        fetchMock.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'Continue' } }] }) as never);
+        const ports = { ownerScope: () => ownerState.key, stopped: () => false };
+        let checks = 0;
+        const core = createPromptRecommendationCore({
+          ...ports, drain: async () => {},
+          generate: params => generatePromptPredictionCore(params, {
+            ...ports, locale: () => 'en', models: () => [], current: () => true,
+            request: (prompt, options) => requestUtilityText(maker, prompt, {
+              ...options,
+              beforeDispatch: async route => {
+                checks++;
+                if (stage === 'catalog dispatch' && checks === 2) write();
+                if (stage === 'profile dispatch' && checks === 3) write();
+                return options.beforeDispatch!(route);
+              },
+            }),
+          }),
+        });
+        const request = { sessionId: stage, agentKind: 'codex', turnGen: 1, completionRevision: 200 };
+        const first = core.predict(request);
+        await vi.advanceTimersByTimeAsync(0);
+        if (backoff) {
+          expect(fetchMock).toHaveBeenCalledOnce();
+          write();
+        }
+        await vi.advanceTimersByTimeAsync(1500);
+        await expect(first).resolves.toEqual({ prompt: null, retryable: true });
+        expect(fetchMock).toHaveBeenCalledTimes(backoff ? 1 : 0);
+        await expect(core.predict(request)).resolves.toEqual({ prompt: 'Continue' });
+        expect(fetchMock).toHaveBeenCalledTimes(backoff ? 2 : 1);
+      },
+    );
+
     it.each([0, 1])('does not report exhausted candidates when the caller stops before dispatch after %i checks', async allowed => {
       const beforeDispatch = vi.fn(async () => false);
       if (allowed) beforeDispatch.mockResolvedValueOnce(true);
@@ -1317,6 +1395,90 @@ describe('utility one-shot candidates', () => {
       expect(result.ok).toBe(false);
       expect(fetchMock).not.toHaveBeenCalled();
       expect(readCustomKey).not.toHaveBeenCalled();
+    });
+
+    describe('budgeted auxiliary retries', () => {
+      const review = (signal?: AbortSignal, now = Date.now) => createAutoReviewModelRouter({
+        candidates: [],
+        logger: { debug: vi.fn(), warn: vi.fn() },
+        requestCandidate: vi.fn(),
+        createAuxiliaryFallback: createCustomAutoReviewFallback,
+        now,
+      })(prompt, signal);
+
+      beforeEach(() => {
+        chainState.refs = chainState.refs.slice(0, 1);
+      });
+
+      it('retries a timed out request after backoff', async () => {
+        vi.useFakeTimers();
+        const parent = new AbortController();
+        fetchMock.mockImplementationOnce((_url, init) => new Promise<never>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+        })).mockResolvedValueOnce(response('{"verdict":"block"}'));
+        const pending = review(parent.signal);
+        try {
+          await vi.advanceTimersByTimeAsync(12_099);
+          expect(fetchMock).toHaveBeenCalledTimes(1);
+          await vi.advanceTimersByTimeAsync(1);
+          await expect(pending).resolves.toBe('{"verdict":"block"}');
+          expect(fetchMock).toHaveBeenCalledTimes(2);
+        } finally {
+          parent.abort();
+          await pending;
+          vi.useRealTimers();
+        }
+      });
+
+      it.each([408, 429, 503])('retries HTTP %i only once', async status => {
+        fetchMock.mockImplementation(async () => new Response('busy', { status }) as never);
+        await expect(review()).resolves.toMatchObject({ failure: 'http_error' });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      });
+
+      it('tries the backup before retrying only the rejected output', async () => {
+        chainState.refs.push('cat:review-b:codex:small');
+        fetchMock.mockResolvedValueOnce(response('not JSON'))
+          .mockResolvedValueOnce(new Response('Forbidden', { status: 403 }) as never)
+          .mockResolvedValueOnce(response('{"verdict":"ask"}'));
+        await expect(review()).resolves.toBe('{"verdict":"ask"}');
+        expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).hostname))
+          .toEqual(['review-a.example', 'review-b.example', 'review-a.example']);
+      });
+
+      it.each([401, 403, 429])('does not retry authentication or exhausted quota (%i)', async status => {
+        fetchMock.mockResolvedValueOnce(new Response('{"error":{"code":"insufficient_quota"}}', { status }) as never);
+        await expect(review()).resolves.toMatchObject({ failure: status === 429 ? 'quota_exhausted' : 'http_error' });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('requires a full timeout plus backoff in the auxiliary budget', async () => {
+        let elapsed = 0;
+        fetchMock.mockImplementationOnce(async () => {
+          elapsed = 27_901;
+          return response('not JSON');
+        });
+        await expect(review(undefined, () => elapsed)).resolves.toMatchObject({ failure: 'request_failed' });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('stops during backoff when the caller cancels', async () => {
+        vi.useFakeTimers();
+        const parent = new AbortController();
+        fetchMock.mockResolvedValueOnce(response('not JSON'));
+        const pending = review(parent.signal);
+        try {
+          await vi.advanceTimersByTimeAsync(50);
+          parent.abort();
+          await expect(pending).resolves.toBeNull();
+          expect(fetchMock).toHaveBeenCalledTimes(1);
+          expect(vi.getTimerCount()).toBe(0);
+        } finally {
+          parent.abort();
+          await pending;
+          vi.useRealTimers();
+        }
+      });
     });
 
     it('validates each response and preserves exact route credentials and native system separation', async () => {
@@ -4462,6 +4624,228 @@ describe('utility one-shot candidates', () => {
 
     await expect(pending).resolves.toMatchObject({ ok: false, reason: 'timeout' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  describe('Auto-review transport phase', () => {
+    type Stop = 'not_dispatched' | 'connecting' | 'awaiting_response' | 'reading_response';
+    const allow = JSON.stringify({
+      choices: [{ message: { content: '{"verdict":"allow"}' } }], usage: { prompt_tokens: 5, completion_tokens: 2 },
+    });
+    const setup = () => {
+      vi.useFakeTimers();
+      readKey.mockReturnValue('xd-key');
+      let openSocket = () => {};
+      let sendHeaders = () => {};
+      const dispatch = vi.spyOn(Agent.prototype, 'dispatch').mockImplementation((_opts, handler) => {
+        openSocket = () => handler.onRequestStart?.({} as Dispatcher.DispatchController, null);
+        return true;
+      });
+      const reply = (stop?: Stop, respond?: (signal: AbortSignal) => Response) => fetchMock.mockImplementationOnce(async (_url, init) => {
+        const signal = init!.signal as AbortSignal;
+        const hang = () => new Promise<never>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+        });
+        if (stop === 'not_dispatched') return hang();
+        init!.dispatcher!.dispatch({ path: '/example', method: 'POST' }, { onRequestStart() {} });
+        if (stop === 'connecting' || stop === 'awaiting_response') return hang();
+        await new Promise<void>(resolve => { sendHeaders = resolve; });
+        if (respond) return respond(signal) as never;
+        if (stop) return new Response(new ReadableStream({
+          start(stream) {
+            stream.enqueue(new TextEncoder().encode(allow.slice(0, 20)));
+            signal.addEventListener('abort', () => stream.error(new DOMException('Aborted', 'AbortError')), { once: true });
+          },
+        })) as never;
+        return { ok: true, status: 200, text: async () => allow } as never;
+      });
+      const advance = async (stop?: Stop, afterOpen = () => {}) => {
+        await vi.advanceTimersByTimeAsync(200);
+        if (stop === 'not_dispatched' || stop === 'connecting') return;
+        openSocket();
+        afterOpen();
+        await vi.advanceTimersByTimeAsync(300);
+        if (stop === 'awaiting_response') return;
+        sendHeaders();
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      const log = { debug: vi.fn(), warn: vi.fn() };
+      const route = createDesktopAutoReviewModelRouter({
+        logger: log, candidates: DEDICATED_AUTO_REVIEW_CANDIDATES.slice(0, 1), createAuxiliaryFallback: () => undefined,
+      });
+      const failures = () => log.warn.mock.calls
+        .filter(([message]) => message === 'auto-review model candidate failed').map(([, fields]) => fields);
+      return { reply, advance, route, failures, restore: () => { dispatch.mockRestore(); vi.useRealTimers(); } };
+    };
+
+    it.each([
+      ['not_dispatched', { transportPhase: 'not_dispatched' }],
+      ['connecting', { transportPhase: 'connecting', socketWaitMs: 12_000 }],
+      ['awaiting_response', { transportPhase: 'awaiting_response', socketWaitMs: 200, responseWaitMs: 11_800 }],
+      ['reading_response', { transportPhase: 'reading_response', socketWaitMs: 200, responseWaitMs: 300 }],
+    ] as const)('reports a timeout that stopped at %s and still fails closed', async (stop, expected) => {
+      const { reply, advance, route, failures, restore } = setup();
+      try {
+        reply(stop);
+        reply(stop);
+        const startedAt = Date.now();
+        const pending = route('classify');
+        await advance(stop);
+        await vi.advanceTimersByTimeAsync(startedAt + 12_100 - Date.now());
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        await advance(stop);
+        await vi.advanceTimersByTimeAsync(12_000);
+        await expect(pending).resolves.toMatchObject({ failure: 'timeout' });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(failures()).toEqual([1, 2].map(attempt => ({
+          candidateId: 'cindy-gateway', providerId: 'xd', model: 'cindy/auto-review',
+          attempt, reason: 'timeout', retrying: attempt === 1 ? 'in_place' : false, durationMs: 12_000, ...expected,
+        })));
+      } finally {
+        restore();
+      }
+    });
+
+    it('records the same timings for an accepted request', async () => {
+      const { reply, advance, route, failures, restore } = setup();
+      try {
+        reply();
+        const pending = route('classify');
+        await advance(undefined, () => vi.setSystemTime(Date.now() - 60_000));
+        await expect(pending).resolves.toBe('{"verdict":"allow"}');
+        expect(failures()).toEqual([]);
+        expect(utilityLog.info).toHaveBeenCalledWith('utility text request accepted', expect.objectContaining({
+          transportPhase: 'processing_response', socketWaitMs: 200, responseWaitMs: 300,
+        }));
+      } finally {
+        restore();
+      }
+    });
+
+    it('separates a slow local usage write from reading the response', async () => {
+      const { reply, advance, route, failures, restore } = setup();
+      const releases: Array<() => void> = [];
+      const hold = () => new Promise<void>(resolve => { releases.push(resolve); });
+      try {
+        usageSink.record.mockImplementationOnce(hold).mockImplementationOnce(hold);
+        utilityLog.info.mockClear();
+        reply();
+        reply();
+        const startedAt = Date.now();
+        const pending = route('classify');
+        await advance();
+        await vi.advanceTimersByTimeAsync(startedAt + 12_100 - Date.now());
+        await advance();
+        await vi.advanceTimersByTimeAsync(12_000);
+        await expect(pending).resolves.toMatchObject({ failure: 'timeout' });
+        const expected = { reason: 'timeout', transportPhase: 'processing_response', socketWaitMs: 200, responseWaitMs: 300 };
+        expect(failures()).toEqual([expect.objectContaining(expected), expect.objectContaining(expected)]);
+        expect(releases).toHaveLength(2);
+        releases.forEach(release => release());
+        await vi.advanceTimersByTimeAsync(0);
+        const accepted = utilityLog.info.mock.calls.filter(([message]) => message === 'utility text request accepted');
+        expect(accepted).toHaveLength(2);
+        for (const [, fields] of accepted) expect(fields).not.toHaveProperty('transportPhase');
+      } finally {
+        restore();
+      }
+    });
+
+    const usage = { prompt_tokens: 5, completion_tokens: 2 };
+    const errorBody = (message: string) => JSON.stringify({ error: { message }, usage });
+    const rejection = (status: number, body: string, end: 'closed' | 'open' | 'closed by abort') => (signal: AbortSignal) =>
+      new Response(new ReadableStream({
+        start(stream) {
+          stream.enqueue(new TextEncoder().encode(body));
+          if (end === 'closed') stream.close();
+          else signal.addEventListener('abort', () => {
+            if (end === 'closed by abort') stream.close();
+            else stream.error(new DOMException('Aborted', 'AbortError'));
+          }, { once: true });
+        },
+      }), { status, headers: { 'content-type': 'application/json' } });
+
+    it.each([
+      ['a fully read 429', 429, errorBody('slow down'), 'closed', 'processing_response', true],
+      ['a fully read 503', 503, errorBody('unavailable'), 'closed', 'processing_response', true],
+      ['a 429 body that never ends', 429, errorBody('slow down'), 'open', 'reading_response', false],
+      ['a 429 body that only ends on cancellation', 429, errorBody('slow down'), 'closed by abort', 'reading_response', true],
+      ['a 503 body cut off by its read limit', 503, errorBody('unavailable'), 'open', 'reading_response', true],
+      ['a quota rejection that stops reading early', 429, errorBody('insufficient_quota'), 'open', 'reading_response', true],
+      ['a truncated 503 body', 503, `data: ${JSON.stringify({ usage })}\n\n${' '.repeat(5_000)}`, 'closed', 'reading_response', true],
+    ] as const)('reports %s when recording usage outlives the deadline', async (_name, status, body, end, phase, recorded) => {
+      const { reply, advance, route, failures, restore } = setup();
+      const releases: Array<() => void> = [];
+      try {
+        usageSink.record.mockClear();
+        usageSink.record.mockImplementation(() => new Promise<void>(resolve => { releases.push(resolve); }));
+        reply(undefined, rejection(status, body, end));
+        reply(undefined, rejection(status, body, end));
+        const startedAt = Date.now();
+        const pending = route('classify');
+        await advance();
+        await vi.advanceTimersByTimeAsync(startedAt + 12_100 - Date.now());
+        await advance();
+        await vi.advanceTimersByTimeAsync(12_000);
+        await expect(pending).resolves.toMatchObject({ failure: 'timeout' });
+        const expected = { reason: 'timeout', transportPhase: phase, socketWaitMs: 200, responseWaitMs: 300 };
+        expect(failures()).toEqual([expect.objectContaining(expected), expect.objectContaining(expected)]);
+        expect(usageSink.record).toHaveBeenCalledTimes(recorded ? 2 : 0);
+      } finally {
+        usageSink.record.mockImplementation(async () => {});
+        releases.forEach(release => release());
+        restore();
+      }
+    });
+
+    it.each([401, 429, 503])('keeps transport fields off a %s that is not a timeout', async (status) => {
+      const { route, failures, restore } = setup();
+      try {
+        reportKeyRejected.mockClear();
+        fetchMock.mockImplementation(async (_url, init) =>
+          rejection(status, errorBody('refused'), 'closed')(init!.signal as AbortSignal) as never);
+        const pending = route('classify');
+        await vi.advanceTimersByTimeAsync(5_000);
+        await expect(pending).resolves.toMatchObject({ failure: 'http_error' });
+        expect(failures()).not.toHaveLength(0);
+        for (const fields of failures()) {
+          expect(fields).toMatchObject({ reason: 'http_error' });
+          expect(fields).not.toHaveProperty('transportPhase');
+        }
+        expect(reportKeyRejected).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
+      } finally {
+        fetchMock.mockReset();
+        restore();
+      }
+    });
+
+    it('omits waits it did not observe and restarts them for every request', () => {
+      vi.useFakeTimers();
+      try {
+        const trace = createUtilityTransportTrace();
+        trace.observe('prepare');
+        trace.observe('dispatch');
+        vi.advanceTimersByTime(500);
+        trace.observe('response');
+        expect(trace.fields()).toEqual({ transportPhase: 'reading_response' });
+        trace.observe('prepare');
+        expect(trace.fields()).toEqual({ transportPhase: 'not_dispatched' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('omits transport fields when the candidate never reaches the HTTP request', async () => {
+      const { route, failures, restore } = setup();
+      try {
+        readKey.mockReturnValue(null);
+        await expect(route('classify')).resolves.toMatchObject({ failure: 'no_available_model' });
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(failures()).toHaveLength(1);
+        expect(failures()[0]).not.toHaveProperty('transportPhase');
+      } finally {
+        restore();
+      }
+    });
   });
 
   it('does not use the Gateway alias outside a Cindy cloud session', async () => {

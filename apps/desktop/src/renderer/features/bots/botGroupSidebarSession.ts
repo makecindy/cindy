@@ -12,6 +12,7 @@ import {
 } from '@cindy/maker-shared/botGroupPresentation';
 import {
   botGroupOwnWords,
+  stripBotGroupAttachmentLinks,
   type BotGroupMemberView,
   type BotGroupMessageView,
   type BotGroupThreadRootKind,
@@ -184,7 +185,7 @@ function clipAuthorName(raw: string, maxWeight = AUTHOR_WEIGHT_LIMIT): string {
 
 function cleanTopicTitleText(text: string | undefined): string {
   if (!text) return '';
-  return text
+  return stripBotGroupAttachmentLinks(text)
     .replace(MARKDOWN_LINK_RE, '$1')
     .replace(INLINE_BOLD_RE, '$1')
     .replace(/\s+/g, ' ')

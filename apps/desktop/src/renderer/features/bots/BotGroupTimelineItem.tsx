@@ -65,6 +65,7 @@ import type {
   BotGroupQuoteView,
 } from '../../../shared/botGroupChat';
 import {
+  botGroupSelectionQuoteDisplayText,
   isBotGroupCapabilityNoticeCode,
   isBotGroupRuntimeFailureCode,
   parseBotGroupSelectionQuotes,
@@ -278,6 +279,7 @@ export interface BotGroupTimelineItemProps {
   firstRow?: boolean;
   presentation?: 'bubble' | 'thread';
   topicMode?: boolean;
+  initialTopicExpanded?: boolean;
   pluginUi: import('@/cindy-brain/PluginUiContributions').PluginUiMessageCandidates;
   message: BotGroupTimelineMessage;
   continued: boolean;
@@ -344,11 +346,11 @@ export interface BotGroupTimelineItemProps {
 const TOPIC_CARD_COLLAPSE_THRESHOLD_PX = 280;
 const TOPIC_CARD_COLLAPSED_HEIGHT_PX = 260;
 
-function TopicCardBody({ children }: { children: ReactNode }) {
+function TopicCardBody({ children, initiallyExpanded = false }: { children: ReactNode; initiallyExpanded?: boolean }) {
   const { t } = useTranslation();
   const contentRef = useRef<HTMLDivElement>(null);
   const [overflows, setOverflows] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(initiallyExpanded);
 
   useLayoutEffect(() => {
     const el = contentRef.current;
@@ -368,6 +370,7 @@ function TopicCardBody({ children }: { children: ReactNode }) {
     <div className="relative min-w-0">
       <div
         ref={contentRef}
+        data-group-topic-expanded={expanded || undefined}
         className={cn('min-w-0', collapsed && 'folded-body-fade-bottom overflow-hidden')}
         style={collapsed ? { maxHeight: `${TOPIC_CARD_COLLAPSED_HEIGHT_PX}px` } : undefined}
       >
@@ -499,7 +502,11 @@ function syncNarrowToolbarPlacement(article: HTMLElement) {
   const toolbar = article.querySelector<HTMLElement>('.chat-bubble-toolbar');
   if (!layout || !toolbar) return;
   const layoutRect = layout.getBoundingClientRect();
-  if (layoutRect.width > NARROW_BUBBLE_LAYOUT_MAX_PX) {
+  const layoutStyle = getComputedStyle(layout);
+  const layoutContentWidth = layoutRect.width
+    - parseFloat(layoutStyle.paddingLeft) - parseFloat(layoutStyle.paddingRight)
+    - parseFloat(layoutStyle.borderLeftWidth) - parseFloat(layoutStyle.borderRightWidth);
+  if (layoutContentWidth > NARROW_BUBBLE_LAYOUT_MAX_PX) {
     delete layout.dataset.narrowToolbar;
     return;
   }
@@ -770,7 +777,9 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         onEdit={!topicCard && props.onEdit ? () => props.onEdit!(message.id) : undefined}
         onReply={props.onOpenThread ? () => props.onOpenThread!(message.id) : undefined}
         controls={controls}
-        copyText={stripBotGroupAttachmentLinks(share ? (share.status === 'available' ? share.content : '') : message.content)}
+        copyText={stripBotGroupAttachmentLinks((share ? share.authorKind : message.authorKind) === 'user'
+          ? botGroupSelectionQuoteDisplayText(share ? (share.status === 'available' ? share.content : '') : message.content)
+          : share ? (share.status === 'available' ? share.content : '') : message.content)}
         replyCountShown={Boolean(threadPreview || topicCard)}
         menuActions={mergedMenuActions.length ? mergedMenuActions : undefined}
       />
@@ -1115,7 +1124,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                       {message.title}
                     </h3>
                   ) : null}
-                  <TopicCardBody>
+                  <TopicCardBody initiallyExpanded={props.initialTopicExpanded}>
                     <div className="flex min-w-0 flex-col gap-2">
                       {quote}
                       {hasText ? (

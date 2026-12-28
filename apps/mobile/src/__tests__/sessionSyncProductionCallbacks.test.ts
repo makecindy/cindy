@@ -212,6 +212,34 @@ describe('production session recovery callbacks', () => {
     expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toEqual([]);
   });
 
+  it('starts a fresh pending read after resolving a revision while an earlier read is in flight', async () => {
+    remoteSessionStore.clear();
+    const setup = (revision: number): PendingInteraction => ({
+      request: { kind: 'plugin_setup', requestId: 'setup-1', revision },
+    });
+    remoteSessionStore.setPendingInteractions('s1', [setup(3)]);
+    const f = fixture();
+    const started = deferred<void>();
+    const firstRead = deferred<PendingInteraction[]>();
+    f.maker.getPendingInteractions.mockImplementationOnce(() => {
+      started.resolve();
+      return firstRead.promise;
+    });
+    const detail = f.sync();
+    await started.promise;
+    remoteSessionStore.markInteractionRevisionResolved('s1', 'setup-1', 3);
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([]);
+    const recoveryRead = vi.fn(async () => [setup(4)]);
+    const recovery = remoteSessionStore.syncPendingInteractions('s1', 'd1', version =>
+      runSessionPendingInteractionsSnapshotSingleFlight(
+        { deviceId: 'd1', sessionId: 's1', connectionEpoch: 1 }, version, recoveryRead,
+      ), () => true, { finalizeStreaming: true });
+    firstRead.resolve([setup(3)]);
+    await Promise.all([detail, recovery]);
+    expect(recoveryRead).toHaveBeenCalledOnce();
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([setup(4)]);
+  });
+
   it.each([null, 'create-failed', 'enqueue-failed'] as const)(
     'loads existing host history after running creation transitions to %s', async status => {
       const f = fixture();

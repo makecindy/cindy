@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { SetupSnapshotSkill } from '@cindy/device-link';
 import type { ImportLocalParams, importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.js';
-import type { Skill } from '../skillhub/scanner.js';
+import type { ScanResult, Skill } from '../skillhub/scanner.js';
 import type { SetupWriter } from './setupExecutionCore.js';
 import type { SetupTransferApplyDeps } from './transferApply.js';
 import { requestSetupTransfer } from './transfer.js';
@@ -15,6 +15,19 @@ export type SetupPreviewSkill = Pick<SetupSnapshotSkill, 'name' | 'catalogScope'
 };
 export type TargetSkillFact = { enabled: boolean; conflict?: false } | { conflict: true };
 type RemoteReply = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
+
+export function setupSkillScanOptions() {
+  return { projects: [], requireComplete: true };
+}
+
+export function setupScannedSkills(result: Partial<ScanResult> | undefined, target: 'Host' | 'Desktop'): Skill[] {
+  if (!Array.isArray(result?.skills) || result.sources?.some(
+    source => source.scope === 'global' && source.kind === 'skill' && source.status.state === 'error',
+  )) {
+    throw Object.assign(new Error(`${target} skill scan failed`), { code: 'SKILL_SCAN_FAILED' });
+  }
+  return result.skills;
+}
 
 function isGlobalSetupSkill(skill: Skill): boolean {
   return skill.scope === 'global' && skill.kind === 'skill' && !skill.builtIn && !skill.managedByPlugin;

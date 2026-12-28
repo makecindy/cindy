@@ -1,5 +1,7 @@
 import { captureDomainAdmission } from './domain-admission.js';
 import type { SharedWiringServices } from './wiring/services.js';
+import type { WorktreesServices } from './wiring/worktrees.js';
+import { createHostPluginWorktreePorts } from '../plugins/pluginTargetWorktreeCore.js';
 import type { HostAssemblySources } from './context.js';
 import { bindRetiredTaskWriter } from './plugin-task-writer.js';
 import type { createHostPluginRuntime } from '../plugins/runtime.js';
@@ -14,10 +16,11 @@ import { buildLocalProviderRoutingContext } from '../../../desktop/src/main/make
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
 
 type PluginTaskRuntime = Partial<Pick<Awaited<ReturnType<typeof createHostPluginRuntime>>,
-  'profileDir' | 'getGhostReadOnly' | 'bindTaskExecutionPorts'>>;
+  'profileDir' | 'getGhostReadOnly' | 'bindTaskExecutionPorts' | 'taskEvents'>>;
 
 interface TaskCreationServices extends Partial<Pick<SharedWiringServices,
-  'profileDir' | 'admission' | 'agentGraph' | 'targetedConfirmations' | 'eventHub' | 'listProviders' | 'currentGateway' | 'runtime'>> {
+  'profileDir' | 'admission' | 'agentGraph' | 'targetedConfirmations' | 'eventHub' | 'listProviders' | 'currentGateway' | 'runtime'>>,
+  Partial<Pick<WorktreesServices, 'getWorktreeLifecycle'>> {
   hostAuxiliaryModels?: Partial<Pick<HostAuxiliaryModels, 'chain' | 'reportPluginTaskAuxiliaryFallback'>>;
   hostAutoTitle?: HostAssemblySources['titlePrompt'] & {
     schedulePluginTaskTitle?(sessionId: string, text: string, agentKind: unknown): void;
@@ -115,6 +118,9 @@ export function bindPluginTaskCreation(
     : undefined;
   runtime.bindTaskExecutionPorts({
     taskPermissions,
+    ...(services.getWorktreeLifecycle ? {
+      worktrees: createHostPluginWorktreePorts(services.getWorktreeLifecycle, () => taskWriteAdmission.readOwnerStamp()),
+    } : {}),
     ...(defaultRoute ? { defaultRoute } : {}),
     ...(graph && titles?.schedulePluginTaskTitle ? {
       scheduleAutoTitle(taskId: string, text: string, assertCurrent: () => void) {
@@ -154,7 +160,10 @@ export function bindPluginTaskCreation(
         }
       };
     },
-    sessionCreated: id => input.sessionCreated(id),
+    sessionCreated(id, hidden) {
+      runtime.taskEvents?.sessionCreated({ sessionId: id });
+      if (!hidden) input.sessionCreated(id);
+    },
     ...(eventHub ? {
       sessionPatched: (sessionId: string, patch: Record<string, unknown>) => eventHub.publish({
         type: 'session_changed', action: 'update', sessionId, patch,

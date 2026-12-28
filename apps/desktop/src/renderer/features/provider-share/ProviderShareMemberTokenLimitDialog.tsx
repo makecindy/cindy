@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { extractIpcError } from '@/utils/ipcError';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -17,6 +18,7 @@ import {
 } from '@/features/provider-group/providerManagement';
 
 import {
+  OWNER_TOKEN_LIMIT_UNREADABLE,
   formatMemberTokenLimitInput,
   parseMemberTokenLimitInput,
   type MemberTokenLimitUnit,
@@ -58,6 +60,7 @@ export function ProviderShareMemberTokenLimitDialog({
   const [view, setView] = useState<ProviderShareMemberTokenLimitView | null>(null);
   const [runLimits, setRunLimits] = useState<RemoteAgentLimitsView | null>(null);
   const [runDraft, setRunDraft] = useState<{ perDevice?: string; total?: string }>({});
+  const [repairOwner, setRepairOwner] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [amountText, setAmountText] = useState('');
   const [unit, setUnit] = useState<MemberTokenLimitUnit>('M');
@@ -72,6 +75,7 @@ export function ProviderShareMemberTokenLimitDialog({
     let active = true;
     const request = ++sequence.current;
     setView(null);
+    setRepairOwner(false);
     setError(null);
     if (ownerMode) {
       void providerShareManagementCommand({ action: 'get-run-limits' }, deviceId).then(
@@ -104,6 +108,14 @@ export function ProviderShareMemberTokenLimitDialog({
       },
       (reason) => {
         if (active && request === sequence.current && isDataOwnerGenerationCurrent(owner)) {
+          const ipc = extractIpcError(reason);
+          if (ownerMode && ipc?.code === 'PRECONDITION_FAILED' && ipc.message === OWNER_TOKEN_LIMIT_UNREADABLE) {
+            setRepairOwner(true);
+            setEnabled(true);
+            setAmountText('');
+            setUnit('M');
+            return;
+          }
           setError(key + (isProviderManagementOutdated(reason) ? 'needsUpdate' : 'loadFailed'));
         }
       },
@@ -113,6 +125,7 @@ export function ProviderShareMemberTokenLimitDialog({
     };
   }, [providerId, deviceId, memberId, ownerMode]);
 
+  const canEdit = view !== null || (ownerMode && repairOwner);
   const parsedTokens = enabled ? parseMemberTokenLimitInput(amountText, unit) : null;
   const usedTokens = view?.status.usedTokens ?? null;
   const wouldPauseOnSave = enabled
@@ -122,7 +135,7 @@ export function ProviderShareMemberTokenLimitDialog({
     && (runLimits.value.ownerPerDevice !== undefined || runLimits.value.ownerTotal !== undefined);
 
   const save = async () => {
-    if (!view || inFlight.current) return;
+    if (!canEdit || inFlight.current || !isDataOwnerGenerationCurrent(owner)) return;
     let tokenLimit: ProviderShareMemberTokenLimit | null = null;
     if (enabled) {
       if (parsedTokens === null) {
@@ -236,7 +249,7 @@ export function ProviderShareMemberTokenLimitDialog({
             </>
           ) : (
             <p role="status" className="text-12 text-[var(--text-secondary)]">
-              {t(key + 'loading')}
+              {t(key + (repairOwner ? 'repairOwner' : 'loading'))}
             </p>
           )}
         </div>
@@ -245,7 +258,7 @@ export function ProviderShareMemberTokenLimitDialog({
           <Checkbox
             ref={checkboxRef}
             checked={enabled}
-            disabled={!view || saving}
+            disabled={!canEdit || saving}
             onChange={(event) => {
               setEnabled(event.target.checked);
               setError(null);
@@ -273,7 +286,7 @@ export function ProviderShareMemberTokenLimitDialog({
                   className="tabular-nums"
                   placeholder={t(key + 'placeholder')}
                   value={amountText}
-                  disabled={!view || saving}
+                  disabled={!canEdit || saving}
                   onChange={(value) => {
                     setAmountText(value);
                     setError(null);
@@ -285,7 +298,7 @@ export function ProviderShareMemberTokenLimitDialog({
                 size="compact"
                 width="xs"
                 value={unit}
-                disabled={!view || saving}
+                disabled={!canEdit || saving}
                 options={unitOptions}
                 onValueChange={(next) => {
                   setUnit(next as MemberTokenLimitUnit);
@@ -331,7 +344,7 @@ export function ProviderShareMemberTokenLimitDialog({
           <Button
             type="submit"
             variant="primary"
-            disabled={!view || saving}
+            disabled={!canEdit || saving}
           >
             {t('settings.providers.custom.save')}
           </Button>

@@ -63,7 +63,7 @@ export function bindDesktopImRuntime(): void {
     resolveLenientSessionRoute: (...args) => resolveLenientSessionRoute(...args),
     resolveNewTaskDefaultModelRoute: (...args) => resolveNewTaskDefaultModelRoute(...args),
     listPluginEngineViews: () => listPluginEngineViews(),
-    listPluginEngineViewsForAdmission: providerId => listPluginEngineViewsForAdmission(providerId),
+    listPluginEngineViewsForAdmission: (providerId, model) => listPluginEngineViewsForAdmission(providerId, model),
     readRemoteProviderViews: deviceId => readDeviceProviderViews(remoteBackgroundInvoke, deviceId),
     readRemoteProviderRoute: route => readImRemoteProviderRoute(route),
     async readRemotePluginEngines(deviceId, showRemoteError) {

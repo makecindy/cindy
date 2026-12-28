@@ -55,6 +55,7 @@ import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskE
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostPluginCapabilityConsent } from './pluginCapabilityConsentCore.js';
 import type { HostPluginHostRequests } from './pluginHostRequestCore.js';
+import type { HostPluginImProjectRequest } from './pluginImProjectsCore.js';
 import { HOST_PLUGIN_INVOCATION_UNSUPPORTED_MESSAGE, hostPluginInvocationRefusal } from './pluginInvocationGateCore.js';
 
 export const HOST_PLUGIN_TASK_OPERATIONS = [
@@ -67,7 +68,6 @@ export const HOST_PLUGIN_TASK_OPERATIONS = [
   'setHidden',
 ] as const;
 
-const IM_PROJECT_TASK_KINDS: ReadonlySet<string> = new Set(['imProjects', 'imProjectConfig', 'confirmImPermission', 'followImProject']);
 const IM_LANE_TASK_KINDS: ReadonlySet<string> = new Set([
   'listBindings', 'setPairingCandidates', 'reportStatus', 'ensureLane', 'listLanes', 'archiveLane', 'resetLane', 'setLaneModel',
 ]);
@@ -163,6 +163,9 @@ export interface HostPluginPipeTasksPorts {
   open?(pluginId: string, taskId: string, assertAuthorized: () => void): Promise<unknown>;
   canArchive?(): boolean;
   archive?(pluginId: string, taskId: string, assertWritable: () => void): Promise<PluginTaskView>;
+  canImProjects?(): boolean;
+  imProject?(pluginId: string, request: HostPluginImProjectRequest, check: () => void): Promise<unknown>;
+  canRestoreImProject?(): boolean;
   canPage?(): boolean;
   page?(
     pluginId: string,
@@ -215,6 +218,7 @@ const TARGET_ERROR_CODES = new Set([
   'DELIVERY_REJECTED',
   'STALE_REVISION',
   'ROUTE_UNAVAILABLE',
+  'WORKTREE_UNAVAILABLE',
 ]);
 
 function targetFailure(error: unknown) {
@@ -634,17 +638,17 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if (!await consented(id, ctx, ['tasks'])) {
       return structuredFailure('PERMISSION_DENIED', 'Plugin task capability is unavailable');
     }
-    const revision = taskRevisionOf(id);
-    if (!revision) {
-      return structuredFailure('PERMISSION_DENIED', 'Plugin task capability is unavailable');
-    }
     const needsTargets = payload.kind === 'imProjects'
       || payload.kind === 'followImProject'
       || payload.kind === 'imProjectConfig'
       || payload.kind === 'confirmImPermission'
       || (payload.kind === 'create' && payload.imProject !== undefined);
-    if (needsTargets && !hasPluginTargetApproval(ports.getGhost(id))) {
+    if (needsTargets && !await consented(id, ctx, ['targets'])) {
       return structuredFailure('PERMISSION_DENIED', 'Shared IM projects require agent.targets approval');
+    }
+    const revision = taskRevisionOf(id);
+    if (!revision) {
+      return structuredFailure('PERMISSION_DENIED', 'Plugin task capability is unavailable');
     }
     const declaresHidden = () => ghostDeclaresHiddenTasks(ports.getGhost(id)?.manifest);
     if (((payload.kind === 'create' && payload.hidden === true) || payload.kind === 'setHidden') && !declaresHidden()) {
@@ -672,6 +676,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       const canDispatch = Boolean(ports.tasks.dispatch && ports.tasks.canDispatch?.() && ctx.canWrite());
       const canCreate = Boolean(ports.tasks.create && ports.tasks.canCreate?.() && ctx.canWrite());
       const writable = (port: unknown, ready?: () => boolean) => Boolean(port && ready?.() && ctx.canWrite());
+      const imProjects = canCreate && canDispatch && writable(ports.tasks.imProject, ports.tasks.canImProjects);
       return {
         ok: true,
         data: {
@@ -686,6 +691,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
             ...(ports.tasks.open && ports.tasks.canOpen?.() ? ['open' as const] : []),
             ...(writable(ports.tasks.archive, ports.tasks.canArchive) ? ['archive' as const] : []),
             ...(writable(ports.tasks.page, ports.tasks.canPage) ? ['createPage' as const, 'updatePage' as const] : []),
+            ...(imProjects ? ['imProjects' as const, 'imProjectConfig' as const, 'confirmImPermission' as const, 'followImProject' as const] : []),
           ],
           targets: ['own-plugin-local-session'],
           maxPageSize: 100,
@@ -695,7 +701,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           sourceCallContext: false,
           invocationContext: ports.invocationsCarried?.() === true,
           messageContext: false,
-          messageRelay: false,
+          messageRelay: canDispatch,
           autoTitle: canCreate && canDispatch && Boolean(ports.tasks.canAutoTitle?.()),
           createPermissionMode: canCreate,
           teamWorkerPermissions: false,
@@ -704,9 +710,9 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           runPreview: false,
           runProgress: true,
           followUps: false,
-          imProjects: false,
-          imProjectOverrides: false,
-          imProjectRestore: false,
+          imProjects,
+          imProjectOverrides: imProjects,
+          imProjectRestore: imProjects && ports.tasks.canRestoreImProject?.() === true,
           companionImLanes: false,
           companionImGroupPluginTools: false,
           hiddenTasks: declaresHidden(),
@@ -715,7 +721,6 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     }
     try {
       assertAuthorized();
-      if (IM_PROJECT_TASK_KINDS.has(payload.kind)) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Shared IM projects are unavailable on this Host');
       if (IM_LANE_TASK_KINDS.has(payload.kind)) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'IM task lanes are unavailable on this Host');
       let data: unknown;
       switch (payload.kind) {
@@ -775,6 +780,20 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           if (!ports.tasks.archive) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
           data = await ports.tasks.archive(id, payload.taskId, assertWritable);
           break;
+        case 'imProjects':
+        case 'imProjectConfig':
+        case 'confirmImPermission':
+        case 'followImProject': {
+          const request: HostPluginImProjectRequest = payload.kind === 'imProjectConfig' || payload.kind === 'confirmImPermission'
+            || payload.kind === 'followImProject' ? payload : { kind: 'imProjects' };
+          const readOnly = request.kind === 'imProjects' || request.kind === 'imProjectConfig';
+          if (!ports.tasks.imProject || !ports.tasks.canImProjects?.()) {
+            throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Shared IM projects are unavailable on this Host');
+          }
+          if (!readOnly) assertWritable();
+          data = await ports.tasks.imProject(id, request, readOnly ? assertAuthorized : assertWritable);
+          break;
+        }
         case 'createPage':
         case 'updatePage':
           assertWritable();

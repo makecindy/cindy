@@ -58,15 +58,26 @@ beforeEach(() => {
   vi.clearAllMocks();
   setDataOwnerGeneration('owner');
   h.list.mockResolvedValue({
-    devices: ['A', 'B', 'offline', 'local'].map((deviceId) => ({
-      deviceId,
-      name: deviceId,
-      online: deviceId !== 'offline',
-      isSelf: deviceId === 'local',
-      controlEnabled: true,
-      remoteControlEnabled: true,
-      platform: 'darwin',
-    })),
+    devices: [
+      ...['A', 'B', 'offline', 'local'].map((deviceId) => ({
+        deviceId,
+        name: deviceId,
+        online: deviceId !== 'offline',
+        isSelf: deviceId === 'local',
+        controlEnabled: true,
+        remoteControlEnabled: true,
+        platform: 'darwin',
+      })),
+      {
+        deviceId: 'harmony-phone',
+        name: 'harmony-phone',
+        online: true,
+        isSelf: false,
+        controlEnabled: true,
+        remoteControlEnabled: false,
+        platform: 'harmonyos',
+      },
+    ],
   });
   h.request.mockImplementation(async (device, command) => ({
     supported: true,
@@ -255,6 +266,7 @@ it('lists the other computers under Move and opens the move dialog for the one p
   await mount(session, h.elsewhere);
   await screen.findByRole('menuitem', { name: /to:B/ });
   expect(screen.queryByRole('menuitem', { name: /to:A/ })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: /to:harmony-phone/ })).toBeNull();
   expect(screen.getByText('taskMove.otherComputers')).toBeTruthy();
   expect(screen.getByRole('menuitem', { name: /to:local/ }).textContent).toContain(
     'settings.devices.thisDevice',

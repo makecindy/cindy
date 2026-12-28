@@ -615,7 +615,7 @@
     "useWorktree": "Utilizar worktree",
     "isolateOnDemand": "A pedido",
     "isolateNow": "De imediato",
-    "onDemandHint": "Comece já a conversar. Será criado um espaço separado quando a tarefa precisar do projeto.",
+    "onDemandHint": "Comece em modo só de leitura. Edições, compilações, testes, algumas consultas e ações no ambiente de trabalho podem exigir um espaço de trabalho.",
     "immediateHint": "Prepare um espaço separado antes de iniciar a tarefa.",
     "slowProjectHint": "Este projeto demora a ficar pronto. Recomendamos a criação a pedido.",
     "worktreeShortLabel": "worktree",
@@ -860,6 +860,7 @@
     "modelAccessDeniedWithProvider": "A tua conta {{provider}} não tem acesso a este modelo. Muda de modelo ou confirma as permissões de acesso.",
     "claudeSessionLoginMismatch": "O Claude Code não pode retomar esta tarefa com os dados de acesso atuais. Use a conta ou a chave de API original ou inicie uma nova tarefa.",
     "requestBudgetExceeded": "Este pedido excede o orçamento disponível. Encurte o pedido ou escolha um modelo com um orçamento maior e tente novamente.",
+    "providerRateLimited": "O fornecedor está a limitar a frequência dos pedidos. Aguarde um momento e tente novamente.",
     "providerQuotaExhausted": "Quota ou saldo insuficiente na conta do fornecedor de modelos. Verifica a conta do fornecedor.",
     "providerQuotaExhaustedWithProvider": "A tua conta {{provider}} não tem quota ou saldo suficiente. Verifica o estado da conta.",
     "usageLimitReachedWithProvider": "A tua conta {{provider}} atingiu o limite de utilização"

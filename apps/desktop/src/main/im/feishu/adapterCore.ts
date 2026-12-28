@@ -1,4 +1,4 @@
-import { feishuLaneFromRoute } from '../shared/imBotBindingRoute';
+import { feishuLaneFromRoute, isFeishuPrivateTopic } from '../shared/imBotBindingRoute';
 import { imQuestionRespondent } from '../shared/questionPresentation.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { captureImContext } from '../../../shared/imMessageSource';
@@ -131,7 +131,7 @@ export function buildFeishuAdapterCore(
     ui,
     sessions: {
       source: 'feishu',
-      sessionIdFor: (botAppId, userId, scopeKey) => `feishu_${botAppId}_${sessionSafeUserId(scopeKey?.startsWith('feishu-topic:') ? userId + '/' + scopeKey : userId)}`,
+      sessionIdFor: (botAppId, userId, scopeKey) => `feishu_${botAppId}_${sessionSafeUserId(isFeishuPrivateTopic(scopeKey) ? userId + '/' + scopeKey : userId)}`,
       defaultTitle: (userId) => {
         const lane = decodeFeishuLaneUserId(userId);
         if (!lane) return `[${channelLabel()}·DM] ${userId.slice(-6)}`;
@@ -143,8 +143,8 @@ export function buildFeishuAdapterCore(
       ensureWorkingDir,
       extraInsertColumns: (botAppId, userId, scopeKey) => ({
         feishuBotAppId: botAppId,
-        feishuOpenId: scopeKey?.startsWith('feishu-topic:') ? scopeKey : userId,
-        ...(scopeKey?.startsWith('feishu-topic:') ? { imUserId: userId } : {}),
+        feishuOpenId: isFeishuPrivateTopic(scopeKey) ? scopeKey : userId,
+        ...(isFeishuPrivateTopic(scopeKey) ? { imUserId: userId } : {}),
       }),
       permissionModeFor: (userId, projectPermissionMode) => {
         const lane = decodeFeishuLaneUserId(userId);
@@ -202,8 +202,8 @@ export function buildFeishuAdapterCore(
     queuedEmoji: 'OneSecond',
     buildVendorOptions: (userId) => ({ feishuChatId: userId, source: 'feishu' }),
     companionLane: (userId, scopeKey) => {
-      if (userId === feishuIm.getOwnerOpenId() && /^feishu-topic:om_[A-Za-z0-9_-]+:omt_[A-Za-z0-9_-]+:oc_[A-Za-z0-9_-]+$/.test(scopeKey ?? '')) {
-        return { kind: 'direct-topic', userId, scopeKey: scopeKey! };
+      if (userId === feishuIm.getOwnerOpenId() && isFeishuPrivateTopic(scopeKey)) {
+        return { kind: 'direct-topic', userId, scopeKey };
       }
       const lane = decodeFeishuLaneUserId(userId);
       if (lane) return { kind: 'group', chatId: lane.chatId, threadId: lane.threadId };
@@ -263,7 +263,7 @@ export function buildFeishuAdapterCore(
         im: feishuIm,
         respondent: lane ? event.speaker?.id : imQuestionRespondent(event),
         botId: event.contextId,
-        laneUserId: event.scopeKey?.startsWith('feishu-topic:') ? event.scopeKey : event.senderId,
+        laneUserId: isFeishuPrivateTopic(event.scopeKey) ? event.scopeKey : event.senderId,
         chatId,
         threadId: lane ? lane.threadId : event.replyThread?.threadId ?? '',
         chatKind: lane ? 'group' : 'direct',
