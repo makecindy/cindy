@@ -42,6 +42,9 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 
 const log = createLogger('maker-ipc:provider');
 
+const HEADER_READ_WARN_INTERVAL_MS = 30_000;
+const MAX_HEADER_READ_WARN_BUCKETS = 64;
+
 const HEADER_READ_ERRNO_CODES = new Set([
   'EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'EISDIR', 'EEXIST', 'EBUSY', 'EIO', 'EMFILE', 'ENFILE', 'ENOSPC', 'EDQUOT', 'EROFS',
   'CREDENTIAL_STORE_UNAVAILABLE',
@@ -602,6 +605,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     }
     return Object.fromEntries(byLower.values());
   };
+  const headerReadWarnBuckets = new Map<string, { lastAt: number; suppressed: number }>();
   const readExistingHeadersForMutation = (
     providerId: string,
     agent: AgentKind,
@@ -610,12 +614,32 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     try {
       return deps.readCustomProviderHeadersForMutation(providerId, agent);
     } catch (error) {
-      log.warn('read existing custom provider headers failed', {
-        operation: 'provider-headers-mutation',
-        stage,
-        agent,
-        code: providerHeaderReadDiagnosticCode(error),
-      });
+      const code = providerHeaderReadDiagnosticCode(error);
+      const bucket = `${stage}:${agent}:${code}`;
+      const now = Date.now();
+      const state = headerReadWarnBuckets.get(bucket);
+      if (state && now >= state.lastAt && now - state.lastAt < HEADER_READ_WARN_INTERVAL_MS) {
+        state.suppressed += 1;
+      } else {
+        for (const [key, entry] of headerReadWarnBuckets) {
+          if (now < entry.lastAt || now - entry.lastAt >= HEADER_READ_WARN_INTERVAL_MS) {
+            headerReadWarnBuckets.delete(key);
+          }
+        }
+        headerReadWarnBuckets.delete(bucket);
+        headerReadWarnBuckets.set(bucket, { lastAt: now, suppressed: 0 });
+        if (headerReadWarnBuckets.size > MAX_HEADER_READ_WARN_BUCKETS) {
+          const oldest = headerReadWarnBuckets.keys().next().value;
+          if (oldest !== undefined) headerReadWarnBuckets.delete(oldest);
+        }
+        log.warn('read existing custom provider headers failed', {
+          operation: 'provider-headers-mutation',
+          stage,
+          agent,
+          code,
+          ...(state?.suppressed ? { suppressed: state.suppressed } : {}),
+        });
+      }
       throwIpcError('INTERNAL', `failed to read existing ${agent} provider headers`);
     }
   };

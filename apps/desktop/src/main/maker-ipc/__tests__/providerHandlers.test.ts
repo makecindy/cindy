@@ -3448,6 +3448,148 @@ describe('provider:custom:* CRUD handlers', () => {
     expect(storedHeaders).toEqual({ 'X-Gateway-Auth': 'stored-secret-token' });
   });
 
+  it('throttles repeated header-read failure warnings per stage/agent/code window and resumes after expiry', async () => {
+    mountDb();
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const harness = new IpcHarness();
+      const storedHeaders = new Map<AgentKind, Record<string, string>>([
+        ['pi', { 'X-Gateway-Auth': 'stored-pi-secret' }],
+        ['codex', { 'X-Gateway-Auth': 'stored-codex-secret' }],
+      ]);
+      let readFailure: ((agent: AgentKind) => unknown) | null = null;
+      registerProviderHandlers(harness, makeDeps({
+        readCustomProviderHeadersForMutation: vi.fn((_providerId, agent: AgentKind) => {
+          if (readFailure) throw readFailure(agent);
+          return storedHeaders.has(agent) ? { ...storedHeaders.get(agent)! } : null;
+        }),
+        storeCustomProviderHeaders: vi.fn((_providerId, agent: AgentKind, value: Record<string, string>) => {
+          storedHeaders.set(agent, { ...value });
+          return true;
+        }),
+        removeCustomProviderHeaders: vi.fn((_providerId, agent: AgentKind) => {
+          storedHeaders.delete(agent);
+          return { success: true };
+        }),
+      }));
+      const config: CustomProviderConfig = {
+        id: 'header-read-throttle',
+        name: 'Header Read Throttle',
+        auth: { method: 'apiKey' },
+        runtimes: {
+          pi: {
+            baseUrl: 'https://pi.example/v1',
+            wireProtocol: 'openai-chat',
+            models: [{ id: 'm', name: 'M' }],
+            headers: { 'X-Gateway-Auth': 'stored-pi-secret' },
+          },
+          codex: {
+            baseUrl: 'https://codex.example/v1',
+            wireProtocol: 'openai-responses',
+            models: [{ id: 'c', name: 'C' }],
+            headers: { 'X-Gateway-Auth': 'stored-codex-secret' },
+          },
+        },
+      };
+      await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config)).resolves.toEqual({ ok: true });
+
+      const mergeUpdate = (agent: 'pi' | 'codex') =>
+        harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+          ...config,
+          runtimes: {
+            ...config.runtimes,
+            [agent]: { ...config.runtimes[agent]!, headers: { 'X-Trace': 'retry-trace' } },
+          },
+        }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: [agent] });
+
+      modelRefreshDiagnostics.mockClear();
+      readFailure = () => new Error('provider credential encryption is unavailable');
+
+      await expect(mergeUpdate('pi')).rejects.toThrow(/failed to read existing pi provider headers/);
+      now += 1_000;
+      await expect(mergeUpdate('pi')).rejects.toThrow(/failed to read existing pi provider headers/);
+      now += 1_000;
+      await expect(mergeUpdate('pi')).rejects.toThrow(/failed to read existing pi provider headers/);
+      expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+        'maker-ipc:provider',
+        'read existing custom provider headers failed',
+        {
+          operation: 'provider-headers-mutation',
+          stage: 'merge-existing-headers',
+          agent: 'pi',
+          code: 'CREDENTIAL_ENCRYPTION_UNAVAILABLE',
+        },
+      ]]);
+
+      await expect(mergeUpdate('codex')).rejects.toThrow(/failed to read existing codex provider headers/);
+      readFailure = () => new Error('existing provider header credentials are unreadable');
+      await expect(mergeUpdate('pi')).rejects.toThrow(/failed to read existing pi provider headers/);
+      await expect(
+        harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+          ...config,
+          runtimes: {
+            codex: { ...config.runtimes.codex!, headers: undefined },
+            pi: { ...config.runtimes.pi!, headers: { 'X-Replace': 'replace-val' } },
+          },
+        }),
+      ).rejects.toThrow(/failed to read existing pi provider headers/);
+      expect(modelRefreshDiagnostics.mock.calls).toHaveLength(4);
+      expect(modelRefreshDiagnostics.mock.calls.slice(1)).toEqual([
+        [
+          'maker-ipc:provider',
+          'read existing custom provider headers failed',
+          {
+            operation: 'provider-headers-mutation',
+            stage: 'merge-existing-headers',
+            agent: 'codex',
+            code: 'CREDENTIAL_ENCRYPTION_UNAVAILABLE',
+          },
+        ],
+        [
+          'maker-ipc:provider',
+          'read existing custom provider headers failed',
+          {
+            operation: 'provider-headers-mutation',
+            stage: 'merge-existing-headers',
+            agent: 'pi',
+            code: 'CREDENTIAL_FILE_UNREADABLE',
+          },
+        ],
+        [
+          'maker-ipc:provider',
+          'read existing custom provider headers failed',
+          {
+            operation: 'provider-headers-mutation',
+            stage: 'diff-existing-headers',
+            agent: 'pi',
+            code: 'CREDENTIAL_FILE_UNREADABLE',
+          },
+        ],
+      ]);
+
+      modelRefreshDiagnostics.mockClear();
+      readFailure = () => new Error('provider credential encryption is unavailable');
+      now += 28_000;
+      await expect(mergeUpdate('pi')).rejects.toThrow(/failed to read existing pi provider headers/);
+      expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+        'maker-ipc:provider',
+        'read existing custom provider headers failed',
+        {
+          operation: 'provider-headers-mutation',
+          stage: 'merge-existing-headers',
+          agent: 'pi',
+          code: 'CREDENTIAL_ENCRYPTION_UNAVAILABLE',
+          suppressed: 2,
+        },
+      ]]);
+      expect(storedHeaders.get('pi')).toEqual({ 'X-Gateway-Auth': 'stored-pi-secret' });
+      expect(storedHeaders.get('codex')).toEqual({ 'X-Gateway-Auth': 'stored-codex-secret' });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it('accepts a model discovery receipt fetched with merged headers when saving with mergeExistingHeaderAgents', async () => {
     mountDb();
     const config: CustomProviderConfig = {
