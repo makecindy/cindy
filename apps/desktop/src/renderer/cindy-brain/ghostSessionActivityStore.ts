@@ -1,9 +1,13 @@
 import { useSyncExternalStore } from 'react';
-import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 
 const busySessions = new Set<string>();
 const listeners = new Set<() => void>();
 let subscribed = false;
+let activeOwnerId: string | null = null;
 let unsubscribePush: (() => void) | undefined;
 let unsubscribeOwner: (() => void) | undefined;
 
@@ -11,9 +15,20 @@ function notify(): void {
   for (const cb of [...listeners]) cb();
 }
 
+function clearBusySessions(): void {
+  if (busySessions.size === 0) return;
+  busySessions.clear();
+  notify();
+}
+
+export function clearGhostSessionActivity(): void {
+  clearBusySessions();
+}
+
 function ensureSubscribed(): void {
   if (subscribed) return;
   subscribed = true;
+  activeOwnerId = getDataOwnerGeneration().dataOwnerId;
   const api = (window as unknown as {
     electronAPI?: {
       ghosts?: {
@@ -30,9 +45,10 @@ function ensureSubscribed(): void {
     notify();
   });
   unsubscribeOwner = subscribeDataOwnerGeneration(() => {
-    if (busySessions.size === 0) return;
-    busySessions.clear();
-    notify();
+    const nextOwnerId = getDataOwnerGeneration().dataOwnerId;
+    if (nextOwnerId === null || nextOwnerId === activeOwnerId) return;
+    activeOwnerId = nextOwnerId;
+    clearBusySessions();
   });
 }
 
@@ -60,6 +76,7 @@ export function __resetGhostSessionActivityForTest(): void {
   busySessions.clear();
   listeners.clear();
   subscribed = false;
+  activeOwnerId = null;
   unsubscribePush?.();
   unsubscribePush = undefined;
   unsubscribeOwner?.();
