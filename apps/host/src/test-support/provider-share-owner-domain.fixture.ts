@@ -330,20 +330,7 @@ export function createOwnerDomainFakeMaker(opts?: { inputPerTurn?: number; outpu
   };
 }
 
-export async function runCleanupSteps(
-  steps: ReadonlyArray<() => unknown | Promise<unknown>>,
-): Promise<void> {
-  const errors: unknown[] = [];
-  for (const step of steps) {
-    try {
-      await step();
-    } catch (error) {
-      errors.push(error);
-    }
-  }
-  if (errors.length === 1) throw errors[0];
-  if (errors.length > 1) throw new AggregateError(errors, `Test cleanup failed with ${errors.length} errors`);
-}
+export { runCleanupSteps } from './provider-share-owner-delegation.fixture.js';
 
 export async function createOwnerDomainRelay(t: TestContext) {
   const sockets = new Map<string, WebSocket>();
