@@ -37,6 +37,7 @@ export interface WorkdirPluginEngineChoice {
   providerId: string;
   modelId: string;
   effort?: PluginEngineEffort;
+  fastMode?: boolean | 'ultrafast';
 }
 
 export type WorkdirModelChoice =
@@ -172,7 +173,7 @@ function sanitizeBuiltinFields(raw: unknown): WorkdirBuiltinChoiceFields | null 
 
 function sanitizePluginEngineFields(raw: unknown): WorkdirPluginEngineChoice | null {
   if (!raw || typeof raw !== 'object') return null;
-  const pe = raw as { providerId?: unknown; modelId?: unknown; effort?: unknown };
+  const pe = raw as { providerId?: unknown; modelId?: unknown; effort?: unknown; fastMode?: unknown };
   if (
     typeof pe.providerId !== 'string' ||
     pe.providerId.length > 512 ||
@@ -187,6 +188,7 @@ function sanitizePluginEngineFields(raw: unknown): WorkdirPluginEngineChoice | n
     providerId: pe.providerId,
     modelId: pe.modelId,
     ...(isPluginEngineEffort(pe.effort) ? { effort: pe.effort } : {}),
+    ...(pe.fastMode === true || pe.fastMode === 'ultrafast' ? { fastMode: pe.fastMode } : {}),
   };
 }
 
@@ -543,7 +545,7 @@ export function isWorkdirModelChoiceSelectable(
 }
 
 export function formatWorkdirModelCueSignature(input: {
-  pluginEngine?: { providerId: string; deviceId?: string | null; modelId: string; effort?: string | null } | null;
+  pluginEngine?: { providerId: string; deviceId?: string | null; modelId: string; effort?: string | null; fastMode?: boolean | 'ultrafast' } | null;
   pluginModel?: { pluginId: string; id: string } | null;
   modelGroup?: { id: string; deviceId?: string | null } | null;
   vendor: MakerVendor;
@@ -556,7 +558,7 @@ export function formatWorkdirModelCueSignature(input: {
     return `plugin-model:${input.pluginModel.pluginId}:${input.pluginModel.id}`;
   }
   if (input.pluginEngine) {
-    const engineSig = `plugin-engine:${input.pluginEngine.providerId}:${input.pluginEngine.deviceId ?? ''}:${input.pluginEngine.modelId}:${input.pluginEngine.effort ?? ''}`;
+    const engineSig = `plugin-engine:${input.pluginEngine.providerId}:${input.pluginEngine.deviceId ?? ''}:${input.pluginEngine.modelId}:${input.pluginEngine.effort ?? ''}${input.pluginEngine.fastMode ? `:${input.pluginEngine.fastMode}` : ''}`;
     return input.modelGroup
       ? `model-group:${input.modelGroup.deviceId ?? ''}:${input.modelGroup.id}|${engineSig}`
       : engineSig;

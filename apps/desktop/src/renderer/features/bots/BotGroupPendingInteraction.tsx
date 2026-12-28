@@ -65,6 +65,8 @@ export function BotGroupPendingInteraction({
       <PermissionPrompt
         permission={permission}
         companion={bot}
+        keyboardShortcutsEnabled={false}
+        showShortcutHints={false}
         onRespond={(result) => makerChatStore.respondToPermission(sessionId, result, { requestId: permission.requestId })}
       />
     );
@@ -72,6 +74,8 @@ export function BotGroupPendingInteraction({
   if (light.pendingAskUser) {
     return (
       <AskUserQuestionPrompt
+        keyboardShortcutsEnabled={false}
+        showShortcutHints={false}
         sessionId={sessionId}
         workingDir={currentQuestionFiles?.workingDir ?? ''}
         remoteHostId={currentQuestionFiles?.remoteHostId}

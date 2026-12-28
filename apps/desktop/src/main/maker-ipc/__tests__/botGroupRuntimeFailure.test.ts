@@ -1,7 +1,25 @@
 import { describe, expect, it, vi } from 'vitest';
-import { botGroupRuntimeFailureCode, readBotGroupRuntimeFailureDetail, settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
+import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic, readBotGroupRuntimeFailureDetail, settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
 
 describe('group runtime failure diagnostics', () => {
+  it('only falls back to known ACP runtime limits without exposing provider output', () => {
+    const data = { type: 'acp/prompt_end', stopReason: 'max_tokens', result: 'partial output' };
+    const diagnostic = buildBotGroupLocalFailureDiagnostic(data, 'runtime');
+    expect(diagnostic.summary).toBe('max_tokens');
+    expect(diagnostic.errorCode).toBeUndefined();
+    expect(buildBotGroupLocalFailureDiagnostic({ ...data, message: 'explicit failure' }, 'runtime').summary).toBe('explicit failure');
+    expect(buildBotGroupLocalFailureDiagnostic({ ...data, code: 'existing_code' }, 'runtime').summary).toBe('existing_code');
+    expect(buildBotGroupLocalFailureDiagnostic(data, 'dispatch').summary).toBe('Unknown runtime failure');
+    for (const input of [
+      { ...data, type: 'other' },
+      { ...data, stopReason: 'max_tokens private details' },
+      { ...data, stopReason: 'end_turn' },
+      { ...data, stopReason: { message: 'private details' } },
+    ]) {
+      expect(buildBotGroupLocalFailureDiagnostic(input, 'runtime').summary).toBe('Unknown runtime failure');
+    }
+  });
+
   it.each([
     ['NO_MODEL', 'MODEL_UNAVAILABLE'],
     ['[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] private preparation details', 'REMOTE_DEVICE_LIMIT'],
@@ -137,6 +155,27 @@ describe('group runtime failure diagnostics', () => {
     );
     await settleUndispatchedBotGroupTurn(service, 'lane', 'other-input', 'failed', 'LAZY_CREATE_FAILED: rehydrate failed');
     expect(service.settleLaneTurn).toHaveBeenLastCalledWith(expect.objectContaining({ workdirUnavailable: false }));
+  });
+
+  it.each([
+    'LAZY_CREATE_FAILED: Read-only project access is not supported by plugin engines',
+    'LAZY_CREATE_FAILED: Read-only project access requires a supported local engine',
+    'LAZY_CREATE_FAILED: Read-only project access requires a local Codex runtime',
+    '[UNSUPPORTED_CAPABILITY] READ_ONLY_ENGINE_UNSUPPORTED: Read-only project access requires a supported local engine',
+  ])('flags readOnlyEngineUnsupported for undispatched failure: %s', async (error) => {
+    const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
+    await settleUndispatchedBotGroupTurn(service, 'lane', 'ro-input', 'failed', error);
+    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ readOnlyEngineUnsupported: true }),
+    );
+  });
+
+  it('keeps readOnlyEngineUnsupported false for ordinary undispatched failures', async () => {
+    const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
+    await settleUndispatchedBotGroupTurn(service, 'lane', 'other-input', 'failed', 'LAZY_CREATE_FAILED: network error');
+    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ readOnlyEngineUnsupported: false }),
+    );
   });
 
   it('marks an ACP tool-free refusal as a chat-only engine capability notice', async () => {
