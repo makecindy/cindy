@@ -14,7 +14,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class VoiceCallRouteTest {
-  private fun device(typeId: Int) = mockk<AudioDeviceInfo> { every { type } returns typeId }
+  private fun device(typeId: Int) = mockk<AudioDeviceInfo> {
+    every { type } returns typeId
+    every { id } returns typeId
+  }
 
   private val speaker = device(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
   private val earpiece = device(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
@@ -34,6 +37,10 @@ class VoiceCallRouteTest {
     every { removeOnCommunicationDeviceChangedListener(any()) } just runs
     every { availableCommunicationDevices } answers { available }
     every { communicationDevice } answers { selected }
+    every { setCommunicationDevice(headset) } answers {
+      actions.add("headset")
+      true
+    }
     every { setCommunicationDevice(speaker) } answers {
       actions.add("speaker")
       true
@@ -54,7 +61,7 @@ class VoiceCallRouteTest {
   }
 
   @Test
-  fun releasesOnlyTheAcceptedFallbackWhenCallAudioBecomesAvailable() {
+  fun switchesFromTemporarySpeakerToLateHeadsetOnce() {
     route.start()
     select(speaker)
     val media = device(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
@@ -64,13 +71,14 @@ class VoiceCallRouteTest {
     available = internal + headset
     devices.captured.onAudioDevicesAdded(arrayOf(headset))
     drain()
-    assertEquals(listOf("speaker", "clear"), actions)
+    assertEquals(listOf("speaker", "clear", "headset"), actions)
     select(headset)
     select(speaker)
     devices.captured.onAudioDevicesAdded(arrayOf(headset))
     drain()
+    assertEquals(listOf("speaker", "clear", "headset"), actions)
     route.stop()
-    assertEquals(listOf("speaker", "clear"), actions)
+    assertEquals(listOf("speaker", "clear", "headset", "clear"), actions)
   }
 
   @Test
@@ -134,6 +142,60 @@ class VoiceCallRouteTest {
     first.onAudioDevicesRemoved(arrayOf(headset))
     drain()
     next.stop()
+    assertEquals(listOf("headset", "clear", "headset", "clear"), actions)
+  }
+
+  @Test
+  fun selectsTheOnlyPreconnectedHeadsetWithoutUndoingALaterSpeakerSwitch() {
+    available = internal + headset
+    selected = speaker
+    route.start()
+    select(headset)
+    select(speaker)
+    devices.captured.onAudioDevicesAdded(arrayOf(headset))
+    drain()
+    assertEquals(listOf("headset"), actions)
+    route.stop()
+    assertEquals(listOf("headset", "clear"), actions)
+  }
+
+  @Test
+  fun selectsBleAgainAfterDisconnectAndReconnect() {
+    val ble = device(AudioDeviceInfo.TYPE_BLE_HEADSET)
+    every { manager.setCommunicationDevice(ble) } answers {
+      actions.add("ble")
+      true
+    }
+    available = internal + ble
+    route.start()
+    select(ble)
+    available = internal
+    select(earpiece)
+    available = internal + ble
+    select(speaker)
+    route.stop()
+    assertEquals(listOf("ble", "clear", "speaker", "clear", "ble", "clear"), actions)
+  }
+
+  @Test
+  fun doesNotGuessBetweenExternalDevices() {
+    available = internal + headset + device(AudioDeviceInfo.TYPE_WIRED_HEADSET)
+    selected = speaker
+    route.start()
+    route.stop()
+    verify(exactly = 0) { manager.setCommunicationDevice(any()) }
+    assertEquals(emptyList<String>(), actions)
+  }
+
+  @Test
+  fun doesNotRepeatOrClearARejectedBluetoothRequest() {
+    available = internal + headset
+    every { manager.setCommunicationDevice(headset) } returns false
+    route.start()
+    select(speaker)
+    select(earpiece)
+    route.stop()
+    verify(exactly = 1) { manager.setCommunicationDevice(headset) }
     assertEquals(emptyList<String>(), actions)
   }
 
@@ -150,7 +212,7 @@ class VoiceCallRouteTest {
     val next = VoiceCallRoute(manager) { pending.add(it) }
     next.start()
     next.stop()
-    verify(exactly = 1) { manager.setCommunicationDevice(any()) }
-    assertEquals(emptyList<String>(), actions)
+    verify(exactly = 1) { manager.setCommunicationDevice(speaker) }
+    assertEquals(listOf("headset", "clear"), actions)
   }
 }
