@@ -83,4 +83,28 @@ describe('completed unread handoff wiring', () => {
     expect(runner.indexOf('getAgentIslandService()?.noteAcceptedUserInput(rowId)')).toBeGreaterThan(owner);
     expect(runner.match(/noteAcceptedUserInput\(/g)).toHaveLength(1);
   });
+
+  it('claims a restored card answer before tracking the input on both send paths, and releases it when the send is not accepted', () => {
+    const source = readFileSync(new URL('../../maker-ipc/register.ts', import.meta.url), 'utf8');
+    const claim = '        if (userInput) claimRestoredQuestionFollowUp(sid, parsed.clientId);\n        if (userInput) noteStartupUserInput(sid, parsed.text, parsed.clientId);';
+    expect(source.split(claim)).toHaveLength(3);
+    for (const handler of ['MAKER_INVOKE.INPUT_ENQUEUE,', 'MAKER_INVOKE.INPUT_STEER,']) {
+      const body = source.slice(source.indexOf(handler), source.indexOf('\n  );\n', source.indexOf(handler)));
+      expect(body, handler).toContain('releaseRestoredQuestionFollowUp(sid, parsed.clientId);');
+      expect(body.indexOf('claimRestoredQuestionFollowUp(sid, parsed.clientId)'), handler).toBeLessThan(body.indexOf('releaseRestoredQuestionFollowUp(sid, parsed.clientId)'));
+    }
+    expect(source).toContain('getAgentIslandService()?.claimRestoredQuestionFollowUp(sessionId, clientId, (other) => inputCoordinator.hasKnownClientId(sessionId, other));');
+  });
+
+  it('gives owners the restored card ids in the task detail read and every projection push, and records card ids at quit', () => {
+    const source = readFileSync(new URL('../../maker-ipc/register.ts', import.meta.url), 'utf8');
+    const handler = source.slice(source.indexOf('ipcMain.handle(MAKER_INVOKE.INPUT_GET_PROJECTION'), source.indexOf('MAKER_INVOKE.INPUT_ENQUEUE,'));
+    expect(handler.indexOf('refreshRestoredQuestions(sid)')).toBeLessThan(handler.indexOf('...restoredQuestionProjection(sid),'));
+    expect(handler.indexOf('if (summaryOnly) {')).toBeGreaterThan(handler.indexOf('refreshRestoredQuestions(sid)'));
+    expect(source).toContain('broadcastToAllWindows(MAKER_PUSH.INPUT_PROJECTION, { ...projection, ...restoredQuestionProjection(projection.sessionId) });');
+    expect(source).toContain('setRestoredQuestionsNotifier((sessionId) => {');
+    expect(source).toContain('}, pendingAsyncQuestionPersistId));');
+    const redact = readFileSync(new URL('../../device-link/sharedTaskMessageOrigin.ts', import.meta.url), 'utf8');
+    expect(redact).toContain("delete next.restoredQuestionClientIds;");
+  });
 });

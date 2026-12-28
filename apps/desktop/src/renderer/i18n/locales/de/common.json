@@ -20362,7 +20362,16 @@
       "jumpToSourceContext": "Zur ursprünglichen Frage springen",
       "followedUpBelow": "Unten nachträglich beantwortet",
       "followUpSending": "Antwort wird gesendet…",
-      "addFollowUp": "Weiter ergänzen"
+      "addFollowUp": "Weiter ergänzen",
+      "restoredTitle": "Fragen vor dem Neustart · {{count}}",
+      "restoredAskedAt": "Gefragt {{time}}",
+      "restoredStale": "Diese Frage wurde bereits bearbeitet oder ist nicht mehr verfügbar",
+      "restoredDismiss": "Nicht mehr erinnern",
+      "restoredDismissHint": "Es wird keine Nachricht an die Aufgabe gesendet; die Karten bleiben im Chatverlauf",
+      "restoredFollowUpDisclaimer": "Vor dem Neustart gefragt. Die Aufgabe prüft, ob deine Antwort noch passt.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "Zurück",
+      "restoredNext": "Weiter"
     },
     "planReviewBubble": {
       "title": "Planprüfung",

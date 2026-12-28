@@ -20261,7 +20261,16 @@
       "jumpToSourceContext": "定位原位置",
       "followedUpBelow": "已在下方補答",
       "followUpSending": "補答傳送中…",
-      "addFollowUp": "繼續補充"
+      "addFollowUp": "繼續補充",
+      "restoredTitle": "重新啟動前的問題 · {{count}}",
+      "restoredAskedAt": "提問於 {{time}}",
+      "restoredStale": "這個問題已處理或已失效",
+      "restoredDismiss": "不再提醒",
+      "restoredDismissHint": "不會傳訊息給任務，卡片仍保留在對話記錄中",
+      "restoredFollowUpDisclaimer": "重新啟動前的問題，送出後由任務判斷是否仍適用。",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "上一張",
+      "restoredNext": "下一張"
     },
     "planReviewBubble": {
       "title": "計劃審閱",

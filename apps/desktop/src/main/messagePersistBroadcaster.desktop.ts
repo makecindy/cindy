@@ -96,6 +96,7 @@ export const {
   onInteractionMessage,
   onInteractionResolved,
   reconcileAsyncQuestionNotPending,
+  pendingAsyncQuestionPersistId,
   flushOrphanToolResults,
   resetTurnPersistState,
   onStandaloneTextEvent,

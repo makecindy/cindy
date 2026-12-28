@@ -20397,7 +20397,16 @@
       "jumpToSourceContext": "Jump to original question",
       "followedUpBelow": "Followed up below",
       "followUpSending": "Sending follow-up…",
-      "addFollowUp": "Add follow-up"
+      "addFollowUp": "Add follow-up",
+      "restoredTitle": "Questions from before restart · {{count}}",
+      "restoredAskedAt": "Asked {{time}}",
+      "restoredStale": "This question was already handled or is no longer available",
+      "restoredDismiss": "Stop reminding",
+      "restoredDismissHint": "No message is sent to the session; the cards stay in the chat history",
+      "restoredFollowUpDisclaimer": "Asked before the restart. The session will check whether your answer still applies.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "Previous",
+      "restoredNext": "Next"
     },
     "planReviewBubble": {
       "title": "Plan review",

@@ -20582,7 +20582,16 @@
       "jumpToSourceContext": "Ir para a pergunta original",
       "followedUpBelow": "Respondido abaixo",
       "followUpSending": "Enviando resposta…",
-      "addFollowUp": "Complementar"
+      "addFollowUp": "Complementar",
+      "restoredTitle": "Perguntas de antes de reiniciar · {{count}}",
+      "restoredAskedAt": "Perguntado {{time}}",
+      "restoredStale": "Esta pergunta já foi tratada ou não está mais disponível",
+      "restoredDismiss": "Parar de lembrar",
+      "restoredDismissHint": "Nenhuma mensagem é enviada à tarefa; os cartões continuam no histórico do chat",
+      "restoredFollowUpDisclaimer": "Pergunta de antes de reiniciar. A tarefa vai verificar se sua resposta ainda vale.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "Anterior",
+      "restoredNext": "Próxima"
     },
     "planReviewBubble": {
       "title": "Revisão do plano",

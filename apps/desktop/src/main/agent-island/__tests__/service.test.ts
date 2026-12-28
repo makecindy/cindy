@@ -35,7 +35,8 @@ import {
   type AgentIslandSoundSettings,
 } from '../../../shared/agentIsland.js';
 import { AGENT_ISLAND_DISPLAY_CONFIG } from '../displayConfig.js';
-import { handOffCompletedUnread, registerAwaitingQuestionSource } from '../completedUnreadHandoff.js';
+import { handOffCompletedUnread, registerAwaitingQuestionSource, writeCompletedUnreadHandoff } from '../completedUnreadHandoff.js';
+import { ownerScopedPath } from '../../dataOwnerPath.js';
 import { clearOrcaManualInterruptTestingState, forgetKnownOrcaWorkerSession, markKnownOrcaWorkerSession } from '../../maker-ipc/orcaManualInterrupt.js';
 import { createSessionActivityReader } from '../../maker-ipc/sessionActivityProjection.js';
 import type { AgentIslandNativeFrame } from '../MacAgentIslandNativeHost.js';
@@ -111,6 +112,7 @@ const mocks = vi.hoisted(() => ({
     source?: string | null;
   } | null>>(() => Promise.resolve(null)),
   readSessionInboxFacts: vi.fn<(sessionId: string) => Promise<import('../../localDb/sessionInboxFacts.js').SessionInboxFacts | null>>(() => Promise.resolve(null)),
+  verifyRestoredAsyncQuestions: vi.fn<(sessionId: string, cards: { clientId: string; requestId: string; until: number }[]) => Promise<{ clientId: string; requestId: string; until: number }[]>>(),
   isSessionNotificationsMutedSync: vi.fn((_sessionId: string) => false),
   isSessionHiddenSync: vi.fn((_sessionId: string) => false),
   readAgentIslandCompanion: vi.fn<(sessionId: string) => Promise<AgentIslandCompanionIdentity | null>>(() => Promise.resolve(null)),
@@ -191,6 +193,10 @@ vi.mock('../../localDb/ipc/sessions.js', () => ({
   patchSessionMetaInDb: mocks.patchSessionMetaInDb,
 }));
 
+vi.mock('../../localDb/restoredAsyncQuestions.js', () => ({
+  verifyRestoredAsyncQuestions: mocks.verifyRestoredAsyncQuestions,
+}));
+
 vi.mock('../../localDb/sessionInboxFacts.js', () => ({
   readSessionInboxFacts: mocks.readSessionInboxFacts,
   readSessionInboxFactsBatch: async (ids: readonly string[]) => new Map(
@@ -262,6 +268,9 @@ beforeEach(async () => {
   mocks.getSessionRowSnapshot.mockResolvedValue(null);
   mocks.readSessionInboxFacts.mockReset();
   mocks.readSessionInboxFacts.mockResolvedValue(null);
+  mocks.verifyRestoredAsyncQuestions.mockReset();
+  mocks.verifyRestoredAsyncQuestions.mockImplementation(async (sessionId, cards) =>
+    (await mocks.readSessionInboxFacts(sessionId))?.status === 'active' ? cards : []);
   mocks.readAgentIslandCompanion.mockReset();
   mocks.readAgentIslandCompanion.mockResolvedValue(null);
   mocks.companionAvatarThumbnail.mockReset();
@@ -10509,7 +10518,9 @@ describe('async questions handed off across a restart', () => {
     return service;
   }
 
-  async function quitAsking(options: { minutes?: number; unread?: boolean; asking?: boolean; source?: () => { sessionId: string; minutes: number }[]; quitAfterMs?: number } = {}) {
+  type QuestionSource = () => { sessionId: string; minutes: number; questions: { clientId: string; requestId: string }[] }[];
+  const card = (requestId: string) => ({ clientId: `card-${requestId}`, requestId });
+  async function quitAsking(options: { minutes?: number; unread?: boolean; asking?: boolean; source?: QuestionSource; quitAfterMs?: number } = {}) {
     const dir = mkdtempSync(path.join(tmpdir(), 'island-question-'));
     storageDirs.push(dir);
     mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', title: 'Weekly report', archivedAt: null } as never);
@@ -10522,7 +10533,7 @@ describe('async questions handed off across a restart', () => {
     before.handleAgentEvent(meta, textEvent('Report outline ready.', true));
     before.handleAgentEvent(meta, doneEvent());
     if (!options.unread) before.handleSessionAttentionCleared('s1', 'explicit');
-    registerAwaitingQuestionSource(options.source ?? (() => options.asking === false ? [] : [{ sessionId: 's1', minutes: options.minutes ?? 120 }]));
+    registerAwaitingQuestionSource(options.source ?? (() => options.asking === false ? [] : [{ sessionId: 's1', minutes: options.minutes ?? 120, questions: [card('q1')] }]));
     const quitAt = Date.now() + (options.quitAfterMs ?? 0);
     const clock = vi.spyOn(Date, 'now').mockReturnValue(quitAt);
     try { handOffCompletedUnread(); } finally { clock.mockRestore(); }
@@ -10535,6 +10546,8 @@ describe('async questions handed off across a restart', () => {
     const service = await launch(dir, sounds);
     service.getForegroundTaskActivity();
     await settleAsyncReads();
+    service.getForegroundTaskActivity();
+    await settleAsyncReads();
     return service;
   }
 
@@ -10542,8 +10555,10 @@ describe('async questions handed off across a restart', () => {
     const { waitingCount, unreadCount, runningCount } = service.getForegroundTaskActivity();
     return { waitingCount, unreadCount, runningCount, restored: service.listRestoredAwaitingQuestions() };
   };
-  const until = (service: AgentIslandService) =>
-    (service as unknown as { restoredAwaitingQuestions: Map<string, number> }).restoredAwaitingQuestions.get('s1');
+  const until = (service: AgentIslandService) => {
+    const restored = (service as unknown as { restoredAwaitingQuestions: Map<string, { cards: { until: number }[] }> }).restoredAwaitingQuestions.get('s1');
+    return restored ? Math.max(...restored.cards.map((item) => item.until)) : undefined;
+  };
 
   it('keeps an unanswered question waiting after a quit, and two restarts do not extend its deadline', async () => {
     const dir = await quitAsking();
@@ -10734,6 +10749,144 @@ describe('async questions handed off across a restart', () => {
     expect(until(service)).toBeGreaterThan(Date.now() + 23 * 3_600_000);
   });
 
+  const twoCards: QuestionSource = () => [{ sessionId: 's1', minutes: 120, questions: [card('q1'), card('q2')] }];
+  const cardIds = (service: AgentIslandService) => service.listRestoredQuestions('s1')?.cards.map((item) => item.clientId) ?? [];
+  const followUp = (requestId: string, answer = 'a') => `question-reply:followup:${requestId}:${answer}`;
+
+  it('records the exact cards at quit and lights the dot only after the original cards check out', async () => {
+    const dir = await quitAsking({ source: twoCards });
+    const raw = JSON.parse(readFileSync(ownerScopedPath(dir, 'test-owner', 'completed-unread-handoff.json'), 'utf8')) as {
+      awaitingQuestions: { sessionId: string; questions: { clientId: string; requestId: string; until: number }[] }[];
+    };
+    expect(raw.awaitingQuestions).toEqual([expect.objectContaining({ sessionId: 's1', questions: [
+      expect.objectContaining({ clientId: 'card-q1', requestId: 'q1' }), expect.objectContaining({ clientId: 'card-q2', requestId: 'q2' }),
+    ] })]);
+    expect(JSON.stringify(raw)).not.toContain('Which week?');
+    let release!: (cards: { clientId: string; requestId: string; until: number }[]) => void;
+    mocks.verifyRestoredAsyncQuestions.mockImplementationOnce((_sessionId, cards) => new Promise((resolve) => { release = () => resolve(cards.slice(1)); }));
+    const service = await launch(dir);
+    service.getForegroundTaskActivity();
+    expect(service.listRestoredAwaitingQuestions()).toEqual([]);
+    release([]);
+    await settleAsyncReads();
+    service.getForegroundTaskActivity();
+    await settleAsyncReads();
+    expect(cardIds(service)).toEqual(['card-q2']);
+    expect(view(service)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+  });
+
+  it('does not light anything when none of the original cards check out', async () => {
+    const dir = await quitAsking({ source: twoCards });
+    mocks.verifyRestoredAsyncQuestions.mockResolvedValueOnce([]);
+    expect(view(await restart(dir))).toMatchObject({ waitingCount: 0, restored: [] });
+  });
+
+  it('retries a failed card check instead of guessing', async () => {
+    const dir = await quitAsking();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    mocks.verifyRestoredAsyncQuestions.mockRejectedValueOnce(new Error('database busy'));
+    const service = await launch(dir);
+    service.getForegroundTaskActivity();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(service.listRestoredAwaitingQuestions()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(service.listRestoredAwaitingQuestions()).toEqual(['s1']);
+    expect(mocks.verifyRestoredAsyncQuestions).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores an old handoff entry without card ids', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'island-question-'));
+    storageDirs.push(dir);
+    mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task' });
+    writeCompletedUnreadHandoff(dir, 'test-owner', [], [{ sessionId: 's1', until: Date.now() + 3_600_000 }]);
+    const service = await restart(dir);
+    expect(view(service)).toMatchObject({ waitingCount: 0, restored: [] });
+    expect(mocks.verifyRestoredAsyncQuestions).not.toHaveBeenCalled();
+  });
+
+  it('clears only the card that was answered as a follow-up, and keeps it gone after another restart without extending the rest', async () => {
+    const dir = await quitAsking({ source: twoCards });
+    const service = await restart(dir);
+    const deadline = until(service);
+    service.claimRestoredQuestionFollowUp('s1', followUp('q1'), () => false);
+    service.noteUserInput('s1', followUp('q1'));
+    service.noteInputAccepted('s1', followUp('q1'));
+    expect(cardIds(service)).toEqual(['card-q2']);
+    expect(view(service)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+    handOffCompletedUnread();
+    service.resetRuntimeState();
+    const next = await restart(dir);
+    expect(cardIds(next)).toEqual(['card-q2']);
+    expect(until(next)).toBe(deadline);
+  });
+
+  it('clears the whole batch for an ordinary message and for the user closing it, without sending anything', async () => {
+    const ordinary = await restart(await quitAsking({ source: twoCards }));
+    ordinary.noteUserInput('s1', 'user-1');
+    ordinary.noteInputAccepted('s1', 'user-1');
+    expect(cardIds(ordinary)).toEqual([]);
+    const closed = await restart(await quitAsking({ source: twoCards }));
+    const batch = closed.listRestoredQuestions('s1')!.batch;
+    expect(closed.dismissRestoredQuestions('s1', 'stale-batch')).toBe(false);
+    expect(cardIds(closed)).toEqual(['card-q1', 'card-q2']);
+    expect(closed.dismissRestoredQuestions('s1', batch)).toBe(true);
+    expect(view(closed)).toMatchObject({ waitingCount: 0, restored: [] });
+  });
+
+  it('accepts only one answer per restored card across devices, and releases a failed one', async () => {
+    const service = await restart(await quitAsking({ source: twoCards }));
+    service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'phone'), () => false);
+    expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'desktop'), () => false)).toThrow(/already answered/);
+    expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'phone'), () => false)).not.toThrow();
+    service.releaseRestoredQuestionFollowUp('s1', followUp('q1', 'phone'));
+    service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'desktop'), () => false);
+    service.noteInputAccepted('s1', followUp('q1', 'desktop'));
+    expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'phone'), () => false)).toThrow(/already answered/);
+    expect(cardIds(service)).toEqual(['card-q2']);
+    expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('other'), () => false)).not.toThrow();
+  });
+
+  it('keeps a queued answer authoritative and lets a stale unqueued claim give way', async () => {
+    const service = await restart(await quitAsking({ source: twoCards }));
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      const start = Date.now();
+      clock.mockReturnValue(start);
+      service.claimRestoredQuestionFollowUp('s1', followUp('q2', 'first'), () => false);
+      clock.mockReturnValue(start + 20_000);
+      expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q2', 'second'), (id) => id === followUp('q2', 'first'))).toThrow(/already answered/);
+      expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q2', 'second'), () => false)).not.toThrow();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('drops a card that no longer checks out when the list is refreshed', async () => {
+    const service = await restart(await quitAsking({ source: twoCards }));
+    mocks.verifyRestoredAsyncQuestions.mockResolvedValueOnce([{ clientId: 'card-q2', requestId: 'q2', until: until(service)! }]);
+    await service.refreshRestoredQuestions('s1');
+    expect(cardIds(service)).toEqual(['card-q2']);
+    mocks.verifyRestoredAsyncQuestions.mockResolvedValueOnce([]);
+    await service.refreshRestoredQuestions('s1');
+    expect(view(service)).toMatchObject({ waitingCount: 0, restored: [] });
+  });
+
+  it('expires each card at its own original deadline', async () => {
+    const dir = await quitAsking({ minutes: 1, source: () => [{ sessionId: 's1', minutes: 1, questions: [card('q1')] }] });
+    const later = await quitAsking({ source: () => [{ sessionId: 's1', minutes: 5, questions: [card('q2')] }] });
+    const merged = JSON.parse(readFileSync(ownerScopedPath(dir, 'test-owner', 'completed-unread-handoff.json'), 'utf8'));
+    const extra = JSON.parse(readFileSync(ownerScopedPath(later, 'test-owner', 'completed-unread-handoff.json'), 'utf8'));
+    merged.awaitingQuestions[0].questions.push(...extra.awaitingQuestions[0].questions);
+    writeFileSync(ownerScopedPath(dir, 'test-owner', 'completed-unread-handoff.json'), JSON.stringify(merged));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const service = await restart(dir);
+    expect(cardIds(service)).toEqual(['card-q1', 'card-q2']);
+    vi.advanceTimersByTime(61_000);
+    expect(cardIds(service)).toEqual(['card-q2']);
+    vi.advanceTimersByTime(5 * 60_000);
+    expect(view(service)).toMatchObject({ waitingCount: 0, restored: [] });
+  });
+
   it('reports a restored question as waiting in the full active-session list used by phones', async () => {
     const service = await restart(await quitAsking());
     expect(service.listRestoredActiveSessions()).toEqual([expect.objectContaining({
@@ -10770,7 +10923,7 @@ describe('async questions handed off across a restart', () => {
 
   it('keeps the restored unread timestamps when the same task is waiting for an answer', async () => {
     const service = await restart(await quitAsking({
-      asking: false, unread: true, source: () => [{ sessionId: 's1', minutes: 120 }],
+      asking: false, unread: true, source: () => [{ sessionId: 's1', minutes: 120, questions: [card('q1')] }],
     }));
     const rows = service.listRestoredActiveSessions().filter((row) => row.sessionId === 's1');
     expect(rows).toEqual([expect.objectContaining({
@@ -10793,7 +10946,7 @@ describe('async questions handed off across a restart', () => {
 
   it('does not extend the deadline when the result was viewed long before quitting', async () => {
     const service = await restart(await quitAsking({
-      quitAfterMs: 30 * 60_000, source: () => [{ sessionId: 's1', minutes: 120 }, { sessionId: 'unknown', minutes: 120 }],
+      quitAfterMs: 30 * 60_000, source: () => [{ sessionId: 's1', minutes: 120, questions: [card('q1')] }, { sessionId: 'unknown', minutes: 120, questions: [card('qx')] }],
     }));
     expect(service.listRestoredAwaitingQuestions()).toEqual(['s1']);
     expect(until(service)).toBeLessThanOrEqual(Date.now() + 120 * 60_000);
@@ -11007,7 +11160,8 @@ describe('Leads with running Workers on the phone', () => {
 
   it('reads the inbox facts of a Lead with a restored question and a running Worker a bounded number of times', async () => {
     const service = await launch();
-    (service as unknown as { restoredAwaitingQuestions: Map<string, number> }).restoredAwaitingQuestions.set('lead', Date.now() + 3_600_000);
+    (service as unknown as { restoredAwaitingQuestions: Map<string, unknown> }).restoredAwaitingQuestions.set('lead',
+      { batch: 'b', cards: [{ clientId: 'card-lead', requestId: 'q-lead', until: Date.now() + 3_600_000 }] });
     await startWorker(service, 'w1');
     for (let i = 0; i < 3; i += 1) {
       service.getForegroundTaskActivity();
