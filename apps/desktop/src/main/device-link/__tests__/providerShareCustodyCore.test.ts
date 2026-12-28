@@ -437,6 +437,20 @@ describe('providerShareCustodyCore', () => {
     expect(sanitizeCustodyQuotaWindowLabel(boundaryEmoji)).toBe('b'.repeat(64));
   });
 
+  it('handles long repeated percent strings in linear time without regex backtracking', () => {
+    const adversarial = `${'%'.repeat(50_000)}@${'a'.repeat(50_000)}`;
+    const started = performance.now();
+    const sanitized = sanitizeCustodyQuotaWindowLabel(adversarial);
+    const elapsedMs = performance.now() - started;
+
+    expect(sanitized).toBe('%'.repeat(64));
+    expect(elapsedMs).toBeLessThan(200);
+    expect(sanitizeCustodyQuotaWindowLabel(`${'%'.repeat(50_000)} real.user@corp.example`)).toBe('%'.repeat(64));
+    expect(sanitizeCustodyQuotaWindowLabel('foo@bar-baz@real.example')).toBe('foo@');
+    expect(sanitizeCustodyQuotaWindowLabel('keep user@sub.example.com.')).toBe('keep .');
+    expect(sanitizeCustodyQuotaWindowLabel('keep user@.com')).toBe('keep user@.com');
+  });
+
   it('skips overwriting server snapshot when idle cacheOnly read returns only unavailable accounts', async () => {
     const { ports } = makeCustodyPorts({
       fetchCustodyList: vi.fn(async () => ({

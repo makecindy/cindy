@@ -37,7 +37,6 @@ export const CUSTODY_QUOTA_REPEAT_JITTER_MS = 90_000;
 
 const NEWLINE_TAB_PATTERN = /[\r\n\t]+/g;
 const ZERO_WIDTH_BIDI_CONTROL_PATTERN = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
-const EMAIL_PATTERN = /[A-Z0-9._%+-]+[@＠][A-Z0-9.．-]+[.．][A-Z]{2,}/gi;
 const VALID_QUOTA_STATES: ReadonlySet<CustodyQuotaAccount['state']> = new Set([
   'ready',
   'unsupported',
@@ -46,6 +45,90 @@ const VALID_QUOTA_STATES: ReadonlySet<CustodyQuotaAccount['state']> = new Set([
   'needs-update',
   'unlimited',
 ]);
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function isEmailLocalChar(code: number): boolean {
+  return (
+    isAsciiLetter(code)
+    || isAsciiDigit(code)
+    || code === 46
+    || code === 95
+    || code === 37
+    || code === 43
+    || code === 45
+  );
+}
+
+function isEmailAtChar(code: number): boolean {
+  return code === 64 || code === 65312;
+}
+
+function isEmailDotChar(code: number): boolean {
+  return code === 46 || code === 65294;
+}
+
+function isEmailDomainChar(code: number): boolean {
+  return isAsciiLetter(code) || isAsciiDigit(code) || code === 45 || isEmailDotChar(code);
+}
+
+function stripEmailAddresses(input: string): string {
+  const length = input.length;
+  const chunks: string[] = [];
+  let cursor = 0;
+  let index = 0;
+
+  while (index < length) {
+    if (!isEmailAtChar(input.charCodeAt(index))) {
+      index += 1;
+      continue;
+    }
+    const at = index;
+    let start = at;
+    while (start > cursor && isEmailLocalChar(input.charCodeAt(start - 1))) {
+      start -= 1;
+    }
+    if (start === at) {
+      index = at + 1;
+      continue;
+    }
+    let domainEnd = at + 1;
+    while (domainEnd < length && isEmailDomainChar(input.charCodeAt(domainEnd))) {
+      domainEnd += 1;
+    }
+    let end = -1;
+    let letters = 0;
+    for (let pos = domainEnd - 1; pos > at; pos -= 1) {
+      const code = input.charCodeAt(pos);
+      if (isAsciiLetter(code)) {
+        letters += 1;
+      } else {
+        if (isEmailDotChar(code) && letters >= 2 && pos > at + 1) {
+          end = pos + 1 + letters;
+          break;
+        }
+        letters = 0;
+      }
+    }
+    if (end !== -1) {
+      chunks.push(input.slice(cursor, start));
+      cursor = end;
+      index = end;
+    } else {
+      index = domainEnd;
+    }
+  }
+
+  if (cursor === 0) return input;
+  chunks.push(input.slice(cursor));
+  return chunks.join('');
+}
 
 export function isProviderShareCustodyAction(action: unknown): action is ProviderShareCustodyCommand['action'] {
   return (PROVIDER_SHARE_CUSTODY_ACTIONS as readonly unknown[]).includes(action);
@@ -69,10 +152,11 @@ export function parseProviderShareCustodyCommand(
 
 export function sanitizeCustodyQuotaWindowLabel(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const cleaned = raw
-    .replace(NEWLINE_TAB_PATTERN, ' ')
-    .replace(ZERO_WIDTH_BIDI_CONTROL_PATTERN, '')
-    .replace(EMAIL_PATTERN, '')
+  const cleaned = stripEmailAddresses(
+    raw
+      .replace(NEWLINE_TAB_PATTERN, ' ')
+      .replace(ZERO_WIDTH_BIDI_CONTROL_PATTERN, ''),
+  )
     .replace(/\s+/g, ' ')
     .trim();
   if (!cleaned) return null;
