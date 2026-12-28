@@ -738,9 +738,6 @@ async function handleRemoteSessionControlAction(
       if (!parsedPatch.data.providerId?.trim().startsWith('acp-plugin:')) {
         throwIpcError('INVALID_PARAMS', 'harness "acp" requires a plugin engine providerId (acp-plugin:...)');
       }
-      if (parsedPatch.data.fastMode !== undefined && parsedPatch.data.fastMode !== false) {
-        throwIpcError('INVALID_PARAMS', 'Fast is unavailable for plugin engines');
-      }
     } else if (parsedPatch.data.harness !== undefined && !parsedPatch.data.model?.trim()) {
       throwIpcError('INVALID_PARAMS', 'harness requires a target model');
     }

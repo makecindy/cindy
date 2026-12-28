@@ -17,7 +17,6 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { isAntigravityEngine, isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { isScopedPeer, isSharedTaskPeer, readProviderShareGroupSize } from '@cindy/device-link';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { resolveVerifiedContextWindow } from '../../../shared/sessionContextWindow';
@@ -511,7 +510,6 @@ import {
   setEffortForModel,
   setFastModeForModel,
 } from '@/state/newMakerDraft';
-import { getMakerMemoryEnabled, subscribeMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 import type { MessageDeliveryMode, QueuedMessage } from '@/lib/makerChatStore';
 import { relocatedDraftPrefSyncOptions, writeAgentDeviceModelPrefs } from './agentDeviceModelWriteBack';
 import {
@@ -660,11 +658,9 @@ interface ChatInputProps {
   allowBaselineRecovery?: boolean;
   allowManagedSourceSwitch?: boolean;
   silentSwitchTarget?: AgentKind;
-  sessionSource?: string | null;
   sessionOrcaRole?: string | null;
   readOnlySnapshot?: boolean;
   sessionOrcaRemoteWorker?: boolean;
-  workspaceKind?: 'project' | 'dialogue';
   initialWorkingDir?: string | null;
   remoteHostId?: string | null;
   sshCodexCatalogOverride?: SshCodexCatalog;
@@ -789,6 +785,7 @@ interface ChatInputProps {
   buddy?: SlashCommandBuddy;
   denseToolbar?: boolean;
   visualVariant?: 'default' | 'create-agent';
+  bottomDraft?: boolean;
   middleToolbarSlot?: ReactNode;
   leadTeamEntry?: ReactNode;
   draftTeam?: { label: string; membersLabel?: string; sendLabel: string; notice?: string; onEdit: () => void };
@@ -978,17 +975,6 @@ function resolveModelThinkingIntent(input: {
   return remembered ?? true;
 }
 
-function SharedAntigravityMemoryHint() {
-  const { t } = useTranslation();
-  const enabled = useSyncExternalStore(subscribeMakerMemoryEnabled, getMakerMemoryEnabled);
-  if (!enabled) return null;
-  return (
-    <p role="status" className="mt-1 px-2 text-12 text-[var(--text-secondary)]">
-      {t('newChat.chatInput.sharedAntigravityMemoryHint')}
-    </p>
-  );
-}
-
 export function ChatInput({
   sessionModelPickRef,
   modelPickerOnly = false,
@@ -1008,11 +994,9 @@ export function ChatInput({
   allowBaselineRecovery = false,
   allowManagedSourceSwitch = false,
   silentSwitchTarget,
-  sessionSource,
   sessionOrcaRole,
   readOnlySnapshot,
   sessionOrcaRemoteWorker,
-  workspaceKind,
   initialWorkingDir,
   remoteHostId,
   sshCodexCatalogOverride,
@@ -1105,6 +1089,7 @@ export function ChatInput({
   buddy,
   denseToolbar = false,
   visualVariant = 'default',
+  bottomDraft = false,
   middleToolbarSlot,
   leadTeamEntry,
   draftTeam,
@@ -1578,24 +1563,9 @@ export function ChatInput({
       engineName: engine ? pluginEngineChoiceLabel(engine) : t('newChat.pluginEngines.genericName'),
       modelId: pluginEngineSwitchIntent.model,
       effort: pluginEngineSwitchIntent.effort ?? null,
+      fastMode: pluginEngineSwitchIntent.fastMode ?? false,
     };
   }, [pluginEngineSwitchIntent, agentDeviceId, pluginEngines, pluginEngineChoiceLabel, t]);
-  const sharedPluginActive = sessionId
-    ? pluginEngineShareCatalogSkipped
-    : isProviderShareAgentDeviceId(pluginEngines?.active?.deviceId);
-  const sharedPluginSelection = sharedPluginActive
-    && (!sessionSource || sessionSource === 'desktop')
-    && workspaceKind === 'project' && !buddy && deviceLinkDeviceId === null && !remoteHostId
-    ? (sessionId ? pluginEnginePending ?? pluginEngineSession : pluginEngines?.active)
-    : null;
-  const sharedPluginEngine = sharedPluginSelection && (
-    'engine' in sharedPluginSelection
-      ? sharedPluginSelection.engine
-      : findPluginEngineForDisplay(pluginEngines?.engines, sharedPluginSelection)
-  );
-  const showSharedAntigravityMemoryHint = sharedPluginEngine
-    ? isAntigravityEngine(sharedPluginEngine)
-    : isAntigravityProviderId(sharedPluginSelection?.providerId);
   const composerSelection = resolveComposerModelSelection({
     current: {
       agentKind: runtimeAgentKind ?? vendorKeyToAgentKind(vendorKey) ?? 'claude-code',
@@ -3044,7 +3014,7 @@ export function ChatInput({
       }
       draftSaveSchedulerRef.current?.flush();
       const editorStorageKey = storageKeyForDraftRef.current;
-      if (!editorStorageKey) return;
+      if (!editorStorageKey || !hasHydratedRef.current) return;
       const existing = getComposerDraft(editorStorageKey);
       const hasText = !isEditorEmpty(editor);
       if (hasText || existing) {
@@ -3838,6 +3808,7 @@ export function ChatInput({
         const draft = getComposerDraft(storageKey);
         const draftDocument = draft?.text && tiptapDocHasContent(draft.text) ? draft.text : null;
         if (draftDocument && composerDocIsEmpty(editor.state.doc)) {
+          if (editor.isDestroyed) return;
           isRestoringRef.current = true;
           try {
             editor.commands.setContent(normalizeRestoredComposerDraft(draftDocument));
@@ -9261,6 +9232,12 @@ export function ChatInput({
     />
   );
   if (modelPickerOnly) return modelSelector || null;
+  const teamDetails = draftTeam && (
+    <>
+      {draftTeam.membersLabel && <p className={cn('px-2 text-12 text-[var(--text-secondary)]', bottomDraft ? 'mb-2' : 'mt-2')}>{draftTeam.membersLabel}</p>}
+      {draftTeam.notice && <p role="status" className={cn('px-2 text-12 text-[var(--warning-fg)]', bottomDraft ? 'mb-1' : 'mt-1')}>{draftTeam.notice}</p>}
+    </>
+  );
 
   return <PluginUiComposerActionScope sessionId={composerActionSessionId} editor={editor} disabled={composerMutationLocked}>
     <div className="relative flex w-full flex-col items-center gap-4 [&>[data-plugin-composer-header]]:-mb-2" data-chat-input-root>
@@ -9315,6 +9292,7 @@ export function ChatInput({
       {composerHeaderTarget === undefined ? pluginHeader : composerRegionVisible && pluginHeader &&
         composerHeaderTarget && createPortal(pluginHeader, composerHeaderTarget)}
       <div ref={paletteAnchorRef} className="relative w-full">
+        {bottomDraft && teamDetails}
         {composerRegionVisible && <TaskPetInput anchor={paletteAnchorRef} editor={editor} />}
         <ComposerCard
           ref={mergedCardRef}
@@ -9331,7 +9309,7 @@ export function ChatInput({
             className={cn(
               COMPOSER_CONTENT_CLASS,
               'max-h-[300px]',
-              isCreateAgentVariant && 'min-h-[140px]',
+              isCreateAgentVariant && !bottomDraft && 'min-h-[140px]',
             )}
             data-split-group-composer-drop-target
             onPointerDown={handleComposerLongPressPointerDown}
@@ -9699,9 +9677,6 @@ export function ChatInput({
                   if (storageKey) clearComposerDraft(storageKey);
                 }}
               />
-            )}
-            {!hideRuntimeControls && showSharedAntigravityMemoryHint && (
-              <SharedAntigravityMemoryHint />
             )}
             <div
               className={cn(
@@ -10081,8 +10056,7 @@ export function ChatInput({
             </div>
           </ComposerCard>
         </ComposerCard>
-        {draftTeam?.membersLabel && <p className="mt-2 px-2 text-12 text-[var(--text-secondary)]">{draftTeam.membersLabel}</p>}
-        {draftTeam?.notice && <p role="status" className="mt-1 px-2 text-12 text-[var(--warning-fg)]">{draftTeam.notice}</p>}
+        {!bottomDraft && teamDetails}
 
         <div
           onMouseEnter={() => setPalettePanelHover(true)}

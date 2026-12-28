@@ -19,6 +19,7 @@ const host = vi.hoisted(() => ({
     description?: string;
     group?: string;
     efforts?: string[];
+    speeds?: string[];
     defaultEffort?: string;
   }>>(),
   modelListeners: new Set<() => void>(),
@@ -96,6 +97,7 @@ import {
   pluginEngineDescriptors,
   pluginEngineModelsOf,
   pluginEngineSettingsOf,
+  pluginEngineStartFastMode,
   registerPluginEnginesIpc,
 } from '../pluginEnginesIpc.js';
 
@@ -548,6 +550,31 @@ describe('plugin engines with the settings from Settings → Model providers', (
     expect(reset?.models[0]).not.toHaveProperty('declaredDefaultEffort');
   });
 
+  it('publishes declared speeds, fills undeclared ones from the last session and checks them at start', () => {
+    host.cachedModels.set(KEY, [
+      { id: 'declared', displayName: 'Declared', speeds: ['standard', 'fast'] },
+      { id: 'learned', displayName: 'Learned', speeds: ['standard', 'fast'] },
+      { id: 'withdrawn', displayName: 'Withdrawn', speeds: ['standard', 'fast'] },
+    ]);
+    const harness = dsh({
+      models: [
+        { id: 'declared', name: 'Declared', speeds: ['standard', 'ultrafast'] },
+        { id: 'learned', name: 'Learned' },
+        { id: 'plain', name: 'Plain' },
+        { id: 'withdrawn', name: 'Withdrawn', speeds: ['standard'] },
+      ],
+    });
+    const ipc = register([harness]);
+    const expected = [
+      { id: 'declared', displayName: 'Declared', speeds: ['standard', 'ultrafast'] },
+      { id: 'learned', displayName: 'Learned', speeds: ['standard', 'fast'] },
+      { id: 'plain', displayName: 'Plain' },
+      { id: 'withdrawn', displayName: 'Withdrawn' },
+    ];
+    expect(ipc.list()[0]?.models).toEqual(expected);
+    expect(ipc.listFromAnotherDevice()[0]?.models).toEqual(expected);
+  });
+
   it('merges live-discovered cached efforts and defaultEffort onto published models that omit efforts without overriding published declarations', async () => {
     host.cachedModels.set(KEY, [
       { id: 'deepseek-v4', displayName: 'Cached V4', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'low' },
@@ -780,6 +807,38 @@ describe('plugin engines with accounts', () => {
         { id: 'deepseek-lite', efforts: ['medium', 'high'], defaultEffort: 'medium', declaredDefaultEffort: 'high' },
       ],
     });
+  });
+
+  it('looks up models that only miss speeds and keeps every reader’s own way of reading them', () => {
+    host.owner = `account-published-speeds-${caseIndex += 1}`;
+    const accounts = { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' as const }] };
+    const models = [{ id: 'deepseek-v4', name: 'DeepSeek-V4-Pro', efforts: ['low' as const, 'high' as const], defaultEffort: 'high' as const }];
+    const reads: unknown[] = [];
+    host.harnesses = [dsh({ accounts, models })];
+    host.cachedModels.set(KEY, [{ id: 'deepseek-v4', displayName: 'Last session', speeds: ['standard', 'fast'] }]);
+    const providerId = `acp-plugin:${KEY}`;
+    disposers.push(registerPluginEnginesIpc({
+      handle: () => {}, assertTrusted: () => {}, broadcast: () => {},
+      accountProviders: {
+        list: () => [],
+        models: (_providerId, _pending, options) => {
+          reads.push(options);
+          return [{ id: 'deepseek-v4', displayName: 'Account', speeds: ['standard', 'ultrafast'] }];
+        },
+        onChange: () => () => {},
+      },
+    }));
+    reads.length = 0;
+    const speedsOf = (views: PluginEngineView[]) => views[0]?.models.map((model) => model.speeds);
+    expect(speedsOf(listPluginEngineViews({ passive: true }))).toEqual([['standard', 'ultrafast']]);
+    expect(speedsOf(listPluginEngineViews({ allowStaleModels: true }))).toEqual([['standard', 'ultrafast']]);
+    expect(speedsOf(listPluginEngineViews())).toEqual([['standard', 'ultrafast']]);
+    expect(pluginEngineStartFastMode(providerId, 'deepseek-v4', 'ultrafast')).toBe('ultrafast');
+    expect(reads).toEqual([{ passive: true }, { allowStale: true }, undefined, { allowStale: true }]);
+
+    host.harnesses = [dsh({ models })];
+    expect(speedsOf(listPluginEngineViews({ passive: true }))).toEqual([['standard', 'fast']]);
+    expect(reads).toHaveLength(4);
   });
 
   it('uses SWR for remote plugin usage by default and bypasses SWR on explicit forceRefresh', async () => {
