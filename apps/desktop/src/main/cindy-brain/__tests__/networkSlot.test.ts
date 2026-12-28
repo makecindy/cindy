@@ -12,6 +12,8 @@ import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../../shared/pluginAccountReus
 import {
   GHOST_FETCH_BODY_MAX_BYTES,
   GHOST_FETCH_DIR_UPLOAD_MAX_BYTES_PER_FILE,
+  GHOST_FETCH_DIR_UPLOAD_METADATA_MAX_CHARS,
+  isGhostNodeNetworkRequestWithinLimit,
   GHOST_FETCH_DIR_UPLOAD_MAX_TOTAL_BYTES,
   GHOST_FETCH_INFLIGHT_LIMIT,
   GHOST_FETCH_MEDIA_MAX_BYTES,
@@ -2269,6 +2271,40 @@ describe('networkSlot · 目录上传(uploadDir,过户票据)', () => {
     expect(text).toContain('Content-Type: application/octet-stream');
     expect(text).toContain('<html>');
     expect(text).toContain('js');
+  });
+
+  it('5000 个静态页面的清单可序列化并与全部 multipart 文件一同发送', async () => {
+    const files = Array.from({ length: 5000 }, (_, i) => ({
+      relPath: `posts/${i}/index.html`, size: 1, read: async () => Uint8Array.of(120),
+    }));
+    const metadata = JSON.stringify({ files: files.map((file, i) => ({
+      path: file.relPath, partName: `file-${i}`, hash: 'a'.repeat(64), size: file.size, contentType: 'text/html',
+    })) });
+    expect(metadata.length).toBeGreaterThan(131072);
+    const request = { url: DEPLOY_URL, method: 'POST', uploadDir: { token: VALID_TOKEN, fields: { metadata } } };
+    expect(isGhostNodeNetworkRequestWithinLimit(request)).toBe(true);
+    const { slot, fetchImpl } = makeSlot({ takeDirDeposit: () => ({ files, totalBytes: files.length }) });
+    const result = await slot.handleFetchRequest('web-search', JSON.parse(JSON.stringify(request)));
+    expect(result.ok).toBe(true);
+    const body = new TextDecoder().decode(fetchImpl.mock.calls[0][1].body as Uint8Array);
+    expect(body.includes(metadata)).toBe(true);
+    expect(body.match(/filename="/g)).toHaveLength(5000);
+    expect(body).toContain('name="file-4999"; filename="posts/4999/index.html"');
+  });
+
+  it('只扩大目录 metadata 字段，超限或含换行时不消费票据', async () => {
+    const takeDirDeposit = vi.fn(() => fakeDeposit());
+    const { slot, fetchImpl } = makeSlot({ takeDirDeposit });
+    const send = (fields: Record<string, string>) => slot.handleFetchRequest('web-search', {
+      url: DEPLOY_URL, method: 'POST', uploadDir: { token: VALID_TOKEN, fields },
+    });
+    const metadata = 'a'.repeat(GHOST_FETCH_DIR_UPLOAD_METADATA_MAX_CHARS);
+    expect(await send({ metadata: metadata + 'x' })).toMatchObject({ ok: false, message: expect.stringContaining('1310720') });
+    expect(await send({ metadata: 'a\nb' })).toMatchObject({ ok: false });
+    expect(await send({ other: 'a'.repeat(131073) })).toMatchObject({ ok: false });
+    expect(takeDirDeposit).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect((await send({ metadata })).ok).toBe(true);
   });
 
   it('票据无效(伪造/已用/过期统一话术):结构化失败,不发请求', async () => {

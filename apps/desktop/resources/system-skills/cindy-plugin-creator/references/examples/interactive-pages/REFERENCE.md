@@ -138,7 +138,7 @@ const attachments = app.getHostContext()?.toolInfo?.tool?._meta?.['cindy/attachm
 | pick into:library | 通用文件；单件 8 GiB，仍受磁盘可用空间约束 |
 | pick 多选 | 最多 32 个；失败可能附上已成功文件，保留它们并提示未完成项 |
 | upload.library / upload.hashes / upload.handoff | 三选一；最多 4 个，单件 64 MiB，总量 128 MiB |
-| uploadDir | 一次性交接，10 分钟；单件 50 MiB，总量 500 MiB，最多 500 文件 |
+| uploadDir | 一次性交接，10 分钟；单件 50 MiB，总量 500 MiB，过滤后最多 5000 个文件 |
 | as:library | 边下载边写入；成功后才提供完整文件，单件 8 GiB |
 | 页面拖放或 file input | 按不超过 2 MiB 原始字节分片，main.js 用 Library 写入；大文件优先 pick |
 

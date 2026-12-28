@@ -1398,7 +1398,8 @@ async function confirmDepositOutsideWorkdir(params: {
   let item: GhostGrantFileItem;
   if (stat.isDirectory()) {
     if (params.lane === 'dir') {
-      const collected = collectDirFiles(real);
+      const collected = await collectDirFiles(real);
+      if (!params.target.isCurrent()) return { ok: false, message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
       if (!collected.ok) return { ok: false, message: collected.message };
       item = {
         name: path.basename(real),
@@ -3244,7 +3245,7 @@ function getCindyGhostsMcpDeps(
         }
         if (dirConfirm.isCurrent) handoffChecks.push(dirConfirm.isCurrent);
         if (handoffExpired()) return handoffDenied;
-        const deposited = getDirDepositVault().deposit({
+        const deposited = await getDirDepositVault().deposit({
           callId,
           ghostId: installedGhostStoragePart(target),
           dirAbs: dirConfirm.userGranted ? dirConfirm.approvedRealPath : dir,
@@ -3252,6 +3253,7 @@ function getCindyGhostsMcpDeps(
           userGranted: dirConfirm.userGranted,
           ...(dirConfirm.userGranted ? { expectedRealPath: dirConfirm.approvedRealPath } : {}),
         });
+        if (handoffExpired()) return handoffDenied;
         if (!deposited.ok) {
           return { ok: false, errorCode: 'DIR_INVALID', message: deposited.message };
         }
