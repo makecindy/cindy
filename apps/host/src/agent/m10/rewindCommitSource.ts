@@ -1,10 +1,11 @@
-import { matchEngineKind, type Maker, type RewindCommitOptions, type Session } from '@cindy/maker-core';
+import { matchEngineKind, type ActiveNativeTurn, type Maker, type RewindCommitOptions, type Session } from '@cindy/maker-core';
 import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { isDeepStrictEqual } from 'node:util';
 import type Database from 'better-sqlite3';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import {
   buildNativeContextReset,
+  collectCodexRowTurnIds,
   hasLinkedPiUserEntry,
   hasRetainedPiNativeUserBeforeTail,
   isIntactNativeRelocationBoundary,
@@ -12,8 +13,11 @@ import {
   isMainThreadUserRow,
   isNativeTurnOutputRow,
   loadRewindContext,
+  readCodexActiveNativeTurns,
   readLiveCodexFailedSamplingTurnId,
   readPiActiveBranchUserEntryIds,
+  resolveRetainedCodexTurnBeforeTarget,
+  type CodexRetainedTurnResolution,
   type RewindOrchestrationPorts,
 } from '../../../../desktop/src/main/maker-orchestration/rewind.js';
 import {
@@ -79,6 +83,7 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
   const rows = db.prepare(`SELECT id, client_id AS clientId, role,
     CASE WHEN role IN ('agent_switch', 'user', 'assistant') THEN content ELSE '' END AS content,
     CASE WHEN role IN ('agent_switch', 'context_rebuild') AND json_valid(content) AND json_type(content, '$.consumed') = 'true' THEN 1 ELSE 0 END AS boundaryConsumed,
+    CASE WHEN role = 'agent_switch' AND json_valid(content) AND json_type(content, '$.resumed') = 'true' THEN 1 ELSE 0 END AS boundaryResumed,
     CASE WHEN role = 'context_rebuild' AND json_valid(content) AND json_type(content, '$.sourceUserClientId') = 'text' THEN json_extract(content, '$.sourceUserClientId') ELSE NULL END AS rebuildSourceUserClientId,
     agent_meta AS agentMeta, created_at AS createdAt
     FROM messages WHERE session_id = ? AND created_at > ? AND (rewind_at IS NULL OR role = 'context_rebuild')
@@ -87,6 +92,7 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
       id: string;
       clientId: string;
       boundaryConsumed: number;
+      boundaryResumed: number;
       rebuildSourceUserClientId: string | null;
     })[];
   const index = rows.findIndex(row => row.id === anchor.id);
@@ -110,8 +116,12 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
   let blockedByBoundary = false;
   let needsNativeRetainedTurnProbe = false;
   let retainedCodexLastTurnId: string | undefined;
+  let boundaryCreatedAt: number | undefined;
+  let boundaryResumed = false;
   if (lastBoundaryIndex >= 0) {
     const boundary = before[lastBoundaryIndex]!;
+    boundaryCreatedAt = boundary.createdAt;
+    boundaryResumed = boundary.boundaryResumed === 1;
     if (!isIntactParkedReturnBoundary(boundary)) {
       const afterBoundary = before.slice(lastBoundaryIndex + 1);
       const hasPriorUser = before.slice(0, lastBoundaryIndex).some(row => row.role === 'user');
@@ -164,10 +174,13 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
   return {
     kind: 'ready' as const,
     before,
+    tail,
     tailTurnsToDrop: turns.length,
     blockedByBoundary,
     needsNativeRetainedTurnProbe,
     retainedCodexLastTurnId,
+    boundaryCreatedAt,
+    boundaryResumed,
   };
 }
 
@@ -176,25 +189,51 @@ function needsNativeRetainedTurnProbe(db: Database.Database, session: Session, a
   return inspection.kind === 'ready' && inspection.needsNativeRetainedTurnProbe;
 }
 
+interface HostNativeBoundaryProbe {
+  piActiveUserEntryIds?: readonly string[] | null;
+  codexActiveNativeTurns?: readonly ActiveNativeTurn[] | null;
+}
+
 function nativePlan(
   db: Database.Database,
   session: Session,
   anchor: Anchor,
-  nativeActiveTurnIds?: readonly string[] | null,
+  nativeProbe?: HostNativeBoundaryProbe,
 ): NativePlan {
   const inspection = inspectNativeBoundary(db, session, anchor);
   if (inspection.kind === 'changed') return changed();
   if (inspection.kind === 'unsupported') return unsupported();
-  const hasRetainedProbedTurn =
-    inspection.needsNativeRetainedTurnProbe &&
-    (session.agentKind === 'pi'
-      ? hasRetainedPiNativeUserBeforeTail(nativeActiveTurnIds, inspection.tailTurnsToDrop, anchor.agentMeta)
-      : session.agentKind === 'codex' &&
-        Boolean(
-          nativeActiveTurnIds &&
-            inspection.tailTurnsToDrop > 0 &&
-            nativeActiveTurnIds.length > inspection.tailTurnsToDrop,
-        ));
+  let codexProbedResolution: CodexRetainedTurnResolution | undefined;
+  let hasRetainedProbedTurn = false;
+  if (inspection.needsNativeRetainedTurnProbe) {
+    if (session.agentKind === 'pi') {
+      hasRetainedProbedTurn = hasRetainedPiNativeUserBeforeTail(
+        nativeProbe?.piActiveUserEntryIds,
+        inspection.tailTurnsToDrop,
+        anchor.agentMeta,
+      );
+    } else if (session.agentKind === 'codex') {
+      const liveSdkSessionId = nativeId(session.sdkSessionId) ?? undefined;
+      const tailKnownTurnIds = liveSdkSessionId
+        ? collectCodexRowTurnIds(inspection.tail, liveSdkSessionId)
+        : undefined;
+      codexProbedResolution = nativeProbe?.codexActiveNativeTurns
+        ? resolveRetainedCodexTurnBeforeTarget(nativeProbe.codexActiveNativeTurns, anchor.createdAt, {
+            tailKnownTurnIds,
+            ...(inspection.boundaryResumed && inspection.boundaryCreatedAt !== undefined
+              ? {
+                  minRetainedStartedAtSec: Math.floor(inspection.boundaryCreatedAt / 1000),
+                  excludeMinRetainedSecond: true,
+                }
+              : {}),
+          })
+        : { status: 'ambiguous' };
+      if (codexProbedResolution.status === 'ambiguous') {
+        throwIpcError('REWIND_UNSUPPORTED_HISTORY', 'Unable to determine Codex native turn cutoff before rewind');
+      }
+      hasRetainedProbedTurn = codexProbedResolution.status === 'retained';
+    }
+  }
   if (inspection.blockedByBoundary && !hasRetainedProbedTurn) {
     return unsupported();
   }
@@ -203,18 +242,19 @@ function nativePlan(
     acp: unsupported,
     pi: () => ({ user: '', prior: '', options: { tailTurnsToDrop } }),
     codex: () => {
-      const probedLastTurnId =
-        hasRetainedProbedTurn && nativeActiveTurnIds
-          ? nativeActiveTurnIds[nativeActiveTurnIds.length - tailTurnsToDrop - 1]
-          : undefined;
+      const codexTailTurnsToDrop = codexProbedResolution?.tailTurnsToDrop ?? tailTurnsToDrop;
       const lastTurnId =
         resolveCodexTurnAnchor(before, session.sdkSessionId) ??
         inspection.retainedCodexLastTurnId ??
-        probedLastTurnId;
+        codexProbedResolution?.lastTurnId;
       const forkAtTimestampMs = lastTurnId ? undefined : resolveCodexForkEventTimestamp(before);
       const rewindsToNativeThreadStart = !lastTurnId && forkAtTimestampMs === undefined &&
         isCodexNativeThreadStart(before, session.sdkSessionId);
-      return { user: '', prior: '', options: { tailTurnsToDrop, lastTurnId, forkAtTimestampMs, rewindsToNativeThreadStart } };
+      return {
+        user: '',
+        prior: '',
+        options: { tailTurnsToDrop: codexTailTurnsToDrop, lastTurnId, forkAtTimestampMs, rewindsToNativeThreadStart },
+      };
     },
     'claude-code': unsupported,
   });
@@ -302,7 +342,7 @@ export function bindRewindCommitSource(ports: RewindSources) {
     if (restore && !workspace) return unsupported();
     const targetClientId = context?.targetClientId ?? repeated?.head ?? clientId;
     const anchor = withDb(db => readAnchor(db, task, targetClientId));
-    let nativeActiveTurnIds: readonly string[] | null | undefined;
+    let nativeProbe: HostNativeBoundaryProbe | undefined;
     if (
       !repeated &&
       !replayed &&
@@ -311,15 +351,27 @@ export function bindRewindCommitSource(ports: RewindSources) {
       !original.isTurnRunning() &&
       withDb(db => needsNativeRetainedTurnProbe(db, original, anchor))
     ) {
-      const probe = await readPiActiveBranchUserEntryIds(original);
-      assertWriter();
-      if (probe.status !== 'ok') {
-        throwIpcError(
-          'REWIND_UNSUPPORTED_HISTORY',
-          `Unable to inspect live ${original.agentKind === 'pi' ? 'Pi' : 'Codex'} session history before rewind`,
-        );
+      if (original.agentKind === 'pi') {
+        const probe = await readPiActiveBranchUserEntryIds(original);
+        assertWriter();
+        if (probe.status !== 'ok') {
+          throwIpcError(
+            'REWIND_UNSUPPORTED_HISTORY',
+            'Unable to inspect live Pi session history before rewind',
+          );
+        }
+        nativeProbe = { piActiveUserEntryIds: probe.entryIds };
+      } else {
+        const probe = await readCodexActiveNativeTurns(original);
+        assertWriter();
+        if (probe.status !== 'ok') {
+          throwIpcError(
+            'REWIND_UNSUPPORTED_HISTORY',
+            'Unable to inspect live Codex session history before rewind',
+          );
+        }
+        nativeProbe = { codexActiveNativeTurns: probe.turns };
       }
-      nativeActiveTurnIds = probe.entryIds;
     }
     const plan = () => withDb(db => {
       if (original && !retired && (original.getStatus() !== 'active' || original.isTurnRunning()))
@@ -328,8 +380,8 @@ export function bindRewindCommitSource(ports: RewindSources) {
           directory !== physicalHistoryDirectory(task.workDir) ||
           !isDeepStrictEqual(readAnchor(db, task, targetClientId), anchor)) return changed();
       if (!replayed) {
-        if (nativeActiveTurnIds !== undefined && !isDeepStrictEqual(readRevision(db), revision)) return changed();
-        return nativePlan(db, original!, anchor, nativeActiveTurnIds);
+        if (nativeProbe !== undefined && !isDeepStrictEqual(readRevision(db), revision)) return changed();
+        return nativePlan(db, original!, anchor, nativeProbe);
       }
       if (!isDeepStrictEqual(readRevision(db), revision)) return changed();
       return { user: '', prior: '' };

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { CodexAgent, Session, type Capabilities, type AgentSessionHandle, type Logger, type RewindCommitOptions, type SessionTreeSnapshot } from '@cindy/maker-core';
+import { CodexAgent, Session, type ActiveNativeTurn, type Capabilities, type AgentSessionHandle, type Logger, type RewindCommitOptions, type SessionTreeSnapshot } from '@cindy/maker-core';
 import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
 import { openForkDatabase } from '../../test-support/fork-receipt-fixture.js';
 import { createHostMakerLifecycleHooks } from '../runtime.js';
@@ -512,6 +512,7 @@ async function codexOrPiBoundaryFixture(
     hiddenTurnAfterBoundary?: 'completed' | 'incomplete' | 'accepted-pi-no-output';
     targetAgentMeta?: Record<string, unknown>;
     activeBranchUserEntryIds?: string[];
+    activeNativeTurns?: ActiveNativeTurn[];
     sessionTree?: SessionTreeSnapshot;
     sessionTreeError?: Error;
   },
@@ -673,6 +674,9 @@ async function codexOrPiBoundaryFixture(
     setInteractionResolver() {},
     ...(opts.activeBranchUserEntryIds
       ? { async getActiveBranchUserEntryIds() { return opts.activeBranchUserEntryIds!; } }
+      : {}),
+    ...(opts.activeNativeTurns
+      ? { async getActiveNativeTurns() { return opts.activeNativeTurns!; } }
       : {}),
     ...(opts.sessionTree
       ? { async getSessionTree() { return opts.sessionTree!; } }
@@ -839,7 +843,9 @@ for (const agentKind of ['codex', 'pi'] as const) {
         consumed: true,
       },
       replayedAssistantAfterBoundary: false,
-      activeBranchUserEntryIds: ['entry-q1'],
+      ...(agentKind === 'pi'
+        ? { activeBranchUserEntryIds: ['entry-q1'] }
+        : { activeNativeTurns: [{ id: 'turn-q1', startedAt: 5 }] }),
     });
     await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
     assert.equal(f.nativeCalls.length, 0);
@@ -868,7 +874,9 @@ for (const agentKind of ['codex', 'pi'] as const) {
     const f = await codexOrPiBoundaryFixture(t, agentKind, 'agent_switch', {
       withConversation: false,
       hiddenTurnAfterBoundary: 'incomplete',
-      activeBranchUserEntryIds: ['entry-q1'],
+      ...(agentKind === 'pi'
+        ? { activeBranchUserEntryIds: ['entry-q1'] }
+        : { activeNativeTurns: [{ id: 'turn-q1', startedAt: 5 }] }),
     });
     await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
     assert.equal(f.nativeCalls.length, 0);
@@ -895,7 +903,7 @@ test('codex host native-only rewind does not treat piEntryId on an outputless hi
   const f = await codexOrPiBoundaryFixture(t, 'codex', 'agent_switch', {
     withConversation: false,
     hiddenTurnAfterBoundary: 'accepted-pi-no-output',
-    activeBranchUserEntryIds: ['turn-q1'],
+    activeNativeTurns: [{ id: 'turn-q1', startedAt: 5 }],
   });
   await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
   assert.equal(f.nativeCalls.length, 0);
@@ -1238,7 +1246,10 @@ for (const withConversation of [true, false] as const) {
       },
       replayedAssistantAfterBoundary: false,
       failedReplayAgentMeta: { failedSamplingAttempt: true },
-      activeBranchUserEntryIds: ['turn-replay-failed', 'turn-q1'],
+      activeNativeTurns: [
+        { id: 'turn-replay-failed', startedAt: 3 },
+        { id: 'turn-q1', startedAt: 4 },
+      ],
     });
     await f.run('q1');
     assert.equal(f.nativeCalls.length, 1);
@@ -1266,6 +1277,61 @@ for (const withConversation of [true, false] as const) {
     assert.equal(f.closes(), 0);
     assert.equal(f.sdk(), 'source-native');
     assert.equal(f.markers().length, 1);
+  });
+
+  test(`codex host rewind anchors before all native attempts of a retried target turn (withConversation=${withConversation})`, async t => {
+    const f = await codexOrPiBoundaryFixture(t, 'codex', 'context_rebuild', {
+      withConversation,
+      rebuildContent: {
+        reason: 'context-overflow',
+        sourceUserClientId: 'q0',
+        handoff: 'overflow summary',
+        consumed: true,
+      },
+      replayedAssistantAfterBoundary: false,
+      activeNativeTurns: [
+        { id: 'turn-replay-failed', startedAt: 3 },
+        { id: 'turn-q1-failed', startedAt: 4 },
+        { id: 'turn-q1-retry', startedAt: 5 },
+      ],
+    });
+    await f.run('q1');
+    assert.equal(f.nativeCalls.length, 1);
+    assert.equal(f.nativeCalls[0]?.tailTurnsToDrop, 2);
+    assert.equal(f.nativeCalls[0]?.lastTurnId, 'turn-replay-failed');
+    assert.equal(f.closes(), 0);
+    assert.equal(f.sdk(), 'source-native');
+    assert.equal(f.markers().length, 1);
+  });
+
+  test(`codex host rewind rejects native-only or rebuilds when overflow source was not accepted and target retried (withConversation=${withConversation})`, async t => {
+    const f = await codexOrPiBoundaryFixture(t, 'codex', 'context_rebuild', {
+      withConversation,
+      rebuildContent: {
+        reason: 'context-overflow',
+        sourceUserClientId: 'q0',
+        handoff: 'overflow summary',
+        consumed: true,
+      },
+      replayedAssistantAfterBoundary: false,
+      activeNativeTurns: [
+        { id: 'turn-q1-failed', startedAt: 5 },
+        { id: 'turn-q1-retry', startedAt: 6 },
+      ],
+    });
+    if (withConversation) {
+      await f.run('q1');
+      assert.equal(f.nativeCalls.length, 0);
+      assert.equal(f.closes(), 1);
+      assert.equal(f.sdk(), null);
+      assert.equal(f.markers().length, 2);
+    } else {
+      await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
+      assert.equal(f.nativeCalls.length, 0);
+      assert.equal(f.closes(), 0);
+      assert.equal(f.sdk(), 'source-native');
+      assert.equal(f.markers().length, 1);
+    }
   });
 }
 

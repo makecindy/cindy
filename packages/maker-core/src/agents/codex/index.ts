@@ -82,6 +82,7 @@ import type { AgentCredentialMode } from '../../interfaces/auth-adapter.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../interfaces/auth-adapter.js';
 import {
   NotSupportedError,
+  type ActiveNativeTurn,
   type Capabilities,
   type ManualCompactResult,
   type EffortDescriptor,
@@ -185,6 +186,7 @@ import { commandExecutionDisplayInput } from './command-display.js';
 import { asyncUserInputQuestions, isOrcaQuestionPolicyEcho, orcaQuestionPolicyFeedback } from './async-user-input.js';
 import {
   codexUserAgentAtLeast,
+  codexUserAgentKnownBelow,
   supportsCodexThreadRollback,
   supportsCodexApprovalsReviewerProtocol,
   supportsCodexReadonlyReferenceDirs,
@@ -279,7 +281,7 @@ import {
 import { hasCurrentTeammateInstructions, rememberDeliveredTeammateInstructions, teammateRuntimeInstructionItem } from './teammate-runtime-instructions.js';
 import { CodexHistoryRecoveryRequiredError, isCodexHistoryRecoveryRequired } from './history-recovery.js';
 import { CodexForkError, type CodexForkStage } from './fork-error.js';
-import { listCodexTerminalTurnIds, resolveForkTurnAnchor } from './fork-turn-anchor.js';
+import { listCodexTerminalTurns, resolveForkTurnAnchor } from './fork-turn-anchor.js';
 import { parseReconnectAttemptMessage, type ReconnectAttempt } from '../shared/network-error.js';
 import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 import {
@@ -462,6 +464,17 @@ export function isCodexPaginatedRollbackUnsupportedError(error: unknown): boolea
 export function isCodexRollbackMethodRemovedError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   return /unknown variant [`'"]?thread\/rollback[`'"]?/i.test(message);
+}
+
+function isCodexTurnsListMethodUnsupportedError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === JSONRPC_ERROR_CODE.METHOD_NOT_FOUND) return true;
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return (
+    /unknown variant [`'"]?thread\/turns\/list[`'"]?/i.test(message) ||
+    /unknown method/i.test(message) ||
+    /method not found/i.test(message)
+  );
 }
 
 export function isCodexRollbackUnavailableError(error: unknown): boolean {
@@ -15259,18 +15272,53 @@ assertRouteCurrent();
         };
       },
 
+      async getActiveNativeTurns(): Promise<ActiveNativeTurn[]> {
+        if (codexUserAgentKnownBelow(initResp.userAgent, [0, 153, 4])) {
+          throw new NotSupportedError('activeNativeTurns', {
+            supported: false,
+            reason: 'not-implemented',
+          });
+        }
+        assertCurrentHost('thread/turns/list');
+        try {
+          return await listCodexTerminalTurns(
+            (method, params) => host.request<ThreadTurnsListResponse>(method, params as ThreadTurnsListParams),
+            threadId,
+          );
+        } catch (error) {
+          if (isCodexTurnsListMethodUnsupportedError(error)) {
+            throw new NotSupportedError('activeNativeTurns', {
+              supported: false,
+              reason: 'not-implemented',
+            });
+          }
+          throw error;
+        }
+      },
+
       async getActiveBranchUserEntryIds(): Promise<string[]> {
-        if (!codexUserAgentAtLeast(initResp.userAgent, [0, 153, 4])) {
+        if (codexUserAgentKnownBelow(initResp.userAgent, [0, 153, 4])) {
           throw new NotSupportedError('activeBranchUserEntryIds', {
             supported: false,
             reason: 'not-implemented',
           });
         }
         assertCurrentHost('thread/turns/list');
-        return listCodexTerminalTurnIds(
-          (method, params) => host.request<ThreadTurnsListResponse>(method, params as ThreadTurnsListParams),
-          threadId,
-        );
+        try {
+          const turns = await listCodexTerminalTurns(
+            (method, params) => host.request<ThreadTurnsListResponse>(method, params as ThreadTurnsListParams),
+            threadId,
+          );
+          return turns.map((turn) => turn.id);
+        } catch (error) {
+          if (isCodexTurnsListMethodUnsupportedError(error)) {
+            throw new NotSupportedError('activeBranchUserEntryIds', {
+              supported: false,
+              reason: 'not-implemented',
+            });
+          }
+          throw error;
+        }
       },
 
       finalDispatchGuard: !hosted && !opts.remoteHostId,

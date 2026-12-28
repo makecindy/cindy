@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
-import { NotSupportedError, type SessionTreeSnapshot } from '@cindy/maker-core';
+import { NotSupportedError, type ActiveNativeTurn, type SessionTreeSnapshot } from '@cindy/maker-core';
 
 import type { DbClient } from '../localDb/client/DbClient';
 import { findPendingAgentHandoff, hasPendingMessageRewind } from '../localDb/agentHandoffPendingQueries.js';
@@ -44,6 +44,7 @@ type FakeSession = {
   commitRewindFiles: typeof commitRewindFilesMock;
   previewRewindFiles: ReturnType<typeof vi.fn>;
   getActiveBranchUserEntryIds?: () => Promise<string[]>;
+  getActiveNativeTurns?: () => Promise<ActiveNativeTurn[]>;
   getSessionTree?: () => Promise<SessionTreeSnapshot>;
 };
 
@@ -148,6 +149,7 @@ const oldAnchorMeta = JSON.stringify({
 beforeEach(() => {
   fakeSession.agentKind = 'codex';
   delete fakeSession.getActiveBranchUserEntryIds;
+  delete fakeSession.getActiveNativeTurns;
   delete fakeSession.getSessionTree;
   liveSession = fakeSession;
   sqlite = new Database(':memory:');
@@ -1179,7 +1181,13 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
     '$0: still rebuilds when overflow source replay did not produce a completed native turn before target',
     async (agent) => {
       fakeSession.agentKind = agent;
-      fakeSession.getActiveBranchUserEntryIds = vi.fn(async () => ['entry-u3']);
+      if (agent === 'pi') {
+        fakeSession.getActiveBranchUserEntryIds = vi.fn(async () => ['entry-u3']);
+      } else {
+        fakeSession.getActiveNativeTurns = vi.fn(async (): Promise<ActiveNativeTurn[]> => [
+          { id: 'turn-u3', startedAt: 6 },
+        ]);
+      }
       insertSession({ agentKind: agent });
       txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
 
@@ -1228,7 +1236,9 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
 
   it('codex: ignores subagent or stale-thread assistant rows when checking overflow source replay output', async () => {
     fakeSession.agentKind = 'codex';
-    fakeSession.getActiveBranchUserEntryIds = vi.fn(async () => ['turn-u3']);
+    fakeSession.getActiveNativeTurns = vi.fn(async (): Promise<ActiveNativeTurn[]> => [
+      { id: 'turn-u3', startedAt: 6 },
+    ]);
     insertSession({ agentKind: 'codex' });
     txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
 
@@ -1356,7 +1366,13 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
     '$0: still rebuilds when an auto-resume hidden turn after agent_switch has no completed native output',
     async (agent) => {
       fakeSession.agentKind = agent;
-      fakeSession.getActiveBranchUserEntryIds = vi.fn(async () => ['entry-u2']);
+      if (agent === 'pi') {
+        fakeSession.getActiveBranchUserEntryIds = vi.fn(async () => ['entry-u2']);
+      } else {
+        fakeSession.getActiveNativeTurns = vi.fn(async (): Promise<ActiveNativeTurn[]> => [
+          { id: 'turn-u2', startedAt: 6 },
+        ]);
+      }
       insertSession({ agentKind: agent });
       txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
 
@@ -2302,7 +2318,10 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
 
   it('codex: keeps native rollback when an unattributed failed overflow replay is verified retained by live turn probe', async () => {
     fakeSession.agentKind = 'codex';
-    fakeSession.getActiveBranchUserEntryIds = vi.fn(async () => ['turn-replay-failed', 'turn-u3']);
+    fakeSession.getActiveNativeTurns = vi.fn(async (): Promise<ActiveNativeTurn[]> => [
+      { id: 'turn-replay-failed', startedAt: 3 },
+      { id: 'turn-u3', startedAt: 5 },
+    ]);
     insertSession({ agentKind: 'codex' });
     txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
 
@@ -2381,6 +2400,128 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
     });
     insertMessage({ id: 'u3', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '后续可见消息' }) });
     insertMessage({ id: 'a3', role: 'assistant', createdAt: 6000, content: JSON.stringify('后续可见回复') });
+
+    await expect(
+      commitRewindAtMessage('sess-1', 'u3', { requireLatestUser: true, allowFileRestore: false }),
+    ).rejects.toMatchObject({ code: 'REWIND_UNSUPPORTED_HISTORY' });
+
+    expect(closeSessionMock).not.toHaveBeenCalled();
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(await findPendingAgentHandoff('sess-1')).toBeNull();
+  });
+
+  it('codex: anchors before all native attempts of a retried target turn instead of subtracting persisted user count', async () => {
+    fakeSession.agentKind = 'codex';
+    fakeSession.getActiveNativeTurns = vi.fn(async (): Promise<ActiveNativeTurn[]> => [
+      { id: 'turn-replay-failed', startedAt: 3 },
+      { id: 'turn-u3-failed', startedAt: 5 },
+      { id: 'turn-u3-retry', startedAt: 6 },
+    ]);
+    insertSession({ agentKind: 'codex' });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+    insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '溢出前背景' }) });
+    insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('溢出前回复') });
+    insertMessage({
+      id: 'u2',
+      role: 'user',
+      createdAt: 3000,
+      content: JSON.stringify({ text: '带图溢出源消息', images: [{ path: '/tmp/codex-overflow.png' }], files: [] }),
+    });
+    insertMessage({
+      id: 'rebuild-overflow',
+      role: 'context_rebuild',
+      createdAt: 3500,
+      rewindAt: 3500,
+      content: JSON.stringify({
+        reason: 'context-overflow',
+        sourceUserClientId: 'u2',
+        handoff: 'overflow summary',
+        consumed: true,
+      }),
+    });
+    insertMessage({ id: 'u3', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '发生自动重试的可见消息' }) });
+    insertMessage({ id: 'a3', role: 'assistant', createdAt: 6500, content: JSON.stringify('自动重试后的回复') });
+
+    await commitRewindAtMessage('sess-1', 'u3', { requireLatestUser: true, allowFileRestore: false });
+
+    expect(closeSessionMock).not.toHaveBeenCalled();
+    expect(commitRewindFilesMock).toHaveBeenCalledWith(
+      '',
+      '',
+      expect.objectContaining({ tailTurnsToDrop: 2, lastTurnId: 'turn-replay-failed' }),
+    );
+    expect(await findPendingAgentHandoff('sess-1')).toBeNull();
+  });
+
+  it('codex: still rebuilds when overflow source was not accepted and target underwent an automatic retry', async () => {
+    fakeSession.agentKind = 'codex';
+    fakeSession.getActiveNativeTurns = vi.fn(async (): Promise<ActiveNativeTurn[]> => [
+      { id: 'turn-u3-failed', startedAt: 6 },
+      { id: 'turn-u3-retry', startedAt: 7 },
+    ]);
+    insertSession({ agentKind: 'codex' });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+    insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '溢出前背景' }) });
+    insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('溢出前回复') });
+    insertMessage({
+      id: 'u2',
+      role: 'user',
+      createdAt: 3000,
+      content: JSON.stringify({ text: '未进入原生线程的溢出源消息' }),
+    });
+    insertMessage({
+      id: 'rebuild-overflow',
+      role: 'context_rebuild',
+      createdAt: 3500,
+      rewindAt: 3500,
+      content: JSON.stringify({
+        reason: 'context-overflow',
+        sourceUserClientId: 'u2',
+        handoff: 'overflow summary',
+        consumed: true,
+      }),
+    });
+    insertMessage({ id: 'u3', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '发生自动重试的可见消息' }) });
+    insertMessage({ id: 'a3', role: 'assistant', createdAt: 7500, content: JSON.stringify('自动重试后的回复') });
+
+    await commitRewindAtMessage('sess-1', 'u3', { requireLatestUser: true, allowFileRestore: false });
+
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+    const pending = await findPendingAgentHandoff('sess-1');
+    expect(pending).toContain('溢出前背景');
+    expect(pending).toContain('未进入原生线程的溢出源消息');
+    expect(pending).not.toContain('发生自动重试的可见消息');
+  });
+
+  it('codex: aborts without closing or rebuilding when same-second native turn cutoff is ambiguous', async () => {
+    fakeSession.agentKind = 'codex';
+    fakeSession.getActiveNativeTurns = vi.fn(async (): Promise<ActiveNativeTurn[]> => [
+      { id: 'turn-ambiguous', startedAt: 5 },
+      { id: 'turn-u3-retry', startedAt: 6 },
+    ]);
+    insertSession({ agentKind: 'codex' });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+    insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '溢出前背景' }) });
+    insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('溢出前回复') });
+    insertMessage({ id: 'u2', role: 'user', createdAt: 3000, content: JSON.stringify({ text: '带图溢出源消息' }) });
+    insertMessage({
+      id: 'rebuild-overflow',
+      role: 'context_rebuild',
+      createdAt: 3500,
+      rewindAt: 3500,
+      content: JSON.stringify({
+        reason: 'context-overflow',
+        sourceUserClientId: 'u2',
+        handoff: 'overflow summary',
+        consumed: true,
+      }),
+    });
+    insertMessage({ id: 'u3', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '同秒歧义目标消息' }) });
+    insertMessage({ id: 'a3', role: 'assistant', createdAt: 6500, content: JSON.stringify('回复') });
 
     await expect(
       commitRewindAtMessage('sess-1', 'u3', { requireLatestUser: true, allowFileRestore: false }),

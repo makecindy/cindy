@@ -32,6 +32,7 @@ import type {
   ModelDescriptor,
   NavigateSessionTreeOptions,
   NavigateSessionTreeResult,
+  ActiveNativeTurn,
   SessionTreeSnapshot,
 } from '../types/capabilities.js';
 import type { CapabilityRoutingPolicy } from '../types/capability-routing.js';
@@ -1760,6 +1761,7 @@ export interface AgentSessionHandle {
   compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>, reading?: ManualCompactReading): Promise<ManualCompactResult>;
 
   getActiveBranchUserEntryIds?(): Promise<string[]>;
+  getActiveNativeTurns?(): Promise<ActiveNativeTurn[]>;
 
   getSessionTree?(): Promise<SessionTreeSnapshot>;
   readonly navigationDispatchGuard?: boolean;

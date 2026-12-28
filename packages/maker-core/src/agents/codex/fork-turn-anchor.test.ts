@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { listCodexTerminalTurnIds, resolveForkTurnAnchor } from './fork-turn-anchor.js';
+import { listCodexTerminalTurnIds, listCodexTerminalTurns, resolveForkTurnAnchor } from './fork-turn-anchor.js';
 
 describe('resolveForkTurnAnchor', () => {
   it('rejects a missing event timestamp before querying native history', async () => {
@@ -86,6 +86,20 @@ describe('listCodexTerminalTurnIds', () => {
     expect(request.mock.calls.map(([, params]) => params)).toEqual([
       { threadId: 'thread-1', limit: 100, sortDirection: 'desc', itemsView: 'notLoaded' },
       { threadId: 'thread-1', cursor: 'page-2', limit: 100, sortDirection: 'desc', itemsView: 'notLoaded' },
+    ]);
+  });
+
+  it('preserves startedAt timestamps oldest-first in listCodexTerminalTurns', async () => {
+    const request = vi.fn().mockResolvedValue({
+      data: [
+        { id: 'turn-2', status: 'completed', startedAt: 200 },
+        { id: 'turn-1', status: 'failed', startedAt: 100 },
+      ],
+      nextCursor: null,
+    });
+    await expect(listCodexTerminalTurns(request, 'thread-1')).resolves.toEqual([
+      { id: 'turn-1', startedAt: 100 },
+      { id: 'turn-2', startedAt: 200 },
     ]);
   });
 

@@ -30457,6 +30457,84 @@ describe('CodexAgent rewind', () => {
     await handle.close();
   });
 
+  it('probes thread/turns/list on unversioned codex-remote servers and rejects known-old versions before probing', async () => {
+    const remoteAgent = new CodexAgent(createDeps());
+    const remoteHost = installFakeHost(remoteAgent, (method) => {
+      if (method === Method.ThreadTurnsList) {
+        return {
+          data: [
+            { id: 'target-retry', status: 'completed', startedAt: 200 },
+            { id: 'source-failed', status: 'failed', startedAt: 100 },
+          ],
+          nextCursor: null,
+        };
+      }
+    }, { userAgent: 'codex-remote' });
+    const remoteHandle = await remoteAgent.startSession({
+      sessionId: 'session-active-turns-unversioned-remote',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    try {
+      await expect(remoteHandle.getActiveNativeTurns?.()).resolves.toEqual([
+        { id: 'source-failed', startedAt: 100 },
+        { id: 'target-retry', startedAt: 200 },
+      ]);
+      await expect(remoteHandle.getActiveBranchUserEntryIds?.()).resolves.toEqual([
+        'source-failed',
+        'target-retry',
+      ]);
+      expect(remoteHost.request).toHaveBeenCalledWith(
+        Method.ThreadTurnsList,
+        expect.objectContaining({ threadId: 'start-thread-id' }),
+      );
+    } finally {
+      await remoteHandle.close();
+    }
+
+    const unsupportedRemoteAgent = new CodexAgent(createDeps());
+    const unsupportedRemoteHost = installFakeHost(unsupportedRemoteAgent, (method) => {
+      if (method === Method.ThreadTurnsList) {
+        throw Object.assign(new Error('unknown variant `thread/turns/list`'), { code: -32600 });
+      }
+    }, { userAgent: 'codex-remote' });
+    const unsupportedRemoteHandle = await unsupportedRemoteAgent.startSession({
+      sessionId: 'session-active-turns-unversioned-unsupported',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    try {
+      await expect(unsupportedRemoteHandle.getActiveNativeTurns?.()).rejects.toMatchObject({
+        name: 'NotSupportedError',
+      });
+      expect(unsupportedRemoteHost.request).toHaveBeenCalledWith(
+        Method.ThreadTurnsList,
+        expect.objectContaining({ threadId: 'start-thread-id' }),
+      );
+    } finally {
+      await unsupportedRemoteHandle.close();
+    }
+
+    const oldAgent = new CodexAgent(createDeps());
+    const oldHost = installFakeHost(oldAgent, undefined, { userAgent: 'mock-codex/0.153.3' });
+    const oldHandle = await oldAgent.startSession({
+      sessionId: 'session-active-turns-known-old',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    try {
+      await expect(oldHandle.getActiveNativeTurns?.()).rejects.toMatchObject({
+        name: 'NotSupportedError',
+      });
+      await expect(oldHandle.getActiveBranchUserEntryIds?.()).rejects.toMatchObject({
+        name: 'NotSupportedError',
+      });
+      expect(oldHost.request).not.toHaveBeenCalledWith(Method.ThreadTurnsList, expect.anything());
+    } finally {
+      await oldHandle.close();
+    }
+  });
+
   it('classifies the 0.156 unknown-variant rejection as rollback unavailable (#4994)', () => {
     expect(isCodexRollbackMethodRemovedError(new Error(ROLLBACK_REMOVED_ERROR_TEXT))).toBe(true);
     expect(isCodexRollbackUnavailableError(new Error(ROLLBACK_REMOVED_ERROR_TEXT))).toBe(true);

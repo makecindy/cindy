@@ -41,6 +41,7 @@ import type {
   ManualCompactResult,
   NavigateSessionTreeOptions,
   NavigateSessionTreeResult,
+  ActiveNativeTurn,
   SessionTreeSnapshot,
 } from './types/capabilities.js';
 import { NotSupportedError } from './types/capabilities.js';
@@ -2299,6 +2300,14 @@ export class Session {
       throw new NotSupportedError('activeBranchUserEntryIds', { supported: false, reason: 'not-implemented' });
     }
     return this.handle.getActiveBranchUserEntryIds();
+  }
+
+  async getActiveNativeTurns(): Promise<ActiveNativeTurn[]> {
+    this.ensureActive();
+    if (!this.handle.getActiveNativeTurns) {
+      throw new NotSupportedError('activeNativeTurns', { supported: false, reason: 'not-implemented' });
+    }
+    return this.handle.getActiveNativeTurns();
   }
 
   async getSessionTree(): Promise<SessionTreeSnapshot> {
