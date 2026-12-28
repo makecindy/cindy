@@ -1,6 +1,9 @@
+import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
+
 export interface DirtySubmoduleScanOptions {
   timeoutMs: number;
   extraEnv: Record<string, string>;
+  maxBuffer?: number;
 }
 
 export interface DirtySubmoduleGitExec {
@@ -23,7 +26,7 @@ export async function hasDirtySubmodule(
   const { stdout } = await exec(
     ['status', '--porcelain=v2', '--ignore-submodules=none', '--untracked-files=normal'],
     repo,
-    scanOpts,
+    { ...scanOpts, maxBuffer: GIT_LISTING_MAX_BUFFER },
   );
   return parseDirtySubmodulePorcelainV2(stdout);
 }
