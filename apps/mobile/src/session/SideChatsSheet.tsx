@@ -75,7 +75,7 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
     setClosingId(null);
     setError(null);
     setSnap('half');
-    const cacheScope = sideChatsCache.captureScope(cacheDeviceId);
+    const cacheScope = sideChatsCache.captureScope(cacheDeviceId, parentId);
     const invalidate = () => {
       ++generation.current;
       selected.current = null;

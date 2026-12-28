@@ -618,6 +618,29 @@ describe('Step 5 caches and account/relay isolation', () => {
       expect(total()).toBe(0);
     });
 
+    it('rejects late side chat totals after a newer task page even when its count is unchanged', () => {
+      const parent = makeSession({ id: 'main', deviceLinkDeviceId: 'dev-1', sideChatCount: 2 });
+      const page = (sideChatCount: number) =>
+        remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [{ ...parent, sideChatCount }]);
+      const total = () => remoteSessionStore.getHomeSessions().find(row => row.id === parent.id)?.sideChatCount;
+      const read = () => {
+        const scope = captureSideChatsCacheScope('dev-1', parent.id);
+        return () => putCachedSideChats(scope, 'dev-1', parent.id, { confirmedHostIds: ['a', 'b'], count: 2 });
+      };
+      page(2);
+      const beforeDelete = read();
+      page(1);
+      beforeDelete();
+      expect(total()).toBe(1);
+      const beforeRefresh = read();
+      page(1);
+      beforeRefresh();
+      expect(total()).toBe(1);
+      const afterRefresh = read();
+      afterRefresh();
+      expect(total()).toBe(2);
+    });
+
     it('reseeds without double-decrementing deferred closes or overwriting fresher totals from an older cache', () => {
       const parent = makeSession({ id: 'parent-2', deviceLinkDeviceId: 'dev-1', title: 'Main Task', sideChatCount: 2 });
       const first = makeSession({ id: 'side-1', deviceLinkDeviceId: 'dev-1', source: 'side-chat', parentSessionId: parent.id });

@@ -174,7 +174,7 @@ it('clears unlisted running side chats on a complete active-sessions-v2 snapshot
   remoteSessionStore.setDeviceSessions('dev-2', 'Laptop', [session('other-p1')]);
   const child = session('side-p2', { source: 'side-chat', parentSessionId: 'p2' });
   const otherChild = session('side-dev2', { source: 'side-chat', parentSessionId: 'other-p2' });
-  const invoke = vi.fn(async (deviceId: string) => deviceId === 'dev-1' ? [child] : [otherChild]);
+  const invoke = vi.fn().mockImplementation(async (deviceId: string) => deviceId === 'dev-1' ? [child] : [otherChild]);
   const off = observeUnlistedSideChats(invoke, () => true);
   try {
     remoteSessionStore.setActiveSessionSnapshots('dev-1', [

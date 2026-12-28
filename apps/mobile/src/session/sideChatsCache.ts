@@ -20,6 +20,7 @@ export interface SideChatsCacheScope {
   relayGeneration: number;
   deviceId: string;
   revocation: object | undefined;
+  isCountCurrent?: () => boolean;
 }
 
 export interface CachedSideChatsEntry {
@@ -66,7 +67,7 @@ export function clearSideChatsCache(): void {
   cache.clear();
 }
 
-export function captureSideChatsCacheScope(deviceId = ''): SideChatsCacheScope | null {
+export function captureSideChatsCacheScope(deviceId = '', parentId?: string | null): SideChatsCacheScope | null {
   syncScope();
   const owner = getMobileAuthOwner();
   if (owner.switching || !owner.accountKey.trim() || revokedDevicesStore.has(deviceId)) return null;
@@ -76,6 +77,7 @@ export function captureSideChatsCacheScope(deviceId = ''): SideChatsCacheScope |
     relayGeneration: getSelfHostedRelayRouteGeneration(),
     deviceId,
     revocation: revokedDevicesStore.getRevocationToken(deviceId),
+    isCountCurrent: parentId ? remoteSessionStore.captureSideChatCountGuard(parentId) : undefined,
   };
 }
 
@@ -237,7 +239,9 @@ export function putCachedSideChats(
     count,
     updatedAt: now,
   });
-  if (hostIds) remoteSessionStore.setSideChatCount(normalizedDevice, normalizedParent, hostIds.size);
+  if (hostIds && (!scope.isCountCurrent || scope.isCountCurrent())) {
+    remoteSessionStore.setSideChatCount(normalizedDevice, normalizedParent, hostIds.size);
+  }
 }
 
 export function upsertCachedSideChatRow(

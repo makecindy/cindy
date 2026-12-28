@@ -136,6 +136,7 @@ interface DeviceShard {
   sessions: RemoteSession[];
   activeListSubscription?: number;
   pages?: RemoteTaskPages;
+  taskPageToken?: object;
 }
 
 export interface RemoteNewMakerWorktreePreference {
@@ -4676,13 +4677,14 @@ export const remoteSessionStore = {
       && existing.activeListSubscription === activeListSubscription
       && remoteSessionListsEqual(existing.sessions, nextSessions)
     ) {
+      existing.taskPageToken = {};
       if (existing.pages !== pages) {
         existing.pages = pages;
         emit();
       }
       return;
     }
-    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions, activeListSubscription, pages });
+    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions, activeListSubscription, pages, taskPageToken: {} });
     if (existing?.activeListSubscription !== activeListSubscription) bumpHomeStatusVersion();
     sessionCatalogNotifyPending = true;
     recomputeSessions();
@@ -7510,6 +7512,15 @@ export const remoteSessionStore = {
   onSessionRemoved(listener: (deviceId: string, sessionId: string) => void): () => void {
     sessionRemovalListeners.add(listener);
     return () => { sessionRemovalListeners.delete(listener); };
+  },
+
+  captureSideChatCountGuard(parentId: string): () => boolean {
+    const deviceId = sessionDeviceIndex.get(parentId);
+    const page = deviceId && shards.get(deviceId)?.taskPageToken;
+    const count = sessionById(parentId)?.sideChatCount;
+    return () => sessionDeviceIndex.get(parentId) === deviceId
+      && (!deviceId || shards.get(deviceId)?.taskPageToken === page)
+      && sessionById(parentId)?.sideChatCount === count;
   },
 
   setSideChatCount(deviceId: string, parentId: string, count: number): void {

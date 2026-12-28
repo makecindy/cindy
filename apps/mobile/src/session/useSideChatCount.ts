@@ -47,7 +47,7 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
     let request = 0;
     const refresh = () => {
       const epoch = ++request;
-      const cacheScope = captureSideChatsCacheScope(deviceId);
+      const cacheScope = captureSideChatsCacheScope(deviceId, sessionId);
       const isCurrent = () => active && request === epoch && isMobileAuthOwnerCurrent(owner)
         && (!owner.accountKey || isSideChatsCacheScopeCurrent(cacheScope));
       const readHostIds = remoteAvailable

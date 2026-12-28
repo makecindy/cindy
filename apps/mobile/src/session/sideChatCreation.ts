@@ -132,7 +132,7 @@ function captureCacheTargets(deviceId: string, parentId: string, row?: RemoteSes
   return (confirmed?: RemoteSession) => {
     if (!isSideChatsCacheScopeCurrent(source)) return [];
     const targets = confirmed ? cacheDeviceIdsForSideChat(deviceId, parentId, confirmed) : ids;
-    return targets.filter(authorized).map(captureSideChatsCacheScope).filter(scope => scope !== null);
+    return targets.filter(authorized).map(id => captureSideChatsCacheScope(id)).filter(scope => scope !== null);
   };
 }
 
