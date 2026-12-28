@@ -105,6 +105,32 @@ describe('remote provider file paths', () => {
     }
   });
 
+  it('tracks virtual reads by the same physical identity used by a symlinked workspace path', async () => {
+    const home = path.join(root, 'actual-home');
+    const workingDir = path.join(home, 'project');
+    const workingDirLink = path.join(root, 'project-link');
+    fs.mkdirSync(workingDir, { recursive: true });
+    fs.symlinkSync(workingDir, workingDirLink, process.platform === 'win32' ? 'junction' : 'dir');
+    const note = path.join(workingDir, 'note.txt');
+    fs.writeFileSync(note, 'before');
+    const { workspace, executor } = setup(workingDirLink);
+    const shortHome = `${VIRTUAL_ROOT}/home`;
+    workspace.addAliases([{ from: shortHome, to: home }]);
+    try {
+      const read = await executor.callTool('Read', { file_path: `${shortHome}/project/note.txt` });
+      expect(read.isError).toBeFalsy();
+      const edit = await executor.callTool('Edit', {
+        file_path: path.join(workingDirLink, 'note.txt'),
+        old_string: 'before',
+        new_string: 'after',
+      });
+      expect(edit.isError).toBeFalsy();
+      expect(fs.readFileSync(note, 'utf8')).toBe('after');
+    } finally {
+      await executor.close();
+    }
+  });
+
   it('does not retarget project paths through personal skill overlays', async () => {
     const home = path.join(root, 'home');
     const workingDir = path.join(home, 'project');

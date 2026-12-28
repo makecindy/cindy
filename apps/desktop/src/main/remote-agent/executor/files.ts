@@ -216,11 +216,20 @@ export async function rawGlob(
   return lines.map((line) => path.resolve(cwd, line));
 }
 
+function readStatePathKey(absPath: string): string {
+  const resolved = path.resolve(absPath);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
 export class ReadStateTracker {
   private readonly state = new Map<string, number>();
 
   record(absPath: string, mtimeMs: number): void {
-    this.state.set(path.resolve(absPath), mtimeMs);
+    this.state.set(readStatePathKey(absPath), mtimeMs);
     if (this.state.size > 4096) {
       const oldest = this.state.keys().next().value;
       if (oldest !== undefined) this.state.delete(oldest);
@@ -228,7 +237,7 @@ export class ReadStateTracker {
   }
 
   async check(absPath: string): Promise<string | null> {
-    const recorded = this.state.get(path.resolve(absPath));
+    const recorded = this.state.get(readStatePathKey(absPath));
     if (recorded === undefined) return 'File has not been read yet. Read it first before writing to it.';
     const stat = await fsp.stat(absPath);
     if (Math.floor(stat.mtimeMs) > Math.floor(recorded)) {
