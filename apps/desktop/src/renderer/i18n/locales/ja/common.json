@@ -900,7 +900,7 @@
       "detailNote": "Agent は {{name}} のパソコン、または {{name}} が手配した別のパソコンで動き、相手のログインとクォータを使います。チャットの内容と Agent が読み取ったファイルの内容は {{name}} のパソコンを経由し、実際にタスクを実行するパソコンに保存されます。タスクを新規作成するときにモデル一覧で選ぶと使えます。",
       "credentialConsent": {
         "label": "{{name}} を信頼",
-        "description": "オンにすると、この共有を使うタスクがキーなどの機密情報を読み取るときに確認しなくなり、自分のプロバイダーと同じように使えます。このパソコンでのみ有効です。",
+        "description": "オンにすると、この共有を使うタスクがキーなどの機密情報を読み取るときに確認しなくなり、通常プロジェクトでこの端末のプロジェクトメモリを利用できます（個人メモリや他プロジェクトのメモリは含みません）。このパソコンでのみ有効です。",
         "ariaLabel": "{{name}} を信頼（{{provider}}）",
         "writeFailed": "信頼の設定を保存できませんでした"
       },
@@ -1401,6 +1401,9 @@
     "windowsmismatch": "登録済みのサービスが現在の Cindy のバージョンと一致しません。",
     "windowsrefused": "サービスは実行中ですが接続を受け付けませんでした。",
     "windowsinstallRequired": "ロック画面の制御に必要なコンポーネントの準備が必要です。",
+    "windowsRegistered": "リモートデスクトップはオフです。ロック画面の操作サービスは引き続きインストールされています。",
+    "windowsPersistentHint": "管理者が承認すると、サービスは Windows と同時に起動します。この Windows ユーザーの承認は再起動や Cindy の通常の更新後も有効です。サービスはいつでも削除できます。",
+    "windowsPersistentReady": "この Windows ユーザーの承認は再起動や通常の更新後も有効です。サービスを削除すると承認が取り消されます。",
     "windowsSessionHint": "管理者の許可は今回の起動中のみ有効です。Cindy の再起動や更新後は再度許可してください。",
     "windowsunavailable": "ロック画面の操作権限を確認できません。再確認してください。",
     "windowsEnable": "承認して有効化",
@@ -1415,7 +1418,7 @@
     "screenRecording": "画面収録",
     "accessibility": "キーボードとマウスの操作",
     "screenRecordingHelp": "「画面収録」または「画面収録とシステムオーディオ録音」で、現在起動中の {{app}} に画面収録を許可してください。macOS に求められた場合は {{app}} を開き直してください。",
-    "accessibilityHelp": "「プライバシーとセキュリティ」で、システムの案内に表示されたアプリを選択します。「System & App Protection Override」がある場合は操作を許可するアプリを選び、以前のバージョンでは「アクセシビリティ」を有効にしてください。",
+    "accessibilityHelp": "「プライバシーとセキュリティ」で、システムの案内に表示されたアプリを選択します。「システムとアプリの保護の上書き」がある場合は操作を許可するアプリを選び、以前のバージョンでは「アクセシビリティ」を有効にしてください。",
     "permissionChecking": "確認中…",
     "permissionGranted": "許可済み",
     "permissionUnknown": "未確認",
@@ -1431,7 +1434,7 @@
     "title": "リモートデスクトップ",
     "allow": "リモートデスクトップを許可",
     "allowHint": "同じアカウントのデバイスから、このコンピューターの全アプリの表示と操作を許可します。上のデバイス操作も有効にしてください。",
-    "permissionHint": "コンピューターのシステム設定で画面収録とアクセシビリティを許可し、再接続してください。操作の許可は macOS 27.3 以降では「System & App Protection Override」、以前のバージョンでは「アクセシビリティ」で確認できます。",
+    "permissionHint": "コンピューターのシステム設定で画面収録とアクセシビリティを許可し、再接続してください。操作の許可は macOS 27.3 以降では「システムとアプリの保護の上書き」、以前のバージョンでは「アクセシビリティ」で確認できます。",
     "inputUnsupported": "このパソコンの現在のデスクトップ環境では、Cindy によるキーボードとマウスの遠隔操作に対応していません。",
     "controlUnavailable": "キーボードとマウスの遠隔操作を現在利用できません。再接続してください。",
     "standbyHint": "オンにすると、Cindy の終了後もバックグラウンドで接続を待機できます。切断で終了するのは現在の接続だけです。待機を停止するにはオフにしてください。",
@@ -1542,6 +1545,8 @@
       "routeRelay": "中継",
       "connectionRouteHint": "自動はネットワーク状況に応じて経路を選びます。地域をまたぐ直接接続が不安定なときは中継に切り替えてください。",
       "connectionRouteRelayUnavailable": "このネットワークには中継が設定されていないため、直接接続にフォールバックしました。",
+      "floatingWindow": "フローティングウィンドウ",
+      "restoreWindow": "元のウィンドウに戻す",
       "fullscreen": "全画面表示",
       "exitFullscreen": "全画面表示を終了",
       "fps": "フレームレート",
@@ -1659,7 +1664,7 @@
     "credentialSigningRequired": "Mac の開発版に署名設定がありません。Mac で署名を設定して Cindy を再起動し、もう一度お試しください。",
     "credentialPasswordRejected": "Mac のログインパスワードを確認できませんでした。もう一度入力してください。",
     "credentialIdentityChanged": "コンピュータの識別情報を確認できません。未確認のデバイスにはパスワードを送信しません。",
-    "credentialAccessibilityRequired": "接続先の Mac で、リモートデスクトップのガイドに表示されたアプリの操作権限を確認し、再接続してください。操作の許可は macOS 27.3 以降では「System & App Protection Override」、以前のバージョンでは「アクセシビリティ」で確認できます。",
+    "credentialAccessibilityRequired": "接続先の Mac で、リモートデスクトップのガイドに表示されたアプリの操作権限を確認し、再接続してください。操作の許可は macOS 27.3 以降では「システムとアプリの保護の上書き」、以前のバージョンでは「アクセシビリティ」で確認できます。",
     "credentialUnlockUnavailable": "この Mac を安全にロック解除できませんでした。ロック画面で自分のアカウントを選んで再接続してください。解決しない場合は Mac で手動解除してください。",
     "disconnecting": "切断中…",
     "loadingDisplayModes": "解像度を読み込み中…",
@@ -2723,6 +2728,11 @@
         "wide": "ワイド",
         "width": "コンテンツの幅",
         "hint": "チャット欄の左右の余白を除いた幅に対する割合です。狭い欄では自動で調整されます。"
+      },
+      "draftInputPosition": {
+        "label": "新規チャットの入力欄の位置",
+        "center": "中央",
+        "bottom": "下部"
       },
       "selectionMenuPlacement": {
         "label": "テキスト選択メニューの位置",
@@ -3985,7 +3995,7 @@
         },
         "accessibility": {
           "label": "自動入力",
-          "tooltip": "選択したアプリへの音声入力、文章の推敲に使うカーソル付近の文字の読み取り、辞書用の修正検出を Cindy に許可します。Mac に表示される「アクセシビリティ」または「System & App Protection Override」で許可してください。"
+          "tooltip": "選択したアプリへの音声入力、文章の推敲に使うカーソル付近の文字の読み取り、辞書用の修正検出を Cindy に許可します。Mac に表示される「アクセシビリティ」または「システムとアプリの保護の上書き」で許可してください。"
         }
       },
       "interactionSound": {
@@ -4946,6 +4956,7 @@
         "deleteConfirm": {
           "title": "プロバイダーを削除しますか？",
           "description": "Cindy は「{{name}}」を使用できなくなります。メッセージ履歴は保持され、後から再追加できます。",
+          "sharedDescription": "Cindy は「{{name}}」を使用できなくなります。メッセージ履歴は保持され、後から再追加できます。ほかの人との共有も停止し、再追加したあとは改めて共有する必要があります。",
           "confirm": "削除",
           "cancel": "キャンセル"
         },
@@ -5626,6 +5637,7 @@
         "deleteFromCindy": "Cindy から削除",
         "deleteConfirmTitle": "Cindy から Ollama を削除しますか？",
         "deleteConfirmBody": "Cindy 側の接続だけを削除します。Ollama にダウンロード済みのモデルはディスクに残り、サービスも停止しません。",
+        "deleteConfirmSharedBody": "Cindy 側の接続だけを削除します。Ollama にダウンロード済みのモデルはディスクに残り、サービスも停止しません。ほかの人との共有も停止し、再追加したあとは改めて共有する必要があります。",
         "deleteModel": "このモデルを削除",
         "deleteModelConfirmTitle": "{{name}} を削除しますか？",
         "deleteModelConfirmBody": "このパソコンからダウンロード済みのモデルファイルを削除し、Cindy からも取り除きます。必要ならあとから再ダウンロードできます。",
@@ -7378,7 +7390,7 @@
         "permissionIntro": {
           "title": "コンピュータ自動操作を有効化",
           "description": "{{appName}} は Cua Driver をローカルにインストールまたは起動し、画面の読み取りやクリック、入力などを行います。自分でコンピュータ自動操作タスクを開始した場合にのみ有効にしてください。",
-          "macosDescription": "{{appName}} は Cua Driver をローカルにインストールまたは起動し、画面の読み取りやクリック、入力などを行います。自分でコンピュータ自動操作タスクを開始した場合にのみ有効にしてください。 CuaDriver に画面収録を許可してください。「System & App Protection Override」で操作を許可するアプリを選びます。以前の macOS では「アクセシビリティ」を有効にしてください。",
+          "macosDescription": "{{appName}} は Cua Driver をローカルにインストールまたは起動し、画面の読み取りやクリック、入力などを行います。自分でコンピュータ自動操作タスクを開始した場合にのみ有効にしてください。 CuaDriver に画面収録を許可してください。「システムとアプリの保護の上書き」で操作を許可するアプリを選びます。以前の macOS では「アクセシビリティ」を有効にしてください。",
           "confirm": "続行",
           "cancel": "後で"
         },
@@ -7399,7 +7411,7 @@
         },
         "permissions": {
           "title": "システム権限",
-          "macosHint": "CuaDriver に画面収録を許可してください。「System & App Protection Override」で操作を許可するアプリを選びます。以前のバージョンでは「アクセシビリティ」を有効にしてください。",
+          "macosHint": "CuaDriver に画面収録を許可してください。「システムとアプリの保護の上書き」で操作を許可するアプリを選びます。以前のバージョンでは「アクセシビリティ」を有効にしてください。",
           "accessibilityLabel": "キーボードとマウスの操作",
           "screenRecordingLabel": "画面収録",
           "grant": "許可する",
@@ -7789,7 +7801,8 @@
           "failed": {
             "deploy": "デプロイが完了しませんでした",
             "upgrade": "更新が完了しませんでした",
-            "uninstall": "削除が完了しませんでした"
+            "uninstall": "削除が完了しませんでした",
+            "update": "更新が完了しませんでした"
           },
           "elapsed": "経過時間 {{time}}",
           "logs": "デプロイログ",
@@ -7815,7 +7828,9 @@
             "verify": "このコンピュータから接続を確認",
             "finish": "完了",
             "remove": "サービスを停止してファイルを削除"
-          }
+          },
+          "updateIncompleteHint": "前回の更新が完了していません。サーバー上の中継設定が変更されている可能性があるため、更新を再試行してください。",
+          "retryUpdate": "更新を再試行"
         },
         "server": {
           "inUse": "使用中",
@@ -11349,6 +11364,7 @@
         "heroUsage": "累計利用回数",
         "heroWeeklyUsage": "過去7日間の呼び出し",
         "heroWeeklyUsageExplanation": "過去7日間に Cindy が記録した全バージョンのプラグイン機能の呼び出し回数です。自動実行と失敗した呼び出しも含みます。",
+        "pendingUpdate": "新しいバージョン {{value}} をダウンロードしました。プラグインは使用中のため、処理が中断されないよう、使用が終わると自動的に更新されます。",
         "heroInstalledVersion": "インストール済みバージョン",
         "heroListedVersion": "公開中のバージョン",
         "heroLatestUpdate": "最終更新",
@@ -11689,6 +11705,8 @@
         "managingDeviceCaption": "リモートで管理中",
         "managingCloudCaption": "クラウド Cindy を管理中",
         "managingDescription": "変更はこのコンピューターに保存されます。",
+        "accountReconnect": "「{{device}}」でアカウントの再接続が必要な可能性があります",
+        "accountReconnectInSource": "アカウントの再接続が必要な可能性があります。「{{device}}」で、このアカウントを提供するプラグインから操作してください",
         "viewingTarget": "{{device}} にインストール済み",
         "unsupported": "{{device}} の Cindy は、まだリモート管理に対応していません。インストール済みプラグインはここで確認できます。インストール、更新、アンインストール、有効・無効の切り替え、設定、プロジェクト管理を行うには、そのコンピューターの Cindy を更新してください。",
         "refresh": "プラグインを再読み込み",
@@ -11762,7 +11780,17 @@
         "anonymousAuthor": "匿名ユーザー",
         "noReviews": "まだレビューはありません",
         "publicName": "{{name}} として公開されます",
-        "signIn": "ログインするとこのプラグインを評価できます。"
+        "signIn": "ログインするとこのプラグインを評価できます。",
+        "mood1": "合わなかった",
+        "mood2": "改善してほしい",
+        "mood3": "まあまあ",
+        "mood4": "使いやすい",
+        "mood5": "最高",
+        "prompt1": "どこでつまずきましたか？具体的な問題点を教えてください…",
+        "prompt2": "使いにくかった点や改善してほしいところは？",
+        "prompt3": "全体的には悪くないけれど、もっと良くできそうな点は？",
+        "prompt4": "気に入った点や、今後期待することは？",
+        "prompt5": "一番気に入っている使い方をみんなに共有しましょう"
       },
       "usage": {
         "downloadExplanation": "ダウンロード URL の累計リクエスト数です。パッケージ URL の発行成功ごとに 1 回と数え、更新、再インストール、新しい URL を取得する再試行も含みます。インストール成功数ではありません。",
@@ -15684,6 +15712,16 @@
         "addTopicTitle": "トピックタイトルを追加",
         "removeTopicTitle": "トピックタイトルを削除",
         "topicPostManagersOnly": "新しいトピックを投稿できるのはグループオーナーと管理者のみです。既存のトピックを開いて返信できます。",
+        "sendPlugin": "プラグインを送信",
+        "searchPlugins": "公開プラグインを検索",
+        "noPlugins": "該当するプラグインはありません",
+        "morePlugins": "さらに表示",
+        "publicPlugins": "公開プラグイン",
+        "organizationPlugins": "組織のプラグイン",
+        "searchOrganizationPlugins": "組織のプラグインを検索",
+        "organizationPluginDenied": "組織のプラグインへのアクセス権がありません",
+        "pluginDetails": "詳細を見る",
+        "removePlugin": "プラグインを外す",
         "newTopic": "新しいトピック",
         "closeNewTopic": "作成欄を閉じる",
         "slowmodeActive": "低速モード：{{duration}}ごとに 1 件",
@@ -15696,6 +15734,7 @@
         "failed": "送信できませんでした",
         "edit": "編集",
         "editBlocked": "入力欄に内容があります。送信するか消してから、このメッセージを編集してください",
+        "awaitingConfirmation": "送信はまだ確認されていません。再送しないでください。",
         "waitingForFailed": "前のメッセージを送信できなかったため、このメッセージは待機中です。"
       },
       "quote": {
@@ -16107,6 +16146,8 @@
         "readersFailed": "既読リストを読み込めません",
         "readersHeading": "既読",
         "readersOfTotal": "既読 {{read}}/{{total}}",
+        "readersUnreadHeading": "未読",
+        "readersRelevantNote": "メンション・参加者・管理者のみ表示",
         "readerUnknown": "不明なメンバー",
         "invite": "グループに招待",
         "groupCreated": "グループチャットを作成しました",
@@ -19603,7 +19644,7 @@
       "sessionApprovalHint": "このタスクでは以降の認証情報確認を省略します。権限モードやプランモードの変更、または Cindy の終了後は再度確認が必要です。",
       "trustHint": "{{name}} を信頼して毎回確認しない",
       "trustHintWithProvider": "{{name}}（{{provider}}）を信頼して毎回確認しない",
-      "trustScope": "このパソコンのこの共有にのみ適用されます。「設定 → プロバイダー」からいつでもオフにできます。",
+      "trustScope": "通常プロジェクトでローカルのプロジェクトメモリも利用可能になります（個人メモリは共有されません）。このパソコンのこの共有にのみ適用され、「設定 → プロバイダー」からいつでもオフにできます。",
       "trustAction": "信頼して許可"
     },
     "mediaDownload": {
@@ -19844,7 +19885,8 @@
       "unavailable": "利用できません",
       "engineMissing": "このエンジンを提供するプラグインは無効化されたか、アンインストールされています。",
       "worktreeUnsupported": "プラグインエンジンはまだ worktree でタスクを開始できません。worktree をオフにしてから送信してください",
-      "modelChangeFailed": "モデルを切り替えられませんでした"
+      "modelChangeFailed": "モデルを切り替えられませんでした",
+      "speedChangeFailed": "速度を変更できませんでした"
     },
     "workspaceCapsule": {
       "popoverTitle": "タスク作業領域",
@@ -20079,6 +20121,7 @@
   "voiceInputOverlay": {
     "useOriginal": "原文を使う",
     "rateLimited": "音声リクエストが多すぎます。しばらく待ってから再試行してください。",
+    "localModelUnavailable": "このパソコンの認識モデルを利用できません。音声設定でもう一度ダウンロードするか、「常にこのパソコンで認識」をオフにしてください。",
     "status": {
       "listening": "音声入力中",
       "submitting": "確定中",
@@ -20099,7 +20142,7 @@
       "unavailable": "現在のアプリでは自動入力できません。認識テキストをコピーして手動で入力してください。",
       "unconfirmed": "自動入力が成功したか確認できません。必要に応じて認識テキストをコピーしてください。",
       "permission": "現在のアプリへ音声入力するにはアクセシビリティ権限が必要です。権限を許可してから再試行してください。",
-      "appNotAllowed": "{{app}} はこのアプリの制御を許可されていないため、自動入力できませんでした。「System & App Protection Override」で {{app}} にこのアプリを追加するか、テキストをコピーして手動で貼り付けてください。",
+      "appNotAllowed": "{{app}} はこのアプリの制御を許可されていないため、自動入力できませんでした。「システムとアプリの保護の上書き」で {{app}} にこのアプリを追加するか、テキストをコピーして手動で貼り付けてください。",
       "failed": "自動入力に失敗しました。認識テキストをコピーして手動で入力してください。",
       "copiedToClipboard": "Ctrl+V を押して現在のアプリに貼り付けてください。",
       "clipboardUnconfirmed": "システムのクリップボードが更新されたか確認できませんでした。コピーをクリックして手動でコピーしてください。"
@@ -20279,7 +20322,21 @@
       "jumpToSourceContext": "元の位置へ移動",
       "followedUpBelow": "下で補足回答済み",
       "followUpSending": "補足回答を送信中…",
-      "addFollowUp": "さらに補足"
+      "addFollowUp": "さらに補足",
+      "restoredTitle": "再起動前の質問 · {{count}}",
+      "restoredAskedAt": "{{time}} に質問",
+      "restoredStale": "この質問は処理済みか、利用できなくなりました",
+      "restoredVerifyFailed": "この質問を今は確認できませんでした。もう一度お試しください。",
+      "restoredDismiss": "今後通知しない",
+      "restoredDismissHint": "タスクにメッセージは送信されず、カードはチャット履歴に残ります",
+      "restoredFollowUpDisclaimer": "再起動前の質問です。送信後、まだ有効かはタスクが判断します。",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "前へ",
+      "restoredNext": "次へ",
+      "restoredExpand": "再起動前の質問を表示",
+      "restoredCollapse": "再起動前の質問を隠す",
+      "restoredLoadFailed": "この質問を今は読み込めません",
+      "restoredRetry": "再試行"
     },
     "planReviewBubble": {
       "title": "計画レビュー",
@@ -20498,6 +20555,7 @@
       "byokModelRelayRevoked": "組織の BYOK モデルを利用する権限が無効になりました。引き続き利用できることを確認してから、もう一度お試しください。",
       "byokPluginBindingRemoved": "管理者がこのモデルでのプラグインエンジンを無効にしました。続けるには別のモデルを選んでください。",
       "acpModelNotOffered": "プラグインエンジンの起動時に、選択したモデルを利用できませんでした。",
+      "acpSpeedUnavailable": "プラグインエンジンは、選択した速度でこのモデルを実行できません。別の速度を選んで、もう一度お試しください。",
       "targetModelWindowUnverified": "切り替え先のモデルのコンテキストウィンドウを確認できませんでした。元のモデルか、サイズを確認済みのモデルを選び、送信を再試行してください。",
       "remoteModelCatalogStale": "リモートのモデルカタログが古くなっています。元のモデルを選ぶか、カタログの更新を待ってから、送信を再試行してください。",
       "remoteModelCatalogUnchecked": "リモートのモデルカタログを確認できませんでした。元のモデルか、コンテキストウィンドウのサイズを確認済みのモデルを選び、送信を再試行してください。",
@@ -20518,6 +20576,9 @@
       "networkRecoveryAutoContinue": "ネットワーク復旧後に自動で続行",
       "networkRecoveryRemoteDeviceAutoContinue": "デバイス再接続後に自動で続行",
       "networkRecoveryAutoContinueTitle": "ネットワークが復旧すると、未操作の場合はこのタスクを自動で続行します",
+      "remoteRunWaiting": "実行が中断されました。実行していたコンピューターの復旧を待っており、その後、元の会話を続行します。",
+      "remoteRunEnded": "実行が中断されました。自動で続行されない場合は、元の会話を手動で続行できます。",
+      "remoteRunManual": "実行が中断されました。自動では続行されません。既存の結果を確認してから、元の会話を手動で続行してください。",
       "usageLimitReached": "モデルのアカウントは利用上限に達しました",
       "usageLimitReachedWithReset": "モデルのアカウントは利用上限に達しました。{{resetAt}} にリセットされる見込みです。",
       "usageLimitReachedNoReset": "モデルのアカウントは利用上限に達しました。上限のリセットを待つか、別のモデルに切り替えてから再試行してください。",
@@ -20753,6 +20814,54 @@
         "unknown": "不明なエラー"
       },
       "dismissTitle": "今は復元しない"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "ネットワークエラーにより最新のベース「{{target}}」を取得できなかったため、ローカルのコピーを使用しています。",
+        "auth": "Git 認証に失敗したため最新のベース「{{target}}」を取得できず、ローカルのコピーを使用しています。",
+        "timeout": "最新のベース「{{target}}」の取得がタイムアウトしたため、ローカルのコピーを使用しています。",
+        "notOnRemote": "ベースブランチ「{{target}}」はリモートに存在しないか削除されたため、ローカルのコピーを使用しています。",
+        "localAhead": "ローカルブランチが「{{target}}」より進んでいるため、未プッシュのコミットを保つようローカルから作成しました。",
+        "noDefaultBranch": "リモートのデフォルトブランチを解決できなかったため、ローカルブランチを使用しています。",
+        "unknown": "最新のベース「{{target}}」を取得できなかったため、ローカルのコピーを使用しています。"
+      },
+      "hints": {
+        "network": "ネットワーク、プロキシ、または VPN の接続を確認してから再試行してください。",
+        "auth": "このリポジトリの Git 認証情報または SSH 鍵を更新してから再試行してください。",
+        "timeout": "リモートからの応答が遅延しています。接続が安定してから再試行してください。",
+        "notOnRemote": "リモートブランチが削除・改名されていないか確認するか、別のベースブランチを選んでください。",
+        "localAhead": "このまま作業を続けられます。リモートが追いついた後に再試行すると fast-forward を確認できます。",
+        "noDefaultBranch": "リモートの接続状態とデフォルトブランチ設定を確認してから再試行してください。",
+        "unknown": "マスク済みの Git エラー詳細を確認のうえ、再試行してください。"
+      },
+      "fetchedNotFastForwardedTitle": "「{{target}}」を取得しましたが、自動 fast-forward は行いませんでした。",
+      "blocked": {
+        "dirty": "未コミットの変更または未追跡ファイルがあるため、上書きを防ぐためそのままにしています。",
+        "unmerged": "未解決のマージ競合があるため、そのままにしています。",
+        "gitOperationInProgress": "マージ・リベース・チェリーピック等の Git 操作が進行中のため、そのままにしています。",
+        "localCommits": "この worktree ブランチにはすでにローカルコミットがあるため、自動 fast-forward しませんでした。",
+        "diverged": "この worktree ブランチはリモートベースと分岐しているため、自動 fast-forward しませんでした。",
+        "detachedHead": "detached HEAD 状態のため、自動 fast-forward しませんでした。",
+        "branchChanged": "別のブランチに切り替わっているため、自動 fast-forward しませんでした。",
+        "pendingCheckout": "この worktree はまだチェックアウト待ちです。先にチェックアウトしてください。",
+        "backgroundCheckout": "バックグラウンドでチェックアウト中です。完了後に再試行してください。",
+        "busy": "この worktree でタスクが実行中です。完了後に再試行してください。",
+        "noRemote": "対応するリモートベースブランチが見つかりませんでした。",
+        "notFastForward": "現在のブランチはリモートベースへ fast-forward できません。",
+        "noWorktree": "このタスクに更新可能な管理対象 worktree がありません。",
+        "statusCheckFailed": "作業ツリーの状態を確認できなかったため、安全のためそのままにしています。"
+      },
+      "retryAction": "再試行",
+      "retrying": "再試行中…",
+      "retryTitle": "リモートベースを再取得し、作業ツリーがクリーンでローカルコミットがなければ fast-forward します",
+      "retryDisabledBusy": "実行中のターンが完了してから再試行してください",
+      "retryInvokeFailed": "ベースの再取得に失敗しました。",
+      "updated": "最新の「{{target}}」へ fast-forward しました。",
+      "updatedWithCount": "最新の「{{target}}」へ fast-forward しました（+{{count}} コミット）。",
+      "upToDate": "ベース「{{target}}」はすでに最新です。",
+      "showDetails": "Git エラーを表示",
+      "hideDetails": "Git エラーを隠す",
+      "dismissTitle": "通知を閉じる"
     },
     "media": {
       "clickToZoom": "クリックで拡大",
@@ -21720,6 +21829,8 @@
       "mailRemoveAttachment": "{{name}}を削除",
       "mailUpdated": "更新済みの下書き（読み取り専用）",
       "mailLegacy": "下書きの履歴（読み取り専用）",
+      "mailBodyTooLong": "本文が文字数の上限を超えています。短くしてから送信してください。",
+      "mailBodyInvalidCharacter": "本文に未対応の制御文字が含まれています。削除してから送信してください。",
       "taskAutoArchived": "「{{title}}」をアーカイブしました",
       "taskAutoArchivedUndo": "元に戻す",
       "taskAutoArchivePending": "このタスクを離れると自動アーカイブします",
@@ -22447,6 +22558,11 @@
       "taskInfoTip": {
         "tokens": "累計トークン",
         "cost": "累計コスト"
+      },
+      "unmergedChanges": {
+        "label": "未マージ",
+        "uncommitted": "コミットしていない変更があります",
+        "unmerged": "コミット済みですが、対象のメインブランチにはまだマージされていません"
       },
       "dateGroup": {
         "today": "今日",
@@ -23342,6 +23458,8 @@
         "menuSave": "保存",
         "menuInsertTable": "表を挿入",
         "externalChangeBlocked": "ファイルが外部で変更されました。自動保存を停止しました。手動保存で上書きできます。",
+        "externalChangeManualBlocked": "ファイルが外部で変更されました。もう一度保存すると外部の変更を上書きします。最新の内容を読み込むにはファイルを開き直してください。",
+        "accessAcl": "ファイルのアクセス権を保持できません。下書きをコピーし、アクセス権と ACL ツールを確認してから再試行してください。",
         "targetChanged": "ファイルの参照先が変わりました。下書きはエディターに残っています。下書きをコピーしてから、ファイルを開き直してください。",
         "notUtf8": "ファイルが UTF-8 ではないため、内容の破損を防ぐために保存しませんでした。追加した内容だけをコピーし、元の文字コードに対応したエディターで編集してください",
         "tableMenu": {
@@ -25057,6 +25175,7 @@
       "descriptionOutsideWorkdir": "以下のパスは現在のタスクの作業ディレクトリの外にあります。許可すると、現在のツールがそこを読み書きできます。",
       "descriptionOutsideRead": "以下のパスは現在のタスクの作業ディレクトリの外にあります。許可すると、現在のツールがそこを読み取れます。",
       "descriptionOutsideWrite": "以下のパスは現在のタスクの作業ディレクトリの外にあります。許可すると、現在のツールがそこに書き込めます。",
+      "sshLocalFiles": "これは SSH タスクです。以下のパスはリモートホストではなく、Cindy を実行しているコンピュータ上のものです。",
       "dirMeta": "{{count}} 個のファイル · {{size}}",
       "directory": "ディレクトリ",
       "allowDirs": "これらのファイルのフォルダーも許可(このタスク中、同じフォルダーのメディアファイルは再確認しません)",
@@ -25088,7 +25207,7 @@
       "expired": "待ち時間が長すぎたため、代理入力は終了しました。"
     },
     "failure": {
-      "permission": "この Mac の画面を読み取れません。実行中の Cindy に操作の許可があるか確認してください。操作の許可は macOS 27.3 以降では「System & App Protection Override」、以前のバージョンでは「アクセシビリティ」で確認できます。Cindy に一部のアプリだけを許可している場合は、このアプリも追加してください。",
+      "permission": "この Mac の画面を読み取れません。実行中の Cindy に操作の許可があるか確認してください。操作の許可は macOS 27.3 以降では「システムとアプリの保護の上書き」、以前のバージョンでは「アクセシビリティ」で確認できます。Cindy に一部のアプリだけを許可している場合は、このアプリも追加してください。",
       "target_gone": "対象のウィンドウが閉じられました。",
       "unreadable": "この画面を読み取れません。ホストのコンピュータで直接完了してから Agent に戻してください。",
       "action_failed": "直前の操作が反映されませんでした。画面を確認してもう一度お試しください。",
@@ -25939,6 +26058,11 @@
     "noEvents": "イベントがありません。タスクを作成してメッセージを送信すると、ストリームが表示されます。"
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "この手順について、あなたからの依頼が見つかりません。",
+      "guestNoRequest": "依頼したのはあなたではなく、メッセージにも何をするのか書かれていません。",
+      "guestMemory": "ほかの人が、あなたの保存済みメモリを読み取りまたは変更しようとしています。"
+    },
     "toasts": {
       "googleConnected": "Google に接続しました",
       "codexConnected": "ChatGPT アカウントに接続しました",
@@ -26649,7 +26773,8 @@
       "starting": "作成中…",
       "cancel": "キャンセル",
       "failed": "目標の作成に失敗しました",
-      "busy": "作成処理が進行中です。しばらくしてからもう一度お試しください。"
+      "busy": "作成処理が進行中です。しばらくしてからもう一度お試しください。",
+      "attachmentsNotIncluded": "入力欄の添付ファイル、画像、ページ注釈は目標には含まれず、作成後も入力欄に残ります。"
     },
     "usageLimitedUntil": "{{time}} に再開",
     "capacityRetryAt": "{{time}} に再試行",
@@ -29698,6 +29823,16 @@
       "customEffort": "カスタム",
       "restoreCustomEffort": "カスタムに戻す"
     },
+    "recovery": {
+      "exhausted": "グループ内に引き継げるモデルがありません。別のモデルで再試行してください。",
+      "budget": "自動復旧の試行回数が上限に達したため、モデルの切り替えを停止しました。手動で再試行できます。",
+      "retryLimit": "このソースの再試行回数が上限に達しました",
+      "visited": "このターンで試行済みです",
+      "failed": "リクエストに失敗しました",
+      "auth": "再度ログインしてください",
+      "refused": "モデルがリクエストを拒否しました",
+      "location": "このタスクではこの場所を使用できません"
+    },
     "why": {
       "expiringQuota": "残り {{left}}%、{{reset}} にリセットされるため先に使用",
       "expiring": "クォータの順で先頭",
@@ -30218,11 +30353,11 @@
     }
   },
   "macControlPermission": {
-    "pane": "System & App Protection Override",
-    "selectApp": "「System & App Protection Override」で {{app}} の右の ⓘ をクリックします。一覧にない場合は「＋」で実行中のアプリを追加します。",
+    "pane": "システムとアプリの保護の上書き",
+    "selectApp": "「システムとアプリの保護の上書き」で {{app}} の右の ⓘ をクリックします。一覧にない場合は「＋」で実行中のアプリを追加します。",
     "review": "$t(macControlPermission.selectApp)\n「アプリを選択」が表示された場合は、制御できるアプリを限定できます。Mac 全体の制御を許可すると、すべてのアプリとデータにアクセスできます。同意する場合は各項目を読んで確認し、最後に画面下部で許可します。",
-    "reviewWholeMac": "$t(macControlPermission.selectApp)\nリモートのキーボードとマウスは Mac 全体を操作するため、Mac 全体の制御が必要です。「＋」で追加するときは「Override System Protections」を選び、一覧にある場合は ⓘ で「Control Your Entire Mac and All Apps」をオンにします。一部のアプリだけを許可していると、macOS はリモートのキーボードとマウス操作をすべてブロックします。許可する前に、macOS が示すアクセス範囲を確認してください。",
-    "chosenAppsOnly": "{{app}} は選択したアプリしか制御できないため、macOS がリモートのキーボードとマウス操作をすべてブロックしています。リモート操作するには、「System & App Protection Override」で {{app}} の右の ⓘ をクリックし、「Control Your Entire Mac and All Apps」をオンにします。"
+    "reviewWholeMac": "$t(macControlPermission.selectApp)\nリモートのキーボードとマウスは Mac 全体を操作するため、Mac 全体の制御が必要です。「＋」で追加するときは「システム保護を上書き」を選び、一覧にある場合は ⓘ で「このMac全体とすべてのアプリを制御」をオンにします。一部のアプリだけを許可していると、macOS はリモートのキーボードとマウス操作をすべてブロックします。許可する前に、macOS が示すアクセス範囲を確認してください。",
+    "chosenAppsOnly": "{{app}} は選択したアプリしか制御できないため、macOS がリモートのキーボードとマウス操作をすべてブロックしています。リモート操作するには、「システムとアプリの保護の上書き」で {{app}} の右の ⓘ をクリックし、「このMac全体とすべてのアプリを制御」をオンにします。"
   },
   "shortcuts": {
     "palette": {

@@ -560,6 +560,7 @@ export interface MobileMakerTransport {
     clientId: string,
     opts?: MessageAroundOptions,
   ): Promise<RemoteMessage[]>;
+  dismissRestoredQuestions(sessionId: string, batch: string): Promise<boolean>;
   send(
     sessionId: string,
     message: string | { type: "user"; content: unknown },
@@ -796,13 +797,13 @@ export interface MobileMakerTransport {
     enqueue(
       sessionId: string,
       item: QueuedRemoteMessage,
-      opts?: { sendAtMs?: number; expectedClearBoundaryMs?: number | null },
+      opts?: { sendAtMs?: number; expectedClearBoundaryMs?: number | null; restoredQuestion?: boolean },
     ): Promise<InputProjection>;
     compact(sessionId: string): Promise<InputProjection>;
     steer(
       sessionId: string,
       item: QueuedRemoteMessage,
-      opts?: { removeFromQueue?: boolean; touchUserSend?: boolean },
+      opts?: { removeFromQueue?: boolean; touchUserSend?: boolean; restoredQuestion?: boolean },
     ): Promise<boolean>;
     stop(
       sessionId: string,
@@ -1494,6 +1495,8 @@ export function createMobileMakerTransport({
       call("local-db:messages:around", [sessionId, messageId, opts]),
     aroundMessagesByClientId: (sessionId, clientId, opts) =>
       call("local-db:messages:around-client-id", [sessionId, clientId, opts]),
+    dismissRestoredQuestions: (sessionId, batch) =>
+      call("agent-island:completion-action", [sessionId, "dismiss-restored-questions", batch]),
     send: async (sessionId, message, createOpts, sendOpts) => {
       const delivery = pendingGhostCardFormDelivery(JSON.stringify([deviceId, sessionId]));
       if (delivery && !await delivery) throw new Error((await import('@/i18n')).i18n.t('plugins.formSyncFailed'));

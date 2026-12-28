@@ -1057,6 +1057,7 @@ describe('official bot follows defaults without an extra control', () => {
     expect((await rowOf('official-acp')).agentKind).toBe('acp');
     expect((await rowOf('official-acp')).providerId).toBe(ACP_ROUTE.providerId);
 
+    await db.update(sessions).set({ fastMode: true }).where(eq(sessions.id, 'official-acp'));
     mocks.fingerprint.mockReturnValue('["hook","fp-back-cc"]');
     mocks.resolveDefaults.mockResolvedValue({ ...NEW, fingerprint: '["hook","fp-back-cc"]' });
     await (await officialFollower()).syncUnderLock('official-acp');

@@ -4,7 +4,15 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const loggerMock = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn(), error: vi.fn() }));
+const loggersByScope = vi.hoisted(() => new Map<string, { warn: ReturnType<typeof vi.fn>; info: ReturnType<typeof vi.fn>; error: ReturnType<typeof vi.fn> }>());
+const getLoggerMock = vi.hoisted(() => (scope: string) => {
+  let entry = loggersByScope.get(scope);
+  if (!entry) {
+    entry = { warn: vi.fn(), info: vi.fn(), error: vi.fn() };
+    loggersByScope.set(scope, entry);
+  }
+  return entry;
+});
 const pathMock = vi.hoisted(() => ({ homeDir: '' }));
 
 vi.mock('node:os', async () => {
@@ -17,7 +25,7 @@ vi.mock('node:os', async () => {
 });
 
 vi.mock('../logger.js', () => ({
-  createLogger: () => loggerMock,
+  createLogger: (scope: string) => getLoggerMock(scope),
 }));
 
 import { __testing as lockTesting } from '../device-link/crossProcessLock.js';
@@ -26,6 +34,7 @@ import {
   withGhostSkillProjectionOwnerCommit,
   withSharedSkillRootsLock,
 } from '../authBoundaryQuarantine.js';
+import { isAllowedScope } from '../log-upload/sourceAllowlist.js';
 import { configureUserDataDir } from '../userDataPath.js';
 import { createDesktopReadyInitializer } from '../desktopStartupLifecycle.js';
 import { RunMarkerStore } from '../startup-diagnostics.js';
@@ -41,9 +50,11 @@ beforeEach(() => {
   configureUserDataDir(userDataDir);
   __testing.resetProcessQuarantine();
   __testing.setStrictLockWaitMs(80);
-  loggerMock.warn.mockClear();
-  loggerMock.info.mockClear();
-  loggerMock.error.mockClear();
+  for (const mock of loggersByScope.values()) {
+    mock.warn.mockClear();
+    mock.info.mockClear();
+    mock.error.mockClear();
+  }
 });
 
 afterEach(() => {
@@ -170,12 +181,15 @@ describe('ghost skill projection boundary lock failure diagnostics', () => {
       }),
     ).rejects.toThrow('Ghost skill projection boundary lock is busy or unavailable');
 
-    expect(loggerMock.warn).toHaveBeenCalledExactlyOnceWith(
+    const lockLogger = getLoggerMock('auth-boundary:projection-lock');
+    const boundaryLogger = getLoggerMock('ghost-skill-projection-boundary');
+    expect(lockLogger.warn).toHaveBeenCalledExactlyOnceWith(
       'Ghost skill projection boundary lock failure',
       'stage=ghost-skill-projection-boundary',
       'reason=owner-active-stale-heartbeat',
     );
-    const formatted = loggerMock.warn.mock.calls[0]!.join(' ');
+    expect(boundaryLogger.warn).not.toHaveBeenCalled();
+    const formatted = lockLogger.warn.mock.calls[0]!.join(' ');
     expect(formatted).toBe(
       'Ghost skill projection boundary lock failure stage=ghost-skill-projection-boundary reason=owner-active-stale-heartbeat',
     );
@@ -196,11 +210,12 @@ describe('ghost skill projection boundary lock failure diagnostics', () => {
       }),
     ).rejects.toThrow('Ghost skill projection boundary lock is busy or unavailable');
 
-    expect(loggerMock.warn).toHaveBeenCalledExactlyOnceWith(
+    expect(getLoggerMock('auth-boundary:projection-lock').warn).toHaveBeenCalledExactlyOnceWith(
       'Ghost skill projection boundary lock failure',
       'stage=ghost-skill-projection-boundary',
       'reason=lock-fresh',
     );
+    expect(getLoggerMock('ghost-skill-projection-boundary').warn).not.toHaveBeenCalled();
   });
 
   it('distinguishes the shared skill roots lock stage', async () => {
@@ -208,10 +223,18 @@ describe('ghost skill projection boundary lock failure diagnostics', () => {
     await expect(withSharedSkillRootsLock(async () => undefined))
       .rejects.toThrow('Ghost skill projection boundary lock is busy or unavailable');
 
-    expect(loggerMock.warn).toHaveBeenCalledExactlyOnceWith(
+    expect(getLoggerMock('auth-boundary:projection-lock').warn).toHaveBeenCalledExactlyOnceWith(
       'Ghost skill projection boundary lock failure',
       'stage=shared-skill-roots',
       'reason=lock-fresh',
     );
+    expect(getLoggerMock('ghost-skill-projection-boundary').warn).not.toHaveBeenCalled();
+  });
+
+  it('routes fixed-token lock failure diagnostics through an upload-allowlisted scope while keeping raw error logs excluded', () => {
+    expect(loggersByScope.has('auth-boundary:projection-lock')).toBe(true);
+    expect(loggersByScope.has('ghost-skill-projection-boundary')).toBe(true);
+    expect(isAllowedScope('auth-boundary:projection-lock')).toBe(true);
+    expect(isAllowedScope('ghost-skill-projection-boundary')).toBe(false);
   });
 });

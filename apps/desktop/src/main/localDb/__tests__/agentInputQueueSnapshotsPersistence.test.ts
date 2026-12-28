@@ -238,7 +238,7 @@ describe('agent input queue snapshot durability boundary', () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
-      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, content TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, content TEXT, agent_meta TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
       CREATE TABLE sessions (
         id TEXT PRIMARY KEY,
         status TEXT NOT NULL DEFAULT 'active',
@@ -310,9 +310,9 @@ describe('agent input queue snapshot durability boundary', () => {
       sqlite.exec(
         'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER);' +
         'CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, archived_at INTEGER, cleared_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, list_message_count INTEGER);' +
-        'CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER);' +
+        'CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);' +
         "INSERT INTO sessions VALUES ('task', 'active', NULL, 0, 100, 200, NULL);" +
-        "INSERT INTO messages VALUES ('task', 'error', 'legacy error', 200, NULL);",
+        "INSERT INTO messages (session_id, role, content, created_at, rewind_at) VALUES ('task', 'error', 'legacy error', 200, NULL);",
       );
       sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, 210)')
         .run('task', JSON.stringify([queued('follow-up')]));
@@ -321,7 +321,7 @@ describe('agent input queue snapshot durability boundary', () => {
       sqlite.prepare('UPDATE messages SET content = ?').run(JSON.stringify({ dismissed: true }));
       expect(await listResumableQueuedSessionIds()).toEqual(['task']);
       sqlite.prepare('UPDATE messages SET content = ?').run('{}');
-      sqlite.exec("INSERT INTO messages VALUES ('task', 'assistant', '', 200, NULL)");
+      sqlite.exec("INSERT INTO messages (session_id, role, content, created_at, rewind_at) VALUES ('task', 'assistant', '', 200, NULL)");
       expect(await listResumableQueuedSessionIds()).toEqual(['task']);
       sqlite.exec("UPDATE messages SET rewind_at = 220 WHERE role = 'assistant'");
       expect(await hasPendingStartupQueueError('task')).toBe(true);
@@ -332,12 +332,80 @@ describe('agent input queue snapshot durability boundary', () => {
     } finally { sqlite.close(); }
   });
 
+  it.each([
+    ['agent_switch', 'agent_switch', '{"toAgentKind":"codex"}', null],
+    ['context_rebuild', 'context_rebuild', '{"reason":"manual"}', null],
+    ['modelChange', 'assistant', '""', '{"modelChange":{"fromModel":"a","toModel":"b"}}'],
+    ['contextRebuild', 'assistant', '', '{"contextRebuild":{"reason":"manual"}}'],
+    ['sessionImport', 'assistant', '""', '{"sessionImport":{"source":"claude"}}'],
+    ['taskMove', 'assistant', '""', '{"taskMove":{"from":"a","to":"b"}}'],
+  ] as const)(
+    'keeps startup queue blocked when an undismissed error is followed by a %s boundary card until a real reply lands',
+    async (_label, boundaryRole, boundaryContent, boundaryMeta) => {
+      const sqlite = new Database(':memory:');
+      try {
+        sqlite.exec(
+          'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER);' +
+          'CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, archived_at INTEGER, cleared_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER);' +
+          'CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);' +
+          "INSERT INTO sessions VALUES ('task', 'active', NULL, NULL, 100, 200);",
+        );
+        sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, 220)')
+          .run('task', JSON.stringify([queued('follow-up')]));
+        const insertMessage = sqlite.prepare(
+          'INSERT INTO messages (session_id, role, content, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, NULL)',
+        );
+        insertMessage.run('task', 'error', '{"message":"boom"}', null, 200);
+        insertMessage.run('task', boundaryRole, boundaryContent, boundaryMeta, 201);
+        mocks.getDbClient.mockReturnValue({
+          query: async (text: string, args: unknown[]) => sqlite.prepare(text).all(...args),
+        });
+
+        expect(await hasPendingStartupQueueError('task')).toBe(true);
+        expect(await listResumableQueuedSessionIds()).toEqual([]);
+
+        insertMessage.run('task', 'assistant', '"recovered"', null, 202);
+        expect(await hasPendingStartupQueueError('task')).toBe(false);
+        expect(await listResumableQueuedSessionIds()).toEqual(['task']);
+      } finally { sqlite.close(); }
+    },
+  );
+
+  it('does not treat interactive assistant cards or non-empty meta replies as non-terminal boundaries for startup queue recovery', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec(
+        'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER);' +
+        'CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, archived_at INTEGER, cleared_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER);' +
+        'CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);' +
+        "INSERT INTO sessions VALUES ('interactive', 'active', NULL, NULL, 100, 200), ('text-with-meta', 'active', NULL, NULL, 100, 200);",
+      );
+      const insertSnapshot = sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, ?)');
+      insertSnapshot.run('interactive', JSON.stringify([queued('a')]), 220);
+      insertSnapshot.run('text-with-meta', JSON.stringify([queued('b')]), 210);
+      const insertMessage = sqlite.prepare(
+        'INSERT INTO messages (session_id, role, content, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, NULL)',
+      );
+      insertMessage.run('interactive', 'error', '{"message":"boom"}', null, 200);
+      insertMessage.run('interactive', 'assistant', '""', '{"botAuthorization":{"requestId":"r1"}}', 201);
+      insertMessage.run('text-with-meta', 'error', '{"message":"boom"}', null, 200);
+      insertMessage.run('text-with-meta', 'assistant', '"real answer"', '{"modelChange":{"fromModel":"a","toModel":"b"}}', 201);
+      mocks.getDbClient.mockReturnValue({
+        query: async (text: string, args: unknown[]) => sqlite.prepare(text).all(...args),
+      });
+
+      expect(await hasPendingStartupQueueError('interactive')).toBe(false);
+      expect(await hasPendingStartupQueueError('text-with-meta')).toBe(false);
+      expect(await listResumableQueuedSessionIds()).toEqual(['interactive', 'text-with-meta']);
+    } finally { sqlite.close(); }
+  });
+
   it('restores both ACP worker replies and phone inputs from a restart snapshot', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
       CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, archived_at INTEGER, cleared_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER);
-      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, content TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, content TEXT, agent_meta TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
       INSERT INTO sessions VALUES ('shared-acp-restart', 'active', NULL, NULL, NULL, 0);
     `);
     const sid = 'shared-acp-restart';
@@ -879,7 +947,7 @@ describe('agent input queue snapshot durability boundary', () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
-      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, content TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, content TEXT, agent_meta TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
       CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT DEFAULT 'active', archived_at INTEGER, cleared_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER);
       INSERT INTO sessions (id) VALUES ('local-auth');
     `);

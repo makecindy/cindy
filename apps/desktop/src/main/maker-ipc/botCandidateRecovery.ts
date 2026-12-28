@@ -26,6 +26,7 @@ import {
 } from './interruptedTurnAutoResume.js';
 import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
 import { isBillingDepletionError, isGatewayBudgetRejection, PROVIDER_QUOTA_REASONS } from '../../shared/usageLimitRecovery.js';
+import type { ModelGroupRecoveryStop, RecoveryCandidateReason } from '../../shared/modelGroupRecoveryStop.js';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups.js';
 import type { ModelGroupFailureCooldownKind } from '../model-groups/sourceCooldown.js';
 
@@ -384,6 +385,7 @@ export function modelGroupFailureCooldown(
 }
 
 export interface ModelGroupRecovery {
+  failureReason?: RecoveryCandidateReason;
   retrySameSource?: boolean;
   accountUnavailable: boolean;
   connectionUnreachable?: true;
@@ -436,7 +438,17 @@ export function modelGroupSwitchCause(raw: InterruptedTurnErrorSignals, scope: M
   return 'failed';
 }
 
+export function recoveryCandidateFailure(cause: string | undefined, retried = false): RecoveryCandidateReason {
+  if (retried) return 'retryLimit';
+  if (cause === 'usage-limit') return 'limited';
+  if (cause === 'auth') return 'auth';
+  if (cause === 'provider_safety_refusal') return 'refused';
+  if (cause === 'source-unavailable' || cause === 'unavailable') return 'unavailable';
+  return 'failed';
+}
+
 export interface RuntimeFallbackResult<T> {
+  modelGroupRecoveryStop?: ModelGroupRecoveryStop;
   session: T | null;
   outcome: 'unchanged' | 'switched' | 'exhausted' | 'failed' | 'superseded';
   sourceSwitch?: { from: string; to: string };

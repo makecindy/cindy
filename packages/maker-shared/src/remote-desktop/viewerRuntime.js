@@ -2695,6 +2695,47 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     remoteSeen = new Set(),
     exchangeUntil = 0,
     remoteComplete = false;
+  let videoReceiver = null,
+    videoJitterRelaxed = false,
+    videoJitterCleanStreak = 0;
+  function applyVideoJitterBuffer(receiver, targetMs) {
+    if (!receiver) return;
+    try {
+      if ("jitterBufferTarget" in receiver) receiver.jitterBufferTarget = targetMs;
+    } catch {}
+    try {
+      if ("playoutDelayHint" in receiver)
+        receiver.playoutDelayHint = targetMs === null ? null : targetMs / 1000;
+    } catch {}
+  }
+  function updateVideoJitterBuffer(latencyMs, packetLossPercent) {
+    if (!videoReceiver) return;
+    const highRtt = typeof latencyMs === "number" && latencyMs >= 60;
+    const hasLoss = typeof packetLossPercent === "number" && packetLossPercent > 0;
+    if (highRtt || hasLoss) {
+      videoJitterCleanStreak = 0;
+      if (!videoJitterRelaxed) {
+        videoJitterRelaxed = true;
+        applyVideoJitterBuffer(videoReceiver, null);
+      }
+      return;
+    }
+    const lowRtt = typeof latencyMs === "number" && latencyMs <= 40;
+    if (
+      videoJitterRelaxed &&
+      lowRtt &&
+      (typeof packetLossPercent !== "number" || packetLossPercent === 0)
+    ) {
+      videoJitterCleanStreak++;
+      if (videoJitterCleanStreak >= 2) {
+        videoJitterRelaxed = false;
+        videoJitterCleanStreak = 0;
+        applyVideoJitterBuffer(videoReceiver, 0);
+      }
+    } else {
+      videoJitterCleanStreak = 0;
+    }
+  }
   let hostFirst = null;
   function deferIceCandidate(side, candidate) {
     if (!hostFirst || !/ typ (srflx|relay)(?: |$)/i.test(candidate.candidate))
@@ -2805,6 +2846,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     attemptId = null;
     clearInterval(statsTimer);
     statsTimer = null;
+    videoReceiver = null;
+    videoJitterRelaxed = false;
+    videoJitterCleanStreak = 0;
     resetStats();
     if (moveDc) moveDc.close();
     if (dc) dc.close();
@@ -3173,6 +3217,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           if (!canSample() || statsRevision !== revision) return;
           const result = networkStats(stats, statsSample);
           statsSample = result.sample;
+          updateVideoJitterBuffer(result.latencyMs, result.packetLossPercent);
           post({
             type: "network",
             attemptId,
@@ -3195,14 +3240,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       rtc.ontrack = (e) => {
         if (g !== generation) return;
         const receiver = e.receiver;
-        if (receiver) {
-          try {
-            const targetMs = e.track.kind === "video" ? 0 : 20;
-            if ("jitterBufferTarget" in receiver)
-              receiver.jitterBufferTarget = targetMs;
-            if ("playoutDelayHint" in receiver)
-              receiver.playoutDelayHint = targetMs / 1000;
-          } catch {}
+        if (e.track.kind === "video") {
+          videoReceiver = receiver || null;
+          videoJitterRelaxed = false;
+          videoJitterCleanStreak = 0;
+          applyVideoJitterBuffer(videoReceiver, 0);
+        } else if (receiver) {
+          applyVideoJitterBuffer(receiver, 20);
         }
         if (e.track.kind === "video") {
           resetStats();

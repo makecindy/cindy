@@ -755,7 +755,7 @@ export function useOrcaWorkerForm(params: {
         ...next,
         agent: 'acp',
         modelSelectionExplicit: true,
-        model: { id: pe.model, providerId: pe.providerId, effort: pe.effort ?? null, fast: false },
+        model: { id: pe.model, providerId: pe.providerId, effort: pe.effort ?? null, fast: pe.fast ?? false },
         modelGroup: pe.modelGroup && modelGroupSelectableRef.current
           ? { id: pe.modelGroup, name: pe.modelGroup }
           : undefined,
@@ -1106,7 +1106,7 @@ export function useOrcaWorkerForm(params: {
                   id: choice.model.id,
                   providerId: choice.model.providerId,
                   effort: choice.model.effort ?? null,
-                  fast: false as const,
+                  fast: choice.model.fast,
                 },
                 ...(choice.modelGroup ? { modelGroup: choice.modelGroup.id } : {}),
               }
