@@ -1115,7 +1115,56 @@ describe('BrowserProxyAuthCoordinator', () => {
     expect(await waitForCdpPortFree(cdp.cdpUrl, { deadlineMs: 0 })).toBe(true);
   }, 20_000);
 
-  it('drops a paused request when the Windows binding is no longer current at send time', async () => {
+  it('rechecks Windows ownership before resuming paused requests and proxy auth without consuming another attempt', async () => {
+    const cdp = await createFakeCdp();
+    const guard = {
+      assertOwnership: vi.fn(async () => {}),
+      isRevoked: () => false,
+      close: vi.fn(async () => false),
+    };
+    const coordinator = new BrowserProxyAuthCoordinator({
+      mode: 'proxied',
+      server: 'http://proxy.test:8080',
+      username: 'u',
+      password: 'p',
+      allowedHostnames: ['allowed.example'],
+    }, { warn: vi.fn() }, vi.fn(), publicLookup, '/isolated/profile', guard);
+    try {
+      await coordinator.start(cdp.cdpUrl);
+      const before = cdp.commands.length;
+      const verified = Promise.withResolvers<void>();
+      guard.assertOwnership.mockClear()
+        .mockRejectedValueOnce(new ManagedChromeVerificationError('Cindy'))
+        .mockRejectedValueOnce(new ManagedChromeVerificationError('Cindy'))
+        .mockReturnValue(verified.promise);
+      cdp.sendEvent({
+        method: 'Fetch.requestPaused',
+        sessionId: 'session-1',
+        params: { requestId: 'paused', request: { url: 'https://allowed.example/' } },
+      });
+      cdp.sendEvent({
+        method: 'Fetch.authRequired',
+        sessionId: 'session-1',
+        params: { requestId: 'auth', authChallenge: { source: 'Proxy' } },
+      });
+      await vi.waitFor(() => expect(guard.assertOwnership).toHaveBeenCalledTimes(4));
+      expect(cdp.commands.slice(before)).toEqual([]);
+      verified.resolve();
+      await vi.waitFor(() => expect(cdp.commands.slice(before)).toHaveLength(2));
+      expect(cdp.commands.slice(before)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ method: 'Fetch.continueRequest', params: { requestId: 'paused' } }),
+        expect.objectContaining({
+          method: 'Fetch.continueWithAuth',
+          params: { requestId: 'auth', authChallengeResponse: { response: 'ProvideCredentials', username: 'u', password: 'p' } },
+        }),
+      ]));
+      expect(guard.close).not.toHaveBeenCalled();
+    } finally {
+      await coordinator.dispose();
+    }
+  });
+
+  it.each([false, true])('drops a paused request when the Windows binding is no longer current at send time (retry: %s)', async (retry) => {
     const cdp = await createFakeCdp();
     const guard = {
       assertOwnership: vi.fn(async () => {}),
@@ -1133,12 +1182,13 @@ describe('BrowserProxyAuthCoordinator', () => {
       const pending = Promise.withResolvers<void>();
       guard.isRevoked.mockClear();
       guard.assertOwnership.mockClear().mockReturnValue(pending.promise);
+      if (retry) guard.assertOwnership.mockRejectedValueOnce(new ManagedChromeVerificationError('Cindy'));
       cdp.sendEvent({
         method: 'Fetch.requestPaused',
         sessionId: 'session-1',
         params: { requestId: 'paused', request: { url: 'https://allowed.example/' } },
       });
-      await vi.waitFor(() => expect(guard.assertOwnership).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(guard.assertOwnership).toHaveBeenCalledTimes(retry ? 2 : 1));
       guard.isRevoked.mockReturnValue(true);
       pending.resolve();
       await vi.waitFor(() => expect(guard.isRevoked).toHaveReturnedWith(true));

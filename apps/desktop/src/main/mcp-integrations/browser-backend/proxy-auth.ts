@@ -693,6 +693,7 @@ export class BrowserProxyAuthCoordinator {
   private readonly workerClosures = new Map<string, Promise<void>>();
   private readonly sessionTargets = new Map<string, string>();
   private readonly eventTasks = new Set<Promise<void>>();
+  private fetchRetryDelay: Promise<void> | undefined;
   private closing = false;
   private failed = false;
   private cdpHttpUrl: string | undefined;
@@ -982,23 +983,17 @@ export class BrowserProxyAuthCoordinator {
     if (message.method === 'Fetch.requestPaused') {
       const requestId = typeof params.requestId === 'string' ? params.requestId : undefined;
       if (requestId && message.sessionId) {
+        const sessionId = message.sessionId;
         const request = params.request as { url?: unknown } | undefined;
         const requestUrl = typeof request?.url === 'string' ? request.url : '';
-        const allowed = await isBrowserProxyRequestUrlAllowedAsync(requestUrl, this.route, {
-          ...(this.lookupFn ? { lookupFn: this.lookupFn } : {}),
+        await this.respondToFetch(sessionId, async () => {
+          const allowed = await isBrowserProxyRequestUrlAllowedAsync(requestUrl, this.route, {
+            ...(this.lookupFn ? { lookupFn: this.lookupFn } : {}),
+          });
+          return allowed
+            ? this.command('Fetch.continueRequest', { requestId }, sessionId)
+            : this.command('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sessionId);
         });
-        try {
-          if (allowed) {
-            await this.command('Fetch.continueRequest', { requestId }, message.sessionId);
-          } else {
-            await this.command(
-              'Fetch.failRequest',
-              { requestId, errorReason: 'BlockedByClient' },
-              message.sessionId,
-            );
-          }
-        } catch {
-        }
       }
       return;
     }
@@ -1015,23 +1010,38 @@ export class BrowserProxyAuthCoordinator {
         : this.hasCredentials && attempts === 1
           ? 'ProvideCredentials'
           : 'CancelAuth';
-      try {
-        await this.command(
-          'Fetch.continueWithAuth',
-          {
-            requestId,
-            authChallengeResponse: {
-              response,
-              ...(response === 'ProvideCredentials'
-                ? { username: this.route.username ?? '', password: this.route.password ?? '' }
-                : {}),
-            },
+      const sessionId = message.sessionId;
+      await this.respondToFetch(sessionId, () => this.command(
+        'Fetch.continueWithAuth',
+        {
+          requestId,
+          authChallengeResponse: {
+            response,
+            ...(response === 'ProvideCredentials'
+              ? { username: this.route.username ?? '', password: this.route.password ?? '' }
+              : {}),
           },
-          message.sessionId,
-        );
-      } catch {
-      }
+        },
+        sessionId,
+      ));
       if (response !== 'ProvideCredentials') this.authAttempts.delete(attemptKey);
+    }
+  }
+
+  private async respondToFetch(sessionId: string, respond: () => Promise<unknown>): Promise<void> {
+    if (this.closing || this.failed || !this.sessions.has(sessionId)) return;
+    try {
+      await respond();
+    } catch (error) {
+      if (!(error instanceof ManagedChromeVerificationError) || !this.windowsHandoff
+        || this.windowsHandoff.isRevoked()) return;
+      this.fetchRetryDelay ??= new Promise<void>((resolve) => {
+        setTimeout(() => {
+          this.fetchRetryDelay = undefined;
+          resolve();
+        }, 250);
+      });
+      void this.fetchRetryDelay.then(() => this.respondToFetch(sessionId, respond));
     }
   }
 
@@ -1122,6 +1132,8 @@ export class BrowserProxyAuthCoordinator {
   private async command(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<unknown> {
     const socket = this.socket;
     if (socket && this.windowsHandoff) await this.assertProxyOwnership();
+    if (sessionId && method.startsWith('Fetch.') && method !== 'Fetch.enable'
+      && (this.failed || !this.sessions.has(sessionId))) return;
     if (!socket || this.socket !== socket || socket.readyState !== WebSocket.OPEN
       || this.closing || this.windowsHandoff?.isRevoked()) {
       throw this.ownershipFailure ?? new Error('proxy authentication channel is not open');
