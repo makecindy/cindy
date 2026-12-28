@@ -5357,6 +5357,25 @@ export default async function cindyBridge(piApi: any) {
   const runtimeModelRouting = installRuntimeModelControl(pi);
   installTextOnlyTurnPolicy(pi, runtimeModelRouting.prepare);
   const runtimeRequestModel = runtimeModelRouting.requestModel;
+  const toolRequest = new AsyncLocalStorage<{ overflow?: Error }>();
+  let windowRecoveryAttempted = false;
+  pi.on('input', (event: any, ctx: any) => {
+    if (event?.source === 'rpc' && ctx?.isIdle?.() && !event.streamingBehavior) windowRecoveryAttempted = false;
+  });
+  pi.on('agent_settled', (_event: any, ctx: any) => {
+    if (ctx?.isIdle?.()) windowRecoveryAttempted = false;
+  });
+  function guardToolContinuation(context: any, options: any) {
+    if (!process.env.CINDY_PI_TURN_TOOL_POLICY || CINDY_HOSTED || localHostToolsOnly
+        || !Array.isArray(context?.messages) || context.messages.at(-1)?.role !== 'toolResult'
+        || typeof options?.onPayload !== 'function') return options;
+    return { ...options, onPayload: async (...args: any[]) => {
+      const request: { overflow?: Error } = {};
+      const payload = await toolRequest.run(request, () => options.onPayload(...args));
+      if (request.overflow) throw request.overflow;
+      return payload;
+    } };
+  }
   // Pi action APIs are unavailable while loading extensions. Reuse the launch
   // file snapshot for bash configuration and the legacy inspection fallback.
   const initialNativeSettings = (() => {
@@ -5856,20 +5875,6 @@ export default async function cindyBridge(piApi: any) {
       if (mergedAny) contents = merged;
     }
     return contents === payload.contents ? payload : { ...payload, contents };
-  }
-  const toolRequest = new AsyncLocalStorage<{ overflow?: Error }>();
-  let windowRecoveryAttempted = false;
-  pi.on('agent_settled', () => { windowRecoveryAttempted = false; });
-  function guardToolContinuation(context: any, options: any) {
-    if (!process.env.CINDY_PI_TURN_TOOL_POLICY || CINDY_HOSTED || localHostToolsOnly
-        || !Array.isArray(context?.messages) || context.messages.at(-1)?.role !== 'toolResult'
-        || typeof options?.onPayload !== 'function') return options;
-    return { ...options, onPayload: async (...args: any[]) => {
-      const request: { overflow?: Error } = {};
-      const payload = await toolRequest.run(request, () => options.onPayload(...args));
-      if (request.overflow) throw request.overflow;
-      return payload;
-    } };
   }
   function fitToolRequest(payload: any, model: any) {
     const window = model?.contextWindow;

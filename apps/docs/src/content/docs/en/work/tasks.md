@@ -4,6 +4,7 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "packages/maker-core/src/agents/pi/cindy-bridge-source.ts"
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
   - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
@@ -210,6 +211,12 @@ If Claude Code says the current sign-in can’t resume the session, switch back 
 For local tasks on desktop, Cindy can try summary compaction or rebuild the context from saved history when a Codex remote compaction request exceeds the local proxy limit. If recovery fails, the notice shows the request size and the limit. A `>` before a number means the actual size exceeded that value.
 
 Click **Continue session** or send a message in the same task describing what remains to check. You can still read the original conversation. The rebuilt context may omit media and long tool results.
+
+## Pi reports context overflow after a tool runs
+
+The shown context percentage may come from the previous successful request. After a tool returns, Cindy re-estimates the size of the next request. Even if the previous percentage was below the auto-compaction threshold, the next request may still exceed the context window.
+
+In local Pi tasks that support recovery, if the request still exceeds the limit after tool output is shortened, auto-compaction is enabled, and older history can be compacted, Pi tries compacting once and continues with the existing tool results. If it still cannot continue, reduce images or narrow the query range. Check completed actions before retrying to avoid duplicate submissions.
 
 ## Compact a plugin engine’s context
 

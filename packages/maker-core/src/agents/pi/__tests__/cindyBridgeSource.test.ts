@@ -2728,10 +2728,26 @@ describe('cindy-bridge extension source', () => {
     expect(ctx.abort).toHaveBeenCalledOnce();
     await run();
     expect(ctx.abort).toHaveBeenCalledTimes(2);
+    await fire('agent_settled', {}, { ...ctx, isIdle: () => false });
+    for (const event of [
+      { source: 'extension', text: 'Continue.' },
+      { source: 'rpc', text: 'Steer.', streamingBehavior: 'steer' },
+      { source: 'rpc', text: 'Follow up.', streamingBehavior: 'followUp' },
+    ]) {
+      await fire('input', event, { ...ctx, isIdle: () => true });
+    }
+    await fire('input', { source: 'rpc', text: 'Busy.' }, { ...ctx, isIdle: () => false });
+    await run();
+    expect(ctx.abort).toHaveBeenCalledTimes(3);
+    await fire('input', { source: 'rpc', text: 'Fresh turn.' }, { ...ctx, isIdle: () => true });
+    await expect(run()).rejects.toThrow('exceeds the context window');
+    expect(ctx.abort).toHaveBeenCalledTimes(3);
+    await run();
+    expect(ctx.abort).toHaveBeenCalledTimes(4);
     await fire('agent_settled', {}, { ...ctx, isIdle: () => true });
     ctx.signal.aborted = true;
     await run();
-    expect(ctx.abort).toHaveBeenCalledTimes(3);
+    expect(ctx.abort).toHaveBeenCalledTimes(5);
     ctx.signal.aborted = false;
     await expect(run()).rejects.toThrow('exceeds the context window');
   });
