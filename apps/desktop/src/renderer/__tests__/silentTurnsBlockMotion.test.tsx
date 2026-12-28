@@ -54,4 +54,15 @@ describe('motion of a folded row of background turns', () => {
     paintFrame();
     expect(bodyIsOpen()).toBe(false);
   });
+
+  it('clips the turns while they move instead of fading them out of a tall gap', () => {
+    render(block());
+    fireEvent.click(screen.getByRole('button'));
+    for (let frame = 0; frame < 3; frame += 1) paintFrame();
+    fireEvent.click(screen.getByRole('button'));
+    paintFrame();
+    expect(bodyIsOpen()).toBe(false);
+    expect(screen.getByText('Full reply').closest('.opacity-100')).toBeTruthy();
+    expect(screen.getByText('Full reply').closest('.opacity-0')).toBeNull();
+  });
 });

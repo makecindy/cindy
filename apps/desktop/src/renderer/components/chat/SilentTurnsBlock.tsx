@@ -40,7 +40,7 @@ function SilentTurnSegment({ arriving, open, items, renderItem }: {
   const settled = useSettled(arriving);
   const shown = open || !settled;
   return (
-    <Collapse open={shown} {...FOLD_MOTION}>
+    <Collapse open={shown} {...FOLD_MOTION} innerClassName={cn(MOVES_WHILE_SCROLLING, 'opacity-100')}>
       <div className="flex flex-col gap-3.5 pt-3.5">{shown ? items.map(renderItem) : null}</div>
     </Collapse>
   );
@@ -96,10 +96,10 @@ export function SilentTurnsBlock({ item, gate, revealKey, hostSessionId, spacer,
       </span>
       <span className="shrink-0">{t('chat.silentTurns.title', { count: item.turns.length })}</span>
       {item.preview ? (
-        <>
+        <span className="inline-flex min-w-0 items-center gap-2 [@container(max-width:320px)]:hidden">
           <span className="shrink-0" aria-hidden>·</span>
           <span className="min-w-0 truncate">{item.preview}</span>
-        </>
+        </span>
       ) : null}
       {tasks.length ? (
         <span className="inline-flex shrink-0 items-center [&:empty]:hidden [&>*~*]:hidden">
@@ -112,7 +112,7 @@ export function SilentTurnsBlock({ item, gate, revealKey, hostSessionId, spacer,
   const row = (
     <div className="flex items-start gap-2.5">
       {spacer ? <span className="inline-flex shrink-0">{spacer}</span> : null}
-      <div className="-ml-2 min-w-0 flex-1">{header}</div>
+      <div className="-ml-2 min-w-0 flex-1 [container-type:inline-size]">{header}</div>
     </div>
   );
 
