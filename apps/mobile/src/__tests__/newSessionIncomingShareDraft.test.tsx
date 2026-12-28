@@ -55,6 +55,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
 
 import { setMobileAuthOwner, __testing as ownerTesting } from '@/auth/authOwnerGeneration';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { CONNECT_READY_TIMEOUT_MS } from '@/device-link/networkWaitBudgets';
 import { MOBILE_MAX_ATTACHMENTS } from '@/session/attachments';
 import {
   __resetIncomingShareForTest,
@@ -115,6 +116,7 @@ interface HarnessProps {
   initialDeviceId: string;
   externalDeviceId?: string;
   connected?: boolean;
+  connecting?: boolean;
   paused?: boolean;
   attachmentCount?: number;
   invoke: RemoteInvoke;
@@ -130,6 +132,7 @@ function NewSessionShareDraftHarness({
   initialDeviceId,
   externalDeviceId,
   connected = true,
+  connecting = false,
   paused = false,
   attachmentCount,
   invoke,
@@ -172,6 +175,7 @@ function NewSessionShareDraftHarness({
     selectedDeviceId: effectiveDeviceId,
     invoke,
     connected: connected && Boolean(effectiveDeviceId),
+    connecting: connecting && Boolean(effectiveDeviceId),
     paused,
     focused: hoisted.focused,
     preferencesLoaded: true,
@@ -776,5 +780,163 @@ describe('new session incoming share draft persistence', () => {
 
     expect(ack).toHaveBeenCalledOnce();
     expect(latestText).toBe(`Updated A draft\n\n${sharedLink.value}`);
+  });
+
+  it('waits while the relay is connecting before consuming a share so the host draft is fetched and merged instead of overwritten', async () => {
+    let latestText = '';
+    let latestPending = false;
+    const callOrder: string[] = [];
+    const mutations: Array<{ op?: string; text?: string; baseRevision?: number }> = [];
+    const getDeferred = createDeferred<{
+      sessionKey: string;
+      draft: ComposerDraftRecord | null;
+      revision: number;
+    }>();
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args?: unknown[]) => {
+      callOrder.push(channel);
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return getDeferred.promise;
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+        const mut = args?.[0] as { op?: string; text?: string; baseRevision?: number } | undefined;
+        if (mut) mutations.push({ op: mut.op, text: mut.text, baseRevision: mut.baseRevision });
+        return {
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          applied: true,
+          revision: 4,
+          draft: {
+            sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+            text: mut?.text ?? '',
+            attachments: [],
+            revision: 4,
+            updatedAt: 2000,
+            sourceDeviceId: 'phone-1',
+          },
+        };
+      }
+      return { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, applied: true, revision: 4, draft: null };
+    }) as unknown as RemoteInvoke;
+
+    const ack = vi.fn();
+    const batch = stageIncomingShareBatch([sharedLink], ack, 'connecting-share')!;
+    selectIncomingShareDestination(batch.id, 'new', {
+      deviceId: 'computer-connecting',
+      name: 'Connecting Computer',
+    });
+
+    await act(async () => {
+      root.render(
+        <NewSessionShareDraftHarness
+          initialDeviceId="computer-connecting"
+          connected={false}
+          connecting={true}
+          invoke={invoke}
+          onTextChange={(value) => { latestText = value; }}
+          onPendingChange={(pending) => { latestPending = pending; }}
+        />,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(ack).not.toHaveBeenCalled();
+    expect(latestPending).toBe(true);
+    expect(latestText).toBe('');
+    expect(callOrder).toEqual([]);
+
+    await act(async () => {
+      root.render(
+        <NewSessionShareDraftHarness
+          initialDeviceId="computer-connecting"
+          connected={true}
+          connecting={false}
+          invoke={invoke}
+          onTextChange={(value) => { latestText = value; }}
+          onPendingChange={(pending) => { latestPending = pending; }}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    expect(ack).not.toHaveBeenCalled();
+    expect(latestPending).toBe(true);
+    expect(callOrder).toEqual([COMPOSER_DRAFT_GET_CHANNEL]);
+
+    await act(async () => {
+      getDeferred.resolve({
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        revision: 3,
+        draft: {
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          text: 'Existing computer draft',
+          attachments: [],
+          revision: 3,
+          updatedAt: 1000,
+          sourceDeviceId: 'desktop-connecting',
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(ack).toHaveBeenCalledOnce();
+    expect(latestPending).toBe(false);
+    expect(latestText).toBe(`Existing computer draft\n\n${sharedLink.value}`);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    expect(callOrder).toEqual([COMPOSER_DRAFT_GET_CHANNEL, COMPOSER_DRAFT_MUTATE_CHANNEL]);
+    expect(mutations).toEqual([
+      {
+        op: 'setText',
+        text: `Existing computer draft\n\n${sharedLink.value}`,
+        baseRevision: 3,
+      },
+    ]);
+  });
+
+  it('falls back to consuming a share locally if connecting times out without reaching online', async () => {
+    let latestText = '';
+    let latestPending = false;
+    const invoke = vi.fn(async () => ({
+      sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+      applied: true,
+      revision: 1,
+      draft: null,
+    })) as unknown as RemoteInvoke;
+
+    const ack = vi.fn();
+    const batch = stageIncomingShareBatch([sharedLink], ack, 'connecting-timeout-share')!;
+    selectIncomingShareDestination(batch.id, 'new', {
+      deviceId: 'computer-stuck',
+      name: 'Stuck Computer',
+    });
+
+    await act(async () => {
+      root.render(
+        <NewSessionShareDraftHarness
+          initialDeviceId="computer-stuck"
+          connected={false}
+          connecting={true}
+          invoke={invoke}
+          onTextChange={(value) => { latestText = value; }}
+          onPendingChange={(pending) => { latestPending = pending; }}
+        />,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(ack).not.toHaveBeenCalled();
+    expect(latestPending).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CONNECT_READY_TIMEOUT_MS);
+    });
+
+    expect(ack).toHaveBeenCalledOnce();
+    expect(latestPending).toBe(false);
+    expect(latestText).toBe(sharedLink.value);
+    expect(readSyncedComposerDraftSync('computer-stuck', COMPOSER_DRAFT_NEW_SESSION_KEY)?.dirtyText).toBe(true);
   });
 });

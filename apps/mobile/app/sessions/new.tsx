@@ -4938,15 +4938,19 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const incomingShareDeviceSettled = !!selectedDeviceId
     && (userTouchedDeviceRef.current || !preferredDefaultDevice || selectedDeviceId === preferredDefaultDevice.deviceId);
+  const isSyncedDraftTarget =
+    Boolean(selectedDeviceId) &&
+    deviceAvailable !== false &&
+    !isSharedTaskPeer(selectedDeviceId);
   const { syncedComposerDraft, incomingSharePending } = useNewSessionIncomingShareDraft({
     localDeviceId: auth.deviceId ?? undefined,
     selectedDeviceId,
     invoke,
-    connected:
-      deviceLinkStatus === 'online' &&
-      Boolean(selectedDeviceId) &&
-      deviceAvailable !== false &&
-      !isSharedTaskPeer(selectedDeviceId),
+    connected: isSyncedDraftTarget && deviceLinkStatus === 'online',
+    connecting:
+      isSyncedDraftTarget &&
+      deviceLinkStatus === 'connecting' &&
+      localNetworkStatus !== 'unavailable',
     paused: newSessionDraftSyncPaused,
     focused: isShareTargetFocused,
     preferencesLoaded: newSessionPreferencesLoaded,

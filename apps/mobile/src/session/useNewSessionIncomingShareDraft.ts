@@ -23,6 +23,7 @@ export interface UseNewSessionIncomingShareDraftOptions {
   selectedDeviceId: string;
   invoke: RemoteInvoke;
   connected: boolean;
+  connecting?: boolean;
   paused: boolean;
   focused: boolean;
   preferencesLoaded: boolean;
@@ -61,6 +62,7 @@ export function useNewSessionIncomingShareDraft(
     selectedDeviceId,
     invoke,
     connected,
+    connecting,
     paused,
     focused,
     preferencesLoaded,
@@ -121,6 +123,7 @@ export function useNewSessionIncomingShareDraft(
     sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
     invoke,
     connected,
+    connecting,
     paused,
     getCurrentText: () => firstMessageRef.current,
     getCurrentAttachments: () => attachmentsRef.current,

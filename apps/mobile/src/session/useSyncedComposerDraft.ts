@@ -19,6 +19,7 @@ import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
 import { subscribeRemoteComposerDraftChanged } from '@/device-link/DeviceLinkContext';
 import { jsonValuesEqual } from '@/device-link/jsonValuesEqual';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { CONNECT_READY_TIMEOUT_MS } from '@/device-link/networkWaitBudgets';
 import {
   clearPendingRemoteDraftAttachmentRemoval,
   clearPendingRemoteDraftClear,
@@ -357,6 +358,7 @@ export interface UseSyncedComposerDraftOptions {
   sessionKey: string | undefined;
   invoke: RemoteInvoke;
   connected: boolean;
+  connecting?: boolean;
   paused?: boolean;
   preserveLocalDraftOnRebind?: boolean;
   getCurrentText: () => string;
@@ -385,7 +387,7 @@ export function useSyncedComposerDraft(
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
-  const { deviceId, sessionKey, connected, paused = false } = options;
+  const { deviceId, sessionKey, connected, connecting = false, paused = false } = options;
   const activeScopeKey = deviceId && sessionKey && !paused ? localDraftScopeKey(deviceId, sessionKey) : null;
   const scopeTokenRef = useRef<{ key: string | null; token: number }>({ key: null, token: 0 });
   if (scopeTokenRef.current.key !== activeScopeKey) {
@@ -394,6 +396,7 @@ export function useSyncedComposerDraft(
   const currentScopeToken = scopeTokenRef.current.token;
   const [localHydratedToken, setLocalHydratedToken] = useState(0);
   const [remoteHydratedToken, setRemoteHydratedToken] = useState(0);
+  const [connectWaitTimedOutToken, setConnectWaitTimedOutToken] = useState(0);
 
   const revisionRef = useRef(0);
   const lastAppliedClearRevisionRef = useRef(0);
@@ -1847,6 +1850,31 @@ export function useSyncedComposerDraft(
     settleAttachmentRemoval,
   ]);
 
+  useEffect(() => {
+    if (
+      activeScopeKey === null ||
+      connected ||
+      !connecting ||
+      remoteHydratedToken === currentScopeToken ||
+      connectWaitTimedOutToken === currentScopeToken
+    ) {
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setConnectWaitTimedOutToken(currentScopeToken);
+    }, CONNECT_READY_TIMEOUT_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [
+    activeScopeKey,
+    connected,
+    connecting,
+    currentScopeToken,
+    remoteHydratedToken,
+    connectWaitTimedOutToken,
+  ]);
+
   const syncText = useCallback(
     (text: string, syncOptions?: { immediate?: boolean }) => {
       if (applyingRemoteRef.current) return;
@@ -2134,10 +2162,12 @@ export function useSyncedComposerDraft(
     [flushPendingClearOnHost, getPendingClearFlight, notifyLocalComposerClear],
   );
 
+  const waitingForRemoteHydration =
+    connected || (connecting && connectWaitTimedOutToken !== currentScopeToken);
   const hydrated =
     activeScopeKey !== null &&
     localHydratedToken === currentScopeToken &&
-    (!connected || remoteHydratedToken === currentScopeToken);
+    (!waitingForRemoteHydration || remoteHydratedToken === currentScopeToken);
 
   return {
     hydrated,
