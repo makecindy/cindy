@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "worktree:get-for-session:v2",
+  "row": "| `worktree:get-for-session:v2` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

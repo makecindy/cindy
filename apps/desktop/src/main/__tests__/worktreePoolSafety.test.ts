@@ -23,6 +23,16 @@ import fc from 'fast-check';
 import type { WorktreeMeta } from '../worktree/types';
 
 const gitExecMock = vi.fn();
+const tip = 'a'.repeat(40);
+let attached: string | undefined;
+function poolGit(args: string[], cwd: string) {
+  let stdout = '';
+  if (args[0] === 'symbolic-ref') stdout = 'refs/heads/' + (attached ?? [...storeMap.values()].find(m => m.path === cwd)?.branch);
+  if (args[0] === 'checkout') attached = args.includes('-b') ? args[3] : args[1];
+  if (args[0] === 'rev-parse') stdout = tip;
+  if (args[0] === 'for-each-ref') stdout = [args[2], tip, '', ''].join('\0');
+  return { stdout, stderr: '' };
+}
 const isWorktreeDirtyMock = vi.fn();
 const resolveAvailableWorktreeNameMock = vi.fn();
 const createWorktreeMock = vi.fn();
@@ -37,6 +47,7 @@ let liveSessionLookupError: Error | null = null;
 let liveSessionQueryCount = 0;
 let currentOwner = 'owner-a';
 
+vi.mock('../projectBranchPrefixStore', () => ({ repositoryPrefix: () => 'cindy' }));
 vi.mock('../appSessionState', () => ({
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: currentOwner, ownerGeneration: 1 }),
 }));
@@ -139,7 +150,8 @@ describe('WorktreePool safety', () => {
     });
     liveSessionLookupError = null;
     liveSessionQueryCount = 0;
-    gitExecMock.mockReset();
+    attached = undefined;
+    gitExecMock.mockReset().mockImplementation(poolGit);
     isWorktreeDirtyMock.mockReset().mockResolvedValue(false);
     resolveAvailableWorktreeNameMock
       .mockReset()
@@ -414,7 +426,7 @@ describe('WorktreePool safety', () => {
       meta: { name: 'reuse-1', branch: 'cindy/reuse-1' },
     });
     expect(gitExecMock).toHaveBeenCalledWith(
-      ['checkout', '--no-track', '-b', 'cindy/reuse-1', 'main'],
+      ['checkout', '--no-track', '-b', 'cindy/reuse-1', tip],
       meta.path,
     );
     expect(gitExecMock.mock.calls.some((call) => (call[0] as string[]).includes('-B'))).toBe(false);
@@ -441,12 +453,12 @@ describe('WorktreePool safety', () => {
       meta: { name: 'reuse-1-2', branch: 'cindy/reuse-1-2' },
     });
     expect(gitExecMock).toHaveBeenCalledWith(
-      ['checkout', '--no-track', '-b', 'cindy/reuse-1-2', 'main'],
+      ['checkout', '--no-track', '-b', 'cindy/reuse-1-2', tip],
       meta.path,
     );
   });
 
-  it('falls back without reset or clean when branch creation loses a collision race', async () => {
+  it('refuses fallback, reset and clean when branch creation loses a collision race', async () => {
     const meta = makeMeta(baseRepo, 'session-1', '2026-05-26T00:00:00.000Z');
     fsSync.mkdirSync(meta.path, { recursive: true });
     storeMap.set(meta.sessionId, meta);
@@ -457,9 +469,9 @@ describe('WorktreePool safety', () => {
       error: { kind: 'unknown' as const, message: 'fresh create failed' },
     };
     createWorktreeMock.mockResolvedValue(fallback);
-    gitExecMock.mockImplementation(async (args: string[]) => {
+    gitExecMock.mockImplementation(async (args: string[], cwd: string) => {
       if (args[0] === 'checkout') throw new Error('branch already exists');
-      return { stdout: '', stderr: '' };
+      return poolGit(args, cwd);
     });
 
     const req = {
@@ -469,24 +481,26 @@ describe('WorktreePool safety', () => {
       sourceBranch: 'main',
       ephemeral: true,
     };
-    await expect(pool.acquireWorktree(req)).resolves.toBe(fallback);
+    await expect(pool.acquireWorktree(req)).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining('cindy/reuse-1') } });
+    expect(createWorktreeMock).not.toHaveBeenCalled();
+    expect(gitExecMock).toHaveBeenCalledWith(['checkout', '--no-track', '-b', 'cindy/reuse-1', tip], meta.path);
 
     const commands = gitExecMock.mock.calls.map((call) => call[0] as string[]);
     expect(commands.some((args) => args[0] === 'reset')).toBe(false);
     expect(commands.some((args) => args[0] === 'clean')).toBe(false);
     expect(commands.some((args) => args.includes('-B'))).toBe(false);
-    expect(createWorktreeMock).toHaveBeenCalledWith(req);
+    expect(storeMap.get(meta.sessionId)).toEqual(meta);
   });
 
-  it('restores the old generation before falling back when reset fails after checkpoint', async () => {
+  it('restores the old generation without falling back when reset fails after checkpoint', async () => {
     const meta = makeMeta(baseRepo, 'previous', '2026-05-26T00:00:00.000Z');
     fsSync.mkdirSync(meta.path, { recursive: true });
     storeMap.set(meta.sessionId, meta);
     await expect(pool.releaseWorktree(meta.sessionId)).resolves.toBe('pooled');
     createWorktreeMock.mockResolvedValue({ ok: false as const, error: { kind: 'unknown' as const, message: 'fresh create failed' } });
-    gitExecMock.mockImplementation(async (args: string[]) => {
+    gitExecMock.mockImplementation(async (args: string[], cwd: string) => {
       if (args[0] === 'checkout') throw new Error('checkout failed after checkpoint');
-      return { stdout: '', stderr: '' };
+      return poolGit(args, cwd);
     });
 
     await pool.acquireWorktree({ sessionId: 'next', name: 'next', baseRepo, sourceBranch: 'main', ephemeral: true });
@@ -506,15 +520,16 @@ describe('WorktreePool safety', () => {
       snapshot: { head: 'a'.repeat(40), headRef: 'refs/heads/xdt/previous' },
     });
     createWorktreeMock.mockResolvedValue({ ok: false as const, error: { kind: 'unknown' as const, message: 'fresh create failed' } });
-    gitExecMock.mockImplementation(async (args: string[]) => {
+    gitExecMock.mockImplementation(async (args: string[], cwd: string) => {
       if (args[0] === 'reset') throw new Error('reset failed after checkout');
-      return { stdout: '', stderr: '' };
+      return poolGit(args, cwd);
     });
 
     await pool.acquireWorktree({ sessionId: 'next', name: 'next', baseRepo, sourceBranch: 'main', ephemeral: true });
 
     expect(gitExecMock).toHaveBeenCalledWith(['checkout', 'xdt/previous'], meta.path);
-    expect(gitExecMock).toHaveBeenCalledWith(['branch', '-D', 'cindy/next'], meta.path);
+    expect(gitExecMock).toHaveBeenCalledWith(['update-ref', '--no-deref', '-d', 'refs/heads/cindy/next', tip], meta.path);
+    expect(gitExecMock.mock.calls.some(([args]) => args.includes('-D'))).toBe(false);
     expect(restoreRecordedWorktreeMock).toHaveBeenCalledWith(meta.sessionId, meta.path);
   });
 
@@ -537,10 +552,11 @@ describe('WorktreePool safety', () => {
     expect(await pool.releaseWorktree(meta.sessionId)).toBe('pooled');
     const order: string[] = [];
     checkpointMock.mockImplementation(async () => { order.push('checkpoint'); });
-    gitExecMock.mockImplementation(async (args: string[]) => { order.push(args[0]); return { stdout: '', stderr: '' }; });
+    gitExecMock.mockImplementation(async (args: string[], cwd: string) => { order.push(args[0]); return poolGit(args, cwd); });
     const result = await pool.acquireWorktree({ sessionId: 'next', name: 'next', baseRepo, sourceBranch: 'main', ephemeral: true });
     expect(result.ok).toBe(true);
-    expect(order.slice(0, 4)).toEqual(['checkpoint', 'checkout', 'reset', 'clean']);
+    expect(order.slice(0, 11)).toEqual(['symbolic-ref', 'status', 'checkpoint', 'rev-parse', 'checkout',
+      'symbolic-ref', 'rev-parse', 'reset', 'symbolic-ref', 'rev-parse', 'clean']);
     expect(storeMap.has(meta.sessionId)).toBe(false);
     expect(storeMap.get('next')).toMatchObject({ path: meta.path, generation: expect.any(String) });
     expect(storeMap.size).toBe(1);
@@ -568,7 +584,7 @@ describe('WorktreePool safety', () => {
     expect(await pool.releaseWorktree(meta.sessionId)).toBe('pooled');
     expect(recyclePoolMock).not.toHaveBeenCalled();
     expect(storeMap.get(meta.sessionId)).toEqual(meta);
-    gitExecMock.mockResolvedValue({ stdout: '', stderr: '' });
+    gitExecMock.mockImplementation(poolGit);
     const result = await pool.acquireWorktree({ sessionId: 'next', name: 'next', baseRepo, sourceBranch: 'main', ephemeral: true });
     expect(createWorktreeMock).not.toHaveBeenCalled();
     expect(result).toMatchObject({ ok: true, meta: { path: meta.path, sessionId: 'next' } });
@@ -618,7 +634,8 @@ describe('WorktreePool safety', () => {
           pooled.delete(meta.path);
           return true;
         });
-        gitExecMock.mockReset().mockResolvedValue({ stdout: '', stderr: '' });
+        attached = undefined;
+        gitExecMock.mockReset().mockImplementation(poolGit);
 
         for (const op of ops) {
           if (op.kind === 'acquire') {
@@ -704,7 +721,8 @@ describe('WorktreePool safety', () => {
         const left = metas.filter((meta) => fsSync.existsSync(meta.path));
         expect(left.map((m) => m.sessionId), String(s)).toHaveLength(1);
         isWorktreeDirtyMock.mockReset().mockResolvedValue(false);
-        gitExecMock.mockReset().mockResolvedValue({ stdout: '', stderr: '' });
+        attached = undefined;
+        gitExecMock.mockReset().mockImplementation(poolGit);
         createWorktreeMock.mockReset();
         const result = await pool.acquireWorktree({ sessionId: 'next', name: 'next', baseRepo: repo, sourceBranch: 'main', ephemeral: true });
         expect(createWorktreeMock).not.toHaveBeenCalled();

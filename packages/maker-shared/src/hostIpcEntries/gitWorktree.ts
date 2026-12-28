@@ -57,6 +57,7 @@ const worktreeMeta = object({
   pendingSessionTransfer: optional(object({ sessionId: text, delegationId: text, requestingBotId: text })),
   ownerStamp: optional(object({ dataOwnerId: text })),
 });
+const worktreeMetaV2 = object({ ...worktreeMeta.properties, managedBranch: optional(text) });
 const branchSyncStatus = object({
   branch: text,
   remote: optional(text),
@@ -185,7 +186,9 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     supportsCheckout: optional(boolean), supportsOnDemand: optional(boolean), recommendOnDemand: optional(boolean),
   }) },
   { ...read, channel: 'worktree:get-for-session', params: [sessionId], result: nullable(worktreeMeta) },
+  { ...read, channel: 'worktree:get-for-session:v2', params: [sessionId], result: nullable(worktreeMetaV2) },
   { ...read, channel: 'worktree:list-all', params: [], result: array(worktreeMeta) },
+  { ...read, channel: 'worktree:list-all:v2', params: [], result: array(worktreeMetaV2) },
   { ...read, channel: 'worktree:list-branches', params: [object({ baseRepo: absolutePath })], result: object({
     branches: array(text),
     current: text,
@@ -232,18 +235,17 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'worktree:storage-overview:v2', params: [boolean, optional(boolean)], result: object({ ...storageOverview.properties, sizeMeasuredAt: optional(number), probesPending: optional(boolean) }) },
   { ...read, channel: 'worktree:storage-overview:v3', params: [boolean, optional(boolean), optional(bounded(64)), optional(nullable(absolutePath)), optional(worktreeStoragePage)], result: object({ ...storageOverview.properties, repos: array(object({ ...repoStorageOverview.properties, nextCursor: optional(text), retryLater: optional(boolean), measuredCount: optional(number), candidateCount: optional(number) })), sizeMeasuredAt: optional(number), probesPending: optional(boolean) }) },
   { ...read, channel: 'worktree:suggest-name', params: [object({ baseRepo: absolutePath })], result: object({ name: text }) },
+  { ...read, channel: 'worktree:suggest-name:v2', params: [object({ baseRepo: absolutePath, requestedName: optional(bounded(20)) })], result: object({ name: text }) },
   { ...read, channel: 'worktree:workspace-clutter-summary', params: [object({ baseRepo: absolutePath })], result: clutterSummary },
   { ...read, channel: 'worktree:workspace-clutter-summary:v2', params: [object({ baseRepo: absolutePath })], result: object({ ...clutterSummary.properties, sizeMeasuredAt: optional(number) }) },
   { ...read, channel: 'worktree:workspace-clutter-summary:v3', params: [object({ baseRepo: absolutePath })], result: object({ ...clutterSummary.properties, countsPartial: optional(boolean), sizeMeasuredAt: optional(number), measuredCount: optional(number) }) },
 ];
 
-const createdWorktreeMeta = object({ ...worktreeMeta.properties, multiboxWarnings: optional(array(text)) });
-
-export const WORKTREE_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
-  { ...write, channel: 'worktree:cancel-precreated', params: [precreatedLocator], result: discardResult },
-  { ...write, timeoutMs: 300_000, channel: 'worktree:create', params: [object({
+function createEntry(extended: boolean): Omit<HostIpcEntry, 'channel'> {
+  const createdWorktreeMeta = object({ ...(extended ? worktreeMetaV2 : worktreeMeta).properties, multiboxWarnings: optional(array(text)) });
+  return { ...write, timeoutMs: 300_000, params: [object({
     sessionId: bounded(256), baseRepo: absolutePath,
-    name: { type: 'string', maxLength: 20 }, sourceBranch: bounded(1024),
+    ...(extended ? { expectedBranch: optional(bounded(1024)) } : {}), name: { type: 'string', maxLength: 20 }, sourceBranch: bounded(1024),
     recoveryKey: optional(bounded(256)), ephemeral: optional(boolean),
     sparseProfile: optional(bounded(64)), onDemand: optional(boolean), agentKind: optional(bounded(64)),
   })], result: { type: 'oneOf', variants: [
@@ -253,6 +255,12 @@ export const WORKTREE_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
         'not-a-git-repo', 'git-not-installed', 'unknown'),
       message: text, hint: optional(text),
     }), recoverable: optional(yes), meta: optional(createdWorktreeMeta) }),
-  ] } },
+  ] } };
+}
+
+export const WORKTREE_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
+  { ...write, channel: 'worktree:cancel-precreated', params: [precreatedLocator], result: discardResult },
+  { ...createEntry(false), channel: 'worktree:create' },
+  { ...createEntry(true), channel: 'worktree:create:v2' },
   { ...write, channel: 'worktree:discard-precreated', params: [precreatedLocator], result: discardResult },
 ];

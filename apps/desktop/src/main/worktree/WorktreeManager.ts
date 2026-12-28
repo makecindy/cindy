@@ -1,3 +1,5 @@
+import { repositoryPrefix } from '../projectBranchPrefixStore.js';
+import { ownsManagedBranch } from '../../shared/managedWorktreeBranches.js';
 import { checkReservation, forgetReservationRef, releaseCheckout, reserveCheckout } from './checkoutReservationCore.js';
 import { detectCwd } from './detectCwd.js';
 export { detectCwd } from './detectCwd.js';
@@ -7,7 +9,6 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 
 import {
-  blocksManagedWorktreeBranchNamespace,
   generateUniqueName,
   avoidCollision,
   getBranchName,
@@ -517,34 +518,25 @@ interface WorktreeNameReadSources {
   recycleRecords: typeof listRecycleRecords;
 }
 
-async function getTakenNames(baseRepo: string, sources?: WorktreeNameReadSources): Promise<string[]> {
+async function getTakenNames(baseRepo: string, sources?: WorktreeNameReadSources, prefix = repositoryPrefix(baseRepo)): Promise<string[]> {
   const taken = new Set<string>();
   for (const meta of sources?.entries ?? store.getAll()) {
     if (meta.baseRepo === baseRepo || path.resolve(meta.baseRepo) === path.resolve(baseRepo)) {
       taken.add(meta.name);
     }
   }
-  try {
-    const resolvedBaseRepo = path.resolve(baseRepo);
-    for (const record of await (sources?.recycleRecords ?? listRecycleRecords)()) {
-      if (record.phase === 'restored' || record.meta.ephemeral) continue;
-      if (record.meta.baseRepo !== baseRepo && path.resolve(record.meta.baseRepo) !== resolvedBaseRepo) continue;
-      if (record.phase !== 'removed' || Boolean(record.snapshot && (record.archive || record.snapshot.untracked))) {
-        taken.add(record.meta.name);
-      }
+  const resolvedBaseRepo = path.resolve(baseRepo);
+  for (const record of await (sources?.recycleRecords ?? listRecycleRecords)()) {
+    if (record.phase === 'restored' || record.meta.ephemeral) continue;
+    if (record.meta.baseRepo !== baseRepo && path.resolve(record.meta.baseRepo) !== resolvedBaseRepo) continue;
+    if (record.phase !== 'removed' || Boolean(record.snapshot && (record.archive || record.snapshot.untracked))) {
+      taken.add(record.meta.name);
     }
-  } catch {
   }
-  let branchesOutput: string;
-  try {
-    ({ stdout: branchesOutput } = await (sources?.exec ?? gitExec)(
-      ['branch', '--all', '--format=%(refname)'],
-      baseRepo,
-    ));
-  } catch (error) {
-    if (sources) throw error;
-    return [...taken];
-  }
+  const { stdout: branchesOutput } = await (sources?.exec ?? gitExec)(
+    ['branch', '--all', '--format=%(refname)'],
+    baseRepo,
+  );
   const localRefPrefix = 'refs/heads/';
   const originRefPrefix = 'refs/remotes/origin/';
   for (const line of branchesOutput.split(/\r?\n/)) {
@@ -555,11 +547,12 @@ async function getTakenNames(baseRepo: string, sources?: WorktreeNameReadSources
 
     const branch = ref.slice((isLocal ? localRefPrefix : originRefPrefix).length);
     const displayBranch = isLocal ? branch : `origin/${branch}`;
-    if (isLocal && blocksManagedWorktreeBranchNamespace(branch)) {
+    if (isLocal && (prefix === branch || prefix.startsWith(branch + '/'))) {
       throw new Error(
-        `无法创建 Cindy Worktree：分支 "${displayBranch}" 占用了 "cindy/*" 命名空间。请先重命名或删除该分支。`,
+        `无法创建 Cindy Worktree：分支 "${displayBranch}" 占用了 "${prefix}/*" 命名空间。请更换项目分支前缀。`,
       );
     }
+    if (branch.startsWith(prefix + '/')) taken.add(branch.slice(prefix.length + 1).split('/')[0]);
     const reservedName = isLocal
       ? getManagedWorktreeReservedName(branch)
       : getManagedWorktreeNameFromBranch(branch);
@@ -568,16 +561,32 @@ async function getTakenNames(baseRepo: string, sources?: WorktreeNameReadSources
   return [...taken];
 }
 
-export async function suggestName(baseRepo: string, sources?: WorktreeNameReadSources): Promise<string> {
+export async function suggestName(baseRepo: string, sources?: WorktreeNameReadSources, requestedName?: string): Promise<string> {
   const taken = await getTakenNames(baseRepo, sources);
-  return generateUniqueName(taken);
+  const raw = requestedName ?? generateUniqueName(taken);
+  const error = validateWorktreeName(raw);
+  if (error) throw new Error(error);
+  return availableName(baseRepo, raw, taken);
+}
+
+async function availableName(baseRepo: string, raw: string, taken: string[]) {
+  let name = avoidCollision(raw, taken);
+  for (let attempts = 0; await pathExists(path.join(baseRepo, MANAGED_WORKTREE_DIR_NAME, name)); attempts++) {
+    if (attempts >= 100) throw new Error('Worktree directory already exists');
+    taken.push(name);
+    name = avoidCollision(raw, taken);
+  }
+  return name;
 }
 
 export async function resolveAvailableWorktreeName(
   baseRepo: string,
   requestedName: string,
+  prefix = repositoryPrefix(baseRepo),
 ): Promise<string> {
-  return avoidCollision(requestedName, await getTakenNames(baseRepo));
+  const error = validateWorktreeName(requestedName);
+  if (error) throw new Error(error);
+  return availableName(baseRepo, requestedName, await getTakenNames(baseRepo, undefined, prefix));
 }
 
 export function getForSession(sessionId: string): WorktreeMeta | null {
@@ -895,7 +904,7 @@ function recordIncompleteWorktreeCreate(
     snap.checkoutIncomplete = true;
     snap.worktreeAddIncomplete = true;
   }
-  if (branchOrigin && !branchOrigin.preexisted) {
+  if (branchOrigin && !branchOrigin.preexisted && getManagedWorktreeNameFromBranch(branchOrigin.branch)) {
     snap.createdBranch = branchOrigin;
   }
 }
@@ -1073,6 +1082,7 @@ async function withdrawUnclaimedBranch(origin: CreatedBranchOrigin): Promise<boo
 async function assertActivationBranchRecoverable(current: WorktreeMeta): Promise<void> {
   const { safe, tip } = await readRecoverableCreatedBranchTip(activationBranchOrigin(current));
   if (!tip) return;
+  if (!isManagedWorktreeBranchForName(current.branch, current.name)) throw new Error('The reserved branch is in use: ' + current.branch + '，不会覆盖已有分支');
   if (!current.activatingBranch || !safe) {
     throw new Error('The reserved branch is in use');
   }
@@ -1140,7 +1150,9 @@ async function settleFailedCreate(
     const cleared = rolledBack && (!onRollbackConfirmed || !snap.checkoutCleanupUnconfirmed) && await withWorktreeResourceLock(receipt.path, async () => {
       if (!(await isWorktreeDirectoryAbsentOnDisk(receipt.path))
         || (onRollbackConfirmed && await isRegisteredWorktreePath(receipt.branch.baseRepo, receipt.path))
-        || !(await withdrawCreatedBranch(receipt.branch))) {
+        || ((!snap.createdBranch && !getManagedWorktreeNameFromBranch(receipt.branch.branch))
+          ? Boolean(await readLocalBranchTip(receipt.branch.baseRepo, receipt.branch.branch))
+          : !(await withdrawCreatedBranch(receipt.branch)))) {
         return false;
       }
       await store.del(receipt.sessionId, receipt, undefined, assertWriteAllowed);
@@ -1722,7 +1734,7 @@ async function createWorktreeInner(
   try {
     throwIfCreateAborted(signal);
     const shouldGenerateName = typeof req.name === 'string' && req.name.trim().length === 0;
-    const explicitNameError = shouldGenerateName ? null : validateWorktreeName(req.name);
+    const explicitNameError = shouldGenerateName || reservation ? null : validateWorktreeName(req.name);
     if (explicitNameError) {
       return {
         ok: false,
@@ -1877,14 +1889,16 @@ async function createWorktreeInner(
       await refreshSelectedDefaultSource(baseRepo, sourceBranch);
     }
 
+    if (reservation && !ownsManagedBranch(reservation)) throw new Error('Worktree reservation changed');
+    const prefix = reservation ? reservation.branch.slice(0, -reservation.name.length - 1) : repositoryPrefix(baseRepo);
     const [taken, partialClone] = await Promise.all([
-      timed('collect taken names', () => getTakenNames(baseRepo)),
+      timed('collect taken names', async () => reservation ? [] : getTakenNames(baseRepo, undefined, prefix)),
       options?.awaitFullCheckout && !resolvedSparseProfile && !deferCheckout
         ? hasPromisorRemote(baseRepo, signal)
         : false,
     ]);
     const requestedName = shouldGenerateName ? generateUniqueName(taken) : req.name;
-    const nameError = validateWorktreeName(requestedName);
+    const nameError = reservation ? null : validateWorktreeName(requestedName);
     if (nameError) {
       return {
         ok: false,
@@ -1895,14 +1909,10 @@ async function createWorktreeInner(
         },
       };
     }
-    let name = reservation ? reservation.name : avoidCollision(requestedName, taken);
-    let worktreePath = path.join(baseRepo, MANAGED_WORKTREE_DIR_NAME, name);
-    let attempts = 0;
-    while (!reservation && (await pathExists(worktreePath)) && attempts < 100) {
-      const all = [...taken, name];
-      name = avoidCollision(name, all);
-      worktreePath = path.join(baseRepo, MANAGED_WORKTREE_DIR_NAME, name);
-      attempts += 1;
+    const name = reservation ? reservation.name : await availableName(baseRepo, requestedName, taken);
+    const worktreePath = path.join(baseRepo, MANAGED_WORKTREE_DIR_NAME, name);
+    if (!reservation && req.expectedBranch !== undefined && req.expectedBranch !== getBranchName(name, prefix)) {
+      throw new Error('预览分支已变化，不会覆盖已有分支，请重新选择 ' + req.expectedBranch);
     }
     if (activeEntry) activeEntry.worktreePath = worktreePath;
 
@@ -1956,14 +1966,19 @@ async function createWorktreeInner(
       }
       assertPublish();
       options?.prepareRuntimeReferences?.();
-      const branch = getBranchName(name);
+      const branch = getBranchName(name, prefix);
       const generation = randomUUID();
       const receipt: WorktreeMeta = {
-        sessionId: req.sessionId, name, path: worktreePath, baseRepo, branch,
+        sessionId: req.sessionId, name, path: worktreePath, baseRepo, branch, managedBranch: branch,
         sourceBranch: reservation?.sourceBranch ?? (resolveOriginAlias ? checkoutSource : sourceBranch),
         createdAt: nowIso(), generation, ...(recoveryKey ? { recoveryKey } : {}), ephemeral: req.ephemeral ?? false,
         ...(resolvedSparseProfile ? { sparseProfile: resolvedSparseProfile.id } : {}),
       };
+      if (!reservation && (await gitExec([
+        'for-each-ref', '--count=1', '--format=%(refname)', 'refs/heads/' + branch, 'refs/remotes/origin/' + branch,
+      ], baseRepo)).stdout.trim()) {
+        throw new Error('分支已存在，不会覆盖，请重新选择分支名 ' + branch);
+      }
       if (deferCheckout) {
         const pendingCommit = await revParseCommit(baseRepo, checkoutSource);
         if (!pendingCommit) throw new Error('Unable to pin the selected branch');
@@ -1990,6 +2005,7 @@ async function createWorktreeInner(
         const current = store.getForRead(req.sessionId);
         if (!reservation.generation || current?.generation !== reservation.generation ||
             !current.pendingCommit || current.pendingCommit !== sourceBranch || current.path !== worktreePath ||
+            current.baseRepo !== baseRepo || current.name !== name || !ownsManagedBranch(current) ||
             current.branch !== branch || current.ownerStamp?.dataOwnerId !== owner.dataOwnerId) {
           throw new Error('Worktree reservation changed');
         }
@@ -2009,7 +2025,10 @@ async function createWorktreeInner(
           }
           await reserveCheckout(current, assertPublish);
         }
-        if (await readLocalBranchTip(baseRepo, branch)) throw new Error('Worktree reservation changed');
+        if (await readLocalBranchTip(baseRepo, branch)) {
+          if (!isManagedWorktreeBranchForName(branch, name)) throw new Error('预留分支已被占用，不会覆盖 ' + branch);
+          throw new Error('Worktree reservation changed');
+        }
         await checkReservation(current);
         const activating: WorktreeMeta = { ...current, activatingBranch: true };
         snap.reservationSessionId = current.sessionId;
@@ -2445,7 +2464,10 @@ export async function restoreReservation(meta: WorktreeMeta, guard: () => void):
   await withWorktreeResourceLock(meta.path, async () => {
     guard();
     const current = store.getForRead(meta.sessionId);
-    if (!current || current.generation !== meta.generation || !current.pendingCommit) throw new Error('Reservation changed');
+    if (!current || current.generation !== meta.generation || !current.pendingCommit ||
+        current.pendingCommit !== meta.pendingCommit || current.path !== meta.path || current.baseRepo !== meta.baseRepo ||
+        current.sessionId !== meta.sessionId || current.branch !== meta.branch || current.name !== meta.name ||
+        current.ownerStamp?.dataOwnerId !== meta.ownerStamp?.dataOwnerId || !ownsManagedBranch(current)) throw new Error('Reservation changed');
     await prepareFailedActivationForRecovery(current, guard);
     if (!(await pathExists(current.path))) {
       await assertActivationBranchRecoverable(current);
@@ -2585,6 +2607,7 @@ export interface RemoveWorktreeOptions {
   preserveDirty?: boolean;
   reclaimOrphanedRuntimeLeases?: boolean;
   onMissingCheckoutPruned?: () => void;
+  onDiscardTip?: (current: WorktreeMeta, tip: string) => void;
 }
 
 type PrecreatedRemoveOptions = Pick<
@@ -2679,7 +2702,7 @@ export async function releaseReservedWorktreeCheckout(
   guard: () => void,
   options: { requireDirectoryAbsent?: boolean; strictRef?: boolean } = {},
 ): Promise<void> {
-  if (!meta.pendingCommit) throw new Error('Invalid worktree reservation');
+  if (!meta.pendingCommit || !ownsManagedBranch(meta)) throw new Error('Invalid worktree reservation');
   const hasValidReservation = (await pathExists(meta.path)) && (await isValidReservation(meta));
   if (hasValidReservation) {
     await releaseCheckout(meta, guard);
@@ -2695,6 +2718,7 @@ export async function releaseReservedWorktreeCheckout(
   }
   if (
     meta.activatingBranch
+    && isManagedWorktreeBranchForName(meta.branch, meta.name)
     && !(await pathExists(meta.path))
     && !(await isRegisteredWorktreePath(meta.baseRepo, meta.path))
   ) {
@@ -2779,7 +2803,7 @@ async function removeWorktreeForSessionInner(
     return 'live-reference';
   }
 
-  if (!isManagedWorktreeBranchForName(meta.branch, meta.name)) {
+  if (!ownsManagedBranch(meta)) {
     log.warn(
       `[worktree] preserved worktree at ${worktreePath}: registered branch ${meta.branch} ` +
         `is not a managed branch for ${meta.name}`,
@@ -2990,6 +3014,15 @@ async function removeWorktreeForSessionInner(
     }
 
     try {
+      if (options.onDiscardTip && !meta.activatingBranch &&
+          (!meta.backgroundCheckoutPending || isManagedWorktreeBranchForName(meta.branch, meta.name))) {
+        if (await readAttachedWorktreeBranch(removalPath) !== meta.branch) {
+          await restoreQuarantine();
+          return 'branch-mismatch';
+        }
+        const tip = await readLocalBranchTip(meta.baseRepo, meta.branch);
+        if (tip) options.onDiscardTip(meta, tip);
+      }
       const removeArgs = useMultibox
         ? buildMultiboxRemoveArgs(removalPath)
         : useIncompleteCheckoutForce
@@ -3183,11 +3216,17 @@ export async function discardPrecreatedWorktree(
     }
   }
 
+  let verifiedTip: string | null = null;
   let checkoutMissing = false;
   const preserveReason = await removePrecreatedWorktreeWithReason(sessionId, {
     ...options,
     preserveDirty: true,
     onMissingCheckoutPruned: () => { checkoutMissing = true; },
+    onDiscardTip: (current, tip) => {
+      if (current.generation === meta.generation && current.path === meta.path && current.baseRepo === meta.baseRepo &&
+          current.branch === meta.branch && current.sourceBranch === meta.sourceBranch && !meta.pendingCommit &&
+          !meta.activatingBranch && ownsManagedBranch(meta)) verifiedTip = tip;
+    },
   });
   if (readAfterWait(sessionId, options)) {
     return {
@@ -3196,7 +3235,7 @@ export async function discardPrecreatedWorktree(
     };
   }
 
-  const isGeneratedBranch = !checkoutMissing && isManagedWorktreeBranchForName(meta.branch, meta.name);
+  const isGeneratedBranch = !checkoutMissing && verifiedTip !== null;
   let branchTipToDelete: string | null = null;
   if (isGeneratedBranch) {
     try {
@@ -3211,7 +3250,7 @@ export async function discardPrecreatedWorktree(
           ['rev-list', '--count', `${source.ref}..${branchRef}`],
           meta.baseRepo,
         );
-        if (stdout.trim() === '0' && branchTip.trim()) {
+        if (stdout.trim() === '0' && branchTip.trim() === verifiedTip) {
           branchTipToDelete = branchTip.trim();
         }
       }
@@ -3223,6 +3262,7 @@ export async function discardPrecreatedWorktree(
   let branchDeleted = false;
   if (branchTipToDelete) {
     try {
+      options.assertWriteAllowed?.();
       branchDeleted = await deleteUnclaimedBranch(meta.baseRepo, meta.branch, branchTipToDelete);
     } catch (err) {
       log.warn(

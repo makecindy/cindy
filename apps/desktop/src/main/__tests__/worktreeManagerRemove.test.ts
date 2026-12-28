@@ -237,7 +237,7 @@ describe('removeWorktreeForSession', () => {
     }
   });
 
-  it('suggestName ignores remote descendant refs because they do not block local heads', async () => {
+  it('suggestName reserves remote descendants under the effective prefix', async () => {
     const random = vi.spyOn(Math, 'random').mockReturnValue(0);
     try {
       gitExecMock.mockImplementation(async (args: string[]) => ({
@@ -245,7 +245,7 @@ describe('removeWorktreeForSession', () => {
         stderr: '',
       }));
 
-      await expect(manager.suggestName(BASE_REPO)).resolves.toBe('pensive-lederberg');
+      await expect(manager.suggestName(BASE_REPO)).resolves.toBe('pensive-lederberg-2');
     } finally {
       random.mockRestore();
     }
@@ -786,6 +786,8 @@ describe('removeWorktreeForSession', () => {
     );
     expect(gitOperations.filter((op) => op !== 'config')).toEqual([
       'symbolic-ref',
+      'symbolic-ref',
+      'rev-parse',
       'worktree',
       'rev-parse',
       'rev-parse',
@@ -980,6 +982,7 @@ describe('removeWorktreeForSession', () => {
         if (args[0] === 'branch') {
           return { stdout: 'refs/heads/main\n', stderr: '' };
         }
+        if (args[0] === 'for-each-ref' && args.includes('--count=1')) return { stdout: '', stderr: '' };
         if (args[0] === 'for-each-ref') {
           return { stdout: 'main\n', stderr: '' };
         }
@@ -1092,6 +1095,7 @@ describe('removeWorktreeForSession', () => {
           return { stdout: `${base}\nmain\n.git\n.git\n`, stderr: '' };
         }
         if (args[0] === 'branch') return { stdout: 'refs/heads/main\n', stderr: '' };
+        if (args[0] === 'for-each-ref' && args.includes('--count=1')) return { stdout: '', stderr: '' };
         if (args[0] === 'for-each-ref') return { stdout: 'main\n', stderr: '' };
         if (args[0] === 'worktree' && args[1] === 'list') return { stdout: '', stderr: '' };
         if (args.includes('worktree') && args.includes('add')) {
@@ -1154,6 +1158,7 @@ describe('removeWorktreeForSession', () => {
           return { stdout: `${base}\nmain\n.git\n.git\n`, stderr: '' };
         }
         if (args[0] === 'branch') return { stdout: 'refs/heads/main\n', stderr: '' };
+        if (args[0] === 'for-each-ref' && args.includes('--count=1')) return { stdout: '', stderr: '' };
         if (args[0] === 'for-each-ref') return { stdout: 'main\n', stderr: '' };
         if (args[0] === 'worktree' && args[1] === 'list') return { stdout: '', stderr: '' };
         if (args[0] === 'checkout' && !args.includes('--')) {
@@ -1206,6 +1211,7 @@ describe('removeWorktreeForSession', () => {
           return { stdout: `${base}\nmain\n.git\n.git\n`, stderr: '' };
         }
         if (args[0] === 'branch') return { stdout: 'refs/heads/main\n', stderr: '' };
+        if (args[0] === 'for-each-ref' && args.includes('--count=1')) return { stdout: '', stderr: '' };
         if (args[0] === 'for-each-ref') return { stdout: 'main\n', stderr: '' };
         if (args[0] === 'worktree' && args[1] === 'list') return { stdout: '', stderr: '' };
         return { stdout: '', stderr: '' };

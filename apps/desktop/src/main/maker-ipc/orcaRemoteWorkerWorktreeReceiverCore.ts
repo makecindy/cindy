@@ -18,7 +18,8 @@ import { formatWorktreeError } from '../worktree/errorClassifier.js';
 import { getForRead } from '../worktree/worktreeStore.js';
 import { gitExec, withWorktreeGitAdmission } from '../worktree/gitExec.js';
 import { readOnlyGitExec } from '../worktree/readOnlyGit.js';
-import { isManagedWorktreeBranchForName, validateWorktreeName } from '../worktree/nameGenerator.js';
+import { ownsManagedBranch } from '../../shared/managedWorktreeBranches.js';
+import { validateWorktreeName } from '../worktree/nameGenerator.js';
 import { physicalWorktreeKey } from '../worktree/resourceLock.js';
 import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths.js';
 import { readRecycleRecord } from '../worktree/recycleJournal.js';
@@ -262,7 +263,7 @@ export function createOwnedWorkerReceiverHandler(ports: {
       const originalIdentity = entry.checkout?.diskIdentity;
       const project = entry.project;
       if (!originalIdentity || !project || !meta.generation || meta.baseRepo !== project.baseRepo || meta.quarantinePath ||
-          !isManagedWorktreeBranchForName(meta.branch, meta.name)) return retained();
+          !ownsManagedBranch(meta)) return retained();
       const generation = meta.generation;
       const result = await cancelPrecreatedWorktree(entry.sessionId, {
         recoveryKey: ownedWorkerRecoveryKey(entry.controllerId, entry),

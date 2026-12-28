@@ -1,3 +1,4 @@
+import { normalizeWorktreeBranchPrefix } from '@cindy/maker-shared/project-alias-sync';
 import { escapeUntrustedPromptMarkup } from '../../shared/untrustedPrompt';
 import { MAX_RAW_NAME_LENGTH, validateWorktreeName } from './nameGenerator';
 
@@ -29,9 +30,11 @@ export function buildModelWorktreeNamePrompt(taskText: string): string {
   ].join('\n');
 }
 
-export function normalizeModelWorktreeName(raw: string): string | null {
+export function normalizeModelWorktreeName(raw: string, prefix?: unknown): string | null {
   const line = raw.split(/\r?\n/u).map((part) => part.trim()).find(Boolean) ?? '';
-  const withoutPrefix = line.replace(/^[`'"*\s]*(?:cindy|xdt)\//iu, '');
+  const clean = line.replace(/^[`'"*\s]*/u, '');
+  const marker = (normalizeWorktreeBranchPrefix(prefix) ?? 'cindy') + '/';
+  const withoutPrefix = clean.startsWith(marker) ? clean.slice(marker.length) : clean.replace(/^(?:cindy|xdt)\//iu, '');
   const words = withoutPrefix.toLowerCase().split(/[^a-z0-9]+/u).filter(Boolean);
   if (words.length === 0 || words.length > MAX_NAME_WORDS) return null;
   let name = '';
@@ -48,6 +51,7 @@ export async function generateModelWorktreeName(
   taskText: string,
   requestText: ModelWorktreeNameRequestText,
   budgetMs: number = MODEL_WORKTREE_NAME_BUDGET_MS,
+  prefix?: unknown,
 ): Promise<string | null> {
   const text = taskText.trim();
   if (!text) return null;
@@ -66,7 +70,7 @@ export async function generateModelWorktreeName(
       timeoutMs: budgetMs,
       responseInstructions: RESPONSE_INSTRUCTIONS,
       signal: budget.signal,
-    }).then((result) => (result.ok ? normalizeModelWorktreeName(result.text) : null));
+    }).then((result) => (result.ok ? normalizeModelWorktreeName(result.text, prefix) : null));
     return await Promise.race([attempt, exhausted]);
   } catch {
     return null;

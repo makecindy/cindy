@@ -5743,6 +5743,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   worktreeCreate: (req: {
+    expectedBranch?: string;
     sessionId: string;
     baseRepo: string;
     name: string;
@@ -5756,9 +5757,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   worktreeListAll: (): Promise<unknown> => ipcRenderer.invoke('worktree:list-all'),
   worktreeReveal: (req: { path: string }): Promise<unknown> =>
     ipcRenderer.invoke('worktree:reveal', req),
-  worktreeSuggestName: (req: { baseRepo: string }): Promise<unknown> =>
+  worktreeSuggestName: (req: { baseRepo: string; requestedName?: string }): Promise<unknown> =>
     ipcRenderer.invoke('worktree:suggest-name', req),
-  worktreeGenerateName: (req: { taskText: string }): Promise<unknown> =>
+  worktreeGenerateName: (req: { taskText: string; prefix?: string }): Promise<unknown> =>
     ipcRenderer.invoke('worktree:generate-name', req),
   worktreeCheckout: (req: import('../shared/worktreeCheckout').CheckoutRequest): Promise<import('../shared/worktreeCheckout').CheckoutReply> => ipcRenderer.invoke('worktree:checkout', req),
   worktreeBranchSyncStatus: (req: import('../shared/worktreeBranchSync').BranchSyncRequest): Promise<import('../shared/worktreeBranchSync').BranchSyncStatus> => ipcRenderer.invoke('worktree:branch-sync-status', req),

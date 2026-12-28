@@ -1,3 +1,5 @@
+import { normalizeWorktreeBranchPrefix } from '@cindy/maker-shared/project-alias-sync';
+
 export const MANAGED_WORKTREE_BRANCH_PREFIX = 'cindy';
 export const LEGACY_MANAGED_WORKTREE_BRANCH_PREFIX = 'xdt';
 
@@ -24,8 +26,8 @@ export function getManagedWorktreeReservedName(branch: string): string | null {
   return null;
 }
 
-export function getBranchName(name: string): string {
-  return `${MANAGED_WORKTREE_BRANCH_PREFIX}/${name}`;
+export function getBranchName(name: string, prefix = MANAGED_WORKTREE_BRANCH_PREFIX): string {
+  return `${prefix}/${name}`;
 }
 
 export function getManagedWorktreeBranchCandidates(name: string): string[] {
@@ -45,4 +47,17 @@ export function getManagedWorktreeNameFromBranch(branch: string): string | null 
 
 export function isManagedWorktreeBranchForName(branch: string, name: string): boolean {
   return getManagedWorktreeBranchCandidates(name).includes(branch);
+}
+
+export function ownsManagedBranch(meta: {
+  branch: string;
+  name: string;
+  generation?: string;
+  managedBranch?: string;
+}): boolean {
+  if (!('managedBranch' in meta)) return isManagedWorktreeBranchForName(meta.branch, meta.name);
+  if (!meta.generation || typeof meta.branch !== 'string' || meta.branch !== meta.managedBranch ||
+      typeof meta.name !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(meta.name)) return false;
+  const prefix = meta.branch.slice(0, -meta.name.length - 1);
+  return normalizeWorktreeBranchPrefix(prefix) === prefix && meta.branch === getBranchName(meta.name, prefix);
 }

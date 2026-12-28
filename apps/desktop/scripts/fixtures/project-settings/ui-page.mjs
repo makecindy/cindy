@@ -11,6 +11,10 @@ export default {
   real: 'Task header project menu, bulk archive confirmation, project settings and icon',
   notCovered: 'Real persistence, device-link transport and phone native presentation.',
   cases: {
+    'worktree-prefix': {
+      about: 'Validate the project branch prefix and save its normalized value',
+      data: { version: 13 },
+    },
     'create-device': { about: 'Device-row add action appears on hover/focus and opens the creation form', data: { create: true } },
     'create-legacy': { about: 'Version 6 still requires an existing directory and hides clone fields', data: { create: true, version: 6 } },
     'create-blank': { about: 'Repository creation is opt-in and returning to blank cannot send a hidden clone URL', data: { create: true } },
@@ -108,6 +112,23 @@ export default {
       .waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'worktree-prefix') {
+      const input = page.getByRole('textbox', { name: await ui.t('projectSettings.worktreePrefix'), exact: true });
+      const save = page.getByRole('button', { name: await ui.t('projectSettings.save'), exact: true });
+      await page.getByText('cindy/fix-login', { exact: true }).waitFor();
+      await input.fill('feature//');
+      await page.getByRole('alert').waitFor();
+      if (await save.isEnabled()) throw new Error('Invalid prefix allowed');
+      await ui.capture('invalid-prefix');
+      await input.fill(' users/quan/ ');
+      await page.getByText('users/quan/fix-login', { exact: true }).waitFor();
+      await ui.capture('prefix-preview');
+      await save.click();
+      const writes = await page.evaluate(() => window.projectSettingsWrites);
+      if (writes.length !== 1 || writes[0].value.worktreeBranchPrefix !== 'users/quan')
+        throw new Error('Project branch prefix was not saved correctly');
+      return;
+    }
     if (ui.case === 'intro' || ui.case === 'intro-once') {
       const intro = page.locator('[data-feature-intro]');
       const name = page.getByRole('textbox', { name: await ui.t('projectSettings.name'), exact: true });

@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('../../../appSessionState.js', async (original) => ({ ...await original<typeof import('../../../appSessionState.js')>(), getActiveDataOwnerPushStamp: () => h.ownerStamp, isAppSessionBoundaryPending: () => false }));
 vi.mock('../../../projectDirectoryStore.js', () => ({ readProjectDirectories: () => ({}) }));
+vi.mock('../../../projectBranchPrefixStore.js', () => ({ readBranchPrefixes: () => ({ 'local:C:/Repo': 'feature' }) }));
 vi.mock('../../../projectNotificationMuteStore.js', () => ({ readMutedProjects: () => h.mutedProjects }));
 vi.mock('../../../projectIconStore.js', () => ({
   readProjectIcons: () => ({}),
@@ -122,7 +123,8 @@ describe('project alias remote snapshot and owner boundary', () => {
       ],
       icons: {},
       settingsSupported: true,
-      settingsVersion: 12,
+      settingsVersion: 13,
+      worktreeBranchPrefixes: { 'local:C:/Repo': 'feature' },
       creationRoot: '/Projects',
       creationRootSource: 'default',
       directories: {},
@@ -132,7 +134,7 @@ describe('project alias remote snapshot and owner boundary', () => {
     h.mutedProjects = ['local:C:/Repo'];
     expect(await readHostProjectAliasesSnapshot()).toMatchObject({
       mutedProjects: ['local:C:/Repo'],
-      settingsVersion: 12,
+      settingsVersion: 13,
     });
   });
 

@@ -827,6 +827,14 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
       throw error;
     });
+    if (['worktree:create', 'worktree:suggest-name', 'worktree:generate-name', 'worktree:get-for-session', 'worktree:list-all'].includes(entry.channel)) {
+      const extended = findHostIpcEntry(entry.channel + ':v2');
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else if (entry.channel === 'worktree:generate-name' && args[0] && typeof args[0] === 'object' && 'taskText' in args[0]) {
+        args = [{ taskText: args[0].taskText }];
+      }
+    }
     const piPreRunHook = entry.channel === 'maker:schedule:generate-pre-run-hook' &&
       args[0] != null && typeof args[0] === 'object' && 'agentKind' in args[0] && args[0].agentKind === 'pi';
     if (piPreRunHook || draftBotCreate || SCHEDULE_V2_CHANNELS.has(entry.channel)) {

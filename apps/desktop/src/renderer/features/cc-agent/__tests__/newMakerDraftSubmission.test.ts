@@ -1,3 +1,6 @@
+import { resolveWorktreeBranchPrefix } from '@cindy/maker-shared/project-alias-sync';
+import { getBranchName } from '../../../../shared/managedWorktreeBranches';
+import { projectIdentityKey } from '../lib/projectGrouping';
 import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { readFileSync } from 'node:fs';
@@ -161,7 +164,7 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['resolveDetectedProjectWorktreeMode', 'activePluginEngine', 'rememberRemotePermission', 'handlePlanModeChange', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
+    if (['prefixForRepo', 'previewBranch', 'resolvePreview', 'resolveDetectedProjectWorktreeMode', 'activePluginEngine', 'rememberRemotePermission', 'handlePlanModeChange', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
     if (name === 'mirroredControlledPluginEngine') {
@@ -458,6 +461,7 @@ async function submit(options: {
   resolveDetectedProjectWorktreeMode?: (baseRepo: string, supportsOnDemand: boolean) => { enabled: boolean; onDemand: boolean };
   detectFailure?: boolean;
   gitInstalled?: boolean;
+  branchPrefix?: string;
   modelNaming?: boolean;
   switchOwnerDuringNaming?: boolean;
   switchOwnerDuringCreate?: boolean;
@@ -590,7 +594,8 @@ async function submit(options: {
   });
   const createWorktree = vi.fn(async () => {
     leaveGoalPage('worktree');
-    return { ok: true as const, meta: { path: worktreePath, branch: 'cindy/creator' } };
+    return { ok: true as const, meta: { path: worktreePath,
+      branch: options.branchPrefix ? options.branchPrefix + '/creator-2' : 'cindy/creator' } };
   });
   precreatedWorktreeTesting.resetActiveWorktreeCreations();
   precreatedWorktreeTesting.setLedgerApi({
@@ -606,7 +611,9 @@ async function submit(options: {
     worktreeDetectCwd: detectCwd,
     worktreeListBranches: async () => ({ current: options.currentBranch ?? 'main', branches: [options.currentBranch ?? 'main'], remoteDefaultBranch: 'refs/remotes/origin/main' }),
     worktreeListSparseProfiles: async () => ({ profiles: [] }),
-    worktreeSuggestName: async () => ({ name: 'creator' }),
+    worktreeSuggestName: async ({ requestedName }: { requestedName?: string }) => ({
+      name: requestedName ? requestedName + '-2' : 'creator',
+    }),
     getNewMakerWorktreeBranchPreference: async () => null,
     deviceLink: { invoke: invokeRemote },
     worktreeCreate: createWorktree,
@@ -877,7 +884,12 @@ async function submit(options: {
     },
     commitRemoteSessionHandoff: () => {}, rememberRecoverableHandoff: vi.fn(),
     deliverRecoverableHandoff: (_id: string, deliver: () => Promise<boolean>) => deliver(),
-    getBranchName: (name: string) => `cindy/${name}`,
+    getBranchName, projectIdentityKey, resolveWorktreeBranchPrefix,
+    projectInfo: {
+      platform: 'darwin', settingsVersion: options.branchPrefix ? 13 : 12,
+      worktreeBranchPrefixes: options.branchPrefix ? { 'local:/fixture/repo': options.branchPrefix } : {},
+    },
+    supportsBranchPreview: !!options.branchPrefix,
     sessionService: { touchUserSend: vi.fn(async () => {}), get: async () => ({ status: 'active' }), update: async () => {} },
     crossAgentConvertService: { detect: async () => ({ items: [] }) },
     refreshWorktreeForSession: async () => {},
@@ -984,6 +996,9 @@ async function submit(options: {
     draftInitialEffort: selection.effort,
     toastCreateSessionFailed: runInNewContext(executable('toastCreateSessionFailed'), environment),
   });
+  for (const name of ['prefixForRepo', 'previewBranch', 'resolvePreview']) {
+    Object.assign(environment, { [name]: runInNewContext(executable(name), environment) });
+  }
   Object.assign(environment, {
     sendWithPluginEngine: runInNewContext(executable('sendWithPluginEngine'), environment),
   });
@@ -2290,6 +2305,17 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining({ workingDir }));
     expect(result.createWorktree).not.toHaveBeenCalled();
+  });
+
+  it('submits the verified branch with a custom prefix and collision suffix', async () => {
+    const result = await submit({
+      branchPrefix: 'users/q', workingDir: '/fixture/repo',
+      worktree: { enabled: true, sourceBranch: 'release', baseRepo: '/fixture/repo' },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.createWorktree).toHaveBeenCalledWith(expect.objectContaining({
+      baseRepo: '/fixture/repo', sourceBranch: 'release', expectedBranch: 'users/q/creator-2', name: 'creator',
+    }));
   });
 
   it('passes the on-demand mode, engine, branch and sparse profile to local worktree creation', async () => {

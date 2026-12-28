@@ -364,7 +364,9 @@ export function registerWorktreeIpc(
   });
 
   ipcMain.handle('worktree:suggest-name', async (_e, req: SuggestNameReq) => ({
-    name: await WorktreeManager.suggestName(req.baseRepo),
+    name: req.requestedName === undefined
+      ? await WorktreeManager.suggestName(req.baseRepo)
+      : await WorktreeManager.suggestName(req.baseRepo, undefined, req.requestedName),
   }));
 
   ipcMain.handle('worktree:generate-name', async (event, req: unknown) => {

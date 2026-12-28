@@ -1,3 +1,4 @@
+import { writeProjectPrefix } from '../../projectBranchPrefixStore';
 import Database from 'better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -123,8 +124,9 @@ async function initProject() {
   return { id, repo };
 }
 
-async function reserve(onCheckout?: (sessionId: string) => void) {
+async function reserve(onCheckout?: (sessionId: string) => void, prefix?: string) {
   const { id, repo } = await initProject();
+  if (prefix) await writeProjectPrefix('local:' + repo, prefix, guard);
   const head = git(repo, 'rev-parse', 'HEAD');
   const request = {
     sessionId: id, baseRepo: repo, name: 'eager-archimedes', sourceBranch: 'main',
@@ -1696,4 +1698,75 @@ it('clears remote Worker identity after an owned Worker is archived and detached
     expect(isKnownOrcaWorkerSession(identity.sessionId)).toBe(false);
     expect(isPersistedOrcaWorkerSessionSync(identity.sessionId)).toBe(false);
   });
+}, 30_000);
+
+it('pins the custom branch across a blocked prefix change', async () => {
+  const { repo, meta, snapshot, head } = await reserve(undefined, 'users/quan');
+  expect(meta.managedBranch).toBe('users/quan/eager-archimedes');
+  await writeProjectPrefix('local:' + repo, 'team/feature', guard);
+  git(repo, 'branch', 'team');
+  git(repo, 'commit', '--allow-empty', '-qm', 'advance');
+  await snapshot.activate(new AbortController().signal);
+  expect(git(meta.path, 'symbolic-ref', 'HEAD')).toBe('refs/heads/' + meta.managedBranch);
+  expect(git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
+}, 30_000);
+
+it('preserves a manual branch at the reserved commit on retries and discard', async () => {
+  const { id, repo, meta, head, snapshot } = await reserve(undefined, 'feature');
+  git(repo, 'branch', meta.branch, head);
+  await expect(snapshot.activate(new AbortController().signal)).rejects.toThrow();
+  await expect(snapshot.activate(new AbortController().signal)).rejects.toThrow();
+  await discardPrecreatedWorktree(id, meta.path);
+  expect(git(repo, 'rev-parse', 'refs/heads/' + meta.branch)).toBe(head);
+}, 30_000);
+
+it('avoids local and remote descendants and refuses a stale preview without changing a manual ref', async () => {
+  const { id, repo } = await initProject();
+  await writeProjectPrefix('local:' + repo, 'users/q', guard);
+  git(repo, 'branch', 'users/q/foo/bar');
+  git(repo, 'update-ref', 'refs/remotes/origin/users/q/foo-2/bar', 'HEAD');
+  git(repo, 'branch', 'cindy');
+  const { suggestName } = await import('../WorktreeManager');
+  expect(await suggestName(repo, undefined, 'foo')).toBe('foo-3');
+  const expectedBranch = 'users/q/foo-3';
+  const request = { baseRepo: repo, sessionId: id, name: 'foo', sourceBranch: 'main', expectedBranch };
+  const options = { awaitFullCheckout: true, deferDbSync: true, assertWriteAllowed: guard };
+  const original = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'branch', expectedBranch);
+  expect((await createWorktree(request, options)).ok).toBe(false);
+  expect(git(repo, 'rev-parse', 'refs/heads/' + expectedBranch)).toBe(original);
+  const result = await createWorktree({ ...request, expectedBranch: 'users/q/foo-4' }, options);
+  if (!result.ok) throw new Error(result.error.message);
+  expect(result.meta.managedBranch).toBe('users/q/foo-4');
+  expect(git(result.meta.path, 'symbolic-ref', 'HEAD')).toBe('refs/heads/users/q/foo-4');
+  expect(git(result.meta.path, 'rev-parse', 'HEAD')).toBe(original);
+}, 30_000);
+
+it('never withdraws an activating custom target based on a matching SHA alone', async () => {
+  const { id, repo, meta, head } = await reserve(undefined, 'feature');
+  await registerWorktree(id, { ...meta, activatingBranch: true }, guard, { syncDb: false });
+  git(repo, 'branch', meta.branch, head);
+  await removeWorktreeForSession(id, { canRemove: async () => true });
+  expect(git(repo, 'rev-parse', 'refs/heads/' + meta.branch)).toBe(head);
+}, 30_000);
+
+it('reuses a real pooled directory under a new project prefix and generation', async () => {
+  const { acquireWorktree, releaseWorktree } = await import('../WorktreePool');
+  const { id, repo } = await initProject();
+  const request = { baseRepo: repo, sessionId: id, name: 'first', sourceBranch: 'main', ephemeral: true };
+  const options = { awaitFullCheckout: true, deferDbSync: true, assertWriteAllowed: guard };
+  const first = await createWorktree(request, options);
+  if (!first.ok) throw new Error(first.error.message);
+  expect(await releaseWorktree(id)).toBe('pooled');
+  await writeProjectPrefix('local:' + repo, 'users/quan', guard);
+  git(repo, 'branch', 'users/quan/second');
+  const head = git(repo, 'rev-parse', 'HEAD');
+  const next = await acquireWorktree({ ...request, sessionId: randomUUID(), name: 'second' });
+  if (!next.ok) throw new Error(next.error.message);
+  expect(next.meta.path).toBe(first.meta.path);
+  expect(next.meta.generation).not.toBe(first.meta.generation);
+  expect(next.meta.managedBranch).toBe('users/quan/second-2');
+  expect(git(next.meta.path, 'symbolic-ref', 'HEAD')).toBe('refs/heads/users/quan/second-2');
+  expect(git(repo, 'rev-parse', 'refs/heads/users/quan/second')).toBe(head);
+  expect(getForRead(id)).toBeNull();
 }, 30_000);

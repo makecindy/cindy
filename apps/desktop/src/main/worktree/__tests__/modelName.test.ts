@@ -5,6 +5,13 @@ import { generateModelWorktreeName, type ModelWorktreeNameRequestText } from '..
 const replying = (text: string): ModelWorktreeNameRequestText => async () => ({ ok: true, text });
 
 describe('model-written worktree names', () => {
+  it('strips the whole configured prefix before splitting the model output', async () => {
+    await expect(generateModelWorktreeName('task', replying('cindy/team/fix-login'), undefined, 'cindy/team'))
+      .resolves.toBe('fix-login');
+    await expect(generateModelWorktreeName('task', replying('team2/fix-login'), undefined, 'team'))
+      .resolves.toBe('team2-fix-login');
+  });
+
   it.each([
     ['`cindy/Fix Login Timeout`', 'fix-login-timeout'],
     ['add-worktree-naming-toggle\n', 'add-worktree-naming'],

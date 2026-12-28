@@ -219,13 +219,13 @@ export function createWorktreeBrowseReads(profileDir: string) {
     listSparseProfiles(repo: string) {
       return listWorktreeSparseProfiles(repo);
     },
-    async suggestName(repo: string, input: BrowseScope, budget: ReadOnlyGitBudget) {
+    async suggestName(repo: string, input: BrowseScope, budget: ReadOnlyGitBudget, requestedName?: string) {
       await assertReadOnlyGitReady(repo, budget);
       return suggestName(repo, {
         exec: boundedGit(budget),
         entries: registry(input),
         recycleRecords: () => recycleRecords(input),
-      });
+      }, requestedName);
     },
     async removalPreview(sessionId: string, input: BrowseRepositoryScope) {
       const entry = registry(input).find(meta => meta.sessionId === sessionId);

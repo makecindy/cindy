@@ -1,3 +1,4 @@
+import { getManagedWorktreeNameFromBranch } from '../../shared/managedWorktreeBranches.js';
 import { continuationPrompt } from './continuationPromptCore.js';
 import { migrationErrorCode } from './windowCore.js';
 import { createTaskReceiver, type IncomingRequest } from './receiverCore';
@@ -1675,7 +1676,9 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     const worktree = getWorktreeForSession(sessionId);
     if (!worktree) return;
     await removeWorktreeForSession(sessionId, { canRemove: noTaskRow(scope, sessionId) });
-    if (!getWorktreeForSession(sessionId)) await deleteMoveBranch(worktree.baseRepo, worktree.branch);
+    if (!getWorktreeForSession(sessionId) && getManagedWorktreeNameFromBranch(worktree.branch)) {
+      await deleteMoveBranch(worktree.baseRepo, worktree.branch);
+    }
   }
 
   function changesOnlyNote(

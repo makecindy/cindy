@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths';
-import { isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
+import { ownsManagedBranch } from '../../shared/managedWorktreeBranches';
 import { inspectGitOperationState, isValidGitOid } from './conflictSnapshot';
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
@@ -26,7 +26,7 @@ export function checkoutTimeoutHookFlag(meta: WorktreeMeta, failure?: Error): '0
 export function canRevalidateCheckoutTimeout(meta: WorktreeMeta, failure?: Error): boolean {
   return Boolean(meta.backgroundCheckoutPending && meta.generation && meta.creationMs != null
     && !meta.pendingCommit && !meta.activatingBranch && !meta.multibox && !meta.sparseProfile && !meta.quarantinePath
-    && !meta.pendingSessionTransfer && isManagedWorktreeBranchForName(meta.branch, meta.name)
+    && !meta.pendingSessionTransfer && ownsManagedBranch(meta)
     && !meta.checkoutTimeoutRecovery?.retryBlocked
     && (!meta.checkoutTimeoutRecovery || meta.checkoutTimeoutRecovery.generation === meta.generation)
     && (isConfirmedCheckoutTimeout(failure) || (!failure && meta.checkoutTimeoutRecovery?.generation === meta.generation)));

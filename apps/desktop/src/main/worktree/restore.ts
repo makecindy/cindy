@@ -34,7 +34,7 @@ import { getDbClient } from '../localDb/client/current';
 import { sessions } from '../localDb/schema';
 import { createLogger } from '../logger';
 import { runBoundedWorkdirOperation } from '../workdir-probe-host/index';
-import { getManagedWorktreeBranchCandidates, isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
+import { getManagedWorktreeBranchCandidates, ownsManagedBranch } from '../../shared/managedWorktreeBranches';
 
 
 import { refExists, restoreWorktreeFromPlan, type WorktreeRestoreResult } from './restoreMutation';
@@ -174,7 +174,11 @@ export function setWorktreeFreshStartListener(listener: FreshStartListener | nul
 
 async function startFreshIfMerged(sessionId: string, canMoveBranch: () => boolean): Promise<void> {
   const meta = store.get(sessionId);
-  if (!meta?.branch || !isManagedWorktreeBranchForName(meta.branch, meta.name)) return;
+  if (!meta?.branch || !ownsManagedBranch(meta) || meta.pendingCommit || meta.activatingBranch || meta.backgroundCheckoutPending) return;
+  if (meta.managedBranch) {
+    const journal = await readRecycleRecord(meta.path, sessionId);
+    if (journal && journal.generation === meta.generation && journal.branchOwnership === 'revoked') return;
+  }
   const worktreeKey = pathKey(meta.path);
   if (!worktreeKey) return;
   let bindings: Array<{ id: string; workingDir: string }> = [];
@@ -341,7 +345,13 @@ async function confirmedMissingWorktree(worktreePath: string, probeScope: string
   try {
     const { stdout } = await gitExec(['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin'], parsed.baseRepo);
     const refs = new Set(stdout.trim().split(/\r?\n/));
-    return getManagedWorktreeBranchCandidates(parsed.name).every((branch) =>
+    const candidates = getManagedWorktreeBranchCandidates(parsed.name);
+    const recovery = await readRecycleRecord(worktreePath);
+    if (recovery?.snapshot && recovery.phase !== 'restored') return false;
+    for (const meta of store.getAll()) {
+      if (pathKey(meta.path) === pathKey(worktreePath) && ownsManagedBranch(meta)) candidates.push(meta.branch);
+    }
+    return candidates.every((branch) =>
       !refs.has(localBranchRef(branch)) && !refs.has(originBranchRef(branch)));
   } catch {
     return false;

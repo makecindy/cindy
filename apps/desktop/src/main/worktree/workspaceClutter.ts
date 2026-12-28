@@ -1,3 +1,5 @@
+import { ownsManagedBranch } from '../../shared/managedWorktreeBranches.js';
+import * as store from './worktreeStore.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -20,7 +22,7 @@ export interface WorkspaceClutterDeps {
   includeSizeTimestamp?: boolean;
 }
 
-const CINDY_BRANCH_PATTERN = /^(?:cindy|xdt)\//;
+const CINDY_BRANCH_PATTERN = /^(?:cindy|xdt)\/[^/]+$/;
 const MAX_PROTECTED_PATHS_IN_SUMMARY = 100;
 const REALPATH_CONCURRENCY = 16;
 
@@ -140,7 +142,17 @@ export async function readWorkspaceClutterSummary(
     .filter(Boolean)
     .map((ref) => (ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref));
   const localBranchCount = branchNames.length;
-  const cindyBranchCount = branchNames.filter((name) => CINDY_BRANCH_PATTERN.test(name)).length;
+  const managed = new Set(branchNames.filter((name) => CINDY_BRANCH_PATTERN.test(name)));
+  if (!deps?.resolveCheckout && !deps?.gitExec) {
+    const local = new Set(branchNames);
+    for (const meta of store.getAll()) {
+      if (!meta.managedBranch || meta.pendingCommit || meta.activatingBranch || meta.backgroundCheckoutPending ||
+          normalizePathKey(meta.baseRepo) !== repoRootKey || !local.has(meta.branch) || !ownsManagedBranch(meta)) continue;
+      const attached = await exec(['symbolic-ref', '--quiet', 'HEAD'], meta.path, { timeoutMs: 5000 }).catch(() => null);
+      if (attached?.stdout.trim() === 'refs/heads/' + meta.branch) managed.add(meta.branch);
+    }
+  }
+  const cindyBranchCount = managed.size;
 
   const rawLinkedPaths = parseLinkedWorktreePaths(worktreesRes.stdout, repoRootKey);
   const linkedEntries = await mapBounded(

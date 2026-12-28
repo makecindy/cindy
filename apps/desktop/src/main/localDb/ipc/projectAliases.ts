@@ -1,3 +1,4 @@
+import { readBranchPrefixes } from '../../projectBranchPrefixStore.js';
 import { rendererProjectRequest } from '../../projectConfirmation.desktop.js';
 import { inspectProjectFolder, projectCreationRootDetails } from '../../projectCreation.js';
 import { readProjectDirectories } from '../../projectDirectoryStore.js';
@@ -85,6 +86,7 @@ export async function readHostProjectAliasesSnapshot(previewName?: unknown): Pro
   const { path: creationRoot, source: creationRootSource } = await projectCreationRootDetails();
   const folderAvailability = previewName === undefined ? undefined : await inspectProjectFolder(previewName, creationRoot);
   if (!isDataOwnerBroadcastScopeCurrent(scope)) throwIpcError('PRECONDITION_FAILED', 'Project account changed');
+  const worktreeBranchPrefixes = readBranchPrefixes();
   const mutedProjects = readMutedProjects();
   return {
     aliases: rows
@@ -97,6 +99,7 @@ export async function readHostProjectAliasesSnapshot(previewName?: unknown): Pro
     creationRootSource,
     ...(folderAvailability && { folderAvailability }),
     directories: readProjectDirectories(),
+    ...(Object.keys(worktreeBranchPrefixes).length ? { worktreeBranchPrefixes } : {}),
     ...(mutedProjects.length > 0 ? { mutedProjects } : {}),
     platform: process.platform,
     ...(scope.ownerStamp ? { ownerStamp: scope.ownerStamp } : {}),

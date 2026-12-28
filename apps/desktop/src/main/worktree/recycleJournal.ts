@@ -20,6 +20,7 @@ export { InvalidRecycleRecordError, worktreeGeneration } from './recycleRecordCo
 const log = createLogger('worktreeRecycleJournal');
 
 export interface WorktreeRecycleRecord {
+  branchOwnership?: 'retained' | 'revoked';
   version: 1;
   id: string;
   generation: string;
@@ -338,6 +339,7 @@ async function writeRecordFile(target: string, record: WorktreeRecycleRecord | {
 export async function newRecycleRecord(meta: WorktreeMeta): Promise<WorktreeRecycleRecord> {
   return {
     version: 1, id: worktreeResourceId(await physicalWorktreeKey(meta.path)),
+    ...(meta.managedBranch ? { branchOwnership: 'retained' as const } : {}),
     generation: worktreeGeneration(meta), meta, requestedAt: new Date().toISOString(),
     phase: 'pending', attempts: 0, nextAttemptAt: 0,
   };

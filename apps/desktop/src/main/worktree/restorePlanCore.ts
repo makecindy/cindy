@@ -1,7 +1,7 @@
 import path from 'node:path';
 import {
   getManagedWorktreeBranchCandidates,
-  isManagedWorktreeBranchForName,
+  isManagedWorktreeBranchForName, ownsManagedBranch,
 } from '../../shared/managedWorktreeBranches.js';
 import { isManagedWorktreeDirectoryName } from '../../shared/managedWorktreePaths.js';
 import { hasRecordedRecovery, InvalidRecycleRecordError, worktreeGeneration } from './recycleRecordCore.js';
@@ -122,8 +122,14 @@ async function resolveRestorableBranch(
   refExists: WorktreeRestorePlanReads['refExists'],
   baseRepo: string,
   name: string,
-  storedBranch?: string,
+  stored?: WorktreeMeta,
 ): Promise<RestorableBranchResolution> {
+  if (stored && 'managedBranch' in stored) {
+    if (!ownsManagedBranch(stored) || stored.pendingCommit || stored.activatingBranch || stored.backgroundCheckoutPending ||
+        !(await hasRestorableBranch(refExists, baseRepo, stored.branch))) return { state: 'missing' };
+    return { state: 'found', branch: stored.branch };
+  }
+  const storedBranch = stored?.branch;
   if (
     storedBranch &&
     isManagedWorktreeBranchForName(storedBranch, name) &&
@@ -230,7 +236,9 @@ export async function getWorktreeRestorePlan(sessionId: string, reads: WorktreeR
     );
     const attachedBranch = await reads.readAttachedWorktreeBranch(worktreePath);
     const branch =
-      attachedBranch && isManagedWorktreeBranchForName(attachedBranch, restoreParsed.name)
+      attachedBranch && (registeredForPath && 'managedBranch' in registeredForPath
+        ? registeredForPath.branch === attachedBranch && ownsManagedBranch(registeredForPath)
+        : isManagedWorktreeBranchForName(attachedBranch, restoreParsed.name))
         ? attachedBranch
         : undefined;
     if (attachedBranch && !branch) {
@@ -252,7 +260,7 @@ export async function getWorktreeRestorePlan(sessionId: string, reads: WorktreeR
     reads.refExists,
     restoreParsed.baseRepo,
     restoreParsed.name,
-    registeredForPath?.branch,
+    registeredForPath ?? undefined,
   );
   if (branchResolution.state === 'ambiguous') {
     reads.warn(

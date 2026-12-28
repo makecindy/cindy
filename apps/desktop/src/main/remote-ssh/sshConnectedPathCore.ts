@@ -66,7 +66,7 @@ export async function generateDocumentWorktreeName(document: SshLocalDocument, r
     assertSshDocument(document);
     dispatched = true;
     return model(args);
-  });
+  }, undefined, (raw as { prefix?: unknown }).prefix);
   if (dispatched && assertDeliveryCurrent) assertDeliveryCurrent();
   else assertSshDocument(document);
   return { name };

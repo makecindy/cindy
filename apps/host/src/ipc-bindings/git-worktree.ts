@@ -301,6 +301,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       activeCount: 'required', totalIdleBytes: 'required', safeReclaimableBytes: 'required', safePaths: 'required',
     } satisfies ResultFields<WorktreeRepoStorageOverview>,
   },
+  'worktree:suggest-name:v2': { result: { name: 'required' } },
   'worktree:suggest-name': { result: { name: 'required' } },
   'worktree:workspace-clutter-summary': {
     result: {
@@ -332,6 +333,17 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional',
       pendingCommit: 'optional', creationMs: 'optional', sparseProfile: 'optional', multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
       ownerStamp: 'optional',
+    } satisfies ResultFields<Omit<HostWorktreeMeta, 'managedBranch'>>,
+    'result.pendingSessionTransfer': { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' },
+    'result.ownerStamp': { dataOwnerId: 'required' },
+  },
+  'worktree:get-for-session:v2': {
+    result: {
+      sessionId: 'required', name: 'required', path: 'required', baseRepo: 'required', branch: 'required',
+      sourceBranch: 'required', createdAt: 'required', managedBranch: 'optional', generation: 'optional', recoveryKey: 'optional',
+      quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional',
+      pendingCommit: 'optional', creationMs: 'optional', sparseProfile: 'optional', multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
+      ownerStamp: 'optional',
     } satisfies ResultFields<HostWorktreeMeta>,
     'result.pendingSessionTransfer': { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' },
     'result.ownerStamp': { dataOwnerId: 'required' },
@@ -340,6 +352,17 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
     'result[]': {
       sessionId: 'required', name: 'required', path: 'required', baseRepo: 'required', branch: 'required',
       sourceBranch: 'required', createdAt: 'required', generation: 'optional', recoveryKey: 'optional',
+      quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional',
+      pendingCommit: 'optional', creationMs: 'optional', sparseProfile: 'optional', multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
+      ownerStamp: 'optional',
+    } satisfies ResultFields<Omit<HostWorktreeMeta, 'managedBranch'>>,
+    'result[].pendingSessionTransfer': { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' },
+    'result[].ownerStamp': { dataOwnerId: 'required' },
+  },
+  'worktree:list-all:v2': {
+    'result[]': {
+      sessionId: 'required', name: 'required', path: 'required', baseRepo: 'required', branch: 'required',
+      sourceBranch: 'required', createdAt: 'required', managedBranch: 'optional', generation: 'optional', recoveryKey: 'optional',
       quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional',
       pendingCommit: 'optional', creationMs: 'optional', sparseProfile: 'optional', multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
       ownerStamp: 'optional',
@@ -721,6 +744,7 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       (args[4] as WorktreeStoragePageRequest | undefined) ?? { forceRefresh: !viewId && args[0] === true });
   }));
 
+  const legacyMeta = ({ managedBranch: _managedBranch, ...meta }: HostWorktreeMeta) => meta;
   const bindings: Record<string, HostIpcBinding> = {
     'git-context:find-linked-worktree': (args, ctx) => read(ctx, async (admission) => {
       const body = (args[0] ?? {}) as { sessionId?: unknown };
@@ -841,7 +865,7 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     'worktree:list-sparse-profiles': (args, ctx) => withRepository(args, ctx, (repo) =>
       deps.getWorktree().browse.listSparseProfiles(repo.root), { allowRegisteredProjects: true }),
     'worktree:suggest-name': (args, ctx) => withRepository(args, ctx, async (repo, input) => ({
-      name: await deps.getWorktree().browse.suggestName(repo.physical, input, input.budget),
+      name: await deps.getWorktree().browse.suggestName(repo.physical, input, input.budget, (args[0] as { requestedName?: string }).requestedName),
     }), { allowRegisteredProjects: true }),
     'worktree:removal-preview': (args, ctx) => read(ctx, async (admission) =>
       deps.getWorktree().browse.removalPreview(requireSessionId(args[0]), await browseScope(ctx, admission))),
@@ -917,12 +941,19 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     'worktree:storage-overview:v2': async (args, ctx) => legacyWorktreeOverview(await storageOverview(args, ctx, true)),
     'worktree:storage-overview:v3': (args, ctx) => storageOverview(args, ctx, true, true),
     'worktree:provisioning:list': (_args, ctx) => read(ctx, () => deps.listWorktreeProvisioning?.() ?? []),
-    'worktree:get-for-session': (args, ctx) => read(ctx, (admission) => {
+    'worktree:get-for-session': (args, ctx) => read(ctx, async (admission) => {
+      const meta = await deps.getWorktree().getForSession(requireSessionId(args[0]), admission.owner, admission.client);
+      return meta ? legacyMeta(meta) : null;
+    }),
+    'worktree:list-all': (_args, ctx) => read(ctx, async (admission) =>
+      (await deps.getWorktree().listAll(admission.owner, admission.client)).map(legacyMeta)),
+    'worktree:get-for-session:v2': (args, ctx) => read(ctx, (admission) => {
       const sessionId = requireSessionId(args[0]);
       return deps.getWorktree().getForSession(sessionId, admission.owner, admission.client);
     }),
-    'worktree:list-all': (_args, ctx) => read(ctx, (admission) =>
+    'worktree:list-all:v2': (_args, ctx) => read(ctx, (admission) =>
       deps.getWorktree().listAll(admission.owner, admission.client)),
   };
+  bindings['worktree:suggest-name:v2'] = bindings['worktree:suggest-name'];
   return { bindings, withRepository, authorizeGitDir };
 }

@@ -9,6 +9,7 @@ export interface WorktreeMeta {
   path: string;
   baseRepo: string;
   branch: string;
+  managedBranch?: string;
   sourceBranch: string;
   createdAt: string;
   pendingCommit?: string;
@@ -35,6 +36,7 @@ export interface WorktreeError {
 }
 
 export interface CreateWorktreeReq {
+  expectedBranch?: string;
   onDemand?: boolean;
   agentKind?: string;
   sessionId: string;

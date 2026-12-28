@@ -1,3 +1,4 @@
+import { listRecycleRecords as listRecycledWorktrees } from '../../../desktop/src/main/worktree/recycleJournal.js';
 import type { AgentKind, Effort, Maker } from '@cindy/maker-core';
 import { createWorkerBatchStore, type OrcaMcpDeps } from '@cindy/mcps';
 import type { ProviderView } from '@cindy/model-providers';
@@ -173,7 +174,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       readWorkers: store.listWorkersByLead,
       readWorkerPlacement: createSavedTeamWorkerPlacementReader({
         readSession: getSessionRowSnapshotStrict, readWorktree: readManagedWorktree,
-        listWorktrees: listManagedWorktrees, dialogueRoots: dialogueWorkspaceRoots,
+        listWorktrees: listManagedWorktrees, dialogueRoots: dialogueWorkspaceRoots, listRecycled: listRecycledWorktrees,
       }),
       confirmDelete: savedTeams.confirmDelete,
       async admit(context) {

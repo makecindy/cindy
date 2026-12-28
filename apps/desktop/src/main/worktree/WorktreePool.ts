@@ -1,3 +1,5 @@
+import { repositoryPrefix } from '../projectBranchPrefixStore.js';
+import { ownsManagedBranch } from '../../shared/managedWorktreeBranches.js';
 import { randomUUID } from 'node:crypto';
 import { checkpointWorktreeForReuse, recycleManagedWorktree } from './managedRecycle';
 import { withWorktreeResourceLock } from './resourceLock';
@@ -62,18 +64,28 @@ export async function acquireWorktree(
       pool.delete(key);
 
       let checkpointed = false;
-      let checkedOutNewBranch = false;
+      let checkedOutNewBranch: string | undefined;
       let newBranch: string | undefined;
+      let filesReady = false;
       try {
+        const prefix = repositoryPrefix(entry.meta.baseRepo);
         const resolvedName = await WorktreeManager.resolveAvailableWorktreeName(
           entry.meta.baseRepo,
-          req.name,
+          req.name, prefix,
         );
-        const branchName = getBranchName(resolvedName);
+        const branchName = getBranchName(resolvedName, prefix);
+        if (req.expectedBranch !== undefined && req.expectedBranch !== branchName) {
+          return { ok: false, error: { kind: 'unknown', message: '预览分支已变化，不会覆盖 ' + req.expectedBranch } };
+        }
         newBranch = branchName;
         return await withWorktreeResourceLock(entry.meta.path, () => withLegacyWorktreeRuntimeGuard(async (legacyGuardHeld) => {
           const refs = await loadLiveSessionPathKeys({ contextPath: entry.meta.path });
           if (hasKeepSentinel(entry.meta.path) || hasLiveSessionReference(entry.meta, refs)) throw new Error('pooled worktree is in use');
+          const current = store.get(entry.meta.sessionId);
+          if (!current || !ownsManagedBranch(current) || current.generation !== entry.meta.generation ||
+              current.path !== entry.meta.path || current.branch !== entry.meta.branch || current.pendingCommit ||
+              (await gitExec(['symbolic-ref', '--quiet', 'HEAD'], current.path)).stdout.trim() !== 'refs/heads/' + current.branch ||
+              (await gitExec(['status', '--porcelain'], current.path)).stdout.trim()) throw new Error('Pooled worktree changed');
           await resetWorktree(
             entry.meta.path,
             entry.meta.baseRepo,
@@ -86,7 +98,8 @@ export async function acquireWorktree(
               checkpointed = true;
               if (!legacyGuardHeld()) throw new Error('runtime evidence unavailable');
             },
-            () => { checkedOutNewBranch = true; },
+            (tip) => { checkedOutNewBranch = tip; },
+            () => { filesReady = true; },
           );
 
           const meta: WorktreeMeta = {
@@ -94,6 +107,7 @@ export async function acquireWorktree(
             sessionId: req.sessionId,
             name: resolvedName,
             branch: branchName,
+            managedBranch: branchName,
             sourceBranch: req.sourceBranch,
             createdAt: new Date().toISOString(),
             generation: randomUUID(),
@@ -111,7 +125,7 @@ export async function acquireWorktree(
             if (checkedOutNewBranch && newBranch) {
               await withWorktreeResourceLock(
                 entry.meta.path,
-                () => rollbackFailedReuse(entry.meta, newBranch!),
+                () => rollbackFailedReuse(entry.meta, newBranch!, checkedOutNewBranch!),
               );
             }
             const restored = await restoreRecordedWorktree(entry.meta.sessionId, entry.meta.path);
@@ -126,6 +140,9 @@ export async function acquireWorktree(
               error: restoreError instanceof Error ? restoreError.message : String(restoreError),
             });
           }
+        }
+        if (checkpointed && (!filesReady || req.expectedBranch !== undefined)) {
+          return { ok: false, error: { kind: 'unknown', message: '工作树复用未完成，已保留恢复记录 ' + newBranch } };
         }
         log.warn(
           '[WorktreePool] resetWorktree failed, falling back to fresh creation:',
@@ -144,10 +161,15 @@ export async function acquireWorktree(
   }
 }
 
-async function rollbackFailedReuse(meta: WorktreeMeta, newBranch: string): Promise<void> {
+async function rollbackFailedReuse(meta: WorktreeMeta, newBranch: string, expected: string): Promise<void> {
   const record = await readRecycleRecord(meta.path, meta.sessionId);
   const snapshot = record?.snapshot;
-  if (!snapshot) return;
+  if (!snapshot || record?.generation !== meta.generation || snapshot.headRef !== 'refs/heads/' + meta.branch ||
+      (await gitExec(['symbolic-ref', '--quiet', 'HEAD'], meta.path)).stdout.trim() !== 'refs/heads/' + newBranch ||
+      (await gitExec(['rev-parse', 'HEAD'], meta.path)).stdout.trim() !== expected ||
+      (await gitExec(['rev-parse', snapshot.headRef], meta.path)).stdout.trim() !== snapshot.head) {
+    throw new Error('Cannot verify pooled branch ownership');
+  }
   if (snapshot.headRef) {
     await gitExec(['checkout', snapshot.headRef.slice('refs/heads/'.length)], meta.path);
   } else {
@@ -155,7 +177,11 @@ async function rollbackFailedReuse(meta: WorktreeMeta, newBranch: string): Promi
   }
   const oldBranch = snapshot.headRef?.slice('refs/heads/'.length);
   if (oldBranch !== newBranch) {
-    await gitExec(['branch', '-D', newBranch], meta.path);
+    const ref = 'refs/heads/' + newBranch;
+    const current = await gitExec(['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)', ref], meta.path);
+    if (current.stdout.trimEnd() === [ref, expected, '', ''].join('\0')) {
+      await gitExec(['update-ref', '--no-deref', '-d', ref, expected], meta.path);
+    }
   }
 }
 
@@ -166,7 +192,8 @@ async function resetWorktree(
   newBranch: string,
   opts?: { sourceFetchAlreadyAttempted?: boolean },
   beforeReset?: () => Promise<void>,
-  onBranchCreated?: () => void,
+  onBranchCreated?: (tip: string) => void,
+  onFilesReady?: () => void,
 ): Promise<void> {
   if (await isWorktreeDirty(worktreePath)) {
     throw new Error(`[WorktreePool] BUG: attempted to reset dirty worktree at ${worktreePath}`);
@@ -190,13 +217,22 @@ async function resetWorktree(
 
   await beforeReset?.();
 
-  await gitExec(['checkout', '--no-track', '-b', newBranch, sourceBranch], worktreePath);
-  onBranchCreated?.();
+  const expected = (await gitExec(['rev-parse', '--verify', '--end-of-options', sourceBranch + '^{commit}'], worktreePath)).stdout.trim();
+  await gitExec(['checkout', '--no-track', '-b', newBranch, expected], worktreePath);
+  onBranchCreated?.(expected);
 
-  await gitExec(['reset', '--hard', sourceBranch], worktreePath);
+  const verify = async () => {
+    if ((await gitExec(['symbolic-ref', '--quiet', 'HEAD'], worktreePath)).stdout.trim() !== 'refs/heads/' + newBranch ||
+        (await gitExec(['rev-parse', 'HEAD'], worktreePath)).stdout.trim() !== expected) throw new Error('Pooled worktree changed');
+  };
+  await verify();
+  await gitExec(['reset', '--hard', expected], worktreePath);
+  await verify();
 
   await gitExec(['clean', '-fdx'], worktreePath);
 
+  await verify();
+  onFilesReady?.();
   await copyClaudeSiviDirs(baseRepo, worktreePath);
 
   try {

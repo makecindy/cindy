@@ -30,22 +30,22 @@ const worktreeMetaFields = {
   sourceBranch: 'required', createdAt: 'required', generation: 'optional', recoveryKey: 'optional',
   quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional', pendingCommit: 'optional', creationMs: 'optional', sparseProfile: 'optional', multibox: 'optional',
   multiboxEnv: 'optional', multiboxWarnings: 'optional', pendingSessionTransfer: 'optional', ownerStamp: 'optional',
-} as const satisfies ResultFields<HostCreatedWorktreeMeta>;
+} as const satisfies ResultFields<Omit<HostCreatedWorktreeMeta, 'managedBranch'>>;
 
-function sanitizeCreatedWorktreeMeta(meta: WorktreeMeta): HostCreatedWorktreeMeta {
+function sanitizeCreatedWorktreeMeta(meta: WorktreeMeta, extended: boolean): HostCreatedWorktreeMeta {
   const {
     activatingBranch: _activatingBranch,
     longPathRecovery: _longPathRecovery,
     checkoutTimeoutRecovery: _checkoutTimeoutRecovery,
     ...wire
   } = meta;
+  if (!extended) delete wire.managedBranch;
   return wire;
 }
 const pendingSessionTransferFields = { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' } as const;
 const ownerStampFields = { dataOwnerId: 'required' } as const;
 
-export const WORKTREE_LIFECYCLE_RESULT_FIELDS = {
-  'worktree:create': {
+const createFields = {
     'result|0': { ok: 'required', meta: 'required', temporaryLocation: 'optional' } satisfies
       ResultFields<Extract<CreateWorktreeResp, { ok: true }>>,
     'result|0.meta': worktreeMetaFields,
@@ -58,7 +58,11 @@ export const WORKTREE_LIFECYCLE_RESULT_FIELDS = {
     'result|1.meta.ownerStamp': ownerStampFields,
     'result|1.error': { kind: 'required', message: 'required', hint: 'optional' } satisfies
       ResultFields<Omit<WorktreeError, 'rawStderr'>>,
-  },
+  } as const;
+const extendedFields = { ...worktreeMetaFields, managedBranch: 'optional' } as const satisfies ResultFields<HostCreatedWorktreeMeta>;
+export const WORKTREE_LIFECYCLE_RESULT_FIELDS = {
+  'worktree:create': createFields,
+  'worktree:create:v2': { ...createFields, 'result|0.meta': extendedFields, 'result|1.meta': extendedFields },
   'worktree:cancel-precreated': discardResult,
   'worktree:discard-precreated': discardResult,
 } satisfies HostIpcResultFields;
@@ -100,8 +104,7 @@ export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWriteP
     return handlers[channel](undefined, raw);
   });
 
-  return {
-    'worktree:create': (args, ctx) => write(ctx, (result: { ok: boolean }) => result.ok, async (ports, scope) => {
+  const create = (extended: boolean): HostIpcBinding => (args, ctx) => write(ctx, (result: { ok: boolean }) => result.ok, async (ports, scope) => {
       const request = args[0] as CreateWorktreeReq;
       const key = request.recoveryKey;
       if ((request.name.trim() && validateWorktreeName(request.name)) || request.sourceBranch.startsWith('-')
@@ -145,14 +148,17 @@ export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWriteP
             ok: false,
             error,
             ...(result.recoverable
-              ? { recoverable: true, ...(result.meta ? { meta: sanitizeCreatedWorktreeMeta(result.meta) } : {}) }
+              ? { recoverable: true, ...(result.meta ? { meta: sanitizeCreatedWorktreeMeta(result.meta, extended) } : {}) }
               : {}),
           };
         }
-        const sanitized = { ...result, meta: sanitizeCreatedWorktreeMeta(result.meta) };
+        const sanitized = { ...result, meta: sanitizeCreatedWorktreeMeta(result.meta, extended) };
         return await isInSystemTemporaryDirectory(repo.root) ? { ...sanitized, temporaryLocation: true } : sanitized;
       }, { allowRegisteredProjects: true });
-    }),
+    });
+  return {
+    'worktree:create': create(false),
+    'worktree:create:v2': create(true),
     'worktree:cancel-precreated': ([raw], ctx) => compensate('worktree:cancel-precreated', raw, ctx),
     'worktree:discard-precreated': ([raw], ctx) => compensate('worktree:discard-precreated', raw, ctx),
   };

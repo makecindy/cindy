@@ -55,6 +55,9 @@ import {
   defaultProjectColor,
   resolveProjectIcon,
   resolveProjectNotificationsMuted,
+  normalizeWorktreeBranchPrefix,
+  resolveWorktreeBranchPrefix,
+  HOST_PROJECT_SETTINGS_VERSION_BRANCH_PREFIX,
   resolveProjectSettingsNamePatch,
   projectAliasComparisonKey,
   validProjectIcon,
@@ -296,6 +299,13 @@ export function ProjectSettingsDialog({
     }, 120);
     return () => { current = false; clearTimeout(timer); };
   }, [localImport, importName, importParent, projectGrantScope, previewKey, owner, t]);
+  const canEditPrefix = !create && (snapshot?.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_BRANCH_PREFIX;
+  const savedPrefix = resolveWorktreeBranchPrefix(snapshot, key);
+  const prefixScope = JSON.stringify([project.deviceLinkDeviceId, key, snapshot?.ownerStamp]);
+  const [prefixDraft, setPrefixDraft] = useState<{ scope: string; text: string }>();
+  const prefixText = prefixDraft?.scope === prefixScope ? prefixDraft.text : savedPrefix === 'cindy' ? '' : savedPrefix + '/';
+  const prefix = normalizeWorktreeBranchPrefix(prefixText);
+  const invalidPrefix = canEditPrefix && !prefix;
   const canEditMute = (snapshot?.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED;
   const available = !!initial && (snapshot?.settingsVersion ?? 0) >= (create ? 6 : 2);
   const dirty =
@@ -303,6 +313,7 @@ export function ProjectSettingsDialog({
     ((create && (!!directory.trim() || !!repositoryUrl.trim())) ||
       name.trim() !== initial.name ||
       icon !== initial.icon ||
+      (canEditPrefix && prefix !== savedPrefix) ||
       (canEditMute && notificationsMuted !== initialNotificationsMuted) ||
       JSON.stringify(directories) !== JSON.stringify(initialDirectories));
   const leave = (action?: () => void) => {
@@ -360,7 +371,7 @@ export function ProjectSettingsDialog({
     if (
       lock.current ||
       !available ||
-      !dirty || (localImport && !verifiedPreview) ||
+      !dirty || invalidPrefix || (localImport && !verifiedPreview) ||
       (create && (snapshot?.settingsVersion ?? 0) < 7 && !directory.trim()) ||
       !snapshot?.ownerStamp ||
       !isDataOwnerGenerationCurrent(owner)
@@ -376,6 +387,7 @@ export function ProjectSettingsDialog({
     const value: {
       name?: string;
       icon?: string | null;
+      worktreeBranchPrefix?: string;
       notificationsMuted?: boolean;
       directories?: readonly ProjectDirectory[];
     } = {};
@@ -389,6 +401,7 @@ export function ProjectSettingsDialog({
     });
     if (nextName !== undefined) value.name = nextName;
     if (icon !== initial!.icon) value.icon = icon;
+    if (canEditPrefix && prefix && prefix !== savedPrefix) value.worktreeBranchPrefix = prefix === 'cindy' ? '' : prefix;
     if (canEditMute && notificationsMuted !== initialNotificationsMuted) {
       value.notificationsMuted = notificationsMuted;
     }
@@ -852,6 +865,21 @@ export function ProjectSettingsDialog({
                       }
                     />)}
                   </div>
+                  {canEditPrefix && (
+                    <div className="space-y-2 border-t border-[var(--border-default)] pt-5">
+                      <label htmlFor="project-worktree-prefix" className="block text-14 font-medium text-[var(--text-primary)]">
+                        {label('worktreePrefix')}
+                      </label>
+                      <input id="project-worktree-prefix" value={prefixText} placeholder="cindy/"
+                        className="w-full rounded-md border border-[var(--border-default)] bg-transparent px-3 py-2 text-14"
+                        disabled={busy || !available} aria-invalid={invalidPrefix} aria-describedby="project-prefix-description"
+                        onChange={(event) => setPrefixDraft({ scope: prefixScope, text: event.target.value })} />
+                      <p id="project-prefix-description" className="text-12 text-[var(--text-secondary)]" aria-live="polite">
+                        {prefix ? <>{label('worktreePrefixHint')} <code>{prefix}/fix-login</code></> :
+                          <span role="alert" className="font-medium text-[var(--text-primary)]">{label('worktreePrefixError')}</span>}
+                      </p>
+                    </div>
+                  )}
                   {canEditMute && (
                     <div className="flex items-start justify-between gap-4 border-t border-[var(--border-default)] pt-5">
                       <div className="min-w-0 flex-1 space-y-1">
@@ -1156,7 +1184,7 @@ export function ProjectSettingsDialog({
                   disabled={
                     !available ||
                     (stage === 'profile'
-                      ? !!conflict || !dirty || (localImport && !verifiedPreview) ||
+                      ? !!conflict || !dirty || invalidPrefix || (localImport && !verifiedPreview) ||
                         (create && (snapshot?.settingsVersion ?? 0) < 7 && !directory.trim())
                       : pickerInvalid)
                   }

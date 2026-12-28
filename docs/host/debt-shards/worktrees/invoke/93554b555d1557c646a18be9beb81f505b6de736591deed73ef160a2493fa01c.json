@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "worktree:list-all:v2",
+  "row": "| `worktree:list-all:v2` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}
