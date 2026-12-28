@@ -82,7 +82,7 @@ import {
   getNewTaskTeamMembersWithStaleLeadProject,
   hasWorkerPermissionSnapshot,
 } from './newTaskTeamDraft';
-import { newTaskWorkerTeamDraftScope, useWorkerTeamDraftMemory } from './workerTeamDraftMemory';
+import { clearNewTaskWorkerTeamDraftMemory, newTaskWorkerTeamDraftScope, useWorkerTeamDraftMemory } from './workerTeamDraftMemory';
 import { leadDefaultFromDraft } from '@/state/workerCreationPrefs';
 import { createWorkerLabel, requestWorkerLabelSuggestions, workerRoleForLabel } from './workerLabel';
 import { useLocation, useNavigate, useOutletContext } from 'react-router-dom';
@@ -8978,6 +8978,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         const preservedAttachments = currentDraft?.attachments ?? [];
         const preservedComments = currentDraft?.browserComments ?? [];
         if (preservedAttachments.length > 0 || preservedComments.length > 0) {
+          clearNewTaskWorkerTeamDraftMemory(NEW_MAKER_DRAFT_KEY);
           clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
           saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
             text: null,

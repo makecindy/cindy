@@ -892,6 +892,7 @@ async function submit(options: {
         if (state.status === 'failed') finishWorktree();
       }),
     },
+    clearNewTaskWorkerTeamDraftMemory: vi.fn(),
     clearComposerVoiceDictation: vi.fn(),
     saveComposerDraft: vi.fn((key: string, draft: Parameters<typeof saveDraft>[1], opts?: Parameters<typeof saveDraft>[2]) => {
       if (options.composerKey && key === options.composerKey) saveDraft(key, draft, opts);
@@ -4990,10 +4991,12 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
       expect(result.environment.navigate).not.toHaveBeenCalled();
       if (change === 'edited image') {
         expect(result.clearDraft).not.toHaveBeenCalled();
+        expect(result.environment.clearNewTaskWorkerTeamDraftMemory).not.toHaveBeenCalled();
         expect(result.environment.resetDraftWorkspaceAfterSend).not.toHaveBeenCalled();
         expect(getComposerDraft(key)).toEqual({ text, attachments: [synced] });
       } else {
         expect(result.clearDraft).not.toHaveBeenCalled();
+        expect(result.environment.clearNewTaskWorkerTeamDraftMemory).toHaveBeenCalledExactlyOnceWith(key);
         expect(result.environment.resetDraftWorkspaceAfterSend).toHaveBeenCalledOnce();
         expect(getComposerDraft(key)).toEqual({
           text: null,
@@ -5064,6 +5067,7 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
       expect(result.errors).toEqual([]);
       expect(result.setGoal).toHaveBeenCalledOnce();
       expect(result.clearDraft).not.toHaveBeenCalled();
+      expect(result.environment.clearNewTaskWorkerTeamDraftMemory).toHaveBeenCalledExactlyOnceWith(key);
       expect(result.environment.resetDraftWorkspaceAfterSend).toHaveBeenCalledOnce();
       expect(getComposerDraft(key)).toEqual({
         text: null,
