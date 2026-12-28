@@ -426,13 +426,13 @@ function hasFiniteRowid(message: RemoteMessage): message is RemoteMessage & { ro
 }
 
 export function messagesAreOrdered(list: readonly RemoteMessage[]): boolean {
+  let previousTime = '';
   let sameTimeRowid: number | undefined;
   for (let index = 0; index < list.length; index += 1) {
     const row = list[index]!;
-    if (typeof row.createdAt !== 'string') return false;
-    const byTime = index === 0 ? 0 : compareCreatedAt(list[index - 1]!.createdAt, row.createdAt);
-    if (byTime > 0) return false;
-    if (byTime < 0) sameTimeRowid = undefined;
+    if (!isUtcMillisecondTimestamp(row.createdAt) || row.createdAt < previousTime) return false;
+    if (row.createdAt !== previousTime) sameTimeRowid = undefined;
+    previousTime = row.createdAt;
     if (!hasFiniteRowid(row)) continue;
     if (sameTimeRowid !== undefined && row.rowid < sameTimeRowid) return false;
     sameTimeRowid = row.rowid;
@@ -450,7 +450,7 @@ export function messageFitsOrderedList(
   index: number,
   message: RemoteMessage,
 ): boolean {
-  if (typeof message.createdAt !== 'string') return false;
+  if (!isUtcMillisecondTimestamp(message.createdAt)) return false;
   for (let before = index - 1; before >= 0; before -= 1) {
     const order = compareMessageOrder(orderedList[before]!, message);
     if (order > 0) return false;
@@ -465,7 +465,7 @@ export function messageFitsOrderedList(
 }
 
 export function tailOrderKeepsListOrdered(tailOrder: number, message: RemoteMessage): boolean {
-  return typeof message.createdAt === 'string'
+  return isUtcMillisecondTimestamp(message.createdAt)
     && (tailOrder < 0 || (tailOrder === 0 && !hasFiniteRowid(message)));
 }
 

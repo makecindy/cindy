@@ -121,6 +121,30 @@ describe.each(Object.keys(LOADED_LISTS) as Array<keyof typeof LOADED_LISTS>)('a 
   });
 });
 
+describe('a late row in a list whose times have a zone offset', () => {
+  afterEach(() => remoteSessionStore.clear());
+
+  it.each(['tool_use', 'user'] as const)('costs no more locale comparisons than sorting once (%s)', (role) => {
+    remoteSessionStore.clear();
+    remoteSessionStore.enterSessionMessageDetail(SESSION);
+    const time = TIME_SHAPES['time zone offset'];
+    const loaded = history(3_000).map((message, index) => ({ ...message, createdAt: time(index) }));
+    const late = row('late', role, 0, { createdAt: time(1_500.5) });
+    remoteSessionStore.setMessages(SESSION, loaded);
+    const compare = vi.spyOn(String.prototype, 'localeCompare');
+    try {
+      created(late);
+      const forWrite = compare.mock.calls.length;
+      compare.mockClear();
+      [...loaded, late].sort(compareMessageOrder);
+      expect(forWrite).toBeLessThanOrEqual(compare.mock.calls.length + 1);
+    } finally {
+      compare.mockRestore();
+    }
+    expect(ids().slice(1_500, 1_503)).toEqual(['old-1500', 'late', 'old-1501']);
+  });
+});
+
 describe('a pushed message without a time', () => {
   beforeEach(() => {
     remoteSessionStore.clear();
@@ -280,8 +304,8 @@ describe('message ordering helpers', () => {
     }
   });
 
-  it('never confirms the order of a list with a missing time', () => {
-    const untimed = row('untimed', 'assistant', 0, { createdAt: undefined as unknown as string });
+  it.each([undefined, at(0).replace('Z', '+00:00'), at(0).replace('.000Z', 'Z')])('leaves a list with another time shape to the sort (%s)', (createdAt) => {
+    const untimed = row('untimed', 'assistant', 0, { createdAt: createdAt as unknown as string });
     const loaded = [row('loaded', 'user', 1)];
     for (const list of [[untimed], [...loaded, untimed], [untimed, ...loaded]]) expect(messagesAreOrdered(list)).toBe(false);
     expect(messageFitsOrderedList(loaded, 1, untimed)).toBe(false);
