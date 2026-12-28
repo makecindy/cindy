@@ -340,7 +340,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         originKind: steerOriginKind,
         sourcePlugin: Boolean(so.sourcePlugin),
         forwardedRequest: Boolean(so[FORWARDED_REQUEST_RECEIPT]),
-        fromMobileClient: so.fromMobileClient === true || isMobileControllerInvoke(),
+        fromMobileClient: so.fromMobileClient === true,
       });
       if (handoffPhase) handoffPhase.engineHandoffEntered = true;
       await sess.steer(steerPayload as never, {

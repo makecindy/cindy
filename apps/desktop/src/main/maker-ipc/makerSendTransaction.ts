@@ -2613,7 +2613,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             autoResume: persistUserMessage?.autoResume === true,
             sourcePlugin: Boolean(persistUserMessage?.sourcePlugin),
             forwardedRequest: Boolean(persistUserMessage?.[FORWARDED_REQUEST_RECEIPT]),
-            fromMobileClient: so.fromMobileClient === true || deps.isMobileClientInvoke?.() === true,
+            fromMobileClient: so.fromMobileClient === true,
           });
           return sess.send(vendorInput as never, {
           ...questionOptions,
