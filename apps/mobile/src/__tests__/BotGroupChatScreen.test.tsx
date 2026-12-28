@@ -11876,4 +11876,173 @@ describe('group composer draft persistence', () => {
       quote: { messageId: humanMsgId },
     }));
   });
+
+  it('defers avatar mentions triggered before disk-only draft hydration completes so saved body and tracked mentions are preserved', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const msgId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const hosted = group({
+      id: 'g-avatar-before-hydrate',
+      serverBacked: true,
+      openPlan: null,
+      messages: [
+        message(msgId, 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '成员消息' }),
+      ],
+    });
+
+    saveBotGroupComposerDraft(
+      { deviceId: 'mac-1', groupId: 'g-avatar-before-hydrate', topicId: '' },
+      {
+        text: '@阿布 磁盘原有正文',
+        trackedMentions: [{ botId: 'abu', label: '阿布', start: 0 }],
+      },
+      { immediate: true },
+    );
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+    const realGetItem = vi.mocked(AsyncStorage.getItem).getMockImplementation()!;
+    vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+      if (key.includes('g-avatar-before-hydrate')) await readGate;
+      return h.storage.get(key) ?? null;
+    });
+    onTestFinished(() => { vi.mocked(AsyncStorage.getItem).mockImplementation(realGetItem); });
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-avatar-before-hydrate');
+    await act(async () => { holdAvatar('mimi'); });
+
+    await act(async () => {
+      releaseRead();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(h.row.value).toBe('@阿布 磁盘原有正文 @咪咪 ');
+
+    await remount();
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+    vi.mocked(AsyncStorage.getItem).mockImplementation(realGetItem);
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-avatar-before-hydrate');
+    await act(async () => { await Promise.resolve(); });
+    expect(h.row.value).toBe('@阿布 磁盘原有正文 @咪咪 ');
+  });
+
+  it('preserves a failed submission in recovered drafts when a newer draft blocks direct rollback after unmount', async () => {
+    const hosted = group({
+      id: 'g-fail-blocked-by-next',
+      serverBacked: true,
+      openPlan: null,
+      messages: [],
+    });
+
+    let rejectA!: (error: Error) => void;
+    h.chat.act.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectA = reject; }));
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-fail-blocked-by-next');
+    await typeDraft('提交 A 稍后失败');
+    await click('botGroup.composer.send');
+    expect(h.row.value).toBe('');
+
+    await typeDraft('新草稿 B 阻止直接回滚');
+    await remount();
+
+    await act(async () => { rejectA(new Error('NETWORK_ERROR')); });
+    await flushBotGroupDraftWrites();
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-fail-blocked-by-next');
+    expect(h.row.value).toBe('新草稿 B 阻止直接回滚');
+
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '新草稿 B 阻止直接回滚',
+    }));
+    expect(h.row.value).toBe('提交 A 稍后失败');
+  });
+
+  it('retains multiple concurrent in-flight submissions across remounts so process termination recovers both', async () => {
+    const hosted = group({
+      id: 'g-multi-inflight',
+      serverBacked: true,
+      openPlan: null,
+      messages: [],
+    });
+
+    h.chat.act.mockImplementationOnce(() => new Promise<void>(() => {}));
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-multi-inflight');
+    await typeDraft('并发在途 A');
+    await click('botGroup.composer.send');
+    expect(h.row.value).toBe('');
+
+    await remount();
+    h.chat.act.mockImplementationOnce(() => new Promise<void>(() => {}));
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-multi-inflight');
+    await typeDraft('并发在途 B');
+    await click('botGroup.composer.send');
+    expect(h.row.value).toBe('');
+
+    await flushBotGroupDraftWrites();
+    await act(async () => { root.unmount(); });
+    resetBotGroupDraftStoreForTest();
+    node = document.createElement('div');
+    root = createRoot(node);
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-multi-inflight');
+    await act(async () => { await Promise.resolve(); });
+    expect(h.row.value).toBe('并发在途 A');
+
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '并发在途 A',
+    }));
+    expect(h.row.value).toBe('并发在途 B');
+  });
+
+  it('persists and reuses the original send clientId across cold-start recovery until the user edits the content', async () => {
+    const hosted = group({
+      id: 'g-idempotent-recover',
+      serverBacked: true,
+      openPlan: null,
+      messages: [],
+    });
+
+    h.chat.act.mockImplementationOnce(() => new Promise<void>(() => {}));
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-idempotent-recover');
+    await typeDraft('幂等保护消息');
+    await click('botGroup.composer.send');
+    const firstClientId = (h.chat.act.mock.calls.at(-1)?.[1] as { clientId?: string } | undefined)?.clientId;
+    expect(typeof firstClientId).toBe('string');
+    expect(firstClientId).toBeTruthy();
+
+    await flushBotGroupDraftWrites();
+    await act(async () => { root.unmount(); });
+    resetBotGroupDraftStoreForTest();
+    node = document.createElement('div');
+    root = createRoot(node);
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-idempotent-recover');
+    await act(async () => { await Promise.resolve(); });
+    expect(h.row.value).toBe('幂等保护消息');
+
+    h.chat.act.mockImplementationOnce(() => new Promise<void>(() => {}));
+    await click('botGroup.composer.send');
+    const retryClientId = (h.chat.act.mock.calls.at(-1)?.[1] as { clientId?: string } | undefined)?.clientId;
+    expect(retryClientId).toBe(firstClientId);
+
+    await flushBotGroupDraftWrites();
+    await act(async () => { root.unmount(); });
+    resetBotGroupDraftStoreForTest();
+    node = document.createElement('div');
+    root = createRoot(node);
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-idempotent-recover');
+    await act(async () => { await Promise.resolve(); });
+    await typeDraft('幂等保护消息（已改写）');
+    await click('botGroup.composer.send');
+    const editedClientId = (h.chat.act.mock.calls.at(-1)?.[1] as { clientId?: string } | undefined)?.clientId;
+    expect(editedClientId).toBeTruthy();
+    expect(editedClientId).not.toBe(firstClientId);
+  });
 });

@@ -3,6 +3,7 @@ import type { BotGroupQuoteView, BotGroupSelectionQuote } from '@cindy/maker-sha
 import type { BotGroupTrackedMention } from '@cindy/maker-shared/botGroupMentions';
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
 import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRegistry';
+import type { BotGroupSendAttempt } from './botGroupRemote';
 
 export interface BotGroupDraftScope {
   deviceId: string;
@@ -25,6 +26,7 @@ export interface BotGroupDraft {
   replyTo?: BotGroupQuoteView;
   plugin?: BotGroupDraftPlugin;
   alsoSendToMain?: true;
+  sendAttempt?: BotGroupSendAttempt;
   updatedAt: number;
 }
 
@@ -35,6 +37,7 @@ export interface BotGroupComposerDraftPatch {
   selectionQuotes?: readonly BotGroupSelectionQuote[];
   plugin?: BotGroupDraftPlugin;
   alsoSendToMain?: boolean;
+  sendAttempt?: BotGroupSendAttempt;
 }
 
 export type BotGroupComposerDraftPartialPatch = Partial<BotGroupComposerDraftPatch>;
@@ -49,6 +52,7 @@ interface StoredBotGroupDraftRecord {
   version: 2;
   draft?: BotGroupDraft;
   pendingSubmission?: BotGroupDraft;
+  pendingSubmissions?: BotGroupDraft[];
   recoveredSubmissions?: BotGroupDraft[];
 }
 
@@ -60,7 +64,7 @@ const MAX_MUTATION_EPOCH_ENTRIES = 256;
 const MAX_RECOVERED_SUBMISSIONS = 5;
 
 const memoryCache = new Map<string, BotGroupDraft>();
-const activePendingSubmissions = new Map<string, { submissionId: string; draft: BotGroupDraft }>();
+const activePendingSubmissions = new Map<string, Map<string, BotGroupDraft>>();
 const recoveredSubmissions = new Map<string, BotGroupDraft[]>();
 const pendingComposerPatches = new Map<string, BotGroupComposerDraftPartialPatch>();
 const pendingReplyQuotePatches = new Map<string, BotGroupQuoteView | null>();
@@ -239,6 +243,36 @@ function clonePlugin(plugin: BotGroupDraftPlugin | undefined): BotGroupDraftPlug
   };
 }
 
+function cloneSendAttempt(attempt: BotGroupSendAttempt | undefined): BotGroupSendAttempt | undefined {
+  if (!attempt || !attempt.clientId) return undefined;
+  return {
+    text: attempt.text,
+    division: attempt.division,
+    attachmentIds: [...attempt.attachmentIds],
+    clientId: attempt.clientId,
+    ...(attempt.mentionSignature !== undefined ? { mentionSignature: attempt.mentionSignature } : {}),
+    ...(attempt.quoteMessageId !== undefined ? { quoteMessageId: attempt.quoteMessageId } : {}),
+    ...(attempt.topicTitle !== undefined ? { topicTitle: attempt.topicTitle } : {}),
+  };
+}
+
+function hasActivePendingSubmissions(cKey: string): boolean {
+  const active = activePendingSubmissions.get(cKey);
+  return Boolean(active && active.size > 0);
+}
+
+function listActivePendingSubmissions(cKey: string): BotGroupDraft[] | undefined {
+  const active = activePendingSubmissions.get(cKey);
+  if (!active || active.size === 0) return undefined;
+  return [...active.values()].map(cloneDraft);
+}
+
+function enqueueRecoveredSubmission(cKey: string, draft: BotGroupDraft): void {
+  const existing = recoveredSubmissions.get(cKey) ?? [];
+  const next = [...existing, cloneDraft(draft)].slice(-MAX_RECOVERED_SUBMISSIONS);
+  recoveredSubmissions.set(cKey, next);
+}
+
 function cloneComposerPartialPatch(
   patch: BotGroupComposerDraftPartialPatch,
 ): BotGroupComposerDraftPartialPatch {
@@ -249,6 +283,7 @@ function cloneComposerPartialPatch(
   if ('selectionQuotes' in patch) next.selectionQuotes = cloneSelectionQuotes(patch.selectionQuotes);
   if ('plugin' in patch) next.plugin = clonePlugin(patch.plugin);
   if ('alsoSendToMain' in patch) next.alsoSendToMain = patch.alsoSendToMain;
+  if ('sendAttempt' in patch) next.sendAttempt = cloneSendAttempt(patch.sendAttempt);
   return next;
 }
 
@@ -272,6 +307,7 @@ function cloneDraft(draft: BotGroupDraft): BotGroupDraft {
   const selectionQuotes = cloneSelectionQuotes(draft.selectionQuotes);
   const replyTo = cloneQuoteView(draft.replyTo);
   const plugin = clonePlugin(draft.plugin);
+  const sendAttempt = cloneSendAttempt(draft.sendAttempt);
   return {
     text: draft.text,
     ...(draft.title ? { title: draft.title } : {}),
@@ -280,6 +316,7 @@ function cloneDraft(draft: BotGroupDraft): BotGroupDraft {
     ...(replyTo ? { replyTo } : {}),
     ...(plugin ? { plugin } : {}),
     ...(draft.alsoSendToMain ? { alsoSendToMain: true as const } : {}),
+    ...(sendAttempt ? { sendAttempt } : {}),
     updatedAt: draft.updatedAt,
   };
 }
@@ -302,6 +339,7 @@ function normalizeDraft(draft: BotGroupDraft): BotGroupDraft | null {
   const selectionQuotes = cloneSelectionQuotes(draft.selectionQuotes);
   const replyTo = cloneQuoteView(draft.replyTo);
   const plugin = clonePlugin(draft.plugin);
+  const sendAttempt = cloneSendAttempt(draft.sendAttempt);
   const candidate: BotGroupDraft = {
     text,
     ...(title ? { title } : {}),
@@ -309,6 +347,7 @@ function normalizeDraft(draft: BotGroupDraft): BotGroupDraft | null {
     ...(selectionQuotes ? { selectionQuotes } : {}),
     ...(replyTo ? { replyTo } : {}),
     ...(plugin ? { plugin } : {}),
+    ...(sendAttempt ? { sendAttempt } : {}),
     updatedAt: Number.isFinite(draft.updatedAt) ? draft.updatedAt : Date.now(),
   };
   if (!hasBotGroupDraftContent(candidate)) return null;
@@ -396,6 +435,31 @@ function parsePlugin(value: unknown): BotGroupDraftPlugin | undefined {
   };
 }
 
+function parseSendAttempt(value: unknown): BotGroupSendAttempt | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.text !== 'string'
+    || typeof record.division !== 'boolean'
+    || typeof record.clientId !== 'string'
+    || !record.clientId
+    || !Array.isArray(record.attachmentIds)
+  ) {
+    return undefined;
+  }
+  const attachmentIds = record.attachmentIds.filter((item): item is string => typeof item === 'string');
+  if (attachmentIds.length !== record.attachmentIds.length) return undefined;
+  return {
+    text: record.text,
+    division: record.division,
+    attachmentIds,
+    clientId: record.clientId,
+    ...(typeof record.mentionSignature === 'string' ? { mentionSignature: record.mentionSignature } : {}),
+    ...(typeof record.quoteMessageId === 'string' && record.quoteMessageId ? { quoteMessageId: record.quoteMessageId } : {}),
+    ...(typeof record.topicTitle === 'string' && record.topicTitle ? { topicTitle: record.topicTitle } : {}),
+  };
+}
+
 function parseDraftObject(value: unknown): BotGroupDraft | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
@@ -408,6 +472,7 @@ function parseDraftObject(value: unknown): BotGroupDraft | null {
     replyTo: parseQuoteView(record.replyTo),
     plugin: parsePlugin(record.plugin),
     ...(record.alsoSendToMain === true ? { alsoSendToMain: true as const } : {}),
+    sendAttempt: parseSendAttempt(record.sendAttempt),
     updatedAt: typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt) ? record.updatedAt : 0,
   };
   return normalizeDraft(draft);
@@ -415,7 +480,7 @@ function parseDraftObject(value: unknown): BotGroupDraft | null {
 
 function parseStoredRecord(raw: string | null): {
   draft?: BotGroupDraft;
-  pendingSubmission?: BotGroupDraft;
+  pendingSubmissions?: BotGroupDraft[];
   recoveredSubmissions?: BotGroupDraft[];
 } | null {
   if (!raw) return null;
@@ -425,7 +490,15 @@ function parseStoredRecord(raw: string | null): {
     const record = parsed as Record<string, unknown>;
     if (record.version === 2) {
       const draft = parseDraftObject(record.draft);
-      const pendingSubmission = parseDraftObject(record.pendingSubmission);
+      const parsedPending: BotGroupDraft[] = [];
+      const singlePending = parseDraftObject(record.pendingSubmission);
+      if (singlePending) parsedPending.push(singlePending);
+      if (Array.isArray(record.pendingSubmissions)) {
+        for (const item of record.pendingSubmissions) {
+          const parsedItem = parseDraftObject(item);
+          if (parsedItem) parsedPending.push(parsedItem);
+        }
+      }
       const parsedRecovered: BotGroupDraft[] = [];
       if (Array.isArray(record.recoveredSubmissions)) {
         for (const item of record.recoveredSubmissions) {
@@ -433,13 +506,16 @@ function parseStoredRecord(raw: string | null): {
           if (parsedItem) parsedRecovered.push(parsedItem);
         }
       }
+      const pendingSubmissions = parsedPending.length > 0
+        ? parsedPending.slice(-MAX_RECOVERED_SUBMISSIONS)
+        : undefined;
       const recovered = parsedRecovered.length > 0
         ? parsedRecovered.slice(-MAX_RECOVERED_SUBMISSIONS)
         : undefined;
-      if (!draft && !pendingSubmission && !recovered) return null;
+      if (!draft && !pendingSubmissions && !recovered) return null;
       return {
         ...(draft ? { draft } : {}),
-        ...(pendingSubmission ? { pendingSubmission } : {}),
+        ...(pendingSubmissions ? { pendingSubmissions } : {}),
         ...(recovered ? { recoveredSubmissions: recovered } : {}),
       };
     }
@@ -511,7 +587,7 @@ function flushEntryToStorage(
   groupId: string,
   topicId: string,
   entry: BotGroupDraft | undefined,
-  pendingSubmission: BotGroupDraft | undefined,
+  pendingList: readonly BotGroupDraft[] | undefined,
   recoveredList: readonly BotGroupDraft[] | undefined,
   expectedEpoch: number,
   expectedResetEpoch: number,
@@ -523,9 +599,13 @@ function flushEntryToStorage(
       return;
     }
     const validDraft = hasBotGroupDraftContent(entry) ? entry : undefined;
-    const validPending = hasBotGroupDraftContent(pendingSubmission) ? pendingSubmission : undefined;
+    const validPending = pendingList?.filter((item) => hasBotGroupDraftContent(item));
     const validRecovered = recoveredList?.filter((item) => hasBotGroupDraftContent(item));
-    if (!validDraft && !validPending && (!validRecovered || validRecovered.length === 0)) {
+    if (
+      !validDraft
+      && (!validPending || validPending.length === 0)
+      && (!validRecovered || validRecovered.length === 0)
+    ) {
       await AsyncStorage.removeItem(sKey);
       await trackKeyInOwnerIndex(accountKey, deviceId, groupId, topicId, false);
       return;
@@ -533,7 +613,7 @@ function flushEntryToStorage(
     const record: StoredBotGroupDraftRecord = {
       version: 2,
       ...(validDraft ? { draft: validDraft } : {}),
-      ...(validPending ? { pendingSubmission: validPending } : {}),
+      ...(validPending && validPending.length > 0 ? { pendingSubmissions: validPending } : {}),
       ...(validRecovered && validRecovered.length > 0 ? { recoveredSubmissions: validRecovered } : {}),
     };
     await AsyncStorage.setItem(sKey, JSON.stringify(record));
@@ -548,7 +628,7 @@ function writeNormalizedDraft(
   topicId: string,
   draft: BotGroupDraft | null,
   options?: { immediate?: boolean },
-): void {
+): Promise<void> | undefined {
   const cKey = makeCacheKey(accountKey, deviceId, groupId, topicId);
   const epoch = bumpEntryMutationEpoch(cKey);
   const resetEpoch = storeResetEpoch;
@@ -558,45 +638,44 @@ function writeNormalizedDraft(
     clearTimeout(prevTimer);
     persistTimers.delete(cKey);
   }
-  const pendingSubmission = activePendingSubmissions.get(cKey)?.draft;
+  const pendingList = listActivePendingSubmissions(cKey);
   const recovered = cloneDraftList(recoveredSubmissions.get(cKey));
   if (!draft) {
     memoryCache.delete(cKey);
-    void flushEntryToStorage(
+    return flushEntryToStorage(
       accountKey,
       deviceId,
       groupId,
       topicId,
       undefined,
-      pendingSubmission,
+      pendingList,
       recovered,
       epoch,
       resetEpoch,
     );
-    return;
   }
   const stored = cloneDraft(draft);
   memoryCache.delete(cKey);
   memoryCache.set(cKey, stored);
   if (options?.immediate) {
-    void flushEntryToStorage(
+    const flushPromise = flushEntryToStorage(
       accountKey,
       deviceId,
       groupId,
       topicId,
       stored,
-      pendingSubmission,
+      pendingList,
       recovered,
       epoch,
       resetEpoch,
     );
     trimMemoryCache(cKey);
-    return;
+    return flushPromise;
   }
   const timer = setTimeout(() => {
     persistTimers.delete(cKey);
     const latest = memoryCache.get(cKey);
-    const latestPending = activePendingSubmissions.get(cKey)?.draft;
+    const latestPending = listActivePendingSubmissions(cKey);
     const latestRecovered = cloneDraftList(recoveredSubmissions.get(cKey));
     void flushEntryToStorage(
       accountKey,
@@ -612,6 +691,7 @@ function writeNormalizedDraft(
   }, PERSIST_DEBOUNCE_MS);
   persistTimers.set(cKey, timer);
   trimMemoryCache(cKey);
+  return undefined;
 }
 
 function resetMemoryState(): void {
@@ -699,14 +779,14 @@ function promoteNextRecoveredSubmission(
   topicId: string,
 ): BotGroupDraft | undefined {
   const cKey = makeCacheKey(accountKey, deviceId, groupId, topicId);
-  if (memoryCache.has(cKey) || activePendingSubmissions.has(cKey)) return undefined;
+  if (memoryCache.has(cKey) || hasActivePendingSubmissions(cKey)) return undefined;
   const queue = recoveredSubmissions.get(cKey);
   if (!queue || queue.length === 0) return undefined;
   const [promoted, ...rest] = queue;
   if (rest.length > 0) recoveredSubmissions.set(cKey, rest);
   else recoveredSubmissions.delete(cKey);
   if (!promoted) return undefined;
-  writeNormalizedDraft(accountKey, deviceId, groupId, topicId, promoted, { immediate: true });
+  void writeNormalizedDraft(accountKey, deviceId, groupId, topicId, promoted, { immediate: true });
   return cloneDraft(promoted);
 }
 
@@ -725,6 +805,7 @@ function applyComposerPartialPatchToDraft(
   }
   if ('plugin' in patch) next.plugin = clonePlugin(patch.plugin);
   if ('alsoSendToMain' in patch) next.alsoSendToMain = patch.alsoSendToMain ? true : undefined;
+  if ('sendAttempt' in patch) next.sendAttempt = cloneSendAttempt(patch.sendAttempt);
   next.updatedAt = Date.now();
   return next;
 }
@@ -771,14 +852,17 @@ export async function readBotGroupDraft(scope: BotGroupDraftScope | null | undef
       if (stored?.recoveredSubmissions?.length) {
         orphaned.push(...stored.recoveredSubmissions.map(cloneDraft));
       }
-      if (stored?.pendingSubmission && !activePendingSubmissions.has(cKey)) {
-        orphaned.push(cloneDraft(stored.pendingSubmission));
+      const hasOrphanedPending = Boolean(
+        stored?.pendingSubmissions?.length && !hasActivePendingSubmissions(cKey),
+      );
+      if (hasOrphanedPending && stored?.pendingSubmissions) {
+        orphaned.push(...stored.pendingSubmissions.map(cloneDraft));
       }
       if (stored?.draft) {
         diskDraft = stored.draft;
         if (orphaned.length > 0) {
           recoveredSubmissions.set(cKey, orphaned.slice(-MAX_RECOVERED_SUBMISSIONS));
-          if (stored.pendingSubmission && !activePendingSubmissions.has(cKey)) {
+          if (hasOrphanedPending) {
             shouldPersistMerged = true;
           }
         }
@@ -862,6 +946,7 @@ export function saveBotGroupComposerDraft(
     replyTo: existing?.replyTo,
     plugin: patch.plugin,
     ...(patch.alsoSendToMain ? { alsoSendToMain: true as const } : {}),
+    sendAttempt: 'sendAttempt' in patch ? patch.sendAttempt : existing?.sendAttempt,
     updatedAt: Date.now(),
   });
   writeNormalizedDraft(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId, next, options);
@@ -911,6 +996,7 @@ export function saveBotGroupReplyQuoteDraft(
     replyTo: replyTo ?? undefined,
     plugin: existing?.plugin,
     ...(existing?.alsoSendToMain ? { alsoSendToMain: true as const } : {}),
+    sendAttempt: existing?.sendAttempt,
     updatedAt: Date.now(),
   });
   writeNormalizedDraft(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId, next, options);
@@ -936,17 +1022,47 @@ export function beginBotGroupPendingSubmission(
     replyTo: submitted.replyTo ?? undefined,
     plugin: submitted.plugin,
     ...(submitted.alsoSendToMain ? { alsoSendToMain: true as const } : {}),
+    sendAttempt: submitted.sendAttempt,
     updatedAt: Date.now(),
   });
   if (!normalizedSubmitted) {
-    activePendingSubmissions.delete(cKey);
-    writeNormalizedDraft(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId, null, { immediate: true });
+    void writeNormalizedDraft(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId, null, { immediate: true });
     return null;
   }
   const submissionId = `sub-${++submissionCounter}`;
-  activePendingSubmissions.set(cKey, { submissionId, draft: normalizedSubmitted });
-  writeNormalizedDraft(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId, null, { immediate: true });
+  let activeMap = activePendingSubmissions.get(cKey);
+  if (!activeMap) {
+    activeMap = new Map();
+    activePendingSubmissions.set(cKey, activeMap);
+  }
+  activeMap.set(submissionId, normalizedSubmitted);
+  void writeNormalizedDraft(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId, null, { immediate: true });
   return { submissionId, composerEpoch, replyQuoteEpoch };
+}
+
+export async function attachBotGroupPendingSubmissionAttempt(
+  scope: BotGroupDraftScope | null | undefined,
+  submissionId: string | null | undefined,
+  attempt: BotGroupSendAttempt,
+): Promise<void> {
+  const accountKey = currentAccountKey();
+  const normalized = normalizeScope(scope);
+  if (!accountKey || !normalized || !submissionId) return;
+  const cKey = makeCacheKey(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId);
+  const activeMap = activePendingSubmissions.get(cKey);
+  const current = activeMap?.get(submissionId);
+  if (!activeMap || !current) return;
+  const clonedAttempt = cloneSendAttempt(attempt);
+  if (!clonedAttempt) return;
+  activeMap.set(submissionId, cloneDraft({ ...current, sendAttempt: clonedAttempt }));
+  await writeNormalizedDraft(
+    accountKey,
+    normalized.deviceId,
+    normalized.groupId,
+    normalized.topicId,
+    memoryCache.get(cKey) ?? null,
+    { immediate: true },
+  );
 }
 
 export function settleBotGroupPendingSubmission(
@@ -957,9 +1073,10 @@ export function settleBotGroupPendingSubmission(
   const normalized = normalizeScope(scope);
   if (!accountKey || !normalized || !submissionId) return;
   const cKey = makeCacheKey(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId);
-  if (activePendingSubmissions.get(cKey)?.submissionId !== submissionId) return;
-  activePendingSubmissions.delete(cKey);
-  if (!memoryCache.has(cKey)) {
+  const activeMap = activePendingSubmissions.get(cKey);
+  if (!activeMap?.delete(submissionId)) return;
+  if (activeMap.size === 0) activePendingSubmissions.delete(cKey);
+  if (!memoryCache.has(cKey) && !hasActivePendingSubmissions(cKey)) {
     const promoted = promoteNextRecoveredSubmission(
       accountKey,
       normalized.deviceId,
@@ -971,7 +1088,7 @@ export function settleBotGroupPendingSubmission(
       return;
     }
   }
-  writeNormalizedDraft(
+  void writeNormalizedDraft(
     accountKey,
     normalized.deviceId,
     normalized.groupId,
@@ -987,31 +1104,77 @@ export function failBotGroupPendingSubmission(
   restore?: {
     composer?: { patch: BotGroupComposerDraftPatch; expectedEpoch: number };
     replyTo?: { quote: BotGroupQuoteView | null; expectedEpoch: number };
+    preserveInRecovered?: boolean;
   },
 ): boolean {
   const accountKey = currentAccountKey();
   const normalized = normalizeScope(scope);
   if (!accountKey || !normalized) return false;
   const cKey = makeCacheKey(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId);
-  const removedPending = Boolean(submissionId && activePendingSubmissions.get(cKey)?.submissionId === submissionId);
-  if (removedPending) {
-    activePendingSubmissions.delete(cKey);
-  }
+  const activeMap = activePendingSubmissions.get(cKey);
+  const failedDraft = submissionId ? activeMap?.get(submissionId) : undefined;
+  const removedPending = Boolean(submissionId && activeMap?.delete(submissionId));
+  if (activeMap && activeMap.size === 0) activePendingSubmissions.delete(cKey);
   let restoredAny = false;
-  if (restore?.composer && readFieldMutationEpoch(composerMutationEpochs, cKey) === restore.composer.expectedEpoch) {
-    saveBotGroupComposerDraft(normalized, restore.composer.patch, { immediate: true });
-    restoredAny = true;
+  let composerBlocked = false;
+  if (restore?.composer) {
+    if (readFieldMutationEpoch(composerMutationEpochs, cKey) === restore.composer.expectedEpoch) {
+      saveBotGroupComposerDraft(normalized, restore.composer.patch, { immediate: true });
+      restoredAny = true;
+    } else {
+      composerBlocked = true;
+    }
   }
   if (restore?.replyTo && readFieldMutationEpoch(replyQuoteMutationEpochs, cKey) === restore.replyTo.expectedEpoch) {
     saveBotGroupReplyQuoteDraft(normalized, restore.replyTo.quote, { immediate: true });
     restoredAny = true;
+  }
+  if (composerBlocked || restore?.preserveInRecovered) {
+    const fallbackDraft = failedDraft
+      ?? (restore?.composer
+        ? normalizeDraft({
+          text: restore.composer.patch.text,
+          title: restore.composer.patch.title,
+          trackedMentions: restore.composer.patch.trackedMentions ? [...restore.composer.patch.trackedMentions] : undefined,
+          selectionQuotes: restore.composer.patch.selectionQuotes ? [...restore.composer.patch.selectionQuotes] : undefined,
+          replyTo: restore.replyTo?.quote ?? undefined,
+          plugin: restore.composer.patch.plugin,
+          ...(restore.composer.patch.alsoSendToMain ? { alsoSendToMain: true as const } : {}),
+          sendAttempt: restore.composer.patch.sendAttempt,
+          updatedAt: Date.now(),
+        })
+        : null);
+    if (fallbackDraft) {
+      enqueueRecoveredSubmission(cKey, fallbackDraft);
+      if (!memoryCache.has(cKey) && !hasActivePendingSubmissions(cKey)) {
+        const promoted = promoteNextRecoveredSubmission(
+          accountKey,
+          normalized.deviceId,
+          normalized.groupId,
+          normalized.topicId,
+        );
+        if (promoted) {
+          notifyScopeListeners(cKey, promoted);
+          return true;
+        }
+      }
+      void writeNormalizedDraft(
+        accountKey,
+        normalized.deviceId,
+        normalized.groupId,
+        normalized.topicId,
+        memoryCache.get(cKey) ?? null,
+        { immediate: true },
+      );
+      return false;
+    }
   }
   if (restoredAny) {
     notifyScopeListeners(cKey, memoryCache.get(cKey));
     return true;
   }
   if (removedPending) {
-    writeNormalizedDraft(
+    void writeNormalizedDraft(
       accountKey,
       normalized.deviceId,
       normalized.groupId,
@@ -1092,7 +1255,7 @@ export async function flushBotGroupDraftWrites(): Promise<void> {
         groupId,
         topicId,
         memoryCache.get(cKey),
-        activePendingSubmissions.get(cKey)?.draft,
+        listActivePendingSubmissions(cKey),
         cloneDraftList(recoveredSubmissions.get(cKey)),
         epoch,
         resetEpoch,

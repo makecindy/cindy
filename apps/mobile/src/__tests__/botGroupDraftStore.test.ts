@@ -7,6 +7,7 @@ import {
 } from '@/auth/authOwnerGeneration';
 import { listBackgroundCacheFlushers } from '@/session/backgroundCacheFlushRegistry';
 import {
+  attachBotGroupPendingSubmissionAttempt,
   beginBotGroupPendingSubmission,
   clearBotGroupDraft,
   clearPersistedBotGroupDrafts,
@@ -355,6 +356,69 @@ describe('botGroupDraftStore', () => {
       title: '仅修改标题',
       selectionQuotes: [{ authorName: '阿布', text: '已选片段' }],
       replyTo: sampleQuote,
+    });
+  });
+
+  it('retains multiple concurrent active submissions and persists sendAttempt identity across cold restart', async () => {
+    const scope = { deviceId: 'mac-1', groupId: 'g-multi-sub', topicId: '' };
+    const handleA = beginBotGroupPendingSubmission(scope, { text: '并发 A' });
+    const handleB = beginBotGroupPendingSubmission(scope, { text: '并发 B' });
+    expect(handleA).not.toBeNull();
+    expect(handleB).not.toBeNull();
+
+    await attachBotGroupPendingSubmissionAttempt(scope, handleA?.submissionId, {
+      text: '并发 A',
+      division: false,
+      attachmentIds: [],
+      clientId: 'cid-a',
+    });
+    await attachBotGroupPendingSubmissionAttempt(scope, handleB?.submissionId, {
+      text: '并发 B',
+      division: false,
+      attachmentIds: [],
+      clientId: 'cid-b',
+    });
+
+    await simulateColdRestart();
+    const first = await readBotGroupDraft(scope);
+    expect(first?.text).toBe('并发 A');
+    expect(first?.sendAttempt?.clientId).toBe('cid-a');
+
+    const retryA = beginBotGroupPendingSubmission(scope, { text: '并发 A', sendAttempt: first?.sendAttempt });
+    settleBotGroupPendingSubmission(scope, retryA?.submissionId);
+
+    const second = readBotGroupDraftSync(scope);
+    expect(second?.text).toBe('并发 B');
+    expect(second?.sendAttempt?.clientId).toBe('cid-b');
+  });
+
+  it('preserves a failed submission in recoveredSubmissions when newer edits block direct rollback', async () => {
+    const scope = { deviceId: 'mac-1', groupId: 'g-fail-blocked', topicId: '' };
+    const handleA = beginBotGroupPendingSubmission(scope, { text: '失败 A', replyTo: sampleQuote });
+    expect(handleA).not.toBeNull();
+    await attachBotGroupPendingSubmissionAttempt(scope, handleA?.submissionId, {
+      text: '失败 A',
+      division: false,
+      attachmentIds: [],
+      quoteMessageId: sampleQuote.messageId,
+      clientId: 'cid-fail-a',
+    });
+
+    saveBotGroupComposerDraft(scope, { text: '新草稿 B' }, { immediate: true });
+    expect(
+      failBotGroupPendingSubmission(scope, handleA?.submissionId, {
+        composer: { patch: { text: '失败 A' }, expectedEpoch: handleA!.composerEpoch },
+        replyTo: { quote: sampleQuote, expectedEpoch: handleA!.replyQuoteEpoch },
+      }),
+    ).toBe(false);
+    expect(readBotGroupDraftSync(scope)?.text).toBe('新草稿 B');
+
+    const handleB = beginBotGroupPendingSubmission(scope, { text: '新草稿 B' });
+    settleBotGroupPendingSubmission(scope, handleB?.submissionId);
+    expect(readBotGroupDraftSync(scope)).toMatchObject({
+      text: '失败 A',
+      replyTo: sampleQuote,
+      sendAttempt: { clientId: 'cid-fail-a' },
     });
   });
 
