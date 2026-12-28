@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync, realpathSync } from 'node:fs';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -164,15 +164,66 @@ async function launchDevDesktop(port, sandbox, evidenceDir) {
   return { pid, child: null };
 }
 
-async function launchProdBundleDesktop(port, sandbox, profile, evidenceDir) {
-  const appDir = path.join(root, 'apps/desktop');
-  const electronBin = createRequire(path.join(appDir, 'package.json'))('electron');
-  const indexHtml = path.join(appDir, '.vite/renderer/main_window/index.html');
-  assert.ok(typeof electronBin === 'string' && existsSync(electronBin), `Electron binary not found: ${electronBin}`);
-  assert.ok(existsSync(indexHtml), `Production renderer bundle not found: ${indexHtml}. Run pnpm --filter desktop package first.`);
+export const OFFICIAL_USER_DATA_DIR_NAMES = Object.freeze(['Cindy', 'CindyGlobal', 'CindyDev']);
+
+function isOfficialUserDataDirName(dirPath) {
+  const base = path.basename(dirPath).toLowerCase();
+  return OFFICIAL_USER_DATA_DIR_NAMES.some(name => name.toLowerCase() === base);
+}
+
+function normalizePathForComparison(resolvedPath, platform) {
+  const cleaned = path.resolve(resolvedPath);
+  return platform === 'darwin' || platform === 'win32' ? cleaned.toLowerCase() : cleaned;
+}
+
+export function extractUserDataDirArg(command) {
+  if (typeof command !== 'string' || !command) return null;
+  const patterns = [
+    /(?:^|\s)"--user-data-dir=([^"]+)"(?=\s|$)/g,
+    /(?:^|\s)'--user-data-dir=([^']+)'(?=\s|$)/g,
+    /(?:^|\s)--user-data-dir="([^"]+)"(?=\s|$)/g,
+    /(?:^|\s)--user-data-dir='([^']+)'(?=\s|$)/g,
+    /(?:^|\s)--user-data-dir\s+"([^"]+)"(?=\s|$)/g,
+    /(?:^|\s)--user-data-dir\s+'([^']+)'(?=\s|$)/g,
+    /(?:^|\s)--user-data-dir=(?!['"])(.*?)(?=\s--[A-Za-z0-9-]+(?:=|\s|$)|\s\/prefetch:\d+(?:\s|$)|$)/g,
+    /(?:^|\s)--user-data-dir\s+(?!['"]|--)(.+?)(?=\s--[A-Za-z0-9-]+(?:=|\s|$)|\s\/prefetch:\d+(?:\s|$)|$)/g,
+  ];
+  let last = null;
+  for (const pattern of patterns) {
+    for (const match of command.matchAll(pattern)) {
+      const value = match[1]?.trim();
+      if (value && (!last || match.index >= last.index)) {
+        last = { index: match.index, value };
+      }
+    }
+  }
+  return last?.value ?? null;
+}
+
+export function buildProdBundleLaunchSpec({
+  electronBin,
+  appDir,
+  port,
+  sandbox,
+  profile,
+  targetRegion = region,
+  baseEnv = process.env,
+}) {
+  assert.ok(typeof electronBin === 'string' && electronBin.trim().length > 0, 'Electron binary path is required');
+  assert.ok(typeof appDir === 'string' && appDir.trim().length > 0, 'Desktop app directory is required');
+  assert.ok(Number.isSafeInteger(port) && port > 0, 'Valid CDP debugging port is required');
+  assert.ok(typeof sandbox === 'string' && sandbox.trim().length > 0, 'Isolated sandbox name is required');
+  assert.ok(
+    typeof profile === 'string' && profile.trim().length > 0 && path.isAbsolute(profile),
+    'Isolated userData profile must be an absolute path',
+  );
+  assert.ok(
+    !isOfficialUserDataDirName(profile),
+    `Refusing to launch Desktop against official Cindy userData directory: ${profile}`,
+  );
   const env = {
-    ...process.env,
-    XDT_REGION: region,
+    ...baseEnv,
+    XDT_REGION: targetRegion,
     XDT_ISOLATED: '1',
     XDT_ISOLATED_NAME: sandbox,
     XDT_USER_DATA_DIR: profile,
@@ -184,9 +235,243 @@ async function launchProdBundleDesktop(port, sandbox, profile, evidenceDir) {
   for (const key of ['XDT_DEVICE_ID_OVERRIDE', 'CINDY_HOST_API', 'XDT_LOGIN_SCENARIO', 'MAIN_WINDOW_VITE_DEV_SERVER_URL']) {
     delete env[key];
   }
-  const child = spawn(electronBin, [appDir, `--remote-debugging-port=${port}`], {
-    cwd: root,
+  return {
+    command: electronBin,
+    args: [appDir, `--remote-debugging-port=${port}`],
     env,
+  };
+}
+
+export function buildPackagedLaunchSpec({ appPath, port, profile, baseEnv = process.env }) {
+  assert.ok(typeof appPath === 'string' && appPath.trim().length > 0, 'Packaged app binary path is required');
+  assert.ok(Number.isSafeInteger(port) && port > 0, 'Valid CDP debugging port is required');
+  assert.ok(
+    typeof profile === 'string' && profile.trim().length > 0 && path.isAbsolute(profile),
+    'Isolated userData profile must be an absolute path',
+  );
+  assert.ok(
+    !isOfficialUserDataDirName(profile),
+    `Refusing to launch packaged app against official Cindy userData directory: ${profile}`,
+  );
+  const env = {
+    ...baseEnv,
+    XDT_USER_DATA_DIR: profile,
+    XDT_CDP_PORT: String(port),
+    XDT_PASSIVE_MODE: '1',
+    XDT_MOCK_AUTH: '1',
+  };
+  for (const key of ['XDT_USER_DATA_DIR_EPOCH', 'XDT_ISOLATED_NAME', 'XDT_DEVICE_ID_OVERRIDE', 'CINDY_HOST_API']) {
+    delete env[key];
+  }
+  return {
+    command: appPath,
+    args: [`--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, '--mock', '--passive'],
+    env,
+  };
+}
+
+export async function assertIsolatedUserDataDir({
+  actualUserDataDir,
+  expectedProfileDir,
+  realpathFn = realpath,
+  lstatFn = lstat,
+  platform = process.platform,
+}) {
+  assert.ok(
+    typeof expectedProfileDir === 'string' && expectedProfileDir.trim().length > 0 && path.isAbsolute(expectedProfileDir),
+    'Expected isolated userData directory must be an absolute path',
+  );
+  assert.ok(
+    !isOfficialUserDataDirName(expectedProfileDir),
+    `Refusing to use official Cindy userData directory as isolated sandbox: ${expectedProfileDir}`,
+  );
+  const expectedInfo = await lstatFn(expectedProfileDir).catch(error => {
+    throw new Error(`Expected isolated userData directory is unavailable (${expectedProfileDir}): ${error.message}`);
+  });
+  assert.ok(
+    expectedInfo.isDirectory() && !expectedInfo.isSymbolicLink(),
+    `Expected isolated userData directory must be a real directory, not a symlink: ${expectedProfileDir}`,
+  );
+  assert.ok(
+    typeof actualUserDataDir === 'string' && actualUserDataDir.trim().length > 0 && path.isAbsolute(actualUserDataDir),
+    'Cannot determine target Desktop userData directory; refusing to write fixture data',
+  );
+  const canonicalExpected = await realpathFn(expectedProfileDir);
+  assert.ok(
+    !isOfficialUserDataDirName(canonicalExpected),
+    `Refusing to use official Cindy userData directory as isolated sandbox: ${canonicalExpected}`,
+  );
+  const canonicalActual = await realpathFn(actualUserDataDir).catch(error => {
+    throw new Error(`Target Desktop userData directory cannot be resolved (${actualUserDataDir}): ${error.message}`);
+  });
+  assert.ok(
+    !isOfficialUserDataDirName(canonicalActual),
+    `Refusing to write fixture data to official Cindy userData directory: ${canonicalActual}`,
+  );
+  const rel = path.relative(
+    normalizePathForComparison(canonicalExpected, platform),
+    normalizePathForComparison(canonicalActual, platform),
+  );
+  const isWithinExpected = rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+  assert.ok(
+    isWithinExpected,
+    `Target Desktop userData directory (${canonicalActual}) is outside isolated sandbox (${canonicalExpected}); refusing to write fixture data`,
+  );
+  return { canonicalExpected, canonicalActual };
+}
+
+function collectDescendantPids(rootPid, processes) {
+  const byParent = new Map();
+  for (const proc of processes) {
+    const list = byParent.get(proc.ppid) ?? [];
+    list.push(proc.pid);
+    byParent.set(proc.ppid, list);
+  }
+  const visited = new Set([rootPid]);
+  const queue = [rootPid];
+  while (queue.length > 0) {
+    const current = queue.shift();
+    for (const childPid of byParent.get(current) ?? []) {
+      if (!visited.has(childPid)) {
+        visited.add(childPid);
+        queue.push(childPid);
+      }
+    }
+  }
+  return visited;
+}
+
+export async function verifyConnectedDesktopProfile({
+  browserCdp,
+  expectedProfileDir,
+  mode = 'packaged',
+  readFileFn = readFile,
+  lstatFn = lstat,
+  realpathFn = realpath,
+  scanProcesses = scanProcessTable,
+  platform = process.platform,
+}) {
+  assert.ok(
+    typeof expectedProfileDir === 'string' && expectedProfileDir.trim().length > 0 && path.isAbsolute(expectedProfileDir),
+    'Expected isolated userData directory must be an absolute path',
+  );
+  assert.ok(
+    !isOfficialUserDataDirName(expectedProfileDir),
+    `Refusing to verify against official Cindy userData directory: ${expectedProfileDir}`,
+  );
+  const expectedInfo = await lstatFn(expectedProfileDir).catch(error => {
+    throw new Error(`Expected isolated userData directory is unavailable (${expectedProfileDir}): ${error.message}`);
+  });
+  assert.ok(
+    expectedInfo.isDirectory() && !expectedInfo.isSymbolicLink(),
+    `Expected isolated userData directory must be a real directory, not a symlink: ${expectedProfileDir}`,
+  );
+  const canonicalExpected = await realpathFn(expectedProfileDir);
+  assert.ok(
+    !isOfficialUserDataDirName(canonicalExpected),
+    `Refusing to verify against official Cindy userData directory: ${canonicalExpected}`,
+  );
+
+  const systemInfo = await browserCdp.send('SystemInfo.getProcessInfo');
+  const processInfo = Array.isArray(systemInfo?.processInfo) ? systemInfo.processInfo : [];
+  const browsers = processInfo.filter(p => p?.type === 'browser');
+  assert.equal(browsers.length, 1, 'Cannot uniquely identify the connected Desktop main process');
+  const browserPid = browsers[0].id;
+  assert.ok(Number.isSafeInteger(browserPid) && browserPid > 0, 'Connected Desktop main process PID is invalid');
+
+  const registryDir = path.join(canonicalExpected, '.dev-instances');
+  const registryFile = path.join(registryDir, `${browserPid}.json`);
+  let record = null;
+  let recordError = null;
+  try {
+    const dirInfo = await lstatFn(registryDir);
+    assert.ok(dirInfo.isDirectory() && !dirInfo.isSymbolicLink(), 'Instance registry directory must not be a symlink');
+    const fileInfo = await lstatFn(registryFile);
+    assert.ok(fileInfo.isFile() && !fileInfo.isSymbolicLink(), 'Instance registration file must not be a symlink');
+    record = JSON.parse(await readFileFn(registryFile, 'utf8'));
+  } catch (error) {
+    recordError = error;
+  }
+
+  let verifiedUserDataDir = null;
+  if (record !== null) {
+    assert.ok(typeof record === 'object', 'Instance registration record is invalid');
+    assert.equal(record.pid, browserPid, 'Instance registration PID does not match connected Desktop process');
+    assert.notEqual(record.state, 'failed', 'Connected Desktop reported failed startup state');
+    if (mode !== 'packaged') {
+      assert.equal(record.isolated, true, 'Connected Desktop is not running in isolated mode');
+      assert.equal(record.profileKind, 'isolated-sandbox', 'Connected Desktop profileKind is not isolated-sandbox');
+    }
+    const verified = await assertIsolatedUserDataDir({
+      actualUserDataDir: record.userDataDir,
+      expectedProfileDir: canonicalExpected,
+      realpathFn,
+      lstatFn,
+      platform,
+    });
+    verifiedUserDataDir = verified.canonicalActual;
+  }
+
+  const scan = scanProcesses();
+  if (scan?.error) {
+    throw new Error(`Cannot inspect Desktop process arguments to verify userData isolation: ${scan.error.message}`);
+  }
+  const processes = Array.isArray(scan?.processes) ? scan.processes : [];
+  const byPid = new Map(processes.map(proc => [proc.pid, proc]));
+  const cdpPids = new Set(processInfo.map(p => p?.id).filter(id => Number.isSafeInteger(id) && id > 0));
+  const relatedPids = collectDescendantPids(browserPid, processes);
+  for (const pid of cdpPids) relatedPids.add(pid);
+
+  let browserCommandUserDataDir = null;
+  for (const pid of relatedPids) {
+    const proc = byPid.get(pid);
+    if (!proc) continue;
+    const argDir = extractUserDataDirArg(proc.command);
+    if (!argDir) continue;
+    const verified = await assertIsolatedUserDataDir({
+      actualUserDataDir: argDir,
+      expectedProfileDir: canonicalExpected,
+      realpathFn,
+      lstatFn,
+      platform,
+    });
+    if (pid === browserPid) browserCommandUserDataDir = verified.canonicalActual;
+  }
+
+  if (record === null) {
+    throw new Error(
+      `Cannot verify connected Desktop userData directory for PID ${browserPid}: `
+        + `missing or unreadable registration ${registryFile} (${recordError instanceof Error ? recordError.message : String(recordError)})`,
+    );
+  }
+
+  if (mode === 'packaged') {
+    const browserProc = byPid.get(browserPid);
+    assert.ok(browserProc, `Connected packaged Desktop process PID ${browserPid} was not found in the process table`);
+    assert.ok(
+      browserCommandUserDataDir !== null,
+      `Connected packaged Desktop process PID ${browserPid} was not launched with --user-data-dir inside ${canonicalExpected}`,
+    );
+  }
+
+  return {
+    browserPid,
+    rendererPid: processInfo.find(p => p?.type === 'renderer')?.id ?? null,
+    actualUserDataDir: verifiedUserDataDir,
+    processInfo,
+  };
+}
+
+async function launchProdBundleDesktop(port, sandbox, profile, evidenceDir) {
+  const appDir = path.join(root, 'apps/desktop');
+  const electronBin = createRequire(path.join(appDir, 'package.json'))('electron');
+  const indexHtml = path.join(appDir, '.vite/renderer/main_window/index.html');
+  assert.ok(typeof electronBin === 'string' && existsSync(electronBin), `Electron binary not found: ${electronBin}`);
+  assert.ok(existsSync(indexHtml), `Production renderer bundle not found: ${indexHtml}. Run pnpm --filter desktop package first.`);
+  const launchSpec = buildProdBundleLaunchSpec({ electronBin, appDir, port, sandbox, profile });
+  const child = spawn(launchSpec.command, launchSpec.args, {
+    cwd: root,
+    env: launchSpec.env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
@@ -206,18 +491,9 @@ async function launchProdBundleDesktop(port, sandbox, profile, evidenceDir) {
 
 async function launchPackagedDesktop(appPath, port, profile, evidenceDir) {
   assert.ok(existsSync(appPath), `Packaged app binary not found: ${appPath}`);
-  const env = {
-    ...process.env,
-    XDT_USER_DATA_DIR: profile,
-    XDT_CDP_PORT: String(port),
-    XDT_PASSIVE_MODE: '1',
-    XDT_MOCK_AUTH: '1',
-  };
-  for (const key of ['XDT_USER_DATA_DIR_EPOCH', 'XDT_ISOLATED_NAME', 'XDT_DEVICE_ID_OVERRIDE', 'CINDY_HOST_API']) {
-    delete env[key];
-  }
-  const child = spawn(appPath, [`--remote-debugging-port=${port}`, '--mock', '--passive'], {
-    env,
+  const launchSpec = buildPackagedLaunchSpec({ appPath, port, profile });
+  const child = spawn(launchSpec.command, launchSpec.args, {
+    env: launchSpec.env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
@@ -236,6 +512,10 @@ async function launchPackagedDesktop(appPath, port, profile, evidenceDir) {
 }
 
 async function removeSandbox(profile) {
+  assert.ok(
+    !isOfficialUserDataDirName(profile),
+    `Refusing to remove official Cindy userData directory: ${profile}`,
+  );
   let info;
   try { info = await lstat(profile); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
   assert.ok(info.isDirectory() && !info.isSymbolicLink(), 'Refusing to remove a redirected sandbox');
@@ -597,7 +877,10 @@ async function main() {
   let browser;
   let launchedChild = null;
   let ownsSandbox = false;
+  let profileVerified = false;
+  let profileIsolationRejected = false;
   const consoleErrors = [];
+  const mode = appPath ? 'packaged' : prodBundle ? 'prod-bundle' : 'dev';
 
   try {
     await createIsolatedProfile(profile);
@@ -620,9 +903,20 @@ async function main() {
 
     browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 25_000 });
     const browserCdp = await browser.newBrowserCDPSession();
-    const { processInfo } = await browserCdp.send('SystemInfo.getProcessInfo');
     const page = await until('main renderer', async () => browser.contexts().flatMap(c => c.pages())
       .find(p => /^(?:http:\/\/localhost:\d+|file:\/\/)/.test(p.url()) && !p.url().includes('devtools')), 60_000);
+    let verifiedProfile;
+    try {
+      verifiedProfile = await verifyConnectedDesktopProfile({
+        browserCdp,
+        expectedProfileDir: profile,
+        mode,
+      });
+      profileVerified = true;
+    } catch (error) {
+      profileIsolationRejected = true;
+      throw error;
+    }
     page.on('pageerror', err => consoleErrors.push(`pageerror: ${err.message}`));
     page.on('console', msg => {
       if (msg.type() === 'error') consoleErrors.push(`console.error: ${msg.text()}`);
@@ -630,8 +924,7 @@ async function main() {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.locator('.tiptap[contenteditable=true]').first().waitFor({ timeout: 60_000 });
 
-    const rendererProc = processInfo.find(p => p.type === 'renderer');
-    const rendererPid = rendererProc?.id ?? null;
+    const { rendererPid } = verifiedProfile;
 
     const provider = await page.evaluate(async ({ baseUrl, providerId, modelId, fakeKey }) =>
       window.electronAPI.maker.createCustomProvider({
@@ -962,22 +1255,39 @@ async function main() {
     process.exitCode = 1;
   } finally {
     if (browser) {
-      const bcdp = await browser.newBrowserCDPSession().catch(() => null);
-      await Promise.race([bcdp?.send('Browser.close').catch(() => {}), delay(5000)]);
+      if (profileVerified) {
+        const bcdp = await browser.newBrowserCDPSession().catch(() => null);
+        await Promise.race([bcdp?.send('Browser.close').catch(() => {}), delay(5000)]);
+      }
       await browser.close().catch(() => {});
     }
     if (launchedChild && !launchedChild.killed) {
       launchedChild.kill('SIGTERM');
     }
     if (server.listening) await closeServer(server);
-    try {
-      if (ownsSandbox) await removeSandbox(profile);
-    } catch (error) {
-      console.error(`Could not clean sandbox: ${error.message}`);
-      process.exitCode = 1;
+    if (!profileIsolationRejected) {
+      try {
+        if (ownsSandbox) await removeSandbox(profile);
+      } catch (error) {
+        console.error(`Could not clean sandbox: ${error.message}`);
+        process.exitCode = 1;
+      }
     }
     console.log(`REPORT=${evidenceDir}`);
   }
 }
 
-await main();
+function isMainEntrypoint(argv1 = process.argv[1], moduleUrl = import.meta.url) {
+  if (!argv1) return false;
+  const modulePath = fileURLToPath(moduleUrl);
+  if (path.resolve(argv1) === modulePath) return true;
+  try {
+    return realpathSync(argv1) === realpathSync(modulePath);
+  } catch {
+    return false;
+  }
+}
+
+if (isMainEntrypoint()) {
+  await main();
+}
