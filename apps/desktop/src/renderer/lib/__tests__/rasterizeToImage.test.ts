@@ -38,6 +38,7 @@ describe('svgToBlob sequence diagrams', () => {
   async function save(source: string, background: string) {
     const card = document.createElement('div');
     card.style.backgroundColor = background;
+    card.style.color = 'rgb(240, 245, 250)';
     card.innerHTML = source;
     const original = card.innerHTML;
     const blob = svgToBlob(source, card);
@@ -57,6 +58,7 @@ describe('svgToBlob sequence diagrams', () => {
     const backdrop = root.firstElementChild;
     expect(backdrop?.localName).toBe('rect');
     expect(backdrop?.getAttribute('fill')).toBe('rgb(30, 35, 40)');
+    expect(root.getAttribute('style')).toContain('rgb(240, 245, 250)');
     expect(['x', 'y', 'width', 'height'].map(name => backdrop?.getAttribute(name)))
       .toEqual(['-50', '-10', '450.5', '220']);
     expect(root.querySelector('.messageText')?.textContent).toBe('Saved');

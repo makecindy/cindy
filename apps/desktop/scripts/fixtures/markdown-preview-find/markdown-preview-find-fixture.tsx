@@ -148,7 +148,7 @@ mountPage({
   route: '/',
   host: ctx => ({
     saveMediaAs: async ({ url }: { url: string }) => {
-      if (ctx.case !== 'sequence-svg' && ctx.case !== 'sequence-svg-default') throw new Error('Unexpected fixture export');
+      if (!ctx.case.startsWith('sequence-svg')) throw new Error('Unexpected fixture export');
       const image = new Image();
       image.src = url;
       await image.decode();
@@ -173,9 +173,10 @@ mountPage({
       cancel: async () => undefined,
     },
     readTextFilePreview: async () => {
-      if (ctx.case === 'sequence-svg' || ctx.case === 'sequence-svg-default') {
+      if (ctx.case.startsWith('sequence-svg')) {
         const theme = ctx.theme === 'dark' ? 'dark' : 'forest';
-        const config = ctx.case === 'sequence-svg' ? ['---', 'config:', '  theme: ' + theme, '---'] : [];
+        const variables = ctx.case === 'sequence-svg-inherited' ? ['  themeVariables:', '    signalTextColor: currentColor'] : [];
+        const config = ctx.case === 'sequence-svg-default' ? [] : ['---', 'config:', '  theme: ' + theme, ...variables, '---'];
         const data = [
           '```mermaid', ...config, 'sequenceDiagram',
           '  Editor->>Store: Save draft', '  Store-->>Editor: Saved', '```',

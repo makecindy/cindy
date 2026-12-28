@@ -107,6 +107,7 @@ function addSequenceBackdrop(svg: SVGSVGElement, preview: Element | null): boole
 
   const { x, y, width, height } = svg.viewBox.baseVal;
   if (width <= 0 || height <= 0) return false;
+  svg.style.color = style.color;
   const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
   rect.setAttribute('x', String(x));
   rect.setAttribute('y', String(y));
