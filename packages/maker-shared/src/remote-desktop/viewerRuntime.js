@@ -91,7 +91,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             unambiguous: videos.length === 1 && !!transport?.selectedCandidatePairId && !!pair?.id,
           }
         : null;
-      let bytesPerSecond = null, decodedFps = null, packetLossPercent = null;
+      let bytesPerSecond = null, decodedFps = null, packetLossPercent = null, lossPending = false;
       if (
         sample && previous && sample.id === previous.id &&
         sample.ssrc === previous.ssrc && sample.path === previous.path
@@ -133,7 +133,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               if (total > 0) {
                 if (lost === 0) packetLossPercent = 0;
                 else if (total >= MIN_LOSS_PACKETS) packetLossPercent = lost * 100 / total;
-                else sample.lossBase = base;
+                else {
+                  sample.lossBase = base;
+                  lossPending = true;
+                }
               }
             }
           }
@@ -172,6 +175,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         latencyMs,
         decodedFps,
         packetLossPercent,
+        lossPending,
         sample: sample && [sample.bytes, sample.frames, sample.received, sample.lost].some((value) => value !== null) ? sample : null,
         route: path,
       };
@@ -2729,7 +2733,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         receiver.playoutDelayHint = targetMs === null ? null : targetMs / 1000;
     } catch {}
   }
-  function updateVideoJitterBuffer(latencyMs, packetLossPercent) {
+  function updateVideoJitterBuffer(latencyMs, packetLossPercent, lossPending = false) {
     if (!videoReceiver) return;
     const highRtt = typeof latencyMs === "number" && latencyMs >= 60;
     const hasLoss = typeof packetLossPercent === "number" && packetLossPercent > 0;
@@ -2745,6 +2749,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (
       videoJitterRelaxed &&
       lowRtt &&
+      !lossPending &&
       (typeof packetLossPercent !== "number" || packetLossPercent === 0)
     ) {
       videoJitterCleanStreak++;
@@ -3218,7 +3223,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           if (!canSample() || statsRevision !== revision) return;
           const result = networkStats(stats, statsSample);
           statsSample = result.sample;
-          updateVideoJitterBuffer(result.latencyMs, result.packetLossPercent);
+          updateVideoJitterBuffer(
+            result.latencyMs,
+            result.packetLossPercent,
+            result.lossPending === true,
+          );
           post({
             type: "network",
             attemptId,

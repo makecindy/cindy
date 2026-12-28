@@ -107,14 +107,14 @@ describe("remote desktop receive statistics", () => {
     };
     const base = measure(video(1000, 3000, 0)).sample;
     const reordered = measure(video(2000, 3009, 1), base);
-    expect(reordered.packetLossPercent).toBeNull();
+    expect(reordered).toMatchObject({ packetLossPercent: null, lossPending: true });
     const resolved = measure(video(3000, 3020, 0), reordered.sample);
-    expect(resolved.packetLossPercent).toBe(0);
+    expect(resolved).toMatchObject({ packetLossPercent: 0, lossPending: false });
 
     const firstLoss = measure(video(4000, 3028, 2), resolved.sample);
-    expect(firstLoss.packetLossPercent).toBeNull();
+    expect(firstLoss).toMatchObject({ packetLossPercent: null, lossPending: true });
     const sustained = measure(video(5000, 3036, 4), firstLoss.sample);
-    expect(sustained.packetLossPercent).toBe(20);
+    expect(sustained).toMatchObject({ packetLossPercent: 20, lossPending: false });
   });
   it("falls back to the latest interval when a carried loss baseline expires", () => {
     const video = (time: number, packetsReceived: number, packetsLost: number) => {
