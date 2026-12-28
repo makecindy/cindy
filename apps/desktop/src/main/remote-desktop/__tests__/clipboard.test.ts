@@ -185,9 +185,10 @@ it('also bounds image encoding during post-write synchronization verification', 
   expect(encode).not.toHaveBeenCalled();
 });
 
+const platform = process.platform;
+const on = (value: NodeJS.Platform) => Object.defineProperty(process, 'platform', { value });
+
 describe('content the source app asked not to record', () => {
-  const platform = process.platform;
-  const on = (value: NodeJS.Platform) => Object.defineProperty(process, 'platform', { value });
   afterEach(() => on(platform));
   const mark = (formats: Record<string, Buffer>) => {
     mocks.clipboard.has.mockImplementation((format: string) => format in formats);
@@ -240,6 +241,8 @@ describe('content the source app asked not to record', () => {
 });
 
 describe('clearing', () => {
+  beforeEach(() => on('darwin'));
+  afterEach(() => on(platform));
   const clear = (version: string, current = () => true) =>
     transferDesktopClipboardContent('clear', undefined, current, vi.fn(), { sync: true, version });
 

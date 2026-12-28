@@ -87,7 +87,8 @@ if ($data.paths) {
 }
 @{version=$seq;paths=$paths;formats=[Sequence]::CountClipboardFormats()} | ConvertTo-Json -Compress`;
 
-export const fileClipboardSupported = process.platform === 'darwin' || process.platform === 'win32';
+const supportsFileClipboard = () => process.platform === 'darwin' || process.platform === 'win32';
+export const fileClipboardSupported = supportsFileClipboard();
 
 export interface FileClipboardSnapshot {
   version: string;
@@ -139,7 +140,7 @@ async function runClipboardScript(
   options: Parameters<FileClipboardPort>[0] & { clear?: true },
   check: CheckTransfer,
 ): Promise<FileClipboardSnapshot & { formats?: unknown; cleared?: unknown }> {
-  if (!fileClipboardSupported) throw new Error('CLIPBOARD_UNSUPPORTED');
+  if (!supportsFileClipboard()) throw new Error('CLIPBOARD_UNSUPPORTED');
   const darwin = process.platform === 'darwin';
   const binary = darwin ? '/usr/bin/osascript' :
     path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
