@@ -4527,6 +4527,26 @@ export class AgentInputCoordinator {
 
     const persisted = await this.persistAcceptedUserMessage(sessionId, accepted.activeTurn);
     const settled = this.getState(sessionId);
+    let peerIsolationMutated = false;
+    if (
+      isOrcaPeerDeliveryItem(item)
+      && settled.generation === steerGeneration
+      && settled.clearBoundaryMs === steerClearBoundaryMs
+    ) {
+      if (persisted === 'failed') {
+        this.isolateUncertainPeerSteer(settled, item, peerSteerCorrelation ?? undefined);
+        peerIsolationMutated = true;
+      } else if (persisted === 'persisted') {
+        peerIsolationMutated = this.removeMaterializedPeerSteer(sessionId, settled, item, messageUuid, {
+          restoreQueuedIfPreserved: false,
+          markSettled: true,
+        });
+      } else if (settled.retractedSteerUuids.has(messageUuid)) {
+        peerIsolationMutated = this.removeMaterializedPeerSteer(sessionId, settled, item, messageUuid, {
+          restoreQueuedIfPreserved: false,
+        });
+      }
+    }
     let releasedSteerMarker = false;
     if (this.isCurrentSteerRequest(settled, item.clientId, steerGeneration, steerRequestToken)) {
       releasedSteerMarker = this.clearSteeringMarker(settled, item.clientId, {
@@ -4536,6 +4556,8 @@ export class AgentInputCoordinator {
       if (releasedSteerMarker) {
         this.emit(sessionId);
       }
+    } else if (peerIsolationMutated) {
+      this.emit(sessionId);
     }
     if (persisted !== 'persisted') {
       if (releasedSteerMarker) this.scheduleDrain(sessionId, 'steer-persistence-settled');
@@ -6204,6 +6226,13 @@ export class AgentInputCoordinator {
       return { applied: false, reason: 'already-settled' };
     }
     latest.pendingQueue = latest.pendingQueue.filter((queued) => queued.clientId !== receipt.clientId);
+    if (
+      latest.activeTurn?.item?.clientId === receipt.clientId
+      && latest.activeTurn.delivery === 'steer'
+      && (!peer.steerMessageUuid || latest.activeTurn.messageUuid === peer.steerMessageUuid)
+    ) {
+      latest.activeTurn.persisted = true;
+    }
     latest.queueEditLocks.delete(receipt.clientId);
     this.removePendingCompactWaitClientId(latest, receipt.clientId);
     latest.settledUncertainPeerClientIds.add(receipt.clientId);
@@ -10345,7 +10374,8 @@ export class AgentInputCoordinator {
     for (const clientId of state.steeringQueueClientIds) {
       const item =
         state.pendingQueue.find((queued) => queued.clientId === clientId) ??
-        state.directSteeringItems.find((entry) => entry.clientId === clientId);
+        state.directSteeringItems.find((entry) => entry.clientId === clientId) ??
+        (state.activeTurn?.item?.clientId === clientId ? state.activeTurn.item : undefined);
       if (!item || !isOrcaPeerDeliveryItem(item)) continue;
       this.isolateUncertainPeerSteer(state, item, state.inFlightPeerSteerCorrelations.get(clientId));
       this.materializedPeerSteerIntents.set(item, intent);

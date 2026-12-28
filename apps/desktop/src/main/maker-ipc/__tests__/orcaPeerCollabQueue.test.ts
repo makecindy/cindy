@@ -3015,4 +3015,203 @@ describe('PR1 Desktop queue & steer isolation (1.05-C to 1.10-C)', () => {
       await dbLegacyStop.close();
     }
   });
+
+  it('isolates receipt-write failures and mid-persist stops on the normal peer steer path', async () => {
+    const sid = 'worker-a';
+    for (const mode of ['direct', 'queued'] as const) {
+      const db = createSnapshotDb();
+      db.insertSession(sid);
+      try {
+        let capturedUuid: string | undefined;
+        const h = createDesktopHarness({
+          peerCollabEnabled: true,
+          sqliteDb: db,
+          onEngineSteer: async (_payload, sendOpts) => {
+            capturedUuid = typeof sendOpts?.messageUuid === 'string' ? sendOpts.messageUuid : undefined;
+          },
+        });
+        h.setTurnGeneration(6);
+        await h.coordinator.ensureQueueRestored(sid);
+
+        const deps = (h.coordinator as unknown as {
+          deps: { createUserMessage: (...args: unknown[]) => Promise<unknown> };
+        }).deps;
+        const origCreateUserMessage = deps.createUserMessage;
+        let failOnce = true;
+        deps.createUserMessage = async (...args: unknown[]) => {
+          if (failOnce) {
+            failOnce = false;
+            throw new Error('SQLITE_BUSY: receipt write failed');
+          }
+          return origCreateUserMessage(...args);
+        };
+
+        const cid = `peer-normal-persist-fail-${mode}`;
+        if (mode === 'queued') {
+          h.coordinator.enqueue(sid, makePeerItem(cid, `queued peer receipt fail ${mode}`));
+          await awaitAgentInputQueueSnapshotPersistence(sid);
+        }
+
+        const outcome = await h.coordinator.steerControlInputWithOutcome(
+          sid,
+          mode === 'queued'
+            ? { queuedClientId: cid }
+            : { item: makePeerItem(cid, `direct peer receipt fail ${mode}`) },
+          { session: h.liveSession, turnGeneration: 6 },
+        );
+        expect(outcome, mode).toEqual({ kind: 'steered' });
+        await awaitAgentInputQueueSnapshotPersistence(sid);
+
+        expect(typeof capturedUuid, mode).toBe('string');
+        expect(h.coordinator.hasUncertainPeerSteerItem(sid, cid), mode).toBe(true);
+        expect(h.coordinator.hasPendingQueuedWork(sid), mode).toBe(false);
+        const snap = await loadAgentInputQueueSnapshotState(sid);
+        expect(snap.items, mode).toHaveLength(1);
+        expect(snap.items[0]?.clientId, mode).toBe(cid);
+        expect(snap.items[0]?.orcaPeerDelivery, mode).toEqual({
+          peerRole: 'peer',
+          steerState: 'uncertain',
+          steerMessageUuid: capturedUuid,
+          steerSessionInstanceId: 'desktop-inst-1',
+          steerTurnGeneration: 6,
+        });
+
+        const restarted = h.makeCoordinator(() => true);
+        h.setRunning(false);
+        await restarted.ensureQueueRestored(sid);
+        expect(restarted.hasUncertainPeerSteerItem(sid, cid), mode).toBe(true);
+        restarted.enqueue(sid, makeQueuedItem(`after-fail-${mode}`, `follow-up user ${mode}`));
+        restarted.resume(sid);
+        await flushAsync(40);
+        await awaitAgentInputQueueSnapshotPersistence(sid);
+
+        expect(h.sentTurns.map((t) => t.clientId), mode).toEqual([`after-fail-${mode}`]);
+        await expect(
+          restarted.enqueueDurably(sid, makePeerItem(cid, `duplicate resend ${mode}`), () => true),
+        ).rejects.toThrow(/unknown|reconciliation/i);
+
+        const reconciled = await restarted.reconcileUncertainPeerSteer(sid, {
+          clientId: cid,
+          messageUuid: capturedUuid,
+          sessionInstanceId: 'desktop-inst-1',
+          turnGeneration: 6,
+          outcome: 'confirmed',
+        });
+        expect(reconciled, mode).toEqual({ applied: true, clientId: cid, status: 'confirmed' });
+        expect(restarted.hasUncertainPeerSteerItem(sid, cid), mode).toBe(false);
+        expect((await loadAgentInputQueueSnapshotState(sid)).items, mode).toEqual([]);
+      } finally {
+        await flushAsync();
+        await db.close();
+      }
+    }
+
+    const dbLive = createSnapshotDb();
+    dbLive.insertSession(sid);
+    try {
+      let liveUuid: string | undefined;
+      const hLive = createDesktopHarness({
+        peerCollabEnabled: true,
+        sqliteDb: dbLive,
+        onEngineSteer: async (_payload, sendOpts) => {
+          liveUuid = typeof sendOpts?.messageUuid === 'string' ? sendOpts.messageUuid : undefined;
+        },
+      });
+      hLive.setTurnGeneration(8);
+      await hLive.coordinator.ensureQueueRestored(sid);
+      const liveDeps = (hLive.coordinator as unknown as {
+        deps: { createUserMessage: (...args: unknown[]) => Promise<unknown> };
+      }).deps;
+      const origLiveCreate = liveDeps.createUserMessage;
+      let failLiveOnce = true;
+      liveDeps.createUserMessage = async (...args: unknown[]) => {
+        if (failLiveOnce) {
+          failLiveOnce = false;
+          throw new Error('SQLITE_BUSY: live persist fail');
+        }
+        return origLiveCreate(...args);
+      };
+
+      const cidLive = 'peer-live-reconcile';
+      const resLive = await hLive.coordinator.steerControlInputWithOutcome(
+        sid,
+        { item: makePeerItem(cidLive, 'peer live reconcile') },
+        { session: hLive.liveSession, turnGeneration: 8 },
+      );
+      expect(resLive).toEqual({ kind: 'steered' });
+      await awaitAgentInputQueueSnapshotPersistence(sid);
+      expect(hLive.coordinator.hasUncertainPeerSteerItem(sid, cidLive)).toBe(true);
+
+      const reconciledLive = await hLive.coordinator.reconcileUncertainPeerSteer(sid, {
+        clientId: cidLive,
+        messageUuid: liveUuid,
+        sessionInstanceId: 'desktop-inst-1',
+        turnGeneration: 8,
+        outcome: 'confirmed',
+      });
+      expect(reconciledLive).toEqual({ applied: true, clientId: cidLive, status: 'confirmed' });
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([]);
+    } finally {
+      await flushAsync();
+      await dbLive.close();
+    }
+
+    const dbStop = createSnapshotDb();
+    dbStop.insertSession(sid);
+    try {
+      let stopUuid: string | undefined;
+      let enteredPersist!: () => void;
+      const enteredPersistPromise = new Promise<void>((resolve) => { enteredPersist = resolve; });
+      let releasePersist!: () => void;
+      const persistGate = new Promise<void>((resolve) => { releasePersist = resolve; });
+      const hStop = createDesktopHarness({
+        peerCollabEnabled: true,
+        sqliteDb: dbStop,
+        onEngineSteer: async (_payload, sendOpts) => {
+          stopUuid = typeof sendOpts?.messageUuid === 'string' ? sendOpts.messageUuid : undefined;
+        },
+      });
+      hStop.setTurnGeneration(9);
+      await hStop.coordinator.ensureQueueRestored(sid);
+      const stopDeps = (hStop.coordinator as unknown as {
+        deps: { createUserMessage: (...args: unknown[]) => Promise<unknown> };
+      }).deps;
+      const origStopCreate = stopDeps.createUserMessage;
+      stopDeps.createUserMessage = async (...args: unknown[]) => {
+        enteredPersist();
+        await persistGate;
+        return origStopCreate(...args);
+      };
+
+      const cidStop = 'peer-mid-persist-stop';
+      const steerPromise = hStop.coordinator.steerControlInputWithOutcome(
+        sid,
+        { item: makePeerItem(cidStop, 'peer mid-persist stop') },
+        { session: hStop.liveSession, turnGeneration: 9 },
+      );
+      await enteredPersistPromise;
+      hStop.coordinator.stop(sid, { keepQueue: false });
+      await awaitAgentInputQueueSnapshotPersistence(sid);
+
+      const snapMidStop = await loadAgentInputQueueSnapshotState(sid);
+      expect(snapMidStop.items).toHaveLength(1);
+      expect(snapMidStop.items[0]?.clientId).toBe(cidStop);
+      expect(snapMidStop.items[0]?.orcaPeerDelivery).toEqual({
+        peerRole: 'peer',
+        steerState: 'uncertain',
+        steerMessageUuid: stopUuid,
+        steerSessionInstanceId: 'desktop-inst-1',
+        steerTurnGeneration: 9,
+      });
+
+      releasePersist();
+      await steerPromise;
+      await awaitAgentInputQueueSnapshotPersistence(sid);
+      expect(hStop.coordinator.hasUncertainPeerSteerItem(sid, cidStop)).toBe(false);
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([]);
+    } finally {
+      await flushAsync();
+      await dbStop.close();
+    }
+  });
 });

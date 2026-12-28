@@ -2546,3 +2546,142 @@ test('1.08-N-stop-crash: Host preserves in-flight direct and queued peer steers 
     await userSteerPromise;
   });
 });
+
+test('1.08-N: Host isolates normal marker-owned peer steer receipt-write failures and mid-persist stops across restart', async () => {
+  for (const mode of ['direct', 'queued']) {
+    await withPeerCollabFlag(true, async () => {
+      const sid = `host-pr1-108-normal-persist-fail-${mode}`;
+      const h1 = await createHostHarness(sid);
+      const live1 = await startActiveTurn(h1, sid);
+      const coord1 = h1.coordinator();
+      await coord1.ensureQueueRestored(sid);
+
+      let capturedUuid;
+      live1.steer = async (_msg, opts) => {
+        capturedUuid = opts?.messageUuid;
+      };
+      const origCreate = coord1.deps.createUserMessage;
+      let failOnce = true;
+      coord1.deps.createUserMessage = async (...args) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('SQLITE_BUSY: host receipt write failed');
+        }
+        return origCreate(...args);
+      };
+
+      const cid = `h-normal-persist-fail-${mode}`;
+      const expectedGen = live1.getTurnGeneration();
+      if (mode === 'queued') {
+        coord1.enqueue(sid, makePeerItem(cid, `host queued persist fail ${mode}`));
+        await awaitAgentInputQueueSnapshotPersistence(sid);
+      }
+
+      const outcome = await coord1.steerControlInputWithOutcome(
+        sid,
+        mode === 'queued'
+          ? { queuedClientId: cid }
+          : { item: makePeerItem(cid, `host direct persist fail ${mode}`) },
+        { session: live1, turnGeneration: expectedGen },
+      );
+      assert.deepEqual(outcome, { kind: 'steered' }, mode);
+      await awaitAgentInputQueueSnapshotPersistence(sid);
+
+      assert.equal(typeof capturedUuid, 'string', mode);
+      assert.equal(coord1.hasUncertainPeerSteerItem(sid, cid), true, mode);
+      assert.equal(coord1.hasPendingQueuedWork(sid), false, mode);
+      const snap = await loadAgentInputQueueSnapshotState(sid);
+      assert.equal(snap.items.length, 1, mode);
+      assert.equal(snap.items[0]?.clientId, cid, mode);
+      assert.deepEqual(snap.items[0]?.orcaPeerDelivery, {
+        peerRole: 'peer',
+        steerState: 'uncertain',
+        steerMessageUuid: capturedUuid,
+        steerSessionInstanceId: live1.instanceId,
+        steerTurnGeneration: expectedGen,
+      }, mode);
+
+      const h2 = await createHostHarness(sid);
+      const coord2 = h2.coordinator();
+      await coord2.ensureQueueRestored(sid);
+      assert.equal(coord2.hasUncertainPeerSteerItem(sid, cid), true, mode);
+      coord2.enqueue(sid, makeItem(`h-after-fail-${mode}`, `host follow-up ${mode}`));
+      coord2.resume(sid);
+      await flushAsync(40);
+      await awaitAgentInputQueueSnapshotPersistence(sid);
+
+      const live2 = h2.maker.getSession(sid);
+      assert.ok(live2, mode);
+      assert.equal(live2.sent.some((text) => String(text).includes(`host follow-up ${mode}`)), true, mode);
+      assert.equal(live2.sent.some((text) => String(text).includes(`persist fail ${mode}`)), false, mode);
+
+      await assert.rejects(
+        () => coord2.enqueueDurably(sid, makePeerItem(cid, `host duplicate resend ${mode}`), () => true),
+        /unknown|reconciliation/i,
+        mode,
+      );
+
+      const reconciled = await coord2.reconcileUncertainPeerSteer(sid, {
+        clientId: cid,
+        messageUuid: capturedUuid,
+        sessionInstanceId: live1.instanceId,
+        turnGeneration: expectedGen,
+        outcome: 'confirmed',
+      });
+      assert.deepEqual(reconciled, { applied: true, clientId: cid, status: 'confirmed' }, mode);
+      assert.equal(coord2.hasUncertainPeerSteerItem(sid, cid), false, mode);
+      assert.deepEqual((await loadAgentInputQueueSnapshotState(sid)).items, [], mode);
+    });
+  }
+
+  await withPeerCollabFlag(true, async () => {
+    const sid = 'host-pr1-108-mid-persist-stop';
+    const h = await createHostHarness(sid);
+    const live = await startActiveTurn(h, sid);
+    const coord = h.coordinator();
+    await coord.ensureQueueRestored(sid);
+
+    let capturedUuid;
+    live.steer = async (_msg, opts) => {
+      capturedUuid = opts?.messageUuid;
+    };
+    let enteredPersist;
+    const enteredPersistPromise = new Promise((resolve) => { enteredPersist = resolve; });
+    let releasePersist;
+    const persistGate = new Promise((resolve) => { releasePersist = resolve; });
+    const origCreate = coord.deps.createUserMessage;
+    coord.deps.createUserMessage = async (...args) => {
+      enteredPersist();
+      await persistGate;
+      return origCreate(...args);
+    };
+
+    const cid = 'h-mid-persist-stop';
+    const expectedGen = live.getTurnGeneration();
+    const steerPromise = coord.steerControlInputWithOutcome(
+      sid,
+      { item: makePeerItem(cid, 'host mid persist stop') },
+      { session: live, turnGeneration: expectedGen },
+    );
+    await enteredPersistPromise;
+    coord.stop(sid, { keepQueue: false });
+    await awaitAgentInputQueueSnapshotPersistence(sid);
+
+    const snap = await loadAgentInputQueueSnapshotState(sid);
+    assert.equal(snap.items.length, 1);
+    assert.equal(snap.items[0]?.clientId, cid);
+    assert.deepEqual(snap.items[0]?.orcaPeerDelivery, {
+      peerRole: 'peer',
+      steerState: 'uncertain',
+      steerMessageUuid: capturedUuid,
+      steerSessionInstanceId: live.instanceId,
+      steerTurnGeneration: expectedGen,
+    });
+
+    releasePersist();
+    await steerPromise;
+    await awaitAgentInputQueueSnapshotPersistence(sid);
+    assert.equal(coord.hasUncertainPeerSteerItem(sid, cid), false);
+    assert.deepEqual((await loadAgentInputQueueSnapshotState(sid)).items, []);
+  });
+});
