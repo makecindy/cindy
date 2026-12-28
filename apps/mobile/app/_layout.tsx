@@ -17,6 +17,7 @@ import { AndroidUpdateSheet } from '@/update/AndroidUpdateSheet';
 import { MobileUpdateNoticeSheet } from '@/update/MobileUpdateNoticeSheet';
 import { useMobileReleaseNotice } from '@/update/useMobileReleaseNotice';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
+import { FileDownloadBridge } from '@/session/FileDownloadBridge';
 import { CloudComputerEntryPrefetchBridge } from '@/device-link/CloudComputerEntryPrefetchBridge';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
@@ -528,6 +529,7 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
         <NotificationActionBridge />
         <TaskBadgeBridge />
         <PeerFileTransport />
+        <FileDownloadBridge />
         <PrecreatedWorktreeRecoveryBridge />
         <MobileOutboxBridge />
         <StructuredDiagnosticsBridge />
