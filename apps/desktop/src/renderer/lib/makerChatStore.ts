@@ -3018,6 +3018,57 @@ function resolveMessageRetryPlanMode(
   return undefined;
 }
 
+function resolveActiveTurnPlanMode(
+  sessionId: string,
+  excludeClientId?: string,
+): boolean | undefined {
+  const state = getOrCreateState(sessionId);
+  if (
+    state.inputRecovery?.kind === 'active-turn' &&
+    state.inputRecovery.item.clientId !== excludeClientId &&
+    typeof state.inputRecovery.item.createOpts?.planMode === 'boolean'
+  ) {
+    return state.inputRecovery.item.createOpts.planMode;
+  }
+  for (let i = state.messages.length - 1; i >= 0; i -= 1) {
+    const candidate = state.messages[i];
+    if (candidate.role !== 'user' || candidate.clientId === excludeClientId) continue;
+    const mode = resolveMessageRetryPlanMode(sessionId, candidate, state.inputRecovery);
+    if (typeof mode === 'boolean') return mode;
+    break;
+  }
+  return undefined;
+}
+
+function syncSteeredMessagePlanMode(
+  sessionId: string,
+  clientId: string,
+  planMode: boolean | undefined,
+): void {
+  if (typeof planMode === 'boolean') {
+    rememberSentMessagePlanMode(sessionId, clientId, planMode);
+  } else {
+    sentMessagePlanModeBySession.get(sessionId)?.delete(clientId);
+  }
+  setState(sessionId, (s) => {
+    let changed = false;
+    const messages = s.messages.map((message) => {
+      if (message.clientId !== clientId) return message;
+      if (typeof planMode === 'boolean') {
+        if (message.retryPlanMode === planMode) return message;
+        changed = true;
+        return { ...message, retryPlanMode: planMode };
+      }
+      if (!('retryPlanMode' in message)) return message;
+      changed = true;
+      const next = { ...message };
+      delete next.retryPlanMode;
+      return next;
+    });
+    return changed ? { ...s, messages } : s;
+  });
+}
+
 const pendingLocalRetryIntents = new Map<string, { queueIds: Set<string> }>();
 
 function claimLocalRetryProductFromProjection(projection: AgentInputProjection): void {
@@ -17279,9 +17330,7 @@ async function steerMessageCore(
   );
   opts?.onInputCreated?.(queued.clientId);
   markLocalSentUserMessage(sessionId, queued.clientId);
-  if (typeof queued.createOpts.planMode === 'boolean') {
-    rememberSentMessagePlanMode(sessionId, queued.clientId, queued.createOpts.planMode);
-  }
+  const owningTurnPlanMode = resolveActiveTurnPlanMode(sessionId, queued.clientId);
   const deviceLinkRemote = remoteScopeAtStart !== null;
   const remoteDeviceId = remoteScopeAtStart?.deviceId;
   const remoteRecord = remoteScopeAtStart
@@ -17313,11 +17362,18 @@ async function steerMessageCore(
     remoteRecord.outboxPersistence = undefined;
   }
   if (deviceLinkRemote) {
+    const optimisticSteerMessage = { ...queued.chatMessage, isPendingPersist: true };
+    if (typeof owningTurnPlanMode === 'boolean') {
+      optimisticSteerMessage.retryPlanMode = owningTurnPlanMode;
+    } else {
+      delete optimisticSteerMessage.retryPlanMode;
+    }
     setState(sessionId, (s) =>
       s.messages.some((message) => message.clientId === queued.clientId)
         ? s
-        : { ...s, messages: [...s.messages, reserveRemoteUser({ ...queued.chatMessage, isPendingPersist: true }, s.messages)] },
+        : { ...s, messages: [...s.messages, reserveRemoteUser(optimisticSteerMessage, s.messages)] },
     );
+    syncSteeredMessagePlanMode(sessionId, queued.clientId, owningTurnPlanMode);
   }
   const rollbackOptimisticSteer = () => {
     if (!deviceLinkRemote) return;
@@ -17366,6 +17422,7 @@ async function steerMessageCore(
     steerApi.input.steer(sessionId, queued, { touchUserSend: true }))
     .then(async (ok) => {
       if (ok) {
+        syncSteeredMessagePlanMode(sessionId, queued.clientId, owningTurnPlanMode);
         _disposedLiveErrorIntents.delete(sessionId);
         commitAutoTitle();
         requestInputProjection(sessionId);
@@ -17381,6 +17438,9 @@ async function steerMessageCore(
           return false;
         }
         if (latestHasQueuedItem) {
+          if (typeof queued.createOpts.planMode === 'boolean') {
+            rememberSentMessagePlanMode(sessionId, queued.clientId, queued.createOpts.planMode);
+          }
           _disposedLiveErrorIntents.delete(sessionId);
           commitAutoTitle();
           recordGithubStarPromptSend(sessionId, queued.clientId, starPromptOwner);
@@ -17514,6 +17574,7 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
     sessionId,
     () => Promise.resolve(false),
     () => {
+      const owningTurnPlanMode = resolveActiveTurnPlanMode(sessionId, clientId);
       markLocalSentUserMessage(sessionId, clientId);
       return withSteerImageNames(sessionId, queued.chatMessage, () =>
         steerApi.input.steer(sessionId, queued, {
@@ -17521,7 +17582,9 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
           ...getRemoteInputClearBoundaryOpts(sessionId),
         }))
         .then((ok) => {
-          if (!ok) {
+          if (ok) {
+            syncSteeredMessagePlanMode(sessionId, clientId, owningTurnPlanMode);
+          } else {
             unmarkLocalSentUserMessage(sessionId, clientId);
           }
           requestInputProjection(sessionId);

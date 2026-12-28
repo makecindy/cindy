@@ -8831,3 +8831,73 @@ it.each([false, true])('rechecks reporting capability when local policy becomes 
     installExecutionReporting(undefined);
   }
 });
+
+it('drives remote ExecutorGate from executionPlanMode so Full Access writes succeed while armed planMode stays preserved', async () => {
+  let armedPlanMode = true;
+  let execPlanMode = true;
+  let remoteEvents: ReturnType<typeof queue> | null = null;
+  const host = createHost(undefined, undefined, (input) => {
+    const events = queue();
+    remoteEvents = events;
+    return {
+      ...fakeHostedAgent(input),
+      getPlanMode: () => armedPlanMode,
+      getExecutionPlanMode: () => execPlanMode,
+      async setPlanMode(enabled: boolean) {
+        armedPlanMode = enabled;
+      },
+      async send(_msg, opts) {
+        execPlanMode = opts?.planMode ?? armedPlanMode;
+        if (execPlanMode && !opts?.preservePlanMode) armedPlanMode = false;
+        events.push({ type: 'status', source: input.kind, data: { status: 'Working', isRunning: true } });
+      },
+      events: () => events,
+      async close() { events.end(); },
+    };
+  });
+  let handle: AgentSessionHandle | undefined;
+  const confirmations: InteractionRequest[] = [];
+  try {
+    handle = await startRemoteAgentSession('codex', {
+      sessionId: 'remote-exec-gate-plan-mode',
+      workingDir: project,
+      model: 'gpt-5',
+      permissionMode: 'bypassPermissions',
+      planMode: true,
+    }, makeDeps(host));
+    handle.setInteractionResolver(async (req) => {
+      confirmations.push(req);
+      return { kind: 'permission', behavior: 'allow' } as InteractionDecision;
+    });
+
+    const input = hostInputs[0];
+    const writeFile = (name: string, content: string) =>
+      fetch(`${input.tunnel.url}/exec/fs.write`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${input.tunnel.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ path: name, data: Buffer.from(content).toString('base64') }),
+      });
+
+    await handle.send({ type: 'user', content: 'protected plan retry' }, { planMode: true, preservePlanMode: true });
+    await vi.waitFor(() => expect(handle!.getExecutionPlanMode?.()).toBe(true));
+    expect(handle.getPlanMode?.()).toBe(true);
+
+    const duringPlan = await writeFile('during-plan.txt', 'blocked by plan gate');
+    expect(duringPlan.status).toBe(200);
+    expect(confirmations).toHaveLength(1);
+
+    execPlanMode = false;
+    remoteEvents?.push({ type: 'text', source: 'codex', data: { text: 'implementing approved plan' } });
+    await vi.waitFor(() => expect(handle!.getExecutionPlanMode?.()).toBe(false));
+    expect(handle.getPlanMode?.()).toBe(true);
+
+    const duringImpl = await writeFile('during-impl.txt', 'allowed in full access');
+    expect(duringImpl.status).toBe(200);
+    expect(confirmations).toHaveLength(1);
+    expect(fs.readFileSync(path.join(project, 'during-impl.txt'), 'utf8')).toBe('allowed in full access');
+    expect(handle.getPlanMode?.()).toBe(true);
+  } finally {
+    await handle?.close();
+    host.dispose();
+  }
+});

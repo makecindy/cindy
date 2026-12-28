@@ -126,6 +126,8 @@ let onInputProjection: ((data: unknown) => void) | undefined;
 let onDbMessageCreated: ((data: unknown) => void) | undefined;
 let onUserMessageBlocked: ((data: unknown) => void) | undefined;
 let enqueueMock: ReturnType<typeof vi.fn>;
+let steerMock: ReturnType<typeof vi.fn>;
+let getProjectionMock: ReturnType<typeof vi.fn>;
 let updateContentMock: ReturnType<typeof vi.fn>;
 let setPlanModeMock: ReturnType<typeof vi.fn>;
 let closeSessionMock: ReturnType<typeof vi.fn>;
@@ -136,6 +138,8 @@ function installElectronBridge(): void {
   onDbMessageCreated = undefined;
   onUserMessageBlocked = undefined;
   enqueueMock = vi.fn(async (sessionId: string) => emptyProjection(sessionId));
+  steerMock = vi.fn(async () => true);
+  getProjectionMock = vi.fn(async (sessionId: string) => emptyProjection(sessionId));
   updateContentMock = vi.fn(async (sessionId: string) => emptyProjection(sessionId));
   setPlanModeMock = vi.fn(async () => {});
   closeSessionMock = vi.fn(async () => {});
@@ -146,8 +150,9 @@ function installElectronBridge(): void {
       safeStorageRead: vi.fn(async () => 'fake-api-key'),
       maker: {
         input: {
-          getProjection: vi.fn(async (sessionId: string) => emptyProjection(sessionId)),
+          getProjection: getProjectionMock,
           enqueue: enqueueMock,
+          steer: steerMock,
           updateContent: updateContentMock,
           persistTurnErrorDeferred: vi.fn(async () => {}),
         },
@@ -884,5 +889,137 @@ describe('makerChatStore plan mode preservation across failures and resends', ()
     expect(queued.createOpts.planMode).toBe(false);
     expect(queued.createOpts.preservePlanMode).toBe(true);
     expect(queued.chatMessage.retryPlanMode).toBe(false);
+  });
+
+  it('records the active turn plan mode for an accepted same-turn steer and preserves it on SSH Claude 401 auto-retry', async () => {
+    vi.useFakeTimers();
+    mocks.sessionGet.mockResolvedValue({
+      agentKind: 'cc',
+      remoteHostId: 'ssh-host-1',
+      sdkSessionId: null,
+      fastMode: false,
+      planModeEnabled: false,
+      contextTokens: 0,
+      contextWindow: 0,
+      totalCostUsd: 0,
+      workingDir: WD,
+      model: MODEL,
+      effort: EFFORT,
+      permissionMode: PERM,
+    });
+    makerChatStore.setSessionRuntime(SESSION_ID, {
+      agentKind: 'claude-code',
+      remoteHostId: 'ssh-host-1',
+      planModeEnabled: true,
+    });
+
+    await makerChatStore.sendMessage(SESSION_ID, 'initial plan turn', MODEL, EFFORT, PERM, WD);
+    const initialQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    onDbMessageCreated?.({
+      sessionId: SESSION_ID,
+      message: {
+        id: 'db-initial',
+        clientId: initialQueued.clientId,
+        sessionId: SESSION_ID,
+        role: 'user',
+        content: 'initial plan turn',
+        createdAt: initialQueued.chatMessage.createdAt ?? new Date().toISOString(),
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).messages.at(-1)?.retryPlanMode).toBe(true);
+
+    steerMock.mockImplementationOnce(async (_sid: string, steered: QueuedMessage) => {
+      onDbMessageCreated?.({
+        sessionId: SESSION_ID,
+        message: {
+          id: 'db-steer',
+          clientId: steered.clientId,
+          sessionId: SESSION_ID,
+          role: 'user',
+          content: steered.text,
+          createdAt: steered.chatMessage.createdAt ?? new Date().toISOString(),
+        },
+      });
+      return true;
+    });
+
+    const steeredAccepted = await makerChatStore.steerMessage(
+      SESSION_ID,
+      'clarify while planning',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+    );
+    expect(steeredAccepted).toBe(true);
+    expect(makerChatStore.getSnapshot(SESSION_ID).messages.at(-1)?.retryPlanMode).toBe(true);
+
+    await makerChatStore.setPlanMode(SESSION_ID, true);
+    enqueueMock.mockClear();
+
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'error',
+        source: 'claude-code',
+        data: { sdkError: 'authentication_failed', errorStatus: 401, message: '401 expired' },
+      },
+    });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(1500);
+    await flushMicrotasks();
+
+    const retriedQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    expect(retriedQueued.text).toBe('clarify while planning');
+    expect(retriedQueued.createOpts.planMode).toBe(true);
+    expect(retriedQueued.createOpts.preservePlanMode).toBe(true);
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(true);
+  });
+
+  it('keeps the requested composer mode when an unaccepted steer falls back to pendingQueue', async () => {
+    makerChatStore.setSessionRuntime(SESSION_ID, {
+      agentKind: 'claude-code',
+      remoteHostId: 'ssh-host-1',
+      planModeEnabled: true,
+    });
+
+    await makerChatStore.sendMessage(SESSION_ID, 'initial plan turn', MODEL, EFFORT, PERM, WD);
+    const initialQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    onDbMessageCreated?.({
+      sessionId: SESSION_ID,
+      message: {
+        id: 'db-initial-2',
+        clientId: initialQueued.clientId,
+        sessionId: SESSION_ID,
+        role: 'user',
+        content: 'initial plan turn',
+        createdAt: initialQueued.chatMessage.createdAt ?? new Date().toISOString(),
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
+
+    let fallbackItem: QueuedMessage | null = null;
+    steerMock.mockImplementationOnce(async (_sid: string, item: QueuedMessage) => {
+      fallbackItem = item;
+      return false;
+    });
+    getProjectionMock.mockImplementationOnce(async (sid: string) =>
+      emptyProjection(sid, { pendingQueue: fallbackItem ? [fallbackItem] : [] }),
+    );
+
+    const accepted = await makerChatStore.steerMessage(
+      SESSION_ID,
+      'fallback normal message',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+    );
+    expect(accepted).toBe(true);
+    expect(fallbackItem).not.toBeNull();
+    expect(fallbackItem!.createOpts.planMode).toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue[0]?.createOpts.planMode).toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue[0]?.chatMessage.retryPlanMode).toBe(false);
   });
 });

@@ -561,14 +561,15 @@ async function prepareAndStartRemoteAgentSession(
   const applyDirs = () => workspace.setExtraDirs([...new Set([...extraDirs, ...writableDirs])]);
   let permissionMode = opts.permissionMode;
   let planMode = opts.planMode === true;
+  let executionPlanMode = planMode;
   const readOnlyQuery = opts.readOnlyTools === true && !!opts.imProjectQuery
     && !opts.imProjectQuery.snapshot && !pluginEngine;
   const credentialConsent = deps.credentialConsent;
-  const gate = new ExecutorGate(workspace, readOnlyQuery ? 'readonly' : executorGateModeFor(permissionMode, planMode), Date.now, {
+  const gate = new ExecutorGate(workspace, readOnlyQuery ? 'readonly' : executorGateModeFor(permissionMode, executionPlanMode), Date.now, {
     confirmCredentials: credentialConsent ? () => credentialConsent.skip?.() !== true : false,
   });
   const grant = credentialConsent?.grant;
-  const grantPermission = () => credentialGrantPermission(permissionMode, planMode);
+  const grantPermission = () => credentialGrantPermission(permissionMode, executionPlanMode);
   if (grant?.restore(grantPermission())) gate.restoreCredentialsForSession();
   let controller: RemoteAgentHandleController | null = null;
   let providerId = opts.providerId;
@@ -1861,12 +1862,16 @@ async function prepareAndStartRemoteAgentSession(
         onPermissionMode: (mode) => {
           if (permissionMode === mode) return;
           permissionMode = mode as typeof permissionMode;
-          executor.setGateMode(executorGateModeFor(permissionMode, planMode));
+          if (!readOnlyQuery) executor.setGateMode(executorGateModeFor(permissionMode, executionPlanMode));
         },
         onPlanMode: (enabled) => {
-          if (planMode === enabled) return;
           planMode = enabled;
-          executor.setGateMode(executorGateModeFor(permissionMode, planMode));
+        },
+        onExecutionPlanMode: (enabled) => {
+          const next = enabled !== false;
+          if (executionPlanMode === next) return;
+          executionPlanMode = next;
+          if (!readOnlyQuery) executor.setGateMode(executorGateModeFor(permissionMode, executionPlanMode));
         },
         onExtraDirs: (dirs, root) => {
           extraDirs = [...new Set(dirs)];

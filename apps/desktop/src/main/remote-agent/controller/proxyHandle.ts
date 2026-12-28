@@ -277,6 +277,7 @@ export interface RemoteHandleDeps {
   newId(): string;
   onPermissionMode?: (mode: string) => void;
   onPlanMode?: (enabled: boolean) => void;
+  onExecutionPlanMode?: (enabled: boolean | null) => void;
   onExtraDirs?: (dirs: string[], libraryRoot?: string | null) => void;
   onWritableDirs?: (dirs: string[]) => void;
   onVendorOptions?: (patch: Record<string, unknown>) => void;
@@ -372,6 +373,22 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   const queue = new EventQueue();
   const projection = new RemoteEventProjection(deps.workspace);
   let state: Record<string, unknown> = { ...started.state };
+  const hasPlanModeState = (): boolean => 'executionPlanMode' in state || 'planMode' in state;
+  const readExecutionPlanMode = (): boolean | null => {
+    if ('executionPlanMode' in state) {
+      return typeof state.executionPlanMode === 'boolean' ? state.executionPlanMode : null;
+    }
+    return typeof state.planMode === 'boolean' ? state.planMode : null;
+  };
+  let lastNotifiedExecutionPlanMode: boolean | null | undefined = undefined;
+  const notifyExecutionPlanMode = (): void => {
+    if (!hasPlanModeState()) return;
+    const current = readExecutionPlanMode();
+    if (current === lastNotifiedExecutionPlanMode) return;
+    lastNotifiedExecutionPlanMode = current;
+    deps.onExecutionPlanMode?.(current);
+  };
+  notifyExecutionPlanMode();
   const eventSource: AgentKind | undefined = started.agentKind === 'acp' ? undefined : started.agentKind;
   let resolver: InteractionResolver | null = null;
   const capabilityListeners = new Set<(capabilities: Capabilities) => void>();
@@ -746,6 +763,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
           planMode: enabled,
           ...('executionPlanMode' in state ? { executionPlanMode: enabled } : {}),
         };
+        notifyExecutionPlanMode();
       }
       deps.onPlanMode?.(enabled);
     },
@@ -939,12 +957,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     isPreparingUserTurn: () => state.preparing === true,
     getCurrentTurnId: () => (typeof state.currentTurnId === 'string' ? state.currentTurnId : null),
     getPlanMode: () => (typeof state.planMode === 'boolean' ? state.planMode : null),
-    getExecutionPlanMode: () => {
-      if ('executionPlanMode' in state) {
-        return typeof state.executionPlanMode === 'boolean' ? state.executionPlanMode : null;
-      }
-      return typeof state.planMode === 'boolean' ? state.planMode : null;
-    },
+    getExecutionPlanMode: readExecutionPlanMode,
     getFastMode: () => state.fastMode === 'ultrafast' ? 'ultrafast' : state.fastMode === true,
     getEffort: () => (typeof state.effort === 'string' ? state.effort as Effort : null),
     listBackgroundTasks: () => {
@@ -1103,6 +1116,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         if (state.turnRunning === true || !isEmptyUsage(state.usage)) carriedUsage = undefined;
         else state = { ...state, usage: carriedUsage };
       }
+      notifyExecutionPlanMode();
       notifyCapabilitiesIfChanged(previousCapabilities, state.negotiatedCapabilities);
     },
     readState: () => state,
@@ -1128,6 +1142,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         carriedUsage = previousUsage;
         state = { ...state, usage: previousUsage };
       }
+      notifyExecutionPlanMode();
       notifyCapabilitiesIfChanged(previousCapabilities, state.negotiatedCapabilities, methodsChanged);
     },
     notifyResumeLost() {
