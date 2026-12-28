@@ -21,11 +21,11 @@ export function registerWorkspaceSymbolTool(registry: LspToolRegistry): void {
       anchorFile: z.string().min(1).describe('A TypeScript file path that anchors the project to query.'),
       query: z.string().optional().describe('Optional symbol search query. Default empty string lists all indexed symbols.'),
     },
-    handler: async ({ anchorFile, query }) => {
+    handler: async ({ anchorFile, query }, signal) => {
       const proc = await registry.deps.pool.getOrSpawn(registry.deps.workdir, LANGUAGE);
       const absPath = resolveFileInWorkdir(registry.deps.workdir, anchorFile);
-      await proc.ensureFileOpen(absPath);
-      const symbols = ((await proc.workspaceSymbol(query ?? '')) ?? []).filter(
+      const uri = await proc.ensureFileOpen(absPath);
+      const symbols = ((await proc.workspaceSymbol(query ?? '', uri, signal)) ?? []).filter(
         (sym) => sym && sym.location && sym.location.uri,
       );
       if (symbols.length === 0) return NO_SYMBOLS;

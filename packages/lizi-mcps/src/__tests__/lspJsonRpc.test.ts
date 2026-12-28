@@ -269,6 +269,33 @@ describe('LSP stdout framing', () => {
     expect(proc.isUsable()).toBe(false);
   });
 
+  it('stays quiet about the late reply to a dropped request and remembers only recent drops', async () => {
+    const { client, send, logger } = connect();
+    const drop = async () => {
+      const controller = new AbortController();
+      const request = client.request('probe', undefined, undefined, controller.signal);
+      controller.abort();
+      await expect(request).rejects.toThrow('dropped');
+    };
+    const reply = (id: number) => send(frame({ id, result: null }));
+    const unknown = (id: number) => ['LSP response for unknown id', { id }];
+
+    await drop();
+    reply(1);
+    expect(logger.warn).not.toHaveBeenCalled();
+    reply(1);
+    reply(500);
+    expect(logger.warn.mock.calls).toEqual([unknown(1), unknown(500)]);
+
+    logger.warn.mockClear();
+    for (let count = 0; count < 101; count += 1) await drop();
+    reply(3);
+    reply(102);
+    expect(logger.warn).not.toHaveBeenCalled();
+    reply(2);
+    expect(logger.warn.mock.calls).toEqual([unknown(2)]);
+  });
+
   it('ignores late stdin errors after close', async () => {
     const { client, stdin, child } = connect();
     await client.close('done');

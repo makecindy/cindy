@@ -21,6 +21,7 @@ interface PendingRequest {
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+const MAX_REMEMBERED_DROPS = 100;
 const STDOUT_END_EXIT_GRACE_MS = 20;
 const DEFAULT_MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 const MAX_HEADER_BYTES = 16 * 1024;
@@ -64,6 +65,7 @@ export class LspJsonRpcClient {
   private partialBody: Buffer | null = null;
   private bodyBytes = 0;
   private readonly pending = new Map<JsonRpcId, PendingRequest>();
+  private readonly dropped = new Set<JsonRpcId>();
   private readonly requestHandlers = new Map<string, JsonRpcRequestHandler>();
   private readonly notificationHandlers = new Map<string, JsonRpcNotificationHandler>();
   private closed = false;
@@ -71,6 +73,7 @@ export class LspJsonRpcClient {
   private stdoutEndTimer: NodeJS.Timeout | null = null;
   private failure: string | null = null;
   private stderrTail = '';
+  private closeHandler: (() => void) | null = null;
 
   constructor(
     private readonly opts: {
@@ -177,7 +180,7 @@ export class LspJsonRpcClient {
       .join('\n');
   }
 
-  request<R = unknown>(method: string, params?: unknown, timeoutMsOverride?: number): Promise<R> {
+  request<R = unknown>(method: string, params?: unknown, timeoutMsOverride?: number, drop?: AbortSignal): Promise<R> {
     if (this.closed) {
       return Promise.reject(new Error(`LSP request ${method} after close`));
     }
@@ -205,6 +208,13 @@ export class LspJsonRpcClient {
         reject,
         timer,
       });
+      drop?.addEventListener('abort', () => {
+        if (!this.pending.delete(id)) return;
+        clearTimeout(timer);
+        this.dropped.add(id);
+        if (this.dropped.size > MAX_REMEMBERED_DROPS) this.dropped.delete(this.dropped.values().next().value!);
+        reject(new Error(`LSP request ${method} dropped`));
+      }, { once: true });
 
       this.child!.stdin.write(payload, (err) => {
         if (!err) return;
@@ -237,9 +247,14 @@ export class LspJsonRpcClient {
     this.notificationHandlers.set(method, handler);
   }
 
+  onClose(handler: () => void): void {
+    this.closeHandler = handler;
+  }
+
   async close(reason = 'LspJsonRpcClient.close()'): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.closeHandler?.();
     this.clearStdoutEndTimer();
     this.partialHeader = null;
     this.partialBody = null;
@@ -395,6 +410,7 @@ export class LspJsonRpcClient {
     const id = msg.id as JsonRpcId;
     const pending = this.pending.get(id);
     if (!pending) {
+      if (this.dropped.delete(id)) return;
       this.opts.logger.warn('LSP response for unknown id', { id });
       return;
     }

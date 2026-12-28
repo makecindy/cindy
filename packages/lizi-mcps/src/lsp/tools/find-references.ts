@@ -24,11 +24,11 @@ export function registerFindReferencesTool(registry: LspToolRegistry): void {
       character: z.number().int().min(1).describe('1-based character offset, as shown in editors.'),
       includeDeclaration: z.boolean().optional().describe('Include the declaration location. Default false.'),
     },
-    handler: async ({ file, line, character, includeDeclaration }) => {
+    handler: async ({ file, line, character, includeDeclaration }, signal) => {
       const proc = await registry.deps.pool.getOrSpawn(registry.deps.workdir, LANGUAGE);
       const absPath = resolveFileInWorkdir(registry.deps.workdir, file);
       const uri = await proc.ensureFileOpen(absPath);
-      const refs = ((await proc.references(uri, toLspPosition(line, character), includeDeclaration ?? false)) ?? []).filter(
+      const refs = ((await proc.references(uri, toLspPosition(line, character), includeDeclaration ?? false, signal)) ?? []).filter(
         (ref) => ref && ref.uri,
       );
       if (refs.length === 0) return NO_REFERENCES;
