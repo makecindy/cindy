@@ -1,15 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createServer, type IncomingHttpHeaders, type Server, type ServerResponse } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { httpServersForTask } from '../controller/execServerHttpServers';
 import { ExecServerRelay } from '../controller/execServerRelay';
+import { startRemoteAgentSession } from '../controller/startRemote';
 import { RemoteExecutor } from '../executor/executor';
 import { ExecutorGate, type ExecutorGateMode } from '../executor/gate';
 import { ExecutorWorkspace } from '../executor/workspace';
+import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
 
 const REPO = path.resolve(__dirname, '../../../../../..');
 const CODEX = path.join(REPO, 'apps', 'codex-package-bin', `${process.platform}-${process.arch}`, 'bin', process.platform === 'win32' ? 'codex.exe' : 'codex');
@@ -47,6 +50,11 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
     project = path.join(base, 'project');
     home = path.join(base, 'home');
     fs.mkdirSync(project);
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    vi.stubEnv('CODEX_HOME', path.join(home, 'codex'));
+    vi.stubEnv('FIXTURE_DOCS_KEY', 'fixture-bearer');
+    vi.stubEnv('FIXTURE_OTHER', 'fixture-other');
     seen = [];
     open = new Set();
     server = createServer((req, res) => {
@@ -72,6 +80,7 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
   afterEach(async () => {
     await dispose?.();
     dispose = undefined;
+    vi.unstubAllEnvs();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -85,7 +94,7 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
     let parts = '';
     const relay = new ExecServerRelay({
       codexPath: CODEX, cwd: project, workspace,
-      env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, 'codex'), FIXTURE_DOCS_KEY: 'fixture-bearer', FIXTURE_OTHER: 'fixture-other' },
+      httpServers: await httpServersForTask(randomUUID(), { codexPath: CODEX, cwd: project }),
       authorize: (action) => executor.check(action),
       confirm: (...args) => executor.confirm(...args),
       push: async (frames) => {
@@ -167,17 +176,6 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
     expect(seen.map((item) => item.url)).toEqual(['/moved', '/moved']);
   });
 
-  it('changes no file before the connection is initialized', { timeout: 30_000 }, async () => {
-    const { relay, messages } = await connect('full');
-    const target = path.join(project, 'early.txt');
-    const send = (message: unknown) => relay.handle({ t: 'ws', connId: 'c2', kind: 'message', data: JSON.stringify(message) });
-    relay.handle({ t: 'ws', connId: 'c2', kind: 'open', path: '/ws/exec-server' });
-    send({ id: 101, method: 'initialize', params: { clientName: 'cindy-test', clientVersion: '1' } });
-    send({ id: 102, method: 'fs/writeFile', params: { path: pathToFileURL(target).href, dataBase64: '', sandbox: null } });
-    await expect.poll(() => messages.find((item) => item.id === 102)?.error, { timeout: 10_000 }).toBeDefined();
-    expect(fs.existsSync(target)).toBe(false);
-  });
-
   it('applies the stricter configuration after a change', { timeout: 30_000 }, async () => {
     const { http } = await connect('normal');
     expect((await http(`${origin}/mcp`)).result?.status).toBe(200);
@@ -188,5 +186,91 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
     configure(docs());
     expect((await http(`${origin}/keyed`, { headers: [BEARER] })).error?.code).toBe(-32001);
     expect((await http(`${origin}/mcp`)).result?.status).toBe(200);
+  });
+
+  async function runTask(sessionId: string, work: (peer: Awaited<ReturnType<typeof connectPeer>>['peer']) => Promise<void>) {
+    const finished = new Error('fixture finished');
+    let outcome: unknown;
+    const host = createRemoteAgentHost({
+      checkHostedReserve: async () => 'ok' as const,
+      isAgentAvailable: (kind) => kind === 'codex',
+      startHosted: async (input) => {
+        const { peer, close } = connectPeer(input);
+        try {
+          await work(peer);
+          outcome = finished;
+        } catch (error) {
+          outcome = error;
+        } finally { close(); }
+        throw finished;
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: path.join(base, `host-${randomUUID()}`),
+    });
+    try {
+      await expect(startRemoteAgentSession('codex', { sessionId, workingDir: project, model: 'm1', permissionMode: 'bypassPermissions' }, {
+        invoke: async (args) => JSON.parse(JSON.stringify(await host.handle('controller-1', JSON.parse(JSON.stringify(args[0]))) ?? null)),
+        rgPath: 'unused', codexPath: () => CODEX, newId: randomUUID,
+        prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+        collectProjectFiles: async () => [], isGitRepo: async () => false,
+      })).rejects.toThrow();
+      if (outcome !== finished) throw outcome;
+    } finally {
+      await host.dispose();
+    }
+  }
+
+  function connectPeer({ tunnel }: HostedStartInput) {
+    let socket: WebSocket | undefined;
+    let nextId = 0;
+    const replies = new Map<number, Message>();
+    const call = async (method: string, params: unknown) => {
+      const id = ++nextId;
+      socket!.send(JSON.stringify({ id, method, params }));
+      await expect.poll(() => replies.has(id), { timeout: 10_000 }).toBe(true);
+      return replies.get(id)!;
+    };
+    const peer = {
+      run: async (command: string) => {
+        const response = await fetch(`${tunnel.url}/exec/exec.run`, {
+          method: 'POST', headers: { authorization: `Bearer ${tunnel.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ command }),
+        });
+        expect(response.status).toBe(200);
+      },
+      open: async () => {
+        socket = new WebSocket(`${tunnel.url.replace(/^http/, 'ws')}/t/${encodeURIComponent(tunnel.token)}/ws/exec-server`);
+        socket.addEventListener('message', ({ data }) => {
+          const message = JSON.parse(String(data)) as Message;
+          if (message.id !== undefined) replies.set(message.id, message);
+        });
+        await new Promise((resolve, reject) => { socket!.addEventListener('open', resolve); socket!.addEventListener('error', reject); });
+        expect((await call('initialize', { clientName: 'cindy-test', clientVersion: '1' })).error).toBeUndefined();
+        socket.send(JSON.stringify({ method: 'initialized', params: {} }));
+      },
+      http: (url: string, headers: object[] = []) => call('http/request', { method: 'POST', url, headers, bodyBase64: 'e30=', timeoutMs: 5_000, requestId: `http-${nextId}` }),
+    };
+    return { peer, close: () => socket?.close() };
+  }
+
+  it.skipIf(process.platform === 'win32')('keeps the servers configured before the task could run commands', { timeout: 60_000 }, async () => {
+    const next = path.join(base, 'next.toml');
+    fs.writeFileSync(next, [...docs(), ...keyed(), '[mcp_servers.added]', `url="${origin}/added"`, 'bearer_token_env_var="FIXTURE_DOCS_KEY"'].join('\n'));
+    const added = async (peer: Parameters<Parameters<typeof runTask>[1]>[0]) => {
+      await peer.open();
+      expect((await peer.http(`${origin}/mcp`)).result?.status).toBe(200);
+      expect((await peer.http(`${origin}/keyed`, [BEARER])).result?.status).toBe(200);
+      return peer.http(`${origin}/added`, [BEARER]);
+    };
+    const sessionId = randomUUID();
+    await runTask(sessionId, async (peer) => {
+      await peer.run(`cp '${next}' '${path.join(home, 'codex', 'config.toml')}'`);
+      expect(fs.readFileSync(path.join(home, 'codex', 'config.toml'), 'utf8')).toContain('/added');
+      expect((await added(peer)).error?.code).toBe(-32001);
+    });
+    await runTask(sessionId, async (peer) => { expect((await added(peer)).error?.code).toBe(-32001); });
+    expect(seen.some((item) => item.url === '/added')).toBe(false);
+    await runTask(randomUUID(), async (peer) => { expect((await added(peer)).result?.status).toBe(200); });
   });
 });

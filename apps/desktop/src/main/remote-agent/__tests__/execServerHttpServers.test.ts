@@ -1,31 +1,33 @@
 import { EventEmitter } from 'node:events';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-interface Message { id?: unknown; method?: string; params?: { url?: string }; error?: { code: number } }
-interface Child { received: Message[]; stdout: PassThrough; configReply?: object }
+interface Child extends EventEmitter { stdin: PassThrough; stdout: PassThrough; kill: () => void }
 
-const spawned = vi.hoisted(() => ({ children: [] as Child[] }));
+const spawned = vi.hoisted(() => ({
+  children: [] as Child[],
+  methods: [] as string[],
+  killed: 0,
+  configReply: undefined as object | undefined,
+  fail: undefined as 'throw' | 'error' | 'exit' | undefined,
+}));
 
 vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
   spawn: () => {
-    const received: Message[] = [];
-    const stdin = new PassThrough();
-    const child: EventEmitter & Child = Object.assign(new EventEmitter(), {
-      stdin, stdout: new PassThrough(), stderr: new PassThrough(), kill: () => undefined, received,
+    if (spawned.fail === 'throw') throw new Error('fixture');
+    const child: Child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), kill: () => { spawned.killed += 1; },
     });
-    stdin.on('data', (chunk: Buffer) => {
+    if (spawned.fail === 'error') setImmediate(() => child.emit('error', new Error('fixture')));
+    if (spawned.fail === 'exit') setImmediate(() => child.emit('close', 1, null));
+    child.stdin.on('data', (chunk: Buffer) => {
       for (const line of chunk.toString().split('\n').filter(Boolean)) {
-        const message = JSON.parse(line) as Message;
-        received.push(message);
-        if (child.configReply && message.method === 'environmentConfig/read') {
-          child.stdout.write(`${JSON.stringify({ id: message.id, ...child.configReply })}\n`);
-        }
+        const { id, method } = JSON.parse(line) as { id?: string; method: string };
+        spawned.methods.push(method);
+        const reply = method === 'initialize' ? { result: {} } : method === 'environmentConfig/read' ? spawned.configReply : undefined;
+        if (reply) child.stdout.write(`${JSON.stringify({ id, ...reply })}\n`);
       }
     });
     spawned.children.push(child);
@@ -33,31 +35,20 @@ vi.mock('node:child_process', async (importOriginal) => ({
   },
 }));
 
-import { ExecServerRelay } from '../controller/execServerRelay';
-import { ExecutorWorkspace } from '../executor/workspace';
+import { httpServersForTask } from '../controller/execServerHttpServers';
 
 const DOCS = 'https://docs.example/mcp';
 const ADDED = 'https://added.example/mcp';
-let root: string;
-let relay: ExecServerRelay;
-let replies: Message[];
+const warn = vi.fn();
+let task = 0;
 
 beforeEach(() => {
-  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-http-servers-')));
-  spawned.children = [];
-  replies = [];
-  relay = new ExecServerRelay({
-    codexPath: 'codex', cwd: root, workspace: new ExecutorWorkspace({ workingDir: root }), authorize: () => ({ ok: true }),
-    push: async (frames) => {
-      for (const frame of frames) if (frame.kind === 'message') replies.push(JSON.parse(frame.data ?? 'null') as Message);
-    },
-  });
+  Object.assign(spawned, { children: [], methods: [], killed: 0, configReply: undefined, fail: undefined });
+  warn.mockClear();
+  task += 1;
 });
 
-afterEach(() => {
-  relay.close();
-  fs.rmSync(root, { recursive: true, force: true });
-});
+afterEach(() => { vi.useRealTimers(); });
 
 function config(...urls: string[]) {
   const toml = urls.map((url, index) => `[mcp_servers.s${index}]\nurl="${url}"`).join('\n');
@@ -65,110 +56,40 @@ function config(...urls: string[]) {
   return { result: { userHomeDir: null, codexHomeDir: 'file:///home/codex', hostname: null, config: stack(toml), requirements: stack('') } };
 }
 
-function connect(connId: string) {
-  relay.handle({ t: 'ws', connId, kind: 'open', path: '/ws/exec-server' });
-  const child = spawned.children.at(-1)!;
-  const answered = new Set<unknown>();
-  const send = (message: object) => relay.handle({ t: 'ws', connId, kind: 'message', data: JSON.stringify(message) });
-  const answerConfig = async (reply: object) => {
-    const pending = () => child.received.find((item) => item.method === 'environmentConfig/read' && !answered.has(item.id));
-    await vi.waitFor(() => expect(pending()).toBeDefined());
-    const { id } = pending()!;
-    answered.add(id);
-    child.stdout.write(`${JSON.stringify({ id, ...reply })}\n`);
-  };
-  const answerLaterReads = (reply: object) => { child.configReply = reply; };
-  const methods = () => child.received.map((item) => item.method);
-  const request = (id: string, url: string) => send({ id, method: 'http/request', params: { method: 'POST', url, requestId: id } });
-  const outcome = async (id: string) => {
-    await vi.waitFor(() => expect(child.received.some((item) => item.id === id) || replies.some((item) => item.id === id)).toBe(true));
-    return replies.find((item) => item.id === id)?.error?.code ?? 'forwarded';
-  };
-  return {
-    send, answerConfig, answerLaterReads, methods, request, outcome,
-    start: () => send({ method: 'initialized', params: {} }),
-    close: () => relay.handle({ t: 'ws', connId, kind: 'close' }),
-  };
-}
+const read = (sessionId = `task-${task}`) => httpServersForTask(sessionId, { codexPath: 'codex', cwd: '/project', log: { warn } });
 
-describe('MCP servers known when a task starts', () => {
+describe('MCP servers available to a task', () => {
+  it('are read once and kept when the task starts again', async () => {
+    spawned.configReply = config(DOCS);
+    expect(await read()).toEqual([{ url: DOCS }]);
+    expect(spawned.methods).toEqual(['initialize', 'initialized', 'environmentConfig/read']);
+    expect(spawned.killed).toBe(1);
+    spawned.configReply = config(DOCS, ADDED);
+    expect(await read()).toEqual([{ url: DOCS }]);
+    expect(spawned.children).toHaveLength(1);
+    expect(await read(`other-${task}`)).toEqual([{ url: DOCS }, { url: ADDED }]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it.each([
-    ['an error', { error: { code: -32603, message: 'fixture' } }],
-    ['an unknown format', { result: {} }],
-  ])('stay unavailable for the task when the first read returns %s', async (_label, reply) => {
-    const first = connect('c1');
-    first.start();
-    await first.answerConfig(reply);
-    first.answerLaterReads(config(DOCS));
-    for (const id of ['r1', 'r2']) {
-      first.request(id, DOCS);
-      expect(await first.outcome(id)).toBe(-32001);
-    }
-    relay.reset();
-    const second = connect('c2');
-    second.answerLaterReads(config(DOCS));
-    second.start();
-    second.request('r3', DOCS);
-    expect(await second.outcome('r3')).toBe(-32001);
+    ['an error reply', { configReply: { error: { code: -32603, message: 'fixture' } } }],
+    ['an unknown format', { configReply: { result: {} } }],
+    ['a program that cannot start', { fail: 'throw' }],
+    ['a program that is missing', { fail: 'error' }],
+    ['a program that ends early', { fail: 'exit' }],
+  ])('stay empty after %s', async (_label, state) => {
+    Object.assign(spawned, state);
+    expect(await read()).toEqual([]);
+    Object.assign(spawned, { fail: undefined, configReply: config(DOCS) });
+    expect(await read()).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
-  it('are read before any other request is forwarded', async () => {
-    const first = connect('c1');
-    first.start();
-    first.send({ id: 'w1', method: 'fs/writeFile', params: { path: path.join(root, 'a.txt'), dataBase64: '' } });
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(first.methods()).toEqual(['initialized', 'environmentConfig/read']);
-    await first.answerConfig(config(DOCS));
-    await vi.waitFor(() => expect(first.methods()).toEqual(['initialized', 'environmentConfig/read', 'fs/writeFile']));
-  });
-
-  it('are read again on the next connection when the first one ends before the reply', async () => {
-    const first = connect('c1');
-    first.start();
-    first.send({ id: 'w1', method: 'fs/writeFile', params: { path: path.join(root, 'a.txt'), dataBase64: '' } });
-    first.close();
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(first.methods()).not.toContain('fs/writeFile');
-    const second = connect('c2');
-    second.start();
-    await second.answerConfig(config(DOCS));
-    second.request('r1', DOCS);
-    await second.answerConfig(config(DOCS, ADDED));
-    expect(await second.outcome('r1')).toBe('forwarded');
-    second.request('r2', ADDED);
-    await second.answerConfig(config(DOCS, ADDED));
-    expect(await second.outcome('r2')).toBe(-32001);
-  });
-
-  it('come from the first reply when two connections start together', async () => {
-    const slow = connect('c1');
-    const first = connect('c2');
-    slow.start();
-    first.start();
-    first.send({ id: 'w1', method: 'fs/writeFile', params: { path: path.join(root, 'a.txt'), dataBase64: '' } });
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(first.methods()).not.toContain('fs/writeFile');
-    await first.answerConfig(config(DOCS));
-    await slow.answerConfig(config(DOCS, ADDED));
-    for (const [id, connection] of [['r1', first], ['r2', slow]] as const) {
-      connection.request(id, ADDED);
-      await connection.answerConfig(config(DOCS, ADDED));
-      expect(await connection.outcome(id)).toBe(-32001);
-    }
-  });
-
-  it('stay the same after the connection is reset', async () => {
-    const first = connect('c1');
-    first.start();
-    await first.answerConfig(config(DOCS));
-    first.request('r1', DOCS);
-    await first.answerConfig(config(DOCS));
-    expect(await first.outcome('r1')).toBe('forwarded');
-    relay.reset();
-    const second = connect('c1');
-    second.start();
-    second.request('r2', ADDED);
-    await second.answerConfig(config(DOCS, ADDED));
-    expect(await second.outcome('r2')).toBe(-32001);
+  it('stay empty when there is no reply in time', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const servers = read();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await servers).toEqual([]);
+    expect(spawned.killed).toBe(1);
   });
 });

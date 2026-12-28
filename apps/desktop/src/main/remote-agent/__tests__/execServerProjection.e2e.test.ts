@@ -377,8 +377,6 @@ describe.skipIf(!fs.existsSync(CODEX) || process.platform === 'win32')('exec-ser
       send({ id: 1, method: 'initialize', params: { clientName: 'cindy-test', clientVersion: '1' } });
       await expect.poll(() => messages.find((item) => item.id === 1), { timeout: 5000 }).toBeDefined();
       send({ method: 'initialized', params: {} });
-      await expect.poll(() => relay.busy(), { timeout: 5000 }).toBe(false);
-      ended = 0;
 
       start(2, 'denied', 'echo denied');
       await expect.poll(() => messages.find((item) => item.id === 2)?.error, { timeout: 5000 }).toBeDefined();

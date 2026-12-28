@@ -366,12 +366,11 @@ describe('exec-server relay with confirmation on this computer', () => {
     }
   });
 
-  it('passes ordinary messages straight through', async () => {
+  it('passes ordinary messages straight through', () => {
     const { send, sentIds, pending } = setup();
     send({ id: 1, method: 'fs/readFile', params: { path: path.join(root, 'a.txt') } });
     send({ method: 'initialized', params: {} });
     expect(sentIds()).toEqual([1, undefined]);
-    await vi.waitFor(() => expect(sentIds()).toEqual([1, undefined, expect.stringMatching(/^cindy-config-/)]));
     expect(pending).toEqual([]);
   });
 
@@ -517,16 +516,7 @@ describe('exec-server relay message forwarding', () => {
       ];
       try {
         for (const message of messages) raw(JSON.stringify(message, null, 2));
-        await vi.waitFor(() => expect(spawned.lines).toHaveLength(3));
-        const { id } = JSON.parse(spawned.lines[2]) as { id: string };
-        spawned.outputs[0].write(`${JSON.stringify({ id, result: {} })}\n`);
-        await vi.waitFor(() => expect(spawned.lines).toHaveLength(messages.length + 1));
-        const configRead = {
-          id: expect.stringMatching(/^cindy-config-/), method: 'environmentConfig/read',
-          params: { cwd: pathToFileURL(root).href, configPaths: [['mcp_servers']], requirementsPaths: [['mcp_servers']] },
-        };
-        expect(spawned.lines.map((line) => JSON.parse(line))).toEqual([...messages.slice(0, 2), configRead, ...messages.slice(2)]);
-        expect(spawned.lines.filter((_line, index) => index !== 2)).toEqual(messages.map((message) => JSON.stringify(message)));
+        expect(spawned.lines).toEqual(messages.map((message) => JSON.stringify(message)));
         expect(frames).toEqual([]);
       } finally { await close(); }
     });

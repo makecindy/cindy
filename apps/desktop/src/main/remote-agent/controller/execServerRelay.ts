@@ -26,6 +26,7 @@ import {
   type DiscoveryRequest,
 } from './execServerDiscovery';
 import { configuredHttpRequest, HTTP_REQUEST_METHOD } from './execServerHttpRequest';
+import { httpServersRequest } from './execServerHttpServers';
 import { resolveExecutorShell } from '../executor/shell';
 import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
 import type { CatastrophicDeleteShell } from '@cindy/maker-core';
@@ -45,6 +46,7 @@ export interface ExecServerRelayDeps {
   codexPath: string;
   cwd: string;
   workspace: ExecutorWorkspace;
+  httpServers?: readonly ConfiguredHttpServer[];
   authorize(action: ExecutorAction): ExecutorGateDecision;
   confirm?(action: ExecutorAction, signal: AbortSignal, onPrompt?: () => void): Promise<boolean>;
   push(frames: RemoteAgentPushFrame[], timing: PushTiming): Promise<void>;
@@ -491,7 +493,6 @@ export class ExecServerRelay {
   private maxPushTiming?: ReturnType<PushTiming['snapshot']>;
   private closed = false;
   private readonly unsupportedMethods = new Set<string>();
-  private initialServers?: ConfiguredHttpServer[];
   private readonly counts = { requests: 0, rejected: 0, pushes: 0, pushTotalMs: 0, pushMaxMs: 0, slowPushes: 0 };
 
   constructor(private readonly deps: ExecServerRelayDeps) {}
@@ -703,7 +704,6 @@ export class ExecServerRelay {
     };
     if (connection.queue) {
       this.enqueue(connection, () => this.deliver(connId, connection, id, write, actions));
-      if (message.method === 'initialized') this.holdForInitialServers(connection);
       return;
     }
     for (const [index, action] of actions.entries()) {
@@ -718,15 +718,12 @@ export class ExecServerRelay {
       return;
     }
     write();
-    if (message.method === 'initialized') this.holdForInitialServers(connection);
   }
 
   private async forwardHttpRequest(connId: string, connection: Connection, message: ForwardedMessage): Promise<void> {
-    if (!this.initialServers) await connection.queue;
-    if (connection.closed) return;
     const current = await this.readConfiguredServers(connection);
     if (!current) return;
-    const servers = current.filter((server) => this.initialServers?.some(({ url, tokenVariable }) => (
+    const servers = current.filter((server) => this.deps.httpServers?.some(({ url, tokenVariable }) => (
       url === server.url && tokenVariable === server.tokenVariable
     )));
     const params = configuredHttpRequest(message.params, servers);
@@ -739,24 +736,11 @@ export class ExecServerRelay {
     connection.child.stdin.write(JSON.stringify({ ...message, params }) + '\n');
   }
 
-  private holdForInitialServers(connection: Connection): void {
-    if (this.initialServers) return;
-    this.enqueue(connection, async () => {
-      if (connection.closed) return;
-      const servers = await this.readConfiguredServers(connection);
-      if (servers) this.initialServers ??= servers;
-    });
-  }
-
   private async readConfiguredServers(connection: Connection): Promise<ConfiguredHttpServer[] | null> {
     const id = `cindy-config-${randomUUID()}`;
-    const paths = [['mcp_servers']];
     const reply = await new Promise<JsonRecord | null>((resolve) => {
       connection.configReads.set(id, resolve);
-      connection.child.stdin.write(JSON.stringify({
-        id, method: 'environmentConfig/read',
-        params: { cwd: pathToFileURL(this.deps.cwd).href, configPaths: paths, requirementsPaths: paths },
-      }) + '\n');
+      connection.child.stdin.write(JSON.stringify(httpServersRequest(id, this.deps.cwd)) + '\n');
     });
     if (!reply) return null;
     try {
