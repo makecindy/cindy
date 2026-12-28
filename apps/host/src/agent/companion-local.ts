@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import { prepareCompanionImportDeletion } from '../../../desktop/src/main/bot-import/companionImportCore.js';
 import { readBotMemoryOwner } from '../../../desktop/src/main/maker-ipc/botMemoryOwnerCore.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -32,6 +33,7 @@ import { hostBlobStore, hostChatAttachments } from '../media-store.js';
 import type { HostCompanionHome } from './companion-entry.js';
 import { publishCompanionActorProfile, readCompanionActorProfile } from '../../../desktop/src/main/companion-cloud/actorProfile.js';
 import type { CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
+import { finishCompanionEnvironmentRemoval } from './companion-connections.js';
 import { createHostCompanionRemoval } from './companion-removal.js';
 import type { CompanionApi } from '../../../desktop/src/main/companion-cloud/types.js';
 import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
@@ -89,6 +91,7 @@ interface HostCompanionLocalPorts {
   insertHistory: CompanionCloudHostPorts['insertHistory'];
   log: NonNullable<CompanionCloudHostPorts['log']>;
   selfDeviceId: () => string | null;
+  servicePath?: Promise<void>;
 }
 
 const storeAvatar: NonNullable<Parameters<typeof setBotProfileAvatarCore>[2]['store']> = async (image, db, check) => {
@@ -279,15 +282,25 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
     log: ports.log,
   });
 
+  const removeRetired = createHostCompanionRemoval({
+    captureOwner, deleteProjectSchedules: ports.deleteProjectSchedules,
+    ...(ports.migrateProjectSchedules ? { migrateProjectSchedules: ports.migrateProjectSchedules } : {}),
+    stopTask: ports.stopRetiredTask, closeTask: ports.closeSession, withTaskInputSuspended: ports.withTaskInputSuspended,
+    tasksChanged: ports.onRetiredTasksChanged,
+    onProjectChanged: ports.onProjectAliasesChanged,
+    closeMemory: directory => ports.memory()?.closeStoresUnder(directory),
+    imports: {
+      prepare: botId => prepareCompanionImportDeletion(botId, code => ports.log.warn('imported automation could not be restored', { code })),
+      finish: finishCompanionEnvironmentRemoval,
+    },
+  });
+
   return {
     host, ensureCanonical,
-    removeRetired: createHostCompanionRemoval({
-      captureOwner, deleteProjectSchedules: ports.deleteProjectSchedules,
-      ...(ports.migrateProjectSchedules ? { migrateProjectSchedules: ports.migrateProjectSchedules } : {}),
-      stopTask: ports.stopRetiredTask, closeTask: ports.closeSession, withTaskInputSuspended: ports.withTaskInputSuspended,
-      tasksChanged: ports.onRetiredTasksChanged,
-      onProjectChanged: ports.onProjectAliasesChanged,
-    }),
+    async removeRetired(...args: Parameters<typeof removeRetired>) {
+      await ports.servicePath;
+      return removeRetired(...args);
+    },
     async readEffectiveBotModelChain(config: Record<string, unknown>) {
       const owner = captureOwner();
       const chain = await ports.readEffectiveBotModelChain(config);

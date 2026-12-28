@@ -14,6 +14,7 @@ import { extractSafeTransportErrorCode, type SafeTransportErrorCode } from '../u
 import type { GhostRuntimeState } from './runtime/GhostRuntime.js';
 import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope.js';
 import { normalizeGhostModelImages } from './ghostModelImages.js';
+import type { PluginCallPurpose, PluginUsageSource } from '@cindy/plugin-protocol';
 import type { PluginUsageOutcome } from '../../shared/pluginUsage.js';
 
 export interface GhostCallUsageObserver {
@@ -27,7 +28,8 @@ export interface PipeDispatcherDeps {
   spawn(ghost: InstalledGhost): Promise<{ ok: true } | { ok: false; reason: string }>;
   sendToGhost(ghostId: string, payload: GhostPipeToolCall): boolean | Promise<boolean>;
   ownerScope?: GhostOwnerScope;
-  prepareUsage?(ghost: InstalledGhost, callId: string, toolName: string, sessionId?: string): GhostCallUsageObserver | null;
+  prepareUsage?(ghost: InstalledGhost, callId: string, toolName: string, sessionId?: string,
+    purpose?: PluginCallPurpose, origin?: PluginUsageSource, marketOnly?: boolean): GhostCallUsageObserver | null;
   onActivity?(ghostId: string): void;
   timeoutMs?: number;
   setTimeoutFn?: typeof setTimeout;
@@ -198,6 +200,9 @@ export class GhostPipeDispatcher {
     sessionId?: string;
     isCurrent?: () => boolean;
     recordUsage?: false;
+    usagePurpose?: PluginCallPurpose;
+    usageSource?: PluginUsageSource;
+    marketOnly?: boolean;
     onProgress?: (progress: GhostToolProgress) => void;
     mailReaderOpened?: true;
   }): Promise<GhostToolCallResult> {
@@ -278,7 +283,8 @@ export class GhostPipeDispatcher {
         onProgress: request.onProgress,
       };
       if (request.recordUsage !== false) {
-        this.observeUsage(() => { entry.usage = this.deps.prepareUsage?.(ghost, callId, tool, request.sessionId); });
+        this.observeUsage(() => { entry.usage = this.deps.prepareUsage?.(ghost, callId, tool, request.sessionId,
+          request.usagePurpose, request.usageSource, ...(request.marketOnly ? [true] as const : [])); });
       }
       this.pending.set(callId, entry);
       this.deps.onActivity?.(storagePart);

@@ -1328,7 +1328,6 @@
     "permissionDenied": "无读取或保存此项之权柄，修复权柄后可再试。",
     "setupDeferred": "可于同伴言谈中续行登门与验证。",
     "automationInvalid": "自运之定义不能转换，尚未创建。",
-    "backgroundServiceUnsupported": "后台服务之时，暂不可自他应用纳入同伴",
     "itemFailed": "此项未竟，可再试并观所纳之详。",
     "chatPartial": "同伴已立，然部分数据未尽存。下列诸项仍待处置；余者与言谈皆可如常使用。",
     "imBotOwnerMissing": "寻不得已系用户之 ID，请至同伴之「讯之平台」页连上此机器人。",
