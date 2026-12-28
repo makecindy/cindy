@@ -1,5 +1,4 @@
 import { realpath } from 'node:fs/promises';
-import path from 'node:path';
 import { handleGitReviewRemoteOp, GIT_REVIEW_MAX_JSON_BYTES, encodeResult, type GitReviewRemoteOpArgs } from './reviewWriteCommandsCore.js';
 export type { GitReviewRemoteOpArgs, GitReviewRemoteOpResult } from './reviewWriteCommandsCore.js';
 import { ipcMain } from 'electron';
@@ -35,18 +34,16 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { isProfileWorkspaceDir, matchInsidePaths, resolveKnownProfileDirs, resolveRealTarget } from '../device-link/deviceProfileBoundary.js';
 import { openSharedTaskPathScope } from '../device-link/sharedTaskPathScope.js';
-import { createGuestReview } from './guestReviewCore.js';
+import { createGuestReview, resolveGuestReviewScopeDir } from './guestReviewCore.js';
 
 const guestReview = createGuestReview({
-  openPlaces: async ({ repoRoot, workingDir, source }) => {
-    const root = await resolveRealTarget(repoRoot);
-    let reviewDir = workingDir ?? repoRoot;
-    if (process.platform === 'win32' && workingDir && (source === 'workingDir' || source === 'telemetry')) {
-      const task = await realpath(workingDir);
-      if (task.startsWith(root + path.sep) && (await resolveKnownProfileDirs()).some(profile => isProfileWorkspaceDir(profile, root))) {
-        reviewDir = root;
-      }
-    }
+  openPlaces: async (scope) => {
+    const root = await resolveRealTarget(scope.repoRoot);
+    const reviewDir = await resolveGuestReviewScopeDir(scope, root, {
+      resolveRealPath: dir => realpath(dir),
+      resolveProfileDirs: () => resolveKnownProfileDirs(),
+      isProfileWorkspaceDir: (profile, dir) => isProfileWorkspaceDir(profile, dir),
+    });
     const { hides } = await openSharedTaskPathScope(reviewDir);
     return { repoRoot: root, hides };
   },

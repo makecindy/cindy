@@ -14,6 +14,34 @@ export const GUEST_REVIEW_NOTES = {
 type ReviewedFile = Pick<FileDiff, 'path' | 'oldPath'>;
 type ReviewedRequest = Pick<ReviewFileDiffRequest, 'path' | 'oldPath'>;
 
+export interface GuestReviewScopeDirPorts {
+  readonly platform?: NodeJS.Platform;
+  resolveRealPath(dir: string): Promise<string>;
+  resolveProfileDirs(): Promise<readonly string[]>;
+  isProfileWorkspaceDir(profile: string, dir: string): boolean;
+}
+
+function isStrictWin32Subdir(root: string, candidate: string): boolean {
+  const rel = path.win32.relative(root, candidate);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.win32.sep}`) && !path.win32.isAbsolute(rel);
+}
+
+export async function resolveGuestReviewScopeDir(
+  scope: Pick<ReviewScope, 'workingDir' | 'source'> & { repoRoot: string },
+  realRepoRoot: string,
+  ports: GuestReviewScopeDirPorts,
+): Promise<string> {
+  const fallback = scope.workingDir ?? scope.repoRoot;
+  const platform = ports.platform ?? process.platform;
+  if (platform !== 'win32' || !scope.workingDir || (scope.source !== 'workingDir' && scope.source !== 'telemetry')) {
+    return fallback;
+  }
+  const task = await ports.resolveRealPath(scope.workingDir);
+  if (!isStrictWin32Subdir(realRepoRoot, task)) return fallback;
+  const profiles = await ports.resolveProfileDirs();
+  return profiles.some(profile => ports.isProfileWorkspaceDir(profile, realRepoRoot)) ? realRepoRoot : fallback;
+}
+
 export interface GuestReviewPorts {
   openPlaces(scope: ReviewScope & { repoRoot: string }): Promise<{ readonly repoRoot: string; hides(file: string): boolean }>;
   resolveRealTarget(file: string): Promise<string>;
