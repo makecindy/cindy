@@ -69,7 +69,9 @@ it('never treats a task on another computer as a local one when remote access is
 it('keeps legacy appearance writes within the newly approved field list', async () => {
   const entry = boundary.entry as { host: { capabilities: string[]; appearance?: { fields: string[] } } };
   entry.host.capabilities = ['appearance', 'app-icon']; entry.host.appearance = { fields: ['uiFont'] };
-  const binding = bindPluginUiResource('renderer:1', 'task-a', 'plugin', 'task', () => 'rev');
+  const record = vi.fn();
+  const binding = bindPluginUiResource('renderer:1', 'task-a', 'plugin', 'task', () => 'rev',
+    undefined, undefined, undefined, undefined, undefined, record);
   const signal = new AbortController().signal;
   await expect(binding.callHostTool!('cindy.ui.appearance', { patch: { codeSize: 18 } }, signal)).rejects.toThrow('FIELD_NOT_DECLARED');
   expect(binding.hostTools?.some(tool => tool.name === 'cindy.ui.app-icon')).toBe(false);
@@ -77,6 +79,7 @@ it('keeps legacy appearance writes within the newly approved field list', async 
   await expect(binding.callHostTool!('cindy.ui.appearance', { patch: { appIcon: 'cat' } }, signal)).rejects.toThrow('MCP_APP_INVALID_REQUEST');
   expect(boundary.setAppearance).not.toHaveBeenCalled();
   await binding.callHostTool!('cindy.ui.appearance', { patch: { uiSize: 18 } }, signal);
+  expect(record).toHaveBeenCalledExactlyOnceWith('plugin');
   expect(boundary.setAppearance).toHaveBeenCalledExactlyOnceWith({ uiSize: 18 }, {
     ifRevision: undefined, assertCurrent: expect.any(Function),
   });

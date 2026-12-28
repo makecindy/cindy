@@ -54,7 +54,7 @@ export function PluginSharedUsage({
   return (
     <PluginUsageCounters
       downloadCount={detail.downloadStatistics?.requestCount}
-      usageCount={detail.usageStatistics?.usageCount}
+      usageCount={variant === 'detail' ? detail.usageStatistics?.usageCountLast7Days : undefined}
       rating={rating}
       variant={variant}
       onClick={onClick}
@@ -93,12 +93,12 @@ export function PluginUsageCounters({
           },
         ]
       : []),
-    ...(variant === 'detail' && usageCount !== undefined
+    ...(usageCount !== undefined
       ? [
           {
-            key: 'usesValue',
+            key: 'heroWeeklyUsage',
             count: usageCount,
-            explanation: 'usesExplanation',
+            explanation: 'heroWeeklyUsageExplanation',
             Icon: Activity,
           },
         ]
@@ -106,10 +106,11 @@ export function PluginUsageCounters({
   ];
   const renderedMetrics = metrics.map(({ key, count, explanation, Icon }, index) => {
     const numericCount = BigInt(count);
-    const label = t(`settings.ghosts.usage.${key}`, {
-      value: numericCount.toLocaleString(i18n.language),
-    });
-    const description = t(`settings.ghosts.usage.${explanation}`);
+    const formatted = numericCount.toLocaleString(i18n.language);
+    const weekly = key === 'heroWeeklyUsage';
+    const label = weekly ? `${t('settings.ghosts.detail.heroWeeklyUsage')} ${formatted}`
+      : t('settings.ghosts.usage.downloadsValue', { value: formatted });
+    const description = t(`settings.ghosts.${weekly ? 'detail' : 'usage'}.${explanation}`);
     return (
       <span key={key} className="inline-flex max-w-full items-center gap-1.5">
         {leadingSeparator || index > 0 ? <span aria-hidden="true">·</span> : null}

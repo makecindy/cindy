@@ -85,6 +85,7 @@ export function registerMcpAppsIpc(
   allowPendingPage?: (sessionId: string, requestId: string) => void,
   isComposerWindow?: (window: BrowserWindow) => boolean,
   composerSnapshots?: ComposerSnapshotDelivery,
+  onPluginInteraction?: (id: string) => void,
 ): void {
   let saving = false;
   const slots = new McpAppViewSlots();
@@ -106,6 +107,7 @@ export function registerMcpAppsIpc(
     },
   }));
   const { host, assertSession, authorizeCall } = createMcpAppsService({
+    onPluginInteraction,
     currentOwner, readAppServer, getMcpAppRevisionKey, send, request, review, allowPendingPage,
     retentionV2: mcpAppRetentionV2Enabled,
     writeMessage: (_owner, sessionId, input, options) => createMessage(sessionId, input, {
@@ -182,7 +184,7 @@ export function registerMcpAppsIpc(
     disposeDocument: removeMcpAppDocument,
   });
   assertSessionForComposer = assertSession;
-  const resolvePluginUi = createPluginUiResourceResolver({ assertSession, revision: config => host.serverRevision(config), bind: bindPluginUiResource,
+  const resolvePluginUi = createPluginUiResourceResolver({ assertSession, onPluginInteraction, revision: config => host.serverRevision(config), bind: bindPluginUiResource,
     remote: { readHostUi: instance => readPluginHostUi(instance) ?? undefined,
       assertTarget: assertRemotePluginTarget, assertSession: assertRemotePluginSession } });
   setMcpAppsHost(host);
@@ -402,6 +404,7 @@ export function registerMcpAppsIpc(
           } else if (action.input !== undefined || action.requestId !== undefined) throw new Error('MCP_APP_INVALID_REQUEST');
           signal.throwIfAborted();
           const result = await host.callPluginAction(caller, sessionId, { id: action.id, config: entry.config,
+            usageSource: position === 'composer.completion' ? 'automatic' : 'user',
             title: declaration.title, assertCurrent, ...(remoteDeviceId ? { deviceId: remoteDeviceId } : {}),
             ...(attachmentBytes ? { attachmentBytes } : {}) }, declaration.tool, args, signal);
           return position === 'composer.attachment'

@@ -161,8 +161,8 @@ export function createPluginTaskDispatch() {
           try { return invocations.prepareInvocation(id, operationId, parentId, operation, sessionId); }
           catch { throw new PluginTaskError('INVALID_INVOCATION', 'Host invocation is unavailable'); }
         },
-        acceptInvocation(id: string, invocationId: string) {
-          if (id === pluginId) invocations.acceptInvocation(id, invocationId);
+        acceptInvocation(id: string, invocationId: string, operationId?: string) {
+          if (id === pluginId) invocations.acceptInvocation(id, invocationId, operationId);
         },
       } : {}),
       ...(input.scheduleAutoTitle ? {

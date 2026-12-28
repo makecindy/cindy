@@ -215,7 +215,9 @@ export function createHostPluginGateway(options: GatewayOptions) {
     read: () => { runtime.assertCurrent(); return options.credentials.read(key); },
     encrypt: value => { runtime.assertCurrent(); return options.credentials.encrypt(value); },
   });
+  const onPluginInteraction = (id: string) => runtime.recordPluginCall(id, 'interaction');
   const windowApps = createHostPluginWindowApps({
+    onPluginInteraction,
     service: () => service,
     readHostUi: id => registry.readPluginHostUi(id) ?? undefined,
     openSession: id => pageViews.bind(id),
@@ -224,6 +226,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     track: trackGatewayOp,
   });
   const service: ReturnType<typeof createMcpAppsService> = createMcpAppsService({
+    onPluginInteraction,
     ...options.cards,
     localPluginEnvironment: windowApps.environment,
     downloadFile: windowApps.downloadFile,
@@ -258,6 +261,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     prepareAgentPluginUninstall: (...args) => runtime.prepareAgentPluginUninstall(...args),
     createRemotePluginAgent,
     listInstalledGhostsAsync: runtime.list,
+    onManualRead: onPluginInteraction,
     getGhostPipeDispatcher: () => guardAnswerDispatcher(runtime.dispatcher, answerScope.getStore()),
     getGhostSetupAssessment: runtime.authorization.assess,
     ...(remoteGhostCallTracker ? { getRemoteGhostCallTracker: () => remoteGhostCallTracker } : {}),

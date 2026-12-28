@@ -176,6 +176,16 @@ it('rejects a queued personal target before contacting the market API', async ()
   expect(state.report).not.toHaveBeenCalled();
 });
 
+it('does not change the source of desktop tools for old operations consumers', async () => {
+  const reporting = createPluginUsageReporting('owner');
+  const target = reporting.target(identity)!;
+  const row = { eventId: 'id', releaseId: 'r', bucketStart: '2026-12-25T08:30:00.000Z', count: 12,
+    kind: 'tool', source: 'user', purpose: 'functional' };
+  await reporting.send(target, [row], new AbortController().signal, vi.fn(), 'usage-buckets-v2');
+  await reporting.send(target, [row], new AbortController().signal, vi.fn(), 'usage-buckets-v3');
+  expect(state.report.mock.calls.map(([, rows]) => rows[0].source)).toEqual(['unspecified', 'user']);
+});
+
 it('rechecks consent before negotiation and probes after a v2 replica rejects a sealed batch', async () => {
   const reporting = createPluginUsageReporting('owner');
   const target = reporting.target(identity)!;

@@ -3389,6 +3389,21 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     } finally { broker.destroyAll(); }
   });
 
+  it('reports a dispatch once after writing the RPC and ignores a rejected request', async () => {
+    const ghost = childSpawnGhost();
+    const { broker } = await bootWorker(ghost);
+    const onDispatched = vi.fn(() => { throw new Error('observer failed'); });
+    try {
+      await expect(broker.handleRequest('node-ghost', null, { onDispatched }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'INVALID_REQUEST' });
+      expect(onDispatched).not.toHaveBeenCalled();
+      await expect(broker.handleRequest('node-ghost', rpcRequest('liveScreen.input'), { onDispatched }))
+        .resolves.toMatchObject({ ok: true });
+      expect(onDispatched).toHaveBeenCalledTimes(1);
+      expect(onDispatched).toHaveBeenCalledWith(ghost);
+    } finally { broker.destroyAll(); }
+  });
+
   it('skips onActivity when handleRequest is called with recordActivity: false', async () => {
     const ghost = childSpawnGhost();
     const onActivity = vi.fn();
