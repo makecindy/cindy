@@ -1886,6 +1886,36 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     }
   });
 
+  it.each([
+    { arm: 'no_card', reason: 'no_card' },
+    { arm: 'send', reason: 'card send failed: delivery unavailable' },
+    { arm: 'pending', reason: 'pending failed: superseded' },
+  ] as const)('dismisses the plan when its card fails ($arm)', async ({ arm, reason }) => {
+    const h = setupSession(async () => ({ accepted: true }));
+    const card = { title: 'Card', body: 'Body', buttons: [{ id: 'approve', label: 'Approve' }] };
+    mocks.buildPlanReviewCard.mockReturnValue(arm === 'no_card' ? null : card);
+    mocks.registerPending.mockRejectedValueOnce(new Error('superseded'));
+    const im = {
+      ...mocks.feishuIm,
+      sendInteractiveCard: vi.fn(async () => {
+        if (arm === 'send') throw new Error('delivery unavailable');
+        return { messageId: 'card' };
+      }),
+    } as unknown as ChannelIM;
+    const localRunner = createTurnRunner({ ...fakeAdapter, im, output: { kind: 'rich-card', im } } as ImChannelAdapter, fakeRepo, fakeCards);
+    try {
+      await localRunner.runAgentTurn({
+        botContextId: 'cli_test_bot', userId: 'ou_user', userMessageId: 'msg-card-failure', text: 'plan it', attachments: [],
+      });
+      await expect(h.dispatchInteraction({ kind: 'plan_review', requestId: 'card-failure', plan: 'Plan' }))
+        .resolves.toEqual({ kind: 'plan_review', behavior: 'deny', reason, dismissed: true });
+    } finally {
+      mocks.registerPending.mockReset();
+      h.emit({ type: 'done', data: {} });
+      await localRunner.disposeAllSessions();
+    }
+  });
+
   it('does not hard-deny destructive actions on verified owner IM turns', async () => {
     const h = setupSession(async () => ({ accepted: true }));
     mocks.checkDestructiveToolCall.mockImplementation((toolName, input) =>
@@ -1944,6 +1974,72 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       await localRunner.disposeAllSessions();
     }
   });
+
+  it.each(['no_card', 'send', 'pending', 'chunked_no_handler'] as const)(
+    'dismisses ask_user_question when delivery fails (%s) and still drains queued follow-up messages',
+    async (arm) => {
+      const sentTexts: string[] = [];
+      const h = setupSession(async (msg) => {
+        const text = typeof msg === 'string' ? msg : (msg as { content?: unknown }).content;
+        if (typeof text === 'string') sentTexts.push(text);
+        return { accepted: true };
+      });
+      const card = { title: 'Ask', body: 'Body', buttons: [{ id: 'ask:pick', label: 'Yes' }] };
+      mocks.buildAskUserCard.mockReturnValue(arm === 'no_card' ? null : card);
+      if (arm === 'pending') {
+        mocks.registerPending.mockRejectedValueOnce(new Error('superseded'));
+      }
+      const im = {
+        ...mocks.feishuIm,
+        sendInteractiveCard: vi.fn(async () => {
+          if (arm === 'send') throw new Error('delivery unavailable');
+          return { messageId: 'card' };
+        }),
+      } as unknown as ChannelIM;
+      const adapter: ImChannelAdapter = arm === 'chunked_no_handler'
+        ? {
+            ...fakeAdapter,
+            output: {
+              kind: 'chunked-text',
+              im,
+              commitFinal: vi.fn(async () => undefined),
+            },
+            handleTextInteraction: undefined,
+          }
+        : { ...fakeAdapter, im, output: { kind: 'rich-card', im } };
+      const localRunner = createTurnRunner(adapter, fakeRepo, fakeCards);
+      try {
+        await localRunner.runAgentTurn({
+          botContextId: 'cli_test_bot',
+          userId: 'ou_user',
+          userMessageId: 'msg-ask-fail-1',
+          text: 'first turn',
+          attachments: [],
+        });
+        await localRunner.runAgentTurn({
+          botContextId: 'cli_test_bot',
+          userId: 'ou_user',
+          userMessageId: 'msg-ask-fail-2',
+          text: 'queued follow-up',
+          attachments: [],
+        });
+        await expect(
+          h.dispatchInteraction({
+            kind: 'ask_user_question',
+            requestId: `ask-fail-${arm}`,
+            questions: [{ question: 'Proceed?', options: [{ label: 'Yes' }] }],
+          }),
+        ).resolves.toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
+
+        h.emit({ type: 'done', data: {} });
+        await vi.waitFor(() => expect(sentTexts).toContain('queued follow-up'));
+      } finally {
+        mocks.registerPending.mockReset();
+        h.emit({ type: 'done', data: {} });
+        await localRunner.disposeAllSessions();
+      }
+    },
+  );
 
   it('re-evaluates live channelToolScope owner attestation mid-turn and fails closed on revocation or conflict', async () => {
     const h = setupSession(async () => ({ accepted: true }));
@@ -2922,6 +3018,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     ['g/oc_demo', 'ou_alex', 'full'],
     ['g/oc_demo/omt_topic', 'ou_ben', 'full'],
     ['g/oc_demo', 'ou_alex', 'revoke'],
+    ['g/oc_demo/omt_topic', 'ou_ben', 'retry'],
     ['g/oc_demo', 'ou_alex', 'off'],
     ['g/oc_demo', 'ou_ben', 'lower'],
     ['g/oc_demo', 'ou_ben', 'stale'],
@@ -2956,6 +3053,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     const peekSessionById = async () => ({ ...(await mocks.findActiveSession()), permissionMode: runtime.mode });
     const localRunner = createTurnRunner(fakeAdapter, { ...fakeRepo, peekSessionById }, fakeCards, {
       personalGuests: { queueLimit: 5 },
+      ...(scenario === 'retry' ? { canSwitchAccount: async () => true, prepareUnhealthySession: async () => {} } : {}),
     });
     try {
       const result = await localRunner.dispatchAgentTurn({
@@ -2973,7 +3071,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         },
       });
       const options = h.send.mock.calls[0]?.[1];
-      expect(options).toBeDefined();
+      expect(options?.executionActor).toEqual({ version: 1, kind: 'guest', surface: 'im-bot' });
       if (scenario === 'stale' || scenario === 'downgraded-at-acceptance' || scenario === 'plan-pending-at-acceptance') {
         expect(result.kind).toBe('rejected');
         expect(stop).toHaveBeenCalledOnce();
@@ -2988,6 +3086,21 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         const { isGuestChannelQuestionOrigin } = await import('../../../maker-ipc/telegramQuestionReply');
         expect(isGuestChannelQuestionOrigin(options?.origin)).toBe(true);
         expect(watch).toHaveBeenCalledOnce();
+        if (scenario === 'retry') {
+          vi.useFakeTimers();
+          try {
+            h.emit({ type: 'error', data: {
+              reason: 'upstream-overload', isTerminal: true, message: 'Selected model is at capacity. Please try a different model.',
+            } });
+            await vi.advanceTimersByTimeAsync(1_600);
+            expect(h.send).toHaveBeenCalledTimes(2);
+            const retry = h.send.mock.calls[1]![1];
+            expect(retry?.executionActor).toEqual(options?.executionActor);
+            expect(retry?.turnPermissionPolicy).toBeUndefined();
+            expect(isGuestChannelQuestionOrigin(retry?.origin)).toBe(true);
+            expect(watch).toHaveBeenCalledTimes(2);
+          } finally { vi.useRealTimers(); }
+        }
         if (scenario === 'revoke') {
           const { readChannelToolScope } = await import('../channelToolScope');
           const readLive = () => readChannelToolScope({ sessionId: h.session.id, sessionInstanceId: h.session.instanceId });
@@ -3000,7 +3113,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       }
       h.emit({ type: 'done', data: {} });
       if (result.kind === 'accepted') await result.terminal;
-      if (watch.mock.calls.length) expect(stop).toHaveBeenCalledOnce();
+      expect(stop).toHaveBeenCalledTimes(watch.mock.calls.length);
     } finally { localRunner.disposeAllSessions(); }
   });
 

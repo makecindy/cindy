@@ -1430,7 +1430,7 @@
     "screenRecording": "Bildschirmaufnahme",
     "accessibility": "Tastatur- und Maussteuerung",
     "screenRecordingHelp": "Erlaube der laufenden {{app}}-App unter „Bildschirmaufnahme“ oder „Aufnahme von Bildschirm & Systemaudio“, den Bildschirm aufzunehmen. Öffne {{app}} erneut, wenn macOS dich dazu auffordert.",
-    "accessibilityHelp": "Wähle in „Datenschutz & Sicherheit“ die App aus dem Systemdialog. Unter „System & App Protection Override“ kannst du festlegen, welche Apps sie steuern darf. Aktiviere bei älteren Versionen die Bedienungshilfen.",
+    "accessibilityHelp": "Wähle in „Datenschutz & Sicherheit“ die App aus dem Systemdialog. Unter „Umgehen von Schutzfunktionen für System und Apps“ kannst du festlegen, welche Apps sie steuern darf. Aktiviere bei älteren Versionen die Bedienungshilfen.",
     "permissionChecking": "Wird geprüft…",
     "permissionGranted": "Erteilt",
     "permissionUnknown": "Unbestätigt",
@@ -1446,7 +1446,7 @@
     "title": "Remotedesktop",
     "allow": "Remotedesktop erlauben",
     "allowHint": "Erlaube deinen angemeldeten Geräten, alle Apps auf diesem Computer anzuzeigen und zu bedienen. Aktiviere oben auch die Gerätesteuerung.",
-    "permissionHint": "Erlaube auf dem Computer in den Systemeinstellungen die Bildschirmaufnahme und die Bedienungshilfen und stelle dann die Verbindung erneut her. Die Steuerungsberechtigung findest du ab macOS 27.3 unter „System & App Protection Override“, auf älteren Versionen unter „Bedienungshilfen“.",
+    "permissionHint": "Erlaube auf dem Computer in den Systemeinstellungen die Bildschirmaufnahme und die Bedienungshilfen und stelle dann die Verbindung erneut her. Die Steuerungsberechtigung findest du ab macOS 27.3 unter „Umgehen von Schutzfunktionen für System und Apps“, auf älteren Versionen unter „Bedienungshilfen“.",
     "inputUnsupported": "Die aktuelle Desktopumgebung dieses Computers unterstützt die Fernsteuerung von Tastatur und Maus in Cindy nicht.",
     "controlUnavailable": "Die Fernsteuerung von Tastatur und Maus ist vorübergehend nicht verfügbar. Verbinde dich erneut, um es noch einmal zu versuchen.",
     "standbyHint": "Der Dienst kann nach dem Beenden von Cindy im Hintergrund auf Verbindungen warten. Nach dem Trennen können Geräte erneut eine Verbindung herstellen. Schalte diese Option aus, um die Bereitschaft zu beenden.",
@@ -1677,7 +1677,7 @@
     "credentialSigningRequired": "Dem Mac-Entwicklungsbuild fehlt die Signaturkonfiguration. Starte Cindy auf dem Mac mit eingerichteter Signatur neu und versuche es erneut.",
     "credentialPasswordRejected": "Das Mac-Anmeldepasswort wurde nicht akzeptiert. Gib es erneut ein.",
     "credentialIdentityChanged": "Die Computeridentität konnte nicht überprüft werden. An ein nicht verifiziertes Gerät wurde kein Passwort gesendet.",
-    "credentialAccessibilityRequired": "Prüfe auf dem entfernten Mac die Steuerungsberechtigung der in der Anleitung zum Fernzugriff genannten App und stelle die Verbindung erneut her. Die Steuerungsberechtigung findest du ab macOS 27.3 unter „System & App Protection Override“, auf älteren Versionen unter „Bedienungshilfen“.",
+    "credentialAccessibilityRequired": "Prüfe auf dem entfernten Mac die Steuerungsberechtigung der in der Anleitung zum Fernzugriff genannten App und stelle die Verbindung erneut her. Die Steuerungsberechtigung findest du ab macOS 27.3 unter „Umgehen von Schutzfunktionen für System und Apps“, auf älteren Versionen unter „Bedienungshilfen“.",
     "credentialUnlockUnavailable": "Dieser Mac konnte nicht sicher entsperrt werden. Wähle dein Konto auf seinem Sperrbildschirm aus und verbinde dich erneut. Falls es weiterhin fehlschlägt, entsperre den Mac vor Ort.",
     "disconnecting": "Verbindung wird getrennt…",
     "loadingDisplayModes": "Auflösungen werden geladen…",
@@ -4033,7 +4033,7 @@
         },
         "accessibility": {
           "label": "Automatische Eingabe",
-          "tooltip": "Cindy darf Diktate in ausgewählten Apps einfügen, Text am Cursor zur Überarbeitung lesen und Änderungen für das Wörterbuch erkennen. Verwende je nach Anzeige auf deinem Mac „Bedienungshilfen“ oder „System & App Protection Override“."
+          "tooltip": "Cindy darf Diktate in ausgewählten Apps einfügen, Text am Cursor zur Überarbeitung lesen und Änderungen für das Wörterbuch erkennen. Verwende je nach Anzeige auf deinem Mac „Bedienungshilfen“ oder „Umgehen von Schutzfunktionen für System und Apps“."
         }
       },
       "interactionSound": {
@@ -7452,7 +7452,7 @@
         "permissionIntro": {
           "title": "Computerautomatisierung aktivieren",
           "description": "{{appName}} installiert oder startet Cua Driver lokal, um den Bildschirm zu lesen und Aktionen wie Klicken und Tippen auszuführen. Aktiviere dies nur, wenn du bewusst eine Aufgabe zur Computerautomatisierung gestartet hast.",
-          "macosDescription": "{{appName}} installiert oder startet Cua Driver lokal, um den Bildschirm zu lesen und Aktionen wie Klicken und Tippen auszuführen. Aktiviere dies nur, wenn du bewusst eine Aufgabe zur Computerautomatisierung gestartet hast. Erlaube CuaDriver die Bildschirmaufnahme. Wähle unter „System & App Protection Override“ die Apps, die es steuern darf. Aktiviere bei älteren macOS-Versionen die Bedienungshilfen.",
+          "macosDescription": "{{appName}} installiert oder startet Cua Driver lokal, um den Bildschirm zu lesen und Aktionen wie Klicken und Tippen auszuführen. Aktiviere dies nur, wenn du bewusst eine Aufgabe zur Computerautomatisierung gestartet hast. Erlaube CuaDriver die Bildschirmaufnahme. Wähle unter „Umgehen von Schutzfunktionen für System und Apps“ die Apps, die es steuern darf. Aktiviere bei älteren macOS-Versionen die Bedienungshilfen.",
           "confirm": "Weiter",
           "cancel": "Nicht jetzt"
         },
@@ -7473,7 +7473,7 @@
         },
         "permissions": {
           "title": "Systemzugriff",
-          "macosHint": "Erlaube CuaDriver die Bildschirmaufnahme. Wähle unter „System & App Protection Override“ die Apps, die es steuern darf. Aktiviere bei älteren Versionen die Bedienungshilfen.",
+          "macosHint": "Erlaube CuaDriver die Bildschirmaufnahme. Wähle unter „Umgehen von Schutzfunktionen für System und Apps“ die Apps, die es steuern darf. Aktiviere bei älteren Versionen die Bedienungshilfen.",
           "accessibilityLabel": "Tastatur- und Maussteuerung",
           "screenRecordingLabel": "Bildschirmaufnahme",
           "grant": "Erteilen",
@@ -7863,7 +7863,8 @@
           "failed": {
             "deploy": "Bereitstellung nicht abgeschlossen",
             "upgrade": "Aktualisierung nicht abgeschlossen",
-            "uninstall": "Entfernung nicht abgeschlossen"
+            "uninstall": "Entfernung nicht abgeschlossen",
+            "update": "Aktualisierung nicht abgeschlossen"
           },
           "elapsed": "Verstrichen: {{time}}",
           "logs": "Bereitstellungsprotokoll",
@@ -7889,7 +7890,9 @@
             "verify": "Erreichbarkeit von diesem Computer prüfen",
             "finish": "Fertig",
             "remove": "Dienst stoppen und Dateien löschen"
-          }
+          },
+          "updateIncompleteHint": "Die letzte Aktualisierung wurde nicht abgeschlossen. Die Relay-Konfiguration auf dem Server wurde möglicherweise geändert; starte die Aktualisierung erneut.",
+          "retryUpdate": "Aktualisierung wiederholen"
         },
         "server": {
           "inUse": "In Verwendung",
@@ -15819,6 +15822,16 @@
         "addTopicTitle": "Thementitel hinzufügen",
         "removeTopicTitle": "Thementitel entfernen",
         "topicPostManagersOnly": "Nur Gruppenbesitzer und Admins können neue Themen starten. Öffne ein vorhandenes Thema, um mitzudiskutieren.",
+        "sendPlugin": "Plugin senden",
+        "searchPlugins": "Öffentliche Plugins suchen",
+        "noPlugins": "Keine passenden Plugins",
+        "morePlugins": "Weitere Plugins",
+        "publicPlugins": "Öffentliche Plugins",
+        "organizationPlugins": "Organisationsplugins",
+        "searchOrganizationPlugins": "Plugins der Organisation suchen",
+        "organizationPluginDenied": "Plugin der Organisation · Kein Zugriff",
+        "pluginDetails": "Details anzeigen",
+        "removePlugin": "Plugin entfernen",
         "newTopic": "Neues Thema",
         "closeNewTopic": "Eingabefeld schließen",
         "slowmodeActive": "Langsamer Modus: 1 Nachricht alle {{duration}}",
@@ -20272,7 +20285,7 @@
       "unavailable": "Automatische Eingabe ist in der aktuellen App nicht verfügbar. Kopiere das Transkript und gib es manuell ein.",
       "unconfirmed": "Es konnte nicht bestätigt werden, ob die automatische Eingabe erfolgreich war. Kopiere bei Bedarf das Transkript.",
       "permission": "Für die Spracheingabe in der aktuellen App ist die Bedienungshilfen-Berechtigung erforderlich. Erteile sie und versuche es erneut.",
-      "appNotAllowed": "{{app}} darf diese App nicht steuern, daher wurde der Text nicht eingegeben. Füge die App in „System & App Protection Override“ für {{app}} hinzu oder kopiere den Text und füge ihn selbst ein.",
+      "appNotAllowed": "{{app}} darf diese App nicht steuern, daher wurde der Text nicht eingegeben. Füge die App in „Umgehen von Schutzfunktionen für System und Apps“ für {{app}} hinzu oder kopiere den Text und füge ihn selbst ein.",
       "failed": "Automatische Eingabe fehlgeschlagen. Kopiere das Transkript und gib es manuell ein.",
       "copiedToClipboard": "Drücke Strg+V, um in der aktuellen App einzufügen.",
       "clipboardUnconfirmed": "Es konnte nicht bestätigt werden, ob die System-Zwischenablage aktualisiert wurde. Klicke auf Kopieren, um den Text manuell zu kopieren."
@@ -20416,7 +20429,21 @@
       "jumpToSourceContext": "Zur ursprünglichen Frage springen",
       "followedUpBelow": "Unten nachträglich beantwortet",
       "followUpSending": "Antwort wird gesendet…",
-      "addFollowUp": "Weiter ergänzen"
+      "addFollowUp": "Weiter ergänzen",
+      "restoredTitle": "Fragen vor dem Neustart · {{count}}",
+      "restoredAskedAt": "Gefragt {{time}}",
+      "restoredStale": "Diese Frage wurde bereits bearbeitet oder ist nicht mehr verfügbar",
+      "restoredVerifyFailed": "Diese Frage konnte gerade nicht geprüft werden. Bitte erneut versuchen.",
+      "restoredDismiss": "Nicht mehr erinnern",
+      "restoredDismissHint": "Es wird keine Nachricht an die Aufgabe gesendet; die Karten bleiben im Chatverlauf",
+      "restoredFollowUpDisclaimer": "Vor dem Neustart gefragt. Die Aufgabe prüft, ob deine Antwort noch passt.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "Zurück",
+      "restoredNext": "Weiter",
+      "restoredExpand": "Fragen vor dem Neustart anzeigen",
+      "restoredCollapse": "Fragen vor dem Neustart ausblenden",
+      "restoredLoadFailed": "Diese Frage kann gerade nicht geladen werden",
+      "restoredRetry": "Erneut versuchen"
     },
     "planReviewBubble": {
       "title": "Planprüfung",
@@ -20660,6 +20687,9 @@
       "networkRecoveryAutoContinue": "Wird automatisch fortgesetzt, sobald das Netzwerk zurück ist",
       "networkRecoveryRemoteDeviceAutoContinue": "Wird automatisch fortgesetzt, sobald das Gerät wieder verbunden ist",
       "networkRecoveryAutoContinueTitle": "Diese Aufgabe wird automatisch fortgesetzt, sobald die Verbindung wiederhergestellt ist, sofern du nicht vorher eingreifst",
+      "remoteRunWaiting": "Die Ausführung wurde unterbrochen. Sobald der ausführende Computer wieder verfügbar ist, wird die ursprüngliche Unterhaltung fortgesetzt.",
+      "remoteRunEnded": "Die Ausführung wurde unterbrochen. Falls sie nicht automatisch weiterläuft, kannst du die ursprüngliche Unterhaltung manuell fortsetzen.",
+      "remoteRunManual": "Die Ausführung wurde unterbrochen und läuft nicht automatisch weiter. Prüfe die vorhandenen Ergebnisse und setze die ursprüngliche Unterhaltung dann manuell fort.",
       "usageLimitReached": "Das Modellkonto hat sein Nutzungslimit erreicht",
       "usageLimitReachedWithReset": "Das Modellkonto hat sein Nutzungslimit erreicht. Die Nutzung wird voraussichtlich um {{resetAt}} zurückgesetzt.",
       "usageLimitReachedNoReset": "Das Modellkonto hat sein Nutzungslimit erreicht. Warte, bis das Limit zurückgesetzt wird, oder wechsle vor dem erneuten Versuch zu einem anderen Modell.",
@@ -20776,7 +20806,8 @@
       "usageLimitReachedWithProvider": "Dein {{provider}}-Konto hat das Nutzungslimit erreicht",
       "usageLimitReachedWithResetWithProvider": "Dein {{provider}}-Konto hat das Nutzungslimit erreicht. Voraussichtliche Zurücksetzung: {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Dein {{provider}}-Konto hat das Nutzungslimit erreicht. Warte auf die Zurücksetzung oder wechsle das Modell.",
-      "invalidEncryptedContentWithProvider": "{{provider}} kann Teile des verschlüsselten Verlaufs nicht lesen. Wechsle zum ursprünglichen Anbieter zurück oder fahre in einer neuen Aufgabe fort."
+      "invalidEncryptedContentWithProvider": "{{provider}} kann Teile des verschlüsselten Verlaufs nicht lesen. Wechsle zum ursprünglichen Anbieter zurück oder fahre in einer neuen Aufgabe fort.",
+      "acpPolicyRefusal": "Die Engine hat diesen Durchgang gemäß ihrer Zugriffsrichtlinie abgelehnt."
     },
     "backgroundActivity": {
       "status": "Hintergrund-Unteraufgaben laufen, Modellnutzung fällt weiterhin an…",
@@ -21919,6 +21950,8 @@
       "mailRemoveAttachment": "{{name}} entfernen",
       "mailUpdated": "Entwurf aktualisiert (schreibgeschützt)",
       "mailLegacy": "Entwurfsverlauf (schreibgeschützt)",
+      "mailBodyTooLong": "Die Nachricht überschreitet das Längenlimit. Kürze sie vor dem Senden.",
+      "mailBodyInvalidCharacter": "Die Nachricht enthält nicht unterstützte Steuerzeichen. Entferne sie vor dem Senden.",
       "taskAutoArchived": "„{{title}}“ archiviert",
       "taskAutoArchivedUndo": "Rückgängig",
       "taskAutoArchivePending": "Wird beim Verlassen dieser Aufgabe archiviert",
@@ -22683,6 +22716,11 @@
       "taskInfoTip": {
         "tokens": "Tokens gesamt",
         "cost": "Gesamtkosten"
+      },
+      "unmergedChanges": {
+        "label": "Nicht gemergt",
+        "uncommitted": "Enthält nicht committete Änderungen",
+        "unmerged": "Committet, aber noch nicht in den Ziel-Branch gemergt"
       },
       "dateGroup": {
         "today": "Heute",
@@ -23605,6 +23643,7 @@
         "menuSave": "Speichern",
         "menuInsertTable": "Tabelle einfügen",
         "externalChangeBlocked": "Die Datei wurde auf dem Datenträger geändert. Automatisches Speichern pausiert; speichere manuell, um sie zu überschreiben.",
+        "externalChangeManualBlocked": "Die Datei wurde auf dem Datenträger geändert. Erneut speichern, um sie zu überschreiben, oder die Datei neu öffnen, um den aktuellen Inhalt zu laden.",
         "accessAcl": "Die Dateirechte können nicht beibehalten werden. Kopiere deinen Entwurf, prüfe die Dateirechte und ACL-Tools und versuche es erneut.",
         "targetChanged": "Die Datei verweist jetzt auf einen anderen Speicherort. Dein Entwurf ist noch im Editor. Kopiere ihn, bevor du die Datei erneut öffnest.",
         "notUtf8": "Die Datei ist nicht UTF-8-kodiert und wurde nicht gespeichert, damit ihr Inhalt nicht beschädigt wird. Kopiere nur deine eigenen Änderungen und bearbeite die Datei in einem Editor, der ihre Kodierung unterstützt.",
@@ -25355,7 +25394,7 @@
       "expired": "Eingabeübergabe wegen zu langer Wartezeit beendet."
     },
     "failure": {
-      "permission": "Cindy kann die Oberfläche auf diesem Mac nicht lesen. Prüfe die Steuerungsberechtigung für die laufende Cindy-App. Die Steuerungsberechtigung findest du ab macOS 27.3 unter „System & App Protection Override“, auf älteren Versionen unter „Bedienungshilfen“. Darf Cindy nur ausgewählte Apps steuern, füge auch diese App hinzu.",
+      "permission": "Cindy kann die Oberfläche auf diesem Mac nicht lesen. Prüfe die Steuerungsberechtigung für die laufende Cindy-App. Die Steuerungsberechtigung findest du ab macOS 27.3 unter „Umgehen von Schutzfunktionen für System und Apps“, auf älteren Versionen unter „Bedienungshilfen“. Darf Cindy nur ausgewählte Apps steuern, füge auch diese App hinzu.",
       "target_gone": "Das Zielfenster wurde geschlossen.",
       "unreadable": "Dieser Bildschirm kann nicht gelesen werden. Du kannst den Schritt auf dem Host-Computer abschließen und dann an den Agent zurückgeben.",
       "action_failed": "Diese Aktion hatte keine Wirkung. Prüfe den Bildschirm und versuche es erneut.",
@@ -26926,7 +26965,8 @@
       "starting": "Wird gestartet…",
       "cancel": "Abbrechen",
       "failed": "Ziel konnte nicht erstellt werden",
-      "busy": "Eine andere Erstellung läuft bereits. Versuch es gleich noch einmal."
+      "busy": "Eine andere Erstellung läuft bereits. Versuch es gleich noch einmal.",
+      "attachmentsNotIncluded": "Anhänge, Bilder und Seitenkommentare im Eingabefeld werden nicht in das Ziel übernommen und bleiben im Eingabefeld erhalten."
     },
     "usageLimitedUntil": "wird um {{time}} fortgesetzt",
     "capacityRetryAt": "Erneuter Versuch um {{time}}",
@@ -30533,11 +30573,11 @@
     }
   },
   "macControlPermission": {
-    "pane": "System & App Protection Override",
-    "selectApp": "Wähle in „System & App Protection Override“ {{app}} und klicke rechts auf ⓘ. Fehlt die App, füge die laufende Kopie mit + hinzu.",
+    "pane": "Umgehen von Schutzfunktionen für System und Apps",
+    "selectApp": "Wähle in „Umgehen von Schutzfunktionen für System und Apps“ {{app}} und klicke rechts auf ⓘ. Fehlt die App, füge die laufende Kopie mit + hinzu.",
     "review": "$t(macControlPermission.selectApp)\nFalls angeboten, lässt sich die Kontrolle auf ausgewählte Apps beschränken. Vollständige Kontrolle erlaubt Zugriff auf alle Apps und Daten. Wenn du zustimmst, lies und bestätige jeden Punkt und erlaube den Zugriff unten im Fenster.",
-    "reviewWholeMac": "$t(macControlPermission.selectApp)\nTastatur und Maus aus der Ferne wirken auf den ganzen Mac und brauchen deshalb die Kontrolle über den ganzen Mac: Wähle beim Hinzufügen mit + „Override System Protections“; ist die App schon aufgeführt, aktiviere unter ⓘ „Control Your Entire Mac and All Apps“. Sind nur ausgewählte Apps erlaubt, blockiert macOS jede Tastatur- und Mauseingabe aus der Ferne. Prüfe vor dem Erlauben den Zugriff, den macOS auflistet.",
-    "chosenAppsOnly": "{{app}} darf nur die ausgewählten Apps steuern, daher blockiert macOS jede Tastatur- und Mauseingabe aus der Ferne. Für die Fernsteuerung klicke in „System & App Protection Override“ neben {{app}} auf ⓘ und aktiviere „Control Your Entire Mac and All Apps“."
+    "reviewWholeMac": "$t(macControlPermission.selectApp)\nTastatur und Maus aus der Ferne wirken auf den ganzen Mac und brauchen deshalb die Kontrolle über den ganzen Mac: Wähle beim Hinzufügen mit + „Schutzfunktionen des Systems umgehen“; ist die App schon aufgeführt, aktiviere unter ⓘ „Den gesamten Mac und alle Apps steuern“. Sind nur ausgewählte Apps erlaubt, blockiert macOS jede Tastatur- und Mauseingabe aus der Ferne. Prüfe vor dem Erlauben den Zugriff, den macOS auflistet.",
+    "chosenAppsOnly": "{{app}} darf nur die ausgewählten Apps steuern, daher blockiert macOS jede Tastatur- und Mauseingabe aus der Ferne. Für die Fernsteuerung klicke in „Umgehen von Schutzfunktionen für System und Apps“ neben {{app}} auf ⓘ und aktiviere „Den gesamten Mac und alle Apps steuern“."
   },
   "shortcuts": {
     "palette": {

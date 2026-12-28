@@ -1,4 +1,4 @@
-import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { acpHostProviderIdFromProviderId } from '@cindy/maker-core';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { beginRouteObservation, observeRouteEvent } from '../model-groups/routeQuality.js';
@@ -108,7 +108,10 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
     SessionTurnActivityTracker,
     'isSessionInTurn' | 'setSessionInTurn'
   >;
-  readonly productTurnWallClockTracker: Pick<ProductTurnWallClockTracker, 'start' | 'finish'>;
+  readonly productTurnWallClockTracker: Pick<
+    ProductTurnWallClockTracker,
+    'start' | 'finish' | 'cancelPendingContinuation'
+  >;
   readonly productTurnUsageTargetTracker: Pick<ProductTurnUsageTargetTracker, 'clear'>;
   readonly advanceSessionTurnBoundaryGeneration: (sessionId: string) => number;
   readonly gitSnapshotCoordinator: Pick<
@@ -127,7 +130,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
   readonly agentInputCoordinatorHolder: Pick<
     AgentInputCoordinator,
     'onTurnEvent' | 'noteSuppressedTerminalError' | 'getActiveInputClientId' | 'getActiveInputClientIds' | 'getAcceptedInputProvenance' | 'isActiveTaskCoordination'
-  > & Partial<Pick<AgentInputCoordinator, 'getPendingSteerAcceptance' | 'isActiveInputOwnerAuthored' | 'reclaimDiscardedSteers' | 'noteDirectAcpLeadToolEvent'>> | null;
+  > & Partial<Pick<AgentInputCoordinator, 'getPendingSteerAcceptance' | 'isActiveInputOwnerAuthored' | 'reclaimDiscardedSteers' | 'noteDirectAcpLeadToolEvent' | 'getActiveTurnDeliveredInputs'>> | null;
   readonly handleSilentStopTurnEnd: (
     session: Session,
     doneAt: number,
@@ -182,9 +185,16 @@ export function prepareSessionEvent(
   if (typeof event.turnAttemptToken === 'number') {
     deps.interruptedTurnAutoResumeGuard.noteAttemptEvent(session.id, event.turnAttemptToken);
   }
-  const terminalInputIds = event.turnScope !== 'background'
-    && (event.type === 'done' || (event.type === 'error' && isTerminalTurnErrorEvent(event)))
+  const isForegroundTerminal = event.turnScope !== 'background'
+    && (event.type === 'done' || (event.type === 'error' && isTerminalTurnErrorEvent(event)));
+  const terminalInputIds = isForegroundTerminal
     ? deps.agentInputCoordinatorHolder?.getActiveInputClientIds?.(session.id, event.sessionTurnGeneration)
+    : undefined;
+  const terminalDeliveredTurn = isForegroundTerminal && deps.agentInputCoordinatorHolder?.getActiveTurnDeliveredInputs
+    ? deps.agentInputCoordinatorHolder.getActiveTurnDeliveredInputs(session.id, {
+        vendorTurnGeneration: event.sessionTurnGeneration,
+        sessionInstanceId: event.sessionInstanceId ?? session.instanceId,
+      })
     : undefined;
   const pluginTargetInputIds = terminalInputIds?.filter(id => id.startsWith('plugin-target:')) ?? [];
   const botTaskResultInputIds = event.type === 'done'
@@ -346,7 +356,7 @@ export function prepareSessionEvent(
       }
       if (
         (event.source === 'claude-code' || event.source === 'codex' || event.source === 'pi') &&
-        admitUsage?.() !== false && !deps.turnModelPromiseBySession.has(session.id)
+        admitUsage?.() !== false && (!wasInTurn || !deps.turnModelPromiseBySession.has(session.id))
       ) {
         deps.turnModelPromiseBySession.set(session.id, deps.readSessionModelForUsage(session.id));
       }
@@ -459,8 +469,8 @@ export function prepareSessionEvent(
     finalizeTurnChangeSet(session.id, null, 'partial');
     settleAutoResumeAttemptOnTerminalError(deps, session, event);
     shouldMarkTurnTerminalIdleAfterBroadcast = true;
-    if (admitUsage?.() !== false && (event.source === 'claude-code' || event.source === 'codex' || event.source === 'pi')) {
-      deps.turnModelPromiseBySession.delete(session.id);
+    if (event.source === 'claude-code') {
+      deps.productTurnWallClockTracker.cancelPendingContinuation(session.id);
     }
     const { errData, message: terminalErrorMessage, signals: terminalErrorSignals } =
       readTerminalTurnErrorSignals(attributedEvent, broadcastEvent, {
@@ -471,7 +481,7 @@ export function prepareSessionEvent(
       });
     isPlannedUpgradeClose =
       errData?.reason === 'remote_daemon_closed' && isCcMgrUpgradeInFlight(session.id);
-    if (errData?.reason !== ACP_ACTION_REQUIRED_REASON) {
+    if (errData?.reason !== ACP_ACTION_REQUIRED_REASON && errData?.reason !== ACP_POLICY_REFUSAL_REASON) {
       isRemoteAuthRetry = deps.isRemoteAuthRetryErrorEvent(session, event);
       isGatewayProxyTokenRecovery = deps.isGatewayProxyTokenRecoveryErrorEvent(session.id, event);
     }
@@ -505,6 +515,7 @@ export function prepareSessionEvent(
     botTaskResultInputIds,
     pluginTargetInputIds,
     activeInputId,
+    terminalDeliveredTurn,
     groupLaneInputClientId,
     pendingSteerAcceptance,
     groupLaneInputClientIds: activeInputId ? terminalInputIds : undefined,

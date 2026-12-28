@@ -935,6 +935,7 @@ it.for(['unchanged', 'preparation', 'acceptance', 'blocked'])(
     if (phase === 'unchanged') {
       await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce());
       expect(provider).toHaveBeenCalledOnce();
+      expect(vi.mocked(session.send).mock.calls[0]?.[1]?.executionActor).toMatchObject({ kind: 'guest' });
       expect(memberAccess.assertCurrent).toHaveBeenCalled();
       expect(release).not.toHaveBeenCalled();
     } else {

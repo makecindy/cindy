@@ -1096,3 +1096,44 @@ export function evaluateCredentialBoundary(
   }
   return { confirmCredentials: true, reason: 'untrusted-third-party-provider' };
 }
+
+export type ExecutionActorKind = 'owner' | 'automation' | 'guest' | 'unknown';
+
+export interface ExecutionActor {
+  readonly version: 1;
+  readonly kind: ExecutionActorKind;
+  readonly surface?: string;
+}
+
+export const UNKNOWN_EXECUTION_ACTOR: ExecutionActor = Object.freeze({
+  version: 1,
+  kind: 'unknown',
+});
+
+const AUTOMATION_SELF_OUTLETS: ReadonlySet<SelfZoneOutlet> = new Set([
+  'scheduler',
+  'session-handoff',
+  'plugin-task',
+]);
+
+export function deriveExecutionActor(subject: ExecutionSubject): ExecutionActor {
+  assertSealedExecutionSubject(subject);
+  if (subject.zone === 'self') {
+    const kind: ExecutionActorKind = AUTOMATION_SELF_OUTLETS.has(subject.outlet)
+      ? 'automation'
+      : 'owner';
+    return Object.freeze({
+      version: 1,
+      kind,
+      surface: subject.outlet,
+    });
+  }
+  const kind: ExecutionActorKind = subject.policy.requesterAuthority === 'guest'
+    ? 'guest'
+    : 'unknown';
+  return Object.freeze({
+    version: 1,
+    kind,
+    surface: subject.surface,
+  });
+}

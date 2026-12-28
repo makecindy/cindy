@@ -24,7 +24,7 @@ import { CountBadge } from '@/components/ui/badge';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
 import { AttentionDot, type DotTone } from '@/components/sidebar/AttentionDot';
-import { useAnyGhostUnread, useGhostUnread } from '@/cindy-brain/ghostUnreadStore';
+import { useAnyGhostUnread, useGhostBadgeTone } from '@/cindy-brain/ghostUnreadStore';
 import { useGhostMainViews, type GhostMainViewItem } from '@/cindy-brain/ghostMainViews';
 import { pluginViewNavigationState } from '@/cindy-brain/pluginViewUsage';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
@@ -195,7 +195,7 @@ function SidebarNavigationMoreAppItem({ app, unseen }: { app: GhostMainViewItem;
   const { t } = useTranslation();
   const navigate = useNavigate();
   const openDetailsRef = useRef(false);
-  const unread = useGhostUnread(app.instanceId);
+  const tone = useGhostBadgeTone([app.instanceId]);
   const AppIcon = MAIN_VIEW_ICONS[app.icon];
   const manageLabel = t('settings.ghosts.page.manageAria', { name: app.manifest.name });
   const ghostId = encodeURIComponent(app.instanceId);
@@ -207,7 +207,7 @@ function SidebarNavigationMoreAppItem({ app, unseen }: { app: GhostMainViewItem;
         if (openDetails) navigate(`/settings?tab=ghosts&ghost=${ghostId}`);
         else navigate(`/apps/${ghostId}`, { state: pluginViewNavigationState(app.instanceId, 'main-view') });
       }}
-      aria-description={unread ? t('bots.avatarStatus.unread') : undefined}
+      aria-description={tone ? t('bots.avatarStatus.unread') : undefined}
       className="group/more-app gap-2.5"
     >
       <PluginNavIcon
@@ -219,7 +219,7 @@ function SidebarNavigationMoreAppItem({ app, unseen }: { app: GhostMainViewItem;
         strokeWidth={1.8}
       />
       <span className="min-w-0 flex-1 truncate">{app.title}</span>
-      {unread && <AttentionDot size={6} />}
+      {tone && <AttentionDot tone={tone} size={6} />}
       {unseen && <NewTag />}
       <Tip text={manageLabel} side="right">
         <button
@@ -248,7 +248,7 @@ function SidebarNavigationMoreMenu({
   onCustomize,
   onCloseAutoFocus,
 }: {
-  trigger: (open: boolean) => React.ReactNode;
+  trigger: (open: boolean, tone: DotTone | undefined) => React.ReactNode;
   hiddenIds: readonly SidebarNavigationEntryId[];
   actions: Record<SidebarNavigationItemId, SidebarNavigationAction>;
   appFor: (id: SidebarNavigationEntryId) => GhostMainViewItem | undefined;
@@ -262,10 +262,14 @@ function SidebarNavigationMoreMenu({
     onOpenChange: (open) => { if (!open && unseen.size > 0) onSeen(); },
     onCloseAutoFocus,
   });
+  const tone = useGhostBadgeTone(hiddenIds.flatMap((id) => {
+    const app = appFor(id);
+    return app ? [app.instanceId] : [];
+  }));
   if (hiddenIds.length === 0 && !onCustomize) return null;
   return (
     <DropdownMenu open={menu.open} onOpenChange={menu.onOpenChange} modal={false}>
-      <DropdownMenuTrigger asChild {...menu.triggerProps}>{trigger(menu.open)}</DropdownMenuTrigger>
+      <DropdownMenuTrigger asChild {...menu.triggerProps}>{trigger(menu.open, tone)}</DropdownMenuTrigger>
       <DropdownMenuContent
         side="right"
         align="start"
@@ -380,18 +384,19 @@ export function SidebarRailNavigation({
         unseen={entries.unseen}
         onSeen={entries.markSeen}
         onCloseAutoFocus={handleMoreCloseAutoFocus}
-        trigger={(open) => (
+        trigger={(open, tone) => (
           <Tip text={t('sidebar.navigation.more')} side="right" controlledOpen={open ? false : undefined}>
             <button
               type="button"
               className={cn(SIDEBAR_RAIL_ICON_BUTTON_CLASS, 'relative')}
+              aria-description={tone ? t('bots.avatarStatus.unread') : undefined}
               aria-label={entries.unseen.size > 0
                 ? `${t('sidebar.navigation.more')} · ${t('sidebar.navigation.new')}`
                 : t('sidebar.navigation.more')}
             >
               <Ellipsis size={18} />
-              {entries.unseen.size > 0 && (
-                <AttentionDot size={6} className="absolute right-1.5 top-1.5" />
+              {(tone || entries.unseen.size > 0) && (
+                <AttentionDot tone={tone} size={6} className="absolute right-1.5 top-1.5" />
               )}
             </button>
           </Tip>
@@ -591,11 +596,12 @@ export function SidebarTopNav({
       unseen={entries.unseen}
       onSeen={entries.markSeen}
       onCustomize={() => setCustomizing(true)}
-      trigger={() => (
+      trigger={(_, tone) => (
         <button
           type="button"
           className={cn(ROW_CLASS, 'data-[state=open]:bg-sidebar-item-hover')}
           {...themeDecorRowProps(false)}
+          aria-description={tone ? t('bots.avatarStatus.unread') : undefined}
           aria-label={entries.unseen.size > 0
             ? `${t('sidebar.navigation.more')} · ${t('sidebar.navigation.new')}`
             : t('sidebar.navigation.more')}
@@ -606,7 +612,8 @@ export function SidebarTopNav({
             className="shrink-0 text-[var(--sidebar-nav-text)]"
           />
           <span className="leading-none">{t('sidebar.navigation.more')}</span>
-          {entries.unseen.size > 0 && <NewTag className="ml-auto" />}
+          {tone && <AttentionDot tone={tone} size={6} className="ml-auto" />}
+          {entries.unseen.size > 0 && <NewTag className={tone ? undefined : 'ml-auto'} />}
         </button>
       )}
     />

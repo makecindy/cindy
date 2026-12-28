@@ -823,6 +823,9 @@
     "unexecutedToolMarkup": "El modelo escribió una llamada a una herramienta como texto. No se pudo confirmar la ejecución, por lo que este turno no se completó.",
     "codexCompactionNotConverging": "Codex detuvo el turno porque el tamaño de contexto indicado apenas bajó tras varias compactaciones. Se desconoce la causa. Antes de continuar, revisa los mensajes en cola y consulta el estado de las acciones externas en modo de solo lectura. Si tienes dudas, no vuelvas a enviarlas.",
     "codexCompactionNotConvergingModelSwitch": "Codex detuvo el turno tras varias compactaciones del contexto. Se cambió de modelo durante la tarea. Puedes volver al original. Antes de continuar, revisa los mensajes en cola y consulta el estado de las acciones externas en modo de solo lectura. Si tienes dudas, no vuelvas a enviarlas.",
+    "remoteRunWaiting": "La ejecución se interrumpió. Se está esperando a que se recupere la computadora donde se ejecutaba; después continuará la conversación original.",
+    "remoteRunEnded": "La ejecución se interrumpió. Si no continúa automáticamente, puedes continuar la conversación original manualmente.",
+    "remoteRunManual": "La ejecución se interrumpió y no continuará automáticamente. Revisa los resultados existentes y continúa la conversación original manualmente.",
     "codexReconnectStalled": "No se pudo restablecer la conexión con el modelo en 2 minutos.",
     "reconnectAutoResumeDisabled": "La continuación automática está desactivada.",
     "reconnectAutoResumeExhausted": "Se alcanzó el límite de reintentos automáticos.",
@@ -866,7 +869,8 @@
     "providerRateLimited": "El proveedor está limitando la frecuencia de las solicitudes. Espera un momento e inténtalo de nuevo.",
     "providerQuotaExhausted": "Cuota o saldo insuficiente en la cuenta del proveedor de modelos. Revisa tu cuenta del proveedor.",
     "providerQuotaExhaustedWithProvider": "Tu cuenta de {{provider}} no tiene suficiente cuota o saldo. Revisa el estado de la cuenta.",
-    "usageLimitReachedWithProvider": "Tu cuenta de {{provider}} ha alcanzado el límite de uso"
+    "usageLimitReachedWithProvider": "Tu cuenta de {{provider}} ha alcanzado el límite de uso",
+    "acpPolicyRefusal": "El motor rechazó este turno según su política de acceso."
   },
   "row": {
     "markRead": "Marcar como leído",

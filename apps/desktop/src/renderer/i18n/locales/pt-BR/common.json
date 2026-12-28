@@ -1448,7 +1448,7 @@
     "screenRecording": "Gravação de tela",
     "accessibility": "Controle do teclado e do mouse",
     "screenRecordingHelp": "Permita que a cópia da {{app}} em uso grave a tela em Gravação de Tela ou Gravação da Tela e Áudio do Sistema. Reabra a {{app}} se o macOS pedir.",
-    "accessibilityHelp": "Em Privacidade e Segurança, selecione o app indicado pelo sistema. Se aparecer System & App Protection Override, escolha os apps que ele pode controlar. Em versões anteriores, ative Acessibilidade.",
+    "accessibilityHelp": "Em Privacidade e Segurança, selecione o app indicado pelo sistema. Se aparecer “Ignorar Proteção do Sistema e dos Apps”, escolha os apps que ele pode controlar. Em versões anteriores, ative Acessibilidade.",
     "permissionChecking": "Verificando…",
     "permissionGranted": "Concedida",
     "permissionUnknown": "Não confirmada",
@@ -1464,7 +1464,7 @@
     "title": "Área de trabalho remota",
     "allow": "Permitir área de trabalho remota",
     "allowHint": "Permita que seus dispositivos conectados à conta visualizem e operem todos os apps neste computador. Ative também o controle de dispositivos acima.",
-    "permissionHint": "No computador, permita a gravação de tela e a acessibilidade nas configurações do sistema e reconecte. No macOS 27.3 ou posterior, a permissão de controle fica em “System & App Protection Override”. Nas versões anteriores, abra Acessibilidade.",
+    "permissionHint": "No computador, permita a gravação de tela e a acessibilidade nas configurações do sistema e reconecte. No macOS 27.3 ou posterior, a permissão de controle fica em “Ignorar Proteção do Sistema e dos Apps”. Nas versões anteriores, abra Acessibilidade.",
     "inputUnsupported": "O ambiente de área de trabalho atual deste computador não oferece suporte ao controle remoto do teclado e do mouse no Cindy.",
     "controlUnavailable": "O controle remoto do teclado e do mouse está temporariamente indisponível. Reconecte para tentar novamente.",
     "standbyHint": "Quando ativado, o serviço pode aguardar conexões em segundo plano após sair do Cindy. Depois de desconectar, os dispositivos podem se conectar de novo. Desative esta opção para parar o serviço.",
@@ -1695,7 +1695,7 @@
     "credentialSigningRequired": "A versão de desenvolvimento para Mac está sem configuração de assinatura. Reinicie o Cindy no Mac com a assinatura configurada e tente novamente.",
     "credentialPasswordRejected": "A senha de login do Mac não foi aceita. Digite-a novamente.",
     "credentialIdentityChanged": "Não foi possível verificar a identidade do computador. Nenhuma senha foi enviada a um dispositivo não verificado.",
-    "credentialAccessibilityRequired": "No Mac remoto, confira a permissão de controle do app indicado no guia da área de trabalho remota e conecte-se novamente. No macOS 27.3 ou posterior, a permissão de controle fica em “System & App Protection Override”. Nas versões anteriores, abra Acessibilidade.",
+    "credentialAccessibilityRequired": "No Mac remoto, confira a permissão de controle do app indicado no guia da área de trabalho remota e conecte-se novamente. No macOS 27.3 ou posterior, a permissão de controle fica em “Ignorar Proteção do Sistema e dos Apps”. Nas versões anteriores, abra Acessibilidade.",
     "credentialUnlockUnavailable": "Não foi possível desbloquear este Mac com segurança. Selecione sua conta na tela de bloqueio e reconecte; se ainda falhar, desbloqueie o Mac localmente.",
     "disconnecting": "Desconectando…",
     "loadingDisplayModes": "Carregando resoluções…",
@@ -4081,7 +4081,7 @@
         },
         "accessibility": {
           "label": "Entrada automática",
-          "tooltip": "Permita que a Cindy insira ditado nos apps escolhidos, leia o texto perto do cursor para aprimorá-lo e detecte alterações para o dicionário. Use Acessibilidade ou System & App Protection Override, conforme a opção exibida no Mac."
+          "tooltip": "Permita que a Cindy insira ditado nos apps escolhidos, leia o texto perto do cursor para aprimorá-lo e detecte alterações para o dicionário. Use Acessibilidade ou “Ignorar Proteção do Sistema e dos Apps”, conforme a opção exibida no Mac."
         }
       },
       "interactionSound": {
@@ -7531,7 +7531,7 @@
         "permissionIntro": {
           "title": "Ativar automação do computador",
           "description": "{{appName}} instalará ou iniciará Cua Driver localmente para ler a tela e realizar ações como clicar e digitar. Ative apenas quando você tiver iniciado intencionalmente uma tarefa de automação do computador.",
-          "macosDescription": "{{appName}} instalará ou iniciará Cua Driver localmente para ler a tela e realizar ações como clicar e digitar. Ative apenas quando você tiver iniciado intencionalmente uma tarefa de automação do computador. Permita a gravação da tela para o CuaDriver. Em System & App Protection Override, escolha os apps que ele pode controlar. Em versões anteriores do macOS, ative Acessibilidade.",
+          "macosDescription": "{{appName}} instalará ou iniciará Cua Driver localmente para ler a tela e realizar ações como clicar e digitar. Ative apenas quando você tiver iniciado intencionalmente uma tarefa de automação do computador. Permita a gravação da tela para o CuaDriver. Em “Ignorar Proteção do Sistema e dos Apps”, escolha os apps que ele pode controlar. Em versões anteriores do macOS, ative Acessibilidade.",
           "confirm": "Continuar",
           "cancel": "Agora não"
         },
@@ -7552,7 +7552,7 @@
         },
         "permissions": {
           "title": "Acesso ao sistema",
-          "macosHint": "Permita a gravação da tela para o CuaDriver. Em System & App Protection Override, escolha os apps que ele pode controlar. Em versões anteriores, ative Acessibilidade.",
+          "macosHint": "Permita a gravação da tela para o CuaDriver. Em “Ignorar Proteção do Sistema e dos Apps”, escolha os apps que ele pode controlar. Em versões anteriores, ative Acessibilidade.",
           "accessibilityLabel": "Controle do teclado e do mouse",
           "screenRecordingLabel": "Gravação de Tela",
           "grant": "Conceder",
@@ -7944,7 +7944,8 @@
           "failed": {
             "deploy": "A implantação não foi concluída",
             "upgrade": "A atualização não foi concluída",
-            "uninstall": "A remoção não foi concluída"
+            "uninstall": "A remoção não foi concluída",
+            "update": "A atualização não foi concluída"
           },
           "elapsed": "Tempo decorrido: {{time}}",
           "logs": "Log da implantação",
@@ -7970,7 +7971,9 @@
             "verify": "Verificar se este computador consegue acessá-lo",
             "finish": "Concluído",
             "remove": "Interromper o serviço e excluir arquivos"
-          }
+          },
+          "updateIncompleteHint": "A última atualização não foi concluída. A configuração do relay no servidor pode ter mudado; tente atualizar novamente.",
+          "retryUpdate": "Tentar atualizar novamente"
         },
         "server": {
           "inUse": "Em uso",
@@ -15984,6 +15987,16 @@
         "addTopicTitle": "Adicionar título do tópico",
         "removeTopicTitle": "Remover título do tópico",
         "topicPostManagersOnly": "Somente o proprietário e os administradores podem criar novos tópicos. Abra um tópico existente para participar.",
+        "sendPlugin": "Enviar plugin",
+        "searchPlugins": "Pesquisar plugins públicos",
+        "noPlugins": "Nenhum plugin encontrado",
+        "morePlugins": "Mais plugins",
+        "publicPlugins": "Plugins públicos",
+        "organizationPlugins": "Plugins da organização",
+        "searchOrganizationPlugins": "Pesquisar plugins da organização",
+        "organizationPluginDenied": "Plugin da organização · Sem acesso",
+        "pluginDetails": "Ver detalhes",
+        "removePlugin": "Remover plugin",
         "newTopic": "Novo tópico",
         "closeNewTopic": "Fechar editor de tópico",
         "slowmodeActive": "Modo lento: 1 mensagem a cada {{duration}}",
@@ -20492,7 +20505,7 @@
       "unavailable": "A inserção automática não está disponível no aplicativo atual. Copie a transcrição e insira manualmente.",
       "unconfirmed": "Não foi possível confirmar se a inserção automática funcionou. Copie a transcrição se necessário.",
       "permission": "A permissão de acessibilidade é necessária para inserir o texto de voz no aplicativo atual. Conceda a permissão e tente novamente.",
-      "appNotAllowed": "{{app}} não tem permissão para controlar este app, por isso o texto não foi inserido. Adicione este app para {{app}} em “System & App Protection Override” ou copie o texto e cole você mesmo.",
+      "appNotAllowed": "{{app}} não tem permissão para controlar este app, por isso o texto não foi inserido. Adicione este app para {{app}} em “Ignorar Proteção do Sistema e dos Apps” ou copie o texto e cole você mesmo.",
       "failed": "Falha na inserção automática. Copie a transcrição e insira manualmente.",
       "copiedToClipboard": "Pressione Ctrl+V para colar no aplicativo atual.",
       "clipboardUnconfirmed": "Não foi possível confirmar se a área de transferência do sistema foi atualizada. Clique em Copiar para copiar o texto manualmente."
@@ -20636,7 +20649,21 @@
       "jumpToSourceContext": "Ir para a pergunta original",
       "followedUpBelow": "Respondido abaixo",
       "followUpSending": "Enviando resposta…",
-      "addFollowUp": "Complementar"
+      "addFollowUp": "Complementar",
+      "restoredTitle": "Perguntas de antes de reiniciar · {{count}}",
+      "restoredAskedAt": "Perguntado {{time}}",
+      "restoredStale": "Esta pergunta já foi tratada ou não está mais disponível",
+      "restoredVerifyFailed": "Não foi possível verificar esta pergunta agora. Tente novamente.",
+      "restoredDismiss": "Parar de lembrar",
+      "restoredDismissHint": "Nenhuma mensagem é enviada à tarefa; os cartões continuam no histórico do chat",
+      "restoredFollowUpDisclaimer": "Pergunta de antes de reiniciar. A tarefa vai verificar se sua resposta ainda vale.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "Anterior",
+      "restoredNext": "Próxima",
+      "restoredExpand": "Mostrar perguntas de antes de reiniciar",
+      "restoredCollapse": "Ocultar perguntas de antes de reiniciar",
+      "restoredLoadFailed": "Não foi possível carregar esta pergunta agora",
+      "restoredRetry": "Tentar novamente"
     },
     "planReviewBubble": {
       "title": "Revisão do plano",
@@ -20892,6 +20919,9 @@
       "networkRecoveryAutoContinue": "Continua automaticamente quando a rede voltar",
       "networkRecoveryRemoteDeviceAutoContinue": "Continua automaticamente quando o dispositivo reconectar",
       "networkRecoveryAutoContinueTitle": "Esta tarefa continuará automaticamente assim que a conexão voltar, a menos que você aja antes",
+      "remoteRunWaiting": "A execução foi interrompida. Aguardando a recuperação do computador em que ela estava; depois, a conversa original continuará.",
+      "remoteRunEnded": "A execução foi interrompida. Se ela não continuar automaticamente, você pode continuar a conversa original manualmente.",
+      "remoteRunManual": "A execução foi interrompida e não continuará automaticamente. Confira os resultados existentes e continue a conversa original manualmente.",
       "usageLimitReached": "A conta do modelo atingiu o limite de uso",
       "usageLimitReachedWithReset": "A conta do modelo atingiu o limite de uso. A redefinição do uso está prevista para {{resetAt}}.",
       "usageLimitReachedNoReset": "A conta do modelo atingiu o limite de uso. Aguarde a redefinição do limite ou mude para outro modelo antes de tentar novamente.",
@@ -21008,7 +21038,8 @@
       "usageLimitReachedWithProvider": "Sua conta {{provider}} atingiu o limite de uso",
       "usageLimitReachedWithResetWithProvider": "Sua conta {{provider}} atingiu o limite de uso. Previsão de redefinição em {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Sua conta {{provider}} atingiu o limite de uso. Aguarde a redefinição ou troque para outro modelo.",
-      "invalidEncryptedContentWithProvider": "{{provider}} não consegue ler parte do histórico criptografado. Volte ao provedor original ou continue em uma nova tarefa."
+      "invalidEncryptedContentWithProvider": "{{provider}} não consegue ler parte do histórico criptografado. Volte ao provedor original ou continue em uma nova tarefa.",
+      "acpPolicyRefusal": "O mecanismo recusou esta solicitação conforme sua política de acesso."
     },
     "backgroundActivity": {
       "status": "Subtarefas em segundo plano em execução, ainda consumindo uso do modelo…",
@@ -22176,6 +22207,8 @@
       "mailRemoveAttachment": "Remover {{name}}",
       "mailUpdated": "Rascunho atualizado (somente leitura)",
       "mailLegacy": "Histórico de rascunhos (somente leitura)",
+      "mailBodyTooLong": "A mensagem excede o limite de tamanho. Encurte o texto antes de enviar.",
+      "mailBodyInvalidCharacter": "A mensagem contém caracteres de controle não compatíveis. Remova-os antes de enviar.",
       "taskAutoArchived": "“{{title}}” arquivada",
       "taskAutoArchivedUndo": "Desfazer",
       "taskAutoArchivePending": "Será arquivada ao sair desta tarefa",
@@ -22947,6 +22980,11 @@
       "taskInfoTip": {
         "tokens": "Total de tokens",
         "cost": "Custo total"
+      },
+      "unmergedChanges": {
+        "label": "Não mesclado",
+        "uncommitted": "Há alterações sem commit",
+        "unmerged": "Com commit, mas ainda não mesclado na branch de destino"
       },
       "dateGroup": {
         "today": "Hoje",
@@ -23908,6 +23946,7 @@
         "menuSave": "Salvar",
         "menuInsertTable": "Inserir tabela",
         "externalChangeBlocked": "O arquivo foi alterado no disco. O salvamento automático foi pausado; salve manualmente para sobrescrever.",
+        "externalChangeManualBlocked": "O arquivo foi alterado no disco. Salve novamente para sobrescrever ou reabra o arquivo para carregar o conteúdo mais recente.",
         "accessAcl": "Não foi possível manter as permissões do arquivo. Copie o rascunho, verifique as permissões e as ferramentas de ACL e tente novamente.",
         "targetChanged": "O arquivo agora aponta para outro local. Seu rascunho continua no editor. Copie-o antes de reabrir o arquivo.",
         "notUtf8": "O arquivo não está codificado em UTF-8, por isso não foi salvo para evitar danificar o conteúdo. Copie apenas o texto que você adicionou e edite o arquivo em um editor compatível com a codificação dele.",
@@ -25661,7 +25700,7 @@
       "expired": "Entrada manual encerrada por tempo de espera excedido."
     },
     "failure": {
-      "permission": "O Cindy não consegue ler a interface deste Mac. Verifique a permissão de controle da cópia do Cindy em execução. No macOS 27.3 ou posterior, a permissão de controle fica em “System & App Protection Override”. Nas versões anteriores, abra Acessibilidade. Se o Cindy só puder controlar alguns apps, adicione este também.",
+      "permission": "O Cindy não consegue ler a interface deste Mac. Verifique a permissão de controle da cópia do Cindy em execução. No macOS 27.3 ou posterior, a permissão de controle fica em “Ignorar Proteção do Sistema e dos Apps”. Nas versões anteriores, abra Acessibilidade. Se o Cindy só puder controlar alguns apps, adicione este também.",
       "target_gone": "A janela de destino foi fechada.",
       "unreadable": "Não é possível ler esta tela. Você pode concluir esta etapa no computador host e devolver o controle ao Agent.",
       "action_failed": "Essa ação não teve efeito. Verifique a tela e tente novamente.",
@@ -27262,7 +27301,8 @@
       "starting": "Iniciando…",
       "cancel": "Cancelar",
       "failed": "Falha ao criar meta",
-      "busy": "Outra criação já está em andamento. Tente novamente em instantes."
+      "busy": "Outra criação já está em andamento. Tente novamente em instantes.",
+      "attachmentsNotIncluded": "Anexos, imagens e comentários de página na caixa de entrada não são incluídos na meta e permanecerão na caixa de entrada."
     },
     "usageLimitedUntil": "retoma {{time}}",
     "capacityRetryAt": "Nova tentativa às {{time}}",
@@ -30930,11 +30970,11 @@
     }
   },
   "macControlPermission": {
-    "pane": "System & App Protection Override",
-    "selectApp": "Em “System & App Protection Override”, clique em ⓘ ao lado de {{app}}. Se o app não estiver na lista, use + para adicionar a cópia em execução.",
+    "pane": "Ignorar Proteção do Sistema e dos Apps",
+    "selectApp": "Em “Ignorar Proteção do Sistema e dos Apps”, clique em ⓘ ao lado de {{app}}. Se o app não estiver na lista, use + para adicionar a cópia em execução.",
     "review": "$t(macControlPermission.selectApp)\nSe a opção estiver disponível, você pode limitar o controle aos apps que escolher. O controle total dá acesso a todos os apps e dados. Se concordar, leia e confirme cada item e permita o acesso no fim da janela.",
-    "reviewWholeMac": "$t(macControlPermission.selectApp)\nTeclado e mouse remotos agem em todo o Mac, por isso precisam do controle do Mac inteiro: ao adicionar com +, escolha “Override System Protections”; se o app já estiver na lista, ative “Control Your Entire Mac and All Apps” em ⓘ. Se só alguns apps forem permitidos, o macOS bloqueia toda entrada remota de teclado e mouse. Revise o acesso que o macOS lista antes de permitir.",
-    "chosenAppsOnly": "{{app}} só pode controlar os apps escolhidos, por isso o macOS bloqueia toda entrada remota de teclado e mouse. Para o controle remoto, clique em ⓘ ao lado de {{app}} em “System & App Protection Override” e ative “Control Your Entire Mac and All Apps”."
+    "reviewWholeMac": "$t(macControlPermission.selectApp)\nTeclado e mouse remotos agem em todo o Mac, por isso precisam do controle do Mac inteiro: ao adicionar com +, escolha “Ignorar Proteções do Sistema”; se o app já estiver na lista, ative “Controlar Todo o Mac e Todos os Apps” em ⓘ. Se só alguns apps forem permitidos, o macOS bloqueia toda entrada remota de teclado e mouse. Revise o acesso que o macOS lista antes de permitir.",
+    "chosenAppsOnly": "{{app}} só pode controlar os apps escolhidos, por isso o macOS bloqueia toda entrada remota de teclado e mouse. Para o controle remoto, clique em ⓘ ao lado de {{app}} em “Ignorar Proteção do Sistema e dos Apps” e ative “Controlar Todo o Mac e Todos os Apps”."
   },
   "shortcuts": {
     "palette": {

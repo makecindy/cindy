@@ -195,6 +195,8 @@
   "mailAttaching": "Menambahkan lampiran…",
   "mailAttachFailed": "Lampiran gagal ditambahkan. Periksa koneksi lalu coba lagi.",
   "mailAttachTooLarge": "Setiap lampiran email tidak boleh lebih dari 16 MB.",
+  "mailBodyTooLong": "Isi pesan melebihi batas panjang. Persingkat sebelum mengirim.",
+  "mailBodyInvalidCharacter": "Isi pesan mengandung karakter kontrol yang tidak didukung. Hapus sebelum mengirim.",
   "mailRemoveAttachment": "Hapus {{name}}",
   "management": {
     "checkResult": "Hasil pemeriksaan",

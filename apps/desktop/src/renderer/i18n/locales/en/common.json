@@ -7862,7 +7862,8 @@
           "failed": {
             "deploy": "Deployment did not complete",
             "upgrade": "Upgrade did not complete",
-            "uninstall": "Removal did not complete"
+            "uninstall": "Removal did not complete",
+            "update": "Update did not complete"
           },
           "elapsed": "Elapsed {{time}}",
           "logs": "Deployment log",
@@ -7888,7 +7889,9 @@
             "verify": "Check this computer can reach it",
             "finish": "Done",
             "remove": "Stop the service and delete files"
-          }
+          },
+          "updateIncompleteHint": "The last update did not complete. The relay configuration on the server may have changed; retry the update.",
+          "retryUpdate": "Retry Update"
         },
         "server": {
           "inUse": "In use",
@@ -15818,6 +15821,16 @@
         "addTopicTitle": "Add topic title",
         "removeTopicTitle": "Remove topic title",
         "topicPostManagersOnly": "Only the group owner and admins can start new topics. Open any existing topic to join the discussion.",
+        "sendPlugin": "Send plugin",
+        "searchPlugins": "Search public plugins",
+        "noPlugins": "No matching plugins",
+        "morePlugins": "More plugins",
+        "publicPlugins": "Public plugins",
+        "organizationPlugins": "Organization plugins",
+        "searchOrganizationPlugins": "Search organization plugins",
+        "organizationPluginDenied": "Organization plugin · No access",
+        "pluginDetails": "View details",
+        "removePlugin": "Remove plugin",
         "newTopic": "New topic",
         "closeNewTopic": "Close topic composer",
         "slowmodeActive": "Slowmode: 1 message every {{duration}}",
@@ -20451,7 +20464,21 @@
       "jumpToSourceContext": "Jump to original question",
       "followedUpBelow": "Followed up below",
       "followUpSending": "Sending follow-up…",
-      "addFollowUp": "Add follow-up"
+      "addFollowUp": "Add follow-up",
+      "restoredTitle": "Questions from before restart · {{count}}",
+      "restoredAskedAt": "Asked {{time}}",
+      "restoredStale": "This question was already handled or is no longer available",
+      "restoredVerifyFailed": "Couldn't check this question right now. Try again.",
+      "restoredDismiss": "Stop reminding",
+      "restoredDismissHint": "No message is sent to the session; the cards stay in the chat history",
+      "restoredFollowUpDisclaimer": "Asked before the restart. The session will check whether your answer still applies.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "Previous",
+      "restoredNext": "Next",
+      "restoredExpand": "Show questions from before restart",
+      "restoredCollapse": "Hide questions from before restart",
+      "restoredLoadFailed": "Couldn't load this question right now",
+      "restoredRetry": "Retry"
     },
     "planReviewBubble": {
       "title": "Plan review",
@@ -20695,6 +20722,9 @@
       "networkRecoveryAutoContinue": "Continues automatically when network returns",
       "networkRecoveryRemoteDeviceAutoContinue": "Continues automatically when device reconnects",
       "networkRecoveryAutoContinueTitle": "This session will continue automatically once connectivity returns, unless you handle it first",
+      "remoteRunWaiting": "The run was interrupted. Waiting for the computer it was running on to recover, then the original conversation will continue.",
+      "remoteRunEnded": "The run was interrupted. If it does not continue on its own, you can continue the original conversation manually.",
+      "remoteRunManual": "The run was interrupted and will not continue on its own. Check the existing results, then continue the original conversation manually.",
       "usageLimitReached": "This model account has reached its usage limit",
       "usageLimitReachedWithReset": "This model account has reached its usage limit. Usage is expected to reset at {{resetAt}}.",
       "usageLimitReachedNoReset": "This model account has reached its usage limit. Wait for the limit to reset, or switch to another model before retrying.",
@@ -20811,7 +20841,8 @@
       "usageLimitReachedWithProvider": "Your {{provider}} account has reached its usage limit",
       "usageLimitReachedWithResetWithProvider": "Your {{provider}} account has reached its usage limit. Expected to reset at {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Your {{provider}} account has reached its usage limit. Wait for the limit to reset or switch to another model.",
-      "invalidEncryptedContentWithProvider": "{{provider}} cannot read some encrypted history from earlier turns. Switch back to the original provider or continue in a new session."
+      "invalidEncryptedContentWithProvider": "{{provider}} cannot read some encrypted history from earlier turns. Switch back to the original provider or continue in a new session.",
+      "acpPolicyRefusal": "The engine declined this turn under its access policy."
     },
     "backgroundActivity": {
       "status": "Background subtasks running, still consuming model usage…",
@@ -21954,6 +21985,8 @@
       "mailRemoveAttachment": "Remove {{name}}",
       "mailUpdated": "Draft updated (read-only)",
       "mailLegacy": "Draft history (read-only)",
+      "mailBodyTooLong": "Message exceeds the length limit. Shorten it before sending.",
+      "mailBodyInvalidCharacter": "Message contains unsupported control characters. Remove them before sending.",
       "taskAutoArchived": "Archived “{{title}}”",
       "taskAutoArchivedUndo": "Undo",
       "taskAutoArchivePending": "Will archive when you leave this session",
@@ -22681,6 +22714,11 @@
       "taskInfoTip": {
         "tokens": "Total tokens",
         "cost": "Total cost"
+      },
+      "unmergedChanges": {
+        "label": "Unmerged",
+        "uncommitted": "Has uncommitted changes",
+        "unmerged": "Committed, but not merged into the target branch yet"
       },
       "dateGroup": {
         "today": "Today",
@@ -23603,6 +23641,7 @@
         "menuSave": "Save",
         "menuInsertTable": "Insert table",
         "externalChangeBlocked": "The file changed on disk. Autosave paused; save manually to overwrite.",
+        "externalChangeManualBlocked": "The file changed on disk. Save again to overwrite, or reopen the file to load the latest content.",
         "accessAcl": "Cannot preserve file permissions. Copy your draft, check the file permissions and ACL tools, then retry.",
         "targetChanged": "The file now points to a different location. Your draft is still in the editor. Copy it before reopening the file.",
         "notUtf8": "This file is not UTF-8 encoded, so it was not saved to avoid corrupting it. Copy only the text you added, then edit the file in an editor that supports its encoding.",
@@ -26924,7 +26963,8 @@
       "starting": "Starting…",
       "cancel": "Cancel",
       "failed": "Failed to create goal",
-      "busy": "Another goal is already being created. Try again in a moment."
+      "busy": "Another goal is already being created. Try again in a moment.",
+      "attachmentsNotIncluded": "Attachments, images, and page comments in the input box are not included in the goal and will stay in the input box."
     },
     "usageLimitedUntil": "resumes {{time}}",
     "capacityRetryAt": "Retrying at {{time}}",
