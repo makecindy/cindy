@@ -437,6 +437,7 @@ interface PeerRtcState {
   peerResponds: boolean;
   directUdpAvailable: boolean;
   directUdpGraceUntil: number | null;
+  networkResetGraceBypassPending: boolean;
   relayPreferred: boolean;
   directPreferred: boolean;
   active: boolean;
@@ -533,6 +534,7 @@ export class AgentNetWebRtcOverlay {
       && existing.directUdpGraceUntil > nowMs
       ? existing.directUdpGraceUntil
       : null;
+    const preservedNetworkResetGraceBypass = existing?.networkResetGraceBypassPending === true;
     if (existing) {
       this.rememberRetry(existing);
       this.cleanupPeer(existing, true);
@@ -558,6 +560,7 @@ export class AgentNetWebRtcOverlay {
       directPreferred,
       directUdpAvailable: port.isDirectUdp?.() === true,
       directUdpGraceUntil: preservedGraceUntil,
+      networkResetGraceBypassPending: preservedNetworkResetGraceBypass,
       active: false,
       route: null,
       rttMs: null,
@@ -681,6 +684,7 @@ export class AgentNetWebRtcOverlay {
     const peer = this.peers.get(deviceId);
     if (!peer || (port && peer.port !== port)) return;
     if (directUdp) {
+      peer.networkResetGraceBypassPending = false;
       peer.directUdpAvailable = true;
       peer.directUdpGraceUntil = null;
       if (peer.retryTimer) {
@@ -698,8 +702,10 @@ export class AgentNetWebRtcOverlay {
       return;
     }
     const wasDirectUdp = peer.directUdpAvailable;
+    const skipGrace = peer.networkResetGraceBypassPending;
+    peer.networkResetGraceBypassPending = false;
     peer.directUdpAvailable = false;
-    if (wasDirectUdp && this.directUdpFallbackGraceMs > 0) {
+    if (wasDirectUdp && this.directUdpFallbackGraceMs > 0 && !skipGrace) {
       peer.directUdpGraceUntil = this.now() + this.directUdpFallbackGraceMs;
     }
     if (
@@ -824,6 +830,7 @@ export class AgentNetWebRtcOverlay {
         this.resetRelayTlsState(peer);
         peer.responderCooldownUntil = 0;
         peer.directUdpAvailable = peer.port.isDirectUdp?.() === true;
+        peer.networkResetGraceBypassPending = peer.directUdpAvailable;
         peer.directUdpGraceUntil = null;
         if (peer.retryTimer) {
           clearTimeout(peer.retryTimer);

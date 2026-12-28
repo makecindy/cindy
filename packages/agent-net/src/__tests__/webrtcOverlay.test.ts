@@ -3732,6 +3732,24 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
           await advance(0);
           expect(offers).toHaveLength(2);
 
+          lanDirect = true;
+          initiator.setDirectUdp('lan-peer', true);
+          initiator.networkChanged({ resetBackoff: true });
+          await advance(0);
+          lanDirect = false;
+          initiator.setDirectUdp('lan-peer', false);
+          await advance(0);
+          expect(offers).toHaveLength(3);
+
+          lanDirect = true;
+          initiator.setDirectUdp('lan-peer', true);
+          lanDirect = false;
+          initiator.setDirectUdp('lan-peer', false);
+          await advance(2_499);
+          expect(offers).toHaveLength(3);
+          await advance(1);
+          expect(offers).toHaveLength(4);
+
           initiator.attachPeer('cell-peer', {
             sendControl: () => {},
             deliverDatagram: () => {},
@@ -3740,7 +3758,7 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
           });
           initiator.onControl('cell-peer', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
           await advance(0);
-          expect(offers).toHaveLength(3);
+          expect(offers).toHaveLength(5);
         } finally {
           initiator.close();
         }
