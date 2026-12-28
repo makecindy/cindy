@@ -83,7 +83,11 @@ import { isForegroundRunningStatus, noteAutoResumeProgress, noteForegroundTurnSt
 import { applySessionRuntimeOverrideForStart } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
 import { isSuccessfulAssistantReplyDoneData } from '../../../desktop/src/main/cindy-brain/assistantReplyHook.ts';
 import { HostTurnErrorReceipts, nextHostProjectionVersion } from './turn-error-receipts.ts';
-import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from '../../../desktop/src/main/maker-ipc/botGroupRuntimeFailure.ts';
+import {
+  botGroupRuntimeFailureCode,
+  buildBotGroupLocalFailureDiagnostic,
+  isReadOnlyEngineUnsupportedError,
+} from '../../../desktop/src/main/maker-ipc/botGroupRuntimeFailure.ts';
 
 const makerKind = kind => kind === 'cc' ? 'claude-code' : kind;
 const dbKind = kind => kind === 'claude-code' ? 'cc' : kind;
@@ -405,6 +409,13 @@ export function createTurnExecutor(deps) {
       : history.markAssistantTurnFailed(sessionId, sealId)).catch(() => {});
   }
 
+  function offerReplyToPlugins(sessionId, model, event, clientId, history) {
+    const text = event?.type === 'done' && isSuccessfulAssistantReplyDoneData(event.data) ? event.data?.result : undefined;
+    if (!clientId || typeof text !== 'string' || !text || history.hasFailedWrites()) return;
+    deps.getTaskRuntimePlugins?.()?.replyFinished?.({ sessionId, clientId, text, model,
+      save: (content, guard) => history.updateMessageContent(sessionId, clientId, content, undefined, guard) });
+  }
+
   function settleTurnBoundary(sessionId, history, event, usageSlot = null) {
     const agentMeta = event.agentMeta ?? null;
     history.flushAssistantBlock(sessionId, agentMeta);
@@ -419,7 +430,12 @@ export function createTurnExecutor(deps) {
     history.preserveTurnPersistStateForBackground(sessionId);
     history.resetTurnPersistState(sessionId);
     if (event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) {
-      void history.drain().then(() => { if (deps.isCurrent()) return settleDoneTurn(sessionId); }, () => {});
+      const model = bindings.get(sessionId)?.session.model;
+      void history.drain().then(() => {
+        if (!deps.isCurrent()) return;
+        offerReplyToPlugins(sessionId, model, event, consumed, history);
+        return settleDoneTurn(sessionId);
+      }, () => {});
     }
   }
 
@@ -479,7 +495,10 @@ export function createTurnExecutor(deps) {
           }
         }
       }
-      if (event?.type === 'done' && deps.isCurrent()) void settleDoneTurn(sessionId);
+      if (event?.type === 'done' && deps.isCurrent()) {
+        offerReplyToPlugins(sessionId, turn.session?.model, event, consumed, history);
+        void settleDoneTurn(sessionId);
+      }
       turn.running = false;
       if (turns.get(sessionId) === turn) {
         if (!event && turn.abortRequested && typeof turn.clientId === 'string'
@@ -495,7 +514,8 @@ export function createTurnExecutor(deps) {
           resultText: typeof event?.data?.result === 'string' ? event.data.result : '',
           resultMessageClientId: consumed,
           ...(error ? { failureCode: botGroupRuntimeFailureCode(failure),
-            failureDiagnostic: buildBotGroupLocalFailureDiagnostic(failure, 'runtime', sessionId) } : {}),
+            failureDiagnostic: buildBotGroupLocalFailureDiagnostic(failure, 'runtime', sessionId),
+            readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(failure) } : {}),
         } : undefined;
         if (turn.session?.instanceId && typeof turn.generation === 'number' && deps.isCurrent()
           && !recoveryOwnsError && !turn.interruptedByShutdown && (event || turn.abortRequested)) {
@@ -881,7 +901,8 @@ export function createTurnExecutor(deps) {
                 if (history.hasFailedWrites() || !deps.isCurrent()) return;
                 deps.onGroupRecoveryFailed?.({ sessionId, activeInputClientId: turn.groupInputId, outcome: 'error', resultText: '',
                   failureCode: botGroupRuntimeFailureCode(event.data),
-                  failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', sessionId) });
+                  failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', sessionId),
+                  readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(event.data) });
               });
             }
           } }
@@ -1718,6 +1739,7 @@ export function createTurnExecutor(deps) {
       createOpts.planMode = queuedPlan;
       createOpts.workingDir = stored.workingDir || '';
       turn.dbKind = dbKind(createOpts.agentKind);
+      applySessionRuntimeOverrideForStart(createOpts, Boolean(turn.group));
       check();
       if (turn.group) assertHostTaskExecutionSupported({ ...createOpts, agentDeviceId: null }, { ...stored, agentDeviceId: null });
       else {
@@ -1734,9 +1756,21 @@ export function createTurnExecutor(deps) {
       if (session) {
         if (stored.remoteHostId || session.remoteHostId) assertHostTaskExecutionSupported(session, stored);
         setSendToSessionLockStage(sessionId, 'host-apply-queued-settings');
-        await applyQueuedSessionSettings(session, createOpts, stored);
+        const settingsOutcome = await applyQueuedSessionSettings(session, createOpts, stored, {
+          allowRebuild: session.isTurnRunning?.() !== true,
+        });
         check();
-        bindTurnSession(sessionId, session);
+        if (settingsOutcome === 'rebuild-required') {
+          if (deps.getMaker().getSession(sessionId) === session && session.isTurnRunning?.() !== true) {
+            await closeRuntime(sessionId, true);
+            check();
+            session = null;
+          } else if (deps.getMaker().getSession(sessionId) === session) {
+            bindTurnSession(sessionId, session);
+          }
+        } else {
+          bindTurnSession(sessionId, session);
+        }
       }
       setSessionProvider(sessionId, createOpts.providerId ?? null);
     })();

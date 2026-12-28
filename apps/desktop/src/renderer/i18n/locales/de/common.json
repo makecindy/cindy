@@ -667,7 +667,17 @@
       "loadFailed": "Der Modellzugriff konnte nicht geladen werden. Öffne diese Einstellungen erneut.",
       "saveFailed": "Der Modellzugriff konnte nicht gespeichert werden. Versuche es erneut.",
       "needsUpdate": "Aktualisiere Cindy auf dem Computer des Anbieters, um den Modellzugriff zu verwalten.",
-      "followsPool": "Diese Verbindung wurde in „{{pool}}“ zusammengeführt; die remote nutzbaren Modelle folgen „{{pool}}“. Ändere sie dort. Die Mitgliederlimits unten lassen sich weiterhin hier festlegen."
+      "followsPool": "Diese Verbindung wurde in „{{pool}}“ zusammengeführt; die remote nutzbaren Modelle folgen „{{pool}}“. Ändere sie dort. Die Mitgliederlimits unten lassen sich weiterhin hier festlegen.",
+      "shareReserve": {
+        "title": "Mindest-Kontingentreserve für Remote & Teilen",
+        "followRouting": "Smartes Routing folgen",
+        "followRoutingValue": "Smartes Routing folgen · {{percent}}%",
+        "hintFollowActive": "Folgt standardmäßig lokalem Smartes Routing (blockiert Remote- & geteilte Aufrufe sofort bei ≤ {{percent}}% Rest; keine Warteschlange, kein automatischer Neuversuch). Direkte lokale Nutzung bleibt unberührt.",
+        "hintFollowOff": "Folgt standardmäßig lokalem Smartes Routing (aktuell 0% / aus; bei 1–99% wird bei Erreichen sofort ohne Warteschlange blockiert). Direkte lokale Nutzung bleibt unberührt.",
+        "hintOff": "Auf 0% (aus) gesetzt. Remote- und geteilte Aufrufe werden nicht blockiert und können das gesamte Kontingent nutzen.",
+        "hintCustom": "Blockiert Remote- & geteilte Aufrufe für ein Konto sofort bei ≤ {{percent}}% Rest (Fehler statt Warteschlange, wenn kein Ersatz verfügbar ist). Direkte lokale Nutzung bleibt unberührt.",
+        "presetsAria": "Voreinstellungen für die geteilte Kontingentreserve"
+      }
     },
     "entry": {
       "label": "Remote & Freigabe",
@@ -6595,7 +6605,7 @@
       },
       "tidy": {
         "label": "Speicher- & Skill-Bereinigung",
-        "description": "Bereinigt und verdichtet die Erinnerungen und Skills deiner Freunde regelmäßig im Hintergrund. Läuft nur bei ausreichend neuer Aktivität, verursacht im Leerlauf keine Kosten und hinterlässt keine offenen Aufgaben.",
+        "description": "Bei genügend Aktivität bereinigt ein Modell die Erinnerungen und Skills deiner Freunde im Hintergrund. Bei Cloud-Modellen können Inhalte neuerer Gespräche an den Anbieter gehen. Auch ohne Änderungen kann die Bereinigung Kontingent verbrauchen oder Kosten verursachen.",
         "cadenceLabel": "Bereinigungsintervall",
         "cadences": {
           "weekly": "Wöchentlich",
@@ -6608,7 +6618,7 @@
         "toast": {
           "cadenceSaved": "Bereinigungsintervall aktualisiert",
           "cadenceFailed": "Bereinigungsintervall konnte nicht aktualisiert werden",
-          "updated": "Bereinigung abgeschlossen ({{count}} aktualisiert)",
+          "updated": "Bereinigung abgeschlossen ({{count}} einbezogen)",
           "idle": "Keine Bereinigung erforderlich",
           "skipped": "Keine passenden Freunde zum Bereinigen",
           "failed": "Speicherbereinigung fehlgeschlagen"
@@ -8012,7 +8022,7 @@
         },
         "form": {
           "workspacesCardTitle": "Projekte und Modelle",
-          "workspacesCardDescription": "Gilt für alle offiziellen Bots gemeinsam. Die Projekte stammen aus der Seitenleiste – dort erstellst, benennst oder entfernst du sie. Änderungen über /model in einem Chat erscheinen auch hier.",
+          "workspacesCardDescription": "Gilt für alle offiziellen Bots gemeinsam. Die Projekte stammen aus der Seitenleiste – dort erstellst oder benennst du sie. Entfernen hier ändert nichts an der Seitenleiste. Änderungen über /model in einem Chat erscheinen auch hier.",
           "workspacesBoundCount_one": "{{count}} Projekt",
           "workspacesBoundCount_other": "{{count}} Projekte",
           "aliasPlaceholder": "Alias, z. B. my-server",
@@ -8025,7 +8035,26 @@
           "defaultProjectFullAccessWarning": "Das Standardprojekt „{{name}}“ hat Vollzugriff: Eine @Erwähnung aus jeder beliebigen Gruppe wird darin mit vollem Zugriff ausgeführt.",
           "sharedSettingsPointer": "Projekte, Modelle und Berechtigungen gelten für alle offiziellen Bots gemeinsam.",
           "sharedSettingsPointerAction": "Einstellungen öffnen",
-          "workspacesCardDescriptionWithPlugins": "Gilt für alle offiziellen Bots und IM-Plugins gemeinsam. Die Projekte stammen aus der Seitenleiste – dort erstellst, benennst oder entfernst du sie. Änderungen über /model in einem Chat erscheinen auch hier. Modelle und Berechtigungen, die in einem Plugin für einen einzelnen Chat geändert wurden, bleiben davon unberührt."
+          "workspacesCardDescriptionWithPlugins": "Gilt für alle offiziellen Bots und IM-Plugins gemeinsam. Die Projekte stammen aus der Seitenleiste – dort erstellst oder benennst du sie. Entfernen hier ändert nichts an der Seitenleiste. Änderungen über /model in einem Chat erscheinen auch hier. Modelle und Berechtigungen, die in einem Plugin für einen einzelnen Chat geändert wurden, bleiben davon unberührt."
+        },
+        "removeProject": {
+          "confirm": "Entfernen",
+          "cancel": "Abbrechen",
+          "aria": "{{name}} aus IM entfernen",
+          "title": "„{{name}}“ aus IM entfernen?",
+          "description": "In Messaging-Apps lässt es sich dann nicht mehr für neue Aufgaben auswählen. Dateien, Aufgaben und das Projekt in der Seitenleiste bleiben erhalten, und du kannst es jederzeit wieder hinzufügen.",
+          "descriptionBuddy": "In Messaging-Apps lässt es sich dann nicht mehr für neue Aufgaben auswählen. Die eigenen Aufgaben und Automatisierungen deines Freundes laufen weiter, seine Dateien bleiben erhalten, und du kannst es jederzeit wieder hinzufügen.",
+          "effectDefault": "Das ist das Standardprojekt. Nach dem Entfernen gilt „{{chat}}“ als Standard.",
+          "effectChosen": "Ausgewählt für: {{places}}. Neue Aufgaben nutzen es erst wieder, wenn du es wieder hinzufügst.",
+          "effectChosenMore": "Ausgewählt für: {{places}} und {{count}} weitere. Neue Aufgaben nutzen es erst wieder, wenn du es wieder hinzufügst.",
+          "effectTasks_one": "{{count}} Aufgabe eines offiziellen Bots liegt in diesem Projekt. Sie bleibt erhalten, neue Nachrichten setzen sie aber nicht fort.",
+          "effectTasks_other": "{{count}} Aufgaben offizieller Bots liegen in diesem Projekt. Sie bleiben erhalten, neue Nachrichten setzen sie aber nicht fort.",
+          "effectChats": "Chats, die es in einem offiziellen Bot oder IM-Plugin ausgewählt haben, müssen ein neues Projekt wählen.",
+          "ownBot": "dein {{app}}-Bot",
+          "unnamedChat": "Unbenannter Chat",
+          "removedTitle": "Entfernte Projekte",
+          "restore": "Wieder hinzufügen",
+          "restoreAria": "{{name}} wieder hinzufügen"
         },
         "binding": {
           "copyLink": "Link kopieren",
@@ -8044,7 +8073,8 @@
           "saveFailed": "Speichern fehlgeschlagen",
           "toggleFailed": "Umschalten fehlgeschlagen",
           "actionFailed": "Vorgang fehlgeschlagen",
-          "addProjectFailed": "Projekt konnte nicht hinzugefügt werden"
+          "addProjectFailed": "Projekt konnte nicht hinzugefügt werden",
+          "removeProjectFailed": "Projekt konnte nicht entfernt werden"
         },
         "loginRequired": "Melde dich zuerst bei deinem {{appName}}-Konto an. Die Verbindung wird nach der Anmeldung automatisch fortgesetzt.",
         "standbyHint": "Eine andere Cindy-Instanz auf diesem Computer verwendet die Slack-Verbindung. Schließe sie und aktiviere diesen Schalter erneut, um die Verbindung zu übernehmen.",
@@ -15309,6 +15339,7 @@
       "hideFailed": "Der Freund konnte nicht aus- oder eingeblendet werden.",
       "moreActions": "Weitere Aktionen für {{name}}",
       "viewIcons": "Avatare",
+      "viewCompact": "Kompakte Liste",
       "showCollapsedTeammateAvatars": "Avatare im eingeklappten Zustand anzeigen",
       "sectionExpand": "Freunde ausklappen",
       "showLess": "Weniger anzeigen",
@@ -15434,6 +15465,7 @@
       "keepMine": "Meine Änderungen behalten",
       "saveFailed": "Nicht gespeichert",
       "unsavedTitle": "Ungespeicherte Änderungen",
+      "draftRestored": "Ungespeicherte Änderungen wiederhergestellt",
       "unsavedDescription": "Beim Verlassen gehen diese Änderungen an der Erinnerung verloren.",
       "discard": "Änderungen verwerfen",
       "continueEditing": "Weiter bearbeiten"
@@ -16814,6 +16846,7 @@
       "permissionDenied": "Die Berechtigung zum Lesen oder Speichern dieses Eintrags fehlt. Passe die Berechtigungen an und versuch es erneut.",
       "setupDeferred": "Setze Anmeldung und Verifizierung im Chat des Freundes fort.",
       "automationInvalid": "Die Automatisierungsdefinition konnte nicht konvertiert werden. Die Automatisierung wurde nicht erstellt.",
+      "backgroundServiceUnsupported": "Im Hintergrunddienst-Modus noch nicht verfügbar: Freunde aus anderen Apps importieren",
       "itemFailed": "Dieser Eintrag ist noch nicht fertig. Versuch es erneut oder sieh dir die Importdetails an.",
       "chatPartial": "Dein Freund wurde erstellt, aber einige Inhalte wurden nicht vollständig gespeichert. Die folgenden Einträge erfordern noch deine Aufmerksamkeit. Andere Inhalte und der Chat bleiben verfügbar.",
       "imBotOwnerMissing": "Keine Benutzer-ID des Eigentümers gefunden. Schließe die Verbindung dieses Bots auf der Seite „Messaging-Plattformen“ des Freundes ab.",
@@ -20002,7 +20035,7 @@
       "setAsDefault": "Als Standard",
       "isolateOnDemand": "Bei Bedarf",
       "isolateNow": "Sofort",
-      "onDemandHint": "Starte den Chat direkt. Ein separater Arbeitsbereich entsteht erst, wenn die Aufgabe das Projekt benötigt.",
+      "onDemandHint": "Starte schreibgeschützt. Änderungen, Builds, Tests, manche Abfragen und Desktop-Aktionen können einen Arbeitsbereich erfordern.",
       "immediateHint": "Ein separater Arbeitsbereich wird vor Aufgabenbeginn eingerichtet.",
       "slowProjectHint": "Dieses Projekt braucht Zeit. Wir empfehlen die Einrichtung bei Bedarf.",
       "globalDefault": "Globaler Standard",
@@ -20526,6 +20559,7 @@
       "targetModelLabel": "Zielmodell: {{model}}",
       "companionModelRequired": "Wähle ein verfügbares Modell für diesen Chat oder richte das Modell deines Freundes unter Einstellungen → Modellanbieter → Intelligentes Routing auf seinem Hauptcomputer ein. Versuche dann die ursprüngliche Nachricht erneut.",
       "companionDefaultModelHint": "{{message}} Falls du gerade das Standardmodell der Freunde geändert hast, kannst du unter Anbieter → Smartes Routing wieder das vorherige wählen. Wenn der Wechsel weiterhin fehlschlägt, öffne die Einstellungen der Freunde und wähle „Freund neu starten“, um den Kontext neu aufzubauen (Gesprächsverlauf und ausstehende Nachrichten bleiben erhalten, die fehlgeschlagene ausstehende Modellauswahl wird entfernt); wähle danach ein verfügbares Modell oder eines mit kleinerem Kontextfenster und sende erneut.",
+      "codexCompactProxyLimit": "Die Codex-Anfrage zur Kontextkomprimierung ({{observed}} Byte) überschreitet das lokale Proxy-Limit ({{limit}} Byte). Beim Fortsetzen erstellt Cindy den Kontext aus dem gespeicherten Verlauf neu.",
       "companionRequestTooLarge": "Diese Freund-Unterhaltung hat das lokale Proxy-Größenlimit überschritten. Komprimiere oder baue sie neu auf, um Textfortschritt und Warteschlange zu behalten.",
       "requestStillTooLarge": "Die Anfrage überschreitet auch nach dem Komprimieren oder Neuaufbau das Größenlimit. Nichts wurde erneut gesendet; kürze die Nachricht oder entferne große Anhänge.",
       "compactAndRecoverCompanion": "Komprimieren und fortsetzen",
@@ -20553,6 +20587,9 @@
       "byokModelRelayRevoked": "Die Berechtigung zur Nutzung der BYOK-Modelle des Unternehmens ist nicht mehr gültig. Prüfe, ob du weiterhin Zugriff hast, und versuche es dann erneut.",
       "byokPluginBindingRemoved": "Dein Administrator hat diese Plugin-Engine für das Modell deaktiviert. Wähle ein anderes Modell, um fortzufahren.",
       "acpModelNotOffered": "Beim Start bot die Plugin-Engine das ausgewählte Modell nicht an.",
+      "targetModelWindowUnverified": "Das Kontextfenster des Zielmodells konnte nicht bestätigt werden. Wähle das bisherige Modell oder eines mit bestätigtem Kontextfenster und versuche erneut zu senden.",
+      "remoteModelCatalogStale": "Der entfernte Modellkatalog ist veraltet. Wähle das bisherige Modell oder warte, bis der Katalog aktualisiert wurde. Versuche dann erneut zu senden.",
+      "remoteModelCatalogUnchecked": "Der entfernte Modellkatalog konnte nicht geprüft werden. Wähle das bisherige Modell oder eines mit bestätigtem Kontextfenster und versuche erneut zu senden.",
       "piModelUnavailable": "Das ausgewählte Modell ist derzeit nicht im Pi-Modellkatalog enthalten. Wähle ein anderes Modell und versuche es erneut.",
       "modelToolsUnsupported": "Dieses Modell unterstützt keine Tool-Aufrufe. Wechsle zu einem Modell, das Tool-Aufrufe unterstützt, und versuche es erneut.",
       "turnPolicyUnsupported": "Diese Unterhaltung erfordert eine Berechtigungsabfrage pro Nachricht. Wechsle zu einer anderen Engine wie Codex und sende die Nachricht im ursprünglichen Chat erneut.",
@@ -20783,7 +20820,7 @@
       "enablePlugin": "Plugin aktivieren",
       "dismissTitle": "Hinweis auf früheren Fehler schließen"
     },
-    "worktreeCheckoutPending": "Checkout ausstehend. Der reservierte Branch {{branch}} wird beim Checkout des Aufgabenarbeitsbereichs erstellt. Bis dahin sind Plugin-Aufrufe und externe Zugriffe eingeschränkt. Ein fehlendes Werkzeug gibt in diesem Zustand keinen Aufschluss über Installation, Autorisierung oder Gateway-Status.",
+    "worktreeCheckoutPending": "Checkout für {{workspace}} steht aus. Erst dabei wird der Branch {{branch}} erstellt. Der schreibgeschützte Snapshot beschränkt Plugin-Aufrufe und externe Zugriffe und blockiert Desktop-Aktionen. Bitte Cindy, den Checkout durchzuführen und hier fortzufahren. Fehlende Tools allein geben keinen Aufschluss über Plugin-Installation, Berechtigungen oder Gateway-Status.",
     "worktreeRestoreBanner": {
       "text": "Der Worktree „{{name}}“ dieser Aufgabe wurde bereinigt (Verzeichnis fehlt).",
       "textAutoRestoreFailed": "Der Worktree „{{name}}“ konnte beim Senden nicht automatisch wiederhergestellt werden: {{message}}.",
@@ -28691,6 +28728,7 @@
     "invalidCspDomain": "Die Vorschau wurde blockiert, weil die Inhaltssicherheitsrichtlinie der App eine ungültige Domain enthält.",
     "pluginCspRejected": "Die Seite hat eine nicht deklarierte Domain angefordert und wurde blockiert.",
     "openOnPluginComputer": "Öffne diese Seite auf dem Computer, auf dem dieses Plugin läuft.",
+    "remoteDeviceUnsupported": "Kann hier noch nicht geöffnet werden.",
     "filesOnExecutionComputer": "Dateiinhalt auf dem ausführenden Computer anzeigen",
     "awaitingApproval": "Wartet auf deine Genehmigung",
     "pendingApprovals": "{{count}} ausstehende Genehmigungen",

@@ -13,20 +13,20 @@ import { parsePluginEngineProviderId } from '../../plugin-engine-accounts/ids.js
 import { getBaseOfficialCatalog, setActiveCatalog, setXdGatewayModels, type XdGatewayModelInfo } from '../active-catalog.js';
 import {
   createPluginHarnessModelProxyOpener,
+  geminiMediaExplainsBodyLimit,
   openPluginHarnessModelProxy,
   resolveHostModelProxyRoute,
   type PluginHarnessModelProxyRoute,
 } from '../pluginHarnessModelProxy.js';
 
 describe('pluginHarnessModelProxy', () => {
-  it('offers text continuation only for a local Gemini body limit explained by confirmed inline media', async () => {
+  async function openGeminiTestProxy() {
     const outboundFetch = vi.fn<typeof fetch>().mockImplementation(async () => new Response('{}'));
     const proxy = await openPluginHarnessModelProxy({
       providerId: 'fixture-google', protocol: 'google-generative-ai',
       upstreamBaseUrl: 'https://fixture.example/v1beta', upstreamModelId: 'gemini-fixture',
       resolveUpstreamHeaders: async () => ({}),
     }, { outboundFetch });
-    const media = { role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: 'A'.repeat(1024 * 1024) } }] };
     const request = (contents: unknown[], chunked = false) => new Promise<Response>((resolve, reject) => {
       const body = JSON.stringify({ contents });
       const req = httpRequest(`${proxy.url}/v1beta/models/gemini-fixture:generateContent`, {
@@ -42,6 +42,66 @@ describe('pluginHarnessModelProxy', () => {
       req.on('error', reject);
       req.end(body);
     });
+    return { proxy, request, outboundFetch };
+  }
+
+  it('delivers the media rejection while a closing Gemini connection is still uploading history', async () => {
+    const { proxy, request, outboundFetch } = await openGeminiTestProxy();
+    const image = { inlineData: { mimeType: 'image/jpeg', data: 'A'.repeat(299_500) } };
+    const turn = { role: 'user', parts: Array.from({ length: 5 }, () => image) };
+    const history = Array.from({ length: 22 }, () => turn);
+    try {
+      expect((await request(history)).status).toBe(200);
+      history.push(turn);
+      for (const contents of [history, [...history, { role: 'user', parts: [{ text: 'continue' }] }]]) {
+        const response = await request(contents);
+        expect(response.status).toBe(413);
+        const body = await response.json() as { error: { message: string } };
+        expect(isAcpInlineMediaLimit(`ACP session/prompt failed (-32603): agent executor error: generating and executing: Error 0, Message: ${body.error.message}, Status: , Details: []`)).toBe(true);
+      }
+      expect(outboundFetch).toHaveBeenCalledOnce();
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it.each([
+    ['tool previews across turns', 'image/png', 40, 1, true],
+    ['PDFs across turns', 'application/pdf', 40, 1, false],
+    ['page images in one turn', 'image/png', 1, 40, false],
+    ['page images in one tool result', 'image/jpeg', 1, 40, true],
+    ['one large PDF in a tool result', 'application/pdf', 1, 1, true],
+  ] as const)('recognizes the Gemini media limit for %s followed by text', async (_, mimeType, turns, pages, tool) => {
+    const { proxy, request, outboundFetch } = await openGeminiTestProxy();
+    const page = { inlineData: { mimeType, data: 'A'.repeat(40 * 1024 * 1024 / turns / pages) } };
+    const parts = Array.from({ length: pages }, () => page);
+    const turn = { role: 'user', parts: tool ? [{ functionResponse: { name: 'preview', response: {}, parts } }] : parts };
+    try {
+      const response = await request([...Array.from({ length: turns }, () => turn), { role: 'user', parts: [{ text: 'continue' }] }]);
+      expect(response.status).toBe(413);
+      const body = await response.json() as { error: { message: string } };
+      expect(isAcpInlineMediaLimit(`ACP session/prompt failed (-32603): agent executor error: ${body.error.message}`)).toBe(true);
+      expect(outboundFetch).not.toHaveBeenCalled();
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it('keeps confirmed Gemini media when tool data is cut inside a Unicode escape', () => {
+    const history = { parts: [{ inlineData: { mimeType: 'image/png', data: 'AAAA' } }] };
+    const tool = { parts: [{ functionResponse: { name: 'preview', response: { data: '\u0001' } } }] };
+    const body = JSON.stringify({ contents: [history, tool] });
+    const escapeStart = body.indexOf('\\u0001');
+    for (let length = 1; length < 6; length++) {
+      const prefix = Buffer.from(body.slice(0, escapeStart + length));
+      expect(geminiMediaExplainsBodyLimit([prefix], String(32 * 1024 * 1024 + 4))).toBe(true);
+      expect(geminiMediaExplainsBodyLimit([prefix], String(32 * 1024 * 1024 + 5))).toBe(false);
+    }
+  });
+
+  it('offers text continuation only for a local Gemini body limit explained by confirmed inline media', async () => {
+    const { proxy, request, outboundFetch } = await openGeminiTestProxy();
+    const media = { role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: 'A'.repeat(1024 * 1024) } }] };
     try {
       const response = await request([...Array.from({ length: 33 }, () => media), { role: 'user', parts: [{ text: 'continue' }] }]);
       expect(response.status).toBe(413);
@@ -53,6 +113,8 @@ describe('pluginHarnessModelProxy', () => {
         [{ role: 'user', parts: [{ text: 'x'.repeat(33 * 1024 * 1024) }] }],
         [media, { role: 'user', parts: [{ text: 'x'.repeat(33 * 1024 * 1024) }] }],
         [{ role: 'user', parts: [{ text: JSON.stringify(media).repeat(33) }] }],
+        [{ role: 'user', parts: [{ functionResponse: { name: 'preview', response: { parts: Array(33).fill(media.parts[0]) } } }] }],
+        [{ role: 'user', parts: [{ inlineData: { mimeType: 'application/pdfx', data: 'A'.repeat(33 * 1024 * 1024) } }] }],
       ]) {
         const rejected = await request(contents);
         expect(rejected.status).toBe(413);

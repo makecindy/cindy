@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -423,6 +425,61 @@ test('a split index repository keeps every file under .git unchanged while the p
   await f.read('git-review:file-diff', { sessionId: 'session-split', source: 'unstaged', path: 's.txt' });
   assert.deepEqual(digest(path.join(f.split, '.git')), before);
   assert.deepEqual(fs.readdirSync(f.scratch), []);
+});
+
+function editInIndexSecond(f: Awaited<ReturnType<typeof fixture>>, at: Date) {
+  const file = path.join(f.detached, 'd.txt');
+  const index = path.join(f.detached, '.git/index');
+  f.git(f.detached, 'config', 'core.trustctime', 'false');
+  fs.utimesSync(file, at, at);
+  f.git(f.detached, 'update-index', '--refresh');
+  fs.writeFileSync(file, 'e\n');
+  fs.utimesSync(file, at, at);
+  fs.utimesSync(index, at, at);
+  return index;
+}
+
+async function assertDetachedEditVisible(f: Awaited<ReturnType<typeof fixture>>) {
+  const data = await f.read('git-review:get', { sessionId: 'session-detached' });
+  assert.deepEqual(data.diffs.unstaged.map((diff: FileDiff) => diff.path), ['d.txt']);
+  assert.match(data.diffs.unstaged[0].rawPatch, /\n-d\n\+e\n/);
+  const single = await f.read('git-review:file-diff', { sessionId: 'session-detached', source: 'unstaged', path: 'd.txt' });
+  assert.match(single.diff.rawPatch, /\n-d\n\+e\n/);
+  assert.deepEqual(fs.readdirSync(f.scratch), []);
+}
+
+test('a same-size edit made in the second the index was written still shows its diff', async t => {
+  const f = await fixture(t);
+  const at = new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000);
+  const index = editInIndexSecond(f, at);
+  await assertDetachedEditVisible(f);
+  assert.equal(fs.statSync(index).mtimeMs, at.getTime());
+});
+
+test('an index written in the last nanoseconds of a second keeps that second in its copy', async t => {
+  const f = await fixture(t);
+  const at = new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000);
+  const index = editInIndexSecond(f, at);
+  const lastNs = BigInt(at.getTime()) * 1_000_000n + 999_999_999n;
+  const lastMs = Number(lastNs) / 1e6;
+  assert.equal(lastMs, at.getTime() + 1000);
+  const stat = fsp.stat;
+  let reads = 0;
+  const mocked = t.mock.method(fsp, 'stat', async (target: fs.PathLike, options?: fs.StatOptions) => {
+    const result = await stat(target, options);
+    if (!result || path.resolve(String(target)) !== index) return result;
+    reads++;
+    if (options?.bigint) return Object.assign(result, { mtimeNs: lastNs });
+    return Object.assign(result, { mtimeMs: lastMs });
+  });
+  syncBuiltinESMExports();
+  try {
+    await assertDetachedEditVisible(f);
+  } finally {
+    mocked.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.ok(reads > 0);
 });
 
 test('the Host backend disables external diff and text conversion for text and buffer reads', async t => {

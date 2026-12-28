@@ -1,8 +1,70 @@
+import { Console } from 'node:console';
 import path from 'node:path';
+import { Writable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
-import { closeSessionWithDeadline, classifyFailure, isHeadlessTerminalEvent, codexMcpArgs, deriveTurnStallMs, extractProviderUsage, modelCapabilityAdditions, normalizeTraceEvents, piProjectSkillsEvidence } from './host.js';
+import { closeSessionWithDeadline, classifyFailure, isHeadlessTerminalEvent, codexMcpArgs, deriveTurnStallMs, extractProviderUsage, jsonLogger, modelCapabilityAdditions, normalizeTraceEvents, piProjectSkillsEvidence } from './host.js';
 import { HeadlessRemoteMcpProvider } from './headless-integrations.js';
 import type { HeadlessProfile } from './profile.js';
+
+describe('headless JSON logger on shared stderr', () => {
+  const failure = (code: string) => Object.assign(new Error(`write ${code}`), { code });
+
+  function writers() {
+    let finish!: (error?: Error | null) => void;
+    const stream = new Writable({
+      autoDestroy: false,
+      write(_chunk, _encoding, callback) { finish = callback; },
+    });
+    const logger = jsonLogger(stream);
+    const console = new Console(stream, stream);
+    return { stream, logger, console, complete: (code?: string) => finish(code ? failure(code) : null) };
+  }
+
+  it.each(['EPIPE', 'EOF'])('stops all loggers on this stream after %s', code => {
+    const { stream, logger, complete } = writers();
+    const second = jsonLogger(stream);
+    const write = vi.spyOn(stream, 'write');
+    logger.info('first');
+    complete(code);
+    second.warn('second');
+    logger.child('child').error('third');
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(stream.listenerCount('error')).toBe(0);
+  });
+
+  it.each(['EIO', 'EACCES'])('preserves Console error handling for %s after a log', code => {
+    const { stream, logger, console, complete } = writers();
+    logger.info('first');
+    complete();
+    console.error('second');
+    expect(() => complete(code)).not.toThrow();
+    expect(stream.listenerCount('error')).toBe(0);
+  });
+
+  it.each(['EIO', 'EACCES'])('keeps a logger %s visible after console.error', code => {
+    const { logger, console, complete } = writers();
+    console.error('first');
+    complete();
+    logger.info('second');
+    expect(() => complete(code)).toThrow(`write ${code}`);
+  });
+
+  it('does not intercept an unrelated broken pipe', () => {
+    const { stream } = writers();
+    expect(() => stream.emit('error', failure('EPIPE'))).toThrow('write EPIPE');
+  });
+
+  it('stops on synchronous EOF but propagates synchronous EIO', () => {
+    const { stream, logger } = writers();
+    const write = vi.spyOn(stream, 'write')
+      .mockImplementationOnce(() => { throw failure('EIO'); })
+      .mockImplementationOnce(() => { throw failure('EOF'); });
+    expect(() => logger.info('first')).toThrow('write EIO');
+    logger.warn('second');
+    logger.info('third');
+    expect(write).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe('session close deadline', () => {
   it.each(['resolved', 'rejected', 'stalled'])('releases the timer when close is %s', async (outcome) => {
