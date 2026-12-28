@@ -15,6 +15,7 @@ import { serializeAtResource } from '@/session/composerPalette';
 import { imageMimeFromUrl } from '@/session/remoteMediaDiskCache';
 import {
   forgetObservedSyncedComposerDraft,
+  isSyncedComposerDraftObserved,
   recordPendingLocalDraftText,
 } from '@/session/syncedComposerDraftStore';
 
@@ -62,6 +63,7 @@ export function mergePathIntoComposerDraft(
   deviceId?: string,
 ): string {
   const resident = isComposerDraftResidentSync(sessionId);
+  const canUpdateSyncedDraft = resident && (!deviceId || isSyncedComposerDraftObserved(deviceId, sessionId));
   const existing = readComposerDraftSync(sessionId) ?? '';
   const token = serializeAtResource({ type: kind, relPath });
   const currentDocument = readComposerDocumentDraftSync(sessionId) ?? textComposerDocument(existing);
@@ -78,10 +80,10 @@ export function mergePathIntoComposerDraft(
   );
   const mergedDocument = appendComposerNode(withMention, { type: 'text', text: ' ' });
   const merged = composerDocumentProjectedText(mergedDocument);
-  saveComposerDocumentDraft(sessionId, mergedDocument, resident ? undefined : { preserveEditedAt: true });
+  saveComposerDocumentDraft(sessionId, mergedDocument, canUpdateSyncedDraft ? undefined : { preserveEditedAt: true });
   saveComposerDraft(sessionId, merged);
   if (deviceId) {
-    if (resident) recordPendingLocalDraftText(deviceId, sessionId, merged);
+    if (canUpdateSyncedDraft) recordPendingLocalDraftText(deviceId, sessionId, merged);
     else forgetObservedSyncedComposerDraft(deviceId, sessionId);
   }
   return merged;

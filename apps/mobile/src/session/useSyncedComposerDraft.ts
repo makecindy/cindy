@@ -859,8 +859,11 @@ export function useSyncedComposerDraft(
           const hasUnsyncedLocalText = localPending !== null;
           if (hasUnsyncedLocalText) deferredRemoteTextRef.current = record;
           applyRemoteAttachments(record.attachments);
-          if (!record.text.trim() || currentText === record.text) {
+          const expectedText = hasUnsyncedLocalText ? localPending.text : record.text;
+          if (!expectedText.trim() || currentText === expectedText) {
             markSyncedComposerDraftObserved(targetDeviceId, targetSessionKey, revisionRef.current);
+          } else {
+            forgetObservedSyncedComposerDraft(targetDeviceId, targetSessionKey);
           }
           if (persist) {
             persistLocalSnapshot(
@@ -887,7 +890,12 @@ export function useSyncedComposerDraft(
           !(currentText.trim() === '' && record.text === '')) {
           optionsRef.current.onApplyRemoteText(record.text);
         }
-        markSyncedComposerDraftObserved(targetDeviceId, targetSessionKey, revisionRef.current);
+        const composerAligned = !remainingPending || currentText === remainingPending.text;
+        if (composerAligned) {
+          markSyncedComposerDraftObserved(targetDeviceId, targetSessionKey, revisionRef.current);
+        } else {
+          forgetObservedSyncedComposerDraft(targetDeviceId, targetSessionKey);
+        }
         if (persist) {
           persistLocalSnapshot(
             targetDeviceId,
@@ -1291,8 +1299,11 @@ export function useSyncedComposerDraft(
           return;
         }
         revisionRef.current = Math.max(revisionRef.current, res.revision);
-        if (optionsRef.current.getCurrentText() === (res.draft?.text ?? text)) {
+        const expectedSettledText = getPendingText(targetDeviceId, targetSessionKey)?.text ?? (res.draft?.text ?? text);
+        if (optionsRef.current.getCurrentText() === expectedSettledText) {
           markSyncedComposerDraftObserved(targetDeviceId, targetSessionKey, revisionRef.current);
+        } else {
+          forgetObservedSyncedComposerDraft(targetDeviceId, targetSessionKey);
         }
         const confirmed = res.applied || (!res.draft && text.trim().length === 0);
         const canSettle = canConfirmDraftText(targetDeviceId, targetSessionKey, text);
@@ -1599,12 +1610,14 @@ export function useSyncedComposerDraft(
           return;
         }
         const currentText = optionsRef.current.getCurrentText();
-        let cachedTextRestored = !cached.text.trim() || currentText === cached.text;
+        const pendingScopeText = localDraftScopes.get(localDraftScopeKey(deviceId, sessionKey))?.textEdit?.text;
+        let cachedTextRestored = (!cached.text.trim() || currentText === cached.text)
+          && (!pendingScopeText || currentText === pendingScopeText);
         applyingRemoteRef.current = true;
         try {
           if (!currentText.trim() && cached.text.trim().length > 0) {
             optionsRef.current.onApplyRemoteText(cached.text);
-            cachedTextRestored = true;
+            cachedTextRestored = !pendingScopeText || cached.text === pendingScopeText;
           }
           if (cached.attachments.length > 0) {
             applyRemoteAttachments(cached.attachments);
@@ -1776,8 +1789,17 @@ export function useSyncedComposerDraft(
               isLocalDraftEcho(optionsRef.current.localDeviceId, parsed.draft.sourceDeviceId);
             applyRecord(deviceId, sessionKey, parsed.draft, 'hydrate', unconfirmedSource ? { textOrigin: null } : undefined);
           } else {
+            const pendingEdit = scope?.textEdit;
+            const pendingAligned = !pendingEdit || optionsRef.current.getCurrentText() === pendingEdit.text;
+            if (parsed.revision < revisionRef.current || pendingEdit) {
+              if (pendingAligned) {
+                markSyncedComposerDraftObserved(deviceId, sessionKey, Math.max(revisionRef.current, parsed.revision));
+              } else {
+                forgetObservedSyncedComposerDraft(deviceId, sessionKey);
+              }
+              return;
+            }
             markSyncedComposerDraftObserved(deviceId, sessionKey, Math.max(revisionRef.current, parsed.revision));
-            if (parsed.revision < revisionRef.current || scope?.textEdit) return;
             if (
               parsed.clearedAt !== undefined &&
               revisionRef.current > 0 &&

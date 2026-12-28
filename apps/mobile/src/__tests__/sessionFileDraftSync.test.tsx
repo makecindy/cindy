@@ -190,6 +190,7 @@ interface SessionHarnessState {
 function createHostDraftBackend() {
   const drafts = new Map<string, ComposerDraftRecord>();
   let nextRevision = 1;
+  let failNextSetText = false;
   const calls: Array<{ channel: string; op?: string; text?: string; baseRevision?: number }> = [];
 
   const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
@@ -212,6 +213,10 @@ function createHostDraftBackend() {
         ...('baseRevision' in mutation ? { baseRevision: mutation.baseRevision } : {}),
       });
       if (mutation.op === 'setText') {
+        if (failNextSetText) {
+          failNextSetText = false;
+          throw new Error('TRANSIENT_SET_TEXT_FAILURE');
+        }
         const existing = drafts.get(mutation.sessionKey) ?? null;
         if (
           existing
@@ -259,6 +264,9 @@ function createHostDraftBackend() {
     calls,
     drafts,
     invoke: invoke as unknown as RemoteInvoke,
+    failNextSetTextOnce() {
+      failNextSetText = true;
+    },
     seedDesktopDraft(sessionKey: string, text: string, attachments: ComposerDraftAttachment[] = []) {
       const revision = nextRevision++;
       const record: ComposerDraftRecord = {
@@ -868,5 +876,122 @@ describe('session file send draft sync', () => {
     expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([]);
     expect(host.drafts.get(sessionId)?.text).toBe('desktop important draft');
     expect(offlineSession.inputText()).toBe('desktop important draft');
+  });
+
+  it('keeps deferred pending text unobserved after a failed setText and successful GET with attachment before a second file send', async () => {
+    const sessionId = 'evicted-failed-settext-get-with-attachment';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    const attachment: ComposerDraftAttachment = {
+      id: 'att-keep',
+      name: 'spec.png',
+      ext: '.png',
+      size: 2048,
+      category: 'image',
+      mimeType: 'image/png',
+      stagedPath: '/tmp/spec.png',
+      addedAt: 1000,
+    };
+    host.seedDesktopDraft(sessionId, '', [attachment]);
+
+    const visited = await mountSyncedSession(sessionId, host);
+    await visited.disconnect();
+    await visited.typeDocument(textComposerDocument('unsent important text'));
+    await flushComposerDraftWrites(sessionId);
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)).toMatchObject({
+      text: 'unsent important text',
+      dirtyText: true,
+      attachments: [attachment],
+    });
+    act(() => root?.unmount());
+    root = undefined;
+
+    for (let i = 0; i < 65; i += 1) {
+      const otherId = `evict-att-other-${i}`;
+      const otherDoc = textComposerDocument(`other draft ${i}`);
+      saveComposerDocumentDraft(otherId, otherDoc);
+      saveComposerDraft(otherId, `other draft ${i}`);
+      await flushComposerDraftWrites(otherId);
+    }
+    expect(readComposerDraftSync(sessionId)).toBeNull();
+
+    const firstMerged = mergePathIntoComposerDraft(sessionId, 'src/a.ts', 'file', deviceId);
+    expect(firstMerged).toBe('@src/a.ts ');
+
+    const session = await mountSyncedSession(
+      sessionId,
+      host,
+      { draft: firstMerged, focusComposerRequestKey: 'offline-first-with-att' },
+      false,
+    );
+    expect(session.inputText()).toBe('@src/a.ts ');
+
+    host.failNextSetTextOnce();
+    await session.reconnect();
+    expect(session.inputText()).toBe('@src/a.ts ');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)).toMatchObject({
+      text: 'unsent important text',
+      dirtyText: true,
+    });
+
+    await session.disconnect();
+    await session.sendFromFileBrowser('src/b.ts');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)).toMatchObject({
+      text: 'unsent important text',
+      dirtyText: true,
+    });
+
+    await session.reconnect();
+    expect(host.drafts.get(sessionId)?.text).toBe('unsent important text');
+    expect(host.drafts.get(sessionId)?.attachments).toEqual([attachment]);
+    expect(session.inputText()).toBe('unsent important text');
+  });
+
+  it('keeps deferred pending text unobserved after a failed setText and empty GET before a second file send', async () => {
+    const sessionId = 'evicted-failed-settext-empty-get';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+
+    const visited = await mountSyncedSession(sessionId, host);
+    await visited.disconnect();
+    await visited.typeDocument(textComposerDocument('unsent text without attachment'));
+    await flushComposerDraftWrites(sessionId);
+    act(() => root?.unmount());
+    root = undefined;
+
+    for (let i = 0; i < 65; i += 1) {
+      const otherId = `evict-empty-get-other-${i}`;
+      const otherDoc = textComposerDocument(`other draft ${i}`);
+      saveComposerDocumentDraft(otherId, otherDoc);
+      saveComposerDraft(otherId, `other draft ${i}`);
+      await flushComposerDraftWrites(otherId);
+    }
+    expect(readComposerDraftSync(sessionId)).toBeNull();
+
+    const firstMerged = mergePathIntoComposerDraft(sessionId, 'src/a.ts', 'file', deviceId);
+    const session = await mountSyncedSession(
+      sessionId,
+      host,
+      { draft: firstMerged, focusComposerRequestKey: 'offline-first-empty-get' },
+      false,
+    );
+
+    host.failNextSetTextOnce();
+    await session.reconnect();
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)).toMatchObject({
+      text: 'unsent text without attachment',
+      dirtyText: true,
+    });
+
+    await session.disconnect();
+    await session.sendFromFileBrowser('src/b.ts');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)).toMatchObject({
+      text: 'unsent text without attachment',
+      dirtyText: true,
+    });
+
+    await session.reconnect();
+    expect(host.drafts.get(sessionId)?.text).toBe('unsent text without attachment');
+    expect(session.inputText()).toBe('unsent text without attachment');
   });
 });
