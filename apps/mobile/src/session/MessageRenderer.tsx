@@ -497,6 +497,7 @@ import {
   measureMobileTurnReplySpanHeightPx,
   MOBILE_ANCHOR_VERIFY_TOLERANCE,
   MOBILE_NATIVE_MISS_SETTLED_FRAMES,
+  MOBILE_TURN_TOP_ANCHOR_MAX_MS,
   MOBILE_MVCP_SETTLE_QUIET_MS,
   mobileLoadEarlierPrefetchThreshold,
   mobileMessageListKeysSignature,
@@ -2999,7 +3000,7 @@ export function MessageRenderer(incomingProps: {
               ...(identityKey && identityKey !== targetItem.key ? { identityKey } : {}),
               viewportOffset: desiredViewportOffset,
             },
-            expires: Date.now() + 1500,
+            expires: Date.now() + MOBILE_TURN_TOP_ANCHOR_MAX_MS,
             corrections: 0,
             source: 'turn-top',
           };
