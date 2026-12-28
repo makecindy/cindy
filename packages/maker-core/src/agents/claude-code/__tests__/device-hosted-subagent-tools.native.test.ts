@@ -165,7 +165,7 @@ async function runSubagents(): Promise<{ written: string[]; replies: Record<stri
         triggerLogin: async () => ({ authenticated: true }),
         logout: async () => {},
         getAuthEnv: async () => ({
-          ANTHROPIC_API_KEY: 'sk-ant-cindy-native-test',
+          ANTHROPIC_API_KEY: 'invalid-loopback-test-key',
           ANTHROPIC_BASE_URL: modelUrl,
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
           DISABLE_TELEMETRY: '1',
