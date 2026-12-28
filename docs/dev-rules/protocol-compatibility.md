@@ -218,6 +218,10 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 - 发起端按目标电脑隔离续约请求；单台电脑迟迟不回包不影响本机复核或给其他电脑续约。已送出的续约还在等待时，可以单独发撤销。接收端也会记录先于原请求到达的撤销，避免延迟请求重新获得租约；租约簿满时暂停新租约接纳，既有租约仍可续约和撤销。租约模式下修改排队消息时，发起端显式传 `sender.replyUnavailable` 的当前布尔值；接收端据此更新消息来源。旧发起端省略该字段时保留原来源。
 
+## 插件账号可能需要重新连接
+
+- 插件详情 `plugin-capabilities` 的 `usage` 和 `management:snapshot` 的每个插件追加可选 `accountReconnect: 'here' | 'source'`，表示默认账号可能需要重新连接：`here` 在本插件操作，`source` 在提供该账号的插件操作。被控端不发送来源插件的名称或标识。旧控制端忽略该字段；旧被控端不发送时不显示提示；无法识别的值按缺失处理，不影响其余内容。
+
 ## 跨电脑 Agent 插件卸载
 
 - 插件资源的 `management:snapshot` 能力回包追加 `agentPluginUninstall: true`。能力缺失时，控制端返回 `REMOTE_UNSUPPORTED`，不会发送卸载。

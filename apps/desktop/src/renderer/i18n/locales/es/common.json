@@ -11858,6 +11858,8 @@
         "managingDeviceCaption": "Administrando en remoto",
         "managingCloudCaption": "Administrando Cloud Cindy",
         "managingDescription": "Los cambios se guardan en esta computadora.",
+        "accountReconnect": "Es posible que debas volver a conectar la cuenta en {{device}}",
+        "accountReconnectInSource": "Es posible que debas volver a conectar la cuenta en {{device}}, en el complemento que la proporciona",
         "viewingTarget": "Instalado en {{device}}",
         "unsupported": "La versión de Cindy en {{device}} aún no admite la administración remota. Aquí puedes ver sus complementos instalados. Para instalar, actualizar, desinstalar, activar, desactivar o configurar complementos y administrar la configuración de los proyectos, actualiza Cindy en esa computadora.",
         "refresh": "Actualizar complementos",

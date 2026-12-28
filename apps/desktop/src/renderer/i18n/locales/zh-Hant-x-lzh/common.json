@@ -11672,6 +11672,8 @@
         "managingDeviceCaption": "方遙理",
         "managingCloudCaption": "方理雲端 Cindy",
         "managingDescription": "變更將存於此機。",
+        "accountReconnect": "帳號或須於「{{device}}」重新連線",
+        "accountReconnectInSource": "帳號或須重新連線，請於「{{device}}」供此帳號之法器中為之",
         "viewingTarget": "「{{device}}」已納之法器",
         "unsupported": "「{{device}}」之 Cindy 版本尚不支援遠端管理。今可觀其已納之法器；若欲安裝、升級、解除安裝、啟用、停用、設定或理案，請先於彼機更新 Cindy。",
         "refresh": "重整法器",

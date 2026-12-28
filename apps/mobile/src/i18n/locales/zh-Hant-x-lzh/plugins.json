@@ -152,6 +152,10 @@
     "computerSettings": "請於機上 Cindy 之「法器」中啟此法器詳情，以竟其設。",
     "computerSettingsTitle": "當於電腦設之",
     "runtimeIssue": "法器前次行之有異，可重啟或於差事中再試。",
+    "accountReconnect": {
+      "here": "請於「{{device}}」之 Cindy 啟此法器重連，亦可稍後再試。",
+      "source": "此名籍由他法器所供。請於「{{device}}」之 Cindy 至彼法器重連，亦可稍後再試。"
+    },
     "runtimeFused": "法器屢止。關之再啟，然後再試。",
     "status": {
       "offline": "機未連線，連後可用法器。",
@@ -369,6 +373,7 @@
       "resultUnknown": "結果待確",
       "writeFailed": "設定之舉未竟",
       "readFailed": "設定讀取未成",
+      "accountReconnect": "名籍或須重連",
       "managementFailed": "此舉未成",
       "confirmation": "確認法器權柄"
     },

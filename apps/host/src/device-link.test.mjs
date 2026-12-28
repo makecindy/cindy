@@ -3725,6 +3725,8 @@ test('Host device-link refuses provider-share guests and the platform features i
     [REMOTE_RESOURCE_GET_CHANNEL, { client: resourceClient, ref: groupResourceRef }],
     [REMOTE_RESOURCE_INVOKE_CHANNEL, { client: resourceClient, collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
       actionId: 'update', resourceRef: groupResourceRef, input: { name: 'Denied' } }],
+    [REMOTE_RESOURCE_GET_CHANNEL, { client: resourceClient, ref: { collectionId: 'plugins', kind: 'plugin', id: 'jira' } }],
+    [REMOTE_RESOURCE_INVOKE_CHANNEL, { client: resourceClient, collectionId: 'plugins', actionId: 'management:snapshot' }],
   ]) {
     const providerGuest = await guest.invoke(hostKey, { channel, args: [request] });
     assert.equal(providerGuest.error?.code, 'ACCESS_REVOKED', channel);

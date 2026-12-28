@@ -41,6 +41,7 @@ import {
   Search,
 } from "lucide-react-native";
 import {
+  PLUGIN_COLLECTION,
   resolveRemoteText,
   type PluginPageSurface,
   type RemoteResource,
@@ -54,6 +55,7 @@ import {
   type HostedRemoteCollectionItem,
 } from "@/device-link/remoteResources";
 import { useRemoteResourceList } from "@/session/useRemoteResourceList";
+import { getEffectiveAppState, subscribeAppForegroundState } from "@/platform/appForegroundState";
 import {
   SimpleStackHeader,
   simpleScreenSafeAreaEdges,
@@ -88,6 +90,7 @@ import {
   samePluginMarketSourceIdentity,
 } from "./pluginManagementTypes";
 import { pluginDetailModel } from "./pluginDetailModel";
+import { createPluginDetailRefresh, type PluginDetailRead } from "./pluginDetailRefresh";
 import {
   PluginDirectoryView,
   type PluginDirectorySegment,
@@ -122,7 +125,7 @@ function PluginDirectory() {
     checks?: string;
   }>();
   const previewSelection = useRef<string | undefined>(undefined);
-  const { invoke, connectionEpoch } = useDeviceLink();
+  const { invoke, connectionEpoch, onRemoteResourceChanged } = useDeviceLink();
   const { colors } = useTheme(),
     styles = useThemedStyles(makeStyles);
   const { width } = useWindowDimensions();
@@ -415,6 +418,34 @@ function PluginDirectory() {
     await management.controller?.reconcile();
     await list.refresh();
   };
+  const detailReader = useRef<Parameters<typeof createPluginDetailRefresh>[0]>({ ready: () => false, read: () => {} });
+  detailReader.current = {
+    ready: () => detailOpen && liveSelection.current.focused && liveSelection.current.online &&
+      !toggleToken.current && getEffectiveAppState() === "active",
+    read: (read) => { void refreshDetail(read); },
+  };
+  const [detailRefresh] = useState(() => createPluginDetailRefresh({
+    ready: () => detailReader.current.ready(),
+    read: (read) => detailReader.current.read(read),
+  }));
+  const refreshDetail = async (read: PluginDetailRead) => {
+    if (!selected) return detailRefresh.discard(read);
+    const row = selected.row, generation = detailGeneration.current, owner = getMobileAuthOwner(), epoch = connectionEpoch;
+    const current = () => generation === detailGeneration.current && liveSelection.current.epoch === epoch &&
+      isMobileAuthOwnerCurrent(owner) && liveSelection.current.key === row.key &&
+      liveSelection.current.focused && liveSelection.current.online;
+    try {
+      const resource = await getRemoteResource(invoke, row.host, row.item.ref, i18n.language, ["plugin-capabilities"]);
+      if (!current()) return detailRefresh.discard(read);
+      if (!detailRefresh.commit(read)) return;
+      setDetail(resource);
+      setDetailFailed(false);
+      setSelected((value) => value?.row.key === row.key
+        ? { ...value, row: { ...value.row, item: resource } } : value);
+    } catch (error) {
+      detailRefresh.failed(read, error);
+    }
+  };
   const showDetail = async (row: HostedRemoteCollectionItem) => {
     const generation = ++detailGeneration.current,
       owner = getMobileAuthOwner();
@@ -431,6 +462,7 @@ function PluginDirectory() {
       return;
     }
     setDetailLoading(true);
+    const read = detailRefresh.begin(row.key);
     try {
       const resource = await getRemoteResource(
         invoke,
@@ -441,7 +473,8 @@ function PluginDirectory() {
       );
       if (
         generation === detailGeneration.current &&
-        isMobileAuthOwnerCurrent(owner)
+        isMobileAuthOwnerCurrent(owner) &&
+        detailRefresh.commit(read)
       ) {
         setDetail(resource);
         setSelected((current) =>
@@ -456,7 +489,9 @@ function PluginDirectory() {
         isMobileAuthOwnerCurrent(owner)
       )
         setDetailFailed(true);
+      detailRefresh.failed(read);
     } finally {
+      detailRefresh.discard(read);
       if (
         generation === detailGeneration.current &&
         isMobileAuthOwnerCurrent(owner)
@@ -465,6 +500,26 @@ function PluginDirectory() {
     }
   };
   const selectedOnline = selected ? list.isOnline(selected.row.host) : false;
+  useEffect(() => () => detailRefresh.dispose(), [detailRefresh]);
+  useEffect(() => detailRefresh.retarget(selected?.row.key), [detailRefresh, selected?.row.key]);
+  const seenEpoch = useRef(connectionEpoch);
+  useEffect(() => {
+    if (seenEpoch.current === connectionEpoch) return;
+    seenEpoch.current = connectionEpoch;
+    detailRefresh.changed();
+  }, [detailRefresh, connectionEpoch]);
+  const watchedDevice = selected?.row.host.deviceId, watchedPlugin = selected?.row.item.ref.id;
+  useEffect(() => {
+    if (!watchedDevice) return;
+    const off = onRemoteResourceChanged((source, payload) => {
+      if (source !== watchedDevice || payload.collectionId !== PLUGIN_COLLECTION) return;
+      if (payload.resourceRefs?.length && !payload.resourceRefs.some((ref) => ref.id === watchedPlugin)) return;
+      detailRefresh.changed();
+    });
+    const app = subscribeAppForegroundState((next) => { if (next === "active") detailRefresh.changed(); });
+    return () => { off(); app.remove(); };
+  }, [detailRefresh, onRemoteResourceChanged, watchedDevice, watchedPlugin]);
+  useEffect(() => detailRefresh.wake(), [detailRefresh, focused, selectedOnline, detailOpen, busy, selected?.row.key]);
   const previousFocus = useRef(focused);
   const previousConnection = useRef({
     key: selected?.row.key,
@@ -895,13 +950,10 @@ function PluginDirectory() {
   const uncertainConfiguration = model?.status === "setupUnknown" || model?.configuration?.items.some((item) => item.state === "unknown");
   useEffect(() => {
     if (!uncertainConfiguration || !selected || !focused || !online || detailLoading || detailFailed) return;
-    const row = selected.row, generation = detailGeneration.current, owner = getMobileAuthOwner(), epoch = connectionEpoch;
-    const key = JSON.stringify([row.key, auth.accountGeneration, connectionEpoch]);
+    const key = JSON.stringify([selected.row.key, auth.accountGeneration, connectionEpoch]);
     if (uncertainFactsRead.current === key) return;
     uncertainFactsRead.current = key;
-    void getRemoteResource(invoke, row.host, row.item.ref, i18n.language, ["plugin-capabilities"]).then((resource) => {
-      if (generation === detailGeneration.current && liveSelection.current.epoch === epoch && isMobileAuthOwnerCurrent(owner) && liveSelection.current.key === row.key && liveSelection.current.focused && liveSelection.current.online) setDetail(resource);
-    }).catch(() => { });
+    detailRefresh.changed();
   }, [uncertainConfiguration, selected?.row.key, focused, online, detailLoading, detailFailed, connectionEpoch, auth.accountGeneration]);
   const renderedGeneration = detailGeneration.current;
   const knownTarget = (deviceId: string) => targets.some((candidate) => candidate.deviceId === deviceId);

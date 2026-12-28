@@ -8,7 +8,7 @@ import { parseRemoteResourceGetRequest, type PluginPageDocument } from '@cindy/d
 function setup(
   projection: Pick<
     ConstructorParameters<typeof MobilePluginPages>[0],
-    'setupAssessment' | 'runtimeState' | 'listOrder' | 'answerModelPicker' | 'readme'
+    'setupAssessment' | 'reconnectSuggestion' | 'runtimeState' | 'listOrder' | 'answerModelPicker' | 'readme'
   > = {},
 ) {
   let owner = 'a',
@@ -115,6 +115,29 @@ function setup(
   };
 }
 describe('mobile plugin pages', () => {
+  const read = async (h: ReturnType<typeof setup>) => await h.provider.get!({ controllerDeviceId: 'phone-a' }, {
+    ref: { collectionId: 'plugins', kind: 'plugin', id: 'practice' }, client: { protocolVersion: 1, primitives: ['plugin-capabilities'] },
+  });
+  it('adds only the reconnect location to the detail sent to a phone', async () => {
+    let suggestion: { sourcePluginName?: string } | undefined;
+    const h = setup({ reconnectSuggestion: () => suggestion });
+    const plain = await read(h);
+    const withLocation = (accountReconnect: string) => ({ ...plain, blocks: plain.blocks!.map(block => block.id === 'capabilities'
+      ? { ...block, data: { ...block.data as object, usage: { ...(block.data as { usage: object }).usage, accountReconnect } } } : block) });
+    suggestion = {};
+    expect(await read(h)).toEqual(withLocation('here'));
+    suggestion = { sourcePluginName: 'Private source' };
+    expect(await read(h)).toEqual(withLocation('source'));
+    suggestion = undefined;
+    expect(await read(h)).toEqual(plain);
+  });
+  it('does not answer a detail read with the next account state', async () => {
+    const h = setup({ reconnectSuggestion: () => ({}) });
+    const pending = read(h);
+    h.changeOwner();
+    await expect(pending).rejects.toThrow();
+  });
+
   it.each([
     { controller: 'legacy', capable: false, remoteInitial: true, localAnswer: true },
     { controller: 'source-aware', capable: true, remoteInitial: true, localAnswer: false },

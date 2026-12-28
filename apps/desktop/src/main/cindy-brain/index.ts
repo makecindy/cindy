@@ -9767,8 +9767,14 @@ export function registerGhostIpc(
       agents: async () => { const { getMakerIfReady } = await import('../maker-host/index.js'); return getMakerIfReady()?.listAvailableAgents() ?? []; },
       pluginEngines: getPluginModelPickerPluginEngines,
     });
+  const reconnectSuggestion = (ghost: InstalledGhost) => {
+    const { expiredAccountCount, reauthorizationSuggested } = getGhostOauthAccountManager()
+      .projectSecretStates(installedGhostStoragePart(ghost), ghost.manifest);
+    return expiredAccountCount > 0 ? undefined : reauthorizationSuggested;
+  };
   remotePluginManagement = new RemotePluginManagement({
     list: availableGhosts,
+    reconnectSuggestion,
     instance: (instanceKey) => {
       try {
         if (isAppSessionBoundaryPending()) return undefined;
@@ -9890,6 +9896,7 @@ export function registerGhostIpc(
       return order;
     },
     setupAssessment: getGhostSetupAssessment,
+    reconnectSuggestion,
     configuration: (id, assessment) => {
       const ghost = findGhostForInstanceId(id);
       if (!ghost) throw new Error('PLUGIN_UNAVAILABLE');

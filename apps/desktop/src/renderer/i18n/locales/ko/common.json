@@ -11686,6 +11686,8 @@
         "managingDeviceCaption": "원격으로 관리 중",
         "managingCloudCaption": "클라우드 Cindy 관리 중",
         "managingDescription": "변경 사항은 이 컴퓨터에 저장됩니다.",
+        "accountReconnect": "‘{{device}}’에서 계정을 다시 연결해야 할 수 있습니다",
+        "accountReconnectInSource": "계정을 다시 연결해야 할 수 있습니다. ‘{{device}}’에서 이 계정을 제공하는 플러그인으로 진행하세요",
         "viewingTarget": "{{device}}에 설치된 플러그인",
         "unsupported": "{{device}}의 Cindy 버전은 아직 원격 관리를 지원하지 않습니다. 설치된 플러그인은 여기서 확인할 수 있습니다. 설치, 업데이트, 제거, 활성화·비활성화, 설정 및 프로젝트 관리를 하려면 해당 컴퓨터에서 Cindy를 업데이트하세요.",
         "refresh": "플러그인 새로고침",

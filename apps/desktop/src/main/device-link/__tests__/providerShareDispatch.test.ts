@@ -326,6 +326,14 @@ describe('provider share invoke', () => {
     expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
   });
 
+  it.each([
+    ['maker:remote-resources:get', { ref: { collectionId: 'plugins', kind: 'plugin', id: 'jira' } }],
+    ['maker:remote-resources:invoke', { collectionId: 'plugins', actionId: 'management:snapshot' }],
+  ])('refuses plugin details to a share guest: %s', async (channel, request) => {
+    state.access = ACCESS;
+    await expect(runInvoke(GUEST, { channel, args: [request] }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+  });
   it('allows only the remote agent and the filtered provider list', async () => {
     state.access = ACCESS;
     await expect(runInvoke(GUEST, { channel: 'maker:model-catalog:read', args: [{ op: 'locations' }] }))
