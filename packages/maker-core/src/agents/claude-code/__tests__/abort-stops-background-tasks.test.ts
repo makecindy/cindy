@@ -3641,7 +3641,7 @@ describe('completed Bash runtime retention', () => {
       const terminalsBefore = events.filter(isProductTerminal).length;
       vi.useFakeTimers();
       fakeQuery.interrupt.mockImplementationOnce(() => new Promise<void>(() => {}));
-      fakeQuery.stopTask.mockImplementation(() => stopTask.promise);
+      fakeQuery.stopTask!.mockImplementation(() => stopTask.promise);
       const unanswered = handle.abort();
       const confirmed = handle.abort();
       await vi.advanceTimersByTimeAsync(4_999);
