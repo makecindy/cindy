@@ -43,6 +43,7 @@ import {
   Check,
   CircleUserRound,
   LayoutList,
+  List,
   AlertTriangle,
   AppWindow,
   Archive,
@@ -69,6 +70,7 @@ import { SectionCollapse } from '@/features/cc-agent/sidebar/SectionCollapse';
 import { SidebarScrollAnchorProbe, type SidebarScrollAnchorTracker } from '@/features/cc-agent/sidebar/SidebarScrollAnchor';
 import { RailPanelBody, RailPanelHead, RailPanelShell } from '@/features/cc-agent/sidebar/RailPanelShell';
 import { railPanelStore } from '@/features/cc-agent/sidebar/railPanelStore';
+import { COMPACT_TEAMMATE_ROW_CLASS } from './teammateRowStyle';
 import { SIDEBAR_LIST_ROW_ACTIVE_CLASS, SIDEBAR_LIST_ROW_HEIGHT_CLASS } from '@/features/cc-agent/sidebar/listRowStyle';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -146,6 +148,7 @@ import {
   readLocallyHiddenBotGroupIds,
   readPinnedBotGroups,
   readTeammatesSectionCollapsed,
+  readLastTeammatesListMode,
   readTeammatesViewMode,
   type TeammatesViewMode,
   unpinBotGroup,
@@ -169,6 +172,7 @@ import {
   useBotUnreadCounts,
   type BotProfile,
 } from './botStore';
+import { botTopicUnreadCount, withLatestTopicMessage, withTopicUnreadCounts } from './botTopicUnread';
 
 const log = createLogger('TeammatesSection');
 const readTeammatesRailAnchor = () => {
@@ -190,6 +194,13 @@ const AVATAR_GAP_PX = 4;
 const AVATAR_SLOT_PX = 44;
 const PIN_DIVIDER_EXTRA_PX = 9;
 const CHAT_PREVIEW_LIMIT = 5;
+const localActivityAt = (bot: BotProfile) => withLatestTopicMessage(bot).lastMessageAt ?? bot.createdAt;
+const TEAMMATE_VIEWS = [
+  { mode: 'icons', label: 'bots.list.viewIcons', Icon: CircleUserRound },
+  { mode: 'list', label: 'ccAgent.sidebar.viewStyleListWide', Icon: LayoutList },
+  { mode: 'compact', label: 'bots.list.viewCompact', Icon: List },
+] as const;
+
 const NO_ICON_TASK_ENTRIES: readonly IconStripPartnerTaskEntry[] = [];
 
 function avatarRowCapacityForWidth(width: number, reservePx = 0): number {
@@ -497,7 +508,8 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
   const bots = useMemo(() => withoutShadowedBots(allBots, cloud), [allBots, cloud]);
   const { groups } = useBotGroupList();
   useSyncExternalStore(subscribeBotReadState, readRevision, readRevision);
-  const unreadByBotId = useBotUnreadCounts();
+  const mainUnreadByBotId = useBotUnreadCounts();
+  const unreadByBotId = useMemo(() => withTopicUnreadCounts(allBots, mainUnreadByBotId), [allBots, mainUnreadByBotId]);
   const rosterBots = bots.filter((bot) => bot.status !== 'archived');
   const archivedBots = bots.filter((bot) => bot.status === 'archived');
   const [showHidden, setShowHidden] = useState(false);
@@ -790,7 +802,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
       pinned: 'deviceId' in bot ? bot.pinned === true : Boolean(bot.pinnedAt),
       pinnedAt: bot.pinnedAt ?? 0,
       pinTieKey: 'deviceId' in bot ? remoteBotKey(bot) : bot.id,
-      activityAt: 'activityAt' in bot ? bot.activityAt : bot.lastMessageAt ?? bot.createdAt })),
+      activityAt: 'activityAt' in bot ? bot.activityAt : localActivityAt(bot) })),
     ...visibleGroups.map(group => {
       const groupPinnedAt = pinnedGroups[group.id] ?? 0;
       return { kind: 'group' as const, group, pinned: groupPinnedAt > 0,
@@ -801,7 +813,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     ...(showCindy && currentCindy ? [{ kind: 'cindy' as const, pinned: cindyOptions.some(({ bot }) => 'deviceId' in bot ? bot.pinned === true : Boolean(bot.pinnedAt)),
       pinnedAt: 0,
       pinTieKey: 'cindy-devices',
-      activityAt: Math.max(...cindyOptions.map(option => 'activityAt' in option.bot ? option.bot.activityAt : option.bot.lastMessageAt ?? option.bot.createdAt)) }] : []),
+      activityAt: Math.max(...cindyOptions.map(option => 'activityAt' in option.bot ? option.bot.activityAt : localActivityAt(option.bot))) }] : []),
   ].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.activityAt - a.activityAt);
 
   const datedPins = visibleChats
@@ -836,10 +848,12 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     ? entry.group.id === selectedGroupId
     : entry.kind === 'cindy' ? Boolean(routeCindy)
       : entry.bot.id === botId && ('deviceId' in entry.bot ? entry.bot.deviceId === deviceId : !deviceId));
-  const previewChats = visibleChats.slice(0, CHAT_PREVIEW_LIMIT);
-  if (selectedChat && !previewChats.includes(selectedChat)) {
-    previewChats[CHAT_PREVIEW_LIMIT - 1] = selectedChat;
-  }
+  const hasTopicUnread = (entry: (typeof visibleChats)[number]) => entry.kind === 'cindy'
+    ? cindyOptions.some(({ bot }) => !('deviceId' in bot) && botTopicUnreadCount(bot) > 0)
+    : entry.kind === 'bot' && !('deviceId' in entry.bot) && botTopicUnreadCount(entry.bot) > 0;
+  const topPreviewChats = visibleChats.slice(0, CHAT_PREVIEW_LIMIT);
+  if (selectedChat && !topPreviewChats.includes(selectedChat)) topPreviewChats[CHAT_PREVIEW_LIMIT - 1] = selectedChat;
+  const previewChats = visibleChats.filter(entry => topPreviewChats.includes(entry) || hasTopicUnread(entry));
   const nestedPartners = useMemo<SidebarPartnerDescriptor[]>(() => {
     const list: SidebarPartnerDescriptor[] = [];
     for (const entry of visibleChats) {
@@ -950,7 +964,14 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
   const attentionChats = visibleChats.filter(entry =>
     (keepSelectedChat && entry === selectedChat) || needsAttention(entry));
   const displayedChats = collapsed ? attentionChats : showAllChats ? visibleChats : previewChats;
-  const collapsedAvatars = viewMode === 'list' && collapsed && showCollapsedAvatars;
+  const compact = viewMode === 'compact';
+  const ViewIcon = TEAMMATE_VIEWS.find(view => view.mode === viewMode)?.Icon ?? LayoutList;
+  const expandAllChats = () => {
+    if (collapsed) toggleCollapsed();
+    if (viewMode === 'icons') changeViewMode(readLastTeammatesListMode(dataOwnerId));
+    setShowAllChats(true);
+  };
+  const collapsedAvatars = viewMode !== 'icons' && collapsed && showCollapsedAvatars;
   const showIconStrip = viewMode === 'icons' || collapsedAvatars;
   const iconChats = collapsed && !collapsedAvatars ? attentionChats : visibleChats;
 
@@ -1358,6 +1379,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     return (
       <BotGroupSidebarRow
         key={groupKey}
+        compact={compact}
         group={group}
         bots={bots}
         selected={group.id === selectedGroupId}
@@ -1740,7 +1762,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
       const cindyNestedSummary = nestedTasksByPartner.get('cindy-devices');
       const cindyTimestampNode = (
         <BotRelativeTimestamp
-          timestampAt={local ? local.lastMessageAt : 'activityAt' in bot ? bot.activityAt : 0}
+          timestampAt={local ? withLatestTopicMessage(local).lastMessageAt : 'activityAt' in bot ? bot.activityAt : 0}
           working={Boolean(local && activity)}
         />
       );
@@ -1752,7 +1774,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
             startedAt={otherActivity?.startedAtMs ?? otherGeneration?.startedAt}
             remote={'deviceId' in otherBot ? { deviceId: otherBot.deviceId, botId: otherBot.id } : undefined}
           /></>
-        : botListSubtitleText(bot, t('bots.list.startChat'));
+        : botListSubtitleText(local ? withLatestTopicMessage(local) : bot, t('bots.list.startChat'));
       const cindyOwnStatus = cindyStatus === 'done' || cindyStatus === 'unread' ? statusForBot(bot) : cindyStatus;
       const taskStatusOptions = { taskDoneAck: taskDoneAckForBot(bot) };
       const cindyRowStatus = mergeTeammateTaskStatus(cindyOwnStatus, cindyNestedSummary, 'bot', taskStatusOptions);
@@ -1784,7 +1806,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
       const cindyDirect = local ? botOpenRoute(local) : { to: currentCindy.route };
       return (
         <div key="cindy-devices" className="min-w-0">
-          <CindyDeviceRow current={currentCindy} options={cindyOptions}
+          <CindyDeviceRow compact={compact} current={currentCindy} options={cindyOptions}
             status={cindyRowStatus}
             catState={cindyCatState}
             selected={cindyRowActive} typing={Boolean(activity || remoteRunning || otherRunning)} subtitle={subtitleText}
@@ -1899,7 +1921,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
               }}
               className={cn(
                 'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-                SIDEBAR_LIST_ROW_HEIGHT_CLASS,
+                compact ? COMPACT_TEAMMATE_ROW_CLASS : SIDEBAR_LIST_ROW_HEIGHT_CLASS,
               )}>
               <span className="relative flex shrink-0">
                 <TeammateAvatar
@@ -1917,7 +1939,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
                     }),
                     interactive: true,
                   })}
-                  size="row"
+                  size={compact ? 'strip' : 'row'}
                 />
               </span>
               <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
@@ -1939,7 +1961,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
               </span>
             </button>
             {remoteHasNested ? (
-              <span className="absolute right-2 bottom-2 z-10 flex items-center">{renderNestedToggle(remoteKey)}</span>
+              <span className={cn('absolute right-2 z-10 flex items-center', compact ? 'bottom-1' : 'bottom-2')}>{renderNestedToggle(remoteKey)}</span>
             ) : null}
           </div>
           {renderNestedTasks(
@@ -1953,6 +1975,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     }
     const selected = !deviceId && bot.id === botId;
     const unread = unreadByBotId[bot.id] ?? 0;
+    const latestChat = withLatestTopicMessage(bot);
     const activity = botRunningActivity(bot);
     const typing = Boolean(activity);
     const status = statusForBot(bot);
@@ -1963,9 +1986,9 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     const localRowActive = selected && !hasActiveNestedTask(localRowKey, selected);
     const subtitleText = status === 'awaiting' ? t('bots.avatarStatus.awaiting') : typing
       ? <BotGenerationLabel sessionId={activity?.sessionId} phase={activity?.workingPhase} startedAt={activity?.startedAtMs} />
-      : botListSubtitleText(bot, t('bots.list.startChat'));
+      : botListSubtitleText(latestChat, t('bots.list.startChat'));
     const timestamp = (
-      <BotRelativeTimestamp timestampAt={bot.lastMessageAt} working={typing} />
+      <BotRelativeTimestamp timestampAt={latestChat.lastMessageAt} working={typing} />
     );
     const mutedClass = localRowActive ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
     const localName = botRosterLabel(bot, bots);
@@ -2024,7 +2047,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
             const rect = event.currentTarget.getBoundingClientRect();
             openContextMenu('bot', bot.id, event.currentTarget, rect.left + 10, rect.bottom);
           }}
-          className={cn('flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', SIDEBAR_LIST_ROW_HEIGHT_CLASS)}
+          className={cn('flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', compact ? COMPACT_TEAMMATE_ROW_CLASS : SIDEBAR_LIST_ROW_HEIGHT_CLASS)}
         >
           <span className="relative flex shrink-0">
             <TeammateAvatar
@@ -2040,7 +2063,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
                 }),
                 interactive: true,
               })}
-              size="row"
+              size={compact ? 'strip' : 'row'}
             />
           </span>
           <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
@@ -2077,12 +2100,12 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
               {duplicatingBotId === bot.id ? (
                 <Spinner size={12} role="status" aria-label={t('bots.list.duplicating')} className={mutedClass} />
               ) : null}
-              <TeammateRowStatus status={localRowStatus} inline />
+              <TeammateRowStatus status={localRowStatus} unreadCount={unread} inline />
             </span>
           </span>
         </button>
         {localHasNested ? (
-          <span className="absolute right-2 bottom-2 z-10 flex items-center">{renderNestedToggle(localRowKey)}</span>
+          <span className={cn('absolute right-2 z-10 flex items-center', compact ? 'bottom-1' : 'bottom-2')}>{renderNestedToggle(localRowKey)}</span>
         ) : null}
       </div>
       {renderNestedTasks(
@@ -2219,11 +2242,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
               <button
                 type="button"
                 data-teammate-header-unread
-                onClick={() => {
-                  if (collapsed) toggleCollapsed();
-                  if (viewMode === 'icons') changeViewMode('list');
-                  setShowAllChats(true);
-                }}
+                onClick={expandAllChats}
                 aria-label={ordinaryGroupUnreadLabel}
                 className="inline-flex shrink-0 items-center rounded-full outline-none transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
               >
@@ -2257,19 +2276,19 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
             <DropdownMenuTrigger asChild>
               <Tip text={t('ccAgent.sidebar.viewStyle')} side="bottom">
                 <button type="button" aria-label={t('ccAgent.sidebar.viewStyle')} className={HEADER_ICON_BUTTON_CLASS}>
-                  {viewMode === 'icons' ? <CircleUserRound size={13} /> : <LayoutList size={13} />}
+                  <ViewIcon size={13} />
                 </button>
               </Tip>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {(['icons', 'list'] as const).map(mode => (
+              {TEAMMATE_VIEWS.map(({ mode, label, Icon }) => (
                 <DropdownMenuItem key={mode} onSelect={() => changeViewMode(mode)}>
-                  {mode === 'icons' ? <CircleUserRound size={15} /> : <LayoutList size={15} />}
-                  <span>{t(mode === 'icons' ? 'bots.list.viewIcons' : 'ccAgent.sidebar.viewStyleListWide')}</span>
+                  <Icon size={15} />
+                  <span>{t(label)}</span>
                   {viewMode === mode && <Check size={15} className="ml-auto" />}
                 </DropdownMenuItem>
               ))}
-              {viewMode === 'list' ? (
+              {viewMode !== 'icons' ? (
                 <>
                   <DropdownMenuSeparator />
                   <DropdownMenuCheckboxItem checked={showCollapsedAvatars} onCheckedChange={changeCollapsedAvatars}>
@@ -2448,7 +2467,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
                   <Tip text={moreLabel} side="bottom">
                     <button
                       type="button"
-                      onClick={() => { if (collapsed) toggleCollapsed(); changeViewMode('list'); setShowAllChats(true); }}
+                      onClick={expandAllChats}
                       aria-label={moreLabel}
                       className="group/overflow flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-11 font-medium tabular-nums text-[var(--sidebar-nav-text)] outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
@@ -2500,7 +2519,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
         ) : (
           <div className="flex flex-col gap-0.5">
             {displayedChats.map(renderChatRow)}
-            {!collapsed && visibleChats.length > CHAT_PREVIEW_LIMIT ? (
+            {!collapsed && visibleChats.length > (showAllChats ? CHAT_PREVIEW_LIMIT : previewChats.length) ? (
               <button
                 type="button"
                 aria-expanded={showAllChats}

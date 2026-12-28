@@ -108,7 +108,10 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
     SessionTurnActivityTracker,
     'isSessionInTurn' | 'setSessionInTurn'
   >;
-  readonly productTurnWallClockTracker: Pick<ProductTurnWallClockTracker, 'start' | 'finish'>;
+  readonly productTurnWallClockTracker: Pick<
+    ProductTurnWallClockTracker,
+    'start' | 'finish' | 'cancelPendingContinuation'
+  >;
   readonly productTurnUsageTargetTracker: Pick<ProductTurnUsageTargetTracker, 'clear'>;
   readonly advanceSessionTurnBoundaryGeneration: (sessionId: string) => number;
   readonly gitSnapshotCoordinator: Pick<
@@ -127,7 +130,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
   readonly agentInputCoordinatorHolder: Pick<
     AgentInputCoordinator,
     'onTurnEvent' | 'noteSuppressedTerminalError' | 'getActiveInputClientId' | 'getActiveInputClientIds' | 'getAcceptedInputProvenance' | 'isActiveTaskCoordination'
-  > & Partial<Pick<AgentInputCoordinator, 'isActiveInputOwnerAuthored' | 'reclaimDiscardedSteers' | 'noteDirectAcpLeadToolEvent'>> | null;
+  > & Partial<Pick<AgentInputCoordinator, 'getPendingSteerAcceptance' | 'isActiveInputOwnerAuthored' | 'reclaimDiscardedSteers' | 'noteDirectAcpLeadToolEvent'>> | null;
   readonly handleSilentStopTurnEnd: (
     session: Session,
     doneAt: number,
@@ -191,6 +194,9 @@ export function prepareSessionEvent(
     ? terminalInputIds?.filter(id => taskResultClientIdForInput(id) !== null) ?? [] : [];
   const activeInputId = event.turnScope === 'background' ? null
     : deps.agentInputCoordinatorHolder?.getActiveInputClientId(session.id, event.sessionTurnGeneration);
+  const pendingSteerAcceptance = activeInputId && terminalInputIds && !terminalInputIds.includes(activeInputId)
+    ? deps.agentInputCoordinatorHolder?.getPendingSteerAcceptance?.(session.id, activeInputId, event.sessionTurnGeneration)
+    : undefined;
   const provenance = deps.agentInputCoordinatorHolder?.getAcceptedInputProvenance(session.id);
   const groupLaneInputClientId = activeInputId && provenance?.clientId === activeInputId && provenance.autoResume
     ? provenance.retrySourceClientId ?? activeInputId : activeInputId ?? null;
@@ -343,7 +349,7 @@ export function prepareSessionEvent(
       }
       if (
         (event.source === 'claude-code' || event.source === 'codex' || event.source === 'pi') &&
-        admitUsage?.() !== false && !deps.turnModelPromiseBySession.has(session.id)
+        admitUsage?.() !== false && (!wasInTurn || !deps.turnModelPromiseBySession.has(session.id))
       ) {
         deps.turnModelPromiseBySession.set(session.id, deps.readSessionModelForUsage(session.id));
       }
@@ -456,8 +462,8 @@ export function prepareSessionEvent(
     finalizeTurnChangeSet(session.id, null, 'partial');
     settleAutoResumeAttemptOnTerminalError(deps, session, event);
     shouldMarkTurnTerminalIdleAfterBroadcast = true;
-    if (admitUsage?.() !== false && (event.source === 'claude-code' || event.source === 'codex' || event.source === 'pi')) {
-      deps.turnModelPromiseBySession.delete(session.id);
+    if (event.source === 'claude-code') {
+      deps.productTurnWallClockTracker.cancelPendingContinuation(session.id);
     }
     const { errData, message: terminalErrorMessage, signals: terminalErrorSignals } =
       readTerminalTurnErrorSignals(attributedEvent, broadcastEvent, {
@@ -503,6 +509,8 @@ export function prepareSessionEvent(
     pluginTargetInputIds,
     activeInputId,
     groupLaneInputClientId,
+    pendingSteerAcceptance,
+    groupLaneInputClientIds: activeInputId ? terminalInputIds : undefined,
     broadcastEvent,
     eventAgentMeta,
     pendingContextSnapshot,

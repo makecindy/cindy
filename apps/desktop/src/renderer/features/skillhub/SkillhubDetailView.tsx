@@ -293,6 +293,14 @@ function SkillUsagePanel({
           label={t('skillhub.detail.usageDiagnosisCodex')}
           value={t('skillhub.detail.usageCount', { count: breakdown.codex })}
         />
+        <SkillUsageTooltipCount
+          label={t('skillhub.detail.usageAgentPi')}
+          value={t('skillhub.detail.usageCount', { count: breakdown.pi ?? 0 })}
+        />
+        <SkillUsageTooltipCount
+          label={t('skillhub.detail.usageAgentPluginEngine')}
+          value={t('skillhub.detail.usageCount', { count: breakdown.acp ?? 0 })}
+        />
       </div>
     </SkillUsageTooltipFrame>
   );
@@ -1358,7 +1366,7 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
         if (result.phase === 'succeeded') {
           toast.success(t('skillhub.detail.updatedToast', { name: entry.name, version: latestVersion }));
           setInfoFetchTrigger((n) => n + 1);
-        } else if (result.phase !== 'cancelled') toast.error(t('skillhub.marketCard.updateFailed'));
+        } else if (result.phase === 'failed') toast.error(t('skillhub.marketCard.updateFailed'));
         return;
       }
       const res = await window.electronAPI.skillhub.install({

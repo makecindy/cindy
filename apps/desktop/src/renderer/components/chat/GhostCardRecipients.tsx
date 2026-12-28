@@ -2,14 +2,15 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   fitGhostCardRecipients,
-  ghostCardRecipients,
+  ghostCardSummaryRecipients,
   GHOST_CARD_FORM_MAX_VALUE,
   type GhostCardFormField,
 } from '@cindy/maker-shared/ghost-card-form';
 import { Textarea } from '@/components/ui/input';
 
-const chipClass =
-  'inline-block max-w-40 shrink-0 truncate rounded-full bg-muted px-2 py-1 text-12 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
+const chipClass = (unresolved?: boolean) =>
+  (unresolved ? 'whitespace-pre-wrap [overflow-wrap:anywhere] ' : 'max-w-40 truncate ') +
+  'inline-block shrink-0 rounded-full bg-muted px-2 py-1 text-12 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
 const moreClass =
   'inline-block shrink-0 rounded-full px-1 py-1 text-12 text-muted-foreground focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
 
@@ -31,8 +32,8 @@ export function GhostCardRecipients({
   const canExpand = !readOnly || needsExpansion;
   const root = useRef<HTMLDivElement>(null),
     measure = useRef<HTMLDivElement>(null);
-  const summaryFields = fields.filter((field) => field.name !== 'bcc' && !field.collapsed);
-  const entries = summaryFields.map((field) => ghostCardRecipients(field.value));
+  const summary = ghostCardSummaryRecipients(fields);
+  const entries = summary.map(group => group.entries);
   const signature = JSON.stringify(fields);
   useLayoutEffect(() => {
     const node = root.current,
@@ -65,10 +66,9 @@ export function GhostCardRecipients({
         chips: items.map((_, j) => width(`chip-${i}-${j}`)),
         more: Array.from({ length: items.length + 1 }, (_, j) => width(`more-${i}-${j}`)),
       }));
-      const available = node.clientWidth - summaryFields.length * 12;
+      const available = node.clientWidth - summary.length * 12;
       const fullCounts = fitGhostCardRecipients(available, groups);
       const hidden =
-        fields.some((f) => (f.name === 'bcc' || f.collapsed) && f.value.trim()) ||
         entries.some(
           (items, i) =>
             fullCounts[i] < items.length ||
@@ -126,8 +126,8 @@ export function GhostCardRecipients({
         ))
       ) : (
         <>
-          <div className="flex min-h-8 items-center gap-3 overflow-hidden">
-            {summaryFields.map((field, i) => {
+          <div className="flex min-h-8 flex-wrap items-center gap-3">
+            {summary.map(({ field }, i) => {
               const count = counts[i] ?? 0,
                 remaining = entries[i].length - count;
               return (
@@ -138,7 +138,7 @@ export function GhostCardRecipients({
                       <button
                         key={j}
                         type="button"
-                        className={chipClass}
+                        className={chipClass(entry.unresolved)}
                         title={entry.address}
                         aria-label={`${field.label}: ${entry.address}`}
                         onClick={() => setExpanded(true)}
@@ -146,7 +146,7 @@ export function GhostCardRecipients({
                         {entry.label}
                       </button>
                     ) : (
-                      <span key={j} className={chipClass} title={entry.address}>
+                      <span key={j} className={chipClass(entry.unresolved)} title={entry.address}>
                         {entry.label}
                       </span>
                     ),
@@ -183,13 +183,13 @@ export function GhostCardRecipients({
             <span data-measure="toggle" className={moreClass}>
               {expand}
             </span>
-            {summaryFields.map((field, i) => (
+            {summary.map(({ field }, i) => (
               <div key={field.name} className="flex w-max items-center">
                 <span data-measure={`label-${i}`} className="text-12">
                   {field.label}
                 </span>
                 {entries[i].map((entry, j) => (
-                  <span key={j} data-measure={`chip-${i}-${j}`} className={chipClass}>
+                  <span key={j} data-measure={`chip-${i}-${j}`} className={chipClass(entry.unresolved)}>
                     {entry.label}
                   </span>
                 ))}

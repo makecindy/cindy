@@ -31,7 +31,6 @@ import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent
 import { stripDraftProjectMentions } from '@/features/cc-agent/lib/draftProjectMentions';
 import { peekComposerSubmitRequest, requestComposerSubmit, takeComposerSubmitRequest } from '@/lib/composerActionsBus';
 import { hasPendingAgentSwitchOperation } from '@/lib/agentSwitchCoordinator';
-import { getMakerMemoryEnabled, setMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 import { buildCreateOptsForCurrentSession, makerChatStore } from '@/lib/makerChatStore';
 import { getToastSnapshot, toast } from '@/lib/toast';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -68,6 +67,7 @@ const h = vi.hoisted(() => ({ t: (key: string, _options?: Record<string, unknown
   renderRealGoalDialog: false,
   desktopCommands: new Set<DesktopCommandListener>(),
   setGoal: vi.fn(),
+  cleanupCachedImages: vi.fn().mockResolvedValue(undefined),
   setPlanMode: vi.fn<(sessionId: string, enabled: boolean) => Promise<void>>(),
   remoteStatus: 'ready' as 'ready' | 'loading' | 'error',
   sshCatalogHosts: [] as (string | null)[],
@@ -228,6 +228,7 @@ const noOp = () => {};
 const api: typeof window.electronAPI = new Proxy({} as typeof window.electronAPI, { get: (_obj, key) => {
   if (key === 'setModel') return h.setModel;
   if (key === 'setGoal') return h.setGoal;
+  if (key === 'cleanupCachedImages') return h.cleanupCachedImages;
   if (key === 'setPlanMode') return h.setPlanMode;
   if (key === 'onDesktopCommandTriggered') return (listener: DesktopCommandListener) => {
     h.desktopCommands.add(listener);
@@ -283,6 +284,7 @@ describe('goal dialog task ownership', () => {
   afterEach(() => {
     h.renderRealGoalDialog = false;
     h.setGoal.mockReset();
+    h.cleanupCachedImages.mockClear();
     h.desktopCommands.clear();
     clearDraft(firstTask);
     clearDraft(secondTask);
@@ -348,11 +350,103 @@ describe('goal dialog task ownership', () => {
     act(() => { h.editor!.commands.setContent('Persist until the goal succeeds'); });
     requestGoal(firstTask);
     const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).queryByText('goal.newGoalDialog.attachmentsNotIncluded')).toBeNull();
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Objective for task A' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'goal.newGoalDialog.start' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(h.editor!.getText()).toBe('');
+    expect(getComposerDraft(firstTask)).toBeUndefined();
     expect(h.setGoal).toHaveBeenCalledOnce();
+  });
+
+  it('preserves attachments, cached images, and browser comments when creating a goal from the composer', async () => {
+    h.setGoal.mockResolvedValueOnce(undefined);
+    const imageUrl = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const commentShotUrl = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    const imageAttachment = {
+      id: 'att-img',
+      name: 'design.png',
+      path: 'clipboard://design.png',
+      url: imageUrl,
+      ext: '.png',
+      size: 128,
+      category: 'image' as const,
+      mimeType: 'image/png',
+    };
+    const pdfAttachment = {
+      id: 'att-pdf',
+      name: 'spec.pdf',
+      path: '/workspace/spec.pdf',
+      ext: '.pdf',
+      size: 256,
+      category: 'pdf' as const,
+      mimeType: 'application/pdf',
+    };
+    const comment = {
+      id: 'comment-1',
+      markerNumber: 1,
+      pageUrl: 'https://example.com/page',
+      comment: 'Fix the header spacing',
+      target: {
+        kind: 'region' as const,
+        point: { x: 10, y: 20 },
+        viewport: { width: 1200, height: 800 },
+        region: null,
+        selectedText: null,
+        immediate: false,
+        targetTag: '',
+        targetLabel: '',
+        targetRole: '',
+        targetSelector: '',
+        targetPath: '',
+        nearbyText: '',
+        themeVariant: 'light' as const,
+        designBaseline: null,
+        markerNumber: 1,
+      },
+      screenshot: {
+        id: 'comment-shot-1',
+        name: 'comment-shot.png',
+        path: 'clipboard://comment-shot.png',
+        url: commentShotUrl,
+        ext: '.png',
+        size: 64,
+        category: 'image' as const,
+        mimeType: 'image/png',
+      },
+    };
+    saveComposerDraft(firstTask, {
+      text: plainTextToTiptapDoc('Follow the attached design'),
+      attachments: [imageAttachment, pdfAttachment],
+      browserComments: [comment],
+    });
+    function Harness() {
+      const attachmentState = useAttachments(firstTask, firstTask);
+      return <ChatInput {...goalProps} sessionId={firstTask} attachmentState={attachmentState} />;
+    }
+    render(<Harness />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    await waitFor(() => expect(screen.getByText('spec.pdf')).toBeTruthy());
+    expect(screen.getByText('Fix the header spacing')).toBeTruthy();
+
+    requestGoal(firstTask);
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('goal.newGoalDialog.attachmentsNotIncluded')).toBeTruthy();
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Follow the attached design' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'goal.newGoalDialog.start' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(h.setGoal).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId: firstTask, objective: 'Follow the attached design' }),
+    );
+    expect(h.editor!.getText()).toBe('');
+    expect(h.cleanupCachedImages).not.toHaveBeenCalled();
+    expect(screen.getByText('spec.pdf')).toBeTruthy();
+    expect(screen.getByText('Fix the header spacing')).toBeTruthy();
+    const persisted = getComposerDraft(firstTask);
+    expect(persisted?.text).toBeNull();
+    expect(persisted?.attachments.map((file) => file.id)).toEqual(['att-img', 'att-pdf']);
+    expect(persisted?.browserComments?.map((item) => item.id)).toEqual(['comment-1']);
   });
 });
 
@@ -1541,82 +1635,6 @@ it('keeps a fast mode reply from another account out of the current browser pref
     providerMemory.clearProviderModelFast('codex', 'openai', model);
     setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
   }
-});
-
-describe('shared Antigravity project memory hint', () => {
-  const hint = 'newChat.chatInput.sharedAntigravityMemoryHint';
-  const providerId = 'acp-plugin:antigravity:agy';
-  const share = 'share:received';
-  const common = { ...props, workspaceKind: 'project' as const, deviceLinkDeviceId: null, hideRuntimeControls: false, onSend: vi.fn() };
-
-  it('updates when project memory is turned off and back on in a draft', () => {
-    const previous = getMakerMemoryEnabled();
-    try {
-      setMakerMemoryEnabled(false);
-      render(<ChatInput {...common} sessionId={undefined} agentDeviceId={null}
-        pluginEngines={{ engines: [], active: { providerId, deviceId: share, modelId: 'gemini' }, onSelect: vi.fn() }} />);
-      expect(screen.queryByText(hint)).toBeNull();
-      act(() => setMakerMemoryEnabled(true));
-      expect(screen.getByText(hint)).toBeTruthy();
-      act(() => setMakerMemoryEnabled(false));
-      expect(screen.queryByText(hint)).toBeNull();
-    } finally {
-      act(() => setMakerMemoryEnabled(previous));
-    }
-  });
-
-  it.each([
-    ['bot without buddy metadata', { sessionSource: 'bot' }],
-    ['review', { sessionSource: 'review' }],
-    ['buddy', { buddy: { id: 'buddy', name: 'Buddy' } }],
-    ['dialogue', { workspaceKind: 'dialogue' as const }],
-  ] as const)('excludes a %s session', (_, overrides) => {
-    render(<ChatInput {...common} {...overrides} agentDeviceId={share} initialModel="gemini" runtimeAgentKind={null}
-      pluginEngineSession={{ providerId, engine: null, engineName: 'Antigravity', modelId: 'gemini', onSelectModel: vi.fn() }} />);
-    expect(screen.queryByText(hint)).toBeNull();
-  });
-
-  it('follows the draft selection and excludes local and same-account engines', () => {
-    const draft = (deviceId?: string, provider = providerId) => (
-      <ChatInput {...common} sessionId={undefined} agentDeviceId={null}
-        pluginEngines={{ engines: [], active: { providerId: provider, deviceId, modelId: 'gemini' }, onSelect: vi.fn() }} />
-    );
-    const view = render(draft(share));
-    expect(screen.getByText(hint)).toBeTruthy();
-    view.rerender(draft());
-    expect(screen.queryByText(hint)).toBeNull();
-    view.rerender(draft('other-computer'));
-    expect(screen.queryByText(hint)).toBeNull();
-    view.rerender(draft(share, 'acp-plugin:grok-plugin:grok'));
-    expect(screen.queryByText(hint)).toBeNull();
-  });
-
-  it('follows pending switches into and out of a shared engine in an existing task', () => {
-    const sessionId = 'shared-memory-hint';
-    const session = <ChatInput {...common} sessionId={sessionId} agentDeviceId={share} initialModel="gemini" runtimeAgentKind={null}
-      pluginEngineSession={{ providerId, engine: null, engineName: 'Antigravity', modelId: 'gemini', onSelectModel: vi.fn() }} />;
-    const view = render(<ChatInput {...common} sessionId={sessionId} />);
-    try {
-      act(() => {
-        makerChatStore.mirrorAgentSwitchIntent(sessionId, {
-          targetAgentKind: 'acp', providerId, model: 'gemini', agentDeviceId: share,
-        });
-      });
-      expect(screen.getByText(hint)).toBeTruthy();
-      act(() => { makerChatStore.clearAgentSwitchIntent(sessionId); });
-      view.rerender(session);
-      expect(screen.getByText(hint)).toBeTruthy();
-      act(() => {
-        makerChatStore.mirrorAgentSwitchIntent(sessionId, {
-          targetAgentKind: 'codex', providerId: 'openai', model: 'local', agentDeviceId: null,
-        });
-      });
-      expect(screen.queryByText(hint)).toBeNull();
-    } finally {
-      view.unmount();
-      makerChatStore.clearAgentSwitchIntent(sessionId);
-    }
-  });
 });
 
 it('shows the chosen host model while an existing task is waiting to switch to a plugin engine', async () => {

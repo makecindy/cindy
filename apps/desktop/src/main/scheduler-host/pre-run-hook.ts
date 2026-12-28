@@ -537,6 +537,8 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     let settled = false;
     let child: ReturnType<typeof spawn>;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let forceSettleTimer: ReturnType<typeof setTimeout> | undefined;
+    let killInitiated = false;
     let unsubscribeAwake: (() => void) | undefined;
     const cancelTimeout = (): void => {
       if (timer) clearTimeout(timer);
@@ -549,6 +551,10 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       if (settled) return;
       settled = true;
       cancelTimeout();
+      if (forceSettleTimer) {
+        clearTimeout(forceSettleTimer);
+        forceSettleTimer = undefined;
+      }
       input.signal?.removeEventListener('abort', onAbort);
       appendStdout(stdoutDecoder.end());
       appendStderr(stderrDecoder.end());
@@ -608,7 +614,22 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     };
 
     const armForceSettle = (): void => {
-      setTimeout(() => settle({ exitCode: null }), 1_000).unref?.();
+      if (settled || forceSettleTimer) return;
+      forceSettleTimer = setTimeout(() => {
+        forceSettleTimer = undefined;
+        settle({ exitCode: null });
+      }, 1_000);
+      forceSettleTimer.unref?.();
+    };
+
+    const killHookChild = (): void => {
+      if (!child) {
+        settle({ exitCode: null });
+        return;
+      }
+      if (killInitiated) return;
+      killInitiated = true;
+      killProcessTree(child.pid, child, armForceSettle);
     };
 
     const armTimeout = (delayMs: number): void => {
@@ -629,16 +650,14 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         return;
       }
       timedOut = true;
-      if (child) killProcessTree(child.pid, child, armForceSettle);
-      else settle({ exitCode: null });
+      killHookChild();
     };
     if (remainingTimeoutMs !== undefined) armTimeout(remainingTimeoutMs);
 
     const onAbort = (): void => {
       aborted = true;
       cancelTimeout();
-      if (child) killProcessTree(child.pid, child, armForceSettle);
-      else settle({ exitCode: null });
+      killHookChild();
     };
     input.signal?.addEventListener('abort', onAbort, { once: true });
 

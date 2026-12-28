@@ -4,6 +4,7 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { remoteDesktopFailureKey } from '@cindy/device-link';
 import i18n from '@/i18n';
 import { RemoteDesktopViewerWindow } from '../RemoteDesktopViewerWindow';
+import { DEFAULT_VIEWER_PREFERENCES } from '../../../../shared/remoteDesktopViewer';
 import type { ViewerSnapshot } from '../viewerController';
 import { getToastSnapshot, toast } from '@/lib/toast';
 
@@ -11,6 +12,7 @@ const lifecycle = vi.hoisted(() => ({
   created: vi.fn(),
   disposed: vi.fn(),
   releaseInput: vi.fn(),
+  setFloating: vi.fn(),
   setControl: vi.fn(),
   zoom: vi.fn(),
   fit: vi.fn(),
@@ -56,6 +58,7 @@ vi.mock('../viewerController', async (importOriginal) => ({
     }
     dispose = lifecycle.disposed;
     releaseInput = lifecycle.releaseInput;
+    setFloating = lifecycle.setFloating;
     setControl = lifecycle.setControl;
     zoom = lifecycle.zoom;
     fit = lifecycle.fit;
@@ -202,6 +205,64 @@ it.each(clipboardNotices)('shows %s briefly without retry', async (notice) => {
     await vi.advanceTimersByTimeAsync(400);
     vi.useRealTimers();
   }
+});
+
+it('keeps the video mounted and the toolbar reachable while the floating picture passes clicks through', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  await i18n.changeLanguage('zh-CN');
+  const floating = vi.fn(async () => {});
+  const close = vi.fn(async () => {});
+  Object.assign(window, { electronAPI: {
+    platform: 'darwin',
+    remoteDesktopViewer: {
+      onActive: () => () => {},
+      onLocale: () => () => {},
+      onCloseRequested: () => () => {},
+      state: async () => ({ generation: 1 }),
+      rendererReady: async () => {},
+      presentationReady: async () => {},
+      inputFocus: async () => {},
+      floating, close,
+    },
+  } });
+  render(<RemoteDesktopViewerWindow />);
+  const state: ViewerSnapshot = {
+    target: { deviceId: 'host', name: 'Mac' },
+    status: 'live', error: null, ready: true, controlling: true, controlPending: false, closing: false,
+    caps: null, displayId: 'one', transport: 'direct', latency: null, receiveRate: null, videoQuality: null,
+    settings: { fps: 30, quality: 'auto', audio: false },
+    preferences: DEFAULT_VIEWER_PREFERENCES, turnAvailable: null,
+    safety: { privacyActive: false, notice: null, clipboardProgress: null },
+    credential: null, credentialBusy: false, credentialNotice: null, fittedDisplay: null,
+  };
+  await act(async () => lifecycle.update?.(state));
+  const video = document.getElementById('video');
+  const enter = () => screen.getByRole('button', { name: i18n.t('remoteDesktop.viewer.floatingWindow') });
+  await act(async () => { fireEvent.click(enter()); });
+  expect(floating).toHaveBeenCalledWith(1, { kind: 'enter', aspect: 16 / 9 });
+  expect(lifecycle.setFloating).toHaveBeenLastCalledWith(true);
+  expect(document.getElementById('video')).toBe(video);
+  expect(document.getElementById('stage')!.hasAttribute('inert')).toBe(true);
+  const restore = screen.getByRole('button', { name: i18n.t('remoteDesktop.viewer.restoreWindow') });
+  const picture = document.querySelector('.remote-viewer-floating-surface')!;
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('regionScreenshot.pin.passThrough') }));
+  fireEvent.mouseMove(picture);
+  expect(floating).toHaveBeenLastCalledWith(1, { kind: 'ignoreMouse', enabled: true });
+  fireEvent.mouseMove(restore);
+  expect(floating).toHaveBeenLastCalledWith(1, { kind: 'ignoreMouse', enabled: false });
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('regionScreenshot.pin.unlock') }));
+  fireEvent.click(picture);
+  expect(lifecycle.setFloating).toHaveBeenCalledTimes(1);
+  await act(async () => { fireEvent.doubleClick(picture); });
+  expect(floating).toHaveBeenLastCalledWith(1, { kind: 'leave' });
+  expect(lifecycle.setFloating).toHaveBeenLastCalledWith(false);
+  expect(document.getElementById('stage')!.hasAttribute('inert')).toBe(false);
+  expect(document.getElementById('video')).toBe(video);
+  expect(enter()).toBeDefined();
+  expect(close).not.toHaveBeenCalled();
+  expect(lifecycle.created).toHaveBeenCalledOnce();
+  expect(lifecycle.disposed).not.toHaveBeenCalled();
 });
 
 it('confirms toolbar and native exits, keeps cancellation connected, and discards stale confirmations', async () => {
@@ -1287,6 +1348,41 @@ async function renderWindowsViewer(locale: string): Promise<ViewerSnapshot> {
   };
   return base;
 }
+
+it('shows a read-only clipboard sync hint only when neither automatic nor manual transfer is available', async () => {
+  const base = await renderWindowsViewer('zh-CN');
+  const live: ViewerSnapshot = {
+    ...base,
+    status: 'live',
+    ready: true,
+    error: null,
+    preferences: { ...base.preferences, clipboardSync: true },
+  };
+  const security = i18n.t('remoteDesktop.viewer.securityPanel');
+  const sync = i18n.t('remoteDesktop.clipboardSync');
+  act(() => lifecycle.update?.(live));
+  fireEvent.click(screen.getByRole('button', { name: security }));
+  const panel = within(screen.getByRole('dialog', { name: security }));
+  const row = panel.getByText(sync).closest('.remote-viewer-preference')!;
+  expect(row.textContent).toContain(i18n.t('remoteDesktop.settingUnsupported'));
+  expect(panel.queryByRole('switch', { name: sync })).toBeNull();
+
+  for (const caps of [
+    null,
+    { ...base.caps!, clipboardSync: true },
+    { ...base.caps!, clipboardText: true },
+    { ...base.caps!, clipboardContent: true },
+  ]) {
+    act(() => lifecycle.update?.({ ...live, caps }));
+    expect(panel.queryByText(sync)).toBeNull();
+  }
+  act(() => lifecycle.update?.({ ...live, target: { ...live.target!, handoff: 'req1' } }));
+  expect(panel.queryByText(sync)).toBeNull();
+  act(() => lifecycle.update?.({ ...live, caps: { ...base.caps!, clipboardSync: false } }));
+  expect(panel.getByText(sync)).toBeDefined();
+  act(() => lifecycle.update?.({ ...live, ready: false, status: 'reconnecting' }));
+  expect(panel.queryByText(sync)).toBeNull();
+});
 
 it.each([
   ['zh-CN', '请重新连接', '若电脑已锁屏', '锁屏控制', /当前已锁屏|未开启|需重新授权/],

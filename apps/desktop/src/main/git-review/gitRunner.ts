@@ -359,8 +359,10 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
       });
     }
 
-    if (opts.stdin !== undefined) child.stdin.end(opts.stdin);
-    else if (!job) child.stdin.end();
+    if (opts.stdin !== undefined) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(opts.stdin);
+    } else if (!job) child.stdin.end();
   });
 }
 
@@ -492,8 +494,10 @@ async function runGitBufferOnce(args: readonly string[], opts: GitRunBufferOptio
       });
     });
 
-    if (opts.stdin !== undefined) child.stdin.end(opts.stdin);
-    else child.stdin.end();
+    if (opts.stdin !== undefined) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(opts.stdin);
+    } else child.stdin.end();
   });
 }
 
