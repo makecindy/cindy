@@ -84,7 +84,6 @@ import {
 import {
   COMPANION_FIRST_UNREAD_CONTEXT_PX,
   COMPANION_UNREAD_BACKFILL_PAGES,
-  COMPANION_UNREAD_SETTLE_FRAMES,
   companionReplyTime,
   companionUnreadMayPrecedeLoaded,
   findFirstUnreadCompanionReplyIndex,
@@ -1227,6 +1226,7 @@ export function MessageRenderer(incomingProps: {
   const companionEntryReleasedRef = useRef(false);
   const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number; source?: 'bookmark' | 'turn-top' | 'focus';
     settle?: MobileFocusSettleSample;
+    queuedTarget?: number;
     held?: boolean;
   } | null>(null);
   const reopeningFrameRef = useRef<number | null>(null);
@@ -1775,13 +1775,14 @@ export function MessageRenderer(incomingProps: {
       const pending = reopeningAnchorRef.current;
       if (!pending || !historyPositioningRef.current) return;
       const focusing = pending.source === 'focus';
+      const entering = pending.source === undefined;
       if (Date.now() > pending.expires || (!focusing && pending.corrections >= 20)) {
         reopeningAnchorRef.current = null;
         return;
       }
       const state = listRef.current?.getState();
       if (!state) return;
-      if (focusing) reopeningFrameRef.current = requestAnimationFrame(step);
+      if (focusing || entering) reopeningFrameRef.current = requestAnimationFrame(step);
       if (state.scrollLength <= 0) return;
       const key = pending.anchor.identityKey
         ? (mobileMessageHistoryRowKeyByIdentity(state.data, pending.anchor.identityKey) ?? pending.anchor.key)
@@ -1815,12 +1816,44 @@ export function MessageRenderer(incomingProps: {
         }
         if (!settle.scroll) return;
         target = settle.sample.target;
+      } else if (entering) {
+        const believed = Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE;
+        if (!believed && pending.queuedTarget !== undefined && programmaticScrollInFlightRef.current
+          && Math.abs(pending.queuedTarget - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+          pending.settle = undefined;
+          return;
+        }
+        pending.queuedTarget = undefined;
+        const settle = stepMobileFocusSettle(pending.settle, {
+          anchorOffset: target,
+          nativeOffset: scrollMetricsRef.current.offsetY,
+          contentHeight: 0,
+          viewportHeight: 0,
+          targetMeasured: measured,
+          tolerance: MOBILE_ANCHOR_VERIFY_TOLERANCE,
+        });
+        pending.settle = settle.sample;
+        const aligned = Math.abs(settle.sample.offset - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE;
+        if (settle.settled && aligned) {
+          reopeningAnchorRef.current = null;
+          return;
+        }
+        if (settle.sample.stableFrames === 0 ? believed : !settle.scroll) return;
+        if (believed) {
+          pending.corrections++;
+          markProgrammaticScroll(false);
+          listRef.current?.getNativeScrollRef()?.scrollTo({ y: target, animated: false });
+          return;
+        }
       } else if (Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
         return;
       }
       pending.corrections++;
       markProgrammaticScroll(false);
       listRef.current?.scrollToOffset({ offset: target, animated: false });
+      if (entering && Math.abs((listRef.current?.getState().scroll ?? target) - target) > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+        pending.queuedTarget = target;
+      }
     };
     reopeningFrameRef.current = requestAnimationFrame(step);
   }, [getCurrentHistoryTopOffsetAdjustment, markProgrammaticScroll, requestLoadNewer]);
@@ -3814,6 +3847,7 @@ export function MessageRenderer(incomingProps: {
       }
       return;
     }
+    if (reopeningAnchorRef.current?.source === undefined) reconcileReopeningAnchor();
     const transaction = historyPrependTransactionRef.current;
     if (transaction?.userHandoffPending) scheduleHistoryPrependUserHandoffSettle();
     else if (transaction?.pageCommitted && !transaction.anchorStable
@@ -3833,7 +3867,7 @@ export function MessageRenderer(incomingProps: {
       }
     }
     getTailFollower().reconcile();
-  }, [historyPositioning, getTailFollower, clearProgrammaticScroll,
+  }, [historyPositioning, getTailFollower, clearProgrammaticScroll, reconcileReopeningAnchor,
     scheduleHistoryPrependUserHandoffSettle, scheduleHistoryAnchorRestore, scheduleQueuedLoadEarlierFlush]);
 
   const handleStartReached = useCallback(() => {
@@ -4128,7 +4162,7 @@ export function MessageRenderer(incomingProps: {
       if (typeof anchoredTurnTopKeyRef !== 'undefined') {
         anchoredTurnTopKeyRef.current = null;
       }
-      reopeningAnchorRef.current = { anchor: { ...candidate, key }, expires: Date.now() + 1500, corrections: 0 };
+      reopeningAnchorRef.current = { anchor: { ...candidate, key }, expires: Date.now() + 3000, corrections: 0 };
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
       markProgrammaticScroll(false);
@@ -4150,19 +4184,21 @@ export function MessageRenderer(incomingProps: {
     anchoredTurnTopTargetIndexRef.current = null;
     explicitBottomOverrideKeyRef.current = findMobileLatestTurnReply(listDataRef.current)?.key ?? null;
   }, []);
-  const settleCompanionUnreadAtEnd = useCallback((framesLeft: number) => {
+  const settleCompanionUnreadAtEnd = useCallback((expires: number) => {
     companionUnreadSettleFrameRef.current = null;
     if (nearBottomRef.current || userScrollForOlderRef.current || isUserControllingScroll()) return;
     const state = listRef.current?.getState();
-    const endOffset = state ? state.contentLength - state.scrollLength : 0;
-    const atEnd = !!state && state.contentLength > 0 && state.scroll >= endOffset - MOBILE_ANCHOR_VERIFY_TOLERANCE;
+    const metrics = normalizeMessageScrollMetrics(scrollMetricsRef.current);
+    const nativeEndOffset = mobileMessageListEndOffset(metrics);
+    const atEnd = !!state && state.contentLength > 0
+      && metrics.offsetY >= nativeEndOffset - MOBILE_ANCHOR_VERIFY_TOLERANCE;
     const anchor = reopeningAnchorRef.current;
     if (anchor && atEnd && anchor.source === undefined) {
       const index = state.data.findIndex((item) => item.key === anchor.anchor.key);
       const target = index >= 0 && Number.isFinite(state.sizeAtIndex(index))
         ? resolveMobileMessageHistoryAnchorOffset(anchor.anchor, state, getCurrentHistoryTopOffsetAdjustment())
         : null;
-      if (target !== null && target >= endOffset - MOBILE_ANCHOR_VERIFY_TOLERANCE) reopeningAnchorRef.current = null;
+      if (target !== null && target >= nativeEndOffset - MOBILE_ANCHOR_VERIFY_TOLERANCE) reopeningAnchorRef.current = null;
     }
     const settled = reopeningAnchorRef.current === null;
     if (settled && atEnd) {
@@ -4172,9 +4208,12 @@ export function MessageRenderer(incomingProps: {
       acknowledgeCompanionReadRef.current();
       return;
     }
-    if (settled || framesLeft <= 0) return;
-    companionUnreadSettleFrameRef.current = requestAnimationFrame(() => settleCompanionUnreadAtEnd(framesLeft - 1));
-  }, [getCurrentHistoryTopOffsetAdjustment, holdCompanionLatestReplyAtBottom, isUserControllingScroll, setIsAwayFromBottom]);
+    if (settled || Date.now() > expires) return;
+    companionUnreadSettleFrameRef.current = requestAnimationFrame(() => settleCompanionUnreadAtEnd(expires));
+  }, [
+    getCurrentHistoryTopOffsetAdjustment, holdCompanionLatestReplyAtBottom, isUserControllingScroll,
+    normalizeMessageScrollMetrics, setIsAwayFromBottom,
+  ]);
   useEffect(() => cancelCompanionUnreadSettle, [cancelCompanionUnreadSettle, historyViewportKey]);
 
   const seekCompanionFirstUnread = useCallback((): string | null => {
@@ -4188,9 +4227,10 @@ export function MessageRenderer(incomingProps: {
     anchoredTurnTopKeyRef.current = null;
     anchoredTurnTopTargetIndexRef.current = null;
     explicitBottomOverrideKeyRef.current = null;
+    const expires = Date.now() + 3000;
     reopeningAnchorRef.current = {
       anchor: { key: target.key, ...(identityKey && identityKey !== target.key ? { identityKey } : {}), viewportOffset },
-      expires: Date.now() + 1500,
+      expires,
       corrections: 0,
     };
     nearBottomRef.current = false;
@@ -4200,7 +4240,7 @@ export function MessageRenderer(incomingProps: {
     void listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0, viewOffset: viewportOffset });
     reconcileReopeningAnchor();
     cancelCompanionUnreadSettle();
-    companionUnreadSettleFrameRef.current = requestAnimationFrame(() => settleCompanionUnreadAtEnd(COMPANION_UNREAD_SETTLE_FRAMES));
+    companionUnreadSettleFrameRef.current = requestAnimationFrame(() => settleCompanionUnreadAtEnd(expires));
     return target.key;
   }, [
     cancelCompanionUnreadSettle, cancelHistoryPrependTransaction, markProgrammaticScroll, reconcileReopeningAnchor,
