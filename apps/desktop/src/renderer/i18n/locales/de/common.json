@@ -25325,6 +25325,9 @@
       "loading": "Skills werden geladen…",
       "readFailed": "Skills konnten nicht geladen werden. Versuch es erneut.",
       "unsupported": "Aktualisiere Cindy auf dem Zielcomputer, um Skills aus der Ferne zu verwalten.",
+      "unconfirmedInstall": "Es ließ sich nicht bestätigen, ob der Skill installiert wurde. Sieh in der aktualisierten Liste nach.",
+      "unconfirmed": "Es ließ sich nicht bestätigen, ob die Änderung abgeschlossen wurde. Sieh in der aktualisierten Liste nach.",
+      "unconfirmedUnread": "Das Ergebnis ließ sich nicht bestätigen und die Liste ist gerade nicht verfügbar. Lade sie erneut.",
       "confirm": {
         "install": "{{name}} auf {{device}} installieren?",
         "update": "{{name}} auf {{device}} auf v{{version}} aktualisieren?",

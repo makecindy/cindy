@@ -20,6 +20,10 @@ export type SkillhubBrowseApi = Pick<
   | 'readSiblingFile'
 >;
 
+export type RemoteSkillOutcome =
+  | RemoteSkillReceipt
+  | { operationId: string; phase: 'unconfirmed' };
+
 export interface SkillhubTarget {
   deviceId?: string;
   name: string;
@@ -35,7 +39,7 @@ export interface SkillhubTarget {
     skill?: SkillhubSkill,
     market?: { name: string; catalogScope?: 'market' | 'team'; latestVersion: string },
     project?: RemoteSkillProject,
-  ): Promise<RemoteSkillReceipt>;
+  ): Promise<RemoteSkillOutcome>;
   openLocal(skill: SkillhubSkill): void;
   openMarket(skill: MarketSkill): void;
   openMarketList(): void;

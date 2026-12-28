@@ -25148,6 +25148,9 @@
       "loading": "方讀技藝…",
       "readFailed": "技藝不可讀，請再試。",
       "unsupported": "目標之機暫不支遠端技藝管理，請更其 Cindy。",
+      "unconfirmedInstall": "裝否未可確認，請觀已新之列表。",
+      "unconfirmed": "操作成否未可確認，請觀已新之列表。",
+      "unconfirmedUnread": "操作之果未可確認，列表亦暫不可讀，請再讀之。",
       "confirm": {
         "install": "於「{{device}}」裝「{{name}}」？",
         "update": "將「{{device}}」之「{{name}}」更至 v{{version}}？",

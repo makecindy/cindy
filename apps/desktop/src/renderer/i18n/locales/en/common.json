@@ -25323,6 +25323,9 @@
       "loading": "Loading skills…",
       "readFailed": "Could not load skills. Try again.",
       "unsupported": "Update Cindy on the target computer to manage skills remotely.",
+      "unconfirmedInstall": "Could not confirm whether the skill was installed. Check the refreshed list.",
+      "unconfirmed": "Could not confirm whether the change was completed. Check the refreshed list.",
+      "unconfirmedUnread": "Could not confirm the result, and the list is unavailable right now. Try loading it again.",
       "confirm": {
         "install": "Install {{name}} on {{device}}?",
         "update": "Update {{name}} on {{device}} to v{{version}}?",

@@ -25632,6 +25632,9 @@
       "loading": "Chargement des skills…",
       "readFailed": "Impossible de charger les skills. Réessayez.",
       "unsupported": "Mettez à jour Cindy sur l'ordinateur cible pour gérer les skills à distance.",
+      "unconfirmedInstall": "Impossible de confirmer si le skill a été installé. Consultez la liste actualisée.",
+      "unconfirmed": "Impossible de confirmer si la modification a été effectuée. Consultez la liste actualisée.",
+      "unconfirmedUnread": "Impossible de confirmer le résultat, et la liste est indisponible pour le moment. Rechargez-la.",
       "confirm": {
         "install": "Installer {{name}} sur {{device}} ?",
         "update": "Mettre à jour {{name}} vers la v{{version}} sur {{device}} ?",

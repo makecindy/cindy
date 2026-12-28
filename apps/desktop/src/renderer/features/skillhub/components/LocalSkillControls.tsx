@@ -39,7 +39,7 @@ export function LocalSkillControls({ skill, disabled = false, onUninstalled }: {
     try {
       if (target) {
         const result = await target.mutate(value ? 'enable' : 'disable', skill);
-        if (!target.current()) return;
+        if (!target.current() || result.phase === 'unconfirmed') return;
         if (result.phase !== 'succeeded') throw new Error('UNAVAILABLE');
       } else {
         await window.electronAPI.skillhub.setEnabled({ absolutePath: skill.absolutePath, skillId: skill.id, enabled: value });
@@ -62,7 +62,7 @@ export function LocalSkillControls({ skill, disabled = false, onUninstalled }: {
     try {
       if (target) {
         const result = await target.mutate('uninstall', skill);
-        if (!target.current() || result.phase === 'cancelled') return;
+        if (!target.current() || result.phase === 'cancelled' || result.phase === 'unconfirmed') return;
         if (result.phase !== 'succeeded') throw new Error('UNAVAILABLE');
         toast.success(t('skillhub.detail.uninstalledToast', { name: skill.name }));
         await target.refresh();
