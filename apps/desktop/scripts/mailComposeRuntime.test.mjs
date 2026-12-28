@@ -2863,6 +2863,51 @@ test('a superseded inline image render is rejected when the newer edit drops its
   assert.equal(f.current().attachments.some((file) => file.filename === 'b.png'), false);
 });
 
+test('a superseded inline image render is rejected when the newer edit keeps its markup', async () => {
+  const held = [];
+  let holdAfter = -1;
+  let armOnSelect = false;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (armOnSelect) {
+        armOnSelect = false;
+        holdAfter = 0;
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (holdAfter < 0) return;
+      if (holdAfter > 0) { holdAfter--; return; }
+      holdAfter = -1;
+      await new Promise((resolve) => held.push(resolve));
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.cardValues(), subject: 'Prepared' });
+  armOnSelect = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:image:' + key,
+    callId: 'card-call',
+    clickId: 'attach-stale-image-kept',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'b.png', bytes: 6, contentId: 'cid-b' },
+  });
+  while (held.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  await f.card('change', { ...f.cardValues(), subject: 'New subject' });
+  held.shift()();
+  await pending;
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-stale-image-kept')?.status, 'rejected');
+  const shown = f.cards.findLast((card) => card.draft).draft.fields;
+  assert.equal(shown.find((field) => field.name === 'subject').value, 'New subject');
+  await f.advance(2000);
+  assert.equal(f.writes.some((write) => write.attachments.some((file) => file.filename === 'b.png')), false);
+  assert.equal(f.records()['card-call']?.pendingAttachments, undefined);
+});
+
 test('an attachment pick reconciles a save that starts during failed pending storage', async () => {
   let armRender = false;
   let holdRender = false;

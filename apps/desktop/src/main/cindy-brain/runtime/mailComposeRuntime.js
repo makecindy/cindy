@@ -1576,8 +1576,7 @@ var cindyMail = (function () {
         if (!liveForAttachment())
           return { ok: false, execution: 'not_executed', message: copy.failed };
         if (!waitingShown && liveForAttachment() && !edit.error && !edit.savedAttachments?.has(message.mailAttachment) && (
-          edit.revision === attachmentRevision ||
-          (message.mailAttachment.contentId && !(typeof edit.fields.bodyHtml === 'string' && edit.fields.bodyHtml.includes('src="cid:' + message.mailAttachment.contentId + '"')))
+          edit.revision === attachmentRevision || Boolean(message.mailAttachment.contentId)
         )) {
           let failedRecord = null;
           await navigator.locks.request("mail-compose:" + key, async () => {
