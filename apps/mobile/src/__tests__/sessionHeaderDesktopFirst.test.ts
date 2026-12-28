@@ -139,8 +139,8 @@ describe('mobile session header desktop-first surface', () => {
     expect(source).toContain('onClosed={handleSessionListDrawerClosed}');
     expect(source).toContain('const action = pendingDrawerNavigationRef.current;\n    sessionListDrawerClosingRef.current = false;\n    setSessionListDrawerOpen(false);\n    setSessionListDrawerOverlayMounted(false);');
     expect(source).toContain('pendingDrawerNavigationRef.current = null;\n    action();');
-    expect(source).toContain(
-      'queueDrawerNavigation(() => {\n      discardAllPendingUploadsForScopeChange();\n      discardSessionComposerAttachmentStateRef.current();\n      switchDrawerSessionInPlace(navigation, destination);',
+    expect(drawerSelectionSource).toContain(
+      'queueDrawerNavigation(() => {\n      leaveSessionComposerAttachments(sessionId, deviceId);\n      switchDrawerSessionInPlace(navigation, destination);',
     );
     expect(source).toMatch(/queueDrawerNavigation\(\(\) => \{\s+guardedPush\(\{ pathname: '\/sessions\/new'/);
     expect(source).not.toContain('handleDrawerGoHome');
@@ -168,7 +168,7 @@ describe('mobile session header desktop-first surface', () => {
   it('clears the complete composer attachment scope before switching session params', () => {
     const source = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
     const boundaryStart = source.indexOf('discardSessionComposerAttachmentStateRef.current = () => {');
-    const boundaryEnd = source.indexOf('useEffect(() => () => {\n    discardAllPendingUploadsForScopeChange();', boundaryStart);
+    const boundaryEnd = source.indexOf('\n  };', boundaryStart);
     expect(boundaryStart).toBeGreaterThan(-1);
     expect(boundaryEnd).toBeGreaterThan(boundaryStart);
     const boundary = source.slice(boundaryStart, boundaryEnd);
@@ -193,13 +193,22 @@ describe('mobile session header desktop-first surface', () => {
     expect(drawerSelectionStart).toBeGreaterThan(-1);
     expect(drawerSelectionEnd).toBeGreaterThan(drawerSelectionStart);
     const drawerSelection = source.slice(drawerSelectionStart, drawerSelectionEnd);
-    const invalidateAt = drawerSelection.indexOf('discardAllPendingUploadsForScopeChange();');
-    const discardAt = drawerSelection.indexOf('discardSessionComposerAttachmentStateRef.current();');
+    const leaveAt = drawerSelection.indexOf('leaveSessionComposerAttachments(sessionId, deviceId);');
     const switchAt = drawerSelection.indexOf('switchDrawerSessionInPlace(navigation, destination);');
-    expect(invalidateAt).toBeGreaterThan(-1);
+    expect(leaveAt).toBeGreaterThan(-1);
+    expect(switchAt).toBeGreaterThan(leaveAt);
+
+    const leaveStart = source.indexOf('const leaveSessionComposerAttachments = useCallback(');
+    const leaveEnd = source.indexOf('\n  }, [', leaveStart);
+    expect(leaveStart).toBeGreaterThan(-1);
+    expect(leaveEnd).toBeGreaterThan(leaveStart);
+    const leave = source.slice(leaveStart, leaveEnd);
+    const noteAt = leave.indexOf('noteDraftAttachmentsAtLeave(leftSessionId, leftDeviceId);');
+    const invalidateAt = leave.indexOf('discardAllPendingUploadsForScopeChange();');
+    const discardAt = leave.indexOf('discardSessionComposerAttachmentStateRef.current();');
+    expect(noteAt).toBeGreaterThan(-1);
+    expect(invalidateAt).toBeGreaterThan(noteAt);
     expect(discardAt).toBeGreaterThan(invalidateAt);
-    expect(switchAt).toBeGreaterThan(discardAt);
-    expect(source).toContain('discardAllPendingUploadsForScopeChange();\n    discardSessionComposerAttachmentStateRef.current();');
 
     expect(source).toMatch(/<ResizableComposerInputRow\s+resize=\{composerResize\}\s+key=\{sessionId\}/);
     const draftScopeStart = source.indexOf('const activeComposerDraftScopeKey = composerDraftScopeKey(sessionId, routeDraft);');

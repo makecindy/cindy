@@ -127,12 +127,13 @@ import { canDiscardUncreatedSession, captureOutboxTimelineAnchor, hasUncreatedHo
 import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cancelledCreationDraft';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { UnsentInputMutation } from '@cindy/device-link';
+import { hasLiveComposerAttachments } from '@/session/composerAttachmentPresence';
 import {
   useRemoteDraftImagePreviews,
   useSyncedComposerDraft,
   type UseSyncedComposerDraftResult,
 } from '@/session/useSyncedComposerDraft';
-import { preserveRecoveredLocalDraft, readSyncedComposerDraft } from '@/session/syncedComposerDraftStore';
+import { preserveRecoveredLocalDraft, readSyncedComposerDraft, readSyncedComposerDraftSync } from '@/session/syncedComposerDraftStore';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
 import {
   ArrowDown,
@@ -1909,21 +1910,47 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       discardMobileUploadedAttachment(attachment, { getToken: () => auth.getAccessToken() });
     }
   };
-  useEffect(() => () => {
+  const localAttachmentInputSeenRef = useRef({ uploads: false, placeholders: false });
+  const hasAttachmentInputRef = useRef(hasAttachmentInput);
+  hasAttachmentInputRef.current = hasAttachmentInput;
+  const hasStashedEditingAttachments = useCallback(() => (queueEditingRef.current?.stashedAttachments.length ?? 0) > 0
+    || (messageEditingRef.current?.stashedAttachments.length ?? 0) > 0, []);
+  const hasLocalComposerAttachmentInput = useCallback(
+    () => hasAttachmentInputRef.current() || hasStashedEditingAttachments(),
+    [hasStashedEditingAttachments],
+  );
+  localAttachmentInputSeenRef.current = { uploads: pendingUploads.length > 0, placeholders: pastePlaceholderCount > 0 };
+  const draftAttachmentsAtLeaveRef = useRef(new Map<string, { deviceId: string; any: boolean }>());
+  const noteDraftAttachmentsAtLeave = useCallback((leftSessionId: string, leftDeviceId: string) => {
+    const previous = draftAttachmentsAtLeaveRef.current.get(leftSessionId);
+    draftAttachmentsAtLeaveRef.current.set(leftSessionId, {
+      deviceId: leftDeviceId,
+      any: previous?.any === true || attachmentsRef.current.length > 0
+        || localAttachmentInputSeenRef.current.uploads || localAttachmentInputSeenRef.current.placeholders
+        || hasLocalComposerAttachmentInput(),
+    });
+  }, [hasLocalComposerAttachmentInput]);
+  const leaveSessionComposerAttachments = useCallback((leftSessionId: string, leftDeviceId: string) => {
+    noteDraftAttachmentsAtLeave(leftSessionId, leftDeviceId);
     discardAllPendingUploadsForScopeChange();
     discardSessionComposerAttachmentStateRef.current();
-  }, [discardAllPendingUploadsForScopeChange, sessionId]);
+  }, [discardAllPendingUploadsForScopeChange, noteDraftAttachmentsAtLeave]);
+  const discardBeforeSessionSwitch = useCallback(() => {
+    cancelPendingAttachmentCreation(sessionId, deviceId);
+    leaveSessionComposerAttachments(sessionId, deviceId);
+  }, [cancelPendingAttachmentCreation, deviceId, leaveSessionComposerAttachments, sessionId]);
+  useEffect(() => {
+    const boundSessionId = sessionId;
+    const boundDeviceId = deviceId;
+    draftAttachmentsAtLeaveRef.current.delete(sessionId);
+    return () => { leaveSessionComposerAttachments(boundSessionId, boundDeviceId); };
+  }, [discardAllPendingUploadsForScopeChange, leaveSessionComposerAttachments, sessionId]);
   useLayoutEffect(() => {
-    const discard = () => {
-      cancelPendingAttachmentCreation(sessionId, deviceId);
-      discardAllPendingUploadsForScopeChange();
-      discardSessionComposerAttachmentStateRef.current();
-    };
-    beforeSessionSwitchRef.current = discard;
+    beforeSessionSwitchRef.current = discardBeforeSessionSwitch;
     return () => {
-      if (beforeSessionSwitchRef.current === discard) beforeSessionSwitchRef.current = null;
+      if (beforeSessionSwitchRef.current === discardBeforeSessionSwitch) beforeSessionSwitchRef.current = null;
     };
-  }, [beforeSessionSwitchRef, discardAllPendingUploadsForScopeChange, sessionId, deviceId]);
+  }, [beforeSessionSwitchRef, discardBeforeSessionSwitch]);
   const queueEditLockOwnerRef = useRef<QueueEditLockOwner | null>(null);
   const queueEditSaveOwnerRef = useRef<QueueEditLockOwner | null>(null);
   const [settlingState, setSettlingState] = useState<{
@@ -3680,12 +3707,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     const switchSession = () => queueDrawerNavigation(() => {
-      discardAllPendingUploadsForScopeChange();
-      discardSessionComposerAttachmentStateRef.current();
+      leaveSessionComposerAttachments(sessionId, deviceId);
       switchDrawerSessionInPlace(navigation, destination);
     });
     if (!deferSendNavigation(switchSession)) switchSession();
-  }, [closeSessionListDrawer, deferSendNavigation, navigation, queueDrawerNavigation, sessionId, t]);
+  }, [closeSessionListDrawer, deferSendNavigation, deviceId, leaveSessionComposerAttachments, navigation, queueDrawerNavigation, sessionId, t]);
   const guardedPush = useGuardedPush();
   const liveScreensFocused = useIsFocused();
   const shortcutScope = JSON.stringify([auth.accountGeneration, deviceId, sessionId]);
@@ -3849,6 +3875,29 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const value = typeof next === 'function' ? next(draftRef.current) : next;
     applyComposerDraft(value, queueEditingRef.current || messageEditingRef.current ? { persist: false } : undefined);
   }, [applyComposerDraft]);
+
+  const clearDraftAfterLeaving = useCallback((
+    submitted: ComposerDocument,
+    submittedAt: number,
+    target: ReturnType<typeof readSyncedComposerDraftSync>,
+  ) => {
+    const current = readComposerDocumentDraftSync(sessionId);
+    if (!current || !composerDocumentsEqual(current, submitted)
+      || submitted.nodes.some((node) => node.type === 'quote')) return;
+    const left = draftAttachmentsAtLeaveRef.current.get(sessionId);
+    const synced = left ? readSyncedComposerDraftSync(left.deviceId, sessionId) : undefined;
+    if (!left || left.any || !synced || synced.attachments.length > 0 || !target || target.pendingClear
+      || target.deviceId !== left.deviceId || target.sessionKey !== sessionId || target.attachments.length > 0
+      || synced.text !== target.text || synced.dirtyText
+      || synced.pendingRemovedAttachmentIds?.length || target.pendingRemovedAttachmentIds?.length
+      || (synced !== target && (!target.dirtyText || synced.revision <= target.revision
+        || syncedComposerDraftRef.current?.confirmedTextDraft(target) !== synced))
+      || synced.pendingClear) return;
+    if (hasLiveComposerAttachments(sessionId)) return;
+    saveComposerDocumentDraft(sessionId, emptyComposerDocument());
+    saveComposerDraft(sessionId, '');
+    syncedComposerDraftRef.current?.clearSyncedDraft('sent', submittedAt, synced);
+  }, [sessionId]);
 
   const isCompanionSubpage = companionEntry.readOnly
     || Boolean(companionEntry.threadRootSessionId || companionEntry.threadRootClientId);
@@ -6117,6 +6166,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ),
     getCurrentText: () => draftRef.current,
     getCurrentAttachments: () => attachmentsRef.current,
+    hasLocalAttachmentInput: hasLocalComposerAttachmentInput,
     onApplyRemoteText: (text) => {
       const next = applyRemoteSyncedDraftText(composerDocumentRef.current, text);
       if (next !== composerDocumentRef.current) {
@@ -6394,8 +6444,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     const switchPeer = () => {
-      discardAllPendingUploadsForScopeChange();
-      discardSessionComposerAttachmentStateRef.current();
+      leaveSessionComposerAttachments(sessionId, deviceId);
       switchSideChatInPlace(navigation, params, {
         ...target,
         ...(row.pendingLocalCreation ? { focusComposerRequestKey: row.id } : {}),
@@ -8073,14 +8122,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (goalBusy) return;
       collapseComposerAfterSend();
       const commandOwner = getMobileAuthOwner();
+      const submittedAt = Date.now();
+      const submittedSync = readSyncedComposerDraftSync(deviceId, sessionId);
       const commandScopeAlive = () => isMobileAuthOwnerCurrent(commandOwner)
-        && outboxSessionAliveRef.current === sessionId && deviceIdRef.current === deviceId;
+        && outboxSessionAliveRef.current === sessionId;
       setGoalBusy(true);
       setGoalError(null);
       try {
         const result = await executeMobileGoalCommand(earlyDesktopCommand.args, sessionId, maker.goal);
-        if (!commandScopeAlive()) return;
+        if (!isMobileAuthOwnerCurrent(commandOwner)) return;
         if (result.status !== undefined) remoteSessionStore.setGoalStatus(sessionId, result.status);
+        if (!commandScopeAlive()) {
+          if (result.command.action !== 'open-dialog') clearDraftAfterLeaving(documentAtSend, submittedAt, submittedSync);
+          return;
+        }
         if (result.command.action === 'set') {
           setGoalRestore(null);
           router.setParams({ goalObjective: undefined, goalLimits: undefined, goalError: undefined });
@@ -10912,11 +10967,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const handleSetGoal = useStableCallback((input: { objective: string; limits?: MobileGoalLimitsInput }) => {
     void (async () => {
       if (goalBusy) return;
+      const owner = getMobileAuthOwner();
+      const draftAtSubmit = composerDocumentRef.current;
+      const submittedAt = Date.now();
+      const submittedSync = readSyncedComposerDraftSync(deviceId, sessionId);
       setGoalBusy(true);
       setGoalError(null);
       try {
         if (goalStatus === undefined) {
           const current = await maker.goal.getStatus(sessionId);
+          if (!isMobileAuthOwnerCurrent(owner)) return;
           remoteSessionStore.setGoalStatus(sessionId, current ?? null);
           if (current) {
             setGoalError(t('session.screen.goalAlreadyActive'));
@@ -10925,8 +10985,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }
         await maker.goal.set({ sessionId, ...input });
         const status = await maker.goal.getStatus(sessionId).catch(() => null);
+        if (!isMobileAuthOwnerCurrent(owner)) return;
         remoteSessionStore.setGoalStatus(sessionId, status ?? null);
-        setComposerDraft('');
+        if (outboxSessionAliveRef.current !== sessionId) {
+          clearDraftAfterLeaving(draftAtSubmit, submittedAt, submittedSync);
+          return;
+        }
+        if (composerDocumentsEqual(composerDocumentRef.current, draftAtSubmit)) setComposerDraft('');
         setContextSheetOpen(false);
         setContextSheetView('main');
         requestMessageListFollowLatest({ mode: 'send' });

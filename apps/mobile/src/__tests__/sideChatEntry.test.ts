@@ -200,6 +200,7 @@ function openSideChatHarness(options: {
   stackedTarget?: boolean;
   deferSwitch?: boolean;
 } = {}) {
+  const leaveSessionComposerAttachments = vi.fn();
   const replaceParams = vi.fn();
   const openCollabSession = vi.fn();
   let deferredLeave: (() => void) | undefined;
@@ -224,7 +225,6 @@ function openSideChatHarness(options: {
     queueEditingRef: { current: options.queueEditing ?? null },
     messageEditingRef: { current: options.messageEditing ?? null },
     messageEditSubmittingRef: { current: options.messageEditSubmitting ?? false },
-    discardSessionComposerAttachmentStateRef: { current: vi.fn() },
   };
   const open = loadOpenSideChat({
     useStableCallback: (callback: (row: RemoteSession) => void) => callback,
@@ -245,14 +245,13 @@ function openSideChatHarness(options: {
     findStackedSessionRoute,
     navigation,
     openCollabSession,
-    discardAllPendingUploadsForScopeChange: vi.fn(),
-    discardSessionComposerAttachmentStateRef: refs.discardSessionComposerAttachmentStateRef,
+    leaveSessionComposerAttachments,
     switchSideChatInPlace,
     params: { sessionId: 'current', deviceId: 'computer', deviceName: 'Mac', sessionEntry: 'taskList' },
     deferSendNavigation,
     messageEditSubmittingRef: refs.messageEditSubmittingRef,
   });
-  return { open, replaceParams, openCollabSession, deferSendNavigation, deferredLeave: () => deferredLeave };
+  return { open, leaveSessionComposerAttachments, replaceParams, openCollabSession, deferSendNavigation, deferredLeave: () => deferredLeave };
 }
 
 describe('opening a side chat from the session screen', () => {
@@ -260,6 +259,7 @@ describe('opening a side chat from the session screen', () => {
     const h = openSideChatHarness();
     h.open(chat('next', 3));
     expect(h.openCollabSession).not.toHaveBeenCalled();
+    expect(h.leaveSessionComposerAttachments).toHaveBeenCalledExactlyOnceWith('current', 'computer');
     expect(h.replaceParams).toHaveBeenCalledTimes(1);
     expect(h.replaceParams).toHaveBeenCalledWith({
       deviceId: 'computer', deviceName: 'Mac', sessionId: 'next', sessionEntry: 'taskList',
@@ -299,7 +299,9 @@ describe('opening a side chat from the session screen', () => {
     h.open(chat('next', 3));
     expect(h.replaceParams).not.toHaveBeenCalled();
     expect(h.deferSendNavigation).toHaveBeenCalledTimes(1);
+    expect(h.leaveSessionComposerAttachments).not.toHaveBeenCalled();
     h.deferredLeave()!();
+    expect(h.leaveSessionComposerAttachments).toHaveBeenCalledExactlyOnceWith('current', 'computer');
     expect(h.replaceParams).toHaveBeenCalledTimes(1);
     expect(h.replaceParams).toHaveBeenCalledWith({
       deviceId: 'computer', deviceName: 'Mac', sessionId: 'next', sessionEntry: 'taskList',
