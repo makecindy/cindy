@@ -8191,32 +8191,23 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     attachments: excludeCommentScreenshots(rehomedFiles, rehomedComments),
                     browserComments: rehomedComments,
                   };
+                  let recorded = false;
                   const restoreExpiredDesktopCommand = async () => {
                     if (!isCurrentDataOwner()) return;
-                    const taken = takeRecoverableHandoffPayload(newSession.id, 'message');
                     if (hadTeamStart) orcaTeamEnableRuns.captureLeadInputRejection(newSession.id)?.();
                     let currentSession: Awaited<ReturnType<typeof sessionService.get>> | null;
                     try {
                       currentSession = await sessionService.get(newSession.id);
                     } catch {
-                      if (!isCurrentDataOwner() || !taken) return;
-                      flushDraft(newSession.id);
-                      if (getComposerDraftPresence(newSession.id)) return;
-                      rememberRecoverableHandoff(
-                        newSession.id,
-                        'message',
-                        taken.text,
-                        taken.builtInSkillIntent,
-                        taken.draft ?? expiredDraft,
-                      );
                       return;
                     }
                     if (!isCurrentDataOwner() || currentSession?.status !== 'active') return;
                     flushDraft(newSession.id);
                     if (getComposerDraftPresence(newSession.id)) return;
+                    if (!takeRecoverableHandoffPayload(newSession.id, 'message') && recorded) return;
                     restoreFirstMessageDraft();
                   };
-                  rememberRecoverableHandoff(newSession.id, 'message', message, currentBuiltInSkillIntent(), expiredDraft);
+                  recorded = rememberRecoverableHandoff(newSession.id, 'message', message, currentBuiltInSkillIntent(), expiredDraft);
                   setPending(newSession.id, {
                     text: message,
                     builtInSkillIntent: currentBuiltInSkillIntent(),

@@ -244,18 +244,18 @@ export function rememberRecoverableHandoff(
   text: string,
   builtInSkillIntent?: BuiltInSkillDraftIntent,
   draft?: RecoverableHandoffDraft,
-): void {
-  if (!sessionId || text === '') return;
+): boolean {
+  if (!sessionId || text === '') return false;
   const table = readRecoveryTable();
   const base: RecoverableHandoff = {
     kind, text, createdAt: Date.now(),
     ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
   };
   table[sessionId] = draft ? { ...base, draft } : base;
-  if (!writeRecoveryTable(table) && draft) {
-    table[sessionId] = base;
-    writeRecoveryTable(table);
-  }
+  if (writeRecoveryTable(table)) return true;
+  if (!draft) return false;
+  table[sessionId] = base;
+  return writeRecoveryTable(table);
 }
 
 function forgetRecoverableHandoff(sessionId: string, key: string): void {

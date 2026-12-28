@@ -2514,6 +2514,12 @@ describe('homepage submission to Main admission and first-message handoff', () =
 
     it('preserves the desktop command, rehomed attachments, and rich references in the draft when away past 60s', async () => {
       vi.useFakeTimers();
+      const storage = new Map<string, string>();
+      const localStorageMock = {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => { storage.set(key, value); },
+        removeItem: (key: string) => { storage.delete(key); },
+      };
       const commands: UnifiedCommand[] = [{ kind: 'desktop', name: 'issue', description: 'fixture' }];
       const richDoc = {
         type: 'doc',
@@ -2536,6 +2542,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
         slashCatalog: commands,
         worktreeSkills: [],
         useRealPendingStore: true,
+        localStorage: localStorageMock,
         files: [rehomedFile],
         copyAttachments: async () => [rehomedFile],
         recoveryDraftDoc: richDoc,
@@ -2543,6 +2550,8 @@ describe('homepage submission to Main admission and first-message handoff', () =
         mentions: [{ type: 'file', path: '/fixture/repo/src/a.ts', name: 'a.ts' }],
         agentReferences: [{ start: 15, end: 20, kind: 'file', label: 'a.ts', path: '/fixture/repo/src/a.ts' }],
       });
+      vi.stubGlobal('window', { localStorage: localStorageMock });
+      vi.stubGlobal('localStorage', localStorageMock);
       const sessionId = result.setPending.mock.calls[0][0] as string;
 
       await vi.advanceTimersByTimeAsync(60_000);
@@ -2714,6 +2723,85 @@ describe('homepage submission to Main admission and first-message handoff', () =
           'created',
           expect.objectContaining({ text: plainTextToTiptapDoc(message) }),
         );
+      },
+    );
+
+    it.each(['newer draft', 'newer draft and unreadable task', 'account switch', 'archived task', 'session page restore', 'empty composer'] as const)(
+      'keeps the expired command recoverable exactly once: %s',
+      async (scenario) => {
+        vi.useFakeTimers();
+        const storage = new Map<string, string>();
+        const localStorageMock = {
+          getItem: (key: string) => storage.get(key) ?? null,
+          setItem: (key: string, value: string) => { storage.set(key, value); },
+          removeItem: (key: string) => { storage.delete(key); },
+        };
+        const stubStorage = () => {
+          vi.stubGlobal('window', { localStorage: localStorageMock });
+          vi.stubGlobal('localStorage', localStorageMock);
+        };
+        stubStorage();
+        pendingFirstMessage.setPendingHandoffOwner('owner-a');
+        const isCurrentOwnerRef = { current: true };
+        let composerHasDraft = false;
+        let expiring = false;
+        let settleRead!: () => void;
+        const read = new Promise<void>((resolve) => { settleRead = resolve; });
+        const result = await submit({
+          message: '/issue inspect',
+          agentKind: 'pi',
+          workingDir: '/fixture/repo',
+          slashCatalog: [{ kind: 'desktop', name: 'issue', description: 'fixture' }],
+          worktreeSkills: [],
+          useRealPendingStore: true,
+          localStorage: localStorageMock,
+          isCurrentOwnerRef,
+          hasTargetDraft: () => composerHasDraft,
+          getSessionAfterWorktree: async () => {
+            if (!expiring) return { status: 'active' };
+            await read;
+            if (scenario === 'newer draft and unreadable task') throw new Error('ipc temporarily unavailable');
+            return { status: scenario === 'archived task' ? 'archived' : 'active' };
+          },
+        });
+        stubStorage();
+        const sessionId = result.setPending.mock.calls[0][0] as string;
+        worktreeCreationStore.clear(sessionId);
+        const saveComposerDraft = vi.fn();
+        const restoreOnSessionPage = () => runInNewContext(sessionExecutable('restoreHandoff'), {
+          sessionId,
+          worktreeCreationStore,
+          handoffRestoredRef: { current: null },
+          getComposerDraftPresence: () => composerHasDraft,
+          takeRecoverableHandoffPayload: pendingFirstMessage.takeRecoverableHandoffPayload,
+          clearComposerVoiceDictation: vi.fn(),
+          saveComposerDraft,
+          plainTextToTiptapDoc,
+          toast: { info: vi.fn() },
+          t: (key: string) => key,
+        })('message');
+
+        expiring = true;
+        composerHasDraft = scenario.startsWith('newer draft');
+        await vi.advanceTimersByTimeAsync(60_000);
+        if (scenario === 'account switch') {
+          pendingFirstMessage.setPendingHandoffOwner('owner-b');
+          isCurrentOwnerRef.current = false;
+        }
+        if (scenario === 'session page restore') restoreOnSessionPage();
+        settleRead();
+        await vi.advanceTimersByTimeAsync(0);
+
+        const refilled = result.environment.restoreRemoteOptimisticDraft.mock.calls.length;
+        if (scenario !== 'session page restore') expect(refilled).toBe(scenario === 'empty composer' ? 1 : 0);
+        composerHasDraft = false;
+        if (scenario === 'account switch') {
+          restoreOnSessionPage();
+          expect(saveComposerDraft).not.toHaveBeenCalled();
+          pendingFirstMessage.setPendingHandoffOwner('owner-a');
+        }
+        restoreOnSessionPage();
+        expect(saveComposerDraft.mock.calls.length + refilled).toBe(1);
       },
     );
   });
