@@ -219,6 +219,7 @@ vi.mock('../fbotTitle', () => ({
 }));
 
 import { getActiveInteractionRoute } from '../../../maker-ipc/interactionRouter';
+import { findImQuestionReply } from '../questionPresentation';
 import { readChannelToolScope, type ChannelToolScope } from '../channelToolScope';
 import * as control from '../../../maker-ipc/register';
 import { getMaker } from '../../../maker-host';
@@ -9895,7 +9896,8 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       const member = createSessionHarness(async () => ({ accepted: true }), 'member-session');
       const otherGroup = createSessionHarness(async () => ({ accepted: true }), 'other-group');
       const direct = createSessionHarness(async () => ({ accepted: true }), 'direct');
-      const sessions = new Map([primary, member, otherGroup, direct].map(h => [h.session.id, h.session]));
+      const second = createSessionHarness(async () => ({ accepted: true }), 'second-member');
+      const sessions = new Map([primary, member, second, otherGroup, direct].map(h => [h.session.id, h.session]));
       mocks.findActiveSession.mockImplementation(async (bot: string, lane: string) => ({
         ...await fakeRepo.prepareNewSession(bot, lane),
         id: lane === 'g/oc_other' ? otherGroup.session.id : lane === 'ou_direct' ? direct.session.id : primary.session.id,
@@ -9907,6 +9909,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       });
       const groupIm = {
         ...mocks.feishuIm,
+        onCardAction: () => () => {},
         routesOwnerDmCard: () => true,
         startStreamingText: vi.fn(async (_lane: string, _initial: string | undefined, opts: { turn: string }) => makeStreamHandle(opts.turn)),
         sendInteractiveCard: vi.fn(async () => ({ messageId: 'dm-card' })),
@@ -9942,7 +9945,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       const scope = (h: SessionHarness) => readChannelToolScope({
         sessionId: h.session.id, sessionInstanceId: h.session.instanceId,
       });
-      return { primary, member, otherGroup, direct, local, send, permission, decisions, scope, groupIm, forMember, findMember };
+      return { primary, member, second, otherGroup, direct, local, send, permission, decisions, scope, groupIm, forMember, findMember };
     }
 
     it.each(['allow', 'deny', 'timeout', 'cancel'])('lets another member finish while group permission is pending (%s)', async outcome => {
@@ -9991,6 +9994,53 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(decide({ kind: 'permission', behavior: 'allow' })).toBe(false);
       expect(member.send).toHaveBeenCalledOnce();
       await waitForAssertion(() => expect(scope(primary)).toBeNull());
+    });
+
+    it.each(['reset', 'closed', 'answered', 'all'])('keeps async member questions separate from the dispatch slot (%s)', async mode => {
+      const { primary, member, second, local, send, permission, decisions, scope, groupIm, findMember } = groupQueueHarness();
+      await send('ou_a', 'om_a');
+      const waiting = permission(primary, 'a');
+      await waitForAssertion(() => expect(decisions.has('a')).toBe(true));
+      await send('ou_b', 'om_b');
+      await waitForAssertion(() => expect(scope(member)).toMatchObject({ respondent: 'ou_b' }));
+      const ask = getActiveInteractionRoute(member.session)!.presentQuestion!;
+      const open = async (id: string) => {
+        const result = deferred<InteractionDecision>();
+        const answer = vi.fn(result.resolve);
+        vi.mocked(groupIm.sendInteractiveCard).mockResolvedValueOnce({ messageId: id });
+        await ask({ kind: 'ask_user_question', delivery: 'async', requestId: id,
+          questions: [{ id, question: 'Continue?' }] }, { answer, settled: result.promise });
+        const reply = () => findImQuestionReply(groupIm, {
+          senderId: 'g/oc_group', speaker: { id: 'ou_b', name: 'B', isOwner: false }, text: 'yes',
+          replyContext: { messageId: id, author: 'Cindy', text: '', isBot: true },
+        })?.();
+        return { reply, answer, dismiss: () => result.resolve({ kind: 'ask_user_question', answers: {}, dismissed: true }) };
+      };
+      const first = await open('om_q1');
+      const last = await open('om_q2');
+      member.emit({ type: 'done', data: {} });
+      await waitForAssertion(() => expect(scope(member)).toBeNull());
+      expect(getActiveInteractionRoute(member.session)).toBeNull();
+      findMember.mockResolvedValueOnce({ ...await findMember(), id: second.session.id });
+      await send('ou_c', 'om_c');
+      await waitForAssertion(() => expect(scope(second)).toMatchObject({ respondent: 'ou_c' }));
+      await first.reply();
+      expect(first.answer).toHaveBeenCalledOnce();
+      if (mode === 'answered') await last.reply();
+      await flushMicrotasks();
+      if (mode === 'closed') {
+        emitMakerEvent({ type: 'session:closed', sessionId: primary.session.id, session: primary.session, reason: 'requested' });
+      } else if (mode === 'all') {
+        await local.disposeAllSessions();
+      } else {
+        await local.disposeOneSession(primary.session.id);
+      }
+      await waiting;
+      await last.reply();
+      expect(last.answer).toHaveBeenCalledTimes(mode === 'answered' ? 1 : 0);
+      expect(member.session.close).toHaveBeenCalledTimes(mode === 'answered' ? 0 : 1);
+      expect(mode === 'all' ? second.abort : second.session.close).toHaveBeenCalledOnce();
+      last.dismiss();
     });
 
     it.each(['dispose', 'closed', 'all'])('retires the transferred approval with its parent (%s)', async mode => {

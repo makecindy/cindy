@@ -121,6 +121,7 @@ import { clearPendingTurnChangeSets } from '../../turn-change-set/store';
 import {
   beginInteractionRoute,
   type InteractionRouteLease,
+  type QuestionControls,
 } from '../../maker-ipc/interactionRouter';
 import { beginGroupHistoryAccess, type GroupHistoryAccessScope } from './groupHistoryAccess';
 import { beginFeishuReplyFileScope, beginTelegramReplyMediaScope, beginChannelToolScope, readChannelToolScope, type ChannelToolScope } from './channelToolScope';
@@ -349,7 +350,7 @@ interface TurnState extends MediaCollection {
 interface QueuedSend {
   independentMember?: string;
   groupPermissionMode?: PermissionMode;
-  movedFromGroup?: boolean;
+  groupParent?: SessionState;
   hasGroupParent?: boolean;
   memberAttachments?: (sessionId: string) => Promise<Pick<QueuedSend, 'attachments' | 'userMessage' | 'autoReviewReferences'>>;
   queuedFor?: { session: MakerSession; account: ReturnType<typeof captureImAccountGeneration> };
@@ -414,6 +415,7 @@ type BuiltinMakerSession = MakerSession;
 
 interface SessionState {
   memberDispatch?: QueuedSend;
+  memberQuestions?: Map<QuestionControls, MakerSession>;
   preserveSessionConfig: boolean;
   waitingForAuthRetry?: boolean;
   disposalIntent?: 'runtime' | 'observation';
@@ -2513,13 +2515,22 @@ export function createTurnRunner(
           }
           const questionPresentation = item.turn.questionRespondentId ? {
             questionTimeoutMs: IM_QUESTION_TIMEOUT_MS,
-            presentQuestion: async (question: Extract<InteractionRequest, { kind: 'ask_user_question' }>, controls: import('../../maker-ipc/interactionRouter').QuestionControls) => {
+            presentQuestion: async (question: Extract<InteractionRequest, { kind: 'ask_user_question' }>, controls: QuestionControls) => {
               const respondent = item.turn.questionRespondentId;
               if (!respondent) throw new Error('IM_QUESTION_RESPONDENT_MISSING');
-              if (question.delivery !== 'async') await finalizeActiveStream(rowId);
+              const parent = item.groupParent;
+              const current = () => sessionStates.get(rowId)?.makerSession === noticeSession
+                && (!parent || (!parent.disposalIntent && sessionStates.get(parent.makerSession.id) === parent));
+              if (question.delivery !== 'async') {
+                await finalizeActiveStream(rowId);
+              } else if (parent && current()) {
+                const questions = parent.memberQuestions ??= new Map();
+                questions.set(controls, noticeSession);
+                const release = () => questions.delete(controls);
+                void controls.settled.then(release, release);
+              }
               await presentImQuestion({ output, lane: userId, respondent,
-                scope: noticeScope, request: question, controls,
-                current: () => sessionStates.get(rowId)?.makerSession === noticeSession,
+                scope: noticeScope, request: question, controls, current,
                 warn: () => log.warn('IM question update failed'),
               });
             },
@@ -3224,9 +3235,9 @@ export function createTurnRunner(
   function tryDispatchGroupMember(state: SessionState, active: TurnState): void {
     const pending = active.pendingGroupPermissions;
     if (!pending?.size || state.memberDispatch || !repo.forFeishuGroupMember || active.stopRequested
-      || active.done || active.overloadRetryItem?.movedFromGroup || state.attached || state.botLane) return;
+      || active.done || active.overloadRetryItem?.groupParent || state.attached || state.botLane) return;
     const next = state.sendQueue.find((item, index, queue) => item.independentMember
-      && item.independentMember !== active.questionRespondentId && !item.claim && !item.turn.overloadRetryItem && !item.movedFromGroup
+      && item.independentMember !== active.questionRespondentId && !item.claim && !item.turn.overloadRetryItem && !item.groupParent
       && !queue.slice(0, index).some(earlier => earlier.turn.questionRespondentId === item.independentMember));
     const scope = next?.channelToolScope;
     if (!next?.independentMember || scope?.channel !== 'feishu') return;
@@ -3296,7 +3307,7 @@ export function createTurnRunner(
       if (files) Object.assign(next, files);
       next.memberAttachments = undefined;
       next.rowId = row.id;
-      next.movedFromGroup = true;
+      next.groupParent = state;
       next.turn.authenticatedRoute = routeOfRow(effectiveRuntimeAuthRow(row));
       next.turn.followAuthRoute = null;
       if (next.queuedFor) next.queuedFor = { session: member.makerSession, account };
@@ -3307,7 +3318,7 @@ export function createTurnRunner(
     void prepare().catch(err => {
       log.warn('Feishu member queue preparation failed', { stage, reason: normalizeSendError(err).reason });
     }).finally(() => {
-      if (next.movedFromGroup) return;
+      if (next.groupParent) return;
       next.independentMember = undefined;
       release();
     });
@@ -3357,7 +3368,7 @@ export function createTurnRunner(
     }
     state.sendQueue.shift();
     void dispatchQueuedSend(state, userId, next).catch((err) => {
-      if (next.movedFromGroup && !state.queue.includes(next.turn)) settleTurnTerminal(next.turn);
+      if (next.groupParent && !state.queue.includes(next.turn)) settleTurnTerminal(next.turn);
       const msg = err instanceof Error ? err.message : String(err);
       if (claimedInputs.has(next)) settleClaim(next, normalizeSendError(err, 'session.send').reason);
       log.error(`dispatchQueuedSend threw (queued path): ${msg}`);
@@ -4853,7 +4864,7 @@ export function createTurnRunner(
     releaseAttachedImTurnHeadless(turn);
     await waitForAckCleanupBounded(cancelAckReaction(turn));
     invokeTurnCompleteCallback(turn);
-    if (turn.overloadRetryItem?.movedFromGroup) settleTurnTerminal(turn);
+    if (turn.overloadRetryItem?.groupParent) settleTurnTerminal(turn);
   }
 
   async function waitForAckCleanupBounded(cleanup: Promise<void>): Promise<void> {
@@ -6688,7 +6699,7 @@ export function createTurnRunner(
   }
 
   function dropPendingSend(item: QueuedSend): void {
-    if (item.movedFromGroup) {
+    if (item.groupParent) {
       if (item.claim?.phase === 'claimed') settleClaim(item, 'SESSION_CLOSED');
       item.turn.terminalKind = 'aborted';
       settleTurnTerminal(item.turn);
@@ -6758,7 +6769,8 @@ export function createTurnRunner(
     for (const [, state] of sessionStates) {
       const hasImTurnInFlight = state.queue.length > 0;
       state.disposalIntent = 'observation';
-      cleanupSessionState(state);
+      const memberClose = cleanupSessionState(state);
+      if (memberClose) aborts.push(memberClose);
       settleDetachDrain(state, 'cancelled');
       if (hasImTurnInFlight) {
         aborts.push(
@@ -6920,7 +6932,7 @@ export function createTurnRunner(
 
   function cancelMemberDispatch(state: SessionState, action: 'stop' | 'dispose') {
     const dispatch = state.memberDispatch;
-    if (!dispatch?.movedFromGroup) return;
+    if (!dispatch?.groupParent) return;
     const { turn, rowId } = dispatch;
     if (action === 'dispose') {
       turn.streamingOutputInvalidated = true;
@@ -7022,7 +7034,17 @@ export function createTurnRunner(
       turn.terminalErrorCode ??= 'session_cleanup';
       settleTurnTerminal(turn);
     }
-    return cancelMemberDispatch(state, 'dispose')?.pending;
+    const active = cancelMemberDispatch(state, 'dispose')?.pending;
+    if (!state.memberQuestions?.size) return active;
+    const pending = new Set(state.memberQuestions.values());
+    state.memberQuestions.clear();
+    const closes = active ? [active] : [];
+    for (const session of pending) {
+      if (sessionStates.get(session.id)?.makerSession === session) {
+        closes.push(disposeOneSession(session.id, session));
+      }
+    }
+    return Promise.all(closes).then(() => undefined);
   }
 
   return {
