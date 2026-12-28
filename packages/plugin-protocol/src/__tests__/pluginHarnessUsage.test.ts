@@ -24,4 +24,26 @@ describe('plugin engine usage window limit', () => {
     const [first, ...rest] = windows(30);
     expect(parseGhostHarnessUsage({ updatedAt: 1, windows: [{ ...first, remainingPercent: 101 }, ...rest] })).toBeUndefined();
   });
+
+  it('lets a later window that names models replace the last kept one with an empty model list', () => {
+    const unresolved = windows(23).map(window => ({ ...window, models: [] as string[] }));
+    const accountWide = { label: 'All models', remainingPercent: 0 };
+    const named = { label: 'Gemini · 7d', remainingPercent: 80, models: ['gemini-4-neon'] };
+    const parsed = parseGhostHarnessUsage({
+      updatedAt: 1,
+      windows: [...unresolved, accountWide, { ...named, remainingPercent: 101 }, named, { ...named, label: 'Later' }],
+    });
+    expect(parsed?.windows).toEqual([...unresolved.slice(0, 22), named, accountWide]);
+    expect(parseGhostHarnessUsage(parsed)).toEqual(parsed);
+  });
+
+  it('keeps the first 24 windows when none has an empty model list', () => {
+    const rows = [...windows(24), { label: 'Gemini', remainingPercent: 80, models: ['gemini-4-neon'] }];
+    expect(parseGhostHarnessUsage({ updatedAt: 1, windows: rows })?.windows).toEqual(rows.slice(0, GHOST_HARNESS_USAGE_WINDOWS_MAX));
+  });
+
+  it('keeps the first 24 windows when one of them already names models', () => {
+    const rows = windows(30).map((window, index) => ({ ...window, models: index === 0 || index === 29 ? ['gemini-4-neon'] : [] }));
+    expect(parseGhostHarnessUsage({ updatedAt: 1, windows: rows })?.windows).toEqual(rows.slice(0, GHOST_HARNESS_USAGE_WINDOWS_MAX));
+  });
 });

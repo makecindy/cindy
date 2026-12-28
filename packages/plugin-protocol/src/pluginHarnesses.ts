@@ -227,6 +227,30 @@ function validTimestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 8.64e15;
 }
 
+type GhostHarnessUsageWindow = NonNullable<GhostHarnessUsage['windows']>[number];
+
+function parseUsageWindow(row: unknown): GhostHarnessUsageWindow | undefined {
+  if (!isRecord(row) || !plainText(row.label, 120)
+    || typeof row.remainingPercent !== 'number' || !Number.isFinite(row.remainingPercent)
+    || row.remainingPercent < 0 || row.remainingPercent > 100
+    || (row.resetsAt !== undefined && !validTimestamp(row.resetsAt))) return undefined;
+  const models = parseModelIdList(row.models);
+  if (models === null || (row.windowMinutes !== undefined && (!Number.isSafeInteger(row.windowMinutes)
+    || (row.windowMinutes as number) < 1 || (row.windowMinutes as number) > 527_040))) return undefined;
+  return { label: row.label, remainingPercent: row.remainingPercent,
+    ...(row.resetsAt !== undefined ? { resetsAt: row.resetsAt as number } : {}),
+    ...(row.windowMinutes !== undefined ? { windowMinutes: row.windowMinutes as number } : {}),
+    ...(models ? { models } : {}) };
+}
+
+function firstWindowNamingModels(rows: readonly unknown[]): GhostHarnessUsageWindow | undefined {
+  for (const row of rows) {
+    const window = parseUsageWindow(row);
+    if (window?.models?.length) return window;
+  }
+  return undefined;
+}
+
 export function parseGhostHarnessUsage(raw: unknown): GhostHarnessUsage | undefined {
   if (!isRecord(raw) || !validTimestamp(raw.updatedAt)) return undefined;
   const usage: GhostHarnessUsage = { updatedAt: raw.updatedAt };
@@ -235,17 +259,15 @@ export function parseGhostHarnessUsage(raw: unknown): GhostHarnessUsage | undefi
     usage.windows = [];
     if (raw.windowsTruncated === true || raw.windows.length > GHOST_HARNESS_USAGE_WINDOWS_MAX) usage.windowsTruncated = true;
     for (const row of raw.windows.slice(0, GHOST_HARNESS_USAGE_WINDOWS_MAX)) {
-      if (!isRecord(row) || !plainText(row.label, 120)
-        || typeof row.remainingPercent !== 'number' || !Number.isFinite(row.remainingPercent)
-        || row.remainingPercent < 0 || row.remainingPercent > 100
-        || (row.resetsAt !== undefined && !validTimestamp(row.resetsAt))) return undefined;
-      const models = parseModelIdList(row.models);
-      if (models === null || (row.windowMinutes !== undefined && (!Number.isSafeInteger(row.windowMinutes)
-        || (row.windowMinutes as number) < 1 || (row.windowMinutes as number) > 527_040))) return undefined;
-      usage.windows.push({ label: row.label, remainingPercent: row.remainingPercent,
-        ...(row.resetsAt !== undefined ? { resetsAt: row.resetsAt as number } : {}),
-        ...(row.windowMinutes !== undefined ? { windowMinutes: row.windowMinutes as number } : {}),
-        ...(models ? { models } : {}) });
+      const window = parseUsageWindow(row);
+      if (!window) return undefined;
+      usage.windows.push(window);
+    }
+    const modelCounts = usage.windows.map(window => window.models?.length);
+    const lastUnresolved = modelCounts.lastIndexOf(0);
+    if (lastUnresolved >= 0 && !modelCounts.some(Boolean)) {
+      const namesModels = firstWindowNamingModels(raw.windows.slice(GHOST_HARNESS_USAGE_WINDOWS_MAX));
+      if (namesModels) usage.windows[lastUnresolved] = namesModels;
     }
   }
   if (raw.balances !== undefined) {

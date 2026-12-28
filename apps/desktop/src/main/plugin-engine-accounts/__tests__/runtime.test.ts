@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
-import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { parseGhostHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { makerChatStore } from '../../../renderer/lib/makerChatStore.js';
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -3840,6 +3840,19 @@ it('clears a session plugin-engine account binding without affecting other tasks
   expect(readSessionBoundPluginEngineAccount('sched-clear-1', PROVIDER)).toBeUndefined();
   expect(await clearSessionPluginEngineAccount('sched-clear-1', PROVIDER)).toBe(false);
   expect(readSessionBoundPluginEngineAccount('sched-keep-2', PROVIDER)).toBe(B);
+});
+
+it('does not block a model by label when the window that names it was reported after the 24th', () => {
+  const now = Date.now();
+  const usage = parseGhostHarnessUsage({
+    updatedAt: now,
+    windows: [
+      ...Array.from({ length: 24 }, () => ({ label: 'Gemini · 5h', remainingPercent: 0, models: [] })),
+      { label: 'Gemini · 7d', remainingPercent: 80, models: ['gemini-4-neon'] },
+    ],
+  });
+  expect(usage?.windowsTruncated).toBe(true);
+  expect(pluginUsageState(usage, 'gemini-4-neon', now, ENGINE)).toMatchObject({ limited: false, minWindowLeft: 80 });
 });
 
 it('falls back to group labels in pluginUsageState only when all window model lists are empty', () => {
