@@ -399,28 +399,25 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     queue({ kind: "key", code, down: false });
     flush();
   }
-  function* keyboardChunks(text) {
-    let chunk = "";
-    let encodedLength = 0;
-    for (const character of text) {
-      const size = /[\u0000-\u001f\ud800-\udfff]/u.test(character)
-        ? 6
-        : character === '"' || character === "\\" ? 2 : character.length;
-      if (chunk.length + character.length > 4096 || encodedLength + size > 8192) {
-        yield chunk;
-        chunk = "";
-        encodedLength = 0;
-      }
-      chunk += character;
-      encodedLength += size;
-    }
-    if (chunk) yield chunk;
-  }
   function commitKeyboard() {
     if (!keyboardEnabled || !control || composing) return;
     const text = keyboardInput.value.replace(keyboardSentinel, "");
     if (text) {
-      for (const chunk of keyboardChunks(text)) queue({ kind: "text", text: chunk });
+      let chunk = "";
+      let encodedLength = 0;
+      for (const character of text) {
+        const size = /[\u0000-\u001f\ud800-\udfff]/u.test(character)
+          ? 6
+          : character === '"' || character === "\\" ? 2 : character.length;
+        if (chunk.length + character.length > 4096 || encodedLength + size > 8192) {
+          queue({ kind: "text", text: chunk });
+          chunk = "";
+          encodedLength = 0;
+        }
+        chunk += character;
+        encodedLength += size;
+      }
+      if (chunk) queue({ kind: "text", text: chunk });
       flush();
     }
     resetKeyboard();
@@ -1363,6 +1360,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   const MAX_INPUT_JSON_UNITS = 16_384;
   const MAX_INPUT_PAYLOAD_BYTES = 32_768 - 128;
+  const MAC_PHYSICAL_KEY_STEPS = 500;
+  const MAC_MODIFIER_RELEASE_AND_RESTORE = 2 * 9;
+  const SHIFT_OPTION_STEPS = 2;
+  const MAX_FALLBACK_PASTE_CODE_POINTS = Math.floor(
+    (MAC_PHYSICAL_KEY_STEPS - MAC_MODIFIER_RELEASE_AND_RESTORE - SHIFT_OPTION_STEPS) / (2 + SHIFT_OPTION_STEPS),
+  );
   let fallbackPasteBytes = MAX_INPUT_PAYLOAD_BYTES;
   const NATIVE_INPUT_ACK_TIMEOUT_MS = 10_000;
   const INPUT_BUCKET_MS = 100;
@@ -1374,7 +1377,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   function reserveNativeInput(events) {
     if (!ctrlPasteAsInput) return;
-    const now = performance.now();
+    const now = globalThis.performance.now();
     const expires = Math.ceil(now / INPUT_BUCKET_MS) * INPUT_BUCKET_MS + NATIVE_INPUT_ACK_TIMEOUT_MS;
     const bytes = utf8Bytes(JSON.stringify(events)) + 1;
     const last = recentInput(now).at(-1);
@@ -1400,7 +1403,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       let units = 1;
       let bytes = 1;
       let boundary = 0;
+      let hasText = false;
       for (let i = 0; i < limit; i++) {
+        if (ctrlPasteAsInput && pending[i].kind === "text") {
+          if (hasText) return pending.splice(0, i);
+          hasText = true;
+        }
         if (pending[i].kind === "text" || pending[i - 1]?.kind === "text") boundary = i;
         const serialized = JSON.stringify(pending[i]);
         units += serialized.length + 1;
@@ -2419,7 +2427,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   function pasteAsInput(e) {
     if (!ctrlPasteAsInput || !fileClipboard || e.target !== desktopFocusTarget()) return;
     e.preventDefault();
-    if (!control || !keyboardEnabled || composing || uploadingFiles || document.activeElement !== e.target) return;
+    if (!control || !keyboardEnabled || composing || uploadingFiles || globalThis.document.activeElement !== e.target) return;
     const data = e.clipboardData;
     const text = data && !data.files.length && data.getData("text/plain");
     if (!text) {
@@ -2429,21 +2437,21 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const releases = heldControls().map(code => ({ kind: "key", code, down: false }));
     const capacity = MAX_PENDING_INPUTS - pending.length - 3 * releases.length;
     const nativeBytes = (event) => utf8Bytes(JSON.stringify(event)) + 3;
-    const reserved = recentInput(performance.now()).reduce((sum, bucket) => sum + bucket.bytes, 0);
+    const reserved = recentInput(globalThis.performance.now()).reduce((sum, bucket) => sum + bucket.bytes, 0);
     let bytes = pending.reduce((sum, event) => sum + nativeBytes(event), reserved);
     for (const event of releases) bytes += 3 * nativeBytes(event);
-    const chunks = [];
-    for (const chunk of keyboardChunks(text)) {
-      const event = { kind: "text", text: chunk };
-      bytes += nativeBytes(event);
-      if (chunks.length >= capacity || bytes > fallbackPasteBytes) {
-        post({ type: "pasteTooLong" });
-        return;
-      }
-      chunks.push(event);
+    const paste = { kind: "text", text };
+    if (
+      capacity < 1 ||
+      text.length > MAX_FALLBACK_PASTE_CODE_POINTS * 2 ||
+      Array.from(text).length > MAX_FALLBACK_PASTE_CODE_POINTS ||
+      bytes + nativeBytes(paste) > fallbackPasteBytes
+    ) {
+      post({ type: "pasteTooLong" });
+      return;
     }
     for (const event of releases) queue(event);
-    for (const event of chunks) queue(event);
+    queue(paste);
     for (const event of releases) queue({ ...event, down: true });
     flush();
     resetKeyboard();

@@ -92,7 +92,9 @@ After taking control of the Mac desktop, copy plain text on Windows. On supporte
 
 You can also click the remote text field and press Ctrl+V once. Cindy verifies the write before pasting once. If the write fails or the clipboard changes, Cindy displays “Could not paste. Make sure remote control is available and try again.” It does not paste stale content. Check that you still have control, then copy the text again and retry.
 
-On older connections without text clipboard support, Ctrl+V enters plain text directly and leaves the Mac clipboard unchanged. The Paste menu may be unavailable or paste old content. If you see “Clipboard content is too large. Reduce its size and try again.”, Cindy rejected the entire paste. If you just pasted another section, pause remote input for about 10 seconds and try again. If the message persists, paste smaller sections. If the connection supports multiple displays, Cindy divides the available input capacity among the displays reported by the Mac. You may need smaller sections even with only one window open.
+On older connections without text clipboard support, Ctrl+V types plain text directly and leaves the Mac clipboard unchanged. The Paste menu may be unavailable or paste old content. Keep each section to **120 Unicode code points** or fewer. Some emoji count as several code points. This limit leaves room for modifier keys when the Mac forwards keystrokes to Screen Sharing. If the Mac keyboard layout cannot type a character, Screen Sharing may still drop the entire section.
+
+If you see “Clipboard content is too large. Reduce its size and try again.”, Cindy rejected the entire paste. Split the text into smaller sections. If a short section still fails after several pastes, pause remote input for about 10 seconds and try again. Cindy divides the available input capacity among the displays reported by the Mac, even if only one window is open.
 
 ## Transfer files between computers
 

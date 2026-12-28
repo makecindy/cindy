@@ -424,6 +424,10 @@ it.each([
   ['🎉', 8192],
   ['"', 16 * 1024],
   ['a', 32_600],
+  ['a', 30 * 1024],
+  ['a', 251],
+  ['A', 121],
+  ['🎉', 121],
 ] as const)('rejects an oversized fallback paste before queuing any input (%j × %i)', (character, count) => {
   viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600,
     fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true });
@@ -459,7 +463,7 @@ it.each([
   expect(events().filter(e => e.code === 'ArrowLeft').map(e => e.down)).toEqual([true, false]);
 });
 
-it('keeps a complete fallback paste within the native byte budget before the first native ack', () => {
+it('keeps complete fallback pastes within the native byte budget before the first native ack', () => {
   viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600,
     fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true });
   viewer.receive({ type: 'control', enabled: true });
@@ -468,17 +472,19 @@ it('keeps a complete fallback paste within the native byte budget before the fir
   vi.advanceTimersByTime(50);
   messages = [];
   const input = stage;
-  const text = 'a'.repeat(30 * 1024);
+  const text = 'aA'.repeat(60);
   input.dispatchEvent(new KeyboardEvent('keydown', { code: 'ControlLeft', ctrlKey: true, bubbles: true }));
   input.dispatchEvent(Object.assign(new Event('paste', { bubbles: true, cancelable: true }),
     { clipboardData: { files: [], getData: () => text } }));
   input.dispatchEvent(new KeyboardEvent('keyup', { code: 'ControlLeft', bubbles: true }));
+  const rest = pasteSections(80);
   vi.advanceTimersByTime(149);
   const batches = messages.filter(m => m.type === 'input');
   expect(batches.length).toBeGreaterThan(1);
   const queued = batches.reduce((total, m) => total + Buffer.byteLength(JSON.stringify(m.events) + '\n'), 0);
   expect(queued).toBeLessThanOrEqual(32_768);
-  expect(events().filter(e => e.kind === 'text').map(e => e.text).join('')).toBe(text);
+  expect(queued).toBeGreaterThan(30 * 1024);
+  expect(events().filter(e => e.kind === 'text').map(e => e.text).join('')).toBe(text + rest);
   expect(messages.some(m => m.type === 'inputOverflow' || m.type === 'pasteTooLong')).toBe(false);
 });
 
@@ -1423,7 +1429,37 @@ it('follows IME focus changes and normalizes right Ctrl for an older input-only 
   expect(events().filter(e => e.kind === 'text').map(e => e.text)).toEqual(['本地', '远程']);
 });
 
-it.each([15, 20])('bounds two display viewers sharing a native queue with %i KiB pastes before the first ack', kib => {
+function pasteSections(count: number, target = stage) {
+  const section = '汉'.repeat(120);
+  for (let i = 0; i < count; i++) pasteFallbackText(section, target);
+  return section.repeat(count);
+}
+
+it('gives each buffered fallback paste its own physical-key budget alongside IME input', async () => {
+  const { reliable } = await connectInputChannels({ fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true });
+  viewer.receive({ type: 'control', enabled: true });
+  viewer.receive({ type: 'inputMode', localIme: true });
+  viewer.receive({ type: 'focusInput' });
+  const input = document.querySelector<HTMLTextAreaElement>('#keyboard-input')!;
+  reliable.send.mockClear();
+  reliable.bufferedAmount = 16384;
+  input.value = 'ime';
+  input.dispatchEvent(new Event('input'));
+  pasteFallbackText('a'.repeat(251), input);
+  const first = 'aA'.repeat(60);
+  const second = '🎉'.repeat(120);
+  pasteFallbackText(first, input);
+  pasteFallbackText(second, input);
+  expect(reliable.send).not.toHaveBeenCalled();
+  reliable.bufferedAmount = 0;
+  vi.advanceTimersByTime(150);
+  expect(reliable.send.mock.calls.map(([data]) => JSON.parse(data).events)).toEqual(
+    ['ime', first, second].map(text => [{ kind: 'text', text }]),
+  );
+  expect(messages.filter(m => m.type === 'pasteTooLong')).toHaveLength(1);
+});
+
+it.each(['a', '🎉'])('bounds two display viewers sharing a native queue before the first ack with %s', character => {
   const root = document.createElement('div');
   root.innerHTML = document.body.innerHTML.replaceAll('id="', 'id="other-');
   Object.assign(root, { getElementById: (id: string) => root.querySelector('#other-' + id) });
@@ -1437,25 +1473,27 @@ it.each([15, 20])('bounds two display viewers sharing a native queue with %i KiB
     document.body.append(root);
     const init = { type: 'init', width: 1000, height: 600, fileClipboard: true,
       clipboardModifier: 'meta', ctrlPasteAsInput: true, fallbackDisplayCount: 2 };
-    const first = 'a'.repeat(kib * 1024);
-    const second = 'b'.repeat(kib * 1024);
+    const probe = character.repeat(120);
+    const rejected = character === '🎉';
     messages = [];
     viewer.receive({ ...init, epoch: 'first' });
     viewer.receive({ type: 'control', enabled: true });
     viewer.receive({ type: 'focusInput' });
-    pasteFallbackText(first);
+    const first = pasteSections(41);
+    pasteFallbackText(probe);
     vi.advanceTimersByTime(70);
     other.receive({ ...init, epoch: 'second' });
     other.receive({ type: 'control', enabled: true });
     other.receive({ type: 'focusInput' });
-    pasteFallbackText(second, target);
+    const second = pasteSections(41, target);
+    pasteFallbackText(probe, target);
     vi.advanceTimersByTime(79);
     const bytes = messages.filter(m => m.type === 'input')
       .reduce((total, m) => total + Buffer.byteLength(JSON.stringify(m.events) + '\n'), 0);
     expect(bytes).toBeLessThanOrEqual(32_768);
-    expect(messages.filter(m => m.type === 'pasteTooLong')).toHaveLength(kib === 20 ? 2 : 0);
+    expect(messages.filter(m => m.type === 'pasteTooLong')).toHaveLength(rejected ? 2 : 0);
     const entered = () => events().filter(e => e.kind === 'text').map(e => e.text).join('');
-    expect(entered()).toBe(kib === 20 ? '' : first + second);
+    expect(entered()).toBe(rejected ? first + second : first + probe + second + probe);
     pasteFallbackText('继续', target);
     vi.advanceTimersByTime(70);
     expect(entered().endsWith('继续')).toBe(true);
@@ -1477,16 +1515,20 @@ it('counts pending and dispatched chunks together and clears reservations for th
     messages = [];
   };
   init('lease');
-  const first = 'a'.repeat(20 * 1024);
-  const second = '汉'.repeat(4500);
+  const first = 'a'.repeat(32_000);
+  const second = '🎉'.repeat(120);
   const entered = () => events().filter(e => e.kind === 'text').map(e => e.text).join('');
-  pasteFallbackText(first);
+  viewer.receive({ type: 'inputMode', localIme: true });
+  const input = document.querySelector<HTMLTextAreaElement>('#keyboard-input')!;
+  input.value = first;
+  input.dispatchEvent(new Event('input'));
   expect(entered().length).toBeGreaterThan(0);
   expect(entered().length).toBeLessThan(first.length);
-  pasteFallbackText(second);
-  vi.advanceTimersByTime(100);
+  pasteFallbackText(second, input);
+  vi.advanceTimersByTime(300);
   expect(messages.filter(m => m.type === 'pasteTooLong')).toHaveLength(1);
   expect(entered()).toBe(first);
+  viewer.receive({ type: 'inputMode', localIme: false });
   viewer.receive({ type: 'stop' });
   init('next');
   pasteFallbackText(second);
@@ -1511,9 +1553,8 @@ it.each(['relay', 'direct', 'direct-to-relay'])(
       ...messages.filter(m => m.type === 'input').map(m => m.events),
     ];
     const entered = () => batches().flat().filter(e => e.kind === 'text').map(e => e.text).join('');
-    const first = 'a'.repeat(20 * 1024);
-    const second = 'b'.repeat(20 * 1024);
-    pasteFallbackText(first);
+    const first = pasteSections(83);
+    const second = '🎉'.repeat(120);
     vi.advanceTimersByTime(70);
     expect(entered()).toBe(first);
     if (channel && route === 'direct-to-relay') {
