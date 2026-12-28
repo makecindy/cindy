@@ -552,6 +552,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
       const [status] = await prStatusService!.getStatuses([ref], {
         remote: isDeviceLinkInvoke(),
         waitForFresh: true,
+        retryDenied: true,
       });
       if (!status?.ok) {
         throwIpcError(

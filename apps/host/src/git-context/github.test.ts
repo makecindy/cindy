@@ -1561,6 +1561,63 @@ test('GitLab 401 backs off unchanged plugin token and recovers immediately on ro
   assert.equal(refreshedSameToken.result[0].title, 'Recovered MR');
 });
 
+test('GitLab permission waits are shared by one owner across batches and cleared by refresh or hold', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const query = { provider: 'gitlab', host: 'git.fixture.invalid', owner: 'group', repo: 'project', prNumber: 7 };
+  const mixed = [query, { owner: 'fixture', repo: 'project', prNumber: 1 }];
+  let readable = false;
+  let requests = 0;
+  const reader = createHostPullRequestReader({
+    deviceId: () => 'fixture-host',
+    readGitlabToken: () => 'fixture-gitlab-token',
+    capture: ctx => ({
+      key: JSON.stringify(ctx.owner), held: false, holdGeneration: 0,
+      check() {}, checkGithub() {}, checkWrite() {},
+      readToken: async () => ({ ok: true, token: 'fixture-github-token' }),
+      fetchGithub: async () => new Response(null, { status: 404 }),
+      fetchGitlab: () => async url => {
+        if (new URL(String(url)).pathname === '/api/graphql') return new Response(null, { status: 404 });
+        requests += 1;
+        return readable
+          ? Response.json({ iid: 7, title: 'Granted MR', state: 'opened', source_branch: 'topic' })
+          : Response.json({ message: '403 Forbidden' }, { status: 403 });
+      },
+    }),
+  });
+  const read = async (queries: unknown[], options: unknown = {}, owner = ownerA, retryDenied = false) => {
+    const before = requests;
+    const [row] = await reader.statuses({ owner: { ...owner }, signal: new AbortController().signal }, queries, options, true, retryDenied);
+    return { ok: row!.ok, requests: requests - before };
+  };
+  const refused = { ok: false, requests: 1 };
+  const withheld = { ok: false, requests: 0 };
+  const granted = { ok: true, requests: 1 };
+
+  for (const wait of [31_000, 61_000]) {
+    const before = requests;
+    await Promise.all([read([query]), read(mixed)]);
+    assert.equal(requests - before, 2);
+    t.mock.timers.tick(wait);
+  }
+  assert.deepEqual(await read([query]), refused);
+  t.mock.timers.tick(40_000);
+  assert.deepEqual(await read([query]), withheld);
+  assert.deepEqual(await read(mixed), withheld);
+  assert.deepEqual(await read([query], {}, ownerB), refused);
+  assert.deepEqual(await read(mixed), withheld);
+
+  reader.invalidateStatuses();
+  assert.deepEqual(await read([query]), refused);
+  t.mock.timers.tick(31_000);
+  assert.deepEqual(await read([query]), refused);
+  t.mock.timers.tick(40_000);
+  assert.deepEqual(await read(mixed), withheld);
+  readable = true;
+  assert.deepEqual(await read([query], { retryDenied: true }), withheld);
+  assert.deepEqual(await read([query], {}, ownerA, true), granted);
+  assert.deepEqual(await read(mixed), granted);
+});
+
 test('GitLab 401 rejection is scoped per owner and does not poison another owner', deadline, async t => {
   let rejectNext = true;
   const host = await fixture(t, {

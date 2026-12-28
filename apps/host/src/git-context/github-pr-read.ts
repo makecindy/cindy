@@ -15,6 +15,7 @@ import {
   type PrStatusQuery,
   type PrStatusResult,
 } from '../../../desktop/src/main/git-context/prStatusService.js';
+import { GitlabMrDenials } from '../../../desktop/src/main/git-context/gitlabMrDenials.js';
 import { fetchGitlabMrStatus } from '../../../desktop/src/main/git-context/gitlabPrSummary.js';
 import { createGitlabTokenChain } from '../../../desktop/src/main/git-context/gitlabTokenChain.js';
 import { createGlabCliTokenSource, type GlabTokenResult } from '../../../desktop/src/main/git-context/glabCliTokenSource.js';
@@ -189,8 +190,17 @@ export function createHostPullRequestReader(deps: {
       && transport.getRateLimitPressure(key, 'rest').level !== 'exhausted';
   };
   const statusServices = new Map<string, PrStatusService>();
+  const gitlabDenials = new Map<string, GitlabMrDenials>();
+  function ownerGitlabDenials({ dataOwnerId, ownerGeneration }: Context['owner']) {
+    const key = JSON.stringify([dataOwnerId, ownerGeneration]);
+    const denials = gitlabDenials.get(key) ?? new GitlabMrDenials();
+    gitlabDenials.delete(key);
+    gitlabDenials.set(key, denials);
+    if (gitlabDenials.size > 8) gitlabDenials.delete(gitlabDenials.keys().next().value!);
+    return denials;
+  }
   function statusService() {
-    const { cacheKey } = active();
+    const { cacheKey, owner } = active();
     let service = statusServices.get(cacheKey);
     if (!service) {
       const broadcaster = createPrStatusBroadcastGate((status) => {
@@ -199,6 +209,7 @@ export function createHostPullRequestReader(deps: {
         deps.statusChanged?.(req.owner, status);
       });
       service = new PrStatusService({
+        gitlabDenials: ownerGitlabDenials(owner),
         readToken: async () => active().github,
         readGitlabToken: async host => active().gitlab.get(host) ?? noGitlabToken,
         rejectGitlabToken: host => {
@@ -311,12 +322,13 @@ export function createHostPullRequestReader(deps: {
     invalidateStatuses() {
       for (const service of statusServices.values()) service.invalidate();
       statusServices.clear();
+      gitlabDenials.clear();
       deps.invalidated?.();
     },
-    async statuses(ctx: Context, value: unknown, options: unknown, allowCredentialRefresh = true) {
+    async statuses(ctx: Context, value: unknown, options: unknown, allowCredentialRefresh = true, retryDenied = false) {
       const refresh = (options as { refresh?: unknown } | null)?.refresh === true;
       return (await withStatuses(ctx, parsePullRequestQueries(value), refresh, (service, queries) =>
-        service.getStatuses(queries, { refresh, waitForFresh: true, signal: ctx.signal }), allowCredentialRefresh)).map(withoutPrMetadata);
+        service.getStatuses(queries, { refresh, retryDenied, waitForFresh: true, signal: ctx.signal }), allowCredentialRefresh)).map(withoutPrMetadata);
     },
     followed: <Cached extends boolean = false>(
       ctx: Context, queries: readonly PrStatusQuery[], { refresh = false, cached }: { refresh?: boolean; cached?: Cached },

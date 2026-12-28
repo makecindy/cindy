@@ -10,6 +10,7 @@ import {
 } from '@cindy/maker-shared';
 import type { PrChecksSummary } from '@cindy/maker-shared';
 import type { GitlabAuthHeader, GlabTokenResult } from './glabCliTokenSource';
+import { GITLAB_PERMISSION_DENIED, GitlabMrDenials } from './gitlabMrDenials.js';
 export type { PrStatusResult, PrStatusFailureReason } from '@cindy/maker-shared';
 
 const log = createLogger('git-context/pr-status');
@@ -126,6 +127,7 @@ export interface PrStatusServiceDeps {
   fetchGitlab?: (token: string, q: PrStatusQuery, signal: AbortSignal, authHeader?: GitlabAuthHeader) => Promise<PrRemoteState>;
   rejectGitlabToken?: (host: string) => void;
   invalidateGitlabTokenFailures?: () => void;
+  gitlabDenials?: GitlabMrDenials;
   fetchPr: (token: string, q: PrStatusQuery, signal: AbortSignal) => Promise<PrRemoteState>;
   fetchPrBatch?: (
     token: string,
@@ -151,6 +153,12 @@ export function mapRemoteToStatus(remote: PrRemoteState): PrStatusKind {
   if (remote.state === 'closed') return 'closed';
   if (remote.draft) return 'draft';
   return 'open';
+}
+
+interface FetchOutcome {
+  result: PrStatusResult;
+  forbiddenBackoff?: boolean;
+  recordGitlabDenial?: () => void;
 }
 
 interface CacheEntry {
@@ -183,6 +191,7 @@ export class PrStatusService {
     string,
     { until: number; reason: 'fetch-failed' | 'gh-sso-required' }
   >();
+  private readonly gitlabDenials: GitlabMrDenials;
   private readonly inFlight = new Map<string, { shared: SharedRead; task: Promise<PrStatusResult> }>();
   private hasGithubAuthFailure = false;
   private generation = 0;
@@ -193,6 +202,7 @@ export class PrStatusService {
     this.deps.onInvalidated?.();
     this.cache.clear();
     this.forbiddenBackoffUntil.clear();
+    this.gitlabDenials.clear();
     this.inFlight.clear();
     this.hasGithubAuthFailure = false;
   }
@@ -237,6 +247,7 @@ export class PrStatusService {
       deps.forbiddenCacheTtlMs ?? DEFAULT_FORBIDDEN_BACKOFF_TTL_MS,
     );
     this.now = deps.now ?? Date.now;
+    this.gitlabDenials = deps.gitlabDenials ?? new GitlabMrDenials();
   }
 
   private touchCache(key: string, entry: CacheEntry): void {
@@ -284,7 +295,13 @@ export class PrStatusService {
 
   async getStatuses(
     queries: PrStatusQuery[],
-    opts: { remote?: boolean; waitForFresh?: boolean; refresh?: boolean; signal?: AbortSignal } = {},
+    opts: {
+      remote?: boolean;
+      waitForFresh?: boolean;
+      refresh?: boolean;
+      retryDenied?: boolean;
+      signal?: AbortSignal;
+    } = {},
   ): Promise<PrStatusResult[]> {
     const scope = (await this.deps.scope?.()) ?? '';
     opts.signal?.throwIfAborted();
@@ -308,6 +325,7 @@ export class PrStatusService {
 
     for (const q of bounded) {
       const key = prStatusKey(q);
+      if (refresh || opts.retryDenied) this.gitlabDenials.forget(key);
       const cached = this.cache.get(key);
       const expiresAt = cached ? this.computeExpiresAt(q, cached) : undefined;
       if (!refresh && cached && expiresAt! > now) {
@@ -714,8 +732,8 @@ export class PrStatusService {
     const expectedScope = this.scope;
     const shared = new SharedRead();
     const signal = shared.signal;
-    const task = this.fetchOne(q, signal)
-      .then(async ({ result, forbiddenBackoff }) => {
+    const task = this.fetchOne(key, q, signal)
+      .then(async ({ result, forbiddenBackoff, recordGitlabDenial }) => {
         const gitlabAuthFailure = q.provider === 'gitlab' && !result.ok && result.authExpired === true;
         if (
           !signal.aborted && generation === this.generation &&
@@ -744,9 +762,11 @@ export class PrStatusService {
               this.now(),
               !result.ok && result.reason === 'gh-sso-required' ? 'gh-sso-required' : 'fetch-failed',
             );
+            recordGitlabDenial?.();
             return result;
           }
           this.forbiddenBackoffUntil.delete(key);
+          this.gitlabDenials.forget(key);
           if (gitlabAuthFailure) {
             this.cache.delete(key);
             this.notifyObserved(q, result);
@@ -764,9 +784,10 @@ export class PrStatusService {
   }
 
   private async fetchOne(
+    key: string,
     q: PrStatusQuery,
     signal: AbortSignal,
-  ): Promise<{ result: PrStatusResult; forbiddenBackoff?: boolean }> {
+  ): Promise<FetchOutcome> {
     const base = prStatusQuery(q);
     const gitlab = q.provider === 'gitlab';
     let read:
@@ -798,6 +819,11 @@ export class PrStatusService {
     }
     const token = read.token;
     const credentialSource = !gitlab && 'source' in read ? read.source : undefined;
+    if (gitlab && this.gitlabDenials.isWaiting(key, token, this.now())) {
+      if (this.inFlight.get(key)?.shared.signal === signal) this.inFlight.delete(key);
+      return { result: { ok: false, ...base, reason: 'fetch-failed' } };
+    }
+    const previousDenial = gitlab ? this.gitlabDenials.current(key) : undefined;
 
     try {
       const fetchPr = gitlab ? this.deps.fetchGitlab : this.deps.fetchPr;
@@ -809,7 +835,14 @@ export class PrStatusService {
       return { result: this.buildOkResult(q, remote) };
     } catch (err) {
       signal.throwIfAborted();
-      return this.mapFetchError(q, err, credentialSource);
+      const outcome = this.mapFetchError(q, err, credentialSource);
+      if (!gitlab || (err as { code?: unknown } | null)?.code !== GITLAB_PERMISSION_DENIED) return outcome;
+      return {
+        ...outcome,
+        recordGitlabDenial: () => this.gitlabDenials.record(
+          key, token, this.now(), this.forbiddenBackoffTtlMs, previousDenial,
+        ),
+      };
     }
   }
 }

@@ -1,6 +1,7 @@
 import { assertSafeBaseUrl, fetchWithSafeRedirect } from '@cindy/gitlab-client';
 import { isPrHost, sessionPrUrl, type PrChecksSummary } from '@cindy/maker-shared';
 import type { GitlabAuthHeader } from './glabCliTokenSource';
+import { GITLAB_PERMISSION_DENIED } from './gitlabMrDenials.js';
 import type { PrRemoteState, PrStatusQuery } from './prStatusService';
 
 export const GITLAB_MR_QUERY = `query MrStatus($path: ID!, $iid: String!) {
@@ -123,6 +124,12 @@ export async function fetchGitlabMr(
   };
 }
 
+async function isPermissionDenied(response: Response): Promise<boolean> {
+  if (response.status !== 403 || response.headers.has('retry-after')) return false;
+  const body: unknown = await response.json().catch(() => null);
+  return (body as { message?: unknown } | null)?.message === '403 Forbidden';
+}
+
 async function gitlabRequest(
   origin: string,
   path: string,
@@ -152,7 +159,10 @@ async function gitlabRequest(
     },
   );
   if (!response.ok)
-    throw Object.assign(new Error('GITLAB_QUERY_FAILED'), { status: response.status });
+    throw Object.assign(new Error('GITLAB_QUERY_FAILED'), {
+      status: response.status,
+      ...((await isPermissionDenied(response)) ? { code: GITLAB_PERMISSION_DENIED } : {}),
+    });
   return response;
 }
 

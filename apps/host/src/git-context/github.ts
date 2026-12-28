@@ -443,7 +443,7 @@ export function createHostGithubService(deps: GithubHostDeps) {
         }
       };
       const refs = await managePrRefs(sessionId, operation as SessionPrRefAction | { action: 'list' }, async ref => {
-        const [status] = await pulls.statuses(ctx, [ref], undefined);
+        const [status] = await pulls.statuses(ctx, [ref], undefined, true, true);
         check();
         if (!status?.ok) throwIpcError(status?.reason === 'not-found' ? 'NOT_FOUND' : 'PRECONDITION_FAILED',
           status?.reason === 'glab-missing' || status?.reason === 'glab-not-logged-in'
