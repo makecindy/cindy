@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import { Spinner } from '@/components/ui/spinner';
 
-type LegacyMigrationPhase = 'confirm' | 'running' | 'done' | 'failed' | null;
+type LegacyMigrationPhase = 'confirm' | 'running' | 'done' | 'failed' | 'kept' | null;
 type LegacyMigrationStage = 'db' | 'media' | 'dialogues' | 'browser' | null;
 
 export function LegacyMigrationDialog() {
@@ -40,8 +40,9 @@ export function LegacyMigrationDialog() {
     };
   }, []);
 
-  const open = phase === 'confirm' || phase === 'running' || phase === 'failed';
+  const open = phase === 'confirm' || phase === 'running' || phase === 'failed' || phase === 'kept';
   const failed = phase === 'failed';
+  const kept = phase === 'kept';
   const running = phase === 'running';
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const continueRef = useRef<HTMLButtonElement | null>(null);
@@ -49,8 +50,8 @@ export function LegacyMigrationDialog() {
 
   useEffect(() => {
     if (running) containerRef.current?.focus();
-    else if (failed) (buttonRef.current ?? containerRef.current)?.focus();
-  }, [failed, running]);
+    else if (failed || kept) (buttonRef.current ?? containerRef.current)?.focus();
+  }, [failed, kept, running]);
 
   if (!open) return null;
 
@@ -68,8 +69,8 @@ export function LegacyMigrationDialog() {
   };
 
   const onConfirm = () => {
-    if (phase !== 'confirm') return;
-    setPhase('running');
+    if (phase !== 'confirm' && phase !== 'kept') return;
+    setPhase(phase === 'kept' ? null : 'running');
     void window.electronAPI.legacyMigration.confirm();
   };
 
@@ -111,7 +112,13 @@ export function LegacyMigrationDialog() {
             textAlign: 'center',
           }}
         >
-          {t(failed ? 'legacyMigration.failedTitle' : 'legacyMigration.title')}
+          {t(
+            kept
+              ? 'legacyMigration.keptTitle'
+              : failed
+                ? 'legacyMigration.failedTitle'
+                : 'legacyMigration.title',
+          )}
         </h2>
         <p
           id="legacy-migration-desc"
@@ -123,11 +130,13 @@ export function LegacyMigrationDialog() {
           }}
         >
           {t(
-            !failed
-              ? 'legacyMigration.description'
-              : startsEmpty
-                ? 'legacyMigration.failedDescription'
-                : 'legacyMigration.failedFilesDescription',
+            kept
+              ? 'legacyMigration.keptDescription'
+              : !failed
+                ? 'legacyMigration.description'
+                : startsEmpty
+                  ? 'legacyMigration.failedDescription'
+                  : 'legacyMigration.failedFilesDescription',
           )}
         </p>
         <div style={{ flexGrow: 1, minHeight: 24 }} />

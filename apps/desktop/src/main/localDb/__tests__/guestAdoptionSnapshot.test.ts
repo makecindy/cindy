@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { BOT_TEMPLATE_PRESET_AVATARS, CINDY_DEFAULT_IDENTITY, inferBotTemplatePresetId } from '../../../shared/botTemplatePreset';
+import { normalizeBotName } from '../../../shared/botCreation';
 import { createBetterSqliteDatabase } from '../betterSqliteFactory';
 import { runMigrations } from '../migrate';
 import { configureMigrationRuntime } from '../migrationRuntime';
@@ -10,10 +12,12 @@ import { registerCjkSeg } from '../registerCjkSeg';
 import {
   GUEST_ADOPTION_NEVER_ADOPTED_TABLES,
   GUEST_ADOPTION_TARGET_CONTENT_TABLES,
+  isDbFreeOfUserData,
   isGuestAdoptionTargetDbEmpty,
   pruneGuestAdoptionSnapshot,
   readGuestAdoptionDbSummary,
 } from '../guestAdoptionSnapshot';
+import { createBotProfileTransactions } from '../worker/opHandlers/botCreateProfileTx';
 import { loadSqliteVec } from './sqliteVecTestUtils';
 
 vi.mock('../../logger', () => ({
@@ -47,6 +51,15 @@ const REVIEWED_SESSION_REFERENCES = new Set([
   'auxiliary_usage_receipts.session_id',
   'video_settlements.session_id',
 ]);
+
+const { botsCreateProfile } = createBotProfileTransactions({
+  asRecord: (value) => value as Record<string, unknown>,
+  expectString: (value) => value as string,
+  expectNumber: (value) => value as number,
+  invalidArgs: (message) => new Error(message),
+  normalizeBotName,
+  inferBotTemplatePresetId,
+});
 
 const ALL = { tasks: true, projects: true, schedules: true, partners: true, customProviders: true };
 
@@ -815,5 +828,138 @@ describe('guest adoption snapshot', () => {
     } finally {
       db.close();
     }
+  });
+});
+
+describe('whole database replacement', () => {
+  it('treats a freshly migrated database as replaceable, including automatic system state', () => {
+    const file = freshDb();
+    expect(isDbFreeOfUserData(file)).toBe(true);
+    const db = createBetterSqliteDatabase(file);
+    try {
+      db.exec(`
+        INSERT INTO embedding_meta (key, value) VALUES ('cutoff', '1');
+        INSERT INTO account_usage_snapshots (agent_kind, snapshot, updated_at) VALUES ('codex', '{}', 1);
+        INSERT INTO token_reporting_window (id, generation, day, starts_at) VALUES (1, 'g', '2026-01-01', 1);
+      `);
+    } finally {
+      db.close();
+    }
+    expect(isDbFreeOfUserData(file)).toBe(true);
+  });
+
+  it.each(['auxiliary_usage_receipts', 'daily_spend', 'daily_model_usage', 'plugin_usage_events'])(
+    'keeps a database that has rows only in %s',
+    (table) => {
+      const file = freshDb();
+      const db = createBetterSqliteDatabase(file);
+      try {
+        const columns = db.prepare('SELECT name, type, "notnull" AS required, dflt_value AS fallback FROM pragma_table_info(?)')
+          .all(table) as { name: string; type: string; required: number; fallback: unknown }[];
+        const filled = columns.filter((column) => column.required && column.fallback === null);
+        db.pragma('foreign_keys = OFF');
+        db.pragma('ignore_check_constraints = ON');
+        db.prepare(
+          `INSERT INTO ${table} (${filled.map((column) => column.name).join(', ')}) VALUES (${filled.map(() => '?').join(', ')})`,
+        ).run(...filled.map((column) => (column.type.toUpperCase() === 'TEXT' ? 'x' : 1)));
+      } finally {
+        db.close();
+      }
+      expect(isDbFreeOfUserData(file)).toBe(false);
+      expect(isGuestAdoptionTargetDbEmpty(file)).toBe(true);
+    },
+  );
+
+  it('does not treat a database it cannot read as replaceable', () => {
+    expect(() => isDbFreeOfUserData(path.join(dir, 'missing.db'))).toThrow();
+  });
+});
+
+function withDefaultCompanion(...statements: string[]): string {
+  const file = freshDb();
+  const db = createBetterSqliteDatabase(file);
+  try {
+    registerCjkSeg(db);
+    loadSqliteVec(db);
+    botsCreateProfile(db, {
+      id: 'cindy-default', displayName: 'Cindy', description: '', avatar: BOT_TEMPLATE_PRESET_AVATARS.cindy,
+      avatarColor: 'violet', identitySource: CINDY_DEFAULT_IDENTITY, now: 1,
+      capabilitiesJson: JSON.stringify({ templateId: 'cindy', permissions: 'auto', memory: true, modelOverride: null }),
+    });
+    for (const statement of statements) db.exec(statement);
+  } finally {
+    db.close();
+  }
+  return file;
+}
+
+const nextVersion = (capabilities: string, identity = 'identity_source') => `
+  INSERT INTO bot_profile_versions SELECT 'cindy-default:v2', bot_id, 2, ${identity}, ${capabilities}, 2
+    FROM bot_profile_versions WHERE version = 1;
+  UPDATE bot_profiles SET current_version = 2;
+`;
+const alias = (name: string, key = 'local:/data/bots/cindy-default/workspace') =>
+  `INSERT INTO project_aliases (project_key, alias, updated_at) VALUES ('${key}', '${name}', 1)`;
+
+describe('whole database replacement with the default companion', () => {
+  it.each([
+    ['as created', []],
+    ['after the app recorded its own setup', [
+      nextVersion(`json_set(capabilities_json, '$.invitation.stage', 'welcome', '$.projectMode', json('true'))`),
+      alias('Buddy Cindy'),
+    ]],
+    ['named as a project on Windows', [alias('Buddy Cindy', 'local:C:\\data\\bots\\cindy-default\\workspace')]],
+    ['with statistics written while opening', ['ANALYZE']],
+  ])('replaces a database whose default companion is %s', (_case, statements) => {
+    expect(isDbFreeOfUserData(withDefaultCompanion(...statements))).toBe(true);
+  });
+
+  const deleteCompanion = `
+    DELETE FROM bot_profiles;
+    DELETE FROM bot_profile_versions;
+    DELETE FROM bot_lifecycle_events;
+  `;
+
+  it.each([
+    ['with its project alias left', [deleteCompanion, alias('Buddy Cindy')]],
+    ['with the Windows project alias left', [deleteCompanion, alias('Buddy Cindy', 'local:C:\\data\\bots\\cindy-default\\workspace')]],
+    ['with no alias left', [deleteCompanion]],
+  ])('replaces a database after the default companion was deleted %s', (_case, statements) => {
+    expect(isDbFreeOfUserData(withDefaultCompanion(...statements))).toBe(true);
+  });
+
+  it.each([
+    ['renamed companion', "UPDATE bot_profiles SET display_name = 'Momo'"],
+    ['new avatar', "UPDATE bot_profiles SET avatar = 'x'"],
+    ['new description', "UPDATE bot_profiles SET description = 'x'"],
+    ['pinned companion', 'UPDATE bot_profiles SET pinned_at = 1'],
+    ['changed permission', nextVersion(`json_set(capabilities_json, '$.permissions', 'ask')`)],
+    ['chosen model', nextVersion(`json_set(capabilities_json, '$.modelOverride', 'x')`)],
+    ['changed identity', nextVersion('capabilities_json', "'mine'")],
+    ['setting turned off', nextVersion(`json_set(capabilities_json, '$.projectMode', json('false'))`)],
+    ['unknown setting', `UPDATE bot_profile_versions SET capabilities_json = json_set(capabilities_json, '$.later', 1)`],
+    ['missing version', 'UPDATE bot_profiles SET current_version = 2'],
+    ['second companion', `INSERT INTO bot_profiles (id, display_name, created_at, updated_at) VALUES ('mine', 'Mine', 1, 1)`],
+    ['lifecycle change', `INSERT INTO bot_lifecycle_events (id, bot_id, event_type, payload_json, created_at) VALUES ('e2', 'cindy-default', 'updated', '{}', 2)`],
+    ['renamed project', alias('Mine')],
+    ['another project name', alias('Buddy Cindy', 'local:/work/app')],
+    ['single message', `INSERT INTO sessions (id, created_at, updated_at) VALUES ('s', 1, 1);
+      INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('m', 'm', 's', 'user', 'hi', 1)`],
+    ['usage record', `INSERT INTO daily_spend (day, updated_at) VALUES ('2026-01-01', 1)`],
+    ['row in a table added later', `CREATE TABLE added_later (id TEXT); INSERT INTO added_later VALUES ('r')`],
+  ])('keeps a database with a %s', (_case, statement) => {
+    expect(isDbFreeOfUserData(withDefaultCompanion(statement))).toBe(false);
+  });
+
+  it.each([
+    ['renamed project', [deleteCompanion, alias('Mine')]],
+    ['another project directory', [deleteCompanion, alias('Buddy Cindy', 'local:/work/app')]],
+    ['extra project alias', [deleteCompanion, alias('Buddy Cindy'), alias('Buddy Cindy', 'local:/other/bots/cindy-default/workspace')]],
+    ['leftover profile versions', [`PRAGMA foreign_keys = OFF; DELETE FROM bot_profiles; DELETE FROM bot_lifecycle_events; PRAGMA foreign_keys = ON;`, alias('Buddy Cindy')]],
+    ['leftover lifecycle events', [`PRAGMA foreign_keys = OFF; DELETE FROM bot_profiles; DELETE FROM bot_profile_versions; PRAGMA foreign_keys = ON;`, alias('Buddy Cindy')]],
+    ['tasks', [deleteCompanion, alias('Buddy Cindy'), `INSERT INTO sessions (id, created_at, updated_at) VALUES ('s', 1, 1);
+      INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('m', 'm', 's', 'user', 'hi', 1)`]],
+  ])('keeps a database after the default companion was deleted with %s', (_case, statements) => {
+    expect(isDbFreeOfUserData(withDefaultCompanion(...statements))).toBe(false);
   });
 });

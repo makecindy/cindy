@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { ownerScopedPath } from '../dataOwnerPath.js';
+import { BOT_TEMPLATE_PRESET_AVATARS, CINDY_DEFAULT_IDENTITY } from '../../shared/botTemplatePreset.js';
 import { createOwnerEnsureCoordinator } from '../localDb/ipc/ownerEnsureCoordinator.js';
 
 type State = { phase: string | null; stage?: string | null; startsEmpty?: boolean };
@@ -178,6 +180,16 @@ async function failThenContinue() {
   expect(state().phase).toBeNull();
 }
 
+async function signInAndAcknowledge() {
+  host.sent.length = 0;
+  const ready = ensure('u1');
+  await waitFor('kept');
+  answer();
+  await expect(ready).resolves.toEqual({ ready: true });
+  expect(host.sent.map((entry) => entry.phase)).toEqual(['kept', 'done']);
+  expect(state().phase).toBeNull();
+}
+
 it('continues with an empty database and replaces it at the next sign-in while it is still empty', async () => {
   await failThenContinue();
   const ready = ensure('u1');
@@ -191,10 +203,11 @@ it('continues with an empty database and replaces it at the next sign-in while i
   expect(openDb(join(host.userData, aside[0]!))).toEqual([]);
 });
 
-it('never touches the new database once it has content, and never marks the migration complete', async () => {
+it('never touches the new database once it has content, says so once, and never marks the migration complete', async () => {
   await failThenContinue();
   openDb(target, 'new task');
   const before = readFileSync(source);
+  await signInAndAcknowledge();
   host.sent.length = 0;
   for (let round = 0; round < 2; round += 1) await ensure('u1');
   expect(host.sent).toEqual([]);
@@ -247,7 +260,7 @@ it('remembers an unreadable old folder when the user continues before confirming
   answer('continue');
   await ready;
   openDb(target, 'new task');
-  await ensure('u1');
+  await signInAndAcknowledge();
   expect(existsSync(marker)).toBe(false);
   expect(openDb(target)).toEqual(['new task']);
 });
@@ -336,6 +349,10 @@ it.each([
   }
 
   answer('retry');
+  if (outcome === 'new-db-in-use') {
+    await waitFor('kept');
+    answer();
+  }
   await expect(ready).resolves.toEqual({ ready: true });
   expect(host.sent.at(-1)?.phase).toBe('done');
   expect(host.sent.filter((entry) => entry.phase === 'done')).toHaveLength(1);
@@ -351,10 +368,8 @@ it('does not write the marker after a marker read error if the user continues an
   answer('continue');
   await ready;
   openDb(target, 'new task');
-  host.sent.length = 0;
 
-  await ensure('u1');
-  expect(host.sent).toEqual([]);
+  await signInAndAcknowledge();
   expect(existsSync(marker)).toBe(false);
   expect(openDb(target)).toEqual(['new task']);
   expect(openDb(source)).toEqual(['old history']);
@@ -405,6 +420,7 @@ it('stays on the failed dialog when the unfinished record cannot be written on c
   expect(existsSync(marker)).toBe(false);
 
   expect(host.warn.mock.calls).toEqual([
+    ['legacy userData migration: record pending migration failed: %s', 'ENOSPC'],
     ['legacy userData migration: migrate failed: %s', 'ENOSPC'],
     ['legacy userData migration: record progress failed: %s', 'ENOSPC'],
   ]);
@@ -521,7 +537,530 @@ it('never treats a new database as the old one after an earlier marker read erro
   answer('continue');
   await second;
 
-  await ensure('u1');
+  await signInAndAcknowledge();
   expect(openDb(target)).toEqual(['new history']);
   expect(existsSync(marker)).toBe(false);
+});
+
+function sql(file: string, statement: string): unknown[] {
+  const db = new Database(file);
+  try {
+    const prepared = db.prepare(statement);
+    if (prepared.reader) return prepared.all();
+    prepared.run();
+    return [];
+  } finally {
+    db.close();
+  }
+}
+
+const aside = () => files().filter((name) => name.includes('.before-legacy-migration-'));
+const record = () => JSON.parse(readFileSync(join(host.userData, 'mToc-unfinished-u1.json'), 'utf8')) as { db: string };
+
+it.each(['auxiliary_usage_receipts', 'daily_spend', 'table_added_later'])(
+  'keeps a new database that only has rows in %s',
+  async (table) => {
+    await failThenContinue();
+    sql(target, `CREATE TABLE ${table}(value TEXT)`);
+    sql(target, `INSERT INTO ${table} VALUES ('usage')`);
+    await signInAndAcknowledge();
+    expect(sql(target, `SELECT value FROM ${table}`)).toEqual([{ value: 'usage' }]);
+    expect(aside()).toEqual([]);
+    expect(existsSync(marker)).toBe(false);
+  },
+);
+
+function diskFullWhile(full: () => boolean = () => true) {
+  const real = promises.writeFile.bind(promises);
+  vi.spyOn(promises, 'writeFile').mockImplementation((async (...args: Parameters<typeof real>) => {
+    if (existsSync(`${target}.mtoc-tmp`) && full()) throw failure('ENOSPC');
+    return real(...args);
+  }) as never);
+}
+
+it('removes its own partial database when the record cannot be written on a full disk', async () => {
+  const before = readFileSync(source);
+  writeFileSync(`${source}-wal`, '');
+  diskFullWhile();
+  const ready = ensure('u1');
+  await waitFor('confirm');
+  answer();
+  await waitFor('failed');
+  expect(files()).toEqual(['mToc-unfinished-u1.json']);
+  expect(record().db).toBe('pending');
+  vi.restoreAllMocks();
+  answer('retry');
+  await ready;
+  expect(openDb(target)).toEqual(['old history']);
+  expect(readFileSync(source)).toEqual(before);
+});
+
+it.each([
+  { left: 'a partial copy and a pending record', db: 'pending', emptyTarget: false },
+  { left: 'a partial copy and no record', db: null, emptyTarget: false },
+  { left: 'a full copy waiting to replace an empty database', db: 'committing', emptyTarget: true },
+  { left: 'a full copy waiting to be moved into place', db: 'committing', emptyTarget: false },
+])('frees the disk after a restart that left $left', async ({ db, emptyTarget }) => {
+  if (emptyTarget) openDb(target);
+  writeFileSync(`${target}.mtoc-tmp`, 'partial');
+  if (db) writeFileSync(join(host.userData, 'mToc-unfinished-u1.json'), JSON.stringify({ db, sourceDb: 'old-u1.db' }));
+  diskFullWhile(() => readFileSync(`${target}.mtoc-tmp`, 'utf8') === 'partial');
+  const ready = ensure('u1');
+  await waitFor('confirm');
+  answer();
+  await ready;
+  expect(openDb(target)).toEqual(['old history']);
+  expect(existsSync(`${target}.mtoc-tmp`)).toBe(false);
+  expect(aside()).toHaveLength(emptyTarget ? 1 : 0);
+  expect(JSON.parse(readFileSync(marker, 'utf8'))).toMatchObject({ sourceDb: 'old-u1.db' });
+});
+
+it('does not count the migration as done when moving the empty database aside fails on a full disk', async () => {
+  await failThenContinue();
+  let full = false;
+  const realRename = promises.rename.bind(promises);
+  vi.spyOn(promises, 'rename').mockImplementation((async (from: string, to: string) => {
+    if (to.includes('.before-legacy-migration-') && !full) {
+      full = true;
+      throw failure('EACCES');
+    }
+    return realRename(from, to);
+  }) as never);
+  diskFullWhile(() => full);
+  const ready = ensure('u1');
+  await waitFor('confirm');
+  answer();
+  await waitFor('failed');
+  expect(files()).toEqual(['current-u1.db', 'mToc-unfinished-u1.json']);
+  expect(record().db).toBe('pending');
+  answer('continue');
+  await ready;
+  vi.restoreAllMocks();
+  const next = ensure('u1');
+  await waitFor('confirm');
+  answer();
+  await next;
+  expect(openDb(target)).toEqual(['old history']);
+  expect(aside()).toHaveLength(1);
+});
+
+it('shows the notice again when the session ended before the user answered it', async () => {
+  await failThenContinue();
+  openDb(target, 'new task');
+  const ready = ensure('u1');
+  const outcome = expect(ready).rejects.toThrow('interrupted');
+  await waitFor('kept');
+  host.endSession();
+  await outcome;
+  expect(record()).not.toHaveProperty('keptNoticeShown');
+  await signInAndAcknowledge();
+  expect(record()).toMatchObject({ db: 'pending', keptNoticeShown: true });
+  expect(existsSync(marker)).toBe(false);
+});
+
+it('does not show the kept notice again when a committing record already recorded it', async () => {
+  openDb(target, 'new task');
+  writeFileSync(`${target}.mtoc-tmp`, 'partial');
+  writeFileSync(join(host.userData, 'mToc-unfinished-u1.json'), JSON.stringify({
+    schemaVersion: 1,
+    db: 'committing',
+    sourceDb: 'old-u1.db',
+  }));
+
+  let ready = ensure('u1');
+  await waitFor('kept');
+  answer();
+  await expect(ready).resolves.toEqual({ ready: true });
+  expect(record()).toMatchObject({ db: 'committing', keptNoticeShown: true });
+  expect(host.sent.map((entry) => entry.phase)).toEqual(['kept', 'done']);
+  host.sent.length = 0;
+
+  ready = ensure('u1');
+  let waiting = true;
+  const keptAgain = (async () => {
+    while (waiting) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (state().phase === 'kept') return 'kept';
+    }
+    return 'none';
+  })();
+  const outcome = await Promise.race([
+    ready.then(() => {
+      waiting = false;
+      return 'settled';
+    }),
+    keptAgain,
+  ]);
+  waiting = false;
+  if (outcome === 'kept') {
+    answer();
+    await ready;
+  }
+  expect(outcome).toBe('settled');
+  expect(host.sent).toEqual([]);
+  expect(openDb(target)).toEqual(['new task']);
+  expect(existsSync(marker)).toBe(false);
+});
+
+function addDefaultCompanion(file: string) {
+  const db = new Database(file);
+  try {
+    db.exec(`CREATE TABLE bot_profiles(id TEXT, display_name TEXT, description TEXT, avatar TEXT, avatar_color TEXT,
+      status TEXT, hidden_at INTEGER, pinned_at INTEGER, canonical_session_id TEXT, current_version INTEGER);
+      CREATE TABLE bot_profile_versions(bot_id TEXT, version INTEGER, capabilities_json TEXT, identity_source TEXT)`);
+    db.prepare("INSERT INTO bot_profiles VALUES ('cindy-default', 'Cindy', '', ?, 'violet', 'active', NULL, NULL, NULL, 1)")
+      .run(BOT_TEMPLATE_PRESET_AVATARS.cindy);
+    db.prepare("INSERT INTO bot_profile_versions VALUES ('cindy-default', 1, ?, ?)")
+      .run(JSON.stringify({ templateId: 'cindy', permissions: 'auto' }), CINDY_DEFAULT_IDENTITY);
+  } finally {
+    db.close();
+  }
+}
+
+function addDeletedDefaultCompanion(file: string) {
+  addDefaultCompanion(file);
+  const db = new Database(file);
+  try {
+    db.exec(`CREATE TABLE bot_lifecycle_events(id TEXT, bot_id TEXT, event_type TEXT, payload_json TEXT, created_at INTEGER);
+      CREATE TABLE project_aliases(project_key TEXT PRIMARY KEY, alias TEXT, updated_at INTEGER);
+      INSERT INTO project_aliases VALUES ('local:/data/bots/cindy-default/workspace', 'Buddy Cindy', 1);
+      DELETE FROM bot_profiles;
+      DELETE FROM bot_profile_versions;
+      DELETE FROM bot_lifecycle_events;`);
+  } finally {
+    db.close();
+  }
+}
+
+it.each([
+  { database: 'the replaced database still holds it', companion: true, content: undefined, offeredAfter: false },
+  { database: 'the user had already deleted it from the replaced database', companion: false, content: undefined, offeredAfter: true },
+  { database: 'a used database is kept', companion: false, content: 'new task', offeredAfter: true },
+])('offers the default companion again only when $database', async ({ companion, content, offeredAfter }) => {
+  await failThenContinue();
+  if (companion) addDefaultCompanion(target);
+  if (content) openDb(target, content);
+  const offered = join(ownerScopedPath(host.userData, 'u1'), 'bots', '.initial-companion');
+  mkdirSync(dirname(offered), { recursive: true });
+  writeFileSync(offered, '1\n');
+  const ready = ensure('u1');
+  await waitFor(content ? 'kept' : 'confirm');
+  answer();
+  await ready;
+  expect(openDb(target)).toEqual([content ?? 'old history']);
+  expect(existsSync(offered)).toBe(offeredAfter);
+});
+
+it('replaces the database after the default companion was deleted in the app and keeps its issued record', async () => {
+  await failThenContinue();
+  addDeletedDefaultCompanion(target);
+  const offered = join(ownerScopedPath(host.userData, 'u1'), 'bots', '.initial-companion');
+  mkdirSync(dirname(offered), { recursive: true });
+  writeFileSync(offered, '1\n');
+  const ready = ensure('u1');
+  await waitFor('confirm');
+  answer();
+  await ready;
+  expect(openDb(target)).toEqual(['old history']);
+  expect(existsSync(offered)).toBe(true);
+});
+
+async function ensureWithoutConfirm(id: string): Promise<void> {
+  let settled = false;
+  const ready = ensure(id).then(() => { settled = true; });
+  await vi.waitFor(() => {
+    expect(settled || state().phase === 'confirm').toBe(true);
+  });
+  if (state().phase === 'confirm') answer();
+  await ready;
+}
+
+it('does not copy another account legacy data when its unfinished migration remains', async () => {
+  await failThenContinue();
+  sql(target, 'CREATE TABLE auxiliary_usage_receipts(value TEXT)');
+  sql(target, "INSERT INTO auxiliary_usage_receipts VALUES ('usage')");
+  const before = readFileSync(source);
+  let ready = ensure('u1');
+  await waitFor('kept');
+  answer();
+  await expect(ready).resolves.toEqual({ ready: true });
+  host.endSession();
+  host.sent.length = 0;
+
+  const media = addLegacyFile(join('cindy-media', 'a.png'), 'old media');
+  const dialogue = addLegacyFile(join('dialogues', 'd1', 'note.txt'), 'old dialogue');
+  const profile = addLegacyFile(join('browser-runtime', 'browser', 'XDMaker', 'Cookies'), 'old profile');
+
+  await ensureWithoutConfirm('u2');
+
+  expect(host.sent).toEqual([]);
+  expect(openDb(join(host.userData, 'current-u2.db'))).toEqual([]);
+  expect(existsSync(marker)).toBe(false);
+  expect(existsSync(media)).toBe(false);
+  expect(existsSync(dialogue)).toBe(false);
+  expect(existsSync(profile)).toBe(false);
+  expect(files()).toContain('mToc-unfinished-u1.json');
+  expect(readFileSync(source)).toEqual(before);
+});
+
+it('does not copy the previous account legacy data when switching accounts right after continuing', async () => {
+  await failThenContinue();
+  host.endSession();
+  host.sent.length = 0;
+
+  await ensureWithoutConfirm('u2');
+
+  expect(host.sent).toEqual([]);
+  expect(openDb(join(host.userData, 'current-u2.db'))).toEqual([]);
+  expect(existsSync(marker)).toBe(false);
+  expect(files()).toContain('mToc-unfinished-u1.json');
+});
+
+it('migrates its own legacy database while another account is unfinished, then lets that account migrate', async () => {
+  await failThenContinue();
+  openDb(join(root, 'legacy', 'old-u2.db'), 'second account');
+  let ready = ensure('u2');
+  await waitFor('confirm');
+  answer();
+  await ready;
+  expect(openDb(join(host.userData, 'current-u2.db'))).toEqual(['second account']);
+  expect(JSON.parse(readFileSync(marker, 'utf8'))).toMatchObject({ userId: 'u2', sourceDb: 'old-u2.db' });
+  expect(files()).toContain('mToc-unfinished-u1.json');
+
+  ready = ensure('u1');
+  await waitFor('confirm');
+  answer();
+  await ready;
+  expect(openDb(target)).toEqual(['old history']);
+  expect(JSON.parse(readFileSync(marker, 'utf8'))).toMatchObject({ userId: 'u1', sourceDb: 'old-u1.db' });
+  expect(files()).not.toContain('mToc-unfinished-u1.json');
+});
+
+it('does not pick another account legacy database when its unfinished record is corrupt', async () => {
+  const corrupt = join(host.userData, 'mToc-unfinished-u1.json');
+  writeFileSync(corrupt, '{broken');
+  host.endSession();
+  host.sent.length = 0;
+
+  await ensureWithoutConfirm('u2');
+
+  expect(host.sent).toEqual([]);
+  expect(openDb(join(host.userData, 'current-u2.db'))).toEqual([]);
+  expect(existsSync(marker)).toBe(false);
+  expect(readFileSync(corrupt, 'utf8')).toBe('{broken');
+});
+
+it('treats an unreadable userData directory as another unfinished migration', async () => {
+  writeFileSync(join(host.userData, 'mToc-unfinished-u1.json'), JSON.stringify({ db: 'pending', sourceDb: null }));
+  host.endSession();
+  host.sent.length = 0;
+  failOnce('readdir', (dir) => dir === host.userData, 'EACCES');
+
+  await ensureWithoutConfirm('u2');
+
+  expect(host.sent).toEqual([]);
+  expect(openDb(join(host.userData, 'current-u2.db'))).toEqual([]);
+  expect(existsSync(marker)).toBe(false);
+});
+
+function fallbackLegacyDb(): string {
+  rmSync(source, { force: true });
+  const legacyDb = join(root, 'legacy', 'old-u0.db');
+  openDb(legacyDb, 'u1 history');
+  return legacyDb;
+}
+
+function unfinishedRecord(userId: string, record: { db: string; sourceDb: string | null }): void {
+  writeFileSync(
+    join(host.userData, `mToc-unfinished-${userId}.json`),
+    JSON.stringify({ schemaVersion: 1, ...record }),
+  );
+}
+
+it('keeps migrating an account whose database was copied before another account stayed unfinished', async () => {
+  fallbackLegacyDb();
+  const media = addLegacyFile(join('cindy-media', 'a.png'), 'old media');
+  openDb(target, 'u1 history');
+  unfinishedRecord('u1', { db: 'copied', sourceDb: 'old-u0.db' });
+  unfinishedRecord('u2', { db: 'pending', sourceDb: null });
+
+  const ready = ensure('u1');
+  await waitFor('confirm');
+  answer();
+  await ready;
+
+  expect(openDb(target)).toEqual(['u1 history']);
+  expect(readFileSync(media, 'utf8')).toBe('old media');
+  expect(JSON.parse(readFileSync(marker, 'utf8'))).toMatchObject({
+    userId: 'u1',
+    sourceDb: 'old-u0.db',
+    mediaCopied: true,
+  });
+  expect(files()).not.toContain('mToc-unfinished-u1.json');
+  expect(files()).toContain('mToc-unfinished-u2.json');
+});
+
+it('keeps migrating an account whose database was already in place before another account stayed unfinished', async () => {
+  fallbackLegacyDb();
+  const media = addLegacyFile(join('cindy-media', 'a.png'), 'old media');
+  openDb(target, 'u1 history');
+  unfinishedRecord('u1', { db: 'committing', sourceDb: 'old-u0.db' });
+  unfinishedRecord('u2', { db: 'pending', sourceDb: null });
+
+  const ready = ensure('u1');
+  await waitFor('confirm');
+  answer();
+  await ready;
+
+  expect(openDb(target)).toEqual(['u1 history']);
+  expect(readFileSync(media, 'utf8')).toBe('old media');
+  expect(JSON.parse(readFileSync(marker, 'utf8'))).toMatchObject({
+    userId: 'u1',
+    sourceDb: 'old-u0.db',
+    mediaCopied: true,
+  });
+  expect(files()).not.toContain('mToc-unfinished-u1.json');
+  expect(files()).toContain('mToc-unfinished-u2.json');
+});
+
+it('keeps migrating an account whose database copy was waiting to be renamed before another account stayed unfinished', async () => {
+  fallbackLegacyDb();
+  openDb(`${target}.mtoc-tmp`, 'u1 history');
+  unfinishedRecord('u1', { db: 'committing', sourceDb: 'old-u0.db' });
+  unfinishedRecord('u2', { db: 'pending', sourceDb: null });
+
+  const ready = ensure('u1');
+  await waitFor('confirm');
+  answer();
+  await ready;
+
+  expect(openDb(target)).toEqual(['u1 history']);
+  expect(existsSync(`${target}.mtoc-tmp`)).toBe(false);
+  expect(JSON.parse(readFileSync(marker, 'utf8'))).toMatchObject({
+    userId: 'u1',
+    sourceDb: 'old-u0.db',
+  });
+  expect(files()).not.toContain('mToc-unfinished-u1.json');
+  expect(files()).toContain('mToc-unfinished-u2.json');
+});
+
+it('records a pending migration before the confirm dialog and keeps the legacy data away from another account', async () => {
+  const media = addLegacyFile(join('cindy-media', 'a.png'), 'old media');
+  const ready = ensure('u1');
+  const outcome = expect(ready).rejects.toThrow('interrupted');
+  await waitFor('confirm');
+  expect(JSON.parse(readFileSync(join(host.userData, 'mToc-unfinished-u1.json'), 'utf8'))).toMatchObject({
+    db: 'pending',
+  });
+  host.endSession();
+  await outcome;
+  host.sent.length = 0;
+
+  await ensureWithoutConfirm('u2');
+
+  expect(host.sent).toEqual([]);
+  expect(openDb(join(host.userData, 'current-u2.db'))).toEqual([]);
+  expect(existsSync(marker)).toBe(false);
+  expect(existsSync(media)).toBe(false);
+  expect(openDb(source)).toEqual(['old history']);
+  expect(files()).toContain('mToc-unfinished-u1.json');
+});
+
+it('shows the confirm dialog and migrates as before when the account returns after leaving at the confirm dialog', async () => {
+  const media = addLegacyFile(join('cindy-media', 'a.png'), 'old media');
+  let ready = ensure('u1');
+  let outcome = expect(ready).rejects.toThrow('interrupted');
+  await waitFor('confirm');
+  host.endSession();
+  await outcome;
+  host.sent.length = 0;
+
+  ready = ensure('u1');
+  await waitFor('confirm');
+  answer();
+  await ready;
+
+  expect(openDb(target)).toEqual(['old history']);
+  expect(readFileSync(media, 'utf8')).toBe('old media');
+  expect(JSON.parse(readFileSync(marker, 'utf8'))).toMatchObject({
+    userId: 'u1',
+    sourceDb: 'old-u1.db',
+    mediaCopied: true,
+  });
+  expect(files()).not.toContain('mToc-unfinished-u1.json');
+});
+
+it('does not fall back to another account legacy database when that account already has a new database', async () => {
+  const media = addLegacyFile(join('cindy-media', 'a.png'), 'old media');
+  openDb(target, 'u1 new task');
+  const before = readFileSync(source);
+
+  await ensureWithoutConfirm('u2');
+
+  expect(host.sent).toEqual([]);
+  expect(openDb(join(host.userData, 'current-u2.db'))).toEqual([]);
+  expect(existsSync(marker)).toBe(false);
+  expect(existsSync(media)).toBe(false);
+  expect(readFileSync(source)).toEqual(before);
+  expect(openDb(target)).toEqual(['u1 new task']);
+});
+
+it('still falls back to the legacy database when the other account has no new database', async () => {
+  const media = addLegacyFile(join('cindy-media', 'a.png'), 'old media');
+
+  const ready = ensure('u2');
+  await waitFor('confirm');
+  answer();
+  await ready;
+
+  expect(openDb(join(host.userData, 'current-u2.db'))).toEqual(['old history']);
+  expect(readFileSync(media, 'utf8')).toBe('old media');
+  expect(JSON.parse(readFileSync(marker, 'utf8'))).toMatchObject({
+    userId: 'u2',
+    sourceDb: 'old-u1.db',
+  });
+  expect(existsSync(join(host.userData, 'current-u1.db'))).toBe(false);
+});
+
+it.each([
+  { db: 'copied', state: 'in place', suffix: '', others: [] },
+  { db: 'committing', state: 'in place', suffix: '', others: [] },
+  { db: 'committing', state: 'not renamed yet', suffix: '.mtoc-tmp', others: [] },
+  { db: 'committing', state: 'not renamed yet, another legacy database', suffix: '.mtoc-tmp', others: ['old-u3.db'] },
+])('resumes from the recorded legacy database after its owner gets a new database ($db, $state)', async ({ db, suffix, others }) => {
+  const legacyDb = fallbackLegacyDb();
+  for (const name of others) openDb(join(root, 'legacy', name), 'u3 history');
+  const media = addLegacyFile(join('cindy-media', 'a.png'), 'old media');
+  openDb(`${target}${suffix}`, 'u1 history');
+  openDb(join(host.userData, 'current-u0.db'), 'u0 new task');
+  unfinishedRecord('u1', { db, sourceDb: 'old-u0.db' });
+
+  const ready = ensure('u1');
+  await waitFor('confirm');
+  answer();
+  await ready;
+
+  expect(openDb(target)).toEqual(['u1 history']);
+  expect(openDb(legacyDb)).toEqual(['u1 history']);
+  expect(openDb(join(host.userData, 'current-u0.db'))).toEqual(['u0 new task']);
+  expect(readFileSync(media, 'utf8')).toBe('old media');
+  expect(JSON.parse(readFileSync(marker, 'utf8'))).toMatchObject({ userId: 'u1', sourceDb: 'old-u0.db', mediaCopied: true });
+  expect(files()).not.toContain('mToc-unfinished-u1.json');
+});
+
+it('finishes the media of a copied account when every legacy database belongs to an account with a new database', async () => {
+  fallbackLegacyDb();
+  const media = addLegacyFile(join('cindy-media', 'a.png'), 'old media');
+  openDb(target, 'u1 history');
+  openDb(join(host.userData, 'current-u0.db'), 'u0 new task');
+  unfinishedRecord('u1', { db: 'copied', sourceDb: null });
+
+  const ready = ensure('u1');
+  await waitFor('confirm');
+  answer();
+  await ready;
+
+  expect(openDb(target)).toEqual(['u1 history']);
+  expect(readFileSync(media, 'utf8')).toBe('old media');
+  expect(JSON.parse(readFileSync(marker, 'utf8'))).toMatchObject({ userId: 'u1', mediaCopied: true });
 });

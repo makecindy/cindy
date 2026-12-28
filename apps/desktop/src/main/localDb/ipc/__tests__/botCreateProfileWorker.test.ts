@@ -10,13 +10,20 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   BOT_TEMPLATE_PRESET_IDENTITIES, CINDY_DEFAULT_IDENTITY, PREVIOUS_CINDY_DEFAULT_IDENTITY,
 } from '../../../../shared/botTemplatePreset.js';
+import { queueBotInvitation } from '../../../maker-ipc/botInvitation.js';
+import { createBotProjectNamer } from '../../../maker-ipc/botProjectMode.js';
+import { prepareBotProjectWorkspace } from '../../../maker-ipc/botProjectMode.desktop.js';
+import { coordinateBotModelSelection } from '../../../maker-ipc/botModelSelectionCoordinator.js';
 import { buildDbWorkerBundle } from '../../__tests__/dbWorkerTestUtils.js';
 import { clearCurrentDbClient, getDbClient, setCurrentDbClient } from '../../client/current.js';
 import { createDbClient, type DbClient } from '../../client/DbClient.js';
 import { createLifecycleDbClientManager } from '../../client/lifecycleDbClient.js';
 import type { DbTxName } from '../../client/tx/types.js';
+import { isDbFreeOfUserData } from '../../guestAdoptionSnapshot.js';
 import { runMigrationReplay } from '../../migrationRunner.js';
 import { ensureCjkFtsTempTriggersInstalled } from '../../registerCjkSeg.js';
+import { updateBotProfile } from '../bots.js';
+import { listProjectAliases, upsertProjectAlias } from '../projectAliases.js';
 
 const owner = vi.hoisted(() => ({ root: '', generation: 0 }));
 
@@ -340,3 +347,47 @@ it('recognizes current, previous and template identities in a real inline Worker
     await transport.close();
   }
 }, 30_000);
+
+describe('whole database replacement after the app set up its default companion', () => {
+  it('stays replaceable until the user changes the companion', async () => {
+    const directory = ownerFixture('replaceable-default');
+    const file = path.join(directory, 'data.sqlite');
+    const real = await vi.importActual<typeof import('../../../maker-ipc/botInvitation.js')>(
+      '../../../maker-ipc/botInvitation.js',
+    );
+    vi.mocked(queueBotInvitation).mockImplementation(real.queueBotInvitation);
+    real.setBotInvitationRuntimeReady({ discardLegacyQueuedWelcome: async () => true });
+    vi.mocked(prepareBotProjectWorkspace).mockResolvedValue(null as never);
+    vi.mocked(coordinateBotModelSelection).mockImplementation(async (_sessionIds, commit) => { await commit(); });
+    try {
+      await withWorker('file', directory, async client => {
+        await listBots({}, { locale: 'en-US' });
+        await vi.waitFor(async () => {
+          expect(await client.queryOne(`SELECT json_extract(v.capabilities_json, '$.invitation.stage') AS stage
+            FROM bot_profiles p JOIN bot_profile_versions v ON v.bot_id = p.id AND v.version = p.current_version`))
+            .toEqual({ stage: 'welcome' });
+        }, { timeout: 30_000 });
+        await updateBotProfile({ id: 'cindy-default', capabilities: { projectMode: true } });
+        const workspace = path.join(directory, 'bots', 'cindy-default', 'workspace');
+        await createBotProjectNamer({ list: listProjectAliases, upsert: upsertProjectAlias })(
+          'cindy-default', workspace, 'Cindy',
+        );
+        expect(await client.queryOne(`SELECT current_version AS version,
+          (SELECT COUNT(*) FROM project_aliases) AS aliases FROM bot_profiles`))
+          .toEqual({ version: 4, aliases: 1 });
+      });
+    } finally {
+      vi.mocked(queueBotInvitation).mockReset();
+    }
+    const optimize = new Database(file);
+    try {
+      optimize.loadExtension(sqliteVecExtPath);
+      optimize.exec('ANALYZE');
+    } finally {
+      optimize.close();
+    }
+    expect(isDbFreeOfUserData(file)).toBe(true);
+    await withWorker('file', directory, () => updateBotProfile({ id: 'cindy-default', capabilities: { permissions: 'ask' } }));
+    expect(isDbFreeOfUserData(file)).toBe(false);
+  }, 90_000);
+});

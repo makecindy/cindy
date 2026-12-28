@@ -5815,14 +5815,14 @@ interface ElectronAPI {
   legacyMigration: {
     onState: (
       cb: (data: {
-        phase: 'confirm' | 'running' | 'done' | 'failed';
+        phase: 'confirm' | 'running' | 'done' | 'failed' | 'kept';
         stage?: 'db' | 'media' | 'dialogues' | 'browser' | null;
         startsEmpty?: boolean;
       }) => void,
     ) => () => void;
     /** 挂载时补拉当前阶段(main 先推送、renderer 后订阅时不丢态)。 */
     getState: () => Promise<{
-      phase: 'confirm' | 'running' | 'done' | 'failed' | null;
+      phase: 'confirm' | 'running' | 'done' | 'failed' | 'kept' | null;
       stage?: 'db' | 'media' | 'dialogues' | 'browser' | null;
       startsEmpty?: boolean;
     }>;

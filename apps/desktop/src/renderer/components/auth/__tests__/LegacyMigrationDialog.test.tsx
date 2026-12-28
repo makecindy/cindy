@@ -8,7 +8,7 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-type LegacyMigrationPhase = 'confirm' | 'running' | 'done' | 'failed' | null;
+type LegacyMigrationPhase = 'confirm' | 'running' | 'done' | 'failed' | 'kept' | null;
 
 function installLegacyMigrationApi(
   phase: LegacyMigrationPhase,
@@ -163,5 +163,21 @@ describe('LegacyMigrationDialog states', () => {
       expect(button.className).toContain('focus-visible:ring-offset-2');
       expect(button.className).toContain('focus-visible:ring-offset-[var(--login-callback-card-bg)]');
     }
+  });
+
+  it('legacy-kept: says the old data was not moved and closes only from its button', async () => {
+    const api = installLegacyMigrationApi('kept');
+    render(<LegacyMigrationDialog />);
+
+    const dialog = await screen.findByRole('dialog');
+    const button = screen.getByRole('button', { name: 'legacyMigration.confirm' });
+    expect(document.activeElement).toBe(button);
+    expect(screen.getByText('legacyMigration.keptTitle')).toBeTruthy();
+    expect(screen.getByText('legacyMigration.keptDescription')).toBeTruthy();
+    for (const key of ['Escape', 'Enter', ' ']) fireEvent.keyDown(dialog, { key });
+    expect(api.confirm).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(api.confirm.mock.calls).toEqual([[]]);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

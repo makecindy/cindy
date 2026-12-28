@@ -12918,6 +12918,8 @@
     "failedTitle": "Migration unvollständig",
     "failedDescription": "Deine alte Datenbank konnte nicht migriert werden. Sie liegt unverändert auf diesem Computer. Du kannst es erneut versuchen oder {{appName}} mit einer neuen, leeren Datenbank weiterverwenden, in der deine alten Unterhaltungen nicht erscheinen. Bei der nächsten Anmeldung wird die Migration erneut versucht, wenn die neue Datenbank noch leer ist. Enthält sie bereits Inhalte, werden deine alten Unterhaltungen nicht automatisch migriert.",
     "failedFilesDescription": "Deine Unterhaltungen sind nicht betroffen, aber einige alte Dateien wurden noch nicht migriert. Sie liegen unverändert auf diesem Computer. Du kannst es erneut versuchen oder {{appName}} weiterverwenden; bei der nächsten Anmeldung wird die Migration fortgesetzt.",
+    "keptTitle": "Alte Daten wurden nicht übernommen",
+    "keptDescription": "Die neue Datenbank enthält bereits Inhalte. Damit sie nicht überschrieben werden, wurden die Daten der alten Version nicht übernommen. Sie liegen unverändert auf diesem Computer und werden auch später nicht automatisch übernommen.",
     "retry": "Erneut versuchen",
     "continueUsing": "Weiterverwenden",
     "stage": {

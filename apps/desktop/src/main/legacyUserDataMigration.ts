@@ -11,7 +11,8 @@ import { CURRENT_CINDY_REGION } from '../shared/brandRegion.js';
 import { createLogger } from './logger';
 import { createLegacyMigrationConfirmation } from './legacyMigrationConfirmation.js';
 import { onAppSessionInvalidated } from './appSessionState.js';
-import { isGuestAdoptionTargetDbEmpty } from './localDb/guestAdoptionSnapshot.js';
+import { ownerScopedPath } from './dataOwnerPath.js';
+import { hasDefaultCompanion, isDbFreeOfUserData } from './localDb/guestAdoptionSnapshot.js';
 import { assertTrustedAppRendererEvent, isTrustedAppRendererWindow } from './security/trustedAppRenderer.js';
 
 const fsp = originalFs.promises;
@@ -43,7 +44,7 @@ const BROWSER_PROFILE_SKIP_DIR_NAMES: ReadonlySet<string> = new Set([
 ]);
 const BROWSER_PROFILE_SKIP_FILE_PREFIXES: readonly string[] = ['Singleton'];
 
-export type LegacyMigrationPhase = 'confirm' | 'running' | 'done' | 'failed';
+export type LegacyMigrationPhase = 'confirm' | 'running' | 'done' | 'failed' | 'kept';
 export type LegacyMigrationStage = 'db' | 'media' | 'dialogues' | 'browser';
 export type LegacyMigrationFailureChoice = 'retry' | 'continue';
 
@@ -66,6 +67,7 @@ export interface LegacyMigrationFsDeps {
   readFile(p: string): Promise<string>;
   writeFile(p: string, content: string): Promise<void>;
   isDatabaseEmpty(p: string): Promise<boolean>;
+  hasDefaultCompanion(p: string): Promise<boolean>;
 }
 
 export interface LegacyMigrationUiDeps {
@@ -97,6 +99,8 @@ export type LegacyUserDataMigrationResult =
       browserProfileCopied: boolean;
     }
   | { status: 'new-db-in-use' }
+  | { status: 'skipped-other-unfinished' }
+  | { status: 'skipped-other-account' }
   | { status: 'interrupted' }
   | { status: 'failed'; error: string };
 
@@ -108,13 +112,37 @@ interface UnfinishedMigration {
   db: 'pending' | 'committing' | 'copied';
   sourceDb: string | null;
   afterMarkerReadError?: boolean;
+  keptNoticeShown?: boolean;
+}
+
+const UNFINISHED_MIGRATION_PREFIX = `${LEGACY_MIGRATION_MARKER_FILENAME}-unfinished-`;
+const UNFINISHED_MIGRATION_SUFFIX = '.json';
+
+function unfinishedMigrationFileName(userId: string): string {
+  return `${UNFINISHED_MIGRATION_PREFIX}${userId}${UNFINISHED_MIGRATION_SUFFIX}`;
 }
 
 function unfinishedMigrationPath(deps: LegacyUserDataMigrationDeps, userId: string): string {
-  return path.join(
-    deps.userDataDir,
-    `${LEGACY_MIGRATION_MARKER_FILENAME}-unfinished-${userId}.json`,
-  );
+  return path.join(deps.userDataDir, unfinishedMigrationFileName(userId));
+}
+
+async function hasOtherUnfinishedMigration(
+  deps: LegacyUserDataMigrationDeps,
+  userId: string,
+): Promise<boolean> {
+  const ownFileName = unfinishedMigrationFileName(userId);
+  try {
+    const entries = await deps.fs.listDir(deps.userDataDir);
+    return entries.some(
+      (name) =>
+        name !== ownFileName &&
+        name.startsWith(UNFINISHED_MIGRATION_PREFIX) &&
+        name.endsWith(UNFINISHED_MIGRATION_SUFFIX) &&
+        name.length > UNFINISHED_MIGRATION_PREFIX.length + UNFINISHED_MIGRATION_SUFFIX.length,
+    );
+  } catch {
+    return true;
+  }
 }
 
 async function readUnfinished(
@@ -127,11 +155,12 @@ async function readUnfinished(
   try {
     const record = JSON.parse(raw) as Partial<UnfinishedMigration> | null;
     const afterMarkerReadError = record?.afterMarkerReadError === true ? true : undefined;
+    const keptNoticeShown = record?.keptNoticeShown === true ? true : undefined;
     if (record?.db === 'committing' || record?.db === 'copied') {
-      return { db: record.db, sourceDb: record.sourceDb ?? null, afterMarkerReadError };
+      return { db: record.db, sourceDb: record.sourceDb ?? null, afterMarkerReadError, keptNoticeShown };
     }
-    if (afterMarkerReadError) {
-      return { db: 'pending', sourceDb: null, afterMarkerReadError: true };
+    if (afterMarkerReadError || keptNoticeShown) {
+      return { db: 'pending', sourceDb: null, afterMarkerReadError, keptNoticeShown };
     }
   } catch {
     deps.log.warn('legacy userData migration: unfinished record is not valid JSON');
@@ -214,12 +243,29 @@ async function cleanupDbTmp(fs: LegacyMigrationFsDeps, targetDbPath: string): Pr
   }
 }
 
+async function recordDbPending(
+  deps: LegacyUserDataMigrationDeps,
+  userId: string,
+  targetDbPath: string,
+): Promise<void> {
+  const record = () => writeUnfinished(deps, userId, { db: 'pending', sourceDb: null });
+  try {
+    await record();
+  } catch {
+    if ((await readUnfinished(deps, userId))?.db === 'committing') {
+      await deps.fs.removeIfExists(unfinishedMigrationPath(deps, userId));
+    }
+    await cleanupDbTmp(deps.fs, targetDbPath);
+    await record();
+  }
+}
+
 async function discardFailedDbCopy(
   deps: LegacyUserDataMigrationDeps,
   userId: string,
   targetDbPath: string,
 ): Promise<void> {
-  await writeUnfinished(deps, userId, { db: 'pending', sourceDb: null });
+  await recordDbPending(deps, userId, targetDbPath);
   if (!(await deps.fs.pathExists(targetDbPath))) {
     for (const suffix of DB_SIDECAR_SUFFIXES) {
       await deps.fs.removeIfExists(`${targetDbPath}${suffix}`);
@@ -269,29 +315,69 @@ async function mergeCopyDir(
   }
 }
 
+interface PickedSourceDb {
+  path: string | null;
+  skippedOtherAccount: boolean;
+}
+
 async function pickSourceDb(
+  deps: LegacyUserDataMigrationDeps,
+  legacyDir: string,
+  userId: string,
+  exactOnly = false,
+): Promise<PickedSourceDb> {
+  for (const prefix of deps.legacyDbPrefixes) {
+    const exact = path.join(legacyDir, `${prefix}-${userId}.db`);
+    if (await deps.fs.pathExists(exact)) return { path: exact, skippedOtherAccount: false };
+  }
+  if (exactOnly) return { path: null, skippedOtherAccount: false };
+  const entries = await deps.fs.listDir(legacyDir);
+  const candidates: string[] = [];
+  let excludedOtherAccount = false;
+  for (const name of entries) {
+    if (!name.endsWith('.db')) continue;
+    const prefix = deps.legacyDbPrefixes
+      .filter((candidate) => name.startsWith(`${candidate}-`))
+      .sort((a, b) => b.length - a.length)[0];
+    if (!prefix) continue;
+    const ownerId = name.slice(prefix.length + 1, -'.db'.length);
+    if (ownerId !== '' && ownerId !== userId) {
+      let otherHasNewDb = true;
+      try {
+        otherHasNewDb = await deps.fs.pathExists(
+          path.join(deps.userDataDir, `${deps.currentDbPrefix}-${ownerId}.db`),
+        );
+      } catch {
+        otherHasNewDb = true;
+      }
+      if (otherHasNewDb) {
+        excludedOtherAccount = true;
+        continue;
+      }
+    }
+    candidates.push(name);
+  }
+  if (candidates.length === 0) return { path: null, skippedOtherAccount: excludedOtherAccount };
+  let newest: { name: string; mtimeMs: number } | null = null;
+  for (const name of candidates) {
+    const mtimeMs = await deps.fs.statMtimeMs(path.join(legacyDir, name));
+    if (newest == null || mtimeMs > newest.mtimeMs) newest = { name, mtimeMs };
+  }
+  return {
+    path: newest == null ? null : path.join(legacyDir, newest.name),
+    skippedOtherAccount: false,
+  };
+}
+
+function isExactOwnDb(
+  legacyDb: string | null,
   legacyDir: string,
   userId: string,
   legacyDbPrefixes: readonly string[],
-  fs: LegacyMigrationFsDeps,
-): Promise<string | null> {
-  for (const prefix of legacyDbPrefixes) {
-    const exact = path.join(legacyDir, `${prefix}-${userId}.db`);
-    if (await fs.pathExists(exact)) return exact;
-  }
-  const entries = await fs.listDir(legacyDir);
-  const candidates = entries.filter(
-    (name) =>
-      name.endsWith('.db') &&
-      legacyDbPrefixes.some((prefix) => name.startsWith(`${prefix}-`)),
+): boolean {
+  return legacyDb != null && legacyDbPrefixes.some(
+    (prefix) => legacyDb === path.join(legacyDir, `${prefix}-${userId}.db`),
   );
-  if (candidates.length === 0) return null;
-  let newest: { name: string; mtimeMs: number } | null = null;
-  for (const name of candidates) {
-    const mtimeMs = await fs.statMtimeMs(path.join(legacyDir, name));
-    if (newest == null || mtimeMs > newest.mtimeMs) newest = { name, mtimeMs };
-  }
-  return newest == null ? null : path.join(legacyDir, newest.name);
 }
 
 async function writeMarker(
@@ -355,12 +441,11 @@ function targetDbPathFor(deps: LegacyUserDataMigrationDeps, userId: string): str
 }
 
 async function migrateDb(
-  legacyDir: string,
   userId: string,
   deps: LegacyUserDataMigrationDeps,
   unfinished: UnfinishedMigration | null,
+  sourceDbPath: string | null,
 ): Promise<string | null> {
-  const sourceDbPath = await pickSourceDb(legacyDir, userId, deps.legacyDbPrefixes, deps.fs);
   if (sourceDbPath == null) {
     deps.log.info('legacy userData migration: no legacy db found, skipping db step');
     return null;
@@ -376,7 +461,8 @@ async function migrateDb(
     return target === 'copied' ? (unfinished?.sourceDb ?? null) : null;
   }
   const sourceDb = path.basename(sourceDbPath);
-  await writeUnfinished(deps, userId, { db: 'pending', sourceDb: null });
+  const reissueCompanion = target === 'empty' && (await deps.fs.hasDefaultCompanion(targetDbPath));
+  await recordDbPending(deps, userId, targetDbPath);
   try {
     await copyDbAtomic(deps.fs, sourceDbPath, targetDbPath, async () => {
       await writeUnfinished(deps, userId, { db: 'committing', sourceDb });
@@ -389,6 +475,12 @@ async function migrateDb(
     throw err;
   }
   await writeUnfinished(deps, userId, { db: 'copied', sourceDb });
+  if (reissueCompanion) {
+    const offered = path.join(ownerScopedPath(deps.userDataDir, userId), 'bots', '.initial-companion');
+    await deps.fs.removeIfExists(offered).catch((err) => {
+      deps.log.warn('legacy userData migration: reset default companion record failed: %s', migrationErrorCode(err));
+    });
+  }
   deps.log.info(
     'legacy userData migration: db copied %s -> %s',
     sourceDb,
@@ -413,6 +505,7 @@ async function attemptMigration(
   }
   if (markerExists && !unfinished) return { status: 'marker-exists' };
   progress.started = true;
+  const otherUnfinished = await hasOtherUnfinishedMigration(deps, userId);
 
   const parentDir = path.dirname(deps.userDataDir);
   let legacyDir: string | null = null;
@@ -424,6 +517,12 @@ async function attemptMigration(
     }
   }
   if (legacyDir == null) {
+    if (otherUnfinished && unfinished?.db !== 'copied') {
+      deps.log.info(
+        'legacy userData migration: another account has an unfinished migration, leaving the legacy data for its owner',
+      );
+      return { status: 'skipped-other-unfinished' };
+    }
     try {
       await writeMarker(deps, userId, null, false, false, false);
       await deps.fs.removeIfExists(unfinishedPath);
@@ -434,18 +533,73 @@ async function attemptMigration(
     return { status: 'no-legacy-dir' };
   }
 
+  let legacyDb: string | null = null;
+  const recorded = unfinished?.db === 'pending' ? null : unfinished?.sourceDb;
+  if (recorded && path.basename(recorded) === recorded) {
+    const recordedPath = path.join(legacyDir, recorded);
+    if (await deps.fs.pathExists(recordedPath)) legacyDb = recordedPath;
+  }
+  if (legacyDb == null) {
+    const picked = await pickSourceDb(deps, legacyDir, userId, otherUnfinished);
+    legacyDb = picked.path;
+    if (legacyDb == null && unfinished?.db !== 'copied') {
+      if (otherUnfinished) {
+        deps.log.info(
+          'legacy userData migration: another account has an unfinished migration, leaving the legacy data for its owner',
+        );
+        return { status: 'skipped-other-unfinished' };
+      }
+      if (picked.skippedOtherAccount) {
+        deps.log.info(
+          'legacy userData migration: legacy databases belong to accounts with a new database, leaving them for their owners',
+        );
+        return { status: 'skipped-other-account' };
+      }
+    }
+  }
+
   if (
     unfinished &&
     (await inspectTargetDb(deps.fs, targetDbPathFor(deps, userId), unfinished)) === 'in-use' &&
-    (await pickSourceDb(legacyDir, userId, deps.legacyDbPrefixes, deps.fs)) != null
+    legacyDb != null
   ) {
     deps.log.warn(
       'legacy userData migration: the new db is already in use, legacy db left unmigrated and marker not written',
     );
+    if (!unfinished.keptNoticeShown) {
+      deps.ui.publish('kept');
+      await deps.ui.waitForConfirm().catch(interrupted);
+      await writeUnfinished(deps, userId, { ...unfinished, keptNoticeShown: true }).catch((err) => {
+        deps.log.warn('legacy userData migration: record notice failed: %s', migrationErrorCode(err));
+      });
+      deps.ui.publish('done');
+    }
     return { status: 'new-db-in-use' };
   }
 
   if (!progress.confirmed) {
+    if (
+      unfinished == null &&
+      isExactOwnDb(legacyDb, legacyDir, userId, deps.legacyDbPrefixes)
+    ) {
+      let targetMissingOrEmpty = false;
+      try {
+        const target = await inspectTargetDb(deps.fs, targetDbPathFor(deps, userId), null);
+        targetMissingOrEmpty = target === 'missing' || target === 'empty';
+      } catch {
+        targetMissingOrEmpty = false;
+      }
+      if (targetMissingOrEmpty) {
+        try {
+          await writeUnfinished(deps, userId, { db: 'pending', sourceDb: null });
+        } catch (err) {
+          deps.log.warn(
+            'legacy userData migration: record pending migration failed: %s',
+            migrationErrorCode(err),
+          );
+        }
+      }
+    }
     deps.ui.publish('confirm');
     await deps.ui.waitForConfirm().catch(interrupted);
     progress.confirmed = true;
@@ -453,7 +607,7 @@ async function attemptMigration(
   deps.ui.publish('running');
 
   deps.ui.publishStage?.('db');
-  const copiedSourceDb = await migrateDb(legacyDir, userId, deps, unfinished);
+  const copiedSourceDb = await migrateDb(userId, deps, unfinished, legacyDb);
   progress.dbSettled = true;
 
   let mediaCopied = false;
@@ -603,7 +757,7 @@ function broadcastPhase(
   phase: LegacyMigrationPhase,
   { stage, failure }: { stage?: LegacyMigrationStage; failure?: LegacyMigrationFailure } = {},
 ): void {
-  if (phase === 'confirm' || phase === 'failed') confirmed = confirmation.begin();
+  if (phase === 'confirm' || phase === 'failed' || phase === 'kept') confirmed = confirmation.begin();
   if (phase === 'done') confirmation.terminal();
   currentPhase = phase;
   currentStage = phase === 'running' ? (stage ?? currentStage) : null;
@@ -707,9 +861,17 @@ const realFsDeps: LegacyMigrationFsDeps = {
   },
   isDatabaseEmpty: async (p) => {
     try {
-      return isGuestAdoptionTargetDbEmpty(p);
+      return isDbFreeOfUserData(p);
     } catch (err) {
       log.warn('legacy userData migration: inspect db failed: %s', migrationErrorCode(err));
+      return false;
+    }
+  },
+  hasDefaultCompanion: async (p) => {
+    try {
+      return hasDefaultCompanion(p);
+    } catch (err) {
+      log.warn('legacy userData migration: inspect default companion failed: %s', migrationErrorCode(err));
       return false;
     }
   },

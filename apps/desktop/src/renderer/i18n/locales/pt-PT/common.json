@@ -13026,6 +13026,8 @@
     "failedTitle": "Migração incompleta",
     "failedDescription": "Não foi possível migrar a base de dados antiga. Continua neste computador, sem alterações. Pode tentar novamente ou continuar a utilizar {{appName}} com uma base de dados nova e vazia, onde as conversas antigas não aparecerão. Na próxima vez que iniciar sessão, a migração será tentada novamente se a nova base de dados ainda estiver vazia. Se já tiver conteúdo, as conversas antigas não serão migradas automaticamente.",
     "failedFilesDescription": "As conversas não foram afetadas, mas alguns ficheiros antigos ainda não foram migrados. Continuam neste computador, sem alterações. Pode tentar novamente ou continuar a utilizar {{appName}}; a migração será retomada na próxima vez que iniciar sessão.",
+    "keptTitle": "Os dados antigos não foram migrados",
+    "keptDescription": "A nova base de dados já tem conteúdo. Para não o substituir, os dados da versão antiga não foram migrados. Continuam intactos neste computador e não serão migrados automaticamente mais tarde.",
     "retry": "Tentar novamente",
     "continueUsing": "Continuar a utilizar",
     "stage": {

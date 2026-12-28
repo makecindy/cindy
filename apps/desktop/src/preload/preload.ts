@@ -6221,7 +6221,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   legacyMigration: {
     onState: fanOutLegacyMigrationState,
     getState: (): Promise<{
-      phase: 'confirm' | 'running' | 'done' | 'failed' | null;
+      phase: 'confirm' | 'running' | 'done' | 'failed' | 'kept' | null;
       stage?: 'db' | 'media' | 'dialogues' | 'browser' | null;
       startsEmpty?: boolean;
     }> => ipcRenderer.invoke('legacy-migration:get-state'),

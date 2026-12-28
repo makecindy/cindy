@@ -12917,6 +12917,8 @@
     "failedTitle": "Migration incomplete",
     "failedDescription": "Your old database could not be migrated. It is still on this computer, unchanged. You can try again, or continue using {{appName}} with a new, empty database, where your old conversations won't appear. The next time you sign in, migration will be tried again if the new database is still empty. If it already has content, your old conversations won't be migrated automatically.",
     "failedFilesDescription": "Your conversations are not affected, but some old files have not been migrated yet. They are still on this computer, unchanged. You can try again, or continue using {{appName}}; migration will pick up where it left off the next time you sign in.",
+    "keptTitle": "Old data was not moved",
+    "keptDescription": "The new database already has content, so your data from the old version was not moved over, to avoid overwriting it. The old data is still on this computer, unchanged, and will not be moved automatically later.",
     "retry": "Try Again",
     "continueUsing": "Continue Using",
     "stage": {

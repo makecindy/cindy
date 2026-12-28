@@ -12901,6 +12901,8 @@
     "failedTitle": "Migrasi belum selesai",
     "failedDescription": "Basis data lama belum berhasil dimigrasikan. Basis data itu masih ada di komputer ini tanpa perubahan. Kamu bisa mencoba lagi, atau lanjut memakai {{appName}} dengan basis data baru yang kosong, tanpa obrolan lama. Saat kamu masuk berikutnya, migrasi akan dicoba lagi jika basis data baru masih kosong. Jika sudah ada isinya, obrolan lama tidak akan dimigrasikan secara otomatis.",
     "failedFilesDescription": "Obrolanmu tidak terpengaruh, tetapi sebagian berkas lama belum selesai dimigrasikan. Berkas itu masih ada di komputer ini tanpa perubahan. Kamu bisa mencoba lagi, atau lanjut memakai {{appName}}; migrasi akan dilanjutkan saat kamu masuk berikutnya.",
+    "keptTitle": "Data lama tidak dipindahkan",
+    "keptDescription": "Database baru sudah berisi data, jadi data dari versi lama tidak dipindahkan agar tidak menimpanya. Data lama tetap utuh di komputer ini dan tidak akan dipindahkan secara otomatis nanti.",
     "retry": "Coba lagi",
     "continueUsing": "Lanjut menggunakan",
     "stage": {
