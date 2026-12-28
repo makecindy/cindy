@@ -10594,32 +10594,111 @@ describe('async questions handed off across a restart', () => {
     const changed = vi.fn();
     service.subscribeTaskOverview(changed);
     expect(view(service).waitingCount).toBe(1);
+    mocks.tapWindowBroadcast.mockClear();
     vi.advanceTimersByTime(61_000);
     expect(changed).toHaveBeenCalled();
     expect(view(service)).toEqual({ waitingCount: 0, unreadCount: 0, runningCount: 0, restored: [] });
+    expect(mocks.tapWindowBroadcast).toHaveBeenCalledWith(SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'completed', compactDetail: '', attention: false });
   });
 
-  it('stays through viewing, ordinary messages, automatic continuation and scheduled runs', async () => {
+  it('stays through viewing, automatic continuation and scheduled runs', async () => {
     const service = await restart(await quitAsking());
     service.handleSessionAttentionCleared('s1', 'explicit');
-    service.handleUserPrompt(meta, 'also add charts', { clientId: 'user-1' });
-    service.noteAskUserFollowUp('s1', 'user-1');
-    service.handleAgentEvent(meta, doneEvent());
     service.handleUserPrompt(meta, 'continue', { source: 'auto-resume' });
     service.handleAgentEvent(meta, doneEvent());
     service.handleUserPrompt(meta, 'scheduled check', { origin: { kind: 'scheduler', scheduleId: 'follow-up', runId: 'r1' } as never });
-    service.noteAskUserFollowUp('s1', 'question-reply:history:abc');
+    service.handleAgentEvent(meta, doneEvent());
     expect(service.listRestoredAwaitingQuestions()).toEqual(['s1']);
   });
 
-  it('clears on a follow-up answer, also while the task is running', async () => {
+  it('clears once the user\'s own input is accepted, also while the task is running', async () => {
     const idle = await restart(await quitAsking());
-    idle.noteAskUserFollowUp('s1', 'question-reply:followup:req-1:abc');
+    idle.noteUserInput('s1', 'user-1');
+    expect(view(idle)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+    idle.noteInputAccepted('s1', 'user-1');
     expect(view(idle)).toMatchObject({ waitingCount: 0, restored: [] });
     const running = await restart(await quitAsking());
     running.handleUserPrompt(meta, 'keep going');
-    running.noteAskUserFollowUp('s1', 'question-reply:followup:req-1:def');
+    running.noteUserInput('s1', 'user-2');
+    running.noteInputAccepted('s1', 'user-2');
     expect(view(running)).toMatchObject({ waitingCount: 0, runningCount: 1, restored: [] });
+  });
+
+  it('keeps the dot when the input fails or its result is unknown, and clears on a later accepted one', async () => {
+    const service = await restart(await quitAsking());
+    service.noteUserInput('s1', 'failed-1');
+    service.noteUserInput('s1', 'unknown-1');
+    expect(view(service)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+    service.noteUserInput('s1', 'user-3');
+    service.noteInputAccepted('s1', 'user-3');
+    expect(view(service)).toMatchObject({ waitingCount: 0, restored: [] });
+  });
+
+  it('does not clear for accepted input that was never the user\'s own', async () => {
+    const service = await restart(await quitAsking());
+    service.noteInputAccepted('s1', 'guest-1');
+    service.noteInputAccepted('s1', 'scheduler-run-1');
+    expect(view(service)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+  });
+
+  it('clears on an accepted message from the owner over IM', async () => {
+    const service = await restart(await quitAsking());
+    service.noteAcceptedUserInput('s1');
+    expect(view(service)).toMatchObject({ waitingCount: 0, restored: [] });
+  });
+
+  it('clears after the restart when an ordinary message is accepted, and the next restart does not bring it back', async () => {
+    const dir = await quitAsking({ minutes: 0 });
+    const service = await restart(dir);
+    expect(view(service)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+    service.noteUserInput('s1', 'user-1');
+    service.handleUserPrompt(meta, 'I cannot see your question cards', { clientId: 'user-1' });
+    service.noteInputAccepted('s1', 'user-1');
+    service.handleAgentEvent(meta, textEvent('Asking again.', true));
+    service.handleAgentEvent(meta, doneEvent());
+    service.handleSessionAttentionCleared('s1', 'explicit');
+    expect(view(service)).toEqual({ waitingCount: 0, unreadCount: 0, runningCount: 0, restored: [] });
+    handOffCompletedUnread();
+    service.resetRuntimeState();
+    expect(view(await restart(dir))).toEqual({ waitingCount: 0, unreadCount: 0, runningCount: 0, restored: [] });
+  });
+
+  it('hands the dot to new cards asked after the restart and reaches zero once they are answered', async () => {
+    const service = await restart(await quitAsking({ minutes: 0 }));
+    handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q2', questions: [{ question: 'Which month?' }], delivery: 'async' } as InteractionRequest);
+    service.handleAgentEvent(meta, doneEvent());
+    service.handleSessionAttentionCleared('s1', 'explicit');
+    expect(view(service)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+    service.handleInteractionDismissed('s1', 'q2');
+    service.noteUserInput('s1', 'question-reply:answered:q2:abc');
+    service.noteInputAccepted('s1', 'question-reply:answered:q2:abc');
+    service.handleUserPrompt(meta, 'Which month? -> March', { clientId: 'question-reply:answered:q2:abc' });
+    service.handleAgentEvent(meta, doneEvent());
+    service.handleSessionAttentionCleared('s1', 'explicit');
+    expect(view(service)).toEqual({ waitingCount: 0, unreadCount: 0, runningCount: 0, restored: [] });
+  });
+
+  it('clears when the user answers a blocking card asked after the restart, and the next restart does not bring it back', async () => {
+    const dir = await quitAsking({ minutes: 0 });
+    const service = await restart(dir);
+    service.handleUserPrompt(meta, 'continue', { source: 'auto-resume' });
+    handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q3', questions: [{ question: 'Which quarter?' }] } as InteractionRequest);
+    expect(view(service)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+    service.handleInteractionDismissed('s1', 'q3');
+    service.noteAcceptedUserInput('s1');
+    service.handleAgentEvent(meta, doneEvent());
+    service.handleSessionAttentionCleared('s1', 'explicit');
+    expect(view(service)).toEqual({ waitingCount: 0, unreadCount: 0, runningCount: 0, restored: [] });
+    handOffCompletedUnread();
+    service.resetRuntimeState();
+    expect(view(await restart(dir))).toEqual({ waitingCount: 0, unreadCount: 0, runningCount: 0, restored: [] });
+  });
+
+  it('keeps the restored dot while a new card is pending and nothing was answered', async () => {
+    const service = await restart(await quitAsking());
+    handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q2', questions: [{ question: 'Which month?' }], delivery: 'async' } as InteractionRequest);
+    service.handleAgentEvent(meta, doneEvent());
+    expect(view(service)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
   });
 
   it('clears when archived or deleted, and drops tasks that are no longer active at launch', async () => {
@@ -10649,15 +10728,125 @@ describe('async questions handed off across a restart', () => {
     }
   });
 
-  it('restores without a sound, a notification or relayed activity', async () => {
+  it('restores without a sound, a notification or relayed activity, and clearing only tells phones the wait is over', async () => {
     const dir = await quitAsking();
     const sounds = { native: vi.fn(() => true), helper: vi.fn() };
     mocks.tapWindowBroadcast.mockClear();
     const service = await restart(dir, sounds);
-    service.noteAskUserFollowUp('s1', 'question-reply:followup:req-1:abc');
+    const relayed = () => mocks.tapWindowBroadcast.mock.calls.filter(([, payload]) => (payload as { sessionId?: string })?.sessionId === 's1');
+    expect(relayed()).toEqual([]);
+    service.noteUserInput('s1', 'user-1');
+    service.noteInputAccepted('s1', 'user-1');
     expect(sounds.native).not.toHaveBeenCalled();
     expect(sounds.helper).not.toHaveBeenCalled();
-    expect(mocks.tapWindowBroadcast.mock.calls.filter(([, payload]) => (payload as { sessionId?: string })?.sessionId === 's1')).toEqual([]);
+    expect(relayed()).toEqual([[SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'completed', compactDetail: '', attention: false }]]);
+  });
+
+  async function quitAgainAfterSessionsClose(service: AgentIslandService, dir: string, beforeSecondWrite = () => {}) {
+    registerAwaitingQuestionSource(() => [{ sessionId: 's1', minutes: 120 }]);
+    handOffCompletedUnread();
+    registerAwaitingQuestionSource(() => []);
+    beforeSecondWrite();
+    service.handleSessionAttentionCleared('s1', 'passive');
+    service.resetRuntimeState();
+    return view(await restart(dir));
+  }
+
+  it('keeps a new card asked in this launch when the handoff is written again after the tasks close', async () => {
+    const dir = await quitAsking({ asking: false, unread: true });
+    const service = await restart(dir);
+    handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q2', questions: [{ question: 'Which month?' }], delivery: 'async' } as InteractionRequest);
+    service.handleAgentEvent(meta, doneEvent());
+    expect(await quitAgainAfterSessionsClose(service, dir)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+  });
+
+  it('keeps a new card asked after the restored dot was cleared when the handoff is written again after the tasks close', async () => {
+    const dir = await quitAsking();
+    const service = await restart(dir);
+    service.noteUserInput('s1', 'user-1');
+    service.noteInputAccepted('s1', 'user-1');
+    expect(view(service).restored).toEqual([]);
+    handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q2', questions: [{ question: 'Which month?' }], delivery: 'async' } as InteractionRequest);
+    service.handleAgentEvent(meta, doneEvent());
+    expect(await quitAgainAfterSessionsClose(service, dir)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+  });
+
+  it('does not bring back a card answered or archived between the two handoff writes', async () => {
+    for (const settle of [
+      (service: AgentIslandService) => { service.noteUserInput('s1', 'question-reply:answered:q2:abc'); service.noteInputAccepted('s1', 'question-reply:answered:q2:abc'); },
+      (service: AgentIslandService) => service.noteAcceptedUserInput('s1'),
+      (service: AgentIslandService) => service.handleSessionStatusChanged('s1', 'archived'),
+    ]) {
+      const dir = await quitAsking({ asking: false, unread: true });
+      const service = await restart(dir);
+      handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q2', questions: [{ question: 'Which month?' }], delivery: 'async' } as InteractionRequest);
+      service.handleAgentEvent(meta, doneEvent());
+      expect(await quitAgainAfterSessionsClose(service, dir, () => settle(service))).toMatchObject({ waitingCount: 0, restored: [] });
+    }
+  });
+
+  const handoffAwaiting = (dir: string) => (readdirSync(dir, { recursive: true }) as string[])
+    .filter((name) => name.endsWith('completed-unread-handoff.json'))
+    .flatMap((name) => (JSON.parse(readFileSync(path.join(dir, name), 'utf8')) as { awaitingQuestions?: { sessionId: string }[] }).awaitingQuestions ?? [])
+    .map((entry) => entry.sessionId);
+
+  it('keeps the unanswered cards when the handoff is written twice in one account with a reload in between', async () => {
+    const dir = await quitAsking({ asking: false, unread: true });
+    const service = await restart(dir);
+    handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q2', questions: [{ question: 'Which month?' }], delivery: 'async' } as InteractionRequest);
+    service.handleAgentEvent(meta, doneEvent());
+    registerAwaitingQuestionSource(() => [{ sessionId: 's1', minutes: 120 }]);
+    handOffCompletedUnread();
+    registerAwaitingQuestionSource(() => []);
+    service.getForegroundTaskActivity();
+    service.handleSessionAttentionCleared('s1', 'passive');
+    handOffCompletedUnread();
+    expect(handoffAwaiting(dir)).toEqual(['s1']);
+  });
+
+  it('builds the next account its own card list after an account switch and leaves the earlier account handoff to restore', async () => {
+    const dirA = mkdtempSync(path.join(tmpdir(), 'island-question-a-'));
+    const dirB = mkdtempSync(path.join(tmpdir(), 'island-question-b-'));
+    storageDirs.push(dirA, dirB);
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', title: 'Weekly report', archivedAt: null } as never);
+    mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task' });
+    let scope = { userDataDir: dirA, ownerId: 'owner-a' };
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined, playSound: vi.fn(() => true) },
+      playSoundWithoutHelper: vi.fn(),
+      getManualUnreadStorageScope: () => scope,
+    });
+    service.setEnabled(false);
+    service.getForegroundTaskActivity();
+    service.handleUserPrompt(meta, 'plan the report');
+    handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q1', questions: [{ question: 'Which week?' }], delivery: 'async' } as InteractionRequest);
+    service.handleAgentEvent(meta, doneEvent());
+    registerAwaitingQuestionSource(() => [{ sessionId: 's1', minutes: 120 }]);
+    handOffCompletedUnread();
+    expect(handoffAwaiting(dirA)).toEqual(['s1']);
+
+    service.resetRuntimeState();
+    scope = { userDataDir: dirB, ownerId: 'owner-b' };
+    service.getForegroundTaskActivity();
+    const metaB = { sessionId: 's2', agentKind: 'codex' as const };
+    service.handleUserPrompt(metaB, 'plan the budget');
+    handleInteractionRequestForTest(service, metaB, { kind: 'ask_user_question', requestId: 'q2', questions: [{ question: 'Which quarter?' }], delivery: 'async' } as InteractionRequest);
+    service.handleAgentEvent(metaB, doneEvent());
+    registerAwaitingQuestionSource(() => [{ sessionId: 's2', minutes: 120 }]);
+    service.handleSessionAttentionCleared('s2', 'passive');
+    expect(handoffAwaiting(dirB)).toEqual([]);
+    handOffCompletedUnread();
+    registerAwaitingQuestionSource(() => []);
+    expect(handoffAwaiting(dirB)).toEqual(['s2']);
+    expect(handoffAwaiting(dirA)).toEqual(['s1']);
+
+    service.resetRuntimeState();
+    scope = { userDataDir: dirA, ownerId: 'owner-a' };
+    service.getForegroundTaskActivity();
+    await settleAsyncReads();
+    expect(service.listRestoredAwaitingQuestions()).toEqual(['s1']);
   });
 
   it('changes nothing when no question was restored', async () => {
@@ -10665,8 +10854,9 @@ describe('async questions handed off across a restart', () => {
     const changed = vi.fn();
     service.subscribeTaskOverview(changed);
     const before = service.getForegroundTaskActivity();
-    service.noteAskUserFollowUp('s1', 'question-reply:followup:req-1:abc');
-    service.noteAskUserFollowUp('s1', 'user-1');
+    service.noteUserInput('s1', 'user-1');
+    service.noteInputAccepted('s1', 'user-1');
+    service.noteAcceptedUserInput('s1');
     expect(changed).not.toHaveBeenCalled();
     expect(service.getForegroundTaskActivity()).toEqual(before);
   });
@@ -10688,7 +10878,7 @@ describe('async questions handed off across a restart', () => {
     expect(service.listRestoredActiveSessions()).toEqual([expect.objectContaining({
       sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction', activityAttention: true,
     })]);
-    service.noteAskUserFollowUp('s1', 'question-reply:followup:req-1:abc');
+    service.noteAcceptedUserInput('s1');
     expect(service.listRestoredActiveSessions().some((row) => row.sessionId === 's1')).toBe(false);
 
     const both = await restart(await quitAsking({ unread: true }));

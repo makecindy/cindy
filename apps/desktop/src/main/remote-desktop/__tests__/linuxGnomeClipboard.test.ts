@@ -170,3 +170,21 @@ it('sanitizes unexpected helper errors, preserves known error codes, and retires
   await vi.advanceTimersByTimeAsync(1500);
   expect(proc.kill).toHaveBeenCalledWith('SIGKILL');
 });
+
+it('sends the expected version with the clear and passes on a refusal', async () => {
+  const f = fixture();
+  const cleared = f.client.clear('123', () => {});
+  await vi.advanceTimersByTimeAsync(0);
+  const proc = f.children[0];
+  proc.stdout.emit('data', 'ready\n');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(JSON.parse(proc.stdin.read().toString())).toEqual({ id: 1, op: 'clear', version: '123' });
+  proc.stdout.emit('data', '{"id":1,"version":"124"}\n');
+  await expect(cleared).resolves.toBe('124');
+  const refused = expect(f.client.clear('124', () => {})).rejects.toThrow(
+    'DESKTOP_CLIPBOARD_CHANGED',
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  proc.stdout.emit('data', '{"id":2,"error":"DESKTOP_CLIPBOARD_CHANGED"}\n');
+  await refused;
+});

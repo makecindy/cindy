@@ -900,7 +900,7 @@
       "detailNote": "Agent 在 {{name}} 的电脑或 {{name}} 安排的其他电脑上运行，用的是对方的登录和配额。对话内容和 Agent 读取的文件内容会经过 {{name}} 的电脑，并保存在实际运行任务的那台电脑上。新建任务时在模型列表里选择它就能用。",
       "credentialConsent": {
         "label": "信任 {{name}}",
-        "description": "开启后，用这个分享的任务读取密钥等敏感信息时不再弹窗确认，和用自己的供应商一样。只对这台电脑生效。",
+        "description": "开启后，用这个分享的任务读取密钥等敏感信息时不再弹窗确认，并允许普通项目使用本机项目记忆（不含个人与其他项目记忆）。只对这台电脑生效。",
         "ariaLabel": "信任 {{name}}（{{provider}}）",
         "writeFailed": "未能保存信任设置"
       },
@@ -11356,6 +11356,7 @@
         "heroUsage": "累计使用",
         "heroWeeklyUsage": "近 7 天调用量",
         "heroWeeklyUsageExplanation": "Cindy 近 7 天记录的各版本插件功能调用次数，含自动调用和执行后失败的调用。",
+        "pendingUpdate": "新版本 {{value}} 已下载。插件当前正在使用中，为避免中断正常运行，将在空闲时自动更新。",
         "heroInstalledVersion": "已装版本",
         "heroListedVersion": "已上架版本",
         "heroLatestUpdate": "最近更新",
@@ -11696,6 +11697,8 @@
         "managingDeviceCaption": "正在远程管理",
         "managingCloudCaption": "正在管理云端 Cindy",
         "managingDescription": "更改将保存在这台电脑上。",
+        "accountReconnect": "账号可能需要在「{{device}}」上重新连接",
+        "accountReconnectInSource": "账号可能需要重新连接，请在「{{device}}」上提供该账号的插件中操作",
         "viewingTarget": "「{{device}}」的已装插件",
         "unsupported": "「{{device}}」的 Cindy 版本尚不支持远程管理。当前可查看它的已装插件；如需安装、升级、卸载、启停、配置或项目管理，请先在该电脑更新 Cindy。",
         "refresh": "刷新插件",
@@ -19613,7 +19616,7 @@
       "sessionApprovalHint": "本任务后续凭证操作不再额外确认；切换权限模式、计划模式或退出 Cindy 后需再次确认。",
       "trustHint": "信任 {{name}} 后不再每次弹窗",
       "trustHintWithProvider": "信任 {{name}}（{{provider}}）后不再每次弹窗",
-      "trustScope": "只对这台电脑的这个分享生效，可在「设置 → 模型供应商」随时关闭。",
+      "trustScope": "同时允许普通项目使用本机项目记忆（不含个人记忆）。只对这台电脑的这个分享生效，可在「设置 → 模型供应商」随时关闭。",
       "trustAction": "信任并允许"
     },
     "mediaDownload": {
@@ -20090,6 +20093,7 @@
   "voiceInputOverlay": {
     "useOriginal": "采用原文",
     "rateLimited": "语音请求过于频繁，请稍后重试。",
+    "localModelUnavailable": "本机识别模型不可用，请在语音设置中重新下载，或关闭“始终用本机识别”。",
     "status": {
       "listening": "语音输入中",
       "submitting": "正在确认",
@@ -20768,6 +20772,54 @@
         "unknown": "未知错误"
       },
       "dismissTitle": "暂不恢复"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "网络异常，未能拉取最新基线「{{target}}」，当前沿用本地副本。",
+        "auth": "Git 认证或凭据失效，未能拉取最新基线「{{target}}」，当前沿用本地副本。",
+        "timeout": "拉取最新基线「{{target}}」超时，当前沿用本地副本。",
+        "notOnRemote": "远端分支「{{target}}」不存在或已删除，当前沿用本地副本。",
+        "localAhead": "本地分支领先于远端「{{target}}」，已按本地分支创建以保留未推送提交。",
+        "noDefaultBranch": "未能解析远端默认分支，当前沿用本地分支。",
+        "unknown": "未能拉取最新基线「{{target}}」，当前沿用本地副本。"
+      },
+      "hints": {
+        "network": "请检查网络连接、Proxy 或 VPN 后点击重试。",
+        "auth": "请检查或更新该仓库的 Git 凭据与 SSH 密钥后点击重试。",
+        "timeout": "远端响应较慢，可在网络恢复稳定后点击重试。",
+        "notOnRemote": "请确认远端分支是否已删除或改名，或改选其他基线分支。",
+        "localAhead": "可直接基于当前本地提交继续工作；待远端同步后再重试即可检查快进。",
+        "noDefaultBranch": "请确认远端仓库连接和默认分支配置后重试。",
+        "unknown": "可展开查看脱敏后的 Git 报错摘要，排查后点击重试。"
+      },
+      "fetchedNotFastForwardedTitle": "远端基线「{{target}}」已拉取更新，未自动快进。",
+      "blocked": {
+        "dirty": "当前工作区存在未提交改动或未跟踪文件，为避免覆盖内容已保持原样。",
+        "unmerged": "当前工作区存在未解决的合并冲突，已保持原样。",
+        "gitOperationInProgress": "当前 worktree 正在进行合并、变基或拣选操作，已保持原样。",
+        "localCommits": "当前分支已有本地新提交，为避免改写历史未自动快进。",
+        "diverged": "当前分支与远端基线已分叉，未自动快进。",
+        "detachedHead": "当前 worktree 处于游离 HEAD 状态，未自动快进。",
+        "branchChanged": "当前 worktree 已切换至其他分支，未自动快进。",
+        "pendingCheckout": "该 worktree 尚未检出，请先检出后再同步基线。",
+        "backgroundCheckout": "该 worktree 仍在后台检出，请等待检出完成后重试。",
+        "busy": "当前任务正在运行中，请等待本轮结束后再重试。",
+        "noRemote": "未找到该 worktree 对应的远端基线分支。",
+        "notFastForward": "当前分支无法以快进方式更新到远端基线。",
+        "noWorktree": "该任务当前没有可更新的受管 worktree。",
+        "statusCheckFailed": "无法确认工作区是否干净，为安全起见未自动快进。"
+      },
+      "retryAction": "重试",
+      "retrying": "重试中…",
+      "retryTitle": "重新拉取远端基线；worktree 干净且无本地新提交时自动快进更新",
+      "retryDisabledBusy": "任务运行中，请等待本轮结束后再重试",
+      "retryInvokeFailed": "重试拉取基线失败。",
+      "updated": "已拉取并快进到最新「{{target}}」。",
+      "updatedWithCount": "已拉取并快进到最新「{{target}}」（更新 {{count}} 个提交）。",
+      "upToDate": "基线「{{target}}」已是最新。",
+      "showDetails": "查看 Git 报错",
+      "hideDetails": "收起 Git 报错",
+      "dismissTitle": "关闭提示"
     },
     "media": {
       "clickToZoom": "点击放大",
@@ -25956,6 +26008,11 @@
     "noEvents": "尚无事件。创建任务并发送消息以查看流。"
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "没找到你对这一步的明确要求。",
+      "guestNoRequest": "发起人不是你，消息里也没说要做什么。",
+      "guestMemory": "其他人想读取或修改你保存的记忆。"
+    },
     "toasts": {
       "googleConnected": "Google 已连接",
       "codexConnected": "ChatGPT 账号已连接",

@@ -900,7 +900,7 @@
       "detailNote": "Agent は {{name}} のパソコン、または {{name}} が手配した別のパソコンで動き、相手のログインとクォータを使います。チャットの内容と Agent が読み取ったファイルの内容は {{name}} のパソコンを経由し、実際にタスクを実行するパソコンに保存されます。タスクを新規作成するときにモデル一覧で選ぶと使えます。",
       "credentialConsent": {
         "label": "{{name}} を信頼",
-        "description": "オンにすると、この共有を使うタスクがキーなどの機密情報を読み取るときに確認しなくなり、自分のプロバイダーと同じように使えます。このパソコンでのみ有効です。",
+        "description": "オンにすると、この共有を使うタスクがキーなどの機密情報を読み取るときに確認しなくなり、通常プロジェクトでこの端末のプロジェクトメモリを利用できます（個人メモリや他プロジェクトのメモリは含みません）。このパソコンでのみ有効です。",
         "ariaLabel": "{{name}} を信頼（{{provider}}）",
         "writeFailed": "信頼の設定を保存できませんでした"
       },
@@ -11356,6 +11356,7 @@
         "heroUsage": "累計利用回数",
         "heroWeeklyUsage": "過去7日間の呼び出し",
         "heroWeeklyUsageExplanation": "過去7日間に Cindy が記録した全バージョンのプラグイン機能の呼び出し回数です。自動実行と失敗した呼び出しも含みます。",
+        "pendingUpdate": "新しいバージョン {{value}} をダウンロードしました。プラグインは使用中のため、処理が中断されないよう、使用が終わると自動的に更新されます。",
         "heroInstalledVersion": "インストール済みバージョン",
         "heroListedVersion": "公開中のバージョン",
         "heroLatestUpdate": "最終更新",
@@ -11696,6 +11697,8 @@
         "managingDeviceCaption": "リモートで管理中",
         "managingCloudCaption": "クラウド Cindy を管理中",
         "managingDescription": "変更はこのコンピューターに保存されます。",
+        "accountReconnect": "「{{device}}」でアカウントの再接続が必要な可能性があります",
+        "accountReconnectInSource": "アカウントの再接続が必要な可能性があります。「{{device}}」で、このアカウントを提供するプラグインから操作してください",
         "viewingTarget": "{{device}} にインストール済み",
         "unsupported": "{{device}} の Cindy は、まだリモート管理に対応していません。インストール済みプラグインはここで確認できます。インストール、更新、アンインストール、有効・無効の切り替え、設定、プロジェクト管理を行うには、そのコンピューターの Cindy を更新してください。",
         "refresh": "プラグインを再読み込み",
@@ -19613,7 +19616,7 @@
       "sessionApprovalHint": "このタスクでは以降の認証情報確認を省略します。権限モードやプランモードの変更、または Cindy の終了後は再度確認が必要です。",
       "trustHint": "{{name}} を信頼して毎回確認しない",
       "trustHintWithProvider": "{{name}}（{{provider}}）を信頼して毎回確認しない",
-      "trustScope": "このパソコンのこの共有にのみ適用されます。「設定 → プロバイダー」からいつでもオフにできます。",
+      "trustScope": "通常プロジェクトでローカルのプロジェクトメモリも利用可能になります（個人メモリは共有されません）。このパソコンのこの共有にのみ適用され、「設定 → プロバイダー」からいつでもオフにできます。",
       "trustAction": "信頼して許可"
     },
     "mediaDownload": {
@@ -20090,6 +20093,7 @@
   "voiceInputOverlay": {
     "useOriginal": "原文を使う",
     "rateLimited": "音声リクエストが多すぎます。しばらく待ってから再試行してください。",
+    "localModelUnavailable": "このパソコンの認識モデルを利用できません。音声設定でもう一度ダウンロードするか、「常にこのパソコンで認識」をオフにしてください。",
     "status": {
       "listening": "音声入力中",
       "submitting": "確定中",
@@ -20768,6 +20772,54 @@
         "unknown": "不明なエラー"
       },
       "dismissTitle": "今は復元しない"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "ネットワークエラーにより最新のベース「{{target}}」を取得できなかったため、ローカルのコピーを使用しています。",
+        "auth": "Git 認証に失敗したため最新のベース「{{target}}」を取得できず、ローカルのコピーを使用しています。",
+        "timeout": "最新のベース「{{target}}」の取得がタイムアウトしたため、ローカルのコピーを使用しています。",
+        "notOnRemote": "ベースブランチ「{{target}}」はリモートに存在しないか削除されたため、ローカルのコピーを使用しています。",
+        "localAhead": "ローカルブランチが「{{target}}」より進んでいるため、未プッシュのコミットを保つようローカルから作成しました。",
+        "noDefaultBranch": "リモートのデフォルトブランチを解決できなかったため、ローカルブランチを使用しています。",
+        "unknown": "最新のベース「{{target}}」を取得できなかったため、ローカルのコピーを使用しています。"
+      },
+      "hints": {
+        "network": "ネットワーク、プロキシ、または VPN の接続を確認してから再試行してください。",
+        "auth": "このリポジトリの Git 認証情報または SSH 鍵を更新してから再試行してください。",
+        "timeout": "リモートからの応答が遅延しています。接続が安定してから再試行してください。",
+        "notOnRemote": "リモートブランチが削除・改名されていないか確認するか、別のベースブランチを選んでください。",
+        "localAhead": "このまま作業を続けられます。リモートが追いついた後に再試行すると fast-forward を確認できます。",
+        "noDefaultBranch": "リモートの接続状態とデフォルトブランチ設定を確認してから再試行してください。",
+        "unknown": "マスク済みの Git エラー詳細を確認のうえ、再試行してください。"
+      },
+      "fetchedNotFastForwardedTitle": "「{{target}}」を取得しましたが、自動 fast-forward は行いませんでした。",
+      "blocked": {
+        "dirty": "未コミットの変更または未追跡ファイルがあるため、上書きを防ぐためそのままにしています。",
+        "unmerged": "未解決のマージ競合があるため、そのままにしています。",
+        "gitOperationInProgress": "マージ・リベース・チェリーピック等の Git 操作が進行中のため、そのままにしています。",
+        "localCommits": "この worktree ブランチにはすでにローカルコミットがあるため、自動 fast-forward しませんでした。",
+        "diverged": "この worktree ブランチはリモートベースと分岐しているため、自動 fast-forward しませんでした。",
+        "detachedHead": "detached HEAD 状態のため、自動 fast-forward しませんでした。",
+        "branchChanged": "別のブランチに切り替わっているため、自動 fast-forward しませんでした。",
+        "pendingCheckout": "この worktree はまだチェックアウト待ちです。先にチェックアウトしてください。",
+        "backgroundCheckout": "バックグラウンドでチェックアウト中です。完了後に再試行してください。",
+        "busy": "この worktree でタスクが実行中です。完了後に再試行してください。",
+        "noRemote": "対応するリモートベースブランチが見つかりませんでした。",
+        "notFastForward": "現在のブランチはリモートベースへ fast-forward できません。",
+        "noWorktree": "このタスクに更新可能な管理対象 worktree がありません。",
+        "statusCheckFailed": "作業ツリーの状態を確認できなかったため、安全のためそのままにしています。"
+      },
+      "retryAction": "再試行",
+      "retrying": "再試行中…",
+      "retryTitle": "リモートベースを再取得し、作業ツリーがクリーンでローカルコミットがなければ fast-forward します",
+      "retryDisabledBusy": "実行中のターンが完了してから再試行してください",
+      "retryInvokeFailed": "ベースの再取得に失敗しました。",
+      "updated": "最新の「{{target}}」へ fast-forward しました。",
+      "updatedWithCount": "最新の「{{target}}」へ fast-forward しました（+{{count}} コミット）。",
+      "upToDate": "ベース「{{target}}」はすでに最新です。",
+      "showDetails": "Git エラーを表示",
+      "hideDetails": "Git エラーを隠す",
+      "dismissTitle": "通知を閉じる"
     },
     "media": {
       "clickToZoom": "クリックで拡大",
@@ -25956,6 +26008,11 @@
     "noEvents": "イベントがありません。タスクを作成してメッセージを送信すると、ストリームが表示されます。"
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "この手順について、あなたからの依頼が見つかりません。",
+      "guestNoRequest": "依頼したのはあなたではなく、メッセージにも何をするのか書かれていません。",
+      "guestMemory": "ほかの人が、あなたの保存済みメモリを読み取りまたは変更しようとしています。"
+    },
     "toasts": {
       "googleConnected": "Google に接続しました",
       "codexConnected": "ChatGPT アカウントに接続しました",

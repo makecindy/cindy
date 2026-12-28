@@ -392,7 +392,7 @@ function DefaultArchiveBinder({ currentSessionId, onReady }: DefaultArchiveBinde
 }
 
 function formatReclaimableSize(model: WorktreeStorageViewModel): string {
-  return formatMeasuredWorktreeBytes(model.reclaimableBytes, model.reclaimableItems.some(item => item.approximate));
+  return formatMeasuredWorktreeBytes(model.reclaimableBytes, model.reclaimableApproximate);
 }
 
 interface PopoverBodyProps {
@@ -437,8 +437,10 @@ function WorktreeStoragePopoverBody({
   onClose,
 }: PopoverBodyProps) {
   const { t } = useTranslation();
-  const reclaimableSize = formatReclaimableSize(model);
   const missingSizeLabel = isMeasuring ? t('ccAgent.worktreeStorage.measuring') : t('ccAgent.worktreeStorage.notMeasured');
+  const reclaimableSize = model.reclaimableItems.some(item => item.candidate.sizeBytes !== undefined)
+    ? formatReclaimableSize(model)
+    : model.reclaimableItems.length > 0 ? missingSizeLabel : t('ccAgent.worktreeStorage.notMeasured');
 
   const reclaimableUnpushedCount = useMemo(
     () => model.reclaimableItems.filter((item) => !item.needsForceClean && item.needsUnpushedConfirm).length,
@@ -890,7 +892,7 @@ function WorktreeStoragePopoverBody({
                 </span>
               </span>
               <span className="shrink-0 text-11 font-medium tabular-nums text-[var(--text-primary)]">
-                {model.inUseItems.some(item => item.candidate.sizeBytes !== undefined) ? formatMeasuredWorktreeBytes(model.inUseBytes, model.inUseItems.some(item => item.approximate)) : missingSizeLabel}
+                {model.inUseItems.some(item => item.candidate.sizeBytes !== undefined) ? formatMeasuredWorktreeBytes(model.inUseBytes, model.inUseApproximate) : missingSizeLabel}
               </span>
             </button>
 
@@ -919,7 +921,7 @@ function WorktreeStoragePopoverBody({
                 </span>
               </span>
               <span className="shrink-0 text-11 font-medium tabular-nums text-[var(--text-primary)]">
-                {model.reclaimableItems.some(item => item.candidate.sizeBytes !== undefined) ? reclaimableSize : model.reclaimableItems.length > 0 ? missingSizeLabel : t('ccAgent.worktreeStorage.notMeasured')}
+                {reclaimableSize}
               </span>
             </button>
           </div>
@@ -1819,7 +1821,7 @@ export function WorktreeStorageChip({
     : model.inUseBytes;
   const primaryApproximate = isWorktreeSession
     ? model.currentApproximate
-    : model.inUseItems.some((item) => item.approximate);
+    : model.inUseApproximate;
   const showPrimary = primaryBytes > 0 || (isWorktreeSession && model.currentItem?.candidate.sizeBytes === 0);
   const showReclaimable = model.reclaimableItems.length > 0 && model.reclaimableBytes > 0;
   const showDiskLow =
