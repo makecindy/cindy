@@ -3842,17 +3842,23 @@ it('clears a session plugin-engine account binding without affecting other tasks
   expect(readSessionBoundPluginEngineAccount('sched-keep-2', PROVIDER)).toBe(B);
 });
 
-it('does not block a model by label when the window that names it was reported after the 24th', () => {
+it.each([
+  { name: 'an empty model list', kept: { label: 'Gemini · 5h', models: [] as string[] }, dropped: { label: 'Gemini · 7d', models: ['gemini-4-neon'] } },
+  { name: 'only a group label', kept: { label: 'Claude and GPT models · weekly' }, dropped: { label: 'Gemini Models · weekly' } },
+])('never blocks an account on a shortened report whose exhausted windows have $name', ({ kept, dropped }) => {
   const now = Date.now();
-  const usage = parseGhostHarnessUsage({
+  const report = (exhausted: number) => parseGhostHarnessUsage({
     updatedAt: now,
     windows: [
-      ...Array.from({ length: 24 }, () => ({ label: 'Gemini · 5h', remainingPercent: 0, models: [] })),
-      { label: 'Gemini · 7d', remainingPercent: 80, models: ['gemini-4-neon'] },
+      ...Array.from({ length: exhausted }, () => ({ ...kept, remainingPercent: 0 })),
+      { ...dropped, remainingPercent: 80 },
     ],
   });
-  expect(usage?.windowsTruncated).toBe(true);
-  expect(pluginUsageState(usage, 'gemini-4-neon', now, ENGINE)).toMatchObject({ limited: false, minWindowLeft: 80 });
+  const engine = 'antigravity:agy';
+  expect(pluginUsageState(report(23), 'gemini-4-neon', now, engine)).toMatchObject({ limited: false, minWindowLeft: 80 });
+  const shortened = pluginUsageState(report(24), 'gemini-4-neon', now, engine);
+  expect(shortened.limited).toBe(false);
+  expect(shortened).not.toHaveProperty('minWindowLeft');
 });
 
 it('falls back to group labels in pluginUsageState only when all window model lists are empty', () => {
