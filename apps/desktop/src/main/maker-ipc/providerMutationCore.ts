@@ -3,6 +3,7 @@ import { clearModelGroupCustomProviderDeletion, recordModelGroupCustomProviderDe
 import { randomUUID } from 'node:crypto';
 
 import {
+  buildUserProvider,
   isByokProviderId,
   runtimeCustomProviderId,
   storedCustomProviderId,
@@ -25,6 +26,7 @@ import {
   type CustomProviderUpdateOptions,
   type CustomProviderUpdateResult,
 } from '../../shared/customProviderUpdate.js';
+import { modelsAfterProviderEndpointEdit } from '../../shared/customProviderEndpointEdit.js';
 import { createLogger } from '../logger.js';
 import { removeConfirmedWithdrawnModels, validateCustomProviderConfig } from '../maker-host/custom-provider-store.js';
 import type * as CustomProviderStore from '../maker-host/custom-provider-store.js';
@@ -115,6 +117,7 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
 
 function keepUneditedEndpoints(
   config: CustomProviderConfig, previous: CustomProviderConfig, originals: CustomProviderEndpoints, keys: RuntimeKeys,
+  replacedHeaders: ReadonlySet<AgentKind>, shown: ReturnType<typeof buildUserProvider>['routing'],
 ): CustomProviderConfig {
   const next = structuredClone(config);
   const written = (url?: string) => (url ?? '').trim().replace(/\/+$/, '');
@@ -123,10 +126,22 @@ function keepUneditedEndpoints(
   for (const agent of agents) {
     const runtime = next.runtimes[agent], saved = previous.runtimes[agent], original = originals[agent];
     if (!runtime || !saved || !original) continue;
-    const receivesKey = keys[agent]?.trim() || (googleKey && isGeminiChatEndpoint(saved.baseUrl));
-    if (receivesKey && written(saved.baseUrl) !== written(original.baseUrl)) continue;
+    const receivesCredential = keys[agent]?.trim() || replacedHeaders.has(agent)
+      || (googleKey && isGeminiChatEndpoint(saved.baseUrl));
+    const moved = written(saved.baseUrl) !== written(original.baseUrl)
+      || written(shown[agent]?.upstream) !== written(original.baseUrl)
+      || written(shown[agent]?.modelsUrl) !== written(original.modelsUrl);
+    if (receivesCredential && moved) continue;
+    const submittedBaseUrl = runtime.baseUrl;
     for (const key of ['baseUrl', 'modelsUrl'] as const) {
       if (written(runtime[key]) === written(original[key])) runtime[key] = saved[key] as string;
+    }
+    if (written(runtime.baseUrl) !== written(submittedBaseUrl)) {
+      const submitted = runtime.models;
+      runtime.models = modelsAfterProviderEndpointEdit(submitted, submittedBaseUrl, runtime.baseUrl).map((model, index) => {
+        const savedRoute = saved.models.find(candidate => candidate.id === model.id)?.route;
+        return model === submitted[index] || !savedRoute ? model : { ...model, route: { ...model.route!, baseUrl: savedRoute.baseUrl } };
+      });
     }
   }
   return next;
@@ -979,7 +994,11 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           if (!validation.ok) throwIpcError(validation.code, validation.message);
           separated = splitCustomProviderHeaders(config);
         } else if (resolveLatest || options.originalEndpoints) {
-          config = resolveLatest?.(previous) ?? keepUneditedEndpoints(config, previous, options.originalEndpoints!, keys);
+          config = resolveLatest?.(previous) ?? keepUneditedEndpoints(config, previous, options.originalEndpoints!, keys,
+            new Set(effectiveProviderHeaderMutations(config.id,
+              planProviderHeaderMutations(config, separated.headers, 'update', previous)
+                .filter(mutation => mutation.replacement !== null)).map(mutation => mutation.agent)),
+            buildUserProvider(previous, { presets: deps.listPresets() }).routing);
           const latestValidation = validateCustomProviderConfig(config, { allowLegacyXai: true });
           if (!latestValidation.ok) throwIpcError(latestValidation.code, latestValidation.message);
           separated = splitCustomProviderHeaders(config);

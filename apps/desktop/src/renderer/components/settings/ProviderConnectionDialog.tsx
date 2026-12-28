@@ -66,7 +66,7 @@ import {
 import { localProviderSetup, useProviderSetupSource } from './providerSetupSource';
 import type { CodexImageGenerationRestartPolicy } from '@/../shared/customProviderUpdate';
 import { uniqueCustomProviderId } from '@/lib/customProviderId';
-import { modelsAfterProviderEndpointEdit } from '@/lib/customProviderEndpointEdit';
+import { modelsAfterProviderEndpointEdit } from '@/../shared/customProviderEndpointEdit';
 import {
   areProviderRequestUrlsAllowed,
   canSendHydratedApiKey,

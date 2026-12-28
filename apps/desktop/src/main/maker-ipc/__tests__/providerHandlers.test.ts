@@ -7928,3 +7928,110 @@ describe('saving a connection keeps the addresses the user did not edit', () => 
     expect(keys.get('codex')).toBe('fake-old-key');
   });
 });
+
+describe('saving a connection from a stale editor', () => {
+  const relay = 'https://relay.example.test/v1';
+  const moved = 'https://moved.example.test/v1';
+  type Runtime = NonNullable<CustomProviderConfig['runtimes']['codex']>;
+  const runtimeAt = (baseUrl: string, extra: Partial<Runtime> = {}): Runtime => ({
+    baseUrl, modelsUrl: `${baseUrl}/models`, models: [{ id: 'my-model', name: 'My model' }], ...extra,
+  });
+  const routed = (baseUrl: string, routeUrl: string): Runtime => runtimeAt(baseUrl, {
+    models: [{ id: 'my-model', name: 'My model', route: { baseUrl: routeUrl, wireProtocol: 'openai-responses' } }],
+  });
+
+  async function openEditor(initial: Runtime) {
+    mountDb();
+    const keys = new Map<string, string>();
+    const headers = new Map<string, Record<string, string>>();
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({
+      readCustomProviderKeyForMutation: (_id, agent) => keys.get(agent) ?? null,
+      storeCustomProviderKey: (_id, agent, key) => { keys.set(agent, key); return true; },
+      removeCustomProviderKey: (_id, agent) => { keys.delete(agent); return { success: true }; },
+      readCustomProviderHeadersForMutation: (_id, agent) => headers.get(agent) ?? null,
+      storeCustomProviderHeaders: (_id, agent, value) => { headers.set(agent, value); return true; },
+      removeCustomProviderHeaders: (_id, agent) => { headers.delete(agent); return { success: true }; },
+    }));
+    const write = (channel: string, runtime: Runtime, newKeys: Record<string, string> = {}) =>
+      harness.invoke(channel, { id: 'mine', name: 'Mine', runtimes: { codex: runtime } }, newKeys);
+    await write(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, initial);
+    const row = async () => (await getCustomProvider('mine'))!;
+    const current = await row();
+    const view = buildUserProvider({ ...current, runtimes: { codex: {
+      ...current.runtimes.codex!, ...(headers.get('codex') ? { headers: headers.get('codex') } : {}),
+    } } }, {});
+    const opened = providerViewToCustomProviderConfig({ ...view, connected: true } as ProviderView);
+    return {
+      keys, headers, opened,
+      elsewhere: (runtime: Runtime, newKeys?: Record<string, string>) =>
+        write(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, runtime, newKeys),
+      save: (edit: Partial<Runtime> = {}, newKeys: Record<string, string> = {}) => {
+        const request = structuredClone(opened);
+        request.name = 'Renamed';
+        Object.assign(request.runtimes.codex!, edit);
+        return harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, request, newKeys,
+          { source: 'manual-settings', originalEndpoints: customProviderEndpoints(opened) });
+      },
+      saved: async () => (await row()).runtimes.codex!,
+    };
+  }
+
+  it.each(['Authorization', 'x-api-key', 'api-key'])(
+    'never stores a new %s header against an address changed elsewhere', async (name) => {
+      const { headers, elsewhere, save, saved } = await openEditor(runtimeAt(relay, { headers: { [name]: 'fake-first' } }));
+      await elsewhere(runtimeAt(moved));
+      await save({ headers: { [name]: 'fake-typed' } });
+      expect(headers.get('codex')).toEqual({ [name]: 'fake-typed' });
+      expect(await saved()).toMatchObject({ baseUrl: relay, modelsUrl: `${relay}/models` });
+    });
+
+  it.each([
+    ['the other save dropped the header', undefined],
+    ['the other save replaced the header', { Authorization: 'fake-other' }],
+  ])('never sends the header still shown in the editor to the new address: %s', async (_name, other) => {
+    const { headers, elsewhere, save, saved } = await openEditor(runtimeAt(relay, { headers: { Authorization: 'fake-first' } }));
+    await elsewhere(runtimeAt(moved, other ? { headers: other } : {}));
+    await save();
+    expect(headers.get('codex')).toEqual({ Authorization: 'fake-first' });
+    expect((await saved()).baseUrl).toBe(relay);
+  });
+
+  it('keeps the new address when the editor only resends the header already saved for it', async () => {
+    const same = { 'X-Trace': 'fake-trace' };
+    const { headers, elsewhere, save, saved } = await openEditor(runtimeAt(relay, { headers: same }));
+    await elsewhere(runtimeAt(moved, { headers: same }));
+    await save();
+    expect(headers.get('codex')).toEqual(same);
+    expect(await saved()).toMatchObject({ baseUrl: moved, modelsUrl: `${moved}/models` });
+  });
+
+  it('never stores a new key against a model list address changed elsewhere', async () => {
+    const { keys, elsewhere, save, saved } = await openEditor(runtimeAt(relay));
+    await elsewhere(runtimeAt(relay, { modelsUrl: `${moved}/models` }), { codex: 'fake-other-key' });
+    await save({}, { codex: 'fake-typed-key' });
+    expect(keys.get('codex')).toBe('fake-typed-key');
+    expect((await saved()).modelsUrl).toBe(`${relay}/models`);
+  });
+
+  it.each([
+    ['route equal to the address', relay, moved],
+    ['route with its own path', `${relay}/responses-route`, `${moved}/other-route`],
+  ])('keeps model routes on the address kept from another save: %s', async (_name, before, after) => {
+    const { elsewhere, save, saved } = await openEditor(routed(relay, before));
+    await elsewhere(routed(moved, after));
+    await expect(save()).resolves.toEqual({ ok: true });
+    expect(await saved()).toMatchObject({ baseUrl: moved, models: [{ id: 'my-model', route: { baseUrl: after } }] });
+  });
+
+  it('moves the route of a model added in this editor to the kept address', async () => {
+    const { opened, elsewhere, save, saved } = await openEditor(routed(relay, relay));
+    await elsewhere(runtimeAt(moved, { models: [{ id: 'other-model', name: 'Other' }] }));
+    await expect(save({ models: [...opened.runtimes.codex!.models, {
+      id: 'added', name: 'Added', route: { baseUrl: `${relay}/added`, wireProtocol: 'openai-responses' },
+    }] })).resolves.toEqual({ ok: true });
+    expect((await saved()).models).toMatchObject([
+      { id: 'my-model', route: { baseUrl: moved } }, { id: 'added', route: { baseUrl: `${new URL(moved).origin}/v1/added` } },
+    ]);
+  });
+});
