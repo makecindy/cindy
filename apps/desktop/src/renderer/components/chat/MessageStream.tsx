@@ -21,7 +21,6 @@ import { PAGE_TEXT_NAVIGATION_EVENT } from '@/lib/pageTextAccess';
 export { botProcessItems, simplifyBotRenderItems } from '@/features/bots/botConversationPresentation';
 import { placeBotTaskCardsAfterIntroduction } from '@cindy/maker-shared/botCollaboration';
 import { placeAnsweredAskUserMessages } from './askUserMessagePlacement';
-import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import { describeToolUse, sourcePathCandidatesFromDescriptor } from '@cindy/maker-shared/tool-use-descriptor';
 
 import {
