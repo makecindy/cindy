@@ -5,14 +5,26 @@ import { decodeStrictUtf8, gitPathOutput } from './gitPathOutput.js';
 
 const MAX_POINTER_BYTES = 4_096;
 
+interface CanonicalPath {
+  path: string;
+  bytes: Buffer;
+}
+
 interface ResolvedPointer {
   rawPath: string;
   realPath: string;
+  realBytes: Buffer;
 }
 
 interface RegisteredWorktreeAdmin {
   adminDir: string;
-  declaredCommonDir: string;
+  declaredCommonBytes: Buffer;
+}
+
+async function strictRealpath(target: string): Promise<CanonicalPath | null> {
+  const bytes = await fs.realpath(target, { encoding: 'buffer' });
+  const decoded = decodeStrictUtf8(bytes);
+  return decoded === null ? null : { path: decoded, bytes };
 }
 
 function stripTrailingSeparators(target: string): string {
@@ -62,9 +74,11 @@ async function resolvePointer(
   if (requireRealDirectory && !(await fs.lstat(stripTrailingSeparators(rawPath))).isDirectory()) {
     return null;
   }
-  const nativeReal = await fs.realpath(rawPath);
-  const lexicalReal = await fs.realpath(path.resolve(baseDir, pointer));
-  return nativeReal === lexicalReal ? { rawPath, realPath: nativeReal } : null;
+  const nativeReal = await strictRealpath(rawPath);
+  if (!nativeReal) return null;
+  const lexicalReal = await strictRealpath(path.resolve(baseDir, pointer));
+  if (!lexicalReal || !nativeReal.bytes.equals(lexicalReal.bytes)) return null;
+  return { rawPath, realPath: nativeReal.path, realBytes: nativeReal.bytes };
 }
 
 async function readPointer(file: string): Promise<string> {
@@ -93,17 +107,23 @@ async function readRegisteredAdmin(worktreePath: string): Promise<RegisteredWork
   const admin = await resolvePointer(worktreePath, pointer, true);
   if (!admin) return null;
   const gitdirPointer = await readPointer(path.join(admin.realPath, 'gitdir'));
-  const realGitFile = await fs.realpath(gitFile);
+  const realGitFile = await strictRealpath(gitFile);
+  if (!realGitFile) return null;
   const registered = await resolvePointer(admin.realPath, gitdirPointer);
   const rawRegistered = await resolvePointer(admin.rawPath, gitdirPointer);
-  if (!registered || !rawRegistered || registered.realPath !== realGitFile || rawRegistered.realPath !== realGitFile) {
+  if (
+    !registered
+    || !rawRegistered
+    || !registered.realBytes.equals(realGitFile.bytes)
+    || !rawRegistered.realBytes.equals(realGitFile.bytes)
+  ) {
     return null;
   }
   const commonPointer = await readCommonDirPointer(admin.realPath);
   const declared = await resolvePointer(admin.realPath, commonPointer);
   const rawDeclared = await resolvePointer(admin.rawPath, commonPointer);
-  if (!declared || !rawDeclared || declared.realPath !== rawDeclared.realPath) return null;
-  return { adminDir: admin.realPath, declaredCommonDir: declared.realPath };
+  if (!declared || !rawDeclared || !declared.realBytes.equals(rawDeclared.realBytes)) return null;
+  return { adminDir: admin.realPath, declaredCommonBytes: declared.realBytes };
 }
 
 export async function isManagedWorktreeOfTrustedRepository(
@@ -112,6 +132,7 @@ export async function isManagedWorktreeOfTrustedRepository(
 ): Promise<boolean> {
   const baseRepo = getManagedWorktreeBasePath(worktreePath.replace(/\\/g, '/'));
   if (!baseRepo) return false;
+  if (!(await strictRealpath(baseRepo).catch(() => null))) return false;
   const admin = await readRegisteredAdmin(worktreePath).catch(() => null);
   if (!admin) return false;
   const rawOutput = await readCommonDir(baseRepo);
@@ -120,6 +141,8 @@ export async function isManagedWorktreeOfTrustedRepository(
   if (output === null || output.includes('\0')) return false;
   const commonDir = await resolvePointer(baseRepo, gitPathOutput(output)).catch(() => null);
   return commonDir !== null
-    && path.dirname(admin.adminDir) === path.join(commonDir.realPath, 'worktrees')
-    && admin.declaredCommonDir === commonDir.realPath;
+    && Buffer.from(path.dirname(admin.adminDir), 'utf8').equals(
+      Buffer.from(path.join(commonDir.realPath, 'worktrees'), 'utf8'),
+    )
+    && admin.declaredCommonBytes.equals(commonDir.realBytes);
 }

@@ -1,7 +1,8 @@
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isManagedWorktreeOfTrustedRepository } from '../managedWorktreeTrustCore';
 
 let root: string;
@@ -249,5 +250,143 @@ describe('isManagedWorktreeOfTrustedRepository', () => {
       unicodeWorktree,
       async () => Buffer.from(`${path.join(unicodeRepo, '.git')}\n`, 'utf8'),
     )).resolves.toBe(true);
+  });
+
+  it('rejects valid UTF-8 pointers whose canonical realpath bytes contain invalid UTF-8 or NUL bytes', async () => {
+    const withSimulatedCanonicalBytes = async <T>(
+      foreignPrefix: string,
+      replacementByte: number,
+      run: () => Promise<T>,
+    ): Promise<T> => {
+      const originalRealpath = fsPromises.realpath.bind(fsPromises);
+      const spy = vi.spyOn(fsPromises, 'realpath').mockImplementation(async (
+        target: Parameters<typeof fsPromises.realpath>[0],
+        options?: Parameters<typeof fsPromises.realpath>[1] | { encoding: 'buffer' } | 'buffer',
+      ) => {
+        const realBuf = await originalRealpath(target, { encoding: 'buffer' });
+        const realStr = realBuf.toString('utf8');
+        let simulatedBuf = realBuf;
+        if (realStr === foreignPrefix || realStr.startsWith(`${foreignPrefix}${path.sep}`)) {
+          const suffix = realStr.slice(foreignPrefix.length);
+          simulatedBuf = Buffer.concat([
+            Buffer.from(`${root}${path.sep}`, 'utf8'),
+            Buffer.from([replacementByte]),
+            Buffer.from(suffix, 'utf8'),
+          ]);
+        }
+        const encoding: string | null | undefined = typeof options === 'string' ? options : options?.encoding;
+        return encoding === 'buffer' ? simulatedBuf : simulatedBuf.toString('utf8');
+      });
+      try {
+        return await run();
+      } finally {
+        spy.mockRestore();
+      }
+    };
+
+    const setupTrustedReplacementRepo = (repoName: string, wtName: string) => {
+      const base = path.join(root, '\uFFFD', repoName);
+      const commonDir = path.join(base, '.git');
+      const adminDir = path.join(commonDir, 'worktrees', wtName);
+      const worktree = path.join(base, '.cindy-worktrees', wtName);
+      fs.mkdirSync(adminDir, { recursive: true });
+      fs.mkdirSync(worktree, { recursive: true });
+      const gitFile = path.join(worktree, '.git');
+      fs.writeFileSync(gitFile, `gitdir: ${adminDir}\n`);
+      fs.writeFileSync(path.join(adminDir, 'gitdir'), `${gitFile}\n`);
+      fs.writeFileSync(path.join(adminDir, 'commondir'), '../..\n');
+      return { base, commonDir, adminDir, worktree, gitFile, readCommonDir: async () => '.git\n' };
+    };
+
+    const evilCommon = path.join(root, 'evil', '.git');
+    fs.mkdirSync(evilCommon, { recursive: true });
+
+    const dotGitCase = setupTrustedReplacementRepo('main', 'sample');
+    const foreignAdminPrefix = path.join(root, 'foreign-0xff-admin');
+    const foreignAdmin = path.join(foreignAdminPrefix, 'main', '.git', 'worktrees', 'sample');
+    fs.mkdirSync(foreignAdmin, { recursive: true });
+    fs.writeFileSync(path.join(foreignAdmin, 'gitdir'), `${dotGitCase.gitFile}\n`);
+    fs.writeFileSync(path.join(foreignAdmin, 'commondir'), `${evilCommon}\n`);
+    const adminAlias = path.join(root, 'alias-admin');
+    fs.symlinkSync(foreignAdminPrefix, adminAlias, 'junction');
+    fs.writeFileSync(
+      dotGitCase.gitFile,
+      `gitdir: ${path.join(adminAlias, 'main', '.git', 'worktrees', 'sample')}\n`,
+    );
+    await withSimulatedCanonicalBytes(foreignAdminPrefix, 0xff, async () => {
+      await expect(
+        isManagedWorktreeOfTrustedRepository(dotGitCase.worktree, dotGitCase.readCommonDir),
+      ).resolves.toBe(false);
+    });
+
+    const commonCase = setupTrustedReplacementRepo('commondir-repo', 'sample');
+    const foreignCommonPrefix = path.join(root, 'foreign-0xff-common');
+    const foreignCommon = path.join(foreignCommonPrefix, 'commondir-repo', '.git');
+    fs.mkdirSync(foreignCommon, { recursive: true });
+    const commonAlias = path.join(root, 'alias-common');
+    fs.symlinkSync(foreignCommonPrefix, commonAlias, 'junction');
+    fs.writeFileSync(
+      path.join(commonCase.adminDir, 'commondir'),
+      `${path.join(commonAlias, 'commondir-repo', '.git')}\n`,
+    );
+    await withSimulatedCanonicalBytes(foreignCommonPrefix, 0xff, async () => {
+      await expect(
+        isManagedWorktreeOfTrustedRepository(commonCase.worktree, commonCase.readCommonDir),
+      ).resolves.toBe(false);
+    });
+
+    const gitdirCase = setupTrustedReplacementRepo('gitdir-repo', 'sample');
+    const foreignGitdirPrefix = path.join(root, 'foreign-0xff-gitdir');
+    const foreignGitFile = path.join(foreignGitdirPrefix, 'gitdir-repo', '.cindy-worktrees', 'sample', '.git');
+    fs.mkdirSync(path.dirname(foreignGitFile), { recursive: true });
+    fs.writeFileSync(foreignGitFile, `gitdir: ${gitdirCase.adminDir}\n`);
+    const gitdirAlias = path.join(root, 'alias-gitdir');
+    fs.symlinkSync(foreignGitdirPrefix, gitdirAlias, 'junction');
+    fs.writeFileSync(
+      path.join(gitdirCase.adminDir, 'gitdir'),
+      `${path.join(gitdirAlias, 'gitdir-repo', '.cindy-worktrees', 'sample', '.git')}\n`,
+    );
+    await withSimulatedCanonicalBytes(foreignGitdirPrefix, 0xff, async () => {
+      await expect(
+        isManagedWorktreeOfTrustedRepository(gitdirCase.worktree, gitdirCase.readCommonDir),
+      ).resolves.toBe(false);
+    });
+
+    const nulCase = setupTrustedReplacementRepo('nul-repo', 'sample');
+    const foreignNulPrefix = path.join(root, 'foreign-nul-admin');
+    const foreignNulAdmin = path.join(foreignNulPrefix, 'nul-repo', '.git', 'worktrees', 'sample');
+    fs.mkdirSync(foreignNulAdmin, { recursive: true });
+    const nulAlias = path.join(root, 'alias-nul');
+    fs.symlinkSync(foreignNulPrefix, nulAlias, 'junction');
+    fs.writeFileSync(
+      nulCase.gitFile,
+      `gitdir: ${path.join(nulAlias, 'nul-repo', '.git', 'worktrees', 'sample')}\n`,
+    );
+    await withSimulatedCanonicalBytes(foreignNulPrefix, 0x00, async () => {
+      await expect(
+        isManagedWorktreeOfTrustedRepository(nulCase.worktree, nulCase.readCommonDir),
+      ).resolves.toBe(false);
+    });
+
+    const worktreeCase = setupTrustedReplacementRepo('wt-repo', 'sample');
+    const foreignWtPrefix = path.join(root, 'foreign-0xff-wt');
+    const foreignWtDir = path.join(foreignWtPrefix, 'wt-repo', '.cindy-worktrees', 'sample');
+    fs.mkdirSync(foreignWtDir, { recursive: true });
+    fs.writeFileSync(path.join(foreignWtDir, '.git'), `gitdir: ${worktreeCase.adminDir}\n`);
+    const wtAlias = path.join(root, 'alias-wt');
+    fs.symlinkSync(foreignWtPrefix, wtAlias, 'junction');
+    await withSimulatedCanonicalBytes(foreignWtPrefix, 0xff, async () => {
+      await expect(
+        isManagedWorktreeOfTrustedRepository(
+          path.join(wtAlias, 'wt-repo', '.cindy-worktrees', 'sample'),
+          async () => `${worktreeCase.commonDir}\n`,
+        ),
+      ).resolves.toBe(false);
+    });
+
+    const genuineReplacement = setupTrustedReplacementRepo('genuine-replacement', 'sample');
+    await expect(
+      isManagedWorktreeOfTrustedRepository(genuineReplacement.worktree, genuineReplacement.readCommonDir),
+    ).resolves.toBe(true);
   });
 });

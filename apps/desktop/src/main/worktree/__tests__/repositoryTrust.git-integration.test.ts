@@ -300,4 +300,28 @@ describe('worktrees that Cindy manages', () => {
     });
     expect(reply).toEqual({ status: 'trusted' });
   });
+
+  it('still trust a managed worktree whose gitdir and commondir traverse valid UTF-8 symlinks', async () => {
+    const repo = createRepository(path.join('项目', '符号链接主仓'));
+    const worktree = addWorktree(repo, path.join(repo, '.cindy-worktrees', '符号链接工作树'));
+    const repoAlias = path.join(root, '别名-有效路径');
+    fs.symlinkSync(repo, repoAlias, 'junction');
+    fs.writeFileSync(
+      path.join(worktree, '.git'),
+      `gitdir: ${path.join(repoAlias, '.git', 'worktrees', '符号链接工作树')}\n`,
+    );
+    fs.writeFileSync(
+      path.join(repo, '.git', 'worktrees', '符号链接工作树', 'commondir'),
+      `${path.join(repoAlias, '.git')}\n`,
+    );
+    git(root, 'config', '--global', '--add', 'safe.directory', spelled(repo));
+    actAsAnotherAccount();
+
+    const reply = await resolveRepositoryTrust(worktree);
+    expect(trustedDirectories()).toEqual([spelled(repo), spelled(worktree)]);
+    await expect(detectCwdForHostRead(worktree, {})).resolves.toMatchObject({
+      isGitRepo: true, isInsideWorktree: true, currentBranch: '符号链接工作树',
+    });
+    expect(reply).toEqual({ status: 'trusted' });
+  });
 });
