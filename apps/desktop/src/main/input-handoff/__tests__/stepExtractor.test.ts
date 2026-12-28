@@ -424,6 +424,73 @@ describe('extractStep', () => {
     ]));
     expect(sendOnly.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['发送验证码']);
   });
+
+  it.each([
+    ['Send message', 'Continue editing'],
+    ['Send email', 'Continue editing'],
+    ['发送消息', '继续编辑'],
+    ['发送邮件', '继续编辑'],
+  ])(
+    'keeps legitimate suffixed send submit %s over secondary action %s',
+    (sendLabel, secondaryLabel) => {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/compose', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Message', frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXButton', { title: sendLabel, frame: [100, 260, 140, 36] }),
+        node('0.3', 'AXButton', { title: secondaryLabel, frame: [260, 260, 160, 36] }),
+      ]));
+      expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([sendLabel]);
+    },
+  );
+
+  it.each([
+    ['Send code', 'Sign in to Example'],
+    ['Send verification code', 'Continue'],
+    ['Send SMS code', 'Next'],
+    ['Send OTP', 'Verify account'],
+    ['发送短信验证码', '登录账号'],
+    ['发送校验码', '提交表单'],
+    ['发送动态码', '确认提交'],
+    ['发送确认码', '下一步'],
+  ])(
+    'treats code-sending helper %s as secondary to %s',
+    (helperLabel, submitLabel) => {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Phone', frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXTextField', { title: 'Code', frame: [100, 250, 300, 30] }),
+        node('0.3', 'AXButton', { title: helperLabel, frame: [420, 250, 140, 30] }),
+        node('0.4', 'AXButton', { title: submitLabel, frame: [100, 310, 200, 36] }),
+      ]));
+      expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([submitLabel]);
+    },
+  );
+
+  it.each(['登录选项', '登录方式', '登录帮助', '登录设置', '登录说明', '登录协议', '确认协议', '授权说明', '登录其他账号'])(
+    'keeps offscreen password field and final login button across Chinese auxiliary button %s',
+    (auxLabel) => {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '账号', frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXButton', { title: auxLabel, frame: [100, 250, 120, 30] }),
+        node('0.3', 'AXTextField', { title: '密码', secure: true, frame: [100, 900, 300, 0] }),
+        node('0.4', 'AXButton', { title: '登录', frame: [100, 900, 120, 0] }),
+      ]));
+      expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['账号', '密码']);
+      expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
+    },
+  );
+
+  it('does not select non-submit Chinese option or info buttons as primary action', () => {
+    for (const label of ['登录选项', '登录方式', '登录帮助', '登录设置', '登录说明', '登录协议', '确认协议', '授权说明']) {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '账号', frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXButton', { title: label, frame: [100, 250, 120, 30] }),
+      ]));
+      expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+    }
+  });
 });
 
 describe('contentTypeFor', () => {

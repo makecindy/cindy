@@ -53,8 +53,12 @@ const LOGIN_ADDRESS = /(?:^|[./_-])(?:login|log-in|signin|sign-in|sso|auth|oauth
 const PRIMARY_LABEL =
   /^(?:(?:next|continue|sign ?in|log ?in|login|submit|confirm|allow|authori[sz]e|accept|approve|ok|done|verify|send|proceed)\b|下一步|继续|登录|登入|登陆|提交|确认|确定|允许|授权|同意|验证|完成|发送|进入)/i;
 const INTERMEDIATE_LABEL = /^(?:(?:next|continue|verify|proceed)\b|下一步|继续|验证)/i;
-const SEND_HELPER_LABEL = /^(?:send\b.+|发送.+)/i;
-const CJK_FINAL_SUBMIT_LABEL = /^(?:登录|登入|登陆|提交|确认|确定|允许|授权|同意|完成|进入)/;
+const SEND_CODE_HELPER_LABEL =
+  /^(?:send\s+(?:(?:a|new|the|me)\s+)*(?:(?:verification|security|confirmation|auth(?:entication)?|login|sign-?in|one[- ]time|sms|text|email|\d+[- ]?digit)\s+)*(?:code|otp|pin)\b|发送.*(?:验证码|校验码|动态码|安全码|确认码|(?<![A-Za-z0-9_])otp\b))/i;
+const NON_SUBMIT_CJK_LABEL =
+  /^(?:登录|登入|登陆|提交|确认|确定|允许|授权|同意|验证|发送|进入|下一步|继续).*(?:选项|方式|帮助|设置|说明|协议|条款|政策|须知|指南|详情|问题|管理|提示|教程|规则|隐私)/;
+const CJK_FINAL_SUBMIT_LABEL =
+  /^(?:(?:登录|登入|登陆)(?:账号|帐号|账户|系统|应用)|提交(?:表单|申请|订单|信息|内容)|(?:确认|确定)并?(?:提交|登录|登入|登陆|授权|支付|继续)|(?:同意|授权)并?(?:登录|登入|登陆|继续|提交|授权)|完成(?:登录|注册|验证|提交|设置)|进入(?:系统|应用|首页|主页))$/;
 
 const clip = (text: string) =>
   text.replace(/\s+/g, ' ').trim().slice(0, INPUT_HANDOFF_LABEL_MAX_CHARS);
@@ -457,7 +461,8 @@ function controlIndexAfter(
 }
 
 function isSubmitAction(control: ScreenControl): control is Extract<ScreenControl, { kind: 'button' }> {
-  return control.kind === 'button' && !control.link && PRIMARY_LABEL.test(control.label);
+  return control.kind === 'button' && !control.link &&
+    PRIMARY_LABEL.test(control.label) && !NON_SUBMIT_CJK_LABEL.test(control.label);
 }
 
 function isExactFormEndAction(control: ScreenControl): boolean {
@@ -487,7 +492,7 @@ function primaryActionIndex(controls: ScreenControl[], away: ReadonlySet<string>
   const lastInput = controls.reduce((last, control, i) =>
     i > lastField && i < end && (control.kind === 'choice' || control.kind === 'toggle') ? i : last, lastField);
   const nonHelper = controls.findIndex((control, i) =>
-    i > lastInput && i < end && isSubmitAction(control) && !SEND_HELPER_LABEL.test(control.label));
+    i > lastInput && i < end && isSubmitAction(control) && !SEND_CODE_HELPER_LABEL.test(control.label));
   if (nonHelper >= 0) return nonHelper;
   return controls.findIndex((control, i) => i > lastInput && i < end && isSubmitAction(control));
 }
