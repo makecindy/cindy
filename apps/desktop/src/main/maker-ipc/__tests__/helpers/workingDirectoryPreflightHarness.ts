@@ -3,11 +3,11 @@ import { vi } from 'vitest';
 import { createWorkingDirectoryRecovery } from '../../workingDirectoryRecovery';
 import { createWorkingDirectoryPreflight, type WorkingDirectoryPreflightDeps } from '../../workingDirectoryPreflight';
 
-export function createPreflightHarness() {
+export function createPreflightHarness(allocateFallback?: Parameters<typeof createWorkingDirectoryRecovery>[1]) {
   const dir = path.resolve('/project');
   const directoryStat = { isDirectory: () => true, dev: 7 };
   const io = { stat: vi.fn(async (_dir: string) => directoryStat), mkdir: vi.fn(async () => {}) };
-  const recovery = createWorkingDirectoryRecovery(io);
+  const recovery = createWorkingDirectoryRecovery(io, allocateFallback);
   const recover = vi.spyOn(recovery, 'recover');
   const emitMissing = vi.fn();
   const log = { debug: vi.fn(), warn: vi.fn() };

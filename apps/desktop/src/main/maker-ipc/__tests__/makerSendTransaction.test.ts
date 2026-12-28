@@ -136,7 +136,8 @@ import os from 'node:os';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import * as ownerContext from '../../ownerContext.js';
 import ts from 'typescript';
-import { createWorkingDirectoryRecovery } from '../workingDirectoryRecovery';
+import { createWorkingDirectoryRecovery, worktreeConversationFallbackDir } from '../workingDirectoryRecovery';
+import { getManagedWorktreeBasePath } from '../../../shared/managedWorktreePaths';
 import { createPreflightHarness, filesystemError } from './helpers/workingDirectoryPreflightHarness';
 import { createSharedReconnectFixture } from './helpers/sharedReconnectFixture';
 import { buildCindyMakeTaskNote } from '../../cindy-make/taskNote';
@@ -5694,12 +5695,18 @@ describe('maker SEND transaction', () => {
     if (!restored) expect(current!.send).toHaveBeenCalledWith(expect.stringContaining('still unavailable after restart'), expect.anything());
   });
 
-  it.each([false, true])('sends once after an unrestorable worktree falls back (live runtime: %s)', async (live) => {
+  it.each([false, true])('sends once through preflight after a managed worktree is gone (live runtime: %s)', async (live) => {
     const original = path.resolve('/repo/.cindy-worktrees/missing');
-    const fallback = path.resolve('/owned/dialogues/task');
-    const recovery = createWorkingDirectoryRecovery({
-      stat: vi.fn(async () => ({ isDirectory: () => true })), mkdir: vi.fn(),
-    }, async () => fallback);
+    const fallback = worktreeConversationFallbackDir(path.resolve('/owned/dialogues'), 'session-1', original);
+    const allocate = vi.fn(async () => fallback);
+    const h = createPreflightHarness(allocate);
+    const { recovery } = h;
+    h.deps.getManagedWorktreeBasePath = getManagedWorktreeBasePath;
+    h.io.stat.mockImplementation(async dir => {
+      if (dir === original) throw filesystemError('ENOENT');
+      expect(dir).toBe(fallback);
+      return h.directoryStat;
+    });
     let current = live ? createSession({ workDir: original }) : undefined;
     const old = current;
     const persisted = { workingDir: original, worktreePath: original, resumeSessionId: 'native-history', model: 'gpt-5.4' };
@@ -5707,9 +5714,8 @@ describe('maker SEND transaction', () => {
       getSession: () => current,
       readSessionWorkingDirFromDb: async () => persisted.workingDir,
       readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'codex', ...persisted }),
-      checkWorkDirExists: async (id, dir) => recovery.isFallback(id, dir!)
-        ? recovery.recover(id, dir!)
-        : recovery.recover(id, dir!, undefined, [], 'unrestored-worktree'),
+      checkWorkDirExists: createWorkingDirectoryPreflight(h.deps),
+      isPersistedWorktreeFallback: dir => dir === fallback,
       resolveRecoveredWorkingDir: (id, dir) => recovery.resolve(id, dir),
       peekWorkingDirectoryRecoveryNote: (id, dir) => recovery.peek(id, dir),
       consumeWorkingDirectoryRecoveryNote: (id, note) => recovery.consume(id, note),
@@ -5725,15 +5731,22 @@ describe('maker SEND transaction', () => {
     expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
       workingDir: fallback, resumeSessionId: 'native-history',
     }));
+    expect(h.deps.getManagedWorktreeReadinessForSession).toHaveBeenCalledExactlyOnceWith('session-1', original);
+    expect(allocate).toHaveBeenCalledExactlyOnceWith('session-1', original, 'unrestored-worktree', expect.any(Function));
+    expect(h.io.mkdir).not.toHaveBeenCalled();
+    expect(h.emitMissing).not.toHaveBeenCalled();
     if (old) expect(old.send).not.toHaveBeenCalled();
     expect(current!.send).toHaveBeenCalledOnce();
     expect(current!.send).toHaveBeenCalledWith(expect.stringContaining('could not restore'), expect.anything());
+    expect(current!.send).toHaveBeenCalledWith(expect.stringContaining('or continue editing in the project root'), expect.anything());
     expect(recovery.peek('session-1')).toBeNull();
     expect(persisted.workingDir).toBe(original);
     expect(persisted.worktreePath).toBe(original);
-    await transaction.sendToAgentAccepted('session-1', 'next');
+    await expect(transaction.sendToAgentAccepted('session-1', 'next')).resolves.toMatchObject({ accepted: true });
     expect(deps.bootstrapSession).toHaveBeenCalledOnce();
     expect(current!.send).toHaveBeenCalledTimes(2);
+    expect(current!.send).toHaveBeenLastCalledWith('next', expect.anything());
+    expect(allocate).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])('threads preferFallbackOnMissing to checkWorkDirExists for scheduled sends (live runtime: %s)', async (live) => {
@@ -6304,7 +6317,7 @@ describe('maker SEND transaction', () => {
     expect(deps.bootstrapSession).toHaveBeenCalledOnce();
   });
 
-  it.each(['ready', 'gone'] as const)('checks a removed worktree after unarchiving and before dispatch: %s', async readiness => {
+  it.each(['ready', 'retry', 'gone'] as const)('checks a removed worktree after unarchiving without a fallback allocator: %s', async readiness => {
     const h = createPreflightHarness();
     const dir = '/repo/.cindy-worktrees/original';
     const id = 'archived-local-task';
@@ -6327,7 +6340,11 @@ describe('maker SEND transaction', () => {
       id, agentKind: 'codex', model: 'gpt-5.4', workingDir: dir,
     });
     expect(h.deps.getManagedWorktreeReadinessForSession).toHaveBeenCalledWith(id, dir);
-    expect(h.recover).not.toHaveBeenCalled();
+    if (readiness === 'gone') {
+      expect(h.recover).toHaveBeenCalledExactlyOnceWith(id, dir, undefined, [], 'unrestored-worktree');
+    } else {
+      expect(h.recover).not.toHaveBeenCalled();
+    }
     if (readiness === 'ready') {
       expect(result.accepted).toBe(true);
       expect(restored.send).toHaveBeenCalledOnce();

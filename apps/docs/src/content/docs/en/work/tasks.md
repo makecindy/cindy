@@ -95,8 +95,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-27
-verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
+verified: 2026-12-28
+verifiedRevision: 6622d1dd91b072059a47a9a3c08323cb03cccc9c
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -138,7 +138,11 @@ The desktop and mobile apps each remember your choice for the project. For remot
 
 With automatic cleanup enabled, an idle worktree used by one session may hibernate after the selected period. Cindy keeps copies with uncommitted changes, active or queued work, pending replies, automations or other sessions using them. It also skips large file backups that would leave little space to reclaim. Send another message to restore the copy.
 
-**Done** still archives ordinary sessions under the existing rules. Open an archived session and send a message to resume it. Cindy attempts to restore the workspace first. If recovery fails, follow the recovery prompt and retry. If an archived session had handed work to another session on the same computer, Cindy restores it when the result comes back, handles the result quietly, and archives it again. It stays in the list if something needs your attention.
+**Done** archives ordinary sessions. Open an archived session and send a message to resume it. Cindy tries to restore the workspace first. If Cindy can’t verify its status yet, follow the recovery prompt and retry.
+
+If Cindy confirms that a local managed worktree is gone and can’t be restored, you can keep asking questions in the same session. Cindy automatically uses a separate conversation folder for that session and keeps the original project association. It won’t switch to the main checkout or copy the original code and uncommitted changes into the conversation folder. Restore the worktree or create a new one before editing code.
+
+If an archived session had handed work to another session on the same computer, Cindy restores it when the result comes back, handles the result quietly, and archives it again. It stays in the list if something needs your attention.
 
 If an automation attached to a session will run again within 10 minutes, a new result first stays in **Working** in the inbox. The session moves to **Pending** if that run does not start on time. If a run fails or needs your answer, the session moves to **Pending** right away.
 

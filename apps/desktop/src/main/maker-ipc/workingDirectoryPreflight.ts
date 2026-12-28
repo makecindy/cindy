@@ -199,12 +199,19 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
         log.debug('send: restored missing managed worktree', { sessionId, workingDir });
         return true;
       }
+      const managedWorktree = getManagedWorktreeBasePath(path.resolve(workingDir).replace(/\\/g, '/')) !== null;
+      if (
+        !suppress && managedWorktree && restored === 'gone' &&
+        await workingDirectoryRecovery.recover(sessionId, workingDir, undefined, [], 'unrestored-worktree')
+      ) {
+        workdirLog.debug('workdir preflight recovered', { ...diagnosticContext, action: 'unrestored-worktree', usingFallback: true });
+        return true;
+      }
       let similar: string | null = null;
       const preferFallbackOnMissing = opts?.preferFallbackOnMissing === true;
       if (
         !suppress &&
-        errorCode === 'ENOENT' &&
-        getManagedWorktreeBasePath(path.resolve(workingDir).replace(/\\/g, '/')) === null &&
+        !managedWorktree &&
         await (preferFallbackOnMissing
           ? workingDirectoryRecovery.recover(sessionId, workingDir, undefined, [], 'missing-directory')
           : workingDirectoryRecovery.recover(sessionId, workingDir, async () => {
@@ -235,8 +242,8 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
       }
       workdirLog.warn('workdir preflight blocked', {
         ...diagnosticContext, code: workdirDiagnosticErrorCode(error), reportedReason: 'not-exist',
-        recoveryEligible: errorCode === 'ENOENT',
-        managedWorktree: getManagedWorktreeBasePath(path.resolve(workingDir).replace(/\\/g, '/')) !== null,
+        recoveryEligible: !managedWorktree || restored === 'gone',
+        managedWorktree,
         similarPathFound: !!similar, elapsedMs: Date.now() - startedAt,
       });
       emitWorkDirMissingError(sessionId, workingDir, source, 'not-exist', similar);

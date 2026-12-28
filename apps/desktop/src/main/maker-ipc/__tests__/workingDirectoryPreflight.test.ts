@@ -100,14 +100,32 @@ describe('working directory send preflight', () => {
     expect(h.io.stat).not.toHaveBeenCalled();
   });
 
-  it.each(['present', 'ENOENT'])('never changes an unrecoverable managed checkout to another workspace (%s)', async (state) => {
-    const h = createPreflightHarness();
+  it.each(['present', 'WORKDIR_PROBE_TIMEOUT', 'retry', 'suppressed'])('does not select a conversation directory for a managed checkout on %s', async state => {
+    const allocate = vi.fn(async () => path.resolve('/dialogues/recovery'));
+    const h = createPreflightHarness(allocate);
     h.deps.getManagedWorktreeBasePath = () => h.dir;
-    h.deps.getManagedWorktreeReadinessForSession = async () => 'gone';
-    if (state === 'ENOENT') h.io.stat.mockRejectedValue(filesystemError(state));
-    await expect(createWorkingDirectoryPreflight(h.deps)('s', h.dir, 'codex', null, { preferFallbackOnMissing: true })).resolves.toBe(false);
+    h.deps.getManagedWorktreeReadinessForSession = async () => state === 'retry' ? 'retry' : 'gone';
+    if (state !== 'present') h.io.stat.mockRejectedValue(filesystemError(state === 'WORKDIR_PROBE_TIMEOUT' ? state : 'ENOENT'));
+    await expect(createWorkingDirectoryPreflight(h.deps)('s', h.dir, 'codex', null, {
+      preferFallbackOnMissing: true, suppressMissingBroadcast: state === 'suppressed',
+    })).resolves.toBe(false);
     expect(h.recover).not.toHaveBeenCalled();
-    expect(h.emitMissing.mock.calls[0]?.slice(0, 4)).toEqual(['s', h.dir, 'codex', 'not-exist']);
+    expect(allocate).not.toHaveBeenCalled();
+    if (state === 'suppressed') expect(h.emitMissing).not.toHaveBeenCalled();
+    else expect(h.emitMissing.mock.calls[0]?.slice(0, 4)).toEqual(['s', h.dir, 'codex', 'not-exist']);
+    expect(h.recovery.resolve('s', h.dir)).toBe(h.dir);
+  });
+
+  it('keeps the original binding and reports missing when the isolated directory cannot be allocated', async () => {
+    const allocate = vi.fn().mockRejectedValue(filesystemError('EACCES'));
+    const h = createPreflightHarness(allocate);
+    h.deps.getManagedWorktreeBasePath = () => h.dir;
+    h.io.stat.mockRejectedValue(filesystemError('ENOENT'));
+    await expect(createWorkingDirectoryPreflight(h.deps)('s', h.dir, 'codex')).resolves.toBe(false);
+    expect(allocate).toHaveBeenCalledExactlyOnceWith('s', h.dir, 'unrestored-worktree', expect.any(Function));
+    expect(h.emitMissing).toHaveBeenCalledOnce();
+    expect(h.io.mkdir).not.toHaveBeenCalled();
+    expect(h.deps.findSimilarDirOnDisk).not.toHaveBeenCalled();
     expect(h.recovery.resolve('s', h.dir)).toBe(h.dir);
   });
 
