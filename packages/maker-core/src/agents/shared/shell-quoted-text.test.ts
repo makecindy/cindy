@@ -282,6 +282,22 @@ describe('shell quoted text', () => {
     expect(classifyShellCommand(command, roots)).toBe('prompt-each-time');
   });
 
+  it.each([
+    S`find . -name '-exec' -exec rm -rf -- '-exec' /home/tester/Documents ';'`,
+    S`find . -name '-okdir' -okdir rm -rf -- '-exec' /home/tester/Documents ';'`,
+    S`find . -name '-exec' -exec sh -c "rm -rf -- '-exec' \"/home/tester/Documents\"" ';'`,
+  ])('preserves full argv past flag-shaped operands in %s', (command) => {
+    expect(deleteReason(command)).toBe('home-critical-subdir');
+    expect(classifyShellCommand(command, roots)).toBe('prompt-each-time');
+  });
+
+  it.each([
+    S`find . -name '-exec' -exec git config --file '-exec' --list ';'`,
+    S`find . -name '-exec' -exec grep -r -- '-exec' . ';'`,
+  ])('preserves full credential argv past flag-shaped operands in %s', (command) => {
+    expect(sharedCredentialRead(command)).toBe(true);
+  });
+
   it('scans a long sequence of find actions in one pass', () => {
     const command = `find . ${Array.from({ length: 40_000 }, () => '-exec grep -e x {} \\;').join(' ')}`;
     const check = () => classifyShellCommand(command, roots);
@@ -289,6 +305,9 @@ describe('shell quoted text', () => {
     const withShell = `find . ${Array.from({ length: 2_000 }, () => '-exec grep -e x {} \\;').join(' ')} -exec sh -c "rm -rf \\"~\\"" \\;`;
     const checkWithShell = () => deleteReason(withShell);
     expect(runInNewContext('checkWithShell()', { checkWithShell }, { timeout: 15_000 })).toBe('home-dir');
+    const repeatedFlags = `find . ${Array.from({ length: 3_000 }, () => '-exec echo').join(' ')} ';'`;
+    const checkRepeated = () => deleteReason(repeatedFlags);
+    expect(runInNewContext('checkRepeated()', { checkRepeated }, { timeout: 15_000 })).toBe('review-limit');
   });
 
   it.each([

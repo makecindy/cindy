@@ -1858,12 +1858,17 @@ function runsNestedShell(tokens: string[], depth = 0): boolean {
   if (!command) return true;
   const program = programName(command[0]);
   if (program === 'find') {
-    const actions = findExecCommands(command);
-    if (actions.length === 0) return false;
-    return actions.some(({ argv, terminated }) => {
-      if (!terminated || argv.some((token) => FIND_EXEC_FLAG.test(token))) return true;
-      return runsNestedShell(argv, depth + 1);
-    });
+    for (let i = 0; i < command.length; i += 1) {
+      if (!FIND_EXEC_FLAG.test(command[i])) continue;
+      let end = i + 1;
+      while (end < command.length && !/^(?:\\?;|\+)$/.test(command[end])) end += 1;
+      const argv = command.slice(i + 1, end);
+      if (argv.length > 0 && (end >= command.length
+        || argv.some((token) => FIND_EXEC_FLAG.test(token))
+        || runsNestedShell(argv, depth + 1))) return true;
+      i = end;
+    }
+    return false;
   }
   return program !== 'printf' && !SAFE_READONLY_BINS.has(program) && mentionsShellCommand(command);
 }
@@ -2676,7 +2681,10 @@ function directoryChangeTarget(tokens: string[]): { changesDirectory: boolean; t
 
 const FIND_EXEC_FLAG = /^-(?:exec|ok)(?:dir)?$/i;
 
-function findExecCommands(tokens: string[]): { argv: string[]; dirRelative: boolean; terminated: boolean }[] {
+function findExecCommands(
+  tokens: string[],
+  budget?: ExpansionBudget,
+): { argv: string[]; dirRelative: boolean; terminated: boolean }[] | null {
   const out: { argv: string[]; dirRelative: boolean; terminated: boolean }[] = [];
   for (let i = 0; i < tokens.length; i++) {
     if (!FIND_EXEC_FLAG.test(tokens[i])) continue;
@@ -2685,10 +2693,23 @@ function findExecCommands(tokens: string[]): { argv: string[]; dirRelative: bool
     const terminated = end < tokens.length;
     const starts = [i];
     for (let j = i + 1; j < end; j++) if (FIND_EXEC_FLAG.test(tokens[j])) starts.push(j);
-    starts.forEach((start, index) => {
-      const argv = tokens.slice(start + 1, index === 0 ? end : starts[index + 1] ?? end);
+    let suffixChars = 0;
+    if (budget && starts.length > 1) {
+      for (let j = i + 1; j < end; j++) suffixChars += tokens[j].length + 1;
+    }
+    let cursor = i + 1;
+    for (const start of starts) {
+      if (budget && starts.length > 1) {
+        while (cursor <= start) {
+          suffixChars -= tokens[cursor].length + 1;
+          cursor += 1;
+        }
+        budget.remaining -= suffixChars;
+        if (budget.remaining < 0) return null;
+      }
+      const argv = tokens.slice(start + 1, end);
       if (argv.length > 0) out.push({ argv, dirRelative: /dir$/i.test(tokens[start]), terminated });
-    });
+    }
     i = end;
   }
   return out;
@@ -3042,7 +3063,9 @@ function scopedDestructionReadingNeedsConsent(
       const deletes = tokens.some((token) => token === '-delete');
       const dynamicRoots = findHasDynamicRoots(tokens);
       let execMatchedRm = false;
-      for (const { argv, dirRelative } of findExecCommands(tokens)) {
+      const actions = findExecCommands(tokens, opts.budget);
+      if (!actions) return true;
+      for (const { argv, dirRelative } of actions) {
         const rmTargetsInExec = execCommandRmTargets(argv, depth + 1);
         const execScope = dirRelative ? { ...segmentOpts, cwdUnknown: true } : segmentOpts;
         if (rmTargetsInExec.some((target) => !isMatchedPathPlaceholder(target)
@@ -5136,7 +5159,9 @@ function shellReadingReadsDotenv(
       addNestedPayload(rawTokens.slice(1).join(' '));
     }
     if (executableName(rawTokens[0] ?? '') === 'find') {
-      for (const { argv } of findExecCommands(rawTokens)) addNestedPayload(shellQuoteArgvForReview(argv));
+      const actions = findExecCommands(rawTokens, opts.budget);
+      if (!actions) return true;
+      for (const { argv } of actions) addNestedPayload(shellQuoteArgvForReview(argv));
     }
     const hasGitInvocationText = /\bgit(?:\.exe)?(?:-credential[\w-]*)?\b/i.test(segment);
     const hasNestedGitInvocation = [...nestedCredentialPayloads]
@@ -6735,7 +6760,9 @@ function scanCatastrophicDeleteReading(
       const roots = findDeleteRoots(tokens);
       const deletes = tokens.includes('-delete');
       let execRecursiveRm = false;
-      for (const { argv, dirRelative } of findExecCommands(tokens)) {
+      const actions = findExecCommands(tokens, opts.budget);
+      if (!actions) return REVIEW_LIMIT_REACHED;
+      for (const { argv, dirRelative } of actions) {
         const execScope = dirRelative ? { ...segmentOpts, cwdUnknown: true } : segmentOpts;
         const rmTargets = recursiveDeleteTargets(stripPrivilegeWrappers(argv));
         for (const target of rmTargets) {
