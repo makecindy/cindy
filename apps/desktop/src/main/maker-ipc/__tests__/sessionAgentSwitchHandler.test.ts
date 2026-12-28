@@ -1420,6 +1420,17 @@ describe('same-harness native relocation', () => {
     );
   });
 
+  it.each([['acp', false], ['cc', undefined]] as const)('does not hand a %s speed to the built-in engine that takes over', async (agentKind, expected) => {
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind, model: 'm', providerId: agentKind === 'acp' ? 'acp-plugin:example:engine' : 'anthropic', fastMode: true, source: 'desktop',
+      })),
+    });
+    await performSessionAgentSwitch(deps, { sessionId: 's1', targetAgentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', applyNow: true });
+    const patch = vi.mocked(deps.applyAgentSwitchToDb).mock.calls[0]![1] as { fastMode?: unknown };
+    expect(patch.fastMode).toBe(expected);
+  });
+
   it('preserves the selected plugin effort during prepareCleanSafetyRebuildForSession', async () => {
     const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: string; carriedFastMode?: boolean; permissionMode?: string | null }) => ({
       providerId: target.providerId,

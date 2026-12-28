@@ -933,7 +933,8 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             ...(input.agentDeviceId !== undefined && supported.agentDevice === true
               ? { agentDeviceId: nonLocalAgent ? input.agentDeviceId : null } : {}),
             ...(input.effort ? { effort: input.effort } : {}),
-            ...(input.fast !== undefined ? { fastMode: input.fast } : {}),
+            ...(input.fast !== undefined ? { fastMode: input.fast }
+              : input.carriedFast ? { fastMode: input.carriedFast, fastModeCarried: true as const } : {}),
             permissionMode: input.permissionMode,
             ...(input.workingDir ? { workingDir: input.workingDir } : {}),
             title: input.title,

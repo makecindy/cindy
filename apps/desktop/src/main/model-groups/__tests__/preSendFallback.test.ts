@@ -115,8 +115,7 @@ describe('smart routing pre-send fallback', () => {
 
     startSessionRuntimeFallbackTurn(id);
     await expect(runModelGroupBeforeSend(ports, id)).resolves.toMatchObject({ switched: true });
-    expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({ targetAgentKind: 'pi', model: pi.model }));
-    expect(performCrossSwitch.mock.calls[0]).not.toHaveProperty('0.fastMode', true);
+    expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({ targetAgentKind: 'pi', model: pi.model, fastMode: false }));
   });
 
   it('skips excludedCandidateKeys in evaluateModelGroupBeforeSend and retries next candidate when first switch fails', async () => {

@@ -845,6 +845,20 @@ describe('orca remote worker host', () => {
     expect(resolveAgentSelection.mock.calls[0]).not.toHaveProperty('0.fastMode');
   });
 
+  it('reads a carried speed from the calling computer as a preference', async () => {
+    const resolveAgentSelection = vi.fn(async (_request: object) => { throw new Error('stop'); });
+    const opener = createOrcaRemoteWorkerSessionOpener({
+      ...localModelReaders, openSession: vi.fn() as never, insertSession: vi.fn(async () => {}), bootstrapSession: vi.fn(async () => {}),
+      broadcastSessionCreated: vi.fn(), resolveAgentSelection,
+    });
+    await expect(opener(
+      { ...request, agentKind: 'acp', providerId: 'acp-plugin:example:engine', model: 'm', permissionMode: 'auto', sessionId: 'w_carried', fastMode: true, fastModeCarried: true },
+      { leadDeviceId: 'dev-mac', leadDeviceName: 'Mac', leadSessionId: 'lead-1', leadTitle: 'T', workerLabel: 'w' },
+    )).rejects.toThrow('stop');
+    expect(resolveAgentSelection.mock.calls[0]![0]).toMatchObject({ carriedFastMode: true });
+    expect((resolveAgentSelection.mock.calls[0]![0] as { fastMode?: unknown }).fastMode).toBeUndefined();
+  });
+
   it('unlinks companion collab binding when remote Worker bootstrap fails', async () => {
     const unlinkBotCollabSession = vi.fn(async () => {});
     const opener = createOrcaRemoteWorkerSessionOpener({

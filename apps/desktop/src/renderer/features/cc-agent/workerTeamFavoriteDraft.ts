@@ -1,3 +1,4 @@
+import { isExpandedModelGroupId } from '../../../shared/modelGroups';
 import { deviceLinkBrowseAdapter } from '@/components/new-chat/remoteBrowseAdapters';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { orcaWorkflowsForDevice } from '@/lib/makerTransport';
@@ -60,7 +61,8 @@ export function snapshotWorkerTeamMember(values: WorkerDraftValues, companion?: 
   const providerId = pluginEngine?.providerId ?? values.providerSource;
   const companionDefaults = !!botId && !values.modelSelectionChosen && !values.modelGroup && !pluginEngine;
   const effort = values.modelGroup ? values.routeTaskEffort : pluginEngine ? pluginEngine.effort : values.effort;
-  const fast = pluginEngine ? !values.modelGroup && pluginEngine.fastMode : values.fast;
+  const customGroup = !!values.modelGroup && !isExpandedModelGroupId(values.modelGroup);
+  const fast = pluginEngine ? !customGroup && pluginEngine.fastMode : values.fast;
   const localDirectory = project.target && 'directory' in project.target ? project.target.directory : undefined;
   const workingDir = executionDeviceId
     ? values.remoteDirMode === 'path' ? values.remoteDir.trim() || undefined : undefined

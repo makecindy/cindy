@@ -2080,7 +2080,8 @@ export async function performSessionAgentSwitch(
             providerId: normalizedProviderId,
             sdkSessionId: relocatedNativeId ?? parked?.sdkSessionId ?? null,
             ...(typeof params.effort === 'string' && params.effort ? { effort: params.effort } : {}),
-            ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast') ? { fastMode: params.fastMode } : {}),
+            ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast')
+              ? { fastMode: params.fastMode } : isPluginEngineKind(row.agentKind) ? { fastMode: false } : {}),
             ...(permissionMode ? { permissionMode } : {}),
             ...(agentDeviceChanges || ((orcaGroupReturnRebuild || providerConnectionChanges) && targetAgentDeviceId)
               ? { agentDeviceId: targetAgentDeviceId }

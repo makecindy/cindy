@@ -15,6 +15,6 @@ it('starts a saved plugin engine member with its speed as a preference', () => {
   expect(engine).toMatchObject({ carriedFast: true, approval: { fast: true } });
   expect(engine).not.toHaveProperty('fast');
   expect(routed).not.toHaveProperty('fast');
-  expect(routed).not.toHaveProperty('carriedFast');
+  expect(routed).toMatchObject({ carriedFast: true });
   expect(builtin).toMatchObject({ fast: true });
 });

@@ -15327,6 +15327,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       routeTaskEffort: opts.routeTaskEffort,
       effort: opts.effort,
       fast: opts.fast,
+      ...(opts.carriedFast ? { carriedFast: opts.carriedFast } : {}),
       providerId: opts.providerId,
       delegateTask: opts.delegateTask,
       deferDelegateTask: opts.deferDelegateTask,
@@ -19535,14 +19536,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 assertSelectionCurrent: () => {},
                 beforeMutation: params.beforeMutation,
               }),
-            applySamePluginEngineModel: async (params) =>
-              applySessionRuntimeSelection(
+            applySamePluginEngineModel: async (params) => {
+              const row = await readAgentSwitchSessionRow(params.sessionId);
+              const saved = parseScheduledModelBaseline(row?.scheduledModelBaseline);
+              const fastMode = (saved?.agentKind === 'acp' ? saved.fastMode : row?.fastMode) ?? false;
+              return applySessionRuntimeSelection(
                 params.sessionId,
                 params.model,
                 params.providerId,
-                { effort: params.effort, fastMode: (await readAgentSwitchSessionRow(params.sessionId))?.fastMode ?? false },
+                { effort: params.effort, fastMode },
                 { source: 'user', fastExplicit: false, beforeMutation: params.beforeMutation },
-              ),
+              );
+            },
             commitPermissionMode: (id, mode, beforeMutation) =>
               commitSessionPermissionMode(id, mode, false, beforeMutation),
             getBuiltinSessionRuntime: async (id) => {

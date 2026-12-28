@@ -145,7 +145,10 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
   onPersistenceStarted?(): void;
   deferGitInit?: boolean;
 }): OrcaRemoteWorkerHostDeps['openSession'] {
-  return async (request, lead, owned) => {
+  return async (opened, lead, owned) => {
+    const { fastModeCarried, ...requested } = opened;
+    let request: WorkerSelectionRequest = fastModeCarried && opened.agentKind === 'acp'
+      ? { ...requested, fastMode: undefined, carriedFastMode: requested.fastMode } : requested;
     const assertOwner = owned?.check ?? deps.captureOwner?.() ?? (() => {});
     assertOwner();
     let companion: OrcaRemoteWorkerCompanionSummary | undefined;

@@ -522,7 +522,7 @@ export async function runModelGroupBeforeSend(
         : (row.effort ?? null);
       const nextEffort = switchDecision.target.effort ?? fallbackEffort;
       const crossEffort = recoveringScheduledBaseline ? nextEffort ?? undefined : switchDecision.target.effort;
-      const crossFastMode = recoveringScheduledBaseline || switchDecision.target.agentKind === 'acp'
+      const crossFastMode = leavesPluginSpeed || recoveringScheduledBaseline || switchDecision.target.agentKind === 'acp'
         ? nextFastMode
         : selectedFastMode;
       if (!useCrossPath) {

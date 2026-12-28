@@ -97,7 +97,7 @@ export function savedTeamBatchMembers(
       ...(member.worktree ? { new_worktree: { source_branch: member.worktree.sourceBranch } } : {}),
       ...(member.executionDeviceId ? { execution_device_id: member.executionDeviceId } : {}),
     };
-    const carriedFast = member.agent === 'acp' && !member.modelGroup ? member.fast : undefined;
+    const carriedFast = member.agent === 'acp' ? member.fast : undefined;
     const approval = {
       ...input,
       ...(carriedFast ? { fast: carriedFast } : {}),

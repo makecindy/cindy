@@ -523,6 +523,7 @@ export interface OrcaWorkerCreationDeps {
     agentDeviceId?: string | null;
     effort?: string;
     fast?: boolean | 'ultrafast';
+    carriedFast?: boolean | 'ultrafast';
     permissionMode: OrcaWorkerPermissionMode;
     workingDir?: string;
     worktree?: Partial<WorkerWorktreeRequest>;
@@ -1062,6 +1063,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           ...(params.agentDeviceId !== undefined ? { agentDeviceId: params.agentDeviceId } : {}),
           ...(params.effort !== undefined ? { effort: params.effort } : {}),
           ...(params.fast !== undefined ? { fast: params.fast } : {}),
+          ...(params.carriedFast ? { carriedFast: params.carriedFast } : {}),
           permissionMode,
           ...(requestedDir ? { workingDir: requestedDir } : {}),
           ...(params.worktree ? { worktree: params.worktree, assertLease: () => {
