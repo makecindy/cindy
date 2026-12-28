@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { watch } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -45,12 +46,20 @@ const configDir = process.env.CLAUDE_CONFIG_DIR ?? '';
 const args = process.argv.slice(2);
 if (args.includes('login')) {
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ kind: 'login', configDir, email: args.includes('--email') ? args[args.indexOf('--email') + 1] : null }) + '\\n');
-  if (!fs.existsSync(path.join(process.env.HOME, 'next-claude.json'))) process.exit(1);
-  fs.copyFileSync(path.join(process.env.HOME, 'next-claude.json'), path.join(configDir || path.join(process.env.HOME, '.claude'), 'fake-account.json'));
-  process.exit(0);
-}
-const signedOut = !fs.existsSync(path.join(configDir || path.join(process.env.HOME, '.claude'), 'fake-account.json'));
-const account = signedOut ? { signedIn: false } : JSON.parse(fs.readFileSync(path.join(configDir || path.join(process.env.HOME, '.claude'), 'fake-account.json'), 'utf8'));
+  const signIn = () => {
+    if (!fs.existsSync(path.join(process.env.HOME, 'next-claude.json'))) process.exit(1);
+    fs.copyFileSync(path.join(process.env.HOME, 'next-claude.json'), path.join(configDir || path.join(process.env.HOME, '.claude'), 'fake-account.json'));
+    process.exit(0);
+  };
+  const waiting = path.join(process.env.HOME, 'wait-for-login');
+  if (!fs.existsSync(waiting)) signIn();
+  fs.watch(process.env.HOME, () => { if (!fs.existsSync(waiting)) signIn(); });
+  fs.writeFileSync(path.join(process.env.HOME, 'login-started'), String(process.pid));
+  setInterval(() => {}, 60_000);
+} else {
+const saved = path.join(configDir || path.join(process.env.HOME, '.claude'), 'fake-account.json');
+const read = () => fs.existsSync(saved) ? JSON.parse(fs.readFileSync(saved, 'utf8')) : { signedIn: false };
+const account = read();
 const record = kind => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ kind, configDir, resume: args.find(arg => arg.startsWith('--resume='))?.slice('--resume='.length) ?? null }) + '\\n');
 const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
 if (args.includes('status')) {
@@ -65,18 +74,23 @@ if (args.includes('status')) {
     const message = JSON.parse(line);
     if (message.type === 'control_request') {
       const { subtype } = message.request;
+      if (subtype === 'interrupt') send({ type: 'result', subtype: 'error_during_execution', session_id: sessionId, uuid: '11111111-2222-4333-8444-555555555555', is_error: true, duration_ms: 1, duration_api_ms: 1, num_turns: 1, stop_reason: null, total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: {}, permission_denials: [], errors: [] });
       if (subtype === 'initialize' && message.request_id !== 'cindy-init') record('launch');
       send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: subtype === 'get_usage'
         ? { subscription_type: 'max', rate_limits: account.rateLimits } : { commands: [], models: [], agents: [], output_style: 'default', available_output_styles: [] } } });
     } else if (message.type === 'user') {
+      record('turn');
       const base = { session_id: sessionId, uuid: '11111111-2222-4333-8444-555555555555' };
       send({ type: 'system', subtype: 'init', ...base, cwd: process.cwd(), tools: [], mcp_servers: [], model: '${MODEL}', permissionMode: 'default', slash_commands: [], apiKeySource: 'none', output_style: 'default', skills: [], plugins: [], claude_code_version: '2.0.0' });
       send({ type: 'assistant', ...base, parent_tool_use_id: null, message: { id: 'msg', type: 'message', role: 'assistant', model: '${MODEL}', content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } });
       if (line.includes('hold the reply')) return;
       if (line.includes('start a helper')) send({ type: 'system', subtype: 'task_started', ...base, task_id: 'helper', tool_use_id: 'helper-call', description: 'helper', task_type: 'local_agent' });
-      send({ type: 'result', subtype: 'success', ...base, is_error: false, duration_ms: 1, duration_api_ms: 1, num_turns: 1, result: 'ok', stop_reason: 'end_turn', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: {}, permission_denials: [] });
+      const { signedIn } = read();
+      if (signedIn) record('reply');
+      send({ type: 'result', subtype: 'success', ...base, is_error: !signedIn, duration_ms: 1, duration_api_ms: 1, num_turns: 1, result: signedIn ? 'ok' : 'Failed to authenticate. API Error: 401 Invalid authentication credentials', stop_reason: 'end_turn', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: {}, permission_denials: [] });
     }
   }).on('close', () => process.exit(0));
+}
 }
 `;
 
@@ -124,10 +138,11 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
     encrypt: value => Buffer.from(value).toString('base64'), decrypt: value => Buffer.from(value, 'base64').toString(),
   } });
   let held = false;
+  let holds = 0;
   const config = createHostProviderConfig({
     profileDir: profile, ownerId: OWNER, credentials,
     openExternal: async () => { throw new Error('this fixture never opens a browser'); },
-    isProfileHeld: () => held, getClaudeBinary: () => binaryPath, publish: () => {},
+    isProfileHeld: () => held, profileHoldGeneration: () => holds, getClaudeBinary: () => binaryPath, publish: () => {},
   });
   t.after(async () => { await config.close().catch(() => undefined); });
   const harnessRoot = path.join(profile, 'harnesses');
@@ -160,10 +175,22 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
   };
   const nextLogin = (email: string) => fs.writeFileSync(path.join(home, 'next-claude.json'), JSON.stringify({ signedIn: true, email,
     rateLimits: { five_hour: { utilization: 10, resets_at: new Date(Date.now() + 3_600_000).toISOString() } } }));
+  const waitingLogin = async (signIn: () => Promise<unknown>, stop: (pid: number) => unknown) => {
+    const [waiting, started] = ['wait-for-login', 'login-started'].map(name => path.join(home, name)) as [string, string];
+    fs.rmSync(started, { force: true });
+    fs.writeFileSync(waiting, '');
+    const result = signIn().then(() => 'signed in', (error: Error) => error.message);
+    const pid = () => fs.existsSync(started) ? Number(fs.readFileSync(started, 'utf8')) : 0;
+    for await (const _ of watch(home, { signal: t.signal })) if (pid()) break;
+    await stop(pid());
+    fs.rmSync(waiting);
+    return result;
+  };
   const fork = () => graph.agent!.forkSdkSession({ sourceSdkSessionId: HISTORY, upToMessageId: undefined, model: MODEL, providerId: 'anthropic', workingDir: project });
-  const tasks = subscriptionAccountTasks({ client, graph, config, project, agentKind: 'claude-code', model: MODEL, held: () => held,
+  const tasks = subscriptionAccountTasks({ client, graph, config, project, agentKind: 'claude-code', model: MODEL, held: () => held, after: t.after,
     started: (id, sdkSessionId) => writeHistory(readAccountBinding(`task:${id}`, 'anthropic')!.accountId, sdkSessionId) });
-  return { config, graph, historyOf, writeHistory, fork, setAccount, nextLogin, directoryOf, launchedAs, calls, editStore, ...tasks, hold: (value: boolean) => { held = value; } };
+  return { config, graph, profile, historyOf, writeHistory, fork, setAccount, nextLogin, directoryOf, launchedAs, calls, editStore, ...tasks, hold: (value: boolean) => { held = value; if (value) holds++; },
+    waitingLogin, switchTo: (ownerId: string) => configureHostOwner({ userDataDir: profile, ownerId }) };
 }
 
 test('a task on a separately added Claude account starts Claude in that account\'s folder and stays bound to it', unix, async t => {
@@ -688,4 +715,80 @@ test('a main-account task that was open before other accounts were added stops w
   await signInAgain();
   await replied(quiet, 'me again');
   assert.deepEqual(f.launchedAs(), [MAIN, MAIN, MAIN]);
+});
+
+for (const open of [false, true]) {
+  test(`a task that stopped ${open ? 'during a reply' : 'before it could start'} because its Claude login ended goes on with the same account once that signs in again, and answers once`, unix, async t => {
+    const f = await fixture(t);
+    await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.map(account => account.id === SECOND
+      ? { ...account, lastConfirmedIdentity: `${SECOND}@example.com` } : account) }));
+    await writeAccountBindings(['task:task'], 'anthropic', SECOND);
+    const chat = await f.chat('task', 'anthropic');
+    if (open) assert.equal(await chat.say('first'), null);
+    f.setAccount(SECOND, { signedIn: false });
+    const answers = () => f.calls('reply').slice(open ? 1 : 0).map(call => call.configDir);
+    assert.match(await chat.say('question') ?? '', open ? /401/ : /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+    f.nextLogin(`${SECOND}@example.com`);
+
+    await f.config.subscriptionAccounts.change({ action: 'login', providerId: 'anthropic', accountId: SECOND, loginKey: 'one' });
+    assert.deepEqual(answers(), [], 'signing in alone sends nothing');
+    assert.equal(await chat.retry(), null);
+
+    assert.deepEqual(answers(), [f.directoryOf(SECOND)]);
+    assert.ok(f.launchedAs().every(account => account === SECOND), JSON.stringify(f.launchedAs()));
+    assert.equal(readAccountBinding('task:task', 'anthropic')?.accountId, SECOND);
+    if (!open) assert.deepEqual(await chat.said(), ['question']);
+  });
+}
+
+for (const [name, accountId] of [['an extra', SECOND], ['the main', 'default']] as const) {
+  test(`signing in ${name} Claude account again keeps the old login, still usable, when it is cancelled, fails, is given up on, or the desktop app takes over`, unix, async t => {
+    const f = await fixture(t);
+    await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.map(account => ({ ...account, lastConfirmedIdentity: `${account.id}@example.com` })) }));
+    await writeAccountBindings(['task:task'], 'anthropic', accountId);
+    const login = () => fs.readFileSync(path.join(f.directoryOf(accountId), 'fake-account.json'), 'utf8');
+    const before = login();
+    const signIn = () => f.config.subscriptionAccounts.change({ action: 'login', providerId: 'anthropic', accountId, loginKey: 'one' });
+    for (const [stop, reason] of [
+      [() => {}, 'login_failed'],
+      [(pid: number) => { process.kill(pid); }, 'login_failed'],
+      [() => f.config.subscriptionAccounts.change({ action: 'cancel', providerId: 'anthropic', loginKey: 'one' }), 'login_cancelled'],
+      [() => { f.hold(true); f.hold(false); }, 'login_cancelled'],
+    ] as const) {
+      assert.equal(await f.waitingLogin(signIn, stop), reason, String(stop));
+      assert.equal(login(), before);
+    }
+
+    await f.runTask('task', 'anthropic');
+    assert.deepEqual(f.launchedAs(), [accountId === 'default' ? MAIN : SECOND]);
+  });
+}
+
+test('a Claude account added while Cindy switches accounts is saved for neither person', unix, async t => {
+  const f = await fixture(t);
+  const files = () => fs.readdirSync(f.profile, { recursive: true, encoding: 'utf8' }).filter(name => name.endsWith('.json')).sort()
+    .map(name => `${name}\n${fs.readFileSync(path.join(f.profile, name), 'utf8')}`);
+  const before = files();
+  f.nextLogin('work@example.com');
+
+  const result = await f.waitingLogin(() => f.config.subscriptionAccounts.change({ action: 'create', providerId: 'anthropic', loginKey: 'one' }), () => { f.switchTo('someone-else'); });
+
+  assert.notEqual(result, 'signed in');
+  assert.deepEqual(files(), before);
+});
+
+test('an account a task is answering with cannot be removed, and once it is gone the task says so instead of using another', unix, async t => {
+  const f = await fixture(t);
+  await writeAccountBindings(['task:task'], 'anthropic', SECOND);
+  const chat = await f.chat('task', 'anthropic');
+  const remove = () => f.config.subscriptionAccounts.change({ action: 'remove', providerId: 'anthropic', accountId: SECOND });
+  await chat.answering('hold the reply');
+
+  await assert.rejects(remove(), { message: 'Account is in use' });
+  assert.equal(chat.queue.isTurnRunning('task'), true);
+  await chat.queue.stop('task', { keepQueue: false });
+  await remove();
+
+  assert.match(await chat.say('question') ?? '', /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+  assert.deepEqual([f.launchedAs(), f.calls('turn').length], [[SECOND], 1]);
 });

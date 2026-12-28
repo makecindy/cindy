@@ -63,19 +63,26 @@ const catalog = ${JSON.stringify({ models: [{ slug: MODEL }] }, null, 2)};
 const record = (kind, extra = {}) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ kind, home, ...extra }) + '\\n');
 const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
 const args = process.argv.slice(2);
+const signedIn = () => { fs.copyFileSync(path.join(process.env.HOME, 'next-login.json'), path.join(home, 'auth.json')); record('other', { settings: fs.existsSync(path.join(home, 'config.toml')) ? fs.readFileSync(path.join(home, 'config.toml'), 'utf8') : '' }); process.exit(0); };
+if (args[0] === 'login') fs.rmSync(path.join(home, 'auth.json'), { force: true });
 if (args[0] === 'login' && fs.existsSync(path.join(process.env.HOME, 'wait-for-login'))) {
-  fs.writeFileSync(path.join(process.env.HOME, 'login-started'), '');
+  fs.watch(process.env.HOME, () => { if (!fs.existsSync(path.join(process.env.HOME, 'wait-for-login'))) signedIn(); });
+  fs.writeFileSync(path.join(process.env.HOME, 'login-started'), String(process.pid));
   setInterval(() => {}, 60_000);
 } else {
-if (args[0] === 'login') fs.copyFileSync(path.join(process.env.HOME, 'next-login.json'), path.join(home, 'auth.json'));
+if (args[0] === 'login') signedIn();
 if (!args.includes('app-server')) { record('other', { args }); process.exit(0); }
 const ephemeral = args.some(arg => arg.includes('cli_auth_credentials_store="ephemeral"'));
-let token = ephemeral ? null : JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).tokens.access_token;
+const onDisk = () => fs.existsSync(path.join(home, 'auth.json')) ? JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).tokens.access_token : null;
+let token = ephemeral ? null : onDisk();
 const account = () => token ? JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).fake : {};
 const used = () => ({ ...account(), ...(fs.existsSync(${JSON.stringify(quota)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(quota)}, 'utf8'))[account().id] : {}) }).usedPercent;
 let threads = 0;
+let refreshed = () => {};
+const revoked = path.join(process.env.HOME, 'revoked-token');
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
-  const { id, method, params } = JSON.parse(line);
+  const { id, method, params, result } = JSON.parse(line);
+  if (id === 'refresh') return refreshed(result?.accessToken);
   if (id === undefined || !method) return;
   const threadId = params?.threadId ?? '01990000-0000-7000-8000-' + String(process.pid * 100 + (++threads)).padStart(12, '0');
   if (method === 'account/login/start') token = params.accessToken;
@@ -87,9 +94,20 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     const turn = { id: 'turn-' + process.pid + '-' + id, status: 'inProgress' };
     send({ id, result: { turn } });
     send({ method: 'turn/started', params: { threadId, turn } });
-    send({ method: 'item/completed', params: { threadId, turnId: turn.id, item: { id: 'reply', type: 'agentMessage', text: 'ok' } } });
-    send({ method: 'turn/completed', params: { threadId, turn: { ...turn, status: 'completed' } } });
-    return;
+    const reply = () => {
+      record('reply', { token });
+      send({ method: 'item/completed', params: { threadId, turnId: turn.id, item: { id: 'reply', type: 'agentMessage', text: 'ok' } } });
+      send({ method: 'turn/completed', params: { threadId, turn: { ...turn, status: 'completed' } } });
+    };
+    if (!fs.existsSync(revoked) || fs.readFileSync(revoked, 'utf8') !== token) return reply();
+    refreshed = renewed => {
+      if (renewed && renewed !== token) { token = renewed; return reply(); }
+      const error = { message: 'unexpected status 401 Unauthorized', codexErrorInfo: 'unauthorized', additionalDetails: null };
+      send({ method: 'error', params: { threadId, turnId: turn.id, willRetry: false, error } });
+      send({ method: 'turn/completed', params: { threadId, turn: { ...turn, status: 'failed', error } } });
+    };
+    if (ephemeral) return send({ id: 'refresh', method: 'account/chatgptAuthTokens/refresh', params: { reason: 'unauthorized', previousAccountId: 'workspace-' + account().id } });
+    return refreshed(onDisk());
   }
   const thread = { thread: { id: threadId }, model: '${MODEL}', modelProvider: 'openai', cwd: process.cwd() };
   if (method === 'account/rateLimits/read' && used() === 'unreadable') return send({ id, error: { code: -32000, message: 'usage is unavailable' } });
@@ -254,7 +272,7 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
   t.after(() => claudeProxy.close());
   await claudeProxy.ready();
   graph = createHostAgentGraph({ userDataDir: profile, harnessRoot, gateway: null, getManagedSkills: () => [], binaryPath: claudeBinary, codexBinaryPath: codexBinary, piBinaryPath: piBinary,
-    codexRuntime, claudeProxy, mcpRuntime, mcpProviders: [], storage: new OwnerSessionStorage({ db: () => client }), isProfileHeld, providerConfig: config, ...graphPorts } as never);
+    codexRuntime, claudeProxy, mcpRuntime, mcpProviders: [], storage: new OwnerSessionStorage({ db: () => client }), isProfileHeld, profileHoldGeneration: () => holds, providerConfig: config, ...graphPorts } as never);
   t.after(() => graph.maker.shutdown?.());
   t.after(() => graph.piPackages.close());
   t.after(closeCliProxyBridge);
@@ -265,7 +283,7 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
     const { id } = token ? JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString()).fake : { id: 'none' };
     return id === 'default' ? MAIN : id as string;
   };
-  const tasks = subscriptionAccountTasks({ client, graph, config, project, agentKind: 'codex', model: MODEL, codexHistory: codexRuntime.codexHistory, held: isProfileHeld,
+  const tasks = subscriptionAccountTasks({ client, graph, config, project, agentKind: 'codex', model: MODEL, codexHistory: codexRuntime.codexHistory, held: isProfileHeld, after: t.after,
     started(_id, threadId) {
       const folder = path.join(calls('launch').at(-1)!.home, 'sessions', '2026', '11', '18');
       fs.mkdirSync(folder, { recursive: true });
@@ -286,15 +304,27 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
     if (before) fs.writeFileSync(file, before, { mode: 0o600 });
     return token;
   };
-  const waitForLogin = () => fs.writeFileSync(path.join(home, 'wait-for-login'), '');
-  const loginStarted = async () => {
-    for await (const _ of watch(home, { signal: t.signal })) if (fs.existsSync(path.join(home, 'login-started'))) return;
+  const revoke = (id: string) => fs.writeFileSync(path.join(home, 'revoked-token'), JSON.parse(fs.readFileSync(path.join(directoryOf(id), 'auth.json'), 'utf8')).tokens.access_token);
+  const waitForLogin = () => {
+    fs.rmSync(path.join(home, 'login-started'), { force: true });
+    fs.writeFileSync(path.join(home, 'wait-for-login'), '');
   };
-  return { config, graph, project, profile, directoryOf, setAccount, nextLogin, waitForLogin, loginStarted, published, remoteOpen, tokenOf, calls, requests, home, editStore, ...tasks,
+  const loginStarted = async () => {
+    const pid = () => fs.existsSync(path.join(home, 'login-started')) ? Number(fs.readFileSync(path.join(home, 'login-started'), 'utf8')) : 0;
+    for await (const _ of watch(home, { signal: t.signal })) if (pid()) return pid();
+    throw new Error('the sign-in never started');
+  };
+  const personSignsIn = () => fs.rmSync(path.join(home, 'wait-for-login'));
+  const savedLogins = () => [home, profile].flatMap(root => fs.readdirSync(root, { recursive: true, encoding: 'utf8' }).map(name => path.join(root, name)))
+    .filter(name => /(?:auth|account|subscription-accounts)\.json$/.test(name) || /login-[^/]*$/.test(path.dirname(name)))
+    .filter(name => fs.lstatSync(name).isFile()).sort()
+    .map(name => `${name}\n${fs.readFileSync(name, 'utf8')}`);
+  return { config, graph, project, profile, directoryOf, setAccount, nextLogin, revoke, waitForLogin, loginStarted, personSignsIn, savedLogins, published, remoteOpen, tokenOf, calls, requests, home, editStore, ...tasks,
     launchedAs: () => calls('launch').map(call => accountOf(call.token)),
     sentAs: () => requests.filter(request => request.url.includes('/codex/')).map(request => accountOf(request.authorization?.replace(/^Bearer /, '') ?? null)),
     answer,
     renewals: () => requests.filter(request => request.url.includes('/oauth/token')).map(request => new URLSearchParams(request.body).get('refresh_token')),
+    switchTo: (ownerId: string) => configureHostOwner({ userDataDir: profile, ownerId }),
     setUsed: (id: string, usedPercent: FakeAccount['usedPercent']) => fs.writeFileSync(quota, JSON.stringify({ [id]: { usedPercent } })),
     respondWith: (next: typeof respond) => { respond = next; }, hold: (value: boolean) => { held = value; if (value) holds++; } };
 }
@@ -958,7 +988,6 @@ test('a ChatGPT account added on Host signs in to its own folder, leaves the mai
   const f = await fixture(t);
   const mainLogin = fs.readFileSync(path.join(f.home, '.codex', 'auth.json'), 'utf8');
   f.nextLogin({});
-  fs.writeFileSync(path.join(f.home, '.codex', 'auth.json'), mainLogin);
 
   const connection = await f.config.subscriptionAccounts.change({ action: 'create', providerId: 'openai', loginKey: 'one' });
 
@@ -986,16 +1015,34 @@ test('an expired ChatGPT account signed in again on Host runs its old task with 
 test('the main ChatGPT account kept in the Codex app is signed in again there without touching its settings', unix, async t => {
   const f = await fixture(t);
   const settings = path.join(f.home, '.codex', 'config.toml');
-  fs.writeFileSync(settings, 'model = "fixture"\n');
+  const chosen = 'model = "fixture"\nforced_chatgpt_workspace_id = "workspace-default"\n';
+  fs.writeFileSync(settings, chosen);
   const renewed = f.nextLogin({}, 2);
 
   await f.config.subscriptionAccounts.change({ action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'one' });
   await f.runTask('main-task', 'openai');
 
-  assert.deepEqual(f.calls('other').map(call => call.home), [path.join(f.home, '.codex')]);
+  assert.deepEqual(f.calls('other').map(call => path.dirname(call.home)), [path.join(f.home, '.codex')]);
   assert.equal(f.calls('launch').at(-1)!.token, renewed);
-  assert.equal(fs.readFileSync(settings, 'utf8'), 'model = "fixture"\n');
+  assert.equal(fs.readFileSync(settings, 'utf8'), chosen);
+  assert.match((f.calls('other')[0] as unknown as { settings: string }).settings, /^forced_chatgpt_workspace_id = "workspace-default"$/m);
 });
+
+for (const [name, settings, reason] of [
+  ['keeps its login in the keychain', 'cli_auth_credentials_store = "keyring"\n', 'not_a_subscription'],
+  ['has settings nobody can read', 'model = \n', 'codex_config_invalid'],
+] as const) {
+  test(`a Codex app that ${name} is left alone when its account signs in again`, unix, async t => {
+    const f = await fixture(t);
+    fs.writeFileSync(path.join(f.home, '.codex', 'config.toml'), settings);
+    f.nextLogin({}, 2);
+    const before = f.savedLogins();
+
+    await assert.rejects(f.config.subscriptionAccounts.change({ action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'one' }), { message: reason });
+
+    assert.deepEqual([f.calls('other'), f.savedLogins()], [[], before]);
+  });
+}
 
 test('a removed ChatGPT account is gone from the list with its usage, and its task says so instead of moving', unix, async t => {
   const f = await fixture(t);
@@ -1008,7 +1055,7 @@ test('a removed ChatGPT account is gone from the list with its usage, and its ta
   assert.deepEqual(accounts.map(account => account.id), ['default', THIRD]);
   assert.equal(await readStoredAccountUsage('openai', SECOND, []), null);
   assert.notEqual(await readStoredAccountUsage('openai', THIRD, []), null);
-  await assert.rejects(f.runTask('old-task', 'openai'));
+  await assert.rejects(f.runTask('old-task', 'openai'), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
   assert.deepEqual(f.launchedAs(), []);
 });
 
@@ -1073,7 +1120,6 @@ test('the main ChatGPT login Cindy keeps itself is signed in again in place, and
   const own = path.join(f.profile, 'codex-home', 'auth.json');
   const systemLogin = fs.readFileSync(path.join(f.home, '.codex', 'auth.json'), 'utf8');
   const renewed = f.nextLogin({}, 2);
-  fs.writeFileSync(path.join(f.home, '.codex', 'auth.json'), systemLogin);
   fs.writeFileSync(own, systemLogin, { mode: 0o600 });
   bindNativeProviderAuth('openai', { instanceIsolated: true });
   await updatePool('openai', pool => ({ ...pool, legacyCodexDefault: true }));
@@ -1096,4 +1142,102 @@ test('an account that already ran a task uses the new login right after signing 
   await f.runTask('old-task', 'openai');
 
   assert.equal(f.calls('launch').at(-1)!.token, renewed);
+});
+
+for (const open of [false, true]) {
+  test(`a task that stopped ${open ? 'during a reply' : 'before it could start'} because its ChatGPT login ended goes on with the same account once that signs in again, and answers once`, unix, async t => {
+    const f = await fixture(t);
+    await writeAccountBindings(['task:task'], 'openai', SECOND);
+    const chat = await f.chat('task', 'openai');
+    if (open) {
+      assert.equal(await chat.say('first'), null);
+      f.revoke(SECOND);
+    } else f.setAccount(SECOND, { signedIn: false });
+    const answers = () => f.calls('reply').slice(open ? 1 : 0).map(call => call.token);
+    assert.match(await chat.say('question') ?? '', open ? /401 Unauthorized/ : /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+    const renewed = f.nextLogin({}, 2, SECOND);
+
+    await f.config.subscriptionAccounts.change({ action: 'login', providerId: 'openai', accountId: SECOND, loginKey: 'one' });
+    assert.deepEqual(answers(), [], 'signing in alone sends nothing');
+    assert.equal(await chat.retry(), null);
+
+    assert.deepEqual(answers(), [renewed]);
+    assert.deepEqual(f.launchedAs(), [SECOND]);
+    assert.equal(readAccountBinding('task:task', 'openai')?.accountId, SECOND);
+    if (!open) assert.deepEqual(await chat.said(), ['question']);
+  });
+}
+
+const LOGIN_PLACES = {
+  'an extra account': async () => SECOND,
+  'the main account Cindy keeps': async f => {
+    fs.copyFileSync(path.join(f.home, '.codex', 'auth.json'), path.join(f.profile, 'codex-home', 'auth.json'));
+    bindNativeProviderAuth('openai', { instanceIsolated: true });
+    await updatePool('openai', pool => ({ ...pool, legacyCodexDefault: true }));
+    return 'default';
+  },
+  'the main account kept in the Codex app': async () => 'default',
+  'an account linked to another Codex folder': async f => {
+    const directory = path.join(f.home, 'other-codex');
+    fs.cpSync(f.directoryOf(SECOND), directory, { recursive: true });
+    const identity = `${SECOND}@example.com`;
+    await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.map(account => account.id !== SECOND ? account
+      : { ...account, linkedLogin: { directory, identity, accountKey: codexAccountDisplayKey(identity, `workspace-${SECOND}`)! } }) }));
+    return SECOND;
+  },
+} satisfies Record<string, (f: Awaited<ReturnType<typeof fixture>>) => Promise<string>>;
+
+for (const [name, prepare] of Object.entries(LOGIN_PLACES)) {
+  test(`signing in ${name} again keeps the old login, still usable, when it is cancelled, fails, is given up on, or the desktop app takes over`, unix, async t => {
+    const f = await fixture(t);
+    const accountId = await prepare(f);
+    await writeAccountBindings(['task:task'], 'openai', accountId);
+    const before = f.savedLogins();
+    const { access_token: token } = JSON.parse(fs.readFileSync(path.join(f.directoryOf(accountId), 'auth.json'), 'utf8')).tokens;
+    const signIn = () => f.config.subscriptionAccounts.change({ action: 'login', providerId: 'openai', accountId, loginKey: 'one' });
+    const stopped = async (reason: RegExp, stop: (pid: number) => unknown) => {
+      f.waitForLogin();
+      const refused = assert.rejects(signIn(), { message: reason });
+      await stop(await f.loginStarted());
+      await refused;
+      assert.deepEqual(f.savedLogins(), before, String(stop));
+    };
+    await stopped(/login_failed/, f.personSignsIn);
+    await stopped(/login_failed/, pid => { process.kill(pid); });
+    f.nextLogin({}, 2, accountId);
+    await stopped(/login_cancelled/, () => f.config.subscriptionAccounts.change({ action: 'cancel', providerId: 'openai', loginKey: 'one' }));
+    await stopped(/login_cancelled|owner changed/, () => { f.hold(true); f.hold(false); f.personSignsIn(); });
+
+    await f.runTask('task', 'openai');
+    assert.deepEqual(f.calls('launch').map(call => call.token), [token]);
+  });
+
+  test(`a sign-in for ${name} that finishes after Cindy switched accounts is saved for neither person`, unix, async t => {
+    const f = await fixture(t);
+    const accountId = await prepare(f);
+    f.nextLogin({}, 2, accountId);
+    f.waitForLogin();
+    const before = f.savedLogins();
+    const signingIn = assert.rejects(f.config.subscriptionAccounts.change({ action: 'login', providerId: 'openai', accountId, loginKey: 'one' }));
+    await f.loginStarted();
+
+    f.switchTo('someone-else');
+    f.personSignsIn();
+    await signingIn;
+
+    assert.deepEqual(f.savedLogins(), before);
+    assert.equal(isNativeProviderAuthBound('openai'), false);
+  });
+}
+
+test('an open task whose ChatGPT account was removed says so, and no other account answers', unix, async t => {
+  const f = await fixture(t);
+  await writeAccountBindings(['task:task'], 'openai', SECOND);
+  const chat = await f.chat('task', 'openai');
+  assert.equal(await chat.say('first'), null);
+
+  await f.config.subscriptionAccounts.change({ action: 'remove', providerId: 'openai', accountId: SECOND });
+
+  assert.match(await chat.say('question') ?? '', /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+  assert.deepEqual([f.launchedAs(), f.calls('turn').length], [[SECOND], 1]);
 });

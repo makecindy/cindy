@@ -42,7 +42,7 @@ const signedOut = { authenticated: false, signingIn: false } as HostSubscription
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; };
 
 async function fixture(context: TestContext, accounts: (Partial<SubscriptionAccountConfig> & { facts?: HostSubscriptionAccountFacts })[],
-  { disconnected = false, listed = true } = {}) {
+  { disconnected = false, listed = true, kind = 'anthropic' as SubscriptionProvider } = {}) {
   const t = lifoCleanup(context);
   const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-subscription-accounts-core-')));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -60,7 +60,7 @@ async function fixture(context: TestContext, accounts: (Partial<SubscriptionAcco
     if (facts) known.set(row.id, facts);
     return row;
   });
-  const list = () => updatePool('anthropic', () => ({ ...defaultPool(), strategy: 'order', accounts: rows, ...(disconnected ? { disconnected: true } : {}) }));
+  const list = () => updatePool(kind, () => ({ ...defaultPool(), strategy: 'order', accounts: rows, ...(disconnected ? { disconnected: true } : {}) }));
   if (listed) await list();
   const state = { held: false, generation: 0, changed: 0, reads: 0, rejected: [] as string[] };
   const facts = {
@@ -78,12 +78,12 @@ async function fixture(context: TestContext, accounts: (Partial<SubscriptionAcco
     onAccountChange: () => () => {},
   };
   const allocator = createMixedAccountAllocator({
-    kind: 'anthropic', subscription: (id, check) => facts.facts('anthropic', id, check), knownSubscription: id => facts.known('anthropic', id),
+    kind, subscription: (id, check) => facts.facts(kind, id, check), knownSubscription: id => facts.known(kind, id),
     apiKeys: { hasKey: () => false, usable: () => false, unavailable: () => true, revision: () => 0 },
-    routeAllows: () => false, legacyCanRun: () => false, assertWritable: () => {}, rejectCredential: id => facts.rejectCredential('anthropic', id),
+    routeAllows: () => false, legacyCanRun: () => kind === 'openai', assertWritable: () => {}, rejectCredential: id => facts.rejectCredential('anthropic', id),
   });
   t.after(() => allocator.close());
-  const core = createHostSubscriptionAccountsCore({ facts, allocators: { anthropic: allocator, openai: allocator }, chatgpt: {} as HostChatgptAccounts, readLegacySubscriptionBelowReserve: async () => undefined, held: () => state.held, holdGeneration: () => state.generation,
+  const core = createHostSubscriptionAccountsCore({ facts, allocators: { anthropic: allocator, openai: allocator }, chatgpt: { profile: async () => ({ configDir: tmp }) } as unknown as HostChatgptAccounts, readLegacySubscriptionBelowReserve: async () => undefined, held: () => state.held, holdGeneration: () => state.generation,
     changed: () => { state.changed++; }, firstReadMs: 0 });
   const start = (taskId: string, options = {}) => core.acquire('anthropic', MODEL, [`task:${taskId}`], false, options);
   const bound = (taskId: string) => readAccountBinding(`task:${taskId}`, 'anthropic')?.accountId;
@@ -92,7 +92,7 @@ async function fixture(context: TestContext, accounts: (Partial<SubscriptionAcco
     const queue: AgentEvent[] = [];
     let wake = deferred<void>();
     let crashed = false;
-    const agent = core.wrap({ kind: 'claude-code', startSession: async () => ({
+    const agent = core.wrap({ kind: kind === 'openai' ? 'codex' : 'claude-code', startSession: async () => ({
       id: 'native', async send(message: string) { if (message === 'broken') throw new Error('could not send'); sent.push(message); },
       async setModel() {}, async close() {}, ...engine,
       async *events() { for (;;) { while (queue.length) yield queue.shift()!; if (crashed) return; await wake.promise; wake = deferred<void>(); } },
@@ -367,6 +367,19 @@ for (const listed of [true, false]) test(`${listed ? 'an extra account' : 'a mai
   assert.equal(occupied(), false, 'an engine that died no longer holds the account');
 });
 
+test('Codex dying on a separate ChatGPT connection no longer holds that account', async t => {
+  const f = await fixture(t, [{ facts: { ...signedIn('work'), models: ['gpt-5.4'] } }], { kind: 'openai' });
+  const [id] = f.ids as [string];
+  const providerId = await createSubscriptionProvider('openai', id, 'Work', () => 'aaaaaaaa');
+  const task = await f.openClaude({ providerId, model: 'gpt-5.4' });
+  await task.send('hello');
+  assert.equal(f.core.running('openai', id), 1);
+
+  await task.crash();
+
+  assert.equal(f.core.occupied('openai', id), false);
+});
+
 test('a task that switches source is held to the main account only while it uses it', async t => {
   const f = await fixture(t, [{ id: 'default', facts: signedOut, reloginIdentity: 'main@example.invalid' }], { listed: false });
   const task = await f.openClaude({ providerId: 'my-endpoint' });
@@ -433,7 +446,7 @@ async function limitedFixture(context: TestContext, kind: SubscriptionProvider, 
       },
     } as never,
     codexHome: () => codexHome, legacyCodexProvider: () => ({ authenticated: false }), held: () => false, holdGeneration: () => 0, changed() {}, assertWritable() {}, remoteInvocationAllowed: () => false,
-    outboundFetch: async () => { throw new Error('this fixture sends no request'); },
+    outboundFetch: async () => { throw new Error('this fixture sends no request'); }, republish: async () => {}, codexAccounts: {} as never, codexBinary: () => null, profileDir: tmp,
   });
   t.after(() => accounts.close());
   accounts.attachCodex({ async readAccountRateLimits() {
@@ -441,7 +454,7 @@ async function limitedFixture(context: TestContext, kind: SubscriptionProvider, 
     const main = { limitId: 'codex', planType: 'plus', ...codexWindow(login.limits.main) };
     return { rateLimits: main, rateLimitsByLimitId: { codex: main,
       ...(login.limits.model === undefined ? {} : { [model]: { limitId: model, limitName: model, planType: 'plus', ...codexWindow(login.limits.model) } }) } };
-  } } as never);
+  } } as never, {} as never);
   const signIn = (email: string, limits: { main: number; model?: number }) => {
     Object.assign(login, { email, limits });
     if (kind === 'anthropic') return;

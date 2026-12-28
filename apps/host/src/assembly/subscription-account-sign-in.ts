@@ -4,13 +4,13 @@ import { createCodexAccountAuth } from '../../../desktop/src/main/maker-host/cod
 import { readCodexLocalAuthPreview } from '../../../desktop/src/main/maker-host/codex-local-auth-state.js';
 import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { AccountServiceUnreachableError } from '../../../desktop/src/main/subscription-accounts/accountServiceError.js';
-import { runCodexProfileLogin } from '../../../desktop/src/main/subscription-accounts/codexProfileLogin.js';
+import { replaceCodexProfileLogin } from '../../../desktop/src/main/subscription-accounts/codexProfileLogin.js';
 import type { HostAccountSignIn } from '../agent/subscriptionAccountCommandsCore.js';
 
 export const HOST_SUBSCRIPTION_ACCOUNT_SIGN_IN_NOTES = {
   own: '目录归 Cindy 的 ChatGPT 账号复用独立连接的登录流程：先在账号目录下的临时目录登录，核对后再替换登录文件，失败会还原。',
-  outside: '登录在 Cindy 以外的 ChatGPT 账号（系统 Codex 登录、用户关联进来的目录）和桌面一样，直接对那个目录跑 codex login，不改用户的配置文件。添加主账号时已经登录就直接用，不重新登录。',
-  main: 'Cindy 自己保存的主 ChatGPT 登录走原有的主账号登录，不另写一套。',
+  outside: '登录在 Cindy 以外的 ChatGPT 账号（系统 Codex 登录、用户关联进来的目录）先在那个目录下的临时目录跑 codex login，成功后才换登录文件，不改用户的配置文件。codex login 一启动就会清掉并吊销所在目录的旧登录，直接对原目录跑的话，中途取消、断网或关掉浏览器都等于把用户登出。用户把登录存在钥匙串里时 Cindy 读不到，直接拒绝。添加主账号时已经登录就直接用，不重新登录。',
+  main: 'Cindy 自己保存的主 ChatGPT 登录走原有的主账号登录，不另写一套。桌面在登录途中接管过，写登录文件前就停下。',
 } as const;
 
 type CodexLogins = Pick<ReturnType<typeof createCodexAccountAuth>, 'loginCodexAccount' | 'cancelCodexAccountLogin'>;
@@ -50,13 +50,15 @@ export function createHostAccountSignIn({ claude, codexAccounts, codexBinary, pr
   }
 
   async function outsideCodexAccount({ accountId, directory, renew, signal, isCurrent }: HostAccountSignIn) {
-    const signedIn = async () => (await readCodexLocalAuthPreview(directory)).authSource === 'oauth';
-    if (renew || !(await signedIn())) {
+    const signedIn = async (home: string) => (await readCodexLocalAuthPreview(home)).authSource === 'oauth';
+    if (renew || !(await signedIn(directory))) {
       const binary = codexBinary();
       if (!binary) throw new Error('codex_binary_missing');
-      await runCodexProfileLogin(binary, directory, signal, reason => reason === 'codex_unreachable'
-        ? new AccountServiceUnreachableError('Codex account request failed') : new Error(reason));
-      if (!(await signedIn())) throw new Error('not_a_subscription');
+      await replaceCodexProfileLogin(binary, directory, signal, reason => reason === 'codex_unreachable'
+        ? new AccountServiceUnreachableError('Codex account request failed') : new Error(reason), async staging => {
+        if (!(await signedIn(staging))) throw new Error('not_a_subscription');
+        if (!isCurrent()) throw new Error('login_cancelled');
+      });
     }
     if (accountId === 'default' && isCurrent()) bindNativeProviderAuth('openai', { sharedSystem: true });
   }

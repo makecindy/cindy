@@ -213,9 +213,9 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
     };
   };
 
-  const leases = new WeakMap<NativeSubscriptionAccount, () => void>();
+  const leases = new WeakMap<NativeSubscriptionAccount['assertCurrent'], () => void>();
   const main: MainAccountUse = {
-    idle: account => leases.get(account)?.(),
+    idle: account => leases.get(account.assertCurrent)?.(),
     opened(handle, account) {
       const task = { handle, account };
       open.add(task);
@@ -334,7 +334,7 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
         facts.rejectCredential(kind, accountId, { owner, ...(kind === 'openai' && token ? { token } : {}) });
       },
     };
-    leases.set(account, () => lease.running(false));
+    leases.set(assertLease, () => lease.running(false));
     return {
       accountId,
       pinned: lease.pinned,

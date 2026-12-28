@@ -400,6 +400,7 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
     afterLogout?: () => Promise<void>;
     systemLogin?: ReturnType<typeof createHostCodexSystemLogin>;
     isProfileHeld?: () => boolean;
+    profileHoldGeneration?: () => number;
     assertNativeLoginUsable?: () => void;
   }) {
   const invalidate = native?.invalidate;
@@ -509,12 +510,14 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
       if (!accounts) throw new Error('Codex account service is unavailable');
       if (logoutOperation) await logoutOperation.catch(() => undefined);
       const logoutsAtStart = logoutsStarted;
+      const holdGeneration = native?.profileHoldGeneration?.();
+      const writable = () => current() && !isProfileHeld() && holdGeneration === native?.profileHoldGeneration?.();
       loginOperationsInFlight += 1;
       try {
-        const result = await accounts.loginCodexAccount('openai', current, undefined, {
+        const result = await accounts.loginCodexAccount('openai', writable, undefined, {
           mode: options?.mode === 'device-code' ? 'device-code' : 'browser', onProgress: options?.onProgress,
         });
-        if (!result.ok || !current()) return { authenticated: false, errorReason: result.reason ?? 'owner_changed' };
+        if (!result.ok || !writable()) return { authenticated: false, errorReason: result.reason ?? 'owner_changed' };
         if (logoutsStarted !== logoutsAtStart) return { authenticated: false, errorReason: 'login_cancelled' };
         const invalidated = readHostCodexInvalidation(codexHome, systemAuthPath);
         if (invalidated) {
@@ -678,7 +681,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       afterLogin: () => options.codexRuntime!.authBoundary.afterLogin(),
       afterLogout: () => options.codexRuntime!.authBoundary.afterLogout(),
       systemLogin: options.codexRuntime!.systemLogin,
-      isProfileHeld: options.isProfileHeld,
+      isProfileHeld: options.isProfileHeld, profileHoldGeneration: options.profileHoldGeneration,
       assertNativeLoginUsable: () => options.codexRuntime!.assertNativeLoginUsable(),
     } : { isProfileHeld: options.isProfileHeld });
   options.codexRuntime?.setLocalHostRetirement(async (reason, preserveSubscriptionAccounts) => {
