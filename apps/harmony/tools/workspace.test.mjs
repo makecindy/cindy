@@ -160,6 +160,33 @@ test('task history presents automatic recovery as a single status without replay
   assert.equal(view.messages.filter(row => row.role === 'user' && row.title === 'voice input').length, 2);
 });
 
+test('collapsed auto-resume statuses preserve assistant turn actions without becoming real user inputs', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { taskPage, messageActionRows } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#resume-boundary');
+  const task = 'resume-actions';
+  const row = (id, role, agentMeta) => ({ id, clientId: id, sessionId: task, role, content: { text: id }, agentMeta });
+  const retry = row('retry', 'user', { autoResume: true, autoResumeOutcome: 'failed' });
+  const resumed = row('resumed', 'user', { autoResume: true, autoResumeOutcome: 'succeeded' });
+  const nested = row('nested', 'user', { autoResume: true, parentUuid: 'child' });
+  const messages = (...retries) => taskPage([row('after', 'assistant'), ...retries.toReversed(), row('before', 'assistant')], task);
+  const actions = rows => rows.filter(item => item.actions).map(item => item.id);
+  const page = messages(retry, resumed);
+  const finished = messageActionRows(page, false, true);
+  assert.deepEqual(actions(finished), ['before', 'after']);
+  assert.equal(finished[0].forkable, true);
+  assert.equal(finished[1].id, 'resumed');
+  assert.equal(finished[1].title, '已重新连接');
+  assert.equal(finished[1].actions, undefined);
+  assert.deepEqual(actions(messageActionRows(page, true, true)), ['before']);
+  assert.deepEqual(actions(messageActionRows(messages(nested), false, true)), ['after']);
+  const mixed = messages(retry, nested);
+  assert.deepEqual(actions(messageActionRows(mixed, false, true)), ['before', 'after']);
+  assert.equal(mixed[2].boundary, false);
+  const firstInput = taskPage([row('first', 'user'), retry], task);
+  assert.equal(messageActionRows(firstInput, false, true).at(-1).rewindable, false);
+});
+
 test('task question history shows each answer once and waits for the pending request list', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });

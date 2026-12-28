@@ -124,11 +124,15 @@ export function messageTimestamp(value) {
   return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
 }
 
+function isTurnBoundary(row) {
+  return row.role === 'user' && !row.agentMeta?.parentUuid;
+}
+
 function messageMetadata(row, content, text, hasMedia) {
   if (row.role !== 'user' && row.role !== 'assistant') return {};
   const meta = row.agentMeta || {};
   const assistant = row.role === 'assistant';
-  const boundary = !assistant && !meta.parentUuid;
+  const boundary = isTurnBoundary(row);
   const eligible = !row.systemCardType && !meta.parentUuid && !meta.autoResume && !meta.failedSamplingAttempt && !isAnsweredAsyncQuestionClientId(row.clientId) &&
     !meta.isStreaming && !meta.streaming && !content?.isStreaming && !content?.streaming &&
     (assistant ? !!text.trim() : (!!text.trim() || hasMedia) && !isSyntheticTriggerText(text));
@@ -160,8 +164,10 @@ export function messageActionRows(history, running, forkAllowed, editAllowed = f
   for (const row of history) {
     if (!hasMessageContent(row) || (row.id !== originId && row.questionHistory?.pending &&
         (!pendingQuestions || pendingQuestions.has(row.questionHistory.requestId)))) continue;
-    if (row.role === 'auto-resume' && rows.at(-1)?.role === 'auto-resume') rows.pop();
-    rows.push(row);
+    if (row.role === 'auto-resume' && rows.at(-1)?.role === 'auto-resume') {
+      const previous = rows.pop();
+      rows.push(previous.boundary && !row.boundary ? { ...row, boundary: true } : row);
+    } else rows.push(row);
   }
   const finals = new Set();
   let last, latestUser, sealed = false;
@@ -204,7 +210,8 @@ export function taskPage(rows, task, viewer = {}) {
     if (row.role === 'user' && row.agentMeta?.autoResume === true) {
       const outcome = row.agentMeta.autoResumeOutcome;
       const title = feedbackText(outcome === 'failed' ? 'resume_failed' : outcome === 'succeeded' ? 'resume_succeeded' : 'resume_neutral');
-      page.push({ id: row.id, clientId: row.clientId || '', role: 'auto-resume', title, createdAt: messageTimestamp(row.createdAt) });
+      page.push({ id: row.id, clientId: row.clientId || '', role: 'auto-resume', title,
+        boundary: isTurnBoundary(row), realUser: false, createdAt: messageTimestamp(row.createdAt) });
       continue;
     }
     const call = row.role === 'assistant' && readVoiceCallRecord(row.agentMeta?.voiceCall);
