@@ -164,12 +164,12 @@ export function settleRetiredCleanup(
       if (handoffs.size === 0) state.handoffs.delete(topic);
       if (succeeded && registry.get(deviceId)?.get(topic)?.get(windowId)?.token === registration) {
         state.remaining.delete(topic);
+      } else {
+        touched.add(token);
       }
-      touched.add(token);
     }
     if (state.remaining.size === 0) retiredBatches.delete(token);
   }
-  if (succeeded) return [];
   return [...touched]
     .map((token) => retiredBatches.get(token)?.batch)
     .filter((batch): batch is WindowGoneSubscriptionBatch => batch !== undefined)

@@ -1563,10 +1563,15 @@ export async function handleSubscribe(
       );
     }
   } else {
-    settleRetiredCleanup(windowId, normalizedDeviceId, topicList, registration, true);
+    const resumed = settleRetiredCleanup(windowId, normalizedDeviceId, topicList, registration, true);
+    const retrying = new Set<string>();
+    for (const batch of resumed) {
+      for (const topic of topicsStillUnsubscribable(batch)) retrying.add(topic);
+      void retryUnsubscribeAfterWindowGone(deps.unsubscribe, batch.deviceId, batch.topics, { batch });
+    }
     const staleTopics = isWindowRegistrationCurrent(
       windowId, normalizedDeviceId, topicList, generation, registration,
-    ) ? [] : topicList.filter((topic) => !snapshotSubscriptions(normalizedDeviceId)
+    ) ? [] : topicList.filter((topic) => !retrying.has(topic) && !snapshotSubscriptions(normalizedDeviceId)
       .find((ref) => ref.deviceId === normalizedDeviceId)?.topics.includes(topic));
     if (staleTopics.length > 0) {
       void deps.unsubscribe(normalizedDeviceId, staleTopics).catch(() => undefined);

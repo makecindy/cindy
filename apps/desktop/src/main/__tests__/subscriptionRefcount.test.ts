@@ -5,6 +5,8 @@ import {
   recordWindowGone,
   resetAll,
   settleRetiredBatch,
+  settleRetiredCleanup,
+  topicsStillUnsubscribable,
   __testing,
 } from '../device-link/subscriptionRefcount';
 
@@ -94,6 +96,22 @@ describe('subscriptionRefcount', () => {
     resetAll();
     expect(__testing.refCount('devA', 'sessions')).toBe(0);
     expect(__testing.refCount('devB', 'session:s1')).toBe(0);
+  });
+
+  it('替换成功时只恢复已退订的主题，仍持有的主题完成交接', () => {
+    const topics = ['sessions', 'session:s1'];
+    recordSubscribe(1, 'devA', topics);
+    const [batch] = recordWindowGone(1);
+    const replacement = Symbol();
+    recordSubscribe(1, 'devA', topics, replacement);
+    recordUnsubscribe(1, 'devA', ['session:s1']);
+    expect(topicsStillUnsubscribable(batch)).toEqual([]);
+
+    expect(settleRetiredCleanup(1, 'devA', topics, replacement, true)).toEqual([batch]);
+    expect(topicsStillUnsubscribable(batch)).toEqual(['session:s1']);
+    settleRetiredBatch(batch, ['session:s1']);
+    expect(__testing.retiredBatchCount()).toBe(0);
+    expect(__testing.refCount('devA', 'sessions')).toBe(1);
   });
 
   it('退订成功后回收 retired batch', () => {
