@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { compareCreatedAt, compareMessageOrder, orderMessages } from '../session/messagePaging';
+import { compareCreatedAt, orderMessages } from '../session/messagePaging';
 import { appendWithSettledToolInputs, projectLargeSettledToolInputs } from '../session/messageToolPayloadProjection';
 import { remoteSessionStore } from '../session/remoteSessionStore';
 import type { RemoteMessage } from '../session/types';
@@ -30,16 +30,21 @@ function pushStep(seconds: number) {
   created(toolResult(`result-${seconds}`, seconds + 2, `tool-${seconds}`));
 }
 
-function localeComparisonsForStep(loaded: number): number {
+function orderingWorkForStep(loaded: number): { comparisons: number; fullSorts: number } {
   remoteSessionStore.clear();
   remoteSessionStore.enterSessionMessageDetail(SESSION);
   remoteSessionStore.setMessages(SESSION, history(loaded));
   const compare = vi.spyOn(String.prototype, 'localeCompare');
+  const sort = vi.spyOn(Array.prototype, 'sort');
   try {
     pushStep(loaded + 10);
-    return compare.mock.calls.length;
+    return {
+      comparisons: compare.mock.calls.length,
+      fullSorts: sort.mock.contexts.filter((list) => (list as unknown[]).length >= loaded).length,
+    };
   } finally {
     compare.mockRestore();
+    sort.mockRestore();
   }
 }
 
@@ -47,13 +52,13 @@ describe('new rows in a conversation that stays open', () => {
   beforeEach(() => remoteSessionStore.clear());
   afterEach(() => remoteSessionStore.clear());
 
-  it('does not repeat locale comparisons for every loaded message', () => {
-    const short = localeComparisonsForStep(100);
-    const long = localeComparisonsForStep(3_000);
+  it('does not sort or locale-compare every loaded message again', () => {
+    const short = orderingWorkForStep(100);
+    const long = orderingWorkForStep(3_000);
     expect(remoteSessionStore.getMessages(SESSION)).toHaveLength(3_003);
     expect(ids().slice(-3)).toEqual(['host-3010', 'use-3010', 'result-3010']);
-    expect(long).toBe(short);
-    expect(long).toBeLessThan(50);
+    expect(long).toEqual({ comparisons: short.comparisons, fullSorts: 0 });
+    expect(long.comparisons).toBeLessThan(50);
   });
 
   it('keeps the full-sort order when rows arrive late, share a time or change time', () => {
@@ -71,12 +76,40 @@ describe('new rows in a conversation that stays open', () => {
     ];
     for (const message of arrivals) created(message);
     created(row('old-31', 'assistant', 3.5));
-    const expected = [...loaded.filter((message) => message.id !== 'old-31'), ...arrivals, row('old-31', 'assistant', 3.5)];
-    const actual = remoteSessionStore.getMessages(SESSION);
-    expect([...ids()].sort()).toEqual(expected.map((message) => message.id).sort());
-    expect(ids()).toEqual([...actual].sort(compareMessageOrder).map((message) => message.id));
-    expect(ids().indexOf('old-31')).toBe(ids().indexOf('old-3') + 1);
-    expect(ids().indexOf('tie-a')).toBeLessThan(ids().indexOf('tie-b'));
+    const expectedIds = loaded.map((message) => message.id).filter((id) => id !== 'old-31');
+    expectedIds.splice(expectedIds.indexOf('old-3') + 1, 0, 'old-31');
+    expectedIds.splice(expectedIds.indexOf('old-5') + 1, 0, 'late');
+    expectedIds.splice(expectedIds.indexOf('old-12') + 1, 0, 'late-use', 'orphan-result');
+    expect(ids()).toEqual([...expectedIds, 'tie-a', 'tie-b', 'no-millis', 'newest']);
+  });
+
+  describe.each(['deleted', 'moved after its question'] as const)('when a pending reply between same-time rows is %s', (change) => {
+    beforeEach(() => {
+      remoteSessionStore.enterSessionMessageDetail(SESSION);
+      if (change === 'deleted') {
+        remoteSessionStore.setMessages(SESSION, [row('answer', 'assistant', 10, { rowid: 2 }), row('live', 'assistant', 10)]);
+        created(row('question', 'user', 10, { rowid: 1 }));
+        remoteSessionStore.removeMessage(SESSION, 'live');
+      } else {
+        remoteSessionStore.setMessages(SESSION, [row('answer', 'assistant', 10, { rowid: 2 })]);
+        remoteSessionStore.applyRemotePush('dev-1', 'maker:event', { sessionId: SESSION, persistId: 'live',
+          event: { type: 'text', data: { text: 'Working', isFinal: false, isFullText: true } } });
+        created(row('question', 'user', 10, { rowid: 1 }));
+      }
+      expect(ids().filter((id) => id !== 'live')).toEqual(['answer', 'question']);
+    });
+
+    it('puts the question first again when a tool row arrives', () => {
+      created(toolUse('use', 12, 'tool'));
+      expect(ids().filter((id) => id !== 'live')).toEqual(['question', 'answer', 'use']);
+    });
+
+    it('puts the question first again when a reply is updated in place', () => {
+      created(row('reply', 'assistant', 11, { rowid: 3 }));
+      expect(ids().filter((id) => id !== 'live')).toEqual(['answer', 'question', 'reply']);
+      created(row('reply', 'assistant', 11, { rowid: 3, content: 'updated' }));
+      expect(ids().filter((id) => id !== 'live')).toEqual(['question', 'answer', 'reply']);
+    });
   });
 
   it.each(['use-first', 'result-first'] as const)('still shortens a large settled tool input (%s)', (arrival) => {
@@ -93,6 +126,13 @@ describe('message ordering helpers', () => {
   it('matches locale order for UTC millisecond times and falls back for other shapes', () => {
     const times = [at(0), at(0.001), at(59.999), at(3600), at(86_400), '2026-01-01T00:00:00Z', '2026-01-01T00:00:00+08:00', ''];
     for (const left of times) for (const right of times) {
+      expect(Math.sign(compareCreatedAt(left, right))).toBe(Math.sign(left.localeCompare(right)));
+    }
+  });
+
+  it('orders malformed times consistently', () => {
+    const [canonical, malformed, short] = ['2026-01-01T00:00:00.000Z', '2026_01_01T00:00:00.000Z', '2026_01_01T00:00:00Z'];
+    for (const [left, right] of [[canonical, malformed], [malformed, short], [canonical, short]] as const) {
       expect(Math.sign(compareCreatedAt(left, right))).toBe(Math.sign(left.localeCompare(right)));
     }
   });

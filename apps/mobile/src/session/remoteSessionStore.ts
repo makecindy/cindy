@@ -111,7 +111,7 @@ import { contentToPreview } from '@/utils/contentPreview';
 import type { MobileSystemCardType } from '@/session/systemCard';
 import type { InputProjection, QueueProjectionSource, PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
 import { sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
-import { clampLiveRowCreatedAt, compareCreatedAt, compareMessageOrder, MESSAGE_PAGE_SIZE, orderMessages, replacementKeepsMessageOrder } from '@/session/messagePaging';
+import { clampLiveRowCreatedAt, compareCreatedAt, compareMessageOrder, MESSAGE_PAGE_SIZE, messagesAreOrdered, orderMessages, replacementKeepsMessageOrder } from '@/session/messagePaging';
 import { normalizeRemoteMoney } from '@/session/remoteMoney';
 import { appendWithSettledToolInputs, projectLargeSettledToolInputs } from '@/session/messageToolPayloadProjection';
 import { setRemoteSessionStoreSizeSource } from '@/debug/jankMetrics';
@@ -1118,6 +1118,7 @@ const messageListBudgetStatsCache = new WeakMap<
 const sessionLastAccessOrder = new Map<string, number>();
 let nextSessionAccessOrder = 0;
 const sessionsOpenedInDetail = new Set<string>();
+const orderedMessageLists = new WeakSet<readonly RemoteMessage[]>();
 const messageStructureTokens = new WeakMap<readonly RemoteMessage[], object>();
 const messageStructureChangedIndexes = new WeakMap<
   readonly RemoteMessage[],
@@ -2812,6 +2813,13 @@ function preserveSessionRuntimeFields(
   return next;
 }
 
+function isOrderedMessageList(list: readonly RemoteMessage[]): boolean {
+  if (orderedMessageLists.has(list)) return true;
+  if (!messagesAreOrdered(list)) return false;
+  orderedMessageLists.add(list);
+  return true;
+}
+
 function normalizeMessages(list: readonly RemoteMessage[]): RemoteMessage[] {
   return projectLargeSettledToolInputs(orderMessages(list));
 }
@@ -3617,10 +3625,13 @@ function upsertMessage(
   }
   if (index < 0) {
     const base = clearOptimisticAsyncAnswerForReply(existing, message) ?? existing;
-    const appended = base.length === 0 || compareMessageOrder(base[base.length - 1], message) <= 0
+    const followsTail = base.length === 0 || compareMessageOrder(base[base.length - 1], message) <= 0;
+    const isToolRow = message.role === 'tool_use' || message.role === 'tool_result';
+    const appended = followsTail && (!isToolRow || isOrderedMessageList(base))
       ? appendWithSettledToolInputs(base, message)
       : null;
     const committed = appended?.messages ?? normalizeMessages([...base, message]);
+    if (appended && orderedMessageLists.has(base)) orderedMessageLists.add(committed);
     if (appended && !appended.projected && base.length > 0) {
       inheritMessageListBudgetStatsOnAppend(base, committed, message);
     }
@@ -3663,10 +3674,12 @@ function upsertMessage(
   const base = clearOptimisticAsyncAnswerForReply(existing, replacement) ?? existing;
   const next = base.slice();
   next[index] = replacement;
+  const fitsNeighbors = replacementKeepsMessageOrder(base, index, replacement);
   const keepsOrder = options.preserveOrderOnReplace === true
     || (replacement.role === 'assistant' && existing[index].role === 'assistant'
-      && replacementKeepsMessageOrder(base, index, replacement));
+      && fitsNeighbors && isOrderedMessageList(base));
   const committed = keepsOrder ? next : normalizeMessages(next);
+  if (keepsOrder && fitsNeighbors && orderedMessageLists.has(base)) orderedMessageLists.add(committed);
   if (options.preserveStructureOnReplace) inheritMessageStructure(existing, committed, index);
   if (keepsOrder) {
     inheritMessageIdentityIndex(existing, committed, index);

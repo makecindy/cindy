@@ -409,11 +409,10 @@ export async function collectCompleteIncrementalMessages(
   return null;
 }
 
+const UTC_MILLISECOND_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
 function isUtcMillisecondTimestamp(value: string): boolean {
-  return value.length === 24
-    && value.charCodeAt(10) === 0x54
-    && value.charCodeAt(19) === 0x2e
-    && value.charCodeAt(23) === 0x5a;
+  return value.length === 24 && UTC_MILLISECOND_TIMESTAMP.test(value);
 }
 
 export function compareCreatedAt(a: string, b: string): number {
@@ -422,11 +421,16 @@ export function compareCreatedAt(a: string, b: string): number {
   return a.localeCompare(b);
 }
 
-export function orderMessages(list: readonly RemoteMessage[]): RemoteMessage[] {
+export function messagesAreOrdered(list: readonly RemoteMessage[]): boolean {
   for (let index = 1; index < list.length; index += 1) {
-    if (compareMessageOrder(list[index - 1]!, list[index]!) > 0) return [...list].sort(compareMessageOrder);
+    if (compareMessageOrder(list[index - 1]!, list[index]!) > 0) return false;
   }
-  return [...list];
+  return true;
+}
+
+export function orderMessages(list: readonly RemoteMessage[]): RemoteMessage[] {
+  const copy = [...list];
+  return messagesAreOrdered(copy) ? copy : copy.sort(compareMessageOrder);
 }
 
 export function replacementKeepsMessageOrder(
