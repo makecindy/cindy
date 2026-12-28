@@ -510,7 +510,9 @@ async function codexOrPiBoundaryFixture(
     replayedAssistantAfterBoundary?: boolean;
     hiddenTurnAfterBoundary?: 'completed' | 'incomplete' | 'accepted-pi-no-output';
     targetAgentMeta?: Record<string, unknown>;
+    activeBranchUserEntryIds?: string[];
     sessionTree?: SessionTreeSnapshot;
+    sessionTreeError?: Error;
   },
 ) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `guarded-rewind-${agentKind}-boundary-`)));
@@ -657,7 +659,14 @@ async function codexOrPiBoundaryFixture(
     id: 'source-native',
     finalDispatchGuard: true,
     setInteractionResolver() {},
-    ...(opts.sessionTree ? { async getSessionTree() { return opts.sessionTree!; } } : {}),
+    ...(opts.activeBranchUserEntryIds
+      ? { async getActiveBranchUserEntryIds() { return opts.activeBranchUserEntryIds!; } }
+      : {}),
+    ...(opts.sessionTree
+      ? { async getSessionTree() { return opts.sessionTree!; } }
+      : opts.sessionTreeError
+        ? { async getSessionTree(): Promise<SessionTreeSnapshot> { throw opts.sessionTreeError; } }
+        : {}),
     async commitRewindFiles(_user: string, _prior: string, callOpts?: RewindCommitOptions, beforeDispatch?: () => void) {
       nativeCalls.push(callOpts);
       beforeDispatch?.();
@@ -667,7 +676,7 @@ async function codexOrPiBoundaryFixture(
   } as unknown as AgentSessionHandle;
   const capabilities = {
     rewind: { supported: true },
-    ...(opts.sessionTree ? { sessionTree: { supported: true } } : {}),
+    ...(opts.sessionTree || opts.sessionTreeError ? { sessionTree: { supported: true } } : {}),
   } as Capabilities;
   const session = new Session({ id: 'source', agentKind, workDir: root, handle, capabilities, logger, turnStallMs: 0 });
   cleanup.push(() => session.close());
@@ -1095,6 +1104,71 @@ test('pi host native-only rewind refuses when an unlinked outputless hidden turn
   assert.equal(f.nativeCalls.length, 0);
   assert.equal(f.sdk(), 'source-native');
 });
+
+for (const withConversation of [true, false] as const) {
+  test(`pi host rewind keeps native rollback when target piEntryId is stale but active branch retains source replay (withConversation=${withConversation})`, async t => {
+    const f = await codexOrPiBoundaryFixture(t, 'pi', 'context_rebuild', {
+      withConversation,
+      rebuildContent: {
+        reason: 'context-overflow',
+        sourceUserClientId: 'q0',
+        handoff: 'overflow summary',
+        consumed: true,
+      },
+      replayedAssistantAfterBoundary: false,
+      targetAgentMeta: { piEntryId: 'stale-replaced-q1-entry' },
+      sessionTree: piRetainedSourceTree,
+    });
+    await f.run('q1');
+    assert.equal(f.nativeCalls.length, 1);
+    assert.equal(f.nativeCalls[0]?.tailTurnsToDrop, 1);
+    assert.equal(f.closes(), 0);
+    assert.equal(f.sdk(), 'source-native');
+    assert.equal(f.markers().length, 1);
+  });
+
+  test(`pi host rewind uses bounded active-branch user probe when getSessionTree would fail (withConversation=${withConversation})`, async t => {
+    const f = await codexOrPiBoundaryFixture(t, 'pi', 'context_rebuild', {
+      withConversation,
+      rebuildContent: {
+        reason: 'context-overflow',
+        sourceUserClientId: 'q0',
+        handoff: 'overflow summary',
+        consumed: true,
+      },
+      replayedAssistantAfterBoundary: false,
+      targetAgentMeta: { piEntryId: 'pi-entry-q1' },
+      activeBranchUserEntryIds: ['pi-entry-q0-replay', 'pi-entry-q1'],
+      sessionTreeError: new Error('pi get_tree failed: RPC response exceeded 16 MiB and was discarded.'),
+    });
+    await f.run('q1');
+    assert.equal(f.nativeCalls.length, 1);
+    assert.equal(f.nativeCalls[0]?.tailTurnsToDrop, 1);
+    assert.equal(f.closes(), 0);
+    assert.equal(f.sdk(), 'source-native');
+    assert.equal(f.markers().length, 1);
+  });
+
+  test(`pi host rewind aborts without closing or rebuilding when active-branch probe fails (withConversation=${withConversation})`, async t => {
+    const f = await codexOrPiBoundaryFixture(t, 'pi', 'context_rebuild', {
+      withConversation,
+      rebuildContent: {
+        reason: 'context-overflow',
+        sourceUserClientId: 'q0',
+        handoff: 'overflow summary',
+        consumed: true,
+      },
+      replayedAssistantAfterBoundary: false,
+      targetAgentMeta: { piEntryId: 'pi-entry-q1' },
+      sessionTreeError: new Error('pi get_tree failed: RPC response exceeded 16 MiB and was discarded.'),
+    });
+    await assert.rejects(f.run('q1'), { code: 'REWIND_UNSUPPORTED_HISTORY' });
+    assert.equal(f.nativeCalls.length, 0);
+    assert.equal(f.closes(), 0);
+    assert.equal(f.sdk(), 'source-native');
+    assert.equal(f.markers().length, 1);
+  });
+}
 
 test('claude-code rewinds a queued batch only after every message was confirmed', async t => {
   const batch = { queuedBatchHeadClientId: 'q1', origin: { kind: 'session' } };

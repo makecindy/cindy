@@ -43,6 +43,7 @@ type FakeSession = {
   isTurnRunning: () => boolean;
   commitRewindFiles: typeof commitRewindFilesMock;
   previewRewindFiles: ReturnType<typeof vi.fn>;
+  getActiveBranchUserEntryIds?: () => Promise<string[]>;
   getSessionTree?: () => Promise<SessionTreeSnapshot>;
 };
 
@@ -146,6 +147,7 @@ const oldAnchorMeta = JSON.stringify({
 
 beforeEach(() => {
   fakeSession.agentKind = 'codex';
+  delete fakeSession.getActiveBranchUserEntryIds;
   delete fakeSession.getSessionTree;
   liveSession = fakeSession;
   sqlite = new Database(':memory:');
@@ -1994,5 +1996,180 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
     const pending = await findPendingAgentHandoff('sess-1');
     expect(pending).toContain('切换前历史');
     expect(pending).not.toContain('后续可见消息');
+  });
+
+  it('pi: keeps native rollback when target piEntryId is stale after retry but active branch retains source replay', async () => {
+    fakeSession.agentKind = 'pi';
+    fakeSession.getSessionTree = vi.fn(async (): Promise<SessionTreeSnapshot> => ({
+      leafId: 'pi-entry-a3',
+      activePathIds: ['pi-entry-u2-replay', 'pi-entry-empty-error', 'pi-entry-u3-replacement', 'pi-entry-a3'],
+      roots: [
+        {
+          id: 'pi-entry-u2-replay',
+          parentId: null,
+          kind: 'message',
+          role: 'user',
+          preview: '溢出触发消息',
+          children: [
+            {
+              id: 'pi-entry-empty-error',
+              parentId: 'pi-entry-u2-replay',
+              kind: 'message',
+              role: 'assistant',
+              preview: '',
+              children: [
+                {
+                  id: 'pi-entry-u3-replacement',
+                  parentId: 'pi-entry-empty-error',
+                  kind: 'message',
+                  role: 'user',
+                  preview: '恢复后新发送的消息',
+                  children: [
+                    {
+                      id: 'pi-entry-a3',
+                      parentId: 'pi-entry-u3-replacement',
+                      kind: 'message',
+                      role: 'assistant',
+                      preview: '新消息回复',
+                      children: [],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }));
+    insertSession({ agentKind: 'pi' });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+    insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '更早历史' }) });
+    insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('更早回复') });
+    insertMessage({
+      id: 'u2',
+      role: 'user',
+      createdAt: 3000,
+      content: JSON.stringify({ text: '溢出触发消息', images: [{ path: '/tmp/overflow.png' }], files: [] }),
+    });
+    insertMessage({
+      id: 'rebuild-1',
+      role: 'context_rebuild',
+      createdAt: 4000,
+      rewindAt: 4000,
+      content: JSON.stringify({
+        reason: 'context-overflow',
+        sourceUserClientId: 'u2',
+        handoff: 'overflow summary',
+        consumed: true,
+      }),
+    });
+    insertMessage({
+      id: 'u3',
+      role: 'user',
+      createdAt: 5000,
+      content: JSON.stringify({ text: '恢复后新发送的消息' }),
+      agentMeta: JSON.stringify({ piEntryId: 'stale-replaced-u3-entry' }),
+    });
+    insertMessage({ id: 'a3', role: 'assistant', createdAt: 6000, content: JSON.stringify('新消息回复') });
+
+    await commitRewindAtMessage('sess-1', 'u3', { requireLatestUser: true, allowFileRestore: false });
+
+    expect(closeSessionMock).not.toHaveBeenCalled();
+    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
+    expect(await findPendingAgentHandoff('sess-1')).toBeNull();
+  });
+
+  it('pi: prefers bounded active-branch user probe over oversized getSessionTree to keep native rollback', async () => {
+    fakeSession.agentKind = 'pi';
+    fakeSession.getActiveBranchUserEntryIds = vi.fn(async () => ['pi-entry-u2-replay', 'pi-entry-u3']);
+    const treeSpy = vi.fn(async (): Promise<SessionTreeSnapshot> => {
+      throw new Error('pi get_tree failed: RPC response exceeded 16 MiB and was discarded.');
+    });
+    fakeSession.getSessionTree = treeSpy;
+    insertSession({ agentKind: 'pi' });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+    insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '更早历史' }) });
+    insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('更早回复') });
+    insertMessage({
+      id: 'u2',
+      role: 'user',
+      createdAt: 3000,
+      content: JSON.stringify({ text: '带大图的溢出源消息', images: [{ path: '/tmp/large.png' }], files: [] }),
+    });
+    insertMessage({
+      id: 'rebuild-1',
+      role: 'context_rebuild',
+      createdAt: 4000,
+      rewindAt: 4000,
+      content: JSON.stringify({
+        reason: 'context-overflow',
+        sourceUserClientId: 'u2',
+        handoff: 'overflow summary',
+        consumed: true,
+      }),
+    });
+    insertMessage({
+      id: 'u3',
+      role: 'user',
+      createdAt: 5000,
+      content: JSON.stringify({ text: '后续消息' }),
+      agentMeta: JSON.stringify({ piEntryId: 'pi-entry-u3' }),
+    });
+    insertMessage({ id: 'a3', role: 'assistant', createdAt: 6000, content: JSON.stringify('后续回复') });
+
+    await commitRewindAtMessage('sess-1', 'u3', { requireLatestUser: true, allowFileRestore: false });
+
+    expect(treeSpy).not.toHaveBeenCalled();
+    expect(closeSessionMock).not.toHaveBeenCalled();
+    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
+    expect(await findPendingAgentHandoff('sess-1')).toBeNull();
+  });
+
+  it('pi: aborts rewind without closing or rebuilding native session when active-branch probe fails', async () => {
+    fakeSession.agentKind = 'pi';
+    fakeSession.getSessionTree = vi.fn(async (): Promise<SessionTreeSnapshot> => {
+      throw new Error('pi get_tree failed: RPC response exceeded 16 MiB and was discarded.');
+    });
+    insertSession({ agentKind: 'pi' });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+    insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '更早历史' }) });
+    insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('更早回复') });
+    insertMessage({
+      id: 'u2',
+      role: 'user',
+      createdAt: 3000,
+      content: JSON.stringify({ text: '带大图的溢出源消息', images: [{ path: '/tmp/large.png' }], files: [] }),
+    });
+    insertMessage({
+      id: 'rebuild-1',
+      role: 'context_rebuild',
+      createdAt: 4000,
+      rewindAt: 4000,
+      content: JSON.stringify({
+        reason: 'context-overflow',
+        sourceUserClientId: 'u2',
+        handoff: 'overflow summary',
+        consumed: true,
+      }),
+    });
+    insertMessage({
+      id: 'u3',
+      role: 'user',
+      createdAt: 5000,
+      content: JSON.stringify({ text: '后续消息' }),
+      agentMeta: JSON.stringify({ piEntryId: 'pi-entry-u3' }),
+    });
+    insertMessage({ id: 'a3', role: 'assistant', createdAt: 6000, content: JSON.stringify('后续回复') });
+
+    await expect(
+      commitRewindAtMessage('sess-1', 'u3', { requireLatestUser: true, allowFileRestore: false }),
+    ).rejects.toMatchObject({ code: 'REWIND_UNSUPPORTED_HISTORY' });
+
+    expect(closeSessionMock).not.toHaveBeenCalled();
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(await findPendingAgentHandoff('sess-1')).toBeNull();
   });
 });

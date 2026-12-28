@@ -425,6 +425,17 @@ describe('Pi runtime capability lifecycle', () => {
     } finally { await handle.close(); }
   });
 
+  it('reads active-branch user entry ids via get_fork_messages without requesting get_tree', async () => {
+    const handle = await new PiAgent(deps()).startSession({ sessionId: 's1', workingDir: cwd, model: 'm' });
+    try {
+      const entryIds = await handle.getActiveBranchUserEntryIds?.();
+      expect(entryIds).toEqual(['rewind-entry']);
+      const types = captured.instances.flatMap((instance) => instance.requests.map((request) => request.type));
+      expect(types).toContain('get_fork_messages');
+      expect(types).not.toContain('get_tree');
+    } finally { await handle.close(); }
+  });
+
   it('clears the old catalog immediately when rewind changes runtime identity', async () => {
     captured.catalogs.s1 = catalog('skill:before-failed-rewind');
     const failedHandle = await new PiAgent(deps()).startSession({ sessionId: 's1', workingDir: cwd, model: 'm' });

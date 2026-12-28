@@ -8844,6 +8844,17 @@ export class PiAgent extends BaseAgent {
         return { sdkSessionId: replacement };
       },
 
+      async getActiveBranchUserEntryIds(): Promise<string[]> {
+        const forkMessages = await proc.request({ type: 'get_fork_messages' });
+        if (!forkMessages.success) {
+          throw new Error(`pi get_fork_messages failed: ${forkMessages.error ?? 'unknown'}`);
+        }
+        const messages = (forkMessages.data as { messages?: Array<{ entryId?: string }> } | undefined)?.messages ?? [];
+        return messages.flatMap((item) =>
+          typeof item?.entryId === 'string' && item.entryId.length > 0 ? [item.entryId] : [],
+        );
+      },
+
       async getSessionTree(): Promise<SessionTreeSnapshot> {
         const resp = await proc.request({ type: 'get_tree' });
         if (!resp.success) throw new Error(`pi get_tree failed: ${resp.error ?? 'unknown'}`);

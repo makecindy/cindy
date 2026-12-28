@@ -283,8 +283,12 @@ export function bindRewindCommitSource(ports: RewindSources) {
       !original.isTurnRunning() &&
       withDb(db => needsPiRetainedTurnTreeCheck(db, original, anchor))
     ) {
-      piActiveUserEntryIds = await readPiActiveBranchUserEntryIds(original);
+      const probe = await readPiActiveBranchUserEntryIds(original);
       assertWriter();
+      if (probe.status === 'failed') {
+        throwIpcError('REWIND_UNSUPPORTED_HISTORY', 'Unable to inspect live Pi session history before rewind');
+      }
+      piActiveUserEntryIds = probe.status === 'ok' ? probe.entryIds : null;
     }
     const plan = () => withDb(db => {
       if (original && !retired && (original.getStatus() !== 'active' || original.isTurnRunning()))

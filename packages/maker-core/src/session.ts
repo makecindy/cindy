@@ -2293,6 +2293,14 @@ export class Session {
     return this.handle.compactSession(instructions, beforeDispatch, reading);
   }
 
+  async getActiveBranchUserEntryIds(): Promise<string[]> {
+    this.ensureActive();
+    if (!this.handle.getActiveBranchUserEntryIds) {
+      throw new NotSupportedError('activeBranchUserEntryIds', { supported: false, reason: 'not-implemented' });
+    }
+    return this.handle.getActiveBranchUserEntryIds();
+  }
+
   async getSessionTree(): Promise<SessionTreeSnapshot> {
     this.ensureActive();
     const status = this.capabilities.sessionTree ?? { supported: false as const, reason: 'not-implemented' as const };

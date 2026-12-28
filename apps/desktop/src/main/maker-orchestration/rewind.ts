@@ -24,7 +24,7 @@ import { buildHandoff, extractPlainText } from '../maker-ipc/agentHandoff.js';
 import { readGitSafetySettings } from '../maker-host/git-safety-settings-store.js';
 import { ownerScopedUserDataPath } from '../appSessionState';
 import type { Session } from '../../renderer/lib/ccAgent.types';
-import type { Maker, RewindFilesResult, SessionTreeNode, SessionTreeSnapshot } from '@cindy/maker-core';
+import { NotSupportedError, type Maker, type RewindFilesResult, type SessionTreeNode, type SessionTreeSnapshot } from '@cindy/maker-core';
 import { hasSubagentParent } from '@cindy/maker-shared/message-render';
 
 import { parseAgentMetaRecord } from '../localDb/messageMutations.js';
@@ -151,16 +151,44 @@ export function extractPiActiveBranchUserEntryIds(tree: SessionTreeSnapshot): st
   return userIds;
 }
 
+export type PiActiveBranchUserEntryProbe =
+  | { status: 'ok'; entryIds: string[] }
+  | { status: 'unsupported' }
+  | { status: 'failed'; error: unknown };
+
+function isNotSupportedError(error: unknown): boolean {
+  return error instanceof NotSupportedError || (error instanceof Error && error.name === 'NotSupportedError');
+}
+
 export async function readPiActiveBranchUserEntryIds(
-  session: { getSessionTree?: () => Promise<SessionTreeSnapshot> } | undefined,
-): Promise<string[] | null> {
-  if (typeof session?.getSessionTree !== 'function') return null;
-  try {
-    const tree = await session.getSessionTree();
-    return extractPiActiveBranchUserEntryIds(tree);
-  } catch {
-    return null;
+  session:
+    | {
+        getActiveBranchUserEntryIds?: () => Promise<string[]>;
+        getSessionTree?: () => Promise<SessionTreeSnapshot>;
+      }
+    | undefined,
+): Promise<PiActiveBranchUserEntryProbe> {
+  if (typeof session?.getActiveBranchUserEntryIds === 'function') {
+    try {
+      return { status: 'ok', entryIds: await session.getActiveBranchUserEntryIds() };
+    } catch (error) {
+      if (!isNotSupportedError(error)) {
+        return { status: 'failed', error };
+      }
+    }
   }
+  if (typeof session?.getSessionTree === 'function') {
+    try {
+      const tree = await session.getSessionTree();
+      return { status: 'ok', entryIds: extractPiActiveBranchUserEntryIds(tree) };
+    } catch (error) {
+      if (isNotSupportedError(error)) {
+        return { status: 'unsupported' };
+      }
+      return { status: 'failed', error };
+    }
+  }
+  return { status: 'unsupported' };
 }
 
 export function hasRetainedPiNativeUserBeforeTail(
@@ -173,7 +201,10 @@ export function hasRetainedPiNativeUserBeforeTail(
   }
   const targetPiEntryId = readLinkedPiUserEntryId({ agentMeta: targetAgentMeta });
   if (targetPiEntryId) {
-    return activeUserEntryIds.indexOf(targetPiEntryId) > 0;
+    const targetIndex = activeUserEntryIds.indexOf(targetPiEntryId);
+    if (targetIndex >= 0) {
+      return targetIndex > 0;
+    }
   }
   return true;
 }
@@ -217,7 +248,12 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
   boundaryRole: SQL | undefined,
   agentKind: 'codex' | 'pi',
   liveSdkSessionId: string | undefined,
-  makerSession: { getSessionTree?: () => Promise<SessionTreeSnapshot> } | undefined,
+  makerSession:
+    | {
+        getActiveBranchUserEntryIds?: () => Promise<string[]>;
+        getSessionTree?: () => Promise<SessionTreeSnapshot>;
+      }
+    | undefined,
 ): Promise<boolean> {
   const db = getDbClient().drizzle;
   const clearedAt = await rereadSessionClearedAt(sessionId);
@@ -353,10 +389,16 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
   }
 
   if (agentKind === 'pi' && (hasConsumedSourceReplay || hasConsumedHiddenUser) && liveSdkSessionId) {
-    const activeUserEntryIds = await readPiActiveBranchUserEntryIds(makerSession);
-    if (activeUserEntryIds && activeUserEntryIds.length > 0) {
+    const probe = await readPiActiveBranchUserEntryIds(makerSession);
+    if (probe.status === 'failed') {
+      throw rewindError(
+        'REWIND_UNSUPPORTED_HISTORY',
+        'Unable to inspect live Pi session history before rewind',
+      );
+    }
+    if (probe.status === 'ok' && probe.entryIds.length > 0) {
       const tailTurns = await loadTailUserTurns(sessionId, target);
-      if (hasRetainedPiNativeUserBeforeTail(activeUserEntryIds, tailTurns.length, target.agentMeta)) {
+      if (hasRetainedPiNativeUserBeforeTail(probe.entryIds, tailTurns.length, target.agentMeta)) {
         return false;
       }
     }

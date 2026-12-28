@@ -1759,6 +1759,8 @@ export interface AgentSessionHandle {
 
   compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>, reading?: ManualCompactReading): Promise<ManualCompactResult>;
 
+  getActiveBranchUserEntryIds?(): Promise<string[]>;
+
   getSessionTree?(): Promise<SessionTreeSnapshot>;
   readonly navigationDispatchGuard?: boolean;
   navigateSessionTree?(
