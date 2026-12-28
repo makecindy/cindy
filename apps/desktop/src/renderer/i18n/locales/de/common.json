@@ -10606,6 +10606,8 @@
         "manageAction": "Verwalten",
         "manageAria": "{{name}} verwalten",
         "oauthAuthorizationExpired": "Autorisierung abgelaufen — erneute Verbindung erforderlich",
+        "oauthReconnectSuggested": "Konto muss möglicherweise erneut verbunden werden",
+        "oauthReconnectSuggestedInSource": "Konto muss möglicherweise in {{name}} erneut verbunden werden",
         "installAria": "{{name}} installieren"
       },
       "market": {
@@ -19642,7 +19644,6 @@
       "steerNotSent": "Nachricht nicht gesendet. Das Einbringen ist vorübergehend nicht verfügbar; dein Entwurf wurde beibehalten.",
       "credentialSwitchApplied": "Der Wechsel des Modellanbieters ist jetzt wirksam.",
       "credentialSwitchFailed": "Wechsel des Modellanbieters fehlgeschlagen. Wähle das Modell erneut.",
-      "sharedAntigravityMemoryHint": "Geteiltes Antigravity greift nicht automatisch auf den lokalen Projektspeicher zu. Wechsle dazu zu einem lokalen Modell, das den Cindy-Speicher unterstützt.",
       "credentialSwitchKeptSettings": "Dieser Wechsel konnte nicht abgeschlossen werden. Die Aufgabe verwendet weiterhin die bisherigen Einstellungen.",
       "modelSwitchContextGuard": {
         "warnToast": "Diese Unterhaltung nutzt bereits {{used}} — etwa {{pct}} % der Kapazität von {{total}} des neuen Modells",

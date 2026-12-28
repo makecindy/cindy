@@ -10708,6 +10708,8 @@
         "manageAction": "Gerenciar",
         "manageAria": "Gerenciar {{name}}",
         "oauthAuthorizationExpired": "Autorização expirada — é necessário reconectar",
+        "oauthReconnectSuggested": "Talvez seja necessário reconectar a conta",
+        "oauthReconnectSuggestedInSource": "Talvez seja necessário reconectar a conta em {{name}}",
         "installAria": "Instalar {{name}}"
       },
       "market": {
@@ -19851,7 +19853,6 @@
       "steerNotSent": "Mensagem não enviada. O encaminhamento está temporariamente indisponível; seu rascunho foi mantido.",
       "credentialSwitchApplied": "A troca de provedor de modelo entrou em vigor.",
       "credentialSwitchFailed": "Falha ao trocar o provedor de modelo. Escolha o modelo novamente.",
-      "sharedAntigravityMemoryHint": "O Antigravity compartilhado não acessa automaticamente a memória local do projeto. Para usá-la, mude para um modelo local compatível com a memória da Cindy.",
       "credentialSwitchKeptSettings": "A troca não foi concluída. A tarefa continuará usando as configurações anteriores.",
       "modelSwitchContextGuard": {
         "warnToast": "Esta conversa já usa {{used}} — cerca de {{pct}}% da capacidade de {{total}} do novo modelo",

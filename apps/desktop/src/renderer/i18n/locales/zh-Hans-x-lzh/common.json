@@ -10543,6 +10543,8 @@
         "manageAction": "理",
         "manageAria": "理 {{name}}",
         "oauthAuthorizationExpired": "授权已失效，须重新连接",
+        "oauthReconnectSuggested": "账号或须重新连接",
+        "oauthReconnectSuggestedInSource": "账号或须重新连接，请至「{{name}}」中为之",
         "installAria": "纳 {{name}}"
       },
       "market": {
@@ -19517,7 +19519,6 @@
       "steerNotSent": "未遣，暂不能插话，草稿已留",
       "credentialSwitchApplied": "模型所出已易，即行生效。",
       "credentialSwitchFailed": "模型来源切换未成，请重择。",
-      "sharedAntigravityMemoryHint": "共享之 Antigravity 不自取本机项目记忆。欲用之，请改用本机支持 Cindy 记忆之模型。",
       "credentialSwitchKeptSettings": "此次更易未成，任务仍循旧设。",
       "modelSwitchContextGuard": {
         "warnToast": "此段言谈已用 {{used}}，换过去约占新模型容量（{{total}}）之 {{pct}}%",
