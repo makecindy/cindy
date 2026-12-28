@@ -2808,6 +2808,11 @@
         "width": "Ancho del contenido",
         "hint": "Se calcula sobre el espacio entre los márgenes del chat. Los paneles estrechos se ajustan automáticamente."
       },
+      "draftInputPosition": {
+        "label": "Posición del campo de entrada en chats nuevos",
+        "center": "Centro",
+        "bottom": "Abajo"
+      },
       "selectionMenuPlacement": {
         "label": "Posición del menú de selección de texto",
         "auto": "Automático",

@@ -2722,6 +2722,11 @@
         "width": "內容之寬",
         "hint": "以對談兩旁留白之外為準。欄狹則自調。"
       },
+      "draftInputPosition": {
+        "label": "新談輸入框之位",
+        "center": "居中",
+        "bottom": "居下"
+      },
       "selectionMenuPlacement": {
         "label": "選中文字時之選單位置",
         "auto": "自適",

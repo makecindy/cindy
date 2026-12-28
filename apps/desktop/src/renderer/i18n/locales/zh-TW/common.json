@@ -2722,6 +2722,11 @@
         "width": "內容寬度",
         "hint": "依對話區扣除兩側留白後的寬度計算。窄欄會自動調整。"
       },
+      "draftInputPosition": {
+        "label": "新對話輸入框位置",
+        "center": "置中",
+        "bottom": "底部"
+      },
       "selectionMenuPlacement": {
         "label": "選中文字時的選單位置",
         "auto": "自動",
