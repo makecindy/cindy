@@ -980,15 +980,43 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     try {
       await expect(session.commitRewindFiles('user', 'prior', undefined, () => { throw Error('writer changed'); }))
         .rejects.toThrow('writer changed');
-      expect(firstQuery.rewindFiles).not.toHaveBeenCalled();
+      expect(firstQuery.rewindFiles).not.toHaveBeenCalledWith('user', { dryRun: false });
       expect(firstQuery.close).not.toHaveBeenCalled();
-      firstQuery.rewindFiles.mockRejectedValueOnce(Error('lost reply'));
+      firstQuery.rewindFiles.mockClear();
+      firstQuery.rewindFiles.mockResolvedValueOnce({ canRewind: true }).mockRejectedValueOnce(Error('lost reply'));
       const guard = vi.fn();
       await expect(session.commitRewindFiles('user', 'prior', undefined, guard)).rejects.toThrow('lost reply');
       expect(guard).toHaveBeenCalledTimes(1);
-      expect(firstQuery.rewindFiles).toHaveBeenCalledTimes(1);
+      expect(firstQuery.rewindFiles.mock.calls).toEqual([['user', { dryRun: true }], ['user', { dryRun: false }]]);
       expect(firstQuery.close).not.toHaveBeenCalled();
     } finally { await session.close(); }
+  });
+
+  it('refuses a guarded rewind whose files could not be checked or restored', async () => {
+    const { handle, firstQuery } = await startRewindableSession();
+    const guard = vi.fn();
+    try {
+      firstQuery.rewindFiles.mockRejectedValueOnce(Error('control request failed'));
+      await expect(handle.commitRewindFiles?.('user', 'prior', undefined, guard)).rejects.toThrow('control request failed');
+      expect(guard).not.toHaveBeenCalled();
+      firstQuery.rewindFiles.mockResolvedValueOnce({ canRewind: true })
+        .mockResolvedValueOnce({ canRewind: false, error: 'Failed to rewind: EACCES' });
+      await expect(handle.commitRewindFiles?.('user', 'prior', undefined, guard)).rejects.toThrow('EACCES');
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(firstQuery.close).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
+  });
+
+  it('rewinds only the conversation when a guarded turn has no file checkpoint', async () => {
+    const { handle, firstQuery } = await startRewindableSession();
+    const guard = vi.fn();
+    try {
+      firstQuery.rewindFiles.mockResolvedValueOnce({ canRewind: false, error: 'No file checkpoint found for this message.' });
+      await handle.commitRewindFiles?.('user', 'prior', undefined, guard);
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(firstQuery.rewindFiles.mock.calls).toEqual([['user', { dryRun: true }]]);
+      expect(firstQuery.close).toHaveBeenCalledTimes(1);
+    } finally { await handle.close(); }
   });
 
   it('rolls back files only when the host restarts the native session', async () => {

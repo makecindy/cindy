@@ -307,18 +307,19 @@ async function claudeFixture(t: TestContext, rows: Row[] = claudeRows, sdk: stri
     insert.run(id, id, 'source', role, JSON.stringify(content), index + 1, meta ? JSON.stringify(meta) : null));
   const file = path.join(root, 'work.txt');
   fs.writeFileSync(file, 'changed');
-  const state = { native: [] as Array<[string, string]>, closes: 0, published: [] as string[][], checkpoint: true,
+  const state = { native: [] as Array<[string, string]>, closes: 0, published: [] as string[][], checkpoint: true as boolean | Error,
     onSend: () => {}, onNative: () => {}, onPublish: () => {}, busy: false };
   const handle = {
     id: 'cc-native',
     finalDispatchGuard: true,
     setInteractionResolver() {},
-    async previewRewindFiles() { return { canRewind: state.checkpoint }; },
     async commitRewindFiles(user: string, prior: string, _opts?: RewindCommitOptions, beforeDispatch?: () => void) {
       state.onSend();
+      if (user && state.checkpoint instanceof Error) throw state.checkpoint;
       beforeDispatch?.();
-      state.native.push([user, prior]);
-      if (user) fs.writeFileSync(file, 'original');
+      const restored = state.checkpoint ? user : '';
+      state.native.push([restored, prior]);
+      if (restored) fs.writeFileSync(file, 'original');
       state.onNative();
       return undefined;
     },
@@ -392,6 +393,18 @@ for (const [name, options, checkpoint] of [
     assert.equal(await restartPoint('cc-forked'), undefined);
   });
 }
+
+test('claude-code rewind changes nothing when the engine cannot check the files, and a retry finishes', async t => {
+  const f = await claudeFixture(t);
+  f.state.checkpoint = new Error('control request failed');
+  for (const target of ['q1', 'q0']) {
+    await assert.rejects(f.run(target, { allowFileRestore: true }), /control request failed/);
+    assert.deepEqual([f.state.native, f.rewound(), f.work(), f.sdk()], [[], [], 'changed', 'cc-native']);
+  }
+  f.state.checkpoint = true;
+  assert.deepEqual(await f.run('q1', { allowFileRestore: true }), ['a1', 'q1']);
+  assert.equal(f.work(), 'original');
+});
 
 test('claude-code rewinding twice before sending restarts from the earlier point', async t => {
   const f = await claudeFixture(t, [...claudeRows,

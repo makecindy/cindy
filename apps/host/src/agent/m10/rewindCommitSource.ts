@@ -197,8 +197,7 @@ export function bindRewindCommitSource(ports: RewindSources) {
     const rewindConversation = async (guard: () => void) => {
       const { assistantUuid, userUuid } = context!;
       const nativeContextReset = reset ? await buildNativeContextReset(desktop!, id, context!) : undefined;
-      const user = original && files && !restore && userUuid && (await original.previewRewindFiles(userUuid)).canRewind
-        ? userUuid : '';
+      const user = original && files && !restore && userUuid ? userUuid : '';
       if (!reset || user) {
         await original!.commitRewindFiles(user, reset ? '' : assistantUuid!,
           reset ? { rewindsToNativeThreadStart: true } : undefined, guard);
