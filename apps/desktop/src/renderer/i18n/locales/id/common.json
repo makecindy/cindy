@@ -10583,6 +10583,8 @@
         "manageAction": "Kelola",
         "manageAria": "Kelola {{name}}",
         "oauthAuthorizationExpired": "Otorisasi sudah tidak berlaku, perlu menghubungkan ulang",
+        "oauthReconnectSuggested": "Akun mungkin perlu dihubungkan ulang",
+        "oauthReconnectSuggestedInSource": "Akun mungkin perlu dihubungkan ulang di {{name}}",
         "installAria": "Pasang {{name}}"
       },
       "market": {

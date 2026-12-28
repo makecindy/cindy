@@ -10599,6 +10599,8 @@
         "manageAction": "Verwalten",
         "manageAria": "{{name}} verwalten",
         "oauthAuthorizationExpired": "Autorisierung abgelaufen — erneute Verbindung erforderlich",
+        "oauthReconnectSuggested": "Konto muss möglicherweise erneut verbunden werden",
+        "oauthReconnectSuggestedInSource": "Konto muss möglicherweise in {{name}} erneut verbunden werden",
         "installAria": "{{name}} installieren"
       },
       "market": {

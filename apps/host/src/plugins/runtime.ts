@@ -4,7 +4,7 @@ import { createCardDelivery } from '../agent/wave4/plugin43/cardDelivery.js';
 import { bindPluginRuntimeWindowPrompts, type HostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import type { HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
 import { createMarketDeferredInstalls, MarketEngineBusy } from './market-deferred-install.js';
-import { projectGhostRoster } from './roster-changed.js';
+import { projectGhostRoster, provideGhostReconnectLookup } from './roster-changed.js';
 import { createHostAssistantReplies } from './assistantReplyCore.js';
 import { maintenanceRetryMessage, type MaintenanceDrain } from '../maintenance-drain.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../../../desktop/src/main/cindy-brain/pluginRetirement.js';
@@ -825,6 +825,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   let pageViews: ((pluginId: string, viewId: string) => PluginPageBinding) | undefined;
   const invocations = createHostPluginInvocationSlot();
   let releaseTargetReview: (() => void) | undefined;
+  let releaseReconnectLookup: (() => void) | undefined;
   const agentRequests = createHostPluginAgentRequests({
     getGhost: id => (current() ? getGhost(id) ?? null : null),
     userActions: cardDelivery.userActions,
@@ -2119,6 +2120,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     closed = true;
     options.cindyVideos?.settlement.stop();
     releaseTargetReview?.();
+    releaseReconnectLookup?.();
     const errors: unknown[] = [];
     const finish = async (work: () => Promise<unknown>) => { try { await work(); } catch (error) { errors.push(error); } };
     const invocationsClosed = finish(() => invocations.close());
@@ -2234,6 +2236,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   routineEvents.start();
   const targetReview = { attach: () => pipeQueries.targetReview.attach() };
   releaseTargetReview = provideHostPluginTargetReview(targetReview);
+  releaseReconnectLookup = provideGhostReconnectLookup(ghost => current()
+    ? authorization.oauth.reconnectSuggestion(installedGhostStoragePart(ghost), ghost.manifest) : undefined);
   options.cindyVideos?.settlement.start();
   return {
     noteDocumentFocus,

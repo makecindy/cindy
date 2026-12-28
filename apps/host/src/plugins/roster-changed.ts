@@ -1,14 +1,33 @@
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { readGhostActivityTimestampsById } from '../../../desktop/src/main/cindy-brain/ghostOrderMetadata.js';
+import { createLogger } from '../../../desktop/src/main/logger.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
+
+type ReconnectLookup = (ghost: InstalledGhost) => InstalledGhost['oauthReauthorizationSuggested'];
+
+const log = createLogger('host-plugin-roster');
+let reconnectLookup: ReconnectLookup | null = null;
+
+export function provideGhostReconnectLookup(lookup: ReconnectLookup): () => void {
+  reconnectLookup = lookup;
+  return () => { if (reconnectLookup === lookup) reconnectLookup = null; };
+}
 
 export function projectGhostRoster(ghosts: InstalledGhost[]): InstalledGhost[] {
   if (!ghosts.length) return ghosts;
   const activity = readGhostActivityTimestampsById(ghosts);
+  let lookup = reconnectLookup;
   return ghosts.map(ghost => {
     const timestamps = activity.get(installedGhostStoragePart(ghost));
-    return timestamps ? { ...ghost, ...timestamps } : ghost;
+    let oauthReauthorizationSuggested: ReturnType<ReconnectLookup>;
+    try { oauthReauthorizationSuggested = lookup?.(ghost); }
+    catch {
+      lookup = null;
+      log.warn('plugin reconnect suggestions omitted', { code: 'RECONNECT_HINT_UNREADABLE' });
+    }
+    return timestamps || oauthReauthorizationSuggested
+      ? { ...ghost, ...timestamps, ...(oauthReauthorizationSuggested ? { oauthReauthorizationSuggested } : {}) } : ghost;
   });
 }
 

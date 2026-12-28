@@ -10701,6 +10701,8 @@
         "manageAction": "Gérer",
         "manageAria": "Gérer {{name}}",
         "oauthAuthorizationExpired": "Autorisation expirée : reconnexion requise",
+        "oauthReconnectSuggested": "Le compte doit peut-être être reconnecté",
+        "oauthReconnectSuggestedInSource": "Le compte doit peut-être être reconnecté dans {{name}}",
         "installAria": "Installer {{name}}"
       },
       "market": {

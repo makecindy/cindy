@@ -10536,6 +10536,8 @@
         "manageAction": "理",
         "manageAria": "理 {{name}}",
         "oauthAuthorizationExpired": "授权已失效，须重新连接",
+        "oauthReconnectSuggested": "账号或须重新连接",
+        "oauthReconnectSuggestedInSource": "账号或须重新连接，请至「{{name}}」中为之",
         "installAria": "纳 {{name}}"
       },
       "market": {

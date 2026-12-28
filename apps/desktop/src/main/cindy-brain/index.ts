@@ -693,6 +693,7 @@ import { GhostSavedCredentialManager } from './ghostSavedCredentials.js';
 import { isReusableSavedSecret } from '../../shared/pluginAccountReuse.js';
 import { listReusableAccounts } from './listReusableAccounts.js';
 import { withGhostOauthMutationLock } from './ghostOauthMutationLock.js';
+import { ghostOauthReconnectHintsFor } from './ghostOauthReconnectHints.js';
 import { createGhostOauthOwnerReconciliationGate } from './ghostOauthOwnerReconciliation.js';
 import { cancelActiveGhostOauthFlow } from './ghostOauthFlow.js';
 import { mapGhostOauthConnectError } from './ghostOauthSetupError.js';
@@ -1628,10 +1629,12 @@ function projectGhostForRenderer(
     const oauthManager = getGhostOauthAccountManager();
     let expiredAccountCount = 0;
     let oauthScopeStale: { secretKey: string; missingScopeCount: number } | undefined;
+    let oauthReauthorizationSuggested: InstalledGhost['oauthReauthorizationSuggested'];
     if (typeof oauthManager.projectSecretStates === 'function') {
       const projected = oauthManager.projectSecretStates(storeId, runtimeManifest);
       expiredAccountCount = projected.expiredAccountCount;
       oauthScopeStale = projected.oauthScopeStale;
+      oauthReauthorizationSuggested = projected.reauthorizationSuggested;
     } else {
       expiredAccountCount = (runtimeManifest.network?.secrets ?? []).reduce(
         (count, secret) =>
@@ -1678,6 +1681,7 @@ function projectGhostForRenderer(
       ...(byokBindingRequired ? { byokBindingRequired: true as const } : {}),
       ...(expiredAccountCount > 0 ? { oauthAuthorizationExpired: { expiredAccountCount } } : {}),
       ...(oauthScopeStale ? { oauthScopeStale } : {}),
+      ...(oauthReauthorizationSuggested ? { oauthReauthorizationSuggested } : {}),
     };
   } catch (error) {
     log.warn('ghost oauth renderer projection omitted', {
@@ -2209,7 +2213,10 @@ async function relocateIdleGhostUserData(
         if (!pluginTaskRelocator) throw new Error('Plugin task storage is not ready for source archival');
         return pluginTaskRelocator(from, to);
       },
-      secrets: (from, to) => { migrateGhostSecrets(from, to); },
+      secrets: (from, to) => {
+        migrateGhostSecrets(from, to);
+        getGhostOauthAccountManager().relocateReconnectHints(from, to);
+      },
       libraryBinding: (from, to) => getGhostLibraryBindingStore().relocateBinding(from, to),
       libraryMeta: async (from, to) => {
         const binding = await getGhostLibraryBindingStore().getBinding(to, { strict: true });
@@ -6879,6 +6886,8 @@ function getGhostOauthAccountManager(): GhostOauthAccountManager {
       isTokenBrokerAuthorized: (ghostId, brokerSlug) =>
         isGhostTokenBrokerAuthorized(ghostId, 'runtime', undefined, brokerSlug),
       fetchAvatarHop: (url, init) => guardedOutboundFetch(url, { ...init, credentials: 'omit' }, () => {}),
+      reconnectHints: () => isAppSessionBoundaryPending() || getActiveDataOwnerPushStamp().dataOwnerId === null
+        ? null : ghostOauthReconnectHintsFor(ownerScopedUserDataPath()),
     });
   }
   return ghostOauthManagerSingleton;

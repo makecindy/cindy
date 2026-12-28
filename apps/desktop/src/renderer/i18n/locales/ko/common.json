@@ -10536,6 +10536,8 @@
         "manageAction": "관리",
         "manageAria": "{{name}} 관리",
         "oauthAuthorizationExpired": "인증 만료 · 다시 연결 필요",
+        "oauthReconnectSuggested": "계정을 다시 연결해야 할 수 있습니다",
+        "oauthReconnectSuggestedInSource": "계정을 다시 연결해야 할 수 있습니다. ‘{{name}}’에서 진행하세요",
         "installAria": "{{name}} 설치"
       },
       "market": {
