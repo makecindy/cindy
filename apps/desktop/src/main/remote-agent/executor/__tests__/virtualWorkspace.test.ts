@@ -46,26 +46,6 @@ function setup(virtual: string) {
 }
 
 describe('virtual workspace', () => {
-  it('normalizes absolute traversals before selecting an outbound alias', () => {
-    const home = '/home/u';
-    const parent = '/home';
-    const workspace = new ExecutorWorkspace({
-      workingDir: `${home}/project`,
-      aliases: [
-        { from: '/mirror/fs/home', to: home },
-        { from: '/mirror/fs/tmp', to: '/tmp' },
-        { from: '/mirror/fs/workspace/home', to: parent },
-      ],
-    });
-    workspace.setVirtualRoot('/mirror/fs');
-    const input = `${home}/../tmp/new.txt`;
-    const expected = '/mirror/fs/workspace/home/tmp/new.txt';
-
-    expect(workspace.toAgentPath(input)).toBe(expected);
-    expect(workspace.mapTextForAgent(`Write ${input}`)).toBe(`Write ${expected}`);
-    expect(workspace.resolve(expected)).toBe('/home/tmp/new.txt');
-  });
-
   it.each([
     { real: 'C:\\Users\\local\\real project', virtual: '/home/agent/workspace', realPath: path.win32, agentPath: path.posix },
     { real: '/Users/local/real project', virtual: 'C:\\Agent\\workspace', realPath: path.posix, agentPath: path.win32 },

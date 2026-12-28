@@ -106,13 +106,6 @@ function stripAliasPrefix(input: string, from: string): string | null {
   return null;
 }
 
-function normalizeAliasPath(input: string, from: string): string {
-  const windows = WINDOWS_PATH.test(from);
-  if (windows !== WINDOWS_PATH.test(input)) return input;
-  const native = windows ? path.win32 : path.posix;
-  return native.isAbsolute(input) && /(?:^|[\\/])\.{1,2}(?:[\\/]|$)/.test(input) ? native.normalize(input) : input;
-}
-
 const WINDOWS_PATH = /^[A-Za-z]:|^[\\/]{2}/;
 const UNMAPPED_WINDOWS_PATH = /^[A-Za-z]:|^\\\\/;
 const UNMAPPED_POSIX_PATH = /^\/(?!\/)/;
@@ -802,24 +795,7 @@ export function projectPathText(
     }
     const lineEnd = value.endsWith('\r') ? '\r' : '';
     const pathValue = lineEnd ? value.slice(0, -1) : value;
-    const projectAbsolutePath = (input: string, style: SeparatorStyle): string | null => {
-      for (const alias of entries) {
-        const normalized = normalizeAliasPath(input, alias.from);
-        const suffix = stripAliasPrefix(normalized, alias.from);
-        if (suffix === null) continue;
-        return joinMapped(alias.to, normalized, suffix ? `/${suffix}` : '', style, options.escapedSeparators);
-      }
-      return null;
-    };
     if (valueContext !== 'text') {
-      const normalized = entries.map((alias) => normalizeAliasPath(pathValue, alias.from)).find((item) => item !== pathValue);
-      if (normalized !== undefined) {
-        const mapped = projectAbsolutePath(normalized, options.wholeSeparators ?? 'target');
-        if (mapped !== null && (valueContext === 'path' || isCompletePath?.(mapped))) {
-          return replace(pathValue, () => mapped, offset) + lineEnd;
-        }
-        return pathValue + lineEnd;
-      }
       for (const alias of entries) {
         if (stripAliasPrefix(pathValue, alias.from) === null) continue;
         const suffix = pathValue.slice(alias.from.replace(/[\\/]+$/, '').length);
@@ -835,11 +811,7 @@ export function projectPathText(
       PATH_SUFFIX.lastIndex = hit.end;
       const suffix = PATH_SUFFIX.exec(value)?.[0] ?? '';
       const input = value.slice(hit.index, hit.end + suffix.length);
-      const normalized = normalizeAliasPath(input, hit.alias.from);
-      const mapped = normalized === input
-        ? joinMapped(hit.alias.to, input, suffix, options.separators ?? 'target', options.escapedSeparators)
-        : projectAbsolutePath(normalized, options.separators ?? 'target');
-      result += value.slice(position, hit.index) + replace(input, () => mapped ?? input, offset === null ? null : offset + hit.index);
+      result += value.slice(position, hit.index) + replace(input, () => joinMapped(hit.alias.to, input, suffix, options.separators ?? 'target', options.escapedSeparators), offset === null ? null : offset + hit.index);
       position = hit.end + suffix.length;
     }
     return result + value.slice(position);
@@ -1153,8 +1125,7 @@ export class ExecutorWorkspace {
     const aliases = pathAliases.filter((alias) => !alias.inbound).sort((a, b) => b.to.length - a.to.length);
     for (const alias of aliases) {
       if (isFilesystemRootPath(alias.to) && !this.isExplicitRoot(alias.to)) continue;
-      const normalized = normalizeAliasPath(input, alias.to);
-      const rest = stripAliasPrefix(normalized, alias.to);
+      const rest = stripAliasPrefix(input, alias.to);
       if (rest === null) continue;
       const native = /^[A-Za-z]:|^\\\\/.test(alias.from) ? path.win32 : path.posix;
       return rest ? native.join(alias.from, ...rest.split('/')) : alias.from;
