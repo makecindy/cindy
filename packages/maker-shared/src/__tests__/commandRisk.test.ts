@@ -11,6 +11,59 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    '[[ "$(bash -c "eval \'true; git push\'")" == ok ]]',
+    "[[ \"$(bash -c 'sh -c \"eval '\''true; git push'\''\"')\" == ok ]]",
+    "[[ \"$(bash -c 'eval -- \"git push\"')\" == ok ]]",
+    "bash -c \"eval 'git push'\"", "eval 'git push'", "eval -- 'rm -rf dist'",
+    "find . -exec sh -c \"eval 'git push'\" {} +",
+  ])('scans eval inside recursively parsed shell payloads: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(bash -c "eval \'echo ok\'")" == ok ]]', "eval 'echo ok'", "bash -n -c \"eval 'git push'\"",
+  ])('leaves harmless or no-execute eval invocations alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    '(( sudo = 1 ))', 'echo $((sudo))', 'echo "$((sudo + 1))"', 'echo $(( (sudo + 1) * 2 ))',
+    'echo $(( $((sudo)) + 1 ))', '(( a = b | sudo ))', '(( a = b && pkill ))',
+    'if (( sudo > 0 )); then echo ok; fi', 'for (( sudo = 0; sudo < 3; sudo++ )); do echo "$sudo"; done',
+    '[[ $((sudo)) -eq 1 ]]', '(( x = 1 << 2 ))\necho ok', "bash -c '(( sudo = 1 ))'",
+    "zsh -lc '(( sudo = 1 ))'", "zsh -lc 'echo $((sudo))'", 'echo $(( $(echo 1) + sudo ))',
+    "bash -c 'echo ok' 'x; git push' $((a))",
+  ])('keeps arithmetic words out of executable commands: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    'echo $(( $(git push) ))', 'echo "$(( $(git push) ))"', '(( x = $(git push) ))',
+    '(( x = `git push` ))', '[[ $(( $(git push) )) -eq 1 ]]', '(( sudo = 1 )) && git push',
+    'for (( i = 0; i < $(git push); i++ )); do echo ok; done', '((sudo); echo ok)',
+    'echo $((sudo); echo ok)', 'echo $((sudo) )', '[[ "$((sudo); echo ok)" == ok ]]',
+    "[[ \"$((eval 'true; git push'); echo ok)\" == ok ]]", '(( a = 1\n# $(git push)\n))', '(( sudo = 1',
+  ])('still flags executable commands inside or around arithmetic syntax: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    'cat <<E"OF"\nsudo make install\nEOF', "cat <<'E'OF\nsudo make install\nEOF",
+    'cat <<E\\OF\nsudo make install\nEOF', 'cat <<"E\\"OF"\nsudo make install\nE"OF',
+    "cat <<E'O'\\F\nsudo make install\nEOF", 'cat <<-E"OF"\n\tsudo make install\n\tEOF',
+    'cat <<E"OF"\n$(rm -rf dist)\nEOF', 'cat <<""\nsudo make install\n\n',
+  ])('parses partially quoted heredoc delimiters as one word: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    'bash <<E"OF"\nrm -rf dist\nEOF', 'cat <<E"OF" | bash\nsudo make install\nEOF',
+    'cat <<E"OF"\nsudo make install\nEOF\ngit push', 'cat <<EOF\n$(rm -rf dist)\nEOF',
+  ])('keeps checking executed or expanded heredocs with mixed delimiters: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
     "bash -c 'n=1; eval \"${!n}\"' _ 'true; git push'", "bash -c 'n=1; eval \"${!n}\"' _ 'git push'",
     "bash -c 'n=2; eval \"${!n}\"' _ ok 'rm -rf dist'", "bash -c 'eval \"${!#}\"' _ ok 'sudo a'",
     "bash -c 'n=0; eval \"${!n}\"' 'git push'", "bash -c 'n=1; git \"${!n}\"' _ push",
@@ -353,6 +406,9 @@ describe('command risk', () => {
     ['repeated zsh indirect flags', "zsh -c '${(" + 'P'.repeat(50_000) + "' _ x"],
     ['conditional regex groups', '[[ "$x" =~ ^(sudo|pkill)$ ]] && '.repeat(6_000) + 'true'],
     ['repeated conditional tokens after command', '! '.repeat(8_000) + 'echo ' + '[[ '.repeat(32_000)],
+    ['nested arithmetic parens', '('.repeat(30_000) + 'a);'.repeat(30_000)],
+    ['arithmetic expressions', '(( sudo = 1 )) && '.repeat(10_000) + 'true'],
+    ['quoted heredoc delimiters', 'cat <<E"OF"\nsudo make install\nEOF\n'.repeat(5_000)],
     ['substitutions and parentheses', "echo $(printf '%s' ok) @(a|b);".repeat(6_700)],
     ['case arms', 'case x in\n' + 'foo|sudo) echo ok ;;\n'.repeat(10_000) + 'esac'],
     ['unused substitutions', 'bash -c true ' + '"$(echo ok)" '.repeat(15_000)],
