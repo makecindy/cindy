@@ -73,6 +73,7 @@ import { EXEC_SERVER_WS_PATH } from '../controller/execServerRelay';
 import { RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke, type RemoteAgentPoller } from '../controller/runClient';
 import { EventLog, waitForAny } from '../eventLog';
 import { createExecServerShortcut, type ExecServerShortcutLayout } from './execServerShortcut';
+import { importTokens, replaceImportTokens } from '../instructionImports';
 import { LEGACY_WORKSPACE_SEGMENTS, newWorkspaceSegments, twinWorkspaceDir, type WorkspaceSegments } from '../workspaceNames';
 import { createWorkspaceLayoutStore } from './workspaceLayout';
 import { createExecServerStartupBatch } from './execServerStartupBatch';
@@ -2054,14 +2055,84 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       pathAliases.push({ from, to: virtualAll[index] });
     });
     const projectText = (text: string) => payload.virtualWorkspace ? projectPathText(text, pathAliases) : text;
-    const projectBytes = (data: Buffer): Buffer => {
+    const inside = (target: string, root: string) => target.startsWith(`${root}${path.sep}`);
+    const placements = new Map<string, string>();
+    const relocated = new Set<string>();
+    let privateImportDir: string | undefined;
+    const imports = [];
+    for (const file of payload.importFiles ?? []) {
+      if (file.base === 'session') {
+        const target = path.resolve(sessionRoot, ...file.path.split('/'));
+        if (inside(target, sessionRoot) && target !== mirrorRoot && !inside(target, mirrorRoot)) {
+          imports.push({ file, target });
+        }
+        continue;
+      }
+      if (placements.has(file.path)) continue;
+      let target = path.resolve(shadowDir, ...file.path.split('/'));
+      if (!inside(target, payload.virtualWorkspace ? virtualParent : mirrorRoot)) {
+        if (!payload.virtualWorkspace || trust !== 'owner' || kind !== 'claude-code') continue;
+        const ext = path.posix.extname(file.path);
+        if (!/^\.[a-z0-9_-]{1,64}$/i.test(ext) && ext !== '') continue;
+        if (!privateImportDir) {
+          const reserved = new Set<string>();
+          for (const entry of payload.importFiles ?? []) {
+            if (entry.base !== 'session') continue;
+            const resolved = path.resolve(sessionRoot, ...entry.path.split('/'));
+            const top = path.relative(sessionRoot, resolved).split(path.sep)[0];
+            reserved.add(top.toLowerCase().replace(/[. ]+$/, ''));
+          }
+          let name = 'imports';
+          for (let index = 1; reserved.has(name); index++) name = `imports-${index}`;
+          privateImportDir = path.join(sessionRoot, name);
+        }
+        const id = createHash('sha256').update(file.path).digest('hex').slice(0, 32);
+        target = path.join(privateImportDir, id + ext);
+        if (!inside(target, privateImportDir)) continue;
+        relocated.add(file.path);
+      }
+      placements.set(file.path, target);
+      imports.push({ file, target });
+    }
+    if (relocated.size) {
+      for (const file of payload.projectFiles) {
+        const target = path.join(shadowDir, ...file.path.split('/'));
+        if (inside(target, shadowDir)) placements.set(file.path, target);
+      }
+    }
+    const projectWithImports = (text: string, source: string): string => {
+      const moved = relocated.has(source);
+      const from = moved ? placements.get(source)! : path.resolve(shadowDir, ...source.split('/'));
+      const sourceDir = foreignPath.resolve(realWorkspace, path.posix.dirname(source));
+      const placeholders = new Map<string, string>();
+      const references: string[] = [];
+      const marker = randomUUID();
+      for (const token of new Set(importTokens(text))) {
+        if (path.win32.isAbsolute(token) || token.startsWith('~')) continue;
+        for (const candidate of [token, token.replace(/[.,;:!?]+$/, '')]) {
+          const original = foreignPath.resolve(sourceDir, candidate);
+          const resolved = foreignPath.relative(realWorkspace, original).split(foreignPath.sep).join('/');
+          const target = placements.get(resolved);
+          if (!target) continue;
+          if (moved || relocated.has(resolved)) {
+            const relative = path.relative(path.dirname(from), target).split(path.sep).join('/');
+            placeholders.set(token, `${marker}-${references.length}`);
+            references.push(relative + token.slice(candidate.length));
+          }
+          break;
+        }
+      }
+      if (!placeholders.size) return projectText(text);
+      const projected = projectText(replaceImportTokens(text, placeholders));
+      return projected.replace(new RegExp(`${marker}-(\\d+)`, 'g'), (_, index: string) => references[Number(index)]);
+    };
+    const projectBytes = (data: Buffer, source?: string): Buffer => {
       if (!payload.virtualWorkspace || data.includes(0)) return data;
       const text = data.toString('utf8');
       if (!Buffer.from(text, 'utf8').equals(data)) return data;
-      const projected = projectText(text);
+      const projected = source && relocated.size && /\.md$/i.test(source) ? projectWithImports(text, source) : projectText(text);
       return projected === text ? data : Buffer.from(projected, 'utf8');
     };
-    const inside = (target: string, root: string) => target.startsWith(`${root}${path.sep}`);
     const writeNew = async (target: string, data: Buffer) => {
       await fsp.mkdir(path.dirname(target), { recursive: true });
       await fsp.writeFile(target, data, { flag: 'wx' }).catch((error: NodeJS.ErrnoException) => {
@@ -2072,7 +2143,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const target = path.join(shadowDir, ...file.path.split('/'));
       if (!inside(target, shadowDir)) continue;
       await fsp.mkdir(path.dirname(target), { recursive: true });
-      const data = projectBytes(Buffer.from(file.data, 'base64'));
+      const data = projectBytes(Buffer.from(file.data, 'base64'), file.path);
       const isInstruction = (PROJECT_INSTRUCTION_FILES as readonly string[]).includes(file.path);
       await fsp.writeFile(target, isInstruction ? instructionBytes(data, path.dirname(target)) : markdownBytes(data, target));
     }
@@ -2082,7 +2153,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       for (let level = 0; level < file.up; level += 1) dir = path.dirname(dir);
       if (payload.virtualWorkspace && path.resolve(dir) === resolvedWorkspaceRoot) continue;
       if (!inside(dir, mirrorRoot)) continue;
-      await writeNew(path.join(dir, file.name), instructionBytes(projectBytes(Buffer.from(file.data, 'base64')), dir));
+      const data = projectBytes(Buffer.from(file.data, 'base64'), '../'.repeat(file.up) + file.name);
+      await writeNew(path.join(dir, file.name), instructionBytes(data, dir));
     }
     const { personal } = payload;
     if (personal.memory) {
@@ -2091,7 +2163,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     for (const file of [...personal.files, ...(personal.managedFiles ?? [])]) {
       const target = path.join(shadowDir, ...file.path.split('/'));
       if (!inside(target, shadowDir)) continue;
-      await writeNew(target, markdownBytes(projectBytes(Buffer.from(file.data, 'base64')), target));
+      const source = file.path.startsWith('.claude/rules/') ? file.path : undefined;
+      await writeNew(target, markdownBytes(projectBytes(Buffer.from(file.data, 'base64'), source), target));
     }
     const reused = personal.managedSkills?.filter((skill) => skill.reuse) ?? [];
     if (reused.length) {
@@ -2114,14 +2187,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
       }
     }
-    for (const file of payload.importFiles ?? []) {
-      const base = file.base === 'workspace' ? shadowDir : sessionRoot;
-      const target = path.resolve(base, ...file.path.split('/'));
-      const allowed = file.base === 'workspace'
-        ? payload.virtualWorkspace ? inside(target, virtualParent) : inside(target, mirrorRoot)
-        : inside(target, sessionRoot) && target !== mirrorRoot && !inside(target, mirrorRoot);
-      if (!allowed) continue;
-      await writeNew(target, markdownBytes(projectBytes(Buffer.from(file.data, 'base64')), target));
+    for (const { file, target } of imports) {
+      const data = projectBytes(Buffer.from(file.data, 'base64'), file.base === 'workspace' ? file.path : undefined);
+      await writeNew(target, markdownBytes(data, target));
     }
     let controllerManagedSkills: { claudePluginRoots: string[]; hostedManagedSkillDirs?: string[] } | undefined;
     if (personal.managedSkills) {
