@@ -56,6 +56,12 @@ const runs: ScheduleRun[] = initial || polling || Boolean(cronExpr) ? [] : [{
   readAt: time + 5000, triggerSource: ctx.case === 'single-pr' ? 'pr-status' : 'webhook', resultText: '检查完成',
 }];
 if (schedule.status === 'expired') runs[0].triggerSource = 'timer';
+if (ctx.case === 'notification-failure') {
+  schedule.webhookTrigger = undefined;
+  schedule.notify.feishu = true;
+  runs[0].triggerSource = 'timer';
+  runs[0].resultText = '飞书通知没有发出。机器人未连接。\n\n检查完成';
+}
 if (polling) {
   for (const firedAt of [time, time - 60_000]) {
     runs.push({

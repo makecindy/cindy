@@ -85,6 +85,42 @@ function renderRun(run: ScheduleRun, sessionReference?: SessionReference) {
   );
 }
 
+it.each([
+  '飞书通知没有发出。机器人未连接。',
+  'Feishu notification delivery is unconfirmed. Check Feishu.',
+  'Feishu notification not sent. The request was rejected (-230001).',
+])('keeps the success status and only shows the notification summary: %s', summary => {
+  renderRun({
+    id: 'notified', scheduleId: 'schedule-1', status: 'success', firedAt: 1,
+    resultText: summary + '\n\nPrivate task output',
+  });
+  expect(screen.getByText('scheduler.runs.status.success')).toBeTruthy();
+  expect(screen.getByText(summary)).toBeTruthy();
+  expect(screen.queryByText(/Private task output/)).toBeNull();
+});
+
+it('shows both notification outcomes after delivery summaries without exposing the task body', () => {
+  const summary = '飞书通知是否送达未知，请到飞书查看。\n企业微信群通知没有发出。发送时出错。';
+  renderRun({
+    id: 'both', scheduleId: 'schedule-1', status: 'success', firedAt: 1,
+    feishuNeedsConfirmation: false, groupNeedsConfirmation: false,
+    resultText: '文字已送达飞书\n卡片已送达飞书\n\n群消息已送达\n\n' + summary + '\n\nPrivate task output',
+  });
+  expect(screen.getByText(summary.replace('\n', ' '))).toBeTruthy();
+  expect(screen.queryByText(/Private task output|已送达/)).toBeNull();
+});
+
+it.each([
+  'Private task output',
+  'Private task output\n\n飞书通知没有发出。机器人未连接。',
+  '飞书通知没有发出。机器人未连接。\nPrivate task output',
+  '飞书通知没有发出。Private task output',
+  'Feishu notification not sent. The request was rejected (1234567890123).',
+])('does not surface arbitrary successful output or quoted diagnostics: %s', resultText => {
+  renderRun({ id: 'regular', scheduleId: 'schedule-1', status: 'success', firedAt: 1, resultText });
+  expect(screen.queryByText(/Private task output|通知没有发出|notification not sent/)).toBeNull();
+});
+
 it.each(['running', 'success', 'skipped', 'failed'] as const)('shows the sleep catch-up note separately for a %s run', status => {
   const note = 'Catch-up after sleep. Originally scheduled for 2026-12-14 14:05:00 UTC.';
   renderRun({

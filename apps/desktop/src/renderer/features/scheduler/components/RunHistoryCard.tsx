@@ -45,6 +45,7 @@ import { formatDuration, formatRunTimestamp, formatStartedAgo } from '../lib/for
 import { formatCompactTokens, formatTurnCostMoney } from '@/lib/usageFormat';
 import { legacyUsdMoney } from '../../../../shared/regionalMoney';
 import { isUnreadScheduleRun } from '../lib/runUnread';
+import { runNotificationSummary } from '../lib/runNotificationSummary';
 import { markScheduleRunReadAndSync } from '../lib/scheduleRunReadSync';
 
 const LEGACY_SESSION_RUN_ID_PREFIX = 'legacy-session:';
@@ -235,6 +236,7 @@ export function RunHistoryCard({
     ? run.preRunHookResult.automationHost : undefined;
   const hostReasonKey = host && AUTOMATION_HOST_REFUSAL_KEYS.get(host.reason);
   const sleepCatchUp = readScheduleSleepCatchUpNote(run.resultText, run.firedAt);
+  const notificationSummary = runNotificationSummary(run);
   const resultText = sleepCatchUp?.result ?? run.resultText;
   const skippedResultText = host ? [
     hostReasonKey ? t(hostReasonKey) : resultText,
@@ -499,6 +501,12 @@ export function RunHistoryCard({
       {sleepCatchUp && (
         <p className="text-11 text-muted-foreground">
           {t('scheduler.runs.sleepCatchUp', { time: formatRunTimestamp(sleepCatchUp.plannedAt, Date.now(), t) })}
+        </p>
+      )}
+
+      {notificationSummary && (
+        <p className="whitespace-pre-line break-words text-12 text-[var(--settings-section-desc)]">
+          {notificationSummary}
         </p>
       )}
 
