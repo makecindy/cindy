@@ -611,7 +611,7 @@
     "useWorktree": "Pakai worktree",
     "isolateOnDemand": "Saat diperlukan",
     "isolateNow": "Segera",
-    "onDemandHint": "Mulai percakapan sekarang. Ruang kerja terpisah akan dibuat saat tugas memerlukan proyek.",
+    "onDemandHint": "Mulai dalam mode hanya baca. Pengeditan, build, pengujian, beberapa kueri, dan tindakan desktop mungkin memerlukan ruang kerja.",
     "immediateHint": "Siapkan ruang kerja terpisah sebelum tugas dimulai.",
     "slowProjectHint": "Persiapan proyek ini lama. Sebaiknya buat ruang kerja saat diperlukan.",
     "worktreeShortLabel": "worktree",

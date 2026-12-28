@@ -1,19 +1,12 @@
 import type { Session, OnHeadersReceivedListenerDetails } from 'electron';
 
+import { IMAGE_CSP_SCHEMES } from '../../shared/imageSourcePolicy.js';
 import { createLogger } from '../logger.js';
 
 const cspLog = createLogger('csp');
 
 const CSP_HEADER = 'Content-Security-Policy';
 
-const CUSTOM_IMG_SCHEMES = [
-  'xdt-image:',
-  'xdt-file:',
-  'xdt-video:',
-  'xdt-model:',
-  'cindy-remote-media:',
-  'cindy-media:',
-];
 const CUSTOM_MEDIA_SCHEMES = [
   'xdt-file:',
   'xdt-audio:',
@@ -60,7 +53,7 @@ export function buildContentSecurityPolicy(ctx: CspContext): string {
     'default-src': ["'self'"],
     'script-src': scriptSrc,
     'style-src': ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
-    'img-src': ["'self'", 'data:', 'blob:', 'https:', 'http:', ...CUSTOM_IMG_SCHEMES],
+    'img-src': ["'self'", ...IMAGE_CSP_SCHEMES],
     'media-src': ["'self'", 'data:', 'blob:', 'https:', 'http:', ...CUSTOM_MEDIA_SCHEMES],
     'font-src': ["'self'", 'data:', 'https:'],
     'connect-src': connectSrc,

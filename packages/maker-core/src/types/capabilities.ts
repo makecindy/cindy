@@ -61,6 +61,11 @@ export interface ManualCompactResult {
   noop?: boolean;
 }
 
+export interface ManualCompactReading {
+  contextTokens?: number;
+  contextWindow?: number;
+}
+
 export type SessionTreeEntryKind =
   | 'message'
   | 'compaction'

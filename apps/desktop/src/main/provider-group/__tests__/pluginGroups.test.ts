@@ -60,6 +60,17 @@ function setup() {
 }
 
 describe('local plugin engine computer groups', () => {
+  it('checks the requested local model before routing or reporting group availability', async () => {
+    const f = setup();
+    f.local.mockImplementation(async (providerId?: string, requested?: string) => [
+      engine('example', providerId === rootId && requested === model ? {} : { models: [] }),
+    ]);
+    expect(await f.pick()).toMatchObject({ kind: 'member', member: { key: 'local' } });
+    f.local.mockClear();
+    await f.router.view(rootId, { model, agentKind: 'acp' });
+    expect(f.local).toHaveBeenCalledWith(rootId, model);
+  });
+
   it('pairs legacy and rooted public installations but excludes other namespaces, variants and ambiguous devices', async () => {
     const f = setup();
     expect(await f.directory.listCandidates(rootId, null)).toMatchObject([{ key: remoteKey }]);
@@ -352,6 +363,14 @@ describe('plugin engine group task routes', () => {
     expect(pluginGroupExcludedSession({ ...input, [field]: true })).toBe(true);
     expect(pluginGroupExcludedSession({ ...input, row: { ...input.row, orcaRole: 'worker' } })).toBe(true);
     expect(pluginGroupExcludedSession({ ...input, row: { ...input.row, orcaRemoteLead: 'remote-worker' } })).toBe(true);
+  });
+
+  it('does not limit a plugin group member on a shortened usage report', () => {
+    const now = 1_800_000_000_000;
+    const windows = [{ label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 3_600_000, windowMinutes: 10_080 }];
+    const facts = (windowsTruncated?: true): PluginGroupQuotaFacts => [{ eligible: true, usage: { updatedAt: now, windows, windowsTruncated } }];
+    expect(pluginGroupUsageState(facts(), 'gemini-4-neon', now)).toMatchObject({ limited: true });
+    expect(pluginGroupUsageState(facts(true), 'gemini-4-neon', now)).toMatchObject({ limited: false, available: true, resetAtMs: null });
   });
 
   it('matches group-labeled plugin windows in pluginGroupUsageState when all window model lists are empty', () => {

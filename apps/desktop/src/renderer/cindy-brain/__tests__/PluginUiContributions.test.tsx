@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { TaskComposerPet, TaskPetInput } from '../ComposerPetSlot';
 import { webcrypto } from 'node:crypto';
 import { composerPetApproval, messageActionApproval, type GhostHostUiContribution } from '@cindy/plugin-protocol';
@@ -21,19 +22,21 @@ import { PluginUiHost } from '../PluginUiHost';
 const installed = vi.hoisted(() => ({ ghosts: [] as InstalledGhost[] }));
 const translation = vi.hoisted(() => ({ read: vi.fn(() => ({ t: (key: string) => key })) }));
 const page = vi.hoisted(() => ({ mounted: vi.fn(), released: vi.fn(),
-  bindings: [] as { id: string; contributionId: string }[], inputs: [] as unknown[] }));
+  bindings: [] as { id: string; contributionId: string }[], inputs: [] as unknown[],
+  targets: [] as { deviceId?: string; sessionId?: string | null; viewId?: string }[] }));
 vi.mock('../useInstalledGhosts', () => ({ useInstalledGhosts: (enabled = true) => enabled ? installed.ghosts : [],
   readInstalledGhostsSnapshot: () => installed.ghosts }));
 vi.mock('react-i18next', () => ({ useTranslation: translation.read }));
 vi.mock('../PluginUiView', async () => {
   const { useEffect } = await import('react');
-  return { PluginUiView: ({ context, input, composerAction, petSurface, onUnavailable }: {
+  return { PluginUiView: ({ context, input, composerAction, petSurface, onUnavailable, deviceId, sessionId, viewId }: {
     context?: unknown; input?: unknown; composerAction?: (typeof page.bindings)[number];
-    petSurface?: unknown; onUnavailable?(): void;
+    petSurface?: unknown; onUnavailable?(): void; deviceId?: string; sessionId?: string | null; viewId?: string;
   }) => {
     useEffect(() => {
       page.mounted(context);
       page.inputs.push(input);
+      page.targets.push({ deviceId, sessionId, viewId });
       if (composerAction) page.bindings.push(composerAction);
       return () => { page.released(); };
     }, []);
@@ -53,6 +56,7 @@ beforeEach(() => {
   page.mounted.mockClear(); page.released.mockClear();
   page.bindings.length = 0;
   page.inputs.length = 0;
+  page.targets.length = 0;
   installed.ghosts = [];
   const authority = {};
   host = new NativePluginUiState({ owner: () => 'owner', authority: () => authority, demand: () => {},
@@ -171,6 +175,53 @@ it('renders an icon only on assistant replies and reads the chosen reply only on
       message: { version: actions()[0].version, items: [] } }), target);
   });
   expect(edited[2].snapshot().size).toBe(1);
+});
+
+it('releases the older button from busy when its final replacement is rejected after takeover', async () => {
+  vi.stubGlobal('crypto', webcrypto);
+  setDataOwnerGeneration('owner');
+  const contributions: GhostHostUiContribution[] = [
+    { id: 'a', title: 'Run A', icon: 'languages', iconOnly: true, tool: 'inspect', position: 'message.actions', messageAccess: 'transform' },
+    { id: 'b', title: 'Run B', icon: 'sparkles', iconOnly: true, tool: 'inspect', position: 'message.actions', messageAccess: 'transform' },
+  ];
+  installed.ghosts = [{ enabled: true, dir: '/fixture', approvedMessageActions: messageActionApproval({ contributions }),
+    approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'notes', name: 'Notes',
+      kind: 'chip', entry: 'main.js', version: '1', tools: [{ name: 'inspect', description: 'Inspect' }], mcpApps: {
+        ui: { resources: [{ uri: 'ui://view', file: 'view.html' }], tools: { inspect: { visibility: ['app'] } } },
+        host: { contributions },
+      } } }];
+  const target = { sessionId: 'task', clientId: 'reply' };
+  const surface = new PluginMessageSurface(target.sessionId, target.clientId, 'Original',
+    () => [{ id: '0.0', text: 'Original', kind: 'paragraph' }], true);
+  render(<PluginUiProvider><MessageActionContext.Provider value={surface}>
+    <PluginUiSlot position="message.actions" role="assistant" {...target} />
+  </MessageActionContext.Provider></PluginUiProvider>);
+  const calls = () => invoke.mock.calls.filter(([, input]) => input.op === 'plugin-action').map(([, input]) =>
+    input as { instanceId: string; input: { version: string } });
+  fireEvent.click(screen.getByRole('button', { name: 'Run A' }));
+  await waitFor(() => expect(calls()).toHaveLength(1));
+  const [{ instanceId, input: { version: aVersion } }] = calls();
+  const publish = async (id: string, state: Parameters<NativePluginUiState['publish']>[3]) => act(async () => {
+    expect(host.publish(instanceId, id, target, state)).toBe(true);
+  });
+  await publish('a', () => ({ title: 'A is working', message: { version: aVersion, busy: true, items: [] } }));
+  const aButton = await screen.findByRole<HTMLButtonElement>('button', { name: 'A is working' });
+  expect(aButton.disabled).toBe(true);
+  expect(aButton.getAttribute('aria-busy')).toBe('true');
+  fireEvent.click(screen.getByRole('button', { name: 'Run B' }));
+  await waitFor(() => expect(calls()).toHaveLength(2));
+  const bVersion = calls()[1].input.version;
+  await publish('b', () => ({ message: { version: bVersion, items: [{ block: '0.0', position: 'replace', text: 'B wins' }] } }));
+  expect(Array.from(surface.snapshot().values(), layer => layer.display.items[0].text)).toEqual(['B wins']);
+
+  await publish('a', () => ({ title: 'A finished', message: { version: aVersion,
+    items: [{ block: '0.0', position: 'replace', text: 'A late' }] } }));
+  expect(Array.from(surface.snapshot().values(), layer => layer.display.items[0].text)).toEqual(['B wins']);
+  expect(screen.queryByRole('button', { name: 'A finished' })).toBeNull();
+  const liveButton = screen.getByRole<HTMLButtonElement>('button', { name: 'A is working' });
+  expect({ busy: liveButton.getAttribute('aria-busy'), disabled: liveButton.disabled }).toEqual({ busy: 'false', disabled: false });
+  fireEvent.click(liveButton);
+  await waitFor(() => expect(calls()).toHaveLength(3));
 });
 
 it('reveals only configured header slots and rejects stale actions across clearing, switching and reopening', async () => {
@@ -989,4 +1040,74 @@ it.each(['statusbar', 'statusbar.trailing'] as const)('isolates opted-in remote 
   await waitFor(() => expect(host.consumers('planner')?.[0]?.deviceId).toBe('b'));
   view.rerender(slot('b', true));
   await waitFor(() => expect(host.consumers('planner')).toBeUndefined());
+});
+
+it.each(['statusbar', 'statusbar.trailing'] as const)('renders and runs opted-in remote %s buttons against the target device only', async position => {
+  const ghost: InstalledGhost = { enabled: true, dir: '/fixture',
+    approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'planner', name: 'Planner',
+      kind: 'chip', entry: 'main.js', version: '1', tools: [{ name: 'run', description: 'Run' }],
+      agent: { hostTools: ['history'] }, mcpApps: {
+        ui: { resources: [{ uri: 'ui://view', file: 'view.html' }], tools: {} },
+        host: { views: [{ id: 'view', title: 'View', resourceUri: 'ui://view', scope: 'task' }], contributions: [
+          { id: 'run', title: 'Run remote', position, kind: 'button', tool: 'run', remoteSessions: true },
+          { id: 'open', title: 'Open remote', position, kind: 'button', view: 'view', presentation: 'popover', remoteSessions: true },
+          { id: 'plain', title: 'Not remote', position, kind: 'button', tool: 'run' },
+          { id: 'no-kind', title: 'No kind', position, tool: 'run', remoteSessions: true },
+          { id: 'no-popover', title: 'No popover', position, kind: 'button', view: 'view', remoteSessions: true },
+        ] },
+      } } };
+  installed.ghosts = [ghost];
+  let allowed = true;
+  const authority = {};
+  host = new NativePluginUiState({ owner: () => 'owner', authority: () => authority,
+    remoteAvailable: deviceId => allowed && (deviceId === 'device-b' || deviceId === 'device-c'),
+    demand: () => {}, send: (_caller, epoch, updates) => receive?.({ epoch, updates }) });
+  const slot = (deviceId: string, disabled = false) => <PluginUiProvider>
+    <PluginUiSlot position={position} sessionId="task-a" deviceId={deviceId} disabled={disabled} />
+  </PluginUiProvider>;
+  const view = render(slot('device-b'));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Run remote' })).toBeTruthy());
+  expect(screen.getByRole('button', { name: 'Open remote' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Not remote' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'No kind' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'No popover' })).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Run remote' }));
+  expect(invoke).toHaveBeenCalledWith('task-a', { op: 'plugin-action', instanceId: 'planner', id: 'run', value: undefined, deviceId: 'device-b' });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Open remote' }));
+  expect(await screen.findByText('Local page')).toBeTruthy();
+  expect(page.targets.at(-1)).toEqual({ deviceId: 'device-b', sessionId: 'task-a', viewId: 'view' });
+
+  view.rerender(slot('device-c'));
+  await waitFor(() => expect(host.consumers('planner')?.[0]?.deviceId).toBe('device-c'));
+  expect(screen.queryByText('Local page')).toBeNull();
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Run remote' })).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Run remote' }));
+  await waitFor(() => expect(invoke).toHaveBeenLastCalledWith('task-a', { op: 'plugin-action', instanceId: 'planner', id: 'run', value: undefined, deviceId: 'device-c' }));
+
+  view.rerender(slot('device-b'));
+  await waitFor(() => expect(host.consumers('planner')?.[0]?.deviceId).toBe('device-b'));
+  allowed = false;
+  act(() => host.refreshRemote());
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Run remote' })).toBeNull());
+  expect(screen.queryByRole('button', { name: 'Open remote' })).toBeNull();
+  allowed = true;
+  act(() => host.refreshRemote());
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Run remote' })).toBeTruthy());
+
+  view.rerender(slot(sharedTaskHostPeer('task-a', 'device-b')));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Run remote' })).toBeNull());
+  view.rerender(slot('device-b', true));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Run remote' })).toBeNull());
+  view.rerender(slot('device-b'));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Run remote' })).toBeTruthy());
+
+  installed.ghosts = [{ ...ghost, manifest: { ...ghost.manifest, agent: {} } }];
+  view.rerender(slot('device-b'));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Run remote' })).toBeNull());
+  installed.ghosts = [{ ...ghost, enabled: false }];
+  view.rerender(slot('device-b'));
+  expect(screen.queryByRole('button', { name: 'Run remote' })).toBeNull();
+  view.unmount();
 });

@@ -1622,3 +1622,50 @@ it('reads max delegation depth dynamically from agent resource settings for desk
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+it('detects live WeChat companion turns in Desktop scheduler.isWechatCaller without vendorOptions', () => {
+  createDesktopMcpProviders({
+    botCapabilities,
+    getMakerMemoryManager: vi.fn(),
+    lspPool: {} as never,
+    pluginRegistry: { isEnabled: () => true, getPlugins: () => [] } as never,
+    invokeRemote: vi.fn(),
+  });
+  const scheduler = mockState.capturedProvidersConfig?.scheduler as
+    | { isWechatCaller?: (ctx: { agentKind: string; workingDir: string; sessionId?: string; sessionInstanceId?: string }) => boolean }
+    | undefined;
+  expect(scheduler?.isWechatCaller).toBeTypeOf('function');
+  const prevSession = mockState.invitationSession;
+  mockState.invitationSession = { instanceId: 'inst-live', stablePermissionModeState: { mode: 'auto', generation: 1 } };
+  const release = beginChannelToolScope({
+    sessionId: 'canonical-bot',
+    sessionInstanceId: 'inst-live',
+    scope: {
+      channel: 'wechat',
+      botId: 'bot-1',
+      laneUserId: 'wx-peer',
+      chatId: 'wx-peer',
+      chatKind: 'direct',
+      requesterIsOwner: true,
+      companion: true,
+    },
+  });
+  try {
+    expect(scheduler!.isWechatCaller!({
+      agentKind: 'claude-code', workingDir: '/tmp', sessionId: 'canonical-bot', sessionInstanceId: 'inst-live',
+    })).toBe(true);
+    expect(scheduler!.isWechatCaller!({
+      agentKind: 'claude-code', workingDir: '/tmp', sessionId: 'canonical-bot',
+    })).toBe(true);
+    expect(scheduler!.isWechatCaller!({
+      agentKind: 'claude-code', workingDir: '/tmp', sessionId: 'canonical-bot', sessionInstanceId: 'inst-stale',
+    })).toBe(false);
+    release();
+    expect(scheduler!.isWechatCaller!({
+      agentKind: 'claude-code', workingDir: '/tmp', sessionId: 'canonical-bot', sessionInstanceId: 'inst-live',
+    })).toBe(false);
+  } finally {
+    release();
+    mockState.invitationSession = prevSession;
+  }
+});
