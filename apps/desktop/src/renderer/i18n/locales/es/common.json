@@ -16439,7 +16439,7 @@
           "member": "Miembro",
           "guest": "Invitado",
           "companionOf": "Amigo de {{name}}",
-          "toolsHint": "Los miembros pueden utilizar las herramientas existentes y la información privada de este amigo. Los resultados son visibles para todos. Se siguen aplicando las reglas de aprobación existentes. La revocación detiene las solicitudes activas, pero no puede deshacer las acciones completadas.",
+          "toolsHint": "Los miembros pueden utilizar las herramientas existentes y la información privada de este amigo. Los resultados son visibles para todos. Se siguen aplicando las reglas de aprobación existentes. La revocación detiene las solicitudes activas, pero no puede deshacer las acciones completadas. Aunque tenga acceso a herramientas, no puede enviar mensajes a otras tareas a petición de otros miembros.",
           "ownerOnly": "Solo el propietario de este amigo puede cambiar este permiso.",
           "authorizeTitle": "¿Permitir que este grupo utilice las herramientas y la información de {{name}}?",
           "makeAdmin": "Nombrar administrador",
@@ -16550,12 +16550,12 @@
           "accessChatTitle": "Solo conversación grupal",
           "accessChatHint": "Responde solo a partir de los mensajes del grupo. Sin acceso a tu memoria ni a tu información privada, y sin herramientas.",
           "accessToolsTitle": "Herramientas e información",
-          "accessToolsHint": "Puede usar las herramientas existentes de {{name}} y tu información privada. Los resultados son visibles para todos. Se siguen aplicando las reglas de aprobación; revocar el acceso no deshace las acciones ya completadas.",
+          "accessToolsHint": "Puede usar las herramientas existentes de {{name}} y tu información privada. Los resultados son visibles para todos. Se siguen aplicando las reglas de aprobación; revocar el acceso no deshace las acciones ya completadas. Aunque tenga acceso a herramientas, no puede enviar mensajes a otras tareas a petición de otros miembros.",
           "ownedMemberAccessChatHint": "Cuando preguntan otros miembros, responde solo a partir de los mensajes del grupo. Sin acceso a tu memoria ni a tu información privada, y sin herramientas.",
-          "ownedMemberAccessToolsHint": "Cuando preguntan otros miembros, puede usar las herramientas existentes de {{name}} y tu información privada. Los resultados son visibles para todos. Se siguen aplicando las reglas de aprobación; revocar el acceso no deshace las acciones ya completadas.",
+          "ownedMemberAccessToolsHint": "Cuando preguntan otros miembros, puede usar las herramientas existentes de {{name}} y tu información privada. Los resultados son visibles para todos. Se siguen aplicando las reglas de aprobación; revocar el acceso no deshace las acciones ya completadas. Aunque tenga acceso a herramientas, no puede enviar mensajes a otras tareas a petición de otros miembros.",
           "memberAccessNoneHint": "Solo su propietario puede pedirle que responda aquí.",
           "memberAccessChatHint": "Cuando preguntan otros miembros, responde solo a partir de los mensajes del grupo. Sin acceso a la memoria ni a la información privada de su propietario, y sin herramientas.",
-          "memberAccessToolsHint": "Cuando preguntan otros miembros, puede usar sus herramientas existentes y la información privada de su propietario. Los resultados son visibles para todos. Se siguen aplicando las reglas de aprobación existentes.",
+          "memberAccessToolsHint": "Cuando preguntan otros miembros, puede usar sus herramientas existentes y la información privada de su propietario. Los resultados son visibles para todos. Se siguen aplicando las reglas de aprobación existentes. Aunque tenga acceso a herramientas, no puede enviar mensajes a otras tareas a petición de otros miembros.",
           "capabilitiesRow": "Herramientas y acceso de {{name}}",
           "accessMenu": "Permisos aquí",
           "assistantComputer": "Equipo de ejecución",
@@ -16631,23 +16631,23 @@
               "chatTitle": "Solo chat",
               "chatHint": "Responde usando la personalidad y las reglas del amigo, junto con las instrucciones del grupo, sin invocar herramientas ni leer archivos.",
               "readOnlyTitle": "Proyecto vinculado de solo lectura",
-              "readOnlyHint": "Puede leer y buscar en los archivos y documentos del proyecto vinculado para responder con precisión. Se bloquean la escritura de archivos, los comandos que modifican datos y las herramientas privadas.",
+              "readOnlyHint": "Puede leer y buscar en los archivos y documentos del proyecto vinculado para responder con precisión. Se bloquean la escritura de archivos, los comandos que modifican datos y las herramientas privadas. Aunque tenga acceso a herramientas, no puede enviar mensajes a otras tareas a petición de otros miembros.",
               "readOnlyNoProjectHint": "Todavía no hay ningún proyecto vinculado disponible. Elige un proyecto arriba o vincula uno a este amigo; de lo contrario, las respuestas serán solo de chat.",
               "autoTitle": "Hasta Aprobación automática",
-              "autoHint": "Puede usar las herramientas de {{name}} dentro de los límites de Aprobación automática; las acciones destructivas siguen protegidas y tu perfil privado permanece oculto.",
+              "autoHint": "Puede usar las herramientas de {{name}} dentro de los límites de Aprobación automática; las acciones destructivas siguen protegidas y tu perfil privado permanece oculto. Aunque tenga acceso a herramientas, no puede enviar mensajes a otras tareas a petición de otros miembros.",
               "sameAsOwnerTitle": "Mismos permisos que yo",
-              "sameAsOwnerHint": "Las solicitudes de los miembros del grupo autorizados se ejecutan con el nivel de permisos propio de {{name}}, igual que las tuyas.",
+              "sameAsOwnerHint": "Las solicitudes de los miembros del grupo autorizados se ejecutan con el nivel de permisos propio de {{name}}. Aunque tenga acceso a herramientas, no puede enviar mensajes a otras tareas a petición de otros miembros.",
               "sameAsOwnerWarning": "Advertencia: los miembros del grupo autorizados pueden hacer que {{name}} ejecute comandos o edite archivos en esta computadora según su propio nivel de permisos."
             },
             "permissionConfirm": {
               "confirm": "Confirm",
               "auto": {
                 "title": "¿Permitir que los miembros del grupo usen las herramientas de {{name}}?",
-                "description": "Los miembros del grupo podrán invocar las herramientas de {{name}} dentro de los límites de Aprobación automática, y los resultados serán visibles para todo el grupo."
+                "description": "Los miembros del grupo podrán invocar las herramientas de {{name}} dentro de los límites de Aprobación automática, y los resultados serán visibles para todo el grupo. Aunque tenga acceso a herramientas, no puede enviar mensajes a otras tareas a petición de otros miembros."
               },
               "same-as-owner": {
                 "title": "¿Dar a los miembros del grupo tu mismo nivel de permisos?",
-                "description": "Las solicitudes de los miembros del grupo autorizados se ejecutarán con todo el nivel de permisos de {{name}} en esta computadora (incluida la lectura o escritura de archivos o la ejecución de comandos sin volver a pedirte confirmación si {{name}} tiene Acceso completo)."
+                "description": "Las solicitudes de los miembros del grupo autorizados se ejecutarán con todo el nivel de permisos de {{name}} en esta computadora (incluida la lectura o escritura de archivos o la ejecución de comandos sin volver a pedirte confirmación si {{name}} tiene Acceso completo). Aunque tenga acceso a herramientas, no puede enviar mensajes a otras tareas a petición de otros miembros."
               }
             },
             "idleLimit": {
