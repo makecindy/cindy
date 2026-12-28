@@ -5,6 +5,7 @@ vi.mock('../host.js', () => ({ startCompanionImport: h.start, submitRemoteCompan
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 vi.mock('../../device-link/invoke-context.js', () => ({ getDeviceLinkInvokeContext: () => ({ controllerDeviceId: 'phone', channel: h.channel }) }));
 import { registerCompanionImport } from '../registration.js';
+import { setHostClientMode } from '../../host-client-mode.js';
 import { registerRemoteResourcesIpc } from '../../device-link/remoteResourcesIpc.js';
 import { CompanionImportError } from '../types.js';
 import { extractIpcError } from '../../../shared/ipcError.js';
@@ -12,12 +13,17 @@ import { COMPANION_IMPORT_ERROR_CODES } from '../../../shared/ipc-errors.js';
 beforeAll(() => { registerCompanionImport(); registerRemoteResourcesIpc(); });
 it('routes the native catalog and package identity to the same trusted import owner', async () => {
   h.packages.mockResolvedValueOnce([{ packageId: 'engineer-bot' }]);
-  const handler = h.handlers.get('companion-import')!;
-  expect(await handler({ sender: { id: 23 } }, 'packages')).toEqual([{ packageId: 'engineer-bot' }]);
+  const event = { sender: { id: 23 } };
+  expect(await h.handlers.get('companion-packages:list')!(event, undefined)).toEqual([{ packageId: 'engineer-bot' }]);
   const identity = { packageId: 'engineer-bot', packageVersion: '0.2.0', packageHash: 'a'.repeat(64), locale: 'zh-CN' };
   h.invitePackage.mockResolvedValueOnce({ botId: 'original-bot', requestId: 'original-request' });
-  expect(await handler({ sender: { id: 23 } }, 'invite-package', identity)).toEqual({ botId: 'original-bot', requestId: 'original-request' });
+  expect(await h.handlers.get('companion-packages:invite')!(event, identity)).toEqual({ botId: 'original-bot', requestId: 'original-request' });
   expect(h.invitePackage).toHaveBeenCalledWith(identity, 'renderer:23');
+  h.status.mockResolvedValueOnce({ requestId: 'original-request', status: 'complete' });
+  expect(await h.handlers.get('companion-packages:status')!(event, 'original-request')).toEqual({ requestId: 'original-request', status: 'complete' });
+  expect(h.status).toHaveBeenCalledWith('original-request');
+  h.invitePackage.mockRejectedValueOnce(new CompanionImportError('SELECTION_CHANGED'));
+  await expect(h.handlers.get('companion-packages:invite')!(event, identity)).rejects.toThrow('[SELECTION_CHANGED] SELECTION_CHANGED');
 });
 it.each([
   ['sources', 'SOURCE_CONFIG_INVALID'], ['preview', 'PREVIEW_EXPIRED'],
@@ -29,6 +35,16 @@ it.each([
   expect(error).toMatchObject({ code });
   const serialized = new Error(`Error invoking remote method 'companion-import': Error: ${error.message}`);
   expect(extractIpcError(serialized)).toEqual({ code, message: code });
+});
+it('reports external import as unsupported before touching any source while the background service owns the profile', async () => {
+  const calls = [h.sources, h.preview, h.start, h.status, h.grokGuide, h.openGrok, h.pickGrok, h.importGrokText];
+  for (const call of calls) call.mockClear();
+  setHostClientMode(true);
+  try {
+    for (const operation of ['sources', 'preview', 'start', 'status', 'grok-bot-guide', 'open-grok-bot', 'pick-grok-bot-file', 'import-grok-bot-text'])
+      await expect(h.handlers.get('companion-import')!({ sender: { id: 1 } }, operation, 'fixture')).rejects.toThrow('[IMPORT_UNSUPPORTED] IMPORT_UNSUPPORTED');
+  } finally { setHostClientMode(false); }
+  for (const call of calls) expect(call).not.toHaveBeenCalled();
 });
 it('encodes invalid operations and hides unexpected local failures', async () => {
   await expect(h.handlers.get('companion-import')!({ sender: { id: 1 } }, 'unknown')).rejects.toThrow('[INVALID_REQUEST] INVALID_REQUEST');

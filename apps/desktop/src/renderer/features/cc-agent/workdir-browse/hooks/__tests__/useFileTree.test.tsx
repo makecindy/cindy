@@ -147,6 +147,85 @@ describe('useFileTree refresh scheduling', () => {
     expect(mocks.startWatchFor).toHaveBeenCalledTimes(3);
   });
 
+  it.each(['before', 'during'] as const)(
+    'reports an unread root as failed when access is revoked %s the first load, then recovers',
+    async (when) => {
+      const deviceId = 'unread-peer';
+      const file = (name: string): DirEntry => ({ name, relPath: name, type: 'file', size: 1, mtimeMs: 1 });
+      const late = deferred<DirEntry[]>();
+      mocks.startWatchFor.mockResolvedValue(undefined);
+      mocks.listDir.mockReset().mockReturnValue(late.promise);
+      if (when === 'before') revokedDevicesStore.markRevoked(deviceId);
+      const view = renderHook(() => useFileTree({ workdir: `/revoked-${when}`, deviceId }));
+      onTestFinished(() => {
+        view.unmount();
+        revokedDevicesStore.clearAll();
+      });
+      await act(async () => {});
+      if (when === 'during') act(() => revokedDevicesStore.markRevoked(deviceId));
+      const requested = when === 'before' ? 0 : 1;
+      expect(view.result.current).toMatchObject({ initialLoading: false, loadError: 'load-failed' });
+
+      await act(async () => {
+        late.resolve([file('stale.txt')]);
+        await view.result.current.refresh();
+      });
+      expect(mocks.listDir).toHaveBeenCalledTimes(requested);
+      expect(view.result.current.entries.has('')).toBe(false);
+      expect(view.result.current).toMatchObject({ initialLoading: false, loadError: 'load-failed' });
+
+      mocks.listDir.mockResolvedValue([file('current.txt')]);
+      await act(async () => revokedDevicesStore.clearRevoked(deviceId));
+      expect(mocks.listDir).toHaveBeenCalledTimes(requested + 1);
+      expect(view.result.current.entries.get('')).toEqual([file('current.txt')]);
+      expect(view.result.current.loadError).toBeNull();
+      expect(hasFileTreeWatcher(`/revoked-${when}`, null, deviceId)).toBe(true);
+    },
+  );
+
+  it('drops an earlier revocation failure once a retry has read a subfolder', async () => {
+    const deviceId = 'flapping-peer';
+    const guide: DirEntry = { name: 'guide.txt', relPath: 'docs/guide.txt', type: 'file', size: 1, mtimeMs: 1 };
+    mocks.startWatchFor.mockResolvedValue(undefined);
+    mocks.loadExpandedSet.mockReturnValue(new Set(['docs']));
+    mocks.listDir.mockReset().mockImplementation(({ relPath }: { relPath: string }) =>
+      relPath === 'docs' ? Promise.resolve([guide]) : new Promise(() => {}));
+    revokedDevicesStore.markRevoked(deviceId);
+    const view = renderHook(() => useFileTree({ workdir: '/revoked-twice', deviceId }));
+    onTestFinished(() => {
+      view.unmount();
+      revokedDevicesStore.clearAll();
+    });
+    await act(async () => {});
+    expect(view.result.current.loadError).toBe('load-failed');
+    await act(async () => revokedDevicesStore.clearRevoked(deviceId));
+    expect(view.result.current.loadError).toBeNull();
+    expect(view.result.current.loadingPaths.has('')).toBe(true);
+    act(() => revokedDevicesStore.markRevoked(deviceId));
+    expect(view.result.current.entries.get('docs')).toEqual([guide]);
+    expect(view.result.current.loadError).toBeNull();
+  });
+
+  it('keeps directories that were read before access was revoked', async () => {
+    const deviceId = 'read-peer';
+    const root: DirEntry[] = [{ name: 'a.txt', relPath: 'a.txt', type: 'file', size: 1, mtimeMs: 1 }];
+    mocks.startWatchFor.mockResolvedValue(undefined);
+    mocks.listDir.mockReset().mockResolvedValue(root);
+    const view = renderHook(() => useFileTree({ workdir: '/revoked-after-read', deviceId }));
+    onTestFinished(() => {
+      view.unmount();
+      revokedDevicesStore.clearAll();
+    });
+    await waitFor(() => expect(view.result.current.initialLoading).toBe(false));
+    await act(async () => {
+      revokedDevicesStore.markRevoked(deviceId);
+      await view.result.current.refresh();
+    });
+    expect(view.result.current.entries.get('')).toEqual(root);
+    expect(view.result.current.loadError).toBeNull();
+    expect(mocks.listDir).toHaveBeenCalledTimes(1);
+  });
+
   it('collapses the shared tree while retaining only directories used by open panes', async () => {
     const workdir = '/shared-directory-panes';
     const root = ['docs', 'src', 'other'].map(name => ({

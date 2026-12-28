@@ -2039,6 +2039,16 @@ describe('scheduled session bootstrap wiring', () => {
   });
 });
 
+it.each([
+  ['createScheduledModelScope({', 'removedAccount: removedScheduledTaskAccount,'],
+  ['const applyScheduledProfile = async (', 'recordAccount: (route) => recordScheduledTaskAccountBeforeMove(sessionId, route)'],
+  ['createUpdateScheduledPreference({', 'releaseRemovedAccount: releaseRemovedScheduledTaskAccount,'],
+])('connects %s to the removed account checks', (factory, option) => {
+  const start = registerSource.indexOf(factory);
+  expect(start).toBeGreaterThan(-1);
+  expect(registerSource.slice(start, registerSource.indexOf('\n  });', start))).toContain(option);
+});
+
 async function recoveryAssembly<Result = Record<string, (...args: unknown[]) => unknown>>(bindings: Record<string, unknown>) {
   let rowReader: ts.VariableStatement | undefined;
   let assembly: ts.ExpressionStatement | undefined;
@@ -2230,6 +2240,46 @@ function collectCompanionCompactEntry(bindings: Record<string, unknown>) {
     ...Object.values(bindings),
   ) as { compactSessionFromHost(sessionId: string): Promise<unknown> };
 }
+
+describe('manual compact control entry', () => {
+  it('retries a failed runtime-refresh close through control_session', async () => {
+    let entry: ts.ArrowFunction | undefined;
+    const visit = (node: ts.Node): void => {
+      if (ts.isPropertyAssignment(node) && node.name.getText(registerAst) === 'compact'
+        && ts.isArrowFunction(node.initializer)) entry = node.initializer;
+      ts.forEachChild(node, visit);
+    };
+    visit(registerAst);
+    expect(entry).toBeDefined();
+    const code = ts.transpileModule(entry!.getText(registerAst), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+    }).outputText.trim().replace(/;$/, '');
+    const assertCompactAuthority = vi.fn();
+    const assertCurrent = vi.fn(() => assertCompactAuthority());
+    const captureAcpCompactAuthority = vi.fn(() => assertCurrent);
+    const readSharedTaskTaskCreateOpts = vi.fn(async () => ({ agentKind: 'acp' }));
+    const compactSessionFromHost = vi.fn(async () => ({ tokensBefore: 100 }));
+    const beforeMutation = vi.fn(async () => {});
+    const beforeDelivery = vi.fn(async () => {});
+    const fn = new Function(
+      'captureAcpCompactAuthority', 'readSharedTaskTaskCreateOpts', 'compactSessionFromHost',
+      'throwIpcError', 'inputCoordinator', `return (${code});`,
+    )(
+      captureAcpCompactAuthority, readSharedTaskTaskCreateOpts, compactSessionFromHost,
+      (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
+      { compact: vi.fn() },
+    ) as (
+      id: string, instructions: string | undefined, beforeMutation: () => Promise<void>,
+      beforeDelivery: () => Promise<void>, assertCompactAuthority: () => void,
+    ) => Promise<unknown>;
+    await expect(fn('task', 'focus', beforeMutation, beforeDelivery, assertCompactAuthority))
+      .resolves.toEqual({ tokensBefore: 100 });
+    expect(captureAcpCompactAuthority).toHaveBeenCalledWith(assertCompactAuthority);
+    expect(compactSessionFromHost).toHaveBeenCalledWith(
+      'task', 'focus', beforeMutation, beforeDelivery, { retryFailedClose: true }, assertCurrent,
+    );
+  });
+});
 
 describe('local-application visible task host', () => {
   it('opens a local-application task without a send_to_session route', async () => {

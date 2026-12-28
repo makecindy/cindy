@@ -269,6 +269,56 @@ describe('desktop task digest error sources', () => {
     expect(readRemoteRuntime).toHaveBeenCalledTimes(reads);
   });
 
+  it('checks the runtime when a listed idle task still carries an action summary', async () => {
+    const { host, read } = setup();
+    const readRemoteRuntime = vi.fn(async () => ({
+      ok: true as const,
+      runtime: { phase: 'error', currentTurnActive: false, attention: true, source: 'persisted' },
+    }));
+    Object.assign(host, { readRemoteRuntime });
+    vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => ({ ok: true, result:
+      channel === 'local-db:sessions:get' ? row :
+      channel === 'maker:list-active' ? { format: 'active-sessions-v2', sessions: [{
+        sessionId: 'task', isTurnRunning: false, activityPhase: 'idle', activityAttention: false,
+        activityCurrentActionSummary: '正在运行',
+      }] } :
+      channel === 'maker:input:get-projection' ? { queuedCount: 0, queuePaused: false } :
+      channel === DL_HISTORY_MESSAGES_CHANNEL ? { items: [], terminal: null } : [],
+    }));
+
+    const result = await read({ sessionId: 'laptop::task', callerSessionId: 'caller' });
+
+    expect(result).toMatchObject({ ok: true, digest: { phase: 'errored', queued_count: 0, error: null } });
+    expect(readRemoteRuntime).toHaveBeenCalledTimes(1);
+    expect(readRemoteRuntime).toHaveBeenCalledWith('laptop', 'task', 'caller');
+  });
+
+  it('keeps the listed idle action summary when the runtime is idle too', async () => {
+    const { host, read } = setup();
+    const readRemoteRuntime = vi.fn(async () => ({
+      ok: true as const,
+      runtime: { phase: 'idle', currentTurnActive: false, source: 'persisted' },
+    }));
+    Object.assign(host, { readRemoteRuntime });
+    vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => ({ ok: true, result:
+      channel === 'local-db:sessions:get' ? row :
+      channel === 'maker:list-active' ? { format: 'active-sessions-v2', sessions: [{
+        sessionId: 'task', isTurnRunning: false, activityPhase: 'idle', activityAttention: false,
+        activityCurrentActionSummary: '上次运行已正常结束',
+      }] } :
+      channel === 'maker:input:get-projection' ? { queuedCount: 0, queuePaused: false } :
+      channel === DL_HISTORY_MESSAGES_CHANNEL ? { items: [], terminal: null } : [],
+    }));
+
+    const result = await read({ sessionId: 'laptop::task', callerSessionId: 'caller' });
+
+    expect(result).toMatchObject({
+      ok: true,
+      digest: { phase: 'idle', queued_count: 0, current_action_summary: '上次运行已正常结束', error: null },
+    });
+    expect(readRemoteRuntime).toHaveBeenCalledTimes(1);
+  });
+
   it('uses one caller-scoped remote runtime snapshot for phase and queue block when history has no terminal event', async () => {
     const { host, read } = setup();
     const runtime = {

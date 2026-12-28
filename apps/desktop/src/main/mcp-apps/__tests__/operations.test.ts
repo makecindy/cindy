@@ -186,6 +186,23 @@ it('returns an SDK reference only when the viewer advertises its exact content h
   }
 });
 
+it('resolves an offered page hash for remote cards only', async () => {
+  const f = fixture();
+  const hash = createHash('sha256').update('<p>page').digest('hex');
+  const resolver = () => f.api.open.mock.calls.at(-1)![8] as ((html: string) => string | undefined) | undefined;
+  await handleMcpAppOperation(f.host, 'device:viewer', 'task', { op: 'open', clientId: 'card', htmlCacheHashes: [hash] });
+  expect(resolver()!('<p>page')).toBe(hash);
+  expect(resolver()!('<p>changed')).toBeUndefined();
+  for (const htmlCacheHashes of [undefined, []]) {
+    await handleMcpAppOperation(f.host, 'device:viewer', 'task', { op: 'open', clientId: 'card', htmlCacheHashes });
+    expect(resolver()).toBeUndefined();
+  }
+  await handleMcpAppOperation(f.host, 'renderer:1', 'task', { op: 'open', clientId: 'card', htmlCacheHashes: [hash] }, f.local);
+  expect(resolver()).toBeUndefined();
+  await expect(handleMcpAppOperation(f.host, 'device:viewer', 'task', { op: 'open', clientId: 'card', htmlCacheHashes: ['bad'] }))
+    .rejects.toThrow('MCP_APP_INVALID_REQUEST');
+});
+
 it.each(['suspend', 'resume'])('only lets the local presenter control %s on its bound View', async op => {
   const f = fixture();
   await handleMcpAppOperation(f.host, 'renderer:1', 'task', { op, viewId: 'view' }, f.local);

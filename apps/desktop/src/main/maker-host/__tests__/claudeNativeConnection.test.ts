@@ -46,6 +46,13 @@ it('reads the CLI login only when Cindy is allowed to use it', async () => {
   h.readStatus.mockClear();
   await expect(readClaudeNativeLogin()).resolves.toBeNull();
   expect(h.readStatus).not.toHaveBeenCalled();
+
+  h.bound = true;
+  await expect(readClaudeNativeLogin({ maxAgeMs: 60_000, staleWhileRevalidate: true })).resolves.toEqual({
+    loggedIn: true,
+    email: 'user@example.com',
+  });
+  expect(h.readStatus).toHaveBeenCalledWith({ maxAgeMs: 60_000, staleWhileRevalidate: true });
 });
 it('completes connect synchronously while auxiliary presentation persistence is blocked', async () => {
   let release!: () => void;

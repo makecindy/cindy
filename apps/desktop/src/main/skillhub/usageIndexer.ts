@@ -126,6 +126,7 @@ const ANALYZER_VERSION = '7';
 interface SkillUsageRefreshState {
   promise: Promise<void> | null;
   lastBackgroundRefreshFinishedAt: number;
+  completedAt: number | null;
 }
 const refreshStateByDatabase = new WeakMap<object, SkillUsageRefreshState>();
 let activeRefreshCount = 0;
@@ -211,6 +212,10 @@ export function isLocalSkillUsageAnalyticsRefreshing(database?: SkillUsageDataba
     : activeRefreshCount > 0;
 }
 
+export function localSkillUsageCompletedAt(database: SkillUsageDatabase): number | null {
+  return getRefreshState(database).completedAt;
+}
+
 export function requestLocalSkillUsageAnalyticsRefresh(
   database: SkillUsageDatabase = getDbClient(),
   options: SkillUsageRefreshOptions = {},
@@ -257,6 +262,7 @@ function getRefreshState(database: SkillUsageDatabase): SkillUsageRefreshState {
   const state: SkillUsageRefreshState = {
     promise: null,
     lastBackgroundRefreshFinishedAt: 0,
+    completedAt: null,
   };
   refreshStateByDatabase.set(database, state);
   return state;
@@ -463,7 +469,9 @@ async function runLocalSkillUsageAnalyticsRefresh(
     }
     await promoteAnalyzerVersion(database, ANALYZER_VERSION);
   }
-  return canWrite();
+  if (!canWrite()) return false;
+  getRefreshState(database).completedAt = !discovery.hadDiscoveryFailure && failedCount === 0 ? Date.now() : null;
+  return true;
 }
 
 type RefreshSnapshot = CurrentDbClientSnapshot | null;
@@ -768,7 +776,7 @@ function normalizePathForCompare(filePath: string, platform: NodeJS.Platform): s
   return platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
-async function collectJsonlFiles(
+export async function collectJsonlFiles(
   root: string,
   options: JsonlFileCollectionOptions = {},
 ): Promise<TranscriptFileCollection> {

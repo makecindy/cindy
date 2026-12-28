@@ -1,11 +1,11 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
-import Animated, { Easing, Extrapolation, interpolate, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, { Easing, Extrapolation, interpolate, runOnJS, useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
 import { GlassView } from 'expo-glass-effect';
-import { ArrowUpRight, Check, Copy, CornerDownRight, FileText, Lock, MessageSquare, Plus, Reply, Share, Trash2, Unlock } from 'lucide-react-native';
+import { ArrowUpRight, Check, Copy, CornerDownRight, FileText, Lock, MessageSquare, Pencil, Plus, Reply, Share, Trash2, Unlock } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { stripBotGroupAttachmentLinks, type BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
+import { botGroupSelectionQuoteDisplayText, stripBotGroupAttachmentLinks, type BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
 import { Text } from '@/components/AppText';
 import { ChatReplyIcon } from '@/components/ChatReplyIcon';
 import { getCachedReduceMotionEnabled, useReduceMotionEnabled } from '@/hooks/useReduceMotion';
@@ -260,6 +260,7 @@ export type BotGroupMessageOverlayTarget = {
   onShare?: () => void;
   onReveal?: () => void;
   onShareImage?: () => void;
+  onRenameTopic?: () => void;
   onToggleLock?: () => void;
   onDelete?: () => void;
 };
@@ -288,6 +289,28 @@ function GlassCard({ style, pill = false, testID, children }: {
       <BlurBackdrop intensity={44} overlayColor={colors.sheetActionSurface} />
       {children}
     </View>
+  );
+}
+
+function MessageMenuStack({ progress, alignRight, side, children }: {
+  progress: SharedValue<number>;
+  alignRight: boolean;
+  side?: 'above' | 'below';
+  children: ReactNode;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const startY = side === 'below' ? -spacing.sm : side === 'above' ? spacing.sm : 6;
+  const transformOrigin = side ? `${alignRight ? 'right' : 'left'} ${side === 'above' ? 'bottom' : 'top'}` : undefined;
+  const panelStyle = useAnimatedStyle(() => ({
+    transform: [
+      { translateY: interpolate(progress.value, [0, 1], [startY, 0], Extrapolation.CLAMP) },
+      { scale: interpolate(progress.value, [0, 1], [0.94, 1], Extrapolation.CLAMP) },
+    ],
+  }));
+  return (
+    <Animated.View style={[styles.overlayStack, alignRight && styles.overlayStackRight, { transformOrigin }, panelStyle]}>
+      {children}
+    </Animated.View>
   );
 }
 
@@ -348,18 +371,14 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   }, [target, renderedTarget, scrimOpacity, panelProgress]);
 
   const scrimStyle = useAnimatedStyle(() => ({ opacity: scrimOpacity.value }));
-  const panelStyle = useAnimatedStyle(() => ({
-    transform: [
-      { translateY: interpolate(panelProgress.value, [0, 1], [6, 0], Extrapolation.CLAMP) },
-      { scale: interpolate(panelProgress.value, [0, 1], [0.94, 1], Extrapolation.CLAMP) },
-    ],
-  }));
 
   if (!renderedTarget) return null;
 
-  const { message, align, anchorRect, canReact, readOnly, online, shared, onQuote, onThread, onOpenOriginalSession, onShare, onReveal, onShareImage, onToggleLock, onDelete } = renderedTarget;
+  const { message, align, anchorRect, canReact, readOnly, online, shared, onQuote, onThread, onOpenOriginalSession, onShare, onReveal, onShareImage, onRenameTopic, onToggleLock, onDelete } = renderedTarget;
   const copyDisabled = message.threadShare ? message.threadShare.status !== 'available' : !message.content.trim();
-  const copyText = stripBotGroupAttachmentLinks(message.threadShare?.status === 'available' ? message.threadShare.content : message.content);
+  const copySource = message.threadShare?.status === 'available' ? message.threadShare.content : message.content;
+  const copyAuthorKind = message.threadShare?.status === 'available' ? message.threadShare.authorKind : message.authorKind;
+  const copyText = stripBotGroupAttachmentLinks(copyAuthorKind === 'user' ? botGroupSelectionQuoteDisplayText(copySource) : copySource);
   const activeEmojis = new Set((reactions ?? []).filter(item => item.me).map(item => item.emoji));
   const alignRight = align === 'right';
   const shareDisabled = shared?.bySelf ? !shared.messageId : !online;
@@ -403,6 +422,13 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
     ...(!copyDisabled ? [{ id: 'selectText', label: t('groupChat.thread.selectText'), icon: <FileText size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: handoffAction(() => onSelectText(copyText, message.threadShare?.authorName ?? message.authorName)) }] : []),
     ...(onShare && !readOnly ? [{ id: 'share', label: t(shared?.bySelf ? 'groupChat.thread.showInGroup' : 'groupChat.thread.shareToGroup'), disabled: shareDisabled, icon: <CornerDownRight size={iconSize.md} strokeWidth={iconStroke.regular} color={shareDisabled ? colors.textTertiary : colors.textPrimary} />, onPress: runAction(() => (shared?.bySelf ? onReveal?.() : onShare())) }] : []),
     ...(onShareImage ? [{ id: 'image', label: t('session.shareImage.title'), icon: <Share size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: runAction(onShareImage) }] : []),
+    ...(onRenameTopic && !readOnly ? [{
+      id: 'renameTopic',
+      label: t('groupChat.thread.renameTopic'),
+      disabled: !online,
+      icon: <Pencil size={iconSize.md} strokeWidth={iconStroke.regular} color={online ? colors.textPrimary : colors.textTertiary} />,
+      onPress: handoffAction(onRenameTopic),
+    }] : []),
     ...(onToggleLock && !readOnly ? [{
       id: 'lockTopic',
       label: t(message.locked ? 'groupChat.thread.unlockTopic' : 'groupChat.thread.lockTopic'),
@@ -455,6 +481,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   const maxTop = Math.max(minTop, bottom - estimatedHeight);
   let anchoredTop: number | null = null;
   let anchoredMenuHeight: number | null = null;
+  let side: 'above' | 'below' | undefined;
   if (anchorRect) {
     const below = anchorRect.y + anchorRect.height + spacing.sm;
     const above = anchorRect.y - estimatedHeight - spacing.sm;
@@ -462,13 +489,17 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
     const spaceBelow = bottom - below;
     const minimumAnchoredHeight = quickBarHeight + 44;
     if (below <= maxTop) {
+      side = 'below';
       anchoredTop = Math.max(minTop, below);
     } else if (above >= minTop) {
+      side = 'above';
       anchoredTop = Math.min(maxTop, above);
     } else if (spaceBelow >= minimumAnchoredHeight && spaceBelow >= spaceAbove) {
+      side = 'below';
       anchoredTop = below;
       anchoredMenuHeight = spaceBelow;
     } else if (spaceAbove >= minimumAnchoredHeight) {
+      side = 'above';
       anchoredTop = Math.max(minTop, anchorRect.y - spacing.sm - Math.min(estimatedHeight, spaceAbove));
       anchoredMenuHeight = spaceAbove;
     } else {
@@ -476,7 +507,8 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
     }
   }
 
-  const maxActionHeight = Math.max(0, (anchoredMenuHeight ?? bottom - (anchoredTop ?? minTop)) - quickBarHeight);
+  const availableHeight = bottom - (anchoredTop ?? minTop);
+  const maxActionHeight = Math.max(0, Math.min(anchoredMenuHeight ?? availableHeight, availableHeight) - quickBarHeight);
 
   return (
     <Modal visible transparent animationType="none" statusBarTranslucent onDismiss={presentation.markDismissed}
@@ -495,7 +527,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
           paddingRight: menuPaddingRight,
           alignItems: alignRight ? 'flex-end' : 'flex-start',
         }]}>
-          <Animated.View style={[styles.overlayStack, alignRight && styles.overlayStackRight, panelStyle]}>
+          <MessageMenuStack progress={panelProgress} alignRight={alignRight} side={side}>
             {showQuickBar ? (
               <GlassCard pill style={styles.quickBarWrap} testID="botGroup.messageMenu.quickReactions">
                 <View style={[styles.quickBar, scrollQuickReactions && { width: quickBarWidth }]}>
@@ -547,7 +579,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
                 ))}
               </ScrollView>
             </GlassCard>
-          </Animated.View>
+          </MessageMenuStack>
         </View>
       </View>
     </Modal>

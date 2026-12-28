@@ -60,6 +60,42 @@ describe('restart diagnosis', () => {
     expect(uncaught.summary()?.cause).toBeUndefined();
   });
 
+  it('classifies a previous run that exited because the main renderer crashed', () => {
+    const incomplete = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
+      report('shutdown-incomplete', 'render-process-gone:crashed'),
+    ] });
+    expect(incomplete.summary()).toMatchObject({ count: 1, cause: 'renderer-crashed' });
+
+    const crashExit = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
+      report('crash-exit', 'render-process-gone:crashed'),
+    ] });
+    expect(crashExit.summary()).toMatchObject({ count: 1, cause: 'renderer-crashed' });
+
+    const launchFailed = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
+      report('shutdown-incomplete', 'render-process-gone:launch-failed'),
+    ] });
+    expect(launchFailed.summary()).toMatchObject({ count: 1 });
+    expect(launchFailed.summary()?.cause).toBeUndefined();
+  });
+
+  it('classifies a previous run that exited because a renderer ran out of memory', () => {
+    const incomplete = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
+      report('shutdown-incomplete', 'render-process-gone:oom'),
+    ] });
+    expect(incomplete.summary()).toMatchObject({ count: 1, cause: 'renderer-oom' });
+
+    const crashExit = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
+      report('crash-exit', 'render-process-gone:oom'),
+    ] });
+    expect(crashExit.summary()).toMatchObject({ count: 1, cause: 'renderer-oom' });
+
+    const unknown = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
+      report('crash-exit', 'render-process-gone:integrity-failure'),
+    ] });
+    expect(unknown.summary()).toMatchObject({ count: 1 });
+    expect(unknown.summary()?.cause).toBeUndefined();
+  });
+
   it('keeps diagnosis usable without logs, and never reads arbitrary recent logs for a corrupt marker', async () => {
     const collect = vi.fn().mockRejectedValue(new Error('unreadable'));
     const service = createCrashDiagnosisService({ collect, currentRunStartedAt: Date.parse(at) + 1000, reports: () => [report('abnormal')] });

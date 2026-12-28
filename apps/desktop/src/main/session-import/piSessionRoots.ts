@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 export function piSessionRoots(
-  homeDir: string,
+  homeDir: string = os.homedir(),
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): string[] {

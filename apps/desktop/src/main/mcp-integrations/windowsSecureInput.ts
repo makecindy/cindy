@@ -117,7 +117,7 @@ if ($native -ne 'ordinary') {
     $after = Read-VirtualFocus $last
     if ([InputTarget]::Resolve($targetPid, $window) -ne $focus -or [InputTarget]::GetForegroundWindow() -ne $window) { 'focus-unconfirmed'; exit 1 }
     if (![Windows.Automation.Automation]::Compare($last, [Windows.Automation.AutomationElement]::FocusedElement)) { 'focus-unconfirmed'; exit 1 }
-    ConvertTo-Json -InputObject @($before, $after) -Compress
+    ConvertTo-Json -InputObject @($before, $after) -Compress -Depth 6
     exit
   }
   if (!$element.Current.HasKeyboardFocus) { 'focus-unconfirmed'; exit 1 }

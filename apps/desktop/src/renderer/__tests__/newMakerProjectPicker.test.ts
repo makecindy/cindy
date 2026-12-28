@@ -14,6 +14,7 @@ const worktreeChipsSource = readSource('components', 'new-chat', 'WorktreeChipsR
 
 const folderPickerPopoverSource = readSource('components', 'new-chat', 'FolderPickerPopover.tsx');
 const mainLayoutSource = readSource('components', 'layout', 'MainLayout.tsx');
+const sidebarShellSource = readSource('components', 'sidebar', 'Sidebar.tsx');
 
 const addRemoteProjectDialogSource = readSource(
   'components',
@@ -178,10 +179,12 @@ describe('Shared create project picker', () => {
     );
   });
 
-  it('keeps the sidebar restore owner mounted on the new-task route', () => {
-    expect(mainLayoutSource).toContain(
+  it('mounts the sidebar restore owner on demand instead of keeping collapsed new-task content mounted', () => {
+    expect(mainLayoutSource).not.toContain(
       "forceMountFeatureContent={location.pathname === '/cc-agent/new'}",
     );
+    expect(sidebarShellSource).toContain('usePendingSidebarProjectRestore()');
+    expect(sidebarShellSource).toContain('settleUnfulfilledSidebarProjectRestoreRequests()');
   });
 
   it('invalidates an in-flight folder restore before applying a same-route dialogue target', () => {
@@ -738,9 +741,7 @@ describe('Shared create project picker', () => {
   });
 
   it('blocks send and goal creation until remote models/defaults are ready, including terminal errors', () => {
-    expect(newMakerDraftRouteSource).toContain(
-      'capabilitiesError || (deviceProvidersError && !deviceProvidersUnsupported)',
-    );
+    expect(newMakerDraftRouteSource).toContain('resolveRemoteModelListStatus({');
     expect(newMakerDraftRouteSource.match(/remoteModelListStatus !== 'ready'/g)).toHaveLength(3);
     expect(newMakerDraftRouteSource).toContain(
       "toast.error(t('newChat.modelSelector.remoteLoadFailed'))",

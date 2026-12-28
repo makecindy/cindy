@@ -28,6 +28,10 @@ const formatRunTime = (value, locale) => {
   }
   return typeof value === 'string' ? value : '';
 };
+const manifestTools = (manifest) =>
+  Array.isArray(manifest?.tools)
+    ? manifest.tools.map((t) => (typeof t === 'string' ? t : String(t?.name || t?.id || ''))).filter(Boolean)
+    : [];
 export const offlinePreviewCount = DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT;
 
 function directoryLanguage(locale = '') {
@@ -546,6 +550,7 @@ class ManagementView {
         kind: 'install',
         detail,
         installed: this.snapshot.ghosts.find((g) => marketItemMatchesPlugin(detail, g)),
+        installSource: 'market_list',
       };
     }
     const previous = this.operation;
@@ -580,9 +585,7 @@ class ManagementView {
       let permissions = Array.isArray(g.manifest?.permissions)
         ? g.manifest.permissions.map((p) => (typeof p === 'string' ? p : String(p?.id || p?.scope || p?.kind || ''))).filter(Boolean)
         : [];
-      const tools = Array.isArray(g.manifest?.tools)
-        ? g.manifest.tools.map((t) => (typeof t === 'string' ? t : String(t?.name || t?.id || ''))).filter(Boolean)
-        : [];
+      const tools = manifestTools(g.manifest);
       let resourceActions = [];
       let resourceDetail = '';
       let hasReadme = false;
@@ -635,7 +638,7 @@ class ManagementView {
       author: String(detail?.author || ''),
       description: String(detail?.description || detail?.summary || ''),
       permissions,
-      tools: [],
+      tools: manifestTools(detail?.manifest),
       hasReadme: !!detail?.readme,
       readmeText: typeof detail?.readme === 'string' ? detail.readme : '',
       actions: [],

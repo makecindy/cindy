@@ -198,7 +198,8 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       const next: ChatLiveTaskCardRecord = { ...card, lastLine: line || undefined };
       if (!turn) return next;
       next.turns = [...(card.turns ?? []), turn].slice(-TURNS_KEPT);
-      if (!fromThread && text) {
+      const returnAuthorizedResume = card.allowsTaskReturn === false && card.returnAuthorized === true;
+      if (!fromThread && text && (!returnAuthorizedResume || sender === card.openerTaskId)) {
         const op = opOf('task-reply', key, turn);
         if (sender && sender === card.openerTaskId && card.allowsTaskReturn && !resultMentionOf(card))
           next.resultMentionOp = op;
@@ -227,7 +228,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     if (!text) return;
     const turn = turnOf(terminal);
     for (const key of keys) update(key, card => {
-      if (card.allowsTaskReturn === false) return card;
+      if (card.allowsTaskReturn === false && card.returnAuthorized !== true) return card;
       const op = opOf('task-result', key, turn);
       return card.outbox?.some(item => item.op === op) || card.answers?.includes(op) ? card
         : { ...card, resultMentionOp: card.embedded ? resultMentionOf(card) ?? op : undefined,

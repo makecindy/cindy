@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   boundaryPending: vi.fn((): boolean => false),
   modelGroupBinding: vi.fn(async (_id: string): Promise<unknown> => null),
   chatSettings: vi.fn((..._args: unknown[]): unknown => null),
+  chatSettingsList: vi.fn((): unknown[] => []),
   unbindModelGroup: vi.fn((_id: string) => undefined),
 }));
 
@@ -92,7 +93,7 @@ vi.mock('../../../localDb/client/current', () => {
   return { getDbClient: () => ({ drizzle: db }), getCurrentDbClientSnapshot: () => account };
 });
 
-vi.mock('../chatSettingsStore', () => ({ readImChatSettings: mocks.chatSettings }));
+vi.mock('../chatSettingsStore', () => ({ readImChatSettings: mocks.chatSettings, listImChatSettings: mocks.chatSettingsList }));
 
 const { botSessionLinks, sessions } = await import('../../../localDb/schema');
 const {
@@ -1179,6 +1180,27 @@ describe('已有 IM 任务一起换成默认模型', () => {
     });
   });
 
+  it('列出哪些群聊和私聊单独选了项目，移除项目前用来说明影响', async () => {
+    const { registerImChatSource, unregisterImChatSource } = await import('../chatSources');
+    const source = { botId: () => 'bot', connected: () => true };
+    registerImChatSource('telegram', source);
+    mocks.chatSettingsList.mockReturnValue([
+      { chatId: '-1', settings: { projectDir: '/proj/cindy', name: '产品群' } },
+      { chatId: '@dm', settings: { projectDir: '/proj/cindy', name: null } },
+      { chatId: '-2', settings: { projectDir: '/proj/other', name: '别的群' } },
+      { chatId: '-3', settings: { projectDir: null, name: '没选项目' } },
+    ]);
+    try {
+      expect((await listImExistingTasks()).projectUses).toEqual([
+        { workspace: 'cindy', channel: 'telegram', scope: 'chat', name: '产品群' },
+        { workspace: 'cindy', channel: 'telegram', scope: 'dm', name: null },
+      ]);
+    } finally {
+      mocks.chatSettingsList.mockReturnValue([]);
+      unregisterImChatSource('telegram', source);
+    }
+  });
+
   it('单独设过模型的群不算在内，也不会被一起换掉', async () => {
     await insertTask('own-group', OLD, { record: manual });
     mocks.chatSettings.mockReturnValue({ route: { ...OLD, effort: 'high' } });
@@ -1215,6 +1237,23 @@ describe('已有 IM 任务一起换成默认模型', () => {
     }).syncUnderLock('official');
 
     expect((await rowOf('official')).model).toBe(NEW.model);
+  });
+
+  it('官方 Slack 的任务落库为桌面来源加 im_channel，也能列出并重新跟随', async () => {
+    const { isHookDefaultRouteRow } = await import('../../../hook-control/defaultRouteFollow');
+    await insertTask('slack', OLD, { source: 'desktop', marker: false, record: manual });
+    await db.update(sessions).set({ imChannel: 'slack', workingDir: '/proj/cindy' }).where(eq(sessions.id, 'slack'));
+
+    expect((await listImExistingTasks()).tasks.map(({ sessionId, title: _title, ...task }) => [sessionId, task]))
+      .toEqual([['slack', { channel: 'slack', personal: false, workspace: 'cindy', followsDefault: false }]]);
+
+    expect((await followImDefaultsForTasks(['slack'], () => {})).changed).toBe(1);
+    await createDefaultRouteFollower({
+      label: 'hook', ownsRow: isHookDefaultRouteRow, fingerprint: mocks.fingerprint,
+      resolveTarget: mocks.resolveDefaults, isRouteUsable: async () => true,
+    }).syncUnderLock('slack');
+
+    expect((await rowOf('slack')).model).toBe(NEW.model);
   });
 
   it('单独调过推理强度的任务，一起换时不再保留旧的强度', async () => {

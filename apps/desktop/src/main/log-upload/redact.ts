@@ -33,7 +33,7 @@ const RULES: readonly RedactRule[] = [
     name: 'sensitive-field-quoted-key',
     pattern: new RegExp(
       `((\\\\?['"\`])[\\w-]*(?:${SENSITIVE_FIELD_NAMES})\\2\\s*[:=]\\s*)` +
-        `(?:(\\\\?['"\`])(?:\\\\.|(?!\\3)[^\\n])*\\3|[^\\s&;,]+)`,
+        `(?:(\\\\?['"\`])(?:\\\\[^\\n]|(?!\\3)[^\\n\\\\])*\\\\?\\3|[^\\s&;,]+)`,
       'gi',
     ),
     replace: (_m, keyPart: string) => `${keyPart}${tag('sensitive-field')}`,
@@ -57,7 +57,7 @@ const RULES: readonly RedactRule[] = [
   {
     name: 'sensitive-field-quoted',
     pattern: new RegExp(
-      `${PREFIXED_SENSITIVE_FIELD}\\s*[:=]\\s*(['"\`])(?:\\\\.|(?!\\2)[^\\n])*\\2`,
+      `${PREFIXED_SENSITIVE_FIELD}\\s*[:=]\\s*(['"\`])(?:\\\\[^\\n]|(?!\\2)[^\\n\\\\])*\\\\?\\2`,
       'gi',
     ),
     replace: (_m, name: string) => `${name}=${tag('sensitive-field')}`,
@@ -74,7 +74,7 @@ const RULES: readonly RedactRule[] = [
     name: 'sensitive-cli-argument',
     pattern: new RegExp(
       `(?<![\\w-])(--[\\w-]*(?:${SENSITIVE_FIELD_NAMES}))(\\\\?['"\`]?\\s*,\\s*|\\s+)` +
-        `(?:(\\\\?['"\`])(?:\\\\.|(?!\\3)[^\\n])*\\3|(?!-)[^\\s,'"\`]+)`,
+        `(?:(\\\\?['"\`])(?:\\\\[^\\n]|(?!\\3)[^\\n\\\\])*\\\\?\\3|(?!-)[^\\s,'"\`]+)`,
       'gi',
     ),
     replace: (_m, flag: string, separator: string) =>
