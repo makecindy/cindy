@@ -104,7 +104,7 @@ export class HomeDevices {
   clear(close) {
     for (const id of this.peers.keys()) this.drop(id, close);
   }
-  sync(refresh = false, details = refresh) {
+  sync(refresh = false, details = refresh, verifiedLinks) {
     const app = this.app;
     const owner = app.session?.id;
     const request = this.syncRequest = (this.syncRequest || 0) + 1;
@@ -112,7 +112,7 @@ export class HomeDevices {
     const removed = [...this.peers.keys()].filter(id => !ids.includes(id));
     for (const id of removed) this.drop(id, true);
     if (removed.length) app.show({});
-    return Promise.allSettled(ids.map(id => this.load(id, refresh, details))).then(results => {
+    return Promise.allSettled(ids.map(id => this.load(id, refresh, details, verifiedLinks?.get(id)))).then(results => {
       if (app.home !== this || app.session?.id !== owner || this.syncRequest !== request) return;
       results.forEach((result, i) => {
         const id = ids[i];
@@ -135,7 +135,7 @@ export class HomeDevices {
       }
     });
   }
-  load(id, refresh = false, details = false) {
+  load(id, refresh = false, details = false, verifiedLink) {
     const app = this.app;
     const status = this.listStatus;
     let peer = this.peers.get(id);
@@ -174,7 +174,8 @@ export class HomeDevices {
       guard();
       peer.deltas = new Map();
       if (!peer.opened) {
-        const accepted = await openControllerLink(peer.client, id);
+        const accepted = verifiedLink && peer.client.isLinkReady?.(id)
+          ? verifiedLink : await openControllerLink(peer.client, id);
         if (this.peers.get(id) !== peer && !this.peers.has(id)) peer.client.closeLink(id, 'user');
         guard();
         peer.capabilities = accepted?.capabilities || [];
@@ -245,7 +246,7 @@ export class HomeDevices {
         });
       }
     }, id === app.state.device ? 'foreground' : 'background').catch(async error => {
-      if (this.peers.get(id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await app.forgetHost(id);
+      if (this.peers.get(id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await app.forgetHost(id, error.code);
       throw error;
     }).finally(() => { peer.flight = null; peer.deltas = null; });
     return peer.flight;
@@ -289,7 +290,7 @@ export class HomeDevices {
       peer.signals = signals;
       await this.publish(peer);
     }).catch(async error => {
-      if (this.peers.get(peer.id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.app.forgetHost(peer.id);
+      if (this.peers.get(peer.id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.app.forgetHost(peer.id, error.code);
     }).finally(() => { peer.activity = peer.activityFlight = null; });
   }
   collectionReader(peer, guard, read, rows = []) {
@@ -304,7 +305,7 @@ export class HomeDevices {
         list.error = false;
       }).catch(async error => {
         if (this.peers.get(peer.id) !== peer) return;
-        if (['ACCESS_REVOKED', 'REMOTE_DISABLED'].includes(error.code)) return this.app.forgetHost(peer.id);
+        if (['ACCESS_REVOKED', 'REMOTE_DISABLED'].includes(error.code)) return this.app.forgetHost(peer.id, error.code);
         const absent = ['NOT_FOUND', 'CHANNEL_NOT_ALLOWED', 'PERMISSION_DENIED', 'FORBIDDEN'].includes(error.code);
         if (absent) list.rows = [];
         list.error = !absent;
@@ -333,7 +334,7 @@ export class HomeDevices {
       peer.schedules = next;
       await this.publish(peer);
     }).catch(async error => {
-      if (this.peers.get(peer.id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.app.forgetHost(peer.id);
+      if (this.peers.get(peer.id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.app.forgetHost(peer.id, error.code);
     }).finally(() => {
       peer.scheduleFlight = null;
       if (peer.scheduleDirty && this.peers.get(peer.id) === peer) {

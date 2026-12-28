@@ -332,7 +332,7 @@ export class Companions {
       if (!app.home.peers.get(host)?.opened && !client.isLinkReady?.(host)) await openControllerLink(client, host);
       return await app.requestHost(client, host, channel, args, guard);
     } catch (error) {
-      if (app.companions === this && app.client === client && ['ACCESS_REVOKED', 'REMOTE_DISABLED'].includes(error.code)) await app.forgetHost(host);
+      if (app.companions === this && app.client === client && ['ACCESS_REVOKED', 'REMOTE_DISABLED'].includes(error.code)) await app.forgetHost(host, error.code);
       throw error;
     }
   }

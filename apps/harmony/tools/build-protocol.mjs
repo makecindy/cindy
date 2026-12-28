@@ -20,6 +20,13 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
   const shared = JSON.parse(readFileSync(resolve(directory, 'sharedTask.json'), 'utf8'));
   const plugins = JSON.parse(readFileSync(resolve(directory, 'plugins.json'), 'utf8'));
   const deviceLink = JSON.parse(readFileSync(resolve(directory, 'deviceLink.json'), 'utf8'));
+  const remoteGuide = {
+    ...devices.presentation.home.noDevice,
+    loading: devices.list.loading,
+    ...Object.fromEntries(['brandEyebrow', 'connectStep1', 'connectStep2', 'connectStep3',
+      'sectionFirstRun', 'sectionOffline', 'sectionRemoteDisabled', 'sectionAccessRevoked',
+      'retryAccess', 'recheck', 'cloudTeaserTitle', 'cloudTeaserCopy'].map(key => [key, deviceLink[key]])),
+  };
   const connection = deviceLink.avatarConnection;
   const connectionNotice = {
     cachedHistoryTitle: deviceLink.cachedHistory.title,
@@ -45,7 +52,7 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
   managementMessages[locale] = { status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
     availableSection, offlineSection, showAllOffline, showFewerOffline, unknown, other: devices.usageOther,
     unnamed: devices.cloudCompanion.unknownDevice, tasks: devices.list.menu.showDeviceTasks, current: devices.glance.current,
-    installed: plugins.installed, joinedEmpty: shared.joinedEmptyTitle, filters: automations.filters,
+    installed: plugins.installed, joinedEmpty: shared.joinedEmptyTitle, filters: automations.filters, remoteGuide,
     searchSchedules: automations.searchPlaceholder, searchPlugins: plugins.search, plans: devices.usagePlans, connection, connectionNotice,
     models: {
       picker: models.picker,
@@ -102,7 +109,7 @@ const bundle = await build({
       export { readSessionMenuAccountUsage } from './apps/mobile/src/session/readSessionMenuAccountUsage.ts';
       export { NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS } from './packages/model-providers/src/types.ts';
       export { summarizeContextUsage, summarizeAccountRateLimits } from './packages/maker-shared/src/sessionControls.ts';
-      export { patchSessionWithDeleteTarget, isTransientRemoteError } from './packages/maker-shared/src/deviceLinkContract.ts';
+      export { patchSessionWithDeleteTarget, isTransientRemoteError, withTransientRemoteRetry } from './packages/maker-shared/src/deviceLinkContract.ts';
       export { SHARED_TASK_HOST_CHANNEL } from './packages/device-link/src/sharedTaskApi.ts';
       export { sharedTaskErrorKey } from './apps/mobile/src/device-link/sharedTaskCompatibility.ts';
       export { CINDY_MAKE_ENABLED, filterCindyMakeSharedTasks, isCindyMakeSource } from './packages/maker-shared/src/cindyMakeFeature.ts';
@@ -183,6 +190,7 @@ const bundle = await build({
       export { isBlockingConnectionIssue, isOptimisticConnectionError, resolveConnectionBannerVisibility, resolveConnectionBannerSyncActionVisibility, resolveHomeDeviceDisconnected } from './apps/mobile/src/components/connectionBannerVisibility.ts';
       export { CONNECTION_NOTICE_DELAY_MS } from './apps/mobile/src/components/connectionNoticeDelay.ts';
       export const managementMessages = ${JSON.stringify(managementMessages)};
+      export { classifyMobileHomeNoDevice } from './packages/maker-shared/src/mobileHome.ts';
       export { isMobilePlatform, deviceDisplayName, compareDevicesByName, toDeviceListItems, toDeviceListItem, platformLabel } from './packages/maker-shared/src/deviceList.ts';
       export { buildDeviceManagementSections, DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT, deviceManagementStatusText } from './apps/mobile/src/session/deviceManagementSections.ts';
       export { readChatReplyQuote } from './packages/maker-shared/src/chatReplyQuote.ts';
