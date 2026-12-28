@@ -1401,6 +1401,9 @@
     "windowsmismatch": "所錄服務與今版不合。",
     "windowsrefused": "服務尚行，未納此連。",
     "windowsinstallRequired": "須先備鎖屏控制元件。",
+    "windowsRegistered": "遠端桌面已閉，鎖屏操控服務猶存。",
+    "windowsPersistentHint": "管理員允之，服務隨 Windows 啟。此 Windows 使用者重啟或尋常更新後，授權猶效，可隨時移除服務。",
+    "windowsPersistentReady": "此 Windows 使用者已獲授權，重啟或尋常更新後猶效。移除服務即可撤權。",
     "windowsSessionHint": "管理員之許可僅限此番執行。重啟或更新 Cindy 後須再授權。",
     "windowsunavailable": "未能確認鎖屏控制狀態，請再查。",
     "windowsEnable": "准而啟之",
@@ -1542,6 +1545,8 @@
       "routeRelay": "中繼",
       "connectionRouteHint": "自動依網路情形擇路；跨境直連滯澀時可改走中繼。",
       "connectionRouteRelayUnavailable": "今網路未設中繼，已自退為直連。",
+      "floatingWindow": "懸窗",
+      "restoreWindow": "復原窗",
       "fullscreen": "滿屏",
       "exitFullscreen": "出滿屏",
       "fps": "幀率",
@@ -11758,7 +11763,17 @@
         "anonymousAuthor": "匿名使用者",
         "noReviews": "尚無評價",
         "publicName": "將署 {{name}} 公之",
-        "signIn": "登入即可評此法器。"
+        "signIn": "登入即可評此法器。",
+        "mood1": "殊不好用",
+        "mood2": "尚待改進",
+        "mood3": "差強人意",
+        "mood4": "頗為順手",
+        "mood5": "大善",
+        "prompt1": "何處窒礙難行？願聞其詳…",
+        "prompt2": "何處未盡人意？不妨直言…",
+        "prompt3": "大致尚可，何處猶可精進？",
+        "prompt4": "最喜其何處？尚有何期許？",
+        "prompt5": "最妙之用安在？不妨薦與眾人"
       },
       "usage": {
         "downloadExplanation": "累計下載請求次數：每成功取得安裝包下載位址，計一次，含更新、重新安裝及重取位址之重試；非成功安裝之數。",
@@ -20285,7 +20300,21 @@
       "jumpToSourceContext": "尋原處",
       "followedUpBelow": "下方已補答",
       "followUpSending": "方遣補答…",
-      "addFollowUp": "續補"
+      "addFollowUp": "續補",
+      "restoredTitle": "重啟前之問 · {{count}}",
+      "restoredAskedAt": "問於 {{time}}",
+      "restoredStale": "此問已處置或已失效",
+      "restoredVerifyFailed": "暫未核得，請再試",
+      "restoredDismiss": "勿復提醒",
+      "restoredDismissHint": "不致書於任務，卡仍存於言錄",
+      "restoredFollowUpDisclaimer": "重啟前之問，既呈則由任務自斷其可否。",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "前一",
+      "restoredNext": "後一",
+      "restoredExpand": "展重啟前之問",
+      "restoredCollapse": "收重啟前之問",
+      "restoredLoadFailed": "此問暫不可讀",
+      "restoredRetry": "再試"
     },
     "planReviewBubble": {
       "title": "審方略",
@@ -22511,6 +22540,11 @@
       "taskInfoTip": {
         "tokens": "累計 Token",
         "cost": "累計費用"
+      },
+      "unmergedChanges": {
+        "label": "未合入",
+        "uncommitted": "有改而未提交",
+        "unmerged": "已提交，未合入目標主分支"
       },
       "dateGroup": {
         "today": "今日",

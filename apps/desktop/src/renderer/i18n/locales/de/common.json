@@ -1413,6 +1413,9 @@
     "windowsmismatch": "Der registrierte Dienst passt nicht zu dieser Cindy-Version.",
     "windowsrefused": "Der Dienst läuft, hat die Verbindung aber nicht angenommen.",
     "windowsinstallRequired": "Die Komponenten für den Sperrbildschirm müssen vorbereitet werden.",
+    "windowsRegistered": "Remotedesktop ist ausgeschaltet. Der Dienst für den Sperrbildschirm ist noch installiert.",
+    "windowsPersistentHint": "Nach Bestätigung durch einen Administrator startet der Dienst mit Windows. Die Freigabe für dieses Windows-Konto gilt auch nach Neustarts und regulären Cindy-Updates. Du kannst den Dienst jederzeit entfernen.",
+    "windowsPersistentReady": "Die Freigabe für dieses Windows-Konto bleibt bei Neustarts und regulären Updates erhalten. Entferne den Dienst, um sie zu widerrufen.",
     "windowsSessionHint": "Die Administratorfreigabe gilt nur, solange Cindy läuft. Nach einem Neustart oder Update von Cindy ist sie erneut erforderlich.",
     "windowsunavailable": "Der Zugriff auf den Sperrbildschirm konnte nicht geprüft werden. Erneut prüfen.",
     "windowsEnable": "Autorisieren",
@@ -1554,6 +1557,8 @@
       "routeRelay": "Relay",
       "connectionRouteHint": "Auto richtet sich nach dem Netzwerk. Bei stockender direkter Verbindung über Regionen hinweg zu Relay wechseln.",
       "connectionRouteRelayUnavailable": "In diesem Netzwerk ist kein Relay konfiguriert. Es wird auf eine direkte Verbindung zurückgegriffen.",
+      "floatingWindow": "Schwebendes Fenster",
+      "restoreWindow": "Fenster wiederherstellen",
       "fullscreen": "Vollbild",
       "exitFullscreen": "Vollbild beenden",
       "fps": "Bildrate",
@@ -11836,7 +11841,17 @@
         "anonymousAuthor": "Anonymer Benutzer",
         "noReviews": "Noch keine Bewertungen",
         "publicName": "Wird als {{name}} veröffentlicht",
-        "signIn": "Melde dich an, um dieses Plugin zu bewerten."
+        "signIn": "Melde dich an, um dieses Plugin zu bewerten.",
+        "mood1": "Nichts für mich",
+        "mood2": "Ausbaufähig",
+        "mood3": "Ganz okay",
+        "mood4": "Richtig gut",
+        "mood5": "Großartig",
+        "prompt1": "Was hat nicht funktioniert oder dich ausgebremst?",
+        "prompt2": "Was lief holprig oder sollte verbessert werden?",
+        "prompt3": "Insgesamt solide — was könnte noch besser sein?",
+        "prompt4": "Was hat dir gefallen und was fehlt dir noch?",
+        "prompt5": "Wie nutzt du es am liebsten?"
       },
       "usage": {
         "downloadExplanation": "Kumulierte Anfragen nach Download-URLs. Jede erfolgreich ausgegebene Paket-URL zählt einmal, einschließlich Updates, Neuinstallationen und erneuter Versuche, die eine neue URL anfordern. Dies ist keine Zählung abgeschlossener Installationen.",
@@ -20394,7 +20409,21 @@
       "jumpToSourceContext": "Zur ursprünglichen Frage springen",
       "followedUpBelow": "Unten nachträglich beantwortet",
       "followUpSending": "Antwort wird gesendet…",
-      "addFollowUp": "Weiter ergänzen"
+      "addFollowUp": "Weiter ergänzen",
+      "restoredTitle": "Fragen vor dem Neustart · {{count}}",
+      "restoredAskedAt": "Gefragt {{time}}",
+      "restoredStale": "Diese Frage wurde bereits bearbeitet oder ist nicht mehr verfügbar",
+      "restoredVerifyFailed": "Diese Frage konnte gerade nicht geprüft werden. Bitte erneut versuchen.",
+      "restoredDismiss": "Nicht mehr erinnern",
+      "restoredDismissHint": "Es wird keine Nachricht an die Aufgabe gesendet; die Karten bleiben im Chatverlauf",
+      "restoredFollowUpDisclaimer": "Vor dem Neustart gefragt. Die Aufgabe prüft, ob deine Antwort noch passt.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "Zurück",
+      "restoredNext": "Weiter",
+      "restoredExpand": "Fragen vor dem Neustart anzeigen",
+      "restoredCollapse": "Fragen vor dem Neustart ausblenden",
+      "restoredLoadFailed": "Diese Frage kann gerade nicht geladen werden",
+      "restoredRetry": "Erneut versuchen"
     },
     "planReviewBubble": {
       "title": "Planprüfung",
@@ -22661,6 +22690,11 @@
       "taskInfoTip": {
         "tokens": "Tokens gesamt",
         "cost": "Gesamtkosten"
+      },
+      "unmergedChanges": {
+        "label": "Nicht gemergt",
+        "uncommitted": "Enthält nicht committete Änderungen",
+        "unmerged": "Committet, aber noch nicht in den Ziel-Branch gemergt"
       },
       "dateGroup": {
         "today": "Heute",
