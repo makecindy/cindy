@@ -1332,7 +1332,8 @@ import { normalizeSessionContextWindowBoundsRoute, type SessionContextWindowBoun
 import {
   readBackgroundTaskSessionRow, readOutputTailForSession, readWorkflowProgressForTask, type BackgroundTaskReadSources,
 } from './backgroundTaskReadsCore.js';
-import { AgentInputCoordinator, type DirectInputRecoveryReceipt, markManualSchedulerContinuation, SESSION_REWIND_INPUT_LOCK_ID } from './agent-input-coordinator.desktop.js';
+import { AgentInputCoordinator, type DirectInputRecoveryReceipt, markManualSchedulerContinuation } from './agent-input-coordinator.desktop.js';
+import { createSessionRewindStop } from './sessionRewindStop.js';
 import type { AgentInputSendOpts } from './agent-input-coordinator.js';
 import { isFencedStaleTerminalEvent } from './fencedStaleTerminal.js';
 import { applyQueueHold } from './queueHoldHandler.js';
@@ -6822,8 +6823,6 @@ export async function tryChannelModelGroupOverloadFallback(
   return tryChannelModelGroupOverloadFallbackHolder(sessionId, options);
 }
 
-const rewindInputSessions = new Set<string>();
-const SESSION_REWIND_STOP_TIMEOUT_MS = 15_000;
 let pendingCredentialSwitchHolder: PendingCredentialSwitchService | null = null;
 function settlePendingCredentialSwitch(sessionId: string, source: string): void {
   settlePendingCredentialSwitchWith({ pendingCredentialSwitchHolder, log }, sessionId, source);
@@ -7047,64 +7046,21 @@ export function markDeviceForReassertion(sessionId: string): void {
   wireNoteMemory.markDeviceForReassertion(sessionId);
 }
 
-export async function withSessionInputStoppedForRewind<T>(
-  sessionId: string,
-  action: () => Promise<T>,
-): Promise<T> {
-  const coordinator = agentInputCoordinatorHolder;
-  let releaseInputLockOnExit = true;
-  if (!coordinator) {
-    throwIpcError('INTERNAL', 'Agent input coordinator is not initialized');
-  }
-  if (rewindInputSessions.has(sessionId)) {
-    throwIpcError('SESSION_RUNNING', 'A rewind is already in progress for this session');
-  }
+const sessionRewindStop = createSessionRewindStop({
+  coordinator: () => agentInputCoordinatorHolder,
+  async stop(sessionId) {
+    await goalStopObserver?.(sessionId);
+    await runTaskActionRewindBoundary(sessionId, undefined, 'stop', () =>
+      agentInputCoordinatorHolder?.stop(sessionId, { keepQueue: true, pauseQueue: true }));
+  },
+  onReleaseError: (sessionId, error) => log.error('failed to release retained rewind input lock', {
+    sessionId,
+    error: error instanceof Error ? error.message : String(error),
+  }),
+});
 
-  rewindInputSessions.add(sessionId);
-  try {
-    await coordinator.ensureQueueRestored(sessionId).catch(() => undefined);
-    if (!coordinator.isQueueRestored(sessionId)) {
-      throwIpcError('INTERNAL', 'Failed to restore queued input before rewind');
-    }
-
-    coordinator.setInteractionLock(sessionId, SESSION_REWIND_INPUT_LOCK_ID, true, {
-      preserveOnStop: true,
-    });
-    if (coordinator.hasActiveTurnForRewind(sessionId)) {
-      await goalStopObserver?.(sessionId);
-      const stopping = runTaskActionRewindBoundary(sessionId, undefined, 'stop', () =>
-        coordinator.stop(sessionId, { keepQueue: true, pauseQueue: true }));
-      if (stopping instanceof Promise) await stopping;
-    } else {
-      coordinator.pausePendingQueueForRewind(sessionId);
-    }
-
-    const stopped = await coordinator.waitForRewindBoundaryIdle(
-      sessionId,
-      SESSION_REWIND_STOP_TIMEOUT_MS,
-    );
-    if (!stopped) {
-      releaseInputLockOnExit = false;
-      void coordinator
-        .releaseRewindLockWhenIdle(sessionId, SESSION_REWIND_INPUT_LOCK_ID)
-        .then(() => rewindInputSessions.delete(sessionId))
-        .catch((err) => {
-          log.error('failed to release retained rewind input lock', {
-            sessionId,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        });
-      throwIpcError('SESSION_RUNNING', 'Timed out waiting for the session to stop before rewind');
-    }
-
-    return await action();
-  } finally {
-    coordinator.pausePendingQueueForRewind(sessionId);
-    if (releaseInputLockOnExit) {
-      coordinator.setInteractionLock(sessionId, SESSION_REWIND_INPUT_LOCK_ID, false);
-      rewindInputSessions.delete(sessionId);
-    }
-  }
+export function withSessionInputStoppedForRewind<T>(sessionId: string, action: () => Promise<T>): Promise<T> {
+  return sessionRewindStop.run(sessionId, action);
 }
 
 export function collectAgentInputQueueScanTexts(): string[] {
@@ -7247,7 +7203,7 @@ export async function captureSessionAgentRequest(sessionId: string, supplement: 
 
 export function getTaskActionInputState(sessionId: string, forSelfRewind = false) {
   return readTaskActionInput(sessionId, id => getMakerIfReady()?.getSession(id), agentInputCoordinatorHolder,
-    forSelfRewind ? rewindInputSessions.has(sessionId) : undefined);
+    forSelfRewind ? sessionRewindStop.isActive(sessionId) : undefined);
 }
 
 export function isActiveInputAccountScoped(sessionId: string): boolean {
@@ -18054,7 +18010,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       assertCurrent: () => {
         assertAuthorizationCurrent();
         assertRemoteInputClearNotInFlight(card.sessionId, true);
-        if (rewindInputSessions.has(card.sessionId) || !inputCoordinator.isGenerationCurrent(card.sessionId, generation)) {
+        if (sessionRewindStop.isActive(card.sessionId) || !inputCoordinator.isGenerationCurrent(card.sessionId, generation)) {
           throw new Error('Authorization input boundary changed');
         }
       },

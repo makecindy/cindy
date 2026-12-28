@@ -7990,9 +7990,11 @@ export class ClaudeCodeAgent extends BaseAgent {
             await rebuildCancelledContinuationQuery(undefined, { queueCompactBridge: false });
           }
           log.info('commitRewindFiles ▶', { userUuid, priorAssistantUuid, sdkSessionId });
+          const restoreFiles = userUuid && (!beforeDispatch || (await q.rewindFiles(userUuid, { dryRun: true })).canRewind);
           beforeDispatch?.();
-          try {
-            await q.rewindFiles(userUuid, { dryRun: false });
+          if (restoreFiles) try {
+            const result = await q.rewindFiles(userUuid, { dryRun: false });
+            if (beforeDispatch && !result.canRewind) throw new Error(result.error ?? 'File restore failed');
             log.debug('commitRewindFiles: SDK rewindFiles ok');
           } catch (err) {
             if (beforeDispatch) throw err;
@@ -8043,6 +8045,10 @@ export class ClaudeCodeAgent extends BaseAgent {
         await handle.close();
         throw error;
       }
+    }
+    const rewindPoint = vo._cindyNativeRewindPoint as { sdkSessionId: string; uuid: string } | undefined;
+    if (rewindPoint && rewindPoint.sdkSessionId === opts.resumeSessionId) {
+      await handle.commitRewindFiles!('', rewindPoint.uuid);
     }
     return handle;
   }
