@@ -2,7 +2,13 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type { DocsOutputWriteRequest, DocsOutputWriteResult } from './docsOutputWriterProtocol.js';
+import {
+  relativePathSegments,
+  type DocsOutputWriteRequest,
+  type DocsOutputWriteResult,
+} from './docsOutputWriterProtocol.js';
+
+export { relativePathSegments };
 
 interface ParentPortLike {
   postMessage(message: unknown): void;
@@ -53,15 +59,7 @@ export function sameRelativePath(
     : normalizedLeft === normalizedRight;
 }
 
-export function relativePathSegments(
-  relative: string,
-  platform: NodeJS.Platform = process.platform,
-): string[] {
-  const pathApi = platform === 'win32' ? path.win32 : path.posix;
-  return pathApi.normalize(relative).split(pathApi.sep).filter(Boolean);
-}
-
-async function verifyParent(request: DocsOutputWriteRequest, workingDir: string): Promise<void> {
+async function verifyRoot(request: DocsOutputWriteRequest): Promise<void> {
   try {
     const rootStat = await fs.promises.lstat(request.expectedRoot.realPath, { bigint: true });
     if (
@@ -72,6 +70,15 @@ async function verifyParent(request: DocsOutputWriteRequest, workingDir: string)
     ) {
       throw new OutputWriteError('PATH_NOT_ALLOWED', '任务工作目录身份在最终落盘前发生变化');
     }
+  } catch (error) {
+    if (error instanceof OutputWriteError) throw error;
+    throw new OutputWriteError('PATH_NOT_ALLOWED', '任务工作目录或输出目录在最终落盘前不可用');
+  }
+}
+
+async function verifyParent(request: DocsOutputWriteRequest, workingDir: string): Promise<void> {
+  try {
+    await verifyRoot(request);
     const stat = await fs.promises.lstat(workingDir, { bigint: true });
     const realParent = await fs.promises.realpath(workingDir);
     const relative = path.relative(request.expectedRoot.realPath, realParent);
@@ -98,6 +105,7 @@ async function verifyParent(request: DocsOutputWriteRequest, workingDir: string)
 }
 
 async function ensureParent(request: DocsOutputWriteRequest, workingDir: string): Promise<void> {
+  await verifyRoot(request);
   const relative = request.parentRelativePath;
   if (relative === '' || relative === '.') {
     await verifyParent(request, workingDir);
@@ -108,15 +116,35 @@ async function ensureParent(request: DocsOutputWriteRequest, workingDir: string)
     throw new OutputWriteError('PATH_NOT_ALLOWED', '输出目录相对路径不合法');
   }
   let current = request.expectedRoot.realPath;
+  let prefixRelative = '';
   for (const segment of segments) {
     current = path.join(current, segment);
+    prefixRelative = prefixRelative.length > 0 ? path.join(prefixRelative, segment) : segment;
     try {
       const stat = await fs.promises.lstat(current, { bigint: true });
       if (!stat.isDirectory() || stat.isSymbolicLink()) {
         throw new OutputWriteError('PATH_NOT_ALLOWED', '输出目录包含符号链接或非目录成员');
       }
+      const realCurrent = await fs.promises.realpath(current);
+      const realRelative = path.relative(request.expectedRoot.realPath, realCurrent);
+      if (
+        !sameRelativePath(realRelative, prefixRelative) ||
+        realRelative.startsWith('..') ||
+        path.isAbsolute(realRelative)
+      ) {
+        throw new OutputWriteError(
+          'PATH_NOT_ALLOWED',
+          '输出目录与任务工作目录的从属关系在最终落盘前发生变化',
+        );
+      }
     } catch (error) {
       if (!hasCode(error, 'ENOENT')) throw error;
+      if (request.expectedParent !== null) {
+        throw new OutputWriteError(
+          'PATH_NOT_ALLOWED',
+          '输出目录与任务工作目录的从属关系在最终落盘前发生变化',
+        );
+      }
       await fs.promises.mkdir(current);
       const created = await fs.promises.lstat(current, { bigint: true });
       if (!created.isDirectory() || created.isSymbolicLink()) {
