@@ -1548,9 +1548,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ): Promise<{ config: Record<string, unknown> }> =>
       ipcRenderer.invoke('ghosts:errand-prefs:set', id, config),
     fileOpener: (id: string): Promise<{ declared: boolean; enabled: boolean; automatic: boolean }> =>
-      ipcRenderer.invoke('ghosts:file-opener:get', id),
+      ipcRenderer.invoke('ghosts:file-opener:get:v2', id),
     setFileOpener: (id: string, enabled: boolean, mode?: 'manual' | 'automatic'): Promise<{ declared: boolean; enabled: boolean; automatic: boolean }> =>
-      ipcRenderer.invoke('ghosts:file-opener:set', id, enabled, mode),
+      ipcRenderer.invoke('ghosts:file-opener:set:v2', id, enabled, mode ?? 'manual'),
     githubRelease: (action: 'check' | 'update' | 'sign-in', instanceId: string, assetId?: number):
       Promise<import('../shared/githubPluginRelease').GithubPluginReleaseResult | boolean> =>
       ipcRenderer.invoke('ghosts:github-release', action, instanceId, assetId),

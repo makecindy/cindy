@@ -41,6 +41,7 @@ import {
 } from '../../../desktop/src/shared/pluginTasks.js';
 import { prepareGhostCardHeightUpdate } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import {
+  type FileOpenerMode,
   isPluginFileOpenerEnabled,
   setPluginFileOpenerEnabled,
 } from '../../../desktop/src/main/cindy-brain/fileOpenerPrefs.js';
@@ -142,6 +143,11 @@ export interface HostGhostsIpcServiceDeps {
 }
 
 export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
+  const fileOpenerState = (id: string) => ({
+    declared: true,
+    enabled: isPluginFileOpenerEnabled(id, 'manual'),
+    automatic: isPluginFileOpenerEnabled(id, 'automatic'),
+  });
   const log = deps.log ?? createLogger('host-ghosts-ipc');
   const publishPush: HostGhostsIpcServiceDeps['publishPush'] = (channel, payload, owner) => {
     if (deps.isOwnerCurrent(owner) && !deps.isOwnerBoundaryPending()) deps.publishPush(channel, payload, owner);
@@ -617,13 +623,13 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       );
     },
 
-    getFileOpener(ghostId: string): { declared: boolean; enabled: boolean } {
+    getFileOpener(ghostId: string) {
       const runtime = requireRuntime();
       const ghost = runtime.getGhostReadOnly(ghostId);
-      if (!ghost?.approvedFileOpenerExtensions?.length) {
-        return { declared: false, enabled: false };
+      if (ghost?.approval.state !== 'approved' || !ghost.approvedFileOpenerExtensions?.length) {
+        return { declared: false, enabled: false, automatic: false };
       }
-      return { declared: true, enabled: isPluginFileOpenerEnabled(installedGhostStoragePart(ghost)) };
+      return fileOpenerState(installedGhostStoragePart(ghost));
     },
 
     async setFileOpener(
@@ -631,7 +637,8 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       enabled: boolean,
       owner: HostIpcOwnerStamp,
       signal?: AbortSignal,
-    ): Promise<{ declared: boolean; enabled: boolean }> {
+      mode: FileOpenerMode = 'manual',
+    ) {
       signal?.throwIfAborted();
       const runtime = requireRuntime();
       assertMutationStillValid(runtime, owner);
@@ -641,7 +648,7 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       try {
         assertMutationStillValid(runtime, owner);
         const ghost = runtime.getGhost(ghostId);
-        if (!ghost?.approvedFileOpenerExtensions?.length) {
+        if (ghost?.approval.state !== 'approved' || !ghost.approvedFileOpenerExtensions?.length) {
           throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
         }
         const storagePart = installedGhostStoragePart(ghost);
@@ -650,13 +657,14 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
           assertMutationStillValid(runtime, owner);
           assertRunEpoch();
           const current = runtime.getGhost(ghostId);
-          if (!current?.approvedFileOpenerExtensions?.length || installedGhostStoragePart(current) !== storagePart) {
+          if (current?.approval.state !== 'approved' || !current.approvedFileOpenerExtensions?.length || installedGhostStoragePart(current) !== storagePart) {
             throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
           }
         };
-        await setPluginFileOpenerEnabled(storagePart, enabled, assertWritable);
+        await runtime.manager.prepareFileOpenerPreferences();
+        await setPluginFileOpenerEnabled(storagePart, enabled, assertWritable, mode);
         assertWritable();
-        return { declared: true, enabled };
+        return fileOpenerState(storagePart);
       } finally {
         release();
       }

@@ -11455,7 +11455,7 @@ export function registerGhostIpc(
     enabled: isPluginFileOpenerEnabled(id, 'manual'),
     automatic: isPluginFileOpenerEnabled(id, 'automatic'),
   });
-  ipcMain.handle('ghosts:file-opener:get', (event, ghostId: unknown) => {
+  const getFileOpener = (event: IpcMainInvokeEvent, ghostId: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (typeof ghostId !== 'string' || ghostId.trim().length === 0) {
       throwIpcError('INVALID_PARAMS', 'ghostId must be a non-empty string');
@@ -11465,8 +11465,8 @@ export function registerGhostIpc(
       return { declared: false, enabled: false, automatic: false };
     }
     return fileOpenerState(installedGhostStoragePart(ghost));
-  });
-  ipcMain.handle('ghosts:file-opener:set', async (event, ghostId: unknown, enabled: unknown, mode: unknown = 'manual') => {
+  };
+  const setFileOpener = async (event: IpcMainInvokeEvent, ghostId: unknown, enabled: unknown, mode: unknown = 'manual') => {
     assertTrustedAppRendererEvent(event);
     if (mode !== 'manual' && mode !== 'automatic') throwIpcError('INVALID_PARAMS', 'Invalid opener mode');
     const owner = captureGhostMutationOwner();
@@ -11493,6 +11493,16 @@ export function registerGhostIpc(
     } finally {
       release();
     }
+  };
+  ipcMain.handle('ghosts:file-opener:get:v2', getFileOpener);
+  ipcMain.handle('ghosts:file-opener:set:v2', setFileOpener);
+  ipcMain.handle('ghosts:file-opener:get', (event, id: unknown) => {
+    const { declared, enabled } = getFileOpener(event, id);
+    return { declared, enabled };
+  });
+  ipcMain.handle('ghosts:file-opener:set', async (event, id: unknown, value: unknown) => {
+    const { declared, enabled } = await setFileOpener(event, id, value);
+    return { declared, enabled };
   });
 
   const packageInspection = (owner: ActiveAppSession) => ({

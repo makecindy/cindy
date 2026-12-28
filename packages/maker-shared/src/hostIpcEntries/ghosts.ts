@@ -140,6 +140,15 @@ const PLUGIN_TASK_CONFIG_SCHEMA: HostIpcSchema = {
   },
 };
 
+const FILE_OPENER_STATE: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    declared: { type: 'boolean' },
+    enabled: { type: 'boolean' },
+    automatic: { type: 'boolean' },
+  },
+};
+
 export const GHOSTS_IPC: readonly HostIpcEntry[] = [
   {
     channel: 'ghosts:activate-browser',
@@ -240,6 +249,15 @@ export const GHOSTS_IPC: readonly HostIpcEntry[] = [
     },
   },
   {
+    channel: 'ghosts:file-opener:get:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [{ type: 'string', nonBlank: true, maxLength: 256 }],
+    result: FILE_OPENER_STATE,
+  },
+  {
     channel: 'ghosts:file-opener:set',
     contractVersion: 1,
     audience: ['local'],
@@ -256,6 +274,19 @@ export const GHOSTS_IPC: readonly HostIpcEntry[] = [
         enabled: { type: 'boolean' },
       },
     },
+  },
+  {
+    channel: 'ghosts:file-opener:set:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [
+      { type: 'string', nonBlank: true, maxLength: 256 },
+      { type: 'boolean' },
+      { type: 'string', enum: ['manual', 'automatic'], optional: true },
+    ],
+    result: FILE_OPENER_STATE,
   },
   {
     channel: 'ghosts:handoff-folder', contractVersion: 1, nativeOnly: true,
