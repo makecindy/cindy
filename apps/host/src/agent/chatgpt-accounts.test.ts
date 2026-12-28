@@ -38,7 +38,7 @@ import { bindNativeProviderAuth, isNativeProviderAuthBound, unbindNativeProvider
 import { bindModelGroupSession, readModelGroupRoutedAccount } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
 import { createSubscriptionProvider, detachRemovedProviders, placeSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/placement.ts';
 import { apiKeyMemberForConnection, saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
-import { accountDirectory, readAccountBinding, readOpenAiLegacyAccountsIfReadable, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
+import { accountDirectory, readAccountBinding, readLegacyCodexProviderId, readOpenAiLegacyAccountsIfReadable, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
 import { hostedStartOptions } from '../../../desktop/src/main/remote-agent/host/hostedStartOptions.ts';
 import type { HostedStartInput } from '../../../desktop/src/main/remote-agent/host/runHost.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
@@ -1185,6 +1185,16 @@ const LOGIN_PLACES = {
     return 'default';
   },
   'the main account kept in the Codex app': async () => 'default',
+  'an older separate connection': async f => {
+    await createCustomProvider({ id: OLDER, name: 'Older', auth: { method: 'oauth', native: 'codex' },
+      runtimes: { codex: { baseUrl: 'https://fixture.invalid', models: [{ id: MODEL, name: MODEL }] } } } as never);
+    await f.config.list();
+    await updatePool('openai', pool => ({ ...pool, legacyCodexAccounts: { [OLDER]: SECOND } }));
+    f.nextLogin({}, 1, SECOND);
+    assert.equal((await f.config.codexAccounts.loginCodexAccount(OLDER, () => true)).ok, true);
+    fs.rmSync(path.join(f.home, 'next-login.json'));
+    return SECOND;
+  },
   'an account linked to another Codex folder': async f => {
     const directory = path.join(f.home, 'other-codex');
     fs.cpSync(f.directoryOf(SECOND), directory, { recursive: true });
@@ -1199,7 +1209,8 @@ for (const [name, prepare] of Object.entries(LOGIN_PLACES)) {
   test(`signing in ${name} again keeps the old login, still usable, when it is cancelled, fails, is given up on, or the desktop app takes over`, unix, async t => {
     const f = await fixture(t);
     const accountId = await prepare(f);
-    await writeAccountBindings(['task:task'], 'openai', accountId);
+    const connection = readLegacyCodexProviderId(accountId) ?? 'openai';
+    await writeAccountBindings(['task:task'], connection, accountId);
     const before = f.savedLogins();
     const { access_token: token } = JSON.parse(fs.readFileSync(path.join(f.directoryOf(accountId), 'auth.json'), 'utf8')).tokens;
     const signIn = () => f.config.subscriptionAccounts.change({ action: 'login', providerId: 'openai', accountId, loginKey: 'one' });
@@ -1216,7 +1227,7 @@ for (const [name, prepare] of Object.entries(LOGIN_PLACES)) {
     await stopped(/login_cancelled/, () => f.config.subscriptionAccounts.change({ action: 'cancel', providerId: 'openai', loginKey: 'one' }));
     await stopped(/login_cancelled|owner changed/, () => { f.hold(true); f.hold(false); f.personSignsIn(); });
 
-    await f.runTask('task', 'openai');
+    await f.runTask('task', connection);
     assert.deepEqual(f.calls('launch').map(call => call.token), [token]);
   });
 
@@ -1233,6 +1244,23 @@ for (const [name, prepare] of Object.entries(LOGIN_PLACES)) {
     f.personSignsIn();
     await signingIn;
 
+    assert.deepEqual(f.savedLogins(), before);
+    assert.equal(isNativeProviderAuthBound('openai'), false);
+  });
+
+  test(`a sign-in for ${name} that is still open when Cindy switches accounts is stopped, and saved for neither person`, unix, async t => {
+    const f = await fixture(t);
+    const accountId = await prepare(f);
+    f.nextLogin({}, 2, accountId);
+    f.waitForLogin();
+    const before = f.savedLogins();
+    const signingIn = assert.rejects(f.config.subscriptionAccounts.change({ action: 'login', providerId: 'openai', accountId, loginKey: 'one' }));
+    const pid = await f.loginStarted();
+
+    f.switchTo('someone-else');
+    await signingIn;
+
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
     assert.deepEqual(f.savedLogins(), before);
     assert.equal(isNativeProviderAuthBound('openai'), false);
   });

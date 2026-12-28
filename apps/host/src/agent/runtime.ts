@@ -506,7 +506,7 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
       }
       return gatewayState;
     },
-    async triggerLogin(options?: AuthLoginOptions) {
+    async triggerLogin(options?: AuthLoginOptions & { signal?: AbortSignal }) {
       if (!accounts) throw new Error('Codex account service is unavailable');
       if (logoutOperation) await logoutOperation.catch(() => undefined);
       const logoutsAtStart = logoutsStarted;
@@ -515,7 +515,7 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
       loginOperationsInFlight += 1;
       try {
         const result = await accounts.loginCodexAccount('openai', writable, undefined, {
-          mode: options?.mode === 'device-code' ? 'device-code' : 'browser', onProgress: options?.onProgress,
+          mode: options?.mode === 'device-code' ? 'device-code' : 'browser', onProgress: options?.onProgress, signal: options?.signal,
         });
         if (!result.ok || !writable()) return { authenticated: false, errorReason: result.reason ?? 'owner_changed' };
         if (logoutsStarted !== logoutsAtStart) return { authenticated: false, errorReason: 'login_cancelled' };

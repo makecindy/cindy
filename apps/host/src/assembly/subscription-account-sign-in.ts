@@ -1,4 +1,4 @@
-import type { AuthAdapter } from '@cindy/maker-core';
+import type { AuthAdapter, AuthLoginOptions, AuthState } from '@cindy/maker-core';
 import type { createClaudeNativeCli } from '../../../desktop/src/main/maker-host/claude-native-cli.js';
 import { createCodexAccountAuth } from '../../../desktop/src/main/maker-host/codex-account-auth.js';
 import { readCodexLocalAuthPreview } from '../../../desktop/src/main/maker-host/codex-local-auth-state.js';
@@ -11,10 +11,11 @@ export const HOST_SUBSCRIPTION_ACCOUNT_SIGN_IN_NOTES = {
   own: '目录归 Cindy 的 ChatGPT 账号复用独立连接的登录流程：先在账号目录下的临时目录登录，核对后再替换登录文件，失败会还原。',
   outside: '登录在 Cindy 以外的 ChatGPT 账号（系统 Codex 登录、用户关联进来的目录）先在那个目录下的临时目录跑 codex login，成功后才换登录文件，不改用户的配置文件。codex login 一启动就会清掉并吊销所在目录的旧登录，直接对原目录跑的话，中途取消、断网或关掉浏览器都等于把用户登出。用户把登录存在钥匙串里时 Cindy 读不到，直接拒绝。添加主账号时已经登录就直接用，不重新登录。',
   main: 'Cindy 自己保存的主 ChatGPT 登录走原有的主账号登录，不另写一套。桌面在登录途中接管过，写登录文件前就停下。',
+  stop: '取消信号直接交给登录函数，由它停掉自己的登录程序。不能按账号再去查登录目录：换 Cindy 账号后归属核对会抛错，错误出在信号回调里没人接，Host 会直接退出，登录程序也停不掉。',
 } as const;
 
-type CodexLogins = Pick<ReturnType<typeof createCodexAccountAuth>, 'loginCodexAccount' | 'cancelCodexAccountLogin'>;
-export type HostMainCodexLogin = Pick<AuthAdapter, 'getState' | 'triggerLogin' | 'cancelLogin'>;
+type CodexLogins = Pick<ReturnType<typeof createCodexAccountAuth>, 'loginCodexAccount'>;
+export type HostMainCodexLogin = Pick<AuthAdapter, 'getState'> & { triggerLogin(options?: AuthLoginOptions & { signal?: AbortSignal }): Promise<AuthState> };
 
 export interface HostAccountSignInDeps {
   claude: Pick<ReturnType<typeof createClaudeNativeCli>, 'runClaudeCliLogin'>;
@@ -22,12 +23,6 @@ export interface HostAccountSignInDeps {
   codexBinary(): string | null;
   profileDir: string;
   mainCodex(): HostMainCodexLogin | null;
-}
-
-async function untilAborted<T>(signal: AbortSignal, cancel: () => void, run: () => Promise<T>): Promise<T> {
-  signal.throwIfAborted();
-  signal.addEventListener('abort', cancel, { once: true });
-  try { return await run(); } finally { signal.removeEventListener('abort', cancel); }
 }
 
 export function createHostAccountSignIn({ claude, codexAccounts, codexBinary, profileDir, mainCodex }: HostAccountSignInDeps) {
@@ -43,8 +38,7 @@ export function createHostAccountSignIn({ claude, codexAccounts, codexBinary, pr
     const login = mainCodex();
     if (!login) throw new Error('codex_binary_missing');
     const before = renew ? null : await login.getState();
-    const state = before?.authenticated ? before
-      : await untilAborted(signal, () => { void login.cancelLogin?.(); }, () => login.triggerLogin());
+    const state = before?.authenticated ? before : await login.triggerLogin({ signal });
     if (!state.authenticated) throw new Error(state.errorReason ?? 'login_failed');
     return state.identity;
   }
@@ -69,7 +63,7 @@ export function createHostAccountSignIn({ claude, codexAccounts, codexBinary, pr
       getUserDataDir: () => profileDir, getCodexBinary: codexBinary, isProvider: () => true, accountHome: () => directory,
       broadcastCodexAccountAuthReady() {}, broadcastCodexAccountAuthStarted() {},
     });
-    const result = await untilAborted(signal, () => accounts.cancelCodexAccountLogin(providerId), () => accounts.loginCodexAccount(providerId, isCurrent));
+    const result = await accounts.loginCodexAccount(providerId, isCurrent, undefined, { signal });
     if (!result.ok) throw new Error(result.reason ?? 'login_failed');
   }
 
