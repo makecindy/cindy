@@ -78,7 +78,7 @@ vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => 
   agentNetAllowsLegacy: () => state.allowLegacy, agentNetOnlyEncryptedByUser: () => state.onlyEncrypted, agentNetSelectionKey: () => state.selection, agentNetClientForRelay: () => null,
   openScopedAgentNetAppSocket: vi.fn(), setAgentNetScopedSessionRoute: (route: (peer: string) => unknown) => { state.sessionRoute = route; } }));
 import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAgentNetSharing,
-  joinAgentNetSharedTask, agentNetSharingRoute, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
+  joinAgentNetSharedTask, agentNetSharingRoute, agentNetSharingInvitation, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
   listAgentNetSharedTasks, rememberAgentNetSharingHost, rememberAgentNetSharingGuest, retireAgentNetSharingGuest, forgetAgentNetSharingRelay,
   agentNetProviderExecutorProof, waitAgentNetProviderExecutorProof, checkAgentNetProviderExecutor, wakeAgentNetSharing,
   agentNetSharingMediaTarget, agentNetSharingVaultUnreadable, backupUnreadableAgentNetSharingVaults, takePendingAgentNetProviderShareDiscovery,
@@ -2362,14 +2362,14 @@ it('reads friend and official shares when the local self-hosted relay uses defau
 
   const owned = await providerShareApi.listOwned();
   expect(owned.map(row => row.shareId)).toContain('local-relay-owned-share');
-  expect(agentNetSharingRoute('provider-share', 'local-relay-owned-share')).toBeNull();
+  expect(agentNetSharingRoute('provider-share', 'local-relay-owned-share')?.server).toBe('http://127.0.0.1:3348');
 
   forgetSharedTaskList();
   const tasks = await sharedTaskApi.list();
   expect(tasks.map(row => row.sharedTaskId)).toEqual(expect.arrayContaining([
     'friend-shared-task', 'official-shared-task', 'local-relay-owned-task',
   ]));
-  expect(agentNetSharingRoute('shared-task', 'local-relay-owned-task')).toBeNull();
+  expect(agentNetSharingRoute('shared-task', 'local-relay-owned-task')?.server).toBe('http://127.0.0.1:3348');
 
   const source = newProviderShareSource();
   expect(reachableProviderShareSources()).toContain(source);
@@ -2400,6 +2400,8 @@ it('reads friend and official shares when the local self-hosted relay uses defau
   for (const cipher of state.files.values()) {
     expect(cipher).not.toContain('127.0.0.1');
     expect(cipher).not.toContain('localhost');
+    expect(cipher).not.toContain('local-relay-owned-task');
+    expect(cipher).not.toContain('local-relay-owned-share');
   }
 
   await expect(providerShareApi.createLink({
@@ -2409,6 +2411,124 @@ it('reads friend and official shares when the local self-hosted relay uses defau
     .rejects.toThrow('AGENT_NET_PUBLIC_SHARING_URL_REQUIRED');
   expect(() => selectedAgentNetSharingRoute('provider-share')).toThrow('AGENT_NET_PUBLIC_SHARING_URL_REQUIRED');
   expect(() => selectedAgentNetSharingRoute('shared-task')).toThrow('AGENT_NET_PUBLIC_SHARING_URL_REQUIRED');
+});
+it('keeps memory-only routes for locally listed shares so follow-up reads stay on the local relay without persisting loopback URLs', async () => {
+  const old = state.api;
+  state.api = new AgentNetClient('http://127.0.0.1:3348', old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
+  state.relay = { relayId: old.certificate.networkId.slice('private:'.length) };
+  state.config = { active: { origin: 'host' }, host: { enabled: true, listenAll: false, port: 3348, externalUrl: null } };
+  state.allowLegacy = false;
+  state.onlyEncrypted = true;
+
+  const ownerSubject = agentNetSharingSubject('account-owner-a', 'global', 'global');
+  const linkId = 'e'.repeat(64);
+  let listedTasks = [{
+    sharedTaskId: 'local-ephemeral-task', sessionId: 'sess-ephemeral-1', title: 'Local Ephemeral Task', hostDeviceId: 'self-device',
+    ownerAccountId: ownerSubject, role: 'host', status: 'active', revision: 1,
+    createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+  }];
+  let listedShares = [{
+    shareId: 'local-ephemeral-share', providerId: 'claude', providerLabel: 'Local Claude', hostDeviceId: 'self-device',
+    createdAt: '2026-12-01T00:00:00.000Z', requests: [], members: [],
+    links: [{ linkId, createdAt: '2026-12-01T00:00:00.000Z', expiresAt: new Date(Date.now() + 86_400_000).toISOString() }],
+  }];
+  const inviteCalls: string[] = [];
+  const legacyCalls: string[] = [];
+
+  state.card.mockImplementation(async (path: string) => {
+    if (path === '/api/device-link/shared-tasks') return { sharedTasks: [] };
+    if (path === '/api/device-link/provider-shares') return { shares: [] };
+    if (path !== '/api/me/identity-card') legacyCalls.push(path);
+    return unitIdentityCard();
+  });
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname.endsWith('/sharing-origins')) return Response.json({ origins: [] });
+    if (parsed.hostname === '127.0.0.1') {
+      if (parsed.pathname.endsWith('/shared-tasks') && (!init?.method || init.method === 'GET')) {
+        return Response.json({ sharedTasks: listedTasks });
+      }
+      if (parsed.pathname.endsWith('/shared-tasks/local-ephemeral-task') && (!init?.method || init.method === 'GET')) {
+        return Response.json({
+          sharedTaskId: 'local-ephemeral-task', sessionId: 'sess-ephemeral-1', title: 'Local Ephemeral Task',
+          ownerAccountId: ownerSubject, hostDeviceId: 'self-device', status: 'active', revision: 1, guests: [],
+        });
+      }
+      if (parsed.pathname.endsWith('/shared-tasks/local-ephemeral-task/invites') && init?.method === 'POST') {
+        inviteCalls.push(String(url));
+        return Response.json({ sharedTaskId: 'local-ephemeral-task', invitation: 'Q'.repeat(43) });
+      }
+      if (parsed.pathname.endsWith('/provider-shares') && (!init?.method || init.method === 'GET')) {
+        return Response.json({ shares: listedShares });
+      }
+      if (parsed.pathname.endsWith(`/provider-shares/links/${linkId}/revoke`) && init?.method === 'POST') {
+        return Response.json({ linkId, status: 'withdrawn' });
+      }
+    }
+    throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url}`);
+  });
+
+  forgetSharedTaskList();
+  const tasks = await sharedTaskApi.list();
+  expect(tasks.map(row => row.sharedTaskId)).toEqual(['local-ephemeral-task']);
+
+  const detailEncryptedOnly = await sharedTaskApi.get('local-ephemeral-task');
+  expect(detailEncryptedOnly.sharedTaskId).toBe('local-ephemeral-task');
+  expect(detailEncryptedOnly.title).toBe('Local Ephemeral Task');
+
+  state.allowLegacy = true;
+  const detailLegacyAllowed = await sharedTaskApi.get('local-ephemeral-task');
+  expect(detailLegacyAllowed.sharedTaskId).toBe('local-ephemeral-task');
+  expect(legacyCalls).toEqual([]);
+
+  await expect(sharedTaskApi.invite('local-ephemeral-task')).rejects.toThrow('AGENT_NET_PUBLIC_SHARING_URL_REQUIRED');
+  expect(inviteCalls).toEqual([]);
+  expect(() => agentNetSharingInvitation('shared-task', 'local-ephemeral-task', 'Q'.repeat(43), 'cindy'))
+    .toThrow('AGENT_NET_PUBLIC_SHARING_URL_REQUIRED');
+
+  const owned = await providerShareApi.listOwned();
+  expect(owned.map(row => row.shareId)).toEqual(['local-ephemeral-share']);
+  expect(ownedProviderShareSource('local-ephemeral-share')).toBe(newProviderShareSource());
+  expect(providerShareHiddenByEncryptedOnly('local-ephemeral-share')).toBe(false);
+  expect(isAgentNetProviderShare('local-ephemeral-share')).toBe(true);
+  await providerShareApi.revokeLink(linkId);
+  expect(() => agentNetSharingInvitation('provider-share', 'local-ephemeral-share', 'Q'.repeat(43), 'cindy'))
+    .toThrow('AGENT_NET_PUBLIC_SHARING_URL_REQUIRED');
+
+  for (const cipher of state.files.values()) {
+    expect(cipher).not.toContain('127.0.0.1');
+    expect(cipher).not.toContain('localhost');
+    expect(cipher).not.toContain('local-ephemeral-task');
+    expect(cipher).not.toContain('local-ephemeral-share');
+  }
+
+  listedTasks = [];
+  listedShares = [];
+  forgetSharedTaskList();
+  await sharedTaskApi.list();
+  expect(agentNetSharingRoute('shared-task', 'local-ephemeral-task')).toBeNull();
+  await providerShareApi.listOwned();
+  expect(agentNetSharingRoute('provider-share', 'local-ephemeral-share')).toBeNull();
+
+  listedTasks = [{
+    sharedTaskId: 'local-ephemeral-task', sessionId: 'sess-ephemeral-1', title: 'Local Ephemeral Task', hostDeviceId: 'self-device',
+    ownerAccountId: ownerSubject, role: 'host', status: 'active', revision: 1,
+    createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+  }];
+  forgetSharedTaskList();
+  await sharedTaskApi.list();
+  expect(agentNetSharingRoute('shared-task', 'local-ephemeral-task')?.server).toBe('http://127.0.0.1:3348');
+
+  state.config.host.externalUrl = 'https://home.example.test';
+  forgetSharedTaskList();
+  await sharedTaskApi.list();
+  expect(agentNetSharingRoute('shared-task', 'local-ephemeral-task')?.server).toBe('https://home.example.test');
+  const invited = await sharedTaskApi.invite('local-ephemeral-task');
+  expect(parseAgentNetSharingInvitation(invited.invitationLink, 'shared-task')?.server).toBe('https://home.example.test');
+  expect(inviteCalls).toHaveLength(1);
+  for (const cipher of state.files.values()) {
+    expect(cipher).not.toContain('127.0.0.1');
+  }
 });
 it('avoids duplicate origin conflicts when a previously published local relay clears its external address', async () => {
   const old = state.api;
