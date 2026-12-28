@@ -3788,7 +3788,9 @@ export function createTurnRunner(
         ...(req.kind === 'permission' ? groupApprovalOwnerDmOptions(migratedSourceMessageId) : {}) }),
       { owner: pendingOwner, ...(req.kind === 'permission'
         ? { permissionRequest: req, permissionCard: { title: spec.title ?? '', body: spec.body } } : askMultiExtras(req)) },
-      message => log.error(message), () => sendPermissionNotice(req, userId, scopeKey, migratedTurn));
+      message => log.error(message), async () => {
+        await sendPermissionNotice(req, userId, scopeKey, migratedTurn);
+      });
   }
 
   async function composeOrGenerateTitle(
