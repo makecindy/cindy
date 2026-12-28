@@ -600,7 +600,7 @@ it.each(['cancel', 'switch', 'dictated-save', 'original-dictation', 'resume-save
       canConfigureSessionModel: false, readSessionRowNow: () => currentSession, commandNeedsRemoteSession: () => false,
       outboxDispatchBlockedNow: () => false, runtimeOptions: { planModeSupported: true }, outboxRef: { current: [] },
       setComposerVoiceHoldArmed: vi.fn(), Keyboard: { dismiss: vi.fn() }, dismissPromptRecommendation: vi.fn(),
-      emptyComposerDocument: () => textComposerDocument(''), requestMessageListFollowLatest: vi.fn(), exitQuestionReading: vi.fn(),
+      emptyComposerDocument: () => textComposerDocument(''), requestMessageListFollowLatest: vi.fn(), exitQuestionReading: vi.fn(), cancelRouteFocusJump: vi.fn(),
       waitForPendingUploads: async () => ({ failedCount: 0 }), prepareMobileQueuedSessionReferences: async (value: unknown) => {
         if (scenario === 'resume-stale') projection.pendingQueue[0] = { ...original, text: 'new host content' };
         return value;
@@ -1512,6 +1512,7 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     hydrateComposerMessageReferenceBodies: async (value: ComposerDocument) => value,
     resolvePastedSessionLinkLabel: vi.fn(),
     exitQuestionReading: vi.fn(),
+    cancelRouteFocusJump: vi.fn(),
     requestMessageListFollowLatest: vi.fn(),
     beginOutboxAttachmentHandoff: () => handoffPromise,
     formatRemoteError: (err: unknown) => String(err),
