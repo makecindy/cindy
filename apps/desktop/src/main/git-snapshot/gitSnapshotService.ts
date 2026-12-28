@@ -837,12 +837,13 @@ async function countCaseMismatches(
 
 async function findStaleCaseAliases(
   repoPath: string,
-  existing: ReadonlyMap<string, string>,
+  existing: ReadonlyMap<string, { abs: string; key: string }>,
 ): Promise<Set<string>> {
   const groups = new Map<string, string[]>();
-  for (const rawPath of existing.keys()) {
-    const key = rawPath.normalize('NFC').toLowerCase();
-    groups.set(key, [...(groups.get(key) ?? []), rawPath]);
+  for (const [rawPath, { key }] of existing) {
+    const group = groups.get(key);
+    if (group) group.push(rawPath);
+    else groups.set(key, [rawPath]);
   }
   const stale = new Set<string>();
   const diskNames = new Map<string, Set<string>>();
@@ -850,7 +851,7 @@ async function findStaleCaseAliases(
     if (aliases.length < 2) continue;
     const counts: number[] = [];
     for (const rawPath of aliases) {
-      counts.push(await countCaseMismatches(repoPath, existing.get(rawPath)!, diskNames));
+      counts.push(await countCaseMismatches(repoPath, existing.get(rawPath)!.abs, diskNames));
     }
     const closest = Math.min(...counts);
     const ambiguous = closest > 0 && counts.filter((count) => count === closest).length > 1;
@@ -870,12 +871,12 @@ export async function writeWorktreeTreeForPaths<T>(
 ): Promise<string | T> {
   return withTemporaryIndex(repoPath, async (extraEnv) => {
     const repoReal = await fs.realpath(repoPath);
-    const existing = new Map<string, string>();
+    const existing = new Map<string, { abs: string; key: string }>();
     const absent: string[] = [];
     for (const rawPath of uniqueRawPaths(paths)) {
       const abs = resolveSnapshotGitPath(repoPath, rawPath);
       if (!abs) continue;
-      const stats = await fs.lstat(abs).catch(() => null);
+      const stats = await fs.lstat(abs, { bigint: true }).catch(() => null);
       if (!stats || stats.isDirectory()) {
         absent.push(rawPath);
         continue;
@@ -885,7 +886,10 @@ export async function writeWorktreeTreeForPaths<T>(
         absent.push(rawPath);
         continue;
       }
-      existing.set(rawPath, abs);
+      const key = stats.nlink === 1n && stats.ino && stats.dev != null
+        ? `file:${stats.dev}:${stats.ino}`
+        : `name:${rawPath.normalize('NFC').toLowerCase()}`;
+      existing.set(rawPath, { abs, key });
     }
     const stale = await findStaleCaseAliases(repoPath, existing);
     absent.push(...stale);

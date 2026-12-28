@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -58,7 +58,7 @@ vi.mock('../claudeTranscriptAnchors', async (importOriginal) => ({
   loadClaudeTranscriptAnchorIndex: vi.fn(async () => null),
 }));
 
-import { createShadowSavepoint } from '../../git-snapshot/gitSnapshotService';
+import { createShadowSavepoint, writeWorktreeTreeForPaths } from '../../git-snapshot/gitSnapshotService';
 import { gitExec } from '../../worktree/gitExec';
 import { createRewindOrchestration } from '../rewind';
 
@@ -237,6 +237,85 @@ describe('rewind after a case-only file rename', () => {
     expect(await readFile(path.join(workDir, 'foo.md'), 'utf8')).toBe('untracked hello\n');
     expect(await showFile(workDir, after.commit!, 'Foo.md')).toBe('untracked hello\n');
   }, 60_000);
+
+  it.for([['σ.md', 'ς.md'], ['ß.md', 'SS.md']] as const)(
+    'restores %s after an alias rename to %s',
+    { timeout: 60_000 },
+    async ([from, to], ctx) => {
+      const { workDir } = await setupRepo({ 'base.txt': 'base\n' });
+      const original = path.join(workDir, from);
+      const renamed = path.join(workDir, to);
+      await writeFile(original, 'unchanged\n');
+      if (!(await exists(renamed))) return ctx.skip();
+      const baseline = await startTurn(workDir);
+      await rename(original, renamed);
+      await finishTurn(workDir, baseline.commit!, baseline.skippedFingerprints);
+
+      const rewind = createRewindOrchestration(makePorts(workDir).ports);
+      queueCommitQueries();
+      await expect(rewind.commitRewindAtMessage(sessionId, anchor)).resolves.toMatchObject({ id: sessionId });
+      expect(await workdirEntries(workDir)).toEqual(['base.txt', from].sort());
+      expect(await readFile(original, 'utf8')).toBe('unchanged\n');
+    },
+  );
+
+  it('keeps both hard link names in the worktree tree even through a directory alias', async (ctx) => {
+    const { root, workDir } = await setupRepo({ 'base.txt': 'base\n' });
+    try {
+      await link(path.join(workDir, 'base.txt'), path.join(workDir, 'other.txt'));
+    } catch (error) {
+      if (['EPERM', 'EOPNOTSUPP', 'ENOSYS'].includes((error as NodeJS.ErrnoException).code ?? '')) return ctx.skip();
+      throw error;
+    }
+    const alias = path.join(root, 'alias');
+    await symlink(workDir, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const names = ['base.txt', 'other.txt'];
+    await git(workDir, 'add', '--', 'other.txt');
+    await git(workDir, 'commit', '-m', 'second link');
+    await writeFile(path.join(workDir, 'base.txt'), 'updated\n');
+    const tree = await writeWorktreeTreeForPaths(alias, names);
+    for (const name of names) expect(await showFile(workDir, tree, name)).toBe('updated\n');
+  }, 60_000);
+
+  it.for([
+    ['one name keeps a stale directory spelling', 'b.txt', true],
+    ['both names keep a stale directory spelling', 'Src/b.txt', true],
+    ['the directory is not renamed', 'b.txt', false],
+  ] as const)(
+    'previews and removes both new hard link names when %s',
+    { timeout: 60_000 },
+    async ([, second, renameDirectory], ctx) => {
+      const { workDir } = await setupRepo({ 'Src/base.txt': 'base\n' });
+      if (renameDirectory && !(await exists(path.join(workDir, 'src')))) {
+        return ctx.skip('a case-sensitive disk leaves no readable stale spelling after renaming Src to src');
+      }
+      const names = ['Src/a.txt', second];
+      const baseline = await startTurn(workDir);
+      await writeFile(path.join(workDir, names[0]!), 'orig\n');
+      try {
+        await link(path.join(workDir, names[0]!), path.join(workDir, second));
+      } catch (error) {
+        if (['EPERM', 'EOPNOTSUPP', 'ENOSYS'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+          return ctx.skip('this disk cannot create hard links');
+        }
+        throw error;
+      }
+      await git(workDir, 'add', '--', ...names);
+      await writeFile(path.join(workDir, names[0]!), 'modified\n');
+      await finishTurn(workDir, baseline.commit!, baseline.skippedFingerprints);
+      if (renameDirectory) await rename(path.join(workDir, 'Src'), path.join(workDir, 'src'));
+
+      const rewind = createRewindOrchestration(makePorts(workDir).ports);
+      queuePreviewQueries();
+      const preview = await rewind.previewRewindAtMessage(sessionId, anchor);
+      expect([...(preview.filesChanged ?? [])].sort()).toEqual(names);
+      queueCommitQueries();
+      await expect(rewind.commitRewindAtMessage(sessionId, anchor)).resolves.toMatchObject({ id: sessionId });
+      const directory = renameDirectory ? 'src' : 'Src';
+      expect(await workdirEntries(workDir)).toEqual([directory]);
+      expect(await readdir(path.join(workDir, directory))).toEqual(['base.txt']);
+    },
+  );
 
   it('keeps the renamed file recoverable when conversation rollback fails after restoring files', async () => {
     const { workDir } = await setupRepo({ 'base.txt': 'base\n' });
