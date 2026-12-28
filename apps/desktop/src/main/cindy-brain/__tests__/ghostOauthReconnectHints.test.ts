@@ -125,7 +125,11 @@ describe('a server suggestion to reconnect a Jira account', () => {
     const h = setup();
     await h.token();
     h.refresh.mockImplementation(async () => { throw UNAVAILABLE; });
-    await expect(h.token()).resolves.toMatchObject({ error: 'REFRESH_FAILED', reauthorizationSuggested: true });
+    await expect(h.token()).resolves.toEqual({ ok: false, error: 'REFRESH_FAILED', detail: undefined });
+    expect(h.suggestion()).toEqual({});
+    h.refresh.mockImplementation(async () => { throw { ...UNAVAILABLE, code: 'SERVICE_UNAVAILABLE', statusCode: 503 }; });
+    await expect(h.token()).resolves.toEqual({ ok: false, error: 'REFRESH_FAILED', detail: undefined });
+    expect(h.suggestion()).toEqual({});
     h.refresh.mockImplementation(async () => { throw OFFLINE; });
     await expect(h.token()).resolves.toMatchObject({ error: 'NETWORK' });
     expect(h.suggestion()).toEqual({});

@@ -58,6 +58,7 @@ import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-
 import { wallpaperUploadLimit } from './assembly/appearanceUpload.ts';
 import { readControlStopIntent } from './agent/hostStopCore.ts';
 import { runHostRequest } from './agent/profile-hold.ts';
+import { webRosterEvent } from './plugins/web-roster.ts';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
@@ -1076,7 +1077,8 @@ export function createHostServer(input) {
           }) : undefined;
         const regionalSlot = Symbol();
         const pendingRegional = new Map();
-        const writeEvent = (event, live = false) => {
+        const writeEvent = (hostEvent, live = false) => {
+          const event = native ? hostEvent : webRosterEvent(hostEvent);
           if (live && event[regionalSlot]) {
             const pending = pendingRegional.get(event[regionalSlot]);
             if (pending?.current()) {

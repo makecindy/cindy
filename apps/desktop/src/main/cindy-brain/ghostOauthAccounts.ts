@@ -1577,7 +1577,7 @@ export class GhostOauthAccountManager {
             refreshToken, connectionUnchanged);
         }
         return { ok: false, error: 'REFRESH_FAILED', detail: result.detail,
-          ...(this.isReconnectSuggested(reconnectHints, instanceKey, secretKey, accountId)
+          ...(result.reauthorizationSuggested && this.isReconnectSuggested(reconnectHints, instanceKey, secretKey, accountId)
             ? { reauthorizationSuggested: true } : {}) };
       }
 

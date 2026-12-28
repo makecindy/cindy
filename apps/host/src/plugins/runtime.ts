@@ -2120,10 +2120,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     closed = true;
     options.cindyVideos?.settlement.stop();
     releaseTargetReview?.();
-    releaseReconnectLookup?.();
     const errors: unknown[] = [];
     const finish = async (work: () => Promise<unknown>) => { try { await work(); } catch (error) { errors.push(error); } };
     const invocationsClosed = finish(() => invocations.close());
+    releaseReconnectLookup?.();
     taskOrigins.reset(false);
     changeChecks.dispose();
     taskEvents.dispose();
@@ -2234,10 +2234,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     }
   }
   routineEvents.start();
-  const targetReview = { attach: () => pipeQueries.targetReview.attach() };
-  releaseTargetReview = provideHostPluginTargetReview(targetReview);
   releaseReconnectLookup = provideGhostReconnectLookup(ghost => current()
     ? authorization.oauth.reconnectSuggestion(installedGhostStoragePart(ghost), ghost.manifest) : undefined);
+  const targetReview = { attach: () => pipeQueries.targetReview.attach() };
+  releaseTargetReview = provideHostPluginTargetReview(targetReview);
   options.cindyVideos?.settlement.start();
   return {
     noteDocumentFocus,

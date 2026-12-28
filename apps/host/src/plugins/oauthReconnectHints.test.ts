@@ -126,7 +126,8 @@ test('a reconnect suggestion returns with its owner after switching accounts or 
   returned.close();
   const reopened = open('a');
   server.reply = UNAVAILABLE;
-  assert.equal((await reopened.refresh() as { reauthorizationSuggested?: true }).reauthorizationSuggested, true);
+  assert.deepEqual(await reopened.refresh(), { ok: false, error: 'REFRESH_FAILED', detail: undefined });
+  assert.equal(reopened.suggested(), true);
   server.reply = REFRESHED;
   await reopened.refresh();
   reopened.close();

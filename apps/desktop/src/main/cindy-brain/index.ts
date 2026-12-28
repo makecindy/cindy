@@ -11290,6 +11290,7 @@ export function registerGhostIpc(
         if (!currentSecret?.oauth || !manager.listAccounts(id, secret.key, currentSecret.oauth).some(account => account.id === request.accountId && account.reused)) throwIpcError('NOT_FOUND', 'Reused account not found');
         if (!manager.disconnectAccount(id, secret.key, request.accountId as string)) return { ok: false, error: 'VAULT_WRITE_FAILED' };
         getGhostSetupChangeBus().emit(id, { source: 'oauth', ref: secret.key });
+        broadcastGhostsChanged(getGhostManager().list(), false, { projectionOnly: true });
         return { ok: true };
       });
     }
