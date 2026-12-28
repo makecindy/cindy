@@ -150,7 +150,7 @@ test('Host shards keep the heaviest files apart and off the shards whose CI step
     writeFileSync(preload, `Object.defineProperty(process, 'platform', { value: '${platform}' });`);
     return shardArgs(3).map(shard => {
       const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, entry, '--test-shard', shard],
-        { cwd, encoding: 'utf8', env: { ...env, NODE_OPTIONS: `--experimental-strip-types --require="${probe}"` } });
+        { cwd, encoding: 'utf8', env: { ...env, NODE_OPTIONS: `--experimental-strip-types --import=${pathToFileURL(probe).href}` } });
       assert.equal(result.status, 0, result.stderr);
       return [...result.stdout.matchAll(/^Host shard file: (\S+)$/gm)].map(match => match[1]);
     });
