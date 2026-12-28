@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -8,6 +9,7 @@ import { createBetterSqliteDatabase, restrictDbFilePermissions } from './betterS
 import { betaBackupPinEnabled, findPinnedBetaBackup, parseBackupTimestamp } from './betaBackupPin';
 import { listMigrations } from './migrationRunner';
 import { createLogger } from '../logger';
+import { renameSyncWithRetry } from '../utils/atomicWriteFile';
 
 const log = createLogger('backup');
 
@@ -275,29 +277,59 @@ function compatibleSnapshot(file: string, maxSchema: number): boolean {
     before.size === after.size && before.mtimeNs === after.mtimeNs && cold();
 }
 
+function removeRestoreSidecars(dstDb: string): void {
+  for (const suffix of ['-journal', '-wal', '-shm']) {
+    const sidecar = `${dstDb}${suffix}`;
+    try {
+      fs.rmSync(sidecar, { force: true, maxRetries: 3, retryDelay: 20 });
+    } catch (err) {
+      log.warn('[localDb] tryRestoreFrom sidecar cleanup failed', sidecar, err);
+      throw err;
+    }
+  }
+}
+
 function tryRestoreFrom(srcBackup: string, dstDb: string, maxSchema?: number): boolean {
+  const staged = `${dstDb}.restore-${process.pid}-${crypto.randomUUID()}.tmp`;
   try {
     if (maxSchema !== undefined && !compatibleSnapshot(srcBackup, maxSchema)) return false;
-    fs.copyFileSync(srcBackup, dstDb);
+    fs.copyFileSync(srcBackup, staged);
   } catch (err) {
     log.warn('[localDb] tryRestoreFrom copy failed', srcBackup, err);
+    cleanupFailedBackupArtifacts(staged);
     return false;
   }
   let probe: Database.Database | null = null;
+  let probeOk = false;
   try {
-    probe = createBetterSqliteDatabase(dstDb, { readonly: true });
+    probe = createBetterSqliteDatabase(staged, { readonly: true });
     const row = probe.prepare('PRAGMA quick_check').get() as
       | { quick_check?: string }
       | undefined;
     const value = row ? Object.values(row)[0] : undefined;
-    return value === 'ok';
+    probeOk = value === 'ok';
   } catch (err) {
     log.warn('[localDb] tryRestoreFrom probe failed', srcBackup, err);
-    return false;
+    probeOk = false;
   } finally {
     try {
       probe?.close();
     } catch {
     }
+  }
+  if (!probeOk) {
+    cleanupFailedBackupArtifacts(staged);
+    return false;
+  }
+  try {
+    removeRestoreSidecars(dstDb);
+    renameSyncWithRetry(staged, dstDb, true);
+    restrictDbFilePermissions(dstDb);
+    return true;
+  } catch (err) {
+    log.warn('[localDb] tryRestoreFrom replace failed', srcBackup, err);
+    return false;
+  } finally {
+    cleanupFailedBackupArtifacts(staged);
   }
 }
