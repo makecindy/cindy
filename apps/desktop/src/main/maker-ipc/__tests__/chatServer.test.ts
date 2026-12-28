@@ -11288,6 +11288,7 @@ describe('Chat Server directed sends', () => {
   const humanId = '40000000-0000-4000-8000-000000000001';
   const rootId = '50000000-0000-4000-8000-000000000001';
   let service: BotGroupChatService;
+  let warn: ReturnType<typeof vi.fn>;
   let responseMode: 'all' | 'mentioned';
   let nextSendId: number;
   let mentionAudiences = false, allowAllBots = false;
@@ -11295,6 +11296,7 @@ describe('Chat Server directed sends', () => {
   let members: Array<{ id: string; kind: string; state: string }>;
   beforeEach(() => {
     vi.useFakeTimers();
+    warn = vi.fn();
     fixture.packaged = true; roomKind = 'group'; responseMode = 'all'; nextSendId = 0; mentionAudiences = false; allowAllBots = false;
     fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', status: 'active' }];
     members = [{ id: selfId, kind: 'human', state: 'joined' },
@@ -11308,7 +11310,7 @@ describe('Chat Server directed sends', () => {
       return { body: [] };
     });
     service = withChatServer({ listGroups: async () => ({ ok: true, groups: [] }), dispose: vi.fn() } as unknown as BotGroupChatService,
-      { dispatch: vi.fn(), onChanged: vi.fn() } as unknown as BotGroupChatServiceDeps);
+      { dispatch: vi.fn(), onChanged: vi.fn(), log: { warn } } as unknown as BotGroupChatServiceDeps);
   });
   afterEach(() => { service.dispose(); vi.useRealTimers(); vi.clearAllMocks(); });
   const posts = () => fixture.handle.mock.calls.filter(([route, method]) => route.endsWith('/messages') && method === 'POST');
@@ -11418,6 +11420,14 @@ describe('Chat Server directed sends', () => {
         ? { ok: false, errorCode: 'BOT_UNAVAILABLE' }
         : { ok: true, author_actor_id: botId });
       expect(posts()).toHaveLength(revoked ? 1 : 2);
+      const failures = warn.mock.calls.filter(([name]) => name === 'Chat request failed');
+      expect(failures).toHaveLength(revoked ? 1 : 0);
+      if (revoked) {
+        expect(failures[0]?.[1]).toMatchObject({
+          route: '/conversations/:id/messages',
+          method: 'POST',
+        });
+      }
     } finally {
       fixture.token = 'isolated-test-token';
       fixture.refresh.mockReset().mockResolvedValue(true);
