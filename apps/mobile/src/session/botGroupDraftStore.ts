@@ -550,13 +550,14 @@ export async function readBotGroupDraft(scope: BotGroupDraftScope | null | undef
       return cloneDraft(parsed);
     } catch {
       return undefined;
-    } finally {
-      if (inFlightReads.get(cKey) === run) {
-        inFlightReads.delete(cKey);
-      }
     }
   })();
   inFlightReads.set(cKey, run);
+  void run.finally(() => {
+    if (inFlightReads.get(cKey) === run) {
+      inFlightReads.delete(cKey);
+    }
+  });
   return run;
 }
 
